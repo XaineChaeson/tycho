@@ -21,13 +21,19 @@ import { FtsIndex, defaultMinCoverage, rrfFuse, tokenizeQueryTerms } from './sea
 import {
   findViolatedHumanLockedSection,
   isGitHubHttpsUrl,
+  normalizeWikiDefaultAccess,
+  normalizeWikiPathPrefixes,
   normalizeWikiRemoteUrl,
   parseWikiMarkdown,
+  wikiPathMatchesPrefixes,
+  type WikiDefaultAccess,
   type WikiGrant,
   type WikiLintIssue,
   type WikiLintReport,
   type WikiPage,
   type WikiPageStatus,
+  type WikiPatrolReport,
+  type WikiPatrolVaultResult,
   type WikiProposal,
   type WikiProposalStatus,
   type WikiVault,
@@ -148,11 +154,16 @@ interface VaultRow {
   remote_url: string | null;
   branch: string;
   auto_push: number;
+  default_access: string | null;
+  default_path_prefixes_json: string | null;
   published_commit: string | null;
   last_synced_at: string | null;
   sync_error: string | null;
   last_pushed_commit: string | null;
   push_error: string | null;
+  last_patrol_at: string | null;
+  last_patrol_issues: number | null;
+  last_patrol_summary: string | null;
 }
 
 interface GrantRow {
@@ -161,6 +172,7 @@ interface GrantRow {
   created_at: string;
   pinned_commit: string | null;
   can_propose: number;
+  path_prefixes_json: string | null;
   granted_by: string;
 }
 
@@ -210,6 +222,16 @@ interface ProposalRow {
   applied_commit: string | null;
 }
 
+function parsePrefixJson(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string' && x.length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
 const vaultOf = (row: VaultRow): WikiVault => ({
   id: row.id,
   created_at: row.created_at,
@@ -220,11 +242,16 @@ const vaultOf = (row: VaultRow): WikiVault => ({
   remote_url: row.remote_url ?? null,
   branch: row.branch,
   auto_push: row.auto_push === 1,
+  default_access: row.default_access === 'all_projects' ? 'all_projects' : 'granted_only',
+  default_path_prefixes: parsePrefixJson(row.default_path_prefixes_json),
   published_commit: row.published_commit,
   last_synced_at: row.last_synced_at,
   sync_error: row.sync_error,
   last_pushed_commit: row.last_pushed_commit ?? null,
   push_error: row.push_error ?? null,
+  last_patrol_at: row.last_patrol_at ?? null,
+  last_patrol_issues: row.last_patrol_issues ?? 0,
+  last_patrol_summary: row.last_patrol_summary ?? null,
 });
 
 const grantOf = (row: GrantRow): WikiGrant => ({
@@ -233,6 +260,7 @@ const grantOf = (row: GrantRow): WikiGrant => ({
   created_at: row.created_at,
   pinned_commit: row.pinned_commit,
   can_propose: row.can_propose === 1,
+  path_prefixes: parsePrefixJson(row.path_prefixes_json),
   granted_by: row.granted_by,
 });
 
@@ -681,8 +709,127 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     };
   }
 
+  interface EffectiveAccess {
+    source: 'grant' | 'default_all';
+    grant: WikiGrant;
+    pinned_commit: string | null;
+    can_propose: boolean;
+    path_prefixes: string[];
+  }
+
+  function effectiveProjectAccess(vault: VaultRow, projectId: string): EffectiveAccess | null {
+    const defaultAccess: WikiDefaultAccess = vault.default_access === 'all_projects' ? 'all_projects' : 'granted_only';
+    const defaultPrefixes = parsePrefixJson(vault.default_path_prefixes_json);
+    const grantRow = db.get<GrantRow>('SELECT * FROM wiki_grant WHERE vault_id = ? AND project_id = ?', vault.id, projectId);
+    if (grantRow) {
+      const grant = grantOf(grantRow);
+      let effectivePrefixes: string[];
+      if (grant.path_prefixes.length === 0) {
+        effectivePrefixes = [];
+      } else if (defaultAccess === 'all_projects') {
+        effectivePrefixes = defaultPrefixes.length === 0
+          ? []
+          : [...new Set([...defaultPrefixes, ...grant.path_prefixes])].sort();
+      } else {
+        effectivePrefixes = grant.path_prefixes;
+      }
+      return {
+        source: 'grant',
+        grant,
+        pinned_commit: grant.pinned_commit,
+        can_propose: grant.can_propose,
+        path_prefixes: effectivePrefixes,
+      };
+    }
+    if (defaultAccess === 'all_projects') {
+      return {
+        source: 'default_all',
+        grant: {
+          vault_id: vault.id,
+          project_id: projectId,
+          created_at: vault.created_at,
+          pinned_commit: null,
+          can_propose: false,
+          path_prefixes: defaultPrefixes,
+          granted_by: 'default_all',
+        },
+        pinned_commit: null,
+        can_propose: false,
+        path_prefixes: defaultPrefixes,
+      };
+    }
+    return null;
+  }
+
+  function patrolSummaryText(issues: readonly WikiLintIssue[], syncError: string | null, pushError: string | null): string {
+    const parts: string[] = [];
+    if (syncError) parts.push('远端同步异常');
+    if (pushError) parts.push('远端推送待重试');
+    if (issues.length > 0) {
+      const errors = issues.filter((i) => i.severity === 'error').length;
+      const warns = issues.length - errors;
+      if (errors > 0) parts.push(`${errors} 项错误`);
+      if (warns > 0) parts.push(`${warns} 项提示`);
+    }
+    return parts.length > 0 ? parts.join(' · ') : '健康';
+  }
+
+  function patrolVault(vaultId: string, ctx: Ctx, opts: { syncRemote?: boolean } = {}): WikiPatrolVaultResult {
+    const initial = requireVault(vaultId);
+    let synced = false;
+    let syncError: string | null = null;
+    if (opts.syncRemote !== false && existsSync(initial.repo_path)) {
+      try {
+        syncVault(initial.id, ctx, undefined, { skipFetch: !initial.remote_url });
+        synced = true;
+      } catch (err) {
+        syncError = err instanceof Error ? err.message : String(err);
+      }
+    }
+    const fresh = requireVault(initial.id);
+    const lint = lintVault(fresh.id);
+    const patrolledAt = nowIso();
+    const effectiveSyncError = syncError ?? fresh.sync_error;
+    const issueCount = lint.issues.length + (effectiveSyncError ? 1 : 0) + (fresh.push_error ? 1 : 0);
+    const summary = patrolSummaryText(lint.issues, effectiveSyncError, fresh.push_error);
+    write(() => {
+      db.run(
+        'UPDATE wiki_vault SET last_patrol_at = ?, last_patrol_issues = ?, last_patrol_summary = ? WHERE id = ?',
+        patrolledAt, issueCount, summary, fresh.id,
+      );
+      writeChange(db, 'wiki.patrol', ctx, {}, {
+        vault_id: fresh.id, synced, checked_pages: lint.checked_pages, issues: issueCount,
+      });
+    });
+    return {
+      vault_id: fresh.id,
+      vault_name: fresh.name,
+      synced,
+      commit: fresh.published_commit,
+      checked_pages: lint.checked_pages,
+      issues: lint.issues,
+      sync_error: effectiveSyncError,
+      push_error: fresh.push_error,
+      patrolled_at: patrolledAt,
+    };
+  }
+
+  function patrolAll(ctx: Ctx, opts: { syncRemote?: boolean } = {}): WikiPatrolReport {
+    const rows = db.all<VaultRow>('SELECT * FROM wiki_vault ORDER BY created_at DESC');
+    const results: WikiPatrolVaultResult[] = [];
+    for (const row of rows) {
+      results.push(patrolVault(row.id, ctx, opts));
+    }
+    const patrolledAt = nowIso();
+    const totalIssues = results.reduce(
+      (sum, item) => sum + item.issues.length + (item.sync_error ? 1 : 0) + (item.push_error ? 1 : 0),
+      0,
+    );
+    return { patrolled_at: patrolledAt, total_issues: totalIssues, vaults: results };
+  }
+
   return {
-    createVault(fields: { name: unknown; repo_path?: unknown; remote_url?: unknown; branch?: unknown; description?: unknown; auto_push?: unknown; autoSync?: boolean }, ctx: Ctx): { vault: WikiVault; sync?: ReturnType<typeof syncVault> } {
+    createVault(fields: { name: unknown; repo_path?: unknown; remote_url?: unknown; branch?: unknown; description?: unknown; auto_push?: unknown; default_access?: unknown; default_path_prefixes?: unknown; autoSync?: boolean }, ctx: Ctx): { vault: WikiVault; sync?: ReturnType<typeof syncVault> } {
       const name = typeof fields.name === 'string' ? fields.name.trim() : '';
       if (!name || name.length > MAX_NAME_CHARS) throw new InputError(`Wiki 名称不能为空且最多 ${MAX_NAME_CHARS} 字`);
       if (db.get('SELECT 1 FROM wiki_vault WHERE name = ?', name)) {
@@ -757,6 +904,14 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       const autoPush = typeof fields.auto_push === 'boolean'
         ? (fields.auto_push && remoteUrl !== null ? 1 : 0)
         : (rawRemote !== '' && remoteUrl !== null ? 1 : 0);
+      let defaultAccess: WikiDefaultAccess;
+      let defaultPathPrefixes: string[];
+      try {
+        defaultAccess = normalizeWikiDefaultAccess(fields.default_access, 'granted_only');
+        defaultPathPrefixes = normalizeWikiPathPrefixes(fields.default_path_prefixes);
+      } catch (err) {
+        throw new InputError((err as Error).message);
+      }
 
       const at = nowIso();
       write(() => {
@@ -764,11 +919,14 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           throw new InputError(`已存在同名 Wiki 知识库：${name}`);
         }
         db.run(
-          `INSERT INTO wiki_vault (id, created_at, updated_at, name, description, repo_path, remote_url, branch, auto_push)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          id, at, at, name, description, repoPath, remoteUrl, branch, autoPush,
+          `INSERT INTO wiki_vault (id, created_at, updated_at, name, description, repo_path, remote_url, branch, auto_push, default_access, default_path_prefixes_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id, at, at, name, description, repoPath, remoteUrl, branch, autoPush, defaultAccess, JSON.stringify(defaultPathPrefixes),
         );
-        writeChange(db, 'wiki.vault_create', ctx, {}, { vault_id: id, name, branch, remote_url: remoteUrl, auto_push: autoPush === 1 });
+        writeChange(db, 'wiki.vault_create', ctx, {}, {
+          vault_id: id, name, branch, remote_url: remoteUrl, auto_push: autoPush === 1,
+          default_access: defaultAccess, default_path_prefixes: defaultPathPrefixes,
+        });
       });
 
       const vault = vaultOf(requireVault(id));
@@ -783,7 +941,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       return { vault };
     },
 
-    updateVault(vaultId: string, fields: { auto_push?: unknown; branch?: unknown; description?: unknown; remote_url?: unknown }, ctx: Ctx): WikiVault {
+    updateVault(vaultId: string, fields: { auto_push?: unknown; branch?: unknown; description?: unknown; remote_url?: unknown; default_access?: unknown; default_path_prefixes?: unknown }, ctx: Ctx): WikiVault {
       const vault = requireVault(vaultId);
       let nextRemote = vault.remote_url;
       if (fields.remote_url !== undefined) {
@@ -811,14 +969,30 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       const nextAutoPush = typeof fields.auto_push === 'boolean'
         ? (fields.auto_push && nextRemote !== null ? 1 : 0)
         : (nextRemote === null ? 0 : vault.auto_push);
+      const currentDefaultAccess: WikiDefaultAccess = vault.default_access === 'all_projects' ? 'all_projects' : 'granted_only';
+      let nextDefaultAccess = currentDefaultAccess;
+      let nextDefaultPrefixes = parsePrefixJson(vault.default_path_prefixes_json);
+      try {
+        if (fields.default_access !== undefined) {
+          nextDefaultAccess = normalizeWikiDefaultAccess(fields.default_access, currentDefaultAccess);
+        }
+        if (fields.default_path_prefixes !== undefined) {
+          nextDefaultPrefixes = normalizeWikiPathPrefixes(fields.default_path_prefixes);
+        }
+      } catch (err) {
+        throw new InputError((err as Error).message);
+      }
       const at = nowIso();
       write(() => {
         db.run(
-          'UPDATE wiki_vault SET remote_url = ?, branch = ?, description = ?, auto_push = ?, updated_at = ? WHERE id = ?',
-          nextRemote, nextBranch, nextDesc, nextAutoPush, at, vault.id,
+          `UPDATE wiki_vault
+           SET remote_url = ?, branch = ?, description = ?, auto_push = ?, default_access = ?, default_path_prefixes_json = ?, updated_at = ?
+           WHERE id = ?`,
+          nextRemote, nextBranch, nextDesc, nextAutoPush, nextDefaultAccess, JSON.stringify(nextDefaultPrefixes), at, vault.id,
         );
         writeChange(db, 'wiki.vault_update', ctx, {}, {
           vault_id: vault.id, remote_url: nextRemote, branch: nextBranch, auto_push: nextAutoPush === 1,
+          default_access: nextDefaultAccess, default_path_prefixes: nextDefaultPrefixes,
         });
       });
       return vaultOf(requireVault(vault.id));
@@ -849,8 +1023,10 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     syncVault,
     pushVault,
     lintVault,
+    patrolVault,
+    patrolAll,
 
-    grantProject(vaultId: string, fields: { project_id: unknown; pinned_commit?: unknown; can_propose?: unknown }, ctx: Ctx): WikiGrant {
+    grantProject(vaultId: string, fields: { project_id: unknown; pinned_commit?: unknown; can_propose?: unknown; path_prefixes?: unknown }, ctx: Ctx): WikiGrant {
       const vault = requireVault(vaultId);
       const projectId = typeof fields.project_id === 'string' ? fields.project_id.trim() : '';
       if (!projectId) throw new InputError('要写项目编号');
@@ -859,16 +1035,29 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       if (typeof fields.pinned_commit === 'string' && fields.pinned_commit.trim() !== '') {
         pinnedCommit = resolveCommit(vault.repo_path, fields.pinned_commit.trim());
       }
+      let pathPrefixes: string[];
+      try {
+        pathPrefixes = normalizeWikiPathPrefixes(fields.path_prefixes);
+      } catch (err) {
+        throw new InputError((err as Error).message);
+      }
       const canPropose = fields.can_propose === true ? 1 : 0;
       const at = nowIso();
       write(() => {
         db.run(
-          `INSERT INTO wiki_grant (vault_id, project_id, created_at, pinned_commit, can_propose, granted_by)
-           VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT (vault_id, project_id) DO UPDATE SET pinned_commit = excluded.pinned_commit, can_propose = excluded.can_propose, granted_by = excluded.granted_by`,
-          vault.id, projectId, at, pinnedCommit, canPropose, ctx.actor,
+          `INSERT INTO wiki_grant (vault_id, project_id, created_at, pinned_commit, can_propose, path_prefixes_json, granted_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (vault_id, project_id) DO UPDATE SET
+             pinned_commit = excluded.pinned_commit,
+             can_propose = excluded.can_propose,
+             path_prefixes_json = excluded.path_prefixes_json,
+             granted_by = excluded.granted_by`,
+          vault.id, projectId, at, pinnedCommit, canPropose, JSON.stringify(pathPrefixes), ctx.actor,
         );
-        writeChange(db, 'wiki.grant_set', ctx, {}, { vault_id: vault.id, project_id: projectId, pinned_commit: pinnedCommit, can_propose: canPropose === 1 });
+        writeChange(db, 'wiki.grant_set', ctx, {}, {
+          vault_id: vault.id, project_id: projectId, pinned_commit: pinnedCommit,
+          can_propose: canPropose === 1, path_prefixes: pathPrefixes,
+        });
       });
       return grantOf(db.get<GrantRow>('SELECT * FROM wiki_grant WHERE vault_id = ? AND project_id = ?', vault.id, projectId)!);
     },
@@ -881,19 +1070,38 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       });
     },
 
-    listProjectVaults(projectId: string): (WikiVault & { grant: WikiGrant; effective_commit: string | null; page_count: number })[] {
-      const grants = db.all<GrantRow>('SELECT * FROM wiki_grant WHERE project_id = ? ORDER BY created_at', projectId);
-      return grants.flatMap((g) => {
-        const vault = db.get<VaultRow>('SELECT * FROM wiki_vault WHERE id = ?', g.vault_id);
-        if (!vault) return [];
-        const pageCount = db.get<{ c: number }>('SELECT COUNT(*) AS c FROM wiki_page WHERE vault_id = ?', vault.id)?.c ?? 0;
-        return [{
+    listProjectVaults(projectId: string): (WikiVault & {
+      grant: WikiGrant;
+      access_source: 'grant' | 'default_all';
+      effective_path_prefixes: string[];
+      effective_commit: string | null;
+      page_count: number;
+    })[] {
+      const vaults = db.all<VaultRow>('SELECT * FROM wiki_vault ORDER BY created_at DESC');
+      const out: (WikiVault & {
+        grant: WikiGrant;
+        access_source: 'grant' | 'default_all';
+        effective_path_prefixes: string[];
+        effective_commit: string | null;
+        page_count: number;
+      })[] = [];
+      for (const vault of vaults) {
+        const access = effectiveProjectAccess(vault, projectId);
+        if (!access) continue;
+        const pageCount = access.path_prefixes.length === 0
+          ? (db.get<{ c: number }>('SELECT COUNT(*) AS c FROM wiki_page WHERE vault_id = ?', vault.id)?.c ?? 0)
+          : db.all<{ path: string }>('SELECT path FROM wiki_page WHERE vault_id = ?', vault.id)
+              .filter((row) => wikiPathMatchesPrefixes(row.path, access.path_prefixes)).length;
+        out.push({
           ...vaultOf(vault),
-          grant: grantOf(g),
-          effective_commit: g.pinned_commit ?? vault.published_commit,
+          grant: access.grant,
+          access_source: access.source,
+          effective_path_prefixes: access.path_prefixes,
+          effective_commit: access.pinned_commit ?? vault.published_commit,
           page_count: pageCount,
-        }];
-      });
+        });
+      }
+      return out;
     },
 
     listPages(vaultId: string): WikiPage[] {
@@ -904,14 +1112,18 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     readPage(vaultId: string, pageId: string, options?: { projectId?: string; commit?: string }): (WikiPage & { backlinks: string[]; vault_name: string }) {
       const vault = requireVault(vaultId);
       let effectiveCommit = options?.commit ?? vault.published_commit;
+      let access: EffectiveAccess | null = null;
       if (options?.projectId) {
-        const grant = db.get<GrantRow>('SELECT * FROM wiki_grant WHERE vault_id = ? AND project_id = ?', vault.id, options.projectId);
-        if (!grant) throw new InputError(`项目 ${options.projectId} 未获授权读取 Wiki 知识库 ${vault.name}`);
-        if (grant.pinned_commit && !options.commit) effectiveCommit = grant.pinned_commit;
+        access = effectiveProjectAccess(vault, options.projectId);
+        if (!access) throw new InputError(`项目 ${options.projectId} 未获授权读取 Wiki 知识库 ${vault.name}`);
+        if (access.pinned_commit && !options.commit) effectiveCommit = access.pinned_commit;
       }
       const row = db.get<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? AND page_id = ?', vault.id, pageId)
         ?? db.get<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? AND path = ?', vault.id, pageId);
       if (!row) throw new InputError(`Wiki 知识库 ${vault.name} 中不存在页面：${pageId}`);
+      if (access && !wikiPathMatchesPrefixes(row.path, access.path_prefixes)) {
+        throw new InputError(`项目 ${options!.projectId} 在 Wiki 知识库 ${vault.name} 中的目录授权未覆盖路径：${row.path}`);
+      }
 
       const page = pageOf(row);
       // If caller requested a pinned commit different from the latest indexed commit, read directly from Git blob!
@@ -959,25 +1171,29 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       if (!query) return [];
       const limit = Math.min(Math.max(fields.limit ?? 12, 1), 50);
 
-      let vaultIds: string[];
+      const allVaults = db.all<VaultRow>('SELECT * FROM wiki_vault');
+      const vaultMap = new Map(allVaults.map((v) => [v.id, v]));
+      const allowedVaultPrefixes = new Map<string, string[]>();
       if (fields.projectId) {
-        const grants = db.all<GrantRow>('SELECT * FROM wiki_grant WHERE project_id = ?', fields.projectId);
-        vaultIds = grants.map((g) => g.vault_id);
-        if (fields.vaultId) vaultIds = vaultIds.filter((id) => id === fields.vaultId);
+        for (const vault of allVaults) {
+          if (fields.vaultId && vault.id !== fields.vaultId) continue;
+          const access = effectiveProjectAccess(vault, fields.projectId);
+          if (access) allowedVaultPrefixes.set(vault.id, access.path_prefixes);
+        }
       } else if (fields.vaultId) {
-        vaultIds = [fields.vaultId];
+        if (vaultMap.has(fields.vaultId)) allowedVaultPrefixes.set(fields.vaultId, []);
       } else {
-        vaultIds = db.all<{ id: string }>('SELECT id FROM wiki_vault').map((v) => v.id);
+        for (const vault of allVaults) allowedVaultPrefixes.set(vault.id, []);
       }
-      if (vaultIds.length === 0) return [];
+      if (allowedVaultPrefixes.size === 0) return [];
 
-      const vaultMap = new Map(db.all<VaultRow>('SELECT * FROM wiki_vault').map((v) => [v.id, v]));
-      const vaultSet = new Set(vaultIds);
       const { index, pages } = syncFts();
       const allowedIds = new Set<string>();
       for (const [key, row] of pages.entries()) {
-        if (!vaultSet.has(row.vault_id)) continue;
+        const prefixes = allowedVaultPrefixes.get(row.vault_id);
+        if (prefixes === undefined) continue;
         if (!fields.includeDeprecated && row.status === 'deprecated') continue;
+        if (!wikiPathMatchesPrefixes(row.path, prefixes)) continue;
         allowedIds.add(key);
       }
       if (allowedIds.size === 0) return [];
@@ -1039,13 +1255,16 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     }, ctx: Ctx): WikiProposal {
       const vaultId = typeof fields.vault_id === 'string' ? fields.vault_id.trim() : '';
       const vault = requireVault(vaultId);
+      const relPath = safeWikiRelativePath(typeof fields.path === 'string' ? fields.path : '');
       if (fields.project_id) {
-        const grant = db.get<GrantRow>('SELECT * FROM wiki_grant WHERE vault_id = ? AND project_id = ?', vault.id, fields.project_id);
-        if (!grant || grant.can_propose !== 1) {
+        const access = effectiveProjectAccess(vault, fields.project_id);
+        if (!access || access.source !== 'grant' || !access.can_propose) {
           throw new InputError(`项目 ${fields.project_id} 没有向 Wiki 知识库 ${vault.name} 提交修订提议的权限`);
         }
+        if (!wikiPathMatchesPrefixes(relPath, access.path_prefixes)) {
+          throw new InputError(`项目 ${fields.project_id} 在 Wiki 知识库 ${vault.name} 中的目录授权未覆盖路径：${relPath}`);
+        }
       }
-      const relPath = safeWikiRelativePath(typeof fields.path === 'string' ? fields.path : '');
       const newContent = typeof fields.new_content === 'string' ? fields.new_content : '';
       if (!newContent.trim()) throw new InputError('Wiki 修订正文不能为空');
       if (Buffer.byteLength(newContent, 'utf8') > MAX_CONTENT_BYTES) {

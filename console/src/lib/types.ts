@@ -1374,10 +1374,16 @@ export interface WikiConsolePage {
   vaults: WikiVaultSummary[];
   proposals: WikiProposal[];
   projects: { id: string; name: string }[];
+  patrol?: {
+    interval_ms: number;
+    sync_remote: boolean;
+  };
 }
 
 export interface ProjectWikiVault extends WikiVault {
   grant: WikiGrant;
+  access_source?: 'grant' | 'default_all';
+  effective_path_prefixes?: string[];
   effective_commit: string | null;
   page_count: number;
 }

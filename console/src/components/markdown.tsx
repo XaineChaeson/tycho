@@ -24,6 +24,7 @@ import { useI18n } from '@/lib/i18n';
 import { projectFilesQuery, tasksQuery } from '@/lib/queries';
 import type { ProjectFileSummary, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { slugifyWikiHeading } from '@shared/wiki.ts';
 
 type HastElement = NonNullable<ExtraProps['node']>;
 
@@ -319,13 +320,32 @@ interface MarkdownRenderContextValue {
   projectId: string | undefined;
   files: readonly ProjectFileSummary[] | undefined;
   taskMap: ReadonlyMap<string, Task>;
+  headingAnchorPrefix: string | undefined;
 }
 
 const MarkdownRenderContext = createContext<MarkdownRenderContextValue>({
   projectId: undefined,
   files: undefined,
   taskMap: EMPTY_TASK_MAP,
+  headingAnchorPrefix: undefined,
 });
+
+function ContextualHeading({
+  level,
+  children,
+  ...props
+}: ComponentProps<'h2'> & { level: 1 | 2 | 3 | 4 | 5 | 6 }) {
+  const { headingAnchorPrefix } = useContext(MarkdownRenderContext);
+  const slug = headingAnchorPrefix && (level === 2 || level === 3)
+    ? `${headingAnchorPrefix}-${slugifyWikiHeading(extractText(children))}`
+    : undefined;
+  const Tag = `h${level}` as const;
+  return (
+    <Tag {...props} id={props.id ?? slug}>
+      <ContextualTaskLinkified>{children}</ContextualTaskLinkified>
+    </Tag>
+  );
+}
 
 function ContextualTaskLinkified({ children }: { children: ReactNode }) {
   const { taskMap } = useContext(MarkdownRenderContext);
@@ -414,12 +434,12 @@ const MARKDOWN_COMPONENTS: Components = {
   strong: ({ node: _node, children, ...props }) => <strong {...props}><ContextualTaskLinkified>{children}</ContextualTaskLinkified></strong>,
   em: ({ node: _node, children, ...props }) => <em {...props}><ContextualTaskLinkified>{children}</ContextualTaskLinkified></em>,
   del: ({ node: _node, children, ...props }) => <del {...props}><ContextualTaskLinkified>{children}</ContextualTaskLinkified></del>,
-  h1: ({ node: _node, children, ...props }) => <h1 {...props}><ContextualTaskLinkified>{children}</ContextualTaskLinkified></h1>,
-  h2: ({ node: _node, children, ...props }) => <h2 {...props}><ContextualTaskLinkified>{children}</ContextualTaskLinkified></h2>,
-  h3: ({ node: _node, children, ...props }) => <h3 {...props}><ContextualTaskLinkified>{children}</ContextualTaskLinkified></h3>,
-  h4: ({ node: _node, children, ...props }) => <h4 {...props}><ContextualTaskLinkified>{children}</ContextualTaskLinkified></h4>,
-  h5: ({ node: _node, children, ...props }) => <h5 {...props}><ContextualTaskLinkified>{children}</ContextualTaskLinkified></h5>,
-  h6: ({ node: _node, children, ...props }) => <h6 {...props}><ContextualTaskLinkified>{children}</ContextualTaskLinkified></h6>,
+  h1: ({ node: _node, children, ...props }) => <ContextualHeading level={1} {...props}>{children}</ContextualHeading>,
+  h2: ({ node: _node, children, ...props }) => <ContextualHeading level={2} {...props}>{children}</ContextualHeading>,
+  h3: ({ node: _node, children, ...props }) => <ContextualHeading level={3} {...props}>{children}</ContextualHeading>,
+  h4: ({ node: _node, children, ...props }) => <ContextualHeading level={4} {...props}>{children}</ContextualHeading>,
+  h5: ({ node: _node, children, ...props }) => <ContextualHeading level={5} {...props}>{children}</ContextualHeading>,
+  h6: ({ node: _node, children, ...props }) => <ContextualHeading level={6} {...props}>{children}</ContextualHeading>,
   code: ({ node: _node, children, ...props }) => <ContextualInlineCode {...props}>{children}</ContextualInlineCode>,
   pre: ContextualPre,
   a: ContextualAnchor,
@@ -434,16 +454,18 @@ function MarkdownView({
   projectId,
   files,
   taskMap,
+  headingAnchorPrefix,
 }: {
   text: string | null | undefined;
   className?: string;
   projectId?: string;
   files?: readonly ProjectFileSummary[];
   taskMap: ReadonlyMap<string, Task>;
+  headingAnchorPrefix?: string;
 }) {
   const renderCtx = useMemo<MarkdownRenderContextValue>(
-    () => ({ projectId, files, taskMap }),
-    [projectId, files, taskMap],
+    () => ({ projectId, files, taskMap, headingAnchorPrefix }),
+    [projectId, files, taskMap, headingAnchorPrefix],
   );
 
   return (
@@ -468,11 +490,13 @@ function MarkdownWithTasks({
   className,
   projectId,
   files,
+  headingAnchorPrefix,
 }: {
   text: string | null | undefined;
   className?: string;
   projectId?: string;
   files?: readonly ProjectFileSummary[];
+  headingAnchorPrefix?: string;
 }) {
   // Subscribe passively to the tasks cache populated by Shell without issuing new requests.
   const { data } = useQuery({
@@ -491,7 +515,7 @@ function MarkdownWithTasks({
     return map;
   }, [data?.tasks, data?.children]);
 
-  return <MarkdownView text={text} className={className} projectId={projectId} files={files} taskMap={taskMap} />;
+  return <MarkdownView text={text} className={className} projectId={projectId} files={files} taskMap={taskMap} headingAnchorPrefix={headingAnchorPrefix} />;
 }
 
 export function Markdown({
@@ -499,15 +523,17 @@ export function Markdown({
   className,
   projectId,
   files,
+  headingAnchorPrefix,
 }: {
   text: string | null | undefined;
   className?: string;
   projectId?: string;
   files?: readonly ProjectFileSummary[];
+  headingAnchorPrefix?: string;
 }) {
   const client = useContext(QueryClientContext);
   if (client) {
-    return <MarkdownWithTasks text={text} className={className} projectId={projectId} files={files} />;
+    return <MarkdownWithTasks text={text} className={className} projectId={projectId} files={files} headingAnchorPrefix={headingAnchorPrefix} />;
   }
-  return <MarkdownView text={text} className={className} projectId={projectId} files={files} taskMap={EMPTY_TASK_MAP} />;
+  return <MarkdownView text={text} className={className} projectId={projectId} files={files} taskMap={EMPTY_TASK_MAP} headingAnchorPrefix={headingAnchorPrefix} />;
 }

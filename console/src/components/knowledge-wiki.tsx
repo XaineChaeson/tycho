@@ -1,21 +1,52 @@
-// Git-backed Domain LLM Wiki management panel (Knowledge › Domain Wiki tab):
-// - Register/unregister Git Wiki vaults, trigger commit-pinned sync, run incremental lint
-// - Full-text search via SQLite FTS5, browse indexed pages with frontmatter/backlinks/locked-sections
-// - Manage explicit per-project grants (optional pinned commit & can_propose permission)
-// - Review, approve (commits directly into Git), or reject pending Wiki update proposals
+// Git-backed Domain LLM Wiki workspace (Knowledge › Domain Wiki tab):
+// Redesigned under editorial docs-architect ergonomics:
+// - Compact top bar with multi-vault switcher + Host global patrol status (no empty left rail)
+// - Unified single-frame workspace with sub-views (Docs / Access & Grants / Proposals / Patrol & Repo)
+// - Two/three-pane documentation reader: semantic layered folder tree with CJK-safe hierarchy +
+//   single-H1 editorial Markdown canvas + sticky in-page H2/H3 TOC + clickable wiki links/backlinks
+// - Two-level visibility (vault-wide default read-only + optional directory path prefix scoping)
+// - Built-in Host-level zero-token periodic patrol status & on-demand trigger
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BookOpen, Check, CloudUpload, GitCommitHorizontal, Link2, Lock, Plus, RefreshCw, Search, ShieldCheck, Trash2, X } from 'lucide-react';
-import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
+  BookOpen,
+  Check,
+  ChevronRight,
+  Clock,
+  CloudUpload,
+  Copy,
+  FileText,
+  Folder,
+  GitBranch,
+  GitCommitHorizontal,
+  Globe,
+  Link2,
+  Lock,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings2,
+  ShieldCheck,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
+import { Link } from 'react-router';
+import {
+  WIKI_DEFAULT_ACCESS_LABELS,
   WIKI_PAGE_STATUS_LABELS,
   WIKI_PROPOSAL_STATUS_LABELS,
+  extractWikiHeadings,
+  stripDuplicateLeadingH1,
+  wikiCitation,
+  type WikiDefaultAccess,
   type WikiLintReport,
   type WikiPage,
+  type WikiPatrolReport,
   type WikiProposal,
 } from '@shared/wiki.ts';
-import { Card, Empty, Field, Mono, Note, PRE, Problem, Rows, SectionTitle, Time } from '@/components/bits';
+import { Empty, Field, Mono, Note, PRE, Problem, Rows, Time } from '@/components/bits';
 import { Markdown } from '@/components/markdown';
-import { PageLead } from '@/components/page';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox, Choice } from '@/components/ui/checkbox';
@@ -28,6 +59,8 @@ import { PAGE, WIKI, wikiQuery } from '@/lib/queries';
 import type { WikiPageDetail, WikiSearchHit, WikiVaultSummary } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
+type WorkspaceTab = 'docs' | 'access' | 'proposals' | 'patrol';
+
 const STATUS_TONE: Record<string, 'success' | 'waiting' | 'failed' | 'plain' | 'ended'> = {
   active: 'success',
   draft: 'plain',
@@ -39,6 +72,107 @@ const STATUS_TONE: Record<string, 'success' | 'waiting' | 'failed' | 'plain' | '
   stale: 'failed',
 };
 
+interface FolderGroup {
+  key: string;
+  label: string;
+  order: number;
+  pages: WikiPage[];
+}
+
+function pageSlugName(path: string): string {
+  const name = path.split('/').pop() ?? path;
+  return name.replace(/\.md$/i, '');
+}
+
+function parsePrefixText(raw: string): string[] {
+  return raw
+    .split(/[,\n;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function togglePrefixInText(raw: string, prefix: string): string {
+  const current = parsePrefixText(raw);
+  const exists = current.includes(prefix);
+  const next = exists ? current.filter((p) => p !== prefix) : [...current, prefix];
+  return next.join(', ');
+}
+
+function detectFolderPrefixes(pages: readonly WikiPage[]): string[] {
+  const set = new Set<string>();
+  for (const p of pages) {
+    const segs = p.path.split('/');
+    if (segs.length <= 1) continue;
+    if (segs[0] === 'domains' && segs.length >= 3) {
+      set.add(`domains/${segs[1]}/`);
+    } else {
+      set.add(`${segs[0]}/`);
+    }
+  }
+  return [...set].sort();
+}
+
+function groupPagesByLayer(
+  pages: readonly WikiPage[],
+  t: (key: string, params?: Record<string, string | number>) => string,
+): FolderGroup[] {
+  const buckets = new Map<string, FolderGroup>();
+  const ensure = (key: string, label: string, order: number): FolderGroup => {
+    let group = buckets.get(key);
+    if (!group) {
+      group = { key, label, order, pages: [] };
+      buckets.set(key, group);
+    }
+    return group;
+  };
+
+  for (const page of pages) {
+    const segs = page.path.split('/');
+    if (segs.length <= 1) {
+      ensure('__root__', t('know.wiki.groupOverview'), 0).pages.push(page);
+    } else if (segs[0] === 'env') {
+      ensure('env/', t('know.wiki.groupEnv'), 10).pages.push(page);
+    } else if (segs[0] === 'playbooks') {
+      ensure('playbooks/', t('know.wiki.groupPlaybooks'), 20).pages.push(page);
+    } else if (segs[0] === 'domains' && segs.length >= 3) {
+      const dir = `domains/${segs[1]}/`;
+      ensure(dir, t('know.wiki.groupDomain', { dir }), 30).pages.push(page);
+    } else {
+      const dir = `${segs[0]}/`;
+      ensure(dir, t('know.wiki.groupFolder', { dir }), 40).pages.push(page);
+    }
+  }
+
+  const rootRank = (path: string): number => {
+    const low = path.toLowerCase();
+    if (low === 'index.md') return 0;
+    if (low === 'readme.md') return 1;
+    if (low === 'schema.md') return 2;
+    return 10;
+  };
+
+  const ordered = [...buckets.values()].sort((a, b) => a.order - b.order || a.key.localeCompare(b.key));
+  for (const g of ordered) {
+    g.pages.sort((a, b) => {
+      if (g.key === '__root__') {
+        const diff = rootRank(a.path) - rootRank(b.path);
+        if (diff !== 0) return diff;
+      }
+      return a.path.localeCompare(b.path);
+    });
+  }
+  return ordered;
+}
+
+function resolvePageLink(target: string, pages: readonly WikiPage[]): WikiPage | undefined {
+  const norm = target.replace(/\\/g, '/').replace(/\.md$/i, '').replace(/^\/+/, '');
+  return (
+    pages.find((p) => p.page_id === norm)
+    ?? pages.find((p) => p.path.replace(/\.md$/i, '') === norm)
+    ?? pages.find((p) => pageSlugName(p.path) === norm)
+  );
+}
+
 function RegisterVaultSheet({ onCreated, onClose }: { onCreated: (vaultId: string) => void; onClose: () => void }) {
   const { t } = useI18n();
   const nameId = useId();
@@ -46,12 +180,15 @@ function RegisterVaultSheet({ onCreated, onClose }: { onCreated: (vaultId: strin
   const pathId = useId();
   const branchId = useId();
   const descId = useId();
+  const prefixId = useId();
   const [sourceMode, setSourceMode] = useState<'remote' | 'local'>('remote');
   const [name, setName] = useState('');
   const [remoteUrl, setRemoteUrl] = useState('');
   const [repoPath, setRepoPath] = useState('');
   const [autoPush, setAutoPush] = useState(true);
   const [branch, setBranch] = useState('main');
+  const [defaultAccess, setDefaultAccess] = useState<WikiDefaultAccess>('granted_only');
+  const [defaultPrefixes, setDefaultPrefixes] = useState('');
   const [description, setDescription] = useState('');
   const [submitted, setSubmitted] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -85,6 +222,8 @@ function RegisterVaultSheet({ onCreated, onClose }: { onCreated: (vaultId: strin
           ? { remote_url: remoteUrl.trim(), auto_push: autoPush }
           : { repo_path: repoPath.trim() }),
         branch: branch.trim() || 'main',
+        default_access: defaultAccess,
+        ...(defaultAccess === 'all_projects' ? { default_path_prefixes: parsePrefixText(defaultPrefixes) } : {}),
         description: description.trim(),
       });
       onCreated(answer.vault.id);
@@ -112,7 +251,7 @@ function RegisterVaultSheet({ onCreated, onClose }: { onCreated: (vaultId: strin
         )}
       >
         <form id="wiki-register-form" noValidate onSubmit={(e) => void handleSubmit(e)} className="grid grid-cols-1 gap-4">
-          <div role="tablist" aria-label={t('know.wiki.createTitle')} className="inline-flex rounded-lg border border-border bg-surface p-0.5 text-xs">
+          <div role="tablist" aria-label={t('know.wiki.createTitle')} className="inline-flex rounded-lg border border-border bg-muted p-0.5 text-xs">
             <button
               type="button"
               role="tab"
@@ -120,7 +259,7 @@ function RegisterVaultSheet({ onCreated, onClose }: { onCreated: (vaultId: strin
               onClick={() => { setSourceMode('remote'); setError(null); }}
               className={cn(
                 'flex-1 rounded-md px-3 py-1.5 font-medium transition-colors',
-                sourceMode === 'remote' ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground',
+                sourceMode === 'remote' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground',
               )}
             >
               {t('know.wiki.sourceModeGithub')}
@@ -132,7 +271,7 @@ function RegisterVaultSheet({ onCreated, onClose }: { onCreated: (vaultId: strin
               onClick={() => { setSourceMode('local'); setError(null); }}
               className={cn(
                 'flex-1 rounded-md px-3 py-1.5 font-medium transition-colors',
-                sourceMode === 'local' ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground',
+                sourceMode === 'local' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground',
               )}
             >
               {t('know.wiki.sourceModeLocal')}
@@ -191,6 +330,44 @@ function RegisterVaultSheet({ onCreated, onClose }: { onCreated: (vaultId: strin
               onChange={(e) => setBranch(e.target.value)}
             />
           </Field>
+
+          <fieldset className="grid gap-2 rounded-lg border border-border bg-raised/40 p-3">
+            <legend className="px-1 text-xs font-medium text-foreground">{t('know.wiki.accessPolicyTitle')}</legend>
+            <div className="flex flex-wrap gap-3 text-xs">
+              <label className="inline-flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="radio"
+                  name="create-wiki-default-access"
+                  checked={defaultAccess === 'granted_only'}
+                  disabled={busy}
+                  onChange={() => setDefaultAccess('granted_only')}
+                />
+                <span>{t('know.wiki.accessModeGrantedOnly')}</span>
+              </label>
+              <label className="inline-flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="radio"
+                  name="create-wiki-default-access"
+                  checked={defaultAccess === 'all_projects'}
+                  disabled={busy}
+                  onChange={() => setDefaultAccess('all_projects')}
+                />
+                <span>{t('know.wiki.accessModeAllProjects')}</span>
+              </label>
+            </div>
+            {defaultAccess === 'all_projects' ? (
+              <Field label={t('know.wiki.accessDefaultPrefixesLabel')} htmlFor={prefixId} hint={t('know.wiki.accessDefaultPrefixesHint')}>
+                <Input
+                  id={prefixId}
+                  placeholder={t('know.wiki.accessDefaultPrefixesPlaceholder')}
+                  value={defaultPrefixes}
+                  disabled={busy}
+                  onChange={(e) => setDefaultPrefixes(e.target.value)}
+                />
+              </Field>
+            ) : null}
+          </fieldset>
+
           <Field label={t('know.wiki.fieldDesc')} htmlFor={descId}>
             <Textarea
               id={descId}
@@ -208,139 +385,328 @@ function RegisterVaultSheet({ onCreated, onClose }: { onCreated: (vaultId: strin
   );
 }
 
-function VaultGrantsCard({
+function VaultAccessPanel({
   vault,
   projects,
+  detectedPrefixes,
   onChanged,
+  onNotice,
 }: {
   vault: WikiVaultSummary;
   projects: readonly { id: string; name: string }[];
+  detectedPrefixes: readonly string[];
   onChanged: () => void;
+  onNotice: (msg: string) => void;
 }) {
   const { t } = useI18n();
+  const defaultPrefixId = useId();
   const projectSelectId = useId();
+  const grantPrefixId = useId();
   const commitInputId = useId();
+
+  const [defaultAccess, setDefaultAccess] = useState<WikiDefaultAccess>(vault.default_access ?? 'granted_only');
+  const [defaultPrefixes, setDefaultPrefixes] = useState((vault.default_path_prefixes ?? []).join(', '));
+  const [policyBusy, setPolicyBusy] = useState(false);
+  const [policyError, setPolicyError] = useState<string | null>(null);
+
   const [projectId, setProjectId] = useState('');
+  const [grantPrefixes, setGrantPrefixes] = useState('');
   const [pinnedCommit, setPinnedCommit] = useState('');
   const [canPropose, setCanPropose] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [grantBusy, setGrantBusy] = useState(false);
+  const [grantError, setGrantError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDefaultAccess(vault.default_access ?? 'granted_only');
+    setDefaultPrefixes((vault.default_path_prefixes ?? []).join(', '));
+    setPolicyError(null);
+  }, [vault.id, vault.default_access, vault.default_path_prefixes]);
 
   const projectName = (id: string) => projects.find((p) => p.id === id)?.name ?? id;
+
+  async function savePolicy(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    setPolicyBusy(true);
+    setPolicyError(null);
+    try {
+      await patch(`/api/wiki/vaults/${encodeURIComponent(vault.id)}`, {
+        default_access: defaultAccess,
+        default_path_prefixes: defaultAccess === 'all_projects' ? parsePrefixText(defaultPrefixes) : [],
+      });
+      onNotice(t('know.wiki.accessSavedNotice'));
+      onChanged();
+    } catch (err) {
+      setPolicyError(messageOf(err));
+    } finally {
+      setPolicyBusy(false);
+    }
+  }
 
   async function saveGrant(event: FormEvent): Promise<void> {
     event.preventDefault();
     if (!projectId) {
-      setError(t('know.wiki.grantProjectPlaceholder'));
+      setGrantError(t('know.wiki.grantProjectPlaceholder'));
       return;
     }
-    setBusy(true);
-    setError(null);
+    setGrantBusy(true);
+    setGrantError(null);
     try {
       await post(`/api/wiki/vaults/${encodeURIComponent(vault.id)}/grants`, {
         project_id: projectId,
-        ...(pinnedCommit.trim() ? { pinned_commit: pinnedCommit.trim() } : { pinned_commit: null }),
+        pinned_commit: pinnedCommit.trim() ? pinnedCommit.trim() : null,
         can_propose: canPropose,
+        path_prefixes: parsePrefixText(grantPrefixes),
       });
       setProjectId('');
+      setGrantPrefixes('');
       setPinnedCommit('');
       setCanPropose(false);
       onChanged();
     } catch (err) {
-      setError(messageOf(err));
+      setGrantError(messageOf(err));
     } finally {
-      setBusy(false);
+      setGrantBusy(false);
     }
   }
 
   async function revoke(pid: string): Promise<void> {
-    setBusy(true);
-    setError(null);
+    setGrantBusy(true);
+    setGrantError(null);
     try {
       await del(`/api/wiki/vaults/${encodeURIComponent(vault.id)}/grants/${encodeURIComponent(pid)}`);
       onChanged();
     } catch (err) {
-      setError(messageOf(err));
+      setGrantError(messageOf(err));
     } finally {
-      setBusy(false);
+      setGrantBusy(false);
     }
   }
 
   return (
-    <Card className="grid gap-3 p-4">
-      <div>
-        <h3 className="text-sm font-semibold">{t('know.wiki.grantsTitle')}</h3>
-        <Note className="mt-0.5 text-xs">{t('know.wiki.grantsHint')}</Note>
-      </div>
+    <div className="grid max-w-4xl gap-8 p-5 sm:p-6">
+      <section aria-label={t('know.wiki.accessPolicyTitle')} className="grid gap-3.5">
+        <div>
+          <h3 className="text-sm font-semibold text-foreground">{t('know.wiki.accessPolicyTitle')}</h3>
+          <Note className="mt-0.5 text-xs">{t('know.wiki.accessPolicyDesc')}</Note>
+        </div>
 
-      {vault.grants.length > 0 ? (
-        <Rows>
-          <ul className="divide-y divide-border">
-            {vault.grants.map((grant) => (
-              <li key={grant.project_id} className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs">
-                <span className="font-medium text-foreground">{projectName(grant.project_id)}</span>
-                <Badge tone={grant.can_propose ? 'waiting' : 'plain'}>
-                  {grant.can_propose ? t('know.wiki.grantCanProposeBadge') : t('know.wiki.grantReadOnly')}
-                </Badge>
-                {grant.pinned_commit ? (
-                  <Mono className="text-[11px]">{grant.pinned_commit.slice(0, 8)}</Mono>
-                ) : null}
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  className="ml-auto h-7 text-xs"
-                  disabled={busy}
-                  onClick={() => void revoke(grant.project_id)}
-                >
-                  {t('know.wiki.grantRevoke')}
-                </Button>
-              </li>
-            ))}
-          </ul>
-        </Rows>
-      ) : (
-        <Note className="text-xs">{t('know.wiki.noGrants')}</Note>
-      )}
-
-      {projects.length > 0 ? (
-        <form onSubmit={(e) => void saveGrant(e)} className="grid gap-3 border-t border-border/70 pt-3">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <Field label={t('know.wiki.grantProjectLabel')} htmlFor={projectSelectId}>
-              <Select
-                id={projectSelectId}
-                wrapperClassName="flex"
-                value={projectId}
-                disabled={busy}
-                onChange={(e) => setProjectId(e.target.value)}
-              >
-                <Option value="">{t('know.wiki.grantProjectPlaceholder')}</Option>
-                {projects.map((p) => <Option key={p.id} value={p.id}>{p.name}</Option>)}
-              </Select>
-            </Field>
-            <Field label={t('know.wiki.grantCommitLabel')} htmlFor={commitInputId}>
-              <Input
-                id={commitInputId}
-                placeholder={t('know.wiki.grantCommitPlaceholder')}
-                value={pinnedCommit}
-                disabled={busy}
-                onChange={(e) => setPinnedCommit(e.target.value)}
+        <form onSubmit={(e) => void savePolicy(e)} className="grid gap-3.5 rounded-lg border border-border bg-raised/35 p-4">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <label
+              className={cn(
+                'flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 text-xs transition-colors',
+                defaultAccess === 'granted_only'
+                  ? 'border-brand-border bg-brand-soft/45'
+                  : 'border-border bg-background hover:bg-hover/50',
+              )}
+            >
+              <input
+                type="radio"
+                name="vault-default-access"
+                className="mt-0.5"
+                checked={defaultAccess === 'granted_only'}
+                disabled={policyBusy}
+                onChange={() => setDefaultAccess('granted_only')}
               />
-            </Field>
+              <span className="grid gap-0.5">
+                <span className="font-semibold text-foreground">{t('know.wiki.accessModeGrantedOnly')}</span>
+                <span className="text-muted-foreground">{t('know.wiki.grantsHint')}</span>
+              </span>
+            </label>
+            <label
+              className={cn(
+                'flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 text-xs transition-colors',
+                defaultAccess === 'all_projects'
+                  ? 'border-brand-border bg-brand-soft/45'
+                  : 'border-border bg-background hover:bg-hover/50',
+              )}
+            >
+              <input
+                type="radio"
+                name="vault-default-access"
+                className="mt-0.5"
+                checked={defaultAccess === 'all_projects'}
+                disabled={policyBusy}
+                onChange={() => setDefaultAccess('all_projects')}
+              />
+              <span className="grid gap-0.5">
+                <span className="font-semibold text-foreground">{t('know.wiki.accessModeAllProjects')}</span>
+                <span className="text-muted-foreground">{t('know.wiki.accessDefaultPrefixesHint')}</span>
+              </span>
+            </label>
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Choice>
-              <Checkbox checked={canPropose} disabled={busy} onChange={(e) => setCanPropose(e.target.checked)} />
-              {t('know.wiki.grantCanPropose')}
-            </Choice>
-            <Button type="submit" size="sm" variant="primary" disabled={busy}>
-              {t('know.wiki.grantSubmit')}
+
+          {defaultAccess === 'all_projects' ? (
+            <div className="grid gap-2">
+              <Field label={t('know.wiki.accessDefaultPrefixesLabel')} htmlFor={defaultPrefixId}>
+                <Input
+                  id={defaultPrefixId}
+                  placeholder={t('know.wiki.accessDefaultPrefixesPlaceholder')}
+                  value={defaultPrefixes}
+                  disabled={policyBusy}
+                  onChange={(e) => setDefaultPrefixes(e.target.value)}
+                />
+              </Field>
+              {detectedPrefixes.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {detectedPrefixes.map((prefix) => {
+                    const selected = parsePrefixText(defaultPrefixes).includes(prefix);
+                    return (
+                      <button
+                        key={prefix}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => setDefaultPrefixes((prev) => togglePrefixInText(prev, prefix))}
+                        className={cn(
+                          'rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors',
+                          selected
+                            ? 'border-brand-border bg-brand-soft text-brand-foreground'
+                            : 'border-border bg-background text-muted-foreground hover:bg-hover/60 hover:text-foreground',
+                        )}
+                      >
+                        {prefix}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div className="flex items-center justify-end">
+            <Button type="submit" size="sm" variant="primary" disabled={policyBusy}>
+              {t('know.wiki.accessSaveBtn')}
             </Button>
           </div>
-          {error ? <Problem role="alert" className="text-xs">{error}</Problem> : null}
+          {policyError ? <Problem role="alert" className="text-xs">{policyError}</Problem> : null}
         </form>
-      ) : null}
-    </Card>
+      </section>
+
+      <section aria-label={t('know.wiki.grantsTitle')} className="grid gap-3.5">
+        <div>
+          <h3 className="text-sm font-semibold text-foreground">{t('know.wiki.grantsTitle')}</h3>
+          <Note className="mt-0.5 text-xs">{t('know.wiki.grantPrefixesHint')}</Note>
+        </div>
+
+        {vault.grants.length > 0 ? (
+          <Rows>
+            <ul className="divide-y divide-border">
+              {vault.grants.map((grant) => (
+                <li key={grant.project_id} className="flex flex-wrap items-center gap-2 px-3.5 py-2.5 text-xs">
+                  <span className="font-semibold text-foreground">{projectName(grant.project_id)}</span>
+                  <Badge tone={grant.can_propose ? 'waiting' : 'plain'}>
+                    {grant.can_propose ? t('know.wiki.grantCanProposeBadge') : t('know.wiki.grantReadOnly')}
+                  </Badge>
+                  {grant.path_prefixes && grant.path_prefixes.length > 0 ? (
+                    grant.path_prefixes.map((prefix) => (
+                      <Mono key={prefix} className="text-[11px]">{prefix}</Mono>
+                    ))
+                  ) : (
+                    <span className="text-muted-foreground">{t('know.wiki.allDirectories')}</span>
+                  )}
+                  {grant.pinned_commit ? (
+                    <Mono className="text-[11px]">{`@${grant.pinned_commit.slice(0, 8)}`}</Mono>
+                  ) : null}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="ml-auto h-7 text-xs"
+                    disabled={grantBusy}
+                    onClick={() => void revoke(grant.project_id)}
+                  >
+                    {t('know.wiki.grantRevoke')}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </Rows>
+        ) : (
+          <Note className="text-xs">{t('know.wiki.noGrants')}</Note>
+        )}
+
+        {projects.length > 0 ? (
+          <form onSubmit={(e) => void saveGrant(e)} className="grid gap-3 rounded-lg border border-border bg-raised/35 p-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field label={t('know.wiki.grantProjectLabel')} htmlFor={projectSelectId}>
+                <Select
+                  id={projectSelectId}
+                  wrapperClassName="flex"
+                  value={projectId}
+                  disabled={grantBusy}
+                  onChange={(e) => {
+                    const nextPid = e.target.value;
+                    setProjectId(nextPid);
+                    const existing = vault.grants.find((g) => g.project_id === nextPid);
+                    if (existing) {
+                      setGrantPrefixes((existing.path_prefixes ?? []).join(', '));
+                      setPinnedCommit(existing.pinned_commit ?? '');
+                      setCanPropose(existing.can_propose);
+                    }
+                  }}
+                >
+                  <Option value="">{t('know.wiki.grantProjectPlaceholder')}</Option>
+                  {projects.map((p) => <Option key={p.id} value={p.id}>{p.name}</Option>)}
+                </Select>
+              </Field>
+              <Field label={t('know.wiki.grantCommitLabel')} htmlFor={commitInputId}>
+                <Input
+                  id={commitInputId}
+                  placeholder={t('know.wiki.grantCommitPlaceholder')}
+                  value={pinnedCommit}
+                  disabled={grantBusy}
+                  onChange={(e) => setPinnedCommit(e.target.value)}
+                />
+              </Field>
+            </div>
+            <div className="grid gap-2">
+              <Field label={t('know.wiki.grantPrefixesLabel')} htmlFor={grantPrefixId}>
+                <Input
+                  id={grantPrefixId}
+                  placeholder={t('know.wiki.grantPrefixesPlaceholder')}
+                  value={grantPrefixes}
+                  disabled={grantBusy}
+                  onChange={(e) => setGrantPrefixes(e.target.value)}
+                />
+              </Field>
+              {detectedPrefixes.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {detectedPrefixes.map((prefix) => {
+                    const selected = parsePrefixText(grantPrefixes).includes(prefix);
+                    return (
+                      <button
+                        key={prefix}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => setGrantPrefixes((prev) => togglePrefixInText(prev, prefix))}
+                        className={cn(
+                          'rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors',
+                          selected
+                            ? 'border-brand-border bg-brand-soft text-brand-foreground'
+                            : 'border-border bg-background text-muted-foreground hover:bg-hover/60 hover:text-foreground',
+                        )}
+                      >
+                        {prefix}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <Choice>
+                <Checkbox checked={canPropose} disabled={grantBusy} onChange={(e) => setCanPropose(e.target.checked)} />
+                {t('know.wiki.grantCanPropose')}
+              </Choice>
+              <Button type="submit" size="sm" variant="primary" disabled={grantBusy}>
+                {t('know.wiki.grantSubmit')}
+              </Button>
+            </div>
+            {grantError ? <Problem role="alert" className="text-xs">{grantError}</Problem> : null}
+          </form>
+        ) : null}
+      </section>
+    </div>
   );
 }
 
@@ -363,10 +729,13 @@ function WikiProposalRow({
     setBusy(true);
     setError(null);
     try {
-      const answer = await post<{ proposal: WikiProposal; pushed?: boolean; push_error?: string }>(`/api/wiki/proposals/${encodeURIComponent(proposal.id)}/decide`, {
-        action,
-        ...(action === 'reject' && reason.trim() ? { reason: reason.trim() } : {}),
-      });
+      const answer = await post<{ proposal: WikiProposal; pushed?: boolean; push_error?: string }>(
+        `/api/wiki/proposals/${encodeURIComponent(proposal.id)}/decide`,
+        {
+          action,
+          ...(action === 'reject' && reason.trim() ? { reason: reason.trim() } : {}),
+        },
+      );
       const shortCommit = (answer.proposal.applied_commit ?? '').slice(0, 8);
       onDecided(
         action === 'approve'
@@ -385,7 +754,7 @@ function WikiProposalRow({
   }
 
   return (
-    <li className="grid gap-2 px-3.5 py-3 text-xs">
+    <li className="grid gap-2 px-4 py-3.5 text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone={STATUS_TONE[proposal.status] ?? 'plain'}>
           {WIKI_PROPOSAL_STATUS_LABELS[proposal.status] ?? proposal.status}
@@ -445,25 +814,30 @@ function WikiProposalRow({
 export function KnowledgeWikiPanel() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
+  const headingPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const { data, isPending, error } = useQuery(wikiQuery);
   const [selectedVaultId, setSelectedVaultId] = useState<string | null>(null);
   const [selectedPageId, setSelectedPageId] = useState<string | null>(null);
+  const [subTab, setSubTab] = useState<WorkspaceTab>('docs');
   const [creating, setCreating] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<WikiVaultSummary | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [pushing, setPushing] = useState(false);
   const [togglingPush, setTogglingPush] = useState(false);
   const [linting, setLinting] = useState(false);
+  const [patrolling, setPatrolling] = useState(false);
   const [lintReport, setLintReport] = useState<WikiLintReport | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [searchInput, setSearchInput] = useState('');
   const [searchHits, setSearchHits] = useState<WikiSearchHit[] | null>(null);
   const [searching, setSearching] = useState(false);
+  const [copiedCite, setCopiedCite] = useState(false);
 
   const vaults = data?.vaults ?? [];
   const projects = data?.projects ?? [];
   const proposals = data?.proposals ?? [];
+  const patrolConfig = data?.patrol;
 
   useEffect(() => {
     if (vaults.length === 0) {
@@ -483,10 +857,15 @@ export function KnowledgeWikiPanel() {
     queryFn: () => api<{ pages: WikiPage[] }>(`/api/wiki/vaults/${encodeURIComponent(activeVault!.id)}/pages`),
   });
   const pages = pagesQuery.data?.pages ?? [];
+  const folderGroups = useMemo(() => groupPagesByLayer(pages, t), [pages, t]);
+  const detectedPrefixes = useMemo(() => detectFolderPrefixes(pages), [pages]);
 
   useEffect(() => {
     setLintReport(null);
+    setSearchHits(null);
+    setSearchInput('');
     setSelectedPageId(null);
+    setSubTab('docs');
   }, [activeVault?.id]);
 
   useEffect(() => {
@@ -495,9 +874,10 @@ export function KnowledgeWikiPanel() {
       return;
     }
     if (!selectedPageId || !pages.some((p) => p.page_id === selectedPageId)) {
-      setSelectedPageId(pages[0]!.page_id);
+      const firstOrdered = folderGroups[0]?.pages[0]?.page_id ?? pages[0]!.page_id;
+      setSelectedPageId(firstOrdered);
     }
-  }, [pages, selectedPageId]);
+  }, [pages, folderGroups, selectedPageId]);
 
   const pageDetailQuery = useQuery({
     queryKey: [PAGE, 'wiki-page-detail', activeVault?.id, selectedPageId],
@@ -507,10 +887,26 @@ export function KnowledgeWikiPanel() {
     ),
   });
 
+  const detail = pageDetailQuery.data ?? null;
+  const displayBody = useMemo(
+    () => (detail ? stripDuplicateLeadingH1(detail.title, detail.body) : ''),
+    [detail],
+  );
+  const tocHeadings = useMemo(
+    () => (displayBody ? extractWikiHeadings(displayBody) : []),
+    [displayBody],
+  );
+
   const vaultProposals = useMemo(
     () => (activeVault ? proposals.filter((p) => p.vault_id === activeVault.id) : proposals),
     [proposals, activeVault],
   );
+  const pendingProposalCount = useMemo(
+    () => vaultProposals.filter((p) => p.status === 'pending').length,
+    [vaultProposals],
+  );
+
+  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
   const refreshAll = () => {
     void queryClient.invalidateQueries({ queryKey: WIKI });
@@ -591,6 +987,36 @@ export function KnowledgeWikiPanel() {
     }
   }
 
+  async function handlePatrol(vaultId?: string): Promise<void> {
+    setPatrolling(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const report = await post<WikiPatrolReport>('/api/wiki/patrol', vaultId ? { vault_id: vaultId } : {});
+      if (activeVault) {
+        const match = report.vaults.find((v) => v.vault_id === activeVault.id);
+        if (match) {
+          setLintReport({
+            vault_id: match.vault_id,
+            commit_sha: match.commit,
+            checked_pages: match.checked_pages,
+            issues: match.issues,
+          });
+        }
+      }
+      setNotice(
+        report.total_issues === 0
+          ? t('know.wiki.patrolDoneClean', { vaults: report.vaults.length })
+          : t('know.wiki.patrolDoneIssues', { vaults: report.vaults.length, issues: report.total_issues }),
+      );
+      refreshAll();
+    } catch (err) {
+      setActionError(messageOf(err));
+    } finally {
+      setPatrolling(false);
+    }
+  }
+
   async function handleSearch(event: FormEvent): Promise<void> {
     event.preventDefault();
     const q = searchInput.trim();
@@ -605,6 +1031,7 @@ export function KnowledgeWikiPanel() {
       if (activeVault) qs.set('vault_id', activeVault.id);
       const res = await api<{ hits: WikiSearchHit[] }>(`/api/wiki/search?${qs.toString()}`);
       setSearchHits(res.hits);
+      setSubTab('docs');
     } catch (err) {
       setActionError(messageOf(err));
     } finally {
@@ -623,6 +1050,26 @@ export function KnowledgeWikiPanel() {
     }
   }
 
+  function jumpToPage(pageId: string): void {
+    setSelectedPageId(pageId);
+    setSubTab('docs');
+  }
+
+  function handleCopyCitation(uri: string): void {
+    void navigator.clipboard?.writeText(uri).then(() => {
+      setCopiedCite(true);
+      window.setTimeout(() => setCopiedCite(false), 1800);
+    }).catch(() => {});
+  }
+
+  function patrolScheduleLabel(): string {
+    const ms = patrolConfig?.interval_ms;
+    if (ms === undefined) return t('know.wiki.patrolBarEveryHours', { hours: 6 });
+    if (ms <= 0) return t('know.wiki.patrolBarOff');
+    if (ms >= 3_600_000) return t('know.wiki.patrolBarEveryHours', { hours: Math.round(ms / 3_600_000) });
+    return t('know.wiki.patrolBarEveryMinutes', { minutes: Math.max(1, Math.round(ms / 60_000)) });
+  }
+
   if (isPending) {
     return <Note>{t('common.loading')}</Note>;
   }
@@ -630,18 +1077,73 @@ export function KnowledgeWikiPanel() {
     return <Problem role="alert">{error.message}</Problem>;
   }
 
+  const activeIssueCount = lintReport
+    ? lintReport.issues.length + (activeVault?.sync_error ? 1 : 0) + (activeVault?.push_error ? 1 : 0)
+    : (activeVault?.last_patrol_issues ?? 0) + (activeVault?.sync_error || activeVault?.push_error ? (activeVault?.last_patrol_issues ? 0 : 1) : 0);
+
   return (
-    <div className="grid grid-cols-1 gap-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <PageLead className="mb-0">{t('know.wiki.lead')}</PageLead>
-        <Button type="button" size="sm" variant="primary" onClick={() => setCreating(true)}>
-          <Plus className="size-4" aria-hidden="true" />
-          {t('know.wiki.addVaultBtn')}
-        </Button>
+    <div className="grid grid-cols-1 gap-4">
+      {/* Compact single-row workspace toolbar: Vault switcher + Host global patrol + Add Vault */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {vaults.length > 1 ? (
+            <nav aria-label={t('know.wiki.vaultsAria')} className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-border bg-raised/60 p-0.5">
+              {vaults.map((vault) => {
+                const active = activeVault?.id === vault.id;
+                return (
+                  <button
+                    key={vault.id}
+                    type="button"
+                    aria-current={active ? 'true' : undefined}
+                    onClick={() => setSelectedVaultId(vault.id)}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                      active
+                        ? 'bg-background text-foreground shadow-xs'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    <BookOpen className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                    <span className="max-w-[20ch] truncate">{vault.name}</span>
+                    <span className="text-[11px] text-faint tabular-nums">{vault.page_count}</span>
+                    {vault.pending_proposals > 0 ? (
+                      <span className="size-1.5 rounded-full bg-waiting" aria-hidden="true" />
+                    ) : null}
+                    {vault.last_patrol_issues > 0 ? (
+                      <span className="size-1.5 rounded-full bg-failed" aria-hidden="true" />
+                    ) : null}
+                  </button>
+                );
+              })}
+            </nav>
+          ) : (
+            <p className="text-xs text-muted-foreground">{t('know.wiki.lead')}</p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/settings"
+            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-raised/60 px-2.5 py-1 text-xs text-muted-foreground no-underline transition-colors hover:bg-hover/70 hover:text-foreground"
+          >
+            <Clock className="size-3.5" aria-hidden="true" />
+            <span>{patrolScheduleLabel()}</span>
+          </Link>
+          {vaults.length > 0 ? (
+            <Button type="button" size="sm" variant="ghost" disabled={patrolling} onClick={() => void handlePatrol()}>
+              <ShieldCheck className={cn('size-3.5', patrolling && 'animate-pulse')} aria-hidden="true" />
+              {patrolling ? t('know.wiki.patrolRunning') : t('know.wiki.patrolRunAllBtn')}
+            </Button>
+          ) : null}
+          <Button type="button" size="sm" variant="primary" onClick={() => setCreating(true)}>
+            <Plus className="size-3.5" aria-hidden="true" />
+            {t('know.wiki.addVaultBtn')}
+          </Button>
+        </div>
       </div>
 
       {notice ? (
-        <div role="status" aria-live="polite" className="flex items-start justify-between gap-2 rounded-lg border border-success-border bg-success-soft px-3.5 py-2.5 text-xs text-success-foreground">
+        <div role="status" aria-live="polite" className="flex items-start justify-between gap-2 rounded-lg border border-success-border bg-success-soft px-3.5 py-2 text-xs text-success-foreground">
           <span className="wrap-anywhere">{notice}</span>
           <Button type="button" size="icon-sm" variant="ghost" aria-label={t('know.dismissNotice')} onClick={() => setNotice(null)}>
             <X className="size-3.5" />
@@ -654,133 +1156,180 @@ export function KnowledgeWikiPanel() {
         <Empty icon={<BookOpen />} title={t('know.wiki.emptyTitle')}>
           {t('know.wiki.emptyBody')}
         </Empty>
-      ) : (
-        <div className="grid grid-cols-1 items-start gap-5 shell:grid-cols-[260px_minmax(0,1fr)]">
-          <aside aria-label={t('know.wiki.vaultsAria')} className="grid gap-3">
-            <Rows>
-              <ul className="divide-y divide-border">
-                {vaults.map((vault) => {
-                  const active = activeVault?.id === vault.id;
-                  return (
-                    <li key={vault.id}>
-                      <button
-                        type="button"
-                        aria-current={active ? 'true' : undefined}
-                        onClick={() => setSelectedVaultId(vault.id)}
+      ) : activeVault ? (
+        /* Unified single-frame Documentation Workspace Shell */
+        <div className="overflow-hidden rounded-xl border border-border bg-background shadow-xs">
+          {/* Workspace Header Strip */}
+          <div className="border-b border-border bg-raised/55 px-4 pt-3.5 sm:px-5">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-base font-semibold tracking-tight text-foreground">{activeVault.name}</h2>
+                  <Badge tone={activeVault.default_access === 'all_projects' ? 'running' : 'plain'}>
+                    {activeVault.default_access === 'all_projects' ? (
+                      <Globe className="mr-1 size-3" aria-hidden="true" />
+                    ) : null}
+                    {WIKI_DEFAULT_ACCESS_LABELS[activeVault.default_access ?? 'granted_only']}
+                  </Badge>
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('patrol')}
+                    className="inline-flex items-center rounded-full focus-visible:outline-2"
+                  >
+                    <Badge tone={activeIssueCount > 0 ? 'waiting' : 'success'}>
+                      {activeIssueCount > 0
+                        ? t('know.wiki.healthIssues', { count: activeIssueCount })
+                        : t('know.wiki.healthClean')}
+                    </Badge>
+                  </button>
+                </div>
+                {activeVault.description ? (
+                  <p className="mt-1 text-xs text-muted-foreground">{activeVault.description}</p>
+                ) : null}
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                  {activeVault.remote_url ? (
+                    <span className="inline-flex items-center gap-1" title={activeVault.remote_url}>
+                      <Mono className="text-[11px]">{activeVault.remote_url}</Mono>
+                    </span>
+                  ) : (
+                    <Mono className="text-[11px]">{activeVault.repo_path}</Mono>
+                  )}
+                  <span className="inline-flex items-center gap-1">
+                    <GitBranch className="size-3" aria-hidden="true" />
+                    <span>{activeVault.branch}</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <GitCommitHorizontal className="size-3.5" aria-hidden="true" />
+                    <Mono className="text-[11px]">{activeVault.published_commit ? activeVault.published_commit.slice(0, 8) : t('know.wiki.unsynced')}</Mono>
+                  </span>
+                  {activeVault.default_access === 'all_projects' && activeVault.default_path_prefixes && activeVault.default_path_prefixes.length > 0 ? (
+                    <span className="inline-flex items-center gap-1">
+                      <Folder className="size-3" aria-hidden="true" />
+                      <Mono className="text-[11px]">{activeVault.default_path_prefixes.join(', ')}</Mono>
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button type="button" size="sm" disabled={syncing} onClick={() => void handleSync(activeVault)}>
+                  <RefreshCw className={cn('size-3.5', syncing && 'animate-spin')} aria-hidden="true" />
+                  {syncing ? t('know.wiki.syncing') : t('know.wiki.syncBtn')}
+                </Button>
+                <Button type="button" size="sm" variant="ghost" disabled={linting} onClick={() => void handleLint(activeVault)}>
+                  <ShieldCheck className="size-3.5" aria-hidden="true" />
+                  {linting ? t('know.wiki.linting') : t('know.wiki.lintBtn')}
+                </Button>
+                {activeVault.remote_url ? (
+                  <>
+                    <Button type="button" size="sm" variant="ghost" disabled={pushing} onClick={() => void handlePush(activeVault)}>
+                      <CloudUpload className="size-3.5" aria-hidden="true" />
+                      {pushing ? t('know.wiki.pushing') : t('know.wiki.pushBtn')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      aria-pressed={activeVault.auto_push}
+                      disabled={togglingPush}
+                      onClick={() => void handleToggleAutoPush(activeVault)}
+                    >
+                      {activeVault.auto_push ? t('know.wiki.autoPushOn') : t('know.wiki.autoPushOff')}
+                    </Button>
+                  </>
+                ) : null}
+              </div>
+            </div>
+
+            {activeVault.sync_error ? <Problem role="alert" className="mb-3 text-xs">{activeVault.sync_error}</Problem> : null}
+            {activeVault.push_error ? <Problem role="alert" className="mb-3 text-xs">{activeVault.push_error}</Problem> : null}
+
+            {lintReport ? (
+              <div role="status" aria-live="polite" className="mb-3 grid gap-2 rounded-lg border border-border bg-background p-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-foreground">
+                    {t('know.wiki.lintTitle', { checked: lintReport.checked_pages })}
+                  </span>
+                  <Button type="button" size="icon-sm" variant="ghost" aria-label={t('know.dismissNotice')} onClick={() => setLintReport(null)}>
+                    <X className="size-3.5" />
+                  </Button>
+                </div>
+                {lintReport.issues.length === 0 ? (
+                  <p className="text-success-foreground">{t('know.wiki.lintClean')}</p>
+                ) : (
+                  <ul className="grid gap-1.5">
+                    {lintReport.issues.map((issue, idx) => (
+                      <li key={`${issue.page_id}:${issue.code}:${idx}`} className="flex flex-wrap items-center gap-2">
+                        <Badge tone={issue.severity === 'error' ? 'failed' : 'waiting'}>
+                          {issue.severity === 'error' ? t('know.wiki.lintSeverityError') : t('know.wiki.lintSeverityWarn')}
+                        </Badge>
+                        <button
+                          type="button"
+                          onClick={() => jumpToPage(issue.page_id)}
+                          className="font-mono text-[11px] text-link underline-offset-2 hover:underline"
+                        >
+                          {issue.path}
+                        </button>
+                        <span className="text-foreground wrap-anywhere">{issue.message}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ) : null}
+
+            {/* Clean Sub-Nav Bar inside the active Vault */}
+            <nav aria-label={t('know.wiki.subnavAria')} className="-mb-px flex gap-1 overflow-x-auto border-t border-border/60 pt-1">
+              {([
+                { id: 'docs', label: t('know.wiki.tabDocs'), count: pages.length, tone: 'plain' as const },
+                { id: 'access', label: t('know.wiki.tabAccess'), count: activeVault.grants.length, tone: 'plain' as const },
+                { id: 'proposals', label: t('know.wiki.tabProposals'), count: pendingProposalCount, tone: 'waiting' as const },
+                { id: 'patrol', label: t('know.wiki.tabPatrol'), count: activeIssueCount, tone: 'waiting' as const },
+              ] as const).map((item) => {
+                const current = subTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-current={current ? 'page' : undefined}
+                    onClick={() => setSubTab(item.id)}
+                    className={cn(
+                      'inline-flex min-h-9 flex-none items-center gap-1.5 border-b-2 px-2.5 text-xs font-medium transition-colors',
+                      current
+                        ? 'border-primary text-foreground'
+                        : 'border-transparent text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    <span>{item.label}</span>
+                    {item.count > 0 ? (
+                      <span
                         className={cn(
-                          'flex w-full flex-col gap-1 px-3.5 py-2.5 text-left transition-colors hover:bg-hover/60',
-                          active && 'bg-brand-soft/45 hover:bg-brand-soft/55',
+                          'rounded-full px-1.5 text-[11px] leading-[17px] tabular-nums',
+                          item.tone === 'waiting'
+                            ? 'bg-waiting-soft font-medium text-waiting-foreground'
+                            : 'bg-muted text-muted-foreground',
                         )}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-sm font-semibold text-foreground">{vault.name}</span>
-                          {vault.pending_proposals > 0 ? (
-                            <Badge tone="waiting">{t('know.wiki.pendingCount', { count: vault.pending_proposals })}</Badge>
-                          ) : null}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-                          <span>{t('know.wiki.pagesCount', { count: vault.page_count })}</span>
-                          <span>·</span>
-                          <Mono className="text-[11px]">{vault.published_commit ? vault.published_commit.slice(0, 8) : t('know.wiki.unsynced')}</Mono>
-                        </div>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </Rows>
-          </aside>
-
-          {activeVault ? (
-            <div className="grid min-w-0 gap-5">
-              <Card className="grid gap-3 p-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <h2 className="text-base font-semibold text-foreground">{activeVault.name}</h2>
-                    {activeVault.description ? <p className="mt-0.5 text-xs text-muted-foreground">{activeVault.description}</p> : null}
-                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                      {activeVault.remote_url ? (
-                        <span className="inline-flex items-center gap-1">
-                          <span>{`${t('know.wiki.remoteLabel')}:`}</span>
-                          <Mono className="text-[11px]">{activeVault.remote_url}</Mono>
-                        </span>
-                      ) : (
-                        <Mono className="text-[11px]">{activeVault.repo_path}</Mono>
-                      )}
-                      <span>{`${t('know.wiki.branchLabel')}: ${activeVault.branch}`}</span>
-                      <span className="inline-flex items-center gap-1">
-                        <GitCommitHorizontal className="size-3.5" aria-hidden="true" />
-                        {`${t('know.wiki.commitLabel')}: `}
-                        <Mono className="text-[11px]">{activeVault.published_commit ? activeVault.published_commit.slice(0, 8) : t('know.wiki.unsynced')}</Mono>
+                        {item.count}
                       </span>
-                      {activeVault.last_pushed_commit ? (
-                        <span className="inline-flex items-center gap-1">
-                          {`${t('know.wiki.pushedCommitLabel')}: `}
-                          <Mono className="text-[11px]">{activeVault.last_pushed_commit.slice(0, 8)}</Mono>
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Button type="button" size="sm" disabled={syncing} onClick={() => void handleSync(activeVault)}>
-                      <RefreshCw className={cn('size-3.5', syncing && 'animate-spin')} aria-hidden="true" />
-                      {syncing ? t('know.wiki.syncing') : t('know.wiki.syncBtn')}
-                    </Button>
-                    {activeVault.remote_url ? (
-                      <>
-                        <Button type="button" size="sm" variant="ghost" disabled={pushing} onClick={() => void handlePush(activeVault)}>
-                          <CloudUpload className="size-3.5" aria-hidden="true" />
-                          {pushing ? t('know.wiki.pushing') : t('know.wiki.pushBtn')}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          aria-pressed={activeVault.auto_push}
-                          disabled={togglingPush}
-                          onClick={() => void handleToggleAutoPush(activeVault)}
-                        >
-                          {activeVault.auto_push ? t('know.wiki.autoPushOn') : t('know.wiki.autoPushOff')}
-                        </Button>
-                      </>
                     ) : null}
-                    <Button type="button" size="sm" variant="ghost" disabled={linting} onClick={() => void handleLint(activeVault)}>
-                      <ShieldCheck className="size-3.5" aria-hidden="true" />
-                      {linting ? t('know.wiki.linting') : t('know.wiki.lintBtn')}
-                    </Button>
-                    <Button type="button" size="sm" variant="danger" onClick={() => setDeleteTarget(activeVault)}>
-                      <Trash2 className="size-3.5" aria-hidden="true" />
-                      {t('know.wiki.deleteVaultBtn')}
-                    </Button>
-                  </div>
-                </div>
-                {activeVault.sync_error ? <Problem role="alert" className="text-xs">{activeVault.sync_error}</Problem> : null}
-                {activeVault.push_error ? <Problem role="alert" className="text-xs">{activeVault.push_error}</Problem> : null}
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
 
-                {lintReport ? (
-                  <div role="status" aria-live="polite" className="grid gap-2 rounded-lg border border-border bg-surface/60 p-3 text-xs">
-                    <div className="font-semibold text-foreground">
-                      {t('know.wiki.lintTitle', { checked: lintReport.checked_pages })}
-                    </div>
-                    {lintReport.issues.length === 0 ? (
-                      <p className="text-success-foreground">{t('know.wiki.lintClean')}</p>
-                    ) : (
-                      <ul className="grid gap-1.5">
-                        {lintReport.issues.map((issue, idx) => (
-                          <li key={`${issue.page_id}:${issue.code}:${idx}`} className="flex flex-wrap items-start gap-2">
-                            <Badge tone={issue.severity === 'error' ? 'failed' : 'waiting'}>
-                              {issue.severity === 'error' ? t('know.wiki.lintSeverityError') : t('know.wiki.lintSeverityWarn')}
-                            </Badge>
-                            <Mono className="text-[11px]">{issue.path}</Mono>
-                            <span className="text-foreground wrap-anywhere">{issue.message}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                ) : null}
-
-                <form role="search" aria-label={t('know.wiki.searchAria')} onSubmit={(e) => void handleSearch(e)} className="flex flex-wrap items-center gap-2">
+          {/* Sub-View 1: Editorial Documentation Reader */}
+          {subTab === 'docs' ? (
+            <div className="grid grid-cols-1 shell:grid-cols-[276px_minmax(0,1fr)] xwide:grid-cols-[276px_minmax(0,1fr)_208px]">
+              {/* Left Sticky Navigation Rail: Inline FTS5 Search + Layered Semantic Folder Tree */}
+              <aside className="flex flex-col border-b border-border bg-raised/35 shell:border-r shell:border-b-0">
+                <form
+                  role="search"
+                  aria-label={t('know.wiki.searchAria')}
+                  onSubmit={(e) => void handleSearch(e)}
+                  className="flex items-center gap-1.5 border-b border-border/70 p-3"
+                >
                   <div className="relative min-w-0 flex-1">
                     <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-faint" aria-hidden="true" />
                     <Input
@@ -788,168 +1337,447 @@ export function KnowledgeWikiPanel() {
                       aria-label={t('know.wiki.searchAria')}
                       placeholder={t('know.wiki.searchPlaceholder')}
                       value={searchInput}
-                      onChange={(e) => setSearchInput(e.target.value)}
-                      className="pl-8 text-xs"
+                      onChange={(e) => {
+                        setSearchInput(e.target.value);
+                        if (e.target.value.trim() === '') setSearchHits(null);
+                      }}
+                      className="h-8 pl-8 text-xs"
                     />
                   </div>
-                  <Button type="submit" size="sm" disabled={searching}>{t('know.wiki.searchBtn')}</Button>
-                  {searchHits !== null ? (
-                    <Button type="button" size="sm" variant="ghost" onClick={() => { setSearchInput(''); setSearchHits(null); }}>
-                      {t('know.wiki.clearSearch')}
-                    </Button>
-                  ) : null}
+                  <Button type="submit" size="sm" className="h-8 px-2.5 text-xs" disabled={searching}>
+                    {t('know.wiki.searchBtn')}
+                  </Button>
                 </form>
 
                 {searchHits !== null ? (
-                  <div className="grid gap-2 border-t border-border/70 pt-3 text-xs">
-                    <div className="font-semibold text-muted-foreground">{t('know.wiki.searchHits', { count: searchHits.length })}</div>
+                  <div className="grid gap-1.5 border-b border-border/70 bg-background/70 p-2.5 text-xs">
+                    <div className="flex items-center justify-between px-1">
+                      <span className="font-semibold text-foreground">{t('know.wiki.searchHits', { count: searchHits.length })}</span>
+                      <button
+                        type="button"
+                        onClick={() => { setSearchInput(''); setSearchHits(null); }}
+                        className="text-[11px] text-muted-foreground hover:text-foreground"
+                      >
+                        {t('know.wiki.clearSearch')}
+                      </button>
+                    </div>
                     {searchHits.length === 0 ? (
-                      <Note className="text-xs">{t('know.wiki.searchEmpty')}</Note>
+                      <Note className="px-1 text-xs">{t('know.wiki.searchEmpty')}</Note>
                     ) : (
-                      <ul className="divide-y divide-border rounded-lg border border-border">
-                        {searchHits.map((hit) => (
-                          <li key={`${hit.vault_id}:${hit.page_id}`}>
-                            <button
-                              type="button"
-                              onClick={() => setSelectedPageId(hit.page_id)}
-                              className="flex w-full flex-col gap-0.5 px-3 py-2 text-left hover:bg-hover/60"
-                            >
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="font-semibold text-foreground">{hit.title}</span>
-                                <Mono className="text-[11px]">{hit.path}</Mono>
-                                <Badge tone={STATUS_TONE[hit.status] ?? 'plain'}>{WIKI_PAGE_STATUS_LABELS[hit.status] ?? hit.status}</Badge>
-                              </div>
-                              {hit.summary ? <span className="line-clamp-2 text-muted-foreground">{hit.summary}</span> : null}
-                            </button>
-                          </li>
-                        ))}
+                      <ul className="grid max-h-64 gap-1 overflow-y-auto">
+                        {searchHits.map((hit) => {
+                          const active = hit.page_id === selectedPageId;
+                          return (
+                            <li key={`${hit.vault_id}:${hit.page_id}`}>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedPageId(hit.page_id)}
+                                className={cn(
+                                  'flex w-full flex-col gap-0.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-hover/70',
+                                  active && 'bg-brand-soft/65',
+                                )}
+                              >
+                                <span className="line-clamp-2 font-medium text-foreground">{hit.title}</span>
+                                <span className="truncate font-mono text-[11px] text-faint">{hit.path}</span>
+                                {hit.summary ? (
+                                  <span className="line-clamp-2 text-[11px] text-muted-foreground">{hit.summary}</span>
+                                ) : null}
+                              </button>
+                            </li>
+                          );
+                        })}
                       </ul>
                     )}
                   </div>
                 ) : null}
-              </Card>
 
-              <div className="grid grid-cols-1 items-start gap-4 wide:grid-cols-[240px_minmax(0,1fr)]">
-                <Card className="grid gap-2 p-3">
-                  <div className="flex items-center justify-between px-1">
-                    <h3 className="text-xs font-semibold text-foreground">{t('know.wiki.pagesTitle')}</h3>
-                    <span className="text-xs text-muted-foreground tabular-nums">{pages.length}</span>
-                  </div>
+                <nav aria-label={t('know.wiki.pagesTitle')} className="wiki-tree flex-1 overflow-y-auto p-2.5 shell:max-h-[72vh]">
                   {pages.length === 0 ? (
-                    <Note className="px-1 text-xs">{t('know.wiki.noPages')}</Note>
+                    <Note className="px-2 py-3 text-xs">{t('know.wiki.noPages')}</Note>
                   ) : (
-                    <ul className="max-h-[420px] divide-y divide-border/60 overflow-y-auto text-xs">
-                      {pages.map((page) => {
-                        const active = page.page_id === selectedPageId;
-                        return (
-                          <li key={page.page_id}>
-                            <button
-                              type="button"
-                              aria-current={active ? 'true' : undefined}
-                              onClick={() => setSelectedPageId(page.page_id)}
-                              className={cn(
-                                'flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left hover:bg-hover/60',
-                                active && 'bg-brand-soft/45 font-semibold',
-                              )}
-                            >
-                              <span className="truncate text-foreground">{page.title}</span>
-                              <span className="truncate font-mono text-[11px] text-muted-foreground">{page.path}</span>
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
+                    <div className="grid gap-1">
+                      {folderGroups.map((group, groupIndex) => (
+                        <details
+                          key={group.key}
+                          open
+                          className={cn(groupIndex > 0 && 'mt-1.5 border-t border-border/70 pt-2')}
+                        >
+                          {/* Level-1 folder header: bold primary ink, no uppercase (CJK-safe visual hierarchy), chevron before label */}
+                          <summary className="flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1.5 text-[13px] font-semibold text-foreground select-none hover:bg-hover/60">
+                            <ChevronRight
+                              data-slot="details-chevron"
+                              className="size-3.5 flex-none text-muted-foreground transition-transform duration-150"
+                              aria-hidden="true"
+                            />
+                            <span className="min-w-0 flex-1 truncate">{group.label}</span>
+                            <span className="text-[11px] font-normal text-faint tabular-nums">{group.pages.length}</span>
+                          </summary>
+                          {/* Level-2 page items: indented vertical guide rail, 2-line readable titles */}
+                          <ul className="mt-1 ml-2.5 grid gap-0.5 border-l border-border/85 pl-2.5">
+                            {group.pages.map((page) => {
+                              const active = page.page_id === selectedPageId;
+                              const overdue = page.status !== 'deprecated' && Boolean(page.review_after && page.review_after < todayIso);
+                              return (
+                                <li key={page.page_id}>
+                                  <button
+                                    type="button"
+                                    aria-current={active ? 'true' : undefined}
+                                    onClick={() => setSelectedPageId(page.page_id)}
+                                    className={cn(
+                                      'group flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left transition-colors',
+                                      active
+                                        ? '-ml-[11px] rounded-l-none border-l-2 border-primary bg-brand-soft/65 pl-[17px] text-brand-foreground'
+                                        : 'text-muted-foreground hover:bg-hover/65 hover:text-foreground',
+                                    )}
+                                  >
+                                    <span className={cn('line-clamp-2 text-[13px] leading-snug', active ? 'font-medium text-foreground' : 'text-foreground/90')}>
+                                      {page.title}
+                                    </span>
+                                    <span className="flex items-center gap-1.5 font-mono text-[11px] text-faint">
+                                      <span className="truncate">{pageSlugName(page.path)}</span>
+                                      {page.status !== 'active' ? (
+                                        <span className="flex-none rounded bg-muted px-1 text-[10px] text-muted-foreground">
+                                          {WIKI_PAGE_STATUS_LABELS[page.status] ?? page.status}
+                                        </span>
+                                      ) : null}
+                                      {overdue ? (
+                                        <span className="flex-none rounded bg-waiting-soft px-1 text-[10px] text-waiting-foreground">
+                                          {t('know.wiki.overdueBadge')}
+                                        </span>
+                                      ) : null}
+                                    </span>
+                                  </button>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </details>
+                      ))}
+                    </div>
                   )}
-                </Card>
+                </nav>
+              </aside>
 
-                <Card className="grid min-w-0 gap-3 p-4">
-                  {pageDetailQuery.data ? (
-                    <>
-                      <div className="flex flex-wrap items-center gap-2 border-b border-border/70 pb-2.5">
-                        <h3 className="text-base font-semibold text-foreground">{pageDetailQuery.data.title}</h3>
-                        <Badge tone={STATUS_TONE[pageDetailQuery.data.status] ?? 'plain'}>
-                          {WIKI_PAGE_STATUS_LABELS[pageDetailQuery.data.status] ?? pageDetailQuery.data.status}
+              {/* Center Editorial Reading Canvas */}
+              <article className="min-w-0 bg-background px-5 py-6 sm:px-8 sm:py-7">
+                {detail ? (
+                  <div className="mx-auto max-w-[74ch]">
+                    {/* Breadcrumb & 1-click Wiki URI citation */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1 font-mono text-[11px]">
+                        <FileText className="size-3.5 flex-none text-faint" aria-hidden="true" />
+                        {detail.path.split('/').map((seg, idx, arr) => (
+                          <span key={`${seg}:${idx}`} className="inline-flex items-center gap-1">
+                            {idx > 0 ? <span className="text-faint">/</span> : null}
+                            <span className={idx === arr.length - 1 ? 'text-foreground' : undefined}>{seg}</span>
+                          </span>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyCitation(wikiCitation(activeVault.id, detail.page_id))}
+                        className="inline-flex items-center gap-1 rounded-md border border-border bg-raised/50 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-hover hover:text-foreground"
+                        title={wikiCitation(activeVault.id, detail.page_id)}
+                      >
+                        {copiedCite ? <Check className="size-3 text-success" aria-hidden="true" /> : <Copy className="size-3" aria-hidden="true" />}
+                        <span>{copiedCite ? t('know.wiki.copiedCite') : t('know.wiki.copyCite')}</span>
+                      </button>
+                    </div>
+
+                    {/* Single clean Article Title + Semantic Badges (duplicate H1 stripped from body) */}
+                    <header className="mt-3 border-b border-border/80 pb-4">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-xl font-semibold tracking-tight text-foreground [text-wrap:balance]">
+                          {detail.title}
+                        </h3>
+                        <Badge tone={STATUS_TONE[detail.status] ?? 'plain'}>
+                          {WIKI_PAGE_STATUS_LABELS[detail.status] ?? detail.status}
                         </Badge>
-                        {pageDetailQuery.data.locked_sections.length > 0 ? (
+                        {detail.locked_sections.length > 0 ? (
                           <Badge tone="waiting">
                             <Lock className="mr-1 size-3" aria-hidden="true" />
-                            {t('know.wiki.lockedBadge', { count: pageDetailQuery.data.locked_sections.length })}
+                            {t('know.wiki.lockedBadge', { count: detail.locked_sections.length })}
                           </Badge>
                         ) : null}
                       </div>
-                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                        <Mono className="text-[11px]">{pageDetailQuery.data.path}</Mono>
-                        {pageDetailQuery.data.owner ? <span>{`${t('know.wiki.metaOwner')}: ${pageDetailQuery.data.owner}`}</span> : null}
-                        {pageDetailQuery.data.scope ? <span>{`${t('know.wiki.metaScope')}: ${pageDetailQuery.data.scope}`}</span> : null}
-                        {pageDetailQuery.data.review_after ? <span>{`${t('know.wiki.metaReviewAfter')}: ${pageDetailQuery.data.review_after}`}</span> : null}
-                        {pageDetailQuery.data.superseded_by ? <span>{`${t('know.wiki.metaSupersededBy')}: ${pageDetailQuery.data.superseded_by}`}</span> : null}
-                        <span>{`${t('know.wiki.metaVersion')}: v${pageDetailQuery.data.mutation_version}`}</span>
-                      </div>
-                      <div className="min-w-0 text-sm">
-                        <Markdown text={pageDetailQuery.data.body} />
-                      </div>
-                      {(pageDetailQuery.data.backlinks.length > 0 || pageDetailQuery.data.links.length > 0) ? (
-                        <div className="grid gap-2 border-t border-border/70 pt-3 text-xs">
-                          {pageDetailQuery.data.backlinks.length > 0 ? (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <Link2 className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                              <span className="font-medium text-muted-foreground">
-                                {t('know.wiki.backlinksTitle', { count: pageDetailQuery.data.backlinks.length })}:
-                              </span>
-                              {pageDetailQuery.data.backlinks.map((id) => (
-                                <Button key={id} type="button" size="sm" variant="ghost" className="h-6 px-2 font-mono text-[11px]" onClick={() => setSelectedPageId(id)}>
-                                  {id}
-                                </Button>
-                              ))}
-                            </div>
-                          ) : null}
-                          {pageDetailQuery.data.links.length > 0 ? (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-medium text-muted-foreground">
-                                {t('know.wiki.linksTitle', { count: pageDetailQuery.data.links.length })}:
-                              </span>
-                              {pageDetailQuery.data.links.map((link) => (
-                                <Mono key={link} className="text-[11px]">{link}</Mono>
-                              ))}
-                            </div>
-                          ) : null}
+
+                      {/* Quiet structured Frontmatter Property Strip */}
+                      <dl className="mt-3.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-border/75 bg-raised/45 px-3.5 py-2 text-xs text-muted-foreground">
+                        {detail.owner ? (
+                          <div className="inline-flex items-center gap-1">
+                            <dt className="text-faint">{`${t('know.wiki.metaOwner')}:`}</dt>
+                            <dd className="font-medium text-foreground">{detail.owner}</dd>
+                          </div>
+                        ) : null}
+                        {detail.scope ? (
+                          <div className="inline-flex items-center gap-1">
+                            <dt className="text-faint">{`${t('know.wiki.metaScope')}:`}</dt>
+                            <dd className="font-medium text-foreground">{detail.scope}</dd>
+                          </div>
+                        ) : null}
+                        {detail.review_after ? (
+                          <div className="inline-flex items-center gap-1">
+                            <dt className="text-faint">{`${t('know.wiki.metaReviewAfter')}:`}</dt>
+                            <dd className={cn(
+                              'font-mono text-[11px]',
+                              detail.status !== 'deprecated' && detail.review_after < todayIso
+                                ? 'font-semibold text-waiting-foreground'
+                                : 'text-foreground',
+                            )}
+                            >
+                              {detail.review_after}
+                            </dd>
+                          </div>
+                        ) : null}
+                        {detail.superseded_by ? (
+                          <div className="inline-flex items-center gap-1">
+                            <dt className="text-faint">{`${t('know.wiki.metaSupersededBy')}:`}</dt>
+                            <dd className="font-mono text-[11px] text-foreground">{detail.superseded_by}</dd>
+                          </div>
+                        ) : null}
+                        <div className="inline-flex items-center gap-1">
+                          <dt className="text-faint">{`${t('know.wiki.metaVersion')}:`}</dt>
+                          <dd className="font-mono text-[11px] text-foreground">{`v${detail.mutation_version}`}</dd>
                         </div>
-                      ) : null}
-                    </>
-                  ) : (
+                        <div className="inline-flex items-center gap-1">
+                          <dt className="text-faint">{`${t('know.wiki.commitLabel')}:`}</dt>
+                          <dd className="font-mono text-[11px] text-foreground">{detail.commit_sha.slice(0, 8)}</dd>
+                        </div>
+                      </dl>
+                    </header>
+
+                    {/* Editorial Markdown Body */}
+                    <div className="mt-6 min-w-0">
+                      <Markdown text={displayBody} className="wiki-prose" headingAnchorPrefix={headingPrefix} />
+                    </div>
+
+                    {/* Bidirectional Knowledge Graph Footer */}
+                    {(detail.backlinks.length > 0 || detail.links.length > 0) ? (
+                      <footer className="mt-8 grid gap-2.5 border-t border-border/80 pt-4 text-xs">
+                        {detail.backlinks.length > 0 ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Link2 className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                            <span className="font-medium text-muted-foreground">
+                              {t('know.wiki.backlinksTitle', { count: detail.backlinks.length })}:
+                            </span>
+                            {detail.backlinks.map((id) => {
+                              const linked = pages.find((p) => p.page_id === id);
+                              return (
+                                <button
+                                  key={id}
+                                  type="button"
+                                  title={id}
+                                  onClick={() => setSelectedPageId(id)}
+                                  className="inline-flex items-center rounded-md border border-border bg-raised/60 px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:border-brand-border hover:bg-brand-soft/50 hover:text-brand-foreground"
+                                >
+                                  {linked ? linked.title : id}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : null}
+                        {detail.links.length > 0 ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-medium text-muted-foreground">
+                              {t('know.wiki.linksTitle', { count: detail.links.length })}:
+                            </span>
+                            {detail.links.map((link) => {
+                              const target = resolvePageLink(link, pages);
+                              return target ? (
+                                <button
+                                  key={link}
+                                  type="button"
+                                  title={target.path}
+                                  onClick={() => setSelectedPageId(target.page_id)}
+                                  className="inline-flex items-center rounded-md border border-border bg-raised/60 px-2 py-0.5 text-[11px] font-medium text-link transition-colors hover:border-brand-border hover:bg-brand-soft/50"
+                                >
+                                  {target.title}
+                                </button>
+                              ) : (
+                                <span
+                                  key={link}
+                                  title={t('know.wiki.unresolvedLink')}
+                                  className="inline-flex items-center rounded-md border border-dashed border-waiting-border bg-waiting-soft/50 px-2 py-0.5 font-mono text-[11px] text-waiting-foreground"
+                                >
+                                  {link}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        ) : null}
+                      </footer>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div className="py-12 text-center">
                     <Note className="text-xs">{t('know.wiki.readerEmpty')}</Note>
-                  )}
-                </Card>
-              </div>
+                  </div>
+                )}
+              </article>
 
-              <VaultGrantsCard vault={activeVault} projects={projects} onChanged={refreshAll} />
-
-              <section aria-label={t('know.wiki.proposalsTitle')}>
-                <SectionTitle count={vaultProposals.length}>{t('know.wiki.proposalsTitle')}</SectionTitle>
-                {vaultProposals.length > 0 ? (
-                  <Rows>
-                    <ul className="divide-y divide-border">
-                      {vaultProposals.map((proposal) => (
-                        <WikiProposalRow
-                          key={proposal.id}
-                          proposal={proposal}
-                          vaultName={activeVault.name}
-                          onDecided={(msg) => {
-                            setNotice(msg);
-                            refreshAll();
-                          }}
-                        />
+              {/* Right Sticky In-Page TOC (H2 + H3, desktop xwide) */}
+              <aside className="hidden border-l border-border/70 bg-background px-4 py-6 xwide:block">
+                {tocHeadings.length > 0 ? (
+                  <nav aria-label={t('know.wiki.tocAria')} className="sticky top-4 grid gap-2">
+                    <div className="text-xs font-semibold text-foreground">{t('know.wiki.tocTitle')}</div>
+                    <ul className="grid gap-1 border-l border-border/70 pl-2.5">
+                      {tocHeadings.map((item) => (
+                        <li key={item.slug}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const el = document.getElementById(`${headingPrefix}-${item.slug}`);
+                              el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            }}
+                            className={cn(
+                              'block w-full text-left leading-snug transition-colors hover:text-foreground',
+                              item.level === 2
+                                ? 'py-0.5 text-xs font-medium text-foreground/80'
+                                : 'py-0.5 pl-2.5 text-[11px] text-muted-foreground',
+                            )}
+                          >
+                            {item.text}
+                          </button>
+                        </li>
                       ))}
                     </ul>
-                  </Rows>
-                ) : (
-                  <Note className="text-xs">{t('know.wiki.proposalsEmpty')}</Note>
-                )}
+                  </nav>
+                ) : null}
+              </aside>
+            </div>
+          ) : null}
+
+          {/* Sub-View 2: Access Policy & Project Grants */}
+          {subTab === 'access' ? (
+            <VaultAccessPanel
+              vault={activeVault}
+              projects={projects}
+              detectedPrefixes={detectedPrefixes}
+              onChanged={refreshAll}
+              onNotice={setNotice}
+            />
+          ) : null}
+
+          {/* Sub-View 3: Pending & Historical Proposals */}
+          {subTab === 'proposals' ? (
+            <section aria-label={t('know.wiki.proposalsTitle')} className="grid max-w-4xl gap-3.5 p-5 sm:p-6">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-foreground">{t('know.wiki.proposalsTitle')}</h3>
+                <span className="text-xs text-muted-foreground tabular-nums">{vaultProposals.length}</span>
+              </div>
+              {vaultProposals.length > 0 ? (
+                <Rows>
+                  <ul className="divide-y divide-border">
+                    {vaultProposals.map((proposal) => (
+                      <WikiProposalRow
+                        key={proposal.id}
+                        proposal={proposal}
+                        vaultName={activeVault.name}
+                        onDecided={(msg) => {
+                          setNotice(msg);
+                          refreshAll();
+                        }}
+                      />
+                    ))}
+                  </ul>
+                </Rows>
+              ) : (
+                <Note className="text-xs">{t('know.wiki.proposalsEmpty')}</Note>
+              )}
+            </section>
+          ) : null}
+
+          {/* Sub-View 4: Built-in Host Patrol, Repository Config & Danger Zone */}
+          {subTab === 'patrol' ? (
+            <div className="grid max-w-4xl gap-8 p-5 sm:p-6">
+              <section aria-label={t('know.wiki.patrolTitle')} className="grid gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-foreground">{t('know.wiki.patrolTitle')}</h3>
+                    <Note className="mt-0.5 text-xs">{t('know.wiki.patrolDesc')}</Note>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button type="button" size="sm" variant="primary" disabled={patrolling} onClick={() => void handlePatrol(activeVault.id)}>
+                      <ShieldCheck className="size-3.5" aria-hidden="true" />
+                      {patrolling ? t('know.wiki.patrolRunning') : t('know.wiki.patrolRunOneBtn')}
+                    </Button>
+                    <Button type="button" size="sm" variant="ghost" asChild>
+                      <Link to="/settings">
+                        <Settings2 className="size-3.5" aria-hidden="true" />
+                        {t('know.wiki.patrolSettingsLink')}
+                      </Link>
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-border bg-raised/40 px-4 py-3 text-xs">
+                  <Badge tone={activeIssueCount > 0 ? 'waiting' : 'success'}>
+                    {activeIssueCount > 0 ? (
+                      <AlertTriangle className="mr-1 size-3" aria-hidden="true" />
+                    ) : null}
+                    {activeVault.last_patrol_summary || (activeIssueCount > 0
+                      ? t('know.wiki.healthIssues', { count: activeIssueCount })
+                      : t('know.wiki.healthClean'))}
+                  </Badge>
+                  <span className="text-muted-foreground">{patrolScheduleLabel()}</span>
+                  <span className="text-muted-foreground">
+                    {patrolConfig?.sync_remote !== false ? t('know.wiki.patrolRemoteSyncOn') : t('know.wiki.patrolRemoteSyncOff')}
+                  </span>
+                  <span className="text-muted-foreground">
+                    {activeVault.last_patrol_at ? (
+                      <>
+                        {t('know.wiki.patrolLastRun')}
+                        <Time at={activeVault.last_patrol_at} />
+                      </>
+                    ) : t('know.wiki.patrolNever')}
+                  </span>
+                </div>
+              </section>
+
+              <section aria-label={t('know.wiki.repoSectionTitle')} className="grid gap-3">
+                <h3 className="text-sm font-semibold text-foreground">{t('know.wiki.repoSectionTitle')}</h3>
+                <dl className="grid gap-2 rounded-lg border border-border bg-raised/35 p-4 text-xs">
+                  {activeVault.remote_url ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <dt className="text-muted-foreground">{t('know.wiki.remoteLabel')}</dt>
+                      <dd><Mono className="text-[11px]">{activeVault.remote_url}</Mono></dd>
+                    </div>
+                  ) : null}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <dt className="text-muted-foreground">{t('know.wiki.fieldRepoPath')}</dt>
+                    <dd><Mono className="text-[11px]">{activeVault.repo_path}</Mono></dd>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <dt className="text-muted-foreground">{t('know.wiki.branchLabel')}</dt>
+                    <dd className="font-mono text-[11px] text-foreground">{activeVault.branch}</dd>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <dt className="text-muted-foreground">{t('know.wiki.commitLabel')}</dt>
+                    <dd><Mono className="text-[11px]">{activeVault.published_commit ?? t('know.wiki.unsynced')}</Mono></dd>
+                  </div>
+                  {activeVault.last_pushed_commit ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <dt className="text-muted-foreground">{t('know.wiki.pushedCommitLabel')}</dt>
+                      <dd><Mono className="text-[11px]">{activeVault.last_pushed_commit}</Mono></dd>
+                    </div>
+                  ) : null}
+                </dl>
+              </section>
+
+              <section aria-label={t('know.wiki.dangerSectionTitle')} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-failed-border/70 bg-failed-soft/30 px-4 py-3">
+                <div className="grid gap-0.5 text-xs">
+                  <span className="font-semibold text-foreground">{t('know.wiki.deleteVaultBtn')}</span>
+                  <span className="text-muted-foreground">{t('know.wiki.deleteConfirmDesc')}</span>
+                </div>
+                <Button type="button" size="sm" variant="danger" onClick={() => setDeleteTarget(activeVault)}>
+                  <Trash2 className="size-3.5" aria-hidden="true" />
+                  {t('know.wiki.deleteVaultBtn')}
+                </Button>
               </section>
             </div>
           ) : null}
         </div>
-      )}
+      ) : null}
 
       {creating ? (
         <RegisterVaultSheet

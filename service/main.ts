@@ -366,6 +366,7 @@ export async function startService(options: ServiceOptions) {
   let entryTimer: NodeJS.Timeout | undefined;
   let dueTimer: NodeJS.Timeout | undefined;
   let retentionTimer: NodeJS.Timeout | undefined;
+  let wikiPatrolTimer: NodeJS.Timeout | undefined;
   let recoveryTask: Promise<void> | undefined;
   let backups: Backups | undefined;
   let backupsStopped: Promise<boolean> | undefined;
@@ -380,6 +381,7 @@ export async function startService(options: ServiceOptions) {
       clearInterval(entryTimer);
       clearInterval(dueTimer);
       clearInterval(retentionTimer);
+      clearInterval(wikiPatrolTimer);
       backupsStopped = backups?.stop(options.stopWaitMs ?? STOP_WAIT_MS);
       void runTeardown().then(stopped.resolve);
     }
@@ -2013,6 +2015,24 @@ export async function startService(options: ServiceOptions) {
       writeHostEntry();
     }, ENTRY_TICK_MS);
     entryTimer.unref();
+    // Built-in Host-level Domain Wiki patrol: zero-token periodic sync + lint across all
+    // vaults, decoupled from business projects and immediately responsive to setting changes.
+    let wikiPatrolledAt = Date.now();
+    wikiPatrolTimer = setInterval(() => {
+      if (stopping() || recovering) return;
+      const intervalMs = settings.get('wiki.patrolIntervalMs');
+      if (intervalMs <= 0 || Date.now() - wikiPatrolledAt < intervalMs) return;
+      wikiPatrolledAt = Date.now();
+      try {
+        const report = ledger.wiki.patrolAll({ actor: 'timer' }, { syncRemote: settings.get('wiki.patrolSyncRemote') });
+        if (report.vaults.length > 0 && report.total_issues > 0) {
+          log(`领域 Wiki 定期巡检完成（${report.vaults.length} 个知识库）：发现 ${report.total_issues} 项待处理问题`);
+        }
+      } catch (err) {
+        log(`领域 Wiki 定期巡检失败：${String(err)}`);
+      }
+    }, 60_000);
+    wikiPatrolTimer.unref();
     notify.started(settings.get('wecom.botId'));
     void backups?.start();
     models.start();

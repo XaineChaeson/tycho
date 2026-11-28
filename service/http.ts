@@ -4547,7 +4547,27 @@ export function createHttp(options: HttpOptions) {
         vaults: ledger.wiki.listVaults(),
         proposals: ledger.wiki.listProposals(),
         projects: ledger.listProjects().map(({ id, name }) => ({ id, name })),
+        patrol: {
+          interval_ms: options.settings.get('wiki.patrolIntervalMs'),
+          sync_remote: options.settings.get('wiki.patrolSyncRemote'),
+        },
       }),
+    },
+    {
+      method: 'POST', path: '/api/wiki/patrol', outside: true,
+      handle: async ({ request, response }) => {
+        const body = await readJson(request);
+        const syncRemote = typeof body.sync_remote === 'boolean'
+          ? body.sync_remote
+          : options.settings.get('wiki.patrolSyncRemote');
+        if (typeof body.vault_id === 'string' && body.vault_id.trim() !== '') {
+          const item = ledger.wiki.patrolVault(body.vault_id.trim(), { actor: CONSOLE_ACTOR }, { syncRemote });
+          const totalIssues = item.issues.length + (item.sync_error ? 1 : 0) + (item.push_error ? 1 : 0);
+          sendJson(response, 200, { patrolled_at: item.patrolled_at, total_issues: totalIssues, vaults: [item] });
+          return;
+        }
+        sendJson(response, 200, ledger.wiki.patrolAll({ actor: CONSOLE_ACTOR }, { syncRemote }));
+      },
     },
     {
       method: 'POST', path: '/api/wiki/vaults', outside: true,
@@ -4560,6 +4580,8 @@ export function createHttp(options: HttpOptions) {
           branch: body.branch,
           description: body.description,
           auto_push: body.auto_push,
+          default_access: body.default_access,
+          default_path_prefixes: body.default_path_prefixes,
           autoSync: body.auto_sync !== false,
         }, { actor: CONSOLE_ACTOR }));
       },
@@ -4574,6 +4596,8 @@ export function createHttp(options: HttpOptions) {
             ...(Object.hasOwn(body, 'branch') ? { branch: body.branch } : {}),
             ...(Object.hasOwn(body, 'description') ? { description: body.description } : {}),
             ...(Object.hasOwn(body, 'remote_url') ? { remote_url: body.remote_url } : {}),
+            ...(Object.hasOwn(body, 'default_access') ? { default_access: body.default_access } : {}),
+            ...(Object.hasOwn(body, 'default_path_prefixes') ? { default_path_prefixes: body.default_path_prefixes } : {}),
           }, { actor: CONSOLE_ACTOR }),
         });
       },
@@ -4633,6 +4657,7 @@ export function createHttp(options: HttpOptions) {
             project_id: body.project_id,
             pinned_commit: body.pinned_commit,
             can_propose: body.can_propose === true,
+            path_prefixes: body.path_prefixes,
           }, { actor: CONSOLE_ACTOR }),
         });
       },

@@ -475,9 +475,16 @@ export function ProjectCollaboration({ projectId }: { projectId: string }) {
                 <li key={vault.id} className="flex flex-wrap items-center gap-2 px-3.5 py-2.5 text-xs">
                   <BookOpen className="size-4 text-muted-foreground" aria-hidden="true" />
                   <span className="text-sm font-semibold text-foreground">{vault.name}</span>
-                  <Badge tone={vault.grant.can_propose ? 'waiting' : 'plain'}>
-                    {vault.grant.can_propose ? t('know.wiki.grantCanProposeBadge') : t('know.wiki.grantReadOnly')}
-                  </Badge>
+                  {vault.access_source === 'default_all' ? (
+                    <Badge tone="plain">{t('know.wiki.accessDefaultAllBadge')}</Badge>
+                  ) : (
+                    <Badge tone={vault.grant.can_propose ? 'waiting' : 'plain'}>
+                      {vault.grant.can_propose ? t('know.wiki.grantCanProposeBadge') : t('know.wiki.grantReadOnly')}
+                    </Badge>
+                  )}
+                  {vault.effective_path_prefixes && vault.effective_path_prefixes.length > 0 ? (
+                    <Mono className="text-[11px]">{vault.effective_path_prefixes.join(', ')}</Mono>
+                  ) : null}
                   <span className="text-muted-foreground">{t('know.wiki.pagesCount', { count: vault.page_count })}</span>
                   {vault.effective_commit ? <Mono className="text-[11px]">{vault.effective_commit.slice(0, 8)}</Mono> : null}
                 </li>

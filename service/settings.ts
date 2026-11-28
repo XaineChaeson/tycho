@@ -369,6 +369,16 @@ export const SETTINGS = {
     help: '一份提议带的证据摘录合计最多多少 KiB。超了就收不下：只摘和结论相关的那几段，不要整份日志贴进来。',
     default: 256, min: 1, max: 16_384,
   },
+  'wiki.patrolIntervalMs': {
+    group: KNOWLEDGE, title: '领域 Wiki 自动巡检周期', type: 'duration', unit: 'hours',
+    help: 'Host 后台隔多久对全部已接入的领域 Wiki 做一次全局体检（拉取远端最新提交并检查断链、过期复核期限、冲突页与规则对账），不绑定具体项目、不消耗模型额度。填 0 关闭自动巡检。改完下一分钟生效。',
+    default: 6 * HOUR_MS, min: 0, max: 7 * DAY_MS,
+  },
+  'wiki.patrolSyncRemote': {
+    group: KNOWLEDGE, title: 'Wiki 自动巡检时同步远端仓库', type: 'boolean',
+    help: '开启后，Host 定期巡检前会自动对配置了 GitHub / 远端地址的 Wiki 执行拉取与增量索引；关闭则仅对本地已有快照运行健康检查。',
+    default: true,
+  },
   'wecom.botId': {
     group: IM, title: '机器人 Bot ID', type: 'text', empty: '不启用企业微信',
     help: '企业微信智能机器人的 Bot ID。填上就启用，清空就停用。启用前先填好 Secret 和接收人。改完马上按新值重连。',

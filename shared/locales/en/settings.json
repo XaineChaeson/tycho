@@ -540,6 +540,10 @@
   "set.item.knowledge.logins.empty": "All your logins can be used",
   "set.item.knowledge.evidenceLimitKb.title": "Proposal evidence excerpt limit (KiB)",
   "set.item.knowledge.evidenceLimitKb.help": "Maximum combined size (KiB) of evidence excerpts attached to a single knowledge proposal.",
+  "set.item.wiki.patrolIntervalMs.title": "Domain Wiki auto-patrol interval",
+  "set.item.wiki.patrolIntervalMs.help": "How often the Host runs a global zero-token health patrol across all registered Domain Wikis (syncing remote updates and checking broken links, overdue review dates, disputed pages, and Guardrail drift). Set to 0 to disable. Takes effect within a minute.",
+  "set.item.wiki.patrolSyncRemote.title": "Sync remote repositories during Wiki patrol",
+  "set.item.wiki.patrolSyncRemote.help": "When enabled, scheduled Host patrols pull fast-forward updates from GitHub/remote Wiki repositories and re-index before running health checks.",
 
   "set.item.wecom.botId.title": "Bot ID",
   "set.item.wecom.botId.help": "WeCom Smart Bot ID. Setting this enables WeCom; clearing disables it. Configure Secret and Recipient first. Reconnects immediately on save.",

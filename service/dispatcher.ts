@@ -313,7 +313,12 @@ export function createDispatcher(options: DispatcherOptions) {
       ? []
       : ledger.wiki.listProjectVaults(task.project_id)
           .filter((v) => v.effective_commit !== null)
-          .map((v) => ({ vault_id: v.id, name: v.name, commit: v.effective_commit! }));
+          .map((v) => ({
+            vault_id: v.id,
+            name: v.name,
+            commit: v.effective_commit!,
+            ...(v.effective_path_prefixes.length > 0 ? { path_prefixes: v.effective_path_prefixes } : {}),
+          }));
     const crossProjectRefs = task.project_id === null || independent
       ? []
       : ledger.collaboration.listCrossProjectRefs({ projectId: task.project_id, direction: 'incoming' })

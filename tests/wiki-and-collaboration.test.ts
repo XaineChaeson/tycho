@@ -19,7 +19,14 @@ import { OWNER, ownerEntry } from './knowledge-helpers.ts';
 import { inspectDotfilesBoundary } from '../service/doctor.ts';
 import { createRunKnowledgeAuth } from '../service/run-knowledge-auth.ts';
 import { prepareKnowledgeMcpInjection } from '../node/watch.ts';
-import { isGitHubHttpsUrl, normalizeWikiRemoteUrl, wikiCitation } from '../shared/wiki.ts';
+import {
+  extractWikiHeadings,
+  isGitHubHttpsUrl,
+  normalizeWikiPathPrefixes,
+  normalizeWikiRemoteUrl,
+  stripDuplicateLeadingH1,
+  wikiCitation,
+} from '../shared/wiki.ts';
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -581,4 +588,119 @@ test('Zero-config per-Run Knowledge MCP: ephemeral token scoping, revocation, an
   });
   assert.equal(agyInjected.injected, false);
   assert.deepEqual(agyArgv, ['agy', '-p', 'hi']);
+});
+
+test('Wiki two-level visibility (all_projects + path_prefixes), Host patrol persistence, and Markdown editorial helpers', (t) => {
+  // 1) Shared helpers: path prefix normalization, H1 deduplication, and H2/H3 TOC extraction
+  assert.deepEqual(normalizeWikiPathPrefixes('env, domains/cluster/ , env/'), ['domains/cluster/', 'env/']);
+  assert.deepEqual(normalizeWikiPathPrefixes(['playbooks', 'index.md']), ['index.md', 'playbooks/']);
+  assert.throws(() => normalizeWikiPathPrefixes(['../escape']), /无效的 Wiki 目录前缀/);
+  assert.equal(
+    stripDuplicateLeadingH1('DP-DM Controller', '# DP-DM Controller\n\nBody paragraph.\n'),
+    'Body paragraph.\n',
+  );
+  assert.equal(
+    stripDuplicateLeadingH1('DP-DM Controller', '# Different Heading\n\nBody.\n'),
+    '# Different Heading\n\nBody.\n',
+  );
+  const headings = extractWikiHeadings('## 目录分层\n\n```md\n## Ignored In Fence\n```\n\n### 复核周期\n\n## 目录分层\n');
+  assert.deepEqual(headings.map((h) => [h.level, h.text, h.slug]), [
+    [2, '目录分层', '目录分层'],
+    [3, '复核周期', '复核周期'],
+    [2, '目录分层', '目录分层-2'],
+  ]);
+
+  // 2) Live layered Wiki repo with env/, playbooks/, domains/cluster/
+  const repoDir = mkdtempSync(join(tmpdir(), 'tycho-wiki-layered-'));
+  t.after(() => rmSync(repoDir, { recursive: true, force: true }));
+  git(repoDir, 'init', '-b', 'main');
+  git(repoDir, 'config', 'user.name', 'Test Owner');
+  git(repoDir, 'config', 'user.email', 'owner@test.local');
+  mkdirSync(join(repoDir, 'env'), { recursive: true });
+  mkdirSync(join(repoDir, 'domains', 'cluster'), { recursive: true });
+  mkdirSync(join(repoDir, 'domains', 'billing'), { recursive: true });
+
+  writeFileSync(
+    join(repoDir, 'env', 'workstation.md'),
+    `---\nid: env/workstation\ntitle: Controller Workstation Rules\nowner: ops\nscope: global\nstatus: active\nreview_after: 2027-06-01\n---\n# Controller Workstation Rules\n\nSHARED_WORKSTATION_KEYWORD\n`,
+    'utf8',
+  );
+  writeFileSync(
+    join(repoDir, 'domains', 'cluster', 'alerts.md'),
+    `---\nid: domains/cluster/alerts\ntitle: Cluster Alert Runbook\nowner: cluster\nscope: cluster\nstatus: active\nreview_after: 2020-01-01\n---\n# Cluster Alert Runbook\n\nCLUSTER_ONLY_KEYWORD\n`,
+    'utf8',
+  );
+  writeFileSync(
+    join(repoDir, 'domains', 'billing', 'ledger.md'),
+    `---\nid: domains/billing/ledger\ntitle: Billing Ledger Spec\nowner: billing\nscope: billing\nstatus: active\n---\n# Billing Ledger Spec\n\nBILLING_PRIVATE_KEYWORD\n`,
+    'utf8',
+  );
+  git(repoDir, 'add', '.');
+  git(repoDir, 'commit', '-m', 'init layered wiki');
+
+  const f = fixture(t);
+  const pCluster = f.ledger.createProject({ name: 'ClusterOps' }, USER);
+  const pLifestyle = f.ledger.createProject({ name: 'LifestyleApp' }, USER);
+
+  const { vault } = f.ledger.wiki.createVault({
+    name: 'Layered Org Wiki',
+    repo_path: repoDir,
+    branch: 'main',
+    default_access: 'all_projects',
+    default_path_prefixes: ['env/'],
+  }, USER);
+  assert.equal(vault.default_access, 'all_projects');
+  assert.deepEqual(vault.default_path_prefixes, ['env/']);
+
+  // Ungranted project (LifestyleApp) sees ONLY `env/` via default_all (read-only)
+  const lifeVaults = f.ledger.wiki.listProjectVaults(pLifestyle);
+  assert.equal(lifeVaults.length, 1);
+  assert.equal(lifeVaults[0]!.access_source, 'default_all');
+  assert.equal(lifeVaults[0]!.grant.can_propose, false);
+  assert.deepEqual(lifeVaults[0]!.effective_path_prefixes, ['env/']);
+  assert.equal(lifeVaults[0]!.page_count, 1);
+
+  assert.equal(f.ledger.wiki.searchPages({ query: 'SHARED_WORKSTATION_KEYWORD', projectId: pLifestyle }).length, 1);
+  assert.equal(f.ledger.wiki.searchPages({ query: 'CLUSTER_ONLY_KEYWORD', projectId: pLifestyle }).length, 0);
+  assert.equal(f.ledger.wiki.readPage(vault.id, 'env/workstation', { projectId: pLifestyle }).title, 'Controller Workstation Rules');
+  assert.throws(
+    () => f.ledger.wiki.readPage(vault.id, 'domains/cluster/alerts', { projectId: pLifestyle }),
+    /目录授权未覆盖路径/,
+  );
+
+  // Explicit grant for ClusterOps adds `domains/cluster/` (unioned with default `env/`) + propose right
+  f.ledger.wiki.grantProject(vault.id, {
+    project_id: pCluster,
+    can_propose: true,
+    path_prefixes: ['domains/cluster/'],
+  }, USER);
+  const clusterVaults = f.ledger.wiki.listProjectVaults(pCluster);
+  assert.equal(clusterVaults.length, 1);
+  assert.equal(clusterVaults[0]!.access_source, 'grant');
+  assert.deepEqual(clusterVaults[0]!.effective_path_prefixes, ['domains/cluster/', 'env/']);
+  assert.equal(clusterVaults[0]!.page_count, 2);
+  assert.equal(f.ledger.wiki.searchPages({ query: 'CLUSTER_ONLY_KEYWORD', projectId: pCluster }).length, 1);
+  assert.equal(f.ledger.wiki.searchPages({ query: 'SHARED_WORKSTATION_KEYWORD', projectId: pCluster }).length, 1);
+  assert.equal(f.ledger.wiki.searchPages({ query: 'BILLING_PRIVATE_KEYWORD', projectId: pCluster }).length, 0);
+  assert.throws(
+    () => f.ledger.wiki.proposeUpdate({
+      vault_id: vault.id,
+      project_id: pCluster,
+      path: 'domains/billing/ledger.md',
+      new_content: '# Blocked',
+      proposed_by: 'worker',
+      source: 'worker',
+    }, USER),
+    /目录授权未覆盖路径/,
+  );
+
+  // 3) Host-level patrol detects overdue `review_after: 2020-01-01` and persists summary onto vault
+  const patrol = f.ledger.wiki.patrolAll({ actor: 'timer' }, { syncRemote: false });
+  assert.equal(patrol.vaults.length, 1);
+  assert.ok(patrol.total_issues >= 1);
+  assert.ok(patrol.vaults[0]!.issues.some((i) => i.code === 'stale_page' && i.page_id === 'domains/cluster/alerts'));
+  const persisted = f.ledger.wiki.getVault(vault.id);
+  assert.ok(persisted.last_patrol_at);
+  assert.equal(persisted.last_patrol_issues, patrol.total_issues);
+  assert.ok(persisted.last_patrol_summary && persisted.last_patrol_summary.includes('提示'));
 });

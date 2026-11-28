@@ -1255,6 +1255,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             commit: v.effective_commit,
             page_count: v.page_count,
             can_propose: v.grant.can_propose,
+            access_source: v.access_source,
+            ...(v.effective_path_prefixes.length > 0 ? { path_prefixes: v.effective_path_prefixes } : {}),
           })),
         });
       },

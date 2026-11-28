@@ -60,15 +60,20 @@ test('Knowledge Domain Wiki tab displays vaults, syncs, lints, searches, and app
             remote_url: 'https://github.com/XaineChaeson/infra-wiki.git',
             branch: 'main',
             auto_push: true,
+            default_access: 'granted_only',
+            default_path_prefixes: [],
             published_commit: 'abcdef1234567890',
             last_synced_at: AT,
             sync_error: null,
             last_pushed_commit: 'abcdef1234567890',
             push_error: null,
+            last_patrol_at: AT,
+            last_patrol_issues: 0,
+            last_patrol_summary: '健康',
             page_count: 1,
             pending_proposals: proposalStatus === 'pending' ? 1 : 0,
             grants: [
-              { vault_id: 'v1', project_id: 'p1', created_at: AT, pinned_commit: null, can_propose: true, granted_by: 'console' },
+              { vault_id: 'v1', project_id: 'p1', created_at: AT, pinned_commit: null, can_propose: true, path_prefixes: [], granted_by: 'console' },
             ],
           },
         ],
@@ -97,6 +102,7 @@ test('Knowledge Domain Wiki tab displays vaults, syncs, lints, searches, and app
           },
         ],
         projects: [{ id: 'p1', name: 'ClusterOps' }, { id: 'p2', name: 'MarketData' }],
+        patrol: { interval_ms: 6 * 3_600_000, sync_remote: true },
       };
     }
     if (call.method === 'GET' && call.path === '/api/wiki/vaults/v1/pages') {
@@ -178,7 +184,14 @@ test('Knowledge Domain Wiki tab displays vaults, syncs, lints, searches, and app
       return { commit: '9988776655443322', pushed: true };
     }
     if (call.method === 'PATCH' && call.path === '/api/wiki/vaults/v1') {
-      return { vault: { id: 'v1', auto_push: false } };
+      return { vault: { id: 'v1', auto_push: false, default_access: 'all_projects', default_path_prefixes: ['env/'] } };
+    }
+    if (call.method === 'POST' && call.path === '/api/wiki/patrol') {
+      return {
+        patrolled_at: AT,
+        total_issues: 0,
+        vaults: [{ vault_id: 'v1', vault_name: 'Infra Wiki', synced: true, commit: 'abcdef1234567890', checked_pages: 1, issues: [], sync_error: null, push_error: null, patrolled_at: AT }],
+      };
     }
     if (call.method === 'POST' && call.path === '/api/wiki/proposals/wp1/decide') {
       proposalStatus = 'applied';
@@ -190,10 +203,15 @@ test('Knowledge Domain Wiki tab displays vaults, syncs, lints, searches, and app
   expect(await screen.findByRole('heading', { name: 'Infra Wiki' })).toBeInTheDocument();
   expect(screen.getByText('https://github.com/XaineChaeson/infra-wiki.git')).toBeInTheDocument();
   expect(await screen.findByText('含 1 处人类锁定区块')).toBeInTheDocument();
+  // Duplicate leading H1 inside body must be stripped so the page title renders once as a heading.
+  expect(screen.getAllByRole('heading', { name: 'Cgroup v2 Memory Guardrail' })).toHaveLength(1);
   expect(screen.getByText('反向引用（1）:')).toBeInTheDocument();
 
   await user.click(screen.getByRole('button', { name: '健康巡检' }));
   expect(await screen.findByText(/全部页面健康/)).toBeInTheDocument();
+
+  await user.click(screen.getByRole('button', { name: '全局巡检' }));
+  expect(await screen.findByText(/全局巡检完成（共 1 个库）：全部健康/)).toBeInTheDocument();
 
   await user.click(screen.getByRole('button', { name: '推送到远端' }));
   expect(await screen.findByText(/已推送提交 99887766 到远端分支/)).toBeInTheDocument();
@@ -205,6 +223,13 @@ test('Knowledge Domain Wiki tab displays vaults, syncs, lints, searches, and app
   await user.click(screen.getByRole('button', { name: '检索' }));
   expect(await screen.findByText('命中 1 页')).toBeInTheDocument();
 
+  await user.click(screen.getByRole('button', { name: /访问与授权/ }));
+  await user.click(screen.getByLabelText(/全项目默认只读/));
+  await user.type(screen.getByLabelText('默认可见目录前缀（可选）'), 'env/');
+  await user.click(screen.getByRole('button', { name: '保存可见策略' }));
+  expect(await screen.findByText('已更新 Wiki 默认可见策略。')).toBeInTheDocument();
+
+  await user.click(screen.getByRole('button', { name: /修订提议/ }));
   await user.click(screen.getByRole('button', { name: '审批并写入 Git' }));
   expect(await screen.findByText(/已审批提交（99887766）并自动推送到远端仓库/)).toBeInTheDocument();
   expect(calls.some((c) => c.method === 'POST' && c.path === '/api/wiki/proposals/wp1/decide')).toBe(true);

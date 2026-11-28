@@ -845,6 +845,11 @@
   "sh.wiki.remote.missingPath": "Wiki remote URL is missing a repository path: {url}",
   "sh.wiki.remote.embeddedPassword": "Wiki remote URL cannot embed a password",
   "sh.wiki.remote.unsupportedFormat": "Enter a GitHub repository (e.g. owner/repo or https://github.com/owner/repo), SSH URL, or file:// URL",
+  "sh.wiki.defaultAccess.granted_only": "Granted projects only",
+  "sh.wiki.defaultAccess.all_projects": "Read-only for all projects",
+  "sh.wiki.defaultAccess.invalid": "Invalid Wiki default access mode: {value}",
+  "sh.wiki.prefix.invalid": "Invalid Wiki path prefix: {prefix}",
+  "sh.wiki.prefix.tooMany": "At most {max} path prefixes are allowed",
 
   "sh.collab.refKind.project_file": "Project file",
   "sh.collab.refKind.knowledge": "Knowledge entry",

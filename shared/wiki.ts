@@ -20,6 +20,13 @@ export const WIKI_PROPOSAL_STATUS_LABELS: Readonly<Record<WikiProposalStatus, st
   stale: 'sh.wiki.proposalStatus.stale',
 });
 
+export const WIKI_DEFAULT_ACCESS_MODES = ['granted_only', 'all_projects'] as const;
+export type WikiDefaultAccess = (typeof WIKI_DEFAULT_ACCESS_MODES)[number];
+export const WIKI_DEFAULT_ACCESS_LABELS: Readonly<Record<WikiDefaultAccess, string>> = localeMap({
+  granted_only: 'sh.wiki.defaultAccess.granted_only',
+  all_projects: 'sh.wiki.defaultAccess.all_projects',
+});
+
 export interface WikiVault {
   id: string;
   created_at: string;
@@ -30,11 +37,16 @@ export interface WikiVault {
   remote_url: string | null;
   branch: string;
   auto_push: boolean;
+  default_access: WikiDefaultAccess;
+  default_path_prefixes: string[];
   published_commit: string | null;
   last_synced_at: string | null;
   sync_error: string | null;
   last_pushed_commit: string | null;
   push_error: string | null;
+  last_patrol_at: string | null;
+  last_patrol_issues: number;
+  last_patrol_summary: string | null;
 }
 
 export interface WikiGrant {
@@ -43,7 +55,26 @@ export interface WikiGrant {
   created_at: string;
   pinned_commit: string | null;
   can_propose: boolean;
+  path_prefixes: string[];
   granted_by: string;
+}
+
+export interface WikiPatrolVaultResult {
+  vault_id: string;
+  vault_name: string;
+  synced: boolean;
+  commit: string | null;
+  checked_pages: number;
+  issues: WikiLintIssue[];
+  sync_error: string | null;
+  push_error: string | null;
+  patrolled_at: string;
+}
+
+export interface WikiPatrolReport {
+  patrolled_at: string;
+  total_issues: number;
+  vaults: WikiPatrolVaultResult[];
 }
 
 export interface WikiPage {
@@ -196,6 +227,103 @@ export function isGitHubHttpsUrl(url: string | null | undefined): boolean {
   } catch {
     return false;
   }
+}
+
+const MAX_WIKI_PATH_PREFIXES = 20;
+
+export function normalizeWikiDefaultAccess(raw: unknown, fallback: WikiDefaultAccess = 'granted_only'): WikiDefaultAccess {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  if (raw === 'granted_only' || raw === 'all_projects') return raw;
+  throw new Error(t('sh.wiki.defaultAccess.invalid', { value: String(raw) }));
+}
+
+// Normalizes optional directory/file prefixes (`env/`, `domains/cluster/`, `index.md`) used to
+// scope a Wiki vault's global default access or an explicit per-project grant.
+export function normalizeWikiPathPrefixes(raw: unknown): string[] {
+  if (raw === undefined || raw === null || raw === '') return [];
+  const items: string[] = Array.isArray(raw)
+    ? raw.map((item) => (typeof item === 'string' ? item : String(item)))
+    : typeof raw === 'string'
+      ? raw.split(/[,\n;]+/)
+      : (() => { throw new Error(t('sh.wiki.prefix.invalid', { prefix: String(raw) })); })();
+  const out = new Set<string>();
+  for (const part of items) {
+    const trimmed = part.trim().replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/{2,}/g, '/');
+    if (!trimmed) continue;
+    if (trimmed === '*' || trimmed === './' || trimmed === '.') return [];
+    if (trimmed.includes('..') || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+      throw new Error(t('sh.wiki.prefix.invalid', { prefix: part.trim() }));
+    }
+    const normalized = /\.md$/i.test(trimmed) ? trimmed : (trimmed.endsWith('/') ? trimmed : `${trimmed}/`);
+    if (normalized.length > 160) {
+      throw new Error(t('sh.wiki.prefix.invalid', { prefix: part.trim() }));
+    }
+    out.add(normalized);
+    if (out.size > MAX_WIKI_PATH_PREFIXES) {
+      throw new Error(t('sh.wiki.prefix.tooMany', { max: MAX_WIKI_PATH_PREFIXES }));
+    }
+  }
+  return [...out].sort();
+}
+
+export function wikiPathMatchesPrefixes(path: string, prefixes: readonly string[]): boolean {
+  if (prefixes.length === 0) return true;
+  const normPath = path.replace(/\\/g, '/').replace(/^\/+/, '');
+  return prefixes.some((prefix) => (prefix.endsWith('/') ? normPath.startsWith(prefix) : normPath === prefix));
+}
+
+// Strips a leading Markdown `# H1` heading when it duplicates the page's canonical title so
+// editorial readers render a single clean document header without double-stacked titles.
+export function stripDuplicateLeadingH1(title: string, body: string): string {
+  const norm = normalizeLineEndings(body);
+  const match = /^\s*#\s+([^\n]+)(?:\n+|$)/.exec(norm);
+  if (!match) return body;
+  const clean = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
+  if (clean(match[1]!) !== clean(title)) return body;
+  return norm.slice(match[0].length);
+}
+
+export interface WikiHeadingItem {
+  level: 2 | 3;
+  text: string;
+  slug: string;
+}
+
+export function slugifyWikiHeading(text: string): string {
+  const cleaned = text
+    .trim()
+    .toLowerCase()
+    .replace(/[`*_~[\]()]/g, '')
+    .replace(/[^\p{L}\p{N}\s_-]+/gu, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+  return cleaned || 'section';
+}
+
+// Extracts top-level H2/H3 outline entries outside fenced code blocks for sticky in-page TOC.
+export function extractWikiHeadings(body: string): WikiHeadingItem[] {
+  const lines = normalizeLineEndings(body).split('\n');
+  const items: WikiHeadingItem[] = [];
+  const counts = new Map<string, number>();
+  let inFence = false;
+  for (const line of lines) {
+    if (/^\s*(?:```|~~~)/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const match = /^(#{2,3})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (!match) continue;
+    const level = match[1]!.length as 2 | 3;
+    const text = match[2]!.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/`([^`]+)`/g, '$1').trim();
+    if (!text) continue;
+    const base = slugifyWikiHeading(text);
+    const seen = counts.get(base) ?? 0;
+    counts.set(base, seen + 1);
+    items.push({ level, text, slug: seen === 0 ? base : `${base}-${seen + 1}` });
+  }
+  return items;
 }
 
 const HUMAN_LOCKED_BLOCK_RE = /<!--\s*tycho:human-locked(?::([a-zA-Z0-9_.-]+))?\s*-->([\s\S]*?)<!--\s*\/tycho:human-locked\s*-->/g;

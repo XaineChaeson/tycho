@@ -845,6 +845,11 @@
   "sh.wiki.remote.missingPath": "Wiki 远端地址缺少仓库路径：{url}",
   "sh.wiki.remote.embeddedPassword": "Wiki 远端地址不能内嵌密码",
   "sh.wiki.remote.unsupportedFormat": "Wiki 远端地址请填写 GitHub 仓库（如 owner/repo 或 https://github.com/owner/repo）、SSH 地址或 file:// 地址",
+  "sh.wiki.defaultAccess.granted_only": "仅显式授权项目",
+  "sh.wiki.defaultAccess.all_projects": "全项目默认只读",
+  "sh.wiki.defaultAccess.invalid": "无效的 Wiki 默认可见策略：{value}",
+  "sh.wiki.prefix.invalid": "无效的 Wiki 目录前缀：{prefix}",
+  "sh.wiki.prefix.tooMany": "目录前缀最多填写 {max} 条",
 
   "sh.collab.refKind.project_file": "项目文件",
   "sh.collab.refKind.knowledge": "知识条目",

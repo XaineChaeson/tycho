@@ -302,6 +302,7 @@ export interface SnapshotWikiVault {
   vault_id: string;
   name: string;
   commit: string;
+  path_prefixes?: string[];
 }
 
 export interface SnapshotCrossProjectRef {
@@ -334,7 +335,7 @@ function collaborationContextSection(
   if (wikiVaults.length > 0) {
     parts.push(
       `## 已授权域知识（Git LLM Wiki，冻结版本）\n\n`
-      + wikiVaults.map((v) => `- **${v.name}**（\`wiki:${v.vault_id}/...\`，冻结提交 \`${v.commit.slice(0, 8)}\`）`).join('\n')
+      + wikiVaults.map((v) => `- **${v.name}**（\`wiki:${v.vault_id}/...\`，冻结提交 \`${v.commit.slice(0, 8)}\`${v.path_prefixes && v.path_prefixes.length > 0 ? `，目录范围 \`${v.path_prefixes.join('`, `')}\`` : ''}）`).join('\n')
       + `\n\n> 内置 \`tycho-knowledge\` MCP 会在受支持的执行器（Claude Code / Codex）上按本轮自动挂载（无需本机额外配置）：按需调用 \`search_library\` / \`read_library\` 检索和阅读上述 Wiki 正文，必要时通过 \`propose_wiki_update\` 提交修订提议（不直接改写已发布分支）。`,
     );
   }
