@@ -84,6 +84,7 @@ export async function consoleApp(
     // What a deleted project's copies are cleared with; the acceptor's sweep unless a test says.
     cleanupAfterProjectDelete?: HttpOptions['cleanupAfterProjectDelete'];
     sideAsk?: HttpOptions['sideAsk'];
+    runKnowledgeAuth?: HttpOptions['runKnowledgeAuth'];
   } = {},
 ) {
   const f = options.f ?? fixture(t);
@@ -243,6 +244,7 @@ export async function consoleApp(
     ...(options.models ? { models: options.models } : {}),
     ...(options.quota ? { quota: options.quota } : {}),
     ...(options.sideAsk ? { sideAsk: options.sideAsk } : {}),
+    ...(options.runKnowledgeAuth ? { runKnowledgeAuth: options.runKnowledgeAuth } : {}),
     knowledgeTokens: knowledgeTokenStore(f.dir),
     inbounds,
     skillFolder: join(f.dir, 'skills'),

@@ -48,6 +48,7 @@ const json = (method: string) => <T = unknown>(path: string, body: unknown = {})
 
 export const post = json('POST');
 export const put = json('PUT');
+export const patch = json('PATCH');
 export const del = <T = unknown>(path: string, body?: unknown): Promise<T> =>
   api<T>(path, body === undefined
     ? { method: 'DELETE' }

@@ -19,7 +19,8 @@ import { createWecom } from '../channels/wecom.ts';
 import { createImGateway, downloadWecomMedia } from './im-gateway.ts';
 import type { ImChannel, ImChannelPermissions } from '../shared/im.ts';
 import { createWeixin, type Weixin } from './weixin.ts';
-import { createGitHubService } from './github.ts';
+import { createGitHubService, type GitHubService } from './github.ts';
+import { createRunKnowledgeAuth } from './run-knowledge-auth.ts';
 import { createReplayConsole } from './replay-console.ts';
 import { runSideAsk } from './side-ask.ts';
 import { joinCard } from '../channels/wecom-cards.ts';
@@ -404,10 +405,12 @@ export async function startService(options: ServiceOptions) {
     if (ownership) teardown.unshift(['关闭项目归属账本', () => ownership.close()]);
     let weixin: Weixin | undefined;
     let weixinLoaded = false;
+    let github: GitHubService | undefined;
     let onOAuthLeaseAuthFailure: ((loginId: string, ref: string) => void) | undefined;
     const ledger = openLedger(join(dataDir, 'ledger.db'), {
       noticeTargets: () => (weixinLoaded && imPermissions('weixin').notify ? weixin?.noticeTargets() ?? [] : []),
       onOAuthLeaseAuthFailure: (loginId, ref) => onOAuthLeaseAuthFailure?.(loginId, ref),
+      githubToken: () => github?.readToken() ?? null,
       ...(ownership ? { projectHome: ownership } : {}),
       recovery: { recovering: () => recovering },
 
@@ -683,7 +686,11 @@ export async function startService(options: ServiceOptions) {
     let publishChanged: () => void = () => {};
     let ingestRunDeliverablesForRunner: ((run: RunRow) => Promise<{ files: ProjectFileSummary[]; problem: string | null }>) | undefined;
     let autoRequestReviewForRunner: ((run: RunRow) => Promise<void>) | undefined;
-    const github = createGitHubService({ dataDir, ledger });
+    github = createGitHubService({ dataDir, ledger });
+    const runKnowledgeAuth = createRunKnowledgeAuth({
+      isRunActive: (runId) => ledger.hasRun(runId) && ledger.getRun(runId).state !== 'ended',
+      ...clock,
+    });
     const runner = createRunner({
       ledger, adapters, logins, machines, log, lostGraceMs, reviewFiles, ...clock,
       diagnosticsDir: join(dataDir, 'worker-diagnostics'),
@@ -704,7 +711,9 @@ export async function startService(options: ServiceOptions) {
       reportedEntry: nodes.reportedEntry,
       externalEntryEnabled,
       credential: (id) => accounts.credentialOf(id),
-      githubToken: () => github.readToken(),
+      githubToken: () => github?.readToken() ?? null,
+      knowledgeTokenOf: (runId) => runKnowledgeAuth.tokenOf(runId),
+      onRunEnded: (runId) => runKnowledgeAuth.revoke(runId),
       invite,
       ...(options.monotonic ? { monotonic: options.monotonic } : {}),
       connect: options.connect ?? connect,
@@ -1617,6 +1626,7 @@ export async function startService(options: ServiceOptions) {
       replay: createReplayConsole({ dataDir }),
       weixin,
       github,
+      runKnowledgeAuth,
       ledger,
       claudeLogin,
       codexLogin,

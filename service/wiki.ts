@@ -9,7 +9,8 @@
 //   and hard preservation of human-locked sections (`## My Notes` / `<!-- tycho:human-locked -->`).
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, normalize, relative } from 'node:path';
 import type { Ctx, Db } from './db.ts';
 import { nowIso, writeChange } from './db.ts';
@@ -19,6 +20,8 @@ import type { Entry } from './knowledge.ts';
 import { FtsIndex, defaultMinCoverage, rrfFuse, tokenizeQueryTerms } from './search-index.ts';
 import {
   findViolatedHumanLockedSection,
+  isGitHubHttpsUrl,
+  normalizeWikiRemoteUrl,
   parseWikiMarkdown,
   type WikiGrant,
   type WikiLintIssue,
@@ -34,6 +37,7 @@ const MAX_NAME_CHARS = 120;
 const MAX_DESC_CHARS = 600;
 const MAX_CONTENT_BYTES = 256 * 1024;
 const COMMIT_HEX = /^[0-9a-f]{7,40}$/i;
+const BRANCH_NAME_RE = /^[A-Za-z0-9._/-]{1,120}$/;
 
 const SECRET_PATTERNS: { pattern: RegExp; what: string }[] = [
   { pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/, what: '私钥' },
@@ -52,18 +56,74 @@ function sha256(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-function runGit(repoPath: string, args: readonly string[]): string {
+function redactToken(text: string, token: string | null | undefined): string {
+  if (!token) return text;
+  return text.split(token).join('[REDACTED]');
+}
+
+function withWikiGitEnv<T>(
+  remoteUrl: string | null | undefined,
+  githubToken: string | null | undefined,
+  fn: (env: NodeJS.ProcessEnv) => T,
+): T {
+  const baseEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: '0',
+    GCM_INTERACTIVE: 'never',
+    SSH_ASKPASS_REQUIRE: 'never',
+  };
+  if (!githubToken || !isGitHubHttpsUrl(remoteUrl)) {
+    return fn(baseEnv);
+  }
+  const scratchDir = mkdtempSync(join(tmpdir(), 'tycho-wiki-git-'));
+  const isWin = process.platform === 'win32';
+  const askpassPath = join(scratchDir, isWin ? 'git-askpass.cmd' : 'git-askpass.sh');
+  const script = isWin
+    ? '@echo off\r\necho %~1 | findstr /I "github.com" >nul\r\nif not %errorlevel%==0 exit /b 0\r\necho %~1 | findstr /I "username" >nul\r\nif %errorlevel%==0 (\r\n  echo x-access-token\r\n) else (\r\n  echo %TYCHO_GITHUB_TOKEN%\r\n)\r\n'
+    : '#!/bin/sh\ncase "$1" in\n  *[Gg][Ii][Tt][Hh][Uu][Bb].[Cc][Oo][Mm]*)\n    case "$1" in\n      *[Uu]sername*) printf \'%s\\n\' \'x-access-token\' ;;\n      *) printf \'%s\\n\' "$TYCHO_GITHUB_TOKEN" ;;\n    esac\n    ;;\n  *) exit 0 ;;\nesac\n';
   try {
-    return execFileSync('git', ['-C', repoPath, ...args], {
+    writeFileSync(askpassPath, script, { mode: 0o700 });
+    if (!isWin) chmodSync(askpassPath, 0o700);
+    return fn({
+      ...baseEnv,
+      TYCHO_GITHUB_TOKEN: githubToken,
+      GIT_ASKPASS: askpassPath,
+    });
+  } finally {
+    rmSync(scratchDir, { recursive: true, force: true });
+  }
+}
+
+function runGit(repoPath: string | null, args: readonly string[], env?: NodeJS.ProcessEnv, secret?: string | null): string {
+  try {
+    const fullArgs = repoPath ? ['-C', repoPath, ...args] : [...args];
+    return execFileSync('git', fullArgs, {
       encoding: 'utf8',
       maxBuffer: 16 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'],
+      ...(env ? { env } : {
+        env: {
+          ...process.env,
+          GIT_TERMINAL_PROMPT: '0',
+          GCM_INTERACTIVE: 'never',
+          SSH_ASKPASS_REQUIRE: 'never',
+        },
+      }),
     }).trimEnd();
   } catch (err) {
     const e = err as { stderr?: string | Buffer; message?: string };
     const stderr = typeof e.stderr === 'string' ? e.stderr : e.stderr?.toString('utf8') ?? '';
-    throw new InputError(`Git 操作失败（git ${args.slice(0, 3).join(' ')}）：${(stderr || e.message || String(err)).trim()}`);
+    const detail = redactToken((stderr || e.message || String(err)).trim(), secret);
+    throw new InputError(`Git 操作失败（git ${args.slice(0, 3).join(' ')}）：${detail}`);
   }
+}
+
+function normalizeBranch(raw: unknown, fallback = 'main'): string {
+  const b = typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : fallback;
+  if (!BRANCH_NAME_RE.test(b) || b.includes('..') || b.startsWith('-') || b.startsWith('/') || b.endsWith('/')) {
+    throw new InputError(`分支名不合法：${b}`);
+  }
+  return b;
 }
 
 function safeWikiRelativePath(raw: string): string {
@@ -85,10 +145,14 @@ interface VaultRow {
   name: string;
   description: string;
   repo_path: string;
+  remote_url: string | null;
   branch: string;
+  auto_push: number;
   published_commit: string | null;
   last_synced_at: string | null;
   sync_error: string | null;
+  last_pushed_commit: string | null;
+  push_error: string | null;
 }
 
 interface GrantRow {
@@ -110,6 +174,8 @@ interface PageRow {
   owner: string;
   scope: string;
   status: WikiPageStatus;
+  review_after: string | null;
+  superseded_by: string | null;
   search_phrases_json: string;
   sources_json: string;
   links_json: string;
@@ -144,6 +210,23 @@ interface ProposalRow {
   applied_commit: string | null;
 }
 
+const vaultOf = (row: VaultRow): WikiVault => ({
+  id: row.id,
+  created_at: row.created_at,
+  updated_at: row.updated_at,
+  name: row.name,
+  description: row.description,
+  repo_path: row.repo_path,
+  remote_url: row.remote_url ?? null,
+  branch: row.branch,
+  auto_push: row.auto_push === 1,
+  published_commit: row.published_commit,
+  last_synced_at: row.last_synced_at,
+  sync_error: row.sync_error,
+  last_pushed_commit: row.last_pushed_commit ?? null,
+  push_error: row.push_error ?? null,
+});
+
 const grantOf = (row: GrantRow): WikiGrant => ({
   vault_id: row.vault_id,
   project_id: row.project_id,
@@ -163,6 +246,8 @@ const pageOf = (row: PageRow): WikiPage => ({
   owner: row.owner,
   scope: row.scope,
   status: row.status,
+  review_after: row.review_after ?? null,
+  superseded_by: row.superseded_by ?? null,
   search_phrases: JSON.parse(row.search_phrases_json) as string[],
   sources: JSON.parse(row.sources_json) as string[],
   links: JSON.parse(row.links_json) as string[],
@@ -192,6 +277,8 @@ export interface WikiSearchHit {
 }
 
 export interface WikiOptions {
+  dataDir?: string;
+  githubToken?: () => string | null;
   listActiveKnowledge?: () => Entry[];
 }
 
@@ -268,10 +355,51 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     }
   }
 
+  // Pulls fast-forward updates from `origin/<branch>` when the vault tracks a remote GitHub/Git repo.
+  function pullRemoteIfConfigured(vault: VaultRow): void {
+    if (!vault.remote_url || !isWorkingTreeRepo(vault.repo_path)) return;
+    const token = options.githubToken?.() ?? null;
+    withWikiGitEnv(vault.remote_url, token, (env) => {
+      runGit(vault.repo_path, ['fetch', '--prune', 'origin'], env, token);
+      // Verify whether origin/<branch> exists yet (brand-new empty remote repos may not have refs yet).
+      let hasRemoteRef = false;
+      try {
+        runGit(vault.repo_path, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${vault.branch}`], env, token);
+        hasRemoteRef = true;
+      } catch {
+        hasRemoteRef = false;
+      }
+      if (!hasRemoteRef) return;
+      let hasLocalBranch = false;
+      try {
+        runGit(vault.repo_path, ['rev-parse', '--verify', '--quiet', `refs/heads/${vault.branch}`], env, token);
+        hasLocalBranch = true;
+      } catch {
+        hasLocalBranch = false;
+      }
+      if (!hasLocalBranch) {
+        runGit(vault.repo_path, ['checkout', '-B', vault.branch, `origin/${vault.branch}`], env, token);
+        return;
+      }
+      const headBranch = (() => {
+        try { return runGit(vault.repo_path, ['symbolic-ref', '--short', '--quiet', 'HEAD'], env, token).trim(); } catch { return ''; }
+      })();
+      if (headBranch !== vault.branch) {
+        runGit(vault.repo_path, ['checkout', vault.branch], env, token);
+      }
+      try {
+        runGit(vault.repo_path, ['merge', '--ff-only', `origin/${vault.branch}`], env, token);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new InputError(`远端分支 origin/${vault.branch} 与主机本地提交分叉，无法 fast-forward 同步：${msg}`);
+      }
+    });
+  }
+
   // Synchronizes indexed pages of `vaultId` from `commit` (or HEAD of `vault.branch`).
   // Tracks `mutation_version` per page (incrementing only when content changes) and
   // computes changed paths for incremental lint.
-  function syncVault(vaultId: string, ctx: Ctx, targetCommit?: string): {
+  function syncVault(vaultId: string, ctx: Ctx, targetCommit?: string, syncOpts: { skipFetch?: boolean } = {}): {
     vault: WikiVault;
     commit: string;
     indexed: number;
@@ -293,6 +421,9 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     let paths: string[];
     const fileContents = new Map<string, string>();
     try {
+      if (!targetCommit && !syncOpts.skipFetch) {
+        pullRemoteIfConfigured(vault);
+      }
       commit = resolveCommit(vault.repo_path, targetCommit || vault.branch || 'HEAD');
       paths = listMarkdownPathsAtCommit(vault.repo_path, commit);
       for (const relPath of paths) {
@@ -324,12 +455,12 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         if (!prev) {
           db.run(
             `INSERT INTO wiki_page (
-               vault_id, page_id, path, title, summary, body, owner, scope, status,
+               vault_id, page_id, path, title, summary, body, owner, scope, status, review_after, superseded_by,
                search_phrases_json, sources_json, links_json, locked_sections_json,
                content_sha256, commit_sha, mutation_version, dirty, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?)`,
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?)`,
             vault.id, parsed.page_id, relPath, parsed.title, parsed.summary, parsed.body,
-            parsed.owner, parsed.scope, parsed.status,
+            parsed.owner, parsed.scope, parsed.status, parsed.review_after, parsed.superseded_by,
             JSON.stringify(parsed.search_phrases), JSON.stringify(parsed.sources),
             JSON.stringify(parsed.links), JSON.stringify(parsed.locked_sections),
             digest, commit, at,
@@ -339,11 +470,12 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           const nextVersion = prev.content_sha256 !== digest ? prev.mutation_version + 1 : prev.mutation_version;
           db.run(
             `UPDATE wiki_page SET
-               path = ?, title = ?, summary = ?, body = ?, owner = ?, scope = ?, status = ?,
+               path = ?, title = ?, summary = ?, body = ?, owner = ?, scope = ?, status = ?, review_after = ?, superseded_by = ?,
                search_phrases_json = ?, sources_json = ?, links_json = ?, locked_sections_json = ?,
                content_sha256 = ?, commit_sha = ?, mutation_version = ?, dirty = 0, updated_at = ?
              WHERE vault_id = ? AND page_id = ?`,
             relPath, parsed.title, parsed.summary, parsed.body, parsed.owner, parsed.scope, parsed.status,
+            parsed.review_after, parsed.superseded_by,
             JSON.stringify(parsed.search_phrases), JSON.stringify(parsed.sources),
             JSON.stringify(parsed.links), JSON.stringify(parsed.locked_sections),
             digest, commit, nextVersion, at, vault.id, parsed.page_id,
@@ -389,7 +521,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     const changed = [...added, ...updated];
     const lint = lintVault(vault.id, changed.length > 0 ? changed : undefined);
     return {
-      vault: requireVault(vault.id),
+      vault: vaultOf(requireVault(vault.id)),
       commit,
       indexed: seenIds.size,
       added,
@@ -397,6 +529,35 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       removed,
       lint,
     };
+  }
+
+  // Pushes local `vault.branch` commits to configured `remote_url` using Tycho's ephemeral GitHub auth.
+  function pushVault(vaultId: string, ctx: Ctx): { vault: WikiVault; commit: string; pushed: boolean } {
+    const vault = requireVault(vaultId);
+    if (!vault.remote_url) throw new InputError(`Wiki 知识库 ${vault.name} 未配置远端仓库地址，无法推送`);
+    if (!existsSync(vault.repo_path)) throw new InputError(`Wiki 仓库路径不存在：${vault.repo_path}`);
+    const headCommit = resolveCommit(vault.repo_path, vault.branch || 'HEAD');
+    const token = options.githubToken?.() ?? null;
+    const at = nowIso();
+    try {
+      withWikiGitEnv(vault.remote_url, token, (env) => {
+        runGit(vault.repo_path, ['push', 'origin', `${headCommit}:refs/heads/${vault.branch}`], env, token);
+      });
+      write(() => {
+        db.run(
+          'UPDATE wiki_vault SET last_pushed_commit = ?, push_error = NULL, updated_at = ? WHERE id = ?',
+          headCommit, at, vault.id,
+        );
+        writeChange(db, 'wiki.push', ctx, {}, { vault_id: vault.id, branch: vault.branch, commit: headCommit });
+      });
+      return { vault: vaultOf(requireVault(vault.id)), commit: headCommit, pushed: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      write(() => {
+        db.run('UPDATE wiki_vault SET push_error = ?, updated_at = ? WHERE id = ?', msg, at, vault.id);
+      });
+      throw err instanceof InputError ? err : new InputError(msg);
+    }
   }
 
   // Incremental lint: checks changed pages + their 1-hop backlinks (or full vault when `changedPageIds` omitted).
@@ -435,6 +596,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       scope = allPages;
     }
 
+    const today = nowIso().slice(0, 10);
     const issues: WikiLintIssue[] = [];
     for (const page of scope) {
       const isMetaDoc = /^(schema|index|log|readme)\.md$/i.test(page.path.split('/').pop() ?? '');
@@ -455,6 +617,25 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           page_id: page.page_id,
           path: page.path,
           message: `页面处于争议待裁决状态（status: disputed），引用时需核对口径`,
+        });
+      }
+      if (page.status !== 'deprecated' && page.review_after && page.review_after < today) {
+        issues.push({
+          severity: 'warn',
+          code: 'stale_page',
+          page_id: page.page_id,
+          path: page.path,
+          target: page.review_after,
+          message: `页面已超过复核期限（review_after: ${page.review_after}），建议核查是否仍有效或标记 deprecated`,
+        });
+      }
+      if (page.status === 'deprecated' && !page.superseded_by) {
+        issues.push({
+          severity: 'warn',
+          code: 'deprecated_without_replacement',
+          page_id: page.page_id,
+          path: page.path,
+          message: `已废弃页面未填写 superseded_by 指向替代页面或说明`,
         });
       }
       for (const link of page.links) {
@@ -501,41 +682,146 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
   }
 
   return {
-    createVault(fields: { name: unknown; repo_path: unknown; branch?: unknown; description?: unknown; autoSync?: boolean }, ctx: Ctx): { vault: WikiVault; sync?: ReturnType<typeof syncVault> } {
+    createVault(fields: { name: unknown; repo_path?: unknown; remote_url?: unknown; branch?: unknown; description?: unknown; auto_push?: unknown; autoSync?: boolean }, ctx: Ctx): { vault: WikiVault; sync?: ReturnType<typeof syncVault> } {
       const name = typeof fields.name === 'string' ? fields.name.trim() : '';
       if (!name || name.length > MAX_NAME_CHARS) throw new InputError(`Wiki 名称不能为空且最多 ${MAX_NAME_CHARS} 字`);
-      const repoPath = typeof fields.repo_path === 'string' ? fields.repo_path.trim() : '';
-      if (!repoPath || !isAbsolute(repoPath)) throw new InputError('Wiki 仓库路径必须是主机上的绝对路径');
-      if (!existsSync(repoPath)) throw new InputError(`Wiki 仓库路径不存在：${repoPath}`);
-      const branch = typeof fields.branch === 'string' && fields.branch.trim() !== '' ? fields.branch.trim() : 'main';
-      const description = typeof fields.description === 'string' ? fields.description.trim().slice(0, MAX_DESC_CHARS) : '';
-      // Verify it is a real Git repository before persisting
-      runGit(repoPath, ['rev-parse', '--git-dir']);
+      if (db.get('SELECT 1 FROM wiki_vault WHERE name = ?', name)) {
+        throw new InputError(`已存在同名 Wiki 知识库：${name}`);
+      }
 
+      const rawRemote = typeof fields.remote_url === 'string' ? fields.remote_url.trim() : '';
+      let remoteUrl: string | null = null;
+      if (rawRemote !== '') {
+        try {
+          remoteUrl = normalizeWikiRemoteUrl(rawRemote);
+        } catch (err) {
+          throw new InputError((err as Error).message);
+        }
+      }
+
+      const explicitBranch = typeof fields.branch === 'string' && fields.branch.trim() !== '';
+      let branch = normalizeBranch(fields.branch, 'main');
+      const description = typeof fields.description === 'string' ? fields.description.trim().slice(0, MAX_DESC_CHARS) : '';
       const id = ulid();
+
+      let repoPath = typeof fields.repo_path === 'string' ? fields.repo_path.trim() : '';
+      if (!repoPath) {
+        if (!remoteUrl) throw new InputError('请填写 GitHub 远端仓库（如 owner/repo）或主机本地 Git 仓库绝对路径');
+        if (!options.dataDir) throw new InputError('服务未配置数据目录，无法自动克隆远端 Wiki 仓库');
+        const wikisRoot = join(options.dataDir, 'wikis');
+        mkdirSync(wikisRoot, { recursive: true });
+        repoPath = join(wikisRoot, id);
+      } else if (!isAbsolute(repoPath)) {
+        throw new InputError('Wiki 仓库路径必须是主机上的绝对路径');
+      }
+
+      let clonedNow = false;
+      if (remoteUrl && !existsSync(repoPath)) {
+        const token = options.githubToken?.() ?? null;
+        mkdirSync(dirname(repoPath), { recursive: true });
+        try {
+          withWikiGitEnv(remoteUrl, token, (env) => {
+            try {
+              runGit(null, ['clone', '--branch', branch, remoteUrl!, repoPath], env, token);
+            } catch (branchErr) {
+              if (existsSync(repoPath)) rmSync(repoPath, { recursive: true, force: true });
+              if (explicitBranch) throw branchErr;
+              // Retry default branch clone (e.g., master or fresh repo) when caller left branch default.
+              runGit(null, ['clone', remoteUrl!, repoPath], env, token);
+              try {
+                const detected = runGit(repoPath, ['symbolic-ref', '--short', '--quiet', 'HEAD'], env, token).trim();
+                if (detected && BRANCH_NAME_RE.test(detected)) branch = detected;
+              } catch {
+                // Keep default branch name for unborn HEAD.
+              }
+            }
+          });
+          clonedNow = true;
+        } catch (err) {
+          if (existsSync(repoPath)) rmSync(repoPath, { recursive: true, force: true });
+          throw err;
+        }
+      } else {
+        if (!existsSync(repoPath)) throw new InputError(`Wiki 仓库路径不存在：${repoPath}`);
+        runGit(repoPath, ['rev-parse', '--git-dir']);
+        if (!remoteUrl) {
+          try {
+            const origin = runGit(repoPath, ['remote', 'get-url', 'origin']).trim();
+            if (origin) remoteUrl = normalizeWikiRemoteUrl(origin);
+          } catch {
+            // Pure local repo without safe origin remote.
+          }
+        }
+      }
+
+      const autoPush = typeof fields.auto_push === 'boolean'
+        ? (fields.auto_push && remoteUrl !== null ? 1 : 0)
+        : (rawRemote !== '' && remoteUrl !== null ? 1 : 0);
+
       const at = nowIso();
       write(() => {
         if (db.get('SELECT 1 FROM wiki_vault WHERE name = ?', name)) {
           throw new InputError(`已存在同名 Wiki 知识库：${name}`);
         }
         db.run(
-          `INSERT INTO wiki_vault (id, created_at, updated_at, name, description, repo_path, branch)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          id, at, at, name, description, repoPath, branch,
+          `INSERT INTO wiki_vault (id, created_at, updated_at, name, description, repo_path, remote_url, branch, auto_push)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id, at, at, name, description, repoPath, remoteUrl, branch, autoPush,
         );
-        writeChange(db, 'wiki.vault_create', ctx, {}, { vault_id: id, name, branch });
+        writeChange(db, 'wiki.vault_create', ctx, {}, { vault_id: id, name, branch, remote_url: remoteUrl, auto_push: autoPush === 1 });
       });
 
-      const vault = requireVault(id);
+      const vault = vaultOf(requireVault(id));
       if (fields.autoSync !== false) {
         try {
-          const sync = syncVault(id, ctx);
+          const sync = syncVault(id, ctx, undefined, { skipFetch: clonedNow });
           return { vault: sync.vault, sync };
         } catch {
-          return { vault: requireVault(id) };
+          return { vault: vaultOf(requireVault(id)) };
         }
       }
       return { vault };
+    },
+
+    updateVault(vaultId: string, fields: { auto_push?: unknown; branch?: unknown; description?: unknown; remote_url?: unknown }, ctx: Ctx): WikiVault {
+      const vault = requireVault(vaultId);
+      let nextRemote = vault.remote_url;
+      if (fields.remote_url !== undefined) {
+        if (fields.remote_url === null || (typeof fields.remote_url === 'string' && fields.remote_url.trim() === '')) {
+          nextRemote = null;
+        } else if (typeof fields.remote_url === 'string') {
+          try {
+            nextRemote = normalizeWikiRemoteUrl(fields.remote_url);
+          } catch (err) {
+            throw new InputError((err as Error).message);
+          }
+          if (existsSync(vault.repo_path) && isWorkingTreeRepo(vault.repo_path)) {
+            try {
+              runGit(vault.repo_path, ['remote', 'set-url', 'origin', nextRemote]);
+            } catch {
+              runGit(vault.repo_path, ['remote', 'add', 'origin', nextRemote]);
+            }
+          }
+        } else {
+          throw new InputError('远端地址必须是字符串或 null');
+        }
+      }
+      const nextBranch = fields.branch !== undefined ? normalizeBranch(fields.branch, vault.branch) : vault.branch;
+      const nextDesc = typeof fields.description === 'string' ? fields.description.trim().slice(0, MAX_DESC_CHARS) : vault.description;
+      const nextAutoPush = typeof fields.auto_push === 'boolean'
+        ? (fields.auto_push && nextRemote !== null ? 1 : 0)
+        : (nextRemote === null ? 0 : vault.auto_push);
+      const at = nowIso();
+      write(() => {
+        db.run(
+          'UPDATE wiki_vault SET remote_url = ?, branch = ?, description = ?, auto_push = ?, updated_at = ? WHERE id = ?',
+          nextRemote, nextBranch, nextDesc, nextAutoPush, at, vault.id,
+        );
+        writeChange(db, 'wiki.vault_update', ctx, {}, {
+          vault_id: vault.id, remote_url: nextRemote, branch: nextBranch, auto_push: nextAutoPush === 1,
+        });
+      });
+      return vaultOf(requireVault(vault.id));
     },
 
     deleteVault(vaultId: string, ctx: Ctx): void {
@@ -552,15 +838,16 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         const pageCount = db.get<{ c: number }>('SELECT COUNT(*) AS c FROM wiki_page WHERE vault_id = ?', vault.id)?.c ?? 0;
         const pendingProposals = db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM wiki_proposal WHERE vault_id = ? AND status = 'pending'`, vault.id)?.c ?? 0;
         const grants = db.all<GrantRow>('SELECT * FROM wiki_grant WHERE vault_id = ? ORDER BY created_at', vault.id).map(grantOf);
-        return { ...vault, page_count: pageCount, pending_proposals: pendingProposals, grants };
+        return { ...vaultOf(vault), page_count: pageCount, pending_proposals: pendingProposals, grants };
       });
     },
 
     getVault(vaultId: string): WikiVault {
-      return requireVault(vaultId);
+      return vaultOf(requireVault(vaultId));
     },
 
     syncVault,
+    pushVault,
     lintVault,
 
     grantProject(vaultId: string, fields: { project_id: unknown; pinned_commit?: unknown; can_propose?: unknown }, ctx: Ctx): WikiGrant {
@@ -601,7 +888,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         if (!vault) return [];
         const pageCount = db.get<{ c: number }>('SELECT COUNT(*) AS c FROM wiki_page WHERE vault_id = ?', vault.id)?.c ?? 0;
         return [{
-          ...vault,
+          ...vaultOf(vault),
           grant: grantOf(g),
           effective_commit: g.pinned_commit ?? vault.published_commit,
           page_count: pageCount,
@@ -640,6 +927,8 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           owner: parsed.owner,
           scope: parsed.scope,
           status: parsed.status,
+          review_after: parsed.review_after,
+          superseded_by: parsed.superseded_by,
           search_phrases: parsed.search_phrases,
           sources: parsed.sources,
           links: parsed.links,
@@ -665,7 +954,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     },
 
     // Authorized FTS5 search over Wiki vaults (either for a specific project's granted vaults or all vaults for owner console).
-    searchPages(fields: { query: string; projectId?: string; vaultId?: string; limit?: number; minCoverage?: number }): WikiSearchHit[] {
+    searchPages(fields: { query: string; projectId?: string; vaultId?: string; limit?: number; minCoverage?: number; includeDeprecated?: boolean }): WikiSearchHit[] {
       const query = fields.query.trim();
       if (!query) return [];
       const limit = Math.min(Math.max(fields.limit ?? 12, 1), 50);
@@ -688,7 +977,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       const allowedIds = new Set<string>();
       for (const [key, row] of pages.entries()) {
         if (!vaultSet.has(row.vault_id)) continue;
-        if (row.status === 'deprecated') continue;
+        if (!fields.includeDeprecated && row.status === 'deprecated') continue;
         allowedIds.add(key);
       }
       if (allowedIds.size === 0) return [];
@@ -832,7 +1121,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     // Owner approves and applies a pending Wiki proposal:
     // 1. Re-checks CAS (`base_commit` & `base_mutation_version`) and human-locked section integrity.
     // 2. Writes the file into the Git checkout, commits cleanly on `vault.branch`, and re-syncs + lints.
-    decideProposal(proposalId: string, decision: { action: 'approve' | 'reject'; reason?: string }, ctx: Ctx): { proposal: WikiProposal; sync?: ReturnType<typeof syncVault> } {
+    decideProposal(proposalId: string, decision: { action: 'approve' | 'reject'; reason?: string }, ctx: Ctx): { proposal: WikiProposal; sync?: ReturnType<typeof syncVault>; pushed?: boolean; push_error?: string } {
       const row = db.get<ProposalRow>('SELECT * FROM wiki_proposal WHERE id = ?', proposalId);
       if (!row) throw new InputError(`Wiki 提议不存在：${proposalId}`);
       if (row.status !== 'pending') throw new InputError(`该 Wiki 提议状态为 ${row.status}，无法再处理`);
@@ -909,10 +1198,22 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         });
       });
 
-      const sync = syncVault(vault.id, ctx, appliedCommit);
+      const sync = syncVault(vault.id, ctx, appliedCommit, { skipFetch: true });
+      let pushed = false;
+      let pushError: string | null = null;
+      if (vault.auto_push === 1 && vault.remote_url) {
+        try {
+          pushVault(vault.id, ctx);
+          pushed = true;
+        } catch (err) {
+          pushError = err instanceof Error ? err.message : String(err);
+        }
+      }
       return {
         proposal: proposalOf(db.get<ProposalRow>('SELECT * FROM wiki_proposal WHERE id = ?', row.id)!),
-        sync,
+        sync: { ...sync, vault: vaultOf(requireVault(vault.id)) },
+        pushed,
+        ...(pushError ? { push_error: pushError } : {}),
       };
     },
 

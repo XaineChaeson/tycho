@@ -839,6 +839,12 @@
   "sh.wiki.proposalStatus.applied": "Applied",
   "sh.wiki.proposalStatus.rejected": "Rejected",
   "sh.wiki.proposalStatus.stale": "Stale snapshot",
+  "sh.wiki.remote.invalidChars": "Wiki remote URL cannot contain whitespace or control characters",
+  "sh.wiki.remote.invalidUrl": "Invalid Wiki remote URL: {url}",
+  "sh.wiki.remote.embeddedCredentials": "Wiki remote URL cannot embed credentials; use Tycho's GitHub integration instead",
+  "sh.wiki.remote.missingPath": "Wiki remote URL is missing a repository path: {url}",
+  "sh.wiki.remote.embeddedPassword": "Wiki remote URL cannot embed a password",
+  "sh.wiki.remote.unsupportedFormat": "Enter a GitHub repository (e.g. owner/repo or https://github.com/owner/repo), SSH URL, or file:// URL",
 
   "sh.collab.refKind.project_file": "Project file",
   "sh.collab.refKind.knowledge": "Knowledge entry",

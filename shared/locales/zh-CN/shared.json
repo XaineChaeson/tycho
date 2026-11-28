@@ -839,6 +839,12 @@
   "sh.wiki.proposalStatus.applied": "已合并提交",
   "sh.wiki.proposalStatus.rejected": "已驳回",
   "sh.wiki.proposalStatus.stale": "基线已变更",
+  "sh.wiki.remote.invalidChars": "Wiki 远端仓库地址不能包含空白或控制字符",
+  "sh.wiki.remote.invalidUrl": "Wiki 远端地址格式无效：{url}",
+  "sh.wiki.remote.embeddedCredentials": "Wiki 远端地址不能内嵌用户名或令牌：请使用 Tycho 的 GitHub 集成授权",
+  "sh.wiki.remote.missingPath": "Wiki 远端地址缺少仓库路径：{url}",
+  "sh.wiki.remote.embeddedPassword": "Wiki 远端地址不能内嵌密码",
+  "sh.wiki.remote.unsupportedFormat": "Wiki 远端地址请填写 GitHub 仓库（如 owner/repo 或 https://github.com/owner/repo）、SSH 地址或 file:// 地址",
 
   "sh.collab.refKind.project_file": "项目文件",
   "sh.collab.refKind.knowledge": "知识条目",

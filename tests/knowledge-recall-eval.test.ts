@@ -21,7 +21,7 @@ test('FTS5 recall eval: 32 positive and close-negative CJK/English engineering q
   });
   const kDmob = ownerEntry(f, {
     title: 'dmob_10 跨仓契约 51 列规范',
-    when_to_use: '开发行情网关与 QuantumLab 十档盘口入库对齐',
+    when_to_use: '开发行情网关与盘口引擎十档盘口入库对齐',
     body: 'dmob_10 采用 ReplacingMergeTree，row_key 为 (InstrumentID, TradeDate, AppSeq)，1-5 档与 tyob 对齐，6-10 档由确定性 md-book 保障。',
     project_ids: [p],
     search_phrases: ['十档盘口 schema', 'md-gateway 契约'],

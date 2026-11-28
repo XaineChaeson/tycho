@@ -107,6 +107,7 @@ import type { ExecutorUpdates } from './executor-updates.ts';
 import { eligibleMachines, runOnMachine } from '../runner/snapshot.ts';
 import type { Tools } from './tools.ts';
 import type { KnowledgeClient, Proposer } from './knowledge.ts';
+import type { RunKnowledgeAuth, RunKnowledgeSession } from './run-knowledge-auth.ts';
 import { callLibrary, createLibrary } from './library.ts';
 import { GRANTS, type Grant } from '../shared/knowledge.ts';
 import { summarizeWork, workSummaries, type WorkSummary } from './work-summary.ts';
@@ -233,7 +234,7 @@ export type Route = { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path:
   // token, from the loopback only, on the inside listener only — the type cannot mark it
   // outside. It opens the knowledge tools and nothing else; a machine elsewhere reaches the
   // same tools through its node channel.
-  | { knowledge: true; token?: never; anonymous?: never; node?: never; inbound?: never; outside?: never; handle(asked: Asked & { client: KnowledgeClient }): unknown }
+  | { knowledge: true; token?: never; anonymous?: never; node?: never; inbound?: never; outside?: never; handle(asked: Asked & { client: KnowledgeClient; runSession?: RunKnowledgeSession }): unknown }
   // A machine's own client. Reachable from the internet, which is the point, and open to
   // no other kind of caller: neither a console cookie nor this machine's own token is
   // looked at here (nodes.md §5.3).
@@ -416,6 +417,7 @@ export interface HttpOptions {
   dataDir?: string;
   weixin?: Weixin;
   github?: GitHubService;
+  runKnowledgeAuth?: RunKnowledgeAuth;
   replay?: ReplayConsole;
   ledger: Ledger;
   tools: Pick<Tools, 'names' | 'list' | 'call'>;
@@ -3466,6 +3468,30 @@ export function createHttp(options: HttpOptions) {
     );
   }
 
+  // Every active project run (excluding isolated knowledge gate/curation tasks) can receive
+  // an ephemeral run-scoped Knowledge MCP token for zero-config access to project guardrails
+  // and authorized Git LLM Wikis.
+  function runKnowledgeMcpSpec(run: RunRow | undefined): { projectId: string; executor: string; readOnly: boolean; ttlMs?: number } | null {
+    if (!run || run.state === 'ended') return null;
+    if (!ledger.hasTask(run.task_id)) return null;
+    const task = ledger.getTask(run.task_id);
+    if (!task.project_id) return null;
+    let snapshot: Snapshot;
+    try {
+      snapshot = JSON.parse(run.snapshot_json) as Snapshot;
+    } catch {
+      return null;
+    }
+    if (snapshot.knowledge_task) return null;
+    const readOnly = snapshot.access?.permission === 'read' || snapshot.role?.permission === 'read';
+    return {
+      projectId: task.project_id,
+      executor: snapshot.executor ?? 'worker',
+      readOnly,
+      ...(typeof snapshot.timeout_ms === 'number' ? { ttlMs: snapshot.timeout_ms } : {}),
+    };
+  }
+
   // §9: the account's token, handed to the round that is being started, over the channel
   // that exists for it and nowhere else. The guard is the Run's own record: a token the
   // owner has replaced since is not this round's to use.
@@ -3481,11 +3507,27 @@ export function createHttp(options: HttpOptions) {
     const materials = options.roundInvite(runId);
     // Host-managed GitHub token rides the same channel only for eligible writable GitHub project runs.
     const githubToken = runNeedsGitHubToken(run) ? (options.github?.readToken() ?? null) : null;
-    if (!held && materials === null && githubToken === null) throw new HttpError(409, '这一轮没有令牌可取');
+    // Ephemeral run-scoped Knowledge MCP token rides the same secure channel for zero-config
+    // Worker access to project rules & authorized Git LLM Wikis (revoked automatically on run end).
+    const mcpSpec = options.runKnowledgeAuth ? runKnowledgeMcpSpec(run) : null;
+    const knowledgeToken = mcpSpec
+      ? options.runKnowledgeAuth!.issue({
+          runId: run.id,
+          taskId: run.task_id,
+          projectId: mcpSpec.projectId,
+          executor: mcpSpec.executor,
+          grants: mcpSpec.readOnly ? ['read'] : ['read', 'propose'],
+          ...(mcpSpec.ttlMs === undefined ? {} : { ttlMs: mcpSpec.ttlMs }),
+        })
+      : null;
+    if (!held && materials === null && githubToken === null && knowledgeToken === null) {
+      throw new HttpError(409, '这一轮没有令牌可取');
+    }
     const answer: NodeCredentialAnswer = {
       value: held?.value ?? null,
       materials,
       ...(githubToken !== null ? { github_token: githubToken } : {}),
+      ...(knowledgeToken !== null ? { knowledge_token: knowledgeToken } : {}),
     };
     sendJson(response, 200, { protocol: NODE_PROTOCOL, ...answer });
   }
@@ -4514,10 +4556,32 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 201, ledger.wiki.createVault({
           name: body.name,
           repo_path: body.repo_path,
+          remote_url: body.remote_url,
           branch: body.branch,
           description: body.description,
+          auto_push: body.auto_push,
           autoSync: body.auto_sync !== false,
         }, { actor: CONSOLE_ACTOR }));
+      },
+    },
+    {
+      method: 'PATCH', path: '/api/wiki/vaults/:id', outside: true,
+      handle: async ({ request, response, params: [id] }) => {
+        const body = await readJson(request);
+        sendJson(response, 200, {
+          vault: ledger.wiki.updateVault(id!, {
+            ...(Object.hasOwn(body, 'auto_push') ? { auto_push: body.auto_push } : {}),
+            ...(Object.hasOwn(body, 'branch') ? { branch: body.branch } : {}),
+            ...(Object.hasOwn(body, 'description') ? { description: body.description } : {}),
+            ...(Object.hasOwn(body, 'remote_url') ? { remote_url: body.remote_url } : {}),
+          }, { actor: CONSOLE_ACTOR }),
+        });
+      },
+    },
+    {
+      method: 'POST', path: '/api/wiki/vaults/:id/push', outside: true,
+      handle: ({ response, params: [id] }) => {
+        sendJson(response, 200, ledger.wiki.pushVault(id!, { actor: CONSOLE_ACTOR }));
       },
     },
     {
@@ -4705,24 +4769,24 @@ export function createHttp(options: HttpOptions) {
     },
     // The knowledge MCP: on this machine by its own token (RPC + Streamable HTTP JSON-RPC 2.0),
     // from a machine elsewhere by that machine's node token plus the MCP token in a header of its own.
-    { method: 'POST', path: '/api/knowledge/mcp', knowledge: true, handle: ({ request, response, client }) => knowledgeCall(request, response, client, '') },
-    { method: 'POST', path: '/api/knowledge/mcp/stream', knowledge: true, handle: ({ request, response, client }) => knowledgeStreamMcp(request, response, client, '') },
+    { method: 'POST', path: '/api/knowledge/mcp', knowledge: true, handle: ({ request, response, client, runSession }) => knowledgeCall(request, response, client, '', runSession) },
+    { method: 'POST', path: '/api/knowledge/mcp/stream', knowledge: true, handle: ({ request, response, client, runSession }) => knowledgeStreamMcp(request, response, client, '', runSession) },
     {
       method: 'POST', path: '/api/node/knowledge/mcp', node: true, outside: true,
       handle: ({ request, response, node }) => {
         const header = request.headers['x-tycho-knowledge-token'];
-        const client = typeof header === 'string' ? ledger.clientByToken(header) : undefined;
-        if (!client) throw new HttpError(401, '知识令牌无效：它被吊销了，或者填错了。到控制台的知识页重新签发');
-        return knowledgeCall(request, response, client, '（机器 ' + node.id + '）');
+        const auth = typeof header === 'string' ? resolveKnowledgeCaller(header) : undefined;
+        if (!auth) throw new HttpError(401, '知识令牌无效：它被吊销了，或者填错了。到控制台的知识页重新签发');
+        return knowledgeCall(request, response, auth.client, '（机器 ' + node.id + '）', auth.runSession);
       },
     },
     {
       method: 'POST', path: '/api/node/knowledge/mcp/stream', node: true, outside: true,
       handle: ({ request, response, node }) => {
         const header = request.headers['x-tycho-knowledge-token'];
-        const client = typeof header === 'string' ? ledger.clientByToken(header) : undefined;
-        if (!client) throw new HttpError(401, '知识令牌无效：它被吊销了，或者填错了。到控制台的知识页重新签发');
-        return knowledgeStreamMcp(request, response, client, '（机器 ' + node.id + '）');
+        const auth = typeof header === 'string' ? resolveKnowledgeCaller(header) : undefined;
+        if (!auth) throw new HttpError(401, '知识令牌无效：它被吊销了，或者填错了。到控制台的知识页重新签发');
+        return knowledgeStreamMcp(request, response, auth.client, '（机器 ' + node.id + '）', auth.runSession);
       },
     },
     { method: 'PUT', path: '/api/tasks/:id/role', outside: true, handle: ({ request, response, params }) => putTaskRole(request, response, params[0]!) },
@@ -5046,9 +5110,9 @@ export function createHttp(options: HttpOptions) {
     if (found && isKnowledgeRoute(found.route)) {
       if (!LOOPBACK.has(request.socket.remoteAddress ?? '')) throw new HttpError(403, '知识服务只接受本机请求；别的机器经它自己的节点通道来');
       const header = request.headers.authorization ?? '';
-      const client = header.startsWith('Bearer ') ? ledger.clientByToken(header.slice(7)) : undefined;
-      if (!client) throw new HttpError(401, '知识令牌无效：它被吊销了，或者填错了。到控制台的知识页重新签发');
-      await found.route.handle({ ...asked, client });
+      const auth = header.startsWith('Bearer ') ? resolveKnowledgeCaller(header.slice(7)) : undefined;
+      if (!auth) throw new HttpError(401, '知识令牌无效：它被吊销了，或者填错了。到控制台的知识页重新签发');
+      await found.route.handle({ ...asked, client: auth.client, ...(auth.runSession ? { runSession: auth.runSession } : {}) });
       return;
     }
     if (found && isInboundRoute(found.route)) {
@@ -5304,26 +5368,77 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, { ok: true });
   }
 
+  function resolveKnowledgeCaller(token: string): { client: KnowledgeClient; runSession?: RunKnowledgeSession } | undefined {
+    const stored = ledger.clientByToken(token);
+    if (stored) return { client: stored };
+    const runSession = options.runKnowledgeAuth?.authenticate(token);
+    if (!runSession) return undefined;
+    return {
+      client: {
+        id: runSession.id,
+        created_at: new Date().toISOString(),
+        name: runSession.name,
+        executor: runSession.executor,
+        grants: [...runSession.grants],
+        revoked_at: null,
+        last_used_at: null,
+        request_count: 0,
+      },
+      runSession,
+    };
+  }
+
+  function knowledgeProposerFor(client: KnowledgeClient, via: string, runSession?: RunKnowledgeSession): Proposer {
+    if (runSession) {
+      return {
+        source: 'mcp',
+        by: runSession.name + via,
+        client: runSession.id,
+        writers: [runSession.executor],
+        taskId: runSession.taskId,
+        runId: runSession.runId,
+        projectId: runSession.projectId,
+      };
+    }
+    return { source: 'mcp', by: client.name + via, client: 'mcp:' + client.id, writers: [client.executor] };
+  }
+
   // The knowledge MCP's one call, by a client on this machine or through a machine's node
   // channel: knowledge/wiki tools, by the client's grants, and nothing else.
-  async function knowledgeCall(request: IncomingMessage, response: ServerResponse, client: KnowledgeClient, via: string): Promise<void> {
+  async function knowledgeCall(
+    request: IncomingMessage,
+    response: ServerResponse,
+    client: KnowledgeClient,
+    via: string,
+    runSession?: RunKnowledgeSession,
+  ): Promise<void> {
     const body = await readJson(request);
-    ledger.touchClient(client.id);
+    if (!runSession) ledger.touchClient(client.id);
     const grants: readonly Grant[] = client.grants.filter((grant) => (GRANTS as readonly string[]).includes(grant));
     if (body.method === 'tools/list') {
       sendJson(response, 200, { tools: library.filter(({ grant }) => grants.includes(grant)).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
       return;
     }
     if (body.method !== 'tools/call') throw new InputError('只支持 tools/list 和 tools/call');
-    const ctx: Ctx = { actor: 'mcp:' + client.name };
-    sendJson(response, 200, callLibrary(library, body.name, body.arguments, { ctx, proposer: { source: 'mcp', by: client.name + via, client: 'mcp:' + client.id, writers: [client.executor] } }, grants));
+    const ctx: Ctx = { actor: (runSession ? 'worker:' : 'mcp:') + client.name };
+    sendJson(response, 200, callLibrary(library, body.name, body.arguments, {
+      ctx,
+      proposer: knowledgeProposerFor(client, via, runSession),
+      ...(runSession ? { scopedProjectId: runSession.projectId } : {}),
+    }, grants));
   }
 
   // Standard Streamable HTTP JSON-RPC 2.0 MCP endpoint for Claude Code / Codex / Gemini / DSH
   // (speaks MCP protocol directly over HTTP without requiring a local stdio wrapper process).
-  async function knowledgeStreamMcp(request: IncomingMessage, response: ServerResponse, client: KnowledgeClient, via: string): Promise<void> {
+  async function knowledgeStreamMcp(
+    request: IncomingMessage,
+    response: ServerResponse,
+    client: KnowledgeClient,
+    via: string,
+    runSession?: RunKnowledgeSession,
+  ): Promise<void> {
     const body = await readJson(request);
-    ledger.touchClient(client.id);
+    if (!runSession) ledger.touchClient(client.id);
     const id = body.id;
     const method = typeof body.method === 'string' ? body.method : '';
     const params = (body.params && typeof body.params === 'object' ? body.params : {}) as { protocolVersion?: string; name?: string; arguments?: unknown };
@@ -5358,12 +5473,16 @@ export function createHttp(options: HttpOptions) {
         return;
       }
       case 'tools/call': {
-        const ctx: Ctx = { actor: 'mcp:' + client.name };
+        const ctx: Ctx = { actor: (runSession ? 'worker:' : 'mcp:') + client.name };
         const result = callLibrary(
           library,
           params.name,
           params.arguments,
-          { ctx, proposer: { source: 'mcp', by: client.name + via, client: 'mcp:' + client.id, writers: [client.executor] } },
+          {
+            ctx,
+            proposer: knowledgeProposerFor(client, via, runSession),
+            ...(runSession ? { scopedProjectId: runSession.projectId } : {}),
+          },
           grants,
         );
         reply(result);

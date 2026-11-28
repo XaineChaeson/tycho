@@ -8,15 +8,18 @@
 // 4. Streamable HTTP MCP, token rotation, client telemetry, and dotfiles boundary audit.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { consoleApp } from './console-helpers.ts';
 import { DONE, fixture, USER } from './helpers.ts';
 import { OWNER, ownerEntry } from './knowledge-helpers.ts';
 import { inspectDotfilesBoundary } from '../service/doctor.ts';
-import { wikiCitation } from '../shared/wiki.ts';
+import { createRunKnowledgeAuth } from '../service/run-knowledge-auth.ts';
+import { prepareKnowledgeMcpInjection } from '../node/watch.ts';
+import { isGitHubHttpsUrl, normalizeWikiRemoteUrl, wikiCitation } from '../shared/wiki.ts';
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -40,7 +43,7 @@ function makeTempWikiRepo(t: import('node:test').TestContext): string {
 id: topics/dmob-10
 title: dmob_10 十档盘口跨仓契约
 owner: quant-infra
-scope: md-gateway, QuantumLab
+scope: md-gateway, orderbook-engine
 status: active
 search_phrases:
   - 十档盘口规范
@@ -156,7 +159,7 @@ test('Git LLM Wiki: pinned commit sync, project grants, FTS5 search, lint, CAS &
 id: topics/dmob-10
 title: dmob_10 十档盘口跨仓契约（v2）
 owner: quant-infra
-scope: md-gateway, QuantumLab
+scope: md-gateway, orderbook-engine
 status: active
 search_phrases:
   - 十档盘口规范
@@ -337,4 +340,245 @@ test('Streamable HTTP MCP, token rotation, client telemetry, and dotfiles bounda
   assert.equal(boundary.items.find((i) => i.executor === 'claude')?.ownership, 'coexist_block');
   assert.equal(boundary.items.find((i) => i.executor === 'codex')?.ownership, 'external_dotfiles');
   assert.equal(boundary.items.find((i) => i.executor === 'gemini')?.ownership, 'absent');
+});
+
+test('Host-managed remote Wiki: normalize URL, auto-clone, remote pull, auto-push on approve, and staleness/deprecated lint', (t) => {
+  assert.equal(normalizeWikiRemoteUrl('XaineChaeson/team-wiki'), 'https://github.com/XaineChaeson/team-wiki.git');
+  assert.equal(normalizeWikiRemoteUrl('https://github.com/XaineChaeson/team-wiki'), 'https://github.com/XaineChaeson/team-wiki.git');
+  assert.equal(isGitHubHttpsUrl('https://github.com/XaineChaeson/team-wiki.git'), true);
+  assert.equal(isGitHubHttpsUrl('git@github.com:XaineChaeson/team-wiki.git'), false);
+  assert.throws(() => normalizeWikiRemoteUrl('https://user:secret@github.com/a/b.git'), /不能内嵌/);
+
+  // Create a real local bare Git remote and seed it with an initial commit
+  const bareDir = mkdtempSync(join(tmpdir(), 'tycho-wiki-bare-'));
+  const seedDir = mkdtempSync(join(tmpdir(), 'tycho-wiki-seed-'));
+  t.after(() => {
+    rmSync(bareDir, { recursive: true, force: true });
+    rmSync(seedDir, { recursive: true, force: true });
+  });
+  git(bareDir, 'init', '--bare', '-b', 'main');
+  git(seedDir, 'init', '-b', 'main');
+  git(seedDir, 'config', 'user.name', 'Seed Owner');
+  git(seedDir, 'config', 'user.email', 'seed@test.local');
+  writeFileSync(
+    join(seedDir, 'stale-guide.md'),
+    `---
+id: stale-guide
+title: 过期巡检文档
+owner: platform
+scope: cluster
+status: active
+review_after: 2020-01-01
+---
+# 过期巡检文档
+
+初始内容。
+`,
+    'utf8',
+  );
+  writeFileSync(
+    join(seedDir, 'old-doc.md'),
+    `---
+id: old-doc
+title: 已废弃旧规范
+owner: platform
+scope: cluster
+status: deprecated
+---
+# 已废弃旧规范
+
+LEGACY_DEPRECATED_TOKEN_XYZ
+`,
+    'utf8',
+  );
+  const remoteUrl = pathToFileURL(bareDir).href;
+  git(seedDir, 'add', '.');
+  git(seedDir, 'commit', '-m', 'seed initial wiki');
+  git(seedDir, 'remote', 'add', 'origin', remoteUrl);
+  git(seedDir, 'push', '-u', 'origin', 'main');
+
+  const f = fixture(t);
+
+  // Register vault using ONLY `remote_url` (Host auto-clones into `<dataDir>/wikis/<id>` with auto_push=true)
+  const { vault, sync } = f.ledger.wiki.createVault({
+    name: 'GitHub 托管 Wiki',
+    remote_url: remoteUrl,
+    branch: 'main',
+  }, OWNER);
+  assert.equal(vault.remote_url, remoteUrl);
+  assert.equal(vault.auto_push, true);
+  assert.ok(existsSync(vault.repo_path));
+  assert.ok(sync);
+  assert.equal(sync.indexed, 2);
+
+  // Staleness & deprecated-without-replacement lint checks
+  const lintCodes = new Set(sync.lint.issues.map((i) => i.code));
+  assert.ok(lintCodes.has('stale_page'), 'flags review_after past today');
+  assert.ok(lintCodes.has('deprecated_without_replacement'), 'flags deprecated page missing superseded_by');
+
+  // Deprecated pages are excluded by default FTS5 search, included only when explicitly requested
+  assert.equal(f.ledger.wiki.searchPages({ query: 'LEGACY_DEPRECATED_TOKEN_XYZ', vaultId: vault.id }).length, 0);
+  assert.equal(f.ledger.wiki.searchPages({ query: 'LEGACY_DEPRECATED_TOKEN_XYZ', vaultId: vault.id, includeDeprecated: true }).length, 1);
+
+  // Push a new remote commit from another clone and verify `syncVault` pulls it cleanly
+  writeFileSync(
+    join(seedDir, 'new-from-remote.md'),
+    `---\nid: new-from-remote\ntitle: 远端新增文档\nowner: platform\nscope: cluster\nstatus: active\n---\n# 远端新增文档\n\nREMOTE_PULL_VERIFIED\n`,
+    'utf8',
+  );
+  git(seedDir, 'add', 'new-from-remote.md');
+  git(seedDir, 'commit', '-m', 'remote addition');
+  git(seedDir, 'push', 'origin', 'main');
+
+  const pulled = f.ledger.wiki.syncVault(vault.id, OWNER);
+  assert.ok(pulled.added.includes('new-from-remote'));
+  assert.equal(f.ledger.wiki.searchPages({ query: 'REMOTE_PULL_VERIFIED', vaultId: vault.id }).length, 1);
+
+  // Approve a proposal -> Host commits AND auto-pushes back to bare remote!
+  f.ledger.wiki.grantProject(vault.id, { project_id: f.projectId, can_propose: true }, OWNER);
+  const current = f.ledger.wiki.readPage(vault.id, 'stale-guide', { projectId: f.projectId });
+  const prop = f.ledger.wiki.proposeUpdate({
+    vault_id: vault.id,
+    project_id: f.projectId,
+    path: 'stale-guide.md',
+    new_content: `---\nid: stale-guide\ntitle: 已复核文档\nowner: platform\nscope: cluster\nstatus: active\nreview_after: 2099-01-01\n---\n# 已复核文档\n\nAUTO_PUSHED_BODY_123\n`,
+    rationale: '完成季度复核',
+    base_commit: current.commit_sha,
+    base_mutation_version: current.mutation_version,
+    proposed_by: 'worker:claude',
+    source: 'mcp',
+  }, USER);
+  const decision = f.ledger.wiki.decideProposal(prop.id, { action: 'approve' }, OWNER);
+  assert.equal(decision.pushed, true);
+  assert.equal(decision.sync?.vault.last_pushed_commit, decision.proposal.applied_commit);
+  assert.equal(decision.sync?.vault.push_error, null);
+
+  // Bare remote HEAD now equals the approved commit!
+  const remoteHead = git(bareDir, 'rev-parse', 'refs/heads/main');
+  assert.equal(remoteHead, decision.proposal.applied_commit);
+});
+
+test('Zero-config per-Run Knowledge MCP: ephemeral token scoping, revocation, and Claude/Codex CLI injection', async (t) => {
+  const f = fixture(t);
+  const pA = f.projectId;
+  const pB = f.ledger.createProject({ name: '隔离项目 B', loginMode: 'all' }, USER);
+  const entryA = ownerEntry(f, { title: '项目 A 规则', body: 'PROJECT_A_RULE_SECRET', project_ids: [pA] });
+  const entryB = ownerEntry(f, { title: '项目 B 规则', body: 'PROJECT_B_RULE_SECRET', project_ids: [pB] });
+  const repoDir = makeTempWikiRepo(t);
+  const { vault } = f.ledger.wiki.createVault({ name: '项目A专属Wiki', repo_path: repoDir, branch: 'main' }, OWNER);
+  f.ledger.wiki.grantProject(vault.id, { project_id: pA, can_propose: true }, OWNER);
+
+  let active = true;
+  const runKnowledgeAuth = createRunKnowledgeAuth({ isRunActive: () => active });
+  const app = await consoleApp(t, { f, runKnowledgeAuth });
+
+  const runToken = runKnowledgeAuth.issue({
+    runId: 'run-ephemeral-1',
+    taskId: 'task-1',
+    projectId: pA,
+    executor: 'claude',
+    grants: ['read', 'propose'],
+  });
+
+  // 1) Project A run token can read Project A's working context & Wiki
+  const okCtx = await fetch(`${app.url}/api/knowledge/mcp`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${runToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ method: 'tools/call', name: 'get_working_context', arguments: { project_id: pA } }),
+  });
+  assert.equal(okCtx.status, 200);
+  const okCtxJson = (await okCtx.json()) as { isError?: boolean; content: { text: string }[] };
+  assert.notEqual(okCtxJson.isError, true);
+  assert.match(okCtxJson.content[0]!.text, /项目 A 规则/);
+
+  // 2) Project A run token CANNOT read Project B's working context, search Project B, or read Project B's entry
+  const crossCtx = await fetch(`${app.url}/api/knowledge/mcp`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${runToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ method: 'tools/call', name: 'get_working_context', arguments: { project_id: pB } }),
+  });
+  const crossCtxJson = (await crossCtx.json()) as { isError?: boolean; content: { text: string }[] };
+  assert.equal(crossCtxJson.isError, true);
+  assert.match(crossCtxJson.content[0]!.text, /仅限读取所属项目/);
+
+  const crossRead = await fetch(`${app.url}/api/knowledge/mcp`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${runToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ method: 'tools/call', name: 'read_library', arguments: { id: entryB } }),
+  });
+  const crossReadJson = (await crossRead.json()) as { isError?: boolean; content: { text: string }[] };
+  assert.equal(crossReadJson.isError, true);
+  assert.match(crossReadJson.content[0]!.text, /没有这个条目/);
+
+  // 3) Project A run token CAN read Project A's entry & Wiki page
+  const readA = await fetch(`${app.url}/api/knowledge/mcp`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${runToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ method: 'tools/call', name: 'read_library', arguments: { id: entryA } }),
+  });
+  const readAJson = (await readA.json()) as { isError?: boolean; content: { text: string }[] };
+  assert.notEqual(readAJson.isError, true);
+  assert.match(readAJson.content[0]!.text, /PROJECT_A_RULE_SECRET/);
+
+  // 4) Revoking (or run ending) invalidates the ephemeral token immediately
+  active = false;
+  runKnowledgeAuth.revoke('run-ephemeral-1');
+  const afterRevoke = await fetch(`${app.url}/api/knowledge/mcp`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${runToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ method: 'tools/list' }),
+  });
+  assert.equal(afterRevoke.status, 401);
+
+  // 5) Zero-config CLI injection for Claude, Codex, and clean no-op for Gemini/DSH
+  const scratch = mkdtempSync(join(tmpdir(), 'tycho-mcp-inject-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+
+  const claudeArgv = ['claude', '-p', 'hi'];
+  const claudeInjected = prepareKnowledgeMcpInjection({
+    argv: claudeArgv,
+    scratchDir: join(scratch, 'claude'),
+    dataDir: f.dir,
+    knowledgeToken: 'ephemeral-secret-token-xyz',
+    hostOrigin: 'http://127.0.0.1:8799',
+  });
+  assert.equal(claudeInjected.injected, true);
+  assert.equal(claudeInjected.executor, 'claude');
+  const cfgIdx = claudeArgv.indexOf('--mcp-config');
+  assert.ok(cfgIdx >= 0);
+  const cfgPath = claudeArgv[cfgIdx + 1]!;
+  const cfgJson = JSON.parse(readFileSync(cfgPath, 'utf8')) as { mcpServers: Record<string, { command: string; args: string[]; env: Record<string, string> }> };
+  assert.ok(cfgJson.mcpServers['tycho-knowledge']);
+  assert.ok(cfgJson.mcpServers['tycho-knowledge']!.args.includes('--node'));
+  const tokenFile = cfgJson.mcpServers['tycho-knowledge']!.env.TYCHO_KNOWLEDGE_TOKEN_FILE!;
+  assert.equal(readFileSync(tokenFile, 'utf8').trim(), 'ephemeral-secret-token-xyz');
+  claudeInjected.cleanup();
+  assert.equal(existsSync(cfgPath), false);
+  assert.equal(existsSync(tokenFile), false);
+
+  const codexArgv = ['codex', 'exec', '--json', 'prompt'];
+  const codexInjected = prepareKnowledgeMcpInjection({
+    argv: codexArgv,
+    scratchDir: join(scratch, 'codex'),
+    dataDir: f.dir,
+    knowledgeToken: 'ephemeral-codex-secret-999',
+    hostOrigin: 'http://127.0.0.1:8799',
+  });
+  assert.equal(codexInjected.injected, true);
+  assert.equal(codexInjected.executor, 'codex');
+  // Plaintext token MUST NEVER appear in Codex CLI argv!
+  assert.equal(codexArgv.join(' ').includes('ephemeral-codex-secret-999'), false);
+  assert.ok(codexArgv.some((arg) => arg.startsWith('mcp_servers.tycho_knowledge.command=')));
+  assert.ok(codexArgv.some((arg) => arg.includes('TYCHO_KNOWLEDGE_TOKEN_FILE=')));
+  codexInjected.cleanup();
+
+  const agyArgv = ['agy', '-p', 'hi'];
+  const agyInjected = prepareKnowledgeMcpInjection({
+    argv: agyArgv,
+    scratchDir: join(scratch, 'agy'),
+    dataDir: f.dir,
+    knowledgeToken: 'secret',
+  });
+  assert.equal(agyInjected.injected, false);
+  assert.deepEqual(agyArgv, ['agy', '-p', 'hi']);
 });

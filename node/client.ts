@@ -682,7 +682,14 @@ export function createClient(options: ClientOptions) {
   // its own environment: neither is on a command line, in a file, or in anything the host
   // reads back. The watch takes both out of the environment it gives the Worker, which gets
   // the credential the way its executor reads it instead (nodes.md §9).
-  async function startWatch(box: RunBox, command: NodeStart, credential: string | undefined, materials: string[] | null, githubToken: string | undefined): Promise<NodeStartResult> {
+  async function startWatch(
+    box: RunBox,
+    command: NodeStart,
+    credential: string | undefined,
+    materials: string[] | null,
+    githubToken: string | undefined,
+    knowledgeToken: string | undefined,
+  ): Promise<NodeStartResult> {
     const meta=outputMetadata(dataDir,command.run_dir);
     if(meta){if(command.source!==meta.capture.source||!await output.pool.lease(meta.capture.source,box.relative))return {code:2,pid:null,started_at:null,confirmed:false,error:'输出预留不存在或绑定不符，未启动'};}
     else if(command.source!==undefined)return {code:2,pid:null,started_at:null,confirmed:false,error:'缺输出元数据，未启动'};
@@ -710,6 +717,7 @@ export function createClient(options: ClientOptions) {
       env,
       ...(credential === undefined ? {} : { credential }),
       ...(githubToken === undefined ? {} : { githubToken }),
+      ...(knowledgeToken === undefined ? {} : { knowledgeToken, hostOrigin: base }),
       ...(handedLookup === undefined ? {} : { lookup: handedLookup }),
     });
     child.unref();
@@ -779,7 +787,8 @@ export function createClient(options: ClientOptions) {
     let credential: string | undefined;
     let materials: string[] | null = null;
     let githubToken: string | undefined;
-    if (command.credential !== null || command.invite === true || command.github === true) {
+    let knowledgeToken: string | undefined;
+    if (command.credential !== null || command.invite === true || command.github === true || command.knowledge_mcp === true) {
       try {
         const answer = await post<NodeCredentialAnswer>(`/api/node/runs/${encodeURIComponent(box.runId)}/credential`, {});
         if (command.credential !== null) {
@@ -792,15 +801,18 @@ export function createClient(options: ClientOptions) {
         if (typeof answer.github_token === 'string' && answer.github_token !== '') {
           githubToken = answer.github_token;
         }
+        if (typeof answer.knowledge_token === 'string' && answer.knowledge_token !== '') {
+          knowledgeToken = answer.knowledge_token;
+        }
       } catch (error) {
-        // If only the optional managed GitHub token was requested and GitHub was disconnected
-        // between poll and start (409), continue starting the round without it.
+        // If only optional host tokens (GitHub / Knowledge MCP) were requested and unavailable (409),
+        // continue starting the round without them.
         if (!(command.credential === null && command.invite !== true && error instanceof NodeHttpError && error.status === 409)) {
           return { code: 2, confirmed: false, pid: null, started_at: null, error: `取不到这一轮的凭据：${(error as Error).message}` };
         }
       }
     }
-    return startWatch(box, command, credential, materials, githubToken);
+    return startWatch(box, command, credential, materials, githubToken, knowledgeToken);
   }
 
   // Only "nothing of this round is there" is an answer; a machine that cannot tell says
@@ -1412,7 +1424,7 @@ function safeReaddir(dir: string): string[] {
 // know travels in the environment it is started with.
 export const HANDOVER_ENV = 'TYCHO_NODE_HANDOVER';
 
-function spawnWatch(args: string[], dataDir: string, handover: { env: Record<string, string>; credential?: string; githubToken?: string; lookup?: Record<string, string> }) {
+function spawnWatch(args: string[], dataDir: string, handover: { env: Record<string, string>; credential?: string; githubToken?: string; knowledgeToken?: string; hostOrigin?: string; lookup?: Record<string, string> }) {
   return spawn(process.execPath, args, {
     detached: true,
     windowsHide: true,

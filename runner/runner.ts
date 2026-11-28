@@ -120,6 +120,11 @@ export interface RunnerOptions {
   // Worker echoing GH_TOKEN / GITHUB_TOKEN / TYCHO_GITHUB_TOKEN never leaks it into logs,
   // live events, receipts, or reports.
   githubToken?: () => string | null;
+  // Ephemeral run-scoped Knowledge MCP token lookup so any echoed token is redacted too.
+  knowledgeTokenOf?: (runId: string) => string | null;
+  // Invoked synchronously whenever a Run transitions to `ended` (settlement, loss, interruption,
+  // removal, or not_started) so run-scoped ephemeral credentials can be revoked immediately.
+  onRunEnded?: (runId: string) => void;
   // Machines a task may spawn (nodes.md §1.3): whether a task has an open quota. The
   // materials themselves are minted when the machine fetches them, never here.
   invite?: { open(taskId: string): boolean };
@@ -722,6 +727,7 @@ export function createRunner(options: RunnerOptions) {
       ...expand(handed.get(run.id)),
       options.githubToken?.() ?? undefined,
       handedGithub.get(run.id),
+      options.knowledgeTokenOf?.(run.id) ?? undefined,
     ]);
   };
 
@@ -1058,6 +1064,7 @@ export function createRunner(options: RunnerOptions) {
       ...(reading.usage === undefined ? {} : { usage: reading.usage }),
     });
     stopReasons.delete(run.id);
+    options.onRunEnded?.(run.id);
     if (options.onRunSettled && (receipt !== null || exitCode === 0)) {
       const settled = ledger.getRun(run.id) ?? run;
       void Promise.resolve()
@@ -1080,6 +1087,7 @@ export function createRunner(options: RunnerOptions) {
       ? { kind: 'interrupted', reason: `${stopReasons.get(run.id) ?? INTERRUPTED_REASON}（机器被移除）`, lost }
       : { kind: 'lost', lost });
     stopReasons.delete(run.id);
+    options.onRunEnded?.(run.id);
     return stopIntent ? 'ended' : 'lost';
   }
 
@@ -1123,10 +1131,12 @@ export function createRunner(options: RunnerOptions) {
         const reason = `${stopReasons.get(runId) ?? INTERRUPTED_REASON}（机器失联）`;
         ledger.settleRun(runId, null, null, { kind: 'interrupted', reason, lost });
         stopReasons.delete(runId);
+        options.onRunEnded?.(runId);
         return 'ended';
       }
       if (!sending?.()) return 'unknown';
       ledger.settleRun(runId, null, null, { kind: 'lost', lost });
+      options.onRunEnded?.(runId);
       return 'lost';
     }
   }
@@ -1591,6 +1601,8 @@ export function createRunner(options: RunnerOptions) {
         const { argv, env } = snapshot.session_ref ? adapter.resume(turn) : adapter.launch(turn);
         // Which round of its Task this is: the machine lets no earlier one start after it.
         const round = ledger.listRuns(run.task_id).findIndex(({ id }) => id === run.id) + 1;
+        const launchTask = ledger.getTask(run.task_id);
+        const wantsKnowledgeMcp = launchTask.project_id !== null && !snapshot.knowledge_task;
         const started = await hostOf(placed).start({
           runDir: dir,
           ...(snapshot.output_capture?{source:snapshot.output_capture.source}:{}),
@@ -1603,6 +1615,7 @@ export function createRunner(options: RunnerOptions) {
           // When this task may spawn machines (nodes.md §1.3), the machine fetches the join
           // materials with the credential, and says where they join at (node/client.ts).
           ...(options.invite?.open(run.task_id) === true ? { invite: true } : {}),
+          ...(wantsKnowledgeMcp ? { knowledgeMcp: true } : {}),
           ...(snapshot.timeout_ms === undefined ? {} : { timeoutMs: snapshot.timeout_ms }),
           ...(snapshot.model_idle_timeout_ms === undefined ? {} : { modelIdleTimeoutMs: snapshot.model_idle_timeout_ms }),
         });

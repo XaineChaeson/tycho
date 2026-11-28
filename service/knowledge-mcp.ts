@@ -37,9 +37,16 @@ interface Endpoint {
 
 class Unavailable extends Error {}
 
-function endpointFor(options: { node: boolean; url?: string; token?: string; dataDir?: () => string }): () => Endpoint {
-  const token = options.token ?? '';
+function endpointFor(options: { node: boolean; url?: string; token?: string; tokenFile?: string; dataDir?: () => string }): () => Endpoint {
   return (): Endpoint => {
+    let token = options.token ?? '';
+    if (token === '' && options.tokenFile) {
+      try {
+        token = readFileSync(options.tokenFile, 'utf8').trim();
+      } catch {
+        token = '';
+      }
+    }
     if (token === '') throw new Unavailable('没有设 TYCHO_KNOWLEDGE_TOKEN：到控制台的知识页签发一个令牌，填进这个 MCP 的环境变量');
     if (options.url && !options.node) return { url: `${options.url.replace(/\/$/, '')}/api/knowledge/mcp`, headers: { Authorization: `Bearer ${token}` } };
     const dataDir = (options.dataDir ?? dataDirFromEnv)();
@@ -98,7 +105,7 @@ async function answer(endpoint: () => Endpoint, { method, params }: Request, sch
         protocolVersion: params?.protocolVersion,
         capabilities: { tools: {} },
         serverInfo: { name: KNOWLEDGE_MCP, version: '0' },
-        instructions: 'tycho 的知识库：已经生效的工作方法和项目知识（经独立把关通过，或者主人写的、点过头的；主人审阅在生效之后）。处理一个项目前用 get_working_context 读；有可复用的结论时用 propose_learning 提议（只提议：先由独立的把关任务查，通过才生效）。工具说“知识服务不可用”时就是没读到，不要改读本地的旧记忆文件。',
+        instructions: 'tycho 的知识与域 Wiki 服务：读取已生效的工作规则、按需检索授权 Git LLM Wiki 页面（search_library / read_library）并提交修订提议（propose_learning / propose_wiki_update）。工具说“知识服务不可用”时就是没读到，不要改读本地的旧记忆文件。',
       };
     case 'ping':
       return {};
@@ -145,7 +152,13 @@ export function knowledgeMcpMain(args: readonly string[], env: NodeJS.ProcessEnv
   const at = args.indexOf('--url');
   const url = at >= 0 ? args[at + 1] : env.TYCHO_KNOWLEDGE_URL || undefined;
   return serveKnowledgeMcp(
-    endpointFor({ node, ...(url ? { url } : {}), ...(env.TYCHO_KNOWLEDGE_TOKEN ? { token: env.TYCHO_KNOWLEDGE_TOKEN } : {}) }),
+    endpointFor({
+      node,
+      ...(url ? { url } : {}),
+      ...(env.TYCHO_KNOWLEDGE_TOKEN ? { token: env.TYCHO_KNOWLEDGE_TOKEN } : {}),
+      ...(env.TYCHO_KNOWLEDGE_TOKEN_FILE ? { tokenFile: env.TYCHO_KNOWLEDGE_TOKEN_FILE } : {}),
+      dataDir: () => env.TYCHO_DATA || dataDirFromEnv(),
+    }),
     process.stdin,
     process.stdout,
     env.TYCHO_MCP_SCHEMA_DIALECT,

@@ -867,6 +867,8 @@ export interface LedgerOptions {
   // 401 so the Host's OAuth broker can verify or rotate the stored refresh token instead of
   // blindly poisoning the root account.
   onOAuthLeaseAuthFailure?: (loginId: string, ref: string) => void;
+  // Optional Host-managed GitHub token reader used by Git LLM Wiki clone/pull/push operations.
+  githubToken?: () => string | null;
 }
 
 // §2: what a restored backup left for the owner to go through, until confirmed.
@@ -1313,6 +1315,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     },
   });
   const wiki = createWiki(db, write, {
+    dataDir: dirname(path),
+    ...(options.githubToken ? { githubToken: options.githubToken } : {}),
     listActiveKnowledge: () => knowledge.listEntries({ includeRetired: false }),
   });
   const collaboration = createCollaboration(db, write, {

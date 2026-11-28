@@ -148,6 +148,7 @@ export function createNodeChannel(options: NodeChannelOptions): NodeChannel {
             // Only that there is one: the machine asks for it with the credential, and the
             // host mints it then (nodes.md §1.3). Nothing secret is in this command.
             ...(request.invite ? { invite: true } : {}),
+            ...(request.knowledgeMcp ? { knowledge_mcp: true } : {}),
             ...(request.timeoutMs === undefined ? {} : { timeout_ms: request.timeoutMs }),
             ...(request.modelIdleTimeoutMs === undefined ? {} : { model_idle_timeout_ms: request.modelIdleTimeoutMs }),
           });

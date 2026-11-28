@@ -27,6 +27,9 @@ interface Caller {
   proposer: Proposer;
   // Supplied by callLibrary after token authorization, never by proposal arguments.
   grants?: readonly Grant[];
+  // Optional project boundary enforced for ephemeral per-Run Worker MCP tokens: restricts
+  // reads and proposals to this project (plus global rules) without cross-project leakage.
+  scopedProjectId?: string;
 }
 
 type LibraryLedger = Pick<Ledger, 'applicable' | 'getProject' | 'getRole' | 'searchLibrary' | 'readRevision' | 'getEntry' | 'getDirectorySkillEntry' | 'revisionsOf' | 'getProposal' | 'propose'> & Partial<Pick<Ledger, 'hostVersionState' | 'wiki' | 'collaboration'>>;
@@ -97,7 +100,10 @@ export function createLibrary(ledger: LibraryLedger): LibraryTool[] {
       grant: 'read',
       description: '读一个项目、一个职能现在适用的知识和技能：全局的和这个项目的（不限职能的在前，再是这个职能的）。常驻知识给全文，按需知识和技能只给标题和什么时候用，用到时用 read_library 读正文。每条带修订号（编号@修订号），引用时照写。',
       inputSchema: object({ project_id: described('项目编号'), role_id: described('职能编号；不填只给不限职能的') }, ['project_id']),
-      run({ project_id, role_id }) {
+      run({ project_id, role_id }, { scopedProjectId }) {
+        if (scopedProjectId && project_id !== scopedProjectId) {
+          throw new InputError(`当前运行轮次的知识令牌仅限读取所属项目 ${scopedProjectId}`);
+        }
         const project = ledger.getProject(project_id);
         if (role_id !== undefined && !ledger.getRole(role_id)) throw new InputError(`职能不存在：${String(role_id)}`);
         const entries = ledger.applicable(project.id, role_id ?? null);
@@ -153,7 +159,10 @@ export function createLibrary(ledger: LibraryLedger): LibraryTool[] {
         cursor: described('上一页给的 next_cursor'),
         limit: { type: 'integer', description: '每页几条，默认 20，最多 100' },
       }, ['query', 'scope']),
-      run({ query, scope, role_id, kind, include_retired, include_wiki, exclude_ids, cursor, limit }) {
+      run({ query, scope, role_id, kind, include_retired, include_wiki, exclude_ids, cursor, limit }, { scopedProjectId }) {
+        if (scopedProjectId && scope !== 'global' && scope !== scopedProjectId) {
+          throw new InputError(`当前运行轮次的知识令牌仅限检索 global 或所属项目 ${scopedProjectId}`);
+        }
         const resolvedScope = requireScope(scope);
         const page = ledger.searchLibrary({
           query,
@@ -196,13 +205,15 @@ export function createLibrary(ledger: LibraryLedger): LibraryTool[] {
       grant: 'read',
       description: '读一条知识、技能的一个修订，或一篇已授权 Git LLM Wiki 页面（id 填 wiki:<vault_id>/<page_id>[@commit]）：不填 revision 读现在的修订。返回正文、作用域、来源和证据。',
       inputSchema: object({ id: described('条目编号，或 wiki:<vault_id>/<page_id>[@commit]'), revision: { type: 'integer', description: '修订号；不填读现在的' }, project_id: described('可选：读取 Wiki 时指定当前项目以核对授权与钉死提交') }, ['id']),
-      run({ id, revision, project_id }, { proposer }) {
+      run({ id, revision, project_id }, { proposer, scopedProjectId }) {
         const wikiRef = parseWikiCitation(id);
         if (wikiRef) {
           if (!ledger.wiki) throw new InputError('Wiki 知识库未启用');
-          const effectiveProjectId = typeof project_id === 'string' && project_id.trim() !== ''
-            ? project_id.trim()
-            : proposer.projectId;
+          const effectiveProjectId = scopedProjectId
+            ? scopedProjectId
+            : (typeof project_id === 'string' && project_id.trim() !== ''
+                ? project_id.trim()
+                : proposer.projectId);
           const page = ledger.wiki.readPage(wikiRef.vaultId, wikiRef.pageId, {
             ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
             ...(wikiRef.commit ? { commit: wikiRef.commit } : {}),
@@ -249,6 +260,9 @@ export function createLibrary(ledger: LibraryLedger): LibraryTool[] {
         }
         const entry = ledger.getEntry(id);
         if (!entry) throw new InputError(`没有这个条目：${String(id)}`);
+        if (scopedProjectId && entry.project_ids !== null && !entry.project_ids.includes(scopedProjectId)) {
+          throw new InputError(`没有这个条目：${String(id)}`);
+        }
         const read = ledger.readRevision(id, revision);
         if (!read) throw new InputError(`条目 ${String(id)} 没有修订 ${String(revision)}：现在是修订 ${entry.revision}`);
         const proposal = ledger.getProposal(read.proposal_id);
@@ -278,8 +292,33 @@ export function createLibrary(ledger: LibraryLedger): LibraryTool[] {
         evidence: { type: 'array', items: EVIDENCE, description: '可选：支撑证据列表' },
         request_id: described('可选：幂等请求编号'),
       }),
-      run(args, { ctx, proposer }) {
-        const { id, duplicate } = ledger.propose(args, proposer, ctx);
+      run(args, { ctx, proposer, scopedProjectId }) {
+        const effectiveArgs = scopedProjectId ? (() => {
+          const outputs = Array.isArray(args.outputs)
+            ? (args.outputs as Record<string, unknown>[]).map((out) => {
+                if (!out || typeof out !== 'object') return out;
+                const pids = out.project_ids;
+                if (pids === undefined) return { ...out, project_ids: [scopedProjectId] };
+                if (pids === null) return out;
+                if (Array.isArray(pids) && pids.some((p) => p !== scopedProjectId)) {
+                  throw new InputError(`当前运行轮次的知识令牌不能提议影响其他项目的条目（仅限 ${scopedProjectId} 或 global）`);
+                }
+                return out;
+              })
+            : args.outputs;
+          if (Array.isArray(args.inputs)) {
+            for (const inp of args.inputs as { knowledge_id?: unknown }[]) {
+              if (typeof inp?.knowledge_id === 'string') {
+                const target = ledger.getEntry(inp.knowledge_id);
+                if (target && target.project_ids !== null && !target.project_ids.includes(scopedProjectId)) {
+                  throw new InputError(`当前运行轮次的知识令牌不能提议修改其他项目的条目：${inp.knowledge_id}`);
+                }
+              }
+            }
+          }
+          return { ...args, ...(outputs === undefined ? {} : { outputs }) };
+        })() : args;
+        const { id, duplicate } = ledger.propose(effectiveArgs, proposer, ctx);
         const proposal = ledger.getProposal(id);
         const note = duplicate
           ? '这个 request_id 已经交过，返回的是第一次建的那份'
@@ -311,10 +350,12 @@ export function createLibrary(ledger: LibraryLedger): LibraryTool[] {
         base_commit: described('可选：读取页面时的提交号（用于 CAS 校验）'),
         base_mutation_version: { type: 'integer', description: '可选：读取页面时的 mutation_version（用于 CAS 校验）' },
       }, ['vault_id', 'path', 'new_content']),
-      run(args: Args, { ctx, proposer }: Caller) {
-        const projectId = typeof args.project_id === 'string' && args.project_id.trim() !== ''
-          ? args.project_id.trim()
-          : (proposer.projectId ?? null);
+      run(args: Args, { ctx, proposer, scopedProjectId }: Caller) {
+        const projectId = scopedProjectId
+          ? scopedProjectId
+          : (typeof args.project_id === 'string' && args.project_id.trim() !== ''
+              ? args.project_id.trim()
+              : (proposer.projectId ?? null));
         const proposal = ledger.wiki!.proposeUpdate({
           vault_id: args.vault_id,
           project_id: projectId,

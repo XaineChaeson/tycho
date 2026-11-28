@@ -57,10 +57,14 @@ test('Knowledge Domain Wiki tab displays vaults, syncs, lints, searches, and app
             name: 'Infra Wiki',
             description: 'Cluster architecture docs',
             repo_path: '/srv/wiki/infra',
+            remote_url: 'https://github.com/XaineChaeson/infra-wiki.git',
             branch: 'main',
+            auto_push: true,
             published_commit: 'abcdef1234567890',
             last_synced_at: AT,
             sync_error: null,
+            last_pushed_commit: 'abcdef1234567890',
+            push_error: null,
             page_count: 1,
             pending_proposals: proposalStatus === 'pending' ? 1 : 0,
             grants: [
@@ -108,6 +112,8 @@ test('Knowledge Domain Wiki tab displays vaults, syncs, lints, searches, and app
             owner: 'ops-team',
             scope: 'cluster',
             status: 'active',
+            review_after: '2027-01-15',
+            superseded_by: null,
             search_phrases: ['memory.max'],
             sources: [],
             links: ['clickhouse'],
@@ -168,26 +174,39 @@ test('Knowledge Domain Wiki tab displays vaults, syncs, lints, searches, and app
         ],
       };
     }
+    if (call.method === 'POST' && call.path === '/api/wiki/vaults/v1/push') {
+      return { commit: '9988776655443322', pushed: true };
+    }
+    if (call.method === 'PATCH' && call.path === '/api/wiki/vaults/v1') {
+      return { vault: { id: 'v1', auto_push: false } };
+    }
     if (call.method === 'POST' && call.path === '/api/wiki/proposals/wp1/decide') {
       proposalStatus = 'applied';
-      return { proposal: { id: 'wp1', status: 'applied', applied_commit: '9988776655443322' } };
+      return { proposal: { id: 'wp1', status: 'applied', applied_commit: '9988776655443322' }, pushed: true };
     }
     return undefined;
   });
 
   expect(await screen.findByRole('heading', { name: 'Infra Wiki' })).toBeInTheDocument();
+  expect(screen.getByText('https://github.com/XaineChaeson/infra-wiki.git')).toBeInTheDocument();
   expect(await screen.findByText('含 1 处人类锁定区块')).toBeInTheDocument();
   expect(screen.getByText('反向引用（1）:')).toBeInTheDocument();
 
   await user.click(screen.getByRole('button', { name: '健康巡检' }));
   expect(await screen.findByText(/全部页面健康/)).toBeInTheDocument();
 
+  await user.click(screen.getByRole('button', { name: '推送到远端' }));
+  expect(await screen.findByText(/已推送提交 99887766 到远端分支/)).toBeInTheDocument();
+
+  await user.click(screen.getByRole('button', { name: '自动推送：开' }));
+  await waitFor(() => expect(calls.some((c) => c.method === 'PATCH' && c.path === '/api/wiki/vaults/v1')).toBe(true));
+
   await user.type(screen.getByRole('searchbox', { name: '检索领域 Wiki' }), 'cgroup');
   await user.click(screen.getByRole('button', { name: '检索' }));
   expect(await screen.findByText('命中 1 页')).toBeInTheDocument();
 
   await user.click(screen.getByRole('button', { name: '审批并写入 Git' }));
-  expect(await screen.findByText(/已审批并提交到 Git 仓库（99887766）/)).toBeInTheDocument();
+  expect(await screen.findByText(/已审批提交（99887766）并自动推送到远端仓库/)).toBeInTheDocument();
   expect(calls.some((c) => c.method === 'POST' && c.path === '/api/wiki/proposals/wp1/decide')).toBe(true);
 });
 

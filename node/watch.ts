@@ -26,6 +26,7 @@ import { parseUnifiedDiff, type TaskDiffFile } from '../service/diff.ts';
 import { removeCodexAuthFile } from '../adapters/codex-auth.ts';
 import { extractDesktopProvidersPatch } from '../adapters/dsh-routes.ts';
 import { HANDOVER_ENV } from './client.ts';
+import { KNOWLEDGE_MCP } from '../shared/knowledge.ts';
 import { ARTIFACTS_PLACEHOLDER, ARTIFACTS_TOML_PLACEHOLDER, MATERIALS_PLACEHOLDER, tomlString, wayProblem } from '../shared/node-protocol.ts';
 import { selectProcesses } from './hostprocess.ts';
 import type { HostProcesses } from './hostprocess.ts';
@@ -80,6 +81,9 @@ interface WatchOptions {
   credential?: string;
   // Optional host-managed GitHub token handed over via HANDOVER_ENV (never CLI argv).
   githubToken?: string;
+  // Optional ephemeral run-scoped Knowledge MCP token + host origin for zero-config Worker MCP injection.
+  knowledgeToken?: string;
+  hostOrigin?: string;
   // The machine's lookup environment (node/lookup-env.ts), which the Worker's command is found
   // in: the client hands it over when it is not the one this process inherited (a login
   // shell's). Never the host's `env` above, which is the Worker's once its command is found.
@@ -187,6 +191,82 @@ export function prepareGitHubEnv(
   };
 }
 
+export function prepareKnowledgeMcpInjection(input: {
+  argv: string[];
+  scratchDir: string;
+  dataDir: string;
+  knowledgeToken: string;
+  hostOrigin?: string;
+  nodeExecPath?: string;
+  mcpScriptPath?: string;
+}): { injected: boolean; executor?: 'claude' | 'codex'; cleanup: () => void } {
+  const { argv, scratchDir, dataDir, knowledgeToken, hostOrigin } = input;
+  const bin = argv[0];
+  if (bin !== 'claude' && bin !== 'codex') {
+    return { injected: false, cleanup: () => {} };
+  }
+  mkdirSync(scratchDir, { recursive: true, mode: 0o700 });
+  const tokenFile = join(scratchDir, 'knowledge-token');
+  writeFileSync(tokenFile, `${knowledgeToken}\n`, { mode: 0o600 });
+  if (process.platform !== 'win32') {
+    try { chmodSync(tokenFile, 0o600); } catch { /* ignore */ }
+  }
+  const command = input.nodeExecPath ?? process.execPath;
+  const mcpScript = input.mcpScriptPath ?? join(import.meta.dirname, '..', 'service', 'knowledge-mcp.ts');
+  const mcpArgs = [mcpScript, '--node', ...(hostOrigin ? ['--url', hostOrigin] : [])];
+  const mcpEnv = {
+    TYCHO_KNOWLEDGE_TOKEN_FILE: tokenFile,
+    TYCHO_DATA: dataDir,
+  };
+
+  if (bin === 'claude') {
+    const configPath = join(scratchDir, 'knowledge-mcp.json');
+    const payload = {
+      mcpServers: {
+        [KNOWLEDGE_MCP]: {
+          command,
+          args: mcpArgs,
+          env: mcpEnv,
+        },
+      },
+    };
+    writeFileSync(configPath, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+    if (process.platform !== 'win32') {
+      try { chmodSync(configPath, 0o600); } catch { /* ignore */ }
+    }
+    argv.push('--mcp-config', configPath);
+    return {
+      injected: true,
+      executor: 'claude',
+      cleanup: () => {
+        rmSync(configPath, { force: true });
+        rmSync(tokenFile, { force: true });
+      },
+    };
+  }
+
+  // Codex: inject `-c mcp_servers.tycho_knowledge...` overrides right after `exec` (or index 1)
+  // using a 0o600 token file path so the ephemeral token never appears on the command line or in
+  // `~/.codex/config.toml`.
+  const codexServerKey = KNOWLEDGE_MCP.replace(/-/g, '_');
+  const codexOverrides = [
+    '-c', `mcp_servers.${codexServerKey}.command=${tomlString(command)}`,
+    '-c', `mcp_servers.${codexServerKey}.args=[${mcpArgs.map(tomlString).join(',')}]`,
+    '-c', `mcp_servers.${codexServerKey}.env={TYCHO_KNOWLEDGE_TOKEN_FILE=${tomlString(tokenFile)},TYCHO_DATA=${tomlString(dataDir)}}`,
+    '-c', `mcp_servers.${codexServerKey}.startup_timeout_sec=10`,
+  ];
+  const execIdx = argv.indexOf('exec');
+  const insertAt = execIdx >= 0 ? execIdx + 1 : 1;
+  argv.splice(insertAt, 0, ...codexOverrides);
+  return {
+    injected: true,
+    executor: 'codex',
+    cleanup: () => {
+      rmSync(tokenFile, { force: true });
+    },
+  };
+}
+
 // The Worker's environment: the one the host sent plus this process's own, with the
 // handover taken out. The credential is put back where the executor reads it, as the value of
 // the variable it names — what it starts inherits that, and the machine is the boundary
@@ -276,6 +356,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   const githubEnv = options.githubToken !== undefined && options.githubToken !== ''
     ? prepareGitHubEnv(scratchOf(box), options.githubToken)
     : undefined;
+  let knowledgeMcp: ReturnType<typeof prepareKnowledgeMcpInjection> | undefined;
   let preparedCredential: Record<string, string | undefined> | undefined;
   try {
   const readOnly = readOnlyRound(box);
@@ -352,6 +433,24 @@ export async function runWatch(options: WatchOptions): Promise<number> {
         const insertAt = profileIdx >= 0 && profileIdx + 2 <= argv.length ? profileIdx + 2 : 1;
         argv.splice(insertAt, 0, '--patch', patchFile);
       } catch { /* non-fatal: proceed with headless profile as-is */ }
+    }
+  }
+  // Zero-config per-run Knowledge MCP auto-injection (Claude Code `--mcp-config`, Codex `-c mcp_servers...`):
+  // mounts `tycho-knowledge` scoped to this Run without mutating any machine dotfiles or global config.
+  if (options.knowledgeToken !== undefined && options.knowledgeToken !== '') {
+    try {
+      knowledgeMcp = prepareKnowledgeMcpInjection({
+        argv,
+        scratchDir: scratchOf(box),
+        dataDir: options.dataDir,
+        knowledgeToken: options.knowledgeToken,
+        ...(options.hostOrigin ? { hostOrigin: options.hostOrigin } : {}),
+      });
+      if (knowledgeMcp.injected) {
+        note(`已为本轮自动挂载内置 ${KNOWLEDGE_MCP} MCP（${knowledgeMcp.executor}，零配置只读/提议隔离）`);
+      }
+    } catch (error) {
+      note(`自动挂载 ${KNOWLEDGE_MCP} MCP 跳过（不影响开工）：${(error as Error).message}`);
     }
   }
   const exclude = roundDirs(box.dataDir, box.taskDir);
@@ -582,6 +681,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
     if (preparedCredential?.CODEX_HOME) {
       removeCodexAuthFile(preparedCredential.CODEX_HOME);
     }
+    knowledgeMcp?.cleanup();
     githubEnv?.cleanup();
   }
 }
@@ -815,7 +915,7 @@ const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 if (startedAs(import.meta.filename)) {
   // The handover (the Worker's environment and the credential) comes in this process's own
   // environment; the Worker never sees either of those two entries (nodes.md §9).
-  let handover: { env?: Record<string, string>; credential?: string; githubToken?: string; lookup?: Record<string, string> } = {};
+  let handover: { env?: Record<string, string>; credential?: string; githubToken?: string; knowledgeToken?: string; hostOrigin?: string; lookup?: Record<string, string> } = {};
   try {
     handover = JSON.parse(process.env[HANDOVER_ENV] ?? '{}') as typeof handover;
   } catch {
@@ -833,6 +933,8 @@ if (startedAs(import.meta.filename)) {
     env: handover.env ?? {},
     ...(handover.credential === undefined ? {} : { credential: handover.credential }),
     ...(handover.githubToken === undefined ? {} : { githubToken: handover.githubToken }),
+    ...(handover.knowledgeToken === undefined ? {} : { knowledgeToken: handover.knowledgeToken }),
+    ...(handover.hostOrigin === undefined ? {} : { hostOrigin: handover.hostOrigin }),
     ...(handover.lookup === undefined ? {} : { lookupEnv: handover.lookup }),
   }).then((code) => process.exit(code), (error: unknown) => {
     console.error(String(error));

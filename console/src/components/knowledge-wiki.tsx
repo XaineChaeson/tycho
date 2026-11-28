@@ -4,7 +4,7 @@
 // - Manage explicit per-project grants (optional pinned commit & can_propose permission)
 // - Review, approve (commits directly into Git), or reject pending Wiki update proposals
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BookOpen, Check, GitCommitHorizontal, Link2, Lock, Plus, RefreshCw, Search, ShieldCheck, Trash2, X } from 'lucide-react';
+import { BookOpen, Check, CloudUpload, GitCommitHorizontal, Link2, Lock, Plus, RefreshCw, Search, ShieldCheck, Trash2, X } from 'lucide-react';
 import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
 import {
   WIKI_PAGE_STATUS_LABELS,
@@ -22,7 +22,7 @@ import { Checkbox, Choice } from '@/components/ui/checkbox';
 import { Confirm, Sheet, SheetContent } from '@/components/ui/dialog';
 import { Input, Textarea } from '@/components/ui/input';
 import { Option, Select } from '@/components/ui/select';
-import { api, del, messageOf, post } from '@/lib/api';
+import { api, del, messageOf, patch, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { PAGE, WIKI, wikiQuery } from '@/lib/queries';
 import type { WikiPageDetail, WikiSearchHit, WikiVaultSummary } from '@/lib/types';
@@ -42,11 +42,15 @@ const STATUS_TONE: Record<string, 'success' | 'waiting' | 'failed' | 'plain' | '
 function RegisterVaultSheet({ onCreated, onClose }: { onCreated: (vaultId: string) => void; onClose: () => void }) {
   const { t } = useI18n();
   const nameId = useId();
+  const remoteId = useId();
   const pathId = useId();
   const branchId = useId();
   const descId = useId();
+  const [sourceMode, setSourceMode] = useState<'remote' | 'local'>('remote');
   const [name, setName] = useState('');
+  const [remoteUrl, setRemoteUrl] = useState('');
   const [repoPath, setRepoPath] = useState('');
+  const [autoPush, setAutoPush] = useState(true);
   const [branch, setBranch] = useState('main');
   const [description, setDescription] = useState('');
   const [submitted, setSubmitted] = useState(false);
@@ -54,16 +58,20 @@ function RegisterVaultSheet({ onCreated, onClose }: { onCreated: (vaultId: strin
   const [error, setError] = useState<string | null>(null);
 
   const nameInvalid = submitted && name.trim() === '';
-  const pathInvalid = submitted && repoPath.trim() === '';
+  const remoteInvalid = submitted && sourceMode === 'remote' && remoteUrl.trim() === '';
+  const pathInvalid = submitted && sourceMode === 'local' && repoPath.trim() === '';
 
   async function handleSubmit(event: FormEvent): Promise<void> {
     event.preventDefault();
     setSubmitted(true);
-    if (!name.trim() || !repoPath.trim()) {
+    const missingRemote = sourceMode === 'remote' && !remoteUrl.trim();
+    const missingPath = sourceMode === 'local' && !repoPath.trim();
+    if (!name.trim() || missingRemote || missingPath) {
       setError(t('know.bits.missingFields', {
         fields: [
           ...(!name.trim() ? [t('know.wiki.fieldName')] : []),
-          ...(!repoPath.trim() ? [t('know.wiki.fieldRepoPath')] : []),
+          ...(missingRemote ? [t('know.wiki.fieldRemoteUrl')] : []),
+          ...(missingPath ? [t('know.wiki.fieldRepoPath')] : []),
         ].join(t('know.listSep')),
       }));
       return;
@@ -73,7 +81,9 @@ function RegisterVaultSheet({ onCreated, onClose }: { onCreated: (vaultId: strin
     try {
       const answer = await post<{ vault: { id: string } }>('/api/wiki/vaults', {
         name: name.trim(),
-        repo_path: repoPath.trim(),
+        ...(sourceMode === 'remote'
+          ? { remote_url: remoteUrl.trim(), auto_push: autoPush }
+          : { repo_path: repoPath.trim() }),
         branch: branch.trim() || 'main',
         description: description.trim(),
       });
@@ -102,6 +112,33 @@ function RegisterVaultSheet({ onCreated, onClose }: { onCreated: (vaultId: strin
         )}
       >
         <form id="wiki-register-form" noValidate onSubmit={(e) => void handleSubmit(e)} className="grid grid-cols-1 gap-4">
+          <div role="tablist" aria-label={t('know.wiki.createTitle')} className="inline-flex rounded-lg border border-border bg-surface p-0.5 text-xs">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sourceMode === 'remote'}
+              onClick={() => { setSourceMode('remote'); setError(null); }}
+              className={cn(
+                'flex-1 rounded-md px-3 py-1.5 font-medium transition-colors',
+                sourceMode === 'remote' ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              {t('know.wiki.sourceModeGithub')}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sourceMode === 'local'}
+              onClick={() => { setSourceMode('local'); setError(null); }}
+              className={cn(
+                'flex-1 rounded-md px-3 py-1.5 font-medium transition-colors',
+                sourceMode === 'local' ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              {t('know.wiki.sourceModeLocal')}
+            </button>
+          </div>
+
           <Field label={t('know.wiki.fieldName')} htmlFor={nameId}>
             <Input
               id={nameId}
@@ -113,17 +150,39 @@ function RegisterVaultSheet({ onCreated, onClose }: { onCreated: (vaultId: strin
               onChange={(e) => setName(e.target.value)}
             />
           </Field>
-          <Field label={t('know.wiki.fieldRepoPath')} htmlFor={pathId}>
-            <Input
-              id={pathId}
-              required
-              aria-invalid={pathInvalid ? 'true' : 'false'}
-              placeholder={t('know.wiki.fieldRepoPathPlaceholder')}
-              value={repoPath}
-              disabled={busy}
-              onChange={(e) => setRepoPath(e.target.value)}
-            />
-          </Field>
+
+          {sourceMode === 'remote' ? (
+            <>
+              <Field label={t('know.wiki.fieldRemoteUrl')} htmlFor={remoteId} hint={t('know.wiki.fieldRemoteHint')}>
+                <Input
+                  id={remoteId}
+                  required
+                  aria-invalid={remoteInvalid ? 'true' : 'false'}
+                  placeholder={t('know.wiki.fieldRemoteUrlPlaceholder')}
+                  value={remoteUrl}
+                  disabled={busy}
+                  onChange={(e) => setRemoteUrl(e.target.value)}
+                />
+              </Field>
+              <Choice>
+                <Checkbox checked={autoPush} disabled={busy} onChange={(e) => setAutoPush(e.target.checked)} />
+                {t('know.wiki.fieldAutoPush')}
+              </Choice>
+            </>
+          ) : (
+            <Field label={t('know.wiki.fieldRepoPath')} htmlFor={pathId}>
+              <Input
+                id={pathId}
+                required
+                aria-invalid={pathInvalid ? 'true' : 'false'}
+                placeholder={t('know.wiki.fieldRepoPathPlaceholder')}
+                value={repoPath}
+                disabled={busy}
+                onChange={(e) => setRepoPath(e.target.value)}
+              />
+            </Field>
+          )}
+
           <Field label={t('know.wiki.fieldBranch')} htmlFor={branchId}>
             <Input
               id={branchId}
@@ -304,13 +363,18 @@ function WikiProposalRow({
     setBusy(true);
     setError(null);
     try {
-      const answer = await post<{ proposal: WikiProposal }>(`/api/wiki/proposals/${encodeURIComponent(proposal.id)}/decide`, {
+      const answer = await post<{ proposal: WikiProposal; pushed?: boolean; push_error?: string }>(`/api/wiki/proposals/${encodeURIComponent(proposal.id)}/decide`, {
         action,
         ...(action === 'reject' && reason.trim() ? { reason: reason.trim() } : {}),
       });
+      const shortCommit = (answer.proposal.applied_commit ?? '').slice(0, 8);
       onDecided(
         action === 'approve'
-          ? t('know.wiki.proposalApprovedNotice', { commit: (answer.proposal.applied_commit ?? '').slice(0, 8) })
+          ? (answer.pushed
+              ? t('know.wiki.proposalApprovedPushedNotice', { commit: shortCommit })
+              : answer.push_error
+                ? t('know.wiki.proposalApprovedPushWarnNotice', { commit: shortCommit, error: answer.push_error })
+                : t('know.wiki.proposalApprovedNotice', { commit: shortCommit }))
           : t('know.wiki.proposalRejectedNotice'),
       );
     } catch (err) {
@@ -387,6 +451,8 @@ export function KnowledgeWikiPanel() {
   const [creating, setCreating] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<WikiVaultSummary | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [pushing, setPushing] = useState(false);
+  const [togglingPush, setTogglingPush] = useState(false);
   const [linting, setLinting] = useState(false);
   const [lintReport, setLintReport] = useState<WikiLintReport | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -480,6 +546,35 @@ export function KnowledgeWikiPanel() {
       setActionError(messageOf(err));
     } finally {
       setSyncing(false);
+    }
+  }
+
+  async function handlePush(vault: WikiVaultSummary): Promise<void> {
+    setPushing(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const result = await post<{ commit: string; pushed: boolean }>(`/api/wiki/vaults/${encodeURIComponent(vault.id)}/push`, {});
+      setNotice(t('know.wiki.pushSuccess', { commit: result.commit.slice(0, 8) }));
+      refreshAll();
+    } catch (err) {
+      setActionError(messageOf(err));
+      refreshAll();
+    } finally {
+      setPushing(false);
+    }
+  }
+
+  async function handleToggleAutoPush(vault: WikiVaultSummary): Promise<void> {
+    setTogglingPush(true);
+    setActionError(null);
+    try {
+      await patch(`/api/wiki/vaults/${encodeURIComponent(vault.id)}`, { auto_push: !vault.auto_push });
+      refreshAll();
+    } catch (err) {
+      setActionError(messageOf(err));
+    } finally {
+      setTogglingPush(false);
     }
   }
 
@@ -604,13 +699,26 @@ export function KnowledgeWikiPanel() {
                     <h2 className="text-base font-semibold text-foreground">{activeVault.name}</h2>
                     {activeVault.description ? <p className="mt-0.5 text-xs text-muted-foreground">{activeVault.description}</p> : null}
                     <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                      <Mono className="text-[11px]">{activeVault.repo_path}</Mono>
+                      {activeVault.remote_url ? (
+                        <span className="inline-flex items-center gap-1">
+                          <span>{`${t('know.wiki.remoteLabel')}:`}</span>
+                          <Mono className="text-[11px]">{activeVault.remote_url}</Mono>
+                        </span>
+                      ) : (
+                        <Mono className="text-[11px]">{activeVault.repo_path}</Mono>
+                      )}
                       <span>{`${t('know.wiki.branchLabel')}: ${activeVault.branch}`}</span>
                       <span className="inline-flex items-center gap-1">
                         <GitCommitHorizontal className="size-3.5" aria-hidden="true" />
                         {`${t('know.wiki.commitLabel')}: `}
                         <Mono className="text-[11px]">{activeVault.published_commit ? activeVault.published_commit.slice(0, 8) : t('know.wiki.unsynced')}</Mono>
                       </span>
+                      {activeVault.last_pushed_commit ? (
+                        <span className="inline-flex items-center gap-1">
+                          {`${t('know.wiki.pushedCommitLabel')}: `}
+                          <Mono className="text-[11px]">{activeVault.last_pushed_commit.slice(0, 8)}</Mono>
+                        </span>
+                      ) : null}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -618,6 +726,24 @@ export function KnowledgeWikiPanel() {
                       <RefreshCw className={cn('size-3.5', syncing && 'animate-spin')} aria-hidden="true" />
                       {syncing ? t('know.wiki.syncing') : t('know.wiki.syncBtn')}
                     </Button>
+                    {activeVault.remote_url ? (
+                      <>
+                        <Button type="button" size="sm" variant="ghost" disabled={pushing} onClick={() => void handlePush(activeVault)}>
+                          <CloudUpload className="size-3.5" aria-hidden="true" />
+                          {pushing ? t('know.wiki.pushing') : t('know.wiki.pushBtn')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          aria-pressed={activeVault.auto_push}
+                          disabled={togglingPush}
+                          onClick={() => void handleToggleAutoPush(activeVault)}
+                        >
+                          {activeVault.auto_push ? t('know.wiki.autoPushOn') : t('know.wiki.autoPushOff')}
+                        </Button>
+                      </>
+                    ) : null}
                     <Button type="button" size="sm" variant="ghost" disabled={linting} onClick={() => void handleLint(activeVault)}>
                       <ShieldCheck className="size-3.5" aria-hidden="true" />
                       {linting ? t('know.wiki.linting') : t('know.wiki.lintBtn')}
@@ -629,6 +755,7 @@ export function KnowledgeWikiPanel() {
                   </div>
                 </div>
                 {activeVault.sync_error ? <Problem role="alert" className="text-xs">{activeVault.sync_error}</Problem> : null}
+                {activeVault.push_error ? <Problem role="alert" className="text-xs">{activeVault.push_error}</Problem> : null}
 
                 {lintReport ? (
                   <div role="status" aria-live="polite" className="grid gap-2 rounded-lg border border-border bg-surface/60 p-3 text-xs">
@@ -754,6 +881,8 @@ export function KnowledgeWikiPanel() {
                         <Mono className="text-[11px]">{pageDetailQuery.data.path}</Mono>
                         {pageDetailQuery.data.owner ? <span>{`${t('know.wiki.metaOwner')}: ${pageDetailQuery.data.owner}`}</span> : null}
                         {pageDetailQuery.data.scope ? <span>{`${t('know.wiki.metaScope')}: ${pageDetailQuery.data.scope}`}</span> : null}
+                        {pageDetailQuery.data.review_after ? <span>{`${t('know.wiki.metaReviewAfter')}: ${pageDetailQuery.data.review_after}`}</span> : null}
+                        {pageDetailQuery.data.superseded_by ? <span>{`${t('know.wiki.metaSupersededBy')}: ${pageDetailQuery.data.superseded_by}`}</span> : null}
                         <span>{`${t('know.wiki.metaVersion')}: v${pageDetailQuery.data.mutation_version}`}</span>
                       </div>
                       <div className="min-w-0 text-sm">

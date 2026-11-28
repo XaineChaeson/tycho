@@ -243,6 +243,9 @@ export interface NodeStart {
   // Whether this host has a managed GitHub token to deliver over the credential channel
   // for this round (even when `credential === null`, e.g. for machine-own logins).
   github?: boolean;
+  // Whether this host issues an ephemeral run-scoped Knowledge MCP token over the credential
+  // channel for zero-config Worker access to project guardrails and authorized Git LLM Wikis.
+  knowledge_mcp?: boolean;
   // How long this round may run here. The host has the same limit and what it sends is a
   // stop; this one is what ends a round whose host cannot be reached (nodes.md §4.4).
   timeout_ms?: number;
@@ -892,6 +895,7 @@ export interface NodeCredentialAnswer {
   value: string | null;
   materials: string[] | null;
   github_token?: string;
+  knowledge_token?: string;
 }
 
 // A refused protocol version, in the words the owner reads on the machine.

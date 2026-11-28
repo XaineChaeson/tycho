@@ -14,7 +14,7 @@ import { ulid } from './ids.ts';
 import { bindProjectHomeGuard } from './project-home-guard.ts';
 import { PROJECT_HOME_KEY_PREFIX, type ProjectHome, type ProjectOwnership } from './project-home.ts';
 
-export const SCHEMA_VERSION = 50;
+export const SCHEMA_VERSION = 51;
 // 42 adds admitted Router calls and links their committed business changes.
 // 41 is code sources (docs/design/code-sources.md; shared/sources.ts SOURCES_LEDGER_VERSION):
 // a project's repo/code_dir columns become an ordered sources list, and a Task is pinned to the
@@ -809,7 +809,11 @@ CREATE TABLE IF NOT EXISTS wiki_vault (
   branch TEXT NOT NULL DEFAULT 'main',
   published_commit TEXT,
   last_synced_at TEXT,
-  sync_error TEXT
+  sync_error TEXT,
+  remote_url TEXT,
+  auto_push INTEGER NOT NULL DEFAULT 0,
+  last_pushed_commit TEXT,
+  push_error TEXT
 );
 
 CREATE TABLE IF NOT EXISTS wiki_grant (
@@ -842,6 +846,8 @@ CREATE TABLE IF NOT EXISTS wiki_page (
   mutation_version INTEGER NOT NULL DEFAULT 1,
   dirty INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL,
+  review_after TEXT,
+  superseded_by TEXT,
   PRIMARY KEY (vault_id, page_id)
 );
 CREATE INDEX IF NOT EXISTS wiki_page_by_path ON wiki_page(vault_id, path);
@@ -2779,6 +2785,16 @@ DELETE FROM trigger_rule WHERE source = 'webhook';`);
       CREATE INDEX IF NOT EXISTS task_contract_by_consumer ON task_contract(consumer_task_id);
     `);
   },
+  50: (conn) => {
+    const hasColumn = (table: string, name: string): boolean =>
+      (conn.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((col) => col.name === name);
+    if (!hasColumn('wiki_vault', 'remote_url')) conn.exec('ALTER TABLE wiki_vault ADD COLUMN remote_url TEXT');
+    if (!hasColumn('wiki_vault', 'auto_push')) conn.exec('ALTER TABLE wiki_vault ADD COLUMN auto_push INTEGER NOT NULL DEFAULT 0');
+    if (!hasColumn('wiki_vault', 'last_pushed_commit')) conn.exec('ALTER TABLE wiki_vault ADD COLUMN last_pushed_commit TEXT');
+    if (!hasColumn('wiki_vault', 'push_error')) conn.exec('ALTER TABLE wiki_vault ADD COLUMN push_error TEXT');
+    if (!hasColumn('wiki_page', 'review_after')) conn.exec('ALTER TABLE wiki_page ADD COLUMN review_after TEXT');
+    if (!hasColumn('wiki_page', 'superseded_by')) conn.exec('ALTER TABLE wiki_page ADD COLUMN superseded_by TEXT');
+  },
 };
 
 // The tables a ledger of each version cannot be without: what tells one from a file that
@@ -2892,6 +2908,10 @@ const LEDGER_TABLES: Record<number, readonly string[]> = {
     'knowledge', 'knowledge_proposal', 'knowledge_revision', 'knowledge_evidence', 'knowledge_client', 'router_segment', 'router_context', 'front_desk', 'push',
     'trigger_rule', 'trigger_fire', 'trigger_cursor', 'inbound_source', 'inbound_key', 'usage', 'work_cleanup', 'machine_login_refusal', 'router_call', 'router_exchange', 'router_template', 'inbound_receipt_reply', 'project_file', 'project_files_cleanup', 'im_group_binding', 'im_group_context'],
   50: [...V4_TABLES.filter((table) => table !== 'router_session' && table !== 'decision'), 'account', 'machine', 'machine_login', 'login_state', 'machine_invite', 'machine_material', 'role',
+    'knowledge', 'knowledge_proposal', 'knowledge_revision', 'knowledge_evidence', 'knowledge_client', 'router_segment', 'router_context', 'front_desk', 'push',
+    'trigger_rule', 'trigger_fire', 'trigger_cursor', 'inbound_source', 'inbound_key', 'usage', 'work_cleanup', 'machine_login_refusal', 'router_call', 'router_exchange', 'router_template', 'inbound_receipt_reply', 'project_file', 'project_files_cleanup', 'im_group_binding', 'im_group_context',
+    'wiki_vault', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'cross_project_ref', 'task_contract'],
+  51: [...V4_TABLES.filter((table) => table !== 'router_session' && table !== 'decision'), 'account', 'machine', 'machine_login', 'login_state', 'machine_invite', 'machine_material', 'role',
     'knowledge', 'knowledge_proposal', 'knowledge_revision', 'knowledge_evidence', 'knowledge_client', 'router_segment', 'router_context', 'front_desk', 'push',
     'trigger_rule', 'trigger_fire', 'trigger_cursor', 'inbound_source', 'inbound_key', 'usage', 'work_cleanup', 'machine_login_refusal', 'router_call', 'router_exchange', 'router_template', 'inbound_receipt_reply', 'project_file', 'project_files_cleanup', 'im_group_binding', 'im_group_context',
     'wiki_vault', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'cross_project_ref', 'task_contract'],

@@ -1,6 +1,6 @@
 // Structured domain knowledge: Git-backed LLM Wiki contracts (shared between service, MCP,
 // Router tools, and Console UI).
-import { localeMap } from './i18n.ts';
+import { localeMap, t } from './i18n.ts';
 
 export const WIKI_PAGE_STATUSES = ['draft', 'active', 'disputed', 'deprecated'] as const;
 export type WikiPageStatus = (typeof WIKI_PAGE_STATUSES)[number];
@@ -27,10 +27,14 @@ export interface WikiVault {
   name: string;
   description: string;
   repo_path: string;
+  remote_url: string | null;
   branch: string;
+  auto_push: boolean;
   published_commit: string | null;
   last_synced_at: string | null;
   sync_error: string | null;
+  last_pushed_commit: string | null;
+  push_error: string | null;
 }
 
 export interface WikiGrant {
@@ -52,6 +56,8 @@ export interface WikiPage {
   owner: string;
   scope: string;
   status: WikiPageStatus;
+  review_after: string | null;
+  superseded_by: string | null;
   search_phrases: string[];
   sources: string[];
   links: string[];
@@ -88,7 +94,7 @@ export interface WikiProposal {
 
 export interface WikiLintIssue {
   severity: 'error' | 'warn';
-  code: 'broken_link' | 'missing_frontmatter' | 'disputed_page' | 'guardrail_reconcile';
+  code: 'broken_link' | 'missing_frontmatter' | 'disputed_page' | 'guardrail_reconcile' | 'stale_page' | 'deprecated_without_replacement';
   page_id: string;
   path: string;
   message: string;
@@ -135,11 +141,61 @@ export interface ParsedWikiMarkdown {
   owner: string;
   scope: string;
   status: WikiPageStatus;
+  review_after: string | null;
+  superseded_by: string | null;
   search_phrases: string[];
   sources: string[];
   links: string[];
   locked_sections: string[];
   has_frontmatter: boolean;
+}
+
+const GITHUB_SHORTHAND_RE = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})(?:\.git)?$/;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+// Normalizes a user-supplied Wiki remote (`owner/repo`, HTTPS/SSH Git URL, or `file://` URL)
+// while rejecting embedded credentials (`https://user:pass@...`) or control characters.
+export function normalizeWikiRemoteUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f\s]/.test(trimmed)) {
+    throw new Error(t('sh.wiki.remote.invalidChars'));
+  }
+  const shorthand = GITHUB_SHORTHAND_RE.exec(trimmed);
+  if (shorthand) {
+    return `https://github.com/${shorthand[1]}/${shorthand[2]}.git`;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      throw new Error(t('sh.wiki.remote.invalidUrl', { url: trimmed }));
+    }
+    if (parsed.username !== '' || parsed.password !== '') {
+      throw new Error(t('sh.wiki.remote.embeddedCredentials'));
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    if (!cleanPath || cleanPath === '/') throw new Error(t('sh.wiki.remote.missingPath', { url: trimmed }));
+    const suffix = parsed.hostname.toLowerCase() === 'github.com' && !cleanPath.endsWith('.git') ? '.git' : '';
+    return `${parsed.protocol}//${parsed.host}${cleanPath}${suffix}`;
+  }
+  if (/^(?:git@[\w.-]+:[\w./-]+|ssh:\/\/[^\s]+|file:\/\/[^\s]+)$/i.test(trimmed)) {
+    if (/^ssh:\/\/[^/]*:[^/]*@/i.test(trimmed)) {
+      throw new Error(t('sh.wiki.remote.embeddedPassword'));
+    }
+    return trimmed;
+  }
+  throw new Error(t('sh.wiki.remote.unsupportedFormat'));
+}
+
+export function isGitHubHttpsUrl(url: string | null | undefined): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'github.com';
+  } catch {
+    return false;
+  }
 }
 
 const HUMAN_LOCKED_BLOCK_RE = /<!--\s*tycho:human-locked(?::([a-zA-Z0-9_.-]+))?\s*-->([\s\S]*?)<!--\s*\/tycho:human-locked\s*-->/g;
@@ -288,6 +344,10 @@ export function parseWikiMarkdown(path: string, rawContent: string): ParsedWikiM
     ? (rawStatus as WikiPageStatus)
     : 'active';
 
+  const rawReviewAfter = strOf('review_after');
+  const reviewAfter = ISO_DATE_RE.test(rawReviewAfter) ? rawReviewAfter : null;
+  const supersededBy = strOf('superseded_by') || null;
+
   return {
     page_id: pageId,
     title,
@@ -296,6 +356,8 @@ export function parseWikiMarkdown(path: string, rawContent: string): ParsedWikiM
     owner: strOf('owner'),
     scope: strOf('scope'),
     status,
+    review_after: reviewAfter,
+    superseded_by: supersededBy,
     search_phrases: listOf('search_phrases').slice(0, 3),
     sources: listOf('sources'),
     links: extractWikiLinks(body),
