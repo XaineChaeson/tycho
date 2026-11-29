@@ -1,6 +1,6 @@
 # Knowledge, Domain LLM Wiki & Cross-Project Collaboration (End-State Design)
 
-> Status: Implemented in Ledger Schema v50 (`tycho v0.2.21`).
+> Status: Implemented through Ledger Schema v52 (`tycho v0.2.21` – `v0.2.23`).
 > Builds on `docs/design/knowledge-and-skills.md` and preserves all existing Tycho invariants (single authoritative SQLite ledger, immutable Run snapshots, read-only/write boundaries, and zero-oracle write-only MCP tokens).
 
 ## 1. Architectural Separation (4 Layers + Dotfiles Boundary)
@@ -25,18 +25,20 @@
 
 ## 3. Git-Backed Domain LLM Wiki (`service/wiki.ts`, `shared/wiki.ts`)
 
+- **Host-Managed GitHub / Git Single Source of Truth**: Host clones remote vaults into `<dataDir>/wikis/<vault-id>`, syncs upstream commits via ephemeral `GIT_ASKPASS` (never persisting credentials into `.git/config` or backups), and optionally auto-pushes approved revisions back to the remote repository.
 - **Immutable Snapshot Reads**: `syncVault()` resolves `published_commit` and reads Markdown via `git ls-tree` + `git show <commit>:<path>`, never indexing dirty working trees or `raw/`.
-- **Explicit Project Grants (`wiki_grant`)**: Projects receive zero Wiki access by default; owners grant read access (with optional `pinned_commit`) and optional `can_propose` permission per project.
-- **Incremental Lint & Guardrail Reconciliation**: Checks changed pages + 1-hop backlinks for broken `[[wikilinks]]`, missing frontmatter, `disputed` status, and potential conflicts with active L1 Guardrails.
-- **CAS + Human-Locked Section Protection**: `propose_wiki_update` validates `base_commit` and `base_mutation_version` (`stale_snapshot` refusal on drift) and blocks any proposal that mutates or removes `## My Notes` or `<!-- tycho:human-locked -->...<!-- /tycho:human-locked -->` blocks. Owner approval writes and commits cleanly to the Git repository and re-syncs.
+- **Two-Level Visibility & Directory Prefix Scoping (`wiki_vault` + `wiki_grant`)**: Each vault chooses `default_access` (`granted_only` or `all_projects` with optional `default_path_prefixes`, e.g., `env/`, `playbooks/`). Per-project `wiki_grant` rows add project-specific `path_prefixes` (unioned with vault defaults), optional `pinned_commit`, and optional `can_propose` permission.
+- **Built-In Host Periodic Patrol (Zero-Token Cost)**: Controlled by `wiki.patrolIntervalMs` (default `6h`, `0` disables) and `wiki.patrolSyncRemote` (default `true`), plus manual `POST /api/wiki/patrol`. Runs globally on Host without binding to a project or consuming model quota; checks remote sync, broken `[[wikilinks]]`, missing frontmatter, expired `review_after`, `disputed`/`deprecated` (and `superseded_by`) pages, and conflicts with active L1 Guardrails.
+- **CAS + Human-Locked Section Protection**: `propose_wiki_update` validates `base_commit` and `base_mutation_version` (`stale_snapshot` refusal on drift), blocks credential patterns, and rejects any proposal that mutates or removes `## My Notes` or `<!-- tycho:human-locked -->...<!-- /tycho:human-locked -->` blocks. Owner approval writes, commits cleanly, re-syncs, and optionally pushes to remote.
 
 ## 4. Cross-Project Refs & Intra-Project Task Contracts (`service/collaboration.ts`)
 
 - **Cross-Project Pinned Read-Only Refs (`cross_project_ref`)**: Freezes `(pinned_version, content_sha256, frozen_bytes)` across projects with explicit copy-delivery notice in Console UI. Single-hop only (never recursively expanded). Revoking blocks all future dispatches while preserving past Run snapshots.
 - **Intra-Project Task Artifact Contracts (`task_contract`)**: Coordinates producer → consumer tasks inside one project with monotonically versioned deliveries, bounded structured clarifications pinned to `(producer_revision, contract_version)`, and a coalesced wakeup guard (`coalesced_revision` / `notified_version`) preventing notification fan-out avalanches.
 
-## 5. Streamable HTTP MCP & Terminal Token Lifecycle (`service/http.ts`)
+## 5. Zero-Config Per-Run MCP, Streamable HTTP MCP & Terminal Token Lifecycle (`node/watch.ts`, `service/http.ts`)
 
-- `POST /api/knowledge/mcp/stream` (loopback-only `knowledge` route) and `POST /api/node/knowledge/mcp/stream` (`node` + `X-Tycho-Knowledge-Token` route) speak JSON-RPC 2.0 MCP directly over HTTP for Claude Code, Codex, Gemini, and DSH without requiring a local stdio bridge.
+- **Zero-Config Per-Run Ephemeral MCP**: For dispatched Claude Code (`--mcp-config`) and Codex (`-c mcp_servers.tycho_knowledge...`) runs, the node automatically mounts an ephemeral `tycho-knowledge` MCP using a `0o600` token file (`TYCHO_KNOWLEDGE_TOKEN_FILE`) strictly scoped to the run's project and revoked automatically when the run finishes.
+- **Streamable HTTP MCP**: `POST /api/knowledge/mcp/stream` (loopback-only `knowledge` route) and `POST /api/node/knowledge/mcp/stream` (`node` + `X-Tycho-Knowledge-Token` route) speak JSON-RPC 2.0 MCP directly over HTTP without requiring a local stdio bridge.
 - Clients track `last_used_at` and `request_count`, and support zero-downtime token rotation (`POST /api/knowledge/clients/:id/rotate`).
 - Knowledge MCP tokens expose only curated knowledge and granted Wiki tools — never raw Task/Run history.

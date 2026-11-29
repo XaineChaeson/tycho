@@ -26,9 +26,10 @@ Tycho 直接编排你本机与服务器上已有的原生 CLI —— **Claude Co
 - **100% 透传原生 CLI 与官方订阅** — 直接驱动真实的 `claude`、`codex`、`agy`、`dsh`，完整保留原厂工具链、MCP、技能与订阅额度，不重造套壳循环。
 - **单 SQLite 持久化账本** — 服务端零运行时依赖（Node 24 + `node:sqlite`）。先落意图再执行，数据库唯一索引保证单任务至多一个活跃轮次，断电重启如实核对现场。
 - **零入站 SSH 的多机算力池** — 执行节点通过 `tycho node join` 主动外连主机，支持本机、24×7 公网云服务器、Tailscale 私有组网以及穿透公司代理的 NAT 反向隧道（含 SSH-over-WebSocket `:443`）。
-- **统一账号池与配额容错** — 集中托管账号与单机本地登录按 `提供商 × 脱敏身份 × 机器` 统一编排，固定 `operate` / `execute` / `decide` 三档，支持 5h/7d 额度自动歇息与 `P1 → P2` 切号、本机额度插件与多机空闲自动升级 CLI。
+- **统一账号池与剩余额度容错** — 集中托管账号与单机本地登录按 `提供商 × 脱敏身份 × 机器` 统一编排，固定 `operate` / `execute` / `decide` 三档，全站统一剩余百分比口径，支持路由感知 `P1 → P2` 切号、项目级覆盖、本机额度插件与多机空闲自动升级 CLI。
 - **可插拔 IM 与插件级事件触发器** — 内置企业微信长连接、个人微信扫码（iLink）与飞书桥接，开放 `tycho-v1` 双向签名协议与群聊快慢分流接入任意 IM；支持 IANA 时区 Cron、账本事务内生命周期事件（`ready` / `accepted` / `merged` / `released`）与签名 Webhook。
-- **跨机技能同步与轻量全端客户端** — 主机维护一份 `SKILL.md` 自动镜像到授权节点，外部会话可挂受限 Knowledge MCP；提供 Web 控制台、**3.6 MB Tauri 桌面薄壳**（Win / macOS / Linux）与 **iOS / Android 全屏 PWA**。
+- **四层知识体系、GitHub 领域 Wiki 与跨项目协作** — 个人 dotfiles 边界清晰分离（L0）；账本短规则 + 原生 SQLite FTS5 检索 + 跨机 `SKILL.md` 镜像（L1）；Host 统一托管私有 GitHub 领域 Wiki，支持两级可见性与目录前缀隔离、内置零 Token 定期巡检、人类锁定区 CAS 保护与每轮零配置 / Streamable HTTP MCP（L2）；跨项目定版只读引用与任务交付契约（L3）。
+- **分组项目管理与轻量全端客户端** — 控制台支持项目单分类分组与置顶，提供 Web 控制台、**3.6 MB Tauri 桌面薄壳**（Win / macOS / Linux）与 **iOS / Android 全屏 PWA**。
 
 ---
 
@@ -133,12 +134,13 @@ console.log(JSON.stringify({
 </details>
 
 <details>
-<summary>跨机技能镜像、Knowledge MCP、热插拔主题包与安全边界</summary>
+<summary>四层知识、GitHub 领域 Wiki、跨机技能、零配置 MCP 与安全边界</summary>
 
-- **跨机 `SKILL.md` 同步**：主机维护 `<TYCHO_DATA>/skills/<slug>/SKILL.md`，自动增量镜像到授权节点的原生 CLI 技能目录。
-- **外部会话挂载 Knowledge MCP**：`claude mcp add tycho-knowledge --scope user -e TYCHO_KNOWLEDGE_TOKEN=<令牌> -- tycho knowledge-mcp --node`
-- **热插拔主题包**：将 JSON 主题文件放入 `<TYCHO_DATA>/themes/*.json`，Web / 桌面端 / 手机 PWA 免重启生效。
-- **安全边界**：以原生能力运行执行器，以 OS 用户与机器隔离为主要边界，切勿以 `root`/管理员运行；详见 [SECURITY.md](SECURITY.md)。
+- **GitHub 领域 LLM Wiki**：Host 统一拉取、按冻结提交索引（自动排除 `raw/`）、强制两级可见性与目录前缀隔离，内置每 6 小时零 Token 巡检（`review_after` 过期、断链、规则冲突对账），硬保护人类锁定区（`## My Notes` / `<!-- tycho:human-locked -->`），审批后自动提交并推送远端。
+- **零配置每轮 MCP 与 Streamable HTTP**：派发给 Claude Code 与 Codex 的轮次自动注入本轮专属 `tycho-knowledge` MCP（`0o600` 令牌文件，轮次结束自动吊销）；外部 CLI 可经 Streamable HTTP（`/api/knowledge/mcp/stream`）或 Stdio（`tycho knowledge-mcp --node`）接入。
+- **L1 规则、原生 FTS5 与跨机 `SKILL.md`**：内置中英混合 SQLite FTS5 + 别名检索与便携 JSONL 导入导出；主机维护 `<TYCHO_DATA>/skills/<slug>/SKILL.md` 自动增量镜像到授权节点。
+- **跨项目协作**：支持跨项目单跳定版 SHA-256 只读引用与项目内生产者→消费者任务交付契约（带合并唤醒防雪崩保护）。
+- **热插拔主题包与安全边界**：将 JSON 主题文件放入 `<TYCHO_DATA>/themes/*.json` 免重启生效。Tycho 以 OS 用户与机器隔离为主要边界，切勿以 `root`/管理员运行；详见 [SECURITY.md](SECURITY.md)。
 
 </details>
 
@@ -156,5 +158,5 @@ console.log(JSON.stringify({
 | [账号池、档位与执行机器](docs/guide/accounts-and-nodes.md) | [本机额度探针插件规范](docs/quota-plugins.md) |
 | [扩展与插件开发指南](docs/guide/extensibility.md) | [多机执行器自动升级器](docs/executor-updaters.md) |
 | [IM 通道与事件触发器](docs/guide/channels-and-triggers.md) | [贡献指南](CONTRIBUTING.md) · [安全政策](SECURITY.md) |
-| [知识库、技能分发与 MCP](docs/guide/knowledge-and-skills.md) | [变更日志](CHANGELOG.md) |
+| [知识库、领域 Wiki、技能分发与 MCP](docs/guide/knowledge-and-skills.md) | [变更日志](CHANGELOG.md) |
 | [桌面客户端与手机 PWA](docs/clients.md) · [生产运维手册](docs/guide/operations.md) | [MIT 协议](LICENSE) · [第三方许可声明](THIRD_PARTY_NOTICES.txt) |

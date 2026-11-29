@@ -22,6 +22,203 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const FAKE_CLAUDE = join(ROOT, 'tests', 'fake-claude.mjs');
 const USER = { actor: 'owner' };
 
+function detectReleaseVersion(): string {
+  try {
+    const changelog = readFileSync(join(ROOT, 'CHANGELOG.md'), 'utf8');
+    const match = /^##\s+\[(\d+\.\d+\.\d+)\]/m.exec(changelog);
+    if (match?.[1]) return match[1];
+  } catch { /* fallback below */ }
+  try {
+    const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version?: string };
+    if (pkg.version) return pkg.version;
+  } catch { /* fallback below */ }
+  return '0.2.23';
+}
+
+const RELEASE_VERSION = detectReleaseVersion();
+
+function createDemoWikiRepo(repoDir: string): void {
+  mkdirSync(join(repoDir, 'env'), { recursive: true });
+  mkdirSync(join(repoDir, 'domains', 'payments'), { recursive: true });
+  mkdirSync(join(repoDir, 'playbooks'), { recursive: true });
+  mkdirSync(join(repoDir, 'raw'), { recursive: true });
+
+  const files: Record<string, string> = {
+    'index.md': `---
+id: index
+title: 工程域知识总览（Domain Wiki）
+owner: platform-team
+scope: global
+status: active
+search_phrases:
+  - 领域知识总览
+  - wiki 目录导航
+review_after: 2027-06-01
+---
+
+# 工程域知识总览（Domain Wiki）
+
+本仓库由 Tycho Host 作为**唯一事实源**统一同步、索引与推送，承载跨项目共享的环境定位、操作手册与按领域隔离的架构规范。
+
+## 分层目录结构
+
+- **公共基础层（全项目默认可见）**
+  - [[env/workstation-topology]] — 多机节点角色、算力分配与 L0 Dotfiles 边界
+  - [[playbooks/cross-model-review]] — 跨模型独立审阅流程与交付证据规范
+- **领域隔离层（按项目显式授权目录前缀）**
+  - [[domains/payments/webhook-backoff]] — EU 集群 Webhook 退避上限与幂等键设计
+- **元规范**
+  - [[SCHEMA]] — 目录分层、Frontmatter 元数据、巡检周期与人类锁定区块约定
+
+## 使用方式
+
+派发给 Claude Code 或 Codex 的每一轮执行都会自动挂载只读/提议受限的内置 \`tycho-knowledge\` MCP：先用 \`search_library\` 按语义或别名定位页面，再按需 \`read_library\`，发现过时或遗漏时通过 \`propose_wiki_update\` 提交修订提议。
+`,
+    'SCHEMA.md': `---
+id: SCHEMA
+title: Domain Wiki 规范与生命周期
+owner: platform-team
+scope: global
+status: active
+search_phrases:
+  - wiki 规范
+  - 人类锁定区
+  - 巡检生命周期
+review_after: 2027-06-01
+---
+
+# Domain Wiki 规范与生命周期
+
+本仓库是 Tycho 托管的 **L2 领域知识库（Domain LLM Wiki）**，仅由 Host 拉取与推送；执行节点与 Worker 不直接操作 Git 工作区。
+
+## 目录分层与可见性
+
+- \`env/\`：跨项目通用的工作站定位、节点能力与工具链边界（个人可执行 dotfiles 仍由外部 dotfiles 仓库独占维护）。
+- \`playbooks/\`：跨项目通用 SOP 与架构决策记录（ADR）。
+- \`domains/<domain>/\`：按专业领域隔离的深度文档（通过项目级 \`path_prefixes\` 显式授权，未授权项目零可见）。
+- \`raw/\`：未整理摘录与草稿（索引器自动跳过，不进入 FTS5）。
+
+## 生命周期与 Host 巡检
+
+1. 每篇正文页声明 \`review_after\` 复核日期；超期后 Host 内置的零 Token 定期巡检（默认每 6 小时）会自动标出。
+2. 已被替代的文档将 \`status\` 置为 \`deprecated\` 并填写 \`superseded_by\` 指向新页面。
+3. 所有自动化修订提议均执行 \`base_commit\` + \`base_mutation_version\` 乐观锁校验，避免覆盖最新提交。
+
+## My Notes
+
+这里属于主人手写锁定区（\`## My Notes\`）：Tycho 引擎在审校任何自动化 \`propose_wiki_update\` 提议时，都会强制拒绝修改或删除本区块，确保核心架构判断永远不被模型误改。
+`,
+    'env/workstation-topology.md': `---
+id: env/workstation-topology
+title: 多机节点定位与 L0 Dotfiles 边界
+owner: platform-team
+scope: global
+status: active
+search_phrases:
+  - 节点拓扑
+  - dotfiles 边界
+  - 算力机器分工
+review_after: 2027-06-01
+---
+
+# 多机节点定位与 L0 Dotfiles 边界
+
+## 节点角色分工
+
+| 节点 | 平台 | 典型职责 | 推荐档位 |
+| --- | --- | --- | --- |
+| \`linux-gpu-01\` | Linux x64 | 主构建、10k 并发压测与长时间实现任务 | \`execute\` / \`operate\` |
+| \`macbook-pro\` | macOS arm64 | 跨模型独立审阅、架构设计与本地交互调试 | \`decide\` / \`review\` |
+| \`win-workstation\` | Windows x64 | 桌面薄壳验证与跨平台兼容性回归 | \`operate\` |
+
+## 与 L0 Dotfiles 的硬边界
+
+- 个人 shell 配置（\`.zshrc\`、Git alias、终端配色、SSH config）属于 **L0 Dotfiles**，继续由外部 \`chezmoi\` / 个人仓库独占维护，**不复制进本 Wiki**。
+- 本 Wiki 只记录「各台机器能跑什么活、网络与存储路径约定、排障定位事实」，供所有项目的 Worker 与总控按需检索。
+`,
+    'domains/payments/webhook-backoff.md': `---
+id: domains/payments/webhook-backoff
+title: Webhook 指数退避上限与幂等键规范
+owner: payments-team
+scope: payments
+status: active
+search_phrases:
+  - webhook 重试抖动
+  - 指数退避上限
+  - 支付回调幂等键
+review_after: 2027-03-01
+---
+
+# Webhook 指数退避上限与幂等键规范
+
+适用于 \`atlas-payments\` 全部外部支付回调与出站 Webhook 投递链路（参见 [[playbooks/cross-model-review]]）。
+
+## 退避窗口硬约束
+
+1. **最大退避上限**：指数退避延迟必须截断在 \`300_000ms\`（5 分钟）以内，严禁在 \`attempt > 12\` 时无上限放大导致队列堆积。
+2. **随机抖动（Jitter）**：每次计算退避时间必须叠加 \`0.85 ~ 1.15\` 随机系数，避免下游恢复瞬间被集中重试洪峰击穿。
+3. **联合幂等键**：入站回调统一以 \`(source_id, event_id)\` 作为联合唯一约束，严禁仅按时间戳或 payload 哈希去重。
+
+## 验证基线
+
+- 边界单测：\`node --test tests/retry-backoff.test.ts\`（覆盖 \`attempt = 0..32\`）
+- 压测门槛：10,000 并发下 P99 延迟需低于 \`60ms\`，零重复穿透。
+
+## My Notes
+
+EU 集群大促期间如需临时缩短回调窗口，必须同步调整下游限流配额，切勿单方面把上限压低到 30 秒以内。
+`,
+    'playbooks/cross-model-review.md': `---
+id: playbooks/cross-model-review
+title: 跨模型独立审阅标准流程
+owner: platform-team
+scope: global
+status: active
+search_phrases:
+  - 跨模型审阅
+  - 独立审阅清单
+  - 交付证据规范
+review_after: 2027-06-01
+---
+
+# 跨模型独立审阅标准流程
+
+当写入类任务产出代码改动并进入 \`ready\` 状态后，按本手册执行跨厂商独立复核（参考 [[index]]）。
+
+## 触发与账号回避
+
+- 实现任务若由 Codex 完成，独立审阅优先调度至 Claude 或 Gemini 账号池，避免同模型盲区。
+- 审阅轮次通过只读约束启动，仅核查 Diff、单测输出与账本快照，不直接改写代码。
+
+## 必查清单
+
+1. **可复现证据**：交付报告必须附带完整测试命令、退出码与 Commit SHA。
+2. **边界与回滚**：核对异常路径、并发幂等性与向后兼容性。
+3. **知识沉淀**：确认通用经验已通过 \`propose_learning\` 或 \`propose_wiki_update\` 提交待审。
+`,
+    'raw/scratch-notes.md': `# Scratchpad (auto-excluded)
+
+This raw draft file sits inside \`raw/\` and is intentionally excluded by Tycho's Wiki indexer.
+`,
+  };
+
+  for (const [rel, content] of Object.entries(files)) {
+    writeFileSync(join(repoDir, rel), content, 'utf8');
+  }
+
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'Tycho Demo',
+    GIT_AUTHOR_EMAIL: 'demo@tycho.local',
+    GIT_COMMITTER_NAME: 'Tycho Demo',
+    GIT_COMMITTER_EMAIL: 'demo@tycho.local',
+  };
+  const git = (args: string[]) => execFileSync('git', args, { cwd: repoDir, env: gitEnv, stdio: 'pipe' });
+  git(['init', '-b', 'main']);
+  git(['add', '.']);
+  git(['commit', '-m', 'docs(wiki): initialize layered Acme Domain Wiki']);
+}
+
 const ndjson = (v: unknown): string => `${JSON.stringify(v)}\n`;
 const said = (text: string): string => ndjson({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } });
 const toolCall = (id: string, name: string, input: object = {}): string => ndjson({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } });
@@ -92,8 +289,8 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
 
   try {
     const { ledger } = service;
-    const p1 = ledger.createProject({ name: 'atlas-payments', logins: [primaryLogin.id, secondaryLogin.id] }, USER);
-    const p2 = ledger.createProject({ name: 'tycho-core', logins: [primaryLogin.id] }, USER);
+    const p1 = ledger.createProject({ name: 'atlas-payments', logins: [primaryLogin.id, secondaryLogin.id], category: '核心业务', pinned: true }, USER);
+    const p2 = ledger.createProject({ name: 'tycho-core', logins: [primaryLogin.id], category: '基础设施', pinned: false }, USER);
 
     const launched = (taskId: string) => until(() => {
       const run = ledger.listRuns(taskId).at(-1);
@@ -434,6 +631,65 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       ],
     }, WORKER_PROPOSER, USER);
 
+    // 5. Seed REAL Git-backed Domain LLM Wiki Vault + Two-Level Visibility + Proposal + Patrol!
+    const demoWikiDir = join(dataDir, 'demo-wiki-repo');
+    createDemoWikiRepo(demoWikiDir);
+    const { vault: demoVault } = ledger.wiki.createVault({
+      name: 'Acme Domain Wiki',
+      repo_path: demoWikiDir,
+      branch: 'main',
+      description: '工程域架构规范、多机环境定位与跨项目排障手册（Host 唯一事实源）',
+      auto_push: true,
+      default_access: 'all_projects',
+      default_path_prefixes: ['env/', 'playbooks/'],
+      autoSync: true,
+    }, USER);
+    ledger.wiki.grantProject(demoVault.id, {
+      project_id: p1,
+      can_propose: true,
+      path_prefixes: ['domains/payments/'],
+    }, USER);
+    const currentWebhookPage = ledger.wiki.readPage(demoVault.id, 'domains/payments/webhook-backoff', { projectId: p1 });
+    const rawWebhookMd = readFileSync(join(demoWikiDir, 'domains', 'payments', 'webhook-backoff.md'), 'utf8');
+    ledger.wiki.proposeUpdate({
+      vault_id: demoVault.id,
+      project_id: p1,
+      path: 'domains/payments/webhook-backoff.md',
+      new_content: rawWebhookMd.replace(
+        '- 压测门槛：10,000 并发下 P99 延迟需低于 `60ms`，零重复穿透。',
+        '- 压测门槛：10,000 并发下 P99 延迟需低于 `60ms`，零重复穿透。\n- 线上参考基线：commit `e4a91bc` 修复 `attempt > 12` 溢出后，10k 并发实测 P99 为 `42ms`。',
+      ),
+      rationale: '补充 commit e4a91bc 10k 并发实测 P99=42ms 基准数据（严格保留 ## My Notes 人类锁定区）',
+      base_commit: currentWebhookPage.commit_sha,
+      base_mutation_version: currentWebhookPage.mutation_version,
+      proposed_by: 'codex @ linux-gpu-01',
+      source: 'mcp',
+    }, USER);
+    ledger.wiki.patrolAll(USER, { syncRemote: false });
+
+    // 6. Seed REAL L3 Cross-Project Ref & Intra-Project Task Artifact Contract!
+    ledger.collaboration.grantCrossProjectRef({
+      source_project_id: p1,
+      target_project_id: p2,
+      ref_kind: 'wiki_page',
+      source_ref_id: `wiki:${demoVault.id}/domains/payments/webhook-backoff`,
+      title: 'Webhook 退避上限与幂等键规范（冻结定版）',
+      summary: '供 tycho-core 入站 Webhook 签名与重试模块单跳只读参考',
+    }, USER);
+    const demoContract = ledger.collaboration.createTaskContract({
+      project_id: p1,
+      producer_task_id: readyTask.id,
+      consumer_task_id: runTask.id,
+      contract_name: 'retry-backoff-patch',
+      artifact_path: 'src/webhooks/retry.ts',
+    }, USER);
+    ledger.collaboration.deliverTaskContract(demoContract.id, {
+      artifact_path: 'src/webhooks/retry.ts',
+      delivery_summary: '已交付 commit e4a91bc（300s 退避上限 + 18/18 边界单测全绿），供跨模型独立审阅消费。',
+      run_id: run1.id,
+      expected_project_id: p1,
+    }, USER);
+
     const from30d = new Date(nowDate.getTime() - 30 * 86400_000).toISOString();
     const toNow = nowDate.toISOString();
     const tzOffset = nowDate.getTimezoneOffset();
@@ -458,6 +714,10 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       ['/api/roles', true],
       ['/api/knowledge', true],
       ['/api/knowledge/effective', false],
+      ['/api/knowledge/dotfiles-boundary', false],
+      ['/api/wiki', true],
+      [`/api/wiki/vaults/${encodeURIComponent(demoVault.id)}/pages`, true],
+      [`/api/wiki/vaults/${encodeURIComponent(demoVault.id)}/lint`, true],
       ['/api/inbound', true],
       ['/api/im/groups', false],
       ['/api/settings', true],
@@ -473,6 +733,8 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       ['/api/messages/unassigned', false],
       [`/api/projects/${p1}/conversation`, true],
       [`/api/projects/${p2}/conversation`, false],
+      [`/api/projects/${p1}/collaboration`, true],
+      [`/api/projects/${p2}/collaboration`, false],
       [`/api/projects/${p1}/triggers`, false],
       [`/api/projects/${p2}/triggers`, false],
       [`/api/projects/${p1}/files`, false],
@@ -560,6 +822,26 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       if (detail !== null) seedMap[`/api/knowledge/entries/${entry.id}`] = detail;
     }
 
+    // Dynamically snapshot every Wiki page body for our seeded Domain LLM Wiki vault!
+    const wikiPagesBox = seedMap[`/api/wiki/vaults/${encodeURIComponent(demoVault.id)}/pages`] as { pages?: { page_id: string }[] } | undefined;
+    for (const pg of wikiPagesBox?.pages ?? []) {
+      const pgPath = `/api/wiki/vaults/${encodeURIComponent(demoVault.id)}/page?page_id=${encodeURIComponent(pg.page_id)}`;
+      const pgDetail = await apiGet(pgPath, false);
+      if (pgDetail !== null) seedMap[pgPath] = pgDetail;
+    }
+
+    // Polish display-only GitHub remote URL on the snapshotted Wiki vault (offline build safety)
+    const wikiIndex = seedMap['/api/wiki'] as { vaults?: Record<string, unknown>[] } | undefined;
+    if (wikiIndex?.vaults) {
+      for (const v of wikiIndex.vaults) {
+        if (v.id === demoVault.id) {
+          v.remote_url = 'https://github.com/acme/eng-wiki.git';
+          v.repo_path = '~/.tycho/host/wikis/acme-domain-wiki';
+          v.auto_push = true;
+        }
+      }
+    }
+
     // Minimal environment-only polish: fakeRemote does not hold real node WebSockets or public VPS reverse-proxy,
     // so we mark the 3 seeded machines online and inbound reach ready while keeping 100% of real ledger rows intact.
     const now = new Date().toISOString();
@@ -591,7 +873,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
             connected: true,
             last_seen_at: now,
             protocol: 8,
-            release: { version: '0.2.1', at: now, upgrade: null },
+            release: { version: RELEASE_VERSION, at: now, upgrade: null },
             service: { manager: id === 'linux-gpu-01' ? 'systemd' : id === 'macbook-pro' ? 'launchd' : 'windows-task', state: 'running' },
             executors: { at: now, executors: execs },
           },
@@ -606,7 +888,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
 
     const statePage = seedMap['/api/state'] as Record<string, unknown> | undefined;
     if (statePage) {
-      statePage.version = '0.2.1';
+      statePage.version = RELEASE_VERSION;
       statePage.demo = true;
       const router = (statePage.router as Record<string, unknown> | undefined) ?? {};
       statePage.router = { ...router, alive: true };
@@ -672,6 +954,8 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     const go = params.get('go');
     if (go === 'project') window.location.hash = '#/projects/' + DEFAULT_PROJECT;
     else if (go === 'knowledge') window.location.hash = '#/knowledge';
+    else if (go === 'wiki') window.location.hash = '#/knowledge?view=wiki';
+    else if (go === 'collab') window.location.hash = '#/projects/' + DEFAULT_PROJECT + '/collaboration';
     else if (go === 'accounts') window.location.hash = '#/accounts';
     else if (go === 'machines') window.location.hash = '#/machines';
     else if (go === 'triggers') window.location.hash = '#/projects/' + DEFAULT_PROJECT + '/triggers';
@@ -695,6 +979,8 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       const target = d.route === 'work' ? '#/projects/' + DEFAULT_PROJECT + '/work'
         : d.route === 'project' ? '#/projects/' + DEFAULT_PROJECT
         : d.route === 'knowledge' ? '#/knowledge'
+        : d.route === 'wiki' ? '#/knowledge?view=wiki'
+        : d.route === 'collab' ? '#/projects/' + DEFAULT_PROJECT + '/collaboration'
         : d.route === 'accounts' ? '#/accounts'
         : d.route === 'machines' ? '#/machines'
         : d.route === 'triggers' ? '#/projects/' + DEFAULT_PROJECT + '/triggers'
@@ -1013,10 +1299,142 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       return jsonRes({ ok: true });
     }
 
+    // Interactive Domain LLM Wiki handlers
+    if (method === 'POST' && parsed.pathname === '/api/wiki/patrol') {
+      const wikiBox = db['/api/wiki'];
+      const nowIso = new Date().toISOString();
+      const targetId = typeof body.vault_id === 'string' && body.vault_id ? body.vault_id : null;
+      const vaults = (wikiBox?.vaults || []).filter(v => !targetId || v.id === targetId);
+      const results = vaults.map(v => {
+        v.last_patrol_at = nowIso;
+        v.last_patrol_issues = 0;
+        const lint = db['/api/wiki/vaults/' + encodeURIComponent(v.id) + '/lint'] || { checked_pages: v.page_count || 0, issues: [] };
+        return {
+          vault_id: v.id,
+          vault_name: v.name,
+          commit: v.published_commit || '',
+          patrolled_at: nowIso,
+          synced: true,
+          sync_error: null,
+          push_error: null,
+          checked_pages: lint.checked_pages ?? (v.page_count || 0),
+          issues: lint.issues || [],
+        };
+      });
+      const totalIssues = results.reduce((acc, item) => acc + (item.issues?.length || 0), 0);
+      emitSSE('changed', { at: Date.now() });
+      return jsonRes({ patrolled_at: nowIso, total_issues: totalIssues, vaults: results });
+    }
+    const wikiSyncMatch = method === 'POST' && /^\\/api\\/wiki\\/vaults\\/([^/]+)\\/sync$/.exec(parsed.pathname);
+    if (wikiSyncMatch) {
+      const vid = decodeURIComponent(wikiSyncMatch[1]);
+      const v = (db['/api/wiki']?.vaults || []).find(item => item.id === vid);
+      const lint = db['/api/wiki/vaults/' + encodeURIComponent(vid) + '/lint'] || { vault_id: vid, commit_sha: v?.published_commit || '', checked_pages: v?.page_count || 0, issues: [] };
+      if (v) v.last_synced_at = new Date().toISOString();
+      emitSSE('changed', { at: Date.now() });
+      return jsonRes({ commit: v?.published_commit || '', indexed: v?.page_count || 0, added: [], updated: [], removed: [], lint });
+    }
+    const wikiPushMatch = method === 'POST' && /^\\/api\\/wiki\\/vaults\\/([^/]+)\\/push$/.exec(parsed.pathname);
+    if (wikiPushMatch) {
+      const vid = decodeURIComponent(wikiPushMatch[1]);
+      const v = (db['/api/wiki']?.vaults || []).find(item => item.id === vid);
+      if (v) v.last_pushed_at = new Date().toISOString();
+      emitSSE('changed', { at: Date.now() });
+      return jsonRes({ commit: v?.published_commit || '', pushed: true });
+    }
+    const wikiPatchMatch = method === 'PATCH' && /^\\/api\\/wiki\\/vaults\\/([^/]+)$/.exec(parsed.pathname);
+    if (wikiPatchMatch) {
+      const vid = decodeURIComponent(wikiPatchMatch[1]);
+      const v = (db['/api/wiki']?.vaults || []).find(item => item.id === vid);
+      if (v) {
+        if (typeof body.auto_push === 'boolean') v.auto_push = body.auto_push;
+        if (body.default_access === 'granted_only' || body.default_access === 'all_projects') v.default_access = body.default_access;
+        if (Array.isArray(body.default_path_prefixes)) v.default_path_prefixes = body.default_path_prefixes;
+        if (typeof body.description === 'string') v.description = body.description;
+      }
+      emitSSE('changed', { at: Date.now() });
+      return jsonRes({ vault: deepClone(v || { id: vid }) });
+    }
+    const wikiGrantMatch = method === 'POST' && /^\\/api\\/wiki\\/vaults\\/([^/]+)\\/grants$/.exec(parsed.pathname);
+    if (wikiGrantMatch) {
+      const vid = decodeURIComponent(wikiGrantMatch[1]);
+      const v = (db['/api/wiki']?.vaults || []).find(item => item.id === vid);
+      if (v && body.project_id) {
+        v.grants = (v.grants || []).filter(g => g.project_id !== body.project_id);
+        const g = {
+          id: uid('wg'), vault_id: vid, project_id: body.project_id,
+          pinned_commit: body.pinned_commit || null,
+          can_propose: Boolean(body.can_propose),
+          path_prefixes: Array.isArray(body.path_prefixes) ? body.path_prefixes : [],
+          granted_at: new Date().toISOString(),
+        };
+        v.grants.push(g);
+        emitSSE('changed', { at: Date.now() });
+        return jsonRes({ grant: g });
+      }
+      return jsonRes({ ok: true });
+    }
+    const wikiRevokeMatch = method === 'DELETE' && /^\\/api\\/wiki\\/vaults\\/([^/]+)\\/grants\\/([^/]+)$/.exec(parsed.pathname);
+    if (wikiRevokeMatch) {
+      const vid = decodeURIComponent(wikiRevokeMatch[1]);
+      const pid = decodeURIComponent(wikiRevokeMatch[2]);
+      const v = (db['/api/wiki']?.vaults || []).find(item => item.id === vid);
+      if (v && Array.isArray(v.grants)) v.grants = v.grants.filter(g => g.project_id !== pid);
+      emitSSE('changed', { at: Date.now() });
+      return jsonRes({ ok: true });
+    }
+    const wikiPropDecMatch = method === 'POST' && /^\\/api\\/wiki\\/proposals\\/([^/]+)\\/decide$/.exec(parsed.pathname);
+    if (wikiPropDecMatch) {
+      const propId = decodeURIComponent(wikiPropDecMatch[1]);
+      const wikiBox = db['/api/wiki'];
+      const prop = (wikiBox?.proposals || []).find(p => p.id === propId);
+      if (prop) {
+        prop.status = body.action === 'approve' ? 'applied' : 'rejected';
+        prop.decided_at = new Date().toISOString();
+        prop.decided_by = 'owner';
+        prop.status_reason = body.reason || null;
+      }
+      emitSSE('changed', { at: Date.now() });
+      return jsonRes({ proposal: deepClone(prop || { id: propId }), pushed: body.action === 'approve' });
+    }
+
     // Serve GET snapshots (exact match, then pathname match, then schema-exact fallbacks — never empty {})
     if (method === 'GET') {
+      if (parsed.pathname === '/api/wiki/search') {
+        const q = (parsed.searchParams.get('q') || '').trim().toLowerCase();
+        const vid = parsed.searchParams.get('vault_id') || '';
+        const vaults = (db['/api/wiki']?.vaults || []).filter(v => !vid || v.id === vid);
+        const hits = [];
+        for (const v of vaults) {
+          const pageList = db['/api/wiki/vaults/' + encodeURIComponent(v.id) + '/pages']?.pages || [];
+          for (const pg of pageList) {
+            const detail = db['/api/wiki/vaults/' + encodeURIComponent(v.id) + '/page?page_id=' + encodeURIComponent(pg.page_id)];
+            const haystack = [pg.title, pg.summary, pg.path, ...(pg.search_phrases || []), detail?.body || ''].join(' ').toLowerCase();
+            if (!q || haystack.includes(q)) {
+              hits.push({
+                vault_id: v.id,
+                vault_name: v.name,
+                page_id: pg.page_id,
+                path: pg.path,
+                title: pg.title,
+                summary: pg.summary || '',
+                owner: pg.owner || '',
+                scope: pg.scope || '',
+                status: pg.status || 'active',
+                commit_sha: pg.commit_sha || v.published_commit || '',
+                score: pg.title.toLowerCase().includes(q) ? 1.0 : 0.72,
+                coverage: 1,
+              });
+            }
+          }
+        }
+        return jsonRes({ hits });
+      }
       if (pathWithQuery in db) return jsonRes(deepClone(db[pathWithQuery]));
       if (parsed.pathname in db) return jsonRes(deepClone(db[parsed.pathname]));
+      if (parsed.pathname === '/api/wiki') return jsonRes(deepClone(db['/api/wiki'] || { vaults: [], proposals: [], projects: [], patrol: { interval_ms: 21600000, sync_remote: true } }));
+      if (parsed.pathname === '/api/knowledge/dotfiles-boundary') return jsonRes(deepClone(db['/api/knowledge/dotfiles-boundary'] || { checked_at: new Date().toISOString(), status: 'clean', notes: [], entries: [] }));
+      if (parsed.pathname.endsWith('/collaboration')) return jsonRes({ incoming_refs: [], outgoing_refs: [], contracts: [], wiki_vaults: [] });
       if (parsed.pathname === '/api/project-directory') return jsonRes({ peers: [] });
       if (parsed.pathname === '/api/quota') return jsonRes({ logins: [], refreshed_at: new Date().toISOString() });
       if (parsed.pathname === '/api/usage') return jsonRes(deepClone(db['/api/usage'] || { total: { tokens: 0, cost_usd: 0, rounds: 0 }, days: [], by_project: [], by_login: [], by_machine: [], tasks: [] }));
@@ -1094,7 +1512,7 @@ export async function buildInteractiveDemo(outDemoDir: string): Promise<{ projec
     execFileSync(process.execPath, [viteBin, 'build', '--base=./', `--outDir=${outDemoDir}`, '--emptyOutDir'], {
       cwd: join(ROOT, 'console'),
       stdio: 'inherit',
-      env: { ...process.env, TYCHO_CONSOLE_BASE: './' },
+      env: { ...process.env, TYCHO_CONSOLE_BASE: './', TYCHO_RELEASE_VERSION: RELEASE_VERSION },
     });
   }
 

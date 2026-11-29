@@ -13,6 +13,14 @@ const REPO_URL = 'https://github.com/XaineChaeson/tycho';
 const DESKTOP_VERSION: string = (JSON.parse(readFileSync(join(ROOT, 'desktop', 'src-tauri', 'tauri.conf.json'), 'utf8')) as { version: string }).version;
 const DESKTOP_TAG = `app-v${DESKTOP_VERSION}`;
 const PACKAGE_VERSION: string = (JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version: string }).version;
+const RELEASE_VERSION: string = (() => {
+  try {
+    const ch = readFileSync(join(ROOT, 'CHANGELOG.md'), 'utf8');
+    const m = /^##\s+\[(\d+\.\d+\.\d+)\]/m.exec(ch);
+    if (m?.[1]) return m[1];
+  } catch { /* fallback */ }
+  return PACKAGE_VERSION;
+})();
 const SETTINGS_COUNT = Object.keys(SETTINGS).length;
 
 interface DocSpec {
@@ -28,13 +36,13 @@ const DOC_PAGES: DocSpec[] = [
   { slug: 'remote-access', group: '入门与部署', title: '4 种部署与公网 VPS', summary: '本机、公网 HTTPS VPS、Tailscale 与穿透代理 WSS :443 隧道。', source: 'docs/guide/remote-access.md' },
   { slug: 'clients', group: '入门与部署', title: '桌面端与手机 PWA', summary: '3.6 MB Tauri v2 三端桌面壳与 iOS/Android 独立 PWA。', source: 'docs/clients.md' },
 
-  { slug: 'architecture', group: '架构与调度', title: '核心架构与安全边界', summary: '零依赖 SQLite 账本、单活跃轮次约束与 OS 用户隔离边界。', source: 'docs/guide/architecture.md' },
-  { slug: 'accounts-and-nodes', group: '架构与调度', title: '账号池、三档与机器', summary: '统一账号池、决策/执行/操作三档路由与 5h/7d 自动切号。', source: 'docs/guide/accounts-and-nodes.md' },
+  { slug: 'architecture', group: '架构与调度', title: '核心架构与安全边界', summary: '零依赖 SQLite 账本、单活跃轮次约束、四层知识边界与 OS 用户隔离。', source: 'docs/guide/architecture.md' },
+  { slug: 'accounts-and-nodes', group: '架构与调度', title: '账号池、三档与机器', summary: '统一账号池、固定三档路由、统一剩余额度口径与 P1/P2 自动切号。', source: 'docs/guide/accounts-and-nodes.md' },
   { slug: 'operations', group: '架构与调度', title: '生产运维手册', summary: 'systemd / launchd 自启、备份恢复、多实例隔离与平滑升级。', source: 'docs/guide/operations.md' },
 
   { slug: 'extensibility', group: '扩展与自动化', title: '扩展与插件开发', summary: '开放 tycho-v1 双向签名 IM 协议、主题包与扩展契约。', source: 'docs/guide/extensibility.md' },
   { slug: 'channels-and-triggers', group: '扩展与自动化', title: 'IM 通道与事件触发器', summary: '企微长连接、个人微信、飞书桥接，以及 Cron / 内部事件 / Webhook。', source: 'docs/guide/channels-and-triggers.md' },
-  { slug: 'knowledge-and-skills', group: '扩展与自动化', title: '知识库、技能与 MCP', summary: '跨机 SKILL.md 全网镜像与外部 CLI 挂载 Knowledge MCP。', source: 'docs/guide/knowledge-and-skills.md' },
+  { slug: 'knowledge-and-skills', group: '扩展与自动化', title: '知识库、领域 Wiki、技能与 MCP', summary: 'L0–L3 四层模型、GitHub 领域 Wiki 与 6h 巡检、FTS5、跨项目协作与零配置 MCP。', source: 'docs/guide/knowledge-and-skills.md' },
   { slug: 'quota-plugins', group: '扩展与自动化', title: '本机额度探针插件', summary: '通过 ~/.tycho/quota-probes/ 无缝对接私有网关或企业计费接口。', source: 'docs/quota-plugins.md' },
   { slug: 'executor-updaters', group: '扩展与自动化', title: '多机执行器自动升级', summary: '跨机空闲探测并安全升级 Claude Code、Codex、agy 与 dsh。', source: 'docs/executor-updaters.md' },
 
@@ -368,7 +376,7 @@ a:hover { text-decoration: underline; }
 .btn-accent:hover { opacity: 0.9; background: var(--accent); color: #FFFFFF; }
 .link-arrow { display: inline-flex; align-items: center; gap: 4px; font-size: 14.5px; font-weight: 500; color: var(--accent); }
 .link-arrow:hover { text-decoration: underline; }
-.kbd { font-family: var(--font-mono); font-size: 10.5px; padding: 1px 5px; border-radius: 4px; background: var(--surface); border: 1px solid var(--border); color: var(--muted); }
+.kbd { font-family: var(--font-mono); font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: var(--surface); border: 1px solid var(--border); color: var(--muted); white-space: nowrap; flex-shrink: 0; }
 
 /* Syntax-highlighted Code Blocks */
 .code-block {
@@ -538,8 +546,18 @@ function renderSearch(q) {
     !term || item.title.toLowerCase().includes(term) || item.group.toLowerCase().includes(term) || item.text.toLowerCase().includes(term)
   ).slice(0, 10);
   selIdx = 0;
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const snippetOf = (item) => {
+    if (!term) return esc(item.excerpt);
+    const idx = item.text.toLowerCase().indexOf(term);
+    if (idx < 0) return esc(item.excerpt);
+    const start = Math.max(0, idx - 36);
+    const end = Math.min(item.text.length, idx + term.length + 84);
+    const raw = (start > 0 ? '…' : '') + item.text.slice(start, end).replace(/\\s+/g, ' ').trim() + (end < item.text.length ? '…' : '');
+    return esc(raw);
+  };
   sRes.innerHTML = hits.length
-    ? hits.map((h, idx) => '<a href="${docPrefix}' + h.slug + '.html" class="' + (idx === 0 ? 'sel' : '') + '"><div class="s-res-top"><strong>' + h.title + '</strong><span class="s-res-g">' + h.group + '</span></div><small>' + h.excerpt + '</small></a>').join('')
+    ? hits.map((h, idx) => '<a href="${docPrefix}' + h.slug + '.html" class="' + (idx === 0 ? 'sel' : '') + '"><div class="s-res-top"><strong>' + esc(h.title) + '</strong><span class="s-res-g">' + esc(h.group) + '</span></div><small>' + snippetOf(h) + '</small></a>').join('')
     : '<div style="padding:18px;text-align:center;font-size:13px;color:var(--muted)">没有匹配项 · No results</div>';
 }
 
@@ -667,7 +685,7 @@ ${THEME_HEAD_SNIPPET}
 .deep-card h3 { font-size: 17px; font-weight: 700; letter-spacing: -0.02em; color: var(--ink); }
 .deep-card p { font-size: 13.5px; color: var(--muted); line-height: 1.62; flex: 1; }
 .ev-flow {
-  margin-top: 28px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;
+  margin-top: 24px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;
 }
 .ev-step {
   padding: 18px; border-radius: 15px; background: var(--surface); border: 1px solid var(--border);
@@ -676,6 +694,24 @@ ${THEME_HEAD_SNIPPET}
 .ev-step span { font-size: 11px; font-weight: 700; color: var(--accent); }
 .ev-step strong { font-size: 14.5px; color: var(--ink); }
 .ev-step p { font-size: 12.5px; color: var(--muted); line-height: 1.55; }
+.arch-card {
+  margin-top: 36px; border-radius: 20px; padding: 24px 26px 20px;
+  background: var(--surface); border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-card);
+}
+.arch-meta {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+  font-size: 11.5px; color: var(--muted); margin-bottom: 14px;
+}
+.arch-svg { width: 100%; height: auto; display: block; }
+@media (forced-colors: active) {
+  .arch-card, .ev-step, .acc-row { border: 1px solid CanvasText; }
+  .acc-row.active { outline: 2px solid Highlight; }
+}
+.ev-links {
+  display: flex; justify-content: center; align-items: center; gap: 28px; flex-wrap: wrap;
+  margin-top: 26px;
+}
 @media (max-width: 960px) { .deep-grid, .ev-flow { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 560px) { .deep-grid, .ev-flow { grid-template-columns: 1fr; } }
 .stage-bar {
@@ -823,7 +859,7 @@ footer {
     </a>
     <nav class="nav-mid">
       <a href="demo/index.html" data-i18n="nav_demo">在线 Demo</a>
-      <a href="#evolution" data-i18n="nav_evo">知识进化与审阅</a>
+      <a href="#evolution" data-i18n="nav_evo">知识与领域 Wiki</a>
       <a href="#accounts" data-i18n="nav_acc">调度与额度</a>
       <a href="#fleet" data-i18n="nav_flt">多机与部署</a>
       <a href="#deep-specs" data-i18n="nav_deep">12 项核心设计</a>
@@ -866,7 +902,7 @@ footer {
         <span data-i18n="live_badge">真实前端实时运行 · 可直接点击派活、审批、切泳道</span>
       </div>
       <div class="stage-chrome-r">
-        <span class="mono" style="font-size:11px;color:var(--faint)">atlas-payments · 3 nodes online · 0 backend</span>
+        <span class="mono" style="font-size:11px;color:var(--faint)">atlas-payments · Domain Wiki · 3 nodes · 0 backend</span>
         <a href="demo/index.html" target="_blank" rel="noreferrer" data-i18n="live_full">全屏体验 ↗</a>
       </div>
     </div>
@@ -881,6 +917,7 @@ footer {
       <button class="on" data-view="trace" type="button" data-i18n="v_tr">工作泳道图</button>
       <button data-view="hud" type="button" data-i18n="v_hud">45° PCB 蓝图</button>
       <button data-view="project" type="button" data-i18n="v_con">项目对话与派活</button>
+      <button data-view="wiki" type="button" data-i18n="v_wk">领域 Wiki</button>
       <button data-view="knowledge" type="button" data-i18n="v_kn">知识自进化</button>
       <button data-view="machines" type="button" data-i18n="v_mc">多机算力</button>
       <button data-view="triggers" type="button" data-i18n="v_tr2">触发器时间轴</button>
@@ -888,39 +925,131 @@ footer {
   </div>
 </section>
 
-<!-- ACT 2: KNOWLEDGE SELF-EVOLUTION & CROSS-MODEL REVIEW -->
+<!-- ACT 2: 4-LAYER KNOWLEDGE, GITHUB DOMAIN LLM WIKI & ZERO-CONFIG MCP -->
 <section class="act reveal" id="evolution">
   <div class="act-narrow">
-    <span class="act-kicker" data-i18n="ev_k">越用越聪明 · 独立把关闭环</span>
-    <h2 class="act-h" data-i18n="ev_h">知识自进化与跨模型独立审阅。</h2>
-    <p class="act-p" data-i18n="ev_p">普通 Agent 工具每次开新窗口都失忆，或者让同一个模型自说自话。Tycho 用“带证据的知识提案 + 独立把关闸门 + 不可变修订”让团队经验持续沉淀，并自动注入后续每一轮任务。</p>
+    <span class="act-kicker" data-i18n="ev_k">四层知识体系 · GITHUB 领域 WIKI · 零配置 MCP</span>
+    <h2 class="act-h" data-i18n="ev_h">分层沉淀知识，而非一锅全局记忆。</h2>
+    <p class="act-p" data-i18n="ev_p">个人 Dotfiles 留在外部、短规则进账本 FTS5、长生命周期架构放进 Host 托管的私有 GitHub 领域 Wiki、跨项目共享走定版只读契约 —— 每轮执行自动挂载零配置 MCP，且内置 6h 零 Token 巡检与人类锁定保护。</p>
+  </div>
+
+  <div class="arch-card">
+    <div class="arch-meta mono">
+      <span>[fig. 01 — 4-layer knowledge &amp; domain wiki architecture]</span>
+      <span style="color:var(--green)">● Host Single Source of Truth · Zero-Token 6h Patrol</span>
+    </div>
+    <svg class="arch-svg" viewBox="0 0 1080 318" role="img" aria-label="Tycho 4-layer knowledge and Domain LLM Wiki architecture">
+      <defs>
+        <marker id="arr-acc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)"/>
+        </marker>
+        <marker id="arr-grn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--green)"/>
+        </marker>
+      </defs>
+
+      <!-- Left 4-Layer Knowledge Stack -->
+      <g>
+        <!-- L0 External Dotfiles -->
+        <rect x="14" y="14" width="406" height="58" rx="12" fill="var(--surface-elev)" stroke="var(--border-strong)" stroke-dasharray="5 4"/>
+        <rect x="26" y="26" width="36" height="22" rx="6" fill="var(--surface-2)"/>
+        <text x="44" y="41" text-anchor="middle" fill="var(--muted)" font-size="11" font-weight="700" font-family="SF Mono, JetBrains Mono, monospace">L0</text>
+        <text x="74" y="37" fill="var(--ink)" font-size="13.5" font-weight="700">Dotfiles &amp; Shell Boundary (External)</text>
+        <text x="74" y="56" fill="var(--muted)" font-size="11.5">chezmoi / symlinks stay outside Tycho · read-only audit</text>
+
+        <!-- L1 Guardrails & Skills -->
+        <rect x="14" y="88" width="406" height="62" rx="12" fill="var(--surface-elev)" stroke="var(--border-strong)"/>
+        <rect x="26" y="100" width="36" height="22" rx="6" fill="var(--accent-soft)"/>
+        <text x="44" y="115" text-anchor="middle" fill="var(--accent)" font-size="11" font-weight="700" font-family="SF Mono, JetBrains Mono, monospace">L1</text>
+        <text x="74" y="112" fill="var(--ink)" font-size="13.5" font-weight="700">Ledger Guardrails · FTS5 · SKILL.md Mirror</text>
+        <text x="74" y="132" fill="var(--muted)" font-size="11.5">SQLite rules · CJK/Latin FTS5 + aliases · JSONL portable</text>
+
+        <!-- L2 Domain LLM Wiki (Flagship highlighted) -->
+        <rect x="14" y="166" width="406" height="66" rx="12" fill="var(--surface-elev)" stroke="var(--accent)" stroke-width="1.6"/>
+        <rect x="26" y="179" width="36" height="22" rx="6" fill="var(--green-soft)"/>
+        <text x="44" y="194" text-anchor="middle" fill="var(--green)" font-size="11" font-weight="700" font-family="SF Mono, JetBrains Mono, monospace">L2</text>
+        <text x="74" y="191" fill="var(--ink)" font-size="13.5" font-weight="700">GitHub Domain LLM Wiki (Commit-Pinned)</text>
+        <text x="74" y="211" fill="var(--muted)" font-size="11.5">env/ · playbooks/ · domains/* · ## My Notes locked</text>
+
+        <!-- L3 Cross-Project Collaboration -->
+        <rect x="14" y="248" width="406" height="58" rx="12" fill="var(--surface-elev)" stroke="var(--border-strong)"/>
+        <rect x="26" y="260" width="36" height="22" rx="6" fill="var(--amber-soft)"/>
+        <text x="44" y="275" text-anchor="middle" fill="var(--amber)" font-size="11" font-weight="700" font-family="SF Mono, JetBrains Mono, monospace">L3</text>
+        <text x="74" y="271" fill="var(--ink)" font-size="13.5" font-weight="700">Cross-Project Refs &amp; Task Contracts</text>
+        <text x="74" y="290" fill="var(--muted)" font-size="11.5">Single-hop SHA-256 refs · versioned producer→consumer</text>
+      </g>
+
+      <!-- Connectors Left -> Center Host -->
+      <path d="M422 119 C454 119, 456 136, 486 136" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#arr-acc)"/>
+      <path d="M422 199 L486 176" fill="none" stroke="var(--green)" stroke-width="2" marker-end="url(#arr-grn)"/>
+      <path d="M422 277 C454 277, 456 212, 486 212" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#arr-acc)"/>
+
+      <!-- Center: Tycho Host Governance Hub -->
+      <rect x="492" y="72" width="242" height="196" rx="16" fill="var(--surface-elev)" stroke="var(--accent)" stroke-width="1.6"/>
+      <text x="613" y="104" text-anchor="middle" fill="var(--ink)" font-size="15.5" font-weight="750">Tycho Host</text>
+      <text x="613" y="123" text-anchor="middle" fill="var(--accent)" font-size="11" font-weight="600" font-family="SF Mono, JetBrains Mono, monospace">SINGLE WRITER &amp; INDEXER</text>
+
+      <rect x="508" y="138" width="210" height="32" rx="8" fill="var(--surface)" stroke="var(--border)"/>
+      <text x="613" y="158" text-anchor="middle" fill="var(--ink-2)" font-size="11.5">Two-Level Visibility + Prefix Union</text>
+
+      <rect x="508" y="178" width="210" height="32" rx="8" fill="var(--surface)" stroke="var(--border)"/>
+      <text x="613" y="198" text-anchor="middle" fill="var(--ink-2)" font-size="11.5">Built-in 6h Patrol (Zero-Token)</text>
+
+      <rect x="508" y="218" width="210" height="32" rx="8" fill="var(--surface)" stroke="var(--border)"/>
+      <text x="613" y="238" text-anchor="middle" fill="var(--ink-2)" font-size="11.5">CAS + Human-Locked Auto-Push</text>
+
+      <!-- Connectors Center -> Right Delivery -->
+      <path d="M736 128 C766 128, 770 86, 798 86" fill="none" stroke="var(--green)" stroke-width="1.8" marker-end="url(#arr-grn)"/>
+      <path d="M736 170 L798 170" fill="none" stroke="var(--accent)" stroke-width="1.8" marker-end="url(#arr-acc)"/>
+      <path d="M736 214 C766 214, 770 254, 798 254" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#arr-acc)"/>
+
+      <!-- Right Delivery Targets -->
+      <g>
+        <rect x="802" y="48" width="262" height="72" rx="12" fill="var(--surface-elev)" stroke="var(--green)" stroke-width="1.4"/>
+        <text x="818" y="73" fill="var(--ink)" font-size="13" font-weight="700">Zero-Config Per-Run MCP</text>
+        <text x="818" y="92" fill="var(--muted)" font-size="11">Claude (--mcp-config) · Codex (-c)</text>
+        <text x="818" y="108" fill="var(--green)" font-size="10.5" font-family="SF Mono, JetBrains Mono, monospace">0o600 token · revoked on run end</text>
+
+        <rect x="802" y="136" width="262" height="68" rx="12" fill="var(--surface-elev)" stroke="var(--border-strong)"/>
+        <text x="818" y="160" fill="var(--ink)" font-size="13" font-weight="700">Streamable HTTP &amp; Stdio MCP</text>
+        <text x="818" y="179" fill="var(--muted)" font-size="11">/api/knowledge/mcp/stream</text>
+        <text x="818" y="195" fill="var(--accent)" font-size="10.5" font-family="SF Mono, JetBrains Mono, monospace">5 scoped tools · zero-downtime rotate</text>
+
+        <rect x="802" y="220" width="262" height="68" rx="12" fill="var(--surface-elev)" stroke="var(--border-strong)"/>
+        <text x="818" y="244" fill="var(--ink)" font-size="13" font-weight="700">Immutable Run Snapshot</text>
+        <text x="818" y="263" fill="var(--muted)" font-size="11">Frozen brief.md + pinned commit SHA</text>
+        <text x="818" y="279" fill="var(--muted)" font-size="10.5" font-family="SF Mono, JetBrains Mono, monospace">100% auditable · zero silent drift</text>
+      </g>
+    </svg>
   </div>
 
   <div class="ev-flow">
     <div class="ev-step">
-      <span class="mono">01 / PROPOSE</span>
-      <strong data-i18n="ev1_t">实战提炼 · 附原始证据</strong>
-      <p data-i18n="ev1_p">执行器或项目总控在解决故障后提交结构化提案，强制关联来源任务、代码行与测试回执摘录。</p>
+      <span class="mono">01 / L1 GUARDRAILS &amp; FTS5</span>
+      <strong data-i18n="ev1_t">账本规则 · 独立把关与 FTS5</strong>
+      <p data-i18n="ev1_p">规则前置过滤拒绝噪声错误，跨执行器独立把关绝不自审；内置中英混合 SQLite FTS5 + 检索别名与便携 JSONL 导入导出。</p>
     </div>
     <div class="ev-step">
-      <span class="mono">02 / GATE</span>
-      <strong data-i18n="ev2_t">独立把关 · 绝不自审</strong>
-      <p data-i18n="ev2_p">系统自动派发独立闸门任务核查证据与影响面（绝不用写提案的同一个执行器自己把关）；全局常驻或改动主人条目必须等你点头。</p>
+      <span class="mono">02 / L2 GITHUB DOMAIN WIKI</span>
+      <strong data-i18n="ev2_t">GitHub 领域 Wiki · 前缀隔离</strong>
+      <p data-i18n="ev2_p">Host 唯一事实源拉取并按冻结提交索引（排除 raw/）；两级可见性 + 目录前缀并集隔离，硬保护 ## My Notes 人类锁定区。</p>
     </div>
     <div class="ev-step">
-      <span class="mono">03 / INJECT</span>
-      <strong data-i18n="ev3_t">预算感知 · 自动喂给下轮</strong>
-      <p data-i18n="ev3_p">生效后按项目/职能自动编排进下一轮上下文简报（严格控制字节预算），并支持外部 CLI 通过 <code>tycho knowledge-mcp --node</code> 受限读写。</p>
+      <span class="mono">03 / ZERO-CONFIG MCP &amp; PATROL</span>
+      <strong data-i18n="ev3_t">零配置每轮 MCP · 6h 定期巡检</strong>
+      <p data-i18n="ev3_p">Claude / Codex 轮次自动挂载本轮专属 MCP（完结即回收）；Host 每 6 小时零 Token 巡检断链、过期复核与规则冲突，外部支持 Streamable HTTP。</p>
     </div>
     <div class="ev-step">
-      <span class="mono">04 / MIRROR</span>
-      <strong data-i18n="ev4_t">SKILL.md 全网自动镜像</strong>
-      <p data-i18n="ev4_p">主机维护一份标准技能目录，自动同步到所有在线的 Linux / macOS / Windows 算力机，零手工拷贝。</p>
+      <span class="mono">04 / L3 COLLAB &amp; SKILLS</span>
+      <strong data-i18n="ev4_t">跨项目契约 · SKILL.md 镜像</strong>
+      <p data-i18n="ev4_p">跨项目单跳冻结 SHA-256 只读引用、任务上下游交付契约（带合并唤醒防雪崩），并全网增量镜像标准 SKILL.md 目录。</p>
     </div>
   </div>
 
-  <div style="text-align:center;margin-top:26px">
-    <a class="link-arrow" href="demo/index.html?go=knowledge" data-i18n="ev_try">在交互式工作台中体验「等你点头」知识提案审批 ›</a>
+  <div class="ev-links">
+    <a class="link-arrow" href="demo/index.html?go=wiki" data-i18n="ev_try_wiki">在交互式工作台浏览领域 Wiki 阅读器 ›</a>
+    <a class="link-arrow" href="demo/index.html?go=knowledge" data-i18n="ev_try">体验「等你点头」知识提案审批 ›</a>
+    <a class="link-arrow" href="docs/knowledge-and-skills.html" data-i18n="ev_doc">阅读四层知识与 Wiki 完整指南 ›</a>
   </div>
 </section>
 
@@ -933,7 +1062,7 @@ footer {
       <p class="act-p" data-i18n="a2_p">无需改换按量 API Key，不丢原有的 MCP、钩子与 Git 凭据。把不同厂商与多份订阅统一编入三档路由，额度触限前自动优雅切号。</p>
       <ul class="clean-list">
         <li><span data-i18n="a2_l1">原生 CLI 透传</span><span class="mono">claude · codex · agy · dsh</span></li>
-        <li><span data-i18n="a2_l2">多窗口配额遥测</span><span data-i18n="a2_r2">5h / 7d 实时感知 · P1→P2 顺延</span></li>
+        <li><span data-i18n="a2_l2">统一剩余额度遥测</span><span data-i18n="a2_r2">5h / 7d 统一剩余口径 · P1→P2 路由切号</span></li>
         <li><span data-i18n="a2_l3">私有计费探针插件</span><span class="mono">~/.tycho/quota-probes/*.mjs</span></li>
       </ul>
       <a class="link-arrow" href="docs/accounts-and-nodes.html" data-i18n="a2_more">深入了解账号池与三档路由 ›</a>
@@ -967,7 +1096,7 @@ footer {
 
   <div class="blueprint">
     <div class="bp-meta mono">
-      <span>[fig. 01 — outbound control plane]</span>
+      <span>[fig. 02 — outbound control plane]</span>
       <span style="color:#30D158">● 4 Worker Nodes · 0 Inbound Ports</span>
     </div>
     <svg viewBox="0 0 1080 260" width="100%" style="display:block" aria-label="Outbound node constellation">
@@ -1096,15 +1225,15 @@ footer {
 
   <div class="deep-grid">
     <div class="deep-card"><span class="dk mono">01 / SWIMLANE &amp; PCB DAG</span><h3 data-i18n="dc1_t">工作泳道图与 45° PCB 派发蓝图</h3><p data-i18n="dc1_p">基于 ELK 布局引擎实时渲染多任务依赖、执行脉搏与跨机状态波次，在列表、蓝图、泳道三种视图间无缝切换，点击任意节点即开分栏线程。</p></div>
-    <div class="deep-card"><span class="dk mono">02 / MULTI-ROLE ORCHESTRATION</span><h3 data-i18n="dc2_t">项目总控 × 自由职能编排</h3><p data-i18n="dc2_p">按项目指定独立总控模型；预置实现（implement）、验证（verify）、审阅（review）、协调（orchestrate）四大职能，并支持自定义提示词与默认档位。</p></div>
+    <div class="deep-card"><span class="dk mono">02 / CATEGORIES &amp; MULTI-ROLE</span><h3 data-i18n="dc2_t">项目分组置顶 × 自由职能编排</h3><p data-i18n="dc2_p">支持项目单分类分组、置顶与独立总控模型；预置实现、验证、审阅、协调四大职能，支持自定义提示词、默认档位与项目级路由覆盖。</p></div>
     <div class="deep-card"><span class="dk mono">03 / DELTA RESUME &amp; INTERJECT</span><h3 data-i18n="dc3_t">原生线程增量续跑与插话</h3><p data-i18n="dc3_p">在分栏右侧随时向运行中的任务追加后续指令或插话，自动续接 Codex / Claude 原会话上下文执行，拒绝每次追问从头浪费 Token。</p></div>
-    <div class="deep-card"><span class="dk mono">04 / REPORT · DIFF · CLEANUP</span><h3 data-i18n="dc4_t">结构化交付报告、Diff 验收与自动清理</h3><p data-i18n="dc4_p">任务结束沉淀完整交付报告与 Git Diff；支持一键验收合并（Accept &amp; Land）或打回返工（Rework），并在归档/删除项目时经 work_cleanup 自动清理多机临时副本。</p></div>
-    <div class="deep-card"><span class="dk mono">05 / MULTI-SOURCE &amp; HANDOFF</span><h3 data-i18n="dc5_t">有序多代码源与零损便携移交</h3><p data-i18n="dc5_p">单项目支持配置多个有序代码来源（工作目录 + Git 仓库）；支持便携项目移交（Portable Handoff），连同知识、文件与待审提案整体带走。</p></div>
+    <div class="deep-card"><span class="dk mono">04 / REPORT · DIFF · CONTRACTS</span><h3 data-i18n="dc4_t">交付报告、跨项目契约与自动清理</h3><p data-i18n="dc4_p">任务沉淀完整报告与 Git Diff，支持跨项目定版只读引用与任务上下游交付契约；一键验收合并或打回返工，归档自动清理多机副本。</p></div>
+    <div class="deep-card"><span class="dk mono">05 / DOMAIN WIKI &amp; PATROL</span><h3 data-i18n="dc5_t">GitHub 领域 Wiki、定期巡检与人类锁定</h3><p data-i18n="dc5_p">Host 单一事实源拉取并按冻结提交索引私有 Wiki，支持两级目录前缀隔离、每 6 小时零 Token 巡检、CAS 乐观锁与 ## My Notes 硬保护。</p></div>
     <div class="deep-card"><span class="dk mono">06 / DURABLE SQLITE + WATCHDOG</span><h3 data-i18n="dc6_t">零依赖单账本 + Watchdog 崩溃对账</h3><p data-i18n="dc6_p">纯 Node 24 + node:sqlite 零外部依赖；先记意图再派发，唯一约束锁死单活跃轮次；内置跨平台进程实查（procinfo）与重启对账回放。</p></div>
-    <div class="deep-card"><span class="dk mono">07 / REMOTE DEVICE LOGIN</span><h3 data-i18n="dc7_t">无头远程机网页设备码登录</h3><p data-i18n="dc7_p">给远端无桌面 Linux GPU 服务器登录 Codex / Claude，无需 SSH 转发浏览器 —— 在控制台直接发起设备码授权流程并实时同步各机登录态。</p></div>
+    <div class="deep-card"><span class="dk mono">07 / ZERO-CONFIG &amp; STREAM MCP</span><h3 data-i18n="dc7_t">每轮零配置 MCP 与无头设备码登录</h3><p data-i18n="dc7_p">Claude / Codex 轮次自动挂载本轮专属 Knowledge MCP（完结即吊销），外部支持 Streamable HTTP；远端无桌面 GPU 机可网页设备码直接登录。</p></div>
     <div class="deep-card"><span class="dk mono">08 / FLEET SELF-UPDATERS</span><h3 data-i18n="dc8_t">节点追随升级 + 多机 CLI 空闲自升级</h3><p data-i18n="dc8_p">主机升级后全部远程 Node 自动校验 SHA256 跟随升级；同时支持空闲时段自动检测并升级全网节点的 claude / codex / agy / dsh CLI。</p></div>
     <div class="deep-card"><span class="dk mono">09 / IM GROUP RING BUFFER</span><h3 data-i18n="dc9_t">群上下文环形缓冲与播报群组</h3><p data-i18n="dc9_p">企微/微信/飞书群绑定内置最近消息环形缓冲与图片附件拉取，触发器与 Webhook 执行结果可自动播报回指定研发群，同时严禁泄露控制台会话。</p></div>
-    <div class="deep-card"><span class="dk mono">10 / USAGE LEDGER</span><h3 data-i18n="dc10_t">全局 Token 与轮次用量账本</h3><p data-i18n="dc10_p">精确统计每个账号、项目、机器在 5h / 24h / 7d / 累计维度的 Token 消耗与轮次，即使项目归档删除仍完整保留历史成本账目。</p></div>
+    <div class="deep-card"><span class="dk mono">10 / REMAINING QUOTA &amp; LEDGER</span><h3 data-i18n="dc10_t">统一剩余额度口径与全局用量账本</h3><p data-i18n="dc10_p">全站进度条与浮窗统一展示剩余百分比（5h / 7d / 私有网关），彻底消除已用与剩余混读；精确统计各账号、项目与机器的历史 Token 成本。</p></div>
     <div class="deep-card"><span class="dk mono">11 / 9 SKINS + JSON THEMES</span><h3 data-i18n="dc11_t">9 套内置皮肤与热插拔 JSON 主题</h3><p data-i18n="dc11_p">内置测控星盘（HUD）、星仪暗夜（Linear）、信号橙工坊、极光玻璃、合成器、燕麦书房、琥珀暗房、苏黎世墨印、天仪经典 9 套精调皮肤（在上方 Demo 左下角即可实时切换），并支持 themes/ 目录 JSON 主题热加载。</p></div>
     <div class="deep-card"><span class="dk mono">12 / SECURITY · BACKUP · DOCTOR</span><h3 data-i18n="dc12_t">属主 ACL 密钥、自动备份与一键体检</h3><p data-i18n="dc12_p">凭据落盘自动收紧 POSIX 0600 / Windows icacls；内置定时备份与保留策略、HTTP 500 脱敏追踪码与 tycho doctor 全链路自检。</p></div>
   </div>
@@ -1137,7 +1266,7 @@ footer {
 </section>
 
 <footer>
-  <div><strong>Tycho</strong> · v${PACKAGE_VERSION} · MIT License</div>
+  <div><strong>Tycho</strong> · v${RELEASE_VERSION} · MIT License</div>
   <div style="display:flex;gap:20px;flex-wrap:wrap">
     <a href="docs/index.html">Docs Home</a>
     <a href="docs/quickstart.html">Quickstart</a>
@@ -1160,6 +1289,7 @@ const VIEWS = {
     trace: { route: 'work', workMode: 'trace', title: 'TRACE // 执行脉搏泳道', desc: '真实 ELK 工作泳道图：实时呈现已完成、待验收、审阅中与待审批波次，点击任意任务节点即可查看报告与操作。', href: 'docs/architecture.html' },
     hud: { route: 'work', workMode: 'hud', title: 'HUD // 45° PCB 派发蓝图', desc: '航天测控风 45° 走线蓝图视图，直观呈现父子任务依赖、角色分配与多机算力流向。', href: 'docs/architecture.html' },
     project: { route: 'project', title: '项目对话与双栏工作台', desc: '现在就可以在底部输入框发一条真实指令 —— 观看总控拆活、派发执行、并自动生成一条新知识进化提案！', href: 'docs/quickstart.html' },
+    wiki: { route: 'wiki', title: 'GitHub 领域 LLM Wiki 阅读器', desc: '分层目录树 + 单 H1 编辑式正文 + 粘性大纲 + 6h 巡检状态：点击左侧文档树、检索 FTS5 或一键体验健康巡检。', href: 'docs/knowledge-and-skills.html' },
     knowledge: { route: 'knowledge', title: '知识自进化中心', desc: '查看「等你点头」待审提案，点击进入核验原始证据与影响面，点「同意」立即晋升为全局/项目生效知识。', href: 'docs/knowledge-and-skills.html' },
     machines: { route: 'machines', title: '零入站多机算力集群', desc: 'Master-Detail 视图集中查看全部在线节点、各执行器 CLI 版本与空闲自动升级策略。', href: 'docs/accounts-and-nodes.html' },
     triggers: { route: 'triggers', title: '24h 触发器时间调度轴与事件联动', desc: '在同一张时间调度轴上查看 Cron、固定间隔、单次放量复盘与 work_ready / merged 内部事件触发器，支持实时启停。', href: 'docs/channels-and-triggers.html' },
@@ -1168,6 +1298,7 @@ const VIEWS = {
     trace: { route: 'work', workMode: 'trace', title: 'TRACE // Execution Pulse Swimlane', desc: 'Live ELK swimlane DAG showing done, ready-to-accept, reviewing, and awaiting-owner tasks — click any node to inspect.', href: 'docs/architecture.html' },
     hud: { route: 'work', workMode: 'hud', title: 'HUD // 45° PCB Dispatch Blueprint', desc: 'Mission-control 45° routed DAG blueprint visualizing parent/child dependencies, roles, and worker machines.', href: 'docs/architecture.html' },
     project: { route: 'project', title: 'Project Router & Split Workspace', desc: 'Type any prompt in the bottom composer right now — watch the router dispatch a live task and propose a new Knowledge Lesson!', href: 'docs/quickstart.html' },
+    wiki: { route: 'wiki', title: 'GitHub Domain LLM Wiki Reader', desc: 'Layered folder tree, editorial single-H1 reader, sticky TOC, prefix visibility, and 6h zero-token patrol — try search & patrol live.', href: 'docs/knowledge-and-skills.html' },
     knowledge: { route: 'knowledge', title: 'Knowledge Self-Evolution Center', desc: 'Inspect evidence-backed proposals awaiting your approval; click Approve to promote live into active Knowledge & Skills.', href: 'docs/knowledge-and-skills.html' },
     machines: { route: 'machines', title: 'Outbound Multi-Machine Fleet', desc: 'Master-Detail fleet inspector showing online nodes, installed CLI versions, and idle-safe fleet CLI upgrades.', href: 'docs/accounts-and-nodes.html' },
     triggers: { route: 'triggers', title: '24h Trigger Schedule Timeline & Lifecycle Events', desc: 'Inspect Cron, interval, one-shot, and atomic SQLite lifecycle triggers on a unified 24-hour schedule axis — toggle them live.', href: 'docs/channels-and-triggers.html' },
@@ -1189,24 +1320,24 @@ const DEPS = {
 };
 const SIM_DATA = {
   decide: [
-    { p: 'P1', name: 'Gemini Ultra', sub: 'decide tier · 7d window', pct: 16, capPct: 100 },
-    { p: 'P1', name: 'Work Codex Pro', sub: 'parallel load-balanced · 5h window', pct: 24, capPct: 24 },
-    { p: 'P2', name: 'Claude Max', sub: 'fallback slot · 5h window', pct: 19, capPct: 19 },
+    { p: 'P1', name: 'Gemini Ultra', sub: 'decide tier · 7d window', rem: 84, capRem: 0 },
+    { p: 'P1', name: 'Work Codex Pro', sub: 'parallel load-balanced · 5h window', rem: 76, capRem: 76 },
+    { p: 'P2', name: 'Claude Max', sub: 'fallback slot · 5h window', rem: 81, capRem: 81 },
   ],
   execute: [
-    { p: 'P1', name: 'Work Codex Pro', sub: 'execute tier · 5h window', pct: 32, capPct: 100 },
-    { p: 'P1', name: 'DSH · LAN Gateway', sub: 'route-qualified P1 slot · unlimited', pct: 18, capPct: 18 },
-    { p: 'P2', name: 'Claude Max', sub: 'fallback slot · 5h window', pct: 22, capPct: 22 },
+    { p: 'P1', name: 'Work Codex Pro', sub: 'execute tier · 5h window', rem: 68, capRem: 0 },
+    { p: 'P1', name: 'DSH · LAN Gateway', sub: 'route-qualified P1 slot · unlimited', rem: 92, capRem: 92 },
+    { p: 'P2', name: 'Claude Max', sub: 'fallback slot · 5h window', rem: 78, capRem: 78 },
   ],
   operate: [
-    { p: 'P1', name: 'DSH · LAN Gateway', sub: 'fast verification & lint · local', pct: 12, capPct: 100 },
-    { p: 'P2', name: 'Gemini Ultra', sub: 'fallback slot · 7d window', pct: 9, capPct: 9 },
-    { p: '停', name: 'Paid Official API', sub: 'disabled for routine operate tier', pct: 0, capPct: 0 },
+    { p: 'P1', name: 'DSH · LAN Gateway', sub: 'fast verification & lint · local', rem: 88, capRem: 0 },
+    { p: 'P2', name: 'Gemini Ultra', sub: 'fallback slot · 7d window', rem: 91, capRem: 91 },
+    { p: '停', name: 'Paid Official API', sub: 'disabled for routine operate tier', rem: null, capRem: null },
   ],
 };
 const TXT = {
-  zh: { nav_demo:'在线 Demo', nav_evo:'知识进化与审阅', nav_acc:'调度与额度', nav_flt:'多机与部署', nav_deep:'12 项核心设计', nav_docs:'文档中心', nav_search:'搜索', h1:'把你手头的原生 AI CLI，编排成一支工程团队。', lead:'直接调度你已订阅的 Claude Code、Codex、Gemini 与 dsh —— 一本零依赖 SQLite 账本，统筹每一台机器、每一份额度、知识自进化与每一端设备。', cta_start:'5 分钟开始使用', cta_demo:'全屏体验真实工作台 ↗', cta_docs:'探索文档中心 ›', live_badge:'真实前端实时运行 · 可直接点击派活、审批、切泳道', live_full:'全屏 ↗', v_tr:'工作泳道图', v_hud:'45° PCB 蓝图', v_con:'项目对话与派活', v_kn:'知识自进化', v_mc:'多机算力', v_tr2:'触发器时间轴', ev_k:'越用越聪明 · 独立把关闭环', ev_h:'知识自进化与跨模型独立审阅。', ev_p:'普通 Agent 工具每次开新窗口都失忆，或者让同一个模型自说自话。Tycho 用“带证据的知识提案 + 独立把关闸门 + 不可变修订”让团队经验持续沉淀，并自动注入后续每一轮任务。', ev1_t:'实战提炼 · 附原始证据', ev1_p:'执行器或项目总控在解决故障后提交结构化提案，强制关联来源任务、代码行与测试回执摘录。', ev2_t:'独立把关 · 绝不自审', ev2_p:'系统自动派发独立闸门任务核查证据与影响面（绝不用写提案的同一个执行器自己把关）；全局常驻或改动主人条目必须等你点头。', ev3_t:'预算感知 · 自动喂给下轮', ev3_p:'生效后按项目/职能自动编排进下一轮上下文简报（严格控制字节预算），并支持外部 CLI 通过 tycho knowledge-mcp --node 受限读写。', ev4_t:'SKILL.md 全网自动镜像', ev4_p:'主机维护一份标准技能目录，自动同步到所有在线的 Linux / macOS / Windows 算力机，零手工拷贝。', ev_try:'在交互式工作台中体验「等你点头」知识提案审批 ›', a2_k:'原生执行器 · 统一账号池', a2_h:'你的订阅，全功率释放。', a2_p:'无需改换按量 API Key，不丢原有的 MCP、钩子与 Git 凭据。把不同厂商与多份订阅统一编入三档路由，额度触限前自动优雅切号。', a2_l1:'原生 CLI 透传', a2_l2:'多窗口配额遥测', a2_r2:'5h / 7d 实时感知 · P1→P2 顺延', a2_l3:'私有计费探针插件', a2_more:'深入了解账号池与三档路由 ›', sim_dec:'决策档', sim_exe:'执行档', sim_ope:'操作档', a3_k:'零入站 SSH · 4 种部署拓扑', a3_h:'一台主机，调度每一台机器。', a3_p:'无论算力在公司内网工作站、家里 Windows 主机还是 MacBook，节点通过出站长连主动接入；主机可常驻公网云服务器 VPS，也可以留在内网经 WSS :443 隧道对外提供服务。', t_vps:'公网云服务器 VPS', t_loc:'本机 90 秒试用', t_mesh:'Tailscale / 局域网', t_tun:'NAT 反向隧道 WSS :443', d_more:'查看完整 4 种拓扑部署指南 ›', a4_k:'多端原生体验 · 开放协作生态', a4_h:'不在电脑前，依然尽在掌控。', a4_p:'3.6 MB 桌面壳与手机独立 PWA 让你随时一键审批交付；内置企微、微信、飞书与开放签名协议，让团队在熟悉的聊天群里直接驱动项目闭环。', im_h:'随意接入任何 IM 平台', im_p:'开箱内置企微长连接与个人微信 iLink，附飞书桥接参考实现；任何平台均可通过 tycho-v1 双向 HMAC 协议在 10 分钟内接入，支持群快慢分流且绝不泄露私有控制台。', im_a:'阅读开放 IM 双向协议 ›', tr_h:'3 类插件级事件触发器', tr_p:'不止被动响应指令：用显式 IANA 时区 Cron 定时巡检，用 SQLite 事务内生命周期事件自动串联审阅与发布，或接入 GitHub / 自定义签名 Webhook 并自动播报绑定群聊。', tr_a:'阅读 IM 与触发器指南 ›', a5_k:'不止一句口号 · 12 项硬核工程设计', a5_h:'深入细节，每一处都经得起 24×7 托付。', a5_p:'除了直观的工作台与泳道图，Tycho 在账本一致性、多职能编排、增量续跑、跨机升级与安全边界上做了完整的工程落地。', dc1_t:'工作泳道图与 45° PCB 派发蓝图', dc1_p:'基于 ELK 布局引擎实时渲染多任务依赖、执行脉搏与跨机状态波次，在列表、蓝图、泳道三种视图间无缝切换，点击任意节点即开分栏线程。', dc2_t:'项目总控 × 自由职能编排', dc2_p:'按项目指定独立总控模型；预置实现（implement）、验证（verify）、审阅（review）、协调（orchestrate）四大职能，并支持自定义提示词与默认档位。', dc3_t:'原生线程增量续跑与插话', dc3_p:'在分栏右侧随时向运行中的任务追加后续指令或插话，自动续接 Codex / Claude 原会话上下文执行，拒绝每次追问从头浪费 Token。', dc4_t:'结构化交付报告、Diff 验收与自动清理', dc4_p:'任务结束沉淀完整交付报告与 Git Diff；支持一键验收合并（Accept & Land）或打回返工（Rework），并在归档/删除项目时经 work_cleanup 自动清理多机临时副本。', dc5_t:'有序多代码源与零损便携移交', dc5_p:'单项目支持配置多个有序代码来源（工作目录 + Git 仓库）；支持便携项目移交（Portable Handoff），连同知识、文件与待审提案整体带走。', dc6_t:'零依赖单账本 + Watchdog 崩溃对账', dc6_p:'纯 Node 24 + node:sqlite 零外部依赖；先记意图再派发，唯一约束锁死单活跃轮次；内置跨平台进程实查（procinfo）与重启对账回放。', dc7_t:'无头远程机网页设备码登录', dc7_p:'给远端无桌面 Linux GPU 服务器登录 Codex / Claude，无需 SSH 转发浏览器 —— 在控制台直接发起设备码授权流程并实时同步各机登录态。', dc8_t:'节点追随升级 + 多机 CLI 空闲自升级', dc8_p:'主机升级后全部远程 Node 自动校验 SHA256 跟随升级；同时支持空闲时段自动检测并升级全网节点的 claude / codex / agy / dsh CLI。', dc9_t:'群上下文环形缓冲与播报群组', dc9_p:'企微/微信/飞书群绑定内置最近消息环形缓冲与图片附件拉取，触发器与 Webhook 执行结果可自动播报回指定研发群，同时严禁泄露控制台会话。', dc10_t:'全局 Token 与轮次用量账本', dc10_p:'精确统计每个账号、项目、机器在 5h / 24h / 7d / 累计维度的 Token 消耗与轮次，即使项目归档删除仍完整保留历史成本账目。', dc11_t:'9 套内置皮肤与热插拔 JSON 主题', dc11_p:'内置测控星盘（HUD）、星仪暗夜（Linear）、信号橙工坊、极光玻璃、合成器、燕麦书房、琥珀暗房、苏黎世墨印、天仪经典 9 套精调皮肤（在上方 Demo 左下角即可实时切换），并支持 themes/ 目录 JSON 主题热加载。', dc12_t:'属主 ACL 密钥、自动备份与一键体检', dc12_p:'凭据落盘自动收紧 POSIX 0600 / Windows icacls；内置定时备份与保留策略、HTTP 500 脱敏追踪码与 tycho doctor 全链路自检。', appx_t:'技术契约速览', q1_t:'为什么不做云端 SaaS，而是零依赖单账本自托管？', q1_p:'代码库、CLI 登录凭据与项目知识留在你自己的机器与 OS 用户隔离边界内。先记意图再派发，单活跃轮次由 SQLite 唯一索引约束，崩溃重启后如实核对机器现场。', q1_a:'阅读核心架构与安全边界 ›', q2_t:'如何把我们团队私有的计费网关或内部 IM 接进来？', q2_p:'无需 Fork 主仓库：私有计费把脚本放进 ~/.tycho/quota-probes/ 按 stdin/stdout JSON 契约输出额度；内部 IM 实现 2 个 HMAC-SHA256 接口即可双向闭环。', q2_a:'查看插件开发规范 ›', q3_t:'需要预装 Node.js 24、root 权限或 Docker 吗？', q3_p:'都不需要。一键安装脚本仅以日常普通用户运行；若本机缺少 Node >= 24.3.0，会自动隔离准备一份仅归 Tycho 使用的私有运行时。', q3_a:'查看 5 分钟快速上手 ›', cl_h:'带上你的原生 CLI，立即开始。', cl_p:'90 秒本机跑通，5 分钟部署公网 24×7 控制面。${DOC_PAGES.length} 篇工程文档与全量 ${SETTINGS_COUNT} 项配置参考已就绪。', cl_b1:'进入文档中心', cl_b2:'下载桌面端 (${DESKTOP_TAG})', cl_b3:'全部 Releases ›' },
-  en: { nav_demo:'Live Demo', nav_evo:'Knowledge & Review', nav_acc:'Accounts', nav_flt:'Fleet & Deploy', nav_deep:'12 Engineering Designs', nav_docs:'Docs', nav_search:'Search', h1:'Turn your native AI CLIs into one engineering team.', lead:'Orchestrate your existing Claude Code, Codex, Gemini, and dsh subscriptions across every machine, account, self-evolving knowledge base, and device.', cta_start:'Get Started in 5 Min', cta_demo:'Open Full-Screen Live Demo ↗', cta_docs:'Explore Docs Portal ›', live_badge:'Real Console Live in Browser · Click, Dispatch, Approve & Switch Views', live_full:'Fullscreen ↗', v_tr:'Swimlane DAG', v_hud:'45° PCB Blueprint', v_con:'Project Router', v_kn:'Knowledge Evolution', v_mc:'Machines Fleet', v_tr2:'Triggers Timeline', ev_k:'SELF-EVOLVING BRAIN · INDEPENDENT GATES', ev_h:'Knowledge self-evolution & cross-model review.', ev_p:'Most coding agents start every window with amnesia or grade their own homework. Tycho evolves institutional memory via evidence-backed proposals, independent review gates, and immutable revisions.', ev1_t:'Evidence-Backed Proposals', ev1_p:'Workers and routers submit structured lessons citing exact task runs, file lines, diffs, and verified test receipts.', ev2_t:'Independent Gate, Never Self-Graded', ev2_p:'A separate gate task verifies evidence using a different executor; global resident rules or edits to owner entries wait for your approval.', ev3_t:'Budgeted Auto-Injection + MCP', ev3_p:'Active entries compile dynamically into future round briefs within strict KB budgets, and attach to external CLIs via tycho knowledge-mcp --node.', ev4_t:'SKILL.md Fleet Mirror', ev4_p:'Maintain one standard skill catalog on Host and mirror automatically across every online Linux, macOS, and Windows worker.', ev_try:'Approve a live Knowledge Proposal inside the interactive Demo ›', a2_k:'BYOS NATIVE CLIS · UNIFIED ACCOUNTS', a2_h:'Every subscription, at full power.', a2_p:'No forced API-key migration, no lost MCPs or Git hooks. Pool every provider and login across three routing tiers with automatic quota failover.', a2_l1:'100% Native CLI Passthrough', a2_l2:'Multi-Window Telemetry', a2_r2:'5h / 7d live tracking · P1→P2 failover', a2_l3:'Private Billing Plugins', a2_more:'Read Accounts & 3-Tier Guide ›', sim_dec:'Decide', sim_exe:'Execute', sim_ope:'Operate', a3_k:'ZERO INBOUND SSH · 4 TOPOLOGIES', a3_h:'One control plane, every machine.', a3_p:'Keep workstations behind corporate or home NAT with zero open ports. Nodes dial out over HTTPS or proxy-safe WSS :443 to your public VPS or private Host.', t_vps:'Public Cloud VPS', t_loc:'Localhost (90s)', t_mesh:'Tailscale / LAN', t_tun:'NAT Tunnel WSS :443', d_more:'Read Full 4-Topology Guide ›', a4_k:'EVERYWHERE CLIENTS · OPEN INTEGRATIONS', a4_h:'Stay in command, away from your desk.', a4_p:'Approve work from a 3.6 MB desktop shell or standalone mobile PWA — or drive projects straight from WeCom, WeChat, Feishu, or any custom IM.', im_h:'Plug in any IM platform', im_p:'Built-in WeCom WS, Personal WeChat iLink, and Feishu bridge; connect Slack, Discord, or internal chat in 10 minutes via signed tycho-v1 HMAC with zero console leaks.', im_a:'Read Open IM Protocol ›', tr_h:'Three plugin-grade trigger families', tr_p:'Schedule IANA-timezone Cron jobs, chain atomic SQLite lifecycle events (ready / accepted / merged), or verify GitHub & custom webhooks with group broadcast.', tr_a:'Read Channels & Triggers Guide ›', a5_k:'BEYOND THE PUNCHLINE · 12 ENGINEERING DESIGNS', a5_h:'Built with depth you can trust 24×7.', a5_p:'Beneath the clean interface sits a complete engineering architecture for durability, multi-role orchestration, resumable threads, fleet upgrades, and strict boundaries.', dc1_t:'Swimlane DAG & 45° PCB Blueprint', dc1_p:'ELK-powered live task graphs visualize parallel execution waves, dependencies, and worker routing across List, Blueprint, and Swimlane views.', dc2_t:'Project Routers × Custom Roles', dc2_p:'Assign per-project router models; ships with implement, verify, review, and orchestrate roles plus custom prompts and tier bindings.', dc3_t:'Native Thread Delta Resume & Interject', dc3_p:'Queue follow-up instructions directly onto active Codex / Claude threads to resume native sessions without re-sending entire repo context.', dc4_t:'Structured Reports, Diff Landing & Cleanup', dc4_p:'Every run settles with structured reports and Git diffs; accept/land or request rework in one click with automatic multi-machine work_cleanup.', dc5_t:'Ordered Code Sources & Portable Handoff', dc5_p:'Bind multiple ordered repo/directory sources per project; transfer projects portably with all knowledge, registered files, and pending gates intact.', dc6_t:'Zero-Dep SQLite Ledger + Watchdog', dc6_p:'Pure Node 24 + node:sqlite; persist intent first, lock one active round per task, and reconcile real OS processes (procinfo) after restarts.', dc7_t:'Headless Remote Device-Code Login', dc7_p:'Sign in Codex or Claude on headless remote GPU servers directly from the web console using device-code OAuth — zero SSH port forwarding.', dc8_t:'Auto-Following Nodes & Idle CLI Upgrades', dc8_p:'Workers auto-follow Host upgrades with SHA256 verification, and safely upgrade installed claude / codex / agy / dsh CLIs during idle windows.', dc9_t:'IM Group Context Ring Buffer & Broadcast', dc9_p:'Bound WeCom/WeChat/Feishu groups retain recent context and media attachments, broadcast trigger outcomes, and keep private console sessions isolated.', dc10_t:'Global Token & Run Usage Ledger', dc10_p:'Track exact token and round consumption by account, project, and machine across 5h/24h/7d/total windows — preserved even after archiving projects.', dc11_t:'9 Built-In Skins + Hot-Reload JSON Themes', dc11_p:'Switch live among 9 finely tuned skins (HUD, Linear, Tactile, Aurora Glass, Field, Paper, Quant, Swiss, Classic) right in the Demo footer, or drop custom JSON themes into <dataDir>/themes/.', dc12_t:'Owner-Only ACLs, Backups & Doctor', dc12_p:'Strict POSIX 0600 / Windows icacls secret files, scheduled ledger backups & retention policies, masked HTTP 500 IDs, and tycho doctor diagnostics.', appx_t:'ENGINEERING FAQ', q1_t:'Why a self-hosted SQLite ledger instead of a cloud wrapper?', q1_p:'Your repos, CLI logins, and project knowledge stay inside your own OS user boundary. Intent is persisted first, one active round per task is enforced by SQLite uniqueness, and restarts reconcile reality.', q1_a:'Read Architecture & Security ›', q2_t:'How do I plug in our private billing gateway or custom IM?', q2_p:'No fork needed: drop a script into ~/.tycho/quota-probes/ emitting standard JSON windows, or implement two HMAC-SHA256 endpoints for any chat platform.', q2_a:'Read Plugin Contracts ›', q3_t:'Do I need Node.js 24, root access, or Docker?', q3_p:'None of them. The installer runs as your normal user and provisions an isolated Node 24 runtime for Tycho automatically if needed.', q3_a:'Read 5-Minute Quickstart ›', cl_h:'Bring your CLIs. Own your control plane.', cl_p:'90 seconds locally, 5 minutes on your public VPS. ${DOC_PAGES.length} engineering guides and ${SETTINGS_COUNT} auto-generated settings await.', cl_b1:'Open Docs Portal', cl_b2:'Download Desktop (${DESKTOP_TAG})', cl_b3:'All Releases ›' },
+  zh: { nav_demo:'在线 Demo', nav_evo:'知识与领域 Wiki', nav_acc:'调度与额度', nav_flt:'多机与部署', nav_deep:'12 项核心设计', nav_docs:'文档中心', nav_search:'搜索', h1:'把你手头的原生 AI CLI，编排成一支工程团队。', lead:'直接调度你已订阅的 Claude Code、Codex、Gemini 与 dsh —— 一本零依赖 SQLite 账本，统筹多机算力、剩余额度路由、GitHub 领域 Wiki 与每一端设备。', cta_start:'5 分钟开始使用', cta_demo:'全屏体验真实工作台 ↗', cta_docs:'探索文档中心 ›', live_badge:'真实前端实时运行 · 可直接点击派活、审批、浏览领域 Wiki', live_full:'全屏 ↗', v_tr:'工作泳道图', v_hud:'45° PCB 蓝图', v_con:'项目对话与派活', v_wk:'领域 Wiki', v_kn:'知识自进化', v_mc:'多机算力', v_tr2:'触发器时间轴', ev_k:'四层知识体系 · GITHUB 领域 WIKI · 零配置 MCP', ev_h:'分层沉淀知识，而非一锅全局记忆。', ev_p:'个人 Dotfiles 留在外部、短规则进账本 FTS5、长生命周期架构放进 Host 托管的私有 GitHub 领域 Wiki、跨项目共享走定版只读契约 —— 每轮执行自动挂载零配置 MCP，且内置 6h 零 Token 巡检与人类锁定保护。', ev1_t:'账本规则 · 独立把关与 FTS5', ev1_p:'规则前置过滤拒绝噪声错误，跨执行器独立把关绝不自审；内置中英混合 SQLite FTS5 + 检索别名与便携 JSONL 导入导出。', ev2_t:'GitHub 领域 Wiki · 前缀隔离', ev2_p:'Host 唯一事实源拉取并按冻结提交索引（排除 raw/）；两级可见性 + 目录前缀并集隔离，硬保护 ## My Notes 人类锁定区。', ev3_t:'零配置每轮 MCP · 6h 定期巡检', ev3_p:'Claude / Codex 轮次自动挂载本轮专属 MCP（完结即回收）；Host 每 6 小时零 Token 巡检断链、过期复核与规则冲突，外部支持 Streamable HTTP。', ev4_t:'跨项目契约 · SKILL.md 镜像', ev4_p:'跨项目单跳冻结 SHA-256 只读引用、任务上下游交付契约（带合并唤醒防雪崩），并全网增量镜像标准 SKILL.md 目录。', ev_try_wiki:'在交互式工作台浏览领域 Wiki 阅读器 ›', ev_try:'体验「等你点头」知识提案审批 ›', ev_doc:'阅读四层知识与 Wiki 完整指南 ›', a2_k:'原生执行器 · 统一账号池', a2_h:'你的订阅，全功率释放。', a2_p:'无需改换按量 API Key，不丢原有的 MCP、钩子与 Git 凭据。全站统一剩余百分比口径，把不同厂商与多份订阅编入三档路由，额度耗尽前自动优雅切号。', a2_l1:'原生 CLI 透传', a2_l2:'统一剩余额度遥测', a2_r2:'5h / 7d 统一剩余口径 · P1→P2 路由切号', a2_l3:'私有计费探针插件', a2_more:'深入了解账号池与三档路由 ›', sim_dec:'决策档', sim_exe:'执行档', sim_ope:'操作档', a3_k:'零入站 SSH · 4 种部署拓扑', a3_h:'一台主机，调度每一台机器。', a3_p:'无论算力在公司内网工作站、家里 Windows 主机还是 MacBook，节点通过出站长连主动接入；主机可常驻公网云服务器 VPS，也可以留在内网经 WSS :443 隧道对外提供服务。', t_vps:'公网云服务器 VPS', t_loc:'本机 90 秒试用', t_mesh:'Tailscale / 局域网', t_tun:'NAT 反向隧道 WSS :443', d_more:'查看完整 4 种拓扑部署指南 ›', a4_k:'多端原生体验 · 开放协作生态', a4_h:'不在电脑前，依然尽在掌控。', a4_p:'3.6 MB 桌面壳与手机独立 PWA 让你随时一键审批交付；内置企微、微信、飞书与开放签名协议，让团队在熟悉的聊天群里直接驱动项目闭环。', im_h:'随意接入任何 IM 平台', im_p:'开箱内置企微长连接与个人微信 iLink，附飞书桥接参考实现；任何平台均可通过 tycho-v1 双向 HMAC 协议在 10 分钟内接入，支持群快慢分流且绝不泄露私有控制台。', im_a:'阅读开放 IM 双向协议 ›', tr_h:'3 类插件级事件触发器', tr_p:'不止被动响应指令：用显式 IANA 时区 Cron 定时巡检，用 SQLite 事务内生命周期事件自动串联审阅与发布，或接入 GitHub / 自定义签名 Webhook 并自动播报绑定群聊。', tr_a:'阅读 IM 与触发器指南 ›', a5_k:'不止一句口号 · 12 项硬核工程设计', a5_h:'深入细节，每一处都经得起 24×7 托付。', a5_p:'除了直观的工作台与泳道图，Tycho 在账本一致性、领域 Wiki 治理、增量续跑、跨机升级与安全边界上做了完整的工程落地。', dc1_t:'工作泳道图与 45° PCB 派发蓝图', dc1_p:'基于 ELK 布局引擎实时渲染多任务依赖、执行脉搏与跨机状态波次，在列表、蓝图、泳道三种视图间无缝切换，点击任意节点即开分栏线程。', dc2_t:'项目分组置顶 × 自由职能编排', dc2_p:'支持项目单分类分组、置顶与独立总控模型；预置实现、验证、审阅、协调四大职能，支持自定义提示词、默认档位与项目级路由覆盖。', dc3_t:'原生线程增量续跑与插话', dc3_p:'在分栏右侧随时向运行中的任务追加后续指令或插话，自动续接 Codex / Claude 原会话上下文执行，拒绝每次追问从头浪费 Token。', dc4_t:'交付报告、跨项目契约与自动清理', dc4_p:'任务沉淀完整报告与 Git Diff，支持跨项目定版只读引用与任务上下游交付契约；一键验收合并或打回返工，归档自动清理多机副本。', dc5_t:'GitHub 领域 Wiki、定期巡检与人类锁定', dc5_p:'Host 单一事实源拉取并按冻结提交索引私有 Wiki，支持两级目录前缀隔离、每 6 小时零 Token 巡检、CAS 乐观锁与 ## My Notes 硬保护。', dc6_t:'零依赖单账本 + Watchdog 崩溃对账', dc6_p:'纯 Node 24 + node:sqlite 零外部依赖；先记意图再派发，唯一约束锁死单活跃轮次；内置跨平台进程实查（procinfo）与重启对账回放。', dc7_t:'每轮零配置 MCP 与无头设备码登录', dc7_p:'Claude / Codex 轮次自动挂载本轮专属 Knowledge MCP（完结即吊销），外部支持 Streamable HTTP；远端无桌面 GPU 机可网页设备码直接登录。', dc8_t:'节点追随升级 + 多机 CLI 空闲自升级', dc8_p:'主机升级后全部远程 Node 自动校验 SHA256 跟随升级；同时支持空闲时段自动检测并升级全网节点的 claude / codex / agy / dsh CLI。', dc9_t:'群上下文环形缓冲与播报群组', dc9_p:'企微/微信/飞书群绑定内置最近消息环形缓冲与图片附件拉取，触发器与 Webhook 执行结果可自动播报回指定研发群，同时严禁泄露控制台会话。', dc10_t:'统一剩余额度口径与全局用量账本', dc10_p:'全站进度条与浮窗统一展示剩余百分比（5h / 7d / 私有网关），彻底消除已用与剩余混读；精确统计各账号、项目与机器的历史 Token 成本。', dc11_t:'9 套内置皮肤与热插拔 JSON 主题', dc11_p:'内置测控星盘（HUD）、星仪暗夜（Linear）、信号橙工坊、极光玻璃、合成器、燕麦书房、琥珀暗房、苏黎世墨印、天仪经典 9 套精调皮肤（在上方 Demo 左下角即可实时切换），并支持 themes/ 目录 JSON 主题热加载。', dc12_t:'属主 ACL 密钥、自动备份与一键体检', dc12_p:'凭据落盘自动收紧 POSIX 0600 / Windows icacls；内置定时备份与保留策略、HTTP 500 脱敏追踪码与 tycho doctor 全链路自检。', appx_t:'技术契约速览', q1_t:'为什么不做云端 SaaS，而是零依赖单账本自托管？', q1_p:'代码库、CLI 登录凭据与项目知识留在你自己的机器与 OS 用户隔离边界内。先记意图再派发，单活跃轮次由 SQLite 唯一索引约束，崩溃重启后如实核对机器现场。', q1_a:'阅读核心架构与安全边界 ›', q2_t:'如何把我们团队私有的计费网关或内部 IM 接进来？', q2_p:'无需 Fork 主仓库：私有计费把脚本放进 ~/.tycho/quota-probes/ 按 stdin/stdout JSON 契约输出额度；内部 IM 实现 2 个 HMAC-SHA256 接口即可双向闭环。', q2_a:'查看插件开发规范 ›', q3_t:'需要预装 Node.js 24、root 权限或 Docker 吗？', q3_p:'都不需要。一键安装脚本仅以日常普通用户运行；若本机缺少 Node >= 24.3.0，会自动隔离准备一份仅归 Tycho 使用的私有运行时。', q3_a:'查看 5 分钟快速上手 ›', cl_h:'带上你的原生 CLI，立即开始。', cl_p:'90 秒本机跑通，5 分钟部署公网 24×7 控制面。${DOC_PAGES.length} 篇工程文档与全量 ${SETTINGS_COUNT} 项配置参考已就绪。', cl_b1:'进入文档中心', cl_b2:'下载桌面端 (${DESKTOP_TAG})', cl_b3:'全部 Releases ›' },
+  en: { nav_demo:'Live Demo', nav_evo:'Knowledge & Wiki', nav_acc:'Accounts', nav_flt:'Fleet & Deploy', nav_deep:'12 Engineering Designs', nav_docs:'Docs', nav_search:'Search', h1:'Turn your native AI CLIs into one engineering team.', lead:'Orchestrate your existing Claude Code, Codex, Gemini, and dsh subscriptions across every machine, remaining-quota tier, GitHub Domain LLM Wiki, and device.', cta_start:'Get Started in 5 Min', cta_demo:'Open Full-Screen Live Demo ↗', cta_docs:'Explore Docs Portal ›', live_badge:'Real Console Live in Browser · Click, Dispatch, Approve & Explore Domain Wiki', live_full:'Fullscreen ↗', v_tr:'Swimlane DAG', v_hud:'45° PCB Blueprint', v_con:'Project Router', v_wk:'Domain Wiki', v_kn:'Knowledge Evolution', v_mc:'Machines Fleet', v_tr2:'Triggers Timeline', ev_k:'4-LAYER KNOWLEDGE · GITHUB DOMAIN WIKI · ZERO-CONFIG MCP', ev_h:'Layered institutional memory, never global prompt soup.', ev_p:'Keep personal dotfiles external, govern short rules via native SQLite FTS5, sync long-lived architecture in a Host-managed GitHub Domain Wiki, and pin cross-project contracts — delivered via zero-config per-run MCP with 6h zero-token patrols and human-locked protection.', ev1_t:'L1 Guardrails, Gates & FTS5', ev1_p:'Rule-first pre-filters drop synthetic error noise and enforce cross-executor review gates; native CJK/Latin SQLite FTS5 + aliases + portable JSONL.', ev2_t:'L2 GitHub Domain Wiki & Prefixes', ev2_p:'Host pulls, indexes commit-pinned snapshots (excluding raw/), enforces two-level visibility + path_prefixes union, and protects ## My Notes locks.', ev3_t:'Zero-Config MCP & 6h Host Patrol', ev3_p:'Claude & Codex runs auto-mount an ephemeral project-scoped MCP (revoked on finish); Host runs zero-token 6h health patrols and Streamable HTTP MCP.', ev4_t:'L3 Contracts & SKILL.md Mirror', ev4_p:'Single-hop SHA-256 cross-project refs, versioned producer→consumer task contracts with coalesced wakeups, plus incremental fleet SKILL.md mirroring.', ev_try_wiki:'Explore the Editorial Domain Wiki Reader in Live Demo ›', ev_try:'Approve a live Knowledge Proposal in Live Demo ›', ev_doc:'Read the 4-Layer Knowledge & Wiki Guide ›', a2_k:'BYOS NATIVE CLIS · UNIFIED ACCOUNTS', a2_h:'Every subscription, at full power.', a2_p:'No forced API-key migration, no lost MCPs or Git hooks. Unified remaining-percentage telemetry across every tier and provider with route-aware automatic failover.', a2_l1:'100% Native CLI Passthrough', a2_l2:'Unified Remaining Telemetry', a2_r2:'5h / 7d remaining quota · route-aware P1→P2', a2_l3:'Private Billing Plugins', a2_more:'Read Accounts & 3-Tier Guide ›', sim_dec:'Decide', sim_exe:'Execute', sim_ope:'Operate', a3_k:'ZERO INBOUND SSH · 4 TOPOLOGIES', a3_h:'One control plane, every machine.', a3_p:'Keep workstations behind corporate or home NAT with zero open ports. Nodes dial out over HTTPS or proxy-safe WSS :443 to your public VPS or private Host.', t_vps:'Public Cloud VPS', t_loc:'Localhost (90s)', t_mesh:'Tailscale / LAN', t_tun:'NAT Tunnel WSS :443', d_more:'Read Full 4-Topology Guide ›', a4_k:'EVERYWHERE CLIENTS · OPEN INTEGRATIONS', a4_h:'Stay in command, away from your desk.', a4_p:'Approve work from a 3.6 MB desktop shell or standalone mobile PWA — or drive projects straight from WeCom, WeChat, Feishu, or any custom IM.', im_h:'Plug in any IM platform', im_p:'Built-in WeCom WS, Personal WeChat iLink, and Feishu bridge; connect Slack, Discord, or internal chat in 10 minutes via signed tycho-v1 HMAC with zero console leaks.', im_a:'Read Open IM Protocol ›', tr_h:'Three plugin-grade trigger families', tr_p:'Schedule IANA-timezone Cron jobs, chain atomic SQLite lifecycle events (ready / accepted / merged), or verify GitHub & custom webhooks with group broadcast.', tr_a:'Read Channels & Triggers Guide ›', a5_k:'BEYOND THE PUNCHLINE · 12 ENGINEERING DESIGNS', a5_h:'Built with depth you can trust 24×7.', a5_p:'Beneath the clean interface sits a complete engineering architecture for durability, Domain Wiki governance, resumable threads, fleet upgrades, and strict boundaries.', dc1_t:'Swimlane DAG & 45° PCB Blueprint', dc1_p:'ELK-powered live task graphs visualize parallel execution waves, dependencies, and worker routing across List, Blueprint, and Swimlane views.', dc2_t:'Project Grouping, Pinning & Roles', dc2_p:'Organize projects by category and pinning with per-project router models, custom roles, tier defaults, and project-level routing overrides.', dc3_t:'Native Thread Delta Resume & Interject', dc3_p:'Queue follow-up instructions directly onto active Codex / Claude threads to resume native sessions without re-sending entire repo context.', dc4_t:'Reports, Cross-Project Contracts & Cleanup', dc4_p:'Settle runs with structured reports and diffs, pin cross-project read-only refs and producer→consumer contracts, and auto-clean workspaces on archive.', dc5_t:'GitHub Domain Wiki, Patrol & Human Locks', dc5_p:'Host-managed single source of truth with commit-pinned snapshots, prefix visibility isolation, 6h zero-token patrols, CAS checks, and ## My Notes locks.', dc6_t:'Zero-Dep SQLite Ledger + Watchdog', dc6_p:'Pure Node 24 + node:sqlite; persist intent first, lock one active round per task, and reconcile real OS processes (procinfo) after restarts.', dc7_t:'Zero-Config Per-Run MCP & Remote OAuth', dc7_p:'Auto-injects ephemeral project-scoped Knowledge MCP into Claude & Codex runs, exposes Streamable HTTP MCP, and supports headless device-code login.', dc8_t:'Auto-Following Nodes & Idle CLI Upgrades', dc8_p:'Workers auto-follow Host upgrades with SHA256 verification, and safely upgrade installed claude / codex / agy / dsh CLIs during idle windows.', dc9_t:'IM Group Context Ring Buffer & Broadcast', dc9_p:'Bound WeCom/WeChat/Feishu groups retain recent context and media attachments, broadcast trigger outcomes, and keep private console sessions isolated.', dc10_t:'Remaining-Quota & Global Usage Ledger', dc10_p:'Unified remaining-percentage bars eliminate used-vs-remaining confusion across 5h/7d windows while tracking exact token & round costs per account and project.', dc11_t:'9 Built-In Skins + Hot-Reload JSON Themes', dc11_p:'Switch live among 9 finely tuned skins (HUD, Linear, Tactile, Aurora Glass, Field, Paper, Quant, Swiss, Classic) right in the Demo footer, or drop custom JSON themes into <dataDir>/themes/.', dc12_t:'Owner-Only ACLs, Backups & Doctor', dc12_p:'Strict POSIX 0600 / Windows icacls secret files, scheduled ledger backups & retention policies, masked HTTP 500 IDs, and tycho doctor diagnostics.', appx_t:'ENGINEERING FAQ', q1_t:'Why a self-hosted SQLite ledger instead of a cloud wrapper?', q1_p:'Your repos, CLI logins, and project knowledge stay inside your own OS user boundary. Intent is persisted first, one active round per task is enforced by SQLite uniqueness, and restarts reconcile reality.', q1_a:'Read Architecture & Security ›', q2_t:'How do I plug in our private billing gateway or custom IM?', q2_p:'No fork needed: drop a script into ~/.tycho/quota-probes/ emitting standard JSON windows, or implement two HMAC-SHA256 endpoints for any chat platform.', q2_a:'Read Plugin Contracts ›', q3_t:'Do I need Node.js 24, root access, or Docker?', q3_p:'None of them. The installer runs as your normal user and provisions an isolated Node 24 runtime for Tycho automatically if needed.', q3_a:'Read 5-Minute Quickstart ›', cl_h:'Bring your CLIs. Own your control plane.', cl_p:'90 seconds locally, 5 minutes on your public VPS. ${DOC_PAGES.length} engineering guides and ${SETTINGS_COUNT} auto-generated settings await.', cl_b1:'Open Docs Portal', cl_b2:'Download Desktop (${DESKTOP_TAG})', cl_b3:'All Releases ›' },
 };
 
 let lang = 'zh', mode = 'vps', view = 'trace', simTier = 'decide', capHit = false;
@@ -1216,25 +1347,36 @@ function renderSim() {
   const btn = document.getElementById('cap-toggle');
   btn.classList.toggle('hot', capHit);
   btn.textContent = capHit
-    ? (lang === 'zh' ? '✓ 已触发 P1 歇息（点此恢复）' : '✓ P1 Resting (Click to reset)')
-    : (lang === 'zh' ? '模拟 P1 触限切号' : 'Simulate P1 Cap');
+    ? (lang === 'zh' ? '✓ 已触发 P1 耗尽歇息（点此恢复）' : '✓ P1 Exhausted & Resting (Reset)')
+    : (lang === 'zh' ? '模拟 P1 额度耗尽' : 'Simulate P1 Depletion');
 
   document.getElementById('sim-cards').innerHTML = rows.map((r, i) => {
-    const pct = capHit && i === 0 ? r.capPct : r.pct;
-    const isActive = (!capHit && i === 0) || (capHit && i === 1);
-    const isRest = capHit && i === 0;
+    const rem = capHit && i === 0 ? r.capRem : r.rem;
+    const isDisabled = rem === null;
+    const isActive = !isDisabled && ((!capHit && i === 0) || (capHit && i === 1));
+    const isRest = !isDisabled && capHit && i === 0;
     const tagCls = isActive ? 'live' : (isRest ? 'rest' : 'standby');
-    const tagTxt = isActive ? (lang === 'zh' ? '当前路由中' : 'Active Route') : (isRest ? (lang === 'zh' ? '触限歇息' : 'Resting') : (lang === 'zh' ? '顺延待命' : 'Standby'));
-    const barColor = isRest ? 'var(--amber)' : (isActive ? 'var(--accent)' : 'var(--muted)');
+    const tagTxt = isActive
+      ? (lang === 'zh' ? '● 当前路由中' : '● Active Route')
+      : isRest
+        ? (lang === 'zh' ? '⏸ 触限歇息' : '⏸ Resting')
+        : isDisabled
+          ? (lang === 'zh' ? '— 已停用' : '— Off')
+          : (lang === 'zh' ? '○ 顺延待命' : '○ Standby');
+    const remLabel = isDisabled
+      ? (lang === 'zh' ? '不参与此档位' : 'Excluded')
+      : (lang === 'zh' ? '剩 ' + rem + '%' : rem + '% left');
+    const barWidth = isDisabled ? 0 : Math.max(rem, isRest ? 3 : 0);
+    const barColor = isRest ? 'var(--amber)' : (isActive ? 'var(--green)' : 'var(--accent)');
     return '<div class="acc-row ' + (isActive ? 'active' : (isRest ? 'resting' : '')) + '">'
-      + '<div class="acc-head"><div><strong class="mono" style="margin-right:8px">' + r.p + '</strong><strong>' + r.name + '</strong><span style="color:var(--muted);margin-left:8px;font-size:12px">' + r.sub + '</span></div><span class="acc-tag ' + tagCls + '">' + tagTxt + '</span></div>'
-      + '<div class="meter"><i style="width:' + pct + '%;background:' + barColor + '"></i></div>'
+      + '<div class="acc-head"><div><strong class="mono" style="margin-right:8px">' + r.p + '</strong><strong>' + r.name + '</strong><span style="color:var(--muted);margin-left:8px;font-size:12px">' + r.sub + '</span></div><div style="display:flex;align-items:center;gap:8px;flex-shrink:0"><span class="mono" style="font-size:12px;font-weight:600;color:' + (isRest ? 'var(--amber)' : 'var(--ink-2)') + '">' + remLabel + '</span><span class="acc-tag ' + tagCls + '">' + tagTxt + '</span></div></div>'
+      + '<div class="meter"><i style="width:' + barWidth + '%;background:' + barColor + '"></i></div>'
       + '</div>';
   }).join('');
 
   document.getElementById('sim-note').textContent = capHit
-    ? (lang === 'zh' ? 'P1 已自动进入歇息，下一轮无缝由 P2 承接' : 'P1 resting automatically — next round routes to P2 seamlessly')
-    : (lang === 'zh' ? 'P1 额度健康，按优先级优先调度' : 'P1 healthy — routed by tier priority');
+    ? (lang === 'zh' ? 'P1 剩余 0% 自动歇息，下一轮无缝由剩余充足的备选槽承接' : 'P1 at 0% remaining rests automatically — next round routes seamlessly')
+    : (lang === 'zh' ? '全站统一剩余百分比口径，优先调度余量充足的 P1 槽' : 'Unified remaining-quota bars — routed to healthy P1 slots first');
 }
 
 function syncView(pushFrame = false) {
@@ -1335,7 +1477,7 @@ ${THEME_HEAD_SNIPPET}
 .dh-hero h1 { font-size: clamp(32px, 4.4vw, 48px); font-weight: 750; letter-spacing: -0.038em; margin-bottom: 12px; }
 .dh-hero p { font-size: 16.5px; color: var(--muted); max-width: 600px; margin: 0 auto 28px; }
 .dh-search {
-  cursor: pointer; width: min(560px, 100%); margin: 0 auto; padding: 13px 18px;
+  cursor: pointer; width: min(620px, 100%); margin: 0 auto; padding: 13px 18px;
   border-radius: 14px; border: 1px solid var(--border-strong); background: var(--surface);
   color: var(--muted); font-size: 14.5px; font-family: inherit;
   display: flex; justify-content: space-between; align-items: center; gap: 12px;
@@ -1413,7 +1555,7 @@ ${THEME_HEAD_SNIPPET}
   <button class="dh-search" data-open-search type="button">
     <span style="display:flex;align-items:center;gap:10px">
       <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="7" cy="7" r="4.8"/><path d="M11 11l3 3" stroke-linecap="round"/></svg>
-      搜索快速上手、公网 VPS、HMAC 协议、CLI 或 ${SETTINGS_COUNT} 项配置...
+      搜索快速上手、领域 Wiki、公网 VPS、CLI 或 ${SETTINGS_COUNT} 项配置...
     </span>
     <span class="kbd">Ctrl K</span>
   </button>
@@ -1433,11 +1575,11 @@ ${THEME_HEAD_SNIPPET}
       <p>公网 HTTPS 反代（含 SSE 配置）、Tailscale 私有组网，以及穿透代理的 NAT 反向隧道 WSS :443。</p>
       <span class="jtbd-go">4 种部署拓扑手册 ›</span>
     </a>
-    <a class="jtbd" href="channels-and-triggers.html">
-      <span class="jtbd-tag mono">INTEGRATE · OPEN</span>
-      <h2>接入 IM、触发器与插件</h2>
-      <p>配置企微长连接、个人微信与飞书，或接入 Cron、事务内生命周期事件、Webhook 与私有额度探针。</p>
-      <span class="jtbd-go">IM 与自动化指南 ›</span>
+    <a class="jtbd" href="knowledge-and-skills.html">
+      <span class="jtbd-tag mono">KNOWLEDGE · 4 LAYERS</span>
+      <h2>接入 GitHub 领域 Wiki 与 MCP</h2>
+      <p>搭建 Host 唯一事实源领域 Wiki、配置目录前缀隔离与 6h 零 Token 巡检，并按需接入零配置每轮与外部 MCP。</p>
+      <span class="jtbd-go">四层知识与 Wiki 指南 ›</span>
     </a>
     <a class="jtbd" href="settings.html">
       <span class="jtbd-tag mono">REFERENCE · AUTO-SYNCED</span>
@@ -1549,15 +1691,17 @@ ${THEME_HEAD_SNIPPET}
 .meta-r { display: flex; align-items: center; gap: 14px; }
 .mob-menu-btn { display: none; }
 
-/* Stripe / Apple Reading Typography */
+/* Stripe / Apple Reading Typography (modern-web-guidance: improve-text-layout-and-legibility) */
 .prose { max-width: 74ch; min-width: 0; }
+.prose h1, .prose h2, .prose h3, .prose h4 { text-wrap: balance; }
 .prose h1 { font-size: clamp(28px, 3.4vw, 36px); font-weight: 750; letter-spacing: -0.035em; line-height: 1.18; margin-bottom: 20px; }
 .prose h2 { font-size: 22px; font-weight: 700; letter-spacing: -0.025em; margin: 44px 0 14px; padding-top: 22px; border-top: 1px solid var(--border); scroll-margin-top: 80px; }
 .prose h3 { font-size: 17px; font-weight: 650; margin: 26px 0 9px; scroll-margin-top: 80px; }
 .prose h4 { font-size: 15px; font-weight: 650; margin: 18px 0 6px; }
-.prose p { margin: 12px 0; color: var(--ink-2); font-size: 15px; line-height: 1.78; }
+.prose p { margin: 12px 0; color: var(--ink-2); font-size: 15px; line-height: 1.78; text-wrap: pretty; }
 .prose ul, .prose ol { margin: 12px 0 18px 22px; color: var(--ink-2); font-size: 15px; line-height: 1.76; }
-.prose li { margin: 6px 0; }
+.prose li { margin: 6px 0; text-wrap: pretty; }
+.prose blockquote { text-wrap: pretty; }
 .prose code { font-family: var(--font-mono); font-size: 0.85em; padding: 2px 6px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border); color: var(--ink); overflow-wrap: break-word; word-break: normal; }
 .prose pre code { background: transparent; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
 .prose hr { border: 0; border-top: 1px solid var(--border); margin: 32px 0; }
@@ -1719,7 +1863,7 @@ for (let i = 0; i < DOC_PAGES.length; i++) {
     group: spec.group,
     title: spec.title,
     excerpt,
-    text: raw.slice(0, 6000),
+    text: raw.replace(/<!--[\s\S]*?-->/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 48000),
   });
 }
 writeFileSync(join(OUT, 'search-index.json'), JSON.stringify(searchIndex), 'utf8');

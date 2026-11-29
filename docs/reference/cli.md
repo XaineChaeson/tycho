@@ -22,6 +22,8 @@
 | `TYCHO_RELEASE_URL` | 安装器 / 更新 | 自定义 `tycho.tar.gz` 下载地址 |
 | `TYCHO_NODE_DIST_URL` | 安装器 | 自定义 Node 24 二进制镜像（校验值仍从 nodejs.org 核验） |
 | `TYCHO_KNOWLEDGE_TOKEN` | Knowledge MCP | `tycho knowledge-mcp` 使用的知识访问令牌 |
+| `TYCHO_KNOWLEDGE_TOKEN_FILE` | Knowledge MCP | 从只读权限文件（`0o600`）读取知识访问令牌；执行器每轮自动注入内置 MCP 时使用，避免令牌出现在命令行参数中 |
+| `TYCHO_KNOWLEDGE_URL` | Knowledge MCP | 可选，覆盖 `tycho knowledge-mcp` 连接的主机或节点服务地址 |
 
 ## 主命令（`tycho help`）
 

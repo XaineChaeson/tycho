@@ -10,10 +10,10 @@
 | [5 分钟快速上手](guide/quickstart.md) | 安装、登录控制台、接入本机节点到跑通首条任务 |
 | [部署拓扑与公网云服务器](guide/remote-access.md) | 公网 VPS + Nginx HTTPS、Tailscale、NAT 反向隧道（含 WSS `:443`） |
 | [核心架构与安全边界](guide/architecture.md) | SQLite 账本、项目总控、主动外连节点与真实信任边界 |
-| [账号池、档位与执行机器](guide/accounts-and-nodes.md) | 集中托管 vs 单机登录、固定三档、额度自动切号与多机 CLI 升级 |
+| [账号池、档位与执行机器](guide/accounts-and-nodes.md) | 集中托管 vs 单机登录、固定三档、P1/P2 路由派发、统一剩余额度与多机 CLI 升级 |
 | [扩展与插件开发指南](guide/extensibility.md) | 自定义 IM 双向签名协议、HMAC Webhook、额度探针插件与主题包 |
 | [IM 通道与事件触发器](guide/channels-and-triggers.md) | 企微、个人微信、飞书、Cron、内部生命周期事件与播报群 |
-| [知识库、技能分发与 MCP](guide/knowledge-and-skills.md) | 账本知识、多节点 `SKILL.md` 自动镜像与外部 Knowledge MCP |
+| [知识库、领域 Wiki、技能分发与 MCP](guide/knowledge-and-skills.md) | L1 账本规则与 FTS5、L2 GitHub 领域 Wiki 与 Host 巡检、L3 跨项目协作、技能镜像与零配置 MCP |
 | [多端客户端与手机 PWA](clients.md) | 3.6 MB Win/macOS/Linux 桌面薄壳与 iOS/Android 全屏 PWA |
 | [生产运维手册](guide/operations.md) | 开机自启、自动备份与恢复、安全升级回退、双实例隔离 |
 
