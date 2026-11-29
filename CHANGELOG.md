@@ -5,6 +5,13 @@ All notable changes to Tycho are documented in this file.
 > **Versioning note**:
 > - **Unified Mainline Releases** use a single `v<major>.<minor>.<patch>` tag stream (e.g., `v0.2.29`), bundling both the Host/Node Server archive (`tycho.tar.gz`) and all cross-platform Desktop Thin-Shell installers. When `desktop/` is unchanged, CI verifies and carries forward the existing Desktop binaries transparently without triggering unnecessary desktop reinstall prompts.
 
+## [0.2.30] - 2026-11-30
+
+### Highlights (Legacy Desktop Client Seamless Upgrade Bridge via Host `/api/desktop/latest`)
+- **Host-Proxied Unified Desktop Update Bridge**:
+  - Upgraded `service/host-update.ts` (`desktopLatestManifest()` & `resolveDesktopDownload()`) and `service/http.ts` (`GET /api/desktop/latest` & `GET /api/desktop/download/:name`) so unified `v*` GitHub Release desktop binaries and verified SHA-256 digests are automatically bridged through the Host (with on-demand verified caching under `<TYCHO_DATA>/desktop-releases/cache/`).
+  - Enables all existing `v0.2.0`–`v0.2.3` desktop clients (which only searched `app-v*` tags directly on GitHub) and intranet clients to discover and 1-click upgrade smoothly to Desktop Shell `v0.2.4` via their connected Host without manual download.
+
 ## [0.2.29] - 2026-11-30
 
 ### Highlights (Unified Version & Update Center + Single Mainline Release Pipeline — Ledger 53, Zero Migration)

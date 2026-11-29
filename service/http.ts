@@ -448,7 +448,8 @@ export interface HttpOptions {
   // Multi-machine CLI fleet updater (version drift check, idle-safe updates, scheduled policy).
   executorUpdates?: Pick<ExecutorUpdates, 'status' | 'refreshUpstream' | 'triggerUpdate' | 'setPolicy'>;
   // Host automatic update check and safe one-click upgrade from GitHub Releases.
-  hostUpdate?: Pick<HostUpdateService, 'status' | 'checkNow' | 'applyUpdate'>;
+  hostUpdate?: Pick<HostUpdateService, 'status' | 'checkNow' | 'applyUpdate'>
+    & Partial<Pick<HostUpdateService, 'desktopLatestManifest' | 'resolveDesktopDownload'>>;
   // Self-configuration proposal & safe-tuning engine (project & global operational settings).
   configProposals?: ConfigProposals;
   // Ephemeral read-only Side Ask runner for clarifying questions without mutating ledger history.
@@ -4180,99 +4181,115 @@ export function createHttp(options: HttpOptions) {
     return base ? join(base, 'desktop-releases') : null;
   }
 
-  function desktopLatest({ response, url }: Asked): void {
+  async function desktopLatest({ response, url }: Asked): Promise<void> {
+    const platform = url.searchParams.get('platform')?.trim() || '';
+    const arch = url.searchParams.get('arch')?.trim() || '';
+    const key = platform && arch ? `${platform}-${arch}` : platform;
     const dir = desktopReleasesDir();
-    if (!dir) {
-      sendJson(response, 200, { version: null });
-      return;
-    }
-    const manifestPath = join(dir, 'latest.json');
-    if (!existsSync(manifestPath)) {
-      sendJson(response, 200, { version: null });
-      return;
-    }
-    try {
-      const raw = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
-        version?: unknown;
-        published_at?: unknown;
-        notes?: unknown;
-        platforms?: Record<string, { filename?: unknown; sha256?: unknown; size?: unknown; installer_filename?: unknown; installer_sha256?: unknown }>;
-      };
-      const version = typeof raw.version === 'string' && raw.version.trim() ? raw.version.trim() : null;
-      if (!version || !raw.platforms || typeof raw.platforms !== 'object') {
-        sendJson(response, 200, { version: null });
-        return;
-      }
-      const platform = url.searchParams.get('platform')?.trim() || '';
-      const arch = url.searchParams.get('arch')?.trim() || '';
-      const key = platform && arch ? `${platform}-${arch}` : platform;
-      const picked = key ? raw.platforms[key] : undefined;
-      const safeArtifact = (entry: { filename?: unknown; sha256?: unknown; size?: unknown; installer_filename?: unknown; installer_sha256?: unknown } | undefined) => {
-        if (!entry || typeof entry.filename !== 'string' || !nameIsSafe(entry.filename)) return null;
-        const sha256 = typeof entry.sha256 === 'string' && /^[0-9a-fA-F]{64}$/.test(entry.sha256) ? entry.sha256.toLowerCase() : null;
-        if (!sha256 || !existsSync(join(dir, entry.filename))) return null;
-        const installerFilename = typeof entry.installer_filename === 'string' && nameIsSafe(entry.installer_filename) && existsSync(join(dir, entry.installer_filename))
-          ? entry.installer_filename
-          : null;
-        const installerSha256 = installerFilename && typeof entry.installer_sha256 === 'string' && /^[0-9a-fA-F]{64}$/.test(entry.installer_sha256)
-          ? entry.installer_sha256.toLowerCase()
-          : null;
-        return {
-          filename: entry.filename,
-          sha256,
-          size: typeof entry.size === 'number' && Number.isFinite(entry.size) ? entry.size : statSync(join(dir, entry.filename)).size,
-          url: `/api/desktop/download/${encodeURIComponent(entry.filename)}`,
-          ...(installerFilename && installerSha256 ? {
-            installer_filename: installerFilename,
-            installer_sha256: installerSha256,
-            installer_url: `/api/desktop/download/${encodeURIComponent(installerFilename)}`,
-          } : {}),
+    const manifestPath = dir ? join(dir, 'latest.json') : null;
+    if (dir && manifestPath && existsSync(manifestPath)) {
+      try {
+        const raw = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+          version?: unknown;
+          published_at?: unknown;
+          notes?: unknown;
+          platforms?: Record<string, { filename?: unknown; sha256?: unknown; size?: unknown; installer_filename?: unknown; installer_sha256?: unknown }>;
         };
-      };
-      const artifact = key ? safeArtifact(picked) : null;
-      const platforms = Object.fromEntries(
-        Object.entries(raw.platforms)
-          .map(([k, v]) => [k, safeArtifact(v)] as const)
-          .filter(([, v]) => v !== null),
-      );
-      sendJson(response, 200, {
-        version,
-        published_at: typeof raw.published_at === 'string' ? raw.published_at : null,
-        notes: typeof raw.notes === 'string' ? raw.notes : null,
-        ...(key ? { artifact } : {}),
-        platforms,
-      });
-    } catch {
-      sendJson(response, 200, { version: null });
+        const version = typeof raw.version === 'string' && raw.version.trim() ? raw.version.trim() : null;
+        if (version && raw.platforms && typeof raw.platforms === 'object') {
+          const picked = key ? raw.platforms[key] : undefined;
+          const safeArtifact = (entry: { filename?: unknown; sha256?: unknown; size?: unknown; installer_filename?: unknown; installer_sha256?: unknown } | undefined) => {
+            if (!entry || typeof entry.filename !== 'string' || !nameIsSafe(entry.filename)) return null;
+            const sha256 = typeof entry.sha256 === 'string' && /^[0-9a-fA-F]{64}$/.test(entry.sha256) ? entry.sha256.toLowerCase() : null;
+            if (!sha256 || !existsSync(join(dir, entry.filename))) return null;
+            const installerFilename = typeof entry.installer_filename === 'string' && nameIsSafe(entry.installer_filename) && existsSync(join(dir, entry.installer_filename))
+              ? entry.installer_filename
+              : null;
+            const installerSha256 = installerFilename && typeof entry.installer_sha256 === 'string' && /^[0-9a-fA-F]{64}$/.test(entry.installer_sha256)
+              ? entry.installer_sha256.toLowerCase()
+              : null;
+            return {
+              filename: entry.filename,
+              sha256,
+              size: typeof entry.size === 'number' && Number.isFinite(entry.size) ? entry.size : statSync(join(dir, entry.filename)).size,
+              url: `/api/desktop/download/${encodeURIComponent(entry.filename)}`,
+              ...(installerFilename && installerSha256 ? {
+                installer_filename: installerFilename,
+                installer_sha256: installerSha256,
+                installer_url: `/api/desktop/download/${encodeURIComponent(installerFilename)}`,
+              } : {}),
+            };
+          };
+          const artifact = key ? safeArtifact(picked) : null;
+          const platforms = Object.fromEntries(
+            Object.entries(raw.platforms)
+              .map(([k, v]) => [k, safeArtifact(v)] as const)
+              .filter(([, v]) => v !== null),
+          );
+          sendJson(response, 200, {
+            version,
+            published_at: typeof raw.published_at === 'string' ? raw.published_at : null,
+            notes: typeof raw.notes === 'string' ? raw.notes : null,
+            ...(key ? { artifact } : {}),
+            platforms,
+          });
+          return;
+        }
+      } catch {
+        // Fall through to unified Host release bridge below.
+      }
     }
+    // Bridge unified GitHub Release desktop binaries through Host so legacy `v0.2.0`–`v0.2.3`
+    // desktop clients and intranet clients receive verified same-origin desktop updates.
+    if (options.hostUpdate?.desktopLatestManifest) {
+      try {
+        const bridged = await options.hostUpdate.desktopLatestManifest(key || undefined);
+        if (bridged) {
+          sendJson(response, 200, bridged);
+          return;
+        }
+      } catch {
+        // Return version: null on transient upstream error.
+      }
+    }
+    sendJson(response, 200, { version: null });
   }
 
-  function desktopDownload({ response, params }: Asked): void {
+  async function desktopDownload({ response, params }: Asked): Promise<void> {
     const dir = desktopReleasesDir();
     const rawName = params[0] ?? '';
     let name: string;
     try { name = decodeURIComponent(rawName); } catch { throw new HttpError(400, '无效的文件名'); }
-    if (!dir || !nameIsSafe(name) || !/\.(exe|dmg|AppImage|deb)$/i.test(name)) {
+    if (!nameIsSafe(name) || !/\.(exe|dmg|AppImage|deb)$/i.test(name)) {
       throw new HttpError(404, '未找到桌面端安装包');
     }
-    // Allowlist strictly against artifacts registered in latest.json so stray files in the
-    // release directory are never exposed anonymously.
-    const manifestPath = join(dir, 'latest.json');
-    if (!existsSync(manifestPath)) throw new HttpError(404, '未找到桌面端安装包');
-    const registered = new Set<string>();
-    try {
-      const raw = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
-        platforms?: Record<string, { filename?: unknown; installer_filename?: unknown }>;
-      };
-      for (const entry of Object.values(raw.platforms ?? {})) {
-        if (typeof entry?.filename === 'string' && nameIsSafe(entry.filename)) registered.add(entry.filename);
-        if (typeof entry?.installer_filename === 'string' && nameIsSafe(entry.installer_filename)) registered.add(entry.installer_filename);
+
+    let filePath: string | null = null;
+    // 1. Prefer locally hosted desktop-releases/latest.json artifacts when explicitly registered.
+    if (dir) {
+      const manifestPath = join(dir, 'latest.json');
+      if (existsSync(manifestPath)) {
+        try {
+          const raw = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+            platforms?: Record<string, { filename?: unknown; installer_filename?: unknown }>;
+          };
+          const registered = new Set<string>();
+          for (const entry of Object.values(raw.platforms ?? {})) {
+            if (typeof entry?.filename === 'string' && nameIsSafe(entry.filename)) registered.add(entry.filename);
+            if (typeof entry?.installer_filename === 'string' && nameIsSafe(entry.installer_filename)) registered.add(entry.installer_filename);
+          }
+          if (registered.has(name)) filePath = join(dir, name);
+        } catch {
+          // Fall through to bridged unified release cache.
+        }
       }
-    } catch {
-      throw new HttpError(404, '未找到桌面端安装包');
     }
-    if (!registered.has(name)) throw new HttpError(404, '未找到桌面端安装包');
-    const filePath = join(dir, name);
+    // 2. Otherwise download, SHA-256 verify, and cache from the unified GitHub Release.
+    if (!filePath && options.hostUpdate?.resolveDesktopDownload) {
+      filePath = await options.hostUpdate.resolveDesktopDownload(name);
+    }
+    if (!filePath) throw new HttpError(404, '未找到桌面端安装包');
+
     let st: ReturnType<typeof lstatSync>;
     try {
       st = lstatSync(filePath);

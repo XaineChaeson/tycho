@@ -257,3 +257,74 @@ test('pickLatestDesktopRelease extracts shell_version from unified v* releases w
   assert.equal(legacyOnly.release_tag, 'app-v0.2.2');
   assert.equal(legacyOnly.assets.windows_setup?.name, 'Tycho-0.2.2-windows-x64-setup.exe');
 });
+
+test('desktopLatestManifest and resolveDesktopDownload bridge unified v* desktop binaries with SHA-256 verification and caching', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'tycho-desktop-bridge-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const exeBytes = Buffer.from('mock-windows-portable-exe-0.2.4');
+  const exeSha = createHash('sha256').update(exeBytes).digest('hex');
+  const setupBytes = Buffer.from('mock-windows-setup-exe-0.2.4');
+  const setupSha = createHash('sha256').update(setupBytes).digest('hex');
+  let downloadHits = 0;
+
+  const fetchMock: typeof fetch = (async (url) => {
+    const href = String(url);
+    if (href.includes('/releases')) {
+      return new Response(JSON.stringify([
+        {
+          tag_name: 'v0.2.29',
+          draft: false,
+          prerelease: false,
+          published_at: '2026-11-30T01:00:00Z',
+          html_url: 'https://github.com/XaineChaeson/tycho/releases/tag/v0.2.29',
+          body: 'Unified v0.2.29 release',
+          assets: [
+            { name: 'tycho.tar.gz', browser_download_url: 'https://example.invalid/v0.2.29/tycho.tar.gz', size: 9_000_000, digest: `sha256:${'a'.repeat(64)}` },
+            { name: 'Tycho-0.2.4-windows-x64-portable.exe', browser_download_url: 'https://example.invalid/v0.2.29/portable.exe', size: exeBytes.length },
+            { name: 'Tycho-0.2.4-windows-x64-setup.exe', browser_download_url: 'https://example.invalid/v0.2.29/setup.exe', size: setupBytes.length },
+            { name: 'SHA256SUMS.txt', browser_download_url: 'https://example.invalid/v0.2.29/SHA256SUMS.txt', size: 256 },
+          ],
+        },
+      ]), { status: 200 });
+    }
+    if (href.endsWith('/SHA256SUMS.txt')) {
+      return new Response(`${exeSha}  Tycho-0.2.4-windows-x64-portable.exe\n${setupSha}  Tycho-0.2.4-windows-x64-setup.exe\n`, { status: 200 });
+    }
+    if (href.endsWith('/portable.exe')) {
+      downloadHits += 1;
+      return new Response(exeBytes, { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  }) as typeof fetch;
+
+  const service = createHostUpdateService({
+    dataDir: root,
+    programDir: root,
+    currentVersion: () => '0.2.29',
+    intervalMs: () => 0,
+    fetchFn: fetchMock,
+    startUpgrade: () => null,
+    log: () => {},
+  });
+
+  const manifest = await service.desktopLatestManifest('windows-x64');
+  assert.ok(manifest);
+  assert.equal(manifest.version, '0.2.4');
+  assert.equal(manifest.artifact?.filename, 'Tycho-0.2.4-windows-x64-portable.exe');
+  assert.equal(manifest.artifact?.sha256, exeSha);
+  assert.equal(manifest.artifact?.url, '/api/desktop/download/Tycho-0.2.4-windows-x64-portable.exe');
+  assert.equal(manifest.artifact?.installer_filename, 'Tycho-0.2.4-windows-x64-setup.exe');
+  assert.equal(manifest.artifact?.installer_sha256, setupSha);
+
+  // Unregistered files are strictly refused
+  assert.equal(await service.resolveDesktopDownload('evil.exe'), null);
+
+  // First download fetches, verifies SHA-256, and caches; second call is a local cache hit
+  const firstPath = await service.resolveDesktopDownload('Tycho-0.2.4-windows-x64-portable.exe');
+  assert.ok(firstPath);
+  assert.equal(downloadHits, 1);
+  const secondPath = await service.resolveDesktopDownload('Tycho-0.2.4-windows-x64-portable.exe');
+  assert.equal(secondPath, firstPath);
+  assert.equal(downloadHits, 1);
+});

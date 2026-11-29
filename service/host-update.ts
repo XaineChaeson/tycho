@@ -80,6 +80,7 @@ export interface DesktopAssetSummary {
   name: string;
   url: string;
   bytes: number;
+  sha256?: string | null;
 }
 
 export interface DesktopReleaseSummary {
@@ -87,6 +88,8 @@ export interface DesktopReleaseSummary {
   release_tag: string;
   release_url: string | null;
   published_at: string | null;
+  notes?: string | null;
+  checksums_url?: string | null;
   assets: {
     windows_portable?: DesktopAssetSummary;
     windows_setup?: DesktopAssetSummary;
@@ -94,6 +97,24 @@ export interface DesktopReleaseSummary {
     linux_appimage?: DesktopAssetSummary;
     linux_deb?: DesktopAssetSummary;
   };
+}
+
+export interface DesktopHostArtifact {
+  filename: string;
+  sha256: string;
+  size: number;
+  url: string;
+  installer_filename?: string;
+  installer_sha256?: string;
+  installer_url?: string;
+}
+
+export interface DesktopHostLatestManifest {
+  version: string;
+  published_at: string | null;
+  notes: string | null;
+  artifact?: DesktopHostArtifact | null;
+  platforms: Record<string, DesktopHostArtifact>;
 }
 
 export interface HostUpdateStatus {
@@ -243,6 +264,7 @@ export function pickLatestDesktopRelease(releases: readonly GitHubReleaseApiItem
         name: asset.name.trim(),
         url: asset.browser_download_url,
         bytes: typeof asset.size === 'number' && Number.isFinite(asset.size) ? asset.size : 0,
+        sha256: digestSha256(asset.digest),
       };
       let matched = false;
       if (suffix === 'windows-x64-portable.exe') { assets.windows_portable = entry; matched = true; }
@@ -256,12 +278,19 @@ export function pickLatestDesktopRelease(releases: readonly GitHubReleaseApiItem
     const resolvedShell = shellVersion ?? legacyMatch?.[1] ?? null;
     if (!resolvedShell) continue;
 
+    const checksums = rawAssets.find((asset) => (
+      (asset?.name === 'SHA256SUMS.txt' || asset?.name === 'SHA256SUMS')
+      && typeof asset.browser_download_url === 'string'
+    ));
+
     candidates.push({
       summary: {
         shell_version: resolvedShell,
         release_tag: item.tag_name,
         release_url: typeof item.html_url === 'string' ? item.html_url : null,
         published_at: typeof item.published_at === 'string' ? item.published_at : null,
+        notes: typeof item.body === 'string' ? item.body.trim() : null,
+        checksums_url: typeof checksums?.browser_download_url === 'string' ? checksums.browser_download_url : null,
         assets,
       },
       unified: serverVersion !== null,
@@ -492,7 +521,29 @@ export function createHostUpdateService(options: HostUpdateOptions) {
         throw new Error('GitHub Releases 返回格式异常');
       }
       const picked = pickLatestStableServerRelease(items);
-      desktop = pickLatestDesktopRelease(items);
+      const pickedDesktop = pickLatestDesktopRelease(items);
+      if (pickedDesktop) {
+        const missingSha = Object.values(pickedDesktop.assets).some((a) => a && !a.sha256);
+        if (missingSha && pickedDesktop.checksums_url) {
+          try {
+            const sumsResp = await fetchFn(pickedDesktop.checksums_url, {
+              headers: { 'User-Agent': `tycho-host-updater/${options.currentVersion()}` },
+              signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+            });
+            if (sumsResp.ok) {
+              const sumsText = await sumsResp.text();
+              for (const asset of Object.values(pickedDesktop.assets)) {
+                if (asset && !asset.sha256) {
+                  asset.sha256 = parseSha256Sums(sumsText, asset.name);
+                }
+              }
+            }
+          } catch {
+            // Keep partial digests; unresolved assets are excluded from /api/desktop/latest.
+          }
+        }
+      }
+      desktop = pickedDesktop;
       if (picked) {
         if (!picked.sha256 && picked.checksums_url) {
           try {
@@ -724,10 +775,123 @@ export function createHostUpdateService(options: HostUpdateOptions) {
     }
   }
 
+  const inFlightDesktopDownloads = new Map<string, Promise<string>>();
+
+  function desktopCacheDir(): string {
+    return join(options.dataDir, 'desktop-releases', 'cache');
+  }
+
+  function buildDesktopPlatformEntry(
+    primary: DesktopAssetSummary | undefined,
+    installer?: DesktopAssetSummary,
+  ): DesktopHostArtifact | null {
+    if (!primary || !primary.sha256 || !SHA256_HEX_RE.test(primary.sha256)) return null;
+    const hasInstaller = Boolean(installer && installer.sha256 && SHA256_HEX_RE.test(installer.sha256));
+    return {
+      filename: primary.name,
+      sha256: primary.sha256.toLowerCase(),
+      size: primary.bytes,
+      url: `/api/desktop/download/${encodeURIComponent(primary.name)}`,
+      ...(hasInstaller && installer ? {
+        installer_filename: installer.name,
+        installer_sha256: installer.sha256!.toLowerCase(),
+        installer_url: `/api/desktop/download/${encodeURIComponent(installer.name)}`,
+      } : {}),
+    };
+  }
+
+  // Synthesize the Host `/api/desktop/latest` manifest from the unified GitHub Release so legacy
+  // desktop clients (`v0.2.0`–`v0.2.3`, which only filter `app-v*` on GitHub directly) and
+  // intranet clients seamlessly discover and 1-click upgrade to the unified desktop shell.
+  async function desktopLatestManifest(platformKey?: string): Promise<DesktopHostLatestManifest | null> {
+    if (!desktop && !lastCheckedAt) {
+      await checkNow().catch(() => undefined);
+    }
+    if (!desktop) return null;
+    const platforms: Record<string, DesktopHostArtifact> = {};
+    const win = buildDesktopPlatformEntry(desktop.assets.windows_portable, desktop.assets.windows_setup);
+    if (win) platforms['windows-x64'] = win;
+    const mac = buildDesktopPlatformEntry(desktop.assets.macos_dmg);
+    if (mac) platforms['macos-universal'] = mac;
+    const lin = buildDesktopPlatformEntry(desktop.assets.linux_appimage, desktop.assets.linux_deb);
+    if (lin) platforms['linux-x86_64'] = lin;
+    if (Object.keys(platforms).length === 0) return null;
+    return {
+      version: desktop.shell_version,
+      published_at: desktop.published_at,
+      notes: desktop.notes ?? null,
+      ...(platformKey ? { artifact: platforms[platformKey] ?? null } : {}),
+      platforms,
+    };
+  }
+
+  // On-demand, SHA-256-verified cache proxy for `/api/desktop/download/:name`, strictly allowlisted
+  // to desktop installer filenames published in the current unified Release.
+  async function resolveDesktopDownload(filename: string): Promise<string | null> {
+    if (!desktop && !lastCheckedAt) {
+      await checkNow().catch(() => undefined);
+    }
+    if (!desktop) return null;
+    const matched = Object.values(desktop.assets).find((a) => a && a.name === filename);
+    if (!matched || !matched.sha256 || !SHA256_HEX_RE.test(matched.sha256)) return null;
+    const expectedSha = matched.sha256.toLowerCase();
+    const cacheDir = desktopCacheDir();
+    mkdirSync(cacheDir, { recursive: true });
+    const targetPath = join(cacheDir, matched.name);
+    if (existsSync(targetPath)) {
+      try {
+        if (sha256File(targetPath) === expectedSha) return targetPath;
+      } catch { /* redownload */ }
+      try { rmSync(targetPath, { force: true }); } catch { /* best effort */ }
+    }
+    const existing = inFlightDesktopDownloads.get(matched.name);
+    if (existing) return existing;
+
+    const job = (async () => {
+      const partPath = `${targetPath}.${process.pid}.${Date.now()}.part`;
+      try {
+        const resp = await fetchFn(matched.url, {
+          headers: { 'User-Agent': `tycho-host-updater/${options.currentVersion()}` },
+          signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+        });
+        if (!resp.ok) throw new Error(`下载桌面安装包失败（HTTP ${resp.status}）`);
+        const buf = Buffer.from(await resp.arrayBuffer());
+        const actualSha = createHash('sha256').update(buf).digest('hex');
+        if (actualSha !== expectedSha) {
+          throw new Error(`桌面安装包 SHA-256 校验不匹配（期望 ${expectedSha.slice(0, 12)}…，实际 ${actualSha.slice(0, 12)}…）`);
+        }
+        writeFileSync(partPath, buf);
+        renameSync(partPath, targetPath);
+        // Prune cached installers from older desktop shell versions.
+        const keepNames = new Set(Object.values(desktop?.assets ?? {}).map((a) => a?.name).filter(Boolean));
+        try {
+          for (const entry of readdirSync(cacheDir)) {
+            if (!keepNames.has(entry) && !entry.endsWith('.part')) {
+              rmSync(join(cacheDir, entry), { force: true });
+            }
+          }
+        } catch { /* best effort */ }
+        return targetPath;
+      } catch (err) {
+        try { rmSync(partPath, { force: true }); } catch { /* best effort */ }
+        throw err;
+      }
+    })();
+
+    inFlightDesktopDownloads.set(matched.name, job);
+    try {
+      return await job;
+    } finally {
+      inFlightDesktopDownloads.delete(matched.name);
+    }
+  }
+
   return {
     status,
     checkNow,
     applyUpdate,
+    desktopLatestManifest,
+    resolveDesktopDownload,
     start,
     reschedule,
     stop,
