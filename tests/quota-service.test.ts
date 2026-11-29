@@ -142,7 +142,7 @@ test('the ceiling is saved and cleared from the console, and the dispatcher goes
   for (const bad of [0, -1, 1.5, 'two']) {
     const refused = await put('/api/accounts/t1', { ...body, max_runs: bad });
     assert.equal(refused.status, 400);
-    assert.match((await json(refused)).error, /同时最多几轮执行应为正整数/);
+    assert.match((await json(refused)).error, /最大并行会话数应为正整数/);
   }
   const saved = await put('/api/accounts/t1', { ...body, max_runs: 1 });
   assert.equal(saved.status, 200);

@@ -5340,6 +5340,25 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return parseDispatchSlots(row?.value_json);
     },
 
+    readConfigProposalsJson(): string | null {
+      const row = db.get<{ value_json: string }>('SELECT value_json FROM setting WHERE key = ?', 'config_proposals_v1');
+      return row?.value_json ?? null;
+    },
+
+    writeConfigProposalsJson(valueJson: string): void {
+      write(() => {
+        db.run(
+          `INSERT INTO setting (id, created_at, key, value_json) VALUES (?, ?, ?, ?)
+           ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json`,
+          ulid(),
+          nowIso(),
+          'config_proposals_v1',
+          valueJson,
+        );
+        db.noteNews();
+      });
+    },
+
     executorAutoUpdatePolicy(): ExecutorAutoUpdatePolicy {
       const row = db.get<{ value_json: string }>('SELECT value_json FROM setting WHERE key = ?', EXECUTOR_AUTO_UPDATE_SETTING_KEY);
       return parseExecutorAutoUpdatePolicy(row?.value_json);
@@ -6629,6 +6648,36 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
+    // Update only `max_runs` (maximum concurrent sessions) for either a centralized account
+    // or a machine login, without touching tiers, credentials, or route settings.
+    setLoginMaxRuns(loginId: string, maxRuns: number | null, ctx: Ctx): { login_id: string; kind: 'account' | 'machine'; max_runs: number | null; previous: number | null } {
+      if (maxRuns !== null && (!Number.isInteger(maxRuns) || maxRuns < 1 || maxRuns > 64)) {
+        throw new InputError('最大并行会话数需要为 1 到 64 的整数，或填 null 表示不限');
+      }
+      return write(() => {
+        const at = nowIso();
+        const acct = db.get<AccountRow>('SELECT * FROM account WHERE id = ?', loginId);
+        if (acct) {
+          const previous = acct.max_runs;
+          if (previous !== maxRuns) {
+            db.run('UPDATE account SET updated_at = ?, max_runs = ? WHERE id = ?', at, maxRuns, loginId);
+            writeChange(db, 'account.update', ctx, {}, { account_id: loginId, changed: { max_runs: { from: previous, to: maxRuns } } });
+          }
+          return { login_id: loginId, kind: 'account', max_runs: maxRuns, previous };
+        }
+        const ml = db.get<MachineLoginRow>('SELECT * FROM machine_login WHERE id = ?', loginId);
+        if (ml) {
+          const previous = ml.max_runs;
+          if (previous !== maxRuns) {
+            db.run('UPDATE machine_login SET updated_at = ?, max_runs = ? WHERE id = ?', at, maxRuns, loginId);
+            writeChange(db, 'machine_login.update', ctx, {}, { login_id: loginId, changed: { max_runs: { from: previous, to: maxRuns } } });
+          }
+          return { login_id: loginId, kind: 'machine', max_runs: maxRuns, previous };
+        }
+        throw new InputError(`找不到这个登录：${loginId}`);
+      });
+    },
+
     // A machine reported, in this registration, that one of its executors is signed in, and the
     // owner has not set that login up here (docs/design/accounts-machines-decoupled.md "机器
     // 自己的登录什么时候能用"): the login is written with the tiers its adapter declares, so it
@@ -7563,7 +7612,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
     // What the owner did that is not a row of its own. The act is recorded; a Secret is not.
     noteAction(
-      action: 'router.restart' | 'wecom.secret_set' | 'task.integrate' | 'release.launch',
+      action: 'router.restart' | 'wecom.secret_set' | 'task.integrate' | 'release.launch' | 'config.proposal',
       ctx: Ctx,
       refs: { taskId?: string; runId?: string } = {},
       detail?: unknown,

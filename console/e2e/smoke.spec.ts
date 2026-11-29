@@ -424,8 +424,7 @@ test('the machines page says how a machine joins, keeps a note on one, and sets 
   const own = page.getByRole('region', { name: '机器 h1' }).getByRole('group', { name: 'h1 上的 claude 登录' });
   await own.getByRole('button', { name: '修改' }).click();
   const editor = page.getByRole('dialog', { name: 'h1 上的 claude 登录' });
-  await editor.getByText('更多设置').click();
-  await editor.getByRole('textbox', { name: '同时最多几轮执行' }).fill('2');
+  await editor.getByRole('textbox', { name: '最大并行会话数' }).fill('2');
   await editor.getByRole('button', { name: '保存' }).click();
   await expect(editor).toHaveCount(0);
   await expect(own.getByRole('alert')).toHaveCount(0);
@@ -433,8 +432,7 @@ test('the machines page says how a machine joins, keeps a note on one, and sets 
   await page.reload();
   await page.getByRole('region', { name: '机器 h1' }).getByRole('group', { name: 'h1 上的 claude 登录' }).getByRole('button', { name: '修改' }).click();
   const again = page.getByRole('dialog', { name: 'h1 上的 claude 登录' });
-  await again.getByText('更多设置').click();
-  await expect(again.getByRole('textbox', { name: '同时最多几轮执行' })).toHaveValue('2');
+  await expect(again.getByRole('textbox', { name: '最大并行会话数' })).toHaveValue('2');
   await again.getByRole('button', { name: '取消' }).click();
   await expect(again).toHaveCount(0);
 });

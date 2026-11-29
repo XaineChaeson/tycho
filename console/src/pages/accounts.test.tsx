@@ -253,7 +253,7 @@ test('adding an account posts its token once and no name, the form in pairs and 
   p.type(ADD, 'API 密钥', 'new-private-token');
   p.type(ADD, '档位', 'decide=<模型乙>@high\nexecute=<模型甲>');
   p.type(ADD, '权限模式', 'plan');
-  p.type(ADD, '单次执行时限', '90');
+  p.type(ADD, '单轮最大执行时长', '90');
   await p.submit(ADD);
   // Read again after it: the list is the service's.
   await waitFor(() => expect(executorOf(p, SERVICE_NAMED)).toHaveTextContent('claude'));
@@ -348,17 +348,17 @@ test('an executor that declares no tier form is its raw text only', async () => 
 
 test('a save the service refuses keeps the form and shows the reason, through the page\'s own refresh', async () => {
   const list = numbered();
-  const p = await accountsApp(() => { throw refusal('单次执行时限 -5 不能用：要是正数', 400); }, list.read);
+  const p = await accountsApp(() => { throw refusal('单轮最大执行时长 -5 不能用：要是正数', 400); }, list.read);
   await p.click('gpu', '修改');
-  p.type('gpu', '单次执行时限', '-5');
+  p.type('gpu', '单轮最大执行时长', '-5');
   await p.submit('gpu');
   await within(p.form('gpu')!).findByRole('alert');
   for (const [index, round] of ['保存被拒之后', '页面自己重读之后'].entries()) {
-    expect(within(p.form('gpu')!).getByRole('alert'), round).toHaveTextContent(/单次执行时限 -5 不能用/);
+    expect(within(p.form('gpu')!).getByRole('alert'), round).toHaveTextContent(/单轮最大执行时长 -5 不能用/);
     selectAccount('cx');
     expect(p.target('cx'), round).not.toHaveTextContent(/不能用/);
     selectAccount('gpu');
-    expect(p.control('gpu', '单次执行时限'), round).toHaveValue('-5');
+    expect(p.control('gpu', '单轮最大执行时长'), round).toHaveValue('-5');
     expect(p.button('gpu', '保存'), round).toBeEnabled();
     const before = p.listReads();
     await p.reread();
@@ -369,14 +369,14 @@ test('a save the service refuses keeps the form and shows the reason, through th
 });
 
 test('a time limit that cannot be read goes as typed, for the service to refuse in its own words', async () => {
-  const p = await accountsApp(() => { throw refusal('单次执行时限应为正整数', 400); });
+  const p = await accountsApp(() => { throw refusal('单轮最大执行时长应为正整数', 400); });
   selectAccount('cx');
   await p.click('cx', '修改');
-  p.type('cx', '单次执行时限', 'abc');
+  p.type('cx', '单轮最大执行时长', 'abc');
   await p.submit('cx');
   await within(p.form('cx')!).findByRole('alert');
   expect(p.calls.at(-1)!.body).toEqual({ name: 'cx', executor: 'claude', tiers: CX.tiers, permission_mode: null, timeout_ms: 'abc', max_runs: null });
-  p.type('cx', '单次执行时限', '0.5');
+  p.type('cx', '单轮最大执行时长', '0.5');
   await p.submit('cx');
   await waitFor(() => expect(p.calls).toHaveLength(2));
   expect((p.calls.at(-1)!.body as { timeout_ms: unknown }).timeout_ms).toBe(30_000);
@@ -503,10 +503,10 @@ test('one change at a time, and the list after it is the one read after it: an e
   await p.reread();
   expect(reads).toBe(2);
   await p.click('gpu', '修改');
-  p.type('gpu', '单次执行时限', '60');
+  p.type('gpu', '单轮最大执行时长', '60');
   await p.submit('gpu');
   expect(p.button('gpu', '保存中')).toBeDisabled();
-  expect(p.control('gpu', '单次执行时限')).toBeDisabled();
+  expect(p.control('gpu', '单轮最大执行时长')).toBeDisabled();
   // No other change can be sent meanwhile.
   selectAccount('cx');
   expect([p.button('cx', '修改')!.disabled, p.more('cx')!.disabled, p.add()!.disabled]).toEqual([true, true, true]);
@@ -514,7 +514,7 @@ test('one change at a time, and the list after it is the one read after it: an e
   selectAccount('gpu');
   expect(p.main(), '正在保存的那一项自己写着“保存中”，不用再说一遍').not.toHaveTextContent(/上一次的改动/);
   // Past the button: a form can be submitted without one.
-  fireEvent.submit(p.control('gpu', '单次执行时限')!.closest('form')!);
+  fireEvent.submit(p.control('gpu', '单轮最大执行时长')!.closest('form')!);
   // A request that must not be made: there is none to wait for.
   await pass();
   expect(p.calls.length, '保存还没回来又发了一次').toBe(1);
@@ -536,14 +536,14 @@ test('a change the service took is on the page from its own answer: a read that 
   const p = await accountsApp(({ method }) => { down = true; return method === 'PUT' ? { account: NARROWED, created: false } : { deleted: true }; },
     () => (down ? unreadable() : ACCOUNTS_PAGE));
   await p.click('gpu', '修改');
-  p.type('gpu', '单次执行时限', '60');
+  p.type('gpu', '单轮最大执行时长', '60');
   await p.submit('gpu');
   // That the read failed is said.
   await waitFor(() => expect(p.main()).toHaveTextContent(/读不到账号/));
   expect(p.target('gpu'), '读失败以后页面回到了改之前的样子').not.toHaveTextContent(/时限 90 分钟/);
   expect(p.editing('gpu'), '保存成功后表单收起').toBe(false);
   await p.click('gpu', '修改');
-  expect(p.control('gpu', '单次执行时限'), '表单里是旧值，再保存就把刚才的修改盖掉了').toHaveValue('60');
+  expect(p.control('gpu', '单轮最大执行时长'), '表单里是旧值，再保存就把刚才的修改盖掉了').toHaveValue('60');
   await p.click('gpu', '取消');
   selectAccount('cx');
   await p.remove('cx');
@@ -580,7 +580,7 @@ test('a change still on its way when the owner leaves and comes back holds every
     const list = numbered(() => listed);
     const p = await accountsApp(() => answer.promise, () => (down ? unreadable() : list.read()));
     await p.click('gpu', '修改');
-    p.type('gpu', '单次执行时限', '60');
+    p.type('gpu', '单轮最大执行时长', '60');
     await p.submit('gpu');
     await go('#/');
     await go('#/accounts');
@@ -612,7 +612,7 @@ test('a change still on its way when the owner leaves and comes back holds every
     else expect(p.target('gpu'), `${ending}：改成了，页面还是改之前的样子`).not.toHaveTextContent(/时限 90 分钟/);
     if (ending === '读不到') {
       await p.click('gpu', '修改');
-      expect(p.control('gpu', '单次执行时限'), '表单里是旧值，再保存就把刚才的修改盖掉了').toHaveValue('60');
+      expect(p.control('gpu', '单轮最大执行时长'), '表单里是旧值，再保存就把刚才的修改盖掉了').toHaveValue('60');
     }
     p.unmount();
   }
@@ -625,7 +625,7 @@ test('a list asked for on coming back and still on its way when the change is an
   let reads = 0;
   const p = await accountsApp(() => answer.promise, () => { reads += 1; return reads === 1 ? ACCOUNTS_PAGE : reads === 2 ? early.promise : accountsPage(NARROWED, CX); });
   await p.click('gpu', '修改');
-  p.type('gpu', '单次执行时限', '60');
+  p.type('gpu', '单轮最大执行时长', '60');
   await p.submit('gpu');
   await go('#/');
   await go('#/accounts');
@@ -635,11 +635,11 @@ test('a list asked for on coming back and still on its way when the change is an
   answer.resolve({ account: NARROWED, created: false });
   await waitFor(() => expect(held(p)).toEqual([false, false, false, false]));
   expect(reads, '答复回来以后要再读一遍').toBe(3);
-  expect(p.target('gpu')).not.toHaveTextContent(/单次执行时限90 分钟/);
+  expect(p.target('gpu')).not.toHaveTextContent(/单轮最大执行时长90 分钟/);
   early.resolve(ACCOUNTS_PAGE);
   // An answer that must change nothing: there is no result to wait for.
   await pass();
-  expect(p.target('gpu'), '迟到的旧读取盖掉了改好的结果').not.toHaveTextContent(/单次执行时限90 分钟/);
+  expect(p.target('gpu'), '迟到的旧读取盖掉了改好的结果').not.toHaveTextContent(/单轮最大执行时长90 分钟/);
   expect(held(p)).toEqual([false, false, false, false]);
 });
 
@@ -653,7 +653,7 @@ test('a change answered while the owner is on another page holds nothing afterwa
   // A read of the list on its way when the owner leaves, answered after the change is.
   await p.reread();
   await p.click('gpu', '修改');
-  p.type('gpu', '单次执行时限', '60');
+  p.type('gpu', '单轮最大执行时长', '60');
   await p.submit('gpu');
   await go('#/');
   answer.resolve({ account: NARROWED, created: false });
@@ -669,7 +669,7 @@ test('a change answered while the owner is on another page holds nothing afterwa
   expect(reads).toBe(3);
   // Before the read made on coming back is answered: what the change left, not the
   // list from before it, on which a second change would undo the first.
-  expect(p.target('gpu'), '离开时还在路上的旧读取盖掉了改好的结果').not.toHaveTextContent(/单次执行时限90 分钟/);
+  expect(p.target('gpu'), '离开时还在路上的旧读取盖掉了改好的结果').not.toHaveTextContent(/单轮最大执行时长90 分钟/);
   expect(p.editing('gpu'), '离开前的表单不跟回来').toBe(false);
   expect(held(p), '答复早就回来了，页面还锁着').toEqual([false, false, false, false]);
   expect(p.main()).not.toHaveTextContent(/上一次的改动/);
@@ -886,18 +886,18 @@ test('the ceiling is a box in the form: shown as set, sent as a number, cleared 
   const sent: unknown[] = [];
   const p = await accountsApp((call) => { sent.push((call.body as { max_runs: unknown }).max_runs); return saved(call); }, () => accountsPage({ ...CX, max_runs: 3 }, GPU));
   await p.click('cx', '修改');
-  expect(p.control('cx', '同时最多几轮执行')).toHaveValue('3');
-  p.type('cx', '同时最多几轮执行', ' 5 ');
+  expect(p.control('cx', '最大并行会话数')).toHaveValue('3');
+  p.type('cx', '最大并行会话数', ' 5 ');
   await p.submit('cx');
   await p.done();
   await p.click('cx', '修改');
-  p.type('cx', '同时最多几轮执行', '');
+  p.type('cx', '最大并行会话数', '');
   await p.submit('cx');
   await p.done();
   selectAccount('gpu');
   await p.click('gpu', '修改');
-  expect(p.control('gpu', '同时最多几轮执行'), '没填就是空的：不限').toHaveValue('');
-  p.type('gpu', '同时最多几轮执行', '两个');
+  expect(p.control('gpu', '最大并行会话数'), '没填就是空的：不限').toHaveValue('');
+  p.type('gpu', '最大并行会话数', '两个');
   await p.submit('gpu');
   await p.done();
   expect(sent).toEqual([5, null, '两个']);

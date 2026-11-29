@@ -47,6 +47,7 @@ import { dataDirFromEnv, lockFile, loginTokenFile, loginUrl, prepareDataDir, ser
 import { createDispatcher } from './dispatcher.ts';
 import { createExecutorUpdates } from './executor-updates.ts';
 import { createHostUpdateService, createPreUpgradeLedgerBackup } from './host-update.ts';
+import { createConfigProposals } from './config-proposals.ts';
 import { combineQuotaReaders, createDshQuotaReader } from './dsh-quota.ts';
 import { isEntry } from './entry.ts';
 import type { DoctorCheck, RouterSetup } from './doctor.ts';
@@ -705,6 +706,7 @@ export async function startService(options: ServiceOptions) {
       cooldownMs: () => settings.get('machine.cooldownMs'),
       probeFreshMs: () => settings.get('machine.probeFreshMs'),
       sweepMs: () => settings.get('machine.sweepMs'),
+      maxRunsPerMachine: () => settings.get('dispatch.maxRunsPerMachine'),
       outputReady,
       fits: (machineId, executor, readOnly, account) => fitsHere(reported(machineId, executor), {
         readOnly,
@@ -840,8 +842,29 @@ export async function startService(options: ServiceOptions) {
     const retentionPass = (): void => {
       void retention.runOnce().catch((err: unknown) => log(`按保留期清理这一遍没有做完：${String(err)}`));
     };
+    let kickRouterAfterProposal: (() => void) | undefined;
+    let publishConfigChange: (() => void) | undefined;
+    const configProposals = createConfigProposals({
+      ledger,
+      settings,
+      logins,
+      onChanged: () => publishConfigChange?.(),
+      onRouterChanged: () => kickRouterAfterProposal?.(),
+    });
     const tools = createTools({
       ledger, dataDir, github, runner, logins, machines, accept, nodes, reported, release: launchRelease,
+      configProposals,
+      dispatchPolicy: (projectId) => {
+        const project = ledger.getProject(projectId);
+        return {
+          warn_percent: settings.get('quota.warnPercent'),
+          max_runs_per_machine: settings.get('dispatch.maxRunsPerMachine'),
+          agent_auto_apply: settings.get('config.agentAutoApply'),
+          global_slots: ledger.dispatchSlots(),
+          project_slots: ledger.projectDispatchSlots(projectId),
+          project_router: { account: project.router_account, tier: project.router_tier },
+        };
+      },
       readReport: (run, ref, range) => readRunReport({ run, ref, dataDir, held: ledger.artifactsOfRun(run.id), readNode: runner.readReportFile, finalMessage: ledger.runReport(run.id), recoverFinal: runner.recoverRunReport, ...range }),
       nodeRelease: { host: programVersion(), reported: (machineId) => nodes.reportedRelease(machineId) },
       serviceManager: nodes.reportedServiceManager,
@@ -1314,6 +1337,8 @@ export async function startService(options: ServiceOptions) {
       ...(options.processes ? { processes: options.processes } : {}),
       log,
     });
+    kickRouterAfterProposal = () => session.kick();
+    publishConfigChange = () => stream.publish('changed', {});
     const dispatcher = createDispatcher({
       ledger,
       dataDir,
@@ -1726,6 +1751,7 @@ export async function startService(options: ServiceOptions) {
       models,
       executorUpdates,
       hostUpdate,
+      configProposals,
       sideAsk: async (projectId, context, input) => runSideAsk(await routerLaunch(projectId), context, input),
       quota: quotaReads,
       machines,

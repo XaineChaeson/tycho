@@ -22,6 +22,8 @@ interface Described {
   help: string;
   // The service reads it once, when it starts.
   restart?: boolean;
+  // Low-level protocol/polling/buffer tuning hidden behind "Advanced" in Settings UI by default.
+  advanced?: boolean;
   // What an empty value stands for, for an item that can be left empty.
   empty?: string;
 }
@@ -220,52 +222,63 @@ export const SETTINGS = {
     help: '服务隔这么久去每台应答着的机器上看一次，把账本里已经结束、机器上还留着的执行收掉（它重新连上时会马上清一次）。调小残留留得更短，调大少打扰机器。',
     default: 10 * MINUTE_MS, min: MINUTE_MS, max: DAY_MS,
   },
-  'run.timeoutMs': {    group: RUNS, title: '单次执行时限', type: 'duration', unit: 'hours',    help: '一轮执行最多跑多久，到时会被中断。调大能容下长任务，调小能更快止损。只对之后新开的执行生效，在跑的那轮按开始时的时限。',
+  'run.timeoutMs': {    group: RUNS, title: '单轮最大执行时长', type: 'duration', unit: 'hours',    help: '单轮执行最长运行时间，超时后自动中断。调大可容忍长任务，调小可更快止损。只对之后新开的执行生效，在跑的那轮按开始时的时限。',
     default: 3 * HOUR_MS, min: MINUTE_MS, max: 7 * DAY_MS,
   },
   'run.modelIdleTimeoutMs': {
-    group: RUNS, title: '等待模型无响应时限', type: 'duration', unit: 'minutes',
+    group: RUNS, title: '模型无响应超时', type: 'duration', unit: 'minutes',
     help: '没有运行中的工具调用或子进程、纯等待模型/初始化时，连续这么久没有任何进展就判定卡死并中止；正在跑本地耗时脚本或回测时绝不会触发误杀。填 0 关闭。',
     default: 20 * MINUTE_MS, min: 0, max: 6 * HOUR_MS,
   },
   'run.lostGraceMs': {
-    group: RUNS, title: '机器失联宽限期', type: 'duration', unit: 'minutes',
+    group: RUNS, title: '节点失联判定宽限期', type: 'duration', unit: 'minutes',
     help: '连不上执行机器多久后，判定上面的执行已经不在并接续。调大更不容易误判，调小任务恢复得更快。',
     default: 10 * MINUTE_MS, min: MINUTE_MS, max: DAY_MS,
   },
   'run.maxLostContinuations': {
-    group: RUNS, title: '丢失后自动接续的上限', type: 'integer',
+    group: RUNS, title: '失联自动接续上限', type: 'integer',
     help: '同一任务连续这么多轮都丢失，就不再自动接续，停下来等你看；你点“继续”后从零重新计。没有机器接下、根本没启动的轮次不算。调大更省心，调小更早发现机器的问题。',
     default: 3, min: 1, max: 20,
   },
   'quota.restMs': {
-    group: RUNS, title: '额度用完后歇多久', type: 'duration', unit: 'minutes',
-    help: '一轮执行因为额度用完而结束后，它的账号歇这么久再放一轮进去试；执行器自己说了什么时候恢复，就按它说的。歇着期间，没指定账号的任务换到项目里别的账号上，指定了的留在队列里等。调小试得更勤，调大更少白跑。',
+    group: RUNS, title: '限流冷却初始时长', type: 'duration', unit: 'minutes',
+    help: '一轮执行因额度耗尽或限流结束后，该账号暂停接单这么久再放一轮试探；若执行器明确返回了恢复时刻，以返回时刻为准。冷却期间未钉死账号的任务会自动切到其他可用账号。',
     default: 30 * MINUTE_MS, min: MINUTE_MS, max: 7 * DAY_MS,
   },
   'quota.maxRestMs': {
-    group: RUNS, title: '额度用完后最多歇多久', type: 'duration', unit: 'hours',
-    help: '歇完放进去的那一轮又立刻额度用完，就再歇，每次加倍，到这个时长为止；成功跑完一轮后从头算。',
+    group: RUNS, title: '限流冷却最大退避时长', type: 'duration', unit: 'hours',
+    help: '冷却后试探再次遇到限流时每次加倍退避，上限为此值；成功跑完一轮后清零重计。',
     default: 6 * HOUR_MS, min: MINUTE_MS, max: 7 * DAY_MS,
   },
   'quota.warnPercent': {
-    group: RUNS, title: '用量到百分之多少就靠后', type: 'integer',
-    help: '执行器报告的用量到了这个百分比，它的账号就排到别的后面：只有别的都用不了时才派给它，免得一轮跑到一半额度用完。只对会报告用量的执行器有用。设成 100 等于只在用满时才靠后。',
-    default: 100, min: 1, max: 100,
+    group: RUNS, title: '高额度自动切流阈值（%）', type: 'integer',
+    help: '订阅账号的活跃窗口已用占比达到此阈值时，调度器自动将其降权，优先把新任务切流到余量更充沛的同级或备用账号，避免半路撞墙。设为 100 表示仅在彻底用满时才切流。',
+    default: 85, min: 1, max: 100,
+  },
+  'dispatch.maxRunsPerMachine': {
+    group: RUNS, title: '单机最大并行会话数', type: 'integer',
+    empty: '不限',
+    help: '限制单台执行机器同时运行的最大并行会话数，避免多账号并发把低配机器 CPU/内存打满。填 0 表示不限制，改完在下一个调度周期立即生效。',
+    default: 0, min: 0, max: 64,
+  },
+  'config.agentAutoApply': {
+    group: RUNS, title: '允许 Tycho 自动应用安全调优', type: 'boolean',
+    help: '开启后，负责人调用配置调优工具调整槽位、切流阈值、并行会话数等低风险运行参数时自动生效并记录审计日志（可一键回滚）；关闭时一律生成待审批提案，由主人确认后才生效。高风险安全项（凭据、权限、端口、删项目）永远禁止自动修改。',
+    default: false,
   },
   'quota.readStaleMs': {
-    group: ACCOUNTS, title: '额度读数多旧就重新去问', type: 'duration', unit: 'minutes',
+    group: ACCOUNTS, title: '额度自动刷新间隔', type: 'duration', unit: 'minutes',
     help: '账号的剩余额度平时是 tycho 用这个账号时顺手记下的，账号闲着或在 tycho 以外用掉的就看不到。打开“用量”页时，读数比这个旧的账号会在主机上跑一次最小的请求去问一次，会用掉一点点额度，用掉的也记在用量里。填 0 就只在你点“刷新”时才问。',
     default: 10 * MINUTE_MS, min: 0, max: DAY_MS,
   },
   'quota.readTimeoutMs': {
-    group: ACCOUNTS, title: '读一次额度最多等多久', type: 'duration', unit: 'seconds',
+    group: ACCOUNTS, title: '额度查询超时', type: 'duration', unit: 'seconds',
     help: '去问账号额度的那一次请求最多等这么久，过了就停下，页面上写“没有答复”，读数留着上一次的。',
     default: MINUTE_MS, min: 10 * SECOND_MS, max: 10 * MINUTE_MS,
   },
   'dispatch.frontLead': {
-    group: RUNS, title: '靠前的账号可以多跑几轮', type: 'integer',
-    help: '任务没指定账号时，按这个档位的派发顺序挑。靠前的那个可以比排在它后面的多跑这么多轮，再多就轮到后面的，不让它一个排长队。设成很大的数就是严格按顺序：前一个用不了才用后一个。',
+    group: RUNS, title: '（旧线性模式）首号领先轮次上限', type: 'integer',
+    help: '仅在未启用 P1/P2 优先槽位的旧线性派发模式下生效：排在前面的账号可比后面多跑这么多轮。配置过 P1/P2 槽位后由槽位与燃尽率策略接管。',
     default: 100, min: 1, max: 1000,
   },
   ...DISPATCH_ORDER,
@@ -657,6 +670,41 @@ export function settingKey(name: string): SettingKey {
 
 type SettingScalar = number | string | boolean | readonly string[];
 
+// Essential everyday settings kept visible at top level of each group; all remaining
+// low-level protocol/polling/buffer tuning knobs default to `advanced: true` and live
+// inside a collapsible disclosure in the Settings UI (auto-expanding on search or override).
+const ESSENTIAL_SETTING_KEYS: ReadonlySet<SettingKey> = new Set<SettingKey>([
+  // SERVICE
+  'ui.locale', 'http.port', 'http.host', 'http.publicUrl',
+  // ROUTER
+  'router.account', 'router.tier', 'router.directReadyNotice', 'router.idleMs',
+  // RUNS
+  'quota.warnPercent', 'dispatch.maxRunsPerMachine', 'config.agentAutoApply',
+  'run.timeoutMs', 'run.modelIdleTimeoutMs', 'quota.restMs',
+  // ACCOUNTS
+  'quota.readStaleMs', 'accounts.expiryRemindDays',
+  // MACHINES
+  'node.executorRefreshMs', 'node.releaseCheckMs',
+  // KNOWLEDGE
+  'wiki.patrolIntervalMs', 'wiki.patrolSyncRemote', 'knowledge.externalEntry', 'knowledge.logins',
+  // IM (all managed inside ImChannelsPanel)
+  'wecom.botId', 'wecom.owner', 'wecom.url',
+  'im.wecom.chat', 'im.wecom.notify', 'im.wecom.approveLogin',
+  'im.weixin.chat', 'im.weixin.notify', 'im.weixin.approveLogin',
+  // NOTICES
+  'push.daily', 'push.dailyAt', 'push.remindMs',
+  // TRIGGERS & INBOUND
+  'triggers.minIntervalMs', 'triggers.queueMax', 'triggers.inboundSkewMs',
+  // LOGIN
+  'login.sessionDays', 'login.linkTtlMs',
+  // RELEASE
+  'host.updateCheckIntervalMs',
+  // GATEWAY / BACKUP / RETENTION (compact groups)
+  'gateway.ssh', 'gateway.wss', 'gateway.keyFile', 'gateway.remotePort', 'gateway.localPort',
+  'backup.dir', 'backup.at', 'backup.keepDays',
+  'retention.endedDays',
+]);
+
 interface SettingEntry {
   key: SettingKey;
   group: string;
@@ -671,6 +719,7 @@ interface SettingEntry {
   schemes?: readonly string[];
   empty?: string;
   restart: boolean;
+  advanced: boolean;
   value: SettingScalar;
   // The ledger holds a value for this key, whether or not this version accepts it.
   stored: boolean;
@@ -848,8 +897,9 @@ export function createSettings({ ledger, checks = {}, derived = {}, log = (line)
 
     list(): SettingEntry[] {
       const changes = new Map(ledger.lastTunableChanges().map((change) => [change.key, change]));
-      return entries().map(([key, { group, title, help, type, restart = false, default: fallback, ...rest }]) => ({
+      return entries().map(([key, { group, title, help, type, restart = false, advanced, default: fallback, ...rest }]) => ({
         key, group, title, help, type, ...rest, default: fallback, restart,
+        advanced: advanced ?? !ESSENTIAL_SETTING_KEYS.has(key),
         value: current(key),
         stored: isStored(key),
         overridden: isOverridden(key),

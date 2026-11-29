@@ -172,6 +172,8 @@ export interface RunnerOptions {
   reported?: Reported;
   reportedEntry?: (machineId: string) => NodeEntryReport | null;
   externalEntryEnabled?: () => boolean;
+  // Optional per-machine total concurrent active Run cap (`dispatch.maxRunsPerMachine`). 0 = unlimited.
+  maxRunsPerMachine?: () => number;
   // Invoked asynchronously after a Run settles cleanly (receipt present or exitCode === 0)
   // so the host can pull visual deliverables without blocking settlement.
   onRunSettled?: (run: RunRow, receipt: Receipt | null) => void | Promise<void>;
@@ -598,10 +600,12 @@ export function createRunner(options: RunnerOptions) {
     preferOrder = false,
   ): Promise<Machine | undefined> {
     const active = ledger.listActiveRuns();
+    const machineCap = options.maxRunsPerMachine?.() ?? 0;
     const candidates = available.map((machine, index) => ({ machine, index,
       runs: active.filter((run) => runMachineKey(run) === machineKey(machine)),
     })).filter(({ machine, runs }) => {
       if (tried.has(machine.id)) return false;
+      if (machineCap > 0 && runs.length >= machineCap) return false;
       const contact = contactOf(machine);
       if (contact.up === false && monotonic() - contact.failedAt < options.cooldownMs()) return false;
       return forContinuation || !runs.some((run) => unreachableSince(run) !== undefined);

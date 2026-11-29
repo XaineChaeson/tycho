@@ -12,6 +12,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
 import { Option, Select } from '@/components/ui/select';
+import { cn } from '@/lib/utils';
 import {
   blankTier, defaultEffortOf, effortChoices, effortUnsupported, modelChoices, modelMissing, modelsFor, tierEditorOf,
   type AccountForm, type TierEditor, type TierProblem, type TierRow,
@@ -537,6 +538,44 @@ export function LoginEditor({ account, own, onMachine = own !== undefined, signe
         onChange={(rows) => onEdit('tiers', rows)}
       />
 
+      {/* Primary concurrency cap — promoted out of hidden advanced drawer with quick-select chips. */}
+      <Field
+        htmlFor={`${prefix}-max_runs`}
+        label={t('acct.form.maxRunsLabel')}
+        hint={t('acct.form.maxRunsHint')}
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex flex-wrap items-center gap-1" role="group" aria-label={t('acct.form.maxRunsPresetsAria')}>
+            {(['', '1', '2', '3', '5'] as const).map((preset) => {
+              const active = form.max_runs.trim() === preset;
+              return (
+                <button
+                  key={preset || 'unlimited'}
+                  type="button"
+                  disabled={saving}
+                  aria-pressed={active}
+                  onClick={() => onEdit('max_runs', preset)}
+                  className={cn(
+                    'cursor-pointer rounded-md border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50',
+                    active
+                      ? 'border-primary bg-brand-soft text-brand-foreground'
+                      : 'border-border bg-background text-muted-foreground hover:border-border-strong hover:text-foreground',
+                  )}
+                >
+                  {preset === '' ? t('acct.form.maxRunsUnlimited') : t('acct.form.maxRunsPreset', { count: preset })}
+                </button>
+              );
+            })}
+          </div>
+          <Input
+            {...box('max_runs')}
+            inputMode="numeric"
+            placeholder={t('acct.form.maxRunsUnlimited')}
+            className="w-24 tabular-nums"
+          />
+        </div>
+      </Field>
+
       {/* 不常用的项收在这里：需要时才打开，日常改的是上面那几项。 */}
       <Details id={`login-more:${own?.id ?? account?.id ?? 'new'}`} title={t('acct.form.moreSettings')}>
         <div className="grid gap-4 pt-2">
@@ -550,13 +589,6 @@ export function LoginEditor({ account, own, onMachine = own !== undefined, signe
           ) : null}
           <Field htmlFor={`${prefix}-timeout`} label={t('acct.form.timeoutLabel')} hint={t('acct.form.timeoutHint')}>
             <Input {...box('timeout')} inputMode="decimal" />
-          </Field>
-          <Field
-            htmlFor={`${prefix}-max_runs`}
-            label={t('acct.form.maxRunsLabel')}
-            hint={t('acct.form.maxRunsHint')}
-          >
-            <Input {...box('max_runs')} inputMode="numeric" />
           </Field>
         </div>
       </Details>

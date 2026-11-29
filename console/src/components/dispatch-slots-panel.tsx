@@ -1,7 +1,7 @@
 // Logical-account Routing Matrix (P1 primary load-balanced, P2 fallback, off excluded) shared by
 // AccountsPage (global defaults + Dispatch Simulator) and ProjectSettings (per-project overrides).
 import { ArrowDown, ChevronDown, Layers, SlidersHorizontal } from 'lucide-react';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { t as translate } from '@shared/i18n.ts';
 import { tierDisplayLabel } from '@shared/labels.ts';
 import { TIERS, tierValueFrom, type TierId } from '@shared/tiers.ts';
@@ -9,6 +9,7 @@ import {
   deriveEffectiveTierSlots,
   effectiveRouteOfLogin,
   logicalAccountKey,
+  quotaPressureOf,
   type DispatchSlotName,
   type DispatchSlotsConfig,
   type TierDispatchSlots,
@@ -28,13 +29,19 @@ export interface LogicalAccountEntry {
   route: string | null;
   scopeShort: string;
   quotaLabel: string;
-  /** Remaining share 0..100 for simulator tie-break (higher is fresher; 100 for unlimited/unknown). */
+  /** Remaining share 0..100 for simulator display (higher is fresher; 100 for unlimited/unknown). */
   quotaRemain: number;
+  /** Peak subscription window usage in [0, 1], undefined for unlimited/payg/unknown. */
+  peakUsage?: number;
+  /** Burn-rate scarcity score from `quotaPressureOf()` (lower = preferred on active tie). */
+  pressure: number;
   maxRuns: number | null;
   availableMachines: string[];
   allMachines: boolean;
   /** Underlying login IDs belonging to this logical account (for legacy dispatch_order derivation). */
   loginIds: string[];
+  /** Broad fallback keys (e.g. `executor:gemini`) used to inherit existing saved slot placement. */
+  fallbackKeys: string[];
   /** Per-tier support map derived from underlying logins' configured tiers (true for all if none declared). */
   supportedTiers: Record<TierId, boolean>;
 }
@@ -111,10 +118,12 @@ export function buildLogicalAccountEntries(
   const covered = coveredMachineLoginsByAccount(page);
   const entryByAccountId = new Map<string, LogicalAccountEntry>();
 
+  const now = Date.now();
   for (const account of page.accounts) {
     if (allowed !== null && !allowed.has(account.id)) continue;
     const usage = usageByAccount?.get(account.id) ?? account.status?.usage ?? [];
     const q = usageSummaryOf(usage);
+    const pressure = quotaPressureOf(usage, now);
     const identityHint = [account.account_label, account.plan_label].filter(Boolean).join(' · ') || null;
     const entry: LogicalAccountEntry = {
       key: logicalAccountKey({ id: account.id, executor: account.executor, machine: null }),
@@ -125,10 +134,13 @@ export function buildLogicalAccountEntries(
       scopeShort: translate('acct.scope.allMachines'),
       quotaLabel: q.label,
       quotaRemain: q.remain,
+      ...(pressure.peakUsage === undefined ? {} : { peakUsage: pressure.peakUsage }),
+      pressure: pressure.pressure,
       maxRuns: account.max_runs ?? null,
       availableMachines: onlineMachines,
       allMachines: true,
       loginIds: [account.id],
+      fallbackKeys: [],
       supportedTiers: supportedTiersOf([account.tiers]),
     };
     entries.push(entry);
@@ -136,10 +148,15 @@ export function buildLogicalAccountEntries(
   }
 
   const aliases = page.login_aliases ?? {};
-  // Group machine-authorized logins by (executor, effective route/provider) so identical
-  // multi-machine logins stay collapsed into 1 row while distinct routes/providers (e.g. office
-  // LAN `lan-gw` vs paid `deepseek-official`) naturally split into independent priority rows.
-  const byLogicalKey = new Map<string, { executor: string; route: string | null; members: { machine: Machine; login: MachineLogin }[] }>();
+  // Build confirmed login_groups index so verified multi-machine logins stay grouped while
+  // unverified or distinct-account logins (e.g. multiple agy/gemini machines) split into
+  // independently slottable rows that still inherit legacy broad `executor:<exec>` slots.
+  const groupIdxByLogin = new Map<string, number>();
+  (page.login_groups ?? []).forEach((group, idx) => {
+    for (const id of group) groupIdxByLogin.set(id, idx);
+  });
+
+  const collected: { machine: Machine; login: MachineLogin; route: string | null }[] = [];
   for (const machine of page.machines) {
     for (const login of machine.logins ?? []) {
       if (!login.configured || !login.id) continue;
@@ -153,19 +170,80 @@ export function buildLogicalAccountEntries(
         }
       }
       const route = effectiveRouteOfLogin({ routeLabel: login.route_label, tiers: login.tiers });
-      const key = logicalAccountKey({ id: login.id, executor: login.executor, machine: machine.id, route });
-      const existing = byLogicalKey.get(key);
-      if (existing) {
-        existing.members.push({ machine, login });
-        if (!existing.route && route) existing.route = route;
+      collected.push({ machine, login, route });
+    }
+  }
+
+  // Count how many route-less machine logins exist per executor so a single machine keeps its
+  // clean broad key (`executor:<exec>`), while multiple unverified/distinct accounts split cleanly.
+  const routelessCountByExec = new Map<string, number>();
+  const verifiedClusterByKey = new Map<string, string>();
+  for (const item of collected) {
+    if (!item.route) {
+      routelessCountByExec.set(item.login.executor, (routelessCountByExec.get(item.login.executor) ?? 0) + 1);
+    }
+  }
+
+  const byLogicalKey = new Map<string, { executor: string; route: string | null; fallbackKeys: string[]; members: { machine: Machine; login: MachineLogin }[] }>();
+  for (const { machine, login, route } of collected) {
+    const broadKey = logicalAccountKey({ id: login.id!, executor: login.executor, machine: machine.id, route });
+    const execKey = `executor:${login.executor}`;
+    let key = broadKey;
+    const fallbackKeys: string[] = [];
+
+    if (!route && (routelessCountByExec.get(login.executor) ?? 0) > 1) {
+      const gIdx = groupIdxByLogin.get(login.id!);
+      const acctLabel = login.account_label?.trim().toLowerCase() || '';
+      if (gIdx !== undefined) {
+        const clusterId = `grp:${login.executor}:${gIdx}`;
+        const existingKey = verifiedClusterByKey.get(clusterId);
+        if (existingKey) {
+          key = existingKey;
+        } else {
+          // If this verified cluster is the only cluster for this executor, keep broadKey; else use first login.id.
+          const othersHaveDifferentIdentity = collected.some((other) => (
+            other.login.executor === login.executor
+            && !other.route
+            && groupIdxByLogin.get(other.login.id!) !== gIdx
+          ));
+          key = othersHaveDifferentIdentity ? login.id! : broadKey;
+          verifiedClusterByKey.set(clusterId, key);
+        }
+      } else if (acctLabel) {
+        const clusterId = `lbl:${login.executor}:${acctLabel}`;
+        const existingKey = verifiedClusterByKey.get(clusterId);
+        if (existingKey) {
+          key = existingKey;
+        } else {
+          const othersDiffer = collected.some((other) => (
+            other.login.executor === login.executor
+            && !other.route
+            && (other.login.account_label?.trim().toLowerCase() || '') !== acctLabel
+          ));
+          key = othersDiffer ? login.id! : broadKey;
+          verifiedClusterByKey.set(clusterId, key);
+        }
       } else {
-        byLogicalKey.set(key, { executor: login.executor, route, members: [{ machine, login }] });
+        // Unverified machine login alongside other logins of the same executor: keep independent!
+        key = login.id!;
       }
+    }
+
+    if (key !== broadKey) fallbackKeys.push(broadKey);
+    if (key !== execKey && !fallbackKeys.includes(execKey)) fallbackKeys.push(execKey);
+
+    const existing = byLogicalKey.get(key);
+    if (existing) {
+      existing.members.push({ machine, login });
+      if (!existing.route && route) existing.route = route;
+      for (const fb of fallbackKeys) if (!existing.fallbackKeys.includes(fb)) existing.fallbackKeys.push(fb);
+    } else {
+      byLogicalKey.set(key, { executor: login.executor, route, fallbackKeys, members: [{ machine, login }] });
     }
   }
 
   for (const [key, bucket] of byLogicalKey) {
-    const { executor, route, members } = bucket;
+    const { executor, route, fallbackKeys, members } = bucket;
     const provider = formatProviderName(executor);
     const first = members[0]!;
     const routes = [...new Set(members.map((m) => effectiveRouteOfLogin({ routeLabel: m.login.route_label, tiers: m.login.tiers })).filter((r): r is string => Boolean(r)))];
@@ -176,20 +254,25 @@ export function buildLogicalAccountEntries(
     const groupSuffix = [idNorm, routeNorm].filter(Boolean).join(':');
     const canonicalGroupKey = groupSuffix ? `/group/${executor}:${groupSuffix}` : `/group/${executor}`;
     const routeOnlyGroupKey = routeNorm ? `/group/${executor}:${routeNorm}` : `/group/${executor}`;
-    const groupAlias = aliases[canonicalGroupKey]
-      ?? aliases[routeOnlyGroupKey]
-      ?? (routeNorm ? aliases[`group:${executor}:${routeNorm}`] : undefined)
-      ?? (routes.length === 0 ? (aliases[`/group/${executor}`] ?? aliases[`group:${executor}`]) : undefined);
+    const isIndividualSplit = members.length === 1 && key === first.login.id;
+    const groupAlias = isIndividualSplit
+      ? undefined
+      : (aliases[canonicalGroupKey]
+        ?? aliases[routeOnlyGroupKey]
+        ?? (routeNorm ? aliases[`group:${executor}:${routeNorm}`] : undefined)
+        ?? (routes.length === 0 ? (aliases[`/group/${executor}`] ?? aliases[`group:${executor}`]) : undefined));
     const singleAlias = members.length === 1 ? (first.login.display_name || (first.login.id ? aliases[first.login.id] : undefined)) : undefined;
     const label = singleAlias
       ?? groupAlias
-      ?? (members.length === 1 && first.login.account_label
-        ? first.login.account_label
-        : route
-          ? `${provider} · ${route}`
-          : routes.length === 1
-            ? `${provider} · ${routes[0]}`
-            : provider);
+      ?? (isIndividualSplit
+        ? `${first.machine.id} · ${provider}`
+        : members.length === 1 && first.login.account_label
+          ? first.login.account_label
+          : route
+            ? `${provider} · ${route}`
+            : routes.length === 1
+              ? `${provider} · ${routes[0]}`
+              : provider);
     const machineNames = members.map((m) => m.machine.id);
     const identityHint = [
       ...(accounts.length === 1 && accounts[0] !== label ? [accounts[0]] : []),
@@ -200,6 +283,7 @@ export function buildLogicalAccountEntries(
     const online = members.filter((m) => Boolean(m.machine.node?.connected)).map((m) => m.machine.id);
     const freshest = latestQuota(members, (m) => m.login.status?.usage ?? []).login.status?.usage ?? [];
     const q = usageSummaryOf(freshest);
+    const pressure = quotaPressureOf(freshest, now);
     const maxRuns = members.map((m) => m.login.max_runs).find((v): v is number => typeof v === 'number' && v > 0) ?? null;
     entries.push({
       key,
@@ -207,13 +291,18 @@ export function buildLogicalAccountEntries(
       identityHint,
       executor,
       route,
-      scopeShort: translate('acct.slots.scopeMachines', { online: online.length, total: members.length }),
+      scopeShort: isIndividualSplit
+        ? first.machine.id
+        : translate('acct.slots.scopeMachines', { online: online.length, total: members.length }),
       quotaLabel: q.label,
       quotaRemain: q.remain,
+      ...(pressure.peakUsage === undefined ? {} : { peakUsage: pressure.peakUsage }),
+      pressure: pressure.pressure,
       maxRuns,
       availableMachines: online,
       allMachines: false,
       loginIds: members.map((m) => m.login.id!).filter(Boolean),
+      fallbackKeys,
       supportedTiers: supportedTiersOf(members.map((m) => m.login.tiers)),
     });
   }
@@ -229,9 +318,11 @@ export function effectiveSlotsByTier(
 ): Record<TierId, TierDispatchSlots> {
   const keys = entries.map((e) => e.key);
   const idToKey = new Map<string, string>();
+  const fallbackKeysMap = new Map<string, readonly string[]>();
   for (const entry of entries) {
     idToKey.set(entry.key, entry.key);
     for (const id of entry.loginIds) idToKey.set(id, entry.key);
+    if (entry.fallbackKeys.length > 0) fallbackKeysMap.set(entry.key, entry.fallbackKeys);
   }
   const out = {} as Record<TierId, TierDispatchSlots>;
   for (const tier of TIERS) {
@@ -245,10 +336,28 @@ export function effectiveSlotsByTier(
       legacyKeys.push(k);
     }
     const configured = overrideSlots?.[tier.id] ?? (overrideLegacyOrder?.[tier.id] ? undefined : page.dispatch_slots?.[tier.id]);
-    out[tier.id] = deriveEffectiveTierSlots(keys, configured, legacyKeys);
+    out[tier.id] = deriveEffectiveTierSlots(keys, configured, legacyKeys, fallbackKeysMap);
   }
   return out;
 }
+
+export interface LiveBalancingPolicyProps {
+  warnPercent: number;
+  maxRunsPerMachine: number;
+  savingKey: string | null;
+  savedKey: string | null;
+  onChangeWarnPercent: (next: number) => void;
+  onChangeMaxRunsPerMachine: (next: number) => void;
+}
+
+const CONCURRENCY_OPTIONS = [null, 1, 2, 3, 4, 6, 8] as const;
+const WARN_PRESETS = [
+  { value: 75, key: 'set.presets.conservative' },
+  { value: 85, key: 'set.presets.recommended' },
+  { value: 95, key: 'set.presets.aggressive' },
+  { value: 100, key: 'set.presets.off' },
+] as const;
+const MACHINE_CAP_PRESETS = [0, 1, 2, 3, 4, 6] as const;
 
 export function DispatchSlotsPanel({
   page,
@@ -257,6 +366,8 @@ export function DispatchSlotsPanel({
   busy,
   error,
   onSaveTier,
+  livePolicy,
+  onSetConcurrency,
   compact = false,
   hideSimulator = false,
   showTierSupport = false,
@@ -269,6 +380,8 @@ export function DispatchSlotsPanel({
   busy: boolean;
   error?: string | null;
   onSaveTier: (tier: TierId, next: TierDispatchSlots) => void;
+  livePolicy?: LiveBalancingPolicyProps;
+  onSetConcurrency?: (loginIds: readonly string[], maxRuns: number | null) => void;
   compact?: boolean;
   hideSimulator?: boolean;
   showTierSupport?: boolean;
@@ -278,10 +391,12 @@ export function DispatchSlotsPanel({
   const { locale, t } = useI18n();
   const resolvedAriaLabel = ariaLabel ?? t('acct.slots.defaultAria');
   const [simOpen, setSimOpen] = useState(false);
-  const [simTier, setSimTier] = useState<TierId>('decide');
+  const [simTier, setSimTier] = useState<TierId>('execute');
   const [simMachine, setSimMachine] = useState<string>('any');
   const [simBusy, setSimBusy] = useState<Record<string, number>>({});
+  const [draftWarn, setDraftWarn] = useState<number | null>(null);
 
+  const effectiveWarn = draftWarn ?? livePolicy?.warnPercent ?? 85;
   const entryMap = useMemo(() => new Map(entries.map((e) => [e.key, e])), [entries]);
   const machineOptions = useMemo(() => (page.machines ?? []).map((m) => ({ id: m.id, online: Boolean(m.node?.connected) })), [page.machines]);
 
@@ -305,21 +420,33 @@ export function DispatchSlotsPanel({
 
   const simulation = useMemo(() => {
     const tierSlots = slotsByTier[simTier];
+    const warnAt = effectiveWarn / 100;
     const eligible = (entry: LogicalAccountEntry): boolean => {
       if (simMachine === 'any') return entry.allMachines ? entry.availableMachines.length > 0 || page.machines.length === 0 : entry.availableMachines.length > 0;
       return entry.allMachines || entry.availableMachines.includes(simMachine);
     };
+    const isFresh = (entry: LogicalAccountEntry): boolean =>
+      !(entry.peakUsage !== undefined && entry.peakUsage >= warnAt);
+    const pickFrom = (keys: readonly string[], freshOnly: boolean): LogicalAccountEntry[] => keys
+      .map((k) => entryMap.get(k))
+      .filter((e): e is LogicalAccountEntry => e !== undefined && eligible(e))
+      .filter((e) => e.maxRuns === null || (simBusy[e.key] ?? 0) < e.maxRuns)
+      .filter((e) => !freshOnly || isFresh(e));
 
-    for (const [slotName, keys] of [['P1', tierSlots.p1], ['P2', tierSlots.p2]] as const) {
-      const candidates = keys
-        .map((k) => entryMap.get(k))
-        .filter((e): e is LogicalAccountEntry => e !== undefined && eligible(e))
-        .filter((e) => e.maxRuns === null || (simBusy[e.key] ?? 0) < e.maxRuns);
+    const passes: readonly (readonly ['P1' | 'P2', readonly string[], boolean])[] = [
+      ['P1', tierSlots.p1, true],
+      ['P2', tierSlots.p2, true],
+      ['P1', tierSlots.p1, false],
+      ['P2', tierSlots.p2, false],
+    ];
+
+    for (const [slotName, keys, freshOnly] of passes) {
+      const candidates = pickFrom(keys, freshOnly);
       if (candidates.length > 0) {
         const sorted = [...candidates].sort((a, b) => {
           const activeDiff = (simBusy[a.key] ?? 0) - (simBusy[b.key] ?? 0);
           if (activeDiff !== 0) return activeDiff;
-          return b.quotaRemain - a.quotaRemain;
+          return a.pressure - b.pressure;
         });
         const winner = sorted[0]!;
         const host = simMachine === 'any'
@@ -331,7 +458,7 @@ export function DispatchSlotsPanel({
           winner,
           host,
           reason: candidates.length > 1
-            ? t('acct.slots.simReasonBalanced', { slot: slotName, active: simBusy[winner.key] ?? 0, quota: winner.quotaLabel })
+            ? t('acct.slots.simBurnReason', { slot: slotName, active: simBusy[winner.key] ?? 0, quota: winner.quotaLabel })
             : slotName === 'P2'
               ? t('acct.slots.simReasonFallback')
               : t('acct.slots.simReasonPrimary'),
@@ -342,7 +469,7 @@ export function DispatchSlotsPanel({
       ok: false as const,
       reason: t('acct.slots.simReasonNoCandidate'),
     };
-  }, [slotsByTier, simTier, simMachine, simBusy, entryMap, page.machines.length, t]);
+  }, [slotsByTier, simTier, simMachine, simBusy, entryMap, page.machines.length, effectiveWarn, t]);
 
   const showSim = !hideSimulator && entries.length > 0;
 
@@ -352,17 +479,127 @@ export function DispatchSlotsPanel({
       {hint !== null ? (
         <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
           <SlidersHorizontal className="size-3.5 text-primary" aria-hidden="true" />
-          <span>
-            {hint ?? (
-              <>
-                <strong className="font-medium text-foreground">{t('acct.slots.hintP1Strong')}</strong>
-                {t('acct.slots.hintMid')}
-                <strong className="font-medium text-foreground">{t('acct.slots.hintP2Strong')}</strong>
-                {t('acct.slots.hintEnd')}
-              </>
-            )}
-          </span>
+          <span>{hint ?? t('acct.slots.cockpitBurnHint')}</span>
         </p>
+      ) : null}
+
+      {/* Unified Live Balancing Controls Cockpit (quota spillover slider + per-machine concurrency cap) */}
+      {livePolicy ? (
+        <div className="grid gap-3 rounded-xl border border-border bg-raised px-4 py-3 text-xs shadow-card md:grid-cols-2">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="cockpit-warn-percent" className="font-medium text-foreground">
+                {t('acct.slots.cockpitWarnLabel')}
+              </label>
+              <div className="flex items-center gap-2">
+                <span className="font-mono font-semibold text-primary tabular-nums">{effectiveWarn}%</span>
+                {livePolicy.savedKey === 'quota.warnPercent' ? (
+                  <span role="status" className="text-2xs text-success-foreground">{t('acct.slots.cockpitSaved')}</span>
+                ) : null}
+              </div>
+            </div>
+            <input
+              id="cockpit-warn-percent"
+              type="range"
+              min={50}
+              max={100}
+              step={5}
+              value={effectiveWarn}
+              aria-valuetext={`${effectiveWarn}%`}
+              disabled={busy || livePolicy.savingKey === 'quota.warnPercent'}
+              className="tycho-range"
+              style={{
+                '--attr-min': 50,
+                '--attr-max': 100,
+                '--control-value': effectiveWarn,
+              } as CSSProperties}
+              onChange={(event) => setDraftWarn(Number(event.target.value))}
+              onMouseUp={() => {
+                if (draftWarn !== null && draftWarn !== livePolicy.warnPercent) {
+                  livePolicy.onChangeWarnPercent(draftWarn);
+                }
+                setDraftWarn(null);
+              }}
+              onTouchEnd={() => {
+                if (draftWarn !== null && draftWarn !== livePolicy.warnPercent) {
+                  livePolicy.onChangeWarnPercent(draftWarn);
+                }
+                setDraftWarn(null);
+              }}
+              onKeyUp={() => {
+                if (draftWarn !== null && draftWarn !== livePolicy.warnPercent) {
+                  livePolicy.onChangeWarnPercent(draftWarn);
+                }
+                setDraftWarn(null);
+              }}
+            />
+            <div className="flex flex-wrap items-center gap-1">
+              {WARN_PRESETS.map((preset) => {
+                const active = effectiveWarn === preset.value;
+                return (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    disabled={busy || livePolicy.savingKey === 'quota.warnPercent'}
+                    aria-pressed={active}
+                    onClick={() => {
+                      setDraftWarn(null);
+                      if (preset.value !== livePolicy.warnPercent) livePolicy.onChangeWarnPercent(preset.value);
+                    }}
+                    className={cn(
+                      'cursor-pointer rounded border px-2 py-0.5 text-2xs transition-colors disabled:opacity-50',
+                      active
+                        ? 'border-primary bg-brand-soft font-medium text-brand-foreground'
+                        : 'border-border bg-background text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {t(preset.key)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-2 md:border-l md:border-border/70 md:pl-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-foreground">{t('acct.slots.cockpitMachineCapLabel')}</span>
+              <div className="flex items-center gap-2">
+                <span className="font-mono font-semibold text-foreground tabular-nums">
+                  {livePolicy.maxRunsPerMachine === 0
+                    ? t('set.unlimited')
+                    : t('set.machineCapCount', { count: livePolicy.maxRunsPerMachine })}
+                </span>
+                {livePolicy.savedKey === 'dispatch.maxRunsPerMachine' ? (
+                  <span role="status" className="text-2xs text-success-foreground">{t('acct.slots.cockpitSaved')}</span>
+                ) : null}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('acct.slots.cockpitMachineCapLabel')}>
+              {MACHINE_CAP_PRESETS.map((cap) => {
+                const active = livePolicy.maxRunsPerMachine === cap;
+                return (
+                  <button
+                    key={cap}
+                    type="button"
+                    disabled={busy || livePolicy.savingKey === 'dispatch.maxRunsPerMachine'}
+                    aria-pressed={active}
+                    onClick={() => {
+                      if (cap !== livePolicy.maxRunsPerMachine) livePolicy.onChangeMaxRunsPerMachine(cap);
+                    }}
+                    className={cn(
+                      'cursor-pointer rounded border px-2.5 py-1 text-2xs font-medium tabular-nums transition-colors disabled:opacity-50',
+                      active
+                        ? 'border-primary bg-brand-soft text-brand-foreground'
+                        : 'border-border bg-background text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {cap === 0 ? t('set.unlimited') : cap}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
       ) : null}
 
       {error ? <Problem role="alert">{error}</Problem> : null}
@@ -402,8 +639,38 @@ export function DispatchSlotsPanel({
                       {entry.scopeShort}
                     </span>
                   </div>
-                  <div className="mt-0.5 truncate pl-4 text-xs text-muted-foreground tabular-nums">
-                    {[entry.identityHint, entry.quotaLabel].filter(Boolean).join(' · ')}
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 pl-4 text-xs text-muted-foreground tabular-nums">
+                    <span className="truncate">{[entry.identityHint, entry.quotaLabel].filter(Boolean).join(' · ')}</span>
+                    {entry.peakUsage !== undefined && entry.peakUsage >= effectiveWarn / 100 ? (
+                      <span className="flex-none rounded border border-waiting-border bg-waiting-soft px-1.5 py-0.5 text-2xs font-medium text-waiting-foreground">
+                        {t('acct.slots.simWarnDemoted', { warn: effectiveWarn })}
+                      </span>
+                    ) : null}
+                    {onSetConcurrency && entry.loginIds.length > 0 ? (
+                      <label className="inline-flex flex-none items-center gap-1 text-2xs text-faint">
+                        <span>{t('acct.slots.concurrencyLabel')}</span>
+                        <select
+                          aria-label={t('acct.slots.concurrencyAria', { name: entry.name })}
+                          disabled={busy}
+                          value={entry.maxRuns === null ? '' : String(entry.maxRuns)}
+                          onChange={(event) => {
+                            const raw = event.target.value;
+                            const next = raw === '' ? null : Number(raw);
+                            onSetConcurrency(entry.loginIds, next);
+                          }}
+                          className="h-5 cursor-pointer rounded border border-border bg-background px-1.5 font-mono text-2xs text-foreground hover:border-border-strong disabled:opacity-50"
+                        >
+                          {CONCURRENCY_OPTIONS.map((opt) => (
+                            <option key={opt === null ? 'unlimited' : String(opt)} value={opt === null ? '' : String(opt)}>
+                              {opt === null ? t('acct.slots.concurrencyUnlimited') : t('acct.slots.concurrencyCount', { count: opt })}
+                            </option>
+                          ))}
+                          {entry.maxRuns !== null && !CONCURRENCY_OPTIONS.includes(entry.maxRuns as never) ? (
+                            <option value={String(entry.maxRuns)}>{t('acct.slots.concurrencyCount', { count: entry.maxRuns })}</option>
+                          ) : null}
+                        </select>
+                      </label>
+                    ) : null}
                   </div>
                 </div>
 
@@ -598,7 +865,7 @@ export function DispatchSlotsPanel({
               <span className="text-muted-foreground">{t('slots.simConcurrency')}</span>
               {entries.map((entry) => {
                 const cur = simBusy[entry.key] ?? 0;
-                const cap = entry.maxRuns ?? 3;
+                const cap = entry.maxRuns ?? 5;
                 return (
                   <button
                     key={entry.key}

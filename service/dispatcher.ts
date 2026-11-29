@@ -25,7 +25,7 @@ import { knowledgeTaskMaterial } from './knowledge-brief.ts';
 import { noGateKeeperText } from '../shared/knowledge.ts';
 import { parseKnowledgeTask, type KnowledgeLimits } from './knowledge.ts';
 import { isDirectorySkillId } from '../shared/skill-catalog.ts';
-import { effectiveRouteOfLogin, slotForLogin, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
+import { effectiveRouteOfLogin, quotaPressureOf, slotForLogin, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
 import { isTierId, type TierId } from '../shared/tiers.ts';
 import type { PlacedBy } from '../shared/tasks.ts';
 import type { NodeEntryReport, NodeSkillsReport } from '../shared/node-protocol.ts';
@@ -716,14 +716,15 @@ export function createDispatcher(options: DispatcherOptions) {
     return candidates.map((login) => {
       const state = states.get(login.id);
       const rest = restingUntil(state, at);
-      const used = usageNow(state, at).map((figure) => figure.used);
+      const q = quotaPressureOf(usageNow(state, at), at);
       const slot = slotOf(login, tierSlots, states, tier);
       return {
         id: login.id,
         active: active.filter((run) => run.login_id === login.id).length,
         ...(login.maxRuns === undefined ? {} : { maxRuns: login.maxRuns }),
         ...(rest === undefined ? {} : { restUntil: rest }),
-        ...(used.length === 0 ? {} : { usage: Math.max(...used) }),
+        ...(q.peakUsage === undefined ? {} : { usage: q.peakUsage }),
+        pressure: q.pressure,
         noMachine: without.has(login.id),
         credentialMissing: logins.get(login.id)?.credential === 'missing',
         credentialRejected: loginRefused(state, ledger.accountCredentialRef(login.id)),
@@ -769,7 +770,12 @@ export function createDispatcher(options: DispatcherOptions) {
       const affinity = resumableAffinity(task, candidates);
       if (affinity) {
         const currentStanding = standing([affinity.login], without, except)[0]!;
-        if (usable(currentStanding, now())) {
+        const warnAt = options.usageWarnAt();
+        const affinityNearLimit = currentStanding.usage !== undefined && currentStanding.usage >= warnAt;
+        const hasFreshAlternative = affinityNearLimit && standing(candidates, without, except).some((c) =>
+          c.id !== affinity.login.id && usable(c, now()) && !(c.usage !== undefined && c.usage >= warnAt),
+        );
+        if (usable(currentStanding, now()) && !hasFreshAlternative) {
           const fitting = fittingMachines(affinity.login, task);
           const matchingMachine = fitting.find((each) => each.id === affinity.machine.id && each.uid === affinity.machine.uid);
           if (matchingMachine) {

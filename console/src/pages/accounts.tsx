@@ -11,6 +11,7 @@ import { latestQuota } from '@shared/usage.ts';
 import { formatTime } from '@shared/time.ts';
 import { formatCompactTokens, formatProviderName, formatSpecialQuotaLabel } from '@/components/account-quota-popover';
 import { buildLogicalAccountEntries, coveredMachineLoginsByAccount, DispatchSlotsPanel, effectiveSlotsByTier } from '@/components/dispatch-slots-panel';
+import { ConfigProposalsCard } from '@/components/config-proposals-card';
 import { Callout, Dot, Empty, Field, HashLink, Mono, Note, Problem, type Tone } from '@/components/bits';
 import { QuotaWindow } from '@/components/quota';
 import { CheckLine } from '@/components/check-line';
@@ -30,7 +31,7 @@ import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/menu';
 import { EARLIER_CHANGE, useChange } from '@/hooks/use-change';
 import { ApiError, del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { accountsQuery, LOGINS_CHANGE } from '@/lib/queries';
+import { accountsQuery, LOGINS_CHANGE, settingsQuery } from '@/lib/queries';
 import { machineLoginPath, machineLoginStanding } from '@/lib/machines';
 import {
   accountBody, formOf, loginSettingsBody, modelsLine, tierEditorOf, tierRefusal, withAccount, withField, type AccountForm,
@@ -1006,6 +1007,9 @@ type Taken = (accounts: Account[], answer: unknown) => Account[];
 export function AccountsPage() {
   const { t, locale } = useI18n();
   const { data, isPending, error } = useQuery(accountsQuery);
+  const { data: settingsData } = useQuery({ ...settingsQuery, retry: false });
+  const [policySavingKey, setPolicySavingKey] = useState<string | null>(null);
+  const [policySavedKey, setPolicySavedKey] = useState<string | null>(null);
   const [query] = useSearchParams();
   const focus = query.get('login');
   const [activeTab, setActiveTab] = useState<'pool' | 'policy'>(() => {
@@ -1148,6 +1152,49 @@ export function AccountsPage() {
         ...page,
         dispatch_slots: answer.dispatch_slots ?? { ...(page.dispatch_slots ?? {}), [tier]: next },
         ...(answer.dispatch_order ? { dispatch_order: answer.dispatch_order } : {}),
+      });
+    } catch (failure) {
+      setOrderError(messageOf(failure));
+    } finally {
+      setMovingOrder(null);
+    }
+  }
+
+  async function savePolicySetting(key: 'quota.warnPercent' | 'dispatch.maxRunsPerMachine', value: number): Promise<void> {
+    setPolicySavingKey(key);
+    setOrderError(null);
+    try {
+      const answer = await put<{ settings: unknown }>(`/api/settings/${encodeURIComponent(key)}`, { value });
+      client.setQueryData(settingsQuery.queryKey, (prev: Record<string, unknown> | undefined) => (
+        prev ? { ...prev, settings: answer.settings } : prev
+      ));
+      setPolicySavedKey(key);
+      window.setTimeout(() => setPolicySavedKey((cur) => (cur === key ? null : cur)), 2000);
+    } catch (failure) {
+      setOrderError(messageOf(failure));
+    } finally {
+      setPolicySavingKey(null);
+    }
+  }
+
+  async function saveLoginConcurrency(loginIds: readonly string[], maxRuns: number | null): Promise<void> {
+    setMovingOrder('max_runs');
+    setOrderError(null);
+    try {
+      for (const id of loginIds) {
+        await put(`/api/logins/${encodeURIComponent(id)}/max-runs`, { max_runs: maxRuns });
+      }
+      client.setQueryData<AccountsAndMachines>(accountsQuery.queryKey, (page) => {
+        if (!page) return page;
+        const idSet = new Set(loginIds);
+        return {
+          ...page,
+          accounts: page.accounts.map((acc) => (idSet.has(acc.id) ? { ...acc, max_runs: maxRuns } : acc)),
+          machines: page.machines.map((m) => ({
+            ...m,
+            logins: (m.logins ?? []).map((ml) => (ml.id && idSet.has(ml.id) ? { ...ml, max_runs: maxRuns } : ml)),
+          })),
+        };
       });
     } catch (failure) {
       setOrderError(messageOf(failure));
@@ -1693,14 +1740,26 @@ export function AccountsPage() {
               {t('acct.emptyBody')}
             </Empty>
           ) : activeTab === 'policy' ? (
-            <DispatchSlotsPanel
-              page={data}
-              entries={logicalEntries}
-              slotsByTier={slotsByTier}
-              busy={movingOrder !== null}
-              error={orderError}
-              onSaveTier={(tier, next) => void saveTierSlots(tier, next)}
-            />
+            <div className="max-w-[960px]">
+              <ConfigProposalsCard />
+              <DispatchSlotsPanel
+                page={data}
+                entries={logicalEntries}
+                slotsByTier={slotsByTier}
+                busy={movingOrder !== null}
+                error={orderError}
+                onSaveTier={(tier, next) => void saveTierSlots(tier, next)}
+                onSetConcurrency={(ids, maxRuns) => void saveLoginConcurrency(ids, maxRuns)}
+                livePolicy={{
+                  warnPercent: Number(settingsData?.settings.find((s) => s.key === 'quota.warnPercent')?.value ?? 85),
+                  maxRunsPerMachine: Number(settingsData?.settings.find((s) => s.key === 'dispatch.maxRunsPerMachine')?.value ?? 0),
+                  savingKey: policySavingKey,
+                  savedKey: policySavedKey,
+                  onChangeWarnPercent: (next) => void savePolicySetting('quota.warnPercent', next),
+                  onChangeMaxRunsPerMachine: (next) => void savePolicySetting('dispatch.maxRunsPerMachine', next),
+                }}
+              />
+            </div>
           ) : (
             <div className="grid grid-cols-1 items-start gap-5 shell:grid-cols-[268px_minmax(0,1fr)] wide:grid-cols-[296px_minmax(0,1fr)]">
               <aside

@@ -88,8 +88,8 @@ test('the list says what each item is, what it is now, and who last changed it',
   assert.deepEqual(
     { ...fresh },
     {
-      key: 'run.timeoutMs', group: '执行', title: '单次执行时限', help: fresh.help, type: 'duration', unit: 'hours',
-      default: 3 * HOUR, min: MINUTE, max: 7 * 24 * HOUR, restart: false,
+      key: 'run.timeoutMs', group: '执行', title: '单轮最大执行时长', help: fresh.help, type: 'duration', unit: 'hours',
+      default: 3 * HOUR, min: MINUTE, max: 7 * 24 * HOUR, restart: false, advanced: false,
       value: 3 * HOUR, stored: false, overridden: false, updated_at: null, updated_by: null,
     },
   );
@@ -148,7 +148,7 @@ test('a refused write says which item and why, and leaves no trace', (t) => {
   const { f, settings, changes } = setup(t);
   const before = f.dump();
   assert.throws(() => settings.set('login.sessionDays', 0, USER), (err: Error) => err instanceof InputError && err.message === '登录保持天数不能小于 1');
-  assert.throws(() => settings.set('run.timeoutMs', 1000, USER), /单次执行时限不能小于 1 分钟/);
+  assert.throws(() => settings.set('run.timeoutMs', 1000, USER), /单轮最大执行时长不能小于 1 分钟/);
   assert.throws(() => settings.set('backup.at', '25:00', USER), /每天备份的时刻应为 24 小时制/);
   assert.deepEqual(f.dump(), before);
   assert.equal(changes().length, 0);

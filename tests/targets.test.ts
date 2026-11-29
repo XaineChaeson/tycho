@@ -128,7 +128,7 @@ test('a permission mode is one the account\'s own executor declares', () => {
 
 test('a time limit is a positive whole number', () => {
   assert.equal(checkAccount({ ...VALID, timeoutMs: 60_000 }, EXECUTORS).timeoutMs, 60_000);
-  for (const bad of [0, -1, 1.5, '60000']) assert.match(refusal({ ...VALID, timeoutMs: bad }), /单次执行时限应为正整数/, String(bad));
+  for (const bad of [0, -1, 1.5, '60000']) assert.match(refusal({ ...VALID, timeoutMs: bad }), /单轮最大执行时长应为正整数/, String(bad));
 });
 
 test('a name goes into addresses and the Router\'s tools: nothing that breaks either', () => {
@@ -812,7 +812,7 @@ test('a connection test through the whole service reaches one machine that answe
 test('an account ceiling is positive and optional, and empty means unlimited', () => {
   assert.equal(checkAccount({ ...VALID, maxRuns: 2 }, EXECUTORS).maxRuns, 2);
   for (const value of [undefined, null, '']) assert.equal(checkAccount({ ...VALID, maxRuns: value }, EXECUTORS).maxRuns, undefined);
-  for (const value of [0, -1, 1.5, '2']) assert.match(refusal({ ...VALID, maxRuns: value }), /同时最多几轮执行应为正整数/);
+  for (const value of [0, -1, 1.5, '2']) assert.match(refusal({ ...VALID, maxRuns: value }), /最大并行会话数应为正整数/);
 });
 
 

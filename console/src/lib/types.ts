@@ -615,10 +615,33 @@ export interface Setting {
   default: string | number | boolean | string[];
   value: string | number | boolean | string[];
   restart: boolean;
+  advanced?: boolean;
   stored: boolean;
   overridden: boolean;
   updated_at: string | null;
   updated_by: string | null;
+}
+
+export interface ConfigProposalRecord {
+  id: string;
+  created_at: string;
+  scope: 'global' | 'project';
+  project_id: string | null;
+  project_name: string | null;
+  proposer: string;
+  reason: string;
+  status: 'pending' | 'applied' | 'auto_applied' | 'rejected' | 'reverted';
+  summary: string;
+  before_text: string;
+  after_text: string;
+  decided_at: string | null;
+  decided_by: string | null;
+  decision_note: string | null;
+}
+
+export interface ConfigProposalsPage {
+  proposals: ConfigProposalRecord[];
+  agent_auto_apply: boolean;
 }
 
 export interface SettingsPage {

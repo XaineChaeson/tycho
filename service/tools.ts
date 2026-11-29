@@ -54,6 +54,9 @@ import { described, json, object, problem, STRING, type Args, type Schema, type 
 import type { SourceView, TaskSource } from '../shared/sources.ts';
 import { parseGitHubRepo, type GitHubService } from './github.ts';
 import { IM_CHANNELS, type ImChannel } from '../shared/im.ts';
+import { AGENT_TUNABLE_SETTINGS, type ConfigProposalChange, type ConfigProposals } from './config-proposals.ts';
+import { quotaPressureOf } from '../shared/dispatch-slots.ts';
+import { usageNow } from './ledger.ts';
 
 export type { ToolResult } from './tool-schema.ts';
 
@@ -127,6 +130,17 @@ interface ToolOptions {
   // capable of routing.
   routerExecutors?: string[];
   routerExecutorsFor?: (projectId: string) => string[];
+  // Optional self-configuration proposal engine & live dispatch policy reader so Router can
+  // inspect load-balancing policy and propose (or safely auto-apply) project/global tuning.
+  configProposals?: ConfigProposals;
+  dispatchPolicy?: (projectId: string) => {
+    warn_percent: number;
+    max_runs_per_machine: number;
+    agent_auto_apply: boolean;
+    global_slots: unknown;
+    project_slots: unknown;
+    project_router: { account: string | null; tier: string | null };
+  };
 }
 
 const DEFAULT_LOG_TAIL = 50;
@@ -272,7 +286,7 @@ function stableArgs(value: unknown): string {
   return JSON.stringify(value);
 }
 
-export function createTools({ ledger, dataDir, github, runner, readReport, logins, machines, accept, release, nodes, nodeRelease, serviceManager, localSkills, inviteLimits, reported, routerExecutors = [], routerExecutorsFor }: ToolOptions) {
+export function createTools({ ledger, dataDir, github, runner, readReport, logins, machines, accept, release, nodes, nodeRelease, serviceManager, localSkills, inviteLimits, reported, routerExecutors = [], routerExecutorsFor, configProposals, dispatchPolicy }: ToolOptions) {
   const requireProjectScope = (here: Scope): string => {
     if (!here.projectId || here.projectId.trim() === '') {
       throw new InputError('项目文件工具只能在项目上下文中使用');
@@ -1583,6 +1597,143 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           ctx,
         );
         return json(result);
+      },
+    },
+    {
+      name: 'get_dispatch_policy',
+      description: '查看当前全局与本项目的负载均衡与调度策略：各档位（decide/execute/operate）P1/P2/停用槽位、高额度切流阈值（quota.warnPercent）、单机最大并行会话数、各登录当前并行会话数上限与燃尽率压力、项目负责人绑定，以及允许 Agent 调优的配置白名单。',
+      inputSchema: object({}),
+      run(_args: Args, _ctx: Ctx, here: Scope) {
+        const at = Date.now();
+        const policy = dispatchPolicy?.(here.projectId) ?? {
+          warn_percent: 85,
+          max_runs_per_machine: 0,
+          agent_auto_apply: false,
+          global_slots: ledger.dispatchSlots(),
+          project_slots: ledger.projectDispatchSlots(here.projectId),
+          project_router: {
+            account: ledger.getProject(here.projectId).router_account,
+            tier: ledger.getProject(here.projectId).router_tier,
+          },
+        };
+        const states = ledger.loginStates();
+        const activeRuns = ledger.listActiveRuns();
+        const loginSummary = logins.list().map((login) => {
+          const q = quotaPressureOf(usageNow(states.get(login.id), at), at);
+          return {
+            id: login.id,
+            name: login.name,
+            executor: login.executor,
+            machine: login.machine ?? null,
+            max_runs: login.maxRuns ?? null,
+            active_runs: activeRuns.filter((r) => r.login_id === login.id).length,
+            quota_kind: q.kind,
+            peak_used_pct: q.peakUsage === undefined ? null : Math.round(q.peakUsage * 100),
+            burn_pressure: q.pressure,
+          };
+        });
+        return json({
+          ...policy,
+          tunable_settings: [...AGENT_TUNABLE_SETTINGS],
+          logins: loginSummary,
+          pending_proposals: configProposals?.list({ status: 'pending', projectId: here.projectId }).length ?? 0,
+        });
+      },
+    },
+    {
+      name: 'propose_config_change',
+      description: '提出一项项目级或全局级安全参数调优（如调整高额度切流阈值、单机或单账号最大并行会话数、P1/P2/停用派发槽位、或本项目负责人绑定）。默认生成待主人审批的变更提案卡；若主人已在设置页开启「允许 Tycho 自动应用安全调优」，则立即生效并记录可一键回滚的审计记录。禁止修改凭据、权限、端口或外部放行等安全红线项。',
+      inputSchema: object({
+        reason: described('调整原因（例如：Codex 7天额度仅剩 9% 且 3.7 天后才重置，建议先切流至 Gemini）'),
+        kind: {
+          type: 'string',
+          enum: ['global_setting', 'global_dispatch_slots', 'project_dispatch_slots', 'project_router', 'login_max_runs'],
+          description: '配置变更类型',
+        },
+        key: described('kind=global_setting 时填写白名单内的设置键名，如 quota.warnPercent、dispatch.maxRunsPerMachine'),
+        value: described('kind=global_setting 时的目标值（以字符串传入，如 "85"、"2"、"true"、"09:00"）'),
+        tier: { type: 'string', enum: [...TIER_IDS], nullable: true, description: 'kind=global_dispatch_slots / project_dispatch_slots / project_router 时的档位' },
+        slots: {
+          type: 'object',
+          nullable: true,
+          properties: {
+            p1: { type: 'array', items: STRING },
+            p2: { type: 'array', items: STRING },
+            off: { type: 'array', items: STRING },
+          },
+          description: '槽位对象 { p1, p2, off }；project_dispatch_slots 填 null 表示恢复沿用全局',
+        },
+        account: { type: 'string', nullable: true, description: 'kind=project_router 时的目标负责人账号 ID，null 表示沿用全局' },
+        login_id: described('kind=login_max_runs 时的目标登录 ID（可从 get_dispatch_policy 获取）'),
+        max_runs: { type: 'integer', nullable: true, description: 'kind=login_max_runs 时的最大并行会话数（1..64），null 表示不限' },
+      }, ['reason', 'kind']),
+      run(args: Args, ctx: Ctx, here: Scope) {
+        if (!configProposals) throw new InputError('配置调优服务未启用');
+        const kind = String(args.kind);
+        let change: ConfigProposalChange;
+        if (kind === 'global_setting') {
+          change = { kind: 'global_setting', key: String(args.key ?? '') as never, value: args.value as never };
+        } else if (kind === 'global_dispatch_slots') {
+          change = { kind: 'global_dispatch_slots', tier: String(args.tier ?? '') as never, slots: args.slots as never };
+        } else if (kind === 'project_dispatch_slots') {
+          change = { kind: 'project_dispatch_slots', project_id: here.projectId, tier: String(args.tier ?? '') as never, slots: (args.slots ?? null) as never };
+        } else if (kind === 'project_router') {
+          change = {
+            kind: 'project_router',
+            project_id: here.projectId,
+            account: args.account === undefined ? null : (args.account as string | null),
+            tier: args.tier === undefined ? null : (args.tier as never),
+          };
+        } else if (kind === 'login_max_runs') {
+          change = {
+            kind: 'login_max_runs',
+            login_id: String(args.login_id ?? ''),
+            max_runs: args.max_runs === undefined ? null : (args.max_runs as number | null),
+          };
+        } else {
+          throw new InputError(`不支持的配置变更类型：${kind}`);
+        }
+        const result = configProposals.propose({
+          projectId: here.projectId,
+          actor: ctx.actor || `router:${here.projectId}`,
+          reason: String(args.reason ?? ''),
+          change,
+        });
+        return json({
+          id: result.proposal.id,
+          status: result.proposal.status,
+          auto_applied: result.auto_applied,
+          deduped: result.deduped,
+          summary: result.proposal.summary,
+          before: result.proposal.before_text,
+          after: result.proposal.after_text,
+        });
+      },
+    },
+    {
+      name: 'list_config_proposals',
+      description: '查看当前待审批及近期已处理/自动生效的配置调优提案，避免重复提交。',
+      inputSchema: object({
+        status: { type: 'string', enum: ['pending', 'applied', 'auto_applied', 'rejected', 'reverted'], description: '可选状态过滤' },
+      }),
+      run(args: Args, _ctx: Ctx, here: Scope) {
+        const items = configProposals?.list({
+          projectId: here.projectId,
+          ...(typeof args.status === 'string' ? { status: args.status as never } : {}),
+        }) ?? [];
+        return json({
+          proposals: items.slice(0, 20).map((p) => ({
+            id: p.id,
+            created_at: p.created_at,
+            scope: p.scope,
+            status: p.status,
+            summary: p.summary,
+            before: p.before_text,
+            after: p.after_text,
+            reason: p.reason,
+            decided_at: p.decided_at,
+          })),
+        });
       },
     },
   ];

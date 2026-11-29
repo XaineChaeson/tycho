@@ -241,10 +241,14 @@ test('the deployment facts are about the Claude the Router runs on, and list apa
   assert.equal(stopped['负责人的 Claude 登录'], '已登录（a@example.com）。查的是负责人下次启动会用的那一份：这台电脑已有的登录');
 });
 
-test('the Router gets no tool that changes settings', async (t) => {
+test('the Router gets only bounded config proposal tools and never direct arbitrary settings mutation', async (t) => {
   const { post } = await consoleApp(t);
   const answer = await post('/tools/list', {}, { Authorization: `Bearer ${TOOL_TOKEN}` });
   const { tools } = await json(answer);
   assert.ok(tools.length > 0);
-  assert.ok(!tools.some(({ name }: { name: string }) => /setting|config/i.test(name)));
+  const configTools = (tools as { name: string }[])
+    .map(({ name }) => name)
+    .filter((name) => /setting|config/i.test(name))
+    .toSorted();
+  assert.deepEqual(configTools, ['list_config_proposals', 'propose_config_change']);
 });

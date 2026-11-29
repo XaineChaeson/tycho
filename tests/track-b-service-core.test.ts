@@ -148,7 +148,9 @@ test('per-project tier priority override falls back to global default and scrubs
 
 test('strict owner priority defaults and router-prompt task-title guidance', () => {
   assert.equal(SETTINGS['dispatch.frontLead'].default, 100);
-  assert.equal(SETTINGS['quota.warnPercent'].default, 100);
+  assert.equal(SETTINGS['quota.warnPercent'].default, 85);
+  assert.equal(SETTINGS['dispatch.maxRunsPerMachine'].default, 0);
+  assert.equal(SETTINGS['config.agentAutoApply'].default, false);
   assert.equal(SETTINGS['router.contextTokens'].default, 0);
   const prompt = readFileSync(new URL('../service/router-prompt.md', import.meta.url), 'utf8');
   assert.match(prompt, /标题/);

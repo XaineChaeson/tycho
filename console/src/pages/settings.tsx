@@ -3,14 +3,17 @@
 // what it means behind 说明, and — only once something has been typed — offers to send or
 // drop it.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
+import { ChevronRight, SlidersHorizontal } from 'lucide-react';
 import { DEFAULT_LOCALE, normalizeLocale } from '@shared/i18n.ts';
 import { changedByText, projectRouterErrors, routerLine, tierText } from '@shared/labels.ts';
 import { loginName } from '@shared/logins.ts';
 import { formatTime } from '@shared/time.ts';
 import { TIER_IDS, isTierId, tierLabel, tierValueFrom, type TierId } from '@shared/tiers.ts';
-import { Copyable, Fact, Facts, Note, Problem } from '@/components/bits';
+import { Copyable, Fact, Facts, HashLink, Note, Problem } from '@/components/bits';
+import { Badge } from '@/components/ui/badge';
+import { ConfigProposalsCard } from '@/components/config-proposals-card';
 import { GitHubSetup } from '@/components/github-setup';
 import { HostUpdateCard } from '@/components/host-update-card';
 import { LocalePackManager } from '@/components/locale-pack-manager';
@@ -32,6 +35,19 @@ import { loginChoices } from '@/lib/logins';
 import type { Account, Setting, SettingsPage as Listing, Tier } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
+const LEGACY_DISPATCH_KEYS = new Set([
+  'dispatch.frontLead',
+  'dispatch.order.operate',
+  'dispatch.order.execute',
+  'dispatch.order.decide',
+]);
+const WARN_PERCENT_PRESETS = [
+  { value: 75, key: 'set.presets.conservative' },
+  { value: 85, key: 'set.presets.recommended' },
+  { value: 95, key: 'set.presets.aggressive' },
+  { value: 100, key: 'set.presets.off' },
+] as const;
+const MACHINE_CAP_PRESETS = [0, 1, 2, 3, 4, 6] as const;
 // The three the Router reads only when it starts.
 const ROUTER_START_KEYS = ['router.cli', 'router.account', 'router.tier'];
 // Two of them are not typed but picked from what the service knows of accounts: the
@@ -313,7 +329,92 @@ function SettingRow({ item, current, draft, saving, saved, busy, save, edit, acc
               void save(item.key, () => put<{ settings: Setting[] }>(path, { value: on }), listOf);
             }}
           />
-        ) : options ? (
+        ) : item.key === 'quota.warnPercent' ? (() => {
+          const parsedVal = Number(field);
+          const sliderVal = Number.isFinite(parsedVal) ? Math.min(100, Math.max(1, Math.round(parsedVal))) : Number(item.value);
+          return (
+            <div className="flex w-full min-w-[220px] flex-1 flex-col gap-1.5">
+              <div className="flex items-center gap-2.5">
+                <input
+                  type="range"
+                  aria-label={label}
+                  aria-valuetext={`${sliderVal}%`}
+                  min={50}
+                  max={100}
+                  step={5}
+                  disabled={mine}
+                  value={Math.max(50, sliderVal)}
+                  className="tycho-range flex-1"
+                  style={{
+                    '--attr-min': 50,
+                    '--attr-max': 100,
+                    '--control-value': Math.max(50, sliderVal),
+                  } as CSSProperties}
+                  onChange={(event) => edit(item.key, event.target.value)}
+                />
+                <span className="w-11 text-right font-mono text-xs font-semibold text-foreground tabular-nums">{sliderVal}%</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                {WARN_PERCENT_PRESETS.map((preset) => {
+                  const active = sliderVal === preset.value;
+                  return (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      disabled={busy}
+                      aria-pressed={active}
+                      onClick={() => void save(item.key, () => put<{ settings: Setting[] }>(path, { value: preset.value }), listOf)}
+                      className={cn(
+                        'cursor-pointer rounded border px-2 py-0.5 text-2xs transition-colors disabled:opacity-50',
+                        active
+                          ? 'border-primary bg-brand-soft font-medium text-brand-foreground'
+                          : 'border-border bg-background text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {t(preset.key)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })() : item.key === 'dispatch.maxRunsPerMachine' ? (() => {
+          const currentCap = Number(field === '' ? 0 : field);
+          return (
+            <div className="flex w-full flex-wrap items-center gap-1.5">
+              <div className="inline-flex flex-wrap items-center gap-1" role="group" aria-label={label}>
+                {MACHINE_CAP_PRESETS.map((cap) => {
+                  const active = Number.isFinite(currentCap) && currentCap === cap;
+                  return (
+                    <button
+                      key={cap}
+                      type="button"
+                      disabled={busy}
+                      aria-pressed={active}
+                      onClick={() => void save(item.key, () => put<{ settings: Setting[] }>(path, { value: cap }), listOf)}
+                      className={cn(
+                        'cursor-pointer rounded border px-2 py-0.5 text-2xs font-medium tabular-nums transition-colors disabled:opacity-50',
+                        active
+                          ? 'border-primary bg-brand-soft text-brand-foreground'
+                          : 'border-border bg-background text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {cap === 0 ? t('set.unlimited') : cap}
+                    </button>
+                  );
+                })}
+              </div>
+              <Input
+                aria-label={label}
+                className="w-16 tabular-nums"
+                inputMode="numeric"
+                value={field}
+                disabled={mine}
+                onChange={(event) => edit(item.key, event.target.value)}
+              />
+            </div>
+          );
+        })() : options ? (
           <Select aria-label={label} wrapperClassName="min-w-24 flex-1" className="w-full" value={field} disabled={mine || closed} onChange={(event) => edit(item.key, event.target.value)}>
             {options.map(([value, shown]) => <Option key={value} value={value} disabled={item.key === ROUTER_ACCOUNT && accounts?.find(({ id }) => id === value)?.can_route === false}>{shown}</Option>)}
           </Select>
@@ -743,7 +844,19 @@ export function SettingsPage() {
   // otherwise the account the list says is saved.
   const accountItem = all.find(({ key }) => key === ROUTER_ACCOUNT);
   const bound = drafts[ROUTER_ACCOUNT]?.field ?? (accountItem ? settingField(accountItem, accountItem.value) : '');
-  const items = all.filter((item) => item.group === current);
+  const hasSlotsPolicy = Boolean(accounts?.dispatch_slots && Object.keys(accounts.dispatch_slots).length > 0);
+  const rawItems = all.filter((item) => item.group === current);
+  // Hide retired linear-dispatch settings when P1/P2 priority slots are active (unless directly deep-linked).
+  const hiddenLegacyDispatch = hasSlotsPolicy && rawItems.some((item) => LEGACY_DISPATCH_KEYS.has(item.key));
+  const items = hiddenLegacyDispatch
+    ? rawItems.filter((item) => !LEGACY_DISPATCH_KEYS.has(item.key) || marked === item.key)
+    : rawItems;
+  const basicItems = items.filter((item) => item.advanced !== true);
+  const advancedItems = items.filter((item) => item.advanced === true);
+  const primaryItems = basicItems.length > 0 ? basicItems : items;
+  const disclosedAdvancedItems = basicItems.length > 0 ? advancedItems : [];
+  const advancedHasMarked = marked !== undefined && disclosedAdvancedItems.some((item) => item.key === marked);
+  const advancedOverriddenCount = disclosedAdvancedItems.filter((item) => !sameSetting(item.value, item.default)).length;
   const has = (key: string): boolean => items.some((item) => item.key === key);
   const isImGroup = imGroup !== null && current === imGroup;
   const wecomItems = isImGroup ? items.filter((item) => !item.key.startsWith('im.')) : [];
@@ -859,12 +972,45 @@ export function SettingsPage() {
                       ? t('set.groupNoteRouter')
                       : t('set.groupNoteDefault')}
                   </Note>
+                  <ConfigProposalsCard />
+                  {hiddenLegacyDispatch ? (
+                    <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand-border/70 bg-brand-soft/60 px-4 py-2.5 text-xs">
+                      <span className="flex items-center gap-2 text-foreground">
+                        <SlidersHorizontal className="size-3.5 text-primary" aria-hidden="true" />
+                        <span>{t('set.legacyDispatchBanner')}</span>
+                      </span>
+                      <HashLink href="#/accounts?tab=policy" className="font-medium text-link hover:underline">
+                        {t('set.legacyDispatchLink')} →
+                      </HashLink>
+                    </div>
+                  ) : null}
                   {current === RELEASE_GROUP ? <HostUpdateCard /> : null}
                   <div className="overflow-hidden rounded-xl bg-raised shadow-card">
-                    {items.map((item) => <SettingRow key={item.key} item={item} current={marked === item.key} accounts={routerAccounts} logins={allLogins} bound={bound} {...row} {...{ draft: drafts[item.key] ?? {} }} />)}
+                    {primaryItems.map((item) => <SettingRow key={item.key} item={item} current={marked === item.key} accounts={routerAccounts} logins={allLogins} bound={bound} {...row} {...{ draft: drafts[item.key] ?? {} }} />)}
                     {has('wecom.botId') ? <SecretRow current={marked === SECRET} set={data.wecom.secret_set} {...row} {...{ draft: drafts[SECRET] ?? {} }} /> : null}
                     {has('router.cli') ? <RouterPanel current={marked === RESTART} page={data} {...row} {...{ draft: drafts[RESTART] ?? {} }} /> : null}
                   </div>
+                  {disclosedAdvancedItems.length > 0 ? (
+                    <details
+                      key={`adv-${current}-${advancedHasMarked ? marked : 'closed'}`}
+                      className="tycho-disclosure mt-4 overflow-hidden rounded-xl border border-border bg-raised shadow-card"
+                      open={advancedHasMarked}
+                    >
+                      <summary className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm font-medium text-muted-foreground hover:bg-hover/60 hover:text-foreground">
+                        <span className="flex items-center gap-2">
+                          <ChevronRight className="tycho-disclosure-chevron size-4 flex-none text-faint" aria-hidden="true" />
+                          <span>{t('set.advancedHeading', { count: disclosedAdvancedItems.length })}</span>
+                        </span>
+                        {advancedOverriddenCount > 0 ? (
+                          <Badge tone="running">{t('set.advancedOverriddenCount', { count: advancedOverriddenCount })}</Badge>
+                        ) : null}
+                      </summary>
+                      <div className="border-t border-border">
+                        <p className="border-b border-border/70 bg-muted/40 px-4 py-2 text-xs text-muted-foreground">{t('set.advancedHint')}</p>
+                        {disclosedAdvancedItems.map((item) => <SettingRow key={item.key} item={item} current={marked === item.key} accounts={routerAccounts} logins={allLogins} bound={bound} {...row} {...{ draft: drafts[item.key] ?? {} }} />)}
+                      </div>
+                    </details>
+                  ) : null}
                   {current === LOGIN ? <PassphraseSetup /> : null}
                   {has('ui.locale') ? <LocalePackManager /> : null}
                 </>

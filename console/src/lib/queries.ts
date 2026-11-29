@@ -5,7 +5,7 @@
 // the self-check, the service's own state, what a Run is doing now) is also read on a clock.
 import { api } from './api.ts';
 import type { ExecutorFleetStatus } from '@shared/executor-updates.ts';
-import type { AccountsAndMachines, Approval, DoctorCheck, DotfilesBoundaryReport, HostUpdateStatus, ImGroupsPage, InboundPage, KnowledgeEntryPage, KnowledgePage, KnowledgeProposalPage, Overview, PendingJoin, Project, ProjectCollaborationPage, ProjectFileSummary, ProjectGroupsPage, Role, ServiceState, SettingsPage, Task, TaskPage, TriggersPage, WikiConsolePage } from './types.ts';
+import type { AccountsAndMachines, Approval, ConfigProposalsPage, DoctorCheck, DotfilesBoundaryReport, HostUpdateStatus, ImGroupsPage, InboundPage, KnowledgeEntryPage, KnowledgePage, KnowledgeProposalPage, Overview, PendingJoin, Project, ProjectCollaborationPage, ProjectFileSummary, ProjectGroupsPage, Role, ServiceState, SettingsPage, Task, TaskPage, TriggersPage, WikiConsolePage } from './types.ts';
 
 // How often a read of what no event tells of is made again.
 export const POLL_MS = 15_000;
@@ -174,5 +174,11 @@ export const hostUpdateQuery = {
   queryKey: ['host-update'],
   queryFn: () => api<HostUpdateStatus>('/api/host/update'),
   staleTime: 5 * 60_000,
+  retry: false,
+};
+
+export const configProposalsQuery = {
+  queryKey: [PAGE, 'config-proposals'],
+  queryFn: () => api<ConfigProposalsPage>('/api/config-proposals'),
   retry: false,
 };

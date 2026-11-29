@@ -28,6 +28,7 @@ import type { OrphanReport, Runner } from '../runner/runner.ts';
 import type { Auth } from './auth.ts';
 import type { Backups } from './backup.ts';
 import type { HostUpdateService } from './host-update.ts';
+import type { ConfigProposals } from './config-proposals.ts';
 import { deadLinkPage, deviceLoginFullPage, endedDeviceLoginPage, enterPage, notBuiltPage, tooManyPage, waitDeviceLoginPage } from './auth.ts';
 import { inspectDotfilesBoundary, type DoctorCheck } from './doctor.ts';
 import { toJsonSchemaToolsList } from './tool-schema.ts';
@@ -448,6 +449,8 @@ export interface HttpOptions {
   executorUpdates?: Pick<ExecutorUpdates, 'status' | 'refreshUpstream' | 'triggerUpdate' | 'setPolicy'>;
   // Host automatic update check and safe one-click upgrade from GitHub Releases.
   hostUpdate?: Pick<HostUpdateService, 'status' | 'checkNow' | 'applyUpdate'>;
+  // Self-configuration proposal & safe-tuning engine (project & global operational settings).
+  configProposals?: ConfigProposals;
   // Ephemeral read-only Side Ask runner for clarifying questions without mutating ledger history.
   sideAsk?: (projectId: string, context: SideAskContext, input: SideAskInput) => Promise<SideAskResult>;
   // Asking an account's quota now (docs/design/usage.md §3). Absent in a service without it:
@@ -5093,6 +5096,21 @@ export function createHttp(options: HttpOptions) {
     { method: 'PUT', path: '/api/machines/:uid/dirs', outside: true, handle: ({ request, response, params }) => renameMachineDir(request, response, accountId(params[0]!)) },
     { method: 'PUT', path: '/api/machines/:uid/logins/:executor', outside: true, handle: ({ request, response, params }) => putMachineLogin(request, response, { uid: accountId(params[0]!), executor: accountId(params[1]!) }) },
     { method: 'PUT', path: '/api/logins/batch', outside: true, handle: ({ request, response }) => putMachineLoginsBatch(request, response) },
+    {
+      method: 'PUT', path: '/api/logins/:id/max-runs', outside: true,
+      handle: async ({ request, response, params }) => {
+        requireSteady('修改最大并行会话数');
+        const body = await readJson(request);
+        const raw = body.max_runs;
+        const maxRuns = raw === null || raw === '' || raw === undefined ? null : Number(raw);
+        if (maxRuns !== null && (!Number.isInteger(maxRuns) || maxRuns < 1 || maxRuns > 64)) {
+          throw new InputError('最大并行会话数需要为 1 到 64 的整数，或填 null 表示不限');
+        }
+        const updated = ledger.setLoginMaxRuns(accountId(params[0]!), maxRuns, { actor: CONSOLE_ACTOR });
+        stream.publish('changed', {});
+        sendJson(response, 200, updated);
+      },
+    },
     { method: 'PUT', path: '/api/logins/:id', outside: true, handle: ({ request, response, params }) => putMachineLogin(request, response, { id: accountId(params[0]!) }) },
     {
       method: 'DELETE', path: '/api/logins/:id', outside: true,
@@ -5105,6 +5123,57 @@ export function createHttp(options: HttpOptions) {
       handle: ({ response, url, params }) => deleteAccount(response, accountId(params[0]!), url.searchParams.get('confirm') === '1'),
     },
     { method: 'PUT', path: '/api/dispatch/slots', outside: true, handle: ({ request, response }) => putDispatchSlots(request, response) },
+    {
+      method: 'GET', path: '/api/config-proposals', outside: true,
+      handle: ({ response, url }) => {
+        if (!options.configProposals) {
+          sendJson(response, 200, { proposals: [], agent_auto_apply: false });
+          return;
+        }
+        const statusParam = url.searchParams.get('status');
+        const proposals = options.configProposals.list(
+          statusParam ? { status: statusParam as never } : undefined,
+        );
+        sendJson(response, 200, {
+          proposals,
+          agent_auto_apply: options.settings.get('config.agentAutoApply'),
+        });
+      },
+    },
+    {
+      method: 'POST', path: '/api/config-proposals/:id/approve', outside: true,
+      handle: async ({ request, response, params }) => {
+        if (!options.configProposals) throw new HttpError(503, '此服务未启用配置提案功能');
+        requireSteady('批准配置调优提案');
+        const body = await readJson(request);
+        const note = typeof body.note === 'string' ? body.note : undefined;
+        const proposal = options.configProposals.approve(params[0]!, { actor: CONSOLE_ACTOR }, note);
+        stream.publish('changed', {});
+        sendJson(response, 200, { proposal });
+      },
+    },
+    {
+      method: 'POST', path: '/api/config-proposals/:id/reject', outside: true,
+      handle: async ({ request, response, params }) => {
+        if (!options.configProposals) throw new HttpError(503, '此服务未启用配置提案功能');
+        requireSteady('拒绝配置调优提案');
+        const body = await readJson(request);
+        const note = typeof body.note === 'string' ? body.note : undefined;
+        const proposal = options.configProposals.reject(params[0]!, { actor: CONSOLE_ACTOR }, note);
+        stream.publish('changed', {});
+        sendJson(response, 200, { proposal });
+      },
+    },
+    {
+      method: 'POST', path: '/api/config-proposals/:id/revert', outside: true,
+      handle: ({ response, params }) => {
+        if (!options.configProposals) throw new HttpError(503, '此服务未启用配置提案功能');
+        requireSteady('回滚配置调优变更');
+        const proposal = options.configProposals.revert(params[0]!, { actor: CONSOLE_ACTOR });
+        stream.publish('changed', {});
+        sendJson(response, 200, { proposal });
+      },
+    },
     {
       method: 'PUT', path: '/api/logins/alias', outside: true,
       handle: async ({ request, response }) => {

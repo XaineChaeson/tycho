@@ -6,6 +6,23 @@ All notable changes to Tycho are documented in this file.
 > - **Host & Node Server releases** use `v<major>.<minor>.<commit-count>` tags (e.g., `v0.2.1`).
 > - **Desktop thin-shell releases** use independent `app-v<semver>` tags (e.g., `app-v0.2.0`), because all console UI is served live from your Tycho host.
 
+## [0.2.28] - 2026-11-30
+
+### Highlights (Burn-Rate Load Balancing, Verified Multi-Account Slots, Tycho Self-Configuration Engine & Parameter UI Redesign — Ledger 53, Zero Migration)
+- **Smart Burn-Rate-Aware Load Balancing & Per-Machine Concurrency Cap**:
+  - Upgraded `pickLogin` & `dispatcher` scheduling inside P1 / P2 priority slots to weigh active session count alongside **burn-rate scarcity** (`quotaPressureOf()` in `shared/dispatch-slots.ts`), factoring in window usage, reset horizon (`resets_at`), and quota kind (`subscription` vs `unlimited` vs `payg` vs `unknown`). Soon-to-reset abundant subscriptions (e.g. Gemini 5h/7d) are consumed ahead of scarce long-horizon quotas (e.g. Codex 7d near limit) and ahead of unknown/pay-as-you-go accounts (fixing the previous `usage ?? 0` bias).
+  - Changed `quota.warnPercent` default from `100` → **`85`** so P1 accounts above 85% automatically spill over to healthy P2 accounts, and continuation affinity (`resumableAffinity()`) yields when the pinned login exceeds `warnPercent` and a fresh alternative is available.
+  - Added `dispatch.maxRunsPerMachine` (default `0` = unlimited, UI label **「单机最大并行会话数」**) enforced in `runner/runner.ts` (`findMachine()`).
+  - Split unverified/distinct multi-machine logins (e.g. multiple `agy/gemini` machines without verified identity) into independently slottable rows in `DispatchSlotsPanel`, with backward-compatible fallback inheritance from legacy `executor:<exec>` keys.
+- **Tycho Self-Configuration Engine & Router MCP Tools (Project & Global Scope)**:
+  - Added `service/config-proposals.ts` with a strict security allowlist (`AGENT_TUNABLE_SETTINGS` — never touching secrets, tokens, ports, host URLs, gateways, IM channels, `router.cli`, permissions, or `config.agentAutoApply` itself), supporting 5 structured change kinds (`global_setting`, `global_dispatch_slots`, `project_dispatch_slots`, `project_router`, `login_max_runs`) with deduplication, `before → after` diffs, 1-click **Approve / Reject / Revert**, and optional `config.agentAutoApply` autopilot (default `false`).
+  - Added 3 Router MCP tools (`get_dispatch_policy`, `propose_config_change`, `list_config_proposals`) and HTTP endpoints (`GET /api/config-proposals`, `POST /api/config-proposals/:id/{approve,reject,revert}`, `PUT /api/logins/:id/max-runs`).
+  - Added `<ConfigProposalsCard />` to the top of both **Settings** and **Accounts › Dispatch Policy** for one-click approval and rollback.
+- **Parameter Naming Audit & Parameter Adjustment UI Redesign**:
+  - Audited and renamed unintuitive labels across Settings, Accounts, and Docs (`同时最多几轮执行` → **「最大并行会话数」**, `用量到百分之多少就靠后` → **「高额度自动切流阈值（%）」**, `单次执行时限` → **「单轮最大执行时长」**, etc.).
+  - Promoted **「最大并行会话数」** out of collapsed「更多设置」in the account editor with quick-select preset chips (`不限 / 1 / 2 / 3 / 5`), and added a unified **Live Balancing Cockpit** (`.tycho-range` `quota.warnPercent` slider + presets, `dispatch.maxRunsPerMachine` presets, and inline per-account concurrency selectors) directly inside **Accounts › Dispatch Policy** (`DispatchSlotsPanel`).
+  - Redesigned **Settings** (`console/src/pages/settings.tsx`): separated ~114 parameters into **Essential (`advanced: false`)** vs collapsible native `<details class="tycho-disclosure">` **「高级 / 底层引擎参数」** (preserving Ctrl+F find-in-page and auto-expanding on overrides/search), hid retired legacy linear-dispatch keys when `dispatch_slots` is active with a direct link to the Dispatch Policy cockpit, and upgraded `quota.warnPercent` & `dispatch.maxRunsPerMachine` to modern range/preset controls.
+
 ## [0.2.27] - 2026-11-29
 
 ### Highlights (Host One-Click Safe Upgrade, Project Ordering & Drag Reorder, Instant Force Delete, Multi-Account Quota Separation — Ledger 53)

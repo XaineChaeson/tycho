@@ -11,6 +11,7 @@ import {
   executionPermissionSummary,
   logicalAccountKey,
   parseProjectDispatchConfig,
+  quotaPressureOf,
   slotForLogin,
 } from '../shared/dispatch-slots.ts';
 
@@ -205,4 +206,74 @@ test('adoptMachineLogin skips redundant machine login when a centralized account
     ledger.close();
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
+});
+
+test('quotaPressureOf weights burn-rate horizon, protects scarce long-horizon quota, and prevents unknown/payg starvation', () => {
+  const now = Date.parse('2026-11-29T15:00:00Z');
+  const in2h = new Date(now + 2 * 3_600_000).toISOString();
+  const in4d = new Date(now + 96 * 3_600_000).toISOString();
+
+  // Codex (91% used, 4 days to reset) vs Gemini (31% 7d, 8% 5h resetting in 2h)
+  const codex = quotaPressureOf([{ window: 'seven_day', used: 0.91, resets_at: in4d }], now);
+  const gemini = quotaPressureOf([
+    { window: 'seven_day', used: 0.31, resets_at: in4d },
+    { window: 'five_hour', used: 0.08, resets_at: in2h },
+  ], now);
+  assert.equal(codex.kind, 'subscription');
+  assert.equal(gemini.kind, 'subscription');
+  assert.ok(gemini.pressure < codex.pressure, 'abundant gemini must have lower pressure than scarce codex');
+
+  // Same 50% usage: soon-to-reset window (2h) has LOWER pressure than 4-day window (use expiring quota first!)
+  const expiring = quotaPressureOf([{ window: 'five_hour', used: 0.5, resets_at: in2h }], now);
+  const longHorizon = quotaPressureOf([{ window: 'seven_day', used: 0.5, resets_at: in4d }], now);
+  assert.ok(expiring.pressure < longHorizon.pressure, 'soon-to-reset window should be consumed before long-horizon window');
+
+  // Healthy subscription (31%) beats unknown (0.65) and pay-as-you-go wallet (0.75); unlimited LAN (0.20) stays abundant
+  const unknown = quotaPressureOf([], now);
+  const payg = quotaPressureOf([{ window: 'balance:CNY:39.84', used: 0, resets_at: null }], now);
+  const unlimited = quotaPressureOf([{ window: 'gateway_unlimited:lan_gw:$400', used: 0, resets_at: null }], now);
+  assert.equal(unknown.kind, 'unknown');
+  assert.equal(payg.kind, 'payg');
+  assert.equal(unlimited.kind, 'unlimited');
+  assert.ok(unlimited.pressure < gemini.pressure && gemini.pressure < unknown.pressure && unknown.pressure < payg.pressure);
+
+  // At default warnAt = 0.85, Codex (91%) in P1 spills straight over to Gemini (31%) in P2!
+  const result = pickLogin(
+    [
+      { id: 'codex', active: 0, usage: codex.peakUsage, pressure: codex.pressure, slot: 1 },
+      { id: 'gemini', active: 0, usage: gemini.peakUsage, pressure: gemini.pressure, slot: 2 },
+    ],
+    { now, lead: 100, warnAt: 0.85 },
+  );
+  assert.deepEqual(result, { pick: 'gemini' });
+
+  // Inside P1, healthy subscription beats unknown-quota account instead of unknown pretending usage=0
+  const tieResult = pickLogin(
+    [
+      { id: 'unknown-api', active: 0, pressure: unknown.pressure, slot: 1 },
+      { id: 'gemini', active: 0, usage: gemini.peakUsage, pressure: gemini.pressure, slot: 1 },
+    ],
+    { now, lead: 100, warnAt: 0.85 },
+  );
+  assert.deepEqual(tieResult, { pick: 'gemini' });
+});
+
+test('deriveEffectiveTierSlots inherits legacy broad executor key for individually split unverified machine logins', () => {
+  const configured = { p1: ['acc-codex'], p2: ['executor:gemini'], off: [] };
+  const fallbacks = new Map<string, readonly string[]>([
+    ['ml-kr-gem', ['executor:gemini']],
+    ['ml-win-gem', ['executor:gemini']],
+  ]);
+  const derived = deriveEffectiveTierSlots(
+    ['acc-codex', 'ml-kr-gem', 'ml-win-gem'],
+    configured,
+    [],
+    fallbacks,
+  );
+  assert.deepEqual(derived, { p1: ['acc-codex'], p2: ['ml-kr-gem', 'ml-win-gem'], off: [] });
+
+  // Moving just ml-kr-gem to P1 overrides broad executor:gemini for kr while win stays P2
+  const updated = { p1: ['acc-codex', 'ml-kr-gem'], p2: ['executor:gemini'], off: [] };
+  assert.equal(slotForLogin({ id: 'ml-kr-gem', executor: 'gemini', machine: 'kr' }, updated), 1);
+  assert.equal(slotForLogin({ id: 'ml-win-gem', executor: 'gemini', machine: 'win' }, updated), 2);
 });

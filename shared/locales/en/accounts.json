@@ -269,10 +269,13 @@
   "acct.form.permModeLabel": "Permission mode",
   "acct.form.permModeHint": "Leave blank to use this executor's default Worker permission mode.",
   "acct.form.defaultOption": "Default",
-  "acct.form.timeoutLabel": "Run timeout",
-  "acct.form.timeoutHint": "In minutes. Leave blank to use the default timeout from Settings.",
-  "acct.form.maxRunsLabel": "Max concurrent runs",
-  "acct.form.maxRunsHint": "Leave blank for unlimited. Once reached, new tasks wait until a round finishes, or unpinned tasks switch to another login in the project.",
+  "acct.form.timeoutLabel": "Max run duration",
+  "acct.form.timeoutHint": "In minutes. Leave blank to use the default from Settings.",
+  "acct.form.maxRunsLabel": "Max concurrent sessions",
+  "acct.form.maxRunsPresetsAria": "Max concurrent sessions presets",
+  "acct.form.maxRunsHint": "Maximum concurrent sessions allowed for this login (blank = unlimited). Once reached, unpinned tasks spill over to other available logins.",
+  "acct.form.maxRunsUnlimited": "Unlimited",
+  "acct.form.maxRunsPreset": "{count} max",
 
   "acct.provider.modelGroupAria": "Model #{place}",
   "acct.provider.modelNameAria": "Model #{place} name",
@@ -426,5 +429,17 @@
   "acct.comp.colAdvice": "Advice & rationale",
   "acct.comp.doneFailed": "{done} done / {failed} failed",
   "acct.comp.reviewedRatio": "{pass}/{total} reviewed",
-  "acct.comp.unreviewed": "Not reviewed"
+  "acct.comp.unreviewed": "Not reviewed",
+
+  "acct.slots.cockpitTitle": "Live Balancing Controls",
+  "acct.slots.cockpitBurnHint": "Within each slot: least active sessions → lowest burn-rate pressure; accounts hitting the threshold spill over early to preserve scarce long-horizon quota.",
+  "acct.slots.cockpitWarnLabel": "Spillover threshold",
+  "acct.slots.cockpitMachineCapLabel": "Max sessions / machine",
+  "acct.slots.cockpitSaved": "Active",
+  "acct.slots.concurrencyLabel": "Concurrency",
+  "acct.slots.concurrencyUnlimited": "Unlimited",
+  "acct.slots.concurrencyCount": "{count} max",
+  "acct.slots.concurrencyAria": "Max concurrent sessions for {name}",
+  "acct.slots.simWarnDemoted": "Past {warn}% threshold",
+  "acct.slots.simBurnReason": "Burn-rate & load balanced ({slot} · {active} active · {quota})"
 }

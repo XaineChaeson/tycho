@@ -25,8 +25,12 @@ export interface Candidate {
   maxRuns?: number;
   // Resting after a used-up quota until this moment, in milliseconds. Past or absent: not resting.
   restUntil?: number;
-  // The largest share used, 0 to 1, among its quota windows that have not started over.
+  // The largest share used, 0 to 1, among its subscription quota windows that have not started over.
   usage?: number;
+  // Burn-rate scarcity score (lower = preferred when active count ties).
+  // Computed by `quotaPressureOf()` so expiring subscriptions are used ahead of scarce long-horizon
+  // or unknown/pay-as-you-go accounts.
+  pressure?: number;
   // No machine of it answered when it was last asked.
   noMachine?: boolean;
   // Stays unavailable until the owner replaces or clears the credential.
@@ -74,9 +78,11 @@ export function pickLogin(candidates: readonly Candidate[], { now, lead, warnAt 
       },
     };
   }
-  // Priority-slot mode: Least-Active -> Quota-Aware load balancing within each slot,
+  // Priority-slot mode: Least-Active -> Burn-Rate Pressure load balancing within each slot,
   // strict failover from P1 to P2 when P1 has no fresh (or usable) candidates.
   if (candidates.some((candidate) => candidate.slot !== undefined)) {
+    const scoreOf = (candidate: Candidate): number =>
+      candidate.pressure ?? (candidate.usage !== undefined ? candidate.usage : 0.65);
     const pickBest = (pool: readonly Candidate[]): Candidate => {
       let best = pool[0]!;
       for (const each of pool.slice(1)) {
@@ -85,9 +91,7 @@ export function pickLogin(candidates: readonly Candidate[], { now, lead, warnAt 
           continue;
         }
         if (each.active === best.active) {
-          const eachUsage = each.usage ?? 0;
-          const bestUsage = best.usage ?? 0;
-          if (eachUsage < bestUsage) best = each;
+          if (scoreOf(each) < scoreOf(best)) best = each;
         }
       }
       return best;

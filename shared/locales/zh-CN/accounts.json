@@ -269,10 +269,13 @@
   "acct.form.permModeLabel": "权限模式",
   "acct.form.permModeHint": "不填就用这个执行器跑 Worker 时的默认模式。",
   "acct.form.defaultOption": "默认",
-  "acct.form.timeoutLabel": "单次执行时限",
-  "acct.form.timeoutHint": "单位是分钟。可以不填，不填就按设置页的“单次执行时限”。",
-  "acct.form.maxRunsLabel": "同时最多几轮执行",
-  "acct.form.maxRunsHint": "可以不填，不填就不限。到了这个数，新的任务先等着，有一轮结束就接着派；没指定登录的任务会换到项目里别的登录上。",
+  "acct.form.timeoutLabel": "单轮最大执行时长",
+  "acct.form.timeoutHint": "单位是分钟。留空则沿用设置页的“单轮最大执行时长”。",
+  "acct.form.maxRunsLabel": "最大并行会话数",
+  "acct.form.maxRunsPresetsAria": "最大并行会话数快捷选项",
+  "acct.form.maxRunsHint": "该登录同时允许并行的会话数上限，留空表示不限。达到上限后，未钉死账号的新任务会自动切流到其他可用登录。",
+  "acct.form.maxRunsUnlimited": "不限",
+  "acct.form.maxRunsPreset": "{count} 并行",
 
   "acct.provider.modelGroupAria": "第 {place} 个模型",
   "acct.provider.modelNameAria": "第 {place} 个模型的名字",
@@ -426,5 +429,17 @@
   "acct.comp.colAdvice": "建议与依据",
   "acct.comp.doneFailed": "完成 {done} / 失败 {failed}",
   "acct.comp.reviewedRatio": "{pass}/{total} 已评",
-  "acct.comp.unreviewed": "未评审"
+  "acct.comp.unreviewed": "未评审",
+
+  "acct.slots.cockpitTitle": "均衡参数实时调控",
+  "acct.slots.cockpitBurnHint": "同槽位按「最少并行 → 燃尽率压力最低」派发；订阅窗口达切流阈值自动暂避，优先消耗即将重置的充沛额度。",
+  "acct.slots.cockpitWarnLabel": "高额度切流阈值",
+  "acct.slots.cockpitMachineCapLabel": "单机最大并行会话",
+  "acct.slots.cockpitSaved": "已生效",
+  "acct.slots.concurrencyLabel": "并行上限",
+  "acct.slots.concurrencyUnlimited": "不限",
+  "acct.slots.concurrencyCount": "{count} 并行",
+  "acct.slots.concurrencyAria": "{name} 最大并行会话数",
+  "acct.slots.simWarnDemoted": "已达 {warn}% 切流阈值",
+  "acct.slots.simBurnReason": "按燃尽率与并发择优（{slot} · 当前 {active} 并行 · {quota}）"
 }

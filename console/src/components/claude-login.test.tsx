@@ -86,7 +86,7 @@ test('登录窗口和修改表单共用模型选择、随模型变化的强度�
   expect(within(row).getByLabelText('推理强度')).toHaveTextContent(modelText.defaultEffort('medium'));
   expect(within(row).queryByRole('option', { name: 'low' })).toBeNull();
   await p.user.click(within(dialog()).getByText('更多设置'));
-  for (const name of ['权限模式', '单次执行时限', '同时最多几轮执行']) expect(within(dialog()).getByLabelText(name)).toBeInTheDocument();
+  for (const name of ['权限模式', '单轮最大执行时长', '最大并行会话数']) expect(within(dialog()).getByLabelText(name)).toBeInTheDocument();
 });
 
 test('模型查询失败沿用修改表单的原因提示，仍可手填并保存', async () => {

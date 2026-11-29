@@ -129,12 +129,12 @@ export function checkLoginSettings(executor: string, input: LoginSettingsInput, 
 
   const { timeoutMs } = input;
   if (!absent(timeoutMs) && (!Number.isInteger(timeoutMs) || (timeoutMs as number) < 1)) {
-    throw new InputError('单次执行时限应为正整数');
+    throw new InputError('单轮最大执行时长应为正整数');
   }
 
   const { maxRuns } = input;
   if (!absent(maxRuns) && (!Number.isInteger(maxRuns) || (maxRuns as number) < 1)) {
-    throw new InputError('同时最多几轮执行应为正整数，不限就留空');
+    throw new InputError('最大并行会话数应为正整数，不限就留空');
   }
 
   return {

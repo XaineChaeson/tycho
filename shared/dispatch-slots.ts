@@ -234,6 +234,7 @@ export function deriveEffectiveTierSlots(
   logicalKeys: readonly string[],
   configured: TierDispatchSlots | undefined,
   legacyOrder: readonly string[] = [],
+  fallbackKeys?: ReadonlyMap<string, readonly string[]>,
 ): TierDispatchSlots {
   const known = new Set(logicalKeys);
   if (configured) {
@@ -243,23 +244,30 @@ export function deriveEffectiveTierSlots(
     const placed = new Set([...p1, ...p2, ...off]);
     for (const key of logicalKeys) {
       if (placed.has(key)) continue;
+      const fallbacks: string[] = [];
+      const extra = fallbackKeys?.get(key);
+      if (extra) fallbacks.push(...extra);
       const parsed = parseExecutorSlotKey(key);
-      if (parsed?.route) {
-        const broad = `executor:${parsed.executor}`;
+      if (parsed?.route) fallbacks.push(`executor:${parsed.executor}`);
+      let inherited = false;
+      for (const broad of fallbacks) {
         if (configured.off.includes(broad)) {
           off.push(key);
-          continue;
+          inherited = true;
+          break;
         }
         if (configured.p1.includes(broad)) {
           p1.push(key);
-          continue;
+          inherited = true;
+          break;
         }
         if (configured.p2.includes(broad)) {
           p2.push(key);
-          continue;
+          inherited = true;
+          break;
         }
       }
-      p2.push(key);
+      if (!inherited) p2.push(key);
     }
     return { p1, p2, off };
   }
@@ -276,6 +284,86 @@ export function deriveEffectiveTierSlots(
     p2: ordered.slice(1),
     off: [],
   };
+}
+
+export interface QuotaWindowInput {
+  window: string;
+  used: number;
+  resets_at?: string | null;
+  resetsAt?: string | null;
+}
+
+export interface QuotaPressureSummary {
+  /** Largest active subscription window usage in [0, 1], or undefined if no subscription window exists. */
+  peakUsage?: number;
+  /** Monotonic scarcity score (lower = dispatch here first). */
+  pressure: number;
+  /** Classification of the login's quota profile. */
+  kind: 'subscription' | 'unlimited' | 'payg' | 'unknown';
+}
+
+function estimateWindowResetHours(windowName: string, resetsIso: string | null | undefined, now: number): number {
+  if (typeof resetsIso === 'string' && resetsIso.trim() !== '') {
+    const parsed = Date.parse(resetsIso);
+    if (Number.isFinite(parsed)) {
+      return Math.max(0.25, (parsed - now) / 3_600_000);
+    }
+  }
+  if (/five_hour|5h/i.test(windowName)) return 5;
+  if (/day|24h/i.test(windowName) && !/seven_day|7d/i.test(windowName)) return 24;
+  if (/seven_day|7d|week/i.test(windowName)) return 120;
+  return 24;
+}
+
+// Burn-rate aware scarcity scoring shared by both the live dispatcher (`service/pick.ts`) and the
+// Console Dispatch Simulator (`console/src/components/dispatch-slots-panel.tsx`):
+//   - Subscription windows weigh both current utilization (`used`) and remaining horizon until reset:
+//     a window resetting soon (e.g. 5h window in 2h) has LOWER pressure than a long-horizon window
+//     at the same utilization (e.g. 7d window resetting in 4 days), so expiring quota is used first
+//     while scarce long-horizon quota (e.g. Codex 91% used with 3.7d left) is protected.
+//   - Unlimited LAN gateways (`gateway_unlimited:*`) receive low pressure (0.20).
+//   - Pay-as-you-go wallets (`balance:*`/`spend:*`) receive 0.75 and unreadable/unknown quotas
+//     receive 0.65 so healthy subscriptions (<55% used) are never starved by unknown/payg logins.
+export function quotaPressureOf(windows: readonly QuotaWindowInput[], now: number): QuotaPressureSummary {
+  let hasUnlimited = false;
+  let hasPayg = false;
+  let peakUsage: number | undefined;
+  let subPressure = 0;
+
+  for (const item of windows) {
+    const resets = item.resets_at ?? item.resetsAt ?? null;
+    if (typeof resets === 'string' && resets.trim() !== '') {
+      const ts = Date.parse(resets);
+      if (Number.isFinite(ts) && ts <= now) continue;
+    }
+    const name = item.window ?? '';
+    if (name.startsWith('gateway_unlimited:')) {
+      hasUnlimited = true;
+      continue;
+    }
+    if (name.startsWith('balance:') || name.startsWith('spend:')) {
+      hasPayg = true;
+      continue;
+    }
+    if (typeof item.used !== 'number' || !Number.isFinite(item.used)) continue;
+    const clamped = Math.max(0, Math.min(1, item.used));
+    peakUsage = peakUsage === undefined ? clamped : Math.max(peakUsage, clamped);
+    const hours = estimateWindowResetHours(name, resets, now);
+    const horizonWeight = 0.75 + 0.25 * Math.min(2.0, Math.log2(1 + hours / 5) / 2.2);
+    const weighted = clamped * horizonWeight;
+    if (weighted > subPressure) subPressure = weighted;
+  }
+
+  if (peakUsage !== undefined) {
+    return { kind: 'subscription', peakUsage, pressure: Number(subPressure.toFixed(4)) };
+  }
+  if (hasUnlimited) {
+    return { kind: 'unlimited', pressure: 0.2 };
+  }
+  if (hasPayg) {
+    return { kind: 'payg', pressure: 0.75 };
+  }
+  return { kind: 'unknown', pressure: 0.65 };
 }
 
 export function sameTierSlots(a: TierDispatchSlots | undefined, b: TierDispatchSlots | undefined): boolean {

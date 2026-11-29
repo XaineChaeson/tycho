@@ -561,11 +561,11 @@ test('Tasks that name no account follow the tier’s global order without lettin
 test('a account near the end of its quota goes last when quota.warnPercent is reached until the window starts over', async (t) => {
   const w = world(t);
   const resets = new Date(Date.now() + HOUR).toISOString();
-  // Default quota.warnPercent is 100: at 93% usage, #1 is NOT silently bypassed.
+  // Default quota.warnPercent is 85: at 70% usage, #1 is still fresh and takes priority.
+  w.f.ledger.noteUsage(T1, [{ window: 'five_hour', used: 0.70, resetsAt: resets }, { window: 'seven_day', used: 0.2, resetsAt: resets }]);
+  assert.equal((await w.tick(w.queued()))?.login_id, T1, '默认 85% 时 70% 仍走第一优先级');
+  // Once usage reaches 85% (e.g. 93%), #1 goes last until the window starts over.
   w.f.ledger.noteUsage(T1, [{ window: 'five_hour', used: 0.93, resetsAt: resets }, { window: 'seven_day', used: 0.2, resetsAt: resets }]);
-  assert.equal((await w.tick(w.queued()))?.login_id, T1, '默认 100% 时 93% 仍走第一优先级');
-  // Once usage reaches 100%, #1 goes last until the window starts over.
-  w.f.ledger.noteUsage(T1, [{ window: 'five_hour', used: 1.0, resetsAt: resets }, { window: 'seven_day', used: 0.2, resetsAt: resets }]);
   assert.equal((await w.tick(w.queued()))?.login_id, T2);
   assert.equal((await w.tick(w.queued()))?.login_id, T2, '别的还能用就不给它，哪怕别的更忙');
   // Pinned to it, it is still used: the figure orders accounts, it does not close one.
