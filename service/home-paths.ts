@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs';
+import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { ADAPTERS } from '../adapters/all.ts';
@@ -18,7 +18,7 @@ const ownersHome = (home: string): boolean => (process.platform === 'win32'
 // A path as the file system finally names it: links and junctions on the way followed, as far
 // as it exists, and the rest kept as written. Letter case does not tell two paths apart on
 // Windows.
-function finalPath(path: string): string {
+function finalPath(path: string, depth = 0): string {
   const rest: string[] = [];
   let at = resolve(path);
   for (;;) {
@@ -26,6 +26,17 @@ function finalPath(path: string): string {
       const real = join(realpathSync.native(at), ...rest.reverse());
       return process.platform === 'win32' ? real.toLowerCase() : real;
     } catch {
+      // Follow dangling symlinks/junctions (e.g. pointing at an owner executor dir that does not exist yet on CI).
+      if (depth < 40) {
+        try {
+          if (lstatSync(at).isSymbolicLink()) {
+            const target = resolve(dirname(at), readlinkSync(at));
+            return finalPath(join(target, ...rest.reverse()), depth + 1);
+          }
+        } catch {
+          // Not a readable symlink; keep walking up to the nearest existing ancestor.
+        }
+      }
       const parent = dirname(at);
       if (parent === at) return process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
       rest.push(basename(at));

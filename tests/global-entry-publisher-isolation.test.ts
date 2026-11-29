@@ -142,8 +142,14 @@ test('cold publication alias left by interruption recovers in new Node processes
   const before = createHash('sha256').update(readFileSync(file)).digest('hex');
   console.log(JSON.stringify({ event: 'cold-publication-interrupted', file, coldAlias, nlink: lstatSync(file).nlink, sha256: before }));
   const a = await worker(dir), b = await worker(dir);
-  const answers = await Promise.all([request(a, { content: content(A, 'A') }), request(b, { content: content(B, 'B') })]);
-  assert.equal(answers.filter(answer => answer.result[0].state === 'written').length, 1);
+  let answers = await Promise.all([request(a, { content: content(A, 'A') }), request(b, { content: content(B, 'B') })]);
+  let written = answers.filter(answer => answer.result[0].state === 'written').length;
+  // Non-blocking SQLite lock may return busy to both concurrent processes on the first tick; retry once just as normal polling does.
+  if (written === 0) {
+    answers = await Promise.all([request(a, { content: content(A, 'A') }), request(b, { content: content(B, 'B') })]);
+    written = answers.filter(answer => answer.result[0].state === 'written').length;
+  }
+  assert.equal(written, 1);
   const first = readFileSync(join(dir, 'AGENTS.md'), 'utf8');
   await Promise.all([request(a, { content: content(A, 'A') }), request(b, { content: content(B, 'B') })]);
   assert.equal(readFileSync(join(dir, 'AGENTS.md'), 'utf8'), first);

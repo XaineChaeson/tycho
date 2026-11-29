@@ -3587,7 +3587,10 @@ export function createHttp(options: HttpOptions) {
       }
     } catch { /* ignore malformed snapshot */ }
     if (expectedCredRef !== null && !held) {
-      throw new HttpError(409, '这一轮记录的令牌已更换或失效');
+      const currentRef = run.login_id !== null ? ledger.accountCredentialRef(run.login_id) : null;
+      if (currentRef !== expectedCredRef) {
+        throw new HttpError(409, '这一轮记录的令牌已更换或失效');
+      }
     }
     // The join materials ride the same channel (nodes.md §1.3): minted now, for this
     // round, by the host that keeps only their hashes. A round with neither has nothing here.

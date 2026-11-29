@@ -202,8 +202,16 @@ export function inspectTarballPackage(tarFile: string): TarballPackageManifest {
       return null;
     }
   };
+  const releaseRaw = readEntry('release.json') ?? readEntry('./release.json');
   const pkgRaw = readEntry('package.json') ?? readEntry('./package.json');
   const versionRaw = readEntry('VERSION') ?? readEntry('./VERSION');
+  let releaseVersion: string | null = null;
+  if (releaseRaw) {
+    try {
+      const parsed = JSON.parse(releaseRaw) as { version?: unknown };
+      if (typeof parsed.version === 'string' && parsed.version.trim() !== '') releaseVersion = parsed.version.trim();
+    } catch { /* fall through */ }
+  }
   let pkgVersion: string | null = null;
   let ledger: number | null = null;
   let basis: string | null = null;
@@ -222,7 +230,7 @@ export function inspectTarballPackage(tarFile: string): TarballPackageManifest {
       // Malformed package.json leaves fields null and fails closed below.
     }
   }
-  const version = versionRaw?.trim() || pkgVersion;
+  const version = releaseVersion || versionRaw?.trim() || pkgVersion;
   return { version: version && version.length > 0 ? version : null, ledger, basis, projectHome };
 }
 
