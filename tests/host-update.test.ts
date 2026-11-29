@@ -10,6 +10,7 @@ import {
   createHostUpdateService,
   parseSha256Sums,
   parseStableServerTag,
+  pickLatestDesktopRelease,
   pickLatestStableServerRelease,
   type GitHubReleaseApiItem,
 } from '../service/host-update.ts';
@@ -193,4 +194,66 @@ test('createHostUpdateService verifies sha256, gates ledger migration with expli
   assert.equal(intent.run_id, 'host-update');
   assert.equal(intent.version, '0.2.24');
   assert.equal(intent.sha256, tarballSha);
+});
+
+test('pickLatestDesktopRelease extracts shell_version from unified v* releases without inflating carried-forward versions, and falls back to legacy app-v*', () => {
+  const unified = pickLatestDesktopRelease([
+    {
+      tag_name: 'v0.2.30',
+      draft: false,
+      prerelease: false,
+      html_url: 'https://github.com/XaineChaeson/tycho/releases/tag/v0.2.30',
+      published_at: '2026-11-30T10:00:00Z',
+      assets: [
+        { name: 'tycho.tar.gz', browser_download_url: 'https://example.invalid/v0.2.30/tycho.tar.gz', size: 9_000_000 },
+        { name: 'Tycho-0.2.3-windows-x64-portable.exe', browser_download_url: 'https://example.invalid/v0.2.30/win.exe', size: 5_000_000 },
+        { name: 'Tycho-0.2.3-macos-universal.dmg', browser_download_url: 'https://example.invalid/v0.2.30/mac.dmg', size: 6_000_000 },
+      ],
+    },
+    {
+      tag_name: 'v0.2.29',
+      draft: false,
+      prerelease: false,
+      html_url: 'https://github.com/XaineChaeson/tycho/releases/tag/v0.2.29',
+      assets: [
+        { name: 'Tycho-0.2.3-windows-x64-portable.exe', browser_download_url: 'https://example.invalid/v0.2.29/win.exe', size: 5_000_000 },
+      ],
+    },
+    {
+      tag_name: 'app-v0.2.2',
+      draft: false,
+      prerelease: false,
+      assets: [
+        { name: 'Tycho-0.2.2-windows-x64-portable.exe', browser_download_url: 'https://example.invalid/app-v0.2.2/win.exe', size: 4_800_000 },
+      ],
+    },
+  ]);
+  assert.ok(unified);
+  assert.equal(unified.shell_version, '0.2.3');
+  assert.equal(unified.release_tag, 'v0.2.30');
+  assert.equal(unified.assets.windows_portable?.url, 'https://example.invalid/v0.2.30/win.exe');
+  assert.equal(unified.assets.macos_dmg?.name, 'Tycho-0.2.3-macos-universal.dmg');
+
+  // Legacy fallback when no unified v* release carries desktop binaries yet.
+  const legacyOnly = pickLatestDesktopRelease([
+    {
+      tag_name: 'v0.2.28',
+      draft: false,
+      prerelease: false,
+      assets: [{ name: 'tycho.tar.gz', browser_download_url: 'https://example.invalid/v0.2.28/tycho.tar.gz', size: 9_000_000 }],
+    },
+    {
+      tag_name: 'app-v0.2.2',
+      draft: false,
+      prerelease: false,
+      html_url: 'https://github.com/XaineChaeson/tycho/releases/tag/app-v0.2.2',
+      assets: [
+        { name: 'Tycho-0.2.2-windows-x64-setup.exe', browser_download_url: 'https://example.invalid/app-v0.2.2/setup.exe', size: 4_900_000 },
+      ],
+    },
+  ]);
+  assert.ok(legacyOnly);
+  assert.equal(legacyOnly.shell_version, '0.2.2');
+  assert.equal(legacyOnly.release_tag, 'app-v0.2.2');
+  assert.equal(legacyOnly.assets.windows_setup?.name, 'Tycho-0.2.2-windows-x64-setup.exe');
 });

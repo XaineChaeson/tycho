@@ -5,7 +5,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { ChevronRight, SlidersHorizontal } from 'lucide-react';
+import { ArrowUpCircle, ChevronRight, SlidersHorizontal } from 'lucide-react';
 import { DEFAULT_LOCALE, normalizeLocale } from '@shared/i18n.ts';
 import { changedByText, projectRouterErrors, routerLine, tierText } from '@shared/labels.ts';
 import { loginName } from '@shared/logins.ts';
@@ -16,6 +16,7 @@ import { Badge } from '@/components/ui/badge';
 import { ConfigProposalsCard } from '@/components/config-proposals-card';
 import { GitHubSetup } from '@/components/github-setup';
 import { HostUpdateCard } from '@/components/host-update-card';
+import { VersionUpdateDialog } from '@/components/version-update-dialog';
 import { LocalePackManager } from '@/components/locale-pack-manager';
 import { PageBar } from '@/components/page';
 import { PassphraseSetup } from '@/components/passphrase-setup';
@@ -29,7 +30,7 @@ import { Switch } from '@/components/ui/switch';
 import { EARLIER_CHANGE, useChange } from '@/hooks/use-change';
 import { del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { accountsQuery, settingsQuery, stateQuery } from '@/lib/queries';
+import { accountsQuery, hostUpdateQuery, settingsQuery, stateQuery } from '@/lib/queries';
 import { isNumber, sameSetting, settingField, settingShown, settingValue, unitLabel, type LoginChoice } from '@/lib/settings';
 import { loginChoices } from '@/lib/logins';
 import type { Account, Setting, SettingsPage as Listing, Tier } from '@/lib/types';
@@ -720,6 +721,8 @@ export function SettingsPage() {
   // the page is drawn from its own read and does not wait for this one, and a failure
   // here leaves them offering nothing to bind.
   const { data: accounts } = useQuery(accountsQuery);
+  const { data: hostUpdate } = useQuery(hostUpdateQuery);
+  const [updatesOpen, setUpdatesOpen] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [saving, setSaving] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
@@ -886,7 +889,25 @@ export function SettingsPage() {
 
   return (
     <>
-      <PageBar title={t('settings.title')} />
+      <PageBar
+        title={t('settings.title')}
+        actions={(
+          <Button
+            type="button"
+            size="sm"
+            variant={hostUpdate?.update_available ? 'primary' : 'ghost'}
+            onClick={() => setUpdatesOpen(true)}
+          >
+            <ArrowUpCircle className="size-3.5" aria-hidden="true" />
+            <span>
+              {hostUpdate?.update_available && hostUpdate.latest
+                ? `${t('nav.openUpdatesBtn')} · v${hostUpdate.latest.version}`
+                : t('nav.openUpdatesBtn')}
+            </span>
+          </Button>
+        )}
+      />
+      <VersionUpdateDialog open={updatesOpen} onOpenChange={setUpdatesOpen} />
       {/* The search and the groups stand still and only the group's own page scrolls: down
           the side on a wide screen, across the top on a phone. */}
       <div className="flex min-h-0 flex-1 flex-col wrap-anywhere shell:flex-row">

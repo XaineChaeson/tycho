@@ -3,12 +3,11 @@
 // release notes, and a two-stage confirmation modal that explicitly warns when the target
 // release advances the Ledger schema version.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowUpCircle, CheckCircle2, ExternalLink, RefreshCw, ShieldAlert } from 'lucide-react';
-import { useState } from 'react';
+import { ArrowUpCircle, CheckCircle2, ExternalLink, RefreshCw, ShieldAlert, X } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { fullTime } from '@shared/time.ts';
 import { Mono, Note, Problem } from '@/components/bits';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogActions, DialogContent } from '@/components/ui/dialog';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { hostUpdateQuery, stateQuery } from '@/lib/queries';
@@ -21,7 +20,7 @@ interface MigrationPrompt {
   basis: string | null;
 }
 
-export function HostUpdateCard() {
+export function HostUpdateCard({ embedded = false }: { embedded?: boolean } = {}) {
   const { t } = useI18n();
   const client = useQueryClient();
   const { data, isPending, error: queryError } = useQuery({
@@ -33,6 +32,43 @@ export function HostUpdateCard() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [applying, setApplying] = useState(false);
   const [migrationPrompt, setMigrationPrompt] = useState<MigrationPrompt | null>(null);
+  const confirmDialogRef = useRef<HTMLDialogElement>(null);
+  const confirmTitleId = useId();
+
+  useEffect(() => {
+    const el = confirmDialogRef.current;
+    if (!el) return;
+    if (confirmOpen) {
+      if (!el.open) {
+        if (typeof el.showModal === 'function') el.showModal();
+        else el.setAttribute('open', '');
+      }
+    } else if (el.open) {
+      if (typeof el.close === 'function') el.close();
+      else el.removeAttribute('open');
+    }
+  }, [confirmOpen]);
+
+  useEffect(() => {
+    const el = confirmDialogRef.current;
+    if (!el) return;
+    const onCancel = (event: Event) => {
+      if (applying) event.preventDefault();
+    };
+    const onClose = () => {
+      el.returnValue = '';
+      if (!applying) {
+        setConfirmOpen(false);
+        setMigrationPrompt(null);
+      }
+    };
+    el.addEventListener('cancel', onCancel);
+    el.addEventListener('close', onClose);
+    return () => {
+      el.removeEventListener('cancel', onCancel);
+      el.removeEventListener('close', onClose);
+    };
+  }, [applying]);
 
   async function handleCheck(): Promise<void> {
     setChecking(true);
@@ -80,7 +116,7 @@ export function HostUpdateCard() {
 
   if (isPending && !data) {
     return (
-      <div className="mb-4 rounded-xl bg-raised p-4 shadow-card">
+      <div className={embedded ? 'rounded-xl border border-border bg-muted/35 p-3.5' : 'mb-4 rounded-xl bg-raised p-4 shadow-card'}>
         <p className="text-sm text-muted-foreground">{t('common.loading')}</p>
       </div>
     );
@@ -97,7 +133,12 @@ export function HostUpdateCard() {
   const lastResult = data.last_result;
 
   return (
-    <section aria-label={t('set.hostUpdate.title')} className="mb-4 rounded-xl border border-border bg-raised p-4 shadow-card">
+    <section
+      aria-label={t('set.hostUpdate.title')}
+      className={embedded
+        ? 'rounded-xl border border-border bg-muted/25 p-3.5'
+        : 'mb-4 rounded-xl border border-border bg-raised p-4 shadow-card'}
+    >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -234,21 +275,48 @@ export function HostUpdateCard() {
         </div>
       ) : null}
 
-      <Dialog open={confirmOpen} onOpenChange={(open) => { if (!applying) { setConfirmOpen(open); if (!open) setMigrationPrompt(null); } }}>
+      {/* Native nested `<dialog>` so confirmation stacks above VersionUpdateDialog in the top layer. */}
+      <dialog
+        ref={confirmDialogRef}
+        aria-labelledby={confirmTitleId}
+        className="tycho-native-dialog max-w-[480px] text-sm wrap-anywhere"
+        {...({ closedby: applying ? 'none' : 'closerequest' } as Record<string, unknown>)}
+      >
         {confirmOpen && latest ? (
-          <DialogContent
-            title={migrationPrompt
-              ? t('set.hostUpdate.migrationTitle')
-              : t('set.hostUpdate.confirmTitle', { version: latest.version })}
-            description={migrationPrompt
-              ? t('set.hostUpdate.migrationWarn', {
-                  version: migrationPrompt.version,
-                  from: migrationPrompt.currentLedger,
-                  to: migrationPrompt.targetLedger,
-                })
-              : t('set.hostUpdate.confirmDesc')}
-          >
-            <div className="grid gap-3 text-sm">
+          <>
+            <header className="flex flex-none items-start justify-between gap-4 px-5 pt-4 pb-1">
+              <div className="min-w-0">
+                <h2 id={confirmTitleId} className="text-base font-semibold text-foreground">
+                  {migrationPrompt
+                    ? t('set.hostUpdate.migrationTitle')
+                    : t('set.hostUpdate.confirmTitle', { version: latest.version })}
+                </h2>
+                <p className="mt-1 text-muted-foreground">
+                  {migrationPrompt
+                    ? t('set.hostUpdate.migrationWarn', {
+                        version: migrationPrompt.version,
+                        from: migrationPrompt.currentLedger,
+                        to: migrationPrompt.targetLedger,
+                      })
+                    : t('set.hostUpdate.confirmDesc')}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t('common.close')}
+                disabled={applying}
+                className="-mr-1.5 flex-none"
+                onClick={() => {
+                  setConfirmOpen(false);
+                  setMigrationPrompt(null);
+                }}
+              >
+                <X className="size-4" aria-hidden="true" />
+              </Button>
+            </header>
+            <div className="grid gap-3 px-5 pt-3 pb-5 text-sm">
               {migrationPrompt ? (
                 <div className="rounded-lg border border-failed-border bg-failed-soft/40 p-3 text-xs text-destructive">
                   <div className="mb-1 flex items-center gap-1.5 font-semibold">
@@ -265,10 +333,11 @@ export function HostUpdateCard() {
                 </p>
               ) : null}
               {actionError ? <Problem role="alert">{actionError}</Problem> : null}
-              <DialogActions>
+              <div className="mt-1 flex flex-wrap justify-end gap-2">
                 <Button
                   type="button"
                   variant="ghost"
+                  autoFocus
                   disabled={applying}
                   onClick={() => {
                     setConfirmOpen(false);
@@ -289,11 +358,11 @@ export function HostUpdateCard() {
                       ? t('set.hostUpdate.migrationConfirmAction')
                       : t('set.hostUpdate.confirmAction')}
                 </Button>
-              </DialogActions>
+              </div>
             </div>
-          </DialogContent>
+          </>
         ) : null}
-      </Dialog>
+      </dialog>
     </section>
   );
 }

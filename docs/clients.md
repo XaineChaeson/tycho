@@ -7,19 +7,19 @@ Tycho 采用 **「服务端统一承载 UI + 3.6 MB 原生薄壳 / 手机全屏 
 </p>
 
 > [!TIP]
-> **找不到 `.exe` / `.dmg` 安装包？** GitHub 仓库右侧默认的 **Latest (`v*`)** 仅包含服务端包（`tycho.tar.gz`，供一键安装脚本自动拉取）；**桌面客户端独立发布在 [`app-v0.2.2`](https://github.com/XaineChaeson/tycho/releases/tag/app-v0.2.2)**（或查看 [全部 Releases 列表](https://github.com/XaineChaeson/tycho/releases)）。桌面端内置自更新器，后续版本可在托盘菜单或顶部更新提示栏一键热更新。
+> **一站式统一发布**：从 `v0.2.29` 起，GitHub 仓库右侧默认的 **[Latest Release](https://github.com/XaineChaeson/tycho/releases/latest)** 同时提供 **Tycho 主机 / 节点服务端包**（`tycho.tar.gz`、`install.sh`、`install.ps1`）以及 **Windows / macOS / Linux 全平台桌面薄壳安装包**（未改动桌面代码时自动经 SHA-256 校验携带最新桌面壳，不再拆分 `app-v*` 独立发布）。在控制台左上角点击版本号即可打开 **「版本与更新中心」** 查看主机、节点与桌面外壳状态或直达下载。
 
 ## 平台支持矩阵与直接下载
 
-| 平台 | 推荐形态 | 直接下载（[`app-v0.2.2`](https://github.com/XaineChaeson/tycho/releases/tag/app-v0.2.2)） | 特点 |
+| 平台 | 推荐形态 | 直接下载（[GitHub Latest Release](https://github.com/XaineChaeson/tycho/releases/latest)） | 特点 |
 | --- | --- | --- | --- |
-| **Windows 10/11** | **Portable 单文件 `.exe`** 或 **NSIS 安装包** | [Portable `.exe`](https://github.com/XaineChaeson/tycho/releases/download/app-v0.2.2/Tycho-0.2.2-windows-x64-portable.exe) · [Setup `.exe`](https://github.com/XaineChaeson/tycho/releases/download/app-v0.2.2/Tycho-0.2.2-windows-x64-setup.exe) | Tauri v2 薄壳，复用系统 WebView2，支持系统托盘、单实例、`Alt+Shift+T` 全局呼出、一键自更新与后台告警通知 |
-| **macOS (M 系列 / Intel)** | **Universal `.dmg`** | [macOS Universal `.dmg`](https://github.com/XaineChaeson/tycho/releases/download/app-v0.2.2/Tycho-0.2.2-macos-universal.dmg) | 通用二进制，复用系统 WKWebView |
-| **Linux (x64)** | **`.deb`** 或 **`.AppImage`** | [Ubuntu/Debian `.deb`](https://github.com/XaineChaeson/tycho/releases/download/app-v0.2.2/Tycho-0.2.2-linux-amd64.deb) · [`.AppImage`](https://github.com/XaineChaeson/tycho/releases/download/app-v0.2.2/Tycho-0.2.2-linux-x86_64.AppImage) | 复用系统 WebKitGTK；AppImage 免安装且支持一键替换更新 |
+| **Windows 10/11** | **Portable 单文件 `.exe`** 或 **NSIS 安装包** | `Tycho-*-windows-x64-portable.exe` · `Tycho-*-windows-x64-setup.exe` | Tauri v2 薄壳，复用系统 WebView2，支持系统托盘、单实例、`Alt+Shift+T` 全局呼出、一键自更新与后台告警通知 |
+| **macOS (M 系列 / Intel)** | **Universal `.dmg`** | `Tycho-*-macos-universal.dmg` | 通用二进制，复用系统 WKWebView |
+| **Linux (x64)** | **`.deb`** 或 **`.AppImage`** | `Tycho-*-linux-amd64.deb` · `Tycho-*-linux-x86_64.AppImage` | 复用系统 WebKitGTK；AppImage 免安装且支持一键替换更新 |
 | **iOS / iPadOS** | **PWA（添加到主屏幕）** | Safari 打开你的 Tycho 控制台 | 全屏独立窗口、适配刘海/灵动岛安全区、免 App Store 审核、随服务端实时更新 |
 | **Android** | **PWA（安装应用）** | Chrome / Edge 打开你的 Tycho 控制台 | 独立图标与全屏窗口、零安装包维护、随服务端实时更新 |
 
-校验文件：[SHA256SUMS.txt](https://github.com/XaineChaeson/tycho/releases/download/app-v0.2.2/SHA256SUMS.txt)
+校验文件：[SHA256SUMS.txt](https://github.com/XaineChaeson/tycho/releases/latest/download/SHA256SUMS.txt)（同时包含服务端与桌面端全部产物摘要）
 
 ## 桌面端安装说明
 
@@ -30,7 +30,7 @@ Tycho 采用 **「服务端统一承载 UI + 3.6 MB 原生薄壳 / 手机全屏 
 
 ### macOS
 
-从同一个 `app-v*` 发布页下载 macOS 的 DMG 和 `SHA256SUMS.txt`，放在同一目录。在该目录运行下面的命令，确认下载的 DMG 文件名后显示 `OK`。
+从同一个统一 `v*` 发布页下载 macOS 的 DMG 和 `SHA256SUMS.txt`，放在同一目录。在该目录运行下面的命令，确认下载的 DMG 文件名后显示 `OK`。
 
 ```bash
 grep 'macos-universal\.dmg$' SHA256SUMS.txt | shasum -a 256 -c -
@@ -74,17 +74,17 @@ xattr -dr com.apple.quarantine /Applications/Tycho.app
 
 > **说明**：内置的 Service Worker (`/sw.js`) 仅用于满足 PWA 安装规范，**不缓存** HTML、`/api/*` 接口或 SSE 事件流，保证任务状态永远实时且不会产生陈旧本地缓存。
 
-## 维护者：发布新版桌面客户端
+## 维护者：统一主线发布（按需编译桌面外壳）
 
-桌面客户端版本号（`app-v*`）与 Tycho 服务端版本（`v0.2.x`）完全解耦，仅在 `desktop/` 原生薄壳有改动时才需要发版。
+从 `v0.2.29` 起，服务端与桌面客户端统一经 `.github/workflows/server-release.yml` 在主线 `v0.2.x` 标签下发布，不再需要单独维护 `app-v*` 标签：
 
-1. 确认 `main` 分支包含最新 `desktop/` 代码并已推送：
+1. 若本次改动涉及 `desktop/` 原生代码，请按需递增 `desktop/src-tauri/tauri.conf.json` 与 `desktop/src-tauri/Cargo.toml` 中的外壳版本号；若未改动 `desktop/`，保持不变即可。
+2. 推送主线标签 `v0.2.x`：
    ```bash
-   git push origin main
+   git tag -a v0.2.29 -m "Tycho v0.2.29"
+   git push origin main v0.2.29
    ```
-2. 打 `app-v*` 标签并推送，GitHub Actions（`.github/workflows/desktop-release.yml`）会自动并行构建 Windows / macOS / Linux 全平台产物、生成 `SHA256SUMS.txt` 并发布到 GitHub Releases：
-   ```bash
-   git tag app-v0.2.2
-   git push origin app-v0.2.2
-   ```
-3. 如需先试跑构建而不创建 Release，可在 GitHub 仓库的 **Actions → Desktop Release → Run workflow** 中手动触发。
+3. CI 的 `plan` 作业会自动比对 `git rev-parse HEAD:desktop` 与上一版的 `desktop-manifest.json`：
+   - **`desktop/` 有变化**：并行触发 Windows / macOS / Linux 三端 Tauri 编译与 `cargo test`，并将新桌面包随 `tycho.tar.gz` 一并发布进同一个 `v0.2.x` Latest Release。
+   - **`desktop/` 无变化**：跳过耗时编译，直接从上一版下载全部 5 个桌面包并做严格 SHA-256 校验后原样附带进本次 `v0.2.x` Release；已有桌面端不会收到无意义的重复更新提示。
+4. 如需仅试跑桌面编译而不发版，可在 **Actions → Desktop Release (Manual Dry-Run) → Run workflow** 中手动触发。

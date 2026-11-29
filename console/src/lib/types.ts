@@ -285,6 +285,26 @@ export interface HostReleaseInfo {
   sha256: string | null;
 }
 
+export interface DesktopAssetSummary {
+  name: string;
+  url: string;
+  bytes: number;
+}
+
+export interface DesktopReleaseSummary {
+  shell_version: string;
+  release_tag: string;
+  release_url: string | null;
+  published_at: string | null;
+  assets: {
+    windows_portable?: DesktopAssetSummary;
+    windows_setup?: DesktopAssetSummary;
+    macos_dmg?: DesktopAssetSummary;
+    linux_appimage?: DesktopAssetSummary;
+    linux_deb?: DesktopAssetSummary;
+  };
+}
+
 export interface HostUpdateStatus {
   current_version: string;
   current_ledger: number;
@@ -296,6 +316,7 @@ export interface HostUpdateStatus {
   last_checked_at: string | null;
   check_error: string | null;
   latest: HostReleaseInfo | null;
+  desktop?: DesktopReleaseSummary | null;
   upgrading: boolean;
   last_result: ReleaseResult | null;
   intent: ReleaseIntent | null;

@@ -1,13 +1,14 @@
-name: Desktop Release
+name: Desktop Release (Manual Dry-Run)
 
+# Desktop installers are now built conditionally and published directly inside the unified
+# mainline `v*` Server Release workflow (.github/workflows/server-release.yml) so users never
+# face split `v*` vs `app-v*` GitHub Releases. Keep workflow_dispatch here for standalone
+# desktop compilation tests without creating a separate GitHub Release.
 on:
-  push:
-    tags:
-      - 'app-v*'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Desktop app semver (e.g. 0.1.0). Defaults to desktop/src-tauri/tauri.conf.json.'
+        description: 'Desktop app semver (e.g. 0.2.4). Defaults to desktop/src-tauri/tauri.conf.json.'
         required: false
         type: string
 

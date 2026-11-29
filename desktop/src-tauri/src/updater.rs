@@ -275,6 +275,25 @@ pub fn resolve_host_update(
     })
 }
 
+fn platform_asset_suffixes(platform_key: &str) -> Option<(&'static str, Option<&'static str>)> {
+    match platform_key {
+        "windows-x64" => Some(("windows-x64-portable.exe", Some("windows-x64-setup.exe"))),
+        "windows-arm64" => Some(("windows-arm64-portable.exe", Some("windows-arm64-setup.exe"))),
+        "macos-universal" => Some(("macos-universal.dmg", None)),
+        "linux-x86_64" => Some(("linux-x86_64.AppImage", None)),
+        "linux-aarch64" => Some(("linux-aarch64.AppImage", None)),
+        _ => None,
+    }
+}
+
+fn extract_desktop_asset_version(asset_name: &str, suffix: &str) -> Option<String> {
+    let rest = asset_name.strip_prefix("Tycho-")?;
+    let expected_tail = format!("-{suffix}");
+    let ver = rest.strip_suffix(&expected_tail)?;
+    parse_semver(ver)?;
+    Some(ver.to_string())
+}
+
 pub fn resolve_github_update<F>(
     releases: &[GithubRelease],
     current_version: &str,
@@ -284,40 +303,71 @@ pub fn resolve_github_update<F>(
 where
     F: Fn(&str) -> Option<String>,
 {
-    let mut best: Option<(&GithubRelease, String)> = None;
+    let (primary_suffix, installer_suffix) = platform_asset_suffixes(platform_key)?;
+
+    // Support both unified mainline `v*` releases (which carry desktop binaries rebuilt on change
+    // or carried forward unchanged from the previous release) and legacy `app-v*` releases.
+    // The desktop shell semver is extracted from the asset filename (`Tycho-<shell_ver>-...`), so
+    // carrying unchanged desktop installers into a newer server `v0.2.x` release never triggers
+    // false desktop update prompts.
+    let mut best: Option<(&GithubRelease, String, bool, Option<&str>)> = None;
     for rel in releases {
         if rel.draft || rel.prerelease {
             continue;
         }
-        let Some(ver) = rel.tag_name.strip_prefix("app-v") else {
+        let server_ver = rel.tag_name.strip_prefix('v');
+        let legacy_ver = rel.tag_name.strip_prefix("app-v");
+        if server_ver.is_none() && legacy_ver.is_none() {
+            continue;
+        }
+        let Some(primary) = rel
+            .assets
+            .iter()
+            .find(|a| a.name.ends_with(primary_suffix) && is_safe_artifact_filename(&a.name))
+        else {
             continue;
         };
-        if !is_newer_version(ver, current_version) {
+        let shell_ver = extract_desktop_asset_version(&primary.name, primary_suffix)
+            .or_else(|| legacy_ver.map(str::to_string));
+        let Some(ver) = shell_ver else {
+            continue;
+        };
+        if !is_newer_version(&ver, current_version) {
             continue;
         }
-        if best
-            .as_ref()
-            .is_none_or(|(_, best_ver)| is_newer_version(ver, best_ver))
-        {
-            best = Some((rel, ver.to_string()));
+        let is_unified = server_ver.is_some();
+        let better = match best.as_ref() {
+            None => true,
+            Some((_, best_ver, best_unified, best_server_ver)) => {
+                if is_newer_version(&ver, best_ver) {
+                    true
+                } else if parse_semver(&ver) == parse_semver(best_ver) {
+                    if is_unified != *best_unified {
+                        is_unified
+                    } else if let (Some(sv), Some(bsv)) = (server_ver, *best_server_ver) {
+                        is_newer_version(sv, bsv)
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+        };
+        if better {
+            best = Some((rel, ver, is_unified, server_ver));
         }
     }
-    let (release, version) = best?;
+    let (release, version, _, _) = best?;
     let sums_asset = release
         .assets
         .iter()
-        .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))?;
+        .find(|a| {
+            a.name.eq_ignore_ascii_case("SHA256SUMS.txt")
+                || a.name.eq_ignore_ascii_case("SHA256SUMS")
+        })?;
     let sums_text = fetch_sums(&sums_asset.browser_download_url)?;
     let sums = parse_sha256sums(&sums_text);
-
-    let (primary_suffix, installer_suffix): (&str, Option<&str>) = match platform_key {
-        "windows-x64" => ("windows-x64-portable.exe", Some("windows-x64-setup.exe")),
-        "windows-arm64" => ("windows-arm64-portable.exe", Some("windows-arm64-setup.exe")),
-        "macos-universal" => ("macos-universal.dmg", None),
-        "linux-x86_64" => ("linux-x86_64.AppImage", None),
-        "linux-aarch64" => ("linux-aarch64.AppImage", None),
-        _ => return None,
-    };
 
     let primary = release
         .assets
@@ -421,11 +471,18 @@ pub fn check_for_update(server_url: Option<&str>) -> Result<Option<DesktopUpdate
             .json()
             .map_err(|err| format!("解析发布信息失败: {err}"))?;
         let count = page_items.len();
-        let found_desktop_tag = page_items
-            .iter()
-            .any(|r| !r.draft && !r.prerelease && r.tag_name.starts_with("app-v"));
+        let primary_suffix = platform_asset_suffixes(platform_key).map(|(p, _)| p);
+        let found_desktop_release = page_items.iter().any(|r| {
+            !r.draft
+                && !r.prerelease
+                && (r.tag_name.starts_with("app-v")
+                    || primary_suffix.is_some_and(|suf| {
+                        r.tag_name.starts_with('v')
+                            && r.assets.iter().any(|a| a.name.ends_with(suf))
+                    }))
+        });
         all_releases.extend(page_items);
-        if found_desktop_tag || count < GITHUB_RELEASES_PER_PAGE {
+        if found_desktop_release || count < GITHUB_RELEASES_PER_PAGE {
             break;
         }
     }
@@ -1039,6 +1096,68 @@ mod tests {
         assert_eq!(found.sha256, h1);
         assert_eq!(found.installer_url.as_deref(), Some("https://gh/setup.exe"));
         assert_eq!(found.installer_sha256.as_deref(), Some(h2.as_str()));
+    }
+
+    #[test]
+    fn resolve_github_update_supports_unified_mainline_release_and_skips_unchanged_carryover() {
+        let h1 = "c".repeat(64);
+        let h2 = "d".repeat(64);
+        let releases = vec![
+            GithubRelease {
+                tag_name: "v0.2.30".to_string(),
+                draft: false,
+                prerelease: false,
+                body: Some("Unified server + carried-forward desktop release".to_string()),
+                assets: vec![
+                    GithubAsset {
+                        name: "tycho.tar.gz".to_string(),
+                        browser_download_url: "https://gh/v0.2.30/tycho.tar.gz".to_string(),
+                    },
+                    GithubAsset {
+                        name: "Tycho-0.2.4-windows-x64-portable.exe".to_string(),
+                        browser_download_url: "https://gh/v0.2.30/portable.exe".to_string(),
+                    },
+                    GithubAsset {
+                        name: "Tycho-0.2.4-windows-x64-setup.exe".to_string(),
+                        browser_download_url: "https://gh/v0.2.30/setup.exe".to_string(),
+                    },
+                    GithubAsset {
+                        name: "SHA256SUMS".to_string(),
+                        browser_download_url: "https://gh/v0.2.30/SHA256SUMS".to_string(),
+                    },
+                ],
+            },
+            GithubRelease {
+                tag_name: "app-v0.2.3".to_string(),
+                draft: false,
+                prerelease: false,
+                body: None,
+                assets: vec![
+                    GithubAsset {
+                        name: "Tycho-0.2.3-windows-x64-portable.exe".to_string(),
+                        browser_download_url: "https://gh/app-v0.2.3/portable.exe".to_string(),
+                    },
+                    GithubAsset {
+                        name: "SHA256SUMS.txt".to_string(),
+                        browser_download_url: "https://gh/app-v0.2.3/SHA256SUMS.txt".to_string(),
+                    },
+                ],
+            },
+        ];
+        let sums = format!(
+            "{h1}  Tycho-0.2.4-windows-x64-portable.exe\n{h2}  Tycho-0.2.4-windows-x64-setup.exe\n"
+        );
+        // Older desktop 0.2.3 upgrades smoothly from unified v0.2.30 release
+        let found = resolve_github_update(&releases, "0.2.3", "windows-x64", |_| Some(sums.clone()))
+            .expect("should pick desktop 0.2.4 from unified v0.2.30 release");
+        assert_eq!(found.version, "0.2.4");
+        assert_eq!(found.download_url, "https://gh/v0.2.30/portable.exe");
+        assert_eq!(found.sha256, h1);
+        assert_eq!(found.installer_url.as_deref(), Some("https://gh/v0.2.30/setup.exe"));
+
+        // Desktop already on 0.2.4 must NOT be nagged by server v0.2.30 carrying forward 0.2.4
+        let none = resolve_github_update(&releases, "0.2.4", "windows-x64", |_| Some(sums.clone()));
+        assert!(none.is_none(), "unchanged carried-forward shell must not nag");
     }
 
     #[test]

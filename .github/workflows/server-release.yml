@@ -5,16 +5,128 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      rebuild_desktop:
+        description: 'Force rebuild desktop thin-shell installers even if desktop/ is unchanged'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  release:
-    name: Pack & Publish Server Release
+  plan:
+    name: Plan Unified Release
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    outputs:
+      shell_version: ${{ steps.plan.outputs.shell_version }}
+      desktop_tree_sha: ${{ steps.plan.outputs.desktop_tree_sha }}
+      build_desktop: ${{ steps.plan.outputs.build_desktop }}
+      carry_from_tag: ${{ steps.plan.outputs.carry_from_tag }}
+      built_at_tag: ${{ steps.plan.outputs.built_at_tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Decide whether desktop shell needs rebuild or can be carried forward
+        id: plan
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE_REBUILD: ${{ inputs.rebuild_desktop }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          node - <<'EOF'
+          const { execFileSync } = require("node:child_process");
+          const fs = require("node:fs");
+
+          const conf = JSON.parse(fs.readFileSync("desktop/src-tauri/tauri.conf.json", "utf8"));
+          const shellVersion = String(conf.version || "").trim();
+          if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(shellVersion)) {
+            throw new Error(`Invalid desktop shell version in tauri.conf.json: ${shellVersion}`);
+          }
+          const desktopTreeSha = execFileSync("git", ["rev-parse", "HEAD:desktop"], { encoding: "utf8" }).trim();
+          const expectedAssets = [
+            `Tycho-${shellVersion}-windows-x64-portable.exe`,
+            `Tycho-${shellVersion}-windows-x64-setup.exe`,
+            `Tycho-${shellVersion}-macos-universal.dmg`,
+            `Tycho-${shellVersion}-linux-x86_64.AppImage`,
+            `Tycho-${shellVersion}-linux-amd64.deb`,
+          ];
+
+          const out = (k, v) => fs.appendFileSync(process.env.GITHUB_OUTPUT, `${k}=${v}\n`);
+          out("shell_version", shellVersion);
+          out("desktop_tree_sha", desktopTreeSha);
+
+          const forceRebuild = String(process.env.FORCE_REBUILD || "").toLowerCase() === "true";
+          const repo = process.env.GITHUB_REPOSITORY;
+
+          async function decide() {
+            if (forceRebuild || !repo) {
+              out("build_desktop", "true");
+              out("carry_from_tag", "");
+              out("built_at_tag", process.env.REF_NAME || "");
+              console.log(`Plan: rebuild desktop (${forceRebuild ? "forced" : "no repo"})`);
+              return;
+            }
+            const headers = {
+              Accept: "application/vnd.github+json",
+              "User-Agent": "tycho-release-planner",
+              ...(process.env.GH_TOKEN ? { Authorization: `Bearer ${process.env.GH_TOKEN}` } : {}),
+            };
+            const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=25`, { headers });
+            if (!res.ok) {
+              console.log(`Plan: GitHub API returned HTTP ${res.status}; rebuilding desktop to be safe`);
+              out("build_desktop", "true");
+              out("carry_from_tag", "");
+              out("built_at_tag", process.env.REF_NAME || "");
+              return;
+            }
+            const releases = await res.json();
+            for (const rel of Array.isArray(releases) ? releases : []) {
+              if (!rel || rel.draft || rel.prerelease) continue;
+              if (rel.tag_name === process.env.REF_NAME) continue;
+              const assets = Array.isArray(rel.assets) ? rel.assets : [];
+              const names = new Set(assets.map((a) => a && a.name));
+              const manifestAsset = assets.find((a) => a && a.name === "desktop-manifest.json");
+              const hasSums = names.has("SHA256SUMS.txt") || names.has("SHA256SUMS");
+              const hasAllExpected = expectedAssets.every((name) => names.has(name));
+              if (!manifestAsset || !hasSums || !hasAllExpected) continue;
+
+              const mRes = await fetch(manifestAsset.browser_download_url, { headers });
+              if (!mRes.ok) continue;
+              const manifest = await mRes.json();
+              if (manifest.desktop_tree_sha === desktopTreeSha && manifest.shell_version === shellVersion) {
+                out("build_desktop", "false");
+                out("carry_from_tag", rel.tag_name);
+                out("built_at_tag", manifest.built_at_tag || rel.tag_name);
+                console.log(`Plan: desktop/ unchanged (${desktopTreeSha.slice(0, 12)}, shell v${shellVersion}); carrying forward 5 desktop installers from ${rel.tag_name}`);
+                return;
+              }
+            }
+            out("build_desktop", "true");
+            out("carry_from_tag", "");
+            out("built_at_tag", process.env.REF_NAME || "");
+            console.log(`Plan: desktop/ changed or no matching desktop-manifest.json found; building desktop shell v${shellVersion}`);
+          }
+
+          decide().catch((err) => {
+            console.error(err);
+            process.exit(1);
+          });
+          EOF
+
+  server:
+    name: Test & Pack Server
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository (full history for commit-count versioning)
         uses: actions/checkout@v4
@@ -72,32 +184,273 @@ jobs:
           cp "$archive" release-artifacts/tycho.tar.gz
           cp install/install.sh release-artifacts/install.sh
           cp install/install.ps1 release-artifacts/install.ps1
-          (
-            cd release-artifacts
-            sha256sum tycho.tar.gz install.sh install.ps1 > SHA256SUMS
-            cat SHA256SUMS
-          )
           ls -lh release-artifacts
 
-      - name: Upload staged release artifacts
+      - name: Upload staged server artifacts
         uses: actions/upload-artifact@v4
         with:
           name: tycho-server-release
           path: release-artifacts/*
           if-no-files-found: error
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+  desktop:
+    name: Build Desktop Shell (${{ matrix.label }})
+    needs: plan
+    if: needs.plan.outputs.build_desktop == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x64
+            os: windows-latest
+            platform: windows
+          - label: macos-universal
+            os: macos-latest
+            platform: macos
+          - label: linux-x64
+            os: ubuntu-22.04
+            platform: linux
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+
+      - name: Install Linux Tauri dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Run Rust unit tests
+        working-directory: desktop/src-tauri
+        run: cargo test
+
+      - name: Build Windows portable & NSIS installer
+        if: matrix.platform == 'windows'
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          npx --yes @tauri-apps/cli@2.5.0 build --bundles nsis
+          $ver = "${{ needs.plan.outputs.shell_version }}"
+          $out = "../release-desktop-artifacts"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item "src-tauri/target/release/tycho-desktop.exe" "$out/Tycho-$ver-windows-x64-portable.exe"
+          $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $nsis) { throw "NSIS installer not found" }
+          Copy-Item $nsis.FullName "$out/Tycho-$ver-windows-x64-setup.exe"
+          Get-ChildItem $out
+
+      - name: Build macOS universal DMG
+        if: matrix.platform == 'macos'
+        working-directory: desktop
+        shell: bash
+        run: |
+          npx --yes @tauri-apps/cli@2.5.0 build --target universal-apple-darwin --bundles dmg
+          ver="${{ needs.plan.outputs.shell_version }}"
+          out="../release-desktop-artifacts"
+          mkdir -p "$out"
+          dmg=$(ls src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -n 1)
+          test -n "$dmg"
+          cp "$dmg" "$out/Tycho-${ver}-macos-universal.dmg"
+          ls -lh "$out"
+
+      - name: Build Linux AppImage & deb
+        if: matrix.platform == 'linux'
+        working-directory: desktop
+        shell: bash
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          npx --yes @tauri-apps/cli@2.5.0 build --bundles appimage,deb
+          ver="${{ needs.plan.outputs.shell_version }}"
+          out="../release-desktop-artifacts"
+          mkdir -p "$out"
+          appimage=$(ls src-tauri/target/release/bundle/appimage/*.AppImage | head -n 1)
+          deb=$(ls src-tauri/target/release/bundle/deb/*.deb | head -n 1)
+          test -n "$appimage"
+          test -n "$deb"
+          cp "$appimage" "$out/Tycho-${ver}-linux-x86_64.AppImage"
+          cp "$deb" "$out/Tycho-${ver}-linux-amd64.deb"
+          ls -lh "$out"
+
+      - name: Upload desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.label }}
+          path: release-desktop-artifacts/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish Unified GitHub Release
+    needs: [plan, server, desktop]
+    if: >-
+      always() &&
+      needs.plan.result == 'success' &&
+      needs.server.result == 'success' &&
+      (needs.desktop.result == 'success' || needs.desktop.result == 'skipped') &&
+      startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Download server artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: tycho-server-release
+          path: dist-release
+
+      - name: Download freshly built desktop artifacts
+        if: needs.plan.outputs.build_desktop == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: dist-release
+          merge-multiple: true
+
+      - name: Carry forward verified desktop artifacts when desktop/ is unchanged
+        if: needs.plan.outputs.build_desktop != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CARRY_TAG: ${{ needs.plan.outputs.carry_from_tag }}
+          SHELL_VER: ${{ needs.plan.outputs.shell_version }}
+        run: |
+          mkdir -p carried
+          gh release download "$CARRY_TAG" --repo "${GITHUB_REPOSITORY}" --dir carried \
+            --pattern "Tycho-${SHELL_VER}-*" \
+            --pattern "SHA256SUMS*"
+          node - <<'EOF'
+          const { createHash } = require("node:crypto");
+          const fs = require("node:fs");
+          const path = require("node:path");
+
+          const ver = process.env.SHELL_VER;
+          const expected = [
+            `Tycho-${ver}-windows-x64-portable.exe`,
+            `Tycho-${ver}-windows-x64-setup.exe`,
+            `Tycho-${ver}-macos-universal.dmg`,
+            `Tycho-${ver}-linux-x86_64.AppImage`,
+            `Tycho-${ver}-linux-amd64.deb`,
+          ];
+          const sumsFile = fs.existsSync("carried/SHA256SUMS.txt")
+            ? "carried/SHA256SUMS.txt"
+            : "carried/SHA256SUMS";
+          if (!fs.existsSync(sumsFile)) throw new Error("Missing checksum file in carried release");
+          const sums = new Map();
+          for (const line of fs.readFileSync(sumsFile, "utf8").split(/\r?\n/)) {
+            const m = /^([0-9a-f]{64})\s+\*?(.+)$/i.exec(line.trim());
+            if (m) sums.set(path.basename(m[2].trim()), m[1].toLowerCase());
+          }
+          for (const name of expected) {
+            const src = path.join("carried", name);
+            if (!fs.existsSync(src)) throw new Error(`Missing carried desktop binary: ${name}`);
+            const want = sums.get(name);
+            if (!want) throw new Error(`Missing checksum entry for carried desktop binary: ${name}`);
+            const actual = createHash("sha256").update(fs.readFileSync(src)).digest("hex");
+            if (actual !== want) throw new Error(`SHA-256 mismatch on carried binary ${name}: expected ${want}, got ${actual}`);
+            fs.copyFileSync(src, path.join("dist-release", name));
+            console.log(`Verified & carried forward: ${name} (${actual.slice(0, 12)}…)`);
+          }
+          EOF
+
+      - name: Generate desktop-manifest.json and unified SHA256SUMS
+        shell: bash
+        env:
+          SHELL_VER: ${{ needs.plan.outputs.shell_version }}
+          DESKTOP_SHA: ${{ needs.plan.outputs.desktop_tree_sha }}
+          BUILT_AT_TAG: ${{ needs.plan.outputs.built_at_tag }}
+          CARRY_TAG: ${{ needs.plan.outputs.carry_from_tag }}
+        run: |
+          cd dist-release
+          node - <<'EOF'
+          const fs = require("node:fs");
+          const ver = process.env.SHELL_VER;
+          const desktopAssets = fs.readdirSync(".")
+            .filter((name) => name.startsWith(`Tycho-${ver}-`))
+            .sort();
+          const manifest = {
+            shell_version: ver,
+            desktop_tree_sha: process.env.DESKTOP_SHA,
+            built_at_tag: process.env.BUILT_AT_TAG || process.env.GITHUB_REF_NAME,
+            carried_from_tag: process.env.CARRY_TAG || null,
+            assets: desktopAssets,
+          };
+          fs.writeFileSync("desktop-manifest.json", JSON.stringify(manifest, null, 2) + "\n");
+          EOF
+          rm -f SHA256SUMS SHA256SUMS.txt
+          sha256sum * > SHA256SUMS
+          cp SHA256SUMS SHA256SUMS.txt
+          cat SHA256SUMS
+          ls -lh
+          cd ..
+          node - <<'EOF'
+          const fs = require("node:fs");
+          const ref = process.env.GITHUB_REF_NAME;
+          const ver = process.env.SHELL_VER;
+          const carry = process.env.CARRY_TAG;
+          const shellNote = carry
+            ? `v${ver}, unchanged — verified & carried forward from \`${carry}\``
+            : `v${ver}, freshly built`;
+          const body = [
+            `## Tycho ${ref}`,
+            "",
+            `Unified release bundling **Tycho Host & Node Server (\`${ref}\`)** and **Tycho Desktop Thin-Shell (${shellNote})**.`,
+            "",
+            "### Host & Node — One-Line Install / Upgrade",
+            "- **macOS / Linux**: `curl -fsSL https://github.com/XaineChaeson/tycho/releases/latest/download/install.sh | bash`",
+            "- **Windows PowerShell**: `irm https://github.com/XaineChaeson/tycho/releases/latest/download/install.ps1 | iex`",
+            "- **Existing Hosts**: Click the version pill in the top-left of your Tycho Console to open **Version & Updates** and run safe one-click upgrade.",
+            "",
+            `### Desktop Thin-Shell Client (\`v${ver}\`)`,
+            "> Console UI is always served live from your Tycho Host; you only need to upgrade the desktop wrapper when native features change.",
+            `- **Windows (Portable, zero install)**: \`Tycho-${ver}-windows-x64-portable.exe\``,
+            `- **Windows (NSIS Installer)**: \`Tycho-${ver}-windows-x64-setup.exe\``,
+            `- **macOS (Apple Silicon & Intel Universal)**: \`Tycho-${ver}-macos-universal.dmg\``,
+            `- **Linux**: \`Tycho-${ver}-linux-x86_64.AppImage\` · \`Tycho-${ver}-linux-amd64.deb\``,
+            "",
+            "### Checksums & Docs",
+            "- Verify all downloads against `SHA256SUMS` / `SHA256SUMS.txt`.",
+            "- **Website & Docs**: https://xainechaeson.github.io/tycho/",
+            "",
+          ].join("\n");
+          fs.writeFileSync("RELEASE_BODY.md", body);
+          EOF
+
+      - name: Publish Unified GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           name: Tycho ${{ github.ref_name }}
           generate_release_notes: true
           make_latest: "true"
-          body: |
-            ## Tycho Server ${{ github.ref_name }}
-
-            - **One-line install (macOS / Linux)**: `curl -fsSL https://github.com/XaineChaeson/tycho/releases/latest/download/install.sh | bash`
-            - **One-line install (Windows PowerShell)**: `irm https://github.com/XaineChaeson/tycho/releases/latest/download/install.ps1 | iex`
-            - **Desktop Thin-Shell Client (`.exe` / `.dmg` / `.deb` / `.AppImage`)**: Published separately under [`app-v*` Desktop Releases](https://github.com/XaineChaeson/tycho/releases) so desktop releases never override the server `Latest` installer pointer.
-            - **Website & Docs**: https://xainechaeson.github.io/tycho/
-          files: release-artifacts/*
+          body_path: RELEASE_BODY.md
+          files: dist-release/*

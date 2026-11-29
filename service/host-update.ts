@@ -38,6 +38,8 @@ import {
 
 export const DEFAULT_HOST_RELEASE_REPO = 'XaineChaeson/tycho';
 const SERVER_TAG_RE = /^v(\d+\.\d+\.\d+)$/;
+const LEGACY_DESKTOP_TAG_RE = /^app-v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
+const DESKTOP_ASSET_VER_RE = /^Tycho-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)-(windows-x64-portable\.exe|windows-x64-setup\.exe|macos-universal\.dmg|linux-x86_64\.AppImage|linux-amd64\.deb)$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 const FETCH_TIMEOUT_MS = 15_000;
 const DOWNLOAD_TIMEOUT_MS = 180_000;
@@ -74,6 +76,26 @@ export interface HostReleaseInfo {
   checksums_url: string | null;
 }
 
+export interface DesktopAssetSummary {
+  name: string;
+  url: string;
+  bytes: number;
+}
+
+export interface DesktopReleaseSummary {
+  shell_version: string;
+  release_tag: string;
+  release_url: string | null;
+  published_at: string | null;
+  assets: {
+    windows_portable?: DesktopAssetSummary;
+    windows_setup?: DesktopAssetSummary;
+    macos_dmg?: DesktopAssetSummary;
+    linux_appimage?: DesktopAssetSummary;
+    linux_deb?: DesktopAssetSummary;
+  };
+}
+
 export interface HostUpdateStatus {
   current_version: string;
   current_ledger: number;
@@ -85,6 +107,7 @@ export interface HostUpdateStatus {
   last_checked_at: string | null;
   check_error: string | null;
   latest: Omit<HostReleaseInfo, 'download_url' | 'checksums_url'> | null;
+  desktop?: DesktopReleaseSummary | null;
   upgrading: boolean;
   last_result: ReleaseResult | null;
   intent: ReleaseIntent | null;
@@ -187,6 +210,75 @@ export function pickLatestStableServerRelease(releases: readonly GitHubReleaseAp
   if (candidates.length === 0) return null;
   candidates.sort((a, b) => compareSemver(b.version, a.version));
   return candidates[0]!;
+}
+
+// Extract the latest published Desktop Thin-Shell installers from GitHub Releases.
+// Supports both unified mainline `v*` releases (where desktop installers are rebuilt on change or
+// carried forward automatically from the previous release) and legacy `app-v*` releases.
+// Shell version is parsed from the desktop asset filename (`Tycho-<shell_ver>-...`), so carrying
+// forward unchanged desktop binaries into a newer `v0.2.x` release never inflates shell_version.
+export function pickLatestDesktopRelease(releases: readonly GitHubReleaseApiItem[]): DesktopReleaseSummary | null {
+  interface Candidate {
+    summary: DesktopReleaseSummary;
+    unified: boolean;
+    serverVersion: string | null;
+  }
+  const candidates: Candidate[] = [];
+  for (const item of releases) {
+    if (!item || item.draft === true || item.prerelease === true) continue;
+    if (typeof item.tag_name !== 'string') continue;
+    const serverVersion = parseStableServerTag(item.tag_name);
+    const legacyMatch = LEGACY_DESKTOP_TAG_RE.exec(item.tag_name.trim());
+    if (serverVersion === null && !legacyMatch) continue;
+
+    const rawAssets = Array.isArray(item.assets) ? (item.assets as GitHubReleaseAssetItem[]) : [];
+    const assets: DesktopReleaseSummary['assets'] = {};
+    let shellVersion: string | null = null;
+    for (const asset of rawAssets) {
+      if (!asset || typeof asset.name !== 'string' || typeof asset.browser_download_url !== 'string') continue;
+      const match = DESKTOP_ASSET_VER_RE.exec(asset.name.trim());
+      if (!match) continue;
+      const [, ver, suffix] = match;
+      const entry: DesktopAssetSummary = {
+        name: asset.name.trim(),
+        url: asset.browser_download_url,
+        bytes: typeof asset.size === 'number' && Number.isFinite(asset.size) ? asset.size : 0,
+      };
+      let matched = false;
+      if (suffix === 'windows-x64-portable.exe') { assets.windows_portable = entry; matched = true; }
+      else if (suffix === 'windows-x64-setup.exe') { assets.windows_setup = entry; matched = true; }
+      else if (suffix === 'macos-universal.dmg') { assets.macos_dmg = entry; matched = true; }
+      else if (suffix === 'linux-x86_64.AppImage') { assets.linux_appimage = entry; matched = true; }
+      else if (suffix === 'linux-amd64.deb') { assets.linux_deb = entry; matched = true; }
+      if (matched && !shellVersion && ver) shellVersion = ver;
+    }
+    if (Object.keys(assets).length === 0) continue;
+    const resolvedShell = shellVersion ?? legacyMatch?.[1] ?? null;
+    if (!resolvedShell) continue;
+
+    candidates.push({
+      summary: {
+        shell_version: resolvedShell,
+        release_tag: item.tag_name,
+        release_url: typeof item.html_url === 'string' ? item.html_url : null,
+        published_at: typeof item.published_at === 'string' ? item.published_at : null,
+        assets,
+      },
+      unified: serverVersion !== null,
+      serverVersion,
+    });
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => {
+    const coreA = a.summary.shell_version.split('-')[0]!;
+    const coreB = b.summary.shell_version.split('-')[0]!;
+    const shellDiff = compareSemver(coreB, coreA);
+    if (shellDiff !== 0) return shellDiff;
+    if (a.unified !== b.unified) return a.unified ? -1 : 1;
+    if (a.serverVersion && b.serverVersion) return compareSemver(b.serverVersion, a.serverVersion);
+    return 0;
+  });
+  return candidates[0]!.summary;
 }
 
 export function inspectTarballPackage(tarFile: string): TarballPackageManifest {
@@ -294,6 +386,7 @@ export function createHostUpdateService(options: HostUpdateOptions) {
   const log = options.log ?? ((line: string) => console.error(line));
 
   let latest: HostReleaseInfo | null = null;
+  let desktop: DesktopReleaseSummary | null = null;
   let lastCheckedAt: string | null = null;
   let checkError: string | null = null;
   let checking = false;
@@ -352,6 +445,7 @@ export function createHostUpdateService(options: HostUpdateOptions) {
             bytes: latest.bytes,
             sha256: latest.sha256,
           },
+      desktop,
       upgrading: isUpgradingNow(),
       last_result: readReleaseResult(options.dataDir),
       intent: readReleaseIntent(options.dataDir),
@@ -398,6 +492,7 @@ export function createHostUpdateService(options: HostUpdateOptions) {
         throw new Error('GitHub Releases 返回格式异常');
       }
       const picked = pickLatestStableServerRelease(items);
+      desktop = pickLatestDesktopRelease(items);
       if (picked) {
         if (!picked.sha256 && picked.checksums_url) {
           try {

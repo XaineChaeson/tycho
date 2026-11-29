@@ -3,8 +3,20 @@
 All notable changes to Tycho are documented in this file.
 
 > **Versioning note**:
-> - **Host & Node Server releases** use `v<major>.<minor>.<commit-count>` tags (e.g., `v0.2.1`).
-> - **Desktop thin-shell releases** use independent `app-v<semver>` tags (e.g., `app-v0.2.0`), because all console UI is served live from your Tycho host.
+> - **Unified Mainline Releases** use a single `v<major>.<minor>.<patch>` tag stream (e.g., `v0.2.29`), bundling both the Host/Node Server archive (`tycho.tar.gz`) and all cross-platform Desktop Thin-Shell installers. When `desktop/` is unchanged, CI verifies and carries forward the existing Desktop binaries transparently without triggering unnecessary desktop reinstall prompts.
+
+## [0.2.29] - 2026-11-30
+
+### Highlights (Unified Version & Update Center + Single Mainline Release Pipeline — Ledger 53, Zero Migration)
+- **Clickable Top-Left Version Pill & Unified「版本与更新中心」(`VersionUpdateDialog`)**:
+  - Turned the top-left sidebar version badge (`0.2.28` / `↑ v0.2.29`) in `console/src/components/shell.tsx` into a permanent clickable trigger and added a top-level **「版本与更新」** action in the Settings header (`console/src/pages/settings.tsx`) — no more hunting deep inside「设置 › 上线」to check for updates.
+  - Built `console/src/components/version-update-dialog.tsx` on native top-layer `<dialog>` (`showModal()`, `closedby="any"` + pointer-bounds fallback, modal `overscroll-behavior: contain`) consolidating:
+    1. **Tycho Host (Single Primary Version)**: live version, immediate check, release notes, SHA-256 verification, and 2-step safe one-click upgrade (nested native `<dialog>` confirmation stacking cleanly in Top Layer);
+    2. **Execution Nodes**: live sync summary (`N/N 已与主机同步` / pending auto-sync / failed nodes) with per-machine version list and 1-click jump to Machines;
+    3. **Desktop Thin-Shell**: calm shell runtime status & 1-click shell update inside Tauri Desktop (`tycho-desktop://check-update` / `install-update` + live `tycho-desktop-update` bridge event), or direct platform download chips in Web Browser.
+- **Unified Mainline GitHub Release Pipeline (Plan A — Eliminates `v*` vs `app-v*` Split)**:
+  - Upgraded `.github/workflows/server-release.yml` with a `plan` job comparing `git rev-parse HEAD:desktop` against the previous release's `desktop-manifest.json`: rebuilds Windows / macOS / Linux Tauri installers in parallel only when `desktop/` changes; otherwise downloads, SHA-256 verifies, and carries forward the 5 unchanged desktop binaries straight into the unified `v0.2.x` Latest Release with unified `SHA256SUMS` / `SHA256SUMS.txt`.
+  - Upgraded `service/host-update.ts` (`pickLatestDesktopRelease()`) and `desktop/src-tauri/src/updater.rs` (`resolve_github_update()`, bumped to Desktop Shell `v0.2.4`) to extract desktop shell semver from unified `v*` release asset filenames (`Tycho-<shell_ver>-...`) while preserving full backward compatibility with legacy `app-v*` releases — carrying unchanged desktop binaries into future `v0.2.x` releases never triggers false desktop reinstall prompts.
 
 ## [0.2.28] - 2026-11-30
 

@@ -1260,3 +1260,35 @@ details.tycho-disclosure:not([open])::details-content {
     transition-behavior: allow-discrete;
   }
 }
+
+/* Modern Web Guidance (`dialog` + `light-dismiss-a-dialog`): native `<dialog>` opened via
+   `showModal()`, scoping flex layout strictly to `[open]` and enforcing modal scroll containment
+   without locking `html`/`body` overflow. */
+dialog.tycho-native-dialog {
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2xl);
+  background: var(--raised);
+  color: var(--foreground);
+  box-shadow: var(--shadow-dialog);
+  inline-size: min(640px, calc(100vw - 2rem));
+  max-block-size: min(86dvh, 760px);
+  overflow: hidden;
+}
+
+dialog.tycho-native-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.tycho-native-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.tycho-native-dialog::backdrop {
+  background-color: var(--overlay);
+  backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}

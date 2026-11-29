@@ -37,6 +37,9 @@ const DESKTOP_EXTERNAL_LINK_SCRIPT_TEMPLATE: &str = r#"(() => {
   if (window.__TYCHO_DESKTOP__) return;
   window.__TYCHO_DESKTOP__ = true;
   window.__TYCHO_DESKTOP_VERSION__ = "__CURRENT_VERSION__";
+  window.__TYCHO_DESKTOP_UPDATE_STATE__ = null;
+  window.__TYCHO_DESKTOP_CHECK_UPDATE__ = () => { window.location.assign('tycho-desktop://check-update'); };
+  window.__TYCHO_DESKTOP_INSTALL_UPDATE__ = () => { window.location.assign('tycho-desktop://install-update'); };
   const externalHref = (raw) => {
     try {
       const value = raw instanceof URL ? raw.href : typeof raw === 'string' ? raw : '';
@@ -75,6 +78,10 @@ const DESKTOP_EXTERNAL_LINK_SCRIPT_TEMPLATE: &str = r#"(() => {
 
   let dismissedVersion = null;
   window.__TYCHO_DESKTOP_SET_UPDATE__ = (state) => {
+    window.__TYCHO_DESKTOP_UPDATE_STATE__ = state || null;
+    try {
+      window.dispatchEvent(new CustomEvent('tycho-desktop-update', { detail: state || null }));
+    } catch {}
     const mount = () => {
       const existing = document.getElementById('tycho-desktop-update-bar');
       if (!state || !state.version || (state.status === 'available' && dismissedVersion === state.version)) {
@@ -90,11 +97,11 @@ const DESKTOP_EXTERNAL_LINK_SCRIPT_TEMPLATE: &str = r#"(() => {
       const text = document.createElement('span');
       text.style.cssText = 'flex:1;min-width:0;';
       if (state.status === 'installing') {
-        text.textContent = `正在下载并校验桌面端 v${state.version}，完成后自动重启…`;
+        text.textContent = `正在下载并校验桌面外壳 v${state.version}，完成后自动重启…`;
       } else if (state.status === 'error') {
-        text.textContent = `桌面端更新失败：${state.message || '请稍后重试'}`;
+        text.textContent = `桌面外壳更新失败：${state.message || '请稍后重试'}`;
       } else {
-        text.textContent = `发现 Tycho 桌面端新版本 v${state.version}（当前 v${window.__TYCHO_DESKTOP_VERSION__}）`;
+        text.textContent = `发现 Tycho 桌面外壳更新（v${state.version}，当前 v${window.__TYCHO_DESKTOP_VERSION__}）`;
       }
       bar.appendChild(text);
 

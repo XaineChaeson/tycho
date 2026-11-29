@@ -19,6 +19,7 @@ import { MenuContext } from '@/components/page';
 import { Palette } from '@/components/palette';
 import { formatAssignmentSummary } from '@/components/task-identity-strip';
 import { ThemeSkinPicker } from '@/components/theme-skin-picker';
+import { VersionUpdateDialog } from '@/components/version-update-dialog';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogActions, DialogContent } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -115,24 +116,39 @@ export function Mark({ className }: { className?: string }) {
   );
 }
 
-function Brand({ updateVersion, onNavigate }: { updateVersion?: string | null; onNavigate?: () => void }) {
+function Brand({
+  updateVersion,
+  onOpenUpdates,
+}: {
+  updateVersion?: string | null;
+  onOpenUpdates: () => void;
+}) {
   const { t } = useI18n();
   return (
     <p data-slot="brand" className="flex min-h-hit items-center gap-2 px-1.5">
       <Mark className="size-6 flex-none drop-shadow-[0_1px_2px_color-mix(in_oklab,var(--primary)_40%,transparent)]" />
       <span className="text-lg leading-none font-semibold tracking-[-0.02em]">tycho</span>
       {updateVersion ? (
-        <Link
-          to="/settings/%E4%B8%8A%E7%BA%BF"
-          onClick={onNavigate}
+        <button
+          type="button"
+          onClick={onOpenUpdates}
           title={t('nav.hostUpdateAvailable', { version: updateVersion })}
-          className="ml-auto inline-flex items-center gap-0.5 rounded-full border border-brand-border bg-brand-soft px-1.5 py-0.5 font-mono text-2xs font-medium text-brand-foreground no-underline transition-opacity hover:opacity-85"
+          aria-label={t('nav.hostUpdateAvailable', { version: updateVersion })}
+          className="ml-auto inline-flex cursor-pointer items-center gap-0.5 rounded-full border border-brand-border bg-brand-soft px-1.5 py-0.5 font-mono text-2xs font-medium text-brand-foreground transition-opacity hover:opacity-85"
         >
           <span>↑</span>
           <span>v{updateVersion}</span>
-        </Link>
+        </button>
       ) : VERSION ? (
-        <span className="ml-auto rounded-full border border-border px-1.5 font-mono text-2xs text-faint">{VERSION}</span>
+        <button
+          type="button"
+          onClick={onOpenUpdates}
+          title={t('nav.openUpdatesAria', { version: VERSION })}
+          aria-label={t('nav.openUpdatesAria', { version: VERSION })}
+          className="ml-auto cursor-pointer rounded-full border border-border px-1.5 py-0.5 font-mono text-2xs text-faint transition-colors hover:border-border-strong hover:bg-hover hover:text-foreground"
+        >
+          {VERSION}
+        </button>
       ) : null}
     </p>
   );
@@ -542,6 +558,7 @@ export function Shell() {
   const [menu, setMenu] = useState(false);
   const [palette, setPalette] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [updatesOpen, setUpdatesOpen] = useState(false);
   const [assigningCategoryFor, setAssigningCategoryFor] = useState<Project | null>(null);
   const [collapsedCategories, setCollapsedCategories] = useState<Set<string>>(readCollapsedCategories);
   const [dragState, setDragState] = useState<{ bucketKey: string; id: string } | null>(null);
@@ -838,7 +855,7 @@ export function Shell() {
       >
         <Brand
           updateVersion={hostUpdate?.update_available ? hostUpdate.latest?.version ?? null : null}
-          onNavigate={shut}
+          onOpenUpdates={() => { shut(); setUpdatesOpen(true); }}
         />
         <button
           type="button"
@@ -966,6 +983,7 @@ export function Shell() {
 
       <Palette open={palette} onOpenChange={setPalette} onNewProject={() => setCreating(true)} />
       <NewProjectDialog open={creating} onOpenChange={setCreating} />
+      <VersionUpdateDialog open={updatesOpen} onOpenChange={setUpdatesOpen} />
       <AssignCategoryDialog
         project={assigningCategoryFor}
         categories={allCategories}
