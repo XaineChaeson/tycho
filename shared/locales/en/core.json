@@ -555,11 +555,15 @@
   "nav.projectActions": "Quick actions for {name}",
   "nav.pinProject": "Pin project",
   "nav.unpinProject": "Unpin project",
+  "nav.moveProjectUp": "Move up",
+  "nav.moveProjectDown": "Move down",
+  "nav.dragToReorder": "Drag to reorder within this group",
   "nav.moveCategory": "Move to group",
   "nav.clearCategory": "Remove from group (Uncategorized)",
   "nav.newCategoryAction": "New group…",
   "nav.newCategoryTitle": "Assign project group",
   "nav.newCategoryDesc": "Assign a single group name for \"{name}\"; leave blank for Uncategorized.",
   "nav.categoryPlaceholder": "e.g. Core Engineering, Infra, Personal",
-  "nav.groupWaitingBadge": "{count} waiting"
+  "nav.groupWaitingBadge": "{count} waiting",
+  "nav.hostUpdateAvailable": "Host update v{version} available — click to upgrade"
 }

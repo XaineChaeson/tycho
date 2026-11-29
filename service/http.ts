@@ -27,6 +27,7 @@ import { routerCallText } from './router-call-text.ts';
 import type { OrphanReport, Runner } from '../runner/runner.ts';
 import type { Auth } from './auth.ts';
 import type { Backups } from './backup.ts';
+import type { HostUpdateService } from './host-update.ts';
 import { deadLinkPage, deviceLoginFullPage, endedDeviceLoginPage, enterPage, notBuiltPage, tooManyPage, waitDeviceLoginPage } from './auth.ts';
 import { inspectDotfilesBoundary, type DoctorCheck } from './doctor.ts';
 import { toJsonSchemaToolsList } from './tool-schema.ts';
@@ -422,7 +423,7 @@ export interface HttpOptions {
   ledger: Ledger;
   tools: Pick<Tools, 'names' | 'list' | 'call'>;
   auth: Auth;
-  session: Pick<SessionHost, 'admitTool' | 'toolTokens' | 'projectOfToken' | 'kick' | 'interrupt' | 'restart'> & {
+  session: Pick<SessionHost, 'admitTool' | 'toolTokens' | 'projectOfToken' | 'kick' | 'interrupt' | 'restart'> & Partial<Pick<SessionHost, 'releaseProject'>> & {
     status(): Omit<ReturnType<SessionHost['status']>, 'resting_until' | 'projects'> & {
       resting_until?: string | null;
       projects: (Omit<ReturnType<SessionHost['status']>['projects'][number], 'resting_until'> & { resting_until?: string | null })[];
@@ -445,6 +446,8 @@ export interface HttpOptions {
   models?: Pick<Models, 'state' | 'refresh' | 'reschedule'> & Partial<Pick<Models, 'readLine'>>;
   // Multi-machine CLI fleet updater (version drift check, idle-safe updates, scheduled policy).
   executorUpdates?: Pick<ExecutorUpdates, 'status' | 'refreshUpstream' | 'triggerUpdate' | 'setPolicy'>;
+  // Host automatic update check and safe one-click upgrade from GitHub Releases.
+  hostUpdate?: Pick<HostUpdateService, 'status' | 'checkNow' | 'applyUpdate'>;
   // Ephemeral read-only Side Ask runner for clarifying questions without mutating ledger history.
   sideAsk?: (projectId: string, context: SideAskContext, input: SideAskInput) => Promise<SideAskResult>;
   // Asking an account's quota now (docs/design/usage.md §3). Absent in a service without it:
@@ -2053,14 +2056,22 @@ export function createHttp(options: HttpOptions) {
     };
   };
   const groupLogins = <T extends { login_id: string; executor: string; machine: string | null }>(rows: T[]): T[][] => {
-    // A machine probe can establish that an organization belongs to a personal subscription.
-    // The stored account's API alone cannot distinguish a shared organization.
+    // Only merge logins when we have positive verified proof they belong to the same account:
+    // 1. Confirmed organizationId or quotaOwner (from machine/provider identity probe), OR
+    // 2. Identical non-empty accountLabel + identical routeLabel across machine logins.
+    // Never merge logins with empty/unknown identity (e.g. multiple agy machines without email),
+    // otherwise distinct accounts collapse into one balance.
     const matchKey = (row: T): string | undefined => {
       const identity = ledger.loginState(row.login_id).identity;
       const organization = organizationIdOf(identity.organizationId);
       if (organization !== undefined) return JSON.stringify([row.executor, 'org', organization]);
       if (typeof identity.quotaOwner === 'string' && identity.quotaOwner !== '') {
         return JSON.stringify([row.executor, 'owner', identity.quotaOwner]);
+      }
+      const label = identity.accountLabel?.trim().toLowerCase();
+      if (label) {
+        const route = identity.routeLabel?.trim().toLowerCase() ?? '';
+        return JSON.stringify([row.executor, 'label', label, route]);
       }
       return undefined;
     };
@@ -2079,12 +2090,21 @@ export function createHttp(options: HttpOptions) {
   // the page can merge them and a refresh can pick the one member to ask.
   const quotaGroups = (now: number): QuotaLogin[][] => {
     const telemetryMap = typeof ledger.recentLoginTelemetry === 'function' ? ledger.recentLoginTelemetry(now) : {};
+    const aliases = typeof ledger.loginAliases === 'function' ? ledger.loginAliases() : {};
     const rows: QuotaLogin[] = [];
     for (const account of options.accounts.list()) {
       const refusal = options.quota ? options.quota.refusal(account) : NO_QUOTA_READ;
       const telemetry = telemetryMap[account.id] ?? null;
-      rows.push({
-        login_id: account.id, name: account.name, machine: null, executor: account.executor,
+      const identity = ledger.loginState(account.id).identity;
+        const providerLine = typeof (account.provider as { line?: unknown } | undefined)?.line === 'string'
+          ? (account.provider as { line: string }).line
+          : null;
+        rows.push({
+          login_id: account.id, name: account.name, machine: null, executor: account.executor,
+          display_name: aliases[account.id] ?? null,
+          account_label: identity.accountLabel ?? null,
+          plan_label: identity.planLabel ?? null,
+          route_label: providerLine ?? identity.routeLabel ?? null,
         status: loginStatus(ledger, account, now),
         read: { available: refusal === undefined, ...(refusal === undefined ? {} : { why: refusal }), ...(options.quota?.state(account.id) ?? { reading: false, tried_at: null, failure: null, limited: null, retry_at: null }) },
         ...(telemetry ? { telemetry } : {}),
@@ -2094,8 +2114,13 @@ export function createHttp(options: HttpOptions) {
       const status = loginStatus(ledger, login, now);
       const refusal = machineQuotaRefusal(login.executor, login.machine, status.rejected === true);
       const telemetry = telemetryMap[login.id] ?? null;
+      const identity = ledger.loginState(login.id).identity;
       rows.push({
         login_id: login.id, name: login.name, machine: login.machine, executor: login.executor,
+        display_name: aliases[login.id] ?? null,
+        account_label: identity.accountLabel ?? null,
+        plan_label: identity.planLabel ?? null,
+        route_label: identity.routeLabel ?? null,
         status: refusal === NEEDS_LOGIN_TEXT ? { ...status, rejected: true } : status,
         read: { available: refusal === undefined, ...(refusal === undefined ? {} : { why: refusal }), ...machineQuotaState(login.machine, login.executor) },
         ...(telemetry ? { telemetry } : {}),
@@ -2143,6 +2168,10 @@ export function createHttp(options: HttpOptions) {
     const telemetry = sumQuotaTelemetry(members);
     return {
       login_id: display.login_id, name: display.name, machine: display.machine, executor: display.executor,
+      display_name: members.map((row) => row.display_name).find(Boolean) ?? null,
+      account_label: members.map((row) => row.account_label).find(Boolean) ?? null,
+      plan_label: members.map((row) => row.plan_label).find(Boolean) ?? null,
+      route_label: members.map((row) => row.route_label).find(Boolean) ?? null,
       status: {
         ...reader.status,
         usage: latest.status.usage,
@@ -2268,7 +2297,7 @@ export function createHttp(options: HttpOptions) {
 
   // A project as the console shows it: what it may run on, and how much of its work is
   // moving or waiting for the owner. The counts are of top-level work, as the overview's are.
-  function projectView({ id, name, spawn_machines, logins_json, login_mode, paused_at, archived_at, grants_json, router_account, router_tier, category, pinned }: ProjectRow) {
+  function projectView({ id, name, spawn_machines, logins_json, login_mode, paused_at, archived_at, grants_json, router_account, router_tier, category, pinned, sort_order }: ProjectRow) {
     const own = ledger.listTasks({ projectId: id });
     const summarize = workSummaries(own, ledger.listApprovalCards());
     const topWorks = own
@@ -2283,6 +2312,7 @@ export function createHttp(options: HttpOptions) {
       name,
       category: category ?? null,
       pinned: pinned === 1,
+      sort_order: sort_order ?? 0,
       // Where its code comes from, in order, the first being the default; and the sources still
       // waiting for the owner to pick the machine the migration could not name.
       sources: sources.sources,
@@ -2424,19 +2454,52 @@ export function createHttp(options: HttpOptions) {
     if (typeof body.archived !== 'boolean') throw new InputError('要说明归档（true）还是恢复（false）');
     requireSteady(body.archived ? '归档项目' : '恢复项目');
     const project = ledger.setProjectArchived(projectId, body.archived, { actor: CONSOLE_ACTOR });
-    session.kick();
+    if (body.archived) {
+      // Immediately release an idle Router process instead of waiting 30 minutes (`router.idleMs`)
+      // so the project is immediately ready for deletion or cleanup.
+      await session.releaseProject?.(projectId);
+    } else {
+      session.kick();
+    }
     sendJson(response, 200, { project: await shownProject(project) });
   }
 
   // A project that never left a record behind goes at any time; one with history goes once it
-  // is archived and no round is still running. The ledger decides whether it may, says what is
-  // there when it may not, and takes the name the page made the owner type (project-sessions,
-  // "项目的生命周期"). What it left on disk is cleared by the service's own housekeeping.
+  // is archived and no round is still running — or immediately in one step when `force: true` is
+  // explicitly confirmed (which archives, interrupts & releases the Router, stops/force-ends active
+  // runs including ones stranded on offline nodes, and deletes the project without waiting 30 min).
   async function deleteProject(request: IncomingMessage, response: ServerResponse, projectId: string): Promise<void> {
     const body = await readJson(request);
     const confirmName = body.confirm_name;
+    const force = body.force === true;
     if (confirmName !== undefined && typeof confirmName !== 'string') throw new InputError('confirm_name 要是字符串');
     requireSteady('删项目');
+    if (force) {
+      const existing = ledger.getProject(projectId);
+      if (confirmName !== undefined && confirmName !== '' && existing.name !== confirmName) {
+        throw new InputError(`确认删除要把项目名写全：${existing.name}`);
+      }
+      if (existing.archived_at === null) {
+        ledger.setProjectArchived(projectId, true, { actor: CONSOLE_ACTOR });
+      }
+      await session.releaseProject?.(projectId, { interrupt: true });
+      const activeRuns = ledger.listProjectActiveRuns(projectId);
+      if (activeRuns.length > 0 && options.runner) {
+        // Best-effort interrupt/abandon bounded by 2.5s so an offline/broken-network node never blocks deletion.
+        const stopReason = '删除项目时由主人立即中止';
+        const activeTaskIds = [...new Set(activeRuns.map((run) => run.task_id))];
+        const stopSignals = Promise.allSettled([
+          ...activeRuns.map(async (run) => {
+            try { await options.runner!.interrupt(run, { actor: CONSOLE_ACTOR }); } catch { /* ignore */ }
+          }),
+          ...activeTaskIds.map(async (taskId) => {
+            try { await options.runner!.abandon(taskId, stopReason, { actor: CONSOLE_ACTOR }); } catch { /* ignore */ }
+          }),
+        ]);
+        await Promise.race([stopSignals, new Promise((resolve) => setTimeout(resolve, 2_500))]);
+      }
+      ledger.forceEndProjectRuns(projectId, '删除项目时由主人立即中止', { actor: CONSOLE_ACTOR });
+    }
     ledger.deleteProject(projectId, confirmName, { actor: CONSOLE_ACTOR });
     // Housekeeping, not part of the answer: a sweep that cannot finish leaves the bytes for
     // the next pass, and must not turn a deletion that committed into a failed request.
@@ -2445,7 +2508,7 @@ export function createHttp(options: HttpOptions) {
     } catch (err) {
       log(`删除项目 ${projectId} 后清理磁盘上的副本失败：${String(err)}`);
     }
-    sendJson(response, 200, { deleted: true });
+    sendJson(response, 200, { deleted: true, ...(force ? { forced: true } : {}) });
   }
 
   function newTopic(response: ServerResponse, projectId: string): void {
@@ -2818,6 +2881,17 @@ export function createHttp(options: HttpOptions) {
     if (body.to !== undefined && body.to !== null && typeof body.to !== 'string') throw new InputError('目标分类名要是文字或 null');
     requireSteady('修改项目分类');
     const updated = ledger.renameProjectCategory(body.from, (body.to ?? null) as string | null, { actor: CONSOLE_ACTOR });
+    const projects = await Promise.all(ledger.listProjects().map(shownProject));
+    sendJson(response, 200, { updated, projects });
+  }
+
+  async function reorderProjects(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const body = await readJson(request);
+    if (!Array.isArray(body.project_ids) || body.project_ids.some((each: unknown) => typeof each !== 'string')) {
+      throw new InputError('project_ids 要是项目编号数组');
+    }
+    requireSteady('调整项目顺序');
+    const updated = ledger.reorderProjects(body.project_ids as string[], { actor: CONSOLE_ACTOR });
     const projects = await Promise.all(ledger.listProjects().map(shownProject));
     sendJson(response, 200, { updated, projects });
   }
@@ -3502,6 +3576,19 @@ export function createHttp(options: HttpOptions) {
     if (!run) throw new InputError(`没有这一轮：${runId}`);
     if (!isThisMachine(run, node)) throw new HttpError(403, '这一轮不在这台机器上');
     const held = await options.roundCredential(runId);
+    // If this round explicitly pinned an account credential_ref, fail closed before minting any
+    // auxiliary tokens (GitHub / ephemeral Knowledge MCP / join materials) when the credential
+    // was rotated or revoked.
+    let expectedCredRef: string | null = null;
+    try {
+      const parsed = JSON.parse(run.snapshot_json) as { credential_ref?: unknown };
+      if (typeof parsed.credential_ref === 'string' && parsed.credential_ref.trim() !== '') {
+        expectedCredRef = parsed.credential_ref;
+      }
+    } catch { /* ignore malformed snapshot */ }
+    if (expectedCredRef !== null && !held) {
+      throw new HttpError(409, '这一轮记录的令牌已更换或失效');
+    }
     // The join materials ride the same channel (nodes.md §1.3): minted now, for this
     // round, by the host that keeps only their hashes. A round with neither has nothing here.
     const materials = options.roundInvite(runId);
@@ -4840,6 +4927,7 @@ export function createHttp(options: HttpOptions) {
     },
     { method: 'GET', path: '/api/projects', outside: true, handle: async ({ response }) => sendJson(response, 200, { projects: await Promise.all(ledger.listProjects().map(shownProject)) }) },
     { method: 'POST', path: '/api/projects', outside: true, handle: ({ request, response }) => createProject(request, response) },
+    { method: 'POST', path: '/api/projects/reorder', outside: true, handle: ({ request, response }) => reorderProjects(request, response) },
     { method: 'POST', path: '/api/projects/categories/rename', outside: true, handle: ({ request, response }) => renameProjectCategory(request, response) },
     {
       method: 'GET', path: '/api/projects/:id/history-evidence', outside: true, handle: ({ response, params: [id], url }) => {
@@ -4941,6 +5029,42 @@ export function createHttp(options: HttpOptions) {
     } },
     { method: 'POST', path: '/api/router/restart', outside: true, handle: ({ response }) => restartRouter(response) },
     { method: 'POST', path: '/api/releases/:run/launch', outside: true, handle: launchRelease },
+    {
+      method: 'GET', path: '/api/host/update', outside: true,
+      handle: ({ response }) => {
+        if (!options.hostUpdate) throw new HttpError(503, '此服务未启用主机更新检查');
+        sendJson(response, 200, options.hostUpdate.status());
+      },
+    },
+    {
+      method: 'POST', path: '/api/host/update/check', outside: true,
+      handle: async ({ response }) => {
+        if (!options.hostUpdate) throw new HttpError(503, '此服务未启用主机更新检查');
+        const next = await options.hostUpdate.checkNow();
+        sendJson(response, 200, next);
+      },
+    },
+    {
+      method: 'POST', path: '/api/host/update/apply', outside: true,
+      handle: async ({ request, response, url }) => {
+        if (!options.hostUpdate) throw new HttpError(503, '此服务未启用主机更新功能');
+        const body = await readJson(request);
+        const confirmed = url.searchParams.get('confirm') === '1' || body.confirm === true;
+        if (!confirmed) throw new ConfirmationRequired('开始主机一键升级需要主人显式确认（confirm=1）', { confirm: 'host_update' });
+        requireSteady('升级主机');
+        if (body.version !== undefined && typeof body.version !== 'string') throw new InputError('version 要是字符串');
+        if (body.allow_ledger_migration !== undefined && typeof body.allow_ledger_migration !== 'boolean') {
+          throw new InputError('allow_ledger_migration 要是布尔值');
+        }
+        const result = await options.hostUpdate.applyUpdate({
+          ...(typeof body.version === 'string' && body.version.trim() !== '' ? { version: body.version.trim() } : {}),
+          allowLedgerMigration: body.allow_ledger_migration === true,
+          actor: CONSOLE_ACTOR,
+        });
+        stream.publish('changed', {});
+        sendJson(response, 200, result);
+      },
+    },
     { method: 'POST', path: '/api/tasks/:id/artifacts', outside: true, handle: refetchArtifacts },
     { method: 'POST', path: '/api/tasks/:id/deliverables', outside: true, handle: syncTaskDeliverables },
     { method: 'POST', path: '/api/accounts/:id/retry', outside: true, handle: ({ response, params }) => retryAccount(response, accountId(params[0]!)) },

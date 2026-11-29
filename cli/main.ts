@@ -685,8 +685,8 @@ async function dispatch(argv: string[], cli: Cli): Promise<number> {
     case 'service':
       return service(cli, args);
     case 'update': {
-      const { from, to, 'expect-version': expectVersion, 'expect-sha256': expectSha256, automatic } = parse(args, {
-        from: true, to: true, 'expect-version': true, 'expect-sha256': true, automatic: false,
+      const { from, to, 'expect-version': expectVersion, 'expect-sha256': expectSha256, automatic, 'allow-ledger-migration': allowLedgerMigration } = parse(args, {
+        from: true, to: true, 'expect-version': true, 'expect-sha256': true, automatic: false, 'allow-ledger-migration': false,
       });
       if (typeof to === 'string' && (!isVersion(to) || typeof from === 'string' || Boolean(cli.system.env.TYCHO_RELEASE_URL))) {
         throw new UsageError('--to 要填有效版本，不能与 --from 或 TYCHO_RELEASE_URL 同用');
@@ -696,6 +696,7 @@ async function dispatch(argv: string[], cli: Cli): Promise<number> {
         ...(typeof expectVersion === 'string' ? { expectVersion } : {}),
         ...(typeof expectSha256 === 'string' ? { expectSha256 } : {}),
         ...(automatic === true ? { automatic: true } : {}),
+        ...(allowLedgerMigration === true ? { allowLedgerMigration: true } : {}),
       });
     }
     case 'restore':
@@ -717,7 +718,9 @@ async function dispatch(argv: string[], cli: Cli): Promise<number> {
       return uninstall(cli);
     // What the install scripts and `tycho update` hand over to, once a release is unpacked.
     case 'install-self': {
-      const { prefix, node, 'expect-version': expectVersion, automatic, 'only-upgrade': onlyUpgrade } = parse(args, { prefix: true, node: true, 'expect-version': true, automatic: false, 'only-upgrade': false });
+      const { prefix, node, 'expect-version': expectVersion, automatic, 'only-upgrade': onlyUpgrade, 'allow-ledger-migration': allowLedgerMigration } = parse(args, {
+        prefix: true, node: true, 'expect-version': true, automatic: false, 'only-upgrade': false, 'allow-ledger-migration': false,
+      });
       if (typeof prefix !== 'string' || typeof node !== 'string') throw new UsageError('install-self 要有 --prefix 和 --node');
       return installSelf(cli, {
         prefix,
@@ -725,6 +728,7 @@ async function dispatch(argv: string[], cli: Cli): Promise<number> {
         ...(typeof expectVersion === 'string' ? { expectVersion } : {}),
         ...(automatic === true ? { automatic: true } : {}),
         ...(onlyUpgrade === true ? { onlyUpgrade: true } : {}),
+        ...(allowLedgerMigration === true ? { allowLedgerMigration: true } : {}),
       });
     }
     default:

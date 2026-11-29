@@ -19,8 +19,9 @@ function counted(each: readonly DeletionCount[]): string {
     .join(translate('proj.delete.listSep'));
 }
 
-export function projectDeleteDescription(deletion: ProjectDeletion | undefined): string {
+export function projectDeleteDescription(deletion: ProjectDeletion | undefined, force = false): string {
   return [
+    force ? translate('proj.delete.forceNotice') : '',
     translate('proj.delete.irreversible'),
     deletion?.counts.length
       ? translate('proj.delete.willDelete', { items: counted(deletion.counts) })
@@ -56,12 +57,13 @@ export function DeleteProjectDialog({
   const client = useQueryClient();
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const force = project.deletable?.allowed === false;
 
   async function remove(): Promise<void> {
     setDeleting(true);
     setError(null);
     try {
-      await del(`/api/projects/${encodeURIComponent(project.id)}`, {});
+      await del(`/api/projects/${encodeURIComponent(project.id)}`, force ? { force: true } : {});
       await client.invalidateQueries({ queryKey: projectsQuery.queryKey });
       onOpenChange(false);
       onDeleted?.();
@@ -76,10 +78,10 @@ export function DeleteProjectDialog({
     <Confirm
       open={open}
       title={t('proj.delete.title', { name: project.name })}
-      description={projectDeleteDescription(project.deletable)}
-      confirm={t('proj.delete.confirm', { name: project.name })}
+      description={projectDeleteDescription(project.deletable, force)}
+      confirm={force ? t('proj.delete.forceConfirm', { name: project.name }) : t('proj.delete.confirm', { name: project.name })}
       busy={deleting}
-      confirmDisabled={project.deletable?.allowed === false}
+      confirmDisabled={false}
       error={error}
       onConfirm={() => void remove()}
       onCancel={() => {

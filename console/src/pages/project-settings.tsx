@@ -825,7 +825,12 @@ export function ProjectSettings({ project }: { project: Project }) {
             >
               {deletion.allowed ? (
                 <Button variant="danger" onClick={() => setConfirmDelete(true)}>{t('proj.settings.deleteBtn')}</Button>
-              ) : <Note>{deletion.reason}</Note>}
+              ) : (
+                <div className="flex flex-wrap items-center gap-3">
+                  <Note>{deletion.reason}</Note>
+                  <Button variant="danger" onClick={() => setConfirmDelete(true)}>{t('proj.settings.forceDeleteBtn')}</Button>
+                </div>
+              )}
             </Setting>
           ) : null}
         </SettingsGroup>

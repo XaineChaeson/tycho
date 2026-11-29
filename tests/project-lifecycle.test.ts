@@ -678,3 +678,52 @@ test('project single-category grouping, pinning, validation, and atomic category
   assert.equal(f.ledger.getProject(p1).pinned, 0);
   assert.equal(f.peek(`SELECT 1 FROM change WHERE action = 'project.pin'`).length, 1);
 });
+
+test('new projects insert at the top and bucket-scoped reorderProjects preserves unrelated slots', (t) => {
+  const f = fixture(t);
+  const p1 = f.ledger.createProject({ name: 'Alpha', category: '研发' }, USER);
+  const p2 = f.ledger.createProject({ name: 'Beta', category: '运维' }, USER);
+  const p3 = f.ledger.createProject({ name: 'Gamma', category: '研发' }, USER);
+
+  // Newest project always sits first (Gamma, Beta, Alpha, fixture's 试跑).
+  assert.deepEqual(
+    f.ledger.listProjects().map((p) => p.id),
+    [p3, p2, p1, f.projectId],
+  );
+
+  // Reordering only the '研发' subset [p1, p3] swaps their slots without moving p2 or f.projectId.
+  assert.equal(f.ledger.reorderProjects([p1, p3], USER), 2);
+  assert.deepEqual(
+    f.ledger.listProjects().map((p) => p.id),
+    [p1, p2, p3, f.projectId],
+  );
+
+  // Invalid inputs fail loudly.
+  assert.throws(() => f.ledger.reorderProjects([p1, p1], USER), InputError);
+  assert.throws(() => f.ledger.reorderProjects(['missing-id'], USER), InputError);
+});
+
+test('forceEndProjectRuns clears active runs and live router_context so a stuck project can be deleted immediately', (t) => {
+  const f = fixture(t);
+  const task = f.queuedTask();
+  const run = f.ledger.createRun(task.id, { ...f.login, expectedRevision: f.task(task.id).revision }, USER);
+  f.ledger.markRunRunning(run.id);
+  const seg = f.ledger.currentSegment(f.projectId) ?? f.ledger.newTopic(f.projectId, USER);
+  const ctxRow = f.ledger.openContext({ projectId: f.projectId, segmentId: seg.id, marker: 'live-router-marker', launch: {}, knowledge: {} });
+  f.ledger.setContextStarted(ctxRow.id, 99999);
+
+  const before = f.ledger.projectDeletable(f.projectId);
+  assert.equal(before.allowed, false);
+  assert.equal(before.can_force, true);
+  assert.equal(before.active_runs, 1);
+  assert.equal(before.live_routers, 1);
+
+  f.ledger.setProjectArchived(f.projectId, true, USER);
+  assert.equal(f.ledger.listProjectActiveRuns(f.projectId).length, 1);
+  assert.equal(f.ledger.forceEndProjectRuns(f.projectId, '强制清理测试', USER), 1);
+
+  const after = f.ledger.projectDeletable(f.projectId);
+  assert.equal(after.allowed, true);
+  f.ledger.deleteProject(f.projectId, '试跑', USER);
+  assert.equal(f.peek('SELECT 1 FROM project WHERE id = ?', f.projectId).length, 0);
+});

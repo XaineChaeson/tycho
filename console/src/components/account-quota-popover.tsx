@@ -227,6 +227,7 @@ function buildMachineLoginItem(
   machineId: string,
   login: MachineLogin,
   telemetryMap: Readonly<Record<string, LoginTelemetry>> | undefined,
+  aliases?: Readonly<Record<string, string>>,
 ): QuotaLoginItem {
   const status = login.status;
   const usage = status?.usage ?? [];
@@ -235,11 +236,12 @@ function buildMachineLoginItem(
     || status?.rejected === true
     || login.signed_in === false;
   const resting = !needsRelogin && (Boolean(status?.rest) || quotaUsedUp(usage));
+  const customAlias = login.display_name || (login.id ? aliases?.[login.id] : undefined);
   return {
     id: login.id!,
     key: `machine:${machineId}:${login.executor}`,
     kind: 'machine',
-    name: login.account_label ?? loginName(login.name),
+    name: customAlias ?? (login.account_label ? `${login.account_label} · ${machineId}` : loginName(login.name)),
     executor: login.executor,
     providerLabel: formatProviderName(login.executor),
     machine: machineId,
@@ -323,23 +325,42 @@ export function collectQuotaLogins(data: AccountsAndMachines | undefined): Quota
     items.push(buildAccountItem(account, groupedUsage, telemetryMap));
   }
   const covered = coveredMachineLoginsByAccount(data);
-  const machineItems: QuotaLoginItem[] = [];
+  const aliases = data.login_aliases;
+  const serverGroupOf = new Map<string, string>();
+  for (let gi = 0; gi < (data.login_groups ?? []).length; gi++) {
+    for (const id of data.login_groups![gi]!) serverGroupOf.set(id, `lg:${gi}`);
+  }
+  // Only collapse multi-machine local authorizations when they share a verified same-account key
+  // (server-confirmed `login_groups` OR identical non-empty `account_label` + `route_label`).
+  // Unknown/empty identities (e.g. multiple agy machines without email) stay separate with independent balances.
+  const verifiedGroups = new Map<string, { executor: string; identityLabel: string | null; list: QuotaLoginItem[] }>();
   for (const machine of data.machines ?? []) {
     for (const login of machine.logins ?? []) {
       if (!login.configured || login.id === null) continue;
       if (covered.has(login.id)) continue;
-      machineItems.push(buildMachineLoginItem(machine.id, login, telemetryMap));
+      const item = buildMachineLoginItem(machine.id, login, telemetryMap, aliases);
+      const serverGroup = serverGroupOf.get(login.id);
+      const idNorm = login.account_label?.trim().toLowerCase() ?? '';
+      const routeNorm = login.route_label?.trim().toLowerCase() ?? '';
+      const groupId = serverGroup
+        ? `${login.executor.toLowerCase()}::${serverGroup}`
+        : idNorm
+          ? `${login.executor.toLowerCase()}::${idNorm}::${routeNorm}`
+          : null;
+      if (!groupId) {
+        items.push(item);
+        continue;
+      }
+      const bucket = verifiedGroups.get(groupId);
+      if (bucket) {
+        bucket.list.push(item);
+        if (!bucket.identityLabel && login.account_label) bucket.identityLabel = login.account_label;
+      } else {
+        verifiedGroups.set(groupId, { executor: login.executor, identityLabel: login.account_label ?? null, list: [item] });
+      }
     }
   }
-  // Collapse multi-machine local authorizations of the same executor into one unified logical
-  // entry inside the quota popover so 3 Gemini machines read as one logical account pool.
-  const byExecutor = new Map<string, QuotaLoginItem[]>();
-  for (const item of machineItems) {
-    const list = byExecutor.get(item.executor);
-    if (list) list.push(item);
-    else byExecutor.set(item.executor, [item]);
-  }
-  for (const [executor, list] of byExecutor) {
+  for (const [groupKey, { executor, identityLabel, list }] of verifiedGroups) {
     if (list.length < 2) {
       items.push(list[0]!);
       continue;
@@ -352,9 +373,10 @@ export function collectQuotaLogins(data: AccountsAndMachines | undefined): Quota
     const restUntil = resting ? (list.map((m) => m.restUntil).filter(Boolean).sort()[0] ?? null) : null;
     items.push({
       id: list[0]!.id,
-      key: `group:${executor}`,
+      key: `group:${groupKey}`,
       kind: 'group',
-      name: translate('acct.group.machinesTitle', { provider: formatProviderName(executor), count: list.length }),
+      name: translate('acct.group.machinesTitle', { provider: formatProviderName(executor), count: list.length })
+        + (identityLabel ? ` · ${identityLabel}` : ''),
       executor,
       providerLabel: formatProviderName(executor),
       machine: null,
@@ -521,7 +543,7 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
   const logins = useMemo(() => collectQuotaLogins(data), [data, locale]);
 
   const summary = useMemo(() => {
-    const byProvider = new Map<string, { label: string; remaining: number }>();
+    const byProvider = new Map<string, { label: string; remaining: number; count: number }>();
     let hasCritical = false;
     let hasLow = false;
 
@@ -535,15 +557,18 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
       if (item.tightestRemaining !== null) {
         const key = item.executor.toLowerCase();
         const prev = byProvider.get(key);
-        if (!prev || item.tightestRemaining < prev.remaining) {
-          byProvider.set(key, { label: item.providerLabel, remaining: item.tightestRemaining });
+        if (!prev) {
+          byProvider.set(key, { label: item.providerLabel, remaining: item.tightestRemaining, count: 1 });
+        } else {
+          prev.count += 1;
+          if (item.tightestRemaining < prev.remaining) prev.remaining = item.tightestRemaining;
         }
       }
     }
 
     const providers = [...byProvider.values()];
     const text = providers.length > 0
-      ? providers.slice(0, 2).map((p) => `${p.label} ${p.remaining}%`).join(' · ')
+      ? providers.slice(0, 2).map((p) => (p.count > 1 ? `${p.label}(${p.count}) ${p.remaining}%` : `${p.label} ${p.remaining}%`)).join(' · ')
         + (providers.length > 2 ? ` +${providers.length - 2}` : '')
       : t('acct.quota.accountsCount', { count: logins.length });
 

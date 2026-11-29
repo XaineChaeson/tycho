@@ -93,7 +93,7 @@ test('v47 -> v48 migration adds task.machine_id and verifies snapshot', (t) => {
 
   const upgraded = openLedger(path, { copyBeforeUpgrade: false });
   try {
-    assert.equal(SCHEMA_VERSION, 48);
+    assert.ok(SCHEMA_VERSION >= 48);
     const pid = upgraded.createProject({ name: '迁移项目' }, USER);
     const task = upgraded.createTask({ projectId: pid, title: '旧任务默认为空', goal: '验证 machine_id 列' }, USER);
     assert.equal(task.machine_id, null);
@@ -105,7 +105,7 @@ test('v47 -> v48 migration adds task.machine_id and verifies snapshot', (t) => {
   const c2 = new DatabaseSync(path);
   c2.prepare('VACUUM INTO ?').run(v48Snap);
   c2.close();
-  assert.equal(verifySnapshot(v48Snap).get('schema_version'), '48');
+  assert.equal(verifySnapshot(v48Snap).get('schema_version'), String(SCHEMA_VERSION));
 });
 
 test('machine_id dispatches managed account directly to target machine in default task dir without folder binding', async (t) => {

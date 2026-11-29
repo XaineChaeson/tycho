@@ -12,6 +12,7 @@ import { formatTime } from '@shared/time.ts';
 import { TIER_IDS, isTierId, tierLabel, tierValueFrom, type TierId } from '@shared/tiers.ts';
 import { Copyable, Fact, Facts, Note, Problem } from '@/components/bits';
 import { GitHubSetup } from '@/components/github-setup';
+import { HostUpdateCard } from '@/components/host-update-card';
 import { LocalePackManager } from '@/components/locale-pack-manager';
 import { PageBar } from '@/components/page';
 import { PassphraseSetup } from '@/components/passphrase-setup';
@@ -48,6 +49,7 @@ const SAVED_MS = 2000;
 const DEPLOYMENT = '部署信息'; // i18n-ignore
 const GITHUB = 'GitHub';
 const LOGIN = '登录'; // i18n-ignore
+const RELEASE_GROUP = '上线'; // i18n-ignore
 const IM_CHANNELS = '消息通道'; // i18n-ignore
 const LEGACY_WECOM = '企业微信'; // i18n-ignore
 const LEGACY_WEIXIN = '微信'; // i18n-ignore
@@ -857,6 +859,7 @@ export function SettingsPage() {
                       ? t('set.groupNoteRouter')
                       : t('set.groupNoteDefault')}
                   </Note>
+                  {current === RELEASE_GROUP ? <HostUpdateCard /> : null}
                   <div className="overflow-hidden rounded-xl bg-raised shadow-card">
                     {items.map((item) => <SettingRow key={item.key} item={item} current={marked === item.key} accounts={routerAccounts} logins={allLogins} bound={bound} {...row} {...{ draft: drafts[item.key] ?? {} }} />)}
                     {has('wecom.botId') ? <SecretRow current={marked === SECRET} set={data.wecom.secret_set} {...row} {...{ draft: drafts[SECRET] ?? {} }} /> : null}

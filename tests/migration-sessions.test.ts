@@ -94,7 +94,8 @@ for (const point of ['none', 'before', 'after'] as const) {
     assert.equal(old.version(), String(SCHEMA_VERSION));
 
     // Every project keeps its list, as "only these": the empty one dispatches nothing.
-    assert.deepEqual(ledger.listProjects().map(({ id, login_mode, logins_json }) => [id, login_mode, logins_json]), [['p1', 'selected', JSON.stringify([migrationId(ledger, 't1')])], ['p2', 'selected', '[]']]);
+    // v53 orders projects newest-first (p2 before p1).
+    assert.deepEqual(ledger.listProjects().map(({ id, login_mode, logins_json }) => [id, login_mode, logins_json]), [['p2', 'selected', '[]'], ['p1', 'selected', JSON.stringify([migrationId(ledger, 't1')])]] );
     assert.deepEqual(ledger.loginPool({ project_id: 'p2' }).ids, []);
 
     // The old session is the record: closed, its login kept, its marker still to be scanned for.

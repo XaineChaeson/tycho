@@ -218,6 +218,7 @@ test('usage page unifies multi-machine Gemini logins, formats DSH gateway balanc
       },
       {
         login_id: 'g1', name: 'DEV-WORKSTATION/gemini', machine: 'DEV-WORKSTATION', executor: 'gemini',
+        account_label: 'a***@gmail.com',
         status: { active_runs: 0, max_runs: null, rest: null, usage: [
           { window: 'five_hour', used: 0.03, resets_at: null, at: now },
           { window: 'seven_day', used: 0.13, resets_at: null, at: now },
@@ -227,6 +228,7 @@ test('usage page unifies multi-machine Gemini logins, formats DSH gateway balanc
       },
       {
         login_id: 'g2', name: 'kr/gemini', machine: 'kr', executor: 'gemini',
+        account_label: 'a***@gmail.com',
         status: { active_runs: 0, max_runs: null, rest: null, usage: [] },
         read: { available: true, reading: false, tried_at: null, failure: null },
         telemetry: { five_hour_tokens: 6_800_000, five_hour_runs: 5, day_tokens: 6_800_000, day_runs: 5, week_tokens: 12_800_000, week_runs: 10, total_tokens: 12_800_000, total_runs: 10, last_at: now },
@@ -260,4 +262,30 @@ test('usage page unifies multi-machine Gemini logins, formats DSH gateway balanc
   await page.user.click(screen.getByRole('radio', { name: '账号' }));
   const accountTable = await screen.findByRole('table', { name: '按账号分的用量' });
   expect(within(accountTable).getByRole('row', { name: /^Gemini（单机聚合）/ })).toHaveTextContent('3,220');
+});
+
+test('usage page keeps distinct or unverified multi-machine Gemini (agy) accounts separate so every balance is visible', async () => {
+  const now = new Date().toISOString();
+  const quota: QuotaPage = {
+    stale_ms: 600_000,
+    logins: [
+      {
+        login_id: 'g-work', name: 'work-box/gemini', machine: 'work-box', executor: 'gemini',
+        account_label: null,
+        status: { active_runs: 0, max_runs: null, rest: null, usage: [{ window: 'five_hour', used: 0.12, resets_at: null, at: now }] },
+        read: { available: true, reading: false, tried_at: now, failure: null },
+      },
+      {
+        login_id: 'g-home', name: 'home-box/gemini', machine: 'home-box', executor: 'gemini',
+        account_label: null,
+        status: { active_runs: 0, max_runs: null, rest: null, usage: [{ window: 'five_hour', used: 0.65, resets_at: null, at: now }] },
+        read: { available: true, reading: false, tried_at: now, failure: null },
+      },
+    ],
+  };
+  open('#/usage', service(REPORT, () => quota, quota));
+  const rowA = await row('机器 work-box 上的 gemini 登录');
+  const rowB = await row('机器 home-box 上的 gemini 登录');
+  expect(rowA).toHaveTextContent('5 小时窗口 剩 88%');
+  expect(rowB).toHaveTextContent('5 小时窗口 剩 35%');
 });

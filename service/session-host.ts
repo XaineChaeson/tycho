@@ -1794,11 +1794,44 @@ export function createSessionHost(options: SessionHostOptions) {
     return restarting;
   }
 
+  // Immediately release a project's live Router process (e.g. when archiving or deleting a project)
+  // instead of waiting up to `router.idleMs` (30 min) for idle exit. When `interrupt` is true,
+  // also interrupts an in-flight turn before reaping; otherwise only reaps if no turn is active.
+  async function releaseProject(projectId: string, opts: { interrupt?: boolean } = {}): Promise<void> {
+    const d = drivers.get(projectId);
+    if (d) {
+      clearTimeout(d.idleTimer);
+      clearTimeout(d.restTimer);
+      if (opts.interrupt && d.turn) {
+        interruptDriver(d);
+        if (d.draining) await Promise.race([d.draining, sleep(STOP_GRACE_MS)]);
+      }
+      if (d.proc && (opts.interrupt || !d.turn)) {
+        await reap(d.proc);
+      }
+      if (d.reaping) await Promise.race([d.reaping, sleep(STOP_GRACE_MS)]);
+    }
+    const activeContextId = !opts.interrupt && d?.turn ? d.proc?.context.id : undefined;
+    let remaining: ContextRow[] = [];
+    try {
+      remaining = ledger.liveContexts().filter(
+        (c) => c.project_id === projectId && c.live_at !== null && c.id !== activeContextId,
+      );
+    } catch {
+      remaining = [];
+    }
+    for (const ctx of remaining) {
+      await clearContext(ctx).catch(() => { /* fallback handled by caller if needed */ });
+    }
+    publish('changed', {});
+  }
+
   return {
     kick,
     interrupt,
     admitTool,
     restart,
+    releaseProject,
     // The tokens the tool routes take: one per process that runs.
     toolTokens: (): string[] => procs().map(({ token }) => token),
     // The project of the process showing this token, while it runs.

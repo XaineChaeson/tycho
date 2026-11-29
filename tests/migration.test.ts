@@ -203,6 +203,8 @@ function legacyRows(rows: unknown[], names = new Map<string, string>()): object[
     // v49 adds project single-group category and pin flag, both empty/off for older projects.
     if (row.category === null) delete row.category;
     if (row.pinned === 0) delete row.pinned;
+    // v53 adds project sort_order (backfilled newest-first).
+    if (typeof row.sort_order === 'number') delete row.sort_order;
     // v39 replaces a project's repo/code_dir with its sources list, and pins every unfinished
     // Task to the first source; an older ledger has neither column, and the step's own tests
     // assert what the migration made of them.

@@ -555,11 +555,15 @@
   "nav.projectActions": "{name} 快捷操作",
   "nav.pinProject": "置顶项目",
   "nav.unpinProject": "取消置顶",
+  "nav.moveProjectUp": "上移一位",
+  "nav.moveProjectDown": "下移一位",
+  "nav.dragToReorder": "拖拽调整同组项目顺序",
   "nav.moveCategory": "移动分组",
   "nav.clearCategory": "移出分组（未分类）",
   "nav.newCategoryAction": "新建分组…",
   "nav.newCategoryTitle": "设置项目分组",
   "nav.newCategoryDesc": "为「{name}」指定单一分组名；留空即归入未分类。",
   "nav.categoryPlaceholder": "例如：核心研发、集群运维、日常杂项",
-  "nav.groupWaitingBadge": "{count} 件待处理"
+  "nav.groupWaitingBadge": "{count} 件待处理",
+  "nav.hostUpdateAvailable": "主机有新版本 v{version}，点击前往升级"
 }

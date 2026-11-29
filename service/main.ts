@@ -46,6 +46,7 @@ import type { Instance } from './config.ts';
 import { dataDirFromEnv, lockFile, loginTokenFile, loginUrl, prepareDataDir, serviceFile } from './config.ts';
 import { createDispatcher } from './dispatcher.ts';
 import { createExecutorUpdates } from './executor-updates.ts';
+import { createHostUpdateService, createPreUpgradeLedgerBackup } from './host-update.ts';
 import { combineQuotaReaders, createDshQuotaReader } from './dsh-quota.ts';
 import { isEntry } from './entry.ts';
 import type { DoctorCheck, RouterSetup } from './doctor.ts';
@@ -1432,6 +1433,29 @@ export async function startService(options: ServiceOptions) {
       return { started: true, version: found.version };
     }
 
+    const hostUpdate = createHostUpdateService({
+      dataDir,
+      programDir: PROGRAM_DIR,
+      currentVersion: () => identity.version,
+      intervalMs: () => settings.get('host.updateCheckIntervalMs'),
+      githubToken: () => process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? null,
+      startUpgrade,
+      isUpgrading: inFlight,
+      markUpgrading: () => { launching = true; },
+      runBackup: async () => {
+        if (backups && backups.status().configured) {
+          const result = await backups.trigger();
+          if (result.ok) return backups.status().configured ? `${(backups.status() as { dir: string }).dir} (${result.at})` : null;
+          throw new Error(`升级前自动备份失败，已中止升级：${result.error}`);
+        }
+        return createPreUpgradeLedgerBackup(dataDir, identity.version);
+      },
+      noteAudit: (_action, actor, detail) => ledger.noteAction('release.launch', { actor }, {}, detail),
+      log,
+    });
+    teardown.unshift(['停止主机更新检查', () => hostUpdate.stop()]);
+    hostUpdate.start();
+
     // Stops the connection there is and makes the one the settings and the Secret now
     // describe. Called at the start and after any of them changes: no restart needed.
     function connectWecom(): void {
@@ -1497,6 +1521,7 @@ export async function startService(options: ServiceOptions) {
       if (key.startsWith('router.')) inspection = undefined;
       if (key === 'knowledge.externalEntry') writeHostEntry();
       if (key === 'models.refreshMs') models.reschedule();
+      if (key === 'host.updateCheckIntervalMs') hostUpdate.reschedule();
       // Before the port is known there is no connection yet to make again.
       if (key.startsWith('wecom.') && port !== 0) connectWecom();
       if (key.startsWith('gateway.') && port !== 0) gateway.reconfigure();
@@ -1700,6 +1725,7 @@ export async function startService(options: ServiceOptions) {
       logins,
       models,
       executorUpdates,
+      hostUpdate,
       sideAsk: async (projectId, context, input) => runSideAsk(await routerLaunch(projectId), context, input),
       quota: quotaReads,
       machines,

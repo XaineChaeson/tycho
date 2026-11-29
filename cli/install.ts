@@ -696,8 +696,10 @@ interface InstallSelfInput {
   // package's own manifest has to say the same. Absent for a command run by hand.
   expectVersion?: string;
   // Selected from GitHub or the console: only a release that proves,
-  // before anything is switched, that it leaves the ledger where it is may go this way.
+  // before anything is switched, that it leaves the ledger where it is may go this way
+  // (unless the owner explicitly confirmed a forward ledger migration after a backup).
   automatic?: boolean;
+  allowLedgerMigration?: boolean;
 }
 
 // Run by the release itself, from wherever it was unpacked. The write of `current` is
@@ -719,7 +721,7 @@ export async function installSelf(cli: Cli, input: InstallSelfInput): Promise<nu
   const unlock = lockPrefix(cli, layout);
   if (!unlock) return 1;
   try {
-    return await installLocked(cli, layout, version, node, input.automatic === true, input.onlyUpgrade === true);
+    return await installLocked(cli, layout, version, node, input.automatic === true, input.onlyUpgrade === true, input.allowLedgerMigration === true);
   } finally {
     unlock();
   }
@@ -746,7 +748,7 @@ function declaredLedger(appRoot: string): { ledger: number | null; basis: string
 // be taken back; that the declaration is true is checked against the program itself, and
 // it is checked against the ledger before anything is stopped or switched. What cannot be
 // proven goes by hand.
-function requireCompatible(cli: Cli, dataDirs: string[]): void {
+function requireCompatible(cli: Cli, dataDirs: string[], allowLedgerMigration: boolean): void {
   const { ledger: declared, basis } = declaredLedger(cli.appRoot);
   if (declared === null || basis === null) {
     throw new Error(`${join(cli.appRoot, 'package.json')} 里没有声明这一版写的账本版本和能退回上一版的依据（tycho.ledger、tycho.basis）：联网或控制台上线只走能证明可以退回上一版的包。这个包要人工上线：tycho update --from <包>`);
@@ -759,12 +761,13 @@ function requireCompatible(cli: Cli, dataDirs: string[]): void {
     const now = peekLedger(join(dataDir, 'ledger.db'), 'live');
     if (!now.known) throw new Error(`读不出 ${dataDir} 里的账本（${now.error}）：不能确认这一版不会动它。要装就人工上线：tycho update --from <包>`);
     if (now.version !== null && now.version !== declared) {
+      if (allowLedgerMigration && now.version < declared) continue;
       throw new Error(`账本现在是版本 ${now.version}，这一版要写到 ${declared}：账本会变的版本不走自动上线（改坏了退不回去）。要装就人工上线：tycho update --from <包>`);
     }
   }
 }
 
-async function installLocked(cli: Cli, layout: Layout, version: string, node: string, automatic: boolean, onlyUpgrade: boolean): Promise<number> {
+async function installLocked(cli: Cli, layout: Layout, version: string, node: string, automatic: boolean, onlyUpgrade: boolean, allowLedgerMigration = false): Promise<number> {
   const { system } = cli;
   const { prefix } = layout;
   const previous = readCurrent(prefix);
@@ -821,7 +824,7 @@ async function installLocked(cli: Cli, layout: Layout, version: string, node: st
   // refused while the service is still running and the ledger is untouched.
   if (automatic) {
     try {
-      requireCompatible(cli, dataDirs);
+      requireCompatible(cli, dataDirs, allowLedgerMigration);
     } catch (err) {
       const lines = [`没有上线 ${version}：${message(err)}`, `这次什么都没有换：还是在 ${previous ?? '（没有装过）'}。`];
       for (const line of lines) cli.err(line);
@@ -1035,8 +1038,9 @@ interface UpdateOptions {
   // The version the console confirmed: the package's own manifest has to say the same.
   expectVersion?: string;
   // Selected from GitHub or the console: only a release that
-  // proves it leaves the ledger where it is goes this way.
+  // proves it leaves the ledger where it is goes this way (unless allowLedgerMigration is set).
   automatic?: boolean;
+  allowLedgerMigration?: boolean;
 }
 
 const sha256Of = (file: string): string => createHash('sha256').update(readFileSync(file)).digest('hex');
@@ -1110,6 +1114,7 @@ export async function update(cli: Cli, from: string | undefined, options: Update
       ...(expectVersion === undefined ? [] : ['--expect-version', expectVersion]),
       ...(automatic ? ['--automatic'] : []),
       ...(onlyUpgrade ? ['--only-upgrade'] : []),
+      ...(options.allowLedgerMigration === true ? ['--allow-ledger-migration'] : []),
     ], { env: { TYCHO_NO_MODIFY_PATH: '1' } });
     for (const line of installed.stdout.split('\n')) if (line.trim() !== '') cli.out(line.trimEnd());
     for (const line of installed.stderr.split('\n')) if (line.trim() !== '') cli.err(line.trimEnd());

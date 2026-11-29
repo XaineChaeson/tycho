@@ -274,6 +274,53 @@ export interface ReleaseIntent {
   bytes: number;
 }
 
+export interface HostReleaseInfo {
+  version: string;
+  tag: string;
+  published_at: string | null;
+  url: string | null;
+  notes: string;
+  asset_name: string;
+  bytes: number;
+  sha256: string | null;
+}
+
+export interface HostUpdateStatus {
+  current_version: string;
+  current_ledger: number;
+  installed: boolean;
+  autostart_managed: boolean;
+  autostart_reason: string | null;
+  update_available: boolean;
+  checking: boolean;
+  last_checked_at: string | null;
+  check_error: string | null;
+  latest: HostReleaseInfo | null;
+  upgrading: boolean;
+  last_result: ReleaseResult | null;
+  intent: ReleaseIntent | null;
+}
+
+export type HostUpdateApplyResult =
+  | {
+      started: false;
+      requires_migration_confirm: true;
+      version: string;
+      current_ledger: number;
+      target_ledger: number;
+      basis: string | null;
+      sha256: string;
+      bytes: number;
+    }
+  | {
+      started: boolean;
+      requires_migration_confirm?: false;
+      version: string;
+      sha256: string;
+      bytes: number;
+      backup_path: string | null;
+    };
+
 // What the host holds of this Task's newest Run's artifacts, both halves: the registration
 // in use, and the last taking since it that failed. A failed re-taking leaves the earlier
 // registration in use.
@@ -761,6 +808,10 @@ export interface DeletionCount {
 export interface ProjectDeletion {
   allowed: boolean;
   reason: string | null;
+  can_force?: boolean;
+  active_runs?: number;
+  live_routers?: number;
+  running_knowledge_tasks?: number;
   counts: DeletionCount[];
   scope_removed: DeletionCount[];
   canceled: DeletionCount[];
@@ -783,6 +834,8 @@ export interface Project {
   category?: string | null;
   // True when pinned to the top of the project list.
   pinned?: boolean;
+  // Ascending display order within its bucket; newly created projects insert at top.
+  sort_order?: number;
   // Its code sources in order of preference; the first is the default (shared/sources.ts).
   // Empty is a project whose work runs in an empty task directory.
   sources: SourceView[];

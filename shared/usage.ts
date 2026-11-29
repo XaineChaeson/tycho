@@ -96,6 +96,10 @@ export interface QuotaLogin {
   // The machine of a machine's own login; null for an account.
   machine: string | null;
   executor: string;
+  display_name?: string | null;
+  account_label?: string | null;
+  plan_label?: string | null;
+  route_label?: string | null;
   status: LoginStatus;
   read: {
     available: boolean;

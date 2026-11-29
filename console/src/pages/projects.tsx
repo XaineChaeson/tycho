@@ -152,11 +152,10 @@ function ArchivedProjectRow({ project }: { project: Project }) {
           <Button
             size="sm"
             variant="danger"
-            disabled={!canDelete}
             title={canDelete ? undefined : deletable?.reason ?? undefined}
             onClick={() => setConfirmDelete(true)}
           >
-            {t('common.delete')}
+            {canDelete ? t('common.delete') : t('proj.list.forceDeleteBtn')}
           </Button>
         </>}
       />

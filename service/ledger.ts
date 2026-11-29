@@ -974,6 +974,10 @@ export interface DeletionCount {
 export interface ProjectDeletion {
   allowed: boolean;
   reason: string | null;
+  can_force?: boolean;
+  active_runs?: number;
+  live_routers?: number;
+  running_knowledge_tasks?: number;
   counts: DeletionCount[];
   scope_removed: DeletionCount[];
   // Given up: unfinished knowledge tasks that lose everything they work on.
@@ -3144,19 +3148,20 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     const canceled = tasks((task) => !task.ended && gone(task));
     const reduced = tasks((task) => !task.ended && !gone(task));
     const finished = tasks((task) => task.ended);
-    if (counts.length === 0 && scope_removed.length === 0 && canceled.length === 0 && reduced.length === 0 && finished.length === 0) {
-      return { allowed: true, reason: null, counts, scope_removed, canceled, reduced, finished };
-    }
-    if (plan.project.archived_at === null) return { allowed: false, reason: '先归档才能删除', counts, scope_removed, canceled, reduced, finished };
     const active = db.get<{ n: number }>(
       `SELECT count(*) AS n FROM run JOIN task ON task.id = run.task_id WHERE task.project_id = ? AND run.state != 'ended'`,
       plan.project.id,
     )!.n;
-    if (active > 0) return { allowed: false, reason: `还有 ${active} 轮在跑，等它们结束`, counts, scope_removed, canceled, reduced, finished };
     const live = db.get<{ n: number }>('SELECT count(*) AS n FROM router_context WHERE project_id = ? AND live_at IS NOT NULL', plan.project.id)!.n;
-    if (live > 0) return { allowed: false, reason: '负责人还在处理，等它空闲退出后再删', counts, scope_removed, canceled, reduced, finished };
     const running = plan.swept.filter(({ running: busy }) => busy).length;
-    if (running > 0) return { allowed: false, reason: `还有 ${running} 个知识把关或整理任务在跑，等它们结束`, counts, scope_removed, canceled, reduced, finished };
+    const blockers = { can_force: true, active_runs: active, live_routers: live, running_knowledge_tasks: running };
+    if (counts.length === 0 && scope_removed.length === 0 && canceled.length === 0 && reduced.length === 0 && finished.length === 0) {
+      return { allowed: true, reason: null, counts, scope_removed, canceled, reduced, finished };
+    }
+    if (plan.project.archived_at === null) return { allowed: false, reason: '先归档才能删除', ...blockers, counts, scope_removed, canceled, reduced, finished };
+    if (active > 0) return { allowed: false, reason: `还有 ${active} 轮在跑，等它们结束`, ...blockers, counts, scope_removed, canceled, reduced, finished };
+    if (live > 0) return { allowed: false, reason: '负责人还在处理，等它空闲退出后再删', ...blockers, counts, scope_removed, canceled, reduced, finished };
+    if (running > 0) return { allowed: false, reason: `还有 ${running} 个知识把关或整理任务在跑，等它们结束`, ...blockers, counts, scope_removed, canceled, reduced, finished };
     return { allowed: true, reason: null, counts, scope_removed, canceled, reduced, finished };
   }
 
@@ -3823,9 +3828,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const mode = fields.loginMode ?? 'selected';
         if (mode !== 'all' && mode !== 'selected') throw new InputError(`登录方式只能是 all 或 selected：${String(mode)}`);
         const sources = parseSourceInput(fields.sources ?? [], []);
+        const minSort = db.get<{ m: number | null }>('SELECT MIN(sort_order) AS m FROM project')?.m ?? null;
+        const sortOrder = minSort === null ? 0 : minSort - 10;
         if (ownership) db.installProjectOwnership(id, ownership);
         db.run(
-          'INSERT INTO project (id, created_at, name, logins_json, machines_json, spawn_machines, login_mode, sources_json, category, pinned) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          'INSERT INTO project (id, created_at, name, logins_json, machines_json, spawn_machines, login_mode, sources_json, category, pinned, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
           id,
           nowIso(),
           name,
@@ -3836,6 +3843,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           JSON.stringify(sources),
           category,
           pinned,
+          sortOrder,
         );
         writeChange(db, 'project.create', ctx, {}, { project_id: id });
       });
@@ -7636,9 +7644,97 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
+    reorderProjects(projectIds: readonly string[], ctx: Ctx): number {
+      return write(() => {
+        if (projectIds.length === 0) return 0;
+        const seen = new Set<string>();
+        for (const id of projectIds) {
+          if (typeof id !== 'string' || id.trim() === '') throw new InputError('项目排序列表包含无效编号');
+          if (seen.has(id)) throw new InputError(`项目排序列表有重复编号：${id}`);
+          seen.add(id);
+        }
+        const current = db.all<{ id: string }>('SELECT id FROM project ORDER BY sort_order ASC, created_at DESC, rowid DESC').map((r) => r.id);
+        const existing = new Set(current);
+        for (const id of projectIds) {
+          if (!existing.has(id)) throw new InputError(`项目不存在：${id}`);
+        }
+        // Re-slot only the listed IDs among the positions they already occupy, so reordering within
+        // one sidebar bucket (pinned, a category, or uncategorized) never disturbs other buckets.
+        let cursor = 0;
+        const merged = current.map((id) => (seen.has(id) ? projectIds[cursor++]! : id));
+        merged.forEach((id, index) => {
+          db.run('UPDATE project SET sort_order = ? WHERE id = ?', index * 10, id);
+        });
+        writeChange(db, 'project.reorder', ctx, {}, { project_ids: [...projectIds] });
+        return projectIds.length;
+      });
+    },
+
     // Whether a project may be deleted, why not, and what would go with it. The console asks
     // the same question before it offers the delete (project-sessions, "项目的生命周期").
     projectDeletable: (projectId: string): ProjectDeletion => deletionOf(deletionPlan(projectId)),
+
+    // Lists all non-ended runs belonging to this project (and any swept project-only knowledge tasks)
+    // so force-delete can issue best-effort interrupt/abandon signals before force-settling them.
+    listProjectActiveRuns(projectId: string): RunRow[] {
+      const plan = deletionPlan(projectId);
+      const projectRuns = db.all<RunRow>(
+        `SELECT run.* FROM run JOIN task ON task.id = run.task_id
+          WHERE task.project_id = ? AND run.state != 'ended'`,
+        projectId,
+      );
+      const sweptTaskIds = plan.swept.filter((t) => t.running).map((t) => t.task_id);
+      if (sweptTaskIds.length === 0) return projectRuns;
+      const marks = sweptTaskIds.map(() => '?').join(', ');
+      const sweptRuns = db.all<RunRow>(
+        `SELECT * FROM run WHERE task_id IN (${marks}) AND state != 'ended'`,
+        ...sweptTaskIds,
+      );
+      return [...projectRuns, ...sweptRuns];
+    },
+
+    // Force-ends any lingering non-ended runs (e.g. stuck after network outages on offline nodes),
+    // closes open approvals, abandons unfinished tasks, and clears live router_context markers
+    // inside one atomic transaction right before force-deleting a project.
+    forceEndProjectRuns(projectId: string, reason: string, ctx: Ctx): number {
+      return write(() => {
+        const plan = deletionPlan(projectId);
+        const at = nowIso();
+        const errJson = JSON.stringify({ kind: 'other', message: reason });
+        const sweptTaskIds = plan.swept.filter((t) => t.running).map((t) => t.task_id);
+        const projectTaskIds = db.all<{ id: string }>('SELECT id FROM task WHERE project_id = ?', projectId).map((r) => r.id);
+        const allTaskIds = [...new Set([...projectTaskIds, ...sweptTaskIds])];
+        let endedCount = 0;
+        if (allTaskIds.length > 0) {
+          const marks = allTaskIds.map(() => '?').join(', ');
+          const activeRuns = db.all<{ id: string; task_id: string }>(
+            `SELECT id, task_id FROM run WHERE task_id IN (${marks}) AND state != 'ended'`,
+            ...allTaskIds,
+          );
+          endedCount = activeRuns.length;
+          if (activeRuns.length > 0) {
+            const runMarks = activeRuns.map(() => '?').join(', ');
+            db.run(
+              `UPDATE run SET state = 'ended', ended_at = ?, exit_kind = 'interrupted', error_json = ? WHERE id IN (${runMarks})`,
+              at, errJson, ...activeRuns.map((r) => r.id),
+            );
+          }
+          db.run(
+            `UPDATE approval SET state = 'closed', decided_at = ? WHERE task_id IN (${marks}) AND state = 'open'`,
+            at, ...allTaskIds,
+          );
+          db.run(
+            `UPDATE task SET state = 'abandoned', closed_at = ?, reason = ? WHERE id IN (${marks}) AND state NOT IN ('done', 'abandoned')`,
+            at, reason, ...allTaskIds,
+          );
+        }
+        db.run('UPDATE router_context SET pid = NULL, live_at = NULL WHERE project_id = ? AND (pid IS NOT NULL OR live_at IS NOT NULL)', projectId);
+        if (endedCount > 0) {
+          writeChange(db, 'project.force_stop', ctx, {}, { project_id: projectId, ended_runs: endedCount, reason });
+        }
+        return endedCount;
+      });
+    },
 
     // A project that never left a record behind goes at any time; one with history has to be
     // archived and have no round still running. The caller states the name, so a click cannot

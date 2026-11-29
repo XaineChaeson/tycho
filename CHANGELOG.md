@@ -6,6 +6,24 @@ All notable changes to Tycho are documented in this file.
 > - **Host & Node Server releases** use `v<major>.<minor>.<commit-count>` tags (e.g., `v0.2.1`).
 > - **Desktop thin-shell releases** use independent `app-v<semver>` tags (e.g., `app-v0.2.0`), because all console UI is served live from your Tycho host.
 
+## [0.2.24] - 2026-11-29
+
+### Highlights (Host One-Click Safe Upgrade, Project Ordering & Drag Reorder, Instant Force Delete, Multi-Account Quota Separation — Ledger 53)
+- **Host Automatic Update Check & Console Safe One-Click Upgrade**:
+  - Added `service/host-update.ts` and `host.updateCheckIntervalMs` (group `上线`, default `6h`, `0` disables): periodically checks GitHub Releases for stable server tags (`v<major>.<minor>.<patch>` with `tycho.tar.gz`), strictly filtering out desktop `app-v*` tags, drafts, and prereleases.
+  - Added `GET /api/host/update`, `POST /api/host/update/check`, and `POST /api/host/update/apply?confirm=1` with strict SHA-256 verification, tarball `package.json` manifest inspection, mandatory verified pre-upgrade ledger backup, explicit red second confirmation when advancing `SCHEMA_VERSION` (`--allow-ledger-migration`), and out-of-cgroup handoff to `tycho update --automatic` (graceful Router drain + health window + automatic rollback).
+  - Added **Host Version & One-Click Upgrade** card in **Settings › Release** (`HostUpdateCard`) plus a non-intrusive `↑ vX.Y.Z` sidebar update badge when a newer stable Host release is available.
+- **Project Ordering (Newest on Top) & Drag-and-Drop Reorder (Ledger 53)**:
+  - Added `project.sort_order` (Schema `52 → 53`, backfilling existing projects newest-first `ORDER BY created_at DESC, rowid DESC`), inserting every newly created project at the top (`MIN(sort_order) - 10`) while keeping pinned projects anchored above.
+  - Added `POST /api/projects/reorder` (bucket-preserving slot reorder) and sidebar HTML5 drag-and-drop + Up/Down menu reorder within Pinned, each Category, and Uncategorized.
+- **Fixed 30-Minute Router Idle Delete Delay & Added One-Step Instant Force Delete**:
+  - Fixed a bug where archiving a project left its idle Router process alive (`router_context.live_at IS NOT NULL`) for 30 minutes (`router.idleMs`), blocking immediate project deletion. Archiving now releases the project's Router immediately via `session.releaseProject()`.
+  - Added `DELETE /api/projects/:id { force: true }` (`ledger.listProjectActiveRuns` + bounded 2.5s best-effort `runner.interrupt`/`abandon` + atomic `ledger.forceEndProjectRuns`) and Console one-click **「立即中断并删除项目」** so projects with failed/stranded child runs on offline nodes can be ended and deleted in one step.
+- **Fixed Multi-Account Quota Collapse Across Machines (e.g. Multiple `agy` / Gemini Accounts)**:
+  - Fixed `/api/quota`, `Usage`, `AccountQuotaPopover`, and `Accounts` collapsing multiple distinct machine logins under the same executor when `account_label` was empty or unverified. Enforced a strict verified-identity invariant: logins merge ONLY when server-confirmed `login_groups` (`organizationId`/`quotaOwner`) or identical non-empty `(account_label, route_label)` proves they share one account; otherwise each account renders with its own independent remaining balance and distinct count badge (e.g. `Gemini(2)`).
+- **Interactive Multi-IM Bridge Simulator on Product Website**:
+  - Added a zero-backend bilingual **Interactive Multi-IM Bridge Simulator** (WeCom WS / Personal WeChat iLink / Feishu `tycho-v1` HMAC) in Act 4 of the product landing site showcasing live message dispatch, approval cards, zero-token fast-path filtering, and Zero Console Leak isolation.
+
 ## [0.2.23] - 2026-11-29
 
 ### Highlights (Milestone: 4-Layer Knowledge, GitHub Domain LLM Wiki, Zero-Config MCP & Remaining-Quota Telemetry — Ledger 52)

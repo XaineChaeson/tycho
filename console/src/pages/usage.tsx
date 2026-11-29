@@ -155,21 +155,45 @@ function hasRecordedTelemetry(t: LoginTelemetry | null | undefined): boolean {
   return (t.total_tokens ?? t.week_tokens ?? t.day_tokens) > 0 || (t.total_runs ?? t.week_runs ?? t.day_runs) > 0;
 }
 
-// Collapse multi-machine local authorizations of the same executor (>= 2 machines) into one
-// unified logical account row on the Usage page so 3 Gemini machines show one account-level total.
+// Only collapse multi-machine local authorizations when they share a verified non-empty identity
+// (account_label + route_label) or were already positively grouped by the server via `aliases`.
+// Never merge machine logins with unknown/empty identity (e.g. multiple agy accounts without email),
+// so distinct accounts ALWAYS keep independent rows and balances.
 function unifyQuotaLogins(logins: readonly QuotaLogin[]): (QuotaLogin & { logicalMachines?: string[] })[] {
   const result: (QuotaLogin & { logicalMachines?: string[] })[] = [];
-  const machineByExecutor = new Map<string, QuotaLogin[]>();
+  const verifiedBuckets = new Map<string, QuotaLogin[]>();
   for (const login of logins) {
     if (login.machine === null) {
       result.push(login);
       continue;
     }
-    const bucket = machineByExecutor.get(login.executor);
+    // If the server already grouped verified same-identity machine logins into this row via `aliases`,
+    // surface its covered machines cleanly without merging unrelated logins.
+    const aliasMachines = (login.aliases ?? []).map((a) => a.machine).filter((m): m is string => Boolean(m));
+    if (aliasMachines.length > 0) {
+      const machines = [login.machine, ...aliasMachines];
+      const baseTitle = login.display_name || login.account_label || formatProviderName(login.executor);
+      result.push({
+        ...login,
+        name: translate('acct.group.machinesTitle', { provider: baseTitle, count: machines.length }),
+        machine: null,
+        logicalMachines: machines,
+      });
+      continue;
+    }
+    const idNorm = login.account_label?.trim().toLowerCase() ?? '';
+    if (!idNorm) {
+      // Unverified identity: keep strictly independent so multiple agy/CLI accounts never hide balances.
+      result.push(login);
+      continue;
+    }
+    const routeNorm = login.route_label?.trim().toLowerCase() ?? '';
+    const key = `${login.executor.toLowerCase()}::${idNorm}::${routeNorm}`;
+    const bucket = verifiedBuckets.get(key);
     if (bucket) bucket.push(login);
-    else machineByExecutor.set(login.executor, [login]);
+    else verifiedBuckets.set(key, [login]);
   }
-  for (const [executor, list] of machineByExecutor) {
+  for (const [, list] of verifiedBuckets) {
     if (list.length < 2) {
       result.push(list[0]!);
       continue;
@@ -177,11 +201,16 @@ function unifyQuotaLogins(logins: readonly QuotaLogin[]): (QuotaLogin & { logica
     const latest = latestQuota(list, (row) => row.status.usage);
     const readable = list.find((row) => row.read.available) ?? list[0]!;
     const telemetry = mergeLogicalTelemetry(list);
+    const executor = readable.executor;
+    const identityLabel = list.map((r) => r.display_name || r.account_label).find(Boolean) ?? null;
     result.push({
       login_id: readable.login_id,
       name: translate('acct.group.machinesTitle', { provider: formatProviderName(executor), count: list.length }),
       machine: null,
       executor,
+      account_label: identityLabel,
+      plan_label: list.map((r) => r.plan_label).find(Boolean) ?? null,
+      route_label: list.map((r) => r.route_label).find(Boolean) ?? null,
       status: {
         ...readable.status,
         active_runs: list.reduce((sum, r) => sum + r.status.active_runs, 0),
@@ -219,7 +248,7 @@ function QuotaList({ page, pending, onRefresh }: { page: QuotaPage; pending: unk
       {primary.length > 0 ? (
         <Rows>
           {primary.map((login) => (
-            <QuotaRow key={login.logicalMachines ? `logical:${login.executor}` : login.login_id} login={login} asking={isAsking(login)} onRefresh={() => onRefresh(login.login_id)} />
+            <QuotaRow key={login.login_id} login={login} asking={isAsking(login)} onRefresh={() => onRefresh(login.login_id)} />
           ))}
         </Rows>
       ) : null}
@@ -264,7 +293,9 @@ function formatTelemetryStrip(tel: LoginTelemetry | null | undefined): string | 
 
 function QuotaRow({ login, asking, onRefresh }: { login: QuotaLogin & { logicalMachines?: string[] }; asking: boolean; onRefresh: () => void }) {
   const { t } = useI18n();
-  const name = login.machine === null ? login.name : loginName({ name: login.name, machine: login.machine, executor: login.executor });
+  const name = login.display_name
+    || (login.machine === null ? login.name : loginName({ name: login.name, machine: login.machine, executor: login.executor }));
+  const identityMeta = [login.account_label, login.plan_label, login.route_label].filter((v): v is string => Boolean(v && v !== name));
   const standing = standingOf(login);
   const read = usageReadLine(login.status.usage);
   const busy = asking || login.read.reading;
@@ -277,6 +308,9 @@ function QuotaRow({ login, asking, onRefresh }: { login: QuotaLogin & { logicalM
           <h3 className="text-sm font-semibold wrap-anywhere">{name}</h3>
           <Mono className="text-muted-foreground">{login.executor}</Mono>
         </div>
+        {identityMeta.length > 0 ? (
+          <Note className="mt-0.5 text-xs wrap-anywhere">{identityMeta.join(' · ')}</Note>
+        ) : null}
         <Badge tone={standing.tone} className="mt-1.5">{standing.text}</Badge>
         {login.logicalMachines?.length ? (
           <Note className="mt-1 font-mono text-xs wrap-anywhere" title={login.logicalMachines.join(' · ')}>

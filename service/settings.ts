@@ -565,6 +565,11 @@ export const SETTINGS = {
     help: '上线要重启服务，服务会先等负责人手头这一回合做完再停。等这么久还不结束就照常停，剩下的留给重启后的清点。调到 0 就不等。',
     default: 5 * MINUTE_MS, min: 0, max: 30 * MINUTE_MS,
   },
+  'host.updateCheckIntervalMs': {
+    group: RELEASE, title: '主机自动检查更新的间隔', type: 'duration', unit: 'hours',
+    help: '主机定期向 GitHub Releases 查询最新的稳定服务器发行版（仅提示与校验，未经主人在控制台确认绝不自动升级）。填 0 关闭自动检查，仍可在设置页手动检查更新。',
+    default: 6 * HOUR_MS, min: 0, max: 7 * DAY_MS,
+  },
   'http.port': {
     group: SERVICE, title: '端口', type: 'port', restart: true,
     help: '控制台和接口监听的端口。',

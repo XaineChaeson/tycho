@@ -2,7 +2,7 @@
 // the banners that say the service is not in its normal state, and one place for an
 // action's failure.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, ChevronRight, Ellipsis, FolderInput, FolderPlus, Languages, Monitor, Moon, Pause, Pin, PinOff, Plus, Search, Settings2, Sun, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronRight, Ellipsis, FolderInput, FolderPlus, GripVertical, Languages, Monitor, Moon, Pause, Pin, PinOff, Plus, Search, Settings2, Sun, X } from 'lucide-react';
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router';
 import { bannerNotes, PROJECT_PAUSED_LABEL, restoreHeadline, WORK_GROUPS, workGroup, type BannerNote } from '@shared/labels.ts';
@@ -27,8 +27,8 @@ import { Segmented } from '@/components/ui/segmented';
 import { messageOf, post, put } from '@/lib/api';
 import { syncDirectoryLocalePacks, useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
-import { activeProjects, archivedProjectIds, groupActiveProjects, projectCategories, withProject } from '@/lib/projects';
-import { PAGE, overviewQuery, projectsQuery, stateQuery, tasksQuery } from '@/lib/queries';
+import { activeProjects, archivedProjectIds, groupActiveProjects, moveItem, projectCategories, withProject } from '@/lib/projects';
+import { PAGE, hostUpdateQuery, overviewQuery, projectsQuery, stateQuery, tasksQuery } from '@/lib/queries';
 import { readTheme, saveTheme, syncDirectoryThemePacks, THEME_CHOICES, type ThemeChoice } from '@/lib/theme';
 import type { Project, ServiceState, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -115,12 +115,25 @@ export function Mark({ className }: { className?: string }) {
   );
 }
 
-function Brand() {
+function Brand({ updateVersion, onNavigate }: { updateVersion?: string | null; onNavigate?: () => void }) {
+  const { t } = useI18n();
   return (
     <p data-slot="brand" className="flex min-h-hit items-center gap-2 px-1.5">
       <Mark className="size-6 flex-none drop-shadow-[0_1px_2px_color-mix(in_oklab,var(--primary)_40%,transparent)]" />
       <span className="text-lg leading-none font-semibold tracking-[-0.02em]">tycho</span>
-      {VERSION ? <span className="ml-auto rounded-full border border-border px-1.5 font-mono text-2xs text-faint">{VERSION}</span> : null}
+      {updateVersion ? (
+        <Link
+          to="/settings/%E4%B8%8A%E7%BA%BF"
+          onClick={onNavigate}
+          title={t('nav.hostUpdateAvailable', { version: updateVersion })}
+          className="ml-auto inline-flex items-center gap-0.5 rounded-full border border-brand-border bg-brand-soft px-1.5 py-0.5 font-mono text-2xs font-medium text-brand-foreground no-underline transition-opacity hover:opacity-85"
+        >
+          <span>↑</span>
+          <span>v{updateVersion}</span>
+        </Link>
+      ) : VERSION ? (
+        <span className="ml-auto rounded-full border border-border px-1.5 font-mono text-2xs text-faint">{VERSION}</span>
+      ) : null}
     </p>
   );
 }
@@ -201,11 +214,19 @@ function ProjectLink({ project, onNavigate, showPin }: { project: Project; onNav
 function ProjectQuickMenu({
   project,
   categories,
+  canMoveUp,
+  canMoveDown,
+  onMoveUp,
+  onMoveDown,
   onPatch,
   onOpenNewCategory,
 }: {
   project: Project;
   categories: readonly string[];
+  canMoveUp?: boolean;
+  canMoveDown?: boolean;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
   onPatch: (project: Project, body: Record<string, unknown>) => Promise<void>;
   onOpenNewCategory: (project: Project) => void;
 }) {
@@ -228,6 +249,18 @@ function ProjectQuickMenu({
           {project.pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
           <span>{project.pinned ? t('nav.unpinProject') : t('nav.pinProject')}</span>
         </MenuItem>
+        {canMoveUp && onMoveUp ? (
+          <MenuItem onSelect={onMoveUp}>
+            <ArrowUp aria-hidden="true" />
+            <span>{t('nav.moveProjectUp')}</span>
+          </MenuItem>
+        ) : null}
+        {canMoveDown && onMoveDown ? (
+          <MenuItem onSelect={onMoveDown}>
+            <ArrowDown aria-hidden="true" />
+            <span>{t('nav.moveProjectDown')}</span>
+          </MenuItem>
+        ) : null}
         <MenuSeparator />
         <MenuLabel>{t('nav.moveCategory')}</MenuLabel>
         {categories.map((cat) => {
@@ -491,6 +524,7 @@ export function Shell() {
   const { data: service, isError: stateFailed } = useQuery(stateQuery);
   const { data: projects } = useQuery(projectsQuery);
   const { data: overview } = useQuery(overviewQuery);
+  const { data: hostUpdate } = useQuery(hostUpdateQuery);
   const lastServerLocale = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!service?.locale) return;
@@ -510,6 +544,8 @@ export function Shell() {
   const [creating, setCreating] = useState(false);
   const [assigningCategoryFor, setAssigningCategoryFor] = useState<Project | null>(null);
   const [collapsedCategories, setCollapsedCategories] = useState<Set<string>>(readCollapsedCategories);
+  const [dragState, setDragState] = useState<{ bucketKey: string; id: string } | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ bucketKey: string; id: string; position: 'before' | 'after' } | null>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const side = useRef<HTMLElement>(null);
   const wasOpen = useRef(false);
@@ -596,6 +632,26 @@ export function Shell() {
     }
   };
 
+  const reorderProjectBucket = async (bucket: readonly Project[], fromIndex: number, toIndex: number): Promise<void> => {
+    if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || fromIndex >= bucket.length || toIndex >= bucket.length) return;
+    const nextBucket = moveItem(bucket, fromIndex, toIndex);
+    const nextIds = nextBucket.map((p) => p.id);
+    const idSet = new Set(nextIds);
+    const previous = client.getQueryData<Project[]>(projectsQuery.queryKey);
+    if (previous) {
+      let cursor = 0;
+      const optimistic = previous.map((p) => (idSet.has(p.id) ? nextBucket[cursor++]! : p));
+      client.setQueryData<Project[]>(projectsQuery.queryKey, optimistic);
+    }
+    try {
+      const { projects: saved } = await post<{ projects: Project[] }>('/api/projects/reorder', { project_ids: nextIds });
+      client.setQueryData<Project[]>(projectsQuery.queryKey, saved);
+    } catch (err) {
+      if (previous) client.setQueryData<Project[]>(projectsQuery.queryKey, previous);
+      live.showError(messageOf(err));
+    }
+  };
+
   const setCategoryExpanded = (groupKey: string, open: boolean): void => {
     setCollapsedCategories((prev) => {
       const currentlyOpen = !prev.has(groupKey);
@@ -613,17 +669,81 @@ export function Shell() {
     return location.pathname === projectBase || location.pathname.startsWith(`${projectBase}/`);
   };
 
-  const renderProjectEntry = (project: Project, showPin = false) => {
+  const renderProjectEntry = (project: Project, bucketKey: string, bucket: readonly Project[], index: number, showPin = false) => {
     const projectBase = `/projects/${encodeURIComponent(project.id)}`;
     const isCurrentProject = isProjectRoute(project.id);
     const threads = isCurrentProject ? projectSidebarThreads(listing?.tasks, project.id) : [];
+    const canReorder = bucket.length > 1;
+    const isDragging = dragState?.bucketKey === bucketKey && dragState.id === project.id;
+    const isDropBefore = dropTarget?.bucketKey === bucketKey && dropTarget.id === project.id && dropTarget.position === 'before';
+    const isDropAfter = dropTarget?.bucketKey === bucketKey && dropTarget.id === project.id && dropTarget.position === 'after';
     return (
       <Fragment key={project.id}>
-        <div className="group/proj flex min-w-0 items-center gap-0.5">
+        <div
+          draggable={canReorder}
+          onDragStart={(event) => {
+            if (!canReorder) return;
+            setDragState({ bucketKey, id: project.id });
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData('text/plain', project.id);
+          }}
+          onDragOver={(event) => {
+            if (!canReorder || !dragState || dragState.bucketKey !== bucketKey || dragState.id === project.id) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'move';
+            const rect = event.currentTarget.getBoundingClientRect();
+            const position: 'before' | 'after' = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+            setDropTarget((prev) => (prev && prev.bucketKey === bucketKey && prev.id === project.id && prev.position === position
+              ? prev
+              : { bucketKey, id: project.id, position }));
+          }}
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              setDropTarget((prev) => (prev?.id === project.id ? null : prev));
+            }
+          }}
+          onDrop={(event) => {
+            if (!canReorder || !dragState || dragState.bucketKey !== bucketKey) return;
+            event.preventDefault();
+            const fromIndex = bucket.findIndex((item) => item.id === dragState.id);
+            const targetIndex = bucket.findIndex((item) => item.id === project.id);
+            const position = dropTarget?.id === project.id ? dropTarget.position : 'before';
+            setDragState(null);
+            setDropTarget(null);
+            if (fromIndex < 0 || targetIndex < 0 || fromIndex === targetIndex) return;
+            const rawTo = position === 'after' ? targetIndex + 1 : targetIndex;
+            const toIndex = fromIndex < rawTo ? rawTo - 1 : rawTo;
+            void reorderProjectBucket(bucket, fromIndex, toIndex);
+          }}
+          onDragEnd={() => {
+            setDragState(null);
+            setDropTarget(null);
+          }}
+          className={cn(
+            'group/proj relative flex min-w-0 items-center gap-0.5 rounded-sm',
+            canReorder && 'cursor-grab active:cursor-grabbing',
+            isDragging && 'opacity-45',
+            isDropBefore && 'before:pointer-events-none before:absolute before:inset-x-1 before:top-0 before:h-0.5 before:rounded-full before:bg-primary',
+            isDropAfter && 'after:pointer-events-none after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-primary',
+          )}
+        >
+          {canReorder ? (
+            <span
+              aria-hidden="true"
+              title={t('nav.dragToReorder')}
+              className="pointer-events-none -mr-1 ml-0.5 hidden size-3 flex-none items-center justify-center text-faint opacity-0 transition-opacity duration-100 group-hover/proj:opacity-75 shell:inline-flex"
+            >
+              <GripVertical className="size-3" />
+            </span>
+          ) : null}
           <ProjectLink project={project} onNavigate={shut} showPin={showPin} />
           <ProjectQuickMenu
             project={project}
             categories={allCategories}
+            canMoveUp={index > 0}
+            canMoveDown={index < bucket.length - 1}
+            onMoveUp={() => void reorderProjectBucket(bucket, index, index - 1)}
+            onMoveDown={() => void reorderProjectBucket(bucket, index, index + 1)}
             onPatch={patchProject}
             onOpenNewCategory={(target) => { shut(); setAssigningCategoryFor(target); }}
           />
@@ -693,7 +813,7 @@ export function Shell() {
           )}
         </summary>
         <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-px pt-0.5 pl-1.5">
-          {list.map((project) => renderProjectEntry(project))}
+          {list.map((project, index) => renderProjectEntry(project, groupKey, list, index))}
         </div>
       </details>
     );
@@ -716,7 +836,10 @@ export function Shell() {
           menu ? 'translate-x-0 shadow-dialog' : 'invisible -translate-x-full shell:visible',
         )}
       >
-        <Brand />
+        <Brand
+          updateVersion={hostUpdate?.update_available ? hostUpdate.latest?.version ?? null : null}
+          onNavigate={shut}
+        />
         <button
           type="button"
           onClick={() => { shut(); setPalette(true); }}
@@ -741,7 +864,7 @@ export function Shell() {
               <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5">
                 {groupedProjects.pinned.length > 0 ? (
                   <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-px">
-                    {groupedProjects.pinned.map((project) => renderProjectEntry(project, true))}
+                    {groupedProjects.pinned.map((project, index) => renderProjectEntry(project, '__pinned__', groupedProjects.pinned, index, true))}
                   </div>
                 ) : null}
                 {groupedProjects.groups.map(({ category, projects: list }) =>
@@ -751,12 +874,12 @@ export function Shell() {
                     ? renderCategoryFolder(UNCATEGORIZED_KEY, t('nav.uncategorizedProjects'), groupedProjects.uncategorized)
                     : (
                       <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-px">
-                        {groupedProjects.uncategorized.map((project) => renderProjectEntry(project))}
+                        {groupedProjects.uncategorized.map((project, index) => renderProjectEntry(project, UNCATEGORIZED_KEY, groupedProjects.uncategorized, index))}
                       </div>
                     )
                 ) : null}
               </div>
-            ) : shownProjects.map((project) => renderProjectEntry(project))}
+            ) : shownProjects.map((project, index) => renderProjectEntry(project, '__flat__', shownProjects, index))}
             {archivedCount > 0 && shownProjects.length > 0 ? (
               <Link
                 to="/projects#archived"

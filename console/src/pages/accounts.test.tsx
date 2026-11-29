@@ -1206,8 +1206,8 @@ test('account quota section supports inline 刷新额度 calling POST /api/quota
 });
 
 test('groups multi-machine logins of the same executor into one unified logical account with batch sync', async () => {
-  const krLogin = own('kr', 'gemini', { id: 'ml-kr', tiers: { decide: { kind: 'content', text: '' } } });
-  const winLogin = own('DP-DM', 'gemini', { id: 'ml-win', tiers: { decide: { kind: 'content', text: '' } } });
+  const krLogin = own('kr', 'gemini', { id: 'ml-kr', account_label: 'same@gmail.com', tiers: { decide: { kind: 'content', text: '' } } });
+  const winLogin = own('DP-DM', 'gemini', { id: 'ml-win', account_label: 'same@gmail.com', tiers: { decide: { kind: 'content', text: '' } } });
   const krMachine = { ...nodeMachine('kr', { connected: true }), logins: [krLogin] };
   const winMachine = { ...nodeMachine('DP-DM', { connected: true }), logins: [winLogin] };
 
@@ -1246,4 +1246,22 @@ test('groups multi-machine logins of the same executor into one unified logical 
   await waitFor(() => expect(p.calls.some((c) => c.method === 'PUT' && c.path === '/api/logins/batch')).toBe(true));
   const batchCall = p.calls.find((c) => c.method === 'PUT' && c.path === '/api/logins/batch')!;
   expect((batchCall.body as { login_ids: string[] }).login_ids).toEqual(['ml-kr', 'ml-win']);
+});
+
+test('does not merge multi-machine Gemini (agy) logins when account identity is missing', async () => {
+  const m1Login = own('box-1', 'gemini', { id: 'ml-1', account_label: null, tiers: { decide: { kind: 'content', text: '' } } });
+  const m2Login = own('box-2', 'gemini', { id: 'ml-2', account_label: null, tiers: { decide: { kind: 'content', text: '' } } });
+  const m1 = { ...nodeMachine('box-1', { connected: true }), logins: [m1Login] };
+  const m2 = { ...nodeMachine('box-2', { connected: true }), logins: [m2Login] };
+
+  await loginsApp({
+    hash: '#/accounts',
+    title: '账号',
+    read: () => accountsPage(),
+    readMachines: () => [m1, m2],
+  });
+
+  expect(screen.queryByRole('button', { name: '选择逻辑账号 Gemini' })).toBeNull();
+  expect(screen.getAllByText(/box-1/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/box-2/).length).toBeGreaterThan(0);
 });

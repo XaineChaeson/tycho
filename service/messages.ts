@@ -133,6 +133,8 @@ export interface ProjectRow {
   category: string | null;
   // 1 when pinned to the top of the project list.
   pinned: number;
+  // Ascending display order; newly created projects insert at the top (MIN(sort_order) - 10).
+  sort_order: number;
 }
 
 // What a project's messages and Tasks are held back by while it is put away: one condition,
@@ -758,7 +760,7 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
       return project;
     },
 
-    listProjects: (): ProjectRow[] => db.all<ProjectRow>('SELECT * FROM project ORDER BY rowid'),
+    listProjects: (): ProjectRow[] => db.all<ProjectRow>('SELECT * FROM project ORDER BY sort_order ASC, created_at DESC, rowid DESC'),
 
     // Whether a project is held back (§5): paused, or archived. A Task of no project, a
     // knowledge one, never is.

@@ -38,6 +38,10 @@ const scopes: Record<string, (row: string) => readonly string[]> = {
   project_files_cleanup: direct,
   work_cleanup: direct,
   im_group_binding: direct,
+  wiki_grant: direct,
+  wiki_proposal: direct,
+  cross_project_ref: (r) => [`SELECT ${r}.source_project_id`, `SELECT ${r}.target_project_id`],
+  task_contract: (r) => [`SELECT ${r}.project_id`, task(r, 'producer_task_id'), task(r, 'consumer_task_id')],
   change: (r) => [
     task(r, 'task_id'), run(r, 'run_id'), message(r, 'message_id'),
     `SELECT project_id FROM router_call WHERE id = ${r}.tool_call_id`,
@@ -45,7 +49,7 @@ const scopes: Record<string, (row: string) => readonly string[]> = {
   ],
   setting: () => [],
 };
-const serviceTables = new Set(['account', 'machine_login', 'machine_login_refusal', 'login_state', 'role', 'router_template', 'knowledge_client', 'front_desk', 'im_group_context']);
+const serviceTables = new Set(['account', 'machine_login', 'machine_login_refusal', 'login_state', 'role', 'router_template', 'knowledge_client', 'front_desk', 'im_group_context', 'wiki_vault', 'wiki_page']);
 
 function direct(row: string): readonly string[] {
   return [`SELECT ${row}.project_id`];

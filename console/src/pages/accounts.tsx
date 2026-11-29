@@ -1331,18 +1331,27 @@ export function AccountsPage() {
     [independentOwns],
   );
   const groupRows = useMemo<Extract<LoginRow, { kind: 'group' }>[]>(() => {
-    // Group machine-local logins by (executor, verified identity, effective route/provider) so two
-    // distinct emails OR two distinct channels (e.g. office LAN `lan-gw` vs paid `deepseek-official`)
-    // NEVER merge into one logical account.
+    // Only group machine-local logins when we have verified shared identity:
+    // 1. Server-confirmed `login_groups` (matching organizationId or quotaOwner), OR
+    // 2. Identical non-empty `account_label` (+ identical effective route).
+    // Never fall back to bare executor when `account_label` is empty (e.g. multiple agy machines
+    // signed into different Google accounts without email reported), otherwise distinct balances merge.
+    const serverGroupOf = new Map<string, string>();
+    for (let gi = 0; gi < (data?.login_groups ?? []).length; gi++) {
+      for (const id of data!.login_groups![gi]!) serverGroupOf.set(id, `lg:${gi}`);
+    }
     const buckets = new Map<string, { executor: string; identityLabel: string | null; planLabel: string | null; members: OwnMember[] }>();
     for (const member of independentOwns) {
+      const serverGroup = member.login.id ? serverGroupOf.get(member.login.id) : undefined;
       const idNorm = member.login.account_label?.trim().toLowerCase() || '';
       const routeNorm = normalizeRouteKey(effectiveRouteOfLogin({ routeLabel: member.login.route_label, tiers: member.login.tiers })) || '';
-      const suffix = [idNorm, routeNorm].filter(Boolean).join(':');
-      const bucketKey = suffix ? `${groupKey(member.login.executor)}:${suffix}` : groupKey(member.login.executor);
+      if (!serverGroup && !idNorm) continue;
+      const suffix = [serverGroup ?? idNorm, routeNorm].filter(Boolean).join(':');
+      const bucketKey = `${groupKey(member.login.executor)}:${suffix}`;
       const existing = buckets.get(bucketKey);
       if (existing) {
         existing.members.push(member);
+        if (!existing.identityLabel && member.login.account_label) existing.identityLabel = member.login.account_label;
         if (!existing.planLabel && member.login.plan_label) existing.planLabel = member.login.plan_label;
       } else {
         buckets.set(bucketKey, {
@@ -1367,7 +1376,7 @@ export function AccountsPage() {
       }
     }
     return groups;
-  }, [independentOwns]);
+  }, [independentOwns, data?.login_groups]);
   const allRows = useMemo<LoginRow[]>(() => [...accountRows, ...groupRows, ...ownRows], [accountRows, groupRows, ownRows]);
 
   // If a centralized account shares subscription quota with a machine login, surface the freshest

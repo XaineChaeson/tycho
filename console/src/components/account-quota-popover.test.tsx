@@ -240,7 +240,7 @@ test('aggregates multi-machine local authorizations into one logical entry and r
             host: 'kr',
             note: null,
             node: { connected: true, node_id: 'n-kr', platform: 'linux', joined_at: null, last_seen_at: null, reported_runs: 0, reported_unknown: 0, source: null, ephemeral: false, scope: null, ends: null, executors: null, release: null },
-            logins: [{ id: 'ml-kr-gem', name: 'kr/gemini', kind: 'machine', machine: 'kr', executor: 'gemini', configured: true, signed_in: true, can_route: true, router_reason: null, tiers: {}, permission_mode: null, timeout_ms: null, max_runs: null, status: { active_runs: 0, max_runs: 2, rest: null, usage: [] }, queued_tasks: 0, refused: false, usable_here: true }],
+            logins: [{ id: 'ml-kr-gem', name: 'kr/gemini', kind: 'machine', machine: 'kr', executor: 'gemini', account_label: 'team@gmail.com', configured: true, signed_in: true, can_route: true, router_reason: null, tiers: {}, permission_mode: null, timeout_ms: null, max_runs: null, status: { active_runs: 0, max_runs: 2, rest: null, usage: [] }, queued_tasks: 0, refused: false, usable_here: true }],
           },
           {
             id: 'DP-DM',
@@ -248,7 +248,7 @@ test('aggregates multi-machine local authorizations into one logical entry and r
             host: 'DP-DM',
             note: null,
             node: { connected: true, node_id: 'n-win', platform: 'win32', joined_at: null, last_seen_at: null, reported_runs: 0, reported_unknown: 0, source: null, ephemeral: false, scope: null, ends: null, executors: null, release: null },
-            logins: [{ id: 'ml-win-gem', name: 'DP-DM/gemini', kind: 'machine', machine: 'DP-DM', executor: 'gemini', configured: true, signed_in: true, can_route: true, router_reason: null, tiers: {}, permission_mode: null, timeout_ms: null, max_runs: null, status: { active_runs: 0, max_runs: 2, rest: null, usage: [] }, queued_tasks: 0, refused: false, usable_here: true }],
+            logins: [{ id: 'ml-win-gem', name: 'DP-DM/gemini', kind: 'machine', machine: 'DP-DM', executor: 'gemini', account_label: 'team@gmail.com', configured: true, signed_in: true, can_route: true, router_reason: null, tiers: {}, permission_mode: null, timeout_ms: null, max_runs: null, status: { active_runs: 0, max_runs: 2, rest: null, usage: [] }, queued_tasks: 0, refused: false, usable_here: true }],
           },
         ],
         invites: [],
@@ -262,6 +262,39 @@ test('aggregates multi-machine local authorizations into one logical entry and r
   const popover = await screen.findByRole('dialog', { name: '账号与额度' });
   expect(within(popover).getByText('网关额度')).toBeInTheDocument();
   expect(within(popover).getByText('$75.00/$100')).toBeInTheDocument();
-  expect(within(popover).getByText('Gemini（2 台机器）')).toBeInTheDocument();
+  expect(within(popover).getByText(/Gemini（2 台机器）/)).toBeInTheDocument();
   expect(within(popover).getByText(/近 5h 60\.0k \(3 轮\) · 24h 150\.0k/)).toBeInTheDocument();
+});
+
+test('keeps multiple unverified or distinct agy (gemini) accounts separate in popover with independent balances', async () => {
+  const now = new Date().toISOString();
+  const { user } = renderPopover((call) => {
+    if (call.method === 'GET' && call.path === '/api/accounts') {
+      return { accounts: [], executors: ['gemini'], permission_modes: {}, tier_forms: {}, credential_executors: [] };
+    }
+    if (call.method === 'GET' && call.path === '/api/machines') {
+      return {
+        machines: [
+          {
+            id: 'node-a', uid: 'u-a', host: 'node-a', note: null,
+            node: { connected: true, node_id: 'n-a', platform: 'linux', joined_at: null, last_seen_at: null, reported_runs: 0, reported_unknown: 0, source: null, ephemeral: false, scope: null, ends: null, executors: null, release: null },
+            logins: [{ id: 'ml-a', name: 'node-a/gemini', kind: 'machine', machine: 'node-a', executor: 'gemini', account_label: null, configured: true, signed_in: true, can_route: true, router_reason: null, tiers: {}, permission_mode: null, timeout_ms: null, max_runs: null, status: { active_runs: 0, max_runs: 2, rest: null, usage: [{ window: 'five_hour', used: 0.1, resets_at: null, at: now }] }, queued_tasks: 0, refused: false, usable_here: true }],
+          },
+          {
+            id: 'node-b', uid: 'u-b', host: 'node-b', note: null,
+            node: { connected: true, node_id: 'n-b', platform: 'linux', joined_at: null, last_seen_at: null, reported_runs: 0, reported_unknown: 0, source: null, ephemeral: false, scope: null, ends: null, executors: null, release: null },
+            logins: [{ id: 'ml-b', name: 'node-b/gemini', kind: 'machine', machine: 'node-b', executor: 'gemini', account_label: null, configured: true, signed_in: true, can_route: true, router_reason: null, tiers: {}, permission_mode: null, timeout_ms: null, max_runs: null, status: { active_runs: 0, max_runs: 2, rest: null, usage: [{ window: 'five_hour', used: 0.7, resets_at: null, at: now }] }, queued_tasks: 0, refused: false, usable_here: true }],
+          },
+        ],
+        invites: [],
+      };
+    }
+    return undefined;
+  });
+
+  const trigger = await screen.findByRole('button', { name: /Gemini\(2\) 30%/ });
+  await user.click(trigger);
+  const popover = await screen.findByRole('dialog', { name: '账号与额度' });
+  expect(within(popover).getByText('剩 90%')).toBeInTheDocument();
+  expect(within(popover).getByText('剩 30%')).toBeInTheDocument();
 });

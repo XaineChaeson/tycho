@@ -39,11 +39,17 @@ interface UpgradePlan {
   // The data directory the release acts on: the network the manager starts it in carries
   // no environment.
   dataDir: string;
+  // Explicitly confirmed by the owner in Console after a pre-upgrade ledger backup: permits
+  // automatic switch even when the target release advances SCHEMA_VERSION forward.
+  allowLedgerMigration?: boolean;
 }
 
 // What the upgrade command is asked to do, as the words of a command line.
-export function upgradeArgs({ packageFile, version, sha256 }: UpgradePlan): string[] {
-  return ['update', '--from', packageFile, '--expect-version', version, '--expect-sha256', sha256, '--automatic'];
+export function upgradeArgs({ packageFile, version, sha256, allowLedgerMigration }: UpgradePlan): string[] {
+  return [
+    'update', '--from', packageFile, '--expect-version', version, '--expect-sha256', sha256, '--automatic',
+    ...(allowLedgerMigration === true ? ['--allow-ledger-migration'] : []),
+  ];
 }
 
 // Null once it is started; otherwise why it was not. The line says how it was started:
