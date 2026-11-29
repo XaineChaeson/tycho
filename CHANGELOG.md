@@ -6,7 +6,7 @@ All notable changes to Tycho are documented in this file.
 > - **Host & Node Server releases** use `v<major>.<minor>.<commit-count>` tags (e.g., `v0.2.1`).
 > - **Desktop thin-shell releases** use independent `app-v<semver>` tags (e.g., `app-v0.2.0`), because all console UI is served live from your Tycho host.
 
-## [0.2.26] - 2026-11-29
+## [0.2.27] - 2026-11-29
 
 ### Highlights (Host One-Click Safe Upgrade, Project Ordering & Drag Reorder, Instant Force Delete, Multi-Account Quota Separation — Ledger 53)
 - **Host Automatic Update Check & Console Safe One-Click Upgrade**:

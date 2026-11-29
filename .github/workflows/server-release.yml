@@ -62,7 +62,7 @@ jobs:
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
           if [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
             expected_ver="${GITHUB_REF_NAME#v}"
-            actual_ver=$(tar -xOf "$archive" release.json | node -e "console.log(JSON.parse(require('node:fs').readFileSync(0,'utf8')).version)")
+            actual_ver=$(tar -xOf "$archive" package.json | node -e "console.log(JSON.parse(require('node:fs').readFileSync(0,'utf8')).version)")
             if [ "$actual_ver" != "$expected_ver" ]; then
               echo "Version mismatch: tag=${expected_ver}, archive=${actual_ver}" >&2
               exit 1
