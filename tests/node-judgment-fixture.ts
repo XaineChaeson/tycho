@@ -43,7 +43,7 @@ import { writeOrigin } from '../node/cli.ts';
 import type { RunBox } from '../node/runbox.ts';
 import { boxOf, readExit, readWatchEvidence, readWorkerEvidence } from '../node/runbox.ts';
 import { isAlive } from '../service/lock.ts';
-import { CONSOLE_DIST, content, seed, testCredentialRef, writeTokenFile, uidsOf } from './helpers.ts';
+import { CONSOLE_DIST, content, seed, signedInEverywhere, testCredentialRef, writeTokenFile, uidsOf } from './helpers.ts';
 
 const FAKE = join(import.meta.dirname, 'fake-executor.mjs');
 const CLI = join(import.meta.dirname, '..', 'cli', 'main.ts');
@@ -66,11 +66,13 @@ function workerAdapter(plan: WorkerPlan): Adapter {
     ...(plan.waitFile === undefined ? {} : { TYCHO_FAKE_WAIT_FILE: plan.waitFile }),
   };
   return {
-    // No question about the token: these machines report no executor called stub, so the
-    // answer never comes and the round waits for it (tests/node-credential-probe.test.ts is
-    // where the question is tested).
+    // No question about the token or real CLI presence: these machines report no executor called
+    // stub, so continuation does not depend on whether `claude` happens to be installed on the
+    // host running the test suite (tests/node-credential-probe.test.ts covers real probes).
     ...claudeAdapter,
     credentialCheck: undefined,
+    listModels: undefined,
+    quotaRead: undefined,
     launch: () => ({ argv: [process.execPath, FAKE], env }),
     resume: () => ({ argv: [process.execPath, FAKE], env }),
   };
@@ -206,6 +208,9 @@ export async function bench(
       port: askedPort,
       consoleDir: CONSOLE_DIST,
       adapters: { claude: workerAdapter(plan) },
+      // Node judgment tests exercise disconnect/lost/continuation over real node clients, not
+      // real CLI installation probes on the test host (CI runners do not have `claude` installed).
+      reportedExecutors: signedInEverywhere(['claude']),
       dispatchIntervalMs: 20,
       watchIntervalMs: 20,
       outboxIntervalMs: 50,
