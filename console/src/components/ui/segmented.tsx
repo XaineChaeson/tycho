@@ -14,20 +14,24 @@ function Segmented<T extends string>({ label, value, options, onChange, disabled
   const name = useId();
   return (
     <div role="radiogroup" aria-label={label} data-slot="segmented" className={cn('inline-flex max-w-full flex-wrap gap-0.5 rounded-lg bg-hover p-0.5', className)}>
-      {options.map((option) => (
-        <label
-          key={option.value}
-          title={option.title}
-          className={cn(
-            'flex min-h-[calc(var(--hit)-4px)] cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-sm transition-colors duration-100',
-            'has-focus-visible:outline-2 has-focus-visible:outline-offset-1 has-focus-visible:outline-ring has-disabled:cursor-not-allowed',
-            value === option.value ? 'bg-raised font-medium text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
-          )}
-        >
-          <input type="radio" className="sr-only" name={name} value={option.value} checked={value === option.value} disabled={disabled} onChange={() => onChange(option.value)} />
-          {option.label}
-        </label>
-      ))}
+      {options.map((option, index) => {
+        const inputId = `${name}-${index}`;
+        return (
+          <label
+            key={option.value}
+            htmlFor={inputId}
+            title={option.title}
+            className={cn(
+              'relative flex min-h-[calc(var(--hit)-4px)] cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-sm transition-colors duration-100',
+              'has-focus-visible:outline-2 has-focus-visible:outline-offset-1 has-focus-visible:outline-ring has-disabled:cursor-not-allowed',
+              value === option.value ? 'bg-raised font-medium text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            <input id={inputId} type="radio" className="sr-only top-0 left-0" name={name} value={option.value} checked={value === option.value} disabled={disabled} onChange={() => onChange(option.value)} />
+            {option.label}
+          </label>
+        );
+      })}
     </div>
   );
 }

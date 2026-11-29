@@ -64,9 +64,11 @@ const EXECUTOR_ACCOUNT_NAMES: Record<string, string> = {
   claude: 'Claude',
 };
 
-function accountKeyOf(cell: Cell, names?: UsageNames): string {
+function accountKeyOf(cell: Cell, names?: UsageNames, aliasToPrimary?: ReadonlyMap<string, string>): string {
   const id = cell.login_id;
   if (!id) return '@host';
+  const primary = aliasToPrimary?.get(id);
+  if (primary) return primary;
   const rawName = names?.logins[id];
   // Machine logins are named `<machine>/<executor>`: group them into one logical account per executor.
   if (rawName && rawName.includes('/')) {
@@ -76,12 +78,12 @@ function accountKeyOf(cell: Cell, names?: UsageNames): string {
   return id;
 }
 
-export function keyOf(cell: Cell, dimension: Dimension, names?: UsageNames): string {
+export function keyOf(cell: Cell, dimension: Dimension, names?: UsageNames, aliasToPrimary?: ReadonlyMap<string, string>): string {
   switch (dimension) {
     case 'project':
       return cell.source === 'quota' ? '@quota' : cell.project_dropped ? '@deleted' : cell.project_id ?? '@none';
     case 'account':
-      return accountKeyOf(cell, names);
+      return accountKeyOf(cell, names, aliasToPrimary);
     case 'role':
       return cell.source === 'run' ? cell.role_id ?? '@none' : `@${cell.source}`;
     case 'tier':
@@ -140,7 +142,7 @@ export interface Summary {
   groups: Group[];
 }
 
-export function summarize(report: UsageReport, dimension: Dimension, metric: Metric): Summary {
+export function summarize(report: UsageReport, dimension: Dimension, metric: Metric, aliasToPrimary?: ReadonlyMap<string, string>): Summary {
   const groups = new Map<string, Group>();
   const groupOf = (key: string): Group => {
     let held = groups.get(key);
@@ -151,13 +153,13 @@ export function summarize(report: UsageReport, dimension: Dimension, metric: Met
     return held;
   };
   for (const cell of report.usage) {
-    const group = groupOf(keyOf(cell, dimension, report.names));
+    const group = groupOf(keyOf(cell, dimension, report.names, aliasToPrimary));
     Object.assign(group, add(group, cell));
     if (dimension === 'model') group.units += cell.units;
   }
   if (dimension !== 'model') {
     for (const cell of report.units) {
-      const group = groupOf(keyOf(cell, dimension, report.names));
+      const group = groupOf(keyOf(cell, dimension, report.names, aliasToPrimary));
       group.units += cell.units;
       group.without_usage += cell.without_usage;
       group.duration_ms = (group.duration_ms ?? 0) + cell.duration_ms;
@@ -186,13 +188,13 @@ export interface Day {
   total: number;
 }
 
-export function daysOf(report: UsageReport, days: readonly string[], dimension: Dimension, metric: Metric, drawn: readonly string[]): Day[] {
+export function daysOf(report: UsageReport, days: readonly string[], dimension: Dimension, metric: Metric, drawn: readonly string[], aliasToPrimary?: ReadonlyMap<string, string>): Day[] {
   const shown = new Set(drawn);
   const byDay = new Map<string, Map<string, number>>(days.map((day) => [day, new Map()]));
   for (const cell of report.usage) {
     const held = byDay.get(cell.day);
     if (!held) continue;
-    const key = keyOf(cell, dimension, report.names);
+    const key = keyOf(cell, dimension, report.names, aliasToPrimary);
     const into = shown.has(key) ? key : '@other';
     held.set(into, (held.get(into) ?? 0) + metricOf(cell, metric));
   }

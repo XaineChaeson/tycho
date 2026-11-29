@@ -7,10 +7,11 @@
 // that `agy` does not enforce.
 import './guard.ts';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { geminiAdapter, readGeminiSignIn } from '../adapters/gemini.ts';
+import { geminiAdapter, readGeminiLocalIdentity, readGeminiSignIn } from '../adapters/gemini.ts';
 import type { NormalizedEvent, Turn } from '../adapters/types.ts';
 
 const DIR = join(import.meta.dirname, 'fixtures', 'gemini', '1.5.9-win');
@@ -315,4 +316,40 @@ test('readGeminiSignIn extracts Google OAuth URL only after paste prompt appears
   assert.equal(readGeminiSignIn(''), undefined);
   assert.equal(readGeminiSignIn('Error: unknown flag --login\n'), undefined);
   assert.doesNotThrow(() => readGeminiSignIn(undefined as unknown as string));
+});
+
+test('readGeminiLocalIdentity extracts masked email and one-way quotaOwner from agy local oauth metadata', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-gemini-id-'));
+  try {
+    const cliDir = join(dir, 'antigravity-cli');
+    mkdirSync(cliDir, { recursive: true });
+    writeFileSync(join(cliDir, 'antigravity-oauth-token'), JSON.stringify({
+      token: { access_token: 'secret-access-token', refresh_token: 'secret-refresh' },
+      auth_method: 'personal',
+      id_token_email: 'Alice.Smith@Gmail.com',
+    }));
+    const id1 = readGeminiLocalIdentity({ GEMINI_HOME: dir });
+    assert.ok(id1);
+    assert.equal(id1.accountLabel, 'Alice.Smith@g***.com');
+    assert.match(id1.quotaOwner ?? '', /^v1:[0-9a-f]{64}$/);
+    assert.ok(!JSON.stringify(id1).includes('secret-access-token'));
+    assert.ok(!JSON.stringify(id1).toLowerCase().includes('alice.smith@gmail.com'));
+
+    // Same email with different casing yields the exact same quotaOwner hash; JWT id_token fallback works too.
+    const jwtPayload = Buffer.from(JSON.stringify({ email: 'alice.smith@gmail.com' }), 'utf8').toString('base64url');
+    writeFileSync(join(cliDir, 'antigravity-oauth-token'), JSON.stringify({
+      token: { id_token: `hdr.${jwtPayload}.sig` },
+    }));
+    const id2 = readGeminiLocalIdentity({ GEMINI_HOME: dir });
+    assert.equal(id2?.quotaOwner, id1.quotaOwner);
+
+    // Fallback to google_accounts.json when oauth token file is absent.
+    rmSync(join(cliDir, 'antigravity-oauth-token'));
+    writeFileSync(join(dir, 'google_accounts.json'), JSON.stringify({ active: 'bob@example.com' }));
+    const id3 = readGeminiLocalIdentity({ GEMINI_HOME: dir });
+    assert.equal(id3?.accountLabel, 'bob@e***.com');
+    assert.notEqual(id3?.quotaOwner, id1.quotaOwner);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

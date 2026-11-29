@@ -3,9 +3,11 @@
 //   1) Local API keys never leave the machine; only normalized quota/balance windows travel to the host.
 //   2) LAN-only gateways (such as an internal New-API/One-API gateway configured in `cordis.patch.yml`)
 //      are reachable directly from the workstation even when the Tycho host runs in the cloud.
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { accountLabelOf, type ExecutorIdentity } from '../shared/logins.ts';
 import type { QuotaReading, QuotaWindow } from './types.ts';
 
 const DEEPSEEK_BALANCE_URL = 'https://api.deepseek.com/user/balance';
@@ -431,4 +433,63 @@ export async function readDshMachineQuota(ctx: DshMachineQuotaContext): Promise<
     clearTimeout(timer);
     ctx.signal?.removeEventListener('abort', onParentAbort);
   }
+}
+
+// Derive a one-way cryptographic `quotaOwner` for the machine's active DSH route/credential so
+// multiple workstations pointing at the same gateway/API key or DeepSeek account collapse into
+// one logical account without ever transmitting any secret off the machine.
+export function readDshLocalIdentity(env: NodeJS.ProcessEnv = process.env): ExecutorIdentity | undefined {
+  const home = env.USERPROFILE?.trim() || env.HOME?.trim() || homedir();
+  const dshHome = env.DSH_HOME?.trim() || join(home, '.dsh');
+  const credYaml = readTextIfExists(join(dshHome, '.credentials.yaml'));
+  const refs = credYaml ? parseDshCredentialRefs(credYaml) : {};
+  const platformGrant = credYaml ? parseDshPlatformGrant(credYaml) : null;
+  const resolveSecret = (keyName: string | undefined, inline?: string): string | undefined => {
+    if (inline && inline.trim() !== '') return inline.trim();
+    if (!keyName) return undefined;
+    const fromEnv = env[keyName]?.trim();
+    if (fromEnv) return fromEnv;
+    const fromRefs = refs[keyName]?.trim();
+    return fromRefs || undefined;
+  };
+  const headlessYaml = readTextIfExists(join(dshHome, 'profiles', 'headless', 'cordis.patch.yml'));
+  const desktopYaml = readTextIfExists(join(dshHome, 'profiles', 'desktop', 'cordis.patch.yml'));
+  const profile = headlessYaml
+    ? parseDshProfilePatch(headlessYaml)
+    : desktopYaml
+      ? parseDshProfilePatch(desktopYaml)
+      : { defaultProvider: null, officialDisabled: false, providers: [] };
+
+  const routeLabel = accountLabelOf(profile.defaultProvider) ?? undefined;
+  const activeCustom = profile.defaultProvider
+    ? profile.providers.find((p) => p.id === profile.defaultProvider)
+    : undefined;
+
+  let fingerprintSource: string | undefined;
+  if (activeCustom) {
+    const origin = gatewayOriginOf(activeCustom.baseURL);
+    const token = resolveSecret(activeCustom.apiKeyEnv, activeCustom.apiKey);
+    if (origin && token) fingerprintSource = `dsh-gw\0${origin}\0${token}`;
+  } else {
+    const officialKey = resolveSecret('DEEPSEEK_API_KEY');
+    if (platformGrant) {
+      fingerprintSource = `dsh-platform\0${platformGrant.issuer}\0${platformGrant.token}`;
+    } else if (officialKey) {
+      fingerprintSource = `dsh-api\0${officialKey}`;
+    } else if (profile.providers.length === 1) {
+      const only = profile.providers[0]!;
+      const origin = gatewayOriginOf(only.baseURL);
+      const token = resolveSecret(only.apiKeyEnv, only.apiKey);
+      if (origin && token) fingerprintSource = `dsh-gw\0${origin}\0${token}`;
+    }
+  }
+
+  const quotaOwner = fingerprintSource
+    ? `v1:${createHash('sha256').update(fingerprintSource).digest('hex')}`
+    : undefined;
+  if (!quotaOwner && !routeLabel) return undefined;
+  return {
+    ...(routeLabel ? { routeLabel } : {}),
+    ...(quotaOwner ? { quotaOwner } : {}),
+  };
 }

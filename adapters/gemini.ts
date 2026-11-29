@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { emailAccountLabel, maskEmailIdentity, planLabelOf, type ExecutorIdentity } from '../shared/logins.ts';
 import { GEMINI_SETTINGS_JSON } from '../shared/tier-form.ts';
 import { geminiBaseUrl, geminiProvider, parseGeminiModelsListing } from './gemini-provider.ts';
@@ -494,6 +497,78 @@ function createGeminiResultReader(limits?: ResultLimits): ResultReader {
   }, limits);
 }
 
+const EMAIL_RE = /^[a-z0-9.!#$%&'*+\-/=?^_`{|}~]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
+
+function geminiEmailIdentity(rawEmail: unknown, planLabel?: string): ExecutorIdentity {
+  const emailStr = typeof rawEmail === 'string' ? rawEmail.trim() : '';
+  const normEmail = emailStr.toLowerCase();
+  const validEmail = EMAIL_RE.test(normEmail);
+  const accountLabel = validEmail ? (maskEmailIdentity(emailStr) ?? emailAccountLabel(emailStr)) : undefined;
+  const quotaOwner = validEmail
+    ? `v1:${createHash('sha256').update(normEmail).digest('hex')}`
+    : undefined;
+  return {
+    ...(accountLabel ? { accountLabel } : {}),
+    ...(planLabel ? { planLabel } : {}),
+    ...(quotaOwner ? { quotaOwner } : {}),
+  };
+}
+
+function jwtEmailClaim(jwt: unknown): string | undefined {
+  if (typeof jwt !== 'string') return undefined;
+  const parts = jwt.split('.');
+  if (parts.length !== 3 || !parts[1]) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    return isObj(parsed) ? str(parsed.email) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Read non-secret Google account identity from local `agy` / Gemini CLI auth metadata on this machine.
+// Only the masked display label and one-way SHA-256 `quotaOwner` ever leave the node — never raw tokens or emails.
+export function readGeminiLocalIdentity(env: NodeJS.ProcessEnv = process.env): ExecutorIdentity | undefined {
+  const home = env.USERPROFILE?.trim() || env.HOME?.trim() || homedir();
+  const geminiHome = env.GEMINI_HOME?.trim() || join(home, '.gemini');
+  const tokenCandidates = [
+    join(geminiHome, 'antigravity-cli', 'antigravity-oauth-token'),
+    join(geminiHome, 'antigravity', 'antigravity-oauth-token'),
+  ];
+  for (const candidate of tokenCandidates) {
+    try {
+      if (!existsSync(candidate)) continue;
+      const parsed = parseJsonObject(readFileSync(candidate, 'utf8'));
+      if (!parsed) continue;
+      const tokenObj = isObj(parsed.token) ? parsed.token : undefined;
+      const email = str(parsed.id_token_email)
+        ?? str(parsed.email)
+        ?? jwtEmailClaim(tokenObj?.id_token)
+        ?? jwtEmailClaim(parsed.id_token);
+      if (email) {
+        const identity = geminiEmailIdentity(email);
+        if (identity.accountLabel || identity.quotaOwner) return identity;
+      }
+    } catch {
+      // Ignore unreadable or non-JSON credential files.
+    }
+  }
+  const accountsFile = join(geminiHome, 'google_accounts.json');
+  try {
+    if (existsSync(accountsFile)) {
+      const parsed = parseJsonObject(readFileSync(accountsFile, 'utf8'));
+      const active = str(parsed?.active);
+      if (active) {
+        const identity = geminiEmailIdentity(active);
+        if (identity.accountLabel || identity.quotaOwner) return identity;
+      }
+    }
+  } catch {
+    // Ignore unreadable fallback file.
+  }
+  return undefined;
+}
+
 // Parse the official ACP `authenticate` JSON-RPC response (`agy acp`), which exposes
 // `_meta.antigravity.tier.name` (e.g. "Google AI Ultra") and may carry user email in future releases.
 export function parseGeminiAcpIdentity(line: string): ExecutorIdentity {
@@ -506,16 +581,7 @@ export function parseGeminiAcpIdentity(line: string): ExecutorIdentity {
   const rawPlan = str(tier?.name) ?? str(tier?.id);
   const planLabel = rawPlan ? planLabelOf(rawPlan) : undefined;
   const rawEmail = str(agyMeta?.email) ?? str(result.email) ?? (isObj(result.user) ? str(result.user.email) : undefined);
-  const accountLabel = rawEmail ? (maskEmailIdentity(rawEmail) ?? emailAccountLabel(rawEmail)) : undefined;
-  const normEmail = rawEmail?.trim().toLowerCase() ?? '';
-  const quotaOwner = /^[a-z0-9.!#$%&'*+\-/=?^_`{|}~]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(normEmail)
-    ? `v1:${createHash('sha256').update(normEmail).digest('hex')}`
-    : undefined;
-  return {
-    ...(accountLabel ? { accountLabel } : {}),
-    ...(planLabel ? { planLabel } : {}),
-    ...(quotaOwner ? { quotaOwner } : {}),
-  };
+  return geminiEmailIdentity(rawEmail, planLabel);
 }
 
 export const geminiAdapter: Adapter = {
@@ -543,6 +609,7 @@ export const geminiAdapter: Adapter = {
     ],
     parse: parseGeminiAcpIdentity,
   },
+  localIdentity: readGeminiLocalIdentity,
   installs: INSTALL_PLACES,
   resumable: true,
   canRoute: true,

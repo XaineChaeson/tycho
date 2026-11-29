@@ -5,6 +5,20 @@ All notable changes to Tycho are documented in this file.
 > **Versioning note**:
 > - **Unified Mainline Releases** use a single `v<major>.<minor>.<patch>` tag stream (e.g., `v0.2.29`), bundling both the Host/Node Server archive (`tycho.tar.gz`) and all cross-platform Desktop Thin-Shell installers. When `desktop/` is unchanged, CI verifies and carries forward the existing Desktop binaries transparently without triggering unnecessary desktop reinstall prompts.
 
+## [0.2.31] - 2026-11-30
+
+### Highlights (Usage Page White-Screen Fix, Full Page Audit & Account-Level Quota Grouping)
+- **Root-Cause Fix for White-Screen on Spend (`消耗`) & Global Segmented Controls**:
+  - Fixed a subtle layout bug where `<input type="radio" className="sr-only">` inside `Segmented` (`console/src/components/ui/segmented.tsx`) lacked a `relative` containing block on `<label>` and `[data-scroll]` (`console/src/components/page-scroll.tsx`), allowing focus to target `y > 1200px` inside `<main className="overflow-hidden">` (`console/src/components/shell.tsx`) and programmatically scroll `<main>` past the entire page into an unrecoverable white void.
+  - Applied triple defense-in-depth: pinned every `Segmented` radio input at `top-0 left-0` inside a `relative` `<label htmlFor={id}>`, added `relative` to `PageScroll` and all `sr-only` file-input wrappers, and switched `<main>` to `overflow-clip` so `<main>` can never become a programmatic scroll container.
+- **Full Usage Page (`#/usage`) Stability & UX Polish**:
+  - Kept the previous window's Spend report (`placeholderData: keepPreviousData`) and Competence panel (`console/src/components/competence-panel.tsx`) rendered at subtle reduced opacity while switching `7 天` / `30 天` / `90 天`, eliminating layout collapse and scroll jumps during network fetches.
+  - Replaced the empty `$1` blank chart when clicking `标价折算` on unpriced executors (Codex / dsh / Gemini) with a clear explanation card and one-click「切回 Token 视图」action; reset chart hover bounds on range/metric switches, prevented x-axis tick collisions, and enabled keyboard-focusable horizontal scroll wrappers on tables.
+  - Rolled server-verified alias machine logins cleanly into their primary account under `按账号` spend view and eliminated duplicate「已合并 N 处同订阅登录」clutter beneath merged multi-machine account cards.
+- **Account-Level Quota Grouping for `agy` (`gemini`) & `dsh` (Zero Per-Machine Noise, Distinct Accounts Preserved)**:
+  - Added local non-secret identity extraction (`Adapter.localIdentity`) for `gemini` (`adapters/gemini.ts`: masked email + one-way SHA-256 `quotaOwner` from `~/.gemini/antigravity-cli/antigravity-oauth-token` / `google_accounts.json`) and `dsh` (`adapters/dsh-machine-quota.ts`: one-way SHA-256 `quotaOwner` per active route/credential), wired into `node/executors.ts` and merged cleanly with `identityTalk` (`planLabel`).
+  - Upgraded `service/http.ts` `groupLogins()` to 2-pass account grouping: Pass 1 groups by verified `organizationId` / `quotaOwner` / `accountLabel+routeLabel` (hard invariant: distinct explicit accounts never merge); Pass 2 bridges unlabeled OS-keyring-locked or offline machines (e.g. Windows `agy` DPAPI) via exact non-expired rolling quota-cycle `resets_at` second + route + non-conflicting plan, while keeping accounts with different reset cycles or `resets_at: null` strictly separate.
+
 ## [0.2.30] - 2026-11-30
 
 ### Highlights (Legacy Desktop Client Seamless Upgrade Bridge via Host `/api/desktop/latest`)

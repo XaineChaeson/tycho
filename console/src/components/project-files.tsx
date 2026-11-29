@@ -320,7 +320,7 @@ export function ProjectFilesPanel({
         {/* Upload bar */}
         <div
           className={cn(
-            'flex items-center justify-between gap-2 border border-dashed border-border-strong bg-muted/40',
+            'relative flex items-center justify-between gap-2 border border-dashed border-border-strong bg-muted/40',
             compact ? 'rounded-lg px-2.5 py-2' : 'flex-wrap rounded-xl px-3.5 py-2.5',
           )}
         >
@@ -342,7 +342,7 @@ export function ProjectFilesPanel({
             ref={fileInputRef}
             type="file"
             multiple
-            className="sr-only"
+            className="sr-only top-0 left-0"
             aria-label={t('proj.files.selectFilesAria')}
             onChange={onInputChange}
           />

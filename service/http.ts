@@ -2059,13 +2059,44 @@ export function createHttp(options: HttpOptions) {
       ...(quota?.absent === true ? { limited: '这次没有读到额度窗口，留着上次的读数' } : {}),
     };
   };
-  const groupLogins = <T extends { login_id: string; executor: string; machine: string | null }>(rows: T[]): T[][] => {
-    // Only merge logins when we have positive verified proof they belong to the same account:
-    // 1. Confirmed organizationId or quotaOwner (from machine/provider identity probe), OR
-    // 2. Identical non-empty accountLabel + identical routeLabel across machine logins.
-    // Never merge logins with empty/unknown identity (e.g. multiple agy machines without email),
-    // otherwise distinct accounts collapse into one balance.
-    const matchKey = (row: T): string | undefined => {
+  const normalizeResetSecond = (raw: string | null | undefined, now: number): string | null => {
+    if (typeof raw !== 'string' || raw.trim() === '') return null;
+    const ms = Date.parse(raw);
+    if (!Number.isFinite(ms) || ms <= 86_400_000 || ms <= now) return null;
+    return new Date(Math.floor(ms / 1000) * 1000).toISOString();
+  };
+  const isBalanceQuotaWindow = (win: string): boolean =>
+    win.startsWith('balance:')
+    || win.startsWith('bonus_balance:')
+    || win.startsWith('api_balance:')
+    || win.startsWith('gateway_');
+  const quotaCycleFingerprint = (
+    row: { login_id: string; executor: string },
+    now: number,
+  ): { key: string; plan: string | null } | undefined => {
+    const state = ledger.loginState(row.login_id);
+    const usage = state.usage ?? [];
+    const sevenDay = usage.find((w) => w.window === 'seven_day' && !isBalanceQuotaWindow(w.window));
+    const fiveHour = usage.find((w) => w.window === 'five_hour' && !isBalanceQuotaWindow(w.window));
+    const reset7 = normalizeResetSecond(sevenDay?.resets_at, now);
+    const reset5 = normalizeResetSecond(fiveHour?.resets_at, now);
+    const anchor = reset7 ? `7d:${reset7}` : reset5 ? `5h:${reset5}` : null;
+    if (!anchor) return undefined;
+    const route = state.identity.routeLabel?.trim().toLowerCase() ?? '';
+    const plan = state.identity.planLabel?.trim().toLowerCase() || null;
+    return { key: JSON.stringify([row.executor.toLowerCase(), route, anchor]), plan };
+  };
+  const groupLogins = <T extends { login_id: string; executor: string; machine: string | null }>(rows: T[], now: number = (options.now ?? Date.now)()): T[][] => {
+    // Two-pass account grouping:
+    // Pass 1 (explicit verified identity — hard invariant: two distinct explicit identities NEVER merge):
+    //   1. Confirmed organizationId or quotaOwner (from machine/provider identity probe), OR
+    //   2. Identical non-empty accountLabel + identical routeLabel across machine logins.
+    // Pass 2 (rolling quota-cycle fingerprint bridge for OSes where local credentials are OS-keyring locked,
+    //   e.g. Windows agy DPAPI or offline nodes):
+    //   An unlabeled machine login whose active rolling window (`seven_day` / `five_hour`) has the exact same
+    //   non-expired reset second + route + non-conflicting plan bridges into the uniquely matching account group.
+    //   Unlabeled logins with `resets_at: null`, wallet-only balances, or differing reset timestamps stay strictly separate.
+    const explicitKey = (row: T): string | undefined => {
       const identity = ledger.loginState(row.login_id).identity;
       const organization = organizationIdOf(identity.organizationId);
       if (organization !== undefined) return JSON.stringify([row.executor, 'org', organization]);
@@ -2079,16 +2110,82 @@ export function createHttp(options: HttpOptions) {
       }
       return undefined;
     };
-    const personal = new Set(rows.filter((row) => row.machine !== null).map(matchKey));
-    const groups = new Map<string, T[]>();
+    const personal = new Set(rows.filter((row) => row.machine !== null).map(explicitKey));
+    const explicitGroups = new Map<string, { rows: T[]; isExplicit: boolean; plans: Set<string>; fps: Set<string> }>();
+    const unlabeledMachines: T[] = [];
+    const order: string[] = [];
+
+    const registerRow = (groupKey: string, row: T, isExplicit: boolean) => {
+      let bucket = explicitGroups.get(groupKey);
+      if (!bucket) {
+        bucket = { rows: [], isExplicit, plans: new Set(), fps: new Set() };
+        explicitGroups.set(groupKey, bucket);
+        order.push(groupKey);
+      }
+      bucket.rows.push(row);
+      const fp = quotaCycleFingerprint(row, now);
+      if (fp) {
+        bucket.fps.add(fp.key);
+        if (fp.plan) bucket.plans.add(fp.plan);
+      } else {
+        const plan = ledger.loginState(row.login_id).identity.planLabel?.trim().toLowerCase();
+        if (plan) bucket.plans.add(plan);
+      }
+    };
+
     for (const row of rows) {
-      const match = matchKey(row);
-      const key = match !== undefined && personal.has(match) ? match : row.login_id;
-      const held = groups.get(key);
-      if (held === undefined) groups.set(key, [row]);
-      else held.push(row);
+      const match = explicitKey(row);
+      if (match !== undefined) {
+        const key = personal.has(match) ? match : row.login_id;
+        registerRow(key, row, true);
+      } else if (row.machine === null) {
+        registerRow(row.login_id, row, false);
+      } else {
+        unlabeledMachines.push(row);
+      }
     }
-    return [...groups.values()];
+
+    const plansCompatible = (groupPlans: ReadonlySet<string>, candidatePlan: string | null): boolean => {
+      if (!candidatePlan || groupPlans.size === 0) return true;
+      return groupPlans.has(candidatePlan);
+    };
+
+    const unlabeledByFp = new Map<string, string>();
+    for (const row of unlabeledMachines) {
+      const fp = quotaCycleFingerprint(row, now);
+      if (!fp) {
+        registerRow(row.login_id, row, false);
+        continue;
+      }
+      // Try bridging into a uniquely matching explicit account group first.
+      const matchingExplicit: string[] = [];
+      for (const [key, bucket] of explicitGroups) {
+        if (!bucket.isExplicit) continue;
+        if (bucket.fps.has(fp.key) && plansCompatible(bucket.plans, fp.plan)) {
+          matchingExplicit.push(key);
+        }
+      }
+      if (matchingExplicit.length === 1) {
+        registerRow(matchingExplicit[0]!, row, true);
+        continue;
+      }
+      if (matchingExplicit.length > 1) {
+        // Ambiguous: fail closed and keep independent.
+        registerRow(row.login_id, row, false);
+        continue;
+      }
+      // No explicit group matches: group unlabeled machine logins sharing the exact same (fp.key, plan).
+      const fpBucketKey = `${fp.key}::${fp.plan ?? ''}`;
+      const existingKey = unlabeledByFp.get(fpBucketKey);
+      if (existingKey) {
+        registerRow(existingKey, row, false);
+      } else {
+        unlabeledByFp.set(fpBucketKey, row.login_id);
+        registerRow(row.login_id, row, false);
+      }
+    }
+
+    return order.map((key) => explicitGroups.get(key)!.rows);
   };
   // Every login the page shows, already in its group. The rows are raw (one login each) so that
   // the page can merge them and a refresh can pick the one member to ask.
@@ -2130,7 +2227,7 @@ export function createHttp(options: HttpOptions) {
         ...(telemetry ? { telemetry } : {}),
       });
     }
-    return groupLogins(rows);
+    return groupLogins(rows, now);
   };
 
   const refreshTarget = (members: QuotaLogin[]): QuotaLogin | undefined =>
@@ -2178,6 +2275,7 @@ export function createHttp(options: HttpOptions) {
       route_label: members.map((row) => row.route_label).find(Boolean) ?? null,
       status: {
         ...reader.status,
+        active_runs: members.reduce((sum, row) => sum + row.status.active_runs, 0),
         usage: latest.status.usage,
         rejected: members.every((row) => row.status.rejected === true),
       },

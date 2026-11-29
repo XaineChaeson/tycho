@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { readDshMachineQuota } from '../adapters/dsh-machine-quota.ts';
+import { readDshLocalIdentity, readDshMachineQuota } from '../adapters/dsh-machine-quota.ts';
 import { combineQuotaReaders, createDshQuotaReader } from '../service/dsh-quota.ts';
 import type { Account } from '../runner/snapshot.ts';
 
@@ -155,6 +155,17 @@ test('dsh machine quota probe reads ~/.dsh profile gateway (unlimited & budgeted
       { window: 'bonus_balance:CNY:5.50', used: 0, resets_at: null },
       { window: 'gateway_unlimited:custom_gw:$412.08', used: 0, resets_at: null },
     ]);
+
+    const idA = readDshLocalIdentity({ DSH_HOME: dir });
+    assert.equal(idA?.routeLabel, 'customgw');
+    assert.match(idA?.quotaOwner ?? '', /^v1:[0-9a-f]{64}$/);
+    assert.ok(!JSON.stringify(idA).includes('sk-gateway-live'));
+    assert.ok(!JSON.stringify(idA).includes('dsh-platform-grant-test'));
+
+    // Switching to another gateway API key yields a different quotaOwner.
+    const idB = readDshLocalIdentity({ DSH_HOME: dir, CUSTOMGW_API_KEY: 'sk-gateway-other' });
+    assert.equal(idB?.routeLabel, 'customgw');
+    assert.notEqual(idB?.quotaOwner, idA?.quotaOwner);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

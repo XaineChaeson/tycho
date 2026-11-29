@@ -54,7 +54,7 @@ export function PageScroll({ follow = false, opens = 'head', resetKey, className
     <div
       ref={ref}
       data-scroll=""
-      className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain', className)}
+      className={cn('relative min-h-0 flex-1 overflow-y-auto overscroll-contain', className)}
       onScroll={(event) => {
         const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
         atBottom.current = scrollHeight - scrollTop - clientHeight < NEAR_BOTTOM_PX;

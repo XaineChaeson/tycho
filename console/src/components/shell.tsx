@@ -963,7 +963,7 @@ export function Shell() {
       <MenuContext value={menuContext}>
         <main
           inert={menu || undefined}
-          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-background"
         >
           <Banner notes={notes} title={lastUpdate ? fullTime(lastUpdate) : ''} wecomError={Boolean(service?.channels?.wecom?.error)} />
           <ConsoleVersionNotice pageVersion={VERSION} serviceVersion={!stateFailed ? service?.version : undefined}

@@ -64,6 +64,7 @@ export interface ExecutorQuestion {
   // Identity projected from the machine's login-status answer, when it carries one.
   loginIdentity?: (stdout: string, stderr: string) => ExecutorIdentity;
   identityTalk?: NonNullable<Adapter['identityTalk']>;
+  localIdentity?: NonNullable<Adapter['localIdentity']>;
   // The executor's read-only way, whose probe is asked after the version; and the lowest
   // version its commands work on, below which nothing else is asked.
   readOnly?: Pick<ReadOnlyWay, 'layer' | 'probe'>;
@@ -103,6 +104,7 @@ export function questionsFrom(adapters: Record<string, Adapter>): ExecutorQuesti
       ...(adapter.loginStatus === undefined ? {} : { login: adapter.loginStatus }),
       ...(adapter.loginIdentity === undefined ? {} : { loginIdentity: adapter.loginIdentity }),
       ...(adapter.identityTalk === undefined ? {} : { identityTalk: adapter.identityTalk }),
+      ...(adapter.localIdentity === undefined ? {} : { localIdentity: adapter.localIdentity }),
       readOnly: adapter.readOnly === undefined
         ? { layer: 'contract' as const }
         : { layer: adapter.readOnly.layer, ...(adapter.readOnly.probe === undefined ? {} : { probe: adapter.readOnly.probe }) },
@@ -582,11 +584,36 @@ export async function probeExecutors(options: ProbeOptions): Promise<NodeExecuto
   const talk: TalkRun | undefined = options.talk ?? (options.run === undefined
     ? (argv, steps, ms) => shellTalk(argv, steps, ms, process.platform, { env: options.env, exclude: options.exclude })
     : undefined);
-  const executors = await Promise.all(options.questions.map(async (question) => askOne(question, run, talk, timeoutMs, modelsTimeoutMs)));
+  // Only inspect local executor state files when running live (no injected `run` stub) or when an explicit `env` was supplied.
+  const localEnv = options.env !== undefined ? options.env : options.run === undefined ? process.env : undefined;
+  const executors = await Promise.all(options.questions.map(async (question) => askOne(question, run, talk, localEnv, timeoutMs, modelsTimeoutMs)));
   return { at, executors };
 }
 
-async function askOne(question: ExecutorQuestion, run: CommandRun, talk: TalkRun | undefined, timeoutMs: number, modelsTimeoutMs: number): Promise<NodeExecutorStatus> {
+function mergeExecutorIdentities(...parts: readonly (ExecutorIdentity | undefined)[]): ExecutorIdentity | undefined {
+  let merged: ExecutorIdentity | undefined;
+  for (const part of parts) {
+    if (!part) continue;
+    for (const key of ['organizationId', 'quotaOwner', 'accountLabel', 'planLabel', 'routeLabel', 'routes'] as const) {
+      const val = part[key];
+      if (val === undefined) continue;
+      if (merged === undefined) merged = {};
+      if (merged[key] === undefined || (merged[key] === null && val !== null)) {
+        (merged as Record<string, unknown>)[key] = val;
+      }
+    }
+  }
+  return merged;
+}
+
+async function askOne(
+  question: ExecutorQuestion,
+  run: CommandRun,
+  talk: TalkRun | undefined,
+  localEnv: NodeJS.ProcessEnv | undefined,
+  timeoutMs: number,
+  modelsTimeoutMs: number,
+): Promise<NodeExecutorStatus> {
   const argv = [question.command, ...question.version];
   const version = await runQuietly(run, argv, timeoutMs);
   if (version.failure !== undefined || version.code === null) {
@@ -631,7 +658,15 @@ async function askOne(question: ExecutorQuestion, run: CommandRun, talk: TalkRun
     ...(credential === undefined ? {} : { credential }),
     ...(config === undefined ? {} : { config }),
   };
-  const extra = talkedIdentity ?? modelAnswer?.identity;
+  let localId: ExecutorIdentity | undefined;
+  if (question.localIdentity !== undefined && localEnv !== undefined) {
+    try {
+      localId = question.localIdentity(localEnv);
+    } catch {
+      localId = undefined;
+    }
+  }
+  const extra = mergeExecutorIdentities(talkedIdentity, localId, modelAnswer?.identity);
   if (login === undefined) return { ...status, ...(extra === undefined ? {} : { identity: extra }) };
   if (login.failure !== undefined || login.code === null) {
     return { ...status, error: login.failure ?? `运行不了 ${[question.command, ...question.login!].join(' ')}` };
@@ -642,7 +677,9 @@ async function askOne(question: ExecutorQuestion, run: CommandRun, talk: TalkRun
   let identity: ExecutorIdentity | undefined = login.code === 0 ? extra : undefined;
   if (question.loginIdentity !== undefined) {
     try {
-      identity = login.code === 0 ? question.loginIdentity(login.stdout, login.stderr) : { accountLabel: null };
+      identity = login.code === 0
+        ? mergeExecutorIdentities(question.loginIdentity(login.stdout, login.stderr), extra)
+        : { accountLabel: null };
     } catch {
       identity = undefined;
     }

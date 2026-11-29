@@ -140,12 +140,12 @@ export function LocalePackManager() {
             </p>
           ) : null}
         </div>
-        <div className="flex flex-none flex-wrap items-center gap-1.5">
+        <div className="relative flex flex-none flex-wrap items-center gap-1.5">
           <input
             ref={fileRef}
             type="file"
             accept=".json,application/json"
-            className="sr-only"
+            className="sr-only top-0 left-0"
             aria-label={t('locales.importBtn')}
             onChange={(event) => void handleFileChange(event)}
           />

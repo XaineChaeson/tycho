@@ -2,7 +2,7 @@
 // Router and the quota reads used, in one place with one way to refresh. The quota figures are
 // the ones the accounts page and the pick read; asking for them again happens here. The use is
 // the executors' own report, summed: what an executor did not report is said, never guessed.
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
@@ -36,12 +36,15 @@ const quotaQuery = {
 };
 
 // The range is worked out when it is read, so a page left open over midnight moves with the day.
+// Keep the previous window's data in place while fetching a newly picked range so switching
+// 7d/30d/90d never unmounts Spend or collapses scroll height.
 const usageQuery = (days: Range) => ({
   queryKey: [PAGE, 'usage', days],
   queryFn: async () => {
     const range = rangeOf(days);
     return { range, report: await api<UsageReport>(usagePath(range)) };
   },
+  placeholderData: keepPreviousData,
 });
 
 const SERIES = ['bg-series-1', 'bg-series-2', 'bg-series-3', 'bg-series-4', 'bg-series-5'] as const;
@@ -81,6 +84,14 @@ export function UsagePage() {
   const readable = quota.data?.logins.some((login) => login.read.available) ?? false;
   const reading = quota.data?.logins.some((login) => login.read.reading) ?? false;
   const refreshingAll = refresh.isPending && refresh.variables !== undefined && 'all' in refresh.variables;
+  const aliasToPrimary = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const login of quota.data?.logins ?? []) {
+      if (login.machine !== null || !login.aliases?.length) continue;
+      for (const alias of login.aliases) map.set(alias.login_id, login.login_id);
+    }
+    return map.size > 0 ? map : undefined;
+  }, [quota.data]);
 
   return (
     <Page
@@ -110,9 +121,23 @@ export function UsagePage() {
         >
           {t('acct.usage.spendHeading')}
         </SectionTitle>
-        {usage.error ? <Problem role="alert">{messageOf(usage.error)}</Problem> : null}
+        {usage.error ? <Problem role="alert" className="mb-3">{messageOf(usage.error)}</Problem> : null}
+        {!usage.data && usage.isPending ? (
+          <div className="rounded-xl bg-raised px-4 py-6 text-sm text-muted-foreground shadow-card" role="status" aria-live="polite">
+            {t('acct.usage.loadingSpend')}
+          </div>
+        ) : null}
         {usage.data ? (
-          <Spend report={usage.data.report} days={usage.data.range.days} dimension={dimension} metric={metric} onDimension={setDimension} onMetric={setMetric} />
+          <Spend
+            report={usage.data.report}
+            days={usage.data.range.days}
+            dimension={dimension}
+            metric={metric}
+            fetching={usage.isPlaceholderData || usage.isFetching}
+            aliasToPrimary={aliasToPrimary}
+            onDimension={setDimension}
+            onMetric={setMetric}
+          />
         ) : null}
       </section>
 
@@ -168,13 +193,14 @@ function unifyQuotaLogins(logins: readonly QuotaLogin[]): (QuotaLogin & { logica
       continue;
     }
     // If the server already grouped verified same-identity machine logins into this row via `aliases`,
-    // surface its covered machines cleanly without merging unrelated logins.
+    // surface its covered machines cleanly without repeating the alias count underneath.
     const aliasMachines = (login.aliases ?? []).map((a) => a.machine).filter((m): m is string => Boolean(m));
     if (aliasMachines.length > 0) {
-      const machines = [login.machine, ...aliasMachines];
-      const baseTitle = login.display_name || login.account_label || formatProviderName(login.executor);
+      const machines = [...new Set([login.machine, ...aliasMachines])];
+      const baseTitle = login.display_name || formatProviderName(login.executor);
+      const { aliases: _mergedAliases, ...rest } = login;
       result.push({
-        ...login,
+        ...rest,
         name: translate('acct.group.machinesTitle', { provider: baseTitle, count: machines.length }),
         machine: null,
         logicalMachines: machines,
@@ -360,11 +386,13 @@ function QuotaRow({ login, asking, onRefresh }: { login: QuotaLogin & { logicalM
 
 // ——— Spend ————————————————————————————————————————————————————————————————————————————————
 
-function Spend({ report, days, dimension, metric, onDimension, onMetric }: {
+function Spend({ report, days, dimension, metric, fetching = false, aliasToPrimary, onDimension, onMetric }: {
   report: UsageReport;
   days: readonly string[];
   dimension: Dimension;
   metric: Metric;
+  fetching?: boolean;
+  aliasToPrimary?: ReadonlyMap<string, string>;
   onDimension: (value: Dimension) => void;
   onMetric: (value: Metric) => void;
 }) {
@@ -373,18 +401,22 @@ function Spend({ report, days, dimension, metric, onDimension, onMetric }: {
     { value: 'tokens', label: t('acct.usage.metricTokens'), title: t('acct.usage.metricTokensHint') },
     { value: 'cost', label: t('acct.usage.metricCost'), title: t('acct.usage.metricCostHint') },
   ], [t]);
-  const summary = useMemo(() => summarize(report, dimension, metric), [report, dimension, metric, locale]);
-  const drawn = summary.groups.filter((group) => metricOf(group, metric) > 0).slice(0, DRAWN).map((group) => group.key);
-  const chart = useMemo(() => daysOf(report, days, dimension, metric, drawn), [report, days, dimension, metric, drawn.join('\u0000')]);
+  const summary = useMemo(() => summarize(report, dimension, metric, aliasToPrimary), [report, dimension, metric, aliasToPrimary, locale]);
+  const drawn = useMemo(
+    () => summary.groups.filter((group) => metricOf(group, metric) > 0).slice(0, DRAWN).map((group) => group.key),
+    [summary, metric],
+  );
+  const chart = useMemo(() => daysOf(report, days, dimension, metric, drawn, aliasToPrimary), [report, days, dimension, metric, drawn, aliasToPrimary]);
   const colorOf = (key: string): string => {
     const at = drawn.indexOf(key);
     return at < 0 ? OTHER : SERIES[at]!;
   };
   const { totals } = summary;
   const nothing = totals.units === 0;
+  const noPricedData = metric === 'cost' && totals.list_cost_usd === 0;
   const dimensionLabel = DIMENSIONS.find((each) => each.value === dimension)!.label;
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)] gap-5">
+    <div className={cn('grid grid-cols-[minmax(0,1fr)] gap-5', fetching && 'opacity-70 transition-opacity')}>
       <Tiles summary={summary} />
       {nothing ? (
         <Empty title={t('acct.usage.emptySpendTitle')}>{t('acct.usage.emptySpendBody')}</Empty>
@@ -395,9 +427,20 @@ function Spend({ report, days, dimension, metric, onDimension, onMetric }: {
               <Segmented label={t('acct.usage.groupByLabel')} value={dimension} options={DIMENSIONS} onChange={onDimension} />
               <Segmented label={t('acct.usage.metricLabel')} value={metric} options={metrics} onChange={onMetric} />
             </div>
-            <Legend items={[...drawn.map((key) => ({ key, label: summary.groups.find((group) => group.key === key)!.label })), ...(chart.some((day) => day.values.some((value) => value.key === '@other')) ? [{ key: '@other', label: t('acct.usage.other') }] : [])]} colorOf={colorOf} />
-            <Chart days={chart} metric={metric} labelOf={(key) => (key === '@other' ? t('acct.usage.other') : summary.groups.find((group) => group.key === key)?.label ?? key)} colorOf={colorOf} caption={t('acct.usage.chartCaption', { metric: metrics.find((each) => each.value === metric)!.label, dimension: dimensionLabel })} />
-            {metric === 'cost' && totals.unpriced > 0 ? <Note className="mt-3 text-xs">{t('acct.usage.unpricedChartNote', { count: totals.unpriced })}</Note> : null}
+            {noPricedData ? (
+              <div className="flex flex-col items-start gap-3 rounded-lg border border-dashed border-border bg-muted/35 px-4 py-5 text-sm text-muted-foreground">
+                <p className="wrap-anywhere">{t('acct.usage.costNoDataChart')}</p>
+                <Button type="button" size="sm" variant="secondary" onClick={() => onMetric('tokens')}>
+                  {t('acct.usage.switchToTokens')}
+                </Button>
+              </div>
+            ) : (
+              <>
+                <Legend items={[...drawn.map((key) => ({ key, label: summary.groups.find((group) => group.key === key)!.label })), ...(chart.some((day) => day.values.some((value) => value.key === '@other')) ? [{ key: '@other', label: t('acct.usage.other') }] : [])]} colorOf={colorOf} />
+                <Chart days={chart} metric={metric} labelOf={(key) => (key === '@other' ? t('acct.usage.other') : summary.groups.find((group) => group.key === key)?.label ?? key)} colorOf={colorOf} caption={t('acct.usage.chartCaption', { metric: metrics.find((each) => each.value === metric)!.label, dimension: dimensionLabel })} />
+                {metric === 'cost' && totals.unpriced > 0 ? <Note className="mt-3 text-xs">{t('acct.usage.unpricedChartNote', { count: totals.unpriced })}</Note> : null}
+              </>
+            )}
           </div>
           <GroupTable groups={summary.groups} dimension={dimension} dimensionLabel={dimensionLabel} colorOf={colorOf} drawn={drawn} />
           {summary.groups.some((group) => group.unpriced > 0 && group.list_cost_usd > 0) ? <Note className="-mt-2 text-xs">{t('acct.usage.partialPriceFootnote')}</Note> : null}
@@ -457,9 +500,12 @@ function Chart({ days, metric, labelOf, colorOf, caption }: {
 }) {
   const { t } = useI18n();
   const [hovered, setHovered] = useState<number | null>(null);
+  useEffect(() => {
+    setHovered(null);
+  }, [days.length, metric]);
   const top = niceMax(Math.max(0, ...days.map((day) => day.total)));
   const every = days.length <= 7 ? 1 : days.length <= 31 ? 5 : 15;
-  const shown = hovered === null ? undefined : days[hovered];
+  const shown = hovered !== null && hovered < days.length ? days[hovered] : undefined;
   return (
     <figure className="m-0">
       <div className="relative flex h-[200px] gap-2" role="img" aria-label={caption}>
@@ -495,7 +541,7 @@ function Chart({ days, metric, labelOf, colorOf, caption }: {
           {shown && hovered !== null ? (
             <div
               role="tooltip"
-              className="pointer-events-none absolute top-1 z-10 w-max max-w-[16rem] rounded-lg border border-border bg-raised px-3 py-2 text-xs shadow-card"
+              className="pointer-events-none absolute top-1 z-10 w-max max-w-[min(16rem,calc(100vw-4rem))] rounded-lg border border-border bg-raised px-3 py-2 text-xs shadow-card"
               style={hovered < days.length / 2
                 ? { left: `calc(${((hovered + 1) / days.length) * 100}% + 8px)` }
                 : { right: `calc(${((days.length - hovered) / days.length) * 100}% + 8px)` }}
@@ -518,9 +564,12 @@ function Chart({ days, metric, labelOf, colorOf, caption }: {
         </div>
       </div>
       <div aria-hidden="true" className={cn('mt-1.5 ml-14 flex text-2xs text-faint', days.length > 31 ? 'gap-px' : 'gap-1')}>
-        {days.map((day, at) => (
-          <span key={day.day} className="min-w-0 flex-1 overflow-visible text-center whitespace-nowrap">{at % every === 0 || at === days.length - 1 ? axisLabel(day.day) : ''}</span>
-        ))}
+        {days.map((day, at) => {
+          const showTick = at === 0 || at === days.length - 1 || (at % every === 0 && days.length - 1 - at >= Math.ceil(every / 2));
+          return (
+            <span key={day.day} className="min-w-0 flex-1 overflow-visible text-center whitespace-nowrap">{showTick ? axisLabel(day.day) : ''}</span>
+          );
+        })}
       </div>
     </figure>
   );
@@ -539,7 +588,7 @@ function GroupTable({ groups, dimension, dimensionLabel, colorOf, drawn }: { gro
   const head = 'px-3 py-2 text-right text-xs font-medium text-muted-foreground whitespace-nowrap';
   const cell = 'px-3 py-2 text-right tabular-nums whitespace-nowrap';
   return (
-    <div className="overflow-x-auto rounded-xl bg-raised shadow-card">
+    <div tabIndex={0} className="overflow-x-auto rounded-xl bg-raised shadow-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
       <table className="w-full min-w-[720px] border-collapse text-sm">
         <caption className="sr-only">{t('acct.usage.tableCaption', { dimension: dimensionLabel })}</caption>
         <thead>

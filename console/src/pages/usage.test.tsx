@@ -289,3 +289,53 @@ test('usage page keeps distinct or unverified multi-machine Gemini (agy) account
   expect(rowA).toHaveTextContent('5 小时窗口 剩 88%');
   expect(rowB).toHaveTextContent('5 小时窗口 剩 35%');
 });
+
+test('usage page keeps Segmented radio inputs anchored inside relative labels, handles unpriced cost view, and renders server-merged machine accounts without duplicate alias clutter', async () => {
+  const now = new Date().toISOString();
+  const quota: QuotaPage = {
+    stale_ms: 600_000,
+    logins: [
+      {
+        login_id: 'g-linux', name: 'host-linux/gemini', machine: 'host-linux', executor: 'gemini',
+        account_label: 'a***@gmail.com',
+        plan_label: 'Google AI Ultra',
+        status: { active_runs: 0, max_runs: null, rest: null, usage: [{ window: 'seven_day', used: 0.32, resets_at: null, at: now }] },
+        read: { available: true, reading: false, tried_at: now, failure: null },
+        aliases: [
+          { login_id: 'g-win', name: 'host-win/gemini', machine: 'host-win', executor: 'gemini' },
+          { login_id: 'g-mac', name: 'host-mac/gemini', machine: 'host-mac', executor: 'gemini' },
+        ],
+      },
+    ],
+  };
+  const unpricedReport: UsageReport = {
+    ...REPORT,
+    units: [unit({ login_id: 'g-linux', executor: 'gemini', units: 2 })] as UsageReport['units'],
+    usage: [cell({ login_id: 'g-linux', executor: 'gemini', ...figures(4000, 0, 1) })] as UsageReport['usage'],
+    top_tasks: [],
+  };
+  const page = open('#/usage', service(unpricedReport, () => quota, quota));
+
+  // Server-merged multi-machine account collapses cleanly without duplicate "已合并 N 处同订阅登录" line.
+  const mergedRow = await row('Gemini（3 台机器）');
+  expect(mergedRow).toHaveTextContent('a***@gmail.com · Google AI Ultra');
+  expect(mergedRow).toHaveTextContent('host-linux · host-win · host-mac');
+  expect(mergedRow).not.toHaveTextContent('已合并');
+
+  // Every Segmented radio input must be anchored inside a relative label with explicit for/id so focusing never scrolls <main>.
+  const radios = screen.getAllByRole('radio');
+  for (const radio of radios) {
+    const label = radio.closest('label');
+    expect(label).not.toBeNull();
+    expect(label!.className).toContain('relative');
+    expect(label!.getAttribute('for')).toBe(radio.id);
+    expect(radio.className).toContain('top-0');
+    expect(radio.className).toContain('left-0');
+  }
+
+  // Switching to cost metric when all entries are unpriced shows a helpful explanation + button back to Tokens.
+  await page.user.click(screen.getByRole('radio', { name: '标价折算' }));
+  expect(await screen.findByText(/没有上报 API 标价的记录/)).toBeInTheDocument();
+  await page.user.click(screen.getByRole('button', { name: '切回 Token 视图' }));
+  expect(screen.getByRole('radio', { name: 'Token' })).toBeChecked();
+});

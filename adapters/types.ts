@@ -450,6 +450,9 @@ export interface Adapter {
   loginIdentity?: (stdout: string, stderr: string) => ExecutorIdentity;
   // Read account identity over a local CLI conversation when the login status has no label.
   identityTalk?: { argv: string[]; steps(version: string): readonly QuotaStep[]; parse(answer: string): ExecutorIdentity };
+  // Read non-secret account identity directly from local executor state files on the machine
+  // (e.g. masked email + one-way hashed quotaOwner). Never transmits raw tokens, keys, or raw emails.
+  localIdentity?: (env: NodeJS.ProcessEnv) => ExecutorIdentity | undefined;
   // Whether a later Run of the same Task, on the same account and machine, may adopt the
   // session this one leaves. Absent means it may not: the next round starts a new session.
   resumable?: boolean;

@@ -287,3 +287,51 @@ test('额度归属变化后，旧代次的读数和休息不能落到新登录',
   f.ledger.noteUsage(id, [FABLE], null, f.ledger.quotaGeneration(id));
   assert.equal(f.ledger.loginState(id).usage[0]?.window, FABLE.window);
 });
+
+test('同账号多台 Gemini 机器（含 Windows 无明文邮箱和离线节点）按相同重置周期自动聚合成 1 个账号，不同账号严格隔离', async (t) => {
+  const f = fixture(t);
+  const now = Date.now();
+  const resetA = new Date(now + 4 * 24 * HOUR).toISOString();
+  const resetB = new Date(now + 5 * 24 * HOUR + 37_000).toISOString();
+  const readAt = new Date(now - 60_000).toISOString();
+  // Create 5 machines for gemini testing
+  for (const host of ['kr', 'win-box', 'offline-box', 'other-acct', 'untouched-acct']) {
+    f.ledger.joinMachine({ id: host, host, nodeId: `node-${host}`, tokenHash: `hash-${host}`, platform: 'linux', source: null, ephemeral: false }, USER);
+    f.ledger.putMachineLogin({ ...LOGIN.login, machine: host, executor: 'gemini', tiers: { decide: { kind: 'content', text: '{}' } } }, USER);
+  }
+  const krId = f.ledger.getMachineLogin('kr', 'gemini')!.id;
+  const winId = f.ledger.getMachineLogin('win-box', 'gemini')!.id;
+  const offId = f.ledger.getMachineLogin('offline-box', 'gemini')!.id;
+  const otherId = f.ledger.getMachineLogin('other-acct', 'gemini')!.id;
+  const untouchedId = f.ledger.getMachineLogin('untouched-acct', 'gemini')!.id;
+
+  // kr has explicit verified identity (Linux agy oauth-token); win-box & offline-box have no email (DPAPI/offline)
+  // but share the exact same Google AI Ultra seven_day reset timestamp down to the second.
+  f.ledger.noteMachineIdentity(krId, { accountLabel: 'xa***@gmail.com', planLabel: 'Google AI Ultra', quotaOwner: `v1:${'1'.repeat(64)}` });
+  f.ledger.noteMachineIdentity(winId, { planLabel: 'Google AI Ultra' });
+  f.ledger.noteMachineIdentity(offId, { planLabel: 'Google AI Ultra' });
+  f.ledger.noteMachineIdentity(otherId, { planLabel: 'Google AI Ultra' });
+  f.ledger.noteMachineIdentity(untouchedId, { planLabel: 'Google AI Ultra' });
+
+  f.ledger.noteQuota(krId, [{ window: 'seven_day', used: 0.31, resetsAt: resetA }], readAt);
+  f.ledger.noteQuota(winId, [{ window: 'seven_day', used: 0.32, resetsAt: resetA }], readAt);
+  f.ledger.noteQuota(offId, [{ window: 'seven_day', used: 0.31, resetsAt: resetA }], readAt);
+  f.ledger.noteQuota(otherId, [{ window: 'seven_day', used: 0.85, resetsAt: resetB }], readAt);
+  f.ledger.noteQuota(untouchedId, [{ window: 'seven_day', used: 0.0, resetsAt: null }], readAt);
+
+  const nodes = createNodes({ ledger: f.ledger, now: () => now, log: () => {}, ...NODES_TUNED });
+  const app = await consoleApp(t, { f, nodes, now: () => now });
+
+  const quota = ((await (await app.get('/api/quota')).json()) as { logins: QuotaLogin[] }).logins.filter((l) => l.executor === 'gemini');
+  assert.equal(quota.length, 3, '同账号 3 台机器合并为 1 条，另 2 个不同账号各自保持独立');
+
+  const merged = quota.find((l) => l.login_id === krId);
+  assert.ok(merged);
+  assert.equal(merged.account_label, 'xa***@gmail.com');
+  assert.equal(merged.plan_label, 'Google AI Ultra');
+  assert.deepEqual((merged.aliases ?? []).map((a) => a.machine).sort(), ['offline-box', 'win-box']);
+
+  const accounts = (await (await app.get('/api/accounts')).json()) as { login_groups: string[][] };
+  assert.equal(accounts.login_groups.length, 1);
+  assert.deepEqual([...accounts.login_groups[0]!].sort(), [krId, offId, winId].sort());
+});

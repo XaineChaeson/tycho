@@ -414,12 +414,12 @@ function Composer({ busy, project, dimmed = false, routerError = null, focusSign
               ) : null}
             </div>
           ) : null}
-          <div className="flex items-end gap-1.5 py-1.5 pr-1.5 pl-2">
+          <div className="relative flex items-end gap-1.5 py-1.5 pr-1.5 pl-2">
             <input
               ref={fileInput}
               type="file"
               multiple
-              className="sr-only"
+              className="sr-only top-0 left-0"
               aria-label={t('proj.chat.chooseAttachmentsAria')}
               onChange={onFileInputChange}
             />

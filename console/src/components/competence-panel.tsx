@@ -91,8 +91,9 @@ export function CompetencePanel({ days }: { days: Range }) {
     };
   }, [days]);
 
-  // Never show a previous window's report as if it belonged to the newly selected window.
-  const report = error === null && loaded?.days === days ? loaded.report : null;
+  // Keep the previous window visible (faded) while fetching the newly selected window so switching
+  // 7d/30d/90d never collapses the page height or jolts the user's scroll position.
+  const report = error === null ? (loaded?.report ?? null) : null;
   const minSample = report?.min_sample_size ?? COMPETENCE_MIN_SAMPLE_SIZE;
   const hasPartialPricing = report?.rows.some((row) => row.unpriced_rounds > 0 && row.list_cost_usd > 0) ?? false;
 
@@ -172,7 +173,7 @@ function CompetenceTable({ rows }: { rows: readonly CompetenceRow[] }) {
   const head = 'px-3 py-2 text-right text-xs font-medium text-muted-foreground whitespace-nowrap';
   const cell = 'px-3 py-2.5 text-right align-top tabular-nums whitespace-nowrap';
   return (
-    <div className="overflow-x-auto rounded-xl bg-raised shadow-card">
+    <div tabIndex={0} className="overflow-x-auto rounded-xl bg-raised shadow-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
       <table className="w-full min-w-[820px] border-collapse text-sm">
         <caption className="sr-only">{t('acct.comp.tableCaption')}</caption>
         <thead>

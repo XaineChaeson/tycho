@@ -1269,8 +1269,8 @@ function PortableKnowledgeCard() {
       <div className="grid gap-2 border-t border-border/70 pt-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label htmlFor={inputId} className="text-xs font-medium text-foreground">{t('know.portable.importLabel')}</label>
-          <div>
-            <input ref={fileRef} type="file" accept=".jsonl,.ndjson,text/plain" className="sr-only" onChange={(e) => void onFilePicked(e)} />
+          <div className="relative">
+            <input ref={fileRef} type="file" accept=".jsonl,.ndjson,text/plain" className="sr-only top-0 left-0" onChange={(e) => void onFilePicked(e)} />
             <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => fileRef.current?.click()}>
               <FileUp className="size-3.5" aria-hidden="true" />
               {t('know.portable.uploadFile')}

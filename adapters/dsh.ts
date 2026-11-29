@@ -7,7 +7,7 @@ import { addUsage } from './usage.ts';
 import { PATCH_LIST } from '../shared/tier-form.ts';
 import { accountLabelOf } from '../shared/logins.ts';
 import { dshCredential, dshProvider } from './dsh-provider.ts';
-import { readDshMachineQuota } from './dsh-machine-quota.ts';
+import { readDshLocalIdentity, readDshMachineQuota } from './dsh-machine-quota.ts';
 import { discoverLocalDshRoutesAndModels } from './dsh-routes.ts';
 
 type Json = Record<string, unknown>;
@@ -503,6 +503,7 @@ export const dshAdapter: Adapter = {
     kind: 'probe',
     read: (ctx) => readDshMachineQuota(ctx),
   },
+  localIdentity: readDshLocalIdentity,
   launch: (turn) => command(turn),
 
   resume(turn) {
