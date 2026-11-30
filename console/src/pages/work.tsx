@@ -38,7 +38,7 @@ function WorkWithTasks({ id }: { id: string }) {
   const { task } = data;
   const children = [...data.children].sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? ''));
   const childIds = new Set(children.map((child) => child.id));
-  const childApprovals = (approvals ?? []).filter((approval) => approval.state === 'open' && childIds.has(approval.task_id));
+  const childApprovals = (approvals ?? []).filter((approval) => approval.state === 'open' && approval.task_id !== null && childIds.has(approval.task_id));
   const readyChildren = children.filter((child) => child.state === 'ready' && !isChildInReview(child));
   const heldChildren = children.filter((child) => child.state === 'held');
   const attentionCount = childApprovals.length + readyChildren.length + heldChildren.length;

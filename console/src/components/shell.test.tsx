@@ -31,11 +31,11 @@ test('the side column leads to every place, and the one in view is marked', asyn
   const { user } = open('#/');
   await home();
   const links = (name: string) => within(screen.getByRole('navigation', { name })).getAllByRole('link').map((link) => [link.textContent, link.getAttribute('href'), link.getAttribute('aria-current')]);
-  expect(links('视图')).toEqual([['总览', '#/', 'page'], ['用量', '#/usage', null]]);
+  expect(links('视图')).toEqual([['总览', '#/', 'page'], ['决策看板', '#/decisions', null], ['用量', '#/usage', null]]);
   expect(links('配置')).toEqual([['知识', '#/knowledge', null], ['职能', '#/roles', null], ['账号', '#/accounts', null], ['机器', '#/machines', null], ['入站来源', '#/inbound', null], ['设置', '#/settings', null]]);
   await user.click(within(screen.getByRole('navigation', { name: '视图' })).getByRole('link', { name: '用量' }));
   expect(await screen.findByRole('heading', { level: 1, name: '用量' })).toBeInTheDocument();
-  expect(links('视图')).toEqual([['总览', '#/', null], ['用量', '#/usage', 'page']]);
+  expect(links('视图')).toEqual([['总览', '#/', null], ['决策看板', '#/decisions', null], ['用量', '#/usage', 'page']]);
 });
 
 test('the number beside 总览 is what waits for the owner: every task on a question, a stop or an acceptance, the ones under a work included', async () => {

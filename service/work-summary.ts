@@ -6,7 +6,7 @@ interface SummaryTask {
   review_of_json?: string | null;
   verdict_json?: string | null;
 }
-interface SummaryApproval { task_id: string; state: string }
+interface SummaryApproval { task_id: string | null; state: string }
 
 export interface WorkSummary {
   dot: string;
@@ -55,7 +55,7 @@ export function workSummaries(tasks: readonly SummaryTask[], approvals: readonly
   }
   const byId = new Map(tasks.map((task) => [task.id, task]));
   const openApprovals = new Map<string, number>();
-  for (const approval of approvals) if (approval.state === 'open') openApprovals.set(approval.task_id, (openApprovals.get(approval.task_id) ?? 0) + 1);
+  for (const approval of approvals) if (approval.state === 'open' && approval.task_id !== null) openApprovals.set(approval.task_id, (openApprovals.get(approval.task_id) ?? 0) + 1);
   const activeReviewByTarget = new Map<string, SummaryTask>();
   for (const task of tasks) {
     const targetId = reviewTargetOf(task.review_of_json);

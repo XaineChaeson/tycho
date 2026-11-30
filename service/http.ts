@@ -1508,21 +1508,42 @@ export function createHttp(options: HttpOptions) {
     return { changes, tasks: ids.length ? ledger.listTaskSummaries({ ids }).map((task) => present(task)) : [] };
   }
 
-  function approvalCards(state: string | null): unknown {
-    return ledger.listApprovalCards(state === null ? {} : { state }).map((card) => ({
+  function formatApprovalCard(card: ReturnType<Ledger['listApprovalCards']>[number]) {
+    return {
       id: card.id,
       created_at: card.created_at,
       task_id: card.task_id,
       task_title: card.task_title,
-      // A project's conversation shows its own questions.
+      // A project's conversation & Decision Board read project_id and project_name directly.
       project_id: card.project_id,
+      project_name: card.project_name ?? null,
       review_task_id: card.review_task_id ?? null,
       state: card.state,
+      mode: card.mode ?? 'blocking',
+      default_answers: card.default_answers_json === null ? null : JSON.parse(card.default_answers_json),
+      auto_proceed_at: card.auto_proceed_at ?? null,
+      auto_proceeded_at: card.auto_proceeded_at ?? null,
       questions: JSON.parse(card.questions_json),
       answers: card.answers_json === null ? null : JSON.parse(card.answers_json),
-      answered_via: card.answered_via,
+      answered_by: card.answered_by ?? null,
+      answered_via: card.answered_via ?? null,
       decided_at: card.decided_at,
-    }));
+      prior_answers: card.prior_answers_json === null ? null : JSON.parse(card.prior_answers_json),
+      prior_answered_by: card.prior_answered_by ?? null,
+      prior_answered_via: card.prior_answered_via ?? null,
+    };
+  }
+
+  function approvalCards(
+    state: string | null,
+    opts: { projectId?: string | null; limit?: number; newestFirst?: boolean } = {},
+  ) {
+    return ledger.listApprovalCards({
+      ...(state ? { state } : {}),
+      ...(opts.projectId ? { projectId: opts.projectId } : {}),
+      ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+      ...(opts.newestFirst !== undefined ? { newestFirst: opts.newestFirst } : {}),
+    }).map(formatApprovalCard);
   }
 
   function archivedProjectIds(): Set<string> {
@@ -1538,6 +1559,7 @@ export function createHttp(options: HttpOptions) {
     const works = ledger.listTaskSummaries({ top: true })
       .filter(({ project_id }) => visible(project_id))
       .map((work) => ({ ...work, summary: summarize(work.id) }));
+    const openProjectDecisions = approvals.filter((card) => card.state === 'open' && card.task_id === null).length;
     return {
       since,
       delivered: works.filter(({ state, summary: s, updated_at }) => {
@@ -1545,7 +1567,7 @@ export function createHttp(options: HttpOptions) {
         return (s.dot === 'ready' || (s.dot === 'done' && state !== 'abandoned' && (s.counts.done ?? 0) > 0)) && latestAt > since;
       }).length,
       running: works.filter(({ summary: s }) => s.dot === 'running' || s.dot === 'needs_verification').length,
-      waiting: works.filter(({ summary: s }) => s.dot === 'waiting_person').length,
+      waiting: works.filter(({ summary: s }) => s.dot === 'waiting_person').length + openProjectDecisions,
     };
   }
 
@@ -1554,7 +1576,21 @@ export function createHttp(options: HttpOptions) {
     if (!Array.isArray(answers)) throw new HttpError(400, '缺少 answers');
     const result = ledger.answerApproval(approvalId, answers, CONSOLE_ACTOR, 'console');
     if (result.status === 'closed') throw new HttpError(409, '问题已关闭');
+    session.kick();
     sendJson(response, 200, result);
+  }
+
+  async function overrideApproval(request: IncomingMessage, response: ServerResponse, approvalId: string): Promise<void> {
+    const { answers } = await readJson(request);
+    if (!Array.isArray(answers)) throw new HttpError(400, '缺少 answers');
+    const updated = ledger.overrideApproval(approvalId, answers, CONSOLE_ACTOR, 'console');
+    session.kick();
+    sendJson(response, 200, { status: 'overridden', approval: formatApprovalCard(updated) });
+  }
+
+  function closeApproval(response: ServerResponse, approvalId: string): void {
+    ledger.closeApproval(approvalId, { actor: CONSOLE_ACTOR });
+    sendJson(response, 200, { status: 'closed' });
   }
 
   function runView({ snapshot_json, ...run }: ReturnType<Ledger['getRun']>) {
@@ -1708,8 +1744,10 @@ export function createHttp(options: HttpOptions) {
       deliverables: taskDeliverables(task, runs),
       approvals: ledger.listApprovals(taskId).map((approval) => ({
         ...approval,
+        default_answers: approval.default_answers_json === null ? null : JSON.parse(approval.default_answers_json),
         questions: JSON.parse(approval.questions_json),
         answers: approval.answers_json === null ? null : JSON.parse(approval.answers_json),
+        prior_answers: approval.prior_answers_json === null ? null : JSON.parse(approval.prior_answers_json),
       })),
     };
   }
@@ -1751,11 +1789,19 @@ export function createHttp(options: HttpOptions) {
     }));
     const moving = works.filter(({ summary }) => [...MOVING].some((state) => summary.counts[state]) || Boolean(summary.counts.in_review));
     const openCards = ledger.listApprovalCards({ state: 'open' }).filter((card) => visible(card.project_id));
-    const openCardTaskIds = new Set(openCards.map((card) => card.task_id));
-    const approvals = (approvalCards('open') as { project_id?: string | null }[]).filter((card) => visible(card.project_id));
+    const openCardTaskIds = new Set(openCards.map((card) => card.task_id).filter((id): id is string => id !== null));
+    const openProjectCardCount = openCards.filter((card) => card.task_id === null).length;
+    const approvals = approvalCards('open').filter((card) => visible(card.project_id));
     const waiting = ledger.listTasks({ states: ['waiting_person'] }).filter((task) => visible(task.project_id));
     const parkedWaiting = waiting.filter((task) => !openCardTaskIds.has(task.id));
-    const waitingIds = new Set([...openCardTaskIds, ...parkedWaiting.map((task) => task.id)]);
+    const waitingCount = openCardTaskIds.size + openProjectCardCount + parkedWaiting.length;
+    const answeredVisible = approvalCards('answered', { newestFirst: true }).filter((card) => visible(card.project_id));
+    const recentDecisions = answeredVisible.slice(0, 8);
+    const aiDecisions7d = answeredVisible.filter((card) => {
+      const ms = card.decided_at ? Date.parse(card.decided_at) : Number.NaN;
+      if (Number.isNaN(ms) || ms < sevenDaysAgo) return false;
+      return card.answered_by === 'router' || card.answered_by === 'auto';
+    }).length;
     const knowledgeAwaiting = ledger.listProposals({ state: 'awaiting_owner' }).length;
     const pendingJoins = options.nodes.pendingJoins().length;
     const taskTitleById = new Map(all.map((task) => [task.id, task.title]));
@@ -1772,13 +1818,14 @@ export function createHttp(options: HttpOptions) {
     const state = stateOf();
     return {
       counts: {
-        waiting: waitingIds.size,
+        waiting: waitingCount,
         moving: moving.length,
         ready: works.filter(({ summary }) => summary.dot === 'ready').length,
         ended_7d: ended7d,
         ended_total: endedTotal,
         knowledge_awaiting: knowledgeAwaiting,
         pending_joins: pendingJoins,
+        ai_decisions_7d: aiDecisions7d,
       },
       // §5: the one case about machines the rules cannot handle. A login short of
       // machines for less than the grace period is only a queue that waits.
@@ -1789,6 +1836,7 @@ export function createHttp(options: HttpOptions) {
       launching: state.launching_runs,
       outbox: { ...ledger.outbox.counts(), failures: outboxFailures },
       approvals,
+      recent_decisions: recentDecisions,
       parked_waiting: parkedWaiting.map((task) => present(task)),
       moving,
       // Stopped work moves only on the owner's or the router's word, so it is listed
@@ -2499,7 +2547,7 @@ export function createHttp(options: HttpOptions) {
       // Each by its registration, which is what a save sends back, and the name it goes by now.
       ...((({ machines, gone }) => ({ machines, machines_gone: gone }))(ledger.projectMachines(id))),
       moving: topWorks.filter(({ group }) => group === WORK_GROUPS.moving).length,
-      waiting: topWorks.filter(({ group, summary }) => group === WORK_GROUPS.waiting || summary.dot === 'ready').length,
+      waiting: topWorks.filter(({ group, summary }) => group === WORK_GROUPS.waiting || summary.dot === 'ready').length + ledger.listProjectOpenDecisions(id).length,
       // Every work not over: what the archive confirmation counts.
       unfinished: topWorks.filter(({ group }) => group !== WORK_GROUPS.ended).length,
     };
@@ -4545,7 +4593,19 @@ export function createHttp(options: HttpOptions) {
     { method: 'GET', path: '/api/tasks', outside: true, handle: listTasks },
     { method: 'GET', path: '/api/tasks/ended', outside: true, handle: listEndedWorks },
     { method: 'GET', path: '/api/summary', outside: true, handle: ({ response, visitor }) => sendJson(response, 200, summary(visitor)) },
-    { method: 'GET', path: '/api/approvals', outside: true, handle: ({ response, url }) => sendJson(response, 200, { approvals: approvalCards(url.searchParams.get('state')) }) },
+    {
+      method: 'GET', path: '/api/approvals', outside: true,
+      handle: ({ response, url }) => {
+        const state = url.searchParams.get('state');
+        const projectId = url.searchParams.get('project_id');
+        const limitRaw = url.searchParams.get('limit');
+        const parsedLimit = limitRaw ? Number(limitRaw) : undefined;
+        const limit = parsedLimit !== undefined && Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 500) : undefined;
+        const order = url.searchParams.get('order');
+        const newestFirst = order === 'desc' ? true : order === 'asc' ? false : state !== 'open';
+        sendJson(response, 200, { approvals: approvalCards(state, { projectId, limit, newestFirst }) });
+      },
+    },
     { method: 'POST', path: '/api/interrupt', outside: true, handle: ({ request, response }) => interrupt(request, response) },
     { method: 'GET', path: '/api/messages/unassigned', outside: true, handle: ({ response }) => sendJson(response, 200, { messages: ledger.unassignedMessages() }) },
     { method: 'POST', path: '/api/messages/assign', outside: true, handle: ({ request, response }) => assignMessages(request, response) },
@@ -5500,6 +5560,8 @@ export function createHttp(options: HttpOptions) {
     { method: 'GET', path: '/api/messages/:id/trajectory', outside: true, handle: routerTurn },
     { method: 'GET', path: '/api/messages/:id/changes', outside: true, handle: ({ response, params }) => sendJson(response, 200, changesOf(params[0]!)) },
     { method: 'POST', path: '/api/approvals/:id/answer', outside: true, handle: ({ request, response, params }) => answer(request, response, params[0]!) },
+    { method: 'POST', path: '/api/approvals/:id/override', outside: true, handle: ({ request, response, params }) => overrideApproval(request, response, params[0]!) },
+    { method: 'POST', path: '/api/approvals/:id/close', outside: true, handle: ({ response, params }) => closeApproval(response, params[0]!) },
   ];
   const patterns = routes.map((each) => ({ route: each, pattern: pathPattern(each.path) }));
 

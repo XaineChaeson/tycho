@@ -20,7 +20,7 @@ const POINTER_ROOM = 1200;
 
 type MaterialLedger = Pick<Ledger, 'getProject' | 'listTasks' | 'listRuns' | 'listInputs' | 'listApprovals' | 'artifactsOfRun' | 'listChanges'
   | 'openRequests' | 'taskOwnerRequests' | 'unverifiedRequests' | 'applicable' | 'currentSegment' | 'getAccount' | 'listMachineLogins'
-  | 'reviewGate' | 'activeReview'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'hostVersionState'>>;
+  | 'reviewGate' | 'activeReview'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'hostVersionState' | 'listProjectOpenDecisions'>>;
 
 export interface Material {
   text: string;
@@ -91,6 +91,7 @@ export function routerMaterial(ledger: MaterialLedger, projectId: string, limitB
   const resident = entries.filter(({ state, roles, loading }) => state === 'active' && roles.length === 0 && loading === 'resident');
 
   const broadcastGroups = ledger.listProjectBroadcastGroups?.(projectId) ?? [];
+  const openDecisions = ledger.listProjectOpenDecisions?.(projectId) ?? [];
   const recentResumable = ledger.listRecentResumableTasks?.(projectId, 8) ?? [];
   const head = `${MATERIAL_PREFIX} 项目“${project.name}”（${project.id}）新上下文${segment ? `（第 ${segment.seq} 段）` : ''}。以下为从账本重建的恢复资料（非新指令，无需回复）；owner_requests 为关联的主人原话，勿重复已提交操作。`;
   const parts: Part[] = [
@@ -99,6 +100,14 @@ export function routerMaterial(ledger: MaterialLedger, projectId: string, limitB
         heading: '## 绑定播报群聊（可用 post_group_update）',
         items: broadcastGroups.map(({ channel, chat_id, chat_name }) => JSON.stringify({ channel, chat_id, chat_name })),
         rest: '其余群聊见控制台项目设置',
+      }]
+      : []),
+    ...(openDecisions.length > 0
+      ? [{
+        heading: '## 待拍板的项目级决策（已发出，等待主人拍板或超时自动推进，勿重复发起）',
+        items: openDecisions.map(({ id, task_title, mode, auto_proceed_at, questions_json }) =>
+          JSON.stringify({ id, title: task_title, mode, auto_proceed_at, questions: JSON.parse(questions_json) as unknown })),
+        rest: '其余待拍板决策见控制台决策看板',
       }]
       : []),
     { heading: '## 常驻知识', items: resident.map((entry) => entryText(entry)), rest: '其余常驻条目用 get_working_context 或 read_library 读' },

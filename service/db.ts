@@ -14,7 +14,7 @@ import { ulid } from './ids.ts';
 import { bindProjectHomeGuard } from './project-home-guard.ts';
 import { PROJECT_HOME_KEY_PREFIX, type ProjectHome, type ProjectOwnership } from './project-home.ts';
 
-export const SCHEMA_VERSION = 53;
+export const SCHEMA_VERSION = 54;
 // 42 adds admitted Router calls and links their committed business changes.
 // 41 is code sources (docs/design/code-sources.md; shared/sources.ts SOURCES_LEDGER_VERSION):
 // a project's repo/code_dir columns become an ordered sources list, and a Task is pinned to the
@@ -211,19 +211,30 @@ CREATE TABLE IF NOT EXISTS input (
 CREATE TABLE IF NOT EXISTS approval (
   id TEXT PRIMARY KEY,
   created_at TEXT NOT NULL,
-  task_id TEXT NOT NULL REFERENCES task(id),
+  task_id TEXT REFERENCES task(id),
+  project_id TEXT REFERENCES project(id),
+  title TEXT,
   run_id TEXT REFERENCES run(id),
-  task_revision INTEGER NOT NULL,
+  task_revision INTEGER NOT NULL DEFAULT 0,
   questions_json TEXT NOT NULL,
   state TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'blocking',
+  default_answers_json TEXT,
+  auto_proceed_at TEXT,
+  auto_proceeded_at TEXT,
   answers_json TEXT,
   answered_by TEXT,
   answered_via TEXT,
   decided_at TEXT,
+  prior_answers_json TEXT,
+  prior_answered_by TEXT,
+  prior_answered_via TEXT,
   review_task_id TEXT
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS approval_one_open ON approval(task_id) WHERE state = 'open';
+CREATE UNIQUE INDEX IF NOT EXISTS approval_one_open ON approval(task_id) WHERE state = 'open' AND task_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS approval_project_state ON approval(project_id, state);
+CREATE INDEX IF NOT EXISTS approval_auto_proceed ON approval(auto_proceed_at) WHERE state = 'open' AND auto_proceed_at IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS outbox (
   id TEXT PRIMARY KEY,
@@ -2824,6 +2835,52 @@ DELETE FROM trigger_rule WHERE source = 'webhook';`);
       });
     }
   },
+  53: Object.assign((conn: DatabaseSync) => {
+    conn.exec(`
+      CREATE TABLE approval_next (
+        id TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        task_id TEXT REFERENCES task(id),
+        project_id TEXT REFERENCES project(id),
+        title TEXT,
+        run_id TEXT REFERENCES run(id),
+        task_revision INTEGER NOT NULL DEFAULT 0,
+        questions_json TEXT NOT NULL,
+        state TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'blocking',
+        default_answers_json TEXT,
+        auto_proceed_at TEXT,
+        auto_proceeded_at TEXT,
+        answers_json TEXT,
+        answered_by TEXT,
+        answered_via TEXT,
+        decided_at TEXT,
+        prior_answers_json TEXT,
+        prior_answered_by TEXT,
+        prior_answered_via TEXT,
+        review_task_id TEXT
+      );
+      INSERT INTO approval_next (
+        id, created_at, task_id, project_id, title, run_id, task_revision,
+        questions_json, state, mode, default_answers_json, auto_proceed_at, auto_proceeded_at,
+        answers_json, answered_by, answered_via, decided_at,
+        prior_answers_json, prior_answered_by, prior_answered_via, review_task_id
+      )
+      SELECT
+        a.id, a.created_at, a.task_id,
+        (SELECT t.project_id FROM task t WHERE t.id = a.task_id),
+        NULL, a.run_id, a.task_revision,
+        a.questions_json, a.state, 'blocking', NULL, NULL, NULL,
+        a.answers_json, a.answered_by, a.answered_via, a.decided_at,
+        NULL, NULL, NULL, a.review_task_id
+      FROM approval a;
+      DROP TABLE approval;
+      ALTER TABLE approval_next RENAME TO approval;
+      CREATE UNIQUE INDEX IF NOT EXISTS approval_one_open ON approval(task_id) WHERE state = 'open' AND task_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS approval_project_state ON approval(project_id, state);
+      CREATE INDEX IF NOT EXISTS approval_auto_proceed ON approval(auto_proceed_at) WHERE state = 'open' AND auto_proceed_at IS NOT NULL;
+    `);
+  }, { rebuilds: true as const }),
 };
 
 // The tables a ledger of each version cannot be without: what tells one from a file that
@@ -2949,6 +3006,10 @@ const LEDGER_TABLES: Record<number, readonly string[]> = {
     'trigger_rule', 'trigger_fire', 'trigger_cursor', 'inbound_source', 'inbound_key', 'usage', 'work_cleanup', 'machine_login_refusal', 'router_call', 'router_exchange', 'router_template', 'inbound_receipt_reply', 'project_file', 'project_files_cleanup', 'im_group_binding', 'im_group_context',
     'wiki_vault', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'cross_project_ref', 'task_contract'],
   53: [...V4_TABLES.filter((table) => table !== 'router_session' && table !== 'decision'), 'account', 'machine', 'machine_login', 'login_state', 'machine_invite', 'machine_material', 'role',
+    'knowledge', 'knowledge_proposal', 'knowledge_revision', 'knowledge_evidence', 'knowledge_client', 'router_segment', 'router_context', 'front_desk', 'push',
+    'trigger_rule', 'trigger_fire', 'trigger_cursor', 'inbound_source', 'inbound_key', 'usage', 'work_cleanup', 'machine_login_refusal', 'router_call', 'router_exchange', 'router_template', 'inbound_receipt_reply', 'project_file', 'project_files_cleanup', 'im_group_binding', 'im_group_context',
+    'wiki_vault', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'cross_project_ref', 'task_contract'],
+  54: [...V4_TABLES.filter((table) => table !== 'router_session' && table !== 'decision'), 'account', 'machine', 'machine_login', 'login_state', 'machine_invite', 'machine_material', 'role',
     'knowledge', 'knowledge_proposal', 'knowledge_revision', 'knowledge_evidence', 'knowledge_client', 'router_segment', 'router_context', 'front_desk', 'push',
     'trigger_rule', 'trigger_fire', 'trigger_cursor', 'inbound_source', 'inbound_key', 'usage', 'work_cleanup', 'machine_login_refusal', 'router_call', 'router_exchange', 'router_template', 'inbound_receipt_reply', 'project_file', 'project_files_cleanup', 'im_group_binding', 'im_group_context',
     'wiki_vault', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'cross_project_ref', 'task_contract'],

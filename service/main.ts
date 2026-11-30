@@ -1931,8 +1931,10 @@ export async function startService(options: ServiceOptions) {
     const dueScan = (): void => {
       if (stopping() || ledger.dispatchConditions().degraded) return;
       try {
-        const { fired } = ledger.fireDue();
-        if (fired > 0) session.kick();
+        const now = new Date();
+        const { fired } = ledger.fireDue(now);
+        const autoProceeded = ledger.processDueApprovals(now);
+        if (fired > 0 || autoProceeded.length > 0) session.kick();
       } catch (err) {
         log(`到期扫描这一轮没有做完：${String(err)}`);
       }

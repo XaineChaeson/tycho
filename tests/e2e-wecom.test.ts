@@ -284,7 +284,7 @@ test('an Approval goes out as a card, its button lands in the ledger, the card f
   assert.equal(row.state, 'answered');
   assert.equal(row.answered_via, 'wecom');
   await gateway.until(() => sentText(gateway).includes('已回答（来自 wecom）：乙'), '已回答通知');
-  assert.equal(service.ledger.listApprovals(row.task_id).length, 1);
+  assert.equal(service.ledger.listApprovals(row.task_id!).length, 1);
   assert.equal(sentCards(gateway).length, 1);
 });
 

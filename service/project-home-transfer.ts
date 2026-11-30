@@ -47,7 +47,7 @@ const queries = {
   router_context: `WHERE id IN (${contextIds})`,
   message: `WHERE id IN (${messageIds})`,
   input: `WHERE task_id IN (${taskIds})`,
-  approval: `WHERE task_id IN (${taskIds})`,
+  approval: `WHERE project_id = ?1 OR task_id IN (${taskIds})`,
   trigger_rule: `WHERE ${byProject}`,
   trigger_fire: `WHERE ${byProject}`,
   trigger_cursor: `WHERE trigger_id IN (${ruleIds})`,

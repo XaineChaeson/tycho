@@ -8,6 +8,7 @@ import { I18nProvider, translate } from '@/lib/i18n';
 import { createLive } from '@/lib/live';
 import { LiveContext } from '@/lib/live-context';
 import { AccountsPage } from '@/pages/accounts';
+import { DecisionsPage } from '@/pages/decisions';
 import { HomePage } from '@/pages/home';
 import { InboundPage } from '@/pages/inbound';
 import { KnowledgePage } from '@/pages/knowledge';
@@ -111,6 +112,7 @@ export function App() {
                   <Route path="/settings/:place?" element={<SettingsPage />} />
                   <Route path="/accounts" element={<AccountsPage />} />
                   <Route path="/machines" element={<MachinesPage />} />
+                  <Route path="/decisions" element={<DecisionsPage />} />
                   <Route path="/usage" element={<UsagePage />} />
                   {/* Any other address is the overview: what waits, what moves, what just ended. */}
                   <Route path="*" element={<HomePage />} />

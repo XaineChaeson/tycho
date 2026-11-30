@@ -91,11 +91,20 @@ export function createNotify({ ledger, owner, publicUrl, direct, log = (line) =>
     });
   }
 
+  function approvalPath(approval: { task_id: string | null; project_id: string | null }): string {
+    if (approval.task_id) return `/task/${approval.task_id}`;
+    if (approval.project_id) return `/projects/${approval.project_id}`;
+    return '/decisions';
+  }
+
   function answeredText(approvalId: string): string {
     const approval = ledger.getApprovalCard(approvalId);
     const answers = JSON.parse(approval?.answers_json ?? '[]') as unknown[];
     const summary = answers.map(String).join('；');
     const via = approval?.answered_via;
+    if (via === 'timeout') return `决策等待超时，已按推荐项自动推进：${summary}`;
+    if (via === 'router') return `负责人已代为敲定：${summary}`;
+    if (via === 'advisory') return `负责人已自主敲定并报备：${summary}`;
     return via === 'console' ? `问题已在 Console 回答：${summary}` : `已回答（来自 ${via}）：${summary}`;
   }
 
@@ -256,7 +265,10 @@ export function createNotify({ ledger, owner, publicUrl, direct, log = (line) =>
         const approval = ledger.getApprovalCard(payload.approval_id);
         if (!approval) return undefined;
         const typed = (JSON.parse(approval.questions_json) as unknown[]).length === 1 ? `回复“答 ${shortCode(approval.id)} <答复>”，或` : '';
-        return { text: `问题还没回答：${approval.task_title}。${typed}到控制台回答`, path: `/task/${approval.task_id}` };
+        const timeoutNote = approval.mode === 'default_timeout' && approval.auto_proceed_at
+          ? `（若未回复将于 ${fullTime(approval.auto_proceed_at)} 按推荐项自动推进）`
+          : '';
+        return { text: `问题还没回答：${approval.task_title}${timeoutNote}。${typed}到控制台回答`, path: approvalPath(approval) };
       }
       case 'held':
         return { text: `任务还停着，要你处理：${taskTitle(payload.task_id)}${payload.reason ? `（${payload.reason}）` : ''}`, path: `/task/${payload.task_id}` };
@@ -531,13 +543,28 @@ export function createNotify({ ledger, owner, publicUrl, direct, log = (line) =>
           const approval = ledger.getApprovalCard(payload.approval_id);
           if (approval?.state !== 'open') return undefined;
           const single = (JSON.parse(approval.questions_json) as unknown[]).length === 1;
-          const hint = single ? `也可以回复“答 ${shortCode(approval.id)} <序号或答复>”` : undefined;
-          return toOwner(card(approval.project_id, questionCard(approval, hint, pageUrl(`/task/${approval.task_id}`)), `/task/${approval.task_id}`));
+          const hints: string[] = [];
+          if (approval.mode === 'default_timeout' && approval.auto_proceed_at) {
+            hints.push(`若未回复，将于 ${fullTime(approval.auto_proceed_at)} 按推荐项自动推进`);
+          }
+          if (single) hints.push(`也可以回复“答 ${shortCode(approval.id)} <序号或答复>”`);
+          const hint = hints.length > 0 ? hints.join('\n') : undefined;
+          const path = approvalPath(approval);
+          return toOwner(card(approval.project_id, questionCard(approval, hint, pageUrl(path)), path));
         }
-        case 'approval_closed':
-          return toOwner(markdown(taskProject(payload.task_id), `问题已关闭：${taskTitle(payload.task_id)}`, `/task/${payload.task_id}`));
-        case 'approval_answered':
-          return toOwner(markdown(taskProject(payload.task_id), answeredText(payload.approval_id), `/task/${payload.task_id}`));
+        case 'approval_closed': {
+          const approval = payload.approval_id ? ledger.getApprovalCard(payload.approval_id) : undefined;
+          const projectId = approval?.project_id ?? payload.project_id ?? taskProject(payload.task_id);
+          const title = approval?.task_title || taskTitle(payload.task_id);
+          const path = approval ? approvalPath(approval) : (payload.task_id ? `/task/${payload.task_id}` : '/decisions');
+          return toOwner(markdown(projectId, `问题已关闭：${title}`, path));
+        }
+        case 'approval_answered': {
+          const approval = payload.approval_id ? ledger.getApprovalCard(payload.approval_id) : undefined;
+          const projectId = approval?.project_id ?? payload.project_id ?? taskProject(payload.task_id);
+          const path = approval ? approvalPath(approval) : (payload.task_id ? `/task/${payload.task_id}` : '/decisions');
+          return toOwner(markdown(projectId, answeredText(payload.approval_id), path));
+        }
         case 'verify':
           return toOwner(markdown(taskProject(payload.task_id), verifyText(payload.task_id), `/task/${payload.task_id}`));
         case 'trigger_problem':

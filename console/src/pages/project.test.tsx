@@ -271,7 +271,8 @@ test('a question stands in the conversation; picking an option only marks it, an
   await waitFor(() => expect(card).toHaveTextContent('已回答（来自 console）'));
   expect(card).toHaveTextContent('答：乙');
   expect(card).toHaveTextContent('答：要快');
-  expect(within(card).queryByRole('button')).toBeNull();
+  expect(within(card).queryByRole('button', { name: '提交答复' })).toBeNull();
+  expect(within(card).getByRole('button', { name: '修改结论' })).toBeInTheDocument();
 });
 
 test('"其他" lets the owner answer in their own words instead of an option', async () => {

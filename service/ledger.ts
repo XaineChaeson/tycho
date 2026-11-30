@@ -53,7 +53,8 @@ import type { RunReport } from '../shared/report.ts';
 import { createTaskFeedback } from './task-feedback.ts';
 import { PROJECT_HOME_KEY_PREFIX, type ProjectHome, type ProjectOwnership } from './project-home.ts';
 import { IN_SIGHT } from './messages.ts';
-import type { InputRow, LoginMode, ProjectRow } from './messages.ts';
+import type { ApprovalCard, ApprovalRow as FullApprovalRow, DecisionMode, InputRow, LoginMode, ProjectRow } from './messages.ts';
+export type { DecisionMode } from './messages.ts';
 import { bindingKey, PENDING_MACHINE_UID, defaultSource, parseSources, snapshotSourceOf, sourceLabel, taskSourceState, type Delivery, type ReviewedCommit, type SnapshotSource, type Source, type SourceView, type TaskSource, type TaskSourceState, type TaskSourceView } from '../shared/sources.ts';
 import { createOutbox } from './outbox.ts';
 import { createFrontDesk } from './front-desk.ts';
@@ -726,13 +727,72 @@ function machineLoginOf(row: MachineLoginRow): MachineLoginRecord {
   };
 }
 
-interface ApprovalRow {
+type ApprovalRow = FullApprovalRow;
+
+export interface DecisionOptions {
+  mode?: DecisionMode;
+  defaultAnswers?: unknown[];
+  autoProceedAfterMinutes?: number;
+}
+
+export interface ProjectDecisionInput extends DecisionOptions {
+  title?: string;
+  questions: Question[];
+}
+
+export interface ProjectDecisionResult {
   id: string;
-  task_id: string;
-  task_revision: number;
-  questions_json: string;
-  state: 'open' | 'answered' | 'closed';
-  review_task_id: string | null;
+  mode: DecisionMode;
+  auto_proceed_at: string | null;
+}
+
+const DECISION_MODES: readonly DecisionMode[] = ['blocking', 'default_timeout', 'advisory'];
+const DEFAULT_AUTO_PROCEED_MINUTES = 30;
+const MIN_AUTO_PROCEED_MINUTES = 5;
+const MAX_AUTO_PROCEED_MINUTES = 720;
+
+function parseDecisionMode(value: unknown, fallback: DecisionMode): DecisionMode {
+  if (value === undefined || value === null || value === '') return fallback;
+  if (typeof value === 'string' && (DECISION_MODES as readonly string[]).includes(value)) return value as DecisionMode;
+  throw new InputError(`决策模式不对：${String(value)}（可选 blocking / default_timeout / advisory）`);
+}
+
+function resolveDefaultAnswers(questions: readonly Question[], supplied?: readonly unknown[]): string[] | null {
+  const resolved: string[] = [];
+  for (let i = 0; i < questions.length; i += 1) {
+    const raw = supplied?.[i];
+    if (raw != null && String(raw).trim() !== '') {
+      resolved.push(String(raw).trim());
+      continue;
+    }
+    const q = questions[i]!;
+    if (Array.isArray(q.options) && typeof q.recommend === 'number' && q.recommend >= 0 && q.recommend < q.options.length) {
+      const rec = q.options[q.recommend]!.trim();
+      if (rec !== '') {
+        resolved.push(rec);
+        continue;
+      }
+    }
+    if (Array.isArray(q.options) && q.options.length === 1 && q.options[0]!.trim() !== '') {
+      resolved.push(q.options[0]!.trim());
+      continue;
+    }
+    return null;
+  }
+  return resolved;
+}
+
+function parseAutoProceedMinutes(value: unknown): number {
+  if (value === undefined || value === null) return DEFAULT_AUTO_PROCEED_MINUTES;
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n) || n < MIN_AUTO_PROCEED_MINUTES || n > MAX_AUTO_PROCEED_MINUTES) {
+    throw new InputError(`超时自动推进分钟数需在 ${MIN_AUTO_PROCEED_MINUTES} 到 ${MAX_AUTO_PROCEED_MINUTES} 之间`);
+  }
+  return Math.round(n);
+}
+
+function formatDecisionQa(questions: readonly Question[], answers: readonly unknown[]): string {
+  return questions.map((q, i) => `Q${i + 1}: ${q.question}\nA${i + 1}: ${String(answers[i] ?? '')}`).join('\n');
 }
 
 export class NotFoundError extends InputError {
@@ -1851,28 +1911,64 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     );
   }
 
-  function askQuestions(task: TaskRow, runId: string | null, questions: Question[], ctx: Ctx, reviewTaskId: string | null = null): string {
+  function askQuestions(
+    task: TaskRow,
+    runId: string | null,
+    questions: Question[],
+    ctx: Ctx,
+    reviewTaskId: string | null = null,
+    decisionOpts: DecisionOptions = {},
+  ): string {
+    const mode = parseDecisionMode(decisionOpts.mode, 'blocking');
+    if (mode === 'advisory') {
+      throw new InputError('任务提问仅支持 blocking 或 default_timeout；若已自行决断，请省略 task_id 以项目级 advisory 报备，或直接对任务调用 answer_approval');
+    }
+    let defaultAnswersJson: string | null = null;
+    let autoProceedAt: string | null = null;
+    if (mode === 'default_timeout') {
+      const defaults = resolveDefaultAnswers(questions, decisionOpts.defaultAnswers);
+      if (!defaults) {
+        throw new InputError('超时自动推进（default_timeout）模式必须为每题提供 default_answers 或标注 recommend 推荐项');
+      }
+      const minutes = parseAutoProceedMinutes(decisionOpts.autoProceedAfterMinutes);
+      defaultAnswersJson = JSON.stringify(defaults);
+      autoProceedAt = new Date(Date.now() + minutes * 60_000).toISOString();
+    }
     moveTask(task.id, 'waiting_person');
     const id = ulid();
     db.run(
-      `INSERT INTO approval (id, created_at, task_id, run_id, task_revision, questions_json, state, review_task_id)
-       VALUES (?, ?, ?, ?, ?, ?, 'open', ?)`,
+      `INSERT INTO approval (
+         id, created_at, task_id, project_id, title, run_id, task_revision,
+         questions_json, state, mode, default_answers_json, auto_proceed_at, review_task_id
+       ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'open', ?, ?, ?, ?)`,
       id,
       nowIso(),
       task.id,
+      task.project_id,
       runId,
       task.revision,
       JSON.stringify(questions),
+      mode,
+      defaultAnswersJson,
+      autoProceedAt,
       reviewTaskId,
     );
     enqueueNotification(NOTICE_CHANNEL, 'approval', {
       external_id: `approval:${id}`,
       approval_id: id,
+      project_id: task.project_id,
       task_id: task.id,
       task_revision: task.revision,
+      mode,
+      ...(autoProceedAt ? { auto_proceed_at: autoProceedAt } : {}),
       questions,
     });
-    writeChange(db, 'approval.open', ctx, { taskId: task.id, runId: runId ?? undefined }, { approval_id: id, ...(reviewTaskId === null ? {} : { review_task_id: reviewTaskId }) });
+    writeChange(db, 'approval.open', ctx, { taskId: task.id, runId: runId ?? undefined }, {
+      approval_id: id,
+      mode,
+      ...(autoProceedAt ? { auto_proceed_at: autoProceedAt } : {}),
+      ...(reviewTaskId === null ? {} : { review_task_id: reviewTaskId }),
+    });
     return id;
   }
 
@@ -2501,7 +2597,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     const days = tuned('retention.endedDays');
     const cutoff = now.getTime() - days * DAY_MS;
     const tasks = db.all<Pick<TaskRow, 'id' | 'parent_id' | 'state' | 'closed_at' | 'project_id'>>('SELECT id, parent_id, state, closed_at, project_id FROM task');
-    const summaries = workSummaries(tasks, db.all<{ task_id: string; state: string }>(`SELECT task_id, state FROM approval WHERE state = 'open'`));
+    const summaries = workSummaries(tasks, db.all<{ task_id: string | null; state: string }>(`SELECT task_id, state FROM approval WHERE state = 'open' AND task_id IS NOT NULL`));
     const parentOf = new Map(tasks.map((task) => [task.id, task.parent_id]));
     const roots = new Map<string, string>();
     const rootOf = (taskId: string): string => {
@@ -2835,6 +2931,31 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // `quiet`: a fact the Router has nothing to do about. It is kept as a record but not queued,
   // like the row of a Task of no project; the caller decides that from what it already knows,
   // never from the summary's wording.
+  function tellProjectRouter(
+    projectId: string,
+    externalId: string,
+    actor: string,
+    summary: string,
+    detail: Record<string, unknown>,
+    options: { quiet?: boolean } = {},
+  ): string {
+    const at = nowIso();
+    const id = ulid();
+    db.run(
+      `INSERT INTO message (id, created_at, channel, external_id, direction, actor, text, state, at, project_id, basis, task_id)
+       VALUES (?, ?, 'internal', ?, 'in', ?, ?, ?, ?, ?, 'object', NULL)`,
+      id,
+      at,
+      externalId,
+      actor,
+      `${summary}\n${JSON.stringify(detail)}`,
+      options.quiet === true ? 'ignored' : 'received',
+      at,
+      projectId,
+    );
+    return id;
+  }
+
   function tellRouter(
     externalId: string,
     actor: string,
@@ -3015,7 +3136,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       triggers: 'SELECT id FROM trigger_rule WHERE project_id = ?1',
       fires: 'SELECT id FROM trigger_fire WHERE project_id = ?1',
       pushes: 'SELECT id FROM push WHERE project_id = ?1',
-      approvals: `SELECT id FROM approval WHERE task_id IN (${tasks})`,
+      approvals: `SELECT id FROM approval WHERE project_id = ?1 OR task_id IN (${tasks})`,
       invites: 'SELECT id FROM machine_invite WHERE project_id = ?1',
       files: 'SELECT id FROM project_file WHERE project_id = ?1',
     };
@@ -3368,9 +3489,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         db.run(`DELETE FROM knowledge_evidence WHERE proposal_id IN (${marks(ids)})`, ...ids);
         db.run(`DELETE FROM knowledge_proposal WHERE id IN (${marks(ids)})`, ...ids);
       }
-      const approvalIds = taskIds.length > 0
-        ? db.all<{ id: string }>(`SELECT id FROM approval WHERE task_id IN (${marks(taskIds)})`, ...taskIds).map(({ id }) => id)
-        : [];
+      const approvalIds = idsOf(plan.queries.approvals);
+      db.run('DELETE FROM approval WHERE project_id = ?', projectId);
       if (taskIds.length > 0) {
         db.run(`DELETE FROM approval WHERE task_id IN (${marks(taskIds)})`, ...taskIds);
         db.run(`DELETE FROM input WHERE task_id IN (${marks(taskIds)})`, ...taskIds);
@@ -6251,12 +6371,85 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
-    openApproval(taskId: string, questions: Question[], ctx: Ctx): string {
+    openApproval(taskId: string, questions: Question[], ctx: Ctx, decisionOpts: DecisionOptions = {}): string {
       return write(() => {
         if (!Array.isArray(questions) || questions.length === 0) throw new InputError('问题不能为空');
         const task = loadTask(taskId);
         requireState(task, ['queued', 'held', 'waiting_person', 'waiting_timer'], '提问');
-        return askQuestions(task, null, questions, ctx);
+        return askQuestions(task, null, questions, ctx, null, decisionOpts);
+      });
+    },
+
+    openProjectDecision(projectId: string, input: ProjectDecisionInput, ctx: Ctx): ProjectDecisionResult {
+      return write(() => {
+        const project = db.get<ProjectRow>('SELECT * FROM project WHERE id = ?', projectId);
+        if (!project) throw new InputError(`项目不存在：${projectId}`);
+        if (!Array.isArray(input.questions) || input.questions.length === 0) throw new InputError('问题不能为空');
+        const inferredDefaults = resolveDefaultAnswers(input.questions, input.defaultAnswers);
+        const fallbackMode: DecisionMode = inferredDefaults !== null ? 'default_timeout' : 'blocking';
+        const mode = parseDecisionMode(input.mode, fallbackMode);
+        const title = (typeof input.title === 'string' && input.title.trim() !== '')
+          ? input.title.trim().slice(0, 120)
+          : input.questions[0]!.question.trim().slice(0, 80);
+        const id = ulid();
+        const at = nowIso();
+        if (mode === 'advisory') {
+          if (!inferredDefaults) {
+            throw new InputError('报备（advisory）模式必须为每题提供 default_answers 或标注 recommend 推荐项');
+          }
+          const answersJson = JSON.stringify(inferredDefaults);
+          db.run(
+            `INSERT INTO approval (
+               id, created_at, task_id, project_id, title, run_id, task_revision,
+               questions_json, state, mode, default_answers_json, auto_proceed_at, auto_proceeded_at,
+               answers_json, answered_by, answered_via, decided_at
+             ) VALUES (?, ?, NULL, ?, ?, NULL, 0, ?, 'answered', 'advisory', ?, NULL, NULL, ?, ?, 'advisory', ?)`,
+            id, at, projectId, title, JSON.stringify(input.questions), answersJson, answersJson, ctx.actor || 'router', at,
+          );
+          writeChange(db, 'approval.advisory', ctx, {}, {
+            approval_id: id,
+            project_id: projectId,
+            title,
+            mode: 'advisory',
+            answers: inferredDefaults,
+          });
+          return { id, mode, auto_proceed_at: null };
+        }
+        let defaultAnswersJson: string | null = null;
+        let autoProceedAt: string | null = null;
+        if (mode === 'default_timeout') {
+          if (!inferredDefaults) {
+            throw new InputError('超时自动推进（default_timeout）模式必须为每题提供 default_answers 或标注 recommend 推荐项');
+          }
+          const minutes = parseAutoProceedMinutes(input.autoProceedAfterMinutes);
+          defaultAnswersJson = JSON.stringify(inferredDefaults);
+          autoProceedAt = new Date(Date.now() + minutes * 60_000).toISOString();
+        }
+        db.run(
+          `INSERT INTO approval (
+             id, created_at, task_id, project_id, title, run_id, task_revision,
+             questions_json, state, mode, default_answers_json, auto_proceed_at
+           ) VALUES (?, ?, NULL, ?, ?, NULL, 0, ?, 'open', ?, ?, ?)`,
+          id, at, projectId, title, JSON.stringify(input.questions), mode, defaultAnswersJson, autoProceedAt,
+        );
+        enqueueNotification(NOTICE_CHANNEL, 'approval', {
+          external_id: `approval:${id}`,
+          approval_id: id,
+          project_id: projectId,
+          task_id: null,
+          title,
+          mode,
+          ...(autoProceedAt ? { auto_proceed_at: autoProceedAt } : {}),
+          questions: input.questions,
+        });
+        writeChange(db, 'approval.open', ctx, {}, {
+          approval_id: id,
+          project_id: projectId,
+          title,
+          mode,
+          ...(autoProceedAt ? { auto_proceed_at: autoProceedAt } : {}),
+        });
+        return { id, mode, auto_proceed_at: autoProceedAt };
       });
     },
 
@@ -6268,18 +6461,68 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       messageId?: string,
     ): AnswerResult {
       return write((): AnswerResult => {
-        const allowed = readSetting<Whitelist>('whitelist', {})[via];
-        if (!Array.isArray(allowed) || !allowed.includes(actor)) throw new InputError(`${actor} 无权经 ${via} 答复`);
         const approval = db.get<ApprovalRow>('SELECT * FROM approval WHERE id = ?', approvalId);
         if (!approval) throw new InputError(`问题不存在：${approvalId}`);
-        const task = loadTask(approval.task_id);
-        if (approval.state !== 'open' || approval.task_revision !== task.revision) return { status: 'closed' };
+        const isRouterDecidingWorker = actor === 'router' && via === 'router';
+        if (isRouterDecidingWorker) {
+          if (approval.task_id === null) throw new InputError('项目级决策需等待主人拍板或超时自动推进，负责人不能代答');
+          if (approval.review_task_id != null) throw new InputError('审阅打回升级的决策仅限主人拍板，负责人不能代答');
+        } else {
+          const allowed = readSetting<Whitelist>('whitelist', {})[via];
+          if (!Array.isArray(allowed) || !allowed.includes(actor)) throw new InputError(`${actor} 无权经 ${via} 答复`);
+        }
 
         const questions = JSON.parse(approval.questions_json) as Question[];
         const complete =
           Array.isArray(answers) &&
           answers.length === questions.length &&
           answers.every((answer) => answer != null && String(answer).trim() !== '');
+
+        if (approval.task_id === null) {
+          if (approval.state !== 'open') return { status: 'closed' };
+          if (!complete) throw new InputError('答卷不完整');
+          const at = nowIso();
+          db.run(
+            `UPDATE approval SET state = 'answered', answers_json = ?, answered_by = ?, answered_via = ?, decided_at = ?
+             WHERE id = ?`,
+            JSON.stringify(answers),
+            actor,
+            via,
+            at,
+            approvalId,
+          );
+          if (approval.project_id !== null) {
+            const title = approval.title || questions[0]?.question || '项目决策';
+            const qaText = formatDecisionQa(questions, answers);
+            tellProjectRouter(
+              approval.project_id,
+              `approval_answer:${approvalId}`,
+              actor,
+              `主人已拍板决策「${title}」：\n${qaText}\n请按此拍板结论继续推进。`,
+              {
+                approval_id: approvalId,
+                title,
+                via,
+                qa: questions.map((q, i) => ({ question: q.question, answer: answers[i] })),
+              },
+            );
+          }
+          enqueueNotification(NOTICE_CHANNEL, 'approval_answered', {
+            external_id: `approval_answered:${approvalId}`,
+            approval_id: approvalId,
+            project_id: approval.project_id,
+            task_id: null,
+          });
+          writeChange(db, 'approval.answer', { actor, messageId }, {}, {
+            approval_id: approvalId,
+            project_id: approval.project_id,
+            via,
+          });
+          return { status: 'accepted' };
+        }
+
+        const task = loadTask(approval.task_id);
+        if (approval.state !== 'open' || approval.task_revision !== task.revision) return { status: 'closed' };
         if (!complete) throw new InputError('答卷不完整');
 
         const at = nowIso();
@@ -6301,6 +6544,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             enqueueNotification(NOTICE_CHANNEL, 'approval_answered', {
               external_id: `approval_answered:${approvalId}`,
               approval_id: approvalId,
+              project_id: task.project_id,
               task_id: task.id,
             });
             writeChange(db, 'approval.answer', { actor, messageId }, { taskId: task.id }, { approval_id: approvalId, via, action: 'accept_without_review' });
@@ -6322,6 +6566,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             enqueueNotification(NOTICE_CHANNEL, 'approval_answered', {
               external_id: `approval_answered:${approvalId}`,
               approval_id: approvalId,
+              project_id: task.project_id,
               task_id: task.id,
             });
             writeChange(db, 'approval.answer', { actor, messageId }, { taskId: task.id }, { approval_id: approvalId, via, action: 'abandon' });
@@ -6356,10 +6601,233 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         enqueueNotification(NOTICE_CHANNEL, 'approval_answered', {
           external_id: `approval_answered:${approvalId}`,
           approval_id: approvalId,
+          project_id: task.project_id,
           task_id: task.id,
         });
         writeChange(db, 'approval.answer', { actor, messageId }, { taskId: task.id }, { approval_id: approvalId, via });
         return { status: 'accepted', input_id: inputId };
+      });
+    },
+
+    overrideApproval(
+      approvalId: string,
+      answers: unknown[],
+      actor: string,
+      via: string,
+    ): ApprovalCard {
+      return write((): ApprovalCard => {
+        const allowed = readSetting<Whitelist>('whitelist', {})[via];
+        if (!Array.isArray(allowed) || !allowed.includes(actor)) throw new InputError(`${actor} 无权经 ${via} 修改决策`);
+        const approval = db.get<ApprovalRow>('SELECT * FROM approval WHERE id = ?', approvalId);
+        if (!approval) throw new InputError(`决策不存在：${approvalId}`);
+        if (approval.state !== 'answered') throw new InputError('只有已敲定的决策才能修改结论');
+
+        const questions = JSON.parse(approval.questions_json) as Question[];
+        const complete =
+          Array.isArray(answers) &&
+          answers.length === questions.length &&
+          answers.every((answer) => answer != null && String(answer).trim() !== '');
+        if (!complete) throw new InputError('答卷不完整');
+
+        const at = nowIso();
+        const previousAnswers = approval.answers_json === null ? [] : (JSON.parse(approval.answers_json) as unknown[]);
+        const priorAnswersJson = approval.prior_answers_json ?? approval.answers_json;
+        const priorAnsweredBy = approval.prior_answered_by ?? approval.answered_by;
+        const priorAnsweredVia = approval.prior_answered_via ?? approval.answered_via;
+
+        db.run(
+          `UPDATE approval
+             SET answers_json = ?, answered_by = ?, answered_via = ?, decided_at = ?,
+                 prior_answers_json = ?, prior_answered_by = ?, prior_answered_via = ?
+           WHERE id = ?`,
+          JSON.stringify(answers),
+          actor,
+          via,
+          at,
+          priorAnswersJson,
+          priorAnsweredBy,
+          priorAnsweredVia,
+          approvalId,
+        );
+
+        const task = approval.task_id === null ? null : db.get<TaskRow>('SELECT * FROM task WHERE id = ?', approval.task_id) ?? null;
+        const projectId = approval.project_id ?? task?.project_id ?? null;
+        const title = task?.title ?? approval.title ?? questions[0]?.question ?? '项目决策';
+        const diffLines = questions.map((q, i) => `Q${i + 1}: ${q.question}\n- 原结论：${String(previousAnswers[i] ?? '（无）')}\n- 主人改选：${String(answers[i] ?? '')}`).join('\n');
+
+        if (task !== null && task.state !== 'done' && task.state !== 'abandoned') {
+          const inputId = ulid();
+          db.run(
+            `INSERT INTO input (id, created_at, task_id, text, actor, message_id, state) VALUES (?, ?, ?, ?, ?, NULL, 'queued')`,
+            inputId,
+            at,
+            task.id,
+            JSON.stringify({
+              decision_override: true,
+              approval_id: approvalId,
+              changes: questions.map((q, i) => ({
+                question: q.question,
+                previous_answer: previousAnswers[i] ?? null,
+                new_answer: answers[i],
+              })),
+            }),
+            actor,
+          );
+        }
+
+        if (projectId !== null) {
+          tellProjectRouter(
+            projectId,
+            `approval_override:${approvalId}:${at}`,
+            actor,
+            `[决策变更] 主人修改了先前决策「${title}」的结论：\n${diffLines}\n请根据新结论增量调整进行中或已完成的相关工作。`,
+            {
+              approval_id: approvalId,
+              task_id: approval.task_id,
+              title,
+              previous_answers: previousAnswers,
+              answers,
+              prior_answered_by: priorAnsweredBy,
+              prior_answered_via: priorAnsweredVia,
+              via,
+            },
+          );
+        }
+
+        writeChange(
+          db,
+          'approval.override',
+          { actor },
+          approval.task_id ? { taskId: approval.task_id } : {},
+          {
+            approval_id: approvalId,
+            project_id: projectId,
+            via,
+            previous_answers: previousAnswers,
+            answers,
+          },
+        );
+        return messages.getApprovalCard(approvalId)!;
+      });
+    },
+
+    closeApproval(approvalId: string, ctx: Ctx): void {
+      write(() => {
+        const approval = db.get<ApprovalRow>('SELECT * FROM approval WHERE id = ?', approvalId);
+        if (!approval) throw new InputError(`问题不存在：${approvalId}`);
+        if (approval.state !== 'open') return;
+        if (approval.task_id !== null) throw new InputError('任务级问题请前往对应任务处理或放弃任务');
+        const at = nowIso();
+        db.run(`UPDATE approval SET state = 'closed', decided_at = ? WHERE id = ?`, at, approvalId);
+        enqueueNotification(NOTICE_CHANNEL, 'approval_closed', {
+          external_id: `approval_closed:${approvalId}`,
+          approval_id: approvalId,
+          project_id: approval.project_id,
+          task_id: null,
+        });
+        writeChange(db, 'approval.close', ctx, {}, { approval_id: approvalId, project_id: approval.project_id });
+      });
+    },
+
+    processDueApprovals(now: Date = new Date()): string[] {
+      return write(() => {
+        const at = now.toISOString();
+        const due = db.all<ApprovalRow>(
+          `SELECT a.* FROM approval a
+           LEFT JOIN task t ON t.id = a.task_id
+           WHERE a.state = 'open' AND a.auto_proceed_at IS NOT NULL AND a.auto_proceed_at <= ?
+           ORDER BY a.auto_proceed_at, a.rowid`,
+          at,
+        ).filter((row) => {
+          const projectId = row.project_id ?? (row.task_id ? db.get<{ project_id: string | null }>('SELECT project_id FROM task WHERE id = ?', row.task_id)?.project_id ?? null : null);
+          return db.mayWriteProject(projectId);
+        });
+        const proceeded: string[] = [];
+        for (const approval of due) {
+          const questions = JSON.parse(approval.questions_json) as Question[];
+          const storedDefaults = approval.default_answers_json ? (JSON.parse(approval.default_answers_json) as unknown[]) : undefined;
+          const answers = resolveDefaultAnswers(questions, storedDefaults);
+          if (!answers) continue;
+          if (approval.task_id !== null) {
+            const task = db.get<TaskRow>('SELECT * FROM task WHERE id = ?', approval.task_id);
+            if (!task || approval.task_revision !== task.revision) {
+              db.run(`UPDATE approval SET state = 'closed', decided_at = ? WHERE id = ? AND state = 'open'`, at, approval.id);
+              continue;
+            }
+            db.run(
+              `UPDATE approval
+                 SET state = 'answered', answers_json = ?, answered_by = 'auto', answered_via = 'timeout',
+                     decided_at = ?, auto_proceeded_at = ?
+               WHERE id = ? AND state = 'open'`,
+              JSON.stringify(answers), at, at, approval.id,
+            );
+            const inputId = ulid();
+            db.run(
+              `INSERT INTO input (id, created_at, task_id, text, actor, message_id, state) VALUES (?, ?, ?, ?, 'auto', NULL, 'queued')`,
+              inputId,
+              at,
+              task.id,
+              JSON.stringify(questions.map((q, i) => ({
+                question: q.question,
+                ...(q.about ? { context: q.about } : {}),
+                answer: answers[i],
+                auto_proceeded: true,
+              }))),
+            );
+            moveTask(task.id, 'queued');
+            enqueueNotification(NOTICE_CHANNEL, 'approval_answered', {
+              external_id: `approval_answered:${approval.id}`,
+              approval_id: approval.id,
+              project_id: task.project_id,
+              task_id: task.id,
+              auto_proceeded: true,
+            });
+            writeChange(db, 'approval.auto_proceed', TIMER, { taskId: task.id }, {
+              approval_id: approval.id,
+              project_id: task.project_id,
+              answers,
+            });
+            proceeded.push(approval.id);
+            continue;
+          }
+          db.run(
+            `UPDATE approval
+               SET state = 'answered', answers_json = ?, answered_by = 'auto', answered_via = 'timeout',
+                   decided_at = ?, auto_proceeded_at = ?
+             WHERE id = ? AND state = 'open'`,
+            JSON.stringify(answers), at, at, approval.id,
+          );
+          if (approval.project_id !== null) {
+            const title = approval.title || questions[0]?.question || '项目决策';
+            const qaText = formatDecisionQa(questions, answers);
+            tellProjectRouter(
+              approval.project_id,
+              `approval_auto:${approval.id}`,
+              'auto',
+              `决策「${title}」等待超时，已按推荐默认项自动推进：\n${qaText}\n请按此默认结论继续推进，主人后续仍可在决策看板随时改选。`,
+              {
+                approval_id: approval.id,
+                title,
+                auto_proceeded: true,
+                qa: questions.map((q, i) => ({ question: q.question, answer: answers[i] })),
+              },
+            );
+          }
+          enqueueNotification(NOTICE_CHANNEL, 'approval_answered', {
+            external_id: `approval_answered:${approval.id}`,
+            approval_id: approval.id,
+            project_id: approval.project_id,
+            task_id: null,
+            auto_proceeded: true,
+          });
+          writeChange(db, 'approval.auto_proceed', TIMER, {}, {
+            approval_id: approval.id,
+            project_id: approval.project_id,
+            answers,
+          });
+          proceeded.push(approval.id);
+        }
+        return proceeded;
       });
     },
 
@@ -7796,6 +8264,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             at, reason, ...allTaskIds,
           );
         }
+        db.run(
+          `UPDATE approval SET state = 'closed', decided_at = ? WHERE project_id = ? AND state = 'open'`,
+          at, projectId,
+        );
         db.run('UPDATE router_context SET pid = NULL, live_at = NULL WHERE project_id = ? AND (pid IS NOT NULL OR live_at IS NOT NULL)', projectId);
         if (endedCount > 0) {
           writeChange(db, 'project.force_stop', ctx, {}, { project_id: projectId, ended_runs: endedCount, reason });

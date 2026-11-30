@@ -166,18 +166,29 @@ export interface InputRow {
   run_id: string | null;
 }
 
+export type DecisionMode = 'blocking' | 'default_timeout' | 'advisory';
+
 export interface ApprovalRow {
   id: string;
   created_at: string;
-  task_id: string;
+  task_id: string | null;
+  project_id: string | null;
+  title: string | null;
   run_id: string | null;
   task_revision: number;
   questions_json: string;
   state: 'open' | 'answered' | 'closed';
+  mode: DecisionMode;
+  default_answers_json: string | null;
+  auto_proceed_at: string | null;
+  auto_proceeded_at: string | null;
   answers_json: string | null;
   answered_by: string | null;
   answered_via: string | null;
   decided_at: string | null;
+  prior_answers_json: string | null;
+  prior_answered_by: string | null;
+  prior_answered_via: string | null;
   review_task_id?: string | null;
 }
 
@@ -212,8 +223,8 @@ export interface TaskSummary {
   login_id: string | null;
 }
 
-// `project_id`: the Task's, for a project's conversation to show its own questions.
-export type ApprovalCard = ApprovalRow & { task_title: string; project_id: string | null };
+// `project_id`: the decision's or Task's project, for project banners and Decision Board.
+export type ApprovalCard = ApprovalRow & { task_title: string; project_id: string | null; project_name: string | null };
 
 const HOST: Ctx = { actor: 'session-host' };
 const APPROVAL_STATES = ['open', 'answered', 'closed'];
@@ -794,18 +805,55 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
     listApprovals: (taskId: string): ApprovalRow[] =>
       db.all<ApprovalRow>('SELECT * FROM approval WHERE task_id = ? ORDER BY rowid', taskId),
 
-    listApprovalCards({ state }: { state?: string } = {}): ApprovalCard[] {
+    listApprovalCards({
+      state,
+      projectId,
+      limit,
+      newestFirst,
+    }: { state?: string; projectId?: string; limit?: number; newestFirst?: boolean } = {}): ApprovalCard[] {
       if (state !== undefined && !APPROVAL_STATES.includes(state)) throw new InputError(`问题状态不对：${state}`);
+      const clauses: string[] = [];
+      const params: (string | number)[] = [];
+      if (state) {
+        clauses.push('a.state = ?');
+        params.push(state);
+      }
+      if (projectId) {
+        clauses.push('COALESCE(a.project_id, t.project_id) = ?');
+        params.push(projectId);
+      }
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      const order = newestFirst ? 'ORDER BY COALESCE(a.decided_at, a.created_at) DESC, a.rowid DESC' : 'ORDER BY a.rowid';
+      const cap = limit !== undefined && Number.isInteger(limit) && limit > 0 ? ' LIMIT ?' : '';
+      if (cap) params.push(limit!);
       return db.all<ApprovalCard>(
-        `SELECT a.*, t.title AS task_title, t.project_id AS project_id FROM approval a JOIN task t ON t.id = a.task_id
-         ${state ? 'WHERE a.state = ?' : ''} ORDER BY a.rowid`,
-        ...(state ? [state] : []),
+        `SELECT a.*, COALESCE(t.title, a.title, '') AS task_title, COALESCE(a.project_id, t.project_id) AS project_id, p.name AS project_name
+         FROM approval a
+         LEFT JOIN task t ON t.id = a.task_id
+         LEFT JOIN project p ON p.id = COALESCE(a.project_id, t.project_id)
+         ${where} ${order}${cap}`,
+        ...params,
       );
     },
 
+    listProjectOpenDecisions: (projectId: string): ApprovalCard[] =>
+      db.all<ApprovalCard>(
+        `SELECT a.*, COALESCE(t.title, a.title, '') AS task_title, COALESCE(a.project_id, t.project_id) AS project_id, p.name AS project_name
+         FROM approval a
+         LEFT JOIN task t ON t.id = a.task_id
+         LEFT JOIN project p ON p.id = COALESCE(a.project_id, t.project_id)
+         WHERE a.state = 'open' AND a.task_id IS NULL AND a.project_id = ?
+         ORDER BY a.rowid`,
+        projectId,
+      ),
+
     getApprovalCard: (id: string): ApprovalCard | undefined =>
       db.get<ApprovalCard>(
-        'SELECT a.*, t.title AS task_title, t.project_id AS project_id FROM approval a JOIN task t ON t.id = a.task_id WHERE a.id = ?',
+        `SELECT a.*, COALESCE(t.title, a.title, '') AS task_title, COALESCE(a.project_id, t.project_id) AS project_id, p.name AS project_name
+         FROM approval a
+         LEFT JOIN task t ON t.id = a.task_id
+         LEFT JOIN project p ON p.id = COALESCE(a.project_id, t.project_id)
+         WHERE a.id = ?`,
         id,
       ),
 

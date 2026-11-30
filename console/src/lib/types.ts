@@ -104,18 +104,30 @@ export interface Question {
   recommend?: number;
 }
 
+export type DecisionMode = 'blocking' | 'default_timeout' | 'advisory';
+
 export interface Approval {
   id: string;
-  task_id: string;
+  task_id: string | null;
   task_title: string;
-  // The Task's project: a project's conversation shows its own questions.
+  // The decision's or Task's project: project banner & Decision Board read this directly.
   project_id?: string | null;
+  project_name?: string | null;
   // Set when this approval was opened by a decide-tier review rejection.
   review_task_id?: string | null;
   state: string;
+  mode?: DecisionMode;
+  default_answers?: unknown[] | null;
+  auto_proceed_at?: string | null;
+  auto_proceeded_at?: string | null;
   questions: Question[];
   answers: unknown[] | null;
+  answered_by?: string | null;
   answered_via: string | null;
+  decided_at?: string | null;
+  prior_answers?: unknown[] | null;
+  prior_answered_by?: string | null;
+  prior_answered_via?: string | null;
   created_at?: string;
 }
 
@@ -622,8 +634,10 @@ export interface Overview {
     ended_total?: number;
     knowledge_awaiting?: number;
     pending_joins?: number;
+    ai_decisions_7d?: number;
   };
   approvals: Approval[];
+  recent_decisions?: Approval[];
   moving: Task[];
   recent: Task[];
   daily_ended_7d?: { day: string; count: number }[];

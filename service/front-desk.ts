@@ -556,7 +556,7 @@ export function createFrontDesk(db: Db, write: <T>(fn: () => T) => T, deps: Deps
             const done = command();
             const lines = openProjects().filter(p => !said.query || p.name.toLowerCase().includes(said.query.toLowerCase())).map((p) => {
               const running = db.get<{ n: number }>(`SELECT count(*) AS n FROM task WHERE project_id = ? AND state IN ('running', 'stopping')`, p.id)!.n;
-              const asked = db.get<{ n: number }>(`SELECT count(*) AS n FROM approval a JOIN task t ON t.id = a.task_id WHERE t.project_id = ? AND a.state = 'open'`, p.id)!.n;
+              const asked = db.get<{ n: number }>(`SELECT count(*) AS n FROM approval a LEFT JOIN task t ON t.id = a.task_id WHERE COALESCE(a.project_id, t.project_id) = ? AND a.state = 'open'`, p.id)!.n;
               return `- ${p.name}${p.id === here ? '（当前）' : ''}${p.paused_at === null ? '' : `（${PROJECT_PAUSED_LABEL}）`}：在跑 ${running}，待答 ${asked}`;
             });
             reply(id, input, lines.length > 0 ? `全部项目：\n${lines.join('\n')}\n\n说“进入 <项目名>”换当前项目` : said.query && openProjects().length ? '没有匹配的项目' : noOpenProjects(), { path: '/projects' });
@@ -616,7 +616,7 @@ export function createFrontDesk(db: Db, write: <T>(fn: () => T) => T, deps: Deps
           case 'answer': {
             const code = said.code.toUpperCase();
             const open = db.all<{ id: string; questions_json: string; project_id: string | null }>(
-              `SELECT a.id, a.questions_json, t.project_id FROM approval a JOIN task t ON t.id = a.task_id WHERE a.state = 'open' ORDER BY a.rowid`,
+              `SELECT a.id, a.questions_json, COALESCE(a.project_id, t.project_id) AS project_id FROM approval a LEFT JOIN task t ON t.id = a.task_id WHERE a.state = 'open' ORDER BY a.rowid`,
             ).filter((row) => row.id.endsWith(code));
             if (open.length !== 1) {
               const done = command();

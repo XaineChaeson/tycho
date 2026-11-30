@@ -10,7 +10,7 @@ const scopes: Record<string, (row: string) => readonly string[]> = {
   run: (r) => [task(r, 'task_id')],
   message: (r) => [`SELECT ${r}.project_id`, task(r, 'task_id'), `SELECT project_id FROM router_segment WHERE id = ${r}.segment_id`],
   input: (r) => [task(r, 'task_id'), run(r, 'run_id'), message(r, 'message_id')],
-  approval: (r) => [task(r, 'task_id'), run(r, 'run_id'), task(r, 'review_task_id')],
+  approval: (r) => [`SELECT ${r}.project_id`, task(r, 'task_id'), run(r, 'run_id'), task(r, 'review_task_id')],
   router_segment: direct,
   router_context: direct,
   router_call: direct,
@@ -106,7 +106,7 @@ export function projectOutboxScopes(row: string): readonly string[] {
      UNION SELECT task.project_id FROM (${items}) item JOIN task ON ${possible[1]}
      UNION SELECT task.project_id FROM (${items}) item JOIN run ON ${possible[2]} JOIN task ON task.id = run.task_id
      UNION SELECT message.project_id FROM (${items}) item JOIN message ON ${possible[3]}
-     UNION SELECT task.project_id FROM (${items}) item JOIN approval ON ${possible[4]} JOIN task ON task.id = approval.task_id
+     UNION SELECT COALESCE(approval.project_id, task.project_id) FROM (${items}) item JOIN approval ON ${possible[4]} LEFT JOIN task ON task.id = approval.task_id
      UNION SELECT trigger_rule.project_id FROM (${items}) item JOIN trigger_rule ON ${possible[5]}`,
   ];
 }

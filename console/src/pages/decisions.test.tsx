@@ -1,0 +1,218 @@
+import { screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { expect, test } from 'vitest';
+import type { Approval } from '@/lib/types';
+import { IDLE_STATE, open, type Call, type Handler } from '@/test/harness';
+
+const PROJECTS = [
+  { id: 'p1', name: 'TY-cluster-alert-fix', paused_at: null, archived_at: null, moving: 1, waiting: 1, unfinished: 2, logins: [], login_mode: 'all', pool: [], machines: [], machines_gone: 0, sources: [] },
+  { id: 'p2', name: 'tycho', paused_at: null, archived_at: null, moving: 0, waiting: 0, unfinished: 0, logins: [], login_mode: 'all', pool: [], machines: [], machines_gone: 0, sources: [] },
+];
+
+const futureIso = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+
+function makeApprovals(): Approval[] {
+  return [
+    {
+      id: 'dec-open',
+      task_id: null,
+      task_title: '工作空间团队环境区块布局',
+      project_id: 'p1',
+      project_name: 'TY-cluster-alert-fix',
+      state: 'open',
+      mode: 'default_timeout',
+      default_answers: ['紧凑摘要卡'],
+      auto_proceed_at: futureIso(25),
+      auto_proceeded_at: null,
+      questions: [{ question: '管理员工作空间详情页里的团队环境区块采用哪种？', options: ['紧凑摘要卡', '精简内嵌表'], recommend: 0 }],
+      answers: null,
+      answered_by: null,
+      answered_via: null,
+      decided_at: null,
+      prior_answers: null,
+      prior_answered_by: null,
+      prior_answered_via: null,
+      created_at: '2026-11-30T08:00:00.000Z',
+    },
+    {
+      id: 'dec-ai',
+      task_id: null,
+      task_title: '团队目录权限交互',
+      project_id: 'p1',
+      project_name: 'TY-cluster-alert-fix',
+      state: 'answered',
+      mode: 'advisory',
+      default_answers: ['行内展开多列网格'],
+      auto_proceed_at: null,
+      auto_proceeded_at: null,
+      questions: [{ question: '权限编辑采用哪种交互？', options: ['行内展开多列网格', '右侧抽屉'], recommend: 0 }],
+      answers: ['行内展开多列网格'],
+      answered_by: 'router',
+      answered_via: 'advisory',
+      decided_at: '2026-11-30T07:50:00.000Z',
+      prior_answers: null,
+      prior_answered_by: null,
+      prior_answered_via: null,
+      created_at: '2026-11-30T07:50:00.000Z',
+    },
+    {
+      id: 'dec-timeout',
+      task_id: 't1',
+      task_title: '告警脱敏规则补测',
+      project_id: 'p2',
+      project_name: 'tycho',
+      state: 'answered',
+      mode: 'default_timeout',
+      default_answers: ['补单测并合并'],
+      auto_proceed_at: '2026-11-30T07:30:00.000Z',
+      auto_proceeded_at: '2026-11-30T07:30:01.000Z',
+      questions: [{ question: '是否直接合并？', options: ['补单测并合并', '暂不合并'], recommend: 0 }],
+      answers: ['补单测并合并'],
+      answered_by: 'auto',
+      answered_via: 'timeout',
+      decided_at: '2026-11-30T07:30:01.000Z',
+      prior_answers: null,
+      prior_answered_by: null,
+      prior_answered_via: null,
+      created_at: '2026-11-30T07:00:00.000Z',
+    },
+    {
+      id: 'dec-owner',
+      task_id: 't2',
+      task_title: '是否立即上线',
+      project_id: 'p1',
+      project_name: 'TY-cluster-alert-fix',
+      state: 'answered',
+      mode: 'blocking',
+      default_answers: null,
+      auto_proceed_at: null,
+      auto_proceeded_at: null,
+      questions: [{ question: '允许立即升级生产门户吗？', options: ['立即升级', '延后'] }],
+      answers: ['立即升级'],
+      answered_by: 'console',
+      answered_via: 'console',
+      decided_at: '2026-11-30T07:10:00.000Z',
+      prior_answers: null,
+      prior_answered_by: null,
+      prior_answered_via: null,
+      created_at: '2026-11-30T07:05:00.000Z',
+    },
+  ];
+}
+
+function boardHandler(approvals: Approval[], calls: Call[]): Handler {
+  return (call) => {
+    if (call.path === '/api/state') return IDLE_STATE;
+    if (call.path === '/api/projects') return { projects: PROJECTS };
+    if (call.path === '/api/tasks?top=1') return { tasks: [], children: [] };
+    if (call.path === '/api/approvals') return { approvals };
+    if (call.path === '/api/overview') {
+      return {
+        counts: { waiting: approvals.filter((a) => a.state === 'open').length, moving: 0, ready: 0, ai_decisions_7d: 2 },
+        approvals: approvals.filter((a) => a.state === 'open'),
+        recent_decisions: approvals.filter((a) => a.state === 'answered'),
+        moving: [],
+        recent: [],
+        state: IDLE_STATE,
+      };
+    }
+    if (call.path === '/api/approvals/dec-open/answer' && call.method === 'POST') {
+      calls.push(call);
+      const idx = approvals.findIndex((a) => a.id === 'dec-open');
+      if (idx >= 0) {
+        approvals[idx] = {
+          ...approvals[idx]!,
+          state: 'answered',
+          answers: (call.body as { answers: unknown[] }).answers,
+          answered_by: 'console',
+          answered_via: 'console',
+          decided_at: '2026-11-30T08:10:00.000Z',
+        };
+      }
+      return { status: 'accepted' };
+    }
+    if (call.path === '/api/approvals/dec-ai/override' && call.method === 'POST') {
+      calls.push(call);
+      const idx = approvals.findIndex((a) => a.id === 'dec-ai');
+      if (idx >= 0) {
+        const prev = approvals[idx]!;
+        approvals[idx] = {
+          ...prev,
+          prior_answers: prev.answers,
+          prior_answered_by: prev.answered_by,
+          prior_answered_via: prev.answered_via,
+          answers: (call.body as { answers: unknown[] }).answers,
+          answered_by: 'console',
+          answered_via: 'console',
+          decided_at: '2026-11-30T08:15:00.000Z',
+        };
+      }
+      return { status: 'overridden', approval: approvals.find((a) => a.id === 'dec-ai') };
+    }
+    if (call.path === '/api/approvals/dec-open/close' && call.method === 'POST') {
+      calls.push(call);
+      const idx = approvals.findIndex((a) => a.id === 'dec-open');
+      if (idx >= 0) approvals[idx] = { ...approvals[idx]!, state: 'closed' };
+      return { status: 'closed' };
+    }
+    return undefined;
+  };
+}
+
+test('Decision Board distinguishes AI/timeout/owner decisions, filters cleanly, and supports one-click override', async () => {
+  const user = userEvent.setup();
+  const approvals = makeApprovals();
+  const calls: Call[] = [];
+  open('#/decisions', boardHandler(approvals, calls));
+
+  // All 4 cards render with their attribution badges.
+  const aiCard = await screen.findByRole('region', { name: '等你决定 · 团队目录权限交互' });
+  expect(aiCard).toHaveTextContent('AI 自主敲定');
+  const timeoutCard = screen.getByRole('region', { name: '等你决定 · 告警脱敏规则补测' });
+  expect(timeoutCard).toHaveTextContent('超时按推荐推进');
+  const ownerCard = screen.getByRole('region', { name: '等你决定 · 是否立即上线' });
+  expect(ownerCard).toHaveTextContent('主人拍板');
+
+  // Filter by "AI / 自动敲定": only AI & timeout cards remain visible.
+  await user.click(screen.getByRole('tab', { name: /AI \/ 自动敲定/ }));
+  expect(screen.getByRole('region', { name: '等你决定 · 团队目录权限交互' })).toBeInTheDocument();
+  expect(screen.getByRole('region', { name: '等你决定 · 告警脱敏规则补测' })).toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: '等你决定 · 是否立即上线' })).not.toBeInTheDocument();
+
+  // Override the AI decision inline to "右侧抽屉".
+  const aiCardFiltered = screen.getByRole('region', { name: '等你决定 · 团队目录权限交互' });
+  await user.click(within(aiCardFiltered).getByRole('button', { name: '修改结论' }));
+  await user.click(within(aiCardFiltered).getByRole('button', { name: '右侧抽屉' }));
+  await user.click(within(aiCardFiltered).getByRole('button', { name: '确认改选并通知负责人' }));
+
+  expect(calls).toContainEqual({
+    path: '/api/approvals/dec-ai/override',
+    method: 'POST',
+    body: { answers: ['右侧抽屉'] },
+  });
+
+  // Switch to "已改选" tab and verify original AI decision diff is preserved.
+  await user.click(screen.getByRole('tab', { name: /已改选/ }));
+  const overriddenCard = await screen.findByRole('region', { name: '等你决定 · 团队目录权限交互' });
+  expect(overriddenCard).toHaveTextContent('主人已改选');
+  expect(overriddenCard).toHaveTextContent('答：右侧抽屉');
+  expect(overriddenCard).toHaveTextContent('原结论（AI 自主敲定）：行内展开多列网格');
+});
+
+test('Decision Board allows one-click proceed with recommendation on default_timeout open cards', async () => {
+  const user = userEvent.setup();
+  const approvals = makeApprovals();
+  const calls: Call[] = [];
+  open('#/decisions?filter=open', boardHandler(approvals, calls));
+
+  const openCard = await screen.findByRole('region', { name: '等你决定 · 工作空间团队环境区块布局' });
+  expect(openCard).toHaveTextContent('项目决策');
+  expect(openCard).toHaveTextContent('按推荐项自动推进');
+  await user.click(within(openCard).getByRole('button', { name: '按推荐项立即推进' }));
+
+  expect(calls).toEqual([{
+    path: '/api/approvals/dec-open/answer',
+    method: 'POST',
+    body: { answers: ['紧凑摘要卡'] },
+  }]);
+});

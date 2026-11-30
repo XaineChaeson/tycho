@@ -2,10 +2,11 @@
 // conversation with its Router, the work that came of it, what sets it off by itself, and
 // how it is set up. Each side is an address of its own under the project's.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, AppWindow, ArrowUp, Cpu, Ellipsis, FolderOpen, History, List, Loader2, MessageCircleQuestion, MessageSquarePlus, Paperclip, Square, X } from 'lucide-react';
+import { Activity, AppWindow, ArrowUp, CircleHelp, Cpu, Ellipsis, FolderOpen, History, List, Loader2, MessageCircleQuestion, MessageSquarePlus, Paperclip, Square, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { PROJECT_ARCHIVED_LABEL, PROJECT_ARCHIVED_NOTE, PROJECT_ARCHIVED_TEXT, PROJECT_PAUSED_NOTE, PROJECT_PAUSED_TEXT, WORK_GROUP_ORDER, WORK_GROUPS, workGroup } from '@shared/labels.ts';
+import { formatAutoProceedRemaining } from '@/components/approval-card';
 import { Callout, Chevron, Details, Dot, Empty, Note, Problem, Rows, SectionTitle, Time } from '@/components/bits';
 import { ComposerTargetChip } from '@/components/composer-target-chip';
 import { ComposerTriggerMenu, LARGE_PASTE_THRESHOLD, createPastedLogFile, type ComposerTriggerController } from '@/components/composer-triggers';
@@ -38,7 +39,7 @@ import { useI18n } from '@/lib/i18n';
 import { MAX_COMPOSER_QUOTES } from '@/lib/quotes';
 import { useLive, useLiveState } from '@/lib/live-context';
 import { approvalsQuery, PAGE, projectFilesQuery, projectsQuery, stateQuery, tasksQuery } from '@/lib/queries';
-import type { Conversation, Message, Project, ProjectFileSummary, Segment, Task, TurnChanges } from '@/lib/types';
+import type { Approval, Conversation, Message, Project, ProjectFileSummary, Segment, Task, TurnChanges } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { ProjectSettings } from '@/pages/project-settings';
 import { TaskThreadPane } from '@/pages/task';
@@ -105,6 +106,55 @@ function PausedNotice({ project }: { project: Pick<Project, 'id' | 'paused_at'> 
         {PROJECT_PAUSED_NOTE}
         {pause.error ? <Problem role="alert" className="mt-1.5">{pause.error}</Problem> : null}
       </Callout>
+    </div>
+  );
+}
+
+// Sleek pinned bar above the conversation scroll so pending project/task decisions never get
+// buried when webhook alerts or run updates flood the stream. Clicking a decision pill jumps
+// directly to the interactive card in the stream without duplicating card DOM nodes.
+function PinnedDecisionsBanner({ projectId, approvals }: { projectId: string; approvals: readonly Approval[] }) {
+  const { t } = useI18n();
+  if (approvals.length === 0) return null;
+  const scrollToCard = (approvalId: string): void => {
+    const el = document.getElementById(`approval-${approvalId}`);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+  return (
+    <div
+      role="status"
+      aria-label={t('core.project.pinnedDecisionsTitle', { count: approvals.length })}
+      className="flex-none border-b border-waiting-border/70 bg-waiting-soft/45 px-4 py-2"
+    >
+      <div className="mx-auto flex w-full max-w-[760px] flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1.5 font-medium text-waiting-foreground">
+            <CircleHelp className="size-3.5 flex-none" aria-hidden="true" />
+            <span>{t('core.project.pinnedDecisionsTitle', { count: approvals.length })}</span>
+          </span>
+          {approvals.map((card) => {
+            const countdown = card.mode === 'default_timeout' ? formatAutoProceedRemaining(card.auto_proceed_at, t) : null;
+            const title = card.task_title || t('tsk.approval.projectFallback');
+            return (
+              <button
+                key={card.id}
+                type="button"
+                onClick={() => scrollToCard(card.id)}
+                className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-waiting-border bg-raised/90 px-2.5 py-0.5 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-raised"
+              >
+                <span className="truncate max-w-[240px]">{title}</span>
+                {countdown ? <span className="text-2xs font-normal text-waiting-foreground">· {countdown}</span> : null}
+              </button>
+            );
+          })}
+        </div>
+        <Link
+          to={`/decisions?project=${encodeURIComponent(projectId)}`}
+          className="flex-none text-xs font-medium text-link no-underline hover:underline"
+        >
+          {t('core.project.pinnedDecisionsBoard')}
+        </Link>
+      </div>
     </div>
   );
 }
@@ -728,15 +778,23 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
   // Read for this very conversation, not for the one in view a moment ago.
   const ready = loaded && meta.data !== undefined && focus?.project === id && focus.segment === shown;
   const { data: approvals } = useQuery(approvalsQuery);
+  const projectApprovals = useMemo(
+    () => (writable ? (approvals ?? []).filter((card) => card.project_id == null || card.project_id === id) : []),
+    [approvals, writable, id],
+  );
+  const openProjectApprovals = useMemo(
+    () => projectApprovals.filter((card) => card.state === 'open'),
+    [projectApprovals],
+  );
   const rows = useMemo(() => inView(messages.values(), id, shown, writable), [messages, id, shown, writable]);
   const items = useMemo(
     () => conversationItems({
       messages: rows, changes,
-      approvals: writable ? (approvals ?? []).filter((card) => card.project_id == null || card.project_id === id) : [],
+      approvals: projectApprovals,
       sending: writable ? sending : null,
       sendingAttachments: writable ? sendingAttachments : [],
     }),
-    [rows, changes, approvals, sending, sendingAttachments, writable, id, t],
+    [rows, changes, projectApprovals, sending, sendingAttachments, writable, t],
   );
   // Waiting for the turn under way is the same question the composer asks.
   const busy = useMemo(() => rows.some((row) => row.state === 'processing'), [rows]);
@@ -889,6 +947,7 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
           )}
         >
           <CompactWorkBar id={id} selectedThreadId={selectedThreadId} onSelectThread={openThread} />
+          <PinnedDecisionsBanner projectId={id} approvals={openProjectApprovals} />
           <PageScroll follow opens="latest" resetKey={`${id}:${shown ?? ''}`}>
             <div className="mx-auto w-full max-w-[760px] px-4">
               {problem ? <Problem role="alert" className="mt-3">{problem}</Problem> : null}

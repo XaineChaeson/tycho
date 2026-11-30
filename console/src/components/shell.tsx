@@ -618,12 +618,16 @@ export function Shell() {
   // has tasks waits only through them. Tasks of archived projects and ready tasks whose
   // automatic independent review is currently running stay out of the attention count.
   const archived = archivedProjectIds(projects ?? []);
+  const openApprovals = (overview?.approvals ?? []).filter(
+    (card) => card.state === 'open' && (card.project_id == null || !archived.has(card.project_id)),
+  );
+  const openProjectDecisions = openApprovals.filter((card) => card.task_id == null).length;
   const waiting = [...(listing?.tasks ?? []), ...(listing?.children ?? [])].filter(
     (task) => task.summary?.leaf !== false
       && WAITS.includes(task.state)
       && !isInReview(task)
       && (task.project_id == null || !archived.has(task.project_id)),
-  ).length;
+  ).length + openProjectDecisions;
   const knowledgeAwaiting = overview?.counts.knowledge_awaiting ?? 0;
   const pendingJoins = overview?.counts.pending_joins ?? 0;
   const notes: BannerNote[] = [
@@ -868,7 +872,14 @@ export function Shell() {
         </button>
         <div className="-mr-1 flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto pr-1">
           <nav aria-label={t('nav.views')} className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-px">
-            {WORK_PLACES.map((place) => <PlaceLink key={place.to} place={place} onNavigate={shut} {...(place.to === '/' ? { count: waiting } : {})} />)}
+            {WORK_PLACES.map((place) => (
+              <PlaceLink
+                key={place.to}
+                place={place}
+                onNavigate={shut}
+                {...(place.to === '/' ? { count: waiting } : place.to === '/decisions' ? { count: openApprovals.length } : {})}
+              />
+            ))}
           </nav>
           <nav aria-label={t('nav.projects')} className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-px">
             <div className="flex min-h-7 items-center justify-between pr-0.5 pl-2">

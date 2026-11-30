@@ -5,6 +5,7 @@ import { internalEvents } from '../shared/internal-events.ts';
 const STATE_CHANGES = new Set([
   'task.queue', 'task.resume', 'task.hold', 'task.abandon', 'task.accept',
   'task.schedule_wake', 'task.wake', 'approval.open', 'approval.answer',
+  'approval.auto_proceed', 'approval.override',
   'run.create', 'run.running', 'run.stopping', 'run.unknown', 'run.settle', 'run.settle_late',
 ]);
 
@@ -55,6 +56,8 @@ export function traceRun(ledger: Ledger, runId: string) {
 
 function describeTrigger(change: ChangeRow | null): { kind: 'message' | 'approval' | 'timer' | 'resume' | 'unknown'; label: string } {
   if (change?.action === 'approval.answer') return { kind: 'approval', label: '问题已答复，继续执行' };
+  if (change?.action === 'approval.auto_proceed') return { kind: 'timer', label: '决策超时按推荐自动推进' };
+  if (change?.action === 'approval.override') return { kind: 'approval', label: '主人修改了决策结论' };
   if (change?.action === 'task.wake') return { kind: 'timer', label: '预约到期' };
   if (change?.action === 'task.resume') {
     return change.message_id

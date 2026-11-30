@@ -205,6 +205,18 @@ function legacyRows(rows: unknown[], names = new Map<string, string>()): object[
     if (row.pinned === 0) delete row.pinned;
     // v53 adds project sort_order (backfilled newest-first).
     if (typeof row.sort_order === 'number') delete row.sort_order;
+    // v54 adds project_id/title/mode/default_answers/auto_proceed/prior_* on approval.
+    if (Object.hasOwn(row, 'questions_json')) {
+      delete row.project_id;
+      if (row.title === null) delete row.title;
+      if (row.mode === 'blocking') delete row.mode;
+      if (row.default_answers_json === null) delete row.default_answers_json;
+      if (row.auto_proceed_at === null) delete row.auto_proceed_at;
+      if (row.auto_proceeded_at === null) delete row.auto_proceeded_at;
+      if (row.prior_answers_json === null) delete row.prior_answers_json;
+      if (row.prior_answered_by === null) delete row.prior_answered_by;
+      if (row.prior_answered_via === null) delete row.prior_answered_via;
+    }
     // v39 replaces a project's repo/code_dir with its sources list, and pins every unfinished
     // Task to the first source; an older ledger has neither column, and the step's own tests
     // assert what the migration made of them.

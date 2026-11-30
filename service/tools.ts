@@ -168,7 +168,12 @@ const TASK_STATES: TaskState[] = [
 
 const QUESTION: Schema = {
   type: 'object',
-  properties: { question: STRING, options: { type: 'array', items: STRING }, recommend: { type: 'integer' } },
+  properties: {
+    question: STRING,
+    about: described('可选：该题的背景、权衡或影响说明'),
+    options: { type: 'array', items: STRING },
+    recommend: { type: 'integer', description: '推荐选项的 0-based 序号' },
+  },
   required: ['question'],
   additionalProperties: false,
 };
@@ -1091,11 +1096,50 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'ask_user',
-      description: '就本项目的一个任务向用户提一组问题，任务转入 waiting_person，答复后重新排队。',
-      inputSchema: object({ task_id: STRING, questions: { type: 'array', items: QUESTION } }, ['task_id', 'questions']),
-      run({ task_id, questions }, ctx, here) {
-        ownTask(here, task_id);
-        return `问题已发出：${ledger.openApproval(task_id, questions, ctx)}`;
+      description: '发起结构化决策卡（进入总览待办与项目页顶栏，也会汇总到决策看板）。传 task_id 为任务级提问（任务转入 waiting_person）；省略 task_id 为项目级决策。按可逆性选 mode：advisory（低风险已自行敲定并报备，不阻塞也不发告警）、default_timeout（中风险，超时未答自动按推荐项推进，默认 30 分钟，可逆且不致过夜空转）、blocking（高风险不可逆，如生产上线/删库/对外发布，严格等主人拍板）。',
+      inputSchema: object({
+        task_id: described('可选：关联任务 ID；省略则发起项目级决策'),
+        title: described('可选：决策短标题（项目级决策推荐填写）'),
+        questions: { type: 'array', items: QUESTION },
+        mode: { type: 'string', enum: ['blocking', 'default_timeout', 'advisory'], description: '决策推进模式：advisory 报备 / default_timeout 超时按默认推进 / blocking 严格阻塞' },
+        default_answers: { type: 'array', items: STRING, description: '可选：各题默认答案；省略时自动取每题 options[recommend]' },
+        auto_proceed_after_minutes: { type: 'integer', description: 'default_timeout 超时分钟数（5-720，默认 30）' },
+      }, ['questions']),
+      run({ task_id, title, questions, mode, default_answers, auto_proceed_after_minutes }, ctx, here) {
+        if (task_id !== undefined && task_id !== '') {
+          ownTask(here, task_id);
+          const id = ledger.openApproval(task_id, questions, ctx, {
+            mode,
+            defaultAnswers: default_answers,
+            autoProceedAfterMinutes: auto_proceed_after_minutes,
+          });
+          return `问题已发出：${id}`;
+        }
+        const made = ledger.openProjectDecision(here.projectId, {
+          title,
+          questions,
+          mode,
+          defaultAnswers: default_answers,
+          autoProceedAfterMinutes: auto_proceed_after_minutes,
+        }, ctx);
+        if (made.mode === 'advisory') return `已自主敲定并记录到决策看板（报备）：${made.id}`;
+        if (made.mode === 'default_timeout') return `决策卡已发出：${made.id}（若未答复，将于 ${made.auto_proceed_at} 按推荐项自动推进）`;
+        return `决策卡已发出（严格等待主人拍板）：${made.id}`;
+      },
+    },
+    {
+      name: 'answer_approval',
+      description: '由项目负责人代为拍板并回答本项目某个 Worker 任务的待答问题（写入决策看板归属为「AI 自主敲定」，主人后续可随时改选）。不可用于审阅打回升级或项目级决策。',
+      inputSchema: object({
+        approval_id: described('待答问题 ID'),
+        answers: { type: 'array', items: STRING, description: '按题序排列的答复列表' },
+      }, ['approval_id', 'answers']),
+      run({ approval_id, answers }, ctx, here) {
+        const card = ledger.getApprovalCard(approval_id);
+        if (!card || card.project_id !== here.projectId) throw new InputError(`找不到本项目的待答问题：${approval_id}`);
+        const result = ledger.answerApproval(approval_id, answers, 'router', 'router', ctx.messageId);
+        if (result.status === 'closed') return `问题 ${approval_id} 已关闭，无需答复`;
+        return `已代为敲定并推进任务：${approval_id}（已记入决策看板，主人可随时改选）`;
       },
     },
     {

@@ -10,7 +10,7 @@ import { ACTION_TEXT, eventHeadline, exitKindLabels as EXIT_TEXT, missingLoginTe
 import { loginName } from '@shared/logins.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import type { UsageReport } from '@shared/usage.ts';
-import { ApprovalCard } from '@/components/approval-card';
+import { ApprovalCard, attributionMeta, decisionAttribution } from '@/components/approval-card';
 import { Callout, Chevron, Details, Dot, Empty, StatusDot, HashLink, Note, Problem, Rows, SectionTitle, Time } from '@/components/bits';
 import { FleetQuotaPanel, GovernanceAttentionRows, ProjectPulsePanel, RhythmSpendPanel } from '@/components/home-dashboard';
 import { Page } from '@/components/page';
@@ -28,7 +28,7 @@ import { hiddenNotices, hideNotice } from '@/lib/notices';
 import { activeProjects, archivedProjectIds } from '@/lib/projects';
 import { accountsQuery, configProposalsQuery, doctorQuery, overviewQuery, PAGE, projectsQuery, tasksQuery, type Doctor } from '@/lib/queries';
 import { rangeOf, usagePath } from '@/lib/usage';
-import type { AccountsAndMachines, Backup, Change, DoctorCheck, Message, OrphanReport, OutboxFailure, Overview, Project, Restore, Task } from '@/lib/types';
+import type { AccountsAndMachines, Approval, Backup, Change, DoctorCheck, Message, OrphanReport, OutboxFailure, Overview, Project, Restore, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 const WARN_OPEN = 'setup-warnings';
@@ -599,11 +599,14 @@ function HomeBody({ overview, doctor, tasks, children, endedCounts, projects, un
   const extraMoving = reviewingTasks.filter((task) => !coveredByMoving(task));
   const movingList = [...moving, ...extraMoving];
 
-  const approvalTaskIds = new Set(approvals.map((approval) => approval.task_id));
+  const approvalTaskIds = new Set(approvals.map((approval) => approval.task_id).filter((id): id is string => id != null));
+  const projectLevelOpenCount = approvals.filter((approval) => approval.task_id == null).length;
   const parkedWaiting = parkedWaitingRaw.filter((task) => !approvalTaskIds.has(task.id) && (task.project_id == null || !archived.has(task.project_id)));
 
   const outbox = overview.outbox ?? overview.state.outbox ?? {};
-  const decisionCount = approvalTaskIds.size + parkedWaiting.length;
+  const decisionCount = approvalTaskIds.size + projectLevelOpenCount + parkedWaiting.length;
+  const recentDecisions = (overview.recent_decisions ?? []).filter((card) => card.project_id == null || !archived.has(card.project_id));
+  const aiDecisions7d = overview.counts.ai_decisions_7d ?? 0;
   const readyCount = allReady.length > 0 ? ready.length : overview.counts.ready;
   const movingCount = overview.counts.moving + extraMoving.length;
   const ended7dCount = overview.counts.ended_7d ?? recent.length;
@@ -613,7 +616,7 @@ function HomeBody({ overview, doctor, tasks, children, endedCounts, projects, un
   const governanceTodo = (knowledgeAwaiting > 0 ? 1 : 0) + (pendingJoins > 0 ? 1 : 0) + (pendingConfigProposals > 0 ? 1 : 0);
   const todo = approvals.length + parkedWaiting.length + ready.length + held.length + noMachine.length + unassigned.length;
   const attentionTotal = todo + governanceTodo;
-  const idle = !attentionTotal && !movingList.length && !recent.length;
+  const idle = !attentionTotal && !movingList.length && !recent.length && recentDecisions.length === 0;
   const projectName = (id: string | null | undefined): string | undefined => projects.find((each) => each.id === id)?.name;
   const parentOf = (task: Task): string | undefined => (task.parent_id ? [...tasks, ...children].find((each) => each.id === task.parent_id)?.title : undefined);
   const checks = doctor?.checks ?? [];
@@ -649,7 +652,7 @@ function HomeBody({ overview, doctor, tasks, children, endedCounts, projects, un
                 <>
                   <SectionTitle id="home-todo" count={attentionTotal}>{t('core.home.needsAttention')}</SectionTitle>
                   <div className="grid gap-3">
-                    {approvals.map((card) => <ApprovalCard key={card.id} card={card} />)}
+                    {approvals.map((card) => <ApprovalCard key={card.id} card={card} showProject />)}
                     {ready.map((task) => <AcceptNow key={task.id} task={task} context={parentOf(task) ?? projectName(task.project_id)} />)}
                     {unassigned.length ? <Unassigned messages={unassigned} projects={open} /> : null}
                     {parkedWaiting.length || held.length || noMachine.length || governanceTodo > 0 ? (
@@ -733,6 +736,55 @@ function HomeBody({ overview, doctor, tasks, children, endedCounts, projects, un
               ) : <Note>{t('core.home.noActiveWork')}</Note>}
             </Aside>
             <FleetQuotaPanel accounts={accounts} />
+            {recentDecisions.length > 0 ? (
+              <Aside
+                title={t('core.home.recentDecisionsTitle')}
+                count={aiDecisions7d > 0 ? aiDecisions7d : undefined}
+                action={(
+                  <Link to={aiDecisions7d > 0 ? '/decisions?filter=ai' : '/decisions'} className="text-xs text-muted-foreground">
+                    {t('core.home.recentDecisionsLink')}
+                  </Link>
+                )}
+              >
+                {aiDecisions7d > 0 ? (
+                  <p className="mb-2 text-xs text-running-foreground">
+                    {t('core.home.recentDecisionsAiBadge', { count: aiDecisions7d })}
+                  </p>
+                ) : null}
+                <Rows>
+                  {recentDecisions.slice(0, 5).map((card: Approval) => {
+                    const attr = decisionAttribution(card);
+                    const meta = attributionMeta(attr);
+                    const answerSummary = (card.answers ?? []).map(String).join(' · ');
+                    return (
+                      <Link
+                        key={card.id}
+                        to={card.project_id ? `/decisions?project=${encodeURIComponent(card.project_id)}` : '/decisions'}
+                        className="flex items-start gap-2.5 px-3 py-2 text-sm no-underline hover:bg-muted"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge tone={meta.tone} className="font-sans">{t(meta.labelKey)}</Badge>
+                            {card.project_name ? (
+                              <span className="truncate text-2xs text-muted-foreground">{card.project_name}</span>
+                            ) : null}
+                          </div>
+                          <strong className="mt-1 block truncate font-medium text-foreground">
+                            {card.task_title || t('tsk.approval.projectFallback')}
+                          </strong>
+                          {answerSummary ? (
+                            <span className="mt-0.5 block truncate text-xs text-muted-foreground">{answerSummary}</span>
+                          ) : null}
+                        </div>
+                        {card.decided_at ? (
+                          <span className="flex-none pt-0.5 text-2xs text-faint"><Time at={card.decided_at} /></span>
+                        ) : null}
+                      </Link>
+                    );
+                  })}
+                </Rows>
+              </Aside>
+            ) : null}
             <Aside
               title={t('core.home.justFinished')}
               action={(
