@@ -9,8 +9,10 @@ import { Link } from 'react-router';
 import { ACTION_TEXT, eventHeadline, exitKindLabels as EXIT_TEXT, missingLoginText, restoreHeadline, runStateLabels, runTime, taskLine } from '@shared/labels.ts';
 import { loginName } from '@shared/logins.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
+import type { UsageReport } from '@shared/usage.ts';
 import { ApprovalCard } from '@/components/approval-card';
 import { Callout, Chevron, Details, Dot, Empty, StatusDot, HashLink, Note, Problem, Rows, SectionTitle, Time } from '@/components/bits';
+import { FleetQuotaPanel, GovernanceAttentionRows, ProjectPulsePanel, RhythmSpendPanel } from '@/components/home-dashboard';
 import { Page } from '@/components/page';
 import { AcceptNow } from '@/components/task-actions';
 import { taskPath, WorkRow, workPath } from '@/components/work-row';
@@ -24,8 +26,9 @@ import { useI18n, type I18nContextValue } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
 import { hiddenNotices, hideNotice } from '@/lib/notices';
 import { activeProjects, archivedProjectIds } from '@/lib/projects';
-import { doctorQuery, overviewQuery, PAGE, POLL_MS, projectsQuery, tasksQuery, type Doctor } from '@/lib/queries';
-import type { Backup, Change, DoctorCheck, Message, OrphanReport, OutboxFailure, Overview, Project, Restore, Task } from '@/lib/types';
+import { accountsQuery, configProposalsQuery, doctorQuery, overviewQuery, PAGE, projectsQuery, tasksQuery, type Doctor } from '@/lib/queries';
+import { rangeOf, usagePath } from '@/lib/usage';
+import type { AccountsAndMachines, Backup, Change, DoctorCheck, Message, OrphanReport, OutboxFailure, Overview, Project, Restore, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 const WARN_OPEN = 'setup-warnings';
@@ -65,23 +68,37 @@ const STAT_TONES = {
 
 // One number of the overview, readable from across the room: how many, of what. A count
 // of nothing is drawn quietly, so the tiles that hold something are the ones seen.
-function Stat({ label, count, tone, icon }: { label: string; count: number; tone: keyof typeof STAT_TONES; icon: ReactNode }) {
-  return (
-    <li className="flex items-center gap-3 rounded-xl bg-raised px-3.5 py-3 shadow-card">
+function Stat({ label, count, tone, icon, to }: { label: string; count: number; tone: keyof typeof STAT_TONES; icon: ReactNode; to?: string }) {
+  const inner = (
+    <>
       <span aria-hidden="true" className={cn('flex size-9 flex-none items-center justify-center rounded-lg [&_svg]:size-[18px]', count ? STAT_TONES[tone] : 'bg-muted text-faint')}>{icon}</span>
       <span className="min-w-0">
         <strong className={cn('block text-2xl leading-7 font-semibold tabular-nums', count ? null : 'text-faint')}>{count}</strong>
         <span className="block truncate text-xs text-muted-foreground">{label}</span>
       </span>
+    </>
+  );
+  if (to) {
+    return (
+      <li className="rounded-xl bg-raised shadow-card transition-colors hover:bg-hover/60">
+        <Link to={to} className="flex items-center gap-3 px-3.5 py-3 text-inherit no-underline">
+          {inner}
+        </Link>
+      </li>
+    );
+  }
+  return (
+    <li className="flex items-center gap-3 rounded-xl bg-raised px-3.5 py-3 shadow-card">
+      {inner}
     </li>
   );
 }
 
-// A group in the side column of the page: a small heading and what is under it.
-function Aside({ title, count, action, label, children }: { title: string; count?: number; action?: ReactNode; label?: string; children: ReactNode }) {
+// A group in the side column or system strip of the page: a small heading and what is under it.
+function Aside({ title, count, action, label, className, children }: { title: string; count?: number; action?: ReactNode; label?: string; className?: string; children: ReactNode }) {
   const id = `home-${title}`;
   return (
-    <section aria-labelledby={label ? undefined : id} aria-label={label} className="min-w-0">
+    <section aria-labelledby={label ? undefined : id} aria-label={label} className={cn('min-w-0', className)}>
       <SectionTitle id={id} count={count} action={action}>{title}</SectionTitle>
       {children}
     </section>
@@ -235,7 +252,7 @@ function BackupPanel({ backup }: { backup: Backup }) {
   const [backingUp, setBackingUp] = useState(false);
   if (!backup.configured) {
     return (
-      <Aside title={t('core.home.backupTitle')}>
+      <Aside title={t('core.home.backupTitle')} className="rounded-xl border border-border bg-raised px-4 py-3 shadow-card">
         <Note>{t('core.home.backupUnconfigured')}<Link to="/settings/backup.dir" className="ml-1">{t('core.health.goSettings')}</Link></Note>
       </Aside>
     );
@@ -244,6 +261,7 @@ function BackupPanel({ backup }: { backup: Backup }) {
   return (
     <Aside
       title={t('core.home.backupTitle')}
+      className="rounded-xl border border-border bg-raised px-4 py-3 shadow-card"
       action={(
         <Button
           size="sm"
@@ -388,6 +406,7 @@ function DispatchPanel({ overview }: { overview: Overview }) {
     <Aside
       title={dispatchLabel}
       label={dispatchLabel}
+      className="rounded-xl border border-border bg-raised px-4 py-3 shadow-card"
       action={(
         <>
           <Badge tone={dispatch.degraded ? 'failed' : dispatch.recovering || paused ? 'waiting' : 'success'}>{wording}</Badge>
@@ -536,13 +555,17 @@ function NothingYet({ projects }: { projects: readonly Project[] }) {
   );
 }
 
-function HomeBody({ overview, doctor, tasks, children, projects, unassigned }: {
+function HomeBody({ overview, doctor, tasks, children, endedCounts, projects, unassigned, accounts, pendingConfigProposals, usage7d }: {
   overview: Overview;
   doctor: Doctor | undefined;
   tasks: readonly Task[];
   children: readonly Task[];
+  endedCounts?: Readonly<Record<string, number>>;
   projects: readonly Project[];
   unassigned: readonly Message[];
+  accounts: AccountsAndMachines | undefined;
+  pendingConfigProposals: number;
+  usage7d: UsageReport | null;
 }) {
   const { t } = useI18n();
   const { summary } = useLiveState();
@@ -558,7 +581,22 @@ function HomeBody({ overview, doctor, tasks, children, projects, unassigned }: {
   const ready = allReady.filter((task) => !isInReview(task));
   const reviewingTasks = allReady.filter((task) => isInReview(task));
   const movingIds = new Set(moving.map((task) => task.id));
-  const extraMoving = reviewingTasks.filter((task) => !movingIds.has(task.id));
+  const taskById = new Map<string, Task>();
+  for (const task of tasks) taskById.set(task.id, task);
+  for (const child of children) taskById.set(child.id, child);
+  // A reviewing subtask whose parent work is already counted in `overview.moving` must not be
+  // added again as an extra row or double-counted in the moving stat.
+  const coveredByMoving = (task: Task): boolean => {
+    let cursor: Task | undefined = task;
+    const seen = new Set<string>();
+    while (cursor && !seen.has(cursor.id)) {
+      if (movingIds.has(cursor.id)) return true;
+      seen.add(cursor.id);
+      cursor = cursor.parent_id ? taskById.get(cursor.parent_id) : undefined;
+    }
+    return false;
+  };
+  const extraMoving = reviewingTasks.filter((task) => !coveredByMoving(task));
   const movingList = [...moving, ...extraMoving];
 
   const approvalTaskIds = new Set(approvals.map((approval) => approval.task_id));
@@ -568,8 +606,14 @@ function HomeBody({ overview, doctor, tasks, children, projects, unassigned }: {
   const decisionCount = approvalTaskIds.size + parkedWaiting.length;
   const readyCount = allReady.length > 0 ? ready.length : overview.counts.ready;
   const movingCount = overview.counts.moving + extraMoving.length;
+  const ended7dCount = overview.counts.ended_7d ?? recent.length;
+  const endedTotal = overview.counts.ended_total;
+  const knowledgeAwaiting = overview.counts.knowledge_awaiting ?? 0;
+  const pendingJoins = overview.counts.pending_joins ?? 0;
+  const governanceTodo = (knowledgeAwaiting > 0 ? 1 : 0) + (pendingJoins > 0 ? 1 : 0) + (pendingConfigProposals > 0 ? 1 : 0);
   const todo = approvals.length + parkedWaiting.length + ready.length + held.length + noMachine.length + unassigned.length;
-  const idle = !todo && !movingList.length && !recent.length;
+  const attentionTotal = todo + governanceTodo;
+  const idle = !attentionTotal && !movingList.length && !recent.length;
   const projectName = (id: string | null | undefined): string | undefined => projects.find((each) => each.id === id)?.name;
   const parentOf = (task: Task): string | undefined => (task.parent_id ? [...tasks, ...children].find((each) => each.id === task.parent_id)?.title : undefined);
   const checks = doctor?.checks ?? [];
@@ -578,7 +622,7 @@ function HomeBody({ overview, doctor, tasks, children, projects, unassigned }: {
       {doctor?.failure !== undefined ? <Note className="mb-3">{t('core.home.doctorFailure', { failure: doctor.failure })}</Note> : null}
       <SetupFaults checks={checks.filter((check) => check.level === 'fail')} />
       {overview.restore ? <RestorePanel restore={overview.restore} /> : null}
-      <header className="mb-7">
+      <header className="mb-6">
         <h2 className="text-3xl font-semibold tracking-[-0.02em] wrap-anywhere">
           {headline({
             decisions: decisionCount,
@@ -590,59 +634,89 @@ function HomeBody({ overview, doctor, tasks, children, projects, unassigned }: {
           }, t)}
         </h2>
         {summary ? <p className="mt-1.5 text-sm text-muted-foreground">{summary}</p> : null}
-        <ul aria-label={t('core.home.summaryAria')} className="mt-5 grid grid-cols-2 gap-3 wide:grid-cols-4">
+        <ul aria-label={t('core.home.summaryAria')} className="mt-4 grid grid-cols-2 gap-3 wide:grid-cols-4">
           <Stat label={t('home.waitingYou')} count={decisionCount} tone="waiting" icon={<CircleHelp />} />
           <Stat label={t('home.readyReview')} count={readyCount} tone="waiting" icon={<PackageCheck />} />
           <Stat label={t('core.home.statMoving')} count={movingCount} tone="running" icon={<Activity />} />
-          <Stat label={t('home.recentEnded')} count={recent.length} tone="success" icon={<CircleCheck />} />
+          <Stat label={t('home.ended7d')} count={ended7dCount} tone="success" icon={<CircleCheck />} to="/work?show=ended" />
         </ul>
       </header>
       {idle ? <NothingYet projects={open} /> : (
-        <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-x-10 gap-y-8 wide:grid-cols-[minmax(0,1fr)_340px]">
-          <section aria-labelledby="home-todo" className="min-w-0">
-            <SectionTitle id="home-todo" count={todo || undefined}>{t('core.home.needsAttention')}</SectionTitle>
-            {todo ? (
-              <div className="grid gap-3">
-                {approvals.map((card) => <ApprovalCard key={card.id} card={card} />)}
-                {ready.map((task) => <AcceptNow key={task.id} task={task} context={parentOf(task) ?? projectName(task.project_id)} />)}
-                {unassigned.length ? <Unassigned messages={unassigned} projects={open} /> : null}
-                {parkedWaiting.length || held.length || noMachine.length ? (
-                  <Rows>
-                    {parkedWaiting.map((task) => (
-                      <Link key={task.id} to={taskPath(task.id)} className="flex items-start gap-2.5 px-3 py-2.5 text-sm no-underline hover:bg-muted">
-                        <StatusDot state="waiting_person" className="mt-[3px]" />
-                        <span className="min-w-0 flex-1">
-                          <strong className="block font-medium wrap-anywhere">{t('core.home.pendingTaskPrefix', { title: task.title })}</strong>
-                          <span className="block text-xs text-muted-foreground wrap-anywhere">{task.reason ?? t('core.home.pendingDefaultReason')}</span>
-                        </span>
-                        <Chevron className="mt-1" />
-                      </Link>
-                    ))}
-                    {held.map((task) => (
-                      <Link key={task.id} to={workPath(task.id)} className="flex items-start gap-2.5 px-3 py-2.5 text-sm no-underline hover:bg-muted">
-                        <StatusDot state="held" className="mt-[3px]" />
-                        <span className="min-w-0 flex-1">
-                          <strong className="block font-medium wrap-anywhere">{t('core.home.heldTaskPrefix', { title: task.title })}</strong>
-                          <span className="block text-xs text-muted-foreground wrap-anywhere">{task.summary?.leaf ? task.reason ?? t('core.home.noReason') : taskLine(task)}</span>
-                        </span>
-                        <Chevron className="mt-1" />
-                      </Link>
-                    ))}
-                    {noMachine.map((target) => (
-                      <div key={target.login_id} className="flex items-start gap-2.5 px-3 py-2.5 text-sm">
-                        <Dot tone="waiting" className="mt-[7px]" />
-                        <span className="min-w-0 flex-1">
-                          <strong className="block font-medium">{t('core.home.noMachineTitle', { login: target.login_name ? loginName(target.login_name) : t('core.home.unknownLogin') })}</strong>
-                          <span className="block text-xs text-muted-foreground"><Time at={target.since} prefix={t('core.home.noMachineSincePrefix')} suffix={t('core.home.noMachineSinceSuffix')} /></span>
-                        </span>
-                      </div>
-                    ))}
-                  </Rows>
-                ) : null}
-              </div>
-            ) : <Empty icon={<CircleCheck />} title={t('core.home.allCaughtUp')}>{t('core.home.allCaughtUpBody')}</Empty>}
-          </section>
-          <div className="grid min-w-0 gap-7">
+        <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-x-8 gap-y-7 wide:grid-cols-[minmax(0,1fr)_360px]">
+          <div className="grid min-w-0 gap-6">
+            <section aria-labelledby="home-todo" className="min-w-0">
+              {attentionTotal > 0 ? (
+                <>
+                  <SectionTitle id="home-todo" count={attentionTotal}>{t('core.home.needsAttention')}</SectionTitle>
+                  <div className="grid gap-3">
+                    {approvals.map((card) => <ApprovalCard key={card.id} card={card} />)}
+                    {ready.map((task) => <AcceptNow key={task.id} task={task} context={parentOf(task) ?? projectName(task.project_id)} />)}
+                    {unassigned.length ? <Unassigned messages={unassigned} projects={open} /> : null}
+                    {parkedWaiting.length || held.length || noMachine.length || governanceTodo > 0 ? (
+                      <Rows>
+                        {parkedWaiting.map((task) => (
+                          <Link key={task.id} to={taskPath(task.id)} className="flex items-start gap-2.5 px-3 py-2.5 text-sm no-underline hover:bg-muted">
+                            <StatusDot state="waiting_person" className="mt-[3px]" />
+                            <span className="min-w-0 flex-1">
+                              <strong className="block font-medium wrap-anywhere">{t('core.home.pendingTaskPrefix', { title: task.title })}</strong>
+                              <span className="block text-xs text-muted-foreground wrap-anywhere">{task.reason ?? t('core.home.pendingDefaultReason')}</span>
+                            </span>
+                            <Chevron className="mt-1" />
+                          </Link>
+                        ))}
+                        {held.map((task) => (
+                          <Link key={task.id} to={workPath(task.id)} className="flex items-start gap-2.5 px-3 py-2.5 text-sm no-underline hover:bg-muted">
+                            <StatusDot state="held" className="mt-[3px]" />
+                            <span className="min-w-0 flex-1">
+                              <strong className="block font-medium wrap-anywhere">{t('core.home.heldTaskPrefix', { title: task.title })}</strong>
+                              <span className="block text-xs text-muted-foreground wrap-anywhere">{task.summary?.leaf ? task.reason ?? t('core.home.noReason') : taskLine(task)}</span>
+                            </span>
+                            <Chevron className="mt-1" />
+                          </Link>
+                        ))}
+                        {noMachine.map((target) => (
+                          <div key={target.login_id} className="flex items-start gap-2.5 px-3 py-2.5 text-sm">
+                            <Dot tone="waiting" className="mt-[7px]" />
+                            <span className="min-w-0 flex-1">
+                              <strong className="block font-medium">{t('core.home.noMachineTitle', { login: target.login_name ? loginName(target.login_name) : t('core.home.unknownLogin') })}</strong>
+                              <span className="block text-xs text-muted-foreground"><Time at={target.since} prefix={t('core.home.noMachineSincePrefix')} suffix={t('core.home.noMachineSinceSuffix')} /></span>
+                            </span>
+                          </div>
+                        ))}
+                        <GovernanceAttentionRows
+                          knowledgeAwaiting={knowledgeAwaiting}
+                          pendingJoins={pendingJoins}
+                          pendingConfigProposals={pendingConfigProposals}
+                        />
+                      </Rows>
+                    ) : null}
+                  </div>
+                </>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-success-border/60 bg-success-soft/35 px-4 py-2.5 text-sm">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <h3 id="home-todo" className="sr-only">{t('core.home.needsAttention')}</h3>
+                    <CircleCheck className="size-4 flex-none text-success-foreground" aria-hidden="true" />
+                    <strong className="font-medium text-foreground">{t('core.home.allCaughtUp')}</strong>
+                    <span className="truncate text-xs text-muted-foreground">{t('core.home.allCaughtUpBody')}</span>
+                  </div>
+                  {open.length > 0 ? (
+                    <Link to="/projects" className="flex-none text-xs font-medium text-link no-underline hover:underline">
+                      {t('core.home.goProjects')}
+                    </Link>
+                  ) : null}
+                </div>
+              )}
+            </section>
+            <ProjectPulsePanel projects={open} tasks={tasks} recent={recent} endedCounts={endedCounts} />
+            <RhythmSpendPanel
+              dailyEnded7d={overview.daily_ended_7d}
+              ended7dCount={ended7dCount}
+              endedTotal={endedTotal}
+              usage7d={usage7d}
+            />
+          </div>
+          <div className="grid min-w-0 gap-6">
             <Aside title={t('home.moving')} count={movingList.length || undefined}>
               {movingList.length ? (
                 <Rows>
@@ -658,7 +732,17 @@ function HomeBody({ overview, doctor, tasks, children, projects, unassigned }: {
                 </Rows>
               ) : <Note>{t('core.home.noActiveWork')}</Note>}
             </Aside>
-            <Aside title={t('core.home.justFinished')} action={<Link to="/work?show=ended" className="text-xs text-muted-foreground">{t('core.home.allFinishedWork')}</Link>}>
+            <FleetQuotaPanel accounts={accounts} />
+            <Aside
+              title={t('core.home.justFinished')}
+              action={(
+                <Link to="/work?show=ended" className="text-xs text-muted-foreground">
+                  {endedTotal !== undefined && endedTotal > recent.length
+                    ? t('core.home.allFinishedWorkCount', { count: endedTotal })
+                    : t('core.home.allFinishedWork')}
+                </Link>
+              )}
+            >
               {recent.length ? (
                 <Rows>
                   {recent.map((task) => <WorkRow key={task.id} task={task} project={projectName(task.project_id)} meta={<Time at={task.finished_at} />} />)}
@@ -668,7 +752,7 @@ function HomeBody({ overview, doctor, tasks, children, projects, unassigned }: {
           </div>
         </div>
       )}
-      <div className="mt-10 grid items-start gap-x-10 gap-y-7 border-t border-border pt-6 sm:grid-cols-2 wide:grid-cols-3">
+      <div className="mt-7 grid items-start gap-3 border-t border-border pt-5 sm:grid-cols-2 wide:grid-cols-3">
         <DispatchPanel overview={overview} />
         {overview.backup ? <BackupPanel backup={overview.backup} /> : null}
         <SetupAdvice checks={checks.filter((check) => check.level === 'warn')} />
@@ -689,6 +773,7 @@ function HomeBody({ overview, doctor, tasks, children, projects, unassigned }: {
 
 export function HomePage() {
   const { t } = useI18n();
+  const client = useQueryClient();
   const { data: overview, isPending, error } = useQuery(overviewQuery);
   const { data: doctor } = useQuery(doctorQuery);
   // The works waiting to be accepted are read from the list the side column already
@@ -696,7 +781,22 @@ export function HomePage() {
   // never the work, it is the task that is itself waiting.
   const { data: listing } = useQuery(tasksQuery);
   const { data: projects } = useQuery(projectsQuery);
+  const hasCachedAccounts = client.getQueryData<AccountsAndMachines>(accountsQuery.queryKey) !== undefined;
+  const { data: accounts } = useQuery({
+    ...accountsQuery,
+    retry: false,
+    refetchInterval: false,
+    enabled: !hasCachedAccounts,
+  });
+  const { data: configProposals } = useQuery(configProposalsQuery);
+  const usage7d = useQuery({
+    queryKey: [PAGE, 'home-usage-7d'],
+    queryFn: () => api<UsageReport>(usagePath(rangeOf(7))).catch(() => null),
+    staleTime: 60_000,
+    retry: false,
+  });
   const waiting = useQuery({ queryKey: [PAGE, 'unassigned'], queryFn: async () => (await api<{ messages: Message[] }>('/api/messages/unassigned')).messages });
+  const pendingConfigProposals = (configProposals?.proposals ?? []).filter((p) => p.status === 'pending').length;
   return (
     <Page
       title={t('home.title')}
@@ -718,8 +818,12 @@ export function HomePage() {
           doctor={doctor}
           tasks={listing?.tasks ?? []}
           children={listing?.children ?? []}
+          endedCounts={listing?.ended_counts}
           projects={projects ?? []}
           unassigned={waiting.data ?? []}
+          accounts={accounts}
+          pendingConfigProposals={pendingConfigProposals}
+          usage7d={usage7d.data ?? null}
         />
       ) : null}
     </Page>

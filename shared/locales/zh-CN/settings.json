@@ -7,7 +7,6 @@
   "set.semiSep": "；",
   "set.parenOpen": "（",
   "set.parenClose": "）",
-
   "set.unit.seconds": "秒",
   "set.unit.minutes": "分钟",
   "set.unit.hours": "小时",
@@ -18,7 +17,6 @@
   "set.value.deletedLogin": "已删除的登录",
   "set.value.deletedAccount": "已删除的账号",
   "set.err.unknownLogin": "没有叫 {name} 的登录：请填写当前账号或机器登录的名字",
-
   "set.group.runs": "执行",
   "set.group.accounts": "账号",
   "set.group.machines": "机器",
@@ -37,7 +35,6 @@
   "set.group.deployment": "部署信息",
   "set.group.wecom": "企业微信",
   "set.group.weixin": "微信",
-
   "set.navAria": "设置分组",
   "set.dirtyDotTitle": "有未保存改动",
   "set.integrations": "外部集成",
@@ -48,12 +45,10 @@
   "set.deploymentNote": "这些是服务现在实际的情况，只能看，不能在这里改。",
   "set.groupNoteRouter": "改完即时生效；负责人的路径、账号与档位需点下方“重启负责人”，标着“重启后生效”的需重启 Tycho 服务进程。",
   "set.groupNoteDefault": "改完即时生效；标着“重启后生效”的需重启 Tycho 服务进程后生效。",
-
   "set.row.current": "现在：{value}",
   "set.row.default": "默认：{value}",
   "set.row.restartRequired": "重启后生效（需重启 Tycho 服务进程）",
   "set.row.staleStoredWarn": "账本里存着一个这个版本不接受的值，现在按默认值生效。点“恢复默认”可以把它清掉。",
-
   "set.router.noAccount": "不绑定：用这台电脑自己的登录和默认档位",
   "set.router.noTier": "不指定，用执行器自己的默认档位",
   "set.router.accountOption": "{name}（{executor}）",
@@ -63,12 +58,10 @@
   "set.router.operateTierWarn": "负责人的活全是判断，不建议用操作档。",
   "set.router.processLabel": "负责人进程",
   "set.router.processHelp": "{names}这几项改了以后，下次启动负责人时才生效。点“重启负责人”，负责人就按现在的设置重新启动。",
-
   "set.wecom.secretHelp": "企业微信智能机器人的 Secret。只能填，填了以后不会再显示。它单独存在服务所在的电脑上，不进账本，所以备份里也没有它。保存后马上按新值重连。",
   "set.wecom.secretSet": "已设置",
   "set.wecom.secretUnset": "未设置",
   "set.wecom.secretPlaceholder": "填新的来替换",
-
   "set.entry.imPermissions.title": "通道权限矩阵",
   "set.entry.imPermissions.help": "按通道控制企业微信与微信的项目对话、主动通知和放行控制台登录权限。",
   "set.entry.imWeixin.help": "使用手机微信扫码连接 ClawBot，开启微信私聊对话、群聊绑定与控制台登录放行。",
@@ -76,7 +69,6 @@
   "set.entry.passphrase.help": "开启后，在微信浏览器、新浏览器或新设备打开登录页时，可直接输入主人口令进入控制台。",
   "set.entry.github.title": "GitHub 集成",
   "set.entry.github.help": "连接 GitHub 账号（PAT 或 Device Flow），为任务按轮次自动注入临时凭据并查询 PR 与 CI 状态。",
-
   "set.im.channel.wecom": "企业微信",
   "set.im.channel.weixin": "微信",
   "set.im.channelWeixinDmOnly": "微信（暂仅支持私聊）",
@@ -196,7 +188,6 @@
   "set.im.weixinSetupBtn": "扫码连接",
   "set.im.gatewayNote": "统一消息网关已按通道解耦：所有 IM 通道共用同一套权限矩阵、群聊绑定与消息路由能力，后续接入飞书 / 钉钉等适配器可无缝挂载到此处。",
   "set.im.wecomConfigNote": "改完即时生效；Secret 仅保存在本机，保存后自动按新凭据重连。",
-
   "set.wx.state.disconnected": "未连接微信",
   "set.wx.state.waiting": "请用手机微信扫描二维码",
   "set.wx.state.scanned": "已扫码，请在手机微信确认连接",
@@ -221,7 +212,6 @@
   "set.wx.connect": "连接微信",
   "set.wx.cancelConnect": "取消连接",
   "set.wx.processing": "正在处理，请稍候…",
-
   "set.gh.capabilityNote": "派发任务给任意机器时将按轮次自动注入临时 GitHub 凭据（git / gh 免登机配置），负责人也可直接查询 PR 与 CI 状态。",
   "set.gh.authPat": "Fine-Grained PAT（推荐）",
   "set.gh.authDevice": "Device Flow（设备码）",
@@ -254,7 +244,6 @@
   "set.gh.deviceClientIdPlaceholder": "输入 OAuth App Client ID（如 Ov23li...）",
   "set.gh.requestingCode": "获取中…",
   "set.gh.getDeviceCode": "获取设备码",
-
   "set.pass.explanation": "开启后，在微信浏览器、新浏览器或新设备打开登录页时，可直接输入主人口令进入控制台，无需每次找另一台设备输入 6 位放行码。口令仅以 scrypt 加盐哈希存放在主机私钥目录，6 位码放行仍可作为备用。",
   "set.pass.tooShort": "主人口令至少需要 {min} 位字符。",
   "set.pass.tooLong": "主人口令长度不能超过 {max} 位字符。",
@@ -279,7 +268,6 @@
   "set.pass.disableConfirmDesc": "关闭后将清除已保存的主人口令。之后在新浏览器或新设备打开登录页时，需通过 6 位放行码完成放行。",
   "set.pass.disabling": "关闭中…",
   "set.pass.confirmDisable": "确认关闭",
-
   "set.inbound.projectWithId": "{name}（{id}）",
   "set.inbound.projectNoRepos": "{name}（没配仓库）",
   "set.inbound.projectWithRepos": "{name}（{repos}）",
@@ -368,7 +356,6 @@
   "set.inbound.deleteConfirmTitle": "删除入站来源 {name}？",
   "set.inbound.deleteConfirmDesc": "删掉以后它的地址和密钥都不再接收，已经受理的记录留着。",
   "set.inbound.deleteConfirmBtn": "确认删除 {name}",
-
   "set.trig.nextDisabled": "已停用，不会触发",
   "set.trig.nextExpired": "过了截止时间，不再触发",
   "set.trig.nextEvent": "订阅的事件发生时触发",
@@ -404,7 +391,6 @@
   "set.trig.tomorrow": "明天",
   "set.trig.todayDate": "今天 {date}",
   "set.trig.tomorrowDate": "明天 {date}",
-
   "set.item.router.cli.title": "负责人 CLI 路径",
   "set.item.router.cli.help": "负责人未绑定自定义路径时自动定位对应执行器（支持 Claude / Codex / Gemini）。留空时优先 PATH，再查找常见安装位置；填的路径不在了也一样回退并由自检提示。下次启动负责人时生效：改完点下面的“重启负责人”。",
   "set.item.router.cli.empty": "自动找执行器 CLI：先 PATH，再桌面/用户安装目录",
@@ -428,7 +414,6 @@
   "set.item.router.contextTokens.help": "项目负责人的对话上下文涨到这么多 token，就在下一条消息之前换一个新的上下文：从账本重建（没结束的任务、待答的问题、主人还没闭合的要求都在），主人看到的还是同一段对话。这样不靠执行器自己压缩，也不用主人说“新话题”。填 0 就不按长度换。从下一条消息起生效。",
   "set.item.router.materialKb.title": "负责人恢复材料最多多大",
   "set.item.router.materialKb.help": "项目负责人换了新的上下文时，先给它一份从账本重建的材料（常驻的工作方法、没结束的任务、待答的问题、待核实的请求、主人还没闭合的要求）。整份材料最多这么多 KB；放不下的部分不丢，材料里写明用哪个工具接着读。从下一次换上下文起生效。",
-
   "set.item.models.refreshMs.title": "模型列表多久问一次",
   "set.item.models.refreshMs.help": "执行器报告账号能用哪些模型，服务隔多久去问一次。保存账号、换登录和点“测试连接”时也会各问一次。问不到就还用上次读到的，页面上写着上次读到的时刻。调小能早些发现厂商加了新模型，调大更少去打扰执行器。",
   "set.item.accounts.loginTimeoutMs.title": "在控制台登录账号最多等多久",
@@ -445,7 +430,6 @@
   "set.item.quota.readStaleMs.help": "账号的剩余额度平时是 tycho 用这个账号时顺手记下的，账号闲着或在 tycho 以外用掉的就看不到。打开“用量”页时，读数比这个旧的账号会在主机上跑一次最小的请求去问一次，会用掉一点点额度，用掉的也记在用量里。填 0 就只在你点“刷新”时才问。",
   "set.item.quota.readTimeoutMs.title": "读一次额度最多等多久",
   "set.item.quota.readTimeoutMs.help": "去问账号额度的那一次请求最多等这么久，过了就停下，页面上写“没有答复”，读数留着上一次的。",
-
   "set.item.node.pollHoldMs.title": "机器等命令的挂起时长",
   "set.item.node.pollHoldMs.help": "机器上的客户端问“有没有活要干”时，服务端最多把它挂住多久。文档里中间层（nginx、云负载均衡）的空闲超时是 60 秒，默认留了余量。改了之后，已经在挂着的那一次还是按旧值。调大响应更快、中间层更容易掐断，调小请求更频繁。",
   "set.item.node.commandTimeoutMs.title": "机器多久没回答就算没答",
@@ -484,7 +468,6 @@
   "set.item.machine.probeFreshMs.help": "派活前要确认机器还在。一台机器这么久之内应答过，就直接用它，不再先探一次。调大派活更快，调小更不容易把活派给刚刚掉线的机器。",
   "set.item.machine.sweepMs.title": "多久清理一次机器上已结束的执行",
   "set.item.machine.sweepMs.help": "服务隔这么久去每台应答着的机器上看一次，把账本里已经结束、机器上还留着的执行收掉（它重新连上时会马上清一次）。调小残留留得更短，调大少打扰机器。",
-
   "set.item.run.timeoutMs.title": "单轮最大执行时长",
   "set.item.run.timeoutMs.help": "单轮执行最长运行时间，超时后自动中断。调大可容忍长任务，调小可更快止损。只对之后新开的执行生效，在跑的那轮按开始时的时限。",
   "set.item.run.modelIdleTimeoutMs.title": "模型无响应超时",
@@ -525,7 +508,6 @@
   "set.item.artifacts.fileLimitMb.help": "一轮执行结束后，服务把执行者留下的非代码产物（发布包、报告这些；代码不回来，靠执行器自己推分支、开 PR，或者本来就在那个文件夹里）从机器上取回来。单个文件超过这么多 MB 就不取，任务页上会写明是哪个文件太大。取回时整个文件先放在内存里，调大要留够内存。下一次取回起生效。",
   "set.item.artifacts.totalLimitMb.title": "一轮取回产物的总上限",
   "set.item.artifacts.totalLimitMb.help": "一轮的产物加起来最多取回这么多 MB。按顺序取，哪个文件放进来会超过总量就跳过它、在任务页上写明，后面更小、还放得下的照取。比单个文件的上限还小时，它也就是单个文件的上限。下一次取回起生效。",
-
   "set.item.knowledge.briefLimitKb.title": "每轮说明里的知识上限",
   "set.item.knowledge.briefLimitKb.help": "派出的每一轮，说明（brief）里写进的知识正文和技能目录合计最多多少 KiB（按 UTF-8 字节算）。超了这一轮就不开，任务停住并说清是哪些条目超了，不会悄悄截掉一部分。调大能放下更多知识，调小让说明更短。下一次派发起生效。",
   "set.item.knowledge.snapshotLimitKb.title": "每轮快照里的知识与技能上限",
@@ -549,7 +531,6 @@
   "set.item.wiki.patrolIntervalMs.help": "Host 后台隔多久对全部已接入的领域 Wiki 做一次全局体检（拉取远端最新提交并检查断链、过期复核期限、冲突页与规则对账），不绑定具体项目、不消耗模型额度。填 0 关闭自动巡检。改完下一分钟生效。",
   "set.item.wiki.patrolSyncRemote.title": "Wiki 自动巡检时同步远端仓库",
   "set.item.wiki.patrolSyncRemote.help": "开启后，Host 定期巡检前会自动对配置了 GitHub / 远端地址的 Wiki 执行拉取与增量索引；关闭则仅对本地已有快照运行健康检查。",
-
   "set.item.wecom.botId.title": "机器人 Bot ID",
   "set.item.wecom.botId.help": "企业微信智能机器人的 Bot ID。填上就启用，清空就停用。启用前先填好 Secret 和接收人。改完马上按新值重连。",
   "set.item.wecom.botId.empty": "不启用企业微信",
@@ -571,7 +552,6 @@
   "set.item.im.weixin.notify.help": "允许将待验收、等你决定、失败提醒、每日简报和群播报等主动通知发往微信。默认关闭，避免在微信里产生过多打扰。",
   "set.item.im.weixin.approveLogin.title": "微信 · 放行控制台登录",
   "set.item.im.weixin.approveLogin.help": "允许在微信私聊中发送“登录”或“登录 <验证码>”来放行控制台登录。",
-
   "set.item.outbox.giveUpAfterMs.title": "通知发不出去时放弃的时限",
   "set.item.outbox.giveUpAfterMs.help": "一条通知从第一次发送失败起，重试多久后放弃。调大能熬过更长的断网，调小能让过时的通知早点作罢。正在重试的通知，下一次发送失败时按新值判断。",
   "set.item.outbox.retryFirstMs.title": "通知发送失败后第一次重试等多久",
@@ -588,7 +568,6 @@
   "set.item.push.daily.help": "每天在下一项的时刻推一条简报，按项目列等你的、完成的、在跑的、卡住的。只列有变化的项目，全都没变化就不发。",
   "set.item.push.dailyAt.title": "每日简报的时刻",
   "set.item.push.dailyAt.help": "本机时间，24 小时制。服务在这个时刻没在运行，下次启动后补发一次。",
-
   "set.item.triggers.graceMs.title": "到点后多久内算准时",
   "set.item.triggers.graceMs.help": "定时触发器的时刻到了之后，服务在这段时间内受理就算准时；过了这段时间才受理（比如服务停着、电脑时钟往前跳了），就按触发器的“错过怎么办”处理。调大容得下更慢的扫描，调小更早把迟到当作错过。",
   "set.item.triggers.minIntervalMs.title": "定时触发器的最小间隔",
@@ -611,7 +590,6 @@
   "set.item.triggers.problemAfter.help": "一个触发器或入站来源连续这么多次因为同一种原因收不下（签名验不过、项目里待处理的触发消息满了）或者规则算不出来，就算它出了问题，推一次“等你处理”，之后按提醒的设置合并提醒；中间有一次收下了就重新数。",
   "set.item.triggers.problemAlertWindowMs.title": "签名问题多久最多推一次",
   "set.item.triggers.problemAlertWindowMs.help": "同一个入站来源“签名一直验不过”推给你之后，这么久之内再出同样的问题不再推，只在页面上显示，已推的那条按提醒的设置提醒。没有密钥的人也能制造这种失败，调大能挡住借此反复打扰你；中间正常收下的请求不会让它重新推。改完马上生效。",
-
   "set.item.login.linkTtlMs.title": "登录链接有效期",
   "set.item.login.linkTtlMs.help": "新发出的登录链接多久内能用。调大更方便，调小更安全。已发出的链接按发出时的有效期。",
   "set.item.login.sessionDays.title": "登录保持天数",
@@ -624,7 +602,6 @@
   "set.item.login.failsPerSource.help": "上一项那段时间里，同一个来源最多这么多次，再多就暂时不回答它。调大对手滑更宽容，调小更难被人反复试。改完马上生效。",
   "set.item.login.failsTotal.title": "所有来源加起来最多失败几次",
   "set.item.login.failsTotal.help": "同一段时间里，所有来源加起来最多这么多次，再多就对谁都暂时不回答，防的是换着来源试。改完马上生效。",
-
   "set.item.release.healthWindowMs.title": "上线后观察时长",
   "set.item.release.healthWindowMs.help": "换上新版本后，盯着它看这么久：服务要一直用同一个进程回答，中途崩掉重启就算没通过。调到 0 就不观察。门牌、外部机器、没配的通道出问题不算没通过。",
   "set.item.release.recoveryWaitMs.title": "上线时等清点多久",
@@ -633,7 +610,6 @@
   "set.item.release.drainTimeoutMs.help": "上线要重启服务，服务会先等负责人手头这一回合做完再停。等这么久还不结束就照常停，剩下的留给重启后的清点。调到 0 就不等。",
   "set.item.host.updateCheckIntervalMs.title": "主机自动检查更新的间隔",
   "set.item.host.updateCheckIntervalMs.help": "主机定期向 GitHub Releases 查询最新的稳定服务器发行版（仅提示与校验，未经主人在控制台确认绝不自动升级）。填 0 关闭自动检查，仍可在设置页手动检查更新。",
-
   "set.hostUpdate.title": "主机版本与一键升级",
   "set.hostUpdate.current": "当前主机 v{version} · 账本 Schema v{ledger}",
   "set.hostUpdate.sourceMode": "源码目录运行",
@@ -664,7 +640,6 @@
   "set.hostUpdate.lastResultRollback": "上次升级 v{to} 未通过健康检查，已自动回滚至 v{inUse}（{at}）",
   "set.hostUpdate.lastResultFail": "上次升级 v{to} 未完成（{at}）",
   "set.hostUpdate.lastResultDetails": "查看上次升级日志",
-
   "set.item.http.port.title": "端口",
   "set.item.http.port.help": "控制台和接口监听的端口。",
   "set.item.http.host.title": "监听地址",
@@ -674,7 +649,6 @@
   "set.item.http.publicUrl.title": "对外地址",
   "set.item.http.publicUrl.help": "手机和别的电脑打开控制台用的地址，比如 http://10.0.0.5:8787；用门牌时填门牌的 https 地址。登录链接和通知里的链接都按它生成。只填到域名（和端口）为止，不带路径、用户名密码、? 和 #。改完马上生效。",
   "set.item.http.publicUrl.empty": "只在这台电脑上用",
-
   "set.item.gateway.ssh.title": "门牌机器",
   "set.item.gateway.ssh.help": "一台外面能访问到、你自己能控制的机器，写成 用户名@地址，SSH 端口不是 22 时写 用户名@地址:端口。填上就启用：这台电脑向它建立一条 SSH 连接并一直保持，它把外面来的请求转进来；清空就停用。启用前，运行服务的这个用户要能免密码 SSH 登录它，并把“对外地址”填成门牌的 https 地址。改完马上按新值重连。",
   "set.item.gateway.ssh.empty": "不启用门牌",
@@ -688,7 +662,6 @@
   "set.item.gateway.remotePort.help": "门牌机器上接收转发的端口，只绑在它自己的 127.0.0.1 上。门牌上的反向代理把请求转到这个端口。改完马上按新值重连。",
   "set.item.gateway.localPort.title": "对外入口的端口",
   "set.item.gateway.localPort.help": "这台电脑上专门接门牌转来的请求的端口，只绑 127.0.0.1，门牌启用时才监听。它只提供页面和需要登录的接口，只该本机用的接口在这个端口上不存在。改完马上生效。",
-
   "set.item.backup.dir.title": "备份目录",
   "set.item.backup.dir.help": "每日备份放到哪个目录，最好在另一块盘上。留空表示不自动备份。",
   "set.item.backup.dir.empty": "不自动备份",
@@ -698,7 +671,6 @@
   "set.item.backup.keepDays.help": "超过这么多天的备份会被删掉，最新的一份总是留着。调大更占盘。下一次备份时按新值清理。",
   "set.item.retention.endedDays.title": "工作结束多少天后清理",
   "set.item.retention.endedDays.help": "机器代码副本和主机已登记产物按工作结束时间清理，主机 Worker 诊断正文按该轮结束时间清理。到期后不能再补读诊断正文；账本中的任务、回执、摘要和状态记录保留。下一次保留期清理时采用新天数。",
-
   "set.advancedHeading": "高级 / 底层引擎参数（{count} 项）",
   "set.advancedHint": "轮询周期、缓冲上限、协议宽限等底层常量，大多数场景保持默认即可；若有非默认值或搜索命中会自动展开。",
   "set.advancedOverriddenCount": "{count} 项已自定义",
@@ -710,7 +682,6 @@
   "set.presets.off": "100% 关闭",
   "set.unlimited": "不限",
   "set.machineCapCount": "{count} 并行/机",
-
   "set.proposals.title": "Tycho 参数调优提案",
   "set.proposals.subtitle": "负责人基于实时额度与运行状态提交的安全调优建议，可一键批准生效或回滚。",
   "set.proposals.pendingCount": "{count} 条待审批",
@@ -724,5 +695,12 @@
   "set.proposals.statusAutoApplied": "已自动生效",
   "set.proposals.statusRejected": "已拒绝",
   "set.proposals.statusReverted": "已回滚",
-  "set.proposals.recentHistory": "近期调优记录（{count}）"
+  "set.proposals.recentHistory": "近期调优记录（{count}）",
+  "set.inbound.showingOfLoaded": "当前展示 {shown} / {total} 条",
+  "set.inbound.showingRecentOfTotal": "当前展示 {shown} 条（仅保留最近 {retained} 条，累计共 {total} 条）",
+  "set.inbound.expandRecent": "展开其余 {count} 条",
+  "set.inbound.collapseRecent": "收起至前 {count} 条",
+  "set.proposals.expandHistory": "展开其余 {count} 条（共 {total} 条）",
+  "set.proposals.collapseHistory": "收起至最近 {count} 条",
+  "set.im.discoveredTruncatedSuffix": " 当前仅展示最近活跃的 {shown} 个（共发现 {total} 个）。"
 }

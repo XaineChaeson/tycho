@@ -6,7 +6,7 @@ import { BellOff, BellRing, BookOpen, ChevronDown, CornerDownRight, FolderOpen, 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Link } from 'react-router';
 import { GLOBAL_LABEL, KIND_LABELS } from '@shared/knowledge.ts';
-import { taskLine, WORK_GROUPS, workGroup } from '@shared/labels.ts';
+import { RECENT_ENDED, taskLine, WORK_GROUPS, workGroup } from '@shared/labels.ts';
 import { Dot, Note, Problem, StatusDot, Time, type Tone } from '@/components/bits';
 import { isProjectLibraryFile, ProjectFilesPanel } from '@/components/project-files';
 import { TaskIdentityStrip } from '@/components/task-identity-strip';
@@ -35,7 +35,7 @@ const RAIL_TABS: readonly { id: RailTab; labelKey: string; icon: typeof Layers }
   { id: 'knowledge', labelKey: 'nav.knowledge', icon: BookOpen },
 ];
 
-const MAX_RECENT_RESUMABLE = 10;
+const MAX_RECENT_RESUMABLE = RECENT_ENDED;
 const KNOWLEDGE_PREVIEW_LIMIT = 420;
 export const SNOOZED_STORAGE_KEY = 'tycho.snoozedTasks';
 
@@ -302,6 +302,7 @@ function ThreadsPane({
   waitingThreads,
   runningThreads,
   recentDoneThreads,
+  endedTotal,
   snoozedThreads,
   childrenByParent,
   selectedThreadId,
@@ -314,6 +315,7 @@ function ThreadsPane({
   waitingThreads: readonly ResumableTask[];
   runningThreads: readonly ResumableTask[];
   recentDoneThreads: readonly ResumableTask[];
+  endedTotal?: number;
   snoozedThreads: readonly ResumableTask[];
   childrenByParent: ReadonlyMap<string, Task[]>;
   selectedThreadId?: string | null;
@@ -422,6 +424,14 @@ function ThreadsPane({
                         onToggleSnooze={onToggleSnooze}
                       />
                     ))}
+                    {endedTotal !== undefined && endedTotal > recentDoneThreads.length ? (
+                      <Link
+                        to={`/work?show=ended&project=${encodeURIComponent(projectId)}`}
+                        className="px-2 py-1 text-2xs font-medium text-muted-foreground no-underline hover:text-foreground hover:underline"
+                      >
+                        {t('proj.rail.viewAllEnded', { total: endedTotal })}
+                      </Link>
+                    ) : null}
                   </div>
                 ) : null}
               </section>
@@ -891,6 +901,7 @@ export function ProjectWorkspaceRail({
             waitingThreads={waitingThreads}
             runningThreads={runningThreads}
             recentDoneThreads={recentDoneThreads}
+            endedTotal={tasksRes.data?.ended_counts?.[projectId]}
             snoozedThreads={snoozedThreads}
             childrenByParent={childrenByParent}
             selectedThreadId={selectedThreadId}

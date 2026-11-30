@@ -20,18 +20,22 @@ function statusBadgeTone(status: ConfigProposalRecord['status']): 'waiting' | 's
   }
 }
 
+const RECENT_PREVIEW_COUNT = 6;
+
 export function ConfigProposalsCard({ className = '' }: { className?: string }) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const { data } = useQuery(configProposalsQuery);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [showAllRecent, setShowAllRecent] = useState(false);
 
   const proposals = data?.proposals ?? [];
   const pending = proposals.filter((p) => p.status === 'pending');
-  const recent = proposals.filter((p) => p.status !== 'pending').slice(0, 6);
+  const allRecent = proposals.filter((p) => p.status !== 'pending');
+  const recent = showAllRecent ? allRecent : allRecent.slice(0, RECENT_PREVIEW_COUNT);
 
-  if (pending.length === 0 && recent.length === 0) return null;
+  if (pending.length === 0 && allRecent.length === 0) return null;
 
   async function act(id: string, action: 'approve' | 'reject' | 'revert'): Promise<void> {
     if (busyId !== null) return;
@@ -134,13 +138,26 @@ export function ConfigProposalsCard({ className = '' }: { className?: string }) 
 
       {pending.length > 0 ? <div>{pending.map(renderRow)}</div> : null}
 
-      {recent.length > 0 ? (
+      {allRecent.length > 0 ? (
         <details className="tycho-disclosure border-t border-border/70">
           <summary className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-muted-foreground hover:bg-hover/60 hover:text-foreground">
             <ChevronRight className="tycho-disclosure-chevron size-3.5 flex-none" aria-hidden="true" />
-            <span>{t('set.proposals.recentHistory', { count: recent.length })}</span>
+            <span>{t('set.proposals.recentHistory', { count: allRecent.length })}</span>
           </summary>
           <div>{recent.map(renderRow)}</div>
+          {allRecent.length > RECENT_PREVIEW_COUNT ? (
+            <div className="border-t border-border/70 px-3.5 py-2 text-center">
+              <button
+                type="button"
+                className="cursor-pointer text-xs font-medium text-link hover:underline"
+                onClick={() => setShowAllRecent((prev) => !prev)}
+              >
+                {showAllRecent
+                  ? t('set.proposals.collapseHistory', { count: RECENT_PREVIEW_COUNT })
+                  : t('set.proposals.expandHistory', { count: allRecent.length - RECENT_PREVIEW_COUNT, total: allRecent.length })}
+              </button>
+            </div>
+          ) : null}
         </details>
       ) : null}
     </section>

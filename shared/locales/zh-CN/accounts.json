@@ -13,19 +13,16 @@
   "acct.decideP1Edit": "调整 →",
   "acct.emptyTitle": "还没有集中托管账号",
   "acct.emptyBody": "点右上角的“添加账号”，完成一次授权或填入密钥即可分发给所有在线机器共用。",
-
   "acct.status.available": "可用",
   "acct.status.credMissing": "凭据缺失",
   "acct.status.authExpired": "登录失效",
   "acct.status.resting": "歇着",
   "acct.status.atLimit": "到上限",
-
   "acct.identity.officialApiKey": "官方 API Key",
   "acct.identity.customGateway": "自定义网关",
   "acct.identity.customGatewayHost": "自定义网关 · {host}",
   "acct.identity.officialOAuth": "官方 OAuth 授权",
   "acct.identity.managedKey": "托管密钥",
-
   "acct.tier.short.operate": "操作",
   "acct.tier.short.execute": "执行",
   "acct.tier.short.decide": "决策",
@@ -33,7 +30,6 @@
   "acct.tier.effortValue": "推理强度 {effort}",
   "acct.tier.missingName": "第 {place} 个档位没有名字：填上名字，或者把这一行删掉",
   "acct.tier.duplicateName": "第 {second} 个档位和第 {first} 个都叫 {name}：档位名不能重复",
-
   "acct.check.hint": "挑一台在线、装了这个执行器的机器现在去问一次，不改任何东西",
   "acct.check.signedIn": "已登录",
   "acct.check.notSignedIn": "没有登录",
@@ -42,9 +38,7 @@
   "acct.check.unreachable": "连不上",
   "acct.check.errorSuffix": "，{error}",
   "acct.check.line": "{name}：{status}{errorPart}{factsPart}",
-
   "acct.credential.currentState": "现在：{state}",
-
   "acct.alias.emptyError": "名字不能为空",
   "acct.alias.inputAria": "修改账号名称",
   "acct.alias.placeholder": "输入便于辨识的别名…",
@@ -52,7 +46,6 @@
   "acct.alias.cancelAria": "取消改名",
   "acct.alias.editTitle": "修改显示别名",
   "acct.alias.renameAria": "重命名 {title}",
-
   "acct.telemetry.title": "账本消耗遥测",
   "acct.telemetry.viewFullUsage": "查看完整用量 →",
   "acct.telemetry.last5h": "近 5 小时",
@@ -62,11 +55,9 @@
   "acct.telemetry.runsCount": "{count} 轮",
   "acct.telemetry.noRuns": "暂无轮次",
   "acct.telemetry.lastAt": "最近 {time}",
-
   "acct.route.overrideLocal": "{provider}（已覆写本机默认 {route}）",
   "acct.route.perTier": "{providers}（分档）",
   "acct.route.defaultRoute": "默认线路 {route}",
-
   "acct.group.machinesTitle": "{provider}（{count} 台机器）",
   "acct.group.localOAuthFallback": "各机本地 OAuth 授权",
   "acct.group.regionAria": "{provider} 统一逻辑账号",
@@ -85,7 +76,6 @@
   "acct.group.defaultMachineConfig": "使用各机默认配置",
   "acct.group.machineMatrixHeading": "已授权机器矩阵（自动负载均衡，无需手工排序）",
   "acct.group.tierCount": "{count} 档",
-
   "acct.detail.execPermTitle": "执行权限（防卡死保障）",
   "acct.detail.currentSlotTitle": "当前路由槽位",
   "acct.detail.factScope": "范围",
@@ -114,7 +104,6 @@
   "acct.detail.linkedOwnsHint": "已由当前全机分发账号覆盖并自动合并展示，可按需清理",
   "acct.detail.editLocalTiers": "修改本机档位",
   "acct.detail.deleteRedundantLogin": "删除冗余登录",
-
   "acct.action.tryNow": "现在就试",
   "acct.action.retrying": "正在放行",
   "acct.action.tweak": "微调",
@@ -127,7 +116,6 @@
   "acct.action.deleting": "删除中",
   "acct.action.prevStep": "上一步",
   "acct.action.done": "完成",
-
   "acct.rail.listAria": "账号列表",
   "acct.rail.searchAria": "搜索账号",
   "acct.rail.searchPlaceholder": "搜索别名、登录身份、渠道或机器…",
@@ -139,17 +127,14 @@
   "acct.rail.singleAuthorizedBadge": "1 台授权",
   "acct.rail.noMatches": "没有匹配的账号",
   "acct.rail.noMatchesFilter": "当前筛选下没有匹配的账号。",
-
   "acct.error.nameRequired": "先给这个账号起个名字",
   "acct.error.duplicateName": "已经有叫 {name} 的账号了。要改它，点它的“修改”",
-
   "acct.sheet.editTitle": "修改 {name}",
   "acct.sheet.editOwnDesc": "这台机器本地已登录的执行器，仅在这台机器上使用。",
   "acct.sheet.editGroupTitle": "统一修改 {provider}（{count} 台机器）",
   "acct.sheet.editGroupDesc": "保存后将同步写入 {machines} 的档位、权限、超时和并发设置；各机器本地 OAuth 授权不受影响。",
   "acct.sheet.preserveRoutesTitle": "保留各台机器原有线路",
   "acct.sheet.preserveRoutesHint": "勾选时仅同步模型、推理强度、权限与并发，避免公司与家里走不同线路时互相覆盖。",
-
   "acct.dialog.replaceCredTitle": "更换 {name} 的 {label}",
   "acct.dialog.replaceCredDesc": "新的存好了才替换旧的；填的内容只送出去一次，不会再显示。",
   "acct.dialog.deleteAccountTitle": "删除账号 {name}？",
@@ -159,7 +144,6 @@
   "acct.dialog.deleteOwnDesc": "删掉的是 tycho 给这份单机登录记录的档位和限制；那台机器上执行器本身的登录状态不受影响。若之后还要用，到“机器”页重新启用即可。",
   "acct.dialog.confirmDelete": "确认删除",
   "acct.dialog.keepIt": "不删了",
-
   "acct.quota.officialBalance": "官网余额",
   "acct.quota.officialBonus": "官网赠金",
   "acct.quota.apiBalance": "API 余额",
@@ -192,7 +176,6 @@
   "acct.quota.manageAll": "管理全部账号 →",
   "acct.quota.refreshBtn": "刷新额度",
   "acct.quota.refreshingEllipsis": "刷新中…",
-
   "acct.slots.miniPillsTitle": "点击前往「派发策略」调整 P1 / P2 优先级槽",
   "acct.slots.usagePayg": "按量/无窗",
   "acct.slots.windowGeneric": "窗口",
@@ -219,7 +202,6 @@
   "acct.slots.simResetBusy": "归零",
   "acct.slots.simMatched": "命中 → {name} @ {host}（{slot} 槽）",
   "acct.slots.simWaiting": "等待容量 → ",
-
   "acct.add.chooseLead": "账号是 tycho 替你保管的一份登录：登一次，项目放行的每台机器都能用。",
   "acct.add.way.page.title": "在官方页面授权",
   "acct.add.way.page.note": "到它自己的页面登录并授权，tycho 保管拿到的登录。不用碰命令行，也不用复制令牌。",
@@ -246,7 +228,6 @@
   "acct.add.howToSignIn": "怎么登录",
   "acct.add.recommended": "推荐",
   "acct.add.hostUnavailable": "这台主机现在做不了",
-
   "acct.form.quickRouteHeading": "快捷设置线路（一键应用到全部档位，或清空以跟随本机默认）",
   "acct.form.quickRouteInputAria": "统一线路名",
   "acct.form.quickRoutePlaceholder": "输入任意线路名，如 deepseek 或自定义网关名…",
@@ -276,7 +257,6 @@
   "acct.form.maxRunsHint": "该登录同时允许并行的会话数上限，留空表示不限。达到上限后，未钉死账号的新任务会自动切流到其他可用登录。",
   "acct.form.maxRunsUnlimited": "不限",
   "acct.form.maxRunsPreset": "{count} 并行",
-
   "acct.provider.modelGroupAria": "第 {place} 个模型",
   "acct.provider.modelNameAria": "第 {place} 个模型的名字",
   "acct.provider.addModel": "再加一个模型",
@@ -287,7 +267,6 @@
   "acct.provider.readFailed": "没读到：{reason}",
   "acct.provider.readSuccess": "读到 {count} 个模型，档位里可以直接选",
   "acct.provider.readHint": "用填好的地址和密钥问一次这条线路；主机够不着的内网地址就手填。",
-
   "acct.oauth.reauthorize": "重新授权",
   "acct.oauth.copyUrl": "复制网址",
   "acct.oauth.reloginDone": "{signedIn}。新令牌已经换上，之后的任务用它。",
@@ -298,7 +277,6 @@
   "acct.oauth.accountCreated": "账号 {name} 已建好。",
   "acct.oauth.reloginTitle": "重新登录 {name}",
   "acct.oauth.reloginDesc": "新令牌存好了才替换旧的；中途取消或失败，原来的登录不变。",
-
   "acct.claude.goAuthorize": "前往 Claude 授权",
   "acct.claude.waitingCliReady": "等待 CLI 准备接收授权码…",
   "acct.claude.waitingUrl": "{preparing}，等待授权网址…",
@@ -311,7 +289,6 @@
   "acct.claude.orgId": "组织标识：{id}",
   "acct.claude.unknownAccount": "认不出是哪个 Claude 账号",
   "acct.claude.screenShapeTitle": "这一屏的形状（字母数字都已换掉，用来修读取）",
-
   "acct.codex.waitingDeviceCode": "{starting}，等待授权网址和设备码…",
   "acct.codex.devicePrompt": "在你自己的浏览器里打开验证页，登录想用的 ChatGPT 账号，再输入下面的一次性设备码。",
   "acct.codex.openVerifyPage": "打开验证页",
@@ -321,7 +298,6 @@
   "acct.codex.loadingModels": "正在读取 Codex 模型目录…",
   "acct.codex.accountIdentity": "账号标识：{label}",
   "acct.codex.chatgptAuthorized": "已完成 ChatGPT 授权",
-
   "acct.usage.dim.project": "项目",
   "acct.usage.dim.account": "账号",
   "acct.usage.dim.model": "模型",
@@ -402,9 +378,8 @@
   "acct.usage.colCacheWrite": "缓存写",
   "acct.usage.colTokensTotal": "Token 合计",
   "acct.usage.colCostHint": "执行器按 API 标价折算；* 表示有一部分记录没有报价",
-  "acct.usage.topTasksHeading": "用量最多的任务",
+  "acct.usage.topTasksHeading": "用量最多的任务（Top 10）",
   "acct.usage.unpriced": "无报价",
-
   "acct.comp.sec": "{seconds} 秒",
   "acct.comp.unspecifiedTier": "未指定",
   "acct.comp.title": "胜任力与成本证据",
@@ -433,7 +408,6 @@
   "acct.comp.doneFailed": "完成 {done} / 失败 {failed}",
   "acct.comp.reviewedRatio": "{pass}/{total} 已评",
   "acct.comp.unreviewed": "未评审",
-
   "acct.slots.cockpitTitle": "均衡参数实时调控",
   "acct.slots.cockpitBurnHint": "同槽位按「最少并行 → 燃尽率压力最低」派发；订阅窗口达切流阈值自动暂避，优先消耗即将重置的充沛额度。",
   "acct.slots.cockpitWarnLabel": "高额度切流阈值",

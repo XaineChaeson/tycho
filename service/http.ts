@@ -708,10 +708,38 @@ export function createHttp(options: HttpOptions) {
   const byEnding = (a: { id: string; summary: WorkSummary }, b: { id: string; summary: WorkSummary }): number =>
     (b.summary.ended_at ?? '').localeCompare(a.summary.ended_at ?? '') || b.id.localeCompare(a.id);
 
-  // Every work still open, and the most recent ended ones, in the order they came.
+  // Every work still open, and the most recent ended ones globally, in the order they came.
   function currentWorks<T extends { id: string; summary: WorkSummary }>(works: T[]): T[] {
     const recent = new Set(works.filter(ended).sort(byEnding).slice(0, RECENT_ENDED).map(({ id }) => id));
     return works.filter((work) => !ended(work) || recent.has(work.id));
+  }
+
+  // Every work still open, plus up to `RECENT_ENDED` most recently ended works per project, so
+  // activity in one busy project never evicts another project's recently ended works.
+  function currentWorksPerProject<T extends { id: string; project_id: string | null; summary: WorkSummary }>(works: T[]): T[] {
+    const byProject = new Map<string, T[]>();
+    for (const work of works) {
+      if (!ended(work)) continue;
+      const key = work.project_id ?? '';
+      const bucket = byProject.get(key);
+      if (bucket) bucket.push(work);
+      else byProject.set(key, [work]);
+    }
+    const recent = new Set<string>();
+    for (const bucket of byProject.values()) {
+      for (const work of bucket.sort(byEnding).slice(0, RECENT_ENDED)) recent.add(work.id);
+    }
+    return works.filter((work) => !ended(work) || recent.has(work.id));
+  }
+
+  function endedCountsByProject<T extends { project_id: string | null; summary: WorkSummary }>(works: readonly T[]): Record<string, number> {
+    const counts: Record<string, number> = {};
+    for (const work of works) {
+      if (!ended(work)) continue;
+      const key = work.project_id ?? '';
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+    return counts;
   }
 
   // The tasks under the given works, at any depth, in the ledger's order.
@@ -1692,6 +1720,30 @@ export function createHttp(options: HttpOptions) {
     const { all, works: listed } = listWorks();
     const activeListed = listed.filter(({ project_id }) => visible(project_id));
     const tasks = new Map(all.filter(({ parent_id }) => parent_id === null).map((task) => [task.id, task]));
+    const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const today = new Date();
+    const localDayKey = (d: Date): string =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const dailyKeys: string[] = [];
+    const dailyCounts = new Map<string, number>();
+    for (let offset = 6; offset >= 0; offset -= 1) {
+      const key = localDayKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset));
+      dailyKeys.push(key);
+      dailyCounts.set(key, 0);
+    }
+    const allEnded = activeListed.filter(ended);
+    const endedTotal = allEnded.length;
+    let ended7d = 0;
+    for (const work of allEnded) {
+      const row = tasks.get(work.id);
+      const at = work.summary.ended_at ?? row?.closed_at ?? row?.created_at ?? null;
+      const ms = at ? Date.parse(at) : Number.NaN;
+      if (Number.isNaN(ms)) continue;
+      if (ms >= sevenDaysAgo) ended7d += 1;
+      const key = localDayKey(new Date(ms));
+      if (dailyCounts.has(key)) dailyCounts.set(key, (dailyCounts.get(key) ?? 0) + 1);
+    }
+    const dailyEnded7d = dailyKeys.map((day) => ({ day, count: dailyCounts.get(day) ?? 0 }));
     const works = currentWorks(activeListed).map((work) => ({
       ...tasks.get(work.id)!,
       ...present(work),
@@ -1723,6 +1775,8 @@ export function createHttp(options: HttpOptions) {
         waiting: waitingIds.size,
         moving: moving.length,
         ready: works.filter(({ summary }) => summary.dot === 'ready').length,
+        ended_7d: ended7d,
+        ended_total: endedTotal,
         knowledge_awaiting: knowledgeAwaiting,
         pending_joins: pendingJoins,
       },
@@ -1748,6 +1802,7 @@ export function createHttp(options: HttpOptions) {
         ...work,
         finished_at: work.summary.ended_at ?? work.latest_run?.ended_at ?? null,
       })),
+      daily_ended_7d: dailyEnded7d,
       state,
       restore: state.restore,
       backup: state.backup,
@@ -2507,6 +2562,9 @@ export function createHttp(options: HttpOptions) {
     const messages = shown
       ? ledger.listMessages({ segmentId: shown.id, limit: CONVERSATION_LIMIT })
       : ledger.listMessages({ projectId, limit: CONVERSATION_LIMIT });
+    const messagesTotal = shown
+      ? ledger.countMessages({ segmentId: shown.id })
+      : ledger.countMessages({ projectId });
     const router = session.status();
     const status = router.projects.find((each) => each.project_id === projectId);
     return {
@@ -2524,13 +2582,15 @@ export function createHttp(options: HttpOptions) {
       writable: (home === null || home.phase === 'owned') && (shown === undefined || shown.state === 'current'),
       home,
       messages: hydrateMessages(messages),
+      messages_total: messagesTotal,
+      messages_truncated: messagesTotal > messages.length,
       // The executor contexts of the segment: a line in the conversation where one was rebuilt.
       contexts: shown
         ? ledger.listContexts(projectId).filter(({ segment_id }) => segment_id === shown.id)
           .map(({ id, created_at, state, closed_reason, closed_at, login_id }) => ({ id, created_at, state, closed_reason, closed_at, login_id }))
         : [],
       // How many of the old global record's messages are linked to this project (§6).
-      legacy: ledger.listMessages({ legacy: true, projectId, limit: CONVERSATION_LIMIT }).filter(({ direction }) => direction === 'in').length,
+      legacy: ledger.countMessages({ legacy: true, projectId, direction: 'in' }),
       busy: status?.turn ?? null,
       router_error: router.host_error ?? status?.error ?? (project.router_account === null ? router.error : null),
     };
@@ -2677,6 +2737,7 @@ export function createHttp(options: HttpOptions) {
       // Its own rules' occurrences: inbound events delivered here are the inbound page's, not
       // this project's triggers' (§2.2, §7).
       recent: ledger.listTriggerFires({ projectId, ruleOnly: true, limit: RECENT_FIRES }),
+      recent_total: ledger.countTriggerFires({ projectId, ruleOnly: true }),
       groups: ledger.listImGroupBindings(projectId).map(broadcastGroupSummary),
       // What a new cron rule's zone is unless one is chosen, and how dense a rule may be.
       zone: hostZone(),
@@ -2693,6 +2754,9 @@ export function createHttp(options: HttpOptions) {
     return {
       sources: ledger.listInboundSources(),
       recent: ledger.listTriggerFires({ sourceOnly: true, withPublicReply: true, limit: RECENT_FIRES }),
+      recent_total: ledger.countTriggerFires({ sourceOnly: true }),
+      recent_counts: ledger.countTriggerFiresBySource(),
+      recent_by_source: ledger.listRecentTriggerFiresBySource({ limitPerSource: RECENT_FIRES, withPublicReply: true }),
       projects: ledger.listProjects().map(({ id, name }) => ({ id, name, repos: repoUrlsOf(ledger.projectSources(id)) })),
       groups: ledger.listImGroupBindings().map(broadcastGroupSummary),
       kinds: INBOUND_KINDS.map((kind) => ({ kind, label: INBOUND_KIND_LABELS[kind], about: INBOUND_KIND_ABOUT[kind] })),
@@ -2820,6 +2884,7 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, {
       bindings: ledger.listImGroupBindings(),
       discovered: ledger.listDiscoveredImGroups(),
+      discovered_total: ledger.countDiscoveredImGroups(),
       projects: ledger.listProjects().map(({ id, name }) => ({ id, name })),
     });
   }
@@ -2829,6 +2894,7 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, {
       bindings: ledger.listImGroupBindings(projectId),
       discovered: ledger.listDiscoveredImGroups(),
+      discovered_total: ledger.countDiscoveredImGroups(),
     });
   }
 
@@ -4068,11 +4134,17 @@ export function createHttp(options: HttpOptions) {
   // `project` the part of it linked to that project (project-sessions §6).
   function listMessages({ response, url, visitor }: Asked & { visitor: Visitor }): void {
     const after = url.searchParams.get('after') ?? undefined;
+    const before = url.searchParams.get('before') ?? undefined;
     const limit = pageSize(url.searchParams.get('limit'));
     const segmentId = url.searchParams.get('segment') ?? undefined;
     const projectId = url.searchParams.get('project') ?? undefined;
     const legacy = url.searchParams.get('legacy') === '1';
-    const messages = ledger.listMessages({ ...(after ? { after } : {}), limit, ...(segmentId ? { segmentId } : {}), ...(projectId ? { projectId } : {}), ...(legacy ? { legacy } : {}) });
+    const baseFilter = { ...(segmentId ? { segmentId } : {}), ...(projectId ? { projectId } : {}), ...(legacy ? { legacy } : {}) };
+    const fetchLimit = after ? limit : limit + 1;
+    const fetched = ledger.listMessages({ ...(after ? { after } : {}), ...(before ? { before } : {}), limit: fetchLimit, ...baseFilter });
+    const hasMore = !after && fetched.length > limit;
+    const messages = hasMore ? fetched.slice(fetched.length - limit) : fetched;
+    const total = ledger.countMessages(baseFilter);
     // What each request's turn changed, with the page it belongs to: a conversation is drawn
     // from one read, not one more per turn. A request whose turn changed nothing is absent.
     const changes: Record<string, unknown> = {};
@@ -4081,9 +4153,9 @@ export function createHttp(options: HttpOptions) {
       const turn = changesOf(id) as { changes: unknown[] };
       if (turn.changes.length > 0) changes[id] = turn;
     }
-    sendJson(response, 200, { messages: hydrateMessages(messages), changes });
+    sendJson(response, 200, { messages: hydrateMessages(messages), changes, total, has_more: hasMore });
     // Only the whole picture counts as having seen it; a page of newer rows does not.
-    if (!after) markSeen(visitor.id);
+    if (!after && !before) markSeen(visitor.id);
   }
 
   function listTasks({ response, url }: Asked): void {
@@ -4092,13 +4164,15 @@ export function createHttp(options: HttpOptions) {
       sendJson(response, 200, { tasks: ledger.listTaskSummaries().map((task) => ({ ...present(task), summary: summarize(task.id) })) });
       return;
     }
-    // The side column's listing, read again on every change: the open works and the most
-    // recent ended ones, with the tasks under them.
+    // The side column's listing, read again on every change: every open work plus up to
+    // `RECENT_ENDED` most recently ended works per project, together with true per-project
+    // ended totals and all descendants under the returned works.
     const { all, works } = listWorks();
-    const shown = currentWorks(works);
+    const shown = currentWorksPerProject(works);
     sendJson(response, 200, {
       tasks: shown.map((task) => present(task, { prefer: false })),
       children: descendants(all, shown).map((task) => present(task, { prefer: false })),
+      ended_counts: endedCountsByProject(works),
     });
   }
 
@@ -4910,10 +4984,23 @@ export function createHttp(options: HttpOptions) {
       method: 'GET', path: '/api/projects/:id/collaboration', outside: true,
       handle: ({ response, params: [id] }) => {
         ledger.getProject(id!);
+        const contracts = ledger.collaboration.listTaskContracts({ projectId: id! });
+        const taskTitles: Record<string, string> = {};
+        for (const contract of contracts) {
+          for (const taskId of [contract.producer_task_id, contract.consumer_task_id]) {
+            if (taskId in taskTitles) continue;
+            try {
+              taskTitles[taskId] = ledger.getTask(taskId).title;
+            } catch {
+              // Task may have been removed; leave absent so UI falls back to ID.
+            }
+          }
+        }
         sendJson(response, 200, {
           incoming_refs: ledger.collaboration.listCrossProjectRefs({ projectId: id!, direction: 'incoming', includeRevoked: true }),
           outgoing_refs: ledger.collaboration.listCrossProjectRefs({ projectId: id!, direction: 'outgoing', includeRevoked: true }),
-          contracts: ledger.collaboration.listTaskContracts({ projectId: id! }),
+          contracts,
+          task_titles: taskTitles,
           wiki_vaults: ledger.wiki.listProjectVaults(id!),
         });
       },

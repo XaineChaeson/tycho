@@ -4,7 +4,7 @@
 // projects and belongs to none of them. A key's secret is shown once, in the answer that issued it.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Radio } from 'lucide-react';
-import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { InboundKind } from '@shared/triggers.ts';
 import { Callout, Card, CopyButton, Copyable, Dot, Empty, Fact, Facts, Field, Mono, Note, Problem, Rows, SectionTitle, Time, type Tone } from '@/components/bits';
 import { Page, PageLead } from '@/components/page';
@@ -349,34 +349,66 @@ function SourceDetail({ source, page, issued, busy, onEdit, onToggle, onDelete, 
   );
 }
 
-function RecentDeliveries({ fires, projects, emptyText }: {
+function RecentDeliveries({ fires, total, scopeKey, projects, emptyText }: {
   fires: TriggerFire[];
+  total?: number;
+  scopeKey: string;
   projects: InboundPage['projects'];
   emptyText: string;
 }) {
   const { t } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    setExpanded(false);
+  }, [scopeKey]);
   if (fires.length === 0) {
     return <Note className="py-3 text-xs">{emptyText}</Note>;
   }
+  const visible = expanded ? fires : fires.slice(0, RECENT_SHOWN);
+  const hiddenInBuffer = fires.length - visible.length;
+  const realTotal = total !== undefined ? Math.max(total, fires.length) : fires.length;
+  const serverCapped = realTotal > fires.length;
   return (
-    <Rows>
-      <ul aria-label={t('set.inbound.recentTitle')} className="divide-y divide-border">
-        {fires.slice(0, RECENT_SHOWN).map((fire) => (
-          <li key={fire.id} className="flex flex-wrap items-baseline gap-x-3 px-3.5 py-2.5 text-sm">
-            <Time at={fire.created_at} className="w-24 flex-none text-xs text-faint" />
-            <span className="min-w-0 font-medium wrap-anywhere">{fire.trigger_name}</span>
-            <span className="text-xs text-muted-foreground wrap-anywhere">{`${projectName(fire.project_id, projects)} · ${fire.event_id}`}</span>
-            <span className="ml-auto text-xs text-muted-foreground">{fireLine(fire)}</span>
-            {fire.public_reply ? (
-              <details className="mt-1 w-full text-xs text-muted-foreground">
-                <summary className="cursor-pointer">{t('set.inbound.publishedReply')}</summary>
-                <p className="mt-1 whitespace-pre-wrap wrap-anywhere">{fire.public_reply}</p>
-              </details>
-            ) : null}
-          </li>
-        ))}
-      </ul>
-    </Rows>
+    <div className="grid gap-2">
+      <Rows>
+        <ul aria-label={t('set.inbound.recentTitle')} className="divide-y divide-border">
+          {visible.map((fire) => (
+            <li key={fire.id} className="flex flex-wrap items-baseline gap-x-3 px-3.5 py-2.5 text-sm">
+              <Time at={fire.created_at} className="w-24 flex-none text-xs text-faint" />
+              <span className="min-w-0 font-medium wrap-anywhere">{fire.trigger_name}</span>
+              <span className="text-xs text-muted-foreground wrap-anywhere">{`${projectName(fire.project_id, projects)} · ${fire.event_id}`}</span>
+              <span className="ml-auto text-xs text-muted-foreground">{fireLine(fire)}</span>
+              {fire.public_reply ? (
+                <details className="mt-1 w-full text-xs text-muted-foreground">
+                  <summary className="cursor-pointer">{t('set.inbound.publishedReply')}</summary>
+                  <p className="mt-1 whitespace-pre-wrap wrap-anywhere">{fire.public_reply}</p>
+                </details>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      </Rows>
+      {hiddenInBuffer > 0 || expanded || serverCapped ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
+          <span>
+            {serverCapped
+              ? t('set.inbound.showingRecentOfTotal', { shown: visible.length, retained: fires.length, total: realTotal })
+              : t('set.inbound.showingOfLoaded', { shown: visible.length, total: fires.length })}
+          </span>
+          {fires.length > RECENT_SHOWN ? (
+            <button
+              type="button"
+              className="cursor-pointer font-medium text-link hover:underline"
+              onClick={() => setExpanded((prev) => !prev)}
+            >
+              {expanded
+                ? t('set.inbound.collapseRecent', { count: RECENT_SHOWN })
+                : t('set.inbound.expandRecent', { count: hiddenInBuffer })}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -449,11 +481,20 @@ export function InboundPage() {
   };
 
   const selectedRecent = selectedSource && data
-    ? data.recent.filter((fire) => matchesSource(fire, selectedSource))
+    ? (data.recent_by_source && Object.prototype.hasOwnProperty.call(data.recent_by_source, selectedSource.id)
+      ? (data.recent_by_source[selectedSource.id] ?? [])
+      : data.recent.filter((fire) => matchesSource(fire, selectedSource)))
     : [];
+  const selectedTotal = selectedSource && data
+    ? (data.recent_counts && Object.prototype.hasOwnProperty.call(data.recent_counts, selectedSource.id)
+      ? (data.recent_counts[selectedSource.id] ?? 0)
+      : selectedRecent.length)
+    : 0;
+  const allTotal = data ? (data.recent_total ?? data.recent.length) : 0;
   const shownRecent = data
     ? (recentScope === 'all' ? data.recent : selectedRecent)
     : [];
+  const shownTotal = recentScope === 'all' ? allTotal : selectedTotal;
 
   return (
     <Page
@@ -518,8 +559,8 @@ export function InboundPage() {
 
                 <Card className="p-5">
                   <SectionTitle
-                    count={shownRecent.length}
-                    action={data.recent.length > 0 ? (
+                    count={shownTotal}
+                    action={allTotal > 0 ? (
                       <div role="group" aria-label={t('set.inbound.recentScopeAria')} className="flex items-center gap-1">
                         <Button
                           size="sm"
@@ -527,7 +568,7 @@ export function InboundPage() {
                           className="h-7 px-2 text-xs"
                           onClick={() => setRecentScope('selected')}
                         >
-                          {t('set.inbound.scopeSelected', { count: selectedRecent.length })}
+                          {t('set.inbound.scopeSelected', { count: selectedTotal })}
                         </Button>
                         <Button
                           size="sm"
@@ -535,7 +576,7 @@ export function InboundPage() {
                           className="h-7 px-2 text-xs"
                           onClick={() => setRecentScope('all')}
                         >
-                          {t('set.inbound.scopeAll', { count: data.recent.length })}
+                          {t('set.inbound.scopeAll', { count: allTotal })}
                         </Button>
                       </div>
                     ) : undefined}
@@ -544,8 +585,10 @@ export function InboundPage() {
                   </SectionTitle>
                   <RecentDeliveries
                     fires={shownRecent}
+                    total={shownTotal}
+                    scopeKey={`${recentScope}:${selectedSource.id}`}
                     projects={data.projects}
-                    emptyText={recentScope === 'selected' && data.recent.length > 0
+                    emptyText={recentScope === 'selected' && allTotal > 0
                       ? t('set.inbound.recentEmptySelected')
                       : t('set.inbound.recentEmptyAll')}
                   />
@@ -558,8 +601,8 @@ export function InboundPage() {
               {!editing && !confirming && error ? <Problem role="alert" className="mt-3">{error}</Problem> : null}
               {data.recent.length ? (
                 <Card className="mt-6 p-5">
-                  <SectionTitle count={data.recent.length}>{t('set.inbound.recentTitle')}</SectionTitle>
-                  <RecentDeliveries fires={data.recent} projects={data.projects} emptyText={t('set.inbound.recentEmptyShort')} />
+                  <SectionTitle count={allTotal}>{t('set.inbound.recentTitle')}</SectionTitle>
+                  <RecentDeliveries fires={data.recent} total={allTotal} scopeKey="all:empty" projects={data.projects} emptyText={t('set.inbound.recentEmptyShort')} />
                 </Card>
               ) : null}
             </>

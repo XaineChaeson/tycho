@@ -212,3 +212,38 @@ test('DispatchSlotsPanel splits unverified multi-machine logins, renders live ba
   await user.selectOptions(krSelect, '4');
   expect(onSetConcurrency).toHaveBeenCalledWith(['kr/gemini'], 4);
 });
+
+test('ConfigProposalsCard shows true history total beyond 6 and expands to reveal older proposals', async () => {
+  const proposals: ConfigProposalRecord[] = Array.from({ length: 9 }, (_, i) => ({
+    id: `01PROP_HIST_${i}`,
+    created_at: `2026-11-29T0${i}:00:00Z`,
+    proposer: 'router:p1',
+    scope: 'global',
+    project_id: 'p1',
+    project_name: 'tycho',
+    status: 'applied',
+    reason: `调优原因 ${i}`,
+    summary: `历史调优提案 #${i + 1}`,
+    before_text: `${i}`,
+    after_text: `${i + 1}`,
+    decided_at: `2026-11-29T0${i}:05:00Z`,
+    decided_by: 'console',
+    decision_note: null,
+  }));
+
+  const { user } = renderWithQuery(<ConfigProposalsCard />, (call) => {
+    if (call.method === 'GET' && call.path === '/api/config-proposals') {
+      return { proposals, agent_auto_apply: false };
+    }
+    return undefined;
+  });
+
+  const summary = await screen.findByText('近期调优记录（9）');
+  await user.click(summary);
+  expect(screen.getByText('历史调优提案 #1')).toBeInTheDocument();
+  expect(screen.queryByText('历史调优提案 #9')).toBeNull();
+
+  await user.click(screen.getByRole('button', { name: '展开其余 3 条（共 9 条）' }));
+  expect(screen.getByText('历史调优提案 #9')).toBeInTheDocument();
+});
+

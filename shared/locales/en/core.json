@@ -35,7 +35,6 @@
   "common.export": "Export",
   "common.revert": "Revert",
   "common.resetDefault": "Reset default",
-
   "nav.views": "Views",
   "nav.overview": "Overview",
   "nav.work": "Work",
@@ -68,21 +67,18 @@
   "nav.builtinLocale": "Built-in",
   "nav.customLocale": "Plugin",
   "nav.overrideLocale": "Overridden",
-
   "error.renderTitle": "Something went wrong while rendering",
   "error.renderFallback": "An unexpected rendering error occurred.",
   "error.reload": "Reload page",
   "error.goHome": "Back to Overview",
   "health.allGood": "All systems normal",
   "health.updatedAt": "Updated {at}",
-
   "home.title": "Overview",
   "home.waitingYou": "Needs your decision",
   "home.readyReview": "Ready for review",
   "home.moving": "In progress",
   "home.recentEnded": "Recently finished",
   "home.empty": "Nothing waiting for your attention right now.",
-
   "project.defaultTitle": "Project",
   "project.tabsLabel": "Project tabs",
   "project.tabChat": "Chat",
@@ -127,7 +123,6 @@
   "project.threadPane": "Execution thread",
   "project.deleteProject": "Delete project",
   "project.resumable": "Resumable",
-
   "quote.action": "Quote",
   "quote.quoteMessage": "Quote this excerpt",
   "quote.remove": "Remove quote",
@@ -144,7 +139,6 @@
   "quote.source.followup": "Follow-up",
   "quote.source.sideAsk": "Side Ask",
   "quote.blockLabel": "Quoted",
-
   "sideAsk.action": "Side Ask",
   "sideAsk.tooltip": "Ask a quick clarifying question using read-only project context without interrupting Workers or polluting main chat history",
   "sideAsk.title": "Side Ask",
@@ -157,7 +151,6 @@
   "sideAsk.thinking": "Checking project context…",
   "sideAsk.quoteToMain": "Quote in main chat",
   "sideAsk.quoteToThread": "Quote in thread",
-
   "task.details": "Task details",
   "task.dispatchRound": "Dispatch brief · Round {n}",
   "task.sameAsFirst": "Goal and acceptance criteria unchanged from Round 1",
@@ -187,7 +180,6 @@
   "task.restoreSplit": "Split view",
   "task.backToRail": "Overview",
   "task.createdAt": "Created ",
-
   "accounts.title": "Accounts",
   "accounts.addAccount": "Add account",
   "accounts.tabPool": "Account pool",
@@ -210,7 +202,6 @@
   "slots.simTier": "Tier",
   "slots.simConcurrency": "Simulated busy runs:",
   "slots.offLabel": "Off",
-
   "machines.title": "Machines",
   "machines.joinMachine": "Connect a machine",
   "machines.tabList": "Machines",
@@ -234,7 +225,6 @@
   "cli.latest": "Latest {ver}",
   "cli.fleetMax": "Fleet max {ver}",
   "cli.recentJobs": "Recent update runs (in-memory ring buffer, max 30 entries)",
-
   "work.title": "Work",
   "usage.title": "Usage",
   "knowledge.title": "Knowledge",
@@ -243,7 +233,6 @@
   "settings.title": "Settings",
   "settings.languageTitle": "System & UI Language",
   "settings.languageHint": "Applies to console UI, sign-in pages, and default Router/Worker output language. Supports hot-pluggable custom language packs.",
-
   "locales.managerTitle": "Hot-Pluggable Language Packs",
   "locales.managerDesc": "Drop any BCP-47 JSON language pack into the host directory or import it here for instant zero-restart activation. Missing keys fall back automatically.",
   "locales.dirLabel": "Language pack directory",
@@ -259,46 +248,35 @@
   "locales.importSuccess": "Loaded language pack \"{name}\" ({id}). Ready to switch immediately.",
   "locales.importInvalidJson": "Selected file is not valid JSON.",
   "locales.deleteConfirm": "Delete custom language pack \"{name}\" ({id})?",
-
   "core.api.loginRequired": "Sign-in required",
   "core.api.unreadableResponse": "The service returned unreadable data. Please refresh the page and try again.",
   "core.api.requestFailed": "Request failed ({status})",
-
   "core.examples.ask1": "What is waiting on me right now?",
   "core.examples.ask2": "Summarize this week's progress for me",
   "core.examples.ask3": "Why are this repo's tests so slow? Please investigate",
-
   "core.live.requireProjectPage": "Open a project page to message its Router",
-
   "core.change.earlier": "A previous change is still in flight. Wait for it to finish before making another.",
-
   "core.runStreams.historyNotLoaded": "Historical run log unavailable: {reason}",
   "core.runStreams.unknownReason": "Unknown reason",
   "core.runStreams.disconnected": "Live stream disconnected; reloading logs upon reconnect",
-
   "core.copy.refused": "Copy failed",
   "core.copy.refusedDetail": "Browser blocked clipboard write: select this text and copy it manually",
   "core.copy.ariaLabel": "{label}: {value}",
   "core.copy.ariaRefused": "{label} failed: {value} ({detail})",
-
   "core.versionNotice.ariaLabel": "Page version notice",
   "core.versionNotice.title": "Service version changed — refresh required.",
   "core.versionNotice.body": "Service is running {serviceVersion}, while this page is {pageVersion}. Save any unsent drafts before refreshing.",
   "core.versionNotice.refresh": "Refresh page",
-
   "core.page.menu": "Menu",
   "core.page.breadcrumbs": "Breadcrumb",
-
   "core.markdown.zoomImage": "Zoom image",
   "core.markdown.zoomImageAlt": "Zoom image: {alt}",
   "core.markdown.table": "Table",
   "core.markdown.artifact": "Artifact",
-
   "core.shell.reconnecting": "Reconnecting…",
   "core.shell.reconnect": "Reconnect",
   "core.shell.restoreTasksWaiting": "{count} task(s) still awaiting your confirmation",
   "core.shell.restoreConfirm": "Confirm reconciliation",
-
   "core.theme.pack.hud.name": "Telemetry HUD",
   "core.theme.pack.hud.desc": "Compact flat layout + precision dot framing + cyan telemetry + crisp 1px grids",
   "core.theme.pack.linear.name": "Astrolabe Linear",
@@ -320,7 +298,6 @@
   "core.theme.sample.name": "Emerald Terminal",
   "core.theme.sample.desc": "Dark emerald & amber quant terminal sample theme pack",
   "core.theme.invalidJson": "Invalid JSON syntax. Please check your input.",
-
   "core.themePicker.dirPlugin": "Directory plugin",
   "core.themePicker.deleteAria": "Delete theme {name}",
   "core.themePicker.deleteTitle": "Delete custom theme pack",
@@ -341,7 +318,6 @@
   "core.themePicker.jsonAria": "Theme pack JSON",
   "core.themePicker.installing": "Installing…",
   "core.themePicker.installAndUse": "Install & apply",
-
   "core.admit.bothMatched": "This code matches both a device and a machine. Only approve the one displaying this code right in front of you.",
   "core.admit.codeLabel": "6-digit code",
   "core.admit.lookup": "Look up",
@@ -362,7 +338,6 @@
   "core.admit.machineWarning": "Only approve if this exact code is shown on the machine right in front of you.",
   "core.admit.reject": "Reject",
   "core.admit.sheetDesc": "Approve a new device sign-in or connect a new machine.",
-
   "core.devices.method.link": "One-time link",
   "core.devices.method.device": "Approved by another device",
   "core.devices.method.wecom": "Approved via WeCom",
@@ -388,7 +363,6 @@
   "core.devices.confirmLogout": "Sign out",
   "core.devices.confirmRevoke": "Revoke",
   "core.devices.sheetDesc": "Inspect and revoke signed-in devices. Approve new devices via \"Admit\" in the sidebar.",
-
   "core.health.pauseMeans": "Running tasks are unaffected; no new tasks will start.",
   "core.health.unconfirmedMayStart": "start unconfirmed, may still launch",
   "core.health.commaSep": ", ",
@@ -431,7 +405,6 @@
   "core.health.toneWaiting": "Pending",
   "core.health.toneOk": "OK",
   "core.health.updatedPrefix": "Updated ",
-
   "core.palette.skillLabel": "Skill",
   "core.palette.kwKnowledge": "knowledge skill",
   "core.palette.kwWork": "work",
@@ -448,7 +421,6 @@
   "core.palette.knowledgeGroup": "Knowledge & Skills",
   "core.palette.actionsGroup": "Actions",
   "core.palette.viewAccountsQuota": "View accounts & quota",
-
   "core.home.setupFaultsTitle": "Required before Tycho can work",
   "core.home.setupAdviceLabel": "Recommended setup",
   "core.home.setupAdviceCount": "{count} recommended setup item(s)",
@@ -600,5 +572,49 @@
   "updates.desktopMacDmg": "macOS Universal",
   "updates.desktopLinuxAppImage": "Linux AppImage",
   "updates.desktopLinuxDeb": "Linux .deb",
-  "updates.openReleaseSettings": "Release settings"
+  "updates.openReleaseSettings": "Release settings",
+  "home.ended7d": "Finished (7d)",
+  "core.home.allFinishedWorkCount": "All finished ({count})",
+  "core.home.goProjects": "All projects →",
+  "core.home.govKnowledgeTitle": "{count} knowledge proposal(s) awaiting review",
+  "core.home.govKnowledgeNote": "Knowledge base updates that require owner confirmation.",
+  "core.home.govJoinsTitle": "{count} machine join request(s) pending",
+  "core.home.govJoinsNote": "Approve the machine identity to add it to the dispatch fleet.",
+  "core.home.govProposalsTitle": "{count} auto-tuning proposal(s) awaiting approval",
+  "core.home.govProposalsNote": "Safe router config suggestions with one-click approve or revert.",
+  "core.home.activeProjectsTitle": "Active projects",
+  "core.home.allProjectsLink": "All projects →",
+  "core.home.pulseWaitingBadge": "{count} waiting",
+  "core.home.pulseMovingBadge": "{count} active",
+  "core.home.pulsePrefixWaiting": "Waiting: ",
+  "core.home.pulsePrefixMoving": "Running: ",
+  "core.home.pulsePrefixEnded": "Finished: ",
+  "core.home.pulseIdle": "No recent tasks",
+  "core.home.pulseChatLink": "Chat",
+  "core.home.pulseWorkLink": "Work",
+  "core.home.pulseWorkLinkOpen": "Work ({count})",
+  "core.home.pulseEndedCount": "{count} finished",
+  "core.home.pulseExpand": "Show {count} more ({total} total)",
+  "core.home.pulseCollapse": "Show first {count} projects",
+  "core.home.rhythmTitle": "7-day rhythm & usage",
+  "core.home.usageDetailLink": "Usage details →",
+  "core.home.rhythmChartCaption": "Completed works per day",
+  "core.home.rhythmChartAria": "7-day completed works trend, {count} total",
+  "core.home.rhythmBarTooltip": "{day}: {count} completed",
+  "core.home.todayShort": "Today",
+  "core.home.rhythm7dTokens": "7d tokens",
+  "core.home.rhythm7dCost": "7d list cost",
+  "core.home.rhythm7dRounds": "7d runs",
+  "core.home.rhythm7dRoundsValue": "{count} run(s)",
+  "core.home.rhythmTotalEnded": "All-time finished",
+  "core.home.fleetQuotaTitle": "Fleet & quota",
+  "core.home.fleetMachinesOnline": "{online}/{total} machines online",
+  "core.home.fleetActiveRuns": "{count} active run(s)",
+  "core.home.fleetIdle": "All idle",
+  "core.home.fleetQuotaListAria": "Account-level remaining quota",
+  "core.home.fleetExpandQuotas": "Show {count} more ({total} total)",
+  "core.home.fleetCollapseQuotas": "Show first {count} accounts",
+  "core.home.quotaRelogin": "Re-login",
+  "core.home.quotaResting": "Resting",
+  "core.home.quotaAvailable": "Available"
 }

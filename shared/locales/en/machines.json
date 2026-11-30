@@ -10,11 +10,9 @@
   "mach.cardAriaLabel": "Machine {id}",
   "mach.endsLabel": "Teardown status",
   "mach.localSkillsLink": "Machine private skills ({count}) · View in Knowledge",
-
   "mach.state.connected": "Connected",
   "mach.state.neverSeen": "Disconnected: never heard from yet",
   "mach.state.lastSeen": "Disconnected: last seen {at}",
-
   "mach.standing.unconfigured": "Tiers not set",
   "mach.standing.refused": "Sign-in expired",
   "mach.standing.signedOut": "Signed out on machine",
@@ -22,23 +20,18 @@
   "mach.standing.resting": "Cooling down",
   "mach.standing.full": "At capacity",
   "mach.standing.usable": "Ready",
-
   "mach.runs.idle": "Idle",
   "mach.runs.running": "Running {count} round(s)",
   "mach.runs.withUnknown": "{base}, plus {unknown} unverified",
-
   "mach.badge.host": "Host",
   "mach.badge.ephemeral": "Ephemeral",
-
   "mach.spec.hostname": "Hostname",
   "mach.spec.os": "OS",
   "mach.spec.notReported": "Not reported",
   "mach.spec.source": "Source",
   "mach.spec.version": "Version",
-
   "mach.empty.title": "No machines yet",
   "mach.empty.body": "Click \"Connect a machine\" to see how to join one.",
-
   "mach.fleet.selectMachine": "Select machine {id}",
   "mach.fleet.rounds": "{count} running",
   "mach.fleet.zeroExecutors": "0 executors",
@@ -48,14 +41,12 @@
   "mach.fleet.statusFilterLabel": "Filter machines by status",
   "mach.fleet.noMatch": "No machines match the current filter.",
   "mach.fleet.selectPrompt": "Select a machine on the left to inspect its details.",
-
   "mach.note.label": "Note",
   "mach.note.hint": "For your own reference only; dispatch ignores it. Leave blank to clear.",
   "mach.note.add": "Add note",
   "mach.note.edit": "Edit note",
   "mach.note.saving": "Saving",
   "mach.note.dialogTitle": "Note for machine {id}",
-
   "mach.exec.notReported": "Not reported",
   "mach.exec.notInstalled": "Not installed",
   "mach.exec.installed": "Installed",
@@ -84,11 +75,9 @@
   "mach.exec.reSignIn": "Re-sign in",
   "mach.exec.tryNow": "Try now",
   "mach.exec.retrying": "Releasing…",
-
   "mach.ownLogin.sheetDesc": "An executor already signed in on this machine. Configure only what Tycho adds: tiers, permission mode, and limits.",
   "mach.ownLogin.deleteTitle": "Delete {executor} login on {machine}?",
   "mach.ownLogin.deleteDesc": "The service will stop dispatching to this machine login and will not recreate it from reports. To use it again later, re-sign in on the machine or configure tiers.",
-
   "mach.entry.defaultWhere": "Machine",
   "mach.entry.hostWhere": "Host",
   "mach.entry.notReported": "Global knowledge entry for {where} executors: not reported yet",
@@ -102,7 +91,6 @@
   "mach.entry.failed": "Write failed: {note}",
   "mach.entry.cleared": "Not written: {note}",
   "mach.entry.clearedDefault": "nothing to write",
-
   "mach.moment.readUnknown": "read time unknown",
   "mach.moment.readJustNow": "read just now",
   "mach.moment.readMinAgo": "read {count}m ago",
@@ -113,7 +101,6 @@
   "mach.moment.writtenMinAgo": "written {count}m ago",
   "mach.moment.writtenHourAgo": "written {count}h ago",
   "mach.moment.writtenDayAgo": "written {count}d ago",
-
   "mach.join.expired": "Expired",
   "mach.join.expiresUnderMin": "Expires in < 1 min",
   "mach.join.expiresMins": "Expires in {minutes} min",
@@ -131,7 +118,6 @@
   "mach.join.pendingTitle": "Machines waiting for admission",
   "mach.join.pendingHint": "Machines running the join command appear here. Enter the 6-digit code shown on the machine to admit it, or click \"Admit\" in the sidebar.",
   "mach.join.pendingEmpty": "No machines are waiting for admission. Run the join command above on a machine and it will appear here.",
-
   "mach.removal.revokeAction": "Revoke machine",
   "mach.removal.confirmRevoke": "Confirm revoke",
   "mach.removal.revoking": "Revoking",
@@ -146,7 +132,6 @@
   "mach.removal.deleteRecordDesc": "Its registration has already ended. This only removes the remaining record.",
   "mach.removal.deleteTitle": "Delete machine {id}?",
   "mach.removal.deleteDesc": "The service will stop dispatching work to it, and its local logins will be removed from project allowlists. To use it again, re-join on that machine as a new machine.",
-
   "mach.invite.title": "Join quotas",
   "mach.invite.desc": "Quotas requested by tasks to spawn new machines. New machines join with one-time material and only accept scoped work. Revoking stops new material and invalidates unused material without affecting already joined machines.",
   "mach.invite.task": "Task {id}",
@@ -161,7 +146,6 @@
   "mach.invite.revokedAt": "Revoked {at}",
   "mach.invite.validUntil": "Valid until {at}",
   "mach.invite.expiredAt": "Expired {at}",
-
   "mach.output.summary": "{body}. Counts only the output retention root, not total disk or memory.",
   "mach.output.needUpgrade": "New rounds are waiting for the node to upgrade and report pending output capacity",
   "mach.output.issue": "Output capacity needs verification, new rounds paused: {issue}",
@@ -169,15 +153,12 @@
   "mach.output.otherReserved": " ({mib} MiB still reserved by other registrations)",
   "mach.output.unknownSources": "; {count} unknown source(s) on this host, retention accounting pending verification",
   "mach.output.waitingReport": "Waiting for the machine to report pending output capacity",
-
   "mach.service.ariaLabel": "System services on {id}",
   "mach.service.title": "System services (this installation)",
   "mach.service.observedOnline": "Observed {at}",
   "mach.service.observedOffline": "Observed {at}; machine is offline, showing last report",
   "mach.service.notReported": "Machine has not reported system service status yet",
-
   "mach.diag.title": "System services & cache diagnostics",
-
   "mach.cli.stateWaitingIdle": "Waiting idle",
   "mach.cli.stateInstalling": "Installing",
   "mach.cli.stateUpdating": "Updating",
@@ -216,7 +197,6 @@
   "mach.cli.triggerAuto": "Auto",
   "mach.cli.hideLogs": "Hide logs",
   "mach.cli.showDetails": "Details",
-
   "mach.signIn.dialogTitle": "Re-sign in {executor} on {machine}",
   "mach.signIn.fixedNote": "This will re-sign in {executor} on {machine}, replacing that machine's own executor login. No new tasks will be dispatched to it during sign-in.",
   "mach.signIn.whichMachine": "Sign in on which machine",
@@ -250,7 +230,6 @@
   "mach.signIn.waitingModels": "Waiting for the machine to report available models…",
   "mach.signIn.staleModels": "The machine hasn't reported post-login models yet; the list below may be outdated. You can enter any model manually.",
   "mach.signIn.fillLater": "Set up later",
-
   "mach.dir.enterName": "Please enter a folder name",
   "mach.dir.enterNewName": "Please enter a new folder name",
   "mach.dir.title": "Choose directory on {machine}",
@@ -280,7 +259,6 @@
   "mach.dir.cancelRename": "Cancel rename",
   "mach.dir.renameItem": "Rename {name}",
   "mach.dir.truncated": "Large directory: showing the first 400 folders and 200 files.",
-
   "mach.source.hint": "Repository: worker machines clone their own copy, push a branch, and open a PR. Machine folder: work always runs on that machine directly inside that folder.",
   "mach.source.label": "Code sources",
   "mach.source.listLabel": "Code sources (in order)",
@@ -304,5 +282,7 @@
   "mach.source.goneMachine": "The machine recorded for this entry is gone: select another machine.",
   "mach.source.empty": "No code sources: tasks in this project will run in an empty working directory.",
   "mach.source.addRepo": "Add repository",
-  "mach.source.addFolder": "Add machine folder"
+  "mach.source.addFolder": "Add machine folder",
+  "mach.cli.expandJobs": "Show {count} more ({total} total)",
+  "mach.cli.collapseJobs": "Collapse to first {count}"
 }

@@ -601,10 +601,19 @@ export interface Outbox {
 }
 
 export interface Overview {
-  counts: { waiting: number; moving: number; ready: number; knowledge_awaiting?: number; pending_joins?: number };
+  counts: {
+    waiting: number;
+    moving: number;
+    ready: number;
+    ended_7d?: number;
+    ended_total?: number;
+    knowledge_awaiting?: number;
+    pending_joins?: number;
+  };
   approvals: Approval[];
   moving: Task[];
   recent: Task[];
+  daily_ended_7d?: { day: string; count: number }[];
   held?: Task[];
   parked_waiting?: Task[];
   no_machine?: { login_id: string; login_name?: string; since: string }[];
@@ -1236,6 +1245,8 @@ export interface Conversation {
   segments: Segment[];
   segment: string | null;
   writable: boolean;
+  messages_total?: number;
+  messages_truncated?: boolean;
   contexts: { id: string; created_at: string; state: string; closed_reason: string | null; closed_at: string | null; login_id: string | null }[];
   legacy: number;
   busy: string | null;
@@ -1308,6 +1319,7 @@ export interface TriggerFire {
 export interface TriggersPage {
   triggers: Trigger[];
   recent: TriggerFire[];
+  recent_total?: number;
   // The host's zone, for a new cron rule; how close two moments of a rule may come.
   zone: string;
   min_interval_ms: number;
@@ -1341,6 +1353,9 @@ export interface InboundSource {
 export interface InboundPage {
   sources: InboundSource[];
   recent: TriggerFire[];
+  recent_total?: number;
+  recent_counts?: Record<string, number>;
+  recent_by_source?: Record<string, TriggerFire[]>;
   projects: { id: string; name: string; repos: string[] }[];
   kinds: { kind: InboundKind; label: string; about: string }[];
   // Whether the internet can reach the sources now, and the address it would (§2.2).
@@ -1391,12 +1406,14 @@ export interface DiscoveredImGroup {
 export interface ImGroupsPage {
   bindings: ImGroupBinding[];
   discovered: DiscoveredImGroup[];
+  discovered_total?: number;
   projects: { id: string; name: string }[];
 }
 
 export interface ProjectGroupsPage {
   bindings: ImGroupBinding[];
   discovered: DiscoveredImGroup[];
+  discovered_total?: number;
 }
 
 export interface BroadcastGroupChoice {
@@ -1489,5 +1506,6 @@ export interface ProjectCollaborationPage {
   incoming_refs: CrossProjectRef[];
   outgoing_refs: CrossProjectRef[];
   contracts: TaskContract[];
+  task_titles?: Record<string, string>;
   wiki_vaults: ProjectWikiVault[];
 }

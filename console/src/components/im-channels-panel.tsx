@@ -261,12 +261,14 @@ export function GroupBindingRow({
 
 export function DiscoveredGroupsSection({
   discovered,
+  discoveredTotal,
   boundKeys,
   busy,
   actionLabel,
   onQuickBind,
 }: {
   discovered: DiscoveredImGroup[];
+  discoveredTotal?: number;
   boundKeys: Set<string>;
   busy: boolean;
   actionLabel?: string;
@@ -276,11 +278,18 @@ export function DiscoveredGroupsSection({
   const resolvedActionLabel = actionLabel ?? t('set.im.quickBind');
   const unbound = discovered.filter((group) => !boundKeys.has(`${group.channel}:${group.chat_id}`));
   if (unbound.length === 0) return null;
+  const hiddenCount = discoveredTotal !== undefined && discoveredTotal > discovered.length
+    ? discoveredTotal - discovered.length
+    : 0;
+  const displayTotal = unbound.length + hiddenCount;
 
   return (
     <div className="mt-6">
-      <SectionTitle count={unbound.length}>{t('set.im.discoveredTitle')}</SectionTitle>
-      <Note className="mb-3 text-xs">{t('set.im.discoveredNote', { action: resolvedActionLabel })}</Note>
+      <SectionTitle count={displayTotal}>{t('set.im.discoveredTitle')}</SectionTitle>
+      <Note className="mb-3 text-xs">
+        {t('set.im.discoveredNote', { action: resolvedActionLabel })}
+        {hiddenCount > 0 ? t('set.im.discoveredTruncatedSuffix', { shown: unbound.length, total: displayTotal }) : null}
+      </Note>
       <div className="grid gap-3 wide:grid-cols-2">
         {unbound.map((group) => (
           <div
@@ -676,6 +685,7 @@ export function GroupBindingsManager() {
 
           <DiscoveredGroupsSection
             discovered={data.discovered}
+            discoveredTotal={data.discovered_total}
             boundKeys={boundKeys}
             busy={busy}
             onQuickBind={(group) => openCreate({

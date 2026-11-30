@@ -13,14 +13,12 @@
   "proj.conv.unverifiedTitle": "This request did not finish; committed actions:",
   "proj.conv.unverifiedUnread": "Could not load committed actions; unknown whether any took effect",
   "proj.conv.unverifiedNone": "No committed actions",
-
   "proj.dir.openService": "Open service",
   "proj.dir.lastReadAt": "Last synced {at}",
   "proj.dir.noCachedCatalog": "No cached project catalog",
   "proj.dir.noBrowsableProjects": "No browsable projects",
   "proj.dir.otherEnvsHeading": "Projects in other environments",
   "proj.dir.refreshCatalog": "Refresh catalog",
-
   "proj.rules.loadFailed": "Failed to load knowledge: {reason}",
   "proj.rules.loading": "Loading…",
   "proj.rules.listAria": "Standing rules for {name}",
@@ -32,7 +30,6 @@
   "proj.rules.newTitle": "New rule for this project",
   "proj.rules.newLead": "Included in full on every round and for this project's Router. Owner-authored rules take effect immediately upon saving and count as reviewed.",
   "proj.rules.editLead": "Saving publishes a new revision immediately and counts as reviewed.",
-
   "proj.form.nameLabel": "Project name",
   "proj.new.codeLabel": "Code",
   "proj.new.codeHint": "Optional. {hint}",
@@ -43,7 +40,6 @@
   "proj.new.creating": "Creating…",
   "proj.new.create": "Create",
   "proj.new.description": "Tasks belong to projects, and each project has its own Router.",
-
   "proj.delete.countRuns": "{count} run(s)",
   "proj.delete.countItem": "{count} {unit} {label}",
   "proj.delete.listSep": ", ",
@@ -59,7 +55,6 @@
   "proj.delete.confirm": "Delete {name}",
   "proj.delete.forceConfirm": "Stop & delete {name} now",
   "proj.delete.forceNotice": "Will immediately interrupt active runs and stop this project's Router (no need to archive or wait for idle timeout), then permanently delete the project and release copies in the background. ",
-
   "proj.groups.boundToast": "Group bound to this project",
   "proj.groups.savedToast": "Group settings saved",
   "proj.groups.sectionAria": "Group chats & notifications for {name}",
@@ -78,7 +73,6 @@
   "proj.groups.unbindDesc": "After unbinding, this group will no longer route to or receive alerts and broadcasts from this project.",
   "proj.groups.unbindConfirm": "Unbind",
   "proj.groups.unboundToast": "Group unbound",
-
   "proj.chip.remainingPct": "{pct}% left",
   "proj.chip.routerDefault": "Router · Service default",
   "proj.chip.routerAccount": "Router · {name}{remaining}",
@@ -100,7 +94,6 @@
   "proj.chip.restingUntilWithCountdown": "Resting until {at} ({countdown})",
   "proj.chip.noEligibleLogins": "No eligible logins selected for this project.",
   "proj.chip.adjustLoginPool": "Adjust project login pool →",
-
   "proj.list.moreSources": " ({count} sources)",
   "proj.list.noSources": "No code sources",
   "proj.list.projectAria": "Project {name}",
@@ -119,7 +112,6 @@
   "proj.list.archivedListAria": "Archived projects",
   "proj.lifecycle.archive": "Archive",
   "proj.lifecycle.archiveConfirmTitle": "Archive project {name}?",
-
   "proj.traj.outcome.completed": "Completed",
   "proj.traj.outcome.failed": "Executor reported error",
   "proj.traj.outcome.interrupted": "Interrupted",
@@ -149,7 +141,6 @@
   "proj.traj.viewTask": "View task",
   "proj.traj.noCalls": "No Tycho tool calls recorded.",
   "proj.traj.moreCalls": "Load more calls",
-
   "proj.graph.actorRolePending": "{role} // Pending",
   "proj.graph.actorPending": "Pending",
   "proj.graph.elapsedContinuous": "Active",
@@ -181,7 +172,6 @@
   "proj.graph.traceColExecutor": "EXECUTOR",
   "proj.graph.footerHud": "Hover a node to highlight lineage · Click any node to open its thread",
   "proj.graph.footerTrace": "Left tree = lineage · Right bars = live pulse & duration · Click any row to open its thread",
-
   "proj.composer.pastedLabelIndexed": "Pasted content #{index}",
   "proj.composer.pastedLabelSingle": "Pasted content",
   "proj.composer.pastedBlockHeader": "[{label} ({lines} lines · {size})]",
@@ -214,7 +204,6 @@
   "proj.composer.kindFile": "File",
   "proj.composer.kindTask": "Task",
   "proj.composer.kindCommand": "Cmd",
-
   "proj.preview.zoomOut": "Zoom out",
   "proj.preview.zoomIn": "Zoom in",
   "proj.preview.resetZoomAria": "Reset zoom",
@@ -238,7 +227,6 @@
   "proj.preview.artifactTitle": "Interactive preview",
   "proj.preview.artifactIframeTitle": "Interactive artifact preview",
   "proj.preview.expandView": "Expand",
-
   "proj.rail.tabThreads": "Threads",
   "proj.rail.tabFiles": "Files",
   "proj.rail.pillReply": "Reply",
@@ -266,7 +254,6 @@
   "proj.rail.noKnowledge": "No active knowledge entries apply to this project yet.",
   "proj.rail.manageKnowledgeLink": "All knowledge →",
   "proj.rail.projectRulesLink": "Standing rules →",
-
   "proj.files.filterAll": "Library",
   "proj.files.filterArtifact": "Artifacts",
   "proj.files.filterDoc": "Docs",
@@ -309,7 +296,6 @@
   "proj.files.deleteDialogDesc": "Delete \"{name}\"? This cannot be undone.",
   "proj.files.deleting": "Deleting…",
   "proj.files.sheetDesc": "Uploaded attachments, interactive artifacts, and project documents",
-
   "proj.chat.maxAttachments": "Up to {max} files per message",
   "proj.chat.maxAttachmentsTruncated": "Up to {max} files per message; extra files were ignored",
   "proj.chat.removeAttachmentAria": "Remove attachment {name}",
@@ -338,7 +324,6 @@
   "proj.legacy.thisProjectCrumb": "This project",
   "proj.legacy.noteProject": "Entries from the legacy global log that the ledger links to this project. Read-only and no longer continued; entries with unknown project remain in the global log.",
   "proj.legacy.noteGlobal": "Legacy global log: conversations from when all projects shared one Router. Read-only and no longer continued; entries with unknown project remain here.",
-
   "proj.trig.fieldName": "Name",
   "proj.trig.fieldNameAria": "Trigger name",
   "proj.trig.fieldNamePlaceholder": "e.g. Morning build check",
@@ -449,7 +434,6 @@
   "proj.trig.clearEndedTitle": "Clear {count} ended trigger(s)?",
   "proj.trig.clearEndedDesc": "These completed or expired triggers will no longer fire; historical run records will be preserved.",
   "proj.trig.clearEndedConfirm": "Clear {count}",
-
   "proj.settings.machinesGoneNoneLeft": "{gone} deleted machine(s) are still restricting this project, so no machine can accept its work right now. Saving other settings preserves these entries; re-select machines or explicitly remove them and save to replace the list.",
   "proj.settings.machinesGoneSomeLeft": "{gone} deleted machine(s) are still restricting this project and match no active machine. Saving other settings preserves these entries; re-select machines or explicitly remove them and save to replace the list.",
   "proj.settings.notFoundTitle": "Project not found",
@@ -580,7 +564,6 @@
   "proj.list.dissolveCategoryBtn": "Dissolve",
   "proj.list.renamePlaceholder": "New group name",
   "proj.list.categoryFilterAria": "Filter projects by group",
-
   "proj.collab.lead": "Collaborate without merging projects or polluting context: share frozen read-only refs across projects and coordinate upstream/downstream tasks via artifact contracts.",
   "proj.collab.wikiTitle": "Authorized Domain Wiki vaults",
   "proj.collab.wikiHint": "This project's Router and execution rounds can search and cite pinned commit snapshots from these vaults.",
@@ -616,7 +599,6 @@
   "proj.collab.grantSubmit": "Freeze & grant",
   "proj.collab.granting": "Granting…",
   "proj.collab.grantCreatedNotice": "Cross-project read-only ref granted.",
-
   "proj.collab.contractsTitle": "Intra-project task artifact contracts",
   "proj.collab.contractsHint": "Producer tasks deliver versioned artifacts; consumer tasks verify or request bounded clarifications with coalesced wakeup protection.",
   "proj.collab.createContractBtn": "New contract",
@@ -644,5 +626,16 @@
   "proj.collab.contractUnanswered": "Unanswered",
   "proj.collab.contractDeleteConfirmTitle": "Delete contract \"{name}\"?",
   "proj.collab.contractDeleteConfirmDesc": "Removes this artifact contract link between the two tasks.",
-  "proj.collab.contractNeedTwoTasks": "At least two tasks in this project are needed to create a producer/consumer contract."
+  "proj.collab.contractNeedTwoTasks": "At least two tasks in this project are needed to create a producer/consumer contract.",
+  "proj.chat.historyTruncated": "This conversation has {total} messages; showing the latest {shown}.",
+  "proj.work.endedPreviewSuffix": " (showing latest {shown} finished)",
+  "proj.work.endedViewAll": "Showing {shown} of {total} — view all",
+  "proj.legacy.loadedProgress": "Loaded latest {loaded} of {total} legacy entries",
+  "proj.legacy.loadedPartial": "Loaded latest {loaded} entries; earlier records available",
+  "proj.legacy.loadEarlier": "Load earlier records",
+  "proj.rail.viewAllEnded": "View all {total} finished →",
+  "proj.trig.collapseHistory": "Show first {count}",
+  "proj.trig.expandHistory": "Show {count} more",
+  "proj.trig.recentShowing": "Showing {shown} of {total}",
+  "proj.trig.recentTruncated": "Showing {shown} (retaining latest {retained} of {total} total)"
 }

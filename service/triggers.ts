@@ -1347,6 +1347,75 @@ export function createTriggers(db: Db, write: <T>(fn: () => T) => T, options: { 
       }));
     },
 
+    countTriggerFires({ projectId, triggerId, sourceId, ruleOnly, sourceOnly }: {
+      projectId?: string; triggerId?: string; sourceId?: string; ruleOnly?: boolean; sourceOnly?: boolean;
+    }): number {
+      const filters: string[] = [];
+      const params: (string | number)[] = [];
+      if (projectId !== undefined) {
+        filters.push('project_id = ?');
+        params.push(projectId);
+      }
+      if (triggerId !== undefined) {
+        filters.push('trigger_id = ?');
+        params.push(triggerId);
+      }
+      if (sourceId !== undefined) {
+        filters.push('source_id = ?');
+        params.push(sourceId);
+      }
+      if (ruleOnly) filters.push('trigger_id IS NOT NULL');
+      if (sourceOnly) filters.push('source_id IS NOT NULL');
+      const where = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
+      return db.get<{ count: number }>(`SELECT COUNT(*) AS count FROM trigger_fire ${where}`, ...params)?.count ?? 0;
+    },
+
+    countTriggerFiresBySource(): Record<string, number> {
+      const rows = db.all<{ source_id: string; count: number }>(
+        'SELECT source_id, COUNT(*) AS count FROM trigger_fire WHERE source_id IS NOT NULL GROUP BY source_id',
+      );
+      const counts: Record<string, number> = {};
+      for (const row of rows) counts[row.source_id] = row.count;
+      return counts;
+    },
+
+    listRecentTriggerFiresBySource({ limitPerSource, withPublicReply }: {
+      limitPerSource: number; withPublicReply?: boolean;
+    }): Record<string, FireView[]> {
+      const rows = db.all<FireRow & { trigger_name: string; message_state: string | null; public_reply?: string | null }>(
+        `SELECT * FROM (
+           SELECT f.*, COALESCE(r.name, s.name) AS trigger_name, m.state AS message_state
+                  ${withPublicReply ? ', reply.text AS public_reply' : ''},
+                  ROW_NUMBER() OVER (PARTITION BY f.source_id ORDER BY f.rowid DESC) AS rn
+           FROM trigger_fire f
+           LEFT JOIN trigger_rule r ON r.id = f.trigger_id
+           LEFT JOIN inbound_source s ON s.id = f.source_id
+           LEFT JOIN message m ON m.id = f.message_id
+           ${withPublicReply ? 'LEFT JOIN inbound_receipt_reply reply ON reply.fire_id = f.id' : ''}
+           WHERE f.source_id IS NOT NULL
+         ) WHERE rn <= ? ORDER BY source_id, rn`,
+        limitPerSource,
+      );
+      const grouped: Record<string, FireView[]> = {};
+      for (const row of rows) {
+        const key = row.source_id;
+        if (!key) continue;
+        const view: FireView = {
+          id: row.id, created_at: row.created_at, trigger_id: row.trigger_id, source_id: row.source_id, project_id: row.project_id,
+          trigger_name: row.trigger_name, event_id: row.event_id, scheduled_at: row.scheduled_at, revision: row.revision, outcome: row.outcome,
+          merged_into: row.merged_into, merged_count: row.merged_count, merged_capped: row.merged_capped === 1,
+          ...(row.public_reply ? { public_reply: row.public_reply } : {}),
+          message_id: row.message_id, message_state: row.message_state, push_final: row.push_final === 1,
+          broadcast_groups: row.broadcast_groups === 1, broadcast_group_ids: groupIdsOf(row.broadcast_group_ids_json),
+          data: JSON.parse(row.data_json) as Record<string, unknown>,
+        };
+        const bucket = grouped[key];
+        if (bucket) bucket.push(view);
+        else grouped[key] = [view];
+      }
+      return grouped;
+    },
+
     // The occurrence that delivered this message, with its trigger's or source's name: what its
     // turn's work carries as its origin, and what decides whether its final reply is pushed (§4,
     // §8). Several subscriptions may ride on one internal message: one that asked for the final

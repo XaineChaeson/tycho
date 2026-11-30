@@ -453,15 +453,19 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
       });
     },
 
-    // Without `after` this is the newest page, still oldest first, for a fresh view. `segment`
-    // narrows to one segment of a project; `legacy` to the old global record (§6), and with a
-    // project to the part of it linked to that project.
-    listMessages({ after, limit, segmentId, legacy, projectId }: { after?: string; limit: number; segmentId?: string; legacy?: boolean; projectId?: string }): MessageRow[] {
+    // Without `after` this is the newest page (or older than `before`), still oldest first, for a
+    // fresh view. `segment` narrows to one segment of a project; `legacy` to the old global record
+    // (§6), and with a project to the part of it linked to that project.
+    listMessages({ after, before, limit, segmentId, legacy, projectId }: { after?: string; before?: string; limit: number; segmentId?: string; legacy?: boolean; projectId?: string }): MessageRow[] {
       const filters: string[] = [];
       const params: string[] = [];
       if (after) {
         filters.push('id > ?');
         params.push(after);
+      }
+      if (before) {
+        filters.push('id < ?');
+        params.push(before);
       }
       if (segmentId !== undefined) {
         // What is queued for the project belongs to its current segment until it is taken.
@@ -478,6 +482,27 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
       const where = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
       if (after) return db.all<MessageRow>(`SELECT * FROM message ${where} ORDER BY id LIMIT ?`, ...params, limit);
       return db.all<MessageRow>(`SELECT * FROM message ${where} ORDER BY id DESC LIMIT ?`, ...params, limit).reverse();
+    },
+
+    countMessages({ segmentId, legacy, projectId, direction }: { segmentId?: string; legacy?: boolean; projectId?: string; direction?: 'in' | 'out' }): number {
+      const filters: string[] = [];
+      const params: string[] = [];
+      if (segmentId !== undefined) {
+        filters.push(`(segment_id = ? OR (segment_id IS NULL AND basis IS NOT 'legacy' AND state IN ('received') AND project_id = (SELECT project_id FROM router_segment WHERE id = ? AND state = 'current')))`);
+        params.push(segmentId, segmentId);
+      }
+      if (legacy) filters.push(`basis = 'legacy'`);
+      if (projectId !== undefined) {
+        filters.push('project_id = ?');
+        params.push(projectId);
+        if (!legacy) filters.push(`basis IS NOT 'legacy'`);
+      }
+      if (direction !== undefined) {
+        filters.push('direction = ?');
+        params.push(direction);
+      }
+      const where = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
+      return db.get<{ count: number }>(`SELECT COUNT(*) AS count FROM message ${where}`, ...params)?.count ?? 0;
     },
 
     listChanges(filter: { messageId: string } | { taskId: string }): ChangeRow[] {

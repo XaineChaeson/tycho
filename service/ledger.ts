@@ -5174,6 +5174,21 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       );
     },
 
+    countDiscoveredImGroups(): number {
+      return db.get<{ count: number }>(
+        `SELECT COUNT(*) AS count FROM (
+           SELECT 1
+           FROM im_group_context c
+           WHERE c.channel IN ('wecom', 'weixin')
+             AND NOT EXISTS (
+               SELECT 1 FROM im_group_binding b
+               WHERE b.channel = c.channel AND b.chat_id = c.chat_id
+             )
+           GROUP BY c.channel, c.chat_id
+         )`,
+      )?.count ?? 0;
+    },
+
     deleteProjectFile(projectId: string, fileId: string): ProjectFileRow | null {
       return write(() => {
         const row = db.get<ProjectFileRow>('SELECT * FROM project_file WHERE project_id = ? AND id = ?', projectId, fileId);

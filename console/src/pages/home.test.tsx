@@ -52,7 +52,7 @@ test('the summary distinguishes decisions, moving work, acceptable tasks and rec
   await screen.findByRole('link', { name: /待验收的子任务/ });
   const summary = screen.getByRole('list', { name: '工作概况' });
   expect(within(summary).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-    '1等你决定', '1待验收', '3正在推进', '1最近结束',
+    '1等你决定', '1待验收', '3正在推进', '1近 7 天结束',
   ]);
   // Two questions of one task are one decision; what waits to be accepted needs the owner too.
   expect(await headline('1 件等你决定，1 件待验收')).toBeInTheDocument();
@@ -752,3 +752,150 @@ test('slow /api/doctor does not block initial rendering of the overview', async 
   expect(await headline('没有等你的事，2 项工作在推进')).toBeInTheDocument();
   expect(document.querySelector('[data-slot="skeleton-page"]')).toBeNull();
 });
+
+test('overview displays real 7d ended count instead of capped recent.length and shows ended_total on link', async () => {
+  const recent = Array.from({ length: 8 }, (_, i) => ({
+    id: `done-${i}`, title: `已结束 ${i}`, state: 'done', finished_at: '2026-11-30T00:00:00Z',
+  }));
+  open('#/', overviewOf({
+    ...EMPTY,
+    counts: { waiting: 0, moving: 0, ready: 0, ended_7d: 14, ended_total: 42 },
+    recent,
+  }));
+  await page();
+  const summary = screen.getByRole('list', { name: '工作概况' });
+  expect(within(summary).getAllByRole('listitem')[3]).toHaveTextContent('14近 7 天结束');
+  expect(within(summary).getByRole('link', { name: /14.*近 7 天结束/ })).toHaveAttribute('href', '#/work?show=ended');
+  expect(within(column('刚结束')).getByRole('link', { name: '全部已结束（42）' })).toHaveAttribute('href', '#/work?show=ended');
+});
+
+test('reviewing child task whose parent work is already in overview.moving is not double-counted', async () => {
+  const parentWork = {
+    id: 'w-parent', title: '父工作', state: 'draft',
+    summary: { dot: 'running', text: '1 个审阅中', leaf: false, counts: { in_review: 1 } },
+  };
+  const reviewingChild = {
+    id: 'c-review', parent_id: 'w-parent', title: '审阅中的子任务', state: 'ready', active_review: 'rev-1',
+    review_gate: { kind: 'in_review', message: '正在审阅', review_task_id: 'rev-1' },
+    summary: { dot: 'running', text: '审阅中', leaf: true, counts: { in_review: 1 } },
+  };
+  open('#/', (call) => {
+    if (call.path === '/api/tasks?top=1') return { tasks: [parentWork], children: [reviewingChild] };
+    return overviewOf({
+      ...EMPTY,
+      counts: { waiting: 0, moving: 1, ready: 0 },
+      moving: [parentWork],
+    })(call);
+  });
+  await page();
+  const summary = screen.getByRole('list', { name: '工作概况' });
+  expect(within(summary).getAllByRole('listitem')[2]).toHaveTextContent('1正在推进');
+  expect(await headline('没有等你的事，1 项工作在推进')).toBeInTheDocument();
+  expect(within(column('正在进行')).getAllByRole('link')).toHaveLength(1);
+});
+
+test('overview renders Mission Control panels: active project pulse, 7-day rhythm & spend, fleet & quota, and governance actions', async () => {
+  open('#/', (call) => {
+    if (call.path === '/api/projects') {
+      return {
+        projects: [
+          { id: 'p1', name: '核心引擎', pinned: true, category: '研发', sources: [], logins: [], login_mode: 'all', machines: [], spawn_machines: false, moving: 1, waiting: 0 },
+          { id: 'p2', name: '数据管道', pinned: false, category: null, sources: [], logins: [], login_mode: 'all', machines: [], spawn_machines: false, moving: 0, waiting: 0 },
+        ],
+      };
+    }
+    if (call.path === '/api/tasks?top=1') {
+      return {
+        tasks: [
+          { id: 'w-run', project_id: 'p1', title: '重构调度器', state: 'running', summary: { dot: 'running', text: '1 个在执行', leaf: true, counts: { running: 1 } } },
+          { id: 'w-done', project_id: 'p2', title: '回填历史行情', state: 'done', finished_at: '2026-11-30T01:00:00Z', summary: { dot: 'done', text: '已结束', leaf: true, counts: { done: 1 }, ended_at: '2026-11-30T01:00:00Z' } },
+        ],
+        children: [],
+        ended_counts: { p1: 12, p2: 5 },
+      };
+    }
+    if (call.path === '/api/accounts') {
+      return {
+        accounts: [
+          {
+            id: 'acc-codex', name: 'Codex 主账号', executor: 'codex', can_route: true, credential: 'present',
+            status: { active_runs: 1, max_runs: 3, rest: null, usage: [{ window: 'seven_day', used: 0.25, resets_at: '2026-12-03T00:00:00Z', at: '2026-11-30T01:00:00Z' }] },
+          },
+        ],
+        login_groups: [],
+        login_aliases: {},
+        login_telemetry: {},
+      };
+    }
+    if (call.path === '/api/machines') {
+      return {
+        machines: [
+          { id: 'kr', uid: 'u1', node: { connected: true, last_seen_at: '2026-11-30T01:00:00Z' }, logins: [] },
+          { id: 'gpu-1', uid: 'u2', node: { connected: false, last_seen_at: '2026-11-29T01:00:00Z' }, logins: [] },
+        ],
+        invites: [],
+      };
+    }
+    if (call.path === '/api/config-proposals') {
+      return {
+        proposals: [{ id: 'cp1', status: 'pending', scope: 'global', summary: '调优', reason: 'r', before_text: '1', after_text: '2', created_at: '2026-11-30T00:00:00Z', proposer: 'router', project_id: null, project_name: null, decided_at: null, decided_by: null, decision_note: null }],
+        agent_auto_apply: false,
+      };
+    }
+    if (call.path.startsWith('/api/usage?')) {
+      return {
+        from: '2026-11-24T00:00:00Z',
+        to: '2026-12-01T00:00:00Z',
+        tz_offset_minutes: 480,
+        units: [{ day: '2026-11-30', source: 'run', project_id: 'p1', project_dropped: false, role_id: 'implement', tier: 'execute', login_id: 'acc-codex', executor: 'codex', units: 9, without_usage: 0, duration_ms: 12000 }],
+        usage: [{ day: '2026-11-30', source: 'run', project_id: 'p1', project_dropped: false, role_id: 'implement', tier: 'execute', login_id: 'acc-codex', executor: 'codex', model: 'gpt-5.4', model_basis: 'reported', units: 9, input: 100_000, output: 20_000, cache_read: 50_000, cache_write: 0, list_cost_usd: 3.45, unpriced: 0 }],
+        names: { projects: { p1: '核心引擎' }, roles: { implement: '实现' }, logins: { 'acc-codex': 'Codex 主账号' } },
+        top_tasks: [],
+      };
+    }
+    return overviewOf({
+      ...EMPTY,
+      counts: { waiting: 0, moving: 1, ready: 0, ended_7d: 6, ended_total: 17, knowledge_awaiting: 2, pending_joins: 1 },
+      moving: [{ id: 'w-run', project_id: 'p1', title: '重构调度器', state: 'running' }],
+      recent: [{ id: 'w-done', project_id: 'p2', title: '回填历史行情', state: 'done', finished_at: '2026-11-30T01:00:00Z' }],
+      daily_ended_7d: [
+        { day: '2026-11-24', count: 0 },
+        { day: '2026-11-25', count: 1 },
+        { day: '2026-11-26', count: 2 },
+        { day: '2026-11-27', count: 0 },
+        { day: '2026-11-28', count: 1 },
+        { day: '2026-11-29', count: 1 },
+        { day: '2026-11-30', count: 1 },
+      ],
+    })(call);
+  });
+
+  // Governance attention items surface inside 需要你处理
+  const todoRegion = await screen.findByRole('region', { name: '需要你处理' });
+  expect(within(todoRegion).getByRole('link', { name: /有 2 条知识提案待你审批/ })).toHaveAttribute('href', '#/knowledge');
+  expect(within(todoRegion).getByRole('link', { name: /有 1 台新机器等待批准接入/ })).toHaveAttribute('href', '#/machines');
+  expect(within(todoRegion).getByRole('link', { name: /有 1 条自动调优提案待审批/ })).toHaveAttribute('href', '#/accounts');
+
+  // Project Pulse panel shows active projects with live highlights & real ended counts
+  const pulse = await screen.findByRole('region', { name: '活跃项目' });
+  expect(pulse).toHaveTextContent('核心引擎');
+  expect(pulse).toHaveTextContent('重构调度器');
+  expect(pulse).toHaveTextContent('累计完成 12');
+  expect(pulse).toHaveTextContent('数据管道');
+  expect(pulse).toHaveTextContent('回填历史行情');
+
+  // 7-day Rhythm & Spend panel shows sparkline & aggregated spend
+  const rhythm = await screen.findByRole('region', { name: '近 7 天产出与消耗' });
+  expect(rhythm).toHaveTextContent('170.0k');
+  expect(rhythm).toHaveTextContent('$3.45');
+  expect(rhythm).toHaveTextContent('9 轮');
+
+  // Fleet & Quota panel shows online ratio, active runs, and account-level remaining bar
+  const fleet = await screen.findByRole('region', { name: '算力与额度' });
+  expect(fleet).toHaveTextContent('1/2 台机器在线');
+  expect(fleet).toHaveTextContent('1 个执行中');
+  expect(fleet).toHaveTextContent('Codex 主账号');
+  expect(fleet).toHaveTextContent('75%');
+});
+
+

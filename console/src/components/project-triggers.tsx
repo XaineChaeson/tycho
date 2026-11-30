@@ -503,6 +503,10 @@ function TriggerInspector({ trigger, zone, nowMs, groups, fires, busy, onEdit, o
   onDelete: () => void;
 }) {
   const { t } = useI18n();
+  const [showAllFires, setShowAllFires] = useState(false);
+  useEffect(() => {
+    setShowAllFires(false);
+  }, [trigger.id]);
   const meta = triggerClockMeta(trigger, zone, nowMs);
   const ended = isTriggerEnded(trigger);
   const pinnedGroups = useMemo(() => {
@@ -640,20 +644,33 @@ function TriggerInspector({ trigger, zone, nowMs, groups, fires, busy, onEdit, o
             {fires.length > 0 ? <span className="tabular-nums">{t('proj.trig.historyTotal', { count: fires.length })}</span> : null}
           </div>
           {fires.length > 0 ? (
-            <ul className="divide-y divide-border rounded-lg border border-border bg-background">
-              {fires.slice(0, TRIGGER_RECENT_SHOWN).map((fire) => {
-                const bad = fire.outcome === 'missed' || fire.outcome === 'expired';
-                return (
-                  <li key={fire.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
-                    <span className="inline-flex items-center gap-2">
-                      <span className={cn('size-1.5 rounded-full', bad ? 'bg-failed' : 'bg-success')} />
-                      <Time at={fire.scheduled_at ?? fire.created_at} className="font-mono text-muted-foreground tabular-nums" />
-                    </span>
-                    <span className="text-muted-foreground">{fireLine(fire)}</span>
-                  </li>
-                );
-              })}
-            </ul>
+            <div className="grid gap-1.5">
+              <ul className="divide-y divide-border rounded-lg border border-border bg-background">
+                {(showAllFires ? fires : fires.slice(0, TRIGGER_RECENT_SHOWN)).map((fire) => {
+                  const bad = fire.outcome === 'missed' || fire.outcome === 'expired';
+                  return (
+                    <li key={fire.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+                      <span className="inline-flex items-center gap-2">
+                        <span className={cn('size-1.5 rounded-full', bad ? 'bg-failed' : 'bg-success')} />
+                        <Time at={fire.scheduled_at ?? fire.created_at} className="font-mono text-muted-foreground tabular-nums" />
+                      </span>
+                      <span className="text-muted-foreground">{fireLine(fire)}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+              {fires.length > TRIGGER_RECENT_SHOWN ? (
+                <button
+                  type="button"
+                  className="justify-self-end cursor-pointer text-xs font-medium text-link hover:underline"
+                  onClick={() => setShowAllFires((prev) => !prev)}
+                >
+                  {showAllFires
+                    ? t('proj.trig.collapseHistory', { count: TRIGGER_RECENT_SHOWN })
+                    : t('proj.trig.expandHistory', { count: fires.length - TRIGGER_RECENT_SHOWN })}
+                </button>
+              ) : null}
+            </div>
           ) : (
             <div className="rounded-lg border border-dashed border-border px-3.5 py-2.5 text-xs text-muted-foreground">
               {trigger.enabled && trigger.next_local
@@ -696,9 +713,11 @@ export function ProjectTriggers({ projectId, projectName }: { projectId: string;
   const [clearingEnded, setClearingEnded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [showAllRecent, setShowAllRecent] = useState(false);
 
   const triggers = data?.triggers ?? [];
   const recent = data?.recent ?? [];
+  const recentTotal = data?.recent_total ?? recent.length;
   const zone = data?.zone ?? 'UTC';
 
   const endedTriggers = useMemo(() => triggers.filter(isTriggerEnded), [triggers]);
@@ -937,10 +956,10 @@ export function ProjectTriggers({ projectId, projectName }: { projectId: string;
 
           {recent.length > 0 ? (
             <div className="pt-2">
-              <SectionTitle>{t('proj.trig.recentHeading')}</SectionTitle>
+              <SectionTitle count={recentTotal}>{t('proj.trig.recentHeading')}</SectionTitle>
               <Rows>
                 <ul aria-label={t('proj.trig.recentHeading')} className="divide-y divide-border">
-                  {recent.slice(0, RECENT_SHOWN).map((fire) => {
+                  {(showAllRecent ? recent : recent.slice(0, RECENT_SHOWN)).map((fire) => {
                     const bad = fire.outcome === 'missed' || fire.outcome === 'expired';
                     return (
                       <li key={fire.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3.5 py-2 text-sm">
@@ -953,6 +972,33 @@ export function ProjectTriggers({ projectId, projectName }: { projectId: string;
                   })}
                 </ul>
               </Rows>
+              {recent.length > RECENT_SHOWN || recentTotal > recent.length ? (
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
+                  <span>
+                    {recentTotal > recent.length
+                      ? t('proj.trig.recentTruncated', {
+                        shown: showAllRecent ? recent.length : Math.min(recent.length, RECENT_SHOWN),
+                        retained: recent.length,
+                        total: recentTotal,
+                      })
+                      : t('proj.trig.recentShowing', {
+                        shown: showAllRecent ? recent.length : Math.min(recent.length, RECENT_SHOWN),
+                        total: recent.length,
+                      })}
+                  </span>
+                  {recent.length > RECENT_SHOWN ? (
+                    <button
+                      type="button"
+                      className="cursor-pointer font-medium text-link hover:underline"
+                      onClick={() => setShowAllRecent((prev) => !prev)}
+                    >
+                      {showAllRecent
+                        ? t('proj.trig.collapseHistory', { count: RECENT_SHOWN })
+                        : t('proj.trig.expandHistory', { count: recent.length - RECENT_SHOWN })}
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           ) : null}
 

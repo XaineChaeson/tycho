@@ -35,7 +35,6 @@
   "common.export": "导出",
   "common.revert": "撤销",
   "common.resetDefault": "恢复默认",
-
   "nav.views": "视图",
   "nav.overview": "总览",
   "nav.work": "工作",
@@ -68,21 +67,18 @@
   "nav.builtinLocale": "内置",
   "nav.customLocale": "扩展包",
   "nav.overrideLocale": "已覆写",
-
   "error.renderTitle": "页面渲染遇到异常",
   "error.renderFallback": "发生了未预期的渲染错误。",
   "error.reload": "刷新页面",
   "error.goHome": "返回总览",
   "health.allGood": "一切正常",
   "health.updatedAt": "更新于 {at}",
-
   "home.title": "总览",
   "home.waitingYou": "等你决定",
   "home.readyReview": "待验收",
   "home.moving": "正在进行",
   "home.recentEnded": "最近结束",
   "home.empty": "现在没有等你处理的事情。",
-
   "project.defaultTitle": "项目",
   "project.tabsLabel": "项目的页面",
   "project.tabChat": "对话",
@@ -127,7 +123,6 @@
   "project.threadPane": "执行线程",
   "project.deleteProject": "删除项目",
   "project.resumable": "可续接",
-
   "quote.action": "引用",
   "quote.quoteMessage": "引用这段内容",
   "quote.remove": "移除引用",
@@ -144,7 +139,6 @@
   "quote.source.followup": "后续指令",
   "quote.source.sideAsk": "临时追问",
   "quote.blockLabel": "引用",
-
   "sideAsk.action": "临时追问",
   "sideAsk.tooltip": "在侧边快速追问概念或细节，不打断 Worker、不写入主对话历史",
   "sideAsk.title": "临时追问",
@@ -157,7 +151,6 @@
   "sideAsk.thinking": "正在快速查阅项目上下文…",
   "sideAsk.quoteToMain": "引用到主对话",
   "sideAsk.quoteToThread": "引用到本线程",
-
   "task.details": "任务详情",
   "task.dispatchRound": "派发说明 · 第 {n} 轮",
   "task.sameAsFirst": "目标与验收标准同第 1 轮",
@@ -187,7 +180,6 @@
   "task.restoreSplit": "恢复分屏",
   "task.backToRail": "概览",
   "task.createdAt": "创建于 ",
-
   "accounts.title": "账号",
   "accounts.addAccount": "添加账号",
   "accounts.tabPool": "账号池",
@@ -210,7 +202,6 @@
   "slots.simTier": "档位",
   "slots.simConcurrency": "模拟并发：",
   "slots.offLabel": "停",
-
   "machines.title": "机器",
   "machines.joinMachine": "接入一台机器",
   "machines.tabList": "机器列表",
@@ -234,7 +225,6 @@
   "cli.latest": "最新 {ver}",
   "cli.fleetMax": "机群最高 {ver}",
   "cli.recentJobs": "最近更新记录（最多保留 30 条，内存循环缓存，不落盘堆积）",
-
   "work.title": "工作",
   "usage.title": "用量",
   "knowledge.title": "知识",
@@ -243,7 +233,6 @@
   "settings.title": "设置",
   "settings.languageTitle": "界面与系统语言",
   "settings.languageHint": "切换控制台界面、登录页以及负责人/任务默认输出语言，支持热插拔自定义语言包。",
-
   "locales.managerTitle": "热插拔语言包",
   "locales.managerDesc": "把任意 BCP-47 语言包 JSON 放入宿主机目录或直接在此导入，免重启立即全端生效；缺失词条自动按回退链降级。",
   "locales.dirLabel": "热插拔目录",
@@ -259,46 +248,35 @@
   "locales.importSuccess": "已加载语言包「{name}」（{id}），可立即切换使用。",
   "locales.importInvalidJson": "文件内容不是合法的 JSON。",
   "locales.deleteConfirm": "删除扩展语言包「{name}」（{id}）？",
-
   "core.api.loginRequired": "需要登录",
   "core.api.unreadableResponse": "服务返回的数据无法读取，请刷新页面重试。",
   "core.api.requestFailed": "请求失败（{status}）",
-
   "core.examples.ask1": "现在有哪些事在等我？",
   "core.examples.ask2": "把这周的进展整理一份给我",
   "core.examples.ask3": "这个仓库的测试为什么这么慢？查一查",
-
   "core.live.requireProjectPage": "要在一个项目的页面里给它的负责人发消息",
-
   "core.change.earlier": "上一次的改动还没有结果，等它回来才能再改。",
-
   "core.runStreams.historyNotLoaded": "历史现场未加载：{reason}",
   "core.runStreams.unknownReason": "原因未知",
   "core.runStreams.disconnected": "现场连接已断开，重连后重新读取记录",
-
   "core.copy.refused": "复制不了",
   "core.copy.refusedDetail": "浏览器不让网页写剪贴板：选中这段文字，自己复制",
   "core.copy.ariaLabel": "{label}：{value}",
   "core.copy.ariaRefused": "{label}不了：{value}（{detail}）",
-
   "core.versionNotice.ariaLabel": "页面版本提示",
   "core.versionNotice.title": "服务版本已变化，页面需要刷新。",
   "core.versionNotice.body": "读到服务版本 {serviceVersion}，此页面为 {pageVersion}。请先保存未发送的内容，再刷新页面。",
   "core.versionNotice.refresh": "刷新页面",
-
   "core.page.menu": "菜单",
   "core.page.breadcrumbs": "所在位置",
-
   "core.markdown.zoomImage": "放大查看图片",
   "core.markdown.zoomImageAlt": "放大查看图片：{alt}",
   "core.markdown.table": "表格",
   "core.markdown.artifact": "产物",
-
   "core.shell.reconnecting": "重连中…",
   "core.shell.reconnect": "重新连接",
   "core.shell.restoreTasksWaiting": "还有 {count} 个任务等你确认",
   "core.shell.restoreConfirm": "确认清点完成",
-
   "core.theme.pack.hud.name": "测控星盘",
   "core.theme.pack.hud.desc": "紧凑平铺 + 精密点阵外框 + 青蓝遥测 + 锐利 1px 网格",
   "core.theme.pack.linear.name": "星仪暗夜",
@@ -320,7 +298,6 @@
   "core.theme.sample.name": "翡翠终端",
   "core.theme.sample.desc": "暗绿琥珀量化终端主题插件示例",
   "core.theme.invalidJson": "JSON 格式有误，请检查语法。",
-
   "core.themePicker.dirPlugin": "目录插件",
   "core.themePicker.deleteAria": "删除主题 {name}",
   "core.themePicker.deleteTitle": "删除自定义主题包",
@@ -341,7 +318,6 @@
   "core.themePicker.jsonAria": "主题包 JSON",
   "core.themePicker.installing": "安装中…",
   "core.themePicker.installAndUse": "安装并启用",
-
   "core.admit.bothMatched": "这个号码同时对上了一台设备和一台机器：只放行你面前显示着这个数字的那一个。",
   "core.admit.codeLabel": "六位数字",
   "core.admit.lookup": "查找",
@@ -362,7 +338,6 @@
   "core.admit.machineWarning": "只有你自己面前那台机器上显示着同样的数字时才放行。",
   "core.admit.reject": "拒绝",
   "core.admit.sheetDesc": "放行一台新设备登录控制台，或者一台新机器加入。",
-
   "core.devices.method.link": "一次性链接",
   "core.devices.method.device": "被另一台设备放行",
   "core.devices.method.wecom": "在企业微信里放行",
@@ -388,7 +363,6 @@
   "core.devices.confirmLogout": "确认注销",
   "core.devices.confirmRevoke": "确认退出",
   "core.devices.sheetDesc": "查看和管理已登录的设备。放行新设备在侧栏的“放行”里。",
-
   "core.health.pauseMeans": "正在跑的不受影响，新的不再开始。",
   "core.health.unconfirmedMayStart": "启动未确认，仍可能迟到启动",
   "core.health.commaSep": "，",
@@ -431,7 +405,6 @@
   "core.health.toneWaiting": "等一下会好",
   "core.health.toneOk": "正常",
   "core.health.updatedPrefix": "更新于 ",
-
   "core.palette.skillLabel": "技能",
   "core.palette.kwKnowledge": "知识 技能 knowledge skill",
   "core.palette.kwWork": "工作 work",
@@ -448,7 +421,6 @@
   "core.palette.knowledgeGroup": "知识与技能",
   "core.palette.actionsGroup": "动作",
   "core.palette.viewAccountsQuota": "查看账号与额度",
-
   "core.home.setupFaultsTitle": "不处理就用不了",
   "core.home.setupAdviceLabel": "建议配置的事",
   "core.home.setupAdviceCount": "还有 {count} 件建议配置的事",
@@ -600,5 +572,49 @@
   "updates.desktopMacDmg": "macOS Universal",
   "updates.desktopLinuxAppImage": "Linux AppImage",
   "updates.desktopLinuxDeb": "Linux .deb",
-  "updates.openReleaseSettings": "高级发布设置"
+  "updates.openReleaseSettings": "高级发布设置",
+  "home.ended7d": "近 7 天结束",
+  "core.home.allFinishedWorkCount": "全部已结束（{count}）",
+  "core.home.goProjects": "去项目列表 →",
+  "core.home.govKnowledgeTitle": "有 {count} 条知识提案待你审批",
+  "core.home.govKnowledgeNote": "涉及需主人拍板的知识库变更，确认后生效。",
+  "core.home.govJoinsTitle": "有 {count} 台新机器等待批准接入",
+  "core.home.govJoinsNote": "确认机器身份后即可加入派发算力池。",
+  "core.home.govProposalsTitle": "有 {count} 条自动调优提案待审批",
+  "core.home.govProposalsNote": "总控建议的安全配置微调，支持一键批准或回滚。",
+  "core.home.activeProjectsTitle": "活跃项目",
+  "core.home.allProjectsLink": "全部项目 →",
+  "core.home.pulseWaitingBadge": "{count} 待处理",
+  "core.home.pulseMovingBadge": "{count} 推进中",
+  "core.home.pulsePrefixWaiting": "待处理：",
+  "core.home.pulsePrefixMoving": "正在推进：",
+  "core.home.pulsePrefixEnded": "最近完成：",
+  "core.home.pulseIdle": "暂无近期任务",
+  "core.home.pulseChatLink": "对话",
+  "core.home.pulseWorkLink": "工作",
+  "core.home.pulseWorkLinkOpen": "工作（{count}）",
+  "core.home.pulseEndedCount": "累计完成 {count}",
+  "core.home.pulseExpand": "展开其余 {count} 个项目（共 {total} 个）",
+  "core.home.pulseCollapse": "仅显示前 {count} 个项目",
+  "core.home.rhythmTitle": "近 7 天产出与消耗",
+  "core.home.usageDetailLink": "用量详情 →",
+  "core.home.rhythmChartCaption": "每日完成工作数",
+  "core.home.rhythmChartAria": "近 7 天每日完成工作数趋势，共 {count} 项",
+  "core.home.rhythmBarTooltip": "{day}：完成 {count} 项工作",
+  "core.home.todayShort": "今天",
+  "core.home.rhythm7dTokens": "7 日 Token",
+  "core.home.rhythm7dCost": "7 日标价折算",
+  "core.home.rhythm7dRounds": "7 日运行轮次",
+  "core.home.rhythm7dRoundsValue": "{count} 轮",
+  "core.home.rhythmTotalEnded": "累计完成",
+  "core.home.fleetQuotaTitle": "算力与额度",
+  "core.home.fleetMachinesOnline": "{online}/{total} 台机器在线",
+  "core.home.fleetActiveRuns": "{count} 个执行中",
+  "core.home.fleetIdle": "当前空闲",
+  "core.home.fleetQuotaListAria": "按账号聚合的剩余额度",
+  "core.home.fleetExpandQuotas": "展开其余 {count} 个账号（共 {total} 个）",
+  "core.home.fleetCollapseQuotas": "收起至前 {count} 个账号",
+  "core.home.quotaRelogin": "需重登",
+  "core.home.quotaResting": "休息中",
+  "core.home.quotaAvailable": "可用"
 }

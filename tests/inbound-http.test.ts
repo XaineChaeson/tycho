@@ -365,3 +365,56 @@ test('an inbound body over the transport limit is refused before signature proce
   assert.equal(fires().length, 0);
   assert.equal(app.f.ledger.getInboundSource(source.id)!.rejected, null);
 });
+
+test('/api/inbound reports true recent_total, per-source recent_counts, and per-source recent_by_source without starvation', async (t) => {
+  const f = fixture(t, {
+    triggerPolicy: () => ({ ...DEFAULT_TRIGGER_POLICY, queueMax: 60, perTriggerPerMinute: 100, perMinute: 100 }),
+  });
+  const app = await consoleApp(t, { f, gateway: () => ({ state: 'connected', since: null, error: null }) });
+  app.settings.set('http.publicUrl', PUBLIC, { actor: 'user' });
+  const quietSource = (await json(await app.post('/api/inbound', {
+    name: 'QuietCI',
+    kind: 'tycho-v1',
+    project_ids: [app.f.projectId],
+    note: '低频来源 {{event_id}}',
+  }))).source;
+  const { secret: quietSecret } = await json(await app.post(`/api/inbound/${quietSource.id}/key`, {}));
+  const busySource = (await json(await app.post('/api/inbound', {
+    name: 'BusyCI',
+    kind: 'tycho-v1',
+    project_ids: [app.f.projectId],
+    note: '高频来源 {{event_id}}',
+  }))).source;
+  const { secret: busySecret } = await json(await app.post(`/api/inbound/${busySource.id}/key`, {}));
+
+  const postEvent = async (sourceId: string, secret: string, eventId: string, payload: object) => {
+    const body = Buffer.from(JSON.stringify(payload));
+    const signedAt = now();
+    return fetch(`${app.url}/inbound/${sourceId}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        [TYCHO_V1_HEADERS.time]: signedAt,
+        [TYCHO_V1_HEADERS.event]: eventId,
+        [TYCHO_V1_HEADERS.signature]: tychoSignature(secret, signedAt, eventId, '', body),
+      },
+      body,
+    });
+  };
+
+  // Deliver 1 event to quietSource first, then 35 events to busySource (exceeding global RECENT_FIRES=30).
+  assert.equal((await postEvent(quietSource.id, quietSecret, 'quiet-ev-1', {})).status, 200);
+  for (let i = 0; i < 35; i += 1) {
+    assert.equal((await postEvent(busySource.id, busySecret, `busy-ev-${i}`, { n: i })).status, 200, `busy event ${i}`);
+  }
+
+  const page = await json(await app.get('/api/inbound'));
+  assert.equal(page.recent.length, 30);
+  assert.equal(page.recent_total, 36);
+  assert.equal(page.recent_counts[quietSource.id], 1);
+  assert.equal(page.recent_counts[busySource.id], 35);
+  assert.equal(page.recent_by_source[quietSource.id].length, 1);
+  assert.equal(page.recent_by_source[quietSource.id][0].event_id, 'quiet-ev-1');
+  assert.equal(page.recent_by_source[busySource.id].length, 30);
+});
+

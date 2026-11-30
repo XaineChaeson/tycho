@@ -13,14 +13,12 @@
   "proj.conv.unverifiedTitle": "该请求未完成，已提交的操作如下",
   "proj.conv.unverifiedUnread": "已提交的操作没有读到，不知道有没有",
   "proj.conv.unverifiedNone": "没有已提交的操作",
-
   "proj.dir.openService": "打开此服务",
   "proj.dir.lastReadAt": "上次读取于 {at}",
   "proj.dir.noCachedCatalog": "没有已读取的项目目录",
   "proj.dir.noBrowsableProjects": "没有可浏览的项目",
   "proj.dir.otherEnvsHeading": "其他环境的项目",
   "proj.dir.refreshCatalog": "刷新目录",
-
   "proj.rules.loadFailed": "知识读不到：{reason}",
   "proj.rules.loading": "正在读……",
   "proj.rules.listAria": "{name} 的常驻规则",
@@ -32,7 +30,6 @@
   "proj.rules.newTitle": "新建这个项目的规则",
   "proj.rules.newLead": "这个项目的每一轮和它的负责人都会带上全文。你自己写的不用把关，保存就直接生效，算已审阅。",
   "proj.rules.editLead": "改完就是这一条的新修订，直接生效，算已审阅。",
-
   "proj.form.nameLabel": "项目名",
   "proj.new.codeLabel": "代码",
   "proj.new.codeHint": "可以不填。{hint}",
@@ -43,7 +40,6 @@
   "proj.new.creating": "建立中",
   "proj.new.create": "建立",
   "proj.new.description": "任务属于项目，每个项目有自己的负责人。",
-
   "proj.delete.countRuns": "{count} 轮",
   "proj.delete.countItem": "{count} {unit}{label}",
   "proj.delete.listSep": "、",
@@ -59,7 +55,6 @@
   "proj.delete.confirm": "确认删除 {name}",
   "proj.delete.forceConfirm": "立即中断并删除 {name}",
   "proj.delete.forceNotice": "将立即中断该项目运行中的任务与常驻负责人（无需等待归档或空闲超时），随后永久删除并异步释放磁盘副本。",
-
   "proj.groups.boundToast": "已绑定群聊到此项目",
   "proj.groups.savedToast": "已保存群聊配置",
   "proj.groups.sectionAria": "{name} 的群聊与通知",
@@ -78,7 +73,6 @@
   "proj.groups.unbindDesc": "解绑后该群不再关联到此项目，也不会再接收本项目的告警或结果播报。",
   "proj.groups.unbindConfirm": "确认解绑",
   "proj.groups.unboundToast": "已解绑群聊",
-
   "proj.chip.remainingPct": "剩 {pct}%",
   "proj.chip.routerDefault": "负责人 · 服务默认",
   "proj.chip.routerAccount": "负责人 · {name}{remaining}",
@@ -100,7 +94,6 @@
   "proj.chip.restingUntilWithCountdown": "休眠至 {at}（{countdown}）",
   "proj.chip.noEligibleLogins": "当前项目未选择可用登录。",
   "proj.chip.adjustLoginPool": "调整项目登录池 →",
-
   "proj.list.moreSources": " 等 {count} 个来源",
   "proj.list.noSources": "没有代码来源",
   "proj.list.projectAria": "项目 {name}",
@@ -119,7 +112,6 @@
   "proj.list.archivedListAria": "已归档的项目",
   "proj.lifecycle.archive": "归档",
   "proj.lifecycle.archiveConfirmTitle": "归档项目 {name}？",
-
   "proj.traj.outcome.completed": "已结束",
   "proj.traj.outcome.failed": "执行器报告错误",
   "proj.traj.outcome.interrupted": "已中断",
@@ -149,7 +141,6 @@
   "proj.traj.viewTask": "查看任务",
   "proj.traj.noCalls": "没有记录到 Tycho 工具调用。",
   "proj.traj.moreCalls": "更多调用",
-
   "proj.graph.actorRolePending": "{role} // 待派发",
   "proj.graph.actorPending": "待派发",
   "proj.graph.elapsedContinuous": "持续",
@@ -181,7 +172,6 @@
   "proj.graph.traceColExecutor": "EXECUTOR / 执行者",
   "proj.graph.footerHud": "悬停芯片高亮血缘链路 · 点击任意节点直接打开执行线程",
   "proj.graph.footerTrace": "左侧树状轨 = 派生血缘 · 右侧光条 = 运行脉搏与耗时分布 · 点击任意行打开执行线程",
-
   "proj.composer.pastedLabelIndexed": "粘贴内容 #{index}",
   "proj.composer.pastedLabelSingle": "粘贴内容",
   "proj.composer.pastedBlockHeader": "[{label}（{lines} 行 · {size}）]",
@@ -214,7 +204,6 @@
   "proj.composer.kindFile": "文件",
   "proj.composer.kindTask": "任务",
   "proj.composer.kindCommand": "命令",
-
   "proj.preview.zoomOut": "缩小",
   "proj.preview.zoomIn": "放大",
   "proj.preview.resetZoomAria": "重置缩放",
@@ -238,7 +227,6 @@
   "proj.preview.artifactTitle": "交互式预览",
   "proj.preview.artifactIframeTitle": "交互式产物预览",
   "proj.preview.expandView": "展开查看",
-
   "proj.rail.tabThreads": "线程",
   "proj.rail.tabFiles": "文件",
   "proj.rail.pillReply": "待回复",
@@ -266,7 +254,6 @@
   "proj.rail.noKnowledge": "暂无适用于本项目的生效知识条目。",
   "proj.rail.manageKnowledgeLink": "管理全部知识 →",
   "proj.rail.projectRulesLink": "项目常驻规则 →",
-
   "proj.files.filterAll": "项目资料",
   "proj.files.filterArtifact": "交互产物",
   "proj.files.filterDoc": "文档",
@@ -309,7 +296,6 @@
   "proj.files.deleteDialogDesc": "确定删除「{name}」吗？删除后无法恢复。",
   "proj.files.deleting": "正在删除…",
   "proj.files.sheetDesc": "上传附件、交互产物与项目文档",
-
   "proj.chat.maxAttachments": "单条消息最多附带 {max} 个文件",
   "proj.chat.maxAttachmentsTruncated": "单条消息最多附带 {max} 个文件，已忽略超出部分",
   "proj.chat.removeAttachmentAria": "移除附件 {name}",
@@ -338,7 +324,6 @@
   "proj.legacy.thisProjectCrumb": "这个项目",
   "proj.legacy.noteProject": "旧全局记录里能从账本确定属于这个项目的部分。只能看，不会再续接；确定不了属于哪个项目的留在这里。",
   "proj.legacy.noteGlobal": "旧全局记录：所有项目共用一个负责人时的对话。只能看，不会再续接；确定不了属于哪个项目的留在这里。",
-
   "proj.trig.fieldName": "名字",
   "proj.trig.fieldNameAria": "触发器的名字",
   "proj.trig.fieldNamePlaceholder": "例如：每天早上检查构建",
@@ -449,7 +434,6 @@
   "proj.trig.clearEndedTitle": "清空 {count} 条已结束触发器？",
   "proj.trig.clearEndedDesc": "这些一次性或已截止的触发器不再触发；清空后历史触发记录仍会保留。",
   "proj.trig.clearEndedConfirm": "确认清空 {count} 条",
-
   "proj.settings.machinesGoneNoneLeft": "有 {gone} 台已删除的机器仍在限制这个项目，现在哪台机器都不会接它的活。保存其他设置会保留这些条目；重新选择机器或明确去掉这些条目后保存，才会替换机器清单。",
   "proj.settings.machinesGoneSomeLeft": "有 {gone} 台已删除的机器仍在限制这个项目，它们不匹配任何机器。保存其他设置会保留这些条目；重新选择机器或明确去掉这些条目后保存，才会替换机器清单。",
   "proj.settings.notFoundTitle": "没有这个项目",
@@ -580,7 +564,6 @@
   "proj.list.dissolveCategoryBtn": "解散分组",
   "proj.list.renamePlaceholder": "新分组名称",
   "proj.list.categoryFilterAria": "按分组筛选项目",
-
   "proj.collab.lead": "无需合并项目或污染上下文：用版本冻结的只读引用跨项目传递成果，用产物契约协调本项目内上下游任务。",
   "proj.collab.wikiTitle": "已授权的领域 Wiki 知识库",
   "proj.collab.wikiHint": "本项目负责人与执行轮次可直接检索和引用以下 Wiki 的固定提交快照。",
@@ -616,7 +599,6 @@
   "proj.collab.grantSubmit": "冻结并授权",
   "proj.collab.granting": "授权中…",
   "proj.collab.grantCreatedNotice": "已创建跨项目只读引用。",
-
   "proj.collab.contractsTitle": "项目内任务产物契约",
   "proj.collab.contractsHint": "上游任务交付版本化产物、下游任务消费或发起结构化澄清（不开放自由群聊，并由合并唤醒防雪崩）。",
   "proj.collab.createContractBtn": "新建产物契约",
@@ -644,5 +626,16 @@
   "proj.collab.contractUnanswered": "待回复",
   "proj.collab.contractDeleteConfirmTitle": "删除产物契约「{name}」？",
   "proj.collab.contractDeleteConfirmDesc": "删除后不再约束这两个任务的交付状态。",
-  "proj.collab.contractNeedTwoTasks": "至少需要项目内有 2 个任务才能建立上下游契约。"
+  "proj.collab.contractNeedTwoTasks": "至少需要项目内有 2 个任务才能建立上下游契约。",
+  "proj.chat.historyTruncated": "本段对话共 {total} 条消息，当前仅展示最新 {shown} 条。",
+  "proj.work.endedPreviewSuffix": "（已结束项展示最近 {shown} 项）",
+  "proj.work.endedViewAll": "展示最近 {shown} / 共 {total} 项，查看全部",
+  "proj.legacy.loadedProgress": "已加载最新 {loaded} 条，共 {total} 条旧记录",
+  "proj.legacy.loadedPartial": "已加载最新 {loaded} 条，还有更早的旧记录",
+  "proj.legacy.loadEarlier": "加载更早的记录",
+  "proj.rail.viewAllEnded": "查看全部 {total} 项已结束 →",
+  "proj.trig.collapseHistory": "仅显示前 {count} 条",
+  "proj.trig.expandHistory": "展开其余 {count} 条",
+  "proj.trig.recentShowing": "当前展示 {shown} / {total} 条",
+  "proj.trig.recentTruncated": "当前展示 {shown} 条（保留最近 {retained} 条，累计共 {total} 条）"
 }

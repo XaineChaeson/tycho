@@ -843,3 +843,49 @@ test('ephemeral Side Ask answers via /side-ask without touching /api/messages an
   const tray = await screen.findByRole('region', { name: '已引用 1 段内容' });
   expect(within(tray).getByText(/离线 ClickHouse 元数据/)).toBeInTheDocument();
 });
+
+test('WorkTab displays true per-project ended count and link when project has more ended works than preview', async () => {
+  const endedTasks = Array.from({ length: 8 }, (_, i) => ({
+    id: `w-end-${i}`, project_id: 'p1', title: `已完成工作 ${i}`, state: 'done',
+    summary: { dot: 'done', text: '已结束', leaf: true, counts: { done: 1 }, ended_at: '2026-11-29T00:00:00Z' },
+  }));
+  open('#/projects/p1/work', (call) => {
+    if (call.path === '/api/projects') {
+      return { projects: [{ id: 'p1', name: '试跑', sources: [], logins: [], login_mode: 'all', machines: [], spawn_machines: false, moving: 0, waiting: 0 }] };
+    }
+    if (call.path === '/api/tasks?top=1') {
+      return { tasks: endedTasks, children: [], ended_counts: { p1: 25 } };
+    }
+    return undefined;
+  });
+  expect(await screen.findByText(/25 项工作（已结束项展示最近 8 项）/)).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: '展示最近 8 / 共 25 项，查看全部' })).toHaveAttribute('href', '#/work?show=ended&project=p1');
+});
+
+test('LegacyPage paginates earlier legacy messages using before cursor when has_more is true', async () => {
+  const { user } = open('#/legacy', (call) => {
+    if (call.path === '/api/messages?legacy=1&limit=200') {
+      return {
+        messages: [inbound('03', '较新的旧消息', { basis: 'legacy' })],
+        changes: {},
+        total: 2,
+        has_more: true,
+      };
+    }
+    if (call.path === '/api/messages?legacy=1&limit=200&before=03') {
+      return {
+        messages: [inbound('01', '更早的旧消息', { basis: 'legacy' })],
+        changes: {},
+        total: 2,
+        has_more: false,
+      };
+    }
+    return undefined;
+  });
+  expect(await screen.findByText('较新的旧消息')).toBeInTheDocument();
+  expect(screen.getByText('已加载最新 1 条，共 2 条旧记录')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '加载更早的记录' }));
+  expect(await screen.findByText('更早的旧消息')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '加载更早的记录' })).toBeNull();
+});
+

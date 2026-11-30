@@ -118,3 +118,89 @@ test('summaries of a work with many tasks under it are computed in time that gro
   assert.equal(workSummaries(wide(3), [])('w').dot, 'done');
   assert.ok(large < small * 10, `四倍的任务用了 ${(large / small).toFixed(1)} 倍的时间`);
 });
+
+test('overview counts real 7d and total ended works, while /api/tasks?top=1 retains recent ended works per project with true ended_counts', async (t) => {
+  const { f, get } = await consoleApp(t);
+  const quietProject = f.ledger.createProject({ name: '安静项目', loginMode: 'all' }, USER);
+  const now = Date.now();
+  const recentIso = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
+  const oldIso = new Date(now - 14 * 24 * 60 * 60 * 1000).toISOString();
+
+  // 3 recently ended works in quietProject (older than busy project's 10 works, but within 7d).
+  const quietIds: string[] = [];
+  for (let i = 0; i < 3; i += 1) {
+    const task = f.ledger.createTask({ roleId: 'implement', projectId: quietProject, title: `安静已结束 ${i}`, goal: '目标' }, USER);
+    f.ledger.abandonTask(task.id, '不要了', USER);
+    f.force('UPDATE task SET closed_at = ? WHERE id = ?', recentIso(300 + i), task.id);
+    quietIds.push(task.id);
+  }
+
+  // 10 works ended within 7d + 2 works ended 14d ago in the busy default project.
+  for (let i = 0; i < 10; i += 1) {
+    const task = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: `忙碌近7天 ${i}`, goal: '目标' }, USER);
+    f.ledger.abandonTask(task.id, '不要了', USER);
+    f.force('UPDATE task SET closed_at = ? WHERE id = ?', recentIso(10 + i), task.id);
+  }
+  for (let i = 0; i < 2; i += 1) {
+    const task = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: `忙碌14天前 ${i}`, goal: '目标' }, USER);
+    f.ledger.abandonTask(task.id, '不要了', USER);
+    f.force('UPDATE task SET closed_at = ? WHERE id = ?', oldIso, task.id);
+  }
+
+  const overview = await json(await get('/api/overview'));
+  assert.equal(overview.recent.length, RECENT_ENDED);
+  assert.equal(overview.counts.ended_7d, 13, '近 7 天完成数应为真实总数（10 + 3），不受 RECENT_ENDED=8 封顶');
+  assert.equal(overview.counts.ended_total, 15, '累计完成数应为全部 15 项');
+  assert.equal(overview.daily_ended_7d.length, 7, '返回 7 天每日完成趋势序列');
+  assert.equal(
+    overview.daily_ended_7d.reduce((sum: number, item: { count: number }) => sum + item.count, 0),
+    13,
+    '7 天趋势总和应覆盖近 7 天内完成的 13 项工作（排除 14 天前的 2 项）',
+  );
+
+  const listing = await json(await get('/api/tasks?top=1'));
+  const returnedIds = new Set(ids(listing.tasks));
+  for (const id of quietIds) {
+    assert.ok(returnedIds.has(id), '其他项目的活跃任务不能把安静项目的已结束工作挤出 /api/tasks?top=1');
+  }
+  assert.equal(listing.ended_counts[f.projectId], 12);
+  assert.equal(listing.ended_counts[quietProject], 3);
+  const busyReturned = listing.tasks.filter((task: { project_id: string }) => task.project_id === f.projectId);
+  assert.equal(busyReturned.length, RECENT_ENDED, '单项目仍按 RECENT_ENDED 截断以控制体积');
+});
+
+test('/api/messages supports before cursor pagination with true total and has_more, and conversation reports true legacy count', async (t) => {
+  const { f, get } = await consoleApp(t);
+  const idsCreated: string[] = [];
+  for (let i = 0; i < 5; i += 1) {
+    const msg = f.ledger.receiveMessage({
+      text: `旧消息 ${i}`,
+      channel: 'console',
+      actor: 'console',
+      externalId: `legacy-msg-${i}`,
+      projectId: f.projectId,
+    });
+    f.force("UPDATE message SET basis = 'legacy', segment_id = NULL WHERE id = ?", msg.id);
+    idsCreated.push(msg.id);
+  }
+
+  const page1 = await json(await get(`/api/messages?legacy=1&project=${encodeURIComponent(f.projectId)}&limit=2`));
+  assert.equal(page1.total, 5);
+  assert.equal(page1.has_more, true);
+  assert.deepEqual(ids(page1.messages), idsCreated.slice(3, 5));
+
+  const page2 = await json(await get(`/api/messages?legacy=1&project=${encodeURIComponent(f.projectId)}&limit=2&before=${encodeURIComponent(page1.messages[0].id)}`));
+  assert.equal(page2.total, 5);
+  assert.equal(page2.has_more, true);
+  assert.deepEqual(ids(page2.messages), idsCreated.slice(1, 3));
+
+  const page3 = await json(await get(`/api/messages?legacy=1&project=${encodeURIComponent(f.projectId)}&limit=2&before=${encodeURIComponent(page2.messages[0].id)}`));
+  assert.equal(page3.total, 5);
+  assert.equal(page3.has_more, false);
+  assert.deepEqual(ids(page3.messages), idsCreated.slice(0, 1));
+
+  const conv = await json(await get(`/api/projects/${encodeURIComponent(f.projectId)}/conversation`));
+  assert.equal(conv.legacy, 5);
+  assert.equal(conv.messages_total, 0);
+  assert.equal(conv.messages_truncated, false);
+});

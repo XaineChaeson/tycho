@@ -344,3 +344,40 @@ test('standard-webhooks source enforces single-project routing in form, detail, 
     project_ids: ['p2'],
   });
 });
+
+test('recent deliveries use per-source counts and support expanding beyond the 10-row preview', async () => {
+  const manyFires = Array.from({ length: 15 }, (_, i) => ({
+    id: `f-${i}`,
+    source_id: 's1',
+    trigger_id: null,
+    event_id: `ev-many-${i}`,
+    created_at: `2030-01-01T00:${String(i).padStart(2, '0')}:00Z`,
+    project_id: 'p1',
+    trigger_name: 'GitHub',
+    outcome: 'delivered',
+    message_state: 'processed',
+  }));
+  const { user } = open(PAGE, (call) => {
+    if (call.method === 'GET' && call.path === '/api/inbound') {
+      return aPage({
+        sources: [aSource({ id: 's1', name: 'GitHub', rejected: null })],
+        recent: manyFires,
+        recent_total: 45,
+        recent_counts: { s1: 45 },
+        recent_by_source: { s1: manyFires },
+      });
+    }
+    return undefined;
+  });
+  await sourceRow('GitHub');
+  expect(screen.getByRole('button', { name: '当前来源 45' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '全部来源 45' })).toBeInTheDocument();
+  const list = screen.getByRole('list', { name: '最近的受理记录' });
+  expect(within(list).getAllByRole('listitem')).toHaveLength(10);
+  expect(screen.getByText('当前展示 10 条（仅保留最近 15 条，累计共 45 条）')).toBeInTheDocument();
+
+  await user.click(screen.getByRole('button', { name: '展开其余 5 条' }));
+  expect(within(list).getAllByRole('listitem')).toHaveLength(15);
+  expect(screen.getByText(/ev-many-14/)).toBeInTheDocument();
+});
+

@@ -13,7 +13,7 @@ export const PAGE = 'page';
 
 export const tasksQuery = {
   queryKey: ['tasks'],
-  queryFn: () => api<{ tasks: Task[]; children?: Task[] }>('/api/tasks?top=1'),
+  queryFn: () => api<{ tasks: Task[]; children?: Task[]; ended_counts?: Record<string, number> }>('/api/tasks?top=1'),
 };
 
 export const approvalsQuery = {

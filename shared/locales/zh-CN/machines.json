@@ -10,11 +10,9 @@
   "mach.cardAriaLabel": "机器 {id}",
   "mach.endsLabel": "结束情况",
   "mach.localSkillsLink": "本机私有技能（{count}）· 在知识页查看",
-
   "mach.state.connected": "已连回来",
   "mach.state.neverSeen": "没连回来：还没收到过它的消息",
   "mach.state.lastSeen": "没连回来：上次往来 {at}",
-
   "mach.standing.unconfigured": "还没填档位",
   "mach.standing.refused": "登录失效",
   "mach.standing.signedOut": "机器说没登录",
@@ -22,23 +20,18 @@
   "mach.standing.resting": "歇着",
   "mach.standing.full": "到上限",
   "mach.standing.usable": "可用",
-
   "mach.runs.idle": "空闲",
   "mach.runs.running": "在跑 {count} 轮",
   "mach.runs.withUnknown": "{base}，另有 {unknown} 轮待核实",
-
   "mach.badge.host": "主机",
   "mach.badge.ephemeral": "临时",
-
   "mach.spec.hostname": "主机名",
   "mach.spec.os": "系统",
   "mach.spec.notReported": "没说",
   "mach.spec.source": "来源",
   "mach.spec.version": "版本",
-
   "mach.empty.title": "还没有机器",
   "mach.empty.body": "点“接入一台机器”看怎么接。",
-
   "mach.fleet.selectMachine": "选择机器 {id}",
   "mach.fleet.rounds": "{count} 轮",
   "mach.fleet.zeroExecutors": "0 执行器",
@@ -48,14 +41,12 @@
   "mach.fleet.statusFilterLabel": "按状态筛选机器",
   "mach.fleet.noMatch": "没有符合当前筛选条件的机器。",
   "mach.fleet.selectPrompt": "在左侧选择一台机器查看详情。",
-
   "mach.note.label": "备注",
   "mach.note.hint": "只是给你自己看的，派活不看它。清空就是不要备注。",
   "mach.note.add": "加备注",
   "mach.note.edit": "改备注",
   "mach.note.saving": "保存中",
   "mach.note.dialogTitle": "机器 {id} 的备注",
-
   "mach.exec.notReported": "没有报告",
   "mach.exec.notInstalled": "没装",
   "mach.exec.installed": "装了",
@@ -84,11 +75,9 @@
   "mach.exec.reSignIn": "重新登录",
   "mach.exec.tryNow": "现在就试",
   "mach.exec.retrying": "正在放行",
-
   "mach.ownLogin.sheetDesc": "这台机器上已经登录好的执行器。这里只填 tycho 加给它的：档位、权限模式和限制。",
   "mach.ownLogin.deleteTitle": "删除 {machine} 上的 {executor} 登录？",
   "mach.ownLogin.deleteDesc": "删掉以后服务不再用这台机器的这份登录派活，也不会从这台机器的报告里自动再建；以后还要用，重新在机器上登录或改档位即可。",
-
   "mach.entry.defaultWhere": "机器上",
   "mach.entry.hostWhere": "主机本机",
   "mach.entry.notReported": "{where}执行器的全局知识入口：还没报告",
@@ -102,7 +91,6 @@
   "mach.entry.failed": "没写进去：{note}",
   "mach.entry.cleared": "没有写：{note}",
   "mach.entry.clearedDefault": "没有要写的",
-
   "mach.moment.readUnknown": "不知道是什么时候读到的",
   "mach.moment.readJustNow": "刚刚读到",
   "mach.moment.readMinAgo": "{count} 分钟前读到",
@@ -113,7 +101,6 @@
   "mach.moment.writtenMinAgo": "{count} 分钟前写",
   "mach.moment.writtenHourAgo": "{count} 小时前写",
   "mach.moment.writtenDayAgo": "{count} 天前写",
-
   "mach.join.expired": "已经过期",
   "mach.join.expiresUnderMin": "还有不到 1 分钟过期",
   "mach.join.expiresMins": "还有 {minutes} 分钟过期",
@@ -131,7 +118,6 @@
   "mach.join.pendingTitle": "等着放行的机器",
   "mach.join.pendingHint": "跑了加入命令的机器会出现在这里。可直接输入机器屏幕上的六位数字放行，也可点侧栏的“放行”。",
   "mach.join.pendingEmpty": "现在没有等着放行的机器。在那台机器上跑了上面的加入命令，它就会出现在这里。",
-
   "mach.removal.revokeAction": "撤销这台机器",
   "mach.removal.confirmRevoke": "确认撤销",
   "mach.removal.revoking": "撤销中",
@@ -146,7 +132,6 @@
   "mach.removal.deleteRecordDesc": "它的登记已经结束，这里删掉的只是留下的这条记录。",
   "mach.removal.deleteTitle": "删除机器 {id}？",
   "mach.removal.deleteDesc": "删掉以后服务不再派活给它，这台机器自己的登录也从各个项目允许的登录里去掉。要再用它，在那台机器上重新加入，那时它算一台新机器。",
-
   "mach.invite.title": "接入名额",
   "mach.invite.desc": "任务为了开新机器申请的名额。新机器凭一次性接入材料自己加入，只接名额规定的活。撤销名额后不再发材料、发出去没用的也作废；已经接进来的机器不受影响。",
   "mach.invite.task": "任务 {id}",
@@ -161,7 +146,6 @@
   "mach.invite.revokedAt": "{at} 已撤销",
   "mach.invite.validUntil": "有效到 {at}",
   "mach.invite.expiredAt": "{at} 已过期",
-
   "mach.output.summary": "{body}。只计算输出保留根，不表示整机磁盘或内存。",
   "mach.output.needUpgrade": "新轮次等待节点升级并报告待传输出容量",
   "mach.output.issue": "输出容量待核实，新轮次等待；{issue}",
@@ -169,15 +153,12 @@
   "mach.output.otherReserved": "（其他登记仍预留 {mib} MiB）",
   "mach.output.unknownSources": "；本页 {count} 个来源不明，保留计费待核实",
   "mach.output.waitingReport": "等待机器报告待传输出容量",
-
   "mach.service.ariaLabel": "{id} 的系统服务",
   "mach.service.title": "系统服务（本安装）",
   "mach.service.observedOnline": "{at} 读取",
   "mach.service.observedOffline": "{at} 读取；机器已离线，以上为最后报告",
   "mach.service.notReported": "机器尚未报告系统服务状态",
-
   "mach.diag.title": "系统服务与缓存诊断",
-
   "mach.cli.stateWaitingIdle": "等空闲",
   "mach.cli.stateInstalling": "安装中",
   "mach.cli.stateUpdating": "更新中",
@@ -216,7 +197,6 @@
   "mach.cli.triggerAuto": "自动",
   "mach.cli.hideLogs": "收起日志",
   "mach.cli.showDetails": "看详情",
-
   "mach.signIn.dialogTitle": "重新登录 {machine} 上的 {executor}",
   "mach.signIn.fixedNote": "将在 {machine} 上重新登录 {executor}；这会更换那台机器上执行器自己的登录。登录期间这份登录不接新任务。",
   "mach.signIn.whichMachine": "在哪台机器上登录",
@@ -250,7 +230,6 @@
   "mach.signIn.waitingModels": "正在等那台机器报告登录后能用的模型…",
   "mach.signIn.staleModels": "那台机器还没报告登录后的模型，下面的列表可能是它没登录时的旧列表；不在列表里的模型可以手填。",
   "mach.signIn.fillLater": "稍后再填",
-
   "mach.dir.enterName": "请输入文件夹名称",
   "mach.dir.enterNewName": "请输入新的文件夹名称",
   "mach.dir.title": "选择 {machine} 上的目录",
@@ -280,7 +259,6 @@
   "mach.dir.cancelRename": "取消重命名",
   "mach.dir.renameItem": "重命名 {name}",
   "mach.dir.truncated": "目录项较多，已仅展示前 400 个子目录和 200 个文件。",
-
   "mach.source.hint": "仓库：干活的机器自己拉一份，改完推分支、开 PR。机器上的文件夹：活只派到那台机器，直接在那个文件夹里改。",
   "mach.source.label": "代码来源",
   "mach.source.listLabel": "代码来源（按顺序）",
@@ -304,5 +282,7 @@
   "mach.source.goneMachine": "这一项记的机器不在了：选一台机器。",
   "mach.source.empty": "没有代码来源：这个项目的活会在空的任务目录里干。",
   "mach.source.addRepo": "加一个仓库",
-  "mach.source.addFolder": "加一个机器上的文件夹"
+  "mach.source.addFolder": "加一个机器上的文件夹",
+  "mach.cli.expandJobs": "展开其余 {count} 条（共 {total} 条）",
+  "mach.cli.collapseJobs": "收起至前 {count} 条"
 }

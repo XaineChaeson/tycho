@@ -7,7 +7,6 @@
   "set.semiSep": "; ",
   "set.parenOpen": " (",
   "set.parenClose": ")",
-
   "set.unit.seconds": "seconds",
   "set.unit.minutes": "minutes",
   "set.unit.hours": "hours",
@@ -18,7 +17,6 @@
   "set.value.deletedLogin": "Deleted login",
   "set.value.deletedAccount": "Deleted account",
   "set.err.unknownLogin": "No login named {name}: enter the name of an existing account or machine login",
-
   "set.group.runs": "Execution",
   "set.group.accounts": "Accounts",
   "set.group.machines": "Machines",
@@ -37,7 +35,6 @@
   "set.group.deployment": "Deployment",
   "set.group.wecom": "WeCom",
   "set.group.weixin": "WeChat",
-
   "set.navAria": "Settings groups",
   "set.dirtyDotTitle": "Unsaved changes",
   "set.integrations": "Integrations",
@@ -48,12 +45,10 @@
   "set.deploymentNote": "Live runtime details of this service instance (read-only).",
   "set.groupNoteRouter": "Changes take effect immediately. Router path, account, and tier require clicking \"Restart Router\" below; items marked \"Requires Tycho service restart\" apply after restarting the Tycho service process.",
   "set.groupNoteDefault": "Changes take effect immediately. Items marked \"Requires Tycho service restart\" apply after restarting the Tycho service process.",
-
   "set.row.current": "Current: {value}",
   "set.row.default": "Default: {value}",
   "set.row.restartRequired": "Requires Tycho service restart",
   "set.row.staleStoredWarn": "The ledger stores a value this version does not accept; the default is currently in effect. Click \"Reset default\" to clear it.",
-
   "set.router.noAccount": "Unbound: use this host's own login and default tier",
   "set.router.noTier": "Unspecified: use executor's default tier",
   "set.router.accountOption": "{name} ({executor})",
@@ -63,12 +58,10 @@
   "set.router.operateTierWarn": "The Router's job is judgment and coordination; the Operate tier is not recommended.",
   "set.router.processLabel": "Router process",
   "set.router.processHelp": "Changes to {names} take effect the next time the Router starts. Click \"Restart Router\" to apply them now.",
-
   "set.wecom.secretHelp": "WeCom Smart Bot Secret. Write-only — once saved, it is never displayed again. Stored locally on this host outside the ledger, so it is not included in backups. Reconnects immediately after saving.",
   "set.wecom.secretSet": "Set",
   "set.wecom.secretUnset": "Not set",
   "set.wecom.secretPlaceholder": "Enter a new secret to replace",
-
   "set.entry.imPermissions.title": "Channel capability matrix",
   "set.entry.imPermissions.help": "Control project chat, proactive notifications, and console sign-in approval per IM channel (WeCom & WeChat).",
   "set.entry.imWeixin.help": "Scan a QR code with WeChat to connect ClawBot for DMs, group bindings, and console sign-in approval.",
@@ -76,7 +69,6 @@
   "set.entry.passphrase.help": "When enabled, sign in directly with the owner passphrase from WeChat browser, new browsers, or new devices.",
   "set.entry.github.title": "GitHub Integration",
   "set.entry.github.help": "Connect a GitHub account (PAT or Device Flow) to inject temporary per-round credentials and query PR/CI status.",
-
   "set.im.channel.wecom": "WeCom",
   "set.im.channel.weixin": "WeChat",
   "set.im.channelWeixinDmOnly": "WeChat (DMs only for now)",
@@ -196,7 +188,6 @@
   "set.im.weixinSetupBtn": "Scan to connect",
   "set.im.gatewayNote": "The unified IM gateway is decoupled by channel: all channels share the same capability matrix, group bindings, and message routing, allowing future adapters (such as Feishu / DingTalk) to plug in seamlessly.",
   "set.im.wecomConfigNote": "Changes take effect immediately. The Secret is stored locally on this host only and reconnects automatically after saving.",
-
   "set.wx.state.disconnected": "WeChat not connected",
   "set.wx.state.waiting": "Scan the QR code with WeChat on your phone",
   "set.wx.state.scanned": "QR scanned — confirm connection in WeChat on your phone",
@@ -221,7 +212,6 @@
   "set.wx.connect": "Connect WeChat",
   "set.wx.cancelConnect": "Cancel connection",
   "set.wx.processing": "Processing, please wait…",
-
   "set.gh.capabilityNote": "Automatically injects temporary GitHub credentials (for git / gh with no per-machine setup) into each dispatched round, and lets Routers inspect PR and CI status directly.",
   "set.gh.authPat": "Fine-Grained PAT (Recommended)",
   "set.gh.authDevice": "Device Flow",
@@ -254,7 +244,6 @@
   "set.gh.deviceClientIdPlaceholder": "Enter OAuth App Client ID (e.g. Ov23li...)",
   "set.gh.requestingCode": "Requesting…",
   "set.gh.getDeviceCode": "Get device code",
-
   "set.pass.explanation": "When enabled, you can sign in directly with the owner passphrase from WeChat's built-in browser, a new browser, or a new device without needing a 6-digit approval code from another device. Stored only as a salted scrypt hash in the host private key directory; 6-digit codes remain available as fallback.",
   "set.pass.tooShort": "Owner passphrase must be at least {min} characters.",
   "set.pass.tooLong": "Owner passphrase cannot exceed {max} characters.",
@@ -279,7 +268,6 @@
   "set.pass.disableConfirmDesc": "Disabling removes the saved owner passphrase. Future sign-ins from new browsers or devices will require a 6-digit approval code.",
   "set.pass.disabling": "Disabling…",
   "set.pass.confirmDisable": "Confirm disable",
-
   "set.inbound.projectWithId": "{name} ({id})",
   "set.inbound.projectNoRepos": "{name} (no repositories configured)",
   "set.inbound.projectWithRepos": "{name} ({repos})",
@@ -368,7 +356,6 @@
   "set.inbound.deleteConfirmTitle": "Delete inbound source {name}?",
   "set.inbound.deleteConfirmDesc": "Once deleted, its URL and keys stop accepting requests. Previously accepted delivery records are kept.",
   "set.inbound.deleteConfirmBtn": "Delete {name}",
-
   "set.trig.nextDisabled": "Disabled; will not fire",
   "set.trig.nextExpired": "Past expiration; will not fire again",
   "set.trig.nextEvent": "Fires when the subscribed event occurs",
@@ -404,7 +391,6 @@
   "set.trig.tomorrow": "Tomorrow",
   "set.trig.todayDate": "Today {date}",
   "set.trig.tomorrowDate": "Tomorrow {date}",
-
   "set.item.router.cli.title": "Router CLI path",
   "set.item.router.cli.help": "Automatically locates the matching executor CLI (Claude / Codex / Gemini) when left empty, searching PATH first and then common install directories. Falls back and warns in health checks if a configured path disappears. Takes effect on next Router start — click \"Restart Router\" below.",
   "set.item.router.cli.empty": "Auto-detect executor CLI: PATH first, then common user install paths",
@@ -428,7 +414,6 @@
   "set.item.router.contextTokens.help": "When a project Router's context reaches this token count, start a fresh context rebuilt from the ledger before the next message while keeping the same visible conversation. Set to 0 to disable automatic rotation.",
   "set.item.router.materialKb.title": "Router recovery brief limit (KB)",
   "set.item.router.materialKb.help": "Maximum size (KB) of the ledger recovery brief injected when a project Router rotates to a fresh context. Overflow items remain accessible via tools listed in the brief.",
-
   "set.item.models.refreshMs.title": "Model catalog refresh interval",
   "set.item.models.refreshMs.help": "How often the service queries executors for each account's available models (also refreshed on save, login change, and Test connection). Falls back to the last known list on failure.",
   "set.item.accounts.loginTimeoutMs.title": "Console account login timeout",
@@ -445,7 +430,6 @@
   "set.item.quota.readStaleMs.help": "When opening Usage, accounts with quota readings older than this threshold run a minimal probe on the host to refresh remaining quota. Set to 0 to probe only on manual Refresh.",
   "set.item.quota.readTimeoutMs.title": "Quota probe timeout",
   "set.item.quota.readTimeoutMs.help": "Maximum time to wait for a single account quota probe before giving up and retaining the previous reading.",
-
   "set.item.node.pollHoldMs.title": "Machine command long-poll hold duration",
   "set.item.node.pollHoldMs.help": "Maximum time the server holds a machine's command poll open waiting for work. Default leaves margin below typical 60s proxy/LB idle timeouts.",
   "set.item.node.commandTimeoutMs.title": "Machine command timeout",
@@ -484,7 +468,6 @@
   "set.item.machine.probeFreshMs.help": "Skip pre-dispatch health probing for a machine that already responded within this window.",
   "set.item.machine.sweepMs.title": "Finished run cleanup interval",
   "set.item.machine.sweepMs.help": "How often the service sweeps responsive machines to clean up runs that have already finished in the ledger.",
-
   "set.item.run.timeoutMs.title": "Max run duration",
   "set.item.run.timeoutMs.help": "Maximum duration for a single execution round before interruption. Applies to newly started rounds only.",
   "set.item.run.modelIdleTimeoutMs.title": "Model idle stall timeout",
@@ -525,7 +508,6 @@
   "set.item.artifacts.fileLimitMb.help": "Maximum size of an individual non-code artifact fetched from a worker machine after a round completes. Larger files are skipped and noted on the task page.",
   "set.item.artifacts.totalLimitMb.title": "Max total artifact size per round (MB)",
   "set.item.artifacts.totalLimitMb.help": "Maximum combined size of artifacts fetched in one round. Files that would exceed the budget are skipped while smaller subsequent files are still collected.",
-
   "set.item.knowledge.briefLimitKb.title": "Knowledge budget in round brief (KiB)",
   "set.item.knowledge.briefLimitKb.help": "Maximum combined UTF-8 size (KiB) of knowledge bodies and skill indexes embedded in a round's brief. Rounds that exceed this pause clearly rather than silently truncating.",
   "set.item.knowledge.snapshotLimitKb.title": "Knowledge & skills budget in snapshot (KiB)",
@@ -549,7 +531,6 @@
   "set.item.wiki.patrolIntervalMs.help": "How often the Host runs a global zero-token health patrol across all registered Domain Wikis (syncing remote updates and checking broken links, overdue review dates, disputed pages, and Guardrail drift). Set to 0 to disable. Takes effect within a minute.",
   "set.item.wiki.patrolSyncRemote.title": "Sync remote repositories during Wiki patrol",
   "set.item.wiki.patrolSyncRemote.help": "When enabled, scheduled Host patrols pull fast-forward updates from GitHub/remote Wiki repositories and re-index before running health checks.",
-
   "set.item.wecom.botId.title": "Bot ID",
   "set.item.wecom.botId.help": "WeCom Smart Bot ID. Setting this enables WeCom; clearing disables it. Configure Secret and Recipient first. Reconnects immediately on save.",
   "set.item.wecom.botId.empty": "WeCom disabled",
@@ -571,7 +552,6 @@
   "set.item.im.weixin.notify.help": "Allow pushing ready-for-review notices, decision prompts, failure alerts, daily digests, and group broadcasts to WeChat (off by default to reduce noise).",
   "set.item.im.weixin.approveLogin.title": "WeChat · Approve console sign-in",
   "set.item.im.weixin.approveLogin.help": "Allow sending \"登录\" or \"登录 <code>\" in a WeChat DM to approve console sign-ins.",
-
   "set.item.outbox.giveUpAfterMs.title": "Notification retry give-up window",
   "set.item.outbox.giveUpAfterMs.help": "Stop retrying a failed notification after this long since its first failed delivery attempt.",
   "set.item.outbox.retryFirstMs.title": "Initial notification retry delay",
@@ -588,7 +568,6 @@
   "set.item.push.daily.help": "Send a daily summary grouped by project listing items waiting on you, completed, running, and blocked (skipped if nothing changed).",
   "set.item.push.dailyAt.title": "Daily digest time",
   "set.item.push.dailyAt.help": "Host local time in 24-hour HH:MM format. If the service is offline at that time, it sends a catch-up digest on next start.",
-
   "set.item.triggers.graceMs.title": "Scheduled trigger on-time grace window",
   "set.item.triggers.graceMs.help": "A scheduled trigger firing within this window after its due time counts as on-time; later arrivals follow the trigger's missed-run policy.",
   "set.item.triggers.minIntervalMs.title": "Minimum recurring trigger interval",
@@ -611,7 +590,6 @@
   "set.item.triggers.problemAfter.help": "Number of consecutive failures of the same kind before a trigger or inbound source raises a problem alert (resets after any successful acceptance).",
   "set.item.triggers.problemAlertWindowMs.title": "Signature-failure alert cooldown",
   "set.item.triggers.problemAlertWindowMs.help": "Minimum interval between push alerts for repeated signature verification failures on the same inbound source, preventing spam from unauthenticated callers.",
-
   "set.item.login.linkTtlMs.title": "Sign-in link validity",
   "set.item.login.linkTtlMs.help": "How long newly generated sign-in links remain usable. Existing links retain the validity they were issued with.",
   "set.item.login.sessionDays.title": "Session lifetime (days)",
@@ -624,7 +602,6 @@
   "set.item.login.failsPerSource.help": "Maximum failed sign-in attempts allowed from one source within the rate-limit window before temporarily pausing replies.",
   "set.item.login.failsTotal.title": "Max failed sign-ins across all sources",
   "set.item.login.failsTotal.help": "Maximum combined failed sign-in attempts across all sources within the rate-limit window.",
-
   "set.item.release.healthWindowMs.title": "Post-release health observation window",
   "set.item.release.healthWindowMs.help": "How long a newly deployed release must stay healthy on the same process before passing verification. Set to 0 to skip observation.",
   "set.item.release.recoveryWaitMs.title": "Startup machine inventory wait",
@@ -633,7 +610,6 @@
   "set.item.release.drainTimeoutMs.help": "How long to wait for active Router turns to finish before stopping the service during a release. Set to 0 to stop immediately.",
   "set.item.host.updateCheckIntervalMs.title": "Host update check interval",
   "set.item.host.updateCheckIntervalMs.help": "How often the Host checks GitHub Releases for the latest stable server release (advisory only — never auto-upgrades without owner confirmation in Console). Set to 0 to disable periodic checks.",
-
   "set.hostUpdate.title": "Host Version & One-Click Upgrade",
   "set.hostUpdate.current": "Current Host v{version} · Ledger Schema v{ledger}",
   "set.hostUpdate.sourceMode": "Source checkout",
@@ -664,7 +640,6 @@
   "set.hostUpdate.lastResultRollback": "Last upgrade to v{to} failed health check and rolled back to v{inUse} ({at})",
   "set.hostUpdate.lastResultFail": "Last upgrade to v{to} did not complete ({at})",
   "set.hostUpdate.lastResultDetails": "View last upgrade log",
-
   "set.item.http.port.title": "HTTP port",
   "set.item.http.port.help": "Port the console and API server listen on.",
   "set.item.http.host.title": "Listen address",
@@ -674,7 +649,6 @@
   "set.item.http.publicUrl.title": "Public URL",
   "set.item.http.publicUrl.help": "Base URL used by phones and other devices to open the console (e.g. http://10.0.0.5:8787 or your HTTPS gateway origin). Used in sign-in and notification links. Origin only — no path, credentials, query, or hash.",
   "set.item.http.publicUrl.empty": "Local machine only",
-
   "set.item.gateway.ssh.title": "Gateway SSH host",
   "set.item.gateway.ssh.help": "Externally reachable SSH host you control (user@host or user@host:port). Setting establishes a persistent SSH reverse tunnel; clearing disables it. Requires passwordless SSH login and an HTTPS Public URL. Reconnects immediately on save.",
   "set.item.gateway.ssh.empty": "Gateway disabled",
@@ -688,7 +662,6 @@
   "set.item.gateway.remotePort.help": "Loopback port (127.0.0.1) on the gateway host receiving forwarded traffic from its reverse proxy. Reconnects immediately on save.",
   "set.item.gateway.localPort.title": "Gateway local entry port",
   "set.item.gateway.localPort.help": "Loopback port (127.0.0.1) on this host serving gateway-forwarded requests (console pages and authenticated APIs only; local-only admin routes are excluded). Takes effect immediately.",
-
   "set.item.backup.dir.title": "Backup directory",
   "set.item.backup.dir.help": "Directory where daily backups are stored (preferably on a separate drive). Leave empty to disable automatic backups.",
   "set.item.backup.dir.empty": "No automatic backup",
@@ -698,7 +671,6 @@
   "set.item.backup.keepDays.help": "Backups older than this many days are pruned (the latest backup is always preserved). Applied during the next backup run.",
   "set.item.retention.endedDays.title": "Cleanup after work ends (days)",
   "set.item.retention.endedDays.help": "Prune machine code copies and host artifacts after work ends, and worker diagnostics after each round ends. Ledger tasks, receipts, summaries, and statuses are always kept.",
-
   "set.advancedHeading": "Advanced / low-level engine parameters ({count})",
   "set.advancedHint": "Polling intervals, buffer budgets, and protocol timings. Defaults work for almost all setups; expands automatically when overridden or matched by search.",
   "set.advancedOverriddenCount": "{count} customized",
@@ -710,7 +682,6 @@
   "set.presets.off": "100% off",
   "set.unlimited": "Unlimited",
   "set.machineCapCount": "{count} / host",
-
   "set.proposals.title": "Tycho Config Tuning Proposals",
   "set.proposals.subtitle": "Safe operational tuning proposed by Tycho's Router from live quota & load signals. Approve to apply or revert in one click.",
   "set.proposals.pendingCount": "{count} pending",
@@ -724,5 +695,12 @@
   "set.proposals.statusAutoApplied": "Auto-applied",
   "set.proposals.statusRejected": "Rejected",
   "set.proposals.statusReverted": "Reverted",
-  "set.proposals.recentHistory": "Recent tuning history ({count})"
+  "set.proposals.recentHistory": "Recent tuning history ({count})",
+  "set.inbound.showingOfLoaded": "Showing {shown} of {total}",
+  "set.inbound.showingRecentOfTotal": "Showing {shown} (latest {retained} of {total} total)",
+  "set.inbound.expandRecent": "Show {count} more",
+  "set.inbound.collapseRecent": "Collapse to first {count}",
+  "set.proposals.expandHistory": "Show {count} more ({total} total)",
+  "set.proposals.collapseHistory": "Collapse to latest {count}",
+  "set.im.discoveredTruncatedSuffix": " Showing the {shown} most recently active of {total} discovered."
 }

@@ -13,19 +13,16 @@
   "acct.decideP1Edit": "Edit →",
   "acct.emptyTitle": "No managed accounts yet",
   "acct.emptyBody": "Click \"Add account\" in the top right to sign in or add a key and share it across all online machines.",
-
   "acct.status.available": "Available",
   "acct.status.credMissing": "Missing credential",
   "acct.status.authExpired": "Auth expired",
   "acct.status.resting": "Resting",
   "acct.status.atLimit": "At limit",
-
   "acct.identity.officialApiKey": "Official API Key",
   "acct.identity.customGateway": "Custom gateway",
   "acct.identity.customGatewayHost": "Custom gateway · {host}",
   "acct.identity.officialOAuth": "Official OAuth",
   "acct.identity.managedKey": "Managed key",
-
   "acct.tier.short.operate": "Op",
   "acct.tier.short.execute": "Exec",
   "acct.tier.short.decide": "Dec",
@@ -33,7 +30,6 @@
   "acct.tier.effortValue": "Effort {effort}",
   "acct.tier.missingName": "Tier #{place} has no name: enter a name or remove this row",
   "acct.tier.duplicateName": "Tier #{second} and #{first} are both named {name}: tier names must be unique",
-
   "acct.check.hint": "Check using an online machine with this executor without making any changes",
   "acct.check.signedIn": "Signed in",
   "acct.check.notSignedIn": "Not signed in",
@@ -42,9 +38,7 @@
   "acct.check.unreachable": "Unreachable",
   "acct.check.errorSuffix": ", {error}",
   "acct.check.line": "{name}: {status}{errorPart}{factsPart}",
-
   "acct.credential.currentState": "Current: {state}",
-
   "acct.alias.emptyError": "Name cannot be empty",
   "acct.alias.inputAria": "Edit account name",
   "acct.alias.placeholder": "Enter a recognizable alias…",
@@ -52,7 +46,6 @@
   "acct.alias.cancelAria": "Cancel rename",
   "acct.alias.editTitle": "Edit display alias",
   "acct.alias.renameAria": "Rename {title}",
-
   "acct.telemetry.title": "Ledger usage telemetry",
   "acct.telemetry.viewFullUsage": "View full usage →",
   "acct.telemetry.last5h": "Last 5h",
@@ -62,11 +55,9 @@
   "acct.telemetry.runsCount": "{count} runs",
   "acct.telemetry.noRuns": "No runs yet",
   "acct.telemetry.lastAt": "Last {time}",
-
   "acct.route.overrideLocal": "{provider} (overrides local default {route})",
   "acct.route.perTier": "{providers} (per tier)",
   "acct.route.defaultRoute": "Default route {route}",
-
   "acct.group.machinesTitle": "{provider} ({count} machines)",
   "acct.group.localOAuthFallback": "Local OAuth on each machine",
   "acct.group.regionAria": "{provider} unified logical account",
@@ -85,7 +76,6 @@
   "acct.group.defaultMachineConfig": "Use each machine's default config",
   "acct.group.machineMatrixHeading": "Authorized machine matrix (auto load-balanced)",
   "acct.group.tierCount": "{count} tiers",
-
   "acct.detail.execPermTitle": "Execution permission (anti-hang)",
   "acct.detail.currentSlotTitle": "Current routing slots",
   "acct.detail.factScope": "Scope",
@@ -114,7 +104,6 @@
   "acct.detail.linkedOwnsHint": "Covered by this shared account and merged here; safe to remove if no longer needed",
   "acct.detail.editLocalTiers": "Edit local tiers",
   "acct.detail.deleteRedundantLogin": "Remove redundant login",
-
   "acct.action.tryNow": "Try now",
   "acct.action.retrying": "Resuming",
   "acct.action.tweak": "Tune",
@@ -127,7 +116,6 @@
   "acct.action.deleting": "Deleting",
   "acct.action.prevStep": "Back",
   "acct.action.done": "Done",
-
   "acct.rail.listAria": "Account list",
   "acct.rail.searchAria": "Search accounts",
   "acct.rail.searchPlaceholder": "Search alias, identity, route, or machine…",
@@ -139,17 +127,14 @@
   "acct.rail.singleAuthorizedBadge": "1 host",
   "acct.rail.noMatches": "No matching accounts",
   "acct.rail.noMatchesFilter": "No accounts match the current filter.",
-
   "acct.error.nameRequired": "Enter a name for this account first",
   "acct.error.duplicateName": "An account named {name} already exists. Click Edit on it to make changes.",
-
   "acct.sheet.editTitle": "Edit {name}",
   "acct.sheet.editOwnDesc": "Local executor login on this machine; used on this machine only.",
   "acct.sheet.editGroupTitle": "Edit {provider} ({count} machines)",
   "acct.sheet.editGroupDesc": "Saving syncs tiers, permissions, timeout, and concurrency to {machines}; each machine's local OAuth session is unaffected.",
   "acct.sheet.preserveRoutesTitle": "Keep each machine's existing route",
   "acct.sheet.preserveRoutesHint": "When checked, only model, reasoning effort, permissions, and concurrency are synced, preserving per-machine routes.",
-
   "acct.dialog.replaceCredTitle": "Replace {label} for {name}",
   "acct.dialog.replaceCredDesc": "The old credential is only replaced after the new one is saved; the value is sent once and never displayed again.",
   "acct.dialog.deleteAccountTitle": "Delete account {name}?",
@@ -159,7 +144,6 @@
   "acct.dialog.deleteOwnDesc": "This removes Tycho's saved tiers and limits for this local login without signing out the executor on that machine. You can re-enable it later on the Machines page.",
   "acct.dialog.confirmDelete": "Confirm delete",
   "acct.dialog.keepIt": "Keep",
-
   "acct.quota.officialBalance": "Official balance",
   "acct.quota.officialBonus": "Official credit",
   "acct.quota.apiBalance": "API balance",
@@ -192,7 +176,6 @@
   "acct.quota.manageAll": "Manage all accounts →",
   "acct.quota.refreshBtn": "Refresh quota",
   "acct.quota.refreshingEllipsis": "Refreshing…",
-
   "acct.slots.miniPillsTitle": "Click to adjust P1 / P2 priority slots in Dispatch policy",
   "acct.slots.usagePayg": "Pay-as-you-go / No window",
   "acct.slots.windowGeneric": "Window",
@@ -219,7 +202,6 @@
   "acct.slots.simResetBusy": "Reset",
   "acct.slots.simMatched": "Matched → {name} @ {host} ({slot})",
   "acct.slots.simWaiting": "Waiting for capacity → ",
-
   "acct.add.chooseLead": "An account is a login managed by Tycho: sign in once and every machine approved by a project can use it.",
   "acct.add.way.page.title": "Authorize on official page",
   "acct.add.way.page.note": "Sign in and authorize on its official page; Tycho stores the session for you without touching the CLI or copying tokens.",
@@ -246,7 +228,6 @@
   "acct.add.howToSignIn": "Sign-in method",
   "acct.add.recommended": "Recommended",
   "acct.add.hostUnavailable": "Not available on this host right now",
-
   "acct.form.quickRouteHeading": "Quick route setup (apply to all tiers, or clear to follow machine default)",
   "acct.form.quickRouteInputAria": "Shared route name",
   "acct.form.quickRoutePlaceholder": "Enter route name, e.g. deepseek or a custom gateway…",
@@ -276,7 +257,6 @@
   "acct.form.maxRunsHint": "Maximum concurrent sessions allowed for this login (blank = unlimited). Once reached, unpinned tasks spill over to other available logins.",
   "acct.form.maxRunsUnlimited": "Unlimited",
   "acct.form.maxRunsPreset": "{count} max",
-
   "acct.provider.modelGroupAria": "Model #{place}",
   "acct.provider.modelNameAria": "Model #{place} name",
   "acct.provider.addModel": "Add another model",
@@ -287,7 +267,6 @@
   "acct.provider.readFailed": "Failed to fetch: {reason}",
   "acct.provider.readSuccess": "Found {count} models — available in tier dropdowns",
   "acct.provider.readHint": "Query this route with the URL and key above; enter models manually for internal endpoints unreachable from the host.",
-
   "acct.oauth.reauthorize": "Authorize again",
   "acct.oauth.copyUrl": "Copy URL",
   "acct.oauth.reloginDone": "{signedIn}. The new token is active and will be used for upcoming tasks.",
@@ -298,7 +277,6 @@
   "acct.oauth.accountCreated": "Account {name} created.",
   "acct.oauth.reloginTitle": "Sign in again: {name}",
   "acct.oauth.reloginDesc": "The existing login stays unchanged until the new token is saved; cancelling or failing leaves it intact.",
-
   "acct.claude.goAuthorize": "Authorize on Claude",
   "acct.claude.waitingCliReady": "Waiting for CLI to accept authorization code…",
   "acct.claude.waitingUrl": "{preparing}, waiting for authorization URL…",
@@ -311,7 +289,6 @@
   "acct.claude.orgId": "Organization ID: {id}",
   "acct.claude.unknownAccount": "Could not identify this Claude account",
   "acct.claude.screenShapeTitle": "Redacted screen layout (alphanumerics masked for parser debugging)",
-
   "acct.codex.waitingDeviceCode": "{starting}, waiting for verification URL and device code…",
   "acct.codex.devicePrompt": "Open the verification page in your browser, sign in to your ChatGPT account, and enter the one-time device code below.",
   "acct.codex.openVerifyPage": "Open verification page",
@@ -321,7 +298,6 @@
   "acct.codex.loadingModels": "Loading Codex model catalog…",
   "acct.codex.accountIdentity": "Account ID: {label}",
   "acct.codex.chatgptAuthorized": "ChatGPT authorization complete",
-
   "acct.usage.dim.project": "Project",
   "acct.usage.dim.account": "Account",
   "acct.usage.dim.model": "Model",
@@ -402,9 +378,8 @@
   "acct.usage.colCacheWrite": "Cache write",
   "acct.usage.colTokensTotal": "Total tokens",
   "acct.usage.colCostHint": "List-price API estimate; * indicates some entries were unpriced",
-  "acct.usage.topTasksHeading": "Top tasks by usage",
+  "acct.usage.topTasksHeading": "Top 10 tasks by usage",
   "acct.usage.unpriced": "Unpriced",
-
   "acct.comp.sec": "{seconds}s",
   "acct.comp.unspecifiedTier": "Unspecified",
   "acct.comp.title": "Competence & Cost Evidence",
@@ -433,7 +408,6 @@
   "acct.comp.doneFailed": "{done} done / {failed} failed",
   "acct.comp.reviewedRatio": "{pass}/{total} reviewed",
   "acct.comp.unreviewed": "Not reviewed",
-
   "acct.slots.cockpitTitle": "Live Balancing Controls",
   "acct.slots.cockpitBurnHint": "Within each slot: least active sessions → lowest burn-rate pressure; accounts hitting the threshold spill over early to preserve scarce long-horizon quota.",
   "acct.slots.cockpitWarnLabel": "Spillover threshold",

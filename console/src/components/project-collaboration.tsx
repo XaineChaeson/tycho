@@ -381,7 +381,7 @@ export function ProjectCollaboration({ projectId }: { projectId: string }) {
     const children = (tasksData?.children ?? []).filter((task) => task.project_id === projectId);
     return [...top, ...children];
   }, [tasksData, projectId]);
-  const taskTitle = (id: string) => projectTasks.find((task) => task.id === id)?.title ?? id.slice(0, 10);
+  const taskTitle = (id: string) => data?.task_titles?.[id] ?? projectTasks.find((task) => task.id === id)?.title ?? id.slice(0, 10);
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: projectCollaborationQuery(projectId).queryKey });

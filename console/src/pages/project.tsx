@@ -894,6 +894,11 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
               {problem ? <Problem role="alert" className="mt-3">{problem}</Problem> : null}
               {meta.error ? <Problem role="alert" className="mt-3">{meta.error.message}</Problem> : null}
               {!writable && meta.data ? <Note className="mt-4 rounded-lg bg-muted px-3 py-2">{ownerNotice ?? t('project.readOnlySegment')}</Note> : null}
+              {meta.data?.messages_truncated && meta.data.messages_total !== undefined ? (
+                <Note className="mt-3 rounded-lg bg-muted/60 px-3 py-2 text-xs">
+                  {t('proj.chat.historyTruncated', { shown: rows.length, total: meta.data.messages_total })}
+                </Note>
+              ) : null}
               <div role="log" aria-label={t('project.tabChat')} className="flex flex-col gap-5 pt-6 pb-8 text-base">
                 {writable && summary ? <p className="text-center text-xs text-faint">{summary}</p> : null}
                 {/* Never another conversation's rows under this one's name: until this one has
@@ -1131,6 +1136,12 @@ function WorkTab({ id, project }: { id: string; project: Project | undefined }) 
   const [viewMode, setViewMode] = useState<WorkViewMode>(loadWorkViewMode);
   const works = worksOf(listing?.tasks, id);
   const children = listing?.children ?? [];
+  const openWorksCount = works.filter((task) => workGroup(task) !== WORK_GROUPS.ended).length;
+  const shownEndedCount = works.length - openWorksCount;
+  const projectEndedTotal = listing?.ended_counts?.[id];
+  const realEndedTotal = projectEndedTotal !== undefined ? Math.max(projectEndedTotal, shownEndedCount) : shownEndedCount;
+  const realWorkTotal = openWorksCount + realEndedTotal;
+  const endedTruncated = realEndedTotal > shownEndedCount;
   const childCount = useMemo(() => {
     const workIds = new Set(works.map((w) => w.id));
     let count = 0;
@@ -1163,8 +1174,9 @@ function WorkTab({ id, project }: { id: string; project: Project | undefined }) 
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs text-muted-foreground">
                 {childCount > 0
-                  ? t('proj.work.countSummaryWithChildren', { count: works.length, children: childCount })
-                  : t('proj.work.countSummary', { count: works.length })}
+                  ? t('proj.work.countSummaryWithChildren', { count: realWorkTotal, children: childCount })
+                  : t('proj.work.countSummary', { count: realWorkTotal })}
+                {endedTruncated ? t('proj.work.endedPreviewSuffix', { shown: shownEndedCount }) : null}
               </span>
               <div
                 role="tablist"
@@ -1200,9 +1212,20 @@ function WorkTab({ id, project }: { id: string; project: Project | undefined }) 
                 {WORK_GROUP_ORDER.map((group) => {
                   const members = works.filter((task) => workGroup(task) === group);
                   if (!members.length) return null;
+                  const isEndedGroup = group === WORK_GROUPS.ended;
+                  const sectionCount = isEndedGroup ? realEndedTotal : members.length;
                   return (
                     <section key={group} aria-label={group}>
-                      <SectionTitle count={members.length}>{group}</SectionTitle>
+                      <SectionTitle
+                        count={sectionCount}
+                        action={isEndedGroup && endedTruncated ? (
+                          <Link to={`/work?show=ended&project=${encodeURIComponent(id)}`} className="text-xs text-muted-foreground">
+                            {t('proj.work.endedViewAll', { shown: members.length, total: realEndedTotal })}
+                          </Link>
+                        ) : undefined}
+                      >
+                        {group}
+                      </SectionTitle>
                       <Rows>
                         {members.map((task) => (
                           <WorkRow
@@ -1292,17 +1315,62 @@ export function LegacyPage() {
   const { t } = useI18n();
   const [params] = useSearchParams();
   const project = params.get('project');
+  const [olderPages, setOlderPages] = useState<{ messages: Message[]; changes: Record<string, TurnChanges> }[]>([]);
+  const [olderHasMore, setOlderHasMore] = useState<boolean | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderError, setOlderError] = useState<string | null>(null);
+  useEffect(() => {
+    setOlderPages([]);
+    setOlderHasMore(null);
+    setOlderError(null);
+  }, [project]);
   // The messages and what each request's turn committed, in one read as for any conversation.
   const read = useQuery({
     queryKey: [PAGE, 'legacy', project],
-    queryFn: () => api<{ messages: Message[]; changes?: Record<string, TurnChanges> }>(`/api/messages?legacy=1&limit=200${project ? `&project=${encodeURIComponent(project)}` : ''}`),
+    queryFn: () => api<{ messages: Message[]; changes?: Record<string, TurnChanges>; total?: number; has_more?: boolean }>(
+      `/api/messages?legacy=1&limit=200${project ? `&project=${encodeURIComponent(project)}` : ''}`,
+    ),
   });
+  const combined = useMemo(() => {
+    const seen = new Set<string>();
+    const allMessages: Message[] = [];
+    const allChanges: Record<string, TurnChanges> = {};
+    for (const page of [...olderPages, { messages: read.data?.messages ?? [], changes: read.data?.changes ?? {} }]) {
+      Object.assign(allChanges, page.changes);
+      for (const msg of page.messages) {
+        if (seen.has(msg.id)) continue;
+        seen.add(msg.id);
+        allMessages.push(msg);
+      }
+    }
+    return { messages: allMessages, changes: allChanges };
+  }, [olderPages, read.data]);
+  const hasMore = olderHasMore !== null ? olderHasMore : Boolean(read.data?.has_more);
+  const totalCount = read.data?.total;
+  const oldestId = combined.messages[0]?.id ?? null;
+
+  async function loadEarlier(): Promise<void> {
+    if (!oldestId || loadingOlder) return;
+    setLoadingOlder(true);
+    setOlderError(null);
+    try {
+      const next = await api<{ messages: Message[]; changes?: Record<string, TurnChanges>; has_more?: boolean }>(
+        `/api/messages?legacy=1&limit=200&before=${encodeURIComponent(oldestId)}${project ? `&project=${encodeURIComponent(project)}` : ''}`,
+      );
+      setOlderPages((prev) => [{ messages: next.messages ?? [], changes: next.changes ?? {} }, ...prev]);
+      setOlderHasMore(Boolean(next.has_more));
+    } catch (failure) {
+      setOlderError(messageOf(failure));
+    } finally {
+      setLoadingOlder(false);
+    }
+  }
+
   const items = useMemo(() => {
-    const messages = read.data?.messages ?? [];
-    const committed = read.data?.changes ?? {};
+    const { messages, changes: committed } = combined;
     const changes = new Map<string, TurnChanges>(messages.filter(hasTurn).map(({ id }) => [id, committed[id] ?? { changes: [], tasks: [] }]));
     return conversationItems({ messages, changes, approvals: [], sending: null });
-  }, [read.data, t]);
+  }, [combined, t]);
   return (
     <>
       <PageBar title={t('project.legacyRecord')} crumbs={project ? [{ label: t('nav.projects'), to: '/projects' }, { label: t('proj.legacy.thisProjectCrumb'), to: projectPath(project) }] : [{ label: t('nav.projects'), to: '/projects' }]} />
@@ -1310,6 +1378,19 @@ export function LegacyPage() {
         <Note className="rounded-lg bg-muted px-3 py-2">
           {project ? t('proj.legacy.noteProject') : t('proj.legacy.noteGlobal')}
         </Note>
+        {olderError ? <Problem role="alert" className="mt-3">{olderError}</Problem> : null}
+        {hasMore ? (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-raised px-3 py-2 text-xs text-muted-foreground">
+            <span>
+              {totalCount !== undefined
+                ? t('proj.legacy.loadedProgress', { loaded: combined.messages.length, total: totalCount })
+                : t('proj.legacy.loadedPartial', { loaded: combined.messages.length })}
+            </span>
+            <Button size="sm" variant="ghost" disabled={loadingOlder} onClick={() => void loadEarlier()}>
+              {loadingOlder ? t('common.loading') : t('proj.legacy.loadEarlier')}
+            </Button>
+          </div>
+        ) : null}
         <div role="log" aria-label={t('project.legacyRecord')} className="flex flex-col gap-5 pt-6 pb-6 text-base">
           {items.filter((item) => item.kind !== 'empty').map((item) => <ItemView key={item.key} item={item} projectId={project ?? undefined} />)}
         </div>

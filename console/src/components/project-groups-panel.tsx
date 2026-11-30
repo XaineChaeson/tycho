@@ -134,6 +134,7 @@ export function ProjectGroupsPanel({ project }: { project: Project }) {
 
           <DiscoveredGroupsSection
             discovered={data.discovered}
+            discoveredTotal={data.discovered_total}
             boundKeys={boundKeys}
             busy={busy}
             actionLabel={t('proj.groups.quickBindAction')}

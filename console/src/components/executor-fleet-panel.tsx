@@ -109,6 +109,7 @@ export function ExecutorFleetPanel({ machines }: { machines: Machine[] }) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [policyOpen, setPolicyOpen] = useState(false);
   const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
+  const [showAllJobs, setShowAllJobs] = useState(false);
   const prevSucceededRef = useRef<string | null>(null);
 
   // Refresh machines/accounts automatically when a background install or upgrade job succeeds
@@ -540,9 +541,20 @@ export function ExecutorFleetPanel({ machines }: { machines: Machine[] }) {
               <Terminal className="size-3.5" />
               {t('cli.recentJobs')}
             </h3>
+            {recentJobs.length > 10 ? (
+              <button
+                type="button"
+                className="cursor-pointer text-xs font-medium text-link hover:underline"
+                onClick={() => setShowAllJobs((prev) => !prev)}
+              >
+                {showAllJobs
+                  ? t('mach.cli.collapseJobs', { count: 10 })
+                  : t('mach.cli.expandJobs', { count: recentJobs.length - 10, total: recentJobs.length })}
+              </button>
+            ) : null}
           </div>
           <ul className="divide-y divide-border/60 text-xs">
-            {recentJobs.slice(0, 10).map((job) => {
+            {(showAllJobs ? recentJobs : recentJobs.slice(0, 10)).map((job) => {
               const open = expandedJobId === job.id;
               return (
                 <li key={job.id} className="grid gap-1 py-2">
