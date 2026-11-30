@@ -87,6 +87,7 @@ interface RuleRow {
   alerted_at: string | null;
   broadcast_groups: number;
   broadcast_group_ids_json: string;
+  lead_id?: string | null;
 }
 
 // An inbound source (docs/design/triggers.md §2.2): tycho-wide, one caller, one translator kind,
@@ -116,6 +117,7 @@ export interface SourceRow {
   result_reply: number;
   broadcast_groups: number;
   broadcast_group_ids_json: string;
+  lead_routes_json?: string | null;
 }
 
 interface KeyRow {
@@ -195,6 +197,8 @@ export interface TriggerView {
   push_final: boolean;
   broadcast_groups: boolean;
   broadcast_group_ids: string[];
+  lead_id: string | null;
+  lead_name: string | null;
   revision: number;
   created_by: string;
   created_at: string;
@@ -234,6 +238,7 @@ export interface InboundSourceView {
   result_reply: boolean;
   broadcast_groups: boolean;
   broadcast_group_ids: string[];
+  lead_routes: Record<string, string>;
 }
 
 interface FireView {
@@ -322,6 +327,7 @@ interface Target {
   name: string;
   // The project this occurrence goes to; for a pre-routing refusal of a source, none.
   projectId: string | null;
+  leadId: string | null;
   source: string;
   enabled: boolean;
   deleted: boolean;
@@ -344,6 +350,7 @@ interface TriggerInput {
   push_final?: unknown;
   broadcast_groups?: unknown;
   broadcast_group_ids?: unknown;
+  lead_id?: unknown;
 }
 
 interface InboundInput {
@@ -355,6 +362,7 @@ interface InboundInput {
   result_reply?: unknown;
   broadcast_groups?: unknown;
   broadcast_group_ids?: unknown;
+  lead_routes?: unknown;
 }
 
 interface Definition {
@@ -367,6 +375,7 @@ interface Definition {
   push_final: boolean;
   broadcast_groups: boolean;
   broadcast_group_ids: string[];
+  lead_id: string | null;
 }
 
 const sha256 = (content: string | Uint8Array): string => createHash('sha256').update(content).digest('hex');
@@ -401,10 +410,61 @@ const zoneOf = (schedule: Schedule): string => (schedule.kind === 'cron' ? sched
 
 // `notify`: what the owner is pushed about, by kind; a problem of a trigger or a source waits for
 // him (§8).
-export function createTriggers(db: Db, write: <T>(fn: () => T) => T, options: { policy: () => TriggerPolicy; notify?: (kind: string, payload: object) => void }) {
+export function createTriggers(
+  db: Db,
+  write: <T>(fn: () => T) => T,
+  options: { policy: () => TriggerPolicy; notify?: (kind: string, payload: object) => void; touchLead?: (leadId: string, at: string, ctx: Ctx) => void },
+) {
   const scheduleOf = (row: RuleRow): Schedule => JSON.parse(row.params_json) as Schedule;
   const filterOf = (row: RuleRow): EventFilter => JSON.parse(row.params_json) as EventFilter;
   const projectsOf = (row: SourceRow): string[] => JSON.parse(row.projects_json) as string[];
+  const leadRoutesOf = (json: string | null | undefined): Record<string, string> => {
+    if (!json) return {};
+    try {
+      const parsed = JSON.parse(json) as unknown;
+      if (!isRecord(parsed)) return {};
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === 'string' && v.trim() !== '') out[k] = v.trim();
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  };
+  function parseLeadId(raw: unknown, projectId: string): string | null {
+    if (raw === undefined || raw === null || raw === '') return null;
+    if (typeof raw !== 'string') throw new InputError('lead_id 必须是分管负责人编号或空');
+    const id = raw.trim();
+    if (id === '') return null;
+    const row = db.get<{ project_id: string; state: string; name: string }>('SELECT project_id, state, name FROM project_lead WHERE id = ?', id);
+    if (!row || row.project_id !== projectId) throw new InputError(`项目下没有这个分管负责人：${id}`);
+    if (row.state === 'retired') throw new InputError(`分管负责人“${row.name}”已退役，不能再绑定触发器`);
+    return id;
+  }
+  function parseLeadRoutes(raw: unknown, allowedProjects: readonly string[], fallback: Record<string, string> = {}): Record<string, string> {
+    if (raw === undefined) {
+      // Keep only routes for still-allowed projects.
+      const allowed = new Set(allowedProjects);
+      return Object.fromEntries(Object.entries(fallback).filter(([pid]) => allowed.has(pid)));
+    }
+    if (raw === null) return {};
+    if (!isRecord(raw)) throw new InputError('lead_routes 应为项目到分管负责人的映射对象');
+    const allowed = new Set(allowedProjects);
+    const out: Record<string, string> = {};
+    for (const [pid, lid] of Object.entries(raw)) {
+      if (!allowed.has(pid)) throw new InputError(`lead_routes 里的项目 ${pid} 不在入站来源放行列表中`);
+      if (lid === null || lid === undefined || lid === '') continue;
+      const checked = parseLeadId(lid, pid);
+      if (checked !== null) out[pid] = checked;
+    }
+    return out;
+  }
+  const activeLeadOrNull = (projectId: string | null, leadId: string | null | undefined): string | null => {
+    if (!projectId || !leadId) return null;
+    const row = db.get<{ state: string }>('SELECT state FROM project_lead WHERE id = ? AND project_id = ?', leadId, projectId);
+    return row && row.state !== 'retired' ? leadId : null;
+  };
   const groupIdsOf = (json: string | null | undefined): string[] => {
     if (!json) return [];
     const parsed = JSON.parse(json) as unknown;
@@ -475,9 +535,10 @@ export function createTriggers(db: Db, write: <T>(fn: () => T) => T, options: { 
     if (raw.push_final !== undefined && typeof raw.push_final !== 'boolean') throw new InputError('push_final 要是开或关');
     const broadcast_groups = parseBroadcastGroups(raw.broadcast_groups, false);
     const broadcast_group_ids = parseBroadcastGroupIds(raw.broadcast_group_ids, []);
+    const lead_id = parseLeadId(raw.lead_id, projectId);
     if (source === 'event') {
       // No moments: nothing is missed, and a deadline is the only time it has.
-      return { name, instruction, schedule: filterIn(raw.event, projectId), missed: 'latest', expires_at: expiresIn(raw.expires_at), push_final: raw.push_final === true, broadcast_groups, broadcast_group_ids };
+      return { name, instruction, schedule: filterIn(raw.event, projectId), missed: 'latest', expires_at: expiresIn(raw.expires_at), push_final: raw.push_final === true, broadcast_groups, broadcast_group_ids, lead_id };
     }
     const schedule = !newRule && held !== undefined ? held : scheduleIn(raw.schedule);
     if (newRule && schedule.kind === 'once' && Date.parse(schedule.at) <= now.getTime()) throw new InputError(`一次性的时刻已经过了：${schedule.at}`);
@@ -488,7 +549,7 @@ export function createTriggers(db: Db, write: <T>(fn: () => T) => T, options: { 
     }
     const missed = raw.missed ?? 'latest';
     if (!MISSED_POLICIES.includes(missed as MissedPolicy)) throw new InputError(`错过怎么办只能是 ${MISSED_POLICIES.join(' 或 ')}：${String(missed)}`);
-    return { name, instruction, schedule, missed: missed as MissedPolicy, expires_at: expiresIn(raw.expires_at), push_final: raw.push_final === true, broadcast_groups, broadcast_group_ids };
+    return { name, instruction, schedule, missed: missed as MissedPolicy, expires_at: expiresIn(raw.expires_at), push_final: raw.push_final === true, broadcast_groups, broadcast_group_ids, lead_id };
   }
 
   function expiresIn(raw: unknown): string | null {
@@ -534,6 +595,8 @@ export function createTriggers(db: Db, write: <T>(fn: () => T) => T, options: { 
   }
 
   function common(row: RuleRow) {
+    const leadId = row.lead_id ?? null;
+    const leadName = leadId === null ? null : (db.get<{ name: string }>('SELECT name FROM project_lead WHERE id = ?', leadId)?.name ?? null);
     return {
       instruction: row.instruction,
       missed: row.missed,
@@ -541,6 +604,8 @@ export function createTriggers(db: Db, write: <T>(fn: () => T) => T, options: { 
       push_final: row.push_final === 1,
       broadcast_groups: row.broadcast_groups === 1,
       broadcast_group_ids: groupIdsOf(row.broadcast_group_ids_json),
+      lead_id: leadId,
+      lead_name: leadName,
       revision: row.revision,
       created_by: row.created_by,
       created_at: row.created_at,
@@ -594,6 +659,7 @@ export function createTriggers(db: Db, write: <T>(fn: () => T) => T, options: { 
       result_reply: row.result_reply === 1,
       broadcast_groups: row.broadcast_groups === 1,
       broadcast_group_ids: groupIdsOf(row.broadcast_group_ids_json),
+      lead_routes: leadRoutesOf(row.lead_routes_json),
       enabled: row.enabled === 1,
       created_by: row.created_by,
       created_at: row.created_at,
@@ -750,23 +816,28 @@ export function createTriggers(db: Db, write: <T>(fn: () => T) => T, options: { 
   const receipt = (fire: Pick<FireRow, 'id' | 'outcome' | 'message_id'>, duplicate: boolean): AcceptResult =>
     ({ status: 'accepted', fire_id: fire.id, outcome: fire.outcome, message_id: fire.message_id, duplicate });
 
-  // The message of a trigger's or source's occurrence goes to its project's queue like any other
-  // (§3).
+  // The message of a trigger's or source's occurrence goes to its project's (or bound lead's) queue (§3).
   function deliverMessage(target: Target, fireId: string, body: string, now: Date): string {
     const id = ulid();
     const actor = `${target.kind === 'rule' ? 'trigger' : 'inbound'}:${target.id}`;
+    const leadId = activeLeadOrNull(target.projectId, target.leadId);
+    const at = iso(now);
     db.run(
-      `INSERT INTO message (id, created_at, channel, external_id, direction, actor, text, state, at, project_id, basis)
-       VALUES (?, ?, ?, ?, 'in', ?, ?, 'received', ?, ?, 'trigger')`,
-      id, iso(now), TRIGGER_CHANNEL, `trigger:${fireId}`, actor, body, iso(now), target.projectId!,
+      `INSERT INTO message (id, created_at, channel, external_id, direction, actor, text, state, at, project_id, basis, lead_id)
+       VALUES (?, ?, ?, ?, 'in', ?, ?, 'received', ?, ?, 'trigger', ?)`,
+      id, at, TRIGGER_CHANNEL, `trigger:${fireId}`, actor, body, at, target.projectId!, leadId,
     );
-    writeChange(db, 'message.receive', { actor }, {}, { message_id: id, channel: TRIGGER_CHANNEL, state: 'received', project_id: target.projectId, basis: 'trigger' });
+    if (leadId !== null) options.touchLead?.(leadId, at, { actor });
+    writeChange(db, 'message.receive', { actor }, {}, {
+      message_id: id, channel: TRIGGER_CHANNEL, state: 'received', project_id: target.projectId, basis: 'trigger',
+      ...(leadId ? { lead_id: leadId } : {}),
+    });
     return id;
   }
 
   function targetOfRule(row: RuleRow): Target {
     return {
-      kind: 'rule', id: row.id, name: row.name, projectId: row.project_id, source: row.source,
+      kind: 'rule', id: row.id, name: row.name, projectId: row.project_id, leadId: row.lead_id ?? null, source: row.source,
       enabled: row.enabled === 1, deleted: row.deleted_at !== null, pushFinal: row.push_final === 1,
       broadcastGroups: row.broadcast_groups === 1, broadcastGroupIds: groupIdsOf(row.broadcast_group_ids_json),
       expiresAt: row.expires_at, revision: row.revision,
@@ -774,8 +845,10 @@ export function createTriggers(db: Db, write: <T>(fn: () => T) => T, options: { 
   }
 
   function targetOfSource(row: SourceRow, projectId: string | null): Target {
+    const routes = leadRoutesOf(row.lead_routes_json);
+    const leadId = projectId !== null ? (routes[projectId] ?? null) : null;
     return {
-      kind: 'source', id: row.id, name: row.name, projectId, source: row.kind,
+      kind: 'source', id: row.id, name: row.name, projectId, leadId, source: row.kind,
       enabled: row.enabled === 1, deleted: row.deleted_at !== null, pushFinal: row.push_final === 1,
       broadcastGroups: row.broadcast_groups === 1, broadcastGroupIds: groupIdsOf(row.broadcast_group_ids_json),
       expiresAt: null, revision: null,
@@ -1010,10 +1083,10 @@ export function createTriggers(db: Db, write: <T>(fn: () => T) => T, options: { 
         const def = parseDefinition(input, now, true, source, projectId);
         const id = ulid();
         db.run(
-          `INSERT INTO trigger_rule (id, created_at, updated_at, project_id, name, enabled, source, params_json, instruction, missed, expires_at, push_final, broadcast_groups, broadcast_group_ids_json, revision, created_by)
-           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+          `INSERT INTO trigger_rule (id, created_at, updated_at, project_id, name, enabled, source, params_json, instruction, missed, expires_at, push_final, broadcast_groups, broadcast_group_ids_json, revision, created_by, lead_id)
+           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
           id, iso(now), iso(now), projectId, def.name, source, JSON.stringify(def.schedule), def.instruction, def.missed, def.expires_at, def.push_final ? 1 : 0,
-          def.broadcast_groups ? 1 : 0, JSON.stringify(def.broadcast_group_ids), ctx.actor,
+          def.broadcast_groups ? 1 : 0, JSON.stringify(def.broadcast_group_ids), ctx.actor, def.lead_id,
         );
         // Only a time rule has moments to keep its place by.
         if (source === 'schedule') db.run('INSERT INTO trigger_cursor (trigger_id, done_at) VALUES (?, ?)', id, iso(now));
@@ -1032,6 +1105,7 @@ export function createTriggers(db: Db, write: <T>(fn: () => T) => T, options: { 
         const was: Definition = {
           name: row.name, instruction: row.instruction, schedule: held, missed: row.missed, expires_at: row.expires_at,
           push_final: row.push_final === 1, broadcast_groups: row.broadcast_groups === 1, broadcast_group_ids: groupIdsOf(row.broadcast_group_ids_json),
+          lead_id: row.lead_id ?? null,
         };
         const before: TriggerInput = { ...was, schedule: timed ? held : undefined, event: row.source === 'event' ? held : undefined };
         // The rule's own source decides which of the two it reads; the other is not its to take.
@@ -1050,9 +1124,9 @@ export function createTriggers(db: Db, write: <T>(fn: () => T) => T, options: { 
         const fields = (Object.keys(def) as (keyof Definition)[]).filter((key) => JSON.stringify(def[key]) !== JSON.stringify(was[key]));
         if (fields.length === 0) return view(row);
         db.run(
-          `UPDATE trigger_rule SET name = ?, instruction = ?, params_json = ?, missed = ?, expires_at = ?, push_final = ?, broadcast_groups = ?, broadcast_group_ids_json = ?, revision = revision + 1, updated_at = ? WHERE id = ?`,
+          `UPDATE trigger_rule SET name = ?, instruction = ?, params_json = ?, missed = ?, expires_at = ?, push_final = ?, broadcast_groups = ?, broadcast_group_ids_json = ?, lead_id = ?, revision = revision + 1, updated_at = ? WHERE id = ?`,
           def.name, def.instruction, JSON.stringify(def.schedule), def.missed, def.expires_at, def.push_final ? 1 : 0,
-          def.broadcast_groups ? 1 : 0, JSON.stringify(def.broadcast_group_ids), iso(now), id,
+          def.broadcast_groups ? 1 : 0, JSON.stringify(def.broadcast_group_ids), def.lead_id, iso(now), id,
         );
         if (timed) moveCursor(id, now);
         // A rule changed is worked out afresh: a failure of the old one is not its problem.
@@ -1101,12 +1175,14 @@ export function createTriggers(db: Db, write: <T>(fn: () => T) => T, options: { 
         if (kind !== 'tycho-v1' && input.result_reply === true) throw new InputError('只有通用来源支持回读答复');
         const broadcastGroups = parseBroadcastGroups(input.broadcast_groups, false);
         const broadcastGroupIds = parseBroadcastGroupIds(input.broadcast_group_ids, []);
+        const leadRoutes = parseLeadRoutes(input.lead_routes, projects, {});
+        const leadRoutesJson = Object.keys(leadRoutes).length === 0 ? null : JSON.stringify(leadRoutes);
         const id = ulid();
         db.run(
-          `INSERT INTO inbound_source (id, created_at, updated_at, name, kind, projects_json, note, push_final, result_reply, broadcast_groups, broadcast_group_ids_json, enabled, created_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+          `INSERT INTO inbound_source (id, created_at, updated_at, name, kind, projects_json, note, push_final, result_reply, broadcast_groups, broadcast_group_ids_json, enabled, created_by, lead_routes_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
           id, iso(now), iso(now), name, kind, JSON.stringify(projects), note, input.push_final === true ? 1 : 0, input.result_reply === true ? 1 : 0,
-          broadcastGroups ? 1 : 0, JSON.stringify(broadcastGroupIds), ctx.actor,
+          broadcastGroups ? 1 : 0, JSON.stringify(broadcastGroupIds), ctx.actor, leadRoutesJson,
         );
         writeChange(db, 'inbound.create', ctx, {}, { source_id: id, name, kind, projects });
         return sourceView(loadSource(id));
@@ -1130,6 +1206,9 @@ export function createTriggers(db: Db, write: <T>(fn: () => T) => T, options: { 
         const resultReply = kind === 'tycho-v1' && (patch.result_reply === undefined ? row.result_reply === 1 : patch.result_reply);
         const broadcastGroups = parseBroadcastGroups(patch.broadcast_groups, row.broadcast_groups === 1);
         const broadcastGroupIds = parseBroadcastGroupIds(patch.broadcast_group_ids, groupIdsOf(row.broadcast_group_ids_json));
+        const prevRoutes = leadRoutesOf(row.lead_routes_json);
+        const leadRoutes = parseLeadRoutes(patch.lead_routes, projects, prevRoutes);
+        const leadRoutesJson = Object.keys(leadRoutes).length === 0 ? null : JSON.stringify(leadRoutes);
         const fields = [
           ...(name === row.name ? [] : ['name']),
           ...(kind === row.kind ? [] : ['kind']),
@@ -1139,12 +1218,13 @@ export function createTriggers(db: Db, write: <T>(fn: () => T) => T, options: { 
           ...((resultReply ? 1 : 0) === row.result_reply ? [] : ['result_reply']),
           ...((broadcastGroups ? 1 : 0) === row.broadcast_groups ? [] : ['broadcast_groups']),
           ...(JSON.stringify(broadcastGroupIds) === JSON.stringify(groupIdsOf(row.broadcast_group_ids_json)) ? [] : ['broadcast_group_ids']),
+          ...(JSON.stringify(leadRoutes) === JSON.stringify(prevRoutes) ? [] : ['lead_routes']),
         ];
         if (fields.length === 0) return sourceView(row);
         db.run(
-          'UPDATE inbound_source SET name = ?, kind = ?, projects_json = ?, note = ?, push_final = ?, result_reply = ?, broadcast_groups = ?, broadcast_group_ids_json = ?, updated_at = ? WHERE id = ?',
+          'UPDATE inbound_source SET name = ?, kind = ?, projects_json = ?, note = ?, push_final = ?, result_reply = ?, broadcast_groups = ?, broadcast_group_ids_json = ?, lead_routes_json = ?, updated_at = ? WHERE id = ?',
           name, kind, JSON.stringify(projects), note, pushFinal ? 1 : 0, resultReply ? 1 : 0,
-          broadcastGroups ? 1 : 0, JSON.stringify(broadcastGroupIds), iso(now), id,
+          broadcastGroups ? 1 : 0, JSON.stringify(broadcastGroupIds), leadRoutesJson, iso(now), id,
         );
         writeChange(db, 'inbound.update', ctx, {}, { source_id: id, fields, ...(fields.includes('name') ? { name } : {}), ...(fields.includes('kind') ? { kind } : {}) });
         return sourceView(loadSource(id));

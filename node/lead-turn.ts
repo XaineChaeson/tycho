@@ -1,0 +1,468 @@
+// Node-side supervised single-turn executor manager for machine-hosted Domain Leads.
+// Each turn runs one bounded turn of Claude / Codex / Gemini locally on the node (gaining direct
+// intranet/cluster visibility), with its Tycho MCP orchestration tools proxied back to Host over
+// the turn's ephemeral bearer token (`POST /api/node/lead-tools/{list,call}`).
+import { spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { chmodSync, closeSync, existsSync, fchmodSync, mkdirSync, openSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { claudeAdapter } from '../adapters/claude.ts';
+import { geminiAdapter } from '../adapters/gemini.ts';
+import { codexSettings } from '../adapters/tier.ts';
+import { codexRouterEnv } from '../service/codex-router-safety.ts';
+import type {
+  NodeLeadTurnCredentialAnswer,
+  NodeLeadTurnStart,
+  NodeLeadTurnStartResult,
+  NodeLeadTurnStatusResult,
+} from '../shared/node-protocol.ts';
+import { NODE_LEAD_TOOLS_PREFIX } from '../shared/node-protocol.ts';
+import { launchOf } from './launch.ts';
+
+const TOOLS_PROXY_PATH = fileURLToPath(new URL('../service/tools-proxy.ts', import.meta.url));
+const CODEX_BRIDGE_PATH = fileURLToPath(new URL('../service/router-codex.ts', import.meta.url));
+const GEMINI_BRIDGE_PATH = fileURLToPath(new URL('../service/router-gemini.ts', import.meta.url));
+const ROUTER_ENV = { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1', GIT_OPTIONAL_LOCKS: '0', IS_SANDBOX: '1' };
+const READONLY_DISALLOWED_TOOLS = 'Bash,Edit,Write,NotebookEdit';
+const FINISHED_KEEP_MS = 10 * 60_000;
+const MAX_FINISHED_TURNS = 64;
+const STDERR_TAIL = 2000;
+
+export interface LeadTurnRunnerHooks {
+  onDraft(text: string): void;
+  onSessionRef(ref: string): void;
+  onContextTokens(tokens: number): void;
+}
+
+export type CustomLeadTurnRunner = (
+  command: NodeLeadTurnStart,
+  secrets: NodeLeadTurnCredentialAnswer,
+  signal: AbortSignal,
+  hooks: LeadTurnRunnerHooks,
+) => Promise<{ ok: boolean; final_text?: string; session_ref?: string | null; context_tokens?: number | null; error?: string }>;
+
+interface ManagedTurn {
+  turnId: string;
+  state: 'running' | 'completed' | 'failed' | 'interrupted';
+  draft: string;
+  finalText: string;
+  sessionRef: string | null;
+  contextTokens: number | null;
+  error?: string;
+  pid: number | null;
+  finishedAt?: number;
+  abort: AbortController;
+  child?: ChildProcessWithoutNullStreams;
+  timeout?: ReturnType<typeof setTimeout>;
+  cleanupPaths: string[];
+}
+
+function userLine(text: string): string {
+  return `${JSON.stringify({
+    type: 'user',
+    session_id: '',
+    message: {
+      role: 'user',
+      content: [{ type: 'text', text }],
+    },
+    parent_tool_use_id: null,
+  })}\n`;
+}
+
+function contextSizeOf(usage: Record<string, unknown> | undefined): number | undefined {
+  if (!usage || typeof usage !== 'object') return undefined;
+  const input = typeof usage.input_tokens === 'number' ? usage.input_tokens : 0;
+  const cacheCreate = typeof usage.cache_creation_input_tokens === 'number' ? usage.cache_creation_input_tokens : 0;
+  const cacheRead = typeof usage.cache_read_input_tokens === 'number' ? usage.cache_read_input_tokens : 0;
+  const total = input + cacheCreate + cacheRead;
+  return total > 0 ? total : undefined;
+}
+
+function writeOwnerOnlyJson(path: string, value: unknown): void {
+  const fd = openSync(path, 'w', 0o600);
+  try {
+    try { fchmodSync(fd, 0o600); } catch { /* Windows ignores POSIX mode */ }
+    writeFileSync(fd, JSON.stringify(value));
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export interface LeadTurnManagerOptions {
+  dataDir: string;
+  origin: string;
+  lookupEnv: () => Promise<NodeJS.ProcessEnv>;
+  exclude?: readonly string[];
+  log?: (line: string) => void;
+  customRunner?: CustomLeadTurnRunner;
+}
+
+export function createLeadTurnManager(options: LeadTurnManagerOptions) {
+  const log = options.log ?? ((line: string) => console.error(line));
+  const baseOrigin = options.origin.replace(/\/+$/, '');
+  const turnsDir = join(options.dataDir, 'lead-turns');
+  const emptyDir = join(turnsDir, 'empty');
+  const turns = new Map<string, ManagedTurn>();
+
+  function sweepFinished(): void {
+    const cutoff = Date.now() - FINISHED_KEEP_MS;
+    const ended: ManagedTurn[] = [];
+    for (const turn of turns.values()) {
+      if (turn.state === 'running') continue;
+      if ((turn.finishedAt ?? 0) < cutoff) {
+        turns.delete(turn.turnId);
+      } else {
+        ended.push(turn);
+      }
+    }
+    if (ended.length > MAX_FINISHED_TURNS) {
+      ended.sort((a, b) => (a.finishedAt ?? 0) - (b.finishedAt ?? 0));
+      for (const old of ended.slice(0, ended.length - MAX_FINISHED_TURNS)) {
+        turns.delete(old.turnId);
+      }
+    }
+  }
+
+  function cleanup(turn: ManagedTurn): void {
+    if (turn.timeout) {
+      clearTimeout(turn.timeout);
+      turn.timeout = undefined;
+    }
+    for (const path of turn.cleanupPaths) {
+      try { rmSync(path, { recursive: true, force: true }); } catch { /* best-effort */ }
+    }
+    turn.cleanupPaths = [];
+  }
+
+  function finishTurn(
+    turn: ManagedTurn,
+    state: 'completed' | 'failed' | 'interrupted',
+    details: { finalText?: string; error?: string } = {},
+  ): void {
+    if (turn.state !== 'running') return;
+    turn.state = state;
+    if (details.finalText !== undefined) turn.finalText = details.finalText;
+    if (details.error !== undefined) turn.error = details.error;
+    turn.finishedAt = Date.now();
+    cleanup(turn);
+  }
+
+  function resolveCwd(requested?: string): string {
+    mkdirSync(emptyDir, { recursive: true });
+    if (!requested) return emptyDir;
+    try {
+      if (statSync(requested).isDirectory()) return requested;
+    } catch {
+      // Fall back cleanly to empty dir if configured folder is absent on this node.
+    }
+    return emptyDir;
+  }
+
+  async function start(
+    command: NodeLeadTurnStart,
+    secrets: NodeLeadTurnCredentialAnswer,
+  ): Promise<NodeLeadTurnStartResult> {
+    sweepFinished();
+    const existing = turns.get(command.turn_id);
+    if (existing) {
+      return { started: true, turn_id: command.turn_id, pid: existing.pid };
+    }
+    const abort = new AbortController();
+    const turn: ManagedTurn = {
+      turnId: command.turn_id,
+      state: 'running',
+      draft: '',
+      finalText: '',
+      sessionRef: command.session_ref ?? null,
+      contextTokens: null,
+      pid: null,
+      abort,
+      cleanupPaths: [],
+    };
+    turns.set(command.turn_id, turn);
+
+    const timeoutMs = Math.max(10_000, Number.isFinite(command.timeout_ms) ? command.timeout_ms : 15 * 60_000);
+    turn.timeout = setTimeout(() => {
+      if (turn.state !== 'running') return;
+      turn.abort.abort(new Error('分管负责人托管回合超时'));
+      if (turn.child && !turn.child.killed) {
+        try { turn.child.kill('SIGTERM'); } catch { /* ignore */ }
+      }
+      finishTurn(turn, 'failed', { error: `分管负责人托管回合超过 ${Math.round(timeoutMs / 1000)} 秒未完成` });
+    }, timeoutMs);
+    turn.timeout.unref?.();
+
+    if (options.customRunner) {
+      void options.customRunner(command, secrets, abort.signal, {
+        onDraft: (text) => { turn.draft = text; },
+        onSessionRef: (ref) => { turn.sessionRef = ref; },
+        onContextTokens: (tokens) => { turn.contextTokens = tokens; },
+      }).then((outcome) => {
+        if (abort.signal.aborted && turn.state === 'running') {
+          finishTurn(turn, 'interrupted', { error: '回合已中断' });
+          return;
+        }
+        if (outcome.session_ref !== undefined) turn.sessionRef = outcome.session_ref;
+        if (outcome.context_tokens !== undefined) turn.contextTokens = outcome.context_tokens;
+        if (outcome.ok) {
+          finishTurn(turn, 'completed', { finalText: outcome.final_text ?? turn.draft });
+        } else {
+          finishTurn(turn, 'failed', { error: outcome.error ?? '分管托管回合执行失败' });
+        }
+      }).catch((err: unknown) => {
+        finishTurn(turn, abort.signal.aborted ? 'interrupted' : 'failed', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+      return { started: true, turn_id: command.turn_id, pid: null };
+    }
+
+    try {
+      mkdirSync(turnsDir, { recursive: true });
+      const cwd = resolveCwd(command.cwd);
+      const env = await options.lookupEnv();
+      const mcpConfigPath = join(turnsDir, `mcp-${command.turn_id}.json`);
+      const tierFilePath = join(turnsDir, `tier-${command.turn_id}.json`);
+      const managedCodexHome = resolve(turnsDir, `codex-home-${command.turn_id}`);
+      const managedGeminiHome = resolve(turnsDir, `gemini-home-${command.turn_id}`);
+      turn.cleanupPaths.push(mcpConfigPath, tierFilePath, managedCodexHome, managedGeminiHome);
+
+      const proxy = {
+        command: process.execPath,
+        args: [TOOLS_PROXY_PATH, '--marker', command.marker],
+        env: {
+          TYCHO_TOOLS_URL: `${baseOrigin}${NODE_LEAD_TOOLS_PREFIX}`,
+          TYCHO_TOOLS_LIST_PATH: '/list',
+          TYCHO_TOOLS_CALL_PATH: '/call',
+          TYCHO_TOOLS_TOKEN: secrets.tools_token,
+        },
+      };
+
+      const executor = command.executor === 'codex' || command.executor === 'gemini' ? command.executor : 'claude';
+      let spawnCmd: string;
+      let spawnArgs: string[];
+      let spawnEnv: NodeJS.ProcessEnv;
+
+      if (executor === 'codex') {
+        if (!existsSync(CODEX_BRIDGE_PATH)) throw new Error('节点缺少 Codex 负责人桥接脚本');
+        const found = launchOf(['codex'], env, process.platform, { ...(options.exclude ? { exclude: [...options.exclude] } : {}) });
+        if (found.verbatim) throw new Error('本机未找到可直接启动的 codex 可执行文件');
+        const tierValues = codexSettings(command.tier_text ?? '');
+        const tierValue = (key: string): string | undefined => {
+          const val = tierValues.find((item) => item.key.trim() === key)?.value.trim();
+          if (!val) return undefined;
+          try { return JSON.parse(val) as string; } catch { return val; }
+        };
+        if (secrets.credential_value) {
+          mkdirSync(managedCodexHome, { recursive: true, mode: 0o700 });
+          try { chmodSync(managedCodexHome, 0o700); } catch { /* Windows */ }
+        }
+        writeOwnerOnlyJson(mcpConfigPath, {
+          argv: [found.command, ...found.args],
+          prompt: command.system_prompt,
+          ...(command.session_ref ? { resume: command.session_ref } : {}),
+          tools: command.tools_names,
+          mcp: proxy,
+          ...(secrets.credential_value ? { managedHome: managedCodexHome } : {}),
+          ...(tierValue('model') ? { model: tierValue('model') } : {}),
+          ...(tierValue('model_reasoning_effort') ? { effort: tierValue('model_reasoning_effort') } : {}),
+        });
+        spawnCmd = process.execPath;
+        spawnArgs = [CODEX_BRIDGE_PATH, '--marker', command.marker, '--config', mcpConfigPath];
+        spawnEnv = codexRouterEnv({ ...env }, secrets.credential_value);
+      } else if (executor === 'gemini') {
+        if (!existsSync(GEMINI_BRIDGE_PATH)) throw new Error('节点缺少 Gemini 负责人桥接脚本');
+        const found = launchOf(['agy'], env, process.platform, {
+          places: geminiAdapter.installs,
+          ...(options.exclude ? { exclude: [...options.exclude] } : {}),
+        });
+        if (found.verbatim) throw new Error('本机未找到可直接启动的 agy 可执行文件');
+        let geminiTier: Record<string, unknown> = {};
+        if (command.tier_text?.trim()) {
+          try {
+            const parsed = JSON.parse(command.tier_text) as unknown;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) geminiTier = parsed as Record<string, unknown>;
+          } catch { /* ignore invalid tier */ }
+        }
+        if (secrets.credential_value) {
+          mkdirSync(managedGeminiHome, { recursive: true, mode: 0o700 });
+          try { chmodSync(managedGeminiHome, 0o700); } catch { /* Windows */ }
+        }
+        writeOwnerOnlyJson(mcpConfigPath, {
+          argv: [found.command, ...found.args],
+          prompt: command.system_prompt,
+          ...(command.session_ref ? { resume: command.session_ref } : {}),
+          tools: command.tools_names,
+          mcp: proxy,
+          cwd: cwd !== emptyDir ? cwd : null,
+          ...(secrets.credential_value ? { managedHome: managedGeminiHome } : {}),
+          ...(secrets.base_url ? { baseUrl: secrets.base_url } : {}),
+          ...(typeof geminiTier.model === 'string' && geminiTier.model.trim() ? { model: geminiTier.model.trim() } : {}),
+          ...(typeof geminiTier.effort === 'string' && geminiTier.effort.trim() ? { effort: geminiTier.effort.trim() } : {}),
+        });
+        spawnCmd = process.execPath;
+        spawnArgs = [GEMINI_BRIDGE_PATH, '--marker', command.marker, '--config', mcpConfigPath];
+        spawnEnv = Object.fromEntries(
+          Object.entries(env).filter(([key]) => !/^(CODEX_.*|OPENAI_API_KEY|ANTHROPIC_.*|CLAUDE.*|GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_GEMINI_BASE_URL)$/i.test(key)),
+        );
+        if (secrets.credential_value) spawnEnv.GEMINI_API_KEY = secrets.credential_value;
+        if (secrets.base_url) spawnEnv.GOOGLE_GEMINI_BASE_URL = secrets.base_url;
+      } else {
+        const found = launchOf(['claude'], env, process.platform, {
+          places: claudeAdapter.installs,
+          ...(options.exclude ? { exclude: [...options.exclude] } : {}),
+        });
+        if (found.verbatim) throw new Error('本机未找到可直接启动的 claude 可执行文件');
+        writeOwnerOnlyJson(mcpConfigPath, { mcpServers: { tycho: proxy } });
+        writeFileSync(tierFilePath, command.tier_text?.trim() ? command.tier_text : '{}');
+        spawnCmd = found.command;
+        spawnArgs = [
+          ...found.args,
+          '-p',
+          '--input-format', 'stream-json',
+          '--output-format', 'stream-json',
+          '--verbose',
+          '--include-partial-messages',
+          '--settings', tierFilePath,
+          '--mcp-config', mcpConfigPath,
+          '--permission-mode', 'bypassPermissions',
+          ...(command.local_access === 'readonly' ? ['--disallowedTools', READONLY_DISALLOWED_TOOLS] : []),
+          '--append-system-prompt', command.system_prompt,
+          ...(command.session_ref ? ['--resume', command.session_ref] : ['--session-id', command.marker]),
+        ];
+        spawnEnv = { ...env, ...ROUTER_ENV };
+        delete spawnEnv.CLAUDE_CONFIG_DIR;
+        if (secrets.credential_env && secrets.credential_value) {
+          spawnEnv[secrets.credential_env] = secrets.credential_value;
+        }
+      }
+
+      const child = spawn(spawnCmd, spawnArgs, {
+        cwd,
+        env: spawnEnv,
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      turn.child = child;
+      turn.pid = child.pid ?? null;
+
+      let stderrTail = '';
+      child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+        stderrTail = (stderrTail + chunk).slice(-STDERR_TAIL);
+      });
+
+      const fullPrompt = command.material_text
+        ? `${command.material_text}\n\n${command.input_text}`
+        : command.input_text;
+
+      createInterface({ input: child.stdout }).on('line', (line) => {
+        let event: Record<string, any>;
+        try {
+          event = JSON.parse(line) as Record<string, any>;
+        } catch {
+          return;
+        }
+        if (event.type === 'system' && event.subtype === 'init') {
+          if (typeof event.session_id === 'string' && event.session_id !== '') {
+            turn.sessionRef = event.session_id;
+          }
+        } else if (event.type === 'stream_event') {
+          const delta = event.event?.type === 'content_block_delta' ? event.event.delta : undefined;
+          if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
+            turn.draft += delta.text;
+          }
+        } else if (event.type === 'assistant') {
+          const size = contextSizeOf(event.message?.usage);
+          if (size !== undefined) turn.contextTokens = size;
+        } else if (event.type === 'result') {
+          const size = contextSizeOf(event.usage);
+          if (size !== undefined && turn.contextTokens === null) turn.contextTokens = size;
+          const resultText = typeof event.result === 'string' ? event.result : turn.draft;
+          if (event.is_error === true) {
+            finishTurn(turn, 'failed', { error: resultText || stderrTail.trim() || '执行器返回错误' });
+          } else {
+            finishTurn(turn, 'completed', { finalText: resultText });
+          }
+          try { child.stdin.end(); } catch { /* ignore */ }
+        }
+      });
+
+      child.on('error', (err) => {
+        finishTurn(turn, 'failed', { error: `启动分管执行器失败：${err.message}` });
+      });
+
+      child.on('close', (code) => {
+        if (turn.state === 'running') {
+          if (turn.abort.signal.aborted) {
+            finishTurn(turn, 'interrupted', { error: '回合已中断' });
+          } else if (code === 0 && turn.draft.trim() !== '') {
+            finishTurn(turn, 'completed', { finalText: turn.draft });
+          } else {
+            finishTurn(turn, 'failed', {
+              error: stderrTail.trim() || `分管执行器退出（退出码 ${code ?? '未知'}）`,
+            });
+          }
+        }
+      });
+
+      try {
+        child.stdin.write(userLine(fullPrompt));
+      } catch (err) {
+        finishTurn(turn, 'failed', { error: `写入分管回合输入失败：${(err as Error).message}` });
+      }
+
+      return { started: true, turn_id: command.turn_id, pid: turn.pid };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      log(`启动分管托管回合 ${command.turn_id} 失败：${message}`);
+      finishTurn(turn, 'failed', { error: message });
+      return { started: false, turn_id: command.turn_id, pid: null, error: message };
+    }
+  }
+
+  function status(turnId: string): NodeLeadTurnStatusResult {
+    sweepFinished();
+    const turn = turns.get(turnId);
+    if (!turn) return { turn_id: turnId, state: 'missing' };
+    return {
+      turn_id: turn.turnId,
+      state: turn.state,
+      ...(turn.draft ? { draft: turn.draft } : {}),
+      ...(turn.finalText ? { final_text: turn.finalText } : {}),
+      session_ref: turn.sessionRef,
+      context_tokens: turn.contextTokens,
+      ...(turn.error ? { error: turn.error } : {}),
+    };
+  }
+
+  async function stop(turnId: string): Promise<{ stopped: boolean; state: NodeLeadTurnStatusResult['state'] }> {
+    const turn = turns.get(turnId);
+    if (!turn) return { stopped: true, state: 'missing' };
+    if (turn.state !== 'running') return { stopped: true, state: turn.state };
+    turn.abort.abort(new Error('主机请求中断回合'));
+    if (turn.child && !turn.child.killed) {
+      try { turn.child.kill('SIGTERM'); } catch { /* ignore */ }
+    }
+    finishTurn(turn, 'interrupted', { error: '回合已中断' });
+    return { stopped: true, state: 'interrupted' };
+  }
+
+  function activeCount(): number {
+    let count = 0;
+    for (const turn of turns.values()) if (turn.state === 'running') count += 1;
+    return count;
+  }
+
+  async function stopAll(): Promise<void> {
+    for (const turn of turns.values()) {
+      if (turn.state === 'running') await stop(turn.turnId);
+      else cleanup(turn);
+    }
+  }
+
+  return { start, status, stop, activeCount, stopAll };
+}
+
+export type LeadTurnManager = ReturnType<typeof createLeadTurnManager>;

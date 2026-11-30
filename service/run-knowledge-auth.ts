@@ -32,6 +32,8 @@ function sha256(text: string): string {
 
 export function createRunKnowledgeAuth(options: {
   isRunActive?: (runId: string) => boolean;
+  defaultTtlMs?: () => number;
+  graceMs?: () => number;
   now?: () => number;
 } = {}) {
   const now = options.now ?? Date.now;
@@ -64,7 +66,9 @@ export function createRunKnowledgeAuth(options: {
       }
       const token = randomBytes(32).toString('hex');
       const hash = sha256(token);
-      const ttl = Math.max(60_000, (input.ttlMs ?? DEFAULT_TTL_MS) + GRACE_MS);
+      const baseTtl = input.ttlMs ?? options.defaultTtlMs?.() ?? DEFAULT_TTL_MS;
+      const grace = options.graceMs?.() ?? GRACE_MS;
+      const ttl = Math.max(60_000, baseTtl + grace);
       const grant: StoredGrant = {
         id: `run:${input.runId}`,
         name: `worker:${input.executor}`,

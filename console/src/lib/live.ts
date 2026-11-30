@@ -51,13 +51,15 @@ function syncTaskDrafts(map: ReadonlyMap<string, string>): void {
   }
 }
 
-const focusKey = (focus: Focus): string => `${focus.project}/${focus.segment ?? ''}`;
+const focusKey = (focus: Focus): string => `${focus.project}/${focus.lead ?? 'root'}/${focus.segment ?? ''}`;
+const scopeDraftKey = (project: string, lead?: string | null): string => (lead ? `${project}::${lead}` : project);
 
-// The conversation in view (docs/design/project-sessions.md §1): a project's segment, or the
-// project's queue before it has one. What is typed is that project's draft.
+// The conversation in view (docs/design/project-sessions.md §1): a project's segment (root or
+// a specific Domain Lead), or the scope's queue before it has one.
 interface Focus {
   project: string;
   segment: string | null;
+  lead?: string | null;
 }
 
 export interface LiveState {
@@ -107,6 +109,7 @@ interface Round {
 
 interface PendingSend {
   project: string;
+  lead: string | null;
   segment: string | null;
   text: string;
   attachments: readonly ProjectFileSummary[];
@@ -173,9 +176,10 @@ export function createLive({
 
   const pendingForFocus = (focus: Focus | null): PendingSend | undefined => {
     if (!focus) return undefined;
-    const pending = pendingSends.get(focus.project);
+    const key = scopeDraftKey(focus.project, focus.lead ?? null);
+    const pending = pendingSends.get(key);
     if (!pending) return undefined;
-    // Match exact segment, or a project queue that just created its first segment.
+    // Match exact segment, or a project/lead queue that just created its first segment.
     if (pending.segment === null || focus.segment === null || pending.segment === focus.segment) {
       return pending;
     }
@@ -189,11 +193,11 @@ export function createLive({
     return next;
   };
 
-  // What a snapshot reads: the segment in view, the project's queue before its first segment,
+  // What a snapshot reads: the segment in view, the scope's queue before its first segment,
   // or the newest messages when no conversation is in view.
   const snapshotUrl = (focus: Focus | null): string =>
     focus?.segment ? `/api/messages?segment=${encodeURIComponent(focus.segment)}&limit=${SNAPSHOT_SIZE}`
-      : focus ? `/api/messages?project=${encodeURIComponent(focus.project)}&limit=${SNAPSHOT_SIZE}`
+      : focus ? `/api/messages?project=${encodeURIComponent(focus.project)}${focus.lead ? `&lead=${encodeURIComponent(focus.lead)}` : ''}&limit=${SNAPSHOT_SIZE}`
         : `/api/messages?limit=${SNAPSHOT_SIZE}`;
 
   function set(patch: Partial<LiveState>): void {
@@ -280,11 +284,11 @@ export function createLive({
     }
   }
 
-  function settleSending(project: string, id: string): void {
-    const pending = pendingSends.get(project);
+  function settleSending(scopeKeyStr: string, id: string): void {
+    const pending = pendingSends.get(scopeKeyStr);
     if (!pending || pending.awaiting !== id) return;
-    pendingSends.delete(project);
-    if (state.focus?.project === project) {
+    pendingSends.delete(scopeKeyStr);
+    if (state.focus && scopeDraftKey(state.focus.project, state.focus.lead ?? null) === scopeKeyStr) {
       set({ sending: null, sendingAttachments: [] });
     }
   }
@@ -319,13 +323,14 @@ export function createLive({
   };
 
   function onMessage(row: Message): void {
-    // Settle any project's matching pending send even if another project is currently focused.
-    for (const [projectId, pending] of pendingSends) {
+    // Settle any scope's matching pending send even if another project or lead is currently focused.
+    for (const [scopeKeyStr, pending] of pendingSends) {
       if (
         pending.row === null
         && row.direction === 'in'
         && row.channel === 'console'
-        && (row.project_id === undefined || row.project_id === projectId)
+        && (row.project_id === undefined || row.project_id === pending.project)
+        && ((row.lead_id ?? null) === pending.lead)
         && row.text === pending.text
         && sameAttachmentIds(row, pending.attachmentIds)
       ) {
@@ -333,7 +338,7 @@ export function createLive({
         pending.awaiting = row.id;
       }
       if (pending.awaiting === row.id) {
-        settleSending(projectId, row.id);
+        settleSending(scopeKeyStr, row.id);
       }
     }
 
@@ -478,8 +483,9 @@ export function createLive({
     // What is typed to the Router. Typing over a text that came back lets its reason go.
     type(text: string): void {
       if (state.focus) {
-        drafts.set(state.focus.project, text);
-        refusals.delete(state.focus.project);
+        const key = scopeDraftKey(state.focus.project, state.focus.lead ?? null);
+        drafts.set(key, text);
+        refusals.delete(key);
       }
       set({ draft: text, refused: null });
     },
@@ -667,26 +673,33 @@ export function createLive({
     },
 
     // Brings a conversation into view: its own messages are read again, and the box holds what
-    // was typed to that project's Router before. Null: none is in view.
+    // was typed to that project's Router or Domain Lead before. Null: none is in view.
     focusOn(focus: Focus | null): void {
-      const same = (focus?.project ?? null) === (state.focus?.project ?? null) && (focus?.segment ?? null) === (state.focus?.segment ?? null);
+      const same = (focus?.project ?? null) === (state.focus?.project ?? null)
+        && (focus?.lead ?? null) === (state.focus?.lead ?? null)
+        && (focus?.segment ?? null) === (state.focus?.segment ?? null);
       if (same) return;
       if (state.focus) {
-        drafts.set(state.focus.project, state.draft);
-        if (state.attachments.length > 0) draftAttachments.set(state.focus.project, [...state.attachments]);
-        else draftAttachments.delete(state.focus.project);
-        if (state.quotes.length > 0) draftQuotes.set(state.focus.project, [...state.quotes]);
-        else draftQuotes.delete(state.focus.project);
-        if (state.refused === null) refusals.delete(state.focus.project);
-        else refusals.set(state.focus.project, state.refused);
+        const prevKey = scopeDraftKey(state.focus.project, state.focus.lead ?? null);
+        drafts.set(prevKey, state.draft);
+        if (state.attachments.length > 0) draftAttachments.set(prevKey, [...state.attachments]);
+        else draftAttachments.delete(prevKey);
+        if (state.quotes.length > 0) draftQuotes.set(prevKey, [...state.quotes]);
+        else draftQuotes.delete(prevKey);
+        if (state.refused === null) refusals.delete(prevKey);
+        else refusals.set(prevKey, state.refused);
       }
-      const draft = focus ? drafts.get(focus.project) ?? '' : '';
-      const attachments = focus ? draftAttachments.get(focus.project) ?? [] : [];
-      const quotes = focus ? draftQuotes.get(focus.project) ?? [] : [];
-      const refused = focus ? refusals.get(focus.project) ?? null : null;
+      const nextKey = focus ? scopeDraftKey(focus.project, focus.lead ?? null) : null;
+      const draft = nextKey ? drafts.get(nextKey) ?? '' : '';
+      const attachments = nextKey ? draftAttachments.get(nextKey) ?? [] : [];
+      const quotes = nextKey ? draftQuotes.get(nextKey) ?? [] : [];
+      const refused = nextKey ? refusals.get(nextKey) ?? null : null;
       if (state.focus && state.loaded) rememberConversation(focusKey(state.focus), { messages: state.messages, changes: state.changes });
-      // A project's queue that has just been given its first segment is the same conversation.
-      const grown = focus !== null && state.loaded && state.focus?.project === focus.project && state.focus.segment === null;
+      // A scope's queue that has just been given its first segment is the same conversation.
+      const grown = focus !== null && state.loaded
+        && state.focus?.project === focus.project
+        && (state.focus.lead ?? null) === (focus.lead ?? null)
+        && state.focus.segment === null;
       const back = focus === null ? undefined : grown ? { messages: state.messages, changes: state.changes } : kept.get(focusKey(focus));
       const pending = pendingForFocus(focus);
       set({
@@ -713,43 +726,48 @@ export function createLive({
       const text = composeWithQuotes(rawDraft, quotes, translate);
       const attachments = state.attachments;
       const project = state.focus?.project;
+      const lead = state.focus?.lead ?? null;
       const segment = state.focus?.segment ?? null;
       if (project === undefined) {
         if (text.trim() === '' && attachments.length === 0) return false;
         set({ refused: translate('core.live.requireProjectPage') });
         return false;
       }
-      if ((text.trim() === '' && attachments.length === 0) || pendingSends.has(project)) return false;
-      drafts.delete(project);
-      draftAttachments.delete(project);
-      draftQuotes.delete(project);
+      const scopeKeyStr = scopeDraftKey(project, lead);
+      if ((text.trim() === '' && attachments.length === 0) || pendingSends.has(scopeKeyStr)) return false;
+      drafts.delete(scopeKeyStr);
+      draftAttachments.delete(scopeKeyStr);
+      draftQuotes.delete(scopeKeyStr);
       const attachmentIds = attachments.map((file) => file.id);
-      const pending: PendingSend = { project, segment, text, attachments, attachmentIds, row: null, awaiting: null };
-      pendingSends.set(project, pending);
+      const pending: PendingSend = { project, lead, segment, text, attachments, attachmentIds, row: null, awaiting: null };
+      pendingSends.set(scopeKeyStr, pending);
       set({ sending: text, sendingAttachments: attachments, draft: '', attachments: [], quotes: [], refused: null, error: null });
       try {
-        const body = attachmentIds.length > 0
-          ? { text, project_id: project, attachment_ids: attachmentIds }
-          : { text, project_id: project };
+        const body = {
+          text,
+          project_id: project,
+          ...(lead ? { lead_id: lead } : {}),
+          ...(attachmentIds.length > 0 ? { attachment_ids: attachmentIds } : {}),
+        };
         const { id } = await post<{ id: string }>('/api/messages', body);
         // Its row may be here already and the pending text gone with it. Otherwise the
         // event is awaited; with no stream it will never come.
         if (pending.row === null) {
           pending.awaiting = id;
-          const alreadyPresent = state.focus?.project === project && state.messages.has(id);
-          if (alreadyPresent || !state.connected) settleSending(project, id);
+          const alreadyPresent = state.focus && scopeDraftKey(state.focus.project, state.focus.lead ?? null) === scopeKeyStr && state.messages.has(id);
+          if (alreadyPresent || !state.connected) settleSending(scopeKeyStr, id);
         }
         return true;
       } catch (err) {
-        if (pendingSends.get(project) === pending) {
-          pendingSends.delete(project);
+        if (pendingSends.get(scopeKeyStr) === pending) {
+          pendingSends.delete(scopeKeyStr);
         }
         // Ahead of anything begun meanwhile from another page: neither text nor attachments are lost.
-        // Back in that project's box, ahead of anything typed there since.
-        const isFocused = state.focus?.project === project;
-        const back = [rawDraft, isFocused ? state.draft : drafts.get(project) ?? ''].filter(Boolean).join('\n');
-        const currentAttachments = isFocused ? state.attachments : draftAttachments.get(project) ?? [];
-        const currentQuotes = isFocused ? state.quotes : draftQuotes.get(project) ?? [];
+        // Back in that scope's box, ahead of anything typed there since.
+        const isFocused = state.focus !== null && scopeDraftKey(state.focus.project, state.focus.lead ?? null) === scopeKeyStr;
+        const back = [rawDraft, isFocused ? state.draft : drafts.get(scopeKeyStr) ?? ''].filter(Boolean).join('\n');
+        const currentAttachments = isFocused ? state.attachments : draftAttachments.get(scopeKeyStr) ?? [];
+        const currentQuotes = isFocused ? state.quotes : draftQuotes.get(scopeKeyStr) ?? [];
         const mergedQuotes = [...quotes, ...currentQuotes].slice(0, MAX_COMPOSER_QUOTES);
         const mergedAttachments: ProjectFileSummary[] = [];
         for (const item of [...attachments, ...currentAttachments]) {
@@ -758,14 +776,14 @@ export function createLive({
           }
         }
         if (isFocused) {
-          if (mergedAttachments.length > 0) draftAttachments.set(project, mergedAttachments);
-          if (mergedQuotes.length > 0) draftQuotes.set(project, mergedQuotes);
+          if (mergedAttachments.length > 0) draftAttachments.set(scopeKeyStr, mergedAttachments);
+          if (mergedQuotes.length > 0) draftQuotes.set(scopeKeyStr, mergedQuotes);
           set({ sending: null, sendingAttachments: [], draft: back, attachments: mergedAttachments, quotes: mergedQuotes, refused: messageOf(err) });
         } else {
-          drafts.set(project, back);
-          if (mergedAttachments.length > 0) draftAttachments.set(project, mergedAttachments);
-          if (mergedQuotes.length > 0) draftQuotes.set(project, mergedQuotes);
-          refusals.set(project, messageOf(err));
+          drafts.set(scopeKeyStr, back);
+          if (mergedAttachments.length > 0) draftAttachments.set(scopeKeyStr, mergedAttachments);
+          if (mergedQuotes.length > 0) draftQuotes.set(scopeKeyStr, mergedQuotes);
+          refusals.set(scopeKeyStr, messageOf(err));
         }
         return false;
       }

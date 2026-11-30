@@ -89,7 +89,7 @@ test('the list says what each item is, what it is now, and who last changed it',
     { ...fresh },
     {
       key: 'run.timeoutMs', group: '执行', title: '单轮最大执行时长', help: fresh.help, type: 'duration', unit: 'hours',
-      default: 3 * HOUR, min: MINUTE, max: 7 * 24 * HOUR, restart: false, advanced: false,
+      default: 3 * HOUR, min: MINUTE, max: 7 * 24 * HOUR, restart: false, advanced: false, visibility: 'standard',
       value: 3 * HOUR, stored: false, overridden: false, updated_at: null, updated_by: null,
     },
   );
@@ -98,7 +98,8 @@ test('the list says what each item is, what it is now, and who last changed it',
   const changed = entry(settings, 'run.timeoutMs');
   assert.deepEqual([changed.value, changed.stored, changed.overridden, changed.updated_by], [2 * HOUR, true, true, 'owner']);
   assert.ok(changed.updated_at);
-  assert.deepEqual(settings.list().map(({ key }) => key), Object.keys(SETTINGS));
+  assert.ok(!settings.list().some(({ visibility }) => visibility === 'internal'), 'default list hides internal engineering settings from Console UI');
+  assert.deepEqual(settings.list({ includeInternal: true }).map(({ key }) => key), Object.keys(SETTINGS));
 });
 
 test('each kind refuses what it cannot hold, up to and including its bounds', () => {

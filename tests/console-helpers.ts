@@ -85,6 +85,8 @@ export async function consoleApp(
     cleanupAfterProjectDelete?: HttpOptions['cleanupAfterProjectDelete'];
     sideAsk?: HttpOptions['sideAsk'];
     runKnowledgeAuth?: HttpOptions['runKnowledgeAuth'];
+    leadTurnAuth?: HttpOptions['leadTurnAuth'];
+    remoteLeadTurns?: HttpOptions['remoteLeadTurns'];
   } = {},
 ) {
   const f = options.f ?? fixture(t);
@@ -245,6 +247,8 @@ export async function consoleApp(
     ...(options.quota ? { quota: options.quota } : {}),
     ...(options.sideAsk ? { sideAsk: options.sideAsk } : {}),
     ...(options.runKnowledgeAuth ? { runKnowledgeAuth: options.runKnowledgeAuth } : {}),
+    ...(options.leadTurnAuth ? { leadTurnAuth: options.leadTurnAuth } : {}),
+    ...(options.remoteLeadTurns ? { remoteLeadTurns: options.remoteLeadTurns } : {}),
     knowledgeTokens: knowledgeTokenStore(f.dir),
     inbounds,
     skillFolder: join(f.dir, 'skills'),

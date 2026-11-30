@@ -54,6 +54,7 @@ function matchesSearch(card: Approval, needle: string): boolean {
   const hay = [
     card.task_title,
     card.project_name ?? '',
+    card.lead_name ?? '',
     card.next_step ?? '',
     ...card.questions.map((q) => `${q.question} ${q.about ?? ''}`),
     ...(card.answers ?? []).map(String),
@@ -168,9 +169,11 @@ function DecisionIndexRow({
         {reviewedAi ? (
           <CheckCheck className="size-3 flex-none text-success-foreground" aria-label={t('tsk.approval.reviewedByOwner')} />
         ) : null}
-        {card.project_name ? (
-          <span className="max-w-[110px] flex-none truncate rounded-xs bg-muted px-1 text-2xs leading-4 text-muted-foreground">
-            {card.project_name}
+        {card.project_name || card.lead_name ? (
+          <span className="max-w-[160px] flex-none truncate rounded-xs bg-muted px-1 text-2xs leading-4 text-muted-foreground">
+            {card.project_name && card.lead_name
+              ? `${card.project_name} · ${card.lead_name}`
+              : (card.lead_name ?? card.project_name)}
           </span>
         ) : null}
         {answerPreview ? (
@@ -189,6 +192,7 @@ export function DecisionsPage() {
   const filterParam = searchParams.get('filter') as FilterTab | null;
   const filter: FilterTab = filterParam && VALID_FILTERS.includes(filterParam) ? filterParam : 'all';
   const projectFilter = searchParams.get('project') ?? '';
+  const leadFilter = searchParams.get('lead') ?? '';
   const selectedParam = searchParams.get('id') ?? '';
   const [queryText, setQueryText] = useState('');
   const [mobileDetailOpen, setMobileDetailOpen] = useState(Boolean(selectedParam));
@@ -211,7 +215,11 @@ export function DecisionsPage() {
   };
 
   const setProjectFilter = (next: string): void => {
-    setParam({ project: next || null });
+    setParam({ project: next || null, lead: null });
+  };
+
+  const setLeadFilter = (next: string): void => {
+    setParam({ lead: next || null });
   };
 
   const selectCard = useCallback((id: string | null, openMobile = true): void => {
@@ -219,14 +227,25 @@ export function DecisionsPage() {
     if (id && openMobile) setMobileDetailOpen(true);
   }, [setParam]);
 
+  const leadOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const card of approvals ?? []) {
+      if (projectFilter && card.project_id !== projectFilter) continue;
+      if (card.lead_id && card.lead_name) map.set(card.lead_id, card.lead_name);
+    }
+    return [...map.entries()];
+  }, [approvals, projectFilter]);
+
   const scoped = useMemo(() => {
     const list = approvals ?? [];
     const needle = queryText.trim().toLowerCase();
     return list.filter((card) => {
       if (projectFilter && card.project_id !== projectFilter) return false;
+      if (leadFilter === 'root' && card.lead_id != null) return false;
+      if (leadFilter && leadFilter !== 'root' && card.lead_id !== leadFilter) return false;
       return matchesSearch(card, needle);
     });
-  }, [approvals, projectFilter, queryText]);
+  }, [approvals, projectFilter, leadFilter, queryText]);
 
   const counts = useMemo(() => {
     let open = 0;
@@ -380,6 +399,22 @@ export function DecisionsPage() {
                 <Option value="">{t('core.decisions.allProjects')}</Option>
                 {openProjects.map((project) => (
                   <Option key={project.id} value={project.id}>{project.name}</Option>
+                ))}
+              </Select>
+            </div>
+          ) : null}
+          {leadOptions.length > 0 ? (
+            <div className="w-40 max-w-full">
+              <Select
+                aria-label={t('core.decisions.leadFilterAria')}
+                value={leadFilter}
+                onChange={(event) => setLeadFilter(event.target.value)}
+                className="h-7 min-h-0 text-xs"
+              >
+                <Option value="">{t('core.decisions.allLeads')}</Option>
+                <Option value="root">{t('core.decisions.rootLeadOption')}</Option>
+                {leadOptions.map(([leadId, leadName]) => (
+                  <Option key={leadId} value={leadId}>{leadName}</Option>
                 ))}
               </Select>
             </div>

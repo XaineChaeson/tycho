@@ -21,6 +21,8 @@ import type { ImChannel, ImChannelPermissions } from '../shared/im.ts';
 import { createWeixin, type Weixin } from './weixin.ts';
 import { createGitHubService, type GitHubService } from './github.ts';
 import { createRunKnowledgeAuth } from './run-knowledge-auth.ts';
+import { createLeadTurnAuth } from './lead-turn-auth.ts';
+import { createRemoteLeadTurns } from './remote-lead-turns.ts';
 import { createReplayConsole } from './replay-console.ts';
 import { runSideAsk } from './side-ask.ts';
 import { joinCard } from '../channels/wecom-cards.ts';
@@ -114,20 +116,9 @@ import { isTierId, tierOnlyText, tierValueFrom } from '../shared/tiers.ts';
 import { foldedRouterText } from '../shared/logins.ts';
 
 const SERVICE: Ctx = { actor: 'service' };
-// How long a stop waits for the parts to close, and how often a degraded ledger is tried
-// again. Constants: the service's own housekeeping, not behaviour the owner tunes.
-const STOP_WAIT_MS = 20_000;
-const DEGRADED_RECOVERY_MS = 30_000;
-const PUSH_INTERVAL_MS = 60_000;
 // How finely the host's look at its own global entry follows its setting (knowledge §4.3): the
 // setting's shortest interval.
 const ENTRY_TICK_MS = 1_000;
-// How often what is due is looked at: the wakes and the scheduled triggers (docs/design/triggers.md
-// §5). Far inside the grace period, so a normal scan is never taken for a miss.
-const DUE_INTERVAL_MS = 5_000;
-// How often a finished work's copies are looked at for their retention period
-// (docs/design/phase1-design.md "已结束的工作"): once when the service starts, then hourly.
-const RETENTION_INTERVAL_MS = 60 * 60 * 1000;
 const NO_REPLY = '处理完了，没有要回复的内容';
 // Asking the CLI who is signed in starts a process; the pages ask every few seconds.
 const CLI_FACTS_FRESH_MS = 60_000;
@@ -372,6 +363,7 @@ export async function startService(options: ServiceOptions) {
   let recoveryTask: Promise<void> | undefined;
   let backups: Backups | undefined;
   let backupsStopped: Promise<boolean> | undefined;
+  let stopWaitMs = (): number => options.stopWaitMs ?? SETTINGS['service.stopWaitMs'].default;
   // Why it stops is said once, in the log: a service that is gone without a word is one
   // nobody can tell from a crash afterwards.
   function stop(why = '程序内部请求停止'): Promise<boolean> {
@@ -384,7 +376,7 @@ export async function startService(options: ServiceOptions) {
       clearInterval(dueTimer);
       clearInterval(retentionTimer);
       clearInterval(wikiPatrolTimer);
-      backupsStopped = backups?.stop(options.stopWaitMs ?? STOP_WAIT_MS);
+      backupsStopped = backups?.stop(stopWaitMs());
       void runTeardown().then(stopped.resolve);
     }
     return stopped.promise;
@@ -685,16 +677,42 @@ export async function startService(options: ServiceOptions) {
     const reviewFiles = (run: RunRow) => {
       if (run.state !== 'launching') return [];
       const binding = (JSON.parse(run.snapshot_json) as Snapshot).review_artifacts;
-      return binding ? reviewArtifactSnapshot(dataDir, ledger.artifactsOfRun(binding.run_id), binding, ledger.runReport(binding.run_id)) : [];
+      return binding
+        ? reviewArtifactSnapshot(
+          dataDir,
+          ledger.artifactsOfRun(binding.run_id),
+          binding,
+          ledger.runReport(binding.run_id),
+          { maxTotalBytes: settings.get('review.maxTotalKb') * KIB, maxFiles: settings.get('review.maxFiles') },
+        )
+        : [];
     };
     let publishChanged: () => void = () => {};
     let ingestRunDeliverablesForRunner: ((run: RunRow) => Promise<{ files: ProjectFileSummary[]; problem: string | null }>) | undefined;
     let autoRequestReviewForRunner: ((run: RunRow) => Promise<void>) | undefined;
     github = createGitHubService({ dataDir, ledger });
+    stopWaitMs = () => options.stopWaitMs ?? settings.get('service.stopWaitMs');
     const runKnowledgeAuth = createRunKnowledgeAuth({
       isRunActive: (runId) => ledger.hasRun(runId) && ledger.getRun(runId).state !== 'ended',
+      defaultTtlMs: () => settings.get('auth.ephemeralTokenTtlMs'),
+      graceMs: () => settings.get('auth.ephemeralTokenGraceMs'),
       ...clock,
     });
+    const leadTurnAuth = createLeadTurnAuth({
+      isWritable: () => {
+        const cond = ledger.dispatchConditions();
+        return !cond.degraded && !cond.recovering;
+      },
+      isMachineConnected: (machineId) => nodes.connected(machineId),
+      defaultTtlMs: () => settings.get('auth.ephemeralTokenTtlMs'),
+      graceMs: () => settings.get('auth.ephemeralTokenGraceMs'),
+      ...clock,
+    });
+    nodes.onDisconnect((machineId) => {
+      const revoked = leadTurnAuth.revokeMachine(machineId);
+      if (revoked > 0) log(`机器 ${machineId} 断联，已即时吊销 ${revoked} 个分管托管回合令牌`);
+    });
+    teardown.unshift(['吊销分管托管回合令牌', () => leadTurnAuth.revokeAll()]);
     const runner = createRunner({
       ledger, adapters, logins, machines, log, lostGraceMs, reviewFiles, ...clock,
       diagnosticsDir: join(dataDir, 'worker-diagnostics'),
@@ -764,10 +782,17 @@ export async function startService(options: ServiceOptions) {
         if (run.state === 'ended' || run.machine_id !== machineId || run.task_id !== claimed.task_id) continue;
         void runner.verify(run).catch((err: unknown) => log(`机器 ${machineId} 连回来后核实 Run ${run.id} 出错：${String(err)}`));
       }
+      // Wake any machine-hosted Domain Leads waiting under `offline_policy = 'queue'`.
+      kickRouterAfterProposal?.();
     });
     // Accepting a Task is where a Run's artifacts come back, for the page and for the
     // Router's own tool alike.
-    const accept = createAcceptor({ ledger, runner, dataDir });
+    const accept = createAcceptor({
+      ledger,
+      runner,
+      dataDir,
+      ephemeralFileDays: () => settings.get('retention.ephemeralFileDays'),
+    });
     const autoReviewInFlight = new Set<string>();
     async function autoRequestReview(taskId: string): Promise<void> {
       if (stopping() || ledger.dispatchConditions().degraded) return;
@@ -841,6 +866,17 @@ export async function startService(options: ServiceOptions) {
     // here may take the service down.
     const retentionPass = (): void => {
       void retention.runOnce().catch((err: unknown) => log(`按保留期清理这一遍没有做完：${String(err)}`));
+      if (!stopping() && !recovering && !ledger.dispatchConditions().degraded) {
+        try {
+          const slept = ledger.dormantSweepLeads(new Date(options.now ? options.now() : Date.now()));
+          if (slept.length > 0) {
+            log(`分管负责人自动休眠巡检：${slept.map((each) => each.name).join('、')} 已转入休眠`);
+            publishChanged();
+          }
+        } catch (err) {
+          log(`分管负责人休眠巡检这一遍没有做完：${String(err)}`);
+        }
+      }
     };
     let kickRouterAfterProposal: (() => void) | undefined;
     let publishConfigChange: (() => void) | undefined;
@@ -870,6 +906,10 @@ export async function startService(options: ServiceOptions) {
       serviceManager: nodes.reportedServiceManager,
       localSkills: (machineId) => nodes.reportedSkills(machineId)?.local_skills ?? null,
       routerExecutorsFor: (projectId) => [binding(projectId).executor],
+      openRequestsPage: () => settings.get('router.openRequestsPage'),
+      maxProjectFiles: () => settings.get('dispatch.maxProjectFiles'),
+      maxProjectFilesMb: () => settings.get('dispatch.maxProjectFilesMb'),
+      onWakeScope: () => kickRouterAfterProposal?.(),
       inviteLimits: () => ({
         maxMachines: settings.get('node.inviteMaxMachines'), ttlMs: settings.get('node.inviteTtlMs'), maxTtlMs: SETTINGS['node.inviteTtlMs'].max,
         materialTtlMs: materialTtlMs(),
@@ -1011,6 +1051,9 @@ export async function startService(options: ServiceOptions) {
       notify,
       onChanged: () => publishChanged(),
       recovering: () => recovering,
+      upstreamTtlHours: () => settings.get('updates.upstreamTtlHours'),
+      schedulerTickMinutes: () => settings.get('updates.schedulerTickMinutes'),
+      nodeTimeoutMs: () => settings.get('updates.nodeTimeoutMs'),
       log,
     });
     teardown.unshift(['停下执行器自动更新调度', () => executorUpdates.stop()]);
@@ -1069,10 +1112,11 @@ export async function startService(options: ServiceOptions) {
     // deletedAccountName); only when even that cannot be read does the sentence say so, and
     // an internal id never reaches a page, a reason or a check.
     const shownAccount = (id: string): string => logins.get(id)?.name ?? ledger.deletedAccountName(id) ?? '（已删除的账号）';
-    function binding(projectId?: string): Binding {
+    function binding(projectId?: string, leadId?: string | null): Binding {
       const project = projectId === undefined ? undefined : ledger.getProject(projectId);
+      const lead = projectId !== undefined && leadId ? ledger.findLead(leadId) : undefined;
       const none: Binding = { account: '', executor: 'claude', tier: null, token: '', credentialRef: null, problem: null };
-      const account = project?.router_account ?? settings.get('router.account');
+      const account = lead?.router_account ?? project?.router_account ?? settings.get('router.account');
       if (account === '') return none;
       const held = logins.get(account);
       if (!held) return { ...none, account, problem: ledger.accountFolded(account) ? foldedRouterText(account) : `负责人绑定的账号 ${shownAccount(account)} 已经删了` };
@@ -1080,7 +1124,11 @@ export async function startService(options: ServiceOptions) {
         return { ...none, account, problem: `账号 ${held.name} 的执行器 ${held.executor} 不支持负责人` };
       }
       if (held.machine && held.machine !== ledger.hostMachine()) return { ...none, account, problem: `账号 ${held.name} 是其他机器上的登录，负责人只能使用主机上的登录` };
-      const tier = project?.router_account != null ? project.router_tier ?? '' : settings.get('router.tier');
+      const tier = lead?.router_account != null
+        ? lead.router_tier ?? ''
+        : project?.router_account != null
+          ? project.router_tier ?? ''
+          : settings.get('router.tier');
       // An operate Router on an account with no operate content runs on its execute content
       // (roles-and-tiers.md §10.3); the setting still names the tier it asked for.
       const named = (tier === '' ? undefined : tierValueFrom(held.tiers, tier)?.value) ?? null;
@@ -1211,10 +1259,11 @@ export async function startService(options: ServiceOptions) {
       return found;
     }
 
-    async function routerLaunch(projectId?: string): Promise<RouterLaunch> {
-      const selected = binding(projectId);
+    async function routerLaunch(projectId?: string, leadId?: string | null): Promise<RouterLaunch> {
+      const selected = binding(projectId, leadId);
       const { account, executor, tier, token, credentialRef, problem } = selected;
-      const projectOverride = projectId !== undefined && ledger.getProject(projectId).router_account !== null;
+      const leadOverride = projectId !== undefined && Boolean(leadId) && ledger.findLead(leadId!)?.router_account !== null;
+      const projectOverride = leadOverride || (projectId !== undefined && ledger.getProject(projectId).router_account !== null);
       const identity = projectOverride ? { loginGeneration: ledger.quotaGeneration(account) } : {};
       const fix = projectOverride
         ? '在项目设置中换一个负责人账号，或到账号页恢复登录'
@@ -1305,25 +1354,113 @@ export async function startService(options: ServiceOptions) {
         if (state === 'processed' && !replied) void wecom?.streamFor(id)?.finish(NO_REPLY);
       },
     };
+    async function remoteLeadLaunch(projectId: string, leadId: string, machineId: string): Promise<RouterLaunch> {
+      const lead = ledger.findLead(leadId);
+      const project = ledger.getProject(projectId);
+      const account = lead?.router_account ?? project.router_account ?? settings.get('router.account');
+      if (account !== '') {
+        const held = logins.get(account);
+        if (held && adapters[held.executor]?.canRoute) {
+          const tierName = lead?.router_account != null
+            ? lead.router_tier ?? ''
+            : project.router_account != null
+              ? project.router_tier ?? ''
+              : settings.get('router.tier');
+          const namedTier = (tierName === '' ? undefined : tierValueFrom(held.tiers, tierName)?.value) ?? undefined;
+          const exec = held.executor === 'codex' || held.executor === 'gemini' ? held.executor : 'claude';
+          // Machine-own login on the target node: no token transferred, node runs as its local login.
+          if (held.machine === machineId) {
+            return {
+              claude: [exec],
+              executor: exec,
+              account: held.id,
+              accountName: held.name,
+              ...(namedTier ? { tier: namedTier } : {}),
+            };
+          }
+          // Centralized account: mint/lease credential without requiring Host-local CLI binary.
+          if (!held.machine) {
+            const cred = exec === 'codex'
+              ? await codexAuth.lease(account)
+              : accounts.credentialOf(account);
+            const baseUrl = exec === 'gemini' ? geminiBaseUrl(accounts.get(account)?.provider) : undefined;
+            if (cred?.value) {
+              return {
+                claude: [exec],
+                executor: exec,
+                account: held.id,
+                accountName: held.name,
+                token: cred.value,
+                credentialRef: cred.ref,
+                ...(baseUrl ? { baseUrl } : {}),
+                ...(namedTier ? { tier: namedTier } : {}),
+              };
+            }
+          }
+        }
+      }
+      // Fall back to the target machine's own installed router-capable executor (prefer claude > codex > gemini).
+      const report = nodes.reportedExecutors(machineId);
+      const preferred = (['claude', 'codex', 'gemini'] as const).find((exec) =>
+        report?.executors.some((st) => st.executor === exec && st.installed && !st.unusable && st.logged_in !== false),
+      ) ?? 'claude';
+      return {
+        claude: [preferred],
+        executor: preferred,
+      };
+    }
+
+    const remoteLeadTurns = createRemoteLeadTurns({
+      ledger,
+      nodes,
+      leadTurnAuth,
+      toolNamesFor: (projectId, leadId) => tools.namesFor({ projectId, leadId }),
+      resolveLaunch: remoteLeadLaunch,
+      log,
+    });
+
     const session = createSessionHost({
       ledger,
       dataDir,
       launchWith: routerLaunch,
-      projectBinding: (id) => {
+      remoteLeadTurn: remoteLeadTurns.runner,
+      projectBinding: (id, leadId) => {
         const project = ledger.getProject(id);
-        if (project.router_account === null) return null;
-        const selected = binding(id);
+        const lead = leadId ? ledger.findLead(leadId) : undefined;
+        if ((lead?.router_account ?? project.router_account) === null) return null;
+        const selected = binding(id, leadId);
         return JSON.stringify([bindingKey(selected), selected.executor, ledger.quotaGeneration(selected.account)]);
       },
       bindingProblem: runningProblem,
       turnTimeoutMs: () => options.routerTurnTimeoutMs ?? settings.get('router.turnTimeoutMs'),
       initTimeoutMs: () => settings.get('router.startTimeoutMs'),
       interruptGraceMs: () => settings.get('router.interruptGraceMs'),
+      controlTimeoutMs: () => settings.get('router.controlTimeoutMs'),
+      toolDrainMs: () => settings.get('router.toolDrainMs'),
+      stopGraceMs: () => settings.get('router.stopGraceMs'),
       toolNames: tools.names,
-      toolDefinitions: (projectId) => tools.list({ projectId }),
-      // A project's Router: the global entries and its own, for any role (project-sessions §3).
-      knowledge: (projectId) => routerKnowledge(ledger.applicable(projectId, null), { hostVersion: ledger.hostVersionState() }),
-      material: (projectId) => routerMaterial(ledger, projectId, settings.get('router.materialKb') * 1024),
+      toolNamesFor: (projectId, leadId) => tools.namesFor({ projectId, leadId }),
+      toolDefinitions: (projectId, leadId) => tools.list({ projectId, leadId }),
+      // A project's Router or Domain Lead: global + project entries (optionally narrowed by lead prefix).
+      knowledge: (projectId, leadId) => {
+        const raw = ledger.applicable(projectId, null);
+        const lead = leadId ? ledger.findLead(leadId) : undefined;
+        const filtered = lead && lead.knowledge_prefixes.length > 0
+          ? raw.filter((e) => e.project_ids === null || lead.knowledge_prefixes.some((p) => e.title.startsWith(p) || e.id.startsWith(p)))
+          : raw;
+        return routerKnowledge(filtered, {
+          hostVersion: ledger.hostVersionState(),
+          staleDays: settings.get('knowledge.workaroundStaleDays'),
+          catalogTriggerMaxChars: settings.get('knowledge.catalogTriggerMaxChars'),
+        });
+      },
+      material: (projectId, leadId) => routerMaterial(ledger, projectId, settings.get('router.materialKb') * 1024, {
+        leadId,
+        openRequestsPage: settings.get('router.openRequestsPage'),
+        recentResumableLimit: settings.get('router.materialRecentResumableLimit'),
+        workaroundStaleDays: settings.get('knowledge.workaroundStaleDays'),
+        catalogTriggerMaxChars: settings.get('knowledge.catalogTriggerMaxChars'),
+      }),
       idleMs: () => options.routerIdleMs ?? settings.get('router.idleMs'),
       contextTokens: () => settings.get('router.contextTokens'),
       // Only the recorded local registration identifies this host's own login. With no
@@ -1361,6 +1498,9 @@ export async function startService(options: ServiceOptions) {
       lostGraceMs,
       frontLead: () => settings.get('dispatch.frontLead'),
       usageWarnAt: () => settings.get('quota.warnPercent') / 100,
+      maxProjectFiles: () => settings.get('dispatch.maxProjectFiles'),
+      maxProjectFilesMb: () => settings.get('dispatch.maxProjectFilesMb'),
+      retireRetryMs: () => settings.get('node.retireRetryMs'),
       ...clock,
       onNoMachine: notify.noMachine,
       // §1.3: what an ephemeral machine says it can run is part of the intersection work is
@@ -1679,6 +1819,8 @@ export async function startService(options: ServiceOptions) {
       weixin,
       github,
       runKnowledgeAuth,
+      leadTurnAuth,
+      remoteLeadTurns,
       ledger,
       claudeLogin,
       codexLogin,
@@ -1837,7 +1979,7 @@ export async function startService(options: ServiceOptions) {
       async () => {
         const hostStopped = session.stop();
         const dispatchStopped = dispatcher.stop().then(() => true);
-        const waitMs = options.stopWaitMs ?? STOP_WAIT_MS;
+        const waitMs = stopWaitMs();
         // Settled, not all: a Host that failed to stop is no reason to cut the wait short.
         const [dispatch, router] = await Promise.allSettled([
           Promise.race([dispatchStopped, sleep(waitMs, false, { ref: false })]),
@@ -1853,7 +1995,7 @@ export async function startService(options: ServiceOptions) {
       '等待恢复任务',
       async () => {
         if (!recoveryTask) return;
-        const waitMs = options.stopWaitMs ?? STOP_WAIT_MS;
+        const waitMs = stopWaitMs();
         const finished = await Promise.race([recoveryTask.then(() => true), sleep(waitMs, false, { ref: false })]);
         if (!finished) log(`恢复任务 ${waitMs} 毫秒内没有收尾，不再等`);
       },
@@ -2017,7 +2159,7 @@ export async function startService(options: ServiceOptions) {
         .finally(() => {
           recoveryTask = undefined;
         });
-    }, options.degradedRecoveryMs ?? DEGRADED_RECOVERY_MS);
+    }, options.degradedRecoveryMs ?? settings.get('service.degradedRecoveryMs'));
     recoveryTimer.unref();
     // §2.1: reminders that are due, results whose window has passed, the daily brief, and a
     // release the upgrade command checked that the ledger has not handled yet — read every round;
@@ -2043,11 +2185,11 @@ export async function startService(options: ServiceOptions) {
       } catch (err) {
         log(`主动推送这一轮没有做完：${String(err)}`);
       }
-    }, options.pushIntervalMs ?? PUSH_INTERVAL_MS);
+    }, options.pushIntervalMs ?? settings.get('service.pushTickMs'));
     pushTimer.unref();
     dueTimer = setInterval(() => {
       if (!recovering) dueScan();
-    }, options.dueIntervalMs ?? DUE_INTERVAL_MS);
+    }, options.dueIntervalMs ?? settings.get('service.dueTickMs'));
     dueTimer.unref();
     // Degraded mode and the recovery inventory hold this one too, inside retention.runOnce
     // (the same guard as the start-up pass): both halves of the cleanup write, and a write
@@ -2056,7 +2198,7 @@ export async function startService(options: ServiceOptions) {
     // goes now, not an hour from now.
     retentionPass();
     phase('启动循环');
-    retentionTimer = setInterval(retentionPass, options.retentionIntervalMs ?? RETENTION_INTERVAL_MS);
+    retentionTimer = setInterval(retentionPass, options.retentionIntervalMs ?? settings.get('service.retentionTickMs'));
     retentionTimer.unref();
     // Looked at once now, then whenever the interval the setting names has passed since the last
     // look — read on every tick, so a changed interval holds from the next second, not after the

@@ -1,0 +1,287 @@
+// Host-side orchestration runner for node-hosted Domain Leads (`placement_mode = 'machine'`).
+// - Ledger remains 100% on Host; only the executor turn runs on an online candidate node.
+// - Pool scheduling honors Prompt Cache affinity (`context.host_machine_uid`) and fails over
+//   to backup pool machines or honors `offline_policy` (`queue` vs `fallback_host`).
+// - Secrets (ephemeral turn MCP bearer token + optional account token) are delivered strictly
+//   over `POST /api/node/lead-turns/:turnId/credential`, never inside `NodeCommand`.
+import { setTimeout as sleep } from 'node:timers/promises';
+import { claudeAdapter } from '../adapters/claude.ts';
+import type {
+  NodeLeadTurnCredentialAnswer,
+  NodeLeadTurnStartResult,
+  NodeLeadTurnStatusResult,
+} from '../shared/node-protocol.ts';
+import { ulid } from './ids.ts';
+import { scopeKey } from './leads.ts';
+import type { Ledger, MachineRecord } from './ledger.ts';
+import type { LeadTurnAuth } from './lead-turn-auth.ts';
+import type { Nodes } from './nodes.ts';
+import type { RemoteLeadPlacement, RemoteLeadTurnRunner, RouterLaunch } from './session-host.ts';
+
+interface PendingTurnCredential {
+  machineId: string;
+  answer: NodeLeadTurnCredentialAnswer;
+}
+
+interface ActiveRemoteTurn {
+  turnId: string;
+  machineId: string;
+  cancelled: boolean;
+}
+
+export interface CreateRemoteLeadTurnsOptions {
+  ledger: Ledger;
+  nodes: Nodes;
+  leadTurnAuth: LeadTurnAuth;
+  toolNamesFor: (projectId: string, leadId: string) => string[];
+  resolveLaunch?: (projectId: string, leadId: string, machineId: string) => Promise<RouterLaunch>;
+  pollIntervalMs?: number;
+  commandTimeoutMs?: number;
+  log?: (line: string) => void;
+}
+
+const CLAUDE_CRED_ENV = claudeAdapter.credential!({}).variable;
+
+export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
+  const { ledger, nodes, leadTurnAuth } = options;
+  const log = options.log ?? ((line: string) => console.error(line));
+  const pollIntervalMs = Math.max(50, options.pollIntervalMs ?? 1000);
+  const pendingCredentials = new Map<string, PendingTurnCredential>();
+  const activeTurns = new Map<string, ActiveRemoteTurn>();
+
+  function resolvePoolMachines(poolRefs: readonly string[]): MachineRecord[] {
+    if (poolRefs.length === 0) return [];
+    const all = ledger.listMachines();
+    const resolved: MachineRecord[] = [];
+    const seen = new Set<string>();
+    for (const ref of poolRefs) {
+      const found = all.find((m) => m.id === ref || m.uid === ref);
+      if (!found || seen.has(found.id)) continue;
+      seen.add(found.id);
+      resolved.push(found);
+    }
+    return resolved;
+  }
+
+  function resolveCwdForMachine(projectId: string, leadId: string, machineUid: string): string | undefined {
+    const lead = ledger.findLead(leadId);
+    const sources = ledger.projectSources(projectId);
+    const preferred = lead?.default_source_id
+      ? sources.find((s) => s.id === lead.default_source_id)
+      : sources[0];
+    if (preferred?.kind === 'folder' && preferred.machine_uid === machineUid) {
+      return preferred.path;
+    }
+    const fallback = sources.find((s) => s.kind === 'folder' && s.machine_uid === machineUid);
+    return fallback?.kind === 'folder' ? fallback.path : undefined;
+  }
+
+  function shouldHandle(projectId: string, leadId: string): RemoteLeadPlacement {
+    const lead = ledger.findLead(leadId);
+    if (!lead || lead.placement_mode !== 'machine') return { mode: 'host' };
+
+    const poolRefs = lead.placement_machines;
+    const pool = resolvePoolMachines(poolRefs);
+    if (pool.length === 0) {
+      const reason = '未配置有效的候选托管机器';
+      return lead.offline_policy === 'fallback_host'
+        ? { mode: 'host', fallbackReason: reason }
+        : { mode: 'queue', reason };
+    }
+
+    const eligible = pool.filter((m) => nodes.connected(m.id) && nodes.supportsLeadTurns(m.id));
+    if (eligible.length > 0) {
+      // Prompt Cache affinity: prefer the machine already holding this lead's open context.
+      const openCtx = ledger.currentContext(projectId, leadId);
+      const sticky = openCtx?.host_machine_uid
+        ? eligible.find((m) => m.uid === openCtx.host_machine_uid)
+        : undefined;
+      const chosen = sticky ?? eligible[0]!;
+      return {
+        mode: 'machine',
+        machineId: chosen.id,
+        machineUid: chosen.uid,
+        localAccess: lead.local_access === 'controller' ? 'controller' : 'readonly',
+      };
+    }
+
+    const onlineWithoutCap = pool.filter((m) => nodes.connected(m.id));
+    const names = pool.map((m) => m.id).join('、');
+    const reason = onlineWithoutCap.length > 0
+      ? `托管机器（${onlineWithoutCap.map((m) => m.id).join('、')}）已在线，但节点客户端尚未升级到支持分管托管的版本`
+      : `托管机器（${names}）当前离线，上线后将自动续接`;
+    return lead.offline_policy === 'fallback_host'
+      ? { mode: 'host', fallbackReason: reason }
+      : { mode: 'queue', reason };
+  }
+
+  function credentialForTurn(turnId: string, machineId: string): NodeLeadTurnCredentialAnswer | null {
+    const entry = pendingCredentials.get(turnId);
+    if (!entry || entry.machineId !== machineId) return null;
+    return entry.answer;
+  }
+
+  async function stopTurn(projectId: string, leadId: string): Promise<void> {
+    const key = scopeKey(projectId, leadId);
+    const active = activeTurns.get(key);
+    leadTurnAuth.revokeScope(projectId, leadId);
+    if (!active) return;
+    active.cancelled = true;
+    pendingCredentials.delete(active.turnId);
+    try {
+      await nodes.send(active.machineId, { kind: 'lead_turn_stop', turn_id: active.turnId }, options.commandTimeoutMs ?? 10_000);
+    } catch (err) {
+      log(`停止机器 ${active.machineId} 上的分管回合 ${active.turnId} 未收到确认：${String(err)}`);
+    }
+  }
+
+  const runner: RemoteLeadTurnRunner = {
+    shouldHandle,
+    ...(options.resolveLaunch ? { resolveLaunch: options.resolveLaunch } : {}),
+    async runTurn(args) {
+      const turnId = ulid();
+      const key = scopeKey(args.projectId, args.leadId);
+      const messageIds = [args.message.id, ...args.attached.map((m) => m.id)];
+      const toolsToken = leadTurnAuth.issue({
+        turnId,
+        projectId: args.projectId,
+        leadId: args.leadId,
+        machineId: args.machineId,
+        machineUid: args.machineUid,
+        messageId: args.message.id,
+        messageIds,
+        contextId: args.context.id,
+        ttlMs: args.turnTimeoutMs,
+      });
+
+      const executor: 'claude' | 'codex' | 'gemini' =
+        args.spec.executor === 'codex' || args.spec.executor === 'gemini' ? args.spec.executor : 'claude';
+      const credAnswer: NodeLeadTurnCredentialAnswer = {
+        tools_token: toolsToken,
+        ...(args.spec.token
+          ? {
+            credential_env: executor === 'claude' ? CLAUDE_CRED_ENV : undefined,
+            credential_value: args.spec.token,
+          }
+          : {}),
+        ...(args.spec.baseUrl ? { base_url: args.spec.baseUrl } : {}),
+      };
+      pendingCredentials.set(turnId, { machineId: args.machineId, answer: credAnswer });
+
+      const active: ActiveRemoteTurn = { turnId, machineId: args.machineId, cancelled: false };
+      activeTurns.set(key, active);
+
+      try {
+        const cwd = resolveCwdForMachine(args.projectId, args.leadId, args.machineUid);
+        const startResult = await nodes.send(
+          args.machineId,
+          {
+            kind: 'lead_turn_start',
+            turn_id: turnId,
+            project_id: args.projectId,
+            lead_id: args.leadId,
+            executor,
+            local_access: args.localAccess,
+            system_prompt: args.prompt,
+            input_text: args.inputText,
+            ...(args.material?.text ? { material_text: args.material.text } : {}),
+            ...(args.context.session_ref ? { session_ref: args.context.session_ref } : {}),
+            marker: args.context.marker,
+            ...(cwd ? { cwd } : {}),
+            ...(args.spec.tier?.text ? { tier_text: args.spec.tier.text } : {}),
+            tools_names: options.toolNamesFor(args.projectId, args.leadId),
+            timeout_ms: args.turnTimeoutMs,
+          },
+          options.commandTimeoutMs ?? 30_000,
+        ) as NodeLeadTurnStartResult;
+
+        if (!startResult?.started) {
+          return {
+            ok: false,
+            replied: false,
+            error: startResult?.error ?? `机器 ${args.machineId} 拒绝启动分管回合`,
+          };
+        }
+
+        let lastDraft = '';
+        const deadline = Date.now() + Math.max(15_000, args.turnTimeoutMs + 15_000);
+        while (!active.cancelled && Date.now() < deadline) {
+          if (!nodes.connected(args.machineId)) {
+            return {
+              ok: false,
+              replied: false,
+              error: `托管机器 ${args.machineId} 在分管回合执行期间断联`,
+            };
+          }
+          let status: NodeLeadTurnStatusResult;
+          try {
+            status = await nodes.send(
+              args.machineId,
+              { kind: 'lead_turn_status', turn_id: turnId },
+              options.commandTimeoutMs ?? 15_000,
+            ) as NodeLeadTurnStatusResult;
+          } catch (err) {
+            return {
+              ok: false,
+              replied: false,
+              error: `查询机器 ${args.machineId} 分管回合状态失败：${err instanceof Error ? err.message : String(err)}`,
+            };
+          }
+
+          if (typeof status.draft === 'string' && status.draft !== lastDraft && status.draft.length >= lastDraft.length) {
+            lastDraft = status.draft;
+            args.onDraft(lastDraft);
+          }
+
+          if (status.state === 'completed') {
+            const finalText = status.final_text ?? lastDraft;
+            return {
+              ok: true,
+              replied: finalText.trim() !== '',
+              finalText,
+              ...(status.session_ref ? { sessionRef: status.session_ref } : {}),
+              ...(typeof status.context_tokens === 'number' ? { contextTokens: status.context_tokens } : {}),
+            };
+          }
+          if (status.state === 'interrupted') {
+            return {
+              ok: false,
+              replied: false,
+              interrupted: true,
+              error: status.error ?? '分管回合已中断',
+            };
+          }
+          if (status.state === 'failed' || status.state === 'missing') {
+            return {
+              ok: false,
+              replied: false,
+              error: status.error ?? (status.state === 'missing' ? '节点已丢失该分管回合状态（可能发生重启）' : '分管回合执行失败'),
+            };
+          }
+          await sleep(pollIntervalMs);
+        }
+
+        if (active.cancelled) {
+          return { ok: false, replied: false, interrupted: true, error: '分管回合已中断' };
+        }
+        void stopTurn(args.projectId, args.leadId);
+        return { ok: false, replied: false, error: '分管托管回合超时' };
+      } finally {
+        leadTurnAuth.revokeTurn(turnId);
+        pendingCredentials.delete(turnId);
+        if (activeTurns.get(key)?.turnId === turnId) activeTurns.delete(key);
+      }
+    },
+    stopTurn,
+  };
+
+  return {
+    runner,
+    shouldHandle,
+    credentialForTurn,
+    stopTurn,
+    activeCount: (): number => activeTurns.size,
+  };
+}
+
+export type RemoteLeadTurns = ReturnType<typeof createRemoteLeadTurns>;

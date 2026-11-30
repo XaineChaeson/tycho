@@ -5,7 +5,7 @@
 // the self-check, the service's own state, what a Run is doing now) is also read on a clock.
 import { api } from './api.ts';
 import type { ExecutorFleetStatus } from '@shared/executor-updates.ts';
-import type { AccountsAndMachines, Approval, ConfigProposalsPage, DoctorCheck, DotfilesBoundaryReport, HostUpdateStatus, ImGroupsPage, InboundPage, KnowledgeEntryPage, KnowledgePage, KnowledgeProposalPage, Overview, PendingJoin, Project, ProjectCollaborationPage, ProjectFileSummary, ProjectGroupsPage, Role, ServiceState, SettingsPage, Task, TaskPage, TriggersPage, WikiConsolePage } from './types.ts';
+import type { AccountsAndMachines, Approval, ConfigProposalsPage, DoctorCheck, DotfilesBoundaryReport, HostUpdateStatus, ImGroupsPage, InboundPage, KnowledgeEntryPage, KnowledgePage, KnowledgeProposalPage, Overview, PendingJoin, Project, ProjectCollaborationPage, ProjectFileSummary, ProjectGroupsPage, ProjectLead, Role, ServiceState, SettingsPage, Task, TaskPage, TriggersPage, WikiConsolePage } from './types.ts';
 
 // How often a read of what no event tells of is made again.
 export const POLL_MS = 15_000;
@@ -168,6 +168,14 @@ export const dotfilesBoundaryQuery = {
 export const projectCollaborationQuery = (projectId: string) => ({
   queryKey: [PAGE, 'project-collaboration', projectId],
   queryFn: () => api<ProjectCollaborationPage>(`/api/projects/${encodeURIComponent(projectId)}/collaboration`),
+});
+
+export const projectLeadsQuery = (projectId: string, includeRetired = false) => ({
+  queryKey: [PAGE, 'project-leads', projectId, includeRetired ? 'all' : 'live'],
+  queryFn: async (): Promise<ProjectLead[]> => (
+    await api<{ leads: ProjectLead[] }>(`/api/projects/${encodeURIComponent(projectId)}/leads${includeRetired ? '?include_retired=1' : ''}`)
+  ).leads,
+  refetchInterval: POLL_MS,
 });
 
 export const hostUpdateQuery = {

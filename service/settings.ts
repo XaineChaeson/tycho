@@ -16,6 +16,8 @@ const CLOCK_TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const MAX_PORT = 65_535;
 const MAX_TEXT_CHARS = 200;
 
+export type SettingVisibility = 'standard' | 'advanced' | 'internal';
+
 interface Described {
   group: string;
   title: string;
@@ -24,6 +26,9 @@ interface Described {
   restart?: boolean;
   // Low-level protocol/polling/buffer tuning hidden behind "Advanced" in Settings UI by default.
   advanced?: boolean;
+  // Three-tier visibility: 'standard' (top-level UI), 'advanced' (folded in UI),
+  // 'internal' (never rendered in Console UI; managed via `tycho config` CLI / ops API).
+  visibility?: SettingVisibility;
   // What an empty value stands for, for an item that can be left empty.
   empty?: string;
 }
@@ -648,6 +653,168 @@ export const SETTINGS = {
     help: '机器代码副本与主机已登记产物按任务结束时间清理，诊断正文按轮次结束时间清理；到期后无法补读诊断正文，但核心任务、回执、摘要与状态记录持续保留。',
     default: 7, min: 1, max: 3650,
   },
+  // ---- Phase 0 & Domain Leads: user-tunable advanced policy settings ----
+  'thread.warmTtlHours': {
+    group: RUNS, title: '线程暖窗口时长（小时）', type: 'integer', visibility: 'advanced',
+    help: '任务完成后保留可续接热会话的默认时长（小时）；超时后自动归档（已置顶线程除外）。修改后立即生效。',
+    default: 36, min: 1, max: 720,
+  },
+  'decision.defaultTimeoutMinutes': {
+    group: ROUTER, title: '决策默认自动推进时长（分钟）', type: 'integer', visibility: 'advanced',
+    help: '负责人或分管负责人发起 default_timeout 决策且未显式指定超时分钟数时的默认倒计时。对之后新发起的决策生效。',
+    default: 30, min: 5, max: 720,
+  },
+  'lead.dormantAfterDays': {
+    group: ROUTER, title: '分管负责人默认休眠天数', type: 'integer', visibility: 'advanced',
+    help: '活跃的分管负责人超过这么多天无新消息或任务活动且无未结案任务时，自动转为休眠状态（置顶分管除外）。下一次巡检生效。',
+    default: 14, min: 1, max: 365,
+  },
+  // ---- Phase 0 internal engineering & policy settings (CLI / ops API only; never rendered in Console UI) ----
+  'lead.softMaxActive': {
+    group: ROUTER, title: '单项目活跃分管负责人软上限', type: 'integer', visibility: 'internal',
+    help: '单个项目活跃分管数达到此上限后，项目负责人调用 ensure_lead 申请新建分管将自动升级为阻塞审批，需主人拍板。',
+    default: 5, min: 1, max: 50,
+  },
+  'context.receiptSummaryMaxChars': {
+    group: ROUTER, title: '回执摘要注入上限（字符）', type: 'integer', visibility: 'internal',
+    help: 'Worker 结算唤醒负责人或分管负责人时，内部回执摘要正文的最大字符数；超出部分自动截断并附带完整报告读取指针。',
+    default: 1200, min: 200, max: 20_000,
+  },
+  'context.leadSummaryMaxChars': {
+    group: ROUTER, title: '分管回执摘要上限（字符）', type: 'integer', visibility: 'internal',
+    help: '分管负责人向项目总负责人汇报里程碑或阻塞时，回执正文的最大字符数；超出部分自动截断并附带详情查询指引。',
+    default: 1200, min: 200, max: 20_000,
+  },
+  'router.openRequestsPage': {
+    group: ROUTER, title: '未闭合请求单页条数', type: 'integer', visibility: 'internal',
+    help: 'list_open_requests / list_unverified_requests 及恢复材料单页读取的主人请求条数。',
+    default: 50, min: 5, max: 500,
+  },
+  'router.materialRecentResumableLimit': {
+    group: ROUTER, title: '恢复摘要近期可续接线程上限', type: 'integer', visibility: 'internal',
+    help: '负责人新上下文恢复摘要中最多内联列出的近期可续接线程数。',
+    default: 8, min: 0, max: 100,
+  },
+  'router.internalEventsPerTurnMax': {
+    group: ROUTER, title: '单回合合并内部事件上限', type: 'integer', visibility: 'internal',
+    help: '同一会话作用域连续排队的多条内部事件在单回合内最多合并交付的条数。',
+    default: 10, min: 1, max: 100,
+  },
+  'router.controlTimeoutMs': {
+    group: ROUTER, title: '负责人控制请求超时', type: 'duration', unit: 'seconds', visibility: 'internal',
+    help: '向负责人进程发送内部控制指令后等待确认的超时时长。',
+    default: 10 * SECOND_MS, min: SECOND_MS, max: 5 * MINUTE_MS,
+  },
+  'router.toolDrainMs': {
+    group: ROUTER, title: '负责人工具调用收尾超时', type: 'duration', unit: 'seconds', visibility: 'internal',
+    help: '负责人回合结束前等待在途工具调用落账收尾的最大时长。',
+    default: 10 * SECOND_MS, min: SECOND_MS, max: 5 * MINUTE_MS,
+  },
+  'router.stopGraceMs': {
+    group: ROUTER, title: '负责人停机收尾宽限时长', type: 'duration', unit: 'seconds', visibility: 'internal',
+    help: '服务停止时等待各负责人驱动进程清理退出的宽限时长。',
+    default: 3 * SECOND_MS, min: SECOND_MS, max: MINUTE_MS,
+  },
+  'knowledge.workaroundStaleDays': {
+    group: KNOWLEDGE, title: '临时规避知识复核周期（天）', type: 'integer', visibility: 'internal',
+    help: '临时规避类知识发布满这么多天未复核时，在目录中自动标注待复核提醒。',
+    default: 7, min: 1, max: 365,
+  },
+  'knowledge.catalogTriggerMaxChars': {
+    group: KNOWLEDGE, title: '知识目录触发语截断长度', type: 'integer', visibility: 'internal',
+    help: '按需知识与技能目录行中触发条件说明的最大字符数。',
+    default: 120, min: 40, max: 1000,
+  },
+  'retention.ephemeralFileDays': {
+    group: RETENTION, title: '临时项目文件保留天数', type: 'integer', visibility: 'internal',
+    help: '对话中临时上传且未持久化的项目附件文件保留天数，超期自动清理。',
+    default: 7, min: 1, max: 365,
+  },
+  'review.maxTotalKb': {
+    group: RUNS, title: '审阅随轮文件总大小上限（KiB）', type: 'integer', visibility: 'internal',
+    help: '自动随审阅轮次快照交付的登记文本文件合计大小上限（KiB）。',
+    default: 512, min: 32, max: 16_384,
+  },
+  'review.maxFiles': {
+    group: RUNS, title: '审阅随轮文件数量上限', type: 'integer', visibility: 'internal',
+    help: '自动随审阅轮次快照交付的登记文件数量上限。',
+    default: 64, min: 1, max: 500,
+  },
+  'dispatch.maxProjectFiles': {
+    group: RUNS, title: '单任务附带项目文件数上限', type: 'integer', visibility: 'internal',
+    help: '创建或续接任务时最多允许随快照附带的项目文件个数。',
+    default: 20, min: 1, max: 200,
+  },
+  'dispatch.maxProjectFilesMb': {
+    group: RUNS, title: '单任务附带项目文件总大小上限（MiB）', type: 'integer', visibility: 'internal',
+    help: '创建或续接任务时随快照附带的项目文件总大小上限（MiB）。',
+    default: 10, min: 1, max: 512,
+  },
+  'node.retireRetryMs': {
+    group: MACHINES, title: '临时节点退役重试间隔', type: 'duration', unit: 'seconds', visibility: 'internal',
+    help: '任务派生临时机器在收到退出指令后仍未离线的重试间隔。',
+    default: 60 * SECOND_MS, min: 5 * SECOND_MS, max: HOUR_MS,
+  },
+  'im.groupContextRingMax': {
+    group: IM, title: '群聊上下文环形缓冲上限', type: 'integer', visibility: 'internal',
+    help: '每个绑定群聊在账本中保留的最近消息条数上限。',
+    default: 200, min: 20, max: 5000,
+  },
+  'updates.upstreamTtlHours': {
+    group: MACHINES, title: '上游版本缓存时长（小时）', type: 'integer', visibility: 'internal',
+    help: '执行器上游最新版本号在内存中的缓存有效期（小时）。',
+    default: 6, min: 1, max: 168,
+  },
+  'updates.schedulerTickMinutes': {
+    group: MACHINES, title: '执行器自动更新巡检周期（分钟）', type: 'integer', visibility: 'internal',
+    help: '执行器自动更新后台巡检间隔（分钟），下一次巡检或重启生效。',
+    default: 15, min: 1, max: 1440,
+  },
+  'updates.nodeTimeoutMs': {
+    group: MACHINES, title: '节点执行器更新超时', type: 'duration', unit: 'seconds', visibility: 'internal',
+    help: '向节点下发执行器升级命令的单次超时时长。',
+    default: 300 * SECOND_MS, min: 30 * SECOND_MS, max: 30 * MINUTE_MS,
+  },
+  'service.stopWaitMs': {
+    group: SERVICE, title: '服务停机组件等待时长', type: 'duration', unit: 'seconds', visibility: 'internal',
+    help: '服务停止时等待备份、派发与恢复任务收尾的最长时长。',
+    default: 20 * SECOND_MS, min: SECOND_MS, max: 5 * MINUTE_MS,
+  },
+  'service.degradedRecoveryMs': {
+    group: SERVICE, title: '降级恢复重试间隔', type: 'duration', unit: 'seconds', visibility: 'internal',
+    help: '账本进入降级模式后后台尝试恢复的重试间隔。重启服务后生效。',
+    default: 30 * SECOND_MS, min: SECOND_MS, max: 10 * MINUTE_MS,
+  },
+  'service.pushTickMs': {
+    group: SERVICE, title: '主动推送扫描周期', type: 'duration', unit: 'seconds', visibility: 'internal',
+    help: '后台扫描待办提醒、合并成果通知和每日简报的周期。重启服务后生效。',
+    default: 60 * SECOND_MS, min: 5 * SECOND_MS, max: HOUR_MS,
+  },
+  'service.dueTickMs': {
+    group: SERVICE, title: '到期任务与触发器扫描周期', type: 'duration', unit: 'seconds', visibility: 'internal',
+    help: '后台扫描定时触发器、唤醒任务与超时自动推进决策的周期。重启服务后生效。',
+    default: 5 * SECOND_MS, min: SECOND_MS, max: 5 * MINUTE_MS,
+  },
+  'service.retentionTickMs': {
+    group: SERVICE, title: '保留期与休眠清理巡检周期', type: 'duration', unit: 'minutes', visibility: 'internal',
+    help: '后台清理过期待删产物、临时文件及休眠分管负责人的巡检周期。重启服务后生效。',
+    default: 60 * MINUTE_MS, min: MINUTE_MS, max: DAY_MS,
+  },
+  'auth.ephemeralTokenTtlMs': {
+    group: SERVICE, title: '临时执行器令牌默认有效期', type: 'duration', unit: 'hours', visibility: 'internal',
+    help: 'Worker 知识 MCP 与节点分管回合临时令牌的默认基础有效期。',
+    default: 4 * HOUR_MS, min: 5 * MINUTE_MS, max: DAY_MS,
+  },
+  'auth.ephemeralTokenGraceMs': {
+    group: SERVICE, title: '临时执行器令牌宽限时长', type: 'duration', unit: 'minutes', visibility: 'internal',
+    help: '在任务或回合预计时长之外追加的临时令牌收尾宽限时长。',
+    default: 15 * MINUTE_MS, min: MINUTE_MS, max: 2 * HOUR_MS,
+  },
+  'work.recentEndedPreviewLimit': {
+    group: RUNS, title: '近期已结束工作预览条数', type: 'integer', visibility: 'internal',
+    help: '任务列表默认快照在每个项目下附带的最近已结束工作条数。',
+    default: 8, min: 1, max: 100,
+  },
 } as const satisfies Record<string, Definition>;
 
 export type SettingKey = keyof typeof SETTINGS;
@@ -705,7 +872,14 @@ const ESSENTIAL_SETTING_KEYS: ReadonlySet<SettingKey> = new Set<SettingKey>([
   'retention.endedDays',
 ]);
 
-interface SettingEntry {
+export function settingVisibility(key: SettingKey): SettingVisibility {
+  const definition: Definition = SETTINGS[key];
+  if (definition.visibility !== undefined) return definition.visibility;
+  if (definition.advanced === true || !ESSENTIAL_SETTING_KEYS.has(key)) return 'advanced';
+  return 'standard';
+}
+
+export interface SettingEntry {
   key: SettingKey;
   group: string;
   title: string;
@@ -720,6 +894,7 @@ interface SettingEntry {
   empty?: string;
   restart: boolean;
   advanced: boolean;
+  visibility: SettingVisibility;
   value: SettingScalar;
   // The ledger holds a value for this key, whether or not this version accepts it.
   stored: boolean;
@@ -895,17 +1070,24 @@ export function createSettings({ ledger, checks = {}, derived = {}, log = (line)
       commit(key, SETTINGS[key].default, false, ctx);
     },
 
-    list(): SettingEntry[] {
+    list({ includeInternal = false }: { includeInternal?: boolean } = {}): SettingEntry[] {
       const changes = new Map(ledger.lastTunableChanges().map((change) => [change.key, change]));
-      return entries().map(([key, { group, title, help, type, restart = false, advanced, default: fallback, ...rest }]) => ({
-        key, group, title, help, type, ...rest, default: fallback, restart,
-        advanced: advanced ?? !ESSENTIAL_SETTING_KEYS.has(key),
-        value: current(key),
-        stored: isStored(key),
-        overridden: isOverridden(key),
-        updated_at: changes.get(key)?.at ?? null,
-        updated_by: changes.get(key)?.actor ?? null,
-      }));
+      const result: SettingEntry[] = [];
+      for (const [key, { group, title, help, type, restart = false, advanced: _adv, visibility: _vis, default: fallback, ...rest }] of entries()) {
+        const visibility = settingVisibility(key);
+        if (!includeInternal && visibility === 'internal') continue;
+        result.push({
+          key, group, title, help, type, ...rest, default: fallback, restart,
+          visibility,
+          advanced: visibility !== 'standard',
+          value: current(key),
+          stored: isStored(key),
+          overridden: isOverridden(key),
+          updated_at: changes.get(key)?.at ?? null,
+          updated_by: changes.get(key)?.actor ?? null,
+        });
+      }
+      return result;
     },
 
     subscribe(listener: (key: SettingKey) => void): () => void {

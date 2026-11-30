@@ -151,6 +151,8 @@ interface Online {
   // A fact about the client that is here now, read from its last poll: an old client never
   // says it, and that machine's copies are left where they are.
   dropsTaskCode: boolean;
+  // Additive Phase 2 capability: whether this client supports node-hosted Domain Lead turns.
+  leadTurns: boolean;
   // The connection that said so, as above.
   poll: symbol;
 }
@@ -567,6 +569,9 @@ export function createNodes(options: NodeOptions) {
   const releases = new Map<string, NodeReleaseHeld>();
   // Set once, after the Runner exists: what to do when a machine that was away comes back.
   let reclaimed: ((machineId: string, runs: NodeRunSummary[]) => void) | undefined;
+  // Optional hooks called when a machine drops its poll connection or explicitly leaves
+  // (e.g. millisecond revocation of ephemeral node-hosted lead turn MCP tokens).
+  const disconnectHandlers: ((machineId: string) => void)[] = [];
   // Set once, after the sign-ins exist: who hears what a machine says about its sign-ins.
   let signInsHeard: ((machineId: string, entries: NodeSignIn[]) => void) | undefined;
   // Set once, after the models catalog exists: who hears what a machine reports of its executors.
@@ -944,7 +949,7 @@ export function createNodes(options: NodeOptions) {
   // (§4.2, §8.2).
   function notDelivered(delivery: Delivery, why: string): void {
     delivery.handedOut = false;
-    if (delivery.command.kind === 'start') {
+    if (delivery.command.kind === 'start' || delivery.command.kind === 'lead_turn_start') {
       pending.delete(delivery.command.id);
       clearTimeout(delivery.timer);
       delivery.reject(new NodeCommandTimeout(
@@ -963,9 +968,22 @@ export function createNodes(options: NodeOptions) {
   // that is killed, restarted or cut off is one whose next poll is a machine coming back
   // (nodes.md §4.4). The judgement about its Runs is the Runner's, from the calls that now
   // fail at once rather than waiting out a command timeout.
+  function notifyDisconnected(machineId: string): void {
+    for (const handler of disconnectHandlers) {
+      try {
+        handler(machineId);
+      } catch (err) {
+        log(`通知机器 ${machineId} 离线钩子出错：${String(err)}`);
+      }
+    }
+  }
+
   function connectionGone(machineId: string, holder: Waiting): void {
     if (waiting.get(machineId) === holder) finishWaiting(machineId, null);
-    if (holder.poll !== undefined && online.get(machineId)?.poll === holder.poll) online.delete(machineId);
+    if (holder.poll !== undefined && online.get(machineId)?.poll === holder.poll) {
+      online.delete(machineId);
+      notifyDisconnected(machineId);
+    }
     const command = holder.handed;
     if (!command) return;
     holder.handed = null;
@@ -1087,6 +1105,10 @@ export function createNodes(options: NodeOptions) {
       reclaimed = handler;
     },
 
+    onDisconnect(handler: (machineId: string) => void): void {
+      disconnectHandlers.push(handler);
+    },
+
     // A token's machine, or undefined. Every poll, report and snapshot asks this: a
     // machine the owner removed answers 401 from its very next request.
     authenticate(token: string | undefined): MachineRecord | undefined {
@@ -1100,7 +1122,7 @@ export function createNodes(options: NodeOptions) {
     // begins, so the machine can be told how long to wait.
     poll(
       machineId: string,
-      asked: { runs: NodeRunSummary[]; facts: JoinFacts; cursor?: string | null; executors?: unknown; entry?: unknown; skills?: unknown; sign_ins?: unknown; drops_task_code?: unknown; bounded_output?:unknown; output?:unknown; output_ready?:boolean; service_manager?:unknown },
+      asked: { runs: NodeRunSummary[]; facts: JoinFacts; cursor?: string | null; executors?: unknown; entry?: unknown; skills?: unknown; sign_ins?: unknown; drops_task_code?: unknown; capabilities?: unknown; bounded_output?:unknown; output?:unknown; output_ready?:boolean; service_manager?:unknown },
       signal?: AbortSignal,
       onHold?: (holdMs: number) => void,
     ): Promise<NodeCommand | null> {
@@ -1123,7 +1145,9 @@ export function createNodes(options: NodeOptions) {
         else serviceManagers.delete(machineId);
       }
       const poll = Symbol('poll');
-      online.set(machineId, { boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, ...(executors === undefined ? {} : { executors }), ...(entry === undefined ? {} : { entry }), ...(skills === undefined ? {} : { skills }) });
+      const leadTurns = typeof asked.capabilities === 'object' && asked.capabilities !== null
+        && (asked.capabilities as { lead_turns?: unknown }).lead_turns === true;
+      online.set(machineId, { boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, ...(executors === undefined ? {} : { executors }), ...(entry === undefined ? {} : { entry }), ...(skills === undefined ? {} : { skills }) });
       noteSeen(machineId, at);
       if (fresh !== undefined) remember(machineId, fresh);
       // What it says about the sign-ins it runs: an entry out of shape is dropped and said, and
@@ -1212,6 +1236,7 @@ export function createNodes(options: NodeOptions) {
       online.delete(machineId);
       releases.delete(machineId);
       serviceManagers.delete(machineId);
+      notifyDisconnected(machineId);
       // Nothing is thrown away: the host asks about state rather than resending, and a
       // command already in flight is the caller's to time out.
       log(`机器 ${machineId} 自己注销了`);
@@ -1299,6 +1324,8 @@ export function createNodes(options: NodeOptions) {
     // Whether the client that is here now said it can drop a Task's code copy. False for a
     // client from before that command, and for a machine that is not here: its copies stay.
     reportedDropTaskCode: (machineId: string): boolean => online.get(machineId)?.dropsTaskCode === true,
+    // Whether the connected client advertised Phase 2 node-hosted Domain Lead turn support.
+    supportsLeadTurns: (machineId: string): boolean => connected(machineId) && online.get(machineId)?.leadTurns === true,
 
     // Make this machine look at its own executors now and answer (nodes.md §1.2, §11 step 5).
     // The command carries nothing: the machine's own closed set decides what runs there. The

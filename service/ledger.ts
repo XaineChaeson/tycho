@@ -45,6 +45,8 @@ import { DISPATCH_SLOTS_SETTING_KEY, effectiveRouteOfLogin, normalizeDispatchSlo
 import { EXECUTOR_AUTO_UPDATE_SETTING_KEY, normalizeExecutorAutoUpdatePolicy, parseExecutorAutoUpdatePolicy, type ExecutorAutoUpdatePolicy } from '../shared/executor-updates.ts';
 import { knowledgeRoleRefusal } from './roles.ts';
 import { createMessages } from './messages.ts';
+import { createLeads, parseScopeKey, scopeKey, type CreateLeadInput, type LeadLocalAccess, type LeadOfflinePolicy, type LeadPlacementMode, type LeadState, type ProjectLeadView, type RetireLeadInput, type RouterScope, type UpdateLeadInput } from './leads.ts';
+export { parseScopeKey, scopeKey, type CreateLeadInput, type LeadLocalAccess, type LeadOfflinePolicy, type LeadPlacementMode, type LeadState, type ProjectLeadView, type RetireLeadInput, type RouterScope, type UpdateLeadInput };
 import { createRouterCalls } from './router-calls.ts';
 import { createHistoryEvidence } from './history-evidence.ts';
 import { FINAL_MESSAGE_REF, finalMessageDelivery, hasFinalMessageReport, reportBinding } from '../shared/report.ts';
@@ -181,7 +183,6 @@ interface ImGroupBindingRow {
 }
 
 const IM_GROUP_BINDING_SELECT = `SELECT b.*, p.name AS project_name FROM im_group_binding b JOIN project p ON p.id = b.project_id`;
-const IM_GROUP_CONTEXT_RING_MAX = 200;
 
 function imGroupBindingView(row: ImGroupBindingRow): ImGroupBindingView {
   return {
@@ -303,13 +304,14 @@ export interface TaskRow {
   closed_at: string | null;
   thread_pinned?: number;
   thread_archived_at?: string | null;
+  lead_id?: string | null;
 }
 
 export type ThreadLifecycle = 'active' | 'pinned' | 'warm' | 'archived';
 
-// A completed thread stays warm (hot prompt/session cache, worth continuing) for 36 hours
-// after completion unless explicitly concluded/archived, integrated, or pinned by the owner.
-export const WARM_THREAD_TTL_MS = 36 * 60 * 60 * 1000;
+// A completed thread stays warm (hot prompt/session cache, worth continuing) for `thread.warmTtlHours`
+// (default 36 hours) after completion unless explicitly concluded/archived, integrated, or pinned by the owner.
+export const WARM_THREAD_TTL_MS = SETTINGS['thread.warmTtlHours'].default * 60 * 60 * 1000;
 
 export function threadLifecycleOf(
   task: {
@@ -321,6 +323,7 @@ export function threadLifecycleOf(
   },
   resumable: boolean,
   nowMs: number = Date.now(),
+  warmTtlMs: number = WARM_THREAD_TTL_MS,
 ): ThreadLifecycle {
   if (task.state !== 'done' && task.state !== 'abandoned') return 'active';
   if (task.state === 'abandoned') return 'archived';
@@ -331,7 +334,7 @@ export function threadLifecycleOf(
   if (!refAt) return 'archived';
   const closedMs = Date.parse(refAt);
   if (Number.isNaN(closedMs)) return 'archived';
-  return closedMs >= nowMs - WARM_THREAD_TTL_MS ? 'warm' : 'archived';
+  return closedMs >= nowMs - warmTtlMs ? 'warm' : 'archived';
 }
 
 interface TierOverride {
@@ -771,6 +774,8 @@ export interface DecisionOptions {
 export interface ProjectDecisionInput extends DecisionOptions {
   title?: string;
   questions: Question[];
+  leadId?: string | null;
+  action?: Record<string, unknown> | null;
 }
 
 export interface ProjectDecisionResult {
@@ -780,9 +785,9 @@ export interface ProjectDecisionResult {
 }
 
 const DECISION_MODES: readonly DecisionMode[] = ['blocking', 'default_timeout', 'advisory'];
-const DEFAULT_AUTO_PROCEED_MINUTES = 30;
-const MIN_AUTO_PROCEED_MINUTES = 5;
-const MAX_AUTO_PROCEED_MINUTES = 720;
+const DEFAULT_AUTO_PROCEED_MINUTES = SETTINGS['decision.defaultTimeoutMinutes'].default;
+const MIN_AUTO_PROCEED_MINUTES = SETTINGS['decision.defaultTimeoutMinutes'].min;
+const MAX_AUTO_PROCEED_MINUTES = SETTINGS['decision.defaultTimeoutMinutes'].max;
 const MAX_NEXT_STEP_LENGTH = 300;
 
 function parseNextStep(value: unknown): string | null {
@@ -822,8 +827,8 @@ function resolveDefaultAnswers(questions: readonly Question[], supplied?: readon
   return resolved;
 }
 
-function parseAutoProceedMinutes(value: unknown): number {
-  if (value === undefined || value === null) return DEFAULT_AUTO_PROCEED_MINUTES;
+function parseAutoProceedMinutes(value: unknown, fallback: number = DEFAULT_AUTO_PROCEED_MINUTES): number {
+  if (value === undefined || value === null) return fallback;
   const n = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(n) || n < MIN_AUTO_PROCEED_MINUTES || n > MAX_AUTO_PROCEED_MINUTES) {
     throw new InputError(`超时自动推进分钟数需在 ${MIN_AUTO_PROCEED_MINUTES} 到 ${MAX_AUTO_PROCEED_MINUTES} 之间`);
@@ -867,6 +872,53 @@ export interface Receipt {
   ask?: unknown;
   later?: unknown;
   [key: string]: unknown;
+}
+
+export interface CompressedSummary {
+  text: string;
+  truncated: boolean;
+  original_chars: number;
+}
+
+// Bounds prose summaries injected into upstream Router / Domain Lead contexts so long
+// Worker reports or verbose milestone updates never cause Context Rot. Full text always
+// stays in `run.receipt_json` / `run_report` / `project_file` and is readable on demand.
+export function compressUpstreamText(text: string, maxChars: number, hintTool = 'get_run_report'): CompressedSummary {
+  const limit = Math.max(100, Math.floor(maxChars));
+  const original = text.length;
+  if (original <= limit) return { text, truncated: false, original_chars: original };
+  const suffix = `…（已截断，原文共 ${original} 字符，完整正文请用 ${hintTool} 读取）`;
+  const keep = Math.max(40, limit - suffix.length);
+  return {
+    text: `${text.slice(0, keep).trimEnd()}${suffix}`,
+    truncated: true,
+    original_chars: original,
+  };
+}
+
+const PRESERVED_RECEIPT_KEYS = new Set(['status', 'pr', 'branch', 'commit', 'head', 'base', 'tag', 'version', 'report_ref']);
+
+export function compressReceiptForWakeup(receipt: Receipt | null, runId: string, maxChars: number): Receipt | null {
+  if (receipt === null) return null;
+  const limit = Math.max(100, Math.floor(maxChars));
+  let anyTruncated = false;
+  let summaryOriginalChars: number | undefined;
+  const out: Receipt = {};
+  for (const [key, value] of Object.entries(receipt)) {
+    if (typeof value === 'string' && !PRESERVED_RECEIPT_KEYS.has(key) && value.length > limit) {
+      const compressed = compressUpstreamText(value, limit, 'get_run_report');
+      out[key] = compressed.text;
+      anyTruncated = true;
+      if (key === 'summary') summaryOriginalChars = compressed.original_chars;
+    } else {
+      out[key] = value;
+    }
+  }
+  if (!anyTruncated) return receipt;
+  out.summary_truncated = true;
+  if (summaryOriginalChars !== undefined) out.summary_original_chars = summaryOriginalChars;
+  if (out.report_ref === undefined) out.report_ref = { run_id: runId, tool: 'get_run_report' };
+  return out;
 }
 
 export interface SettleOptions {
@@ -1316,10 +1368,17 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     taken: (message) => {
       if (message.channel === TRIGGER_CHANNEL && message.project_id !== null) triggers.queueTaken(message.project_id);
     },
+    internalEventsPerTurnMax: () => tuned('router.internalEventsPerTurnMax'),
+    touchLead: (leadId, at, ctx) => leads.touchLeadActivity(leadId, at, ctx),
+  });
+  const leads = createLeads(db, write, {
+    tuned,
+    closeScopeContext: (projectId, leadId, reason, ctx) => messages.closeScopeContext(projectId, leadId, reason, ctx),
   });
   const triggers = createTriggers(db, write, {
     policy: options.triggerPolicy ?? (() => DEFAULT_TRIGGER_POLICY),
     notify: (kind, payload) => enqueueNotification(NOTICE_CHANNEL, kind, payload),
+    touchLead: (leadId, at, ctx) => leads.touchLeadActivity(leadId, at, ctx),
   });
   const frontDesk = createFrontDesk(db, write, {
     enqueue: (kind, payload, channel) => enqueueNotification(channel, kind, payload),
@@ -1825,8 +1884,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // the step's own (requireLandable, releaseGate) and apply to the owner's entries as well.
   function requireGrantOf(task: TaskRow, grant: GrantId, ctx: Ctx): void {
     if (ctx.actor !== 'router') return;
-    const row = task.project_id === null ? undefined : db.get<{ grants_json: string }>('SELECT grants_json FROM project WHERE id = ?', task.project_id);
-    if (row === undefined || !grantsOf(row.grants_json).includes(grant)) throw new InputError(notGrantedText(grant));
+    if (task.project_id === null) throw new InputError(notGrantedText(grant));
+    const effective = api.effectiveProjectGrants(task.project_id, task.lead_id ?? null);
+    if (!effective.includes(grant)) throw new InputError(notGrantedText(grant));
     if (grant === 'release') requireState(task, ['done'], GRANTS[grant].label + '（先验收）');
   }
 
@@ -1971,7 +2031,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       if (!defaults) {
         throw new InputError('超时自动推进（default_timeout）模式必须为每题提供 default_answers 或标注 recommend 推荐项');
       }
-      const minutes = parseAutoProceedMinutes(decisionOpts.autoProceedAfterMinutes);
+      const minutes = parseAutoProceedMinutes(decisionOpts.autoProceedAfterMinutes, tuned('decision.defaultTimeoutMinutes'));
       defaultAnswersJson = JSON.stringify(defaults);
       autoProceedAt = new Date(Date.now() + minutes * 60_000).toISOString();
     }
@@ -1981,8 +2041,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     db.run(
       `INSERT INTO approval (
          id, created_at, task_id, project_id, title, run_id, task_revision,
-         questions_json, state, mode, default_answers_json, auto_proceed_at, next_step, review_task_id
-       ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`,
+         questions_json, state, mode, default_answers_json, auto_proceed_at, next_step, review_task_id, lead_id
+       ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)`,
       id,
       nowIso(),
       task.id,
@@ -1995,6 +2055,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       autoProceedAt,
       nextStep,
       reviewTaskId,
+      task.lead_id ?? null,
     );
     enqueueNotification(NOTICE_CHANNEL, 'approval', {
       external_id: `approval:${id}`,
@@ -2629,7 +2690,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // row hold a Task, how long a login rests on a used-up quota, when to curate): this ledger
   // holds them, so it reads them here, in the transaction that applies them, by the settings'
   // own rule of what is in force.
-  const tuned = <K extends SettingKey>(key: K): SettingValue<K> => inForce(readSetting<Record<string, unknown>>('tunables', {}), key);
+  function tuned<K extends SettingKey>(key: K): SettingValue<K> {
+    return inForce(readSetting<Record<string, unknown>>('tunables', {}), key);
+  }
 
   // The ledger's one judgement of "this work ended long enough ago for what it left on disk to
   // go" (docs/design/phase1-design.md "已结束的工作"): a Run belongs to the top-level work its
@@ -2980,13 +3043,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     actor: string,
     summary: string,
     detail: Record<string, unknown>,
-    options: { quiet?: boolean } = {},
+    options: { quiet?: boolean; leadId?: string | null } = {},
   ): string {
     const at = nowIso();
     const id = ulid();
+    const leadId = options.leadId ?? null;
     db.run(
-      `INSERT INTO message (id, created_at, channel, external_id, direction, actor, text, state, at, project_id, basis, task_id)
-       VALUES (?, ?, 'internal', ?, 'in', ?, ?, ?, ?, ?, 'object', NULL)`,
+      `INSERT INTO message (id, created_at, channel, external_id, direction, actor, text, state, at, project_id, basis, task_id, lead_id)
+       VALUES (?, ?, 'internal', ?, 'in', ?, ?, ?, ?, ?, 'object', NULL, ?)`,
       id,
       at,
       externalId,
@@ -2995,7 +3059,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       options.quiet === true ? 'ignored' : 'received',
       at,
       projectId,
+      leadId,
     );
+    if (leadId !== null && options.quiet !== true) {
+      leads.touchLeadActivity(leadId, at, { actor });
+    }
     return id;
   }
 
@@ -3008,7 +3076,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   ): string {
     const at = nowIso();
     const id = ulid();
-    const projectId = db.get<{ project_id: string | null }>('SELECT project_id FROM task WHERE id = ?', detail.task_id)?.project_id ?? null;
+    const taskMeta = db.get<{ project_id: string | null; lead_id: string | null }>('SELECT project_id, lead_id FROM task WHERE id = ?', detail.task_id);
+    const projectId = taskMeta?.project_id ?? null;
+    const leadId = taskMeta?.lead_id ?? null;
     const run = typeof detail.run_id === 'string' ? loadRun(detail.run_id) : undefined;
     const names = (value: unknown): unknown => {
       if (Array.isArray(value)) return value.map(names);
@@ -3020,8 +3090,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       ]));
     };
     db.run(
-      `INSERT INTO message (id, created_at, channel, external_id, direction, actor, text, state, at, project_id, basis, task_id)
-       VALUES (?, ?, 'internal', ?, 'in', ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO message (id, created_at, channel, external_id, direction, actor, text, state, at, project_id, basis, task_id, lead_id)
+       VALUES (?, ?, 'internal', ?, 'in', ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       at,
       externalId,
@@ -3032,7 +3102,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       projectId,
       projectId === null ? null : 'object',
       detail.task_id,
+      leadId,
     );
+    if (projectId !== null && leadId !== null && options.quiet !== true) {
+      leads.touchLeadActivity(leadId, at, { actor });
+    }
     return id;
   }
 
@@ -3132,12 +3206,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // A refused login is not one of them: it waits for the owner.
     const quiet = task.state === 'queued'
       && (result.exit_kind === 'quota' || result.exit_kind === 'lost' || result.refused !== undefined);
+    const compressedReceipt = compressReceiptForWakeup(result.receipt, run.id, tuned('context.receiptSummaryMaxChars'));
     return tellRouter(externalId, RUNNER.actor, `${summary}${note}`, {
       task_id: task.id,
       run_id: run.id,
       task_state: task.state,
       task_reason: task.reason,
       ...result,
+      receipt: compressedReceipt,
     }, { quiet });
   }
 
@@ -3600,6 +3676,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       db.run('DELETE FROM cross_project_ref WHERE source_project_id = ? OR target_project_id = ?', projectId, projectId);
       db.run('DELETE FROM task_contract WHERE project_id = ?', projectId);
       if (taskIds.length > 0) db.run(`DELETE FROM task WHERE id IN (${marks(taskIds)})`, ...taskIds);
+      db.run('DELETE FROM project_lead WHERE project_id = ?', projectId);
       db.run('DELETE FROM project WHERE id = ?', projectId);
       const registry = readSkillRegistry();
       let registryChanged = false;
@@ -3730,9 +3807,170 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
     ...messages,
+    ...leads,
     ...knowledge,
     wiki,
     collaboration,
+
+    // Effective grants for a project or a domain lead (narrowed override when configured).
+    effectiveProjectGrants(projectId: string, leadId?: string | null): GrantId[] {
+      const project = messages.getProject(projectId);
+      const base = grantsOf(project.grants_json);
+      if (!leadId) return base;
+      const lead = leads.findLead(leadId);
+      if (!lead || lead.project_id !== projectId || lead.grants_override === null) return base;
+      // A lead override may only narrow (or stay within) the project's grants.
+      return lead.grants_override.filter((g) => base.includes(g));
+    },
+
+    // Emergent domain-lead formation with anti-sprawl & privilege guardrails (docs/design/domain-leads.md §4.1):
+    // 1. Deduplicates against active + dormant leads (wakes dormant in place).
+    // 2. Routine readonly lead under `lead.softMaxActive` auto-creates + posts an `advisory` card
+    //    on the Decision Board with one-click revoke-and-merge.
+    // 3. `local_access = 'controller'` or exceeding `lead.softMaxActive` escalates to a `blocking`
+    //    owner approval card (unless `ownerExplicit: true`).
+    ensureLead(
+      projectId: string,
+      input: CreateLeadInput & { ownerExplicit?: boolean; reason?: string },
+      ctx: Ctx,
+    ):
+      | { outcome: 'existing'; lead: ProjectLeadView }
+      | { outcome: 'reactivated'; lead: ProjectLeadView }
+      | { outcome: 'created'; lead: ProjectLeadView; advisory_approval_id: string | null }
+      | { outcome: 'pending_approval'; approval_id: string; reason: string } {
+      return write(() => {
+        messages.getProject(projectId);
+        const existing = leads.findLeadByName(projectId, input.name);
+        if (existing) {
+          if (existing.state === 'dormant') {
+            const woke = leads.activateLead(existing.id, ctx);
+            if (input.charter && input.charter.trim() !== '' && input.charter.trim() !== woke.charter) {
+              return { outcome: 'reactivated' as const, lead: leads.updateLead(woke.id, { charter: input.charter }, ctx) };
+            }
+            return { outcome: 'reactivated' as const, lead: woke };
+          }
+          return { outcome: 'existing' as const, lead: existing };
+        }
+        const activeCount = leads.countActiveLeads(projectId);
+        const softMax = tuned('lead.softMaxActive');
+        const requestsController = input.local_access === 'controller';
+        const exceedsCap = activeCount >= softMax;
+        if (!input.ownerExplicit && (requestsController || exceedsCap)) {
+          const reason = requestsController
+            ? '申请开启本机编排权限（local_access = controller），需主人拍板后才生效'
+            : `当前项目活跃分管负责人已达软上限（${activeCount}/${softMax}），新增分管需主人拍板`;
+          const { ownerExplicit: _oe, reason: _r, ...spec } = input;
+          const decision = api.openProjectDecision(
+            projectId,
+            {
+              title: `新建分管负责人：${spec.name}`,
+              mode: 'blocking',
+              questions: [{
+                question: `项目负责人提议新建分管负责人「${spec.name}」`
+                  + `${spec.charter ? `（职责：${spec.charter}）` : ''}。`
+                  + `触发拍板原因：${reason}${input.reason ? `；业务理由：${input.reason}` : ''}。是否同意新建？`,
+                options: ['同意新建该分管负责人', '暂不拆分，保留由项目总负责人处理'],
+                recommend: 0,
+              }],
+              action: { kind: 'create_lead', spec },
+            },
+            ctx,
+          );
+          return { outcome: 'pending_approval' as const, approval_id: decision.id, reason };
+        }
+        const lead = leads.createLead(projectId, input, ctx);
+        let advisoryApprovalId: string | null = null;
+        if (!input.ownerExplicit) {
+          const decision = api.openProjectDecision(
+            projectId,
+            {
+              title: `已自主成立分管负责人：${lead.name}`,
+              mode: 'advisory',
+              leadId: lead.id,
+              questions: [{
+                question: `项目负责人在演进中识别出独立条线，已自主成立分管负责人「${lead.name}」`
+                  + `${lead.charter ? `（职责：${lead.charter}）` : ''}`
+                  + `${input.reason ? `。依据：${input.reason}` : ''}。如觉得拆得过细，可一键撤回并归并回项目总负责人。`,
+                options: ['保留该分管负责人', '撤回并归并回项目总负责人'],
+                recommend: 0,
+              }],
+              defaultAnswers: ['保留该分管负责人'],
+              action: { kind: 'emergent_lead_created', lead_id: lead.id, lead_name: lead.name },
+            },
+            ctx,
+          );
+          advisoryApprovalId = decision.id;
+        }
+        return { outcome: 'created' as const, lead, advisory_approval_id: advisoryApprovalId };
+      });
+    },
+
+    routeToLead(
+      projectId: string,
+      leadId: string,
+      instruction: string,
+      detail: { summary?: string; priority?: string; related_task_ids?: string[] } = {},
+      ctx: Ctx,
+    ): { message_id: string; lead: ProjectLeadView } {
+      return write(() => {
+        const lead = leads.getLead(leadId);
+        if (lead.project_id !== projectId) throw new InputError('分管负责人不属于当前项目');
+        if (lead.state === 'retired') throw new InputError(`分管负责人“${lead.name}”已退役，不能再向其路由任务`);
+        const activeLead = lead.state === 'dormant' ? leads.activateLead(leadId, ctx) : lead;
+        const msgId = tellProjectRouter(
+          projectId,
+          `lead_route:${leadId}:${ulid()}`,
+          ctx.actor || 'router',
+          `[来自项目总负责人的分诊委派]\n${instruction}`,
+          {
+            routed_by: 'project_router',
+            lead_id: leadId,
+            lead_name: activeLead.name,
+            ...detail,
+          },
+          { leadId },
+        );
+        writeChange(db, 'lead.route', ctx, {}, {
+          project_id: projectId, lead_id: leadId, lead_name: activeLead.name, message_id: msgId,
+        });
+        return { message_id: msgId, lead: activeLead };
+      });
+    },
+
+    reportLeadToProjectRouter(
+      projectId: string,
+      leadId: string,
+      summary: string,
+      detail: { kind?: 'milestone' | 'escalation' | 'blocked'; task_ids?: string[]; deliverables?: string[]; need_action?: string } = {},
+      ctx: Ctx,
+    ): { message_id: string; truncated: boolean; original_chars: number } {
+      return write(() => {
+        const lead = leads.getLead(leadId);
+        if (lead.project_id !== projectId) throw new InputError('分管负责人不属于当前项目');
+        const compressed = compressUpstreamText(summary, tuned('context.leadSummaryMaxChars'), 'list_tasks / get_task');
+        const kindLabel = detail.kind === 'escalation' ? '跨方向升级' : detail.kind === 'blocked' ? '阻塞求助' : '里程碑回执';
+        const msgId = tellProjectRouter(
+          projectId,
+          `lead_report:${leadId}:${ulid()}`,
+          `lead:${lead.name}`,
+          `[分管负责人「${lead.name}」${kindLabel}]\n${compressed.text}`,
+          {
+            from_lead_id: lead.id,
+            from_lead_name: lead.name,
+            kind: detail.kind ?? 'milestone',
+            ...(detail.task_ids?.length ? { task_ids: detail.task_ids } : {}),
+            ...(detail.deliverables?.length ? { deliverables: detail.deliverables } : {}),
+            ...(detail.need_action ? { need_action: detail.need_action } : {}),
+            ...(compressed.truncated ? { summary_truncated: true, summary_original_chars: compressed.original_chars } : {}),
+          },
+          { leadId: null },
+        );
+        writeChange(db, 'lead.report', ctx, {}, {
+          project_id: projectId, lead_id: leadId, lead_name: lead.name, kind: detail.kind ?? 'milestone', message_id: msgId,
+        });
+        return { message_id: msgId, truncated: compressed.truncated, original_chars: compressed.original_chars };
+      });
+    },
     exportKnowledgeJsonl: (opts?: { includeRetired?: boolean }) => exportKnowledgeJsonl(knowledge, opts),
     importKnowledgeJsonl: (jsonl: string, opts: { dryRun?: boolean; targetProjectIds?: string[] | null; ctx: Ctx }) =>
       importKnowledgeJsonl(knowledge, jsonl, opts),
@@ -4064,6 +4302,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         onReady?: 'notify_owner';
         // Optional per-task run timeout override in milliseconds (1 min .. 7 days); null/omitted uses default.
         timeoutMs?: number | null;
+        // Optional owning domain lead inside the project (null = Project Router directly).
+        leadId?: string | null;
       },
       ctx: Ctx,
     ): TaskRow {
@@ -4100,18 +4340,29 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           machineId,
           source,
         );
-        if (fields.parentId && loadTask(fields.parentId).project_id !== fields.projectId) {
+        const parentTask = fields.parentId ? loadTask(fields.parentId) : null;
+        if (parentTask && parentTask.project_id !== fields.projectId) {
           throw new InputError('父任务必须在同一项目');
         }
         if (fields.landing !== undefined && fields.landing.of !== fields.parentId) {
           throw new InputError('合入任务要把它并入的那一个任务作为父任务');
         }
+        const effectiveLeadId = fields.leadId !== undefined
+          ? fields.leadId
+          : (parentTask?.lead_id ?? null);
+        if (effectiveLeadId !== null) {
+          if (fields.projectId === null) throw new InputError('知识任务不能归属分管负责人');
+          const lead = leads.findLead(effectiveLeadId);
+          if (!lead || lead.project_id !== fields.projectId) throw new InputError(`项目下没有这个分管负责人：${effectiveLeadId}`);
+          if (lead.state === 'retired') throw new InputError(`分管负责人“${lead.name}”已退役，不能再创建任务`);
+          leads.touchLeadActivity(effectiveLeadId, nowIso(), ctx);
+        }
         const skills = namedSkills(fields.skillIds, fields.projectId);
         const id = ulid();
-        const origin = originOf(ctx, fields.parentId ? loadTask(fields.parentId).trigger_fire_id : null);
+        const origin = originOf(ctx, parentTask ? parentTask.trigger_fire_id : null);
         db.run(
-          `INSERT INTO task (id, created_at, project_id, parent_id, title, goal, scope, acceptance, login_id, role_id, tier_override, tier_reason, priority, state, created_by, review_of_json, knowledge_json, trigger_fire_id, skills_json, landing_json, prefer_json, source_json, machine_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO task (id, created_at, project_id, parent_id, title, goal, scope, acceptance, login_id, role_id, tier_override, tier_reason, priority, state, created_by, review_of_json, knowledge_json, trigger_fire_id, skills_json, landing_json, prefer_json, source_json, machine_id, lead_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           id,
           nowIso(),
           fields.projectId,
@@ -4134,6 +4385,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           prefer === null ? null : JSON.stringify(prefer),
           source === null ? null : JSON.stringify(source),
           machineId,
+          effectiveLeadId,
         );
         if (timeoutOverride !== null) {
           const tt = readTaskTimeouts();
@@ -4143,6 +4395,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ...(origin === null ? {} : { trigger_fire_id: origin }),
           ...(fields.onReady === undefined ? {} : { on_ready: fields.onReady }),
           ...(timeoutOverride === null ? {} : { timeout_ms: timeoutOverride }),
+          ...(effectiveLeadId === null ? {} : { lead_id: effectiveLeadId }),
           role_id: roleId, ...(override ? { tier_override: override } : {}), ...(skills.length === 0 ? {} : { skills }),
           ...(source === null ? {} : { source: source.source_id }),
           ...(machineId === null ? {} : { machine_id: machineId }),
@@ -5128,7 +5381,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
                ORDER BY created_at DESC, id DESC
                LIMIT ?
              )`,
-          entry.channel, entry.chatId, entry.channel, entry.chatId, IM_GROUP_CONTEXT_RING_MAX,
+          entry.channel, entry.chatId, entry.channel, entry.chatId, tuned('im.groupContextRingMax'),
         );
         return { id, fresh: true };
       });
@@ -5696,17 +5949,20 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return Boolean(run?.session_ref && RESUMABLE_THREAD_EXITS.has(run.exit_kind ?? ''));
     },
 
-    listRecentResumableTasks(projectId: string, limit = 20, nowMs: number = Date.now()): ResumableTaskSummary[] {
+    listRecentResumableTasks(projectId: string, limit = 20, nowMs: number = Date.now(), leadId?: string | null): ResumableTaskSummary[] {
       const cap = Math.max(0, Math.floor(limit));
       if (cap === 0) return [];
-      const warmCutoff = new Date(nowMs - WARM_THREAD_TTL_MS).toISOString();
+      const warmCutoff = new Date(nowMs - tuned('thread.warmTtlHours') * 60 * 60 * 1000).toISOString();
+      const leadClause = leadId === undefined ? '' : leadId === null ? 'AND task.lead_id IS NULL' : 'AND task.lead_id = ?';
+      const leadParams = typeof leadId === 'string' ? [leadId] : [];
       const candidates = db.all<TaskRow>(
-        `${TASK_SELECT} WHERE task.project_id = ? AND task.state = 'done'
+        `${TASK_SELECT} WHERE task.project_id = ? ${leadClause} AND task.state = 'done'
            AND task.review_of_json IS NULL AND task.knowledge_json IS NULL
            AND task.thread_archived_at IS NULL
            AND (task.thread_pinned = 1 OR COALESCE(task.closed_at, task.created_at) >= ?)
          ORDER BY task.thread_pinned DESC, COALESCE(task.closed_at, task.created_at) DESC, task.rowid DESC LIMIT ?`,
         projectId,
+        ...leadParams,
         warmCutoff,
         cap * 4,
       );
@@ -5724,7 +5980,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (run.receipt_json !== null) {
           try {
             const parsed = JSON.parse(run.receipt_json) as { summary?: unknown } | null;
-            if (typeof parsed?.summary === 'string') lastSummary = parsed.summary;
+            if (typeof parsed?.summary === 'string') {
+              lastSummary = compressUpstreamText(parsed.summary, tuned('context.receiptSummaryMaxChars'), 'get_run_report').text;
+            }
           } catch {
             lastSummary = null;
           }
@@ -6501,6 +6759,13 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ? input.title.trim().slice(0, 120)
           : input.questions[0]!.question.trim().slice(0, 80);
         const nextStep = parseNextStep(input.nextStep);
+        const leadId = input.leadId ?? null;
+        if (leadId !== null) {
+          const lead = leads.findLead(leadId);
+          if (!lead || lead.project_id !== projectId) throw new InputError(`项目下没有这个分管负责人：${leadId}`);
+          leads.touchLeadActivity(leadId, nowIso(), ctx);
+        }
+        const actionJson = input.action ? JSON.stringify(input.action) : null;
         const id = ulid();
         const at = nowIso();
         if (mode === 'advisory') {
@@ -6512,13 +6777,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             `INSERT INTO approval (
                id, created_at, task_id, project_id, title, run_id, task_revision,
                questions_json, state, mode, default_answers_json, auto_proceed_at, auto_proceeded_at,
-               answers_json, answered_by, answered_via, decided_at, next_step
-             ) VALUES (?, ?, NULL, ?, ?, NULL, 0, ?, 'answered', 'advisory', ?, NULL, NULL, ?, ?, 'advisory', ?, ?)`,
-            id, at, projectId, title, JSON.stringify(input.questions), answersJson, answersJson, ctx.actor || 'router', at, nextStep,
+               answers_json, answered_by, answered_via, decided_at, next_step, lead_id, action_json
+             ) VALUES (?, ?, NULL, ?, ?, NULL, 0, ?, 'answered', 'advisory', ?, NULL, NULL, ?, ?, 'advisory', ?, ?, ?, ?)`,
+            id, at, projectId, title, JSON.stringify(input.questions), answersJson, answersJson, ctx.actor || 'router', at, nextStep, leadId, actionJson,
           );
           writeChange(db, 'approval.advisory', ctx, {}, {
             approval_id: id,
             project_id: projectId,
+            ...(leadId ? { lead_id: leadId } : {}),
             title,
             mode: 'advisory',
             answers: inferredDefaults,
@@ -6532,21 +6798,22 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           if (!inferredDefaults) {
             throw new InputError('超时自动推进（default_timeout）模式必须为每题提供 default_answers 或标注 recommend 推荐项');
           }
-          const minutes = parseAutoProceedMinutes(input.autoProceedAfterMinutes);
+          const minutes = parseAutoProceedMinutes(input.autoProceedAfterMinutes, tuned('decision.defaultTimeoutMinutes'));
           defaultAnswersJson = JSON.stringify(inferredDefaults);
           autoProceedAt = new Date(Date.now() + minutes * 60_000).toISOString();
         }
         db.run(
           `INSERT INTO approval (
              id, created_at, task_id, project_id, title, run_id, task_revision,
-             questions_json, state, mode, default_answers_json, auto_proceed_at, next_step
-           ) VALUES (?, ?, NULL, ?, ?, NULL, 0, ?, 'open', ?, ?, ?, ?)`,
-          id, at, projectId, title, JSON.stringify(input.questions), mode, defaultAnswersJson, autoProceedAt, nextStep,
+             questions_json, state, mode, default_answers_json, auto_proceed_at, next_step, lead_id, action_json
+           ) VALUES (?, ?, NULL, ?, ?, NULL, 0, ?, 'open', ?, ?, ?, ?, ?, ?)`,
+          id, at, projectId, title, JSON.stringify(input.questions), mode, defaultAnswersJson, autoProceedAt, nextStep, leadId, actionJson,
         );
         enqueueNotification(NOTICE_CHANNEL, 'approval', {
           external_id: `approval:${id}`,
           approval_id: id,
           project_id: projectId,
+          ...(leadId ? { lead_id: leadId } : {}),
           task_id: null,
           title,
           mode,
@@ -6557,6 +6824,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         writeChange(db, 'approval.open', ctx, {}, {
           approval_id: id,
           project_id: projectId,
+          ...(leadId ? { lead_id: leadId } : {}),
           title,
           mode,
           ...(autoProceedAt ? { auto_proceed_at: autoProceedAt } : {}),
@@ -6605,21 +6873,50 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             approvalId,
           );
           if (approval.project_id !== null) {
+            let actionOutcome: Record<string, unknown> | undefined;
+            if (approval.action_json) {
+              try {
+                const action = JSON.parse(approval.action_json) as { kind?: string; spec?: CreateLeadInput; lead_id?: string; reason?: string; migrate_to_lead_id?: string | null; migrate_to_project?: boolean };
+                const firstAnswer = String(answers[0] ?? '').trim();
+                const approved = firstAnswer.startsWith('同意');
+                if (approved && action.kind === 'create_lead' && action.spec) {
+                  const created = leads.findLeadByName(approval.project_id, action.spec.name) ?? leads.createLead(approval.project_id, action.spec, { actor });
+                  actionOutcome = { kind: 'create_lead', executed: true, lead_id: created.id, lead_name: created.name };
+                } else if (approved && action.kind === 'retire_lead' && action.lead_id) {
+                  const retired = leads.retireLead(
+                    action.lead_id,
+                    { reason: action.reason, migrateToLeadId: action.migrate_to_lead_id, migrateToProject: action.migrate_to_project },
+                    { actor },
+                  );
+                  actionOutcome = { kind: 'retire_lead', executed: true, lead_id: retired.lead.id, lead_name: retired.lead.name, migrated_tasks: retired.migrated_tasks };
+                }
+              } catch (err) {
+                actionOutcome = { executed: false, error: err instanceof Error ? err.message : String(err) };
+              }
+            }
             const title = approval.title || questions[0]?.question || '项目决策';
             const qaText = formatDecisionQa(questions, answers);
             const nextStepLine = approval.next_step ? `\n下一步待办锚点：${approval.next_step}` : '';
+            const actionLine = actionOutcome?.executed === true
+              ? `\n系统已自动落账执行：${actionOutcome.kind === 'create_lead' ? `已新建分管负责人「${String(actionOutcome.lead_name)}」（${String(actionOutcome.lead_id)}）` : `已退役分管负责人「${String(actionOutcome.lead_name)}」`}`
+              : actionOutcome?.executed === false
+                ? `\n自动执行未完成：${String(actionOutcome.error)}`
+                : '';
             tellProjectRouter(
               approval.project_id,
               `approval_answer:${approvalId}`,
               actor,
-              `主人已拍板决策「${title}」：\n${qaText}${nextStepLine}\n请按此拍板结论继续推进。`,
+              `主人已拍板决策「${title}」：\n${qaText}${nextStepLine}${actionLine}\n请按此拍板结论继续推进。`,
               {
                 approval_id: approvalId,
                 title,
                 via,
+                ...(approval.lead_id ? { lead_id: approval.lead_id } : {}),
                 ...(approval.next_step ? { next_step: approval.next_step } : {}),
+                ...(actionOutcome ? { action_outcome: actionOutcome } : {}),
                 qa: questions.map((q, i) => ({ question: q.question, answer: answers[i] })),
               },
+              { leadId: approval.lead_id ?? null },
             );
           }
           enqueueNotification(NOTICE_CHANNEL, 'approval_answered', {
@@ -6794,6 +7091,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
 
         if (projectId !== null) {
+          const targetLeadId = approval.lead_id ?? task?.lead_id ?? null;
           tellProjectRouter(
             projectId,
             `approval_override:${approvalId}:${at}`,
@@ -6802,6 +7100,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             {
               approval_id: approvalId,
               task_id: approval.task_id,
+              ...(targetLeadId ? { lead_id: targetLeadId } : {}),
               title,
               previous_answers: previousAnswers,
               answers,
@@ -6809,6 +7108,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
               prior_answered_via: priorAnsweredVia,
               via,
             },
+            { leadId: targetLeadId },
           );
         }
 
@@ -6954,9 +7254,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
                 approval_id: approval.id,
                 title,
                 auto_proceeded: true,
+                ...(approval.lead_id ? { lead_id: approval.lead_id } : {}),
                 ...(approval.next_step ? { next_step: approval.next_step } : {}),
                 qa: questions.map((q, i) => ({ question: q.question, answer: answers[i] })),
               },
+              { leadId: approval.lead_id ?? null },
             );
           }
           enqueueNotification(NOTICE_CHANNEL, 'approval_answered', {

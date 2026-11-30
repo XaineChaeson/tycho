@@ -33,13 +33,14 @@ const SOURCES: readonly TriggerSource[] = TRIGGER_SOURCES;
 
 type TriggerFilter = 'active' | 'schedule' | 'event' | 'disabled' | 'ended';
 
-function TriggerForm({ id, draft, made, minIntervalMs, groups = [], tasks = [], busy, error, onChange, onSave }: {
+function TriggerForm({ id, draft, made, minIntervalMs, groups = [], leads = [], tasks = [], busy, error, onChange, onSave }: {
   id: string;
   draft: TriggerDraft;
   // An existing trigger keeps its source.
   made: boolean;
   minIntervalMs: number;
   groups?: BroadcastGroupChoice[];
+  leads?: { id: string; name: string; state: string }[];
   tasks?: readonly Task[];
   busy: boolean;
   error: string | null;
@@ -76,6 +77,18 @@ function TriggerForm({ id, draft, made, minIntervalMs, groups = [], tasks = [], 
           {SOURCES.map((source) => <Option key={source} value={source}>{SOURCE_LABELS[source]}</Option>)}
         </Select>
       </Field>
+      {leads.length > 0 ? (
+        <Field label={t('proj.trig.fieldTargetLead')} hint={t('proj.trig.fieldTargetLeadHint')}>
+          <Select aria-label={t('proj.trig.fieldTargetLead')} value={draft.leadId} disabled={busy} onChange={(event) => set({ leadId: event.target.value })}>
+            <Option value="">{t('proj.trig.targetLeadProjectRouter')}</Option>
+            {leads.map((lead) => (
+              <Option key={lead.id} value={lead.id}>
+                {lead.state === 'dormant' ? `${lead.name} (${t('proj.leads.stateDormant')})` : lead.name}
+              </Option>
+            ))}
+          </Select>
+        </Field>
+      ) : null}
       {draft.source === 'event' ? (
         <Field label={t('proj.trig.fieldEvent')} hint={t('proj.trig.fieldEventHint', { when: INTERNAL_EVENT_WHEN[draft.eventKind] })}>
           <div className="grid gap-2">
@@ -1019,6 +1032,7 @@ export function ProjectTriggers({ projectId, projectName }: { projectId: string;
                   made={editing.id !== null}
                   minIntervalMs={data.min_interval_ms}
                   groups={data.groups}
+                  leads={data.leads}
                   tasks={projectTasks}
                   busy={busy}
                   error={error}

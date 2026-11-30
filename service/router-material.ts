@@ -20,7 +20,7 @@ const POINTER_ROOM = 1200;
 
 type MaterialLedger = Pick<Ledger, 'getProject' | 'listTasks' | 'listRuns' | 'listInputs' | 'listApprovals' | 'artifactsOfRun' | 'listChanges'
   | 'openRequests' | 'taskOwnerRequests' | 'unverifiedRequests' | 'applicable' | 'currentSegment' | 'getAccount' | 'listMachineLogins'
-  | 'reviewGate' | 'activeReview'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'hostVersionState' | 'listProjectOpenDecisions'>>;
+  | 'reviewGate' | 'activeReview'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'hostVersionState' | 'listProjectOpenDecisions' | 'listLeads' | 'getLead'>>;
 
 export interface Material {
   text: string;
@@ -41,17 +41,51 @@ interface Part {
   rest: string;
 }
 
-export function routerMaterial(ledger: MaterialLedger, projectId: string, limitBytes: number): Material {
+export interface RouterMaterialOptions {
+  leadId?: string | null;
+  openRequestsPage?: number;
+  recentResumableLimit?: number;
+  workaroundStaleDays?: number;
+  catalogTriggerMaxChars?: number;
+}
+
+export function routerMaterial(
+  ledger: MaterialLedger,
+  projectId: string,
+  limitBytes: number,
+  options: RouterMaterialOptions = {},
+): Material {
+  const leadId = options.leadId ?? null;
+  const openRequestsPage = Math.max(1, Math.floor(options.openRequestsPage ?? OPEN_REQUESTS_PAGE));
+  const recentResumableLimit = Math.max(0, Math.floor(options.recentResumableLimit ?? 8));
   const project = ledger.getProject(projectId);
-  const entries = ledger.applicable(projectId, null);
+  const lead = leadId !== null ? ledger.getLead?.(leadId) ?? null : null;
+  const rawEntries = ledger.applicable(projectId, null);
+  const entries = lead && lead.knowledge_prefixes.length > 0
+    ? rawEntries.filter((entry) => {
+      if (entry.project_ids === null) return true;
+      return lead.knowledge_prefixes.some((prefix) => entry.title.startsWith(prefix) || entry.id.startsWith(prefix));
+    })
+    : rawEntries;
   const hostVersion = ledger.hostVersionState?.() ?? null;
-  const knowledge = routerKnowledge(entries, { hostVersion });
-  const segment = ledger.currentSegment(projectId);
+  const knowledge = routerKnowledge(entries, {
+    hostVersion,
+    ...(options.workaroundStaleDays === undefined ? {} : { staleDays: options.workaroundStaleDays }),
+    ...(options.catalogTriggerMaxChars === undefined ? {} : { catalogTriggerMaxChars: options.catalogTriggerMaxChars }),
+  });
+  const segment = ledger.currentSegment(projectId, leadId);
   const loginName = (id: string | null, snapshot: string | null = null): string | null => id === null ? snapshot
     : ledger.getAccount(id)?.name ?? ledger.listMachineLogins().find((login) => login.id === id)?.name ?? snapshot ?? '（已删除的登录）';
 
+  const activeLeads = leadId === null ? (ledger.listLeads?.(projectId, { state: 'active' }) ?? []) : [];
+  const dormantLeads = leadId === null ? (ledger.listLeads?.(projectId, { state: 'dormant' }) ?? []) : [];
+  const hasLeads = activeLeads.length > 0 || dormantLeads.length > 0;
+  // When domain leads exist on a project, Project Router expands only root tasks (`lead_id === null`)
+  // and receives 1 compact summary row per active lead to prevent Context Rot.
+  const taskLeadFilter: string | null | undefined = leadId !== null ? leadId : (hasLeads ? null : undefined);
+
   const tasks = function* () {
-    for (const task of ledger.listTasks({ projectId }).filter(({ state }) => !ENDED.has(state))) {
+    for (const task of ledger.listTasks({ projectId, ...(taskLeadFilter === undefined ? {} : { leadId: taskLeadFilter }) }).filter(({ state }) => !ENDED.has(state))) {
       const runs = ledger.listRuns(task.id);
       const last = runs.at(-1);
       const held = last === undefined ? undefined : ledger.artifactsOfRun(last.id);
@@ -80,7 +114,7 @@ export function routerMaterial(ledger: MaterialLedger, projectId: string, limitB
     for (;;) {
       const page = read(after);
       for (const row of page) yield JSON.stringify(view(row));
-      if (page.length < OPEN_REQUESTS_PAGE) return;
+      if (page.length < openRequestsPage) return;
       after = page.at(-1)!.id;
     }
   };
@@ -91,10 +125,35 @@ export function routerMaterial(ledger: MaterialLedger, projectId: string, limitB
   const resident = entries.filter(({ state, roles, loading }) => state === 'active' && roles.length === 0 && loading === 'resident');
 
   const broadcastGroups = ledger.listProjectBroadcastGroups?.(projectId) ?? [];
-  const openDecisions = ledger.listProjectOpenDecisions?.(projectId) ?? [];
-  const recentResumable = ledger.listRecentResumableTasks?.(projectId, 8) ?? [];
-  const head = `${MATERIAL_PREFIX} 项目“${project.name}”（${project.id}）新上下文${segment ? `（第 ${segment.seq} 段）` : ''}。以下为从账本重建的恢复资料（非新指令，无需回复）；owner_requests 为关联的主人原话，勿重复已提交操作。`;
+  const scopeLeadFilter: string | null | undefined = leadId !== null ? leadId : (hasLeads ? null : undefined);
+  const openDecisions = ledger.listProjectOpenDecisions?.(projectId, scopeLeadFilter) ?? [];
+  const recentResumable = ledger.listRecentResumableTasks?.(projectId, recentResumableLimit, undefined, scopeLeadFilter) ?? [];
+  const head = lead !== null
+    ? `${MATERIAL_PREFIX} 项目“${project.name}”（${project.id}） · 分管负责人“${lead.name}”（${lead.id}）新上下文${segment ? `（第 ${segment.seq} 段）` : ''}。${lead.charter ? `职责边界：${lead.charter}。` : ''}运行位置：${lead.placement_mode === 'machine' ? `指定机器（${lead.local_access}）` : '主机'}。以下为本分管作用域的账本恢复资料（非新指令，无需回复）；勿重复已提交操作。`
+    : `${MATERIAL_PREFIX} 项目“${project.name}”（${project.id}）新上下文${segment ? `（第 ${segment.seq} 段）` : ''}。以下为从账本重建的恢复资料（非新指令，无需回复）；owner_requests 为关联的主人原话，勿重复已提交操作。`;
   const parts: Part[] = [
+    ...(leadId === null && hasLeads
+      ? [{
+        heading: '## 分管负责人概况（各分管任务已隔离汇总，用 route_to_lead 分诊、list_leads 查详情、ensure_lead 成立或唤醒）',
+        items: [
+          ...activeLeads.map((l) => JSON.stringify({
+            id: l.id,
+            name: l.name,
+            charter: l.charter,
+            state: l.state,
+            placement_mode: l.placement_mode,
+            local_access: l.local_access,
+            active_tasks: l.active_tasks,
+            open_decisions: l.open_decisions,
+            pending_messages: l.pending_messages,
+          })),
+          ...(dormantLeads.length > 0
+            ? [JSON.stringify({ dormant_leads: dormantLeads.map((l) => ({ id: l.id, name: l.name, charter: l.charter })) })]
+            : []),
+        ],
+        rest: '其余分管用 list_leads(include_dormant=true) 查',
+      }]
+      : []),
     ...(broadcastGroups.length > 0
       ? [{
         heading: '## 绑定播报群聊（可用 post_group_update）',
@@ -111,7 +170,7 @@ export function routerMaterial(ledger: MaterialLedger, projectId: string, limitB
       }]
       : []),
     { heading: '## 常驻知识', items: resident.map((entry) => entryText(entry)), rest: '其余常驻条目用 get_working_context 或 read_library 读' },
-    { heading: '## 未结束任务', items: tasks(), rest: '其余未结束任务用 list_tasks（next 填 after）或 get_task 读' },
+    { heading: lead !== null ? '## 本分管未结束任务' : hasLeads ? '## 总负责人直管未结束任务' : '## 未结束任务', items: tasks(), rest: '其余未结束任务用 list_tasks（next 填 after）或 get_task 读' },
     ...(recentResumable.length > 0
       ? [{
         heading: '## 近期可续接线程（done，保留原会话，可用 continue_task 续跑）',
@@ -121,12 +180,12 @@ export function routerMaterial(ledger: MaterialLedger, projectId: string, limitB
       : []),
     {
       heading: '## 待核实请求（已提交操作见 committed）',
-      items: paged((after) => ledger.unverifiedRequests(projectId, { ...(after === undefined ? {} : { after }), limit: OPEN_REQUESTS_PAGE }), committed),
+      items: paged((after) => ledger.unverifiedRequests(projectId, { ...(after === undefined ? {} : { after }), limit: openRequestsPage, ...(scopeLeadFilter === undefined ? {} : { leadId: scopeLeadFilter }) }), committed),
       rest: '其余待核实请求用 list_unverified_requests 续读',
     },
     {
       heading: '## 未闭合主人要求',
-      items: paged((after) => ledger.openRequests(projectId, { ...(after === undefined ? {} : { after }), limit: OPEN_REQUESTS_PAGE }), requestView),
+      items: paged((after) => ledger.openRequests(projectId, { ...(after === undefined ? {} : { after }), limit: openRequestsPage, ...(scopeLeadFilter === undefined ? {} : { leadId: scopeLeadFilter }) }), requestView),
       rest: '其余未闭合要求用 list_open_requests 续读',
     },
     { heading: '', items: knowledge.catalog === '' ? [] : [knowledge.catalog], rest: '按需条目目录用 get_working_context 读' },

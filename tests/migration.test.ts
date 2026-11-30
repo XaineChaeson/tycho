@@ -220,10 +220,17 @@ function legacyRows(rows: unknown[], names = new Map<string, string>()): object[
       if (row.reviewed_at === null) delete row.reviewed_at;
       if (row.reviewed_by === null) delete row.reviewed_by;
       if (row.next_step === null) delete row.next_step;
+      // v56 adds lead_id/action_json on approval.
+      if (row.lead_id === null) delete row.lead_id;
+      if (row.action_json === null) delete row.action_json;
     }
     // v55 adds thread_pinned/thread_archived_at on task.
     if (row.thread_pinned === 0) delete row.thread_pinned;
     if (row.thread_archived_at === null) delete row.thread_archived_at;
+    // v56 adds lead_id/host_machine_uid/lead_routes_json across domain-lead tables.
+    if (row.lead_id === null) delete row.lead_id;
+    if (row.host_machine_uid === null) delete row.host_machine_uid;
+    if (row.lead_routes_json === null) delete row.lead_routes_json;
     // v39 replaces a project's repo/code_dir with its sources list, and pins every unfinished
     // Task to the first source; an older ledger has neither column, and the step's own tests
     // assert what the migration made of them.
@@ -2167,7 +2174,7 @@ for (const point of ['none', 'before', 'after'] as const) {
     // A knowledge task belongs to no project: the column takes none now, and still names a
     // project when it holds one; references to the Task from other tables still hold.
     assert.deepEqual(old.read<{ notnull: number }>(`SELECT "notnull" FROM pragma_table_info('task') WHERE name = 'project_id'`).map(({ notnull }) => notnull), [0]);
-    assert.deepEqual(old.read<{ table: string }>(`SELECT "table" FROM pragma_foreign_key_list('task') ORDER BY "table"`).map(({ table }) => table), ['project', 'task']);
+    assert.deepEqual(old.read<{ table: string }>(`SELECT "table" FROM pragma_foreign_key_list('task') ORDER BY "table"`).map(({ table }) => table), ['project', 'project_lead', 'task']);
     assert.equal(old.read(`SELECT * FROM pragma_foreign_key_check`).length, 0);
     assert.deepEqual([ledger.listEntries({ includeRetired: true }), ledger.listProposals(), ledger.listClients()], [[], [], []]);
     // An old round's snapshot has no knowledge, and the set it was given reads as empty.

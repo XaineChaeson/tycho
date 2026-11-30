@@ -25,6 +25,7 @@ import type { Cli } from './system.ts';
 import { knowledgeMcpMain } from '../service/knowledge-mcp.ts';
 import { projectHomeCommand } from './project-home.ts';
 import { projectDirectoryCommand } from './project-directory.ts';
+import { configCommand } from './config.ts';
 import { realSystem } from './system.ts';
 
 // One file is kept beside the live one.
@@ -59,6 +60,7 @@ const HELP = `tycho：个人工作流编排服务
                              TYCHO_KNOWLEDGE_TOKEN。--node 经这台机器接入主机的通道去连
   tycho project-home help    查看环境身份与离线项目移交命令
   tycho project-directory help  管理可直接访问的其他 Tycho 环境
+  tycho config help          查看、覆写与重置配置表（含 internal 参数）
   tycho uninstall            卸载程序，不删数据
   tycho version              版本号
   tycho help                 这段说明
@@ -705,6 +707,8 @@ async function dispatch(argv: string[], cli: Cli): Promise<number> {
       return projectHomeCommand(cli, args);
     case 'project-directory':
       return projectDirectoryCommand(cli, args);
+    case 'config':
+      return configCommand(cli, args);
     case 'node':
       return node(cli, args);
     // A stdio server for as long as its session lives: nothing else may write to stdout.

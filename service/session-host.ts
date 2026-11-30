@@ -26,7 +26,7 @@ import { hostProcesses, MARKER_ENV, rootSpawnOptions } from './processes.ts';
 import type { Material } from './router-material.ts';
 import { instructionsOf } from '../runner/snapshot.ts';
 import type { MachineInputs } from '../shared/machine-inputs.ts';
-import { restingUntil } from './ledger.ts';
+import { restingUntil, scopeKey } from './ledger.ts';
 import { fromOwner, TRIGGER_CHANNEL } from '../shared/triggers.ts';
 import { DEFAULT_LOCALE, getActiveLocale, getLocalePack } from '../shared/i18n.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
@@ -52,12 +52,15 @@ const MAX_TURN_IMAGES = 4;
 export const MCP_SERVER = 'tycho';
 const PROXY = fileURLToPath(new URL('./tools-proxy.ts', import.meta.url));
 const ROUTER_PROMPT = readFileSync(new URL('./router-prompt.md', import.meta.url), 'utf8');
-const routerPromptForLocale = (): string => {
+const LEAD_PROMPT = readFileSync(new URL('./lead-prompt.md', import.meta.url), 'utf8');
+const basePromptForScope = (leadId: string | null = null): string => (leadId ? LEAD_PROMPT : ROUTER_PROMPT);
+const routerPromptForLocale = (leadId: string | null = null): string => {
+  const base = basePromptForScope(leadId);
   const active = getActiveLocale();
-  if (active === DEFAULT_LOCALE) return ROUTER_PROMPT;
+  if (active === DEFAULT_LOCALE) return base;
   const pack = getLocalePack(active);
   const label = pack ? `${pack.name} (${pack.nativeName}, ${pack.id})` : active;
-  return `${ROUTER_PROMPT}\n\n## System Language\nThe owner's console language is set to ${label}. Reply in ${pack?.name ?? active} by default unless the owner writes in another language.\n`;
+  return `${base}\n\n## System Language\nThe owner's console language is set to ${label}. Reply in ${pack?.name ?? active} by default unless the owner writes in another language.\n`;
 };
 const INTERNAL_PREFIX = '[tycho 内部事件]';
 // A trigger's message carries its own account of where it came from (docs/design/triggers.md §3, §6).
@@ -174,26 +177,65 @@ export class RouterUnavailable extends Error {
 // once it is over.
 type Barrier = 'degraded' | 'recovering';
 
+export type RemoteLeadPlacement =
+  | { mode: 'host'; fallbackReason?: string }
+  | { mode: 'queue'; reason: string }
+  | { mode: 'machine'; machineId: string; machineUid: string; localAccess: 'readonly' | 'controller' };
+
+export interface RemoteLeadTurnRunner {
+  shouldHandle(projectId: string, leadId: string): RemoteLeadPlacement;
+  resolveLaunch?(projectId: string, leadId: string, machineId: string): Promise<RouterLaunch>;
+  runTurn(args: {
+    projectId: string;
+    leadId: string;
+    machineId: string;
+    machineUid: string;
+    localAccess: 'readonly' | 'controller';
+    context: ContextRow;
+    message: MessageRow;
+    attached: MessageRow[];
+    prompt: string;
+    material: Material | null;
+    knowledgeCatalog: string;
+    inputText: string;
+    spec: RouterLaunch;
+    turnTimeoutMs: number;
+    onDraft: (text: string) => void;
+  }): Promise<{
+    ok: boolean;
+    replied: boolean;
+    finalText?: string;
+    sessionRef?: string;
+    contextTokens?: number;
+    error?: string;
+    interrupted?: boolean;
+  }>;
+  stopTurn?(projectId: string, leadId: string): Promise<void>;
+}
+
 export interface SessionHostOptions {
   ledger: Ledger;
   dataDir: string;
-  // No project ID asks about the service default. Projects may supply their own binding.
-  launchWith: (projectId?: string) => Promise<RouterLaunch>;
-  // Null inherits the default. A changed key replaces the project process between turns.
-  projectBinding?: (projectId: string) => string | null;
+  // No project ID asks about the service default. Projects and domain leads may supply their own binding.
+  launchWith: (projectId?: string, leadId?: string | null) => Promise<RouterLaunch>;
+  // Null inherits the default. A changed key replaces the scope process between turns.
+  projectBinding?: (projectId: string, leadId?: string | null) => string | null;
   // Why the account a running process holds can no longer be used, in words for the
   // owner; null while it can. Asked before each message that process would take: an
   // account deleted in the console is not something to keep handling messages on.
   bindingProblem?: (account: string, name?: string) => string | null;
   toolNames: string[];
-  // The same project-scoped definitions the service can return from MCP tools/list.
+  toolNamesFor?: (projectId: string, leadId?: string | null) => string[];
+  // The same scope-filtered definitions the service can return from MCP tools/list.
   // Observed at exchange start; availability is not an executor receipt.
-  toolDefinitions?: (projectId: string) => ReturnType<Tools['list']>;
-  // What a project's Router is given of the knowledge in force (§3): read before each message,
+  toolDefinitions?: (projectId: string, leadId?: string | null) => ReturnType<Tools['list']>;
+  // What a scope's Router/Lead is given of the knowledge in force (§3): read before each message,
   // to tell a context whose resident text no longer holds and the catalog a turn carries.
-  knowledge?: (projectId: string) => RouterKnowledge;
+  knowledge?: (projectId: string, leadId?: string | null) => RouterKnowledge;
   // What a new context starts from (§3), built when it is about to be sent.
-  material?: (projectId: string) => Material;
+  material?: (projectId: string, leadId?: string | null) => Material;
+  // Optional Phase 2 remote node runner for `placement_mode = 'machine'` domain leads.
+  remoteLeadTurn?: RemoteLeadTurnRunner;
   // How long a process may sit without a message before it exits (§3). Read at each turn's end.
   idleMs?: () => number;
   // How large a context may grow before it is rebuilt from the ledger (§3); 0 never. Read before
@@ -217,15 +259,16 @@ export interface SessionHostOptions {
   initTimeoutMs: () => number;
   interruptGraceMs: () => number;
   turnTimeoutMs: () => number;
-  // Not the owner's to tune: how long the CLI takes to acknowledge a control request, and the
-  // service's own tool calls take to finish, are facts of the two programs; tests shorten them.
-  controlTimeoutMs?: number;
-  toolDrainMs?: number;
+  // Internal protocol/drain timings: read dynamically via settings.ts (`router.controlTimeoutMs`,
+  // `router.toolDrainMs`, `router.stopGraceMs`); tests may pass fixed numbers to shorten them.
+  controlTimeoutMs?: number | (() => number);
+  toolDrainMs?: number | (() => number);
+  stopGraceMs?: number | (() => number);
   pollMs?: number;
 }
 
 type ToolAdmission =
-  | { messageId: string; messageIds: string[]; projectId: string; contextId?: string; redact?: (text: string) => string; recheck(): string | undefined; done(): void }
+  | { messageId: string; messageIds: string[]; projectId: string; leadId?: string | null; contextId?: string; redact?: (text: string) => string; recheck(): string | undefined; done(): void }
   | { refused: string };
 
 interface Control {
@@ -235,11 +278,15 @@ interface Control {
   done: Promise<void>;
 }
 
-// One project's driver: its process, its turn, its queue (§3 "每个项目唯一").
+// One scope's driver: its process, its turn, its queue (`(projectId, leadId | null)`).
 interface Driver {
+  scope: string;
   projectId: string;
+  leadId: string | null;
   binding?: string | null;
   error?: string;
+  offlineNotice?: string | null;
+  remoteActive?: boolean;
   proc?: Proc;
   exchanging?: Exchange;
   turn?: Turn;
@@ -469,11 +516,16 @@ export function createSessionHost(options: SessionHostOptions) {
   const processes = options.processes ?? hostProcesses;
   const log = options.log ?? ((line: string) => console.error(line));
   const publish = options.publish ?? (() => {});
-  const controlTimeoutMs = options.controlTimeoutMs ?? CONTROL_TIMEOUT_MS;
-  const toolDrainMs = options.toolDrainMs ?? TOOL_DRAIN_MS;
+  const resolveMs = (given: number | (() => number) | undefined, fallback: number): number =>
+    typeof given === 'function' ? given() : (given ?? fallback);
+  const controlTimeoutMs = (): number => resolveMs(options.controlTimeoutMs, CONTROL_TIMEOUT_MS);
+  const toolDrainMs = (): number => resolveMs(options.toolDrainMs, TOOL_DRAIN_MS);
+  const stopGraceMs = (): number => resolveMs(options.stopGraceMs, STOP_GRACE_MS);
   const pollMs = options.pollMs ?? 1000;
   const routerDir = join(options.dataDir, 'router');
-  const tychoTools = options.toolNames.map((name) => `mcp__${MCP_SERVER}__${name}`);
+  const toolNamesOf = (d?: Driver): string[] =>
+    d && options.toolNamesFor ? options.toolNamesFor(d.projectId, d.leadId) : options.toolNames;
+  const tychoToolsOf = (d?: Driver): string[] => toolNamesOf(d).map((name) => `mcp__${MCP_SERVER}__${name}`);
   // With no code directory, or one that is gone, the Router reads nothing: none of its own files
   // are in reach of its file tools.
   const emptyDir = join(options.dataDir, 'router-empty');
@@ -495,11 +547,12 @@ export function createSessionHost(options: SessionHostOptions) {
   const loginOf = (spec: Pick<RouterLaunch, 'account'>): string | null =>
     spec.account ?? options.hostLogin?.() ?? null;
 
-  function driverOf(projectId: string): Driver {
-    let found = drivers.get(projectId);
+  function driverOf(projectId: string, leadId: string | null = null): Driver {
+    const key = scopeKey(projectId, leadId);
+    let found = drivers.get(key);
     if (!found) {
-      found = { projectId, acceptingTools: false, materialDue: false };
-      drivers.set(projectId, found);
+      found = { scope: key, projectId, leadId, acceptingTools: false, materialDue: false };
+      drivers.set(key, found);
     }
     return found;
   }
@@ -544,7 +597,7 @@ export function createSessionHost(options: SessionHostOptions) {
     log(reason);
   }
 
-  const bindingOf = (driver: Driver): string | null => options.projectBinding?.(driver.projectId) ?? null;
+  const bindingOf = (driver: Driver): string | null => options.projectBinding?.(driver.projectId, driver.leadId) ?? null;
 
   const mcpFile = (marker: string): string => join(routerDir, `mcp-${marker}.json`);
   // A content tier's settings file, one per process: two projects' Routers start side by side.
@@ -736,7 +789,7 @@ export function createSessionHost(options: SessionHostOptions) {
   function onInit(current: Proc, event: Record<string, any>): void {
     const d = current.driver;
     current.initSeen = true;
-    if (!hasTychoTools(event.tools, tychoTools)) {
+    if (!hasTychoTools(event.tools, tychoToolsOf(d))) {
       bindingUnavailable('负责人工具列表不符，已停止：' + JSON.stringify(event.tools), d);
       // Now, not after the turn unwinds: this one is already on its way to the model.
       void reap(current);
@@ -827,7 +880,7 @@ export function createSessionHost(options: SessionHostOptions) {
   // What to start the Router with now, or nothing, with the Host stopped on the reason.
   async function launchSpec(driver?: Driver): Promise<RouterLaunch | undefined> {
     try {
-      return await options.launchWith(driver?.projectId);
+      return await options.launchWith(driver?.projectId, driver?.leadId ?? null);
     } catch (err) {
       const reason = err instanceof RouterUnavailable ? err.message : '负责人启动失败：' + String(err);
       bindingUnavailable(reason, driver);
@@ -883,7 +936,7 @@ export function createSessionHost(options: SessionHostOptions) {
         '--permission-mode',
         'bypassPermissions',
         '--append-system-prompt',
-        routerPromptForLocale(),
+        routerPromptForLocale(d.leadId),
         ...(resume ? ['--resume', context.session_ref!] : ['--session-id', context.marker]),
       ];
       const proxy = { command: process.execPath, args: [PROXY, '--marker', context.marker], env: { TYCHO_TOOLS_PORT: String(port), TYCHO_TOOLS_TOKEN: token } };
@@ -902,17 +955,18 @@ export function createSessionHost(options: SessionHostOptions) {
       }
       const geminiModel = typeof geminiTier.model === 'string' && geminiTier.model.trim() !== '' ? geminiTier.model.trim() : undefined;
       const geminiEffort = typeof geminiTier.effort === 'string' && geminiTier.effort.trim() !== '' ? geminiTier.effort.trim() : undefined;
-      const routerPrompt = routerPromptForLocale();
+      const routerPrompt = routerPromptForLocale(d.leadId);
+      const scopeTools = toolNamesOf(d);
       const config = codex ? {
         argv: claude, prompt: routerPrompt, ...(resume ? { resume: context.session_ref! } : {}),
-        tools: options.toolNames,
+        tools: scopeTools,
         mcp: proxy,
         ...(home ? { managedHome: home } : {}),
         ...(tierValue('model') ? { model: tierValue('model') } : {}),
         ...(tierValue('model_reasoning_effort') ? { effort: tierValue('model_reasoning_effort') } : {}),
       } : gemini ? {
         argv: claude, prompt: routerPrompt, ...(resume ? { resume: context.session_ref! } : {}),
-        tools: options.toolNames,
+        tools: scopeTools,
         mcp: proxy,
         cwd: cwd !== emptyDir ? cwd : null,
         ...(geminiHome ? { managedHome: geminiHome } : {}),
@@ -1001,9 +1055,9 @@ export function createSessionHost(options: SessionHostOptions) {
       || (heldDir(context).login_generation ?? null) !== spec.loginGeneration
     ));
 
-  function knowledgeOf(projectId: string): RouterKnowledge | { failed: string } {
+  function knowledgeOf(projectId: string, leadId: string | null = null): RouterKnowledge | { failed: string } {
     try {
-      return options.knowledge?.(projectId) ?? { resident: [], residentText: '', catalog: '' };
+      return options.knowledge?.(projectId, leadId) ?? { resident: [], residentText: '', catalog: '' };
     } catch (err) {
       return { failed: String(err) };
     }
@@ -1014,10 +1068,11 @@ export function createSessionHost(options: SessionHostOptions) {
   function staleContext(current: Proc): string | undefined {
     const now = ledger.getContext(current.context.id);
     if (now?.state !== 'open') return now?.closed_reason ?? '上下文已关闭';
-    if (now.segment_id !== ledger.currentSegment(current.driver.projectId)?.id) return '这一段已经结束';
+    if (now.segment_id !== ledger.currentSegment(current.driver.projectId, current.driver.leadId)?.id) return '这一段已经结束';
+    if (now.host_machine_uid !== null && now.host_machine_uid !== undefined) return '上下文所属运行位置变更';
     if (tooLong(now) && !startsLarge(now, current.opening)) return TOO_LONG;
     if (codeDirChanged(now, current.driver.projectId)) return WORKDIR_CHANGED;
-    const knowledge = knowledgeOf(current.driver.projectId);
+    const knowledge = knowledgeOf(current.driver.projectId, current.driver.leadId);
     if ('failed' in knowledge) return undefined;
     const held = JSON.parse(current.context.knowledge_json ?? '[]') as string[];
     return sameSet(held, knowledge.resident) ? undefined : '适用知识的正文变了';
@@ -1051,14 +1106,17 @@ export function createSessionHost(options: SessionHostOptions) {
     if (d.proc || stopped) return;
     if (halted) throw new Error(halted);
     if (!mayStart()) return;
-    let segment = ledger.ensureSegment(d.projectId);
-    let context = ledger.currentContext(d.projectId);
+    let segment = ledger.ensureSegment(d.projectId, d.leadId);
+    let context = ledger.currentContext(d.projectId, d.leadId);
     if (context) {
       await clearOrHalt(context);
       if (!mayStart()) return;
       // Never got an init, so there is nothing to resume and the id may be taken.
       if (context.segment_id !== segment.id) {
         closeContext(context, '这一段已经结束');
+        context = undefined;
+      } else if (context.host_machine_uid != null) {
+        closeContext(context, '候选机器离线，切回主机重建上下文');
         context = undefined;
       } else if (!context.session_ref) {
         closeContext(context, '上一次没有起来');
@@ -1074,7 +1132,7 @@ export function createSessionHost(options: SessionHostOptions) {
     // The last look: from here to the spawn nothing waits. A new topic may have come while the
     // CLI was asked about: the segment and the context are read again, not taken from before.
     if (!spec || !mayStart() || d.binding !== bindingOf(d)) return;
-    segment = ledger.ensureSegment(d.projectId);
+    segment = ledger.ensureSegment(d.projectId, d.leadId);
     if (context) {
       const now = ledger.getContext(context.id);
       if (now?.state !== 'open' || now.segment_id !== segment.id) {
@@ -1082,7 +1140,7 @@ export function createSessionHost(options: SessionHostOptions) {
         context = undefined;
       }
     }
-    const knowledge = knowledgeOf(d.projectId);
+    const knowledge = knowledgeOf(d.projectId, d.leadId);
     const resident = 'failed' in knowledge ? [] : knowledge.resident;
     if (context && (heldDir(context).executor ?? 'claude') !== (spec.executor ?? 'claude')) {
       closeContext(context, '换了执行器');
@@ -1118,7 +1176,7 @@ export function createSessionHost(options: SessionHostOptions) {
     const { credentialRef } = spec;
     const executor = routerExecutorOf(spec.executor);
     const opened = ledger.openContext({
-      projectId: d.projectId, segmentId: segment.id, marker,
+      projectId: d.projectId, segmentId: segment.id, marker, leadId: d.leadId,
       loginId: loginOf(spec), loginName: spec.accountName ?? (spec.account ? undefined : `${hostname()}/${executor}`), ...(credentialRef ? { credentialRef } : {}),
       launch: { executor, claude: spec.claude, ...(spec.tier ? { tier: { kind: 'content' } } : {}), machine_inputs: routerInputs(spec.tier, executor), cwd: workDir.dir, code_dir: workDir.codeDir, login_generation: spec.loginGeneration },
       knowledge: resident,
@@ -1251,7 +1309,7 @@ export function createSessionHost(options: SessionHostOptions) {
     if (current.calls.size === 0) return;
     const late = await Promise.race([
       Promise.all(current.calls).then(() => false),
-      sleep(toolDrainMs, true, { ref: false }),
+      sleep(toolDrainMs(), true, { ref: false }),
     ]);
     if (late) log(`消息 ${current.message.id} 收尾时还有 ${current.calls.size} 个工具调用没结束`);
   }
@@ -1263,8 +1321,8 @@ export function createSessionHost(options: SessionHostOptions) {
     const hide = hider([proc.secret, proc.token], REDACTED);
     quietly('记录负责人输入', () => ledger.startRouterExchange({
       id, messageId: turn.message.id, contextId: proc.context.id, phase,
-      input: routerTurnText(exchangeAuditText(input), hide), template: ROUTER_PROMPT,
-      tools: options.toolDefinitions === undefined ? undefined : JSON.parse(JSON.stringify(options.toolDefinitions(d.projectId)),
+      input: routerTurnText(exchangeAuditText(input), hide), template: basePromptForScope(d.leadId),
+      tools: options.toolDefinitions === undefined ? undefined : JSON.parse(JSON.stringify(options.toolDefinitions(d.projectId, d.leadId)),
         (_key, value: unknown) => typeof value === 'string' ? hide(value) : value),
     }));
     const result = await exchange(d, input, handlers);
@@ -1346,7 +1404,7 @@ export function createSessionHost(options: SessionHostOptions) {
       // Kept before it is sent: the context's actual input (§3).
       let material: Material;
       try {
-        material = options.material?.(d.projectId) ?? { text: `${INTERNAL_PREFIX} 这是新开的负责人上下文，之前的对话上下文已经没有了。`, knowledge: [], more_requests: false };
+        material = options.material?.(d.projectId, d.leadId) ?? { text: `${INTERNAL_PREFIX} 这是新开的负责人上下文，之前的对话上下文已经没有了。`, knowledge: [], more_requests: false };
         const hide = hider([d.proc.secret, d.proc.token], REDACTED);
         ledger.recordMaterial(d.proc.context.id, { at: new Date().toISOString(), ...material, text: routerTurnText(material.text, hide) });
       } catch (err) {
@@ -1363,7 +1421,7 @@ export function createSessionHost(options: SessionHostOptions) {
     // Read at the moment of sending: a turn carries the catalog in force when it went out,
     // and only when it is not the one the process already has. A knowledge read that fails
     // does not stop the turn: it goes without, and says so.
-    const knowledge = knowledgeOf(d.projectId);
+    const knowledge = knowledgeOf(d.projectId, d.leadId);
     let prefix = '';
     if ('failed' in knowledge) prefix = `[tycho 知识] 知识服务不可用，这一回合没有带上知识目录：${knowledge.failed}\n`;
     else if (knowledge.catalog !== '' && knowledge.catalog !== d.sentCatalog) {
@@ -1398,7 +1456,7 @@ export function createSessionHost(options: SessionHostOptions) {
     const delay = Math.max(0, untilMs - Date.now()) + 20;
     d.restTimer = setTimeout(() => {
       d.restTimer = undefined;
-      if (!stopped) kickProject(d.projectId);
+      if (!stopped) kickScope(d.projectId, d.leadId);
     }, Math.min(delay, 2_147_483_647));
     d.restTimer.unref();
   }
@@ -1583,13 +1641,149 @@ export function createSessionHost(options: SessionHostOptions) {
           continue;
         }
       }
+      // Phase 2 remote node placement branch for domain leads (`placement_mode = 'machine'`).
+      if (d.leadId !== null && options.remoteLeadTurn !== undefined) {
+        const placement = options.remoteLeadTurn.shouldHandle(d.projectId, d.leadId);
+        if (placement.mode === 'queue') {
+          if (d.offlineNotice !== placement.reason) {
+            d.offlineNotice = placement.reason;
+            publish('changed', {});
+          }
+          return;
+        }
+        if (d.offlineNotice) {
+          d.offlineNotice = null;
+          publish('changed', {});
+        }
+        if (placement.mode === 'machine') {
+          if (!ledger.hasReceivedMessage(d.projectId, d.leadId)) return;
+          if (d.proc) {
+            d.acceptingTools = false;
+            await reap(d.proc);
+          }
+          const segment = ledger.ensureSegment(d.projectId, d.leadId);
+          let context = ledger.currentContext(d.projectId, d.leadId);
+          const knowledge = knowledgeOf(d.projectId, d.leadId);
+          const resident = 'failed' in knowledge ? [] : knowledge.resident;
+          if (context && (context.segment_id !== segment.id || context.host_machine_uid !== placement.machineUid)) {
+            closeContext(context, context.segment_id !== segment.id ? '这一段已经结束' : '托管机器变更，重建上下文');
+            context = undefined;
+          }
+          if (context && !('failed' in knowledge) && !sameSet(JSON.parse(context.knowledge_json ?? '[]') as string[], resident)) {
+            closeContext(context, '适用知识的正文变了');
+            context = undefined;
+          }
+          const spec = options.remoteLeadTurn.resolveLaunch
+            ? await options.remoteLeadTurn.resolveLaunch(d.projectId, d.leadId, placement.machineId).catch((err) => {
+              const reason = err instanceof RouterUnavailable ? err.message : `分管托管启动参数解析失败：${String(err)}`;
+              bindingUnavailable(reason, d);
+              return undefined;
+            })
+            : await launchSpec(d);
+          if (!spec || heldBack()) return;
+          let needsMaterial = false;
+          if (!context) {
+            needsMaterial = true;
+            const marker = randomUUID();
+            const executor = routerExecutorOf(spec.executor);
+            context = ledger.openContext({
+              projectId: d.projectId,
+              segmentId: segment.id,
+              marker,
+              leadId: d.leadId,
+              hostMachineUid: placement.machineUid,
+              loginId: loginOf(spec),
+              loginName: spec.accountName ?? (spec.account ? undefined : `${placement.machineId}/${executor}`),
+              ...(spec.credentialRef ? { credentialRef: spec.credentialRef } : {}),
+              launch: { executor, placement_mode: 'machine', machine_id: placement.machineId, local_access: placement.localAccess },
+              knowledge: resident,
+            });
+          }
+          const taken = ledger.takeNextTurn(d.projectId, segment.id, d.leadId);
+          if (!taken) return;
+          let material: Material | null = null;
+          if (needsMaterial) {
+            material = options.material?.(d.projectId, d.leadId) ?? {
+              text: `${INTERNAL_PREFIX} 这是新开的分管负责人上下文，之前的对话上下文已经没有了。`,
+              knowledge: [],
+              more_requests: false,
+            };
+            ledger.recordMaterial(context.id, { at: new Date().toISOString(), ...material });
+          }
+          const catalog = 'failed' in knowledge ? '' : knowledge.catalog;
+          const inputText = `${catalog ? `${catalog}\n` : ''}${renderTurn(taken)}`;
+          d.remoteActive = true;
+          publish('changed', {});
+          observe((o) => o.onTurnStart(taken.message.id));
+          let draftText = '';
+          let replied = false;
+          try {
+            const res = await options.remoteLeadTurn.runTurn({
+              projectId: d.projectId,
+              leadId: d.leadId,
+              machineId: placement.machineId,
+              machineUid: placement.machineUid,
+              localAccess: placement.localAccess,
+              context,
+              message: taken.message,
+              attached: taken.attached,
+              prompt: routerPromptForLocale(d.leadId),
+              material,
+              knowledgeCatalog: catalog,
+              inputText,
+              spec,
+              turnTimeoutMs: options.turnTimeoutMs(),
+              onDraft: (chunk) => {
+                draftText = chunk;
+                if (draftText.trim() !== '') {
+                  const row = ledger.writeOutbound({ channel: taken.message.channel, thread: taken.message.thread, text: draftText, final: false, replyTo: taken.message.id });
+                  publish('message', row);
+                  observe((o) => o.onDraft(taken.message.id, draftText));
+                }
+              },
+            });
+            if (res.sessionRef && res.sessionRef !== context.session_ref) {
+              ledger.setContextRef(context.id, res.sessionRef);
+            }
+            ledger.touchContext(context.id, res.contextTokens);
+            const finalBody = (res.finalText ?? draftText).trim();
+            if (res.ok && finalBody !== '') {
+              const row = ledger.writeOutbound({ channel: taken.message.channel, thread: taken.message.thread, text: finalBody, final: true, replyTo: taken.message.id });
+              publish('message', row);
+              options.notify?.finalReply(taken.message, row, { turnMessageId: taken.message.id });
+              for (const each of taken.attached) options.notify?.finalReply(each, row, { supplementRun: false, turnMessageId: taken.message.id });
+              replied = true;
+            }
+            const endState: 'processed' | 'unverified' = res.ok ? 'processed' : 'unverified';
+            for (const msg of [taken.message, ...taken.attached]) {
+              ledger.finishMessage(msg.id, endState);
+            }
+            if (endState === 'unverified') {
+              options.notify?.unverified(taken.message);
+            }
+            observe((o) => o.onTurnEnd(taken.message.id, endState, replied));
+            publish('changed', {});
+          } catch (err) {
+            log(`机器 ${placement.machineId} 托管分管 ${d.leadId} 回合失败：${String(err)}`);
+            for (const msg of [taken.message, ...taken.attached]) {
+              quietly('标记托管回合待核实', () => ledger.finishMessage(msg.id, 'unverified'));
+            }
+            options.notify?.unverified(taken.message);
+            observe((o) => o.onTurnEnd(taken.message.id, 'unverified', false));
+            publish('changed', {});
+          } finally {
+            d.remoteActive = false;
+          }
+          continue;
+        }
+      }
       if (binding === null ? defaultError : d.error) return;
       // §3: what a process cannot go on with is settled before the next message — a new topic
       // or knowledge that no longer holds — never in the middle of a turn.
       if (d.proc) {
         const leaseExp = d.proc.launch.leaseExpiresAt;
         if (leaseExp !== undefined && Date.now() >= leaseExp - 5 * 60_000) {
-          if (!ledger.hasReceivedMessage(d.projectId)) return;
+          if (!ledger.hasReceivedMessage(d.projectId, d.leadId)) return;
           const live = d.proc;
           d.acceptingTools = false;
           log(`项目 ${d.projectId} 的负责人租约即将到期，换新租约续接上下文`);
@@ -1598,7 +1792,7 @@ export function createSessionHost(options: SessionHostOptions) {
         }
         const stale = staleContext(d.proc);
         if (stale !== undefined) {
-          if (!ledger.hasReceivedMessage(d.projectId)) return;
+          if (!ledger.hasReceivedMessage(d.projectId, d.leadId)) return;
           const live = d.proc;
           d.acceptingTools = false;
           closeContext(live.context, stale);
@@ -1608,7 +1802,7 @@ export function createSessionHost(options: SessionHostOptions) {
       }
       // Before taking one: a process that cannot start must not cost a message.
       if (!d.proc) {
-        if (!ledger.hasReceivedMessage(d.projectId)) return;
+        if (!ledger.hasReceivedMessage(d.projectId, d.leadId)) return;
         await ensureProcess(d);
         // No process, as when a barrier came up meanwhile: a message taken now would
         // have nowhere to go and end up unverified.
@@ -1633,20 +1827,20 @@ export function createSessionHost(options: SessionHostOptions) {
       }
       // Only into the segment this process's context belongs to: a message that would go to
       // another one waits for the context to be settled at the top of the loop.
-      const taken = ledger.takeNextTurn(d.projectId, d.proc.context.segment_id ?? undefined);
+      const taken = ledger.takeNextTurn(d.projectId, d.proc.context.segment_id ?? undefined, d.leadId);
       if (!taken) {
-        if (ledger.hasReceivedMessage(d.projectId) && staleContext(d.proc) !== undefined) continue;
+        if (ledger.hasReceivedMessage(d.projectId, d.leadId) && staleContext(d.proc) !== undefined) continue;
         return;
       }
       await handle(d, taken);
     }
   }
 
-  function kickProject(projectId: string): void {
-    const d = driverOf(projectId);
+  function kickScope(projectId: string, leadId: string | null = null): void {
+    const d = driverOf(projectId, leadId);
     if (d.draining) return;
     d.draining = drain(d)
-      .catch((err: unknown) => log(`项目 ${projectId} 的消息处理停止：${String(err)}`))
+      .catch((err: unknown) => log(`项目 ${projectId}${leadId ? `（分管 ${leadId}）` : ''} 的消息处理停止：${String(err)}`))
       .finally(() => {
         d.draining = undefined;
       });
@@ -1658,17 +1852,18 @@ export function createSessionHost(options: SessionHostOptions) {
       observe((observer) => {
         const message = ledger.getMessage(arrived);
         if (message.state !== 'received' || message.project_id === null) return;
-        const ahead = (drivers.get(message.project_id)?.turn ? 1 : 0) + ledger.queuedAhead(arrived);
+        const key = scopeKey(message.project_id, message.lead_id ?? null);
+        const ahead = (drivers.get(key)?.turn ? 1 : 0) + ledger.queuedAhead(arrived);
         if (ahead > 0) observer.onQueued(arrived, ahead);
       });
     }
     // HTTP is up before start(), and until then there is no port to give the proxy.
     if (!timer || stopped || halted || restarting || ledger.dispatchConditions().degraded) return;
     // Asked on a timer as well: a ledger that cannot answer is logged, never thrown out of here.
-    quietly('读有消息排着的项目', () => {
-      for (const projectId of ledger.projectsWaiting()) kickProject(projectId);
+    quietly('读有消息排着的作用域', () => {
+      for (const { projectId, leadId } of ledger.scopesWaiting()) kickScope(projectId, leadId);
     });
-    // A project with a process and nothing waiting may still have a stale context to settle
+    // A scope with a process and nothing waiting may still have a stale context to settle
     // or an idle exit to arm; neither needs a kick.
   }
 
@@ -1685,21 +1880,46 @@ export function createSessionHost(options: SessionHostOptions) {
       opened.killTimer = setTimeout(() => giveUp(live, '中断后等不到回合结束'), options.interruptGraceMs());
       const id = randomUUID();
       const { promise, resolve } = Promise.withResolvers<void>();
-      const timeout = setTimeout(() => giveUp(live, '中断没有得到确认'), controlTimeoutMs);
+      const timeout = setTimeout(() => giveUp(live, '中断没有得到确认'), controlTimeoutMs());
       live.control = { id, timer: timeout, resolve, done: promise };
       writeLine(live, interruptLine(id));
     }
     return true;
   }
 
-  // One project's turn, or every turn under way.
-  function interrupt(projectId?: string): boolean {
+  // One scope's turn, one project's turns, or every turn under way.
+  function interrupt(projectId?: string, leadId?: string | null): boolean {
     if (projectId !== undefined) {
-      const d = drivers.get(projectId);
-      return d === undefined ? false : interruptDriver(d);
+      if (leadId !== undefined) {
+        const d = drivers.get(scopeKey(projectId, leadId));
+        if (!d) return false;
+        if (d.remoteActive && d.leadId && options.remoteLeadTurn?.stopTurn) {
+          void options.remoteLeadTurn.stopTurn(d.projectId, d.leadId);
+          return true;
+        }
+        return interruptDriver(d);
+      }
+      let any = false;
+      for (const d of everyDriver()) {
+        if (d.projectId !== projectId) continue;
+        if (d.remoteActive && d.leadId && options.remoteLeadTurn?.stopTurn) {
+          void options.remoteLeadTurn.stopTurn(d.projectId, d.leadId);
+          any = true;
+        } else {
+          any = interruptDriver(d) || any;
+        }
+      }
+      return any;
     }
     let any = false;
-    for (const d of everyDriver()) any = interruptDriver(d) || any;
+    for (const d of everyDriver()) {
+      if (d.remoteActive && d.leadId && options.remoteLeadTurn?.stopTurn) {
+        void options.remoteLeadTurn.stopTurn(d.projectId, d.leadId);
+        any = true;
+      } else {
+        any = interruptDriver(d) || any;
+      }
+    }
     return any;
   }
 
@@ -1730,6 +1950,7 @@ export function createSessionHost(options: SessionHostOptions) {
       // on any of them.
       messageIds: [current.message.id, ...current.attached.map(({ id }) => id)],
       projectId: d.projectId,
+      leadId: d.leadId,
       contextId: owner.context.id,
       redact: (text) => hider([owner.secret, owner.token], REDACTED)(text),
       // Asked again once the body is read, right before the call acts: the barrier may have come
@@ -1798,24 +2019,27 @@ export function createSessionHost(options: SessionHostOptions) {
   // instead of waiting up to `router.idleMs` (30 min) for idle exit. When `interrupt` is true,
   // also interrupts an in-flight turn before reaping; otherwise only reaps if no turn is active.
   async function releaseProject(projectId: string, opts: { interrupt?: boolean } = {}): Promise<void> {
-    const d = drivers.get(projectId);
-    if (d) {
+    const matched = everyDriver().filter((d) => d.projectId === projectId);
+    const activeContextIds = new Set<string>();
+    for (const d of matched) {
       clearTimeout(d.idleTimer);
       clearTimeout(d.restTimer);
       if (opts.interrupt && d.turn) {
         interruptDriver(d);
-        if (d.draining) await Promise.race([d.draining, sleep(STOP_GRACE_MS)]);
+        if (d.draining) await Promise.race([d.draining, sleep(stopGraceMs())]);
+      } else if (opts.interrupt && d.remoteActive && d.leadId && options.remoteLeadTurn?.stopTurn) {
+        await options.remoteLeadTurn.stopTurn(d.projectId, d.leadId).catch(() => {});
       }
       if (d.proc && (opts.interrupt || !d.turn)) {
         await reap(d.proc);
       }
-      if (d.reaping) await Promise.race([d.reaping, sleep(STOP_GRACE_MS)]);
+      if (d.reaping) await Promise.race([d.reaping, sleep(stopGraceMs())]);
+      if (!opts.interrupt && d.turn && d.proc?.context.id) activeContextIds.add(d.proc.context.id);
     }
-    const activeContextId = !opts.interrupt && d?.turn ? d.proc?.context.id : undefined;
     let remaining: ContextRow[] = [];
     try {
       remaining = ledger.liveContexts().filter(
-        (c) => c.project_id === projectId && c.live_at !== null && c.id !== activeContextId,
+        (c) => c.project_id === projectId && c.live_at !== null && !activeContextIds.has(c.id),
       );
     } catch {
       remaining = [];
@@ -1834,12 +2058,19 @@ export function createSessionHost(options: SessionHostOptions) {
     releaseProject,
     // The tokens the tool routes take: one per process that runs.
     toolTokens: (): string[] => procs().map(({ token }) => token),
-    // The project of the process showing this token, while it runs.
+    // The project (and optional domain lead) of the process showing this token, while it runs.
     projectOfToken: (token: string | undefined): string | undefined =>
       token === undefined ? undefined : procs().find((proc) => proc.token === token)?.driver.projectId,
+    scopeOfToken: (token: string | undefined): { projectId: string; leadId: string | null } | undefined => {
+      if (token === undefined) return undefined;
+      const proc = procs().find((each) => each.token === token);
+      return proc ? { projectId: proc.driver.projectId, leadId: proc.driver.leadId } : undefined;
+    },
 
-    // Which projects have a turn under way: their messages finish by themselves.
-    busyProjects: (): string[] => everyDriver().filter(({ turn }) => turn !== undefined).map(({ projectId }) => projectId),
+    // Which scopes have a turn under way: their messages finish by themselves.
+    busyProjects: (): string[] => everyDriver()
+      .filter(({ turn, remoteActive }) => turn !== undefined || remoteActive === true)
+      .map(({ scope }) => scope),
 
     status() {
       const running = procs();
@@ -1848,11 +2079,13 @@ export function createSessionHost(options: SessionHostOptions) {
       const turn = turns.at(0);
       const projects = everyDriver().map((d) => ({
         project_id: d.projectId,
-        alive: d.proc !== undefined,
+        lead_id: d.leadId,
+        alive: d.proc !== undefined || d.remoteActive === true,
         pid: d.proc?.child.pid ?? null,
         turn: d.turn?.message.id ?? null,
         context_id: d.proc?.context.id ?? null,
         error: d.binding == null ? defaultError ?? null : d.error ?? null,
+        offline_reason: d.offlineNotice ?? null,
         resting_until: restingIso(d.proc ? d.proc.loginId : d.lastLoginId),
       }));
       let hostLoginId: string | null = null;
@@ -1938,7 +2171,7 @@ export function createSessionHost(options: SessionHostOptions) {
       }
       interrupt();
       const pending = everyDriver().map(({ draining }) => draining).filter((each) => each !== undefined);
-      if (pending.length > 0) await Promise.race([Promise.all(pending), sleep(STOP_GRACE_MS)]);
+      if (pending.length > 0) await Promise.race([Promise.all(pending), sleep(stopGraceMs())]);
       const failures: unknown[] = [];
       // What the ledger cannot list is not cleared: the stop says so, and clears what it knows.
       let contexts: Pick<ContextRow, 'id' | 'marker'>[] = procs().map(({ context }) => context);

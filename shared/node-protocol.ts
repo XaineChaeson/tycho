@@ -142,6 +142,8 @@ export const NODE_RELEASE_VERSION_HEADER = 'x-tycho-version';
 // Host -> Node incremental skill bundle mirroring (End-State 2): each node receives only
 // the bundles authorized for its machine_id by the Host's skill_registry / entry_machines.
 export const NODE_SKILLS_PACKAGE_PREFIX = '/api/node/skills';
+// Host-authenticated ephemeral turn MCP endpoints used by node-hosted Domain Leads.
+export const NODE_LEAD_TOOLS_PREFIX = '/api/node/lead-tools';
 
 export interface NodeSkillBundleItem {
   slug: string;
@@ -485,6 +487,68 @@ export interface NodeUpdateExecutorResult {
   report?: NodeExecutorReport;
 }
 
+// Phase 2: Node-hosted Domain Lead single-turn commands.
+// Secrets (ephemeral MCP turn token + optional account credential) NEVER travel in the command:
+// the node fetches them once over POST /api/node/lead-turns/:turn_id/credential.
+export interface NodeLeadTurnStart {
+  id: string;
+  kind: 'lead_turn_start';
+  turn_id: string;
+  project_id: string;
+  lead_id: string;
+  executor: 'claude' | 'codex' | 'gemini';
+  local_access: 'readonly' | 'controller';
+  system_prompt: string;
+  input_text: string;
+  material_text?: string;
+  session_ref?: string;
+  marker: string;
+  cwd?: string;
+  tier_text?: string;
+  tools_names: string[];
+  timeout_ms: number;
+}
+
+export interface NodeLeadTurnStop {
+  id: string;
+  kind: 'lead_turn_stop';
+  turn_id: string;
+}
+
+export interface NodeLeadTurnStatus {
+  id: string;
+  kind: 'lead_turn_status';
+  turn_id: string;
+}
+
+export interface NodeLeadTurnStartResult {
+  started: boolean;
+  turn_id: string;
+  pid?: number | null;
+  error?: string;
+}
+
+export interface NodeLeadTurnStatusResult {
+  turn_id: string;
+  state: 'running' | 'completed' | 'failed' | 'interrupted' | 'missing';
+  draft?: string;
+  final_text?: string;
+  session_ref?: string | null;
+  context_tokens?: number | null;
+  error?: string;
+}
+
+export interface NodeLeadTurnCredentialAnswer {
+  tools_token: string;
+  credential_env?: string;
+  credential_value?: string;
+  base_url?: string;
+}
+
+export interface NodeCapabilities {
+  lead_turns?: boolean;
+}
+
 export type NodeCommand =
   | NodePrepareCapture
   | NodeReadCapture
@@ -508,7 +572,10 @@ export type NodeCommand =
   | NodeCreateDir
   | NodeRenameDir
   | NodeRepairEntry
-  | NodeUpdateExecutor;
+  | NodeUpdateExecutor
+  | NodeLeadTurnStart
+  | NodeLeadTurnStop
+  | NodeLeadTurnStatus;
 
 // One sign-in this machine knows of, as it stands now. `url` and `code` are what the owner opens
 // and types elsewhere, read off the command's screen by the adapter; nothing else the command
@@ -854,6 +921,8 @@ export interface NodePollRequest {
   drops_task_code?: true;
   // Last Host->Node skill bundle sync status reported by this node (additive; absent on older clients).
   skills?: NodeSkillsReport;
+  // Additive capability flags advertised by newer clients on protocol 7 for zero-downtime rollout.
+  capabilities?: NodeCapabilities;
 }
 
 // `entry` comes with an answer when the content the poll says it applied is not the host's
@@ -875,9 +944,14 @@ export type NodePollAnswer = {
   output_releases?: OutputRelease[];
   // Desired skill bundles authorized for this machine; sent when the node's reported digest differs.
   skills?: NodeSkillsManifest;
-} & (
-  | { protocol: number; command: NodeCommand; entry?: NodeEntryContent; look_every_ms: number; models_timeout_ms: number; quota_timeout_ms: number; sign_ins: string[] }
-  | { protocol: number; command: null; entry?: NodeEntryContent; look_every_ms: number; models_timeout_ms: number; quota_timeout_ms: number; sign_ins: string[] });
+  protocol: number;
+  command: NodeCommand | null;
+  entry?: NodeEntryContent;
+  look_every_ms: number;
+  models_timeout_ms: number;
+  quota_timeout_ms: number;
+  sign_ins: string[];
+};
 
 export interface NodeReportRequest {
   protocol: number;

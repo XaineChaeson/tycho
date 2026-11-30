@@ -56,6 +56,7 @@ tycho：个人工作流编排服务
                              TYCHO_KNOWLEDGE_TOKEN。--node 经这台机器接入主机的通道去连
   tycho project-home help    查看环境身份与离线项目移交命令
   tycho project-directory help  管理可直接访问的其他 Tycho 环境
+  tycho config help          查看、覆写与重置配置表（含 internal 参数）
   tycho uninstall            卸载程序，不删数据
   tycho version              版本号
   tycho help                 这段说明

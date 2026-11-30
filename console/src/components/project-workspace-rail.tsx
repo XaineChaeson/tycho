@@ -23,6 +23,7 @@ export type RailTab = 'threads' | 'files' | 'knowledge';
 
 export interface ProjectWorkspaceRailProps {
   projectId: string;
+  leadId?: string | null;
   activeTab: RailTab;
   onTabChange: (tab: RailTab) => void;
   selectedThreadId?: string | null;
@@ -770,6 +771,7 @@ function KnowledgePane({
 
 export function ProjectWorkspaceRail({
   projectId,
+  leadId = null,
   activeTab,
   onTabChange,
   selectedThreadId = null,
@@ -834,7 +836,9 @@ export function ProjectWorkspaceRail({
 
   const { waitingThreads, runningThreads, recentDoneThreads, snoozedThreads, childrenByParent } = useMemo(() => {
     const projectTasks = (tasksRes.data?.tasks ?? []).filter(
-      (task) => task.project_id === projectId && task.state !== 'abandoned',
+      (task) => task.project_id === projectId
+        && task.state !== 'abandoned'
+        && (leadId == null || task.lead_id === leadId),
     ) as ResumableTask[];
 
     const waiting: ResumableTask[] = [];
@@ -878,7 +882,7 @@ export function ProjectWorkspaceRail({
       snoozedThreads: deferred,
       childrenByParent: childMap,
     };
-  }, [tasksRes.data, projectId, snoozed]);
+  }, [tasksRes.data, projectId, leadId, snoozed]);
 
   const { residentEntries, onDemandEntries, knowledgeCount } = useMemo(() => {
     const active = (knowledgeRes.data?.entries ?? []).filter(

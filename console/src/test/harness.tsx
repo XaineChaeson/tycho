@@ -102,8 +102,9 @@ const IDLE: Record<string, () => unknown> = {
 };
 
 const TURN_CHANGES = /^\/api\/messages\/[^/]+\/changes$/;
-// A project with no trigger.
+// A project with no trigger or no domain leads.
 const TRIGGERS = /^\/api\/projects\/[^/]+\/triggers$/;
+const LEADS = /^\/api\/projects\/[^/]+\/leads(?:\?.*)?$/;
 export const NO_TRIGGERS = { triggers: [], recent: [], zone: 'Asia/Shanghai', min_interval_ms: 300_000 };
 
 export function serve(handler: Handler = () => undefined) {
@@ -122,7 +123,8 @@ export function serve(handler: Handler = () => undefined) {
         // A turn nothing is said about committed nothing.
         const idle = IDLE[`${call.method} ${path}`]
           ?? (call.method === 'GET' && TURN_CHANGES.test(path) ? () => ({ changes: [], tasks: [] }) : undefined)
-          ?? (call.method === 'GET' && TRIGGERS.test(path) ? () => NO_TRIGGERS : undefined);
+          ?? (call.method === 'GET' && TRIGGERS.test(path) ? () => NO_TRIGGERS : undefined)
+          ?? (call.method === 'GET' && LEADS.test(path) ? () => ({ leads: [] }) : undefined);
         if (!idle) throw refusal(`没有这个接口：${call.method} ${path}`, 404);
         answer = idle();
       }

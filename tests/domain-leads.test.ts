@@ -1,0 +1,305 @@
+import './guard.ts';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { createAcceptor } from '../service/accept.ts';
+import { openLedger } from '../service/ledger.ts';
+import { createMachines } from '../service/machines.ts';
+import { routerMaterial } from '../service/router-material.ts';
+import { createSettings } from '../service/settings.ts';
+import { createTools } from '../service/tools.ts';
+import { consoleApp } from './console-helpers.ts';
+import { fixture, holdMachine, memoryLogins, testMachine, USER } from './helpers.ts';
+
+function makeTools(f: ReturnType<typeof fixture>) {
+  const runner = {
+    interrupt: async () => 'ended' as const,
+    events: () => [],
+    abandon: async () => {},
+  };
+  const machines = createMachines({ ledger: f.ledger });
+  const accept = createAcceptor({
+    ledger: f.ledger,
+    runner: { fetchArtifacts: async () => ({ files: [], problem: null }) },
+    dataDir: f.dir,
+  });
+  return createTools({
+    ledger: f.ledger,
+    runner,
+    logins: memoryLogins({}),
+    machines,
+    accept,
+  });
+}
+
+test('v55 -> v56 migration preserves existing rows with null lead_id and enables project_lead tables', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'v55-to-v56-'));
+  const file = join(dir, 'ledger.db');
+  const sql = readFileSync(new URL('./fixtures/ledger/schema-v55.sql', import.meta.url), 'utf8');
+  const raw = new DatabaseSync(file);
+  raw.exec(sql);
+  // Seed populated v55 rows across project, task, message, approval, router_segment, trigger_rule.
+  raw.exec(
+    `INSERT INTO setting (id, created_at, key, value_json) VALUES ('sv', '2026-11-01T00:00:00Z', 'schema_version', '55');
+     INSERT INTO project (id, name, created_at, sort_order) VALUES ('p1', '平台', '2026-11-01T00:00:00Z', 0);
+     INSERT INTO task (id, project_id, title, goal, state, revision, created_by, created_at) VALUES ('t1', 'p1', '旧任务', '目标', 'queued', 1, 'user', '2026-11-01T00:00:00Z');
+     INSERT INTO router_segment (id, project_id, seq, state, created_at) VALUES ('seg1', 'p1', 1, 'current', '2026-11-01T00:00:00Z');
+     INSERT INTO message (id, direction, channel, external_id, actor, text, state, project_id, segment_id, created_at, at)
+       VALUES ('m1', 'in', 'console', 'ext-1', 'console', '老消息', 'processed', 'p1', 'seg1', '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z');`,
+  );
+  raw.close();
+
+  const ledger = openLedger(file);
+  t.after(() => {
+    ledger.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  assert.equal(ledger.getTask('t1').lead_id, null);
+  assert.equal(ledger.getMessage('m1').lead_id, null);
+
+  const lead = ledger.createLead('p1', { name: '告警值守', charter: '处理线上告警' }, USER);
+  assert.equal(lead.state, 'active');
+  assert.equal(lead.effective_dormant_days, 14);
+  // Segment uniqueness allows one current segment for root AND one for each lead simultaneously.
+  const leadSeg = ledger.ensureSegment('p1', lead.id);
+  assert.notEqual(leadSeg.id, 'seg1');
+  assert.equal(ledger.currentSegment('p1', null)?.id, 'seg1');
+  assert.equal(ledger.currentSegment('p1', lead.id)?.id, leadSeg.id);
+});
+
+test('emergent ensure_lead: routine advisory auto-creation, one-click revoke-merge, dormant wake, and blocking escalation', async (t) => {
+  const { f, post } = await consoleApp(t);
+  const pid = f.projectId;
+  createSettings({ ledger: f.ledger }).set('lead.softMaxActive', 2, USER);
+
+  // 1. Routine advisory emergence under softMaxActive -> auto-created immediately with advisory card.
+  const first = f.ledger.ensureLead(pid, { name: '告警值守', charter: '处理线上告警与巡检' }, { actor: 'router' });
+  assert.equal(first.outcome, 'created');
+  assert.ok(first.advisory_approval_id);
+  const firstApproval = f.ledger.getApprovalCard(first.advisory_approval_id)!;
+  assert.equal(firstApproval.mode, 'advisory');
+  assert.equal(firstApproval.state, 'answered');
+  const firstAction = JSON.parse(firstApproval.action_json!) as { kind: string; lead_id: string };
+  assert.equal(firstAction.kind, 'emergent_lead_created');
+  assert.equal(firstAction.lead_id, first.lead.id);
+
+  // Assign a task & queued message to the emergent lead, then owner clicks one-click "撤回并归并".
+  const task = f.ledger.createTask({ projectId: pid, leadId: first.lead.id, roleId: 'implement', title: '查告警', goal: '排查' }, USER);
+  const msg = f.ledger.receiveMessage({ channel: 'console', externalId: 'lead-q1', actor: 'console', text: '继续查', projectId: pid, leadId: first.lead.id });
+  const revokeRes = await post(`/api/projects/${encodeURIComponent(pid)}/leads/${encodeURIComponent(first.lead.id)}/revoke-merge`, {});
+  assert.equal(revokeRes.status, 200);
+  const revokeBody = await revokeRes.json() as { lead: { state: string }; migrated_tasks: number; migrated_messages: number };
+  assert.equal(revokeBody.lead.state, 'retired');
+  assert.equal(revokeBody.migrated_tasks, 1);
+  assert.equal(revokeBody.migrated_messages, 1);
+  assert.equal(f.ledger.getTask(task.id).lead_id, null, '撤回归并后任务回到项目总负责人名下');
+  assert.equal(f.ledger.getMessage(msg.id).lead_id, null, '撤回归并后排队消息回到项目总负责人名下');
+
+  // 2. Deduplication + dormant wake.
+  const ops = f.ledger.ensureLead(pid, { name: '门户研发', charter: '研发门户前端和后端' }, { actor: 'router' });
+  assert.equal(ops.outcome, 'created');
+  const dup = f.ledger.ensureLead(pid, { name: '门户研发', charter: '重复创建' }, { actor: 'router' });
+  assert.equal(dup.outcome, 'existing');
+  assert.equal(dup.lead.id, ops.lead.id);
+
+  // Put ops into dormant via sweep 15 days later, then ensure_lead wakes it in place!
+  const future = new Date(Date.now() + 15 * 86_400_000);
+  const swept = f.ledger.dormantSweepLeads(future);
+  assert.equal(swept.length, 1);
+  assert.equal(f.ledger.getLead(ops.lead.id).state, 'dormant');
+  const woken = f.ledger.ensureLead(pid, { name: '门户研发', charter: '继续研发' }, { actor: 'router' });
+  assert.equal(woken.outcome, 'reactivated');
+  assert.equal(woken.lead.state, 'active');
+
+  // 3. Escalation to blocking approval when `local_access = 'controller'` (privilege expansion).
+  holdMachine(f.ledger, testMachine('win-box'));
+  const escalated = f.ledger.ensureLead(pid, {
+    name: '集群研究',
+    charter: '通过公司节点调度集群',
+    placement_mode: 'machine',
+    placement_machines: ['win-box'],
+    local_access: 'controller',
+  }, { actor: 'router' });
+  assert.equal(escalated.outcome, 'pending_approval');
+  const escalatedApproval = f.ledger.getApprovalCard(escalated.approval_id)!;
+  assert.equal(escalatedApproval.mode, 'blocking');
+  assert.equal(escalatedApproval.state, 'open');
+  assert.equal(f.ledger.findLeadByName(pid, '集群研究'), undefined);
+
+  // Owner approves -> lead is automatically created!
+  f.ledger.answerApproval(escalated.approval_id, ['同意新建该分管负责人'], 'console', 'console');
+  const createdByApproval = f.ledger.findLeadByName(pid, '集群研究');
+  assert.ok(createdByApproval);
+  assert.equal(createdByApproval.local_access, 'controller');
+  assert.equal(createdByApproval.placement_mode, 'machine');
+
+  // 4. Active leads now == 2 (reached softMaxActive = 2) -> next routine ensure_lead escalates to blocking!
+  const overCap = f.ledger.ensureLead(pid, { name: '数据监控', charter: '看数据质量' }, { actor: 'router' });
+  assert.equal(overCap.outcome, 'pending_approval');
+  assert.equal(f.ledger.getApprovalCard(overCap.approval_id)!.mode, 'blocking');
+});
+
+test('dormantSweepLeads respects pinned, open tasks, and open decisions; retireLead enforces migration', (t) => {
+  const f = fixture(t);
+  const pid = f.projectId;
+  const pinned = f.ledger.createLead(pid, { name: '常驻值守', charter: '永不休眠', pinned: true }, USER);
+  const busy = f.ledger.createLead(pid, { name: '研发线', charter: '有进行中任务' }, USER);
+  const idle = f.ledger.createLead(pid, { name: '临时线', charter: '5天休眠', dormant_after_days: 5 }, USER);
+
+  const openTask = f.ledger.createTask({ projectId: pid, leadId: busy.id, roleId: 'implement', title: '在做', goal: '目标' }, USER);
+
+  // 6 days later: only `idle` (5d override) transitions to dormant.
+  const day6 = new Date(Date.now() + 6 * 86_400_000);
+  const swept6 = f.ledger.dormantSweepLeads(day6);
+  assert.deepEqual(swept6.map((s) => s.id), [idle.id]);
+  assert.equal(f.ledger.getLead(pinned.id).state, 'active');
+  assert.equal(f.ledger.getLead(busy.id).state, 'active');
+  assert.equal(f.ledger.getLead(idle.id).state, 'dormant');
+
+  // 20 days later: `pinned` stays active, `busy` stays active (has open task).
+  const day20 = new Date(Date.now() + 20 * 86_400_000);
+  const swept20 = f.ledger.dormantSweepLeads(day20);
+  assert.equal(swept20.length, 0);
+
+  // retireLead refuses while busy has openTask unless migration target is specified.
+  assert.throws(() => f.ledger.retireLead(busy.id, {}, USER), /还有 1 项未结案任务/);
+  const retired = f.ledger.retireLead(busy.id, { migrateToLeadId: pinned.id, reason: '并入值守线' }, USER);
+  assert.equal(retired.lead.state, 'retired');
+  assert.equal(retired.migrated_tasks, 1);
+  assert.equal(f.ledger.getTask(openTask.id).lead_id, pinned.id);
+});
+
+test('structural 2-level tool ceiling, cross-lead task isolation, narrowed grants, and compressed lead report', async (t) => {
+  const f = fixture(t);
+  const pid = f.projectId;
+  f.ledger.setProjectGrants(pid, ['accept', 'integrate', 'release'], USER);
+  const tools = makeTools(f);
+
+  const leadA = f.ledger.createLead(pid, { name: '告警值守', charter: '只读排查告警', grants_override: ['accept'] }, USER);
+  const leadB = f.ledger.createLead(pid, { name: '门户开发', charter: '门户迭代' }, USER);
+
+  // Tool visibility matrix:
+  const rootNames = tools.namesFor({ projectId: pid, leadId: null });
+  const leadNames = tools.namesFor({ projectId: pid, leadId: leadA.id });
+  for (const name of ['list_leads', 'ensure_lead', 'route_to_lead', 'propose_lead_retire']) {
+    assert.ok(rootNames.includes(name), `项目总负责人可见 ${name}`);
+    assert.equal(leadNames.includes(name), false, `分管负责人不可见 ${name}`);
+  }
+  assert.equal(rootNames.includes('report_to_project_router'), false);
+  assert.ok(leadNames.includes('report_to_project_router'));
+
+  // Calling root-only tools from a Domain Lead scope is structurally rejected.
+  const forbidden = await tools.call('ensure_lead', { name: '三级分管', charter: '禁止嵌套' }, USER, { projectId: pid, leadId: leadA.id });
+  assert.equal(forbidden.isError, true);
+  assert.match(forbidden.content[0]!.text, /分管负责人不能调用/);
+
+  // Lead A creates a task -> automatically stamped with leadA.id.
+  const createdRes = await tools.call('create_task', { title: '排查报错', goal: '定位原因', role_id: 'implement' }, USER, { projectId: pid, leadId: leadA.id });
+  assert.equal(createdRes.isError, undefined);
+  const taskA = f.ledger.listTasks({ projectId: pid, leadId: leadA.id })[0]!;
+  assert.equal(taskA.lead_id, leadA.id);
+
+  // Lead B CANNOT read or modify Lead A's task!
+  const crossGet = await tools.call('get_task', { task_id: taskA.id }, USER, { projectId: pid, leadId: leadB.id });
+  assert.equal(crossGet.isError, true);
+  assert.match(crossGet.content[0]!.text, /无权操作任务/);
+
+  // Narrowed grants_override: Lead A only kept `accept` (dropped `release`).
+  assert.deepEqual(f.ledger.effectiveProjectGrants(pid, leadA.id), ['accept']);
+  assert.deepEqual(f.ledger.effectiveProjectGrants(pid, leadB.id), ['accept', 'integrate', 'release']);
+
+  // Lead A reports milestone back to Project Router -> compressed by context.leadSummaryMaxChars.
+  createSettings({ ledger: f.ledger }).set('context.leadSummaryMaxChars', 220, USER);
+  const longSummary = '告警排查完整经过与根因分析细节。'.repeat(40);
+  const reportRes = await tools.call('report_to_project_router', { summary: longSummary, kind: 'milestone' }, USER, { projectId: pid, leadId: leadA.id });
+  assert.equal(reportRes.isError, undefined);
+  const rootMsgs = f.ledger.listMessages({ projectId: pid, leadId: null, limit: 20 })
+    .filter((m) => m.channel === 'internal' && m.text.includes('告警值守'));
+  assert.equal(rootMsgs.length, 1);
+  assert.ok(rootMsgs[0]!.text.length < longSummary.length);
+  assert.match(rootMsgs[0]!.text, /里程碑回执/);
+});
+
+test('triggers and inbound lead_routes deliver directly to target lead without polluting Project Router', (t) => {
+  const f = fixture(t);
+  const pid = f.projectId;
+  const lead = f.ledger.createLead(pid, { name: '告警值守', charter: '处理 Webhook 告警' }, USER);
+
+  // Put lead dormant to prove deterministic delivery wakes it automatically.
+  f.ledger.dormantSweepLeads(new Date(Date.now() + 20 * 86_400_000));
+  assert.equal(f.ledger.getLead(lead.id).state, 'dormant');
+
+  // 1. Trigger bound to lead_id.
+  const trigger = f.ledger.createTrigger(pid, {
+    name: '告警巡检',
+    instruction: '检查 Prometheus 报警',
+    source: 'schedule',
+    schedule: { kind: 'once', at: '2026-12-01T00:00:00.000Z' },
+    lead_id: lead.id,
+  }, USER);
+  assert.equal(trigger.lead_id, lead.id);
+
+  // 2. Inbound source with lead_routes mapping pid -> lead.id.
+  const source = f.ledger.createInboundSource({
+    name: 'Alertmanager',
+    kind: 'tycho-v1',
+    project_ids: [pid],
+    lead_routes: { [pid]: lead.id },
+  }, USER);
+  assert.deepEqual(source.lead_routes, { [pid]: lead.id });
+  f.ledger.issueInboundKey(source.id, 'key-1', USER);
+
+  const delivered = f.ledger.receiveInbound({
+    sourceId: source.id,
+    keyId: 'key-1',
+    verdict: {
+      status: 'events',
+      eventIdSigned: true,
+      events: [{
+        projectId: pid,
+        eventId: 'evt-alert-1',
+        data: { summary: 'CPU > 95%', severity: 'critical' },
+      }],
+    },
+    body: new TextEncoder().encode('{"summary":"CPU > 95%"}'),
+  });
+  assert.equal(delivered?.status, 'accepted');
+  assert.equal(f.ledger.getLead(lead.id).state, 'active', '定向入站事件自动唤醒休眠分管');
+  const leadMsgs = f.ledger.listMessages({ projectId: pid, leadId: lead.id, limit: 10 });
+  const rootMsgs = f.ledger.listMessages({ projectId: pid, leadId: null, limit: 10 });
+  assert.equal(leadMsgs.length, 1);
+  assert.match(leadMsgs[0]!.text, /CPU > 95%/);
+  assert.equal(rootMsgs.length, 0, '告警直达分管，零污染项目总负责人上下文');
+});
+
+test('routerMaterial aggregates leads for Project Router and scopes tasks + knowledge_prefixes for Domain Leads', (t) => {
+  const f = fixture(t);
+  const pid = f.projectId;
+  const leadOps = f.ledger.createLead(pid, {
+    name: '告警值守',
+    charter: '专注线上告警处置',
+    knowledge_prefixes: ['ops/'],
+  }, USER);
+  const leadDev = f.ledger.createLead(pid, { name: '门户开发', charter: '开发控制台' }, USER);
+
+  f.ledger.createTask({ projectId: pid, leadId: null, roleId: 'implement', title: '总控直派任务', goal: '根目标' }, USER);
+  f.ledger.createTask({ projectId: pid, leadId: leadOps.id, roleId: 'implement', title: '告警排查任务', goal: '告警目标' }, USER);
+  f.ledger.createTask({ projectId: pid, leadId: leadDev.id, roleId: 'implement', title: '门户需求任务', goal: '门户目标' }, USER);
+
+  const rootMat = routerMaterial(f.ledger, pid, 64_000, { leadId: null });
+  assert.match(rootMat.text, /告警值守/);
+  assert.match(rootMat.text, /门户开发/);
+  assert.match(rootMat.text, /总控直派任务/);
+  // Root material summarizes leads instead of expanding every lead's tasks.
+  assert.equal(rootMat.text.includes('告警排查任务'), false);
+  assert.equal(rootMat.text.includes('门户需求任务'), false);
+
+  const opsMat = routerMaterial(f.ledger, pid, 64_000, { leadId: leadOps.id });
+  assert.match(opsMat.text, /专注线上告警处置/);
+  assert.match(opsMat.text, /告警排查任务/);
+  assert.equal(opsMat.text.includes('门户需求任务'), false);
+  assert.equal(opsMat.text.includes('总控直派任务'), false);
+});

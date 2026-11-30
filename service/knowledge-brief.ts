@@ -83,18 +83,19 @@ export const givenAll = (
 
 const RULE = '以下为本任务适用的知识与技能（引用写 `编号@修订号`）；与任务目标或验收标准冲突时以验收标准为准。';
 const ON_DEMAND_RULE = '需要时读取本文件同目录下对应文件：';
-const MAX_CATALOG_TRIGGER_CHARS = 120;
+const DEFAULT_CATALOG_TRIGGER_CHARS = 120;
 
 // Keep on-demand knowledge and skill catalog lines compact so verbose multi-paragraph skill
 // descriptions never bloat every round's brief.md.
-function compactCatalogTrigger(raw: string): string {
+function compactCatalogTrigger(raw: string, maxChars = DEFAULT_CATALOG_TRIGGER_CHARS): string {
+  const limit = Math.max(16, Math.floor(maxChars));
   const single = raw.replace(/\s+/g, ' ').trim();
-  if (single.length <= MAX_CATALOG_TRIGGER_CHARS) return single;
-  return `${single.slice(0, MAX_CATALOG_TRIGGER_CHARS - 1).trimEnd()}…`;
+  if (single.length <= limit) return single;
+  return `${single.slice(0, limit - 1).trimEnd()}…`;
 }
 
-const catalogLine = (entry: Entry, omitted = false): string => {
-  const trigger = compactCatalogTrigger(entry.when_to_use);
+const catalogLine = (entry: Entry, omitted = false, maxTriggerChars = DEFAULT_CATALOG_TRIGGER_CHARS): string => {
+  const trigger = compactCatalogTrigger(entry.when_to_use, maxTriggerChars);
   return omitted
     ? `- ${entry.title}（${citation(entry.id, entry.revision)}）：${trigger}（快照体积受限，正文未附带）`
     : `- ${entry.title}（${citation(entry.id, entry.revision)}）：${trigger}。正文：本文件同目录的 \`${knowledgeFile(entry)}\``;
@@ -113,6 +114,7 @@ export function briefSections(
   named: readonly string[] = [],
   omittedIds?: ReadonlySet<string>,
   nativeSyncedIds?: ReadonlySet<string>,
+  catalogTriggerMaxChars = DEFAULT_CATALOG_TRIGGER_CHARS,
 ): string {
   if (entries.length === 0) return '';
   const resident = entries.filter(({ loading }) => loading === 'resident');
@@ -121,7 +123,7 @@ export function briefSections(
   const listed = skills.filter(({ id }) => !named.includes(id) && !(nativeSyncedIds?.has(id) ?? false));
   const chosen = skills.filter(({ id }) => named.includes(id));
   const part = (heading: string, list: readonly Entry[]): string => (list.length === 0 ? '' : `## ${heading}\n\n${list.map((entry) => entryText(entry)).join('\n')}\n`);
-  const renderLine = (entry: Entry): string => catalogLine(entry, omittedIds?.has(entry.id) ?? false);
+  const renderLine = (entry: Entry): string => catalogLine(entry, omittedIds?.has(entry.id) ?? false, catalogTriggerMaxChars);
   const catalog = onDemand.length === 0 ? '' : `## 按需知识\n\n${ON_DEMAND_RULE}\n\n${onDemand.map(renderLine).join('\n')}\n\n`;
   const skillCatalog = listed.length === 0 ? '' : `## 技能\n\n${SKILL_RULE}\n\n${listed.map(renderLine).join('\n')}\n\n`;
   const renderNamed = (entry: Entry): string =>
@@ -285,16 +287,16 @@ export interface HostVersionState {
 }
 
 const WORKAROUND_PATTERN = /规避|绕过|临时(?:方案|处理|措施)|直至.*修复|已知.*(?:BUG|缺陷|问题)|workaround|暂不支持|启动失败|传不过去/i;
-const WORKAROUND_STALE_MS = 7 * 24 * 60 * 60 * 1000;
+const DEFAULT_WORKAROUND_STALE_DAYS = 7;
 
 // Deterministic closed-loop staleness detector for temporary workaround knowledge:
 // - Never flags ordinary business/architecture knowledge.
 // - Flags workaround/bug-avoidance entries once Tycho has been upgraded after the entry's
-//   publication, or after 7 days without revalidation, prompting the Router to verify and
-//   self-retire obsolete workarounds via `propose_learning(disposition: "retire")`.
+//   publication, or after `staleDays` (default 7 days) without revalidation, prompting the Router
+//   to verify and self-retire obsolete workarounds via `propose_learning(disposition: "retire")`.
 export function workaroundRevalidationHint(
   entry: Pick<Entry, 'title' | 'when_to_use' | 'body' | 'published_at'>,
-  options: { hostVersion?: HostVersionState | null; nowMs?: number } = {},
+  options: { hostVersion?: HostVersionState | null; nowMs?: number; staleDays?: number } = {},
 ): string | null {
   const combined = `${entry.title}\n${entry.when_to_use}\n${entry.body}`;
   if (!WORKAROUND_PATTERN.test(combined)) return null;
@@ -307,9 +309,10 @@ export function workaroundRevalidationHint(
       return `待复核：tycho 已升级至 ${host.current}，请验证此规避是否已修复；若已修复请用 propose_learning（disposition: "retire"）自行退役`;
     }
   }
+  const staleDays = Math.max(1, Math.floor(options.staleDays ?? DEFAULT_WORKAROUND_STALE_DAYS));
   const nowMs = options.nowMs ?? Date.now();
-  if (nowMs - publishedMs >= WORKAROUND_STALE_MS) {
-    return '待复核：该临时规避已超过 7 天未复核，请验证是否仍成立；失效请用 propose_learning（disposition: "retire"）自行退役';
+  if (nowMs - publishedMs >= staleDays * 24 * 60 * 60 * 1000) {
+    return `待复核：该临时规避已超过 ${staleDays} 天未复核，请验证是否仍成立；失效请用 propose_learning（disposition: "retire"）自行退役`;
   }
   return null;
 }
@@ -322,7 +325,7 @@ export interface RouterKnowledge {
 
 export function routerKnowledge(
   entries: readonly Entry[],
-  options: { hostVersion?: HostVersionState | null; nowMs?: number } = {},
+  options: { hostVersion?: HostVersionState | null; nowMs?: number; staleDays?: number; catalogTriggerMaxChars?: number } = {},
 ): RouterKnowledge {
   const activeAnyRole = entries.filter(({ state, roles }) => state === 'active' && roles.length === 0);
   const resident = activeAnyRole.filter(({ loading }) => loading === 'resident');
@@ -330,7 +333,10 @@ export function routerKnowledge(
   const scope = (entry: Entry): string => (entry.project_ids === null ? GLOBAL_LABEL : '项目');
   const line = (entry: Entry): string => {
     const hint = workaroundRevalidationHint(entry, options);
-    return `- ${entry.title}（${citation(entry.id, entry.revision)}，${scope(entry)}）：${entry.when_to_use}${hint ? ` [${hint}]` : ''}`;
+    const trigger = options.catalogTriggerMaxChars === undefined
+      ? entry.when_to_use
+      : compactCatalogTrigger(entry.when_to_use, options.catalogTriggerMaxChars);
+    return `- ${entry.title}（${citation(entry.id, entry.revision)}，${scope(entry)}）：${trigger}${hint ? ` [${hint}]` : ''}`;
   };
   const renderResident = (entry: Entry): string => {
     const hint = workaroundRevalidationHint(entry, options);

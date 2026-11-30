@@ -582,5 +582,7 @@
   "tsk.approval.reviewedByOwner": "Reviewed",
   "tsk.approval.nextStepLabel": "Next step once decided: {step}",
   "tsk.approval.decidedAt": "Decided {at}",
-  "tsk.approval.projectFallback": "Project decision"
+  "tsk.approval.projectFallback": "Project decision",
+  "tsk.approval.revokeMergeLead": "Undo & merge",
+  "tsk.approval.revokeMergeLeadDone": "Lead undone and merged back to Project Lead"
 }

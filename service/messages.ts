@@ -6,6 +6,7 @@ import type { TierSource } from '../shared/roles.ts';
 import type { TierId } from '../shared/tiers.ts';
 import { fromOwner } from '../shared/triggers.ts';
 import { ulid } from './ids.ts';
+import { scopeKey, type RouterScope } from './leads.ts';
 import type { RunRow, TaskRow, TaskState, Whitelist } from './ledger.ts';
 
 // `unassigned`: a message of the owner's that belongs to no project yet. It is never taken;
@@ -42,18 +43,21 @@ export interface MessageRow {
   attachments_json: string | null;
   // External message id this message replies to / quotes (from IM channel); null when none.
   reply_to_external_id?: string | null;
+  // Optional domain lead inside the project (null = Project Router).
+  lead_id?: string | null;
 }
 
-// Among the messages a restart left processing, the first of each project's turn, in the order
+// Among the messages a restart left processing, the first of each scope's turn, in the order
 // they were read (rowid): its audit rows are where the turn's committed operations hang, so a
 // later message of the same turn lists them. A message of no project stands alone.
-export function turnFirsts(messages: readonly Pick<MessageRow, 'id' | 'project_id'>[]): string[] {
+export function turnFirsts(messages: readonly Pick<MessageRow, 'id' | 'project_id' | 'lead_id'>[]): string[] {
   const first = new Map<string, string>();
-  return messages.map(({ id, project_id }) => {
+  return messages.map(({ id, project_id, lead_id }) => {
     if (project_id === null) return id;
-    const held = first.get(project_id);
+    const key = scopeKey(project_id, lead_id ?? null);
+    const held = first.get(key);
     if (held !== undefined) return held;
-    first.set(project_id, id);
+    first.set(key, id);
     return id;
   });
 }
@@ -77,6 +81,7 @@ interface SegmentRow {
   seq: number;
   state: 'current' | 'closed';
   closed_at: string | null;
+  lead_id?: string | null;
 }
 
 // One executor context (§1): the session a Router process is started or resumed as, under one
@@ -103,6 +108,8 @@ export interface ContextRow {
   knowledge_json: string | null;
   // How large the context was at the last call its process reported; null before any.
   context_tokens: number | null;
+  lead_id?: string | null;
+  host_machine_uid?: string | null;
 }
 
 export type LoginMode = 'all' | 'selected';
@@ -193,6 +200,8 @@ export interface ApprovalRow {
   reviewed_by?: string | null;
   next_step?: string | null;
   review_task_id?: string | null;
+  lead_id?: string | null;
+  action_json?: string | null;
 }
 
 export interface TaskRunSpan {
@@ -226,22 +235,37 @@ export interface TaskSummary {
   login_id: string | null;
   thread_pinned: number;
   thread_archived_at: string | null;
+  lead_id?: string | null;
 }
 
 // `project_id`: the decision's or Task's project, for project banners and Decision Board.
-export type ApprovalCard = ApprovalRow & { task_title: string; project_id: string | null; project_name: string | null };
+export type ApprovalCard = ApprovalRow & {
+  task_title: string;
+  project_id: string | null;
+  project_name: string | null;
+  lead_id: string | null;
+  lead_name: string | null;
+};
 
 const HOST: Ctx = { actor: 'session-host' };
 const APPROVAL_STATES = ['open', 'answered', 'closed'];
 // The most internal events one turn carries, the first one included: a burst of settlements is
-// one turn for the Router, not a turn each.
-const INTERNAL_PER_TURN_MAX = 10;
+// one turn for the Router, not a turn each (default from settings.ts `router.internalEventsPerTurnMax`).
+const DEFAULT_INTERNAL_PER_TURN_MAX = 10;
 
 // A MessageRow with the rowid the queue is ordered by, read only to page the next ones.
 type QueuedMessage = MessageRow & { rowid: number };
 
 // `taken`: told of each message the Router takes, inside the transaction of the take.
-export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { taken?: (message: MessageRow) => void } = {}) {
+export function createMessages(
+  db: Db,
+  write: <T>(fn: () => T) => T,
+  options: {
+    taken?: (message: MessageRow) => void;
+    internalEventsPerTurnMax?: () => number;
+    touchLead?: (leadId: string, at: string, ctx: Ctx) => void;
+  } = {},
+) {
   function loadMessage(id: string): MessageRow {
     const message = db.get<MessageRow>('SELECT * FROM message WHERE id = ?', id);
     if (!message) throw new InputError(`消息不存在：${id}`);
@@ -265,22 +289,40 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
     return project.name;
   }
 
+  function requireLeadForMessage(projectId: string, leadId: string): void {
+    const lead = db.get<{ project_id: string; name: string; state: string }>(
+      'SELECT project_id, name, state FROM project_lead WHERE id = ?',
+      leadId,
+    );
+    if (!lead || lead.project_id !== projectId) throw new InputError(`项目下没有这个分管负责人：${leadId}`);
+    if (lead.state === 'retired') throw new InputError(`分管负责人“${lead.name}”已退役，不能再接收新消息`);
+  }
+
   // The message's own lifecycle goes in the detail, not in change.message_id: that
   // column answers "what was committed because of this message", which is exactly
   // the list an unfinished request shows.
   const lifecycle = (action: string, ctx: Ctx, id: string, detail: object = {}): void =>
     writeChange(db, action, ctx, {}, { message_id: id, ...detail });
 
-  const currentSegment = (projectId: string): SegmentRow | undefined =>
-    db.get<SegmentRow>(`SELECT * FROM router_segment WHERE project_id = ? AND state = 'current'`, projectId);
+  const currentSegment = (projectId: string, leadId: string | null = null): SegmentRow | undefined =>
+    db.get<SegmentRow>(
+      `SELECT * FROM router_segment WHERE project_id = ? AND COALESCE(lead_id, '') = COALESCE(?, '') AND state = 'current'`,
+      projectId,
+      leadId ?? '',
+    );
 
-  // Inside a write. A project's first segment is opened when it first needs one.
-  function newSegment(projectId: string, ctx: Ctx): SegmentRow {
+  // Inside a write. A scope's first segment is opened when it first needs one.
+  function newSegment(projectId: string, ctx: Ctx, leadId: string | null = null): SegmentRow {
     const at = nowIso();
     const last = db.get<{ seq: number | null }>('SELECT max(seq) AS seq FROM router_segment WHERE project_id = ?', projectId)?.seq ?? 0;
     const id = ulid();
-    db.run(`INSERT INTO router_segment (id, created_at, project_id, seq, state) VALUES (?, ?, ?, ?, 'current')`, id, at, projectId, last + 1);
-    writeChange(db, 'router.segment', ctx, {}, { project_id: projectId, segment_id: id, seq: last + 1 });
+    db.run(
+      `INSERT INTO router_segment (id, created_at, project_id, seq, state, lead_id) VALUES (?, ?, ?, ?, 'current', ?)`,
+      id, at, projectId, last + 1, leadId,
+    );
+    writeChange(db, 'router.segment', ctx, {}, {
+      project_id: projectId, segment_id: id, seq: last + 1, ...(leadId ? { lead_id: leadId } : {}),
+    });
     return db.get<SegmentRow>('SELECT * FROM router_segment WHERE id = ?', id)!;
   }
 
@@ -288,25 +330,40 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
     const row = db.get<ContextRow>('SELECT * FROM router_context WHERE id = ?', id);
     if (!row || row.state === 'closed') return;
     db.run(`UPDATE router_context SET state = 'closed', closed_at = ?, closed_reason = ? WHERE id = ?`, nowIso(), reason, id);
-    writeChange(db, 'router.close', ctx, {}, { router_context_id: id, project_id: row.project_id, reason });
+    writeChange(db, 'router.close', ctx, {}, {
+      router_context_id: id, project_id: row.project_id, reason, ...(row.lead_id ? { lead_id: row.lead_id } : {}),
+    });
   }
 
-  // One turn for the Router: the first message waiting, and, when that is an internal event,
-  // the internal events queued right behind it in the same project — the run stops at the first
-  // message that is not one, so an owner's message is never passed over. All of them are taken
-  // in this one transaction and are the same turn's input.
-  function takeNextTurn(projectId: string, segmentId?: string): { message: MessageRow; attached: MessageRow[] } | undefined {
+  // One turn for the Router or Domain Lead: the first message waiting in this `(projectId, leadId)` scope,
+  // and, when that is an internal event, the internal events queued right behind it in the same scope.
+  function takeNextTurn(
+    projectId: string,
+    segmentId?: string,
+    leadId: string | null = null,
+  ): { message: MessageRow; attached: MessageRow[] } | undefined {
     return write(() => {
       if (!db.mayWriteProject(projectId)) return undefined;
-      if (db.get(`SELECT 1 FROM message WHERE state = 'processing' AND project_id = ?`, projectId)) return undefined;
-      const next = db.get<QueuedMessage>(`SELECT rowid, * FROM message WHERE state = 'received' AND project_id = ? AND ${RUNNING_PROJECT('project_id')} ORDER BY rowid LIMIT 1`, projectId);
+      if (leadId !== null) {
+        const lead = db.get<{ state: string }>('SELECT state FROM project_lead WHERE id = ? AND project_id = ?', leadId, projectId);
+        if (!lead || lead.state === 'retired') return undefined;
+      }
+      const leadMatch = leadId ?? '';
+      if (db.get(`SELECT 1 FROM message WHERE state = 'processing' AND project_id = ? AND COALESCE(lead_id, '') = ?`, projectId, leadMatch)) return undefined;
+      const next = db.get<QueuedMessage>(
+        `SELECT rowid, * FROM message WHERE state = 'received' AND project_id = ? AND COALESCE(lead_id, '') = ? AND ${RUNNING_PROJECT('project_id')} ORDER BY rowid LIMIT 1`,
+        projectId, leadMatch,
+      );
       if (!next) return undefined;
-      const segment = currentSegment(projectId) ?? newSegment(projectId, HOST);
+      const segment = currentSegment(projectId, leadId) ?? newSegment(projectId, HOST, leadId);
       if (segmentId !== undefined && segment.id !== segmentId) return undefined;
+      if (leadId !== null) options.touchLead?.(leadId, nowIso(), HOST);
       const take = (row: QueuedMessage, firstId?: string): MessageRow => {
         db.run(`UPDATE message SET state = 'processing', segment_id = ? WHERE id = ?`, segment.id, row.id);
         lifecycle('message.take', HOST, row.id, {
-          project_id: projectId, segment_id: segment.id, ...(firstId ? { turn_message_id: firstId } : {}),
+          project_id: projectId, segment_id: segment.id,
+          ...(leadId ? { lead_id: leadId } : {}),
+          ...(firstId ? { turn_message_id: firstId } : {}),
         });
         options.taken?.(row);
         const { rowid: _rowid, ...rest } = row;
@@ -315,11 +372,13 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
       const message = take(next);
       const attached: MessageRow[] = [];
       if (next.channel === 'internal') {
-        const followers = db.all<QueuedMessage>(
-          `SELECT rowid, * FROM message WHERE state = 'received' AND project_id = ? AND ${RUNNING_PROJECT('project_id')} AND rowid > ? ORDER BY rowid LIMIT ?`,
+        const extraLimit = Math.max(0, (options.internalEventsPerTurnMax?.() ?? DEFAULT_INTERNAL_PER_TURN_MAX) - 1);
+        const followers = extraLimit === 0 ? [] : db.all<QueuedMessage>(
+          `SELECT rowid, * FROM message WHERE state = 'received' AND project_id = ? AND COALESCE(lead_id, '') = ? AND ${RUNNING_PROJECT('project_id')} AND rowid > ? ORDER BY rowid LIMIT ?`,
           projectId,
+          leadMatch,
           next.rowid,
-          INTERNAL_PER_TURN_MAX - 1,
+          extraLimit,
         );
         for (const row of followers) {
           // The run is consecutive: whatever waits after another kind belongs to a later turn.
@@ -337,7 +396,7 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
     // `projectId`: where the message was written (a project's page), or where the ledger says an
     // event belongs. Without one, a message the owner sent waits to be given a project and is
     // never taken until then (§2).
-    receiveMessage(fields: { channel: string; externalId: string; actor: string; text: string; thread?: string; projectId?: string; attachmentIds?: readonly string[]; replyToExternalId?: string | null }) {
+    receiveMessage(fields: { channel: string; externalId: string; actor: string; text: string; thread?: string; projectId?: string; leadId?: string | null; attachmentIds?: readonly string[]; replyToExternalId?: string | null }) {
       return write(() => {
         const known = db.get<{ id: string; state: MessageState; fresh?: boolean }>(
           'SELECT id, state FROM message WHERE channel = ? AND external_id = ?',
@@ -346,6 +405,11 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
         );
         if (known) return known;
         if (fields.projectId !== undefined) requireProject(fields.projectId);
+        const leadId = fields.leadId ?? null;
+        if (leadId !== null) {
+          if (fields.projectId === undefined) throw new InputError('指定分管负责人时必须同时指定所属项目');
+          requireLeadForMessage(fields.projectId, leadId);
+        }
         const allowed = fields.channel === 'internal' || (whitelist()[fields.channel] ?? []).includes(fields.actor);
         const state: MessageState = !allowed ? 'ignored' : fields.projectId === undefined ? 'unassigned' : 'received';
         const basis: MessageBasis | null = !allowed || fields.projectId === undefined ? null : fields.channel === 'console' ? 'console' : 'object';
@@ -353,8 +417,8 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
         const id = ulid();
         const at = nowIso();
         db.run(
-          `INSERT INTO message (id, created_at, channel, external_id, thread, direction, actor, text, state, at, project_id, basis, attachments_json, reply_to_external_id)
-           VALUES (?, ?, ?, ?, ?, 'in', ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO message (id, created_at, channel, external_id, thread, direction, actor, text, state, at, project_id, basis, attachments_json, reply_to_external_id, lead_id)
+           VALUES (?, ?, ?, ?, ?, 'in', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           id,
           at,
           fields.channel,
@@ -368,8 +432,14 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
           basis,
           attachmentsJson,
           fields.replyToExternalId ?? null,
+          allowed ? leadId : null,
         );
-        lifecycle('message.receive', { actor: fields.actor }, id, { channel: fields.channel, state, ...(basis === null ? {} : { project_id: fields.projectId, basis }) });
+        if (allowed && leadId !== null) options.touchLead?.(leadId, at, { actor: fields.actor });
+        lifecycle('message.receive', { actor: fields.actor }, id, {
+          channel: fields.channel, state,
+          ...(basis === null ? {} : { project_id: fields.projectId, basis }),
+          ...(allowed && leadId !== null ? { lead_id: leadId } : {}),
+        });
         // `fresh`: written now, not a redelivery of one already here.
         return { id, state, fresh: true };
       });
@@ -403,15 +473,35 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
         `SELECT project_id FROM message WHERE state = 'received' AND project_id IS NOT NULL AND ${RUNNING_PROJECT('project_id')} GROUP BY project_id ORDER BY min(rowid)`,
       ).map(({ project_id }) => project_id).filter((projectId) => db.mayWriteProject(projectId)),
 
-    // A message its Router may take now: none while the project is paused.
-    hasReceivedMessage: (projectId: string): boolean =>
-      db.mayWriteProject(projectId) && db.get(`SELECT 1 FROM message WHERE state = 'received' AND project_id = ? AND ${RUNNING_PROJECT('project_id')} LIMIT 1`, projectId) !== undefined,
+    // The `(projectId, leadId)` scopes with a message waiting to be taken, oldest waiting first.
+    scopesWaiting: (): RouterScope[] =>
+      db.all<{ project_id: string; lead_id: string | null }>(
+        `SELECT m.project_id, m.lead_id
+         FROM message m
+         LEFT JOIN project_lead l ON l.id = m.lead_id
+         WHERE m.state = 'received' AND m.project_id IS NOT NULL
+           AND ${RUNNING_PROJECT('m.project_id')}
+           AND (m.lead_id IS NULL OR (l.id IS NOT NULL AND l.state != 'retired'))
+         GROUP BY m.project_id, m.lead_id
+         ORDER BY min(m.rowid)`,
+      )
+        .filter(({ project_id }) => db.mayWriteProject(project_id))
+        .map(({ project_id, lead_id }) => ({ projectId: project_id, leadId: lead_id })),
 
-    // Zero for a message that is not waiting. Only its own project's queue is ahead of it.
+    // A message its Router or Domain Lead may take now: none while the project is paused.
+    hasReceivedMessage: (projectId: string, leadId: string | null = null): boolean =>
+      db.mayWriteProject(projectId) && db.get(
+        `SELECT 1 FROM message WHERE state = 'received' AND project_id = ? AND COALESCE(lead_id, '') = ? AND ${RUNNING_PROJECT('project_id')} LIMIT 1`,
+        projectId, leadId ?? '',
+      ) !== undefined,
+
+    // Zero for a message that is not waiting. Only its own scope's queue is ahead of it.
     queuedAhead(id: string): number {
       const row = db.get<{ n: number }>(
         `SELECT count(*) AS n FROM message AS ahead, message AS self
-         WHERE self.id = ? AND self.state = 'received' AND ahead.state = 'received' AND ahead.project_id = self.project_id AND ahead.rowid < self.rowid`,
+         WHERE self.id = ? AND self.state = 'received' AND ahead.state = 'received'
+           AND ahead.project_id = self.project_id AND COALESCE(ahead.lead_id, '') = COALESCE(self.lead_id, '')
+           AND ahead.rowid < self.rowid`,
         id,
       );
       return row?.n ?? 0;
@@ -453,10 +543,10 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
         const id = ulid();
         const at = nowIso();
         const externalId = fields.replyTo ? `reply:${fields.replyTo}` : `out:${id}`;
-        const answered = fields.replyTo ? db.get<Pick<MessageRow, 'project_id' | 'segment_id'>>('SELECT project_id, segment_id FROM message WHERE id = ?', fields.replyTo) : undefined;
+        const answered = fields.replyTo ? db.get<Pick<MessageRow, 'project_id' | 'segment_id' | 'lead_id'>>('SELECT project_id, segment_id, lead_id FROM message WHERE id = ?', fields.replyTo) : undefined;
         db.run(
-          `INSERT INTO message (id, created_at, channel, external_id, thread, direction, actor, text, final, at, project_id, segment_id)
-           VALUES (?, ?, ?, ?, ?, 'out', 'router', ?, ?, ?, ?, ?)
+          `INSERT INTO message (id, created_at, channel, external_id, thread, direction, actor, text, final, at, project_id, segment_id, lead_id)
+           VALUES (?, ?, ?, ?, ?, 'out', 'router', ?, ?, ?, ?, ?, ?)
            ON CONFLICT (channel, external_id) DO UPDATE SET text = excluded.text, final = excluded.final, at = excluded.at
            WHERE message.final = 0`,
           id,
@@ -469,6 +559,7 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
           at,
           answered?.project_id ?? null,
           answered?.segment_id ?? null,
+          answered?.lead_id ?? null,
         );
         const row = db.get<MessageRow>(
           'SELECT * FROM message WHERE channel = ? AND external_id = ?',
@@ -485,7 +576,7 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
     // Without `after` this is the newest page (or older than `before`), still oldest first, for a
     // fresh view. `segment` narrows to one segment of a project; `legacy` to the old global record
     // (§6), and with a project to the part of it linked to that project.
-    listMessages({ after, before, limit, segmentId, legacy, projectId }: { after?: string; before?: string; limit: number; segmentId?: string; legacy?: boolean; projectId?: string }): MessageRow[] {
+    listMessages({ after, before, limit, segmentId, legacy, projectId, leadId }: { after?: string; before?: string; limit: number; segmentId?: string; legacy?: boolean; projectId?: string; leadId?: string | null }): MessageRow[] {
       const filters: string[] = [];
       const params: string[] = [];
       if (after) {
@@ -497,8 +588,8 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
         params.push(before);
       }
       if (segmentId !== undefined) {
-        // What is queued for the project belongs to its current segment until it is taken.
-        filters.push(`(segment_id = ? OR (segment_id IS NULL AND basis IS NOT 'legacy' AND state IN ('received') AND project_id = (SELECT project_id FROM router_segment WHERE id = ? AND state = 'current')))`);
+        // What is queued for the scope belongs to its current segment until it is taken.
+        filters.push(`(segment_id = ? OR (segment_id IS NULL AND basis IS NOT 'legacy' AND state IN ('received') AND EXISTS (SELECT 1 FROM router_segment rs WHERE rs.id = ? AND rs.state = 'current' AND rs.project_id = message.project_id AND COALESCE(rs.lead_id, '') = COALESCE(message.lead_id, ''))))`);
         params.push(segmentId, segmentId);
       }
       if (legacy) filters.push(`basis = 'legacy'`);
@@ -508,16 +599,23 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
         // A project's own conversation, not the part of the old record linked to it.
         if (!legacy) filters.push(`basis IS NOT 'legacy'`);
       }
+      if (leadId !== undefined) {
+        if (leadId === null) filters.push('lead_id IS NULL');
+        else {
+          filters.push('lead_id = ?');
+          params.push(leadId);
+        }
+      }
       const where = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
       if (after) return db.all<MessageRow>(`SELECT * FROM message ${where} ORDER BY id LIMIT ?`, ...params, limit);
       return db.all<MessageRow>(`SELECT * FROM message ${where} ORDER BY id DESC LIMIT ?`, ...params, limit).reverse();
     },
 
-    countMessages({ segmentId, legacy, projectId, direction }: { segmentId?: string; legacy?: boolean; projectId?: string; direction?: 'in' | 'out' }): number {
+    countMessages({ segmentId, legacy, projectId, leadId, direction }: { segmentId?: string; legacy?: boolean; projectId?: string; leadId?: string | null; direction?: 'in' | 'out' }): number {
       const filters: string[] = [];
       const params: string[] = [];
       if (segmentId !== undefined) {
-        filters.push(`(segment_id = ? OR (segment_id IS NULL AND basis IS NOT 'legacy' AND state IN ('received') AND project_id = (SELECT project_id FROM router_segment WHERE id = ? AND state = 'current')))`);
+        filters.push(`(segment_id = ? OR (segment_id IS NULL AND basis IS NOT 'legacy' AND state IN ('received') AND EXISTS (SELECT 1 FROM router_segment rs WHERE rs.id = ? AND rs.state = 'current' AND rs.project_id = message.project_id AND COALESCE(rs.lead_id, '') = COALESCE(message.lead_id, ''))))`);
         params.push(segmentId, segmentId);
       }
       if (legacy) filters.push(`basis = 'legacy'`);
@@ -525,6 +623,13 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
         filters.push('project_id = ?');
         params.push(projectId);
         if (!legacy) filters.push(`basis IS NOT 'legacy'`);
+      }
+      if (leadId !== undefined) {
+        if (leadId === null) filters.push('lead_id IS NULL');
+        else {
+          filters.push('lead_id = ?');
+          params.push(leadId);
+        }
       }
       if (direction !== undefined) {
         filters.push('direction = ?');
@@ -548,12 +653,12 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
       write(() => lifecycle('message.interrupt', ctx, id));
     },
 
-    // A message being handled when its turn can no longer be: none of a project whose turn is
-    // still under way (`busy`), which ends by itself (§3).
+    // A message being handled when its turn can no longer be: none of a scope whose turn is
+    // still under way (`busy`: accepts either `projectId` or `scopeKey(projectId, leadId)`).
     markProcessingUnverified(busy: readonly string[] = []): string[] {
       return write(() => {
-        const open = db.all<{ id: string; project_id: string | null }>(`SELECT id, project_id FROM message WHERE state = 'processing' ORDER BY rowid`)
-          .filter(({ project_id }) => project_id === null || !busy.includes(project_id));
+        const open = db.all<{ id: string; project_id: string | null; lead_id: string | null }>(`SELECT id, project_id, lead_id FROM message WHERE state = 'processing' ORDER BY rowid`)
+          .filter(({ project_id, lead_id }) => project_id === null || (!busy.includes(project_id) && !busy.includes(scopeKey(project_id, lead_id))));
         for (const { id } of open) {
           db.run(`UPDATE message SET state = 'unverified' WHERE id = ?`, id);
           lifecycle('message.finish', { actor: 'service' }, id, { state: 'unverified', restart: true });
@@ -579,55 +684,69 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
 
     currentSegment,
 
-    // The project's current segment, opened if it has none yet.
-    ensureSegment(projectId: string): SegmentRow {
-      return currentSegment(projectId) ?? write(() => currentSegment(projectId) ?? newSegment(projectId, HOST));
+    // The scope's current segment, opened if it has none yet.
+    ensureSegment(projectId: string, leadId: string | null = null): SegmentRow {
+      return currentSegment(projectId, leadId) ?? write(() => currentSegment(projectId, leadId) ?? newSegment(projectId, HOST, leadId));
     },
 
-    // The owner's "new topic": the current segment becomes history and its executor context is
-    // closed with it, in one transaction. A turn under way finishes in the old one; what is
-    // queued goes to the new one (§3).
-    newTopic(projectId: string, ctx: Ctx): SegmentRow {
+    // The owner's "new topic": the current segment of `(projectId, leadId)` becomes history
+    // and its executor context is closed with it, in one transaction.
+    newTopic(projectId: string, ctx: Ctx, leadId: string | null = null): SegmentRow {
       return write(() => {
         requireProject(projectId);
-        const current = currentSegment(projectId);
+        if (leadId !== null) requireLeadForMessage(projectId, leadId);
+        const current = currentSegment(projectId, leadId);
         if (current) {
           db.run(`UPDATE router_segment SET state = 'closed', closed_at = ? WHERE id = ?`, nowIso(), current.id);
-          const open = db.get<{ id: string }>(`SELECT id FROM router_context WHERE project_id = ? AND state = 'open'`, projectId);
+          const open = db.get<{ id: string }>(
+            `SELECT id FROM router_context WHERE project_id = ? AND COALESCE(lead_id, '') = ? AND state = 'open'`,
+            projectId, leadId ?? '',
+          );
           if (open) closeContextRow(open.id, '主人开了新话题', ctx);
         }
-        return newSegment(projectId, ctx);
+        return newSegment(projectId, ctx, leadId);
       });
     },
 
-    listSegments: (projectId: string): SegmentRow[] =>
-      db.all<SegmentRow>('SELECT * FROM router_segment WHERE project_id = ? ORDER BY seq', projectId),
+    listSegments: (projectId: string, leadId?: string | null): SegmentRow[] =>
+      leadId === undefined
+        ? db.all<SegmentRow>('SELECT * FROM router_segment WHERE project_id = ? ORDER BY seq', projectId)
+        : db.all<SegmentRow>(
+          `SELECT * FROM router_segment WHERE project_id = ? AND COALESCE(lead_id, '') = ? ORDER BY seq`,
+          projectId, leadId ?? '',
+        ),
 
     getSegment: (id: string): SegmentRow | undefined => db.get<SegmentRow>('SELECT * FROM router_segment WHERE id = ?', id),
 
-    // What the context is opened under — the login, its login directory and the number of the
-    // token — is recorded with it: the CLI keeps a conversation inside the login it was held in.
-    // `loginId`: the login it runs as — an account, or this computer's own login (session-host's
-    // hostLogin). The segment has to be the project's current one: a context of a segment a new
-    // topic closed would take the new segment's messages into the old conversation.
     openContext(fields: {
-      projectId: string; segmentId: string; marker: string;
+      projectId: string; segmentId: string; marker: string; leadId?: string | null; hostMachineUid?: string | null;
       loginId?: string | null; loginName?: string; credentialRef?: string; launch: unknown; knowledge: unknown;
     }): ContextRow {
       return write(() => {
+        const leadId = fields.leadId ?? null;
         const segment = db.get<SegmentRow>('SELECT * FROM router_segment WHERE id = ?', fields.segmentId);
-        if (!segment || segment.project_id !== fields.projectId) throw new InputError(`项目没有这一段对话：${fields.segmentId}`);
+        if (!segment || segment.project_id !== fields.projectId || (segment.lead_id ?? null) !== leadId) {
+          throw new InputError(`项目没有这一段对话：${fields.segmentId}`);
+        }
         if (segment.state !== 'current') throw new InputError(`对话的第 ${segment.seq} 段已经结束，不能再为它开负责人上下文`);
-        const open = db.get<{ id: string }>(`SELECT id FROM router_context WHERE project_id = ? AND state = 'open'`, fields.projectId);
+        const open = db.get<{ id: string }>(
+          `SELECT id FROM router_context WHERE project_id = ? AND COALESCE(lead_id, '') = ? AND state = 'open'`,
+          fields.projectId, leadId ?? '',
+        );
         if (open) throw new InputError(`项目的负责人上下文 ${open.id} 还开着，不能再开一个`);
         const id = ulid();
         db.run(
-          `INSERT INTO router_context (id, created_at, segment_id, project_id, marker, state, login_id, login_name, credential_ref, launch_json, knowledge_json)
-           VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`,
+          `INSERT INTO router_context (id, created_at, segment_id, project_id, marker, state, login_id, login_name, credential_ref, launch_json, knowledge_json, lead_id, host_machine_uid)
+           VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)`,
           id, nowIso(), fields.segmentId, fields.projectId, fields.marker,
           fields.loginId ?? null, fields.loginName ?? null, fields.credentialRef ?? null, JSON.stringify(fields.launch), JSON.stringify(fields.knowledge),
+          leadId, fields.hostMachineUid ?? null,
         );
-        writeChange(db, 'router.open', HOST, {}, { router_context_id: id, project_id: fields.projectId, segment_id: fields.segmentId, login: fields.loginId ?? null });
+        writeChange(db, 'router.open', HOST, {}, {
+          router_context_id: id, project_id: fields.projectId, segment_id: fields.segmentId, login: fields.loginId ?? null,
+          ...(leadId ? { lead_id: leadId } : {}),
+          ...(fields.hostMachineUid ? { host_machine_uid: fields.hostMachineUid } : {}),
+        });
         return db.get<ContextRow>('SELECT * FROM router_context WHERE id = ?', id)!;
       });
     },
@@ -646,8 +765,19 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
       write(() => closeContextRow(id, reason, HOST));
     },
 
-    currentContext: (projectId: string): ContextRow | undefined =>
-      db.get<ContextRow>(`SELECT * FROM router_context WHERE project_id = ? AND state = 'open'`, projectId),
+    closeScopeContext(projectId: string, leadId: string | null, reason: string, ctx: Ctx = HOST): void {
+      const open = db.get<{ id: string }>(
+        `SELECT id FROM router_context WHERE project_id = ? AND COALESCE(lead_id, '') = ? AND state = 'open'`,
+        projectId, leadId ?? '',
+      );
+      if (open) closeContextRow(open.id, reason, ctx);
+    },
+
+    currentContext: (projectId: string, leadId: string | null = null): ContextRow | undefined =>
+      db.get<ContextRow>(
+        `SELECT * FROM router_context WHERE project_id = ? AND COALESCE(lead_id, '') = ? AND state = 'open'`,
+        projectId, leadId ?? '',
+      ),
 
     getContext: (id: string): ContextRow | undefined => db.get<ContextRow>('SELECT * FROM router_context WHERE id = ?', id),
 
@@ -692,15 +822,17 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
         ? db.all<ContextRow>('SELECT * FROM router_context WHERE segment_id IS NULL ORDER BY rowid')
         : db.all<ContextRow>('SELECT * FROM router_context WHERE project_id = ? ORDER BY rowid', projectId),
 
-    // What the owner asked of a project that nothing has been done about yet (§3): every message of
+    // What the owner asked of a project/scope that nothing has been done about yet (§3): every message of
     // theirs about it whose turn committed no operation, oldest first. Paged by message id.
-    openRequests(projectId: string, { after, limit }: { after?: string; limit: number }): MessageRow[] {
+    openRequests(projectId: string, { after, limit, leadId }: { after?: string; limit: number; leadId?: string | null }): MessageRow[] {
+      const leadClause = leadId === undefined ? '' : leadId === null ? 'AND m.lead_id IS NULL' : 'AND m.lead_id = ?';
+      const leadParams = typeof leadId === 'string' ? [leadId] : [];
       return db.all<MessageRow>(
-        `SELECT m.* FROM message m WHERE m.project_id = ? AND m.direction = 'in' AND m.channel NOT IN ('internal', 'trigger')
+        `SELECT m.* FROM message m WHERE m.project_id = ? ${leadClause} AND m.direction = 'in' AND m.channel NOT IN ('internal', 'trigger')
            AND m.state IN ('processed', 'unverified') AND m.id > ?
            AND NOT EXISTS (SELECT 1 FROM change c WHERE c.message_id = m.id AND c.action NOT LIKE 'message.%' AND c.action NOT LIKE 'router.%')
          ORDER BY m.id LIMIT ?`,
-        projectId, after ?? '', limit,
+        projectId, ...leadParams, after ?? '', limit,
       );
     },
 
@@ -715,23 +847,32 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
       ).filter(({ channel }) => fromOwner(channel));
     },
 
-    // The requests of a project whose turn did not end as it should (§3): every one, oldest first,
+    // The requests of a project/scope whose turn did not end as it should (§3): every one, oldest first,
     // paged by message id — straight from the ledger, never out of a window of recent history.
-    unverifiedRequests(projectId: string, { after, limit }: { after?: string; limit: number }): MessageRow[] {
+    unverifiedRequests(projectId: string, { after, limit, leadId }: { after?: string; limit: number; leadId?: string | null }): MessageRow[] {
+      const leadClause = leadId === undefined ? '' : leadId === null ? 'AND lead_id IS NULL' : 'AND lead_id = ?';
+      const leadParams = typeof leadId === 'string' ? [leadId] : [];
       return db.all<MessageRow>(
-        `SELECT * FROM message WHERE project_id = ? AND direction = 'in' AND state = 'unverified' AND id > ? ORDER BY id LIMIT ?`,
-        projectId, after ?? '', limit,
+        `SELECT * FROM message WHERE project_id = ? ${leadClause} AND direction = 'in' AND state = 'unverified' AND id > ? ORDER BY id LIMIT ?`,
+        projectId, ...leadParams, after ?? '', limit,
       );
     },
 
     // `openOnly`: only the Tasks that are not over yet (the Router's default view). `after` and
     // `limit` page that order by rowid: `after` is the last Task id of the page before.
-    listTasks({ projectId, states, openOnly = false, after, limit }: { projectId?: string; states?: TaskState[]; openOnly?: boolean; after?: string; limit?: number } = {}): TaskRow[] {
+    listTasks({ projectId, leadId, states, openOnly = false, after, limit }: { projectId?: string; leadId?: string | null; states?: TaskState[]; openOnly?: boolean; after?: string; limit?: number } = {}): TaskRow[] {
       const filters: string[] = [];
       const params: (string | number)[] = [];
       if (projectId) {
         filters.push('task.project_id = ?');
         params.push(projectId);
+      }
+      if (leadId !== undefined) {
+        if (leadId === null) filters.push('task.lead_id IS NULL');
+        else {
+          filters.push('task.lead_id = ?');
+          params.push(leadId);
+        }
       }
       if (states?.length) {
         filters.push(`task.state IN (${states.map(() => '?').join(', ')})`);
@@ -762,7 +903,7 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
           ? 't.parent_id IS NULL'
           : '1 = 1';
       return db.all<TaskSummary>(
-        `SELECT t.id, t.created_at, t.closed_at, t.project_id, t.title, t.state, t.reason, t.source_json,
+        `SELECT t.id, t.created_at, t.closed_at, t.project_id, t.lead_id, t.title, t.state, t.reason, t.source_json,
                 t.role_id, t.tier_override, t.login_id, t.thread_pinned, t.thread_archived_at,
                 COALESCE(t.tier_override, json_extract(t.review_of_json, '$.tier'), r.default_tier) AS tier,
                 CASE WHEN t.tier_override IS NOT NULL AND t.tier_escalated = 1 THEN 'escalated'
@@ -813,9 +954,10 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
     listApprovalCards({
       state,
       projectId,
+      leadId,
       limit,
       newestFirst,
-    }: { state?: string; projectId?: string; limit?: number; newestFirst?: boolean } = {}): ApprovalCard[] {
+    }: { state?: string; projectId?: string; leadId?: string | null; limit?: number; newestFirst?: boolean } = {}): ApprovalCard[] {
       if (state !== undefined && !APPROVAL_STATES.includes(state)) throw new InputError(`问题状态不对：${state}`);
       const clauses: string[] = [];
       const params: (string | number)[] = [];
@@ -827,37 +969,57 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
         clauses.push('COALESCE(a.project_id, t.project_id) = ?');
         params.push(projectId);
       }
+      if (leadId !== undefined) {
+        if (leadId === null) clauses.push('COALESCE(a.lead_id, t.lead_id) IS NULL');
+        else {
+          clauses.push('COALESCE(a.lead_id, t.lead_id) = ?');
+          params.push(leadId);
+        }
+      }
       const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
       const order = newestFirst ? 'ORDER BY COALESCE(a.decided_at, a.created_at) DESC, a.rowid DESC' : 'ORDER BY a.rowid';
       const cap = limit !== undefined && Number.isInteger(limit) && limit > 0 ? ' LIMIT ?' : '';
       if (cap) params.push(limit!);
       return db.all<ApprovalCard>(
-        `SELECT a.*, COALESCE(t.title, a.title, '') AS task_title, COALESCE(a.project_id, t.project_id) AS project_id, p.name AS project_name
+        `SELECT a.*, COALESCE(t.title, a.title, '') AS task_title,
+                COALESCE(a.project_id, t.project_id) AS project_id, p.name AS project_name,
+                COALESCE(a.lead_id, t.lead_id) AS lead_id, l.name AS lead_name
          FROM approval a
          LEFT JOIN task t ON t.id = a.task_id
          LEFT JOIN project p ON p.id = COALESCE(a.project_id, t.project_id)
+         LEFT JOIN project_lead l ON l.id = COALESCE(a.lead_id, t.lead_id)
          ${where} ${order}${cap}`,
         ...params,
       );
     },
 
-    listProjectOpenDecisions: (projectId: string): ApprovalCard[] =>
-      db.all<ApprovalCard>(
-        `SELECT a.*, COALESCE(t.title, a.title, '') AS task_title, COALESCE(a.project_id, t.project_id) AS project_id, p.name AS project_name
+    listProjectOpenDecisions: (projectId: string, leadId?: string | null): ApprovalCard[] => {
+      const leadClause = leadId === undefined ? '' : leadId === null ? 'AND a.lead_id IS NULL' : 'AND a.lead_id = ?';
+      const leadParams = typeof leadId === 'string' ? [leadId] : [];
+      return db.all<ApprovalCard>(
+        `SELECT a.*, COALESCE(t.title, a.title, '') AS task_title,
+                COALESCE(a.project_id, t.project_id) AS project_id, p.name AS project_name,
+                a.lead_id AS lead_id, l.name AS lead_name
          FROM approval a
          LEFT JOIN task t ON t.id = a.task_id
          LEFT JOIN project p ON p.id = COALESCE(a.project_id, t.project_id)
-         WHERE a.state = 'open' AND a.task_id IS NULL AND a.project_id = ?
+         LEFT JOIN project_lead l ON l.id = a.lead_id
+         WHERE a.state = 'open' AND a.task_id IS NULL AND a.project_id = ? ${leadClause}
          ORDER BY a.rowid`,
         projectId,
-      ),
+        ...leadParams,
+      );
+    },
 
     getApprovalCard: (id: string): ApprovalCard | undefined =>
       db.get<ApprovalCard>(
-        `SELECT a.*, COALESCE(t.title, a.title, '') AS task_title, COALESCE(a.project_id, t.project_id) AS project_id, p.name AS project_name
+        `SELECT a.*, COALESCE(t.title, a.title, '') AS task_title,
+                COALESCE(a.project_id, t.project_id) AS project_id, p.name AS project_name,
+                COALESCE(a.lead_id, t.lead_id) AS lead_id, l.name AS lead_name
          FROM approval a
          LEFT JOIN task t ON t.id = a.task_id
          LEFT JOIN project p ON p.id = COALESCE(a.project_id, t.project_id)
+         LEFT JOIN project_lead l ON l.id = COALESCE(a.lead_id, t.lead_id)
          WHERE a.id = ?`,
         id,
       ),

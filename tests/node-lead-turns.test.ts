@@ -1,0 +1,504 @@
+import './guard.ts';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { test } from 'node:test';
+import { createClient } from '../node/client.ts';
+import type { HostProcesses } from '../node/hostprocess.ts';
+import { createLeadTurnAuth } from '../service/lead-turn-auth.ts';
+import { createNodes } from '../service/nodes.ts';
+import { createRemoteLeadTurns } from '../service/remote-lead-turns.ts';
+import { SETTINGS } from '../service/settings.ts';
+import { NODE_LEAD_TOOLS_PREFIX, NODE_PROTOCOL, type NodeFacts } from '../shared/node-protocol.ts';
+import { consoleApp } from './console-helpers.ts';
+import { fixture, NODES_TUNED, USER } from './helpers.ts';
+
+const IDLE_PROCS: HostProcesses = {
+  alive: () => false,
+  startOf: async () => undefined,
+  descendants: async () => [],
+  tagged: async () => [],
+  endTree: async () => {},
+  endGroup: async () => {},
+};
+
+const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
+
+async function waitUntil(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await sleep(25);
+  }
+  throw new Error('等待条件超时');
+}
+
+test('createLeadTurnAuth enforces scope binding, writability, node connectivity, TTL, and instant revocation', () => {
+  let writable = true;
+  const connected = new Set(['win-1', 'win-2']);
+  let clock = 1_000_000;
+
+  const auth = createLeadTurnAuth({
+    isWritable: () => writable,
+    isMachineConnected: (id) => connected.has(id),
+    now: () => clock,
+    graceMs: () => 5_000,
+  });
+
+  const t1 = auth.issue({
+    turnId: 'turn-1',
+    projectId: 'p1',
+    leadId: 'lead-a',
+    machineId: 'win-1',
+    machineUid: 'uid-1',
+    messageId: 'm1',
+    messageIds: ['m1'],
+    contextId: 'ctx-1',
+    ttlMs: 30_000,
+  });
+
+  const session = auth.authenticate(t1);
+  assert.ok(session);
+  assert.equal(session.projectId, 'p1');
+  assert.equal(session.leadId, 'lead-a');
+  assert.equal(session.machineId, 'win-1');
+  assert.equal(auth.activeCount(), 1);
+
+  // Degraded / read-only mode blocks immediately.
+  writable = false;
+  assert.equal(auth.authenticate(t1), undefined);
+  writable = true;
+  assert.ok(auth.authenticate(t1));
+
+  // Machine disconnect invalidates immediately.
+  connected.delete('win-1');
+  assert.equal(auth.authenticate(t1), undefined);
+  assert.equal(auth.activeCount(), 0);
+
+  // Scope replacement revokes older turn token on the same scope.
+  connected.add('win-1');
+  const t2 = auth.issue({
+    turnId: 'turn-2',
+    projectId: 'p1',
+    leadId: 'lead-a',
+    machineId: 'win-1',
+    machineUid: 'uid-1',
+    messageId: 'm2',
+    messageIds: ['m2'],
+    contextId: 'ctx-1',
+    ttlMs: 30_000,
+  });
+  const t3 = auth.issue({
+    turnId: 'turn-3',
+    projectId: 'p1',
+    leadId: 'lead-a',
+    machineId: 'win-2',
+    machineUid: 'uid-2',
+    messageId: 'm3',
+    messageIds: ['m3'],
+    contextId: 'ctx-2',
+    ttlMs: 30_000,
+  });
+  assert.equal(auth.authenticate(t2), undefined);
+  assert.ok(auth.authenticate(t3));
+
+  // revokeMachine clears all tokens on that node; expiry clears after TTL+grace.
+  auth.revokeMachine('win-2');
+  assert.equal(auth.authenticate(t3), undefined);
+
+  const t4 = auth.issue({
+    turnId: 'turn-4',
+    projectId: 'p1',
+    leadId: 'lead-b',
+    machineId: 'win-1',
+    machineUid: 'uid-1',
+    messageId: 'm4',
+    messageIds: ['m4'],
+    contextId: 'ctx-3',
+    ttlMs: 30_000,
+  });
+  assert.ok(auth.authenticate(t4));
+  clock += 40_000;
+  assert.equal(auth.authenticate(t4), undefined);
+});
+
+test('HTTP /api/node/lead-tools/{list,call} enforces ephemeral token auth, 2-level ceiling, and lead task scoping', async (t) => {
+  const f = fixture(t);
+  const lead = f.ledger.createLead(f.projectId, { name: '集群研究', charter: '通过公司节点跑研究任务' }, USER);
+  const msg = f.ledger.receiveMessage({
+    channel: 'console',
+    externalId: 'lead-turn-msg-1',
+    actor: 'console',
+    text: '创建研究任务',
+    projectId: f.projectId,
+    leadId: lead.id,
+  });
+  const seg = f.ledger.ensureSegment(f.projectId, lead.id);
+  const ctxRow = f.ledger.openContext({
+    segmentId: seg.id,
+    projectId: f.projectId,
+    leadId: lead.id,
+    marker: 'marker-1',
+    launch: {},
+    knowledge: [],
+  });
+
+  const leadTurnAuth = createLeadTurnAuth({ isWritable: () => true });
+  const { url } = await consoleApp(t, { f, leadTurnAuth });
+
+  // Unauthenticated request is rejected with 401.
+  const noAuth = await fetch(`${url}${NODE_LEAD_TOOLS_PREFIX}/list`, { method: 'POST' });
+  assert.equal(noAuth.status, 401);
+
+  const token = leadTurnAuth.issue({
+    turnId: 'turn-http-1',
+    projectId: f.projectId,
+    leadId: lead.id,
+    machineId: 'win-box',
+    machineUid: 'uid-win-box',
+    messageId: msg.id,
+    messageIds: [msg.id],
+    contextId: ctxRow.id,
+    ttlMs: 60_000,
+  });
+
+  // list returns Domain Lead scoped tools (no ensure_lead / route_to_lead; has report_to_project_router).
+  const listRes = await fetch(`${url}${NODE_LEAD_TOOLS_PREFIX}/list`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(listRes.status, 200);
+  const { tools } = await listRes.json() as { tools: { name: string }[] };
+  const names = tools.map((item) => item.name);
+  assert.equal(names.includes('ensure_lead'), false);
+  assert.equal(names.includes('route_to_lead'), false);
+  assert.ok(names.includes('create_task'));
+  assert.ok(names.includes('report_to_project_router'));
+
+  // Calling ensure_lead through the proxy is structurally refused.
+  const refusedRes = await fetch(`${url}${NODE_LEAD_TOOLS_PREFIX}/call`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'ensure_lead', arguments: { name: '非法三级', charter: '禁止' } }),
+  });
+  assert.equal(refusedRes.status, 200);
+  const refusedBody = await refusedRes.json() as { isError?: boolean; content: { text: string }[] };
+  assert.equal(refusedBody.isError, true);
+  assert.match(refusedBody.content[0]!.text, /分管负责人不能调用/);
+
+  // Calling create_task stamps lead_id = lead.id and records router_call in Host ledger.
+  const createRes = await fetch(`${url}${NODE_LEAD_TOOLS_PREFIX}/call`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'create_task',
+      arguments: { title: '跑因子回测', goal: '验证 IC', role_id: 'implement' },
+    }),
+  });
+  assert.equal(createRes.status, 200);
+  const createBody = await createRes.json() as { isError?: boolean; content: { text: string }[] };
+  assert.equal(createBody.isError, undefined);
+  const createdTasks = f.ledger.listTasks({ projectId: f.projectId, leadId: lead.id });
+  assert.equal(createdTasks.length, 1);
+  assert.equal(createdTasks[0]!.title, '跑因子回测');
+  assert.equal(createdTasks[0]!.lead_id, lead.id);
+
+  // Instant revocation cuts off subsequent calls immediately.
+  leadTurnAuth.revokeTurn('turn-http-1');
+  const afterRevoke = await fetch(`${url}${NODE_LEAD_TOOLS_PREFIX}/list`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(afterRevoke.status, 401);
+});
+
+test('end-to-end node-hosted lead turn: capability negotiation, credential fetch, MCP proxy tool call, draft streaming, and token cleanup', async (t) => {
+  const f = fixture(t);
+  const nodeToken = 'a'.repeat(64);
+  const legacyToken = 'b'.repeat(64);
+  f.ledger.joinMachine({
+    id: 'win-node-1',
+    host: 'win-node-1.corp',
+    nodeId: 'node-win-1',
+    tokenHash: sha256(nodeToken),
+    platform: 'win32',
+    source: null,
+    ephemeral: false,
+  }, USER);
+  f.ledger.joinMachine({
+    id: 'legacy-node',
+    host: 'legacy.corp',
+    nodeId: 'node-legacy',
+    tokenHash: sha256(legacyToken),
+    platform: 'linux',
+    source: null,
+    ephemeral: false,
+  }, USER);
+
+  const winMachine = f.ledger.getMachine('win-node-1')!;
+  const lead = f.ledger.createLead(f.projectId, {
+    name: '集群分管',
+    charter: '通过公司节点操控集群',
+    placement_mode: 'machine',
+    placement_machines: ['win-node-1'],
+    offline_policy: 'queue',
+    local_access: 'controller',
+  }, USER);
+
+  const nodes = createNodes({
+    ...NODES_TUNED,
+    ledger: f.ledger,
+    pollHoldMs: () => 250,
+    commandTimeoutMs: () => 5_000,
+    joinTtlMs: () => SETTINGS['node.joinTtlMs'].default,
+    gapSlackMs: () => SETTINGS['node.gapSlackMs'].default,
+    log: () => {},
+  });
+  const leadTurnAuth = createLeadTurnAuth({
+    isWritable: () => true,
+    isMachineConnected: (id) => nodes.connected(id),
+  });
+  nodes.onDisconnect((machineId) => leadTurnAuth.revokeMachine(machineId));
+
+  let capturedToken = '';
+  let capturedLocalAccess = '';
+  let baseOrigin = '';
+
+  const remoteLeadTurns = createRemoteLeadTurns({
+    ledger: f.ledger,
+    nodes,
+    leadTurnAuth,
+    toolNamesFor: () => ['create_task', 'list_tasks', 'report_to_project_router'],
+    pollIntervalMs: 50,
+    commandTimeoutMs: 5_000,
+    log: () => {},
+  });
+
+  const app = await consoleApp(t, { f, nodes, leadTurnAuth, remoteLeadTurns });
+  baseOrigin = app.url;
+
+  // Before node connects, placement queues cleanly.
+  const offlinePlacement = remoteLeadTurns.shouldHandle(f.projectId, lead.id);
+  assert.equal(offlinePlacement.mode, 'queue');
+
+  // Legacy node polls WITHOUT capabilities -> connected, but supportsLeadTurns === false.
+  const legacyPoll = await fetch(`${app.url}/api/node/poll`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${legacyToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ protocol: NODE_PROTOCOL, cursor: null, runs: [] }),
+  });
+  assert.equal(legacyPoll.status, 200);
+  assert.equal(nodes.connected('legacy-node'), true);
+  assert.equal(nodes.supportsLeadTurns('legacy-node'), false);
+
+  // Start real node client on win-node-1 with customRunner exercising credential fetch + live Host MCP proxy.
+  const nodeDataDir = mkdtempSync(join(tmpdir(), 'tycho-node-lead-turn-'));
+  t.after(() => rmSync(nodeDataDir, { recursive: true, force: true }));
+  const facts: NodeFacts = { node_id: 'node-win-1', name: 'win-node-1', platform: 'win32', hostname: 'win-node-1.corp' };
+  const client = createClient({
+    dataDir: nodeDataDir,
+    origin: app.url,
+    token: nodeToken,
+    facts,
+    procs: IDLE_PROCS,
+    log: () => {},
+    leadTurn: {
+      customRunner: async (command, secrets, _signal, hooks) => {
+        capturedToken = secrets.tools_token;
+        capturedLocalAccess = command.local_access;
+        hooks.onDraft('正在检查公司集群队列…');
+        await sleep(80);
+        // Simulate node MCP proxy calling back to Host over ephemeral bearer token!
+        const toolCall = await fetch(`${baseOrigin}${NODE_LEAD_TOOLS_PREFIX}/call`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${secrets.tools_token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            name: 'create_task',
+            arguments: { title: '集群回测批次', goal: '在 gpu-01 跑基线', role_id: 'implement' },
+          }),
+        });
+        assert.equal(toolCall.status, 200);
+        const toolJson = await toolCall.json() as { isError?: boolean };
+        assert.equal(toolJson.isError, undefined);
+        hooks.onSessionRef('sess-win-node-01');
+        hooks.onContextTokens(4321);
+        return {
+          ok: true,
+          final_text: '已在集群派发基线回测任务。',
+          session_ref: 'sess-win-node-01',
+          context_tokens: 4321,
+        };
+      },
+    },
+  });
+
+  const abort = new AbortController();
+  const loop = client.run(abort.signal);
+  t.after(async () => {
+    abort.abort();
+    await loop.catch(() => {});
+  });
+
+  await waitUntil(() => nodes.connected('win-node-1') && nodes.supportsLeadTurns('win-node-1'));
+
+  const onlinePlacement = remoteLeadTurns.shouldHandle(f.projectId, lead.id);
+  assert.equal(onlinePlacement.mode, 'machine');
+  assert.equal(onlinePlacement.machineId, 'win-node-1');
+  assert.equal(onlinePlacement.localAccess, 'controller');
+
+  // Execute a full remote lead turn!
+  const msg = f.ledger.receiveMessage({
+    channel: 'console',
+    externalId: 'remote-e2e-1',
+    actor: 'console',
+    text: '帮我起一轮集群基线回测',
+    projectId: f.projectId,
+    leadId: lead.id,
+  });
+  const seg = f.ledger.ensureSegment(f.projectId, lead.id);
+  const ctxRow = f.ledger.openContext({
+    segmentId: seg.id,
+    projectId: f.projectId,
+    leadId: lead.id,
+    hostMachineUid: winMachine.uid,
+    marker: 'marker-remote-1',
+    launch: {},
+    knowledge: [],
+  });
+
+  const msgRow = f.ledger.getMessage(msg.id);
+  const drafts: string[] = [];
+  const result = await remoteLeadTurns.runner.runTurn({
+    projectId: f.projectId,
+    leadId: lead.id,
+    machineId: winMachine.id,
+    machineUid: winMachine.uid,
+    localAccess: 'controller',
+    context: ctxRow,
+    spec: {
+      claude: ['claude'],
+      executor: 'claude',
+      tier: { kind: 'content', text: '{"model":"claude-sonnet-4-6"}\n' },
+      token: 'ephemeral-acct-secret',
+    },
+    prompt: '你是集群分管负责人',
+    material: null,
+    knowledgeCatalog: '',
+    inputText: '帮我起一轮集群基线回测',
+    message: msgRow,
+    attached: [],
+    turnTimeoutMs: 15_000,
+    onDraft: (text) => drafts.push(text),
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.replied, true);
+  assert.equal(result.finalText, '已在集群派发基线回测任务。');
+  assert.equal(result.sessionRef, 'sess-win-node-01');
+  assert.equal(result.contextTokens, 4321);
+  assert.equal(capturedLocalAccess, 'controller');
+  assert.ok(capturedToken.length >= 32);
+  assert.ok(drafts.some((d) => d.includes('正在检查公司集群队列')));
+
+  // Verify task created via node MCP proxy landed cleanly in Host ledger under lead.id!
+  const leadTasks = f.ledger.listTasks({ projectId: f.projectId, leadId: lead.id });
+  assert.equal(leadTasks.length, 1);
+  assert.equal(leadTasks[0]!.title, '集群回测批次');
+
+  // Ephemeral token MUST already be revoked in `finally`!
+  assert.equal(leadTurnAuth.activeCount(), 0);
+  const staleCheck = await fetch(`${app.url}${NODE_LEAD_TOOLS_PREFIX}/list`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${capturedToken}` },
+  });
+  assert.equal(staleCheck.status, 401);
+});
+
+test('pool scheduling preserves Prompt Cache affinity, fails over on disconnect, and respects queue vs fallback_host', async (t) => {
+  const f = fixture(t);
+  const tokA = '1'.repeat(64);
+  const tokB = '2'.repeat(64);
+  f.ledger.joinMachine({ id: 'pool-a', host: 'a.local', nodeId: 'n-a', tokenHash: sha256(tokA), platform: 'linux', source: null, ephemeral: false }, USER);
+  f.ledger.joinMachine({ id: 'pool-b', host: 'b.local', nodeId: 'n-b', tokenHash: sha256(tokB), platform: 'linux', source: null, ephemeral: false }, USER);
+  const machA = f.ledger.getMachine('pool-a')!;
+  const machB = f.ledger.getMachine('pool-b')!;
+
+  const queueLead = f.ledger.createLead(f.projectId, {
+    name: '高亲和研发线',
+    charter: '双机池运行',
+    placement_mode: 'machine',
+    placement_machines: ['pool-a', 'pool-b'],
+    offline_policy: 'queue',
+  }, USER);
+  const fallbackLead = f.ledger.createLead(f.projectId, {
+    name: '可降级分析线',
+    charter: '离线回退云端',
+    placement_mode: 'machine',
+    placement_machines: ['pool-a', 'pool-b'],
+    offline_policy: 'fallback_host',
+  }, USER);
+
+  // Record open context pinned to `pool-b` (machB.uid) to verify Prompt Cache affinity overrides list order.
+  const seg = f.ledger.ensureSegment(f.projectId, queueLead.id);
+  f.ledger.openContext({
+    segmentId: seg.id,
+    projectId: f.projectId,
+    leadId: queueLead.id,
+    hostMachineUid: machB.uid,
+    marker: 'marker-pool',
+    launch: {},
+    knowledge: [],
+  });
+
+  const nodes = createNodes({
+    ...NODES_TUNED,
+    ledger: f.ledger,
+    pollHoldMs: () => 100,
+    commandTimeoutMs: () => 5_000,
+    joinTtlMs: () => SETTINGS['node.joinTtlMs'].default,
+    gapSlackMs: () => SETTINGS['node.gapSlackMs'].default,
+    log: () => {},
+  });
+  const leadTurnAuth = createLeadTurnAuth();
+  const remoteLeadTurns = createRemoteLeadTurns({
+    ledger: f.ledger,
+    nodes,
+    leadTurnAuth,
+    toolNamesFor: () => [],
+  });
+
+  // Both pool-a and pool-b connect with lead_turns capability.
+  const pollAbort = new AbortController();
+  t.after(() => pollAbort.abort());
+  const pollA = nodes.poll(machA.id, { runs: [], facts: { node_id: 'n-a', name: 'pool-a', hostname: 'a.local', platform: 'linux' }, capabilities: { lead_turns: true } }, pollAbort.signal);
+  const pollB = nodes.poll(machB.id, { runs: [], facts: { node_id: 'n-b', name: 'pool-b', hostname: 'b.local', platform: 'linux' }, capabilities: { lead_turns: true } }, pollAbort.signal);
+
+  // Affinity picks pool-b even though pool-a is first in placement_machines!
+  const stickyPick = remoteLeadTurns.shouldHandle(f.projectId, queueLead.id);
+  assert.equal(stickyPick.mode, 'machine');
+  assert.equal(stickyPick.machineId, 'pool-b');
+
+  // pool-b leaves -> seamless failover to pool-a!
+  nodes.leave(machB.id);
+  const failoverPick = remoteLeadTurns.shouldHandle(f.projectId, queueLead.id);
+  assert.equal(failoverPick.mode, 'machine');
+  assert.equal(failoverPick.machineId, 'pool-a');
+
+  // pool-a also leaves -> queueLead queues, fallbackLead falls back to Host!
+  nodes.leave(machA.id);
+  const queued = remoteLeadTurns.shouldHandle(f.projectId, queueLead.id);
+  assert.equal(queued.mode, 'queue');
+
+  const fellBack = remoteLeadTurns.shouldHandle(f.projectId, fallbackLead.id);
+  assert.equal(fellBack.mode, 'host');
+  assert.ok(fellBack.fallbackReason);
+
+  pollAbort.abort();
+  await Promise.allSettled([pollA, pollB]);
+});

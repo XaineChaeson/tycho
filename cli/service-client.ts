@@ -54,7 +54,7 @@ function readJson(file: string): Record<string, unknown> | undefined {
 
 // Not fetch: its keep-alive would hold the command open for seconds after the answer.
 function call(
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
   port: number,
   path: string,
   token: string,
@@ -75,7 +75,7 @@ function call(
           ...(token === '' ? {} : { Authorization: `Bearer ${token}` }),
           ...(options.cookie === undefined ? {} : { cookie: options.cookie }),
           ...options.headers,
-          ...(method === 'POST' ? { 'Content-Length': body?.length ?? 0 } : {}),
+          ...(method === 'POST' || method === 'PUT' ? { 'Content-Length': body?.length ?? 0 } : {}),
           ...(body === undefined ? {} : { 'Content-Type': options.form === undefined ? 'application/json' : 'application/x-www-form-urlencoded' }),
         },
       },
@@ -210,6 +210,48 @@ export async function loginLink(dataDir: string, running: Running): Promise<{ pa
 export async function serviceDoctor(running: Running): Promise<DoctorCheck[]> {
   const { checks } = JSON.parse(await ask('GET', running, '/api/doctor', running.token, '读取服务的自检')) as { checks: DoctorCheck[] };
   return checks;
+}
+
+export async function serviceSettings(running: Running, includeInternal = true): Promise<import('../service/settings.ts').SettingEntry[]> {
+  const path = includeInternal ? '/api/settings?include_internal=1' : '/api/settings';
+  const { settings } = JSON.parse(await ask('GET', running, path, running.token, '读取服务配置')) as {
+    settings: import('../service/settings.ts').SettingEntry[];
+  };
+  return settings;
+}
+
+export async function serviceSetSetting(running: Running, key: string, value: unknown): Promise<import('../service/settings.ts').SettingEntry[]> {
+  const response = await call('PUT', running.port, `/api/settings/${encodeURIComponent(key)}`, running.token, { json: { value } }).catch((err: Error) => {
+    throw new Error(`连不上端口 ${running.port} 上的服务（进程 ${running.pid}）：${err.message}`);
+  });
+  if (response.status < 200 || response.status >= 300) {
+    let message = response.body;
+    try {
+      const parsed = JSON.parse(response.body) as { error?: string };
+      if (typeof parsed.error === 'string' && parsed.error !== '') message = parsed.error;
+    } catch {
+      // Keep raw response body.
+    }
+    throw new Error(message);
+  }
+  return (JSON.parse(response.body) as { settings: import('../service/settings.ts').SettingEntry[] }).settings;
+}
+
+export async function serviceResetSetting(running: Running, key: string): Promise<import('../service/settings.ts').SettingEntry[]> {
+  const response = await call('DELETE', running.port, `/api/settings/${encodeURIComponent(key)}`, running.token).catch((err: Error) => {
+    throw new Error(`连不上端口 ${running.port} 上的服务（进程 ${running.pid}）：${err.message}`);
+  });
+  if (response.status < 200 || response.status >= 300) {
+    let message = response.body;
+    try {
+      const parsed = JSON.parse(response.body) as { error?: string };
+      if (typeof parsed.error === 'string' && parsed.error !== '') message = parsed.error;
+    } catch {
+      // Keep raw response body.
+    }
+    throw new Error(message);
+  }
+  return (JSON.parse(response.body) as { settings: import('../service/settings.ts').SettingEntry[] }).settings;
 }
 
 // Windows has no signal another process can send for a clean stop, so every system asks

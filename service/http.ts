@@ -102,8 +102,10 @@ import { parseReviewOf } from './review.ts';
 import { createLandingTask, landableOf } from './land.ts';
 import type { VerdictRecord } from '../shared/review.ts';
 import { NodeAway, NodeCommandTimeout, NodeRefused, type Nodes } from './nodes.ts';
-import { isEntryRepairAction, protocolMismatchText, NODE_HOLD_HEADER, NODE_PROTOCOL, NODE_RELEASE_PATH, NODE_RELEASE_PACKAGE_PATH, NODE_RELEASE_SHA256_HEADER, NODE_RELEASE_VERSION_HEADER, NODE_SKILLS_PACKAGE_PREFIX } from '../shared/node-protocol.ts';
+import { isEntryRepairAction, protocolMismatchText, NODE_HOLD_HEADER, NODE_LEAD_TOOLS_PREFIX, NODE_PROTOCOL, NODE_RELEASE_PATH, NODE_RELEASE_PACKAGE_PATH, NODE_RELEASE_SHA256_HEADER, NODE_RELEASE_VERSION_HEADER, NODE_SKILLS_PACKAGE_PREFIX } from '../shared/node-protocol.ts';
 import type { EntryRepairAction, NodeCredentialAnswer, NodeEntryContent, NodeEntryReport, NodeExecutorStatus, NodeFacts, NodePollAnswer, NodeReleaseAnswer, NodeRepairEntryResult, NodeRunSummary, NodeSkillsManifest } from '../shared/node-protocol.ts';
+import type { LeadTurnAuth } from './lead-turn-auth.ts';
+import type { RemoteLeadTurns } from './remote-lead-turns.ts';
 import type { Models } from './models.ts';
 import type { ExecutorUpdates } from './executor-updates.ts';
 import { eligibleMachines, runOnMachine } from '../runner/snapshot.ts';
@@ -420,14 +422,16 @@ export interface HttpOptions {
   weixin?: Weixin;
   github?: GitHubService;
   runKnowledgeAuth?: RunKnowledgeAuth;
+  leadTurnAuth?: LeadTurnAuth;
+  remoteLeadTurns?: Pick<RemoteLeadTurns, 'credentialForTurn'>;
   replay?: ReplayConsole;
   ledger: Ledger;
   tools: Pick<Tools, 'names' | 'list' | 'call'>;
   auth: Auth;
-  session: Pick<SessionHost, 'admitTool' | 'toolTokens' | 'projectOfToken' | 'kick' | 'interrupt' | 'restart'> & Partial<Pick<SessionHost, 'releaseProject'>> & {
+  session: Pick<SessionHost, 'admitTool' | 'toolTokens' | 'projectOfToken' | 'kick' | 'interrupt' | 'restart'> & Partial<Pick<SessionHost, 'releaseProject' | 'scopeOfToken'>> & {
     status(): Omit<ReturnType<SessionHost['status']>, 'resting_until' | 'projects'> & {
       resting_until?: string | null;
-      projects: (Omit<ReturnType<SessionHost['status']>['projects'][number], 'resting_until'> & { resting_until?: string | null })[];
+      projects: (Omit<ReturnType<SessionHost['status']>['projects'][number], 'resting_until' | 'lead_id' | 'offline_reason'> & { resting_until?: string | null; lead_id?: string | null; offline_reason?: string | null })[];
     };
   };
   stream: Stream;
@@ -460,7 +464,7 @@ export interface HttpOptions {
   machines: Pick<Machines, 'list' | 'get' | 'setNote' | 'remove'>;
   // The machines that came back by themselves: who is asking to be let in, who is
   // connected right now, and the one command each of them carries (nodes.md §5.3).
-  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'reportedEntry' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'reportedSkills' | 'send' | 'setEntryReport'>>;
+  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'reportedEntry' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'reportedSkills' | 'send' | 'setEntryReport' | 'supportsLeadTurns'>>;
   // The host's own release, as a machine's client fetches it (docs/design/nodes.md §1.4).
   // Absent in a service that has none to hand out: the routes answer with why.
   nodeRelease?: Pick<NodeReleases, 'answer' | 'package'>;
@@ -708,13 +712,23 @@ export function createHttp(options: HttpOptions) {
   const byEnding = (a: { id: string; summary: WorkSummary }, b: { id: string; summary: WorkSummary }): number =>
     (b.summary.ended_at ?? '').localeCompare(a.summary.ended_at ?? '') || b.id.localeCompare(a.id);
 
+  const recentEndedLimit = (): number => {
+    const raw = options.settings.get('work.recentEndedPreviewLimit');
+    return typeof raw === 'number' && Number.isInteger(raw) && raw > 0 ? raw : RECENT_ENDED;
+  };
+  const warmThreadTtlMs = (): number => {
+    const raw = options.settings.get('thread.warmTtlHours');
+    const hours = typeof raw === 'number' && Number.isInteger(raw) && raw > 0 ? raw : 36;
+    return hours * 60 * 60 * 1000;
+  };
+
   // Every work still open, and the most recent ended ones globally, in the order they came.
   function currentWorks<T extends { id: string; summary: WorkSummary }>(works: T[]): T[] {
-    const recent = new Set(works.filter(ended).sort(byEnding).slice(0, RECENT_ENDED).map(({ id }) => id));
+    const recent = new Set(works.filter(ended).sort(byEnding).slice(0, recentEndedLimit()).map(({ id }) => id));
     return works.filter((work) => !ended(work) || recent.has(work.id));
   }
 
-  // Every work still open, plus every pinned/warm resumable thread, plus up to `RECENT_ENDED`
+  // Every work still open, plus every pinned/warm resumable thread, plus up to `work.recentEndedPreviewLimit`
   // most recently ended works per project so history remains accessible without evicting active threads.
   function currentWorksPerProject<T extends {
     id: string;
@@ -729,9 +743,10 @@ export function createHttp(options: HttpOptions) {
     const byProject = new Map<string, T[]>();
     const keptThreads = new Set<string>();
     const nowMs = Date.now();
+    const ttlMs = warmThreadTtlMs();
     for (const work of works) {
       if (!ended(work)) continue;
-      const lifecycle = threadLifecycleOf(work, ledger.isTaskResumable(work.id), nowMs);
+      const lifecycle = threadLifecycleOf(work, ledger.isTaskResumable(work.id), nowMs, ttlMs);
       if (lifecycle === 'pinned' || lifecycle === 'warm') keptThreads.add(work.id);
       const key = work.project_id ?? '';
       const bucket = byProject.get(key);
@@ -739,8 +754,9 @@ export function createHttp(options: HttpOptions) {
       else byProject.set(key, [work]);
     }
     const recent = new Set<string>();
+    const limit = recentEndedLimit();
     for (const bucket of byProject.values()) {
-      for (const work of bucket.sort(byEnding).slice(0, RECENT_ENDED)) recent.add(work.id);
+      for (const work of bucket.sort(byEnding).slice(0, limit)) recent.add(work.id);
     }
     return works.filter((work) => !ended(work) || keptThreads.has(work.id) || recent.has(work.id));
   }
@@ -875,6 +891,8 @@ export function createHttp(options: HttpOptions) {
         thread_archived_at: threadArchivedAt,
       },
       resumable,
+      Date.now(),
+      warmThreadTtlMs(),
     );
     const shown = {
       ...row,
@@ -1135,7 +1153,7 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, { content: [{ type: 'text', text: late }], isError: true });
         return;
       }
-      const { messageId, messageIds, projectId, contextId, redact } = admission;
+      const { messageId, messageIds, projectId, leadId, contextId, redact } = admission;
       const toolCallId = ulid();
       const knownTool = tools.names.includes(name);
       ledger.startRouterCall({
@@ -1151,7 +1169,7 @@ export function createHttp(options: HttpOptions) {
         }
       };
       try {
-        const result = await tools.call(name, args, { actor: 'router', messageId, messageIds, toolCallId }, { projectId });
+        const result = await tools.call(name, args, { actor: 'router', messageId, messageIds, toolCallId }, { projectId, leadId });
         const state = result.isError ? 'refused' : response.destroyed || request.socket.destroyed ? 'interrupted' : 'returned';
         const safeResult = result.isError ? null : routerCallText(result, redact);
         finish(state, safeResult);
@@ -1165,11 +1183,14 @@ export function createHttp(options: HttpOptions) {
     }
   }
 
-  // As the asking process's project sees them: a login's choices are that project's (§4).
+  // As the asking process's scope sees them: a login's choices are that project's, and a
+  // Domain Lead sees only 2-level-safe tools (§4, domain-leads §6).
   function listTools(request: IncomingMessage, response: ServerResponse): void {
-    const projectId = session.projectOfToken(shownToken(request));
+    const token = shownToken(request);
+    const scope = session.scopeOfToken?.(token);
+    const projectId = scope?.projectId ?? session.projectOfToken(token);
     if (projectId === undefined) throw new HttpError(401, '这个负责人进程已经不在了');
-    sendJson(response, 200, { tools: tools.list({ projectId }) });
+    sendJson(response, 200, { tools: tools.list({ projectId, ...(scope?.leadId ? { leadId: scope.leadId } : {}) }) });
   }
 
   function requireDataDir(): string {
@@ -1405,6 +1426,14 @@ export function createHttp(options: HttpOptions) {
     if (projectId !== undefined && (typeof projectId !== 'string' || projectId === '')) {
       throw new HttpError(400, 'project_id 要是一个项目编号');
     }
+    let leadId: string | null = null;
+    if (body.lead_id !== undefined && body.lead_id !== null && body.lead_id !== '') {
+      if (typeof body.lead_id !== 'string') throw new HttpError(400, 'lead_id 要是一个分管负责人编号');
+      if (projectId === undefined) throw new HttpError(400, '指定分管负责人时必须同时指定 project_id');
+      const lead = requireProjectLead(projectId, body.lead_id);
+      if (lead.state === 'retired') throw new InputError(`分管负责人「${lead.name}」已退役，无法发送新消息`);
+      leadId = lead.id;
+    }
     const rawAttachmentIds = body.attachment_ids;
     let attachmentIds: string[] = [];
     if (rawAttachmentIds !== undefined) {
@@ -1426,12 +1455,19 @@ export function createHttp(options: HttpOptions) {
       }
     }
     const received = ledger.transaction(() => {
+      if (projectId !== undefined && leadId !== null) {
+        const lead = requireProjectLead(projectId, leadId);
+        if (lead.state === 'dormant') {
+          ledger.activateLead(leadId, { actor: CONSOLE_ACTOR });
+        }
+      }
       const result = ledger.receiveMessage({
         channel: 'console',
         externalId: ulid(),
         actor: CONSOLE_ACTOR,
         text,
         ...(projectId === undefined ? {} : { projectId }),
+        ...(leadId === null ? {} : { leadId }),
         ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
       });
       if (projectId !== undefined && attachmentIds.length > 0) {
@@ -1538,6 +1574,10 @@ export function createHttp(options: HttpOptions) {
   }
 
   function formatApprovalCard(card: ReturnType<Ledger['listApprovalCards']>[number]) {
+    let action: unknown = null;
+    if (card.action_json) {
+      try { action = JSON.parse(card.action_json); } catch { action = null; }
+    }
     return {
       id: card.id,
       created_at: card.created_at,
@@ -1546,6 +1586,9 @@ export function createHttp(options: HttpOptions) {
       // A project's conversation & Decision Board read project_id and project_name directly.
       project_id: card.project_id,
       project_name: card.project_name ?? null,
+      lead_id: card.lead_id ?? null,
+      lead_name: card.lead_name ?? null,
+      action,
       review_task_id: card.review_task_id ?? null,
       state: card.state,
       mode: card.mode ?? 'blocking',
@@ -1568,11 +1611,12 @@ export function createHttp(options: HttpOptions) {
 
   function approvalCards(
     state: string | null,
-    opts: { projectId?: string | null; limit?: number; newestFirst?: boolean } = {},
+    opts: { projectId?: string | null; leadId?: string | null; limit?: number; newestFirst?: boolean } = {},
   ) {
     return ledger.listApprovalCards({
       ...(state ? { state } : {}),
       ...(opts.projectId ? { projectId: opts.projectId } : {}),
+      ...(opts.leadId !== undefined ? { leadId: opts.leadId } : {}),
       ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
       ...(opts.newestFirst !== undefined ? { newestFirst: opts.newestFirst } : {}),
     }).map(formatApprovalCard);
@@ -2122,13 +2166,18 @@ export function createHttp(options: HttpOptions) {
     });
   }
 
-  async function changeSetting(request: IncomingMessage, response: ServerResponse, name: string): Promise<void> {
-    const ctx = { actor: CONSOLE_ACTOR };
+  async function changeSetting(
+    request: IncomingMessage,
+    response: ServerResponse,
+    name: string,
+    opts: { actor?: string; includeInternal?: boolean } = {},
+  ): Promise<void> {
+    const ctx = { actor: opts.actor ?? CONSOLE_ACTOR };
     const key = settingKey(name);
     if (request.method === 'DELETE') options.settings.reset(key, ctx);
     // The value's type is the caller's claim; set() checks it.
     else options.settings.set(key, (await readJson(request)).value as SettingValue<SettingKey>, ctx);
-    sendJson(response, 200, { settings: options.settings.list() });
+    sendJson(response, 200, { settings: options.settings.list({ includeInternal: opts.includeInternal }) });
   }
 
   // The queued Tasks a login may be given: those pinned to it and those that name no
@@ -2665,24 +2714,35 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 201, { project: await shownProject(ledger.getProject(id)) });
   }
 
+  function requireProjectLead(projectId: string, leadId: string) {
+    ledger.getProject(projectId);
+    const lead = ledger.findLead(leadId);
+    if (!lead || lead.project_id !== projectId) throw new HttpError(404, `项目中找不到分管负责人：${leadId}`);
+    return lead;
+  }
+
   // A project's conversation (project-sessions §1): its segments, the one asked for (the current
   // one by default) with its messages, and whether it can be written to — only the current one
-  // can. Before its first segment, what waits for it.
-  function conversationOf(projectId: string, asked: string | null) {
+  // can. Before its first segment, what waits for it. Supports optional `lead` scope (`root` / null
+  // for Project Router, or a Domain Lead ID).
+  function conversationOf(projectId: string, asked: string | null, askedLead: string | null = null) {
     const project = ledger.getProject(projectId);
+    const leadId = askedLead && askedLead !== 'root' ? askedLead : null;
+    const lead = leadId ? requireProjectLead(projectId, leadId) : null;
     const home = ledger.projectHome(projectId);
-    const segments = ledger.listSegments(projectId);
-    const current = ledger.currentSegment(projectId);
+    const segments = ledger.listSegments(projectId, leadId);
+    const current = ledger.currentSegment(projectId, leadId);
     const shown = asked ? segments.find(({ id }) => id === asked) : current;
     if (asked && !shown) throw new HttpError(404, `项目 ${project.name} 没有这一段对话：${asked}`);
     const messages = shown
       ? ledger.listMessages({ segmentId: shown.id, limit: CONVERSATION_LIMIT })
-      : ledger.listMessages({ projectId, limit: CONVERSATION_LIMIT });
+      : ledger.listMessages({ projectId, leadId, limit: CONVERSATION_LIMIT });
     const messagesTotal = shown
       ? ledger.countMessages({ segmentId: shown.id })
-      : ledger.countMessages({ projectId });
+      : ledger.countMessages({ projectId, leadId });
     const router = session.status();
-    const status = router.projects.find((each) => each.project_id === projectId);
+    const status = router.projects.find((each) => each.project_id === projectId && (each.lead_id ?? null) === leadId);
+    const effectiveAccount = lead?.router_account ?? project.router_account;
     return {
       project: {
         id: project.id,
@@ -2693,9 +2753,12 @@ export function createHttp(options: HttpOptions) {
         dispatch_slots: projectDispatchSlotsOf(project.id),
         effective_dispatch_order: effectiveProjectDispatchOrderOf(project.id),
       },
+      ...(lead ? { lead_id: lead.id } : {}),
       segments: segments.map(({ id, seq, state, created_at, closed_at }) => ({ id, seq, state, created_at, closed_at })),
       segment: shown?.id ?? null,
-      writable: (home === null || home.phase === 'owned') && (shown === undefined || shown.state === 'current'),
+      writable: (home === null || home.phase === 'owned')
+        && (shown === undefined || shown.state === 'current')
+        && (lead === null || lead.state !== 'retired'),
       home,
       messages: hydrateMessages(messages),
       messages_total: messagesTotal,
@@ -2706,10 +2769,141 @@ export function createHttp(options: HttpOptions) {
           .map(({ id, created_at, state, closed_reason, closed_at, login_id }) => ({ id, created_at, state, closed_reason, closed_at, login_id }))
         : [],
       // How many of the old global record's messages are linked to this project (§6).
-      legacy: ledger.countMessages({ legacy: true, projectId, direction: 'in' }),
+      legacy: leadId === null ? ledger.countMessages({ legacy: true, projectId, direction: 'in' }) : 0,
       busy: status?.turn ?? null,
-      router_error: router.host_error ?? status?.error ?? (project.router_account === null ? router.error : null),
+      router_error: router.host_error ?? status?.error ?? (effectiveAccount === null ? router.error : null),
+      ...(status?.offline_reason ? { offline_reason: status.offline_reason } : {}),
     };
+  }
+
+  function leadRuntimeView(projectId: string, lead: ReturnType<Ledger['listLeads']>[number]) {
+    const router = session.status();
+    const status = router.projects.find((each) => each.project_id === projectId && each.lead_id === lead.id);
+    const onlineMachines: string[] = [];
+    let offlineReason: string | null = status?.offline_reason ?? null;
+    if (lead.placement_mode === 'machine') {
+      const allMachines = ledger.listMachines();
+      const pool = lead.placement_machines
+        .map((ref) => allMachines.find((m) => m.id === ref || m.uid === ref))
+        .filter((m): m is MachineRecord => m !== undefined);
+      for (const m of pool) {
+        if (options.nodes.connected(m.id)) onlineMachines.push(m.id);
+      }
+      if (!offlineReason && lead.state === 'active') {
+        const capable = pool.filter((m) => options.nodes.connected(m.id) && (options.nodes.supportsLeadTurns?.(m.id) ?? false));
+        if (capable.length === 0) {
+          offlineReason = onlineMachines.length > 0
+            ? `节点客户端待升级（${onlineMachines.join('、')}）`
+            : pool.length > 0
+              ? `托管机器离线（${pool.map((m) => m.id).join('、')}）`
+              : '未配置候选托管机器';
+        }
+      }
+    }
+    return {
+      ...lead,
+      open_tasks: lead.active_tasks,
+      busy: status?.turn ?? null,
+      online_machines: onlineMachines,
+      offline_reason: offlineReason,
+    };
+  }
+
+  function listProjectLeads(response: ServerResponse, projectId: string, includeRetired: boolean): void {
+    ledger.getProject(projectId);
+    const leads = ledger.listLeads(projectId, { includeDormant: true, includeRetired })
+      .map((lead) => leadRuntimeView(projectId, lead));
+    sendJson(response, 200, { leads });
+  }
+
+  async function createProjectLead(request: IncomingMessage, response: ServerResponse, projectId: string): Promise<void> {
+    requireSteady('新建分管负责人');
+    const body = await readJson(request);
+    const lead = ledger.createLead(projectId, {
+      name: String(body.name ?? ''),
+      charter: String(body.charter ?? ''),
+      ...(typeof body.placement_mode === 'string' ? { placement_mode: body.placement_mode as 'host' | 'machine' } : {}),
+      ...(Array.isArray(body.placement_machines) ? { placement_machines: body.placement_machines as string[] } : {}),
+      ...(typeof body.offline_policy === 'string' ? { offline_policy: body.offline_policy as 'queue' | 'fallback_host' } : {}),
+      ...(typeof body.local_access === 'string' ? { local_access: body.local_access as 'readonly' | 'controller' } : {}),
+      ...(body.router_account !== undefined ? { router_account: body.router_account === null || body.router_account === '' ? null : String(body.router_account) } : {}),
+      ...(body.router_tier !== undefined ? { router_tier: body.router_tier === null || body.router_tier === '' ? null : String(body.router_tier) } : {}),
+      ...(body.default_source_id !== undefined ? { default_source_id: body.default_source_id === null || body.default_source_id === '' ? null : String(body.default_source_id) } : {}),
+      ...(body.default_machine_id !== undefined ? { default_machine_id: body.default_machine_id === null || body.default_machine_id === '' ? null : String(body.default_machine_id) } : {}),
+      ...(Array.isArray(body.knowledge_prefixes) ? { knowledge_prefixes: body.knowledge_prefixes as string[] } : {}),
+      ...(body.grants_override !== undefined ? { grants_override: body.grants_override === null ? null : (body.grants_override as string[]) } : {}),
+      ...(body.dormant_after_days !== undefined ? { dormant_after_days: body.dormant_after_days === null || body.dormant_after_days === '' ? null : Number(body.dormant_after_days) } : {}),
+      ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}),
+    }, { actor: CONSOLE_ACTOR });
+    stream.publish('changed', {});
+    sendJson(response, 201, { lead: leadRuntimeView(projectId, lead) });
+  }
+
+  async function updateProjectLead(request: IncomingMessage, response: ServerResponse, projectId: string, leadId: string): Promise<void> {
+    requireSteady('修改分管负责人');
+    requireProjectLead(projectId, leadId);
+    const body = await readJson(request);
+    const lead = ledger.updateLead(leadId, {
+      ...(typeof body.name === 'string' ? { name: body.name } : {}),
+      ...(typeof body.charter === 'string' ? { charter: body.charter } : {}),
+      ...(typeof body.placement_mode === 'string' ? { placement_mode: body.placement_mode as 'host' | 'machine' } : {}),
+      ...(Array.isArray(body.placement_machines) ? { placement_machines: body.placement_machines as string[] } : {}),
+      ...(typeof body.offline_policy === 'string' ? { offline_policy: body.offline_policy as 'queue' | 'fallback_host' } : {}),
+      ...(typeof body.local_access === 'string' ? { local_access: body.local_access as 'readonly' | 'controller' } : {}),
+      ...(body.router_account !== undefined ? { router_account: body.router_account === null || body.router_account === '' ? null : String(body.router_account) } : {}),
+      ...(body.router_tier !== undefined ? { router_tier: body.router_tier === null || body.router_tier === '' ? null : String(body.router_tier) } : {}),
+      ...(body.default_source_id !== undefined ? { default_source_id: body.default_source_id === null || body.default_source_id === '' ? null : String(body.default_source_id) } : {}),
+      ...(body.default_machine_id !== undefined ? { default_machine_id: body.default_machine_id === null || body.default_machine_id === '' ? null : String(body.default_machine_id) } : {}),
+      ...(Array.isArray(body.knowledge_prefixes) ? { knowledge_prefixes: body.knowledge_prefixes as string[] } : {}),
+      ...(body.grants_override !== undefined ? { grants_override: body.grants_override === null ? null : (body.grants_override as string[]) } : {}),
+      ...(body.dormant_after_days !== undefined ? { dormant_after_days: body.dormant_after_days === null || body.dormant_after_days === '' ? null : Number(body.dormant_after_days) } : {}),
+      ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}),
+    }, { actor: CONSOLE_ACTOR });
+    stream.publish('changed', {});
+    session.kick();
+    sendJson(response, 200, { lead: leadRuntimeView(projectId, lead) });
+  }
+
+  function activateProjectLead(response: ServerResponse, projectId: string, leadId: string): void {
+    requireSteady('唤醒分管负责人');
+    requireProjectLead(projectId, leadId);
+    const lead = ledger.activateLead(leadId, { actor: CONSOLE_ACTOR });
+    stream.publish('changed', {});
+    session.kick();
+    sendJson(response, 200, { lead: leadRuntimeView(projectId, lead) });
+  }
+
+  async function retireProjectLead(request: IncomingMessage, response: ServerResponse, projectId: string, leadId: string): Promise<void> {
+    requireSteady('退役分管负责人');
+    requireProjectLead(projectId, leadId);
+    const body = await readJson(request).catch(() => ({}) as Record<string, unknown>);
+    const result = ledger.retireLead(leadId, {
+      ...(typeof body.reason === 'string' && body.reason.trim() ? { reason: body.reason.trim() } : {}),
+      ...(typeof body.migrate_to_lead_id === 'string' && body.migrate_to_lead_id.trim() ? { migrateToLeadId: body.migrate_to_lead_id.trim() } : {}),
+      ...(body.migrate_to_project === true ? { migrateToProject: true } : {}),
+    }, { actor: CONSOLE_ACTOR });
+    stream.publish('changed', {});
+    sendJson(response, 200, {
+      lead: leadRuntimeView(projectId, result.lead),
+      migrated_tasks: result.migrated_tasks,
+      unbound_triggers: result.unbound_triggers,
+      unbound_inbound: result.unbound_inbound,
+    });
+  }
+
+  async function revokeMergeProjectLead(response: ServerResponse, projectId: string, leadId: string): Promise<void> {
+    requireSteady('撤回并归并分管负责人');
+    requireProjectLead(projectId, leadId);
+    const result = ledger.revokeLeadAndMerge(leadId, { actor: CONSOLE_ACTOR });
+    stream.publish('changed', {});
+    session.kick();
+    sendJson(response, 200, {
+      lead: leadRuntimeView(projectId, result.lead),
+      migrated_tasks: result.migrated_tasks,
+      migrated_messages: result.migrated_messages,
+      unbound_triggers: result.unbound_triggers,
+      unbound_inbound: result.unbound_inbound,
+    });
   }
 
   // "新话题": the current segment becomes history; what is queued goes to the new one (§3).
@@ -2789,9 +2983,12 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, { deleted: true, ...(force ? { forced: true } : {}) });
   }
 
-  function newTopic(response: ServerResponse, projectId: string): void {
+  async function newTopic(request: IncomingMessage, response: ServerResponse, projectId: string): Promise<void> {
     requireSteady('开新话题');
-    const segment = ledger.newTopic(projectId, { actor: CONSOLE_ACTOR });
+    const body = await readJson(request).catch(() => ({}) as Record<string, unknown>);
+    const leadId = typeof body.lead_id === 'string' && body.lead_id.trim() !== '' ? body.lead_id.trim() : null;
+    if (leadId !== null) requireProjectLead(projectId, leadId);
+    const segment = ledger.newTopic(projectId, { actor: CONSOLE_ACTOR }, leadId);
     session.kick();
     sendJson(response, 201, { segment: { id: segment.id, seq: segment.seq, state: segment.state, created_at: segment.created_at, closed_at: segment.closed_at } });
   }
@@ -2850,6 +3047,7 @@ export function createHttp(options: HttpOptions) {
     ledger.getProject(projectId);
     sendJson(response, 200, {
       triggers: ledger.listTriggers(projectId),
+      leads: ledger.listLeads(projectId, { includeDormant: true, includeRetired: false }).map(({ id, name, state }) => ({ id, name, state })),
       // Its own rules' occurrences: inbound events delivered here are the inbound page's, not
       // this project's triggers' (§2.2, §7).
       recent: ledger.listTriggerFires({ projectId, ruleOnly: true, limit: RECENT_FIRES }),
@@ -2873,15 +3071,20 @@ export function createHttp(options: HttpOptions) {
       recent_total: ledger.countTriggerFires({ sourceOnly: true }),
       recent_counts: ledger.countTriggerFiresBySource(),
       recent_by_source: ledger.listRecentTriggerFiresBySource({ limitPerSource: RECENT_FIRES, withPublicReply: true }),
-      projects: ledger.listProjects().map(({ id, name }) => ({ id, name, repos: repoUrlsOf(ledger.projectSources(id)) })),
+      projects: ledger.listProjects().map(({ id, name }) => ({
+        id,
+        name,
+        repos: repoUrlsOf(ledger.projectSources(id)),
+        leads: ledger.listLeads(id, { includeDormant: true, includeRetired: false }).map((l) => ({ id: l.id, name: l.name, state: l.state })),
+      })),
       groups: ledger.listImGroupBindings().map(broadcastGroupSummary),
       kinds: INBOUND_KINDS.map((kind) => ({ kind, label: INBOUND_KIND_LABELS[kind], about: INBOUND_KIND_ABOUT[kind] })),
       reach: { reach, reach_text: INBOUND_REACH_LABELS[reach], public_url: publicUrl },
     };
   }
 
-  const inboundFields = ({ name, kind, project_ids, note, push_final, result_reply, broadcast_groups, broadcast_group_ids }: Record<string, unknown>) =>
-    ({ name, kind, project_ids, note, push_final, result_reply, broadcast_groups, broadcast_group_ids });
+  const inboundFields = ({ name, kind, project_ids, lead_routes, note, push_final, result_reply, broadcast_groups, broadcast_group_ids }: Record<string, unknown>) =>
+    ({ name, kind, project_ids, lead_routes, note, push_final, result_reply, broadcast_groups, broadcast_group_ids });
 
   async function createInboundSource(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const body = await readJson(request);
@@ -2968,8 +3171,8 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, result);
   }
 
-  const triggerFields = ({ name, instruction, source, schedule, event, missed, expires_at, push_final, broadcast_groups, broadcast_group_ids }: Record<string, unknown>) =>
-    ({ name, instruction, source, schedule, event, missed, expires_at, push_final, broadcast_groups, broadcast_group_ids });
+  const triggerFields = ({ name, instruction, source, schedule, event, missed, expires_at, push_final, broadcast_groups, broadcast_group_ids, lead_id }: Record<string, unknown>) =>
+    ({ name, instruction, source, schedule, event, missed, expires_at, push_final, broadcast_groups, broadcast_group_ids, lead_id });
 
   async function createTrigger(request: IncomingMessage, response: ServerResponse, projectId: string): Promise<void> {
     const body = await readJson(request);
@@ -3709,6 +3912,8 @@ export function createHttp(options: HttpOptions) {
       ...(body.sign_ins === undefined ? {} : { sign_ins: body.sign_ins }),
       // Whether it can be told to drop a Task's code copy (service/retention.ts).
       ...(body.drops_task_code === undefined ? {} : { drops_task_code: body.drops_task_code }),
+      // Additive Phase 2 capabilities (e.g. node-hosted Domain Lead turns).
+      ...(body.capabilities === undefined ? {} : { capabilities: body.capabilities }),
     }, abort.signal, (holdMs) => {
       // The machine learns the hold from the poll itself, before it waits it out.
       response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', [NODE_HOLD_HEADER]: String(holdMs) });
@@ -3927,6 +4132,81 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, answer);
   }
 
+  function nodeLeadTurnCredential({ response, params, node }: Asked & { node: MachineRecord }): void {
+    requireNodeSteady();
+    const turnId = params[0]!;
+    const answer = options.remoteLeadTurns?.credentialForTurn(turnId, node.id);
+    if (!answer) throw new HttpError(409, '该分管托管回合没有可领取的凭据（可能已结束或不属于本机）');
+    sendJson(response, 200, answer);
+  }
+
+  function nodeLeadToolsList({ request, response }: Asked): void {
+    const turnSession = options.leadTurnAuth?.authenticate(shownToken(request));
+    if (!turnSession) throw new HttpError(401, '分管托管回合令牌无效或已吊销');
+    sendJson(response, 200, {
+      tools: tools.list({ projectId: turnSession.projectId, leadId: turnSession.leadId }),
+    });
+  }
+
+  async function nodeLeadToolsCall({ request, response }: Asked): Promise<void> {
+    const token = shownToken(request);
+    const turnSession = options.leadTurnAuth?.authenticate(token);
+    if (!turnSession) throw new HttpError(401, '分管托管回合令牌无效或已吊销');
+    const { name, arguments: args } = await readJson(request);
+    if (typeof name !== 'string') throw new HttpError(400, '缺少工具名');
+    // Re-verify barrier & ephemeral token right before acting (disconnect/interrupt/degraded).
+    const barriers = ledger.dispatchConditions();
+    if (barriers.degraded || barriers.recovering) {
+      sendJson(response, 200, {
+        content: [{ type: 'text', text: barriers.degraded ? '账本写不进去，服务处于降级模式，工具不执行' : '服务正在恢复清点，工具不执行' }],
+        isError: true,
+      });
+      return;
+    }
+    const stillValid = options.leadTurnAuth?.authenticate(token);
+    if (!stillValid || stillValid.turnId !== turnSession.turnId) {
+      sendJson(response, 200, {
+        content: [{ type: 'text', text: '分管托管回合已结束或已吊销，工具不执行' }],
+        isError: true,
+      });
+      return;
+    }
+    const { projectId, leadId, messageId, messageIds, contextId } = stillValid;
+    const toolCallId = ulid();
+    const knownTool = tools.names.includes(name);
+    ledger.startRouterCall({
+      id: toolCallId,
+      projectId,
+      messageId,
+      messageIds: [...messageIds],
+      contextId,
+      name: knownTool ? name : '未知工具',
+      request: knownTool ? routerCallText(args ?? {}) : null,
+    });
+    const finish = (state: NonNullable<RouterCallTrace['result_state']>, text: string | null): void => {
+      try {
+        ledger.finishRouterCall(toolCallId, state, text);
+      } catch {
+        log(`记录节点托管分管工具 ${toolCallId} 的返回失败`);
+      }
+    };
+    try {
+      const result = await tools.call(
+        name,
+        args,
+        { actor: 'router', messageId, messageIds: [...messageIds], toolCallId },
+        { projectId, leadId },
+      );
+      const state = result.isError ? 'refused' : response.destroyed || request.socket.destroyed ? 'interrupted' : 'returned';
+      const safeResult = result.isError ? null : routerCallText(result);
+      finish(state, safeResult);
+      if (!response.destroyed) sendJson(response, 200, { ...result, _meta: { [ROUTER_RECEIPT]: toolCallId } });
+    } catch (error) {
+      finish('failed', null);
+      throw error;
+    }
+  }
+
   // The same package, as bytes. The client asked about it first and comes here only when it
   // was given a digest and a size.
   async function nodeReleasePackage({ response }: Asked & { node: MachineRecord }): Promise<void> {
@@ -4136,9 +4416,9 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 202, { restarting: true, waiting_for_turn: waitingFor });
   }
 
-  async function settingsPage() {
+  async function settingsPage(includeInternal = false) {
     return {
-      settings: options.settings.list(),
+      settings: options.settings.list({ includeInternal }),
       deployment: await options.deployment(),
       wecom: { secret_set: options.wecomSecret.isSet() },
       router: session.status(),
@@ -4174,14 +4454,22 @@ export function createHttp(options: HttpOptions) {
     });
   }
 
-  // One project's turn, when the page names its project; every turn under way otherwise.
+  // One scope's turn, one project's turns, or every turn under way.
   async function interrupt(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const body = await readJson(request).catch(() => ({}) as Record<string, unknown>);
     const projectId = typeof body.project_id === 'string' && body.project_id !== '' ? body.project_id : undefined;
+    const hasLeadParam = Object.hasOwn(body, 'lead_id');
+    const leadId = hasLeadParam
+      ? (typeof body.lead_id === 'string' && body.lead_id !== '' ? body.lead_id : null)
+      : undefined;
     const { projects } = session.status();
-    const turns = projects.filter((each) => each.turn !== null && (projectId === undefined || each.project_id === projectId));
+    const turns = projects.filter((each) =>
+      each.turn !== null
+      && (projectId === undefined || each.project_id === projectId)
+      && (leadId === undefined || (each.lead_id ?? null) === leadId),
+    );
     for (const { turn } of turns) ledger.noteInterrupt(turn!, { actor: CONSOLE_ACTOR });
-    sendJson(response, 200, { interrupted: turns.length > 0 ? session.interrupt(projectId) : false });
+    sendJson(response, 200, { interrupted: turns.length > 0 ? session.interrupt(projectId, leadId) : false });
   }
 
   const consoleDir = options.consoleDir ?? CONSOLE_DIST;
@@ -4254,8 +4542,10 @@ export function createHttp(options: HttpOptions) {
     const limit = pageSize(url.searchParams.get('limit'));
     const segmentId = url.searchParams.get('segment') ?? undefined;
     const projectId = url.searchParams.get('project') ?? undefined;
+    const rawLead = url.searchParams.get('lead');
+    const leadId = rawLead === null ? undefined : (rawLead === 'root' || rawLead === '' ? null : rawLead);
     const legacy = url.searchParams.get('legacy') === '1';
-    const baseFilter = { ...(segmentId ? { segmentId } : {}), ...(projectId ? { projectId } : {}), ...(legacy ? { legacy } : {}) };
+    const baseFilter = { ...(segmentId ? { segmentId } : {}), ...(projectId ? { projectId } : {}), ...(leadId !== undefined ? { leadId } : {}), ...(legacy ? { legacy } : {}) };
     const fetchLimit = after ? limit : limit + 1;
     const fetched = ledger.listMessages({ ...(after ? { after } : {}), ...(before ? { before } : {}), limit: fetchLimit, ...baseFilter });
     const hasMore = !after && fetched.length > limit;
@@ -4628,6 +4918,18 @@ export function createHttp(options: HttpOptions) {
     // The command on this machine asks with the token from service.json; a browser asks
     // with its cookie, further down.
     { method: 'GET', path: '/api/doctor', token: () => shutdownToken, ifShown: true, handle: selfCheck },
+    {
+      method: 'GET', path: '/api/settings', token: () => shutdownToken, ifShown: true,
+      handle: async ({ response, url }: Asked) => sendJson(response, 200, await settingsPage(url.searchParams.get('include_internal') === '1')),
+    },
+    {
+      method: 'PUT', path: SETTING, token: () => shutdownToken, ifShown: true,
+      handle: ({ request, response, params }: Asked) => changeSetting(request, response, params[0]!, { actor: 'cli', includeInternal: true }),
+    },
+    {
+      method: 'DELETE', path: SETTING, token: () => shutdownToken, ifShown: true,
+      handle: ({ request, response, params }: Asked) => changeSetting(request, response, params[0]!, { actor: 'cli', includeInternal: true }),
+    },
 
     { method: 'GET', path: '/api/desktop/latest', anonymous: true, outside: true, handle: desktopLatest },
     { method: 'GET', path: '/api/desktop/download/:name', anonymous: true, outside: true, handle: desktopDownload },
@@ -4662,12 +4964,14 @@ export function createHttp(options: HttpOptions) {
       handle: ({ response, url }) => {
         const state = url.searchParams.get('state');
         const projectId = url.searchParams.get('project_id');
+        const rawLead = url.searchParams.get('lead_id');
+        const leadId = rawLead === null ? undefined : (rawLead === 'root' || rawLead === '' ? null : rawLead);
         const limitRaw = url.searchParams.get('limit');
         const parsedLimit = limitRaw ? Number(limitRaw) : undefined;
         const limit = parsedLimit !== undefined && Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 500) : undefined;
         const order = url.searchParams.get('order');
         const newestFirst = order === 'desc';
-        sendJson(response, 200, { approvals: approvalCards(state, { projectId, limit, newestFirst }) });
+        sendJson(response, 200, { approvals: approvalCards(state, { projectId, ...(leadId !== undefined ? { leadId } : {}), limit, newestFirst }) });
       },
     },
     { method: 'POST', path: '/api/interrupt', outside: true, handle: ({ request, response }) => interrupt(request, response) },
@@ -4684,7 +4988,10 @@ export function createHttp(options: HttpOptions) {
       },
     },
     { method: 'POST', path: '/api/backup', outside: true, handle: async ({ response }) => sendJson(response, 200, await options.backup.trigger()) },
-    { method: 'GET', path: '/api/settings', outside: true, handle: async ({ response }) => sendJson(response, 200, await settingsPage()) },
+    {
+      method: 'GET', path: '/api/settings', outside: true,
+      handle: async ({ response, url }) => sendJson(response, 200, await settingsPage(url.searchParams.get('include_internal') === '1')),
+    },
     {
       method: 'GET', path: '/api/themes', outside: true,
       handle({ response }) {
@@ -4835,6 +5142,9 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/node/report', node: true, outside: true, handle: nodeReport },
     { method: 'GET', path: '/api/node/runs/:id/snapshot', node: true, outside: true, handle: nodeSnapshot },
     { method: 'POST', path: '/api/node/runs/:id/credential', node: true, outside: true, handle: nodeCredential },
+    { method: 'POST', path: '/api/node/lead-turns/:id/credential', node: true, outside: true, handle: nodeLeadTurnCredential },
+    { method: 'POST', path: `${NODE_LEAD_TOOLS_PREFIX}/list`, anonymous: true, outside: true, handle: nodeLeadToolsList },
+    { method: 'POST', path: `${NODE_LEAD_TOOLS_PREFIX}/call`, anonymous: true, outside: true, handle: nodeLeadToolsCall },
     { method: 'POST', path: '/api/node/leave', node: true, outside: true, handle: nodeLeave },
     // FROZEN (nodes.md §1.4, shared/node-protocol.ts): no protocol check, and the shapes never
     // change. They are how a client whose protocol is refused finds and fetches the version.
@@ -5273,13 +5583,19 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, ledger.searchHistoryEvidence(id!, Object.fromEntries(url.searchParams)));
       },
     },
-    { method: 'GET', path: '/api/projects/:id/conversation', outside: true, handle: ({ response, params, url }) => sendJson(response, 200, conversationOf(params[0]!, url.searchParams.get('segment'))) },
+    { method: 'GET', path: '/api/projects/:id/conversation', outside: true, handle: ({ response, params, url }) => sendJson(response, 200, conversationOf(params[0]!, url.searchParams.get('segment'), url.searchParams.get('lead'))) },
+    { method: 'GET', path: '/api/projects/:id/leads', outside: true, handle: ({ response, params, url }) => listProjectLeads(response, params[0]!, url.searchParams.get('include_retired') === '1') },
+    { method: 'POST', path: '/api/projects/:id/leads', outside: true, handle: ({ request, response, params }) => createProjectLead(request, response, params[0]!) },
+    { method: 'PUT', path: '/api/projects/:id/leads/:leadId', outside: true, handle: ({ request, response, params }) => updateProjectLead(request, response, params[0]!, params[1]!) },
+    { method: 'POST', path: '/api/projects/:id/leads/:leadId/activate', outside: true, handle: ({ response, params }) => activateProjectLead(response, params[0]!, params[1]!) },
+    { method: 'POST', path: '/api/projects/:id/leads/:leadId/retire', outside: true, handle: ({ request, response, params }) => retireProjectLead(request, response, params[0]!, params[1]!) },
+    { method: 'POST', path: '/api/projects/:id/leads/:leadId/revoke-merge', outside: true, handle: ({ response, params }) => revokeMergeProjectLead(response, params[0]!, params[1]!) },
     { method: 'GET', path: '/api/projects/:id/files', outside: true, handle: ({ response, params }) => listProjectFiles(response, params[0]!) },
     { method: 'POST', path: '/api/projects/:id/files', outside: true, handle: ({ request, response, params }) => uploadProjectFile(request, response, params[0]!) },
     { method: 'GET', path: '/api/projects/:id/files/:fileId/raw', outside: true, handle: ({ request, response, params, url }) => getProjectFileRaw(request, response, params[0]!, params[1]!, url) },
     { method: 'GET', path: '/api/projects/:id/files/:fileId/preview', outside: true, handle: ({ response, params, url }) => getProjectFilePreview(response, params[0]!, params[1]!, url) },
     { method: 'DELETE', path: '/api/projects/:id/files/:fileId', outside: true, handle: ({ response, params }) => deleteProjectFile(response, params[0]!, params[1]!) },
-    { method: 'POST', path: '/api/projects/:id/new-topic', outside: true, handle: ({ response, params }) => newTopic(response, params[0]!) },
+    { method: 'POST', path: '/api/projects/:id/new-topic', outside: true, handle: ({ request, response, params }) => newTopic(request, response, params[0]!) },
     { method: 'POST', path: '/api/projects/:id/side-ask', outside: true, handle: ({ request, response, params }) => sideAskProject(request, response, params[0]!) },
     { method: 'POST', path: '/api/projects/:id/pause', outside: true, handle: ({ request, response, params }) => pauseProject(request, response, params[0]!) },
     { method: 'POST', path: '/api/projects/:id/archive', outside: true, handle: ({ request, response, params }) => archiveProject(request, response, params[0]!) },

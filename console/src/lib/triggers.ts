@@ -30,9 +30,10 @@ export interface TriggerDraft {
   pushFinal: boolean;
   broadcastGroups: boolean;
   broadcastGroupIds: string[];
+  leadId: string;
   // The rule's times as the service holds them, for an edit: a field shows minutes, so a field the
   // owner left as it was goes back as this instant, not as the start of its minute.
-  held: { at?: string; anchor?: string; everyMs?: number; expires?: string };
+  held: { at?: string; anchor?: string; everyMs?: number; expires?: string; leadId?: string };
 }
 
 const pad = (value: number): string => String(value).padStart(2, '0');
@@ -63,6 +64,7 @@ export const emptyDraft = (zone: string): TriggerDraft => ({
   pushFinal: false,
   broadcastGroups: false,
   broadcastGroupIds: [],
+  leadId: '',
   held: {},
 });
 
@@ -83,7 +85,11 @@ export function draftOf(trigger: Trigger): TriggerDraft {
       pushFinal: trigger.push_final,
       broadcastGroups: trigger.broadcast_groups ?? false,
       broadcastGroupIds: [...(trigger.broadcast_group_ids ?? [])],
-      held: trigger.expires_at === null ? {} : { expires: trigger.expires_at },
+      leadId: trigger.lead_id ?? '',
+      held: {
+        ...(trigger.expires_at === null ? {} : { expires: trigger.expires_at }),
+        ...(trigger.lead_id ? { leadId: trigger.lead_id } : {}),
+      },
     };
   }
   return {
@@ -101,10 +107,12 @@ export function draftOf(trigger: Trigger): TriggerDraft {
     pushFinal: trigger.push_final,
     broadcastGroups: trigger.broadcast_groups ?? false,
     broadcastGroupIds: [...(trigger.broadcast_group_ids ?? [])],
+    leadId: trigger.lead_id ?? '',
     held: {
       ...(schedule.kind === 'once' ? { at: schedule.at } : {}),
       ...(schedule.kind === 'every' ? { anchor: schedule.anchor, everyMs: schedule.every_ms } : {}),
       ...(trigger.expires_at === null ? {} : { expires: trigger.expires_at }),
+      ...(trigger.lead_id ? { leadId: trigger.lead_id } : {}),
     },
   };
 }
@@ -139,6 +147,7 @@ interface TriggerBody {
   push_final: boolean;
   broadcast_groups: boolean;
   broadcast_group_ids: string[];
+  lead_id?: string | null;
 }
 
 export const triggerBody = (draft: TriggerDraft): TriggerBody => ({
@@ -152,6 +161,11 @@ export const triggerBody = (draft: TriggerDraft): TriggerBody => ({
   push_final: draft.pushFinal,
   broadcast_groups: draft.broadcastGroups,
   broadcast_group_ids: draft.broadcastGroups ? draft.broadcastGroupIds : [],
+  ...(draft.leadId.trim() !== ''
+    ? { lead_id: draft.leadId.trim() }
+    : draft.held.leadId !== undefined
+      ? { lead_id: null }
+      : {}),
 });
 
 const utc = (iso: string): string => `${iso.slice(0, 10)} ${iso.slice(11, 16)}`;

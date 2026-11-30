@@ -32,14 +32,14 @@ import type { NodeEntryReport, NodeSkillsReport } from '../shared/node-protocol.
 
 const NATIVE_SKILL_EXECUTORS = new Set(['codex', 'claude', 'gemini']);
 
-const TASK_PROJECT_FILES_LIMIT = 20;
-const TASK_PROJECT_FILES_BYTES_LIMIT = 10 * 1024 * 1024;
+const DEFAULT_TASK_PROJECT_FILES_LIMIT = 20;
+const DEFAULT_TASK_PROJECT_FILES_MB_LIMIT = 10;
 
 const DISPATCHER: Ctx = { actor: 'dispatcher' };
 // How long before an ephemeral machine that was told to leave, and is still here, is told
 // again: long enough for one that answered to have left, short enough for one that died
 // before leaving and came back.
-const RETIRE_AGAIN_MS = 60_000;
+const DEFAULT_RETIRE_AGAIN_MS = 60_000;
 const RESUMABLE_EXIT = ['completed', 'interrupted', 'auth', 'quota', 'failed'];
 
 export interface DispatcherOptions {
@@ -72,6 +72,9 @@ export interface DispatcherOptions {
   // and the share of its quota from which a login is kept for last. Read at each pick.
   frontLead: () => number;
   usageWarnAt: () => number;
+  maxProjectFiles?: () => number;
+  maxProjectFilesMb?: () => number;
+  retireRetryMs?: () => number;
   now?: () => number;
   // A login has had no machine to offer for a whole grace period: only the owner can
   // add one. `since` is when this stretch began.
@@ -261,7 +264,9 @@ export function createDispatcher(options: DispatcherOptions) {
       : resumedAfterRun(ledger.listChanges({ taskId: task.id })) ? 'resumed' : undefined;
     const projectFiles: SnapshotProjectFileInput[] = [];
     if (task.project_id !== null && options.dataDir) {
-      const fileIds = extractProjectFileIds(task.scope).slice(0, TASK_PROJECT_FILES_LIMIT);
+      const maxFiles = Math.max(1, Math.floor(options.maxProjectFiles?.() ?? DEFAULT_TASK_PROJECT_FILES_LIMIT));
+      const maxBytes = Math.max(1, Math.floor(options.maxProjectFilesMb?.() ?? DEFAULT_TASK_PROJECT_FILES_MB_LIMIT)) * 1024 * 1024;
+      const fileIds = extractProjectFileIds(task.scope).slice(0, maxFiles);
       if (fileIds.length > 0) {
         const rowsById = new Map(
           ledger.listProjectFilesByIds(task.project_id, fileIds).map((row) => [row.id, row]),
@@ -284,8 +289,8 @@ export function createDispatcher(options: DispatcherOptions) {
             log(`任务 ${task.id} 引用的项目文件 ${file.id} 磁盘缺失，跳过写入快照`);
             continue;
           }
-          if (totalBytes + bytes.length > TASK_PROJECT_FILES_BYTES_LIMIT) {
-            log(`任务 ${task.id} 附带的项目文件超出 ${TASK_PROJECT_FILES_BYTES_LIMIT} 字节上限，跳过 ${file.name}`);
+          if (totalBytes + bytes.length > maxBytes) {
+            log(`任务 ${task.id} 附带的项目文件超出 ${maxBytes} 字节上限，跳过 ${file.name}`);
             continue;
           }
           totalBytes += bytes.length;
@@ -595,7 +600,8 @@ export function createDispatcher(options: DispatcherOptions) {
       // Told once, and again only after a while: the client leaves right after it answers,
       // and one that died before leaving is told again when it is back.
       const last = told.get(machine.id);
-      if (options.retire === undefined || (last !== undefined && now() - last < RETIRE_AGAIN_MS)) continue;
+      const retireRetryMs = Math.max(1000, options.retireRetryMs?.() ?? DEFAULT_RETIRE_AGAIN_MS);
+      if (options.retire === undefined || (last !== undefined && now() - last < retireRetryMs)) continue;
       told.set(machine.id, now());
       options.retire(machine.id)
         .then((sent) => { if (!sent) told.delete(machine.id); })

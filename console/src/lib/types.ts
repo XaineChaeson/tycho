@@ -74,6 +74,7 @@ export interface Message {
   // Which project's conversation, and which segment of it (docs/design/project-sessions.md §1).
   // A message waiting to be taken has no segment yet; one in the old global record has none.
   project_id?: string | null;
+  lead_id?: string | null;
   segment_id?: string | null;
   basis?: string | null;
   attachments?: ProjectFileSummary[];
@@ -106,6 +107,55 @@ export interface Question {
 
 export type DecisionMode = 'blocking' | 'default_timeout' | 'advisory';
 
+export type LeadState = 'active' | 'dormant' | 'retired';
+export type LeadPlacementMode = 'host' | 'machine';
+export type LeadOfflinePolicy = 'queue' | 'fallback_host';
+export type LeadLocalAccess = 'readonly' | 'controller';
+
+export interface ProjectLead {
+  id: string;
+  created_at: string;
+  updated_at: string;
+  project_id: string;
+  name: string;
+  charter: string;
+  state: LeadState;
+  pinned: boolean;
+  dormant_after_days: number | null;
+  effective_dormant_days: number;
+  placement_mode: LeadPlacementMode;
+  placement_machines: string[];
+  offline_policy: LeadOfflinePolicy;
+  local_access: LeadLocalAccess;
+  default_source_id: string | null;
+  default_machine_id: string | null;
+  router_account: string | null;
+  router_tier: string | null;
+  grants_override: string[] | null;
+  knowledge_prefixes: string[];
+  sort_order: number;
+  last_active_at: string;
+  dormant_at: string | null;
+  retired_at: string | null;
+  retire_reason: string | null;
+  active_tasks: number;
+  open_tasks?: number;
+  open_decisions: number;
+  pending_messages: number;
+  host_machine_uid: string | null;
+  busy?: string | null;
+  online_machines?: string[];
+  offline_reason?: string | null;
+}
+
+export interface ApprovalAction {
+  kind: 'emergent_lead_created' | 'create_lead' | 'retire_lead' | string;
+  lead_id?: string;
+  project_id?: string;
+  name?: string;
+  [key: string]: unknown;
+}
+
 export interface Approval {
   id: string;
   task_id: string | null;
@@ -113,6 +163,9 @@ export interface Approval {
   // The decision's or Task's project: project banner & Decision Board read this directly.
   project_id?: string | null;
   project_name?: string | null;
+  lead_id?: string | null;
+  lead_name?: string | null;
+  action?: ApprovalAction | null;
   // Set when this approval was opened by a decide-tier review rejection.
   review_task_id?: string | null;
   state: string;
@@ -212,6 +265,7 @@ export interface Task extends TaskSourceView {
   parent_id?: string | null;
   // Null for a knowledge gate or curation Task, which belongs to no project.
   project_id?: string | null;
+  lead_id?: string | null;
   title: string;
   state: string;
   reason?: string | null;
@@ -680,6 +734,7 @@ export interface Setting {
   value: string | number | boolean | string[];
   restart: boolean;
   advanced?: boolean;
+  visibility?: 'standard' | 'advanced' | 'internal';
   stored: boolean;
   overridden: boolean;
   updated_at: string | null;
@@ -1276,6 +1331,7 @@ export interface Segment {
 export interface Conversation {
   home?: ProjectHome | null;
   project: { id: string; name: string; paused_at?: string | null; archived_at?: string | null };
+  lead_id?: string | null;
   segments: Segment[];
   segment: string | null;
   writable: boolean;
@@ -1285,6 +1341,7 @@ export interface Conversation {
   legacy: number;
   busy: string | null;
   router_error?: string | null;
+  offline_reason?: string | null;
 }
 
 // A project's trigger as the service shows it (docs/design/triggers.md §1, §7): its rule, the next
@@ -1297,6 +1354,7 @@ type TriggerSchedule =
 export interface Trigger {
   id: string;
   project_id: string;
+  lead_id?: string | null;
   name: string;
   enabled: boolean;
   source: string;
@@ -1352,6 +1410,7 @@ export interface TriggerFire {
 
 export interface TriggersPage {
   triggers: Trigger[];
+  leads?: { id: string; name: string; state: string }[];
   recent: TriggerFire[];
   recent_total?: number;
   // The host's zone, for a new cron rule; how close two moments of a rule may come.
@@ -1369,6 +1428,7 @@ export interface InboundSource {
   kind: InboundKind;
   kind_label: string;
   project_ids: string[];
+  lead_routes?: Record<string, string | null>;
   note: string;
   push_final: boolean;
   broadcast_groups?: boolean;
@@ -1390,7 +1450,7 @@ export interface InboundPage {
   recent_total?: number;
   recent_counts?: Record<string, number>;
   recent_by_source?: Record<string, TriggerFire[]>;
-  projects: { id: string; name: string; repos: string[] }[];
+  projects: { id: string; name: string; repos: string[]; leads?: { id: string; name: string; state: string }[] }[];
   kinds: { kind: InboundKind; label: string; about: string }[];
   // Whether the internet can reach the sources now, and the address it would (§2.2).
   reach: { reach: InboundReach; reach_text: string; public_url: string | null };

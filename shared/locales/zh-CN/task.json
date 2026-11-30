@@ -582,5 +582,7 @@
   "tsk.approval.reviewedByOwner": "主人已复核",
   "tsk.approval.nextStepLabel": "拍板后将：{step}",
   "tsk.approval.decidedAt": "敲定于 {at}",
-  "tsk.approval.projectFallback": "项目级决策"
+  "tsk.approval.projectFallback": "项目级决策",
+  "tsk.approval.revokeMergeLead": "撤回并归并",
+  "tsk.approval.revokeMergeLeadDone": "已撤回分管并归并回项目总负责人"
 }

@@ -311,6 +311,7 @@ export function ApprovalCard({
   const [directAction, setDirectAction] = useState<DirectAction>(null);
   const [directNote, setDirectNote] = useState('');
   const [overriding, setOverriding] = useState(false);
+  const [revokedNotice, setRevokedNotice] = useState(false);
   const [, redraw] = useState(0);
   const open = card.state === 'open';
   const answered = card.state === 'answered';
@@ -319,6 +320,10 @@ export function ApprovalCard({
   const attribution = answered ? decisionAttribution(card) : null;
   const attrMeta = attribution ? attributionMeta(attribution) : null;
   const unreviewedAi = isUnreviewedAiDecision(card);
+  const emergentLeadId = card.action?.kind === 'emergent_lead_created'
+    ? (typeof card.action.lead_id === 'string' ? card.action.lead_id : (card.lead_id ?? null))
+    : null;
+  const canRevokeEmergentLead = Boolean(answered && !revokedNotice && card.project_id && emergentLeadId);
   const autoProceedLabel = open && card.mode === 'default_timeout' ? formatAutoProceedRemaining(card.auto_proceed_at, t) : null;
   const hasDefaults = open && card.mode === 'default_timeout' && Array.isArray(card.default_answers) && card.default_answers.length === card.questions.length;
 
@@ -424,6 +429,21 @@ export function ApprovalCard({
     setSending(false);
   }
 
+  async function revokeEmergentLead(): Promise<void> {
+    if (!card.project_id || !emergentLeadId) return;
+    setSending(true);
+    try {
+      await post(`/api/projects/${encodeURIComponent(card.project_id)}/leads/${encodeURIComponent(emergentLeadId)}/revoke-merge`, {});
+      setRevokedNotice(true);
+      setFailure(null);
+      await refreshAll();
+      onActionComplete?.();
+    } catch (error) {
+      setFailure(messageOf(error));
+    }
+    setSending(false);
+  }
+
   async function submitDirect(action: 'accept' | 'abandon'): Promise<void> {
     if (!card.task_id) return;
     const note = directNote.trim();
@@ -504,10 +524,19 @@ export function ApprovalCard({
         <div className="flex flex-wrap items-center gap-1.5">
           {showProject && card.project_name && card.project_id ? (
             <Link
-              to={`/projects/${encodeURIComponent(card.project_id)}`}
+              to={card.lead_id
+                ? `/projects/${encodeURIComponent(card.project_id)}?lead=${encodeURIComponent(card.lead_id)}`
+                : `/projects/${encodeURIComponent(card.project_id)}`}
               className="rounded-sm border border-border/80 bg-background/80 px-1.5 py-0.5 text-2xs font-medium text-muted-foreground no-underline hover:text-foreground"
             >
-              {card.project_name}
+              {card.lead_name ? `${card.project_name} · ${card.lead_name}` : card.project_name}
+            </Link>
+          ) : card.lead_name && card.project_id && card.lead_id ? (
+            <Link
+              to={`/projects/${encodeURIComponent(card.project_id)}?lead=${encodeURIComponent(card.lead_id)}`}
+              className="rounded-sm border border-border/80 bg-background/80 px-1.5 py-0.5 text-2xs font-medium text-muted-foreground no-underline hover:text-foreground"
+            >
+              {card.lead_name}
             </Link>
           ) : null}
           {isProjectLevel ? (
@@ -662,6 +691,18 @@ export function ApprovalCard({
                 {card.decided_at ? <Time at={card.decided_at} /> : null}
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
+                {canRevokeEmergentLead ? (
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    disabled={sending}
+                    className="h-7 min-h-0 px-2.5 text-xs"
+                    onClick={() => void revokeEmergentLead()}
+                  >
+                    <RotateCcw className="size-3 flex-none" aria-hidden="true" />
+                    {t('tsk.approval.revokeMergeLead')}
+                  </Button>
+                ) : null}
                 {unreviewedAi ? (
                   <Button
                     variant="primary"
@@ -679,6 +720,9 @@ export function ApprovalCard({
                   {t('tsk.approval.overrideBtn')}
                 </Button>
               </div>
+              {revokedNotice ? (
+                <p className="w-full text-xs text-success-foreground">{t('tsk.approval.revokeMergeLeadDone')}</p>
+              ) : null}
             </div>
           )
         ) : (

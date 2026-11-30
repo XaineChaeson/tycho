@@ -18,6 +18,7 @@ import { Callout, Card, Dot, Mono, Note, Problem, Rows, Time } from '@/component
 import { DeleteProjectDialog } from '@/components/delete-project-dialog';
 import { buildLogicalAccountEntries, DispatchSlotsPanel, effectiveSlotsByTier, type LogicalAccountEntry } from '@/components/dispatch-slots-panel';
 import { ProjectGroupsPanel } from '@/components/project-groups-panel';
+import { ProjectLeadsPanel } from '@/components/project-leads-panel';
 import { ProjectRules } from '@/components/project-rules';
 import { CODE_SOURCE_HINT, SourceEditor } from '@/components/source-list';
 import { Badge } from '@/components/ui/badge';
@@ -532,6 +533,14 @@ export function ProjectSettings({ project }: { project: Project }) {
               </ul>
             </Setting>
           ) : null}
+
+          <Setting
+            label={t('proj.leads.sectionTitle')}
+            title={t('proj.leads.sectionTitle')}
+            hint={t('proj.leads.sectionHint')}
+          >
+            <ProjectLeadsPanel project={project} options={options} />
+          </Setting>
         </SettingsGroup>
       ) : null}
 

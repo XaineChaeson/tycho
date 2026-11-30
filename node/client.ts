@@ -20,9 +20,10 @@ import { prepareOwnerOnlyDirectory, writeOwnerOnly } from '../service/secrets.ts
 import type { ServiceManagerReport } from '../shared/service-manager.ts';
 import type {
   NodeArtifact, NodeCommand, NodeCredentialAnswer, NodeEntryContent, NodeEntryReport, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeFileHash, NodeJoinAnswer, NodeJoinRequest,
-  NodePollAnswer, NodePollRequest, NodeQuotaStatus, NodeRange, NodeRepairEntryResult, NodeReportRequest, NodeSkillsManifest, NodeSkillsReport, NodeSnapshot, NodeStart, NodeStartResult, NodeStopResult, NodeUpdateExecutorResult,
+  NodeLeadTurnCredentialAnswer, NodePollAnswer, NodePollRequest, NodeQuotaStatus, NodeRange, NodeRepairEntryResult, NodeReportRequest, NodeSkillsManifest, NodeSkillsReport, NodeSnapshot, NodeStart, NodeStartResult, NodeStopResult, NodeUpdateExecutorResult,
 } from '../shared/node-protocol.ts';
 import { HOST_URL_ENV, JOIN_MATERIALS_ENV, NODE_CHUNK_BYTES, NODE_HOLD_HEADER, NODE_POLL_MARGIN_MS, NODE_PROTOCOL, NODE_SKILLS_PACKAGE_PREFIX, signInEnded, wayProblem } from '../shared/node-protocol.ts';
+import { createLeadTurnManager, type CustomLeadTurnRunner } from './lead-turn.ts';
 import { defaultExecutorSkillDirs, scanLocalNonMirrorSkills, syncNodeSkills } from './skill-sync.ts';
 import type { CommandRun, ExecutorQuestion, TalkRun } from './executors.ts';
 import { MODEL_LIST_TIMEOUT_MS, probeExecutors, QUOTA_READ_TIMEOUT_MS, readQuota, shippedQuestions } from './executors.ts';
@@ -245,6 +246,8 @@ interface ClientOptions {
   // The adapters whose sign-in this machine may run (node/sign-in.ts): the program's own unless
   // a test stands one in. No test may run a real executor's sign-in.
   signIn?: { adapters?: SignInOptions['adapters'] };
+  // Optional test injection for node-hosted Domain Lead single-turn execution.
+  leadTurn?: { customRunner?: CustomLeadTurnRunner };
   // Where this client follows the host's version from (docs/design/nodes.md §1.4). Absent in a
   // test that does not exercise it: nothing then asks the host which version to run. The
   // program directory is this process's own unless a test runs a client of another one.
@@ -391,6 +394,16 @@ export function createClient(options: ClientOptions) {
     onDone: () => void look(),
   });
 
+  // Supervised single-turn executor manager for machine-hosted Domain Leads (Phase 2).
+  const leadTurns = createLeadTurnManager({
+    dataDir,
+    origin: base,
+    lookupEnv,
+    exclude: roundDirs(dataDir),
+    log,
+    ...(options.leadTurn?.customRunner === undefined ? {} : { customRunner: options.leadTurn.customRunner }),
+  });
+
   // The poll loop's own signal: a leave, a retire, or a version swap ends it (see below).
   const leaving = new AbortController();
 
@@ -402,7 +415,7 @@ export function createClient(options: ClientOptions) {
   // counts. A round that cannot be read is "not idle": unknown is not over.
   async function releaseBusy(): Promise<ReleaseBusy> {
     return {
-      runs: await busyRuns(dataDir, procs),
+      runs: (await busyRuns(dataDir, procs)) + leadTurns.activeCount(),
       commands: inFlight.size,
       signIns: signIns.report().filter((each) => !signInEnded(each.state)).length,
     };
@@ -1058,6 +1071,28 @@ export function createClient(options: ClientOptions) {
           updatingExecutors.delete(executor);
         }
       }
+      case 'lead_turn_start': {
+        if (updatingExecutors.size > 0) {
+          return {
+            started: false,
+            turn_id: command.turn_id,
+            pid: null,
+            error: `本机正在更新执行器（${[...updatingExecutors].join(', ')}），暂不启动分管回合`,
+          };
+        }
+        const secrets = await post<NodeLeadTurnCredentialAnswer>(
+          `/api/node/lead-turns/${encodeURIComponent(command.turn_id)}/credential`,
+          {},
+        );
+        if (typeof secrets.tools_token !== 'string' || secrets.tools_token === '') {
+          throw new Error('主机未返回分管回合的临时编排令牌');
+        }
+        return leadTurns.start(command, secrets);
+      }
+      case 'lead_turn_status':
+        return leadTurns.status(command.turn_id);
+      case 'lead_turn_stop':
+        return leadTurns.stop(command.turn_id);
       default: {
         const never: never = command;
         throw new Error(`主机发来一条不认识的命令：${JSON.stringify(never)}`);
@@ -1192,7 +1227,7 @@ export function createClient(options: ClientOptions) {
     // last surveyed (the same list it reports to the host), the commands still being carried
     // out, and the sign-ins still running. No second look at the process table.
     const busyNow = (): ReleaseBusy => ({
-      runs: (runs ?? []).filter((run) => run.alive !== false).length,
+      runs: (runs ?? []).filter((run) => run.alive !== false).length + leadTurns.activeCount(),
       commands: inFlight.size,
       signIns: signIns.report().filter((each) => !signInEnded(each.state)).length,
     });
@@ -1235,7 +1270,10 @@ export function createClient(options: ClientOptions) {
             // This client can be told to drop a Task's code copy once its work has ended and
             // the retention period passed (service/retention.ts). A client from before it
             // never says so, and its machine's copies are left alone.
-            drops_task_code: true,bounded_output:1,output:{capacity:outputPage.capacity,references:outputPage.references,legacy:outputPage.legacy},
+            drops_task_code: true,
+            capabilities: { lead_turns: true },
+            bounded_output: 1,
+            output: { capacity: outputPage.capacity, references: outputPage.references, legacy: outputPage.legacy },
           } satisfies Omit<NodePollRequest, 'protocol'>,
           // Until the answer starts: then as long as the host says it holds this poll.
           DEFAULT_REQUEST_MS,
@@ -1376,8 +1414,9 @@ export function createClient(options: ClientOptions) {
           if (!confirmed) log(`读额度用的 ${what}（pid ${pid}）没能确认已经结束`);
         }
         owedQuota.clear();
-        // Nothing this client started for a sign-in outlives it.
+        // Nothing this client started for a sign-in or hosted lead turn outlives it.
         await signIns.stopAll();
+        await leadTurns.stopAll();
         // What it had already taken out of the queue finishes first — the command and the
         // report that answers for it. A command is not cancelled here: it was answered for
         // the moment it left the host's queue, and a report that never went out would leave

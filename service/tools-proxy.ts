@@ -13,7 +13,9 @@ interface Request {
 const INTERNAL_ERROR = -32603;
 const METHOD_NOT_FOUND = -32601;
 
-const base = `http://127.0.0.1:${process.env.TYCHO_TOOLS_PORT}`;
+const base = (process.env.TYCHO_TOOLS_URL?.trim() || `http://127.0.0.1:${process.env.TYCHO_TOOLS_PORT}`).replace(/\/+$/, '');
+const listPath = process.env.TYCHO_TOOLS_LIST_PATH?.trim() || '/tools/list';
+const callPath = process.env.TYCHO_TOOLS_CALL_PATH?.trim() || '/tools/call';
 const token = process.env.TYCHO_TOOLS_TOKEN;
 
 async function forward(path: string, body: unknown): Promise<unknown> {
@@ -38,13 +40,13 @@ async function answer({ method, params }: Request): Promise<unknown> {
     case 'ping':
       return {};
     case 'tools/list': {
-      const result = await forward('/tools/list', {});
+      const result = await forward(listPath, {});
       return process.env.TYCHO_MCP_SCHEMA_DIALECT === 'openapi' ? result : toJsonSchemaToolsList(result);
     }
     case 'tools/call':
       // No retry: the call may have committed, and only the Router can decide what
       // to do about that.
-      return forward('/tools/call', { name: params?.name, arguments: params?.arguments }).catch((err: Error) => ({
+      return forward(callPath, { name: params?.name, arguments: params?.arguments }).catch((err: Error) => ({
         content: [{ type: 'text', text: `编排工具调用失败：${err.message}` }],
         isError: true,
       }));

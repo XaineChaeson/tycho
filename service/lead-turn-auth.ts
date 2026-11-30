@@ -1,0 +1,163 @@
+// Ephemeral per-turn MCP authentication registry for node-hosted Domain Leads (in-memory only).
+// - Mints short-lived tokens bound to `(turnId, projectId, leadId, machineId, messageId, contextId)`
+//   right when Host dispatches a `lead_turn_start` command to a remote node.
+// - Stored in memory only, indexed by SHA-256 hash; never persisted to SQLite.
+// - Enforces strict scope derivation from the token (never trusting tool arguments) and
+//   millisecond-level revocation on turn end, interrupt, node disconnect, or degraded mode.
+import { createHash, randomBytes } from 'node:crypto';
+import { scopeKey } from './leads.ts';
+
+export interface LeadTurnSession {
+  readonly turnId: string;
+  readonly projectId: string;
+  readonly leadId: string;
+  readonly machineId: string;
+  readonly machineUid: string;
+  readonly messageId: string;
+  readonly messageIds: readonly string[];
+  readonly contextId: string;
+  readonly expiresAt: number;
+}
+
+interface StoredTurnGrant extends LeadTurnSession {
+  readonly hash: string;
+  readonly scope: string;
+}
+
+const DEFAULT_TTL_MS = 4 * 60 * 60 * 1000;
+const DEFAULT_GRACE_MS = 15 * 60 * 1000;
+
+function sha256(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+export function createLeadTurnAuth(options: {
+  isWritable?: () => boolean;
+  isMachineConnected?: (machineId: string) => boolean;
+  defaultTtlMs?: () => number;
+  graceMs?: () => number;
+  now?: () => number;
+} = {}) {
+  const now = options.now ?? Date.now;
+  const byHash = new Map<string, StoredTurnGrant>();
+  const byTurnId = new Map<string, StoredTurnGrant>();
+  const byScope = new Map<string, StoredTurnGrant>();
+
+  function deleteGrant(grant: StoredTurnGrant): void {
+    byHash.delete(grant.hash);
+    if (byTurnId.get(grant.turnId)?.hash === grant.hash) byTurnId.delete(grant.turnId);
+    if (byScope.get(grant.scope)?.hash === grant.hash) byScope.delete(grant.scope);
+  }
+
+  function sweepExpired(): void {
+    const t = now();
+    for (const grant of [...byHash.values()]) {
+      if (
+        grant.expiresAt <= t
+        || (options.isMachineConnected && !options.isMachineConnected(grant.machineId))
+      ) {
+        deleteGrant(grant);
+      }
+    }
+  }
+
+  return {
+    issue(input: Omit<LeadTurnSession, 'expiresAt'> & { ttlMs?: number }): string {
+      sweepExpired();
+      const scope = scopeKey(input.projectId, input.leadId);
+      const prevTurn = byTurnId.get(input.turnId);
+      if (prevTurn) deleteGrant(prevTurn);
+      const prevScope = byScope.get(scope);
+      if (prevScope) deleteGrant(prevScope);
+
+      const token = randomBytes(32).toString('hex');
+      const hash = sha256(token);
+      const baseTtl = input.ttlMs ?? options.defaultTtlMs?.() ?? DEFAULT_TTL_MS;
+      const grace = options.graceMs?.() ?? DEFAULT_GRACE_MS;
+      const ttl = Math.max(30_000, baseTtl + grace);
+
+      const grant: StoredTurnGrant = {
+        turnId: input.turnId,
+        projectId: input.projectId,
+        leadId: input.leadId,
+        machineId: input.machineId,
+        machineUid: input.machineUid,
+        messageId: input.messageId,
+        messageIds: [...input.messageIds],
+        contextId: input.contextId,
+        expiresAt: now() + ttl,
+        hash,
+        scope,
+      };
+      byHash.set(hash, grant);
+      byTurnId.set(input.turnId, grant);
+      byScope.set(scope, grant);
+      return token;
+    },
+
+    authenticate(rawToken: string | undefined): LeadTurnSession | undefined {
+      if (!rawToken || rawToken.length < 32) return undefined;
+      if (options.isWritable && !options.isWritable()) return undefined;
+      const hash = sha256(rawToken);
+      const grant = byHash.get(hash);
+      if (!grant) return undefined;
+      if (grant.expiresAt <= now()) {
+        deleteGrant(grant);
+        return undefined;
+      }
+      if (options.isMachineConnected && !options.isMachineConnected(grant.machineId)) {
+        deleteGrant(grant);
+        return undefined;
+      }
+      return {
+        turnId: grant.turnId,
+        projectId: grant.projectId,
+        leadId: grant.leadId,
+        machineId: grant.machineId,
+        machineUid: grant.machineUid,
+        messageId: grant.messageId,
+        messageIds: grant.messageIds,
+        contextId: grant.contextId,
+        expiresAt: grant.expiresAt,
+      };
+    },
+
+    revokeTurn(turnId: string): boolean {
+      const grant = byTurnId.get(turnId);
+      if (!grant) return false;
+      deleteGrant(grant);
+      return true;
+    },
+
+    revokeScope(projectId: string, leadId: string): boolean {
+      const grant = byScope.get(scopeKey(projectId, leadId));
+      if (!grant) return false;
+      deleteGrant(grant);
+      return true;
+    },
+
+    revokeMachine(machineId: string): number {
+      let removed = 0;
+      for (const grant of [...byHash.values()]) {
+        if (grant.machineId === machineId) {
+          deleteGrant(grant);
+          removed += 1;
+        }
+      }
+      return removed;
+    },
+
+    revokeAll(): void {
+      byHash.clear();
+      byTurnId.clear();
+      byScope.clear();
+    },
+
+    activeCount(): number {
+      sweepExpired();
+      return byTurnId.size;
+    },
+  };
+}
+
+export type LeadTurnAuth = ReturnType<typeof createLeadTurnAuth>;

@@ -681,8 +681,10 @@ export function quotaEndLine(quota: { login_id?: string | null; login_name?: str
 
 export interface ProjectRouterState {
   project_id: string;
+  lead_id?: string | null;
   alive: boolean;
   error: string | null;
+  offline_reason?: string | null;
   resting_until?: string | null;
   turn?: string | null;
 }

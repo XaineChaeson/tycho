@@ -29,7 +29,7 @@ import type { TaskOperation } from './router-calls.ts';
 import { redactWorkerDiagnosticText } from './router-call-text.ts';
 import { createLandingTask } from './land.ts';
 import { isPackageName, type ReleaseFile } from './releases.ts';
-import { GRANT_IDS, GRANTS, grantsOf } from '../shared/grants.ts';
+import { GRANT_IDS, GRANTS } from '../shared/grants.ts';
 import { loginStatus } from './accounts.ts';
 import { ConfirmationRequired, DegradedError, InputError } from './errors.ts';
 import type { Ctx, Ledger, RunRow, TaskRow, TaskState } from './ledger.ts';
@@ -60,11 +60,22 @@ import { usageNow } from './ledger.ts';
 
 export type { ToolResult } from './tool-schema.ts';
 
-// The project a call was bound to (project-sessions §4): by the service, from the process that
-// made it, never from anything the model sends.
-interface Scope {
+// The project (and optional domain lead) a call was bound to (project-sessions §4, domain-leads §6):
+// derived strictly by the service from the process/turn token, never from anything the model sends.
+export interface Scope {
   projectId: string;
+  leadId?: string | null;
 }
+
+const PROJECT_ROUTER_ONLY_TOOLS = new Set([
+  'list_leads',
+  'ensure_lead',
+  'route_to_lead',
+  'propose_lead_retire',
+]);
+const LEAD_ONLY_TOOLS = new Set([
+  'report_to_project_router',
+]);
 
 // A Router's tool: its arguments may depend on the project, as a login's choices do.
 interface RouterTool {
@@ -141,6 +152,10 @@ interface ToolOptions {
     project_slots: unknown;
     project_router: { account: string | null; tier: string | null };
   };
+  openRequestsPage?: () => number;
+  maxProjectFiles?: () => number;
+  maxProjectFilesMb?: () => number;
+  onWakeScope?: (projectId: string, leadId: string | null) => void;
 }
 
 const DEFAULT_LOG_TAIL = 50;
@@ -291,7 +306,10 @@ function stableArgs(value: unknown): string {
   return JSON.stringify(value);
 }
 
-export function createTools({ ledger, dataDir, github, runner, readReport, logins, machines, accept, release, nodes, nodeRelease, serviceManager, localSkills, inviteLimits, reported, routerExecutors = [], routerExecutorsFor, configProposals, dispatchPolicy }: ToolOptions) {
+export function createTools({ ledger, dataDir, github, runner, readReport, logins, machines, accept, release, nodes, nodeRelease, serviceManager, localSkills, inviteLimits, reported, routerExecutors = [], routerExecutorsFor, configProposals, dispatchPolicy, openRequestsPage, maxProjectFiles, maxProjectFilesMb, onWakeScope }: ToolOptions) {
+  const effectiveOpenRequestsPage = (): number => Math.max(1, Math.floor(openRequestsPage?.() ?? OPEN_REQUESTS_PAGE));
+  const effectiveMaxProjectFiles = (): number => Math.max(1, Math.floor(maxProjectFiles?.() ?? TASK_PROJECT_FILES_LIMIT));
+  const effectiveMaxProjectFilesBytes = (): number => Math.max(1, Math.floor(maxProjectFilesMb?.() ?? Math.floor(TASK_PROJECT_FILES_BYTES_LIMIT / (1024 * 1024)))) * 1024 * 1024;
   const requireProjectScope = (here: Scope): string => {
     if (!here.projectId || here.projectId.trim() === '') {
       throw new InputError('项目文件工具只能在项目上下文中使用');
@@ -337,9 +355,11 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     return login.id;
   };
   const taskLine = (task: TaskRow) => {
-    const { id, project_id, title, state, reason, priority, login_id, machine_id, revision } = task;
+    const { id, project_id, lead_id, title, state, reason, priority, login_id, machine_id, revision } = task;
     return {
-      id, project_id, title, state, reason, priority,
+      id, project_id,
+      ...(lead_id ? { lead_id } : {}),
+      title, state, reason, priority,
       login_id: nameOf(login_id),
       ...(machine_id === null ? {} : { machine_id }),
       prefer: preferView(task),
@@ -383,12 +403,18 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
   function ownTask(scope: Scope, taskId: string): TaskRow {
     const task = ledger.hasTask(taskId) ? ledger.getTask(taskId) : undefined;
     if (!task || task.project_id !== scope.projectId) throw new InputError(`任务不存在：${taskId}（只看得到本项目的任务）`);
+    if (scope.leadId && (task.lead_id ?? null) !== scope.leadId) {
+      throw new InputError(`无权操作任务 ${taskId}（该任务不属于本分管负责人作用域）`);
+    }
     return task;
   }
   function ownRun(scope: Scope, runId: string): RunRow {
     const run = ledger.hasRun(runId) ? ledger.getRun(runId) : undefined;
     const task = run && ledger.hasTask(run.task_id) ? ledger.getTask(run.task_id) : undefined;
     if (!run || task?.project_id !== scope.projectId) throw new InputError('Run 不存在（只看得到本项目的 Run）');
+    if (scope.leadId && (task?.lead_id ?? null) !== scope.leadId) {
+      throw new InputError('无权访问该 Run（所属任务不属于本分管负责人作用域）');
+    }
     return run;
   }
   // A knowledge entry this project's Router may read: a global one or one of this project's.
@@ -666,8 +692,10 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         if (file_ids !== undefined && file_ids.length > 0) {
           const projectId = requireProjectScope(here);
           const uniqueIds = [...new Set(file_ids as string[])];
-          if (uniqueIds.length > TASK_PROJECT_FILES_LIMIT) {
-            throw new InputError(`一次最多附带 ${TASK_PROJECT_FILES_LIMIT} 个项目文件给执行者`);
+          const maxFiles = effectiveMaxProjectFiles();
+          const maxBytes = effectiveMaxProjectFilesBytes();
+          if (uniqueIds.length > maxFiles) {
+            throw new InputError(`一次最多附带 ${maxFiles} 个项目文件给执行者`);
           }
           const dir = requireFilesDataDir();
           const resolvedFiles: { id: string; name: string }[] = [];
@@ -678,8 +706,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             const bytes = readProjectFileBytes(dir, projectId, file.id);
             if (bytes === null) throw new InputError(`文件 ${file.name}（${file.id}）在磁盘上不存在`);
             totalBytes += bytes.length;
-            if (totalBytes > TASK_PROJECT_FILES_BYTES_LIMIT) {
-              throw new InputError(`附带的项目文件总大小超过 ${Math.floor(TASK_PROJECT_FILES_BYTES_LIMIT / (1024 * 1024))} MiB 上限，请精简后再传给执行者`);
+            if (totalBytes > maxBytes) {
+              throw new InputError(`附带的项目文件总大小超过 ${Math.floor(maxBytes / (1024 * 1024))} MiB 上限，请精简后再传给执行者`);
             }
             resolvedFiles.push({ id: file.id, name: file.name });
           }
@@ -701,12 +729,16 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
               return result;
             }
           }
+          const leadScope = here.leadId ? ledger.findLead(here.leadId) : undefined;
+          const resolvedMachineId = machine_id !== undefined ? machine_id : (leadScope?.default_machine_id ?? undefined);
+          const resolvedSourceId = source !== undefined ? source : (leadScope?.default_source_id ?? undefined);
           const created = ledger.createTask(
             {
               projectId: here.projectId, title, goal, acceptance, scope: effectiveScope, loginId: login_id, roleId: resolvedRoleId, tierOverride: override,
+              ...(here.leadId ? { leadId: here.leadId } : {}),
               ...(parent_id === undefined ? {} : { parentId: parent_id }),
-              ...(machine_id === undefined ? {} : { machineId: machine_id }),
-              ...(source === undefined ? {} : { sourceId: source }),
+              ...(resolvedMachineId === undefined ? {} : { machineId: resolvedMachineId }),
+              ...(resolvedSourceId === undefined ? {} : { sourceId: resolvedSourceId }),
               ...(skill_ids === undefined ? {} : { skillIds: skill_ids }),
               ...(on_ready === 'notify_owner' ? { onReady: on_ready } : {}),
               ...(review_of === undefined ? {} : { reviewOf: { taskId: review_of, ...registered } }),
@@ -790,17 +822,31 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       description: '读取当前项目配置：名称、代码来源及各来源运行中任务、允许的登录/机器、派生机器开关与已授予权限（grants）。',
       inputSchema: object({}),
       run: async (_args, _ctx, here) => {
-        const { id, name, spawn_machines, login_mode, grants_json } = ledger.getProject(here.projectId);
+        const { id, name, spawn_machines, login_mode } = ledger.getProject(here.projectId);
+        const effectiveGrants = ledger.effectiveProjectGrants(here.projectId, here.leadId ?? null);
         const { machines: held, gone } = ledger.projectMachines(here.projectId);
         const names = held.map(({ name }) => name);
         const sources = ledger.projectSourceViews(here.projectId);
+        const lead = here.leadId ? ledger.findLead(here.leadId) : undefined;
         return json({
           id, name,
+          ...(lead ? {
+            domain_lead: {
+              id: lead.id,
+              name: lead.name,
+              charter: lead.charter,
+              state: lead.state,
+              placement_mode: lead.placement_mode,
+              local_access: lead.local_access,
+              default_source_id: lead.default_source_id,
+              default_machine_id: lead.default_machine_id,
+            },
+          } : {}),
           sources: sources.sources,
           ...(sources.pending.length === 0 ? {} : { sources_pending_machine: `清单里有 ${sources.pending.length} 个来源还在等主人选机器：主人在项目页选好之前，这些来源上的活做不了` }),
           running_by_source: runningBySource(here.projectId),
           spawn_machines: spawn_machines === 1,
-          grants: Object.fromEntries(GRANT_IDS.map((grant) => [GRANTS[grant].label, grantsOf(grants_json).includes(grant)])),
+          grants: Object.fromEntries(GRANT_IDS.map((grant) => [GRANTS[grant].label, effectiveGrants.includes(grant)])),
           login_mode: login_mode === 'all' ? '全部登录' : '只用所选',
           logins: poolOf(here).map(nameOf),
           machines: names,
@@ -840,10 +886,11 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       description: `分页列出本项目任务；不传 states 时仅返回未结束任务（不含 done / abandoned），传 after 翻下一页。`,
       inputSchema: object({
         states: { type: 'array', items: { ...STRING, enum: TASK_STATES } },
+        lead_id: described('可选（仅总负责人有效）：按分管负责人 ID 过滤；传 "root" 只看总负责人直管任务'),
         limit: { type: 'integer', description: `每页条数（1–${LIST_TASKS_MAX}，默认 ${LIST_TASKS_LIMIT}）` },
         after: described('上一页返回的 next 任务 id'),
       }),
-      run({ states, limit, after }, _ctx, here) {
+      run({ states, lead_id, limit, after }, _ctx, here) {
         const size = typeof limit === 'number' ? limit : LIST_TASKS_LIMIT;
         if (size < 1) throw new InputError('limit 至少是 1');
         const pageSize = Math.min(size, LIST_TASKS_MAX);
@@ -851,8 +898,16 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         if (cursor !== undefined && !(ledger.hasTask(cursor) && ledger.getTask(cursor).project_id === here.projectId)) {
           throw new InputError(`没有这个任务：${cursor}（after 要填本项目上一页最后一条的 id）`);
         }
+        const effectiveLeadFilter: string | null | undefined = here.leadId
+          ? here.leadId
+          : lead_id === 'root'
+            ? null
+            : typeof lead_id === 'string' && lead_id.trim() !== ''
+              ? lead_id.trim()
+              : undefined;
         const rows = ledger.listTasks({
           projectId: here.projectId,
+          ...(effectiveLeadFilter === undefined ? {} : { leadId: effectiveLeadFilter }),
           states,
           openOnly: !states?.length,
           after: cursor,
@@ -860,7 +915,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         });
         const page = rows.slice(0, pageSize);
         const recentResumable = !states?.length && cursor === undefined
-          ? (ledger.listRecentResumableTasks?.(here.projectId, 5) ?? [])
+          ? (ledger.listRecentResumableTasks?.(here.projectId, 5, undefined, effectiveLeadFilter) ?? [])
           : [];
         const shown = {
           tasks: page.map(taskLine),
@@ -1019,8 +1074,10 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         if (file_ids !== undefined && file_ids.length > 0) {
           const projectId = requireProjectScope(here);
           const uniqueIds = [...new Set(file_ids as string[])];
-          if (uniqueIds.length > TASK_PROJECT_FILES_LIMIT) {
-            throw new InputError(`一次最多附带 ${TASK_PROJECT_FILES_LIMIT} 个项目文件给执行者`);
+          const maxFiles = effectiveMaxProjectFiles();
+          const maxBytes = effectiveMaxProjectFilesBytes();
+          if (uniqueIds.length > maxFiles) {
+            throw new InputError(`一次最多附带 ${maxFiles} 个项目文件给执行者`);
           }
           const dir = requireFilesDataDir();
           const resolvedFiles: { id: string; name: string }[] = [];
@@ -1031,8 +1088,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             const bytes = readProjectFileBytes(dir, projectId, file.id);
             if (bytes === null) throw new InputError(`文件 ${file.name}（${file.id}）在磁盘上不存在`);
             totalBytes += bytes.length;
-            if (totalBytes > TASK_PROJECT_FILES_BYTES_LIMIT) {
-              throw new InputError(`附带的项目文件总大小超过 ${Math.floor(TASK_PROJECT_FILES_BYTES_LIMIT / (1024 * 1024))} MiB 上限，请精简后再传给执行者`);
+            if (totalBytes > maxBytes) {
+              throw new InputError(`附带的项目文件总大小超过 ${Math.floor(maxBytes / (1024 * 1024))} MiB 上限，请精简后再传给执行者`);
             }
             resolvedFiles.push({ id: file.id, name: file.name });
           }
@@ -1124,6 +1181,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           defaultAnswers: default_answers,
           autoProceedAfterMinutes: auto_proceed_after_minutes,
           nextStep: next_step,
+          ...(here.leadId ? { leadId: here.leadId } : {}),
         }, ctx);
         if (made.mode === 'advisory') return `已自主敲定并记录到决策看板（报备）：${made.id}`;
         if (made.mode === 'default_timeout') return `决策卡已异步挂出：${made.id}（不阻塞当前会话，请继续推进其他无关事项；若未答复，将于 ${made.auto_proceed_at} 按推荐项自动推进并唤醒你）`;
@@ -1153,6 +1211,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       run({ approval_id, answers }, ctx, here) {
         const card = ledger.getApprovalCard(approval_id);
         if (!card || card.project_id !== here.projectId) throw new InputError(`找不到本项目的待答问题：${approval_id}`);
+        if (here.leadId && card.task_id !== null) ownTask(here, card.task_id);
         const result = ledger.answerApproval(approval_id, answers, 'router', 'router', ctx.messageId);
         if (result.status === 'closed') return `问题 ${approval_id} 已关闭，无需答复`;
         return `已代为敲定并推进任务：${approval_id}（已记入决策看板，主人可随时改选）`;
@@ -1194,10 +1253,13 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         missed: MISSED,
         expires_at: EXPIRES,
         push_final: PUSH_FINAL,
+        lead_id: described('可选：将触发消息确定性直投指定分管负责人 ID'),
       }, ['name', 'instruction']),
-      run({ name, instruction, source, schedule, event, missed, expires_at, push_final }, ctx, here) {
+      run({ name, instruction, source, schedule, event, missed, expires_at, push_final, lead_id }, ctx, here) {
+        const targetLeadId = here.leadId ?? (typeof lead_id === 'string' && lead_id.trim() !== '' ? lead_id.trim() : null);
         const made = ledger.createTrigger(here.projectId, {
           name, instruction, source, ...(schedule === undefined ? {} : { schedule: scheduleOf(schedule) }), event, missed, expires_at, push_final,
+          ...(targetLeadId ? { lead_id: targetLeadId } : {}),
         }, ctx);
         return made.source === 'event'
           ? `触发器已建：${made.id}，${made.schedule_text}`
@@ -1232,8 +1294,9 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       description: `分页列出本项目尚未关联任务/操作的主人消息（每页最多 ${OPEN_REQUESTS_PAGE} 条，传 after 翻下一页）。`,
       inputSchema: object({ after: described('上一页最后一条的消息编号') }),
       run({ after }, _ctx, here) {
-        const page = ledger.openRequests(here.projectId, { ...(after === undefined ? {} : { after }), limit: OPEN_REQUESTS_PAGE });
-        return json({ requests: page.map(requestView), next_after: page.length === OPEN_REQUESTS_PAGE ? page.at(-1)!.id : null });
+        const limit = effectiveOpenRequestsPage();
+        const page = ledger.openRequests(here.projectId, { ...(after === undefined ? {} : { after }), limit, ...(here.leadId ? { leadId: here.leadId } : {}) });
+        return json({ requests: page.map(requestView), next_after: page.length === limit ? page.at(-1)!.id : null });
       },
     },
 
@@ -1242,10 +1305,11 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       description: `分页列出本项目上次回合异常中断、待核实的主人消息及已提交操作（每页最多 ${OPEN_REQUESTS_PAGE} 条）。`,
       inputSchema: object({ after: described('上一页最后一条的消息编号') }),
       run({ after }, _ctx, here) {
-        const page = ledger.unverifiedRequests(here.projectId, { ...(after === undefined ? {} : { after }), limit: OPEN_REQUESTS_PAGE });
+        const limit = effectiveOpenRequestsPage();
+        const page = ledger.unverifiedRequests(here.projectId, { ...(after === undefined ? {} : { after }), limit, ...(here.leadId ? { leadId: here.leadId } : {}) });
         return json({
           requests: page.map((row) => ({ ...requestView(row), committed: ledger.listChanges({ messageId: row.id }).filter(({ action }) => !action.startsWith('message.')).map(({ action, task_id, at }) => ({ action, task_id, at })) })),
-          next_after: page.length === OPEN_REQUESTS_PAGE ? page.at(-1)!.id : null,
+          next_after: page.length === limit ? page.at(-1)!.id : null,
         });
       },
     },
@@ -1796,22 +1860,201 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         });
       },
     },
+    // ---- Domain Leads (2-level bounded hierarchy: docs/design/domain-leads.md) ----
+    {
+      name: 'list_leads',
+      description: '列出本项目已有的分管负责人清单（含职责边界、运行位置、活跃任务与待拍板数）；传 include_dormant=true 可查休眠分管以便优先唤醒复用。',
+      inputSchema: object({
+        include_dormant: { type: 'boolean', description: '是否包含休眠（dormant）分管（默认 true）' },
+        include_retired: { type: 'boolean', description: '是否包含已退役（retired）分管（默认 false）' },
+      }),
+      run({ include_dormant, include_retired }, _ctx, here) {
+        const list = ledger.listLeads(here.projectId, {
+          includeDormant: include_dormant !== false,
+          includeRetired: include_retired === true,
+        });
+        return json({
+          leads: list.map((l) => ({
+            id: l.id,
+            name: l.name,
+            charter: l.charter,
+            state: l.state,
+            pinned: l.pinned,
+            placement_mode: l.placement_mode,
+            placement_machines: l.placement_machines,
+            offline_policy: l.offline_policy,
+            local_access: l.local_access,
+            active_tasks: l.active_tasks,
+            open_decisions: l.open_decisions,
+            pending_messages: l.pending_messages,
+            last_active_at: l.last_active_at,
+          })),
+        });
+      },
+    },
+    {
+      name: 'ensure_lead',
+      description: '按需成立或唤醒项目内分管负责人（先按名查重，命中休眠分管直接原地唤醒复用）。常规只读分管且未超软上限时直接生效并记一条 advisory 报备进决策看板（主人可一键撤回归并）；申请本机编排权限（controller）或超过活跃软上限时自动转为 blocking 审批等待主人拍板。仅用于持续演进的长期异构方向，一次性单点任务请直派 Worker。',
+      inputSchema: object({
+        name: described('分管负责人简短名片（如“告警值守”、“门户开发”、“集群研究”）'),
+        charter: described('职责边界说明：管什么、不管什么，用于分诊与防重复拆分'),
+        reason: described('成立该分管负责人的业务依据'),
+        placement_mode: { type: 'string', enum: ['host', 'machine'], description: '运行位置：host（默认，主机常驻）或 machine（指定内网机器/机器池）' },
+        placement_machines: { type: 'array', items: STRING, description: 'placement_mode=machine 时的候选 machine.uid 列表（按优先级排序）' },
+        offline_policy: { type: 'string', enum: ['queue', 'fallback_host'], description: '机器全离线策略：queue（默认入队等待）或 fallback_host（切回主机）' },
+        local_access: { type: 'string', enum: ['readonly', 'controller'], description: '本机权限：readonly（默认只读探测）或 controller（显式受控编排，须主人拍板）' },
+        default_source_id: described('可选：该分管派发任务时的默认代码来源 ID'),
+        default_machine_id: described('可选：该分管派发任务时的默认目标机器 ID'),
+        knowledge_prefixes: { type: 'array', items: STRING, description: '可选：优先加载的项目知识标题/编号前缀' },
+        owner_explicit: { type: 'boolean', description: '仅当主人在本轮对话中明确要求创建该分管时设为 true' },
+      }, ['name', 'charter']),
+      run(args: Args, ctx: Ctx, here: Scope) {
+        const res = ledger.ensureLead(
+          here.projectId,
+          {
+            name: String(args.name),
+            charter: typeof args.charter === 'string' ? args.charter : '',
+            ...(typeof args.reason === 'string' ? { reason: args.reason } : {}),
+            ...(args.placement_mode === 'host' || args.placement_mode === 'machine' ? { placement_mode: args.placement_mode } : {}),
+            ...(Array.isArray(args.placement_machines) ? { placement_machines: args.placement_machines as string[] } : {}),
+            ...(args.offline_policy === 'queue' || args.offline_policy === 'fallback_host' ? { offline_policy: args.offline_policy } : {}),
+            ...(args.local_access === 'readonly' || args.local_access === 'controller' ? { local_access: args.local_access } : {}),
+            ...(typeof args.default_source_id === 'string' ? { default_source_id: args.default_source_id } : {}),
+            ...(typeof args.default_machine_id === 'string' ? { default_machine_id: args.default_machine_id } : {}),
+            ...(Array.isArray(args.knowledge_prefixes) ? { knowledge_prefixes: args.knowledge_prefixes as string[] } : {}),
+            ownerExplicit: args.owner_explicit === true,
+          },
+          ctx,
+        );
+        return json(res);
+      },
+    },
+    {
+      name: 'route_to_lead',
+      description: '将命中的专业方向需求分诊路由给指定的分管负责人异步处理（若目标分管处于休眠状态会自动原地唤醒，并发执行不阻塞总负责人）。',
+      inputSchema: object({
+        lead_id: described('目标分管负责人 ID（从 list_leads 或 ensure_lead 获取）'),
+        instruction: described('交给该分管负责人的清晰需求、上下文约束与期望交付物'),
+        summary: described('可选：一句话主题摘要'),
+        priority: { type: 'string', enum: ['low', 'normal', 'high', 'urgent'], description: '可选优先级' },
+        related_task_ids: { type: 'array', items: STRING, description: '可选关联任务 ID' },
+      }, ['lead_id', 'instruction']),
+      run({ lead_id, instruction, summary, priority, related_task_ids }, ctx, here) {
+        const res = ledger.routeToLead(
+          here.projectId,
+          String(lead_id),
+          String(instruction),
+          {
+            ...(typeof summary === 'string' ? { summary } : {}),
+            ...(typeof priority === 'string' ? { priority } : {}),
+            ...(Array.isArray(related_task_ids) ? { related_task_ids: related_task_ids as string[] } : {}),
+          },
+          ctx,
+        );
+        onWakeScope?.(here.projectId, res.lead.id);
+        return json({
+          routed: true,
+          lead_id: res.lead.id,
+          lead_name: res.lead.name,
+          message_id: res.message_id,
+        });
+      },
+    },
+    {
+      name: 'propose_lead_retire',
+      description: '提议退役不再需要的分管负责人：自动在决策看板生成 blocking 拍板卡，经主人确认后安全退役并按方案迁移未结案任务。',
+      inputSchema: object({
+        lead_id: described('拟退役的分管负责人 ID'),
+        reason: described('退役理由'),
+        migrate_to_lead_id: described('可选：若名下仍有未结案任务，迁移到的目标分管 ID'),
+        migrate_to_project: { type: 'boolean', description: '可选：true 表示将未结案任务迁回项目总负责人名下' },
+      }, ['lead_id', 'reason']),
+      run({ lead_id, reason, migrate_to_lead_id, migrate_to_project }, ctx, here) {
+        const lead = ledger.getLead(String(lead_id));
+        if (lead.project_id !== here.projectId) throw new InputError('分管负责人不属于当前项目');
+        if (lead.state === 'retired') return `分管负责人「${lead.name}」已经处于退役状态`;
+        const decision = ledger.openProjectDecision(
+          here.projectId,
+          {
+            title: `退役分管负责人：${lead.name}`,
+            mode: 'blocking',
+            leadId: lead.id,
+            questions: [{
+              question: `项目负责人提议退役分管负责人「${lead.name}」（当前未结案任务 ${lead.active_tasks} 项）。理由：${String(reason)}。是否同意退役？`,
+              options: ['同意退役该分管负责人', '暂不退役，保持现状'],
+              recommend: 0,
+            }],
+            action: {
+              kind: 'retire_lead',
+              lead_id: lead.id,
+              reason: String(reason),
+              ...(typeof migrate_to_lead_id === 'string' && migrate_to_lead_id.trim() !== '' ? { migrate_to_lead_id: migrate_to_lead_id.trim() } : {}),
+              ...(migrate_to_project === true ? { migrate_to_project: true } : {}),
+            },
+          },
+          ctx,
+        );
+        return json({ proposed: true, approval_id: decision.id, lead_id: lead.id, lead_name: lead.name });
+      },
+    },
+    {
+      name: 'report_to_project_router',
+      description: '（仅分管负责人可用）向项目总负责人提交简短结构化回执：用于汇报总控委派的里程碑完成，或上抛需跨方向协调的阻塞问题；内部常规推进与返工切勿逐轮上报。正文超出上限时自动截断并保留任务详情指引。',
+      inputSchema: object({
+        summary: described('结构化核心结论与交付要点（简明扼要）'),
+        kind: { type: 'string', enum: ['milestone', 'escalation', 'blocked'], description: '汇报类型：milestone（里程碑完成，默认）/ escalation（跨方向升级）/ blocked（阻塞求助）' },
+        task_ids: { type: 'array', items: STRING, description: '可选：关联任务 ID 列表' },
+        deliverables: { type: 'array', items: STRING, description: '可选：交付物或 PR 链接摘要' },
+        need_action: described('可选：希望项目总负责人协助协调的具体动作'),
+      }, ['summary']),
+      run({ summary, kind, task_ids, deliverables, need_action }, ctx, here) {
+        if (!here.leadId) throw new InputError('只有分管负责人可以调用 report_to_project_router');
+        const res = ledger.reportLeadToProjectRouter(
+          here.projectId,
+          here.leadId,
+          String(summary),
+          {
+            ...(kind === 'milestone' || kind === 'escalation' || kind === 'blocked' ? { kind } : {}),
+            ...(Array.isArray(task_ids) ? { task_ids: task_ids as string[] } : {}),
+            ...(Array.isArray(deliverables) ? { deliverables: deliverables as string[] } : {}),
+            ...(typeof need_action === 'string' && need_action.trim() !== '' ? { need_action: need_action.trim() } : {}),
+          },
+          ctx,
+        );
+        onWakeScope?.(here.projectId, null);
+        return json({ reported: true, ...res });
+      },
+    },
   ];
 
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   const refused = (text: string): ToolResult => ({ content: [{ type: 'text', text }], isError: true });
   const schemaOf = (tool: RouterTool, here: Scope): Schema => (typeof tool.inputSchema === 'function' ? tool.inputSchema(here) : tool.inputSchema);
+  const allowedInScope = (name: string, here: Scope): boolean => {
+    const isLead = Boolean(here.leadId);
+    if (isLead && PROJECT_ROUTER_ONLY_TOOLS.has(name)) return false;
+    if (!isLead && LEAD_ONLY_TOOLS.has(name)) return false;
+    return true;
+  };
 
   return {
     names: tools.map(({ name }) => name),
-    // As a project's Router sees them: an argument's choices are that project's.
-    list: (here: Scope) => tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: schemaOf(tool, here) })),
+    namesFor: (here: Scope) => tools.filter(({ name }) => allowedInScope(name, here)).map(({ name }) => name),
+    // As a project's Router or Domain Lead sees them: structurally enforces the 2-level ceiling.
+    list: (here: Scope) => tools
+      .filter(({ name }) => allowedInScope(name, here))
+      .map((tool) => ({ name: tool.name, description: tool.description, inputSchema: schemaOf(tool, here) })),
 
     // A refusal is an answer: the Router reads the ledger's own words and adapts. `here` is the
-    // project the call was bound to before it was read (§4); nothing the model sends changes it.
+    // project (and optional lead) the call was bound to before it was read (§4); nothing the model sends changes it.
     async call(name: string, args: unknown, ctx: Ctx, here: Scope): Promise<ToolResult> {
       const tool = byName.get(name);
       if (!tool) return refused(`没有这个工具：${name}`);
+      if (!allowedInScope(name, here)) {
+        return refused(here.leadId
+          ? `分管负责人不能调用 ${name}（系统硬性封顶 2 级，分管不能创建或路由下级分管）`
+          : `项目总负责人不能调用仅限分管负责人使用的工具：${name}`);
+      }
       try {
         // An operation already committed under this project can be read even if its
         // original login, role or source is no longer offered by the current schema.

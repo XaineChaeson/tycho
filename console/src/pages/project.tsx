@@ -2,7 +2,7 @@
 // conversation with its Router, the work that came of it, what sets it off by itself, and
 // how it is set up. Each side is an address of its own under the project's.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, AppWindow, ArrowUp, CircleHelp, Cpu, Ellipsis, FolderOpen, History, List, Loader2, MessageCircleQuestion, MessageSquarePlus, Paperclip, Square, X } from 'lucide-react';
+import { Activity, AppWindow, ArrowUp, CircleHelp, Cpu, Ellipsis, FolderOpen, History, List, Loader2, MessageCircleQuestion, MessageSquarePlus, Paperclip, Play, Server, Square, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { PROJECT_ARCHIVED_LABEL, PROJECT_ARCHIVED_NOTE, PROJECT_ARCHIVED_TEXT, PROJECT_PAUSED_NOTE, PROJECT_PAUSED_TEXT, WORK_GROUP_ORDER, WORK_GROUPS, workGroup } from '@shared/labels.ts';
@@ -38,8 +38,8 @@ import { EXAMPLE_ASKS, useAsk } from '@/lib/examples';
 import { useI18n } from '@/lib/i18n';
 import { MAX_COMPOSER_QUOTES } from '@/lib/quotes';
 import { useLive, useLiveState } from '@/lib/live-context';
-import { approvalsQuery, PAGE, projectFilesQuery, projectsQuery, stateQuery, tasksQuery } from '@/lib/queries';
-import type { Approval, Conversation, Message, Project, ProjectFileSummary, Segment, Task, TurnChanges } from '@/lib/types';
+import { approvalsQuery, PAGE, projectFilesQuery, projectLeadsQuery, projectsQuery, stateQuery, tasksQuery } from '@/lib/queries';
+import type { Approval, Conversation, Message, Project, ProjectFileSummary, ProjectLead, Segment, Task, TurnChanges } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { ProjectSettings } from '@/pages/project-settings';
 import { TaskThreadPane } from '@/pages/task';
@@ -159,6 +159,112 @@ function PinnedDecisionsBanner({ projectId, approvals }: { projectId: string; ap
   );
 }
 
+// Compact top channel switcher for projects that have Domain Leads (`leads.length > 0`).
+// Renders NOTHING for 0-lead projects so simple projects keep zero extra chrome.
+function LeadChannelBar({
+  leads,
+  activeLeadId,
+  rootOpenDecisions,
+  onSelect,
+}: {
+  leads: readonly ProjectLead[];
+  activeLeadId: string | null;
+  rootOpenDecisions: number;
+  onSelect: (leadId: string | null) => void;
+}) {
+  const { t } = useI18n();
+  if (leads.length === 0) return null;
+  const activeLeads = leads.filter((l) => l.state === 'active');
+  const dormantLeads = leads.filter((l) => l.state === 'dormant');
+  const activeDormant = dormantLeads.find((l) => l.id === activeLeadId);
+
+  return (
+    <div
+      role="tablist"
+      aria-label={t('proj.leads.channelBarAria')}
+      className="flex flex-none items-center gap-1 overflow-x-auto border-b border-border bg-raised/70 px-4 py-1.5"
+    >
+      <div className="mx-auto flex w-full max-w-[760px] flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeLeadId === null}
+          onClick={() => onSelect(null)}
+          className={cn(
+            'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors duration-100',
+            activeLeadId === null
+              ? 'border-primary bg-brand-soft text-brand-foreground'
+              : 'border-border bg-background/80 text-muted-foreground hover:bg-muted hover:text-foreground',
+          )}
+        >
+          <span>{t('proj.leads.rootChannel')}</span>
+          {rootOpenDecisions > 0 ? (
+            <span className="rounded-full bg-waiting-soft px-1.5 text-2xs font-semibold text-waiting-foreground tabular-nums">
+              {rootOpenDecisions}
+            </span>
+          ) : null}
+        </button>
+
+        {activeLeads.map((lead) => {
+          const selected = activeLeadId === lead.id;
+          return (
+            <button
+              key={lead.id}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              onClick={() => onSelect(lead.id)}
+              title={lead.offline_reason ?? lead.charter}
+              className={cn(
+                'inline-flex h-7 max-w-[200px] cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors duration-100',
+                selected
+                  ? 'border-primary bg-brand-soft text-brand-foreground'
+                  : 'border-border bg-background/80 text-muted-foreground hover:bg-muted hover:text-foreground',
+              )}
+            >
+              {lead.busy ? <Dot tone="running" pulse /> : lead.offline_reason ? <Server className="size-3 flex-none text-waiting-foreground" aria-hidden="true" /> : null}
+              <span className="truncate">{lead.name}</span>
+              {lead.open_decisions > 0 ? (
+                <span className="rounded-full bg-waiting-soft px-1.5 text-2xs font-semibold text-waiting-foreground tabular-nums">
+                  {lead.open_decisions}
+                </span>
+              ) : lead.active_tasks > 0 ? (
+                <span className="font-mono text-2xs opacity-75 tabular-nums">{lead.active_tasks}</span>
+              ) : null}
+            </button>
+          );
+        })}
+
+        {dormantLeads.length > 0 ? (
+          <Menu>
+            <MenuTrigger asChild>
+              <button
+                type="button"
+                className={cn(
+                  'inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors duration-100',
+                  activeDormant
+                    ? 'border-waiting-border bg-waiting-soft text-waiting-foreground'
+                    : 'border-dashed border-border bg-background/60 text-muted-foreground hover:bg-muted hover:text-foreground',
+                )}
+              >
+                <span>{activeDormant ? `${activeDormant.name} (${t('proj.leads.stateDormant')})` : t('proj.leads.dormantMenu', { count: dormantLeads.length })}</span>
+              </button>
+            </MenuTrigger>
+            <MenuContent>
+              {dormantLeads.map((lead) => (
+                <MenuItem key={lead.id} onSelect={() => onSelect(lead.id)}>
+                  <span className="truncate">{lead.name}</span>
+                  <span className="ml-auto text-2xs text-muted-foreground">{t('proj.leads.stateDormant')}</span>
+                </MenuItem>
+              ))}
+            </MenuContent>
+          </Menu>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 // The bar every side of a project stands under: its name, its four sides, and whatever the
 // side in view can do; under it, a paused project says so. An archived project carries its
 // mark beside the name, and says the rest in the conversation.
@@ -216,7 +322,7 @@ function normalizeUploadFile(file: File): File {
 // The box holds what the console keeps as the draft, not a text of its own: the owner
 // can go and look something up on another page and find it as they left it, and a text
 // the service refused while they were away is back in it, with the reason.
-function Composer({ busy, project, dimmed = false, routerError = null, focusSignal = 0 }: { busy: boolean; project: string; dimmed?: boolean; routerError?: string | null; focusSignal?: number }) {
+function Composer({ busy, project, leadId = null, leadName = null, dimmed = false, routerError = null, focusSignal = 0 }: { busy: boolean; project: string; leadId?: string | null; leadName?: string | null; dimmed?: boolean; routerError?: string | null; focusSignal?: number }) {
   const { t } = useI18n();
   const live = useLive();
   const client = useQueryClient();
@@ -390,7 +496,7 @@ function Composer({ busy, project, dimmed = false, routerError = null, focusSign
         {busy ? (
           <div className="mb-1.5 flex items-center justify-between gap-2">
             <span role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Dot tone="running" />{t('project.routerProcessing')}</span>
-            <Button size="sm" onClick={() => { post('/api/interrupt', { project_id: project }).catch((error: unknown) => live.showError(messageOf(error))); }}><Square className="size-3 fill-current" />{t('project.interrupt')}</Button>
+            <Button size="sm" onClick={() => { post('/api/interrupt', { project_id: project, ...(leadId ? { lead_id: leadId } : {}) }).catch((error: unknown) => live.showError(messageOf(error))); }}><Square className="size-3 fill-current" />{t('project.interrupt')}</Button>
           </div>
         ) : null}
         <ComposerTriggerMenu
@@ -518,7 +624,7 @@ function Composer({ busy, project, dimmed = false, routerError = null, focusSign
             </Tooltip>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 px-3 py-1 text-2xs text-faint">
-            <span>{t('project.composerRecipient')}</span>
+            <span>{leadName ? t('proj.leads.composerRecipient', { name: leadName }) : t('project.composerRecipient')}</span>
             <ComposerTargetChip mode="project" projectId={project} routerError={routerError} compact />
           </div>
         </div>
@@ -532,12 +638,15 @@ function Composer({ busy, project, dimmed = false, routerError = null, focusSign
 // What of the conversation in view belongs here: the read was of this segment, but the stream
 // pushes every project's messages. A row that names another project or segment is someone
 // else's; what is queued for the project has no segment yet and goes with the current one.
-function inView(rows: Iterable<Message>, project: string, segment: string | null, writable: boolean): Message[] {
+function inView(rows: Iterable<Message>, project: string, segment: string | null, writable: boolean, leadId: string | null = null): Message[] {
   const all = [...rows];
   const mine = (row: Message): boolean => {
     if (row.project_id != null && row.project_id !== project) return false;
     if (row.basis === 'legacy') return false;
-    if (row.segment_id == null) return writable || row.project_id == null;
+    if (row.segment_id == null) {
+      if ((row.lead_id ?? null) !== leadId) return false;
+      return writable || row.project_id == null;
+    }
     return row.segment_id === segment;
   };
   const inbound = new Set(all.filter((row) => row.direction === 'in' && mine(row)).map(({ id }) => id));
@@ -634,9 +743,38 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
   const [composerFocusSignal, setComposerFocusSignal] = useState(0);
   const [sideAskOpen, setSideAskOpen] = useState(false);
   const [sideAskQuote, setSideAskQuote] = useState<SideAskQuote | null>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeLeadId = searchParams.get('lead') || null;
+  const leadsRes = useQuery(projectLeadsQuery(id));
+  const leads = leadsRes.data ?? [];
+  const activeLead = useMemo(
+    () => (activeLeadId ? leads.find((l) => l.id === activeLeadId) ?? null : null),
+    [leads, activeLeadId],
+  );
+  const [wakingLead, setWakingLead] = useState(false);
+
+  const selectLead = useCallback((nextLeadId: string | null): void => {
+    setAsked(null);
+    setProblem(null);
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (nextLeadId) next.set('lead', nextLeadId);
+      else next.delete('lead');
+      return next;
+    }, { replace: true });
+  }, [setSearchParams]);
+
+  const metaUrl = useMemo(() => {
+    const params = new URLSearchParams();
+    if (asked) params.set('segment', asked);
+    if (activeLeadId) params.set('lead', activeLeadId);
+    const qs = params.toString();
+    return `/api/projects/${encodeURIComponent(id)}/conversation${qs ? `?${qs}` : ''}`;
+  }, [id, asked, activeLeadId]);
+
   const meta = useQuery({
-    queryKey: [PAGE, 'conversation', id, asked],
-    queryFn: () => api<Conversation>(`/api/projects/${encodeURIComponent(id)}/conversation${asked ? `?segment=${encodeURIComponent(asked)}` : ''}`),
+    queryKey: [PAGE, 'conversation', id, activeLeadId, asked],
+    queryFn: () => api<Conversation>(metaUrl),
   });
   const shown = meta.data?.segment ?? null;
   const writable = meta.data?.writable ?? false;
@@ -655,10 +793,11 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
   const filesQuery = useQuery(projectFilesQuery(id));
   const fileCount = (filesQuery.data?.files ?? []).filter(isProjectLibraryFile).length;
   useEffect(() => {
-    if (meta.data) live.focusOn({ project: id, segment: shown });
-  }, [live, id, meta.data, shown]);
+    if (meta.data) {
+      live.focusOn({ project: id, segment: shown, ...(activeLeadId ? { lead: activeLeadId } : {}) });
+    }
+  }, [live, id, meta.data, shown, activeLeadId]);
   useEffect(() => () => live.focusOn(null), [live]);
-  const [searchParams, setSearchParams] = useSearchParams();
   const selectedThreadId = searchParams.get('thread');
   const [railTab, setRailTab] = useState<RailTab>('threads');
   const wide = useWide();
@@ -776,17 +915,25 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
 
   const { messages, changes, sending, sendingAttachments, summary, loaded, focus } = useLiveState();
   // Read for this very conversation, not for the one in view a moment ago.
-  const ready = loaded && meta.data !== undefined && focus?.project === id && focus.segment === shown;
+  const ready = loaded && meta.data !== undefined && focus?.project === id && (focus.lead ?? null) === activeLeadId && focus.segment === shown;
   const { data: approvals } = useQuery(approvalsQuery);
   const projectApprovals = useMemo(
-    () => (writable ? (approvals ?? []).filter((card) => card.project_id == null || card.project_id === id) : []),
-    [approvals, writable, id],
+    () => (writable
+      ? (approvals ?? []).filter((card) =>
+        (card.project_id == null || card.project_id === id)
+        && (activeLeadId === null ? (card.lead_id ?? null) === null : card.lead_id === activeLeadId))
+      : []),
+    [approvals, writable, id, activeLeadId],
+  );
+  const rootOpenDecisions = useMemo(
+    () => (approvals ?? []).filter((card) => card.state === 'open' && card.project_id === id && (card.lead_id ?? null) === null).length,
+    [approvals, id],
   );
   const openProjectApprovals = useMemo(
     () => projectApprovals.filter((card) => card.state === 'open'),
     [projectApprovals],
   );
-  const rows = useMemo(() => inView(messages.values(), id, shown, writable), [messages, id, shown, writable]);
+  const rows = useMemo(() => inView(messages.values(), id, shown, writable, activeLeadId), [messages, id, shown, writable, activeLeadId]);
   const items = useMemo(
     () => conversationItems({
       messages: rows, changes,
@@ -803,12 +950,30 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
   const { data: serviceState } = useQuery(stateQuery);
   const [restartingRouter, setRestartingRouter] = useState(false);
   const [restartProblem, setRestartProblem] = useState<string | null>(null);
-  const projectRouter = serviceState?.router.projects?.find((each) => each.project_id === id);
+  const projectRouter = serviceState?.router.projects?.find((each) => each.project_id === id && (each.lead_id ?? null) === activeLeadId);
+  const offlineReason = meta.data?.offline_reason ?? projectRouter?.offline_reason ?? activeLead?.offline_reason ?? null;
   const routerError = serviceState
     ? (serviceState.router.host_error
       ?? projectRouter?.error
-      ?? ((project?.router?.account ?? null) === null ? serviceState.router.error : null))
+      ?? ((activeLead?.router_account ?? project?.router?.account ?? null) === null ? serviceState.router.error : null))
     : (meta.data?.router_error ?? null);
+
+  async function wakeActiveLead(): Promise<void> {
+    if (!activeLead || wakingLead) return;
+    setWakingLead(true);
+    setProblem(null);
+    try {
+      await post(`/api/projects/${encodeURIComponent(id)}/leads/${encodeURIComponent(activeLead.id)}/activate`, {});
+      await Promise.all([
+        client.invalidateQueries({ queryKey: [PAGE, 'project-leads', id] }),
+        client.invalidateQueries({ queryKey: [PAGE, 'conversation', id] }),
+      ]);
+    } catch (error) {
+      setProblem(messageOf(error));
+    } finally {
+      setWakingLead(false);
+    }
+  }
 
   async function restartRouter(): Promise<void> {
     if (restartingRouter) return;
@@ -832,7 +997,7 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
     if (!window.confirm(t('project.newTopicConfirm'))) return;
     setProblem(null);
     try {
-      await post(`/api/projects/${encodeURIComponent(id)}/new-topic`);
+      await post(`/api/projects/${encodeURIComponent(id)}/new-topic`, activeLeadId ? { lead_id: activeLeadId } : undefined);
       setAsked(null);
       await client.invalidateQueries({ queryKey: [PAGE, 'conversation', id] });
     } catch (error) {
@@ -946,13 +1111,38 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
             selectedThreadId !== null && wide && threadFocused && 'hidden',
           )}
         >
+          <LeadChannelBar
+            leads={leads}
+            activeLeadId={activeLeadId}
+            rootOpenDecisions={rootOpenDecisions}
+            onSelect={selectLead}
+          />
           <CompactWorkBar id={id} selectedThreadId={selectedThreadId} onSelectThread={openThread} />
           <PinnedDecisionsBanner projectId={id} approvals={openProjectApprovals} />
-          <PageScroll follow opens="latest" resetKey={`${id}:${shown ?? ''}`}>
+          <PageScroll follow opens="latest" resetKey={`${id}:${activeLeadId ?? 'root'}:${shown ?? ''}`}>
             <div className="mx-auto w-full max-w-[760px] px-4">
               {problem ? <Problem role="alert" className="mt-3">{problem}</Problem> : null}
               {meta.error ? <Problem role="alert" className="mt-3">{meta.error.message}</Problem> : null}
-              {!writable && meta.data ? <Note className="mt-4 rounded-lg bg-muted px-3 py-2">{ownerNotice ?? t('project.readOnlySegment')}</Note> : null}
+              {activeLead?.state === 'dormant' ? (
+                <Callout
+                  tone="waiting"
+                  role="status"
+                  className="mt-3"
+                  action={(
+                    <Button size="sm" disabled={wakingLead} onClick={() => void wakeActiveLead()}>
+                      <Play className="size-3" aria-hidden="true" />
+                      {t('proj.leads.activateNow')}
+                    </Button>
+                  )}
+                >
+                  {t('proj.leads.dormantNotice', { name: activeLead.name })}
+                </Callout>
+              ) : null}
+              {activeLead?.state === 'retired' ? (
+                <Note className="mt-4 rounded-lg bg-muted px-3 py-2">{t('proj.leads.retiredNotice', { name: activeLead.name })}</Note>
+              ) : !writable && meta.data ? (
+                <Note className="mt-4 rounded-lg bg-muted px-3 py-2">{ownerNotice ?? t('project.readOnlySegment')}</Note>
+              ) : null}
               {meta.data?.messages_truncated && meta.data.messages_total !== undefined ? (
                 <Note className="mt-3 rounded-lg bg-muted/60 px-3 py-2 text-xs">
                   {t('proj.chat.historyTruncated', { shown: rows.length, total: meta.data.messages_total })}
@@ -1039,9 +1229,23 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
                   </Callout>
                 </div>
               ) : null}
+              {offlineReason ? (
+                <div className="flex-none px-4 pt-2">
+                  <Callout
+                    tone="waiting"
+                    role="status"
+                    title={t('proj.leads.offlineBannerTitle')}
+                    className="mx-auto w-full max-w-[760px]"
+                  >
+                    <p className="wrap-anywhere">{offlineReason}</p>
+                  </Callout>
+                </div>
+              ) : null}
               <Composer
                 busy={busy}
                 project={id}
+                leadId={activeLeadId}
+                leadName={activeLead?.name ?? null}
                 routerError={routerError}
                 focusSignal={composerFocusSignal}
                 dimmed={Boolean(selectedThreadId && wide && !threadFocused && activePane === 'thread')}
@@ -1053,6 +1257,7 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
           <aside aria-label={t('project.workspaceRail')} className="hidden w-[340px] flex-none flex-col overflow-hidden border-l border-border wide:flex">
             <ProjectWorkspaceRail
               projectId={id}
+              leadId={activeLeadId}
               activeTab={railTab}
               onTabChange={setRailTab}
               selectedThreadId={selectedThreadId}

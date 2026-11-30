@@ -14,7 +14,7 @@ import { ulid } from './ids.ts';
 import { bindProjectHomeGuard } from './project-home-guard.ts';
 import { PROJECT_HOME_KEY_PREFIX, type ProjectHome, type ProjectOwnership } from './project-home.ts';
 
-export const SCHEMA_VERSION = 55;
+export const SCHEMA_VERSION = 56;
 // 42 adds admitted Router calls and links their committed business changes.
 // 41 is code sources (docs/design/code-sources.md; shared/sources.ts SOURCES_LEDGER_VERSION):
 // a project's repo/code_dir columns become an ordered sources list, and a Task is pinned to the
@@ -99,6 +99,38 @@ CREATE TABLE IF NOT EXISTS project (
   sort_order INTEGER NOT NULL DEFAULT 0
 );
 
+-- Persistent domain leads inside a project (docs/design/domain-leads.md §3.1).
+-- 0 leads = classic 1-level Project Router -> Worker; N leads = bounded 2-level hierarchy.
+CREATE TABLE IF NOT EXISTS project_lead (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  charter TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'dormant', 'retired')),
+  pinned INTEGER NOT NULL DEFAULT 0,
+  dormant_after_days INTEGER,
+  placement_mode TEXT NOT NULL DEFAULT 'host' CHECK (placement_mode IN ('host', 'machine')),
+  placement_machines_json TEXT NOT NULL DEFAULT '[]',
+  offline_policy TEXT NOT NULL DEFAULT 'queue' CHECK (offline_policy IN ('queue', 'fallback_host')),
+  local_access TEXT NOT NULL DEFAULT 'readonly' CHECK (local_access IN ('readonly', 'controller')),
+  default_source_id TEXT,
+  default_machine_id TEXT,
+  router_account TEXT,
+  router_tier TEXT CHECK (router_tier IS NULL OR router_tier IN ('operate', 'execute', 'decide')),
+  grants_override_json TEXT,
+  knowledge_prefixes_json TEXT NOT NULL DEFAULT '[]',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  last_active_at TEXT NOT NULL,
+  dormant_at TEXT,
+  retired_at TEXT,
+  retire_reason TEXT,
+  UNIQUE (project_id, name)
+);
+
+CREATE INDEX IF NOT EXISTS project_lead_by_project ON project_lead(project_id, state, sort_order);
+
 -- A knowledge gate or curation Task belongs to no project (docs/design/knowledge-and-skills.md §3).
 CREATE TABLE IF NOT EXISTS task (
   id TEXT PRIMARY KEY,
@@ -139,8 +171,12 @@ CREATE TABLE IF NOT EXISTS task (
   machine_id TEXT,
   -- Thread lifecycle controls: owner pin keeps a finished thread in the active rail; archived_at closes its warm window.
   thread_pinned INTEGER NOT NULL DEFAULT 0,
-  thread_archived_at TEXT
+  thread_archived_at TEXT,
+  -- Optional owning domain lead inside the project (NULL = Project Router directly).
+  lead_id TEXT REFERENCES project_lead(id) ON DELETE SET NULL
 );
+
+CREATE INDEX IF NOT EXISTS task_by_lead ON task(project_id, lead_id, state);
 
 CREATE TABLE IF NOT EXISTS run (
   id TEXT PRIMARY KEY,
@@ -195,10 +231,12 @@ CREATE TABLE IF NOT EXISTS message (
   task_id TEXT REFERENCES task(id),
   attachments_json TEXT,
   reply_to_external_id TEXT,
+  lead_id TEXT REFERENCES project_lead(id) ON DELETE SET NULL,
   UNIQUE (channel, external_id)
 );
 
 CREATE INDEX IF NOT EXISTS message_by_project ON message(project_id, state);
+CREATE INDEX IF NOT EXISTS message_by_lead ON message(project_id, lead_id, state);
 
 CREATE TABLE IF NOT EXISTS input (
   id TEXT PRIMARY KEY,
@@ -235,7 +273,9 @@ CREATE TABLE IF NOT EXISTS approval (
   review_task_id TEXT,
   reviewed_at TEXT,
   reviewed_by TEXT,
-  next_step TEXT
+  next_step TEXT,
+  lead_id TEXT REFERENCES project_lead(id) ON DELETE SET NULL,
+  action_json TEXT
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS approval_one_open ON approval(task_id) WHERE state = 'open' AND task_id IS NOT NULL;
@@ -264,10 +304,11 @@ CREATE TABLE IF NOT EXISTS router_segment (
   seq INTEGER NOT NULL,
   state TEXT NOT NULL,
   closed_at TEXT,
+  lead_id TEXT REFERENCES project_lead(id) ON DELETE CASCADE,
   UNIQUE (project_id, seq)
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS router_segment_one_current ON router_segment(project_id) WHERE state = 'current';
+CREATE UNIQUE INDEX IF NOT EXISTS router_segment_one_current ON router_segment(project_id, COALESCE(lead_id, '')) WHERE state = 'current';
 
 -- One executor context of a segment: what a Router process is started and resumed as. A row
 -- with no segment is the old global Router's, kept as the read-only record (§6). live_at:
@@ -293,10 +334,12 @@ CREATE TABLE IF NOT EXISTS router_context (
   knowledge_json TEXT,
   login_name TEXT,
   -- How large the context was at the last call the executor reported, in tokens.
-  context_tokens INTEGER
+  context_tokens INTEGER,
+  lead_id TEXT REFERENCES project_lead(id) ON DELETE CASCADE,
+  host_machine_uid TEXT
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS router_context_one_open ON router_context(project_id) WHERE state = 'open';
+CREATE UNIQUE INDEX IF NOT EXISTS router_context_one_open ON router_context(project_id, COALESCE(lead_id, '')) WHERE state = 'open';
 
 -- The WeCom front desk's current project of one bot, chat and sender (project-sessions §1).
 CREATE TABLE IF NOT EXISTS front_desk (
@@ -357,7 +400,8 @@ CREATE TABLE IF NOT EXISTS trigger_rule (
   problem_since TEXT,
   alerted_at TEXT,
   broadcast_groups INTEGER NOT NULL DEFAULT 0,
-  broadcast_group_ids_json TEXT NOT NULL DEFAULT '[]'
+  broadcast_group_ids_json TEXT NOT NULL DEFAULT '[]',
+  lead_id TEXT REFERENCES project_lead(id) ON DELETE SET NULL
 );
 
 CREATE INDEX IF NOT EXISTS trigger_rule_by_project ON trigger_rule(project_id);
@@ -390,7 +434,8 @@ CREATE TABLE IF NOT EXISTS inbound_source (
   alerted_at TEXT,
   result_reply INTEGER NOT NULL DEFAULT 0 CHECK (result_reply IN (0,1)),
   broadcast_groups INTEGER NOT NULL DEFAULT 0,
-  broadcast_group_ids_json TEXT NOT NULL DEFAULT '[]'
+  broadcast_group_ids_json TEXT NOT NULL DEFAULT '[]',
+  lead_routes_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS inbound_key (
@@ -2896,6 +2941,57 @@ DELETE FROM trigger_rule WHERE source = 'webhook';`);
     if (!hasColumn('task', 'thread_pinned')) conn.exec('ALTER TABLE task ADD COLUMN thread_pinned INTEGER NOT NULL DEFAULT 0');
     if (!hasColumn('task', 'thread_archived_at')) conn.exec('ALTER TABLE task ADD COLUMN thread_archived_at TEXT');
   },
+  55: (conn) => {
+    const hasColumn = (table: string, name: string): boolean =>
+      (conn.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((col) => col.name === name);
+    conn.exec(`
+      CREATE TABLE IF NOT EXISTS project_lead (
+        id TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        charter TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'dormant', 'retired')),
+        pinned INTEGER NOT NULL DEFAULT 0,
+        dormant_after_days INTEGER,
+        placement_mode TEXT NOT NULL DEFAULT 'host' CHECK (placement_mode IN ('host', 'machine')),
+        placement_machines_json TEXT NOT NULL DEFAULT '[]',
+        offline_policy TEXT NOT NULL DEFAULT 'queue' CHECK (offline_policy IN ('queue', 'fallback_host')),
+        local_access TEXT NOT NULL DEFAULT 'readonly' CHECK (local_access IN ('readonly', 'controller')),
+        default_source_id TEXT,
+        default_machine_id TEXT,
+        router_account TEXT,
+        router_tier TEXT CHECK (router_tier IS NULL OR router_tier IN ('operate', 'execute', 'decide')),
+        grants_override_json TEXT,
+        knowledge_prefixes_json TEXT NOT NULL DEFAULT '[]',
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        last_active_at TEXT NOT NULL,
+        dormant_at TEXT,
+        retired_at TEXT,
+        retire_reason TEXT,
+        UNIQUE (project_id, name)
+      );
+      CREATE INDEX IF NOT EXISTS project_lead_by_project ON project_lead(project_id, state, sort_order);
+    `);
+    if (!hasColumn('task', 'lead_id')) conn.exec('ALTER TABLE task ADD COLUMN lead_id TEXT REFERENCES project_lead(id) ON DELETE SET NULL');
+    if (!hasColumn('message', 'lead_id')) conn.exec('ALTER TABLE message ADD COLUMN lead_id TEXT REFERENCES project_lead(id) ON DELETE SET NULL');
+    if (!hasColumn('approval', 'lead_id')) conn.exec('ALTER TABLE approval ADD COLUMN lead_id TEXT REFERENCES project_lead(id) ON DELETE SET NULL');
+    if (!hasColumn('approval', 'action_json')) conn.exec('ALTER TABLE approval ADD COLUMN action_json TEXT');
+    if (!hasColumn('router_segment', 'lead_id')) conn.exec('ALTER TABLE router_segment ADD COLUMN lead_id TEXT REFERENCES project_lead(id) ON DELETE CASCADE');
+    if (!hasColumn('router_context', 'lead_id')) conn.exec('ALTER TABLE router_context ADD COLUMN lead_id TEXT REFERENCES project_lead(id) ON DELETE CASCADE');
+    if (!hasColumn('router_context', 'host_machine_uid')) conn.exec('ALTER TABLE router_context ADD COLUMN host_machine_uid TEXT');
+    if (!hasColumn('trigger_rule', 'lead_id')) conn.exec('ALTER TABLE trigger_rule ADD COLUMN lead_id TEXT REFERENCES project_lead(id) ON DELETE SET NULL');
+    if (!hasColumn('inbound_source', 'lead_routes_json')) conn.exec('ALTER TABLE inbound_source ADD COLUMN lead_routes_json TEXT');
+    conn.exec(`
+      DROP INDEX IF EXISTS router_segment_one_current;
+      CREATE UNIQUE INDEX IF NOT EXISTS router_segment_one_current ON router_segment(project_id, COALESCE(lead_id, '')) WHERE state = 'current';
+      DROP INDEX IF EXISTS router_context_one_open;
+      CREATE UNIQUE INDEX IF NOT EXISTS router_context_one_open ON router_context(project_id, COALESCE(lead_id, '')) WHERE state = 'open';
+      CREATE INDEX IF NOT EXISTS task_by_lead ON task(project_id, lead_id, state);
+      CREATE INDEX IF NOT EXISTS message_by_lead ON message(project_id, lead_id, state);
+    `);
+  },
 };
 
 // The tables a ledger of each version cannot be without: what tells one from a file that
@@ -3032,6 +3128,10 @@ const LEDGER_TABLES: Record<number, readonly string[]> = {
     'knowledge', 'knowledge_proposal', 'knowledge_revision', 'knowledge_evidence', 'knowledge_client', 'router_segment', 'router_context', 'front_desk', 'push',
     'trigger_rule', 'trigger_fire', 'trigger_cursor', 'inbound_source', 'inbound_key', 'usage', 'work_cleanup', 'machine_login_refusal', 'router_call', 'router_exchange', 'router_template', 'inbound_receipt_reply', 'project_file', 'project_files_cleanup', 'im_group_binding', 'im_group_context',
     'wiki_vault', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'cross_project_ref', 'task_contract'],
+  56: [...V4_TABLES.filter((table) => table !== 'router_session' && table !== 'decision'), 'account', 'machine', 'machine_login', 'login_state', 'machine_invite', 'machine_material', 'role',
+    'knowledge', 'knowledge_proposal', 'knowledge_revision', 'knowledge_evidence', 'knowledge_client', 'router_segment', 'router_context', 'front_desk', 'push',
+    'trigger_rule', 'trigger_fire', 'trigger_cursor', 'inbound_source', 'inbound_key', 'usage', 'work_cleanup', 'machine_login_refusal', 'router_call', 'router_exchange', 'router_template', 'inbound_receipt_reply', 'project_file', 'project_files_cleanup', 'im_group_binding', 'im_group_context',
+    'wiki_vault', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'cross_project_ref', 'task_contract', 'project_lead'],
 };
 
 interface MigrationHooks {

@@ -27,12 +27,12 @@ import type { Machines } from './machines.ts';
 import type { Nodes } from './nodes.ts';
 import type { Notify } from './notify.ts';
 
-const UPSTREAM_TTL_MS = 6 * 60 * 60 * 1000; // 6h in-memory TTL
+const DEFAULT_UPSTREAM_TTL_HOURS = 6; // 6h in-memory TTL
 const UPSTREAM_TIMEOUT_MS = 8_000;
 const IDLE_POLL_MS = 10_000;
-const AUTO_SCHEDULER_TICK_MS = 15 * 60 * 1000; // 15m check cadence
-const UPDATE_COMMAND_TIMEOUT_MS = 330_000;
-const UPDATE_NODE_TIMEOUT_MS = 300_000;
+const DEFAULT_SCHEDULER_TICK_MINUTES = 15; // 15m check cadence
+const UPDATE_COMMAND_TIMEOUT_SLACK_MS = 30_000;
+const DEFAULT_UPDATE_NODE_TIMEOUT_MS = 300_000;
 
 interface UpstreamSource {
   source: string;
@@ -64,6 +64,9 @@ export interface ExecutorUpdatesOptions {
   now?: () => number;
   log?: (line: string) => void;
   recovering?: () => boolean;
+  upstreamTtlHours?: () => number;
+  schedulerTickMinutes?: () => number;
+  nodeTimeoutMs?: () => number;
 }
 
 export function createExecutorUpdates({
@@ -76,6 +79,9 @@ export function createExecutorUpdates({
   now = Date.now,
   log = (line) => console.error(line),
   recovering = () => false,
+  upstreamTtlHours = () => DEFAULT_UPSTREAM_TTL_HOURS,
+  schedulerTickMinutes = () => DEFAULT_SCHEDULER_TICK_MINUTES,
+  nodeTimeoutMs = () => DEFAULT_UPDATE_NODE_TIMEOUT_MS,
 }: ExecutorUpdatesOptions) {
   const upstream = new Map<string, UpstreamVersionInfo>();
   const activeByKey = new Map<string, ExecutorUpdateJobView>();
@@ -125,9 +131,10 @@ export function createExecutorUpdates({
 
   async function refreshUpstream(force = false): Promise<Record<string, UpstreamVersionInfo>> {
     const nowMs = now();
+    const upstreamTtlMs = Math.max(1, Math.floor(upstreamTtlHours())) * 60 * 60 * 1000;
     const stale = force || Object.keys(UPSTREAM_SOURCES).some((exec) => {
       const cached = upstream.get(exec);
-      return !cached || (nowMs - Date.parse(cached.checked_at)) > UPSTREAM_TTL_MS;
+      return !cached || (nowMs - Date.parse(cached.checked_at)) > upstreamTtlMs;
     });
     if (!stale) return Object.fromEntries(upstream.entries());
 
@@ -219,10 +226,11 @@ export function createExecutorUpdates({
     recordJob(running);
 
     try {
+      const timeoutMs = Math.max(30_000, Math.floor(nodeTimeoutMs()));
       const raw = await nodes.send(
         job.machine_id,
-        { kind: 'update_executor', executor: job.executor, timeout_ms: UPDATE_NODE_TIMEOUT_MS },
-        UPDATE_COMMAND_TIMEOUT_MS,
+        { kind: 'update_executor', executor: job.executor, timeout_ms: timeoutMs },
+        timeoutMs + UPDATE_COMMAND_TIMEOUT_SLACK_MS,
       ) as NodeUpdateExecutorResult | undefined;
 
       if (!raw || typeof raw !== 'object') {
@@ -437,9 +445,10 @@ export function createExecutorUpdates({
     stopped = false;
     // Warm up upstream version cache asynchronously once on startup (best-effort, non-blocking).
     void refreshUpstream(false).catch(() => {});
+    const tickMs = Math.max(1, Math.floor(schedulerTickMinutes())) * 60 * 1000;
     schedulerTimer = setInterval(() => {
       void runScheduledPass().catch((err: unknown) => log(`定时检查 CLI 更新失败：${String(err)}`));
-    }, AUTO_SCHEDULER_TICK_MS);
+    }, tickMs);
     schedulerTimer.unref();
   }
 
