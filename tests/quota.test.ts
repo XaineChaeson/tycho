@@ -115,7 +115,7 @@ test('a Run the quota ended settles as that: not failed, not lost, its Task back
     exit_code: 1, exit_kind: 'quota', task_state: 'queued', login_id: T1, rest_until: resetsAt,
   });
   const event = f.ledger.listMessages({ limit: 100 }).find((row) => row.external_id === `run:${run.id}`)!;
-  assert.match(event.text, /机器 h1 上的 claude 登录 的额度用完而结束，已自动重新排队.*不需要处理/);
+  assert.match(event.text, /机器 h1 上的 claude 账号 的额度用完而结束，已自动重新排队.*不需要处理/);
   assert.equal(rest().rest_until, resetsAt, '目标歇到执行器给的时刻');
   assert.equal(rest(T2).rest_until, null, '别的目标不受影响');
 });
@@ -350,7 +350,7 @@ test('a pin can be put on, moved and taken off, and a Run is never created off t
   const otherLoginId = held(T2).id;
   assert.equal(f.ledger.updateTask(task.id, { loginId: otherLoginId }, USER).login_id, otherLoginId);
   assert.equal(f.ledger.updateTask(task.id, { priority: 3 }, USER).login_id, otherLoginId, '没提到就不动');
-  assert.throws(() => f.ledger.createRun(task.id, f.login, USER), /指定了机器 h2 上的 claude 登录，不能派到 机器 h1 上的 claude 登录/);
+  assert.throws(() => f.ledger.createRun(task.id, f.login, USER), /指定了机器 h2 上的 claude 账号，不能派到 机器 h1 上的 claude 账号/);
   assert.equal(f.count('run'), 0);
   assert.equal(f.ledger.updateTask(task.id, { loginId: null }, USER).login_id, null);
   assert.equal(f.ledger.createRun(task.id, f.login, USER).login_id, T1);

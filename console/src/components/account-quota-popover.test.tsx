@@ -153,7 +153,7 @@ test('applies amber tint when remaining <= 20% and red dot with badges when rest
   expect(await screen.findByText('剩 15%')).toBeInTheDocument();
 });
 
-test('shows red dot and 限额休眠 / 需重登 badges when accounts are resting or rejected', async () => {
+test('shows red dot and 限流冷却 / 需重登 badges when accounts are resting or rejected', async () => {
   const { user } = renderPopover(makeAccountsResponse([
     {
       id: 'acc-rest',
@@ -193,7 +193,7 @@ test('shows red dot and 限额休眠 / 需重登 badges when accounts are restin
 
   await user.click(trigger);
   const popover = await screen.findByRole('dialog', { name: '账号与额度' });
-  expect(within(popover).getByText('限额休眠')).toBeInTheDocument();
+  expect(within(popover).getByText('限流冷却')).toBeInTheDocument();
   expect(within(popover).getByText('需重登')).toBeInTheDocument();
 });
 

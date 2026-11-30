@@ -6,7 +6,6 @@
   "know.noProjects": "No projects yet.",
   "know.markReviewed": "Mark reviewed",
   "know.dismissNotice": "Dismiss notice",
-
   "know.field.kind": "Kind",
   "know.field.title": "Title",
   "know.field.name": "Name",
@@ -17,7 +16,6 @@
   "know.field.project": "Project",
   "know.field.role": "Role",
   "know.field.evidence": "Evidence",
-
   "know.machine.optionWithHost": "{id} ({host})",
   "know.machine.unassigned": "No machines assigned",
   "know.machine.unassignedTitle": "No machines assigned; will not dispatch to any node",
@@ -57,14 +55,12 @@
   "know.machine.offlineRepairHint": "Machine offline; repair available once online",
   "know.machine.noLocalSkills": "No unmanaged local private skills reported",
   "know.machine.adjustFilterHint": "Adjust filters to inspect machine knowledge sync status",
-
   "know.entryState.written": "Written",
   "know.entryState.cleared": "Cleared",
   "know.entryState.unconfirmed": "Load unconfirmed",
   "know.entryState.covered": "Overwritten",
   "know.entryState.occupied": "Occupied (untouched)",
   "know.entryState.failed": "Write failed",
-
   "know.repair.coexistTitle": "Enable block coexistence for {executor} on {target}?",
   "know.repair.coexistDesc": "Appends a delimited Tycho-managed block to the end of {path}, preserving all existing personal rules. Future updates or clears will only touch that block.",
   "know.repair.coexistConfirm": "Confirm coexist",
@@ -79,7 +75,6 @@
   "know.repair.takeoverBtn": "Backup & takeover",
   "know.repair.resyncing": "Syncing…",
   "know.repair.resyncBtn": "Resync",
-
   "know.localSkills.title": "Local private skills",
   "know.localSkills.hint": "Local-only, not managed by Host",
   "know.localSkills.filterAria": "Filter local private skills",
@@ -87,7 +82,6 @@
   "know.localSkills.collapseAll": "Collapse all",
   "know.localSkills.expandAll": "Expand all",
   "know.localSkills.noMatch": "No private skills matching \"{query}\"",
-
   "know.tabs.ariaLabel": "Knowledge views",
   "know.tabs.pending": "Pending",
   "know.tabs.entries": "Entries",
@@ -95,15 +89,12 @@
   "know.tabs.wiki": "Domain Wiki",
   "know.tabs.proposals": "Proposals",
   "know.tabs.access": "Access",
-
   "know.newEntryBtn": "New entry",
   "know.createdNotice": "New entry saved and published immediately.",
   "know.viewChangeRecord": "View change record",
   "know.createFormTitle": "New entry",
   "know.createFormLead": "Entries you write skip the gate, publish immediately, and count as reviewed.",
-
   "know.list.evidenceCount": "{total} evidence ({verified} verified)",
-
   "know.pending.lead": "Shared experience—knowledge (what to judge by) and skills (how to get work done)—feeds into every future round.",
   "know.pending.emptyTitle": "No knowledge awaiting you",
   "know.pending.emptyBody": "Proposals awaiting your approval and published changes you haven't reviewed will appear here.",
@@ -131,12 +122,10 @@
   "know.pending.legacyRecordedMid": " · Recorded ",
   "know.pending.legacyPendingRetry": "Not yet migrated: will retry on next service startup",
   "know.pending.legacyProblem": "Migration error: {problem}",
-
   "know.proposals.lead": "External proposals pass through a gate and publish automatically for your post-review; global resident entries and edits to entries you authored or reviewed require your approval first.",
   "know.proposals.empty": "No proposals yet",
-
   "know.access.skillDirAria": "Skills directory",
-  "know.access.skillDirTitle": "Host skills directory (source of truth)",
+  "know.access.skillDirTitle": "Host skills directory",
   "know.access.skillDirDescBefore": "Host reads the read-only ",
   "know.access.skillDirPathPattern": "<skill-slug>/SKILL.md",
   "know.access.skillDirDescAfter": " directory (supports symlinks/junctions); nodes incrementally mirror skills matching their machine scope.",
@@ -166,7 +155,6 @@
   "know.access.mcpNodeHintAfter": ".",
   "know.access.tokenOnceHint": "Shown once here; see deployment docs for setup instructions.",
   "know.access.noClients": "No tokens issued yet.",
-
   "know.bits.skillLoadingText": "Skill: catalog line only per round, full body in snapshot files; included in full when named by a task",
   "know.bits.changeAdd": "Add {title}",
   "know.bits.changeAddSkill": "Add skill {title}",
@@ -208,7 +196,6 @@
   "know.bits.missingFields": "Missing: {fields}",
   "know.bits.nothingChanged": "No changes yet.",
   "know.bits.saveAndPublish": "Save & publish",
-
   "know.retire.title": "Retire {title}",
   "know.retire.desc": "Once retired, this entry will no longer be injected into future rounds; its history and evidence remain preserved.",
   "know.retire.busy": "Retiring",
@@ -218,7 +205,6 @@
   "know.retire.replacedByLabel": "Replacement entry",
   "know.retire.noReplacement": "No replacement",
   "know.retire.replacementOption": "{title} ({ref})",
-
   "know.entry.retiredAria": "Retirement details",
   "know.entry.retiredBy": "Retired by {by}, ",
   "know.entry.retiredReason": "Reason: {reason}",
@@ -240,7 +226,6 @@
   "know.entry.revisionNum": "Revision {rev}",
   "know.entry.publishedMid": " · Published ",
   "know.entry.directEditLead": "Saving creates a new revision immediately, published and marked reviewed.",
-
   "know.proposal.via.console": "Console",
   "know.proposal.via.wecom": "WeCom",
   "know.proposal.via.weixin": "WeChat",
@@ -311,7 +296,6 @@
   "know.proposal.diffTitle": "Diff",
   "know.proposal.whyTitle": "Rationale",
   "know.proposal.evidenceSummary": "Evidence ({total}, {verified} verified)",
-
   "know.catalog.scopeSelectedProjects": "Selected projects",
   "know.catalog.boundaryNote": "Controls dispatch injection scope, loading mode, and node sync for Tycho rounds; does not modify the SKILL.md source file.",
   "know.catalog.noMachines": "No machines connected yet.",
@@ -365,7 +349,6 @@
   "know.catalog.emptyBodyAfter": " appear together here; you can also click \"New entry\" to write one.",
   "know.catalog.sheetLedgerDesc": "Ledger revision ({ref})",
   "know.catalog.sheetSkillDesc": "File skill ({path})",
-
   "know.effective.ariaLabel": "Effective context preview",
   "know.effective.globalOnly": "Global only (no project)",
   "know.effective.targetMachine": "Target machine",
@@ -378,7 +361,6 @@
   "know.effective.residentEmpty": "No resident entries for this combination.",
   "know.effective.onDemandTitle": "On-demand catalog (1 line in brief.md; body frozen into runDir/ snapshot)",
   "know.effective.onDemandEmpty": "No on-demand entries for this combination.",
-
   "know.roles.namePlaceholder": "Display name for console and router",
   "know.roles.descLabel": "Description",
   "know.roles.descPlaceholder": "What this role does, and when not to use it",
@@ -409,11 +391,9 @@
   "know.roles.reviewBadge": "Review",
   "know.roles.deleteConfirmTitle": "Delete role {name}?",
   "know.roles.deleteConfirmBtn": "Confirm delete",
-
   "know.bits.searchPhrasesLabel": "Alternate search phrases (optional, up to 3)",
   "know.bits.searchPhrasesPlaceholder": "Comma or newline separated, e.g. memory cap, cgroup v2, max_server_memory_usage",
   "know.bits.searchPhrasesHint": "Helps FTS5 retrieval hit reliably across bilingual aliases, acronyms, and error codes.",
-
   "know.access.rotate": "Rotate token",
   "know.access.rotateConfirmTitle": "Rotate token for {name}?",
   "know.access.rotateConfirmDesc": "The current token stops working immediately. Update your client MCP configuration with the new token.",
@@ -422,14 +402,13 @@
   "know.access.requestCount": "{count} call(s)",
   "know.access.lastUsedPrefix": "Last used ",
   "know.access.neverUsed": "Never used",
-  "know.access.streamTitle": "Direct terminal connection (Streamable HTTP MCP)",
+  "know.access.streamTitle": "Direct HTTP MCP (Streamable HTTP)",
   "know.access.streamDesc": "Connect Claude Code, Codex, Gemini, or DSH directly via standard JSON-RPC 2.0 Streamable HTTP without a local stdio bridge.",
   "know.access.streamLocalUrl": "Local loopback endpoint",
   "know.access.streamNodeUrl": "Remote node channel endpoint",
   "know.access.snippetTabStdio": "stdio bridge",
   "know.access.snippetTabHttp": "Streamable HTTP",
   "know.access.snippetTabCli": "Claude / Codex CLI",
-
   "know.portable.sectionAria": "Portable JSONL knowledge export and import",
   "know.portable.title": "Portable export & import (JSONL)",
   "know.portable.desc": "Export versioned streaming JSONL for backup or host migration. Imports run a dry-run preview first, skipping exact duplicates without overwriting existing entries.",
@@ -438,7 +417,7 @@
   "know.portable.importLabel": "Paste or choose a JSONL file",
   "know.portable.importPlaceholder": "Paste tycho-knowledge-jsonl content, or choose a file above…",
   "know.portable.uploadFile": "Choose .jsonl file",
-  "know.portable.dryRunBtn": "Dry-run preview",
+  "know.portable.dryRunBtn": "Preview changes",
   "know.portable.applyBtn": "Import ({count} new)",
   "know.portable.busy": "Working…",
   "know.portable.previewSummary": "Preview: {total} total · {created} to create · {skipped} duplicate(s) skipped · {invalid} invalid",
@@ -447,9 +426,8 @@
   "know.portable.actionSkip": "Duplicate",
   "know.portable.actionInvalid": "Invalid",
   "know.portable.emptyInput": "Paste JSONL content or choose a backup file first.",
-
   "know.dotfiles.sectionAria": "Host dotfiles boundary audit",
-  "know.dotfiles.title": "Dotfiles & global rule ownership boundary",
+  "know.dotfiles.title": "Global rule file ownership",
   "know.dotfiles.desc": "Read-only audit of executor global instruction files so personal dotfiles (chezmoi/symlinks) and Tycho rules keep separate single writers.",
   "know.dotfiles.refresh": "Re-check",
   "know.dotfiles.chezmoiYes": "chezmoi detected",
@@ -460,7 +438,6 @@
   "know.dotfiles.owner.collision_risk": "Dual-writer risk",
   "know.dotfiles.owner.absent": "Absent",
   "know.dotfiles.symlinkTarget": "Target: {target}",
-
   "know.wiki.lead": "Back structured domain docs with Git repositories (LLM Wiki): commit-pinned snapshots, explicit per-project grants, FTS5 search, incremental lint, and hard protection of human-locked blocks.",
   "know.wiki.addVaultBtn": "Register Git Wiki",
   "know.wiki.emptyTitle": "No Domain Wiki vaults registered yet",

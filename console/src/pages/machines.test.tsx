@@ -40,7 +40,7 @@ const execRow = (p: LoginsApp, machine: string, executor: string): HTMLElement =
   within(p.target(`机器 ${machine}`)!).getByRole('group', { name: `${machine} 上的 ${executor}`, hidden: true });
 // The executor's block when tycho also keeps a login for it there.
 const ownRow = (p: LoginsApp, machine: string, executor: string): HTMLElement =>
-  within(p.target(`机器 ${machine}`)!).getByRole('group', { name: `${machine} 上的 ${executor} 登录`, hidden: true });
+  within(p.target(`机器 ${machine}`)!).getByRole('group', { name: `${machine} 上的 ${executor} 账号`, hidden: true });
 // What a machine's "更多" holds, in order.
 const actionsOf = async (p: LoginsApp, machine: string): Promise<(string | null)[]> => {
   const items = within(await p.menu(`机器 ${machine}`)).getAllByRole('menuitem').map((item) => item.textContent);
@@ -93,7 +93,7 @@ test('机器详情的重新登录固定这台机器，关闭窗口取消设备�
   }, offered, () => [machine]);
   await p.user.click(within(ownRow(p, 'b1', 'codex')).getByRole('button', { name: '重新登录' }));
   const dialog = screen.getByRole('dialog', { name: '重新登录 b1 上的 codex' });
-  expect(dialog).toHaveTextContent('更换那台机器上执行器自己的登录');
+  expect(dialog).toHaveTextContent('更新该机器上执行器本地的凭据');
   expect(within(dialog).queryByRole('radio')).toBeNull();
   await p.user.click(within(dialog).getByRole('button', { name: '开始登录' }));
   await within(dialog).findByText('ABCD-12345');
@@ -114,9 +114,9 @@ test('bringing a machine in is a set of steps with the join command, not a form'
   expect(steps).toHaveTextContent('tycho node join --to https://tycho.example.test');
   expect(steps).toHaveTextContent('不是 root、不是管理员');
   expect(steps).toHaveTextContent('点侧栏的“放行”');
-  expect(steps).toHaveTextContent('已连回来');
+  expect(steps).toHaveTextContent('已连接');
   // The command keeps running in that terminal; running in the background is the client's autostart.
-  expect(steps).toHaveTextContent('在这个终端里接着运行');
+  expect(steps).toHaveTextContent('并在当前终端持续运行');
   expect(steps).toHaveTextContent('tycho node service install');
   expect(steps).not.toHaveTextContent('后台常驻');
   expect(steps).not.toHaveTextContent('还没有填对外地址');
@@ -216,7 +216,7 @@ test('a machine that came back by itself reads as here or away, with its platfor
   ]);
   const here = p.target('机器 mac-mini-01')!;
   expect(here).toHaveTextContent('主机名 mac-mini-01.local');
-  expect(here).toHaveTextContent('已连回来');
+  expect(here).toHaveTextContent('已连接');
   expect(here).toHaveTextContent('在跑 2 轮，另有 1 轮待核实');
   expect(here).toHaveTextContent('系统darwin 24.5.0');
   expect(here).toHaveTextContent('来源手动加入');
@@ -225,11 +225,11 @@ test('a machine that came back by itself reads as here or away, with its platfor
 
   // Away: a state, not a fault, and it says when it was last heard from.
   const away = p.target('机器 cluster-07')!;
-  expect(away).toHaveTextContent(/没连回来：上次往来 \d\d:\d\d/);
+  expect(away).toHaveTextContent(/已断开：上次在线 \d\d:\d\d/);
   expect(away).not.toHaveTextContent('执行在跑');
   // What it never reported is said as unknown, and a derived, temporary machine says so.
   const builder = p.target('机器 builder')!;
-  expect(builder).toHaveTextContent('系统没说');
+  expect(builder).toHaveTextContent('系统未上报');
   expect(builder).toHaveTextContent('来源由任务 t-9 第 3 轮派生');
   expect(builder).toHaveTextContent('临时');
   // A machine let in by hand can be deleted.
@@ -309,7 +309,7 @@ test('a machine that came back by itself shows what it read on itself, row by ro
   expect(card).toHaveTextContent('机器上的执行器（10 分钟前读到）');
   // Each executor is one row, and the row says what its own facts are. The executor is
   // named by its id, which is what the rest of the console shows.
-  expect(execRow(p, 'mac-mini-01', 'claude')).toHaveTextContent('装了 · 2.1.0 (Claude Code)');
+  expect(execRow(p, 'mac-mini-01', 'claude')).toHaveTextContent('已安装 · 2.1.0 (Claude Code)');
   expect(execRow(p, 'mac-mini-01', 'claude')).toHaveTextContent('已登录');
   expect(execRow(p, 'mac-mini-01', 'claude')).toHaveTextContent('可用（工具层）');
   expect(execRow(p, 'mac-mini-01', 'codex')).toHaveTextContent('没登录');
@@ -317,22 +317,22 @@ test('a machine that came back by itself shows what it read on itself, row by ro
   // An executor that offers no read-only way says so rather than nothing; one that could not
   // answer keeps its own words; a strength or a login it never read is not invented.
   expect(execRow(p, 'mac-mini-01', 'dsh')).toHaveTextContent('这个执行器不提供只读');
-  expect(execRow(p, 'mac-mini-01', 'dsh')).toHaveTextContent('说不清');
-  expect(execRow(p, 'mac-mini-01', 'gemini')).toHaveTextContent('说不清（命令没有回答）');
+  expect(execRow(p, 'mac-mini-01', 'dsh')).toHaveTextContent('无法判定');
+  expect(execRow(p, 'mac-mini-01', 'gemini')).toHaveTextContent('无法判定（命令没有回答）');
   // Not there at all: nothing else of that entry is said about it.
   const gone = execRow(p, 'mac-mini-01', 'gone');
-  expect(gone).toHaveTextContent('没装');
+  expect(gone).toHaveTextContent('未安装');
   expect(gone).not.toHaveTextContent(/已登录|没登录/);
   // A version the service cannot run is said where the version is, and nothing is guessed
   // about a login or a read-only way it never had the chance to have.
   const old = execRow(p, 'mac-mini-01', 'old');
-  expect(old).toHaveTextContent('装了 · 0.2.1-rc.5');
+  expect(old).toHaveTextContent('已安装 · 0.2.1-rc.5');
   expect(old).toHaveTextContent('这一版用不了：不认 --permission-mode，升到 0.2.2-rc.1 以上');
   expect(old).not.toHaveTextContent(/已登录|没登录|可用/);
   // A machine that has not said says so, never that nothing is installed there.
   const quiet = p.target('机器 quiet')!;
   expect(quiet).toHaveTextContent('还没读到机器上有哪些执行器');
-  expect(quiet).not.toHaveTextContent('没装');
+  expect(quiet).not.toHaveTextContent('未安装');
   p.unmount();
 
   // And a machine that reported and has nothing on it is not the same as one that never said.
@@ -355,7 +355,7 @@ test('a machine\'s reported executors and its own logins are one table, and neit
   }]);
   // claude: reported and set up here — one row, with both facts on it.
   const claude = ownRow(p, 'mac-mini-01', 'claude');
-  expect(claude).toHaveTextContent('装了 · 2.1.0');
+  expect(claude).toHaveTextContent('已安装 · 2.1.0');
   expect(claude).toHaveTextContent('已登录');
   // codex: reported, signed out, nobody set it up — a row with nothing to edit.
   const codex = execRow(p, 'mac-mini-01', 'codex');
@@ -384,7 +384,7 @@ test('a check on a machine that came back by itself asks once and shows the repo
   );
   const card = p.target('机器 mac-mini-01')!;
   expect(card).toHaveTextContent('机器上的执行器（30 分钟前读到）');
-  expect(execRow(p, 'mac-mini-01', 'claude')).toHaveTextContent('没装');
+  expect(execRow(p, 'mac-mini-01', 'claude')).toHaveTextContent('未安装');
   const ask = within(card).getByRole('button', { name: '测试连接' });
   fireEvent.click(ask);
   expect(within(card).getByRole('button', { name: '测试中' })).toBeDisabled();
@@ -394,7 +394,7 @@ test('a check on a machine that came back by itself asks once and shows the repo
   answer.resolve({ machine_id: 'mac-mini-01', host: 'mac-mini-01.local', reachable: true });
   // The page reads again: what stands now is what the check just read.
   await waitFor(() => expect(card).toHaveTextContent('机器上的执行器（刚刚读到）'));
-  await waitFor(() => expect(execRow(p, 'mac-mini-01', 'claude')).toHaveTextContent('装了 · 2.1.0'));
+  await waitFor(() => expect(execRow(p, 'mac-mini-01', 'claude')).toHaveTextContent('已安装 · 2.1.0'));
   expect(execRow(p, 'mac-mini-01', 'claude')).toHaveTextContent('已登录');
   expect(card).toHaveTextContent('连得上');
   expect(within(card).getByRole('button', { name: '测试连接' })).toBeEnabled();
@@ -447,7 +447,7 @@ test("a machine's own login is edited on its machine: only its tiers and limits,
 test("another executor's own login offers its own permission modes and tier boxes, and a mode it does not take is not sent", async () => {
   const machines = () => MACHINES.map((each) => (each.id === 'b1' ? { ...each, logins: [own('b1', 'dsh', { configured: false, tiers: {} })] } : each));
   const p = await machinesApp(() => ({ machine: machines()[3] }), undefined, machines);
-  const dsh = 'b1 上的 dsh 登录';
+  const dsh = 'b1 上的 dsh 账号';
   await p.click(dsh, '填档位');
   expect([...(p.control(dsh, '权限模式') as HTMLSelectElement).options].map((option) => option.value))
     .toEqual(['', 'read-only', 'workspace-write', 'danger-full-access']);
@@ -593,29 +593,29 @@ test("a machine's own login reads as usable only where dispatch would use it: ne
     own('b1', 'opencode', { tiers: {}, retired_tiers: [retired] }),
   ] } : each));
   const p = await machinesApp(undefined, undefined, machines);
-  const badge = (executor: string): string => within(ownRow(p, 'b1', executor)).getAllByText(/^(可用|歇着|到上限|机器说没登录|登录失效|等机器报告|还没填档位|档位要重填)$/)[0]!.textContent!;
+  const badge = (executor: string): string => within(ownRow(p, 'b1', executor)).getAllByText(/^(可用|歇着|到上限|本机未登录|登录失效|等机器报告|还没填档位|档位要重填)$/)[0]!.textContent!;
   expect(badge('opencode'), '档位原来是机器上的 profile：不显示可用').toBe(RETIRED_TIER_STANDING);
   expect(ownRow(p, 'b1', 'opencode')).toHaveTextContent(retired.text);
   expect(badge('codex')).toBe('可用');
-  expect(badge('claude'), '机器说没登录时不显示可用').toBe('机器说没登录');
+  expect(badge('claude'), '本机未登录时不显示可用').toBe('本机未登录');
   expect(badge('dsh'), '执行器拒过这份登录').toBe('登录失效');
   expect(badge('gemini'), '自己连回来的机器还没报告这个执行器').toBe('等机器报告');
   expect(ownRow(p, 'b1', 'dsh')).toHaveTextContent('到那台机器上重新登录');
   // A refused login comes back when its machine reports it signed in again: no button here clears it.
-  expect(within(ownRow(p, 'b1', 'dsh')).queryByRole('button', { name: '现在就试' })).toBeNull();
+  expect(within(ownRow(p, 'b1', 'dsh')).queryByRole('button', { name: '立即恢复' })).toBeNull();
 });
 
 test("a machine's own login that rests can be let go now, and one that is set up can be deleted", async () => {
   const resting = own('b1', 'codex', { status: { active_runs: 0, max_runs: null, rest: { until: '2099-01-01T00:00:00.000Z', reason: '额度用完' }, usage: [] } });
   const machines = () => MACHINES.map((each) => (each.id === 'b1' ? { ...each, logins: [resting] } : each));
   const p = await machinesApp(() => ({ machine: machines()[3] }), undefined, machines);
-  expect(ownRow(p, 'b1', 'codex')).toHaveTextContent(/歇着/);
-  await p.click(CODEX, '现在就试');
+  expect(ownRow(p, 'b1', 'codex')).toHaveTextContent(/冷却中/);
+  await p.click(CODEX, '立即恢复');
   await waitFor(() => expect(p.calls).toEqual([{ path: `/api/logins/${own('b1', 'codex').id}/retry`, method: 'POST', body: {} }]));
   await waitFor(() => expect(p.button(CODEX, '删除')).toBeEnabled());
   await p.click(CODEX, '删除');
   // Asked first, by the name of the login; nothing is sent until it is answered.
-  expect(p.question()).toHaveAccessibleName('删除 b1 上的 codex 登录？');
+  expect(p.question()).toHaveAccessibleName('删除 b1 上的 codex 账号？');
   expect(p.calls).toHaveLength(1);
   await p.decide('确认删除');
   await waitFor(() => expect(p.calls).toHaveLength(2));
@@ -623,27 +623,27 @@ test("a machine's own login that rests can be let go now, and one that is set up
   await waitFor(() => expect(p.question()).toBeNull());
 });
 
-// Review of the page split: a refused "现在就试" happens with no form open, so its reason
+// Review of the page split: a refused "立即恢复" happens with no form open, so its reason
 // must not live only in the form; a refused "删除" is said where it was confirmed.
-test("a machine's own login whose 现在就试 or 删除 is refused says why, and can be tried again", async () => {
+test("a machine's own login whose 立即恢复 or 删除 is refused says why, and can be tried again", async () => {
   const resting = own('b1', 'codex', { status: { active_runs: 0, max_runs: null, rest: { until: '2099-01-01T00:00:00.000Z', reason: '额度用完' }, usage: [] } });
   const machines = () => MACHINES.map((each) => (each.id === 'b1' ? { ...each, logins: [resting] } : each));
   const p = await machinesApp((call) => {
     if (call.method === 'POST') throw refusal('服务在降级模式，现在不能放行', 503);
-    throw refusal('机器 b1 上的 codex 登录还有排队的任务', 409);
+    throw refusal('机器 b1 上的 codex 账号还有排队的任务', 409);
   }, undefined, machines);
-  await p.click(CODEX, '现在就试');
+  await p.click(CODEX, '立即恢复');
   expect(await within(ownRow(p, 'b1', 'codex')).findByRole('alert')).toHaveTextContent('服务在降级模式，现在不能放行');
   await waitFor(() => expect(p.button(CODEX, '删除')).toBeEnabled());
   await p.click(CODEX, '删除');
   await p.decide('确认删除');
   await waitFor(() => expect(within(p.question()!).getByRole('alert')).toHaveTextContent('还有排队的任务'));
-  await waitFor(() => expect(within(p.question()!).getByRole('button', { name: '不删了' })).toBeEnabled());
-  await p.decide('不删了');
+  await waitFor(() => expect(within(p.question()!).getByRole('button', { name: '取消' })).toBeEnabled());
+  await p.decide('取消');
   expect(p.question()).toBeNull();
   expect(within(ownRow(p, 'b1', 'codex')).queryByRole('alert'), '问题收起以后，它的原因不留在页面上').toBeNull();
-  await waitFor(() => expect(p.button(CODEX, '现在就试')).toBeEnabled());
-  await p.click(CODEX, '现在就试');
+  await waitFor(() => expect(p.button(CODEX, '立即恢复')).toBeEnabled());
+  await p.click(CODEX, '立即恢复');
   await waitFor(() => expect(p.calls.map(({ method }) => method)).toEqual(['POST', 'DELETE', 'POST']));
 });
 
@@ -811,7 +811,7 @@ test('a spawned machine shows where it came from, what its quota allows, and eac
   const lines = endLines(builder);
   expect(lines.map((line) => line.textContent)).toEqual([
     expect.stringMatching(/^接入材料已失效（名额用完，.+）$/),
-    expect.stringMatching(/^接新活.+起不再接$/),
+    expect.stringMatching(/^接受新任务.+起不再接$/),
     '结果和日志还没确认全部交回',
     expect.stringMatching(/^登记.+结束（机器自己注销）$/),
     // The registration ended; nobody reported the instance gone, so it is not said to be.

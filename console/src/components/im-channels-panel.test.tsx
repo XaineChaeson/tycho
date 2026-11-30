@@ -213,8 +213,8 @@ test('group bindings manager supports quick-bind, Fast Path rules creation, vali
 
   await user.type(within(sheet).getByRole('textbox', { name: '群备注名' }), '线上告警企微群');
   await user.selectOptions(within(sheet).getByRole('combobox', { name: '绑定项目' }), 'p2');
-  await user.click(within(sheet).getByText('@ 或快通道规则'));
-  await user.type(within(sheet).getByRole('textbox', { name: '快通道关键词或正则' }), 'P0告警\n/error|panic/i');
+  await user.click(within(sheet).getByText('@ 机器人或关键词规则'));
+  await user.type(within(sheet).getByRole('textbox', { name: '触发关键词或正则' }), 'P0告警\n/error|panic/i');
   await user.type(within(sheet).getByRole('textbox', { name: '额外允许的发送者' }), 'bob\nalice');
 
   const cooldownInput = within(sheet).getByRole('spinbutton', { name: '冷却合并窗口（秒）' });
@@ -251,7 +251,7 @@ test('group bindings manager supports quick-bind, Fast Path rules creation, vali
 
   // New binding is rendered and discovered card is hidden now that it's bound.
   const createdRow = await screen.findByRole('listitem', { name: '群聊绑定 线上告警企微群' });
-  expect(createdRow).toHaveTextContent('@ 或快通道规则');
+  expect(createdRow).toHaveTextContent('@ 机器人或关键词规则');
   expect(createdRow).toHaveTextContent('P0告警、/error|panic/i');
 
   // Edit existing binding (channel & chat_id locked).

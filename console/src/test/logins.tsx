@@ -103,7 +103,7 @@ export const TIERED = own('b1', 'codex', {
   tiers: { decide: { kind: 'content', text: 'model=<模型甲>\n' }, execute: { kind: 'content', text: 'model=<别名>\n' } },
   models: MODELS,
 });
-export const CODEX = 'b1 上的 codex 登录';
+export const CODEX = 'b1 上的 codex 账号';
 // An account from before the names were fixed: it holds one of them and a name the
 // ledger still keeps, which is what the form has to let the owner settle.
 export const LEGACY = {

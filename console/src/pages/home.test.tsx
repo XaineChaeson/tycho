@@ -100,12 +100,12 @@ test('the overview goes through a restore item by item, and an uncounted host ne
   }));
   const text = (await page()).textContent;
   expect(text).toMatch(/的备份恢复，以下项目等你确认/);
-  expect(text).toMatch(/账本里没有账号 t9 的配置：需要重新选择登录，同名新建的账号或机器登录不会接续这份引用/);
+  expect(text).toMatch(/未找到 账号 t9 的配置：需重新选择账号，同名新建的托管账号或本机账号不会自动接续原引用/);
   expect(text).toMatch(/旧指令.*创建任务/);
   expect(text).toMatch(/备份时在跑的 · 完成/);
   expect(text).toMatch(/after · 任务 gone · 仍有进程/);
-  expect(text).toMatch(/shared@c（shared）：未能清点。连不上实例/);
-  expect(text).toMatch(/shared@a（shared）：没有账本之外的 Run/);
+  expect(text).toMatch(/shared@c（shared）：未能完成核对。连不上实例/);
+  expect(text).toMatch(/shared@a（shared）：没有未登记的残留轮次/);
   expect(text, '清点报告说的是机器，不是账号').not.toMatch(/undefined/);
   // Going through them one by one has to lead to the task page's 继续 and 放弃.
   expect(screen.getByRole('link', { name: '旧排队任务' })).toHaveAttribute('href', '#/task/held');
@@ -128,7 +128,7 @@ test('stopped work is listed with what needs the owner, with its reason, and the
   expect(text).toMatch(/任务转为 待验收/);
   expect(text).not.toMatch(/task_id/);
   expect(text).toMatch(/都确认过了/);
-  expect(text).toMatch(/未能清点：还没有结果/);
+  expect(text).toMatch(/未能核对：尚无返回结果/);
 });
 
 test('the overview lists a task whose machine is out of contact as moving, never as something the owner must do', async () => {
@@ -171,8 +171,8 @@ test('overview shows a target with no machine left under what needs the owner, a
     state: { ...STATE, dispatch: { paused: true } },
   }, (call) => { if (call.method === 'POST') throw refusal('拒绝重试'); return undefined; }));
   const text = (await page()).textContent;
-  expect(text).toMatch(/1 个登录没有可用的机器/);
-  expect(column('需要你处理')).toHaveTextContent('机器 gpu 上的 codex 登录 没有可用的机器');
+  expect(text).toMatch(/1 个账号没有可用的机器/);
+  expect(column('需要你处理')).toHaveTextContent('机器 gpu 上的 codex 账号 没有可用的机器');
   expect(column('需要你处理')).toHaveTextContent('起一直连不上。排在它上面的任务在等，加上机器或机器恢复后自动继续');
   expect(text).toMatch(/待发送 0 条 · 已放弃 1 条/);
   expect(screen.getByRole('link', { name: 'run' })).toHaveAttribute('href', '#/task/task');
@@ -278,7 +278,7 @@ test('the overview shows a good backup and offers to run one', async () => {
 test('an incomplete log copy is explained as such, not as a failure', async () => {
   open('#/', overviewOf(withBackup({ ...BACKUP, last_ok_incomplete: true })));
   await page();
-  expect(backup()).toHaveTextContent('日志副本不完整：账本是全的');
+  expect(backup()).toHaveTextContent('日志副本不完整：核心记录完整');
   expect(backup().textContent).not.toMatch(/上次失败/);
 });
 
@@ -316,11 +316,11 @@ test('the button is off while a backup runs, from the service or from this page'
 test('dispatch cannot be resumed from the overview while a restore waits for its count, and the button says why', async () => {
   const mark = { from: 'D:/backup', backup_at: '2026-11-05T00:00:00Z', restored_at: '2026-11-05T01:00:00Z', held_tasks: [], unverified_messages: [], runs: [], orphan_runs: [] };
   const cases: [object | null, object, string, boolean, RegExp | null][] = [
-    [mark, { paused: true }, '恢复派发', false, /先确认清点完成/],
+    [mark, { paused: true }, '恢复派发', false, /请先确认核对完成/],
     [null, { paused: true }, '恢复派发', true, null],
     // Pausing is always allowed.
     [mark, { paused: false }, '暂停派发', true, null],
-    [null, { paused: true, recovering: true }, '恢复派发', false, /正在清点/],
+    [null, { paused: true, recovering: true }, '恢复派发', false, /正在核对状态/],
   ];
   for (const [restore, dispatch, label, enabled, why] of cases) {
     const view = open('#/', overviewOf({ ...EMPTY, held: [], state: { ...STATE, dispatch }, restore }));
@@ -383,7 +383,7 @@ const checked = (doctor: () => unknown): Handler => (call) =>
   call.path === '/api/overview' ? withBackup(BACKUP) : call.path === '/api/doctor' ? doctor() : undefined;
 // What cannot work stands at the top of the page under its own name; advice is a folded
 // line among the things about the service, further down.
-const faults = (): HTMLElement | null => screen.queryByRole('region', { name: '不处理就用不了' });
+const faults = (): HTMLElement | null => screen.queryByRole('region', { name: '待处理阻断项' });
 const advice = (): HTMLElement | null => screen.queryByRole('region', { name: '建议配置的事' });
 const links = (section: HTMLElement): (string | null)[][] => within(section).getAllByRole('link').map((link) => [link.textContent, link.getAttribute('href')]);
 
@@ -394,7 +394,7 @@ test('the overview opens with what still has to be set up: what cannot work firs
   expect(article.firstElementChild).toBe(faults());
   const broken = faults()!;
   // The level is said in words, not by the colour alone.
-  expect(within(broken).getByText('不处理就用不了')).toBeInTheDocument();
+  expect(within(broken).getByText('待处理阻断项')).toBeInTheDocument();
   expect(broken.textContent).toMatch(/Claude Code.*在 PATH 里没有找到 claude.*账号.*还没有账号，任务派不出去/);
   // What is fine is not listed, and advice is not mixed in with what cannot work.
   expect(broken.textContent).not.toMatch(/Node|企业微信|自动备份/);
@@ -472,7 +472,7 @@ test('nothing is said about setup when every check is fine', async () => {
   const article = await page();
   expect(faults()).toBeNull();
   expect(advice()).toBeNull();
-  expect(article.textContent).not.toMatch(/不处理就用不了|建议配置|自检/);
+  expect(article.textContent).not.toMatch(/待处理阻断项|建议配置|自检/);
   expect(article).toHaveTextContent('没有在进行的工作');
 });
 
@@ -527,17 +527,17 @@ const withGateway = (gateway: object): Handler => (call) =>
 test('a gateway that is off, or a service that does not report one, folds away with the rest', async () => {
   const first = open('#/', withGateway({ state: 'off', since: null, error: null }));
   await page();
-  expect(folded()).not.toHaveTextContent('门牌');
+  expect(folded()).not.toHaveTextContent('远程网关');
   first.unmount();
   open('#/', overviewOf(EMPTY));
   await page();
-  expect(folded()).not.toHaveTextContent('门牌');
+  expect(folded()).not.toHaveTextContent('远程网关');
 });
 
 test('a gateway being connected says so, with why the last try failed when there was one', async () => {
   open('#/', withGateway({ state: 'connecting', since: null, error: 'refused\nagain' }));
   await page();
-  expect(health()).toHaveTextContent('门牌：连接中，上一次没连上：refused；again');
+  expect(health()).toHaveTextContent('远程网关：连接中，上次失败原因：refused；again');
   expect(within(health()).queryByRole('link')).toBeNull();
 });
 
@@ -545,14 +545,14 @@ test('a connected gateway says since when, as an ordinary fact', async () => {
   const since = new Date();
   open('#/', withGateway({ state: 'connected', since: since.toISOString(), error: null }));
   await page();
-  expect(folded().title).toContain(`门牌：已连接（${formatTime(since)} 起）`);
-  expect(folded()).not.toHaveTextContent('门牌');
+  expect(folded().title).toContain(`远程网关：已连接（${formatTime(since)} 起）`);
+  expect(folded()).not.toHaveTextContent('远程网关');
 });
 
 test('a gateway that cannot be reached shows as a problem, and leads to its setting', async () => {
   open('#/', withGateway({ state: 'down', since: '2026-11-05T01:00:00Z', error: 'Connection refused\nexit 255' }));
   await page();
-  expect(health()).toHaveTextContent('门牌：连不上，正在重试：Connection refused；exit 255');
+  expect(health()).toHaveTextContent('远程网关：连接断开，正在重试：Connection refused；exit 255');
   expect(within(health()).getByRole('link', { name: '去设置' })).toHaveAttribute('href', '#/settings/gateway.ssh');
 });
 
@@ -635,7 +635,7 @@ test('a message that waits for a project is counted among what needs the owner a
   expect(await headline('1 条消息待归属')).toBeInTheDocument();
   // The projects themselves are in the side column.
   expect(within(screen.getByRole('navigation', { name: '项目' })).getByRole('link', { name: /试跑/ })).toHaveAttribute('href', '#/projects/p1');
-  await user.selectOptions(within(region).getByRole('combobox', { name: '归到哪个项目' }), 'p2');
+  await user.selectOptions(within(region).getByRole('combobox', { name: '归属项目' }), 'p2');
   await user.click(within(region).getByRole('button', { name: '归到这个项目' }));
   expect(calls).toEqual([{ path: '/api/messages/assign', method: 'POST', body: { ids: ['w1'], project_id: 'p2' } }]);
   await waitFor(() => expect(screen.queryByRole('region', { name: '待归属的消息' })).toBeNull());
@@ -650,7 +650,7 @@ test('an assignment the service refuses says why and leaves the message waiting,
     return undefined;
   });
   const region = await screen.findByRole('region', { name: '待归属的消息' });
-  await user.selectOptions(within(region).getByRole('combobox', { name: '全部归到哪个项目' }), 'p2');
+  await user.selectOptions(within(region).getByRole('combobox', { name: '全部归属项目' }), 'p2');
   await user.click(within(region).getByRole('button', { name: '归到所选项目' }));
   expect(calls).toEqual([{ path: '/api/messages/assign', method: 'POST', body: { ids: ['w1', 'w2'], project_id: 'p2' } }]);
   expect(await within(region).findByRole('alert')).toHaveTextContent('消息已经被取走');

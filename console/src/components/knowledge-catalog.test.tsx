@@ -170,7 +170,7 @@ test('the effective view fetches each selected context and displays both byte bu
   expect(resident.getByRole('link', { name: ENTRY.title })).toBeVisible();
   expect(demand.getByText(SKILL.name)).toBeVisible();
   expect(demand.getByText(SKILL.rel_path)).toBeVisible();
-  expect(panel.getByRole('progressbar', { name: 'brief 知识区', value: { now: 1024, max: 2048 } })).toBeVisible();
+  expect(panel.getByRole('progressbar', { name: '派发说明知识预算', value: { now: 1024, max: 2048 } })).toBeVisible();
   expect(panel.getByRole('progressbar', { name: '快照附件文件', value: { now: 3072, max: 2048 } })).toBeVisible();
   expect(panel.getByText('1.0 / 2 KiB')).toBeVisible();
   expect(panel.getByText('3.0 / 2 KiB')).toBeVisible();

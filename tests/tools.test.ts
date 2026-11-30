@@ -505,7 +505,7 @@ test('list_logins says what each login runs with, of both kinds, whether a machi
   const run = running(f, await newTask());
   f.ledger.settleRun(run.id, 1, null, { kind: 'quota', quota: { message: '额度没了' } });
   const after = JSON.parse((await call('list_logins')).text) as { status: string }[];
-  assert.match(after[0]!.status, /歇着/);
+  assert.match(after[0]!.status, /限流冷却中/);
   assert.doesNotMatch((await call('list_logins')).text, /token|secret|credential|凭据|密码/i);
   assert.match((await call('list_accounts')).text, /list_accounts/, '旧的工具名没有了');
 });

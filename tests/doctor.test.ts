@@ -275,7 +275,7 @@ test('a account is fine with one machine that answers, in doubt when none was tr
   // own login on the machine's row of the machines page.
   const several = run({ logins: [{ id: 't1', name: 't1' }, { id: 'h9/codex', name: 'h9/codex', machine: 'h9', executor: 'codex' }], machines: [fact('h1', true), fact('h9', false, 'h9/codex')] });
   assert.deepEqual([several['login:t1']!.level, several['login:h9/codex']!.level, several.logins!.text], ['ok', 'fail', '2 个']);
-  assert.equal(several['login:h9/codex']!.title, '机器 h9 上的 codex 登录 的机器');
+  assert.equal(several['login:h9/codex']!.title, '机器 h9 上的 codex 账号 的机器');
   assert.deepEqual([several['login:h9/codex']!.fix?.href, several['login:h9/codex']!.fix?.label], ['#/machines', '去机器页']);
 });
 
@@ -352,7 +352,7 @@ test('the gateway line says what the connection is doing, with the reason ssh ga
   assert.deepEqual([up.gateway!.level, up.gateway!.text, up.gateway!.fix], ['ok', '已连接 deploy@door.example', null]);
   assert.deepEqual([up['gateway-url']!.level, up['gateway-url']!.text, up['gateway-url']!.fix], ['ok', 'https://tycho.example', null]);
   // Reached through the gateway: what is listened on here does not have to match it.
-  assert.deepEqual([up.address!.level, up.address!.text], ['ok', 'https://tycho.example（经门牌）']);
+  assert.deepEqual([up.address!.level, up.address!.text], ['ok', 'https://tycho.example（经远程网关）']);
 
   const down = run({ gateway: { state: 'down', since, error: 'Warning: Permanently added door\nPermission denied (publickey).' } }).gateway!;
   assert.deepEqual([down.level, down.fix?.href], ['fail', '#/settings/gateway.ssh']);
@@ -373,7 +373,7 @@ test('the gateway line says what the connection is doing, with the reason ssh ga
   set('http.publicUrl', '');
   const none = run({ gateway: { state: 'connected', since, error: null } })['gateway-url']!;
   assert.deepEqual([none.level, none.fix?.href], ['fail', '#/settings/http.publicUrl']);
-  assert.match(none.text, /没有填对外地址：从门牌进来的人登录不了，也做不了任何操作/);
+  assert.match(none.text, /没有填对外地址：经远程网关访问的用户无法登录或执行操作/);
 });
 
 test('a listening address changed in the settings and not yet in force is said to wait for a restart', (t) => {

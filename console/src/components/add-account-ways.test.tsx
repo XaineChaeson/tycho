@@ -238,7 +238,7 @@ test('机器页上的 Codex 单机登录：网址在新标签页打开、用户�
   await p.user.click(within(dialog()).getByRole('button', { name: /^复制用户码/ }));
   expect(await navigator.clipboard.readText()).toBe('ABCD-12345');
   flow.move({ state: 'done', signed_in: true });
-  await within(dialog()).findByText(/已登录。填好下面的档位保存后即可接活/, undefined, { timeout: 3000 });
+  await within(dialog()).findByText(/已登录。配置下方档位并保存后即可承接任务/, undefined, { timeout: 3000 });
   // The list it reported signed out is not offered: the tiers wait for the signed-in one.
   expect(within(dialog()).getByText(/正在等那台机器报告登录后能用的模型/)).toBeInTheDocument();
   expect(within(dialog()).queryByRole('group', { name: '第 1 个档位' })).toBeNull();
@@ -298,7 +298,7 @@ test('登录完成先于已配置登录报告到达时，等待已配置的登�
   await openMachineSignIn(p);
   await p.user.click(within(dialog()).getByRole('button', { name: '开始登录' }));
   flow.move({ state: 'done', signed_in: true });
-  await within(dialog()).findByText(/已登录。填好下面的档位保存后即可接活/, undefined, { timeout: 3000 });
+  await within(dialog()).findByText(/已登录。配置下方档位并保存后即可承接任务/, undefined, { timeout: 3000 });
   adopted = true;
   const decide = await within(dialog()).findByRole('group', { name: '第 3 个档位' }, { timeout: 3000 });
   await waitFor(() => expect(within(decide).getByLabelText('推理强度')).toHaveValue('high'));
@@ -324,7 +324,7 @@ test('机器上的登录失败：只说固定原因，可以再试一次', async
   await openMachineSignIn(p);
   await p.user.click(within(dialog()).getByRole('button', { name: '开始登录' }));
   flow.move({ state: 'failed', reason: '等太久，这次的用户码已作废，再试一次' });
-  await within(dialog()).findByText(/没有登录成功。等太久/, undefined, { timeout: 3000 });
+  await within(dialog()).findByText(/登录失败。等太久/, undefined, { timeout: 3000 });
   expect(within(dialog()).getByRole('button', { name: '再试一次' })).toBeEnabled();
 });
 

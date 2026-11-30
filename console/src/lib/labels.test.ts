@@ -60,7 +60,7 @@ test('a task whose machine is out of contact says from when the rules may contin
   assert.equal(waiting(-1, 'paused'), '执行机器失联：派发已暂停，恢复派发后接续');
   assert.equal(waiting(-1, 'project_paused'), '执行机器失联：项目已暂停，恢复后接续');
   assert.equal(waiting(-1, 'project_archived'), '执行机器失联：项目已归档，恢复后接续');
-  assert.equal(waiting(-1, 'recovering'), '执行机器失联：恢复清点中');
+  assert.equal(waiting(-1, 'recovering'), '执行机器失联：状态核对中');
   assert.equal(waiting(-1, 'no_machine'), '执行机器失联：等可用的机器');
   assert.equal(waiting(-1, 'limit'), '执行机器失联：已到连续丢失上限');
   assert.equal(waiting(-1), '执行机器失联：等待接续');
@@ -75,7 +75,7 @@ test('a task whose machine is out of contact says from when the rules may contin
   // A Run whose target the ledger never held is not a machine out of contact, and waits for no time.
   assert.equal(
     taskLine({ state: 'needs_verification', reason: null, lost: { eligible_at: null, stopping: false, blocked: 'recovering', missing_login: 't1' } }, now),
-    '账本里没有账号 t1 的配置：需要重新选择登录，同名新建的账号或机器登录不会接续这份引用',
+    '未找到 账号 t1 的配置：需重新选择账号，同名新建的托管账号或本机账号不会自动接续原引用',
   );
   // A machine that answers and cannot tell is not out of contact either, and no time ends it.
   const said = taskLine({ state: 'needs_verification', reason: null, lost: { eligible_at: null, stopping: false, blocked: null, unverifiable: '读不出 exit：EACCES' } }, now);
@@ -134,12 +134,12 @@ test('a restart is said in the banner, and one that waits for the turn under way
 
 test('a restart held back by a barrier says which one it waits for, in the banner and in the Router line', () => {
   const held = { ...running, alive: false, restarting: true };
-  assert.equal(routerLine({ ...held, waiting: 'recovering' }), '已受理重启负责人：等恢复清点结束后启动');
-  assert.equal(routerLine({ ...held, waiting: 'degraded' }), '已受理重启负责人：等账本恢复写入后启动');
+  assert.equal(routerLine({ ...held, waiting: 'recovering' }), '已受理重启负责人：待状态核对完成后启动');
+  assert.equal(routerLine({ ...held, waiting: 'degraded' }), '已受理重启负责人：待数据写入恢复后启动');
   assert.deepEqual(banner({ dispatch: { ...steady, recovering: true }, router: { ...held, waiting: 'recovering' } }).map(({ text }) => text),
-    ['正在恢复清点，暂不派发、不处理消息、不发通知', '已受理重启负责人：等恢复清点结束后启动']);
+    ['正在核对状态，暂不派发、不处理消息、不发通知', '已受理重启负责人：待状态核对完成后启动']);
   assert.deepEqual(banner({ dispatch: { ...steady, degraded: true }, router: { ...held, waiting: 'degraded' } }).map(({ text }) => text),
-    ['账本写入失败，派发已停止', '已受理重启负责人：等账本恢复写入后启动']);
+    ['数据写入失败，派发已停止', '已受理重启负责人：待数据写入恢复后启动']);
   // Nothing holds it: the lines there were.
   assert.equal(routerLine({ ...held, waiting: null }), '负责人正在重启');
   assert.match(routerLine({ ...running, restarting: true, turn: 'm1', waiting: null }), /当前这一回合结束后重启/);
@@ -151,8 +151,8 @@ test('the notes the banner already had keep their words and their order', () => 
     router: { ...running, error: '负责人进程起不来' },
     channels: { wecom: { error: '没有设置 Secret' } },
   }).map(({ text }) => text), [
-    '账本写入失败，派发已停止',
-    '正在恢复清点，暂不派发、不处理消息、不发通知',
+    '数据写入失败，派发已停止',
+    '正在核对状态，暂不派发、不处理消息、不发通知',
     '派发已暂停',
     '负责人已停摆：负责人进程起不来',
     '企微已停止：没有设置 Secret',
@@ -160,14 +160,14 @@ test('the notes the banner already had keep their words and their order', () => 
   assert.deepEqual(banner({ dispatch: { ...steady, paused: true } }), [{ text: '派发已暂停' }], '只有负责人停摆带链接');
   assert.deepEqual(banner({ channels: undefined }), []);
   // The ledger out of reach: paused is unknown, which is not "paused".
-  assert.deepEqual(banner({ dispatch: { degraded: true, recovering: false, paused: null } }).map(({ text }) => text), ['账本写入失败，派发已停止']);
+  assert.deepEqual(banner({ dispatch: { degraded: true, recovering: false, paused: null } }).map(({ text }) => text), ['数据写入失败，派发已停止']);
 });
 
 test('the Router reads as one line: a restart asked for comes before why it is stopped, and stopped never reads as running', () => {
   assert.equal(routerLine(running), '负责人在运行');
   assert.equal(routerLine({ ...running, alive: false }), '负责人现在没有在运行，有消息来时会自动启动');
-  assert.equal(routerLine({ ...running, alive: true, error: '没有登录' }), '负责人已停摆：没有登录');
-  assert.equal(routerLine({ ...running, alive: false, error: '没有登录', restarting: true }), '负责人正在重启');
+  assert.equal(routerLine({ ...running, alive: true, error: '未登录' }), '负责人已停摆：未登录');
+  assert.equal(routerLine({ ...running, alive: false, error: '未登录', restarting: true }), '负责人正在重启');
   assert.match(routerLine({ ...running, restarting: true, turn: 'm1' }), /当前这一回合结束后重启/);
 });
 
@@ -210,24 +210,24 @@ const TEN_35 = new Date(2026, 10, 6, 10, 35);
 
 test('the gateway line says nothing when it is off, and puts what ssh said on one line', () => {
   assert.equal(gatewayNote({ state: 'off', since: null, error: null }), null);
-  assert.deepEqual(gatewayNote({ state: 'connecting', since: null, error: null }), { text: '门牌：连接中', failed: false });
-  assert.equal(gatewayNote({ state: 'connecting', since: null, error: 'refused\nagain\r\nand again\n' })!.text, '门牌：连接中，上一次没连上：refused；again；and again');
+  assert.deepEqual(gatewayNote({ state: 'connecting', since: null, error: null }), { text: '远程网关：连接中', failed: false });
+  assert.equal(gatewayNote({ state: 'connecting', since: null, error: 'refused\nagain\r\nand again\n' })!.text, '远程网关：连接中，上次失败原因：refused；again；and again');
 });
 
 test('a connected gateway says since when, with the day once that is no longer today', () => {
   const connected = { state: 'connected', since: TEN_35.toISOString(), error: null };
-  assert.deepEqual(gatewayNote(connected, TEN_35.getTime()), { text: '门牌：已连接（10:35 起）', failed: false });
-  assert.equal(gatewayNote(connected, new Date(2026, 10, 7, 9).getTime())!.text, '门牌：已连接（昨天 10:35 起）');
+  assert.deepEqual(gatewayNote(connected, TEN_35.getTime()), { text: '远程网关：已连接（10:35 起）', failed: false });
+  assert.equal(gatewayNote(connected, new Date(2026, 10, 7, 9).getTime())!.text, '远程网关：已连接（昨天 10:35 起）');
 });
 
 test('a gateway that cannot be reached is a failure, with ssh\'s words and the way to its setting', () => {
   assert.deepEqual(gatewayNote({ state: 'down', since: null, error: 'no route\nto host' }), {
-    text: '门牌：连不上，正在重试：no route；to host',
+    text: '远程网关：连接断开，正在重试：no route；to host',
     failed: true,
     href: '#/settings/gateway.ssh',
     label: '去设置',
   });
-  assert.equal(gatewayNote({ state: 'down', since: null, error: null })!.text, '门牌：连不上，正在重试', '没有原因就不留一个空的冒号');
+  assert.equal(gatewayNote({ state: 'down', since: null, error: null })!.text, '远程网关：连接断开，正在重试', '没有原因就不留一个空的冒号');
 });
 
 test('a queued task that no target can take says what it waits for and about when, in the words of what ends by itself', () => {
@@ -239,7 +239,7 @@ test('a queued task that no target can take says what it waits for and about whe
   assert.equal(queued({ rest: null, full: ['a', 'b'], no_machine: [] }), '排队中：等 账号 a、账号 b 空出来');
   assert.equal(queued({ rest: null, full: [], no_machine: ['a'] }), '排队中：等可用的机器');
   // A machine's own login is named by its machine and executor.
-  assert.equal(queued({ rest: null, full: ['gpu-1/codex'], no_machine: [] }), '排队中：等 机器 gpu-1 上的 codex 登录 空出来');
+  assert.equal(queued({ rest: null, full: ['gpu-1/codex'], no_machine: [] }), '排队中：等 机器 gpu-1 上的 codex 账号 空出来');
   // Several at once: whichever ends first lets the Task go.
   assert.equal(queued({ rest: { login: 'a', until: at(100) }, full: ['b'], no_machine: ['c'] }), '排队中：等 账号 b 空出来；或等额度恢复，约 06:40；或等可用的机器');
   // A time on another day carries its day.
@@ -304,22 +304,22 @@ test('a target reads as usable, resting until a time, or at its ceiling, and nev
   assert.equal(loginFull(status({ active_runs: 9 })), false);
   // Resting comes first: it is why nothing new starts, whatever still runs.
   const resting = status({ active_runs: 2, max_runs: 2, rest: { until: new Date(2026, 10, 6, 6, 40).toISOString(), reason: 'limit' } });
-  assert.equal(loginStatusLine(resting, now), '歇着：额度用完，约 06:40 再试');
+  assert.equal(loginStatusLine(resting, now), '限流冷却中：额度耗尽，约 06:40 恢复');
 });
 
 test('a round the quota ended says where, until when that target rests, and that the Task goes on by itself', () => {
   const now = new Date(2026, 10, 6, 5, 0).getTime();
   const until = new Date(2026, 10, 6, 6, 40).toISOString();
   assert.equal(quotaEndLine({ account_id: 'cluster-claude', rest_until: until }, now),
-    '账号 cluster-claude 的额度用完，它歇到 06:40。任务已回到队列：额度恢复后，或换到项目里别的登录上，自动接续');
-  assert.equal(quotaEndLine({ account_id: 'gone' }, now), '账号 gone 的额度用完。任务已回到队列：额度恢复后，或换到项目里别的登录上，自动接续');
+    '账号 cluster-claude 额度耗尽，冷却至 06:40。任务已回到队列：额度恢复或切至项目内其他可用账号后自动继续');
+  assert.equal(quotaEndLine({ account_id: 'gone' }, now), '账号 gone 额度耗尽。任务已回到队列：额度恢复或切至项目内其他可用账号后自动继续');
   assert.equal(quotaEndLine(undefined, now), '执行器的额度用完，任务已回到队列，自动接续');
   assert.equal(exitKindLabels.quota, '额度用完');
 });
 
 // Existing ended Runs retain their original error JSON across migration.
 test('a pre-migration quota record still names the account in the owner wording', () => {
-  assert.equal(quotaEndLine({ target_id: 'old-account', rest_until: null }), '账号 old-account 的额度用完。任务已回到队列：额度恢复后，或换到项目里别的登录上，自动接续');
+  assert.equal(quotaEndLine({ target_id: 'old-account', rest_until: null }), '账号 old-account 额度耗尽。任务已回到队列：额度恢复或切至项目内其他可用账号后自动继续');
 });
 
 
@@ -332,7 +332,7 @@ test('a rejected credential names the account and asks for a new token without a
 });
 
 test('没有符合条件的登录时说明接续在等什么', () => {
-  assert.match(waitLine({ rest: null, full: [], no_machine: [], no_candidate: true }) ?? '', /没有符合任务条件的登录/);
+  assert.match(waitLine({ rest: null, full: [], no_machine: [], no_candidate: true }) ?? '', /没有符合任务条件的可用账号/);
 });
 
 

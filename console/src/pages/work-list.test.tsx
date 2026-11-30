@@ -77,12 +77,12 @@ test('what is over is a list of its own, read a page at a time, the most recentl
   expect(screen.getByText('共 60 项')).toBeInTheDocument();
   // The first page only (read again once the console is connected, like every page).
   expect([...new Set(reads.filter((path) => path.startsWith('/api/tasks/ended')))]).toEqual(['/api/tasks/ended?limit=50']);
-  await user.click(screen.getByRole('button', { name: '再读一页' }));
+  await user.click(screen.getByRole('button', { name: '加载更多' }));
   await waitFor(() => expect(within(list).getAllByRole('link')).toHaveLength(60));
   expect(reads.filter((path) => path.startsWith('/api/tasks/ended')).at(-1)).toBe('/api/tasks/ended?limit=50&after=50');
-  expect(screen.queryByRole('button', { name: '再读一页' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '加载更多' })).toBeNull();
   // The tab in view is the ended one.
-  const tabs = within(screen.getByRole('navigation', { name: '哪些工作' })).getAllByRole('link');
+  const tabs = within(screen.getByRole('navigation', { name: '任务筛选' })).getAllByRole('link');
   expect(tabs.map((tab) => [tab.textContent, tab.getAttribute('aria-current')])).toEqual([['在办', null], ['已结束', 'page']]);
 });
 

@@ -196,8 +196,8 @@ test('a tier the executor would drop behind the console is not started on either
     machineLogin('h1', 'dsh', { tiers: { execute: content('id: x\n') } }),
   ];
   const said = [
-    /派发失败：机器 h1 上的 claude 登录 档位 execute 的内容用不了：不是合法的 JSON/,
-    /派发失败：机器 h1 上的 dsh 登录 档位 execute 的内容用不了：.*YAML 列表/,
+    /派发失败：机器 h1 上的 claude 账号 档位 execute 的内容用不了：不是合法的 JSON/,
+    /派发失败：机器 h1 上的 dsh 账号 档位 execute 的内容用不了：.*YAML 列表/,
   ];
   for (const [index, account] of cases.entries()) {
     const { remote, start, queued } = stage(t, { t1: account });

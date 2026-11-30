@@ -126,10 +126,10 @@ test('mode="task" filters worker pool by project login_mode and shows currentLog
   const autoChip = await screen.findByRole('button', { name: /自动选号 · 1 个可用/ });
   await user.click(autoChip);
 
-  const popover = await screen.findByRole('dialog', { name: '项目执行登录池' });
+  const popover = await screen.findByRole('dialog', { name: '项目可用执行账号' });
   expect(within(popover).getByText('Claude-Alpha')).toBeInTheDocument();
   expect(within(popover).queryByText('Codex-Beta')).toBeNull();
-  expect(within(popover).getByRole('link', { name: '调整项目登录池 →' })).toHaveAttribute('href', '/projects/p1/settings');
+  expect(within(popover).getByRole('link', { name: '调整项目账号池 →' })).toHaveAttribute('href', '/projects/p1/settings');
   unmount();
 
   renderChip({ mode: 'task', projectId: 'p1', currentLogin: 'acc-1', currentMachine: 'gpu-01' }, handler);
@@ -163,6 +163,6 @@ test('mode="project" resolves multi-machine router login id to human name and re
     return undefined;
   });
 
-  const chip = await screen.findByRole('button', { name: /负责人 · 机器 kr 上的 gemini 登录 · 剩 87%/ });
+  const chip = await screen.findByRole('button', { name: /负责人 · 机器 kr 上的 gemini 账号 · 剩 87%/ });
   expect(chip).toBeInTheDocument();
 });

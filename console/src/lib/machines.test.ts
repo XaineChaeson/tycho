@@ -35,10 +35,10 @@ const node = (over: Partial<MachineNode> = {}): MachineNode => ({
 });
 
 test('a machine that is here says so, and one that is away says when it was last heard from', () => {
-  assert.equal(nodeStateLine(node(), NOW), '已连回来');
-  assert.match(nodeStateLine(node({ connected: false }), NOW), /^没连回来：上次往来 \d\d:\d\d$/);
+  assert.equal(nodeStateLine(node(), NOW), '已连接');
+  assert.match(nodeStateLine(node({ connected: false }), NOW), /^已断开：上次在线 \d\d:\d\d$/);
   // Away is a state, not a fault: nothing here reads as broken.
-  assert.equal(nodeStateLine(node({ connected: false, last_seen_at: null }), NOW), '没连回来：还没收到过它的消息');
+  assert.equal(nodeStateLine(node({ connected: false, last_seen_at: null }), NOW), '未连接：尚未收到心跳消息');
   for (const line of [nodeStateLine(node(), NOW), nodeStateLine(node({ connected: false }), NOW)]) assert.doesNotMatch(line, /失败|出错|坏了/);
 });
 
@@ -93,9 +93,9 @@ test('each executor is one row: what the machine reported, paired with the login
 
 test('whether its command is there, and the version it printed when asked', () => {
   const text = (over: Partial<MachineExecutor>): string => executorInstalledText({ executor: 'x', reported: { executor: 'x', installed: true, version: null, logged_in: null, ...over }, login: null });
-  assert.equal(executorInstalledText({ executor: 'claude', reported: report().executors[0]!, login: null }), '装了 · 2.1.0 (Claude Code)');
-  assert.equal(text({}), '装了');
-  assert.equal(text({ installed: false }), '没装');
+  assert.equal(executorInstalledText({ executor: 'claude', reported: report().executors[0]!, login: null }), '已安装 · 2.1.0 (Claude Code)');
+  assert.equal(text({}), '已安装');
+  assert.equal(text({ installed: false }), '未安装');
   assert.equal(executorInstalledText({ executor: 'x', reported: null, login: ownLogin('x') }), '没有报告');
 });
 
@@ -115,8 +115,8 @@ test('what the machine said of being signed in: signed in, not signed in, or wha
   assert.equal(said({ logged_in: true }), '已登录');
   assert.equal(said({ logged_in: false }), '没登录');
   // ...with the executor's own reason when it gave one, and without it when there is none.
-  assert.equal(said({ logged_in: null, error: '命令没有回答' }), '说不清（命令没有回答）');
-  assert.equal(said({ logged_in: null }), '说不清');
+  assert.equal(said({ logged_in: null, error: '命令没有回答' }), '无法判定（命令没有回答）');
+  assert.equal(said({ logged_in: null }), '无法判定');
   // Not there at all is not asked: nothing else in that entry was read.
   assert.equal(said({ installed: false, logged_in: null, error: '命令找不到' }), '—');
   // A version the service cannot run is not asked either: nothing is sent to it here.
@@ -124,7 +124,7 @@ test('what the machine said of being signed in: signed in, not signed in, or wha
   // A machine that never reported, with a login set up for it: what the service last held.
   const ssh = (signed_in: boolean | null): string => executorLoginText({ executor: 'x', reported: null, login: ownLogin('x', { signed_in }) });
   assert.equal(ssh(true), '已登录');
-  assert.equal(ssh(false), '机器说没登录');
+  assert.equal(ssh(false), '本机未登录');
   assert.equal(ssh(null), '没有报告');
   // A machine that never reported and nothing set up: nothing was read at all.
   assert.equal(executorLoginText({ executor: 'x', reported: null, login: null }), '没有报告');
@@ -138,7 +138,7 @@ test('whether its read-only way started there, by the probe that machine ran, an
   assert.equal(readOnly({ read_only: { available: true, layer: 'tools' } }), `不可用（${CHECK_MISSING_TEXT}）`);
   assert.equal(readOnly({ read_only: { available: false, layer: 'filesystem', error: "bwrap: Can't bind mount" } }), "不可用（bwrap: Can't bind mount）");
   // Its way did not start and it gave no reason: said as such, not left blank.
-  assert.equal(readOnly({ read_only: { available: false, layer: 'tools' } }), '不可用（没说原因）');
+  assert.equal(readOnly({ read_only: { available: false, layer: 'tools' } }), '不可用（未提供原因）');
   // An executor with no read-only way of its own says so rather than nothing.
   assert.equal(readOnly({ read_only_offered: false }), '这个执行器不提供只读');
   // A client that did not ask says nothing — and that is not the same as offering none.
@@ -258,9 +258,9 @@ test('a material never handed is not ticked as lapsed, and a lost round is said 
 
 test('a spawned machine still registered is revoked, one whose registration ended has its record deleted, a manual one is deleted', () => {
   const spawned = (ends: Partial<typeof ENDS>): Machine => machine('b1', { node: node({ ephemeral: true, source: { task_id: 't-9', run_id: 'r-1', round: 1 }, ends: { ...ENDS, ...ends } }) });
-  assert.deepEqual(machineRemoval(spawned({})), { action: '撤销这台机器', confirm: '确认撤销', sending: '撤销中', back: '不撤了', keeps: true });
-  assert.deepEqual(machineRemoval(spawned({ left_at: at(-1), left_reason: 'revoked' })), { action: '删除记录', confirm: '确认删除', sending: '删除中', back: '不删了', keeps: false });
-  assert.deepEqual(machineRemoval(machine('a1')), { action: '删除', confirm: '确认删除', sending: '删除中', back: '不删了', keeps: false });
+  assert.deepEqual(machineRemoval(spawned({})), { action: '撤销这台机器', confirm: '确认撤销', sending: '撤销中', back: '取消', keeps: true });
+  assert.deepEqual(machineRemoval(spawned({ left_at: at(-1), left_reason: 'revoked' })), { action: '删除记录', confirm: '确认删除', sending: '删除中', back: '取消', keeps: false });
+  assert.deepEqual(machineRemoval(machine('a1')), { action: '删除', confirm: '确认删除', sending: '删除中', back: '取消', keeps: false });
   assert.deepEqual(machineRemoval(machine('m1', { node: node() })), machineRemoval(machine('a1')));
 });
 

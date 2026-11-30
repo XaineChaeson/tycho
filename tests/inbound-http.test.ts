@@ -287,7 +287,7 @@ test('the page says whether the internet can reach the sources: no gateway, gate
   const reach = async () => (await json(await app.get('/api/inbound'))).reach;
   const none = await reach();
   assert.deepEqual([none.reach, none.public_url], ['no_gateway', PUBLIC]);
-  assert.match(none.reach_text, /没配置门牌/);
+  assert.match(none.reach_text, /未配置远程网关/);
   setGateway('down');
   assert.equal((await reach()).reach, 'gateway_down');
   setGateway('connecting');

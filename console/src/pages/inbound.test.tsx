@@ -327,7 +327,7 @@ test('standard-webhooks source enforces single-project routing in form, detail, 
   expect(within(drawer).getByRole('checkbox', { name: '试跑' })).toBeChecked();
   expect(within(drawer).getByRole('checkbox', { name: '生产监控' })).toBeChecked();
 
-  await user.selectOptions(within(drawer).getByRole('combobox', { name: '翻译器种类' }), 'standard-webhooks');
+  await user.selectOptions(within(drawer).getByRole('combobox', { name: '协议格式' }), 'standard-webhooks');
   expect(drawer).toHaveTextContent('Standard Webhooks 协议签名不含项目头，每个来源只放行 1 个项目');
   expect(within(drawer).getByRole('checkbox', { name: '试跑' })).toBeChecked();
   expect(within(drawer).getByRole('checkbox', { name: '生产监控' })).not.toBeChecked();

@@ -138,7 +138,7 @@ test('Host Codex device-auth login creates OAuth account, detects duplicates, su
   await login.settled(dupView.id);
   await sleep(20);
   assert.equal(login.get(dupView.id).duplicate, account.name);
-  assert.throws(() => login.save(dupView.id, { tiers: { execute: { kind: 'content', text: 'model=gpt-5.4\n' } } }, USER), /同一个/);
+  assert.throws(() => login.save(dupView.id, { tiers: { execute: { kind: 'content', text: 'model=gpt-5.4\n' } } }, USER), /相同，不可重复创建/);
 
   // 'relogin' replaces the stored OAuth credential directly without needing save().
   const reloginView = login.start(account.id, 'relogin', USER);

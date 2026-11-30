@@ -115,7 +115,7 @@ test('dsh：全局知识入口、跨任务的记忆、知识 MCP 均按原生配
   const snapshot = snapshotOf(t, DSH, null, true);
   const lines = machineInputsText(snapshot.machine_inputs!).join('\n');
   assert.match(lines, /按执行器原生配置运行/);
-  assert.match(lines, /执行器有没有自己跨任务的记忆说不清/);
+  assert.match(lines, /无法判定执行器是否包含跨任务本地记忆/);
   assert.match(lines, /这一轮可能用到机器上的知识 MCP/);
 });
 

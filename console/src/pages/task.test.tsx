@@ -153,7 +153,7 @@ test.each([['unknown', 1], ['none', 0]] as const)('a task whose machine is out o
   expect(screen.queryAllByRole('button', { name: '中断' })).toHaveLength(live);
   expect(runStreams()).toHaveLength(live);
   if (live) expect(runStreams()[0]!.url).toBe('/api/stream?runs=run');
-  else expect(screen.getByText('还没有执行记录，插话会在下一次执行时送达。')).toBeInTheDocument();
+  else expect(screen.getByText('暂无执行记录，追加指令将在下一轮执行时送达。')).toBeInTheDocument();
 });
 
 test('a stopped task still offers "继续", and a running one offers neither that nor abandon', async () => {
@@ -172,22 +172,22 @@ test('a stopped task still offers "继续", and a running one offers neither tha
 
 test('historical read failure states its cause and never shows an empty live site', async () => {
   open('#/task/task', site({ task: aTask({ state: 'held' }), runs: [ended()], events: { run: { events: [], loaded: false, reason: '原始文件不存在' } } }));
-  expect(await screen.findByText('历史现场未加载：原始文件不存在')).toBeInTheDocument();
+  expect(await screen.findByText('历史执行日志未加载：原始文件不存在')).toBeInTheDocument();
   expect(runStreams(), '已结束的 Run 不开流').toHaveLength(0);
 });
 
 test('task insertion is read-only while pending and failure preserves the draft', async () => {
   const gate = deferred();
   const { user, calls } = open('#/task/task', site({ on: (call) => (call.path.endsWith('/inputs') ? gate.promise : undefined) }));
-  const box = await screen.findByRole('textbox', { name: '插话' });
+  const box = await screen.findByRole('textbox', { name: '追加指令' });
   await user.type(box, '保留的插话');
-  await user.click(screen.getByRole('button', { name: '插话' }));
+  await user.click(screen.getByRole('button', { name: '追加指令' }));
   expect(box).toHaveAttribute('readonly');
   expect(screen.getByRole('button', { name: '发送中' })).toBeDisabled();
   await user.click(screen.getByRole('button', { name: '发送中' }));
   expect(calls, '还没回来又发了一次').toHaveLength(1);
   gate.reject(refusal('离线', 503));
-  expect(await screen.findByRole('button', { name: '插话' })).toBeEnabled();
+  expect(await screen.findByRole('button', { name: '追加指令' })).toBeEnabled();
   expect(box).toHaveValue('保留的插话');
   expect(box).not.toHaveAttribute('readonly');
   expect(screen.getByText('离线')).toBeInTheDocument();
@@ -196,9 +196,9 @@ test('task insertion is read-only while pending and failure preserves the draft'
 test('successful task insertion clears only the submitted draft', async () => {
   const gate = deferred();
   const { user, calls } = open('#/task/task', site({ on: (call) => (call.path.endsWith('/inputs') ? gate.promise : undefined) }));
-  const box = await screen.findByRole('textbox', { name: '插话' });
+  const box = await screen.findByRole('textbox', { name: '追加指令' });
   await user.type(box, '已发送');
-  await user.click(screen.getByRole('button', { name: '插话' }));
+  await user.click(screen.getByRole('button', { name: '追加指令' }));
   expect(box).toHaveAttribute('readonly');
   fireEvent.change(box, { target: { value: '请求期间不可变' } });
   expect(box).toHaveValue('已发送');
@@ -210,7 +210,7 @@ test('successful task insertion clears only the submitted draft', async () => {
 
 test('Enter sends an interjection, Shift+Enter is a new line in it', async () => {
   const { user, calls } = open('#/task/task', site());
-  const box = await screen.findByRole('textbox', { name: '插话' });
+  const box = await screen.findByRole('textbox', { name: '追加指令' });
   await user.type(box, '第一行{Shift>}{Enter}{/Shift}第二行{Enter}');
   await waitFor(() => expect(calls).toHaveLength(1));
   expect(calls[0]!.body).toEqual({ text: '第一行\n第二行' });
@@ -270,7 +270,7 @@ test('a task with a release package offers "上线", asks once more naming what 
   expect(screen.getByText(/要上线 tycho 1\.2\.0 吗？（sha256 aaaaaaaaaaaa…）/)).toBeInTheDocument();
   expect(screen.getByText(/服务会先让负责人把手头这一回合做完再停；起不来会自己退回上一版。/)).toBeInTheDocument();
   expect(calls, '确认之前不发').toEqual([]);
-  await user.click(screen.getByRole('button', { name: '先不上' }));
+  await user.click(screen.getByRole('button', { name: '取消' }));
   expect(screen.queryByText(/要上线 tycho 1\.2\.0 吗/)).toBeNull();
 
   await user.click(screen.getByRole('button', { name: '上线' }));
@@ -483,7 +483,7 @@ test('the source facts are read from the service projection, not from a shape co
   await loaded();
   const where = screen.getByText('任务详情').closest('details')!;
   expect(within(where).getByText('h1 上的 /work/old')).toBeInTheDocument();
-  expect(within(where).getByText('这一项在项目里改过了：现在是 h1 上的 /work/new，下一轮仍使用这件活选定时的来源；要使用现在的配置，需要改派这件活。')).toBeInTheDocument();
+  expect(within(where).getByText('该来源已在项目设置中变更：现为 h1 上的 /work/new，下一轮仍沿用任务创建时绑定的来源；如需切换为新配置，请重新派发任务。')).toBeInTheDocument();
 });
 
 test('a source the project has changed is said, with what stands there now', async () => {
@@ -492,7 +492,7 @@ test('a source the project has changed is said, with what stands there now', asy
   await loaded();
   const where = screen.getByText('任务详情').closest('details')!;
   expect(within(where).getByText('仓库 https://example.com/old.git')).toBeInTheDocument();
-  expect(within(where).getByText('这一项在项目里改过了：现在是 仓库 https://example.com/app.git，下一轮仍使用这件活选定时的来源；要使用现在的配置，需要改派这件活。')).toBeInTheDocument();
+  expect(within(where).getByText('该来源已在项目设置中变更：现为 仓库 https://example.com/app.git，下一轮仍沿用任务创建时绑定的来源；如需切换为新配置，请重新派发任务。')).toBeInTheDocument();
 });
 
 test('a pinned source the project no longer has is said as deleted', async () => {
@@ -502,7 +502,7 @@ test('a pinned source the project no longer has is said as deleted', async () =>
   )));
   await loaded();
   const where = screen.getByText('任务详情').closest('details')!;
-  expect(within(where).getByText('来源已删除：这件活在改到别的来源之前不会开工。')).toBeInTheDocument();
+  expect(within(where).getByText('绑定的来源已删除：在重新指定来源之前，该任务不会继续执行。')).toBeInTheDocument();
 });
 
 test('a task of a project with no source says its rounds work in an empty directory', async () => {
@@ -514,7 +514,7 @@ test('a task of a project with no source says its rounds work in an empty direct
   const where = screen.getByText('任务详情').closest('details')!;
   expect(within(where).getByText('没有配代码来源。')).toBeInTheDocument();
   // 这一轮有没有代码，看的是这一轮自己的快照，不是这件活现在钉在哪儿。
-  expect(await within(where).findByText('这一轮在空的任务目录里干活。')).toBeInTheDocument();
+  expect(await within(where).findByText('本轮在空白工作目录中执行。')).toBeInTheDocument();
   expect(within(where).queryByText(/^仓库 /)).toBeNull();
 });
 
@@ -534,7 +534,7 @@ test('each round says the source it used, apart from the source the work is pinn
   await loaded();
   const where = screen.getByText('任务详情').closest('details')!;
   // 这件活钉着项目里那个仓库。
-  expect(await within(where).findByText('这件活选定的来源')).toBeInTheDocument();
+  expect(await within(where).findByText('当前任务绑定的代码来源')).toBeInTheDocument();
   expect(within(where).getByText('仓库 https://example.com/app.git')).toBeInTheDocument();
   // 最新一轮的快照说它用的是那台机器上的文件夹，不是这件活现在钉的仓库。
   expect(await within(where).findByText('h1 上的 /work/app')).toBeInTheDocument();
@@ -554,7 +554,7 @@ test('a round from before code sources says its snapshot kept a bundle, not a so
   await loaded();
   const where = screen.getByText('任务详情').closest('details')!;
   expect(await within(where).findByText('这一轮的快照里没有记来源，只有代码包：它是代码来源之前的一轮。')).toBeInTheDocument();
-  expect(within(where).queryByText('这一轮在空的任务目录里干活。')).toBeNull();
+  expect(within(where).queryByText('本轮在空白工作目录中执行。')).toBeNull();
 });
 
 test('a round whose receipt names a pull request links to it', async () => {
@@ -664,7 +664,7 @@ test('an abandoned task offers no composer', async () => {
   open('#/task/task', site({ task: aTask({ state: 'abandoned' }), runs: [ended()] }));
   await loaded();
   // The box is drawn, or not, in the same draw as the title.
-  expect(screen.queryByRole('textbox', { name: '插话' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('textbox', { name: '追加指令' })).not.toBeInTheDocument();
   expect(screen.queryByRole('textbox', { name: '继续发送指令' })).not.toBeInTheDocument();
 });
 
@@ -901,7 +901,7 @@ test('a report shows how the round ended and what it handed back, or why there i
   expect(within(first).getByText(/^后续预约：.* · 复查$/)).toBeInTheDocument();
   expect(report(1).textContent).toMatch(/^汇报失败.*回执格式不对$/);
   expect(report(2).textContent).toMatch(/^汇报已中断.*被中断了$/);
-  expect(report(3).textContent, '不是最后一轮，不拿任务现在的原因充数').toMatch(/^汇报执行丢失.*本轮没有可用回执，保留现场供核对。$/);
+  expect(report(3).textContent, '不是最后一轮，不拿任务现在的原因充数').toMatch(/^汇报执行丢失.*本轮未收到结构化回执，已保留执行日志供核对。$/);
   expect(report(4).textContent).toMatch(/^汇报执行丢失.*连续 3 次执行都丢失$/);
   // The detail column gathers what every round handed back.
   expect(within(screen.getByText('任务详情').closest('details')!).getByText('abc123')).toBeInTheDocument();
@@ -951,8 +951,8 @@ test('an interjection says what became of it: void, waiting, bound, or bound to 
   }));
   await screen.findByText('作废的话');
   const label = (text: string): string => screen.getByText(text).parentElement!.querySelector('time')!.textContent!;
-  expect(label('作废的话')).toMatch(/ · 插话已作废$/);
-  expect(label('排着的话')).toMatch(/ · 等待下一次 Run$/);
+  expect(label('作废的话')).toMatch(/ · 追加指令已作废$/);
+  expect(label('排着的话')).toMatch(/ · 等待下一轮执行$/);
   expect(label('送到的话')).toMatch(/ · 已绑定到第 1 轮$/);
   expect(label('不知道的话')).toMatch(/ · 是否执行未确认，不会自动重发$/);
 });
@@ -1018,13 +1018,13 @@ test('a hole that cannot be read is said, and goes away once it is filled', asyn
     await screen.findByText('开头');
     down = true;
     await emit({ run_id: 'run', index: 2, event: record[2]! });
-    expect(await screen.findByText('现场读取失败，重试中')).toBeInTheDocument();
+    expect(await screen.findByText('执行日志读取失败，正在重试')).toBeInTheDocument();
     expect(screen.queryByText(/结尾/)).not.toBeInTheDocument();
     down = false;
     written = 3;
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     expect(await screen.findByText('开头，中间，结尾')).toBeInTheDocument();
-    expect(screen.queryByText('现场读取失败，重试中')).not.toBeInTheDocument();
+    expect(screen.queryByText('执行日志读取失败，正在重试')).not.toBeInTheDocument();
   } finally {
     vi.useRealTimers();
   }
@@ -1037,13 +1037,13 @@ test('a broken stream is said, and the site is read again when the browser has c
   await screen.findByText('断线之前');
   const before = eventReads(reads);
   await act(async () => { runStreams()[0]!.fail(); });
-  expect(screen.getByText('现场连接已断开，重连后重新读取记录')).toBeInTheDocument();
+  expect(screen.getByText('实时日志连接已断开，重连后将自动续读')).toBeInTheDocument();
   record = [...record, { kind: 'tool.start', id: 'x', category: 'run', name: '断线期间的命令', title: '断线期间的命令' }];
   // Nobody closed it: the browser connects it again by itself.
   await pass(FakeEventSource.RECONNECT_MS);
   expect(await screen.findByText('断线期间的命令')).toBeInTheDocument();
   expect(runStreams(), '页面不自己再开一条').toHaveLength(1);
-  expect(screen.queryByText('现场连接已断开，重连后重新读取记录')).not.toBeInTheDocument();
+  expect(screen.queryByText('实时日志连接已断开，重连后将自动续读')).not.toBeInTheDocument();
   expect(eventReads(reads)).toBe(before + 1);
 });
 
@@ -1052,11 +1052,11 @@ test('a first read of the site that fails is said and tried again', async () => 
   try {
     let down = true;
     open('#/task/task', site({ runs: [aRun({ state: 'running' })], events: { run: () => { if (down) throw refusal('断线', 503); return { events: [{ kind: 'text', text: '读到了' }], first_index: 0, loaded: true }; } } }));
-    expect(await screen.findByText('现场读取失败，重试中')).toBeInTheDocument();
+    expect(await screen.findByText('执行日志读取失败，正在重试')).toBeInTheDocument();
     down = false;
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     expect(await screen.findByText('读到了')).toBeInTheDocument();
-    expect(screen.queryByText('现场读取失败，重试中')).not.toBeInTheDocument();
+    expect(screen.queryByText('执行日志读取失败，正在重试')).not.toBeInTheDocument();
   } finally {
     vi.useRealTimers();
   }
@@ -1075,12 +1075,12 @@ const TWO_ROUNDS: Site = {
   ],
 };
 
-test('picking a round in the Run history shows that round alone, and "全部现场" brings them all back', async () => {
+test('picking a round in the Run history shows that round alone, and "执行记录" brings them all back', async () => {
   const { user } = open('#/task/task', site(TWO_ROUNDS));
   await screen.findByText('第二轮的话');
   expect(screen.getByText('第一轮的话')).toBeInTheDocument();
   expect(runStreams().map((source) => source.url), '只有没结束的那一轮开流').toEqual(['/api/stream?runs=r2']);
-  const all = screen.getByRole('button', { name: '全部现场' });
+  const all = screen.getByRole('button', { name: '全部运行日志' });
   const first = screen.getByRole('button', { name: /^第 1 轮 · 完成/ });
   const second = screen.getByRole('button', { name: /^第 2 轮 · 执行中/ });
   expect([all.getAttribute('aria-pressed'), first.getAttribute('aria-current'), second.getAttribute('aria-current')]).toEqual(['true', 'false', 'false']);
@@ -1092,7 +1092,7 @@ test('picking a round in the Run history shows that round alone, and "全部现�
   expect(screen.getByRole('heading', { name: '派发说明 · 第 1 轮' })).toBeInTheDocument();
   expect(screen.getAllByRole('heading', { name: '汇报' })).toHaveLength(1);
   expect(screen.queryByText('给第二轮的话')).not.toBeInTheDocument();
-  expect(screen.getByText('还没送的话'), '还没绑定的插话哪一轮都看得到').toBeInTheDocument();
+  expect(screen.getByText('还没送的话'), '还没关联的追加指令哪一轮都看得到').toBeInTheDocument();
   expect([all.getAttribute('aria-pressed'), first.getAttribute('aria-current'), second.getAttribute('aria-current')]).toEqual(['false', 'true', 'false']);
   expect(runStreams().map((source) => source.closed), '换了一轮，旧的流要关掉；已结束的不开新的').toEqual([true]);
 
@@ -1128,14 +1128,14 @@ test('the trace drawer says why the round started, and closes by its button or E
   const { user, reads } = open('#/task/task', site({ runs: [aRun({ state: 'running' })], on: (call) => (call.path.endsWith('/trace') ? gate.promise : undefined) }));
   await loaded();
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: '为什么开始这一轮' }));
-  const drawer = await screen.findByRole('dialog', { name: '第 1 轮为什么开始' });
+  await user.click(screen.getByRole('button', { name: '本轮触发原因' }));
+  const drawer = await screen.findByRole('dialog', { name: '第 1 轮触发原因' });
   expect(within(drawer).getByText('正在读取…')).toBeInTheDocument();
   expect(reads).toContain('/api/runs/run/trace');
   gate.resolve(TRACE);
   expect(await within(drawer).findByText('负责人处理消息时派发')).toBeInTheDocument();
   expect(within(drawer).queryByText('正在读取…')).not.toBeInTheDocument();
-  for (const heading of ['触发', '绑定的插话', '沿用的执行器会话', '派发时的条件']) expect(within(drawer).getByRole('heading', { name: heading })).toBeInTheDocument();
+  for (const heading of ['触发', '关联的追加指令', '沿用的执行器会话', '派发时的条件']) expect(within(drawer).getByRole('heading', { name: heading })).toBeInTheDocument();
   expect(within(drawer).getByText('这个').tagName).toBe('STRONG');
   expect(within(drawer).getByText(/ · router · task\.queue$/)).toBeInTheDocument();
   expect(within(drawer).getByText('顺便看下日志')).toBeInTheDocument();
@@ -1148,7 +1148,7 @@ test('the trace drawer says why the round started, and closes by its button or E
   await user.click(within(drawer).getByRole('button', { name: '关闭' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
-  await user.click(screen.getByRole('button', { name: '为什么开始这一轮' }));
+  await user.click(screen.getByRole('button', { name: '本轮触发原因' }));
   await screen.findByRole('dialog');
   await user.keyboard('{Escape}');
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
@@ -1168,9 +1168,9 @@ test('a committed tool call is visible even when the model reply was interrupted
     } : undefined,
   }));
   await loaded();
-  await user.click(screen.getByRole('button', { name: '为什么开始这一轮' }));
+  await user.click(screen.getByRole('button', { name: '本轮触发原因' }));
   const drawer = await screen.findByRole('dialog');
-  expect(await within(drawer).findByText('账本已提交操作。')).toBeVisible();
+  expect(await within(drawer).findByText('系统已提交变更。')).toBeVisible();
   expect(within(drawer).getByText('负责人是否收到结果未知。')).toBeVisible();
   await user.click(within(drawer).getByText('查看工具输入与结果'));
   expect(within(drawer).getByText(/QL 验证/)).toBeVisible();
@@ -1184,11 +1184,11 @@ test('a trace with nothing recorded says so, part by part' , async () => {
     on: (call) => (call.path.endsWith('/trace') ? { trigger: { label: '定时唤醒' }, inputs: [], session_ref: 'sess-9', task_revision: 2, changes: [] } : undefined),
   }));
   await loaded();
-  await user.click(screen.getByRole('button', { name: '为什么开始这一轮' }));
+  await user.click(screen.getByRole('button', { name: '本轮触发原因' }));
   const drawer = await screen.findByRole('dialog');
   expect(await within(drawer).findByText('定时唤醒')).toBeInTheDocument();
-  expect(within(drawer).getByText('账本里未找到可核实的触发记录')).toBeInTheDocument();
-  expect(within(drawer).getByText('没有绑定的插话')).toBeInTheDocument();
+  expect(within(drawer).getByText('未找到可核实的触发记录')).toBeInTheDocument();
+  expect(within(drawer).getByText('无关联的追加指令')).toBeInTheDocument();
   expect(within(drawer).getByText('sess-9')).toBeInTheDocument();
   expect(within(drawer).getByText('这轮没有记录派发条件，无法还原')).toBeInTheDocument();
 });
@@ -1196,7 +1196,7 @@ test('a trace with nothing recorded says so, part by part' , async () => {
 test('a trace that cannot be read shows why in the drawer', async () => {
   const { user } = open('#/task/task', site({ runs: [aRun({ state: 'running' })], on: (call) => { if (call.path.endsWith('/trace')) throw refusal('Run 不存在：run', 400); return undefined; } }));
   await loaded();
-  await user.click(screen.getByRole('button', { name: '为什么开始这一轮' }));
+  await user.click(screen.getByRole('button', { name: '本轮触发原因' }));
   const drawer = await screen.findByRole('dialog');
   expect(await within(drawer).findByText('Run 不存在：run')).toBeInTheDocument();
   expect(within(drawer).queryByText('正在读取…')).not.toBeInTheDocument();
@@ -1211,7 +1211,7 @@ test('a trace that answers after its drawer was closed, or for another round, is
   } }));
   await screen.findByText('第二轮的话');
   // With every round in view, the trace is the latest round's.
-  await user.click(screen.getByRole('button', { name: '为什么开始这一轮' }));
+  await user.click(screen.getByRole('button', { name: '本轮触发原因' }));
   await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '关闭' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   await act(async () => { gates.r2!.resolve({ ...TRACE, trigger: { label: '第二轮的触发' } }); });
@@ -1222,8 +1222,8 @@ test('a trace that answers after its drawer was closed, or for another round, is
 
   await user.click(screen.getByRole('button', { name: /^第 1 轮/ }));
   await screen.findByText('第一轮的话');
-  await user.click(screen.getByRole('button', { name: '为什么开始这一轮' }));
-  const drawer = await screen.findByRole('dialog', { name: '第 1 轮为什么开始' });
+  await user.click(screen.getByRole('button', { name: '本轮触发原因' }));
+  const drawer = await screen.findByRole('dialog', { name: '第 1 轮触发原因' });
   await act(async () => { gates.r1!.resolve({ ...TRACE, trigger: { label: '第一轮的触发' } }); });
   expect(await within(drawer).findByText('第一轮的触发'), '选了哪一轮就追溯哪一轮').toBeInTheDocument();
 });
@@ -1241,9 +1241,9 @@ test('a round that starts by itself while a trace is on its way shuts the drawer
   };
   const { user } = open('#/task/task', site(task));
   await loaded();
-  const trigger = screen.getByRole('button', { name: '为什么开始这一轮' });
+  const trigger = screen.getByRole('button', { name: '本轮触发原因' });
   await user.click(trigger);
-  expect(within(await screen.findByRole('dialog', { name: '第 1 轮为什么开始' })).getByText('正在读取…')).toBeInTheDocument();
+  expect(within(await screen.findByRole('dialog', { name: '第 1 轮触发原因' })).getByText('正在读取…')).toBeInTheDocument();
 
   // The machine is judged gone and the task goes on by itself: a second round.
   task.task = aTask({ state: 'running' });
@@ -1258,7 +1258,7 @@ test('a round that starts by itself while a trace is on its way shuts the drawer
   expect(screen.queryByRole('dialog'), '上一轮迟到的答复把抽屉又打开了').not.toBeInTheDocument();
 
   await user.click(trigger);
-  const drawer = await screen.findByRole('dialog', { name: '第 2 轮为什么开始' });
+  const drawer = await screen.findByRole('dialog', { name: '第 2 轮触发原因' });
   expect(within(drawer).getByText('正在读取…')).toBeInTheDocument();
   expect(within(drawer).queryByText('第一轮的触发'), '上一轮的答复出现在这一轮的抽屉里').not.toBeInTheDocument();
   await act(async () => { gates.r2!.resolve({ ...TRACE, trigger: { label: '第二轮的触发' } }); });
@@ -1268,7 +1268,7 @@ test('a round that starts by itself while a trace is on its way shuts the drawer
 test('when the trace drawer shuts, by its button or by Escape, the focus is back on the button that opened it', async () => {
   const { user } = open('#/task/task', site({ runs: [aRun({ state: 'running' })], on: (call) => (call.path.endsWith('/trace') ? TRACE : undefined) }));
   await loaded();
-  const trigger = screen.getByRole('button', { name: '为什么开始这一轮' });
+  const trigger = screen.getByRole('button', { name: '本轮触发原因' });
   for (const shut of [() => user.keyboard('{Escape}'), () => user.click(screen.getByRole('button', { name: '关闭' }))]) {
     await user.click(trigger);
     const drawer = await screen.findByRole('dialog');
@@ -1374,7 +1374,7 @@ test('on a wide page the details stand open beside the site, with what the round
   expect(within(tech).getByText('这一轮的修订')).toBeInTheDocument();
   expect(within(tech).getByText('1')).toBeInTheDocument();
   expect(within(details).getByText('sess-1')).toBeInTheDocument();
-  expect(within(details).getByText('在实例上 claude --resume sess-1 查看。人工操作后，请通过插话说明现场变化。')).toBeInTheDocument();
+  expect(within(details).getByText('可在实例上运行 claude --resume sess-1 查看。人工介入后，请通过“追加指令”告知进展。')).toBeInTheDocument();
   expect(within(details).getByText('暂无产物')).toBeInTheDocument();
 });
 
@@ -1394,7 +1394,7 @@ test('the detail column follows the window as it widens and narrows', async () =
 test('how to look at the native session depends on whether the task is stopped and on the executor', async () => {
   const codex = open('#/task/task', site({ ...DETAILED, runs: [ended({ session_ref: 'sess-2', executor: 'codex' })] }));
   await loaded();
-  expect(screen.getByText('在实例上 codex exec resume sess-2 查看。人工操作后，请通过插话说明现场变化。')).toBeInTheDocument();
+  expect(screen.getByText('可在实例上运行 codex exec resume sess-2 查看。人工介入后，请通过“追加指令”告知进展。')).toBeInTheDocument();
   codex.unmount();
 
   const custom = open('#/task/task', site({ ...DETAILED, runs: [ended({ session_ref: 'sess-x', executor: 'custom-exec' })] }));
@@ -1404,7 +1404,7 @@ test('how to look at the native session depends on whether the task is stopped a
 
   open('#/task/task', site({ task: aTask({ state: 'running' }), runs: [aRun({ state: 'running', session_ref: 'sess-3' })] }));
   await loaded();
-  expect(screen.getByText('执行期间请在这里查看现场。')).toBeInTheDocument();
+  expect(screen.getByText('执行期间可在此实时查看运行日志。')).toBeInTheDocument();
   expect(screen.queryByText(/claude --resume/)).not.toBeInTheDocument();
 });
 
@@ -1428,9 +1428,9 @@ test('a round the quota ended reads as that, says where the Task goes from here,
   }));
   await loaded();
   await waitFor(() => expect(screen.getAllByRole('heading', { name: '汇报' })).toHaveLength(1));
-  expect(report(0).textContent).toMatch(/^汇报额度用完.*账号 cluster-claude 的额度用完，它歇到 \d\d-\d\d 06:40。任务已回到队列：额度恢复后，或换到项目里别的登录上，自动接续$/);
+  expect(report(0).textContent).toMatch(/^汇报额度用完.*账号 cluster-claude 额度耗尽，冷却至 \d\d-\d\d 06:40。任务已回到队列：额度恢复或切至项目内其他可用账号后自动继续$/);
   expect(report(0).textContent).not.toMatch(/失败|丢失|需要你/);
-  const history = screen.getByText('执行记录').closest('section')!;
+  const history = screen.getByRole('heading', { name: '执行记录' }).closest('section')!;
   expect(within(history).getByRole('button', { name: /第 1 轮/ })).toHaveTextContent('第 1 轮 · 额度用完 · 账号 cluster-claude');
   expect(within(history).getByRole('button', { name: /第 2 轮/ })).toHaveTextContent('第 2 轮 · 执行中 · 账号 cluster-codex');
   // What was handed to the round the quota cut short may or may not have been acted on.
@@ -1454,7 +1454,7 @@ test('a long site offers the way to its end and to leave the events out', async 
   const scrolled = vi.mocked(Element.prototype.scrollIntoView);
   const { user } = open('#/task/task', site({ runs: [aRun({ state: 'running' })], events: { run: { events, first_index: 0, loaded: true } } }));
   await screen.findByText('命令0');
-  expect(screen.getByText(/这段现场有 31 条过程记录/)).toBeInTheDocument();
+  expect(screen.getByText(/本轮共有 31 条过程记录/)).toBeInTheDocument();
   const only = screen.getByRole('button', { name: '只看汇报' });
   expect(only).toHaveAttribute('aria-pressed', 'false');
   await user.click(only);
@@ -1499,7 +1499,7 @@ test('a round that ran on the substitute content says which tier it came from', 
     snapshots: { run: { snapshot: { brief: '派发', tier: 'operate', tier_from: 'execute', tier_source: 'default', role: PRESET_ROLES.find((role) => role.id === 'verify')! } } },
   }));
   const where = await details();
-  expect(await within(where).findByText('账号 t1 · h1 · 操作档（这个登录没填，用的执行档内容）')).toBeInTheDocument();
+  expect(await within(where).findByText('账号 t1 · h1 · 操作档（该账号未配置，当前沿用执行档配置）')).toBeInTheDocument();
 });
 
 test('a review says its tier follows the round it reviews', async () => {
@@ -1715,7 +1715,7 @@ test('a task that needs a review says why it cannot be accepted, and the owner m
   await loaded();
   expect(screen.getByText(NEEDS_PASS_TEXT)).toBeInTheDocument();
   expect(button('验收通过'), '服务会拒的验收不给按').toBeNull();
-  expect(screen.queryByRole('link', { name: '检查可用登录' })).toBeNull();
+  expect(screen.queryByRole('link', { name: '检查可用账号' })).toBeNull();
   const trigger = screen.getByRole('button', { name: '不经审阅验收' });
   expect(trigger).toBeEnabled();
   await user.click(trigger);
@@ -1842,7 +1842,7 @@ test('a knowledge task sits under 知识, not a project, and says what it works 
   await loaded();
   const crumbs = screen.getByRole('navigation', { name: '所在位置' });
   expect(within(crumbs).getByRole('link', { name: '知识' })).toHaveAttribute('href', '#/knowledge');
-  expect(screen.getByRole('link', { name: '把关一份知识提议' })).toHaveAttribute('href', '#/knowledge/proposals/kp1');
+  expect(screen.getByRole('link', { name: '复核一份知识提案' })).toHaveAttribute('href', '#/knowledge/proposals/kp1');
   expect(await screen.findByText('不属于任何项目。来自项目 试跑；材料涉及项目 试跑、乙，只派到它们都允许的机器')).toBeInTheDocument();
 });
 
@@ -1874,7 +1874,7 @@ test('the page shows the Router’s preference, its reason, and which group plac
   expect(screen.getByText('优先名单')).toBeInTheDocument();
   expect(screen.getByText('账号 a、账号 b')).toBeInTheDocument();
   expect(screen.getByText('理由：审阅要交叉')).toBeInTheDocument();
-  expect(screen.getByText('挑法：审阅分散')).toBeInTheDocument();
+  expect(screen.getByText('分配方式：审阅分散')).toBeInTheDocument();
 });
 
 // docs/design/console.md, 数据怎么保持新: a round that is over and was read whole never changes
@@ -2104,7 +2104,7 @@ test('State A (in_review): renders calm banner with live review link and collaps
   expect(within(region).getByText('审阅状态：执行中')).toBeInTheDocument();
   expect(within(region).getByRole('link', { name: '查看审阅任务' })).toHaveAttribute('href', '#/task/rev-live');
   expect(within(region).queryByText(NEEDS_PASS_TEXT)).toBeNull();
-  expect(within(region).queryByRole('link', { name: '检查可用登录' })).toBeNull();
+  expect(within(region).queryByRole('link', { name: '检查可用账号' })).toBeNull();
 
   // Manual overrides are tucked inside collapsed details.
   const detailsEl = within(region).getByText('需要提前介入？').closest('details')!;
@@ -2128,7 +2128,7 @@ test('State B (review_held): renders amber banner with stop reason and primary l
   const region = screen.getByRole('region', { name: '独立审阅已停住' });
   expect(within(region).getByText('没有可用登录')).toBeInTheDocument();
   expect(within(region).getByRole('link', { name: '前往处理审阅任务' })).toHaveAttribute('href', '#/task/rev-stuck');
-  expect(within(region).getByRole('link', { name: '检查可用登录' })).toHaveAttribute('href', '#/accounts');
+  expect(within(region).getByRole('link', { name: '检查可用账号' })).toHaveAttribute('href', '#/accounts');
 });
 
 test('universal 放弃 is reachable on queued, waiting_timer, draft, waiting_person and ready; queued/waiting_timer also expose 暂停', async () => {
@@ -2178,7 +2178,7 @@ test('AutomationNotice shows Router quota rest time and router_busy handoff stat
     automation: { router_busy: true, resting_until: future, active_review_id: null, active_review_state: null },
   }));
   await loaded();
-  expect(screen.getByText(/负责人额度歇息中/)).toBeInTheDocument();
+  expect(screen.getByText(/负责人额度冷却中/)).toBeInTheDocument();
   expect(screen.getByText('负责人正在自动处理下一步…')).toBeInTheDocument();
 });
 
@@ -2203,7 +2203,7 @@ test('TaskComposer is hidden on waiting_person, abandoned, and ended review/know
   for (const state of ['waiting_person', 'abandoned'] as const) {
     const app = open('#/task/task', site({ task: aTask({ state }), runs: [ended()] }));
     await loaded();
-    expect(screen.queryByRole('textbox', { name: '插话' })).toBeNull();
+    expect(screen.queryByRole('textbox', { name: '追加指令' })).toBeNull();
     expect(screen.queryByRole('textbox', { name: '继续发送指令' })).toBeNull();
     app.unmount();
   }
@@ -2213,7 +2213,7 @@ test('TaskComposer is hidden on waiting_person, abandoned, and ended review/know
     knowledge: { kind: 'curation', entries: ['k1'], source_project_id: null, projects: [] },
   }));
   await loaded();
-  expect(screen.queryByRole('textbox', { name: '插话' })).toBeNull();
+  expect(screen.queryByRole('textbox', { name: '追加指令' })).toBeNull();
   expect(screen.queryByRole('textbox', { name: '继续发送指令' })).toBeNull();
   endedKnowledge.unmount();
 
@@ -2231,7 +2231,7 @@ test('TaskComposer is hidden on waiting_person, abandoned, and ended review/know
     },
   }));
   await loaded();
-  expect(screen.queryByRole('textbox', { name: '插话' })).toBeNull();
+  expect(screen.queryByRole('textbox', { name: '追加指令' })).toBeNull();
   expect(screen.queryByRole('textbox', { name: '继续发送指令' })).toBeNull();
   endedReview.unmount();
 
@@ -2424,7 +2424,7 @@ test('queued input card supports inline edit (PATCH), withdraw (DELETE), and imm
     body: { text: '先修单测，样式延后' },
   }));
 
-  await user.click(within(region).getByRole('button', { name: '立刻中断插话' }));
+  await user.click(within(region).getByRole('button', { name: '中断并立即发送' }));
   await waitFor(() => expect(calls).toContainEqual({
     path: '/api/tasks/task/interrupt',
     method: 'POST',

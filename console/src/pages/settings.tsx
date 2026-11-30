@@ -72,6 +72,8 @@ const RELEASE_GROUP = '上线'; // i18n-ignore
 const IM_CHANNELS = '消息通道'; // i18n-ignore
 const LEGACY_WECOM = '企业微信'; // i18n-ignore
 const LEGACY_WEIXIN = '微信'; // i18n-ignore
+const GATEWAY_GROUP = '远程网关'; // i18n-ignore
+const LEGACY_GATEWAY = '门牌'; // i18n-ignore
 const GROUP_LABEL_KEYS: Record<string, string> = {
   '执行': 'set.group.runs', // i18n-ignore
   '账号': 'set.group.accounts', // i18n-ignore
@@ -83,6 +85,7 @@ const GROUP_LABEL_KEYS: Record<string, string> = {
   '服务': 'set.group.service', // i18n-ignore
   '上线': 'set.group.release', // i18n-ignore
   '门牌': 'set.group.gateway', // i18n-ignore
+  '远程网关': 'set.group.gateway', // i18n-ignore
   '备份': 'set.group.backup', // i18n-ignore
   '保留': 'set.group.retention', // i18n-ignore
   '知识': 'set.group.knowledge', // i18n-ignore
@@ -751,14 +754,17 @@ export function SettingsPage() {
   const groups = data ? [...new Set(data.settings.map(({ group }) => group)), DEPLOYMENT] : [];
   const marked = entries.find(({ key }) => key === place)?.key;
   const legacyImPlace = imGroup !== null && (place === LEGACY_WECOM || place === LEGACY_WEIXIN || place === IM_CHANNELS);
+  const legacyGatewayPlace = place === LEGACY_GATEWAY && groups.includes(GATEWAY_GROUP);
   const current = entries.find(({ key }) => key === marked)?.group
     ?? (place === GITHUB
       ? GITHUB
       : legacyImPlace
         ? imGroup
-        : place !== undefined && groups.includes(place)
-          ? place
-          : groups[0] ?? '');
+        : legacyGatewayPlace
+          ? GATEWAY_GROUP
+          : place !== undefined && groups.includes(place)
+            ? place
+            : groups[0] ?? '');
   const reveal = marked ? `${marked}#${picks}` : null;
 
   useEffect(() => () => window.clearTimeout(flash.current), []);

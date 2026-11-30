@@ -229,7 +229,7 @@ test('Knowledge Domain Wiki tab displays vaults, syncs, lints, searches, and app
   await user.click(screen.getByRole('button', { name: '保存可见策略' }));
   expect(await screen.findByText('已更新 Wiki 默认可见策略。')).toBeInTheDocument();
 
-  await user.click(screen.getByRole('button', { name: /修订提议/ }));
+  await user.click(screen.getByRole('button', { name: /修订提案/ }));
   await user.click(screen.getByRole('button', { name: '审批并写入 Git' }));
   expect(await screen.findByText(/已审批提交（99887766）并自动推送到远端仓库/)).toBeInTheDocument();
   expect(calls.some((c) => c.method === 'POST' && c.path === '/api/wiki/proposals/wp1/decide')).toBe(true);
@@ -288,7 +288,7 @@ test('Knowledge Access tab supports token rotation, telemetry, Streamable HTTP s
   const jsonlBox = within(portable).getByLabelText('粘贴或上传 JSONL 文件');
   await user.click(jsonlBox);
   await user.paste('{"type":"header"}');
-  await user.click(within(portable).getByRole('button', { name: '干跑预览' }));
+  await user.click(within(portable).getByRole('button', { name: '模拟预览' }));
   expect(await within(portable).findByText(/将新增 1 条/)).toBeInTheDocument();
   await user.click(within(portable).getByRole('button', { name: '确认导入（1 条新增）' }));
   await waitFor(() => expect(calls.some((c) => c.path === '/api/knowledge/import.jsonl' && (c.body as { dry_run: boolean }).dry_run === false)).toBe(true));
@@ -388,7 +388,7 @@ test('Project Collaboration tab shows authorized Wiki vaults, cross-project refs
   expect(screen.getByText('Q: Is level 10 nullable?')).toBeInTheDocument();
 
   await user.click(screen.getByRole('button', { name: '向其他项目授予只读引用' }));
-  expect(await screen.findByText(/副本传递声明/)).toBeInTheDocument();
+  expect(await screen.findByText(/只读快照说明/)).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: '取消' }));
 
   await user.click(screen.getByRole('button', { name: '回复澄清' }));

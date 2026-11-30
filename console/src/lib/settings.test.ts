@@ -22,7 +22,7 @@ test('a list of logins is typed in order, separated as people do, and sent in th
 });
 
 test('it is shown by the logins’ names, or by what an empty list means', () => {
-  expect(settingShown(item, item.value, logins)).toBe('账号 g2、机器 h1 上的 claude 登录');
+  expect(settingShown(item, item.value, logins)).toBe('账号 g2、机器 h1 上的 claude 账号');
   expect(settingShown(item, [])).toBe('空（你所有的登录都能用）');
 });
 
@@ -30,7 +30,7 @@ test('login names in the setting resolve to current ids and an unknown name is r
   const current = [{ id: '01LOGINUID', name: '账号名字' }];
   expect(settingField(item, ['01LOGINUID'], current)).toBe('账号名字');
   expect(settingValue(item, '账号名字', current)).toEqual(['01LOGINUID']);
-  expect(() => settingValue(item, '不存在', current)).toThrow('没有叫 不存在 的登录');
+  expect(() => settingValue(item, '不存在', current)).toThrow('未找到名为 不存在 的账号');
 });
 
 test('two equal lists are the same value', () => {

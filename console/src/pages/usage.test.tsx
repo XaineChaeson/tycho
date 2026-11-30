@@ -73,8 +73,8 @@ test('each login says what is left and when it was read; only an account the hos
   expect(main).toHaveTextContent(/读于 \d\d:\d\d/);
   expect(within(main).getByRole('button', { name: '刷新' })).toBeEnabled();
   expect(await row('codex 账号')).toHaveTextContent('这个执行器不报额度');
-  await page.user.click(await screen.findByText(/^不提供额度的单机登录/));
-  const own = await row('机器 h1 上的 claude 登录');
+  await page.user.click(await screen.findByText(/^不支持额度探测的本机账号/));
+  const own = await row('机器 h1 上的 claude 账号');
   expect(own).toHaveTextContent('主机问不了');
   expect(within(own).queryByRole('button', { name: '刷新' })).toBeNull();
   // Opening asks for the stale ones once, StrictMode and all.
@@ -124,7 +124,7 @@ test('empty readings explain whether they are being read, can be refreshed, or a
   open('#/usage', service(REPORT, () => empty, empty));
   expect(await row('主账号')).toHaveTextContent('正在读取…');
   expect(await row('未读取')).toHaveTextContent('还没读过，点“刷新”读一次');
-  expect(await row('机器 h1 上的 claude 登录')).toHaveTextContent('主机问不了');
+  expect(await row('机器 h1 上的 claude 账号')).toHaveTextContent('主机问不了');
 });
 
 test('a read that learned nothing says why beside the figures it kept', async () => {
@@ -248,10 +248,10 @@ test('usage page unifies multi-machine Gemini logins, formats DSH gateway balanc
     names: { projects: { p1: '甲项目' }, roles: { implement: '实现' }, logins: { g1: 'DEV-WORKSTATION/gemini', g2: 'kr/gemini' } },
   };
   const page = open('#/usage', service(report, () => quota, quota));
-  const dshRow = await row('机器 DEV-WORKSTATION 上的 dsh 登录');
+  const dshRow = await row('机器 DEV-WORKSTATION 上的 dsh 账号');
   expect(dshRow).toHaveTextContent('官网余额 ¥39.84');
   expect(dshRow).toHaveTextContent('网关 custom_gw 无限额 · 近 30 天已用 $412.08');
-  expect(dshRow).toHaveTextContent('账本用量：24h 54.50M · 7 天 95.70M · 13 轮');
+  expect(dshRow).toHaveTextContent('已记录用量：24h 54.50M · 7 天 95.70M · 13 轮');
 
   const geminiRow = await row('Gemini（2 台机器）');
   expect(geminiRow).toHaveTextContent('DEV-WORKSTATION · kr');
@@ -284,8 +284,8 @@ test('usage page keeps distinct or unverified multi-machine Gemini (agy) account
     ],
   };
   open('#/usage', service(REPORT, () => quota, quota));
-  const rowA = await row('机器 work-box 上的 gemini 登录');
-  const rowB = await row('机器 home-box 上的 gemini 登录');
+  const rowA = await row('机器 work-box 上的 gemini 账号');
+  const rowB = await row('机器 home-box 上的 gemini 账号');
   expect(rowA).toHaveTextContent('5 小时窗口 剩 88%');
   expect(rowB).toHaveTextContent('5 小时窗口 剩 35%');
 });

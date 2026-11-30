@@ -184,7 +184,7 @@ test('timeline initialization retries after failure and then renders live events
     schedule: (fn, delay) => { timers.push({ fn, delay }); return timers.length; }, cancel: () => {},
   });
   await reader.read();
-  expect(statuses.at(-1)).toMatch(/现场读取失败，重试中/);
+  expect(statuses.at(-1)).toMatch(/执行日志读取失败，正在重试/);
   expect(timers[0]?.delay).toBe(1000);
   reader.push(1);
   timers.shift()!.fn();
@@ -264,7 +264,7 @@ test('a catch-up read that fails says so and backs off from 1s to 30s until it w
   await tick();
   const delays: number[] = [];
   for (let round = 0; round < 7; round += 1) {
-    expect(statuses.at(-1)).toBe('现场读取失败，重试中');
+    expect(statuses.at(-1)).toBe('执行日志读取失败，正在重试');
     delays.push(timers[0]!.delay);
     await fire();
   }

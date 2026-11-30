@@ -39,7 +39,7 @@ test('the device drawer lists both entries, how they signed in, login, last-use 
   expect(other).not.toHaveTextContent('这一台');
   expect(other).toHaveTextContent('到期：' + fullTime(OTHER.expires_at));
   expect(within(current).getByRole('button', { name: '注销' })).toBeInTheDocument();
-  expect(within(other).getByRole('button', { name: '让它退出' })).toBeInTheDocument();
+  expect(within(other).getByRole('button', { name: '强制下线' })).toBeInTheDocument();
   expect(p.sheet).not.toHaveTextContent(CURRENT.id);
   expect(p.sheet).not.toHaveTextContent(OTHER.id);
 });
@@ -73,15 +73,15 @@ test('revoking another login requires confirmation, can be cancelled, and refres
     if (call.path === SESSIONS + '/' + OTHER.id + '/revoke') { sessions = [CURRENT]; return { ok: true }; }
     return undefined;
   });
-  await p.user.click(within(device(p.sheet, OTHER.device)).getByRole('button', { name: '让它退出' }));
-  let confirmation = screen.getByRole('alertdialog', { name: '让这台设备退出？' });
+  await p.user.click(within(device(p.sheet, OTHER.device)).getByRole('button', { name: '强制下线' }));
+  let confirmation = screen.getByRole('alertdialog', { name: '强制该设备下线？' });
   expect(confirmation).toHaveTextContent(OTHER.device);
   await pass();
   expect(p.calls).toEqual([]);
   await p.user.click(within(confirmation).getByRole('button', { name: '取消' }));
   expect(screen.queryByRole('alertdialog')).toBeNull();
-  await p.user.click(within(device(p.sheet, OTHER.device)).getByRole('button', { name: '让它退出' }));
-  confirmation = screen.getByRole('alertdialog', { name: '让这台设备退出？' });
+  await p.user.click(within(device(p.sheet, OTHER.device)).getByRole('button', { name: '强制下线' }));
+  confirmation = screen.getByRole('alertdialog', { name: '强制该设备下线？' });
   await p.user.click(within(confirmation).getByRole('button', { name: '确认退出' }));
   await waitFor(() => expect(within(p.sheet).queryByRole('region', { name: OTHER.device })).toBeNull());
   expect(p.calls).toEqual([{ path: SESSIONS + '/' + OTHER.id + '/revoke', method: 'POST', body: {} }]);
@@ -96,7 +96,7 @@ test('all other logins are revoked only after confirmation and this device remai
     return undefined;
   });
   await p.user.click(within(p.sheet).getByRole('button', { name: '全部退出，只留这一台' }));
-  const confirmation = screen.getByRole('alertdialog', { name: '让其他设备全部退出？' });
+  const confirmation = screen.getByRole('alertdialog', { name: '强制其他设备全部下线？' });
   expect(p.calls).toEqual([]);
   await p.user.click(within(confirmation).getByRole('button', { name: '确认退出' }));
   await waitFor(() => expect(within(p.sheet).queryByRole('region', { name: OTHER.device })).toBeNull());
@@ -116,7 +116,7 @@ test('this device signs out through the existing endpoint only after confirmatio
 
 test('a rejected revocation explains why and keeps the device available for another attempt', async () => {
   const p = await drawer((call) => { if (call.method === 'POST' && call.path.startsWith(SESSIONS)) throw refusal('账本不可用', 503); return undefined; });
-  await p.user.click(within(device(p.sheet, OTHER.device)).getByRole('button', { name: '让它退出' }));
+  await p.user.click(within(device(p.sheet, OTHER.device)).getByRole('button', { name: '强制下线' }));
   await p.user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '确认退出' }));
   expect(await within(p.sheet).findByRole('alert')).toHaveTextContent('账本不可用');
   expect(device(p.sheet, OTHER.device)).toBeInTheDocument();
@@ -126,12 +126,12 @@ test('a revocation in flight cannot be sent twice and holds every logout action'
   holdClock();
   const answer = deferred();
   const p = await drawer((call) => call.path === SESSIONS + '/' + OTHER.id + '/revoke' ? answer.promise : undefined);
-  await p.user.click(within(device(p.sheet, OTHER.device)).getByRole('button', { name: '让它退出' }));
+  await p.user.click(within(device(p.sheet, OTHER.device)).getByRole('button', { name: '强制下线' }));
   await p.user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '确认退出' }));
-  expect(within(device(p.sheet, OTHER.device)).getByRole('button', { name: '让它退出' })).toBeDisabled();
+  expect(within(device(p.sheet, OTHER.device)).getByRole('button', { name: '强制下线' })).toBeDisabled();
   expect(within(device(p.sheet, CURRENT.device)).getByRole('button', { name: '注销' })).toBeDisabled();
   expect(within(p.sheet).getByRole('button', { name: '全部退出，只留这一台' })).toBeDisabled();
-  await p.user.click(within(device(p.sheet, OTHER.device)).getByRole('button', { name: '让它退出' }));
+  await p.user.click(within(device(p.sheet, OTHER.device)).getByRole('button', { name: '强制下线' }));
   await pass();
   expect(p.calls).toHaveLength(1);
   answer.resolve({ ok: true });

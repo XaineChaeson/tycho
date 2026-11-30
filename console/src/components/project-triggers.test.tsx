@@ -186,7 +186,7 @@ test('completed one-shot triggers stay out of 运行中, move into 已结束 tab
   const detail = await within(section).findByRole('article', { name: '触发器详情 昨日一次性核验' });
 
   // Clone opens a new trigger sheet prefilled with instruction & empty time
-  await user.click(within(detail).getByRole('button', { name: '复用再建' }));
+  await user.click(within(detail).getByRole('button', { name: '复制新建' }));
   const form = await screen.findByRole('dialog', { name: '新建触发器' });
   expect(within(form).getByRole('textbox', { name: '触发器的名字' })).toHaveValue('昨日一次性核验');
   expect(within(form).getByRole('textbox', { name: '固定指令' })).toHaveValue('只读核查昨日上线');

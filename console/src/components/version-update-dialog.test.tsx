@@ -97,7 +97,7 @@ test('VersionUpdateDialog renders native top-layer dialog with Host, Nodes sync 
   expect(within(nodesRegion).getByText('workstation')).toBeInTheDocument();
   expect(within(nodesRegion).getByText('等待自动同步至 v0.2.29')).toBeInTheDocument();
 
-  const desktopRegion = screen.getByRole('region', { name: '桌面客户端（薄壳外壳）' });
+  const desktopRegion = screen.getByRole('region', { name: '桌面客户端' });
   expect(within(desktopRegion).getByRole('link', { name: 'Windows 便携版' })).toHaveAttribute('href', 'https://gh/win-p.exe');
   expect(within(desktopRegion).getByRole('link', { name: 'macOS Universal' })).toHaveAttribute('href', 'https://gh/mac.dmg');
   expect(within(desktopRegion).getByRole('link', { name: 'Linux AppImage' })).toHaveAttribute('href', 'https://gh/lin.AppImage');
@@ -118,11 +118,11 @@ test('VersionUpdateDialog surfaces Desktop thin-shell upgrade action when runnin
     return undefined;
   });
 
-  expect(await screen.findByText('有新版外壳 v0.2.4')).toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: /一键更新桌面外壳/ }));
+  expect(await screen.findByText('发现新版本 v0.2.4')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: /更新桌面端/ }));
   expect(installSpy).toHaveBeenCalledTimes(1);
 
-  await user.click(screen.getByRole('button', { name: /检查外壳/ }));
+  await user.click(screen.getByRole('button', { name: /检查桌面端更新/ }));
   expect(checkSpy).toHaveBeenCalledTimes(1);
   unmount();
 
@@ -133,6 +133,6 @@ test('VersionUpdateDialog surfaces Desktop thin-shell upgrade action when runnin
     if (call.method === 'GET' && call.path === '/api/machines') return { machines: [] };
     return undefined;
   });
-  expect(await screen.findByText('桌面外壳已是最新')).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: /一键更新桌面外壳/ })).toBeNull();
+  expect(await screen.findByText('桌面端已是最新')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /更新桌面端/ })).toBeNull();
 });

@@ -628,7 +628,7 @@ test("a machine's own login refused by its executor tells the owner where to sig
   f.ledger.enqueueNotification('wecom', 'machine_login_refused', { external_id: 'refused-once', login_id: login.id, login_name: login.name });
   f.ledger.deleteMachineLogin(login.machine, login.executor, USER);
   assert.deepEqual(rendered('machine_login_refused'), [{ target: { chatid: OWNER, chat_type: 1 },
-    body: { msgtype: 'markdown', markdown: { content: `【系统】机器 gpu-1 上的 codex 登录 登录失效了：到那台机器上重新登录这个执行器。机器报告已登录后自动接着派${NO_ADDRESS}` } } }]);
+    body: { msgtype: 'markdown', markdown: { content: `【系统】机器 gpu-1 上的 codex 账号 登录失效了：到那台机器上重新登录这个执行器。机器报告已登录后自动接着派${NO_ADDRESS}` } } }]);
 });
 
 test('a notice about a login expected to run out names the account, the day and the accounts page', (t) => {
@@ -679,7 +679,7 @@ test('a notice about a login names and links the page that login is set up on', 
   const [added, addedOwn, gone, goneOwn, rejected] = said;
   assert.match(added!, /到“账号”页/);
   assert.ok(added!.endsWith('(https://tycho.example/#/accounts)'), added);
-  assert.match(addedOwn!, /机器 gpu-1 上的 codex 登录 .*到“机器”页/);
+  assert.match(addedOwn!, /机器 gpu-1 上的 codex 账号 .*到“机器”页/);
   assert.ok(addedOwn!.endsWith('(https://tycho.example/#/machines)'), addedOwn);
   assert.match(gone!, /到“账号”页/);
   assert.ok(gone!.endsWith('(https://tycho.example/#/accounts)'), gone);

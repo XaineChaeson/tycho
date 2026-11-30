@@ -202,28 +202,28 @@ test('project settings enriches selected login rows and edits per-project dispat
   await user.click(within(article).getByRole('tab', { name: '登录与机器' }));
 
   // Enriched login rows under 只用所选 display executor badge + configured tier tags.
-  const loginsList = await within(article).findByRole('list', { name: '允许的登录' });
+  const loginsList = await within(article).findByRole('list', { name: '允许的账号' });
   const claudeRow = within(loginsList).getByRole('checkbox', { name: '账号 主力 Claude' }).closest('li')!;
   expect(claudeRow).toHaveTextContent('claude');
   expect(claudeRow).toHaveTextContent('执行档');
   expect(claudeRow).toHaveTextContent('决策档');
 
-  // Default mode: 沿用全局默认槽位 shows distinct dsh routes cleanly in preview.
-  const slotSection = within(article).getByRole('region', { name: '试跑 本项目派发槽位' });
-  expect(within(slotSection).getByRole('radio', { name: '沿用全局默认槽位' })).toBeChecked();
+  // Default mode: 沿用全局默认策略 shows distinct dsh routes cleanly in preview.
+  const slotSection = within(article).getByRole('region', { name: '试跑 项目派发策略' });
+  expect(within(slotSection).getByRole('radio', { name: '沿用全局默认策略' })).toBeChecked();
   expect(slotSection).toHaveTextContent('主力 Claude + DSH · lan-gw');
   expect(slotSection).toHaveTextContent('DSH · deepseek-official');
 
-  // Switch to 自定义本项目槽位: renders unified P1/P2/停 matrix filtered to project logins (a3 excluded).
-  await user.click(within(slotSection).getByRole('radio', { name: '自定义本项目槽位' }));
-  const matrix = within(slotSection).getByRole('region', { name: '试跑 本项目派发槽位矩阵' });
+  // Switch to 自定义项目策略: renders unified P1/P2/停 matrix filtered to project logins (a3 excluded).
+  await user.click(within(slotSection).getByRole('radio', { name: '自定义项目策略' }));
+  const matrix = within(slotSection).getByRole('region', { name: '试跑 项目派发策略矩阵' });
   expect(matrix).toHaveTextContent('主力 Claude');
   expect(matrix).toHaveTextContent('DSH · lan-gw');
   expect(matrix).toHaveTextContent('DSH · deepseek-official');
   expect(matrix).not.toHaveTextContent('未选 Gemini');
 
   // Exclude paid deepseek-official on execute tier while keeping lan-gw in P1, then save via PUT /api/projects/p1.
-  const officialGroup = within(matrix).getByRole('group', { name: '执行档 DSH · deepseek-official 槽位' });
+  const officialGroup = within(matrix).getByRole('group', { name: '执行档 DSH · deepseek-official 优先级' });
   await user.click(within(officialGroup).getByRole('button', { name: '把 DSH · deepseek-official 设为 停' }));
   await user.click(within(article).getByRole('button', { name: '保存' }));
 
@@ -243,7 +243,7 @@ test('project settings enriches selected login rows and edits per-project dispat
 
   // Reset back to global default via 恢复全局 and save { dispatch_slots: null }.
   await user.click(within(slotSection).getByRole('button', { name: '恢复全局' }));
-  expect(within(slotSection).getByRole('radio', { name: '沿用全局默认槽位' })).toBeChecked();
+  expect(within(slotSection).getByRole('radio', { name: '沿用全局默认策略' })).toBeChecked();
   await user.click(within(article).getByRole('button', { name: '保存' }));
 
   await waitFor(() => expect(calls).toHaveLength(2));

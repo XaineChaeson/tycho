@@ -18,7 +18,7 @@
 // send a second change over it); and a connection test started twice, one that asks more
 // than one machine shown as several, or one with no machine to ask said as nothing. And what the service has learned of an account not reaching the owner: a
 // resting account or one at its ceiling reading as usable or as a fault, a rest with no time
-// or no reason, usage not shown, "现在就试" missing, sent twice, or leaving the page on the
+// or no reason, usage not shown, "立即恢复" missing, sent twice, or leaving the page on the
 // old state, and a ceiling that cannot be set, read back or cleared. And the window a new
 // account is made in knowing an executor by name instead of drawing what each one declares:
 // the next executor that can be an account, or the next way to obtain a login, would then
@@ -42,7 +42,7 @@ const selectAccount = (name: string): void => {
 };
 const selectOwn = (machine: string, executor: string, accountLabel?: string): void => {
   const parts = [machine, executor, ...(accountLabel ? [accountLabel] : [])];
-  fireEvent.click(screen.getByRole('button', { name: `选择单机登录 ${parts.join(' · ')}`, hidden: true }));
+  fireEvent.click(screen.getByRole('button', { name: `选择本机账号 ${parts.join(' · ')}`, hidden: true }));
 };
 // Wait for a numbered read to appear in the left rail.
 const drawnRead = (read: number) => screen.findByRole('button', { name: `选择账号 第 ${read} 次读到`, hidden: true });
@@ -99,9 +99,9 @@ test('confirmed subscription surfaces freshest quota directly on the centralized
   expect(within(accountCard).getByText(/5 小时窗口 剩 25%/)).toBeVisible();
   expect(within(accountCard).getByRole('button', { name: '修改' })).toBeEnabled();
   // Same-identity machine login is NOT duplicated as an independent entry in the left rail
-  expect(screen.queryByRole('button', { name: /选择单机登录 b1 · claude/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: /选择本机账号 b1 · claude/ })).toBeNull();
   // Instead, it is surfaced inline under the centralized account with a cleanup button
-  expect(within(accountCard).getByText(/同账号本机冗余登录（1 台）/)).toBeVisible();
+  expect(within(accountCard).getByText(/同账号本机冗余凭据（1 台）/)).toBeVisible();
   expect(within(accountCard).getByText('b1/claude')).toBeVisible();
   expect(within(accountCard).getByRole('button', { name: '删除冗余登录' })).toBeEnabled();
   selectAccount('cx');
@@ -128,7 +128,7 @@ test('同一台机器的同名账号按执行器区分，dsh 显示默认线路�
   expect(within(dshCard).getByText('机器 b1')).toBeVisible();
 
   await p.user.click(screen.getByRole('tab', { name: /派发策略/ }));
-  const decide = screen.getByRole('region', { name: '决策档派发槽位' });
+  const decide = screen.getByRole('region', { name: '决策档派发优先级' });
   expect(decide).toHaveTextContent('DSH · custom-gw');
 });
 
@@ -149,9 +149,9 @@ test('accounts page separates 账号池 and 派发策略 tabs, and priority slot
   // Switch to 派发策略 tab
   await p.user.click(screen.getByRole('tab', { name: /派发策略/ }));
   const policy = screen.getByRole('region', { name: '各档位全局默认派发策略' });
-  const decide = within(policy).getByRole('region', { name: '决策档派发槽位' });
+  const decide = within(policy).getByRole('region', { name: '决策档派发优先级' });
   // Initially gpu is in P1 and cx is in P2; promote cx to P1 for parallel load balancing
-  const cxGroup = within(policy).getByRole('group', { name: '决策档 cx 槽位' });
+  const cxGroup = within(policy).getByRole('group', { name: '决策档 cx 优先级' });
   await p.user.click(within(cxGroup).getByRole('button', { name: '把 cx 设为 P1' }));
   await waitFor(() => expect(sent).toEqual([{
     method: 'PUT',
@@ -161,7 +161,7 @@ test('accounts page separates 账号池 and 派发策略 tabs, and priority slot
   expect(decide).toHaveTextContent('均衡');
 
   // Exclude gpu from decide tier
-  const gpuGroup = within(policy).getByRole('group', { name: '决策档 gpu 槽位' });
+  const gpuGroup = within(policy).getByRole('group', { name: '决策档 gpu 优先级' });
   await p.user.click(within(gpuGroup).getByRole('button', { name: '把 gpu 设为 停' }));
   await waitFor(() => expect(sent.at(-1)).toEqual({
     method: 'PUT',
@@ -698,7 +698,7 @@ test('saying no to the question deletes nothing', async () => {
   const p = await accountsApp();
   selectAccount('cx');
   await p.pick('cx', '删除');
-  await p.decide('不删了');
+  await p.decide('取消');
   expect(p.question()).toBeNull();
   expect(p.calls).toEqual([]);
   expect(p.target('cx')).toBeInTheDocument();
@@ -739,8 +739,8 @@ test('backing out of a delete closes the question, and the next one asks the ser
   await p.pick('gpu', '删除');
   await p.decide('确认删除 gpu');
   await within(p.question()!).findByRole('alert');
-  await waitFor(() => expect(within(p.question()!).getByRole('button', { name: '不删了' })).toBeEnabled());
-  await p.decide('不删了');
+  await waitFor(() => expect(within(p.question()!).getByRole('button', { name: '取消' })).toBeEnabled());
+  await p.decide('取消');
   expect(p.question()).toBeNull();
   expect(document.body).not.toHaveTextContent(/确认要删/);
   // Asked again, the question starts from nothing: no cost shown, and no consent carried over.
@@ -781,7 +781,7 @@ test('a connection test holds its own button while it runs, then shows the one m
   await waitFor(() => expect(p.button('gpu', '测试连接')).toBeEnabled());
   for (const [index, round] of ['测试回来之后', '页面自己重读之后'].entries()) {
     const region = p.target('gpu')!;
-    expect(within(region).getByText('a1：连得上 · 2.1.0 (Claude Code) · 没有登录'), round).toBeInTheDocument();
+    expect(within(region).getByText('a1：连得上 · 2.1.0 (Claude Code) · 未登录'), round).toBeInTheDocument();
     expect(region, round).toHaveTextContent('测试连接的结果');
     selectAccount('cx');
     expect(p.target('cx')!.textContent, round).not.toMatch(/连得上 ·/);
@@ -836,50 +836,50 @@ const RESTING = {
 test('each account says whether it can take work now: usable, resting until a time with why, or at its ceiling, with its usage', async () => {
   const p = await accountsApp(undefined, () => accountsPage(RESTING, { ...CX, max_runs: 2, status: status({ active_runs: 2, max_runs: 2 }) }, { ...CX, id: 'idle', name: 'idle', status: status() }, { ...CX, id: 'old', name: 'old' }));
   const state = (name: string) => within(p.target(name)!).queryByRole('status');
-  expect(state('gpu')).toHaveTextContent(/^歇着：额度用完，约 \d\d-\d\d 06:40 再试$/);
+  expect(state('gpu')).toHaveTextContent(/^限流冷却中：额度耗尽，约 \d\d-\d\d 06:40 恢复$/);
   expect(p.target('gpu')).toHaveTextContent("执行器的原话：You've hit your session limit · resets 6:40am");
   expect(p.target('gpu')).toHaveTextContent(/5 小时窗口 剩 1%，\d\d-\d\d 06:40 重置/);
   expect(p.target('gpu')).toHaveTextContent(/7 天窗口 剩 49%，\d\d-\d\d 08:00 重置/);
   expect(p.target('gpu')).toHaveTextContent(/读于 [^·]+ · 在用量页刷新/);
   expect(within(p.target('gpu')!).getByRole('link', { name: '在用量页刷新' })).toHaveAttribute('href', '#/usage');
-  expect(p.button('gpu', '现在就试')).not.toBeNull();
+  expect(p.button('gpu', '立即恢复')).not.toBeNull();
   selectAccount('cx');
   expect(state('cx')).toHaveTextContent('已到并发上限：在跑 2 轮，最多 2 轮');
   expect(p.target('cx')).toHaveTextContent('上限 2 轮');
-  expect(p.button('cx', '现在就试')).toBeNull();
+  expect(p.button('cx', '立即恢复')).toBeNull();
   selectAccount('idle');
   expect(p.target('idle')).not.toHaveTextContent('读于');
   expect(within(p.target('idle')!).getByText('可用')).toBeInTheDocument();
   expect(state('idle')).toBeNull();
-  expect(p.button('idle', '现在就试')).toBeNull();
+  expect(p.button('idle', '立即恢复')).toBeNull();
   selectAccount('old');
-  expect(p.button('old', '现在就试')).toBeNull();
+  expect(p.button('old', '立即恢复')).toBeNull();
   expect(state('old')).toBeNull();
   // A wait that ends by itself is not a fault.
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
-test('"现在就试" asks the service to end the rest and shows the account as it answers: usable, with nothing left to try', async () => {
+test('"立即恢复" asks the service to end the rest and shows the account as it answers: usable, with nothing left to try', async () => {
   // The list read after the answer is the service's too: the rest is over there as well.
   const tried = { ...GPU, status: status({ active_runs: 1 }) };
   let resting = true;
   const p = await accountsApp(() => { resting = false; return { account: tried }; }, () => accountsPage(resting ? RESTING : tried, CX));
-  await p.click('gpu', '现在就试');
-  await waitFor(() => expect(p.button('gpu', '现在就试')).toBeNull());
+  await p.click('gpu', '立即恢复');
+  await waitFor(() => expect(p.button('gpu', '立即恢复')).toBeNull());
   expect(p.calls.map(({ method, path }) => [method, path])).toEqual([['POST', '/api/accounts/gpu/retry']]);
   expect(within(p.target('gpu')!).getByRole('status')).toHaveTextContent('可用，在跑 1 轮');
 });
 
-test('a "现在就试" on its way holds the other changes, and one the service refuses says why and can be pressed again', async () => {
+test('a "立即恢复" on its way holds the other changes, and one the service refuses says why and can be pressed again', async () => {
   const answer = deferred<unknown>();
   const p = await accountsApp(() => answer.promise, () => accountsPage(RESTING, CX));
-  await p.click('gpu', '现在就试');
+  await p.click('gpu', '立即恢复');
   expect(await within(p.target('gpu')!).findByRole('button', { name: '正在放行' })).toBeDisabled();
   expect(held(p)).toEqual([true, true, true, true]);
-  answer.reject(refusal('账本写入失败，服务处于降级模式，现在不能让账号现在就试', 503));
-  expect(await within(p.target('gpu')!).findByRole('alert')).toHaveTextContent('现在不能让账号现在就试');
-  expect(p.button('gpu', '现在就试')).toBeEnabled();
-  expect(within(p.target('gpu')!).getByRole('status')).toHaveTextContent(/^歇着/);
+  answer.reject(refusal('数据写入失败，服务处于降级模式，现在不能让账号立即恢复', 503));
+  expect(await within(p.target('gpu')!).findByRole('alert')).toHaveTextContent('现在不能让账号立即恢复');
+  expect(p.button('gpu', '立即恢复')).toBeEnabled();
+  expect(within(p.target('gpu')!).getByRole('status')).toHaveTextContent(/^限流冷却中/);
 });
 
 test('the ceiling is a box in the form: shown as set, sent as a number, cleared by emptying it, and sent as typed when it is no number', async () => {
@@ -1070,11 +1070,11 @@ test('机器登录在左侧按提供商分组显示额度和可用操作，清�
   const claudeList = screen.getByRole('group', { name: 'Claude 账号' });
   expect(within(claudeList).queryByRole('button', { name: /b1.*codex/ })).toBeNull();
   const codexList = screen.getByRole('group', { name: 'Codex 账号' });
-  expect(within(codexList).getByRole('button', { name: '选择单机登录 b1 · codex' })).toBeInTheDocument();
+  expect(within(codexList).getByRole('button', { name: '选择本机账号 b1 · codex' })).toBeInTheDocument();
   selectOwn('b1', 'codex');
-  const card = screen.getByRole('region', { name: '机器 b1 上的 codex 登录' });
+  const card = screen.getByRole('region', { name: '机器 b1 上的 codex 账号' });
   expect(card).toHaveTextContent(/5 小时窗口 剩 1%/);
-  expect(within(card).getByRole('button', { name: '现在就试' })).toBeEnabled();
+  expect(within(card).getByRole('button', { name: '立即恢复' })).toBeEnabled();
   expect(within(card).getByRole('link', { name: '在用量页刷新' })).toHaveAttribute('href', '#/usage');
 });
 
@@ -1094,7 +1094,7 @@ test('账号页左侧按提供商列出所有登录：单机登录用同一个�
   const claudeSection = screen.getByRole('group', { name: 'Claude 账号' });
   expect(within(claudeSection).getByRole('button', { name: '选择账号 gpu' })).toBeInTheDocument();
   const codexSection = screen.getByRole('group', { name: 'Codex 账号' });
-  expect(within(codexSection).getByRole('button', { name: '选择单机登录 b1 · codex' })).toBeInTheDocument();
+  expect(within(codexSection).getByRole('button', { name: '选择本机账号 b1 · codex' })).toBeInTheDocument();
   selectAccount('gpu');
   expect(screen.getByRole('region', { name: 'gpu' })).toBeInTheDocument();
   selectOwn('b1', 'codex');
@@ -1119,7 +1119,7 @@ test('账号页左侧按提供商列出所有登录：单机登录用同一个�
   expect(body.tiers.execute!.text).toBe('model=<别名>\n');
   await p.user.click(within(screen.getByRole('region', { name: `机器 ${CODEX}` })).getByRole('button', { name: '删除' }));
   const question = await screen.findByRole('alertdialog');
-  expect(question).toHaveTextContent('到“机器”页重新启用即可');
+  expect(question).toHaveTextContent('可在“机器”页重新启用');
   await p.user.click(within(question).getByRole('button', { name: '确认删除' }));
   await waitFor(() => expect(calls).toHaveLength(2));
   expect(calls[1]).toMatchObject({ method: 'DELETE', path: `/api/logins/${TIERED.id}` });
@@ -1147,8 +1147,8 @@ test('左侧账号清单支持键盘上下键切换，超过 5 项时显示搜�
   const searchBox = screen.getByRole('textbox', { name: '搜索账号' });
   await p.user.type(searchBox, 'codex');
   expect(screen.queryByRole('button', { name: '选择账号 gpu' })).toBeNull();
-  expect(screen.getByRole('button', { name: '选择单机登录 b1 · codex' })).toBeInTheDocument();
-  expect(screen.getByRole('region', { name: '机器 b1 上的 codex 登录' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '选择本机账号 b1 · codex' })).toBeInTheDocument();
+  expect(screen.getByRole('region', { name: '机器 b1 上的 codex 账号' })).toBeInTheDocument();
 });
 
 test('shows verified masked identity + plan on centralized accounts and supports universal inline rename via PUT /api/logins/alias', async () => {
@@ -1230,9 +1230,9 @@ test('groups multi-machine logins of the same executor into one unified logical 
     },
   });
 
-  const groupBtn = screen.getByRole('button', { name: '选择逻辑账号 Gemini' });
+  const groupBtn = screen.getByRole('button', { name: '选择汇总账号 Gemini' });
   await p.user.click(groupBtn);
-  const region = screen.getByRole('region', { name: 'Gemini 统一逻辑账号' });
+  const region = screen.getByRole('region', { name: 'Gemini 汇总账号' });
   expect(within(region).getByText(/2 \/ 2 在线/)).toBeInTheDocument();
   expect(within(region).getByText('20.0k tok')).toBeInTheDocument();
   expect(within(region).getByText('75.0k tok')).toBeInTheDocument();
@@ -1261,7 +1261,7 @@ test('does not merge multi-machine Gemini (agy) logins when account identity is 
     readMachines: () => [m1, m2],
   });
 
-  expect(screen.queryByRole('button', { name: '选择逻辑账号 Gemini' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '选择汇总账号 Gemini' })).toBeNull();
   expect(screen.getAllByText(/box-1/).length).toBeGreaterThan(0);
   expect(screen.getAllByText(/box-2/).length).toBeGreaterThan(0);
 });

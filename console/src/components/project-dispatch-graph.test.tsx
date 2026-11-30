@@ -129,7 +129,7 @@ describe('ProjectDispatchGraph', () => {
       />,
     );
 
-    const region = screen.getByRole('region', { name: '航天测控派发蓝图' });
+    const region = screen.getByRole('region', { name: '派发关系图' });
     expect(within(region).getByText('SYS.00')).toBeInTheDocument();
     expect(within(region).getByText('WRK.01')).toBeInTheDocument();
     expect(within(region).getByText('SUB.011')).toBeInTheDocument();
@@ -191,9 +191,9 @@ describe('ProjectDispatchGraph', () => {
       />,
     );
 
-    const region = screen.getByRole('region', { name: '甘特派发泳道' });
-    expect(within(region).getByText('GANTT // 甘特派发泳道')).toBeInTheDocument();
-    expect(within(region).getByLabelText('甘特时间轴')).toBeInTheDocument();
+    const region = screen.getByRole('region', { name: '执行时间轴' });
+    expect(within(region).getByText('执行时间轴')).toBeInTheDocument();
+    expect(within(region).getByLabelText('执行时间轴')).toBeInTheDocument();
     expect(within(region).getByText('merger.rs 兼容 ORDER_STATUS')).toBeInTheDocument();
     expect(within(region).getByText('待介入')).toBeInTheDocument();
 
@@ -214,7 +214,7 @@ describe('ProjectDispatchGraph', () => {
     expect(region.querySelector('[data-gantt-bar="w-later"]')).not.toBeNull();
 
     // Switch canvas tone from adaptive (default) to deep space
-    await user.click(within(region).getByRole('button', { name: '切换为深空暗场画布' }));
+    await user.click(within(region).getByRole('button', { name: '切换为深色画布' }));
     expect(localStorage.getItem('tycho.dispatchGraphTone')).toBe('deep');
     expect(within(region).getByRole('button', { name: '切换为跟随系统主题画布' })).toBeInTheDocument();
 
@@ -233,20 +233,20 @@ describe('ProjectDispatchGraph', () => {
     expect(await screen.findByText('md-gateway TickType=7 升级')).toBeInTheDocument();
     const switcher = screen.getByRole('tablist', { name: '工作视图' });
     const tabs = within(switcher).getAllByRole('tab');
-    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual(['蓝图', '泳道', '列表']);
+    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual(['派发图', '时间轴', '列表']);
 
     // Default active tab is 蓝图 (HUD blueprint)
-    expect(within(switcher).getByRole('tab', { name: '蓝图' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByRole('region', { name: '航天测控派发蓝图' })).toBeInTheDocument();
+    expect(within(switcher).getByRole('tab', { name: '派发图' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('region', { name: '派发关系图' })).toBeInTheDocument();
 
     // Switch to 泳道 (Gantt)
-    await app.user.click(within(switcher).getByRole('tab', { name: '泳道' }));
-    expect(screen.getByRole('region', { name: '甘特派发泳道' })).toBeInTheDocument();
+    await app.user.click(within(switcher).getByRole('tab', { name: '时间轴' }));
+    expect(screen.getByRole('region', { name: '执行时间轴' })).toBeInTheDocument();
     expect(localStorage.getItem('tycho.projectWorkView')).toBe('trace');
 
     // Switch to 列表 (List)
     await app.user.click(within(switcher).getByRole('tab', { name: '列表' }));
-    expect(screen.queryByRole('region', { name: '甘特派发泳道' })).toBeNull();
+    expect(screen.queryByRole('region', { name: '执行时间轴' })).toBeNull();
     expect(screen.getByRole('region', { name: '在推进' })).toBeInTheDocument();
     expect(localStorage.getItem('tycho.projectWorkView')).toBe('list');
   });
@@ -320,9 +320,9 @@ describe('ProjectDispatchGraph', () => {
       />,
     );
 
-    const region = screen.getByRole('region', { name: '甘特派发泳道' });
+    const region = screen.getByRole('region', { name: '执行时间轴' });
     // Router shows human account_name, never raw ULID
-    expect(within(region).getByText('总控 // gemini-main')).toBeInTheDocument();
+    expect(within(region).getByText('负责人 · gemini-main')).toBeInTheDocument();
     expect(within(region).queryByText(/01M7YCRB7KSBECBCJXHM0Q6SZH/)).toBeNull();
 
     // Multi-round task displays lifecycle rail, 2 discrete run bars, wait segment, round count, and true active sum (6m + 7m = 13m)
@@ -335,7 +335,7 @@ describe('ProjectDispatchGraph', () => {
     expect(within(region).getByText('13m')).toBeInTheDocument();
 
     // Switching zoom to 近 1h marks 3h-old task cleanly as earlier than window instead of squashing recent tasks
-    const zoomGroup = within(region).getByRole('group', { name: '甘特时间范围' });
+    const zoomGroup = within(region).getByRole('group', { name: '时间范围' });
     await user.click(within(zoomGroup).getByRole('button', { name: '近 1h' }));
     expect(region.querySelector('[data-gantt-offwindow="w-older"]')).not.toBeNull();
     expect(region.querySelector('[data-gantt-run="r-1"]')).not.toBeNull();

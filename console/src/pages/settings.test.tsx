@@ -29,8 +29,8 @@ const unset = { restart: false, stored: false, overridden: false, updated_at: nu
 const SETTINGS_PAGE = {
   settings: [
     { ...unset, key: 'router.cli', group: '负责人', title: 'Claude Code 路径', help: '负责人用哪个', type: 'file', empty: '自动在 PATH 里找 claude', default: '', value: '' },
-    { ...unset, key: 'router.account', group: '负责人', title: '负责人的账号', help: '负责人用哪个账号登录', type: 'text', empty: '不绑定：用这台电脑自己的登录和默认档位', default: '', value: 'gpu', stored: true, overridden: true },
-    { ...unset, key: 'router.tier', group: '负责人', title: '负责人的档位', help: '负责人用哪一档', type: 'text', empty: '不指定，用执行器自己的默认档位', default: '', value: 'decide', stored: true, overridden: true },
+    { ...unset, key: 'router.account', group: '负责人', title: '负责人账号', help: '负责人用哪个账号登录', type: 'text', empty: '不绑定：用这台电脑自己的登录和默认档位', default: '', value: 'gpu', stored: true, overridden: true },
+    { ...unset, key: 'router.tier', group: '负责人', title: '负责人档位', help: '负责人用哪一档', type: 'text', empty: '不指定，用执行器自己的默认档位', default: '', value: 'decide', stored: true, overridden: true },
     { ...unset, key: 'run.timeoutMs', group: '执行', title: '单次执行时限', help: '一轮最多跑多久', type: 'duration', unit: 'hours', default: 10_800_000, value: 10_800_000 },
     { ...unset, key: 'run.lostGraceMs', group: '执行', title: '宽限期', help: '失联多久', type: 'duration', unit: 'minutes', default: 600_000, value: 90_000, stored: true, overridden: true, updated_at: '2026-11-05T01:00:00Z', updated_by: 'console' },
     { ...unset, key: 'wecom.botId', group: '企业微信', title: '机器人 Bot ID', help: '填上就启用', type: 'text', empty: '不启用企业微信', default: '', value: '' },
@@ -449,7 +449,7 @@ test('a stored value this version will not take is said so beside its item, and 
   const p = await settingsPage();
   for (const title of ['宽限期', '单次执行时限']) expect(p.row(title)).not.toHaveTextContent(/不接受的值/);
   await p.to('备份');
-  expect(p.row('保留天数')).toHaveTextContent(/账本里存着一个这个版本不接受的值，现在按默认值生效/);
+  expect(p.row('保留天数')).toHaveTextContent(/系统中保存的值已不被当前版本支持，目前按默认值生效/);
   await p.user.click(p.button('保留天数', '恢复默认')!);
   await p.unlocked();
   expect(p.calls).toEqual([{ path: '/api/settings/backup.keepDays', method: 'DELETE', body: undefined }]);
@@ -468,9 +468,9 @@ test('the kinds of value that came with the console configuration are shown and 
   expect(p.field('端口')).toHaveValue('8787');
   await p.to('负责人');
   // The Router's account and tier are picked, not typed; what they send is still a string.
-  expect((p.field('负责人的账号') as HTMLSelectElement).tagName).toBe('SELECT');
-  expect(p.field('负责人的账号')).toHaveValue('gpu');
-  expect(p.field('负责人的档位')).toHaveValue('decide');
+  expect((p.field('负责人账号') as HTMLSelectElement).tagName).toBe('SELECT');
+  expect(p.field('负责人账号')).toHaveValue('gpu');
+  expect(p.field('负责人档位')).toHaveValue('decide');
   const typed: [string, string, string, string, unknown][] = [
     ['服务', '端口', 'http.port', '9000', 9000],
     ['服务', '监听地址', 'http.host', '0.0.0.0', '0.0.0.0'],
@@ -491,8 +491,8 @@ test('the kinds of value that came with the console configuration are shown and 
 test('an empty value says what empty stands for, and "关闭" only where the item does not say', async () => {
   const p = await settingsPage(undefined, undefined, AT_ROUTER);
   expect(p.row('Claude Code 路径')).toHaveTextContent(/现在：空（自动在 PATH 里找 claude）/);
-  expect(p.row('负责人的账号')).toHaveTextContent(/现在：gpu · 默认：空（不绑定：用这台电脑自己的登录和默认档位）/);
-  expect(p.row('负责人的档位')).toHaveTextContent(/现在：决策档 · 默认：空（不指定，用执行器自己的默认档位）/);
+  expect(p.row('负责人账号')).toHaveTextContent(/现在：gpu · 默认：空（不绑定：用这台电脑自己的登录和默认档位）/);
+  expect(p.row('负责人档位')).toHaveTextContent(/现在：决策档 · 默认：空（不指定，用执行器自己的默认档位）/);
   await p.to('企业微信');
   expect(p.row('机器人 Bot ID')).toHaveTextContent(/现在：空（不启用企业微信）/);
   await p.to('备份');
@@ -536,7 +536,7 @@ test('a Secret the service refuses shows the reason beside its row alone, and ho
 
 test('the Router account row explains and disables unsupported logins', async () => {
   const p = await settingsPage(undefined, undefined, AT_ROUTER);
-  const account = p.field('负责人的账号') as HTMLSelectElement;
+  const account = p.field('负责人账号') as HTMLSelectElement;
   expect(account.tagName).toBe('SELECT');
   expect([...account.options].map((option) => [option.value, option.selected]))
     .toEqual([['', false], ['gpu', true], ['cx', false], ['cpu', false], ['bare', false]]);
@@ -547,7 +547,7 @@ test('the Router account row explains and disables unsupported logins', async ()
 
 test('the tier row offers the tiers of the account it is about, and keeps the value in force visible', async () => {
   const p = await settingsPage(undefined, undefined, AT_ROUTER);
-  const tier = p.field('负责人的档位') as HTMLSelectElement;
+  const tier = p.field('负责人档位') as HTMLSelectElement;
   expect([...tier.options].map((option) => [option.value, option.selected]))
     .toEqual([['', false], ['operate', false], ['execute', false], ['decide', true]]);
   expect(tier.options[0]).toHaveTextContent('不指定，用执行器自己的默认档位');
@@ -559,17 +559,17 @@ test('the tier row offers the tiers of the account it is about, and keeps the va
   // cpu holds the execute tier only, so the names it can run are operate (its execute content
   // stands in) and execute — but decide is what the Router is on, so it stays there under its
   // own name to be seen (and cleared). Only a name the system no longer uses is marked as such.
-  p.type('负责人的账号', 'cpu');
+  p.type('负责人账号', 'cpu');
   expect([...tier.options].map(({ value }) => value)).toEqual(['', 'operate', 'execute', 'decide']);
   expect(tier.options[3]).toHaveTextContent('decide');
   expect(tier.options[3]).not.toHaveTextContent(tierText.stale);
   // An account with no tiers of its own has none to offer; with nothing else to show, the
   // value in force is still the one thing on the row.
-  p.type('负责人的账号', 'bare');
+  p.type('负责人账号', 'bare');
   expect(tier).toBeEnabled();
   expect([...tier.options].map(({ value }) => value)).toEqual(['', 'decide']);
   // No account at all: the same.
-  p.type('负责人的账号', '');
+  p.type('负责人账号', '');
   expect(tier).toBeEnabled();
   expect([...tier.options].map(({ value }) => value)).toEqual(['', 'decide']);
 });
@@ -578,11 +578,11 @@ test('the tier row offers the tiers of the account it is about, and keeps the va
 // says why it is not recommended (roles-and-tiers.md §10.3).
 test('picking the operate tier for the Router says it is not recommended, without refusing it', async () => {
   const p = await settingsPage(undefined, () => ({ ...SETTINGS_PAGE, settings: listing({ 'router.tier': { value: 'operate' } }) }), AT_ROUTER);
-  expect(p.row('负责人的档位')).toHaveTextContent('负责人的活全是判断，不建议用操作档。');
+  expect(p.row('负责人档位')).toHaveTextContent('负责人主要承担拆解与决策工作，不建议使用操作档。');
   // The note is about the choice in force; another tier has nothing to say.
-  p.type('负责人的档位', 'decide');
-  expect(p.row('负责人的档位')).not.toHaveTextContent('不建议用操作档');
-  await p.save('负责人的档位');
+  p.type('负责人档位', 'decide');
+  expect(p.row('负责人档位')).not.toHaveTextContent('不建议用操作档');
+  await p.save('负责人档位');
   expect(p.calls.at(-1)).toEqual({ path: '/api/settings/router.tier', method: 'PUT', body: { value: 'decide' } });
 });
 
@@ -591,13 +591,13 @@ test('picking the operate tier for the Router says it is not recommended, withou
 // it, which is the one thing the row is for.
 test('a tier the system no longer uses is offered back under its own name, marked', async () => {
   const p = await settingsPage(undefined, () => ({ ...SETTINGS_PAGE, settings: listing({ 'router.tier': { value: 'fast' } }) }), AT_ROUTER);
-  const tier = p.field('负责人的档位') as HTMLSelectElement;
+  const tier = p.field('负责人档位') as HTMLSelectElement;
   expect([...tier.options].map((option) => [option.value, option.selected]))
     .toEqual([['', false], ['operate', false], ['execute', false], ['decide', false], ['fast', true]]);
   expect(tier.options[4]).toHaveTextContent(`fast（${tierText.stale}）`);
   // Picking one of the names is saved like any other value.
-  p.type('负责人的档位', 'execute');
-  await p.save('负责人的档位');
+  p.type('负责人档位', 'execute');
+  await p.save('负责人档位');
   expect(p.calls).toEqual([{ path: '/api/settings/router.tier', method: 'PUT', body: { value: 'execute' } }]);
 });
 
@@ -605,11 +605,11 @@ test('a tier the system no longer uses is offered back under its own name, marke
 // value in force is always there to be moved off or cleared.
 test('the tier row is closed only when there is nothing to pick and nothing in force', async () => {
   const p = await settingsPage(undefined, () => ({ ...SETTINGS_PAGE, settings: listing({ 'router.tier': { value: '' } }) }), AT_ROUTER);
-  expect([...(p.field('负责人的档位') as HTMLSelectElement).options].map(({ value }) => value)).toEqual(['', 'operate', 'execute', 'decide']);
+  expect([...(p.field('负责人档位') as HTMLSelectElement).options].map(({ value }) => value)).toEqual(['', 'operate', 'execute', 'decide']);
   // An account that holds none of the names, with nothing in force: nothing to pick.
-  p.type('负责人的账号', 'bare');
-  expect(p.field('负责人的档位')).toBeDisabled();
-  expect([...(p.field('负责人的档位') as HTMLSelectElement).options].map(({ value }) => value)).toEqual(['']);
+  p.type('负责人账号', 'bare');
+  expect(p.field('负责人档位')).toBeDisabled();
+  expect([...(p.field('负责人档位') as HTMLSelectElement).options].map(({ value }) => value)).toEqual(['']);
 });
 
 test('the Router account selector displays names and saves the selected id', async () => {
@@ -617,10 +617,10 @@ test('the Router account selector displays names and saves the selected id', asy
   const second = { ...ACCOUNTS.accounts[2]!, id: '01K00000000000000000000032', name: '备用账号' };
   const p = await settingsPage(undefined, () => ({ ...SETTINGS_PAGE, settings: listing({ 'router.account': { value: first.id } }) }), AT_ROUTER,
     () => ({ accounts: [first, second] }));
-  await waitFor(() => expect(p.row('负责人的账号')).toHaveTextContent('现在：决策账号'));
-  expect(within(p.field('负责人的账号')).getByRole('option', { name: /备用账号/ })).toHaveValue(second.id);
-  p.type('负责人的账号', second.id);
-  await p.save('负责人的账号');
+  await waitFor(() => expect(p.row('负责人账号')).toHaveTextContent('现在：决策账号'));
+  expect(within(p.field('负责人账号')).getByRole('option', { name: /备用账号/ })).toHaveValue(second.id);
+  p.type('负责人账号', second.id);
+  await p.save('负责人账号');
   expect(p.calls).toEqual([{ path: '/api/settings/router.account', method: 'PUT', body: { value: second.id } }]);
 });
 
@@ -642,36 +642,36 @@ test('the Router\'s account and tier are saved as picked strings, one save at a 
   const answers = [deferred(), deferred()];
   let sent = 0;
   const p = await settingsPage(() => answers[sent++]!.promise, undefined, AT_ROUTER);
-  p.type('负责人的账号', 'cpu');
-  await p.submit('负责人的账号');
+  p.type('负责人账号', 'cpu');
+  await p.submit('负责人账号');
   expect(p.calls).toEqual([{ path: '/api/settings/router.account', method: 'PUT', body: { value: 'cpu' } }]);
-  expect(p.button('负责人的账号', '保存中')).toBeDisabled();
+  expect(p.button('负责人账号', '保存中')).toBeDisabled();
   // The tier row has nothing to send until a tier is picked: with the account picked but
   // not yet saved, the tiers on offer are that account's — execute, and the value in force.
-  expect(p.button('负责人的档位', '保存')).toBeNull();
-  p.type('负责人的档位', 'execute');
-  expect(p.button('负责人的档位', '保存')).toBeDisabled();
+  expect(p.button('负责人档位', '保存')).toBeNull();
+  p.type('负责人档位', 'execute');
+  expect(p.button('负责人档位', '保存')).toBeDisabled();
   expect(p.restart(), '一次只发一个改动').toBeDisabled();
   // Past the button: a form can be submitted without one.
-  fireEvent.submit(p.row('负责人的档位'));
+  fireEvent.submit(p.row('负责人档位'));
   // A request that must not be made: the first save has not been answered.
   await pass();
   expect(p.calls.length, '上一次保存还没回来又发了一次').toBe(1);
   answers[0]!.resolve({ settings: listing({ 'router.account': { value: 'cpu' } }) });
   // The lock goes with the answer: the row that still has something to send can send it,
   // and the account row has nothing left to send, so it has no button at all.
-  await waitFor(() => expect(p.button('负责人的档位', '保存')).toBeEnabled());
-  expect(p.button('负责人的账号', '保存')).toBeNull();
+  await waitFor(() => expect(p.button('负责人档位', '保存')).toBeEnabled());
+  expect(p.button('负责人账号', '保存')).toBeNull();
   expect(p.restart()).toBeEnabled();
-  expect(p.field('负责人的账号')).toHaveValue('cpu');
+  expect(p.field('负责人账号')).toHaveValue('cpu');
   // The tier saved for the old account is not one of the new one's: the row offers cpu's own,
   // with the value in force beside them.
-  expect([...(p.field('负责人的档位') as HTMLSelectElement).options].map(({ value }) => value)).toEqual(['', 'operate', 'execute', 'decide']);
-  p.type('负责人的档位', 'execute');
-  await p.submit('负责人的档位');
+  expect([...(p.field('负责人档位') as HTMLSelectElement).options].map(({ value }) => value)).toEqual(['', 'operate', 'execute', 'decide']);
+  p.type('负责人档位', 'execute');
+  await p.submit('负责人档位');
   expect(p.calls.at(-1)).toEqual({ path: '/api/settings/router.tier', method: 'PUT', body: { value: 'execute' } });
   answers[1]!.resolve({ settings: listing({ 'router.account': { value: 'cpu' }, 'router.tier': { value: 'execute' } }) });
-  await waitFor(() => expect(p.field('负责人的档位')).toHaveValue('execute'));
+  await waitFor(() => expect(p.field('负责人档位')).toHaveValue('execute'));
 });
 
 test('the two Router rows are drawn while the accounts are still being read, and open on the answer', async () => {
@@ -679,15 +679,15 @@ test('the two Router rows are drawn while the accounts are still being read, and
   const p = await settingsPage(undefined, undefined, AT_ROUTER, () => accounts.promise);
   // Nothing to bind yet: the account row offers the empty choice, and the tier row shows only
   // the value in force — no account was read, so neither name is on offer.
-  expect([...(p.field('负责人的账号') as HTMLSelectElement).options].map(({ value }) => value)).toEqual(['']);
-  expect([...(p.field('负责人的档位') as HTMLSelectElement).options].map(({ value }) => value)).toEqual(['', 'decide']);
-  expect(p.field('负责人的档位')).toBeEnabled();
+  expect([...(p.field('负责人账号') as HTMLSelectElement).options].map(({ value }) => value)).toEqual(['']);
+  expect([...(p.field('负责人档位') as HTMLSelectElement).options].map(({ value }) => value)).toEqual(['', 'decide']);
+  expect(p.field('负责人档位')).toBeEnabled();
   accounts.resolve(ACCOUNTS);
-  await waitFor(() => expect([...(p.field('负责人的账号') as HTMLSelectElement).options].map(({ value }) => value))
+  await waitFor(() => expect([...(p.field('负责人账号') as HTMLSelectElement).options].map(({ value }) => value))
     .toEqual(['', 'gpu', 'cx', 'cpu', 'bare']));
-  expect(p.field('负责人的账号')).toHaveValue('gpu');
-  expect(p.field('负责人的档位')).toBeEnabled();
-  expect(p.field('负责人的档位')).toHaveValue('decide');
+  expect(p.field('负责人账号')).toHaveValue('gpu');
+  expect(p.field('负责人档位')).toBeEnabled();
+  expect(p.field('负责人档位')).toHaveValue('decide');
 });
 
 test('the page and its Router rows stay usable when the accounts cannot be read', async () => {
@@ -698,13 +698,13 @@ test('the page and its Router rows stay usable when the accounts cannot be read'
   expect(p.router()).toHaveTextContent(/负责人在运行/);
   // The account row offers only this computer's own login; the tier row has no account to
   // take tiers from, so the value in force is the one thing left on it.
-  expect([...(p.field('负责人的账号') as HTMLSelectElement).options].map(({ value }) => value)).toEqual(['']);
-  expect(p.field('负责人的账号')).toBeEnabled();
-  expect([...(p.field('负责人的档位') as HTMLSelectElement).options].map(({ value }) => value)).toEqual(['', 'decide']);
-  expect(p.field('负责人的档位')).toBeEnabled();
+  expect([...(p.field('负责人账号') as HTMLSelectElement).options].map(({ value }) => value)).toEqual(['']);
+  expect(p.field('负责人账号')).toBeEnabled();
+  expect([...(p.field('负责人档位') as HTMLSelectElement).options].map(({ value }) => value)).toEqual(['', 'decide']);
+  expect(p.field('负责人档位')).toBeEnabled();
   // A row that could not read the accounts still saves what it was picked to say.
-  p.type('负责人的账号', '');
-  await p.save('负责人的账号');
+  p.type('负责人账号', '');
+  await p.save('负责人账号');
   expect(p.calls).toEqual([{ path: '/api/settings/router.account', method: 'PUT', body: { value: '' } }]);
 });
 
@@ -723,7 +723,7 @@ test('the Router reads as running, as stopped with its reason, or as restarting,
     expect(p.restart()).toHaveTextContent('重启负责人');
     // While it restarts it cannot be asked again.
     if (held) expect(p.restart()).toBeDisabled(); else expect(p.restart()).toBeEnabled();
-    expect(p.router()).toHaveTextContent(/Claude Code 路径、负责人的账号、负责人的档位.*下次启动负责人时才生效/);
+    expect(p.router()).toHaveTextContent(/Claude Code 路径、负责人账号、负责人档位.*下次启动负责人时才生效/);
     p.unmount();
   }
 });
@@ -766,7 +766,7 @@ test('#/settings/<key> opens the settings page with that item marked, and brings
   expect(screen.getByRole('navigation', { name: '配置' }).querySelector('[aria-current="page"]')).toHaveTextContent('设置');
   expect(current()).toBe('负责人');
   expect(marked()).toEqual(['setting-router.tier']);
-  expect(scrolled.mock.contexts).toEqual([p.row('负责人的档位')]);
+  expect(scrolled.mock.contexts).toEqual([p.row('负责人档位')]);
   expect(scrolled).toHaveBeenCalledWith({ block: 'center' });
   expect(p.row('Claude Code 路径')).toHaveAttribute('id', 'setting-router.cli');
   await p.reread();

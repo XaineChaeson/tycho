@@ -35,11 +35,11 @@ test('the ledger reads a stored file name as a retired tier, not as a tier and n
   assert.deepEqual({ ...own.tiers }, {}, '派发只认内容：这两档都不是档位');
   assert.deepEqual(own.retiredTiers!.map(({ tier, was }) => [tier, was]), [['execute', 'execute'], ['decide', 'decide']]);
   const [first] = own.retiredTiers!;
-  assert.match(first!.text, /机器 cluster-1 上的 codex 登录 的执行档原来写的是机器上的文件或 profile「execute」/);
-  assert.match(first!.text, /到“机器”页这份登录那里重新填/);
+  assert.match(first!.text, /机器 cluster-1 上的 codex 账号 的执行档原配置指向机器本地文件或 profile「execute」/);
+  assert.match(first!.text, /请到“机器”页重新配置该档位的模型和推理强度/);
   const account = f.ledger.getAccount('a1')!;
   assert.deepEqual(Object.keys(account.tiers), ['execute'], '内容那一档照常');
-  assert.match(account.retiredTiers![0]!.text, /账号 a1 的决策档原来写的是.*「\/home\/w\/\.claude\/tiers\/decide\.json」.*到“账号”页/);
+  assert.match(account.retiredTiers![0]!.text, /账号 a1 的决策档原配置指向.*「\/home\/w\/\.claude\/tiers\/decide\.json」.*请到“账号”页/);
   // A login with nothing retired carries no such list at all.
   assert.equal(f.ledger.getMachineLogin('h1', 'claude')!.retiredTiers, undefined);
 });

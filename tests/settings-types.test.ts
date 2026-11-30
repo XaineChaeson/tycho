@@ -114,8 +114,8 @@ test('the Router\'s own tier is one of the names, or empty', (t) => {
     assert.equal(refused('router.tier', bad), `负责人的档位只能是${tierNamesText}之一`, bad);
     assert.equal(settings.get('router.tier'), TIER_IDS.at(-1), bad);
   }
-  assert.match(refused('router.tier', 'a\nb'), /负责人的档位应为一行文字/);
-  assert.match(refused('router.tier', 7), /负责人的档位应为一行文字/);
+  assert.match(refused('router.tier', 'a\nb'), /负责人档位应为一行文字/);
+  assert.match(refused('router.tier', 7), /负责人档位应为一行文字/);
   set('router.tier', '');
   assert.equal(settings.get('router.tier'), '', '留空是用执行器自己的默认档位');
 });
@@ -182,7 +182,7 @@ test('the listing says which items take a restart, what a choice offers and what
   assert.deepEqual(byKey['http.host']!.choices, ['127.0.0.1', '0.0.0.0']);
   assert.equal(byKey['http.publicUrl']!.restart, false);
   assert.equal(byKey['router.cli']!.empty, '自动找执行器 CLI：先 PATH，再桌面/用户安装目录');
-  assert.equal(byKey['router.account']!.empty, '不绑定：用这台电脑自己的登录和默认档位');
+  assert.equal(byKey['router.account']!.empty, '不绑定：使用主机本机账号与默认档位');
   assert.equal(byKey['wecom.botId']!.empty, '不启用企业微信');
   for (const key of ['router.cli', 'router.account', 'router.tier'] as const) {
     assert.match(byKey[key]!.help, /下次启动负责人时生效/, key);

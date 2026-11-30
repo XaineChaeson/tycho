@@ -538,7 +538,7 @@ test('a Run whose account the ledger never held stays unknown: no machine is ask
   assert.equal(loginMissing(f.run(orphaned.id)), true);
   assert.equal(unreachableSince(f.run(orphaned.id)), undefined, '没有失联的起点，也就没有宽限期');
   assert.equal(f.task(orphaned.task_id).state, 'needs_verification');
-  assert.match(f.task(orphaned.task_id).reason!, /账本里没有机器 h1 上的 claude 登录 的配置：需要重新选择登录，同名新建的账号或机器登录不会接续这份引用/);
+  assert.match(f.task(orphaned.task_id).reason!, /未找到 机器 h1 上的 claude 账号 的配置：需重新选择账号，同名新建的托管账号或本机账号不会自动接续原引用/);
   assert.deepEqual(runner.lostCandidates(), [], '它不等宽限期，也就不会被接续');
   const asked = fake.calls.length;
   assert.equal(await runner.verify(f.run(orphaned.id)), 'unknown');

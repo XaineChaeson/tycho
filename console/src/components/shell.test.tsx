@@ -149,8 +149,8 @@ test('the top of the page says what is not normal, in order, and where a stopped
     channels: { wecom: { error: '没有设置 Secret' } },
     launching_runs: [{ id: 'r1', task_id: 't1', task_title: '探针', host: 'h1', unconfirmed: true }, { id: 'r2', task_id: 't2', task_title: '回归', host: 'h2' }],
   }));
-  const top = await screen.findByText(/账本写入失败，派发已停止/);
-  expect(top).toHaveTextContent('账本写入失败，派发已停止 · 派发已暂停 · 负责人已停摆：在 PATH 里没有找到 claude去设置 · 企微已停止：没有设置 Secret');
+  const top = await screen.findByText(/数据写入失败，派发已停止/);
+  expect(top).toHaveTextContent('数据写入失败，派发已停止 · 派发已暂停 · 负责人已停摆：在 PATH 里没有找到 claude去设置 · 企微已停止：没有设置 Secret');
   expect(within(top).getByRole('link', { name: '去设置' })).toHaveAttribute('href', '#/settings/router.cli');
   // The side column carries the same state, always in sight, and names what a pause does
   // not reach: which task may still start, where it was headed, and whether its start was
@@ -206,7 +206,7 @@ test('the side column folds every part into one line while all is well, with wha
   expect(screen.queryByLabelText('运行状况')).toBeNull();
   // Folded, not lost: what each part says is one hover away.
   expect(line.title).toContain('负责人：运行中');
-  expect(line.title).toContain('门牌：还没有填对外地址');
+  expect(line.title).toContain('远程网关：还没有填对外地址');
 });
 
 test('the colour scheme is this browser\'s choice: 跟随系统, 浅色 or 深色', async () => {
@@ -227,7 +227,7 @@ test('a restored ledger is said at the top of every page, and cannot be confirme
   // It leads to the overview, where what waits to be confirmed is listed.
   const link = await screen.findByRole('link', { name: /的备份恢复，以下项目等你确认/ });
   expect(link).toHaveAttribute('href', '#/');
-  const confirm = screen.getByRole('button', { name: '确认清点完成' });
+  const confirm = screen.getByRole('button', { name: '确认核对完成' });
   expect(confirm).toBeDisabled();
   expect(confirm).toHaveAttribute('title', '还有 1 个任务等你确认');
   await user.click(confirm);
@@ -240,16 +240,16 @@ test('confirming a restore asks the service, and the banner goes once the servic
     if (call.path === '/api/restore/confirm') { restore = null; return { confirmed: true }; }
     return call.path === '/api/state' ? { ...IDLE_STATE, restore } : undefined;
   });
-  await user.click(await screen.findByRole('button', { name: '确认清点完成' }));
+  await user.click(await screen.findByRole('button', { name: '确认核对完成' }));
   expect(calls).toEqual([{ path: '/api/restore/confirm', method: 'POST', body: {} }]);
-  await waitFor(() => expect(screen.queryByRole('button', { name: '确认清点完成' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('button', { name: '确认核对完成' })).toBeNull());
 });
 
 test('a confirmation the service refuses says why and leaves the banner', async () => {
   const { user } = open('#/work', stateOf({ restore: { ...RESTORE, held_tasks: [] } }, (call) => { if (call.method === 'POST') throw refusal('还有任务没有确认', 400); return undefined; }));
-  await user.click(await screen.findByRole('button', { name: '确认清点完成' }));
+  await user.click(await screen.findByRole('button', { name: '确认核对完成' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('还有任务没有确认');
-  expect(screen.getByRole('button', { name: '确认清点完成' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '确认核对完成' })).toBeInTheDocument();
   // Said in one place, which the owner can put away.
   await user.click(screen.getByRole('button', { name: '知道了' }));
   expect(screen.queryByRole('alert')).toBeNull();

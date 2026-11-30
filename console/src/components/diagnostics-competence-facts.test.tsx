@@ -135,15 +135,15 @@ test('a noteworthy task prefills an editable proposal and submits the edited dra
     if (method === 'GET' && path === FACTS_PATH) return facts;
     if (method === 'POST' && path === PROPOSALS_PATH) return { id: 'proposal-1', duplicate: false, state: 'published' };
   });
-  expect(await screen.findByRole('heading', { name: '执行病历' })).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { name: '执行诊断' })).toBeInTheDocument();
   expect(screen.getByText('累计 2 轮执行失败')).toBeInTheDocument();
   expect(app.calls).toEqual([]);
 
-  await app.user.click(screen.getByRole('button', { name: '基于病历发起改进提议' }));
-  const title = screen.getByRole('textbox', { name: '提议标题' });
+  await app.user.click(screen.getByRole('button', { name: '基于本次诊断发起提案' }));
+  const title = screen.getByRole('textbox', { name: '提案标题' });
   expect(title).toHaveValue(output.title);
-  expect(screen.getByRole('textbox', { name: '什么时候用' })).toHaveValue(output.when_to_use);
-  expect(screen.getByRole('textbox', { name: '提议正文' })).toHaveValue(output.body);
+  expect(screen.getByRole('textbox', { name: '适用场景' })).toHaveValue(output.when_to_use);
+  expect(screen.getByRole('textbox', { name: '提案正文' })).toHaveValue(output.body);
   expect(screen.getByRole('textbox', { name: WHY_QUESTIONS.when })).toHaveValue(draft.why.when);
   expect(screen.getByRole('textbox', { name: WHY_QUESTIONS.changes })).toHaveValue(draft.why.changes);
   expect(screen.getByRole('textbox', { name: WHY_QUESTIONS.generalizes })).toHaveValue(draft.why.generalizes);
@@ -183,8 +183,8 @@ test('a noteworthy task proposal can be submitted with just title and body after
     if (method === 'GET' && path === '/api/tasks/task-2/facts') return facts;
     if (method === 'POST' && path === PROPOSALS_PATH) return { id: 'proposal-2', duplicate: false, state: 'published' };
   });
-  await app.user.click(await screen.findByRole('button', { name: '基于病历发起改进提议' }));
-  await app.user.clear(screen.getByRole('textbox', { name: '什么时候用' }));
+  await app.user.click(await screen.findByRole('button', { name: '基于本次诊断发起提案' }));
+  await app.user.clear(screen.getByRole('textbox', { name: '适用场景' }));
   await app.user.clear(screen.getByRole('textbox', { name: WHY_QUESTIONS.when }));
   await app.user.clear(screen.getByRole('textbox', { name: WHY_QUESTIONS.changes }));
   await app.user.clear(screen.getByRole('textbox', { name: WHY_QUESTIONS.generalizes }));

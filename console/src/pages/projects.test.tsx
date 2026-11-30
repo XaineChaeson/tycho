@@ -67,7 +67,7 @@ const TRIGGERS = '#/projects/p1/triggers';
 const card = (name = '试跑') => screen.findByRole('article', { name: `项目 ${name}` });
 const tab = (where: HTMLElement, name: string | RegExp): HTMLElement => within(where).getByRole('tab', { name });
 const part = (where: HTMLElement, what: string, name = '试跑'): HTMLElement => within(where).getByRole('region', { name: `${name} ${what}` });
-const order = (where: HTMLElement): string[] => within(within(where).getByRole('list', { name: '允许的登录' }))
+const order = (where: HTMLElement): string[] => within(within(where).getByRole('list', { name: '允许的账号' }))
   .getAllByRole('checkbox').filter((box) => (box as HTMLInputElement).checked).map((box) => box.closest('label')!.textContent!.trim());
 const picked = (where: HTMLElement): string[] => within(within(where).getByRole('list', { name: '允许的机器' })).getAllByRole('checkbox').filter((box) => (box as HTMLInputElement).checked).map((box) => box.closest('label')!.textContent!.trim());
 // "保存" and "取消" stand in a bar that is there only while something was changed.
@@ -97,8 +97,8 @@ test('project login choices keep opaque ids and describe machines as machine log
   });
   const one = await card();
   await user.click(tab(one, '登录与机器'));
-  await waitFor(() => expect(order(one)).toEqual(['机器 h1 上的 claude 登录']));
-  await user.click(within(one).getByRole('checkbox', { name: '机器 h2 上的 claude 登录' }));
+  await waitFor(() => expect(order(one)).toEqual(['机器 h1 上的 claude 账号']));
+  await user.click(within(one).getByRole('checkbox', { name: '机器 h2 上的 claude 账号' }));
   await user.click(save(one));
   expect(calls).toEqual([{ method: 'PUT', path: '/api/projects/p1', body: { login_mode: 'selected', logins: [first, second] } }]);
   expect(one).not.toHaveTextContent(first);
@@ -138,7 +138,7 @@ test.each([false, true])('explicitly clearing deleted entries keeps selected mac
   expect(one).toHaveTextContent('保存后去掉');
   await user.click(save(one));
   if (!hasLive) {
-    const confirm = await screen.findByRole('alertdialog', { name: '允许哪台机器都接活？' });
+    const confirm = await screen.findByRole('alertdialog', { name: '允许任意机器执行本项目任务？' });
     expect(confirm).toHaveTextContent('保存后不再限制机器，哪台机器都行');
     await pass();
     expect(calls).toEqual([]);
@@ -211,9 +211,9 @@ test('a project\'s settings show which logins it allows, its machines and its co
 
   const second = open('#/projects/p2/settings', listed([project(), project(EMPTY_PROJECT)]));
   const other = await card('空项目');
-  expect(part(other, '的代码来源', '空项目')).toHaveTextContent('没有代码来源：这个项目的活会在空的任务目录里干。');
+  expect(part(other, '的代码来源', '空项目')).toHaveTextContent('未配置代码来源：该项目的任务将在空白工作目录中执行。');
   await second.user.click(tab(other, '登录与机器'));
-  expect(part(other, '允许的登录', '空项目')).toHaveTextContent('只用所选，一个都没选：这个项目的任务不派发');
+  expect(part(other, '允许的账号', '空项目')).toHaveTextContent('只用所选，一个都没选：这个项目的任务不派发');
   await waitFor(() => expect(part(other, '允许的机器', '空项目')).toHaveTextContent('不限制：在线的机器都可以'));
 });
 
@@ -357,10 +357,10 @@ test('a login is ticked and unticked, and one taken off can be put back', async 
   await user.click(await within(one).findByRole('checkbox', { name: '账号 t1' }));
   // The accounts not listed yet, and the machine's own login that has its tiers; the one
   // still without tiers is not offered at all.
-  expect(within(within(one).getByRole('list', { name: '允许的登录' })).getAllByRole('checkbox').map((box) => box.closest('label')!.textContent!.trim())).toEqual(['账号 t1', '账号 t2', '账号 t3', '机器 h1 上的 codex 登录']);
+  expect(within(within(one).getByRole('list', { name: '允许的账号' })).getAllByRole('checkbox').map((box) => box.closest('label')!.textContent!.trim())).toEqual(['账号 t1', '账号 t2', '账号 t3', '机器 h1 上的 codex 账号']);
   await user.click(within(one).getByRole('checkbox', { name: '账号 t3' }));
-  await user.click(within(one).getByRole('checkbox', { name: '机器 h1 上的 codex 登录' }));
-  expect(order(one)).toEqual(['账号 t2', '账号 t3', '机器 h1 上的 codex 登录']);
+  await user.click(within(one).getByRole('checkbox', { name: '机器 h1 上的 codex 账号' }));
+  expect(order(one)).toEqual(['账号 t2', '账号 t3', '机器 h1 上的 codex 账号']);
   await user.click(save(one));
   await waitFor(() => expect(calls).toEqual([{ path: '/api/projects/p1', method: 'PUT', body: { login_mode: 'selected', logins: ['t2', 't3', 'h1/codex'], machines: ['uid-h1', 'uid-h2'] } }]));
 });
@@ -373,17 +373,17 @@ test('the logins a project names stay visible, read-only, while the list of logi
   });
   const one = await card();
   await user.click(tab(one, '登录与机器'));
-  const logins = () => part(one, '允许的登录');
+  const logins = () => part(one, '允许的账号');
   // Not answered yet: the two logins it names are rows, each unable to change, and the page
   // does not claim there is nothing to choose.
-  await waitFor(() => expect(order(one)).toEqual(['登录信息未读到', '登录信息未读到']));
+  await waitFor(() => expect(order(one)).toEqual(['账号信息未加载', '账号信息未加载']));
   expect(within(logins()).queryByText('还没有可选的登录')).toBeNull();
   expect(within(logins()).getAllByRole('checkbox').every((box) => (box as HTMLInputElement).disabled)).toBe(true);
   // And the same once the read has failed: no empty choice, no lost names.
   await act(async () => { read.reject(refusal('读不到账号', 503)); });
   await waitFor(() => expect(within(logins()).getAllByRole('listitem')).toHaveLength(2));
   expect(within(logins()).queryByText('还没有可选的登录')).toBeNull();
-  expect(order(one)).toEqual(['登录信息未读到', '登录信息未读到']);
+  expect(order(one)).toEqual(['账号信息未加载', '账号信息未加载']);
 });
 
 test('a login deleted since it was chosen is shown as deleted and can be taken off', async () => {
@@ -396,10 +396,10 @@ test('a login deleted since it was chosen is shown as deleted and can be taken o
   const one = await card();
   await user.click(tab(one, '登录与机器'));
   // Known logins first, then the one that no longer exists, said as such.
-  await waitFor(() => expect(within(within(one).getByRole('list', { name: '允许的登录' })).getAllByRole('listitem').map((row) => row.querySelector('label')!.textContent!.trim()))
-    .toEqual(['账号 t1', '账号 t2', '账号 t3', '机器 h1 上的 codex 登录', '已删除的登录']));
-  expect(order(one)).toEqual(['账号 t2', '已删除的登录']);
-  await user.click(within(one).getByRole('checkbox', { name: '已删除的登录' }));
+  await waitFor(() => expect(within(within(one).getByRole('list', { name: '允许的账号' })).getAllByRole('listitem').map((row) => row.querySelector('label')!.textContent!.trim()))
+    .toEqual(['账号 t1', '账号 t2', '账号 t3', '机器 h1 上的 codex 账号', '已删除的账号']));
+  expect(order(one)).toEqual(['账号 t2', '已删除的账号']);
+  await user.click(within(one).getByRole('checkbox', { name: '已删除的账号' }));
   expect(order(one)).toEqual(['账号 t2']);
   await user.click(save(one));
   await waitFor(() => expect(calls).toEqual([{ path: '/api/projects/p1', method: 'PUT', body: { login_mode: 'selected', logins: ['t2'] } }]));
@@ -447,7 +447,7 @@ test('an empty console says where projects come from; one is made with a name an
   expect(within(form).getByRole('button', { name: '建立' })).toBeDisabled();
   await user.type(within(form).getByRole('textbox', { name: '项目名' }), '新项目');
   // 讲清代码从哪来、改完去哪，没有 bundle、凭据这类词。
-  expect(within(form).getByText(/仓库：干活的机器自己拉一份，改完推分支、开 PR/)).toBeInTheDocument();
+  expect(within(form).getByText(/代码仓库：执行机器自动拉取代码，修改后推送分支并创建 PR/)).toBeInTheDocument();
   await user.click(within(form).getByRole('button', { name: '加一个仓库' }));
   await user.type(within(form).getByRole('textbox', { name: '第 1 个来源的仓库地址' }), 'https://example.com/new.git');
   await user.click(within(form).getByRole('button', { name: '加一个机器上的文件夹' }));
@@ -481,7 +481,7 @@ test('a project can be made with no source at all', async () => {
   await user.click((await within(main).findAllByRole('button', { name: '新建项目' })).at(-1)!);
   const form = await screen.findByRole('dialog', { name: '新建项目' });
   await user.type(within(form).getByRole('textbox', { name: '项目名' }), '空项目');
-  expect(within(form).getByText('没有代码来源：这个项目的活会在空的任务目录里干。')).toBeInTheDocument();
+  expect(within(form).getByText('未配置代码来源：该项目的任务将在空白工作目录中执行。')).toBeInTheDocument();
   await user.click(within(form).getByRole('button', { name: '建立' }));
   await waitFor(() => expect(calls).toEqual([{ path: '/api/projects', method: 'POST', body: { name: '空项目' } }]));
 });
@@ -649,7 +649,7 @@ test('an edit, a stop and a delete of a trigger are each one request, and the de
   const instruction = within(form).getByRole('textbox', { name: '固定指令' });
   expect(instruction).toHaveValue('检查构建');
   await user.type(instruction, '和测试');
-  await user.click(within(form).getByRole('switch', { name: '推送本回合终稿' }));
+  await user.click(within(form).getByRole('switch', { name: '推送最终回复' }));
   await user.click(within(form).getByRole('button', { name: '保存触发器' }));
   await waitFor(() => expect(calls.at(-1)).toEqual({
     path: '/api/triggers/tr1', method: 'PUT',
@@ -722,7 +722,7 @@ test('an internal-event trigger is made and edited from the same form, and keeps
   const detail = await within(section).findByRole('article', { name: '触发器详情 合入后' });
   expect(detail).toHaveTextContent('内部事件：已合入');
   expect(detail).toHaveTextContent('订阅的事件发生时触发');
-  expect(detail).not.toHaveTextContent('错过的时刻');
+  expect(detail).not.toHaveTextContent('错过触发策略');
 
   await user.click(within(detail).getByRole('button', { name: '修改' }));
   const edit = await drawer('修改触发器');
@@ -766,22 +766,22 @@ test('a project goes to every login and back to the chosen ones, and the list wa
   });
   const one = await card();
   await user.click(tab(one, '登录与机器'));
-  const logins = () => part(one, '允许的登录');
+  const logins = () => part(one, '允许的账号');
   expect(within(logins()).getByRole('radio', { name: '只用所选' })).toBeChecked();
-  expect(within(logins()).getByRole('radio', { name: '全部登录' })).not.toBeChecked();
-  await user.click(within(logins()).getByRole('radio', { name: '全部登录' }));
-  expect(within(logins()).queryByRole('list', { name: '允许的登录' })).toBeNull();
-  expect(logins()).toHaveTextContent('选过的 2 个登录留着');
+  expect(within(logins()).getByRole('radio', { name: '全部账号' })).not.toBeChecked();
+  await user.click(within(logins()).getByRole('radio', { name: '全部账号' }));
+  expect(within(logins()).queryByRole('list', { name: '允许的账号' })).toBeNull();
+  expect(logins()).toHaveTextContent('之前选中的 2 个账号已保留');
   // Switched back is no edit: the list is the one it was.
   await user.click(within(logins()).getByRole('radio', { name: '只用所选' }));
   expect(order(one)).toEqual(['账号 t1', '账号 t2']);
   noSave(one);
-  await user.click(within(logins()).getByRole('radio', { name: '全部登录' }));
+  await user.click(within(logins()).getByRole('radio', { name: '全部账号' }));
   await user.click(save(one));
   await waitFor(() => expect(calls).toEqual([{ path: '/api/projects/p1', method: 'PUT', body: { login_mode: 'all' } }]));
   await waitFor(() => noSave(one));
-  expect(logins()).toHaveTextContent('全部登录：派发时按每个档位的全局顺序挑（现在 4 个）');
-  expect(within(logins()).getByRole('radio', { name: '全部登录' })).toBeChecked();
+  expect(logins()).toHaveTextContent('全部账号：派发时按各档位的全局派发策略选择（当前共 4 个）');
+  expect(within(logins()).getByRole('radio', { name: '全部账号' })).toBeChecked();
 
   // Another field saved says nothing of the mode.
   await user.click(within(one).getByRole('checkbox', { name: 'h2' }));
@@ -803,7 +803,7 @@ test('choosing none of the logins says the project dispatches nothing', async ()
   const one = await card();
   await user.click(tab(one, '登录与机器'));
   await user.click(await within(one).findByRole('checkbox', { name: '账号 t1' }));
-  expect(part(one, '允许的登录')).toHaveTextContent('只用所选，一个都没选：这个项目的任务不派发');
+  expect(part(one, '允许的账号')).toHaveTextContent('只用所选，一个都没选：这个项目的任务不派发');
 });
 
 // The pause (project-sessions, "按项目暂停") acts at once and is no part of the draft: pressing it
@@ -821,7 +821,7 @@ test('pausing a project is one press in effect at once, apart from the save, and
     return listed([current])(call);
   });
   const one = await card();
-  await user.click(tab(one, '生命周期与危险区'));
+  await user.click(tab(one, '状态与删除'));
   const pause = within(one).getByRole('region', { name: '暂停 试跑' });
   expect(pause).toHaveTextContent('在运行');
   await user.click(within(pause).getByRole('button', { name: '暂停这个项目' }));
@@ -883,14 +883,14 @@ test('archiving asks first in plain words, acts at once, and the restore asks no
     return listed([current])(call);
   });
   const one = await card();
-  await user.click(tab(one, '生命周期与危险区'));
+  await user.click(tab(one, '状态与删除'));
   const archiveRegion = (): HTMLElement => within(one).getByRole('region', { name: '归档 试跑' });
   expect(within(archiveRegion()).getByRole('button', { name: '归档这个项目' })).toBeInTheDocument();
   expect(calls).toEqual([]);
   await user.click(within(archiveRegion()).getByRole('button', { name: '归档这个项目' }));
   const confirm = await screen.findByRole('alertdialog', { name: '归档项目 试跑？' });
-  expect(confirm).toHaveTextContent('收起来不再接活，侧栏和企微里不再出现，记录都保留，随时可以恢复');
-  expect(confirm).toHaveTextContent('还有 5 项工作没结束：在跑的那一轮会做完，其余停在原地，恢复后接着做');
+  expect(confirm).toHaveTextContent('归档后不再承接新任务，侧栏和消息通道中不再显示；历史记录完整保留，随时可以恢复');
+  expect(confirm).toHaveTextContent('当前仍有 5 项未结束任务：运行中的轮次会继续完成，其余暂停，恢复后继续');
   await user.click(within(confirm).getByRole('button', { name: '归档' }));
   await waitFor(() => expect(calls).toEqual([{ path: '/api/projects/p1/archive', method: 'POST', body: { archived: true } }]));
   await waitFor(() => expect(archiveRegion()).toHaveTextContent('已归档'));
@@ -917,7 +917,7 @@ test('a project is deleted from the bottom of its settings only after its name i
     return undefined;
   }));
   const one = await card();
-  await user.click(tab(one, '生命周期与危险区'));
+  await user.click(tab(one, '状态与删除'));
   await user.click(within(one).getByRole('button', { name: '删除这个项目' }));
   const confirm = await screen.findByRole('alertdialog', { name: '删除项目 试跑？' });
   expect(confirm).toHaveTextContent('删掉的东西不能恢复');
@@ -938,7 +938,7 @@ test('a project is deleted from the bottom of its settings only after its name i
 test('a project with history and no archive says only to archive it first', async () => {
   const { user } = open(SETTINGS, listed([project({ deletable: { allowed: false, reason: '先归档才能删除', counts: [{ label: '工作', count: 1, unit: '项' }], scope_removed: [], canceled: [], reduced: [], finished: [] } })]));
   const one = await card();
-  await user.click(tab(one, '生命周期与危险区'));
+  await user.click(tab(one, '状态与删除'));
   const region = within(one).getByRole('region', { name: '删除 试跑' });
   expect(region).toHaveTextContent('先归档才能删除');
   expect(within(region).queryByRole('button', { name: '删除这个项目' })).toBeNull();

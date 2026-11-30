@@ -485,7 +485,7 @@ test('a project shows its current segment only, an earlier one read only, and ne
   expect(await screen.findByRole('menuitem', { name: '旧全局记录里有 2 条和它有关' })).toHaveAttribute('href', '#/legacy?project=p1');
   await user.keyboard('{Escape}');
   await waitFor(() => expect(screen.queryByRole('menuitem')).toBeNull());
-  await user.selectOptions(screen.getByRole('combobox', { name: '哪一段对话' }), 's1');
+  await user.selectOptions(screen.getByRole('combobox', { name: '对话历史' }), 's1');
   expect(await screen.findByText('旧话题里说的')).toBeInTheDocument();
   expect(screen.queryByText('新话题里说的')).toBeNull();
   expect(screen.getByText(/之前的一段对话，只能看/)).toBeInTheDocument();

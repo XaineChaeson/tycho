@@ -5,7 +5,6 @@
   "tsk.common.startingEllipsis": "Starting…",
   "tsk.checkProjectLogins": "Check project logins",
   "tsk.chatPrefill": "About task {title} ({id}): ",
-
   "tsk.timeline.readFiles": "Read {files} file(s)",
   "tsk.timeline.readCallsAndFiles": "{calls} read(s) across {files} file(s)",
   "tsk.timeline.readCalls": "{calls} read(s)",
@@ -24,16 +23,13 @@
   "tsk.timeline.noGoalSummary": "No goal summary recorded in this round's dispatch brief",
   "tsk.timeline.noAcceptanceSummary": "No acceptance criteria recorded in this round's dispatch brief",
   "tsk.timeline.noBrief": "No brief in snapshot",
-
   "tsk.workRow.progress": "Subtask progress, {done}/{total} done",
   "tsk.workRow.childTitle": "{title}: {line}",
-
   "tsk.identity.pinned": "Pinned",
   "tsk.identity.spread": "Review spread",
   "tsk.identity.prefer": "Router preferred",
   "tsk.identity.pendingDispatch": "Pending dispatch",
   "tsk.identity.lastRoundPrefix": "Last round: ",
-
   "tsk.reportArtifact.source.registered": "Registered artifact copy",
   "tsk.reportArtifact.source.node": "Report on execution machine",
   "tsk.reportArtifact.source.settlement": "Final response saved at round settlement",
@@ -42,7 +38,6 @@
   "tsk.reportArtifact.loading": "Loading report…",
   "tsk.reportArtifact.reload": "Reload",
   "tsk.reportArtifact.truncated128k": "Only the first 128 KiB was saved; remaining content was not retained.",
-
   "tsk.feedback.sectionLabel": "Task feedback",
   "tsk.feedback.recordOnlyNote": "Records feedback only — does not start tasks or directly publish knowledge.",
   "tsk.feedback.kindLabel": "Feedback type",
@@ -59,7 +54,6 @@
   "tsk.feedback.metaWholeTask": "Task rev {taskRev} · Whole task",
   "tsk.feedback.metaRound": "Task rev {taskRev} · Round rev {runRev}",
   "tsk.feedback.viewSourceRound": "View source round",
-
   "tsk.history.commit.reported": "Reported in receipt",
   "tsk.history.commit.observed": "Observed on machine",
   "tsk.history.commit.remote": "Read from remote",
@@ -88,7 +82,6 @@
   "tsk.history.noKnowledgeDelivery": "No confirmed knowledge delivery record.",
   "tsk.history.knowledgeUnavailable": "Some historical knowledge revisions are no longer available.",
   "tsk.history.loadEarlier": "Search earlier rounds",
-
   "tsk.site.toolStatus.running": "Running",
   "tsk.site.toolStatus.completed": "Done",
   "tsk.site.toolStatus.failed": "Failed",
@@ -126,7 +119,6 @@
   "tsk.site.processTitleEmpty": "Process log",
   "tsk.site.processTitle": "Process log · {calls} tool call(s)",
   "tsk.site.processTitleWithFailures": "Process log · {calls} tool call(s), {failures} failed",
-
   "tsk.diag.errSrc.diagnostic": "Diagnostic event",
   "tsk.diag.errSrc.run_error": "Run error",
   "tsk.diag.errSrc.stderr": "stderr",
@@ -164,7 +156,7 @@
   "tsk.diag.reportedModelLabel": "Reported model(s)",
   "tsk.diag.notReported": "Not reported by executor",
   "tsk.diag.durationLabel": "Duration",
-  "tsk.diag.coverageTitle": "Coverage honesty",
+  "tsk.diag.coverageTitle": "Log completeness",
   "tsk.diag.coverageGaps": "Incomplete",
   "tsk.diag.coverageComplete": "Complete",
   "tsk.diag.eventsLoadedLabel": "Events loaded",
@@ -182,14 +174,13 @@
   "tsk.diag.stderrTail": "Tail (last {count} line(s))",
   "tsk.diag.generatedPrefix": "Generated ",
   "tsk.diag.redactedSuffix": " · Sensitive credentials are automatically redacted for safe offline sharing.",
-
   "tsk.facts.submittedPublished": "Submitted to knowledge base and published. ",
   "tsk.facts.submittedQueue": "Submitted to the knowledge review queue. ",
   "tsk.facts.submittedGeneric": "Submitted to the knowledge base. ",
   "tsk.facts.incompleteNote": "Execution dossier: {count} round(s) had incomplete event logs; no anomalies found in available records.",
   "tsk.facts.incompleteNoteWithReasons": "Execution dossier: {count} round(s) had incomplete event logs ({reasons}); no anomalies found in available records.",
   "tsk.facts.reasonSep": "; ",
-  "tsk.facts.title": "Execution dossier",
+  "tsk.facts.title": "Execution diagnostics",
   "tsk.facts.noteworthyBadge": "Worth reviewing",
   "tsk.facts.reasonsLabel": "Trigger reasons",
   "tsk.facts.analyzedRounds": "{count} round(s) analyzed",
@@ -206,7 +197,7 @@
   "tsk.facts.errorFactsHeading": "Deduplicated error signatures",
   "tsk.facts.firstSeenRound": "First seen in round ",
   "tsk.facts.viewKnowledge": "View",
-  "tsk.facts.proposeBtn": "Draft improvement proposal",
+  "tsk.facts.proposeBtn": "Propose improvement from diagnostics",
   "tsk.facts.proposeHint": "Pre-filled from execution facts. Edit and submit to the knowledge workflow.",
   "tsk.facts.kindLabel": "Kind",
   "tsk.facts.loadingLabel": "Loading mode",
@@ -224,14 +215,13 @@
   "tsk.facts.evidencePrefix": "{location}: ",
   "tsk.facts.publishing": "Publishing…",
   "tsk.facts.publishBtn": "Publish to knowledge base",
-
   "tsk.replay.invalidJson": "Case is not valid JSON. Please fix it first.",
-  "tsk.replay.title": "Trajectory tools",
+  "tsk.replay.title": "Replay & testing",
   "tsk.replay.intro": "This page inspects saved facts. Playback replays recorded events only; isolated rerun tests rules against frozen cases.",
   "tsk.replay.playbackBtn": "Offline playback",
-  "tsk.replay.rerunBtn": "Isolated rerun",
+  "tsk.replay.rerunBtn": "Sandbox rerun",
   "tsk.replay.playbackSheetTitle": "Offline Event Playback",
-  "tsk.replay.rerunSheetTitle": "Isolated Rerun (Frozen Cases)",
+  "tsk.replay.rerunSheetTitle": "Sandbox rerun test case",
   "tsk.replay.playbackNote": "Replays saved events locally only — never executes commands or modifies the task. Missing source text cannot be recovered by playback.",
   "tsk.replay.rerunNote": "Reruns acceptance-notification rules in a temporary ledger with fixed inputs, stub notifications, and independent assertions. Never calls real models, Workers, or IM, and never alters the current task.",
   "tsk.replay.recordedRound": "Recorded round",
@@ -243,24 +233,23 @@
   "tsk.replay.eventPosition": "Event position {pos}/{total}",
   "tsk.replay.eventPositionLabel": "Event position",
   "tsk.replay.playbackAria": "Recorded event playback",
-  "tsk.replay.frozenCase": "Frozen case",
+  "tsk.replay.frozenCase": "Test case",
   "tsk.replay.splitRelease": "Release set",
   "tsk.replay.splitTuning": "Tuning set",
   "tsk.replay.caseJsonLabel": "Finalized case JSON",
   "tsk.replay.caseNote": "Inputs and expectations are frozen together. Drafts need complete preconditions and independent checks before counting as passing cases.",
-  "tsk.replay.runRerunBtn": "Run isolated rerun",
+  "tsk.replay.runRerunBtn": "Run sandbox test",
   "tsk.replay.loadDraftBtn": "Load round case draft",
   "tsk.replay.draftTitle": "Round structure draft · Not finalized",
-  "tsk.replay.resultLabel": "Isolated check result",
-  "tsk.replay.passed": "Isolated check passed",
-  "tsk.replay.failed": "Isolated check failed",
+  "tsk.replay.resultLabel": "Test verdict",
+  "tsk.replay.passed": "Test passed",
+  "tsk.replay.failed": "Test failed",
   "tsk.replay.externalEffects": "External side effects: {count}",
   "tsk.replay.routerTurnsNote": "Router turns triggered by rules: baseline {baseline}, candidate {candidate}. This is an isolated rule check, not actual model invocations.",
   "tsk.replay.basisInfo": "Version {version} · Source {digest}",
   "tsk.replay.unreported": "Unreported",
   "tsk.replay.resultDetailTitle": "Frozen inputs, both outputs & verdict",
-  "tsk.replay.rerunning": "Running isolated rerun…",
-
+  "tsk.replay.rerunning": "Running sandbox test…",
   "tsk.approval.legacyViolationReq": "{num}. **Violated requirement**: {req}",
   "tsk.approval.legacyViolationEv": "   - **Evidence**: {evidence}",
   "tsk.approval.legacyViolationScope": "   - **Scope**: {scope}",
@@ -284,7 +273,6 @@
   "tsk.approval.abandonConfirm": "Once abandoned, the task cannot be resumed. Are you sure?",
   "tsk.approval.answeredVia": "Answered (via {via})",
   "tsk.approval.closed": "Question closed",
-
   "tsk.actions.acceptWithoutReviewNote": "\"{label}\" will be recorded on this task's timeline. Enter your acceptance basis.",
   "tsk.actions.acceptWithoutReviewAria": "Acceptance basis without review",
   "tsk.actions.acceptWithoutReviewPlaceholder": "State your acceptance basis, e.g., verified the deliverable myself against criteria",
@@ -323,7 +311,6 @@
   "tsk.actions.autoReviewing": "Auto-reviewing",
   "tsk.actions.acceptNowReadyAria": "Ready for review · {title}",
   "tsk.actions.goRequestReview": "Request review",
-
   "tsk.diff.annotationHeaderWithCommit": "Please address the following inline code review comments (ref commit `{commit}`):",
   "tsk.diff.annotationHeader": "Please address the following inline code review comments:",
   "tsk.diff.opChange": "Changed",
@@ -361,7 +348,6 @@
   "tsk.diff.removeAnnotationAria": "Remove comment on {path}:L{line}",
   "tsk.diff.sending": "Sending…",
   "tsk.diff.sendToRework": "Send comments to thread for rework",
-
   "tsk.work.chatPrefill": "About work {title} ({id}): ",
   "tsk.work.talkInChat": "Discuss in chat",
   "tsk.work.attentionSection": "Subtasks needing your attention",
@@ -370,7 +356,6 @@
   "tsk.work.noHeldReason": "No hold reason recorded",
   "tsk.work.goalSection": "Work goal",
   "tsk.work.tasksSection": "Tasks",
-
   "tsk.workList.tabsLabel": "Work filter",
   "tsk.workList.tabActive": "Active",
   "tsk.workList.tabEnded": "Finished",
@@ -387,7 +372,6 @@
   "tsk.workList.loadingMore": "Loading…",
   "tsk.workList.loadMore": "Load more",
   "tsk.workList.allLoaded": "That's everything",
-
   "tsk.artifacts.empty": "No artifacts",
   "tsk.runSite.loadingSnapshotAria": "Loading snapshot",
   "tsk.runSite.snapshotNotLoaded": "Snapshot not loaded yet",
@@ -402,8 +386,7 @@
   "tsk.queued.editBtn": "Edit",
   "tsk.queued.withdrawing": "Withdrawing…",
   "tsk.queued.withdrawBtn": "Withdraw",
-  "tsk.queued.interruptNowBtn": "Interrupt & apply now",
-
+  "tsk.queued.interruptNowBtn": "Interrupt & send",
   "tsk.roleForm.sectionAria": "Role & tier",
   "tsk.roleForm.roleAria": "Role",
   "tsk.roleForm.pickRole": "Select a role",
@@ -416,9 +399,7 @@
   "tsk.roleForm.reasonPlaceholderDefault": "Why override the role's default tier? (optional)",
   "tsk.roleForm.saving": "Saving",
   "tsk.roleForm.futureRoundsNote": "Changes only apply to future rounds.",
-
   "tsk.composer.continueAria": "Send follow-up instruction",
-
   "tsk.release.upgradedTo": "Upgraded to tycho {to}",
   "tsk.release.rolledBack": "Rolled back from tycho {to} to tycho {from}",
   "tsk.release.currentUnreadable": "Cannot read current symlink; unsure whether tycho {from} or tycho {to} is running",
@@ -443,7 +424,6 @@
   "tsk.release.busyBtn": "In progress",
   "tsk.release.retryLaunchBtn": "Deploy again",
   "tsk.release.logTitle": "Release log",
-
   "tsk.deliverables.title": "Deliverables preview",
   "tsk.deliverables.syncing": "Syncing…",
   "tsk.deliverables.syncBtn": "Sync from execution machine",
@@ -452,7 +432,6 @@
   "tsk.deliverables.zoomAria": "Zoom preview: {name}",
   "tsk.deliverables.downloadAria": "Download {name}",
   "tsk.deliverables.downloadBtn": "Download",
-
   "tsk.land.asideIntegrated": "Merged",
   "tsk.land.asideIntegrating": "Merging",
   "tsk.land.asideReady": "Ready to merge",
@@ -460,11 +439,9 @@
   "tsk.land.mergedOk": "Merged to main ✓",
   "tsk.land.merging": "Merging to main",
   "tsk.land.viewLandingTask": "View merge task",
-
   "tsk.auto.restingPrefix": "Router quota cooling down until ",
   "tsk.auto.restingSuffix": " (will auto-resume)",
   "tsk.auto.routerProcessing": "Router is handling the next step automatically…",
-
   "tsk.review.sameExecutorTag": " ({label}: reviewed by {executor})",
   "tsk.review.verdictLine": "Verdict: {line}",
   "tsk.review.violationLine": "Violation: {requirement}; Evidence: {evidence}; Scope: {scope}",
@@ -485,15 +462,12 @@
   "tsk.review.itemVerdictStale": " · {line} (superseded)",
   "tsk.review.stateWithReason": "{state}: {reason}",
   "tsk.review.escalationSuffix": " · Review rejected; escalated from {from} to {to}",
-
   "tsk.knowledge.label": "Knowledge task",
   "tsk.knowledge.gateProposal": "Gate a knowledge proposal",
   "tsk.knowledge.curateEntries": "Curate {count} knowledge item(s)",
-
   "tsk.skills.label": "Named skills",
   "tsk.skills.retired": " (retired: next round will not start until updated)",
   "tsk.skills.missing": " (skill no longer exists)",
-
   "tsk.source.repoWithBranch": "Repo {url} (branch {branch})",
   "tsk.source.repoOnly": "Repo {url}",
   "tsk.source.folderOnMachine": "{path} on {machine}",
@@ -507,7 +481,6 @@
   "tsk.source.emptyDir": "This round ran in an empty task directory.",
   "tsk.source.defaultMachineDir": "Uses the target machine's default task directory (no project code source bound).",
   "tsk.source.noneConfigured": "No code source configured.",
-
   "tsk.details.embeddedTitle": "Task details & config",
   "tsk.details.parentWork": "Parent work",
   "tsk.details.artifactsHeading": "Artifacts",
@@ -539,8 +512,7 @@
   "tsk.details.resumeCmdHint": "Inspect on the machine with {cmd}. After manual changes, describe what changed via a follow-up message.",
   "tsk.details.resumeUnavailableHint": "Native logs can be inspected on the machine. Session resume command is not available for this account.",
   "tsk.details.liveHereHint": "Watch the live execution stream here while running.",
-  "tsk.details.replayTitle": "Playback & isolated rerun",
-
+  "tsk.details.replayTitle": "Replay & sandbox rerun",
   "tsk.trace.sheetTitle": "Why Round {round} Started",
   "tsk.trace.triggerHeading": "Trigger",
   "tsk.trace.noTriggerChange": "No verifiable trigger record found in the ledger",
@@ -572,7 +544,6 @@
   "tsk.trace.delivery.given_up": "Result notification stopped retrying.",
   "tsk.trace.delivery.unknown": "No verifiable result notification record.",
   "tsk.trace.relatedChanges": "Related state changes",
-
   "tsk.siteBody.currentDeliverable": "Current deliverable",
   "tsk.siteBody.failoverAria": "Automatic account failover note",
   "tsk.siteBody.viewingSingleRound": "Viewing Round {round} only",
@@ -584,12 +555,10 @@
   "tsk.siteBody.queuedForNextRound": "Queued for next round",
   "tsk.siteBody.taskGoalAria": "Task goal",
   "tsk.siteBody.noRunsYet": "No runs yet — any message you queue will be delivered on the next run.",
-
   "tsk.pane.title": "Task thread",
   "tsk.pane.openFullPage": "Open in full page",
   "tsk.pane.fullPageShort": "Full page",
   "tsk.pane.closePane": "Close thread pane",
-
   "tsk.page.wakePrefix": "Scheduled for ",
   "tsk.page.wakeSuffix": " to resume"
 }

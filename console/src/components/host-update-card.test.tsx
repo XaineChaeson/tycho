@@ -89,7 +89,7 @@ test('HostUpdateCard handles normal confirm -> ledger migration second confirm -
   expect(await screen.findByText(/确认安全升级主机到 v0\.2\.24/)).toBeTruthy();
 
   await user.click(screen.getByRole('button', { name: /确认备份并升级/ }));
-  expect(await screen.findByText(/需要二次确认：账本结构将升级/)).toBeTruthy();
+  expect(await screen.findByText(/需要二次确认：数据结构将升级/)).toBeTruthy();
   expect(screen.getByText(/Schema v52 → v53/)).toBeTruthy();
 
   await user.click(screen.getByRole('button', { name: /已知晓风险，立即备份并升级/ }));

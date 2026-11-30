@@ -335,5 +335,5 @@ test('a login that is gone is named by its old name in the display rule, never b
   assert.throws(() => f.ledger.setProjectLogins(f.projectId, ['gone-account'], USER), (err: Error) => /账号 旧账号 不存在/.test(err.message));
   const own = f.ledger.getMachineLogin('h1', 'claude')!.id;
   f.ledger.deleteMachineLogin('h1', 'claude', USER);
-  assert.throws(() => f.ledger.setProjectLogins(f.projectId, [own], USER), (err: Error) => /机器 h1 上的 claude 登录 不存在/.test(err.message));
+  assert.throws(() => f.ledger.setProjectLogins(f.projectId, [own], USER), (err: Error) => /机器 h1 上的 claude 账号 不存在/.test(err.message));
 });

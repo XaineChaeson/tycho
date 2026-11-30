@@ -299,7 +299,7 @@ function addressCheck({ settings, listening }: DoctorInput): DoctorCheck {
       : { ...base, level: 'warn', text: '没有填对外地址：企业微信里发出的登录链接和通知里的链接，手机上打不开', fix: setting('http.publicUrl') };
   }
   // Through the gateway the address is the gateway's own, whatever is listened on here.
-  if (settings.get('gateway.ssh') !== '') return { ...base, level: 'ok', text: `${publicUrl}（经门牌）`, fix: null };
+  if (settings.get('gateway.ssh') !== '') return { ...base, level: 'ok', text: `${publicUrl}（经远程网关）`, fix: null };
   const url = new URL(publicUrl);
   if (host !== WILDCARD && !LOOPBACK_NAMES.has(url.hostname)) {
     return {
@@ -324,13 +324,13 @@ function gatewayKeyCheck({ settings, dataDir, keyAccess: read = keyAccess }: Doc
   const file = settings.get('gateway.keyFile');
   // Nothing named: ssh uses the user's own configuration and keys, which are its business.
   if (file === '') return [];
-  const base = { id: 'gateway-key', title: '门牌的私钥', fix: setting('gateway.keyFile') };
+  const base = { id: 'gateway-key', title: '远程网关私钥', fix: setting('gateway.keyFile') };
   const access = read(file, dataDir);
   switch (access.kind) {
     case 'ok':
       return [{ ...base, level: 'ok', text: `只有运行服务的这个用户和系统账号能读：${file}`, fix: null }];
     case 'missing':
-      return [{ ...base, level: 'fail', text: `设置里填的私钥文件不存在：${file}。ssh 拿不到它，就登录不了门牌` }];
+      return [{ ...base, level: 'fail', text: `设置里填的私钥文件不存在：${file}。ssh 拿不到它，就登录不了远程网关` }];
     case 'unknown':
       return [{ ...base, level: 'warn', text: `查不了它的权限：${access.reason}。以运行服务的这个用户查一下它谁能读` }];
     case 'open':
@@ -347,7 +347,7 @@ function gatewayKeyCheck({ settings, dataDir, keyAccess: read = keyAccess }: Doc
 // login from outside can work with. Nothing to check while there is none.
 function gatewayChecks(input: DoctorInput): DoctorCheck[] {
   const { settings, gateway } = input;
-  const base = { id: 'gateway', title: '门牌' };
+  const base = { id: 'gateway', title: '远程网关' };
   const account = settings.get('gateway.ssh');
   if (account === '') return [{
     ...base, level: 'ok',
@@ -369,13 +369,13 @@ function gatewayChecks(input: DoctorInput): DoctorCheck[] {
         ? { ...base, level: 'fail', text: `连不上 ${account}，会一直重试：${why}`, fix }
         : { ...base, level: 'warn', text: `正在连接 ${account}`, fix };
 
-  const address = { id: 'gateway-url', title: '门牌的对外地址', fix: setting('http.publicUrl') };
+  const address = { id: 'gateway-url', title: '远程网关对外地址', fix: setting('http.publicUrl') };
   const publicUrl = settings.get('http.publicUrl');
   if (publicUrl === '') {
-    return [link, ...key, { ...address, level: 'fail', text: '没有填对外地址：从门牌进来的人登录不了，也做不了任何操作。填上门牌的 https 地址' }];
+    return [link, ...key, { ...address, level: 'fail', text: '没有填对外地址：经远程网关访问的用户无法登录或执行操作。请填写网关的 https 地址' }];
   }
   if (new URL(publicUrl).protocol !== 'https:') {
-    return [link, ...key, { ...address, level: 'fail', text: `对外地址 ${publicUrl} 不是 https：从门牌登录用的 Cookie 只在 https 下有效，浏览器不会带上它。填门牌的 https 地址` }];
+    return [link, ...key, { ...address, level: 'fail', text: `对外地址 ${publicUrl} 不是 https：经远程网关登录使用的 Cookie 仅在 https 下有效，浏览器不会携带。请填写网关的 https 地址` }];
   }
   return [link, ...key, { ...address, level: 'ok', text: publicUrl, fix: null }];
 }

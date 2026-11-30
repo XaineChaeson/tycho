@@ -293,7 +293,7 @@ test('执行器自己说能怎样登录：不能由 tycho 保管的列出来、�
   expect(within(executors).getByRole('radio', { name: /^claude/ })).toBeEnabled();
   expect(within(executors).getByRole('radio', { name: /^codex/ })).toBeDisabled();
   expect(within(executors).getByRole('radio', { name: /^dsh/ })).toBeDisabled();
-  expect(within(executors).getByRole('radio', { name: /^codex/ }).closest('label')).toHaveTextContent('它的登录留在机器上，tycho 不保管');
+  expect(within(executors).getByRole('radio', { name: /^codex/ }).closest('label')).toHaveTextContent('其凭据保存在所在机器本地，Tycho 不跨机托管');
   expect(dialog()).toHaveTextContent('codex、dsh 暂不支持集中保管凭据：若要使用某台机器上已登录的本地执行器，请到机器页启用。');
   expect(within(dialog()).getByRole('link', { name: '机器' })).toHaveAttribute('href', '#/machines');
 });

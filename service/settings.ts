@@ -55,7 +55,7 @@ const NOTICES = '通知';
 const LOGIN = '登录';
 const SERVICE = '服务';
 const RELEASE = '上线';
-const GATEWAY = '门牌';
+const GATEWAY = '远程网关';
 const BACKUP = '备份';
 const RETENTION = '保留';
 const KNOWLEDGE = '知识';
@@ -74,10 +74,10 @@ const DISPATCH_ORDER = Object.fromEntries(TIERS.map((tier): [DispatchOrderKey, D
   dispatchOrderKey(tier.id),
   {
     group: RUNS,
-    title: `${tier.label}先找哪个登录`,
+    title: `${tier.label}账号优先级`,
     type: 'logins',
-    empty: '没排：按全部登录原来的先后（先账号，再机器自己的登录）',
-    help: `派发${tier.label}的任务时先找谁。这是整个 tycho 一份的顺序，和项目无关：列出的登录按这里的先后先试，没列出的排在后面；留空就是全部登录原来的先后。额度用完、排满或机器连不上的会自己换下一个，这里只是偏好，不是钉死。`,
+    empty: '未自定义：沿用默认顺序（先托管账号，再本机账号）',
+    help: `派发${tier.label}任务时的全局默认账号偏好顺序：列出的账号按顺序优先尝试，未列出的排在后面；留空则沿用默认顺序。额度耗尽、并发已满或节点离线时会自动顺延。`,
     default: [],
   },
 ])) as Record<DispatchOrderKey, DispatchOrderDefinition>;
@@ -95,12 +95,12 @@ export const SETTINGS = {
     default: '',
   },
   'router.account': {
-    group: ROUTER, title: '负责人的账号', type: 'text', empty: '不绑定：用这台电脑自己的登录和默认档位',
+    group: ROUTER, title: '负责人账号', type: 'text', empty: '不绑定：使用主机本机账号与默认档位',
     help: '账号决定负责人用哪个执行器和登录。机器上的账号须在主机上。留空沿用主机的 Claude 登录和默认档位。下次启动负责人时生效：改完点下面的“重启负责人”。',
     default: '',
   },
   'router.tier': {
-    group: ROUTER, title: '负责人的档位', type: 'text', empty: '不指定，用执行器自己的默认档位',
+    group: ROUTER, title: '负责人档位', type: 'text', empty: '不指定，用执行器自己的默认档位',
     help: '负责人用账号里的哪一档。只在绑定了账号时有意义；留空用执行器自己的默认档位。下次启动负责人时生效：改完点下面的“重启负责人”。',
     default: '',
   },
@@ -110,57 +110,57 @@ export const SETTINGS = {
     default: true,
   },
   'models.refreshMs': {
-    group: ACCOUNTS, title: '模型列表多久问一次', type: 'duration', unit: 'hours',
-    help: '执行器报告账号能用哪些模型，服务隔多久去问一次。保存账号、换登录和点“测试连接”时也会各问一次。问不到就还用上次读到的，页面上写着上次读到的时刻。调小能早些发现厂商加了新模型，调大更少去打扰执行器。',
+    group: ACCOUNTS, title: '模型列表刷新间隔', type: 'duration', unit: 'hours',
+    help: '每隔多久探测一次执行器可用模型列表。保存账号、重新登录和点击“测试连接”时也会主动刷新；探测失败时继续沿用上次缓存。',
     default: 6 * HOUR_MS, min: MINUTE_MS, max: 7 * DAY_MS,
   },
   'accounts.loginTimeoutMs': {
-    group: ACCOUNTS, title: '在控制台登录账号最多等多久', type: 'duration', unit: 'minutes',
+    group: ACCOUNTS, title: '控制台登录超时', type: 'duration', unit: 'minutes',
     help: '在账号页点登录后，从准备到你贴回授权码、再到填完档位，一共最多等这么久；过了这次登录就作废，重新点一次即可。登录拿到令牌后，新账号再给这么久填档位。15 分钟是 tycho 的默认，不是厂商的规定。',
     default: 15 * MINUTE_MS, min: MINUTE_MS, max: 2 * HOUR_MS,
   },
   'accounts.loginCleanupMs': {
-    group: ACCOUNTS, title: '登录结束后等登录程序退出多久', type: 'duration', unit: 'seconds',
+    group: ACCOUNTS, title: '登录进程退出宽限时长', type: 'duration', unit: 'seconds',
     help: '一次登录结束（成功、失败、取消或超时）后，tycho 结束它起的登录程序，并最多等这么久确认它们都退出了。等不到就在页面上写“尚未确认结束”，服务日志里记着进程编号。',
     default: 10 * SECOND_MS, min: SECOND_MS, max: 2 * MINUTE_MS,
   },
   'accounts.loginSettleMs': {
-    group: ACCOUNTS, title: '登录结果画面多久不动算印完', type: 'duration', unit: 'seconds',
+    group: ACCOUNTS, title: '登录输出静默判定时长', type: 'duration', unit: 'seconds',
     help: 'Claude 登录成功后把令牌印在屏幕上。令牌印在最后一行、后面再没有别的字时，tycho 要等屏幕这么久没有新输出，才认定令牌印完了，再存下来；避免长令牌分几块到达时只存了前半段。网络慢、令牌常被截断时调大。',
     default: 5 * SECOND_MS, min: SECOND_MS, max: MINUTE_MS,
   },
   'accounts.expiryRemindDays': {
-    group: ACCOUNTS, title: '登录快到期前几天提醒', type: 'integer',
+    group: ACCOUNTS, title: '凭据到期提前提醒天数', type: 'integer',
     help: '厂商只说 Claude 的长期登录令牌大约一年有效、不给确切日期，所以 tycho 按“令牌存进来的那天 + 一年”估算到期日。离估算的到期日还有这么多天时，自检里出一条提醒，并给你推一条“等你”；已经过了估算日期的会说“可能已经失效”。同一个令牌只推一次，换了令牌重新计。',
     default: 30, min: 1, max: 365,
   },
   'accounts.signInPollMs': {
-    group: ACCOUNTS, title: '在机器上登录时，多久问一次进度', type: 'duration', unit: 'seconds',
+    group: ACCOUNTS, title: '本机登录进度轮询间隔', type: 'duration', unit: 'seconds',
     help: '在机器页点“登录”后，那台机器上的登录程序在跑的这段时间里，机器每隔这么久来问一次主机，把登录的进度（网址、用户码、成没成功）报上来。调小页面上更快看到用户码，调大机器和主机之间的请求少一些。登录结束后恢复平时的节奏。',
     default: SECOND_MS, min: SECOND_MS, max: 30 * SECOND_MS,
   },
   'node.pollHoldMs': {
-    group: MACHINES, title: '机器等命令的挂起时长', type: 'duration', unit: 'seconds',
-    help: '机器上的客户端问“有没有活要干”时，服务端最多把它挂住多久。文档里中间层（nginx、云负载均衡）的空闲超时是 60 秒，默认留了余量。改了之后，已经在挂着的那一次还是按旧值。调大响应更快、中间层更容易掐断，调小请求更频繁。',
+    group: MACHINES, title: '节点长轮询挂起时长', type: 'duration', unit: 'seconds',
+    help: '执行节点轮询待派发任务时，服务端最长挂起等待时间。常见中间层（Nginx、云负载均衡）空闲超时为 60 秒，默认已预留余量。调大可降低请求频次但更易被代理掐断。',
     default: 25 * SECOND_MS, min: 5 * SECOND_MS, max: 5 * MINUTE_MS,
   },
   'node.commandTimeoutMs': {
-    group: MACHINES, title: '机器多久没回答就算没答', type: 'duration', unit: 'seconds',
+    group: MACHINES, title: '节点命令超时', type: 'duration', unit: 'seconds',
     help: '发给机器的一条命令（取快照、启动、问状态、读输出）最多等多久。超时不是“没执行”，而是“问不出来”：这一轮按判不出来的规则走，不会重发启动。调大容得下慢机器，调小更快发现机器出问题。',
     default: 2 * MINUTE_MS, min: 10 * SECOND_MS, max: 30 * MINUTE_MS,
   },
   'node.joinTtlMs': {
-    group: MACHINES, title: '放行请求的有效期', type: 'duration', unit: 'minutes',
+    group: MACHINES, title: '接入申请有效期', type: 'duration', unit: 'minutes',
     help: '在那台机器上运行加入命令后，屏幕上那个六位数和它对应的请求多久内有效。过了这个时间要重新运行加入命令。放行之后，机器还要在这段时间内把令牌取走，否则要重新放行。',
     default: 15 * MINUTE_MS, min: MINUTE_MS, max: DAY_MS,
   },
   'node.endedJoinKeepMs': {
-    group: MACHINES, title: '处理过的放行请求记多久', type: 'duration', unit: 'hours',
+    group: MACHINES, title: '已处理接入申请保留时长', type: 'duration', unit: 'hours',
     help: '一条加入请求被放行、拒绝或过期之后，服务还记着它这么久。这段时间里在企业微信卡片上再点按钮，会如实说“已经处理过”或“已经过期”；记不得了就一律说已经过期。只记在内存里，重启就忘。',
     default: DAY_MS, min: HOUR_MS, max: 7 * DAY_MS,
   },
   'node.endedJoinMax': {
-    group: MACHINES, title: '处理过的放行请求最多记几条', type: 'integer',
+    group: MACHINES, title: '已处理接入申请最大条数', type: 'integer',
     help: '和上一项一起用：超过这么多条时，最早的先忘掉。',
     default: 200, min: 10, max: 10_000,
   },
@@ -175,51 +175,51 @@ export const SETTINGS = {
     default: 2 * HOUR_MS, min: MINUTE_MS, max: 7 * DAY_MS,
   },
   'node.inviteMaxMachines': {
-    group: MACHINES, title: '一条接入名额最多登记几台', type: 'integer',
+    group: MACHINES, title: '单条接入名额最大机器数', type: 'integer',
     help: '负责人申请接入名额时，一条名额允许登记的机器数不能超过这个数；超过的申请被拒。调大让一个任务一次开更多实例，调小更稳妥。',
     default: 3, min: 1, max: 50,
   },
   'node.gapSlackMs': {
     group: MACHINES, title: '两次询问之间的在线宽限', type: 'duration', unit: 'seconds',
-    help: '机器上的客户端每问完一次“有没有活要干”，马上会再问一次。上一次答完以后，下一次多久没来就当这台机器不在了，它上面的执行从那一刻起算失联。和“挂起时长”不是一回事：挂起时长是一次询问挂着没答的时间，这一项是两次询问之间的空档。网络慢、走代理、客户端和服务端隔得远时调大；调小则机器掉线发现得更快。',
+    help: '执行节点两次轮询之间的最大容忍间隔。超过该时长仍未收到下一次轮询即判定节点离线，其上的执行轮次进入失联流程。网络延迟较高或经代理连接时可适当调大。',
     default: 10 * SECOND_MS, min: SECOND_MS, max: 5 * MINUTE_MS,
   },
   'node.outputStoreLimitMb': { group: MACHINES, title: '本机待传输出总预算（MiB）', type: 'integer', help: '只计算机器输出保留根与旧原始输出，不是整机磁盘或内存。下调后保留未处置结果，暂停新预留直到达标。', default: 1024, min: 64, max: 1048576 },
   'node.runOutputLimitMb': { group: MACHINES, title: '每轮原始输出保留量（MiB）', type: 'integer', help: '新轮次冻结的两路原始输出保留预算；超出时保留有界尾段和缺口，不停止执行者。', default: 32, min: 1, max: 1024 },
-  'node.resultLimitMb': { group: MACHINES, title: '每轮原生结果上限（MiB）', type: 'integer', help: '新轮次冻结的解析状态与结果上限。超过时待核实，请核现场后改文件交付或调限，不自动重做。', default: 16, min: 1, max: 1024 },
+  'node.resultLimitMb': { group: MACHINES, title: '每轮原生结果上限（MiB）', type: 'integer', help: '每轮冻结的解析状态与结果体积上限。超出后将标记为待核实，请查看执行日志后改用文件交付或调大上限，不自动重做。', default: 16, min: 1, max: 1024 },
   'node.executorRefreshMs': {
-    group: MACHINES, title: '机器多久重看一次自己的执行器', type: 'duration', unit: 'minutes',
+    group: MACHINES, title: '节点执行器检测间隔', type: 'duration', unit: 'minutes',
     help: '机器上的客户端隔这么久重新看一次本机装了哪些执行器、什么版本、登录了没有、能不能只读，看完随下一次询问报给服务。机器页上的“测试连接”随时能让它马上看一次。调小更早发现机器上的变化，调大更少打扰机器。客户端在下一次询问时拿到新值。',
     default: 10 * MINUTE_MS, min: MINUTE_MS, max: DAY_MS,
   },
   'node.modelListTimeoutMs': {
-    group: MACHINES, title: '机器问模型列表的时限', type: 'duration', unit: 'seconds',
+    group: MACHINES, title: '节点模型列表探测超时', type: 'duration', unit: 'seconds',
     help: '机器上的客户端问执行器“你能用哪些模型”时，这一条命令最多等多久。刚登录完的执行器要上网重新拉厂商的模型列表，比别的探针慢，所以单独给它更长的时限；其余探针（版本、登录、只读）仍是 6 秒。超时时机器页会写明是这一问超时，模型可以手填。客户端在下一次询问时拿到新值。',
     default: 30 * SECOND_MS, min: 5 * SECOND_MS, max: 5 * MINUTE_MS,
   },
   'node.quotaReadTimeoutMs': {
-    group: MACHINES, title: '机器读自己登录额度的时限', type: 'duration', unit: 'seconds',
-    help: '机器自己的登录，额度只能在它那台机器上问。这一条命令最多等多久：Claude Code 的 `/usage` 要先数一遍这台机器上自己的会话，实测 55 秒，所以默认给 120 秒，比别的探针长得多；Codex 的问法几秒就答。这一读放在后台，不挡执行器报告，超时只让这一次读数没读到，页面照实写原因。客户端在下一次询问时拿到新值。',
+    group: MACHINES, title: '节点本机账号额度探测超时', type: 'duration', unit: 'seconds',
+    help: '本机账号的额度只能在对应机器本地探测，此项控制单次探测命令超时。Claude Code 的 `/usage` 在部分机器耗时较长，默认预留 120 秒；探测在后台执行，超时不会阻塞任务派发。',
     default: 2 * MINUTE_MS, min: 10 * SECOND_MS, max: 10 * MINUTE_MS,
   },
   'node.releaseCheckMs': {
-    group: MACHINES, title: '机器多久问一次主机该跑哪一版', type: 'duration', unit: 'minutes',
+    group: MACHINES, title: '节点版本检查间隔', type: 'duration', unit: 'minutes',
     help: '机器上的客户端隔这么久问一次主机：主机跑的是哪一版、有没有这个版本的发布包。发现自己不是那一版时，它会在机器空闲、没有正在跑的轮次和登录时把自己换成那一版，再重新连回来。除这个间隔之外，客户端在启动、被主机以版本不符拒绝、断线重连之后也会马上问一次。调小更快跟上主机的版本，调大少打扰机器。',
     default: 10 * MINUTE_MS, min: MINUTE_MS, max: DAY_MS,
   },
   'machine.cooldownMs': {
-    group: MACHINES, title: '连不上的机器隔多久再试', type: 'duration', unit: 'seconds',
-    help: '派活时一台机器没应答，这么久内不再把新的一轮派给它；它上面已结束的执行也按这个间隔再去清理。调小更快用上恢复的机器，调大少在连不上的机器上白等。',
+    group: MACHINES, title: '离线节点重试间隔', type: 'duration', unit: 'seconds',
+    help: '派发任务时若某节点无响应，在该时长内暂不再向其派发新轮次，已结束执行的清理也按此间隔重试。',
     default: MINUTE_MS, min: 5 * SECOND_MS, max: HOUR_MS,
   },
   'machine.probeFreshMs': {
-    group: MACHINES, title: '刚应答过的机器多久内不再探', type: 'duration', unit: 'seconds',
-    help: '派活前要确认机器还在。一台机器这么久之内应答过，就直接用它，不再先探一次。调大派活更快，调小更不容易把活派给刚刚掉线的机器。',
+    group: MACHINES, title: '节点健康检查缓存时长', type: 'duration', unit: 'seconds',
+    help: '派发前校验节点在线状态；若节点在该时长内刚刚应答过，则直接复用结果、不再重复探测。',
     default: 30 * SECOND_MS, min: SECOND_MS, max: 10 * MINUTE_MS,
   },
   'machine.sweepMs': {
-    group: MACHINES, title: '多久清理一次机器上已结束的执行', type: 'duration', unit: 'minutes',
-    help: '服务隔这么久去每台应答着的机器上看一次，把账本里已经结束、机器上还留着的执行收掉（它重新连上时会马上清一次）。调小残留留得更短，调大少打扰机器。',
+    group: MACHINES, title: '已结束执行清理间隔', type: 'duration', unit: 'minutes',
+    help: '定期巡检各在线节点，清理系统中已结束但机器本地仍残留的执行进程（节点重连时会立即触发一次清理）。',
     default: 10 * MINUTE_MS, min: MINUTE_MS, max: DAY_MS,
   },
   'run.timeoutMs': {    group: RUNS, title: '单轮最大执行时长', type: 'duration', unit: 'hours',    help: '单轮执行最长运行时间，超时后自动中断。调大可容忍长任务，调小可更快止损。只对之后新开的执行生效，在跑的那轮按开始时的时限。',
@@ -252,7 +252,7 @@ export const SETTINGS = {
   },
   'quota.warnPercent': {
     group: RUNS, title: '低余量自动切流阈值', type: 'integer',
-    help: '订阅账号的活跃窗口剩余额度降至此阈值及以下时，调度器自动将其降权，优先把新任务切流到余量更充沛的同级或备用账号，避免半路撞墙。设为 0%（内部值 100）表示仅在彻底用完时才切流。',
+    help: '订阅账号的活跃窗口剩余额度降至此阈值及以下时，调度器自动将其降权，优先把新任务切流到余量更充沛的同级或备用账号，避免半路撞墙。设为 0% 表示仅在彻底用完时才切流。',
     default: 85, min: 1, max: 100,
   },
   'dispatch.maxRunsPerMachine': {
@@ -263,22 +263,22 @@ export const SETTINGS = {
   },
   'config.agentAutoApply': {
     group: RUNS, title: '允许 Tycho 自动应用安全调优', type: 'boolean',
-    help: '开启后，负责人调用配置调优工具调整槽位、切流阈值、并行会话数等低风险运行参数时自动生效并记录审计日志（可一键回滚）；关闭时一律生成待审批提案，由主人确认后才生效。高风险安全项（凭据、权限、端口、删项目）永远禁止自动修改。',
+    help: '开启后，负责人调用配置调优工具调整派发优先级、切流阈值、并行会话数等低风险运行参数时自动生效并记录审计日志（可一键回滚）；关闭时一律生成待审批提案，由主人确认后才生效。高风险安全项（凭据、权限、端口、删项目）永远禁止自动修改。',
     default: false,
   },
   'quota.readStaleMs': {
-    group: ACCOUNTS, title: '额度自动刷新间隔', type: 'duration', unit: 'minutes',
+    group: ACCOUNTS, title: '额度缓存有效期', type: 'duration', unit: 'minutes',
     help: '账号的剩余额度平时是 tycho 用这个账号时顺手记下的，账号闲着或在 tycho 以外用掉的就看不到。打开“用量”页时，读数比这个旧的账号会在主机上跑一次最小的请求去问一次，会用掉一点点额度，用掉的也记在用量里。填 0 就只在你点“刷新”时才问。',
     default: 10 * MINUTE_MS, min: 0, max: DAY_MS,
   },
   'quota.readTimeoutMs': {
-    group: ACCOUNTS, title: '额度查询超时', type: 'duration', unit: 'seconds',
+    group: ACCOUNTS, title: '额度探测超时', type: 'duration', unit: 'seconds',
     help: '去问账号额度的那一次请求最多等这么久，过了就停下，页面上写“没有答复”，读数留着上一次的。',
     default: MINUTE_MS, min: 10 * SECOND_MS, max: 10 * MINUTE_MS,
   },
   'dispatch.frontLead': {
     group: RUNS, title: '（旧线性模式）首号领先轮次上限', type: 'integer',
-    help: '仅在未启用 P1/P2 优先槽位的旧线性派发模式下生效：排在前面的账号可比后面多跑这么多轮。配置过 P1/P2 槽位后由槽位与燃尽率策略接管。',
+    help: '仅在未启用 P1 / P2 优先级的旧线性派发模式下生效：排在前面的账号可比后面多跑这么多轮。配置 P1 / P2 优先级后由负载均衡策略接管。',
     default: 100, min: 1, max: 1000,
   },
   ...DISPATCH_ORDER,
@@ -288,58 +288,58 @@ export const SETTINGS = {
     default: 30 * MINUTE_MS, min: MINUTE_MS, max: 6 * HOUR_MS,
   },
   'router.startTimeoutMs': {
-    group: ROUTER, title: '负责人启动最多等多久', type: 'duration', unit: 'seconds',
+    group: ROUTER, title: '负责人启动超时', type: 'duration', unit: 'seconds',
     help: '拉起负责人进程之后，等它报告准备好最多这么久；超时就结束这个进程，手上这条消息标为待核实，不自动重投（下一条消息来时再起）。执行器启动慢时调大。下一次拉起时生效。',
     default: 20 * SECOND_MS, min: 5 * SECOND_MS, max: 5 * MINUTE_MS,
   },
   'router.interruptGraceMs': {
-    group: ROUTER, title: '打断后等负责人收尾多久', type: 'duration', unit: 'seconds',
+    group: ROUTER, title: '打断后等待收尾时长', type: 'duration', unit: 'seconds',
     help: '打断负责人的一个回合（你点“打断”或回合超时）之后，等它自己收尾最多这么久；还没结束就结束它的整个进程。调大给它更多时间收好，调小更快腾出来。下一次打断时生效。',
     default: 15 * SECOND_MS, min: SECOND_MS, max: 5 * MINUTE_MS,
   },
   'router.idleMs': {
-    group: ROUTER, title: '项目负责人空闲多久退出', type: 'duration', unit: 'minutes',
+    group: ROUTER, title: '负责人空闲退出时长', type: 'duration', unit: 'minutes',
     help: '每个项目的负责人进程没有消息要处理超过这么久就退出，下一条消息来了再接着这一段对话起来。调小省内存，调大少些重新起进程的等待。从下一回合结束起生效。',
     default: 30 * MINUTE_MS, min: MINUTE_MS, max: 24 * HOUR_MS,
   },
   'router.contextTokens': {
-    group: ROUTER, title: '负责人上下文多长就换新的', type: 'integer',
-    help: '项目负责人的对话上下文涨到这么多 token，就在下一条消息之前换一个新的上下文：从账本重建（没结束的任务、待答的问题、主人还没闭合的要求都在），主人看到的还是同一段对话。这样不靠执行器自己压缩，也不用主人说“新话题”。填 0 就不按长度换。从下一条消息起生效。',
+    group: ROUTER, title: '负责人上下文轮换阈值', type: 'integer',
+    help: '项目负责人的对话上下文达到该 token 上限时，将在下一条消息前自动开启新上下文并从系统记录重建状态（未结束任务、待答问题、未闭合要求均保留），对主人表现为连续对话。填 0 表示不自动轮换。从下一条消息起生效。',
     default: 0, min: 0, max: 1_000_000,
   },
   'router.materialKb': {
-    group: ROUTER, title: '负责人恢复材料最多多大', type: 'integer',
-    help: '项目负责人换了新的上下文时，先给它一份从账本重建的材料（常驻的工作方法、没结束的任务、待答的问题、待核实的请求、主人还没闭合的要求）。整份材料最多这么多 KB；放不下的部分不丢，材料里写明用哪个工具接着读。从下一次换上下文起生效。',
+    group: ROUTER, title: '负责人恢复摘要上限', type: 'integer',
+    help: '项目负责人切换新上下文时注入的重建摘要上限（含常驻方法、未结束任务、待答问题与未闭合要求）。超出部分不丢失，摘要中会标明按需读取方式。从下次轮换起生效。',
     default: 64, min: 8, max: 1024,
   },
   'site.outputLimitKb': {
-    group: RUNS, title: '现场每段工具输出最多保留多少', type: 'integer',
-    help: '任务页现场中，每次工具调用的输出（以及输入、失败原因、改动）最多保留这么多 KB，超出只留开头和结尾，并写明省略了多少。截断后的内容保存在服务内存和主机诊断文件中；这项截断不修改机器上的原始日志。从下一行输出起生效，调大不会找回已经截去的正文。',
+    group: RUNS, title: '单步工具输出保留上限', type: 'integer',
+    help: '执行日志中每次工具调用的输出（含参数、报错与改动）最多保留的 KB 数，超出部分保留首尾并注明省略字节数，不影响机器上的原始日志。',
     default: 16, min: 1, max: 1024,
   },
   'site.diagnosticEvents': {
-    group: RUNS, title: '每轮主机诊断最多保留多少条', type: 'integer',
-    help: '每轮主机诊断只留最近这么多条事件，并同时受诊断容量上限限制，先达到哪项就按哪项裁掉更早的内容。现场明确标出省略了多少条；账本里的回执、摘要和状态不受影响。下一次查看现场或同步输出时生效，调大不会找回已经裁掉的事件。',
+    group: RUNS, title: '单轮诊断事件保留上限', type: 'integer',
+    help: '每轮主机诊断最多保留的最近事件条数，与诊断容量上限同时生效，先触及哪项即裁剪更早的事件，不影响任务回执、摘要与状态记录。',
     default: 5000, min: 10, max: 25_000,
   },
   'site.diagnosticLimitKb': {
     group: RUNS, title: '每轮主机诊断容量上限', type: 'integer',
-    help: '每轮主机诊断内容合计最多保留这么多 KiB，另带少量游标和缺口信息；同时受事件条数上限限制。放不下时裁掉更早的内容并标出缺口，不删除账本里的回执或摘要。下一次查看现场或同步输出时生效；固定的单行、单事件解析安全上限仍然适用。',
+    help: '每轮主机诊断内容合计保留上限（KiB），与事件条数上限同时生效；超出时裁剪较早内容并标明缺口，不影响任务回执与摘要。',
     default: 1024, min: 4, max: 8192,
   },
   'artifacts.fileLimitMb': {
-    group: RUNS, title: '取回产物时单个文件的上限', type: 'integer',
+    group: RUNS, title: '单个产物文件大小上限', type: 'integer',
     help: '一轮执行结束后，服务把执行者留下的非代码产物（发布包、报告这些；代码不回来，靠执行器自己推分支、开 PR，或者本来就在那个文件夹里）从机器上取回来。单个文件超过这么多 MB 就不取，任务页上会写明是哪个文件太大。取回时整个文件先放在内存里，调大要留够内存。下一次取回起生效。',
     default: 64, min: 1, max: 4096,
   },
   'artifacts.totalLimitMb': {
-    group: RUNS, title: '一轮取回产物的总上限', type: 'integer',
+    group: RUNS, title: '单轮产物总大小上限', type: 'integer',
     help: '一轮的产物加起来最多取回这么多 MB。按顺序取，哪个文件放进来会超过总量就跳过它、在任务页上写明，后面更小、还放得下的照取。比单个文件的上限还小时，它也就是单个文件的上限。下一次取回起生效。',
     default: 256, min: 1, max: 16_384,
   },
   'knowledge.briefLimitKb': {
     group: KNOWLEDGE, title: '每轮说明里的知识上限', type: 'integer',
-    help: '派出的每一轮，说明（brief）里写进的知识正文和技能目录合计最多多少 KiB（按 UTF-8 字节算）。超了这一轮就不开，任务停住并说清是哪些条目超了，不会悄悄截掉一部分。调大能放下更多知识，调小让说明更短。下一次派发起生效。',
+    help: '派出的每一轮，派发说明中写入的知识正文与技能目录合计上限（按 UTF-8 字节计算）。超限时将暂停该轮并列出超限条目，不会静默截断。下次派发起生效。',
     default: 24, min: 1, max: 1024,
   },
   'knowledge.snapshotLimitKb': {
@@ -349,7 +349,7 @@ export const SETTINGS = {
   },
   'knowledge.entryLimitKb': {
     group: KNOWLEDGE, title: '单条正文上限', type: 'integer',
-    help: '一条知识的正文最多多少 KiB。提交提议时超了就收不下；调小之后，已经发布的条目超了会让用到它的那一轮停住并说清。',
+    help: '单条知识正文的最大体积（KiB）。提交提案时超限会被拒绝；调小后，已发布条目超限将在引用它的轮次中阻断并提示。',
     default: 32, min: 1, max: 1024,
   },
   'knowledge.externalEntry': {
@@ -363,23 +363,23 @@ export const SETTINGS = {
     default: 24, min: 1, max: 1024,
   },
   'knowledge.globalEntryCheckMs': {
-    group: KNOWLEDGE, title: '主机多久核实一次本机的执行器入口', type: 'duration', unit: 'seconds',
+    group: KNOWLEDGE, title: '本机执行器入口核验间隔', type: 'duration', unit: 'seconds',
     help: '主机隔这么久看一遍本机执行器的全局知识入口：新装的执行器补写，被挪走的写回来，旁边多了覆盖文件就如实改报告。内容没变时不重写文件。机器客户端在每次正常询问前核实入口，不看这一项，也不因此重新查询账号或模型。改完下一次核实起生效。',
     default: 60 * SECOND_MS, min: 1 * SECOND_MS, max: 60 * MINUTE_MS,
   },
   'knowledge.curateAtPercent': {
-    group: KNOWLEDGE, title: '到上限的多少就整理', type: 'integer',
+    group: KNOWLEDGE, title: '知识自动整理阈值', type: 'integer',
     help: '某个项目、某个职能每一轮实际带上的知识，到了上面两个上限的这么多百分比，服务就为进入它的那些条目建一个整理任务（已经有没结束的整理任务就并进去），赶在超限不开之前把重复的、放错作用域或加载方式的理一理。调低更早整理，调高更少打扰执行器。',
     default: 75, min: 1, max: 100,
   },
   'knowledge.logins': {
-    group: KNOWLEDGE, title: '知识任务用哪些登录', type: 'logins', empty: '你所有的登录都能用',
-    help: '知识的把关任务和整理任务只能用这里选出的登录（它们不属于任何项目，不看项目允许的登录）；留空表示你所有的登录都能用。这里只定能不能用，先找谁按任务那一档的全局派发顺序。写这份提议的执行器照常排除在外。下一次派发起生效。',
+    group: KNOWLEDGE, title: '知识任务可用账号', type: 'logins', empty: '你所有的登录都能用',
+    help: '知识复核与整理任务仅可使用此处选中的账号（不受具体项目账号限制）；留空表示全部可用账号均可参与，并自动排除撰写该提案的执行器。下次派发起生效。',
     default: [] as readonly string[],
   },
   'knowledge.evidenceLimitKb': {
-    group: KNOWLEDGE, title: '单份提议的证据摘录上限', type: 'integer',
-    help: '一份提议带的证据摘录合计最多多少 KiB。超了就收不下：只摘和结论相关的那几段，不要整份日志贴进来。',
+    group: KNOWLEDGE, title: '单份提案证据摘录上限', type: 'integer',
+    help: '单份提案附带的证据摘录体积上限（KiB），仅需摘录与结论直接相关的关键片段。',
     default: 256, min: 1, max: 16_384,
   },
   'wiki.patrolIntervalMs': {
@@ -438,33 +438,33 @@ export const SETTINGS = {
     default: true,
   },
   'outbox.giveUpAfterMs': {
-    group: NOTICES, title: '通知发不出去时放弃的时限', type: 'duration', unit: 'hours',
+    group: NOTICES, title: '通知失败放弃时限', type: 'duration', unit: 'hours',
     help: '一条通知从第一次发送失败起，重试多久后放弃。调大能熬过更长的断网，调小能让过时的通知早点作罢。正在重试的通知，下一次发送失败时按新值判断。',
     default: HOUR_MS, min: MINUTE_MS, max: 7 * DAY_MS,
   },
   'outbox.retryFirstMs': {
-    group: NOTICES, title: '通知发送失败后第一次重试等多久', type: 'duration', unit: 'seconds',
+    group: NOTICES, title: '通知首次重试延迟', type: 'duration', unit: 'seconds',
     help: '一条通知发送失败后，隔这么久再发一次；之后每失败一次，间隔翻一倍，直到下一项的上限。调小重试得更勤，调大更少去敲一个连不上的通道。下一次发送失败时按新值算。',
     default: 2 * SECOND_MS, min: SECOND_MS, max: 10 * MINUTE_MS,
   },
   'outbox.retryMaxMs': {
-    group: NOTICES, title: '通知重试的最长间隔', type: 'duration', unit: 'seconds',
+    group: NOTICES, title: '通知最大重试间隔', type: 'duration', unit: 'seconds',
     help: '通知重试的间隔一直翻倍，翻到这么长就不再变长。断网恢复后，最晚隔这么久通知就能发出去。比上一项还短时，按上一项。下一次发送失败时按新值算。',
     default: MINUTE_MS, min: SECOND_MS, max: HOUR_MS,
   },
   // What reaches the owner on WeCom without being asked (docs/design/project-sessions.md §2.1).
   'push.remindMs': {
-    group: NOTICES, title: '等你处理的事多久再提醒一次', type: 'duration', unit: 'minutes',
-    help: '待答的问题、停住要你处理的任务、失效的登录、等你点头的知识变更，推过一次你没处理，隔这么久再提醒一次。从上一次推送或提醒算起。处理掉了就不再提醒。',
+    group: NOTICES, title: '待办事项重复提醒间隔', type: 'duration', unit: 'minutes',
+    help: '待答问题、阻塞待处理的任务、失效账号或待审批的知识变更，在首次推送后若未处理，每隔该时长再次提醒一次；处理完成后停止提醒。',
     default: HOUR_MS, min: 5 * MINUTE_MS, max: 7 * DAY_MS,
   },
   'push.remindMax': {
-    group: NOTICES, title: '同一件事最多再提醒几次', type: 'integer',
+    group: NOTICES, title: '单条待办最大提醒次数', type: 'integer',
     help: '第一次推送之外，同一件事最多再提醒几次。填 0 就只推一次、不再提醒。',
     default: 3, min: 0, max: 20,
   },
   'push.resultWindowMs': {
-    group: NOTICES, title: '同一项目的成果合并的时间窗', type: 'duration', unit: 'minutes',
+    group: NOTICES, title: '项目成果通知合并窗口', type: 'duration', unit: 'minutes',
     help: '一项工作完成等验收、已合入、已上线这类成果，第一条马上推；之后这么久之内同一项目的成果攒起来合成一条推。填 0 就每条各推各的。',
     default: 10 * MINUTE_MS, min: 0, max: DAY_MS,
   },
@@ -474,12 +474,12 @@ export const SETTINGS = {
     default: true,
   },
   'push.dailyAt': {
-    group: NOTICES, title: '每日简报的时刻', type: 'clock',
+    group: NOTICES, title: '每日简报发送时间', type: 'clock',
     help: '本机时间，24 小时制。服务在这个时刻没在运行，下次启动后补发一次。',
     default: '09:00',
   },
   'triggers.graceMs': {
-    group: TRIGGERS, title: '到点后多久内算准时', type: 'duration', unit: 'seconds',
+    group: TRIGGERS, title: '定时触发容差窗口', type: 'duration', unit: 'seconds',
     help: '定时触发器的时刻到了之后，服务在这段时间内受理就算准时；过了这段时间才受理（比如服务停着、电脑时钟往前跳了），就按触发器的“错过怎么办”处理。调大容得下更慢的扫描，调小更早把迟到当作错过。',
     default: 5 * MINUTE_MS, min: 10 * SECOND_MS, max: DAY_MS,
   },
@@ -489,22 +489,22 @@ export const SETTINGS = {
     default: 5 * MINUTE_MS, min: MINUTE_MS, max: DAY_MS,
   },
   'triggers.dedupeKeepMs': {
-    group: TRIGGERS, title: '同一事件记多久', type: 'duration', unit: 'hours',
+    group: TRIGGERS, title: '事件去重保留时长', type: 'duration', unit: 'hours',
     help: '一次触发或入站事件受理之后，同一个触发器或来源的同一个事件编号在这么久内再来，按同一件事回答（内容一样回原来的凭证，不一样就拒收），不会再投一次。从第一次受理算起，重试不续期；过了这么久再来就算新的一次。',
     default: 7 * DAY_MS, min: HOUR_MS, max: 90 * DAY_MS,
   },
   'triggers.queueMax': {
-    group: TRIGGERS, title: '每个项目最多排几条触发消息', type: 'integer',
+    group: TRIGGERS, title: '单项目触发队列上限', type: 'integer',
     help: '一个项目里还没被负责人取走的触发消息（一次性的触发、入站来源投来的事件、内部事件）最多这么多条，满了新来的就拒收、计数（入站请求回 429，调用方可以稍后用同一个事件编号重试）。主人的消息和服务自己的通知不算在里面。周期性的触发器靠合并，每个最多排一条，也不算在里面。',
     default: 20, min: 1, max: 1000,
   },
   'triggers.perTriggerPerMinute': {
-    group: TRIGGERS, title: '单个触发器或来源每分钟最多受理几次', type: 'integer',
+    group: TRIGGERS, title: '单触发器/来源每分钟限流', type: 'integer',
     help: '同一个触发器或入站来源一分钟内受理的次数到了这个数，再来的就拒收、计数，不唤醒负责人。',
     default: 10, min: 1, max: 1000,
   },
   'triggers.perMinute': {
-    group: TRIGGERS, title: '全部触发器和来源每分钟最多受理几次', type: 'integer',
+    group: TRIGGERS, title: '全局触发器/来源每分钟限流', type: 'integer',
     help: '所有触发器与入站来源加起来一分钟内受理的次数上限，防止一阵风暴把负责人和额度拖垮。',
     default: 60, min: 1, max: 10_000,
   },
@@ -514,22 +514,22 @@ export const SETTINGS = {
     default: 16, min: 1, max: 1024,
   },
   'triggers.inboundSkewMs': {
-    group: INBOUND, title: '入站请求的签名时间允许差多少', type: 'duration', unit: 'seconds',
+    group: INBOUND, title: '入站签名时钟偏差容差', type: 'duration', unit: 'seconds',
     help: 'tycho-v1 来源的请求里的签名时间和这台电脑的时钟最多差这么多，过旧或超前都拒收。GitHub 来源不签时间，只看事件编号去重。调大能容忍时钟不准的调用方，调小让截下来的旧请求更早作废。改完马上生效。',
     default: 5 * MINUTE_MS, min: 30 * SECOND_MS, max: HOUR_MS,
   },
   'triggers.inboundRotateMs': {
-    group: INBOUND, title: '入站来源换密钥后旧密钥还能用多久', type: 'duration', unit: 'hours',
+    group: INBOUND, title: '入站轮换旧密钥宽限期', type: 'duration', unit: 'hours',
     help: '在控制台给入站来源换密钥后，旧密钥在这么久内仍然能验过签名，留给调用方换上新密钥；到点就作废，服务重启不会延长。填 0 就换了立即作废。只管之后的更换，已经在过渡的旧密钥按换的时候定下的时刻作废。',
     default: DAY_MS, min: 0, max: 30 * DAY_MS,
   },
   'triggers.problemAfter': {
-    group: TRIGGERS, title: '同一种问题连续几次算出了问题', type: 'integer',
+    group: TRIGGERS, title: '连续异常告警阈值', type: 'integer',
     help: '一个触发器或入站来源连续这么多次因为同一种原因收不下（签名验不过、项目里待处理的触发消息满了）或者规则算不出来，就算它出了问题，推一次“等你处理”，之后按提醒的设置合并提醒；中间有一次收下了就重新数。',
     default: 5, min: 1, max: 1000,
   },
   'triggers.problemAlertWindowMs': {
-    group: TRIGGERS, title: '签名问题多久最多推一次', type: 'duration', unit: 'hours',
+    group: TRIGGERS, title: '签名异常告警冷却时长', type: 'duration', unit: 'hours',
     help: '同一个入站来源“签名一直验不过”推给你之后，这么久之内再出同样的问题不再推，只在页面上显示，已推的那条按提醒的设置提醒。没有密钥的人也能制造这种失败，调大能挡住借此反复打扰你；中间正常收下的请求不会让它重新推。改完马上生效。',
     default: DAY_MS, min: 10 * MINUTE_MS, max: 7 * DAY_MS,
   },
@@ -544,42 +544,42 @@ export const SETTINGS = {
     default: 30, min: 1, max: 365,
   },
   'login.temporarySessionMs': {
-    group: LOGIN, title: '临时放行保持多久', type: 'duration', unit: 'hours',
+    group: LOGIN, title: '临时放行有效时长', type: 'duration', unit: 'hours',
     help: '临时放行的新设备能保持多久。改后新放行的设备按新值，已经放行的设备到期时间不变；登录保持天数调小也会让超过新天数的设备立即退出。',
     default: 12 * HOUR_MS, min: HOUR_MS, max: 7 * DAY_MS,
   },
   'login.failWindowMs': {
-    group: LOGIN, title: '登录失败按多长时间计数', type: 'duration', unit: 'seconds',
-    help: '经门牌从外面来的登录：用错的登录链接、新设备申请，都按这段时间里有多少次来数。数满下面两项任何一个，就暂时不再回答，过了这段时间自动恢复；有效的登录链接永远能用，不受影响。改完马上生效。',
+    group: LOGIN, title: '登录失败限流窗口', type: 'duration', unit: 'seconds',
+    help: '经远程网关进入的外部登录：无效登录链接或新设备申请按该时间窗统计失败次数，达到上限后暂时限流并在窗口结束后自动恢复；有效登录链接不受影响。保存后立即生效。',
     default: MINUTE_MS, min: 10 * SECOND_MS, max: HOUR_MS,
   },
   'login.failsPerSource': {
-    group: LOGIN, title: '同一个来源最多失败几次', type: 'integer',
+    group: LOGIN, title: '单来源最大失败次数', type: 'integer',
     help: '上一项那段时间里，同一个来源最多这么多次，再多就暂时不回答它。调大对手滑更宽容，调小更难被人反复试。改完马上生效。',
     default: 10, min: 1, max: 1000,
   },
   'login.failsTotal': {
-    group: LOGIN, title: '所有来源加起来最多失败几次', type: 'integer',
+    group: LOGIN, title: '全局最大失败次数', type: 'integer',
     help: '同一段时间里，所有来源加起来最多这么多次，再多就对谁都暂时不回答，防的是换着来源试。改完马上生效。',
     default: 60, min: 1, max: 10_000,
   },
   'release.healthWindowMs': {
     group: RELEASE, title: '上线后观察时长', type: 'duration', unit: 'seconds',
-    help: '换上新版本后，盯着它看这么久：服务要一直用同一个进程回答，中途崩掉重启就算没通过。调到 0 就不观察。门牌、外部机器、没配的通道出问题不算没通过。',
+    help: '切换新版本后的健康观察时长：服务须保持同一进程稳定响应，中途崩溃重启则判定未通过。设为 0 则跳过观察；远程网关、外部机器或未配置通道异常不计入失败。',
     default: 10 * SECOND_MS, min: 0, max: 10 * MINUTE_MS,
   },
   'release.recoveryWaitMs': {
-    group: RELEASE, title: '上线时等清点多久', type: 'duration', unit: 'seconds',
-    help: '新版本起来后要把每台机器问一遍才开始接活。等这么久；机器慢、还没问完，也算这一版没问题，服务接着问完再接活。',
+    group: RELEASE, title: '启动状态核对等待时长', type: 'duration', unit: 'seconds',
+    help: '新版本启动后会先向各节点核对运行状态，再恢复任务派发。达到该时长仍未全部返回时视为启动通过，后台继续完成核对后再恢复派发。',
     default: 2 * MINUTE_MS, min: 0, max: 30 * MINUTE_MS,
   },
   'release.drainTimeoutMs': {
-    group: RELEASE, title: '上线前等负责人多久', type: 'duration', unit: 'minutes',
-    help: '上线要重启服务，服务会先等负责人手头这一回合做完再停。等这么久还不结束就照常停，剩下的留给重启后的清点。调到 0 就不等。',
+    group: RELEASE, title: '上线前负责人收尾超时', type: 'duration', unit: 'minutes',
+    help: '升级重启服务前等待负责人完成当前回合的最大时长；超时后直接停止，未完工作留待重启后核对恢复。设为 0 表示不等待。',
     default: 5 * MINUTE_MS, min: 0, max: 30 * MINUTE_MS,
   },
   'host.updateCheckIntervalMs': {
-    group: RELEASE, title: '主机自动检查更新的间隔', type: 'duration', unit: 'hours',
+    group: RELEASE, title: '主机更新检查间隔', type: 'duration', unit: 'hours',
     help: '主机定期向 GitHub Releases 查询最新的稳定服务器发行版（仅提示与校验，未经主人在控制台确认绝不自动升级）。填 0 关闭自动检查，仍可在设置页手动检查更新。',
     default: 6 * HOUR_MS, min: 0, max: 7 * DAY_MS,
   },
@@ -600,32 +600,32 @@ export const SETTINGS = {
   },
   'http.publicUrl': {
     group: SERVICE, title: '对外地址', type: 'url', schemes: ['http', 'https'], originOnly: true, empty: '只在这台电脑上用',
-    help: '手机和别的电脑打开控制台用的地址，比如 http://10.0.0.5:8787；用门牌时填门牌的 https 地址。登录链接和通知里的链接都按它生成。只填到域名（和端口）为止，不带路径、用户名密码、? 和 #。改完马上生效。',
+    help: '手机和其他设备访问控制台的对外地址（如 http://10.0.0.5:8787；启用远程网关时填网关的 https 地址）。登录链接与通知链接均基于此地址生成，仅填到域名与端口为止。保存后立即生效。',
     default: '',
   },
   'gateway.ssh': {
-    group: GATEWAY, title: '门牌机器', type: 'text', empty: '不启用门牌',
-    help: '一台外面能访问到、你自己能控制的机器，写成 用户名@地址，SSH 端口不是 22 时写 用户名@地址:端口。填上就启用：这台电脑向它建立一条 SSH 连接并一直保持，它把外面来的请求转进来；清空就停用。启用前，运行服务的这个用户要能免密码 SSH 登录它，并把“对外地址”填成门牌的 https 地址。改完马上按新值重连。',
+    group: GATEWAY, title: '网关机器', type: 'text', empty: '不启用远程网关',
+    help: '一台公网可达且受控的中转机器，格式为 用户名@地址（非 22 端口写 用户名@地址:端口）。填写后主机将自动维护反向 SSH 隧道转发外部请求；清空即停用。启用前请确保服务用户可免密 SSH 登录，并将“对外地址”设为网关的 https 地址。保存后立即重连。',
     default: '',
   },
   'gateway.wss': {
-    group: GATEWAY, title: '门牌 443 WebSocket 通道', type: 'url', schemes: ['wss', 'ws'], empty: '关闭：直连 SSH 端口',
-    help: '当本机网络或代理封锁 TCP 22 端口时，填门牌机器 nginx 443 上转发到本机 sshd 的 WebSocket 地址（如 wss://gw.example.com/_gateway），让 SSH 经 443 通道传输并完整保留 authorized_keys 密钥与端口限制。留空则直连门牌机器的 SSH 端口。改完马上按新值重连。',
+    group: GATEWAY, title: '网关 443 WebSocket 通道', type: 'url', schemes: ['wss', 'ws'], empty: '关闭：直连 SSH 端口',
+    help: '当本机网络或代理封锁 TCP 22 端口时，填写网关机器 Nginx 443 转发至 sshd 的 WebSocket 地址（如 wss://gw.example.com/_gateway），经 443 传输 SSH 并完整保留密钥与端口限制。留空则直连网关机器 SSH 端口。保存后立即重连。',
     default: '',
   },
   'gateway.keyFile': {
-    group: GATEWAY, title: '连门牌用的 SSH 私钥', type: 'file', empty: '用运行服务的这个用户自己的 SSH 配置和密钥',
-    help: '连门牌机器用哪个私钥文件。留空就用运行服务的这个用户自己的 SSH 配置和密钥。改完马上按新值重连。',
+    group: GATEWAY, title: '网关 SSH 私钥', type: 'file', empty: '用运行服务的这个用户自己的 SSH 配置和密钥',
+    help: '连接网关机器使用的 SSH 私钥路径。留空则沿用服务运行用户的默认 SSH 配置与密钥。保存后立即重连。',
     default: '',
   },
   'gateway.remotePort': {
-    group: GATEWAY, title: '门牌机器上的端口', type: 'port',
-    help: '门牌机器上接收转发的端口，只绑在它自己的 127.0.0.1 上。门牌上的反向代理把请求转到这个端口。改完马上按新值重连。',
+    group: GATEWAY, title: '网关远端端口', type: 'port',
+    help: '网关机器上接收隧道转发的端口（仅绑定在网关 127.0.0.1），供网关反向代理转发请求。保存后立即重连。',
     default: 18787,
   },
   'gateway.localPort': {
     group: GATEWAY, title: '对外入口的端口', type: 'port',
-    help: '这台电脑上专门接门牌转来的请求的端口，只绑 127.0.0.1，门牌启用时才监听。它只提供页面和需要登录的接口，只该本机用的接口在这个端口上不存在。改完马上生效。',
+    help: '主机本地专门承接远程网关转发请求的端口（仅绑定 127.0.0.1，启用远程网关时监听）。仅开放控制台页面与鉴权接口，不暴露纯本机管理接口。保存后立即生效。',
     default: 8788,
   },
   'backup.dir': {
@@ -634,7 +634,7 @@ export const SETTINGS = {
     default: '',
   },
   'backup.at': {
-    group: BACKUP, title: '每天备份的时刻', type: 'clock',
+    group: BACKUP, title: '每日备份时间', type: 'clock',
     help: '本机时间，24 小时制。选一个不忙的时候。',
     default: '03:30',
   },
@@ -644,8 +644,8 @@ export const SETTINGS = {
     default: 14, min: 1, max: 3650,
   },
   'retention.endedDays': {
-    group: RETENTION, title: '工作结束多少天后清理', type: 'integer',
-    help: '机器代码副本和主机已登记产物按工作结束时间清理，主机 Worker 诊断正文按该轮结束时间清理。到期后不能再补读诊断正文；账本中的任务、回执、摘要和状态记录保留。下一次保留期清理时采用新天数。',
+    group: RETENTION, title: '已结束任务保留天数', type: 'integer',
+    help: '机器代码副本与主机已登记产物按任务结束时间清理，诊断正文按轮次结束时间清理；到期后无法补读诊断正文，但核心任务、回执、摘要与状态记录持续保留。',
     default: 7, min: 1, max: 3650,
   },
 } as const satisfies Record<string, Definition>;

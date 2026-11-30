@@ -214,11 +214,11 @@ function service(answer: (call: Call, store: Store) => unknown = () => undefined
 const region = (name: string) => screen.findByRole('region', { name });
 const hrefs = (where: HTMLElement) => within(where).getAllByRole('link').map((each) => each.getAttribute('href'));
 // The page's parts, each an address of its own.
-const tab = (name: string | RegExp) => within(screen.getByRole('navigation', { name: '知识的哪一部分' })).getByRole('link', { name });
+const tab = (name: string | RegExp) => within(screen.getByRole('navigation', { name: '知识分区' })).getByRole('link', { name });
 
 test('what waits for the owner, what took effect unreviewed and every change are listed apart', async () => {
   const { user } = open('#/knowledge', service());
-  const awaiting = await region('等你点头');
+  const awaiting = await region('待审批');
   // One waits for a say and two took effect unread: the part's tab says how many.
   expect(tab(/^待处理\s*3$/)).toHaveAttribute('aria-current', 'page');
   expect(hrefs(awaiting)).toEqual(['#/knowledge/proposals/pa']);
@@ -229,17 +229,17 @@ test('what waits for the owner, what took effect unreviewed and every change are
   for (const text of ['项目 QL · 分析 · 按需', '证据 1 条（已核实 1）', '执行者回执 · run-7']) expect(pb).toHaveTextContent(text);
   const pc = within(review).getByRole('listitem', { name: '新增 跨项目的基准；新增 基准的边界；取代 旧的基准规则' });
   expect(pc).toHaveTextContent('项目 QL、tycho · 按需；项目 QL · 按需');
-  expect(within(review).queryByRole('listitem', { name: /承诺与检查/ }), '等你点头的还没生效').toBeNull();
+  expect(within(review).queryByRole('listitem', { name: /承诺与检查/ }), '待审批的还没生效').toBeNull();
 
-  await user.click(tab('提议'));
+  await user.click(tab('提案'));
   expect(window.location.hash).toBe('#/knowledge?view=proposals');
-  const all = await region('提议');
+  const all = await region('提案');
   expect(hrefs(all).map((each) => each!.split('/').at(-1))).toEqual(['pa', 'pb', 'pc', 'pd', 'pe', 'pf']);
   const row = (id: string) => within(all).getAllByRole('link').find((each) => each.getAttribute('href')!.endsWith(`/${id}`))!;
-  expect(row('pa')).toHaveTextContent('等你点头');
+  expect(row('pa')).toHaveTextContent('待审批');
   expect(row('pa')).toHaveTextContent('外部会话（知识 MCP） · laptop');
   expect(row('pc')).toHaveTextContent('整理任务');
-  expect(row('pd')).toHaveTextContent('把关中');
+  expect(row('pd')).toHaveTextContent('复核中');
   expect(row('pe')).toHaveTextContent('已驳回');
   expect(row('pf')).toHaveTextContent('已改成新候选');
 });
@@ -253,7 +253,7 @@ test('from 待阅 a change is marked reviewed, edited on its entry, or its entry
   const pc = within(review).getByRole('listitem', { name: /跨项目的基准/ });
   expect(within(pc).queryByRole('link', { name: '直接改' })).toBeNull();
   expect(within(pc).queryByRole('button', { name: '退役' })).toBeNull();
-  expect(within(pc).getByRole('link', { name: '到提议页处理' })).toHaveAttribute('href', '#/knowledge/proposals/pc');
+  expect(within(pc).getByRole('link', { name: '前往提案页处理' })).toHaveAttribute('href', '#/knowledge/proposals/pc');
 
   await user.click(within(pb).getByRole('button', { name: '退役' }));
   expect(calls).toEqual([]);
@@ -323,11 +323,11 @@ test('a change in force shows its real before and after, a waiting one a forecas
 
 test('a change\'s page shows the gate\'s verdict, that it changed what was sent, why it waits, and an earlier rejection of the same content', async () => {
   open('#/knowledge/proposals/pa', service());
-  const gate = await region('把关');
-  for (const text of ['通过', '证据撑得住三次，五次写过头了', '把关时改过']) expect(gate).toHaveTextContent(text);
+  const gate = await region('自动复核');
+  for (const text of ['通过', '证据撑得住三次，五次写过头了', '复核时进行了修订']) expect(gate).toHaveTextContent(text);
   // What was sent stays readable, folded away.
   expect(gate).toHaveTextContent('检查五次');
-  const reasons = await region('为什么等你点头');
+  const reasons = await region('需要审批的原因');
   for (const label of Object.values(OWNER_REASON_LABELS)) expect(reasons).toHaveTextContent(label);
   const prior = await region('之前的驳回');
   expect(prior).toHaveTextContent('只改了措辞');
@@ -336,9 +336,9 @@ test('a change\'s page shows the gate\'s verdict, that it changed what was sent,
 
 test('a change still being gated links its gate task and still allows direct owner decision', async () => {
   open('#/knowledge/proposals/pd', service());
-  const gate = await region('把关');
-  expect(gate).toHaveTextContent('把关中');
-  expect(within(gate).getByRole('link', { name: '看把关任务' })).toHaveAttribute('href', '#/task/t-gate-d');
+  const gate = await region('自动复核');
+  expect(gate).toHaveTextContent('复核中');
+  expect(within(gate).getByRole('link', { name: '查看复核任务' })).toHaveAttribute('href', '#/task/t-gate-d');
   const decide = await region('决定');
   expect(within(decide).getByRole('button', { name: '同意' })).toBeEnabled();
   expect(within(decide).getByRole('button', { name: '驳回' })).toBeEnabled();
@@ -429,7 +429,7 @@ test('every piece of evidence says whether the service checked it, and the three
   expect(first).not.toHaveTextContent(UNVERIFIED_TEXT);
   const second = within(list).getByRole('listitem', { name: '证据 2' });
   for (const text of ['外部对话', '11-08 的对话', '主人说：再查一遍', UNVERIFIED_TEXT]) expect(second).toHaveTextContent(text);
-  const why = await region('为什么提');
+  const why = await region('提案原因');
   for (const [key, question] of Object.entries(WHY_QUESTIONS)) {
     expect(why).toHaveTextContent(question);
     expect(why).toHaveTextContent(WHY[key as keyof typeof WHY]);
@@ -463,7 +463,7 @@ test('the owner\'s amend keeps the inputs, pins them to the revision in force no
 
 async function fillEntry(user: ReturnType<typeof open>['user'], form: HTMLElement): Promise<void> {
   await user.type(within(form).getByRole('textbox', { name: '标题' }), '先查');
-  await user.type(within(form).getByRole('textbox', { name: '什么时候用' }), '检查时');
+  await user.type(within(form).getByRole('textbox', { name: '适用场景' }), '检查时');
   await user.type(within(form).getByRole('textbox', { name: '正文' }), '先查再交');
 }
 
@@ -476,7 +476,7 @@ async function fillSupport(user: ReturnType<typeof open>['user'], form: HTMLElem
 
 test('the owner can submit a new knowledge entry with just title and body (no when_to_use, why, or evidence)', async () => {
   const { user, calls } = open('#/knowledge', service());
-  await user.click(await screen.findByRole('button', { name: '自己写一条' }));
+  await user.click(await screen.findByRole('button', { name: '新建条目' }));
   const form = screen.getByRole('dialog', { name: '新建条目' });
   expect(form).toHaveTextContent('直接生效');
   const send = () => within(form).getByRole('button', { name: '保存并生效' });
@@ -503,7 +503,7 @@ test('the owner can submit a new knowledge entry with just title and body (no wh
 test('project scope requires at least one project, while empty why and evidence rows never block submission', async () => {
   holdClock();
   const { user, calls } = open('#/knowledge', service());
-  await user.click(await screen.findByRole('button', { name: '自己写一条' }));
+  await user.click(await screen.findByRole('button', { name: '新建条目' }));
   const form = screen.getByRole('dialog', { name: '新建条目' });
   const send = () => within(form).getByRole('button', { name: '保存并生效' });
   await fillEntry(user, form);
@@ -536,7 +536,7 @@ test('the owner\'s own entry, refused once, keeps the draft and is sent again un
     }
     return undefined;
   }));
-  await user.click(await screen.findByRole('button', { name: '自己写一条' }));
+  await user.click(await screen.findByRole('button', { name: '新建条目' }));
   const form = screen.getByRole('dialog', { name: '新建条目' });
   await fillEntry(user, form);
   await fillSupport(user, form);
@@ -572,7 +572,7 @@ test('a client is issued only for an executor, its token is shown once, shown ag
   const { user, calls } = open('#/knowledge?view=access', service());
   const clients = await region('知识 MCP 客户端');
   const laptop = within(clients).getByRole('listitem', { name: 'laptop' });
-  for (const text of ['读取', '提议', 'claude']) expect(laptop).toHaveTextContent(text);
+  for (const text of ['读取', '提案', 'claude']) expect(laptop).toHaveTextContent(text);
   const old = within(clients).getByRole('listitem', { name: '旧电脑' });
   expect(old).toHaveTextContent('已吊销');
   expect(within(old).queryByRole('button')).toBeNull();
@@ -580,7 +580,7 @@ test('a client is issued only for an executor, its token is shown once, shown ag
   await user.click(within(clients).getByRole('button', { name: '签发一个' }));
   const form = screen.getByRole('dialog', { name: '签发一个' });
   await user.type(within(form).getByRole('textbox', { name: '客户端名字' }), '工作站');
-  await user.click(within(form).getByRole('checkbox', { name: '提议' }));
+  await user.click(within(form).getByRole('checkbox', { name: '提案' }));
   expect(within(form).getByRole('button', { name: '签发' }), '还没选执行器').toBeDisabled();
   await user.selectOptions(within(form).getByRole('combobox', { name: '执行器' }), 'codex');
   await user.click(within(form).getByRole('button', { name: '签发' }));
@@ -682,18 +682,18 @@ test('old rulings the upgrade could not carry over are listed with their project
       { id: 'd2', created_at: AT, task_id: null, project_id: null, text: '先量再改', problem: null },
     ];
   }));
-  const legacy = await region('没能转成提议的旧裁定（2）');
+  const legacy = await region('未能迁移为提案的旧裁定（2）');
   const first = within(legacy).getByRole('listitem', { name: '周五不发版' });
   expect(first).toHaveTextContent('项目 tycho');
   expect(first).toHaveTextContent('没转成的原因：证据摘录里有令牌');
   expect(within(legacy).getByRole('listitem', { name: '先量再改' })).toHaveTextContent('全局');
-  expect(within(legacy).getByRole('listitem', { name: '先量再改' })).toHaveTextContent('还没转成提议');
+  expect(within(legacy).getByRole('listitem', { name: '先量再改' })).toHaveTextContent('尚未转为提案');
 });
 
 test('with no old rulings left over the page has no such list', async () => {
   open('#/knowledge', service());
   await region('待阅');
-  expect(screen.queryByRole('region', { name: /没能转成提议的旧裁定/ })).toBeNull();
+  expect(screen.queryByRole('region', { name: /未能迁移为提案的旧裁定/ })).toBeNull();
 });
 
 test('old rulings left over count among what waits for the owner', async () => {
@@ -713,7 +713,7 @@ test('with nothing waiting the page lands on the catalog, and explicit 待处理
   await user.click(tab('待处理'));
   expect(await screen.findByText('没有等你处理的知识')).toBeInTheDocument();
   expect(tab('待处理')).toHaveAttribute('aria-current', 'page');
-  for (const name of ['等你点头', '待阅']) expect(screen.queryByRole('region', { name })).toBeNull();
+  for (const name of ['待审批', '待阅']) expect(screen.queryByRole('region', { name })).toBeNull();
 });
 
 const K6 = entry({ id: 'k6', kind: 'skill', title: '部署到机器', when_to_use: '要上线时', body: '## 在哪里做\n\n仓库根目录', project_ids: ['p1'], proposal_id: 'pz' });
@@ -725,7 +725,7 @@ test('skills appear in the unified catalog alongside knowledge, keep SKILL_TEMPL
   for (const text of ['k6@1', '技能', '未审阅']) expect(skill).toHaveTextContent(text);
   expect(within(within(library).getByRole('region', { name: '全局' })).getByRole('button', { name: /承诺与检查/ })).toBeInTheDocument();
 
-  await user.click(screen.getByRole('button', { name: '自己写一条' }));
+  await user.click(screen.getByRole('button', { name: '新建条目' }));
   const form = screen.getByRole('dialog', { name: '新建条目' });
   await user.click(within(within(form).getByRole('radiogroup', { name: '类型' })).getByRole('radio', { name: '技能' }));
   expect(within(form).queryByRole('radiogroup', { name: '加载方式' }), '技能没有加载方式可选').toBeNull();
@@ -733,7 +733,7 @@ test('skills appear in the unified catalog alongside knowledge, keep SKILL_TEMPL
   expect(bodyBox).toHaveValue('');
   expect(bodyBox).toHaveAttribute('placeholder', SKILL_TEMPLATE);
   await user.type(within(form).getByRole('textbox', { name: '标题' }), '发布');
-  await user.type(within(form).getByRole('textbox', { name: '什么时候用' }), '要上线时');
+  await user.type(within(form).getByRole('textbox', { name: '适用场景' }), '要上线时');
   await user.type(bodyBox, '执行 npm run deploy 即可上线');
   await user.click(within(form).getByRole('radio', { name: '全局' }));
   await fillSupport(user, form);
@@ -1047,7 +1047,7 @@ test('proposal detail translates weixin and task_abandon decision channels clean
     const p = store.proposals.find((each) => each.id === 'pe')!;
     Object.assign(p, { decided_at: AT, decided_by: 'owner', decided_via: 'task_abandon' });
   }));
-  expect(await screen.findByText(/经放弃把关任务/)).toBeInTheDocument();
+  expect(await screen.findByText(/经放弃复核任务/)).toBeInTheDocument();
 });
 
 test('ToReview offers 全部标已审阅 calling review-all and visually separates blocking awaiting from non-blocking to_review', async () => {
@@ -1060,7 +1060,7 @@ test('ToReview offers 全部标已审阅 calling review-all and visually separat
     }
     return undefined;
   }));
-  expect(await screen.findByText('阻塞审批：等你点头 1')).toBeInTheDocument();
+  expect(await screen.findByText('待审批提案：1')).toBeInTheDocument();
   expect(screen.getByText('非阻塞待阅 2')).toBeInTheDocument();
   const review = await region('待阅');
   await user.click(within(review).getByRole('button', { name: '全部标已审阅' }));
@@ -1082,7 +1082,7 @@ test('direct entry creation navigates to the new entry when API returns knowledg
     if (call.path === '/api/knowledge/proposals') return { id: 'px', knowledge_id: 'k2', duplicate: false, state: 'published' };
     return undefined;
   }));
-  await user.click(await screen.findByRole('button', { name: '自己写一条' }));
+  await user.click(await screen.findByRole('button', { name: '新建条目' }));
   const form = screen.getByRole('dialog', { name: '新建条目' });
   await fillEntry(user, form);
   await fillSupport(user, form);

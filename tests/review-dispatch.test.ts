@@ -390,7 +390,7 @@ test('with no other executor in the project, a review runs on its author\'s exec
   assert.equal(snapshot.same_executor?.executor, 'claude');
   assert.equal(snapshot.access?.permission, 'read', '照样只读');
   assert.match(snapshot.same_executor!.reason, /未换执行器/);
-  assert.match(snapshot.same_executor!.reason, /没有别的执行器/);
+  assert.match(snapshot.same_executor!.reason, /没有其他执行器/);
   assert.deepEqual(createdRun(s.f, sent).same_executor, snapshot.same_executor, '时间线上记着');
   // Cross-executor is a soft preference, so pinning the author's account is allowed.
   assert.equal((await s.call('update_task', { task_id: reviewId, login_id: 't1' })).isError, false);

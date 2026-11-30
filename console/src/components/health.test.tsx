@@ -14,7 +14,7 @@ test('every part says how it stands, and an absence is not a fault', () => {
     ['负责人', 'running', '运行中'],
     ['派发', 'running', '正常'],
     ['企业微信', 'ended', '未接入'],
-    ['门牌', 'ended', '未启用'],
+    ['远程网关', 'ended', '未启用'],
   ]);
   // A Router that is not running starts on the next message: moving, not broken.
   expect(healthLines(state({ router: { alive: false, error: null, restarting: false, turn: null } }))[0]).toMatchObject({ tone: 'ended', text: '未运行' });
@@ -27,18 +27,18 @@ test('a fault is a fault, and carries the way to the place it is put right', () 
     channels: { wecom: { error: '没有设置 Secret' } },
     gateway: { state: 'down', since: null, error: 'Connection refused' },
   }));
-  expect(lines.map(({ name, tone }) => [name, tone])).toEqual([['负责人', 'failed'], ['派发', 'failed'], ['企业微信', 'failed'], ['门牌', 'failed']]);
+  expect(lines.map(({ name, tone }) => [name, tone])).toEqual([['负责人', 'failed'], ['派发', 'failed'], ['企业微信', 'failed'], ['远程网关', 'failed']]);
   expect(lines.every(({ href }) => Boolean(href))).toBe(true);
   expect(lines[0]!.detail).toMatch(/负责人已停摆/);
   expect(lines[2]!.detail).toBe('没有设置 Secret');
-  expect(lines[3]!.detail).toMatch(/门牌：连不上，正在重试：Connection refused/);
+  expect(lines[3]!.detail).toMatch(/远程网关：连接断开，正在重试：Connection refused/);
 });
 
 test('a gateway that is connecting is a wait, and one that is connected needs nothing said', () => {
   expect(gatewayLineOf({ state: 'connecting', since: null, error: 'refused' })).toMatchObject({ tone: 'waiting', text: '连接中' });
   const up = gatewayLineOf({ state: 'connected', since: '2026-11-06T01:02:00.000Z', error: null });
   expect(up).toMatchObject({ tone: 'running', text: '已连接' });
-  expect(up.detail).toMatch(/门牌：已连接/);
+  expect(up.detail).toMatch(/远程网关：已连接/);
 });
 
 test('a pause says what it means and what it does not reach: the Runs that may still start', () => {
@@ -55,7 +55,7 @@ test('a pause says what it means and what it does not reach: the Runs that may s
   // else is wrong with it, and what it does not reach is still coming.
   const stopped = healthLines(state({ dispatch: { ...paused, degraded: true }, launching_runs: [{ id: 'r1', task_id: 't1', task_title: '探针', host: 'h1', unconfirmed: true }] }));
   expect(stopped[1]).toMatchObject({ tone: 'failed', text: '已停止' });
-  expect(stopped[1]!.detail).toContain('账本写入失败');
+  expect(stopped[1]!.detail).toContain('数据写入失败');
   expect(stopped[1]!.detail).toContain('暂停前已取得启动资格、可能随后启动：探针（h1，启动未确认，仍可能迟到启动）');
 });
 

@@ -135,7 +135,7 @@ test('temporary duration is a login setting with inclusive bounds', t => {
   const f = fixture(t);
   const settings = createSettings({ ledger: f.ledger });
   const entry = settings.list().find(row => row.key === 'login.temporarySessionMs')!;
-  assert.deepEqual([entry.group, entry.title, entry.value, entry.unit], ['登录', '临时放行保持多久', 12 * HOUR, 'hours']);
+  assert.deepEqual([entry.group, entry.title, entry.value, entry.unit], ['登录', '临时放行有效时长', 12 * HOUR, 'hours']);
   assert.throws(() => settings.set('login.temporarySessionMs', HOUR - 1, USER), /不能小于 1 小时/);
   assert.throws(() => settings.set('login.temporarySessionMs', 7 * DAY + 1, USER), /不能大于 7 天/);
   for (const value of [HOUR, 7 * DAY]) { settings.set('login.temporarySessionMs', value, USER); assert.equal(settings.get('login.temporarySessionMs'), value); }

@@ -70,7 +70,7 @@ test('a login made on the executor\'s own page is never taken from a page: both 
   for (const refused of refusals) {
     assert.equal(refused.status, 400);
     const said = await refused.text();
-    assert.match(said, /不在账号表单里填/);
+    assert.match(said, /无需在表单中手填/);
     assert.ok(!said.includes(TOKEN));
   }
   assert.equal(app.f.ledger.accountCredentialRef('t1'), before, '原来的登录没动');

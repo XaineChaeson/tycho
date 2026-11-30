@@ -1,7 +1,6 @@
 {
   "sh.listSep": ", ",
   "sh.semicolonSep": "; ",
-
   "sh.labels.action.outbox.confirm_received": "Owner confirmed notification receipt",
   "sh.labels.action.task.feedback": "Record task feedback",
   "sh.labels.action.project.create": "Create project",
@@ -84,13 +83,11 @@
   "sh.labels.action.setting.update": "Update setting",
   "sh.labels.action.console.device.approve": "Approve new device",
   "sh.labels.action.console.device.reject": "Reject new device",
-
   "sh.labels.loginMethod.link": "Login link",
   "sh.labels.loginMethod.device": "Console approval",
   "sh.labels.loginMethod.wecom": "WeCom approval",
   "sh.labels.loginMethod.weixin": "WeChat approval",
   "sh.labels.loginMethod.passphrase": "Owner passphrase",
-
   "sh.labels.changedBy.console": "Changed via console",
   "sh.labels.changedBy.router": "Changed by Router",
   "sh.labels.changedBy.sessionHost": "Changed by Router session",
@@ -100,9 +97,7 @@
   "sh.labels.changedBy.timer": "Changed by timer",
   "sh.labels.changedBy.import": "Changed during legacy config import",
   "sh.labels.changedBy.other": "Changed by {actor}",
-
   "sh.labels.restoreHeadline": "Restored from backup at {backupTime}; the following items await your confirmation",
-
   "sh.labels.taskState.draft": "Draft",
   "sh.labels.taskState.queued": "Queued",
   "sh.labels.taskState.running": "Running",
@@ -114,36 +109,30 @@
   "sh.labels.taskState.waiting_timer": "Scheduled",
   "sh.labels.taskState.needs_verification": "Machine offline",
   "sh.labels.taskState.abandoned": "Abandoned",
-
   "sh.labels.exitKind.completed": "Completed",
   "sh.labels.exitKind.failed": "Failed",
   "sh.labels.exitKind.interrupted": "Interrupted",
   "sh.labels.exitKind.lost": "Lost",
   "sh.labels.exitKind.quota": "Quota exhausted",
   "sh.labels.exitKind.auth": "Auth expired",
-
   "sh.labels.runState.launching": "Launching",
   "sh.labels.runState.running": "Running",
   "sh.labels.runState.stopping": "Stopping",
   "sh.labels.runState.unknown": "Unknown",
   "sh.labels.runState.ended": "Ended",
-
   "sh.labels.placedBy.prefer": "Router preference",
   "sh.labels.placedBy.spread": "Cross-executor review",
   "sh.labels.placedBy.order": "Priority order",
   "sh.labels.placedBy.pinned": "Pinned account",
   "sh.labels.placedBy.same_executor": "Fallback review (same executor)",
-
   "sh.labels.missingLogin": "No configuration found for {login} in the ledger: please select another login; creating a new account or machine login with the same name will not resume this reference",
   "sh.labels.unverifiable": "Machine is online but cannot verify this round; waiting until it can: {said}",
   "sh.labels.artifactsDropped": "Artifacts from this round were cleaned up at {at} per retention policy (past retention after completion); re-run the task if needed",
-
   "sh.labels.noMachine": "Waiting for an available machine",
   "sh.labels.sourceOffline": "Waiting for {machine} to come online",
   "sh.labels.outdatedClientOne": "Waiting for tycho on machine {machine} to upgrade to the host version",
   "sh.labels.outdatedClientMany": "Waiting for tycho on {machines} to upgrade to the host version",
   "sh.labels.machineLoginRefused": "{login} expired: sign in to this executor again on that machine. Dispatching will resume automatically once reported",
-
   "sh.labels.wait.refusedAccounts": "{logins}: login expired, {fix}",
   "sh.labels.wait.refusedMachine": "{logins}: login expired, waiting for re-login on that machine",
   "sh.labels.wait.noCandidate": "No eligible login matches this task; check allowed project logins and account tiers",
@@ -152,7 +141,6 @@
   "sh.labels.wait.rest": "Waiting for quota reset, around {until}",
   "sh.labels.wait.missingCredentials": "{logins}: missing credentials, {fix}",
   "sh.labels.wait.orJoiner": "; or ",
-
   "sh.labels.projectPausedLabel": "Paused",
   "sh.labels.projectPausedText": "Project paused",
   "sh.labels.projectPausedNote": "This project is paused: the Router will not accept new messages or dispatch new tasks; any running round will finish. Messages are still recorded and will be processed upon resume.",
@@ -160,7 +148,6 @@
   "sh.labels.projectArchivedText": "Project archived",
   "sh.labels.projectArchivedNote": "This project is archived: the Router will not accept new messages or dispatch new tasks; any running round will finish. Messages are still recorded and will be processed upon unarchive.",
   "sh.labels.allProjectsArchived": "All projects are archived: unarchive one in the console or create a new project",
-
   "sh.labels.lost.blockedPaused": "Dispatching is paused; will continue once resumed",
   "sh.labels.lost.blockedProjectPaused": "Project is paused; will continue once resumed",
   "sh.labels.lost.blockedProjectArchived": "Project is archived; will continue once unarchived",
@@ -169,22 +156,17 @@
   "sh.labels.lost.settleInterruptedAt": "Will settle as interrupted after {time}",
   "sh.labels.lost.autoContinueAfter": "Eligible for auto-continuation after {time}",
   "sh.labels.lost.waitingContinuation": "Waiting for continuation",
-
   "sh.labels.colonPair": "{label}: {detail}",
-
   "sh.labels.receiptStatus.done": "Done",
   "sh.labels.receiptStatus.failed": "Failed",
   "sh.labels.receiptStatus.waiting": "Awaiting follow-up",
-
   "sh.labels.workGroup.waiting": "Needs you",
   "sh.labels.workGroup.moving": "In progress",
   "sh.labels.workGroup.ready": "Ready for review",
   "sh.labels.workGroup.ended": "Recently ended",
-
   "sh.labels.runTime.notStarted": "Not started",
   "sh.labels.runTime.runningMinutes": "Running {minutes}m",
   "sh.labels.unspecified": "Unspecified",
-
   "sh.labels.accountLoginFix": "re-login or update the key on the Accounts page",
   "sh.labels.cred.signedIn.label": "Login",
   "sh.labels.cred.signedIn.set": "Signed in",
@@ -198,9 +180,7 @@
   "sh.labels.cred.typed.set": "Configured",
   "sh.labels.cred.typed.rejected": "Expired; please re-enter",
   "sh.labels.cred.typed.missing": "Key missing; please re-enter",
-
   "sh.labels.anyLogin": "Auto-select by service",
-
   "sh.labels.tierText.legend": "Tiers",
   "sh.labels.tierText.note": "Leave a tier blank to opt out; changing model or reasoning effort preserves advanced settings.",
   "sh.labels.tierText.model": "Model",
@@ -218,7 +198,6 @@
   "sh.labels.tierText.moveTo": "Move to {label}",
   "sh.labels.tierText.remove": "Remove row",
   "sh.labels.tierText.overwrite": "{label} already has content: click again to replace it with this row",
-
   "sh.labels.modelText.label": "Model",
   "sh.labels.modelText.notRead": "Not read yet",
   "sh.labels.modelText.ask": "Click \"Test connection\" to query",
@@ -239,17 +218,14 @@
   "sh.labels.modelText.machineNoExecutor": "This machine has not reported this executor yet",
   "sh.labels.modelText.machineNotInstalled": "This executor is not installed on this machine",
   "sh.labels.modelText.listMissing": "Failed to read available models: {reason}. You can type a model name manually.",
-
   "sh.labels.modelsAdded": "The executor for {login} added a new model: {model}. To use it, update the tier on the \"{page}\" page; tycho will not switch automatically.",
   "sh.labels.modelsGone": "Model {model} used by {login} is no longer in the executor's reported list. Switch this tier to another model on the \"{page}\" page; tycho will not switch automatically.",
-
   "sh.labels.window.five_hour": "5-hour window",
   "sh.labels.window.seven_day": "7-day window",
   "sh.labels.window.five_hour_3p": "5-hour window (Claude/GPT)",
   "sh.labels.window.seven_day_3p": "7-day window (Claude/GPT)",
   "sh.labels.window.seven_day_fable": "7-day window (Fable)",
   "sh.labels.window.overage": "Overage",
-
   "sh.labels.quota.title.balance": "Account balance",
   "sh.labels.quota.title.bonusBalance": "Bonus balance",
   "sh.labels.quota.title.apiBalance": "API balance",
@@ -262,18 +238,15 @@
   "sh.labels.quota.usageWithReset": "{label} {pct}% left, resets {resets}",
   "sh.labels.quota.usagePlain": "{label} {pct}% left",
   "sh.labels.quota.readAt": "Read {at}",
-
   "sh.labels.needsLogin": "Re-login required",
-  "sh.labels.loginStatus.resting": "Resting: quota exhausted, retrying around {until}",
+  "sh.labels.loginStatus.resting": "Cooling down: quota exhausted, retries around {until}",
   "sh.labels.loginStatus.quotaUsedUp": "Quota exhausted, waiting for window reset",
   "sh.labels.loginStatus.full": "Concurrency limit reached: {active}/{max} running",
   "sh.labels.loginStatus.availableBusy": "Available, {active} running",
   "sh.labels.loginStatus.available": "Available",
-
   "sh.labels.quotaEnd.generic": "Executor quota exhausted; task returned to queue for automatic continuation",
   "sh.labels.quotaEnd.withRest": "{login} quota exhausted; resting until {until}. Task returned to queue and will resume once quota resets or on another project login",
   "sh.labels.quotaEnd.withoutRest": "{login} quota exhausted. Task returned to queue and will resume once quota resets or on another project login",
-
   "sh.labels.router.restartWaitDegraded": "Router restart queued: waiting for ledger writes to recover",
   "sh.labels.router.restartWaitRecovering": "Router restart queued: waiting for recovery inventory to finish",
   "sh.labels.router.restartAfterTurn": "Router will restart after the current turn finishes; click \"Interrupt\" in chat to restart sooner",
@@ -283,60 +256,49 @@
   "sh.labels.router.projectStoppedMany": "{count} project Routers stopped: {error}",
   "sh.labels.router.alive": "Router is running",
   "sh.labels.router.idle": "Router is idle and will start automatically on new messages",
-
   "sh.labels.banner.degraded": "Ledger write failed; dispatching stopped",
   "sh.labels.banner.recovering": "Recovery inventory in progress; dispatching, messaging, and notifications paused",
   "sh.labels.banner.paused": "Dispatching paused",
   "sh.labels.banner.wecomStopped": "WeCom stopped: {error}",
   "sh.labels.goSettings": "Settings",
   "sh.labels.goCheck": "Inspect",
-
   "sh.labels.gateway.connecting": "Gateway: connecting",
   "sh.labels.gateway.connectingError": "Gateway: connecting, last attempt failed: {said}",
   "sh.labels.gateway.connected": "Gateway: connected",
   "sh.labels.gateway.connectedSince": "Gateway: connected (since {since})",
   "sh.labels.gateway.down": "Gateway: unreachable, retrying",
   "sh.labels.gateway.downError": "Gateway: unreachable, retrying: {said}",
-
   "sh.labels.deviceLoginMissing": "This code does not exist or has expired",
   "sh.labels.duration.oneDay": "1 day",
   "sh.labels.duration.days": "{count} days",
   "sh.labels.duration.oneHour": "1 hour",
   "sh.labels.duration.hours": "{count} hours",
-
   "sh.labels.joinApproved": "Approved {name}; it will appear on the Machines page once it reconnects",
   "sh.labels.joinRejected": "Rejected {name}; the join command on that machine has exited",
   "sh.labels.joinMissing": "This machine's join request has expired or was already handled; re-run the join command on that machine to add it",
   "sh.labels.joinExpired": "This request has expired; re-run the join command on that machine to add it",
   "sh.labels.joinHandled": "This request has already been handled",
-
   "sh.labels.deviceLoginApprovedWithDuration": "Approved: {device}, valid for {duration}",
   "sh.labels.deviceLoginApproved": "Approved: {device}",
   "sh.labels.deviceLoginRejected": "Rejected: {device}",
-
   "sh.labels.incompleteRelease": "tycho {version} is running with incomplete checks: {pending}",
-
   "sh.labels.machineSource.manual": "Joined manually",
   "sh.labels.machineSource.spawned": "Spawned by task {taskId} round {round}",
   "sh.labels.machineScope.projectOnly": "Scoped to project {projectId} only",
   "sh.labels.machineScope.projectExecutors": "Scoped to project {projectId} only ({executors})",
-
   "sh.labels.materialEnded.used": "quota exhausted",
   "sh.labels.materialEnded.expired": "expired",
   "sh.labels.materialEnded.revoked": "quota revoked",
   "sh.labels.leftReason.leave": "left voluntarily",
   "sh.labels.leftReason.revoked": "revoked",
   "sh.labels.leftReason.destroyed": "ended after instance destroyed",
-
   "sh.labels.material.live": "{count} active until {until}",
   "sh.labels.material.neverHanded": "No material issued yet",
   "sh.labels.material.ended": "Inactive ({why}, {at})",
-
   "sh.labels.evidence.confirmed": "All confirmed returned at {at}",
   "sh.labels.evidence.lostOne": "1 round ended as lost without returned results",
   "sh.labels.evidence.lostMany": "{count} rounds ended as lost without returned results",
   "sh.labels.evidence.pending": "Not yet confirmed all returned",
-
   "sh.labels.machineEnd.material.label": "Join material",
   "sh.labels.machineEnd.drain.label": "Accepting work",
   "sh.labels.machineEnd.drain.active": "Still accepting",
@@ -348,26 +310,21 @@
   "sh.labels.machineEnd.destroyed.label": "Instance",
   "sh.labels.machineEnd.destroyed.pending": "Instance destruction unconfirmed",
   "sh.labels.machineEnd.destroyed.confirmed": "Reported destroyed at {at} by run {by}",
-
   "sh.labels.nodeRelease.unreported": "No version reported (client too old; restart it to catch up)",
   "sh.labels.nodeRelease.behind": "tycho {version}, host {hostVersion}",
   "sh.labels.nodeRelease.waiting": "{behind}, {detail}",
   "sh.labels.nodeRelease.failed": "{behind}, upgrade failed: {detail} ({ago})",
-
   "sh.labels.ago.unknown": "Unknown time",
   "sh.labels.ago.justNow": "Just now",
   "sh.labels.ago.minutes": "{count}m ago",
   "sh.labels.ago.hours": "{count}h ago",
   "sh.labels.ago.days": "{count}d ago",
-
   "sh.labels.systemMark": "System",
   "sh.labels.projectMark": "[{name}]",
-
   "sh.labels.candidateReason.none": "No active project is selected in this chat",
   "sh.labels.candidateReason.conflict": "The specified project does not match the referenced task's project",
   "sh.labels.candidateReason.objects": "Referenced tasks belong to multiple projects",
   "sh.labels.candidateReason.name": "Multiple projects share this name",
-
   "sh.knowledge.kind.knowledge": "Knowledge",
   "sh.knowledge.kind.skill": "Skill",
   "sh.knowledge.skillTemplate.where.heading": "Where to run",
@@ -432,7 +389,6 @@
   "sh.knowledge.scopeProjects": "Project {projects}",
   "sh.knowledge.notFoundInScope": "Not found in this scope",
   "sh.knowledge.serviceUnavailable": "Knowledge service unavailable",
-
   "sh.roles.permission.read": "Read-only",
   "sh.roles.permission.write": "Writable",
   "sh.roles.deliverable.commit": "Commit",
@@ -477,7 +433,6 @@
   "sh.roles.enforced": "Read-only roles run natively with post-round code baseline checks; deliverables are verified at settlement, and tasks requiring independent review need a valid Pass verdict before acceptance.",
   "sh.roles.oldNoRole": "Role not recorded",
   "sh.roles.roleRequired": "A task must specify a role",
-
   "sh.triggers.source.schedule": "Schedule",
   "sh.triggers.source.event": "Internal event",
   "sh.triggers.schedule.once": "Once",
@@ -520,7 +475,6 @@
   "sh.triggers.fireMessage.processed": "Processed",
   "sh.triggers.fireMessage.unverified": "Unverified",
   "sh.triggers.fireMessage.ignored": "Voided",
-
   "sh.review.verdict.pass": "Pass",
   "sh.review.verdict.reject": "Reject",
   "sh.review.verdict.cannot": "Cannot review",
@@ -560,7 +514,6 @@
   "sh.review.rejectedAboutItem": "{index}. **Violated requirement**: {requirement}\n   - **Evidence**: {evidence}\n   - **Scope to fix**: {scope}",
   "sh.review.cannotReview": "Cannot review: {detail}. Provide the missing materials and resume",
   "sh.review.shortDelivery": "Incomplete delivery: role \"{role}\" requires {problem}",
-
   "sh.im.channel.wecom": "WeCom",
   "sh.im.channel.weixin": "WeChat",
   "sh.im.triggerMode.mention_only": "@bot mention only",
@@ -587,7 +540,6 @@
   "sh.im.err.sendersMaxCount": "At most {max} allowed senders are permitted",
   "sh.im.err.cooldownRange": "Trigger cooldown must be an integer between {min} and {max} seconds",
   "sh.im.err.inlineContextRange": "Inline group context count must be an integer between {min} and {max}",
-
   "sh.machineInputs.config.instructions": "Global instruction files",
   "sh.machineInputs.config.mcp": "MCP servers",
   "sh.machineInputs.config.connectors": "Remote login connectors",
@@ -619,7 +571,6 @@
   "sh.machineInputs.config.itemNone": "{label}: none",
   "sh.machineInputs.config.itemNames": "{label}: {names}",
   "sh.machineInputs.config.itemUnknown": "{label}: unknown ({why})",
-
   "sh.claudeLogin.state.preparing": "Preparing",
   "sh.claudeLogin.state.waiting_code": "Awaiting authorization",
   "sh.claudeLogin.state.exchanging": "Verifying authorization code",
@@ -639,7 +590,6 @@
   "sh.claudeLogin.noPageLogin": "This service does not support official web sign-in for this executor",
   "sh.claudeLogin.unsupported": "Console Claude sign-in is not supported on this host: the login helper is currently available on Windows hosts only",
   "sh.claudeLogin.unconfirmed": "Login process exit not yet confirmed: tycho recorded its PID in the service logs",
-
   "sh.dispatchSlots.perm.fullAuto": "Full access (no approval · auto)",
   "sh.dispatchSlots.perm.claudeAcceptEdits": "Auto-accept edits (commands controlled)",
   "sh.dispatchSlots.perm.planReadOnly": "Plan only (read-only)",
@@ -652,7 +602,6 @@
   "sh.dispatchSlots.perm.codexFullAuto": "Full access (no approval · uniform across machines)",
   "sh.dispatchSlots.perm.codexInherit": "Follow machine ~/.codex/config.toml",
   "sh.dispatchSlots.perm.executorDefault": "Executor default permissions",
-
   "sh.codexLogin.state.starting": "Starting sign-in",
   "sh.codexLogin.state.waiting": "Waiting for device code authorization",
   "sh.codexLogin.state.signed_in": "Signed in",
@@ -669,7 +618,6 @@
   "sh.codexLogin.duplicate": "This authorization matches existing ChatGPT account {account} and cannot be added separately; click \"Re-login\" on {account} to refresh it",
   "sh.codexLogin.noDeviceLogin": "Host-side device code login is not enabled on this service",
   "sh.codexLogin.unconfirmed": "Login process exit not yet confirmed: tycho recorded its PID in the service logs",
-
   "sh.signIn.state.starting": "Starting sign-in",
   "sh.signIn.state.waiting": "Waiting for authorization",
   "sh.signIn.state.exchanging": "Verifying authorization code",
@@ -684,7 +632,6 @@
   "sh.signIn.reason.no_echo": "No response from that machine; sign-in expired",
   "sh.signIn.reason.stopped": "Service stopped or upgraded; sign-in interrupted",
   "sh.signIn.noMachineSignIn": "This service cannot initiate sign-in on machines",
-
   "sh.sources.err.notList": "Code sources must be a list",
   "sh.sources.itemAt": "Code source #{index}",
   "sh.sources.err.notObject": "{at} is invalid: must be a source object",
@@ -699,7 +646,6 @@
   "sh.sources.label.repo": "Repo {url}",
   "sh.sources.label.folderDeletedMachine": "{path} on deleted machine",
   "sh.sources.label.folderMachine": "{path} on {machine}",
-
   "sh.logins.page.accounts": "Accounts",
   "sh.logins.page.machines": "Machines",
   "sh.logins.name.account": "Account {name}",
@@ -712,7 +658,6 @@
   "sh.logins.nameEmpty": "Account name cannot be empty, \".\", or \"..\"",
   "sh.logins.nameRule": "Account name must be at most {max} characters, have no leading/trailing spaces, and omit newlines, slashes, ?, #, and %",
   "sh.logins.hostMachineUnknown": "Unable to identify which machine registration belongs to this host, so Router usage on the host login cannot be attributed to machine quota. Re-join on the host as the service user (tycho node join) to restore binding",
-
   "sh.serviceManager.problem.permission": "Current user lacks permission to query system service status",
   "sh.serviceManager.problem.unavailable": "System service manager unreachable, unavailable, or timed out",
   "sh.serviceManager.problem.unknown": "Unable to verify system service status",
@@ -735,7 +680,6 @@
   "sh.serviceManager.pid": ", PID {pid}",
   "sh.serviceManager.problemSuffix": "; {message}",
   "sh.serviceManager.summary": "{role} · {manager}: {installed}, {running}{enabled}{pid}{problem}",
-
   "sh.internalEvents.label.work_ready": "Work completed",
   "sh.internalEvents.label.accepted": "Accepted",
   "sh.internalEvents.label.merged": "Merged",
@@ -746,7 +690,6 @@
   "sh.internalEvents.when.released": "When a task's deliverable is released and verified",
   "sh.internalEvents.filterAll": "Internal event: {label} (all tasks in this project)",
   "sh.internalEvents.filterTask": "Internal event: {label} (task {taskId} and its subtasks only)",
-
   "sh.competence.advice.promote": "Recommended",
   "sh.competence.advice.steady": "Steady",
   "sh.competence.advice.caution": "Needs attention",
@@ -755,7 +698,6 @@
   "sh.competence.reason.promote": "High first-pass rate with zero escalations; well-suited for this tier",
   "sh.competence.reason.caution": "High rejection or escalation rate; consider lowering priority or using a stronger login",
   "sh.competence.reason.steady": "Steady performance; safe to keep current routing",
-
   "sh.grants.accept.label": "Accept",
   "sh.grants.accept.hint": "Allow the Router to accept tasks and collect deliverables directly once review passes (when review is required).",
   "sh.grants.integrate.label": "Merge",
@@ -763,7 +705,6 @@
   "sh.grants.release.label": "Release",
   "sh.grants.release.hint": "Allow the Router to release accepted task packages under the same review gate as the console.",
   "sh.grants.notGranted": "This project has not granted the Router permission to {label}: let the owner perform this step on the Task page or enable \"{label}\" in Project Settings.",
-
   "sh.nodeOutput.err.notObject": "Node output config must be an object",
   "sh.nodeOutput.err.notPositiveInt": "{name} must be a safe positive integer",
   "sh.nodeOutput.err.notNonNegInt": "{name} must be a safe non-negative integer",
@@ -778,7 +719,6 @@
   "sh.nodeOutput.state.missing": "Native result missing",
   "sh.nodeOutput.state.unavailable": "Native result unverifiable",
   "sh.nodeOutput.state.unknown": "Unknown node output state",
-
   "sh.tiers.operate.label": "Operate",
   "sh.tiers.operate.use": "Operate: lightweight operations and execution",
   "sh.tiers.operate.recommend": "Cheapest capable model, low reasoning effort",
@@ -797,40 +737,31 @@
   "sh.tiers.count.5": "five",
   "sh.tiers.onlyText": "Only {count} tiers are allowed ({names}); \"{name}\" is invalid",
   "sh.tiers.substitute": "Not configured on this login; using {label} settings",
-
   "sh.nodeProtocol.way.fd": "Host requested token delivery via file descriptor, which this version of tycho no longer uses: upgrade the host to match",
   "sh.nodeProtocol.way.unknown": "Unrecognized credential delivery mode from host: {via}",
   "sh.nodeProtocol.way.badVariable": "Invalid credential environment variable name from host: {variable}",
   "sh.nodeProtocol.entryPublisherInvalid": "Host did not provide a verifiable global knowledge publisher; projection left unchanged",
   "sh.nodeProtocol.protocolMismatch": "Protocol version mismatch: this machine's client is v{theirs} while the host is v{ours}. Upgrade the older side (tycho update) and retry.",
-
   "sh.trajectory.callResult.returned": "Service returned a response.",
   "sh.trajectory.callResult.refused": "Service refused the call.",
   "sh.trajectory.callResult.failed": "Service encountered an error handling the call.",
   "sh.trajectory.callResult.interrupted": "Connection interrupted; response unconfirmed.",
-
   "sh.pullRequest.form": "a valid http:// or https:// URL",
   "sh.pullRequest.count": "This round's receipt lists {count} PRs: ambiguous which to merge, skipping merge",
   "sh.pullRequest.shape": "The PR in this round's receipt is not a valid URL ({form}): skipping merge",
-
   "sh.taskFeedback.reuse": "Worth reusing",
   "sh.taskFeedback.slow": "Waited too long",
   "sh.taskFeedback.incorrect": "Incorrect conclusion",
-
   "sh.usage.source.router": "Router",
   "sh.usage.source.quota": "Quota check",
-
   "sh.time.yesterdayAt": "Yesterday {clock}",
-
   "sh.version.dev": "{version} dev",
-
   "sh.themes.err.notObject": "Theme pack must be a JSON object.",
   "sh.themes.err.invalidId": "Theme id must start with a lowercase letter or digit and contain only letters, digits, \"-\", or \"_\" (max 48 characters).",
   "sh.themes.err.builtinCollision": "Theme id \"{id}\" conflicts with a built-in theme; please choose a different id.",
   "sh.themes.err.missingName": "Missing theme \"name\" field.",
   "sh.themes.err.noValidTokens": "No valid safe CSS variables found in \"tokens\" (e.g., --primary, --background).",
   "sh.themes.defaultDescription": "Host directory theme plugin",
-
   "sh.wiki.status.draft": "Draft",
   "sh.wiki.status.active": "Active",
   "sh.wiki.status.disputed": "Disputed",
@@ -850,7 +781,6 @@
   "sh.wiki.defaultAccess.invalid": "Invalid Wiki default access mode: {value}",
   "sh.wiki.prefix.invalid": "Invalid Wiki path prefix: {prefix}",
   "sh.wiki.prefix.tooMany": "At most {max} path prefixes are allowed",
-
   "sh.collab.refKind.project_file": "Project file",
   "sh.collab.refKind.knowledge": "Knowledge entry",
   "sh.collab.refKind.wiki_page": "Wiki page",
