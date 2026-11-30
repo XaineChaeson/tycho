@@ -4602,7 +4602,7 @@ export function createHttp(options: HttpOptions) {
         const parsedLimit = limitRaw ? Number(limitRaw) : undefined;
         const limit = parsedLimit !== undefined && Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 500) : undefined;
         const order = url.searchParams.get('order');
-        const newestFirst = order === 'desc' ? true : order === 'asc' ? false : state !== 'open';
+        const newestFirst = order === 'desc';
         sendJson(response, 200, { approvals: approvalCards(state, { projectId, limit, newestFirst }) });
       },
     },

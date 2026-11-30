@@ -165,6 +165,8 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'GET /api/runs/:id/report',
     'GET /api/approvals',
     'POST /api/approvals/:id/answer',
+    'POST /api/approvals/:id/override',
+    'POST /api/approvals/:id/close',
     'POST /api/interrupt',
     // What waits for a project, and giving it one (docs/design/project-sessions.md §2).
     'GET /api/messages/unassigned',
