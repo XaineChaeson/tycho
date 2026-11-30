@@ -250,4 +250,94 @@ describe('ProjectDispatchGraph', () => {
     expect(screen.getByRole('region', { name: '在推进' })).toBeInTheDocument();
     expect(localStorage.getItem('tycho.projectWorkView')).toBe('list');
   });
+
+  test('Gantt renders multi-round run_spans, router milestones without raw ULID, real active duration, and time-range zoom', async () => {
+    const user = userEvent.setup();
+    const ulidProject: Project = {
+      ...project,
+      router: { account: '01M7YCRB7KSBECBCJXHM0Q6SZH', account_name: 'gemini-main', tier: 'decide' },
+    };
+    const multiRoundWorks: Task[] = [
+      makeTask({
+        id: 'w-multi',
+        title: '多轮回归与修复',
+        state: 'done',
+        created_at: isoAgo(50),
+        closed_at: isoAgo(10),
+        updated_at: isoAgo(10),
+        run_spans: [
+          {
+            id: 'r-1',
+            created_at: isoAgo(50),
+            started_at: isoAgo(48),
+            ended_at: isoAgo(42),
+            state: 'ended',
+            exit_kind: 'completed',
+            login_name: 'codex',
+            host: 'kr',
+          },
+          {
+            id: 'r-2',
+            created_at: isoAgo(18),
+            started_at: isoAgo(17),
+            ended_at: isoAgo(10),
+            state: 'ended',
+            exit_kind: 'completed',
+            login_name: 'codex',
+            host: 'kr',
+          },
+        ],
+      }),
+      makeTask({
+        id: 'w-older',
+        title: '更早完成的构建',
+        state: 'done',
+        created_at: isoAgo(180),
+        closed_at: isoAgo(170),
+        updated_at: isoAgo(170),
+        run_spans: [
+          {
+            id: 'r-old',
+            created_at: isoAgo(180),
+            started_at: isoAgo(180),
+            ended_at: isoAgo(170),
+            state: 'ended',
+            exit_kind: 'completed',
+            login_name: 'gemini',
+            host: 'kr',
+          },
+        ],
+      }),
+    ];
+
+    render(
+      <ProjectDispatchGraph
+        project={ulidProject}
+        works={multiRoundWorks}
+        children={[]}
+        mode="trace"
+        onSelectTask={() => {}}
+      />,
+    );
+
+    const region = screen.getByRole('region', { name: '甘特派发泳道' });
+    // Router shows human account_name, never raw ULID
+    expect(within(region).getByText('总控 // gemini-main')).toBeInTheDocument();
+    expect(within(region).queryByText(/01M7YCRB7KSBECBCJXHM0Q6SZH/)).toBeNull();
+
+    // Multi-round task displays lifecycle rail, 2 discrete run bars, wait segment, round count, and true active sum (6m + 7m = 13m)
+    expect(region.querySelector('[data-gantt-lifecycle="w-multi"]')).not.toBeNull();
+    expect(region.querySelector('[data-gantt-run="r-1"]')).not.toBeNull();
+    expect(region.querySelector('[data-gantt-run="r-2"]')).not.toBeNull();
+    expect(region.querySelector('[data-gantt-wait="w-multi"]')).not.toBeNull();
+    expect(region.querySelector('[data-gantt-milestone="w-multi"]')).not.toBeNull();
+    expect(within(region).getByText('2 轮')).toBeInTheDocument();
+    expect(within(region).getByText('13m')).toBeInTheDocument();
+
+    // Switching zoom to 近 1h marks 3h-old task cleanly as earlier than window instead of squashing recent tasks
+    const zoomGroup = within(region).getByRole('group', { name: '甘特时间范围' });
+    await user.click(within(zoomGroup).getByRole('button', { name: '近 1h' }));
+    expect(region.querySelector('[data-gantt-offwindow="w-older"]')).not.toBeNull();
+    expect(region.querySelector('[data-gantt-run="r-1"]')).not.toBeNull();
+  });
 });

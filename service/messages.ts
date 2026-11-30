@@ -181,8 +181,21 @@ export interface ApprovalRow {
   review_task_id?: string | null;
 }
 
+export interface TaskRunSpan {
+  id: string;
+  created_at: string;
+  started_at: string | null;
+  ended_at: string | null;
+  state: string;
+  exit_kind: string | null;
+  login_name: string | null;
+  host: string;
+}
+
 export interface TaskSummary {
   id: string;
+  created_at: string;
+  closed_at: string | null;
   // Null for a knowledge gate or curation Task, which belongs to no project.
   project_id: string | null;
   title: string;
@@ -733,7 +746,7 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
           ? 't.parent_id IS NULL'
           : '1 = 1';
       return db.all<TaskSummary>(
-        `SELECT t.id, t.project_id, t.title, t.state, t.reason, t.source_json,
+        `SELECT t.id, t.created_at, t.closed_at, t.project_id, t.title, t.state, t.reason, t.source_json,
                 t.role_id, t.tier_override, t.login_id,
                 COALESCE(t.tier_override, json_extract(t.review_of_json, '$.tier'), r.default_tier) AS tier,
                 CASE WHEN t.tier_override IS NOT NULL AND t.tier_escalated = 1 THEN 'escalated'
@@ -747,6 +760,23 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
          WHERE ${where} GROUP BY t.id ORDER BY updated_at DESC, t.rowid DESC`,
         ...(ids ?? []),
       );
+    },
+
+    listRunSpans(taskIds: readonly string[]): Map<string, TaskRunSpan[]> {
+      const grouped = new Map<string, TaskRunSpan[]>();
+      if (taskIds.length === 0) return grouped;
+      const marks = taskIds.map(() => '?').join(', ');
+      const rows = db.all<TaskRunSpan & { task_id: string }>(
+        `SELECT id, task_id, created_at, started_at, ended_at, state, exit_kind, login_name, host
+         FROM run WHERE task_id IN (${marks}) ORDER BY rowid`,
+        ...taskIds,
+      );
+      for (const { task_id, ...span } of rows) {
+        const list = grouped.get(task_id);
+        if (list) list.push(span);
+        else grouped.set(task_id, [span]);
+      }
+      return grouped;
     },
 
     // In dispatch order. All of them: the first may be waiting for a machine. None of a paused

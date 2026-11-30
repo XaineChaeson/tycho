@@ -21,17 +21,24 @@ import { USER } from './helpers.ts';
 
 const json = async (response: Response): Promise<any> => response.json();
 
-test('GET /api/tasks?top=1 lists top-level Tasks with when they last changed', async (t) => {
+test('GET /api/tasks?top=1 lists top-level Tasks with creation time, run_spans, and when they last changed', async (t) => {
   const { f, get } = await consoleApp(t);
-  const task = f.queuedTask();
-  f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, parentId: task.id, title: '子任务', goal: '目标' }, USER);
+  const { task, run } = f.runningRun();
+  f.ledger.settleRun(run.id, 0, { status: 'done', summary: '首轮完成' });
+  const child = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, parentId: task.id, title: '子任务', goal: '目标' }, USER);
   const body = await json(await get('/api/tasks?top=1'));
   assert.deepEqual(body.tasks.map(({ id }: { id: string }) => id), [task.id]);
   assert.deepEqual(
     Object.keys(body.tasks[0]).sort(),
-    ['assignment', 'id', 'login_id', 'login_name', 'project_id', 'reason', 'resumable', 'review_gate', 'role_id', 'source', 'source_label', 'source_state', 'state', 'summary', 'tier', 'tier_override', 'tier_source', 'title', 'updated_at'],
+    ['accept_blocked', 'active_review', 'assignment', 'closed_at', 'created_at', 'id', 'login_id', 'login_name', 'project_id', 'reason', 'resumable', 'review_gate', 'role_id', 'run_spans', 'source', 'source_label', 'source_state', 'state', 'summary', 'tier', 'tier_override', 'tier_source', 'title', 'updated_at'],
   );
-  assert.equal(body.tasks[0].state, 'queued');
+  assert.equal(body.tasks[0].created_at, task.created_at);
+  assert.equal(body.tasks[0].run_spans.length, 1);
+  assert.equal(body.tasks[0].run_spans[0].id, run.id);
+  assert.equal(body.tasks[0].run_spans[0].exit_kind, 'completed');
+  assert.ok(body.tasks[0].run_spans[0].ended_at);
+  assert.equal(body.children[0].id, child.id);
+  assert.deepEqual(body.children[0].run_spans, []);
   const [last] = f.peek<{ at: string }>(`SELECT max(at) AS at FROM change WHERE task_id = ?`, task.id);
   assert.equal(body.tasks[0].updated_at, last!.at);
   assert.equal((await get('/api/tasks?top=1', {})).status, 401);

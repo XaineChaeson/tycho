@@ -2481,7 +2481,11 @@ export function createHttp(options: HttpOptions) {
       // running: what may be deleted, why not when it may not, and what would go with it.
       deletable: ledger.projectDeletable(id),
       grants: grantsOf(grants_json),
-      router: { account: router_account, tier: router_tier },
+      router: {
+        account: router_account,
+        account_name: router_account ? (options.logins.get(router_account)?.name ?? null) : null,
+        tier: router_tier,
+      },
       home: ledger.projectHome(id),
       logins: JSON.parse(logins_json) as string[],
       login_mode,
@@ -4169,9 +4173,11 @@ export function createHttp(options: HttpOptions) {
     // ended totals and all descendants under the returned works.
     const { all, works } = listWorks();
     const shown = currentWorksPerProject(works);
+    const kids = descendants(all, shown);
+    const spansByTask = ledger.listRunSpans([...shown.map((t) => t.id), ...kids.map((t) => t.id)]);
     sendJson(response, 200, {
-      tasks: shown.map((task) => present(task, { prefer: false })),
-      children: descendants(all, shown).map((task) => present(task, { prefer: false })),
+      tasks: shown.map((task) => ({ ...present(task, { prefer: false }), run_spans: spansByTask.get(task.id) ?? [] })),
+      children: kids.map((task) => ({ ...present(task, { prefer: false }), run_spans: spansByTask.get(task.id) ?? [] })),
       ended_counts: endedCountsByProject(works),
     });
   }

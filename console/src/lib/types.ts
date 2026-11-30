@@ -169,6 +169,17 @@ export interface Receipt {
   later?: { at: string; about?: string };
 }
 
+export interface TaskRunSpan {
+  id: string;
+  created_at: string;
+  started_at: string | null;
+  ended_at: string | null;
+  state: string;
+  exit_kind: string | null;
+  login_name: string | null;
+  host: string;
+}
+
 export interface TaskAssignment {
   role_id: string | null;
   role_name: string | null;
@@ -216,6 +227,7 @@ export interface Task extends TaskSourceView {
   wake_at?: string | null;
   created_at?: string;
   updated_at?: string;
+  closed_at?: string | null;
   summary?: WorkSummary;
   lost?: Lost | null;
   // What a Task in the queue waits for when none of its targets can take it now.
@@ -224,6 +236,7 @@ export interface Task extends TaskSourceView {
   active_review?: string | null;
   review_gate?: ReviewGateInfo | null;
   latest_run?: Run | null;
+  run_spans?: TaskRunSpan[];
   finished_at?: string | null;
   resumable?: boolean;
   assignment?: TaskAssignment | null;
@@ -913,7 +926,7 @@ export interface Project {
   unfinished?: number;
   // What its Router may do without asking (shared/grants.ts). Absent from an older service.
   grants?: string[];
-  router?: { account: string | null; tier: string | null };
+  router?: { account: string | null; account_name?: string | null; tier: string | null };
   dispatch_order?: Partial<Record<TierId, string[]>> | null;
   dispatch_slots?: DispatchSlotsConfig | null;
   effective_dispatch_order?: Record<TierId, string[]>;

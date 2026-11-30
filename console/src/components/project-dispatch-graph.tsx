@@ -8,16 +8,35 @@ import { taskLine, taskStateLabels } from '@shared/labels.ts';
 import { parseLoginName } from '@shared/logins.ts';
 import { toneOf, type Tone } from '@/components/bits';
 import { useI18n, type TranslationParams } from '@/lib/i18n';
-import type { Project, Task, TaskAssignment } from '@/lib/types';
+import type { Project, Task, TaskAssignment, TaskRunSpan } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 type TranslateFn = (key: string, params?: TranslationParams) => string;
 
 export type DispatchGraphMode = 'hud' | 'trace';
+type GanttZoom = 'auto' | '1h' | '6h' | '24h';
 
 const CANVAS_TONE_KEY = 'tycho.dispatchGraphTone';
 const FALLBACK_RECENT_DONE = 3;
 const GANTT_TICKS = [0, 0.25, 0.5, 0.75, 1] as const;
+const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/i;
+const GANTT_ZOOM_OPTIONS: { id: GanttZoom; labelKey: string; windowMs: number | null }[] = [
+  { id: 'auto', labelKey: 'proj.graph.ganttZoomAuto', windowMs: null },
+  { id: '1h', labelKey: 'proj.graph.ganttZoom1h', windowMs: 3_600_000 },
+  { id: '6h', labelKey: 'proj.graph.ganttZoom6h', windowMs: 6 * 3_600_000 },
+  { id: '24h', labelKey: 'proj.graph.ganttZoom24h', windowMs: 24 * 3_600_000 },
+];
+
+interface ParsedRunSpan {
+  id: string;
+  createdMs: number;
+  startedMs: number | null;
+  endedMs: number | null;
+  state: string;
+  exitKind: string | null;
+  isLive: boolean;
+  tone: Tone;
+}
 
 interface DispatchNode {
   id: string;
@@ -34,6 +53,7 @@ interface DispatchNode {
   startMs: number | null;
   runStartMs: number | null;
   endMs: number | null;
+  runSpans: ParsedRunSpan[];
   isLive: boolean;
   children: DispatchNode[];
 }
@@ -183,9 +203,60 @@ function isQueuedState(state: string): boolean {
   return state === 'queued' || state === 'waiting_timer';
 }
 
+function runSpanTone(span: Pick<TaskRunSpan, 'state' | 'exit_kind'>, fallback: Tone): Tone {
+  if (span.state !== 'ended') return 'running';
+  if (span.exit_kind === 'completed') return 'success';
+  if (span.exit_kind === 'quota' || span.exit_kind === 'interrupted') return 'waiting';
+  if (span.exit_kind === 'failed' || span.exit_kind === 'auth' || span.exit_kind === 'lost') return 'failed';
+  return fallback;
+}
+
+function parseTaskRunSpans(task: Task, fallbackTone: Tone): ParsedRunSpan[] {
+  const source: readonly Pick<TaskRunSpan, 'id' | 'created_at' | 'started_at' | 'ended_at' | 'state' | 'exit_kind'>[] =
+    task.run_spans && task.run_spans.length > 0
+      ? task.run_spans
+      : task.latest_run
+        ? [task.latest_run]
+        : [];
+  const parsed: ParsedRunSpan[] = [];
+  for (const raw of source) {
+    const createdMs = parseIsoMs(raw.created_at) ?? parseIsoMs(raw.started_at);
+    if (createdMs === null) continue;
+    const startedMs = parseIsoMs(raw.started_at);
+    const endedMs = parseIsoMs(raw.ended_at);
+    const isLive = raw.state !== 'ended';
+    parsed.push({
+      id: raw.id,
+      createdMs,
+      startedMs,
+      endedMs,
+      state: raw.state,
+      exitKind: raw.exit_kind,
+      isLive,
+      tone: runSpanTone(raw, fallbackTone),
+    });
+  }
+  return parsed;
+}
+
+function totalActiveRunMs(spans: readonly ParsedRunSpan[], nowMs: number): number {
+  let sum = 0;
+  for (const span of spans) {
+    const start = span.startedMs ?? span.createdMs;
+    const end = span.isLive ? nowMs : (span.endedMs ?? start);
+    if (end > start) sum += end - start;
+  }
+  return sum;
+}
+
 function effectiveNodeEndMs(node: DispatchNode, nowMs: number): number | null {
   if (node.isLive || isQueuedState(node.state)) return nowMs;
-  return node.endMs ?? node.startMs;
+  let maxEnd = node.endMs ?? node.startMs;
+  for (const span of node.runSpans) {
+    const spanEnd = span.isLive ? nowMs : (span.endedMs ?? span.startedMs ?? span.createdMs);
+    if (maxEnd === null || spanEnd > maxEnd) maxEnd = spanEnd;
+  }
+  return maxEnd;
 }
 
 function elapsedLabel(node: DispatchNode, nowMs: number, t: TranslateFn): string {
@@ -196,8 +267,12 @@ function elapsedLabel(node: DispatchNode, nowMs: number, t: TranslateFn): string
   if (node.state === 'queued' || node.state === 'waiting_timer') {
     return taskStateLabels[node.state] ?? t('cli.queuing');
   }
+  if (node.runSpans.length > 0) {
+    const activeMs = totalActiveRunMs(node.runSpans, nowMs);
+    if (activeMs > 0 || node.isLive) return formatDuration(activeMs);
+  }
   if (node.startMs !== null) {
-    const end = node.isLive ? nowMs : (node.endMs ?? nowMs);
+    const end = node.isLive ? nowMs : (effectiveNodeEndMs(node, nowMs) ?? nowMs);
     return formatDuration(Math.max(0, end - node.startMs));
   }
   return node.stateLabel;
@@ -249,9 +324,15 @@ function buildDispatchTree(
       return toNode(child, task.id, depth + 1, childCode, childKind);
     });
     const effectiveState = task.summary?.dot ?? task.state;
-    const startMs = parseIsoMs(task.created_at);
-    const runStartMs = parseIsoMs(task.latest_run?.started_at);
-    const endMs = parseIsoMs(task.finished_at ?? task.summary?.ended_at ?? task.latest_run?.ended_at ?? task.updated_at);
+    const nodeTone = toneOf(effectiveState);
+    const runSpans = parseTaskRunSpans(task, nodeTone);
+    const firstRun = runSpans[0];
+    const lastRun = runSpans.at(-1);
+    const startMs = parseIsoMs(task.created_at) ?? firstRun?.createdMs ?? null;
+    const runStartMs = firstRun?.startedMs ?? parseIsoMs(task.latest_run?.started_at);
+    const endMs = parseIsoMs(
+      task.finished_at ?? task.closed_at ?? task.summary?.ended_at ?? task.latest_run?.ended_at ?? task.updated_at,
+    ) ?? lastRun?.endedMs ?? null;
     return {
       id: task.id,
       code,
@@ -261,12 +342,13 @@ function buildDispatchTree(
       title: task.title,
       state: task.state,
       stateLabel: taskStateLabels[task.state] ?? task.state,
-      tone: toneOf(effectiveState),
+      tone: nodeTone,
       actor: formatCompactActor(task.assignment, task.login_name, t),
       detailLine: taskLine(task),
       startMs,
       runStartMs,
       endMs,
+      runSpans,
       isLive,
       children: childNodes,
     };
@@ -277,7 +359,9 @@ function buildDispatchTree(
   const anyRunning = workNodes.some((n) => n.tone === 'running') || hasRunning;
   const anyWaiting = workNodes.some((n) => n.tone === 'waiting' || n.tone === 'failed');
   const routerTone: Tone = anyRunning ? 'running' : anyWaiting ? 'waiting' : 'success';
-  const routerAccount = project?.router?.account?.trim() || null;
+  const rawRouterAccount = project?.router?.account?.trim() || null;
+  const routerAccount = project?.router?.account_name?.trim()
+    || (rawRouterAccount && !ULID_RE.test(rawRouterAccount) ? rawRouterAccount : null);
   const routerActor = routerAccount
     ? t('proj.graph.routerActorAccount', { account: routerAccount })
     : t('proj.graph.routerActorDefault');
@@ -301,6 +385,7 @@ function buildDispatchTree(
     startMs: null,
     runStartMs: null,
     endMs: null,
+    runSpans: [],
     isLive: anyRunning,
     children: workNodes,
   };
@@ -515,6 +600,7 @@ export function ProjectDispatchGraph({
   const { t } = useI18n();
   const [deepCanvas, setDeepCanvas] = useState<boolean>(loadDeepTone);
   const [includeEnded, setIncludeEnded] = useState<boolean>(false);
+  const [ganttZoom, setGanttZoom] = useState<GanttZoom>('auto');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
@@ -543,32 +629,52 @@ export function ProjectDispatchGraph({
       if (isQueuedState(node.state)) hasQueued = true;
       if (node.startMs !== null && node.startMs < minStart) minStart = node.startMs;
       if (node.runStartMs !== null && node.runStartMs < minStart) minStart = node.runStartMs;
+      for (const span of node.runSpans) {
+        if (span.createdMs < minStart) minStart = span.createdMs;
+        const se = span.isLive ? nowMs : (span.endedMs ?? span.startedMs ?? span.createdMs);
+        if (se > maxEnd) maxEnd = se;
+      }
       const end = effectiveNodeEndMs(node, nowMs);
       if (end !== null && end > maxEnd) maxEnd = end;
       if (row.spanEndMs !== null && row.spanEndMs > maxEnd) maxEnd = row.spanEndMs;
     }
     const showNow = hasRunning || hasQueued;
+    const presetMs = GANTT_ZOOM_OPTIONS.find((opt) => opt.id === ganttZoom)?.windowMs ?? null;
+    if (presetMs !== null) {
+      const padRight = Math.round(presetMs * 0.03);
+      const axisStart = nowMs - presetMs;
+      const axisEnd = nowMs + padRight;
+      const span = axisEnd - axisStart;
+      const multiDay = !isSameLocalDay(axisStart, axisEnd);
+      const nowPct = Math.max(0, Math.min(100, ((nowMs - axisStart) / span) * 100));
+      return { minStart: axisStart, axisEnd, span, multiDay, nowPct };
+    }
     if (showNow && Number.isFinite(minStart) && nowMs > maxEnd) {
       maxEnd = nowMs;
     }
     if (!Number.isFinite(minStart) || !Number.isFinite(maxEnd) || maxEnd <= minStart) {
       const fallbackStart = nowMs - 15 * 60_000;
+      const padRight = Math.round(15 * 60_000 * 0.03);
+      const axisEnd = nowMs + padRight;
+      const span = axisEnd - fallbackStart;
       return {
         minStart: fallbackStart,
-        axisEnd: nowMs,
-        span: 15 * 60_000,
+        axisEnd,
+        span,
         multiDay: false,
-        nowPct: showNow ? 100 : null,
+        nowPct: showNow ? Math.max(0, Math.min(100, ((nowMs - fallbackStart) / span) * 100)) : null,
       };
     }
     const rawSpan = Math.max(60_000, maxEnd - minStart);
+    const padLeft = Math.round(rawSpan * 0.02);
     const padRight = Math.round(rawSpan * 0.03);
+    const axisStart = minStart - padLeft;
     const axisEnd = maxEnd + padRight;
-    const span = axisEnd - minStart;
-    const multiDay = !isSameLocalDay(minStart, axisEnd);
-    const nowPct = showNow ? Math.max(0, Math.min(100, ((nowMs - minStart) / span) * 100)) : null;
-    return { minStart, axisEnd, span, multiDay, nowPct };
-  }, [ganttRows, nowMs, hasRunning]);
+    const span = axisEnd - axisStart;
+    const multiDay = !isSameLocalDay(axisStart, axisEnd);
+    const nowPct = showNow ? Math.max(0, Math.min(100, ((nowMs - axisStart) / span) * 100)) : null;
+    return { minStart: axisStart, axisEnd, span, multiDay, nowPct };
+  }, [ganttRows, nowMs, hasRunning, ganttZoom]);
 
   const toneColor = (tone: Tone): string => (deepCanvas ? DEEP_TONE_COLOR[tone] : ADAPTIVE_TONE_COLOR[tone]);
 
@@ -624,7 +730,37 @@ export function ProjectDispatchGraph({
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {mode === 'trace' ? (
+            <div
+              role="group"
+              aria-label={t('proj.graph.ganttZoomAria')}
+              className={cn(
+                'inline-flex items-center rounded-md border p-0.5',
+                deepCanvas ? 'border-white/15 bg-white/5' : 'border-border bg-muted/70',
+              )}
+            >
+              {GANTT_ZOOM_OPTIONS.map((opt) => {
+                const active = ganttZoom === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setGanttZoom(opt.id)}
+                    className={cn(
+                      'cursor-pointer rounded-xs px-1.5 py-0.5 text-2xs font-medium whitespace-nowrap transition-colors',
+                      active
+                        ? (deepCanvas ? 'bg-white/15 text-white' : 'bg-raised text-foreground shadow-xs')
+                        : (deepCanvas ? 'text-[#94a3b8] hover:text-white' : 'text-muted-foreground hover:text-foreground'),
+                    )}
+                  >
+                    {t(opt.labelKey)}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
           {hiddenEndedCount > 0 || includeEnded ? (
             <button
               type="button"
@@ -761,6 +897,8 @@ export function ProjectDispatchGraph({
               <div className="relative h-5" aria-label={t('proj.graph.ganttAxisAria')}>
                 {GANTT_TICKS.map((tick) => {
                   const pct = tick * 100;
+                  // Avoid overlapping clock ticks with the live NOW badge.
+                  if (timeWindow.nowPct !== null && Math.abs(pct - timeWindow.nowPct) < 12) return null;
                   const label = formatAxisTick(
                     timeWindow.minStart + tick * timeWindow.span,
                     timeWindow.span,
@@ -784,12 +922,20 @@ export function ProjectDispatchGraph({
                     style={{
                       left: `${timeWindow.nowPct}%`,
                       color: toneColor('running'),
-                      background: deepCanvas ? 'rgba(6, 9, 19, 0.92)' : 'var(--background)',
+                      background: deepCanvas ? 'rgba(6, 9, 19, 0.94)' : 'var(--background)',
                       borderColor: toneColor('running'),
                     }}
-                    className="absolute -top-0.5 -translate-x-1/2 rounded-xs border px-1 py-0 text-[9px] font-semibold leading-tight tracking-wider"
+                    className={cn(
+                      'absolute bottom-0 inline-flex items-center gap-1 whitespace-nowrap rounded-xs border px-1.5 py-0 text-[10px] font-semibold leading-tight tracking-wide tabular-nums',
+                      timeWindow.nowPct > 88
+                        ? '-translate-x-full'
+                        : timeWindow.nowPct < 12
+                          ? 'translate-x-0'
+                          : '-translate-x-1/2',
+                    )}
                   >
-                    {t('proj.graph.ganttNow')}
+                    <span className="size-1.5 rounded-full animate-breathe" style={{ background: toneColor('running') }} />
+                    {t('proj.graph.ganttNow')} · {formatClock(nowMs)}
                   </span>
                 ) : null}
               </div>
@@ -836,8 +982,8 @@ export function ProjectDispatchGraph({
                 const dimmed = lineage !== null && !lineage.has(node.id);
                 const highlighted = hoveredId === node.id;
                 const elapsed = elapsedLabel(node, nowMs, t);
-                const toPct = (ms: number): number =>
-                  Math.max(0, Math.min(100, ((ms - timeWindow.minStart) / timeWindow.span) * 100));
+                const toRawPct = (ms: number): number => ((ms - timeWindow.minStart) / timeWindow.span) * 100;
+                const toPct = (ms: number): number => Math.max(0, Math.min(100, toRawPct(ms)));
 
                 const queuedOnly = isQueuedState(node.state);
                 const ownStartMs = node.kind === 'router' ? (spanStartMs ?? timeWindow.minStart) : (node.startMs ?? timeWindow.minStart);
@@ -845,14 +991,20 @@ export function ProjectDispatchGraph({
                   ? (spanEndMs ?? timeWindow.axisEnd)
                   : (effectiveNodeEndMs(node, nowMs) ?? ownStartMs);
 
+                const entirelyBeforeWindow = node.kind !== 'router'
+                  && ownEndMs < timeWindow.minStart;
+                const clippedLeft = ownStartMs < timeWindow.minStart && ownEndMs >= timeWindow.minStart;
+
+                const minWidth = 1.4;
                 let barLeft = toPct(ownStartMs);
                 const rawRight = toPct(Math.max(ownStartMs, ownEndMs));
-                const minWidth = 1.6;
                 if (barLeft > 100 - minWidth) barLeft = 100 - minWidth;
                 const barRight = Math.min(100, Math.max(barLeft + minWidth, rawRight));
                 const barWidth = Math.max(minWidth, barRight - barLeft);
 
+                const hasRunSpans = node.kind !== 'router' && node.runSpans.length > 0;
                 const hasWaitLead = node.kind !== 'router'
+                  && !hasRunSpans
                   && !queuedOnly
                   && node.startMs !== null
                   && node.runStartMs !== null
@@ -862,11 +1014,17 @@ export function ProjectDispatchGraph({
                 const waitWidth = hasWaitLead ? Math.max(0.6, runLeft - barLeft) : 0;
                 const execWidth = Math.max(1.0, barRight - runLeft);
 
-                const showBracket = hasChildren && spanStartMs !== null && spanEndMs !== null && spanEndMs >= spanStartMs;
+                const showBracket = node.kind !== 'router'
+                  && hasChildren
+                  && spanStartMs !== null
+                  && spanEndMs !== null
+                  && spanEndMs >= spanStartMs
+                  && spanEndMs >= timeWindow.minStart;
                 const bracketLeft = showBracket ? toPct(spanStartMs!) : 0;
                 const bracketWidth = showBracket ? Math.max(minWidth, toPct(spanEndMs!) - bracketLeft) : 0;
 
                 const showParentLead = node.depth > 1
+                  && !entirelyBeforeWindow
                   && parentStartMs !== null
                   && node.startMs !== null
                   && node.startMs > parentStartMs;
@@ -879,12 +1037,33 @@ export function ProjectDispatchGraph({
                 const endClockLabel = ownEndMs !== null
                   ? (node.isLive ? t('proj.graph.ganttNow') : formatAxisTick(ownEndMs, timeWindow.span, timeWindow.multiDay))
                   : null;
-                const timingSummary = startClockLabel && endClockLabel
-                  ? `${startClockLabel} → ${endClockLabel} (${elapsed})`
-                  : elapsed;
-                const waitSummary = hasWaitLead && node.startMs !== null && node.runStartMs !== null
-                  ? `\n${t('proj.graph.ganttWaitDuration', { duration: formatDuration(node.runStartMs - node.startMs) })}`
+                const roundsNote = node.runSpans.length > 1
+                  ? ` · ${t('proj.graph.ganttRounds', { count: node.runSpans.length })}`
                   : '';
+                const timingSummary = startClockLabel && endClockLabel
+                  ? `${startClockLabel} → ${endClockLabel} (${elapsed}${roundsNote})`
+                  : elapsed;
+                const firstWaitMs = hasRunSpans
+                  ? (node.runSpans[0]!.startedMs !== null && node.runSpans[0]!.startedMs > node.runSpans[0]!.createdMs + 1000
+                    ? node.runSpans[0]!.startedMs - node.runSpans[0]!.createdMs
+                    : 0)
+                  : (hasWaitLead && node.startMs !== null && node.runStartMs !== null ? node.runStartMs - node.startMs : 0);
+                const waitSummary = firstWaitMs > 1000
+                  ? `\n${t('proj.graph.ganttWaitDuration', { duration: formatDuration(firstWaitMs) })}`
+                  : '';
+
+                // Router dispatch pulse milestones for all top-level works within the visible window.
+                const routerMilestones = node.kind === 'router'
+                  ? ganttRows
+                    .filter((r) => r.node.depth === 1 && r.node.startMs !== null)
+                    .map((r) => ({
+                      id: r.node.id,
+                      seq: r.seqIndex,
+                      tone: r.node.tone,
+                      pct: toRawPct(r.node.startMs!),
+                    }))
+                    .filter((m) => m.pct >= -1 && m.pct <= 101)
+                  : [];
 
                 return (
                   <button
@@ -962,6 +1141,12 @@ export function ProjectDispatchGraph({
                         <span className="min-w-0 truncate">{node.actor}</span>
                         <span aria-hidden="true">·</span>
                         <span className="flex-none" style={{ color: col }}>{node.stateLabel}</span>
+                        {node.runSpans.length > 1 ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="flex-none">{t('proj.graph.ganttRounds', { count: node.runSpans.length })}</span>
+                          </>
+                        ) : null}
                       </div>
                     </div>
 
@@ -996,30 +1181,163 @@ export function ProjectDispatchGraph({
                             left: `${bracketLeft}%`,
                             width: `${bracketWidth}%`,
                             borderColor: col,
-                            opacity: node.kind === 'router' ? 0.55 : 0.65,
+                            opacity: 0.65,
                           }}
                           className="pointer-events-none absolute top-0.5 h-1.5 border-x-[1.5px] border-t-[1.5px]"
                         />
                       ) : null}
 
                       {node.kind === 'router' ? (
-                        <div
-                          data-gantt-bar={node.id}
-                          style={{
-                            left: `${barLeft}%`,
-                            width: `${barWidth}%`,
-                            background: `color-mix(in srgb, ${col} 14%, transparent)`,
-                            borderColor: `color-mix(in srgb, ${col} 55%, transparent)`,
-                          }}
-                          className="absolute bottom-1 top-2.5 flex items-center overflow-hidden rounded-xs border border-dashed px-1.5"
-                        >
+                        /* Sleek dispatch pulse rail with exact milestone dots per dispatched work */
+                        <div className="relative flex h-full w-full items-center" data-gantt-bar={node.id}>
+                          <div
+                            aria-hidden="true"
+                            style={{
+                              left: `${barLeft}%`,
+                              width: `${barWidth}%`,
+                              background: `color-mix(in srgb, ${col} 28%, transparent)`,
+                            }}
+                            className="absolute h-[2px] rounded-full"
+                          />
+                          {routerMilestones.map((m) => {
+                            const mCol = toneColor(m.tone);
+                            const clampedPct = Math.max(0.5, Math.min(99.5, m.pct));
+                            const mDimmed = lineage !== null && !lineage.has(m.id);
+                            return (
+                              <span
+                                key={m.id}
+                                data-gantt-milestone={m.id}
+                                style={{
+                                  left: `${clampedPct}%`,
+                                  background: mCol,
+                                  opacity: mDimmed ? 0.25 : 1,
+                                  boxShadow: `0 0 0 2px ${deepCanvas ? '#0f172a' : 'var(--raised)'}`,
+                                }}
+                                className="absolute size-2 -translate-x-1/2 rounded-full transition-opacity"
+                              />
+                            );
+                          })}
                           <span
-                            className="truncate font-mono text-[10px]"
-                            style={{ color: deepCanvas ? '#cbd5e1' : 'var(--muted-foreground)' }}
+                            className="pointer-events-none relative z-1 ml-auto rounded-xs px-1 font-mono text-[10px]"
+                            style={{
+                              color: deepCanvas ? '#94a3b8' : 'var(--muted-foreground)',
+                              background: deepCanvas ? 'rgba(15, 23, 42, 0.78)' : 'color-mix(in oklab, var(--muted) 75%, var(--raised))',
+                            }}
                           >
                             {node.detailLine}
                           </span>
                         </div>
+                      ) : entirelyBeforeWindow ? (
+                        <div className="flex h-full items-center">
+                          <span
+                            data-gantt-offwindow={node.id}
+                            className={cn(
+                              'inline-flex items-center gap-1 rounded-xs border border-dashed px-1.5 py-0.5 font-mono text-[10px] whitespace-nowrap',
+                              deepCanvas
+                                ? 'border-white/15 text-[#94a3b8]'
+                                : 'border-border text-muted-foreground',
+                            )}
+                          >
+                            ◀ {t('proj.graph.ganttBeforeWindow')}
+                          </span>
+                        </div>
+                      ) : hasRunSpans ? (
+                        <>
+                          {/* Slim lifecycle rail spanning task creation through end across multi-round pauses */}
+                          <div
+                            aria-hidden="true"
+                            data-gantt-lifecycle={node.id}
+                            style={{
+                              left: `${barLeft}%`,
+                              width: `${barWidth}%`,
+                              background: `color-mix(in srgb, ${col} 22%, transparent)`,
+                            }}
+                            className="pointer-events-none absolute top-1/2 h-[2px] -translate-y-1/2 rounded-full"
+                          />
+                          {node.runSpans.map((span, idx) => {
+                            const spanCol = toneColor(span.tone);
+                            const execStart = span.startedMs ?? span.createdMs;
+                            const execEnd = span.isLive ? nowMs : Math.max(execStart, span.endedMs ?? execStart);
+                            if (execEnd < timeWindow.minStart && span.createdMs < timeWindow.minStart) return null;
+
+                            const spanClippedLeft = execStart < timeWindow.minStart;
+                            let runSegLeft = toPct(execStart);
+                            const runSegRawRight = toPct(execEnd);
+                            if (runSegLeft > 100 - minWidth) runSegLeft = 100 - minWidth;
+                            const runSegRight = Math.min(100, Math.max(runSegLeft + minWidth, runSegRawRight));
+                            const runSegWidth = Math.max(minWidth, runSegRight - runSegLeft);
+
+                            const spanHasWait = span.startedMs !== null
+                              && span.startedMs > span.createdMs + 1000
+                              && span.startedMs >= timeWindow.minStart;
+                            const waitSegLeft = spanHasWait ? toPct(span.createdMs) : runSegLeft;
+                            const waitSegWidth = spanHasWait ? Math.max(0.5, runSegLeft - waitSegLeft) : 0;
+                            const roundLabel = node.runSpans.length > 1
+                              ? `R${idx + 1} · ${formatClock(execStart)}`
+                              : formatClock(execStart);
+
+                            return (
+                              <span key={span.id} className="contents">
+                                {spanHasWait && waitSegWidth > 0.3 ? (
+                                  <div
+                                    data-gantt-wait={node.id}
+                                    style={{
+                                      left: `${waitSegLeft}%`,
+                                      width: `${waitSegWidth}%`,
+                                      background: `color-mix(in srgb, ${spanCol} 10%, transparent)`,
+                                      borderColor: `color-mix(in srgb, ${spanCol} 55%, transparent)`,
+                                    }}
+                                    className="absolute bottom-1 top-2 rounded-l-xs border border-r-0 border-dashed"
+                                  />
+                                ) : null}
+                                <div
+                                  data-gantt-bar={node.id}
+                                  data-gantt-run={span.id}
+                                  style={{
+                                    left: `${runSegLeft}%`,
+                                    width: `${runSegWidth}%`,
+                                    background: `color-mix(in srgb, ${spanCol} 28%, transparent)`,
+                                    borderColor: spanCol,
+                                    boxShadow: highlighted ? `0 0 0 1px ${spanCol}` : undefined,
+                                  }}
+                                  className={cn(
+                                    'absolute bottom-1 top-2 flex items-center overflow-hidden border',
+                                    spanClippedLeft
+                                      ? 'rounded-r-xs border-l-0'
+                                      : spanHasWait
+                                        ? 'rounded-r-xs'
+                                        : 'rounded-xs',
+                                  )}
+                                >
+                                  {!spanClippedLeft ? (
+                                    <span
+                                      aria-hidden="true"
+                                      className="h-full w-1 flex-none"
+                                      style={{ background: spanCol }}
+                                    />
+                                  ) : null}
+                                  {runSegWidth >= 14 ? (
+                                    <span
+                                      className="truncate px-1.5 font-mono text-[10px] font-medium tabular-nums"
+                                      style={{ color: deepCanvas ? '#f1f5f9' : 'var(--foreground)' }}
+                                    >
+                                      {roundLabel}
+                                    </span>
+                                  ) : null}
+                                  {span.isLive ? (
+                                    <div
+                                      className="dispatch-scan-bar pointer-events-none absolute inset-y-0 w-1/3"
+                                      style={{
+                                        background: `linear-gradient(90deg, transparent, ${spanCol}, transparent)`,
+                                        opacity: 0.72,
+                                      }}
+                                    />
+                                  ) : null}
+                                </div>
+                              </span>
+                            );
+                          })}
+                        </>
                       ) : (
                         <>
                           {/* Optional queued / wait lead segment before latest_run.started_at */}
@@ -1050,18 +1368,22 @@ export function ProjectDispatchGraph({
                             }}
                             className={cn(
                               'absolute bottom-1 top-2 flex items-center overflow-hidden border',
-                              hasWaitLead ? 'rounded-r-xs' : 'rounded-xs',
+                              clippedLeft
+                                ? 'rounded-r-xs border-l-0'
+                                : hasWaitLead
+                                  ? 'rounded-r-xs'
+                                  : 'rounded-xs',
                               queuedOnly && 'border-dashed',
                             )}
                           >
-                            {!queuedOnly ? (
+                            {!queuedOnly && !clippedLeft ? (
                               <span
                                 aria-hidden="true"
                                 className="h-full w-1 flex-none"
                                 style={{ background: col }}
                               />
                             ) : null}
-                            {execWidth >= 15 && startClockLabel ? (
+                            {execWidth >= 14 && startClockLabel ? (
                               <span
                                 className="truncate px-1.5 font-mono text-[10px] font-medium tabular-nums"
                                 style={{ color: deepCanvas ? '#f1f5f9' : 'var(--foreground)' }}
@@ -1085,7 +1407,7 @@ export function ProjectDispatchGraph({
 
                     {/* Right aligned duration / status column */}
                     <span
-                      className="text-right font-mono text-2xs font-medium tabular-nums"
+                      className="text-right font-mono text-2xs font-medium whitespace-nowrap tabular-nums"
                       style={{ color: col }}
                     >
                       {elapsed}
