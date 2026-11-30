@@ -179,5 +179,6 @@ test('listRecentResumableTasks returns recent done tasks with session_ref and ex
     closed_at: f.task(t1.task.id).closed_at,
     last_summary: '第一项总结',
     resumable: true,
+    thread_pinned: false,
   });
 });
