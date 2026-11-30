@@ -251,8 +251,8 @@ export const SETTINGS = {
     default: 6 * HOUR_MS, min: MINUTE_MS, max: 7 * DAY_MS,
   },
   'quota.warnPercent': {
-    group: RUNS, title: '高额度自动切流阈值（%）', type: 'integer',
-    help: '订阅账号的活跃窗口已用占比达到此阈值时，调度器自动将其降权，优先把新任务切流到余量更充沛的同级或备用账号，避免半路撞墙。设为 100 表示仅在彻底用满时才切流。',
+    group: RUNS, title: '低余量自动切流阈值', type: 'integer',
+    help: '订阅账号的活跃窗口剩余额度降至此阈值及以下时，调度器自动将其降权，优先把新任务切流到余量更充沛的同级或备用账号，避免半路撞墙。设为 0%（内部值 100）表示仅在彻底用完时才切流。',
     default: 85, min: 1, max: 100,
   },
   'dispatch.maxRunsPerMachine': {

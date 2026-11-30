@@ -351,13 +351,24 @@ export interface LiveBalancingPolicyProps {
 }
 
 const CONCURRENCY_OPTIONS = [null, 1, 2, 3, 4, 6, 8] as const;
+// `value` is the canonical `quota.warnPercent` setting (used %, 1..100) persisted by the service;
+// UI presents the remaining-quota reserve (`100 - value`) to match all remaining-% displays.
 const WARN_PRESETS = [
-  { value: 75, key: 'set.presets.conservative' },
-  { value: 85, key: 'set.presets.recommended' },
-  { value: 95, key: 'set.presets.aggressive' },
   { value: 100, key: 'set.presets.off' },
+  { value: 95, key: 'set.presets.aggressive' },
+  { value: 85, key: 'set.presets.recommended' },
+  { value: 75, key: 'set.presets.conservative' },
 ] as const;
 const MACHINE_CAP_PRESETS = [0, 1, 2, 3, 4, 6] as const;
+
+function warnToReservePercent(warnPercent: number): number {
+  if (!Number.isFinite(warnPercent)) return 15;
+  return Math.max(0, Math.min(99, Math.round(100 - warnPercent)));
+}
+
+function reserveToWarnPercent(reservePercent: number): number {
+  return Math.max(1, Math.min(100, Math.round(100 - reservePercent)));
+}
 
 export function DispatchSlotsPanel({
   page,
@@ -397,6 +408,11 @@ export function DispatchSlotsPanel({
   const [draftWarn, setDraftWarn] = useState<number | null>(null);
 
   const effectiveWarn = draftWarn ?? livePolicy?.warnPercent ?? 85;
+  const effectiveReserve = warnToReservePercent(effectiveWarn);
+  const reserveSliderMax = Math.max(50, effectiveReserve);
+  const effectiveReserveLabel = effectiveReserve === 0
+    ? t('acct.slots.cockpitReserveOff')
+    : t('acct.slots.cockpitReserveValue', { reserve: effectiveReserve });
   const entryMap = useMemo(() => new Map(entries.map((e) => [e.key, e])), [entries]);
   const machineOptions = useMemo(() => (page.machines ?? []).map((m) => ({ id: m.id, online: Boolean(m.node?.connected) })), [page.machines]);
 
@@ -492,7 +508,7 @@ export function DispatchSlotsPanel({
                 {t('acct.slots.cockpitWarnLabel')}
               </label>
               <div className="flex items-center gap-2">
-                <span className="font-mono font-semibold text-primary tabular-nums">{effectiveWarn}%</span>
+                <span className="font-mono font-semibold text-primary tabular-nums">{effectiveReserveLabel}</span>
                 {livePolicy.savedKey === 'quota.warnPercent' ? (
                   <span role="status" className="text-2xs text-success-foreground">{t('acct.slots.cockpitSaved')}</span>
                 ) : null}
@@ -501,19 +517,19 @@ export function DispatchSlotsPanel({
             <input
               id="cockpit-warn-percent"
               type="range"
-              min={50}
-              max={100}
+              min={0}
+              max={reserveSliderMax}
               step={5}
-              value={effectiveWarn}
-              aria-valuetext={`${effectiveWarn}%`}
+              value={effectiveReserve}
+              aria-valuetext={effectiveReserveLabel}
               disabled={busy || livePolicy.savingKey === 'quota.warnPercent'}
               className="tycho-range"
               style={{
-                '--attr-min': 50,
-                '--attr-max': 100,
-                '--control-value': effectiveWarn,
+                '--attr-min': 0,
+                '--attr-max': reserveSliderMax,
+                '--control-value': effectiveReserve,
               } as CSSProperties}
-              onChange={(event) => setDraftWarn(Number(event.target.value))}
+              onChange={(event) => setDraftWarn(reserveToWarnPercent(Number(event.target.value)))}
               onMouseUp={() => {
                 if (draftWarn !== null && draftWarn !== livePolicy.warnPercent) {
                   livePolicy.onChangeWarnPercent(draftWarn);
@@ -643,7 +659,9 @@ export function DispatchSlotsPanel({
                     <span className="truncate">{[entry.identityHint, entry.quotaLabel].filter(Boolean).join(' · ')}</span>
                     {entry.peakUsage !== undefined && entry.peakUsage >= effectiveWarn / 100 ? (
                       <span className="flex-none rounded border border-waiting-border bg-waiting-soft px-1.5 py-0.5 text-2xs font-medium text-waiting-foreground">
-                        {t('acct.slots.simWarnDemoted', { warn: effectiveWarn })}
+                        {effectiveReserve === 0
+                          ? t('acct.slots.simWarnExhausted')
+                          : t('acct.slots.simWarnDemoted', { reserve: effectiveReserve })}
                       </span>
                     ) : null}
                     {onSetConcurrency && entry.loginIds.length > 0 ? (

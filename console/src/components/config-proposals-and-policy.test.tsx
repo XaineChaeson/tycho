@@ -191,15 +191,16 @@ test('DispatchSlotsPanel splits unverified multi-machine logins, renders live ba
   expect(within(decideRegion).getByText('kr · Gemini')).toBeInTheDocument();
   expect(within(decideRegion).getByText('workstation · Gemini')).toBeInTheDocument();
 
-  // Codex at 91% (> 85% warnPercent) shows spillover warning badge in the matrix row
-  expect(screen.getByText('已达 85% 切流阈值')).toBeInTheDocument();
+  // Codex at 9% left (<= 15% remaining reserve, i.e. warnPercent 85) shows spillover warning badge in the matrix row
+  expect(screen.getByText('剩 ≤ 15% · 已暂避')).toBeInTheDocument();
+  expect(screen.getByText('剩 ≤ 15%')).toBeInTheDocument();
 
-  // Open simulator and verify Codex (91% > 85%) spills over to kr · Gemini (P2)
+  // Open simulator and verify Codex (9% left <= 15%) spills over to kr · Gemini (P2)
   await user.click(screen.getByRole('button', { name: /派发模拟/ }));
   expect(screen.getByText(/命中 → kr · Gemini/)).toBeInTheDocument();
 
-  // Live balancing cockpit controls trigger callbacks
-  await user.click(screen.getByRole('button', { name: '75% 保守' }));
+  // Live balancing cockpit controls display remaining-% presets and map back to canonical warnPercent (100 - 25 = 75)
+  await user.click(screen.getByRole('button', { name: '剩 25% 保守' }));
   expect(onChangeWarnPercent).toHaveBeenCalledWith(75);
 
   const capGroup = screen.getByRole('group', { name: '单机最大并行会话' });

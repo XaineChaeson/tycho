@@ -1601,7 +1601,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'get_dispatch_policy',
-      description: '查看当前全局与本项目的负载均衡与调度策略：各档位（decide/execute/operate）P1/P2/停用槽位、高额度切流阈值（quota.warnPercent）、单机最大并行会话数、各登录当前并行会话数上限与燃尽率压力、项目负责人绑定，以及允许 Agent 调优的配置白名单。',
+      description: '查看当前全局与本项目的负载均衡与调度策略：各档位（decide/execute/operate）P1/P2/停用槽位、低余量切流阈值（quota.warnPercent，内部以已用占比 1-100 存储，如 85 表示剩 ≤ 15% 时切流）、单机最大并行会话数、各登录当前并行会话数上限与燃尽率压力、项目负责人绑定，以及允许 Agent 调优的配置白名单。',
       inputSchema: object({}),
       run(_args: Args, _ctx: Ctx, here: Scope) {
         const at = Date.now();

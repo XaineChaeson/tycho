@@ -128,8 +128,8 @@ test('configProposals default approval lifecycle supports dedupe, approve, rejec
   assert.equal(first.auto_applied, false);
   assert.equal(first.deduped, false);
   assert.equal(first.proposal.status, 'pending');
-  assert.equal(first.proposal.before_text, '85%');
-  assert.equal(first.proposal.after_text, '75%');
+  assert.equal(first.proposal.before_text, '剩 ≤ 15%');
+  assert.equal(first.proposal.after_text, '剩 ≤ 25%');
   assert.equal(s.settings.get('quota.warnPercent'), 85, 'not applied until owner approves');
 
   // Identical pending proposal dedupes cleanly

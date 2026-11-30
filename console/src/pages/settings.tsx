@@ -42,11 +42,13 @@ const LEGACY_DISPATCH_KEYS = new Set([
   'dispatch.order.execute',
   'dispatch.order.decide',
 ]);
+// `value` is the canonical `quota.warnPercent` setting (used %, 1..100);
+// UI displays the remaining-quota threshold (`100 - value`) in ascending left-to-right order.
 const WARN_PERCENT_PRESETS = [
-  { value: 75, key: 'set.presets.conservative' },
-  { value: 85, key: 'set.presets.recommended' },
-  { value: 95, key: 'set.presets.aggressive' },
   { value: 100, key: 'set.presets.off' },
+  { value: 95, key: 'set.presets.aggressive' },
+  { value: 85, key: 'set.presets.recommended' },
+  { value: 75, key: 'set.presets.conservative' },
 ] as const;
 const MACHINE_CAP_PRESETS = [0, 1, 2, 3, 4, 6] as const;
 // The three the Router reads only when it starts.
@@ -332,32 +334,40 @@ function SettingRow({ item, current, draft, saving, saved, busy, save, edit, acc
           />
         ) : item.key === 'quota.warnPercent' ? (() => {
           const parsedVal = Number(field);
-          const sliderVal = Number.isFinite(parsedVal) ? Math.min(100, Math.max(1, Math.round(parsedVal))) : Number(item.value);
+          const warnVal = Number.isFinite(parsedVal) ? Math.min(100, Math.max(1, Math.round(parsedVal))) : Number(item.value);
+          const reserveVal = Math.max(0, Math.min(99, 100 - warnVal));
+          const sliderMax = Math.max(50, reserveVal);
+          const reserveLabel = reserveVal === 0
+            ? t('acct.slots.cockpitReserveOff')
+            : t('acct.slots.cockpitReserveValue', { reserve: reserveVal });
           return (
             <div className="flex w-full min-w-[220px] flex-1 flex-col gap-1.5">
               <div className="flex items-center gap-2.5">
                 <input
                   type="range"
                   aria-label={label}
-                  aria-valuetext={`${sliderVal}%`}
-                  min={50}
-                  max={100}
+                  aria-valuetext={reserveLabel}
+                  min={0}
+                  max={sliderMax}
                   step={5}
                   disabled={mine}
-                  value={Math.max(50, sliderVal)}
+                  value={reserveVal}
                   className="tycho-range flex-1"
                   style={{
-                    '--attr-min': 50,
-                    '--attr-max': 100,
-                    '--control-value': Math.max(50, sliderVal),
+                    '--attr-min': 0,
+                    '--attr-max': sliderMax,
+                    '--control-value': reserveVal,
                   } as CSSProperties}
-                  onChange={(event) => edit(item.key, event.target.value)}
+                  onChange={(event) => {
+                    const nextReserve = Number(event.target.value);
+                    edit(item.key, String(Math.max(1, Math.min(100, 100 - nextReserve))));
+                  }}
                 />
-                <span className="w-11 text-right font-mono text-xs font-semibold text-foreground tabular-nums">{sliderVal}%</span>
+                <span className="min-w-[4.5rem] text-right font-mono text-xs font-semibold text-foreground tabular-nums">{reserveLabel}</span>
               </div>
               <div className="flex flex-wrap items-center gap-1">
                 {WARN_PERCENT_PRESETS.map((preset) => {
-                  const active = sliderVal === preset.value;
+                  const active = warnVal === preset.value;
                   return (
                     <button
                       key={preset.value}

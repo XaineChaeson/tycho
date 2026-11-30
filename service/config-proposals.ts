@@ -114,7 +114,10 @@ function formatSettingScalar(key: SettingKey, value: unknown): string {
     if (def.unit === 'minutes') return `${+(value / 60_000).toFixed(2)} 分钟`;
     return `${+(value / 1_000).toFixed(2)} 秒`;
   }
-  if (key === 'quota.warnPercent') return `${String(value)}%`;
+  if (key === 'quota.warnPercent') {
+    const reserve = Math.max(0, Math.min(100, Math.round(100 - Number(value))));
+    return reserve === 0 ? '0% · 关闭' : `剩 ≤ ${reserve}%`;
+  }
   if (key === 'dispatch.maxRunsPerMachine') return Number(value) === 0 ? '不限' : `${String(value)} 并行/机`;
   return String(value);
 }
