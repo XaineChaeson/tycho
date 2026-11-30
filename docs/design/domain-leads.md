@@ -322,9 +322,9 @@ sequenceDiagram
   5. 控制台项目页分管频道条、项目设置分管管理、决策看板分管归因。
 - **验收**：0 分管项目行为与 UI 零变化；多条线并行回合互不阻塞；Webhook 告警直达 `告警值守` 零污染总控；分管自主 `advisory` 决策进入看板并可一键复核/改选精确唤醒；超时未活动自动转 `dormant` 且新路由自动唤醒。
 
-### Phase 2：节点承载协议 `NODE_PROTOCOL v8`（内网机器托管 + 离线策略）
+### Phase 2：节点承载协议扩展（`capabilities.lead_turns` 内网机器托管 + 离线策略）
 - **交付**：
-  1. 节点协议升级 `7 → 8`：新增 `lead_turn_start / lead_turn_stop / lead_turn_status` 命令与受限 `/api/node/lead-tools/mcp` 回合令牌通道；
+  1. 节点协议零停机向后兼容扩展（保持 `NODE_PROTOCOL = 7`，通过 poll `capabilities: { lead_turns: true }` 协商）：新增 `lead_turn_start / lead_turn_stop / lead_turn_status` 命令、`/api/node/lead-turns/:id/credential` 一次性凭据通道与受限 `/api/node/lead-tools/{list,call}` 回合令牌通道；
   2. 实现 `placement_mode = 'machine'` 机器池调度、`local_access` (`readonly` / `controller`) 控制与 `offline_policy` (`queue` / `fallback_host`)；
   3. 跨机断网、回合中途崩溃（`unverified` 核实）、主备内网机切换重建上下文的端到端故障测试。
-- **验收**：在 `kr`（Host）+ `DP-DM-XUEWZ`（公司 Win 节点）真实链路验证 `集群研究` / `门户开发` 分管负责人内网直读、零入站端口调 Host 编排工具、断网排队/恢复续接全流程。
+- **验收**：在云端 Host + 内网工作站节点真实链路验证 `集群研究` / `门户开发` 分管负责人内网直读、零入站端口调 Host 编排工具、断网排队/恢复续接全流程。
