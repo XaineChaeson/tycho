@@ -147,7 +147,7 @@ test('POST /api/interrupt with no turn does nothing and writes nothing', async (
   assert.equal(f.count('change'), before);
 });
 
-const CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-src 'self'";
+const CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-src 'self' blob:";
 const IMMUTABLE = 'private, max-age=31536000, immutable';
 
 test('the built console is served whole: the page fresh on every visit, its hashed assets for good', async (t) => {

@@ -150,24 +150,68 @@ describe('ProjectDispatchGraph', () => {
     expect(onOpenConversation).toHaveBeenCalledTimes(1);
   });
 
-  test('renders Trace pulse lanes with hierarchy and canvas tone toggle', async () => {
+  test('renders chronological Gantt lanes with dispatch order, wait/run segments, parent envelope bracket, and canvas tone toggle', async () => {
     const user = userEvent.setup();
     const onSelectTask = vi.fn();
+
+    // Pass a newer work FIRST in the array to verify Gantt sorts siblings chronologically.
+    const worksOutOfOrder: Task[] = [
+      makeTask({
+        id: 'w-later',
+        title: '后启动的监控巡检',
+        state: 'running',
+        created_at: isoAgo(5),
+        latest_run: {
+          id: 'run-later',
+          task_id: 'w-later',
+          task_revision: 1,
+          login_id: null,
+          host: 'kr',
+          session_ref: null,
+          state: 'running',
+          exit_kind: null,
+          executor: 'codex',
+          receipt: null,
+          error: null,
+          created_at: isoAgo(5),
+          started_at: isoAgo(3),
+          ended_at: null,
+        },
+      }),
+      ...sampleWorks,
+    ];
 
     render(
       <ProjectDispatchGraph
         project={project}
-        works={sampleWorks}
+        works={worksOutOfOrder}
         children={sampleChildren}
         mode="trace"
         onSelectTask={onSelectTask}
       />,
     );
 
-    const region = screen.getByRole('region', { name: '执行脉搏派发泳道' });
-    expect(within(region).getByText('TRACE // 执行脉搏泳道')).toBeInTheDocument();
+    const region = screen.getByRole('region', { name: '甘特派发泳道' });
+    expect(within(region).getByText('GANTT // 甘特派发泳道')).toBeInTheDocument();
+    expect(within(region).getByLabelText('甘特时间轴')).toBeInTheDocument();
     expect(within(region).getByText('merger.rs 兼容 ORDER_STATUS')).toBeInTheDocument();
     expect(within(region).getByText('待介入')).toBeInTheDocument();
+
+    // Verify chronological ordering: w-upgrade (12m ago) appears before w-later (5m ago),
+    // and global sequence indices reflect exact dispatch order across all rows.
+    const nodeButtons = Array.from(region.querySelectorAll<HTMLElement>('[data-dispatch-node]'));
+    const nodeIds = nodeButtons.map((el) => el.getAttribute('data-dispatch-node'));
+    expect(nodeIds).toEqual(['__router__', 'w-upgrade', 'c-impl', 'c-rev', 'c-cluster', 'w-later']);
+    expect(nodeButtons.find((el) => el.getAttribute('data-dispatch-node') === 'w-upgrade')).toHaveAttribute('data-gantt-seq', '1');
+    expect(nodeButtons.find((el) => el.getAttribute('data-dispatch-node') === 'c-impl')).toHaveAttribute('data-gantt-seq', '2');
+    expect(nodeButtons.find((el) => el.getAttribute('data-dispatch-node') === 'w-later')).toHaveAttribute('data-gantt-seq', '3');
+    expect(nodeButtons.find((el) => el.getAttribute('data-dispatch-node') === 'c-rev')).toHaveAttribute('data-gantt-seq', '4');
+    expect(nodeButtons.find((el) => el.getAttribute('data-dispatch-node') === 'c-cluster')).toHaveAttribute('data-gantt-seq', '5');
+
+    // Parent summary bracket and queued wait segment are rendered.
+    expect(region.querySelector('[data-gantt-bracket="w-upgrade"]')).not.toBeNull();
+    expect(region.querySelector('[data-gantt-wait="w-later"]')).not.toBeNull();
+    expect(region.querySelector('[data-gantt-bar="w-later"]')).not.toBeNull();
 
     // Switch canvas tone from adaptive (default) to deep space
     await user.click(within(region).getByRole('button', { name: '切换为深空暗场画布' }));
@@ -178,7 +222,7 @@ describe('ProjectDispatchGraph', () => {
     expect(onSelectTask).toHaveBeenCalledWith('c-cluster');
   });
 
-  test('Project Work tab switches cleanly between 列表, 蓝图, and 泳道', async () => {
+  test('Project Work tab defaults to 蓝图 with order 蓝图 → 泳道 → 列表 and switches cleanly', async () => {
     const app = open('#/projects/p1/work', (call) => {
       if (call.path === '/api/tasks?top=1') {
         return { tasks: [sampleWorks[0]], children: sampleChildren };
@@ -188,14 +232,22 @@ describe('ProjectDispatchGraph', () => {
 
     expect(await screen.findByText('md-gateway TickType=7 升级')).toBeInTheDocument();
     const switcher = screen.getByRole('tablist', { name: '工作视图' });
-    expect(within(switcher).getByRole('tab', { name: '列表' })).toHaveAttribute('aria-selected', 'true');
+    const tabs = within(switcher).getAllByRole('tab');
+    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual(['蓝图', '泳道', '列表']);
 
-    await app.user.click(within(switcher).getByRole('tab', { name: '蓝图' }));
+    // Default active tab is 蓝图 (HUD blueprint)
+    expect(within(switcher).getByRole('tab', { name: '蓝图' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByRole('region', { name: '航天测控派发蓝图' })).toBeInTheDocument();
-    expect(localStorage.getItem('tycho.projectWorkView')).toBe('hud');
 
+    // Switch to 泳道 (Gantt)
     await app.user.click(within(switcher).getByRole('tab', { name: '泳道' }));
-    expect(screen.getByRole('region', { name: '执行脉搏派发泳道' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '甘特派发泳道' })).toBeInTheDocument();
     expect(localStorage.getItem('tycho.projectWorkView')).toBe('trace');
+
+    // Switch to 列表 (List)
+    await app.user.click(within(switcher).getByRole('tab', { name: '列表' }));
+    expect(screen.queryByRole('region', { name: '甘特派发泳道' })).toBeNull();
+    expect(screen.getByRole('region', { name: '在推进' })).toBeInTheDocument();
+    expect(localStorage.getItem('tycho.projectWorkView')).toBe('list');
   });
 });

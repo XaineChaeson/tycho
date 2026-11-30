@@ -3,14 +3,15 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AppWindow, Download, Eye, File as FileIcon, FileText, FolderOpen, Loader2, Paperclip, Search, Trash2, Upload } from 'lucide-react';
 import { useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
-import { ArtifactFrame, ImageLightbox } from '@/components/artifact-preview';
 import { Callout, Empty, Problem, Rows, Time } from '@/components/bits';
+import { ProjectFilePreview } from '@/components/file-preview';
 import { Badge, type BadgeTone } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Confirm, Sheet, SheetContent } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { del, messageOf, projectFileRawUrl, uploadProjectFile } from '@/lib/api';
+import { canInlinePreview, isArtifactPreview } from '@/lib/file-preview';
 import { useI18n } from '@/lib/i18n';
 import { projectFilesQuery } from '@/lib/queries';
 import type { ProjectFileOrigin, ProjectFileSummary } from '@/lib/types';
@@ -59,10 +60,6 @@ export function formatFileSize(bytes: number): string {
   }
   const mb = bytes / (1024 * 1024);
   return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1).replace(/\.0$/, '')} MB`;
-}
-
-function isArtifactPreview(file: ProjectFileSummary): boolean {
-  return file.previewable && (!file.is_image || /svg/i.test(file.mime));
 }
 
 function matchesFilter(file: ProjectFileSummary, filter: FileFilter): boolean {
@@ -116,21 +113,23 @@ function FileThumbnail({
   }
 
   const isArtifact = isArtifactPreview(file) || file.kind === 'artifact';
+  const canPreview = canInlinePreview(file);
   const Icon = isArtifact
     ? AppWindow
-    : file.kind === 'doc'
+    : (file.kind === 'doc' || canPreview)
       ? FileText
       : FileIcon;
 
-  if (compact && isArtifactPreview(file)) {
+  if (canPreview) {
     return (
       <button
         type="button"
-        aria-label={t('proj.files.previewArtifactAria', { name: file.name })}
+        aria-label={isArtifact ? t('proj.files.previewArtifactAria', { name: file.name }) : t('proj.files.previewNamed', { name: file.name })}
         onClick={() => onPreview(file)}
         className={cn(
           sizeClass,
-          'flex flex-none items-center justify-center border border-border bg-muted text-brand-foreground transition-colors hover:bg-brand-soft/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+          'flex flex-none cursor-pointer items-center justify-center border border-border bg-muted transition-colors hover:bg-brand-soft/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+          isArtifact ? 'text-brand-foreground' : 'text-muted-foreground hover:text-foreground',
         )}
       >
         <Icon className={iconClass} />
@@ -143,8 +142,7 @@ function FileThumbnail({
       aria-hidden="true"
       className={cn(
         sizeClass,
-        'flex flex-none items-center justify-center border border-border bg-muted',
-        isArtifact ? 'text-brand-foreground' : 'text-muted-foreground',
+        'flex flex-none items-center justify-center border border-border bg-muted text-muted-foreground',
       )}
     >
       <Icon className={iconClass} />
@@ -175,8 +173,7 @@ export function ProjectFilesPanel({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [filter, setFilter] = useState<FileFilter>('all');
   const [search, setSearch] = useState('');
-  const [lightboxFile, setLightboxFile] = useState<ProjectFileSummary | null>(null);
-  const [artifactFile, setArtifactFile] = useState<ProjectFileSummary | null>(null);
+  const [previewFile, setPreviewFile] = useState<ProjectFileSummary | null>(null);
   const [deletingFile, setDeletingFile] = useState<ProjectFileSummary | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -277,10 +274,8 @@ export function ProjectFilesPanel({
   }
 
   function openPreview(file: ProjectFileSummary): void {
-    if (isArtifactPreview(file)) {
-      setArtifactFile(file);
-    } else if (file.is_image) {
-      setLightboxFile(file);
+    if (canInlinePreview(file)) {
+      setPreviewFile(file);
     }
   }
 
@@ -437,7 +432,7 @@ export function ProjectFilesPanel({
         ) : visibleFiles.length > 0 ? (
           <Rows className={compact ? 'rounded-lg' : undefined}>
             {visibleFiles.map((file) => {
-              const canPreview = file.is_image || file.previewable;
+              const canPreview = canInlinePreview(file);
               if (compact) {
                 return (
                   <div key={file.id} className="group/file flex items-start gap-2 px-2.5 py-2 transition-colors hover:bg-muted/60">
@@ -535,9 +530,20 @@ export function ProjectFilesPanel({
                     <FileThumbnail projectId={projectId} file={file} onPreview={openPreview} />
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="min-w-0 truncate text-sm font-medium text-foreground" title={file.name}>
-                          {file.name}
-                        </span>
+                        {canPreview ? (
+                          <button
+                            type="button"
+                            onClick={() => openPreview(file)}
+                            title={file.name}
+                            className="min-w-0 cursor-pointer truncate border-0 bg-transparent p-0 text-left text-sm font-medium text-foreground hover:text-link focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                          >
+                            {file.name}
+                          </button>
+                        ) : (
+                          <span className="min-w-0 truncate text-sm font-medium text-foreground" title={file.name}>
+                            {file.name}
+                          </span>
+                        )}
                         <Badge tone={ORIGIN_TONES[file.origin]}>{t(ORIGIN_LABEL_KEYS[file.origin])}</Badge>
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
@@ -604,32 +610,12 @@ export function ProjectFilesPanel({
         )}
       </div>
 
-      {lightboxFile ? (
-        <ImageLightbox
-          src={projectFileRawUrl(projectId, lightboxFile.id)}
-          alt={lightboxFile.name}
-          open={true}
-          onOpenChange={(next) => { if (!next) setLightboxFile(null); }}
-        />
-      ) : null}
-
-      <Sheet open={artifactFile !== null} onOpenChange={(next) => { if (!next) setArtifactFile(null); }}>
-        {artifactFile ? (
-          <SheetContent
-            title={artifactFile.name}
-            className="w-[min(960px,95vw)] max-w-none"
-            bodyClassName="flex flex-col p-0"
-          >
-            <ArtifactFrame
-              projectId={projectId}
-              fileId={artifactFile.id}
-              title={artifactFile.name}
-              mime={artifactFile.mime}
-              mode="sheet"
-            />
-          </SheetContent>
-        ) : null}
-      </Sheet>
+      <ProjectFilePreview
+        projectId={projectId}
+        file={previewFile}
+        onOpenChange={(next) => { if (!next) setPreviewFile(null); }}
+        onAttachToComposer={onAttachToComposer}
+      />
 
       <Confirm
         open={deletingFile !== null}

@@ -1,7 +1,7 @@
 // Lightweight visual dispatch topology for a project's works and derived child threads.
 // Supports two switchable views with zero external graph dependencies:
 // - `hud`: 45-degree chamfered PCB blueprint with copper traces, solder pads, and telemetry codes.
-// - `trace`: Indented derivation tree paired with live glowing execution timeline bars.
+// - `trace`: Chronological Gantt swimlanes with dispatch sequence numbers, time ruler, wait vs run bars, and parent span brackets.
 import { Moon, Sun } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { taskLine, taskStateLabels } from '@shared/labels.ts';
@@ -17,6 +17,7 @@ export type DispatchGraphMode = 'hud' | 'trace';
 
 const CANVAS_TONE_KEY = 'tycho.dispatchGraphTone';
 const FALLBACK_RECENT_DONE = 3;
+const GANTT_TICKS = [0, 0.25, 0.5, 0.75, 1] as const;
 
 interface DispatchNode {
   id: string;
@@ -31,9 +32,19 @@ interface DispatchNode {
   actor: string;
   detailLine: string;
   startMs: number | null;
+  runStartMs: number | null;
   endMs: number | null;
   isLive: boolean;
   children: DispatchNode[];
+}
+
+interface GanttRow {
+  node: DispatchNode;
+  seqIndex: number | null;
+  parentStartMs: number | null;
+  spanStartMs: number | null;
+  spanEndMs: number | null;
+  hasChildren: boolean;
 }
 
 interface PositionedNode {
@@ -143,9 +154,38 @@ function formatDuration(ms: number): string {
   return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`;
 }
 
-function formatClock(ms: number): string {
+function formatClock(ms: number, includeSeconds = false): string {
   const date = new Date(ms);
-  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  if (!includeSeconds) return `${hh}:${mm}`;
+  const ss = String(date.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+function formatAxisTick(ms: number, spanMs: number, multiDay: boolean): string {
+  if (multiDay) {
+    const date = new Date(ms);
+    const mo = String(date.getMonth() + 1).padStart(2, '0');
+    const dd = String(date.getDate()).padStart(2, '0');
+    return `${mo}-${dd} ${formatClock(ms)}`;
+  }
+  return formatClock(ms, spanMs < 2 * 60_000);
+}
+
+function isSameLocalDay(aMs: number, bMs: number): boolean {
+  const a = new Date(aMs);
+  const b = new Date(bMs);
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
+function isQueuedState(state: string): boolean {
+  return state === 'queued' || state === 'waiting_timer';
+}
+
+function effectiveNodeEndMs(node: DispatchNode, nowMs: number): number | null {
+  if (node.isLive || isQueuedState(node.state)) return nowMs;
+  return node.endMs ?? node.startMs;
 }
 
 function elapsedLabel(node: DispatchNode, nowMs: number, t: TranslateFn): string {
@@ -210,7 +250,8 @@ function buildDispatchTree(
     });
     const effectiveState = task.summary?.dot ?? task.state;
     const startMs = parseIsoMs(task.created_at);
-    const endMs = parseIsoMs(task.finished_at ?? task.updated_at);
+    const runStartMs = parseIsoMs(task.latest_run?.started_at);
+    const endMs = parseIsoMs(task.finished_at ?? task.summary?.ended_at ?? task.latest_run?.ended_at ?? task.updated_at);
     return {
       id: task.id,
       code,
@@ -224,6 +265,7 @@ function buildDispatchTree(
       actor: formatCompactActor(task.assignment, task.login_name, t),
       detailLine: taskLine(task),
       startMs,
+      runStartMs,
       endMs,
       isLive,
       children: childNodes,
@@ -257,6 +299,7 @@ function buildDispatchTree(
     actor: routerActor,
     detailLine: t('proj.graph.routerDetailLine', { count: workNodes.length }),
     startMs: null,
+    runStartMs: null,
     endMs: null,
     isLive: anyRunning,
     children: workNodes,
@@ -372,14 +415,67 @@ function collectLineage(root: DispatchNode, targetId: string | null): Set<string
   return keep;
 }
 
-function flattenPreOrder(root: DispatchNode): DispatchNode[] {
-  const rows: DispatchNode[] = [];
-  function walk(node: DispatchNode): void {
-    rows.push(node);
-    for (const child of node.children) walk(child);
+function buildGanttRows(root: DispatchNode, nowMs: number): GanttRow[] {
+  const spans = new Map<string, { start: number | null; end: number | null }>();
+
+  function computeSpan(node: DispatchNode): { start: number | null; end: number | null } {
+    let minS = node.startMs;
+    let maxE = effectiveNodeEndMs(node, nowMs);
+    for (const child of node.children) {
+      const c = computeSpan(child);
+      if (c.start !== null && (minS === null || c.start < minS)) minS = c.start;
+      if (c.end !== null && (maxE === null || c.end > maxE)) maxE = c.end;
+    }
+    const res = { start: minS, end: maxE };
+    spans.set(node.id, res);
+    return res;
   }
-  walk(root);
-  return rows;
+  computeSpan(root);
+
+  // Order siblings chronologically by earliest activity (subtree start or own start)
+  // so top-to-bottom visually waterfalls left-to-right like a Gantt schedule.
+  const ordered: { node: DispatchNode; parentStartMs: number | null }[] = [];
+  function walk(node: DispatchNode, parentStartMs: number | null): void {
+    ordered.push({ node, parentStartMs });
+    const sortedKids = [...node.children].sort((a, b) => {
+      const sa = spans.get(a.id)?.start ?? a.startMs ?? Infinity;
+      const sb = spans.get(b.id)?.start ?? b.startMs ?? Infinity;
+      if (sa !== sb) return sa - sb;
+      return (a.startMs ?? Infinity) - (b.startMs ?? Infinity);
+    });
+    const nextParentStart = node.kind === 'router' ? null : node.startMs;
+    for (const child of sortedKids) {
+      walk(child, nextParentStart);
+    }
+  }
+  walk(root, null);
+
+  // Assign global chronological execution order (#1, #2, ...) across all non-router tasks.
+  const taskEntries = ordered
+    .map((item, idx) => ({ id: item.node.id, startMs: item.node.startMs, idx }))
+    .filter((item) => ordered[item.idx]!.node.kind !== 'router');
+  taskEntries.sort((a, b) => {
+    const sa = a.startMs ?? Infinity;
+    const sb = b.startMs ?? Infinity;
+    if (sa !== sb) return sa - sb;
+    return a.idx - b.idx;
+  });
+  const seqById = new Map<string, number>();
+  taskEntries.forEach((entry, order) => {
+    seqById.set(entry.id, order + 1);
+  });
+
+  return ordered.map(({ node, parentStartMs }) => {
+    const sp = spans.get(node.id) ?? { start: node.startMs, end: effectiveNodeEndMs(node, nowMs) };
+    return {
+      node,
+      seqIndex: seqById.get(node.id) ?? null,
+      parentStartMs,
+      spanStartMs: sp.start,
+      spanEndMs: sp.end,
+      hasChildren: node.children.length > 0,
+    };
+  });
 }
 
 function pcbPath(x1: number, y1: number, x2: number, y2: number): string {
@@ -435,23 +531,44 @@ export function ProjectDispatchGraph({
 
   const lineage = useMemo(() => collectLineage(root, hoveredId), [root, hoveredId]);
   const hud = useMemo(() => (mode === 'hud' ? layoutHudTree(root) : null), [mode, root]);
-  const traceRows = useMemo(() => (mode === 'trace' ? flattenPreOrder(root) : []), [mode, root]);
+  const ganttRows = useMemo(() => (mode === 'trace' ? buildGanttRows(root, nowMs) : []), [mode, root, nowMs]);
 
   const timeWindow = useMemo(() => {
     let minStart = Infinity;
     let maxEnd = -Infinity;
-    for (const row of traceRows) {
-      if (row.kind === 'router') continue;
-      if (row.startMs !== null && row.startMs < minStart) minStart = row.startMs;
-      const end = row.isLive ? nowMs : (row.endMs ?? row.startMs);
+    let hasQueued = false;
+    for (const row of ganttRows) {
+      const { node } = row;
+      if (node.kind === 'router') continue;
+      if (isQueuedState(node.state)) hasQueued = true;
+      if (node.startMs !== null && node.startMs < minStart) minStart = node.startMs;
+      if (node.runStartMs !== null && node.runStartMs < minStart) minStart = node.runStartMs;
+      const end = effectiveNodeEndMs(node, nowMs);
       if (end !== null && end > maxEnd) maxEnd = end;
+      if (row.spanEndMs !== null && row.spanEndMs > maxEnd) maxEnd = row.spanEndMs;
+    }
+    const showNow = hasRunning || hasQueued;
+    if (showNow && Number.isFinite(minStart) && nowMs > maxEnd) {
+      maxEnd = nowMs;
     }
     if (!Number.isFinite(minStart) || !Number.isFinite(maxEnd) || maxEnd <= minStart) {
-      return { minStart: nowMs - 15 * 60_000, maxEnd: nowMs, span: 15 * 60_000 };
+      const fallbackStart = nowMs - 15 * 60_000;
+      return {
+        minStart: fallbackStart,
+        axisEnd: nowMs,
+        span: 15 * 60_000,
+        multiDay: false,
+        nowPct: showNow ? 100 : null,
+      };
     }
     const rawSpan = Math.max(60_000, maxEnd - minStart);
-    return { minStart, maxEnd, span: rawSpan };
-  }, [traceRows, nowMs]);
+    const padRight = Math.round(rawSpan * 0.03);
+    const axisEnd = maxEnd + padRight;
+    const span = axisEnd - minStart;
+    const multiDay = !isSameLocalDay(minStart, axisEnd);
+    const nowPct = showNow ? Math.max(0, Math.min(100, ((nowMs - minStart) / span) * 100)) : null;
+    return { minStart, axisEnd, span, multiDay, nowPct };
+  }, [ganttRows, nowMs, hasRunning]);
 
   const toneColor = (tone: Tone): string => (deepCanvas ? DEEP_TONE_COLOR[tone] : ADAPTIVE_TONE_COLOR[tone]);
 
@@ -631,130 +748,353 @@ export function ProjectDispatchGraph({
           </div>
         </div>
       ) : (
-        <div className="space-y-1.5 p-3 sm:p-4">
-          <div
-            className={cn(
-              'hidden grid-cols-12 gap-3 px-3 pb-1 font-mono text-2xs sm:grid',
-              deepCanvas ? 'text-[#8c9bb5]' : 'text-muted-foreground',
-            )}
-          >
-            <div className="col-span-5">{t('proj.graph.traceColTree')}</div>
-            <div className="col-span-3">{t('proj.graph.traceColExecutor')}</div>
-            <div className="col-span-4 flex items-center justify-between">
-              <span>{formatClock(timeWindow.minStart)}</span>
-              <span>{formatClock(timeWindow.minStart + timeWindow.span / 2)}</span>
-              <span>{hasRunning ? 'LIVE NOW ▍' : formatClock(timeWindow.maxEnd)}</span>
-            </div>
-          </div>
-
-          {traceRows.map((node) => {
-            const col = toneColor(node.tone);
-            const indentPx = Math.min(node.depth, 4) * 20;
-            const startPct = node.kind === 'router'
-              ? 0
-              : node.startMs !== null
-                ? Math.max(0, Math.min(92, ((node.startMs - timeWindow.minStart) / timeWindow.span) * 100))
-                : 0;
-            const endTarget = node.isLive ? nowMs : (node.endMs ?? node.startMs ?? nowMs);
-            const rawWidthPct = node.kind === 'router'
-              ? 100
-              : node.startMs !== null
-                ? ((Math.max(node.startMs, endTarget) - node.startMs) / timeWindow.span) * 100
-                : 12;
-            const widthPct = Math.max(6, Math.min(100 - startPct, rawWidthPct));
-            const elapsed = elapsedLabel(node, nowMs, t);
-
-            return (
-              <button
-                key={node.id}
-                type="button"
-                data-dispatch-node={node.id}
-                title={`${node.code} · ${node.title}\n${node.actor}\n${node.detailLine}`}
-                onClick={() => handleNodeClick(node)}
-                style={{
-                  background: deepCanvas ? 'rgba(15, 23, 42, 0.72)' : 'color-mix(in oklab, var(--raised) 92%, transparent)',
-                  borderColor: deepCanvas ? 'rgba(148, 163, 184, 0.2)' : 'var(--border)',
-                }}
-                className={cn(
-                  'grid w-full grid-cols-1 items-center gap-2 rounded-lg border px-3 py-2 text-left transition-colors sm:grid-cols-12 sm:gap-3',
-                  deepCanvas ? 'text-[#f1f5f9] hover:border-[#38bdf8]/60' : 'text-foreground hover:border-primary/60 hover:bg-hover/40',
-                )}
-              >
-                <div className="flex min-w-0 items-center gap-2 sm:col-span-5" style={{ paddingLeft: `${indentPx}px` }}>
-                  {node.depth > 0 ? (
+        <div className="overflow-x-auto p-3 sm:p-4" onMouseLeave={() => setHoveredId(null)}>
+          <div className="min-w-[660px]">
+            {/* Gantt header & proportional time ruler */}
+            <div
+              className={cn(
+                'grid grid-cols-[minmax(230px,38%)_minmax(0,1fr)_4.5rem] items-end gap-3 border-b px-2.5 pb-2 font-mono text-2xs',
+                deepCanvas ? 'border-white/10 text-[#8c9bb5]' : 'border-border text-muted-foreground',
+              )}
+            >
+              <div className="truncate font-semibold tracking-wide">{t('proj.graph.ganttColWork')}</div>
+              <div className="relative h-5" aria-label={t('proj.graph.ganttAxisAria')}>
+                {GANTT_TICKS.map((tick) => {
+                  const pct = tick * 100;
+                  const label = formatAxisTick(
+                    timeWindow.minStart + tick * timeWindow.span,
+                    timeWindow.span,
+                    timeWindow.multiDay,
+                  );
+                  return (
                     <span
-                      aria-hidden="true"
-                      className="flex-none font-mono text-2xs"
-                      style={{ color: deepCanvas ? '#64748b' : 'var(--faint)' }}
+                      key={tick}
+                      style={{ left: `${pct}%` }}
+                      className={cn(
+                        'absolute bottom-0 whitespace-nowrap tabular-nums',
+                        tick === 0 ? 'translate-x-0' : tick === 1 ? '-translate-x-full' : '-translate-x-1/2',
+                      )}
                     >
-                      └─
+                      {label}
                     </span>
-                  ) : null}
-                  {node.tone === 'failed' ? (
-                    <span
-                      aria-hidden="true"
-                      className="size-2 flex-none rotate-45"
-                      style={{ background: col }}
-                    />
-                  ) : (
-                    <span
-                      aria-hidden="true"
-                      className={cn('size-2 flex-none rounded-full', node.isLive && 'animate-breathe')}
-                      style={{ background: col }}
-                    />
-                  )}
-                  <span className="flex-none font-mono text-2xs font-semibold" style={{ color: col }}>
-                    {node.code}
-                  </span>
-                  <span className="min-w-0 truncate text-xs font-medium">{node.title}</span>
-                </div>
-
-                <div
-                  className="truncate font-mono text-2xs sm:col-span-3"
-                  style={{ color: deepCanvas ? '#94a3b8' : 'var(--muted-foreground)' }}
-                >
-                  {node.actor}
-                </div>
-
-                <div className="flex items-center gap-2 sm:col-span-4">
-                  <div
-                    className="relative h-4 flex-1 overflow-hidden rounded-xs"
+                  );
+                })}
+                {timeWindow.nowPct !== null ? (
+                  <span
                     style={{
-                      background: deepCanvas
-                        ? 'rgba(148, 163, 184, 0.12)'
-                        : 'color-mix(in oklab, var(--foreground) 7%, transparent)',
+                      left: `${timeWindow.nowPct}%`,
+                      color: toneColor('running'),
+                      background: deepCanvas ? 'rgba(6, 9, 19, 0.92)' : 'var(--background)',
+                      borderColor: toneColor('running'),
                     }}
+                    className="absolute -top-0.5 -translate-x-1/2 rounded-xs border px-1 py-0 text-[9px] font-semibold leading-tight tracking-wider"
                   >
-                    <div
-                      className="relative h-full overflow-hidden rounded-xs"
+                    {t('proj.graph.ganttNow')}
+                  </span>
+                ) : null}
+              </div>
+              <div className="text-right font-semibold tracking-wide">{t('proj.graph.ganttColDuration')}</div>
+            </div>
+
+            {/* Swimlanes with shared vertical gridlines and NOW cursor */}
+            <div className="relative mt-1.5 space-y-1">
+              {/* Background gridlines aligned strictly to the middle timeline column */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 grid grid-cols-[minmax(230px,38%)_minmax(0,1fr)_4.5rem] gap-3 px-2.5"
+              >
+                <div />
+                <div className="relative h-full">
+                  {GANTT_TICKS.map((tick) => (
+                    <span
+                      key={tick}
                       style={{
-                        marginLeft: `${startPct}%`,
-                        width: `${widthPct}%`,
-                        background: `color-mix(in srgb, ${col} 26%, transparent)`,
-                        border: `1px solid ${col}`,
+                        left: `${tick * 100}%`,
+                        borderColor: deepCanvas ? 'rgba(148, 163, 184, 0.14)' : 'color-mix(in oklab, var(--border) 78%, transparent)',
                       }}
-                    >
-                      {node.isLive ? (
+                      className="absolute inset-y-0 border-l border-dashed"
+                    />
+                  ))}
+                  {timeWindow.nowPct !== null ? (
+                    <span
+                      style={{
+                        left: `${timeWindow.nowPct}%`,
+                        background: toneColor('running'),
+                        opacity: 0.72,
+                      }}
+                      className="absolute inset-y-0 w-[1.5px] -translate-x-1/2"
+                    />
+                  ) : null}
+                </div>
+                <div />
+              </div>
+
+              {ganttRows.map((row) => {
+                const { node, seqIndex, parentStartMs, spanStartMs, spanEndMs, hasChildren } = row;
+                const col = toneColor(node.tone);
+                const indentPx = Math.min(node.depth, 4) * 16;
+                const dimmed = lineage !== null && !lineage.has(node.id);
+                const highlighted = hoveredId === node.id;
+                const elapsed = elapsedLabel(node, nowMs, t);
+                const toPct = (ms: number): number =>
+                  Math.max(0, Math.min(100, ((ms - timeWindow.minStart) / timeWindow.span) * 100));
+
+                const queuedOnly = isQueuedState(node.state);
+                const ownStartMs = node.kind === 'router' ? (spanStartMs ?? timeWindow.minStart) : (node.startMs ?? timeWindow.minStart);
+                const ownEndMs = node.kind === 'router'
+                  ? (spanEndMs ?? timeWindow.axisEnd)
+                  : (effectiveNodeEndMs(node, nowMs) ?? ownStartMs);
+
+                let barLeft = toPct(ownStartMs);
+                const rawRight = toPct(Math.max(ownStartMs, ownEndMs));
+                const minWidth = 1.6;
+                if (barLeft > 100 - minWidth) barLeft = 100 - minWidth;
+                const barRight = Math.min(100, Math.max(barLeft + minWidth, rawRight));
+                const barWidth = Math.max(minWidth, barRight - barLeft);
+
+                const hasWaitLead = node.kind !== 'router'
+                  && !queuedOnly
+                  && node.startMs !== null
+                  && node.runStartMs !== null
+                  && node.runStartMs > node.startMs + 1000
+                  && node.runStartMs < ownEndMs;
+                const runLeft = hasWaitLead ? Math.min(barRight - 0.8, Math.max(barLeft + 0.6, toPct(node.runStartMs!))) : barLeft;
+                const waitWidth = hasWaitLead ? Math.max(0.6, runLeft - barLeft) : 0;
+                const execWidth = Math.max(1.0, barRight - runLeft);
+
+                const showBracket = hasChildren && spanStartMs !== null && spanEndMs !== null && spanEndMs >= spanStartMs;
+                const bracketLeft = showBracket ? toPct(spanStartMs!) : 0;
+                const bracketWidth = showBracket ? Math.max(minWidth, toPct(spanEndMs!) - bracketLeft) : 0;
+
+                const showParentLead = node.depth > 1
+                  && parentStartMs !== null
+                  && node.startMs !== null
+                  && node.startMs > parentStartMs;
+                const leadLeft = showParentLead ? toPct(parentStartMs!) : 0;
+                const leadWidth = showParentLead ? Math.max(0, barLeft - leadLeft) : 0;
+
+                const startClockLabel = node.startMs !== null
+                  ? formatAxisTick(node.startMs, timeWindow.span, timeWindow.multiDay)
+                  : null;
+                const endClockLabel = ownEndMs !== null
+                  ? (node.isLive ? t('proj.graph.ganttNow') : formatAxisTick(ownEndMs, timeWindow.span, timeWindow.multiDay))
+                  : null;
+                const timingSummary = startClockLabel && endClockLabel
+                  ? `${startClockLabel} → ${endClockLabel} (${elapsed})`
+                  : elapsed;
+                const waitSummary = hasWaitLead && node.startMs !== null && node.runStartMs !== null
+                  ? `\n${t('proj.graph.ganttWaitDuration', { duration: formatDuration(node.runStartMs - node.startMs) })}`
+                  : '';
+
+                return (
+                  <button
+                    key={node.id}
+                    type="button"
+                    data-dispatch-node={node.id}
+                    data-gantt-seq={seqIndex ?? undefined}
+                    title={`${seqIndex ? `#${seqIndex} · ` : ''}${node.code} · ${node.title}\n${node.actor}\n${timingSummary}${waitSummary}\n${node.detailLine}`}
+                    onMouseEnter={() => setHoveredId(node.id)}
+                    onFocus={() => setHoveredId(node.id)}
+                    onBlur={() => setHoveredId((cur) => (cur === node.id ? null : cur))}
+                    onClick={() => handleNodeClick(node)}
+                    style={{
+                      opacity: dimmed ? 0.34 : 1,
+                      background: deepCanvas
+                        ? (node.kind === 'router' ? 'rgba(15, 23, 42, 0.88)' : 'rgba(15, 23, 42, 0.62)')
+                        : (node.kind === 'router'
+                          ? 'color-mix(in oklab, var(--muted) 72%, var(--raised))'
+                          : 'color-mix(in oklab, var(--raised) 90%, transparent)'),
+                      borderColor: highlighted
+                        ? col
+                        : (deepCanvas ? 'rgba(148, 163, 184, 0.18)' : 'var(--border)'),
+                    }}
+                    className={cn(
+                      'relative z-1 grid w-full grid-cols-[minmax(230px,38%)_minmax(0,1fr)_4.5rem] items-center gap-3 rounded-lg border px-2.5 py-2 text-left transition-all duration-150',
+                      deepCanvas ? 'text-[#f1f5f9] hover:border-[#38bdf8]/60' : 'text-foreground hover:border-primary/60 hover:bg-hover/35',
+                    )}
+                  >
+                    {/* Left lane label: tree + order badge + title + compact actor */}
+                    <div className="min-w-0" style={{ paddingLeft: `${indentPx}px` }}>
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        {node.depth > 0 ? (
+                          <span
+                            aria-hidden="true"
+                            className="flex-none font-mono text-2xs"
+                            style={{ color: deepCanvas ? '#64748b' : 'var(--faint)' }}
+                          >
+                            └─
+                          </span>
+                        ) : null}
+                        {seqIndex !== null ? (
+                          <span
+                            className={cn(
+                              'flex-none rounded-xs border px-1 py-0 font-mono text-[10px] font-semibold leading-tight tabular-nums',
+                              deepCanvas
+                                ? 'border-white/15 bg-white/8 text-[#cbd5e1]'
+                                : 'border-border bg-muted text-muted-foreground',
+                            )}
+                          >
+                            #{seqIndex}
+                          </span>
+                        ) : null}
+                        {node.tone === 'failed' ? (
+                          <span
+                            aria-hidden="true"
+                            className="size-2 flex-none rotate-45"
+                            style={{ background: col }}
+                          />
+                        ) : (
+                          <span
+                            aria-hidden="true"
+                            className={cn('size-2 flex-none rounded-full', node.isLive && 'animate-breathe')}
+                            style={{ background: col }}
+                          />
+                        )}
+                        <span className="flex-none font-mono text-2xs font-semibold" style={{ color: col }}>
+                          {node.code}
+                        </span>
+                        <span className="min-w-0 truncate text-xs font-medium">{node.title}</span>
+                      </div>
+                      <div
+                        className="mt-0.5 flex min-w-0 items-center gap-1.5 pl-4 font-mono text-[10px] leading-tight"
+                        style={{ color: deepCanvas ? '#94a3b8' : 'var(--muted-foreground)' }}
+                      >
+                        <span className="min-w-0 truncate">{node.actor}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="flex-none" style={{ color: col }}>{node.stateLabel}</span>
+                      </div>
+                    </div>
+
+                    {/* Middle Gantt bar track */}
+                    <div className="relative h-7 w-full">
+                      {/* Parent-to-child dispatch causality dotted lead-in */}
+                      {showParentLead && leadWidth > 0.4 ? (
                         <div
-                          className="dispatch-scan-bar absolute inset-y-0 w-1/3"
+                          aria-hidden="true"
                           style={{
-                            background: `linear-gradient(90deg, transparent, ${col}, transparent)`,
-                            opacity: 0.7,
+                            left: `${leadLeft}%`,
+                            width: `${leadWidth}%`,
+                            borderColor: deepCanvas ? 'rgba(148, 163, 184, 0.4)' : 'color-mix(in oklab, var(--muted-foreground) 45%, transparent)',
                           }}
+                          className="pointer-events-none absolute top-1/2 -translate-y-1/2 border-t border-dashed"
+                        >
+                          <span
+                            style={{
+                              background: deepCanvas ? '#94a3b8' : 'var(--muted-foreground)',
+                            }}
+                            className="absolute -left-0.5 -top-[2.5px] size-1 rounded-full opacity-75"
+                          />
+                        </div>
+                      ) : null}
+
+                      {/* Parent subtree envelope summary bracket */}
+                      {showBracket ? (
+                        <div
+                          aria-hidden="true"
+                          data-gantt-bracket={node.id}
+                          style={{
+                            left: `${bracketLeft}%`,
+                            width: `${bracketWidth}%`,
+                            borderColor: col,
+                            opacity: node.kind === 'router' ? 0.55 : 0.65,
+                          }}
+                          className="pointer-events-none absolute top-0.5 h-1.5 border-x-[1.5px] border-t-[1.5px]"
                         />
                       ) : null}
+
+                      {node.kind === 'router' ? (
+                        <div
+                          data-gantt-bar={node.id}
+                          style={{
+                            left: `${barLeft}%`,
+                            width: `${barWidth}%`,
+                            background: `color-mix(in srgb, ${col} 14%, transparent)`,
+                            borderColor: `color-mix(in srgb, ${col} 55%, transparent)`,
+                          }}
+                          className="absolute bottom-1 top-2.5 flex items-center overflow-hidden rounded-xs border border-dashed px-1.5"
+                        >
+                          <span
+                            className="truncate font-mono text-[10px]"
+                            style={{ color: deepCanvas ? '#cbd5e1' : 'var(--muted-foreground)' }}
+                          >
+                            {node.detailLine}
+                          </span>
+                        </div>
+                      ) : (
+                        <>
+                          {/* Optional queued / wait lead segment before latest_run.started_at */}
+                          {hasWaitLead ? (
+                            <div
+                              data-gantt-wait={node.id}
+                              style={{
+                                left: `${barLeft}%`,
+                                width: `${waitWidth}%`,
+                                background: `color-mix(in srgb, ${col} 10%, transparent)`,
+                                borderColor: `color-mix(in srgb, ${col} 55%, transparent)`,
+                              }}
+                              className="absolute bottom-1 top-2 rounded-l-xs border border-r-0 border-dashed"
+                            />
+                          ) : null}
+
+                          {/* Main execution / active bar */}
+                          <div
+                            data-gantt-bar={node.id}
+                            style={{
+                              left: `${runLeft}%`,
+                              width: `${execWidth}%`,
+                              background: queuedOnly
+                                ? `color-mix(in srgb, ${col} 12%, transparent)`
+                                : `color-mix(in srgb, ${col} 26%, transparent)`,
+                              borderColor: col,
+                              boxShadow: highlighted ? `0 0 0 1px ${col}` : undefined,
+                            }}
+                            className={cn(
+                              'absolute bottom-1 top-2 flex items-center overflow-hidden border',
+                              hasWaitLead ? 'rounded-r-xs' : 'rounded-xs',
+                              queuedOnly && 'border-dashed',
+                            )}
+                          >
+                            {!queuedOnly ? (
+                              <span
+                                aria-hidden="true"
+                                className="h-full w-1 flex-none"
+                                style={{ background: col }}
+                              />
+                            ) : null}
+                            {execWidth >= 15 && startClockLabel ? (
+                              <span
+                                className="truncate px-1.5 font-mono text-[10px] font-medium tabular-nums"
+                                style={{ color: deepCanvas ? '#f1f5f9' : 'var(--foreground)' }}
+                              >
+                                {startClockLabel}
+                              </span>
+                            ) : null}
+                            {node.isLive ? (
+                              <div
+                                className="dispatch-scan-bar pointer-events-none absolute inset-y-0 w-1/3"
+                                style={{
+                                  background: `linear-gradient(90deg, transparent, ${col}, transparent)`,
+                                  opacity: 0.72,
+                                }}
+                              />
+                            ) : null}
+                          </div>
+                        </>
+                      )}
                     </div>
-                  </div>
-                  <span
-                    className="w-14 flex-none text-right font-mono text-2xs tabular-nums"
-                    style={{ color: col }}
-                  >
-                    {elapsed}
-                  </span>
-                </div>
-              </button>
-            );
-          })}
+
+                    {/* Right aligned duration / status column */}
+                    <span
+                      className="text-right font-mono text-2xs font-medium tabular-nums"
+                      style={{ color: col }}
+                    >
+                      {elapsed}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
 

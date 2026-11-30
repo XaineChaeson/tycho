@@ -153,7 +153,7 @@ const HASHED_CACHE = 'private, max-age=31536000, immutable';
 // the second lock. Scripts, fonts and connections are this origin's and nothing else,
 // and a style attribute written in markup is refused. A <style> element is allowed:
 // the console's component library adds one of its own when a dialog opens.
-const CONSOLE_POLICY = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-src 'self'";
+const CONSOLE_POLICY = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-src 'self' blob:";
 const ARTIFACT_PREVIEW_POLICY = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
 const RAW_FILE_POLICY = "default-src 'none'; sandbox";
 const SAFE_INLINE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'text/plain']);

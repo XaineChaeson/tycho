@@ -1103,12 +1103,12 @@ const WORK_VIEW_KEY = 'tycho.projectWorkView';
 
 function loadWorkViewMode(): WorkViewMode {
   try {
-    if (typeof localStorage === 'undefined') return 'list';
+    if (typeof localStorage === 'undefined') return 'hud';
     const raw = localStorage.getItem(WORK_VIEW_KEY);
     if (raw === 'hud' || raw === 'trace' || raw === 'list') return raw;
-    return 'list';
+    return 'hud';
   } catch {
-    return 'list';
+    return 'hud';
   }
 }
 
@@ -1122,9 +1122,9 @@ function saveWorkViewMode(mode: WorkViewMode): void {
 }
 
 const WORK_VIEW_OPTIONS: { id: WorkViewMode; labelKey: string; icon: typeof List }[] = [
-  { id: 'list', labelKey: 'proj.work.viewList', icon: List },
   { id: 'hud', labelKey: 'proj.work.viewHud', icon: Cpu },
   { id: 'trace', labelKey: 'proj.work.viewTrace', icon: Activity },
+  { id: 'list', labelKey: 'proj.work.viewList', icon: List },
 ];
 
 // Every work of the project that the side column's list holds, by where it stands; the ones
@@ -1172,11 +1172,18 @@ function WorkTab({ id, project }: { id: string; project: Project | undefined }) 
         {works.length ? (
           <>
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs text-muted-foreground">
-                {childCount > 0
-                  ? t('proj.work.countSummaryWithChildren', { count: realWorkTotal, children: childCount })
-                  : t('proj.work.countSummary', { count: realWorkTotal })}
-                {endedTruncated ? t('proj.work.endedPreviewSuffix', { shown: shownEndedCount }) : null}
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                <span>
+                  {childCount > 0
+                    ? t('proj.work.countSummaryWithChildren', { count: realWorkTotal, children: childCount })
+                    : t('proj.work.countSummary', { count: realWorkTotal })}
+                  {endedTruncated ? t('proj.work.endedPreviewSuffix', { shown: shownEndedCount }) : null}
+                </span>
+                {viewMode !== 'list' && endedTruncated ? (
+                  <Link to={`/work?show=ended&project=${encodeURIComponent(id)}`} className="text-xs text-primary hover:underline">
+                    {t('proj.work.endedViewAll', { shown: shownEndedCount, total: realEndedTotal })}
+                  </Link>
+                ) : null}
               </span>
               <div
                 role="tablist"

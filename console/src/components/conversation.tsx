@@ -1,7 +1,7 @@
 // A conversation with a Router as the rows it is drawn from (lib/conversation.ts): the
 // owner's messages on the right, the Router's replies as written text on the left, what
 // happened in between as one gray line, the tasks a turn made, and the questions asked.
-import { AppWindow, Download, Paperclip, Quote, Sparkles, Zap } from 'lucide-react';
+import { AppWindow, Download, FileText, Paperclip, Quote, Sparkles, Zap } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { ACTION_TEXT, taskLine } from '@shared/labels.ts';
@@ -9,15 +9,16 @@ import { formatTime, fullTime } from '@shared/time.ts';
 import { ApprovalCard } from '@/components/approval-card';
 import { ArtifactFrame, ImageLightbox } from '@/components/artifact-preview';
 import { Callout, Chevron, Rows, StateBadge, StatusDot, Time } from '@/components/bits';
+import { ProjectFilePreview } from '@/components/file-preview';
 import { Markdown } from '@/components/markdown';
 import { formatFileSize } from '@/components/project-files';
 import { QuotedMessageBody } from '@/components/quote-tray';
 import { RouterTrajectory } from '@/components/router-trajectory';
 import { TaskIdentityStrip } from '@/components/task-identity-strip';
-import { Sheet, SheetContent } from '@/components/ui/dialog';
 import { taskPath } from '@/components/work-row';
 import { projectFileRawUrl } from '@/lib/api';
 import type { Item } from '@/lib/conversation';
+import { canInlinePreview } from '@/lib/file-preview';
 import { useI18n } from '@/lib/i18n';
 import type { QuoteSourceKey } from '@/lib/quotes';
 import type { ProjectFileSummary, Task } from '@/lib/types';
@@ -124,26 +125,27 @@ function ImageAttachmentThumb({
 function FileAttachmentChip({
   projectId,
   file,
-  onPreviewArtifact,
+  onPreviewFile,
 }: {
   projectId: string;
   file: ProjectFileSummary;
-  onPreviewArtifact?: (file: ProjectFileSummary) => void;
+  onPreviewFile?: (file: ProjectFileSummary) => void;
 }) {
   const { t } = useI18n();
   const downloadUrl = projectFileRawUrl(projectId, file.id, true);
-  const previewable = isArtifactAttachment(file);
-  const Icon = previewable ? AppWindow : Paperclip;
+  const isArtifact = isArtifactAttachment(file);
+  const previewable = canInlinePreview(file);
+  const Icon = isArtifact ? AppWindow : previewable ? FileText : Paperclip;
 
   return (
     <span className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border/70 bg-background/80 px-2.5 py-1 text-xs text-foreground">
-      {previewable && onPreviewArtifact ? (
+      {previewable && onPreviewFile ? (
         <button
           type="button"
-          onClick={() => onPreviewArtifact(file)}
+          onClick={() => onPreviewFile(file)}
           className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-foreground hover:text-brand-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
-          <Icon className="size-3.5 flex-none text-brand-foreground" aria-hidden="true" />
+          <Icon className={cn('size-3.5 flex-none', isArtifact ? 'text-brand-foreground' : 'text-muted-foreground')} aria-hidden="true" />
           <span className="max-w-[180px] truncate font-medium">{file.name}</span>
           <span className="flex-none text-2xs text-muted-foreground tabular-nums">{formatFileSize(file.size)}</span>
         </button>
@@ -173,7 +175,7 @@ function MineAttachments({
   attachments: readonly ProjectFileSummary[];
   projectId?: string;
 }) {
-  const [artifactFile, setArtifactFile] = useState<ProjectFileSummary | null>(null);
+  const [previewFile, setPreviewFile] = useState<ProjectFileSummary | null>(null);
   const images = attachments.filter((file) => file.is_image && !isArtifactAttachment(file));
   const files = attachments.filter((file) => !file.is_image || isArtifactAttachment(file));
 
@@ -198,30 +200,18 @@ function MineAttachments({
                 key={file.id}
                 projectId={projectId ?? file.project_id}
                 file={file}
-                onPreviewArtifact={setArtifactFile}
+                onPreviewFile={setPreviewFile}
               />
             ))}
           </div>
         ) : null}
       </div>
 
-      <Sheet open={artifactFile !== null} onOpenChange={(next) => { if (!next) setArtifactFile(null); }}>
-        {artifactFile ? (
-          <SheetContent
-            title={artifactFile.name}
-            className="w-[min(960px,95vw)] max-w-none"
-            bodyClassName="flex flex-col p-0"
-          >
-            <ArtifactFrame
-              projectId={projectId ?? artifactFile.project_id}
-              fileId={artifactFile.id}
-              title={artifactFile.name}
-              mime={artifactFile.mime}
-              mode="sheet"
-            />
-          </SheetContent>
-        ) : null}
-      </Sheet>
+      <ProjectFilePreview
+        projectId={projectId ?? previewFile?.project_id ?? ''}
+        file={previewFile}
+        onOpenChange={(next) => { if (!next) setPreviewFile(null); }}
+      />
     </>
   );
 }
@@ -235,6 +225,7 @@ function ReplyAttachments({
   text: string;
   projectId?: string;
 }) {
+  const [previewFile, setPreviewFile] = useState<ProjectFileSummary | null>(null);
   const cited = citedFileIds(text);
   const remaining = attachments.filter((file) => !cited.has(file.id));
   if (remaining.length === 0) return null;
@@ -244,40 +235,49 @@ function ReplyAttachments({
   const others = remaining.filter((file) => !file.is_image && !isArtifactAttachment(file));
 
   return (
-    <div className="mt-2 flex flex-col gap-2">
-      {artifacts.map((file) => (
-        <ArtifactFrame
-          key={file.id}
-          projectId={projectId ?? file.project_id}
-          fileId={file.id}
-          title={file.name}
-          mime={file.mime}
-          mode="inline"
-        />
-      ))}
-      {images.length > 0 ? (
-        <div className="flex flex-wrap gap-2">
-          {images.map((file) => (
-            <ImageAttachmentThumb
-              key={file.id}
-              projectId={projectId ?? file.project_id}
-              file={file}
-            />
-          ))}
-        </div>
-      ) : null}
-      {others.length > 0 ? (
-        <div className="flex flex-wrap gap-1.5">
-          {others.map((file) => (
-            <FileAttachmentChip
-              key={file.id}
-              projectId={projectId ?? file.project_id}
-              file={file}
-            />
-          ))}
-        </div>
-      ) : null}
-    </div>
+    <>
+      <div className="mt-2 flex flex-col gap-2">
+        {artifacts.map((file) => (
+          <ArtifactFrame
+            key={file.id}
+            projectId={projectId ?? file.project_id}
+            fileId={file.id}
+            title={file.name}
+            mime={file.mime}
+            mode="inline"
+          />
+        ))}
+        {images.length > 0 ? (
+          <div className="flex flex-wrap gap-2">
+            {images.map((file) => (
+              <ImageAttachmentThumb
+                key={file.id}
+                projectId={projectId ?? file.project_id}
+                file={file}
+              />
+            ))}
+          </div>
+        ) : null}
+        {others.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5">
+            {others.map((file) => (
+              <FileAttachmentChip
+                key={file.id}
+                projectId={projectId ?? file.project_id}
+                file={file}
+                onPreviewFile={setPreviewFile}
+              />
+            ))}
+          </div>
+        ) : null}
+      </div>
+
+      <ProjectFilePreview
+        projectId={projectId ?? previewFile?.project_id ?? ''}
+        file={previewFile}
+        onOpenChange={(next) => { if (!next) setPreviewFile(null); }}
+      />
+    </>
   );
 }
 

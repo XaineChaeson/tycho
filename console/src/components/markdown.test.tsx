@@ -232,7 +232,7 @@ test('allows raster data:image/ inline while blocking data:image/svg+xml', () =>
   expect(svgBox.textContent).toContain('矢量图');
 });
 
-test('renders cached non-previewable tycho-file:// links as inline image or download chip instead of a broken iframe', () => {
+test('renders cached non-artifact tycho-file:// links as inline preview pill, binary download chip, or inline image instead of a broken iframe', () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const files: ProjectFileSummary[] = [
     {
@@ -243,6 +243,21 @@ test('renders cached non-previewable tycho-file:// links as inline image or down
       size: 256,
       kind: 'doc',
       origin: 'router',
+      summary: null,
+      message_id: null,
+      created_at: '2026-11-20T08:00:00Z',
+      updated_at: '2026-11-20T08:00:00Z',
+      previewable: false,
+      is_image: false,
+    },
+    {
+      id: 'bin1',
+      project_id: 'p1',
+      name: '归档包.zip',
+      mime: 'application/zip',
+      size: 4096,
+      kind: 'upload',
+      origin: 'owner',
       summary: null,
       message_id: null,
       created_at: '2026-11-20T08:00:00Z',
@@ -272,16 +287,24 @@ test('renders cached non-previewable tycho-file:// links as inline image or down
     <QueryClientProvider client={client}>
       <Markdown
         projectId="p1"
-        text={'下载 [配置文件](tycho-file://doc1)\n\n查看 [图片](tycho-file://img1)'}
+        text={'查看 [配置文件](tycho-file://doc1)\n\n下载 [压缩包](tycho-file://bin1)\n\n查看 [图片](tycho-file://img1)'}
       />
     </QueryClientProvider>,
   );
 
   expect(container.querySelector('iframe')).toBeNull();
-  const downloadLink = container.querySelector('a[download="配置说明.json"]');
-  expect(downloadLink).not.toBeNull();
-  expect(downloadLink).toHaveAttribute('href', '/api/projects/p1/files/doc1/raw?download=1');
-  expect(downloadLink!.textContent).toContain('配置文件');
+  // Previewable JSON document gets clickable inline preview trigger + secondary download link
+  const previewBtn = screen.getByRole('button', { name: '配置文件' });
+  expect(previewBtn).toBeInTheDocument();
+  const docDownloadLink = container.querySelector('a[download="配置说明.json"]');
+  expect(docDownloadLink).not.toBeNull();
+  expect(docDownloadLink).toHaveAttribute('href', '/api/projects/p1/files/doc1/raw?download=1');
+
+  // Non-previewable binary archive renders directly as download chip
+  const binDownloadLink = container.querySelector('a[download="归档包.zip"]');
+  expect(binDownloadLink).not.toBeNull();
+  expect(binDownloadLink).toHaveAttribute('href', '/api/projects/p1/files/bin1/raw?download=1');
+  expect(binDownloadLink!.textContent).toContain('压缩包');
 
   const inlineImg = container.querySelector('img');
   expect(inlineImg).not.toBeNull();

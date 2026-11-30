@@ -5,7 +5,7 @@
 import 'katex/dist/katex.min.css';
 import { QueryClientContext, useQuery } from '@tanstack/react-query';
 import { Download, FileText } from 'lucide-react';
-import { createContext, Fragment, isValidElement, useContext, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
+import { createContext, Fragment, isValidElement, lazy, Suspense, useContext, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
 import ReactMarkdown, {
   defaultUrlTransform,
   type Components,
@@ -20,11 +20,16 @@ import { ArtifactFrame, ImageLightbox, MermaidBlock } from '@/components/artifac
 import { StatusDot } from '@/components/bits';
 import { Badge } from '@/components/ui/badge';
 import { projectFileRawUrl } from '@/lib/api';
+import { canInlinePreview } from '@/lib/file-preview';
 import { useI18n } from '@/lib/i18n';
 import { projectFilesQuery, tasksQuery } from '@/lib/queries';
 import type { ProjectFileSummary, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { slugifyWikiHeading } from '@shared/wiki.ts';
+
+const LazyProjectFilePreview = lazy(() =>
+  import('@/components/file-preview').then((m) => ({ default: m.ProjectFilePreview })),
+);
 
 type HastElement = NonNullable<ExtraProps['node']>;
 
@@ -241,6 +246,9 @@ function ProjectFileLinkView({
   label: string;
   cached: ProjectFileSummary | undefined;
 }) {
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const { t } = useI18n();
+
   if (cached && isPreviewableArtifactMime(cached.mime)) {
     return (
       <ArtifactFrame
@@ -258,6 +266,39 @@ function ProjectFileLinkView({
   }
 
   const displayName = label || cached?.name || fileId;
+  if (cached && canInlinePreview(cached)) {
+    return (
+      <>
+        <span className="my-1 inline-flex max-w-full items-center gap-1 rounded-lg border border-border bg-muted/50 px-2 py-1 text-xs font-medium text-foreground">
+          <button
+            type="button"
+            onClick={() => setPreviewOpen(true)}
+            className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-foreground hover:text-link focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
+            <FileText className="size-3.5 flex-none text-muted-foreground" aria-hidden="true" />
+            <span className="max-w-[260px] truncate">{displayName}</span>
+          </button>
+          <a
+            href={projectFileRawUrl(projectId, fileId, true)}
+            download={cached.name || true}
+            aria-label={t('proj.files.downloadNamed', { name: cached.name || displayName })}
+            className="inline-flex size-5 flex-none items-center justify-center rounded-xs text-muted-foreground no-underline hover:bg-hover hover:text-foreground"
+          >
+            <Download className="size-3" aria-hidden="true" />
+          </a>
+        </span>
+        {previewOpen ? (
+          <Suspense fallback={null}>
+            <LazyProjectFilePreview
+              projectId={projectId}
+              file={cached}
+              onOpenChange={(next) => { if (!next) setPreviewOpen(false); }}
+            />
+          </Suspense>
+        ) : null}
+      </>
+    );
+  }
   return (
     <a
       href={projectFileRawUrl(projectId, fileId, true)}

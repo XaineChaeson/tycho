@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { TaskFeedbackPanel } from '@/components/task-feedback';
 import { RunDiagnosticsButton } from '@/components/run-diagnostics';
 import { RunFactsCard } from '@/components/run-facts-card';
-import { ArrowDownToLine, Check, Code2, CornerDownLeft, Download, ExternalLink, FileText, GitMerge, Image as ImageIcon, Maximize2, MessageSquare, Minimize2, Minus, Pencil, Quote, RefreshCw, Rocket, Send, Square, Trash2, X, Zap } from 'lucide-react';
+import { ArrowDownToLine, Check, Code2, CornerDownLeft, Download, ExternalLink, Eye, FileText, GitMerge, Image as ImageIcon, Maximize2, MessageSquare, Minimize2, Minus, Pencil, Quote, RefreshCw, Rocket, Send, Square, Trash2, X, Zap } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { t as translate } from '@shared/i18n.ts';
@@ -22,8 +22,9 @@ import { knowledgeTaskPlaceText } from '@shared/knowledge.ts';
 import { isDirectorySkillId } from '@shared/skill-catalog.ts';
 import { listText, SAME_EXECUTOR_LABEL, VERDICT_LABELS, type VerdictRecord } from '@shared/review.ts';
 import { ApprovalCard } from '@/components/approval-card';
-import { ArtifactFrame, ImageLightbox } from '@/components/artifact-preview';
+import { ArtifactFrame } from '@/components/artifact-preview';
 import { Callout, Copyable, Details, Mono, Note, PRE, Problem, StateBadge, StatusDot, Time } from '@/components/bits';
+import { ProjectFilePreview } from '@/components/file-preview';
 import { ComposerTargetChip } from '@/components/composer-target-chip';
 import { LARGE_PASTE_THRESHOLD, PastedSnippetChips, createPastedSnippet, formatTextWithSnippets, type PastedSnippet } from '@/components/composer-triggers';
 import { formatFileSize } from '@/components/project-files';
@@ -44,6 +45,7 @@ import { Skeleton, SkeletonPage } from '@/components/ui/skeleton';
 import { useMounted } from '@/hooks/use-mounted';
 import { useRunStreams, type RunStreams } from '@/hooks/use-run-streams';
 import { api, del, messageOf, post, projectFileRawUrl, put } from '@/lib/api';
+import { canInlinePreview } from '@/lib/file-preview';
 import { useI18n } from '@/lib/i18n';
 import { composeWithQuotes, parseQuotedSegments, type QuoteSourceKey } from '@/lib/quotes';
 import { useLive, useLiveState } from '@/lib/live-context';
@@ -917,32 +919,51 @@ function DeliverablesSection({
         ) : null}
         {others.length > 0 ? (
           <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-background">
-            {others.map((file) => (
-              <li key={file.id} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
-                <div className="flex min-w-0 items-center gap-2">
-                  <FileText className="size-4 flex-none text-muted-foreground" aria-hidden="true" />
-                  <span className="truncate font-medium" title={file.name}>{file.name}</span>
-                  <span className="flex-none text-xs text-faint">{formatFileSize(file.size)}</span>
-                </div>
-                <Button variant="ghost" size="sm" className="flex-none" asChild>
-                  <a href={projectFileRawUrl(projectId, file.id, true)} download>
-                    <Download className="size-3.5" aria-hidden="true" />
-                    {t('tsk.deliverables.downloadBtn')}
-                  </a>
-                </Button>
-              </li>
-            ))}
+            {others.map((file) => {
+              const previewable = canInlinePreview(file);
+              return (
+                <li key={file.id} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <FileText className="size-4 flex-none text-muted-foreground" aria-hidden="true" />
+                    {previewable ? (
+                      <button
+                        type="button"
+                        onClick={() => setLightboxFile(file)}
+                        className="min-w-0 cursor-pointer truncate border-0 bg-transparent p-0 text-left font-medium text-foreground hover:text-link focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                        title={file.name}
+                      >
+                        {file.name}
+                      </button>
+                    ) : (
+                      <span className="truncate font-medium" title={file.name}>{file.name}</span>
+                    )}
+                    <span className="flex-none text-xs text-faint">{formatFileSize(file.size)}</span>
+                  </div>
+                  <div className="flex flex-none items-center gap-1">
+                    {previewable ? (
+                      <Button variant="ghost" size="sm" onClick={() => setLightboxFile(file)}>
+                        <Eye className="size-3.5" aria-hidden="true" />
+                        {t('proj.files.preview')}
+                      </Button>
+                    ) : null}
+                    <Button variant="ghost" size="sm" asChild>
+                      <a href={projectFileRawUrl(projectId, file.id, true)} download>
+                        <Download className="size-3.5" aria-hidden="true" />
+                        {t('tsk.deliverables.downloadBtn')}
+                      </a>
+                    </Button>
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         ) : null}
       </div>
-      {lightboxFile ? (
-        <ImageLightbox
-          src={projectFileRawUrl(projectId, lightboxFile.id)}
-          alt={lightboxFile.name}
-          open
-          onOpenChange={(open) => { if (!open) setLightboxFile(null); }}
-        />
-      ) : null}
+      <ProjectFilePreview
+        projectId={projectId}
+        file={lightboxFile}
+        onOpenChange={(open) => { if (!open) setLightboxFile(null); }}
+      />
     </section>
   );
 }

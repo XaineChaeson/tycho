@@ -588,3 +588,178 @@ test('createLive preserves existing message attachments across unhydrated SSE st
   expect(await pending).toBe(true);
   live.stop();
 });
+
+test('ProjectFilesSheet previews Markdown, JSON, CSV, and PDF inline without forcing download', async () => {
+  const user = userEvent.setup();
+  const files: ProjectFileSummary[] = [
+    makeFile({
+      id: 'f-md',
+      name: '设计方案.md',
+      mime: 'text/markdown',
+      size: 120,
+      kind: 'doc',
+      origin: 'router',
+    }),
+    makeFile({
+      id: 'f-json',
+      name: 'config.json',
+      mime: 'application/json',
+      size: 64,
+      kind: 'doc',
+      origin: 'router',
+    }),
+    makeFile({
+      id: 'f-csv',
+      name: 'metrics.csv',
+      mime: 'text/csv',
+      size: 80,
+      kind: 'doc',
+      origin: 'worker',
+    }),
+    makeFile({
+      id: 'f-pdf',
+      name: '需求说明.pdf',
+      mime: 'application/pdf',
+      size: 2048,
+      kind: 'upload',
+      origin: 'owner',
+    }),
+    makeFile({
+      id: 'f-zip',
+      name: 'bundle.zip',
+      mime: 'application/zip',
+      size: 4096,
+      kind: 'upload',
+      origin: 'owner',
+    }),
+  ];
+
+  const createdBlobs: Blob[] = [];
+  const revokedUrls: string[] = [];
+  const createObjUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj) => {
+    createdBlobs.push(obj as Blob);
+    return `blob:mock-pdf-${createdBlobs.length}`;
+  });
+  const revokeObjUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url) => {
+    revokedUrls.push(url);
+  });
+
+  vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+    const url = String(input);
+    if (url === '/api/projects/p1/files') {
+      return { ok: true, status: 200, json: async () => ({ files }) };
+    }
+    if (url === '/api/projects/p1/files/f-md/raw') {
+      return { ok: true, status: 200, text: async () => '# 核心架构\n\n支持 **在线预览** Markdown。' };
+    }
+    if (url === '/api/projects/p1/files/f-json/raw') {
+      return { ok: true, status: 200, text: async () => '{"service":"tycho","port":8799}' };
+    }
+    if (url === '/api/projects/p1/files/f-csv/raw') {
+      return { ok: true, status: 200, text: async () => 'name,latency_ms\nkr,9.4\n"bj,east",12.1\n' };
+    }
+    if (url === '/api/projects/p1/files/f-pdf/raw') {
+      return { ok: true, status: 200, arrayBuffer: async () => new Uint8Array([0x25, 0x50, 0x44, 0x46]).buffer };
+    }
+    return { ok: false, status: 404, json: async () => ({ error: `unexpected ${url}` }) };
+  }));
+
+  try {
+    const client = makeQueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <ProjectFilesSheet projectId="p1" open={true} onOpenChange={() => {}} />
+      </QueryClientProvider>,
+    );
+
+    // 1) Click Markdown filename directly to open rendered preview, then toggle to source
+    const mdNameBtn = await screen.findByRole('button', { name: '设计方案.md' });
+    await user.click(mdNameBtn);
+    const mdHeading = await screen.findByRole('heading', { name: '核心架构' });
+    expect(mdHeading).toBeInTheDocument();
+    const dialogs = screen.getAllByRole('dialog');
+    const mdPreviewDialog = dialogs[dialogs.length - 1]!;
+    await user.click(within(mdPreviewDialog).getByRole('button', { name: '源码' }));
+    expect(within(mdPreviewDialog).getByText(/# 核心架构/)).toBeInTheDocument();
+    await user.click(within(mdPreviewDialog).getByRole('button', { name: '关闭' }));
+
+    // 2) Preview JSON formatted
+    const jsonRow = screen.getByRole('button', { name: 'config.json' }).closest('.flex.flex-col') as HTMLElement;
+    await user.click(within(jsonRow).getByRole('button', { name: '预览' }));
+    expect(await screen.findByText(/"service": "tycho"/)).toBeInTheDocument();
+    const jsonDialog = screen.getAllByRole('dialog').at(-1)!;
+    await user.click(within(jsonDialog).getByRole('button', { name: '关闭' }));
+
+    // 3) Switch to 临时附件 and preview ephemeral worker CSV as structured table
+    await user.click(screen.getByRole('button', { name: /临时附件/ }));
+    await user.click(await screen.findByRole('button', { name: 'metrics.csv' }));
+    expect(await screen.findByRole('columnheader', { name: 'latency_ms' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: 'bj,east' })).toBeInTheDocument();
+    const csvDialog = screen.getAllByRole('dialog').at(-1)!;
+    await user.click(within(csvDialog).getByRole('button', { name: '关闭' }));
+    await user.click(screen.getByRole('button', { name: /项目资料/ }));
+
+    // 4) Preview PDF via blob: URL iframe and revoke URL on close
+    await user.click(screen.getByRole('button', { name: '需求说明.pdf' }));
+    await waitFor(() => {
+      const iframe = document.querySelector('iframe[title="需求说明.pdf"]');
+      expect(iframe).not.toBeNull();
+      expect(iframe).toHaveAttribute('src', 'blob:mock-pdf-1');
+    });
+    expect(createdBlobs[0]?.type).toBe('application/pdf');
+    const pdfDialog = screen.getAllByRole('dialog').at(-1)!;
+    await user.click(within(pdfDialog).getByRole('button', { name: '关闭' }));
+    await waitFor(() => expect(revokedUrls).toContain('blob:mock-pdf-1'));
+
+    // 5) Binary archive (.zip) stays download-only without a preview button
+    const zipRow = screen.getByText('bundle.zip').closest('.flex.flex-col') as HTMLElement;
+    expect(within(zipRow).queryByRole('button', { name: '预览' })).toBeNull();
+    expect(within(zipRow).getByRole('link', { name: '下载' })).toHaveAttribute('href', '/api/projects/p1/files/f-zip/raw?download=1');
+  } finally {
+    createObjUrlSpy.mockRestore();
+    revokeObjUrlSpy.mockRestore();
+  }
+});
+
+test('Conversation attachment chip opens inline document preview on click while keeping direct download link', async () => {
+  const user = userEvent.setup();
+  const mdAttachment = makeFile({
+    id: 'md-chip-1',
+    name: '排查结论.md',
+    mime: 'text/markdown',
+    size: 256,
+    kind: 'doc',
+  });
+
+  vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+    if (String(input) === '/api/projects/p1/files/md-chip-1/raw') {
+      return { ok: true, status: 200, text: async () => '## 根因定位\n\n配置缺失已补齐。' };
+    }
+    return { ok: false, status: 404, json: async () => ({ error: 'not found' }) };
+  }));
+
+  render(
+    <MemoryRouter>
+      <ItemView
+        projectId="p1"
+        item={{
+          key: 'in:m-chip',
+          kind: 'mine',
+          text: '请审阅这份结论文档',
+          attachments: [mdAttachment],
+        }}
+      />
+    </MemoryRouter>,
+  );
+
+  // Secondary download link remains intact
+  expect(screen.getByRole('link', { name: '下载 排查结论.md' })).toHaveAttribute(
+    'href',
+    '/api/projects/p1/files/md-chip-1/raw?download=1',
+  );
+
+  // Clicking the chip opens inline preview directly
+  await user.click(screen.getByRole('button', { name: /排查结论\.md/ }));
+  expect(await screen.findByRole('heading', { name: '根因定位' })).toBeInTheDocument();
+  expect(screen.getByText('配置缺失已补齐。')).toBeInTheDocument();
+});
