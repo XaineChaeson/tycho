@@ -30,7 +30,8 @@
 // is taken over, so a review that cannot be bound leaves no taking behind — and it is attributed
 // to the source that round's own snapshot names, never to whatever the Task is pinned to by the
 // time the review is asked for.
-import { mkdirSync, renameSync, rmSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
+import { renameWithRetry } from '../shared/fs-retry.ts';
 import { join } from 'node:path';
 import { artifactsDroppedText } from '../shared/labels.ts';
 import { snapshotSourceOf, type ReviewedCommit } from '../shared/sources.ts';
@@ -277,7 +278,7 @@ export function createAcceptor(options: {
           placing = true;
           mkdirSync(roundDir, { recursive: true });
           const target = registrationDir(dataDir, run.id, id);
-          renameSync(incoming, target);
+          await renameWithRetry(incoming, target);
           placed = target;
           writing.add(target);
         }

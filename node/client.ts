@@ -11,7 +11,8 @@ import { entryPublisherOf, isEntryRepairAction } from '../shared/node-protocol.t
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { renameWithRetry } from '../shared/fs-retry.ts';
 import { hostname } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -665,17 +666,22 @@ export function createClient(options: ClientOptions) {
     rmSync(finalDir, { recursive: true, force: true });
     rmSync(snapshotDir, { recursive: true, force: true });
     mkdirSync(snapshotDir, { recursive: true });
-    const written: NodeFileHash[] = [];
-    for (const file of answer.files) {
-      const body = file.encoding === 'base64' ? Buffer.from(file.text, 'base64') : Buffer.from(file.text, 'utf8');
-      const at = resolve(snapshotDir, ...file.path.split('/'));
-      if (!at.startsWith(resolve(snapshotDir) + sep)) throw new Error(`快照里的路径不能用：${file.path}`);
-      mkdirSync(join(at, '..'), { recursive: true });
-      writeFileSync(at, body);
-      written.push({ path: file.path, sha256: createHash('sha256').update(body).digest('hex'), bytes: body.length });
+    try {
+      const written: NodeFileHash[] = [];
+      for (const file of answer.files) {
+        const body = file.encoding === 'base64' ? Buffer.from(file.text, 'base64') : Buffer.from(file.text, 'utf8');
+        const at = resolve(snapshotDir, ...file.path.split('/'));
+        if (!at.startsWith(resolve(snapshotDir) + sep)) throw new Error(`快照里的路径不能用：${file.path}`);
+        mkdirSync(join(at, '..'), { recursive: true });
+        writeFileSync(at, body);
+        written.push({ path: file.path, sha256: createHash('sha256').update(body).digest('hex'), bytes: body.length });
+      }
+      await renameWithRetry(snapshotDir, finalDir);
+      return written;
+    } catch (err) {
+      rmSync(snapshotDir, { recursive: true, force: true });
+      throw err;
     }
-    renameSync(snapshotDir, finalDir);
-    return written;
   }
 
   // The watch process, with the credential and the Worker's environment handed to it in

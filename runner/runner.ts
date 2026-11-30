@@ -187,6 +187,10 @@ interface Contact {
   answered: boolean;
   okAt: number;
   failedAt: number;
+  // Separate placement-failure cooldown: healthy read/state calls from other active runs on
+  // the same online machine must not wipe out place() backoff and cause tight 5s retry spins.
+  placeFailedAt: number;
+  placeFailStreak: number;
   sweptAt?: number;
   // Answered again after failing to: whatever the ledger ended meanwhile is cleared.
   returned: boolean;
@@ -497,7 +501,7 @@ export function createRunner(options: RunnerOptions) {
     const key = machineKey(target);
     let contact = contacts.get(key);
     if (!contact) {
-      contact = { answered: false, okAt: 0, failedAt: 0, returned: false, sweeping: false };
+      contact = { answered: false, okAt: 0, failedAt: 0, placeFailedAt: 0, placeFailStreak: 0, returned: false, sweeping: false };
       contacts.set(key, contact);
     }
     return contact;
@@ -525,7 +529,20 @@ export function createRunner(options: RunnerOptions) {
       }
     }
     return {
-      place: (runDir, localDir) => noted(() => host.place(runDir, localDir)),
+      place: (runDir, localDir) => noted(async () => {
+        try {
+          const result = await host.place(runDir, localDir);
+          contact.placeFailedAt = 0;
+          contact.placeFailStreak = 0;
+          return result;
+        } catch (err) {
+          if (err instanceof Unreachable) {
+            contact.placeFailedAt = monotonic();
+            contact.placeFailStreak += 1;
+          }
+          throw err;
+        }
+      }),
       ...(host.readCapture?{readCapture:(request:Parameters<NonNullable<RemoteHost['readCapture']>>[0])=>noted(()=>host.readCapture!(request))}:{}),
       ...(host.readResult?{readResult:(request:Parameters<NonNullable<RemoteHost['readResult']>>[0])=>noted(()=>host.readResult!(request))}:{}),
       start: (request) => noted(() => host.start(request)),
@@ -608,6 +625,13 @@ export function createRunner(options: RunnerOptions) {
       if (machineCap > 0 && runs.length >= machineCap) return false;
       const contact = contactOf(machine);
       if (contact.up === false && monotonic() - contact.failedAt < options.cooldownMs()) return false;
+      if (contact.placeFailStreak > 0) {
+        const placeBackoff = Math.min(
+          options.cooldownMs() * (2 ** Math.min(contact.placeFailStreak - 1, 2)),
+          Math.max(options.cooldownMs() * 4, 120_000),
+        );
+        if (monotonic() - contact.placeFailedAt < placeBackoff) return false;
+      }
       return forContinuation || !runs.some((run) => unreachableSince(run) !== undefined);
     }).sort((a, b) => (preferOrder
       ? a.index - b.index || a.runs.length - b.runs.length
@@ -1456,7 +1480,12 @@ export function createRunner(options: RunnerOptions) {
     // again at once (`sweep`).
     machineBack(machineId: string): void {
       const machine = machines.get(machineId);
-      if (machine) contactOf(machine).returned = true;
+      if (machine) {
+        const contact = contactOf(machine);
+        contact.returned = true;
+        contact.placeFailedAt = 0;
+        contact.placeFailStreak = 0;
+      }
     },
 
     // Clears, on each machine, what the ledger ended while it did not answer: as soon
@@ -1577,7 +1606,11 @@ export function createRunner(options: RunnerOptions) {
                   if (!(rehostErr instanceof InputError)) throw rehostErr;
                 }
               }
-              ledger.settleRun(run.id, null, null, { kind: 'lost', lost: { basis: 'not_started' } });
+              const detail = err.message.trim();
+              ledger.settleRun(run.id, null, null, {
+                kind: 'lost',
+                lost: { basis: 'not_started', ...(detail ? { detail } : {}) },
+              });
               return undefined;
             });
             if (!moved) return;

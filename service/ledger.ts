@@ -786,7 +786,7 @@ export interface SettleOptions {
   // The Worker ended but left processes behind, which the Runner has cleared.
   residue?: boolean;
   // With kind 'lost', or with a stop that ended because the host stayed out of contact.
-  lost?: { basis: LostBasis; since?: string; until?: string };
+  lost?: { basis: LostBasis; since?: string; until?: string; detail?: string };
   // The machine's evidence that no Worker of this round ever ran, with why: the round did
   // not start, though its gate was taken. Nothing it was bound to was delivered.
   workerNotStarted?: string;
@@ -5991,8 +5991,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           && (opts.toolCalls === undefined || opts.toolCalls === 0)
           && TRANSIENT_STARTUP_NETWORK_RE.test(networkReasonText)
           && priorStartupNetworkRetries < 2;
+        const lostDetail = basis === 'not_started' && typeof opts.lost?.detail === 'string' && opts.lost.detail.trim() !== ''
+          ? opts.lost.detail.trim().slice(0, 200)
+          : undefined;
+        const lostReasonText = lostDetail ? `${LOST_TEXT[basis]}（${lostDetail}）` : LOST_TEXT[basis];
         const reason = outcome.state === 'held' || outcome.state === 'retry' ? outcome.reason
-          : outcome.state === 'continue' ? LOST_TEXT[basis] : outcome.state === 'requeue' ? (outcome.exitKind === 'auth' ? authReason(run.login_id) : QUOTA_REASON) : undefined;
+          : outcome.state === 'continue' ? lostReasonText : outcome.state === 'requeue' ? (outcome.exitKind === 'auth' ? authReason(run.login_id) : QUOTA_REASON) : undefined;
         const never = opts.workerNotStarted === undefined ? {} : { worker_not_started: opts.workerNotStarted };
         const checked = codeCheck === undefined ? {} : { code_check: codeCheck };
         const stood = opts.sourceHead === undefined ? {} : { source_head: opts.sourceHead };

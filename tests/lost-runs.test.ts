@@ -1674,3 +1674,42 @@ test('a "nothing ran" file beside a Worker the watch did start is not believed: 
   assert.equal((JSON.parse(ended.error_json ?? '{}') as { worker_not_started?: string }).worker_not_started, undefined);
   assert.deepEqual(writersOf([ended]), ['claude'], '仍算写过产物');
 });
+
+test('a place() failure cooldown is not wiped out by healthy state probes from another active Run on the same machine, and preserves error detail', async (t) => {
+  const w = world(t, ['h1']);
+  // Task A runs cleanly on h1 so sibling verify() calls keep proving h1 is reachable.
+  const taskA = w.queued();
+  const runA = await w.started(taskA);
+
+  // Now snapshot placement on h1 fails (e.g. Windows EPERM rename during prepare_capture)
+  // while Task A continues to report healthy state on the exact same machine.
+  w.remote.uploadFails.add('h1');
+  const taskB = w.queued();
+  await w.dispatcher.tick();
+  assert.equal(w.runsOf(taskB).length, 1);
+  const firstFail = w.runsOf(taskB)[0]!;
+  assert.equal(w.lostOf(firstFail)?.basis, 'not_started');
+  const errObj = JSON.parse(firstFail.error_json ?? '{}') as { lost?: { detail?: string }; reason?: string };
+  assert.ok(typeof errObj.lost?.detail === 'string' && errObj.lost.detail.length > 0, '保留实际失败原因');
+  assert.match(errObj.reason ?? '', /机器连不上，没有启动（.+）/);
+
+  // 5s later, verify(runA) succeeds on h1 (setting contact.up = true). Task B must still wait
+  // out h1's placement cooldown instead of spin-looping every 5s.
+  w.advance(5_000);
+  await w.runner.verify(runA);
+  await w.dispatcher.tick();
+  assert.equal(w.runsOf(taskB).length, 1, '同机其他活跃轮次的健康探测不能清掉 place() 冷却');
+
+  // At +25s (still within cooldown), still no spin.
+  w.advance(20_000);
+  await w.runner.verify(runA);
+  await w.dispatcher.tick();
+  assert.equal(w.runsOf(taskB).length, 1);
+
+  // Once cooldown (60s in world()) elapses and placement recovers, Task B launches cleanly on round 2.
+  w.remote.uploadFails.clear();
+  w.advance(40_000);
+  const recovered = await w.started(taskB);
+  assert.equal(w.runsOf(taskB).length, 2);
+  assert.equal(recovered.state, 'running');
+});
