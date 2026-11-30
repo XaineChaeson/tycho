@@ -1096,7 +1096,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'ask_user',
-      description: '发起结构化决策卡（进入总览待办与项目页顶栏，也会汇总到决策看板）。传 task_id 为任务级提问（任务转入 waiting_person）；省略 task_id 为项目级决策。按可逆性选 mode：advisory（低风险已自行敲定并报备，不阻塞也不发告警）、default_timeout（中风险，超时未答自动按推荐项推进，默认 30 分钟，可逆且不致过夜空转）、blocking（高风险不可逆，如生产上线/删库/对外发布，严格等主人拍板）。',
+      description: '异步发起结构化决策卡（进入总览待办、项目页顶栏与决策看板）。调用后不会阻塞当前负责人会话：仅暂缓依赖该结论的分支，你可继续并行派发或推进其他无关事项，主人拍板或超时自动推进后系统会自动唤醒你。传 task_id 为任务级提问（任务转入 waiting_person）；省略 task_id 为项目级决策。按可逆性选 mode：advisory（低风险已自行敲定并报备，不阻塞也不发告警）、default_timeout（中风险，超时未答自动按推荐项推进，默认 30 分钟，可逆且不致过夜空转）、blocking（高风险不可逆，如生产上线/删库/对外发布，严格等主人拍板）。',
       inputSchema: object({
         task_id: described('可选：关联任务 ID；省略则发起项目级决策'),
         title: described('可选：决策短标题（项目级决策推荐填写）'),
@@ -1104,16 +1104,18 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         mode: { type: 'string', enum: ['blocking', 'default_timeout', 'advisory'], description: '决策推进模式：advisory 报备 / default_timeout 超时按默认推进 / blocking 严格阻塞' },
         default_answers: { type: 'array', items: STRING, description: '可选：各题默认答案；省略时自动取每题 options[recommend]' },
         auto_proceed_after_minutes: { type: 'integer', description: 'default_timeout 超时分钟数（5-720，默认 30）' },
+        next_step: described('可选：拍板或超时推进后计划立即执行的下一步待办锚点（唤醒时自动回显）'),
       }, ['questions']),
-      run({ task_id, title, questions, mode, default_answers, auto_proceed_after_minutes }, ctx, here) {
+      run({ task_id, title, questions, mode, default_answers, auto_proceed_after_minutes, next_step }, ctx, here) {
         if (task_id !== undefined && task_id !== '') {
           ownTask(here, task_id);
           const id = ledger.openApproval(task_id, questions, ctx, {
             mode,
             defaultAnswers: default_answers,
             autoProceedAfterMinutes: auto_proceed_after_minutes,
+            nextStep: next_step,
           });
-          return `问题已发出：${id}`;
+          return `任务问题已异步发出：${id}（仅该任务等待答复，负责人可继续并行处理其他无关事项）`;
         }
         const made = ledger.openProjectDecision(here.projectId, {
           title,
@@ -1121,10 +1123,24 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           mode,
           defaultAnswers: default_answers,
           autoProceedAfterMinutes: auto_proceed_after_minutes,
+          nextStep: next_step,
         }, ctx);
         if (made.mode === 'advisory') return `已自主敲定并记录到决策看板（报备）：${made.id}`;
-        if (made.mode === 'default_timeout') return `决策卡已发出：${made.id}（若未答复，将于 ${made.auto_proceed_at} 按推荐项自动推进）`;
-        return `决策卡已发出（严格等待主人拍板）：${made.id}`;
+        if (made.mode === 'default_timeout') return `决策卡已异步挂出：${made.id}（不阻塞当前会话，请继续推进其他无关事项；若未答复，将于 ${made.auto_proceed_at} 按推荐项自动推进并唤醒你）`;
+        return `决策卡已异步挂出（等待主人拍板）：${made.id}（不阻塞当前会话，仅暂缓依赖此结论的分支，可继续并行处理其他无关事项）`;
+      },
+    },
+    {
+      name: 'conclude_thread',
+      description: '将本项目已结束（done）且不再需要续接的子任务线程语义结案归档，使其移出「近期可续接」侧栏（不影响历史记录，主人置顶的线程不会被自动归档）。',
+      inputSchema: object({
+        task_id: described('已完成（done）的任务 ID'),
+        reason: described('可选：结案说明'),
+      }, ['task_id']),
+      run({ task_id, reason }, ctx, here) {
+        ownTask(here, task_id);
+        ledger.concludeThread(task_id, reason, ctx);
+        return `线程已结案归档：${task_id}`;
       },
     },
     {

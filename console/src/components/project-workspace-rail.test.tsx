@@ -62,11 +62,56 @@ test('renders crisp action-word pills and stable min-h-[48px] zero-jitter thread
   expect(screen.getByRole('button', { name: /安全审计中/ })).toHaveTextContent('审阅中');
   expect(screen.getByRole('button', { name: /跑基准测试/ })).toHaveTextContent('执行中');
   expect(screen.getByRole('button', { name: /等待队列任务/ })).toHaveTextContent('排队中');
-  // Recent completed threads are collapsed by default while active work exists; clicking expands them.
+  // Recent resumable threads are collapsed by default while active work exists; clicking expands them.
+  // Non-resumable unpinned completed tasks are excluded rather than padded into 近期可续接.
   expect(screen.queryByRole('button', { name: /历史已完结任务/ })).toBeNull();
   await user.click(screen.getByRole('button', { name: /近期可续接/ }));
   expect(screen.getByRole('button', { name: /历史已完结任务/ })).toHaveTextContent('可续接');
-  expect(screen.getByRole('button', { name: /历史不可续任务/ })).not.toHaveTextContent('可续接');
+  expect(screen.queryByRole('button', { name: /历史不可续任务/ })).toBeNull();
+});
+
+test('shows all warm/pinned resumable threads without arbitrary 8-item cap and supports pin & archive actions', async () => {
+  const calls: { path: string; method: string; body: unknown }[] = [];
+  const tasks = Array.from({ length: 10 }, (_, idx) => ({
+    id: `t-warm-${idx + 1}`,
+    project_id: 'p1',
+    title: `可续接线程 ${idx + 1}`,
+    state: 'done',
+    resumable: true,
+    thread_pinned: idx === 9,
+    thread_lifecycle: idx === 9 ? 'pinned' : 'warm',
+    updated_at: `2026-11-30T0${Math.min(9, idx)}:00:00Z`,
+    summary: leaf('done'),
+  }));
+  const handler: Handler = (call) => {
+    if (call.path === '/api/tasks?top=1') return { tasks, children: [] };
+    if (call.path === '/api/projects/p1/files') return { files: [] };
+    if (call.path === '/api/knowledge') return { entries: [], entry_machines: {} };
+    if (call.path.endsWith('/thread') && call.method === 'POST') {
+      calls.push({ path: call.path, method: call.method, body: call.body });
+      return { task: tasks[0] };
+    }
+    return undefined;
+  };
+  const { user } = renderRail(handler);
+
+  // All 10 warm/pinned threads render (no arbitrary cap of 8), and the pinned thread sorts first.
+  const first = await screen.findByRole('button', { name: /可续接线程 10/ });
+  expect(first).toBeInTheDocument();
+  expect(document.querySelector('[data-thread="t-warm-1"]')).not.toBeNull();
+  const threadRows = Array.from(document.querySelectorAll('[data-thread]')).map((el) => el.getAttribute('data-thread'));
+  expect(threadRows).toHaveLength(10);
+  expect(threadRows[0]).toBe('t-warm-10');
+
+  // Pin an unpinned warm thread and archive another via the ledger thread endpoint.
+  const row1 = document.querySelector('[data-thread="t-warm-1"]') as HTMLElement;
+  await user.click(within(row1).getByRole('button', { name: '置顶' }));
+  await user.click(within(row1).getByRole('button', { name: '结案归档' }));
+
+  expect(calls).toEqual([
+    { path: '/api/tasks/t-warm-1/thread', method: 'POST', body: { pinned: true } },
+    { path: '/api/tasks/t-warm-1/thread', method: 'POST', body: { archived: true } },
+  ]);
 });
 
 test('renders compact TaskIdentityStrip on ThreadCard when task.assignment is present', async () => {

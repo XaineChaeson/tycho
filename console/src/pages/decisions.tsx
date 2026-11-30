@@ -1,13 +1,31 @@
-// Decision Board: single observability & override view for all pending, AI-decided,
-// timed-out auto-proceeded, and owner-decided items across all projects.
+// Decision Board: Master-Detail triage workspace separating high-density multi-item
+// scanning (left urgency-grouped index) from focused single-item inspection & action (right pane).
 import { useQuery } from '@tanstack/react-query';
-import { Bot, CircleHelp, Clock, Scale, UserCheck } from 'lucide-react';
-import { useMemo, type ReactNode } from 'react';
+import {
+  ArrowLeft,
+  Bot,
+  CheckCheck,
+  CircleHelp,
+  Clock,
+  RotateCcw,
+  Scale,
+  Search,
+  UserCheck,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
-import { ApprovalCard, decisionAttribution } from '@/components/approval-card';
-import { Empty, Problem } from '@/components/bits';
-import { PageBar, PageBody } from '@/components/page';
-import { PageScroll } from '@/components/page-scroll';
+import {
+  ApprovalCard,
+  attributionMeta,
+  decisionAttribution,
+  formatAutoProceedRemaining,
+  isUnreviewedAiDecision,
+} from '@/components/approval-card';
+import { Empty, Problem, Time } from '@/components/bits';
+import { PageBar } from '@/components/page';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Option, Select } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useI18n } from '@/lib/i18n';
@@ -15,11 +33,14 @@ import { approvalsQuery, projectsQuery } from '@/lib/queries';
 import type { Approval } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
-type FilterTab = 'all' | 'open' | 'ai' | 'owner' | 'overridden';
+type FilterTab = 'all' | 'open' | 'ai_unreviewed' | 'ai' | 'owner' | 'overridden';
+
+const VALID_FILTERS: readonly FilterTab[] = ['all', 'open', 'ai_unreviewed', 'ai', 'owner', 'overridden'];
 
 function matchesFilter(card: Approval, filter: FilterTab): boolean {
   if (filter === 'all') return true;
   if (filter === 'open') return card.state === 'open';
+  if (filter === 'ai_unreviewed') return isUnreviewedAiDecision(card);
   if (card.state !== 'answered') return false;
   const attr = decisionAttribution(card);
   if (filter === 'ai') return attr === 'ai' || attr === 'timeout';
@@ -28,44 +49,136 @@ function matchesFilter(card: Approval, filter: FilterTab): boolean {
   return true;
 }
 
-function StatCard({
-  label,
-  count,
-  tone,
-  icon,
-  active,
-  onClick,
+function matchesSearch(card: Approval, needle: string): boolean {
+  if (!needle) return true;
+  const hay = [
+    card.task_title,
+    card.project_name ?? '',
+    card.next_step ?? '',
+    ...card.questions.map((q) => `${q.question} ${q.about ?? ''}`),
+    ...(card.answers ?? []).map(String),
+  ].join(' ').toLowerCase();
+  return hay.includes(needle);
+}
+
+function urgencyRank(card: Approval): number {
+  if (card.state === 'open') return 0;
+  if (isUnreviewedAiDecision(card)) return 1;
+  return 2;
+}
+
+function sortDecisions(cards: readonly Approval[]): Approval[] {
+  return [...cards].sort((a, b) => {
+    const rankDiff = urgencyRank(a) - urgencyRank(b);
+    if (rankDiff !== 0) return rankDiff;
+    const atA = a.decided_at ?? a.created_at ?? a.id;
+    const atB = b.decided_at ?? b.created_at ?? b.id;
+    return atB.localeCompare(atA);
+  });
+}
+
+function DecisionIndexRow({
+  card,
+  selected,
+  onSelect,
 }: {
-  label: string;
-  count: number;
-  tone: 'waiting' | 'running' | 'success';
-  icon: ReactNode;
-  active: boolean;
-  onClick: () => void;
+  card: Approval;
+  selected: boolean;
+  onSelect: (id: string) => void;
 }) {
-  const accent = tone === 'waiting'
-    ? 'text-waiting-foreground bg-waiting-soft/60 border-waiting-border/60'
-    : tone === 'running'
-      ? 'text-running-foreground bg-running-soft/60 border-running-border/60'
-      : 'text-success-foreground bg-success-soft/60 border-success-border/60';
+  const { t } = useI18n();
+  const open = card.state === 'open';
+  const answered = card.state === 'answered';
+  const attr = answered ? decisionAttribution(card) : null;
+  const attrMeta = attr ? attributionMeta(attr) : null;
+  const unreviewed = isUnreviewedAiDecision(card);
+  const reviewedAi = answered && Boolean(card.reviewed_at) && (attr === 'ai' || attr === 'timeout');
+  const autoProceedLabel = open && card.mode === 'default_timeout' ? formatAutoProceedRemaining(card.auto_proceed_at, t) : null;
+  const answerPreview = answered && Array.isArray(card.answers) && card.answers.length > 0
+    ? card.answers.map(String).join(' · ')
+    : autoProceedLabel ?? (card.questions.length > 1
+      ? t('core.decisions.questionsCount', { count: card.questions.length })
+      : card.questions[0]?.question ?? '');
+
+  const Icon = open
+    ? CircleHelp
+    : attr === 'ai'
+      ? Bot
+      : attr === 'timeout'
+        ? Clock
+        : attr === 'overridden'
+          ? RotateCcw
+          : UserCheck;
+
+  const iconTone = open
+    ? 'text-waiting-foreground'
+    : attr === 'ai'
+      ? 'text-running-foreground'
+      : attr === 'timeout'
+        ? 'text-waiting-foreground'
+        : 'text-muted-foreground';
+
+  const title = card.task_title || t('tsk.approval.projectFallback');
+  const stamp = card.decided_at ?? card.created_at;
 
   return (
     <button
       type="button"
-      onClick={onClick}
-      aria-pressed={active}
+      role="option"
+      aria-selected={selected}
+      data-decision-row={card.id}
+      onClick={() => onSelect(card.id)}
       className={cn(
-        'flex cursor-pointer items-center gap-3 rounded-xl border bg-raised px-3.5 py-3 text-left transition-colors duration-100 hover:bg-muted/60',
-        active ? 'border-primary ring-1 ring-primary/25' : 'border-border',
+        'group relative flex w-full cursor-pointer flex-col gap-1 border-b border-border/60 px-3.5 py-2.5 text-left transition-colors duration-100',
+        selected
+          ? 'bg-brand-soft/60 text-foreground'
+          : 'bg-transparent hover:bg-muted/65',
       )}
     >
-      <span className={cn('flex size-9 flex-none items-center justify-center rounded-lg border [&>svg]:size-4', accent)} aria-hidden="true">
-        {icon}
-      </span>
-      <span className="min-w-0">
-        <span className="block font-mono text-2xl leading-none font-semibold tracking-tight text-foreground tabular-nums">{count}</span>
-        <span className="mt-1 block truncate text-xs text-muted-foreground">{label}</span>
-      </span>
+      {selected ? (
+        <span aria-hidden="true" className="absolute inset-y-0 left-0 w-0.5 bg-primary" />
+      ) : unreviewed ? (
+        <span aria-hidden="true" className="absolute inset-y-2 left-0 w-0.5 rounded-r bg-running-foreground/70" />
+      ) : open ? (
+        <span aria-hidden="true" className="absolute inset-y-2 left-0 w-0.5 rounded-r bg-waiting-foreground/80" />
+      ) : null}
+
+      <div className="flex items-center gap-1.5">
+        <Icon className={cn('size-3.5 flex-none', iconTone)} aria-hidden="true" />
+        <span className={cn('min-w-0 flex-1 truncate text-xs leading-snug', (open || unreviewed || selected) ? 'font-semibold text-foreground' : 'font-medium text-foreground/90')}>
+          {title}
+        </span>
+        {stamp ? <Time at={stamp} className="flex-none text-2xs text-faint" /> : null}
+      </div>
+
+      <div className="flex items-center gap-1.5 pl-5">
+        {open ? (
+          <Badge tone="waiting" className="min-h-4 px-1.5 py-0 text-2xs leading-3.5 font-sans">
+            {card.mode === 'default_timeout' ? t('tsk.approval.modeAutoProceed') : t('tsk.approval.modeBlocking')}
+          </Badge>
+        ) : attrMeta ? (
+          <Badge tone={attrMeta.tone} className="min-h-4 px-1.5 py-0 text-2xs leading-3.5 font-sans">
+            {t(attrMeta.labelKey)}
+          </Badge>
+        ) : (
+          <Badge tone="plain" className="min-h-4 px-1.5 py-0 text-2xs leading-3.5 font-sans">
+            {t('tsk.approval.closed')}
+          </Badge>
+        )}
+        {reviewedAi ? (
+          <CheckCheck className="size-3 flex-none text-success-foreground" aria-label={t('tsk.approval.reviewedByOwner')} />
+        ) : null}
+        {card.project_name ? (
+          <span className="max-w-[110px] flex-none truncate rounded-xs bg-muted px-1 text-2xs leading-4 text-muted-foreground">
+            {card.project_name}
+          </span>
+        ) : null}
+        {answerPreview ? (
+          <span className="min-w-0 flex-1 truncate text-2xs text-muted-foreground">
+            {answerPreview}
+          </span>
+        ) : null}
+      </div>
     </button>
   );
 }
@@ -74,36 +187,51 @@ export function DecisionsPage() {
   const { t } = useI18n();
   const [searchParams, setSearchParams] = useSearchParams();
   const filterParam = searchParams.get('filter') as FilterTab | null;
-  const filter: FilterTab = filterParam && ['all', 'open', 'ai', 'owner', 'overridden'].includes(filterParam) ? filterParam : 'all';
+  const filter: FilterTab = filterParam && VALID_FILTERS.includes(filterParam) ? filterParam : 'all';
   const projectFilter = searchParams.get('project') ?? '';
+  const selectedParam = searchParams.get('id') ?? '';
+  const [queryText, setQueryText] = useState('');
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(Boolean(selectedParam));
 
   const { data: approvals, isPending, error } = useQuery(approvalsQuery);
   const { data: projects } = useQuery(projectsQuery);
 
-  const setFilter = (next: FilterTab): void => {
+  const setParam = useCallback((patch: Record<string, string | null>): void => {
     const params = new URLSearchParams(searchParams);
-    if (next === 'all') params.delete('filter');
-    else params.set('filter', next);
+    for (const [key, value] of Object.entries(patch)) {
+      if (!value) params.delete(key);
+      else params.set(key, value);
+    }
     setSearchParams(params, { replace: true });
+  }, [searchParams, setSearchParams]);
+
+  const setFilter = (next: FilterTab): void => {
+    setMobileDetailOpen(false);
+    setParam({ filter: next === 'all' ? null : next });
   };
 
   const setProjectFilter = (next: string): void => {
-    const params = new URLSearchParams(searchParams);
-    if (!next) params.delete('project');
-    else params.set('project', next);
-    setSearchParams(params, { replace: true });
+    setParam({ project: next || null });
   };
+
+  const selectCard = useCallback((id: string | null, openMobile = true): void => {
+    setParam({ id });
+    if (id && openMobile) setMobileDetailOpen(true);
+  }, [setParam]);
 
   const scoped = useMemo(() => {
     const list = approvals ?? [];
-    if (!projectFilter) return list;
-    return list.filter((card) => card.project_id === projectFilter);
-  }, [approvals, projectFilter]);
+    const needle = queryText.trim().toLowerCase();
+    return list.filter((card) => {
+      if (projectFilter && card.project_id !== projectFilter) return false;
+      return matchesSearch(card, needle);
+    });
+  }, [approvals, projectFilter, queryText]);
 
-  const stats = useMemo(() => {
+  const counts = useMemo(() => {
     let open = 0;
+    let aiUnreviewed = 0;
     let ai = 0;
-    let timeout = 0;
     let owner = 0;
     let overridden = 0;
     for (const card of scoped) {
@@ -112,33 +240,83 @@ export function DecisionsPage() {
         continue;
       }
       if (card.state !== 'answered') continue;
+      if (isUnreviewedAiDecision(card)) aiUnreviewed += 1;
       const attr = decisionAttribution(card);
-      if (attr === 'ai') ai += 1;
-      else if (attr === 'timeout') timeout += 1;
+      if (attr === 'ai' || attr === 'timeout') ai += 1;
       else if (attr === 'overridden') overridden += 1;
       else owner += 1;
     }
-    return { open, ai, timeout, owner, overridden };
+    return { all: scoped.length, open, aiUnreviewed, ai, owner, overridden };
   }, [scoped]);
 
-  const visible = useMemo(() => {
-    const matched = scoped.filter((card) => matchesFilter(card, filter));
-    // Keep open decisions at top, followed by most recently decided/created.
-    return [...matched].sort((a, b) => {
-      if (a.state === 'open' && b.state !== 'open') return -1;
-      if (a.state !== 'open' && b.state === 'open') return 1;
-      const atA = a.decided_at ?? a.created_at ?? a.id;
-      const atB = b.decided_at ?? b.created_at ?? b.id;
-      return atB.localeCompare(atA);
-    });
-  }, [scoped, filter]);
+  const visible = useMemo(
+    () => sortDecisions(scoped.filter((card) => matchesFilter(card, filter))),
+    [scoped, filter],
+  );
 
-  const filterTabs: { id: FilterTab; label: string; count: number }[] = [
-    { id: 'all', label: t('core.decisions.filterAll'), count: scoped.length },
-    { id: 'open', label: t('core.decisions.filterOpen'), count: stats.open },
-    { id: 'ai', label: t('core.decisions.filterAi'), count: stats.ai + stats.timeout },
-    { id: 'owner', label: t('core.decisions.filterOwner'), count: stats.owner },
-    { id: 'overridden', label: t('core.decisions.filterOverridden'), count: stats.overridden },
+  // Resolve the currently focused decision: deep-linked ?id= if still in list (or anywhere in approvals),
+  // otherwise default to the first visible item so the detail pane is never awkwardly blank.
+  const selectedCard = useMemo(() => {
+    if (selectedParam) {
+      const inVisible = visible.find((card) => card.id === selectedParam);
+      if (inVisible) return inVisible;
+      const inAll = (approvals ?? []).find((card) => card.id === selectedParam);
+      if (inAll && filter === 'all' && !projectFilter && !queryText.trim()) return inAll;
+    }
+    return visible[0] ?? null;
+  }, [visible, selectedParam, approvals, filter, projectFilter, queryText]);
+
+  const selectedId = selectedCard?.id ?? null;
+
+  const advanceSelection = useCallback((): void => {
+    if (!selectedId || visible.length <= 1) return;
+    const idx = visible.findIndex((card) => card.id === selectedId);
+    if (idx === -1) return;
+    const next = visible[idx + 1] ?? visible[idx - 1] ?? null;
+    if (next) selectCard(next.id, false);
+  }, [selectedId, visible, selectCard]);
+
+  // Keyboard ↑ / ↓ triage navigation across the visible decision index.
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent): void {
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+        return;
+      }
+      if (visible.length === 0) return;
+      event.preventDefault();
+      const idx = visible.findIndex((card) => card.id === selectedId);
+      const nextIndex = event.key === 'ArrowDown'
+        ? (idx < 0 ? 0 : Math.min(visible.length - 1, idx + 1))
+        : (idx <= 0 ? 0 : idx - 1);
+      const next = visible[nextIndex];
+      if (next && next.id !== selectedId) {
+        selectCard(next.id, false);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [visible, selectedId, selectCard]);
+
+  const grouped = useMemo(() => {
+    if (filter !== 'all') return null;
+    const pending = visible.filter((c) => c.state === 'open');
+    const aiUnreviewed = visible.filter((c) => isUnreviewedAiDecision(c));
+    const history = visible.filter((c) => c.state !== 'open' && !isUnreviewedAiDecision(c));
+    return [
+      { key: 'pending', label: t('core.decisions.groupPending'), items: pending },
+      { key: 'ai_unreviewed', label: t('core.decisions.groupAiUnreviewed'), items: aiUnreviewed },
+      { key: 'history', label: t('core.decisions.groupHistory'), items: history },
+    ].filter((group) => group.items.length > 0);
+  }, [filter, visible, t]);
+
+  const filterTabs: { id: FilterTab; label: string; count: number; emphasize?: boolean }[] = [
+    { id: 'all', label: t('core.decisions.filterAll'), count: counts.all },
+    { id: 'open', label: t('core.decisions.filterOpen'), count: counts.open, emphasize: counts.open > 0 },
+    { id: 'ai_unreviewed', label: t('core.decisions.filterAiUnreviewed'), count: counts.aiUnreviewed, emphasize: counts.aiUnreviewed > 0 },
+    { id: 'ai', label: t('core.decisions.filterAi'), count: counts.ai },
+    { id: 'overridden', label: t('core.decisions.filterOverridden'), count: counts.overridden },
   ];
 
   const openProjects = (projects ?? []).filter((p) => p.archived_at == null);
@@ -146,107 +324,170 @@ export function DecisionsPage() {
   return (
     <>
       <PageBar title={t('core.decisions.title')} />
-      <PageScroll>
-        <PageBody>
-          <div className="grid gap-5">
-            <p className="text-sm text-muted-foreground">{t('core.decisions.subtitle')}</p>
 
-            <div className="grid grid-cols-2 gap-3 wide:grid-cols-4">
-              <StatCard
-                label={t('core.decisions.statOpen')}
-                count={stats.open}
-                tone="waiting"
-                icon={<CircleHelp />}
-                active={filter === 'open'}
-                onClick={() => setFilter(filter === 'open' ? 'all' : 'open')}
-              />
-              <StatCard
-                label={t('core.decisions.statAi')}
-                count={stats.ai}
-                tone="running"
-                icon={<Bot />}
-                active={filter === 'ai'}
-                onClick={() => setFilter(filter === 'ai' ? 'all' : 'ai')}
-              />
-              <StatCard
-                label={t('core.decisions.statTimeout')}
-                count={stats.timeout}
-                tone="waiting"
-                icon={<Clock />}
-                active={filter === 'ai'}
-                onClick={() => setFilter(filter === 'ai' ? 'all' : 'ai')}
-              />
-              <StatCard
-                label={t('core.decisions.statOwner')}
-                count={stats.owner + stats.overridden}
-                tone="success"
-                icon={<UserCheck />}
-                active={filter === 'owner'}
-                onClick={() => setFilter(filter === 'owner' ? 'all' : 'owner')}
-              />
+      {/* Single-row triage toolbar: filter tabs, project selector, and inline search */}
+      <div className="flex flex-none flex-wrap items-center gap-2 border-b border-border bg-raised/70 px-3.5 py-2 shell:px-4">
+        <div role="tablist" aria-label={t('core.decisions.title')} className="flex flex-wrap items-center gap-1">
+          {filterTabs.map((tab) => {
+            const active = filter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setFilter(tab.id)}
+                className={cn(
+                  'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors duration-100',
+                  active
+                    ? 'border-primary bg-brand-soft text-brand-foreground'
+                    : 'border-border bg-background/80 text-muted-foreground hover:bg-muted hover:text-foreground',
+                )}
+              >
+                <span>{tab.label}</span>
+                <span
+                  className={cn(
+                    'font-mono text-2xs tabular-nums',
+                    tab.emphasize && !active ? 'font-semibold text-waiting-foreground' : 'opacity-80',
+                  )}
+                >
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <div className="relative w-48 max-w-full">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-faint" aria-hidden="true" />
+            <Input
+              value={queryText}
+              onChange={(event) => setQueryText(event.target.value)}
+              placeholder={t('core.decisions.searchPlaceholder')}
+              aria-label={t('core.decisions.searchAria')}
+              className="h-7 min-h-0 pl-8 text-xs"
+            />
+          </div>
+          {openProjects.length > 0 ? (
+            <div className="w-44 max-w-full">
+              <Select
+                aria-label={t('core.decisions.projectFilterAria')}
+                value={projectFilter}
+                onChange={(event) => setProjectFilter(event.target.value)}
+                className="h-7 min-h-0 text-xs"
+              >
+                <Option value="">{t('core.decisions.allProjects')}</Option>
+                {openProjects.map((project) => (
+                  <Option key={project.id} value={project.id}>{project.name}</Option>
+                ))}
+              </Select>
             </div>
+          ) : null}
+        </div>
+      </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div role="tablist" aria-label={t('core.decisions.title')} className="flex flex-wrap items-center gap-1.5">
-                {filterTabs.map((tab) => {
-                  const active = filter === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => setFilter(tab.id)}
-                      className={cn(
-                        'inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors duration-100',
-                        active
-                          ? 'border-primary bg-brand-soft text-brand-foreground'
-                          : 'border-border bg-raised text-muted-foreground hover:bg-muted hover:text-foreground',
-                      )}
-                    >
-                      <span>{tab.label}</span>
-                      <span className="font-mono text-2xs tabular-nums opacity-80">{tab.count}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              {openProjects.length > 0 ? (
-                <div className="w-52 max-w-full">
-                  <Select
-                    aria-label={t('core.decisions.projectFilterAria')}
-                    value={projectFilter}
-                    onChange={(event) => setProjectFilter(event.target.value)}
-                  >
-                    <Option value="">{t('core.decisions.allProjects')}</Option>
-                    {openProjects.map((project) => (
-                      <Option key={project.id} value={project.id}>{project.name}</Option>
+      {error ? (
+        <div className="flex-none px-4 pt-3">
+          <Problem role="alert">{error.message}</Problem>
+        </div>
+      ) : null}
+
+      {isPending ? (
+        <div className="grid min-h-0 flex-1 grid-cols-1 wide:grid-cols-[minmax(320px,380px)_minmax(0,1fr)]">
+          <div className="grid content-start gap-2 border-r border-border p-3">
+            <Skeleton className="h-14 rounded-lg" />
+            <Skeleton className="h-14 rounded-lg" />
+            <Skeleton className="h-14 rounded-lg" />
+            <Skeleton className="h-14 rounded-lg" />
+          </div>
+          <div className="hidden p-6 wide:block">
+            <Skeleton className="h-56 rounded-xl" />
+          </div>
+        </div>
+      ) : visible.length === 0 ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+          <Empty icon={<Scale className="size-6" />} title={t('core.decisions.emptyTitle')}>
+            {t('core.decisions.emptyNote')}
+          </Empty>
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          {/* Left Scannable Triage Index */}
+          <aside
+            className={cn(
+              'min-h-0 flex-col overflow-y-auto border-r border-border bg-raised/35 wide:flex wide:w-[376px] wide:flex-none',
+              mobileDetailOpen ? 'hidden' : 'flex flex-1',
+            )}
+          >
+            <div role="listbox" aria-label={t('core.decisions.listAria')} className="flex flex-col">
+              {grouped ? (
+                grouped.map((group) => (
+                  <div key={group.key}>
+                    <div className="sticky top-0 z-10 flex items-center justify-between border-b border-border/70 bg-muted/90 px-3.5 py-1 text-2xs font-semibold tracking-wide text-muted-foreground backdrop-blur-xs">
+                      <span>{group.label}</span>
+                      <span className="font-mono tabular-nums">{group.items.length}</span>
+                    </div>
+                    {group.items.map((card) => (
+                      <DecisionIndexRow
+                        key={card.id}
+                        card={card}
+                        selected={card.id === selectedId}
+                        onSelect={(id) => selectCard(id, true)}
+                      />
                     ))}
-                  </Select>
+                  </div>
+                ))
+              ) : (
+                visible.map((card) => (
+                  <DecisionIndexRow
+                    key={card.id}
+                    card={card}
+                    selected={card.id === selectedId}
+                    onSelect={(id) => selectCard(id, true)}
+                  />
+                ))
+              )}
+            </div>
+          </aside>
+
+          {/* Right Focused Detail & Action Pane */}
+          <section
+            aria-label={t('core.decisions.title')}
+            className={cn(
+              'min-h-0 min-w-0 flex-1 overflow-y-auto p-4 shell:p-6 wide:block',
+              mobileDetailOpen ? 'block' : 'hidden',
+            )}
+          >
+            <div className="mx-auto max-w-3xl">
+              {mobileDetailOpen ? (
+                <div className="mb-3 wide:hidden">
+                  <Button variant="ghost" size="sm" onClick={() => setMobileDetailOpen(false)}>
+                    <ArrowLeft className="size-3.5" aria-hidden="true" />
+                    {t('core.decisions.backToList')}
+                  </Button>
                 </div>
               ) : null}
+
+              {selectedCard ? (
+                <>
+                  <ApprovalCard
+                    key={selectedCard.id}
+                    card={selectedCard}
+                    showProject
+                    onActionComplete={advanceSelection}
+                  />
+                  <p className="mt-3 hidden text-center text-2xs text-faint wide:block">
+                    {t('core.decisions.keyboardHint')}
+                  </p>
+                </>
+              ) : (
+                <Empty icon={<Scale className="size-6" />} title={t('core.decisions.selectPrompt')} />
+              )}
             </div>
-
-            {error ? <Problem role="alert">{error.message}</Problem> : null}
-
-            {isPending ? (
-              <div className="grid gap-3">
-                <Skeleton className="h-28 rounded-xl" />
-                <Skeleton className="h-28 rounded-xl" />
-              </div>
-            ) : visible.length === 0 ? (
-              <Empty icon={<Scale className="size-6" />} title={t('core.decisions.emptyTitle')}>
-                {t('core.decisions.emptyNote')}
-              </Empty>
-            ) : (
-              <div className="grid gap-3">
-                {visible.map((card) => (
-                  <ApprovalCard key={card.id} card={card} showProject />
-                ))}
-              </div>
-            )}
-          </div>
-        </PageBody>
-      </PageScroll>
+          </section>
+        </div>
+      )}
     </>
   );
 }

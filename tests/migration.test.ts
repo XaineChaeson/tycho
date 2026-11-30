@@ -216,7 +216,14 @@ function legacyRows(rows: unknown[], names = new Map<string, string>()): object[
       if (row.prior_answers_json === null) delete row.prior_answers_json;
       if (row.prior_answered_by === null) delete row.prior_answered_by;
       if (row.prior_answered_via === null) delete row.prior_answered_via;
+      // v55 adds reviewed_at/reviewed_by/next_step on approval.
+      if (row.reviewed_at === null) delete row.reviewed_at;
+      if (row.reviewed_by === null) delete row.reviewed_by;
+      if (row.next_step === null) delete row.next_step;
     }
+    // v55 adds thread_pinned/thread_archived_at on task.
+    if (row.thread_pinned === 0) delete row.thread_pinned;
+    if (row.thread_archived_at === null) delete row.thread_archived_at;
     // v39 replaces a project's repo/code_dir with its sources list, and pins every unfinished
     // Task to the first source; an older ledger has neither column, and the step's own tests
     // assert what the migration made of them.

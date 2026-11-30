@@ -128,6 +128,9 @@ export interface Approval {
   prior_answers?: unknown[] | null;
   prior_answered_by?: string | null;
   prior_answered_via?: string | null;
+  reviewed_at?: string | null;
+  reviewed_by?: string | null;
+  next_step?: string | null;
   created_at?: string;
 }
 
@@ -251,6 +254,9 @@ export interface Task extends TaskSourceView {
   run_spans?: TaskRunSpan[];
   finished_at?: string | null;
   resumable?: boolean;
+  thread_pinned?: boolean;
+  thread_archived_at?: string | null;
+  thread_lifecycle?: 'active' | 'pinned' | 'warm' | 'archived';
   assignment?: TaskAssignment | null;
 }
 
@@ -635,6 +641,7 @@ export interface Overview {
     knowledge_awaiting?: number;
     pending_joins?: number;
     ai_decisions_7d?: number;
+    ai_unreviewed?: number;
   };
   approvals: Approval[];
   recent_decisions?: Approval[];

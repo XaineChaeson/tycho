@@ -189,6 +189,9 @@ export interface ApprovalRow {
   prior_answers_json: string | null;
   prior_answered_by: string | null;
   prior_answered_via: string | null;
+  reviewed_at?: string | null;
+  reviewed_by?: string | null;
+  next_step?: string | null;
   review_task_id?: string | null;
 }
 
@@ -221,6 +224,8 @@ export interface TaskSummary {
   tier_override: TierId | null;
   tier_source: TierSource | null;
   login_id: string | null;
+  thread_pinned: number;
+  thread_archived_at: string | null;
 }
 
 // `project_id`: the decision's or Task's project, for project banners and Decision Board.
@@ -758,7 +763,7 @@ export function createMessages(db: Db, write: <T>(fn: () => T) => T, options: { 
           : '1 = 1';
       return db.all<TaskSummary>(
         `SELECT t.id, t.created_at, t.closed_at, t.project_id, t.title, t.state, t.reason, t.source_json,
-                t.role_id, t.tier_override, t.login_id,
+                t.role_id, t.tier_override, t.login_id, t.thread_pinned, t.thread_archived_at,
                 COALESCE(t.tier_override, json_extract(t.review_of_json, '$.tier'), r.default_tier) AS tier,
                 CASE WHEN t.tier_override IS NOT NULL AND t.tier_escalated = 1 THEN 'escalated'
                      WHEN t.tier_override IS NOT NULL THEN 'override'

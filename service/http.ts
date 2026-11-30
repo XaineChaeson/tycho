@@ -77,7 +77,7 @@ import {
   type ProjectFileKind,
   type ProjectFileSummary,
 } from './project-files.ts';
-import { loginRefused, machineEnds, namedSkillsOf, materialEnd, NotFoundError, restingUntil, loginMissing, unconfirmedSince, unknownFrom, unreachableSince, unverifiableReason, usageNow } from './ledger.ts';
+import { loginRefused, machineEnds, namedSkillsOf, materialEnd, NotFoundError, restingUntil, loginMissing, threadLifecycleOf, unconfirmedSince, unknownFrom, unreachableSince, unverifiableReason, usageNow } from './ledger.ts';
 import { readTaskDiff } from './diff.ts';
 import { ownLoginHere } from './readonly.ts';
 import type { Wait } from './pick.ts';
@@ -714,12 +714,25 @@ export function createHttp(options: HttpOptions) {
     return works.filter((work) => !ended(work) || recent.has(work.id));
   }
 
-  // Every work still open, plus up to `RECENT_ENDED` most recently ended works per project, so
-  // activity in one busy project never evicts another project's recently ended works.
-  function currentWorksPerProject<T extends { id: string; project_id: string | null; summary: WorkSummary }>(works: T[]): T[] {
+  // Every work still open, plus every pinned/warm resumable thread, plus up to `RECENT_ENDED`
+  // most recently ended works per project so history remains accessible without evicting active threads.
+  function currentWorksPerProject<T extends {
+    id: string;
+    project_id: string | null;
+    state: string;
+    closed_at: string | null;
+    created_at: string;
+    thread_pinned?: number;
+    thread_archived_at?: string | null;
+    summary: WorkSummary;
+  }>(works: T[]): T[] {
     const byProject = new Map<string, T[]>();
+    const keptThreads = new Set<string>();
+    const nowMs = Date.now();
     for (const work of works) {
       if (!ended(work)) continue;
+      const lifecycle = threadLifecycleOf(work, ledger.isTaskResumable(work.id), nowMs);
+      if (lifecycle === 'pinned' || lifecycle === 'warm') keptThreads.add(work.id);
       const key = work.project_id ?? '';
       const bucket = byProject.get(key);
       if (bucket) bucket.push(work);
@@ -729,7 +742,7 @@ export function createHttp(options: HttpOptions) {
     for (const bucket of byProject.values()) {
       for (const work of bucket.sort(byEnding).slice(0, RECENT_ENDED)) recent.add(work.id);
     }
-    return works.filter((work) => !ended(work) || recent.has(work.id));
+    return works.filter((work) => !ended(work) || keptThreads.has(work.id) || recent.has(work.id));
   }
 
   function endedCountsByProject<T extends { project_id: string | null; summary: WorkSummary }>(works: readonly T[]): Record<string, number> {
@@ -842,19 +855,35 @@ export function createHttp(options: HttpOptions) {
   // way. That moment is when the Task may go on, never a promise that it will by then.
   // `prefer` is left out of listings that only need a Task's place in the queue: the
   // side column's works and their children never show it.
-  function present<T extends { id: string; state: string; source_json?: string | null; role_id?: string | null; tier?: string | null; tier_source?: string | null; login_id?: string | null; machine_id?: string | null }>(task: T, { prefer: withPrefer = true }: { prefer?: boolean } = {}) {
+  function present<T extends { id: string; state: string; source_json?: string | null; role_id?: string | null; tier?: string | null; tier_source?: string | null; login_id?: string | null; machine_id?: string | null; thread_pinned?: number | boolean | null; thread_archived_at?: string | null }>(task: T, { prefer: withPrefer = true }: { prefer?: boolean } = {}) {
     const loginId = (task as { login_id?: string | null }).login_id;
     const parsed = parseTaskPrefer((task as { prefer_json?: string | null }).prefer_json);
     const prefer = parsed === null
       ? null
       : { login_ids: parsed.login_ids.map((id) => options.logins.get(id)?.name ?? '（已删除的登录）'), reason: parsed.reason };
     // The stored pin is the ledger's; a page gets its projection (source, state, label) only.
-    const { source_json: _stored, ...row } = task;
+    const { source_json: _stored, thread_pinned: rawPinned, thread_archived_at: rawArchivedAt, ...row } = task;
+    const resumable = ledger.isTaskResumable(task.id);
+    const threadPinned = Boolean(rawPinned);
+    const threadArchivedAt = rawArchivedAt ?? null;
+    const threadLifecycle = threadLifecycleOf(
+      {
+        state: task.state,
+        closed_at: (task as { closed_at?: string | null }).closed_at ?? null,
+        created_at: (task as { created_at?: string }).created_at,
+        thread_pinned: threadPinned,
+        thread_archived_at: threadArchivedAt,
+      },
+      resumable,
+    );
     const shown = {
       ...row,
       ...ledger.taskSourceView(task),
       assignment: assignmentOf(task),
-      resumable: ledger.isTaskResumable(task.id),
+      resumable,
+      thread_pinned: threadPinned,
+      thread_archived_at: threadArchivedAt,
+      thread_lifecycle: threadLifecycle,
       review_gate: task.state === 'ready' ? ledger.reviewGateInfo(task.id) : null,
       ...(task.state === 'ready' ? { accept_blocked: ledger.reviewGate(task.id), active_review: ledger.activeReview(task.id)?.id ?? null } : {}),
       ...(loginId === undefined ? {} : { login_name: loginId === null ? null : options.logins.get(loginId)?.name ?? '（已删除的登录）' }),
@@ -1531,6 +1560,9 @@ export function createHttp(options: HttpOptions) {
       prior_answers: card.prior_answers_json === null ? null : JSON.parse(card.prior_answers_json),
       prior_answered_by: card.prior_answered_by ?? null,
       prior_answered_via: card.prior_answered_via ?? null,
+      reviewed_at: card.reviewed_at ?? null,
+      reviewed_by: card.reviewed_by ?? null,
+      next_step: card.next_step ?? null,
     };
   }
 
@@ -1586,6 +1618,29 @@ export function createHttp(options: HttpOptions) {
     const updated = ledger.overrideApproval(approvalId, answers, CONSOLE_ACTOR, 'console');
     session.kick();
     sendJson(response, 200, { status: 'overridden', approval: formatApprovalCard(updated) });
+  }
+
+  function reviewApproval(response: ServerResponse, approvalId: string): void {
+    const updated = ledger.reviewApproval(approvalId, CONSOLE_ACTOR, 'console');
+    sendJson(response, 200, { status: 'reviewed', approval: formatApprovalCard(updated) });
+  }
+
+  async function updateTaskThread(request: IncomingMessage, response: ServerResponse, taskId: string): Promise<void> {
+    const body = await readJson(request);
+    const patch: { pinned?: boolean; archived?: boolean } = {};
+    if (body.pinned !== undefined) {
+      if (typeof body.pinned !== 'boolean') throw new HttpError(400, 'pinned 应为布尔值');
+      patch.pinned = body.pinned;
+    }
+    if (body.archived !== undefined) {
+      if (typeof body.archived !== 'boolean') throw new HttpError(400, 'archived 应为布尔值');
+      patch.archived = body.archived;
+    }
+    if (patch.pinned === undefined && patch.archived === undefined) {
+      throw new HttpError(400, '至少提供 pinned 或 archived');
+    }
+    const updated = ledger.setTaskThreadState(taskId, patch, { actor: CONSOLE_ACTOR });
+    sendJson(response, 200, { task: present(updated) });
   }
 
   function closeApproval(response: ServerResponse, approvalId: string): void {
@@ -1748,6 +1803,9 @@ export function createHttp(options: HttpOptions) {
         questions: JSON.parse(approval.questions_json),
         answers: approval.answers_json === null ? null : JSON.parse(approval.answers_json),
         prior_answers: approval.prior_answers_json === null ? null : JSON.parse(approval.prior_answers_json),
+        reviewed_at: approval.reviewed_at ?? null,
+        reviewed_by: approval.reviewed_by ?? null,
+        next_step: approval.next_step ?? null,
       })),
     };
   }
@@ -1802,6 +1860,11 @@ export function createHttp(options: HttpOptions) {
       if (Number.isNaN(ms) || ms < sevenDaysAgo) return false;
       return card.answered_by === 'router' || card.answered_by === 'auto';
     }).length;
+    const aiUnreviewed = answeredVisible.filter((card) =>
+      (card.answered_by === 'router' || card.answered_by === 'auto')
+      && card.reviewed_at === null
+      && card.prior_answers === null,
+    ).length;
     const knowledgeAwaiting = ledger.listProposals({ state: 'awaiting_owner' }).length;
     const pendingJoins = options.nodes.pendingJoins().length;
     const taskTitleById = new Map(all.map((task) => [task.id, task.title]));
@@ -1826,6 +1889,7 @@ export function createHttp(options: HttpOptions) {
         knowledge_awaiting: knowledgeAwaiting,
         pending_joins: pendingJoins,
         ai_decisions_7d: aiDecisions7d,
+        ai_unreviewed: aiUnreviewed,
       },
       // §5: the one case about machines the rules cannot handle. A login short of
       // machines for less than the grace period is only a queue that waits.
@@ -5518,6 +5582,7 @@ export function createHttp(options: HttpOptions) {
       sendJson(response, 201, { feedback });
     } },
     { method: 'GET', path: '/api/tasks/:id', outside: true, handle: ({ response, params }) => sendJson(response, 200, taskPage(params[0]!)) },
+    { method: 'POST', path: '/api/tasks/:id/thread', outside: true, handle: ({ request, response, params }) => updateTaskThread(request, response, params[0]!) },
     {
       method: 'POST', path: '/api/tasks/:id/:action(resume|abandon|accept|rework|continue|interrupt|inputs|review|hold|integrate)', outside: true,
       handle: ({ request, response, params }) => taskAction(request, response, params[0]!, params[1]!),
@@ -5561,6 +5626,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'GET', path: '/api/messages/:id/changes', outside: true, handle: ({ response, params }) => sendJson(response, 200, changesOf(params[0]!)) },
     { method: 'POST', path: '/api/approvals/:id/answer', outside: true, handle: ({ request, response, params }) => answer(request, response, params[0]!) },
     { method: 'POST', path: '/api/approvals/:id/override', outside: true, handle: ({ request, response, params }) => overrideApproval(request, response, params[0]!) },
+    { method: 'POST', path: '/api/approvals/:id/review', outside: true, handle: ({ response, params }) => reviewApproval(response, params[0]!) },
     { method: 'POST', path: '/api/approvals/:id/close', outside: true, handle: ({ response, params }) => closeApproval(response, params[0]!) },
   ];
   const patterns = routes.map((each) => ({ route: each, pattern: pathPattern(each.path) }));

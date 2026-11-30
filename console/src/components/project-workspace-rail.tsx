@@ -1,20 +1,21 @@
 // Right-hand Claude-Projects-style workspace rail for a project: segmented tabs for
 // execution threads (waiting / running / recent resumable + snoozed), compact project files,
 // and active project knowledge & skills.
-import { useQuery } from '@tanstack/react-query';
-import { BellOff, BellRing, BookOpen, ChevronDown, CornerDownRight, FolderOpen, Layers } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Archive, BellOff, BellRing, BookOpen, ChevronDown, CornerDownRight, FolderOpen, Layers, Pin, PinOff } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Link } from 'react-router';
 import { GLOBAL_LABEL, KIND_LABELS } from '@shared/knowledge.ts';
-import { RECENT_ENDED, taskLine, WORK_GROUPS, workGroup } from '@shared/labels.ts';
+import { taskLine, WORK_GROUPS, workGroup } from '@shared/labels.ts';
 import { Dot, Note, Problem, StatusDot, Time, type Tone } from '@/components/bits';
 import { isProjectLibraryFile, ProjectFilesPanel } from '@/components/project-files';
 import { TaskIdentityStrip } from '@/components/task-identity-strip';
 import { Progress } from '@/components/work-row';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
+import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { knowledgeQuery, projectFilesQuery, tasksQuery } from '@/lib/queries';
+import { knowledgeQuery, PAGE, projectFilesQuery, tasksQuery } from '@/lib/queries';
 import type { KnowledgeEntry, ProjectFileSummary, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -35,9 +36,16 @@ const RAIL_TABS: readonly { id: RailTab; labelKey: string; icon: typeof Layers }
   { id: 'knowledge', labelKey: 'nav.knowledge', icon: BookOpen },
 ];
 
-const MAX_RECENT_RESUMABLE = RECENT_ENDED;
 const KNOWLEDGE_PREVIEW_LIMIT = 420;
 export const SNOOZED_STORAGE_KEY = 'tycho.snoozedTasks';
+
+function isWarmOrPinnedThread(task: ResumableTask): boolean {
+  if (task.state !== 'done') return false;
+  if (task.thread_lifecycle !== undefined) {
+    return task.thread_lifecycle === 'pinned' || task.thread_lifecycle === 'warm';
+  }
+  return Boolean(task.thread_pinned) || (task.resumable === true && !task.thread_archived_at);
+}
 
 export interface SnoozeEntry {
   at: number;
@@ -144,8 +152,13 @@ function actionPillOf(task: ResumableTask, showResumablePill: boolean): ActionPi
   if (task.state === 'queued' || task.state === 'waiting_timer' || task.state === 'needs_verification') {
     return { labelKey: 'proj.rail.pillQueued', tone: 'ended' };
   }
-  if (task.state === 'done' && showResumablePill && task.resumable === true) {
-    return { labelKey: 'project.resumable', tone: 'brand', resumable: true };
+  if (task.state === 'done' && showResumablePill) {
+    if (task.resumable === true) {
+      return { labelKey: 'project.resumable', tone: 'brand', resumable: true };
+    }
+    if (task.thread_pinned) {
+      return { labelKey: 'proj.rail.pillPinned', tone: 'brand' };
+    }
   }
   return null;
 }
@@ -199,6 +212,8 @@ function ThreadCard({
   snoozed,
   onSelect,
   onToggleSnooze,
+  onTogglePin,
+  onArchiveThread,
 }: {
   task: ResumableTask;
   children: readonly Task[];
@@ -207,11 +222,15 @@ function ThreadCard({
   snoozed: boolean;
   onSelect: (taskId: string) => void;
   onToggleSnooze: (task: ResumableTask) => void;
+  onTogglePin?: (task: ResumableTask) => void;
+  onArchiveThread?: (task: ResumableTask) => void;
 }) {
   const { t } = useI18n();
   const line = taskLine(task);
   const timestamp = taskTimestamp(task);
   const pill = actionPillOf(task, showResumablePill);
+  const isDoneLifecycle = task.state === 'done' && !snoozed && Boolean(onTogglePin && onArchiveThread);
+  const pinned = Boolean(task.thread_pinned);
 
   return (
     <div className="group/thread relative" data-thread={task.id}>
@@ -230,6 +249,9 @@ function ThreadCard({
         <StatusDot state={task.summary?.dot ?? task.state} className="mt-0.5 size-3.5" />
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
+            {pinned ? (
+              <Pin className="size-3 flex-none text-brand-foreground" aria-label={t('proj.rail.pillPinned')} />
+            ) : null}
             <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground" title={task.title}>
               {task.title}
             </span>
@@ -267,32 +289,68 @@ function ThreadCard({
         </span>
       </button>
 
-      <button
-        type="button"
-        aria-label={snoozed ? t('proj.rail.unsnooze') : t('proj.rail.snooze')}
-        title={snoozed ? t('proj.rail.unsnoozeTitle') : t('proj.rail.snoozeTitle')}
-        onClick={(event) => {
-          event.stopPropagation();
-          onToggleSnooze(task);
-        }}
-        className={cn(
-          'absolute right-2 bottom-1.5 inline-flex h-5 items-center gap-1 rounded-sm border border-border bg-raised px-1.5 text-2xs font-medium text-muted-foreground shadow-xs transition-opacity duration-100',
-          'opacity-0 group-hover/thread:opacity-100 group-focus-within/thread:opacity-100 focus-visible:opacity-100',
-          'hover:border-border-strong hover:bg-hover hover:text-foreground',
-        )}
-      >
-        {snoozed ? (
-          <>
-            <BellRing className="size-2.5" aria-hidden="true" />
-            <span>{t('proj.rail.unsnooze')}</span>
-          </>
-        ) : (
-          <>
-            <BellOff className="size-2.5" aria-hidden="true" />
-            <span>{t('proj.rail.snooze')}</span>
-          </>
-        )}
-      </button>
+      {isDoneLifecycle ? (
+        <div
+          className={cn(
+            'absolute right-2 bottom-1.5 flex items-center gap-1 transition-opacity duration-100',
+            'opacity-0 group-hover/thread:opacity-100 group-focus-within/thread:opacity-100 focus-within:opacity-100',
+          )}
+        >
+          <button
+            type="button"
+            aria-label={pinned ? t('proj.rail.unpinThread') : t('proj.rail.pinThread')}
+            title={pinned ? t('proj.rail.unpinThreadTitle') : t('proj.rail.pinThreadTitle')}
+            onClick={(event) => {
+              event.stopPropagation();
+              onTogglePin?.(task);
+            }}
+            className="inline-flex h-5 cursor-pointer items-center gap-0.5 rounded-sm border border-border bg-raised px-1.5 text-2xs font-medium text-muted-foreground shadow-xs hover:border-border-strong hover:bg-hover hover:text-foreground"
+          >
+            {pinned ? <PinOff className="size-2.5" aria-hidden="true" /> : <Pin className="size-2.5" aria-hidden="true" />}
+            <span>{pinned ? t('proj.rail.unpinThread') : t('proj.rail.pinThread')}</span>
+          </button>
+          <button
+            type="button"
+            aria-label={t('proj.rail.archiveThread')}
+            title={t('proj.rail.archiveThreadTitle')}
+            onClick={(event) => {
+              event.stopPropagation();
+              onArchiveThread?.(task);
+            }}
+            className="inline-flex h-5 cursor-pointer items-center gap-0.5 rounded-sm border border-border bg-raised px-1.5 text-2xs font-medium text-muted-foreground shadow-xs hover:border-border-strong hover:bg-hover hover:text-foreground"
+          >
+            <Archive className="size-2.5" aria-hidden="true" />
+            <span>{t('proj.rail.archiveThread')}</span>
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          aria-label={snoozed ? t('proj.rail.unsnooze') : t('proj.rail.snooze')}
+          title={snoozed ? t('proj.rail.unsnoozeTitle') : t('proj.rail.snoozeTitle')}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleSnooze(task);
+          }}
+          className={cn(
+            'absolute right-2 bottom-1.5 inline-flex h-5 items-center gap-1 rounded-sm border border-border bg-raised px-1.5 text-2xs font-medium text-muted-foreground shadow-xs transition-opacity duration-100',
+            'opacity-0 group-hover/thread:opacity-100 group-focus-within/thread:opacity-100 focus-visible:opacity-100',
+            'hover:border-border-strong hover:bg-hover hover:text-foreground',
+          )}
+        >
+          {snoozed ? (
+            <>
+              <BellRing className="size-2.5" aria-hidden="true" />
+              <span>{t('proj.rail.unsnooze')}</span>
+            </>
+          ) : (
+            <>
+              <BellOff className="size-2.5" aria-hidden="true" />
+              <span>{t('proj.rail.snooze')}</span>
+            </>
+          )}
+        </button>
+      )}
     </div>
   );
 }
@@ -310,6 +368,8 @@ function ThreadsPane({
   error,
   onSelectThread,
   onToggleSnooze,
+  onTogglePin,
+  onArchiveThread,
 }: {
   projectId: string;
   waitingThreads: readonly ResumableTask[];
@@ -323,6 +383,8 @@ function ThreadsPane({
   error: string | undefined;
   onSelectThread: (taskId: string) => void;
   onToggleSnooze: (task: ResumableTask) => void;
+  onTogglePin: (task: ResumableTask) => void;
+  onArchiveThread: (task: ResumableTask) => void;
 }) {
   const { t } = useI18n();
   const [doneOpen, setDoneOpen] = useState(false);
@@ -422,6 +484,8 @@ function ThreadsPane({
                         snoozed={false}
                         onSelect={onSelectThread}
                         onToggleSnooze={onToggleSnooze}
+                        onTogglePin={onTogglePin}
+                        onArchiveThread={onArchiveThread}
                       />
                     ))}
                     {endedTotal !== undefined && endedTotal > recentDoneThreads.length ? (
@@ -486,13 +550,21 @@ function ThreadsPane({
         )}
       </div>
 
-      <footer className="flex flex-none items-center justify-between border-t border-border bg-background/80 px-3 py-2 text-xs">
+      <footer className="flex flex-none items-center justify-between gap-2 border-t border-border bg-background/80 px-3 py-2 text-xs">
         <Link
           to={`/projects/${encodeURIComponent(projectId)}/work`}
           className="text-muted-foreground no-underline transition-colors hover:text-foreground"
         >
           {t('proj.rail.allWorkLink')}
         </Link>
+        {endedTotal !== undefined && endedTotal > recentDoneThreads.length ? (
+          <Link
+            to={`/work?show=ended&project=${encodeURIComponent(projectId)}`}
+            className="text-2xs text-faint no-underline transition-colors hover:text-foreground hover:underline"
+          >
+            {t('proj.rail.viewAllEnded', { total: endedTotal })}
+          </Link>
+        ) : null}
       </footer>
     </div>
   );
@@ -705,12 +777,14 @@ export function ProjectWorkspaceRail({
   onAttachToComposer,
 }: ProjectWorkspaceRailProps) {
   const { t } = useI18n();
+  const client = useQueryClient();
   const idPrefix = useId();
   const tasksRes = useQuery(tasksQuery);
   const filesRes = useQuery(projectFilesQuery(projectId));
   const knowledgeRes = useQuery(knowledgeQuery);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [snoozed, setSnoozed] = useState<SnoozeMap>(readSnoozed);
+  const [threadActionError, setThreadActionError] = useState<string | null>(null);
 
   // Auto-unsnooze any task whose state transitioned to waiting_person or ready after it was snoozed.
   useEffect(() => {
@@ -745,6 +819,19 @@ export function ProjectWorkspaceRail({
     });
   }
 
+  async function updateThreadLifecycle(task: ResumableTask, patch: { pinned?: boolean; archived?: boolean }): Promise<void> {
+    try {
+      await post(`/api/tasks/${encodeURIComponent(task.id)}/thread`, patch);
+      setThreadActionError(null);
+      await Promise.all([
+        client.invalidateQueries({ queryKey: tasksQuery.queryKey }),
+        client.invalidateQueries({ queryKey: [PAGE] }),
+      ]);
+    } catch (error) {
+      setThreadActionError(messageOf(error));
+    }
+  }
+
   const { waitingThreads, runningThreads, recentDoneThreads, snoozedThreads, childrenByParent } = useMemo(() => {
     const projectTasks = (tasksRes.data?.tasks ?? []).filter(
       (task) => task.project_id === projectId && task.state !== 'abandoned',
@@ -766,14 +853,14 @@ export function ProjectWorkspaceRail({
         waiting.push(task);
       } else if (group === WORK_GROUPS.moving) {
         running.push(task);
-      } else if (group === WORK_GROUPS.ended && task.state === 'done') {
+      } else if (group === WORK_GROUPS.ended && isWarmOrPinnedThread(task)) {
         done.push(task);
       }
     }
 
     waiting.sort((a, b) => taskSortMs(b) - taskSortMs(a));
     running.sort((a, b) => taskSortMs(b) - taskSortMs(a));
-    done.sort((a, b) => taskSortMs(b) - taskSortMs(a));
+    done.sort((a, b) => Number(Boolean(b.thread_pinned)) - Number(Boolean(a.thread_pinned)) || taskSortMs(b) - taskSortMs(a));
     deferred.sort((a, b) => (snoozed[b.id]?.at ?? 0) - (snoozed[a.id]?.at ?? 0));
 
     const childMap = new Map<string, Task[]>();
@@ -787,7 +874,7 @@ export function ProjectWorkspaceRail({
     return {
       waitingThreads: waiting,
       runningThreads: running,
-      recentDoneThreads: done.slice(0, MAX_RECENT_RESUMABLE),
+      recentDoneThreads: done,
       snoozedThreads: deferred,
       childrenByParent: childMap,
     };
@@ -906,9 +993,11 @@ export function ProjectWorkspaceRail({
             childrenByParent={childrenByParent}
             selectedThreadId={selectedThreadId}
             loading={tasksRes.isPending}
-            error={tasksRes.error?.message}
+            error={threadActionError ?? tasksRes.error?.message}
             onSelectThread={onSelectThread}
             onToggleSnooze={toggleSnooze}
+            onTogglePin={(task) => void updateThreadLifecycle(task, { pinned: !task.thread_pinned })}
+            onArchiveThread={(task) => void updateThreadLifecycle(task, { archived: true })}
           />
         ) : activeTab === 'files' ? (
           <div className="min-h-0 flex-1 overflow-y-auto p-2.5">

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { Db, SCHEMA_VERSION } from '../service/db.ts';
+import { threadLifecycleOf, WARM_THREAD_TTL_MS } from '../service/ledger.ts';
 import { routerMaterial } from '../service/router-material.ts';
 import { createTools } from '../service/tools.ts';
 import { consoleApp } from './console-helpers.ts';
@@ -294,4 +295,128 @@ test('HTTP endpoints expose answered_by, recent_decisions, override, and close w
   const closeRes = await post(`/api/approvals/${dec2.id}/close`, {});
   assert.equal(closeRes.status, 200);
   assert.equal(f.ledger.getApprovalCard(dec2.id)!.state, 'closed');
+});
+
+test('reviewApproval marks AI decisions reviewed, clears overview ai_unreviewed, and next_step flows into Router wakeup', async (t) => {
+  const { f, get, post } = await consoleApp(t);
+  const tools = createTools({
+    ledger: f.ledger,
+    runner: {
+      interrupt: async () => 'ended',
+      abandon: async () => {},
+      events: () => [],
+    } as never,
+    logins: { get: () => undefined, list: () => [] } as never,
+    machines: { list: () => [], get: () => undefined } as never,
+    accept: { register: async () => ({}) } as never,
+  });
+
+  // Router asks with next_step anchor — response explicitly states non-blocking async workflow.
+  const askRes = await tools.call(
+    'ask_user',
+    {
+      title: '发布渠道选择',
+      questions: [{ question: '发布到哪个渠道？', options: ['灰度', '全量'], recommend: 0 }],
+      mode: 'default_timeout',
+      auto_proceed_after_minutes: 15,
+      next_step: '派发实现者更新 release workflow 并提交 PR',
+    },
+    ROUTER,
+    { projectId: f.projectId },
+  );
+  assert.equal(askRes.isError, undefined);
+  assert.match(askRes.content[0]!.text, /不阻塞当前会话/);
+
+  const openDecisions = f.ledger.listProjectOpenDecisions(f.projectId);
+  assert.equal(openDecisions.length, 1);
+  assert.equal(openDecisions[0]!.next_step, '派发实现者更新 release workflow 并提交 PR');
+
+  // Auto-proceed injects next_step into Router wakeup message!
+  f.ledger.processDueApprovals(new Date(Date.now() + 20 * 60_000));
+  const [wake] = f.peek<{ text: string }>('SELECT text FROM message WHERE external_id = ?', `approval_auto:${openDecisions[0]!.id}`);
+  assert.match(wake!.text, /下一步待办锚点：派发实现者更新 release workflow 并提交 PR/);
+
+  // Overview reports ai_unreviewed = 1 before review, 0 after POST /api/approvals/:id/review.
+  const beforeOv = await (await get('/api/overview')).json() as { counts: { ai_unreviewed: number } };
+  assert.equal(beforeOv.counts.ai_unreviewed, 1);
+
+  const reviewRes = await post(`/api/approvals/${openDecisions[0]!.id}/review`, {});
+  assert.equal(reviewRes.status, 200);
+  const reviewBody = await reviewRes.json() as { status: string; approval: { reviewed_at: string | null; reviewed_by: string | null; next_step: string | null } };
+  assert.equal(reviewBody.status, 'reviewed');
+  assert.ok(reviewBody.approval.reviewed_at);
+  assert.equal(reviewBody.approval.reviewed_by, 'console');
+  assert.equal(reviewBody.approval.next_step, '派发实现者更新 release workflow 并提交 PR');
+
+  const afterOv = await (await get('/api/overview')).json() as { counts: { ai_unreviewed: number } };
+  assert.equal(afterOv.counts.ai_unreviewed, 0);
+});
+
+test('thread lifecycle filters warm/pinned resumable threads without magic cap, supports pin/archive HTTP and conclude_thread tool', async (t) => {
+  const { f, get, post } = await consoleApp(t);
+  const tools = createTools({
+    ledger: f.ledger,
+    runner: {
+      interrupt: async () => 'ended',
+      abandon: async () => {},
+      events: () => [],
+    } as never,
+    logins: { get: () => undefined, list: () => [] } as never,
+    machines: { list: () => [], get: () => undefined } as never,
+    accept: { register: async () => ({}) } as never,
+  });
+
+  // Helper to create a done resumable task closed `ageMs` ago.
+  const makeDoneResumable = (title: string, ageMs: number): string => {
+    const { task, run } = f.runningRun();
+    f.force('UPDATE task SET title = ? WHERE id = ?', title, task.id);
+    f.force('UPDATE run SET session_ref = ? WHERE id = ?', `sess-${task.id}`, run.id);
+    f.ledger.settleRun(run.id, 0, { status: 'done', summary: '完成' });
+    f.ledger.acceptTask(task.id, '验收通过', USER, { withoutReview: true });
+    f.force('UPDATE task SET closed_at = ? WHERE id = ?', new Date(Date.now() - ageMs).toISOString(), task.id);
+    return task.id;
+  };
+
+  const warmId = makeDoneResumable('刚完成的暖线程', 2 * 3600_000);
+  const coldId = makeDoneResumable('三天前的冷线程', 72 * 3600_000);
+  const pinnedColdId = makeDoneResumable('置顶的历史线程', 96 * 3600_000);
+
+  // Lifecycle pure check.
+  assert.equal(threadLifecycleOf({ state: 'done', closed_at: new Date(Date.now() - 1000).toISOString() }, true), 'warm');
+  assert.equal(threadLifecycleOf({ state: 'done', closed_at: new Date(Date.now() - WARM_THREAD_TTL_MS - 60_000).toISOString() }, true), 'archived');
+  assert.equal(threadLifecycleOf({ state: 'done', closed_at: new Date(Date.now() - WARM_THREAD_TTL_MS - 60_000).toISOString(), thread_pinned: 1 }, true), 'pinned');
+
+  // Pin the old thread via HTTP.
+  const pinRes = await post(`/api/tasks/${pinnedColdId}/thread`, { pinned: true });
+  assert.equal(pinRes.status, 200);
+  const pinBody = await pinRes.json() as { task: { thread_pinned: boolean; thread_lifecycle: string } };
+  assert.equal(pinBody.task.thread_pinned, true);
+  assert.equal(pinBody.task.thread_lifecycle, 'pinned');
+
+  // listRecentResumableTasks returns pinned first, then warm, and excludes >36h cold thread!
+  const resumable = f.ledger.listRecentResumableTasks(f.projectId, 20);
+  assert.deepEqual(resumable.map((r) => r.id), [pinnedColdId, warmId]);
+
+  // Router conclude_thread refuses pinned thread, succeeds on unpinned warm thread.
+  const refused = await tools.call('conclude_thread', { task_id: pinnedColdId, reason: '尝试归档置顶' }, ROUTER, { projectId: f.projectId });
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0]!.text, /置顶/);
+
+  const concluded = await tools.call('conclude_thread', { task_id: warmId, reason: '该子议题已收尾' }, ROUTER, { projectId: f.projectId });
+  assert.equal(concluded.isError, undefined);
+  assert.deepEqual(f.ledger.listRecentResumableTasks(f.projectId, 20).map((r) => r.id), [pinnedColdId]);
+
+  // /api/tasks?top=1 exposes thread_lifecycle accurately for all tasks.
+  const listing = await (await get('/api/tasks?top=1')).json() as { tasks: { id: string; thread_lifecycle: string; thread_pinned: boolean }[] };
+  const byId = new Map(listing.tasks.map((row) => [row.id, row]));
+  assert.equal(byId.get(pinnedColdId)?.thread_lifecycle, 'pinned');
+  assert.equal(byId.get(warmId)?.thread_lifecycle, 'archived');
+  assert.equal(byId.get(coldId)?.thread_lifecycle, 'archived');
+
+  // Owner archiving a pinned thread clears pin and sets archived.
+  const archiveRes = await post(`/api/tasks/${pinnedColdId}/thread`, { archived: true });
+  assert.equal(archiveRes.status, 200);
+  const archiveBody = await archiveRes.json() as { task: { thread_pinned: boolean; thread_lifecycle: string } };
+  assert.equal(archiveBody.task.thread_pinned, false);
+  assert.equal(archiveBody.task.thread_lifecycle, 'archived');
 });

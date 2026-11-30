@@ -607,6 +607,7 @@ function HomeBody({ overview, doctor, tasks, children, endedCounts, projects, un
   const decisionCount = approvalTaskIds.size + projectLevelOpenCount + parkedWaiting.length;
   const recentDecisions = (overview.recent_decisions ?? []).filter((card) => card.project_id == null || !archived.has(card.project_id));
   const aiDecisions7d = overview.counts.ai_decisions_7d ?? 0;
+  const aiUnreviewed = overview.counts.ai_unreviewed ?? 0;
   const readyCount = allReady.length > 0 ? ready.length : overview.counts.ready;
   const movingCount = overview.counts.moving + extraMoving.length;
   const ended7dCount = overview.counts.ended_7d ?? recent.length;
@@ -739,14 +740,18 @@ function HomeBody({ overview, doctor, tasks, children, endedCounts, projects, un
             {recentDecisions.length > 0 ? (
               <Aside
                 title={t('core.home.recentDecisionsTitle')}
-                count={aiDecisions7d > 0 ? aiDecisions7d : undefined}
+                count={aiUnreviewed > 0 ? aiUnreviewed : aiDecisions7d > 0 ? aiDecisions7d : undefined}
                 action={(
-                  <Link to={aiDecisions7d > 0 ? '/decisions?filter=ai' : '/decisions'} className="text-xs text-muted-foreground">
+                  <Link to={aiUnreviewed > 0 ? '/decisions?filter=ai_unreviewed' : aiDecisions7d > 0 ? '/decisions?filter=ai' : '/decisions'} className="text-xs text-muted-foreground">
                     {t('core.home.recentDecisionsLink')}
                   </Link>
                 )}
               >
-                {aiDecisions7d > 0 ? (
+                {aiUnreviewed > 0 ? (
+                  <p className="mb-2 text-xs text-running-foreground">
+                    {t('core.home.recentDecisionsUnreviewedBadge', { count: aiUnreviewed })}
+                  </p>
+                ) : aiDecisions7d > 0 ? (
                   <p className="mb-2 text-xs text-running-foreground">
                     {t('core.home.recentDecisionsAiBadge', { count: aiDecisions7d })}
                   </p>
@@ -759,7 +764,7 @@ function HomeBody({ overview, doctor, tasks, children, endedCounts, projects, un
                     return (
                       <Link
                         key={card.id}
-                        to={card.project_id ? `/decisions?project=${encodeURIComponent(card.project_id)}` : '/decisions'}
+                        to={`/decisions?id=${encodeURIComponent(card.id)}`}
                         className="flex items-start gap-2.5 px-3 py-2 text-sm no-underline hover:bg-muted"
                       >
                         <div className="min-w-0 flex-1">

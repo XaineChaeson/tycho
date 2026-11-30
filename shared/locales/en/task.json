@@ -578,6 +578,9 @@
   "tsk.approval.overrideBtn": "Change decision",
   "tsk.approval.overrideConfirm": "Confirm & notify Router",
   "tsk.approval.overrideHint": "Saving immediately wakes the project Router (and active task) to adjust based on your new choice.",
+  "tsk.approval.confirmReviewed": "Mark reviewed",
+  "tsk.approval.reviewedByOwner": "Reviewed",
+  "tsk.approval.nextStepLabel": "Next step once decided: {step}",
   "tsk.approval.decidedAt": "Decided {at}",
   "tsk.approval.projectFallback": "Project decision"
 }

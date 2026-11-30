@@ -191,6 +191,7 @@ test('the list is the orchestration tools and nothing that controls the service'
       'ask_user',
       'block_task_contract',
       'clarify_task_contract',
+      'conclude_thread',
       'continue_task',
       'create_task',
       'create_task_contract',

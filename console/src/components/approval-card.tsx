@@ -2,7 +2,7 @@
 // conversation history, overview todo, task page, and Decision Board.
 // Picking only marks the choice; nothing is sent until submit or override confirm.
 import { useQueryClient } from '@tanstack/react-query';
-import { Bot, Check, ChevronDown, ChevronUp, CircleHelp, Clock, Pencil, RotateCcw, Sparkles, UserCheck } from 'lucide-react';
+import { ArrowRight, Bot, Check, CheckCheck, ChevronDown, ChevronUp, CircleHelp, Clock, Pencil, RotateCcw, Sparkles, UserCheck } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { t as translate } from '@shared/i18n.ts';
@@ -37,6 +37,12 @@ export function decisionAttribution(card: Pick<Approval, 'answered_by' | 'answer
   if (card.answered_via === 'timeout' || card.answered_by === 'auto') return 'timeout';
   if (card.answered_via === 'advisory' || card.answered_via === 'router' || card.answered_by === 'router') return 'ai';
   return 'owner';
+}
+
+export function isUnreviewedAiDecision(card: Pick<Approval, 'state' | 'answered_by' | 'answered_via' | 'prior_answers' | 'reviewed_at'>): boolean {
+  if (card.state !== 'answered') return false;
+  const attr = decisionAttribution(card);
+  return (attr === 'ai' || attr === 'timeout') && !card.reviewed_at;
 }
 
 export function priorAttribution(card: Pick<Approval, 'prior_answered_by' | 'prior_answered_via'>): Exclude<DecisionAttribution, 'overridden'> {
@@ -291,10 +297,12 @@ export function ApprovalCard({
   card,
   className,
   showProject = false,
+  onActionComplete,
 }: {
   card: Approval;
   className?: string;
   showProject?: boolean;
+  onActionComplete?: () => void;
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
@@ -310,6 +318,7 @@ export function ApprovalCard({
   const isReviewEscalation = Boolean(card.review_task_id && card.task_id);
   const attribution = answered ? decisionAttribution(card) : null;
   const attrMeta = attribution ? attributionMeta(attribution) : null;
+  const unreviewedAi = isUnreviewedAiDecision(card);
   const autoProceedLabel = open && card.mode === 'default_timeout' ? formatAutoProceedRemaining(card.auto_proceed_at, t) : null;
   const hasDefaults = open && card.mode === 'default_timeout' && Array.isArray(card.default_answers) && card.default_answers.length === card.questions.length;
 
@@ -335,11 +344,25 @@ export function ApprovalCard({
         drafts.delete(`${card.id}:${i}`);
       }
       setFailure(null);
+      await refreshAll();
+      onActionComplete?.();
     } catch (error) {
       setFailure(messageOf(error));
     }
     setSending(false);
-    void refreshAll();
+  }
+
+  async function markReviewed(): Promise<void> {
+    setSending(true);
+    try {
+      await post(`/api/approvals/${card.id}/review`, {});
+      setFailure(null);
+      await refreshAll();
+      onActionComplete?.();
+    } catch (error) {
+      setFailure(messageOf(error));
+    }
+    setSending(false);
   }
 
   function startOverride(): void {
@@ -380,11 +403,12 @@ export function ApprovalCard({
       }
       setOverriding(false);
       setFailure(null);
+      await refreshAll();
+      onActionComplete?.();
     } catch (error) {
       setFailure(messageOf(error));
     }
     setSending(false);
-    void refreshAll();
   }
 
   async function dismissProjectDecision(): Promise<void> {
@@ -392,11 +416,12 @@ export function ApprovalCard({
     try {
       await post(`/api/approvals/${card.id}/close`, {});
       setFailure(null);
+      await refreshAll();
+      onActionComplete?.();
     } catch (error) {
       setFailure(messageOf(error));
     }
     setSending(false);
-    void refreshAll();
   }
 
   async function submitDirect(action: 'accept' | 'abandon'): Promise<void> {
@@ -516,6 +541,12 @@ export function ApprovalCard({
             onChange={() => redraw((n) => n + 1)}
           />
         ))}
+        {card.next_step ? (
+          <div className="flex items-start gap-2 rounded-lg border border-border/70 bg-muted/35 px-3 py-2 text-xs text-muted-foreground">
+            <ArrowRight className="mt-0.5 size-3.5 flex-none text-primary" aria-hidden="true" />
+            <span>{t('tsk.approval.nextStepLabel', { step: card.next_step })}</span>
+          </div>
+        ) : null}
         {open ? (
           <div className="grid gap-2.5">
             <div className="flex flex-wrap items-center gap-2">
@@ -619,15 +650,35 @@ export function ApprovalCard({
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2 text-xs text-muted-foreground">
               <div className="flex flex-wrap items-center gap-2">
                 {attrMeta ? <Badge tone={attrMeta.tone} className="font-sans">{t(attrMeta.labelKey)}</Badge> : null}
+                {card.reviewed_at && (attribution === 'ai' || attribution === 'timeout') ? (
+                  <Badge tone="success" className="font-sans">
+                    <CheckCheck className="size-3 flex-none" aria-hidden="true" />
+                    {t('tsk.approval.reviewedByOwner')}
+                  </Badge>
+                ) : null}
                 {card.answered_via && !['router', 'advisory', 'timeout'].includes(card.answered_via) ? (
                   <span>{t('tsk.approval.answeredVia', { via: card.answered_via })}</span>
                 ) : null}
                 {card.decided_at ? <Time at={card.decided_at} /> : null}
               </div>
-              <Button variant="ghost" size="sm" className="h-7 min-h-0 px-2 text-xs" onClick={startOverride}>
-                <Pencil className="size-3 flex-none" aria-hidden="true" />
-                {t('tsk.approval.overrideBtn')}
-              </Button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {unreviewedAi ? (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={sending}
+                    className="h-7 min-h-0 px-2.5 text-xs"
+                    onClick={() => void markReviewed()}
+                  >
+                    <CheckCheck className="size-3 flex-none" aria-hidden="true" />
+                    {t('tsk.approval.confirmReviewed')}
+                  </Button>
+                ) : null}
+                <Button variant="ghost" size="sm" className="h-7 min-h-0 px-2 text-xs" onClick={startOverride}>
+                  <Pencil className="size-3 flex-none" aria-hidden="true" />
+                  {t('tsk.approval.overrideBtn')}
+                </Button>
+              </div>
             </div>
           )
         ) : (

@@ -301,6 +301,37 @@ export interface TaskRow {
   wake_at: string | null;
   created_by: string;
   closed_at: string | null;
+  thread_pinned?: number;
+  thread_archived_at?: string | null;
+}
+
+export type ThreadLifecycle = 'active' | 'pinned' | 'warm' | 'archived';
+
+// A completed thread stays warm (hot prompt/session cache, worth continuing) for 36 hours
+// after completion unless explicitly concluded/archived, integrated, or pinned by the owner.
+export const WARM_THREAD_TTL_MS = 36 * 60 * 60 * 1000;
+
+export function threadLifecycleOf(
+  task: {
+    state: string;
+    closed_at?: string | null;
+    created_at?: string;
+    thread_pinned?: number | boolean | null;
+    thread_archived_at?: string | null;
+  },
+  resumable: boolean,
+  nowMs: number = Date.now(),
+): ThreadLifecycle {
+  if (task.state !== 'done' && task.state !== 'abandoned') return 'active';
+  if (task.state === 'abandoned') return 'archived';
+  if (Boolean(task.thread_pinned)) return 'pinned';
+  if (task.thread_archived_at) return 'archived';
+  if (!resumable) return 'archived';
+  const refAt = task.closed_at ?? task.created_at ?? null;
+  if (!refAt) return 'archived';
+  const closedMs = Date.parse(refAt);
+  if (Number.isNaN(closedMs)) return 'archived';
+  return closedMs >= nowMs - WARM_THREAD_TTL_MS ? 'warm' : 'archived';
 }
 
 interface TierOverride {
@@ -328,6 +359,7 @@ export interface ResumableTaskSummary {
   closed_at: string | null;
   last_summary: string | null;
   resumable: true;
+  thread_pinned: boolean;
 }
 
 export interface RunRow {
@@ -733,6 +765,7 @@ export interface DecisionOptions {
   mode?: DecisionMode;
   defaultAnswers?: unknown[];
   autoProceedAfterMinutes?: number;
+  nextStep?: string;
 }
 
 export interface ProjectDecisionInput extends DecisionOptions {
@@ -750,6 +783,13 @@ const DECISION_MODES: readonly DecisionMode[] = ['blocking', 'default_timeout', 
 const DEFAULT_AUTO_PROCEED_MINUTES = 30;
 const MIN_AUTO_PROCEED_MINUTES = 5;
 const MAX_AUTO_PROCEED_MINUTES = 720;
+const MAX_NEXT_STEP_LENGTH = 300;
+
+function parseNextStep(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed === '' ? null : trimmed.slice(0, MAX_NEXT_STEP_LENGTH);
+}
 
 function parseDecisionMode(value: unknown, fallback: DecisionMode): DecisionMode {
   if (value === undefined || value === null || value === '') return fallback;
@@ -1902,11 +1942,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     }
     db.run(
-      'UPDATE task SET state = ?, reason = ?, wake_at = ?, closed_at = ? WHERE id = ?',
+      'UPDATE task SET state = ?, reason = ?, wake_at = ?, closed_at = ?, thread_archived_at = CASE WHEN ? THEN thread_archived_at ELSE NULL END WHERE id = ?',
       state,
       fields.reason ?? null,
       fields.wakeAt ?? null,
       fields.closed ? at : null,
+      fields.closed ? 1 : 0,
       taskId,
     );
   }
@@ -1934,13 +1975,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       defaultAnswersJson = JSON.stringify(defaults);
       autoProceedAt = new Date(Date.now() + minutes * 60_000).toISOString();
     }
+    const nextStep = parseNextStep(decisionOpts.nextStep);
     moveTask(task.id, 'waiting_person');
     const id = ulid();
     db.run(
       `INSERT INTO approval (
          id, created_at, task_id, project_id, title, run_id, task_revision,
-         questions_json, state, mode, default_answers_json, auto_proceed_at, review_task_id
-       ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'open', ?, ?, ?, ?)`,
+         questions_json, state, mode, default_answers_json, auto_proceed_at, next_step, review_task_id
+       ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`,
       id,
       nowIso(),
       task.id,
@@ -1951,6 +1993,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       mode,
       defaultAnswersJson,
       autoProceedAt,
+      nextStep,
       reviewTaskId,
     );
     enqueueNotification(NOTICE_CHANNEL, 'approval', {
@@ -3023,10 +3066,18 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   function noteIntegrated(refs: { taskId: string; runId?: string }, detail: { branch: string | null; commit: string | null } & Record<string, unknown>, ctx: Ctx): void {
     const branch = detail.branch ?? null;
     const commit = detail.commit ?? null;
+    const at = nowIso();
+    // An integrated thread has reached its natural landing: conclude it from the warm rail
+    // automatically unless the owner explicitly pinned it.
+    db.run(
+      'UPDATE task SET thread_archived_at = COALESCE(thread_archived_at, ?) WHERE id = ? AND thread_pinned = 0',
+      at,
+      refs.taskId,
+    );
     writeChange(db, 'task.integrate', ctx, refs, detail);
-    internalEvent(internalEvents.merged(refs.taskId, branch, commit, nowIso()), { push: false });
+    internalEvent(internalEvents.merged(refs.taskId, branch, commit, at), { push: false });
     enqueueNotification(NOTICE_CHANNEL, 'integrated', {
-      external_id: `task.integrate:${refs.taskId}:${commit ?? nowIso()}`,
+      external_id: `task.integrate:${refs.taskId}:${commit ?? at}`,
       task_id: refs.taskId, branch, commit,
     });
   }
@@ -5645,13 +5696,18 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return Boolean(run?.session_ref && RESUMABLE_THREAD_EXITS.has(run.exit_kind ?? ''));
     },
 
-    listRecentResumableTasks(projectId: string, limit = 8): ResumableTaskSummary[] {
+    listRecentResumableTasks(projectId: string, limit = 20, nowMs: number = Date.now()): ResumableTaskSummary[] {
       const cap = Math.max(0, Math.floor(limit));
       if (cap === 0) return [];
+      const warmCutoff = new Date(nowMs - WARM_THREAD_TTL_MS).toISOString();
       const candidates = db.all<TaskRow>(
-        `${TASK_SELECT} WHERE task.project_id = ? AND task.state = 'done' AND task.review_of_json IS NULL AND task.knowledge_json IS NULL
-         ORDER BY COALESCE(task.closed_at, task.created_at) DESC, task.rowid DESC LIMIT ?`,
+        `${TASK_SELECT} WHERE task.project_id = ? AND task.state = 'done'
+           AND task.review_of_json IS NULL AND task.knowledge_json IS NULL
+           AND task.thread_archived_at IS NULL
+           AND (task.thread_pinned = 1 OR COALESCE(task.closed_at, task.created_at) >= ?)
+         ORDER BY task.thread_pinned DESC, COALESCE(task.closed_at, task.created_at) DESC, task.rowid DESC LIMIT ?`,
         projectId,
+        warmCutoff,
         cap * 4,
       );
       const result: ResumableTaskSummary[] = [];
@@ -5682,10 +5738,63 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           closed_at: task.closed_at,
           last_summary: lastSummary,
           resumable: true,
+          thread_pinned: Boolean(task.thread_pinned),
         });
         if (result.length >= cap) break;
       }
       return result;
+    },
+
+    setTaskThreadState(
+      taskId: string,
+      patch: { pinned?: boolean; archived?: boolean },
+      ctx: Ctx,
+    ): TaskRow {
+      return write(() => {
+        const task = loadTask(taskId);
+        let nextPinned = Boolean(task.thread_pinned);
+        let nextArchivedAt: string | null = task.thread_archived_at ?? null;
+        if (patch.pinned !== undefined) {
+          nextPinned = patch.pinned;
+          if (patch.pinned) nextArchivedAt = null;
+        }
+        if (patch.archived !== undefined) {
+          nextArchivedAt = patch.archived ? nowIso() : null;
+          if (patch.archived && patch.pinned !== true) nextPinned = false;
+        }
+        db.run(
+          'UPDATE task SET thread_pinned = ?, thread_archived_at = ? WHERE id = ?',
+          nextPinned ? 1 : 0,
+          nextArchivedAt,
+          taskId,
+        );
+        writeChange(db, 'task.thread_update', ctx, { taskId }, {
+          pinned: nextPinned,
+          archived: nextArchivedAt !== null,
+        });
+        return loadTask(taskId);
+      });
+    },
+
+    concludeThread(taskId: string, reason: string | undefined, ctx: Ctx): { id: string; archived_at: string } {
+      return write(() => {
+        const task = loadTask(taskId);
+        if (task.state !== 'done') {
+          throw new InputError(`只有已完成（done）的线程才能结案归档，当前状态：${task.state}`);
+        }
+        if (Boolean(task.thread_pinned)) {
+          throw new InputError('该线程已被主人置顶，不能自动结案归档');
+        }
+        const archivedAt = task.thread_archived_at ?? nowIso();
+        if (task.thread_archived_at === null || task.thread_archived_at === undefined) {
+          db.run('UPDATE task SET thread_archived_at = ? WHERE id = ?', archivedAt, taskId);
+          writeChange(db, 'task.conclude', ctx, { taskId }, {
+            ...(reason && reason.trim() !== '' ? { reason: reason.trim().slice(0, 200) } : {}),
+            archived_at: archivedAt,
+          });
+        }
+        return { id: taskId, archived_at: archivedAt };
+      });
     },
 
     createRun(
@@ -6391,6 +6500,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const title = (typeof input.title === 'string' && input.title.trim() !== '')
           ? input.title.trim().slice(0, 120)
           : input.questions[0]!.question.trim().slice(0, 80);
+        const nextStep = parseNextStep(input.nextStep);
         const id = ulid();
         const at = nowIso();
         if (mode === 'advisory') {
@@ -6402,9 +6512,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             `INSERT INTO approval (
                id, created_at, task_id, project_id, title, run_id, task_revision,
                questions_json, state, mode, default_answers_json, auto_proceed_at, auto_proceeded_at,
-               answers_json, answered_by, answered_via, decided_at
-             ) VALUES (?, ?, NULL, ?, ?, NULL, 0, ?, 'answered', 'advisory', ?, NULL, NULL, ?, ?, 'advisory', ?)`,
-            id, at, projectId, title, JSON.stringify(input.questions), answersJson, answersJson, ctx.actor || 'router', at,
+               answers_json, answered_by, answered_via, decided_at, next_step
+             ) VALUES (?, ?, NULL, ?, ?, NULL, 0, ?, 'answered', 'advisory', ?, NULL, NULL, ?, ?, 'advisory', ?, ?)`,
+            id, at, projectId, title, JSON.stringify(input.questions), answersJson, answersJson, ctx.actor || 'router', at, nextStep,
           );
           writeChange(db, 'approval.advisory', ctx, {}, {
             approval_id: id,
@@ -6412,6 +6522,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             title,
             mode: 'advisory',
             answers: inferredDefaults,
+            ...(nextStep ? { next_step: nextStep } : {}),
           });
           return { id, mode, auto_proceed_at: null };
         }
@@ -6428,9 +6539,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         db.run(
           `INSERT INTO approval (
              id, created_at, task_id, project_id, title, run_id, task_revision,
-             questions_json, state, mode, default_answers_json, auto_proceed_at
-           ) VALUES (?, ?, NULL, ?, ?, NULL, 0, ?, 'open', ?, ?, ?)`,
-          id, at, projectId, title, JSON.stringify(input.questions), mode, defaultAnswersJson, autoProceedAt,
+             questions_json, state, mode, default_answers_json, auto_proceed_at, next_step
+           ) VALUES (?, ?, NULL, ?, ?, NULL, 0, ?, 'open', ?, ?, ?, ?)`,
+          id, at, projectId, title, JSON.stringify(input.questions), mode, defaultAnswersJson, autoProceedAt, nextStep,
         );
         enqueueNotification(NOTICE_CHANNEL, 'approval', {
           external_id: `approval:${id}`,
@@ -6440,6 +6551,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           title,
           mode,
           ...(autoProceedAt ? { auto_proceed_at: autoProceedAt } : {}),
+          ...(nextStep ? { next_step: nextStep } : {}),
           questions: input.questions,
         });
         writeChange(db, 'approval.open', ctx, {}, {
@@ -6448,6 +6560,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           title,
           mode,
           ...(autoProceedAt ? { auto_proceed_at: autoProceedAt } : {}),
+          ...(nextStep ? { next_step: nextStep } : {}),
         });
         return { id, mode, auto_proceed_at: autoProceedAt };
       });
@@ -6494,15 +6607,17 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           if (approval.project_id !== null) {
             const title = approval.title || questions[0]?.question || '项目决策';
             const qaText = formatDecisionQa(questions, answers);
+            const nextStepLine = approval.next_step ? `\n下一步待办锚点：${approval.next_step}` : '';
             tellProjectRouter(
               approval.project_id,
               `approval_answer:${approvalId}`,
               actor,
-              `主人已拍板决策「${title}」：\n${qaText}\n请按此拍板结论继续推进。`,
+              `主人已拍板决策「${title}」：\n${qaText}${nextStepLine}\n请按此拍板结论继续推进。`,
               {
                 approval_id: approvalId,
                 title,
                 via,
+                ...(approval.next_step ? { next_step: approval.next_step } : {}),
                 qa: questions.map((q, i) => ({ question: q.question, answer: answers[i] })),
               },
             );
@@ -6638,7 +6753,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         db.run(
           `UPDATE approval
              SET answers_json = ?, answered_by = ?, answered_via = ?, decided_at = ?,
-                 prior_answers_json = ?, prior_answered_by = ?, prior_answered_via = ?
+                 prior_answers_json = ?, prior_answered_by = ?, prior_answered_via = ?,
+                 reviewed_at = ?, reviewed_by = ?
            WHERE id = ?`,
           JSON.stringify(answers),
           actor,
@@ -6647,6 +6763,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           priorAnswersJson,
           priorAnsweredBy,
           priorAnsweredVia,
+          at,
+          actor,
           approvalId,
         );
 
@@ -6706,6 +6824,32 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             previous_answers: previousAnswers,
             answers,
           },
+        );
+        return messages.getApprovalCard(approvalId)!;
+      });
+    },
+
+    reviewApproval(approvalId: string, actor: string, via: string): ApprovalCard {
+      return write((): ApprovalCard => {
+        const allowed = readSetting<Whitelist>('whitelist', {})[via];
+        if (!Array.isArray(allowed) || !allowed.includes(actor)) throw new InputError(`${actor} 无权经 ${via} 复核决策`);
+        const approval = db.get<ApprovalRow>('SELECT * FROM approval WHERE id = ?', approvalId);
+        if (!approval) throw new InputError(`决策不存在：${approvalId}`);
+        if (approval.state !== 'answered') throw new InputError('只有已敲定的决策才能标记为已复核');
+        if (approval.reviewed_at) return messages.getApprovalCard(approvalId)!;
+        const at = nowIso();
+        db.run(
+          `UPDATE approval SET reviewed_at = ?, reviewed_by = ? WHERE id = ?`,
+          at,
+          actor,
+          approvalId,
+        );
+        writeChange(
+          db,
+          'approval.review',
+          { actor },
+          approval.task_id ? { taskId: approval.task_id } : {},
+          { approval_id: approvalId, project_id: approval.project_id, via },
         );
         return messages.getApprovalCard(approvalId)!;
       });
@@ -6800,15 +6944,17 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           if (approval.project_id !== null) {
             const title = approval.title || questions[0]?.question || '项目决策';
             const qaText = formatDecisionQa(questions, answers);
+            const nextStepLine = approval.next_step ? `\n下一步待办锚点：${approval.next_step}` : '';
             tellProjectRouter(
               approval.project_id,
               `approval_auto:${approval.id}`,
               'auto',
-              `决策「${title}」等待超时，已按推荐默认项自动推进：\n${qaText}\n请按此默认结论继续推进，主人后续仍可在决策看板随时改选。`,
+              `决策「${title}」等待超时，已按推荐默认项自动推进：\n${qaText}${nextStepLine}\n请按此默认结论继续推进，主人后续仍可在决策看板随时改选。`,
               {
                 approval_id: approval.id,
                 title,
                 auto_proceeded: true,
+                ...(approval.next_step ? { next_step: approval.next_step } : {}),
                 qa: questions.map((q, i) => ({ question: q.question, answer: answers[i] })),
               },
             );

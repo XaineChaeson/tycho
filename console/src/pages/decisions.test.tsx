@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, test } from 'vitest';
 import type { Approval } from '@/lib/types';
@@ -32,6 +32,9 @@ function makeApprovals(): Approval[] {
       prior_answers: null,
       prior_answered_by: null,
       prior_answered_via: null,
+      reviewed_at: null,
+      reviewed_by: null,
+      next_step: '确认后立即派发实现者改造工作空间详情页',
       created_at: '2026-11-30T08:00:00.000Z',
     },
     {
@@ -53,6 +56,9 @@ function makeApprovals(): Approval[] {
       prior_answers: null,
       prior_answered_by: null,
       prior_answered_via: null,
+      reviewed_at: null,
+      reviewed_by: null,
+      next_step: null,
       created_at: '2026-11-30T07:50:00.000Z',
     },
     {
@@ -74,6 +80,9 @@ function makeApprovals(): Approval[] {
       prior_answers: null,
       prior_answered_by: null,
       prior_answered_via: null,
+      reviewed_at: null,
+      reviewed_by: null,
+      next_step: null,
       created_at: '2026-11-30T07:00:00.000Z',
     },
     {
@@ -95,6 +104,9 @@ function makeApprovals(): Approval[] {
       prior_answers: null,
       prior_answered_by: null,
       prior_answered_via: null,
+      reviewed_at: null,
+      reviewed_by: null,
+      next_step: null,
       created_at: '2026-11-30T07:05:00.000Z',
     },
   ];
@@ -105,10 +117,10 @@ function boardHandler(approvals: Approval[], calls: Call[]): Handler {
     if (call.path === '/api/state') return IDLE_STATE;
     if (call.path === '/api/projects') return { projects: PROJECTS };
     if (call.path === '/api/tasks?top=1') return { tasks: [], children: [] };
-    if (call.path === '/api/approvals') return { approvals };
+    if (call.path === '/api/approvals') return { approvals: [...approvals] };
     if (call.path === '/api/overview') {
       return {
-        counts: { waiting: approvals.filter((a) => a.state === 'open').length, moving: 0, ready: 0, ai_decisions_7d: 2 },
+        counts: { waiting: approvals.filter((a) => a.state === 'open').length, moving: 0, ready: 0, ai_decisions_7d: 2, ai_unreviewed: 2 },
         approvals: approvals.filter((a) => a.state === 'open'),
         recent_decisions: approvals.filter((a) => a.state === 'answered'),
         moving: [],
@@ -145,9 +157,23 @@ function boardHandler(approvals: Approval[], calls: Call[]): Handler {
           answered_by: 'console',
           answered_via: 'console',
           decided_at: '2026-11-30T08:15:00.000Z',
+          reviewed_at: '2026-11-30T08:15:00.000Z',
+          reviewed_by: 'console',
         };
       }
       return { status: 'overridden', approval: approvals.find((a) => a.id === 'dec-ai') };
+    }
+    if (call.path === '/api/approvals/dec-timeout/review' && call.method === 'POST') {
+      calls.push(call);
+      const idx = approvals.findIndex((a) => a.id === 'dec-timeout');
+      if (idx >= 0) {
+        approvals[idx] = {
+          ...approvals[idx]!,
+          reviewed_at: '2026-11-30T08:12:00.000Z',
+          reviewed_by: 'console',
+        };
+      }
+      return { status: 'reviewed', approval: approvals.find((a) => a.id === 'dec-timeout') };
     }
     if (call.path === '/api/approvals/dec-open/close' && call.method === 'POST') {
       calls.push(call);
@@ -159,31 +185,55 @@ function boardHandler(approvals: Approval[], calls: Call[]): Handler {
   };
 }
 
-test('Decision Board distinguishes AI/timeout/owner decisions, filters cleanly, and supports one-click override', async () => {
+test('Master-Detail Decision Board separates scannable index from focused detail pane, supports keyboard nav, review ack, and override', async () => {
   const user = userEvent.setup();
   const approvals = makeApprovals();
   const calls: Call[] = [];
   open('#/decisions', boardHandler(approvals, calls));
 
-  // All 4 cards render with their attribution badges.
-  const aiCard = await screen.findByRole('region', { name: '等你决定 · 团队目录权限交互' });
-  expect(aiCard).toHaveTextContent('AI 自主敲定');
-  const timeoutCard = screen.getByRole('region', { name: '等你决定 · 告警脱敏规则补测' });
-  expect(timeoutCard).toHaveTextContent('超时按推荐推进');
-  const ownerCard = screen.getByRole('region', { name: '等你决定 · 是否立即上线' });
-  expect(ownerCard).toHaveTextContent('主人拍板');
+  // Left scannable index lists all 4 decisions; right detail pane shows ONLY the focused card (never stacked).
+  const list = await screen.findByRole('listbox', { name: '决策索引列表' });
+  const rows = within(list).getAllByRole('option');
+  expect(rows).toHaveLength(4);
+  expect(rows[0]).toHaveTextContent('工作空间团队环境区块布局');
+  expect(rows[1]).toHaveTextContent('团队目录权限交互');
+  expect(rows[2]).toHaveTextContent('告警脱敏规则补测');
+  expect(rows[3]).toHaveTextContent('是否立即上线');
 
-  // Filter by "AI / 自动敲定": only AI & timeout cards remain visible.
-  await user.click(screen.getByRole('tab', { name: /AI \/ 自动敲定/ }));
-  expect(screen.getByRole('region', { name: '等你决定 · 团队目录权限交互' })).toBeInTheDocument();
-  expect(screen.getByRole('region', { name: '等你决定 · 告警脱敏规则补测' })).toBeInTheDocument();
-  expect(screen.queryByRole('region', { name: '等你决定 · 是否立即上线' })).not.toBeInTheDocument();
+  // Only the first (open) card is rendered in the detail pane, displaying its next_step anchor.
+  const openDetail = screen.getByRole('region', { name: '等你决定 · 工作空间团队环境区块布局' });
+  expect(openDetail).toHaveTextContent('拍板后将：确认后立即派发实现者改造工作空间详情页');
+  expect(screen.queryByRole('region', { name: '等你决定 · 团队目录权限交互' })).not.toBeInTheDocument();
 
-  // Override the AI decision inline to "右侧抽屉".
-  const aiCardFiltered = screen.getByRole('region', { name: '等你决定 · 团队目录权限交互' });
-  await user.click(within(aiCardFiltered).getByRole('button', { name: '修改结论' }));
-  await user.click(within(aiCardFiltered).getByRole('button', { name: '右侧抽屉' }));
-  await user.click(within(aiCardFiltered).getByRole('button', { name: '确认改选并通知负责人' }));
+  // Keyboard ArrowDown steps focus to the next row (dec-ai) cleanly.
+  await user.keyboard('{ArrowDown}');
+  const aiDetail = await screen.findByRole('region', { name: '等你决定 · 团队目录权限交互' });
+  expect(aiDetail).toHaveTextContent('AI 自主敲定');
+  expect(within(aiDetail).getByRole('button', { name: '确认无误' })).toBeInTheDocument();
+
+  // Filter to "AI 待复核": shows only the 2 unreviewed AI/timeout decisions.
+  await user.click(screen.getByRole('tab', { name: /AI 待复核/ }));
+  const unreviewedRows = within(screen.getByRole('listbox', { name: '决策索引列表' })).getAllByRole('option');
+  expect(unreviewedRows).toHaveLength(2);
+
+  // Select the timeout item and click "确认无误" → Inbox Zero clears it from AI 待复核!
+  await user.click(unreviewedRows[1]!);
+  const timeoutDetail = await screen.findByRole('region', { name: '等你决定 · 告警脱敏规则补测' });
+  await user.click(within(timeoutDetail).getByRole('button', { name: '确认无误' }));
+  expect(calls).toContainEqual({
+    path: '/api/approvals/dec-timeout/review',
+    method: 'POST',
+    body: {},
+  });
+  await waitFor(() => {
+    expect(within(screen.getByRole('listbox', { name: '决策索引列表' })).getAllByRole('option')).toHaveLength(1);
+  });
+
+  // Override the remaining AI decision inline to "右侧抽屉".
+  const remainingAi = await screen.findByRole('region', { name: '等你决定 · 团队目录权限交互' });
+  await user.click(within(remainingAi).getByRole('button', { name: '修改结论' }));
+  await user.click(within(remainingAi).getByRole('button', { name: '右侧抽屉' }));
+  await user.click(within(remainingAi).getByRole('button', { name: '确认改选并通知负责人' }));
 
   expect(calls).toContainEqual({
     path: '/api/approvals/dec-ai/override',
