@@ -1,7 +1,7 @@
 // Zero-dependency static Product Website + Stripe-style Documentation Portal generator.
 // Builds `docs-site/` directly from the canonical Markdown files in `docs/` & repo root.
 // Automatically deployed to GitHub Pages by `.github/workflows/docs-pages.yml`.
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildInteractiveDemo } from './gen-demo-bundle.ts';
@@ -58,6 +58,86 @@ const SOURCE_TO_SLUG = new Map<string, string>(
   DOC_PAGES.map((p) => [p.source.replaceAll('\\', '/'), p.slug]),
 );
 
+interface NoteSpec {
+  slug: string;
+  filename: string;
+  source: string;
+  title: string;
+  date: string;
+  versions: string;
+  tags: string[];
+  summary: string;
+  related: string[];
+  body: string;
+  minutes: number;
+}
+
+function parseFrontmatter(raw: string): { meta: Record<string, string>; body: string } {
+  const normalized = raw.replace(/\r\n/g, '\n');
+  const match = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(normalized);
+  if (!match) return { meta: {}, body: normalized };
+  const meta: Record<string, string> = {};
+  for (const line of match[1]!.split('\n')) {
+    const idx = line.indexOf(':');
+    if (idx <= 0) continue;
+    const key = line.slice(0, idx).trim();
+    const val = line.slice(idx + 1).trim().replace(/^['"]|['"]$/g, '');
+    if (key) meta[key] = val;
+  }
+  return { meta, body: match[2]!.trimStart() };
+}
+
+function parseListField(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .replace(/^\[|\]$/g, '')
+    .split(/[,，]/)
+    .map((s) => s.trim().replace(/^['"]|['"]$/g, ''))
+    .filter(Boolean);
+}
+
+function loadNotes(): NoteSpec[] {
+  const dir = join(ROOT, 'docs', 'notes');
+  if (!existsSync(dir)) return [];
+  const files = readdirSync(dir)
+    .filter((f) => f.endsWith('.md') && f.toLowerCase() !== 'readme.md')
+    .sort((a, b) => b.localeCompare(a));
+  const items: NoteSpec[] = [];
+  for (const filename of files) {
+    const source = `docs/notes/${filename}`;
+    const raw = readFileSync(join(dir, filename), 'utf8');
+    const { meta, body: rawBody } = parseFrontmatter(raw);
+    const datePrefix = /^(\d{4}-\d{2}-\d{2})-(.+)\.md$/.exec(filename);
+    const date = meta.date || datePrefix?.[1] || '';
+    const slug = (datePrefix?.[2] ?? filename.replace(/\.md$/, '')).toLowerCase();
+    const firstH1 = /^#\s+(.+)$/m.exec(rawBody);
+    const title = meta.title || firstH1?.[1]?.trim() || slug;
+    // Strip the leading H1 if it duplicates the editorial header title.
+    const body = rawBody.replace(/^#\s+.+\n+/, '');
+    const summary = meta.summary || '';
+    items.push({
+      slug,
+      filename,
+      source,
+      title,
+      date,
+      versions: meta.versions || '',
+      tags: parseListField(meta.tags),
+      summary,
+      related: parseListField(meta.related),
+      body,
+      minutes: estimateMinutes(body),
+    });
+  }
+  items.sort((a, b) => (b.date.localeCompare(a.date) || b.filename.localeCompare(a.filename)));
+  return items;
+}
+
+const NOTES: NoteSpec[] = loadNotes();
+const NOTE_SOURCE_TO_SLUG = new Map<string, string>(
+  NOTES.map((n) => [n.source.replaceAll('\\', '/'), n.slug]),
+);
+
 function escapeHtml(s: string): string {
   return s
     .replaceAll('&', '&amp;')
@@ -80,18 +160,21 @@ function slugifyHeading(text: string): string {
     .replace(/^-|-$/g, '') || 'section';
 }
 
-function resolveDocLink(href: string, currentSource: string): string {
+function resolveDocLink(href: string, currentSource: string, fromDir: 'docs' | 'notes' = 'docs'): string {
   if (/^(https?:|mailto:|#)/i.test(href)) return href;
   const [rawPath, hash] = href.split('#');
   const currentDir = dirname(join(ROOT, currentSource));
   const abs = resolve(currentDir, rawPath!);
   const rel = relative(ROOT, abs).replaceAll('\\', '/');
+  const suffix = hash ? `#${hash}` : '';
   const mappedSlug = SOURCE_TO_SLUG.get(rel);
-  if (mappedSlug) return `${mappedSlug}.html${hash ? `#${hash}` : ''}`;
-  if (rel === 'docs/README.md' || rel === 'docs/deploy.md') return 'index.html';
+  if (mappedSlug) return `${fromDir === 'notes' ? '../docs/' : ''}${mappedSlug}.html${suffix}`;
+  const mappedNote = NOTE_SOURCE_TO_SLUG.get(rel);
+  if (mappedNote) return `${fromDir === 'docs' ? '../notes/' : ''}${mappedNote}.html${suffix}`;
+  if (rel === 'docs/README.md' || rel === 'docs/deploy.md') return fromDir === 'notes' ? '../docs/index.html' : 'index.html';
   if (rel.startsWith('docs/assets/')) return `../assets/${rel.slice('docs/assets/'.length)}`;
   if (rel.startsWith('assets/')) return `../assets/${rel.slice('assets/'.length)}`;
-  return `${REPO_URL}/blob/main/${rel}${hash ? `#${hash}` : ''}`;
+  return `${REPO_URL}/blob/main/${rel}${suffix}`;
 }
 
 function highlightCode(raw: string, lang: string): string {
@@ -124,7 +207,7 @@ function highlightCode(raw: string, lang: string): string {
   }).join('\n');
 }
 
-function renderInline(text: string, currentSource: string): string {
+function renderInline(text: string, currentSource: string, fromDir: 'docs' | 'notes' = 'docs'): string {
   const codeSlots: string[] = [];
   let s = text.replace(/`([^`]+)`/g, (_m, code: string) => {
     const idx = codeSlots.length;
@@ -133,12 +216,15 @@ function renderInline(text: string, currentSource: string): string {
   });
   s = escapeHtml(s);
   s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, label: string, href: string) => {
-    const resolved = resolveDocLink(href.trim(), currentSource);
+    const resolved = resolveDocLink(href.trim(), currentSource, fromDir);
     const ext = /^https?:\/\//i.test(resolved) ? ' target="_blank" rel="noreferrer"' : '';
     return `<a href="${escapeHtml(resolved)}"${ext}>${label}</a>`;
   });
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, '$1<em>$2</em>');
+  if (fromDir === 'notes') {
+    s = s.replace(/\[(\d{1,2})\](?!\()/g, '<sup class="cite"><a href="#ref-$1">[$1]</a></sup>');
+  }
   s = s.replace(/\u0000CODE(\d+)\u0000/g, (_m, i: string) => codeSlots[Number(i)]!);
   return s;
 }
@@ -159,12 +245,13 @@ const CALLOUT_ICONS: Record<string, string> = {
   caution: '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M7.13 2.25a1 1 0 0 1 1.74 0l5.6 9.75A1 1 0 0 1 13.6 13.5H2.4a1 1 0 0 1-.87-1.5l5.6-9.75ZM7.25 6v3.5h1.5V6h-1.5Zm0 4.5V12h1.5v-1.5h-1.5Z"/></svg>',
 };
 
-function parseMarkdown(md: string, currentSource: string): { html: string; headings: Heading[]; excerpt: string } {
+function parseMarkdown(md: string, currentSource: string, fromDir: 'docs' | 'notes' = 'docs'): { html: string; headings: Heading[]; excerpt: string } {
   const lines = md.replace(/\r\n/g, '\n').replace(/^<!--[\s\S]*?-->\s*/gm, '').split('\n');
   const out: string[] = [];
   const headings: Heading[] = [];
   const usedIds = new Map<string, number>();
   let excerpt = '';
+  let inReferences = false;
   let i = 0;
 
   const uniqueId = (raw: string): string => {
@@ -184,7 +271,7 @@ function parseMarkdown(md: string, currentSource: string): { html: string; headi
     // Standard Markdown image ![alt](src)
     const mdImg = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(trimmed);
     if (mdImg) {
-      const src = resolveDocLink(mdImg[2]!.trim(), currentSource);
+      const src = resolveDocLink(mdImg[2]!.trim(), currentSource, fromDir);
       out.push(`<p class="doc-fig"><img src="${escapeHtml(src)}" alt="${escapeHtml(mdImg[1]!)}" /></p>`);
       i++;
       continue;
@@ -192,7 +279,7 @@ function parseMarkdown(md: string, currentSource: string): { html: string; headi
 
     // Raw HTML image paragraph / details pass-through (multi-line safe, rewriting asset paths)
     if (trimmed.startsWith('<p align="center">') || trimmed.startsWith('<img ') || trimmed === '</p>' || trimmed.startsWith('<details') || trimmed.startsWith('</details>') || trimmed.startsWith('<summary>')) {
-      const rewritten = line.replace(/src="([^"]+)"/g, (_m, src: string) => `src="${escapeHtml(resolveDocLink(src, currentSource))}"`);
+      const rewritten = line.replace(/src="([^"]+)"/g, (_m, src: string) => `src="${escapeHtml(resolveDocLink(src, currentSource, fromDir))}"`);
       out.push(rewritten);
       i++;
       continue;
@@ -221,8 +308,9 @@ function parseMarkdown(md: string, currentSource: string): { html: string; headi
       const rawTitle = hm[2]!.trim();
       const id = uniqueId(rawTitle);
       const plainTitle = rawTitle.replace(/`([^`]+)`/g, '$1').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+      if (level === 2) inReferences = /^(参考文献|References)/i.test(plainTitle);
       if (level === 2 || level === 3) headings.push({ level, id, text: plainTitle });
-      out.push(`<h${level} id="${id}">${renderInline(rawTitle, currentSource)}</h${level}>`);
+      out.push(`<h${level} id="${id}">${renderInline(rawTitle, currentSource, fromDir)}</h${level}>`);
       i++;
       continue;
     }
@@ -237,10 +325,10 @@ function parseMarkdown(md: string, currentSource: string): { html: string; headi
       const alertMatch = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$/.exec(first);
       if (alertMatch) {
         const kind = alertMatch[1]!.toLowerCase();
-        const body = qLines.slice(1).map((l) => `<p>${renderInline(l, currentSource)}</p>`).join('');
+        const body = qLines.slice(1).map((l) => `<p>${renderInline(l, currentSource, fromDir)}</p>`).join('');
         out.push(`<div class="callout callout-${kind}"><div class="callout-title mono">${CALLOUT_ICONS[kind] ?? ''}${alertMatch[1]}</div>${body}</div>`);
       } else {
-        out.push(`<blockquote>${qLines.map((l) => `<p>${renderInline(l, currentSource)}</p>`).join('')}</blockquote>`);
+        out.push(`<blockquote>${qLines.map((l) => `<p>${renderInline(l, currentSource, fromDir)}</p>`).join('')}</blockquote>`);
       }
       continue;
     }
@@ -255,23 +343,57 @@ function parseMarkdown(md: string, currentSource: string): { html: string; headi
         i++;
       }
       out.push(
-        `<div class="table-scroll"><table><thead><tr>${headers.map((h) => `<th>${renderInline(h, currentSource)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${renderInline(c, currentSource)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`,
+        `<div class="table-scroll"><table><thead><tr>${headers.map((h) => `<th scope="col">${renderInline(h, currentSource, fromDir)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${renderInline(c, currentSource, fromDir)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`,
       );
       continue;
     }
 
     if (/^[-*]\s+/.test(trimmed) || /^\d+\.\s+/.test(trimmed)) {
       const ordered = /^\d+\.\s+/.test(trimmed);
+      const baseIndent = /^(\s*)/.exec(line)![1]!.length;
+      const startMatch = ordered ? /^\s*(\d+)\.\s+/.exec(line) : null;
+      const startNum = startMatch ? Number(startMatch[1]) : 1;
       const tag = ordered ? 'ol' : 'ul';
       const items: string[] = [];
       while (i < lines.length) {
         const l = lines[i]!;
-        const m = ordered ? /^\s*\d+\.\s+(.+)$/.exec(l) : /^\s*[-*]\s+(.+)$/.exec(l);
-        if (!m) break;
-        items.push(`<li>${renderInline(m[1]!, currentSource)}</li>`);
+        const m = ordered ? /^(\s*)\d+\.\s+(.+)$/.exec(l) : /^(\s*)[-*]\s+(.+)$/.exec(l);
+        if (!m || m[1]!.length > baseIndent) break;
+        const itemIndent = m[1]!.length;
+        const itemParts = [renderInline(m[2]!, currentSource, fromDir)];
         i++;
+        const subItems: string[] = [];
+        while (i < lines.length) {
+          const sub = /^(\s*)[-*]\s+(.+)$/.exec(lines[i]!);
+          if (!sub || sub[1]!.length <= itemIndent) break;
+          subItems.push(`<li>${renderInline(sub[2]!, currentSource, fromDir)}</li>`);
+          i++;
+        }
+        if (subItems.length > 0) itemParts.push(`<ul>${subItems.join('')}</ul>`);
+        const refNum = startNum + items.length;
+        const liOpen = (ordered && inReferences && fromDir === 'notes') ? `<li id="ref-${refNum}">` : '<li>';
+        items.push(`${liOpen}${itemParts.join('')}</li>`);
+        // Allow a single blank line between loose list items belonging to the same list.
+        if (i < lines.length && lines[i]!.trim() === '') {
+          let peek = i + 1;
+          while (peek < lines.length && lines[peek]!.trim() === '') peek++;
+          if (peek < lines.length) {
+            const nextM = ordered ? /^(\s*)\d+\.\s+/.exec(lines[peek]!) : /^(\s*)[-*]\s+/.exec(lines[peek]!);
+            if (nextM && nextM[1]!.length <= baseIndent) {
+              i = peek;
+            }
+          }
+        }
       }
-      out.push(`<${tag}>${items.join('')}</${tag}>`);
+      if (items.length === 0) {
+        i++;
+      } else {
+        const refClass = (ordered && inReferences && fromDir === 'notes') ? ' class="ref-list"' : '';
+        const openTag = ordered
+          ? `<ol${refClass}${startNum > 1 ? ` start="${startNum}"` : ''}>`
+          : `<${tag}>`;
+        out.push(`${openTag}${items.join('')}</${tag}>`);
+      }
       continue;
     }
 
@@ -286,7 +408,7 @@ function parseMarkdown(md: string, currentSource: string): { html: string; headi
     }
     const text = pLines.join(' ');
     if (!excerpt && text.length > 20) excerpt = text.replace(/`([^`]+)`/g, '$1').replace(/\*\*/g, '').slice(0, 180);
-    out.push(`<p>${renderInline(text, currentSource)}</p>`);
+    out.push(`<p>${renderInline(text, currentSource, fromDir)}</p>`);
   }
 
   return { html: out.join('\n'), headings, excerpt };
@@ -478,7 +600,7 @@ dialog.s-dialog::backdrop {
 }
 `;
 
-function renderSharedScript(searchIndexUrl: string, docPrefix: string): string {
+function renderSharedScript(searchIndexUrl: string, rootPrefix: string): string {
   return `
 const metaCS = document.querySelector('meta[name="color-scheme"]');
 const osDarkMQ = window.matchMedia('(prefers-color-scheme: dark)');
@@ -557,7 +679,7 @@ function renderSearch(q) {
     return esc(raw);
   };
   sRes.innerHTML = hits.length
-    ? hits.map((h, idx) => '<a href="${docPrefix}' + h.slug + '.html" class="' + (idx === 0 ? 'sel' : '') + '"><div class="s-res-top"><strong>' + esc(h.title) + '</strong><span class="s-res-g">' + esc(h.group) + '</span></div><small>' + snippetOf(h) + '</small></a>').join('')
+    ? hits.map((h, idx) => '<a href="${rootPrefix}' + (h.href || ('docs/' + h.slug + '.html')) + '" class="' + (idx === 0 ? 'sel' : '') + '"><div class="s-res-top"><strong>' + esc(h.title) + '</strong><span class="s-res-g">' + esc(h.group) + '</span></div><small>' + snippetOf(h) + '</small></a>').join('')
     : '<div style="padding:18px;text-align:center;font-size:13px;color:var(--muted)">没有匹配项 · No results</div>';
 }
 
@@ -994,6 +1116,7 @@ footer {
       <a href="#fleet" data-i18n="nav_flt">多机与部署</a>
       <a href="#deep-specs" data-i18n="nav_deep">12 项核心设计</a>
       <a href="docs/index.html" data-i18n="nav_docs">文档中心</a>
+      <a href="notes/index.html" data-i18n="nav_notes">演进思考</a>
     </nav>
     <div class="nav-r">
       <button class="btn" data-open-search type="button" aria-label="Search docs"><span data-i18n="nav_search">搜索</span> <span class="kbd">Ctrl K</span></button>
@@ -1515,8 +1638,8 @@ const SIM_DATA = {
   ],
 };
 const TXT = {
-  zh: { nav_demo:'在线 Demo', nav_evo:'知识与领域 Wiki', nav_acc:'调度与额度', nav_flt:'多机与部署', nav_deep:'12 项核心设计', nav_docs:'文档中心', nav_search:'搜索', h1:'把你手头的原生 AI CLI，编排成一支工程团队。', lead:'直接调度你已订阅的 Claude Code、Codex、Gemini 与 dsh —— 一本零依赖 SQLite 账本，统筹多机算力、剩余额度路由、GitHub 领域 Wiki 与每一端设备。', cta_start:'5 分钟开始使用', cta_demo:'全屏体验真实工作台 ↗', cta_docs:'探索文档中心 ›', live_badge:'真实前端实时运行 · 可直接点击派活、审批、浏览领域 Wiki', live_full:'全屏 ↗', v_tr:'工作泳道图', v_hud:'45° PCB 蓝图', v_con:'项目对话与派活', v_wk:'领域 Wiki', v_kn:'知识自进化', v_mc:'多机算力', v_tr2:'触发器时间轴', ev_k:'四层知识体系 · GITHUB 领域 WIKI · 零配置 MCP', ev_h:'分层沉淀知识，而非一锅全局记忆。', ev_p:'个人 Dotfiles 留在外部、短规则进账本 FTS5、长生命周期架构放进 Host 托管的私有 GitHub 领域 Wiki、跨项目共享走定版只读契约 —— 每轮执行自动挂载零配置 MCP，且内置 6h 零 Token 巡检与人类锁定保护。', ev1_t:'账本规则 · 独立把关与 FTS5', ev1_p:'规则前置过滤拒绝噪声错误，跨执行器独立把关绝不自审；内置中英混合 SQLite FTS5 + 检索别名与便携 JSONL 导入导出。', ev2_t:'GitHub 领域 Wiki · 前缀隔离', ev2_p:'Host 唯一事实源拉取并按冻结提交索引（排除 raw/）；两级可见性 + 目录前缀并集隔离，硬保护 ## My Notes 人类锁定区。', ev3_t:'零配置每轮 MCP · 6h 定期巡检', ev3_p:'Claude / Codex 轮次自动挂载本轮专属 MCP（完结即回收）；Host 每 6 小时零 Token 巡检断链、过期复核与规则冲突，外部支持 Streamable HTTP。', ev4_t:'跨项目契约 · SKILL.md 镜像', ev4_p:'跨项目单跳冻结 SHA-256 只读引用、任务上下游交付契约（带合并唤醒防雪崩），并全网增量镜像标准 SKILL.md 目录。', ev_try_wiki:'在交互式工作台浏览领域 Wiki 阅读器 ›', ev_try:'体验「等你点头」知识提案审批 ›', ev_doc:'阅读四层知识与 Wiki 完整指南 ›', a2_k:'原生执行器 · 统一账号池', a2_h:'你的订阅，全功率释放。', a2_p:'无需改换按量 API Key，不丢原有的 MCP、钩子与 Git 凭据。全站统一剩余百分比口径，把不同厂商与多份订阅编入三档路由，额度耗尽前自动优雅切号。', a2_l1:'原生 CLI 透传', a2_l2:'统一剩余额度遥测', a2_r2:'5h / 7d 统一剩余口径 · P1→P2 路由切号', a2_l3:'私有计费探针插件', a2_more:'深入了解账号池与三档路由 ›', sim_dec:'决策档', sim_exe:'执行档', sim_ope:'操作档', a3_k:'零入站 SSH · 4 种部署拓扑', a3_h:'一台主机，调度每一台机器。', a3_p:'无论算力在公司内网工作站、家里 Windows 主机还是 MacBook，节点通过出站长连主动接入；主机可常驻公网云服务器 VPS，也可以留在内网经 WSS :443 隧道对外提供服务。', t_vps:'公网云服务器 VPS', t_loc:'本机 90 秒试用', t_mesh:'Tailscale / 局域网', t_tun:'NAT 反向隧道 WSS :443', d_more:'查看完整 4 种拓扑部署指南 ›', a4_k:'多端原生体验 · 开放协作生态', a4_h:'不在电脑前，依然尽在掌控。', a4_p:'3.6 MB 桌面壳与手机独立 PWA 让你随时一键审批交付；内置企微、微信、飞书与开放签名协议，让团队在熟悉的聊天群里直接驱动项目闭环。', im_tab_wecom:'企业微信群', im_tab_wechat:'个人微信', im_tab_feishu:'飞书研发群', im_sim_badge:'● 交互模拟联动 · 切换通道或点击下方场景', im_ctrl_title:'Tycho Host 控制面实时联动', im_h:'随意接入任何 IM 平台', im_p:'开箱内置企微长连接与个人微信 iLink，附飞书桥接参考实现；任何平台均可通过 tycho-v1 双向 HMAC 协议在 10 分钟内接入，支持群快慢分流且绝不泄露私有控制台。', im_a:'阅读开放 IM 双向协议 ›', tr_h:'3 类插件级事件触发器', tr_p:'不止被动响应指令：用显式 IANA 时区 Cron 定时巡检，用 SQLite 事务内生命周期事件自动串联审阅与发布，或接入 GitHub / 自定义签名 Webhook 并自动播报绑定群聊。', tr_a:'阅读 IM 与触发器指南 ›', a5_k:'不止一句口号 · 12 项硬核工程设计', a5_h:'深入细节，每一处都经得起 24×7 托付。', a5_p:'除了直观的工作台与泳道图，Tycho 在账本一致性、领域 Wiki 治理、增量续跑、跨机升级与安全边界上做了完整的工程落地。', dc1_t:'工作泳道图与 45° PCB 派发蓝图', dc1_p:'基于 ELK 布局引擎实时渲染多任务依赖、执行脉搏与跨机状态波次，在列表、蓝图、泳道三种视图间无缝切换，点击任意节点即开分栏线程。', dc2_t:'项目分组排序 × 自由职能编排', dc2_p:'新项目自动置顶并支持同组拖拽排序、置顶与单分类分组；预置实现、验证、审阅、协调四大职能，支持独立总控模型与一键强停清理。', dc3_t:'原生线程增量续跑与插话', dc3_p:'在分栏右侧随时向运行中的任务追加后续指令或插话，自动续接 Codex / Claude 原会话上下文执行，拒绝每次追问从头浪费 Token。', dc4_t:'交付报告、跨项目契约与自动清理', dc4_p:'任务沉淀完整报告与 Git Diff，支持跨项目定版只读引用与任务上下游交付契约；一键验收合并或打回返工，归档自动清理多机副本。', dc5_t:'GitHub 领域 Wiki、定期巡检与人类锁定', dc5_p:'Host 单一事实源拉取并按冻结提交索引私有 Wiki，支持两级目录前缀隔离、每 6 小时零 Token 巡检、CAS 乐观锁与 ## My Notes 硬保护。', dc6_t:'零依赖单账本 + Watchdog 崩溃对账', dc6_p:'纯 Node 24 + node:sqlite 零外部依赖；先记意图再派发，唯一约束锁死单活跃轮次；内置跨平台进程实查（procinfo）与重启对账回放。', dc7_t:'每轮零配置 MCP 与无头设备码登录', dc7_p:'Claude / Codex 轮次自动挂载本轮专属 Knowledge MCP（完结即吊销），外部支持 Streamable HTTP；远端无桌面 GPU 机可网页设备码直接登录。', dc8_t:'主机一键升级 + 节点与 CLI 自升级', dc8_p:'主机定期检查 GitHub 稳定版，控制台支持安全一键备份升级与健康回滚；远程 Node 自动 SHA256 追随升级，CLI 空闲窗口自动升级。', dc9_t:'群上下文环形缓冲与播报群组', dc9_p:'企微/微信/飞书群绑定内置最近消息环形缓冲与图片附件拉取，触发器与 Webhook 执行结果可自动播报回指定研发群，同时严禁泄露控制台会话。', dc10_t:'统一剩余额度口径与全局用量账本', dc10_p:'全站进度条与浮窗统一展示剩余百分比（5h / 7d / 私有网关），彻底消除已用与剩余混读；精确统计各账号、项目与机器的历史 Token 成本。', dc11_t:'9 套内置皮肤与热插拔 JSON 主题', dc11_p:'内置测控星盘（HUD）、星仪暗夜（Linear）、信号橙工坊、极光玻璃、合成器、燕麦书房、琥珀暗房、苏黎世墨印、天仪经典 9 套精调皮肤（在上方 Demo 左下角即可实时切换），并支持 themes/ 目录 JSON 主题热加载。', dc12_t:'属主 ACL 密钥、自动备份与一键体检', dc12_p:'凭据落盘自动收紧 POSIX 0600 / Windows icacls；内置定时备份与保留策略、HTTP 500 脱敏追踪码与 tycho doctor 全链路自检。', appx_t:'技术契约速览', q1_t:'为什么不做云端 SaaS，而是零依赖单账本自托管？', q1_p:'代码库、CLI 登录凭据与项目知识留在你自己的机器与 OS 用户隔离边界内。先记意图再派发，单活跃轮次由 SQLite 唯一索引约束，崩溃重启后如实核对机器现场。', q1_a:'阅读核心架构与安全边界 ›', q2_t:'如何把我们团队私有的计费网关或内部 IM 接进来？', q2_p:'无需 Fork 主仓库：私有计费把脚本放进 ~/.tycho/quota-probes/ 按 stdin/stdout JSON 契约输出额度；内部 IM 实现 2 个 HMAC-SHA256 接口即可双向闭环。', q2_a:'查看插件开发规范 ›', q3_t:'需要预装 Node.js 24、root 权限或 Docker 吗？', q3_p:'都不需要。一键安装脚本仅以日常普通用户运行；若本机缺少 Node >= 24.3.0，会自动隔离准备一份仅归 Tycho 使用的私有运行时。', q3_a:'查看 5 分钟快速上手 ›', cl_h:'带上你的原生 CLI，立即开始。', cl_p:'90 秒本机跑通，5 分钟部署公网 24×7 控制面。${DOC_PAGES.length} 篇工程文档与全量 ${SETTINGS_COUNT} 项配置参考已就绪。', cl_b1:'进入文档中心', cl_b2:'下载桌面端 (${DESKTOP_TAG})', cl_b3:'全部 Releases ›' },
-  en: { nav_demo:'Live Demo', nav_evo:'Knowledge & Wiki', nav_acc:'Accounts', nav_flt:'Fleet & Deploy', nav_deep:'12 Engineering Designs', nav_docs:'Docs', nav_search:'Search', h1:'Turn your native AI CLIs into one engineering team.', lead:'Orchestrate your existing Claude Code, Codex, Gemini, and dsh subscriptions across every machine, remaining-quota tier, GitHub Domain LLM Wiki, and device.', cta_start:'Get Started in 5 Min', cta_demo:'Open Full-Screen Live Demo ↗', cta_docs:'Explore Docs Portal ›', live_badge:'Real Console Live in Browser · Click, Dispatch, Approve & Explore Domain Wiki', live_full:'Fullscreen ↗', v_tr:'Swimlane DAG', v_hud:'45° PCB Blueprint', v_con:'Project Router', v_wk:'Domain Wiki', v_kn:'Knowledge Evolution', v_mc:'Machines Fleet', v_tr2:'Triggers Timeline', ev_k:'4-LAYER KNOWLEDGE · GITHUB DOMAIN WIKI · ZERO-CONFIG MCP', ev_h:'Layered institutional memory, never global prompt soup.', ev_p:'Keep personal dotfiles external, govern short rules via native SQLite FTS5, sync long-lived architecture in a Host-managed GitHub Domain Wiki, and pin cross-project contracts — delivered via zero-config per-run MCP with 6h zero-token patrols and human-locked protection.', ev1_t:'L1 Guardrails, Gates & FTS5', ev1_p:'Rule-first pre-filters drop synthetic error noise and enforce cross-executor review gates; native CJK/Latin SQLite FTS5 + aliases + portable JSONL.', ev2_t:'L2 GitHub Domain Wiki & Prefixes', ev2_p:'Host pulls, indexes commit-pinned snapshots (excluding raw/), enforces two-level visibility + path_prefixes union, and protects ## My Notes locks.', ev3_t:'Zero-Config MCP & 6h Host Patrol', ev3_p:'Claude & Codex runs auto-mount an ephemeral project-scoped MCP (revoked on finish); Host runs zero-token 6h health patrols and Streamable HTTP MCP.', ev4_t:'L3 Contracts & SKILL.md Mirror', ev4_p:'Single-hop SHA-256 cross-project refs, versioned producer→consumer task contracts with coalesced wakeups, plus incremental fleet SKILL.md mirroring.', ev_try_wiki:'Explore the Editorial Domain Wiki Reader in Live Demo ›', ev_try:'Approve a live Knowledge Proposal in Live Demo ›', ev_doc:'Read the 4-Layer Knowledge & Wiki Guide ›', a2_k:'BYOS NATIVE CLIS · UNIFIED ACCOUNTS', a2_h:'Every subscription, at full power.', a2_p:'No forced API-key migration, no lost MCPs or Git hooks. Unified remaining-percentage telemetry across every tier and provider with route-aware automatic failover.', a2_l1:'100% Native CLI Passthrough', a2_l2:'Unified Remaining Telemetry', a2_r2:'5h / 7d remaining quota · route-aware P1→P2', a2_l3:'Private Billing Plugins', a2_more:'Read Accounts & 3-Tier Guide ›', sim_dec:'Decide', sim_exe:'Execute', sim_ope:'Operate', a3_k:'ZERO INBOUND SSH · 4 TOPOLOGIES', a3_h:'One control plane, every machine.', a3_p:'Keep workstations behind corporate or home NAT with zero open ports. Nodes dial out over HTTPS or proxy-safe WSS :443 to your public VPS or private Host.', t_vps:'Public Cloud VPS', t_loc:'Localhost (90s)', t_mesh:'Tailscale / LAN', t_tun:'NAT Tunnel WSS :443', d_more:'Read Full 4-Topology Guide ›', a4_k:'EVERYWHERE CLIENTS · OPEN INTEGRATIONS', a4_h:'Stay in command, away from your desk.', a4_p:'Approve work from a 3.6 MB desktop shell or standalone mobile PWA — or drive projects straight from WeCom, WeChat, Feishu, or any custom IM.', im_tab_wecom:'WeCom Group', im_tab_wechat:'Personal WeChat', im_tab_feishu:'Feishu Group', im_sim_badge:'● Interactive Bridge · Switch channels or trigger scenarios', im_ctrl_title:'Tycho Host Control Plane Bridge', im_h:'Plug in any IM platform', im_p:'Built-in WeCom WS, Personal WeChat iLink, and Feishu bridge; connect Slack, Discord, or internal chat in 10 minutes via signed tycho-v1 HMAC with zero console leaks.', im_a:'Read Open IM Protocol ›', tr_h:'Three plugin-grade trigger families', tr_p:'Schedule IANA-timezone Cron jobs, chain atomic SQLite lifecycle events (ready / accepted / merged), or verify GitHub & custom webhooks with group broadcast.', tr_a:'Read Channels & Triggers Guide ›', a5_k:'BEYOND THE PUNCHLINE · 12 ENGINEERING DESIGNS', a5_h:'Built with depth you can trust 24×7.', a5_p:'Beneath the clean interface sits a complete engineering architecture for durability, Domain Wiki governance, resumable threads, fleet upgrades, and strict boundaries.', dc1_t:'Swimlane DAG & 45° PCB Blueprint', dc1_p:'ELK-powered live task graphs visualize parallel execution waves, dependencies, and worker routing across List, Blueprint, and Swimlane views.', dc2_t:'Project Order, Pinning & Roles', dc2_p:'Newest projects appear on top with in-group drag reorder, pinning, categories, per-project routers, custom roles, and instant force-stop deletion.', dc3_t:'Native Thread Delta Resume & Interject', dc3_p:'Queue follow-up instructions directly onto active Codex / Claude threads to resume native sessions without re-sending entire repo context.', dc4_t:'Reports, Cross-Project Contracts & Cleanup', dc4_p:'Settle runs with structured reports and diffs, pin cross-project read-only refs and producer→consumer contracts, and auto-clean workspaces on archive.', dc5_t:'GitHub Domain Wiki, Patrol & Human Locks', dc5_p:'Host-managed single source of truth with commit-pinned snapshots, prefix visibility isolation, 6h zero-token patrols, CAS checks, and ## My Notes locks.', dc6_t:'Zero-Dep SQLite Ledger + Watchdog', dc6_p:'Pure Node 24 + node:sqlite; persist intent first, lock one active round per task, and reconcile real OS processes (procinfo) after restarts.', dc7_t:'Zero-Config Per-Run MCP & Remote OAuth', dc7_p:'Auto-injects ephemeral project-scoped Knowledge MCP into Claude & Codex runs, exposes Streamable HTTP MCP, and supports headless device-code login.', dc8_t:'Host One-Click, Node & CLI Updaters', dc8_p:'Host checks GitHub stable releases for safe backup-and-upgrade from Console; remote Nodes auto-follow with SHA256 verification and CLIs upgrade when idle.', dc9_t:'IM Group Context Ring Buffer & Broadcast', dc9_p:'Bound WeCom/WeChat/Feishu groups retain recent context and media attachments, broadcast trigger outcomes, and keep private console sessions isolated.', dc10_t:'Remaining-Quota & Global Usage Ledger', dc10_p:'Unified remaining-percentage bars eliminate used-vs-remaining confusion across 5h/7d windows while tracking exact token & round costs per account and project.', dc11_t:'9 Built-In Skins + Hot-Reload JSON Themes', dc11_p:'Switch live among 9 finely tuned skins (HUD, Linear, Tactile, Aurora Glass, Field, Paper, Quant, Swiss, Classic) right in the Demo footer, or drop custom JSON themes into <dataDir>/themes/.', dc12_t:'Owner-Only ACLs, Backups & Doctor', dc12_p:'Strict POSIX 0600 / Windows icacls secret files, scheduled ledger backups & retention policies, masked HTTP 500 IDs, and tycho doctor diagnostics.', appx_t:'ENGINEERING FAQ', q1_t:'Why a self-hosted SQLite ledger instead of a cloud wrapper?', q1_p:'Your repos, CLI logins, and project knowledge stay inside your own OS user boundary. Intent is persisted first, one active round per task is enforced by SQLite uniqueness, and restarts reconcile reality.', q1_a:'Read Architecture & Security ›', q2_t:'How do I plug in our private billing gateway or custom IM?', q2_p:'No fork needed: drop a script into ~/.tycho/quota-probes/ emitting standard JSON windows, or implement two HMAC-SHA256 endpoints for any chat platform.', q2_a:'Read Plugin Contracts ›', q3_t:'Do I need Node.js 24, root access, or Docker?', q3_p:'None of them. The installer runs as your normal user and provisions an isolated Node 24 runtime for Tycho automatically if needed.', q3_a:'Read 5-Minute Quickstart ›', cl_h:'Bring your CLIs. Own your control plane.', cl_p:'90 seconds locally, 5 minutes on your public VPS. ${DOC_PAGES.length} engineering guides and ${SETTINGS_COUNT} auto-generated settings await.', cl_b1:'Open Docs Portal', cl_b2:'Download Desktop (${DESKTOP_TAG})', cl_b3:'All Releases ›' },
+  zh: { nav_demo:'在线 Demo', nav_evo:'知识与领域 Wiki', nav_acc:'调度与额度', nav_flt:'多机与部署', nav_deep:'12 项核心设计', nav_docs:'文档中心', nav_notes:'演进思考', nav_search:'搜索', h1:'把你手头的原生 AI CLI，编排成一支工程团队。', lead:'直接调度你已订阅的 Claude Code、Codex、Gemini 与 dsh —— 一本零依赖 SQLite 账本，统筹多机算力、剩余额度路由、GitHub 领域 Wiki 与每一端设备。', cta_start:'5 分钟开始使用', cta_demo:'全屏体验真实工作台 ↗', cta_docs:'探索文档中心 ›', live_badge:'真实前端实时运行 · 可直接点击派活、审批、浏览领域 Wiki', live_full:'全屏 ↗', v_tr:'工作泳道图', v_hud:'45° PCB 蓝图', v_con:'项目对话与派活', v_wk:'领域 Wiki', v_kn:'知识自进化', v_mc:'多机算力', v_tr2:'触发器时间轴', ev_k:'四层知识体系 · GITHUB 领域 WIKI · 零配置 MCP', ev_h:'分层沉淀知识，而非一锅全局记忆。', ev_p:'个人 Dotfiles 留在外部、短规则进账本 FTS5、长生命周期架构放进 Host 托管的私有 GitHub 领域 Wiki、跨项目共享走定版只读契约 —— 每轮执行自动挂载零配置 MCP，且内置 6h 零 Token 巡检与人类锁定保护。', ev1_t:'账本规则 · 独立把关与 FTS5', ev1_p:'规则前置过滤拒绝噪声错误，跨执行器独立把关绝不自审；内置中英混合 SQLite FTS5 + 检索别名与便携 JSONL 导入导出。', ev2_t:'GitHub 领域 Wiki · 前缀隔离', ev2_p:'Host 唯一事实源拉取并按冻结提交索引（排除 raw/）；两级可见性 + 目录前缀并集隔离，硬保护 ## My Notes 人类锁定区。', ev3_t:'零配置每轮 MCP · 6h 定期巡检', ev3_p:'Claude / Codex 轮次自动挂载本轮专属 MCP（完结即回收）；Host 每 6 小时零 Token 巡检断链、过期复核与规则冲突，外部支持 Streamable HTTP。', ev4_t:'跨项目契约 · SKILL.md 镜像', ev4_p:'跨项目单跳冻结 SHA-256 只读引用、任务上下游交付契约（带合并唤醒防雪崩），并全网增量镜像标准 SKILL.md 目录。', ev_try_wiki:'在交互式工作台浏览领域 Wiki 阅读器 ›', ev_try:'体验「等你点头」知识提案审批 ›', ev_doc:'阅读四层知识与 Wiki 完整指南 ›', a2_k:'原生执行器 · 统一账号池', a2_h:'你的订阅，全功率释放。', a2_p:'无需改换按量 API Key，不丢原有的 MCP、钩子与 Git 凭据。全站统一剩余百分比口径，把不同厂商与多份订阅编入三档路由，额度耗尽前自动优雅切号。', a2_l1:'原生 CLI 透传', a2_l2:'统一剩余额度遥测', a2_r2:'5h / 7d 统一剩余口径 · P1→P2 路由切号', a2_l3:'私有计费探针插件', a2_more:'深入了解账号池与三档路由 ›', sim_dec:'决策档', sim_exe:'执行档', sim_ope:'操作档', a3_k:'零入站 SSH · 4 种部署拓扑', a3_h:'一台主机，调度每一台机器。', a3_p:'无论算力在公司内网工作站、家里 Windows 主机还是 MacBook，节点通过出站长连主动接入；主机可常驻公网云服务器 VPS，也可以留在内网经 WSS :443 隧道对外提供服务。', t_vps:'公网云服务器 VPS', t_loc:'本机 90 秒试用', t_mesh:'Tailscale / 局域网', t_tun:'NAT 反向隧道 WSS :443', d_more:'查看完整 4 种拓扑部署指南 ›', a4_k:'多端原生体验 · 开放协作生态', a4_h:'不在电脑前，依然尽在掌控。', a4_p:'3.6 MB 桌面壳与手机独立 PWA 让你随时一键审批交付；内置企微、微信、飞书与开放签名协议，让团队在熟悉的聊天群里直接驱动项目闭环。', im_tab_wecom:'企业微信群', im_tab_wechat:'个人微信', im_tab_feishu:'飞书研发群', im_sim_badge:'● 交互模拟联动 · 切换通道或点击下方场景', im_ctrl_title:'Tycho Host 控制面实时联动', im_h:'随意接入任何 IM 平台', im_p:'开箱内置企微长连接与个人微信 iLink，附飞书桥接参考实现；任何平台均可通过 tycho-v1 双向 HMAC 协议在 10 分钟内接入，支持群快慢分流且绝不泄露私有控制台。', im_a:'阅读开放 IM 双向协议 ›', tr_h:'3 类插件级事件触发器', tr_p:'不止被动响应指令：用显式 IANA 时区 Cron 定时巡检，用 SQLite 事务内生命周期事件自动串联审阅与发布，或接入 GitHub / 自定义签名 Webhook 并自动播报绑定群聊。', tr_a:'阅读 IM 与触发器指南 ›', a5_k:'不止一句口号 · 12 项硬核工程设计', a5_h:'深入细节，每一处都经得起 24×7 托付。', a5_p:'除了直观的工作台与泳道图，Tycho 在账本一致性、领域 Wiki 治理、增量续跑、跨机升级与安全边界上做了完整的工程落地。', dc1_t:'工作泳道图与 45° PCB 派发蓝图', dc1_p:'基于 ELK 布局引擎实时渲染多任务依赖、执行脉搏与跨机状态波次，在列表、蓝图、泳道三种视图间无缝切换，点击任意节点即开分栏线程。', dc2_t:'项目分组排序 × 自由职能编排', dc2_p:'新项目自动置顶并支持同组拖拽排序、置顶与单分类分组；预置实现、验证、审阅、协调四大职能，支持独立总控模型与一键强停清理。', dc3_t:'原生线程增量续跑与插话', dc3_p:'在分栏右侧随时向运行中的任务追加后续指令或插话，自动续接 Codex / Claude 原会话上下文执行，拒绝每次追问从头浪费 Token。', dc4_t:'交付报告、跨项目契约与自动清理', dc4_p:'任务沉淀完整报告与 Git Diff，支持跨项目定版只读引用与任务上下游交付契约；一键验收合并或打回返工，归档自动清理多机副本。', dc5_t:'GitHub 领域 Wiki、定期巡检与人类锁定', dc5_p:'Host 单一事实源拉取并按冻结提交索引私有 Wiki，支持两级目录前缀隔离、每 6 小时零 Token 巡检、CAS 乐观锁与 ## My Notes 硬保护。', dc6_t:'零依赖单账本 + Watchdog 崩溃对账', dc6_p:'纯 Node 24 + node:sqlite 零外部依赖；先记意图再派发，唯一约束锁死单活跃轮次；内置跨平台进程实查（procinfo）与重启对账回放。', dc7_t:'每轮零配置 MCP 与无头设备码登录', dc7_p:'Claude / Codex 轮次自动挂载本轮专属 Knowledge MCP（完结即吊销），外部支持 Streamable HTTP；远端无桌面 GPU 机可网页设备码直接登录。', dc8_t:'主机一键升级 + 节点与 CLI 自升级', dc8_p:'主机定期检查 GitHub 稳定版，控制台支持安全一键备份升级与健康回滚；远程 Node 自动 SHA256 追随升级，CLI 空闲窗口自动升级。', dc9_t:'群上下文环形缓冲与播报群组', dc9_p:'企微/微信/飞书群绑定内置最近消息环形缓冲与图片附件拉取，触发器与 Webhook 执行结果可自动播报回指定研发群，同时严禁泄露控制台会话。', dc10_t:'统一剩余额度口径与全局用量账本', dc10_p:'全站进度条与浮窗统一展示剩余百分比（5h / 7d / 私有网关），彻底消除已用与剩余混读；精确统计各账号、项目与机器的历史 Token 成本。', dc11_t:'9 套内置皮肤与热插拔 JSON 主题', dc11_p:'内置测控星盘（HUD）、星仪暗夜（Linear）、信号橙工坊、极光玻璃、合成器、燕麦书房、琥珀暗房、苏黎世墨印、天仪经典 9 套精调皮肤（在上方 Demo 左下角即可实时切换），并支持 themes/ 目录 JSON 主题热加载。', dc12_t:'属主 ACL 密钥、自动备份与一键体检', dc12_p:'凭据落盘自动收紧 POSIX 0600 / Windows icacls；内置定时备份与保留策略、HTTP 500 脱敏追踪码与 tycho doctor 全链路自检。', appx_t:'技术契约速览', q1_t:'为什么不做云端 SaaS，而是零依赖单账本自托管？', q1_p:'代码库、CLI 登录凭据与项目知识留在你自己的机器与 OS 用户隔离边界内。先记意图再派发，单活跃轮次由 SQLite 唯一索引约束，崩溃重启后如实核对机器现场。', q1_a:'阅读核心架构与安全边界 ›', q2_t:'如何把我们团队私有的计费网关或内部 IM 接进来？', q2_p:'无需 Fork 主仓库：私有计费把脚本放进 ~/.tycho/quota-probes/ 按 stdin/stdout JSON 契约输出额度；内部 IM 实现 2 个 HMAC-SHA256 接口即可双向闭环。', q2_a:'查看插件开发规范 ›', q3_t:'需要预装 Node.js 24、root 权限或 Docker 吗？', q3_p:'都不需要。一键安装脚本仅以日常普通用户运行；若本机缺少 Node >= 24.3.0，会自动隔离准备一份仅归 Tycho 使用的私有运行时。', q3_a:'查看 5 分钟快速上手 ›', cl_h:'带上你的原生 CLI，立即开始。', cl_p:'90 秒本机跑通，5 分钟部署公网 24×7 控制面。${DOC_PAGES.length} 篇工程文档与全量 ${SETTINGS_COUNT} 项配置参考已就绪。', cl_b1:'进入文档中心', cl_b2:'下载桌面端 (${DESKTOP_TAG})', cl_b3:'全部 Releases ›' },
+  en: { nav_demo:'Live Demo', nav_evo:'Knowledge & Wiki', nav_acc:'Accounts', nav_flt:'Fleet & Deploy', nav_deep:'12 Engineering Designs', nav_docs:'Docs', nav_notes:'Design Notes', nav_search:'Search', h1:'Turn your native AI CLIs into one engineering team.', lead:'Orchestrate your existing Claude Code, Codex, Gemini, and dsh subscriptions across every machine, remaining-quota tier, GitHub Domain LLM Wiki, and device.', cta_start:'Get Started in 5 Min', cta_demo:'Open Full-Screen Live Demo ↗', cta_docs:'Explore Docs Portal ›', live_badge:'Real Console Live in Browser · Click, Dispatch, Approve & Explore Domain Wiki', live_full:'Fullscreen ↗', v_tr:'Swimlane DAG', v_hud:'45° PCB Blueprint', v_con:'Project Router', v_wk:'Domain Wiki', v_kn:'Knowledge Evolution', v_mc:'Machines Fleet', v_tr2:'Triggers Timeline', ev_k:'4-LAYER KNOWLEDGE · GITHUB DOMAIN WIKI · ZERO-CONFIG MCP', ev_h:'Layered institutional memory, never global prompt soup.', ev_p:'Keep personal dotfiles external, govern short rules via native SQLite FTS5, sync long-lived architecture in a Host-managed GitHub Domain Wiki, and pin cross-project contracts — delivered via zero-config per-run MCP with 6h zero-token patrols and human-locked protection.', ev1_t:'L1 Guardrails, Gates & FTS5', ev1_p:'Rule-first pre-filters drop synthetic error noise and enforce cross-executor review gates; native CJK/Latin SQLite FTS5 + aliases + portable JSONL.', ev2_t:'L2 GitHub Domain Wiki & Prefixes', ev2_p:'Host pulls, indexes commit-pinned snapshots (excluding raw/), enforces two-level visibility + path_prefixes union, and protects ## My Notes locks.', ev3_t:'Zero-Config MCP & 6h Host Patrol', ev3_p:'Claude & Codex runs auto-mount an ephemeral project-scoped MCP (revoked on finish); Host runs zero-token 6h health patrols and Streamable HTTP MCP.', ev4_t:'L3 Contracts & SKILL.md Mirror', ev4_p:'Single-hop SHA-256 cross-project refs, versioned producer→consumer task contracts with coalesced wakeups, plus incremental fleet SKILL.md mirroring.', ev_try_wiki:'Explore the Editorial Domain Wiki Reader in Live Demo ›', ev_try:'Approve a live Knowledge Proposal in Live Demo ›', ev_doc:'Read the 4-Layer Knowledge & Wiki Guide ›', a2_k:'BYOS NATIVE CLIS · UNIFIED ACCOUNTS', a2_h:'Every subscription, at full power.', a2_p:'No forced API-key migration, no lost MCPs or Git hooks. Unified remaining-percentage telemetry across every tier and provider with route-aware automatic failover.', a2_l1:'100% Native CLI Passthrough', a2_l2:'Unified Remaining Telemetry', a2_r2:'5h / 7d remaining quota · route-aware P1→P2', a2_l3:'Private Billing Plugins', a2_more:'Read Accounts & 3-Tier Guide ›', sim_dec:'Decide', sim_exe:'Execute', sim_ope:'Operate', a3_k:'ZERO INBOUND SSH · 4 TOPOLOGIES', a3_h:'One control plane, every machine.', a3_p:'Keep workstations behind corporate or home NAT with zero open ports. Nodes dial out over HTTPS or proxy-safe WSS :443 to your public VPS or private Host.', t_vps:'Public Cloud VPS', t_loc:'Localhost (90s)', t_mesh:'Tailscale / LAN', t_tun:'NAT Tunnel WSS :443', d_more:'Read Full 4-Topology Guide ›', a4_k:'EVERYWHERE CLIENTS · OPEN INTEGRATIONS', a4_h:'Stay in command, away from your desk.', a4_p:'Approve work from a 3.6 MB desktop shell or standalone mobile PWA — or drive projects straight from WeCom, WeChat, Feishu, or any custom IM.', im_tab_wecom:'WeCom Group', im_tab_wechat:'Personal WeChat', im_tab_feishu:'Feishu Group', im_sim_badge:'● Interactive Bridge · Switch channels or trigger scenarios', im_ctrl_title:'Tycho Host Control Plane Bridge', im_h:'Plug in any IM platform', im_p:'Built-in WeCom WS, Personal WeChat iLink, and Feishu bridge; connect Slack, Discord, or internal chat in 10 minutes via signed tycho-v1 HMAC with zero console leaks.', im_a:'Read Open IM Protocol ›', tr_h:'Three plugin-grade trigger families', tr_p:'Schedule IANA-timezone Cron jobs, chain atomic SQLite lifecycle events (ready / accepted / merged), or verify GitHub & custom webhooks with group broadcast.', tr_a:'Read Channels & Triggers Guide ›', a5_k:'BEYOND THE PUNCHLINE · 12 ENGINEERING DESIGNS', a5_h:'Built with depth you can trust 24×7.', a5_p:'Beneath the clean interface sits a complete engineering architecture for durability, Domain Wiki governance, resumable threads, fleet upgrades, and strict boundaries.', dc1_t:'Swimlane DAG & 45° PCB Blueprint', dc1_p:'ELK-powered live task graphs visualize parallel execution waves, dependencies, and worker routing across List, Blueprint, and Swimlane views.', dc2_t:'Project Order, Pinning & Roles', dc2_p:'Newest projects appear on top with in-group drag reorder, pinning, categories, per-project routers, custom roles, and instant force-stop deletion.', dc3_t:'Native Thread Delta Resume & Interject', dc3_p:'Queue follow-up instructions directly onto active Codex / Claude threads to resume native sessions without re-sending entire repo context.', dc4_t:'Reports, Cross-Project Contracts & Cleanup', dc4_p:'Settle runs with structured reports and diffs, pin cross-project read-only refs and producer→consumer contracts, and auto-clean workspaces on archive.', dc5_t:'GitHub Domain Wiki, Patrol & Human Locks', dc5_p:'Host-managed single source of truth with commit-pinned snapshots, prefix visibility isolation, 6h zero-token patrols, CAS checks, and ## My Notes locks.', dc6_t:'Zero-Dep SQLite Ledger + Watchdog', dc6_p:'Pure Node 24 + node:sqlite; persist intent first, lock one active round per task, and reconcile real OS processes (procinfo) after restarts.', dc7_t:'Zero-Config Per-Run MCP & Remote OAuth', dc7_p:'Auto-injects ephemeral project-scoped Knowledge MCP into Claude & Codex runs, exposes Streamable HTTP MCP, and supports headless device-code login.', dc8_t:'Host One-Click, Node & CLI Updaters', dc8_p:'Host checks GitHub stable releases for safe backup-and-upgrade from Console; remote Nodes auto-follow with SHA256 verification and CLIs upgrade when idle.', dc9_t:'IM Group Context Ring Buffer & Broadcast', dc9_p:'Bound WeCom/WeChat/Feishu groups retain recent context and media attachments, broadcast trigger outcomes, and keep private console sessions isolated.', dc10_t:'Remaining-Quota & Global Usage Ledger', dc10_p:'Unified remaining-percentage bars eliminate used-vs-remaining confusion across 5h/7d windows while tracking exact token & round costs per account and project.', dc11_t:'9 Built-In Skins + Hot-Reload JSON Themes', dc11_p:'Switch live among 9 finely tuned skins (HUD, Linear, Tactile, Aurora Glass, Field, Paper, Quant, Swiss, Classic) right in the Demo footer, or drop custom JSON themes into <dataDir>/themes/.', dc12_t:'Owner-Only ACLs, Backups & Doctor', dc12_p:'Strict POSIX 0600 / Windows icacls secret files, scheduled ledger backups & retention policies, masked HTTP 500 IDs, and tycho doctor diagnostics.', appx_t:'ENGINEERING FAQ', q1_t:'Why a self-hosted SQLite ledger instead of a cloud wrapper?', q1_p:'Your repos, CLI logins, and project knowledge stay inside your own OS user boundary. Intent is persisted first, one active round per task is enforced by SQLite uniqueness, and restarts reconcile reality.', q1_a:'Read Architecture & Security ›', q2_t:'How do I plug in our private billing gateway or custom IM?', q2_p:'No fork needed: drop a script into ~/.tycho/quota-probes/ emitting standard JSON windows, or implement two HMAC-SHA256 endpoints for any chat platform.', q2_a:'Read Plugin Contracts ›', q3_t:'Do I need Node.js 24, root access, or Docker?', q3_p:'None of them. The installer runs as your normal user and provisions an isolated Node 24 runtime for Tycho automatically if needed.', q3_a:'Read 5-Minute Quickstart ›', cl_h:'Bring your CLIs. Own your control plane.', cl_p:'90 seconds locally, 5 minutes on your public VPS. ${DOC_PAGES.length} engineering guides and ${SETTINGS_COUNT} auto-generated settings await.', cl_b1:'Open Docs Portal', cl_b2:'Download Desktop (${DESKTOP_TAG})', cl_b3:'All Releases ›' },
 };
 
 const IM_SIM = {
@@ -2087,7 +2210,7 @@ const bindCopy = (btnId, srcId) => document.getElementById(btnId).addEventListen
 bindCopy('copy-inst', 'inst-cmd');
 bindCopy('copy-dep', 'dep-code');
 syncLang();
-${renderSharedScript('search-index.json', 'docs/')}
+${renderSharedScript('search-index.json', '')}
 </script>
 </body>
 </html>`;
@@ -2180,10 +2303,11 @@ ${THEME_HEAD_SNIPPET}
       <span>tycho</span>
       <span class="brand-sub">/ docs</span>
     </a>
-    <nav class="nav-mid">
+    <nav class="nav-mid" aria-label="主导航">
       <a href="../index.html">产品首页</a>
       <a href="../demo/index.html">在线 Demo</a>
       <a class="active" href="index.html">文档门户</a>
+      <a href="../notes/index.html">演进思考</a>
       <a href="quickstart.html">快速上手</a>
       <a href="cli.html">CLI 参考</a>
       <a href="settings.html">配置项</a>
@@ -2255,7 +2379,7 @@ ${THEME_HEAD_SNIPPET}
 </main>
 
 ${SEARCH_DIALOG_HTML}
-<script>${renderSharedScript('../search-index.json', '')}</script>
+<script>${renderSharedScript('../search-index.json', '../')}</script>
 </body>
 </html>`;
 }
@@ -2406,10 +2530,11 @@ ${THEME_HEAD_SNIPPET}
       <span>tycho</span>
       <span class="brand-sub">/ docs</span>
     </a>
-    <nav class="nav-mid">
+    <nav class="nav-mid" aria-label="主导航">
       <a href="../index.html">产品首页</a>
       <a href="../demo/index.html">在线 Demo</a>
       <a href="index.html">文档门户</a>
+      <a href="../notes/index.html">演进思考</a>
       <a href="quickstart.html">快速上手</a>
       <a href="cli.html">CLI 参考</a>
       <a href="settings.html">配置项</a>
@@ -2478,15 +2603,492 @@ if (tocLinks.length && 'IntersectionObserver' in window) {
   }, { rootMargin: '-80px 0px -70% 0px' });
   document.querySelectorAll('.prose h2[id], .prose h3[id]').forEach(h => io.observe(h));
 }
-${renderSharedScript('../search-index.json', '')}
+${renderSharedScript('../search-index.json', '../')}
 </script>
 </body>
 </html>`;
 }
 
+// ============================================================================
+// EDITORIAL REFLECTION NOTES PORTAL (/notes/index.html) & READER (/notes/<slug>.html)
+// ============================================================================
+function resolveRelatedItem(relPath: string): { label: string; href: string; external: boolean } {
+  const clean = relPath.replaceAll('\\', '/').replace(/^\/+/, '');
+  const docSlug = SOURCE_TO_SLUG.get(clean);
+  if (docSlug) {
+    const doc = DOC_PAGES.find((p) => p.slug === docSlug);
+    return { label: doc?.title ?? docSlug, href: `../docs/${docSlug}.html`, external: false };
+  }
+  const noteSlug = NOTE_SOURCE_TO_SLUG.get(clean);
+  if (noteSlug) {
+    const note = NOTES.find((n) => n.slug === noteSlug);
+    return { label: note?.title ?? noteSlug, href: `${noteSlug}.html`, external: false };
+  }
+  const base = clean.split('/').pop()?.replace(/\.md$/, '') ?? clean;
+  return { label: `设计文档 · ${base}`, href: `${REPO_URL}/blob/main/${clean}`, external: true };
+}
+
+function renderNotesHome(notes: readonly NoteSpec[]): string {
+  const tagCounts = new Map<string, number>();
+  for (const n of notes) {
+    for (const tag of n.tags) tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
+  }
+  const sortedTags = [...tagCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+
+  const tagChipsHtml = [
+    `<button type="button" class="tag-chip" data-tag="" aria-pressed="true">全部 <span class="tag-count">${notes.length}</span></button>`,
+    ...sortedTags.map(([tag, count]) =>
+      `<button type="button" class="tag-chip" data-tag="${escapeHtml(tag)}" aria-pressed="false">${escapeHtml(tag)} <span class="tag-count">${count}</span></button>`),
+  ].join('');
+
+  const listHtml = notes.length === 0
+    ? '<p class="notes-empty">尚无演进思考文章。在 <code>docs/notes/</code> 添加 Markdown 后构建即可自动收录。</p>'
+    : `<ol class="notes-list" id="notes-list">${notes.map((n, idx) => {
+      const num = String(notes.length - idx).padStart(2, '0');
+      const tagsAttr = escapeHtml(n.tags.join('|'));
+      const tagsHtml = n.tags.map((t) => `<span class="note-tag">${escapeHtml(t)}</span>`).join('');
+      return `
+      <li class="note-item" data-tags="${tagsAttr}">
+        <article class="note-card">
+          <div class="note-rail">
+            <span class="note-num mono">#${num}</span>
+            <time class="note-date mono" datetime="${escapeHtml(n.date)}">${escapeHtml(n.date)}</time>
+            ${n.versions ? `<span class="note-ver mono">${escapeHtml(n.versions)}</span>` : ''}
+            <span class="note-min">约 ${n.minutes} 分钟</span>
+          </div>
+          <div class="note-body">
+            <h2><a class="note-link" href="${encodeURIComponent(n.slug)}.html">${escapeHtml(n.title)}</a></h2>
+            ${n.summary ? `<p class="note-sum">${escapeHtml(n.summary)}</p>` : ''}
+            <div class="note-foot">
+              <div class="note-tags">${tagsHtml}</div>
+              <span class="note-go" aria-hidden="true">阅读全文 ›</span>
+            </div>
+          </div>
+        </article>
+      </li>`;
+    }).join('')}</ol>`;
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+${THEME_HEAD_SNIPPET}
+<title>演进思考 — Tycho</title>
+<link rel="icon" type="image/svg+xml" href="../assets/tycho-logo.svg" />
+<link rel="alternate" type="application/rss+xml" title="Tycho 演进思考 RSS" href="feed.xml" />
+<style>${SHARED_CSS}
+.nh-wrap { max-width: 920px; margin: 0 auto; padding: 64px 24px 96px; }
+.nh-hero { padding-bottom: 32px; border-bottom: 1px solid var(--border); margin-bottom: 28px; }
+.nh-kicker { font-size: 0.75rem; font-weight: 600; letter-spacing: 0.08em; color: var(--accent); margin-bottom: 10px; }
+.nh-hero h1 { font-size: clamp(1.85rem, 1.3rem + 2.2vw, 2.75rem); font-weight: 750; letter-spacing: -0.035em; line-height: 1.18; text-wrap: balance; margin-bottom: 14px; }
+.nh-lead { font-size: 1rem; line-height: 1.72; color: var(--muted); max-width: 64ch; text-wrap: pretty; }
+.nh-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 18px; font-size: 0.8125rem; color: var(--faint); }
+.nh-rss { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-weight: 500; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); min-block-size: 28px; transition: border-color .15s, color .15s; }
+.nh-rss:hover { border-color: var(--accent); color: var(--ink); text-decoration: none; }
+.nh-rss:focus-visible, .tag-chip:focus-visible, .note-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.tag-bar-wrap { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 26px; }
+.tag-bar { display: flex; flex-wrap: wrap; gap: 8px; }
+.tag-chip {
+  cursor: pointer; font-family: inherit; font-size: 0.8125rem; font-weight: 500;
+  min-block-size: 32px; padding: 5px 12px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+  display: inline-flex; align-items: center; gap: 6px;
+  transition: border-color .14s, background .14s, color .14s;
+}
+.tag-chip:hover { border-color: var(--border-strong); color: var(--ink); }
+.tag-chip[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.tag-count { font-size: 0.72rem; opacity: 0.78; font-variant-numeric: tabular-nums; }
+.filter-status { font-size: 0.8125rem; color: var(--faint); font-variant-numeric: tabular-nums; }
+
+.notes-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; }
+.note-item[hidden] { display: none; }
+.note-card {
+  position: relative;
+  display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 24px;
+  padding: 24px 26px; border-radius: 16px;
+  border: 1px solid var(--border); background: var(--surface);
+  transition: border-color .16s, background .16s, transform .16s;
+}
+.note-card:hover { border-color: var(--accent); background: var(--surface-elev); transform: translateY(-1px); }
+.note-rail { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; padding-top: 2px; }
+.note-num { font-size: 0.75rem; font-weight: 650; color: var(--accent); }
+.note-date { font-size: 0.8125rem; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.note-ver { font-size: 0.72rem; color: var(--muted); padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); }
+.note-min { font-size: 0.75rem; color: var(--faint); }
+
+.note-body { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.note-body h2 { font-size: 1.2rem; font-weight: 700; letter-spacing: -0.02em; line-height: 1.38; text-wrap: balance; margin: 0; }
+.note-link { color: var(--ink); text-decoration: none; }
+.note-link::after { content: ''; position: absolute; inset: 0; border-radius: 16px; }
+.note-card:hover .note-link { color: var(--accent); }
+.note-sum { font-size: 0.92rem; line-height: 1.72; color: var(--muted); text-wrap: pretty; margin: 0; }
+.note-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 4px; }
+.note-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.note-tag { font-size: 0.74rem; color: var(--muted); padding: 2px 9px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border); }
+.note-go { font-size: 0.8125rem; font-weight: 600; color: var(--accent); }
+.notes-empty { padding: 36px 24px; text-align: center; border-radius: 14px; border: 1px dashed var(--border); color: var(--muted); }
+
+@media (max-width: 720px) {
+  .nh-wrap { padding: 40px 18px 72px; }
+  .note-card { grid-template-columns: 1fr; gap: 12px; padding: 20px; }
+  .note-rail { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .nav-mid { display: none; }
+}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-in">
+    <a class="brand" href="../index.html">
+      <img src="../assets/tycho-logo-512.png" alt="Tycho" />
+      <span>tycho</span>
+      <span class="brand-sub">/ notes</span>
+    </a>
+    <nav class="nav-mid" aria-label="主导航">
+      <a href="../index.html">产品首页</a>
+      <a href="../demo/index.html">在线 Demo</a>
+      <a href="../docs/index.html">文档门户</a>
+      <a class="active" href="index.html">演进思考</a>
+      <a href="../docs/cli.html">CLI 参考</a>
+      <a href="../docs/settings.html">配置项</a>
+    </nav>
+    <div class="nav-r">
+      <button class="btn" data-open-search type="button">搜索 <span class="kbd">Ctrl K</span></button>
+      <button class="btn" id="theme-btn" type="button" aria-label="Toggle color theme">☀</button>
+      <a class="btn btn-solid" href="${REPO_URL}" target="_blank" rel="noreferrer">GitHub ↗</a>
+    </div>
+  </div>
+</header>
+
+<main class="nh-wrap">
+  <section class="nh-hero">
+    <div class="nh-kicker mono">DESIGN NOTES · 迭代思考与架构权衡</div>
+    <h1>演进思考</h1>
+    <p class="nh-lead">不记流水账，只记录 Tycho 在真实使用中撞上的关键拐点——现场痛点是什么、走过哪些弯路、最终为什么这么取舍，以及沉淀下来的工程与产品原则。</p>
+    <div class="nh-meta">
+      <span>共 ${notes.length} 篇思考记录</span>
+      <span>对应源码目录：<code>docs/notes/</code></span>
+      <a class="nh-rss" href="feed.xml">RSS 订阅</a>
+    </div>
+  </section>
+
+  <div class="tag-bar-wrap">
+    <div class="tag-bar" role="group" aria-label="按主题筛选思考记录">${tagChipsHtml}</div>
+    <p class="filter-status" id="filter-status" aria-live="polite">显示全部 ${notes.length} 篇</p>
+  </div>
+
+  ${listHtml}
+</main>
+
+${SEARCH_DIALOG_HTML}
+<script>
+const tagBtns = [...document.querySelectorAll('.tag-chip')];
+const noteItems = [...document.querySelectorAll('.note-item')];
+const statusEl = document.getElementById('filter-status');
+tagBtns.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const picked = btn.getAttribute('data-tag') || '';
+    tagBtns.forEach((b) => b.setAttribute('aria-pressed', b === btn ? 'true' : 'false'));
+    let visible = 0;
+    noteItems.forEach((li) => {
+      const tags = (li.getAttribute('data-tags') || '').split('|').filter(Boolean);
+      const show = !picked || tags.includes(picked);
+      li.hidden = !show;
+      if (show) visible += 1;
+    });
+    if (statusEl) {
+      statusEl.textContent = picked ? ('主题「' + picked + '」· ' + visible + ' 篇') : ('显示全部 ' + visible + ' 篇');
+    }
+  });
+});
+${renderSharedScript('../search-index.json', '../')}
+</script>
+</body>
+</html>`;
+}
+
+function renderNotePage(
+  note: NoteSpec,
+  index: number,
+  notes: readonly NoteSpec[],
+  htmlBody: string,
+  headings: Heading[],
+): string {
+  const tocHtml = headings.length > 0
+    ? headings.map((h) => `<a class="toc-l toc-${h.level}" href="#${h.id}" data-toc="${h.id}">${escapeHtml(h.text)}</a>`).join('')
+    : '<span style="font-size:0.75rem;color:var(--faint)">本篇无子章节</span>';
+
+  const newer = index > 0 ? notes[index - 1] : null;
+  const older = index < notes.length - 1 ? notes[index + 1] : null;
+  const editUrl = `${REPO_URL}/blob/main/${note.source}`;
+  const relatedItems = note.related.map(resolveRelatedItem);
+
+  const relatedHtml = relatedItems.length > 0 ? `
+    <section class="note-related">
+      <div class="rel-head">关联文档与设计契约</div>
+      <div class="rel-links">
+        ${relatedItems.map((it) => `<a class="rel-chip" href="${escapeHtml(it.href)}"${it.external ? ' target="_blank" rel="noreferrer"' : ''}>${escapeHtml(it.label)}${it.external ? ' ↗' : ' ›'}</a>`).join('')}
+      </div>
+    </section>` : '';
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+${THEME_HEAD_SNIPPET}
+<title>${escapeHtml(note.title)} — Tycho 演进思考</title>
+<link rel="icon" type="image/svg+xml" href="../assets/tycho-logo.svg" />
+<link rel="alternate" type="application/rss+xml" title="Tycho 演进思考 RSS" href="feed.xml" />
+<style>${SHARED_CSS}
+/* Scroll Reading Progress Indicator (modern-web-guidance: scroll-progress-indicator) */
+#read-progress {
+  position: fixed; left: 0; top: 54px; z-index: 60;
+  width: 100%; height: 2px; pointer-events: none;
+  background: var(--accent);
+  transform-origin: 0 50%; transform: scaleX(0);
+}
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: scroll()) {
+    @keyframes grow-progress {
+      from { transform: scaleX(0); }
+      to { transform: scaleX(1); }
+    }
+    #read-progress {
+      animation: grow-progress auto linear;
+      animation-timeline: scroll();
+    }
+  }
+}
+
+.note-layout {
+  max-width: 1040px; margin: 0 auto;
+  display: grid; grid-template-columns: minmax(0, 1fr) 224px;
+  gap: 56px; padding: 36px 24px 96px;
+}
+.note-main { min-width: 0; }
+.doc-meta {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding-bottom: 14px; margin-bottom: 28px; border-bottom: 1px solid var(--border); font-size: 0.8125rem; color: var(--muted);
+}
+.crumb { display: flex; align-items: center; gap: 7px; }
+.crumb b { color: var(--ink); font-weight: 600; }
+.meta-r { display: flex; align-items: center; gap: 14px; }
+
+.note-header { margin-bottom: 32px; }
+.note-header h1 {
+  font-size: clamp(1.75rem, 1.25rem + 2vw, 2.35rem);
+  font-weight: 760; letter-spacing: -0.032em; line-height: 1.24;
+  text-wrap: balance; margin-bottom: 16px;
+}
+.note-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 18px; }
+.note-pill { font-size: 0.76rem; color: var(--muted); padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); }
+.note-pill-accent { color: var(--accent); border-color: color-mix(in oklab, var(--accent) 35%, var(--border)); background: var(--accent-soft); font-weight: 600; }
+.note-standfirst {
+  padding: 16px 20px; border-radius: 13px; border-left: 3px solid var(--accent);
+  background: var(--surface); color: var(--ink-2); font-size: 0.95rem; line-height: 1.76; text-wrap: pretty;
+}
+
+.prose { min-width: 0; }
+.prose > :not(.table-scroll):not(.code-block) { max-width: 68ch; }
+.prose h2, .prose h3, .prose h4 { text-wrap: balance; }
+.prose h2 { font-size: 1.32rem; font-weight: 700; letter-spacing: -0.022em; margin: 44px 0 14px; padding-top: 22px; border-top: 1px solid var(--border); scroll-margin-top: 80px; }
+.prose h3 { font-size: 1.06rem; font-weight: 650; margin: 26px 0 10px; scroll-margin-top: 80px; }
+.prose p { margin: 14px 0; color: var(--ink-2); font-size: 0.96875rem; line-height: 1.82; text-wrap: pretty; }
+.prose ul, .prose ol { margin: 14px 0 18px 22px; color: var(--ink-2); font-size: 0.96875rem; line-height: 1.8; }
+.prose li { margin: 7px 0; text-wrap: pretty; }
+.prose li ul { margin: 6px 0 6px 18px; }
+.prose sup.cite { font-size: 0.72em; line-height: 0; margin-left: 2px; vertical-align: super; }
+.prose sup.cite a {
+  font-family: var(--font-mono); font-weight: 600; color: var(--accent);
+  padding: 1px 4px; border-radius: 4px; text-decoration: none;
+  background: var(--accent-soft); transition: background .14s;
+}
+.prose sup.cite a:hover { text-decoration: underline; }
+.prose ol.ref-list {
+  margin: 14px 0 18px 0; padding-left: 22px;
+  font-size: 0.875rem; line-height: 1.72; color: var(--muted);
+}
+.prose ol.ref-list li {
+  margin: 10px 0; padding: 6px 10px; border-radius: 9px;
+  scroll-margin-top: 84px; overflow-wrap: anywhere;
+  transition: background .2s;
+}
+.prose ol.ref-list li:target {
+  background: var(--accent-soft); color: var(--ink);
+}
+.prose blockquote { border-left: 3px solid var(--border-strong); padding: 8px 18px; margin: 20px 0; color: var(--muted); background: var(--surface); border-radius: 0 10px 10px 0; text-wrap: pretty; }
+.prose code { font-family: var(--font-mono); font-size: 0.85em; padding: 2px 6px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border); color: var(--ink); overflow-wrap: break-word; word-break: normal; }
+.prose pre code { background: transparent; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+.prose hr { border: 0; border-top: 1px solid var(--border); margin: 34px 0; }
+.table-scroll { max-width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: 13px; margin: 22px 0; background: var(--surface-elev); }
+.table-scroll table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
+.table-scroll th, .table-scroll td { padding: 10px 14px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+.table-scroll tr:last-child td { border-bottom: 0; }
+.table-scroll th { background: var(--surface); font-weight: 600; font-size: 0.8rem; color: var(--muted); white-space: nowrap; }
+.table-scroll td:first-child { min-width: 7rem; }
+.table-scroll td:first-child code { white-space: nowrap; }
+
+.note-related { margin-top: 44px; padding-top: 22px; border-top: 1px solid var(--border); max-width: 68ch; }
+.rel-head { font-size: 0.78rem; font-weight: 650; color: var(--muted); margin-bottom: 10px; }
+.rel-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.rel-chip {
+  display: inline-flex; align-items: center; min-block-size: 32px; padding: 5px 12px;
+  border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
+  color: var(--ink-2); font-size: 0.82rem; font-weight: 500; transition: border-color .15s, color .15s;
+}
+.rel-chip:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
+
+.toc { position: sticky; top: 82px; align-self: start; max-height: calc(100vh - 106px); overflow-y: auto; border-left: 1px solid var(--border); padding-left: 14px; }
+.toc-t { font-size: 0.75rem; font-weight: 700; color: var(--ink); margin-bottom: 10px; letter-spacing: 0.04em; }
+.toc-l { display: block; padding: 4px 0; line-height: 1.44; color: var(--muted); overflow-wrap: anywhere; transition: color .14s; }
+.toc-2 { font-size: 0.8125rem; font-weight: 500; }
+.toc-3 { font-size: 0.76rem; padding-left: 12px; color: var(--faint); }
+.toc-l:hover, .toc-l.on { color: var(--accent); text-decoration: none; font-weight: 600; }
+.toc-back { display: inline-block; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 0.78rem; color: var(--muted); }
+.toc-back:hover { color: var(--ink); text-decoration: none; }
+
+.pager { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 44px; padding-top: 24px; border-top: 1px solid var(--border); max-width: 68ch; }
+.pager a { padding: 14px 16px; border-radius: 13px; border: 1px solid var(--border); background: var(--surface); display: flex; flex-direction: column; gap: 4px; color: var(--ink); transition: border-color .15s; }
+.pager a:hover { border-color: var(--accent); text-decoration: none; }
+.pager small { font-size: 0.75rem; color: var(--faint); }
+.pager strong { font-size: 0.88rem; line-height: 1.4; }
+.pager a:focus-visible, .rel-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+@media (max-width: 980px) { .note-layout { grid-template-columns: 1fr; } .toc { display: none; } }
+@media (max-width: 720px) { .nav-mid { display: none; } .pager { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div id="read-progress" aria-hidden="true"></div>
+<header class="topbar">
+  <div class="topbar-in">
+    <a class="brand" href="../index.html">
+      <img src="../assets/tycho-logo-512.png" alt="Tycho" />
+      <span>tycho</span>
+      <span class="brand-sub">/ notes</span>
+    </a>
+    <nav class="nav-mid" aria-label="主导航">
+      <a href="../index.html">产品首页</a>
+      <a href="../demo/index.html">在线 Demo</a>
+      <a href="../docs/index.html">文档门户</a>
+      <a class="active" href="index.html">演进思考</a>
+      <a href="../docs/cli.html">CLI 参考</a>
+      <a href="../docs/settings.html">配置项</a>
+    </nav>
+    <div class="nav-r">
+      <button class="btn" data-open-search type="button">搜索 <span class="kbd">Ctrl K</span></button>
+      <button class="btn" id="theme-btn" type="button" aria-label="Toggle color theme">☀</button>
+      <a class="btn btn-solid" href="${REPO_URL}" target="_blank" rel="noreferrer">GitHub ↗</a>
+    </div>
+  </div>
+</header>
+
+<div class="note-layout">
+  <main class="note-main">
+    <div class="doc-meta">
+      <div class="crumb"><a href="../index.html">Tycho</a><span>/</span><a href="index.html">演进思考</a><span>/</span><b>${escapeHtml(note.date)}</b></div>
+      <div class="meta-r">
+        <span>约 ${note.minutes} 分钟阅读</span>
+        <a href="${editUrl}" target="_blank" rel="noreferrer">查看原文 ↗</a>
+      </div>
+    </div>
+
+    <article class="prose">
+      <header class="note-header">
+        <h1>${escapeHtml(note.title)}</h1>
+        <div class="note-pills">
+          <time class="note-pill mono" datetime="${escapeHtml(note.date)}">${escapeHtml(note.date)}</time>
+          ${note.versions ? `<span class="note-pill note-pill-accent mono">${escapeHtml(note.versions)}</span>` : ''}
+          ${note.tags.map((t) => `<span class="note-pill">${escapeHtml(t)}</span>`).join('')}
+        </div>
+        ${note.summary ? `<p class="note-standfirst">${escapeHtml(note.summary)}</p>` : ''}
+      </header>
+      ${htmlBody}
+    </article>
+
+    ${relatedHtml}
+
+    <nav class="pager" aria-label="文章翻页">
+      ${older ? `<a href="${encodeURIComponent(older.slug)}.html"><small>← 较早一篇 · ${escapeHtml(older.date)}</small><strong>${escapeHtml(older.title)}</strong></a>` : '<a href="index.html"><small>← 列表</small><strong>返回全部演进思考</strong></a>'}
+      ${newer ? `<a href="${encodeURIComponent(newer.slug)}.html" style="text-align:right"><small>${escapeHtml(newer.date)} · 较新一篇 →</small><strong>${escapeHtml(newer.title)}</strong></a>` : '<div></div>'}
+    </nav>
+  </main>
+
+  <aside class="toc" aria-label="本篇目录">
+    <div class="toc-t">本篇目录</div>
+    ${tocHtml}
+    <a class="toc-back" href="index.html">← 全部演进思考</a>
+  </aside>
+</div>
+
+${SEARCH_DIALOG_HTML}
+<script>
+document.querySelectorAll('.code-block .copy-btn').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const code = btn.closest('.code-block').querySelector('pre code').textContent;
+    try { await navigator.clipboard.writeText(code); btn.textContent = 'Copied'; } catch {}
+    setTimeout(() => { btn.textContent = 'Copy'; }, 1400);
+  });
+});
+if (!CSS.supports('animation-timeline', 'scroll()')) {
+  const bar = document.getElementById('read-progress');
+  window.addEventListener('scroll', () => {
+    const max = document.documentElement.scrollHeight - window.innerHeight;
+    if (bar && max > 0) bar.style.transform = 'scaleX(' + Math.min(1, Math.max(0, window.scrollY / max)) + ')';
+  }, { passive: true });
+}
+const tocLinks = [...document.querySelectorAll('[data-toc]')];
+if (tocLinks.length && 'IntersectionObserver' in window) {
+  const map = new Map(tocLinks.map(a => [a.getAttribute('data-toc'), a]));
+  const io = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (e.isIntersecting) {
+        tocLinks.forEach(a => a.classList.remove('on'));
+        map.get(e.target.id)?.classList.add('on');
+      }
+    }
+  }, { rootMargin: '-80px 0px -70% 0px' });
+  document.querySelectorAll('.prose h2[id], .prose h3[id]').forEach(h => io.observe(h));
+}
+${renderSharedScript('../search-index.json', '../')}
+</script>
+</body>
+</html>`;
+}
+
+function renderNotesFeed(notes: readonly NoteSpec[]): string {
+  const siteBase = 'https://xainechaeson.github.io/tycho';
+  const items = notes.map((n) => {
+    const link = `${siteBase}/notes/${encodeURIComponent(n.slug)}.html`;
+    const pubDate = n.date ? new Date(`${n.date}T00:00:00Z`).toUTCString() : new Date().toUTCString();
+    return `    <item>
+      <title>${escapeHtml(n.title)}</title>
+      <link>${escapeHtml(link)}</link>
+      <guid isPermaLink="true">${escapeHtml(link)}</guid>
+      <pubDate>${escapeHtml(pubDate)}</pubDate>
+      <description>${escapeHtml(n.summary)}</description>
+    </item>`;
+  }).join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Tycho 演进思考</title>
+    <link>${siteBase}/notes/</link>
+    <description>记录 Tycho 关键演进拐点背后的现场痛点、权衡与工程原则。</description>
+    <language>zh-CN</language>
+${items}
+  </channel>
+</rss>
+`;
+}
+
 // Build pipeline
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(join(OUT, 'docs'), { recursive: true });
+mkdirSync(join(OUT, 'notes'), { recursive: true });
 mkdirSync(join(OUT, 'assets'), { recursive: true });
 
 for (const f of ['tycho-logo-512.png', 'tycho-logo.svg']) {
@@ -2498,19 +3100,49 @@ for (const f of readdirSync(join(ROOT, 'docs', 'assets'))) {
 
 writeFileSync(join(OUT, 'index.html'), renderLandingPage(), 'utf8');
 writeFileSync(join(OUT, 'docs', 'index.html'), renderDocsHome(), 'utf8');
+writeFileSync(join(OUT, 'notes', 'index.html'), renderNotesHome(NOTES), 'utf8');
+writeFileSync(join(OUT, 'notes', 'feed.xml'), renderNotesFeed(NOTES), 'utf8');
 
-const searchIndex: { slug: string; group: string; title: string; excerpt: string; text: string }[] = [];
+function plainSearchText(md: string): string {
+  return md
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/[*~#|]/g, ' ')
+    .replace(/(^|\s)>+\s?/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 48000);
+}
+
+const searchIndex: { slug: string; href: string; group: string; title: string; excerpt: string; text: string }[] = [];
 for (let i = 0; i < DOC_PAGES.length; i++) {
   const spec = DOC_PAGES[i]!;
   const raw = readFileSync(join(ROOT, spec.source), 'utf8');
-  const { html, headings, excerpt } = parseMarkdown(raw, spec.source);
+  const { html, headings, excerpt } = parseMarkdown(raw, spec.source, 'docs');
   writeFileSync(join(OUT, 'docs', `${spec.slug}.html`), renderDocPage(spec, i, html, headings, estimateMinutes(raw)), 'utf8');
   searchIndex.push({
     slug: spec.slug,
+    href: `docs/${spec.slug}.html`,
     group: spec.group,
     title: spec.title,
     excerpt,
-    text: raw.replace(/<!--[\s\S]*?-->/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 48000),
+    text: plainSearchText(raw),
+  });
+}
+for (let i = 0; i < NOTES.length; i++) {
+  const note = NOTES[i]!;
+  const { html, headings, excerpt } = parseMarkdown(note.body, note.source, 'notes');
+  const resolvedNote = note.summary ? note : { ...note, summary: excerpt };
+  writeFileSync(join(OUT, 'notes', `${note.slug}.html`), renderNotePage(resolvedNote, i, NOTES, html, headings), 'utf8');
+  searchIndex.push({
+    slug: note.slug,
+    href: `notes/${note.slug}.html`,
+    group: `演进思考${note.versions ? ` · ${note.versions}` : ''}`,
+    title: note.title,
+    excerpt: resolvedNote.summary,
+    text: plainSearchText(`${note.tags.join(' ')} ${note.versions} ${note.body}`),
   });
 }
 writeFileSync(join(OUT, 'search-index.json'), JSON.stringify(searchIndex), 'utf8');
@@ -2518,4 +3150,4 @@ writeFileSync(join(OUT, '.nojekyll'), '', 'utf8');
 
 await buildInteractiveDemo(join(OUT, 'demo'));
 
-console.log(`Built Apple/Linear website + Interactive Real Console Demo + Stripe Docs Home in ${OUT}: index.html + demo/ + docs/index.html + ${DOC_PAGES.length} doc pages`);
+console.log(`Built Apple/Linear website + Interactive Real Console Demo + Stripe Docs Home + Design Notes in ${OUT}: index.html + demo/ + docs/ (${DOC_PAGES.length} pages) + notes/ (${NOTES.length} notes + feed.xml)`);
