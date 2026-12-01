@@ -314,7 +314,7 @@ test('LeadPresenceStrip surfaces error state when Domain Lead reports remote hos
   render(
     <MemoryRouter>
       <LeadPresenceStrip
-        leads={[{ ...SAMPLE_LEAD, error: 'DP-DM-XUEWZ/codex 额度耗尽' }]}
+        leads={[{ ...SAMPLE_LEAD, error: 'perm-1/codex 额度耗尽' }]}
         activeLeadId={null}
         rootOpenDecisions={0}
         onSelect={() => {}}
