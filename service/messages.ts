@@ -581,21 +581,28 @@ export function createMessages(
       });
     },
 
-    pendingReceivedSummary(projectId: string, leadId: string | null = null): { count: number; samples: string[] } {
+    pendingReceivedSummary(
+      projectId: string,
+      leadId: string | null = null,
+      excludeIds: readonly string[] = [],
+    ): { count: number; samples: string[] } {
       const leadMatch = leadId ?? '';
+      const excluded = [...new Set(excludeIds.filter((id) => typeof id === 'string' && id.length > 0))];
+      const excludeClause = excluded.length > 0
+        ? ` AND id NOT IN (${excluded.map(() => '?').join(', ')})`
+        : '';
+      const params: (string | number)[] = [projectId, leadMatch, ...excluded];
       const count = db.get<{ n: number }>(
         `SELECT count(*) AS n FROM message
-         WHERE state = 'received' AND project_id = ? AND COALESCE(lead_id, '') = ? AND ${RUNNING_PROJECT('project_id')}`,
-        projectId,
-        leadMatch,
+         WHERE state = 'received' AND project_id = ? AND COALESCE(lead_id, '') = ?${excludeClause} AND ${RUNNING_PROJECT('project_id')}`,
+        ...params,
       )?.n ?? 0;
       if (count === 0) return { count: 0, samples: [] };
       const rows = db.all<{ actor: string; channel: string; text: string }>(
         `SELECT actor, channel, text FROM message
-         WHERE state = 'received' AND project_id = ? AND COALESCE(lead_id, '') = ? AND ${RUNNING_PROJECT('project_id')}
+         WHERE state = 'received' AND project_id = ? AND COALESCE(lead_id, '') = ?${excludeClause} AND ${RUNNING_PROJECT('project_id')}
          ORDER BY rowid LIMIT 2`,
-        projectId,
-        leadMatch,
+        ...params,
       );
       const samples = rows.map((row) => {
         const firstLine = row.text.replace(/\s+/g, ' ').trim();

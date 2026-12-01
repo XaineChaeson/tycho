@@ -371,6 +371,13 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'POST /api/knowledge/import.jsonl',
     'POST /api/knowledge/clients/:id/rotate',
     'POST /api/node/knowledge/mcp/stream',
+    // Built-in generic Git-backed Host Skill Sources management.
+    'GET /api/skill-sources',
+    'POST /api/skill-sources',
+    'POST /api/skill-sources/sync-all',
+    'PUT /api/skill-sources/:id',
+    'POST /api/skill-sources/:id/sync',
+    'DELETE /api/skill-sources/:id',
     // Git Domain LLM Wiki management, indexing, push, patrol, grants, and proposals.
     'GET /api/wiki',
     'GET /api/wiki/search',

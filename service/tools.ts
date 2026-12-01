@@ -2144,17 +2144,22 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       try {
         // An operation already committed under this project can be read even if its
         // original login, role or source is no longer offered by the current schema.
+        const asyncHint = '[异步契约] Worker 异步执行，产出、提问或结案时系统会自动事件唤醒下一轮，本轮无需 sleep 或轮询等待。';
         const held = tool.priorResult?.(args, ctx, here);
-        if (held !== undefined) return { content: [{ type: 'text', text: held }] };
+        if (held !== undefined) {
+          const blocks: { type: 'text'; text: string }[] = [{ type: 'text', text: held }];
+          if (name === 'create_task' || name === 'continue_task') {
+            blocks.push({ type: 'text', text: asyncHint });
+          }
+          return { content: blocks };
+        }
         const invalid = problem(schemaOf(tool, here), args ?? {}, 'arguments');
         if (invalid) return refused(invalid);
         const primary = await tool.run((args ?? {}) as Args, ctx, here);
         const blocks: { type: 'text'; text: string }[] = [{ type: 'text', text: primary }];
         // Attach protocol facts in additional MCP text blocks so content[0] stays strictly structured.
         if (name === 'create_task' || name === 'continue_task') {
-          const hints: string[] = [
-            '[异步契约] Worker 异步执行，产出、提问或结案时系统会自动事件唤醒下一轮，本轮无需 sleep 或轮询等待。',
-          ];
+          const hints: string[] = [asyncHint];
           if (name === 'create_task' && !here.leadId && !(args as Record<string, unknown> | undefined)?.review_of) {
             const direct = ledger.directWorkSummary(here.projectId, 14);
             if (direct.direct_count > 0 && direct.direct_count % 6 === 0 && direct.active_leads < direct.soft_max_leads) {
@@ -2165,8 +2170,12 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         }
         // Surface real inbox backlog as a separate MCP text block (never mutating content[0] JSON)
         // so orchestrators that do not support mid-turn steer know immediately to yield the turn.
+        const activeMessageIds = [
+          ...(ctx.messageIds ?? []),
+          ...(ctx.messageId ? [ctx.messageId] : []),
+        ];
         const pending = name !== 'route_to_lead' && name !== 'report_to_project_router'
-          ? ledger.pendingReceivedSummary(here.projectId, here.leadId ?? null)
+          ? ledger.pendingReceivedSummary(here.projectId, here.leadId ?? null, activeMessageIds)
           : { count: 0, samples: [] };
         if (pending.count > 0) {
           const sampleText = pending.samples.length > 0 ? `（${pending.samples.join('；')}）` : '';
