@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
+import { isPermanentActiveMachine } from '@/lib/machines';
 import { newProjectBody, projectCategories, withName, withoutName, type NewProjectDraft } from '@/lib/projects';
 import { accountsQuery, projectsQuery } from '@/lib/queries';
 import type { Project } from '@/lib/types';
@@ -29,7 +30,7 @@ function NewProjectForm({ onMade }: { onMade: (project: Project) => void }) {
   const [draft, setDraft] = useState<NewProjectDraft>(BLANK);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const machines = options?.machines.map(({ uid, id }) => ({ uid, name: id })) ?? [];
+  const machines = options?.machines.filter(isPermanentActiveMachine).map(({ uid, id }) => ({ uid, name: id })) ?? [];
 
   async function create(): Promise<void> {
     setSaving(true);

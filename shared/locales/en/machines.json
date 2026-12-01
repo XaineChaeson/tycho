@@ -355,5 +355,19 @@
   "mach.pool.deleteTitle": "Delete pool \"{name}\"?",
   "mach.pool.deleteDesc": "Allowed only when no active members or queued tasks remain. The enrollment token is invalidated immediately.",
   "mach.pool.revokeTitle": "Revoke token for \"{name}\"?",
-  "mach.pool.revokeDesc": "New nodes will no longer be able to enroll with this token. Connected nodes stay online. Rotate anytime to issue a new token."
+  "mach.pool.revokeDesc": "New nodes will no longer be able to enroll with this token. Connected nodes stay online. Rotate anytime to issue a new token.",
+  "mach.pool.fieldProjectsEmptyError": "Select at least one project when restricting pool access.",
+  "mach.pool.loginsTitle": "Pool logins & quota",
+  "mach.pool.viewInAccounts": "Open in Accounts →",
+  "mach.pool.memberSignedIn": "Signed in",
+  "mach.pool.memberSignedOut": "Signed out",
+  "mach.pool.memberAuthUnknown": "Auth unknown",
+  "mach.pool.memberNotInstalled": "Not installed",
+  "mach.pool.memberUnusable": "Unusable version",
+  "mach.pool.signInBtn": "Sign in",
+  "mach.pool.signInExecutorBtn": "Sign in {executor}",
+  "mach.pool.signInExecutorItem": "Sign in to {executor} on this node",
+  "mach.pool.signInDialogTitle": "Sign in to {executor} on pool node {machine}",
+  "mach.pool.signInDialogDesc": "Credentials remain local on the pool node and automatically roll up into the pool's logical login without creating a per-node static login.",
+  "mach.pool.signInDoneNote": "Sign-in finished on this pool node. Its account identity and quota will sync into the pool login shortly."
 }

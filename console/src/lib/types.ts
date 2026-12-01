@@ -154,6 +154,7 @@ export interface ProjectLead {
   effective_grants?: string[];
   online_machines?: string[];
   offline_reason?: string | null;
+  error?: string | null;
 }
 
 export interface ProjectRootRuntime {
@@ -1138,8 +1139,32 @@ export interface LoginTelemetry {
   last_at: string | null;
 }
 
+export interface PoolLoginView {
+  id: string;
+  name: string;
+  pool_id: string;
+  pool_name: string;
+  executor: string;
+  project_ids: string[] | null;
+  tiers: Record<string, Tier>;
+  permission_mode: string | null;
+  timeout_ms: number | null;
+  max_runs: number | null;
+  can_route: false;
+  account_label: string | null;
+  plan_label: string | null;
+  route_label: string | null;
+  identity_mixed: boolean;
+  member_count: number;
+  online_members: number;
+  signed_in_members: number;
+  status: LoginStatus;
+  queued_tasks: number;
+}
+
 export interface AccountsAndMachines {
   accounts: Account[];
+  pool_logins?: PoolLoginView[];
   login_aliases?: Record<string, string>;
   login_telemetry?: Record<string, LoginTelemetry>;
   login_groups?: string[][];

@@ -21,6 +21,7 @@ import { HostUpdateCard } from '@/components/host-update-card';
 import { Button } from '@/components/ui/button';
 import { api } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
+import { isActiveMachine } from '@/lib/machines';
 import { PAGE, hostUpdateQuery } from '@/lib/queries';
 import type { Machine } from '@/lib/types';
 import {
@@ -139,7 +140,7 @@ export function VersionUpdateDialog({
 
   // Execution Nodes sync summary against Host primary version.
   const hostVersion = hostUpdate?.current_version ?? null;
-  const machines = machinesPage?.machines ?? [];
+  const machines = (machinesPage?.machines ?? []).filter(isActiveMachine);
   const onlineMachines = machines.filter((m) => Boolean(m.node?.connected));
   const failedNodes = machines.filter((m) => m.node?.release?.upgrade?.state === 'failed');
   const laggingOnlineNodes = onlineMachines.filter((m) => {

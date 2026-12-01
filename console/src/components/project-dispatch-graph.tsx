@@ -311,8 +311,9 @@ function pad2(n: number): string {
 
 function formatLeadActor(lead: ProjectLead | undefined, t: TranslateFn): string {
   if (!lead) return t('proj.graph.leadActorDefault');
+  const firstMachine = lead.online_machines?.[0] ?? lead.placement_machines[0];
   const place = lead.placement_mode === 'machine'
-    ? (lead.placement_machines[0] ? `@${lead.placement_machines[0]}` : t('proj.leads.placementMachine'))
+    ? (firstMachine ? `@${firstMachine}` : t('proj.leads.placementMachine', { machines: 'node' }))
     : 'Host';
   return `${t('proj.graph.leadActorPrefix')} // ${place}`;
 }

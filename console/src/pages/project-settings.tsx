@@ -6,7 +6,7 @@
 // project once its name is typed again. The project's standing rules are knowledge entries,
 // edited directly in place.
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, BookOpen, FolderGit2, MessageSquare, RotateCcw, Server, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, BookOpen, FolderGit2, Layers, MessageSquare, RotateCcw, Server, ShieldCheck } from 'lucide-react';
 import { useEffect, useId, useState, type ComponentType, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { loginName } from '@shared/logins.ts';
@@ -34,6 +34,7 @@ import { messageOf, put } from '@/lib/api';
 import { useI18n, type TranslationParams } from '@/lib/i18n';
 import { changed, draftOf, machinesGoneText, machinesMoved, projectBody, projectCategories, sameNames, withName, withoutName, withProject, type ProjectDraft } from '@/lib/projects';
 import { accountsQuery, projectsQuery } from '@/lib/queries';
+import { isPermanentActiveMachine } from '@/lib/machines';
 import { loginChoices } from '@/lib/logins';
 import type { AccountsAndMachines, Project } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -107,6 +108,18 @@ function buildLoginMetaMap(
         supportsTier: info.supports,
       });
     }
+  }
+  for (const pl of options.pool_logins ?? []) {
+    const info = tiersOf(pl.tiers as Record<string, unknown> | undefined);
+    const full = loginName({ name: pl.name });
+    map.set(pl.id, {
+      id: pl.id,
+      name: full,
+      shortLabel: `${pl.pool_name} · ${pl.executor}`,
+      executor: pl.executor,
+      tiers: info.configured,
+      supportsTier: info.supports,
+    });
   }
   return map;
 }
@@ -265,7 +278,14 @@ export function ProjectSettings({ project }: { project: Project }) {
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [dirty]);
-  const allLogins = loginChoices(options);
+  const authorizedPools = (options?.pools ?? []).filter(
+    (pool) => pool.project_ids === null || pool.project_ids.includes(project.id),
+  );
+  const authorizedPoolIds = new Set(authorizedPools.map((pool) => pool.id));
+  const allLogins = loginChoices(options).filter((login) => {
+    const pl = options?.pool_logins?.find((each) => each.id === login.id);
+    return !pl || authorizedPoolIds.has(pl.pool_id) || shown.logins.includes(login.id);
+  });
   const metaByLoginId = buildLoginMetaMap(options, t);
   const controllerLogins = options ? [
     ...options.accounts.filter((login) => login.can_route),
@@ -299,7 +319,7 @@ export function ProjectSettings({ project }: { project: Project }) {
         : null;
 
   const projectLogicalEntries: LogicalAccountEntry[] = options
-    ? buildLogicalAccountEntries(options, undefined, { allowedLoginIds })
+    ? buildLogicalAccountEntries(options, undefined, { allowedLoginIds, projectId: project.id })
     : [];
   const projectEntryMap = new Map(projectLogicalEntries.map((entry) => [entry.key, entry]));
   const emptyTierSlots: Record<TierId, TierDispatchSlots> = {
@@ -314,7 +334,8 @@ export function ProjectSettings({ project }: { project: Project }) {
     ? effectiveSlotsByTier(options, projectLogicalEntries, shownDispatchSlots, project.dispatch_order)
     : emptyTierSlots;
   // Until the machines have been read, the ones the project itself names is what is known.
-  const allMachines = options?.machines.map(({ uid, id }) => ({ uid, name: id })) ?? project.machines;
+  // Static project configuration only exposes permanent active machines (ephemeral/pool pods are governed via NodePools).
+  const allMachines = options?.machines.filter(isPermanentActiveMachine).map(({ uid, id }) => ({ uid, name: id })) ?? project.machines;
   const busy = change.busy || saving;
   const edit = (patch: Partial<ProjectDraft>): void => setDraft({ ...shown, ...patch });
   const pause = useProjectFlag(project, 'paused');
@@ -741,6 +762,47 @@ export function ProjectSettings({ project }: { project: Project }) {
                   : <Button className="mt-2" size="sm" disabled={busy} onClick={() => edit({ clearGoneMachines: true })}>{t('proj.settings.machinesClearBtn')}</Button>}
               </Callout>
             ) : null}
+          </Setting>
+
+          <Setting
+            label={t('proj.settings.poolsSectionAria', { name: project.name })}
+            title={t('proj.settings.poolsTitle')}
+            hint={(
+              <>
+                {t('proj.settings.poolsHintPart1')}
+                <Link to="/machines" className="mx-0.5">{t('proj.settings.poolsManageLink')}</Link>
+                {t('proj.settings.poolsHintPart2')}
+              </>
+            )}
+          >
+            {authorizedPools.length > 0 ? (
+              <ul aria-label={t('proj.settings.poolsTitle')} className="grid gap-1.5">
+                {authorizedPools.map((pool) => {
+                  const maxText = pool.max_nodes === null ? t('mach.pool.unlimited') : String(pool.max_nodes);
+                  return (
+                    <li
+                      key={pool.id}
+                      className="flex flex-wrap items-center gap-2 rounded-lg border border-border/75 bg-muted/35 px-3 py-2 text-xs"
+                    >
+                      <Dot tone={pool.online_nodes > 0 ? 'success' : 'waiting'} />
+                      <Layers className="size-3.5 flex-none text-muted-foreground" aria-hidden="true" />
+                      <span className="font-semibold text-foreground">{pool.name}</span>
+                      <Mono className="text-[11px] text-muted-foreground">{pool.id}</Mono>
+                      <Badge tone={pool.online_nodes > 0 ? 'success' : 'plain'} className="text-[10px] tabular-nums">
+                        {t('mach.pool.capacityRatio', { online: pool.online_nodes, max: maxText })}
+                      </Badge>
+                      {pool.trust_local_executors.length > 0 ? (
+                        <Mono className="ml-auto text-[11px] text-muted-foreground">
+                          {pool.trust_local_executors.join(', ')}
+                        </Mono>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <Note className="text-xs">{t('proj.settings.poolsEmpty')}</Note>
+            )}
           </Setting>
 
           <Setting

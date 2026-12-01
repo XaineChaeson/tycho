@@ -207,6 +207,10 @@ export interface RemoteLeadTurnRunner {
     finalText?: string;
     sessionRef?: string;
     contextTokens?: number;
+    initSeen?: boolean;
+    resumed?: boolean;
+    exitCode?: number | null;
+    toolsAdmitted?: number;
     error?: string;
     interrupted?: boolean;
   }>;
@@ -302,6 +306,7 @@ interface Driver {
   leadId: string | null;
   binding?: string | null;
   error?: string;
+  lastRemoteError?: string | null;
   offlineNotice?: string | null;
   remoteActive?: boolean;
   remoteTurn?: RemoteTurnState;
@@ -665,14 +670,14 @@ export function createSessionHost(options: SessionHostOptions) {
   }
 
   function bindingUnavailable(reason: string, driver?: Driver): void {
-    if (driver?.binding != null) {
+    if (driver && (driver.binding != null || driver.leadId !== null)) {
       if (!driver.error) quietly('发送停摆通知', () => options.onHalt?.(reason));
       driver.error ??= reason;
       driver.acceptingTools = false;
     } else {
       if (!defaultError) quietly('发送停摆通知', () => options.onHalt?.(reason));
       defaultError ??= reason;
-      for (const each of everyDriver()) if (each.binding == null) each.acceptingTools = false;
+      for (const each of everyDriver()) if (each.binding == null && each.leadId === null) each.acceptingTools = false;
     }
     publish('changed', {});
     log(reason);
@@ -1185,6 +1190,9 @@ export function createSessionHost(options: SessionHostOptions) {
   // that large: rebuilding it would give the same, at every message. It goes on, said once.
   const warnedLarge = new Set<string>();
   const contextOpening = new Map<string, number | null>();
+  const remoteResumeRetried = new Set<string>();
+  const remoteQuotaRetried = new Set<string>();
+  const REMOTE_QUOTA_RE = /\b429\b|quota|rate[\s_-]?limit|usage[\s_-]?limit|hit your limit|out of usage|limit reached|too many requests|额度/i;
   function startsLarge(context: ContextRow, opening?: number | null): boolean {
     const limit = options.contextTokens?.() ?? 0;
     const initial = opening ?? contextOpening.get(context.id) ?? null;
@@ -1762,22 +1770,11 @@ export function createSessionHost(options: SessionHostOptions) {
           publish('changed', {});
         }
         if (placement.mode === 'machine') {
+          if (!mayStart() || d.error) return;
           if (!ledger.hasReceivedMessage(d.projectId, d.leadId)) return;
           if (d.proc) {
             d.acceptingTools = false;
             await reap(d.proc);
-          }
-          const segment = ledger.ensureSegment(d.projectId, d.leadId);
-          let context = ledger.currentContext(d.projectId, d.leadId);
-          const knowledge = knowledgeOf(d.projectId, d.leadId);
-          const resident = 'failed' in knowledge ? [] : knowledge.resident;
-          if (context && (context.segment_id !== segment.id || context.host_machine_uid !== placement.machineUid)) {
-            closeContext(context, context.segment_id !== segment.id ? '这一段已经结束' : '托管机器变更，重建上下文');
-            context = undefined;
-          }
-          if (context && !('failed' in knowledge) && !sameSet(JSON.parse(context.knowledge_json ?? '[]') as string[], resident)) {
-            closeContext(context, '适用知识的正文变了');
-            context = undefined;
           }
           const spec = options.remoteLeadTurn.resolveLaunch
             ? await options.remoteLeadTurn.resolveLaunch(d.projectId, d.leadId, placement.machineId).catch((err) => {
@@ -1786,27 +1783,62 @@ export function createSessionHost(options: SessionHostOptions) {
               return undefined;
             })
             : await launchSpec(d);
-          if (!spec || heldBack()) return;
+          if (!spec || !mayStart() || heldBack() || d.binding !== bindingOf(d)) return;
+
+          const segment = ledger.ensureSegment(d.projectId, d.leadId);
+          let context = ledger.currentContext(d.projectId, d.leadId);
+          const knowledge = knowledgeOf(d.projectId, d.leadId);
+          const resident = 'failed' in knowledge ? [] : knowledge.resident;
+          const executor = routerExecutorOf(spec.executor);
+          if (context) {
+            const held = heldDir(context);
+            const remoteLoginChanged = spec.account !== undefined && (
+              context.login_id !== spec.account
+              || (spec.loginGeneration !== undefined && (
+                context.credential_ref !== (spec.credentialRef ?? null)
+                || (held.login_generation ?? null) !== spec.loginGeneration
+              ))
+            );
+            let closeReason: string | undefined;
+            if (context.segment_id !== segment.id) closeReason = '这一段已经结束';
+            else if (context.host_machine_uid !== placement.machineUid) closeReason = '托管机器变更，重建上下文';
+            else if (!context.session_ref) closeReason = '上一次没有起来';
+            else if ((held.executor ?? 'claude') !== executor) closeReason = '换了执行器';
+            else if (remoteLoginChanged) closeReason = '换了登录';
+            else if (tooLong(context) && !startsLarge(context)) closeReason = TOO_LONG;
+            else if (!('failed' in knowledge) && !sameSet(JSON.parse(context.knowledge_json ?? '[]') as string[], resident)) closeReason = '适用知识的正文变了';
+            if (closeReason) {
+              closeContext(context, closeReason);
+              context = undefined;
+            }
+          }
           let needsMaterial = false;
           if (!context) {
             needsMaterial = true;
+            d.sentCatalog = undefined;
             const marker = randomUUID();
-            const executor = routerExecutorOf(spec.executor);
             context = ledger.openContext({
               projectId: d.projectId,
               segmentId: segment.id,
               marker,
               leadId: d.leadId,
               hostMachineUid: placement.machineUid,
-              loginId: loginOf(spec),
-              loginName: spec.accountName ?? (spec.account ? undefined : `${placement.machineId}/${executor}`),
+              loginId: spec.account ?? null,
+              loginName: spec.accountName ?? `${placement.machineId}/${executor}`,
               ...(spec.credentialRef ? { credentialRef: spec.credentialRef } : {}),
-              launch: { executor, placement_mode: 'machine', machine_id: placement.machineId, local_access: placement.localAccess },
+              launch: {
+                executor,
+                placement_mode: 'machine',
+                machine_id: placement.machineId,
+                local_access: placement.localAccess,
+                login_generation: spec.loginGeneration ?? null,
+              },
               knowledge: resident,
             });
           }
           const taken = ledger.takeNextTurn(d.projectId, segment.id, d.leadId);
           if (!taken) return;
+          const hide = hider([spec.token], REDACTED);
           let material: Material | null = null;
           if (needsMaterial) {
             material = options.material?.(d.projectId, d.leadId) ?? {
@@ -1814,10 +1846,16 @@ export function createSessionHost(options: SessionHostOptions) {
               knowledge: [],
               more_requests: false,
             };
-            ledger.recordMaterial(context.id, { at: new Date().toISOString(), ...material });
+            ledger.recordMaterial(context.id, { at: new Date().toISOString(), ...material, text: hide(material.text) });
           }
-          const catalog = 'failed' in knowledge ? '' : knowledge.catalog;
-          const inputText = `${catalog ? `${catalog}\n` : ''}${renderTurn(taken)}`;
+          const catalog = 'failed' in knowledge
+            ? `${INTERNAL_PREFIX} 知识目录没有读出来（${knowledge.failed}），这一轮按没有知识库继续，别把没读到的当成不存在。`
+            : knowledge.catalog;
+          const catalogPrefix = catalog !== '' && catalog !== d.sentCatalog ? catalog : '';
+          const turnBody = renderTurn(taken);
+          const inputText = catalogPrefix ? `${catalogPrefix}\n---\n\n${turnBody}` : turnBody;
+          const wasResumed = Boolean(context.session_ref);
+          const outboundChannel = replyChannel(taken.message);
           const remoteTurn: RemoteTurnState = {
             message: taken.message,
             attached: taken.attached,
@@ -1829,10 +1867,31 @@ export function createSessionHost(options: SessionHostOptions) {
           };
           d.remoteActive = true;
           d.remoteTurn = remoteTurn;
+          publish('message', ledger.getMessage(taken.message.id));
+          for (const each of taken.attached) publish('message', ledger.getMessage(each.id));
           publish('changed', {});
           observe((o) => o.onTurnStart(taken.message.id));
+          for (const each of taken.attached) observe((o) => o.onTurnStart(each.id));
+
+          const exchangeId = ulid();
+          const auditInput = material ? `${material.text}\n\n${inputText}` : inputText;
+          quietly('记录远程分管输入', () => ledger.startRouterExchange({
+            id: exchangeId,
+            messageId: taken.message.id,
+            contextId: context.id,
+            phase: 'request',
+            input: routerTurnText(auditInput, hide),
+            template: basePromptForScope(d.leadId),
+            tools: options.toolDefinitions === undefined ? undefined : JSON.parse(
+              JSON.stringify(options.toolDefinitions(d.projectId, d.leadId)),
+              (_key, value: unknown) => typeof value === 'string' ? hide(value) : value,
+            ),
+          }));
+
           let draftText = '';
           let replied = false;
+          let shouldRetryResume = false;
+          let shouldYieldRest = false;
           try {
             const res = await options.remoteLeadTurn.runTurn({
               projectId: d.projectId,
@@ -1845,15 +1904,15 @@ export function createSessionHost(options: SessionHostOptions) {
               attached: taken.attached,
               prompt: routerPromptForLocale(d.leadId),
               material,
-              knowledgeCatalog: catalog,
+              knowledgeCatalog: catalogPrefix,
               inputText,
               spec,
               turnTimeoutMs: options.turnTimeoutMs(),
               onDraft: (chunk) => {
                 draftText = chunk;
                 if (draftText.trim() !== '') {
-                  const row = ledger.writeOutbound({ channel: taken.message.channel, thread: taken.message.thread, text: draftText, final: false, replyTo: taken.message.id });
-                  publish('message', row);
+                  const row = ledger.writeOutbound({ channel: outboundChannel, thread: taken.message.thread, text: draftText, final: false, replyTo: taken.message.id });
+                  publish('delta', row);
                   observe((o) => o.onDraft(taken.message.id, draftText));
                 }
               },
@@ -1861,37 +1920,130 @@ export function createSessionHost(options: SessionHostOptions) {
             if (res.sessionRef && res.sessionRef !== context.session_ref) {
               ledger.setContextRef(context.id, res.sessionRef);
             }
+            if (!wasResumed && !contextOpening.has(context.id) && res.ok) {
+              contextOpening.set(context.id, res.contextTokens ?? null);
+            }
             ledger.touchContext(context.id, res.contextTokens);
             const finalBody = (res.finalText ?? draftText).trim();
-            if (res.ok && finalBody !== '') {
-              const row = ledger.writeOutbound({ channel: taken.message.channel, thread: taken.message.thread, text: finalBody, final: true, replyTo: taken.message.id });
-              publish('message', row);
-              options.notify?.finalReply(taken.message, row, { turnMessageId: taken.message.id });
-              for (const each of remoteTurn.attached) options.notify?.finalReply(each, row, { supplementRun: false, turnMessageId: taken.message.id });
-              replied = true;
+            if (res.ok) {
+              d.sentCatalog = catalog;
+              d.lastRemoteError = null;
+              remoteResumeRetried.delete(taken.message.id);
+              remoteQuotaRetried.delete(taken.message.id);
+              remoteTurn.settledAs = 'processed';
+              let outRow: MessageRow | undefined;
+              ledger.transaction(() => {
+                if (finalBody !== '') {
+                  outRow = ledger.writeOutbound({ channel: outboundChannel, thread: taken.message.thread, text: finalBody, final: true, replyTo: taken.message.id });
+                }
+                for (const msg of [taken.message, ...remoteTurn.attached]) {
+                  ledger.finishMessage(msg.id, 'processed');
+                }
+                if (outRow) {
+                  options.notify?.finalReply(taken.message, outRow, { turnMessageId: taken.message.id });
+                  for (const each of remoteTurn.attached) options.notify?.finalReply(each, outRow, { supplementRun: false, turnMessageId: taken.message.id });
+                }
+              });
+              replied = outRow !== undefined;
+              if (outRow) publish('message', outRow);
+              for (const msg of [taken.message, ...remoteTurn.attached]) publish('message', ledger.getMessage(msg.id));
+              quietly('记录远程分管回合结果', () => ledger.finishRouterExchange(exchangeId, 'completed', routerTurnText(finalBody, hide)));
+              observe((o) => o.onTurnEnd(taken.message.id, 'processed', replied));
+              for (const each of remoteTurn.attached) observe((o) => o.onTurnEnd(each.id, 'processed', replied));
+              publish('changed', {});
+            } else {
+              const safeErr = hide(res.error ?? '分管托管回合执行失败');
+              const isQuotaFailure = !res.interrupted && REMOTE_QUOTA_RE.test(safeErr);
+              if (isQuotaFailure && spec.account) {
+                quietly('记录远程分管登录额度用完', () => ledger.restRouterLogin(
+                  spec.account!, { message: safeErr.slice(0, REASON_CHARS) }, spec.credentialRef ?? null, spec.loginGeneration ?? null,
+                ));
+              }
+              const canRetryResume = !res.interrupted
+                && wasResumed
+                && res.initSeen === false
+                && (res.toolsAdmitted ?? 0) === 0
+                && !remoteResumeRetried.has(taken.message.id);
+              const canRequeueQuota = isQuotaFailure
+                && (res.toolsAdmitted ?? 0) === 0
+                && taken.message.channel === 'internal'
+                && !remoteQuotaRetried.has(taken.message.id);
+              log(`机器 ${placement.machineId} 托管分管 ${d.leadId} 回合未完成（${res.interrupted ? '已中断' : canRetryResume ? '续接被拒，将自动重建上下文重试' : canRequeueQuota ? '额度受限，将放回队列切换执行器或等额度恢复' : '失败'}）：${safeErr}`);
+              quietly('记录远程分管回合结果', () => ledger.finishRouterExchange(
+                exchangeId,
+                res.interrupted ? 'interrupted' : 'failed',
+                routerTurnText(safeErr, hide),
+              ));
+              if (canRetryResume) {
+                shouldRetryResume = true;
+                remoteResumeRetried.add(taken.message.id);
+                closeContext(context, '续接失败');
+                const allMsgs = [taken.message, ...remoteTurn.attached];
+                quietly('把远程分管续接被拒的消息放回队列', () => ledger.transaction(() => {
+                  for (const msg of allMsgs) ledger.requeueMessage(msg.id, `远程分管续接失败，已关闭旧上下文准备重建重试：${safeErr.slice(0, 160)}`);
+                }));
+                for (const msg of allMsgs) publish('message', ledger.getMessage(msg.id));
+                publish('changed', {});
+              } else if (canRequeueQuota) {
+                remoteQuotaRetried.add(taken.message.id);
+                closeContext(context, '额度用完，等待恢复或切换执行器');
+                d.lastRemoteError = safeErr;
+                const allMsgs = [taken.message, ...remoteTurn.attached];
+                quietly('把远程分管额度受限的内部消息放回队列', () => ledger.transaction(() => {
+                  for (const msg of allMsgs) ledger.requeueMessage(msg.id, `远程分管额度受限且未提交任何操作，放回队列等切换或恢复：${safeErr.slice(0, 160)}`);
+                }));
+                for (const msg of allMsgs) publish('message', ledger.getMessage(msg.id));
+                publish('changed', {});
+                const nextSpec = options.remoteLeadTurn.resolveLaunch
+                  ? await options.remoteLeadTurn.resolveLaunch(d.projectId, d.leadId, placement.machineId).catch(() => undefined)
+                  : undefined;
+                if (nextSpec && (routerExecutorOf(nextSpec.executor) !== executor || nextSpec.account !== spec.account)) {
+                  shouldRetryResume = true;
+                } else {
+                  const until = restUntil(spec.account ?? null);
+                  if (until > Date.now()) scheduleRestWake(d, until);
+                  shouldYieldRest = true;
+                }
+              } else {
+                remoteTurn.settledAs = 'unverified';
+                const allMsgs = [taken.message, ...remoteTurn.attached];
+                ledger.transaction(() => {
+                  for (const msg of allMsgs) ledger.finishMessage(msg.id, 'unverified');
+                });
+                if (!res.interrupted) {
+                  // Close broken context so subsequent messages rebuild cleanly instead of looping on a dead session_ref.
+                  closeContext(context, `托管回合失败：${safeErr.slice(0, 120)}`);
+                  d.lastRemoteError = safeErr;
+                }
+                for (const msg of allMsgs) {
+                  publish('message', ledger.getMessage(msg.id));
+                  options.notify?.unverified(msg);
+                  observe((o) => o.onTurnEnd(msg.id, 'unverified', false));
+                }
+                publish('changed', {});
+              }
             }
-            const endState: 'processed' | 'unverified' = res.ok ? 'processed' : 'unverified';
-            remoteTurn.settledAs = endState;
-            for (const msg of [taken.message, ...remoteTurn.attached]) {
-              ledger.finishMessage(msg.id, endState);
-            }
-            if (endState === 'unverified') {
-              options.notify?.unverified(taken.message);
-            }
-            observe((o) => o.onTurnEnd(taken.message.id, endState, replied));
-            publish('changed', {});
           } catch (err) {
-            log(`机器 ${placement.machineId} 托管分管 ${d.leadId} 回合失败：${String(err)}`);
-            for (const msg of [taken.message, ...remoteTurn.attached]) {
+            const safeErr = hide(err instanceof Error ? err.message : String(err));
+            log(`机器 ${placement.machineId} 托管分管 ${d.leadId} 回合失败：${safeErr}`);
+            remoteTurn.settledAs = 'unverified';
+            quietly('记录远程分管回合异常', () => ledger.finishRouterExchange(exchangeId, 'exited', routerTurnText(safeErr, hide)));
+            const allMsgs = [taken.message, ...remoteTurn.attached];
+            for (const msg of allMsgs) {
               quietly('标记托管回合待核实', () => ledger.finishMessage(msg.id, 'unverified'));
+              publish('message', ledger.getMessage(msg.id));
+              options.notify?.unverified(msg);
+              observe((o) => o.onTurnEnd(msg.id, 'unverified', false));
             }
-            options.notify?.unverified(taken.message);
-            observe((o) => o.onTurnEnd(taken.message.id, 'unverified', false));
+            closeContext(context, `托管回合异常：${safeErr.slice(0, 120)}`);
+            d.lastRemoteError = safeErr;
             publish('changed', {});
           } finally {
             d.remoteActive = false;
             d.remoteTurn = undefined;
           }
+          if (shouldYieldRest) return;
+          if (shouldRetryResume) continue;
           continue;
         }
       }
@@ -2058,7 +2210,7 @@ export function createSessionHost(options: SessionHostOptions) {
         const message = ledger.getMessage(arrived);
         if (message.state !== 'received' || message.project_id === null) return;
         const key = scopeKey(message.project_id, message.lead_id ?? null);
-        const ahead = (drivers.get(key)?.turn ? 1 : 0) + ledger.queuedAhead(arrived);
+        const ahead = (drivers.get(key)?.turn || drivers.get(key)?.remoteActive ? 1 : 0) + ledger.queuedAhead(arrived);
         if (ahead > 0) observer.onQueued(arrived, ahead);
       });
     }
@@ -2204,6 +2356,7 @@ export function createSessionHost(options: SessionHostOptions) {
         for (const each of everyDriver()) {
           each.unusableDir = undefined;
           each.error = undefined;
+          each.lastRemoteError = null;
         }
         await Promise.all(procs().map(reap));
         await barrierOver();
@@ -2293,7 +2446,7 @@ export function createSessionHost(options: SessionHostOptions) {
         turn: d.turn?.message.id ?? d.remoteTurn?.message.id ?? null,
         turn_started_at: d.turn?.startedAt ?? d.remoteTurn?.startedAt ?? null,
         context_id: d.proc?.context.id ?? d.remoteTurn?.contextId ?? null,
-        error: d.binding == null ? defaultError ?? null : d.error ?? null,
+        error: d.error ?? d.lastRemoteError ?? (d.binding == null ? defaultError ?? null : null),
         offline_reason: d.offlineNotice ?? null,
         resting_until: restingIso(d.proc ? d.proc.loginId : d.lastLoginId),
       }));
@@ -2308,7 +2461,7 @@ export function createSessionHost(options: SessionHostOptions) {
       const resting_until = projects.find((project) => project.resting_until !== null)?.resting_until
         ?? restingIso(first?.loginId ?? hostLoginId);
       return {
-        alive: running.length > 0,
+        alive: running.length > 0 || everyDriver().some((d) => d.remoteActive === true),
         pid: first?.child.pid ?? null,
         // A turn under way, when there is one; `turns` has every project's.
         turn: turn ?? null,

@@ -851,8 +851,9 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
   const routerError = serviceState
     ? (serviceState.router.host_error
       ?? projectRouter?.error
+      ?? activeLead?.error
       ?? ((activeLead?.router_account ?? project?.router?.account ?? null) === null ? serviceState.router.error : null))
-    : (meta.data?.router_error ?? null);
+    : (meta.data?.router_error ?? activeLead?.error ?? null);
 
   async function wakeActiveLead(): Promise<void> {
     if (!activeLead || wakingLead) return;

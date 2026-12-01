@@ -693,14 +693,14 @@ export function createDispatcher(options: DispatcherOptions) {
     login: Login,
     states?: ReadonlyMap<string, { identity?: { organizationId?: string | null; quotaOwner?: string | null; accountLabel?: string | null } }>,
   ): string[] {
-    if (!login.machine || !states) return [];
+    if ((!login.machine && !login.poolId) || !states) return [];
     const ownId = states.get(login.id)?.identity;
     const ownOrg = ownId?.organizationId?.trim() || null;
     const ownOwner = ownId?.quotaOwner?.trim() || null;
     if (!ownOrg && !ownOwner) return [];
     const coveredBy: string[] = [];
     for (const candidate of logins.list()) {
-      if (candidate.machine !== undefined || candidate.executor !== login.executor) continue;
+      if (candidate.machine !== undefined || candidate.poolId !== undefined || candidate.executor !== login.executor) continue;
       const acctId = states.get(candidate.id)?.identity;
       if (!acctId) continue;
       const sameOrg = Boolean(ownOrg && acctId.organizationId?.trim() === ownOrg);
@@ -717,12 +717,13 @@ export function createDispatcher(options: DispatcherOptions) {
     tier?: TierId | null,
   ): 1 | 2 | 'off' | undefined {
     if (!tierSlots) return undefined;
-    const routeLabel = login.machine
+    const isScoped = Boolean(login.machine || login.poolId);
+    const routeLabel = isScoped
       ? (states?.get(login.id)?.identity?.routeLabel ?? (typeof ledger.loginState === 'function' ? ledger.loginState(login.id)?.identity?.routeLabel : null))
       : null;
-    const route = login.machine ? effectiveRouteOfLogin({ routeLabel, tiers: login.tiers }, tier) : null;
+    const route = isScoped ? effectiveRouteOfLogin({ routeLabel, tiers: login.tiers }, tier) : null;
     const covering = coveringAccountIdsFor(login, states);
-    return slotForLogin({ id: login.id, executor: login.executor, machine: login.machine, route }, tierSlots, covering, tier);
+    return slotForLogin({ id: login.id, executor: login.executor, machine: login.machine, poolId: login.poolId, route }, tierSlots, covering, tier);
   }
 
   // The logins a Task may run as, in the tier's order (project override -> global default).
@@ -782,10 +783,73 @@ export function createDispatcher(options: DispatcherOptions) {
     const at = now();
     const active = ledger.listActiveRuns().filter((run) => run.id !== except);
     const states = ledger.loginStates();
+    // Propagate verified subscription-level rest/usage across logins sharing the same
+    // `(executor, quotaOwner|organizationId)` so exhausting a centralized or machine login
+    // immediately triggers quota failover on pool logins sharing that subscription (and vice versa).
+    const allKnownLogins = logins.list();
+    const peerRestByOwner = new Map<string, number>();
+    const peerWindowsByOwner = new Map<string, ReturnType<typeof usageNow>>();
+    const ownerKeysOf = (executor: string, state: ReturnType<typeof states.get>): string[] => {
+      const id = state?.identity;
+      if (!id) return [];
+      const keys: string[] = [];
+      if (id.quotaOwner?.trim()) keys.push(`${executor}:owner:${id.quotaOwner.trim()}`);
+      if (id.organizationId?.trim()) keys.push(`${executor}:org:${id.organizationId.trim()}`);
+      return keys;
+    };
+    const mergeUsageWindow = (
+      prev: ReturnType<typeof usageNow>[number] | undefined,
+      next: ReturnType<typeof usageNow>[number],
+    ): ReturnType<typeof usageNow>[number] => {
+      if (!prev) return next;
+      const prevReset = prev.resets_at ? Date.parse(prev.resets_at) : NaN;
+      const nextReset = next.resets_at ? Date.parse(next.resets_at) : NaN;
+      const sameCycle = (Number.isNaN(prevReset) && Number.isNaN(nextReset))
+        || (!Number.isNaN(prevReset) && !Number.isNaN(nextReset) && Math.abs(prevReset - nextReset) <= 10 * 60_000);
+      if (sameCycle) {
+        // Within the same subscription window cycle, usage is monotonic: keep the peak used
+        // so a stale peer report cannot mask another peer's exhaustion.
+        return next.used > prev.used ? next : prev;
+      }
+      if (!Number.isNaN(nextReset) && !Number.isNaN(prevReset)) {
+        return nextReset > prevReset ? next : prev;
+      }
+      return Date.parse(next.at) >= Date.parse(prev.at) ? next : prev;
+    };
+    for (const each of allKnownLogins) {
+      const st = states.get(each.id);
+      if (!st) continue;
+      const keys = ownerKeysOf(each.executor, st);
+      if (keys.length === 0) continue;
+      const r = restingUntil(st, at);
+      const wins = usageNow(st, at);
+      for (const key of keys) {
+        if (r !== undefined) {
+          const prev = peerRestByOwner.get(key);
+          if (prev === undefined || r > prev) peerRestByOwner.set(key, r);
+        }
+        if (wins.length > 0) {
+          const merged = new Map((peerWindowsByOwner.get(key) ?? []).map((w) => [w.window, w]));
+          for (const w of wins) {
+            merged.set(w.window, mergeUsageWindow(merged.get(w.window), w));
+          }
+          peerWindowsByOwner.set(key, [...merged.values()]);
+        }
+      }
+    }
     return candidates.map((login) => {
       const state = states.get(login.id);
-      const rest = restingUntil(state, at);
-      const q = quotaPressureOf(usageNow(state, at), at);
+      const keys = ownerKeysOf(login.executor, state);
+      let rest = restingUntil(state, at);
+      const mergedWindows = new Map(usageNow(state, at).map((w) => [w.window, w]));
+      for (const key of keys) {
+        const peerRest = peerRestByOwner.get(key);
+        if (peerRest !== undefined && (rest === undefined || peerRest > rest)) rest = peerRest;
+        for (const w of peerWindowsByOwner.get(key) ?? []) {
+          mergedWindows.set(w.window, mergeUsageWindow(mergedWindows.get(w.window), w));
+        }
+      }
+      const q = quotaPressureOf([...mergedWindows.values()], at);
       const slot = slotOf(login, tierSlots, states, tier);
       return {
         id: login.id,

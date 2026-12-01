@@ -25,6 +25,7 @@ export interface SlotLoginLike {
   id: string;
   executor: string;
   machine?: string | null;
+  poolId?: string | null;
   route?: string | null;
   routeLabel?: string | null;
   route_label?: string | null;
@@ -215,7 +216,7 @@ export function slotForLogin(
   }
   const specific = logicalAccountKey(login, tier);
   if (!candidates.includes(specific)) candidates.push(specific);
-  if (login.machine) {
+  if (login.machine || login.poolId) {
     const broad = `executor:${login.executor}`;
     if (!candidates.includes(broad)) candidates.push(broad);
   }

@@ -2,7 +2,7 @@
 // Zero-intrusion when empty; supports creating, editing, waking, retiring (with task migration),
 // per-lead delivery grant overrides, and Host vs. Node-hosted placement pools.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Cpu, Layers, Pencil, Pin, Play, Plus, Power, RotateCcw, Server, ShieldCheck, Users } from 'lucide-react';
+import { ArrowDown, ArrowUp, Cpu, Layers, Pencil, Pin, Play, Plus, Power, RotateCcw, Server, ShieldCheck, Users } from 'lucide-react';
 import { useState } from 'react';
 import { GRANT_IDS, GRANTS, isGrantId, type GrantId } from '@shared/grants.ts';
 import { loginName } from '@shared/logins.ts';
@@ -18,6 +18,7 @@ import { Switch } from '@/components/ui/switch';
 import { messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { loginChoices } from '@/lib/logins';
+import { isPermanentActiveMachine, machineRefMatches, resolveMachineDisplayName } from '@/lib/machines';
 import { PAGE, projectLeadsQuery } from '@/lib/queries';
 import type { AccountsAndMachines, LeadOfflinePolicy, LeadPlacementMode, Project, ProjectLead } from '@/lib/types';
 
@@ -108,9 +109,14 @@ export function ProjectLeadsPanel({
   const [retireTarget, setRetireTarget] = useState<string>('none');
   const [retireReason, setRetireReason] = useState('');
   const [retireError, setRetireError] = useState<string | null>(null);
+  const [reorderStatus, setReorderStatus] = useState('');
 
-  const machines = options?.machines ?? [];
-  const pools = (options?.pools ?? []).filter((pool) => pool.project_ids === null || pool.project_ids.includes(project.id));
+  const allRawMachines = options?.machines ?? [];
+  // Persistent Domain Lead placement only offers permanent active machines (never ephemeral/pool pods).
+  const machines = allRawMachines.filter(isPermanentActiveMachine);
+  const allPools = options?.pools ?? [];
+  const pools = allPools.filter((pool) => pool.project_ids === null || pool.project_ids.includes(project.id));
+  const poolNameOf = (poolId: string): string => allPools.find((p) => p.id === poolId)?.name ?? poolId;
   const projectGrants = normalizedGrants(project.grants);
   const formatGrantList = (list: readonly GrantId[]): string => (
     list.length > 0
@@ -210,10 +216,24 @@ export function ProjectLeadsPanel({
 
   function togglePoolMachine(machineId: string, checked: boolean): void {
     if (!editing) return;
+    const matched = allRawMachines.find((m) => m.id === machineId || m.uid === machineId);
+    const already = editing.placementMachines.some((ref) => (matched ? machineRefMatches(matched, ref) : ref === machineId));
     const next = checked
-      ? (editing.placementMachines.includes(machineId) ? editing.placementMachines : [...editing.placementMachines, machineId])
-      : editing.placementMachines.filter((id) => id !== machineId);
+      ? (already ? editing.placementMachines : [...editing.placementMachines, matched?.id ?? machineId])
+      : editing.placementMachines.filter((ref) => !(matched ? machineRefMatches(matched, ref) : ref === machineId));
     setEditing({ ...editing, placementMachines: next });
+  }
+
+  function movePlacementMachine(index: number, delta: -1 | 1): void {
+    if (!editing) return;
+    const target = index + delta;
+    if (target < 0 || target >= editing.placementMachines.length) return;
+    const next = [...editing.placementMachines];
+    const [moved] = next.splice(index, 1);
+    next.splice(target, 0, moved!);
+    setEditing({ ...editing, placementMachines: next });
+    const name = resolveMachineDisplayName(allRawMachines, moved!);
+    setReorderStatus(t('proj.leads.machineReorderedStatus', { machine: name, rank: target + 1 }));
   }
 
   function toggleLeadGrant(grantId: GrantId, enabled: boolean): void {
@@ -288,7 +308,9 @@ export function ProjectLeadsPanel({
                       {lead.placement_mode === 'machine' ? (
                         <Badge tone={lead.offline_reason ? 'waiting' : 'running'}>
                           <Server className="size-2.5" aria-hidden="true" />
-                          {t('proj.leads.placementMachine', { machines: lead.placement_machines.join(', ') })}
+                          {t('proj.leads.placementMachine', {
+                            machines: lead.placement_machines.map((ref) => resolveMachineDisplayName(allRawMachines, ref)).join(' → '),
+                          })}
                         </Badge>
                       ) : (
                         <Badge tone="plain">
@@ -299,7 +321,7 @@ export function ProjectLeadsPanel({
                       {lead.default_pool_id ? (
                         <Badge tone="plain">
                           <Layers className="size-2.5" aria-hidden="true" />
-                          {t('proj.leads.defaultPoolBadge', { pool: lead.default_pool_id })}
+                          {t('proj.leads.defaultPoolBadge', { pool: poolNameOf(lead.default_pool_id) })}
                         </Badge>
                       ) : null}
                       {lead.grants_override !== null ? (
@@ -464,24 +486,85 @@ export function ProjectLeadsPanel({
               </Field>
               {editing.placementMode === 'machine' ? (
                 <>
-                  <Field label={t('proj.leads.fieldMachines')}>
-                    {machines.length === 0 ? (
+                  <Field label={t('proj.leads.fieldMachines')} hint={t('proj.leads.fieldMachinesHint')}>
+                    <p role="status" className="sr-only">{reorderStatus}</p>
+                    {machines.length === 0 && editing.placementMachines.length === 0 ? (
                       <Note>{t('proj.leads.fieldNoMachines')}</Note>
                     ) : (
-                      <div className="grid gap-1.5 rounded-lg border border-border p-2.5">
-                        {machines.map((m) => (
-                          <Choice key={m.id}>
-                            <Checkbox
-                              checked={editing.placementMachines.includes(m.id)}
-                              disabled={saving}
-                              onChange={(event) => togglePoolMachine(m.id, event.target.checked)}
-                            />
-                            <span className="text-xs">{m.id}</span>
-                            <Badge tone={m.node?.connected ? 'success' : 'ended'} className="ml-auto">
-                              {m.node?.connected ? t('updates.nodeStatusSynced') : t('updates.nodeStatusOffline')}
-                            </Badge>
-                          </Choice>
-                        ))}
+                      <div className="grid gap-2">
+                        {editing.placementMachines.length > 0 ? (
+                          <ol aria-label={t('proj.leads.selectedPriorityAria')} className="grid gap-1 rounded-lg border border-border bg-surface/55 p-2">
+                            {editing.placementMachines.map((ref, idx) => {
+                              const resolved = allRawMachines.find((m) => machineRefMatches(m, ref));
+                              const displayName = resolved?.id ?? ref;
+                              const isLegacyInvalid = !resolved || !isPermanentActiveMachine(resolved);
+                              return (
+                                <li key={ref} className="flex items-center gap-2 rounded-md px-1.5 py-1 hover:bg-muted/50">
+                                  <Badge tone={idx === 0 ? 'running' : 'plain'} className="w-7 justify-center font-mono text-[10px] tabular-nums">
+                                    #{idx + 1}
+                                  </Badge>
+                                  <Checkbox
+                                    checked
+                                    disabled={saving}
+                                    aria-label={displayName}
+                                    onChange={() => togglePoolMachine(ref, false)}
+                                  />
+                                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{displayName}</span>
+                                  {isLegacyInvalid ? (
+                                    <Badge tone="waiting" className="text-[10px]">{t('proj.leads.machineInvalidBadge')}</Badge>
+                                  ) : (
+                                    <Badge tone={resolved.node?.connected ? 'success' : 'ended'} className="text-[10px]">
+                                      {resolved.node?.connected ? t('updates.nodeStatusSynced') : t('updates.nodeStatusOffline')}
+                                    </Badge>
+                                  )}
+                                  <div className="flex flex-none items-center gap-0.5">
+                                    <Button
+                                      type="button"
+                                      size="icon-sm"
+                                      variant="ghost"
+                                      className="size-6"
+                                      disabled={saving || idx === 0}
+                                      aria-label={t('proj.leads.moveUpAria', { machine: displayName })}
+                                      onClick={() => movePlacementMachine(idx, -1)}
+                                    >
+                                      <ArrowUp className="size-3" aria-hidden="true" />
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="icon-sm"
+                                      variant="ghost"
+                                      className="size-6"
+                                      disabled={saving || idx === editing.placementMachines.length - 1}
+                                      aria-label={t('proj.leads.moveDownAria', { machine: displayName })}
+                                      onClick={() => movePlacementMachine(idx, 1)}
+                                    >
+                                      <ArrowDown className="size-3" aria-hidden="true" />
+                                    </Button>
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ol>
+                        ) : null}
+                        {machines.filter((m) => !editing.placementMachines.some((ref) => machineRefMatches(m, ref))).length > 0 ? (
+                          <div className="grid gap-1.5 rounded-lg border border-border p-2.5">
+                            {machines
+                              .filter((m) => !editing.placementMachines.some((ref) => machineRefMatches(m, ref)))
+                              .map((m) => (
+                                <Choice key={m.uid}>
+                                  <Checkbox
+                                    checked={false}
+                                    disabled={saving}
+                                    onChange={(event) => togglePoolMachine(m.id, event.target.checked)}
+                                  />
+                                  <span className="text-xs">{m.id}</span>
+                                  <Badge tone={m.node?.connected ? 'success' : 'ended'} className="ml-auto">
+                                    {m.node?.connected ? t('updates.nodeStatusSynced') : t('updates.nodeStatusOffline')}
+                                  </Badge>
+                                </Choice>
+                              ))}
+                          </div>
+                        ) : null}
                       </div>
                     )}
                   </Field>
@@ -528,13 +611,18 @@ export function ProjectLeadsPanel({
                 />
               </Field>
               {pools.length > 0 || editing.defaultPoolId ? (
-                <Field label={t('proj.leads.fieldDefaultPool')}>
+                <Field label={t('proj.leads.fieldDefaultPool')} hint={t('proj.leads.fieldDefaultPoolHint')}>
                   <Select
                     value={editing.defaultPoolId}
                     disabled={saving}
                     onChange={(event) => setEditing({ ...editing, defaultPoolId: event.target.value })}
                   >
                     <Option value="">{t('proj.leads.defaultPoolNone')}</Option>
+                    {editing.defaultPoolId && !pools.some((p) => p.id === editing.defaultPoolId) ? (
+                      <Option value={editing.defaultPoolId}>
+                        {t('proj.leads.defaultPoolUnavailable', { pool: editing.defaultPoolId })}
+                      </Option>
+                    ) : null}
                     {pools.map((pool) => (
                       <Option key={pool.id} value={pool.id}>{pool.name} ({pool.id})</Option>
                     ))}

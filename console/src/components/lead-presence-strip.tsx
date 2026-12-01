@@ -15,7 +15,7 @@ import { useI18n } from '@/lib/i18n';
 import type { ProjectLead, ProjectRootRuntime } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
-type PresenceKind = 'offline' | 'thinking' | 'running' | 'attention' | 'idle';
+type PresenceKind = 'error' | 'offline' | 'thinking' | 'running' | 'attention' | 'idle';
 
 function formatElapsed(sinceIso: string | null | undefined, nowMs: number): string | null {
   if (!sinceIso) return null;
@@ -53,12 +53,14 @@ interface SeatData {
   pendingMessages: number;
   runningTitles: readonly string[];
   offlineReason?: string | null;
+  error?: string | null;
   placementLabel?: string;
   effectiveGrants?: readonly string[];
   lastActiveAt?: string | null;
 }
 
 function classifySeat(seat: SeatData): PresenceKind {
+  if (seat.error) return 'error';
   if (seat.offlineReason) return 'offline';
   if (seat.busy || seat.pendingMessages > 0) return 'thinking';
   if (seat.runningTasks > 0 || seat.queuedTasks > 0) return 'running';
@@ -67,6 +69,7 @@ function classifySeat(seat: SeatData): PresenceKind {
 }
 
 function seatSubtitle(seat: SeatData, kind: PresenceKind, nowMs: number, t: ReturnType<typeof useI18n>['t']): string {
+  if (kind === 'error') return t('proj.leads.presenceError');
   if (kind === 'offline') return t('proj.leads.presenceOffline');
   const parts: string[] = [];
   if (seat.busy) {
@@ -100,6 +103,9 @@ function seatSubtitle(seat: SeatData, kind: PresenceKind, nowMs: number, t: Retu
 }
 
 function SeatStatusIndicator({ kind }: { kind: PresenceKind }) {
+  if (kind === 'error') {
+    return <Dot tone="failed" pulse={false} className="size-2" />;
+  }
   if (kind === 'offline') {
     return <ServerOff className="size-3 flex-none text-waiting-foreground" aria-hidden="true" />;
   }
@@ -116,6 +122,7 @@ function SeatStatusIndicator({ kind }: { kind: PresenceKind }) {
 }
 
 const ACCENT_RAIL: Record<PresenceKind, string> = {
+  error: 'bg-failed',
   offline: 'bg-waiting',
   thinking: 'bg-primary',
   running: 'bg-running',
@@ -386,6 +393,7 @@ export function LeadPresenceStrip({
             pendingMessages: lead.pending_messages,
             runningTitles: lead.running_titles ?? [],
             offlineReason: lead.offline_reason,
+            error: lead.error ?? null,
             placementLabel,
             effectiveGrants: lead.effective_grants,
             lastActiveAt: lead.last_active_at,

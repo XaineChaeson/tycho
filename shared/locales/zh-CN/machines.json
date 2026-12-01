@@ -355,5 +355,19 @@
   "mach.pool.deleteTitle": "删除算力池「{name}」？",
   "mach.pool.deleteDesc": "仅当池内没有活跃成员且无排队任务时可删除；删除后池令牌立即失效。",
   "mach.pool.revokeTitle": "撤销「{name}」的池令牌？",
-  "mach.pool.revokeDesc": "撤销后新节点将无法用当前令牌加入本池；已经连入的节点不受影响。随时可通过“轮换令牌”重新生成。"
+  "mach.pool.revokeDesc": "撤销后新节点将无法用当前令牌加入本池；已经连入的节点不受影响。随时可通过“轮换令牌”重新生成。",
+  "mach.pool.fieldProjectsEmptyError": "选择“仅限选定项目”时至少需勾选 1 个项目。",
+  "mach.pool.loginsTitle": "池内逻辑登录与额度",
+  "mach.pool.viewInAccounts": "在账号页查看 →",
+  "mach.pool.memberSignedIn": "已登录",
+  "mach.pool.memberSignedOut": "未登录",
+  "mach.pool.memberAuthUnknown": "登录态未知",
+  "mach.pool.memberNotInstalled": "未安装",
+  "mach.pool.memberUnusable": "版本不可用",
+  "mach.pool.signInBtn": "登录订阅",
+  "mach.pool.signInExecutorBtn": "登录 {executor}",
+  "mach.pool.signInExecutorItem": "在节点上登录 {executor}",
+  "mach.pool.signInDialogTitle": "在池节点 {machine} 上登录 {executor}",
+  "mach.pool.signInDialogDesc": "凭据只保存在该节点本地，登录后状态会自动汇聚到本算力池的逻辑登录，不产生单机静态账号条目。",
+  "mach.pool.signInDoneNote": "节点本地登录已完成，稍后会自动向主机上报账号信息与额度并汇聚到所属算力池。"
 }

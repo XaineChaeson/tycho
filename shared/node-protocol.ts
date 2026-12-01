@@ -548,6 +548,10 @@ export interface NodeLeadTurnStatusResult {
   final_text?: string;
   session_ref?: string | null;
   context_tokens?: number | null;
+  init_seen?: boolean;
+  resumed?: boolean;
+  exit_code?: number | null;
+  confirmed_receipts?: string[];
   error?: string;
 }
 

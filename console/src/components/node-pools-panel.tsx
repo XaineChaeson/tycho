@@ -3,20 +3,24 @@
 // objective member facts (labels, transport, external_id, idle_since, unfinished_tasks) with
 // safety-gated explicit retirement and collapsed retired history.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Ellipsis, KeyRound, Layers, Plus, Search, ShieldAlert } from 'lucide-react';
+import { Ellipsis, KeyRound, Layers, LogIn, Plus, RefreshCw, Search, ShieldAlert } from 'lucide-react';
 import { useId, useMemo, useState, type ReactNode } from 'react';
+import { Link } from 'react-router';
+import { remainingPercent } from '@shared/labels.ts';
 import { formatTime } from '@shared/time.ts';
+import { formatProviderName, formatSpecialQuotaLabel } from '@/components/account-quota-popover';
 import { Callout, Card, CommandLine, Dot, Empty, Field, Mono, Note, Problem } from '@/components/bits';
+import { MachineSignInSteps } from '@/components/machine-sign-in';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox, Choice, Radio } from '@/components/ui/checkbox';
-import { Confirm, DialogActions, Sheet, SheetContent } from '@/components/ui/dialog';
+import { Confirm, Dialog, DialogActions, DialogContent, Sheet, SheetContent } from '@/components/ui/dialog';
 import { Input, Textarea } from '@/components/ui/input';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/menu';
 import { ApiError, del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { accountsQuery, projectsQuery } from '@/lib/queries';
-import type { Machine, NodePool } from '@/lib/types';
+import type { Machine, NodePool, PoolLoginView } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 interface PoolDraft {
@@ -78,6 +82,22 @@ function buildJoinCommands(origin: string, poolId: string, tokenPlaceholder: str
   };
 }
 
+function poolQuotaBrief(pl: PoolLoginView): string | null {
+  const usage = pl.status?.usage ?? [];
+  if (usage.length === 0) return null;
+  for (const fig of usage) {
+    const special = formatSpecialQuotaLabel(fig.window);
+    if (special) return `${special.label} ${special.value}`;
+  }
+  const seven = usage.find((u) => u.window === 'seven_day' || u.window.startsWith('seven_day_'));
+  const five = usage.find((u) => u.window === 'five_hour');
+  const parts: string[] = [];
+  if (five) parts.push(`5h ${remainingPercent(five.used)}%`);
+  if (seven) parts.push(`7d ${remainingPercent(seven.used)}%`);
+  if (parts.length > 0) return parts.join(' · ');
+  return `${remainingPercent(usage[0]!.used)}%`;
+}
+
 export function NodePoolsPanel({
   pools,
   machines,
@@ -94,6 +114,7 @@ export function NodePoolsPanel({
   const { t } = useI18n();
   const client = useQueryClient();
   const { data: projects = [] } = useQuery(projectsQuery);
+  const { data: accountsData } = useQuery(accountsQuery);
 
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -106,6 +127,8 @@ export function NodePoolsPanel({
   const [deletingPool, setDeletingPool] = useState<NodePool | null>(null);
   const [revokingTokenPool, setRevokingTokenPool] = useState<NodePool | null>(null);
   const [forceRetire, setForceRetire] = useState<ForceRetireState | null>(null);
+  const [signInTarget, setSignInTarget] = useState<{ machine: Machine; executor: string } | null>(null);
+  const [refreshingQuota, setRefreshingQuota] = useState<Record<string, boolean>>({});
 
   const idInputId = useId();
   const nameInputId = useId();
@@ -135,6 +158,10 @@ export function NodePoolsPanel({
 
   async function savePool(): Promise<void> {
     if (!editing || saving) return;
+    if (!editing.allProjects && editing.projectIds.length === 0) {
+      setFormError(t('mach.pool.fieldProjectsEmptyError'));
+      return;
+    }
     setSaving(true);
     setFormError(null);
     const trimmedMax = editing.maxNodes.trim();
@@ -262,6 +289,20 @@ export function NodePoolsPanel({
     }
   }
 
+  async function refreshPoolQuota(loginId: string): Promise<void> {
+    if (refreshingQuota[loginId]) return;
+    setRefreshingQuota((prev) => ({ ...prev, [loginId]: true }));
+    setActionError(null);
+    try {
+      await post('/api/quota/refresh', { login_id: loginId });
+      await refresh();
+    } catch (error) {
+      setActionError(messageOf(error));
+    } finally {
+      setRefreshingQuota(({ [loginId]: _done, ...rest }) => rest);
+    }
+  }
+
   function renderPoolDetail(pool: NodePool, inSheet = false): ReactNode {
     const members = machines.filter((m) => m.pool_id === pool.id);
     const activeMembers = members.filter((m) => !m.node.ends?.left_at);
@@ -270,6 +311,7 @@ export function NodePoolsPanel({
     const maxText = pool.max_nodes === null ? t('mach.pool.unlimited') : String(pool.max_nodes);
     const activeIssued = issuedToken?.poolId === pool.id ? issuedToken : null;
     const cmds = buildJoinCommands(origin, pool.id, activeIssued ? activeIssued.token : '<POOL_TOKEN>');
+    const poolLogins = (accountsData?.pool_logins ?? []).filter((pl) => pl.pool_id === pool.id);
 
     const body = (
       <>
@@ -359,6 +401,69 @@ export function NodePoolsPanel({
 
         {actionError ? <Problem role="alert">{actionError}</Problem> : null}
 
+        {poolLogins.length > 0 ? (
+          <section aria-label={t('mach.pool.loginsTitle')} className="grid gap-2 rounded-lg border border-border/70 bg-surface/50 px-3 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-muted-foreground">{t('mach.pool.loginsTitle')}</h3>
+              <Link to="/accounts" className="text-xs font-medium text-link no-underline hover:underline">
+                {t('mach.pool.viewInAccounts')}
+              </Link>
+            </div>
+            <ul className="divide-y divide-border/60">
+              {poolLogins.map((pl) => {
+                const quotaBrief = poolQuotaBrief(pl);
+                const identityText = pl.identity_mixed
+                  ? t('acct.pool.identityMixed')
+                  : [pl.account_label, pl.plan_label].filter(Boolean).join(' · ') || t('acct.pool.localIdentityFallback');
+                const readyTone = pl.status?.rejected
+                  ? 'failed'
+                  : pl.online_members === 0 || pl.signed_in_members === 0 || Boolean(pl.status?.rest)
+                    ? 'waiting'
+                    : 'success';
+                const busyQuota = Boolean(refreshingQuota[pl.id]);
+                return (
+                  <li key={pl.id} className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <Dot tone={readyTone} />
+                      <Link
+                        to={`/accounts?login=${encodeURIComponent(pl.id)}`}
+                        className="font-semibold text-foreground no-underline hover:underline"
+                      >
+                        {formatProviderName(pl.executor)}
+                      </Link>
+                      <Mono className="text-[11px] text-muted-foreground">{pl.executor}</Mono>
+                      <Badge tone={pl.signed_in_members > 0 ? 'success' : 'waiting'} className="text-[10px] tabular-nums">
+                        {t('acct.pool.readySummary', { signedIn: pl.signed_in_members, online: pl.online_members })}
+                      </Badge>
+                      <span className="truncate font-mono text-[11px] text-muted-foreground" title={identityText}>
+                        {identityText}
+                      </span>
+                      {quotaBrief ? (
+                        <span className="font-mono text-[11px] text-foreground tabular-nums">{quotaBrief}</span>
+                      ) : null}
+                      {pl.status?.rest ? (
+                        <Badge tone="waiting" className="text-[10px]">{t('acct.status.resting')}</Badge>
+                      ) : null}
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs"
+                      disabled={busyQuota || pl.online_members === 0}
+                      aria-label={t('acct.quota.refreshAria', { name: `${pool.name} · ${pl.executor}` })}
+                      onClick={() => void refreshPoolQuota(pl.id)}
+                    >
+                      <RefreshCw aria-hidden="true" className={cn('size-3', busyQuota && 'animate-spin motion-reduce:animate-none')} />
+                      {t('acct.quota.refreshBtn')}
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        ) : null}
+
         {activeIssued ? (
           <Callout tone="plain" role="status" className="grid gap-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -445,16 +550,87 @@ export function NodePoolsPanel({
                           <Mono className="text-[11px] text-faint">{member.external_id}</Mono>
                         ) : null}
                       </div>
+                      {(() => {
+                        const reported = member.node.executors?.executors ?? [];
+                        const relevant = pool.trust_local_executors.length > 0
+                          ? reported.filter((e) => pool.trust_local_executors.includes(e.executor) && e.installed)
+                          : reported.filter((e) => e.installed);
+                        if (relevant.length === 0) return null;
+                        return (
+                          <div className="flex flex-wrap items-center gap-1.5 pl-4 pt-0.5">
+                            {relevant.map((exec) => (
+                              <span
+                                key={exec.executor}
+                                className="inline-flex items-center gap-1 rounded border border-border/70 bg-background/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+                                title={exec.logged_in === true ? t('mach.pool.memberSignedIn') : exec.logged_in === false ? t('mach.pool.memberSignedOut') : t('mach.pool.memberAuthUnknown')}
+                              >
+                                <Dot tone={exec.unusable ? 'failed' : exec.logged_in === true ? 'success' : exec.logged_in === false ? 'waiting' : 'ended'} className="size-1.5" />
+                                <span>{exec.executor}</span>
+                              </span>
+                            ))}
+                          </div>
+                        );
+                      })()}
                     </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      disabled={draining || busyKey !== null}
-                      onClick={() => void retireMember(member)}
-                    >
-                      {retiringThis ? t('mach.pool.retiring') : t('mach.pool.retireBtn')}
-                    </Button>
+                    <div className="flex flex-none items-center gap-1">
+                      {(() => {
+                        if (!member.node.connected || !accountsData) return null;
+                        const installedUsable = (member.node.executors?.executors ?? [])
+                          .filter((e) => e.installed && e.unusable === undefined)
+                          .map((e) => e.executor);
+                        const preferred = pool.trust_local_executors.length > 0
+                          ? pool.trust_local_executors.filter((e) => installedUsable.includes(e))
+                          : installedUsable;
+                        const signInChoices = preferred.length > 0 ? preferred : installedUsable;
+                        if (signInChoices.length === 0) return null;
+                        if (signInChoices.length === 1) {
+                          const targetExec = signInChoices[0]!;
+                          return (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={draining || busyKey !== null}
+                              onClick={() => setSignInTarget({ machine: member, executor: targetExec })}
+                            >
+                              <LogIn className="size-3.5" aria-hidden="true" />
+                              {t('mach.pool.signInExecutorBtn', { executor: targetExec })}
+                            </Button>
+                          );
+                        }
+                        return (
+                          <Menu>
+                            <MenuTrigger asChild>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                disabled={draining || busyKey !== null}
+                              >
+                                <LogIn className="size-3.5" aria-hidden="true" />
+                                {t('mach.pool.signInBtn')}
+                              </Button>
+                            </MenuTrigger>
+                            <MenuContent>
+                              {signInChoices.map((targetExec) => (
+                                <MenuItem key={targetExec} onSelect={() => setSignInTarget({ machine: member, executor: targetExec })}>
+                                  {t('mach.pool.signInExecutorItem', { executor: targetExec })}
+                                </MenuItem>
+                              ))}
+                            </MenuContent>
+                          </Menu>
+                        );
+                      })()}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={draining || busyKey !== null}
+                        onClick={() => void retireMember(member)}
+                      >
+                        {retiringThis ? t('mach.pool.retiring') : t('mach.pool.retireBtn')}
+                      </Button>
+                    </div>
                   </li>
                 );
               })}
@@ -743,22 +919,27 @@ export function NodePoolsPanel({
                       </Choice>
                     </div>
                     {!editing.allProjects ? (
-                      <div className="grid max-h-40 gap-1.5 overflow-y-auto rounded-lg border border-border p-2.5">
-                        {projects.filter((p) => !p.archived_at).map((proj) => (
-                          <Choice key={proj.id}>
-                            <Checkbox
-                              checked={editing.projectIds.includes(proj.id)}
-                              disabled={saving}
-                              onChange={(event) => {
-                                const next = event.target.checked
-                                  ? [...editing.projectIds, proj.id]
-                                  : editing.projectIds.filter((id) => id !== proj.id);
-                                setEditing({ ...editing, projectIds: next });
-                              }}
-                            />
-                            <span className="text-xs">{proj.name}</span>
-                          </Choice>
-                        ))}
+                      <div className="grid gap-1.5">
+                        <div className="grid max-h-40 gap-1.5 overflow-y-auto rounded-lg border border-border p-2.5">
+                          {projects.filter((p) => !p.archived_at).map((proj) => (
+                            <Choice key={proj.id}>
+                              <Checkbox
+                                checked={editing.projectIds.includes(proj.id)}
+                                disabled={saving}
+                                onChange={(event) => {
+                                  const next = event.target.checked
+                                    ? [...editing.projectIds, proj.id]
+                                    : editing.projectIds.filter((id) => id !== proj.id);
+                                  setEditing({ ...editing, projectIds: next });
+                                }}
+                              />
+                              <span className="text-xs">{proj.name}</span>
+                            </Choice>
+                          ))}
+                        </div>
+                        {editing.projectIds.length === 0 ? (
+                          <Problem role="alert" className="text-xs">{t('mach.pool.fieldProjectsEmptyError')}</Problem>
+                        ) : null}
                       </div>
                     ) : null}
                   </div>
@@ -772,7 +953,7 @@ export function NodePoolsPanel({
                 <Button
                   type="submit"
                   variant="primary"
-                  disabled={saving || !editing.name.trim() || (editing.isNew && !editing.id.trim())}
+                  disabled={saving || !editing.name.trim() || (editing.isNew && !editing.id.trim()) || (!editing.allProjects && editing.projectIds.length === 0)}
                 >
                   {saving ? t('common.saving') : t('common.save')}
                 </Button>
@@ -781,6 +962,28 @@ export function NodePoolsPanel({
           </SheetContent>
         ) : null}
       </Sheet>
+
+      <Dialog open={signInTarget !== null} onOpenChange={(open) => { if (!open) setSignInTarget(null); }}>
+        {signInTarget && accountsData ? (
+          <DialogContent
+            title={t('mach.pool.signInDialogTitle', { machine: signInTarget.machine.id, executor: signInTarget.executor })}
+            description={t('mach.pool.signInDialogDesc')}
+          >
+            <MachineSignInSteps
+              executor={signInTarget.executor}
+              page={accountsData}
+              busy={false}
+              fixedMachine={signInTarget.machine}
+              poolMember
+              onBack={() => setSignInTarget(null)}
+              onDone={() => {
+                setSignInTarget(null);
+                void refresh();
+              }}
+            />
+          </DialogContent>
+        ) : null}
+      </Dialog>
 
       <Confirm
         open={deletingPool !== null}

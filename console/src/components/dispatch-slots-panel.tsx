@@ -18,6 +18,7 @@ import { latestQuota } from '@shared/usage.ts';
 import { formatProviderName, formatSpecialQuotaLabel } from '@/components/account-quota-popover';
 import { Dot, Problem } from '@/components/bits';
 import { useI18n } from '@/lib/i18n';
+import { isActiveMachine } from '@/lib/machines';
 import type { Account, AccountsAndMachines, Machine, MachineLogin } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -38,6 +39,8 @@ export interface LogicalAccountEntry {
   maxRuns: number | null;
   availableMachines: string[];
   allMachines: boolean;
+  /** True for NodePool virtual local-executor logins (`pool:<pool_id>:<executor>`). */
+  isPool?: boolean;
   /** Underlying login IDs belonging to this logical account (for legacy dispatch_order derivation). */
   loginIds: string[];
   /** Broad fallback keys (e.g. `executor:gemini`) used to inherit existing saved slot placement. */
@@ -110,11 +113,13 @@ export function coveredMachineLoginsByAccount(page: AccountsAndMachines): Map<st
 export function buildLogicalAccountEntries(
   page: AccountsAndMachines,
   usageByAccount?: ReadonlyMap<string, NonNullable<Account['status']>['usage']>,
-  options?: { allowedLoginIds?: ReadonlySet<string> | null },
+  options?: { allowedLoginIds?: ReadonlySet<string> | null; projectId?: string | null },
 ): LogicalAccountEntry[] {
   const allowed = options?.allowedLoginIds ?? null;
+  const projectId = options?.projectId ?? null;
   const entries: LogicalAccountEntry[] = [];
-  const onlineMachines = (page.machines ?? []).filter((m) => Boolean(m.node?.connected)).map((m) => m.id);
+  const activeMachines = (page.machines ?? []).filter(isActiveMachine);
+  const onlineMachines = activeMachines.filter((m) => Boolean(m.node?.connected)).map((m) => m.id);
   const covered = coveredMachineLoginsByAccount(page);
   const entryByAccountId = new Map<string, LogicalAccountEntry>();
 
@@ -307,6 +312,45 @@ export function buildLogicalAccountEntries(
     });
   }
 
+  for (const poolLogin of page.pool_logins ?? []) {
+    if (projectId !== null && poolLogin.project_ids !== null && !poolLogin.project_ids.includes(projectId)) continue;
+    if (allowed !== null && !allowed.has(poolLogin.id)) continue;
+    const usage = usageByAccount?.get(poolLogin.id) ?? poolLogin.status?.usage ?? [];
+    const q = usageSummaryOf(usage);
+    const pressure = quotaPressureOf(usage, now);
+    const provider = formatProviderName(poolLogin.executor);
+    const alias = aliases[poolLogin.id];
+    const name = alias ?? `${poolLogin.pool_name} · ${provider}`;
+    const identityHint = [
+      poolLogin.identity_mixed ? translate('acct.pool.identityMixed') : poolLogin.account_label,
+      poolLogin.plan_label,
+      poolLogin.route_label ? translate('acct.routeLabel', { route: poolLogin.route_label }) : null,
+      translate('acct.pool.readySummary', { signedIn: poolLogin.signed_in_members, online: poolLogin.online_members }),
+    ].filter(Boolean).join(' · ') || null;
+    const poolOnlineMembers = activeMachines
+      .filter((m) => m.pool_id === poolLogin.pool_id && Boolean(m.node?.connected))
+      .map((m) => m.id);
+    entries.push({
+      key: poolLogin.id,
+      name,
+      identityHint,
+      executor: poolLogin.executor,
+      route: poolLogin.route_label ?? null,
+      scopeShort: translate('acct.pool.scopeShort', { pool: poolLogin.pool_name }),
+      quotaLabel: q.label,
+      quotaRemain: q.remain,
+      ...(pressure.peakUsage === undefined ? {} : { peakUsage: pressure.peakUsage }),
+      pressure: pressure.pressure,
+      maxRuns: poolLogin.max_runs ?? null,
+      availableMachines: poolOnlineMembers,
+      allMachines: false,
+      isPool: true,
+      loginIds: [poolLogin.id],
+      fallbackKeys: [`executor:${poolLogin.executor}`],
+      supportedTiers: supportedTiersOf([poolLogin.tiers]),
+    });
+  }
+
   return entries;
 }
 
@@ -414,7 +458,10 @@ export function DispatchSlotsPanel({
     ? t('acct.slots.cockpitReserveOff')
     : t('acct.slots.cockpitReserveValue', { reserve: effectiveReserve });
   const entryMap = useMemo(() => new Map(entries.map((e) => [e.key, e])), [entries]);
-  const machineOptions = useMemo(() => (page.machines ?? []).map((m) => ({ id: m.id, online: Boolean(m.node?.connected) })), [page.machines]);
+  const machineOptions = useMemo(
+    () => (page.machines ?? []).filter(isActiveMachine).map((m) => ({ id: m.id, online: Boolean(m.node?.connected) })),
+    [page.machines],
+  );
 
   function slotOf(tier: TierId, key: string): DispatchSlotName {
     const s = slotsByTier[tier];
@@ -664,7 +711,7 @@ export function DispatchSlotsPanel({
                           : t('acct.slots.simWarnDemoted', { reserve: effectiveReserve })}
                       </span>
                     ) : null}
-                    {onSetConcurrency && entry.loginIds.length > 0 ? (
+                    {onSetConcurrency && !entry.isPool && entry.loginIds.length > 0 ? (
                       <label className="inline-flex flex-none items-center gap-1 text-2xs text-faint">
                         <span>{t('acct.slots.concurrencyLabel')}</span>
                         <select

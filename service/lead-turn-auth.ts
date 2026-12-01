@@ -23,6 +23,7 @@ interface StoredTurnGrant extends Omit<LeadTurnSession, 'messageIds'> {
   readonly messageIds: string[];
   readonly hash: string;
   readonly scope: string;
+  toolsAdmitted: number;
 }
 
 const DEFAULT_TTL_MS = 4 * 60 * 60 * 1000;
@@ -89,6 +90,7 @@ export function createLeadTurnAuth(options: {
         expiresAt: now() + ttl,
         hash,
         scope,
+        toolsAdmitted: 0,
       };
       byHash.set(hash, grant);
       byTurnId.set(input.turnId, grant);
@@ -129,6 +131,15 @@ export function createLeadTurnAuth(options: {
       for (const id of ids) {
         if (id && !grant.messageIds.includes(id)) grant.messageIds.push(id);
       }
+    },
+
+    recordToolCall(turnId: string): void {
+      const grant = byTurnId.get(turnId);
+      if (grant) grant.toolsAdmitted += 1;
+    },
+
+    admittedCount(turnId: string): number {
+      return byTurnId.get(turnId)?.toolsAdmitted ?? 0;
     },
 
     revokeTurn(turnId: string): boolean {

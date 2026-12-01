@@ -774,5 +774,20 @@
   "proj.leads.presenceGrantsNone": "仅编排",
   "proj.leads.presenceRunningNow": "正在执行",
   "proj.leads.presenceConfigure": "配置",
-  "proj.leads.railLeadTooltip": "归属分管：{name}（点击切换到该分管频道）"
+  "proj.leads.railLeadTooltip": "归属分管：{name}（点击切换到该分管频道）",
+  "proj.leads.presenceError": "托管异常",
+  "proj.leads.fieldMachinesHint": "仅列出常驻机器（不含算力池弹性节点）；上方列表按 #1 → #N 顺序优先托管，可用上下箭头调整优先级。",
+  "proj.leads.selectedPriorityAria": "已选候选托管机器优先级列表",
+  "proj.leads.machineInvalidBadge": "已失效/非托管机器",
+  "proj.leads.moveUpAria": "上移 {machine} 优先级",
+  "proj.leads.moveDownAria": "下移 {machine} 优先级",
+  "proj.leads.machineReorderedStatus": "已将 {machine} 调整为第 {rank} 优先级",
+  "proj.leads.fieldDefaultPoolHint": "仅作为本分管新派发任务未显式指定算力池时的默认推荐池；并不限制该分管或项目按需使用其他已授权算力池。",
+  "proj.leads.defaultPoolUnavailable": "{pool}（已删除或未授权）",
+  "proj.settings.poolsSectionAria": "{name} 已授权的算力池",
+  "proj.settings.poolsTitle": "已授权算力池",
+  "proj.settings.poolsHintPart1": "算力池节点属于弹性池资源，不在此处按单机勾选；需调整项目授权或管理池节点请前往",
+  "proj.settings.poolsManageLink": "机器 › 算力池",
+  "proj.settings.poolsHintPart2": "。",
+  "proj.settings.poolsEmpty": "当前没有授权给本项目的算力池。"
 }

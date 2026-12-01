@@ -430,5 +430,22 @@
   "acct.usage.tabSpend": "Spend",
   "acct.usage.tabQuota": "Quota",
   "acct.usage.tabCompetence": "Performance",
-  "acct.usage.tileTokensNet": "Net {net} (in {input} · out {output}) · cache {cache}"
+  "acct.usage.tileTokensNet": "Net {net} (in {input} · out {output}) · cache {cache}",
+  "acct.pool.identityMixed": "Mixed accounts across pool nodes",
+  "acct.pool.localIdentityFallback": "Local sign-in on pool nodes (identity pending)",
+  "acct.pool.localCredHint": "Credentials stay local on pool nodes; Tycho aggregates readiness and quota for unified slot routing.",
+  "acct.pool.manageInMachines": "Manage in Node Pools",
+  "acct.pool.membersHeading": "Active pool node sign-in status ({count})",
+  "acct.pool.membersSignInHint": "Sign in directly on any online pool node without creating per-node static logins.",
+  "acct.pool.noOnlineNodes": "No online nodes",
+  "acct.pool.noneSignedIn": "No signed-in nodes",
+  "acct.pool.noQuotaYet": "No quota reading collected from this pool yet. Click Refresh to probe an online member.",
+  "acct.pool.popoverChip": "Pool {signedIn}/{online}",
+  "acct.pool.railBadge": "Pool",
+  "acct.pool.readinessHeading": "Node sign-in readiness",
+  "acct.pool.readyDetail": "{signedIn} signed in / {online} online ({total} active)",
+  "acct.pool.readySummary": "{signedIn}/{online} signed in",
+  "acct.pool.scopeShort": "Pool · {pool}",
+  "acct.pool.selectAria": "Inspect pool login {name}",
+  "acct.pool.telemetryNote": "Usage attributed to tasks dispatched via this pool login"
 }

@@ -332,11 +332,12 @@ export function createExecutorUpdates({
     const executor = input.executor.trim();
     if (!executor) return [];
     const trigger: ExecutorUpdateTrigger = input.trigger ?? 'manual';
-    const allMachines = machines.list();
+    const allMachines = machines.list().filter((m) => m.poolId === undefined && !m.ephemeral && m.leftAt === undefined);
     const candidateIds = input.machineIds && input.machineIds.length > 0
       ? input.machineIds.filter((id) => allMachines.some((m) => m.id === id))
       : allMachines
         .filter((m) => {
+          if (m.poolId !== undefined || m.ephemeral || m.leftAt !== undefined) return false;
           if (!nodes.connected(m.id)) return false;
           const status = nodes.reportedExecutors(m.id)?.executors.find((e) => e.executor === executor);
           return status?.installed === true;
@@ -397,7 +398,7 @@ export function createExecutorUpdates({
 
     await refreshUpstream(true);
 
-    const allMachines = machines.list();
+    const allMachines = machines.list().filter((m) => m.poolId === undefined && !m.ephemeral && m.leftAt === undefined);
     for (const executor of enabledExecutors) {
       const installedVersions: (string | null)[] = [];
       for (const m of allMachines) {

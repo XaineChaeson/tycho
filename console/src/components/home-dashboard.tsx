@@ -18,6 +18,7 @@ import { taskPath, workPath } from '@/components/work-row';
 import { Badge } from '@/components/ui/badge';
 import { useI18n } from '@/lib/i18n';
 import { formatUsd, tokensOf } from '@/lib/usage';
+import { isActiveMachine } from '@/lib/machines';
 import type { AccountsAndMachines, Project, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -497,13 +498,14 @@ export function FleetQuotaPanel({ accounts }: { accounts: AccountsAndMachines | 
   const [expanded, setExpanded] = useState(false);
 
   const { onlineMachines, totalMachines, activeRuns, quotaItems } = useMemo(() => {
-    const machines = accounts?.machines ?? [];
+    const machines = (accounts?.machines ?? []).filter(isActiveMachine);
     const online = machines.filter((m) => m.node?.connected).length;
     let runs = 0;
     for (const acc of accounts?.accounts ?? []) runs += acc.status?.active_runs ?? 0;
     for (const m of machines) {
       for (const login of m.logins ?? []) runs += login.status?.active_runs ?? 0;
     }
+    for (const poolLogin of accounts?.pool_logins ?? []) runs += poolLogin.status?.active_runs ?? 0;
     const items = collectQuotaLogins(accounts).sort((a, b) => {
       const score = (x: QuotaLoginItem): number => {
         if (x.needsRelogin) return 0;

@@ -156,7 +156,9 @@ function checkStringList(raw: unknown, label: string): string[] {
 function checkProjectIds(db: Db, raw: unknown): string[] | null {
   if (raw === undefined || raw === null) return null;
   const ids = checkStringList(raw, '允许的项目列表');
-  if (ids.length === 0) return null;
+  if (ids.length === 0) {
+    throw new InputError('指定项目时请至少选择一个项目；如允许全部项目请传 null');
+  }
   for (const pid of ids) {
     if (!db.get('SELECT 1 FROM project WHERE id = ?', pid)) {
       throw new InputError(`项目不存在：${pid}`);
@@ -190,7 +192,10 @@ export function poolAllowedForProject(pool: NodePoolRecord, projectId: string | 
 export function createNodePools(
   db: Db,
   write: <T>(fn: () => T) => T,
-  options: { knownExecutors?: () => readonly string[] } = {},
+  options: {
+    knownExecutors?: () => readonly string[];
+    onDeletePool?: (poolId: string, removedLoginIds: ReadonlySet<string>) => void;
+  } = {},
 ) {
   const loadRow = (id: string): NodePoolRow | undefined =>
     db.get<NodePoolRow>('SELECT * FROM node_pool WHERE id = ?', id);
@@ -295,7 +300,22 @@ export function createNodePools(
     write(() => {
       const existing = loadRow(id);
       if (!existing) throw new InputError(`算力池不存在：${id}`);
+      const at = nowIso();
+      const loginPrefix = `pool:${id}:`;
+      const stateIds = db.all<{ id: string }>('SELECT id FROM login_state WHERE id LIKE ?', `${loginPrefix}%`).map((r) => r.id);
+      const removedLogins = new Set<string>([
+        ...parseStringArray(existing.trust_local_executors_json).map((exec) => poolLoginId(id, exec)),
+        ...stateIds,
+      ]);
+      // Mark any remaining pool members as ephemeral + left BEFORE deleting the pool row so
+      // `ON DELETE SET NULL` on `machine.pool_id` never leaks retired pool pods into permanent Pets.
+      db.run(
+        'UPDATE machine SET ephemeral = 1, left_at = COALESCE(left_at, ?), token_hash = NULL, updated_at = ? WHERE pool_id = ?',
+        at, at, id,
+      );
+      db.run('DELETE FROM login_state WHERE id LIKE ?', `${loginPrefix}%`);
       db.run('DELETE FROM node_pool WHERE id = ?', id);
+      options.onDeletePool?.(id, removedLogins);
       writeChange(db, 'node_pool.delete', ctx, {}, { pool_id: id, name: existing.name });
     });
   }

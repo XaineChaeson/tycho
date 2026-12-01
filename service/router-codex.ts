@@ -68,7 +68,7 @@ async function main(): Promise<void> {
   });
   const emit = (value: unknown): void => { process.stdout.write(JSON.stringify(value) + '\n'); };
   let threadId = '', turnId: string | undefined, starting = false, finalText = '', model = config.model;
-  let total: Json | undefined, baseline: Json | undefined;
+  let total: Json | undefined, baseline: Json | undefined, last: Json | undefined;
   const queued: Json[] = [];
   const interrupts: string[] = [];
   const pendingSteers: { id: string; text: string }[] = [];
@@ -125,17 +125,40 @@ async function main(): Promise<void> {
     const eventTurn = msg.method === 'turn/completed' || msg.method === 'turn/started' ? p.turn?.id : p.turnId;
     if (!turnId || eventTurn !== turnId) return;
     if (msg.method === 'item/agentMessage/delta') emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: p.delta } } });
-    if (msg.method === 'thread/tokenUsage/updated') { total = p.tokenUsage?.total; }
+    if (msg.method === 'thread/tokenUsage/updated') {
+      total = p.tokenUsage?.total;
+      if (p.tokenUsage?.last && typeof p.tokenUsage.last === 'object') last = p.tokenUsage.last;
+    }
     const item = p.item;
     if (msg.method === 'item/completed' && item?.type === 'agentMessage') finalText = item.text ?? '';
     if (item?.type === 'mcpToolCall' && msg.method === 'item/started') emit({ type: 'assistant', message: { content: [{ type: 'tool_use', id: item.id, name: `mcp__${item.server}__${item.tool}`, input: item.arguments }] } });
     if (item?.type === 'mcpToolCall' && msg.method === 'item/completed') emit({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: item.id, content: item.result, is_error: !!item.error }] } });
     if (msg.method === 'turn/completed') {
       cleanupTurnTempFiles();
+      if (last) {
+        const lastInput = Number(last.inputTokens ?? 0);
+        const lastCached = Number(last.cachedInputTokens ?? 0);
+        const lastCacheWrite = Number(last.cacheWriteInputTokens ?? 0);
+        const lastOutput = Number(last.outputTokens ?? 0);
+        if (lastInput + lastCacheWrite > 0) {
+          emit({
+            type: 'assistant',
+            message: {
+              usage: {
+                input_tokens: Math.max(0, lastInput - lastCached),
+                output_tokens: Math.max(0, lastOutput),
+                cache_read_input_tokens: Math.max(0, lastCached),
+                cache_creation_input_tokens: Math.max(0, lastCacheWrite),
+              },
+              content: [],
+            },
+          });
+        }
+      }
       const counts = total && baseline ? Object.fromEntries(['inputTokens', 'cachedInputTokens', 'cacheWriteInputTokens', 'outputTokens'].map(k => [k, Math.max(0, (total![k] ?? 0) - (baseline![k] ?? 0))])) : (!config.resume ? total : undefined);
       const usage = counts ? { input_tokens: Math.max(0, counts.inputTokens - counts.cachedInputTokens), output_tokens: counts.outputTokens, cache_read_input_tokens: counts.cachedInputTokens, cache_creation_input_tokens: counts.cacheWriteInputTokens } : undefined;
       emit({ type: 'result', is_error: p.turn.status !== 'completed', result: p.turn.status === 'completed' ? finalText : errorText(p.turn.error?.codexErrorInfo), ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}) });
-      baseline = total; turnId = undefined; starting = false; finalText = '';
+      baseline = total; last = undefined; turnId = undefined; starting = false; finalText = '';
       for (const id of interrupts.splice(0)) emit({ type: 'control_response', response: { request_id: id, subtype: 'error' } });
       for (const item of pendingSteers.splice(0)) emit({ type: 'control_response', response: { request_id: item.id, subtype: 'error', error: 'turn completed' } });
     }
@@ -235,7 +258,7 @@ async function main(): Promise<void> {
       if (turnInput.length === 0) {
         turnInput.push({ type: 'text', text: '', text_elements: [] });
       }
-      starting = true; baseline = total; finalText = '';
+      starting = true; baseline = total; last = undefined; finalText = '';
       void call('turn/start', { threadId, input: turnInput }).then(result => { if (!starting) return; turnId = result.turn?.id; if (!turnId) throw new Error('missing turn id'); flushInterrupts(); flushSteers(); for (const event of queued.splice(0)) note(event); }).catch(() => { cleanupTurnTempFiles(); starting = false; queued.length = 0; emit({ type: 'result', is_error: true, result: 'Codex turn could not start' }); for (const id of interrupts.splice(0)) emit({ type: 'control_response', response: { request_id: id, subtype: 'error' } }); for (const item of pendingSteers.splice(0)) emit({ type: 'control_response', response: { request_id: item.id, subtype: 'error', error: 'turn start failed' } }); });
     };
     for (const line of buffered.splice(0)) handleInput(line);

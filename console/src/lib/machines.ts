@@ -270,3 +270,29 @@ export const inviteMaterialText = (material: Invite['material'], now: number = D
 // still works.
 export const inviteRevocable = (invite: Invite, now: number = Date.now()): boolean =>
   invite.revoked_at === null && ((Date.parse(invite.expires_at) > now && invite.used < invite.max_machines) || invite.material.live > 0);
+
+// Single source of truth for machine classification across the Console UI:
+// - `isActiveMachine`: excludes retired/left ephemeral & pool nodes (`ends.left_at != null`)
+//   for live fleet summaries, version sync views, and runtime selectors.
+// - `isPermanentActiveMachine`: excludes pool members (`pool_id != null`), task-spawned
+//   ephemeral nodes (`node.ephemeral === true`), and retired nodes (`ends.left_at != null`).
+//   MUST be used by every static/persistent configuration picker (Project allowed machines,
+//   folder source pinning, Domain Lead host machines, New Project, Knowledge scopes, Add Account).
+export function isActiveMachine(machine: Pick<Machine, 'node'>): boolean {
+  return !machine.node?.ends?.left_at;
+}
+
+export function isPermanentActiveMachine(machine: Pick<Machine, 'pool_id' | 'node'>): boolean {
+  return !machine.pool_id && !machine.node?.ephemeral && isActiveMachine(machine);
+}
+
+// Resolve a machine reference that may be stored as either `machine.uid` or `machine.id`
+// (e.g. `lead.placement_machines`) into its human-readable machine name.
+export function resolveMachineDisplayName(machines: readonly Pick<Machine, 'id' | 'uid'>[], ref: string): string {
+  return machines.find((m) => m.id === ref || m.uid === ref)?.id ?? ref;
+}
+
+// Match a stored `placement_machines` reference against a machine (supports both `id` and `uid`).
+export function machineRefMatches(machine: Pick<Machine, 'id' | 'uid'>, ref: string): boolean {
+  return machine.id === ref || machine.uid === ref;
+}

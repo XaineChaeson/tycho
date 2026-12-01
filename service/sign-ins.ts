@@ -11,6 +11,7 @@ import { signInEnded } from '../shared/node-protocol.ts';
 import { SIGN_IN_REASON_TEXT, signInLive } from '../shared/sign-in.ts';
 import type { SignInReason, SignInState, SignInView } from '../shared/sign-in.ts';
 import { InputError } from './errors.ts';
+import { parsePoolLoginId, poolLoginId } from '../shared/node-pools.ts';
 import type { Ledger } from './ledger.ts';
 import { NodeAway, NodeRefused } from './nodes.ts';
 import type { Nodes } from './nodes.ts';
@@ -145,8 +146,14 @@ export function createSignIns(options: SignInsOptions) {
       const unusable = unusableHere(reported, adapter.signIn.minVersion ?? adapter.minVersion);
       if (unusable !== undefined) throw new InputError(`机器 ${machine} 上的 ${executor} 这一版用不了：${unusable}`);
       // A login that rounds are running as is not changed under them (native-login.md, ruling F).
+      // Covers both permanent machine_login runs and pool:<pool_id>:<executor> runs on this node.
       const login = options.ledger.getMachineLogin(machine, executor);
-      const runs = login === undefined ? [] : options.ledger.listActiveRuns().filter((run) => run.login_id === login.id);
+      const runs = options.ledger.listActiveRuns().filter((run) => {
+        if (login !== undefined && run.login_id === login.id) return true;
+        if (run.machine_id !== machine) return false;
+        const parsedPool = run.login_id ? parsePoolLoginId(run.login_id) : null;
+        return parsedPool !== null && parsedPool.executor === executor;
+      });
       if (runs.length > 0) {
         const tasks = [...new Set(runs.map((run) => run.task_id))].join('、');
         throw new InputError(`这份登录上还有 ${runs.length} 轮在跑（任务 ${tasks}），等它们结束再登录`);
@@ -245,12 +252,18 @@ export function createSignIns(options: SignInsOptions) {
       // before: the machine's login is adopted again from its next report. Written before the
       // session is read as ended, so a write that fails is retried by the machine's next poll.
       if (entry.state === 'done' && (live(each) || each.state === 'cancelled')) {
-        options.ledger.clearMachineLoginRefusal(machine, each.executor, { actor: 'machine' });
-        // Also clear any prior `auth_failed_at` on `login_state` immediately — essential for
-        // executors like `gemini` whose probe reports `logged_in: null` and therefore cannot
-        // clear `auth_failed_at` via passive executor polling alone.
-        const existing = options.ledger.getMachineLogin(machine, each.executor);
-        if (existing) options.ledger.signedInAgain?.(existing.id, new Date(Math.max(now(), Date.now()) + 1).toISOString());
+        const machineRec = options.ledger.getMachine(machine);
+        const signedAt = new Date(Math.max(now(), Date.now()) + 1).toISOString();
+        if (machineRec?.poolId !== undefined) {
+          options.ledger.signedInAgain?.(poolLoginId(machineRec.poolId, each.executor), signedAt);
+        } else {
+          options.ledger.clearMachineLoginRefusal(machine, each.executor, { actor: 'machine' });
+          // Also clear any prior `auth_failed_at` on `login_state` immediately — essential for
+          // executors like `gemini` whose probe reports `logged_in: null` and therefore cannot
+          // clear `auth_failed_at` via passive executor polling alone.
+          const existing = options.ledger.getMachineLogin(machine, each.executor);
+          if (existing) options.ledger.signedInAgain?.(existing.id, signedAt);
+        }
       }
       const ended = signInEnded(entry.state);
       if (ended) each.listed = false;

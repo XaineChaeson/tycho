@@ -80,6 +80,7 @@ import {
 import { loginRefused, machineEnds, namedSkillsOf, materialEnd, NotFoundError, restingUntil, loginMissing, threadLifecycleOf, unconfirmedSince, unknownFrom, unreachableSince, unverifiableReason, usageNow } from './ledger.ts';
 import { readTaskDiff } from './diff.ts';
 import { ownLoginHere } from './readonly.ts';
+import { parsePoolLoginId } from '../shared/node-pools.ts';
 import type { Wait } from './pick.ts';
 import { candidateLogins, needsRoleToPlace } from './pick.ts';
 import { createLoginLimit } from './login-limit.ts';
@@ -2231,9 +2232,10 @@ export function createHttp(options: HttpOptions) {
       const tierSlots = projSlots?.[task.tier]
         ?? (projOrder?.[task.tier] && projOrder[task.tier]!.length > 0 ? undefined : globalSlots?.[task.tier]);
       if (!tierSlots) return true;
-      const routeLabel = matched.machine ? (ledger.loginState(matched.id)?.identity?.routeLabel ?? null) : null;
-      const route = matched.machine ? effectiveRouteOfLogin({ routeLabel, tiers: matched.tiers }, task.tier) : null;
-      return slotForLogin({ id: matched.id, executor: matched.executor, machine: matched.machine, route }, tierSlots, [], task.tier) !== 'off';
+      const isScoped = Boolean(matched.machine || matched.poolId);
+      const routeLabel = isScoped ? (ledger.loginState(matched.id)?.identity?.routeLabel ?? null) : null;
+      const route = isScoped ? effectiveRouteOfLogin({ routeLabel, tiers: matched.tiers }, task.tier) : null;
+      return slotForLogin({ id: matched.id, executor: matched.executor, machine: matched.machine, poolId: matched.poolId, route }, tierSlots, [], task.tier) !== 'off';
     }).length;
   }
 
@@ -2276,6 +2278,61 @@ export function createHttp(options: HttpOptions) {
       created_at: account.created_at,
       updated_at: account.updated_at,
       queued_tasks: queuedFor(account.id),
+    };
+  }
+
+  function poolMemberStats(poolId: string, executor: string) {
+    const members = options.machines.list().filter((m) => m.poolId === poolId && m.leftAt === undefined);
+    const online = members.filter((m) => options.nodes.connected(m.id) && m.drainAt === undefined);
+    const ownerKeys = new Set<string>();
+    let signedIn = 0;
+    let probeMachineId: string | null = null;
+    for (const member of online) {
+      const st = options.nodes.reportedExecutors(member.id)?.executors.find((each) => each.executor === executor);
+      if (st && ownLoginHere(st)) {
+        signedIn += 1;
+        if (!probeMachineId) probeMachineId = member.id;
+        const owner = st.identity?.quotaOwner?.trim() || st.identity?.organizationId?.trim() || st.identity?.accountLabel?.trim();
+        if (owner) ownerKeys.add(owner);
+      }
+    }
+    if (!probeMachineId && online[0]) probeMachineId = online[0].id;
+    return {
+      member_count: members.length,
+      online_members: online.length,
+      signed_in_members: signedIn,
+      identity_mixed: ownerKeys.size > 1,
+      probeMachineId,
+    };
+  }
+
+  function poolLoginView(login: Login) {
+    const now = (options.now ?? Date.now)();
+    const poolId = login.poolId ?? parsePoolLoginId(login.id)?.poolId ?? '';
+    const pool = poolId ? ledger.nodePools?.getPool(poolId) : undefined;
+    const identity = ledger.loginState(login.id).identity;
+    const stats = poolId ? poolMemberStats(poolId, login.executor) : { member_count: 0, online_members: 0, signed_in_members: 0, identity_mixed: false, probeMachineId: null };
+    return {
+      id: login.id,
+      name: login.name,
+      pool_id: poolId,
+      pool_name: pool?.name ?? poolId,
+      executor: login.executor,
+      project_ids: pool?.projectIds ?? null,
+      tiers: { ...login.tiers },
+      permission_mode: login.permissionMode ?? null,
+      timeout_ms: login.timeoutMs ?? null,
+      max_runs: login.maxRuns ?? null,
+      can_route: false as const,
+      account_label: identity.accountLabel ?? null,
+      plan_label: identity.planLabel ?? null,
+      route_label: identity.routeLabel ?? null,
+      identity_mixed: stats.identity_mixed,
+      member_count: stats.member_count,
+      online_members: stats.online_members,
+      signed_in_members: stats.signed_in_members,
+      status: loginStatus(ledger, login, now),
+      queued_tasks: queuedFor(login.id),
     };
   }
 
@@ -2479,6 +2536,35 @@ export function createHttp(options: HttpOptions) {
         ...(telemetry ? { telemetry } : {}),
       });
     }
+    const poolLogins = typeof ledger.listPoolLocalLogins === 'function' ? ledger.listPoolLocalLogins() : [];
+    for (const login of poolLogins) {
+      const poolId = login.poolId ?? parsePoolLoginId(login.id)?.poolId ?? '';
+      const stats = poolId ? poolMemberStats(poolId, login.executor) : null;
+      const status = loginStatus(ledger, login, now);
+      const probeMachine = stats?.probeMachineId ?? null;
+      const refusal = probeMachine
+        ? machineQuotaRefusal(login.executor, probeMachine, status.rejected === true)
+        : '算力池当前没有在线节点';
+      const telemetry = telemetryMap[login.id] ?? null;
+      const identity = ledger.loginState(login.id).identity;
+      rows.push({
+        login_id: login.id,
+        name: login.name,
+        machine: probeMachine,
+        executor: login.executor,
+        display_name: aliases[login.id] ?? null,
+        account_label: identity.accountLabel ?? null,
+        plan_label: identity.planLabel ?? null,
+        route_label: identity.routeLabel ?? null,
+        status: refusal === NEEDS_LOGIN_TEXT ? { ...status, rejected: true } : status,
+        read: {
+          available: refusal === undefined,
+          ...(refusal === undefined ? {} : { why: refusal }),
+          ...(probeMachine ? machineQuotaState(probeMachine, login.executor) : { reading: false, tried_at: null, failure: null, limited: null, retry_at: null }),
+        },
+        ...(telemetry ? { telemetry } : {}),
+      });
+    }
     return groupLogins(rows, now);
   };
 
@@ -2609,13 +2695,17 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, quotaPage());
   }
 
-  const accountsPage = () => ({
+  const accountsPage = () => {
+    const poolLogins = typeof ledger.listPoolLocalLogins === 'function' ? ledger.listPoolLocalLogins() : [];
+    return {
     accounts: options.accounts.list().map(accountView),
+    pool_logins: poolLogins.map(poolLoginView),
     login_aliases: typeof ledger.loginAliases === 'function' ? ledger.loginAliases() : {},
     login_telemetry: typeof ledger.recentLoginTelemetry === 'function' ? ledger.recentLoginTelemetry() : {},
     login_groups: groupLogins([
       ...options.accounts.list().map((account) => ({ login_id: account.id, executor: account.executor, machine: null })),
       ...options.logins.machineLogins().map((login) => ({ login_id: login.id, executor: login.executor, machine: login.machine })),
+      ...poolLogins.map((login) => ({ login_id: login.id, executor: login.executor, machine: null })),
     ]).filter((group) => group.length > 1).map((group) => group.map((row) => row.login_id)),
     // Each tier's dispatch order as it stands now (roles-and-tiers.md §11): the logins the
     // owner listed for it first, then the rest. The accounts page's 派发顺序 section moves
@@ -2647,7 +2737,8 @@ export function createHttp(options: HttpOptions) {
       if (options.claudeLogin?.executor !== executor) return { way, available: false, why: NO_PAGE_LOGIN_TEXT };
       return options.claudeLogin.available() ? { way, available: true } : { way, available: false, why: UNSUPPORTED_TEXT };
     })])),
-  });
+    };
+  };
 
   // A project as the console shows it: what it may run on, and how much of its work is
   // moving or waiting for the owner. The counts are of top-level work, as the overview's are.
@@ -2853,6 +2944,7 @@ export function createHttp(options: HttpOptions) {
       effective_grants: ledger.effectiveProjectGrants(projectId, lead.id),
       online_machines: onlineMachines,
       offline_reason: offlineReason,
+      error: status?.error ?? null,
     };
   }
 
@@ -3701,6 +3793,9 @@ export function createHttp(options: HttpOptions) {
       ? ledger.listMachines().find((machine) => machine.uid === target.uid)
       : ledger.getMachine(held!.machine);
     if (!machine) throw new InputError(`机器登记不存在：${'uid' in target ? target.uid : target.id}`);
+    if (machine.poolId !== undefined) {
+      throw new InputError(`算力池节点 ${machine.id}（所属池 ${machine.poolId}）使用池级虚拟登录，不能创建单机登录`);
+    }
     const machineId = machine.id;
     const executor = 'executor' in target ? target.executor : held!.executor;
     // Whether the machine's executor is set up here yet is the ledger's to answer: an owner
@@ -3750,7 +3845,16 @@ export function createHttp(options: HttpOptions) {
   }
 
   function retryMachineLogin(response: ServerResponse, id: string): void {
-    requireSteady('让机器自己的登录现在就试');
+    requireSteady('让登录现在就试');
+    if (parsePoolLoginId(id)) {
+      const poolLogin = typeof ledger.listPoolLocalLogins === 'function'
+        ? ledger.listPoolLocalLogins().find((each) => each.id === id)
+        : undefined;
+      if (!poolLogin) throw new InputError(`算力池登录不存在：${id}`);
+      ledger.endRest(poolLogin.id, { actor: CONSOLE_ACTOR });
+      sendJson(response, 200, { pool_login: poolLoginView(poolLogin) });
+      return;
+    }
     const login = ownLogin(id);
     ledger.endRest(login.id, { actor: CONSOLE_ACTOR });
     sendJson(response, 200, { machine: machineView(ledger.getMachine(login.machine)!) });
@@ -4282,6 +4386,7 @@ export function createHttp(options: HttpOptions) {
       return;
     }
     const { projectId, leadId, messageId, messageIds, contextId } = stillValid;
+    options.leadTurnAuth?.recordToolCall(stillValid.turnId);
     const toolCallId = ulid();
     const knownTool = tools.names.includes(name);
     ledger.startRouterCall({
@@ -5278,6 +5383,7 @@ export function createHttp(options: HttpOptions) {
     {
       method: 'POST', path: '/api/pools', outside: true,
       handle: async ({ request, response }) => {
+        requireSteady('新建算力池');
         const body = await readJson(request);
         const created = ledger.nodePools.createPool({
           id: body.id as string,
@@ -5312,6 +5418,7 @@ export function createHttp(options: HttpOptions) {
     {
       method: 'PUT', path: '/api/pools/:id', outside: true,
       handle: async ({ request, response, params }) => {
+        requireSteady('修改算力池');
         const body = await readJson(request);
         const pool = ledger.nodePools.updatePool(accountId(params[0]!), {
           ...(body.name !== undefined ? { name: body.name as string } : {}),
@@ -5343,6 +5450,7 @@ export function createHttp(options: HttpOptions) {
     {
       method: 'DELETE', path: '/api/pools/:id', outside: true,
       handle: ({ response, params }) => {
+        requireSteady('删除算力池');
         ledger.nodePools.deletePool(accountId(params[0]!), { actor: CONSOLE_ACTOR });
         stream.publish('changed', {});
         sendJson(response, 200, { ok: true });
@@ -5351,6 +5459,7 @@ export function createHttp(options: HttpOptions) {
     {
       method: 'POST', path: '/api/pools/:id/token/rotate', outside: true,
       handle: async ({ request, response, params }) => {
+        requireSteady('轮换算力池令牌');
         const body = await readJson(request).catch(() => ({} as Record<string, unknown>));
         const rotated = ledger.nodePools.rotatePoolToken(
           accountId(params[0]!),
@@ -5368,6 +5477,7 @@ export function createHttp(options: HttpOptions) {
     {
       method: 'DELETE', path: '/api/pools/:id/token', outside: true,
       handle: ({ response, params }) => {
+        requireSteady('撤销算力池令牌');
         const pool = ledger.nodePools.revokePoolToken(accountId(params[0]!), { actor: CONSOLE_ACTOR });
         stream.publish('changed', {});
         sendJson(response, 200, { ok: true, has_token: pool.hasToken });
@@ -6477,7 +6587,7 @@ export function createHttp(options: HttpOptions) {
       ignored_skills: scan.ignored,
       skills_dir: scan.dir || options.skillFolder,
       entry_machines: ledger.entryMachines(),
-      machines: ledger.listMachines().filter((machine) => machine.leftAt === undefined).map(({ id, host }) => ({ id, host })),
+      machines: ledger.listMachines().filter((machine) => machine.leftAt === undefined && machine.poolId === undefined && !machine.ephemeral).map(({ id, host }) => ({ id, host })),
       public_url: options.publicUrl?.() || null,
       clients: ledger.listClients(),
       projects: ledger.listProjects().map(({ id, name }) => ({ id, name })),

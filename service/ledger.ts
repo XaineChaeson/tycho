@@ -1522,6 +1522,17 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   });
   const nodePools = createNodePools(db, write, {
     knownExecutors: () => Object.keys(ADAPTERS),
+    onDeletePool: (_poolId, removedLoginIds) => {
+      if (removedLoginIds.size === 0) return;
+      scrubDispatchOrders(removedLoginIds);
+      for (const proj of db.all<{ id: string; logins_json: string }>('SELECT id, logins_json FROM project')) {
+        const list = JSON.parse(proj.logins_json) as string[];
+        const next = list.filter((id) => !removedLoginIds.has(id));
+        if (next.length !== list.length) {
+          db.run('UPDATE project SET logins_json = ? WHERE id = ?', JSON.stringify(next), proj.id);
+        }
+      }
+    },
   });
   const poolLocalLogins = (): Login[] =>
     nodePools.poolLocalLogins((executor) => (Object.hasOwn(ADAPTERS, executor) ? ownLoginTiersOf(ADAPTERS[executor]!) : undefined));
@@ -2209,9 +2220,19 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   }
   // A project's machines are chosen by registration, never by name: a name can mean another
   // machine by the time a choice is saved. One no machine has is refused, said by which it is.
-  function heldUids(uids: readonly string[]): string[] {
+  function heldUids(uids: readonly string[], existingUids: readonly string[] = []): string[] {
+    const existingSet = new Set(existingUids);
     for (const uid of uids) {
-      if (!db.get('SELECT 1 FROM machine WHERE uid = ?', uid)) throw new InputError(`允许的机器里有一项（登记号 ${uid}）已经不是任何一台机器：它被删掉了，或者删掉后又有同名的机器重新接入。重新打开项目页再选`);
+      const row = db.get<{ id: string; pool_id: string | null; ephemeral: number; left_at: string | null }>(
+        'SELECT id, pool_id, ephemeral, left_at FROM machine WHERE uid = ?',
+        uid,
+      );
+      if (!row) throw new InputError(`允许的机器里有一项（登记号 ${uid}）已经不是任何一台机器：它被删掉了，或者删掉后又有同名的机器重新接入。重新打开项目页再选`);
+      if (!existingSet.has(uid)) {
+        if (row.pool_id !== null) throw new InputError(`机器 ${row.id} 属于弹性算力池 ${row.pool_id}，不能固定写入项目的常驻机器白名单（请在「算力池」中配置可用项目）`);
+        if (row.ephemeral) throw new InputError(`机器 ${row.id} 是临时节点，不能固定写入项目的常驻机器白名单`);
+        if (row.left_at !== null) throw new InputError(`机器 ${row.id} 已退役离线，不能加入项目的允许机器列表`);
+      }
     }
     return [...uids];
   }
@@ -2466,6 +2487,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       }
       routeByLoginId.set(m.id, normalizeRouteKey(effectiveRouteOfLogin({ routeLabel: reportedRouteById.get(m.id) ?? null, tiers })));
     }
+    const poolLogins = poolLocalLogins();
     const expandKey = (key: string): string[] => {
       const parsed = parseExecutorSlotKey(key);
       if (parsed !== null) {
@@ -2473,7 +2495,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           .filter((m) => m.executor === parsed.executor && (parsed.route === null || routeByLoginId.get(m.id) === parsed.route))
           .map((m) => m.id);
       }
-      return accounts.includes(key) || machineRows.some((m) => m.id === key) ? [key] : [];
+      return accounts.includes(key) || machineRows.some((m) => m.id === key) || poolLogins.some((p) => p.id === key) ? [key] : [];
     };
     const orderedLogins: string[] = [];
     const seen = new Set<string>();
@@ -2668,10 +2690,22 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     } catch (err) {
       throw new InputError(err instanceof Error ? err.message : String(err));
     }
+    const existingFolderUids = new Set(
+      existing.flatMap((s) => (s.kind === 'folder' ? [s.machine_uid] : [])),
+    );
     for (const source of sources) {
       if (source.kind !== 'folder') continue;
-      if (!db.get('SELECT 1 FROM machine WHERE uid = ?', source.machine_uid)) {
+      const row = db.get<{ id: string; pool_id: string | null; ephemeral: number; left_at: string | null }>(
+        'SELECT id, pool_id, ephemeral, left_at FROM machine WHERE uid = ?',
+        source.machine_uid,
+      );
+      if (!row) {
         throw new InputError(`代码来源里的机器（登记号 ${source.machine_uid}）已经不是任何一台机器：它被删掉了，或者删掉后又有同名的机器重新接入。重新打开项目页再选`);
+      }
+      if (!existingFolderUids.has(source.machine_uid)) {
+        if (row.pool_id !== null) throw new InputError(`代码来源不能绑定到算力池临时节点 ${row.id}（所属池 ${row.pool_id}），请改用 Git 仓库或常驻机器目录`);
+        if (row.ephemeral) throw new InputError(`代码来源不能绑定到临时节点 ${row.id}，请改用 Git 仓库或常驻机器目录`);
+        if (row.left_at !== null) throw new InputError(`代码来源里的机器 ${row.id} 已退役，请重新选择常驻机器`);
       }
     }
     return sources;
@@ -3120,7 +3154,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     db.noteNews();
     if (run.login_id === null || !currentLogin(run.login_id)) return;
     if ((JSON.parse(run.snapshot_json).quota_generation ?? null) !== quotaGeneration(run.login_id)) return;
-    if (currentLogin(run.login_id)!.machine === undefined) {
+    const heldLogin = currentLogin(run.login_id)!;
+    if (heldLogin.machine === undefined && heldLogin.poolId === undefined) {
       const ref = runCredentialRef(run);
       if (ref !== null) {
         if (ref.startsWith('oauth-') && options.onOAuthLeaseAuthFailure) {
@@ -8595,7 +8630,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       write(() => {
         const project = db.get<{ machines_json: string }>('SELECT machines_json FROM project WHERE id = ?', projectId);
         if (!project) throw new InputError('项目不存在：' + projectId);
-        const uids = heldUids([...new Set(machines)]);
+        const existingUids = JSON.parse(project.machines_json) as string[];
+        const uids = heldUids([...new Set(machines)], existingUids);
         if (sameConfig(JSON.parse(project.machines_json), uids)) return;
         const from = projectMachinesOf(project.machines_json);
         db.run('UPDATE project SET machines_json = ? WHERE id = ?', JSON.stringify(uids), projectId);
@@ -8711,12 +8747,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // What using the logins has taught the service, by login. A login nothing is known about
     // has no entry.
     loginStates: (): Map<string, LoginState> =>
-      new Map(db.all<LoginStateRow & { executor: string | null }>(LOGIN_STATE_SELECT).map((row) => [row.id, stateOf(row, row.executor ?? undefined)])),
+      new Map(db.all<LoginStateRow & { executor: string | null }>(LOGIN_STATE_SELECT).map((row) => [row.id, stateOf(row, row.executor ?? parsePoolLoginId(row.id)?.executor ?? undefined)])),
 
     loginState(id: string | null): LoginState {
       if (id === null) return { ...NO_STATE, usage: [], models: [], identity: {} };
       const row = db.get<LoginStateRow & { executor: string | null }>(`${LOGIN_STATE_SELECT} WHERE s.id = ?`, id);
-      return row ? stateOf(row, row.executor ?? undefined) : NO_STATE;
+      return row ? stateOf(row, row.executor ?? parsePoolLoginId(row.id)?.executor ?? undefined) : NO_STATE;
     },
 
     // What an executor said, while running, about how much of the login's quota is
@@ -8882,7 +8918,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // own login is signed in: a refusal from before that probe no longer stands. Nothing is
     // written when there is nothing to clear, so the reports every poll carries cost nothing.
     signedInAgain(loginId: string, probedAt: string): void {
-      if (currentLogin(loginId)?.machine === undefined) return;
+      const login = currentLogin(loginId);
+      if (!login || (login.machine === undefined && login.poolId === undefined)) return;
       const row = db.get<LoginStateRow>('SELECT * FROM login_state WHERE id = ?', loginId);
       if (!row?.auth_failed_at || !(Date.parse(row.auth_failed_at) < Date.parse(probedAt))) return;
       write(() => {

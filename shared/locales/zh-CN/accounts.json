@@ -430,5 +430,22 @@
   "acct.usage.tabSpend": "消耗总览",
   "acct.usage.tabQuota": "账号额度",
   "acct.usage.tabCompetence": "胜任力评估",
-  "acct.usage.tileTokensNet": "净消耗 {net}（输入 {input} · 输出 {output}）· 缓存 {cache}"
+  "acct.usage.tileTokensNet": "净消耗 {net}（输入 {input} · 输出 {output}）· 缓存 {cache}",
+  "acct.pool.identityMixed": "多账号混登（池内节点订阅不一致）",
+  "acct.pool.localIdentityFallback": "池内节点本地登录（待上报账号信息）",
+  "acct.pool.localCredHint": "凭据留在各池节点本地；Tycho 仅汇聚登录状态与额度用于统一槽位调度。",
+  "acct.pool.manageInMachines": "前往算力池管理",
+  "acct.pool.membersHeading": "活跃池节点登录状态（{count}）",
+  "acct.pool.membersSignInHint": "可直接在任意在线池节点上触发交互登录，不会生成每台机器的静态登录项。",
+  "acct.pool.noOnlineNodes": "无在线节点",
+  "acct.pool.noneSignedIn": "暂无已登录节点",
+  "acct.pool.noQuotaYet": "尚未采集到该算力池的额度读数；点击右上角“刷新额度”可向在线池节点立即探测。",
+  "acct.pool.popoverChip": "池 {signedIn}/{online}",
+  "acct.pool.railBadge": "算力池",
+  "acct.pool.readinessHeading": "节点登录就绪度",
+  "acct.pool.readyDetail": "{signedIn} 已登录 / {online} 在线（共 {total} 活跃节点）",
+  "acct.pool.readySummary": "{signedIn}/{online} 已登录",
+  "acct.pool.scopeShort": "池 · {pool}",
+  "acct.pool.selectAria": "查看算力池登录 {name}",
+  "acct.pool.telemetryNote": "仅统计以该算力池逻辑登录派发的任务消耗"
 }

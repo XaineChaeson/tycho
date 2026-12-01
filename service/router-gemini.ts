@@ -246,6 +246,7 @@ async function main(): Promise<void> {
   let sessionId = '';
   let inTurn = false;
   let finalText = '';
+  let lastContextUsed: number | undefined;
   let model = config.model;
   const tychoTools = new Set(config.tools);
   const startedTools = new Set<string>();
@@ -288,6 +289,10 @@ async function main(): Promise<void> {
     if (!sessionId || (p.sessionId && p.sessionId !== sessionId) || !inTurn) return;
     const update = p.update;
     if (!update || typeof update !== 'object') return;
+    if (update.sessionUpdate === 'usage_update' && typeof update.used === 'number' && Number.isFinite(update.used) && update.used >= 0) {
+      lastContextUsed = update.used;
+      return;
+    }
     if (update.sessionUpdate === 'agent_message_chunk') {
       const text = update.content?.type === 'text' && typeof update.content.text === 'string' ? update.content.text : '';
       if (text !== '') {
@@ -499,6 +504,7 @@ async function main(): Promise<void> {
       }
       inTurn = true;
       finalText = '';
+      lastContextUsed = undefined;
       startedTools.clear();
       completedTools.clear();
       void call('session/prompt', { sessionId, prompt: promptBlocks }).then(
@@ -506,6 +512,12 @@ async function main(): Promise<void> {
           inTurn = false;
           const usage = readUsage(res?.usage);
           const classified = classifyStopReason(res?.stopReason, finalText);
+          if (lastContextUsed !== undefined && lastContextUsed > 0) {
+            emit({
+              type: 'assistant',
+              message: { usage: { input_tokens: lastContextUsed }, content: [] },
+            });
+          }
           emit({
             type: 'result',
             is_error: classified.isError,
@@ -515,6 +527,7 @@ async function main(): Promise<void> {
             ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}),
           });
           finalText = '';
+          lastContextUsed = undefined;
         },
         (err: Error & { code?: number; rawMessage?: string }) => {
           inTurn = false;

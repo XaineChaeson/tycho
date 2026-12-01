@@ -17,6 +17,7 @@ import { Input } from '@/components/ui/input';
 import { formOf, loginSettingsBody, newAccountForm, tierEditorOf, tierRefusal, type AccountForm, type TierProblem } from '@/lib/accounts';
 import { api, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
+import { isPermanentActiveMachine } from '@/lib/machines';
 import { accountsQuery, PAGE } from '@/lib/queries';
 import { isTychoDesktop, openExternalUrl } from '@/lib/utils';
 import type { AccountsAndMachines, Machine } from '@/lib/types';
@@ -36,23 +37,28 @@ const SIGN_IN_POLL_MS = 1_000;
 const REPORT_POLL_MS = 1_000;
 const REPORT_WAIT_MS = 45_000;
 
-// The machines it can be done on now: here, and with the executor's command there.
+// The permanent active machines it can be done on now: here, and with the executor's command there.
+// Excludes pool pods and ephemeral nodes so Add Account never creates per-pod `machine_login` sprawl.
 export const signInMachines = (page: Pick<AccountsAndMachines, 'machines'>, executor: string): Machine[] =>
-  page.machines.filter((machine) => machine.node.connected
+  page.machines.filter((machine) => isPermanentActiveMachine(machine) && machine.node.connected
     && (machine.node.executors?.executors ?? []).some((each) => each.executor === executor && each.installed && each.unusable === undefined));
 
-export function MachineSignInSteps({ executor, page, busy, onBack, onDone, fixedMachine }: {
+export function MachineSignInSteps({ executor, page, busy, onBack, onDone, fixedMachine, poolMember = false }: {
   executor: string;
   page: AccountsAndMachines;
   busy: boolean;
   onBack: () => void;
   onDone: () => void;
   fixedMachine?: Machine;
+  poolMember?: boolean;
 }) {
   const { t } = useI18n();
   const id = useId();
   const client = useQueryClient();
-  const machines = signInMachines(page, executor).filter((machine) => !fixedMachine || machine.uid === fixedMachine.uid);
+  const isPoolTarget = poolMember || Boolean(fixedMachine?.pool_id);
+  const machines = isPoolTarget && fixedMachine
+    ? (fixedMachine.node.connected && (fixedMachine.node.executors?.executors ?? []).some((each) => each.executor === executor && each.installed && each.unusable === undefined) ? [fixedMachine] : [])
+    : signInMachines(page, executor).filter((machine) => !fixedMachine || machine.uid === fixedMachine.uid);
   const [machineId, setMachineId] = useState<string | null>(fixedMachine?.id ?? machines[0]?.id ?? null);
   const [signIn, setSignIn] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
@@ -286,11 +292,24 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, fixed
         <>
           <Callout tone="plain">
             <p className="font-semibold">{t('mach.signIn.doneTitle')}</p>
-            <Note className="mt-1 text-xs">{t('mach.signIn.doneNote')}</Note>
+            <Note className="mt-1 text-xs">{isPoolTarget ? t('mach.pool.signInDoneNote') : t('mach.signIn.doneNote')}</Note>
           </Callout>
           {!fresh && !gaveUp ? <Note role="status">{t('mach.signIn.waitingModels')}</Note> : null}
           {!fresh && gaveUp ? <Note className="text-xs text-waiting-foreground">{t('mach.signIn.staleModels')}</Note> : null}
-          {fresh || gaveUp ? <LoginEditor
+          {isPoolTarget ? (
+            <DialogActions>
+              <Button
+                type="button"
+                variant="primary"
+                onClick={() => {
+                  void client.invalidateQueries({ queryKey: accountsQuery.queryKey });
+                  onDone();
+                }}
+              >
+                {t('common.done')}
+              </Button>
+            </DialogActions>
+          ) : (fresh || gaveUp ? <LoginEditor
             onMachine
             own={own}
             form={form}
@@ -305,7 +324,7 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, fixed
             }}
             onSave={() => void save()}
             onCancel={onDone}
-          /> : null}
+          /> : null)}
         </>
       ) : null}
       {error ? <Problem role="alert">{error}</Problem> : null}

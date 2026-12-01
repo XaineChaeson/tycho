@@ -457,12 +457,31 @@ export function createLeads(
         if (placementMode === 'machine' && placementMachines.length === 0) {
           throw new InputError('运行位置选为指定机器（machine）时，至少要配置 1 台候选机器');
         }
+        for (const ref of placementMachines) {
+          const m = db.get<{ id: string; pool_id: string | null; ephemeral: number; left_at: string | null }>(
+            'SELECT id, pool_id, ephemeral, left_at FROM machine WHERE id = ? OR uid = ? LIMIT 1',
+            ref, ref,
+          );
+          if (m) {
+            if (m.pool_id !== null) throw new InputError(`分管候选托管机器不能选择算力池临时节点 ${m.id}（所属池 ${m.pool_id}），请只选择常驻机器`);
+            if (m.ephemeral) throw new InputError(`分管候选托管机器不能选择临时节点 ${m.id}`);
+            if (m.left_at !== null) throw new InputError(`分管候选托管机器 ${m.id} 已退役离线，请重新选择`);
+          }
+        }
         const offlinePolicy = normalizeOfflinePolicy(input.offline_policy);
         // All orchestrators remain read-only and dispatch Workers for writes/commands.
         const localAccess: LeadLocalAccess = 'readonly';
         const defaultSourceId = normalizeOptionalString(input.default_source_id);
         const defaultMachineId = normalizeOptionalString(input.default_machine_id);
         const defaultPoolId = normalizeOptionalString(input.default_pool_id);
+        if (defaultPoolId !== null) {
+          const poolRow = db.get<{ id: string; project_ids_json: string | null }>('SELECT id, project_ids_json FROM node_pool WHERE id = ?', defaultPoolId);
+          if (!poolRow) throw new InputError(`默认算力池不存在：${defaultPoolId}`);
+          if (poolRow.project_ids_json !== null) {
+            const allowed = JSON.parse(poolRow.project_ids_json) as string[];
+            if (!allowed.includes(projectId)) throw new InputError(`默认算力池 ${defaultPoolId} 未对本项目开放，无法设为该分管的默认算力池`);
+          }
+        }
         const routerAccount = normalizeOptionalString(input.router_account);
         const routerTier = normalizeTier(input.router_tier);
         const grantsOverride = normalizeGrantsOverride(input.grants_override);
@@ -508,18 +527,45 @@ export function createLeads(
         const pinned = patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : existing.pinned;
         const dormantAfterDays = patch.dormant_after_days !== undefined ? normalizeDormantDays(patch.dormant_after_days) : existing.dormant_after_days;
         const placementMode = patch.placement_mode !== undefined ? normalizePlacementMode(patch.placement_mode) : existing.placement_mode;
+        const existingPlacementMachines = parseJsonArray(existing.placement_machines_json);
         const placementMachines = patch.placement_machines !== undefined
           ? normalizeStringList(patch.placement_machines, '候选运行机器')
-          : parseJsonArray(existing.placement_machines_json);
+          : existingPlacementMachines;
         if (placementMode === 'machine' && placementMachines.length === 0) {
           throw new InputError('运行位置选为指定机器（machine）时，至少要配置 1 台候选机器');
+        }
+        if (patch.placement_machines !== undefined) {
+          const priorSet = new Set(existingPlacementMachines);
+          for (const ref of placementMachines) {
+            if (priorSet.has(ref)) continue;
+            const m = db.get<{ id: string; pool_id: string | null; ephemeral: number; left_at: string | null }>(
+              'SELECT id, pool_id, ephemeral, left_at FROM machine WHERE id = ? OR uid = ? LIMIT 1',
+              ref, ref,
+            );
+            if (m) {
+              if (m.pool_id !== null) throw new InputError(`分管候选托管机器不能选择算力池临时节点 ${m.id}（所属池 ${m.pool_id}），请只选择常驻机器`);
+              if (m.ephemeral) throw new InputError(`分管候选托管机器不能选择临时节点 ${m.id}`);
+              if (m.left_at !== null) throw new InputError(`分管候选托管机器 ${m.id} 已退役离线，请重新选择`);
+            }
+          }
         }
         const offlinePolicy = patch.offline_policy !== undefined ? normalizeOfflinePolicy(patch.offline_policy) : existing.offline_policy;
         // All orchestrators remain read-only; keep schema column compatible without elevating local access.
         const localAccess: LeadLocalAccess = 'readonly';
         const defaultSourceId = patch.default_source_id !== undefined ? normalizeOptionalString(patch.default_source_id) : existing.default_source_id;
-        const defaultMachineId = patch.default_machine_id !== undefined ? normalizeOptionalString(patch.default_machine_id) : existing.default_machine_id;
         const defaultPoolId = patch.default_pool_id !== undefined ? normalizeOptionalString(patch.default_pool_id) : existing.default_pool_id;
+        // Setting an explicit default_pool_id clears stale default_machine_id unless caller explicitly sent default_machine_id too.
+        const defaultMachineId = patch.default_machine_id !== undefined
+          ? normalizeOptionalString(patch.default_machine_id)
+          : (patch.default_pool_id !== undefined && defaultPoolId !== null ? null : existing.default_machine_id);
+        if (patch.default_pool_id !== undefined && defaultPoolId !== null) {
+          const poolRow = db.get<{ id: string; project_ids_json: string | null }>('SELECT id, project_ids_json FROM node_pool WHERE id = ?', defaultPoolId);
+          if (!poolRow) throw new InputError(`默认算力池不存在：${defaultPoolId}`);
+          if (poolRow.project_ids_json !== null) {
+            const allowed = JSON.parse(poolRow.project_ids_json) as string[];
+            if (!allowed.includes(existing.project_id)) throw new InputError(`默认算力池 ${defaultPoolId} 未对本项目开放，无法设为该分管的默认算力池`);
+          }
+        }
         const routerAccount = patch.router_account !== undefined ? normalizeOptionalString(patch.router_account) : existing.router_account;
         const routerTier = patch.router_tier !== undefined ? normalizeTier(patch.router_tier) : existing.router_tier;
         const grantsOverrideJson = patch.grants_override !== undefined

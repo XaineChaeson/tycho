@@ -22,12 +22,13 @@ import { createWeixin, type Weixin } from './weixin.ts';
 import { createGitHubService, type GitHubService } from './github.ts';
 import { createRunKnowledgeAuth } from './run-knowledge-auth.ts';
 import { createLeadTurnAuth } from './lead-turn-auth.ts';
-import { createRemoteLeadTurns } from './remote-lead-turns.ts';
+import { createRemoteLeadTurns, pickRemoteFallbackExecutor, type RemoteFallbackCandidate, type RemoteRouterExecutor } from './remote-lead-turns.ts';
 import { createReplayConsole } from './replay-console.ts';
 import { runSideAsk } from './side-ask.ts';
 import { joinCard } from '../channels/wecom-cards.ts';
 import { latestMoment } from './pushes.ts';
-import { artifactsDroppedText } from '../shared/labels.ts';
+import { artifactsDroppedText, quotaUsedUp } from '../shared/labels.ts';
+import { slotForLogin } from '../shared/dispatch-slots.ts';
 import type { StreamTiming } from '../channels/wecom-stream.ts';
 import type { OrphanReport, Runner, RunnerOptions } from '../runner/runner.ts';
 import { CHECK_TIMEOUT_MS, createRunner } from '../runner/runner.ts';
@@ -64,7 +65,7 @@ import type { UpgradeStarter } from '../cli/upgrade.ts';
 import { upgradeRunning, upgradeStarter } from '../cli/upgrade.ts';
 import { realSystem } from '../cli/system.ts';
 import type { Ctx, Ledger, LedgerOptions, RunRow } from './ledger.ts';
-import { openLedger, loginMissing } from './ledger.ts';
+import { openLedger, loginMissing, loginRefused, restingUntil, usageNow } from './ledger.ts';
 import { ulid } from './ids.ts';
 import type { RunAccess } from '../shared/roles.ts';
 import {
@@ -1360,17 +1361,65 @@ export async function startService(options: ServiceOptions) {
     async function remoteLeadLaunch(projectId: string, leadId: string, machineId: string): Promise<RouterLaunch> {
       const lead = ledger.findLead(leadId);
       const project = ledger.getProject(projectId);
-      const account = lead?.router_account ?? project.router_account ?? settings.get('router.account');
+      const explicitLeadAccount = lead?.router_account ?? null;
+      const account = explicitLeadAccount ?? project.router_account ?? settings.get('router.account');
+      const now = Date.now();
+      const allStates = ledger.loginStates();
+      const allLogins = logins.list();
+      const ownerKeysOf = (exec: string, st: ReturnType<typeof allStates.get>): string[] => {
+        const id = st?.identity;
+        if (!id) return [];
+        const keys: string[] = [];
+        if (id.quotaOwner?.trim()) keys.push(`${exec}:owner:${id.quotaOwner.trim()}`);
+        if (id.organizationId?.trim()) keys.push(`${exec}:org:${id.organizationId.trim()}`);
+        return keys;
+      };
+      const exhaustedOwnerKeys = new Set<string>();
+      const executorTotals = new Map<string, { total: number; exhausted: number }>();
+      for (const each of allLogins) {
+        const st = allStates.get(each.id);
+        const refused = loginRefused(st, ledger.accountCredentialRef(each.id));
+        const resting = restingUntil(st, now) !== undefined;
+        const usedUp = quotaUsedUp(usageNow(st, now));
+        const bad = refused || resting || usedUp;
+        const counter = executorTotals.get(each.executor) ?? { total: 0, exhausted: 0 };
+        counter.total += 1;
+        if (bad) counter.exhausted += 1;
+        executorTotals.set(each.executor, counter);
+        if (resting || usedUp) {
+          for (const key of ownerKeysOf(each.executor, st)) exhaustedOwnerKeys.add(key);
+        }
+      }
+      const isLoginExhausted = (loginId: string, exec: string): boolean => {
+        const st = allStates.get(loginId);
+        if (loginRefused(st, ledger.accountCredentialRef(loginId))) return true;
+        if (restingUntil(st, now) !== undefined) return true;
+        if (quotaUsedUp(usageNow(st, now))) return true;
+        return ownerKeysOf(exec, st).some((key) => exhaustedOwnerKeys.has(key));
+      };
+
+      let inheritedExecutor: RemoteRouterExecutor | null = null;
+      let inheritedTierName = lead?.router_account != null
+        ? lead.router_tier ?? ''
+        : project.router_account != null
+          ? project.router_tier ?? ''
+          : settings.get('router.tier');
+
       if (account !== '') {
         const held = logins.get(account);
-        if (held && adapters[held.executor]?.canRoute) {
-          const tierName = lead?.router_account != null
-            ? lead.router_tier ?? ''
-            : project.router_account != null
-              ? project.router_tier ?? ''
-              : settings.get('router.tier');
-          const namedTier = (tierName === '' ? undefined : tierValueFrom(held.tiers, tierName)?.value) ?? undefined;
-          const exec = held.executor === 'codex' || held.executor === 'gemini' ? held.executor : 'claude';
+        if (!held) {
+          if (explicitLeadAccount) {
+            throw new RouterUnavailable(`分管负责人「${lead?.name ?? leadId}」绑定的负责人账号已不存在，请重新选择或清空以沿用机器本地登录`);
+          }
+        } else if (!adapters[held.executor]?.canRoute) {
+          if (explicitLeadAccount) {
+            throw new RouterUnavailable(`分管负责人「${lead?.name ?? leadId}」绑定的账号（${held.executor}）不支持作为负责人运行`);
+          }
+        } else {
+          const namedTier = (inheritedTierName === '' ? undefined : tierValueFrom(held.tiers, inheritedTierName)?.value) ?? undefined;
+          const exec: RemoteRouterExecutor = held.executor === 'codex' || held.executor === 'gemini' ? held.executor : 'claude';
+          inheritedExecutor = exec;
+          const loginGen = ledger.quotaGeneration(held.id);
           // Machine-own login on the target node: no token transferred, node runs as its local login.
           if (held.machine === machineId) {
             return {
@@ -1378,11 +1427,18 @@ export async function startService(options: ServiceOptions) {
               executor: exec,
               account: held.id,
               accountName: held.name,
+              ...(loginGen ? { loginGeneration: loginGen } : {}),
               ...(namedTier ? { tier: namedTier } : {}),
             };
           }
+          // Explicitly bound to a different machine's local login: fail loudly rather than silently switching identity.
+          if (held.machine && explicitLeadAccount) {
+            throw new RouterUnavailable(`分管负责人「${lead?.name ?? leadId}」绑定了机器 ${held.machine} 的本机登录，无法在托管机器 ${machineId} 上运行`);
+          }
           // Centralized account: mint/lease credential without requiring Host-local CLI binary.
-          if (!held.machine) {
+          // When inherited (not explicitly pinned on this lead) and currently exhausted/resting,
+          // allow falling through to a healthy local router-capable executor on `machineId`.
+          if (!held.machine && (explicitLeadAccount !== null || !isLoginExhausted(held.id, exec))) {
             const cred = exec === 'codex'
               ? await codexAuth.lease(account)
               : accounts.credentialOf(account);
@@ -1395,21 +1451,60 @@ export async function startService(options: ServiceOptions) {
                 accountName: held.name,
                 token: cred.value,
                 credentialRef: cred.ref,
+                ...(loginGen ? { loginGeneration: loginGen } : {}),
                 ...(baseUrl ? { baseUrl } : {}),
                 ...(namedTier ? { tier: namedTier } : {}),
               };
             }
+            if (explicitLeadAccount) {
+              throw new RouterUnavailable(`分管负责人「${lead?.name ?? leadId}」绑定的账号「${held.name}」凭据不可用或已失效，请重新登录该账号`);
+            }
           }
         }
       }
-      // Fall back to the target machine's own installed router-capable executor (prefer claude > codex > gemini).
+
+      // Fall back to the target machine's best healthy router-capable executor:
+      // prefer healthy > inherited executor > configured machine_login > P1/P2 slot > claude/codex/gemini.
       const report = nodes.reportedExecutors(machineId);
-      const preferred = (['claude', 'codex', 'gemini'] as const).find((exec) =>
-        report?.executors.some((st) => st.executor === exec && st.installed && !st.unusable && st.logged_in !== false),
-      ) ?? 'claude';
+      const effectiveSlots = ledger.projectDispatchSlots?.(projectId) ?? ledger.dispatchSlots?.() ?? null;
+      const tierKey = inheritedTierName === 'operate' || inheritedTierName === 'execute' || inheritedTierName === 'decide'
+        ? inheritedTierName
+        : 'decide';
+      const tierSlots = effectiveSlots?.[tierKey];
+      const candidates: RemoteFallbackCandidate[] = (['claude', 'codex', 'gemini'] as const).map((exec) => {
+        const st = report?.executors.find((each) => each.executor === exec);
+        const local = ledger.getMachineLogin(machineId, exec);
+        const reportQuotaUsedUp = Boolean(st?.quota?.windows && quotaUsedUp(st.quota.windows));
+        const execTotals = executorTotals.get(exec);
+        const allKnownExecExhausted = !local && execTotals !== undefined && execTotals.total > 0 && execTotals.exhausted === execTotals.total;
+        const exhausted = reportQuotaUsedUp
+          || (local ? isLoginExhausted(local.id, exec) : allKnownExecExhausted);
+        const slot = local && tierSlots
+          ? slotForLogin({ id: local.id, executor: exec, machine: machineId, tiers: local.tiers }, tierSlots, [], tierKey)
+          : tierSlots
+            ? slotForLogin({ id: `executor:${exec}`, executor: exec, machine: machineId }, tierSlots, [], tierKey)
+            : undefined;
+        const slotRank: 0 | 1 | 2 = slot === 1 ? 0 : slot === 'off' ? 2 : 1;
+        return {
+          executor: exec,
+          installed: Boolean(st?.installed),
+          usable: !st?.unusable,
+          loggedIn: st?.logged_in ?? null,
+          configured: local !== undefined,
+          exhausted,
+          slotRank,
+        };
+      });
+      const preferred = pickRemoteFallbackExecutor(candidates, inheritedExecutor);
+      const localLogin = ledger.getMachineLogin(machineId, preferred);
+      const localGen = localLogin ? ledger.quotaGeneration(localLogin.id) : null;
+      const localTier = (localLogin && inheritedTierName !== '' ? tierValueFrom(localLogin.tiers, inheritedTierName)?.value : undefined) ?? undefined;
       return {
         claude: [preferred],
         executor: preferred,
+        ...(localLogin ? { account: localLogin.id, accountName: localLogin.name } : { accountName: `${machineId}/${preferred}` }),
+        ...(localGen ? { loginGeneration: localGen } : {}),
+        ...(localTier ? { tier: localTier } : {}),
       };
     }
 

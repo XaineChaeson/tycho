@@ -25,7 +25,7 @@ export type { NodeFacts } from '../shared/node-protocol.ts';
 import { CONFIG_KINDS, isConfigKind } from '../shared/machine-inputs.ts';
 import { NODE_CONFIG_NAMES_MAX, NODE_LOCAL_SKILL_DESC_MAX, NODE_LOCAL_SKILLS_MAX, NODE_MODEL_EFFORTS_MAX, NODE_MODELS_MAX, NODE_PROTOCOL, NODE_QUOTA_WINDOWS_MAX, SIGN_IN_REASONS, SIGN_IN_STATES } from '../shared/node-protocol.ts';
 import { isReadOnlyLayer } from '../shared/roles.ts';
-import { isNodeTransport, normalizeExternalId, normalizeLabels, normalizePoolId } from '../shared/node-pools.ts';
+import { isNodeTransport, normalizeExternalId, normalizeLabels, normalizePoolId, poolLoginId } from '../shared/node-pools.ts';
 import { InputError } from './errors.ts';
 import { assertSteady } from './degraded.ts';
 import type { Barriers } from './degraded.ts';
@@ -176,6 +176,8 @@ interface NodeLedger {
   machineByNodeToken(hash: string): MachineRecord | undefined;
   machineByNodeId(nodeId: string): MachineRecord | undefined;
   getMachine(id: string): MachineRecord | undefined;
+  listMachines?: Ledger['listMachines'];
+  nodePools?: Ledger['nodePools'];
   // `local`: let in by this host's own token, not by the owner (nodes.md §1.1 step 2).
   joinMachine(machine: { id: string; host: string; nodeId: string; tokenHash: string; platform: string; source: MachineSource | null; ephemeral: boolean; local?: boolean }, ctx: Ctx): MachineRecord;
   // A machine coming in with a one-time material (nodes.md §1.3): the ledger consumes the
@@ -681,6 +683,122 @@ export function createNodes(options: NodeOptions) {
     signedIn(machineId, report);
     noteIdentities(machineId, report);
     noteQuotas(machineId, report);
+    const registration = options.ledger.getMachine(machineId);
+    if (registration?.poolId !== undefined) {
+      reconcilePoolLogins(registration.poolId, report.executors.map((e) => e.executor), report.at);
+    }
+  }
+
+  // Aggregate identity, quota windows, and auth recovery from active online pool members onto
+  // each synthesized `pool:<pool_id>:<executor>` login without creating per-pod `machine_login`
+  // rows or thrashing `quotaGeneration` when pool nodes hold heterogeneous credentials.
+  function reconcilePoolLogins(poolId: string, reportedExecutorsList: readonly string[], reportAt: string): void {
+    const pool = options.ledger.nodePools?.getPool(poolId);
+    if (!pool || pool.trustLocalExecutors.length === 0) return;
+    const trusted = new Set(pool.trustLocalExecutors);
+    const activeMembers = (options.ledger.listMachines?.() ?? []).filter(
+      (m) => m.poolId === poolId && m.leftAt === undefined && m.drainAt === undefined && connected(m.id),
+    );
+    const executorsToCheck = new Set(reportedExecutorsList.filter((e) => trusted.has(e)));
+    for (const executor of executorsToCheck) {
+      const loginId = poolLoginId(poolId, executor);
+      const signedInStatuses: { status: NodeExecutorStatus; reportAt: string }[] = [];
+      for (const member of activeMembers) {
+        const rep = online.get(member.id)?.executors;
+        if (!rep) continue;
+        const st = rep.executors.find((each) => each.executor === executor);
+        if (st && ownLoginHere(st)) {
+          signedInStatuses.push({ status: st, reportAt: rep.at });
+        }
+      }
+      if (signedInStatuses.length === 0) continue;
+
+      // Clear any stale auth refusal once a healthy online member reports signed in.
+      const latestProbeAt = signedInStatuses
+        .map((each) => each.reportAt)
+        .sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? reportAt;
+      try {
+        if (signedInStatuses.some((each) => each.status.logged_in === true)) {
+          options.ledger.signedInAgain(loginId, latestProbeAt);
+        }
+      } catch (err) {
+        log(`算力池 ${poolId} 恢复 ${executor} 登录状态失败：${String(err)}`);
+      }
+
+      // Check identity homogeneity across reporting members.
+      const ownerKeys = new Set<string>();
+      const identities: ExecutorIdentity[] = [];
+      for (const { status } of signedInStatuses) {
+        if (!status.identity) continue;
+        identities.push(status.identity);
+        const owner = status.identity.quotaOwner?.trim() || status.identity.organizationId?.trim() || status.identity.accountLabel?.trim();
+        if (owner) ownerKeys.add(owner);
+      }
+
+      const mixed = ownerKeys.size > 1;
+      try {
+        if (!mixed && identities.length > 0) {
+          // Homogeneous pool: merge non-null fields from reporting members into one canonical identity.
+          const merged: ExecutorIdentity = {};
+          for (const id of identities) {
+            if (id.quotaOwner && !merged.quotaOwner) merged.quotaOwner = id.quotaOwner;
+            if (id.organizationId && !merged.organizationId) merged.organizationId = id.organizationId;
+            if (id.accountLabel && !merged.accountLabel) merged.accountLabel = id.accountLabel;
+            if (id.planLabel && !merged.planLabel) merged.planLabel = id.planLabel;
+            if (id.routeLabel && !merged.routeLabel) merged.routeLabel = id.routeLabel;
+            if (id.routes && id.routes.length > 0 && !merged.routes) merged.routes = id.routes;
+          }
+          if (Object.keys(merged).length > 0) {
+            options.ledger.noteMachineIdentity(loginId, merged);
+          }
+        } else if (mixed) {
+          // Heterogeneous pool: keep quotaOwner/organizationId unset to avoid quotaGeneration thrashing.
+          const currentId = options.ledger.loginState(loginId).identity;
+          const label = `${ownerKeys.size} 个不同账号`;
+          if (currentId.quotaOwner !== undefined || currentId.organizationId !== undefined || currentId.accountLabel !== label) {
+            options.ledger.noteMachineIdentity(loginId, {
+              quotaOwner: null,
+              organizationId: null,
+              accountLabel: label,
+            });
+          }
+        }
+      } catch (err) {
+        log(`算力池 ${poolId} 聚合 ${executor} 身份失败：${String(err)}`);
+      }
+
+      // Aggregate quota windows from online signed-in members.
+      const quotaCandidates = signedInStatuses
+        .map((each) => each.status.quota)
+        .filter((q): q is NonNullable<NodeExecutorStatus['quota']> => q !== undefined && !q.absent && q.windows.length > 0);
+      if (quotaCandidates.length === 0) continue;
+
+      let chosen: NonNullable<NodeExecutorStatus['quota']>;
+      if (!mixed) {
+        // Homogeneous pool: pick the freshest reading across members.
+        chosen = quotaCandidates.reduce((best, cur) => (Date.parse(cur.at) > Date.parse(best.at) ? cur : best));
+      } else {
+        // Heterogeneous pool: pick the member with the lowest peak used ratio (best remaining headroom).
+        const peakOf = (q: NonNullable<NodeExecutorStatus['quota']>): number =>
+          q.windows.reduce((max, w) => Math.max(max, w.used), 0);
+        chosen = quotaCandidates.reduce((best, cur) => (peakOf(cur) < peakOf(best) ? cur : best));
+      }
+      try {
+        const at = Date.parse(chosen.at);
+        const value = JSON.stringify(chosen);
+        const previous = latestQuotas.get(loginId);
+        const changed = Number.isFinite(at) && (!previous || at > previous.at || (at === previous.at && value !== previous.value));
+        options.ledger.noteQuota(
+          loginId,
+          chosen.windows.map(({ window, used, resets_at: resetsAt }) => ({ window, used, resetsAt })),
+          chosen.at,
+          changed,
+        );
+        if (changed) latestQuotas.set(loginId, { at, value });
+      } catch (err) {
+        log(`算力池 ${poolId} 聚合 ${executor} 额度失败：${String(err)}`);
+      }
+    }
   }
 
   // Which organization a machine's own login reported it belongs to. Written after adoption and
@@ -741,9 +859,9 @@ export function createNodes(options: NodeOptions) {
   // is never refused for it.
   function signedIn(machineId: string, report: NodeExecutorReport): void {
     const registration = options.ledger.getMachine(machineId);
-    // Ephemeral pool nodes inherit the pool's synthesized `pool:<pool_id>:<executor>` logins
-    // when trusted, so never auto-create transient per-pod rows in `machine_login`.
-    if (registration?.poolId !== undefined && registration.ephemeral) return;
+    // Pool nodes inherit the pool's synthesized `pool:<pool_id>:<executor>` logins when trusted,
+    // so never auto-create per-pod rows in `machine_login` (even if joined with `--no-ephemeral`).
+    if (registration?.poolId !== undefined) return;
     for (const status of report.executors) {
       if (!ownLoginHere(status)) continue;
       try {

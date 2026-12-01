@@ -11,7 +11,7 @@ const NUMBERS = ['duration', 'integer', 'port'];
 
 export const isNumber = (item: Setting): boolean => NUMBERS.includes(item.type);
 const unitOf = (item: Setting) => UNITS[item.unit ?? 'minutes'];
-export type LoginChoice = { id: string; name: string; machine?: string; executor?: string; accountLabel?: string | null; routeLabel?: string | null };
+export type LoginChoice = { id: string; name: string; machine?: string; poolId?: string; executor?: string; accountLabel?: string | null; routeLabel?: string | null };
 
 // What the owner reads and types is in the item's own unit; the service speaks milliseconds.
 export function settingShown(item: Setting, value: Setting['value'], logins: readonly LoginChoice[] = []): string {

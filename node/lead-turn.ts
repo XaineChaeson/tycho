@@ -5,7 +5,7 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, fchmodSync, mkdirSync, openSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fchmodSync, mkdirSync, openSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +13,8 @@ import { claudeAdapter } from '../adapters/claude.ts';
 import { geminiAdapter } from '../adapters/gemini.ts';
 import { codexSettings } from '../adapters/tier.ts';
 import { codexRouterEnv } from '../service/codex-router-safety.ts';
+import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
+import { hider } from '../runner/redact.ts';
 import type {
   NodeLeadTurnCredentialAnswer,
   NodeLeadTurnStart,
@@ -29,8 +31,23 @@ const GEMINI_BRIDGE_PATH = fileURLToPath(new URL('../service/router-gemini.ts', 
 const ROUTER_ENV = { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1', GIT_OPTIONAL_LOCKS: '0', IS_SANDBOX: '1' };
 const READONLY_DISALLOWED_TOOLS = 'Bash,Edit,Write,NotebookEdit';
 const FINISHED_KEEP_MS = 10 * 60_000;
+const MANAGED_HOME_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_FINISHED_TURNS = 64;
 const STDERR_TAIL = 2000;
+
+function scrubbedClaudeEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(base)) {
+    if (/^(?:CLAUDECODE|CLAUDE_CODE_.*|CLAUDE_AGENT_.*|CLAUDE_CONFIG_DIR)$/i.test(key)) continue;
+    out[key] = value;
+  }
+  return { ...out, ...ROUTER_ENV };
+}
+
+function safeMarkerSegment(marker: string): string {
+  const cleaned = marker.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  return cleaned || 'default';
+}
 
 export interface LeadTurnRunnerHooks {
   onDraft(text: string): void;
@@ -53,12 +70,19 @@ interface PendingSteerWait {
 
 interface ManagedTurn {
   turnId: string;
+  marker: string;
   executor: 'claude' | 'codex' | 'gemini';
   state: 'running' | 'completed' | 'failed' | 'interrupted';
   draft: string;
   finalText: string;
   sessionRef: string | null;
   contextTokens: number | null;
+  initSeen: boolean;
+  resumed: boolean;
+  exitCode: number | null;
+  confirmedReceipts: Set<string>;
+  assistantUsageSeen: boolean;
+  redact: (text: string) => string;
   error?: string;
   pid: number | null;
   finishedAt?: number;
@@ -118,10 +142,15 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
   const turns = new Map<string, ManagedTurn>();
 
   function sweepFinished(): void {
-    const cutoff = Date.now() - FINISHED_KEEP_MS;
+    const now = Date.now();
+    const cutoff = now - FINISHED_KEEP_MS;
     const ended: ManagedTurn[] = [];
+    const activeMarkers = new Set<string>();
     for (const turn of turns.values()) {
-      if (turn.state === 'running') continue;
+      if (turn.state === 'running') {
+        activeMarkers.add(safeMarkerSegment(turn.marker));
+        continue;
+      }
       if ((turn.finishedAt ?? 0) < cutoff) {
         turns.delete(turn.turnId);
       } else {
@@ -134,6 +163,20 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         turns.delete(old.turnId);
       }
     }
+    // Sweep abandoned per-context managed homes older than TTL (never deleting active contexts).
+    try {
+      for (const entry of readdirSync(turnsDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const match = /^(?:codex|gemini)-home-(.+)$/.exec(entry.name);
+        if (!match || activeMarkers.has(match[1]!)) continue;
+        const full = join(turnsDir, entry.name);
+        try {
+          if (now - statSync(full).mtimeMs > MANAGED_HOME_TTL_MS) {
+            rmSync(full, { recursive: true, force: true });
+          }
+        } catch { /* ignore */ }
+      }
+    } catch { /* turnsDir may not exist yet */ }
   }
 
   function cleanup(turn: ManagedTurn): void {
@@ -156,12 +199,13 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
   function finishTurn(
     turn: ManagedTurn,
     state: 'completed' | 'failed' | 'interrupted',
-    details: { finalText?: string; error?: string } = {},
+    details: { finalText?: string; error?: string; exitCode?: number | null } = {},
   ): void {
     if (turn.state !== 'running') return;
     turn.state = state;
     if (details.finalText !== undefined) turn.finalText = details.finalText;
-    if (details.error !== undefined) turn.error = details.error;
+    if (details.error !== undefined) turn.error = turn.redact(details.error);
+    if (details.exitCode !== undefined) turn.exitCode = details.exitCode;
     turn.finishedAt = Date.now();
     cleanup(turn);
   }
@@ -188,14 +232,22 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
     }
     const abort = new AbortController();
     const executor: 'claude' | 'codex' | 'gemini' = command.executor === 'codex' || command.executor === 'gemini' ? command.executor : 'claude';
+    const redact = hider([secrets.credential_value, secrets.tools_token], '[REDACTED]');
     const turn: ManagedTurn = {
       turnId: command.turn_id,
+      marker: command.marker,
       executor,
       state: 'running',
       draft: '',
       finalText: '',
       sessionRef: command.session_ref ?? null,
       contextTokens: null,
+      initSeen: false,
+      resumed: Boolean(command.session_ref),
+      exitCode: null,
+      confirmedReceipts: new Set(),
+      assistantUsageSeen: false,
+      redact,
       pid: null,
       abort,
       cleanupPaths: [],
@@ -246,9 +298,12 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       const env = await options.lookupEnv();
       const mcpConfigPath = join(turnsDir, `mcp-${command.turn_id}.json`);
       const tierFilePath = join(turnsDir, `tier-${command.turn_id}.json`);
-      const managedCodexHome = resolve(turnsDir, `codex-home-${command.turn_id}`);
-      const managedGeminiHome = resolve(turnsDir, `gemini-home-${command.turn_id}`);
-      turn.cleanupPaths.push(mcpConfigPath, tierFilePath, managedCodexHome, managedGeminiHome);
+      // Key managed executor homes by durable context marker (NOT per-turn ID) so Codex/Gemini
+      // native thread rollouts survive across Turn 1 -> Turn 2+ resume on the same context.
+      const markerKey = safeMarkerSegment(command.marker);
+      const managedCodexHome = resolve(turnsDir, `codex-home-${markerKey}`);
+      const managedGeminiHome = resolve(turnsDir, `gemini-home-${markerKey}`);
+      turn.cleanupPaths.push(mcpConfigPath, tierFilePath);
 
       const proxy = {
         command: process.execPath,
@@ -353,8 +408,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
           '--append-system-prompt', command.system_prompt,
           ...(command.session_ref ? ['--resume', command.session_ref] : ['--session-id', command.marker]),
         ];
-        spawnEnv = { ...env, ...ROUTER_ENV };
-        delete spawnEnv.CLAUDE_CONFIG_DIR;
+        spawnEnv = scrubbedClaudeEnv(env);
         if (secrets.credential_env && secrets.credential_value) {
           spawnEnv[secrets.credential_env] = secrets.credential_value;
         }
@@ -386,6 +440,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
           return;
         }
         if (event.type === 'system' && event.subtype === 'init') {
+          turn.initSeen = true;
           if (typeof event.session_id === 'string' && event.session_id !== '') {
             turn.sessionRef = event.session_id;
           }
@@ -396,7 +451,21 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
           }
         } else if (event.type === 'assistant') {
           const size = contextSizeOf(event.message?.usage);
-          if (size !== undefined) turn.contextTokens = size;
+          if (size !== undefined) {
+            turn.contextTokens = size;
+            turn.assistantUsageSeen = true;
+          }
+        } else if (event.type === 'user') {
+          const blocks: unknown = event.message?.content;
+          if (Array.isArray(blocks)) {
+            for (const block of blocks) {
+              if (!block || typeof block !== 'object') continue;
+              const content = (block as { content?: unknown }).content;
+              const meta = content && typeof content === 'object' ? (content as { _meta?: Record<string, unknown> })._meta : undefined;
+              const receipt = meta?.[ROUTER_RECEIPT];
+              if (typeof receipt === 'string' && receipt !== '') turn.confirmedReceipts.add(receipt);
+            }
+          }
         } else if (event.type === 'control_response') {
           const reqId = typeof event.response?.request_id === 'string' ? event.response.request_id : '';
           const wait = reqId ? turn.pendingSteers.get(reqId) : undefined;
@@ -412,7 +481,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
           }
         } else if (event.type === 'result') {
           const size = contextSizeOf(event.usage);
-          if (size !== undefined && turn.contextTokens === null) turn.contextTokens = size;
+          if (size !== undefined && !turn.assistantUsageSeen) turn.contextTokens = size;
           const resultText = typeof event.result === 'string' ? event.result : turn.draft;
           if (event.is_error === true) {
             finishTurn(turn, 'failed', { error: resultText || stderrTail.trim() || '执行器返回错误' });
@@ -430,12 +499,13 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       child.on('close', (code) => {
         if (turn.state === 'running') {
           if (turn.abort.signal.aborted) {
-            finishTurn(turn, 'interrupted', { error: '回合已中断' });
+            finishTurn(turn, 'interrupted', { error: '回合已中断', exitCode: code });
           } else if (code === 0 && turn.draft.trim() !== '') {
-            finishTurn(turn, 'completed', { finalText: turn.draft });
+            finishTurn(turn, 'completed', { finalText: turn.draft, exitCode: code });
           } else {
             finishTurn(turn, 'failed', {
               error: stderrTail.trim() || `分管执行器退出（退出码 ${code ?? '未知'}）`,
+              exitCode: code,
             });
           }
         }
@@ -467,6 +537,10 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       ...(turn.finalText ? { final_text: turn.finalText } : {}),
       session_ref: turn.sessionRef,
       context_tokens: turn.contextTokens,
+      init_seen: turn.initSeen,
+      resumed: turn.resumed,
+      exit_code: turn.exitCode,
+      ...(turn.confirmedReceipts.size > 0 ? { confirmed_receipts: [...turn.confirmedReceipts] } : {}),
       ...(turn.error ? { error: turn.error } : {}),
     };
   }

@@ -16,7 +16,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/menu';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { accountsQuery } from '@/lib/queries';
-import type { Account, AccountsAndMachines, LoginTelemetry, MachineLogin } from '@/lib/types';
+import type { Account, AccountsAndMachines, LoginTelemetry, MachineLogin, PoolLoginView } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 type UsageFigure = LoginStatus['usage'][number];
@@ -72,12 +72,21 @@ export function formatSpecialQuotaLabel(windowName: string): { label: string; va
 export interface QuotaLoginItem {
   id: string;
   key: string;
-  kind: 'account' | 'machine' | 'group';
+  kind: 'account' | 'machine' | 'group' | 'pool';
   name: string;
   executor: string;
   providerLabel: string;
   machine: string | null;
   machines?: readonly string[];
+  pool?: {
+    id: string;
+    name: string;
+    memberCount: number;
+    onlineMembers: number;
+    signedInMembers: number;
+    accountLabel: string | null;
+    identityMixed: boolean;
+  };
   canRoute: boolean;
   status: LoginStatus | undefined;
   usage: readonly UsageFigure[];
@@ -132,7 +141,7 @@ function resolveGroupedUsage(data: AccountsAndMachines): Map<string, readonly Us
   const groups = data.login_groups ?? [];
   if (groups.length === 0) return map;
 
-  type Member = { id: string; kind: 'account' | 'machine'; usage: UsageFigure[] };
+  type Member = { id: string; kind: 'account' | 'machine' | 'pool'; usage: UsageFigure[] };
   const members: Member[] = [
     ...(data.accounts ?? []).map((account) => ({
       id: account.id,
@@ -148,6 +157,11 @@ function resolveGroupedUsage(data: AccountsAndMachines): Map<string, readonly Us
           usage: login.status?.usage ?? [],
         })),
     ),
+    ...(data.pool_logins ?? []).map((poolLogin) => ({
+      id: poolLogin.id,
+      kind: 'pool' as const,
+      usage: poolLogin.status?.usage ?? [],
+    })),
   ];
 
   for (const ids of groups) {
@@ -155,7 +169,7 @@ function resolveGroupedUsage(data: AccountsAndMachines): Map<string, readonly Us
     if (matched.length < 2) continue;
     const freshest = latestQuota(matched, (member) => member.usage).usage;
     for (const member of matched) {
-      if (member.kind === 'account') map.set(member.id, freshest);
+      if (member.kind === 'account' || member.kind === 'pool') map.set(member.id, freshest);
     }
   }
   return map;
@@ -309,6 +323,54 @@ function mergeTelemetry(items: readonly QuotaLoginItem[]): LoginTelemetry | null
     : null;
 }
 
+function buildPoolLoginItem(
+  poolLogin: PoolLoginView,
+  groupedUsage: ReadonlyMap<string, readonly UsageFigure[]>,
+  telemetryMap: Readonly<Record<string, LoginTelemetry>> | undefined,
+  aliases?: Readonly<Record<string, string>>,
+): QuotaLoginItem {
+  const status = poolLogin.status;
+  const usage = groupedUsage.get(poolLogin.id) ?? status?.usage ?? [];
+  const { fiveHour, sevenDay, tightestRemaining } = summarizeWindows(usage);
+  const needsRelogin = status?.rejected === true
+    || (poolLogin.online_members > 0 && poolLogin.signed_in_members === 0);
+  const resting = !needsRelogin && (Boolean(status?.rest) || quotaUsedUp(usage));
+  const customAlias = aliases?.[poolLogin.id];
+  const identity = poolLogin.identity_mixed
+    ? translate('acct.pool.identityMixed')
+    : (poolLogin.account_label?.trim() || null);
+  const displayTitle = customAlias
+    ?? (identity ? `${poolLogin.pool_name} · ${identity}` : poolLogin.pool_name);
+  return {
+    id: poolLogin.id,
+    key: poolLogin.id,
+    kind: 'pool',
+    name: displayTitle,
+    executor: poolLogin.executor,
+    providerLabel: formatProviderName(poolLogin.executor),
+    machine: null,
+    pool: {
+      id: poolLogin.pool_id,
+      name: poolLogin.pool_name,
+      memberCount: poolLogin.member_count,
+      onlineMembers: poolLogin.online_members,
+      signedInMembers: poolLogin.signed_in_members,
+      accountLabel: poolLogin.account_label,
+      identityMixed: poolLogin.identity_mixed,
+    },
+    canRoute: false,
+    status,
+    usage,
+    telemetry: telemetryMap?.[poolLogin.id] ?? null,
+    needsRelogin,
+    resting,
+    restUntil: status?.rest?.until ?? null,
+    tightestRemaining: resting && tightestRemaining === null ? 0 : tightestRemaining,
+    fiveHour,
+    sevenDay,
+  };
+}
+
 export function collectIndividualQuotaLogins(data: AccountsAndMachines | undefined): QuotaLoginItem[] {
   if (!data) return [];
   const groupedUsage = resolveGroupedUsage(data);
@@ -322,6 +384,9 @@ export function collectIndividualQuotaLogins(data: AccountsAndMachines | undefin
       if (!login.configured || login.id === null) continue;
       items.push(buildMachineLoginItem(machine.id, login, telemetryMap, undefined, false));
     }
+  }
+  for (const poolLogin of data.pool_logins ?? []) {
+    items.push(buildPoolLoginItem(poolLogin, groupedUsage, telemetryMap, data.login_aliases));
   }
   return items;
 }
@@ -401,6 +466,9 @@ export function collectQuotaLogins(data: AccountsAndMachines | undefined): Quota
       fiveHour,
       sevenDay,
     });
+  }
+  for (const poolLogin of data.pool_logins ?? []) {
+    items.push(buildPoolLoginItem(poolLogin, groupedUsage, telemetryMap, aliases));
   }
   return items;
 }
@@ -606,7 +674,11 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
   const logins = useMemo(() => collectQuotaLogins(data), [data, locale]);
 
   const summary = useMemo(() => {
-    const byProvider = new Map<string, { label: string; remaining: number; windowTag: '5h' | '7d' | null; count: number }>();
+    const byProvider = new Map<string, { label: string; remaining: number; windowTag: '5h' | '7d' | null; count: number; seenGroups: Set<string> }>();
+    const groupOfId = new Map<string, string>();
+    (data?.login_groups ?? []).forEach((group, idx) => {
+      for (const id of group) groupOfId.set(id, `lg:${idx}`);
+    });
     let hasCritical = false;
     let hasLow = false;
 
@@ -620,11 +692,15 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
 
       if (pill !== null) {
         const key = item.executor.toLowerCase();
+        const groupId = groupOfId.get(item.id) ?? item.key;
         const prev = byProvider.get(key);
         if (!prev) {
-          byProvider.set(key, { label: item.providerLabel, remaining: pill.remaining, windowTag: pill.windowTag, count: 1 });
+          byProvider.set(key, { label: item.providerLabel, remaining: pill.remaining, windowTag: pill.windowTag, count: 1, seenGroups: new Set([groupId]) });
         } else {
-          prev.count += 1;
+          if (!prev.seenGroups.has(groupId)) {
+            prev.seenGroups.add(groupId);
+            prev.count += 1;
+          }
           if (pill.remaining < prev.remaining) {
             prev.remaining = pill.remaining;
             prev.windowTag = pill.windowTag;
@@ -644,7 +720,7 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
       : t('acct.quota.accountsCount', { count: logins.length });
 
     return { text, hasCritical, hasLow };
-  }, [logins, t]);
+  }, [logins, data?.login_groups, t]);
 
   if (isError || !data || logins.length === 0) return null;
 
@@ -656,7 +732,7 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
     try {
       if (item.kind === 'account') {
         await post(`/api/accounts/${encodeURIComponent(item.id)}/check`);
-      } else if (item.kind === 'machine' || item.kind === 'group') {
+      } else if (item.kind === 'machine' || item.kind === 'group' || item.kind === 'pool') {
         await post('/api/quota/refresh', { login_id: item.id });
       }
       await client.invalidateQueries({ queryKey: accountsQuery.queryKey });
@@ -717,11 +793,16 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
             const restCountdown = formatResetCountdown(item.restUntil);
             const isAlert = item.needsRelogin || item.resting;
             const showProviderTag = !titleMentionsProvider(item.name, item.providerLabel, item.executor);
-            const machineChip = item.machines && item.machines.length > 1
-              ? { label: t('acct.quota.machinesChip', { count: item.machines.length }), title: item.machines.join(' · ') }
-              : item.machine && item.machine !== item.name
-                ? { label: item.machine, title: item.machine }
-                : null;
+            const machineChip = item.pool
+              ? {
+                  label: t('acct.pool.popoverChip', { signedIn: item.pool.signedInMembers, online: item.pool.onlineMembers }),
+                  title: t('acct.pool.readyDetail', { signedIn: item.pool.signedInMembers, online: item.pool.onlineMembers, total: item.pool.memberCount }),
+                }
+              : item.machines && item.machines.length > 1
+                ? { label: t('acct.quota.machinesChip', { count: item.machines.length }), title: item.machines.join(' · ') }
+                : item.machine && item.machine !== item.name
+                  ? { label: item.machine, title: item.machine }
+                  : null;
             return (
               <div key={item.key} className="grid min-w-0 gap-1.5 px-3 py-2.5">
                 <div className="flex min-w-0 items-center gap-1.5">

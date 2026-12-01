@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Ellipsis, KeyRound, Layers, Pencil, Plus, RefreshCw, Search, ShieldCheck, SlidersHorizontal, UserCheck, X } from 'lucide-react';
+import { Check, Ellipsis, KeyRound, Layers, LogIn, Pencil, Plus, RefreshCw, Search, ShieldCheck, SlidersHorizontal, UserCheck, X } from 'lucide-react';
 import { t as translate } from '@shared/i18n.ts';
 import { NEEDS_LOGIN_TEXT, credentialText, loginFull, loginStatusLine, machineLoginRefusedText, modelText, remainingPercent, tierDisplayLabel, tierText, usageReadLine } from '@shared/labels.ts';
 import { loginName, RETIRED_TIER_STANDING, takesTypedLogin } from '@shared/logins.ts';
@@ -21,6 +21,7 @@ import { LineFields, sendableLine } from '@/components/provider-steps';
 import { ReloginWindow, type LoginTarget } from '@/components/claude-login';
 import { CodexReloginWindow } from '@/components/codex-login';
 import { BLANK_LOGIN, LoginEditor, type LoginDraft } from '@/components/login-form';
+import { MachineSignInSteps } from '@/components/machine-sign-in';
 import { Page, PageLead } from '@/components/page';
 import { Badge, type BadgeTone } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -32,11 +33,11 @@ import { EARLIER_CHANGE, useChange } from '@/hooks/use-change';
 import { ApiError, del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { accountsQuery, LOGINS_CHANGE, settingsQuery } from '@/lib/queries';
-import { machineLoginPath, machineLoginStanding } from '@/lib/machines';
+import { isActiveMachine, machineLoginPath, machineLoginStanding } from '@/lib/machines';
 import {
   accountBody, formOf, loginSettingsBody, modelsLine, tierEditorOf, tierRefusal, withAccount, withField, type AccountForm,
 } from '@/lib/accounts';
-import type { Account, AccountModels, AccountsAndMachines, LoginTelemetry, Machine, MachineCheck, MachineLogin } from '@/lib/types';
+import type { Account, AccountModels, AccountsAndMachines, LoginTelemetry, Machine, MachineCheck, MachineLogin, PoolLoginView } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 interface CredentialDraft { value: string; saving: boolean; error: string | null }
@@ -69,6 +70,16 @@ function standingOf(account: Account): { text: string; tone: BadgeTone } {
   if (account.retired_tiers?.length) return { text: RETIRED_TIER_STANDING, tone: 'failed' };
   if (account.credential === 'missing') return { text: translate('acct.status.credMissing'), tone: 'failed' };
   if (account.credential === 'rejected' || status?.rejected === true) return { text: translate('acct.status.authExpired'), tone: 'failed' };
+  if (status?.rest) return { text: translate('acct.status.resting'), tone: 'waiting' };
+  if (status && loginFull(status)) return { text: translate('acct.status.atLimit'), tone: 'waiting' };
+  return { text: translate('acct.status.available'), tone: 'success' };
+}
+
+function poolLoginStanding(poolLogin: PoolLoginView): { text: string; tone: BadgeTone } {
+  const { status } = poolLogin;
+  if (status?.rejected === true) return { text: translate('acct.status.authExpired'), tone: 'failed' };
+  if (poolLogin.online_members === 0) return { text: translate('acct.pool.noOnlineNodes'), tone: 'waiting' };
+  if (poolLogin.signed_in_members === 0) return { text: translate('acct.pool.noneSignedIn'), tone: 'waiting' };
   if (status?.rest) return { text: translate('acct.status.resting'), tone: 'waiting' };
   if (status && loginFull(status)) return { text: translate('acct.status.atLimit'), tone: 'waiting' };
   return { text: translate('acct.status.available'), tone: 'success' };
@@ -233,6 +244,7 @@ function InlineAliasTitle({
 
 type LoginRow =
   | { kind: 'account'; key: string; account: Account }
+  | { kind: 'pool'; key: string; poolLogin: PoolLoginView }
   | { kind: 'group'; key: string; executor: string; identityLabel: string | null; planLabel: string | null; members: OwnMember[] }
   | { kind: 'machine'; key: string; machine: Machine; login: MachineLogin };
 
@@ -599,6 +611,245 @@ function UnifiedGroupDetail({
             );
           })}
         </div>
+      </div>
+
+      {failure ? <Problem role="alert">{failure}</Problem> : null}
+    </section>
+  );
+}
+
+function PoolLoginDetail({
+  poolLogin,
+  page,
+  slotsByTier,
+  usageOverride,
+  busy,
+  failure,
+  refreshingQuota,
+  quotaError,
+  onRename,
+  onRefreshQuota,
+  onRetry,
+  onOpenPolicy,
+  onSignInMember,
+}: {
+  poolLogin: PoolLoginView;
+  page: AccountsAndMachines;
+  slotsByTier: Record<TierId, TierDispatchSlots>;
+  usageOverride?: NonNullable<Account['status']>['usage'];
+  busy: boolean;
+  failure: string | null;
+  refreshingQuota: boolean;
+  quotaError: string | null;
+  onRename: (nextName: string | null) => Promise<void>;
+  onRefreshQuota: () => void;
+  onRetry: () => void;
+  onOpenPolicy: () => void;
+  onSignInMember: (machine: Machine) => void;
+}) {
+  const { t } = useI18n();
+  const provider = formatProviderName(poolLogin.executor);
+  const standing = poolLoginStanding(poolLogin);
+  const displayTitle = page.login_aliases?.[poolLogin.id] || `${poolLogin.pool_name} · ${provider}`;
+  const verifiedIdentity = poolLogin.identity_mixed
+    ? t('acct.pool.identityMixed')
+    : [
+        poolLogin.account_label,
+        poolLogin.plan_label,
+        poolLogin.route_label ? t('acct.routeLabel', { route: poolLogin.route_label }) : null,
+      ].filter(Boolean).join(' · ') || t('acct.pool.localIdentityFallback');
+  const usage = usageOverride ?? poolLogin.status?.usage ?? [];
+  const read = usageReadLine(usage);
+  const telemetry = page.login_telemetry?.[poolLogin.id] ?? null;
+  const activeMembers = page.machines.filter((m) => m.pool_id === poolLogin.pool_id && isActiveMachine(m));
+  const statusLine = poolLogin.status?.rejected
+    ? NEEDS_LOGIN_TEXT
+    : poolLogin.status?.rest
+      ? loginStatusLine(poolLogin.status)
+      : null;
+
+  return (
+    <section
+      id={poolLogin.id}
+      aria-label={displayTitle}
+      className="grid gap-5 rounded-xl bg-raised p-5 shadow-card"
+    >
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <Dot tone={dotToneOf(standing.tone)} />
+            <InlineAliasTitle
+              title={displayTitle}
+              placeholder={`${poolLogin.pool_name} · ${provider}`}
+              disabled={busy}
+              allowClear
+              onSave={onRename}
+            />
+            <Mono title={t('acct.executorTitle')} className="rounded bg-hover px-1.5 py-0.5 text-xs text-muted-foreground">
+              {poolLogin.executor}
+            </Mono>
+            <Badge tone={standing.tone}>{standing.text}</Badge>
+            <Badge tone="running">{t('acct.pool.scopeShort', { pool: poolLogin.pool_name })}</Badge>
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-2 py-0.5 font-mono text-[11px] text-foreground">
+              <UserCheck className="size-3 text-primary" aria-hidden="true" />
+              {verifiedIdentity}
+            </span>
+            <span>{t('acct.pool.localCredHint')}</span>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1">
+          {poolLogin.status?.rest ? (
+            <Button size="sm" variant="ghost" disabled={busy} onClick={onRetry}>
+              {t('acct.action.tryNow')}
+            </Button>
+          ) : null}
+          <Button asChild size="sm" variant="ghost">
+            <Link to="/machines">{t('acct.pool.manageInMachines')}</Link>
+          </Button>
+        </div>
+      </header>
+
+      {statusLine || poolLogin.status?.rest?.reason ? (
+        <div
+          className={cn(
+            'grid gap-1 rounded-lg border px-3.5 py-2.5',
+            poolLogin.status?.rejected
+              ? 'border-failed-border bg-failed-soft'
+              : 'border-waiting-border bg-waiting-soft',
+          )}
+        >
+          {statusLine ? (
+            <p role="status" className={cn('text-sm', poolLogin.status?.rejected ? 'text-destructive' : 'text-waiting-foreground')}>
+              {statusLine}
+            </p>
+          ) : null}
+          {poolLogin.status?.rest?.reason ? (
+            <Note className="text-xs">{t('acct.detail.executorSaid', { reason: poolLogin.status.rest.reason })}</Note>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className="grid grid-cols-1 gap-3 rounded-lg border border-border/70 bg-muted/40 px-3.5 py-3 text-xs sm:grid-cols-3">
+        <div>
+          <div className="text-faint">{t('acct.pool.readinessHeading')}</div>
+          <div className="mt-0.5 font-mono font-semibold text-foreground tabular-nums">
+            {t('acct.pool.readyDetail', { signedIn: poolLogin.signed_in_members, online: poolLogin.online_members, total: poolLogin.member_count })}
+          </div>
+          {poolLogin.queued_tasks > 0 ? (
+            <div className="mt-0.5 text-2xs text-waiting-foreground tabular-nums">
+              {t('acct.detail.badgeQueued', { count: poolLogin.queued_tasks })}
+            </div>
+          ) : null}
+        </div>
+        <div>
+          <div className="text-faint">{t('mach.pool.factScope')}</div>
+          <div className="mt-0.5 font-medium text-foreground">
+            {poolLogin.project_ids === null
+              ? t('mach.pool.scopeAll')
+              : t('mach.pool.scopeSelected', { count: poolLogin.project_ids.length })}
+          </div>
+          <div className="mt-0.5 font-mono text-2xs text-faint">{poolLogin.id}</div>
+        </div>
+        <div>
+          <div className="text-faint">{t('acct.detail.currentSlotTitle')}</div>
+          <SlotMiniPills logicalKey={poolLogin.id} slotsByTier={slotsByTier} onOpenPolicy={onOpenPolicy} />
+        </div>
+      </div>
+
+      <div className="grid gap-2.5 rounded-lg border border-border/70 bg-muted/35 px-3.5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold text-muted-foreground">
+            {read ? t('acct.group.quotaHeadingWithRead', { read }) : t('acct.detail.quotaWindowsHeading')}
+          </h3>
+          <div className="flex items-center gap-2">
+            <HashLink href="#/usage" className="text-xs text-link hover:underline">{t('acct.telemetry.viewFullUsage')}</HashLink>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-xs"
+              disabled={refreshingQuota || poolLogin.online_members === 0}
+              onClick={onRefreshQuota}
+            >
+              <RefreshCw aria-hidden="true" className={cn('size-3.5', refreshingQuota && 'animate-spin motion-reduce:animate-none')} />
+              {refreshingQuota ? t('acct.quota.refreshingEllipsis') : t('acct.quota.refreshBtn')}
+            </Button>
+          </div>
+        </div>
+        {usage.length > 0 ? (
+          <div className="grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
+            {usage.map((figure) => {
+              const special = formatSpecialQuotaLabel(figure.window);
+              if (special) {
+                return (
+                  <div key={figure.window} className="rounded-md border border-border/60 bg-background/70 px-3 py-2 text-xs">
+                    <div className="text-faint">{special.label}</div>
+                    <div className="mt-0.5 font-mono text-sm font-semibold text-foreground tabular-nums">{special.value}</div>
+                  </div>
+                );
+              }
+              return <QuotaWindow key={figure.window} figure={figure} />;
+            })}
+          </div>
+        ) : (
+          <Note className="text-xs">{t('acct.pool.noQuotaYet')}</Note>
+        )}
+        {quotaError ? <Problem role="alert" className="text-xs">{quotaError}</Problem> : null}
+      </div>
+
+      <TelemetrySummaryCard telemetry={telemetry} note={t('acct.pool.telemetryNote')} />
+
+      <div className="grid gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold text-muted-foreground">{t('acct.pool.membersHeading', { count: activeMembers.length })}</h3>
+          <span className="text-xs text-faint">{t('acct.pool.membersSignInHint')}</span>
+        </div>
+        {activeMembers.length === 0 ? (
+          <Note className="text-xs">{t('mach.pool.activeMembersEmpty')}</Note>
+        ) : (
+          <div className="divide-y divide-border/70 rounded-lg border border-border bg-background/70">
+            {activeMembers.map((member) => {
+              const execReport = member.node.executors?.executors.find((e) => e.executor === poolLogin.executor);
+              const canSignIn = member.node.connected && Boolean(execReport?.installed) && execReport?.unusable === undefined;
+              const statusBadge = !member.node.connected
+                ? { text: t('common.offline'), tone: 'ended' as BadgeTone }
+                : !execReport?.installed
+                  ? { text: t('mach.pool.memberNotInstalled'), tone: 'waiting' as BadgeTone }
+                  : execReport.unusable
+                    ? { text: t('mach.pool.memberUnusable'), tone: 'failed' as BadgeTone }
+                    : execReport.logged_in === true
+                      ? { text: t('mach.pool.memberSignedIn'), tone: 'success' as BadgeTone }
+                      : execReport.logged_in === false
+                        ? { text: t('mach.pool.memberSignedOut'), tone: 'waiting' as BadgeTone }
+                        : { text: t('mach.pool.memberAuthUnknown'), tone: 'plain' as BadgeTone };
+              return (
+                <div key={member.uid} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <Dot tone={member.node.connected ? dotToneOf(statusBadge.tone) : 'ended'} />
+                    <span className="font-mono font-semibold text-foreground">{member.id}</span>
+                    <Badge tone={statusBadge.tone}>{statusBadge.text}</Badge>
+                    {execReport?.version ? <Mono className="text-[11px] text-faint">{execReport.version}</Mono> : null}
+                  </div>
+                  {canSignIn ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs"
+                      disabled={busy}
+                      onClick={() => onSignInMember(member)}
+                    >
+                      <LogIn className="size-3.5" aria-hidden="true" />
+                      {t('mach.pool.signInBtn')}
+                    </Button>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {failure ? <Problem role="alert">{failure}</Problem> : null}
@@ -1038,6 +1289,7 @@ export function AccountsPage() {
   const [refreshingQuota, setRefreshingQuota] = useState<Record<string, boolean>>({});
   const [quotaErrors, setQuotaErrors] = useState<Record<string, string>>({});
   const refreshingQuotaRef = useRef(new Set<string>());
+  const [poolSignInTarget, setPoolSignInTarget] = useState<{ machine: Machine; executor: string } | null>(null);
 
   const draftOf = (key: string): LoginDraft => drafts[key] ?? BLANK_LOGIN;
   const patch = (key: string, part: Partial<LoginDraft>): void => setDrafts((all) => ({ ...all, [key]: { ...(all[key] ?? BLANK_LOGIN), ...part } }));
@@ -1231,6 +1483,24 @@ export function AccountsPage() {
     if (taken) setDeleting(null);
   }
 
+  async function retryPoolLogin(poolLoginId: string): Promise<void> {
+    if (!change.free()) return;
+    patch(poolLoginId, { retrying: true, error: null });
+    try {
+      await change.send(
+        () => post(`/api/logins/${encodeURIComponent(poolLoginId)}/retry`),
+        (page, answer) => {
+          const updated = (answer as { pool_login?: PoolLoginView }).pool_login;
+          if (!updated || !page.pool_logins) return page;
+          return { ...page, pool_logins: page.pool_logins.map((each) => (each.id === updated.id ? updated : each)) };
+        },
+      );
+      patch(poolLoginId, { retrying: false });
+    } catch (refused) {
+      patch(poolLoginId, { retrying: false, error: messageOf(refused) });
+    }
+  }
+
   async function changeOwn(key: string, request: () => Promise<unknown>, doing: 'saving' | 'retrying' = 'saving'): Promise<boolean> {
     if (!change.free()) return false;
     patch(key, { [doing]: true, error: null });
@@ -1344,7 +1614,7 @@ export function AccountsPage() {
   const doomed = accountOf(deleting);
 
   const owns = useMemo<OwnMember[]>(
-    () => (data?.machines ?? []).flatMap((machine) =>
+    () => (data?.machines ?? []).filter(isActiveMachine).flatMap((machine) =>
       (machine.logins ?? []).filter((login) => login.configured).map((login) => ({ machine, login, key: ownKey(machine, login) })),
     ),
     [data?.machines],
@@ -1372,6 +1642,10 @@ export function AccountsPage() {
   const accountRows = useMemo<LoginRow[]>(
     () => (data?.accounts ?? []).map((account): LoginRow => ({ kind: 'account', key: account.id, account })),
     [data?.accounts],
+  );
+  const poolRows = useMemo<Extract<LoginRow, { kind: 'pool' }>[]>(
+    () => (data?.pool_logins ?? []).map((poolLogin) => ({ kind: 'pool', key: poolLogin.id, poolLogin })),
+    [data?.pool_logins],
   );
   const ownRows = useMemo<LoginRow[]>(
     () => independentOwns.map(({ machine, login, key }): LoginRow => ({ kind: 'machine', key, machine, login })),
@@ -1424,30 +1698,34 @@ export function AccountsPage() {
     }
     return groups;
   }, [independentOwns, data?.login_groups]);
-  const allRows = useMemo<LoginRow[]>(() => [...accountRows, ...groupRows, ...ownRows], [accountRows, groupRows, ownRows]);
+  const allRows = useMemo<LoginRow[]>(() => [...accountRows, ...poolRows, ...groupRows, ...ownRows], [accountRows, poolRows, groupRows, ownRows]);
 
-  // If a centralized account shares subscription quota with a machine login, surface the freshest
-  // quota reading directly on the account card without duplicating a nested source tree.
+  // If a centralized account or pool login shares subscription quota with another login, surface the freshest
+  // quota reading directly on its card without duplicating a nested source tree.
   const usageByAccount = useMemo(() => {
     const map = new Map<string, NonNullable<Account['status']>['usage']>();
-    const everyIndividual: Extract<LoginRow, { kind: 'account' | 'machine' }>[] = [
+    const everyIndividual: Extract<LoginRow, { kind: 'account' | 'machine' | 'pool' }>[] = [
       ...accountRows.filter((row): row is Extract<LoginRow, { kind: 'account' }> => row.kind === 'account'),
+      ...poolRows,
       ...owns.map(({ machine, login, key }): Extract<LoginRow, { kind: 'machine' }> => ({ kind: 'machine', key, machine, login })),
     ];
     for (const ids of data?.login_groups ?? []) {
       const members = everyIndividual.filter((row) => {
-        const id = row.kind === 'account' ? row.account.id : row.login.id;
+        const id = row.kind === 'account' ? row.account.id : row.kind === 'pool' ? row.poolLogin.id : row.login.id;
         return id !== null && ids.includes(id);
       });
       if (members.length < 2) continue;
-      const latest = latestQuota(members, (row) => (row.kind === 'account' ? row.account.status : row.login.status)?.usage ?? []);
-      const freshest = (latest.kind === 'account' ? latest.account.status : latest.login.status)?.usage ?? [];
+      const usageOfRow = (row: Extract<LoginRow, { kind: 'account' | 'machine' | 'pool' }>) =>
+        (row.kind === 'account' ? row.account.status : row.kind === 'pool' ? row.poolLogin.status : row.login.status)?.usage ?? [];
+      const latest = latestQuota(members, usageOfRow);
+      const freshest = usageOfRow(latest);
       for (const member of members) {
         if (member.kind === 'account') map.set(member.account.id, freshest);
+        else if (member.kind === 'pool') map.set(member.poolLogin.id, freshest);
       }
     }
     return map;
-  }, [data?.login_groups, accountRows, owns]);
+  }, [data?.login_groups, accountRows, poolRows, owns]);
 
   const needle = search.trim().toLowerCase();
   const visibleAccountRows = useMemo(() => {
@@ -1500,7 +1778,21 @@ export function AccountsPage() {
     return ordered;
   }, [visibleOwnRows, groupRows]);
 
-  // Group all visible accounts (both centralized and local) by Provider / Harness in canonical order
+  const visiblePoolRows = useMemo(() => {
+    if (!needle) return poolRows;
+    const aliases = data?.login_aliases ?? {};
+    return poolRows.filter(({ poolLogin }) => {
+      const alias = aliases[poolLogin.id] ?? '';
+      return poolLogin.pool_name.toLowerCase().includes(needle)
+        || poolLogin.pool_id.toLowerCase().includes(needle)
+        || poolLogin.executor.toLowerCase().includes(needle)
+        || alias.toLowerCase().includes(needle)
+        || (poolLogin.account_label?.toLowerCase().includes(needle) ?? false)
+        || (poolLogin.plan_label?.toLowerCase().includes(needle) ?? false);
+    });
+  }, [poolRows, needle, data?.login_aliases]);
+
+  // Group all visible accounts (centralized, pool, and local) by Provider / Harness in canonical order
   // so the left rail speaks ONE consistent visual language: Provider -> Alias + Identity + Scope.
   const providerSections = useMemo(() => {
     const map = new Map<string, LoginRow[]>();
@@ -1512,6 +1804,9 @@ export function AccountsPage() {
     for (const row of visibleAccountRows) {
       if (row.kind === 'account') pushRow(row.account.executor, row);
     }
+    for (const row of visiblePoolRows) {
+      pushRow(row.poolLogin.executor, row);
+    }
     for (const row of visibleOwnDisplayRows) {
       if (row.kind === 'group') pushRow(row.executor, row);
       else if (row.kind === 'machine') pushRow(row.login.executor, row);
@@ -1522,7 +1817,7 @@ export function AccountsPage() {
         return diff !== 0 ? diff : a.localeCompare(b);
       })
       .map(([executor, rows]) => ({ executor, label: formatProviderName(executor), rows }));
-  }, [visibleAccountRows, visibleOwnDisplayRows]);
+  }, [visibleAccountRows, visiblePoolRows, visibleOwnDisplayRows]);
 
   const visibleRows = useMemo<LoginRow[]>(
     () => providerSections.flatMap((section) => section.rows),
@@ -1548,6 +1843,11 @@ export function AccountsPage() {
     const matchedAccount = data.accounts.find((each) => each.id === focus);
     if (matchedAccount) {
       setSelectedKey(matchedAccount.id);
+      return;
+    }
+    const matchedPool = data.pool_logins?.find((each) => each.id === focus);
+    if (matchedPool) {
+      setSelectedKey(matchedPool.id);
       return;
     }
     const matchedOwn = owns.find(({ login }) => login.id === focus);
@@ -1607,6 +1907,28 @@ export function AccountsPage() {
   }
 
   const renderDetail = (row: LoginRow) => {
+    if (row.kind === 'pool') {
+      const { poolLogin } = row;
+      const draft = draftOf(poolLogin.id);
+      return (
+        <PoolLoginDetail
+          key={row.key}
+          poolLogin={poolLogin}
+          page={data!}
+          slotsByTier={slotsByTier}
+          usageOverride={usageByAccount.get(poolLogin.id)}
+          busy={busy}
+          failure={draft.error}
+          refreshingQuota={Boolean(refreshingQuota[poolLogin.id])}
+          quotaError={quotaErrors[poolLogin.id] ?? null}
+          onRename={(nextName) => renameLoginAlias(poolLogin.id, nextName)}
+          onRefreshQuota={() => void refreshQuota(poolLogin.id)}
+          onRetry={() => void retryPoolLogin(poolLogin.id)}
+          onOpenPolicy={() => setActiveTab('policy')}
+          onSignInMember={(machine) => setPoolSignInTarget({ machine, executor: poolLogin.executor })}
+        />
+      );
+    }
     if (row.kind === 'group') {
       const draft = draftOf(row.key);
       const refreshTarget = row.members.find((m) => m.machine.node.connected && m.login.id)?.login.id
@@ -1841,6 +2163,60 @@ export function AccountsPage() {
                                         <span className="flex-none rounded-full bg-hover px-1.5 text-[10px] leading-[16px] text-muted-foreground tabular-nums">
                                           {t('acct.detail.badgeQueued', { count: account.queued_tasks })}
                                         </span>
+                                      ) : null}
+                                    </div>
+                                  </button>
+                                </li>
+                              );
+                            }
+
+                            if (row.kind === 'pool') {
+                              const { poolLogin } = row;
+                              const standing = poolLoginStanding(poolLogin);
+                              const provider = formatProviderName(poolLogin.executor);
+                              const title = data.login_aliases?.[poolLogin.id] || `${poolLogin.pool_name} · ${provider}`;
+                              const usage = usageByAccount.get(poolLogin.id) ?? poolLogin.status?.usage ?? [];
+                              const quota = railQuotaHint(usage);
+                              const pt = data.login_telemetry?.[poolLogin.id];
+                              const subLeft = [
+                                poolLogin.identity_mixed ? t('acct.pool.identityMixed') : poolLogin.account_label,
+                                t('acct.pool.readySummary', { signedIn: poolLogin.signed_in_members, online: poolLogin.online_members }),
+                                ...(standing.tone !== 'success' ? [standing.text] : []),
+                              ].filter(Boolean).join(' · ');
+                              return (
+                                <li key={row.key}>
+                                  <button
+                                    ref={(node) => {
+                                      if (node) rowRefs.current.set(row.key, node);
+                                      else rowRefs.current.delete(row.key);
+                                    }}
+                                    type="button"
+                                    aria-label={t('acct.pool.selectAria', { name: title })}
+                                    aria-current={active ? 'true' : undefined}
+                                    onClick={() => setSelectedKey(row.key)}
+                                    className={cn(
+                                      'relative flex w-full flex-col gap-1 px-3.5 py-2.5 text-left transition-colors hover:bg-hover/60',
+                                      active && 'bg-brand-soft/45 hover:bg-brand-soft/55',
+                                    )}
+                                  >
+                                    {active ? <span aria-hidden="true" className="absolute inset-y-2 left-0 w-[3px] rounded-r-full bg-primary" /> : null}
+                                    <div className="flex items-center gap-2">
+                                      <Dot tone={dotToneOf(standing.tone)} />
+                                      <span className={cn('min-w-0 flex-1 truncate text-sm text-foreground', active ? 'font-semibold' : 'font-medium')}>
+                                        {title}
+                                      </span>
+                                      <span className="flex-none rounded-md bg-brand-soft/75 px-1.5 py-0.5 text-[10px] font-medium text-brand-foreground">
+                                        {t('acct.pool.railBadge')}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center justify-between gap-2 pl-4 text-xs text-muted-foreground">
+                                      <span className={cn('min-w-0 truncate font-mono text-[11px] tabular-nums', standing.tone === 'failed' ? 'font-medium text-failed-foreground' : standing.tone === 'waiting' ? 'text-waiting-foreground' : undefined)}>
+                                        {subLeft}
+                                      </span>
+                                      {quota ? (
+                                        <span className="flex-none text-[11px] text-muted-foreground tabular-nums">{quota}</span>
+                                      ) : pt && pt.day_tokens > 0 ? (
+                                        <span className="flex-none text-[11px] text-muted-foreground tabular-nums">{`24h ${formatCompactTokens(pt.day_tokens)}`}</span>
                                       ) : null}
                                     </div>
                                   </button>
@@ -2114,6 +2490,28 @@ export function AccountsPage() {
             onConfirm={() => { if (ownDoomed) void deleteOwn(ownDoomed.machine, ownDoomed.login); }}
             onCancel={() => { if (ownDoomed) patch(ownDoomed.key, { error: null }); setOwnRemoving(null); }}
           />
+
+          <Dialog open={poolSignInTarget !== null} onOpenChange={(open) => { if (!open) setPoolSignInTarget(null); }}>
+            {poolSignInTarget ? (
+              <DialogContent
+                title={t('mach.pool.signInDialogTitle', { machine: poolSignInTarget.machine.id, executor: poolSignInTarget.executor })}
+                description={t('mach.pool.signInDialogDesc')}
+              >
+                <MachineSignInSteps
+                  executor={poolSignInTarget.executor}
+                  page={data}
+                  busy={busy}
+                  fixedMachine={poolSignInTarget.machine}
+                  poolMember
+                  onBack={() => setPoolSignInTarget(null)}
+                  onDone={() => {
+                    setPoolSignInTarget(null);
+                    void client.invalidateQueries({ queryKey: accountsQuery.queryKey });
+                  }}
+                />
+              </DialogContent>
+            ) : null}
+          </Dialog>
 
           <AddAccountWindow open={adding} page={data} busy={busy} onCreate={(form, provider) => createAccount(form, data, provider)} onClose={() => setAdding(false)} />
           <ReloginWindow target={loginTarget?.way === 'page' ? loginTarget : null} page={data} onClose={() => setLoginTarget(null)} />

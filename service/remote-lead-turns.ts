@@ -43,6 +43,52 @@ export interface CreateRemoteLeadTurnsOptions {
 
 const CLAUDE_CRED_ENV = claudeAdapter.credential!({}).variable;
 
+export type RemoteRouterExecutor = 'claude' | 'codex' | 'gemini';
+
+export interface RemoteFallbackCandidate {
+  executor: RemoteRouterExecutor;
+  installed: boolean;
+  usable: boolean;
+  loggedIn: boolean | null;
+  configured: boolean;
+  exhausted: boolean;
+  /** 0 = P1, 1 = P2/default, 2 = off */
+  slotRank: 0 | 1 | 2;
+}
+
+const DEFAULT_REMOTE_EXECUTOR_ORDER: Record<RemoteRouterExecutor, number> = {
+  claude: 0,
+  codex: 1,
+  gemini: 2,
+};
+
+// Choose the best router-capable local executor on a target node when a Domain Lead does not
+// have an explicit same-machine or usable centralized account binding.
+// Ranking (lexicographic, lowest wins):
+//   1. Healthy (not resting/refused/quota-exhausted) ALWAYS beats exhausted
+//   2. Matches the inherited project/global router executor (e.g. kr/gemini -> node/gemini)
+//   3. Has a configured machine_login on the target node (carries tiers & quota tracking)
+//   4. Effective dispatch slot (P1 < P2 < off)
+//   5. Stable tie-break: claude < codex < gemini
+export function pickRemoteFallbackExecutor(
+  candidates: readonly RemoteFallbackCandidate[],
+  inheritedExecutor: RemoteRouterExecutor | null,
+): RemoteRouterExecutor {
+  const eligible = candidates.filter((c) => c.installed && c.usable && c.loggedIn !== false);
+  if (eligible.length === 0) return inheritedExecutor ?? 'claude';
+  const sorted = [...eligible].sort((a, b) => {
+    const healthDiff = (a.exhausted ? 1 : 0) - (b.exhausted ? 1 : 0);
+    if (healthDiff !== 0) return healthDiff;
+    const inheritDiff = (a.executor === inheritedExecutor ? 0 : 1) - (b.executor === inheritedExecutor ? 0 : 1);
+    if (inheritDiff !== 0) return inheritDiff;
+    const cfgDiff = (a.configured ? 0 : 1) - (b.configured ? 0 : 1);
+    if (cfgDiff !== 0) return cfgDiff;
+    if (a.slotRank !== b.slotRank) return a.slotRank - b.slotRank;
+    return DEFAULT_REMOTE_EXECUTOR_ORDER[a.executor] - DEFAULT_REMOTE_EXECUTOR_ORDER[b.executor];
+  });
+  return sorted[0]!.executor;
+}
+
 export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
   const { ledger, nodes, leadTurnAuth } = options;
   const log = options.log ?? ((line: string) => console.error(line));
@@ -228,17 +274,35 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           return {
             ok: false,
             replied: false,
+            initSeen: false,
+            resumed: Boolean(args.context.session_ref),
+            toolsAdmitted: leadTurnAuth.admittedCount(turnId),
             error: startResult?.error ?? `机器 ${args.machineId} 拒绝启动分管回合`,
           };
         }
 
+        const confirmedReceipts = new Set<string>();
+        const confirmNewReceipts = (receipts?: readonly string[]): void => {
+          if (!receipts?.length) return;
+          for (const callId of receipts) {
+            if (!callId || confirmedReceipts.has(callId)) continue;
+            confirmedReceipts.add(callId);
+            try { ledger.confirmRouterCall(args.projectId, args.message.id, args.context.id, callId); } catch { /* best-effort */ }
+          }
+        };
+
         let lastDraft = '';
+        let lastInitSeen = false;
+        const wasResumed = Boolean(args.context.session_ref);
         const deadline = Date.now() + Math.max(15_000, args.turnTimeoutMs + 15_000);
         while (!active.cancelled && Date.now() < deadline) {
           if (!nodes.connected(args.machineId)) {
             return {
               ok: false,
               replied: false,
+              initSeen: lastInitSeen,
+              resumed: wasResumed,
+              toolsAdmitted: leadTurnAuth.admittedCount(turnId),
               error: `托管机器 ${args.machineId} 在分管回合执行期间断联`,
             };
           }
@@ -253,9 +317,15 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
             return {
               ok: false,
               replied: false,
+              initSeen: lastInitSeen,
+              resumed: wasResumed,
+              toolsAdmitted: leadTurnAuth.admittedCount(turnId),
               error: `查询机器 ${args.machineId} 分管回合状态失败：${err instanceof Error ? err.message : String(err)}`,
             };
           }
+
+          if (status.init_seen === true) lastInitSeen = true;
+          confirmNewReceipts(status.confirmed_receipts);
 
           if (typeof status.draft === 'string' && status.draft !== lastDraft && status.draft.length >= lastDraft.length) {
             lastDraft = status.draft;
@@ -268,6 +338,10 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
               ok: true,
               replied: finalText.trim() !== '',
               finalText,
+              initSeen: status.init_seen ?? true,
+              resumed: status.resumed ?? wasResumed,
+              toolsAdmitted: leadTurnAuth.admittedCount(turnId),
+              ...(status.exit_code !== undefined ? { exitCode: status.exit_code } : {}),
               ...(status.session_ref ? { sessionRef: status.session_ref } : {}),
               ...(typeof status.context_tokens === 'number' ? { contextTokens: status.context_tokens } : {}),
             };
@@ -277,6 +351,10 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
               ok: false,
               replied: false,
               interrupted: true,
+              initSeen: status.init_seen ?? lastInitSeen,
+              resumed: status.resumed ?? wasResumed,
+              toolsAdmitted: leadTurnAuth.admittedCount(turnId),
+              ...(status.exit_code !== undefined ? { exitCode: status.exit_code } : {}),
               error: status.error ?? '分管回合已中断',
             };
           }
@@ -284,6 +362,10 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
             return {
               ok: false,
               replied: false,
+              initSeen: status.init_seen ?? lastInitSeen,
+              resumed: status.resumed ?? wasResumed,
+              toolsAdmitted: leadTurnAuth.admittedCount(turnId),
+              ...(status.exit_code !== undefined ? { exitCode: status.exit_code } : {}),
               error: status.error ?? (status.state === 'missing' ? '节点已丢失该分管回合状态（可能发生重启）' : '分管回合执行失败'),
             };
           }
@@ -291,10 +373,25 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         }
 
         if (active.cancelled) {
-          return { ok: false, replied: false, interrupted: true, error: '分管回合已中断' };
+          return {
+            ok: false,
+            replied: false,
+            interrupted: true,
+            initSeen: lastInitSeen,
+            resumed: wasResumed,
+            toolsAdmitted: leadTurnAuth.admittedCount(turnId),
+            error: '分管回合已中断',
+          };
         }
         void stopTurn(args.projectId, args.leadId);
-        return { ok: false, replied: false, error: '分管托管回合超时' };
+        return {
+          ok: false,
+          replied: false,
+          initSeen: lastInitSeen,
+          resumed: wasResumed,
+          toolsAdmitted: leadTurnAuth.admittedCount(turnId),
+          error: '分管托管回合超时',
+        };
       } finally {
         leadTurnAuth.revokeTurn(turnId);
         pendingCredentials.delete(turnId);

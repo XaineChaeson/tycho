@@ -774,5 +774,20 @@
   "proj.leads.presenceGrantsNone": "Orchestration only",
   "proj.leads.presenceRunningNow": "Running now",
   "proj.leads.presenceConfigure": "Configure",
-  "proj.leads.railLeadTooltip": "Domain Lead: {name} (click to open channel)"
+  "proj.leads.railLeadTooltip": "Domain Lead: {name} (click to open channel)",
+  "proj.leads.presenceError": "Host error",
+  "proj.leads.fieldMachinesHint": "Only permanent machines are listed (elastic pool nodes are excluded). The top list runs in #1 → #N failover order; use arrows to reorder.",
+  "proj.leads.selectedPriorityAria": "Selected host machines in priority order",
+  "proj.leads.machineInvalidBadge": "Unavailable / non-permanent",
+  "proj.leads.moveUpAria": "Move {machine} up in priority",
+  "proj.leads.moveDownAria": "Move {machine} down in priority",
+  "proj.leads.machineReorderedStatus": "Moved {machine} to priority #{rank}",
+  "proj.leads.fieldDefaultPoolHint": "Only serves as the fallback pool when this lead creates a task without specifying one; it never restricts access to other authorized pools.",
+  "proj.leads.defaultPoolUnavailable": "{pool} (deleted or unauthorized)",
+  "proj.settings.poolsSectionAria": "Authorized compute pools for {name}",
+  "proj.settings.poolsTitle": "Authorized compute pools",
+  "proj.settings.poolsHintPart1": "Elastic pool nodes are managed by pool rather than per-machine checkboxes. Adjust pool access or sign in members under",
+  "proj.settings.poolsManageLink": "Machines › Node Pools",
+  "proj.settings.poolsHintPart2": ".",
+  "proj.settings.poolsEmpty": "No compute pools are currently authorized for this project."
 }

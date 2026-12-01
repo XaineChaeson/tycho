@@ -30,6 +30,7 @@ import { Input, Textarea } from '@/components/ui/input';
 import { Option, Select } from '@/components/ui/select';
 import { api, messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
+import { isActiveMachine } from '@/lib/machines';
 import { accountsQuery, dotfilesBoundaryQuery, KNOWLEDGE, knowledgeQuery } from '@/lib/queries';
 import type { EntryReport, KnowledgeClient, KnowledgeEntry, KnowledgeImportReport, KnowledgePage as Page, KnowledgeProposalRow, LegacyDecision } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -929,7 +930,7 @@ function MachineKnowledgeSection() {
         ...stats,
       });
     }
-    for (const machine of data.machines) {
+    for (const machine of data.machines.filter(isActiveMachine)) {
       const stats = summarizeReport(machine.node.entry);
       list.push({
         id: machine.uid,
