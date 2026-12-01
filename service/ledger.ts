@@ -8,6 +8,17 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isTierId, TIER_IDS, tierLabel, tierOnlyText, type TierId } from '../shared/tiers.ts';
 import { ANALYSE_ROLE_ID, codeCheckAdopted, NO_ROLE_LOST_TEXT, NO_ROLE_REASON, readOnlyMissingText, REVIEW_ROLE_ID, ROLE_REQUIRED_TEXT, VERIFY_ROLE_ID, type CodeCheck, type PermissionId, type RoleConfig, type RunAccess, type TierSource } from '../shared/roles.ts';
 import { ADAPTERS } from '../adapters/all.ts';
+import { ownLoginTiersOf } from '../adapters/tier.ts';
+import { createNodePools, poolAllowedForProject, verifyPoolTokenHash } from './node-pools.ts';
+import {
+  isNodeTransport,
+  matchesLabels,
+  normalizeExternalId,
+  normalizeLabels,
+  normalizePoolId,
+  parsePoolLoginId,
+  type NodeTransport,
+} from '../shared/node-pools.ts';
 import {
   cannotReviewText, DECIDE_ABANDON_OPTION, DECIDE_ACCEPT_OPTION, NEEDS_PASS_TEXT,
   RELEASE_NEEDS_PASS_TEXT, REVIEW_IN_PROGRESS_TEXT,
@@ -294,6 +305,10 @@ export interface TaskRow {
   source_json: string | null;
   // Optional target machine pinned on the Task (machine.id); null lets the dispatcher pick.
   machine_id: string | null;
+  // Optional Node Pool scheduling target, required node labels JSON, and soft warm-machine affinity.
+  pool_id?: string | null;
+  target_labels_json?: string | null;
+  prefer_machine_id?: string | null;
   // The logins the Router asked to try first, in its order, with why (roles-and-tiers.md §11):
   // a TaskPrefer as JSON; null when it asked for none. A preference, never a pin.
   prefer_json: string | null;
@@ -437,6 +452,8 @@ interface MachineRow {
   invite_id: string | null; claim_hash: string | null;
   drain_at: string | null; evidence_at: string | null; left_at: string | null; left_reason: string | null;
   destroyed_at: string | null; destroyed_by: string | null;
+  pool_id: string | null; labels_json: string | null; external_id: string | null;
+  transport: string | null; bridge_host: string | null;
   // From the quota the machine came in under (a join): what it is allowed to take.
   scope_project_id: string | null; scope_executors_json: string | null;
 }
@@ -472,6 +489,20 @@ function machineOf(row: MachineRow): MachineRecord {
     ...(row.left_reason === null ? {} : { leftReason: row.left_reason as MachineLeftReason }),
     ...(row.destroyed_at === null ? {} : { destroyedAt: row.destroyed_at }),
     ...(row.destroyed_by === null ? {} : { destroyedBy: row.destroyed_by }),
+    ...(row.pool_id === null ? {} : { poolId: row.pool_id }),
+    ...(row.labels_json === null ? {} : {
+      labels: (() => {
+        try {
+          const parsed = JSON.parse(row.labels_json) as unknown;
+          return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+        } catch {
+          return [];
+        }
+      })(),
+    }),
+    ...(row.external_id === null ? {} : { externalId: row.external_id }),
+    ...(row.transport !== null && isNodeTransport(row.transport) ? { transport: row.transport } : {}),
+    ...(row.bridge_host === null ? {} : { bridgeHost: row.bridge_host }),
     created_at: row.created_at, updated_at: row.updated_at,
   };
 }
@@ -1489,6 +1520,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     ...(options.githubToken ? { githubToken: options.githubToken } : {}),
     readOnly: options.readOnly ?? false,
   });
+  const nodePools = createNodePools(db, write, {
+    knownExecutors: () => Object.keys(ADAPTERS),
+  });
+  const poolLocalLogins = (): Login[] =>
+    nodePools.poolLocalLogins((executor) => (Object.hasOwn(ADAPTERS, executor) ? ownLoginTiersOf(ADAPTERS[executor]!) : undefined));
   const collaboration = createCollaboration(db, write, {
     resolveRefContent: (sourceProjectId, refKind, sourceRefId, pinnedVersion): FrozenRefPayload => {
       const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -2092,7 +2128,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     if (loginId === null) return undefined;
     const account = db.get<AccountRow>('SELECT * FROM account WHERE id = ?', loginId);
     if (account) return accountOf(account);
-    return machineLoginById(loginId);
+    const machineLogin = machineLoginById(loginId);
+    if (machineLogin) return machineLogin;
+    if (parsePoolLoginId(loginId)) {
+      return poolLocalLogins().find((each) => each.id === loginId);
+    }
+    return undefined;
   }
   // What a login went by when it was removed, read from the change that removed it: the
   // owner's words rather than the internal number, which reaches no sentence
@@ -2122,7 +2163,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     const known = currentLogin(id) ?? name ?? deletedLoginName(id);
     return known === undefined || known === null ? '已删除的登录' : displayLogin(known);
   };
-  const authReason = (id: string | null): string => currentLogin(id)?.machine === undefined ? AUTH_REASON : MACHINE_AUTH_REASON;
+  const authReason = (id: string | null): string => {
+    const login = currentLogin(id);
+    return login?.machine === undefined && login?.poolId === undefined ? AUTH_REASON : MACHINE_AUTH_REASON;
+  };
   // The same, in the words a snapshot records it in.
   function currentConfig(loginId: string | null): LoginConfig | undefined {
     const login = currentLogin(loginId);
@@ -2323,18 +2367,51 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   function endMachine(id: string, column: 'drain_at' | 'evidence_at', ctx: Ctx | undefined, action: string): void {
     const machine = currentMachine(id);
     if (!machine) throw new InputError('机器不存在：' + id);
-    if (!machine.ephemeral) throw new InputError(`机器 ${id} 不是临时机器，没有这一步`);
+    if (!machine.ephemeral && machine.poolId === undefined) throw new InputError(`机器 ${id} 不是临时机器或池节点，没有这一步`);
     if ((column === 'drain_at' ? machine.drainAt : machine.evidenceAt) !== undefined) return;
     const at = nowIso();
     db.run(`UPDATE machine SET ${column} = ? WHERE id = ?`, at, id);
     writeChange(db, action, ctx ?? SERVICE, {}, { machine_id: id, at });
   }
-  function requireMachine(task: TaskRow, held: Pick<LoginConfig, 'executor' | 'machine'>, id: string): void {
+  function parseTaskLabels(raw: string | null | undefined): string[] {
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+  function requireMachine(task: TaskRow, held: Pick<LoginConfig, 'executor' | 'machine' | 'pool'>, id: string): void {
     if (task.machine_id !== null && task.machine_id !== id) {
       throw new InputError(`任务指定了目标机器 ${task.machine_id}，不能派发到 ${id}`);
     }
-    const login = { executor: held.executor, ...(held.machine === null ? {} : { machine: held.machine }) };
+    const login = {
+      executor: held.executor,
+      ...(held.machine === null ? {} : { machine: held.machine }),
+      ...(held.pool ? { poolId: held.pool } : {}),
+    };
     const machine = currentMachine(id);
+    if (task.pool_id) {
+      const pool = nodePools.getPool(task.pool_id);
+      if (!pool) throw new InputError(`任务指定的算力池不存在：${task.pool_id}`);
+      if (!poolAllowedForProject(pool, task.project_id)) {
+        throw new InputError(`算力池 ${pool.id} 不允许本项目使用`);
+      }
+      if (!machine || machine.poolId !== task.pool_id) {
+        throw new InputError(`任务指定了算力池 ${task.pool_id}，不能派发到池外机器 ${id}`);
+      }
+      const requiredLabels = parseTaskLabels(task.target_labels_json);
+      if (!matchesLabels(machine.labels, requiredLabels)) {
+        throw new InputError(`机器 ${id} 缺少任务要求的标签：${requiredLabels.join('、')}`);
+      }
+    }
+    if (machine?.poolId !== undefined) {
+      const pool = nodePools.getPool(machine.poolId);
+      if (!pool || !poolAllowedForProject(pool, task.project_id)) {
+        throw new InputError(`机器 ${id} 所属算力池 ${machine.poolId} 不允许本项目使用`);
+      }
+    }
     // A folder source names its machine outright: the project's allowed machines do not narrow
     // it (docs/design/code-sources.md §2). The pin is read here because createRun is the last
     // gate before a Run exists, and the dispatcher's choice has to be acceptable to it.
@@ -2356,9 +2433,13 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // Every login the owner has, accounts first, each in the order it was added. This is the
   // order without a preference in force, and the order every unlisted login keeps after
   // those the owner did list for a tier.
-  const everyLogin = (): string[] => [
+  const everyNonPoolLogin = (): string[] => [
     ...db.all<{ id: string }>('SELECT id FROM account ORDER BY rowid').map(({ id }) => id),
     ...db.all<{ id: string }>('SELECT id FROM machine_login ORDER BY rowid').map(({ id }) => id),
+  ];
+  const everyLogin = (): string[] => [
+    ...everyNonPoolLogin(),
+    ...poolLocalLogins().map(({ id }) => id),
   ];
   // The order one tier tries its logins in (roles-and-tiers.md §11.3): the logins the owner
   // listed for that tier, in that order, then every other login in the order it was added.
@@ -2462,26 +2543,42 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // project's every login or only those it lists, a knowledge Task's knowledge logins (knowledge
   // §3) — less any login that no longer exists. Picking, a pin, a spawned machine's accounts and
   // createRun all read this.
-  function loginPool(task: Pick<TaskRow, 'project_id'>): { ids: string[]; where: string; how?: string } {
+  function loginPool(task: Pick<TaskRow, 'project_id'> & { pool_id?: string | null }): { ids: string[]; where: string; how?: string } {
     if (task.project_id === null) {
       const named = options.knowledgeLogins?.() ?? [];
-      const ids = named.length > 0 ? named.filter(loginExists) : everyLogin();
+      const ids = named.length > 0 ? named.filter(loginExists) : everyNonPoolLogin();
       return { ids, where: '知识任务用的登录', how: '（设置“知识任务用哪些登录”）' };
     }
     const project = db.get<{ name: string; logins_json: string; login_mode: string }>('SELECT name, logins_json, login_mode FROM project WHERE id = ?', task.project_id)!;
-    if (project.login_mode === 'all') return { ids: everyLogin(), where: `项目 ${project.name} 能用的登录（全部登录）` };
-    return { ids: (JSON.parse(project.logins_json) as string[]).filter(loginExists), where: `项目 ${project.name} 选用的登录`, how: '（项目页“登录”）' };
+    const allowedPoolLoginIds = poolLocalLogins()
+      .filter((login) => {
+        const pool = login.poolId ? nodePools.getPool(login.poolId) : undefined;
+        return pool !== undefined && poolAllowedForProject(pool, task.project_id);
+      })
+      .map(({ id }) => id);
+    if (project.login_mode === 'all') {
+      return {
+        ids: [...everyNonPoolLogin(), ...allowedPoolLoginIds],
+        where: `项目 ${project.name} 能用的登录（全部登录）`,
+      };
+    }
+    const selected = (JSON.parse(project.logins_json) as string[]).filter(loginExists);
+    const targetPoolLogins = task.pool_id
+      ? allowedPoolLoginIds.filter((id) => parsePoolLoginId(id)?.poolId === task.pool_id)
+      : [];
+    const merged = targetPoolLogins.length > 0 ? [...new Set([...selected, ...targetPoolLogins])] : selected;
+    return { ids: merged, where: `项目 ${project.name} 选用的登录`, how: '（项目页“登录”）' };
   }
   // Why this login may not run the Task, or undefined: the one judgment a pin made by anyone, the
   // dispatcher and createRun share. A pin narrows the pool and never reaches past it: a project
   // narrowed since, or a login gone, stops the Task with this as its reason (§5).
-  function loginRefusal(task: Pick<TaskRow, 'project_id'>, loginId: string): string | undefined {
+  function loginRefusal(task: Pick<TaskRow, 'project_id'> & { pool_id?: string | null }, loginId: string): string | undefined {
     // A login that is gone is the pick's to say ("没有可用的登录"), as it always was.
     if (!loginExists(loginId)) return undefined;
     const pool = loginPool(task);
     return pool.ids.includes(loginId) ? undefined : `${loginName(loginId)} 不在${pool.where}里${pool.how ?? ''}`;
   }
-  function requireLoginAllowed(task: Pick<TaskRow, 'project_id'>, loginId: string | null | undefined): void {
+  function requireLoginAllowed(task: Pick<TaskRow, 'project_id'> & { pool_id?: string | null }, loginId: string | null | undefined): void {
     if (loginId !== null && loginId !== undefined && !loginExists(loginId)) throw new InputError(loginName(loginId) + ' 不存在');
     const refused = loginId === null || loginId === undefined || loginId === '' ? undefined : loginRefusal(task, loginId);
     if (refused !== undefined) throw new InputError(refused);
@@ -2613,22 +2710,44 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     return trimmed;
   }
 
+  function normalizePoolIdOpt(poolId: string | null | undefined): string | null | undefined {
+    if (poolId === undefined || poolId === null) return poolId;
+    const trimmed = normalizePoolId(poolId);
+    if (trimmed === '') throw new InputError('目标算力池不能为空字符串；取消指定请传 null');
+    return trimmed;
+  }
+
   function validatePlacement(
     taskScope: Pick<TaskRow, 'project_id' | 'knowledge_json'>,
     loginId: string | null,
     machineId: string | null,
     source: TaskSource | null,
+    poolId: string | null = null,
   ): void {
     const login = currentLogin(loginId);
     const loginMachine = login?.machine ?? null;
     const folderMachine = source?.pinned.kind === 'folder' && source.pinned.machine_uid !== PENDING_MACHINE_UID
       ? db.get<{ id: string; uid: string }>('SELECT id, uid FROM machine WHERE uid = ?', source.pinned.machine_uid)
       : undefined;
+    if (poolId !== null) {
+      if (taskScope.project_id === null) throw new InputError('知识任务不能指定目标算力池');
+      const pool = nodePools.getPool(poolId);
+      if (!pool) throw new InputError(`算力池不存在：${poolId}（用 list_pools 看现在的清单）`);
+      if (!poolAllowedForProject(pool, taskScope.project_id)) {
+        throw new InputError(`算力池 ${pool.id} 不允许本项目使用`);
+      }
+      if (login?.poolId !== undefined && login.poolId !== poolId) {
+        throw new InputError(`登录 ${loginName(loginId)} 属于算力池 ${login.poolId}，与目标算力池 ${poolId} 冲突`);
+      }
+    }
     if (machineId !== null) {
       if (taskScope.project_id === null) throw new InputError('知识任务不能指定目标机器');
       const target = currentMachine(machineId);
       if (!target || target.leftAt !== undefined) {
         throw new InputError(`机器不存在或已注销：${machineId}（用 list_machines 看现在的清单）`);
+      }
+      if (poolId !== null && target.poolId !== poolId) {
+        throw new InputError(`目标机器 ${target.id} 不属于算力池 ${poolId}`);
       }
       if (folderMachine !== undefined && folderMachine.uid !== target.uid) {
         throw new InputError(`目标机器 ${target.id} 与代码来源 ${sourceLabelFor(source!.pinned)} 所在机器 ${folderMachine.id} 冲突；可传 source: null 使用目标机器默认任务目录，或取消指定机器`);
@@ -2639,7 +2758,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       if (!(source?.pinned.kind === 'folder' && folderMachine?.uid === target.uid)) {
         const range = machineRange(taskScope);
         if ('conflict' in range) throw new InputError(range.conflict);
-        if (!inRange(range.allowed, target.id) || (target.scope !== undefined && target.scope.project_id !== range.projectId)) {
+        const poolAllowed = target.poolId !== undefined && (() => {
+          const pool = nodePools.getPool(target.poolId!);
+          return pool !== undefined && poolAllowedForProject(pool, range.projectId);
+        })();
+        if (!poolAllowed && (!inRange(range.allowed, target.id) || (target.scope !== undefined && target.scope.project_id !== range.projectId))) {
           throw new InputError(`机器 ${target.id} 不在项目允许的机器范围内`);
         }
       }
@@ -3818,6 +3941,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     ...knowledge,
     wiki,
     skillSources,
+    nodePools,
+    listPoolLocalLogins: poolLocalLogins,
     collaboration,
 
     // Effective delivery grants for a project or a domain lead.
@@ -4432,6 +4557,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         sourceId?: string | null;
         // Optional target machine (machine.id) to pin this Task to.
         machineId?: string | null;
+        // Optional Node Pool scheduling target, required capability labels, and soft warm-machine affinity.
+        poolId?: string | null;
+        targetLabels?: readonly string[] | null;
+        preferMachineId?: string | null;
         // For a merge round: the Task it lands, the pull request and the reviewed commit. Only
         // integrate_task passes it, and nothing after creation changes it.
         landing?: Landing;
@@ -4464,11 +4593,18 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (fields.projectId !== null && !db.get('SELECT 1 FROM project WHERE id = ?', fields.projectId)) {
           throw new InputError(`项目不存在：${fields.projectId}`);
         }
-        requireLoginAllowed({ project_id: fields.projectId }, fields.loginId);
+        const poolId = normalizePoolIdOpt(fields.poolId) ?? null;
+        const targetLabels = normalizeLabels(fields.targetLabels ?? []);
+        const preferMachineId = normalizeMachineId(fields.preferMachineId) ?? null;
+        requireLoginAllowed({ project_id: fields.projectId, pool_id: poolId }, fields.loginId);
         const machineId = normalizeMachineId(fields.machineId) ?? null;
         const effectiveTargetMachine = machineId ?? currentLogin(fields.loginId ?? null)?.machine ?? null;
         // A review bound to a reviewed task inherits that task's source pin.
-        const source = fields.reviewOf === undefined ? pinSource(fields.projectId, fields.sourceId, effectiveTargetMachine) : taskSourceOf(fields.reviewOf.taskId);
+        // When targeting a pool with no explicit source, avoid auto-pinning a single machine's local folder.
+        const rawSource = fields.reviewOf === undefined ? pinSource(fields.projectId, fields.sourceId, effectiveTargetMachine) : taskSourceOf(fields.reviewOf.taskId);
+        const source = fields.reviewOf === undefined && fields.sourceId === undefined && poolId !== null && machineId === null && rawSource?.pinned.kind === 'folder'
+          ? null
+          : rawSource;
         if (fields.knowledge !== undefined) requireKnowledgeRole(roleId);
         requireReadOnlyWay(roleId, fields.loginId);
         validatePlacement(
@@ -4476,6 +4612,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           fields.loginId ?? null,
           machineId,
           source,
+          poolId,
         );
         const parentTask = fields.parentId ? loadTask(fields.parentId) : null;
         if (parentTask && parentTask.project_id !== fields.projectId) {
@@ -4498,8 +4635,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const id = ulid();
         const origin = originOf(ctx, parentTask ? parentTask.trigger_fire_id : null);
         db.run(
-          `INSERT INTO task (id, created_at, project_id, parent_id, title, goal, scope, acceptance, login_id, role_id, tier_override, tier_reason, priority, state, created_by, review_of_json, knowledge_json, trigger_fire_id, skills_json, landing_json, prefer_json, source_json, machine_id, lead_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO task (id, created_at, project_id, parent_id, title, goal, scope, acceptance, login_id, role_id, tier_override, tier_reason, priority, state, created_by, review_of_json, knowledge_json, trigger_fire_id, skills_json, landing_json, prefer_json, source_json, machine_id, pool_id, target_labels_json, prefer_machine_id, lead_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           id,
           nowIso(),
           fields.projectId,
@@ -4522,6 +4659,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           prefer === null ? null : JSON.stringify(prefer),
           source === null ? null : JSON.stringify(source),
           machineId,
+          poolId,
+          targetLabels.length === 0 ? null : JSON.stringify(targetLabels),
+          preferMachineId,
           effectiveLeadId,
         );
         if (timeoutOverride !== null) {
@@ -4536,6 +4676,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           role_id: roleId, ...(override ? { tier_override: override } : {}), ...(skills.length === 0 ? {} : { skills }),
           ...(source === null ? {} : { source: source.source_id }),
           ...(machineId === null ? {} : { machine_id: machineId }),
+          ...(poolId === null ? {} : { pool_id: poolId }),
+          ...(targetLabels.length === 0 ? {} : { target_labels: targetLabels }),
+          ...(preferMachineId === null ? {} : { prefer_machine_id: preferMachineId }),
           ...(fields.knowledge ? { knowledge: fields.knowledge.kind } : {}),
           ...(prefer === null ? {} : { prefer }),
           ...(binding ? { review_of: { task_id: binding.task_id, run_id: binding.run_id, revision: binding.revision, writers: binding.writers } } : {}),
@@ -4568,6 +4711,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         sourceId?: string | null;
         // Optional target machine (machine.id); null clears the machine pin.
         machineId?: string | null;
+        // Optional target Node Pool, required labels, and soft warm-machine affinity; null clears.
+        poolId?: string | null;
+        targetLabels?: readonly string[] | null;
+        preferMachineId?: string | null;
         // Optional per-task run timeout override (1 min .. 7 days); null clears override back to default.
         timeoutMs?: number | null;
         // When true and task is in `ready`, immediately re-queue after applying the update.
@@ -4588,7 +4735,19 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (patch.roleId !== undefined && patch.roleId !== task.role_id && task.review_of_json !== null) {
           throw new InputError(REVIEW_ROLE_LOCK_TEXT);
         }
-        requireLoginAllowed(task, patch.loginId);
+        const normalizedPoolId = normalizePoolIdOpt(patch.poolId);
+        const nextPoolId = normalizedPoolId === undefined ? (task.pool_id ?? null) : normalizedPoolId;
+        const nextTargetLabelsJson = patch.targetLabels === undefined
+          ? (task.target_labels_json ?? null)
+          : patch.targetLabels === null
+            ? null
+            : (() => {
+                const norm = normalizeLabels(patch.targetLabels);
+                return norm.length === 0 ? null : JSON.stringify(norm);
+              })();
+        const normalizedPreferMachineId = normalizeMachineId(patch.preferMachineId);
+        const nextPreferMachineId = normalizedPreferMachineId === undefined ? (task.prefer_machine_id ?? null) : normalizedPreferMachineId;
+        requireLoginAllowed({ project_id: task.project_id, pool_id: nextPoolId }, patch.loginId);
         const nextLoginId = patch.loginId === undefined ? task.login_id : patch.loginId;
         requireReadOnlyWay(patch.roleId ?? task.role_id, nextLoginId);
         const normalizedMachineId = normalizeMachineId(patch.machineId);
@@ -4596,7 +4755,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // Moving the pin checks the project's list as it stands now; a source removed since is
         // refused here, which is how the Router moves a stopped Task to one that is still there.
         const source = patch.sourceId === undefined ? undefined : pinSource(task.project_id, patch.sourceId, nextMachineId);
-        const { roleId: _role, tierOverride: _override, skillIds: _skills, prefer: _prefer, sourceId: _source, machineId: _machineId, timeoutMs: _timeoutMs, requeue: _requeue, ...rest } = patch;
+        const { roleId: _role, tierOverride: _override, skillIds: _skills, prefer: _prefer, sourceId: _source, machineId: _machineId, poolId: _poolId, targetLabels: _targetLabels, preferMachineId: _preferMachineId, timeoutMs: _timeoutMs, requeue: _requeue, ...rest } = patch;
         const timeoutOverride = patch.timeoutMs === undefined ? undefined : parseTaskTimeoutOverride(patch.timeoutMs);
         const next = { ...task, ...rest };
         const skills = patch.skillIds === undefined
@@ -4608,14 +4767,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (source !== undefined && task.review_of_json !== null && sourceJson !== task.source_json) {
           throw new InputError('审阅用的来源随被审的那一轮定下，不能改；要换就重新建审阅：这条审阅绑的是被审的那个提交，回执要对得上现场');
         }
-        validatePlacement(task, nextLoginId, nextMachineId, nextSource);
+        validatePlacement(task, nextLoginId, nextMachineId, nextSource, nextPoolId);
         // Moving the pin is a new revision of what the Task asks for, and it waits for any round
         // in flight to end (§8.7): the round running would otherwise work somewhere other than
         // the one being recorded for the next one.
         const sourceMoved = sourceJson !== task.source_json;
-        const machineMoved = nextMachineId !== task.machine_id;
+        const machineMoved = nextMachineId !== task.machine_id || nextPoolId !== (task.pool_id ?? null);
         if (sourceMoved) requireNoActiveRun(task, '改派代码来源');
-        if (machineMoved) requireNoActiveRun(task, '改派目标机器');
+        if (machineMoved) requireNoActiveRun(task, '改派目标机器或算力池');
         if (isBlank(next.title) || isBlank(next.goal)) throw new InputError('标题和目标不能为空');
         const revised =
           next.goal !== task.goal || next.scope !== task.scope || next.acceptance !== task.acceptance
@@ -4630,7 +4789,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const preferJson = prefer === undefined ? task.prefer_json : prefer === null ? null : JSON.stringify(prefer);
         const preferChanged = prefer !== undefined && JSON.stringify(prefer) !== JSON.stringify(preferBefore);
         db.run(
-          'UPDATE task SET title = ?, goal = ?, scope = ?, acceptance = ?, login_id = ?, role_id = ?, tier_override = ?, tier_reason = ?, tier_escalated = ?, priority = ?, revision = ?, skills_json = ?, prefer_json = ?, source_json = ?, machine_id = ? WHERE id = ?',
+          'UPDATE task SET title = ?, goal = ?, scope = ?, acceptance = ?, login_id = ?, role_id = ?, tier_override = ?, tier_reason = ?, tier_escalated = ?, priority = ?, revision = ?, skills_json = ?, prefer_json = ?, source_json = ?, machine_id = ?, pool_id = ?, target_labels_json = ?, prefer_machine_id = ? WHERE id = ?',
           next.title,
           next.goal,
           next.scope,
@@ -4646,6 +4805,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           preferJson,
           sourceJson,
           nextMachineId,
+          nextPoolId,
+          nextTargetLabelsJson,
+          nextPreferMachineId,
           taskId,
         );
         // Pending questions and finished work both answer the old revision.
@@ -8182,11 +8344,154 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       write(() => noteDestroyed(id, byRunId, ctx));
     },
 
+    // Explicit owner/lead confirmation that a pool or ephemeral node's external resource was destroyed.
+    confirmMachineDestroyed(id: string, ctx: Ctx): MachineRecord {
+      return write(() => {
+        const machine = currentMachine(id);
+        if (!machine) throw new InputError('机器不存在：' + id);
+        if (!machine.ephemeral && machine.poolId === undefined) {
+          throw new InputError(`机器 ${id} 不是临时机器或算力池节点`);
+        }
+        const at = nowIso();
+        if (machine.destroyedAt === undefined) {
+          db.run('UPDATE machine SET destroyed_at = ?, destroyed_by = ?, updated_at = ? WHERE id = ?', at, ctx.actor, at, id);
+          writeChange(db, 'machine.destroyed', ctx, {}, { machine_id: id, at, by: ctx.actor });
+        }
+        const rounds = db.get<{ active: number }>(`SELECT coalesce(sum(state != 'ended'), 0) AS active FROM run WHERE machine_id = ?`, id)!;
+        if (machine.leftAt === undefined && rounds.active === 0) {
+          endRegistration(currentMachine(id)!, 'destroyed', ctx);
+        }
+        return currentMachine(id)!;
+      });
+    },
+
+    // Pool enrollment (docs/design/node-pools.md): atomically validates the pool's rotatable token,
+    // enforces optional `max_nodes` (null = unlimited), supports idempotent claim-secret retries,
+    // and registers the node into the pool with zero 6-digit approval storm.
+    redeemPoolJoin(
+      fields: {
+        poolId: string;
+        poolToken: string;
+        claimHash: string;
+        facts: NodeFacts;
+        machineId: string;
+        tokenHash: string;
+        ephemeral: boolean;
+        labels?: readonly string[];
+        externalId?: string | null;
+        transport?: NodeTransport;
+        bridgeHost?: string | null;
+      },
+      ctx: Ctx,
+    ): MachineRecord {
+      return write(() => {
+        const claimed = db.get<MachineRow>(`${MACHINE_SELECT} WHERE machine.claim_hash = ?`, fields.claimHash);
+        if (claimed) {
+          if (claimed.node_id !== fields.facts.node_id) throw new InputError('这份认领秘密属于另一台机器');
+          if (claimed.left_at !== null) throw new InputError(`机器 ${claimed.id} 的登记已经结束，不能再认领`);
+          db.run('UPDATE machine SET token_hash = ?, updated_at = ? WHERE id = ?', fields.tokenHash, nowIso(), claimed.id);
+          writeChange(db, 'machine.join_reclaimed', ctx, {}, { machine_id: claimed.id, pool_id: claimed.pool_id });
+          return currentMachine(claimed.id)!;
+        }
+        const poolId = normalizePoolId(fields.poolId);
+        const tokenState = nodePools.getPoolTokenState(poolId);
+        if (!tokenState) throw new InputError(`算力池不存在：${poolId}`);
+        const { pool, tokenHash: expectedHash } = tokenState;
+        if (!expectedHash) throw new InputError(`算力池 ${pool.id} 的接入凭据已停用，请在控制台重新签发`);
+        if (pool.tokenExpiresAt !== null && Date.parse(pool.tokenExpiresAt) <= Date.now()) {
+          throw new InputError(`算力池 ${pool.id} 的接入凭据已过期，请在控制台轮换凭据`);
+        }
+        if (!verifyPoolTokenHash(fields.poolToken, expectedHash)) {
+          throw new InputError(`算力池 ${pool.id} 的接入凭据不对`);
+        }
+        if (pool.maxNodes !== null && nodePools.activePoolNodeCount(pool.id) >= pool.maxNodes) {
+          throw new InputError(`算力池 ${pool.id} 已达在线节点上限（${pool.maxNodes} 台）`);
+        }
+        const same = db.get<{ id: string }>('SELECT id FROM machine WHERE node_id = ?', fields.facts.node_id);
+        if (same) throw new InputError(`这台机器已经加入过了（${same.id}）：在控制台删掉它，或者用它原来的身份重新连回来`);
+        if (currentMachine(fields.machineId)) throw new InputError(`机器 ${fields.machineId} 已经有一台了：换一个名字再加入`);
+        const at = nowIso();
+        const host = fields.facts.hostname || fields.facts.name;
+        const uid = ulid();
+        const labels = normalizeLabels(fields.labels ?? []);
+        const externalId = normalizeExternalId(fields.externalId);
+        const transport: NodeTransport = fields.transport ?? 'direct';
+        const bridgeHost = fields.bridgeHost?.trim() ? fields.bridgeHost.trim().slice(0, 120) : null;
+        db.run(
+          `INSERT INTO machine (id, uid, created_at, updated_at, host, note, node_id, token_hash, platform, joined_at, last_seen_at, source, ephemeral, invite_id, claim_hash, pool_id, labels_json, external_id, transport, bridge_host)
+           VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, NULL, ?, NULL, ?, ?, ?, ?, ?, ?)`,
+          fields.machineId,
+          uid,
+          at,
+          at,
+          host,
+          fields.facts.node_id,
+          fields.tokenHash,
+          fields.facts.platform,
+          at,
+          fields.ephemeral ? 1 : 0,
+          fields.claimHash,
+          pool.id,
+          labels.length > 0 ? JSON.stringify(labels) : null,
+          externalId,
+          transport,
+          bridgeHost,
+        );
+        writeChange(db, 'machine.join_pool', ctx, {}, {
+          machine_id: fields.machineId,
+          machine_uid: uid,
+          pool_id: pool.id,
+          host,
+          platform: fields.facts.platform,
+          ephemeral: fields.ephemeral,
+          labels,
+          ...(externalId ? { external_id: externalId } : {}),
+          transport,
+        });
+        return currentMachine(fields.machineId)!;
+      });
+    },
+
+    // Explicit owner/lead retirement of a pool node with safety gate against active runs and
+    // unfinished tasks (docs/design/node-pools.md §5). Host never auto-kills pool nodes on a timer.
+    retirePoolNode(id: string, opts: { reason?: string; force?: boolean } = {}, ctx: Ctx): { machine: MachineRecord; externalId: string | null } {
+      return write(() => {
+        const machine = currentMachine(id);
+        if (!machine) throw new InputError(`机器不存在：${id}`);
+        if (machine.poolId === undefined && !machine.ephemeral) {
+          throw new InputError(`机器 ${id} 是常驻机器而非算力池/临时节点；如需移除请在控制台删除`);
+        }
+        if (machine.leftAt !== undefined) {
+          return { machine, externalId: machine.externalId ?? null };
+        }
+        const rounds = db.get<{ active: number }>(`SELECT coalesce(sum(state != 'ended'), 0) AS active FROM run WHERE machine_id = ?`, id)!;
+        const unfinished = nodePools.unfinishedTasksOnMachine(id);
+        if (!opts.force && (rounds.active > 0 || unfinished.length > 0)) {
+          const parts: string[] = [];
+          if (rounds.active > 0) parts.push(`${rounds.active} 个执行中的轮次`);
+          if (unfinished.length > 0) {
+            const list = unfinished.slice(0, 5).map((t) => `${t.task_id}（${t.title}，${t.state}）`).join('、');
+            parts.push(`${unfinished.length} 个未收口任务：${list}`);
+          }
+          throw new InputError(`安全拦截：节点 ${id} 仍有 ${parts.join('，')}。请先验收/改派这些任务，或确认无未保存进度后传 force: true 强制退役`);
+        }
+        endMachine(id, 'drain_at', ctx, 'machine.drain');
+        writeChange(db, 'machine.retire_requested', ctx, {}, {
+          machine_id: id,
+          pool_id: machine.poolId ?? null,
+          external_id: machine.externalId ?? null,
+          reason: opts.reason?.trim() || null,
+          force: Boolean(opts.force),
+        });
+        return { machine: currentMachine(id)!, externalId: machine.externalId ?? null };
+      });
+    },
+
     // The machines that came in under a quota and still have an ending to come: registered,
     // or registration ended with their evidence not yet confirmed. With the quota's task:
     // what the dispatcher looks at to decide which of them is done here.
     ephemeralMachines(): { machine: MachineRecord; invite: InviteRow | undefined }[] {
-      return db.all<MachineRow>(`${MACHINE_SELECT} WHERE machine.ephemeral = 1 AND (machine.left_at IS NULL OR machine.evidence_at IS NULL) ORDER BY machine.rowid`).map((row) => {
+      return db.all<MachineRow>(`${MACHINE_SELECT} WHERE (machine.ephemeral = 1 OR machine.drain_at IS NOT NULL) AND (machine.left_at IS NULL OR machine.evidence_at IS NULL) ORDER BY machine.rowid`).map((row) => {
         const machine = machineOf(row);
         return { machine, invite: machine.inviteId === undefined ? undefined : currentInvite(machine.inviteId) };
       });

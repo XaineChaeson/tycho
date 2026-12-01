@@ -191,13 +191,20 @@ function readSource(box: RunBox): SnapshotSource | null | string {
 // that nothing the machine's configuration says is taken as the branch to work on.
 const branchOf = (box: RunBox): string => `tycho/${box.taskId}`;
 
+export const WORKDIR_ROOT_ENV = 'TYCHO_WORKDIR_ROOT';
+
+function taskWorkDir(box: RunBox, workdirRoot?: string): string {
+  const root = workdirRoot?.trim() || process.env[WORKDIR_ROOT_ENV]?.trim();
+  return root ? join(root, box.taskId) : box.taskDir;
+}
+
 // Where a repository's kept checkout lives: one directory per binding of the Task (§8.7), named
 // by the binding identity the snapshot carries, so that repinning it — or the owner re-pointing
 // the same source id at another address — never puts another repository under work the first one
 // left behind. A directory of an older name, or of a binding the Task no longer holds, is left
 // for the retention period to clean (node/runbox.ts).
-const keptDirOf = (box: RunBox, source: Extract<SnapshotSource, { kind: 'repo' }>): string =>
-  join(box.taskDir, source.binding_key);
+const keptDirOf = (box: RunBox, source: Extract<SnapshotSource, { kind: 'repo' }>, workdirRoot?: string): string =>
+  join(taskWorkDir(box, workdirRoot), source.binding_key);
 
 // Shared bare mirror cache under `<dataDir>/repo-mirrors/<sha256(url).slice(0, 16)>.git`:
 // speeds up cold starts via `--reference-if-able` while keeping every task/run checkout standalone.
@@ -301,8 +308,9 @@ function cloneWithMirror(
 // one the clone made: the source a Task is pinned to does not change under it (§8.11), so
 // nothing rewrites it round after round and the machine's own git configuration — push URLs,
 // refspecs, remote-tracking refs — is left to whoever works there.
-function keptRepo(box: RunBox, source: Extract<SnapshotSource, { kind: 'repo' }>, log: string, extraEnv?: Record<string, string>): { dir: string } | string {
-  const repo = keptDirOf(box, source);
+function keptRepo(box: RunBox, source: Extract<SnapshotSource, { kind: 'repo' }>, log: string, extraEnv?: Record<string, string>, workdirRoot?: string): { dir: string } | string {
+  const repo = keptDirOf(box, source, workdirRoot);
+  mkdirSync(dirname(repo), { recursive: true });
   if (!existsSync(repo)) {
     const incoming = `${repo}.incoming.${process.pid}`;
     rmSync(incoming, { recursive: true, force: true });
@@ -383,16 +391,20 @@ export type PreparedSource =
   | string
   | { cwd: string; check: string | null; folder: string | null };
 
-export function prepareSource(box: RunBox, readOnly: boolean, extraEnv?: Record<string, string>): PreparedSource {
+export function prepareSource(box: RunBox, readOnly: boolean, extraEnv?: Record<string, string>, workdirRoot?: string): PreparedSource {
   const source = readSource(box);
   if (typeof source === 'string') return source;
   const log = join(box.runDir, 'repo.log');
-  if (source === null) return { cwd: box.taskDir, check: null, folder: null };
+  if (source === null) {
+    const cwd = taskWorkDir(box, workdirRoot);
+    mkdirSync(cwd, { recursive: true });
+    return { cwd, check: null, folder: null };
+  }
   if (source.kind === 'folder') {
     const folder = folderDir(source.path, readOnly);
     return typeof folder === 'string' ? folder : { cwd: folder.dir, check: null, folder: folder.dir };
   }
-  const repo = readOnly ? ownCheckout(box, source, log, extraEnv) : keptRepo(box, source, log, extraEnv);
+  const repo = readOnly ? ownCheckout(box, source, log, extraEnv) : keptRepo(box, source, log, extraEnv, workdirRoot);
   if (typeof repo === 'string') return repo;
   return { cwd: repo.dir, check: readOnly ? repo.dir : null, folder: null };
 }

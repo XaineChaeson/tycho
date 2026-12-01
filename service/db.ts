@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { isTierId, type TierId } from '../shared/tiers.ts';
-import { NO_ROLE_REASON, ORCHESTRATE_ROLE_ID, PRESET_ROLES, VERIFY_ROLE_ID } from '../shared/roles.ts';
+import { LEGACY_ORCHESTRATE_ROLE, NO_ROLE_REASON, PRESET_ROLES, VERIFY_ROLE_ID } from '../shared/roles.ts';
 import { DEFAULT_GRANTS } from '../shared/grants.ts';
 import { PENDING_MACHINE_UID, type Source } from '../shared/sources.ts';
 import { machineRemote } from '../shared/remote.ts';
@@ -14,7 +14,7 @@ import { ulid } from './ids.ts';
 import { bindProjectHomeGuard } from './project-home-guard.ts';
 import { PROJECT_HOME_KEY_PREFIX, type ProjectHome, type ProjectOwnership } from './project-home.ts';
 
-export const SCHEMA_VERSION = 57;
+export const SCHEMA_VERSION = 58;
 // 42 adds admitted Router calls and links their committed business changes.
 // 41 is code sources (docs/design/code-sources.md; shared/sources.ts SOURCES_LEDGER_VERSION):
 // a project's repo/code_dir columns become an ordered sources list, and a Task is pinned to the
@@ -126,6 +126,7 @@ CREATE TABLE IF NOT EXISTS project_lead (
   dormant_at TEXT,
   retired_at TEXT,
   retire_reason TEXT,
+  default_pool_id TEXT REFERENCES node_pool(id) ON DELETE SET NULL,
   UNIQUE (project_id, name)
 );
 
@@ -173,7 +174,11 @@ CREATE TABLE IF NOT EXISTS task (
   thread_pinned INTEGER NOT NULL DEFAULT 0,
   thread_archived_at TEXT,
   -- Optional owning domain lead inside the project (NULL = Project Router directly).
-  lead_id TEXT REFERENCES project_lead(id) ON DELETE SET NULL
+  lead_id TEXT REFERENCES project_lead(id) ON DELETE SET NULL,
+  -- Optional Node Pool scheduling target, required node labels, and soft warm-machine preference (docs/design/node-pools.md).
+  pool_id TEXT REFERENCES node_pool(id) ON DELETE SET NULL,
+  target_labels_json TEXT,
+  prefer_machine_id TEXT
 );
 
 CREATE INDEX IF NOT EXISTS task_by_lead ON task(project_id, lead_id, state);
@@ -579,7 +584,13 @@ CREATE TABLE IF NOT EXISTS machine (
   left_at TEXT,
   left_reason TEXT,
   destroyed_at TEXT,
-  destroyed_by TEXT
+  destroyed_by TEXT,
+  -- Optional Node Pool membership, capability labels, opaque external id, and transport (docs/design/node-pools.md).
+  pool_id TEXT REFERENCES node_pool(id) ON DELETE SET NULL,
+  labels_json TEXT,
+  external_id TEXT,
+  transport TEXT CHECK (transport IS NULL OR transport IN ('direct', 'ssh_bridge')),
+  bridge_host TEXT
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS machine_one_uid ON machine(uid);
@@ -1012,6 +1023,24 @@ CREATE TABLE IF NOT EXISTS skill_source (
   last_synced_at TEXT,
   sync_error TEXT
 );
+
+-- Vendor-neutral Node Pools & pool-scoped enrollment (schema v58, docs/design/node-pools.md).
+CREATE TABLE IF NOT EXISTS node_pool (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT,
+  project_ids_json TEXT,
+  max_nodes INTEGER CHECK (max_nodes IS NULL OR max_nodes >= 1),
+  trust_local_executors_json TEXT,
+  tier_defaults_json TEXT,
+  token_hash TEXT,
+  token_prefix TEXT,
+  token_expires_at TEXT
+);
+CREATE INDEX IF NOT EXISTS machine_by_pool ON machine(pool_id);
+CREATE INDEX IF NOT EXISTS task_by_pool ON task(pool_id, state);
 `;
 
 // A Task as every reader gets it: its own columns, and the tier it runs on, derived here
@@ -2625,8 +2654,7 @@ DELETE FROM trigger_rule WHERE source = 'webhook';`);
   },
   42: (conn) => { conn.exec('ALTER TABLE run ADD COLUMN capture_result_json TEXT; ALTER TABLE work_cleanup ADD COLUMN output_release_json TEXT'); },
   43: (conn) => {
-    const orchestrate = PRESET_ROLES.find((role) => role.id === ORCHESTRATE_ROLE_ID);
-    if (!orchestrate) return;
+    const orchestrate = LEGACY_ORCHESTRATE_ROLE;
     const at = nowIso();
     conn.prepare(`INSERT INTO role (id, created_at, updated_at, name, description, default_tier, permission, deliverable, needs_review)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`)
@@ -3037,6 +3065,42 @@ DELETE FROM trigger_rule WHERE source = 'webhook';`);
       );
     `);
   },
+  // Version 58: Vendor-neutral Node Pools, pool scheduling, labels, and transport metadata.
+  57(conn) {
+    const hasColumn = (table: string, col: string): boolean => {
+      const cols = conn.prepare(`PRAGMA table_info(${table})`).all() as { name?: string }[];
+      return cols.some((c) => c.name === col);
+    };
+    conn.exec(`
+      CREATE TABLE IF NOT EXISTS node_pool (
+        id TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT,
+        project_ids_json TEXT,
+        max_nodes INTEGER CHECK (max_nodes IS NULL OR max_nodes >= 1),
+        trust_local_executors_json TEXT,
+        tier_defaults_json TEXT,
+        token_hash TEXT,
+        token_prefix TEXT,
+        token_expires_at TEXT
+      );
+    `);
+    if (!hasColumn('machine', 'pool_id')) conn.exec('ALTER TABLE machine ADD COLUMN pool_id TEXT REFERENCES node_pool(id) ON DELETE SET NULL');
+    if (!hasColumn('machine', 'labels_json')) conn.exec('ALTER TABLE machine ADD COLUMN labels_json TEXT');
+    if (!hasColumn('machine', 'external_id')) conn.exec('ALTER TABLE machine ADD COLUMN external_id TEXT');
+    if (!hasColumn('machine', 'transport')) conn.exec("ALTER TABLE machine ADD COLUMN transport TEXT CHECK (transport IS NULL OR transport IN ('direct', 'ssh_bridge'))");
+    if (!hasColumn('machine', 'bridge_host')) conn.exec('ALTER TABLE machine ADD COLUMN bridge_host TEXT');
+    if (!hasColumn('task', 'pool_id')) conn.exec('ALTER TABLE task ADD COLUMN pool_id TEXT REFERENCES node_pool(id) ON DELETE SET NULL');
+    if (!hasColumn('task', 'target_labels_json')) conn.exec('ALTER TABLE task ADD COLUMN target_labels_json TEXT');
+    if (!hasColumn('task', 'prefer_machine_id')) conn.exec('ALTER TABLE task ADD COLUMN prefer_machine_id TEXT');
+    if (!hasColumn('project_lead', 'default_pool_id')) conn.exec('ALTER TABLE project_lead ADD COLUMN default_pool_id TEXT REFERENCES node_pool(id) ON DELETE SET NULL');
+    conn.exec(`
+      CREATE INDEX IF NOT EXISTS machine_by_pool ON machine(pool_id);
+      CREATE INDEX IF NOT EXISTS task_by_pool ON task(pool_id, state);
+    `);
+  },
 };
 
 // The tables a ledger of each version cannot be without: what tells one from a file that
@@ -3181,6 +3245,10 @@ const LEDGER_TABLES: Record<number, readonly string[]> = {
     'knowledge', 'knowledge_proposal', 'knowledge_revision', 'knowledge_evidence', 'knowledge_client', 'router_segment', 'router_context', 'front_desk', 'push',
     'trigger_rule', 'trigger_fire', 'trigger_cursor', 'inbound_source', 'inbound_key', 'usage', 'work_cleanup', 'machine_login_refusal', 'router_call', 'router_exchange', 'router_template', 'inbound_receipt_reply', 'project_file', 'project_files_cleanup', 'im_group_binding', 'im_group_context',
     'wiki_vault', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'cross_project_ref', 'task_contract', 'project_lead', 'skill_source'],
+  58: [...V4_TABLES.filter((table) => table !== 'router_session' && table !== 'decision'), 'account', 'machine', 'machine_login', 'login_state', 'machine_invite', 'machine_material', 'role',
+    'knowledge', 'knowledge_proposal', 'knowledge_revision', 'knowledge_evidence', 'knowledge_client', 'router_segment', 'router_context', 'front_desk', 'push',
+    'trigger_rule', 'trigger_fire', 'trigger_cursor', 'inbound_source', 'inbound_key', 'usage', 'work_cleanup', 'machine_login_refusal', 'router_call', 'router_exchange', 'router_template', 'inbound_receipt_reply', 'project_file', 'project_files_cleanup', 'im_group_binding', 'im_group_context',
+    'wiki_vault', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'cross_project_ref', 'task_contract', 'project_lead', 'skill_source', 'node_pool'],
 };
 
 interface MigrationHooks {

@@ -206,6 +206,7 @@
   "machines.title": "Machines",
   "machines.joinMachine": "Connect a machine",
   "machines.tabList": "Machines",
+  "machines.tabPools": "Node pools",
   "machines.tabCli": "CLI updates",
   "machines.behindBadge": "{count} outdated",
   "cli.matrixTitle": "CLI Version Matrix",

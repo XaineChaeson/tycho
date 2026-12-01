@@ -48,7 +48,7 @@ tycho：个人工作流编排服务
                              默认用本机 gh 登录取稳定发行版；--to 可选预发行版
   tycho restore --from <备份文件或目录>
                              用备份恢复账本（先停服务）
-  tycho node <join|run|status|leave|service>
+  tycho node <join|run|bridge|status|leave|service>
                              把这台机器接到主机上（机器主动连回来）；子命令的说明见 tycho node help
                              装了之后 tycho node service install 让它开机登录后自动连回来
   tycho knowledge-mcp [--node] [--url <地址>]
@@ -80,10 +80,21 @@ tycho node：让这台机器自己连回主机
                              任务派生的临时机器加入：从文件描述符 n 读一份一次性接入材料
                              （0 是标准输入），不用六位数、不用放行，然后常驻。材料不要写在
                              命令行上。任务结束、这台机器空闲后，它自己注销并退出
-  tycho node run [--to <主机地址>] [--name <名字>]
+  tycho node join --to <主机地址> --pool <池名> --token-fd <n>
+                             [--ephemeral] [--one-shot] [--labels <a,b>] [--external-id <id>]
+                             [--data-dir <目录>] [--workdir-root <目录>] [--home-projection manage|none]
+                             加入算力池：从文件描述符 n 读池令牌（不要写在命令行上），免放行。
+                             --ephemeral 默认 --home-projection=none（不改写 ~/.claude 等全局配置）
+  tycho node bridge --to <主机地址> --ssh <user@host[:port]> [--pool <池名> --token-fd <n>]
+                             [--ssh-key <私钥>] [--remote-dir <远端目录>] [--labels <a,b>] [--ephemeral]
+                             从跳板机以确定性 SSH 桥接无公网机器到算力池（零 LLM 消耗、主机不存私钥）
+  tycho node run [--to <主机地址>] [--name <名字>] [--data-dir <目录>] [--workdir-root <目录>]
+                             [--home-projection manage|none] [--one-shot]
                              用这台机器已经加入过的身份常驻
-  tycho node status          这台机器是谁、加入过没有、客户端在不在跑、主机答不答
-  tycho node leave           本机注销：不再收活。主机那边的机器还在，删它到控制台删
+  tycho node status [--data-dir <目录>]
+                             这台机器是谁、加入过没有、客户端在不在跑、主机答不答
+  tycho node leave [--data-dir <目录>]
+                             本机注销：不再收活。主机那边的机器还在，删它到控制台删
   tycho node service install|uninstall|start|stop|status
                              把常驻客户端装成开机自启（和主机服务的自启各管各的，同一台
                              电脑两个角色可以都装）

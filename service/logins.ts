@@ -10,7 +10,7 @@ import { InputError } from './errors.ts';
 import type { Ctx, Ledger, MachineLoginRecord } from './ledger.ts';
 
 interface LoginsOptions {
-  ledger: Pick<Ledger, 'getMachineLoginById' | 'listMachineLogins' | 'getMachineLogin' | 'putMachineLogin' | 'deleteMachineLogin' | 'getMachine'>;
+  ledger: Pick<Ledger, 'getMachineLoginById' | 'listMachineLogins' | 'getMachineLogin' | 'putMachineLogin' | 'deleteMachineLogin' | 'getMachine' | 'listPoolLocalLogins'>;
   accounts: Pick<Accounts, 'get' | 'list'>;
   executors: Executors;
 }
@@ -22,10 +22,11 @@ export function createLogins({ ledger, accounts, executors }: LoginsOptions) {
       const account = accounts.get(id);
       if (account) return account;
       const login = ledger.getMachineLoginById(id);
-      return login && strip(login);
+      if (login) return strip(login);
+      return ledger.listPoolLocalLogins().find((each) => each.id === id);
     },
     list(): Login[] {
-      return [...accounts.list(), ...ledger.listMachineLogins().map(strip)];
+      return [...accounts.list(), ...ledger.listMachineLogins().map(strip), ...ledger.listPoolLocalLogins()];
     },
     accounts: (): Account[] => accounts.list(),
     machineLogins: (): MachineLoginRecord[] => ledger.listMachineLogins(),

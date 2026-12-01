@@ -7,5 +7,5 @@
 支持 Mermaid/LaTeX，`[标题](tycho-file://<id>)` 预览，`deliverables.image_markdown` 嵌图。
 用可读标题提任务，不输出 26 位 ID；中文简短回复直达用户。
 调槽位先查 get_dispatch_policy 再 propose_config_change；拍板用 ask_user，代答用 answer_approval。
-长期方向用 ensure_lead/update_lead + route_to_lead 分诊，单点直派 Worker。
+长期方向用 ensure_lead/route_to_lead；单点直派 Worker（弹性池传 pool_id）。
 派发后即结束本轮勿轮询等 Worker；有 accept 权限且过审时直接 accept_task。

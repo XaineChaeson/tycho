@@ -57,6 +57,7 @@ import { IM_CHANNELS, type ImChannel } from '../shared/im.ts';
 import { AGENT_TUNABLE_SETTINGS, type ConfigProposalChange, type ConfigProposals } from './config-proposals.ts';
 import { quotaPressureOf } from '../shared/dispatch-slots.ts';
 import { usageNow } from './ledger.ts';
+import { poolAllowedForProject } from './node-pools.ts';
 
 export type { ToolResult } from './tool-schema.ts';
 
@@ -125,8 +126,8 @@ interface ToolOptions {
   // Putting a package in place: the console's own entry, which the Router reaches only for
   // what its project grants.
   release?: (runId: string, chosen: ReleaseFile, ctx: Ctx) => { started: boolean; version: string };
-  // Whether a machine is connected now, for list_machines. Absent: not known.
-  nodes?: Pick<Nodes, 'connected'>;
+  // Whether a machine is connected now (and optional command delivery for retire_pool_node).
+  nodes?: Pick<Nodes, 'connected'> & { send?: Nodes['send'] };
   // What a machine last said about the version it runs, and this host's own version, for
   // list_machines (docs/design/nodes.md §1.4). Absent in a test that does not ask about it.
   nodeRelease?: { host: string; reported: (machineId: string) => NodeReleaseHeld | null };
@@ -470,7 +471,13 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     const range = ledger.projectMachines(scope.projectId);
     const names = range.machines.map(({ name }) => name);
     const allows = (id: string): boolean => (names.length === 0 && range.gone > 0 ? false : inRange(names, id));
-    return machines.list().filter((machine) => (machine.scope === undefined ? allows(machine.id) : machine.scope.project_id === scope.projectId));
+    return machines.list().filter((machine) => {
+      if (machine.poolId !== undefined) {
+        const pool = ledger.nodePools?.getPool(machine.poolId);
+        return pool !== undefined && poolAllowedForProject(pool, scope.projectId);
+      }
+      return machine.scope === undefined ? allows(machine.id) : machine.scope.project_id === scope.projectId;
+    });
   };
 
   function candidateWarning(scope: Scope, tier: string, fixedMachine?: string | null): string | undefined {
@@ -649,10 +656,14 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'create_task',
-      description: '在当前项目创建任务并排队派发。只需 title 与 goal（acceptance、role_id 均可选，role_id 默认 implement）；定向派到某台机器直接传 machine_id（可用 source: null 在目标机器默认空任务目录运行，无需给项目绑定目录或登录）；绑定独立审阅时传 role_id="review" 与 review_of。',
+      description: '在当前项目创建任务并排队派发。只需 title 与 goal（acceptance、role_id 均可选，role_id 默认 implement）；定向派到单台机器传 machine_id，派到弹性算力池传 pool_id（可配合 target_labels / prefer_machine_id，可用 source: null 在目标机器默认空任务目录运行）；绑定独立审阅时传 role_id="review" 与 review_of。',
       inputSchema: (here) => object(
         {
-          title: STRING, goal: STRING, acceptance: STRING, scope: STRING, operation_key: described('可选：幂等操作编号'), parent_id: described('可选：本项目父任务 id'), login_id: loginId(here), machine_id: machineId(here), source: sourceId(here), role_id: ROLE_ID, tier_override: TIER_OVERRIDE, skill_ids: SKILL_IDS,
+          title: STRING, goal: STRING, acceptance: STRING, scope: STRING, operation_key: described('可选：幂等操作编号'), parent_id: described('可选：本项目父任务 id'), login_id: loginId(here), machine_id: machineId(here),
+          pool_id: described('可选：目标算力池 ID（从 list_pools 获取，按池调度而非绑死单台机器）'),
+          target_labels: { type: 'array', items: STRING, description: '可选：要求池节点具备的能力标签列表（如 ["gpu", "linux"]）' },
+          prefer_machine_id: described('可选：软亲和优先机器 ID（该节点在线且空闲时优先复用热缓存，否则无缝回退同池其他节点）'),
+          source: sourceId(here), role_id: ROLE_ID, tier_override: TIER_OVERRIDE, skill_ids: SKILL_IDS,
           file_ids: { type: 'array', items: STRING, description: `可选：附带本项目文件（含文本、图片、PDF、数据集，最多 ${TASK_PROJECT_FILES_LIMIT} 个、总计 ${Math.floor(TASK_PROJECT_FILES_BYTES_LIMIT / (1024 * 1024))} MiB）写入快照 project-files/ 目录` },
           on_ready: { type: 'string', enum: ['notify_owner'], description: '可选：notify_owner 表示任务就绪时直接通知主人' },
           review_of: described('可选：审阅任务绑定的被审任务 id（本项目已结束过轮次的任务）'),
@@ -665,7 +676,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       },
       async run(args, ctx, here) {
         const operation = taskOperation(args, ctx);
-        const { title, goal, acceptance, scope, parent_id, machine_id, source, role_id, tier_override, review_of, skill_ids, file_ids, on_ready } = args;
+        const { title, goal, acceptance, scope, parent_id, machine_id, pool_id, target_labels, prefer_machine_id, source, role_id, tier_override, review_of, skill_ids, file_ids, on_ready } = args;
         let { login_id } = args;
         if (login_id !== undefined) login_id = idOf(login_id);
         const override = overrideOf(tier_override);
@@ -731,7 +742,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             }
           }
           const leadScope = here.leadId ? ledger.findLead(here.leadId) : undefined;
-          const resolvedMachineId = machine_id !== undefined ? machine_id : (leadScope?.default_machine_id ?? undefined);
+          const resolvedMachineId = machine_id !== undefined ? machine_id : (pool_id !== undefined ? undefined : (leadScope?.default_machine_id ?? undefined));
+          const resolvedPoolId = pool_id !== undefined ? pool_id : (machine_id !== undefined ? undefined : (leadScope?.default_pool_id ?? undefined));
           const resolvedSourceId = source !== undefined ? source : (leadScope?.default_source_id ?? undefined);
           const created = ledger.createTask(
             {
@@ -739,6 +751,9 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
               ...(here.leadId ? { leadId: here.leadId } : {}),
               ...(parent_id === undefined ? {} : { parentId: parent_id }),
               ...(resolvedMachineId === undefined ? {} : { machineId: resolvedMachineId }),
+              ...(resolvedPoolId === undefined ? {} : { poolId: resolvedPoolId }),
+              ...(Array.isArray(target_labels) ? { targetLabels: target_labels as string[] } : {}),
+              ...(prefer_machine_id === undefined ? {} : { preferMachineId: prefer_machine_id }),
               ...(resolvedSourceId === undefined ? {} : { sourceId: resolvedSourceId }),
               ...(skill_ids === undefined ? {} : { skillIds: skill_ids }),
               ...(on_ready === 'notify_owner' ? { onReady: on_ready } : {}),
@@ -760,13 +775,21 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       description:
         '更新本项目任务的目标、范围、验收标准、目标机器、代码来源、登录、职能或档位覆盖；改内容字段递增修订，传 requeue=true 可将 ready 任务立即重新排队。任务有在跑轮次时不要改目标/范围/验收标准，请改用 continue_task。',
       inputSchema: (here) => object(
-        { task_id: STRING, goal: STRING, acceptance: STRING, scope: STRING, login_id: loginIdOrNone(here), machine_id: machineIdOrNone(here), source: sourceId(here), role_id: ROLE_ID, tier_override: { ...TIER_OVERRIDE, nullable: true }, skill_ids: SKILL_IDS, requeue: { type: 'boolean', description: '可选：true 时若任务在 ready 状态则立即重新排队' } },
+        {
+          task_id: STRING, goal: STRING, acceptance: STRING, scope: STRING, login_id: loginIdOrNone(here), machine_id: machineIdOrNone(here),
+          pool_id: { type: 'string', nullable: true, description: '可选：目标算力池 ID（传 null 或空字符串清空）' },
+          target_labels: { type: 'array', items: STRING, nullable: true, description: '可选：要求池节点具备的标签列表（传 null 或空数组清空）' },
+          prefer_machine_id: { type: 'string', nullable: true, description: '可选：软亲和优先机器 ID（传 null 或空字符串清空）' },
+          source: sourceId(here), role_id: ROLE_ID, tier_override: { ...TIER_OVERRIDE, nullable: true }, skill_ids: SKILL_IDS, requeue: { type: 'boolean', description: '可选：true 时若任务在 ready 状态则立即重新排队' },
+        },
         ['task_id'],
       ),
-      run({ task_id, goal, acceptance, scope, login_id, machine_id, source, role_id, tier_override, skill_ids, requeue }, ctx, here) {
+      run({ task_id, goal, acceptance, scope, login_id, machine_id, pool_id, target_labels, prefer_machine_id, source, role_id, tier_override, skill_ids, requeue }, ctx, here) {
         const clearingLogin = login_id === null || login_id === '';
         if (login_id !== undefined && !clearingLogin) login_id = idOf(login_id);
         const clearingMachine = machine_id === null || machine_id === '';
+        const clearingPool = pool_id === null || pool_id === '';
+        const clearingPrefer = prefer_machine_id === null || prefer_machine_id === '';
         ownTask(here, task_id);
         if (
           (goal !== undefined || acceptance !== undefined || scope !== undefined)
@@ -778,7 +801,15 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         if (role_id !== undefined) requireRole(role_id);
         if (login_id && !clearingLogin) requireAllowed(here, login_id);
         const patch = Object.fromEntries(
-          Object.entries({ goal, acceptance, scope, loginId: clearingLogin ? null : login_id, machineId: clearingMachine ? null : machine_id, sourceId: source, roleId: role_id, tierOverride: override, skillIds: skill_ids, requeue }).filter(
+          Object.entries({
+            goal, acceptance, scope,
+            loginId: clearingLogin ? null : login_id,
+            machineId: clearingMachine ? null : machine_id,
+            poolId: clearingPool ? null : pool_id,
+            targetLabels: target_labels,
+            preferMachineId: clearingPrefer ? null : prefer_machine_id,
+            sourceId: source, roleId: role_id, tierOverride: override, skillIds: skill_ids, requeue,
+          }).filter(
             ([, value]) => value !== undefined,
           ),
         );
@@ -867,10 +898,20 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         return json(allowedMachinesOf(here).map((machine) => {
           const ends = machine.ephemeral === true ? machineEnds(machine, machine.inviteId === undefined ? undefined : ledger.getInvite(machine.inviteId), ledger.roundsOn(machine.id).unread) : undefined;
           const nodeLocalSkills = localSkills?.(machine.id);
+          const rounds = ledger.roundsOn(machine.id);
+          const unfinished = ledger.nodePools?.unfinishedTasksOnMachine(machine.id) ?? [];
+          const lastActivity = ledger.nodePools?.lastActivityOnMachine(machine.id) ?? null;
           return {
             id: machine.id, host: machine.host,
             ...(machine.note ? { note: machine.note } : {}),
+            ...(machine.poolId ? { pool_id: machine.poolId } : {}),
+            ...(machine.labels && machine.labels.length > 0 ? { labels: machine.labels } : {}),
+            ...(machine.externalId ? { external_id: machine.externalId } : {}),
+            ...(machine.transport ? { transport: machine.transport } : {}),
             connected: nodes?.connected(machine.id) ?? null,
+            active_runs: rounds.active,
+            idle_since: rounds.active > 0 ? null : (lastActivity ?? machine.joinedAt ?? null),
+            ...(unfinished.length > 0 ? { unfinished_tasks: unfinished } : {}),
             service_manager: serviceManager?.(machine.id) ?? null,
             ...(nodeRelease === undefined ? {} : { tycho: nodeReleaseText(nodeRelease.reported(machine.id), nodeRelease.host) }),
             ...(nodeLocalSkills != null ? { local_skills: nodeLocalSkills } : {}),
@@ -882,6 +923,114 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             }),
           };
         }));
+      },
+    },
+    {
+      name: 'list_pools',
+      description: '列出本项目可用的算力池（Node Pools）及其成员节点的客观运行事实（在线数、空闲数、排队等待任务数、标签、external_id、空闲起始时间及未收口任务），供按规范知识自主决策扩容、复用或安全退役。',
+      inputSchema: object({}),
+      run: (_args, _ctx, here) => {
+        const pools = (ledger.nodePools?.listPools() ?? []).filter((pool) => poolAllowedForProject(pool, here.projectId));
+        const allMachines = machines.list();
+        return json(pools.map((pool) => {
+          const members = allMachines.filter((m) => m.poolId === pool.id && m.leftAt === undefined);
+          const details = members.map((m) => {
+            const connected = nodes?.connected(m.id) ?? false;
+            const rounds = ledger.roundsOn(m.id);
+            const unfinished = ledger.nodePools.unfinishedTasksOnMachine(m.id);
+            const lastActivity = ledger.nodePools.lastActivityOnMachine(m.id);
+            return {
+              id: m.id,
+              host: m.host,
+              connected,
+              ephemeral: m.ephemeral === true,
+              transport: m.transport ?? 'direct',
+              ...(m.bridgeHost ? { bridge_host: m.bridgeHost } : {}),
+              labels: m.labels ?? [],
+              external_id: m.externalId ?? null,
+              active_runs: rounds.active,
+              draining: m.drainAt !== undefined,
+              idle_since: rounds.active > 0 ? null : (lastActivity ?? m.joinedAt ?? null),
+              unfinished_tasks: unfinished,
+            };
+          });
+          const online = details.filter((d) => d.connected && !d.draining);
+          const busy = online.filter((d) => d.active_runs > 0);
+          return {
+            id: pool.id,
+            name: pool.name,
+            description: pool.description,
+            max_nodes: pool.maxNodes,
+            trust_local_executors: pool.trustLocalExecutors,
+            has_enrollment_token: pool.hasToken,
+            queued_tasks: ledger.nodePools.queuedTasksForPool(pool.id),
+            online_nodes: online.length,
+            idle_nodes: online.length - busy.length,
+            busy_nodes: busy.length,
+            nodes: details,
+          };
+        }));
+      },
+    },
+    {
+      name: 'retire_pool_node',
+      description: '显式退役一个算力池节点（或临时节点），停止接新活并通知其注销退出。内置安全闸门：若节点有执行中的轮次或未收口任务（waiting_person/paused/stopped 等），默认拦截并列出明细，防止误删未保存进度；仅在确认安全后传 force: true 强制退役。返回 external_id 供外部资源回收。',
+      inputSchema: object(
+        {
+          machine_id: described('要退役的节点机器 ID（从 list_pools / list_machines 获取）'),
+          reason: described('可选：退役原因（记入审计日志）'),
+          force: { type: 'boolean', description: '可选：true 时忽略未收口任务拦截强制排空退役（谨慎使用）' },
+        },
+        ['machine_id'],
+      ),
+      async run({ machine_id, reason, force }, ctx, here) {
+        const allowed = allowedMachinesOf(here);
+        if (!allowed.some((m) => m.id === machine_id)) {
+          throw new InputError(`机器 ${machine_id} 不在本项目可用范围内`);
+        }
+        const { machine, externalId } = ledger.retirePoolNode(
+          String(machine_id),
+          { ...(typeof reason === 'string' ? { reason } : {}), force: force === true },
+          ctx,
+        );
+        let signaled = false;
+        if (nodes?.connected(machine.id) && nodes.send && ledger.roundsOn(machine.id).active === 0) {
+          try {
+            await nodes.send(machine.id, { kind: 'retire' });
+            signaled = true;
+          } catch {
+            // Dispatcher's retireEphemeral sweep retries if the node momentarily disconnected.
+          }
+        }
+        return json({
+          machine_id: machine.id,
+          pool_id: machine.poolId ?? null,
+          external_id: externalId,
+          draining: true,
+          retire_sent: signaled,
+          note: signaled
+            ? '已下发退池指令，节点注销后会释放令牌；若需销毁外部算力实例，请依据 external_id 清理并调用 confirm_machine_destroyed。'
+            : '已标记排空，节点空闲且在线时会自动收到退池指令并注销。',
+        });
+      },
+    },
+    {
+      name: 'confirm_machine_destroyed',
+      description: '确认一台临时/算力池节点对应的外部算力实例已完成销毁，关闭控制台“实例销毁未确认”提示。',
+      inputSchema: object({ machine_id: described('已完成外部销毁的机器 ID') }, ['machine_id']),
+      run({ machine_id }, ctx, here) {
+        const target = machines.list().find((m) => m.id === String(machine_id));
+        if (!target) throw new InputError(`机器不存在：${machine_id}`);
+        if (target.poolId !== undefined) {
+          const pool = ledger.nodePools?.getPool(target.poolId);
+          if (!pool || !poolAllowedForProject(pool, here.projectId)) {
+            throw new InputError(`机器 ${machine_id} 不在本项目可用范围内`);
+          }
+        } else if (target.scope?.project_id !== here.projectId) {
+          throw new InputError(`机器 ${machine_id} 不属于本项目`);
+        }
+        const updated = ledger.confirmMachineDestroyed(String(machine_id), ctx);
+        return json({ machine_id: updated.id, destroyed_at: updated.destroyedAt ?? null, left_at: updated.leftAt ?? null });
       },
     },
     {
@@ -1957,6 +2106,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         offline_policy: { type: 'string', enum: ['queue', 'fallback_host'], description: '机器全离线策略：queue（默认入队等待）或 fallback_host（切回主机）' },
         default_source_id: described('可选：该分管派发任务时的默认代码来源 ID'),
         default_machine_id: described('可选：该分管派发任务时的默认目标机器 ID'),
+        default_pool_id: described('可选：该分管派发任务时的默认目标算力池 ID'),
         knowledge_prefixes: { type: 'array', items: STRING, description: '可选：优先加载的项目知识标题/编号前缀' },
         owner_explicit: { type: 'boolean', description: '仅当主人在本轮对话中明确要求创建该分管时设为 true' },
       }, ['name', 'charter']),
@@ -1972,6 +2122,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             ...(args.offline_policy === 'queue' || args.offline_policy === 'fallback_host' ? { offline_policy: args.offline_policy } : {}),
             ...(typeof args.default_source_id === 'string' ? { default_source_id: args.default_source_id } : {}),
             ...(typeof args.default_machine_id === 'string' ? { default_machine_id: args.default_machine_id } : {}),
+            ...(typeof args.default_pool_id === 'string' ? { default_pool_id: args.default_pool_id } : {}),
             ...(Array.isArray(args.knowledge_prefixes) ? { knowledge_prefixes: args.knowledge_prefixes as string[] } : {}),
             ownerExplicit: args.owner_explicit === true,
           },
@@ -1982,7 +2133,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'update_lead',
-      description: '原地更新已有分管负责人的常规配置（名称、职责边界 charter、知识前缀、默认仓库/机器、休眠天数、置顶或运行位置），立即生效并落审计轨迹。交付授权（验收/并入主线/上线）仅限主人在控制台按分管调整，不可由本工具修改。',
+      description: '原地更新已有分管负责人的常规配置（名称、职责边界 charter、知识前缀、默认仓库/机器/算力池、休眠天数、置顶或运行位置），立即生效并落审计轨迹。交付授权（验收/并入主线/上线）仅限主人在控制台按分管调整，不可由本工具修改。',
       inputSchema: object({
         lead_id: described('目标分管负责人 ID（从 list_leads 获取）'),
         name: described('可选：新名称'),
@@ -1990,6 +2141,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         knowledge_prefixes: { type: 'array', items: STRING, description: '可选：优先加载的项目知识标题/编号前缀列表' },
         default_source_id: described('可选：默认代码来源 ID（传空字符串清空）'),
         default_machine_id: described('可选：默认目标机器 ID（传空字符串清空）'),
+        default_pool_id: described('可选：默认目标算力池 ID（传空字符串清空）'),
         dormant_after_days: { type: 'integer', description: '可选：自定义休眠天数（1–365）' },
         pinned: { type: 'boolean', description: '可选：是否置顶（置顶后永不自动休眠）' },
         placement_mode: { type: 'string', enum: ['host', 'machine'], description: '可选：运行位置 host 或 machine' },
@@ -2003,6 +2155,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         if (Array.isArray(args.knowledge_prefixes)) patch.knowledge_prefixes = args.knowledge_prefixes as string[];
         if (typeof args.default_source_id === 'string') patch.default_source_id = args.default_source_id;
         if (typeof args.default_machine_id === 'string') patch.default_machine_id = args.default_machine_id;
+        if (typeof args.default_pool_id === 'string') patch.default_pool_id = args.default_pool_id;
         if (typeof args.dormant_after_days === 'number') patch.dormant_after_days = args.dormant_after_days;
         if (typeof args.pinned === 'boolean') patch.pinned = args.pinned;
         if (args.placement_mode === 'host' || args.placement_mode === 'machine') patch.placement_mode = args.placement_mode;

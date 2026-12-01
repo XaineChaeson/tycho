@@ -2,7 +2,7 @@
 // Zero-intrusion when empty; supports creating, editing, waking, retiring (with task migration),
 // per-lead delivery grant overrides, and Host vs. Node-hosted placement pools.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Cpu, Pencil, Pin, Play, Plus, Power, RotateCcw, Server, ShieldCheck, Users } from 'lucide-react';
+import { Cpu, Layers, Pencil, Pin, Play, Plus, Power, RotateCcw, Server, ShieldCheck, Users } from 'lucide-react';
 import { useState } from 'react';
 import { GRANT_IDS, GRANTS, isGrantId, type GrantId } from '@shared/grants.ts';
 import { loginName } from '@shared/logins.ts';
@@ -33,6 +33,7 @@ interface LeadDraft {
   dormantAfterDays: string;
   pinned: boolean;
   knowledgePrefixes: string;
+  defaultPoolId: string;
   routerAccount: string;
   routerTier: string;
 }
@@ -55,6 +56,7 @@ function emptyDraft(projectGrants: readonly GrantId[]): LeadDraft {
     dormantAfterDays: '',
     pinned: false,
     knowledgePrefixes: '',
+    defaultPoolId: '',
     routerAccount: '',
     routerTier: '',
   };
@@ -74,6 +76,7 @@ function draftFromLead(lead: ProjectLead, projectGrants: readonly GrantId[]): Le
     dormantAfterDays: lead.dormant_after_days === null ? '' : String(lead.dormant_after_days),
     pinned: lead.pinned,
     knowledgePrefixes: lead.knowledge_prefixes.join(', '),
+    defaultPoolId: lead.default_pool_id ?? '',
     routerAccount: lead.router_account ?? '',
     routerTier: lead.router_tier ?? '',
   };
@@ -107,6 +110,7 @@ export function ProjectLeadsPanel({
   const [retireError, setRetireError] = useState<string | null>(null);
 
   const machines = options?.machines ?? [];
+  const pools = (options?.pools ?? []).filter((pool) => pool.project_ids === null || pool.project_ids.includes(project.id));
   const projectGrants = normalizedGrants(project.grants);
   const formatGrantList = (list: readonly GrantId[]): string => (
     list.length > 0
@@ -150,6 +154,7 @@ export function ProjectLeadsPanel({
       dormant_after_days: editing.dormantAfterDays.trim() === '' ? null : Number(editing.dormantAfterDays.trim()),
       pinned: editing.pinned,
       knowledge_prefixes: prefixes,
+      default_pool_id: editing.defaultPoolId || null,
       router_account: editing.routerAccount || null,
       router_tier: editing.routerAccount ? (editing.routerTier || null) : null,
     };
@@ -291,6 +296,12 @@ export function ProjectLeadsPanel({
                           {t('proj.leads.placementHost')}
                         </Badge>
                       )}
+                      {lead.default_pool_id ? (
+                        <Badge tone="plain">
+                          <Layers className="size-2.5" aria-hidden="true" />
+                          {t('proj.leads.defaultPoolBadge', { pool: lead.default_pool_id })}
+                        </Badge>
+                      ) : null}
                       {lead.grants_override !== null ? (
                         <Badge tone="plain">
                           <ShieldCheck className="size-2.5" aria-hidden="true" />
@@ -516,6 +527,20 @@ export function ProjectLeadsPanel({
                   onChange={(event) => setEditing({ ...editing, knowledgePrefixes: event.target.value })}
                 />
               </Field>
+              {pools.length > 0 || editing.defaultPoolId ? (
+                <Field label={t('proj.leads.fieldDefaultPool')}>
+                  <Select
+                    value={editing.defaultPoolId}
+                    disabled={saving}
+                    onChange={(event) => setEditing({ ...editing, defaultPoolId: event.target.value })}
+                  >
+                    <Option value="">{t('proj.leads.defaultPoolNone')}</Option>
+                    {pools.map((pool) => (
+                      <Option key={pool.id} value={pool.id}>{pool.name} ({pool.id})</Option>
+                    ))}
+                  </Select>
+                </Field>
+              ) : null}
               {controllerLogins.length > 0 ? (
                 <Field label={t('proj.leads.fieldRouterAccount')}>
                   <div className="grid gap-2">

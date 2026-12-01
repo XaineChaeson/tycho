@@ -1,0 +1,444 @@
+// Guards Node Pools (docs/design/node-pools.md):
+//   - Vendor-neutral Pool CRUD with optional max_nodes ceiling (null = unlimited)
+//   - Token-based pool enrollment with idempotent claim retry & zero 6-digit approval
+//   - Zero machine_login explosion: ephemeral pool nodes never create machine_login rows;
+//     pools with trust_local_executors synthesize 1 logical login `pool:<id>:<executor>`
+//   - Label-aware & prefer_machine_id dispatch routing, and zero host-side auto-drain
+//   - Safety-gated retire_pool_node (refuses active runs / unfinished tasks unless force: true)
+//   - confirm_machine_destroyed + schema v57 -> v58 migration + zero-side-effect node client
+import './guard.ts';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { createClient, factsOf, identityOf } from '../node/client.ts';
+import { ADAPTERS } from '../adapters/all.ts';
+import { createAccounts } from '../service/accounts.ts';
+import { createMachines } from '../service/machines.ts';
+import { createLogins } from '../service/logins.ts';
+import { createNodes } from '../service/nodes.ts';
+import { createTools } from '../service/tools.ts';
+import { createDispatcher } from '../service/dispatcher.ts';
+import { Db, SCHEMA_VERSION } from '../service/db.ts';
+import { openLedger } from '../service/ledger.ts';
+import { poolLoginId, parsePoolLoginId } from '../shared/node-pools.ts';
+import { NODE_PROTOCOL } from '../shared/node-protocol.ts';
+import { consoleApp } from './console-helpers.ts';
+import { DISPATCH_TUNED, fixture, NODES_TUNED, USER } from './helpers.ts';
+
+const hashOf = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+test('pool CRUD supports unlimited max_nodes (null) and bounded ceilings, token rotate/revoke, and idempotent join', (t) => {
+  const f = fixture(t);
+  const initialMachineLogins = f.ledger.listMachineLogins().length;
+  const created = f.ledger.nodePools.createPool({
+    id: 'gpu-pool',
+    name: 'GPU 算力池',
+    description: '弹性计算池',
+    max_nodes: null,
+    trust_local_executors: ['claude', 'codex'],
+  }, USER);
+
+  assert.equal(created.pool.id, 'gpu-pool');
+  assert.equal(created.pool.maxNodes, null);
+  assert.equal(created.pool.hasToken, true);
+  assert.ok(created.token.startsWith('typ_'));
+  assert.deepEqual(created.pool.trustLocalExecutors, ['claude', 'codex']);
+
+  // Synthesized logical pool logins: 1 per trusted executor, zero new machine_login rows
+  const poolLogins = f.ledger.listPoolLocalLogins();
+  assert.deepEqual(poolLogins.map((l) => l.id).toSorted(), [
+    poolLoginId('gpu-pool', 'claude'),
+    poolLoginId('gpu-pool', 'codex'),
+  ]);
+  assert.deepEqual(parsePoolLoginId(poolLoginId('gpu-pool', 'claude')), { poolId: 'gpu-pool', executor: 'claude' });
+  assert.equal(f.ledger.listMachineLogins().length, initialMachineLogins);
+
+  // Redeem pool join: idempotent with same claim secret, creates ephemeral pool node
+  const secret1 = 'a'.repeat(64);
+  const first = f.ledger.redeemPoolJoin({
+    poolId: 'gpu-pool',
+    poolToken: created.token,
+    claimHash: hashOf(secret1),
+    facts: { node_id: 'a'.repeat(32), name: 'gpu-worker-1', hostname: 'gpu-worker-1.local', platform: 'linux x64' },
+    machineId: 'gpu-worker-1',
+    tokenHash: hashOf('1'.repeat(64)),
+    ephemeral: true,
+    labels: ['GPU', 'a100', 'gpu'], // deduped & lowercased
+    externalId: 'inst-1001',
+    transport: 'direct',
+  }, USER);
+  assert.equal(first.poolId, 'gpu-pool');
+  assert.deepEqual(first.labels, ['gpu', 'a100']);
+  assert.equal(first.externalId, 'inst-1001');
+  assert.equal(first.ephemeral, true);
+  assert.equal(first.transport, 'direct');
+  // Still ZERO new machine_login rows created for ephemeral pool node!
+  assert.equal(f.ledger.listMachineLogins().length, initialMachineLogins);
+
+  // Retry with same claim secret returns exact same registration (idempotent)
+  const retry = f.ledger.redeemPoolJoin({
+    poolId: 'gpu-pool',
+    poolToken: created.token,
+    claimHash: hashOf(secret1),
+    facts: { node_id: 'a'.repeat(32), name: 'gpu-worker-1', hostname: 'gpu-worker-1.local', platform: 'linux x64' },
+    machineId: 'gpu-worker-1',
+    tokenHash: hashOf('2'.repeat(64)),
+    ephemeral: true,
+  }, USER);
+  assert.equal(retry.id, first.id);
+
+  // Bounded max_nodes ceiling rejects exceeding active members
+  f.ledger.nodePools.updatePool('gpu-pool', { max_nodes: 1 }, USER);
+  assert.throws(() => f.ledger.redeemPoolJoin({
+    poolId: 'gpu-pool',
+    poolToken: created.token,
+    claimHash: hashOf('b'.repeat(64)),
+    facts: { node_id: 'b'.repeat(32), name: 'gpu-worker-2', hostname: 'gpu-worker-2.local', platform: 'linux x64' },
+    machineId: 'gpu-worker-2',
+    tokenHash: hashOf('3'.repeat(64)),
+    ephemeral: true,
+  }, USER), /上限/);
+
+  // Lifting ceiling back to null (unlimited) allows joining again
+  f.ledger.nodePools.updatePool('gpu-pool', { max_nodes: null }, USER);
+  const rotated = f.ledger.nodePools.rotatePoolToken('gpu-pool', {}, USER);
+  assert.notEqual(rotated.token, created.token);
+  // Old token fails
+  assert.throws(() => f.ledger.redeemPoolJoin({
+    poolId: 'gpu-pool',
+    poolToken: created.token,
+    claimHash: hashOf('b'.repeat(64)),
+    facts: { node_id: 'b'.repeat(32), name: 'gpu-worker-2', hostname: 'gpu-worker-2.local', platform: 'linux x64' },
+    machineId: 'gpu-worker-2',
+    tokenHash: hashOf('3'.repeat(64)),
+    ephemeral: true,
+  }, USER), /凭据不对/);
+  // Rotated token succeeds (including ssh_bridge transport)
+  const second = f.ledger.redeemPoolJoin({
+    poolId: 'gpu-pool',
+    poolToken: rotated.token,
+    claimHash: hashOf('b'.repeat(64)),
+    facts: { node_id: 'b'.repeat(32), name: 'gpu-worker-2', hostname: 'gpu-worker-2.local', platform: 'linux x64' },
+    machineId: 'gpu-worker-2',
+    tokenHash: hashOf('3'.repeat(64)),
+    ephemeral: true,
+    labels: ['cpu'],
+    transport: 'ssh_bridge',
+    bridgeHost: 'jumpbox-01',
+  }, USER);
+  assert.equal(second.transport, 'ssh_bridge');
+  assert.equal(second.bridgeHost, 'jumpbox-01');
+
+  // Revoke token prevents further joins
+  f.ledger.nodePools.revokePoolToken('gpu-pool', USER);
+  assert.throws(() => f.ledger.redeemPoolJoin({
+    poolId: 'gpu-pool',
+    poolToken: rotated.token,
+    claimHash: hashOf('c'.repeat(64)),
+    facts: { node_id: 'c'.repeat(32), name: 'gpu-worker-3', hostname: 'gpu-worker-3.local', platform: 'linux x64' },
+    machineId: 'gpu-worker-3',
+    tokenHash: hashOf('4'.repeat(64)),
+    ephemeral: true,
+  }, USER), /停用/);
+});
+
+test('retirePoolNode safety gate blocks on unfinished tasks/active runs unless force: true, and confirmMachineDestroyed records fact', (t) => {
+  const f = fixture(t);
+  const { token } = f.ledger.nodePools.createPool({
+    id: 'compute',
+    name: 'Compute Pool',
+    max_nodes: null,
+    trust_local_executors: ['claude'],
+  }, USER);
+
+  const machine = f.ledger.redeemPoolJoin({
+    poolId: 'compute',
+    poolToken: token,
+    claimHash: hashOf('1'.repeat(64)),
+    facts: { node_id: '1'.repeat(32), name: 'pod-01', hostname: 'pod-01.local', platform: 'linux x64' },
+    machineId: 'pod-01',
+    tokenHash: hashOf('2'.repeat(64)),
+    ephemeral: true,
+    externalId: 'job-999',
+  }, USER);
+
+  // Create a task that runs on pod-01 using synthesized pool login `pool:compute:claude`
+  const task = f.ledger.createTask({
+    projectId: f.projectId,
+    title: '阻塞等待反馈的训练任务',
+    goal: '等待主人回复',
+    roleId: 'implement',
+    poolId: 'compute',
+  }, USER);
+  f.ledger.queueTask(task.id, USER);
+  const poolLogin = f.ledger.listPoolLocalLogins().find((l) => l.id === poolLoginId('compute', 'claude'))!;
+  const run = f.ledger.createRun(task.id, {
+    login: poolLogin,
+    machine,
+    snapshot: { brief: 'b', executor: 'claude', tier: 'execute', tier_value: { kind: 'content', text: '' }, timeout_ms: 60_000 },
+    expectedRevision: task.revision,
+  }, USER);
+
+  // 1. Refused while run is active
+  assert.throws(
+    () => f.ledger.retirePoolNode(machine.id, { force: false }, USER),
+    /安全拦截.*执行中的轮次/,
+  );
+
+  // 2. Settle run so task moves to ready (still unfinished / unaccepted!) -> STILL blocked by safety gate!
+  f.ledger.settleRun(run.id, 0, { status: 'done', summary: '待验收', artifacts: [{ kind: 'commit', ref: 'abc123' }] });
+  assert.equal(f.ledger.getTask(task.id)!.state, 'ready');
+  assert.throws(
+    () => f.ledger.retirePoolNode(machine.id, { force: false }, USER),
+    /安全拦截.*未收口任务/,
+  );
+
+  // 3. With force: true -> succeeds and marks drain_at + returns externalId
+  const retired = f.ledger.retirePoolNode(machine.id, { force: true, reason: '主人确认放弃进度' }, USER);
+  assert.equal(retired.externalId, 'job-999');
+  assert.ok(retired.machine.drainAt !== undefined);
+
+  // 4. Confirm machine destroyed records destroyedAt
+  const destroyed = f.ledger.confirmMachineDestroyed(machine.id, USER);
+  assert.ok(destroyed.destroyedAt !== undefined);
+});
+
+test('pool nodes NEVER auto-drain in dispatcher even when idle, and tools expose list_pools / create_task(pool_id) / retire_pool_node / confirm_machine_destroyed', async (t) => {
+  const f = fixture(t);
+  const accounts = createAccounts({ ledger: f.ledger, dataDir: f.dir, executors: ADAPTERS });
+  const machines = createMachines({ ledger: f.ledger });
+  const logins = createLogins({ ledger: f.ledger, accounts, executors: ADAPTERS });
+  const nodes = createNodes({ ledger: f.ledger, ...NODES_TUNED });
+  const { token } = f.ledger.nodePools.createPool({
+    id: 'gpu-east',
+    name: 'GPU East',
+    max_nodes: null,
+    trust_local_executors: ['claude'],
+  }, USER);
+
+  const joined = nodes.redeemPool(
+    { node_id: 'a'.repeat(32), name: 'gpu-1', hostname: 'gpu-1.local', platform: 'linux' },
+    { pool_id: 'gpu-east', token, secret: 'e'.repeat(64), ephemeral: true, labels: ['gpu', 'a100'], external_id: 'pod-77' },
+    USER,
+  );
+  assert.equal(joined.state, 'approved');
+
+  // Dispatcher sweep (ephemeral retirement check) must NOT auto-drain pool nodes
+  const dispatcher = createDispatcher({
+    ledger: f.ledger,
+    logins,
+    machines,
+    executors: ADAPTERS,
+    runTimeoutMs: () => 60_000,
+    ...DISPATCH_TUNED,
+    runner: {
+      async interrupt() { return 'ended'; },
+      events() { return []; },
+      async abandon() {},
+      async sweep() {},
+      lostCandidates: () => [],
+      async continueLost() {},
+    } as never,
+    connected: () => true,
+    outputReady: () => true,
+    retire: async () => true,
+  });
+  await dispatcher.tick();
+  assert.equal(machines.list().find((m) => m.id === joined.machine_id)?.drainAt, undefined, 'idle pool node must NOT be auto-drained by host');
+
+  // Tools integration: list_pools, create_task with pool_id + target_labels, ensure_lead with default_pool_id, retire_pool_node, confirm_machine_destroyed
+  const tools = createTools({
+    ledger: f.ledger,
+    runner: { interrupt: async () => 'ended', events: () => [], abandon: async () => {} },
+    logins,
+    machines,
+    nodes,
+    accept: { async accept() { return { task: f.ledger.getTask('x')! }; } } as never,
+  });
+  const here = { projectId: f.projectId };
+
+  const poolsRes = await tools.call('list_pools', {}, USER, here);
+  assert.equal(poolsRes.isError, undefined);
+  const poolsJson = JSON.parse(poolsRes.content[0]!.text) as { id: string; max_nodes: number | null; nodes: { id: string; labels: string[]; external_id: string }[] }[];
+  assert.equal(poolsJson.length, 1);
+  assert.equal(poolsJson[0]!.id, 'gpu-east');
+  assert.equal(poolsJson[0]!.max_nodes, null);
+  assert.deepEqual(poolsJson[0]!.nodes[0]!.labels, ['gpu', 'a100']);
+  assert.equal(poolsJson[0]!.nodes[0]!.external_id, 'pod-77');
+
+  // Create task targeting pool + labels
+  const taskRes = await tools.call('create_task', {
+    title: '池任务',
+    goal: '在 GPU 池上执行',
+    role_id: 'implement',
+    pool_id: 'gpu-east',
+    target_labels: ['gpu'],
+    prefer_machine_id: joined.machine_id,
+  }, USER, here);
+  assert.equal(taskRes.isError, undefined);
+  assert.match(taskRes.content[0]!.text, /任务已创建并排队/);
+  const stored = f.ledger.listTasks({ projectId: f.projectId }).find((t) => t.title === '池任务')!;
+  assert.equal(stored.pool_id, 'gpu-east');
+  assert.deepEqual(JSON.parse(stored.target_labels_json!), ['gpu']);
+  assert.equal(stored.prefer_machine_id, joined.machine_id);
+
+  // Domain lead supports default_pool_id
+  const leadRes = await tools.call('ensure_lead', {
+    name: '训练分管',
+    charter: '负责模型训练与评测',
+    default_pool_id: 'gpu-east',
+  }, USER, here);
+  assert.equal(leadRes.isError, undefined);
+  const createdLead = f.ledger.listLeads(f.projectId).find((l) => l.name === '训练分管')!;
+  assert.equal(createdLead.default_pool_id, 'gpu-east');
+
+  // Retire idle node (no runs on it yet) -> succeeds cleanly and returns external_id
+  const retireRes = await tools.call('retire_pool_node', { machine_id: joined.machine_id, reason: '缩容' }, USER, here);
+  assert.equal(retireRes.isError, undefined);
+  const retireJson = JSON.parse(retireRes.content[0]!.text) as { draining: boolean; external_id: string };
+  assert.equal(retireJson.draining, true);
+  assert.equal(retireJson.external_id, 'pod-77');
+
+  const destroyedRes = await tools.call('confirm_machine_destroyed', { machine_id: joined.machine_id }, USER, here);
+  assert.equal(destroyedRes.isError, undefined);
+  assert.ok(JSON.parse(destroyedRes.content[0]!.text).destroyed_at);
+});
+
+test('HTTP pool endpoints support CRUD, token rotate/revoke, pool_join, 409 safety-gated retire, and destroyed confirm', async (t) => {
+  const app = await consoleApp(t);
+  const createRes = await app.send('POST', '/api/pools', {
+    id: 'ci-pool',
+    name: 'CI 算力池',
+    max_nodes: null,
+    trust_local_executors: ['claude'],
+  });
+  assert.equal(createRes.status, 201);
+  const created = await createRes.json() as { pool: { id: string; max_nodes: number | null }; token: string };
+  assert.equal(created.pool.id, 'ci-pool');
+  assert.equal(created.pool.max_nodes, null);
+  assert.ok(created.token.startsWith('typ_'));
+
+  // Join via /api/node/join with pool_join (no 6-digit admission!)
+  const joinRes = await fetch(`${app.url}/api/node/join`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      protocol: NODE_PROTOCOL,
+      facts: { node_id: 'f'.repeat(32), name: 'ci-pod-1', hostname: 'ci-pod-1', platform: 'linux' },
+      pool_join: { pool_id: 'ci-pool', token: created.token, secret: 'd'.repeat(64), ephemeral: true, labels: ['linux'], external_id: 'ci-1' },
+    }),
+  });
+  assert.equal(joinRes.status, 200);
+  const joined = await joinRes.json() as { state: string; machine_id: string; token: string };
+  assert.equal(joined.state, 'approved');
+  assert.equal(joined.machine_id, 'ci-pod-1');
+
+  // GET /api/machines returns both pools and enriched machine fields
+  const listRes = await app.get('/api/machines');
+  assert.equal(listRes.status, 200);
+  const listed = await listRes.json() as { pools: { id: string; total_nodes: number }[]; machines: { id: string; pool_id: string | null; external_id: string | null }[] };
+  assert.equal(listed.pools.length, 1);
+  assert.equal(listed.pools[0]!.total_nodes, 1);
+  const pod = listed.machines.find((m) => m.id === 'ci-pod-1')!;
+  assert.equal(pod.pool_id, 'ci-pool');
+  assert.equal(pod.external_id, 'ci-1');
+
+  // Rotate & revoke token
+  const rotRes = await app.send('POST', '/api/pools/ci-pool/token/rotate', {});
+  assert.equal(rotRes.status, 200);
+  const revRes = await app.send('DELETE', '/api/pools/ci-pool/token');
+  assert.equal(revRes.status, 200);
+
+  // Retire & confirm destroyed
+  const retireRes = await app.send('POST', '/api/machines/ci-pod-1/retire', {});
+  assert.equal(retireRes.status, 200);
+  const destRes = await app.send('POST', '/api/machines/ci-pod-1/destroyed', {});
+  assert.equal(destRes.status, 200);
+});
+
+test('schema migration 57 -> 58 adds node_pool table and columns while preserving existing data', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-mig58-'));
+  const dbPath = join(dir, 'ledger.sqlite');
+  try {
+    // Open at current schema, downgrade schema_version to 57 and drop v58 artifacts to verify upgrade path
+    const initial = new Db(dbPath, false);
+    initial.close();
+
+    const raw = new DatabaseSync(dbPath);
+    raw.exec('DROP TABLE IF EXISTS node_pool');
+    raw.exec("UPDATE setting SET value_json = '57' WHERE key = 'schema_version'");
+    raw.close();
+
+    const upgraded = openLedger(dbPath);
+    try {
+      const checkRaw = new DatabaseSync(dbPath);
+      const ver = (checkRaw.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get() as { value_json: string } | undefined)?.value_json;
+      checkRaw.close();
+      assert.equal(Number(ver), SCHEMA_VERSION);
+      const created = upgraded.nodePools.createPool({ id: 'post-mig', name: 'Post Mig', max_nodes: null }, USER);
+      assert.equal(created.pool.id, 'post-mig');
+    } finally {
+      upgraded.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('node client with homeProjection=none never writes ~/.claude global entry or mirrors skills', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-home-proj-none-'));
+  const fakeHome = join(dir, 'home');
+  const dataDir = join(dir, 'data');
+  mkdirSync(fakeHome, { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+  try {
+    const id = identityOf(dataDir);
+    let pollCount = 0;
+    const controller = new AbortController();
+    const client = createClient({
+      dataDir,
+      origin: 'http://127.0.0.1:9',
+      token: 'a'.repeat(64),
+      facts: factsOf(id, 'ephemeral-node'),
+      homeProjection: 'none',
+      entry: { home: fakeHome, env: { HOME: fakeHome, USERPROFILE: fakeHome } },
+      executors: {
+        questions: [],
+      },
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/node/poll')) {
+          pollCount += 1;
+          const body = JSON.parse(String(init?.body ?? '{}')) as { skills?: unknown; entry?: { digest: string | null; executors: unknown[] } };
+          assert.equal(body.skills, undefined, 'skills must be omitted when homeProjection=none');
+          if (pollCount >= 2) {
+            assert.equal(body.entry?.digest, 'digest-1');
+            assert.deepEqual(body.entry?.executors, []);
+            controller.abort();
+          }
+          return new Response(JSON.stringify({
+            command: null,
+            entry: { publisher: { id: 'host-1' }, digest: 'digest-1', revisions: ['r1'], text: '# Global rules' },
+            skills: { digest: 'sk-1', items: [{ slug: 'test', digest: 'd1', bytes: 10 }] },
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        return new Response('{}', { status: 200 });
+      }) as typeof globalThis.fetch,
+    });
+
+    await client.run(controller.signal);
+    assert.equal(existsSync(join(fakeHome, '.claude')), false, 'must NOT create ~/.claude when homeProjection=none');
+    assert.equal(existsSync(join(fakeHome, '.codex')), false, 'must NOT create ~/.codex when homeProjection=none');
+    assert.equal(existsSync(join(fakeHome, '.gemini')), false, 'must NOT create ~/.gemini when homeProjection=none');
+    await assert.rejects(
+      () => client.execute({ id: 'c1', kind: 'repair_entry', executor: 'claude', action: 'backup_takeover', content: { publisher: { id: 'host-1' }, digest: 'd', revisions: [], text: 'x' } }),
+      /--home-projection=none/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

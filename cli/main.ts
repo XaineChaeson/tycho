@@ -52,7 +52,7 @@ const HELP = `tycho：个人工作流编排服务
                              默认用本机 gh 登录取稳定发行版；--to 可选预发行版
   tycho restore --from <备份文件或目录>
                              用备份恢复账本（先停服务）
-  tycho node <join|run|status|leave|service>
+  tycho node <join|run|bridge|status|leave|service>
                              把这台机器接到主机上（机器主动连回来）；子命令的说明见 tycho node help
                              装了之后 tycho node service install 让它开机登录后自动连回来
   tycho knowledge-mcp [--node] [--url <地址>]

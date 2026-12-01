@@ -129,6 +129,7 @@ export interface ProjectLead {
   local_access: LeadLocalAccess;
   default_source_id: string | null;
   default_machine_id: string | null;
+  default_pool_id?: string | null;
   router_account: string | null;
   router_tier: string | null;
   grants_override: string[] | null;
@@ -309,6 +310,9 @@ export interface Task extends TaskSourceView {
   login_name?: string | null;
   // Optional target machine pinned on the Task; null lets the service choose.
   machine_id?: string | null;
+  pool_id?: string | null;
+  target_labels?: string[];
+  prefer_machine_id?: string | null;
   // `source`, `source_state` and `source_label` (shared/sources.ts TaskSourceView) come from the
   // service's one projection of a Task's source: what it is pinned to, how the pin stands against
   // the project's list now, and how the owner reads it. Declared there so that the service and
@@ -920,6 +924,32 @@ export interface MachineLogin {
   usable_here: boolean;
 }
 
+export interface UnfinishedTaskRef {
+  task_id: string;
+  title: string;
+  state: string;
+}
+
+export interface NodePool {
+  id: string;
+  name: string;
+  description: string | null;
+  project_ids: string[] | null;
+  max_nodes: number | null;
+  trust_local_executors: string[];
+  tier_defaults: Record<string, Record<string, Tier>> | null;
+  token_prefix: string | null;
+  token_expires_at: string | null;
+  has_token: boolean;
+  created_at: string;
+  updated_at: string;
+  total_nodes: number;
+  online_nodes: number;
+  idle_nodes: number;
+  busy_nodes: number;
+  queued_tasks: number;
+}
+
 // A machine joined by its own client and comes back by itself (docs/design/nodes.md §1.1).
 // Its name and hostname are what that client said; the note is the owner's.
 export interface Machine {
@@ -929,6 +959,14 @@ export interface Machine {
   uid: string;
   host: string;
   note: string | null;
+  pool_id?: string | null;
+  labels?: string[];
+  external_id?: string | null;
+  transport?: 'direct' | 'ssh_bridge';
+  bridge_host?: string | null;
+  active_runs?: number;
+  idle_since?: string | null;
+  unfinished_tasks?: UnfinishedTaskRef[];
   node: MachineNode;
   logins?: MachineLogin[];
 }
@@ -1106,6 +1144,7 @@ export interface AccountsAndMachines {
   login_telemetry?: Record<string, LoginTelemetry>;
   login_groups?: string[][];
   machines: Machine[];
+  pools?: NodePool[];
   invites: Invite[];
   // Each tier's dispatch order as it stands now (roles-and-tiers.md §11): logins the owner
   // listed first, then the rest. Absent from an answer from a service before this step.

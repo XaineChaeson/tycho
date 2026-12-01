@@ -55,7 +55,7 @@ import { isAlive } from '../service/lock.ts';
 import type { NodeCommand } from '../shared/node-protocol.ts';
 import { NODE_PROTOCOL } from '../shared/node-protocol.ts';
 import type { Stage, StageOptions } from './cli-helpers.ts';
-import { ownProcess, REPO, realApp, stage, until } from './cli-helpers.ts';
+import { ownProcess, realApp, releaseRoot, stage, until } from './cli-helpers.ts';
 import { runId } from './helpers.ts';
 
 const FAKE = join(import.meta.dirname, 'fake-executor.mjs');
@@ -216,7 +216,8 @@ async function bench(t: TestContext, options: StageOptions = {}): Promise<Bench>
   };
   ownProcess(t, stop);
 
-  realApp(join(prefix, 'versions', '1.0.0'), '1.0.0', { source: REPO });
+  const source = releaseRoot(t);
+  realApp(join(prefix, 'versions', '1.0.0'), '1.0.0', { source });
   writeFileSync(join(prefix, 'current'), '1.0.0');
   writeRecord(prefix, { files: ['versions/1.0.0', 'current'], paths: [] });
   const identity = identityOf(s.dataDir);
@@ -262,7 +263,7 @@ async function bench(t: TestContext, options: StageOptions = {}): Promise<Bench>
       return { id, box, watch: round.watch!, worker: round.worker! };
     },
     async upgrade(version) {
-      s.cli.appRoot = realApp(join(prefix, 'versions', `.staging-${process.pid}-${version}`), version, { source: REPO });
+      s.cli.appRoot = realApp(join(prefix, 'versions', `.staging-${process.pid}-${version}`), version, { source });
       s.out.length = 0;
       s.err.length = 0;
       return runCli(['install-self', '--prefix', prefix, '--node', process.execPath], s.cli);

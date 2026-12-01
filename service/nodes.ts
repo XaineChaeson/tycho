@@ -25,6 +25,7 @@ export type { NodeFacts } from '../shared/node-protocol.ts';
 import { CONFIG_KINDS, isConfigKind } from '../shared/machine-inputs.ts';
 import { NODE_CONFIG_NAMES_MAX, NODE_LOCAL_SKILL_DESC_MAX, NODE_LOCAL_SKILLS_MAX, NODE_MODEL_EFFORTS_MAX, NODE_MODELS_MAX, NODE_PROTOCOL, NODE_QUOTA_WINDOWS_MAX, SIGN_IN_REASONS, SIGN_IN_STATES } from '../shared/node-protocol.ts';
 import { isReadOnlyLayer } from '../shared/roles.ts';
+import { isNodeTransport, normalizeExternalId, normalizeLabels, normalizePoolId } from '../shared/node-pools.ts';
 import { InputError } from './errors.ts';
 import { assertSteady } from './degraded.ts';
 import type { Barriers } from './degraded.ts';
@@ -180,6 +181,8 @@ interface NodeLedger {
   // A machine coming in with a one-time material (nodes.md §1.3): the ledger consumes the
   // material's slot and writes the machine in one transaction.
   redeemInvite(fields: { materialHash: string; claimHash: string; facts: NodeFacts; machineId: string; tokenHash: string }, ctx: Ctx): MachineRecord;
+  // A machine joining a NodePool with its scoped enrollment token (docs/design/node-pools.md).
+  redeemPoolJoin?: Ledger['redeemPoolJoin'];
   noteMachineSeen(id: string, at: string): void;
   noteAction(action: string, ctx: Ctx): void;
 }
@@ -737,6 +740,10 @@ export function createNodes(options: NodeOptions) {
   // nothing to add writes nothing. A failed write leaves the next report to try again: a report
   // is never refused for it.
   function signedIn(machineId: string, report: NodeExecutorReport): void {
+    const registration = options.ledger.getMachine(machineId);
+    // Ephemeral pool nodes inherit the pool's synthesized `pool:<pool_id>:<executor>` logins
+    // when trusted, so never auto-create transient per-pod rows in `machine_login`.
+    if (registration?.poolId !== undefined && registration.ephemeral) return;
     for (const status of report.executors) {
       if (!ownLoginHere(status)) continue;
       try {
@@ -1089,6 +1096,53 @@ export function createNodes(options: NodeOptions) {
       const machine = ledger.redeemInvite({
         materialHash: hashOf(held.material), claimHash: hashOf(held.secret), facts,
         machineId: freeMachineId(facts.name), tokenHash: hashOf(token),
+      }, ctx);
+      return { protocol: NODE_PROTOCOL, state: 'approved', token, machine_id: machine.id };
+    },
+
+    // Pool enrollment (docs/design/node-pools.md): redeems a NodePool's rotatable token
+    // directly with zero 6-digit approval storm, retryable via `secret`.
+    redeemPool(rawFacts: unknown, poolJoin: unknown, ctx: Ctx): NodeJoinAnswer {
+      if (!ledger.redeemPoolJoin) throw new InputError('当前主机未启用算力池接入');
+      const facts = asFacts(rawFacts);
+      const held = poolJoin as Partial<{
+        pool_id: unknown;
+        token: unknown;
+        secret: unknown;
+        ephemeral: unknown;
+        labels: unknown;
+        external_id: unknown;
+        transport: unknown;
+        bridge_host: unknown;
+      }> | undefined;
+      if (typeof held?.pool_id !== 'string' || normalizePoolId(held.pool_id) === '') {
+        throw new InputError('算力池接入缺少 pool_id');
+      }
+      if (typeof held.token !== 'string' || held.token.trim().length < 16) {
+        throw new InputError('算力池接入凭据格式不对');
+      }
+      if (typeof held.secret !== 'string' || !/^[0-9a-f]{64}$/.test(held.secret)) {
+        throw new InputError('认领秘密的形状不对：应该是 64 位十六进制');
+      }
+      const labels = Array.isArray(held.labels)
+        ? normalizeLabels(held.labels.filter((each): each is string => typeof each === 'string'))
+        : [];
+      const externalId = typeof held.external_id === 'string' ? normalizeExternalId(held.external_id) : null;
+      const transport = isNodeTransport(held.transport) ? held.transport : 'direct';
+      const bridgeHost = typeof held.bridge_host === 'string' ? held.bridge_host.trim().slice(0, 120) : null;
+      const token = randomBytes(32).toString('hex');
+      const machine = ledger.redeemPoolJoin({
+        poolId: normalizePoolId(held.pool_id),
+        poolToken: held.token.trim(),
+        claimHash: hashOf(held.secret),
+        facts,
+        machineId: freeMachineId(facts.name),
+        tokenHash: hashOf(token),
+        ephemeral: held.ephemeral !== false,
+        labels,
+        externalId,
+        transport,
+        bridgeHost,
       }, ctx);
       return { protocol: NODE_PROTOCOL, state: 'approved', token, machine_id: machine.id };
     },

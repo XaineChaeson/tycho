@@ -34,10 +34,10 @@ const ANALYST = { name: '诊断', description: '查清根因，交报告。别�
 const changesOf = (f: ReturnType<typeof fixture>, action: string) =>
   f.peek<{ detail_json: string }>('SELECT detail_json FROM change WHERE action = ? ORDER BY seq', action).map(({ detail_json }) => JSON.parse(detail_json));
 
-test('a new ledger holds the five preset roles, as the program declares them', (t) => {
+test('a new ledger holds the four preset roles, as the program declares them', (t) => {
   const f = fixture(t);
   assert.deepEqual(f.ledger.listRoles().map(roleConfig), PRESET_ROLES.map(roleConfig));
-  assert.deepEqual(f.ledger.listRoles().map(({ name }) => name), ['实现', '审阅', '分析', '验证', '协调者']);
+  assert.deepEqual(f.ledger.listRoles().map(({ name }) => name), ['实现', '审阅', '分析', '验证']);
   const review = f.ledger.getRole('review')!;
   assert.deepEqual([review.permission, review.deliverable, review.default_tier], ['read', 'verdict', 'decide']);
 });
@@ -75,7 +75,7 @@ test('a role outside the vocabulary, or with a name another has, is refused', (t
   refused('x', { needsReview: 'yes' }, /要独立审阅/);
   refused('a b', {}, /标识 a b 不能用/);
   refused('x', { name: '分析' }, /职能名 分析 已经被 analyse 用了/);
-  assert.deepEqual(f.ledger.listRoles().map(({ id }) => id), ['implement', 'review', 'analyse', 'verify', 'orchestrate'], '被拒的一个也没写进去');
+  assert.deepEqual(f.ledger.listRoles().map(({ id }) => id), ['implement', 'review', 'analyse', 'verify'], '被拒的一个也没写进去');
   // Blank description is allowed.
   roles.put('empty_desc', { ...ANALYST, name: '空说明', description: '' }, USER);
   assert.equal(roles.get('empty_desc')!.description, '');
@@ -215,7 +215,7 @@ test('the console lists roles, edits them under the same rules, and sets a Task�
   const app = await consoleApp(t);
   const json = async (response: Response): Promise<any> => response.json();
   const listed = await json(await app.get('/api/roles'));
-  assert.deepEqual(listed.roles.map(({ id }: { id: string }) => id), ['implement', 'review', 'analyse', 'verify', 'orchestrate']);
+  assert.deepEqual(listed.roles.map(({ id }: { id: string }) => id), ['implement', 'review', 'analyse', 'verify']);
   const body = { name: '诊断', description: '查根因', default_tier: 'decide', permission: 'read', deliverable: 'report', needs_review: false };
   assert.equal((await app.send('PUT', '/api/roles/diagnose', body)).status, 201);
   assert.equal((await app.send('PUT', '/api/roles/diagnose', { ...body, name: '诊断二' })).status, 200);

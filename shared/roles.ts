@@ -102,16 +102,20 @@ export const PRESET_ROLES: readonly RoleConfig[] = [
     needs_review: false,
     get description(): string { return t('sh.roles.preset.verify.desc'); },
   },
-  {
-    id: ORCHESTRATE_ROLE_ID,
-    get name(): string { return t('sh.roles.preset.orchestrate.name'); },
-    default_tier: 'decide',
-    permission: 'write',
-    deliverable: 'report',
-    needs_review: false,
-    get description(): string { return t('sh.roles.preset.orchestrate.desc'); },
-  },
 ];
+
+// Retired from default presets once NodePool enables direct dispatch of standard roles to
+// elastic compute; retained for historical migration 43->44 and existing ledgers that still
+// reference `orchestrate`.
+export const LEGACY_ORCHESTRATE_ROLE: RoleConfig = {
+  id: ORCHESTRATE_ROLE_ID,
+  get name(): string { return t('sh.roles.preset.orchestrate.name'); },
+  default_tier: 'decide',
+  permission: 'write',
+  deliverable: 'report',
+  needs_review: false,
+  get description(): string { return t('sh.roles.preset.orchestrate.desc'); },
+};
 
 // Where a Task's tier came from: its role's default, the Task's own override, the service
 // moving it up after a review rejected its product (§6), or — for a review — the round it

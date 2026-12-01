@@ -19,6 +19,7 @@ import { SPAWN_SECTION } from './conventions.ts';
 import type { Entry, KnowledgeLimits } from '../service/knowledge.ts';
 import { CONFIG_KINDS, type MachineInputs } from '../shared/machine-inputs.ts';
 import { ARTIFACTS_PLACEHOLDER, MATERIALS_PLACEHOLDER, type EntryProjection, type NodeEntryReport, type ReportedStatus } from '../shared/node-protocol.ts';
+import type { NodeTransport } from '../shared/node-pools.ts';
 import type { SnapshotSource } from '../shared/sources.ts';
 
 // What a round runs as (shared/logins.ts): an account — a login tycho keeps and hands to
@@ -29,8 +30,11 @@ export interface Login {
   id: string;
   name: string;
   executor: string;
-  // A machine's own login: the machine it is on. Absent for an account.
+  // A machine's own login: the machine it is on. Absent for an account or pool-local login.
   machine?: string;
+  // A Node Pool's trusted local login (pool:<pool_id>:<executor>): runs on any member machine
+  // of that pool reporting the executor signed in locally, with no host-managed credential.
+  poolId?: string;
   permissionMode?: string;
   // An account that is a line to a model service (Adapter.provider): the line, without its key.
   provider?: Provider;
@@ -82,6 +86,12 @@ export interface Machine {
   leftReason?: MachineLeftReason;
   destroyedAt?: string;
   destroyedBy?: string;
+  // Optional Node Pool membership, capability labels, opaque external resource id, and transport.
+  poolId?: string;
+  labels?: string[];
+  externalId?: string;
+  transport?: NodeTransport;
+  bridgeHost?: string;
 }
 
 // Why an ephemeral machine's registration ended: it left by itself, the owner revoked it,
@@ -107,6 +117,7 @@ export interface MachineStore { get(id: string): Machine | undefined; list(): Ma
 export interface LoginConfig {
   executor: string;
   machine: string | null;
+  pool?: string | null;
   tiers: Record<string, Tier>;
   permission_mode: string | null;
   timeout_ms: number | null;
@@ -129,8 +140,17 @@ export function runOnMachine(run: { machine_id: string | null; node_id: string |
   return uid !== undefined && uid === machine.uid && run.machine_id === machine.id && run.node_id !== null && run.node_id === machine.nodeId;
 }
 
-export function loginConfig({ executor, machine, tiers, permissionMode, timeoutMs, maxRuns, provider }: Login): LoginConfig {
-  return { executor, machine: machine ?? null, tiers: { ...tiers }, permission_mode: permissionMode ?? null, timeout_ms: timeoutMs ?? null, max_runs: maxRuns ?? null, ...(provider === undefined ? {} : { provider }) };
+export function loginConfig({ executor, machine, poolId, tiers, permissionMode, timeoutMs, maxRuns, provider }: Login): LoginConfig {
+  return {
+    executor,
+    machine: machine ?? null,
+    ...(poolId === undefined ? {} : { pool: poolId }),
+    tiers: { ...tiers },
+    permission_mode: permissionMode ?? null,
+    timeout_ms: timeoutMs ?? null,
+    max_runs: maxRuns ?? null,
+    ...(provider === undefined ? {} : { provider }),
+  };
 }
 export function machineConfig({ host, nodeId }: Machine): MachineConfig {
   return { host, node_id: nodeId };
@@ -148,13 +168,21 @@ export const inRange = (ids: readonly string[], id: string): boolean => ids.leng
 // putting them there. Absent the project (a view of the login alone), only the executor is
 // checked. A machine whose registration has ended is nobody's to use.
 // A Task of no project (a knowledge Task, projectId null) is never given a spawned machine.
-export function eligibleMachines(login: Pick<Login, 'executor' | 'machine'>, projectIds: readonly string[], store: MachineStore, projectId?: string | null): Machine[] {
+export function eligibleMachines(login: Pick<Login, 'executor' | 'machine' | 'poolId'>, projectIds: readonly string[], store: MachineStore, projectId?: string | null): Machine[] {
   const candidates = login.machine === undefined ? store.list() : [store.get(login.machine)].filter((machine): machine is Machine => machine !== undefined);
   return candidates.filter(machine => machineAllowed(machine, login, projectIds, projectId));
 }
 
-export function machineAllowed(machine: Machine, login: Pick<Login, 'executor' | 'machine'>, projectIds: readonly string[], projectId?: string | null): boolean {
+export function machineAllowed(machine: Machine, login: Pick<Login, 'executor' | 'machine' | 'poolId'>, projectIds: readonly string[], projectId?: string | null): boolean {
   if (machine.leftAt !== undefined || (login.machine !== undefined && login.machine !== machine.id)) return false;
+  if (login.poolId !== undefined) {
+    if (machine.poolId !== login.poolId) return false;
+    return projectId !== null;
+  }
+  if (machine.poolId !== undefined) {
+    if (projectId === null) return false;
+    return true;
+  }
   if (machine.scope === undefined) return inRange(projectIds, machine.id);
   if (projectId === null) return false;
   if (projectId !== undefined && machine.scope.project_id !== projectId) return false;
@@ -873,7 +901,7 @@ function roundPrompt(snapshot: Snapshot): string {
 // session sends delta follow-up inputs directly without forcing a full brief re-read.
 // Runs under the executor's native harness without hidden memoryOff/mcpOff overlays.
 export function roundTurn(snapshot: Snapshot, _runId: string): Turn {
-  const managedAccount = snapshot.credential_ref !== undefined || snapshot.login?.machine === null;
+  const managedAccount = snapshot.credential_ref !== undefined || (snapshot.login?.machine === null && !snapshot.login?.pool);
   return {
     prompt: roundPrompt(snapshot),
     workdir: '.',
@@ -1026,10 +1054,10 @@ export function snapshotFiles(snapshot: Snapshot, reviewFiles: readonly Snapshot
   if (tierFile !== undefined) {
     let text = tier.text;
     if (snapshot.executor === 'gemini') {
-      const managedAccount = snapshot.credential_ref !== undefined || snapshot.login?.machine === null;
+      const managedAccount = snapshot.credential_ref !== undefined || (snapshot.login?.machine === null && !snapshot.login?.pool);
       text = geminiTierFileText(text, managedAccount);
     } else if (snapshot.executor === 'dsh') {
-      const managedAccount = snapshot.credential_ref !== undefined || snapshot.login?.machine === null;
+      const managedAccount = snapshot.credential_ref !== undefined || (snapshot.login?.machine === null && !snapshot.login?.pool);
       text = dshTierOverlayText(text, managedAccount);
     }
     files.push({ path: tierFile, text });

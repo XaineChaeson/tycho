@@ -1,6 +1,7 @@
-import {captureController,outputMetadata} from './capture.ts';
+import {captureController,openCapture,outputMetadata} from './capture.ts';
 import {normalizeCaptureSpec} from '../shared/node-output.ts';
 import { entryPublisherOf, isEntryRepairAction } from '../shared/node-protocol.ts';
+import { WORKDIR_ROOT_ENV } from './source.ts';
 // The machine's client (docs/design/nodes.md §4, §8): join once, then hold a long poll
 // open and do what comes back. Everything it can be asked is in shared/node-protocol.ts;
 // nothing else reaches this machine.
@@ -20,7 +21,7 @@ import { prepareOwnerOnlyDirectory, writeOwnerOnly } from '../service/secrets.ts
 import type { ServiceManagerReport } from '../shared/service-manager.ts';
 import type {
   NodeArtifact, NodeCommand, NodeCredentialAnswer, NodeEntryContent, NodeEntryReport, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeFileHash, NodeJoinAnswer, NodeJoinRequest,
-  NodeLeadTurnCredentialAnswer, NodePollAnswer, NodePollRequest, NodeQuotaStatus, NodeRange, NodeRepairEntryResult, NodeReportRequest, NodeSkillsManifest, NodeSkillsReport, NodeSnapshot, NodeStart, NodeStartResult, NodeStopResult, NodeUpdateExecutorResult,
+  NodeLeadTurnCredentialAnswer, NodePollAnswer, NodePollRequest, NodePoolJoin, NodeQuotaStatus, NodeRange, NodeRepairEntryResult, NodeReportRequest, NodeSkillsManifest, NodeSkillsReport, NodeSnapshot, NodeStart, NodeStartResult, NodeState, NodeStopResult, NodeUpdateExecutorResult,
 } from '../shared/node-protocol.ts';
 import { HOST_URL_ENV, JOIN_MATERIALS_ENV, NODE_CHUNK_BYTES, NODE_HOLD_HEADER, NODE_POLL_MARGIN_MS, NODE_PROTOCOL, NODE_SKILLS_PACKAGE_PREFIX, signInEnded, wayProblem } from '../shared/node-protocol.ts';
 import { createLeadTurnManager, type CustomLeadTurnRunner } from './lead-turn.ts';
@@ -216,6 +217,31 @@ function holdOf(response: Response): number | undefined {
   return Number.isSafeInteger(hold) && hold >= 0 ? hold : undefined;
 }
 
+export interface NodeBridgeStartContext {
+  box: RunBox;
+  command: NodeStart;
+  credential: string | undefined;
+  materials: string[] | null;
+  githubToken: string | undefined;
+  knowledgeToken: string | undefined;
+  hostOrigin: string;
+  openCapture: () => ReturnType<typeof openCapture>;
+}
+
+export interface NodeBridgeBackend {
+  probe(): Promise<NodeExecutorReport>;
+  onPrepared?(box: RunBox, files: NodeFileHash[]): Promise<void>;
+  start(ctx: NodeBridgeStartContext): Promise<NodeStartResult>;
+  stop(box: RunBox): Promise<NodeStopResult>;
+  state(box: RunBox): Promise<NodeState>;
+  aliveRuns(): Promise<{ task_id: string; run_id: string; alive: boolean | null }[]>;
+  artifacts(box: RunBox): Promise<NodeArtifact[]>;
+  readOutput(command: { path: string; offset: number; bytes: number; file_limit_bytes?: number }, requireLimit?: boolean): Promise<NodeRange>;
+  dropRun(box: RunBox): Promise<void>;
+  dropTaskCode(taskDir: string): Promise<void>;
+  close?(): Promise<void> | void;
+}
+
 interface ClientOptions {
   serviceManager?: () => ServiceManagerReport | undefined;
   dataDir: string;
@@ -237,6 +263,18 @@ interface ClientOptions {
   // Where the executors' own directories are, for the global entry: this process's environment
   // and home unless a test points them elsewhere (node/global-entry.ts).
   entry?: Pick<EntryOptions, 'env' | 'home'>;
+  // Zero-side-effect mode for ephemeral / shared-HOME nodes: 'none' never writes ~/.claude,
+  // ~/.codex, ~/.gemini global instruction entries or local skill mirrors.
+  homeProjection?: 'manage' | 'none';
+  // Optional isolated root directory for cloned repositories (e.g. local NVMe /tmp/workdirs)
+  // so shared-HOME nodes never collide on task working copies.
+  workdirRoot?: string;
+  // When true, the client automatically leaves and exits cleanly after completing one started
+  // round and letting the host drain its final artifacts/output.
+  oneShot?: boolean;
+  // Optional remote execution backend (e.g. deterministic SSH bridge) that reuses this client's
+  // poll, token, output-capture, and retry loop without adding host-side coupling.
+  backend?: NodeBridgeBackend;
   // Optional overrides for Host -> Node incremental skill bundle mirroring.
   skills?: { linkDirs?: readonly string[]; skipLinkDirs?: readonly string[]; enabled?: boolean };
   // Whether this machine has been told to stop taking work (`tycho node leave`, another
@@ -270,6 +308,8 @@ export async function joinHost(options: {
   // The other way in (nodes.md §1.3): a one-time material and the secret this machine made
   // for it, in place of the six digits.
   invite?: { material: string; secret: string };
+  // Pool enrollment (docs/design/node-pools.md): pool-scoped token + idempotent claim secret.
+  pool_join?: NodePoolJoin;
   fetch?: typeof globalThis.fetch;
 }): Promise<NodeJoinAnswer> {
   const doFetch = options.fetch ?? globalThis.fetch;
@@ -281,6 +321,7 @@ export async function joinHost(options: {
       protocol: NODE_PROTOCOL, facts: options.facts,
       ...(options.claim === undefined ? {} : { claim: options.claim }),
       ...(options.invite === undefined ? {} : { invite: options.invite }),
+      ...(options.pool_join === undefined ? {} : { pool_join: options.pool_join }),
     } satisfies NodeJoinRequest),
     signal: within(DEFAULT_REQUEST_MS).signal,
   });
@@ -413,9 +454,15 @@ export function createClient(options: ClientOptions) {
   // this client's own: a shared data directory holds other machines' rounds too, and their
   // process evidence is not here, so only a round with this machine's own evidence directory
   // counts. A round that cannot be read is "not idle": unknown is not over.
+  const homeProjection = options.homeProjection ?? (options.backend !== undefined ? 'none' : 'manage');
+  const skillsEnabled = options.skills?.enabled !== false && homeProjection !== 'none' && options.backend === undefined;
+
   async function releaseBusy(): Promise<ReleaseBusy> {
+    const activeRuns = options.backend
+      ? (await options.backend.aliveRuns()).filter((run) => run.alive !== false).length
+      : await busyRuns(dataDir, procs);
     return {
-      runs: (await busyRuns(dataDir, procs)) + leadTurns.activeCount(),
+      runs: activeRuns + leadTurns.activeCount(),
       commands: inFlight.size,
       signIns: signIns.report().filter((each) => !signInEnded(each.state)).length,
     };
@@ -437,6 +484,18 @@ export function createClient(options: ClientOptions) {
   });
 
   function look(): Promise<NodeExecutorReport> {
+    if (options.backend) {
+      looking ??= options.backend.probe().then((report) => {
+        executors = report;
+        return report;
+      }).catch((error: unknown) => {
+        log(`问远端桥接机器上的执行器失败：${(error as Error).message}`);
+        return executors ?? { at: new Date().toISOString(), executors: [] };
+      }).finally(() => {
+        looking = null;
+      });
+      return looking;
+    }
     looking ??= refreshLookup().then((read) => probeExecutors({
       questions,
       env: read.env,
@@ -554,6 +613,12 @@ export function createClient(options: ClientOptions) {
   let entryContent: NodeEntryContent | null = null;
   let entryReport: NodeEntryReport = { digest: null, at: new Date().toISOString(), executors: [] };
   function writeEntry(): void {
+    if (homeProjection === 'none') {
+      if (entryContent !== null) {
+        entryReport = { digest: entryContent.digest, at: new Date().toISOString(), executors: [] };
+      }
+      return;
+    }
     if (entryContent === null || executors === null) return;
     const installed = executors.executors.filter(({ installed }) => installed).map(({ executor }) => executor);
     try {
@@ -585,7 +650,7 @@ export function createClient(options: ClientOptions) {
     };
   }
   function refreshLocalSkills(force = false): void {
-    if (options.skills?.enabled === false) return;
+    if (!skillsEnabled) return;
     const nowMs = Date.now();
     if (!force && nowMs - localSkillsAt < LOCAL_SKILLS_REFRESH_MS) return;
     localSkillsAt = nowMs;
@@ -613,7 +678,7 @@ export function createClient(options: ClientOptions) {
     }
   }
   function takeSkills(value: unknown): void {
-    if (options.skills?.enabled === false) return;
+    if (!skillsEnabled) return;
     const given = value as Partial<NodeSkillsManifest> | undefined;
     if (given === null || typeof given !== 'object' || typeof given.digest !== 'string' || !Array.isArray(given.items)) return;
     desiredSkills = given as NodeSkillsManifest;
@@ -690,6 +755,7 @@ export function createClient(options: ClientOptions) {
         written.push({ path: file.path, sha256: createHash('sha256').update(body).digest('hex'), bytes: body.length });
       }
       await renameWithRetry(snapshotDir, finalDir);
+      if (options.backend?.onPrepared) await options.backend.onPrepared(box, written);
       return written;
     } catch (err) {
       rmSync(snapshotDir, { recursive: true, force: true });
@@ -738,7 +804,7 @@ export function createClient(options: ClientOptions) {
       ...(githubToken === undefined ? {} : { githubToken }),
       ...(knowledgeToken === undefined ? {} : { knowledgeToken, hostOrigin: base }),
       ...(handedLookup === undefined ? {} : { lookup: handedLookup }),
-    });
+    }, options.workdirRoot);
     child.unref();
     // Either the watch registers itself (pid and the moment it began), or it leaves with
     // one of the codes the client reports. Nothing else is a reason to start anything.
@@ -831,6 +897,26 @@ export function createClient(options: ClientOptions) {
         }
       }
     }
+    if (options.backend) {
+      const meta = outputMetadata(dataDir, command.run_dir);
+      if (meta) {
+        if (command.source !== meta.capture.source || !(await output.pool.lease(meta.capture.source, box.relative))) {
+          return { code: 2, pid: null, started_at: null, confirmed: false, error: '输出预留不存在或绑定不符，未启动' };
+        }
+      } else if (command.source !== undefined) {
+        return { code: 2, pid: null, started_at: null, confirmed: false, error: '缺输出元数据，未启动' };
+      }
+      return options.backend.start({
+        box,
+        command,
+        credential,
+        materials,
+        githubToken,
+        knowledgeToken,
+        hostOrigin: base,
+        openCapture: () => openCapture(dataDir, options.facts.node_id, command.run_dir, command.source),
+      });
+    }
     return startWatch(box, command, credential, materials, githubToken, knowledgeToken);
   }
 
@@ -893,21 +979,12 @@ export function createClient(options: ClientOptions) {
       case 'start':
         return start(command);
       case 'stop':
-        return stop(command);
+        return options.backend ? options.backend.stop(boxOf(dataDir, command.run_dir)) : stop(command);
       case 'state':
-        return runState(boxOf(dataDir, command.run_dir), procs);
+        return options.backend ? options.backend.state(boxOf(dataDir, command.run_dir)) : runState(boxOf(dataDir, command.run_dir), procs);
       case 'list': {
-        const runs = [];
-        for (const held of listRuns(dataDir)) {
-          const box = boxOf(dataDir, held.relative);
-          if (!existsSync(join(box.runDir, 'started'))) continue;
-          const { alive } = aliveOf(await runState(box, procs));
-          // A round this machine cannot vouch for is not one it may leave out: the host's
-          // sweep goes by this listing to stop what it has ended (nodes.md §4.4).
-          if (command.alive_only && alive === false) continue;
-          runs.push({ task_id: held.task_id, run_id: held.run_id, alive });
-        }
-        return runs;
+        const listed = await aliveRuns();
+        return command.alive_only ? listed.filter((run) => run.alive !== false) : listed;
       }
       case 'prepare_capture': {
         const spec=normalizeCaptureSpec(command.spec);const reserved=await output.prepare(command.run_dir,spec);
@@ -921,18 +998,26 @@ export function createClient(options: ClientOptions) {
       case 'read_result':
         return output.pool.readResult({...command,bytes:Math.min(command.bytes,256*1024)});
       case 'read_output':
-        return readOutput(command);
+        return options.backend ? options.backend.readOutput(command, false) : readOutput(command);
       case 'read_file':
-        return readOutput(command, true);
+        return options.backend ? options.backend.readOutput(command, true) : readOutput(command, true);
       case 'artifacts':
-        return artifacts(boxOf(dataDir, command.run_dir));
-      case 'drop_run':
-        await dropRun(boxOf(dataDir, command.run_dir), procs);
+        return options.backend ? options.backend.artifacts(boxOf(dataDir, command.run_dir)) : artifacts(boxOf(dataDir, command.run_dir));
+      case 'drop_run': {
+        const box = boxOf(dataDir, command.run_dir);
+        if (options.backend) {
+          await options.backend.dropRun(box);
+          rmSync(join(box.runDir, 'snapshot'), { recursive: true, force: true });
+        } else {
+          await dropRun(box, procs);
+        }
         return { dropped: true };
+      }
       // A finished work's code copy on this machine (service/retention.ts). Only that Task's
       // repo/: its rounds' records stay, and the command is safe to repeat.
       case 'drop_task_code':
-        await dropTaskCode(dataDir, command.task_dir, procs);
+        if (options.backend) await options.backend.dropTaskCode(command.task_dir);
+        else await dropTaskCode(dataDir, command.task_dir, procs);
         return { dropped: true };
       // The one command that asks nothing about a round: what the executors on this machine
       // are, asked again now (nodes.md §1.2). It carries no arguments, so what runs is this
@@ -958,6 +1043,7 @@ export function createClient(options: ClientOptions) {
       case 'rename_dir':
         return renameDir({ path: command.path, name: command.name });
       case 'repair_entry': {
+        if (homeProjection === 'none') throw new Error('本节点以 --home-projection=none 运行，不改写本机全局入口');
         if (typeof command.executor !== 'string' || command.executor.trim() === '') throw new Error('缺少要修复的执行器名称');
         if (!isEntryRepairAction(command.action)) throw new Error(`不支持的入口修复方式：${String(command.action)}`);
         const given = command.content as Partial<NodeEntryContent> | undefined;
@@ -1149,6 +1235,7 @@ export function createClient(options: ClientOptions) {
   // cannot be read is said as unknown: how many rounds this machine holds is its history, not
   // its load (nodes.md §4.3).
   async function aliveRuns(): Promise<{ task_id: string; run_id: string; alive: boolean | null }[]> {
+    if (options.backend) return options.backend.aliveRuns();
     const runs = [];
     for (const held of listRuns(dataDir)) {
       const box = boxOf(dataDir, held.relative);
@@ -1217,6 +1304,7 @@ export function createClient(options: ClientOptions) {
     // that command is done the loop looks once more, still on its own, before it may decide the
     // machine is idle; otherwise the stale list would let it leave with the new round running.
     let surveyAfterStart = false;
+    let oneShotStarted = false;
     const refresh = (): Promise<void> => (looking ??= aliveRuns()
       .then((found) => {
         runs = found;
@@ -1267,13 +1355,13 @@ export function createClient(options: ClientOptions) {
             // it says is running: the host keeps the last one for the pages (nodes.md §1.2).
             ...(executors === null ? {} : { executors }),
             entry: entryReport,
-            ...(options.skills?.enabled === false ? {} : { skills: skillsReport }),
+            ...(!skillsEnabled ? {} : { skills: skillsReport }),
             sign_ins: signIns.report(),
             // This client can be told to drop a Task's code copy once its work has ended and
             // the retention period passed (service/retention.ts). A client from before it
             // never says so, and its machine's copies are left alone.
             drops_task_code: true,
-            capabilities: { lead_turns: true },
+            capabilities: { lead_turns: options.backend === undefined },
             bounded_output: 1,
             output: { capacity: outputPage.capacity, references: outputPage.references, legacy: outputPage.legacy },
           } satisfies Omit<NodePollRequest, 'protocol'>,
@@ -1323,11 +1411,24 @@ export function createClient(options: ClientOptions) {
       // Before the command it carries: a sign-in this answer starts is not in its list yet.
       if (Array.isArray(answer.sign_ins)) signIns.keep(answer.sign_ins.filter((id): id is string => typeof id === 'string'));
       const command: NodeCommand | null = answer.command;
+      if (command === null && options.oneShot && oneShotStarted && busyNow().runs === 0 && inFlight.size === 0) {
+        try {
+          await post('/api/node/leave', {});
+        } catch {
+          // Best-effort leave; one-shot client exits once its single round has been drained.
+        }
+        retired = true;
+        leaving.abort();
+        return;
+      }
       if (command !== null) {
         cursor = command.id;
         const job = (async () => {
           try {
             const result = await execute(command);
+            if (command.kind === 'start' && (result as NodeStartResult).code === 0) {
+              oneShotStarted = true;
+            }
             await post('/api/node/report', { command_id: command.id, ok: true, result } satisfies Omit<NodeReportRequest, 'protocol'>);
             if (command.kind === 'retire') {
               await post('/api/node/leave', {});
@@ -1425,6 +1526,7 @@ export function createClient(options: ClientOptions) {
         // the host reading a round it never heard the end of. The watch process and the
         // Worker are not this client's to end (nodes.md §4.2) and are not waited on.
         await Promise.allSettled([...inFlight]);
+        await options.backend?.close?.();
       }
     },
 
@@ -1471,11 +1573,21 @@ function safeReaddir(dir: string): string[] {
 // know travels in the environment it is started with.
 export const HANDOVER_ENV = 'TYCHO_NODE_HANDOVER';
 
-function spawnWatch(args: string[], dataDir: string, handover: { env: Record<string, string>; credential?: string; githubToken?: string; knowledgeToken?: string; hostOrigin?: string; lookup?: Record<string, string> }) {
+function spawnWatch(
+  args: string[],
+  dataDir: string,
+  handover: { env: Record<string, string>; credential?: string; githubToken?: string; knowledgeToken?: string; hostOrigin?: string; lookup?: Record<string, string> },
+  workdirRoot?: string,
+) {
   return spawn(process.execPath, args, {
     detached: true,
     windowsHide: true,
     stdio: 'ignore',
-    env: { ...process.env, TYCHO_DATA: dataDir, [HANDOVER_ENV]: JSON.stringify(handover) },
+    env: {
+      ...process.env,
+      TYCHO_DATA: dataDir,
+      ...(workdirRoot === undefined ? {} : { [WORKDIR_ROOT_ENV]: workdirRoot }),
+      [HANDOVER_ENV]: JSON.stringify(handover),
+    },
   });
 }

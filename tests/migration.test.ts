@@ -74,7 +74,7 @@ import { fakeRemote } from './fake-remote.ts';
 import { loginConfig, sameConfig } from '../runner/snapshot.ts';
 import type { Snapshot } from '../runner/snapshot.ts';
 import { TIER_RENAMES } from '../service/db.ts';
-import { NO_ROLE_REASON, PRESET_ROLES } from '../shared/roles.ts';
+import { LEGACY_ORCHESTRATE_ROLE, NO_ROLE_REASON, PRESET_ROLES } from '../shared/roles.ts';
 import { roleConfig } from '../service/ledger.ts';
 import { stage } from './stage.ts';
 import { DISPATCH_TUNED, joinedBefore24, RUNNER_TUNED, RUN_LIMIT_MS, signedInEverywhere, uidsOf } from './helpers.ts';
@@ -231,6 +231,10 @@ function legacyRows(rows: unknown[], names = new Map<string, string>()): object[
     if (row.lead_id === null) delete row.lead_id;
     if (row.host_machine_uid === null) delete row.host_machine_uid;
     if (row.lead_routes_json === null) delete row.lead_routes_json;
+    // v58 adds pool_id/target_labels_json/prefer_machine_id on task.
+    if (row.pool_id === null) delete row.pool_id;
+    if (row.target_labels_json === null) delete row.target_labels_json;
+    if (row.prefer_machine_id === null) delete row.prefer_machine_id;
     // v39 replaces a project's repo/code_dir with its sources list, and pins every unfinished
     // Task to the first source; an older ledger has neither column, and the step's own tests
     // assert what the migration made of them.
@@ -1913,7 +1917,7 @@ for (const point of ['none', 'before', 'after'] as const) {
       assert.equal(old.read<{ state: string }>(`SELECT state FROM task WHERE id = 'k-queued'`)[0]!.state, point === 'before' ? 'queued' : 'waiting_person');
     }
     const ledger = old.closing(openLedger(old.path, { log: () => {} }));
-    assert.deepEqual(ledger.listRoles().map(roleConfig), PRESET_ROLES.map(roleConfig), '四个预置职能');
+    assert.deepEqual(ledger.listRoles().map(roleConfig), [...PRESET_ROLES, LEGACY_ORCHESTRATE_ROLE].map(roleConfig), '预置职能（含历史 v44 迁入的 orchestrate）');
     assert.ok(!old.columns().includes('tier'), '任务不再存一份档位');
     // No role is guessed from the old tier, ended or not.
     assert.deepEqual(ledger.listTasks().filter(({ role_id }) => role_id !== null), []);
@@ -2153,7 +2157,12 @@ for (const point of ['none', 'before', 'after'] as const) {
     const rows = () => {
       const accountRows = old.read<{id:string;name?:string}>('SELECT * FROM account');
       const names = new Map(accountRows.map(({id,name}) => [id, name ?? id]));
-      return ['task', 'run', 'approval', 'project', 'account', 'role'].map((table) => legacyRows(old.read(`SELECT * FROM ${table} ORDER BY rowid`), names));
+      return ['task', 'run', 'approval', 'project', 'account', 'role'].map((table) => {
+        const list = old.read(`SELECT * FROM ${table} ORDER BY rowid`) as Record<string, unknown>[];
+        // Historical migration 43->44 seeded legacy `orchestrate` on ledgers upgrading from < v44.
+        const filtered = table === 'role' ? list.filter((r) => r.id !== LEGACY_ORCHESTRATE_ROLE.id) : list;
+        return legacyRows(filtered, names);
+      });
     };
     const before = rows();
     const knowledgeTables = ['knowledge', 'knowledge_client', 'knowledge_evidence', 'knowledge_proposal', 'knowledge_revision'];
@@ -2174,7 +2183,7 @@ for (const point of ['none', 'before', 'after'] as const) {
     // A knowledge task belongs to no project: the column takes none now, and still names a
     // project when it holds one; references to the Task from other tables still hold.
     assert.deepEqual(old.read<{ notnull: number }>(`SELECT "notnull" FROM pragma_table_info('task') WHERE name = 'project_id'`).map(({ notnull }) => notnull), [0]);
-    assert.deepEqual(old.read<{ table: string }>(`SELECT "table" FROM pragma_foreign_key_list('task') ORDER BY "table"`).map(({ table }) => table), ['project', 'project_lead', 'task']);
+    assert.deepEqual(old.read<{ table: string }>(`SELECT "table" FROM pragma_foreign_key_list('task') ORDER BY "table"`).map(({ table }) => table), ['node_pool', 'project', 'project_lead', 'task']);
     assert.equal(old.read(`SELECT * FROM pragma_foreign_key_check`).length, 0);
     assert.deepEqual([ledger.listEntries({ includeRetired: true }), ledger.listProposals(), ledger.listClients()], [[], [], []]);
     // An old round's snapshot has no knowledge, and the set it was given reads as empty.

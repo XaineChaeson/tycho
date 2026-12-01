@@ -55,7 +55,7 @@ export const settingsQuery = {
 export const accountsQuery = {
   queryKey: [PAGE, 'accounts-and-machines'],
   queryFn: async (): Promise<AccountsAndMachines> => {
-    const [accounts, machines] = await Promise.all([api<Omit<AccountsAndMachines, 'machines' | 'invites'>>('/api/accounts'), api<Pick<AccountsAndMachines, 'machines' | 'invites' | 'host_entry' | 'host_machine' | 'public_url'>>('/api/machines')]);
+    const [accounts, machines] = await Promise.all([api<Omit<AccountsAndMachines, 'machines' | 'pools' | 'invites'>>('/api/accounts'), api<Pick<AccountsAndMachines, 'machines' | 'pools' | 'invites' | 'host_entry' | 'host_machine' | 'public_url'>>('/api/machines')]);
     return { ...accounts, ...machines };
   },
   refetchInterval: POLL_MS,

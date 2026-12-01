@@ -45,6 +45,7 @@ export interface ProjectLeadRow {
   local_access: LeadLocalAccess;
   default_source_id: string | null;
   default_machine_id: string | null;
+  default_pool_id: string | null;
   router_account: string | null;
   router_tier: TierId | null;
   grants_override_json: string | null;
@@ -73,6 +74,7 @@ export interface ProjectLeadView {
   local_access: LeadLocalAccess;
   default_source_id: string | null;
   default_machine_id: string | null;
+  default_pool_id: string | null;
   router_account: string | null;
   router_tier: TierId | null;
   grants_override: GrantId[] | null;
@@ -116,6 +118,7 @@ export interface CreateLeadInput {
   local_access?: LeadLocalAccess;
   default_source_id?: string | null;
   default_machine_id?: string | null;
+  default_pool_id?: string | null;
   router_account?: string | null;
   router_tier?: string | null;
   grants_override?: readonly string[] | null;
@@ -331,6 +334,7 @@ export function createLeads(
       local_access: row.local_access,
       default_source_id: row.default_source_id,
       default_machine_id: row.default_machine_id,
+      default_pool_id: row.default_pool_id,
       router_account: row.router_account,
       router_tier: row.router_tier,
       grants_override: grantsOverrideRaw,
@@ -458,6 +462,7 @@ export function createLeads(
         const localAccess: LeadLocalAccess = 'readonly';
         const defaultSourceId = normalizeOptionalString(input.default_source_id);
         const defaultMachineId = normalizeOptionalString(input.default_machine_id);
+        const defaultPoolId = normalizeOptionalString(input.default_pool_id);
         const routerAccount = normalizeOptionalString(input.router_account);
         const routerTier = normalizeTier(input.router_tier);
         const grantsOverride = normalizeGrantsOverride(input.grants_override);
@@ -469,12 +474,12 @@ export function createLeads(
           `INSERT INTO project_lead (
              id, created_at, updated_at, project_id, name, charter, state, pinned, dormant_after_days,
              placement_mode, placement_machines_json, offline_policy, local_access,
-             default_source_id, default_machine_id, router_account, router_tier,
+             default_source_id, default_machine_id, default_pool_id, router_account, router_tier,
              grants_override_json, knowledge_prefixes_json, sort_order, last_active_at
-           ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           id, at, at, projectId, name, charter, pinned, dormantAfterDays,
           placementMode, JSON.stringify(placementMachines), offlinePolicy, localAccess,
-          defaultSourceId, defaultMachineId, routerAccount, routerTier,
+          defaultSourceId, defaultMachineId, defaultPoolId, routerAccount, routerTier,
           grantsOverride === null ? null : JSON.stringify(grantsOverride),
           JSON.stringify(knowledgePrefixes), nextOrder, at,
         );
@@ -514,6 +519,7 @@ export function createLeads(
         const localAccess: LeadLocalAccess = 'readonly';
         const defaultSourceId = patch.default_source_id !== undefined ? normalizeOptionalString(patch.default_source_id) : existing.default_source_id;
         const defaultMachineId = patch.default_machine_id !== undefined ? normalizeOptionalString(patch.default_machine_id) : existing.default_machine_id;
+        const defaultPoolId = patch.default_pool_id !== undefined ? normalizeOptionalString(patch.default_pool_id) : existing.default_pool_id;
         const routerAccount = patch.router_account !== undefined ? normalizeOptionalString(patch.router_account) : existing.router_account;
         const routerTier = patch.router_tier !== undefined ? normalizeTier(patch.router_tier) : existing.router_tier;
         const grantsOverrideJson = patch.grants_override !== undefined
@@ -528,12 +534,12 @@ export function createLeads(
           `UPDATE project_lead
            SET updated_at = ?, name = ?, charter = ?, pinned = ?, dormant_after_days = ?,
                placement_mode = ?, placement_machines_json = ?, offline_policy = ?, local_access = ?,
-               default_source_id = ?, default_machine_id = ?, router_account = ?, router_tier = ?,
+               default_source_id = ?, default_machine_id = ?, default_pool_id = ?, router_account = ?, router_tier = ?,
                grants_override_json = ?, knowledge_prefixes_json = ?, sort_order = ?
            WHERE id = ?`,
           at, name, charter, pinned, dormantAfterDays,
           placementMode, JSON.stringify(placementMachines), offlinePolicy, localAccess,
-          defaultSourceId, defaultMachineId, routerAccount, routerTier,
+          defaultSourceId, defaultMachineId, defaultPoolId, routerAccount, routerTier,
           grantsOverrideJson, JSON.stringify(knowledgePrefixes), sortOrder,
           leadId,
         );

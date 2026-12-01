@@ -3,7 +3,7 @@
 // (runtime specs, executors, machine-own logins, diagnostics) on the right (or in a sheet on
 // narrow viewports). Accounts live on their own page; machine knowledge sync lives on Knowledge.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Circle, Ellipsis, Plus, RefreshCw, Search, Server } from 'lucide-react';
+import { Check, Circle, Ellipsis, Layers, Plus, RefreshCw, Search, Server } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { joinDecisionText, loginFull, loginStatusLine, machineLoginRefusedText, machineEndLines, machineScopeText, machineSourceText, nodeReleaseText } from '@shared/labels.ts';
@@ -13,6 +13,7 @@ import { formatTime } from '@shared/time.ts';
 import { Callout, Card, CommandLine, Details, Dot, Empty, Fact, Facts, Field, Mono, Note, Problem, Rows, SectionTitle } from '@/components/bits';
 import { CheckLine } from '@/components/check-line';
 import { countOutdatedCliCells, ExecutorFleetPanel } from '@/components/executor-fleet-panel';
+import { NodePoolsPanel } from '@/components/node-pools-panel';
 import { BLANK_LOGIN, LoginEditor, TierBadges, type LoginDraft } from '@/components/login-form';
 import { MachineSignInSteps } from '@/components/machine-sign-in';
 import { Page } from '@/components/page';
@@ -438,7 +439,9 @@ export function MachinesPage() {
   const isWide = useMediaQuery(WIDE_QUERY);
   const { data, isPending, error } = useQuery(accountsQuery);
   const { data: fleetStatus } = useQuery(executorUpdatesQuery);
-  const [activeTab, setActiveTab] = useState<'machines' | 'cli-updates'>('machines');
+  const [activeTab, setActiveTab] = useState<'machines' | 'pools' | 'cli-updates'>('machines');
+  const tabRefs = useRef<Partial<Record<'machines' | 'pools' | 'cli-updates', HTMLButtonElement | null>>>({});
+  const tabBaseId = useId();
   const [drafts, setDrafts] = useState<Record<string, LoginDraft>>({});
   const [machineDrafts, setMachineDrafts] = useState<Record<string, MachineDraft>>({});
   const machineDraft = (key: string): MachineDraft => machineDrafts[key] ?? MACHINE_BLANK;
@@ -560,7 +563,10 @@ export function MachinesPage() {
     }
   }
 
-  const machines = data?.machines ?? [];
+  const allMachines = data?.machines ?? [];
+  const pools = data?.pools ?? [];
+  const machines = useMemo(() => allMachines.filter((m) => !m.pool_id), [allMachines]);
+  const poolOnlineTotal = useMemo(() => pools.reduce((sum, p) => sum + p.online_nodes, 0), [pools]);
   const fleetCounts = useMemo(() => ({
     all: machines.length,
     online: machines.filter((m) => m.node.connected).length,
@@ -870,12 +876,34 @@ export function MachinesPage() {
   );
 
   const outdatedCliCount = useMemo(
-    () => countOutdatedCliCells(data?.machines ?? [], fleetStatus),
-    [data?.machines, fleetStatus],
+    () => countOutdatedCliCells(machines, fleetStatus),
+    [machines, fleetStatus],
   );
   const activeCliUpdates = useMemo(
     () => Object.values(fleetStatus?.active_by_key ?? {}).filter((j) => j.state === 'waiting_idle' || j.state === 'updating').length,
     [fleetStatus],
+  );
+
+  const tabOrder: readonly ('machines' | 'pools' | 'cli-updates')[] = ['machines', 'pools', 'cli-updates'];
+  const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const idx = tabOrder.indexOf(activeTab);
+    let nextIdx = -1;
+    if (event.key === 'ArrowRight') nextIdx = (idx + 1) % tabOrder.length;
+    else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + tabOrder.length) % tabOrder.length;
+    else if (event.key === 'Home') nextIdx = 0;
+    else if (event.key === 'End') nextIdx = tabOrder.length - 1;
+    if (nextIdx >= 0) {
+      event.preventDefault();
+      const next = tabOrder[nextIdx]!;
+      setActiveTab(next);
+      tabRefs.current[next]?.focus();
+    }
+  };
+  const tabClass = (selected: boolean): string => cn(
+    'relative inline-flex flex-none items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+    selected
+      ? 'bg-raised text-foreground after:pointer-events-none after:absolute after:inset-x-2 after:bottom-0 after:border-b-2 after:border-primary'
+      : 'text-muted-foreground hover:text-foreground',
   );
 
   return (
@@ -884,41 +912,58 @@ export function MachinesPage() {
       width="wide"
       loading={isPending}
       failure={error?.message}
-      actions={data ? <Button variant="primary" onClick={() => setAdding(true)}><Plus />{t('machines.joinMachine')}</Button> : undefined}
+      actions={data ? <Button type="button" variant="primary" onClick={() => setAdding(true)}><Plus aria-hidden="true" />{t('machines.joinMachine')}</Button> : undefined}
     >
       {data ? (
         <>
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div role="tablist" aria-label={t('mach.viewSwitchLabel')} className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface/70 p-0.5">
+            <div
+              role="tablist"
+              aria-label={t('mach.viewSwitchLabel')}
+              onKeyDown={handleTabKeyDown}
+              className="inline-flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-lg border border-border bg-surface/70 p-0.5"
+            >
               <button
+                ref={(el) => { tabRefs.current.machines = el; }}
+                id={`${tabBaseId}-machines`}
                 type="button"
                 role="tab"
+                tabIndex={activeTab === 'machines' ? 0 : -1}
                 aria-selected={activeTab === 'machines'}
                 onClick={() => setActiveTab('machines')}
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
-                  activeTab === 'machines'
-                    ? 'bg-raised text-foreground shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
+                className={tabClass(activeTab === 'machines')}
               >
-                <Server className="size-3.5" />
-                {t('machines.tabList')} · {data.machines.length}
+                <Server aria-hidden="true" className="size-3.5" />
+                <span className="tabular-nums">{t('machines.tabList')} · {machines.length}</span>
               </button>
               <button
+                ref={(el) => { tabRefs.current.pools = el; }}
+                id={`${tabBaseId}-pools`}
                 type="button"
                 role="tab"
+                tabIndex={activeTab === 'pools' ? 0 : -1}
+                aria-selected={activeTab === 'pools'}
+                onClick={() => setActiveTab('pools')}
+                className={tabClass(activeTab === 'pools')}
+              >
+                <Layers aria-hidden="true" className="size-3.5" />
+                <span className="tabular-nums">{t('machines.tabPools')} · {pools.length}</span>
+                {poolOnlineTotal > 0 ? (
+                  <Badge tone="success" className="ml-0.5 px-1.5 py-0 text-[10px] tabular-nums">{poolOnlineTotal}</Badge>
+                ) : null}
+              </button>
+              <button
+                ref={(el) => { tabRefs.current['cli-updates'] = el; }}
+                id={`${tabBaseId}-cli-updates`}
+                type="button"
+                role="tab"
+                tabIndex={activeTab === 'cli-updates' ? 0 : -1}
                 aria-selected={activeTab === 'cli-updates'}
                 onClick={() => setActiveTab('cli-updates')}
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
-                  activeTab === 'cli-updates'
-                    ? 'bg-raised text-foreground shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
+                className={tabClass(activeTab === 'cli-updates')}
               >
-                <RefreshCw className={cn('size-3.5', activeCliUpdates > 0 && 'animate-spin')} />
-                {t('machines.tabCli')}
+                <RefreshCw aria-hidden="true" className={cn('size-3.5', activeCliUpdates > 0 && 'animate-spin motion-reduce:animate-none')} />
+                <span>{t('machines.tabCli')}</span>
                 {outdatedCliCount > 0 ? (
                   <Badge tone="waiting" className="ml-0.5 px-1.5 py-0 text-[10px]">{t('machines.behindBadge', { count: outdatedCliCount })}</Badge>
                 ) : activeCliUpdates > 0 ? (
@@ -940,24 +985,40 @@ export function MachinesPage() {
           ) : null}
 
           {activeTab === 'cli-updates' ? (
-            <ExecutorFleetPanel machines={data.machines} />
-          ) : data.machines.length ? (
-            isWide ? (
-              <div className="grid grid-cols-[296px_minmax(0,1fr)] items-start gap-5">
-                {fleetRail}
-                <div className="min-w-0">
-                  {activeMachine ? machineDetail(activeMachine) : (
-                    <Card className="py-10 text-center">
-                      <Note>{t('mach.fleet.selectPrompt')}</Note>
-                    </Card>
-                  )}
+            <div role="tabpanel" aria-labelledby={`${tabBaseId}-cli-updates`}>
+              <ExecutorFleetPanel machines={machines} />
+            </div>
+          ) : activeTab === 'pools' ? (
+            <div role="tabpanel" aria-labelledby={`${tabBaseId}-pools`}>
+              <NodePoolsPanel
+                pools={pools}
+                machines={allMachines}
+                executors={data.executors}
+                publicUrl={data.public_url}
+                isWide={isWide}
+              />
+            </div>
+          ) : machines.length ? (
+            <div role="tabpanel" aria-labelledby={`${tabBaseId}-machines`}>
+              {isWide ? (
+                <div className="grid grid-cols-[296px_minmax(0,1fr)] items-start gap-5">
+                  {fleetRail}
+                  <div className="min-w-0">
+                    {activeMachine ? machineDetail(activeMachine) : (
+                      <Card className="py-10 text-center">
+                        <Note>{t('mach.fleet.selectPrompt')}</Note>
+                      </Card>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ) : (
-              fleetRail
-            )
+              ) : (
+                fleetRail
+              )}
+            </div>
           ) : (
-            <Empty icon={<Server />} title={t('mach.empty.title')}>{t('mach.empty.body')}</Empty>
+            <div role="tabpanel" aria-labelledby={`${tabBaseId}-machines`}>
+              <Empty icon={<Server />} title={t('mach.empty.title')}>{t('mach.empty.body')}</Empty>
+            </div>
           )}
 
           {data.invites.length ? <Invites invites={data.invites} busy={busy} revoking={revoking} failures={inviteFailures} onRevoke={(invite) => void revokeInvite(invite)} /> : null}

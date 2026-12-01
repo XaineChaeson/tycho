@@ -882,6 +882,17 @@ export interface NodeFacts {
   hostname: string;
 }
 
+export interface NodePoolJoin {
+  pool_id: string;
+  token: string;
+  secret: string;
+  ephemeral?: boolean;
+  labels?: string[];
+  external_id?: string;
+  transport?: import('./node-pools.ts').NodeTransport;
+  bridge_host?: string;
+}
+
 // The join: the six digits point at one request, the secret the requesting machine keeps
 // is what exchanges for a token (nodes.md §1.1, §9).
 export interface NodeJoinRequest {
@@ -895,6 +906,9 @@ export interface NodeJoinRequest {
   // it already made, never a second one — and what keeps another machine that saw the
   // material from claiming this machine's registration.
   invite?: { material: string; secret: string };
+  // Pool enrollment (docs/design/node-pools.md): joins a named NodePool directly using the
+  // pool's scoped enrollment token without per-machine 6-digit approval. Retryable via `secret`.
+  pool_join?: NodePoolJoin;
   // This host's own token from its service.json, sent only to a loopback address (nodes.md
   // §1.1 step 2). The host takes it only on its inside listener from a loopback peer; a
   // token that does not match is not an error, the join goes the ordinary way.

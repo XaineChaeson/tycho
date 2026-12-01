@@ -49,7 +49,7 @@ const confirmation = () => screen.findByRole('alertdialog');
 test('every role is listed with what it is for, its default tier, what it may do, what it hands over and whether it is reviewed', async () => {
   const { user } = open('#/roles', listed().handler);
   const list = await rail();
-  expect(within(list).getAllByRole('button', { name: /^选择职能 / })).toHaveLength(5);
+  expect(within(list).getAllByRole('button', { name: /^选择职能 / })).toHaveLength(4);
   const implement = await card('实现');
   expect(implement).toHaveTextContent('implement');
   expect(implement).toHaveTextContent('改代码、写测试并交付提交。');

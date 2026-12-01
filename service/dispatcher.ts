@@ -29,6 +29,8 @@ import { effectiveRouteOfLogin, quotaPressureOf, slotForLogin, type TierDispatch
 import { isTierId, type TierId } from '../shared/tiers.ts';
 import type { PlacedBy } from '../shared/tasks.ts';
 import type { NodeEntryReport, NodeSkillsReport } from '../shared/node-protocol.ts';
+import { matchesLabels } from '../shared/node-pools.ts';
+import { poolAllowedForProject } from './node-pools.ts';
 
 const NATIVE_SKILL_EXECUTORS = new Set(['codex', 'claude', 'gemini']);
 
@@ -400,6 +402,29 @@ export function createDispatcher(options: DispatcherOptions) {
   // is not offered new work. Both are about where new work goes, never about
   // where a Run already is: the Runner judges a Run on a draining machine by the same rules
   // as any other.
+  function parseTargetLabels(raw: string | null | undefined): string[] {
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function machineFitsTaskPool(machine: Machine, task: TaskRow): boolean {
+    if (machine.poolId !== undefined) {
+      const pool = ledger.nodePools?.getPool(machine.poolId);
+      if (!pool || !poolAllowedForProject(pool, task.project_id)) return false;
+    }
+    if (task.pool_id) {
+      if (machine.poolId !== task.pool_id) return false;
+      const requiredLabels = parseTargetLabels(task.target_labels_json);
+      if (!matchesLabels(machine.labels, requiredLabels)) return false;
+    }
+    return true;
+  }
+
   function offeredMachines(login: Login, task: TaskRow,requireOutput=true): Machine[] {
     const range = ledger.machineRange(task);
     if ('conflict' in range) return [];
@@ -424,8 +449,8 @@ export function createDispatcher(options: DispatcherOptions) {
       return all;
     })();
     const named = namedSkillsOf(task);
-    let scoped = candidates;
-    if (named.length > 0 && candidates.length > 0) {
+    let scoped = candidates.filter((machine) => machineFitsTaskPool(machine, task));
+    if (named.length > 0 && scoped.length > 0) {
       const hasNamedOn = (machineId: string): boolean => {
         const available = ledger.applicable(task.project_id, task.role_id, undefined, machineId);
         return named.every((id) => available.some((entry) => entry.id === id && entry.kind === 'skill'));
@@ -434,12 +459,12 @@ export function createDispatcher(options: DispatcherOptions) {
       // skills; if a named skill is retired or out of project/role scope everywhere, leave
       // candidates intact so prepare() raises a clear hold reason instead of stalling in queue.
       if (machines.list().some((machine) => hasNamedOn(machine.id))) {
-        scoped = candidates.filter((machine) => hasNamedOn(machine.id));
+        scoped = scoped.filter((machine) => hasNamedOn(machine.id));
       }
     }
     return scoped
       .filter(machine=>!requireOutput||options.outputReady?.(machine.id)===true)
-      .filter((machine) => !machine.ephemeral || (machine.drainAt === undefined && (options.capable?.(machine.id, login.executor) ?? true)));
+      .filter((machine) => machine.drainAt === undefined && (!machine.ephemeral || (options.capable?.(machine.id, login.executor) ?? true)));
   }
 
   // What a machine said of an executor, or null when it has said nothing yet.
@@ -499,6 +524,14 @@ export function createDispatcher(options: DispatcherOptions) {
       return { kind: 'machine', machine: target, from: folderMachine ? 'folder' : 'task' };
     }
     if (folderMachine !== undefined) return { kind: 'machine', machine: folderMachine, from: 'folder' };
+    if (task.prefer_machine_id) {
+      const preferred = machines.list().find((each) =>
+        each.id === task.prefer_machine_id
+        && each.leftAt === undefined
+        && each.drainAt === undefined
+        && (!task.pool_id || each.poolId === task.pool_id));
+      if (preferred !== undefined) return { kind: 'prefer', machine: preferred };
+    }
     if (pin === null) return { kind: 'none' };
     const first = ledger.listRuns(task.id).find((run) => run.machine_id !== null && !neverStarted(run) && !workerNeverRan(run) && onPinnedSource(run, pin));
     if (first === undefined) return { kind: 'none' };
@@ -511,6 +544,13 @@ export function createDispatcher(options: DispatcherOptions) {
   // is no longer in the project's list, the migration left it waiting for a machine, the pinned
   // machine is gone/disallowed, or the pinned login belongs to a different machine.
   const sourceStop = (task: TaskRow, pin: TaskSource | null, range: ReturnType<Ledger['machineRange']>): string | undefined => {
+    if (task.pool_id) {
+      const pool = ledger.nodePools?.getPool(task.pool_id);
+      if (!pool) return `任务指定的算力池不存在：${task.pool_id}，请改派目标算力池或取消指定`;
+      if (!poolAllowedForProject(pool, task.project_id)) {
+        return `算力池 ${pool.id} 不允许本项目使用：改派其他算力池，或在机器页放开该池的项目授权`;
+      }
+    }
     if (pin !== null) {
       const refused = ledger.sourceRefusal({ id: task.id, project_id: task.project_id, source_json: JSON.stringify(pin) });
       if (refused !== undefined) return refused;
@@ -519,7 +559,11 @@ export function createDispatcher(options: DispatcherOptions) {
     if (fix.kind === 'gone') return fix.why;
     if (fix.kind === 'machine') {
       if (fix.from === 'task' && !('conflict' in range)) {
-        const allowed = range.allowed.length === 0 || range.allowed.includes(fix.machine.id);
+        const poolOk = fix.machine.poolId !== undefined && (() => {
+          const pool = ledger.nodePools?.getPool(fix.machine.poolId!);
+          return pool !== undefined && poolAllowedForProject(pool, range.projectId);
+        })();
+        const allowed = poolOk || range.allowed.length === 0 || range.allowed.includes(fix.machine.id);
         const scopedOk = fix.machine.scope === undefined || fix.machine.scope.project_id === range.projectId;
         if (!allowed || !scopedOk) {
           return `任务指定的目标机器 ${fix.machine.id} 不在项目允许的机器范围内：改派到允许的机器，或调整项目允许的机器`;
@@ -550,12 +594,13 @@ export function createDispatcher(options: DispatcherOptions) {
   // machine still reports itself signed in; an account's token goes with the round.
   function fittingMachines(login: Login, task: TaskRow, requireOutput = true): Machine[] {
     const declarations = executors[login.executor];
+    const localLogin = login.machine !== undefined || login.poolId !== undefined;
     return offeredMachines(login, task, requireOutput)
       .filter((machine) => fitsHere(reportOf(machine, login.executor), {
         readOnly: task.permission === 'read',
-        ...(login.machine === undefined ? { account: true } : {}),
+        ...(!localLogin ? { account: true } : {}),
       }, declarations))
-      .filter((machine) => login.machine === undefined || (ownLoginHere(reportOf(machine, login.executor)) && !options.signingIn?.(machine.id, login.executor)));
+      .filter((machine) => !localLogin || (ownLoginHere(reportOf(machine, login.executor)) && !options.signingIn?.(machine.id, login.executor)));
   }
 
   async function machineFor(login: Login, task: TaskRow, forContinuation = false): Promise<Machine | undefined> {
@@ -582,8 +627,13 @@ export function createDispatcher(options: DispatcherOptions) {
     const registered = ledger.ephemeralMachines();
     for (const id of told.keys()) if (!registered.some(({ machine }) => machine.id === id)) told.delete(id);
     for (const { machine, invite } of registered) {
+      // Pool nodes are never auto-drained by Host on a timer or single-task completion;
+      // they drain only on explicit retirement (`drainAt`) or destruction confirmation.
+      const isPoolNode = machine.poolId !== undefined;
       const task = invite === undefined ? undefined : ledger.getTask(invite.task_id);
-      const over = task === undefined || task.state === 'done' || task.state === 'abandoned' || machine.destroyedAt !== undefined;
+      const over = isPoolNode
+        ? (machine.drainAt !== undefined || machine.destroyedAt !== undefined)
+        : (task === undefined || task.state === 'done' || task.state === 'abandoned' || machine.destroyedAt !== undefined);
       if (machine.drainAt === undefined) {
         if (!over) continue;
         ledger.drainMachine(machine.id, DISPATCHER);
@@ -680,9 +730,22 @@ export function createDispatcher(options: DispatcherOptions) {
   // belonging to other machines can never run it and are excluded up front.
   const allowedOf = (task: TaskRow): string[] => ledger.loginPool(task).ids;
   function compatibleWithFix(task: TaskRow, list: Login[]): Login[] {
+    let filtered = list;
+    if (task.pool_id) {
+      filtered = filtered.filter((login) => {
+        if (login.poolId !== undefined) return login.poolId === task.pool_id;
+        if (login.machine !== undefined) {
+          const m = machines.get(login.machine);
+          return m !== undefined && m.poolId === task.pool_id;
+        }
+        return true;
+      });
+    }
     const fix = fixOf(task, pinOf(task));
-    if (fix.kind !== 'machine') return list;
-    return list.filter((login) => login.machine === undefined || login.machine === fix.machine.id);
+    if (fix.kind !== 'machine') return filtered;
+    return filtered.filter((login) =>
+      (login.machine === undefined || login.machine === fix.machine.id)
+      && (login.poolId === undefined || login.poolId === fix.machine.poolId));
   }
   function candidatesOf(task: TaskRow): Login[] {
     const raw = compatibleWithFix(task, candidateLogins(task, allowedOf(task), logins, executors, ledger.loginOrder(task.tier, task.project_id)));

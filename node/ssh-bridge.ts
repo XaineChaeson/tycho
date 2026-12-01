@@ -1,0 +1,840 @@
+// Node-side deterministic SSH bridge backend (docs/design/node-pools.md §4.3).
+//
+// Runs on a jumpbox or developer workstation that can reach both the Tycho Host (outbound
+// HTTPS) and a remote compute machine (outbound SSH). Zero LLM tokens, zero SSH keys on the
+// Tycho Host, zero vendor/cluster coupling: every remote operation is a deterministic POSIX
+// shell script sent over SSH stdin (`bash -s`), reusing 100% of `node/client.ts`'s poll loop,
+// token auth, output capture, and pool enrollment.
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { InputError } from '../service/errors.ts';
+import type {
+  NodeArtifact, NodeExecutorReport, NodeFileHash, NodeRange, NodeStartResult, NodeState, NodeStopResult,
+} from '../shared/node-protocol.ts';
+import {
+  ARTIFACTS_PLACEHOLDER, ARTIFACTS_TOML_PLACEHOLDER, HOST_URL_ENV, JOIN_MATERIALS_ENV,
+  MATERIALS_PLACEHOLDER, NODE_CHUNK_BYTES, tomlString, wayProblem,
+} from '../shared/node-protocol.ts';
+import type { SnapshotSource } from '../shared/sources.ts';
+import type { NodeBridgeBackend, NodeBridgeStartContext } from './client.ts';
+import { probeExecutors, shippedQuestions } from './executors.ts';
+import type { CommandAnswer, CommandRun } from './executors.ts';
+import { taskDirRelative } from './runbox.ts';
+import type { RunBox } from './runbox.ts';
+
+const DEFAULT_SSH_TIMEOUT_MS = 60_000;
+const GIT_PREP_TIMEOUT_MS = 180_000;
+const TAIL_INTERVAL_MS = 1_000;
+const STOP_WAIT_MS = 8_000;
+const DEFAULT_REMOTE_DIR = '~/.tycho-bridge';
+
+export interface ParsedSshTarget {
+  destination: string;
+  port?: number;
+  display: string;
+}
+
+/**
+ * Parse `[ssh://][user@]host[:port]` or `[user@][ipv6]:port` safely, rejecting option-injection
+ * (leading `-`), whitespace, and control characters.
+ */
+export function parseSshTarget(raw: string): ParsedSshTarget {
+  const trimmed = raw.trim();
+  if (!trimmed || /[\s\r\n\0]/.test(trimmed)) {
+    throw new InputError(`SSH 目标格式不对：${JSON.stringify(raw)}`);
+  }
+  let body = trimmed;
+  if (body.startsWith('ssh://')) body = body.slice('ssh://'.length);
+  if (!body || body.startsWith('-')) {
+    throw new InputError(`SSH 目标不能以 '-' 开头：${trimmed}`);
+  }
+  // Extract optional user@ prefix
+  let user = '';
+  const at = body.lastIndexOf('@');
+  if (at !== -1) {
+    user = body.slice(0, at);
+    body = body.slice(at + 1);
+    if (!user || user.startsWith('-') || /[^a-zA-Z0-9._-]/.test(user)) {
+      throw new InputError(`SSH 用户名不合法：${user}`);
+    }
+  }
+  let host = body;
+  let port: number | undefined;
+  const bracketed = /^\[([^\]]+)\](?::(\d+))?$/.exec(body);
+  if (bracketed) {
+    host = bracketed[1]!;
+    if (bracketed[2] !== undefined) port = Number(bracketed[2]);
+  } else {
+    const colon = body.lastIndexOf(':');
+    if (colon !== -1 && body.indexOf(':') === colon) {
+      const maybePort = body.slice(colon + 1);
+      if (!/^\d+$/.test(maybePort)) throw new InputError(`SSH 端口不合法：${maybePort}`);
+      host = body.slice(0, colon);
+      port = Number(maybePort);
+    }
+  }
+  if (!host || host.startsWith('-') || /[^a-zA-Z0-9._:-]/.test(host)) {
+    throw new InputError(`SSH 主机名不合法：${host}`);
+  }
+  if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65_535)) {
+    throw new InputError(`SSH 端口范围应为 1-65535：${port}`);
+  }
+  const destination = user ? `${user}@${host}` : host;
+  const display = port === undefined ? destination : `${destination}:${port}`;
+  return { destination, ...(port === undefined ? {} : { port }), display };
+}
+
+/** POSIX single-quote escaping: safe for arbitrary UTF-8 strings (rejecting NUL bytes). */
+export function shQuote(value: string): string {
+  if (value.includes('\0')) throw new Error('参数包含非法 NUL 字节');
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+export interface SshExecResult {
+  code: number | null;
+  stdout: Buffer;
+  stderr: Buffer;
+}
+
+export interface SshTransport {
+  exec(script: string, options?: { timeoutMs?: number; signal?: AbortSignal }): Promise<SshExecResult>;
+}
+
+export interface OpenSshTransportOptions {
+  target: ParsedSshTarget;
+  sshKey?: string;
+  sshBin?: string;
+}
+
+/** Deterministic OpenSSH transport passing every bash payload strictly over stdin. */
+export function createOpenSshTransport(options: OpenSshTransportOptions): SshTransport {
+  const sshBin = options.sshBin ?? 'ssh';
+  const baseArgs = [
+    '-o', 'BatchMode=yes',
+    '-o', 'ConnectTimeout=20',
+    '-o', 'ServerAliveInterval=30',
+    '-o', 'ServerAliveCountMax=3',
+    '-o', 'StrictHostKeyChecking=accept-new',
+    ...(options.target.port === undefined ? [] : ['-p', String(options.target.port)]),
+    ...(options.sshKey === undefined ? [] : ['-i', options.sshKey]),
+    '--',
+    options.target.destination,
+    'bash', '-s',
+  ];
+
+  return {
+    exec(script: string, opts = {}): Promise<SshExecResult> {
+      const timeoutMs = opts.timeoutMs ?? DEFAULT_SSH_TIMEOUT_MS;
+      return new Promise<SshExecResult>((resolve, reject) => {
+        if (opts.signal?.aborted) {
+          reject(new Error('SSH 命令已取消'));
+          return;
+        }
+        const child = spawn(sshBin, baseArgs, {
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+        const stdoutChunks: Buffer[] = [];
+        const stderrChunks: Buffer[] = [];
+        let settled = false;
+        const finish = (err: Error | null, res?: SshExecResult): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          opts.signal?.removeEventListener('abort', onAbort);
+          if (err) reject(err);
+          else resolve(res!);
+        };
+        const onAbort = (): void => {
+          child.kill('SIGTERM');
+          finish(new Error('SSH 命令已取消'));
+        };
+        const timer = setTimeout(() => {
+          child.kill('SIGTERM');
+          setTimeout(() => child.kill('SIGKILL'), 1_500).unref?.();
+          finish(new Error(`SSH 执行超过 ${timeoutMs} 毫秒`));
+        }, timeoutMs);
+        timer.unref?.();
+        opts.signal?.addEventListener('abort', onAbort, { once: true });
+
+        child.stdout?.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
+        child.stderr?.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
+        child.once('error', (error) => finish(new Error(`启动 ssh 失败：${error.message}`)));
+        child.once('close', (code) => {
+          finish(null, {
+            code,
+            stdout: Buffer.concat(stdoutChunks),
+            stderr: Buffer.concat(stderrChunks),
+          });
+        });
+        child.stdin?.on('error', () => { /* ignore EPIPE if remote closed early */ });
+        child.stdin?.end(script.replace(/\r\n/g, '\n'), 'utf8');
+      });
+    },
+  };
+}
+
+export interface SshBridgeOptions {
+  target: ParsedSshTarget;
+  sshKey?: string;
+  remoteDir?: string;
+  transport?: SshTransport;
+  log?: (line: string) => void;
+  tailIntervalMs?: number;
+}
+
+function readLocalSnapshotJson<T>(box: RunBox, file: string): T | null {
+  const full = join(box.runDir, 'snapshot', file);
+  if (!existsSync(full)) return null;
+  try {
+    return JSON.parse(readFileSync(full, 'utf8')) as T;
+  } catch {
+    return null;
+  }
+}
+
+function isReadOnlySnapshot(box: RunBox): boolean {
+  const access = readLocalSnapshotJson<{ mode?: unknown; read_only?: unknown }>(box, 'access.json');
+  return access?.mode === 'read-only' || access?.read_only === true;
+}
+
+function substitutePlaces(argv: readonly string[], dirs: { materials: string; artifacts: string }): string[] {
+  return argv.map((arg) => arg
+    .replaceAll(MATERIALS_PLACEHOLDER, () => dirs.materials)
+    .replaceAll(ARTIFACTS_TOML_PLACEHOLDER, () => tomlString(dirs.artifacts))
+    .replaceAll(ARTIFACTS_PLACEHOLDER, () => dirs.artifacts));
+}
+
+function validateSafeRelative(relative: string): string {
+  const clean = relative.replace(/^\.tycho\//, '').replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!clean || clean.split('/').includes('..') || /[\0\r\n]/.test(clean)) {
+    throw new Error(`路径不能用：${relative}`);
+  }
+  return clean;
+}
+
+function validateEnvKey(key: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(key);
+}
+
+interface ActiveTailer {
+  drainAndFinish(exitCode: number | null, problem?: string): Promise<void>;
+  stop(): void;
+  done: Promise<void>;
+}
+
+/**
+ * Create a `NodeBridgeBackend` backed by deterministic SSH commands.
+ * Reuses `node/client.ts` for long-poll, pool auth, and local bounded output capture.
+ */
+export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBackend {
+  const transport = options.transport ?? createOpenSshTransport({
+    target: options.target,
+    ...(options.sshKey === undefined ? {} : { sshKey: options.sshKey }),
+  });
+  const log = options.log ?? (() => {});
+  const configuredRemoteDir = (options.remoteDir ?? DEFAULT_REMOTE_DIR).trim();
+  if (!configuredRemoteDir || /[\r\n\0]/.test(configuredRemoteDir)) {
+    throw new InputError(`远端工作目录不合法：${JSON.stringify(configuredRemoteDir)}`);
+  }
+  const tailIntervalMs = options.tailIntervalMs ?? TAIL_INTERVAL_MS;
+
+  let resolvedRootPromise: Promise<string> | null = null;
+  async function remoteRoot(): Promise<string> {
+    if (resolvedRootPromise) return resolvedRootPromise;
+    resolvedRootPromise = (async () => {
+      if (configuredRemoteDir === '~' || configuredRemoteDir.startsWith('~/')) {
+        const res = await transport.exec('printf "%s" "$HOME"\n', { timeoutMs: 20_000 });
+        if (res.code !== 0) {
+          resolvedRootPromise = null;
+          throw new Error(`无法解析远端 $HOME：${res.stderr.toString('utf8').trim() || `exit ${res.code}`}`);
+        }
+        const home = res.stdout.toString('utf8').trim().replace(/\/+$/, '');
+        if (!home.startsWith('/')) {
+          resolvedRootPromise = null;
+          throw new Error(`远端 $HOME 不是绝对路径：${home}`);
+        }
+        return configuredRemoteDir === '~'
+          ? home
+          : `${home}/${configuredRemoteDir.slice(2).replace(/^\/+/, '').replace(/\/+$/, '')}`;
+      }
+      return configuredRemoteDir.replace(/\/+$/, '');
+    })();
+    return resolvedRootPromise;
+  }
+
+  const tailers = new Map<string, ActiveTailer>();
+  let closed = false;
+
+  const remoteCommandRun: CommandRun = async (argv, timeoutMs, env, signal): Promise<CommandAnswer> => {
+    const cmd = argv[0];
+    if (!cmd) return { stdout: '', stderr: '', code: null, failure: '空命令' };
+    const envLines: string[] = [];
+    if (env) {
+      for (const [k, v] of Object.entries(env)) {
+        if (!validateEnvKey(k)) continue;
+        envLines.push(`export ${k}=${shQuote(v)}`);
+      }
+    }
+    const quotedArgs = argv.map(shQuote).join(' ');
+    const script = [
+      'if [ -f "$HOME/.profile" ]; then . "$HOME/.profile" >/dev/null 2>&1 || true; fi',
+      'if [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc" >/dev/null 2>&1 || true; fi',
+      ...envLines,
+      `if ! command -v ${shQuote(cmd)} >/dev/null 2>&1; then exit 127; fi`,
+      `exec ${quotedArgs}`,
+      '',
+    ].join('\n');
+    try {
+      const res = await transport.exec(script, { timeoutMs, ...(signal === undefined ? {} : { signal }) });
+      if (res.code === 127) {
+        return { stdout: '', stderr: '', code: null, failure: `${cmd} 未在远端找到` };
+      }
+      return {
+        stdout: res.stdout.toString('utf8'),
+        stderr: res.stderr.toString('utf8'),
+        code: res.code,
+      };
+    } catch (error) {
+      return { stdout: '', stderr: '', code: null, failure: (error as Error).message };
+    }
+  };
+
+  // Strip local-only probes (localIdentity reads jumpbox disk; quota probes run locally).
+  const bridgeQuestions = shippedQuestions().map(({ localIdentity: _l, identityTalk: _i, quota: _q, ...rest }) => rest);
+
+  async function readRemoteRange(relativePath: string, offset: number, bytes: number, fileLimitBytes?: number): Promise<NodeRange> {
+    const clean = validateSafeRelative(relativePath);
+    const root = await remoteRoot();
+    const target = `${root}/${clean}`;
+    const start = Math.max(0, Math.floor(offset));
+    const want = Math.min(NODE_CHUNK_BYTES, Math.max(0, Math.floor(bytes)));
+    const limitCheck = fileLimitBytes === undefined ? '' : `if [ "$SZ" -gt ${Math.floor(fileLimitBytes)} ]; then printf 'TOO_LARGE\\n'; exit 0; fi`;
+    const script = [
+      'set -eu',
+      `F=${shQuote(target)}`,
+      'if [ ! -f "$F" ] || [ -L "$F" ]; then printf "MISSING\\n"; exit 0; fi',
+      'SZ=$(wc -c < "$F" | tr -d " ")',
+      'MT=$(stat -c %Y "$F" 2>/dev/null || stat -f %m "$F" 2>/dev/null || printf 0)',
+      limitCheck,
+      'printf "OK %s %s\\n" "$SZ" "$MT"',
+      `if [ ${want} -gt 0 ] && [ "$SZ" -gt ${start} ]; then`,
+      `  dd if="$F" bs=1 skip=${start} count=${want} 2>/dev/null | base64 | tr -d '\\r\\n'`,
+      '  printf "\\n"',
+      'fi',
+      '',
+    ].join('\n');
+    const res = await transport.exec(script, { timeoutMs: DEFAULT_SSH_TIMEOUT_MS });
+    if (res.code !== 0) {
+      throw new Error(`远端读取文件失败：${res.stderr.toString('utf8').trim() || `exit ${res.code}`}`);
+    }
+    const text = res.stdout.toString('utf8');
+    const newline = text.indexOf('\n');
+    const header = (newline === -1 ? text : text.slice(0, newline)).trim();
+    if (header === 'MISSING') return { base64: '', size: 0, mtime: 0 };
+    if (header === 'TOO_LARGE') throw new Error('报告超过文本查看上限');
+    const match = /^OK (\d+) (\d+)$/.exec(header);
+    if (!match) throw new Error(`远端文件返回格式异常：${header.slice(0, 80)}`);
+    const body = newline === -1 ? '' : text.slice(newline + 1).trim();
+    return {
+      base64: body,
+      size: Number(match[1]),
+      mtime: Number(match[2]),
+    };
+  }
+
+  async function remoteRunState(box: RunBox): Promise<NodeState> {
+    const root = await remoteRoot();
+    const runDir = `${root}/${box.relative}`;
+    const script = [
+      'set -u',
+      `R=${shQuote(runDir)}`,
+      'STARTED=0; [ -d "$R/started" ] && STARTED=1',
+      'EXIT=""; [ -f "$R/exit" ] && EXIT=$(tr -d " \\r\\n" < "$R/exit")',
+      'LEFT=""; [ -f "$R/left" ] && LEFT=$(tr -d " \\r\\n" < "$R/left")',
+      'PID=""; [ -f "$R/worker-pid" ] && PID=$(tr -d " \\r\\n" < "$R/worker-pid")',
+      'ALIVE=0',
+      'if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then ALIVE=1; fi',
+      'NOT_STARTED=""',
+      'if [ -f "$R/not-started" ]; then NOT_STARTED=$(base64 < "$R/not-started" | tr -d "\\r\\n"); fi',
+      'printf "%s\\t%s\\t%s\\t%s\\t%s\\n" "$STARTED" "$ALIVE" "$EXIT" "$LEFT" "$NOT_STARTED"',
+      '',
+    ].join('\n');
+    const res = await transport.exec(script, { timeoutMs: 30_000 });
+    if (res.code !== 0) {
+      return {
+        started: true,
+        launcher_alive: false,
+        pid_alive: false,
+        marked: false,
+        exit: null,
+        unknown: `无法通过 SSH 查询远端状态：${res.stderr.toString('utf8').trim() || `exit ${res.code}`}`,
+      };
+    }
+    const line = res.stdout.toString('utf8').trim();
+    const [startedStr, aliveStr, exitStr, leftStr, notStartedB64] = line.split('\t');
+    const started = startedStr === '1';
+    if (!started) {
+      return { started: false, launcher_alive: false, pid_alive: false, marked: false, exit: null, unknown: null };
+    }
+    const exit = exitStr && /^-?\d+$/.test(exitStr) ? Number(exitStr) : null;
+    const pidAlive = aliveStr === '1';
+    const settled = exit !== null && leftStr === 'none' && !pidAlive;
+    const notStarted = notStartedB64 ? Buffer.from(notStartedB64, 'base64').toString('utf8').trim() : '';
+    return {
+      started: true,
+      launcher_alive: false,
+      pid_alive: settled ? false : pidAlive,
+      marked: false,
+      exit,
+      unknown: null,
+      ...(notStarted ? { not_started: notStarted } : {}),
+    };
+  }
+
+  function startCaptureTailer(box: RunBox, capture: NonNullable<Awaited<ReturnType<NodeBridgeStartContext['openCapture']>>>): ActiveTailer {
+    let stdoutOffset = 0;
+    let stderrOffset = 0;
+    let finished = false;
+    let stopped = false;
+    let finishing: Promise<void> | null = null;
+
+    async function drainStream(stream: 'stdout' | 'stderr', fileName: string): Promise<void> {
+      for (;;) {
+        const currentOffset = stream === 'stdout' ? stdoutOffset : stderrOffset;
+        const range = await readRemoteRange(`${box.relative}/${fileName}`, currentOffset, NODE_CHUNK_BYTES);
+        if (!range.base64) break;
+        const buf = Buffer.from(range.base64, 'base64');
+        if (buf.length === 0) break;
+        capture.feed(stream, buf);
+        if (stream === 'stdout') stdoutOffset += buf.length;
+        else stderrOffset += buf.length;
+        if (currentOffset + buf.length >= range.size) break;
+      }
+    }
+
+    async function drainAndFinish(exitCode: number | null, problem?: string): Promise<void> {
+      if (finishing) return finishing;
+      finishing = (async () => {
+        try {
+          if (!problem) {
+            await drainStream('stdout', 'stdout.ndjson').catch(() => {});
+            await drainStream('stderr', 'stderr.log').catch(() => {});
+          }
+          await capture.finish(exitCode, problem);
+        } catch (error) {
+          log(`桥接采集封存失败（${box.runId}）：${(error as Error).message}`);
+        } finally {
+          finished = true;
+          tailers.delete(box.relative);
+        }
+      })();
+      return finishing;
+    }
+
+    const done = (async () => {
+      while (!finished && !stopped && !closed) {
+        await sleep(tailIntervalMs);
+        if (finished || stopped || closed) break;
+        try {
+          await drainStream('stdout', 'stdout.ndjson');
+          await drainStream('stderr', 'stderr.log');
+          const st = await remoteRunState(box);
+          if (st.exit !== null && !st.pid_alive && !st.launcher_alive) {
+            await drainAndFinish(st.exit);
+            return;
+          }
+        } catch (error) {
+          log(`桥接采集轮询异常（${box.runId}）：${(error as Error).message}`);
+        }
+      }
+      if (!finished) {
+        await drainAndFinish(null, '桥接客户端停止，采集未完成');
+      }
+    })();
+
+    const handle: ActiveTailer = {
+      drainAndFinish,
+      stop: () => { stopped = true; },
+      done,
+    };
+    tailers.set(box.relative, handle);
+    return handle;
+  }
+
+  return {
+    async probe(): Promise<NodeExecutorReport> {
+      return probeExecutors({
+        questions: bridgeQuestions,
+        env: {},
+        run: remoteCommandRun,
+      });
+    },
+
+    async onPrepared(box: RunBox, files: NodeFileHash[]): Promise<void> {
+      const root = await remoteRoot();
+      const remoteRunDir = `${root}/${box.relative}`;
+      const lines: string[] = [
+        'set -euo pipefail',
+        `R=${shQuote(remoteRunDir)}`,
+        'TMP="$R/snapshot.incoming.$$"',
+        'rm -rf "$TMP"',
+        'mkdir -p "$TMP"',
+      ];
+      for (let i = 0; i < files.length; i += 1) {
+        const file = files[i]!;
+        const rel = validateSafeRelative(file.path);
+        const localPath = join(box.runDir, 'snapshot', ...rel.split('/'));
+        const contentB64 = readFileSync(localPath).toString('base64');
+        const marker = `TYCHO_SNAP_${i}_EOF`;
+        const parent = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
+        if (parent) lines.push(`mkdir -p "$TMP/"${shQuote(parent)}`);
+        lines.push(`base64 -d <<'${marker}' > "$TMP/"${shQuote(rel)}`);
+        lines.push(contentB64);
+        lines.push(marker);
+      }
+      lines.push('rm -rf "$R/snapshot"');
+      lines.push('mv "$TMP" "$R/snapshot"');
+      lines.push('');
+      const res = await transport.exec(lines.join('\n'), { timeoutMs: DEFAULT_SSH_TIMEOUT_MS });
+      if (res.code !== 0) {
+        throw new Error(`同步快照到远端失败：${res.stderr.toString('utf8').trim() || `exit ${res.code}`}`);
+      }
+    },
+
+    async start(ctx: NodeBridgeStartContext): Promise<NodeStartResult> {
+      const { box, command } = ctx;
+      const wrongWay = wayProblem(command.credential);
+      if (wrongWay !== undefined) {
+        return { code: 2, confirmed: false, pid: null, started_at: null, error: wrongWay };
+      }
+      const root = await remoteRoot();
+      const remoteTaskDir = `${root}/tasks/${box.taskId}`;
+      const remoteRunDir = `${root}/${box.relative}`;
+      const remoteSnapshotDir = `${remoteRunDir}/snapshot`;
+      const remoteArtifactsDir = `${remoteRunDir}/artifacts`;
+
+      const capture = await ctx.openCapture();
+      const argv = substitutePlaces(command.argv, { materials: remoteSnapshotDir, artifacts: remoteArtifactsDir });
+      if (argv.length === 0) {
+        await capture?.finish(null, '空启动命令');
+        return { code: 2, confirmed: false, pid: null, started_at: null, error: '启动命令为空' };
+      }
+
+      const source = readLocalSnapshotJson<SnapshotSource>(box, 'source.json');
+      const readOnly = isReadOnlySnapshot(box);
+      const envEntries: Record<string, string> = {
+        ...command.env,
+        GIT_TERMINAL_PROMPT: '0',
+        GCM_INTERACTIVE: 'never',
+        SSH_ASKPASS_REQUIRE: 'never',
+        TYCHO_RUN: box.runId,
+      };
+      if (command.credential !== null && ctx.credential !== undefined) {
+        envEntries[command.credential.variable] = ctx.credential;
+      }
+      if (ctx.materials !== null) {
+        envEntries[JOIN_MATERIALS_ENV] = ctx.materials.join(' ');
+        envEntries[HOST_URL_ENV] = ctx.hostOrigin;
+      }
+      if (ctx.githubToken) {
+        envEntries.GH_TOKEN = ctx.githubToken;
+        envEntries.GITHUB_TOKEN = ctx.githubToken;
+      }
+
+      // Build remote CWD preparation steps from snapshot/source.json
+      const cwdPrep: string[] = [];
+      if (source?.kind === 'folder') {
+        cwdPrep.push(`CWD=${shQuote(source.path)}`);
+        cwdPrep.push('if [ ! -d "$CWD" ]; then printf "NOT_STARTED 远端文件夹不存在：%s\\n" "$CWD"; exit 2; fi');
+      } else if (source?.kind === 'repo') {
+        const repoUrl = source.url;
+        const bindingKey = source.binding_key && /^[A-Za-z0-9._-]+$/.test(source.binding_key) ? source.binding_key : 'repo';
+        const repoDir = readOnly ? `${remoteRunDir}/repo` : `${remoteTaskDir}/${bindingKey}`;
+        cwdPrep.push(`CWD=${shQuote(repoDir)}`);
+        if (readOnly) {
+          cwdPrep.push('rm -rf "$CWD"');
+          cwdPrep.push(`if ! git clone --quiet ${shQuote(repoUrl)} "$CWD" >>"$R/repo.log" 2>&1; then printf "NOT_STARTED 远端克隆仓库失败\\n"; exit 2; fi`);
+          if (source.commit) {
+            cwdPrep.push(`git -C "$CWD" checkout --quiet ${shQuote(source.commit)} >>"$R/repo.log" 2>&1 || { printf "NOT_STARTED 远端签出提交失败\\n"; exit 2; }`);
+          }
+          cwdPrep.push('git -C "$CWD" remote remove origin >/dev/null 2>&1 || true');
+        } else {
+          cwdPrep.push('if [ ! -d "$CWD/.git" ]; then');
+          cwdPrep.push(`  if ! git clone --quiet ${shQuote(repoUrl)} "$CWD" >>"$R/repo.log" 2>&1; then printf "NOT_STARTED 远端克隆仓库失败\\n"; exit 2; fi`);
+          if (source.branch) {
+            cwdPrep.push(`  git -C "$CWD" checkout --quiet ${shQuote(source.branch)} >>"$R/repo.log" 2>&1 || true`);
+          }
+          if (source.commit) {
+            cwdPrep.push(`  git -C "$CWD" checkout --quiet ${shQuote(source.commit)} >>"$R/repo.log" 2>&1 || true`);
+          }
+          cwdPrep.push('fi');
+        }
+      } else {
+        cwdPrep.push(`CWD=${shQuote(remoteTaskDir)}`);
+        cwdPrep.push('mkdir -p "$CWD"');
+      }
+
+      const envExports = Object.entries(envEntries)
+        .filter(([key]) => validateEnvKey(key))
+        .map(([key, val]) => `export ${key}=${shQuote(val)}`);
+
+      // Ephemeral remote runner script: chmod 600, immediately unlinks itself on start so
+      // no secret ever lingers on disk, executes the worker, and atomically records exit + left.
+      const runnerScript = [
+        '#!/usr/bin/env bash',
+        'rm -f "$0"',
+        'if [ -f "$HOME/.profile" ]; then . "$HOME/.profile" >/dev/null 2>&1 || true; fi',
+        'if [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc" >/dev/null 2>&1 || true; fi',
+        ...envExports,
+        'cd "$TYCHO_BRIDGE_CWD"',
+        'unset TYCHO_BRIDGE_CWD',
+        'set +e',
+        `${argv.map(shQuote).join(' ')} >>${shQuote(`${remoteRunDir}/stdout.ndjson`)} 2>>${shQuote(`${remoteRunDir}/stderr.log`)}`,
+        'EC=$?',
+        `printf 'none\\n' > ${shQuote(`${remoteRunDir}/left.tmp`)} && mv ${shQuote(`${remoteRunDir}/left.tmp`)} ${shQuote(`${remoteRunDir}/left`)}`,
+        `printf '%s\\n' "$EC" > ${shQuote(`${remoteRunDir}/exit.tmp`)} && mv ${shQuote(`${remoteRunDir}/exit.tmp`)} ${shQuote(`${remoteRunDir}/exit`)}`,
+        'exit "$EC"',
+        '',
+      ].join('\n');
+
+      const runnerB64 = Buffer.from(runnerScript, 'utf8').toString('base64');
+      const launchScript = [
+        'set -eu',
+        `R=${shQuote(remoteRunDir)}`,
+        `T=${shQuote(remoteTaskDir)}`,
+        'mkdir -p "$R" "$T/rounds"',
+        'if ! mkdir "$R/started" 2>/dev/null; then printf "GATE_TAKEN\\n"; exit 3; fi',
+        `printf '' > "$T/rounds/${command.round}"`,
+        'mkdir -p "$R/artifacts"',
+        ...cwdPrep,
+        'RUNNER="$R/.runner.$$.sh"',
+        'umask 077',
+        `base64 -d <<'TYCHO_RUNNER_EOF' > "$RUNNER"`,
+        runnerB64,
+        'TYCHO_RUNNER_EOF',
+        'chmod 700 "$RUNNER"',
+        'export TYCHO_BRIDGE_CWD="$CWD"',
+        'if command -v setsid >/dev/null 2>&1; then',
+        '  nohup setsid bash "$RUNNER" </dev/null >/dev/null 2>&1 &',
+        'else',
+        '  nohup bash "$RUNNER" </dev/null >/dev/null 2>&1 &',
+        'fi',
+        'WPID=$!',
+        'printf "%s\\n" "$WPID" > "$R/worker-pid"',
+        'NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || printf "")',
+        'printf "STARTED %s %s\\n" "$WPID" "$NOW"',
+        '',
+      ].join('\n');
+
+      let res: SshExecResult;
+      try {
+        res = await transport.exec(launchScript, { timeoutMs: GIT_PREP_TIMEOUT_MS });
+      } catch (error) {
+        await capture?.finish(null, `远端启动失败：${(error as Error).message}`);
+        return { code: 2, confirmed: false, pid: null, started_at: null, error: (error as Error).message };
+      }
+
+      const out = res.stdout.toString('utf8').trim();
+      if (res.code === 3 || out === 'GATE_TAKEN') {
+        await capture?.finish(null, '该轮次已启动');
+        return { code: 3, confirmed: false, pid: null, started_at: null };
+      }
+      if (out.startsWith('NOT_STARTED ')) {
+        const reason = out.slice('NOT_STARTED '.length).trim();
+        await capture?.finish(null, reason);
+        return { code: 2, confirmed: false, pid: null, started_at: null, error: reason };
+      }
+      const match = /^STARTED (\d+)(?: (\S+))?$/.exec(out.split('\n').pop()?.trim() ?? '');
+      if (res.code !== 0 || !match) {
+        const detail = res.stderr.toString('utf8').trim() || out || `exit ${res.code}`;
+        await capture?.finish(null, `远端启动失败：${detail}`);
+        return { code: 2, confirmed: false, pid: null, started_at: null, error: detail };
+      }
+      const pid = Number(match[1]);
+      const startedAt = match[2] ?? new Date().toISOString();
+      if (capture) {
+        startCaptureTailer(box, capture);
+      }
+      return { code: 0, confirmed: true, pid, started_at: startedAt };
+    },
+
+    async stop(box: RunBox): Promise<NodeStopResult> {
+      const root = await remoteRoot();
+      const runDir = `${root}/${box.relative}`;
+      const script = [
+        'set -u',
+        `R=${shQuote(runDir)}`,
+        'mkdir -p "$R"',
+        'printf "" > "$R/stop"',
+        'if [ -f "$R/worker-pid" ]; then',
+        '  PID=$(tr -d " \\r\\n" < "$R/worker-pid")',
+        '  if [ -n "$PID" ]; then',
+        '    kill -TERM -"$PID" 2>/dev/null || kill -TERM "$PID" 2>/dev/null || true',
+        '    for _ in 1 2 3 4 5 6 7 8 9 10; do',
+        '      kill -0 "$PID" 2>/dev/null || break',
+        '      sleep 0.3',
+        '    done',
+        '    if kill -0 "$PID" 2>/dev/null; then',
+        '      kill -KILL -"$PID" 2>/dev/null || kill -KILL "$PID" 2>/dev/null || true',
+        '      sleep 0.2',
+        '    fi',
+        '  fi',
+        'fi',
+        'ALIVE=0',
+        'if [ -f "$R/worker-pid" ]; then',
+        '  PID=$(tr -d " \\r\\n" < "$R/worker-pid")',
+        '  [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null && ALIVE=1',
+        'fi',
+        'if [ "$ALIVE" = "0" ] && [ ! -f "$R/exit" ]; then',
+        '  printf "none\\n" > "$R/left"',
+        '  printf "137\\n" > "$R/exit"',
+        'fi',
+        'printf "%s\\n" "$ALIVE"',
+        '',
+      ].join('\n');
+      try {
+        const res = await transport.exec(script, { timeoutMs: STOP_WAIT_MS + 10_000 });
+        if (res.code !== 0) {
+          return { alive: null, unknown: `停止远端进程失败：${res.stderr.toString('utf8').trim() || `exit ${res.code}`}` };
+        }
+        const alive = res.stdout.toString('utf8').trim() === '1';
+        if (!alive) {
+          const active = tailers.get(box.relative);
+          if (active) await active.drainAndFinish(137);
+        }
+        return { alive };
+      } catch (error) {
+        return { alive: null, unknown: (error as Error).message };
+      }
+    },
+
+    async state(box: RunBox): Promise<NodeState> {
+      const st = await remoteRunState(box);
+      const active = tailers.get(box.relative);
+      if (active && st.exit !== null && !st.pid_alive && !st.launcher_alive) {
+        await active.drainAndFinish(st.exit);
+      }
+      return st;
+    },
+
+    async aliveRuns(): Promise<{ task_id: string; run_id: string; alive: boolean | null }[]> {
+      const root = await remoteRoot();
+      const script = [
+        'set -u',
+        `TASKS=${shQuote(`${root}/tasks`)}`,
+        '[ -d "$TASKS" ] || exit 0',
+        'for TDIR in "$TASKS"/*; do',
+        '  [ -d "$TDIR/runs" ] || continue',
+        '  TID=$(basename "$TDIR")',
+        '  for RDIR in "$TDIR/runs"/*; do',
+        '    [ -d "$RDIR/started" ] || continue',
+        '    RID=$(basename "$RDIR")',
+        '    ALIVE=0',
+        '    if [ -f "$RDIR/exit" ] && [ -f "$RDIR/left" ] && [ "$(tr -d " \\r\\n" < "$RDIR/left")" = "none" ]; then',
+        '      ALIVE=0',
+        '    elif [ -f "$RDIR/worker-pid" ]; then',
+        '      PID=$(tr -d " \\r\\n" < "$RDIR/worker-pid")',
+        '      [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null && ALIVE=1',
+        '    fi',
+        '    printf "%s\\t%s\\t%s\\n" "$TID" "$RID" "$ALIVE"',
+        '  done',
+        'done',
+        '',
+      ].join('\n');
+      const res = await transport.exec(script, { timeoutMs: 30_000 });
+      if (res.code !== 0) {
+        throw new Error(`远端清点运行中轮次失败：${res.stderr.toString('utf8').trim() || `exit ${res.code}`}`);
+      }
+      const runs: { task_id: string; run_id: string; alive: boolean | null }[] = [];
+      for (const line of res.stdout.toString('utf8').split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        const [taskId, runId, aliveStr] = line.split('\t');
+        if (!taskId || !runId) continue;
+        const rel = `tasks/${taskId}/runs/${runId}`;
+        // Keep reporting alive until local capture tailer has finished sealing the result.
+        const stillSealing = tailers.has(rel);
+        runs.push({ task_id: taskId, run_id: runId, alive: aliveStr === '1' || stillSealing });
+      }
+      return runs;
+    },
+
+    async artifacts(box: RunBox): Promise<NodeArtifact[]> {
+      const root = await remoteRoot();
+      const dir = `${root}/${box.relative}/artifacts`;
+      const script = [
+        'set -u',
+        `D=${shQuote(dir)}`,
+        '[ -d "$D" ] || exit 0',
+        'for F in "$D"/*; do',
+        '  [ -f "$F" ] && [ ! -L "$F" ] || continue',
+        '  NAME=$(basename "$F")',
+        '  BYTES=$(wc -c < "$F" | tr -d " ")',
+        '  HASH=$(sha256sum "$F" 2>/dev/null | awk "{print \\$1}" || shasum -a 256 "$F" | awk "{print \\$1}")',
+        '  printf "%s\\t%s\\t%s\\n" "$NAME" "$HASH" "$BYTES"',
+        'done',
+        '',
+      ].join('\n');
+      const res = await transport.exec(script, { timeoutMs: 30_000 });
+      if (res.code !== 0) {
+        throw new Error(`列举远端产物失败：${res.stderr.toString('utf8').trim() || `exit ${res.code}`}`);
+      }
+      const found: NodeArtifact[] = [];
+      for (const line of res.stdout.toString('utf8').split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        const [name, sha256, bytesStr] = line.split('\t');
+        if (!name || !sha256) continue;
+        found.push({ name, sha256, bytes: Number(bytesStr ?? 0) });
+      }
+      return found;
+    },
+
+    async readOutput(command, requireLimit = false): Promise<NodeRange> {
+      if (requireLimit || command.file_limit_bytes !== undefined) {
+        if (!Number.isSafeInteger(command.file_limit_bytes) || command.file_limit_bytes! < 0) {
+          throw new Error('文件大小上限不合法');
+        }
+      }
+      return readRemoteRange(command.path, command.offset, command.bytes, command.file_limit_bytes);
+    },
+
+    async dropRun(box: RunBox): Promise<void> {
+      const st = await remoteRunState(box);
+      if (st.pid_alive || st.launcher_alive) throw new Error(`这一轮还有远端进程，不能清理：${box.runId}`);
+      const root = await remoteRoot();
+      const target = `${root}/${box.relative}/snapshot`;
+      await transport.exec(`rm -rf ${shQuote(target)}\n`, { timeoutMs: 20_000 });
+    },
+
+    async dropTaskCode(taskDir: string): Promise<void> {
+      const rel = taskDirRelative(taskDir);
+      const root = await remoteRoot();
+      const target = `${root}/${rel}`;
+      const script = [
+        'set -u',
+        `T=${shQuote(target)}`,
+        '[ -d "$T" ] || exit 0',
+        'for ENTRY in "$T"/*; do',
+        '  [ -d "$ENTRY" ] || continue',
+        '  B=$(basename "$ENTRY")',
+        '  [ "$B" = "runs" ] || [ "$B" = "rounds" ] && continue',
+        '  rm -rf "$ENTRY"',
+        'done',
+        '',
+      ].join('\n');
+      await transport.exec(script, { timeoutMs: 30_000 });
+    },
+
+    async close(): Promise<void> {
+      closed = true;
+      const pending: Promise<void>[] = [];
+      for (const tailer of tailers.values()) {
+        tailer.stop();
+        pending.push(tailer.done);
+      }
+      await Promise.allSettled(pending);
+    },
+  };
+}

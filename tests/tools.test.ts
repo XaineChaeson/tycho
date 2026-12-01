@@ -192,6 +192,7 @@ test('the list is the orchestration tools and nothing that controls the service'
       'block_task_contract',
       'clarify_task_contract',
       'conclude_thread',
+      'confirm_machine_destroyed',
       'continue_task',
       'create_task',
       'create_task_contract',
@@ -217,6 +218,7 @@ test('the list is the orchestration tools and nothing that controls the service'
       'list_logins',
       'list_machines',
       'list_open_requests',
+      'list_pools',
       'list_project_files',
       'list_project_refs',
       'list_roles',
@@ -238,6 +240,7 @@ test('the list is the orchestration tools and nothing that controls the service'
       'reply_to_inbound_source',
       'report_to_project_router',
       'resume_task',
+      'retire_pool_node',
       'rework_task',
       'route_to_lead',
       'schedule_wake',
@@ -784,7 +787,7 @@ test('an override the Router makes allows an optional reason; the tier it gives 
 test('list_roles reads the roles, list_tasks and get_task say a Task’s role, its tier and where that came from, and no tool changes a role', async (t) => {
   const { f, call, taskArgs, tools } = setup(t);
   const roles = JSON.parse((await call('list_roles')).text) as { id: string; name: string; default_tier: string; permission: string; deliverable: string; needs_review: boolean }[];
-  assert.deepEqual(roles.map(({ id }) => id), ['implement', 'review', 'analyse', 'verify', 'orchestrate']);
+  assert.deepEqual(roles.map(({ id }) => id), ['implement', 'review', 'analyse', 'verify']);
   assert.deepEqual(roles[1], { ...roles[1], name: '审阅', default_tier: '决策档（decide）', permission: '只读', deliverable: '结论', needs_review: false });
   assert.equal(READ_ONLY_ROUND_TEXT, '只读职能不改代码仓');
   assert.equal(roles[3]!.permission, '可写');

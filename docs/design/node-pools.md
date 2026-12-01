@@ -1,0 +1,124 @@
+# 算力池（Node Pools）与可插拔传输层终态设计
+
+读者：主人与实现者。状态：**已确认，按阶段落地**（账本版本 57 → 58，节点协议保持第 7 版向后兼容）。
+
+## 1. 背景与第一性原理
+
+Tycho 既服务长期在线的固定机器（工作站、笔记本、常驻服务器），也服务高频动态启停的弹性算力（容器、云 VM、HPC/研究集群实例、CI Runner）以及无出网能力的内网隔离主机。
+
+此前仅存在两种接入方式：
+1. **常驻机器**：手工 6 位码放行，每台机器的本地执行器都会在全局账号页生成独立 `machine_login`，任务按固定 `machine_id` 绑定；
+2. **单任务派生机器**（[nodes.md §1.3](nodes.md)）：绑死单个 `task_id`，禁止使用机器本地登录，且单任务一结束即强制退役。
+
+在动态弹性算力与离线内网场景下，旧模型暴露出 4 个结构性问题：
+- **委派变形**：缺乏池化调度与确定性远端传输，导致总控/分管把大量研发工作包裹在跳板机 `orchestrate` 角色里充当 LLM SSH 保姆，使 `implement`/`analyse`/`review`/`verify` 职能与审阅闭环架空。
+- **风暴与污染**：动态实例频繁启停会引发 6 位码放行风暴、`machine_login` 野生账号爆炸、机器页离线僵尸堆积。
+- **副作用冲突**：节点默认写 `~/.tycho` 与宿主的 `~/.claude`/`~/.codex`/`~/.agents`，多实例共享家目录或宿主机已有 dotfiles 时会互相覆盖。
+- **职责越界风险**：不同用户对“热机复用 vs 跑完即毁”的习惯截然不同，Host 绝不应硬编码固定回收定时器替主人或负责人拍板杀机。
+
+### 设计铁律（奥卡姆剃刀）
+1. **内核零基础设施耦合**：Tycho 内核绝不出现任何特定集群、云厂商、容器编排、共享文件系统（NFS）或外部脚手架的假设与代码。
+2. **机制与策略彻底分离（Mechanism vs Policy）**：
+   - **Tycho 内核只提供最小完备的原子原语、客观事实观测与安全护栏**；
+   - **何时扩容、复用热机还是新建、何时回收**完全交由**主人 / 负责人 + 项目规范知识（Knowledge）**自治，Host **绝不内置默认硬回收计时器**。
+3. **不新增多余概念，优先复用既有抽象**：复用既有 `machine` 生命周期列、既有节点协议第 7 版（纯增可选字段）、既有 `Fix.prefer` 软亲和机制，以及客户端侧传输抽象实现确定性 SSH Bridge（Host 仍零 SSH 私钥、零出站 SSH）。
+
+---
+
+## 2. 核心原语
+
+### 2.1 一等公民 `NodePool`（算力池）
+`node_pool` 是一个具名的算力治理单元：
+- **`id` / `name` / `description`**：池标识（slug `^[a-z0-9][a-z0-9._-]{0,63}$`）与可读名称。
+- **`project_ids_json`**：允许使用该池的项目白名单；`NULL` 表示全部项目可用。
+- **`max_nodes`**：可选的在线节点上限；**默认 `NULL`（不限）**，由主人按自身资源自由决定，绝不硬编码死上限。
+- **`token_hash` / `token_prefix` / `token_expires_at`**：可轮换、可随时吊销的池级接入凭据（SHA-256 存账本，明文仅签发/轮换时展示一次）。凭池凭据加入的节点免 6 位码放行，彻底消除人工审批风暴。
+- **`trust_local_executors_json` + `tier_defaults_json`**：默认关闭（仅允许 Host 托管账号）。主人显式开启后，该池合成**每个受信任执行器仅 1 条稳定逻辑登录**（`pool:<pool_id>:<executor>`，档位取 `tier_defaults_json` 或适配器默认档位）：
+  - 临时池节点报告本地执行器已登录时，**不写入 `machine_login` 表**，彻底杜绝账号页膨胀；
+  - 执行时 `credential: null`，完全使用节点本地已登录凭据，内部网关/本地密钥零出节点；
+  - 用量页按 `pool:<pool_id>:<executor>` 聚合统计，不再碎片化成几十条已注销节点账号。
+
+### 2.2 `machine` 池成员元数据（仅新增 5 个可空列）
+对现有 `machine` 表纯增 5 个可空列（已有常驻机器全为 `NULL`，零侵入）：
+- `pool_id`：所属 `node_pool.id`。
+- `labels_json`：节点自报的能力标签数组（归一化小写，如 `["linux", "gpu", "a100"]`）。
+- `external_id`：节点自报的不透明外部标识（如云主机 ID、容器名、SSH 目标地址），Tycho 原样保存并在查询/退役时透传，**绝不解析**。
+- `transport`：`NULL` / `'direct'`（直连节点）或 `'ssh_bridge'`（节点侧确定性 SSH 桥接虚拟节点）。
+- `bridge_host`：`ssh_bridge` 模式下用于展示的宿主跳板机或目标说明。
+
+### 2.3 池化调度与软亲和（`task` + `project_lead`）
+对 `task` 纯增 3 个可空列、对 `project_lead` 纯增 1 个可空列：
+- `task.pool_id`：目标算力池（与硬绑定 `machine_id` 正交；若分管负责人设了 `default_pool_id` 且任务未指定 `machine_id`/`pool_id`，自动继承）。
+- `task.target_labels_json`：要求目标节点必须具备的标签子集。
+- `task.prefer_machine_id`：软亲和提示——若该节点在线且满足条件则优先派往（复用热机缓存），若已离线或忙碌则无缝回退到池内其他健康节点，绝不卡死任务。
+
+调度规则：
+1. 若任务指定 `pool_id`，候选机器限定为 `machine.pool_id === task.pool_id`、未排空、未注销、且包含全部 `target_labels` 的在线节点；
+2. 若该池对当前项目未授权，任务停止并给出清晰原因；
+3. 若任务使用池本地登录 `pool:<pool_id>:<executor>`，候选机器进一步限定为该池中报告 `ownLoginHere(executor)` 的节点，且凭据通道不下发外部令牌（`credential: null`）；
+4. 池节点**默认不走单任务自动退役**：`retireEphemeral()` 仅自动退役传统 `invite_id != null` 的单任务派生机，属于 `pool_id != null` 的节点**绝不由 Host 自动定时杀死**。
+
+---
+
+## 3. 节点零副作用 CLI 选项（不假设存储拓扑）
+
+对 `tycho node join` / `tycho node run` 补充通用、正交的标准参数：
+- `--pool <pool-id>`：加入指定算力池。
+- `--token-fd <n>`：从文件描述符读取池接入凭据（如 `0` 表示 stdin，严禁明文出现在命令行参数和进程列表）。
+- `--ephemeral`：声明为临时池节点（退出后归档不占常驻列表，且默认 `--home-projection=none`）。
+- `--one-shot`：完全可选、默认关闭的客户端开关——跑完 1 轮后客户端主动 `leave` 并以 0 退出（供 CI/按次计费场景自行选用）。
+- `--labels <a,b,c>`：逗号分隔的能力标签。
+- `--external-id <opaque>`：不透明外部标识。
+- `--data-dir <path>`：覆盖节点数据目录（身份、锁、运行元信息不再强制写 `~/.tycho`）。
+- `--workdir-root <path>`：可选的任务工作目录与代码签出根路径（默认同 `--data-dir`）；放本地盘、共享盘还是临时盘完全由运维者决定。
+- `--home-projection <manage|none>`：常驻节点默认 `manage`，`--ephemeral` 节点默认 `none`。`none` 模式下绝不改写宿主的 `~/.claude`、`~/.codex`、`~/.agents` 全局入口与本地技能目录镜像，所有知识与技能仅随当轮 `snapshot/` 隔离交付。
+
+---
+
+## 4. 传输模式 2：节点侧确定性 SSH Bridge（`tycho node bridge`）
+
+面向目标执行机**完全无出网能力**、仅能经由某台有出网能力的跳板机/工作站通过 SSH 访问的通用场景：
+
+```bash
+tycho node bridge --to <主机地址> --pool <pool-id> --ssh <user@host[:port]> \
+  [--ssh-key <私钥路径>] [--remote-dir <远端工作目录>] \
+  [--labels <a,b>] [--name <名字>] [--ephemeral] [--token-fd 0]
+```
+
+**极简架构实现**：
+- `tycho node bridge` 是运行在跳板机上的一个标准节点客户端，直接复用现有 `node/client.ts` 与第 7 版节点协议，以 `transport: 'ssh_bridge'`、`external_id: '<user@host:port>'` 注册进目标 `NodePool`。
+- Host 侧、调度器、任务页、日志流与用量统计**零特殊分支**，Host 仍不接触任何 SSH 私钥、不主动发起出站 SSH。
+- 跳板机侧 `node/ssh-bridge.ts` 用纯确定性 TypeScript 代码（**0 LLM Token**）通过系统 `ssh`（`BatchMode=yes`、stdin 传脚本避免 shell 引号注入）与 `tar` 流实现全部闭集节点命令：`probe`、`prepare`（同步 snapshot）、`start`（远端 detached 启动与进程组看管）、`state`、`stop`、`read_output` / `read_file` / `artifacts`、`drop_run`、`retire`。
+
+---
+
+## 5. 治理观测与安全退池（交回负责人与主人）
+
+1. **客观事实暴露（`list_pools` 工具 + 增强 `list_machines` + 控制台）**：
+   - 池汇总：`online_nodes`、`idle_nodes`、`busy_nodes`、`max_nodes`、`trust_local_executors`、当前排队等待该池的任务数；
+   - 节点明细：`id`、`pool_id`、`labels`、`external_id`、`transport`、`connected`、`active_runs`、`idle_since`（最近一次空闲开始时间）、`unfinished_tasks`（最后运行在该节点上且仍处于 `waiting_person`/`paused`/`stopped`/`held` 的未收口任务列表）。
+2. **受保护的显式退池（`retire_pool_node(machine_id, reason?, force?)` + 控制台退役按钮）**：
+   - **安全闸门**：若节点存在 `active_runs > 0` 或 `unfinished_tasks.length > 0`，默认拒绝退池并返回具体任务清单，防止误删未验收/待拍板的开发进度；仅在 `force: true`（或主人二次确认）时强制排空退池；
+   - 放行后标记 `drain_at` 并向客户端下发 `retire` 指令，客户端答复后执行 `POST /api/node/leave`、清空临时令牌并退出 0；
+   - 返回 `{ machine_id, pool_id, external_id, retired: true }`，便于主人或负责人按自身规范知识继续清理外部资源，并在完成后调用 `confirm_machine_destroyed(machine_id)` 关闭“销毁未确认”提示。
+3. **退场 `orchestrate` 默认角色**：
+   - 为保持旧账本与历史任务 100% 兼容，不删除已有数据库中的 `orchestrate` 行及常量定义；
+   - 从新账本预置 `PRESET_ROLES` 中移出 `orchestrate`（设为历史兼容角色），并更新总控/分管提示词：研发、调研、审阅、验证一律直接按对应标准角色（`implement` / `analyse` / `review` / `verify`）投递到目标机器或算力池，不再通过代理协调者包壳执行。
+
+---
+
+## 6. 账本版本 57 → 58 迁移与分步落地计划
+
+- **Milestone 1（数据层 + 池管理 + 调度 + 治理工具）**：
+  - Schema `v57 → v58`（`node_pool` 表、`machine` 5 列、`task` 3 列、`project_lead` 1 列）；
+  - 池 CRUD / 凭据签发轮换 / `POST /api/node/join` 池免审接入；
+  - 池级合成登录 `pool:<pool_id>:<executor>`（零 `machine_login` 膨胀）；
+  - 调度器 `pool_id` + `target_labels` + `prefer_machine_id` 路由；
+  - 总控工具 `list_pools`、`retire_pool_node`、`confirm_machine_destroyed` 及 `create_task`/`update_task`/`create_lead`/`update_lead` 池参数；
+  - 节点 CLI `--pool` / `--token-fd` / `--ephemeral` / `--one-shot` / `--labels` / `--external-id` / `--data-dir` / `--workdir-root` / `--home-projection`。
+- **Milestone 2（节点侧确定性 SSH Bridge）**：
+  - `node/ssh-bridge.ts` 与 `tycho node bridge` 子命令 + 全流程单测（mock SSH 传输）。
+- **Milestone 3（控制台 UI + 退场 `orchestrate` 默认预设 + 验收发版）**：
+  - 机器页 Pets / Node Pools 分层视图、池创建/编辑/凭据轮换/一键复制接入命令、活跃成员观测与一键退役、历史折叠；
+  - 移出 `orchestrate` 默认预置与提示词清理；
+  - 后端单测 + 前端 Vitest + `check:i18n` + `check:hygiene` + `typecheck` + `build:console` 全绿。

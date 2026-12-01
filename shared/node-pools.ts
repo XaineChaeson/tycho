@@ -1,0 +1,88 @@
+// Node Pools (docs/design/node-pools.md): vendor-neutral compute pool identifiers,
+// labels, transport kinds, and pool-scoped logical login ids.
+import type { Tier } from '../adapters/types.ts';
+
+export const POOL_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+export const POOL_LABEL_RE = /^[a-z0-9][a-z0-9._:/-]{0,47}$/;
+export const POOL_LABELS_MAX = 24;
+export const POOL_EXTERNAL_ID_MAX = 200;
+export const POOL_NAME_MAX = 80;
+export const POOL_DESC_MAX = 400;
+
+export const NODE_TRANSPORTS = ['direct', 'ssh_bridge'] as const;
+export type NodeTransport = (typeof NODE_TRANSPORTS)[number];
+export const isNodeTransport = (value: unknown): value is NodeTransport =>
+  typeof value === 'string' && (NODE_TRANSPORTS as readonly string[]).includes(value);
+
+const POOL_LOGIN_PREFIX = 'pool:';
+
+export function poolLoginId(poolId: string, executor: string): string {
+  return `${POOL_LOGIN_PREFIX}${poolId}:${executor}`;
+}
+
+export function parsePoolLoginId(loginId: string): { poolId: string; executor: string } | null {
+  if (!loginId.startsWith(POOL_LOGIN_PREFIX)) return null;
+  const rest = loginId.slice(POOL_LOGIN_PREFIX.length);
+  const sep = rest.indexOf(':');
+  if (sep <= 0 || sep === rest.length - 1) return null;
+  const poolId = rest.slice(0, sep);
+  const executor = rest.slice(sep + 1);
+  if (!POOL_ID_RE.test(poolId) || !/^[a-z0-9._-]+$/i.test(executor)) return null;
+  return { poolId, executor };
+}
+
+export function normalizePoolId(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+export function normalizeLabels(raw: readonly string[] | null | undefined): string[] {
+  if (!raw || raw.length === 0) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const clean = item.trim().toLowerCase();
+    if (!clean || seen.has(clean)) continue;
+    if (!POOL_LABEL_RE.test(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= POOL_LABELS_MAX) break;
+  }
+  return out;
+}
+
+export function normalizeExternalId(raw: string | null | undefined): string | null {
+  if (raw === undefined || raw === null) return null;
+  const clean = raw.trim();
+  if (!clean) return null;
+  if (/[\u0000-\u001f\u007f]/.test(clean)) return null;
+  return clean.slice(0, POOL_EXTERNAL_ID_MAX);
+}
+
+export function matchesLabels(nodeLabels: readonly string[] | undefined, required: readonly string[] | undefined): boolean {
+  if (!required || required.length === 0) return true;
+  if (!nodeLabels || nodeLabels.length === 0) return false;
+  const have = new Set(nodeLabels.map((label) => label.toLowerCase()));
+  return required.every((label) => have.has(label.toLowerCase()));
+}
+
+export interface NodePoolRecord {
+  id: string;
+  name: string;
+  description: string | null;
+  projectIds: string[] | null;
+  maxNodes: number | null;
+  trustLocalExecutors: string[];
+  tierDefaults: Record<string, Record<string, Tier>>;
+  tokenPrefix: string | null;
+  tokenExpiresAt: string | null;
+  hasToken: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UnfinishedTaskRef {
+  task_id: string;
+  title: string;
+  state: string;
+  project_id: string | null;
+}

@@ -1041,3 +1041,141 @@ test('master-detail fleet rail filters by status and search, switches machines b
   expect(screen.getByRole('button', { name: '选择机器 kr' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '选择机器 offline-box' })).toBeNull();
 });
+
+test('node pools tab separates pool nodes from permanent machines, issues one-time tokens, enforces force-retire gate, and confirms destruction', async () => {
+  const permanent = nodeMachine('kr', { connected: true });
+  const poolNode = {
+    ...nodeMachine('gpu-pod-1', {
+      connected: true,
+      ephemeral: true,
+      ends: {
+        material: { live: 0, live_until: null, ended_at: null, ended_why: null },
+        drain_at: null,
+        evidence_at: null,
+        left_at: null,
+        left_reason: null,
+        destroyed_at: null,
+        destroyed_by: null,
+        lost_rounds: 0,
+      },
+    }),
+    pool_id: 'gpu-pool',
+    labels: ['gpu', 'a100'],
+    external_id: 'job-42',
+    transport: 'ssh_bridge' as const,
+    bridge_host: 'jump-01',
+    active_runs: 0,
+    idle_since: '2026-12-01T10:00:00Z',
+    unfinished_tasks: [{ task_id: 't-1', title: '待验收任务', state: 'ready' }],
+  };
+  const retiredNode = {
+    ...nodeMachine('gpu-pod-0', {
+      connected: false,
+      ephemeral: true,
+      ends: {
+        material: { live: 0, live_until: null, ended_at: null, ended_why: null },
+        drain_at: '2026-12-01T08:00:00Z',
+        evidence_at: '2026-12-01T08:01:00Z',
+        left_at: '2026-12-01T08:02:00Z',
+        left_reason: 'leave' as const,
+        destroyed_at: null,
+        destroyed_by: null,
+        lost_rounds: 0,
+      },
+    }),
+    pool_id: 'gpu-pool',
+    labels: ['gpu'],
+    external_id: 'job-41',
+    transport: 'direct' as const,
+  };
+  const pool = {
+    id: 'gpu-pool',
+    name: 'GPU 算力池',
+    description: '弹性训练节点',
+    project_ids: null,
+    max_nodes: null,
+    trust_local_executors: ['claude'],
+    tier_defaults: null,
+    token_prefix: 'tycho_pool_ab',
+    token_expires_at: null,
+    has_token: true,
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+    total_nodes: 1,
+    online_nodes: 1,
+    idle_nodes: 1,
+    busy_nodes: 0,
+    queued_tasks: 2,
+  };
+
+  let machinesList = [permanent, poolNode, retiredNode];
+  let poolsList = [pool];
+  const calls: { method: string; path: string; body?: unknown }[] = [];
+
+  const { user } = open('#/machines', (call) => {
+    calls.push({ method: call.method, path: call.path, body: call.body });
+    if (call.path === '/api/accounts') return ACCOUNTS_PAGE;
+    if (call.path === '/api/projects') return { projects: [] };
+    if (call.path === '/api/machines') {
+      return { machines: machinesList, pools: poolsList, invites: [], host_machine: 'kr', public_url: 'https://tycho.example.test' };
+    }
+    if (call.method === 'POST' && call.path === '/api/pools') {
+      const next = { ...pool, id: 'cpu-pool', name: 'CPU 池', total_nodes: 0, online_nodes: 0, idle_nodes: 0, queued_tasks: 0 };
+      poolsList = [...poolsList, next];
+      return { pool: next, token: 'tycho_pool_secret_once' };
+    }
+    if (call.method === 'POST' && call.path === '/api/machines/gpu-pod-1/retire') {
+      const body = (call.body ?? {}) as { force?: boolean };
+      if (!body.force) {
+        throw refusal('安全拦截：节点 gpu-pod-1 仍有 1 个未收口任务', 409, { needs_force: true });
+      }
+      machinesList = machinesList.map((m) => (m.id === 'gpu-pod-1' ? { ...m, node: { ...m.node, ends: { ...m.node.ends!, drain_at: '2026-12-01T11:00:00Z' } } } : m));
+      return { ok: true, machine_id: 'gpu-pod-1', external_id: 'job-42', retire_sent: true };
+    }
+    if (call.method === 'POST' && call.path === '/api/machines/gpu-pod-0/destroyed') {
+      machinesList = machinesList.map((m) => (m.id === 'gpu-pod-0' ? { ...m, node: { ...m.node, ends: { ...m.node.ends!, destroyed_at: '2026-12-01T11:05:00Z' } } } : m));
+      return { ok: true, machine_id: 'gpu-pod-0', destroyed_at: '2026-12-01T11:05:00Z' };
+    }
+    return undefined;
+  });
+
+  // Permanent tab ONLY lists kr, NOT ephemeral pool pods
+  expect(await screen.findByRole('button', { name: '选择机器 kr' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '选择机器 gpu-pod-1' })).toBeNull();
+
+  // Switch to Node Pools tab and open GPU 算力池 detail (narrow default viewport opens sheet; wide shows right pane)
+  await user.click(screen.getByRole('tab', { name: /算力池/ }));
+  const poolBtn = await screen.findByRole('button', { name: '选择算力池 GPU 算力池' });
+  await user.click(poolBtn);
+  expect(await screen.findByText('gpu-pod-1')).toBeInTheDocument();
+  expect(screen.getByText('SSH 桥接')).toBeInTheDocument();
+  expect(screen.getByText('1 个未收口任务')).toBeInTheDocument();
+  expect(screen.getByText('job-42')).toBeInTheDocument();
+
+  // Safety-gated retire -> 409 opens force-retire confirm dialog -> confirm sends { force: true }
+  await user.click(screen.getByRole('button', { name: '退役' }));
+  const forceDialog = await screen.findByRole('alertdialog');
+  expect(forceDialog).toHaveTextContent('仍有 1 个未收口任务');
+  await user.click(within(forceDialog).getByRole('button', { name: '确认强制退役' }));
+  await waitFor(() => expect(calls.some((c) => c.path === '/api/machines/gpu-pod-1/retire' && (c.body as { force?: boolean })?.force === true)).toBe(true));
+
+  // Collapsed retired history reveals unconfirmed destroyed badge and confirms destruction
+  const summary = screen.getByText('已退役历史（1）');
+  await user.click(summary);
+  await user.click(await screen.findByRole('button', { name: '确认已销毁' }));
+  await waitFor(() => expect(calls.some((c) => c.path === '/api/machines/gpu-pod-0/destroyed')).toBe(true));
+
+  // Close narrow detail sheet before opening Create Pool sheet
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByText('gpu-pod-1')).toBeNull());
+
+  // Create new pool -> displays one-time token with Direct and SSH Bridge CLI commands
+  await user.click(screen.getByRole('button', { name: '新建算力池' }));
+  const sheet = await screen.findByRole('dialog', { name: '新建算力池' });
+  fireEvent.change(within(sheet).getByLabelText('池标识（pool_id）'), { target: { value: 'cpu-pool' } });
+  fireEvent.change(within(sheet).getByLabelText('显示名称'), { target: { value: 'CPU 池' } });
+  await user.click(within(sheet).getByRole('button', { name: '保存' }));
+  expect(await screen.findByText(/池令牌仅展示这一次/)).toBeInTheDocument();
+  expect(screen.getByText(/tycho node join --to https:\/\/tycho\.example\.test --pool cpu-pool/)).toBeInTheDocument();
+  expect(screen.getByText(/tycho node bridge --to https:\/\/tycho\.example\.test --pool cpu-pool/)).toBeInTheDocument();
+});
