@@ -4,7 +4,7 @@
 // the effective-context budget preview, every proposal, and how knowledge MCP clients connect.
 // An entry of the owner's own is written from any of them.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, CircleCheck, Download, FileUp, FolderSync, KeyRound, Plus, RefreshCw, Search, Server, ShieldCheck, Upload, X } from 'lucide-react';
+import { ChevronDown, CircleCheck, Download, FileUp, FolderSync, GitBranch, KeyRound, Plus, RefreshCw, Search, Server, ShieldCheck, Upload, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import {
@@ -445,7 +445,7 @@ function Clients({ clients, executors, publicUrl }: { clients: readonly Knowledg
 
   return (
     <section aria-label={t('know.access.mcpClientsAria')} className="grid gap-3">
-      <SectionTitle action={<Button type="button" size="sm" onClick={() => setIssuing(true)}><Plus />{t('know.access.issueBtn')}</Button>}>{t('know.access.mcpClientsTitle')}</SectionTitle>
+      <SectionTitle action={<Button type="button" size="sm" onClick={() => setIssuing(true)}><Plus aria-hidden="true" />{t('know.access.issueBtn')}</Button>}>{t('know.access.mcpClientsTitle')}</SectionTitle>
       <Note className="-mt-2 text-xs">{t('know.access.mcpClientsNoteBefore')}<Mono>propose_learning</Mono>{t('know.access.mcpClientsNoteAfter')}</Note>
 
       <Card className="grid gap-2 px-4 py-3 text-xs">
@@ -862,7 +862,7 @@ function LocalSkillsPanel({ machineId, skills }: { machineId: string; skills: Kn
         </div>
       </div>
       {filtered.length > 0 ? (
-        <ul className="max-h-[340px] divide-y divide-border/70 overflow-y-auto rounded-lg border border-border bg-surface/40 text-xs">
+        <ul className="max-h-[340px] divide-y divide-border/70 overflow-y-auto overscroll-contain rounded-lg border border-border bg-surface/40 text-xs">
           {filtered.map((skill) => {
             const open = expanded.has(skill.slug);
             return (
@@ -887,7 +887,7 @@ function LocalSkillsPanel({ machineId, skills }: { machineId: string; skills: Kn
                   {skill.description ? (
                     <ChevronDown
                       aria-hidden="true"
-                      className={cn('mt-0.5 size-3.5 flex-none text-faint transition-transform duration-150', open && 'rotate-180')}
+                      className={cn('mt-0.5 size-3.5 flex-none text-faint transition-transform duration-150 motion-reduce:transition-none', open && 'rotate-180')}
                     />
                   ) : null}
                 </button>
@@ -1171,7 +1171,7 @@ function DotfilesBoundaryCard() {
           <Note className="mt-0.5 text-xs">{t('know.dotfiles.desc')}</Note>
         </div>
         <Button type="button" size="sm" variant="ghost" disabled={isFetching} onClick={() => void refetch()}>
-          <RefreshCw className={cn('size-3.5', isFetching && 'animate-spin')} aria-hidden="true" />
+          <RefreshCw className={cn('size-3.5', isFetching && 'animate-spin motion-reduce:animate-none')} aria-hidden="true" />
           {t('know.dotfiles.refresh')}
         </Button>
       </div>
@@ -1313,7 +1313,7 @@ function PortableKnowledgeCard() {
               })}
             </p>
             {report.items.length > 0 ? (
-              <ul className="max-h-48 divide-y divide-border/60 overflow-y-auto">
+              <ul className="max-h-48 divide-y divide-border/60 overflow-y-auto overscroll-contain">
                 {report.items.map((item) => (
                   <li key={`${item.line}:${item.source_id}`} className="flex flex-wrap items-center gap-2 py-1">
                     <Badge tone={item.action === 'create' ? 'success' : item.action === 'skip_duplicate' ? 'plain' : 'failed'}>
@@ -1336,15 +1336,61 @@ function PortableKnowledgeCard() {
   );
 }
 
-function Access({ page }: { page: Page }) {
+const ACCESS_SECTIONS = ['sources', 'machines', 'mcp', 'portable'] as const;
+type AccessSection = (typeof ACCESS_SECTIONS)[number];
+const isAccessSection = (value: string | null): value is AccessSection =>
+  value !== null && (ACCESS_SECTIONS as readonly string[]).includes(value);
+
+function Access({ page, section }: { page: Page; section: AccessSection }) {
+  const { t } = useI18n();
+  const navItems: { id: AccessSection; label: string; icon: typeof GitBranch }[] = [
+    { id: 'sources', label: t('know.access.secSources'), icon: GitBranch },
+    { id: 'machines', label: t('know.access.secMachines'), icon: Server },
+    { id: 'mcp', label: t('know.access.secMcp'), icon: KeyRound },
+    { id: 'portable', label: t('know.access.secPortable'), icon: ShieldCheck },
+  ];
   return (
-    <div className="grid grid-cols-1 gap-7">
-      <SkillSourcesPanel />
-      <SkillDirectoryCard dir={page.skills_dir ?? page.skill_folder} />
-      <DotfilesBoundaryCard />
-      <MachineKnowledgeSection />
-      <Clients clients={page.clients} executors={page.executors} publicUrl={page.public_url} />
-      <PortableKnowledgeCard />
+    <div className="grid grid-cols-1 items-start gap-6 shell:grid-cols-[216px_minmax(0,1fr)]">
+      <nav
+        aria-label={t('know.access.navAria')}
+        className="flex gap-1 overflow-x-auto pb-1 shell:sticky shell:top-4 shell:flex-col shell:overflow-visible shell:pb-0"
+      >
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = section === item.id;
+          return (
+            <Link
+              key={item.id}
+              to={`/knowledge?view=access&section=${item.id}`}
+              aria-current={active ? 'page' : undefined}
+              className={cn(
+                'flex min-h-hit flex-none items-center gap-2 rounded-md px-2.5 text-sm whitespace-nowrap text-muted-foreground no-underline transition-colors duration-100 hover:bg-hover hover:text-foreground focus-visible:-outline-offset-2',
+                active && 'bg-brand-soft font-medium text-brand-foreground',
+              )}
+            >
+              <Icon className="size-4 flex-none" aria-hidden="true" />
+              <span>{item.label}</span>
+            </Link>
+          );
+        })}
+      </nav>
+      <div className="grid min-w-0 grid-cols-1 gap-6">
+        {section === 'sources' ? (
+          <>
+            <SkillSourcesPanel />
+            <SkillDirectoryCard dir={page.skills_dir ?? page.skill_folder} />
+          </>
+        ) : section === 'machines' ? (
+          <MachineKnowledgeSection />
+        ) : section === 'mcp' ? (
+          <Clients clients={page.clients} executors={page.executors} publicUrl={page.public_url} />
+        ) : (
+          <>
+            <DotfilesBoundaryCard />
+            <PortableKnowledgeCard />
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -1355,6 +1401,8 @@ export function KnowledgePage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const askedView = params.get('view');
+  const askedAccessSection = params.get('section');
+  const accessSection: AccessSection = isAccessSection(askedAccessSection) ? askedAccessSection : 'sources';
   const pendingCount = data ? data.awaiting.length + data.to_review.length + data.legacy.length : 0;
   const view: View = isView(askedView) ? askedView : (data && pendingCount === 0 ? 'entries' : 'pending');
   const [writing, setWriting] = useState(false);
@@ -1373,7 +1421,7 @@ export function KnowledgePage() {
   }, [setParams]);
   return (
     <>
-      <PageBar title={t('knowledge.title')} actions={data ? <Button variant="primary" onClick={() => setWriting(true)}><Plus />{t('know.newEntryBtn')}</Button> : null}>
+      <PageBar title={t('knowledge.title')} actions={data ? <Button variant="primary" onClick={() => setWriting(true)}><Plus aria-hidden="true" />{t('know.newEntryBtn')}</Button> : null}>
         <PageTabs
           label={t('know.tabs.ariaLabel')}
           tabs={[
@@ -1432,7 +1480,7 @@ export function KnowledgePage() {
           ) : view === 'proposals' ? (
             <Proposals page={data} />
           ) : view === 'access' ? (
-            <Access page={data} />
+            <Access page={data} section={accessSection} />
           ) : (
             <Pending page={data} />
           )

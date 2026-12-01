@@ -6,7 +6,7 @@
 // was proposed and the evidence.
 import { useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import {
   DISPOSITION_LABELS, LOADING_LABELS, OWNER_REASON_LABELS, PROPOSAL_STATE_LABELS, SOURCE_LABELS, WHY_QUESTIONS, citation,
 } from '@shared/knowledge.ts';
@@ -22,6 +22,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/input';
+import { Segmented } from '@/components/ui/segmented';
 import { post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { diffLines } from '@/lib/line-diff';
@@ -186,8 +187,8 @@ function Impact({ impact }: { impact: KnowledgeProposalPage['impact'] }) {
                   <tr key={`${each.project_id}:${each.role_id}`} className="border-t border-border">
                     <td className="px-3 py-1.5">{each.project}</td>
                     <td className="px-3 py-1.5">{each.role}</td>
-                    <td className="px-3 py-1.5 font-mono text-xs whitespace-nowrap">{`${kib(each.before.brief)} → ${kib(each.after.brief)}`}</td>
-                    <td className="px-3 py-1.5 font-mono text-xs whitespace-nowrap">{`${kib(each.before.files)} → ${kib(each.after.files)}`}</td>
+                    <td className="px-3 py-1.5 font-mono text-xs whitespace-nowrap tabular-nums">{`${kib(each.before.brief)} → ${kib(each.after.brief)}`}</td>
+                    <td className="px-3 py-1.5 font-mono text-xs whitespace-nowrap tabular-nums">{`${kib(each.before.files)} → ${kib(each.after.files)}`}</td>
                   </tr>
                 ))}
               </tbody>
@@ -353,6 +354,18 @@ export function ProposalPage({ id }: { id: string }) {
   // the page reads again and the change has moved on.
   const action = useKnowledgeAction();
   const [amending, setAmending] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const askedTab = params.get('tab');
+  const reviewTab: 'changes' | 'impact' | 'evidence' =
+    askedTab === 'impact' || askedTab === 'evidence' ? askedTab : 'changes';
+  const setReviewTab = (next: 'changes' | 'impact' | 'evidence') => {
+    setParams((prev) => {
+      const copy = new URLSearchParams(prev);
+      if (next === 'changes') copy.delete('tab');
+      else copy.set('tab', next);
+      return copy;
+    }, { replace: true });
+  };
   const proposal = data?.proposal;
   const entries = library?.entries ?? [];
   const change = proposal ? proposal.final ?? proposal.change : null;
@@ -392,7 +405,8 @@ export function ProposalPage({ id }: { id: string }) {
                 className="h-7 px-2 text-xs text-waiting-foreground hover:not-disabled:bg-waiting/15"
                 onClick={() => {
                   const target = document.getElementById('proposal-decide');
-                  target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  const reduceMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+                  target?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' });
                   target?.focus();
                 }}
               >
@@ -415,49 +429,69 @@ export function ProposalPage({ id }: { id: string }) {
             </Callout>
           ) : null}
         </div>
-        <div className="mt-8 grid grid-cols-1 gap-8">
-          {proposal.owner_reasons.length ? (
-            <section aria-label={t('know.proposal.ownerReasonsAria')} className="text-sm">
-              <SectionTitle>{t('know.proposal.ownerReasonsTitle')}</SectionTitle>
-              <ul className="grid gap-0.5">{proposal.owner_reasons.map((reason) => <li key={reason} className="wrap-anywhere">{OWNER_REASON_LABELS[reason]}</li>)}</ul>
+        <div className="mt-6">
+          <Segmented
+            label={t('know.proposal.tabsAria')}
+            value={reviewTab}
+            options={[
+              { value: 'changes' as const, label: t('know.proposal.tabChanges') },
+              { value: 'impact' as const, label: t('know.proposal.tabImpact') },
+              { value: 'evidence' as const, label: t('know.proposal.tabEvidence', { count: proposal.evidence.length }) },
+            ]}
+            onChange={setReviewTab}
+          />
+        </div>
+        <div className="mt-6 grid grid-cols-1 gap-7">
+          {reviewTab === 'changes' ? (
+            <>
+              {proposal.owner_reasons.length ? (
+                <section aria-label={t('know.proposal.ownerReasonsAria')} className="text-sm">
+                  <SectionTitle>{t('know.proposal.ownerReasonsTitle')}</SectionTitle>
+                  <ul className="grid gap-0.5">{proposal.owner_reasons.map((reason) => <li key={reason} className="wrap-anywhere">{OWNER_REASON_LABELS[reason]}</li>)}</ul>
+                </section>
+              ) : null}
+              <Gate page={data} names={library} entries={entries} />
+              {data.inputs.length ? (
+                <section aria-label={t('know.proposal.inputsAria')}>
+                  <SectionTitle>{t('know.proposal.inputsTitle')}</SectionTitle>
+                  <InputList inputs={data.inputs} change={change} entries={entries} />
+                </section>
+              ) : null}
+              <section aria-label={t('know.proposal.outputsAria')}>
+                <SectionTitle>{proposal.state === 'published' ? t('know.proposal.outputsPublished') : t('know.proposal.outputsPending')}</SectionTitle>
+                <OutputList change={change} inputs={data.inputs} names={library} />
+              </section>
+              <section aria-label={t('know.proposal.diffTitle')}>
+                <SectionTitle>{t('know.proposal.diffTitle')}</SectionTitle>
+                <Changes change={change} inputs={data.inputs} names={library} />
+              </section>
+            </>
+          ) : reviewTab === 'impact' ? (
+            <>
+              <Impact impact={data.impact} />
+              {WHY_KEYS.some((key) => proposal.why[key]) ? (
+                <section aria-label={t('know.proposal.whyTitle')}>
+                  <SectionTitle>{t('know.proposal.whyTitle')}</SectionTitle>
+                  <dl className="grid gap-2.5 text-sm">
+                    {WHY_KEYS.filter((key) => proposal.why[key]).map((key) => (
+                      <div key={key}>
+                        <dt className="text-muted-foreground">{WHY_QUESTIONS[key]}</dt>
+                        <dd className="mt-0.5 wrap-anywhere whitespace-pre-wrap">{proposal.why[key]}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </section>
+              ) : null}
+            </>
+          ) : (
+            <section aria-label={t('know.field.evidence')}>
+              <SectionTitle>{t('know.proposal.evidenceSummary', { total: proposal.evidence.length, verified: proposal.evidence.filter((each) => each.verified).length })}</SectionTitle>
+              <EvidenceList evidence={proposal.evidence} />
             </section>
-          ) : null}
-          <Gate page={data} names={library} entries={entries} />
-          {data.inputs.length ? (
-            <section aria-label={t('know.proposal.inputsAria')}>
-              <SectionTitle>{t('know.proposal.inputsTitle')}</SectionTitle>
-              <InputList inputs={data.inputs} change={change} entries={entries} />
-            </section>
-          ) : null}
-          <section aria-label={t('know.proposal.outputsAria')}>
-            <SectionTitle>{proposal.state === 'published' ? t('know.proposal.outputsPublished') : t('know.proposal.outputsPending')}</SectionTitle>
-            <OutputList change={change} inputs={data.inputs} names={library} />
-          </section>
-          <section aria-label={t('know.proposal.diffTitle')}>
-            <SectionTitle>{t('know.proposal.diffTitle')}</SectionTitle>
-            <Changes change={change} inputs={data.inputs} names={library} />
-          </section>
-          <Impact impact={data.impact} />
-          {WHY_KEYS.some((key) => proposal.why[key]) ? (
-            <section aria-label={t('know.proposal.whyTitle')}>
-              <SectionTitle>{t('know.proposal.whyTitle')}</SectionTitle>
-              <dl className="grid gap-2.5 text-sm">
-                {WHY_KEYS.filter((key) => proposal.why[key]).map((key) => (
-                  <div key={key}>
-                    <dt className="text-muted-foreground">{WHY_QUESTIONS[key]}</dt>
-                    <dd className="mt-0.5 wrap-anywhere whitespace-pre-wrap">{proposal.why[key]}</dd>
-                  </div>
-                ))}
-              </dl>
-            </section>
-          ) : null}
-          <section aria-label={t('know.field.evidence')}>
-            <SectionTitle>{t('know.proposal.evidenceSummary', { total: proposal.evidence.length, verified: proposal.evidence.filter((each) => each.verified).length })}</SectionTitle>
-            <EvidenceList evidence={proposal.evidence} />
-          </section>
+          )}
         </div>
         {open ? (
-          <div id="proposal-decide" tabIndex={-1} className="mt-8 grid grid-cols-1 gap-4 scroll-mt-4 outline-none">
+          <div id="proposal-decide" tabIndex={-1} className="mt-8 grid grid-cols-1 gap-4 scroll-mt-4 rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
             {action.error && !drawer ? <Problem role="alert">{action.error}</Problem> : null}
             <Decide proposal={proposal} action={action} other={amend} />
           </div>

@@ -706,5 +706,8 @@
   "set.inbound.collapseRecent": "Collapse to first {count}",
   "set.proposals.expandHistory": "Show {count} more ({total} total)",
   "set.proposals.collapseHistory": "Collapse to latest {count}",
-  "set.im.discoveredTruncatedSuffix": " Showing the {shown} most recently active of {total} discovered."
+  "set.im.discoveredTruncatedSuffix": " Showing the {shown} most recently active of {total} discovered.",
+  "set.inbound.detailTabsAria": "Inbound detail sections",
+  "set.inbound.tabConfig": "Config & keys",
+  "set.inbound.tabDeliveries": "Deliveries ({count})"
 }

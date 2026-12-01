@@ -5,6 +5,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Radio } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useSearchParams } from 'react-router';
 import type { InboundKind } from '@shared/triggers.ts';
 import { Callout, Card, CopyButton, Copyable, Dot, Empty, Fact, Facts, Field, Mono, Note, Problem, Rows, SectionTitle, Time, type Tone } from '@/components/bits';
 import { Page, PageLead } from '@/components/page';
@@ -14,6 +15,7 @@ import { Checkbox, Choice } from '@/components/ui/checkbox';
 import { Confirm, Sheet, SheetContent } from '@/components/ui/dialog';
 import { Input, Textarea } from '@/components/ui/input';
 import { Option, Select } from '@/components/ui/select';
+import { Segmented } from '@/components/ui/segmented';
 import { Switch } from '@/components/ui/switch';
 import { del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
@@ -484,6 +486,16 @@ export function InboundPage() {
   const query = useQuery(inboundQuery);
   const { data, error: unread, isPending } = query;
   const client = useQueryClient();
+  const [params, setParams] = useSearchParams();
+  const detailTab: 'config' | 'deliveries' = params.get('tab') === 'deliveries' ? 'deliveries' : 'config';
+  const setDetailTab = (next: 'config' | 'deliveries') => {
+    setParams((prev) => {
+      const copy = new URLSearchParams(prev);
+      if (next === 'config') copy.delete('tab');
+      else copy.set('tab', next);
+      return copy;
+    }, { replace: true });
+  };
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
   const [recentScope, setRecentScope] = useState<'selected' | 'all'>('selected');
@@ -569,7 +581,7 @@ export function InboundPage() {
       width="wide"
       loading={isPending}
       failure={unread ? t('set.inbound.loadFailed', { reason: unread.message }) : null}
-      actions={<Button variant="primary" disabled={busy || !data} onClick={begin}><Plus />{t('set.inbound.newSourceBtn')}</Button>}
+      actions={<Button variant="primary" disabled={busy || !data} onClick={begin}><Plus aria-hidden="true" />{t('set.inbound.newSourceBtn')}</Button>}
     >
       <PageLead>{t('set.inbound.pageLead')}</PageLead>
       {data ? (
@@ -593,7 +605,7 @@ export function InboundPage() {
                   <span className="text-xs font-semibold text-muted-foreground">{t('set.inbound.allSources')}</span>
                   <span className="rounded-full bg-hover px-1.5 text-xs leading-[18px] font-medium text-muted-foreground tabular-nums">{sources.length}</span>
                 </div>
-                <ul aria-label={t('inbound.title')} className="min-h-0 flex-1 divide-y divide-border/70 overflow-y-auto" onKeyDown={handleRailKeyDown}>
+                <ul aria-label={t('inbound.title')} className="min-h-0 flex-1 divide-y divide-border/70 overflow-y-auto overscroll-contain" onKeyDown={handleRailKeyDown}>
                   {sources.map((source) => (
                     <SourceRailItem
                       key={source.id}
@@ -609,57 +621,72 @@ export function InboundPage() {
                 </ul>
               </aside>
 
-              <div className="grid min-w-0 gap-5">
-                <SourceDetail
-                  source={selectedSource}
-                  page={data}
-                  busy={busy}
-                  issued={issued?.source.id === selectedSource.id ? issued : null}
-                  onEdit={() => { setEditing({ id: selectedSource.id, draft: inboundDraftOf(selectedSource) }); setError(null); }}
-                  onToggle={() => void act(() => post(`/api/inbound/${encodeURIComponent(selectedSource.id)}/enabled`, { enabled: !selectedSource.enabled }))}
-                  onDelete={() => { setConfirming(selectedSource); setError(null); }}
-                  onIssue={() => void act(async () => setIssued(await post<IssuedInboundKey>(`/api/inbound/${encodeURIComponent(selectedSource.id)}/key`, {})))}
-                  onDismiss={() => setIssued(null)}
-                />
-
-                {!editing && !confirming && error ? <Problem role="alert">{error}</Problem> : null}
-
-                <Card className="p-5">
-                  <SectionTitle
-                    count={shownTotal}
-                    action={allTotal > 0 ? (
-                      <div role="group" aria-label={t('set.inbound.recentScopeAria')} className="flex items-center gap-1">
-                        <Button
-                          size="sm"
-                          variant={recentScope === 'selected' ? 'primary' : 'ghost'}
-                          className="h-7 px-2 text-xs"
-                          onClick={() => setRecentScope('selected')}
-                        >
-                          {t('set.inbound.scopeSelected', { count: selectedTotal })}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant={recentScope === 'all' ? 'primary' : 'ghost'}
-                          className="h-7 px-2 text-xs"
-                          onClick={() => setRecentScope('all')}
-                        >
-                          {t('set.inbound.scopeAll', { count: allTotal })}
-                        </Button>
-                      </div>
-                    ) : undefined}
-                  >
-                    {t('set.inbound.recentTitle')}
-                  </SectionTitle>
-                  <RecentDeliveries
-                    fires={shownRecent}
-                    total={shownTotal}
-                    scopeKey={`${recentScope}:${selectedSource.id}`}
-                    projects={data.projects}
-                    emptyText={recentScope === 'selected' && allTotal > 0
-                      ? t('set.inbound.recentEmptySelected')
-                      : t('set.inbound.recentEmptyAll')}
+              <div className="grid min-w-0 gap-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Segmented
+                    label={t('set.inbound.detailTabsAria')}
+                    value={detailTab}
+                    options={[
+                      { value: 'config' as const, label: t('set.inbound.tabConfig') },
+                      { value: 'deliveries' as const, label: t('set.inbound.tabDeliveries', { count: selectedTotal }) },
+                    ]}
+                    onChange={setDetailTab}
                   />
-                </Card>
+                </div>
+
+                {detailTab === 'config' ? (
+                  <>
+                    <SourceDetail
+                      source={selectedSource}
+                      page={data}
+                      busy={busy}
+                      issued={issued?.source.id === selectedSource.id ? issued : null}
+                      onEdit={() => { setEditing({ id: selectedSource.id, draft: inboundDraftOf(selectedSource) }); setError(null); }}
+                      onToggle={() => void act(() => post(`/api/inbound/${encodeURIComponent(selectedSource.id)}/enabled`, { enabled: !selectedSource.enabled }))}
+                      onDelete={() => { setConfirming(selectedSource); setError(null); }}
+                      onIssue={() => void act(async () => setIssued(await post<IssuedInboundKey>(`/api/inbound/${encodeURIComponent(selectedSource.id)}/key`, {})))}
+                      onDismiss={() => setIssued(null)}
+                    />
+                    {!editing && !confirming && error ? <Problem role="alert">{error}</Problem> : null}
+                  </>
+                ) : (
+                  <Card className="p-5">
+                    <SectionTitle
+                      count={shownTotal}
+                      action={allTotal > 0 ? (
+                        <div role="group" aria-label={t('set.inbound.recentScopeAria')} className="flex items-center gap-1">
+                          <Button
+                            size="sm"
+                            variant={recentScope === 'selected' ? 'primary' : 'ghost'}
+                            className="h-7 px-2 text-xs"
+                            onClick={() => setRecentScope('selected')}
+                          >
+                            {t('set.inbound.scopeSelected', { count: selectedTotal })}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant={recentScope === 'all' ? 'primary' : 'ghost'}
+                            className="h-7 px-2 text-xs"
+                            onClick={() => setRecentScope('all')}
+                          >
+                            {t('set.inbound.scopeAll', { count: allTotal })}
+                          </Button>
+                        </div>
+                      ) : undefined}
+                    >
+                      {t('set.inbound.recentTitle')}
+                    </SectionTitle>
+                    <RecentDeliveries
+                      fires={shownRecent}
+                      total={shownTotal}
+                      scopeKey={`${recentScope}:${selectedSource.id}`}
+                      projects={data.projects}
+                      emptyText={recentScope === 'selected' && allTotal > 0
+                        ? t('set.inbound.recentEmptySelected')
+                        : t('set.inbound.recentEmptyAll')}
+                    />
+                  </Card>
+                )}
               </div>
             </div>
           ) : (

@@ -271,8 +271,8 @@ test('Knowledge Access tab supports token rotation, telemetry, Streamable HTTP s
     return undefined;
   });
 
-  expect(await screen.findByText('检测到 chezmoi')).toBeInTheDocument();
-  expect(screen.getByText('已调用 14 次')).toBeInTheDocument();
+  await user.click(await screen.findByRole('link', { name: '外部 MCP 接入' }));
+  expect(await screen.findByText('已调用 14 次')).toBeInTheDocument();
   expect(screen.getByText('http://127.0.0.1:4100/api/knowledge/mcp/stream')).toBeInTheDocument();
 
   await user.click(screen.getByRole('button', { name: '轮换令牌' }));
@@ -283,6 +283,9 @@ test('Knowledge Access tab supports token rotation, telemetry, Streamable HTTP s
 
   await user.click(screen.getByRole('tab', { name: 'Streamable HTTP' }));
   expect(screen.getByText(/"type": "http"/)).toBeInTheDocument();
+
+  await user.click(screen.getByRole('link', { name: '边界诊断与迁移' }));
+  expect(await screen.findByText('检测到 chezmoi')).toBeInTheDocument();
 
   const portable = screen.getByRole('region', { name: '知识与技能 JSONL 便携导入导出' });
   const jsonlBox = within(portable).getByLabelText('粘贴或上传 JSONL 文件');

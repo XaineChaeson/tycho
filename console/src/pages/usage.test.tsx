@@ -67,14 +67,15 @@ function service(report: UsageReport = REPORT, refresh: Handler = () => QUOTA, q
 const row = (name: string) => screen.findByRole('region', { name });
 
 test('each login says what is left and when it was read; only an account the host can ask has a refresh', async () => {
-  const page = open('#/usage', service());
+  const page = open('#/usage?view=quota', service());
   const main = await row('主账号');
   expect(main).toHaveTextContent('5 小时窗口 剩 58%');
   expect(main).toHaveTextContent(/读于 \d\d:\d\d/);
   expect(within(main).getByRole('button', { name: '刷新' })).toBeEnabled();
   expect(await row('codex 账号')).toHaveTextContent('这个执行器不报额度');
   await page.user.click(await screen.findByText(/^不支持额度探测的本机账号/));
-  const own = await row('机器 h1 上的 claude 账号');
+  const own = await row('h1');
+  expect(own).toHaveTextContent('Claude');
   expect(own).toHaveTextContent('主机问不了');
   expect(within(own).queryByRole('button', { name: '刷新' })).toBeNull();
   // Opening asks for the stale ones once, StrictMode and all.
@@ -90,7 +91,7 @@ test('model windows name the model, and unfamiliar windows keep their identifier
     { window: 'seven_day_fable', used: 0.45, resets_at: null, at: new Date().toISOString() },
     { window: 'other_60m', used: 0.2, resets_at: null, at: new Date().toISOString() },
   ] } }] };
-  open('#/usage', service(REPORT, () => quota, quota));
+  open('#/usage?view=quota', service(REPORT, () => quota, quota));
   const main = await row('主账号');
   expect(main).toHaveTextContent('7 天窗口（Fable） 剩 55%');
   expect(main).toHaveTextContent('other_60m 剩 80%');
@@ -99,7 +100,7 @@ test('model windows name the model, and unfamiliar windows keep their identifier
 test('reading keeps the last figures and time visible, then polls until reading ends', async () => {
   const reading: QuotaPage = { ...QUOTA, logins: [{ ...QUOTA.logins[0]!, read: { ...QUOTA.logins[0]!.read, reading: true } }] };
   let reads = 0;
-  open('#/usage', (call) => {
+  open('#/usage?view=quota', (call) => {
     if (call.path === '/api/quota' && call.method === 'GET') return ++reads < 3 ? reading : QUOTA;
     return service(REPORT, () => reading)(call);
   });
@@ -121,15 +122,15 @@ test('empty readings explain whether they are being read, can be refreshed, or a
     { ...QUOTA.logins[1]!, name: '未读取', read: { ...QUOTA.logins[1]!.read, available: true } },
     QUOTA.logins[2]!,
   ] };
-  open('#/usage', service(REPORT, () => empty, empty));
+  open('#/usage?view=quota', service(REPORT, () => empty, empty));
   expect(await row('主账号')).toHaveTextContent('正在读取…');
   expect(await row('未读取')).toHaveTextContent('还没读过，点“刷新”读一次');
-  expect(await row('机器 h1 上的 claude 账号')).toHaveTextContent('主机问不了');
+  expect(await row('h1')).toHaveTextContent('主机问不了');
 });
 
 test('a read that learned nothing says why beside the figures it kept', async () => {
   const failed: QuotaPage = { ...QUOTA, logins: [{ ...QUOTA.logins[0]!, read: { available: true, reading: false, tried_at: new Date().toISOString(), failure: '60 秒内没有答复' } }] };
-  open('#/usage', service(REPORT, () => failed, failed));
+  open('#/usage?view=quota', service(REPORT, () => failed, failed));
   await waitFor(async () => expect(await row('主账号')).toHaveTextContent('没读到：60 秒内没有答复'));
   expect(await row('主账号')).toHaveTextContent('5 小时窗口 剩 58%');
 });
@@ -247,19 +248,23 @@ test('usage page unifies multi-machine Gemini logins, formats DSH gateway balanc
     ] as UsageReport['usage'],
     names: { projects: { p1: '甲项目' }, roles: { implement: '实现' }, logins: { g1: 'DEV-WORKSTATION/gemini', g2: 'kr/gemini' } },
   };
-  const page = open('#/usage', service(report, () => quota, quota));
-  const dshRow = await row('机器 DEV-WORKSTATION 上的 dsh 账号');
+  const page = open('#/usage?view=quota', service(report, () => quota, quota));
+  const dshRow = await row('DEV-WORKSTATION');
+  expect(dshRow).toHaveTextContent('DSH');
   expect(dshRow).toHaveTextContent('官网余额 ¥39.84');
   expect(dshRow).toHaveTextContent('网关 custom_gw 无限额 · 近 30 天已用 $412.08');
   expect(dshRow).toHaveTextContent('已记录用量：24h 54.50M · 7 天 95.70M · 13 轮');
 
-  const geminiRow = await row('Gemini（2 台机器）');
+  const geminiRow = await row('a***@gmail.com');
+  expect(geminiRow).toHaveTextContent('Gemini');
+  expect(geminiRow).toHaveTextContent('2 机');
   expect(geminiRow).toHaveTextContent('DEV-WORKSTATION · kr');
   expect(geminiRow).toHaveTextContent('5 小时窗口 剩 97%');
   expect(geminiRow).toHaveTextContent('7 天窗口 剩 87%');
   expect(geminiRow).toHaveTextContent('近 5h 14.50M');
 
-  await page.user.click(screen.getByRole('radio', { name: '账号' }));
+  await page.user.click(screen.getByRole('link', { name: '消耗总览' }));
+  await page.user.click(await screen.findByRole('radio', { name: '账号' }));
   const accountTable = await screen.findByRole('table', { name: '按账号分的用量' });
   expect(within(accountTable).getByRole('row', { name: /^Gemini（单机聚合）/ })).toHaveTextContent('3,220');
 });
@@ -283,9 +288,9 @@ test('usage page keeps distinct or unverified multi-machine Gemini (agy) account
       },
     ],
   };
-  open('#/usage', service(REPORT, () => quota, quota));
-  const rowA = await row('机器 work-box 上的 gemini 账号');
-  const rowB = await row('机器 home-box 上的 gemini 账号');
+  open('#/usage?view=quota', service(REPORT, () => quota, quota));
+  const rowA = await row('work-box');
+  const rowB = await row('home-box');
   expect(rowA).toHaveTextContent('5 小时窗口 剩 88%');
   expect(rowB).toHaveTextContent('5 小时窗口 剩 35%');
 });
@@ -314,16 +319,18 @@ test('usage page keeps Segmented radio inputs anchored inside relative labels, h
     usage: [cell({ login_id: 'g-linux', executor: 'gemini', ...figures(4000, 0, 1) })] as UsageReport['usage'],
     top_tasks: [],
   };
-  const page = open('#/usage', service(unpricedReport, () => quota, quota));
+  const page = open('#/usage?view=quota', service(unpricedReport, () => quota, quota));
 
   // Server-merged multi-machine account collapses cleanly without duplicate "已合并 N 处同订阅登录" line.
-  const mergedRow = await row('Gemini（3 台机器）');
-  expect(mergedRow).toHaveTextContent('a***@gmail.com · Google AI Ultra');
+  const mergedRow = await row('a***@gmail.com');
+  expect(mergedRow).toHaveTextContent('Google AI Ultra');
+  expect(mergedRow).toHaveTextContent('3 机');
   expect(mergedRow).toHaveTextContent('host-linux · host-win · host-mac');
   expect(mergedRow).not.toHaveTextContent('已合并');
 
+  await page.user.click(screen.getByRole('link', { name: '消耗总览' }));
   // Every Segmented radio input must be anchored inside a relative label with explicit for/id so focusing never scrolls <main>.
-  const radios = screen.getAllByRole('radio');
+  const radios = await screen.findAllByRole('radio');
   for (const radio of radios) {
     const label = radio.closest('label');
     expect(label).not.toBeNull();

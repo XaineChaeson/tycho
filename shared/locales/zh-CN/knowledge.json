@@ -621,5 +621,14 @@
   "know.skillSources.syncAllNotice": "已检查 {total} 个技能源：{changed} 个有更新，{failed} 个失败。",
   "know.skillSources.quickBarSummary": "Git 技能源：{enabled} 个已启用 · {skills} 个托管技能",
   "know.skillSources.quickBarErrors": "{count} 个源同步异常",
-  "know.skillSources.manageLink": "管理技能源"
+  "know.skillSources.manageLink": "管理技能源",
+  "know.access.navAria": "接入管理分区",
+  "know.access.secSources": "Git 技能源",
+  "know.access.secMachines": "节点与目录镜像",
+  "know.access.secMcp": "外部 MCP 接入",
+  "know.access.secPortable": "边界诊断与迁移",
+  "know.proposal.tabsAria": "提案审阅分区",
+  "know.proposal.tabChanges": "变更与差异",
+  "know.proposal.tabImpact": "影响与依据",
+  "know.proposal.tabEvidence": "证据（{count}）"
 }

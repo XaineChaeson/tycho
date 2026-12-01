@@ -223,11 +223,17 @@ function buildAccountItem(
   };
 }
 
+export function titleMentionsProvider(name: string, providerLabel: string, executor: string): boolean {
+  const lower = name.toLowerCase();
+  return lower.includes(providerLabel.toLowerCase()) || lower.includes(executor.toLowerCase());
+}
+
 function buildMachineLoginItem(
   machineId: string,
   login: MachineLogin,
   telemetryMap: Readonly<Record<string, LoginTelemetry>> | undefined,
   aliases?: Readonly<Record<string, string>>,
+  compactTitle = true,
 ): QuotaLoginItem {
   const status = login.status;
   const usage = status?.usage ?? [];
@@ -237,11 +243,15 @@ function buildMachineLoginItem(
     || login.signed_in === false;
   const resting = !needsRelogin && (Boolean(status?.rest) || quotaUsedUp(usage));
   const customAlias = login.display_name || (login.id ? aliases?.[login.id] : undefined);
+  const identity = login.account_label?.trim() || null;
+  const displayTitle = compactTitle
+    ? (customAlias ?? identity ?? machineId)
+    : (customAlias ?? (identity ? `${identity} · ${machineId}` : loginName(login.name)));
   return {
     id: login.id!,
     key: `machine:${machineId}:${login.executor}`,
     kind: 'machine',
-    name: customAlias ?? (login.account_label ? `${login.account_label} · ${machineId}` : loginName(login.name)),
+    name: displayTitle,
     executor: login.executor,
     providerLabel: formatProviderName(login.executor),
     machine: machineId,
@@ -310,7 +320,7 @@ export function collectIndividualQuotaLogins(data: AccountsAndMachines | undefin
   for (const machine of data.machines ?? []) {
     for (const login of machine.logins ?? []) {
       if (!login.configured || login.id === null) continue;
-      items.push(buildMachineLoginItem(machine.id, login, telemetryMap));
+      items.push(buildMachineLoginItem(machine.id, login, telemetryMap, undefined, false));
     }
   }
   return items;
@@ -375,8 +385,7 @@ export function collectQuotaLogins(data: AccountsAndMachines | undefined): Quota
       id: list[0]!.id,
       key: `group:${groupKey}`,
       kind: 'group',
-      name: translate('acct.group.machinesTitle', { provider: formatProviderName(executor), count: list.length })
-        + (identityLabel ? ` · ${identityLabel}` : ''),
+      name: identityLabel || formatProviderName(executor),
       executor,
       providerLabel: formatProviderName(executor),
       machine: null,
@@ -430,7 +439,7 @@ function WindowBar({ label, figure }: { label: string; figure: UsageFigure }) {
       </div>
       <span aria-hidden="true" className="block h-1 overflow-hidden rounded-full bg-muted">
         <span
-          className={cn('block h-full rounded-full transition-[width] duration-200', barColorClass(rem))}
+          className={cn('block h-full rounded-full transition-[width] duration-200 motion-reduce:transition-none', barColorClass(rem))}
           style={{ width: `${rem}%` }}
         />
       </span>
@@ -438,7 +447,15 @@ function WindowBar({ label, figure }: { label: string; figure: UsageFigure }) {
   );
 }
 
-export function QuotaMiniBars({ item, compact = false }: { item: QuotaLoginItem; compact?: boolean }) {
+export function QuotaMiniBars({
+  item,
+  compact = false,
+  compactTelemetry = false,
+}: {
+  item: QuotaLoginItem;
+  compact?: boolean;
+  compactTelemetry?: boolean;
+}) {
   const { t } = useI18n();
   const windows: { label: string; figure: UsageFigure }[] = [];
   const special = item.usage
@@ -451,7 +468,7 @@ export function QuotaMiniBars({ item, compact = false }: { item: QuotaLoginItem;
     windows.push({ label: item.usage[0]!.window, figure: item.usage[0]! });
   }
 
-  const telemetryLine = (() => {
+  const fullTelemetryLine = (() => {
     const tel = item.telemetry;
     if (!tel) return null;
     const week = tel.week_tokens ?? tel.day_tokens;
@@ -469,23 +486,46 @@ export function QuotaMiniBars({ item, compact = false }: { item: QuotaLoginItem;
     return null;
   })();
 
+  const compactTelemetryLine = (() => {
+    const tel = item.telemetry;
+    if (!tel) return null;
+    const week = tel.week_tokens ?? tel.day_tokens;
+    if (tel.day_tokens > 0 || tel.day_runs > 0) {
+      return t('acct.quota.telCompact24h', { tokens: formatCompactTokens(tel.day_tokens), runs: tel.day_runs });
+    }
+    if (tel.five_hour_tokens > 0 || tel.five_hour_runs > 0) {
+      return t('acct.quota.telCompact5h', { tokens: formatCompactTokens(tel.five_hour_tokens), runs: tel.five_hour_runs });
+    }
+    if (week > 0) {
+      return t('acct.quota.telCompact7d', { tokens: formatCompactTokens(week), runs: tel.week_runs ?? 0 });
+    }
+    return fullTelemetryLine;
+  })();
+
+  const shownTelemetry = compactTelemetry ? compactTelemetryLine : fullTelemetryLine;
+
   if (windows.length === 0 && special.length === 0) {
     const restCountdown = item.restUntil ? formatResetCountdown(item.restUntil) : null;
     return (
-      <div className="grid gap-0.5">
+      <div className="grid min-w-0 gap-0.5">
         {item.restUntil ? (
-          <p className="text-2xs text-waiting-foreground tabular-nums">
+          <p className="truncate text-2xs text-waiting-foreground tabular-nums">
             {t('acct.quota.restingUntil', { time: formatTime(item.restUntil) })}
             {restCountdown ? t('acct.paren', { text: restCountdown }) : ''}
           </p>
         ) : null}
-        {item.machines && item.machines.length > 0 ? (
+        {!compactTelemetry && item.machines && item.machines.length > 0 ? (
           <p className="truncate font-mono text-2xs text-faint" title={item.machines.join(' · ')}>
             {item.machines.join(' · ')}
           </p>
         ) : null}
-        {telemetryLine ? (
-          <p className="font-mono text-2xs text-muted-foreground tabular-nums">{telemetryLine}</p>
+        {shownTelemetry ? (
+          <p
+            className="truncate font-mono text-2xs text-muted-foreground tabular-nums"
+            title={fullTelemetryLine ?? undefined}
+          >
+            {shownTelemetry}
+          </p>
         ) : (
           <p className="text-2xs text-faint">{t('acct.quota.noTelemetry')}</p>
         )}
@@ -494,17 +534,17 @@ export function QuotaMiniBars({ item, compact = false }: { item: QuotaLoginItem;
   }
 
   return (
-    <div className="grid gap-1.5">
+    <div className="grid min-w-0 gap-1.5">
       {special.map(({ figure, parsed }) => (
-        <div key={figure.window} className="grid gap-0.5">
-          <div className="flex items-center justify-between gap-2 text-2xs leading-4">
-            <span className="font-mono text-muted-foreground">{parsed.label}</span>
-            <span className="font-mono font-medium text-foreground tabular-nums">{parsed.value}</span>
+        <div key={figure.window} className="grid min-w-0 gap-0.5">
+          <div className="flex min-w-0 items-center justify-between gap-2 text-2xs leading-4">
+            <span className="min-w-0 truncate font-mono text-muted-foreground" title={parsed.label}>{parsed.label}</span>
+            <span className="flex-none whitespace-nowrap font-mono font-medium text-foreground tabular-nums">{parsed.value}</span>
           </div>
           {!parsed.isUnlimited ? (
             <span aria-hidden="true" className="block h-1 overflow-hidden rounded-full bg-muted">
               <span
-                className={cn('block h-full rounded-full transition-[width] duration-200', barColorClass(remainingPct(figure.used)))}
+                className={cn('block h-full rounded-full transition-[width] duration-200 motion-reduce:transition-none', barColorClass(remainingPct(figure.used)))}
                 style={{ width: `${remainingPct(figure.used)}%` }}
               />
             </span>
@@ -512,14 +552,19 @@ export function QuotaMiniBars({ item, compact = false }: { item: QuotaLoginItem;
         </div>
       ))}
       {windows.length > 0 ? (
-        <div className={cn('grid gap-1.5', compact && windows.length > 1 && 'grid-cols-2 gap-2.5')}>
+        <div className={cn('grid min-w-0 gap-1.5', compact && windows.length > 1 && 'grid-cols-2 gap-2.5')}>
           {windows.map(({ label, figure }) => (
             <WindowBar key={figure.window} label={label} figure={figure} />
           ))}
         </div>
       ) : null}
-      {telemetryLine ? (
-        <p className="font-mono text-2xs text-faint tabular-nums">{telemetryLine}</p>
+      {shownTelemetry ? (
+        <p
+          className="truncate font-mono text-2xs text-faint tabular-nums"
+          title={fullTelemetryLine ?? undefined}
+        >
+          {shownTelemetry}
+        </p>
       ) : null}
     </div>
   );
@@ -620,7 +665,7 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
           <span className="min-w-0 flex-1 truncate font-medium tabular-nums">{summary.text}</span>
           <ChevronUp
             aria-hidden="true"
-            className={cn('size-3 flex-none text-faint transition-transform duration-150', open && 'rotate-180')}
+            className={cn('size-3 flex-none text-faint transition-transform duration-150 motion-reduce:transition-none', open && 'rotate-180')}
           />
         </button>
       </PopoverTrigger>
@@ -629,7 +674,7 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
         align="start"
         sideOffset={8}
         aria-label={t('acct.quota.popoverTitle')}
-        className="w-[310px] overflow-hidden p-0"
+        className="w-[340px] max-w-[calc(100vw-1.5rem)] overflow-hidden p-0"
       >
         <div className="flex items-center justify-between border-b border-border px-3 py-2">
           <span className="text-xs font-semibold text-foreground">{t('acct.quota.popoverTitle')}</span>
@@ -638,24 +683,49 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
           </span>
         </div>
 
-        <div className="max-h-[320px] divide-y divide-border/70 overflow-y-auto">
+        <div className="max-h-[340px] divide-y divide-border/70 overflow-x-hidden overflow-y-auto overscroll-contain">
           {logins.map((item) => {
             const standing = standingBadgeOf(item);
             const busy = Boolean(refreshing[item.key]);
             const rowError = errors[item.key];
             const restCountdown = formatResetCountdown(item.restUntil);
+            const isAlert = item.needsRelogin || item.resting;
+            const showProviderTag = !titleMentionsProvider(item.name, item.providerLabel, item.executor);
+            const machineChip = item.machines && item.machines.length > 1
+              ? { label: t('acct.quota.machinesChip', { count: item.machines.length }), title: item.machines.join(' · ') }
+              : item.machine && item.machine !== item.name
+                ? { label: item.machine, title: item.machine }
+                : null;
             return (
-              <div key={item.key} className="grid gap-1.5 px-3 py-2.5">
-                <div className="flex items-center gap-1.5">
+              <div key={item.key} className="grid min-w-0 gap-1.5 px-3 py-2.5">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <Dot
+                    tone={item.needsRelogin ? 'failed' : item.resting ? 'waiting' : 'success'}
+                    pulse={false}
+                    title={standing.label}
+                    className="size-1.5"
+                  />
                   <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground" title={item.name}>
                     {item.name}
                   </span>
-                  <Mono className="flex-none rounded bg-hover px-1 py-px text-2xs text-muted-foreground">
-                    {item.providerLabel}
-                  </Mono>
-                  <Badge tone={standing.tone} className="min-h-4 flex-none px-1.5 py-0 text-2xs leading-4">
-                    {standing.label}
-                  </Badge>
+                  {showProviderTag ? (
+                    <Mono className="flex-none rounded bg-hover px-1 py-px text-2xs text-muted-foreground">
+                      {item.providerLabel}
+                    </Mono>
+                  ) : null}
+                  {machineChip ? (
+                    <span
+                      className="max-w-[84px] flex-none truncate rounded bg-muted px-1 py-px font-mono text-2xs text-muted-foreground tabular-nums"
+                      title={machineChip.title}
+                    >
+                      {machineChip.label}
+                    </span>
+                  ) : null}
+                  {isAlert ? (
+                    <Badge tone={standing.tone} className="min-h-4 flex-none px-1.5 py-0 text-2xs leading-4">
+                      {standing.label}
+                    </Badge>
+                  ) : null}
                   <button
                     type="button"
                     aria-label={t('acct.quota.refreshAria', { name: item.name })}
@@ -672,13 +742,13 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
                 </div>
 
                 {item.resting && item.restUntil && (item.fiveHour || item.sevenDay) ? (
-                  <p className="text-2xs text-waiting-foreground tabular-nums">
+                  <p className="truncate text-2xs text-waiting-foreground tabular-nums">
                     {t('acct.quota.restingUntil', { time: formatTime(item.restUntil) })}
                     {restCountdown ? t('acct.paren', { text: restCountdown }) : ''}
                   </p>
                 ) : null}
 
-                <QuotaMiniBars item={item} />
+                <QuotaMiniBars item={item} compactTelemetry />
 
                 {rowError ? (
                   <p role="alert" className="text-2xs text-destructive wrap-anywhere">

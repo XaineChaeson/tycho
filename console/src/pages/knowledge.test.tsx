@@ -290,7 +290,7 @@ test('entries are grouped by their set of projects, 全局 first, each with its 
 });
 
 test('a change\'s page shows its inputs and where they go, its outputs, the lines it drops and how each input grows', async () => {
-  open('#/knowledge/proposals/pa', service());
+  const { user } = open('#/knowledge/proposals/pa', service());
   expect(await screen.findByRole('heading', { name: '承诺与检查', level: 1 })).toBeInTheDocument();
   const inputs = await region('输入');
   const k1 = within(inputs).getByRole('listitem', { name: '承诺与检查' });
@@ -302,6 +302,7 @@ test('a change\'s page shows its inputs and where they go, its outputs, the line
   // What takes effect is what the gate passed, not what was sent.
   expect(out).not.toHaveTextContent('检查五次');
 
+  await user.click(screen.getByRole('radio', { name: '影响与依据' }));
   const dropped = await region('被删掉的条件');
   expect(dropped).toHaveTextContent('承诺与检查（修订）');
   expect(within(dropped).getByText('检查一次')).toBeInTheDocument();
@@ -315,7 +316,8 @@ test('a change\'s page shows its inputs and where they go, its outputs, the line
 // A change in force shows what its publication really did, read back from the revisions in force
 // just before and just after it — not a forecast run again on today's entries.
 test('a change in force shows its real before and after, a waiting one a forecast that says so', async () => {
-  open('#/knowledge/proposals/pb', service());
+  const { user } = open('#/knowledge/proposals/pb', service());
+  await user.click(await screen.findByRole('radio', { name: '影响与依据' }));
   const combos = await region('输入的增减');
   expect(combos).toHaveTextContent('生效那一刻前后的真实大小');
   expect(combos).not.toHaveTextContent('当前影响预测');
@@ -347,10 +349,10 @@ test('a change still being gated links its gate task and still allows direct own
 
 test('同意 is directly clickable after proposal content without a ceremonial checkbox, and goes with the digest of what takes effect', async () => {
   const { user, calls } = open('#/knowledge/proposals/pa', service());
-  const evidenceRegion = await region('证据');
+  const diffRegion = await region('差异');
   const decide = await region('决定');
-  // Decide appears after the content/evidence and has a quick jump button at the top.
-  expect(evidenceRegion.compareDocumentPosition(decide) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // Decide appears after the proposal review tabs and has a quick jump button at the top.
+  expect(diffRegion.compareDocumentPosition(decide) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(screen.getByRole('button', { name: '前往审批决策 ↓' })).toBeInTheDocument();
   expect(within(decide).queryByRole('checkbox')).toBeNull();
   const agree = within(decide).getByRole('button', { name: '同意' });
@@ -422,13 +424,15 @@ test('a change with no revision in it says there is nothing to diff', async () =
 });
 
 test('every piece of evidence says whether the service checked it, and the three answers are under their questions', async () => {
-  open('#/knowledge/proposals/pa', service());
+  const { user } = open('#/knowledge/proposals/pa', service());
+  await user.click(await screen.findByRole('radio', { name: /证据/ }));
   const list = await region('证据');
   const first = within(list).getByRole('listitem', { name: '证据 1' });
   for (const text of ['执行轮次', 'r-7', '回执的 learned', '检查了三次才交', 'abcdef012345', VERIFIED_TEXT]) expect(first).toHaveTextContent(text);
   expect(first).not.toHaveTextContent(UNVERIFIED_TEXT);
   const second = within(list).getByRole('listitem', { name: '证据 2' });
   for (const text of ['外部对话', '11-08 的对话', '主人说：再查一遍', UNVERIFIED_TEXT]) expect(second).toHaveTextContent(text);
+  await user.click(screen.getByRole('radio', { name: '影响与依据' }));
   const why = await region('提案原因');
   for (const [key, question] of Object.entries(WHY_QUESTIONS)) {
     expect(why).toHaveTextContent(question);
@@ -569,7 +573,7 @@ test('the owner\'s own entry, refused once, keeps the draft and is sent again un
 });
 
 test('a client is issued only for an executor, its token is shown once, shown again on asking, and a revoke needs a second press', async () => {
-  const { user, calls } = open('#/knowledge?view=access', service());
+  const { user, calls } = open('#/knowledge?view=access&section=mcp', service());
   const clients = await region('知识 MCP 客户端');
   const laptop = within(clients).getByRole('listitem', { name: 'laptop' });
   for (const text of ['读取', '提案', 'claude']) expect(laptop).toHaveTextContent(text);
@@ -760,7 +764,7 @@ test('the access tab shows the read-only native skills directory path without le
 
 test('the access tab renders machine knowledge sync in a master-detail view with issue focus and searchable local skills', async () => {
   const base = service();
-  const { user } = open('#/knowledge?view=access', (call) => {
+  const { user } = open('#/knowledge?view=access&section=machines', (call) => {
     if (call.method === 'GET' && call.path === '/api/accounts') {
       return { accounts: [] };
     }
@@ -836,7 +840,7 @@ test('the access tab renders machine knowledge sync in a master-detail view with
 test('occupied entry repairs with coexist after confirmation and shows success notice', async () => {
   const base = service();
   let codexState: 'occupied' | 'written' = 'occupied';
-  const { user, calls, reads } = open('#/knowledge?view=access', (call) => {
+  const { user, calls, reads } = open('#/knowledge?view=access&section=machines', (call) => {
     if (call.method === 'GET' && call.path === '/api/accounts') return { accounts: [] };
     if (call.method === 'GET' && call.path === '/api/machines') {
       return {
@@ -894,7 +898,7 @@ test('occupied entry repairs with coexist after confirmation and shows success n
 test('occupied entry repairs with backup_takeover after confirmation and shows backup_path', async () => {
   const base = service();
   const backupPath = 'C:\\Users\\me\\.codex\\AGENTS.md.pre-tycho-20261121.bak';
-  const { user, calls } = open('#/knowledge?view=access', (call) => {
+  const { user, calls } = open('#/knowledge?view=access&section=machines', (call) => {
     if (call.method === 'GET' && call.path === '/api/accounts') return { accounts: [] };
     if (call.method === 'GET' && call.path === '/api/machines') {
       return {
@@ -943,7 +947,7 @@ test('occupied entry repairs with backup_takeover after confirmation and shows b
 
 test('failed and unconfirmed entries send resync directly without confirm dialog and report errors inline', async () => {
   const base = service();
-  const { user, calls } = open('#/knowledge?view=access', (call) => {
+  const { user, calls } = open('#/knowledge?view=access&section=machines', (call) => {
     if (call.method === 'GET' && call.path === '/api/accounts') return { accounts: [] };
     if (call.method === 'GET' && call.path === '/api/machines') {
       return {
@@ -996,7 +1000,7 @@ test('failed and unconfirmed entries send resync directly without confirm dialog
 
 test('offline machine disables all entry repair actions and explains why', async () => {
   const base = service();
-  open('#/knowledge?view=access', (call) => {
+  open('#/knowledge?view=access&section=machines', (call) => {
     if (call.method === 'GET' && call.path === '/api/accounts') return { accounts: [] };
     if (call.method === 'GET' && call.path === '/api/machines') {
       return {

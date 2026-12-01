@@ -1,7 +1,7 @@
 // Login x Tier competence & cost evidence panel for the Usage page.
 // Fetches /api/usage/competence for the active time window and renders deterministic
 // routing advice grounded in actual work rounds, review verdicts, escalations and cost.
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
   COMPETENCE_ADVICE_LABELS,
   COMPETENCE_MIN_SAMPLE_SIZE,
@@ -63,7 +63,7 @@ function formatRowCost(row: CompetenceRow): { text: string; faint: boolean } {
   };
 }
 
-export function CompetencePanel({ days }: { days: Range }) {
+export function CompetencePanel({ days, className, action }: { days: Range; className?: string; action?: ReactNode }) {
   const { t } = useI18n();
   const [loaded, setLoaded] = useState<{ days: Range; report: CompetenceReport } | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -98,8 +98,8 @@ export function CompetencePanel({ days }: { days: Range }) {
   const hasPartialPricing = report?.rows.some((row) => row.unpriced_rounds > 0 && row.list_cost_usd > 0) ?? false;
 
   return (
-    <section aria-labelledby="competence-title" className="mt-9">
-      <SectionTitle id="competence-title" count={report ? report.rows.length : undefined}>
+    <section aria-labelledby="competence-title" className={cn('mt-9', className)}>
+      <SectionTitle id="competence-title" count={report ? report.rows.length : undefined} action={action}>
         {t('acct.comp.title')}
       </SectionTitle>
       <Note className="mb-3 text-xs">

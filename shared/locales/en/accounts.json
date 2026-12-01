@@ -421,5 +421,14 @@
   "acct.slots.concurrencyAria": "Max concurrent sessions for {name}",
   "acct.slots.simWarnDemoted": "≤ {reserve}% left · yielding",
   "acct.slots.simWarnExhausted": "Depleted · yielding",
-  "acct.slots.simBurnReason": "Burn-rate & load balanced ({slot} · {active} active · {quota})"
+  "acct.slots.simBurnReason": "Burn-rate & load balanced ({slot} · {active} active · {quota})",
+  "acct.quota.machinesChip": "{count} nodes",
+  "acct.quota.telCompact24h": "24h {tokens} · {runs} runs",
+  "acct.quota.telCompact5h": "5h {tokens} · {runs} runs",
+  "acct.quota.telCompact7d": "7d {tokens} · {runs} runs",
+  "acct.usage.tabsAria": "Usage sections",
+  "acct.usage.tabSpend": "Spend",
+  "acct.usage.tabQuota": "Quota",
+  "acct.usage.tabCompetence": "Performance",
+  "acct.usage.tileTokensNet": "Net {net} (in {input} · out {output}) · cache {cache}"
 }

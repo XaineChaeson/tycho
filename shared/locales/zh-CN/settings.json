@@ -706,5 +706,8 @@
   "set.inbound.collapseRecent": "收起至前 {count} 条",
   "set.proposals.expandHistory": "展开其余 {count} 条（共 {total} 条）",
   "set.proposals.collapseHistory": "收起至最近 {count} 条",
-  "set.im.discoveredTruncatedSuffix": " 当前仅展示最近活跃的 {shown} 个（共发现 {total} 个）。"
+  "set.im.discoveredTruncatedSuffix": " 当前仅展示最近活跃的 {shown} 个（共发现 {total} 个）。",
+  "set.inbound.detailTabsAria": "入站详情分区",
+  "set.inbound.tabConfig": "配置与密钥",
+  "set.inbound.tabDeliveries": "投递日志（{count}）"
 }

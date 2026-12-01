@@ -232,16 +232,17 @@ test('master-detail rail switches sources via click or arrow keys and filters re
     return undefined;
   });
   expect(await sourceRow('GitHub')).toBeInTheDocument();
+  await user.click(screen.getByRole('radio', { name: /投递日志/ }));
   expect(screen.getByText(/ev-gh-1/)).toBeInTheDocument();
   expect(screen.queryByText(/ev-ci-2/)).toBeNull();
-  // ArrowDown outside the left rail does not hijack scrolling or switch sources.
+  // ArrowDown outside the left rail (with focus off the segmented radio) does not hijack scrolling or switch sources.
+  (document.activeElement as HTMLElement | null)?.blur();
   await user.keyboard('{ArrowDown}');
-  expect(await sourceRow('GitHub')).toBeInTheDocument();
+  expect(screen.getByText(/ev-gh-1/)).toBeInTheDocument();
   // Focusing the left rail and pressing ArrowDown switches to the second source and updates filtered deliveries.
   const firstBtn = screen.getByRole('button', { name: '选择入站来源 GitHub' });
   firstBtn.focus();
   await user.keyboard('{ArrowDown}');
-  expect(await sourceRow('构建调度')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '选择入站来源 构建调度' })).toHaveFocus();
   expect(screen.getByText(/ev-ci-2/)).toBeInTheDocument();
   expect(screen.queryByText(/ev-gh-1/)).toBeNull();
@@ -408,6 +409,7 @@ test('recent deliveries use per-source counts and support expanding beyond the 1
     return undefined;
   });
   await sourceRow('GitHub');
+  await user.click(screen.getByRole('radio', { name: /投递日志/ }));
   expect(screen.getByRole('button', { name: '当前来源 45' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '全部来源 45' })).toBeInTheDocument();
   const list = screen.getByRole('list', { name: '最近的受理记录' });

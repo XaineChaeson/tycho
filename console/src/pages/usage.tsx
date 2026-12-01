@@ -5,7 +5,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { t as translate } from '@shared/i18n.ts';
 import { NEEDS_LOGIN_TEXT, loginFull, quotaUsedUp, usageReadLine } from '@shared/labels.ts';
 import { loginName } from '@shared/logins.ts';
@@ -13,7 +13,7 @@ import { formatTime } from '@shared/time.ts';
 import { latestQuota, type LoginTelemetry, type QuotaLogin, type QuotaPage, type TaskUsage, type UsageReport } from '@shared/usage.ts';
 import { formatCompactTokens, formatProviderName } from '@/components/account-quota-popover';
 import { Details, Empty, Mono, Note, Problem, Rows, SectionTitle } from '@/components/bits';
-import { Page, PageLead } from '@/components/page';
+import { PageBar, PageBody, PageLead, PageTabs } from '@/components/page';
 import { CompetencePanel } from '@/components/competence-panel';
 import { QuotaWindow } from '@/components/quota';
 import { Badge } from '@/components/ui/badge';
@@ -52,9 +52,17 @@ const OTHER = 'bg-ended';
 
 const showMetric = (value: number, metric: Metric): string => (metric === 'tokens' ? formatTokens(value) : formatUsd(value));
 
+const USAGE_VIEWS = ['spend', 'quota', 'competence'] as const;
+type UsageView = (typeof USAGE_VIEWS)[number];
+const isUsageView = (value: string | null): value is UsageView =>
+  value !== null && (USAGE_VIEWS as readonly string[]).includes(value);
+
 export function UsagePage() {
   const { t } = useI18n();
   const client = useQueryClient();
+  const [params] = useSearchParams();
+  const askedView = params.get('view');
+  const view: UsageView = isUsageView(askedView) ? askedView : 'spend';
   const quota = useQuery(quotaQuery);
   const [days, setDays] = useState<Range>(7);
   const [dimension, setDimension] = useState<Dimension>('project');
@@ -84,6 +92,10 @@ export function UsagePage() {
   const readable = quota.data?.logins.some((login) => login.read.available) ?? false;
   const reading = quota.data?.logins.some((login) => login.read.reading) ?? false;
   const refreshingAll = refresh.isPending && refresh.variables !== undefined && 'all' in refresh.variables;
+  const unifiedQuotaCount = useMemo(
+    () => (quota.data ? unifyQuotaLogins(quota.data.logins).length : undefined),
+    [quota.data],
+  );
   const aliasToPrimary = useMemo(() => {
     const map = new Map<string, string>();
     for (const login of quota.data?.logins ?? []) {
@@ -93,56 +105,77 @@ export function UsagePage() {
     return map.size > 0 ? map : undefined;
   }, [quota.data]);
 
+  const rangeControl = (
+    <Segmented
+      label={t('acct.usage.timeRangeLabel')}
+      value={String(days)}
+      options={RANGES.map((value) => ({ value: String(value), label: t('acct.usage.daysOption', { days: value }) }))}
+      onChange={(value) => setDays(Number(value) as Range)}
+    />
+  );
+
   return (
-    <Page
-      title={t('usage.title')}
-      width="wide"
-      loading={quota.isPending && usage.isPending}
-      failure={quota.error ? messageOf(quota.error) : undefined}
-      actions={(
-        <Button size="sm" disabled={!readable || refresh.isPending || reading} title={readable ? t('acct.usage.refreshAllTitle') : t('acct.usage.noReadableQuota')} onClick={() => refresh.mutate({ all: true })}>
-          <RefreshCw className={cn(refreshingAll || reading ? 'animate-spin motion-reduce:animate-none' : undefined)} />
-          {refreshingAll || reading ? t('acct.usage.quotaRefreshing') : t('acct.quota.refreshBtn')}
-        </Button>
-      )}
-    >
-      <PageLead>{t('acct.usage.lead')}</PageLead>
-      {failure ? <Problem role="alert" className="mb-3">{failure}</Problem> : null}
+    <>
+      <PageBar
+        title={t('usage.title')}
+        actions={(
+          <Button size="sm" disabled={!readable || refresh.isPending || reading} title={readable ? t('acct.usage.refreshAllTitle') : t('acct.usage.noReadableQuota')} onClick={() => refresh.mutate({ all: true })}>
+            <RefreshCw aria-hidden="true" className={cn(refreshingAll || reading ? 'animate-spin motion-reduce:animate-none' : undefined)} />
+            {refreshingAll || reading ? t('acct.usage.quotaRefreshing') : t('acct.quota.refreshBtn')}
+          </Button>
+        )}
+      >
+        <PageTabs
+          label={t('acct.usage.tabsAria')}
+          tabs={[
+            { to: '/usage?view=spend', label: t('acct.usage.tabSpend'), current: view === 'spend' },
+            { to: '/usage?view=quota', label: t('acct.usage.tabQuota'), current: view === 'quota', count: unifiedQuotaCount },
+            { to: '/usage?view=competence', label: t('acct.usage.tabCompetence'), current: view === 'competence' },
+          ]}
+        />
+      </PageBar>
+      <PageBody
+        width="wide"
+        loading={view === 'quota' ? quota.isPending : (quota.isPending && usage.isPending)}
+        failure={quota.error ? messageOf(quota.error) : undefined}
+      >
+        {failure ? <Problem role="alert" className="mb-3">{failure}</Problem> : null}
 
-      <section aria-labelledby="quota-title" className="mb-9">
-        <SectionTitle id="quota-title">{t('acct.usage.remainingQuotaHeading')}</SectionTitle>
-        {quota.data ? <QuotaList page={quota.data} pending={refresh.isPending ? refresh.variables : undefined} onRefresh={(id) => refresh.mutate({ login_id: id })} /> : null}
-      </section>
-
-      <section aria-labelledby="spend-title">
-        <SectionTitle
-          id="spend-title"
-          action={<Segmented label={t('acct.usage.timeRangeLabel')} value={String(days)} options={RANGES.map((value) => ({ value: String(value), label: t('acct.usage.daysOption', { days: value }) }))} onChange={(value) => setDays(Number(value) as Range)} />}
-        >
-          {t('acct.usage.spendHeading')}
-        </SectionTitle>
-        {usage.error ? <Problem role="alert" className="mb-3">{messageOf(usage.error)}</Problem> : null}
-        {!usage.data && usage.isPending ? (
-          <div className="rounded-xl bg-raised px-4 py-6 text-sm text-muted-foreground shadow-card" role="status" aria-live="polite">
-            {t('acct.usage.loadingSpend')}
-          </div>
-        ) : null}
-        {usage.data ? (
-          <Spend
-            report={usage.data.report}
-            days={usage.data.range.days}
-            dimension={dimension}
-            metric={metric}
-            fetching={usage.isPlaceholderData || usage.isFetching}
-            aliasToPrimary={aliasToPrimary}
-            onDimension={setDimension}
-            onMetric={setMetric}
-          />
-        ) : null}
-      </section>
-
-      <CompetencePanel days={days} />
-    </Page>
+        {view === 'quota' ? (
+          <section aria-labelledby="quota-title">
+            <PageLead>{t('acct.usage.lead')}</PageLead>
+            <SectionTitle id="quota-title">{t('acct.usage.remainingQuotaHeading')}</SectionTitle>
+            {quota.data ? <QuotaList page={quota.data} pending={refresh.isPending ? refresh.variables : undefined} onRefresh={(id) => refresh.mutate({ login_id: id })} /> : null}
+          </section>
+        ) : view === 'competence' ? (
+          <CompetencePanel days={days} className="mt-0" action={rangeControl} />
+        ) : (
+          <section aria-labelledby="spend-title">
+            <SectionTitle id="spend-title" action={rangeControl}>
+              {t('acct.usage.spendHeading')}
+            </SectionTitle>
+            {usage.error ? <Problem role="alert" className="mb-3">{messageOf(usage.error)}</Problem> : null}
+            {!usage.data && usage.isPending ? (
+              <div className="rounded-xl bg-raised px-4 py-6 text-sm text-muted-foreground shadow-card" role="status" aria-live="polite">
+                {t('acct.usage.loadingSpend')}
+              </div>
+            ) : null}
+            {usage.data ? (
+              <Spend
+                report={usage.data.report}
+                days={usage.data.range.days}
+                dimension={dimension}
+                metric={metric}
+                fetching={usage.isPlaceholderData || usage.isFetching}
+                aliasToPrimary={aliasToPrimary}
+                onDimension={setDimension}
+                onMetric={setMetric}
+              />
+            ) : null}
+          </section>
+        )}
+      </PageBody>
+    </>
   );
 }
 
@@ -319,27 +352,45 @@ function formatTelemetryStrip(tel: LoginTelemetry | null | undefined): string | 
 
 function QuotaRow({ login, asking, onRefresh }: { login: QuotaLogin & { logicalMachines?: string[] }; asking: boolean; onRefresh: () => void }) {
   const { t } = useI18n();
+  const providerLabel = formatProviderName(login.executor);
   const name = login.display_name
-    || (login.machine === null ? login.name : loginName({ name: login.name, machine: login.machine, executor: login.executor }));
-  const identityMeta = [login.account_label, login.plan_label, login.route_label].filter((v): v is string => Boolean(v && v !== name));
+    || (login.logicalMachines?.length
+      ? (login.account_label || login.name)
+      : login.machine === null
+        ? login.name
+        : (login.account_label || login.machine));
+  const showProviderChip = !name.toLowerCase().includes(providerLabel.toLowerCase()) && !name.toLowerCase().includes(login.executor.toLowerCase());
+  const identityMeta = [
+    login.account_label && login.account_label !== name ? login.account_label : null,
+    login.plan_label,
+    login.route_label,
+    login.machine && login.machine !== name ? login.machine : null,
+  ].filter((v): v is string => Boolean(v));
   const standing = standingOf(login);
   const read = usageReadLine(login.status.usage);
   const busy = asking || login.read.reading;
   const telemetryLine = formatTelemetryStrip(login.telemetry);
   const noQuotaText = login.read.why;
   return (
-    <section aria-label={name} className="grid gap-x-6 gap-y-2.5 px-4 py-3.5 shell:grid-cols-[minmax(10rem,14rem)_minmax(0,1fr)_auto] shell:items-start">
+    <section aria-label={name} className="grid gap-x-6 gap-y-2.5 px-4 py-3.5 shell:grid-cols-[minmax(10rem,15rem)_minmax(0,1fr)_auto] shell:items-start">
       <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
           <h3 className="text-sm font-semibold wrap-anywhere">{name}</h3>
-          <Mono className="text-muted-foreground">{login.executor}</Mono>
+          {showProviderChip ? (
+            <Mono className="rounded bg-hover px-1 py-px text-2xs text-muted-foreground">{providerLabel}</Mono>
+          ) : null}
+          {login.logicalMachines && login.logicalMachines.length > 1 ? (
+            <span className="rounded bg-muted px-1 py-px font-mono text-2xs text-muted-foreground tabular-nums" title={login.logicalMachines.join(' · ')}>
+              {t('acct.quota.machinesChip', { count: login.logicalMachines.length })}
+            </span>
+          ) : null}
         </div>
         {identityMeta.length > 0 ? (
           <Note className="mt-0.5 text-xs wrap-anywhere">{identityMeta.join(' · ')}</Note>
         ) : null}
         <Badge tone={standing.tone} className="mt-1.5">{standing.text}</Badge>
         {login.logicalMachines?.length ? (
-          <Note className="mt-1 font-mono text-xs wrap-anywhere" title={login.logicalMachines.join(' · ')}>
+          <Note className="mt-1 font-mono text-2xs wrap-anywhere" title={login.logicalMachines.join(' · ')}>
             {login.logicalMachines.join(' · ')}
           </Note>
         ) : null}
@@ -375,7 +426,7 @@ function QuotaRow({ login, asking, onRefresh }: { login: QuotaLogin & { logicalM
       <div className="flex items-start shell:justify-end">
         {login.read.available && !login.status.rejected ? (
           <Button size="sm" variant="ghost" disabled={busy} title={t('acct.usage.refreshOneTitle')} onClick={onRefresh}>
-            <RefreshCw className={cn(busy ? 'animate-spin motion-reduce:animate-none' : undefined)} />
+            <RefreshCw aria-hidden="true" className={cn(busy ? 'animate-spin motion-reduce:animate-none' : undefined)} />
             {busy ? t('acct.usage.quotaRefreshing') : t('common.refresh')}
           </Button>
         ) : null}
@@ -455,8 +506,16 @@ function Spend({ report, days, dimension, metric, fetching = false, aliasToPrima
 function Tiles({ summary: { totals } }: { summary: ReturnType<typeof summarize> }) {
   const { t } = useI18n();
   const priced = totals.list_cost_usd > 0;
+  const netTokens = totals.input + totals.output;
+  const cacheTokens = totals.cache_read + totals.cache_write;
   const tiles = [
-    { label: t('acct.usage.metricTokens'), value: formatTokens(tokensOf(totals)), detail: t('acct.usage.tileTokensDetail', { input: formatTokens(totals.input), output: formatTokens(totals.output), cache: formatTokens(totals.cache_read + totals.cache_write) }) },
+    {
+      label: t('acct.usage.metricTokens'),
+      value: formatTokens(tokensOf(totals)),
+      detail: cacheTokens > 0
+        ? t('acct.usage.tileTokensNet', { net: formatTokens(netTokens), input: formatTokens(totals.input), output: formatTokens(totals.output), cache: formatTokens(cacheTokens) })
+        : t('acct.usage.tileTokensDetail', { input: formatTokens(totals.input), output: formatTokens(totals.output), cache: formatTokens(cacheTokens) }),
+    },
     { label: t('acct.usage.metricCost'), value: priced ? formatUsd(totals.list_cost_usd) : t('acct.usage.noData'), detail: t('acct.usage.tileCostDetail') },
     { label: t('acct.usage.tileExec'), value: t('acct.telemetry.runsCount', { count: totals.rounds }), detail: t('acct.usage.tileRouterTurns', { count: totals.turns }) },
     { label: t('acct.usage.colDuration'), value: formatDuration(totals.duration_ms), detail: t('acct.usage.tileDurationDetail') },

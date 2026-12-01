@@ -110,7 +110,8 @@ test('renders compact provider remaining summary, opens upward popover with 5h/7
   const dialog = await screen.findByRole('dialog', { name: '账号与额度' });
   expect(within(dialog).getByText('Codex 主力')).toBeInTheDocument();
   expect(within(dialog).getByText('Claude 备用')).toBeInTheDocument();
-  expect(within(dialog).getAllByText('可用')).toHaveLength(2);
+  // Healthy rows signal standing via green status dots rather than repetitive "可用" badges.
+  expect(within(dialog).getAllByRole('img', { name: '可用' })).toHaveLength(2);
   expect(within(dialog).getByText('剩 72%')).toBeInTheDocument();
   expect(within(dialog).getByText('剩 85%')).toBeInTheDocument();
   expect(within(dialog).getByRole('link', { name: '管理全部账号 →' })).toHaveAttribute('href', '/accounts');
@@ -262,8 +263,10 @@ test('aggregates multi-machine local authorizations into one logical entry and r
   const popover = await screen.findByRole('dialog', { name: '账号与额度' });
   expect(within(popover).getByText('网关额度')).toBeInTheDocument();
   expect(within(popover).getByText('$75.00/$100')).toBeInTheDocument();
-  expect(within(popover).getByText(/Gemini（2 台机器）/)).toBeInTheDocument();
-  expect(within(popover).getByText(/近 5h 60\.0k \(3 轮\) · 24h 150\.0k/)).toBeInTheDocument();
+  expect(within(popover).getByText('team@gmail.com')).toBeInTheDocument();
+  expect(within(popover).getByText('Gemini')).toBeInTheDocument();
+  expect(within(popover).getByText('2 机')).toBeInTheDocument();
+  expect(within(popover).getByText(/24h 150\.0k · 7 轮/)).toBeInTheDocument();
 });
 
 test('keeps multiple unverified or distinct agy (gemini) accounts separate in popover with independent balances', async () => {

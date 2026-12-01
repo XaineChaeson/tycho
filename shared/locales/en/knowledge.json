@@ -621,5 +621,14 @@
   "know.skillSources.syncAllNotice": "Checked {total} source(s): {changed} updated, {failed} failed.",
   "know.skillSources.quickBarSummary": "Git skill sources: {enabled} enabled · {skills} managed skill(s)",
   "know.skillSources.quickBarErrors": "{count} sync error(s)",
-  "know.skillSources.manageLink": "Manage sources"
+  "know.skillSources.manageLink": "Manage sources",
+  "know.access.navAria": "Access sections",
+  "know.access.secSources": "Git skill sources",
+  "know.access.secMachines": "Nodes & mirror",
+  "know.access.secMcp": "External MCP",
+  "know.access.secPortable": "Diagnostics & backup",
+  "know.proposal.tabsAria": "Proposal review sections",
+  "know.proposal.tabChanges": "Changes & diff",
+  "know.proposal.tabImpact": "Impact & rationale",
+  "know.proposal.tabEvidence": "Evidence ({count})"
 }

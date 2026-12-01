@@ -421,5 +421,14 @@
   "acct.slots.concurrencyAria": "{name} 最大并行会话数",
   "acct.slots.simWarnDemoted": "剩 ≤ {reserve}% · 已暂避",
   "acct.slots.simWarnExhausted": "已耗尽 · 已暂避",
-  "acct.slots.simBurnReason": "按空闲并发与剩余额度择优（{slot} · 当前 {active} 并行 · {quota}）"
+  "acct.slots.simBurnReason": "按空闲并发与剩余额度择优（{slot} · 当前 {active} 并行 · {quota}）",
+  "acct.quota.machinesChip": "{count} 机",
+  "acct.quota.telCompact24h": "24h {tokens} · {runs} 轮",
+  "acct.quota.telCompact5h": "5h {tokens} · {runs} 轮",
+  "acct.quota.telCompact7d": "7d {tokens} · {runs} 轮",
+  "acct.usage.tabsAria": "用量视图切换",
+  "acct.usage.tabSpend": "消耗总览",
+  "acct.usage.tabQuota": "账号额度",
+  "acct.usage.tabCompetence": "胜任力评估",
+  "acct.usage.tileTokensNet": "净消耗 {net}（输入 {input} · 输出 {output}）· 缓存 {cache}"
 }
