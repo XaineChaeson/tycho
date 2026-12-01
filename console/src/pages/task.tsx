@@ -662,48 +662,48 @@ function TaskComposer({
       }}
     >
       {active && control.error ? <Problem role="alert">{control.error}</Problem> : null}
-      <div className="flex items-end gap-2">
-        <div className="flex min-w-0 flex-1 flex-col rounded-xl border border-input bg-background shadow-sm transition-[border-color] duration-100 focus-within:border-ring focus-within:outline-2 focus-within:-outline-offset-1 focus-within:outline-ring/35">
-          <QuoteTray
-            quotes={quotes}
-            disabled={sending}
-            submitDisabled={sending}
-            onRemove={(qid) => live.removeTaskQuote(taskId, qid)}
-            onClear={() => live.clearTaskQuotes(taskId)}
-            onUpdateReply={(qid, reply) => live.updateTaskQuoteReply(taskId, qid, reply)}
-            onSubmit={() => { void submit(); }}
+      <div className="flex min-w-0 flex-col rounded-xl border border-input bg-background shadow-sm transition-[border-color] duration-100 focus-within:border-ring focus-within:outline-2 focus-within:-outline-offset-1 focus-within:outline-ring/35">
+        <QuoteTray
+          quotes={quotes}
+          disabled={sending}
+          submitDisabled={sending}
+          onRemove={(qid) => live.removeTaskQuote(taskId, qid)}
+          onClear={() => live.clearTaskQuotes(taskId)}
+          onUpdateReply={(qid, reply) => live.updateTaskQuoteReply(taskId, qid, reply)}
+          onSubmit={() => { void submit(); }}
+        />
+        <PastedSnippetChips
+          snippets={snippets}
+          disabled={sending}
+          onRemove={(id) => setSnippets((prev) => prev.filter((item) => item.id !== id))}
+        />
+        <div className="flex items-end gap-2 py-1.5 pr-1.5 pl-3.5">
+          <Textarea
+            ref={inputRef}
+            rows={1}
+            className="max-h-[40vh] min-h-8 flex-1 overflow-y-auto border-0 bg-transparent px-0 py-1.5 shadow-none focus:outline-0 read-only:bg-transparent"
+            placeholder={placeholder}
+            aria-label={isContinue ? t('tsk.composer.continueAria') : t('task.btnInterject')}
+            value={draft}
+            readOnly={sending}
+            onChange={(event) => { if (!lock.current) updateDraft(event.target.value); }}
+            onPaste={onPaste}
+            onKeyDown={onKeyDown}
           />
-          <PastedSnippetChips
-            snippets={snippets}
+          <Button
+            variant="primary"
+            type="submit"
             disabled={sending}
-            onRemove={(id) => setSnippets((prev) => prev.filter((item) => item.id !== id))}
-          />
-          <div className="flex items-end gap-2 py-1.5 pr-1.5 pl-3.5">
-            <Textarea
-              ref={inputRef}
-              rows={1}
-              className="max-h-[40vh] min-h-8 flex-1 overflow-y-auto border-0 bg-transparent px-0 py-1.5 shadow-none focus:outline-0 read-only:bg-transparent"
-              placeholder={placeholder}
-              aria-label={isContinue ? t('tsk.composer.continueAria') : t('task.btnInterject')}
-              value={draft}
-              readOnly={sending}
-              onChange={(event) => { if (!lock.current) updateDraft(event.target.value); }}
-              onPaste={onPaste}
-              onKeyDown={onKeyDown}
-            />
-            <Button
-              variant="primary"
-              type="submit"
-              disabled={sending}
-              aria-label={isContinue ? (sending ? t('common.sending') : t('tsk.composer.continueAria')) : undefined}
-              className="rounded-lg"
-            >
-              <CornerDownLeft />
-              {sending ? t('common.sending') : isContinue ? t('task.btnContinue') : t('task.btnInterject')}
-            </Button>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 px-3 py-1 text-2xs text-faint">
-            <span>{recipientLabel}</span>
+            aria-label={isContinue ? (sending ? t('common.sending') : t('tsk.composer.continueAria')) : undefined}
+            className="rounded-lg"
+          >
+            <CornerDownLeft />
+            {sending ? t('common.sending') : isContinue ? t('task.btnContinue') : t('task.btnInterject')}
+          </Button>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 px-3 py-1.5 text-2xs text-faint">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="shrink-0">{recipientLabel}</span>
             <ComposerTargetChip
               mode="task"
               projectId={projectId}
@@ -712,8 +712,18 @@ function TaskComposer({
               compact
             />
           </div>
+          {active ? (
+            <button
+              type="button"
+              disabled={control.pending}
+              onClick={() => void control.act('interrupt')}
+              className="inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-danger/35 bg-danger/5 px-2 py-0.5 text-2xs font-medium text-danger transition-colors hover:border-danger/60 hover:bg-danger/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Square className="size-2.5 fill-current" aria-hidden="true" />
+              {t('tsk.actions.interruptBtn')}
+            </button>
+          ) : null}
         </div>
-        {active ? <Button disabled={control.pending} className="mb-1.5" onClick={() => void control.act('interrupt')}><Square className="size-3 fill-current" />{t('tsk.actions.interruptBtn')}</Button> : null}
       </div>
     </form>
   );

@@ -138,8 +138,8 @@ describe('ProjectDispatchGraph', () => {
     expect(within(region).getByText('协调者 // gemini@DP-DM')).toBeInTheDocument();
     expect(within(region).queryByText('上周历史巡检任务')).toBeNull();
 
-    // Expand completed works >24h old
-    await user.click(within(region).getByRole('button', { name: '含已完成 (+1)' }));
+    // Expand all completed works via scope toolbar
+    await user.click(within(region).getByRole('button', { name: '全部 (+1)' }));
     expect(within(region).getByText('上周历史巡检任务')).toBeInTheDocument();
 
     // Click child chip & router chip
@@ -148,6 +148,93 @@ describe('ProjectDispatchGraph', () => {
 
     await user.click(within(region).getByRole('button', { name: /SYS\.00/ }));
     expect(onOpenConversation).toHaveBeenCalledTimes(1);
+  });
+
+  test('filters HUD completed works by 6h / 24h presets and custom datetime range with validation', async () => {
+    const user = userEvent.setup();
+    const toLocalInput = (ms: number): string => {
+      const d = new Date(ms);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    };
+    const tieredWorks: Task[] = [
+      ...sampleWorks,
+      makeTask({
+        id: 'w-3h',
+        title: '三小时前已收口验证',
+        state: 'done',
+        created_at: new Date(now - 3.5 * 3600_000).toISOString(),
+        finished_at: new Date(now - 3 * 3600_000).toISOString(),
+        updated_at: new Date(now - 3 * 3600_000).toISOString(),
+      }),
+      makeTask({
+        id: 'w-12h',
+        title: '十二小时前已收口构建',
+        state: 'done',
+        created_at: new Date(now - 13 * 3600_000).toISOString(),
+        finished_at: new Date(now - 12 * 3600_000).toISOString(),
+        updated_at: new Date(now - 12 * 3600_000).toISOString(),
+      }),
+    ];
+
+    render(
+      <ProjectDispatchGraph
+        project={project}
+        works={tieredWorks}
+        children={sampleChildren}
+        mode="hud"
+        onSelectTask={vi.fn()}
+      />,
+    );
+
+    const region = screen.getByRole('region', { name: '派发关系图' });
+    // Default active scope hides all ended works
+    expect(within(region).queryByText('三小时前已收口验证')).toBeNull();
+    expect(within(region).queryByText('十二小时前已收口构建')).toBeNull();
+    expect(within(region).queryByText('上周历史巡检任务')).toBeNull();
+
+    // 6h preset reveals 3h task, keeps 12h & 48h hidden
+    await user.click(within(region).getByRole('button', { name: '近 6h' }));
+    expect(within(region).getByText('三小时前已收口验证')).toBeInTheDocument();
+    expect(within(region).queryByText('十二小时前已收口构建')).toBeNull();
+    expect(within(region).queryByText('上周历史巡检任务')).toBeNull();
+
+    // 24h preset reveals 3h & 12h tasks, keeps 48h hidden
+    await user.click(within(region).getByRole('button', { name: '近 24h' }));
+    expect(within(region).getByText('三小时前已收口验证')).toBeInTheDocument();
+    expect(within(region).getByText('十二小时前已收口构建')).toBeInTheDocument();
+    expect(within(region).queryByText('上周历史巡检任务')).toBeNull();
+
+    // Custom range reveals search landmark with labeled datetime-local controls and filters precisely
+    await user.click(within(region).getByRole('button', { name: '自定义' }));
+    const rangeSearch = within(region).getByRole('search', { name: '自定义时间区间筛选' });
+    const startInput = within(rangeSearch).getByLabelText('开始时间') as HTMLInputElement;
+    const endInput = within(rangeSearch).getByLabelText('结束时间') as HTMLInputElement;
+
+    // Narrow to [75h ago, 45h ago] -> only w-old matches
+    await user.clear(startInput);
+    await user.type(startInput, toLocalInput(now - 75 * 3600_000));
+    await user.clear(endInput);
+    await user.type(endInput, toLocalInput(now - 45 * 3600_000));
+    expect(within(region).getByText('上周历史巡检任务')).toBeInTheDocument();
+    expect(within(region).queryByText('三小时前已收口验证')).toBeNull();
+
+    // Invalid range (end < start) sets aria-invalid and shows validation status
+    await user.clear(startInput);
+    await user.type(startInput, toLocalInput(now - 2 * 3600_000));
+    await user.clear(endInput);
+    await user.type(endInput, toLocalInput(now - 10 * 3600_000));
+    expect(endInput).toHaveAttribute('aria-invalid', 'true');
+    expect(within(rangeSearch).getByRole('status')).toHaveTextContent('结束时间需晚于开始时间');
+
+    // Empty matching range shows fallback CTA to view all
+    await user.clear(startInput);
+    await user.type(startInput, toLocalInput(now - 200 * 3600_000));
+    await user.clear(endInput);
+    await user.type(endInput, toLocalInput(now - 180 * 3600_000));
+    expect(within(region).getByText('所选时间区间内没有匹配的工作记录')).toBeInTheDocument();
+    await user.click(within(region).getByRole('button', { name: '查看全部' }));
+    expect(within(region).getByText('上周历史巡检任务')).toBeInTheDocument();
+    expect(within(region).getByText('十二小时前已收口构建')).toBeInTheDocument();
   });
 
   test('renders chronological Gantt lanes with dispatch order, wait/run segments, parent envelope bracket, and canvas tone toggle', async () => {

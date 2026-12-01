@@ -2,8 +2,8 @@
 // Supports two switchable views with zero external graph dependencies:
 // - `hud`: 45-degree chamfered PCB blueprint with copper traces, solder pads, and telemetry codes.
 // - `trace`: Chronological Gantt swimlanes with dispatch sequence numbers, time ruler, wait vs run bars, and parent span brackets.
-import { Moon, Sun } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { CalendarRange, Moon, Sun } from 'lucide-react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { taskLine, taskStateLabels } from '@shared/labels.ts';
 import { parseLoginName } from '@shared/logins.ts';
 import { toneOf, type Tone } from '@/components/bits';
@@ -15,6 +15,7 @@ type TranslateFn = (key: string, params?: TranslationParams) => string;
 
 export type DispatchGraphMode = 'hud' | 'trace';
 type GanttZoom = 'auto' | '1h' | '6h' | '24h';
+type HistoryScope = 'active' | '6h' | '24h' | 'custom' | 'all';
 
 const CANVAS_TONE_KEY = 'tycho.dispatchGraphTone';
 const FALLBACK_RECENT_DONE = 3;
@@ -26,6 +27,30 @@ const GANTT_ZOOM_OPTIONS: { id: GanttZoom; labelKey: string; windowMs: number | 
   { id: '6h', labelKey: 'proj.graph.ganttZoom6h', windowMs: 6 * 3_600_000 },
   { id: '24h', labelKey: 'proj.graph.ganttZoom24h', windowMs: 24 * 3_600_000 },
 ];
+const HISTORY_SCOPE_OPTIONS: { id: HistoryScope; labelKey: string; windowMs: number | null }[] = [
+  { id: 'active', labelKey: 'proj.graph.scopeActive', windowMs: null },
+  { id: '6h', labelKey: 'proj.graph.scope6h', windowMs: 6 * 3_600_000 },
+  { id: '24h', labelKey: 'proj.graph.scope24h', windowMs: 24 * 3_600_000 },
+  { id: 'custom', labelKey: 'proj.graph.scopeCustom', windowMs: null },
+  { id: 'all', labelKey: 'proj.graph.scopeAll', windowMs: null },
+];
+
+function formatLocalDateTimeInput(ms: number): string {
+  const d = new Date(ms);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}T${hh}:${min}`;
+}
+
+function parseLocalDateTimeInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const ms = new Date(trimmed).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
 
 interface ParsedRunSpan {
   id: string;
@@ -292,14 +317,52 @@ function formatLeadActor(lead: ProjectLead | undefined, t: TranslateFn): string 
   return `${t('proj.graph.leadActorPrefix')} // ${place}`;
 }
 
+function taskTimeBounds(task: Task, nowMs: number): { startMs: number | null; endMs: number | null } {
+  const startMs = parseIsoMs(task.created_at) ?? parseIsoMs(task.latest_run?.started_at);
+  const live = task.state === 'running' || task.state === 'stopping';
+  const endMs = live
+    ? nowMs
+    : (parseIsoMs(task.finished_at ?? task.closed_at ?? task.summary?.ended_at ?? task.latest_run?.ended_at ?? task.updated_at) ?? startMs);
+  return { startMs, endMs };
+}
+
+function branchTimeBounds(work: Task, byParent: Map<string, Task[]>, nowMs: number): { startMs: number | null; endMs: number | null } {
+  let minStart: number | null = null;
+  let maxEnd: number | null = null;
+  const visit = (task: Task): void => {
+    const { startMs, endMs } = taskTimeBounds(task, nowMs);
+    if (startMs !== null && (minStart === null || startMs < minStart)) minStart = startMs;
+    if (endMs !== null && (maxEnd === null || endMs > maxEnd)) maxEnd = endMs;
+    for (const child of byParent.get(task.id) ?? []) visit(child);
+  };
+  visit(work);
+  return { startMs: minStart, endMs: maxEnd };
+}
+
+interface HistoryFilter {
+  scope: HistoryScope;
+  nowMs: number;
+  customStartMs: number | null;
+  customEndMs: number | null;
+  rangeInvalid: boolean;
+}
+
 function buildDispatchTree(
   project: Project | undefined,
   works: readonly Task[],
   allChildren: readonly Task[],
-  includeEnded: boolean,
+  filter: HistoryFilter,
   t: TranslateFn,
   leads: readonly ProjectLead[] = [],
-): { root: DispatchNode; totalCount: number; hiddenEndedCount: number; hasRunning: boolean; hasLeadTier: boolean } {
+): {
+  root: DispatchNode;
+  totalCount: number;
+  endedWorksCount: number;
+  hiddenEndedCount: number;
+  matchedWorkCount: number;
+  hasRunning: boolean;
+  hasLeadTier: boolean;
+} {
   const byParent = new Map<string, Task[]>();
   for (const child of allChildren) {
     if (!child.parent_id) continue;
@@ -312,12 +375,39 @@ function buildDispatchTree(
   }
 
   const activeWorks = works.filter((w) => isBranchActive(w, byParent));
-  const visibleWorks = includeEnded
-    ? [...works]
-    : activeWorks.length > 0
-      ? activeWorks
-      : works.slice(0, FALLBACK_RECENT_DONE);
-  const hiddenEndedCount = works.length - visibleWorks.length;
+  const endedWorksCount = works.length - activeWorks.length;
+
+  let visibleWorks: Task[];
+  if (filter.scope === 'all') {
+    visibleWorks = [...works];
+  } else if (filter.scope === 'active') {
+    visibleWorks = activeWorks.length > 0 ? activeWorks : works.slice(0, FALLBACK_RECENT_DONE);
+  } else if (filter.scope === '6h' || filter.scope === '24h') {
+    const windowMs = filter.scope === '6h' ? 6 * 3_600_000 : 24 * 3_600_000;
+    const cutoff = filter.nowMs - windowMs;
+    visibleWorks = works.filter((w) => {
+      if (isBranchActive(w, byParent)) return true;
+      const { endMs, startMs } = branchTimeBounds(w, byParent, filter.nowMs);
+      const ref = endMs ?? startMs;
+      return ref !== null && ref >= cutoff;
+    });
+  } else {
+    // Custom free range: include any branch whose activity interval overlaps [customStartMs, customEndMs].
+    if (filter.rangeInvalid) {
+      visibleWorks = [...activeWorks];
+    } else {
+      visibleWorks = works.filter((w) => {
+        const { startMs, endMs } = branchTimeBounds(w, byParent, filter.nowMs);
+        const effStart = startMs ?? endMs;
+        const effEnd = endMs ?? startMs;
+        if (effStart === null || effEnd === null) return filter.customStartMs === null && filter.customEndMs === null;
+        if (filter.customStartMs !== null && effEnd < filter.customStartMs) return false;
+        if (filter.customEndMs !== null && effStart > filter.customEndMs) return false;
+        return true;
+      });
+    }
+  }
+  const hiddenEndedCount = Math.max(0, works.length - visibleWorks.length);
 
   let totalCount = 0;
   let hasRunning = false;
@@ -483,7 +573,7 @@ function buildDispatchTree(
     children: rootChildren,
   };
 
-  return { root, totalCount, hiddenEndedCount, hasRunning, hasLeadTier };
+  return { root, totalCount, endedWorksCount, hiddenEndedCount, matchedWorkCount: visibleWorks.length, hasRunning, hasLeadTier };
 }
 
 function layoutHudTree(root: DispatchNode, hasLeadTier: boolean): {
@@ -696,15 +786,43 @@ export function ProjectDispatchGraph({
 }) {
   const { t } = useI18n();
   const [deepCanvas, setDeepCanvas] = useState<boolean>(loadDeepTone);
-  const [includeEnded, setIncludeEnded] = useState<boolean>(false);
+  const [historyScope, setHistoryScope] = useState<HistoryScope>('active');
+  const [customStart, setCustomStart] = useState<string>('');
+  const [customEnd, setCustomEnd] = useState<string>('');
   const [ganttZoom, setGanttZoom] = useState<GanttZoom>('auto');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const rangeStartId = useId();
+  const rangeEndId = useId();
+  const rangeErrorId = useId();
 
-  const { root, totalCount, hiddenEndedCount, hasRunning, hasLeadTier } = useMemo(
-    () => buildDispatchTree(project, works, children, includeEnded, t, leads),
-    [project, works, children, includeEnded, t, leads],
+  const customStartMs = useMemo(() => parseLocalDateTimeInput(customStart), [customStart]);
+  const customEndMs = useMemo(() => parseLocalDateTimeInput(customEnd), [customEnd]);
+  const rangeInvalid = historyScope === 'custom'
+    && customStartMs !== null
+    && customEndMs !== null
+    && customEndMs < customStartMs;
+
+  const { root, totalCount, endedWorksCount, matchedWorkCount, hasRunning, hasLeadTier } = useMemo(
+    () => buildDispatchTree(
+      project,
+      works,
+      children,
+      { scope: historyScope, nowMs, customStartMs, customEndMs, rangeInvalid },
+      t,
+      leads,
+    ),
+    [project, works, children, historyScope, nowMs, customStartMs, customEndMs, rangeInvalid, t, leads],
   );
+
+  const selectHistoryScope = (next: HistoryScope): void => {
+    if (next === 'custom' && customStart === '' && customEnd === '') {
+      const now = Date.now();
+      setCustomStart(formatLocalDateTimeInput(now - 24 * 3_600_000));
+      setCustomEnd(formatLocalDateTimeInput(now));
+    }
+    setHistoryScope(next);
+  };
 
   useEffect(() => {
     if (!hasRunning) return undefined;
@@ -746,6 +864,19 @@ export function ProjectDispatchGraph({
       const nowPct = Math.max(0, Math.min(100, ((nowMs - axisStart) / span) * 100));
       return { minStart: axisStart, axisEnd, span, multiDay, nowPct };
     }
+    if (
+      historyScope === 'custom'
+      && customStartMs !== null
+      && customEndMs !== null
+      && customEndMs > customStartMs
+    ) {
+      const span = Math.max(60_000, customEndMs - customStartMs);
+      const multiDay = !isSameLocalDay(customStartMs, customEndMs);
+      const nowPct = showNow && nowMs >= customStartMs && nowMs <= customEndMs
+        ? Math.max(0, Math.min(100, ((nowMs - customStartMs) / span) * 100))
+        : null;
+      return { minStart: customStartMs, axisEnd: customEndMs, span, multiDay, nowPct };
+    }
     if (showNow && Number.isFinite(minStart) && nowMs > maxEnd) {
       maxEnd = nowMs;
     }
@@ -771,7 +902,7 @@ export function ProjectDispatchGraph({
     const multiDay = !isSameLocalDay(axisStart, axisEnd);
     const nowPct = showNow ? Math.max(0, Math.min(100, ((nowMs - axisStart) / span) * 100)) : null;
     return { minStart: axisStart, axisEnd, span, multiDay, nowPct };
-  }, [ganttRows, nowMs, hasRunning, ganttZoom]);
+  }, [ganttRows, nowMs, hasRunning, ganttZoom, historyScope, customStartMs, customEndMs]);
 
   const toneColor = (tone: Tone): string => (deepCanvas ? DEEP_TONE_COLOR[tone] : ADAPTIVE_TONE_COLOR[tone]);
 
@@ -796,6 +927,8 @@ export function ProjectDispatchGraph({
     if (node.leadId) onSelectTask(node.id, node.leadId);
     else onSelectTask(node.id);
   };
+
+  const showHistoryFilter = endedWorksCount > 0 || historyScope !== 'active';
 
   return (
     <section
@@ -833,70 +966,199 @@ export function ProjectDispatchGraph({
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div
+          role="toolbar"
+          aria-label={t('proj.graph.toolbarAria')}
+          className="flex flex-wrap items-center gap-2"
+        >
           {mode === 'trace' ? (
-            <div
-              role="group"
-              aria-label={t('proj.graph.ganttZoomAria')}
-              className={cn(
-                'inline-flex items-center rounded-md border p-0.5',
-                deepCanvas ? 'border-white/15 bg-white/5' : 'border-border bg-muted/70',
-              )}
-            >
-              {GANTT_ZOOM_OPTIONS.map((opt) => {
-                const active = ganttZoom === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setGanttZoom(opt.id)}
-                    className={cn(
-                      'cursor-pointer rounded-xs px-1.5 py-0.5 text-2xs font-medium whitespace-nowrap transition-colors',
-                      active
-                        ? (deepCanvas ? 'bg-white/15 text-white' : 'bg-raised text-foreground shadow-xs')
-                        : (deepCanvas ? 'text-[#94a3b8] hover:text-white' : 'text-muted-foreground hover:text-foreground'),
-                    )}
-                  >
-                    {t(opt.labelKey)}
-                  </button>
-                );
-              })}
-            </div>
+            <>
+              <div
+                role="group"
+                aria-label={t('proj.graph.ganttZoomAria')}
+                className={cn(
+                  'inline-flex items-center rounded-md border p-0.5',
+                  deepCanvas ? 'border-white/15 bg-white/5' : 'border-border bg-muted/70',
+                )}
+              >
+                {GANTT_ZOOM_OPTIONS.map((opt) => {
+                  const active = ganttZoom === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setGanttZoom(opt.id)}
+                      className={cn(
+                        'min-h-6 cursor-pointer rounded-xs px-1.5 py-0.5 text-2xs font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring',
+                        deepCanvas
+                          ? 'text-[#94a3b8] hover:text-white aria-[pressed=true]:bg-white/15 aria-[pressed=true]:text-white'
+                          : 'text-muted-foreground hover:text-foreground aria-[pressed=true]:bg-raised aria-[pressed=true]:text-foreground aria-[pressed=true]:shadow-xs',
+                      )}
+                    >
+                      {t(opt.labelKey)}
+                    </button>
+                  );
+                })}
+              </div>
+              <span
+                role="separator"
+                aria-orientation="vertical"
+                className={cn('h-4 border-l', deepCanvas ? 'border-white/15' : 'border-border')}
+              />
+            </>
           ) : null}
-          {hiddenEndedCount > 0 || includeEnded ? (
-            <button
-              type="button"
-              onClick={() => setIncludeEnded((v) => !v)}
-              className={cn(
-                'rounded-md border px-2 py-0.5 text-2xs font-medium transition-colors',
-                deepCanvas
-                  ? 'border-white/15 bg-white/5 text-[#cbd5e1] hover:border-white/30 hover:text-white'
-                  : 'border-border bg-raised text-foreground hover:border-border-strong',
-              )}
-            >
-              {includeEnded ? t('proj.graph.activeOnlyBtn') : t('proj.graph.includeEndedBtn', { count: hiddenEndedCount })}
-            </button>
+          {showHistoryFilter ? (
+            <>
+              <div
+                role="group"
+                aria-label={t('proj.graph.scopeAria')}
+                className={cn(
+                  'inline-flex items-center rounded-md border p-0.5',
+                  deepCanvas ? 'border-white/15 bg-white/5' : 'border-border bg-muted/70',
+                )}
+              >
+                {HISTORY_SCOPE_OPTIONS.map((opt) => {
+                  const active = historyScope === opt.id;
+                  const label = opt.id === 'all' && endedWorksCount > 0
+                    ? t('proj.graph.scopeAllWithCount', { count: endedWorksCount })
+                    : t(opt.labelKey);
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => selectHistoryScope(opt.id)}
+                      className={cn(
+                        'inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-xs px-2 py-0.5 text-2xs font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring',
+                        deepCanvas
+                          ? 'text-[#94a3b8] hover:text-white aria-[pressed=true]:bg-white/15 aria-[pressed=true]:text-white'
+                          : 'text-muted-foreground hover:text-foreground aria-[pressed=true]:bg-raised aria-[pressed=true]:text-foreground aria-[pressed=true]:shadow-xs',
+                      )}
+                    >
+                      {opt.id === 'custom' ? <CalendarRange className="size-3" aria-hidden="true" /> : null}
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+              <span
+                role="separator"
+                aria-orientation="vertical"
+                className={cn('h-4 border-l', deepCanvas ? 'border-white/15' : 'border-border')}
+              />
+            </>
           ) : null}
           <button
             type="button"
+            aria-pressed={deepCanvas}
             onClick={toggleCanvas}
             aria-label={deepCanvas ? t('proj.graph.switchAdaptiveAria') : t('proj.graph.switchDeepAria')}
             className={cn(
-              'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-2xs font-medium transition-colors',
+              'inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-2xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring',
               deepCanvas
                 ? 'border-white/15 bg-white/5 text-[#cbd5e1] hover:border-white/30 hover:text-white'
                 : 'border-border bg-raised text-foreground hover:border-border-strong',
             )}
           >
-            {deepCanvas ? <Sun className="size-3" /> : <Moon className="size-3" />}
+            {deepCanvas ? <Sun className="size-3" aria-hidden="true" /> : <Moon className="size-3" aria-hidden="true" />}
             {deepCanvas ? t('proj.graph.canvasDeep') : t('proj.graph.canvasAdaptive')}
           </button>
         </div>
       </div>
 
+      {/* Progressive-disclosure custom time-range filter bar */}
+      {historyScope === 'custom' ? (
+        <search
+          role="search"
+          aria-label={t('proj.graph.customRangeAria')}
+          className={cn(
+            'flex flex-wrap items-center gap-x-3 gap-y-2 border-b px-3.5 py-2 text-xs',
+            deepCanvas ? 'border-white/10 bg-white/[0.03] text-[#cbd5e1]' : 'border-border bg-muted/35 text-foreground',
+          )}
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <label htmlFor={rangeStartId} className={cn('text-2xs font-medium', deepCanvas ? 'text-[#94a3b8]' : 'text-muted-foreground')}>
+              {t('proj.graph.customStartLabel')}
+            </label>
+            <input
+              id={rangeStartId}
+              name="range_start"
+              type="datetime-local"
+              value={customStart}
+              aria-invalid={rangeInvalid || undefined}
+              aria-describedby={rangeInvalid ? rangeErrorId : undefined}
+              onChange={(event) => setCustomStart(event.target.value)}
+              className={cn(
+                'min-h-7 rounded-md border px-2 py-0.5 font-mono text-2xs tabular-nums accent-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring',
+                deepCanvas
+                  ? 'border-white/20 bg-white/5 text-white [color-scheme:dark]'
+                  : 'border-input bg-background text-foreground dark:[color-scheme:dark]',
+                rangeInvalid && 'border-danger',
+              )}
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <label htmlFor={rangeEndId} className={cn('text-2xs font-medium', deepCanvas ? 'text-[#94a3b8]' : 'text-muted-foreground')}>
+              {t('proj.graph.customEndLabel')}
+            </label>
+            <input
+              id={rangeEndId}
+              name="range_end"
+              type="datetime-local"
+              value={customEnd}
+              aria-invalid={rangeInvalid || undefined}
+              aria-describedby={rangeInvalid ? rangeErrorId : undefined}
+              onChange={(event) => setCustomEnd(event.target.value)}
+              className={cn(
+                'min-h-7 rounded-md border px-2 py-0.5 font-mono text-2xs tabular-nums accent-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring',
+                deepCanvas
+                  ? 'border-white/20 bg-white/5 text-white [color-scheme:dark]'
+                  : 'border-input bg-background text-foreground dark:[color-scheme:dark]',
+                rangeInvalid && 'border-danger',
+              )}
+            />
+          </div>
+          {(customStart !== '' || customEnd !== '') ? (
+            <button
+              type="button"
+              onClick={() => { setCustomStart(''); setCustomEnd(''); }}
+              className={cn(
+                'min-h-6 cursor-pointer rounded-md border px-2 py-0.5 text-2xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring',
+                deepCanvas
+                  ? 'border-white/15 bg-white/5 text-[#cbd5e1] hover:border-white/30 hover:text-white'
+                  : 'border-border bg-raised text-muted-foreground hover:border-border-strong hover:text-foreground',
+              )}
+            >
+              {t('proj.graph.customClearBtn')}
+            </button>
+          ) : null}
+          {rangeInvalid ? (
+            <span id={rangeErrorId} role="status" className="text-2xs font-medium text-danger">
+              {t('proj.graph.customRangeInvalid')}
+            </span>
+          ) : null}
+        </search>
+      ) : null}
+
       {/* Main visualization stage */}
-      {mode === 'hud' && hud ? (
+      {matchedWorkCount === 0 && historyScope !== 'active' && !rangeInvalid ? (
+        <div className={cn('flex flex-col items-center justify-center gap-2 px-4 py-10 text-center text-xs', deepCanvas ? 'text-[#94a3b8]' : 'text-muted-foreground')}>
+          <p>{t('proj.graph.customEmptyHint')}</p>
+          <button
+            type="button"
+            onClick={() => setHistoryScope('all')}
+            className={cn(
+              'min-h-7 cursor-pointer rounded-md border px-2.5 py-1 text-2xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring',
+              deepCanvas
+                ? 'border-white/20 bg-white/10 text-white hover:bg-white/15'
+                : 'border-border bg-raised text-foreground hover:border-border-strong',
+            )}
+          >
+            {t('proj.graph.showAllBtn')}
+          </button>
+        </div>
+      ) : mode === 'hud' && hud ? (
         <div className="overflow-x-auto p-3 sm:p-4">
           <div
             className="relative mx-auto"
