@@ -243,6 +243,7 @@ test('the list is the orchestration tools and nothing that controls the service'
       'search_history_evidence',
       'search_library',
       'set_trigger_enabled',
+      'update_lead',
       'update_task',
       'update_trigger',
       'write_project_file',

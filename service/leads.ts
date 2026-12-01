@@ -119,7 +119,6 @@ const MAX_NAME_CHARS = 60;
 const MAX_CHARTER_CHARS = 2000;
 const PLACEMENT_MODES: readonly LeadPlacementMode[] = ['host', 'machine'];
 const OFFLINE_POLICIES: readonly LeadOfflinePolicy[] = ['queue', 'fallback_host'];
-const LOCAL_ACCESS_MODES: readonly LeadLocalAccess[] = ['readonly', 'controller'];
 
 function normalizeName(raw: unknown): string {
   if (typeof raw !== 'string') throw new InputError('分管负责人名称不能为空');
@@ -154,12 +153,6 @@ function normalizeOfflinePolicy(raw: unknown): LeadOfflinePolicy {
   if (raw === undefined || raw === null || raw === '') return 'queue';
   if (typeof raw === 'string' && (OFFLINE_POLICIES as readonly string[]).includes(raw)) return raw as LeadOfflinePolicy;
   throw new InputError(`离线策略不对：${String(raw)}（可选 queue 或 fallback_host）`);
-}
-
-function normalizeLocalAccess(raw: unknown): LeadLocalAccess {
-  if (raw === undefined || raw === null || raw === '') return 'readonly';
-  if (typeof raw === 'string' && (LOCAL_ACCESS_MODES as readonly string[]).includes(raw)) return raw as LeadLocalAccess;
-  throw new InputError(`本地权限策略不对：${String(raw)}（可选 readonly 或 controller）`);
 }
 
 function normalizeStringList(raw: unknown, label: string): string[] {
@@ -353,6 +346,11 @@ export function createLeads(
       )?.n ?? 0;
     },
 
+    leadNamesById(): Map<string, string> {
+      const rows = db.all<{ id: string; name: string }>('SELECT id, name FROM project_lead');
+      return new Map(rows.map((r) => [r.id, r.name]));
+    },
+
     createLead(projectId: string, input: CreateLeadInput, ctx: Ctx): ProjectLeadView {
       return write(() => {
         requireProject(projectId);
@@ -377,7 +375,8 @@ export function createLeads(
           throw new InputError('运行位置选为指定机器（machine）时，至少要配置 1 台候选机器');
         }
         const offlinePolicy = normalizeOfflinePolicy(input.offline_policy);
-        const localAccess = normalizeLocalAccess(input.local_access);
+        // All orchestrators remain read-only and dispatch Workers for writes/commands.
+        const localAccess: LeadLocalAccess = 'readonly';
         const defaultSourceId = normalizeOptionalString(input.default_source_id);
         const defaultMachineId = normalizeOptionalString(input.default_machine_id);
         const routerAccount = normalizeOptionalString(input.router_account);
@@ -432,7 +431,8 @@ export function createLeads(
           throw new InputError('运行位置选为指定机器（machine）时，至少要配置 1 台候选机器');
         }
         const offlinePolicy = patch.offline_policy !== undefined ? normalizeOfflinePolicy(patch.offline_policy) : existing.offline_policy;
-        const localAccess = patch.local_access !== undefined ? normalizeLocalAccess(patch.local_access) : existing.local_access;
+        // All orchestrators remain read-only; keep schema column compatible without elevating local access.
+        const localAccess: LeadLocalAccess = 'readonly';
         const defaultSourceId = patch.default_source_id !== undefined ? normalizeOptionalString(patch.default_source_id) : existing.default_source_id;
         const defaultMachineId = patch.default_machine_id !== undefined ? normalizeOptionalString(patch.default_machine_id) : existing.default_machine_id;
         const routerAccount = patch.router_account !== undefined ? normalizeOptionalString(patch.router_account) : existing.router_account;

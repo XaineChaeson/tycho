@@ -4,6 +4,7 @@
 // words, ids, revisions and registration numbers; a summary is only an index. The owner's limit
 // (router.materialKb) is on the whole material: what does not fit is not dropped silently, the
 // material says which tool reads the rest.
+import { GRANTS } from '../shared/grants.ts';
 import type { VerdictRecord } from '../shared/review.ts';
 import type { Ledger } from './ledger.ts';
 import type { MessageRow } from './messages.ts';
@@ -20,7 +21,7 @@ const POINTER_ROOM = 1200;
 
 type MaterialLedger = Pick<Ledger, 'getProject' | 'listTasks' | 'listRuns' | 'listInputs' | 'listApprovals' | 'artifactsOfRun' | 'listChanges'
   | 'openRequests' | 'taskOwnerRequests' | 'unverifiedRequests' | 'applicable' | 'currentSegment' | 'getAccount' | 'listMachineLogins'
-  | 'reviewGate' | 'activeReview'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'hostVersionState' | 'listProjectOpenDecisions' | 'listLeads' | 'getLead'>>;
+  | 'reviewGate' | 'activeReview'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'hostVersionState' | 'listProjectOpenDecisions' | 'listLeads' | 'getLead' | 'effectiveProjectGrants'>>;
 
 export interface Material {
   text: string;
@@ -128,13 +129,18 @@ export function routerMaterial(
   const scopeLeadFilter: string | null | undefined = leadId !== null ? leadId : (hasLeads ? null : undefined);
   const openDecisions = ledger.listProjectOpenDecisions?.(projectId, scopeLeadFilter) ?? [];
   const recentResumable = ledger.listRecentResumableTasks?.(projectId, recentResumableLimit, undefined, scopeLeadFilter) ?? [];
+  const leadGrantsText = (targetLeadId: string): string => {
+    const g = ledger.effectiveProjectGrants?.(projectId, targetLeadId);
+    if (!g) return '';
+    return g.length > 0 ? g.map((id) => GRANTS[id].label).join('、') : '仅编排';
+  };
   const head = lead !== null
-    ? `${MATERIAL_PREFIX} 项目“${project.name}”（${project.id}） · 分管负责人“${lead.name}”（${lead.id}）新上下文${segment ? `（第 ${segment.seq} 段）` : ''}。${lead.charter ? `职责边界：${lead.charter}。` : ''}运行位置：${lead.placement_mode === 'machine' ? `指定机器（${lead.local_access}）` : '主机'}。以下为本分管作用域的账本恢复资料（非新指令，无需回复）；勿重复已提交操作。`
+    ? `${MATERIAL_PREFIX} 项目“${project.name}”（${project.id}） · 分管负责人“${lead.name}”（${lead.id}）新上下文${segment ? `（第 ${segment.seq} 段）` : ''}。${lead.charter ? `职责边界：${lead.charter}。` : ''}运行位置：${lead.placement_mode === 'machine' ? '指定机器' : '主机'}（只读编排，改代码/跑命令统一派发 Worker）。${leadGrantsText(lead.id) ? `当前交付授权：${leadGrantsText(lead.id)}。` : ''}以下为本分管作用域的账本恢复资料（非新指令，无需回复）；勿重复已提交操作。`
     : `${MATERIAL_PREFIX} 项目“${project.name}”（${project.id}）新上下文${segment ? `（第 ${segment.seq} 段）` : ''}。以下为从账本重建的恢复资料（非新指令，无需回复）；owner_requests 为关联的主人原话，勿重复已提交操作。`;
   const parts: Part[] = [
     ...(leadId === null && hasLeads
       ? [{
-        heading: '## 分管负责人概况（各分管任务已隔离汇总，用 route_to_lead 分诊、list_leads 查详情、ensure_lead 成立或唤醒）',
+        heading: '## 分管负责人概况（各分管任务已隔离汇总，用 route_to_lead 分诊、list_leads 查详情、ensure_lead 成立或唤醒、update_lead 调整职责）',
         items: [
           ...activeLeads.map((l) => JSON.stringify({
             id: l.id,
@@ -142,7 +148,7 @@ export function routerMaterial(
             charter: l.charter,
             state: l.state,
             placement_mode: l.placement_mode,
-            local_access: l.local_access,
+            ...(ledger.effectiveProjectGrants ? { grants: ledger.effectiveProjectGrants(projectId, l.id).map((id) => GRANTS[id].label) } : {}),
             active_tasks: l.active_tasks,
             open_decisions: l.open_decisions,
             pending_messages: l.pending_messages,

@@ -144,6 +144,14 @@ function actionPillOf(task: ResumableTask, showResumablePill: boolean): ActionPi
   if (isInReview(task)) {
     return { labelKey: 'proj.rail.pillReviewing', tone: 'running' };
   }
+  if (task.state === 'ready' && (task.acceptance_handoff === 'router_processing' || task.acceptance_handoff === 'router_queued')) {
+    return {
+      labelKey: task.acceptance_handoff === 'router_processing'
+        ? 'proj.rail.pillRouterAccepting'
+        : 'proj.rail.pillRouterQueued',
+      tone: 'running',
+    };
+  }
   if (task.state === 'ready') {
     return { labelKey: 'proj.rail.pillReady', tone: 'waiting' };
   }

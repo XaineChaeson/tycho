@@ -8,6 +8,7 @@ export interface InboundDraft {
   name: string;
   kind: InboundKind;
   projectIds: string[];
+  leadRoutes: Record<string, string>;
   note: string;
   pushFinal: boolean;
   resultReply: boolean;
@@ -19,6 +20,7 @@ export const emptyInboundDraft = (kind: InboundKind): InboundDraft => ({
   name: '',
   kind,
   projectIds: [],
+  leadRoutes: {},
   note: '',
   pushFinal: false,
   resultReply: false,
@@ -26,36 +28,55 @@ export const emptyInboundDraft = (kind: InboundKind): InboundDraft => ({
   broadcastGroupIds: [],
 });
 
-export const inboundDraftOf = (source: InboundSource): InboundDraft => ({
-  name: source.name,
-  kind: source.kind,
-  projectIds: [...source.project_ids],
-  note: source.note,
-  pushFinal: source.push_final,
-  resultReply: source.result_reply ?? false,
-  broadcastGroups: source.broadcast_groups ?? false,
-  broadcastGroupIds: [...(source.broadcast_group_ids ?? [])],
-});
+export const inboundDraftOf = (source: InboundSource): InboundDraft => {
+  const leadRoutes: Record<string, string> = {};
+  if (source.lead_routes) {
+    for (const [projectId, leadId] of Object.entries(source.lead_routes)) {
+      if (typeof leadId === 'string' && leadId.trim() !== '') leadRoutes[projectId] = leadId;
+    }
+  }
+  return {
+    name: source.name,
+    kind: source.kind,
+    projectIds: [...source.project_ids],
+    leadRoutes,
+    note: source.note,
+    pushFinal: source.push_final,
+    resultReply: source.result_reply ?? false,
+    broadcastGroups: source.broadcast_groups ?? false,
+    broadcastGroupIds: [...(source.broadcast_group_ids ?? [])],
+  };
+};
 
 export const inboundBody = (draft: InboundDraft): {
   name: string;
   kind: InboundKind;
   project_ids: string[];
+  lead_routes: Record<string, string | null>;
   note: string;
   push_final: boolean;
   result_reply: boolean;
   broadcast_groups: boolean;
   broadcast_group_ids: string[];
-} => ({
-  name: draft.name.trim(),
-  kind: draft.kind,
-  project_ids: draft.kind === 'standard-webhooks' ? draft.projectIds.slice(0, 1) : draft.projectIds,
-  note: draft.note.trim(),
-  push_final: draft.pushFinal,
-  result_reply: draft.kind === 'tycho-v1' && draft.resultReply,
-  broadcast_groups: draft.broadcastGroups,
-  broadcast_group_ids: draft.broadcastGroups ? draft.broadcastGroupIds : [],
-});
+} => {
+  const projectIds = draft.kind === 'standard-webhooks' ? draft.projectIds.slice(0, 1) : draft.projectIds;
+  const leadRoutes: Record<string, string | null> = {};
+  for (const projectId of projectIds) {
+    const leadId = draft.leadRoutes[projectId]?.trim();
+    if (leadId) leadRoutes[projectId] = leadId;
+  }
+  return {
+    name: draft.name.trim(),
+    kind: draft.kind,
+    project_ids: projectIds,
+    lead_routes: leadRoutes,
+    note: draft.note.trim(),
+    push_final: draft.pushFinal,
+    result_reply: draft.kind === 'tycho-v1' && draft.resultReply,
+    broadcast_groups: draft.broadcastGroups,
+    broadcast_group_ids: draft.broadcastGroups ? draft.broadcastGroupIds : [],
+  };
+};
 
 // How a caller names the project it delivers to: tycho-v1 puts its number in the signed
 // project header, while a GitHub event is routed by the repository the project names. The

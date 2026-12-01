@@ -63,7 +63,7 @@ export function Progress({ tasks, className }: { tasks: readonly Task[]; classNa
   );
 }
 
-export function WorkRow({ task, children = [], to, onSelect, selected = false, project, meta, dense = false, className }: {
+export function WorkRow({ task, children = [], to, onSelect, selected = false, project, showLead = false, meta, dense = false, className }: {
   task: Task;
   // The tasks under it, when the list knows them.
   children?: readonly Task[];
@@ -73,13 +73,26 @@ export function WorkRow({ task, children = [], to, onSelect, selected = false, p
   selected?: boolean;
   // The project's name, on a list that mixes projects.
   project?: string | undefined;
+  // Whether to display a standalone lead pill when `project` is omitted (e.g. inside a project's list).
+  showLead?: boolean;
   // What stands at the row's end: a time, most often.
   meta?: ReactNode;
   dense?: boolean;
   className?: string;
 }) {
-  useI18n();
+  const { t } = useI18n();
   const line = taskLine(task);
+  const leadName = task.lead_name?.trim() || null;
+  const scopeLabel = project
+    ? (leadName ? `${project} · ${leadName}` : project)
+    : (showLead && leadName ? leadName : null);
+  const handoffLabel = task.state === 'ready'
+    ? (task.acceptance_handoff === 'router_processing'
+      ? (leadName ? t('tsk.auto.handoffLeadProcessingShort', { lead: leadName }) : t('tsk.auto.handoffRouterProcessingShort'))
+      : task.acceptance_handoff === 'router_queued'
+        ? (leadName ? t('tsk.auto.handoffLeadQueuedShort', { lead: leadName }) : t('tsk.auto.handoffRouterQueuedShort'))
+        : null)
+    : null;
   const rowClassName = cn(
     'group/row flex items-start gap-2.5 px-3 text-sm no-underline transition-colors duration-100 hover:bg-muted focus-visible:-outline-offset-2',
     dense ? 'py-2' : 'py-2.5',
@@ -92,9 +105,28 @@ export function WorkRow({ task, children = [], to, onSelect, selected = false, p
       <span className="min-w-0 flex-1">
         <span className="flex min-w-0 items-center gap-2">
           <span className="min-w-0 flex-1 truncate font-medium">{task.title}</span>
-          {project ? <span title={project} className="hidden max-w-[14ch] flex-none truncate rounded-xs bg-muted px-1 text-2xs text-muted-foreground group-hover/row:bg-hover sm:inline">{project}</span> : null}
+          {scopeLabel ? (
+            <span
+              title={scopeLabel}
+              className={cn(
+                'hidden max-w-[20ch] flex-none truncate rounded-xs px-1.5 text-2xs sm:inline',
+                !project && leadName
+                  ? 'border border-brand-border/70 bg-brand-soft/60 text-brand-foreground'
+                  : 'bg-muted text-muted-foreground group-hover/row:bg-hover',
+              )}
+            >
+              {scopeLabel}
+            </span>
+          ) : null}
         </span>
-        <span className="block truncate text-xs text-muted-foreground" title={line}>{line}</span>
+        <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+          <span className="min-w-0 truncate" title={line}>{line}</span>
+          {handoffLabel ? (
+            <span className="flex-none rounded-full bg-running-soft px-1.5 text-2xs leading-4 font-medium text-running-foreground">
+              {handoffLabel}
+            </span>
+          ) : null}
+        </span>
       </span>
       <span className="flex flex-none flex-col items-end gap-1.5 pt-0.5 text-xs text-faint">
         {meta}

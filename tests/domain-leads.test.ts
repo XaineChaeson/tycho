@@ -114,32 +114,30 @@ test('emergent ensure_lead: routine advisory auto-creation, one-click revoke-mer
   assert.equal(woken.outcome, 'reactivated');
   assert.equal(woken.lead.state, 'active');
 
-  // 3. Escalation to blocking approval when `local_access = 'controller'` (privilege expansion).
+  // 3. Routine second lead under softMaxActive = 2 creates directly (machine-hosted stays readonly).
   holdMachine(f.ledger, testMachine('win-box'));
-  const escalated = f.ledger.ensureLead(pid, {
+  const second = f.ledger.ensureLead(pid, {
     name: '集群研究',
     charter: '通过公司节点调度集群',
     placement_mode: 'machine',
     placement_machines: ['win-box'],
-    local_access: 'controller',
   }, { actor: 'router' });
-  assert.equal(escalated.outcome, 'pending_approval');
-  const escalatedApproval = f.ledger.getApprovalCard(escalated.approval_id)!;
-  assert.equal(escalatedApproval.mode, 'blocking');
-  assert.equal(escalatedApproval.state, 'open');
-  assert.equal(f.ledger.findLeadByName(pid, '集群研究'), undefined);
+  assert.equal(second.outcome, 'created');
+  assert.equal(second.lead.local_access, 'readonly');
+  assert.equal(second.lead.placement_mode, 'machine');
 
-  // Owner approves -> lead is automatically created!
-  f.ledger.answerApproval(escalated.approval_id, ['同意新建该分管负责人'], 'console', 'console');
-  const createdByApproval = f.ledger.findLeadByName(pid, '集群研究');
-  assert.ok(createdByApproval);
-  assert.equal(createdByApproval.local_access, 'controller');
-  assert.equal(createdByApproval.placement_mode, 'machine');
-
-  // 4. Active leads now == 2 (reached softMaxActive = 2) -> next routine ensure_lead escalates to blocking!
+  // 4. Active leads now == 2 (reached softMaxActive = 2) -> next ensure_lead escalates to blocking approval!
   const overCap = f.ledger.ensureLead(pid, { name: '数据监控', charter: '看数据质量' }, { actor: 'router' });
   assert.equal(overCap.outcome, 'pending_approval');
-  assert.equal(f.ledger.getApprovalCard(overCap.approval_id)!.mode, 'blocking');
+  const overCapApproval = f.ledger.getApprovalCard(overCap.approval_id)!;
+  assert.equal(overCapApproval.mode, 'blocking');
+  assert.equal(f.ledger.findLeadByName(pid, '数据监控'), undefined);
+
+  // Owner approves -> lead is automatically created!
+  f.ledger.answerApproval(overCap.approval_id, ['同意新建该分管负责人'], 'console', 'console');
+  const createdByApproval = f.ledger.findLeadByName(pid, '数据监控');
+  assert.ok(createdByApproval);
+  assert.equal(createdByApproval.local_access, 'readonly');
 });
 
 test('dormantSweepLeads respects pinned, open tasks, and open decisions; retireLead enforces migration', (t) => {
@@ -184,7 +182,7 @@ test('structural 2-level tool ceiling, cross-lead task isolation, narrowed grant
   // Tool visibility matrix:
   const rootNames = tools.namesFor({ projectId: pid, leadId: null });
   const leadNames = tools.namesFor({ projectId: pid, leadId: leadA.id });
-  for (const name of ['list_leads', 'ensure_lead', 'route_to_lead', 'propose_lead_retire']) {
+  for (const name of ['list_leads', 'ensure_lead', 'update_lead', 'route_to_lead', 'propose_lead_retire']) {
     assert.ok(rootNames.includes(name), `项目总负责人可见 ${name}`);
     assert.equal(leadNames.includes(name), false, `分管负责人不可见 ${name}`);
   }
@@ -207,9 +205,14 @@ test('structural 2-level tool ceiling, cross-lead task isolation, narrowed grant
   assert.equal(crossGet.isError, true);
   assert.match(crossGet.content[0]!.text, /无权操作任务/);
 
-  // Narrowed grants_override: Lead A only kept `accept` (dropped `release`).
+  // Independent per-lead grants_override: Lead A narrowed to ['accept'], Lead B inherited all three,
+  // and Lead C can even be independently granted 'integrate' when the project only grants ['accept'].
   assert.deepEqual(f.ledger.effectiveProjectGrants(pid, leadA.id), ['accept']);
   assert.deepEqual(f.ledger.effectiveProjectGrants(pid, leadB.id), ['accept', 'integrate', 'release']);
+  f.ledger.setProjectGrants(pid, ['accept'], USER);
+  const leadC = f.ledger.createLead(pid, { name: '线上发布', charter: '负责生产同步合入', grants_override: ['accept', 'integrate'] }, USER);
+  assert.deepEqual(f.ledger.effectiveProjectGrants(pid, null), ['accept']);
+  assert.deepEqual(f.ledger.effectiveProjectGrants(pid, leadC.id), ['accept', 'integrate']);
 
   // Lead A reports milestone back to Project Router -> compressed by context.leadSummaryMaxChars.
   createSettings({ ledger: f.ledger }).set('context.leadSummaryMaxChars', 220, USER);
@@ -237,7 +240,7 @@ test('triggers and inbound lead_routes deliver directly to target lead without p
     name: '告警巡检',
     instruction: '检查 Prometheus 报警',
     source: 'schedule',
-    schedule: { kind: 'once', at: '2026-12-01T00:00:00.000Z' },
+    schedule: { kind: 'once', at: new Date(Date.now() + 86_400_000).toISOString() },
     lead_id: lead.id,
   }, USER);
   assert.equal(trigger.lead_id, lead.id);
@@ -302,4 +305,74 @@ test('routerMaterial aggregates leads for Project Router and scopes tasks + know
   assert.match(opsMat.text, /告警排查任务/);
   assert.equal(opsMat.text.includes('门户需求任务'), false);
   assert.equal(opsMat.text.includes('总控直派任务'), false);
+});
+
+test('update_lead applies metadata in place, forbids grant/local_access mutation, and HTTP exposes lead_name + active_leads', async (t) => {
+  const { f, get } = await consoleApp(t);
+  const pid = f.projectId;
+  const tools = makeTools(f);
+  const lead = f.ledger.createLead(pid, { name: '集群运维', charter: '初版职责' }, USER);
+
+  // Non-privileged update applies directly without creating an approval card.
+  const directRes = await tools.call(
+    'update_lead',
+    {
+      lead_id: lead.id,
+      charter: '负责整个研究集群底层基础设施与运维保障',
+      knowledge_prefixes: ['cluster/', 'ops/'],
+      dormant_after_days: 21,
+      pinned: true,
+    },
+    USER,
+    { projectId: pid, leadId: null },
+  );
+  assert.equal(directRes.isError, undefined);
+  const directBody = JSON.parse(directRes.content[0]!.text) as { outcome: string; lead: { charter: string; knowledge_prefixes: string[]; dormant_after_days: number; pinned: boolean } };
+  assert.equal(directBody.outcome, 'updated');
+  assert.equal(directBody.lead.charter, '负责整个研究集群底层基础设施与运维保障');
+  assert.deepEqual(directBody.lead.knowledge_prefixes, ['cluster/', 'ops/']);
+  assert.equal(directBody.lead.dormant_after_days, 21);
+  assert.equal(directBody.lead.pinned, true);
+
+  // Domain Lead cannot call update_lead.
+  const denied = await tools.call('update_lead', { lead_id: lead.id, charter: '越权修改' }, USER, { projectId: pid, leadId: lead.id });
+  assert.equal(denied.isError, true);
+
+  // Router tools cannot mutate delivery grants or elevate local_access (unknown args refused by schema).
+  const badLocal = await tools.call('update_lead', { lead_id: lead.id, local_access: 'controller' }, USER, { projectId: pid, leadId: null });
+  assert.equal(badLocal.isError, true);
+  const badGrants = await tools.call('update_lead', { lead_id: lead.id, grants_override: ['accept', 'integrate'] }, USER, { projectId: pid, leadId: null });
+  assert.equal(badGrants.isError, true);
+  assert.equal(f.ledger.getLead(lead.id).local_access, 'readonly');
+
+  // HTTP /api/projects exposes active_leads & compact leads, and /api/tasks exposes lead_name.
+  const leadTask = f.ledger.createTask({ projectId: pid, leadId: lead.id, roleId: 'implement', title: '巡检集群', goal: '巡检' }, USER);
+  const projJson = await (await get('/api/projects')).json() as { projects: { id: string; active_leads: number; leads: { id: string; name: string }[] }[] };
+  const proj = projJson.projects.find((p) => p.id === pid)!;
+  assert.equal(proj.active_leads, 1);
+  assert.equal(proj.leads[0]!.name, '集群运维');
+
+  const tasksJson = await (await get('/api/tasks?top=1')).json() as { tasks: { id: string; lead_id: string | null; lead_name: string | null }[] };
+  const shown = tasksJson.tasks.find((each) => each.id === leadTask.id)!;
+  assert.equal(shown.lead_id, lead.id);
+  assert.equal(shown.lead_name, '集群运维');
+});
+
+test('readyAcceptanceHandoffs tracks queued/processing settlement messages and clears once handled', (t) => {
+  const f = fixture(t);
+  const pid = f.projectId;
+  const { task, run } = f.runningRun();
+  f.ledger.settleRun(run.id, 0, { status: 'done', summary: '已完成交付' });
+
+  // Settlement message is still `received` in Router inbox -> router_queued.
+  assert.equal(f.ledger.readyAcceptanceHandoffs().get(task.id), 'router_queued');
+
+  // Claim message for processing -> router_processing.
+  const turn = f.ledger.takeNextTurn(pid, undefined, null);
+  assert.ok(turn);
+  assert.equal(f.ledger.readyAcceptanceHandoffs().get(task.id), 'router_processing');
+
+  // Router finishes turn without accepting -> cleared (UI falls back to owner).
+  f.ledger.finishMessage(turn!.message.id, 'processed');
+  assert.equal(f.ledger.readyAcceptanceHandoffs().has(task.id), false);
 });

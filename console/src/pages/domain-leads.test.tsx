@@ -234,13 +234,23 @@ test('Project Settings Router tab renders Domain Leads panel and creates a new l
   await user.click(addBtn);
 
   const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).queryByText('节点本地权限')).toBeNull();
   await user.type(within(dialog).getByPlaceholderText(/告警值守/), '量化研究');
   await user.type(within(dialog).getByPlaceholderText(/明确负责哪些范围/), '负责因子回测与集群实验');
+
+  // Switch from inherited project grants to custom per-lead grants and grant "并入主线" only for this lead.
+  await user.click(within(dialog).getByRole('radio', { name: '自定义本分管授权' }));
+  await user.click(within(dialog).getByRole('switch', { name: '并入主线' }));
   await user.click(within(dialog).getByRole('button', { name: '保存' }));
 
   await waitFor(() => {
     const postCall = calls.find((c) => c.method === 'POST' && c.path === '/api/projects/p1/leads');
     expect(postCall).toBeDefined();
-    expect(postCall!.body).toMatchObject({ name: '量化研究', charter: '负责因子回测与集群实验' });
+    expect(postCall!.body).toMatchObject({
+      name: '量化研究',
+      charter: '负责因子回测与集群实验',
+      grants_override: ['accept', 'integrate'],
+    });
+    expect(postCall!.body).not.toHaveProperty('local_access');
   });
 });

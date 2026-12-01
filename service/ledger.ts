@@ -3812,23 +3812,25 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     wiki,
     collaboration,
 
-    // Effective grants for a project or a domain lead (narrowed override when configured).
+    // Effective delivery grants for a project or a domain lead.
+    // When `grants_override` is null, the lead inherits the project's default grants;
+    // when customized by the owner in the Console, the override replaces it directly
+    // (allowing both per-lead narrowing and per-lead granting without opening the whole project).
     effectiveProjectGrants(projectId: string, leadId?: string | null): GrantId[] {
       const project = messages.getProject(projectId);
       const base = grantsOf(project.grants_json);
       if (!leadId) return base;
       const lead = leads.findLead(leadId);
       if (!lead || lead.project_id !== projectId || lead.grants_override === null) return base;
-      // A lead override may only narrow (or stay within) the project's grants.
-      return lead.grants_override.filter((g) => base.includes(g));
+      return [...lead.grants_override];
     },
 
-    // Emergent domain-lead formation with anti-sprawl & privilege guardrails (docs/design/domain-leads.md §4.1):
+    // Emergent domain-lead formation with anti-sprawl guardrail (docs/design/domain-leads.md §4.1):
     // 1. Deduplicates against active + dormant leads (wakes dormant in place).
-    // 2. Routine readonly lead under `lead.softMaxActive` auto-creates + posts an `advisory` card
+    // 2. Routine lead under `lead.softMaxActive` auto-creates + posts an `advisory` card
     //    on the Decision Board with one-click revoke-and-merge.
-    // 3. `local_access = 'controller'` or exceeding `lead.softMaxActive` escalates to a `blocking`
-    //    owner approval card (unless `ownerExplicit: true`).
+    // 3. Exceeding `lead.softMaxActive` escalates to a `blocking` owner approval card
+    //    (unless `ownerExplicit: true`). All orchestrators remain read-only (`local_access = 'readonly'`).
     ensureLead(
       projectId: string,
       input: CreateLeadInput & { ownerExplicit?: boolean; reason?: string },
@@ -3840,6 +3842,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       | { outcome: 'pending_approval'; approval_id: string; reason: string } {
       return write(() => {
         messages.getProject(projectId);
+        const safeInput: CreateLeadInput = { ...input, local_access: 'readonly' };
         const existing = leads.findLeadByName(projectId, input.name);
         if (existing) {
           if (existing.state === 'dormant') {
@@ -3853,13 +3856,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         const activeCount = leads.countActiveLeads(projectId);
         const softMax = tuned('lead.softMaxActive');
-        const requestsController = input.local_access === 'controller';
         const exceedsCap = activeCount >= softMax;
-        if (!input.ownerExplicit && (requestsController || exceedsCap)) {
-          const reason = requestsController
-            ? '申请开启本机编排权限（local_access = controller），需主人拍板后才生效'
-            : `当前项目活跃分管负责人已达软上限（${activeCount}/${softMax}），新增分管需主人拍板`;
-          const { ownerExplicit: _oe, reason: _r, ...spec } = input;
+        if (!input.ownerExplicit && exceedsCap) {
+          const reason = `当前项目活跃分管负责人已达软上限（${activeCount}/${softMax}），新增分管需主人拍板`;
+          const { ownerExplicit: _oe, reason: _r, ...spec } = safeInput as CreateLeadInput & { ownerExplicit?: boolean; reason?: string };
           const decision = api.openProjectDecision(
             projectId,
             {
@@ -3878,7 +3878,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           );
           return { outcome: 'pending_approval' as const, approval_id: decision.id, reason };
         }
-        const lead = leads.createLead(projectId, input, ctx);
+        const lead = leads.createLead(projectId, safeInput, ctx);
         let advisoryApprovalId: string | null = null;
         if (!input.ownerExplicit) {
           const decision = api.openProjectDecision(
@@ -3903,6 +3903,56 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         return { outcome: 'created' as const, lead, advisory_approval_id: advisoryApprovalId };
       });
+    },
+
+    // In-place Domain Lead metadata update by Project Router (charter, name, knowledge_prefixes,
+    // default_source_id, default_machine_id, dormant_after_days, pinned, placement). Delivery
+    // grants (`grants_override`) remain owner-only in the Console and are never writable here.
+    updateLeadByRouter(
+      projectId: string,
+      leadId: string,
+      patch: UpdateLeadInput,
+      ctx: Ctx,
+    ): { outcome: 'updated'; lead: ProjectLeadView } {
+      return write(() => {
+        const existing = leads.getLead(leadId);
+        if (existing.project_id !== projectId) throw new InputError('分管负责人不属于当前项目');
+        if (existing.state === 'retired') throw new InputError(`分管负责人“${existing.name}”已退役，不能再修改配置`);
+        const { grants_override: _ignoreGrants, local_access: _ignoreLocal, ...safePatch } = patch;
+        const updated = leads.updateLead(existing.id, safePatch, ctx);
+        return { outcome: 'updated' as const, lead: updated };
+      });
+    },
+
+    // Derived read-only map of ready tasks whose latest settlement wakeup (or passing review
+    // settlement wakeup) is still queued (`received`) or actively being processed (`processing`)
+    // by the owning Router or Domain Lead. Zero new state / zero schema migration.
+    readyAcceptanceHandoffs(): Map<string, 'router_processing' | 'router_queued'> {
+      const rows = db.all<{ state: string; task_id: string | null; review_of_json: string | null }>(
+        `SELECT m.state, m.task_id, t.review_of_json
+         FROM message m
+         LEFT JOIN task t ON t.id = m.task_id
+         WHERE m.direction = 'in'
+           AND m.channel = 'internal'
+           AND m.state IN ('received', 'processing')
+           AND m.external_id LIKE 'run:%'
+           AND m.task_id IS NOT NULL`,
+      );
+      if (rows.length === 0) return new Map();
+      const result = new Map<string, 'router_processing' | 'router_queued'>();
+      const rank = (s: 'router_processing' | 'router_queued'): number => (s === 'router_processing' ? 2 : 1);
+      const record = (taskId: string, state: 'router_processing' | 'router_queued'): void => {
+        const prev = result.get(taskId);
+        if (!prev || rank(state) > rank(prev)) result.set(taskId, state);
+      };
+      for (const row of rows) {
+        if (!row.task_id) continue;
+        const handoff: 'router_processing' | 'router_queued' = row.state === 'processing' ? 'router_processing' : 'router_queued';
+        record(row.task_id, handoff);
+        const reviewedId = row.review_of_json ? parseReviewOf(row.review_of_json)?.task_id : null;
+        if (reviewedId) record(reviewedId, handoff);
+      }
+      return result;
     },
 
     routeToLead(
@@ -6876,12 +6926,23 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             let actionOutcome: Record<string, unknown> | undefined;
             if (approval.action_json) {
               try {
-                const action = JSON.parse(approval.action_json) as { kind?: string; spec?: CreateLeadInput; lead_id?: string; reason?: string; migrate_to_lead_id?: string | null; migrate_to_project?: boolean };
+                const action = JSON.parse(approval.action_json) as {
+                  kind?: string;
+                  spec?: CreateLeadInput;
+                  patch?: UpdateLeadInput;
+                  lead_id?: string;
+                  reason?: string;
+                  migrate_to_lead_id?: string | null;
+                  migrate_to_project?: boolean;
+                };
                 const firstAnswer = String(answers[0] ?? '').trim();
                 const approved = firstAnswer.startsWith('同意');
                 if (approved && action.kind === 'create_lead' && action.spec) {
                   const created = leads.findLeadByName(approval.project_id, action.spec.name) ?? leads.createLead(approval.project_id, action.spec, { actor });
                   actionOutcome = { kind: 'create_lead', executed: true, lead_id: created.id, lead_name: created.name };
+                } else if (approved && action.kind === 'update_lead' && action.lead_id && action.patch) {
+                  const updated = leads.updateLead(action.lead_id, action.patch, { actor });
+                  actionOutcome = { kind: 'update_lead', executed: true, lead_id: updated.id, lead_name: updated.name };
                 } else if (approved && action.kind === 'retire_lead' && action.lead_id) {
                   const retired = leads.retireLead(
                     action.lead_id,
@@ -6898,7 +6959,13 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             const qaText = formatDecisionQa(questions, answers);
             const nextStepLine = approval.next_step ? `\n下一步待办锚点：${approval.next_step}` : '';
             const actionLine = actionOutcome?.executed === true
-              ? `\n系统已自动落账执行：${actionOutcome.kind === 'create_lead' ? `已新建分管负责人「${String(actionOutcome.lead_name)}」（${String(actionOutcome.lead_id)}）` : `已退役分管负责人「${String(actionOutcome.lead_name)}」`}`
+              ? `\n系统已自动落账执行：${
+                actionOutcome.kind === 'create_lead'
+                  ? `已新建分管负责人「${String(actionOutcome.lead_name)}」（${String(actionOutcome.lead_id)}）`
+                  : actionOutcome.kind === 'update_lead'
+                    ? `已更新分管负责人「${String(actionOutcome.lead_name)}」配置`
+                    : `已退役分管负责人「${String(actionOutcome.lead_name)}」`
+              }`
               : actionOutcome?.executed === false
                 ? `\n自动执行未完成：${String(actionOutcome.error)}`
                 : '';

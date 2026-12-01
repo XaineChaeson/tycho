@@ -823,6 +823,7 @@ export async function startService(options: ServiceOptions) {
           const review = ledger.createTask(
             {
               projectId: current.project_id,
+              ...(current.lead_id ? { leadId: current.lead_id } : {}),
               title: `独立审阅：${current.title}`,
               goal: '独立审阅当前产物',
               acceptance: '交付审阅结论',

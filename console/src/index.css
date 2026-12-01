@@ -1292,3 +1292,55 @@ dialog.tycho-native-dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
 }
+
+/* Modern Web Guidance (`scroll-position-aware-elements` + `content-first-noise-reduction`):
+   Scroll-position-aware "Jump to latest" pill anchored cleanly at bottom-right of the task
+   scroller. Uses native CSS `container-type: scroll-state` (`scrollable: bottom`) where supported,
+   with an `IntersectionObserver` `[data-at-bottom="true"]` fallback for Firefox/Safari.
+   `scroll-padding-bottom` ensures keyboard-focused items stay unobscured (WCAG 2.4.11). */
+.task-scroller {
+  scroll-padding-bottom: 3.5rem;
+}
+
+.task-jump-latest {
+  transition:
+    visibility 0.18s ease,
+    opacity 0.18s ease,
+    translate 0.18s ease;
+}
+
+.task-scroller[data-at-bottom="true"] .task-jump-latest:not(:focus-visible) {
+  visibility: hidden;
+  opacity: 0;
+  translate: 0 8px;
+  pointer-events: none;
+}
+
+@supports (container-type: scroll-state) {
+  .task-scroller {
+    container-type: scroll-state;
+    container-name: task-scroller;
+  }
+
+  .task-jump-latest:not(:focus-visible) {
+    visibility: hidden;
+    opacity: 0;
+    translate: 0 8px;
+    pointer-events: none;
+  }
+
+  @container task-scroller scroll-state(scrollable: bottom) {
+    .task-jump-latest {
+      visibility: visible;
+      opacity: 1;
+      translate: 0 0;
+      pointer-events: auto;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .task-jump-latest {
+    transition: none;
+  }
+}

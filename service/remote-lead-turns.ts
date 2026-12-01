@@ -101,7 +101,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         mode: 'machine',
         machineId: chosen.id,
         machineUid: chosen.uid,
-        localAccess: lead.local_access === 'controller' ? 'controller' : 'readonly',
+        localAccess: 'readonly',
       };
     }
 
@@ -181,7 +181,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
             project_id: args.projectId,
             lead_id: args.leadId,
             executor,
-            local_access: args.localAccess,
+            local_access: 'readonly',
             system_prompt: args.prompt,
             input_text: args.inputText,
             ...(args.material?.text ? { material_text: args.material.text } : {}),

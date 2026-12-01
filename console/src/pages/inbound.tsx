@@ -85,10 +85,22 @@ function SourceForm({ id, draft, kind, made, projects, groups = [], busy, error,
         })
       : draft.broadcastGroupIds
   );
+  const pruneLeadRoutes = (projectIds: string[]): Record<string, string> => {
+    const next: Record<string, string> = {};
+    for (const pid of projectIds) {
+      if (draft.leadRoutes[pid]) next[pid] = draft.leadRoutes[pid]!;
+    }
+    return next;
+  };
   const changeKind = (nextKind: InboundKind): void => {
     if (nextKind === 'standard-webhooks' && draft.projectIds.length > 1) {
       const nextProjectIds = draft.projectIds.slice(0, 1);
-      set({ kind: nextKind, projectIds: nextProjectIds, broadcastGroupIds: pruneGroupsForProjects(nextProjectIds) });
+      set({
+        kind: nextKind,
+        projectIds: nextProjectIds,
+        leadRoutes: pruneLeadRoutes(nextProjectIds),
+        broadcastGroupIds: pruneGroupsForProjects(nextProjectIds),
+      });
       return;
     }
     set({ kind: nextKind });
@@ -99,7 +111,17 @@ function SourceForm({ id, draft, kind, made, projects, groups = [], busy, error,
       : (draft.projectIds.includes(projectId)
           ? draft.projectIds.filter((each) => each !== projectId)
           : [...draft.projectIds, projectId]);
-    set({ projectIds: nextProjectIds, broadcastGroupIds: pruneGroupsForProjects(nextProjectIds) });
+    set({
+      projectIds: nextProjectIds,
+      leadRoutes: pruneLeadRoutes(nextProjectIds),
+      broadcastGroupIds: pruneGroupsForProjects(nextProjectIds),
+    });
+  };
+  const setProjectLeadRoute = (projectId: string, leadId: string): void => {
+    const next = { ...draft.leadRoutes };
+    if (leadId === '') delete next[projectId];
+    else next[projectId] = leadId;
+    set({ leadRoutes: next });
   };
   const toggleGroup = (groupId: string): void => set({
     broadcastGroupIds: draft.broadcastGroupIds.includes(groupId)
@@ -122,17 +144,42 @@ function SourceForm({ id, draft, kind, made, projects, groups = [], busy, error,
       <Field label={t('set.inbound.fieldProjects')} hint={projectHint}>
         <div className="grid gap-1">
           {projects.length === 0 ? <Note className="text-xs">{t('set.inbound.noProjectsYet')}</Note> : null}
-          {projects.map((project) => (
-            <Choice key={project.id} className="min-h-9">
-              <Checkbox aria-label={project.name} checked={draft.projectIds.includes(project.id)} disabled={busy} onChange={() => toggle(project.id)} />
-              <span>{project.name}</span>
-              {draft.kind !== 'github'
-                ? <Mono className="ml-auto text-xs text-muted-foreground">{project.id}</Mono>
-                : project.repos.length > 0
-                  ? <Mono className="ml-auto text-xs text-muted-foreground">{project.repos.join(t('set.listSep'))}</Mono>
-                  : <span className="ml-auto text-xs text-waiting-foreground">{t('set.inbound.noRepoConfigured')}</span>}
-            </Choice>
-          ))}
+          {projects.map((project) => {
+            const checked = draft.projectIds.includes(project.id);
+            const leads = project.leads ?? [];
+            return (
+              <div key={project.id} className="grid gap-1">
+                <Choice className="min-h-9">
+                  <Checkbox aria-label={project.name} checked={checked} disabled={busy} onChange={() => toggle(project.id)} />
+                  <span>{project.name}</span>
+                  {draft.kind !== 'github'
+                    ? <Mono className="ml-auto text-xs text-muted-foreground">{project.id}</Mono>
+                    : project.repos.length > 0
+                      ? <Mono className="ml-auto text-xs text-muted-foreground">{project.repos.join(t('set.listSep'))}</Mono>
+                      : <span className="ml-auto text-xs text-waiting-foreground">{t('set.inbound.noRepoConfigured')}</span>}
+                </Choice>
+                {checked && leads.length > 0 ? (
+                  <div className="mb-1 ml-7 flex flex-wrap items-center gap-2 rounded-md border border-border/80 bg-muted/50 px-2.5 py-1.5">
+                    <span className="text-xs text-muted-foreground">{t('set.inbound.leadRouteLabel')}</span>
+                    <Select
+                      aria-label={t('set.inbound.leadRouteAria', { project: project.name })}
+                      value={draft.leadRoutes[project.id] ?? ''}
+                      disabled={busy}
+                      className="h-7 min-w-[180px] flex-1 text-xs"
+                      onChange={(event) => setProjectLeadRoute(project.id, event.target.value)}
+                    >
+                      <Option value="">{t('set.inbound.leadRouteDefault')}</Option>
+                      {leads.map((lead) => (
+                        <Option key={lead.id} value={lead.id}>
+                          {lead.state === 'dormant' ? `${lead.name} (${t('proj.leads.stateDormant')})` : lead.name}
+                        </Option>
+                      ))}
+                    </Select>
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
         </div>
       </Field>
       <Field label={t('set.inbound.fieldNote')} hint={t('set.inbound.fieldNoteHint')}>
@@ -306,6 +353,26 @@ function SourceDetail({ source, page, issued, busy, onEdit, onToggle, onDelete, 
                 : `${projects.map((project) => projectLine(project, source.kind)).join(t('set.listSep'))}${missing ? `${projects.length ? t('set.listSep') : ''}${t('set.inbound.missingProjectsNote')}` : ''}`}
             </span>
           </Fact>
+          {(() => {
+            const bound = projects.flatMap((project) => {
+              const leadId = source.lead_routes?.[project.id];
+              if (!leadId) return [];
+              const leadName = project.leads?.find((l) => l.id === leadId)?.name ?? leadId;
+              return [{ projectId: project.id, projectName: project.name, leadName }];
+            });
+            if (bound.length === 0) return null;
+            return (
+              <Fact label={t('set.inbound.factLeadRoutes')}>
+                <span className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {bound.map((item) => (
+                    <Badge key={item.projectId} tone="running" className="text-2xs">
+                      {projects.length > 1 ? `${item.projectName} → ${item.leadName}` : item.leadName}
+                    </Badge>
+                  ))}
+                </span>
+              </Fact>
+            );
+          })()}
           <Fact label={t('set.inbound.factRouting')}>
             <span className="text-xs text-muted-foreground">
               {source.kind === 'github'

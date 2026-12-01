@@ -80,6 +80,7 @@ function Ended({ projects }: { projects: readonly Project[] }) {
   const { t } = useI18n();
   const [params, setParams] = useSearchParams();
   const project = params.get('project') ?? '';
+  const lead = params.get('lead') ?? '';
   const words = params.get('q') ?? '';
   const [inputValue, setInputValue] = useState(words);
 
@@ -93,6 +94,7 @@ function Ended({ projects }: { projects: readonly Project[] }) {
     setParams((prev) => {
       const next = new URLSearchParams(prev);
       if (value) next.set(key, value); else next.delete(key);
+      if (key === 'project') next.delete('lead');
       return next;
     }, { replace: true });
   };
@@ -110,7 +112,7 @@ function Ended({ projects }: { projects: readonly Project[] }) {
   }, [inputValue, words, setParams]);
 
   const query = useInfiniteQuery({
-    queryKey: [PAGE, 'ended', project, words.trim()],
+    queryKey: [PAGE, 'ended', project, lead, words.trim()],
     initialPageParam: null as string | null,
     // What was read stays while a new filter is read: the form keeps its place and its focus.
     placeholderData: keepPreviousData,
@@ -118,6 +120,7 @@ function Ended({ projects }: { projects: readonly Project[] }) {
       const asked = new URLSearchParams({ limit: String(PAGE_SIZE) });
       if (pageParam) asked.set('after', pageParam);
       if (project) asked.set('project', project);
+      if (lead) asked.set('lead', lead);
       if (words.trim()) asked.set('q', words.trim());
       return api<EndedWorks>(`/api/tasks/ended?${asked}`);
     },
@@ -130,6 +133,8 @@ function Ended({ projects }: { projects: readonly Project[] }) {
   const children = query.data?.pages.flatMap((page) => page.children) ?? [];
   const total = query.data?.pages.at(-1)?.total;
   const name = (id: string | null | undefined): string | undefined => projects.find((each) => each.id === id)?.name;
+  const selectedProject = projects.find((each) => each.id === project);
+  const projectLeads = selectedProject?.leads ?? [];
   // A link to an archived project's ended work keeps saying which project it is: the choice is
   // shown as it was made, marked archived, and cannot be chosen again while archived.
   const archived = projects.find((each) => each.id === project && each.archived_at != null);
@@ -159,6 +164,13 @@ function Ended({ projects }: { projects: readonly Project[] }) {
           {activeProjects(projects).map((each) => <Option key={each.id} value={each.id}>{each.name}</Option>)}
           {archived ? <Option value={archived.id} disabled>{t('tsk.workList.archivedProject', { name: archived.name })}</Option> : null}
         </Select>
+        {project && (projectLeads.length > 0 || lead) ? (
+          <Select aria-label={t('proj.work.leadFilterAria')} value={lead} onChange={(event) => filter('lead', event.target.value)}>
+            <Option value="">{t('proj.work.leadFilterAll')}</Option>
+            <Option value="root">{t('proj.leads.rootChannel')}</Option>
+            {projectLeads.map((each) => <Option key={each.id} value={each.id}>{each.name}</Option>)}
+          </Select>
+        ) : null}
         {total !== undefined ? <span className="text-xs text-faint tabular-nums">{t('tsk.workList.totalCount', { total })}</span> : null}
       </form>
       {query.error ? <Problem role="alert" className="mb-3">{query.error.message}</Problem> : null}
@@ -170,6 +182,7 @@ function Ended({ projects }: { projects: readonly Project[] }) {
                 <WorkRow
                   task={work}
                   project={project ? undefined : name(work.project_id)}
+                  showLead={Boolean(project) && !lead}
                   children={children.filter((child) => child.parent_id === work.id)}
                   meta={<Time at={work.summary?.ended_at ?? work.finished_at ?? null} />}
                 />

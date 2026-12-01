@@ -340,4 +340,88 @@ describe('ProjectDispatchGraph', () => {
     expect(region.querySelector('[data-gantt-offwindow="w-older"]')).not.toBeNull();
     expect(region.querySelector('[data-gantt-run="r-1"]')).not.toBeNull();
   });
+
+  test('inserts LEAD intermediate tier in HUD and Gantt swimlanes and routes lead/task clicks accurately', async () => {
+    const user = userEvent.setup();
+    const onSelectTask = vi.fn();
+    const onSelectLead = vi.fn();
+    const leads = [
+      {
+        id: 'lead-ops',
+        created_at: isoAgo(100),
+        updated_at: isoAgo(10),
+        project_id: 'p-1',
+        name: '集群平台与运维',
+        charter: '集群运维保障',
+        state: 'active' as const,
+        pinned: false,
+        dormant_after_days: null,
+        effective_dormant_days: 14,
+        placement_mode: 'machine' as const,
+        placement_machines: ['win-box'],
+        offline_policy: 'queue' as const,
+        local_access: 'readonly' as const,
+        default_source_id: null,
+        default_machine_id: null,
+        router_account: null,
+        router_tier: null,
+        grants_override: null,
+        knowledge_prefixes: [],
+        sort_order: 0,
+        last_active_at: isoAgo(2),
+        dormant_at: null,
+        retired_at: null,
+        retire_reason: null,
+        active_tasks: 1,
+        open_decisions: 0,
+        pending_messages: 0,
+        host_machine_uid: 'win-box',
+      },
+    ];
+    const leadWorks: Task[] = [
+      makeTask({ id: 'w-direct', title: '总控直派任务', state: 'running', created_at: isoAgo(20) }),
+      makeTask({ id: 'w-ops', lead_id: 'lead-ops', lead_name: '集群平台与运维', title: '排查节点告警', state: 'running', created_at: isoAgo(15) }),
+    ];
+
+    const { rerender } = render(
+      <ProjectDispatchGraph
+        project={project}
+        works={leadWorks}
+        children={[]}
+        leads={leads}
+        mode="hud"
+        onSelectTask={onSelectTask}
+        onSelectLead={onSelectLead}
+      />,
+    );
+
+    const hudRegion = screen.getByRole('region', { name: '派发关系图' });
+    expect(within(hudRegion).getByText('LEAD.01')).toBeInTheDocument();
+    expect(within(hudRegion).getByText('集群平台与运维')).toBeInTheDocument();
+    expect(within(hudRegion).getByText('SYS · LEAD · WRK · SUB · REV · CLU')).toBeInTheDocument();
+
+    await user.click(within(hudRegion).getByRole('button', { name: /LEAD\.01/ }));
+    expect(onSelectLead).toHaveBeenCalledWith('lead-ops');
+
+    await user.click(within(hudRegion).getByRole('button', { name: /排查节点告警/ }));
+    expect(onSelectTask).toHaveBeenCalledWith('w-ops', 'lead-ops');
+
+    // Gantt view also groups lead works under the LEAD.01 swimlane without giving LEAD a task sequence number.
+    rerender(
+      <ProjectDispatchGraph
+        project={project}
+        works={leadWorks}
+        children={[]}
+        leads={leads}
+        mode="trace"
+        onSelectTask={onSelectTask}
+        onSelectLead={onSelectLead}
+      />,
+    );
+    const traceRegion = screen.getByRole('region', { name: '执行时间轴' });
+    const leadRow = traceRegion.querySelector('[data-dispatch-node="__lead:lead-ops"]')!;
+    expect(leadRow).not.toBeNull();
+    expect(leadRow.getAttribute('data-gantt-seq')).toBeNull();
+    expect(traceRegion.querySelector('[data-dispatch-node="w-ops"]')?.getAttribute('data-gantt-seq')).not.toBeNull();
+  });
 });

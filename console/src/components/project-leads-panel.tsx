@@ -1,9 +1,10 @@
 // Collapsible Domain Leads management section rendered inside Project Settings → Router tab.
 // Zero-intrusion when empty; supports creating, editing, waking, retiring (with task migration),
-// and configuring Host vs. Node-hosted placement pools, offline policies, and local access modes.
+// per-lead delivery grant overrides, and Host vs. Node-hosted placement pools.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Cpu, Pencil, Pin, Play, Plus, Power, RotateCcw, Server, Users } from 'lucide-react';
+import { Cpu, Pencil, Pin, Play, Plus, Power, RotateCcw, Server, ShieldCheck, Users } from 'lucide-react';
 import { useState } from 'react';
+import { GRANT_IDS, GRANTS, isGrantId, type GrantId } from '@shared/grants.ts';
 import { loginName } from '@shared/logins.ts';
 import { TIERS, tierValueFrom } from '@shared/tiers.ts';
 import { Field, Note, Problem } from '@/components/bits';
@@ -18,16 +19,17 @@ import { messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { loginChoices } from '@/lib/logins';
 import { PAGE, projectLeadsQuery } from '@/lib/queries';
-import type { AccountsAndMachines, LeadLocalAccess, LeadOfflinePolicy, LeadPlacementMode, Project, ProjectLead } from '@/lib/types';
+import type { AccountsAndMachines, LeadOfflinePolicy, LeadPlacementMode, Project, ProjectLead } from '@/lib/types';
 
 interface LeadDraft {
   id: string | null;
   name: string;
   charter: string;
+  customGrants: boolean;
+  grants: GrantId[];
   placementMode: LeadPlacementMode;
   placementMachines: string[];
   offlinePolicy: LeadOfflinePolicy;
-  localAccess: LeadLocalAccess;
   dormantAfterDays: string;
   pinned: boolean;
   knowledgePrefixes: string;
@@ -35,15 +37,21 @@ interface LeadDraft {
   routerTier: string;
 }
 
-function emptyDraft(): LeadDraft {
+function normalizedGrants(raw: readonly string[] | undefined | null): GrantId[] {
+  if (!raw) return [];
+  return GRANT_IDS.filter((id) => raw.includes(id));
+}
+
+function emptyDraft(projectGrants: readonly GrantId[]): LeadDraft {
   return {
     id: null,
     name: '',
     charter: '',
+    customGrants: false,
+    grants: [...projectGrants],
     placementMode: 'host',
     placementMachines: [],
     offlinePolicy: 'queue',
-    localAccess: 'readonly',
     dormantAfterDays: '',
     pinned: false,
     knowledgePrefixes: '',
@@ -52,15 +60,17 @@ function emptyDraft(): LeadDraft {
   };
 }
 
-function draftFromLead(lead: ProjectLead): LeadDraft {
+function draftFromLead(lead: ProjectLead, projectGrants: readonly GrantId[]): LeadDraft {
+  const custom = lead.grants_override !== null;
   return {
     id: lead.id,
     name: lead.name,
     charter: lead.charter,
+    customGrants: custom,
+    grants: custom ? lead.grants_override!.filter(isGrantId) : [...projectGrants],
     placementMode: lead.placement_mode,
     placementMachines: [...lead.placement_machines],
     offlinePolicy: lead.offline_policy,
-    localAccess: lead.local_access,
     dormantAfterDays: lead.dormant_after_days === null ? '' : String(lead.dormant_after_days),
     pinned: lead.pinned,
     knowledgePrefixes: lead.knowledge_prefixes.join(', '),
@@ -97,6 +107,12 @@ export function ProjectLeadsPanel({
   const [retireError, setRetireError] = useState<string | null>(null);
 
   const machines = options?.machines ?? [];
+  const projectGrants = normalizedGrants(project.grants);
+  const formatGrantList = (list: readonly GrantId[]): string => (
+    list.length > 0
+      ? list.map((id) => GRANTS[id].label).join(' · ')
+      : t('proj.leads.grantsNone')
+  );
   const allLogins = loginChoices(options);
   const controllerLogins = options
     ? [
@@ -127,10 +143,10 @@ export function ProjectLeadsPanel({
     const body = {
       name: editing.name.trim(),
       charter: editing.charter.trim(),
+      grants_override: editing.customGrants ? editing.grants : null,
       placement_mode: editing.placementMode,
       placement_machines: editing.placementMode === 'machine' ? editing.placementMachines : [],
       offline_policy: editing.offlinePolicy,
-      local_access: editing.localAccess,
       dormant_after_days: editing.dormantAfterDays.trim() === '' ? null : Number(editing.dormantAfterDays.trim()),
       pinned: editing.pinned,
       knowledge_prefixes: prefixes,
@@ -195,6 +211,14 @@ export function ProjectLeadsPanel({
     setEditing({ ...editing, placementMachines: next });
   }
 
+  function toggleLeadGrant(grantId: GrantId, enabled: boolean): void {
+    if (!editing) return;
+    const next = enabled
+      ? GRANT_IDS.filter((id) => id === grantId || editing.grants.includes(id))
+      : editing.grants.filter((id) => id !== grantId);
+    setEditing({ ...editing, grants: next });
+  }
+
   return (
     <div className="grid gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -216,7 +240,7 @@ export function ProjectLeadsPanel({
           variant="ghost"
           onClick={() => {
             setFormError(null);
-            setEditing(emptyDraft());
+            setEditing(emptyDraft(projectGrants));
           }}
         >
           <Plus className="size-3.5" aria-hidden="true" />
@@ -267,9 +291,12 @@ export function ProjectLeadsPanel({
                           {t('proj.leads.placementHost')}
                         </Badge>
                       )}
-                      {lead.placement_mode === 'machine' ? (
+                      {lead.grants_override !== null ? (
                         <Badge tone="plain">
-                          {lead.local_access === 'controller' ? t('proj.leads.accessController') : t('proj.leads.accessReadonly')}
+                          <ShieldCheck className="size-2.5" aria-hidden="true" />
+                          {t('proj.leads.grantsCustomBadge', {
+                            grants: formatGrantList(normalizedGrants(lead.grants_override)),
+                          })}
                         </Badge>
                       ) : null}
                     </div>
@@ -298,7 +325,7 @@ export function ProjectLeadsPanel({
                         disabled={isBusy}
                         onClick={() => {
                           setFormError(null);
-                          setEditing(draftFromLead(lead));
+                          setEditing(draftFromLead(lead, projectGrants));
                         }}
                       >
                         <Pencil className="size-3" aria-hidden="true" />
@@ -354,6 +381,54 @@ export function ProjectLeadsPanel({
                   onChange={(event) => setEditing({ ...editing, charter: event.target.value })}
                 />
               </Field>
+              <Field label={t('proj.leads.fieldGrants')} hint={t('proj.leads.grantsHint')}>
+                <div className="grid gap-2.5">
+                  <div className="flex flex-wrap gap-4">
+                    <Choice>
+                      <Radio
+                        name="lead-grants-mode"
+                        checked={!editing.customGrants}
+                        disabled={saving}
+                        onChange={() => setEditing({ ...editing, customGrants: false, grants: [...projectGrants] })}
+                      />
+                      <span>
+                        {t('proj.leads.grantsInherit', { grants: formatGrantList(projectGrants) })}
+                      </span>
+                    </Choice>
+                    <Choice>
+                      <Radio
+                        name="lead-grants-mode"
+                        checked={editing.customGrants}
+                        disabled={saving}
+                        onChange={() => setEditing({ ...editing, customGrants: true })}
+                      />
+                      <span>{t('proj.leads.grantsCustom')}</span>
+                    </Choice>
+                  </div>
+                  {editing.customGrants ? (
+                    <div className="grid gap-2.5 rounded-lg border border-border bg-muted/35 p-3">
+                      {GRANT_IDS.map((grantId) => {
+                        const on = editing.grants.includes(grantId);
+                        return (
+                          <Choice key={grantId} className="items-start">
+                            <Switch
+                              aria-label={GRANTS[grantId].label}
+                              className="mt-0.5"
+                              checked={on}
+                              disabled={saving}
+                              onCheckedChange={(checked) => toggleLeadGrant(grantId, checked)}
+                            />
+                            <span className="min-w-0 flex-1">
+                              <span className="block text-sm font-medium text-foreground">{GRANTS[grantId].label}</span>
+                              <span className="block text-xs text-muted-foreground">{GRANTS[grantId].hint}</span>
+                            </span>
+                          </Choice>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+              </Field>
               <Field label={t('proj.leads.fieldPlacement')}>
                 <div className="flex flex-wrap gap-4">
                   <Choice>
@@ -399,28 +474,16 @@ export function ProjectLeadsPanel({
                       </div>
                     )}
                   </Field>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <Field label={t('proj.leads.fieldOfflinePolicy')}>
-                      <Select
-                        value={editing.offlinePolicy}
-                        disabled={saving}
-                        onChange={(event) => setEditing({ ...editing, offlinePolicy: event.target.value as LeadOfflinePolicy })}
-                      >
-                        <Option value="queue">{t('proj.leads.offlineQueue')}</Option>
-                        <Option value="fallback_host">{t('proj.leads.offlineFallback')}</Option>
-                      </Select>
-                    </Field>
-                    <Field label={t('proj.leads.fieldLocalAccess')}>
-                      <Select
-                        value={editing.localAccess}
-                        disabled={saving}
-                        onChange={(event) => setEditing({ ...editing, localAccess: event.target.value as LeadLocalAccess })}
-                      >
-                        <Option value="readonly">{t('proj.leads.accessReadonly')}</Option>
-                        <Option value="controller">{t('proj.leads.accessController')}</Option>
-                      </Select>
-                    </Field>
-                  </div>
+                  <Field label={t('proj.leads.fieldOfflinePolicy')}>
+                    <Select
+                      value={editing.offlinePolicy}
+                      disabled={saving}
+                      onChange={(event) => setEditing({ ...editing, offlinePolicy: event.target.value as LeadOfflinePolicy })}
+                    >
+                      <Option value="queue">{t('proj.leads.offlineQueue')}</Option>
+                      <Option value="fallback_host">{t('proj.leads.offlineFallback')}</Option>
+                    </Select>
+                  </Field>
                 </>
               ) : null}
               <div className="grid gap-3 sm:grid-cols-2">

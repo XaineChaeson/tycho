@@ -8,7 +8,7 @@ import { taskLine, taskStateLabels } from '@shared/labels.ts';
 import { parseLoginName } from '@shared/logins.ts';
 import { toneOf, type Tone } from '@/components/bits';
 import { useI18n, type TranslationParams } from '@/lib/i18n';
-import type { Project, Task, TaskAssignment, TaskRunSpan } from '@/lib/types';
+import type { Project, ProjectLead, Task, TaskAssignment, TaskRunSpan } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 type TranslateFn = (key: string, params?: TranslationParams) => string;
@@ -43,7 +43,8 @@ interface DispatchNode {
   code: string;
   parentId: string | null;
   depth: number;
-  kind: 'router' | 'work' | 'sub' | 'review' | 'cluster';
+  kind: 'router' | 'lead' | 'work' | 'sub' | 'review' | 'cluster';
+  leadId?: string | null;
   title: string;
   state: string;
   stateLabel: string;
@@ -261,6 +262,7 @@ function effectiveNodeEndMs(node: DispatchNode, nowMs: number): number | null {
 
 function elapsedLabel(node: DispatchNode, nowMs: number, t: TranslateFn): string {
   if (node.kind === 'router') return t('proj.graph.elapsedContinuous');
+  if (node.kind === 'lead') return node.stateLabel;
   if (node.state === 'held' || node.state === 'waiting_person' || node.state === 'needs_verification') {
     return t('proj.graph.elapsedNeedsAttention');
   }
@@ -282,13 +284,22 @@ function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
+function formatLeadActor(lead: ProjectLead | undefined, t: TranslateFn): string {
+  if (!lead) return t('proj.graph.leadActorDefault');
+  const place = lead.placement_mode === 'machine'
+    ? (lead.placement_machines[0] ? `@${lead.placement_machines[0]}` : t('proj.leads.placementMachine'))
+    : 'Host';
+  return `${t('proj.graph.leadActorPrefix')} // ${place}`;
+}
+
 function buildDispatchTree(
   project: Project | undefined,
   works: readonly Task[],
   allChildren: readonly Task[],
   includeEnded: boolean,
   t: TranslateFn,
-): { root: DispatchNode; totalCount: number; hiddenEndedCount: number; hasRunning: boolean } {
+  leads: readonly ProjectLead[] = [],
+): { root: DispatchNode; totalCount: number; hiddenEndedCount: number; hasRunning: boolean; hasLeadTier: boolean } {
   const byParent = new Map<string, Task[]>();
   for (const child of allChildren) {
     if (!child.parent_id) continue;
@@ -339,6 +350,7 @@ function buildDispatchTree(
       parentId,
       depth,
       kind,
+      leadId: task.lead_id ?? null,
       title: task.title,
       state: task.state,
       stateLabel: taskStateLabels[task.state] ?? task.state,
@@ -354,10 +366,89 @@ function buildDispatchTree(
     };
   }
 
-  const workNodes = visibleWorks.map((work, index) => toNode(work, '__router__', 1, `WRK.${pad2(index + 1)}`, 'work'));
+  const worksWithLead = visibleWorks.filter((w) => Boolean(w.lead_id));
+  const hasLeadTier = worksWithLead.length > 0;
+  let rootChildren: DispatchNode[];
 
-  const anyRunning = workNodes.some((n) => n.tone === 'running') || hasRunning;
-  const anyWaiting = workNodes.some((n) => n.tone === 'waiting' || n.tone === 'failed');
+  if (!hasLeadTier) {
+    rootChildren = visibleWorks.map((work, index) => toNode(work, '__router__', 1, `WRK.${pad2(index + 1)}`, 'work'));
+  } else {
+    const leadById = new Map(leads.map((l) => [l.id, l]));
+    const directWorks = visibleWorks.filter((w) => !w.lead_id);
+    const groupedByLead = new Map<string, Task[]>();
+    for (const work of worksWithLead) {
+      const lid = work.lead_id!;
+      const bucket = groupedByLead.get(lid);
+      if (bucket) bucket.push(work);
+      else groupedByLead.set(lid, [work]);
+    }
+    // Preserve project lead order first, then any additional lead_id referenced by historical tasks.
+    const orderedLeadIds: string[] = [];
+    for (const lead of leads) {
+      if (groupedByLead.has(lead.id)) orderedLeadIds.push(lead.id);
+    }
+    for (const lid of groupedByLead.keys()) {
+      if (!orderedLeadIds.includes(lid)) orderedLeadIds.push(lid);
+    }
+
+    let workSeq = 0;
+    const leadNodes: DispatchNode[] = orderedLeadIds.map((lid, idx) => {
+      const lead = leadById.get(lid);
+      const leadNodeId = `__lead:${lid}`;
+      const list = groupedByLead.get(lid) ?? [];
+      const childWorkNodes = list.map((work) => {
+        workSeq += 1;
+        return toNode(work, leadNodeId, 2, `WRK.${pad2(workSeq)}`, 'work');
+      });
+      const leadRunning = childWorkNodes.some((n) => n.tone === 'running' || n.isLive);
+      const leadWaiting = childWorkNodes.some((n) => n.tone === 'waiting' || n.tone === 'failed');
+      const leadTone: Tone = leadRunning
+        ? 'running'
+        : leadWaiting
+          ? 'waiting'
+          : lead?.state === 'dormant'
+            ? 'ended'
+            : 'success';
+      const leadTitle = lead?.name ?? list.find((w) => w.lead_name)?.lead_name ?? lid;
+      const leadStateLabel = leadRunning
+        ? t('proj.graph.leadStateRunning')
+        : leadWaiting
+          ? t('proj.graph.routerStateWaiting')
+          : lead?.state === 'dormant'
+            ? t('proj.leads.stateDormant')
+            : t('proj.graph.routerStateReady');
+      return {
+        id: leadNodeId,
+        code: `LEAD.${pad2(idx + 1)}`,
+        parentId: '__router__',
+        depth: 1,
+        kind: 'lead',
+        leadId: lid,
+        title: leadTitle,
+        state: leadRunning ? 'running' : leadWaiting ? 'waiting_person' : 'done',
+        stateLabel: leadStateLabel,
+        tone: leadTone,
+        actor: formatLeadActor(lead, t),
+        detailLine: t('proj.graph.leadDetailLine', { count: childWorkNodes.length }),
+        startMs: null,
+        runStartMs: null,
+        endMs: null,
+        runSpans: [],
+        isLive: leadRunning,
+        children: childWorkNodes,
+      };
+    });
+
+    const directWorkNodes = directWorks.map((work) => {
+      workSeq += 1;
+      return toNode(work, '__router__', 1, `WRK.${pad2(workSeq)}`, 'work');
+    });
+
+    rootChildren = [...directWorkNodes, ...leadNodes];
+  }
+
+  const anyRunning = rootChildren.some((n) => n.tone === 'running') || hasRunning;
+  const anyWaiting = rootChildren.some((n) => n.tone === 'waiting' || n.tone === 'failed');
   const routerTone: Tone = anyRunning ? 'running' : anyWaiting ? 'waiting' : 'success';
   const rawRouterAccount = project?.router?.account?.trim() || null;
   const routerAccount = project?.router?.account_name?.trim()
@@ -381,26 +472,28 @@ function buildDispatchTree(
         : t('proj.graph.routerStateReady'),
     tone: routerTone,
     actor: routerActor,
-    detailLine: t('proj.graph.routerDetailLine', { count: workNodes.length }),
+    detailLine: hasLeadTier
+      ? t('proj.graph.routerDetailWithLeads', { leads: rootChildren.filter((c) => c.kind === 'lead').length, count: visibleWorks.length })
+      : t('proj.graph.routerDetailLine', { count: rootChildren.length }),
     startMs: null,
     runStartMs: null,
     endMs: null,
     runSpans: [],
     isLive: anyRunning,
-    children: workNodes,
+    children: rootChildren,
   };
 
-  return { root, totalCount, hiddenEndedCount, hasRunning };
+  return { root, totalCount, hiddenEndedCount, hasRunning, hasLeadTier };
 }
 
-function layoutHudTree(root: DispatchNode): {
+function layoutHudTree(root: DispatchNode, hasLeadTier: boolean): {
   nodes: PositionedNode[];
   edges: { from: PositionedNode; to: PositionedNode }[];
   width: number;
   height: number;
 } {
-  const COL_W = [192, 236, 252];
-  const NODE_H = [74, 74, 68];
+  const COL_W = hasLeadTier ? [192, 212, 236, 252] : [192, 236, 252];
+  const NODE_H = hasLeadTier ? [74, 74, 74, 68] : [74, 74, 68];
   const COL_GAP = 66;
   const ROW_GAP = 16;
   const PAD_X = 20;
@@ -528,17 +621,17 @@ function buildGanttRows(root: DispatchNode, nowMs: number): GanttRow[] {
       if (sa !== sb) return sa - sb;
       return (a.startMs ?? Infinity) - (b.startMs ?? Infinity);
     });
-    const nextParentStart = node.kind === 'router' ? null : node.startMs;
+    const nextParentStart = node.kind === 'router' || node.kind === 'lead' ? null : node.startMs;
     for (const child of sortedKids) {
       walk(child, nextParentStart);
     }
   }
   walk(root, null);
 
-  // Assign global chronological execution order (#1, #2, ...) across all non-router tasks.
+  // Assign global chronological execution order (#1, #2, ...) across all non-orchestrator tasks.
   const taskEntries = ordered
     .map((item, idx) => ({ id: item.node.id, startMs: item.node.startMs, idx }))
-    .filter((item) => ordered[item.idx]!.node.kind !== 'router');
+    .filter((item) => ordered[item.idx]!.node.kind !== 'router' && ordered[item.idx]!.node.kind !== 'lead');
   taskEntries.sort((a, b) => {
     const sa = a.startMs ?? Infinity;
     const sb = b.startMs ?? Infinity;
@@ -586,15 +679,19 @@ export function ProjectDispatchGraph({
   project,
   works,
   children,
+  leads = [],
   mode,
   onSelectTask,
+  onSelectLead,
   onOpenConversation,
 }: {
   project: Project | undefined;
   works: readonly Task[];
   children: readonly Task[];
+  leads?: readonly ProjectLead[];
   mode: DispatchGraphMode;
-  onSelectTask: (taskId: string) => void;
+  onSelectTask: (taskId: string, leadId?: string | null) => void;
+  onSelectLead?: (leadId: string) => void;
   onOpenConversation?: () => void;
 }) {
   const { t } = useI18n();
@@ -604,9 +701,9 @@ export function ProjectDispatchGraph({
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
-  const { root, totalCount, hiddenEndedCount, hasRunning } = useMemo(
-    () => buildDispatchTree(project, works, children, includeEnded, t),
-    [project, works, children, includeEnded, t],
+  const { root, totalCount, hiddenEndedCount, hasRunning, hasLeadTier } = useMemo(
+    () => buildDispatchTree(project, works, children, includeEnded, t, leads),
+    [project, works, children, includeEnded, t, leads],
   );
 
   useEffect(() => {
@@ -616,7 +713,7 @@ export function ProjectDispatchGraph({
   }, [hasRunning]);
 
   const lineage = useMemo(() => collectLineage(root, hoveredId), [root, hoveredId]);
-  const hud = useMemo(() => (mode === 'hud' ? layoutHudTree(root) : null), [mode, root]);
+  const hud = useMemo(() => (mode === 'hud' ? layoutHudTree(root, hasLeadTier) : null), [mode, root, hasLeadTier]);
   const ganttRows = useMemo(() => (mode === 'trace' ? buildGanttRows(root, nowMs) : []), [mode, root, nowMs]);
 
   const timeWindow = useMemo(() => {
@@ -625,7 +722,7 @@ export function ProjectDispatchGraph({
     let hasQueued = false;
     for (const row of ganttRows) {
       const { node } = row;
-      if (node.kind === 'router') continue;
+      if (node.kind === 'router' || node.kind === 'lead') continue;
       if (isQueuedState(node.state)) hasQueued = true;
       if (node.startMs !== null && node.startMs < minStart) minStart = node.startMs;
       if (node.runStartMs !== null && node.runStartMs < minStart) minStart = node.runStartMs;
@@ -691,7 +788,13 @@ export function ProjectDispatchGraph({
       onOpenConversation?.();
       return;
     }
-    onSelectTask(node.id);
+    if (node.kind === 'lead') {
+      if (node.leadId && onSelectLead) onSelectLead(node.leadId);
+      else onOpenConversation?.();
+      return;
+    }
+    if (node.leadId) onSelectTask(node.id, node.leadId);
+    else onSelectTask(node.id);
   };
 
   return (
@@ -852,8 +955,14 @@ export function ProjectDispatchGraph({
                     width: `${w}px`,
                     height: `${h}px`,
                     opacity: dimmed ? 0.28 : 1,
-                    background: deepCanvas ? 'rgba(13, 21, 38, 0.86)' : 'color-mix(in oklab, var(--raised) 94%, transparent)',
-                    borderColor: highlighted ? col : (deepCanvas ? 'rgba(148, 163, 184, 0.28)' : 'var(--border-strong)'),
+                    background: node.kind === 'lead'
+                      ? (deepCanvas ? 'rgba(20, 34, 61, 0.9)' : 'color-mix(in oklab, var(--brand-soft) 50%, var(--raised))')
+                      : (deepCanvas ? 'rgba(13, 21, 38, 0.86)' : 'color-mix(in oklab, var(--raised) 94%, transparent)'),
+                    borderColor: highlighted
+                      ? col
+                      : node.kind === 'lead'
+                        ? (deepCanvas ? 'rgba(56, 189, 248, 0.42)' : 'var(--brand-border)')
+                        : (deepCanvas ? 'rgba(148, 163, 184, 0.28)' : 'var(--border-strong)'),
                     boxShadow: highlighted ? `0 0 0 1px ${col}` : undefined,
                   }}
                   className={cn(
@@ -985,13 +1094,14 @@ export function ProjectDispatchGraph({
                 const toRawPct = (ms: number): number => ((ms - timeWindow.minStart) / timeWindow.span) * 100;
                 const toPct = (ms: number): number => Math.max(0, Math.min(100, toRawPct(ms)));
 
-                const queuedOnly = isQueuedState(node.state);
-                const ownStartMs = node.kind === 'router' ? (spanStartMs ?? timeWindow.minStart) : (node.startMs ?? timeWindow.minStart);
-                const ownEndMs = node.kind === 'router'
+                const isOrchestrator = node.kind === 'router' || node.kind === 'lead';
+                const queuedOnly = !isOrchestrator && isQueuedState(node.state);
+                const ownStartMs = isOrchestrator ? (spanStartMs ?? timeWindow.minStart) : (node.startMs ?? timeWindow.minStart);
+                const ownEndMs = isOrchestrator
                   ? (spanEndMs ?? timeWindow.axisEnd)
                   : (effectiveNodeEndMs(node, nowMs) ?? ownStartMs);
 
-                const entirelyBeforeWindow = node.kind !== 'router'
+                const entirelyBeforeWindow = !isOrchestrator
                   && ownEndMs < timeWindow.minStart;
                 const clippedLeft = ownStartMs < timeWindow.minStart && ownEndMs >= timeWindow.minStart;
 
@@ -1002,8 +1112,8 @@ export function ProjectDispatchGraph({
                 const barRight = Math.min(100, Math.max(barLeft + minWidth, rawRight));
                 const barWidth = Math.max(minWidth, barRight - barLeft);
 
-                const hasRunSpans = node.kind !== 'router' && node.runSpans.length > 0;
-                const hasWaitLead = node.kind !== 'router'
+                const hasRunSpans = !isOrchestrator && node.runSpans.length > 0;
+                const hasWaitLead = !isOrchestrator
                   && !hasRunSpans
                   && !queuedOnly
                   && node.startMs !== null
@@ -1014,7 +1124,7 @@ export function ProjectDispatchGraph({
                 const waitWidth = hasWaitLead ? Math.max(0.6, runLeft - barLeft) : 0;
                 const execWidth = Math.max(1.0, barRight - runLeft);
 
-                const showBracket = node.kind !== 'router'
+                const showBracket = !isOrchestrator
                   && hasChildren
                   && spanStartMs !== null
                   && spanEndMs !== null
@@ -1023,7 +1133,8 @@ export function ProjectDispatchGraph({
                 const bracketLeft = showBracket ? toPct(spanStartMs!) : 0;
                 const bracketWidth = showBracket ? Math.max(minWidth, toPct(spanEndMs!) - bracketLeft) : 0;
 
-                const showParentLead = node.depth > 1
+                const showParentLead = !isOrchestrator
+                  && node.depth > 1
                   && !entirelyBeforeWindow
                   && parentStartMs !== null
                   && node.startMs !== null
@@ -1052,10 +1163,14 @@ export function ProjectDispatchGraph({
                   ? `\n${t('proj.graph.ganttWaitDuration', { duration: formatDuration(firstWaitMs) })}`
                   : '';
 
-                // Router dispatch pulse milestones for all top-level works within the visible window.
-                const routerMilestones = node.kind === 'router'
+                // Orchestrator dispatch pulse milestones (Project Router or Domain Lead).
+                const routerMilestones = isOrchestrator
                   ? ganttRows
-                    .filter((r) => r.node.depth === 1 && r.node.startMs !== null)
+                    .filter((r) => (
+                      node.kind === 'router'
+                        ? (r.node.kind === 'work' && r.node.startMs !== null)
+                        : (r.node.parentId === node.id && r.node.startMs !== null)
+                    ))
                     .map((r) => ({
                       id: r.node.id,
                       seq: r.seqIndex,
@@ -1079,13 +1194,21 @@ export function ProjectDispatchGraph({
                     style={{
                       opacity: dimmed ? 0.34 : 1,
                       background: deepCanvas
-                        ? (node.kind === 'router' ? 'rgba(15, 23, 42, 0.88)' : 'rgba(15, 23, 42, 0.62)')
+                        ? (node.kind === 'router'
+                          ? 'rgba(15, 23, 42, 0.88)'
+                          : node.kind === 'lead'
+                            ? 'rgba(30, 41, 59, 0.78)'
+                            : 'rgba(15, 23, 42, 0.62)')
                         : (node.kind === 'router'
                           ? 'color-mix(in oklab, var(--muted) 72%, var(--raised))'
-                          : 'color-mix(in oklab, var(--raised) 90%, transparent)'),
+                          : node.kind === 'lead'
+                            ? 'color-mix(in oklab, var(--brand-soft) 45%, var(--raised))'
+                            : 'color-mix(in oklab, var(--raised) 90%, transparent)'),
                       borderColor: highlighted
                         ? col
-                        : (deepCanvas ? 'rgba(148, 163, 184, 0.18)' : 'var(--border)'),
+                        : (node.kind === 'lead'
+                          ? (deepCanvas ? 'rgba(56, 189, 248, 0.28)' : 'var(--brand-border)')
+                          : (deepCanvas ? 'rgba(148, 163, 184, 0.18)' : 'var(--border)')),
                     }}
                     className={cn(
                       'relative z-1 grid w-full grid-cols-[minmax(230px,38%)_minmax(0,1fr)_4.5rem] items-center gap-3 rounded-lg border px-2.5 py-2 text-left transition-all duration-150',
@@ -1187,7 +1310,7 @@ export function ProjectDispatchGraph({
                         />
                       ) : null}
 
-                      {node.kind === 'router' ? (
+                      {isOrchestrator ? (
                         /* Sleek dispatch pulse rail with exact milestone dots per dispatched work */
                         <div className="relative flex h-full w-full items-center" data-gantt-bar={node.id}>
                           <div
@@ -1432,7 +1555,7 @@ export function ProjectDispatchGraph({
             ? t('proj.graph.footerHud')
             : t('proj.graph.footerTrace')}
         </span>
-        <span className="font-mono">SYS · WRK · SUB · REV · CLU</span>
+        <span className="font-mono">{hasLeadTier ? 'SYS · LEAD · WRK · SUB · REV · CLU' : 'SYS · WRK · SUB · REV · CLU'}</span>
       </div>
     </section>
   );

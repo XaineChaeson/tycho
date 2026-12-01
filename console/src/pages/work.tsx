@@ -47,19 +47,27 @@ function WorkWithTasks({ id }: { id: string }) {
   // A knowledge Task belongs to no project: it sits under the knowledge page.
   const home: Crumb = task.project_id === null ? { label: t('nav.knowledge'), to: '/knowledge' }
     : { label: project?.name ?? t('project.defaultTitle'), to: projectId ? `/projects/${encodeURIComponent(projectId)}/work` : '/projects' };
+  const leadCrumb: Crumb[] = projectId && task.lead_id && task.lead_name
+    ? [{ label: task.lead_name, to: `/projects/${encodeURIComponent(projectId)}?lead=${encodeURIComponent(task.lead_id)}` }]
+    : [];
+  const chatTarget = projectId
+    ? (task.lead_id
+      ? `/projects/${encodeURIComponent(projectId)}?lead=${encodeURIComponent(task.lead_id)}`
+      : `/projects/${encodeURIComponent(projectId)}`)
+    : null;
   return (
     <Page
-      crumbs={[home, { label: task.title }]}
+      crumbs={[home, ...leadCrumb, { label: task.title }]}
       width="narrow"
       follow
       failure={error?.message}
-      actions={projectId === null ? undefined : (
+      actions={projectId === null || chatTarget === null ? undefined : (
         <Button
           variant="ghost"
           onClick={() => {
-            // In the conversation of the work's own project (docs/design/project-sessions.md §1).
-            live.typeFor(projectId, t('tsk.work.chatPrefill', { title: task.title, id: task.id }));
-            void navigate(`/projects/${encodeURIComponent(projectId)}`, { state: { compose: true } });
+            // In the conversation of the work's own project (or owning Domain Lead).
+            live.typeFor(projectId, t('tsk.work.chatPrefill', { title: task.title, id: task.id }), task.lead_id ?? null);
+            void navigate(chatTarget, { state: { compose: true } });
           }}
         >
           <MessageSquare />

@@ -1,6 +1,6 @@
 // Ctrl K: one box that goes to any page, any project, any active work, and any active knowledge or skill.
 import { useQuery } from '@tanstack/react-query';
-import { BookOpen, FolderPlus, Gauge } from 'lucide-react';
+import { BookOpen, FolderPlus, Gauge, GitBranch } from 'lucide-react';
 import { Dialog as DialogPrimitive } from 'radix-ui';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
@@ -191,6 +191,19 @@ export function Palette({ open, onOpenChange, onNewProject }: { open: boolean; o
     return [...fromLedger, ...fromDir];
   }, [knowledge, t]);
 
+  const leadItems = useMemo(() => {
+    const kwLead = t('core.palette.kwLead');
+    return shown.flatMap((project) => (project.leads ?? []).map((lead) => ({
+      id: lead.id,
+      projectId: project.id,
+      projectName: project.name,
+      name: lead.name,
+      state: lead.state,
+      activeTasks: lead.active_tasks,
+      search: `${kwLead} ${lead.name} ${project.name} ${lead.id}`,
+    })));
+  }, [shown, t]);
+
   const go = (to: string) => () => { onOpenChange(false); void navigate(to); };
 
   return (
@@ -257,6 +270,24 @@ export function Palette({ open, onOpenChange, onNewProject }: { open: boolean; o
                         <span className="max-w-[28%] flex-none truncate rounded bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">{project.category}</span>
                       ) : null}
                       <span className="text-xs text-faint">{t('nav.projectState', { paused: '', moving: project.moving, waiting: project.waiting })}</span>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              ) : null}
+              {leadItems.length ? (
+                <CommandGroup heading={t('core.palette.leadsGroup')}>
+                  {leadItems.map((lead) => (
+                    <CommandItem
+                      key={lead.id}
+                      value={lead.search}
+                      onSelect={go(`/projects/${encodeURIComponent(lead.projectId)}?lead=${encodeURIComponent(lead.id)}`)}
+                    >
+                      <GitBranch aria-hidden="true" className="text-primary" />
+                      <span className="min-w-0 flex-1 truncate">{lead.name}</span>
+                      <span className="max-w-[42%] flex-none truncate text-xs text-faint">
+                        {lead.projectName}
+                        {lead.state === 'dormant' ? ` · ${t('proj.leads.stateDormant')}` : lead.activeTasks > 0 ? ` · ${lead.activeTasks}` : ''}
+                      </span>
                     </CommandItem>
                   ))}
                 </CommandGroup>

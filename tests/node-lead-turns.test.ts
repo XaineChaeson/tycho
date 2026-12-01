@@ -350,7 +350,7 @@ test('end-to-end node-hosted lead turn: capability negotiation, credential fetch
   const onlinePlacement = remoteLeadTurns.shouldHandle(f.projectId, lead.id);
   assert.equal(onlinePlacement.mode, 'machine');
   assert.equal(onlinePlacement.machineId, 'win-node-1');
-  assert.equal(onlinePlacement.localAccess, 'controller');
+  assert.equal(onlinePlacement.localAccess, 'readonly');
 
   // Execute a full remote lead turn!
   const msg = f.ledger.receiveMessage({
@@ -402,7 +402,7 @@ test('end-to-end node-hosted lead turn: capability negotiation, credential fetch
   assert.equal(result.finalText, '已在集群派发基线回测任务。');
   assert.equal(result.sessionRef, 'sess-win-node-01');
   assert.equal(result.contextTokens, 4321);
-  assert.equal(capturedLocalAccess, 'controller');
+  assert.equal(capturedLocalAccess, 'readonly');
   assert.ok(capturedToken.length >= 32);
   assert.ok(drafts.some((d) => d.includes('正在检查公司集群队列')));
 

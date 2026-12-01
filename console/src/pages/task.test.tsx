@@ -2613,3 +2613,29 @@ test('ReleaseCard invalidates open confirmation when a newer package is register
   expect(within(card).getByText(/新发布包已登记/)).toBeInTheDocument();
   expect(app.calls).toEqual([]);
 });
+
+test('TaskPage shows Domain Lead breadcrumb, acceptance_handoff queued notice, and routes talk-in-chat to the lead scope', async () => {
+  const { user } = open('#/task/task', site({
+    task: aTask({
+      state: 'ready',
+      project_id: 'p',
+      lead_id: 'lead-ops',
+      lead_name: '集群运维',
+      acceptance_handoff: 'router_queued',
+    }),
+    runs: [ended()],
+    automation: { router_busy: false, resting_until: null, active_review_id: null, active_review_state: null },
+  }));
+  await loaded();
+
+  // Breadcrumb links straight to the owning Domain Lead's conversation channel.
+  const leadCrumb = screen.getByRole('link', { name: '集群运维' });
+  expect(leadCrumb).toHaveAttribute('href', '#/projects/p?lead=lead-ops');
+
+  // Acceptance handoff clearly distinguishes queued lead acceptance from owner-waiting state.
+  expect(screen.getByText(/已交由分管「集群运维」排队验收/)).toBeInTheDocument();
+
+  // Clicking "在对话里谈这个任务" navigates directly to that lead's channel.
+  await user.click(screen.getByRole('button', { name: '在对话里谈这个任务' }));
+  await waitFor(() => expect(window.location.hash).toBe('#/projects/p?lead=lead-ops'));
+});

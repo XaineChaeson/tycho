@@ -1397,15 +1397,27 @@ function WorkTab({ id, project }: { id: string; project: Project | undefined }) 
   const { t } = useI18n();
   const navigate = useNavigate();
   const { data: listing, isPending, error } = useQuery(tasksQuery);
+  const { data: leads = [] } = useQuery({ ...projectLeadsQuery(id), retry: false });
   const [viewMode, setViewMode] = useState<WorkViewMode>(loadWorkViewMode);
-  const works = worksOf(listing?.tasks, id);
+  const [leadFilter, setLeadFilter] = useState<string>('all');
+  const allWorks = worksOf(listing?.tasks, id);
+  const hasLeads = leads.length > 0 || allWorks.some((w) => Boolean(w.lead_id));
+  const effectiveLeadFilter = hasLeads ? leadFilter : 'all';
+  const works = useMemo(() => {
+    if (effectiveLeadFilter === 'all') return allWorks;
+    if (effectiveLeadFilter === 'root') return allWorks.filter((w) => !w.lead_id);
+    return allWorks.filter((w) => w.lead_id === effectiveLeadFilter);
+  }, [allWorks, effectiveLeadFilter]);
   const children = listing?.children ?? [];
   const openWorksCount = works.filter((task) => workGroup(task) !== WORK_GROUPS.ended).length;
   const shownEndedCount = works.length - openWorksCount;
-  const projectEndedTotal = listing?.ended_counts?.[id];
+  const projectEndedTotal = effectiveLeadFilter === 'all' ? listing?.ended_counts?.[id] : undefined;
   const realEndedTotal = projectEndedTotal !== undefined ? Math.max(projectEndedTotal, shownEndedCount) : shownEndedCount;
   const realWorkTotal = openWorksCount + realEndedTotal;
   const endedTruncated = realEndedTotal > shownEndedCount;
+  const endedListTo = effectiveLeadFilter === 'all'
+    ? `/work?show=ended&project=${encodeURIComponent(id)}`
+    : `/work?show=ended&project=${encodeURIComponent(id)}&lead=${encodeURIComponent(effectiveLeadFilter)}`;
   const childCount = useMemo(() => {
     const workIds = new Set(works.map((w) => w.id));
     let count = 0;
@@ -1429,12 +1441,93 @@ function WorkTab({ id, project }: { id: string; project: Project | undefined }) 
     saveWorkViewMode(next);
   };
 
+  const leadWorkCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    let rootCount = 0;
+    for (const w of allWorks) {
+      if (!w.lead_id) rootCount += 1;
+      else map.set(w.lead_id, (map.get(w.lead_id) ?? 0) + 1);
+    }
+    return { rootCount, byLead: map };
+  }, [allWorks]);
+
+  const openTaskThread = (taskId: string, leadId?: string | null): void => {
+    const target = leadId
+      ? `${projectPath(id)}?lead=${encodeURIComponent(leadId)}&thread=${encodeURIComponent(taskId)}`
+      : `${projectPath(id)}?thread=${encodeURIComponent(taskId)}`;
+    void navigate(target);
+  };
+
   return (
     <>
       <ProjectBar id={id} project={project} />
       <PageBody width={viewMode === 'list' ? 'default' : 'wide'} loading={isPending} failure={error?.message}>
-        {works.length ? (
+        {allWorks.length ? (
           <>
+            {hasLeads ? (
+              <div
+                role="tablist"
+                aria-label={t('proj.work.leadFilterAria')}
+                className="mb-3 flex flex-wrap items-center gap-1.5"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveLeadFilter === 'all'}
+                  onClick={() => setLeadFilter('all')}
+                  className={cn(
+                    'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors duration-100',
+                    effectiveLeadFilter === 'all'
+                      ? 'border-primary/40 bg-brand-soft text-brand-foreground'
+                      : 'border-border bg-background/60 text-muted-foreground hover:bg-muted hover:text-foreground',
+                  )}
+                >
+                  <span>{t('proj.work.leadFilterAll')}</span>
+                  <span className="font-mono text-2xs opacity-75 tabular-nums">{allWorks.length}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveLeadFilter === 'root'}
+                  onClick={() => setLeadFilter('root')}
+                  className={cn(
+                    'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors duration-100',
+                    effectiveLeadFilter === 'root'
+                      ? 'border-primary/40 bg-brand-soft text-brand-foreground'
+                      : 'border-border bg-background/60 text-muted-foreground hover:bg-muted hover:text-foreground',
+                  )}
+                >
+                  <span>{t('proj.leads.rootChannel')}</span>
+                  {leadWorkCounts.rootCount > 0 ? (
+                    <span className="font-mono text-2xs opacity-75 tabular-nums">{leadWorkCounts.rootCount}</span>
+                  ) : null}
+                </button>
+                {leads.map((lead) => {
+                  const active = effectiveLeadFilter === lead.id;
+                  const count = leadWorkCounts.byLead.get(lead.id) ?? 0;
+                  return (
+                    <button
+                      key={lead.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setLeadFilter(lead.id)}
+                      className={cn(
+                        'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors duration-100',
+                        active
+                          ? 'border-primary/40 bg-brand-soft text-brand-foreground'
+                          : lead.state === 'dormant'
+                            ? 'border-dashed border-border bg-background/60 text-muted-foreground hover:bg-muted hover:text-foreground'
+                            : 'border-border bg-background/60 text-muted-foreground hover:bg-muted hover:text-foreground',
+                      )}
+                    >
+                      <span className="max-w-36 truncate">{lead.name}</span>
+                      {count > 0 ? <span className="font-mono text-2xs opacity-75 tabular-nums">{count}</span> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
               <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                 <span>
@@ -1444,7 +1537,7 @@ function WorkTab({ id, project }: { id: string; project: Project | undefined }) 
                   {endedTruncated ? t('proj.work.endedPreviewSuffix', { shown: shownEndedCount }) : null}
                 </span>
                 {viewMode !== 'list' && endedTruncated ? (
-                  <Link to={`/work?show=ended&project=${encodeURIComponent(id)}`} className="text-xs text-primary hover:underline">
+                  <Link to={endedListTo} className="text-xs text-primary hover:underline">
                     {t('proj.work.endedViewAll', { shown: shownEndedCount, total: realEndedTotal })}
                   </Link>
                 ) : null}
@@ -1478,7 +1571,9 @@ function WorkTab({ id, project }: { id: string; project: Project | undefined }) 
               </div>
             </div>
 
-            {viewMode === 'list' ? (
+            {works.length === 0 ? (
+              <Empty title={t('proj.work.filteredEmptyTitle')}>{t('proj.work.filteredEmptyDesc')}</Empty>
+            ) : viewMode === 'list' ? (
               <div className="grid grid-cols-[minmax(0,1fr)] gap-7">
                 {WORK_GROUP_ORDER.map((group) => {
                   const members = works.filter((task) => workGroup(task) === group);
@@ -1490,7 +1585,7 @@ function WorkTab({ id, project }: { id: string; project: Project | undefined }) 
                       <SectionTitle
                         count={sectionCount}
                         action={isEndedGroup && endedTruncated ? (
-                          <Link to={`/work?show=ended&project=${encodeURIComponent(id)}`} className="text-xs text-muted-foreground">
+                          <Link to={endedListTo} className="text-xs text-muted-foreground">
                             {t('proj.work.endedViewAll', { shown: members.length, total: realEndedTotal })}
                           </Link>
                         ) : undefined}
@@ -1502,6 +1597,7 @@ function WorkTab({ id, project }: { id: string; project: Project | undefined }) 
                           <WorkRow
                             key={task.id}
                             task={task}
+                            showLead={effectiveLeadFilter === 'all' && hasLeads}
                             children={children.filter((child) => child.parent_id === task.id)}
                             meta={<Time at={task.finished_at ?? task.updated_at ?? task.created_at} />}
                           />
@@ -1516,14 +1612,16 @@ function WorkTab({ id, project }: { id: string; project: Project | undefined }) 
                 project={project}
                 works={works}
                 children={children}
+                leads={leads}
                 mode={viewMode}
-                onSelectTask={(taskId) => navigate(`${projectPath(id)}?thread=${encodeURIComponent(taskId)}`)}
+                onSelectTask={openTaskThread}
+                onSelectLead={(leadId) => navigate(`${projectPath(id)}?lead=${encodeURIComponent(leadId)}`)}
                 onOpenConversation={() => navigate(projectPath(id))}
               />
             )}
           </>
         ) : <Empty title={t('proj.work.emptyTitle')}>{t('proj.work.emptyDesc')}</Empty>}
-        <p className="mt-6 text-sm text-muted-foreground"><Link to={`/work?show=ended&project=${encodeURIComponent(id)}`}>{t('proj.work.allEndedLink')}</Link></p>
+        <p className="mt-6 text-sm text-muted-foreground"><Link to={endedListTo}>{t('proj.work.allEndedLink')}</Link></p>
         {project ? (
           <Details id={`history-evidence:${id}`} title={t('proj.work.historyEvidenceTitle')} lazy className="mt-4">
             <div className="mt-2"><HistoryEvidence key={id} projectId={id} /></div>

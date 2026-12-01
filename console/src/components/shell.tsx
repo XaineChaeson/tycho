@@ -774,11 +774,15 @@ export function Shell() {
             {threads.map((task) => {
               const active = activeThreadId === task.id;
               const identity = formatAssignmentSummary(task.assignment, { showLiveLabel: true });
-              const tooltip = identity ? `${task.title} · ${identity}` : task.title;
+              const tooltipParts = [task.title, task.lead_name, identity].filter(Boolean);
+              const tooltip = tooltipParts.join(' · ');
+              const threadTo = task.lead_id
+                ? `${projectBase}?lead=${encodeURIComponent(task.lead_id)}&thread=${encodeURIComponent(task.id)}`
+                : `${projectBase}?thread=${encodeURIComponent(task.id)}`;
               return (
                 <Link
                   key={task.id}
-                  to={`${projectBase}?thread=${encodeURIComponent(task.id)}`}
+                  to={threadTo}
                   onClick={shut}
                   aria-current={active ? 'true' : undefined}
                   title={tooltip}

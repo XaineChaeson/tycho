@@ -269,6 +269,11 @@ export function ProjectPulsePanel({
                       ? t('core.home.pulseWorkLinkOpen', { count: openCount })
                       : t('core.home.pulseWorkLink')}
                   </Link>
+                  {(project.active_leads ?? 0) > 0 ? (
+                    <span className="inline-flex items-center rounded-full border border-brand-border/70 bg-brand-soft/60 px-1.5 py-0 text-2xs leading-4 font-medium text-brand-foreground tabular-nums">
+                      {t('core.home.pulseLeadsCount', { count: project.active_leads! })}
+                    </span>
+                  ) : null}
                 </div>
                 {endedTotal > 0 ? (
                   <span className="text-2xs text-faint tabular-nums">

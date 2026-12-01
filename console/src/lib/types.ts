@@ -260,12 +260,23 @@ export interface TaskAssignment {
   is_live: boolean;
 }
 
+export type AcceptanceHandoff = 'router_processing' | 'router_queued' | 'owner';
+
+export interface ProjectLeadBrief {
+  id: string;
+  name: string;
+  state: LeadState;
+  placement_mode: LeadPlacementMode;
+  active_tasks: number;
+}
+
 export interface Task extends TaskSourceView {
   id: string;
   parent_id?: string | null;
   // Null for a knowledge gate or curation Task, which belongs to no project.
   project_id?: string | null;
   lead_id?: string | null;
+  lead_name?: string | null;
   title: string;
   state: string;
   reason?: string | null;
@@ -304,6 +315,7 @@ export interface Task extends TaskSourceView {
   accept_blocked?: string | null;
   active_review?: string | null;
   review_gate?: ReviewGateInfo | null;
+  acceptance_handoff?: AcceptanceHandoff | null;
   latest_run?: Run | null;
   run_spans?: TaskRunSpan[];
   finished_at?: string | null;
@@ -1008,6 +1020,8 @@ export interface Project {
   effective_dispatch_order?: Record<TierId, string[]>;
   moving: number;
   waiting: number;
+  active_leads?: number;
+  leads?: ProjectLeadBrief[];
 }
 
 // A tier is either the executor's own configuration text, which rides this Run's snapshot

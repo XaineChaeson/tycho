@@ -1218,18 +1218,23 @@ function LandCard({ taskId, landable }: { taskId: string; landable: LandableInfo
   );
 }
 
-// Live background automation status (Router quota rest or active handoff).
+// Live background automation status (Router quota rest or active acceptance handoff).
 function AutomationNotice({ task, automation }: { task: TaskPageData['task']; automation?: TaskAutomation | null }) {
   const { t } = useI18n();
-  if (!automation) return null;
-  const resting = automation.resting_until && Date.parse(automation.resting_until) > Date.now()
+  const resting = automation?.resting_until && Date.parse(automation.resting_until) > Date.now()
     ? automation.resting_until
     : null;
-  const processingNext = automation.router_busy
-    && task.state === 'ready'
-    && !task.active_review
-    && !automation.active_review_id;
-  if (!resting && !processingNext) return null;
+  const inReview = Boolean(task.active_review) || Boolean(automation?.active_review_id) || task.review_gate?.kind === 'in_review';
+  const handoff = task.state === 'ready' && !inReview ? (task.acceptance_handoff ?? null) : null;
+  const processingNext = task.state === 'ready'
+    && !inReview
+    && (handoff === 'router_processing' || Boolean(automation?.router_busy));
+  const queuedNext = task.state === 'ready'
+    && !inReview
+    && !processingNext
+    && handoff === 'router_queued';
+  if (!resting && !processingNext && !queuedNext) return null;
+  const leadName = task.lead_name?.trim() || null;
   return (
     <div role="status" className="grid gap-1 rounded-lg border border-border bg-muted/60 px-3.5 py-2.5 text-xs text-muted-foreground">
       {resting ? (
@@ -1241,7 +1246,21 @@ function AutomationNotice({ task, automation }: { task: TaskPageData['task']; au
       {processingNext ? (
         <p className="flex items-center gap-1.5">
           <StatusDot state="running" className="size-3.5" />
-          <span>{t('tsk.auto.routerProcessing')}</span>
+          <span>
+            {leadName
+              ? t('tsk.auto.leadProcessing', { lead: leadName })
+              : t('tsk.auto.routerProcessing')}
+          </span>
+        </p>
+      ) : null}
+      {queuedNext ? (
+        <p className="flex items-center gap-1.5">
+          <StatusDot state="queued" className="size-3.5" />
+          <span>
+            {leadName
+              ? t('tsk.auto.leadQueued', { lead: leadName })
+              : t('tsk.auto.routerQueued')}
+          </span>
         </p>
       ) : null}
     </div>
@@ -1848,7 +1867,8 @@ function TaskSiteBody({
   end,
   onSelect,
   onQuote,
-  className = 'flex flex-col gap-5 pt-4 pb-6 wide:pt-0',
+  dockedProcessBar = false,
+  className = 'flex flex-col gap-5 pt-4 pb-10 wide:pt-0',
 }: {
   data: TaskPageData;
   projectId: string | null;
@@ -1863,6 +1883,7 @@ function TaskSiteBody({
   end: RefObject<HTMLDivElement | null>;
   onSelect: (runId: string | null) => void;
   onQuote?: (quote: { source: string; sourceKey?: QuoteSourceKey; excerpt: string }) => void;
+  dockedProcessBar?: boolean;
   className?: string;
 }) {
   const { t } = useI18n();
@@ -1913,6 +1934,33 @@ function TaskSiteBody({
   useEffect(() => {
     setViewTab('process');
   }, [task.id]);
+
+  // Fallback scroll-bottom observer for browsers lacking CSS `container-type: scroll-state`
+  // (Firefox/Safari). Chrome/Edge 144+ handle visibility purely via `@container scroll-state`.
+  useEffect(() => {
+    if (!long || viewTab !== 'process') return undefined;
+    if (typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('container-type', 'scroll-state')) {
+      return undefined;
+    }
+    if (typeof IntersectionObserver !== 'function') return undefined;
+    const sentinel = end.current;
+    const scroller = sentinel?.closest<HTMLElement>('.task-scroller');
+    if (!sentinel || !scroller) return undefined;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        if (entry.isIntersecting) scroller.setAttribute('data-at-bottom', 'true');
+        else scroller.removeAttribute('data-at-bottom');
+      },
+      { root: scroller, rootMargin: '0px 0px 120px 0px' },
+    );
+    observer.observe(sentinel);
+    return () => {
+      observer.disconnect();
+      scroller.removeAttribute('data-at-bottom');
+    };
+  }, [long, viewTab, end, task.id]);
 
   // Every ended round renders inside a collapsible `<Details id="round:<run>">`.
   // Earlier ended rounds start collapsed and lazy-mounted; the latest (or explicitly
@@ -1997,69 +2045,87 @@ function TaskSiteBody({
           <Button size="sm" variant="ghost" onClick={() => onSelect(null)}>{t('tsk.siteBody.showAllRounds')}</Button>
         </div>
       ) : null}
-      {canShowDiffTab ? (
-        <div
-          role="tablist"
-          aria-label={t('tsk.siteBody.viewSwitchAria')}
-          className="inline-flex w-fit items-center gap-1 rounded-lg border border-border bg-muted/50 p-0.5 text-xs"
-        >
-          <button
-            ref={processTabRef}
-            id={`task-tab-process-${task.id}`}
-            type="button"
-            role="tab"
-            aria-selected={viewTab === 'process'}
-            aria-controls={`task-panel-process-${task.id}`}
-            tabIndex={viewTab === 'process' ? 0 : -1}
-            onClick={() => setViewTab('process')}
-            onKeyDown={(event) => {
-              if (event.key === 'ArrowRight' || event.key === 'ArrowLeft' || event.key === 'End') {
-                event.preventDefault();
-                setViewTab('diff');
-                diffTabRef.current?.focus();
-              } else if (event.key === 'Home') {
-                event.preventDefault();
-                processTabRef.current?.focus();
-              }
-            }}
-            className={cn(
-              'rounded-md px-3 py-1 font-medium transition-colors',
-              viewTab === 'process'
-                ? 'bg-background text-foreground shadow-xs'
-                : 'text-muted-foreground hover:text-foreground',
-            )}
-          >
-            {t('tsk.siteBody.tabProcess')}
-          </button>
-          <button
-            ref={diffTabRef}
-            id={`task-tab-diff-${task.id}`}
-            type="button"
-            role="tab"
-            aria-selected={viewTab === 'diff'}
-            aria-controls={`task-panel-diff-${task.id}`}
-            tabIndex={viewTab === 'diff' ? 0 : -1}
-            onClick={() => setViewTab('diff')}
-            onKeyDown={(event) => {
-              if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'Home') {
-                event.preventDefault();
-                setViewTab('process');
-                processTabRef.current?.focus();
-              } else if (event.key === 'End') {
-                event.preventDefault();
-                diffTabRef.current?.focus();
-              }
-            }}
-            className={cn(
-              'inline-flex items-center gap-1 rounded-md px-3 py-1 font-medium transition-colors',
-              viewTab === 'diff'
-                ? 'bg-background text-foreground shadow-xs'
-                : 'text-muted-foreground hover:text-foreground',
-            )}
-          >
-            <Code2 className="size-3.5" aria-hidden="true" />
-            {t('tsk.siteBody.tabDiff')}
-          </button>
+      {canShowDiffTab || (!dockedProcessBar && long && viewTab === 'process') ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {canShowDiffTab ? (
+            <div
+              role="tablist"
+              aria-label={t('tsk.siteBody.viewSwitchAria')}
+              className="inline-flex w-fit items-center gap-1 rounded-lg border border-border bg-muted/50 p-0.5 text-xs"
+            >
+              <button
+                ref={processTabRef}
+                id={`task-tab-process-${task.id}`}
+                type="button"
+                role="tab"
+                aria-selected={viewTab === 'process'}
+                aria-controls={`task-panel-process-${task.id}`}
+                tabIndex={viewTab === 'process' ? 0 : -1}
+                onClick={() => setViewTab('process')}
+                onKeyDown={(event) => {
+                  if (event.key === 'ArrowRight' || event.key === 'ArrowLeft' || event.key === 'End') {
+                    event.preventDefault();
+                    setViewTab('diff');
+                    diffTabRef.current?.focus();
+                  } else if (event.key === 'Home') {
+                    event.preventDefault();
+                    processTabRef.current?.focus();
+                  }
+                }}
+                className={cn(
+                  'rounded-md px-3 py-1 font-medium transition-colors',
+                  viewTab === 'process'
+                    ? 'bg-background text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {t('tsk.siteBody.tabProcess')}
+              </button>
+              <button
+                ref={diffTabRef}
+                id={`task-tab-diff-${task.id}`}
+                type="button"
+                role="tab"
+                aria-selected={viewTab === 'diff'}
+                aria-controls={`task-panel-diff-${task.id}`}
+                tabIndex={viewTab === 'diff' ? 0 : -1}
+                onClick={() => setViewTab('diff')}
+                onKeyDown={(event) => {
+                  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'Home') {
+                    event.preventDefault();
+                    setViewTab('process');
+                    processTabRef.current?.focus();
+                  } else if (event.key === 'End') {
+                    event.preventDefault();
+                    diffTabRef.current?.focus();
+                  }
+                }}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-md px-3 py-1 font-medium transition-colors',
+                  viewTab === 'diff'
+                    ? 'bg-background text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                <Code2 className="size-3.5" aria-hidden="true" />
+                {t('tsk.siteBody.tabDiff')}
+              </button>
+            </div>
+          ) : <span />}
+          {!dockedProcessBar && long && viewTab === 'process' ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Note className="text-xs tabular-nums">{t('tsk.siteBody.processEventsCount', { count: shownEventsCount })}</Note>
+              <Button
+                size="sm"
+                variant={reportsOnly ? 'primary' : 'ghost'}
+                aria-pressed={reportsOnly}
+                className={cn('h-7 px-2.5 text-xs', !reportsOnly && 'border border-border bg-raised/70')}
+                onClick={() => setReportsOnly((only) => !only)}
+              >
+                {t('task.reportsOnly')}
+              </Button>
+            </div>
+          ) : null}
         </div>
       ) : null}
       {viewTab === 'diff' ? (
@@ -2075,13 +2141,6 @@ function TaskSiteBody({
         </div>
       ) : (
         <div id={`task-panel-process-${task.id}`} role={canShowDiffTab ? 'tabpanel' : undefined} aria-labelledby={canShowDiffTab ? `task-tab-process-${task.id}` : undefined} className="flex min-w-0 flex-col gap-5">
-          {long ? (
-            <div className="sticky top-0 z-10 -my-1 flex flex-wrap items-center gap-2 bg-background py-2">
-              <Button size="sm" onClick={() => end.current?.scrollIntoView({ block: 'end' })}><ArrowDownToLine />{t('task.jumpLatest')}</Button>
-              <Button size="sm" aria-pressed={reportsOnly} onClick={() => setReportsOnly((only) => !only)}>{t('task.reportsOnly')}</Button>
-              <Note className="text-xs">{t('tsk.siteBody.processEventsCount', { count: shownEventsCount })}</Note>
-            </div>
-          ) : null}
           {endedShownRuns.length > 0 ? (
             <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5">
               {endedShownRuns.map((run) => {
@@ -2161,6 +2220,19 @@ function TaskSiteBody({
           <Details id={`feedback:${task.id}`} title={t('tsk.feedback.sectionLabel')} lazy>
             <TaskFeedbackPanel key={`${task.id}:${selected ?? ''}`} taskId={task.id} runs={runs} selectedRun={selected} />
           </Details>
+          {long ? (
+            <div className="pointer-events-none sticky bottom-3 z-10 -mt-2 flex justify-end">
+              <Button
+                size="sm"
+                variant="ghost"
+                className="task-jump-latest pointer-events-auto h-8 rounded-full border border-border-strong bg-raised/95 px-3 text-xs font-medium text-foreground shadow-card backdrop-blur-sm hover:bg-hover"
+                onClick={() => end.current?.scrollIntoView({ block: 'end' })}
+              >
+                <ArrowDownToLine className="size-3.5" aria-hidden="true" />
+                {t('task.jumpLatest')}
+              </Button>
+            </div>
+          ) : null}
         </div>
       )}
     </div>
@@ -2231,6 +2303,7 @@ export function TaskThreadPane({
     ? data.dispatch_info?.latest_machine ?? current?.machine_id ?? current?.host ?? null
     : null;
   const assignment = data ? synthesizeTaskAssignment(data) : null;
+  const shownEventsCount = shown.reduce((total, run) => total + streams.events(run.id).length, 0);
 
   return (
     <Sheet open={trace !== null} onOpenChange={(open) => { if (open) void openTrace(); else setTraceView(null); }}>
@@ -2242,6 +2315,15 @@ export function TaskThreadPane({
                 <>
                   <StatusDot state={data.task.summary?.dot ?? data.task.state} />
                   <StateBadge state={data.task.state} className="flex-none" />
+                  {projectId && data.task.lead_id && data.task.lead_name ? (
+                    <Link
+                      to={`/projects/${encodeURIComponent(projectId)}?lead=${encodeURIComponent(data.task.lead_id)}`}
+                      className="max-w-28 flex-none truncate rounded-full border border-brand-border/80 bg-brand-soft/65 px-2 py-0.5 text-2xs font-medium text-brand-foreground no-underline hover:bg-brand-soft"
+                      title={data.task.lead_name}
+                    >
+                      {data.task.lead_name}
+                    </Link>
+                  ) : null}
                   {hasSession && data.task.state !== 'abandoned' ? (
                     <Badge tone="plain" className="flex-none text-2xs">{t('project.resumable')}</Badge>
                   ) : null}
@@ -2292,6 +2374,15 @@ export function TaskThreadPane({
                     {data.task.title}
                   </h2>
                   <StateBadge state={data.task.state} className="flex-none" />
+                  {projectId && data.task.lead_id && data.task.lead_name ? (
+                    <Link
+                      to={`/projects/${encodeURIComponent(projectId)}?lead=${encodeURIComponent(data.task.lead_id)}`}
+                      className="max-w-28 flex-none truncate rounded-full border border-brand-border/80 bg-brand-soft/65 px-2 py-0.5 text-2xs font-medium text-brand-foreground no-underline hover:bg-brand-soft"
+                      title={data.task.lead_name}
+                    >
+                      {data.task.lead_name}
+                    </Link>
+                  ) : null}
                   {hasSession && data.task.state !== 'abandoned' ? (
                     <Badge tone="plain" className="flex-none text-2xs">{t('project.resumable')}</Badge>
                   ) : null}
@@ -2339,7 +2430,21 @@ export function TaskThreadPane({
             ) : null}
           </header>
         )}
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-4 wrap-anywhere">
+        {data && long ? (
+          <div className="flex flex-none items-center justify-between gap-2 border-b border-border bg-muted/35 px-4 py-1.5 text-xs">
+            <Button
+              size="sm"
+              variant={reportsOnly ? 'primary' : 'ghost'}
+              aria-pressed={reportsOnly}
+              className={cn('h-6 px-2.5 text-xs', !reportsOnly && 'border border-border bg-background/80')}
+              onClick={() => setReportsOnly((only) => !only)}
+            >
+              {t('task.reportsOnly')}
+            </Button>
+            <Note className="text-xs tabular-nums">{t('tsk.siteBody.processEventsCount', { count: shownEventsCount })}</Note>
+          </div>
+        ) : null}
+        <div className="task-scroller relative min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-6 wrap-anywhere">
           {failure ? <Problem role="alert" className="mb-3">{failure}</Problem> : null}
           {isPending ? <SkeletonPage /> : data ? (
             <>
@@ -2370,7 +2475,8 @@ export function TaskThreadPane({
                 end={end}
                 onSelect={select}
                 onQuote={hideComposer ? undefined : pushLocalQuote}
-                className="flex flex-col gap-5 pb-2"
+                dockedProcessBar
+                className="flex flex-col gap-5 pb-4"
               />
             </>
           ) : null}
@@ -2450,8 +2556,11 @@ export function TaskPage({ id }: { id: string }) {
   // A knowledge Task belongs to no project: it sits under the knowledge page.
   const home: Crumb = data?.knowledge ? { label: t('nav.knowledge'), to: '/knowledge' }
     : { label: project?.name ?? t('project.defaultTitle'), to: projectId ? `/projects/${encodeURIComponent(projectId)}/work` : '/projects' };
+  const leadCrumb: Crumb[] = data && projectId && data.task.lead_id && data.task.lead_name
+    ? [{ label: data.task.lead_name, to: `/projects/${encodeURIComponent(projectId)}?lead=${encodeURIComponent(data.task.lead_id)}` }]
+    : [];
   const crumbs: Crumb[] = data
-    ? [home, ...(data.work.id === data.task.id ? [] : [{ label: data.work.title, to: `/work/${encodeURIComponent(data.work.id)}` }]), { label: data.task.title }]
+    ? [home, ...leadCrumb, ...(data.work.id === data.task.id ? [] : [{ label: data.work.title, to: `/work/${encodeURIComponent(data.work.id)}` }]), { label: data.task.title }]
     : [];
 
   function body() {
@@ -2528,9 +2637,13 @@ export function TaskPage({ id }: { id: string }) {
           <Button
             variant="ghost"
             onClick={() => {
-              // In the conversation of the task's own project (docs/design/project-sessions.md §1).
-              live.typeFor(projectId, t('tsk.chatPrefill', { title: data.task.title, id: data.task.id }));
-              void navigate(`/projects/${encodeURIComponent(projectId)}`, { state: { compose: true } });
+              // In the conversation of the task's own project (or owning Domain Lead).
+              const targetLeadId = data.task.lead_id ?? null;
+              live.typeFor(projectId, t('tsk.chatPrefill', { title: data.task.title, id: data.task.id }), targetLeadId);
+              const chatUrl = targetLeadId
+                ? `/projects/${encodeURIComponent(projectId)}?lead=${encodeURIComponent(targetLeadId)}`
+                : `/projects/${encodeURIComponent(projectId)}`;
+              void navigate(chatUrl, { state: { compose: true } });
             }}
           >
             <MessageSquare />
@@ -2538,7 +2651,7 @@ export function TaskPage({ id }: { id: string }) {
           </Button>
         ) : null}
       />
-      <PageScroll follow>
+      <PageScroll follow className="task-scroller">
         <div ref={pageRootRef} className="mx-auto max-w-[1180px] px-4 pt-5 wrap-anywhere shell:px-6 shell:pt-6">
           {failure ? <Problem role="alert" className="mb-3">{failure}</Problem> : null}
           {isPending ? <SkeletonPage /> : body()}

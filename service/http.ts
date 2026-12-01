@@ -871,8 +871,19 @@ export function createHttp(options: HttpOptions) {
   // way. That moment is when the Task may go on, never a promise that it will by then.
   // `prefer` is left out of listings that only need a Task's place in the queue: the
   // side column's works and their children never show it.
-  function present<T extends { id: string; state: string; source_json?: string | null; role_id?: string | null; tier?: string | null; tier_source?: string | null; login_id?: string | null; machine_id?: string | null; thread_pinned?: number | boolean | null; thread_archived_at?: string | null }>(task: T, { prefer: withPrefer = true }: { prefer?: boolean } = {}) {
+  function present<T extends { id: string; state: string; project_id?: string | null; lead_id?: string | null; source_json?: string | null; role_id?: string | null; tier?: string | null; tier_source?: string | null; login_id?: string | null; machine_id?: string | null; thread_pinned?: number | boolean | null; thread_archived_at?: string | null }>(
+    task: T,
+    { prefer: withPrefer = true, leadNames, handoffs }: {
+      prefer?: boolean;
+      leadNames?: ReadonlyMap<string, string>;
+      handoffs?: ReadonlyMap<string, 'router_processing' | 'router_queued'>;
+    } = {},
+  ) {
     const loginId = (task as { login_id?: string | null }).login_id;
+    const leadId = task.lead_id ?? null;
+    const leadName = leadId === null
+      ? null
+      : (leadNames ? (leadNames.get(leadId) ?? null) : (ledger.findLead(leadId)?.name ?? null));
     const parsed = parseTaskPrefer((task as { prefer_json?: string | null }).prefer_json);
     const prefer = parsed === null
       ? null
@@ -894,16 +905,35 @@ export function createHttp(options: HttpOptions) {
       Date.now(),
       warmThreadTtlMs(),
     );
+    const reviewGate = task.state === 'ready' ? ledger.reviewGateInfo(task.id) : null;
+    let acceptanceHandoff: 'router_processing' | 'router_queued' | 'owner' | null = null;
+    if (task.state === 'ready' && reviewGate?.kind !== 'in_review') {
+      const projectId = task.project_id ?? null;
+      if (projectId !== null) {
+        const effectiveGrants = ledger.effectiveProjectGrants(projectId, leadId);
+        const inFlight = effectiveGrants.includes('accept')
+          ? (handoffs ?? ledger.readyAcceptanceHandoffs()).get(task.id)
+          : undefined;
+        acceptanceHandoff = inFlight ?? 'owner';
+      } else {
+        acceptanceHandoff = 'owner';
+      }
+    }
     const shown = {
       ...row,
+      lead_name: leadName,
       ...ledger.taskSourceView(task),
       assignment: assignmentOf(task),
       resumable,
       thread_pinned: threadPinned,
       thread_archived_at: threadArchivedAt,
       thread_lifecycle: threadLifecycle,
-      review_gate: task.state === 'ready' ? ledger.reviewGateInfo(task.id) : null,
-      ...(task.state === 'ready' ? { accept_blocked: ledger.reviewGate(task.id), active_review: ledger.activeReview(task.id)?.id ?? null } : {}),
+      review_gate: reviewGate,
+      ...(task.state === 'ready' ? {
+        accept_blocked: reviewGate?.message ?? null,
+        active_review: ledger.activeReview(task.id)?.id ?? null,
+        acceptance_handoff: acceptanceHandoff,
+      } : {}),
       ...(loginId === undefined ? {} : { login_name: loginId === null ? null : options.logins.get(loginId)?.name ?? '（已删除的登录）' }),
       ...(withPrefer ? { prefer } : {}),
     };
@@ -1795,22 +1825,26 @@ export function createHttp(options: HttpOptions) {
     const runs = ledger.listRuns(taskId);
     let work = task;
     while (work.parent_id !== null) work = ledger.getTask(work.parent_id);
+    const leadNames = ledger.leadNamesById();
+    const handoffs = ledger.readyAcceptanceHandoffs();
     const routerStatus = session.status() as {
       turn?: string | null;
       resting_until?: string | null;
-      projects?: { project_id: string; turn?: string | null; resting_until?: string | null }[];
+      projects?: { project_id: string; lead_id?: string | null; turn?: string | null; resting_until?: string | null }[];
     };
+    const scopeLeadId = task.lead_id ?? null;
     const projectRouter = task.project_id === null
       ? undefined
-      : routerStatus.projects?.find((each) => each.project_id === task.project_id);
-    const projectAccount = task.project_id === null ? null : ledger.getProject(task.project_id).router_account;
+      : routerStatus.projects?.find((each) => each.project_id === task.project_id && (each.lead_id ?? null) === scopeLeadId);
+    const leadAccount = scopeLeadId ? (ledger.findLead(scopeLeadId)?.router_account ?? null) : null;
+    const projectAccount = task.project_id === null ? null : (leadAccount ?? ledger.getProject(task.project_id).router_account);
     const fallbackRestingMs = projectAccount ? restingUntil(ledger.loginState(projectAccount), Date.now()) : undefined;
     const resting_until = projectRouter?.resting_until
       ?? routerStatus.resting_until
       ?? (fallbackRestingMs !== undefined ? new Date(fallbackRestingMs).toISOString() : null);
     const activeRev = task.state === 'ready' ? ledger.activeReview(task.id) : null;
     return {
-      task: { ...present(task), summary: workSummary(task.id) },
+      task: { ...present(task, { leadNames, handoffs }), summary: workSummary(task.id) },
       // The role as it is now; a Run's snapshot holds the one that round ran as.
       role: task.role_id === null ? null : roles.get(task.role_id) ?? null,
       review: reviewView(task),
@@ -1831,9 +1865,9 @@ export function createHttp(options: HttpOptions) {
         return entry === undefined ? { id, title: null, revision: null, state: null } : { id, title: entry.title, revision: entry.revision, state: entry.state };
       }),
       summary: workSummary(task.id),
-      work: { ...present(work), summary: workSummary(work.id) },
+      work: { ...present(work, { leadNames, handoffs }), summary: workSummary(work.id) },
       children: ledger.listTasks().filter(({ parent_id }) => parent_id === taskId).map((child) => ({
-        ...present(child),
+        ...present(child, { leadNames, handoffs }),
         summary: workSummary(child.id),
         latest_run: ledger.listRuns(child.id).map(runView).at(-1) ?? null,
       })),
@@ -1884,9 +1918,11 @@ export function createHttp(options: HttpOptions) {
       if (dailyCounts.has(key)) dailyCounts.set(key, (dailyCounts.get(key) ?? 0) + 1);
     }
     const dailyEnded7d = dailyKeys.map((day) => ({ day, count: dailyCounts.get(day) ?? 0 }));
+    const leadNames = ledger.leadNamesById();
+    const handoffs = ledger.readyAcceptanceHandoffs();
     const works = currentWorks(activeListed).map((work) => ({
       ...tasks.get(work.id)!,
-      ...present(work),
+      ...present(work, { leadNames, handoffs }),
       latest_run: ledger.listRuns(work.id).map(runView).at(-1) ?? null,
     }));
     const moving = works.filter(({ summary }) => [...MOVING].some((state) => summary.counts[state]) || Boolean(summary.counts.in_review));
@@ -2625,12 +2661,21 @@ export function createHttp(options: HttpOptions) {
         return { summary, group: workGroup({ state: work.state, summary }) };
       });
     const sources = ledger.projectSourceViews(id);
+    const projectLeads = ledger.listLeads(id, { includeDormant: true, includeRetired: false });
     return {
       id,
       name,
       category: category ?? null,
       pinned: pinned === 1,
       sort_order: sort_order ?? 0,
+      active_leads: projectLeads.filter((l) => l.state === 'active').length,
+      leads: projectLeads.map((l) => ({
+        id: l.id,
+        name: l.name,
+        state: l.state,
+        placement_mode: l.placement_mode,
+        active_tasks: l.active_tasks,
+      })),
       // Where its code comes from, in order, the first being the default; and the sources still
       // waiting for the owner to pick the machine the migration could not name.
       sources: sources.sources,
@@ -4565,9 +4610,11 @@ export function createHttp(options: HttpOptions) {
   }
 
   function listTasks({ response, url }: Asked): void {
+    const leadNames = ledger.leadNamesById();
+    const handoffs = ledger.readyAcceptanceHandoffs();
     if (url.searchParams.get('top') !== '1') {
       const summarize = workSummaries(ledger.listTasks(), ledger.listApprovalCards());
-      sendJson(response, 200, { tasks: ledger.listTaskSummaries().map((task) => ({ ...present(task), summary: summarize(task.id) })) });
+      sendJson(response, 200, { tasks: ledger.listTaskSummaries().map((task) => ({ ...present(task, { leadNames, handoffs }), summary: summarize(task.id) })) });
       return;
     }
     // The side column's listing, read again on every change: every open work plus up to
@@ -4578,14 +4625,14 @@ export function createHttp(options: HttpOptions) {
     const kids = descendants(all, shown);
     const spansByTask = ledger.listRunSpans([...shown.map((t) => t.id), ...kids.map((t) => t.id)]);
     sendJson(response, 200, {
-      tasks: shown.map((task) => ({ ...present(task, { prefer: false }), run_spans: spansByTask.get(task.id) ?? [] })),
-      children: kids.map((task) => ({ ...present(task, { prefer: false }), run_spans: spansByTask.get(task.id) ?? [] })),
+      tasks: shown.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs }), run_spans: spansByTask.get(task.id) ?? [] })),
+      children: kids.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs }), run_spans: spansByTask.get(task.id) ?? [] })),
       ended_counts: endedCountsByProject(works),
     });
   }
 
-  // Ended works, the most recently ended first, a page at a time: by project, and by words in
-  // the title or the work's id.
+  // Ended works, the most recently ended first, a page at a time: by project, optional lead,
+  // and by words in the title or the work's id.
   function listEndedWorks({ response, url }: Asked): void {
     const count = (name: string, fallback: number, min: number, max: number): number => {
       const text = url.searchParams.get(name);
@@ -4602,20 +4649,27 @@ export function createHttp(options: HttpOptions) {
     if (after !== null && !cut) throw new InputError('after 要用上一页回答里的 next');
     const mark = cut ? { id: cut[2]!, summary: { ended_at: cut[1] || null } as WorkSummary } : null;
     const project = url.searchParams.get('project');
+    const rawLead = url.searchParams.get('lead');
     const words = (url.searchParams.get('q') ?? '').trim().toLowerCase();
     const { all, works, projectOf } = listWorks();
+    const leadNames = ledger.leadNamesById();
     const matched = works
       .filter((work) => ended(work)
         && (project === null || projectOf.get(work.id) === project)
+        && (rawLead === null || (rawLead === 'root' || rawLead === '' ? (work.lead_id ?? null) === null : work.lead_id === rawLead))
         && (!words || work.title.toLowerCase().includes(words) || work.id.toLowerCase() === words))
       .sort(byEnding);
     const rest = mark ? matched.filter((work) => byEnding(mark, work) < 0) : matched;
     const page = rest.slice(0, limit);
     const last = page.at(-1);
+    const withLeadName = <T extends { lead_id?: string | null }>(row: T): T & { lead_name: string | null } => ({
+      ...row,
+      lead_name: row.lead_id ? (leadNames.get(row.lead_id) ?? null) : null,
+    });
     sendJson(response, 200, {
       total: matched.length,
-      works: page,
-      children: descendants(all, page),
+      works: page.map(withLeadName),
+      children: descendants(all, page).map(withLeadName),
       next: last && rest.length > limit ? `${last.summary.ended_at ?? ''}|${last.id}` : null,
     });
   }

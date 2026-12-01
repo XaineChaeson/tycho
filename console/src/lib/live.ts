@@ -579,15 +579,22 @@ export function createLive({
       set({ quotes: [] });
     },
 
-    // Begins a text for a project's Router, which may not be the one in view yet.
-    typeFor(project: string | null, text: string): void {
-      if (project === null || state.focus?.project === project) {
+    // Begins a text for a project's Router or Domain Lead, which may not be the one in view yet.
+    typeFor(project: string | null, text: string, lead?: string | null): void {
+      const targetLead = lead ?? null;
+      if (project === null) {
         set({ draft: text, refused: null });
-        if (state.focus) drafts.set(state.focus.project, text);
+        if (state.focus) drafts.set(scopeDraftKey(state.focus.project, state.focus.lead ?? null), text);
         return;
       }
-      drafts.set(project, text);
-      refusals.delete(project);
+      const key = scopeDraftKey(project, targetLead);
+      if (state.focus?.project === project && (state.focus.lead ?? null) === targetLead) {
+        set({ draft: text, refused: null });
+        drafts.set(key, text);
+        return;
+      }
+      drafts.set(key, text);
+      refusals.delete(key);
     },
 
     getTaskDraft(taskId: string): string {

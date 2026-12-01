@@ -105,8 +105,46 @@ test('a new source is one request of the whole definition, with the projects it 
   expect(calls[0]).toEqual({
     path: '/api/inbound',
     method: 'POST',
-    body: { name: '构建', kind: 'tycho-v1', project_ids: ['p1'], note: '', push_final: false, result_reply: false, broadcast_groups: false, broadcast_group_ids: [] },
+    body: { name: '构建', kind: 'tycho-v1', project_ids: ['p1'], lead_routes: {}, note: '', push_final: false, result_reply: false, broadcast_groups: false, broadcast_group_ids: [] },
   });
+});
+
+test('inbound form allows binding a project to a specific domain lead and displays lead_routes badge', async () => {
+  const calls: Call[] = [];
+  let savedSource = aSource({ id: 's1', name: 'Alertmanager', kind: 'tycho-v1', kind_label: 'tycho-v1（通用）', project_ids: ['p1'], lead_routes: { p1: 'lead-ops' } });
+  const { user } = open(PAGE, ((call) => {
+    if (call.method === 'GET' && call.path === '/api/inbound') {
+      return aPage({
+        sources: [savedSource],
+        projects: [
+          { id: 'p1', name: '试跑', repos: [], leads: [{ id: 'lead-ops', name: '集群运维', state: 'active' }] },
+        ],
+      });
+    }
+    if (call.method === 'PUT' && call.path === '/api/inbound/s1') {
+      calls.push(call);
+      savedSource = aSource({
+        ...savedSource,
+        lead_routes: (call.body as { lead_routes?: Record<string, string | null> }).lead_routes ?? {},
+      });
+      return { source: savedSource };
+    }
+    return undefined;
+  }) as Handler);
+
+  const card = await sourceRow('Alertmanager');
+  expect(within(card).getByText('分管直达')).toBeInTheDocument();
+  expect(within(card).getByText('集群运维')).toBeInTheDocument();
+
+  await user.click(within(card).getByRole('button', { name: '修改' }));
+  const drawer = await screen.findByRole('dialog', { name: '修改入站来源' });
+  const leadSelect = within(drawer).getByRole('combobox', { name: '试跑 的定向分管负责人' });
+  expect(leadSelect).toHaveValue('lead-ops');
+  await user.selectOptions(leadSelect, '');
+  await user.click(within(drawer).getByRole('button', { name: '保存来源' }));
+
+  await waitFor(() => expect(calls).toHaveLength(1));
+  expect((calls[0]!.body as { lead_routes: Record<string, string | null> }).lead_routes).toEqual({});
 });
 
 test('a key is got from the row, shown once with how to sign, and gone when closed', async () => {
