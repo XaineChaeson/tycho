@@ -945,11 +945,11 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
           <>
             {meta.data && meta.data.segments.length > 1 ? (
               <Select aria-label={t('project.segmentLabel')} value={shown ?? ''} onChange={(event) => setAsked(event.target.value || null)}>
-                {meta.data.segments.map((segment: Segment) => (
+                {meta.data.segments.map((segment: Segment, index: number) => (
                   <Option key={segment.id} value={segment.id}>
                     {segment.state === 'current'
-                      ? t('proj.chat.segmentCurrent', { seq: segment.seq })
-                      : t('proj.chat.segmentClosed', { seq: segment.seq })}
+                      ? t('proj.chat.segmentCurrent', { seq: index + 1 })
+                      : t('proj.chat.segmentClosed', { seq: index + 1 })}
                   </Option>
                 ))}
               </Select>

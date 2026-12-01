@@ -493,6 +493,22 @@ test('a project shows its current segment only, an earlier one read only, and ne
   expect(screen.queryByRole('textbox', { name: '给负责人发消息' })).toBeNull();
 });
 
+test('segment selector displays 1-based per-scope numbering even when project-wide seq has gaps from domain leads', async () => {
+  const gappedSegments = [
+    { id: 's1', seq: 1, state: 'closed', created_at: '2026-11-01T00:00:00Z', closed_at: '2026-11-02T00:00:00Z' },
+    { id: 's5', seq: 5, state: 'current', created_at: '2026-11-02T00:00:00Z', closed_at: null },
+  ];
+  open('#/projects/p1', (call) => {
+    if (call.path === CONVERSATION) return { project: { id: 'p1', name: '试跑' }, segments: gappedSegments, segment: 's5', writable: true, contexts: [], legacy: 0, busy: null };
+    if (call.path === '/api/messages?segment=s5&limit=50') return { messages: [inbound('51', '新话题', { project_id: 'p1', segment_id: 's5' })] };
+    return undefined;
+  });
+  expect(await screen.findByText('新话题')).toBeInTheDocument();
+  const selector = screen.getByRole('combobox', { name: '对话历史' });
+  const options = Array.from(selector.querySelectorAll('option')).map((opt) => opt.textContent);
+  expect(options).toEqual(['第 1 段', '第 2 段（当前）']);
+});
+
 test('"新话题" asks for confirmation, requests the next segment and shows it', async () => {
   const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
   try {

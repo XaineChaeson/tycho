@@ -570,6 +570,24 @@ export function QuotaMiniBars({
   );
 }
 
+const SHORT_WINDOW_ALERT_PCT = 20;
+
+export function selectPillQuota(item: QuotaLoginItem): { remaining: number; windowTag: '5h' | '7d' | null } | null {
+  const rem7d = item.sevenDay ? remainingPct(item.sevenDay.used) : null;
+  const rem5h = item.fiveHour ? remainingPct(item.fiveHour.used) : null;
+
+  if (rem7d !== null && rem5h !== null) {
+    if (rem5h <= SHORT_WINDOW_ALERT_PCT && rem5h < rem7d) {
+      return { remaining: rem5h, windowTag: '5h' };
+    }
+    return { remaining: rem7d, windowTag: '7d' };
+  }
+  if (rem7d !== null) return { remaining: rem7d, windowTag: '7d' };
+  if (rem5h !== null) return { remaining: rem5h, windowTag: '5h' };
+  if (item.tightestRemaining !== null) return { remaining: item.tightestRemaining, windowTag: null };
+  return null;
+}
+
 export function AccountQuotaPopover({ className }: { className?: string }) {
   const { t, locale } = useI18n();
   const client = useQueryClient();
@@ -588,32 +606,40 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
   const logins = useMemo(() => collectQuotaLogins(data), [data, locale]);
 
   const summary = useMemo(() => {
-    const byProvider = new Map<string, { label: string; remaining: number; count: number }>();
+    const byProvider = new Map<string, { label: string; remaining: number; windowTag: '5h' | '7d' | null; count: number }>();
     let hasCritical = false;
     let hasLow = false;
 
     for (const item of logins) {
+      const pill = selectPillQuota(item);
       if (item.needsRelogin || item.resting || item.tightestRemaining === 0) {
         hasCritical = true;
-      } else if (item.tightestRemaining !== null && item.tightestRemaining <= 20) {
+      } else if (pill !== null && pill.remaining <= SHORT_WINDOW_ALERT_PCT) {
         hasLow = true;
       }
 
-      if (item.tightestRemaining !== null) {
+      if (pill !== null) {
         const key = item.executor.toLowerCase();
         const prev = byProvider.get(key);
         if (!prev) {
-          byProvider.set(key, { label: item.providerLabel, remaining: item.tightestRemaining, count: 1 });
+          byProvider.set(key, { label: item.providerLabel, remaining: pill.remaining, windowTag: pill.windowTag, count: 1 });
         } else {
           prev.count += 1;
-          if (item.tightestRemaining < prev.remaining) prev.remaining = item.tightestRemaining;
+          if (pill.remaining < prev.remaining) {
+            prev.remaining = pill.remaining;
+            prev.windowTag = pill.windowTag;
+          }
         }
       }
     }
 
     const providers = [...byProvider.values()];
+    const formatEntry = (p: { label: string; remaining: number; windowTag: '5h' | '7d' | null; count: number }): string => {
+      const head = p.count > 1 ? `${p.label}(${p.count})` : p.label;
+      return p.windowTag ? `${head} ${p.windowTag} ${p.remaining}%` : `${head} ${p.remaining}%`;
+    };
     const text = providers.length > 0
-      ? providers.slice(0, 2).map((p) => (p.count > 1 ? `${p.label}(${p.count}) ${p.remaining}%` : `${p.label} ${p.remaining}%`)).join(' · ')
+      ? providers.slice(0, 2).map(formatEntry).join(' · ')
         + (providers.length > 2 ? ` +${providers.length - 2}` : '')
       : t('acct.quota.accountsCount', { count: logins.length });
 

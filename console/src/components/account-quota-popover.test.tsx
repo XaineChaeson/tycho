@@ -103,8 +103,9 @@ test('renders compact provider remaining summary, opens upward popover with 5h/7
     return baseHandler(call);
   });
 
-  const trigger = await screen.findByRole('button', { name: /账号额度：Codex 72% · Claude 86%/ });
-  expect(trigger).toHaveTextContent('Codex 72% · Claude 86%');
+  // Codex has 5h=72% (>20%) and 7d=85% -> Scheme A surfaces 7d 85%; Claude only has 5h=86% -> surfaces 5h 86%.
+  const trigger = await screen.findByRole('button', { name: /账号额度：Codex 7d 85% · Claude 5h 86%/ });
+  expect(trigger).toHaveTextContent('Codex 7d 85% · Claude 5h 86%');
 
   await user.click(trigger);
   const dialog = await screen.findByRole('dialog', { name: '账号与额度' });
@@ -146,12 +147,63 @@ test('applies amber tint when remaining <= 20% and red dot with badges when rest
     },
   ]));
 
-  const lowTrigger = await screen.findByRole('button', { name: /Codex 15%/ });
+  const lowTrigger = await screen.findByRole('button', { name: /Codex 5h 15%/ });
   expect(lowTrigger.querySelector('[data-tone="waiting"]')).not.toBeNull();
   expect(lowTrigger.className).toContain('bg-waiting-soft');
 
   await user.click(lowTrigger);
   expect(await screen.findByText('剩 15%')).toBeInTheDocument();
+});
+
+test('prefers 7d weekly headroom by default and only escalates to 5h when 5h <= 20% and tighter than 7d', async () => {
+  renderPopover(makeAccountsResponse([
+    {
+      id: 'acc-gemini-calm',
+      name: 'Gemini 主力',
+      executor: 'gemini',
+      credential: 'set',
+      can_route: true,
+      tiers: {},
+      permission_mode: null,
+      timeout_ms: null,
+      max_runs: null,
+      queued_tasks: 0,
+      status: {
+        active_runs: 0,
+        max_runs: 2,
+        rest: null,
+        usage: [
+          { window: 'five_hour', used: 0.35, resets_at: FUTURE_2H, at: new Date().toISOString() },
+          { window: 'seven_day', used: 0.11, resets_at: FUTURE_3D, at: new Date().toISOString() },
+        ],
+      },
+    },
+    {
+      id: 'acc-codex-5h-tight',
+      name: 'Codex 短窗告警',
+      executor: 'codex',
+      credential: 'set',
+      can_route: true,
+      tiers: {},
+      permission_mode: null,
+      timeout_ms: null,
+      max_runs: null,
+      queued_tasks: 0,
+      status: {
+        active_runs: 0,
+        max_runs: 2,
+        rest: null,
+        usage: [
+          { window: 'five_hour', used: 0.88, resets_at: FUTURE_2H, at: new Date().toISOString() },
+          { window: 'seven_day', used: 0.2, resets_at: FUTURE_3D, at: new Date().toISOString() },
+        ],
+      },
+    },
+  ]));
+
+  const trigger = await screen.findByRole('button', { name: /Gemini 7d 89% · Codex 5h 12%/ });
+  expect(trigger).toHaveTextContent('Gemini 7d 89% · Codex 5h 12%');
+  expect(trigger.querySelector('[data-tone="waiting"]')).not.toBeNull();
 });
 
 test('shows red dot and 限流冷却 / 需重登 badges when accounts are resting or rejected', async () => {
@@ -189,7 +241,7 @@ test('shows red dot and 限流冷却 / 需重登 badges when accounts are restin
     },
   ]));
 
-  const trigger = await screen.findByRole('button', { name: /Codex 0%/ });
+  const trigger = await screen.findByRole('button', { name: /Codex 5h 0%/ });
   expect(trigger.querySelector('[data-tone="failed"]')).not.toBeNull();
 
   await user.click(trigger);
@@ -295,7 +347,7 @@ test('keeps multiple unverified or distinct agy (gemini) accounts separate in po
     return undefined;
   });
 
-  const trigger = await screen.findByRole('button', { name: /Gemini\(2\) 30%/ });
+  const trigger = await screen.findByRole('button', { name: /Gemini\(2\) 5h 30%/ });
   await user.click(trigger);
   const popover = await screen.findByRole('dialog', { name: '账号与额度' });
   expect(within(popover).getByText('剩 90%')).toBeInTheDocument();
