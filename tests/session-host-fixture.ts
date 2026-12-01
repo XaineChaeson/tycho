@@ -125,10 +125,17 @@ export function setup(
     until(() => (state(id) === 'processed' || state(id) === 'unverified') && state(id), `消息 ${id} 收尾`);
   const log = (): LogEntry[] =>
     existsSync(logFile)
+      // A line being appended right now is not one yet.
       ? readFileSync(logFile, 'utf8')
-          .trim()
           .split('\n')
-          .map((line) => JSON.parse(line) as LogEntry)
+          .flatMap((line) => {
+            if (!line.trim()) return [];
+            try {
+              return [JSON.parse(line) as LogEntry];
+            } catch {
+              return [];
+            }
+          })
       : [];
   const users = () => log().flatMap((entry) => (entry.user === undefined ? [] : [entry.user]));
   const starts = () => log().filter((entry) => entry.argv);

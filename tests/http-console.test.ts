@@ -30,7 +30,7 @@ test('GET /api/tasks?top=1 lists top-level Tasks with creation time, run_spans, 
   assert.deepEqual(body.tasks.map(({ id }: { id: string }) => id), [task.id]);
   assert.deepEqual(
     Object.keys(body.tasks[0]).sort(),
-    ['accept_blocked', 'active_review', 'assignment', 'closed_at', 'created_at', 'id', 'lead_id', 'login_id', 'login_name', 'project_id', 'reason', 'resumable', 'review_gate', 'role_id', 'run_spans', 'source', 'source_label', 'source_state', 'state', 'summary', 'thread_archived_at', 'thread_lifecycle', 'thread_pinned', 'tier', 'tier_override', 'tier_source', 'title', 'updated_at'],
+    ['accept_blocked', 'acceptance_handoff', 'active_review', 'assignment', 'closed_at', 'created_at', 'id', 'lead_id', 'lead_name', 'login_id', 'login_name', 'project_id', 'reason', 'resumable', 'review_gate', 'role_id', 'run_spans', 'source', 'source_label', 'source_state', 'state', 'summary', 'thread_archived_at', 'thread_lifecycle', 'thread_pinned', 'tier', 'tier_override', 'tier_source', 'title', 'updated_at'],
   );
   assert.equal(body.tasks[0].created_at, task.created_at);
   assert.equal(body.tasks[0].run_spans.length, 1);
