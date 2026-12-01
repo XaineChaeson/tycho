@@ -481,7 +481,7 @@ test('the side column footer mounts the multi-account quota chip when accounts a
     return undefined;
   });
   await home();
-  const quotaChip = await within(side()).findByRole('button', { name: /Codex 72%/ });
+  const quotaChip = await within(side()).findByRole('button', { name: /Codex 5h 72%/ });
   await user.click(quotaChip);
   const popover = await screen.findByRole('dialog', { name: '账号与额度' });
   expect(within(popover).getByText('主力 Codex')).toBeInTheDocument();
