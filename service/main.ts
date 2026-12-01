@@ -360,6 +360,7 @@ export async function startService(options: ServiceOptions) {
   let dueTimer: NodeJS.Timeout | undefined;
   let retentionTimer: NodeJS.Timeout | undefined;
   let wikiPatrolTimer: NodeJS.Timeout | undefined;
+  let skillSourcesTimer: NodeJS.Timeout | undefined;
   let recoveryTask: Promise<void> | undefined;
   let backups: Backups | undefined;
   let backupsStopped: Promise<boolean> | undefined;
@@ -376,6 +377,7 @@ export async function startService(options: ServiceOptions) {
       clearInterval(dueTimer);
       clearInterval(retentionTimer);
       clearInterval(wikiPatrolTimer);
+      clearInterval(skillSourcesTimer);
       backupsStopped = backups?.stop(stopWaitMs());
       void runTeardown().then(stopped.resolve);
     }
@@ -2230,6 +2232,25 @@ export async function startService(options: ServiceOptions) {
       }
     }, 60_000);
     wikiPatrolTimer.unref();
+    // Built-in Host-level Git Skill Sources poller: fast `git ls-remote` pre-check every minute
+    // for enabled sources whose per-source `auto_sync_interval_ms` is due.
+    skillSourcesTimer = setInterval(() => {
+      if (stopping() || recovering) return;
+      try {
+        const results = ledger.skillSources.pollDue({ actor: 'timer' });
+        const changed = results.filter((r) => r.changed);
+        if (changed.length > 0) {
+          stream.publish('changed', {});
+          log(`技能源定期同步更新了 ${changed.length} 个来源：${changed.map((r) => r.source.name).join('、')}`);
+        }
+        for (const r of results) {
+          if (r.error) log(`技能源「${r.source.name}」自动同步失败：${r.error}`);
+        }
+      } catch (err) {
+        log(`技能源定期同步失败：${String(err)}`);
+      }
+    }, 60_000);
+    skillSourcesTimer.unref();
     notify.started(settings.get('wecom.botId'));
     void backups?.start();
     models.start();

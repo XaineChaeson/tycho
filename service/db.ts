@@ -14,7 +14,7 @@ import { ulid } from './ids.ts';
 import { bindProjectHomeGuard } from './project-home-guard.ts';
 import { PROJECT_HOME_KEY_PREFIX, type ProjectHome, type ProjectOwnership } from './project-home.ts';
 
-export const SCHEMA_VERSION = 56;
+export const SCHEMA_VERSION = 57;
 // 42 adds admitted Router calls and links their committed business changes.
 // 41 is code sources (docs/design/code-sources.md; shared/sources.ts SOURCES_LEDGER_VERSION):
 // a project's repo/code_dir columns become an ordered sources list, and a Task is pinned to the
@@ -991,6 +991,27 @@ CREATE TABLE IF NOT EXISTS task_contract (
 CREATE INDEX IF NOT EXISTS task_contract_by_project ON task_contract(project_id, status);
 CREATE INDEX IF NOT EXISTS task_contract_by_producer ON task_contract(producer_task_id);
 CREATE INDEX IF NOT EXISTS task_contract_by_consumer ON task_contract(consumer_task_id);
+
+-- Built-in generic Git-backed Host Skill Sources (schema v57).
+CREATE TABLE IF NOT EXISTS skill_source (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  name TEXT NOT NULL UNIQUE,
+  remote_url TEXT NOT NULL,
+  branch TEXT NOT NULL DEFAULT 'main',
+  subpath TEXT NOT NULL DEFAULT 'skills',
+  include_slugs_json TEXT NOT NULL DEFAULT '[]',
+  auto_sync_interval_ms INTEGER NOT NULL DEFAULT 900000,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  repo_path TEXT NOT NULL,
+  published_commit TEXT,
+  synced_slugs_json TEXT NOT NULL DEFAULT '[]',
+  skipped_slugs_json TEXT NOT NULL DEFAULT '[]',
+  last_checked_at TEXT,
+  last_synced_at TEXT,
+  sync_error TEXT
+);
 `;
 
 // A Task as every reader gets it: its own columns, and the tier it runs on, derived here
@@ -2992,6 +3013,30 @@ DELETE FROM trigger_rule WHERE source = 'webhook';`);
       CREATE INDEX IF NOT EXISTS message_by_lead ON message(project_id, lead_id, state);
     `);
   },
+  // Version 57: Built-in generic Git-backed Host Skill Sources (`skill_source`).
+  56(conn) {
+    conn.exec(`
+      CREATE TABLE IF NOT EXISTS skill_source (
+        id TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        name TEXT NOT NULL UNIQUE,
+        remote_url TEXT NOT NULL,
+        branch TEXT NOT NULL DEFAULT 'main',
+        subpath TEXT NOT NULL DEFAULT 'skills',
+        include_slugs_json TEXT NOT NULL DEFAULT '[]',
+        auto_sync_interval_ms INTEGER NOT NULL DEFAULT 900000,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        repo_path TEXT NOT NULL,
+        published_commit TEXT,
+        synced_slugs_json TEXT NOT NULL DEFAULT '[]',
+        skipped_slugs_json TEXT NOT NULL DEFAULT '[]',
+        last_checked_at TEXT,
+        last_synced_at TEXT,
+        sync_error TEXT
+      );
+    `);
+  },
 };
 
 // The tables a ledger of each version cannot be without: what tells one from a file that
@@ -3132,6 +3177,10 @@ const LEDGER_TABLES: Record<number, readonly string[]> = {
     'knowledge', 'knowledge_proposal', 'knowledge_revision', 'knowledge_evidence', 'knowledge_client', 'router_segment', 'router_context', 'front_desk', 'push',
     'trigger_rule', 'trigger_fire', 'trigger_cursor', 'inbound_source', 'inbound_key', 'usage', 'work_cleanup', 'machine_login_refusal', 'router_call', 'router_exchange', 'router_template', 'inbound_receipt_reply', 'project_file', 'project_files_cleanup', 'im_group_binding', 'im_group_context',
     'wiki_vault', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'cross_project_ref', 'task_contract', 'project_lead'],
+  57: [...V4_TABLES.filter((table) => table !== 'router_session' && table !== 'decision'), 'account', 'machine', 'machine_login', 'login_state', 'machine_invite', 'machine_material', 'role',
+    'knowledge', 'knowledge_proposal', 'knowledge_revision', 'knowledge_evidence', 'knowledge_client', 'router_segment', 'router_context', 'front_desk', 'push',
+    'trigger_rule', 'trigger_fire', 'trigger_cursor', 'inbound_source', 'inbound_key', 'usage', 'work_cleanup', 'machine_login_refusal', 'router_call', 'router_exchange', 'router_template', 'inbound_receipt_reply', 'project_file', 'project_files_cleanup', 'im_group_binding', 'im_group_context',
+    'wiki_vault', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'cross_project_ref', 'task_contract', 'project_lead', 'skill_source'],
 };
 
 interface MigrationHooks {

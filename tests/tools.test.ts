@@ -212,6 +212,7 @@ test('the list is the orchestration tools and nothing that controls the service'
       'interrupt_task',
       'invite_machine',
       'list_config_proposals',
+      'list_decisions',
       'list_leads',
       'list_logins',
       'list_machines',

@@ -21,7 +21,7 @@ const POINTER_ROOM = 1200;
 
 type MaterialLedger = Pick<Ledger, 'getProject' | 'listTasks' | 'listRuns' | 'listInputs' | 'listApprovals' | 'artifactsOfRun' | 'listChanges'
   | 'openRequests' | 'taskOwnerRequests' | 'unverifiedRequests' | 'applicable' | 'currentSegment' | 'getAccount' | 'listMachineLogins'
-  | 'reviewGate' | 'activeReview'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'hostVersionState' | 'listProjectOpenDecisions' | 'listLeads' | 'getLead' | 'effectiveProjectGrants'>>;
+  | 'reviewGate' | 'activeReview'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'hostVersionState' | 'listProjectOpenDecisions' | 'listProjectDecisions' | 'directWorkSummary' | 'listLeads' | 'getLead' | 'effectiveProjectGrants'>>;
 
 export interface Material {
   text: string;
@@ -128,6 +128,12 @@ export function routerMaterial(
   const broadcastGroups = ledger.listProjectBroadcastGroups?.(projectId) ?? [];
   const scopeLeadFilter: string | null | undefined = leadId !== null ? leadId : (hasLeads ? null : undefined);
   const openDecisions = ledger.listProjectOpenDecisions?.(projectId, scopeLeadFilter) ?? [];
+  const recentAnsweredDecisions = (ledger.listProjectDecisions?.(projectId, {
+    ...(leadId !== null ? { leadId } : {}),
+    state: 'answered',
+    limit: 5,
+  }) ?? []).filter((d) => d.lead_id === null || (leadId !== null && d.lead_id === leadId));
+  const directWork14d = leadId === null ? ledger.directWorkSummary?.(projectId, 14) : undefined;
   const recentResumable = ledger.listRecentResumableTasks?.(projectId, recentResumableLimit, undefined, scopeLeadFilter) ?? [];
   const leadGrantsText = (targetLeadId: string): string => {
     const g = ledger.effectiveProjectGrants?.(projectId, targetLeadId);
@@ -158,6 +164,31 @@ export function routerMaterial(
             : []),
         ],
         rest: '其余分管用 list_leads(include_dormant=true) 查',
+      }]
+      : []),
+    ...(leadId === null && directWork14d && directWork14d.direct_count >= 4 && directWork14d.active_leads < directWork14d.soft_max_leads
+      ? [{
+        heading: '## 近 14 天总负责人直派工作分布（客观统计：若已沉淀出长期重复方向，可评估用 update_lead 扩边或 ensure_lead 归口）',
+        items: [JSON.stringify(directWork14d)],
+        rest: '详见 list_tasks',
+      }]
+      : []),
+    ...(recentAnsweredDecisions.length > 0
+      ? [{
+        heading: '## 近期已拍板的项目级决策原件（账本只读权威记录，详见 list_decisions）',
+        items: recentAnsweredDecisions.map((d) => {
+          const qs = (() => { try { return JSON.parse(d.questions_json) as { question?: string }[]; } catch { return []; } })();
+          const ans = (() => { try { return d.answers_json ? JSON.parse(d.answers_json) as string[] : []; } catch { return []; } })();
+          return JSON.stringify({
+            id: d.id,
+            title: d.task_title,
+            scope: d.lead_id ? `分管(${d.lead_name ?? d.lead_id})` : '项目级(全项目共享)',
+            answered_by: d.answered_by,
+            decided_at: d.decided_at,
+            qa: qs.map((q, i) => ({ q: q?.question ?? '', a: ans[i] ?? null })),
+          });
+        }),
+        rest: '其余决策原件用 list_decisions 查',
       }]
       : []),
     ...(broadcastGroups.length > 0

@@ -741,5 +741,22 @@
   "proj.leads.retireMigrateRoot": "迁回项目总负责人",
   "proj.leads.retireMigrateLead": "迁给分管：{name}",
   "proj.leads.retireReason": "退役原因（可选）",
-  "proj.leads.retireConfirm": "确认退役"
+  "proj.leads.retireConfirm": "确认退役",
+  "proj.leads.presenceThinking": "思考中",
+  "proj.leads.presenceThinkingElapsed": "思考中 {elapsed}",
+  "proj.leads.presenceRunning": "{count} 运行中",
+  "proj.leads.presenceQueued": "{count} 排队",
+  "proj.leads.presenceReady": "{count} 待验收",
+  "proj.leads.presenceWaiting": "{count} 等人",
+  "proj.leads.presenceDecisions": "{count} 待拍板",
+  "proj.leads.presenceInbox": "{count} 待消费",
+  "proj.leads.presenceIdle": "闲置待命",
+  "proj.leads.presenceOffline": "托管离线",
+  "proj.leads.presenceHostOnline": "云端 Host · 在线",
+  "proj.leads.presenceNodeOnline": "节点 {machines} · 在线",
+  "proj.leads.presenceGrantsLabel": "交付授权：{grants}",
+  "proj.leads.presenceGrantsNone": "仅编排",
+  "proj.leads.presenceRunningNow": "正在执行",
+  "proj.leads.presenceConfigure": "配置",
+  "proj.leads.railLeadTooltip": "归属分管：{name}（点击切换到该分管频道）"
 }

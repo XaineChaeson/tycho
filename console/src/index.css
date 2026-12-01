@@ -1344,3 +1344,55 @@ dialog.tycho-native-dialog::backdrop {
     transition: none;
   }
 }
+
+/* Modern Web Guidance (`hovercard` + `content-first-noise-reduction`):
+   Supplemental Team Presence hovercard rendered in top layer via native `popover="hint"`,
+   anchored cleanly inside `@supports (position-area: block-end)` so unsupported browsers
+   never strand the overlay at (0, 0). Entry/exit animations use `@starting-style` +
+   separate `transition-behavior: allow-discrete` gated behind `prefers-reduced-motion: no-preference`. */
+[popover].lead-hovercard {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.98);
+  transform-origin: top center;
+}
+
+[popover].lead-hovercard:is(:popover-open, .\:popover-open) {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+@starting-style {
+  [popover].lead-hovercard:popover-open {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [popover].lead-hovercard {
+    transition:
+      opacity 0.16s ease,
+      transform 0.16s ease,
+      display 0.16s ease,
+      overlay 0.16s ease;
+    transition-behavior: allow-discrete;
+  }
+}
+
+@supports (position-area: block-end) {
+  [popover].lead-hovercard {
+    inset: auto;
+    margin: 6px 0 0 0;
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+@supports not (position-area: block-end) {
+  [popover].lead-hovercard {
+    position: fixed;
+    inset: auto auto 1rem 50%;
+    translate: -50% 0;
+    margin: 0;
+  }
+}

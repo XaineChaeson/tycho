@@ -2,7 +2,7 @@
 // conversation with its Router, the work that came of it, what sets it off by itself, and
 // how it is set up. Each side is an address of its own under the project's.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, AppWindow, ArrowUp, CircleHelp, Cpu, Ellipsis, FolderOpen, History, List, Loader2, MessageCircleQuestion, MessageSquarePlus, Paperclip, Play, Server, Square, X } from 'lucide-react';
+import { Activity, AppWindow, ArrowUp, CircleHelp, Cpu, Ellipsis, FolderOpen, History, List, Loader2, MessageCircleQuestion, MessageSquarePlus, Paperclip, Play, Square, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { PROJECT_ARCHIVED_LABEL, PROJECT_ARCHIVED_NOTE, PROJECT_ARCHIVED_TEXT, PROJECT_PAUSED_NOTE, PROJECT_PAUSED_TEXT, WORK_GROUP_ORDER, WORK_GROUPS, workGroup } from '@shared/labels.ts';
@@ -13,6 +13,7 @@ import { ComposerTriggerMenu, LARGE_PASTE_THRESHOLD, createPastedLogFile, type C
 import { ItemView } from '@/components/conversation';
 import { DeleteProjectDialog } from '@/components/delete-project-dialog';
 import { HistoryEvidence } from '@/components/history-evidence';
+import { LeadIdentityStrip, LeadPresenceStrip } from '@/components/lead-presence-strip';
 import { PageBar, PageBody, PageTabs } from '@/components/page';
 import { PageScroll } from '@/components/page-scroll';
 import { ProjectCollaboration } from '@/components/project-collaboration';
@@ -38,7 +39,7 @@ import { EXAMPLE_ASKS, useAsk } from '@/lib/examples';
 import { useI18n } from '@/lib/i18n';
 import { MAX_COMPOSER_QUOTES } from '@/lib/quotes';
 import { useLive, useLiveState } from '@/lib/live-context';
-import { approvalsQuery, PAGE, projectFilesQuery, projectLeadsQuery, projectsQuery, stateQuery, tasksQuery } from '@/lib/queries';
+import { approvalsQuery, PAGE, projectFilesQuery, projectLeadsQuery, projectTeamQuery, projectsQuery, stateQuery, tasksQuery } from '@/lib/queries';
 import type { Approval, Conversation, Message, Project, ProjectFileSummary, ProjectLead, Segment, Task, TurnChanges } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { ProjectSettings } from '@/pages/project-settings';
@@ -154,112 +155,6 @@ function PinnedDecisionsBanner({ projectId, approvals }: { projectId: string; ap
         >
           {t('core.project.pinnedDecisionsBoard')}
         </Link>
-      </div>
-    </div>
-  );
-}
-
-// Compact top channel switcher for projects that have Domain Leads (`leads.length > 0`).
-// Renders NOTHING for 0-lead projects so simple projects keep zero extra chrome.
-function LeadChannelBar({
-  leads,
-  activeLeadId,
-  rootOpenDecisions,
-  onSelect,
-}: {
-  leads: readonly ProjectLead[];
-  activeLeadId: string | null;
-  rootOpenDecisions: number;
-  onSelect: (leadId: string | null) => void;
-}) {
-  const { t } = useI18n();
-  if (leads.length === 0) return null;
-  const activeLeads = leads.filter((l) => l.state === 'active');
-  const dormantLeads = leads.filter((l) => l.state === 'dormant');
-  const activeDormant = dormantLeads.find((l) => l.id === activeLeadId);
-
-  return (
-    <div
-      role="tablist"
-      aria-label={t('proj.leads.channelBarAria')}
-      className="flex flex-none items-center gap-1 overflow-x-auto border-b border-border bg-raised/70 px-4 py-1.5"
-    >
-      <div className="mx-auto flex w-full max-w-[760px] flex-wrap items-center gap-1.5">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeLeadId === null}
-          onClick={() => onSelect(null)}
-          className={cn(
-            'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors duration-100',
-            activeLeadId === null
-              ? 'border-primary bg-brand-soft text-brand-foreground'
-              : 'border-border bg-background/80 text-muted-foreground hover:bg-muted hover:text-foreground',
-          )}
-        >
-          <span>{t('proj.leads.rootChannel')}</span>
-          {rootOpenDecisions > 0 ? (
-            <span className="rounded-full bg-waiting-soft px-1.5 text-2xs font-semibold text-waiting-foreground tabular-nums">
-              {rootOpenDecisions}
-            </span>
-          ) : null}
-        </button>
-
-        {activeLeads.map((lead) => {
-          const selected = activeLeadId === lead.id;
-          return (
-            <button
-              key={lead.id}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              onClick={() => onSelect(lead.id)}
-              title={lead.offline_reason ?? lead.charter}
-              className={cn(
-                'inline-flex h-7 max-w-[200px] cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors duration-100',
-                selected
-                  ? 'border-primary bg-brand-soft text-brand-foreground'
-                  : 'border-border bg-background/80 text-muted-foreground hover:bg-muted hover:text-foreground',
-              )}
-            >
-              {lead.busy ? <Dot tone="running" pulse /> : lead.offline_reason ? <Server className="size-3 flex-none text-waiting-foreground" aria-hidden="true" /> : null}
-              <span className="truncate">{lead.name}</span>
-              {lead.open_decisions > 0 ? (
-                <span className="rounded-full bg-waiting-soft px-1.5 text-2xs font-semibold text-waiting-foreground tabular-nums">
-                  {lead.open_decisions}
-                </span>
-              ) : lead.active_tasks > 0 ? (
-                <span className="font-mono text-2xs opacity-75 tabular-nums">{lead.active_tasks}</span>
-              ) : null}
-            </button>
-          );
-        })}
-
-        {dormantLeads.length > 0 ? (
-          <Menu>
-            <MenuTrigger asChild>
-              <button
-                type="button"
-                className={cn(
-                  'inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors duration-100',
-                  activeDormant
-                    ? 'border-waiting-border bg-waiting-soft text-waiting-foreground'
-                    : 'border-dashed border-border bg-background/60 text-muted-foreground hover:bg-muted hover:text-foreground',
-                )}
-              >
-                <span>{activeDormant ? `${activeDormant.name} (${t('proj.leads.stateDormant')})` : t('proj.leads.dormantMenu', { count: dormantLeads.length })}</span>
-              </button>
-            </MenuTrigger>
-            <MenuContent>
-              {dormantLeads.map((lead) => (
-                <MenuItem key={lead.id} onSelect={() => onSelect(lead.id)}>
-                  <span className="truncate">{lead.name}</span>
-                  <span className="ml-auto text-2xs text-muted-foreground">{t('proj.leads.stateDormant')}</span>
-                </MenuItem>
-              ))}
-            </MenuContent>
-          </Menu>
-        ) : null}
       </div>
     </div>
   );
@@ -745,8 +640,9 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
   const [sideAskQuote, setSideAskQuote] = useState<SideAskQuote | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const activeLeadId = searchParams.get('lead') || null;
-  const leadsRes = useQuery(projectLeadsQuery(id));
-  const leads = leadsRes.data ?? [];
+  const teamRes = useQuery(projectTeamQuery(id));
+  const leads = teamRes.data?.leads ?? [];
+  const rootRuntime = teamRes.data?.root ?? null;
   const activeLead = useMemo(
     () => (activeLeadId ? leads.find((l) => l.id === activeLeadId) ?? null : null),
     [leads, activeLeadId],
@@ -1111,12 +1007,17 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
             selectedThreadId !== null && wide && threadFocused && 'hidden',
           )}
         >
-          <LeadChannelBar
+          <LeadPresenceStrip
             leads={leads}
+            root={rootRuntime}
             activeLeadId={activeLeadId}
             rootOpenDecisions={rootOpenDecisions}
+            rootBusy={activeLeadId === null && busy}
             onSelect={selectLead}
           />
+          {activeLead && activeLead.state === 'active' ? (
+            <LeadIdentityStrip projectId={id} lead={activeLead} />
+          ) : null}
           <CompactWorkBar id={id} selectedThreadId={selectedThreadId} onSelectThread={openThread} />
           <PinnedDecisionsBanner projectId={id} approvals={openProjectApprovals} />
           <PageScroll follow opens="latest" resetKey={`${id}:${activeLeadId ?? 'root'}:${shown ?? ''}`}>

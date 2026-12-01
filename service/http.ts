@@ -431,7 +431,7 @@ export interface HttpOptions {
   session: Pick<SessionHost, 'admitTool' | 'toolTokens' | 'projectOfToken' | 'kick' | 'interrupt' | 'restart'> & Partial<Pick<SessionHost, 'releaseProject' | 'scopeOfToken'>> & {
     status(): Omit<ReturnType<SessionHost['status']>, 'resting_until' | 'projects'> & {
       resting_until?: string | null;
-      projects: (Omit<ReturnType<SessionHost['status']>['projects'][number], 'resting_until' | 'lead_id' | 'offline_reason'> & { resting_until?: string | null; lead_id?: string | null; offline_reason?: string | null })[];
+      projects: (Omit<ReturnType<SessionHost['status']>['projects'][number], 'resting_until' | 'lead_id' | 'offline_reason' | 'turn_started_at'> & { resting_until?: string | null; lead_id?: string | null; offline_reason?: string | null; turn_started_at?: string | null })[];
     };
   };
   stream: Stream;
@@ -2849,6 +2849,8 @@ export function createHttp(options: HttpOptions) {
       ...lead,
       open_tasks: lead.active_tasks,
       busy: status?.turn ?? null,
+      busy_since: status?.turn_started_at ?? null,
+      effective_grants: ledger.effectiveProjectGrants(projectId, lead.id),
       online_machines: onlineMachines,
       offline_reason: offlineReason,
     };
@@ -2858,7 +2860,16 @@ export function createHttp(options: HttpOptions) {
     ledger.getProject(projectId);
     const leads = ledger.listLeads(projectId, { includeDormant: true, includeRetired })
       .map((lead) => leadRuntimeView(projectId, lead));
-    sendJson(response, 200, { leads });
+    const router = session.status();
+    const rootStatus = router.projects.find((each) => each.project_id === projectId && (each.lead_id ?? null) === null);
+    const rootLoad = ledger.rootLoadSummary(projectId);
+    const root = {
+      ...rootLoad,
+      busy: rootStatus?.turn ?? null,
+      busy_since: rootStatus?.turn_started_at ?? null,
+      effective_grants: ledger.effectiveProjectGrants(projectId, null),
+    };
+    sendJson(response, 200, { leads, root });
   }
 
   async function createProjectLead(request: IncomingMessage, response: ServerResponse, projectId: string): Promise<void> {
@@ -3184,8 +3195,43 @@ export function createHttp(options: HttpOptions) {
       return;
     }
     if (result.status === 'refused') {
+      if (source.kind === 'github' && result.reason === 'no_project' && header('x-github-event') === 'push') {
+        try {
+          const payload = JSON.parse(new TextDecoder('utf-8').decode(body)) as { repository?: { full_name?: string }; ref?: string };
+          const fullName = payload?.repository?.full_name;
+          if (typeof fullName === 'string' && fullName.trim() !== '') {
+            const synced = ledger.skillSources.syncMatchingGithubPush(fullName, typeof payload.ref === 'string' ? payload.ref : null, { actor: 'inbound' });
+            if (synced.length > 0) {
+              skillsManifestCache.clear();
+              stream.publish('changed', {});
+              sendJson(response, 200, {
+                accepted: true,
+                skill_sources: synced.map((r) => ({ id: r.source.id, name: r.source.name, changed: r.changed, commit: r.commit, error: r.error ?? null })),
+              });
+              return;
+            }
+          }
+        } catch {
+          // Fall through to standard refusal if payload wasn't JSON.
+        }
+      }
       sendJson(response, REFUSAL_STATUS[result.reason], { error: result.text, reason: result.reason });
       return;
+    }
+    if (source.kind === 'github' && header('x-github-event') === 'push') {
+      try {
+        const payload = JSON.parse(new TextDecoder('utf-8').decode(body)) as { repository?: { full_name?: string }; ref?: string };
+        const fullName = payload?.repository?.full_name;
+        if (typeof fullName === 'string' && fullName.trim() !== '') {
+          const synced = ledger.skillSources.syncMatchingGithubPush(fullName, typeof payload.ref === 'string' ? payload.ref : null, { actor: 'inbound' });
+          if (synced.some((r) => r.changed)) {
+            skillsManifestCache.clear();
+            stream.publish('changed', {});
+          }
+        }
+      } catch {
+        // Ignore non-JSON push bodies.
+      }
     }
     for (const receipt of result.receipts) {
       if (receipt.status === 'accepted' && !receipt.duplicate && receipt.message_id !== null) {
@@ -5315,6 +5361,78 @@ export function createHttp(options: HttpOptions) {
     {
       method: 'GET', path: '/api/knowledge/dotfiles-boundary', outside: true,
       handle: ({ response }) => sendJson(response, 200, inspectDotfilesBoundary()),
+    },
+    // Built-in generic Git-backed Host Skill Sources
+    {
+      method: 'GET', path: '/api/skill-sources', outside: true,
+      handle: ({ response }) => sendJson(response, 200, { sources: ledger.skillSources.listSources() }),
+    },
+    {
+      method: 'POST', path: '/api/skill-sources', outside: true,
+      handle: async ({ request, response }) => {
+        const body = await readJson(request);
+        const created = ledger.skillSources.createSource({
+          name: body.name,
+          remote_url: body.remote_url,
+          branch: body.branch,
+          subpath: body.subpath,
+          include_slugs: body.include_slugs,
+          auto_sync_interval_ms: body.auto_sync_interval_ms,
+          enabled: body.enabled,
+          auto_sync: body.auto_sync !== false,
+        }, { actor: CONSOLE_ACTOR });
+        skillsManifestCache.clear();
+        stream.publish('changed', {});
+        sendJson(response, 201, created);
+      },
+    },
+    {
+      method: 'POST', path: '/api/skill-sources/sync-all', outside: true,
+      handle: ({ response }) => {
+        const results = ledger.skillSources.syncAll({ actor: CONSOLE_ACTOR }, { force: true });
+        skillsManifestCache.clear();
+        stream.publish('changed', {});
+        sendJson(response, 200, { results, sources: ledger.skillSources.listSources() });
+      },
+    },
+    {
+      method: 'PUT', path: '/api/skill-sources/:id', outside: true,
+      handle: async ({ request, response, params: [id] }) => {
+        const body = await readJson(request);
+        const source = ledger.skillSources.updateSource(id!, {
+          name: body.name,
+          remote_url: body.remote_url,
+          branch: body.branch,
+          subpath: body.subpath,
+          include_slugs: body.include_slugs,
+          auto_sync_interval_ms: body.auto_sync_interval_ms,
+          enabled: body.enabled,
+        }, { actor: CONSOLE_ACTOR });
+        const sync = body.sync === true && source.enabled
+          ? ledger.skillSources.syncSource(id!, { actor: CONSOLE_ACTOR }, { force: true })
+          : undefined;
+        skillsManifestCache.clear();
+        stream.publish('changed', {});
+        sendJson(response, 200, sync ? { source: sync.source, sync } : { source });
+      },
+    },
+    {
+      method: 'POST', path: '/api/skill-sources/:id/sync', outside: true,
+      handle: ({ response, params: [id] }) => {
+        const result = ledger.skillSources.syncSource(id!, { actor: CONSOLE_ACTOR }, { force: true });
+        skillsManifestCache.clear();
+        stream.publish('changed', {});
+        sendJson(response, 200, result);
+      },
+    },
+    {
+      method: 'DELETE', path: '/api/skill-sources/:id', outside: true,
+      handle: ({ response, params: [id] }) => {
+        ledger.skillSources.deleteSource(id!, { actor: CONSOLE_ACTOR });
+        skillsManifestCache.clear();
+        stream.publish('changed', {});
+        sendJson(response, 200, { deleted: true });
+      },
     },
     // Git-backed LLM Wiki endpoints
     {

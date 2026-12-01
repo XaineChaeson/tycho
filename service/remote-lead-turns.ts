@@ -10,6 +10,7 @@ import type {
   NodeLeadTurnCredentialAnswer,
   NodeLeadTurnStartResult,
   NodeLeadTurnStatusResult,
+  NodeLeadTurnSteerResult,
 } from '../shared/node-protocol.ts';
 import { ulid } from './ids.ts';
 import { scopeKey } from './leads.ts';
@@ -132,6 +133,34 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       await nodes.send(active.machineId, { kind: 'lead_turn_stop', turn_id: active.turnId }, options.commandTimeoutMs ?? 10_000);
     } catch (err) {
       log(`停止机器 ${active.machineId} 上的分管回合 ${active.turnId} 未收到确认：${String(err)}`);
+    }
+  }
+
+  async function steerTurn(
+    projectId: string,
+    leadId: string,
+    text: string,
+    messageIds: readonly string[],
+  ): Promise<{ steered: boolean; reason?: string }> {
+    const key = scopeKey(projectId, leadId);
+    const active = activeTurns.get(key);
+    if (!active || active.cancelled || !nodes.connected(active.machineId)) {
+      return { steered: false, reason: 'not_running' };
+    }
+    try {
+      const res = await nodes.send(
+        active.machineId,
+        { kind: 'lead_turn_steer', turn_id: active.turnId, text },
+        Math.min(options.commandTimeoutMs ?? 10_000, 8_000),
+      ) as NodeLeadTurnSteerResult;
+      if (res?.steered === true) {
+        leadTurnAuth.attachMessages(active.turnId, messageIds);
+        return { steered: true };
+      }
+      return { steered: false, ...(res?.reason ? { reason: res.reason } : {}) };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { steered: false, reason: /不认识的命令/.test(msg) ? 'unsupported' : msg };
     }
   }
 
@@ -273,6 +302,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       }
     },
     stopTurn,
+    steerTurn,
   };
 
   return {
@@ -280,6 +310,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     shouldHandle,
     credentialForTurn,
     stopTurn,
+    steerTurn,
     activeCount: (): number => activeTurns.size,
   };
 }

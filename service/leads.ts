@@ -84,9 +84,25 @@ export interface ProjectLeadView {
   retire_reason: string | null;
   // Live runtime counters for UI badges & router summaries.
   active_tasks: number;
+  running_tasks: number;
+  queued_tasks: number;
+  ready_tasks: number;
+  waiting_tasks: number;
+  running_titles: string[];
   open_decisions: number;
   pending_messages: number;
   host_machine_uid: string | null;
+}
+
+export interface ScopeLoadSummary {
+  active_tasks: number;
+  running_tasks: number;
+  queued_tasks: number;
+  ready_tasks: number;
+  waiting_tasks: number;
+  running_titles: string[];
+  open_decisions: number;
+  pending_messages: number;
 }
 
 export interface CreateLeadInput {
@@ -225,20 +241,74 @@ export function createLeads(
     return row;
   }
 
+  function scopeLoadCounts(projectId: string, leadId: string | null): ScopeLoadSummary {
+    const taskRows = leadId === null
+      ? db.all<{ state: string; n: number }>(
+        `SELECT state, COUNT(*) AS n FROM task WHERE project_id = ? AND lead_id IS NULL AND state NOT IN ('done', 'abandoned') GROUP BY state`,
+        projectId,
+      )
+      : db.all<{ state: string; n: number }>(
+        `SELECT state, COUNT(*) AS n FROM task WHERE project_id = ? AND lead_id = ? AND state NOT IN ('done', 'abandoned') GROUP BY state`,
+        projectId,
+        leadId,
+      );
+    let activeTasks = 0;
+    let runningTasks = 0;
+    let queuedTasks = 0;
+    let readyTasks = 0;
+    let waitingTasks = 0;
+    for (const r of taskRows) {
+      activeTasks += r.n;
+      if (r.state === 'running') runningTasks += r.n;
+      else if (r.state === 'queued') queuedTasks += r.n;
+      else if (r.state === 'ready') readyTasks += r.n;
+      else if (r.state === 'waiting_person') waitingTasks += r.n;
+    }
+    const runningTitles = (leadId === null
+      ? db.all<{ title: string }>(
+        `SELECT title FROM task WHERE project_id = ? AND lead_id IS NULL AND state = 'running' ORDER BY rowid DESC LIMIT 2`,
+        projectId,
+      )
+      : db.all<{ title: string }>(
+        `SELECT title FROM task WHERE project_id = ? AND lead_id = ? AND state = 'running' ORDER BY rowid DESC LIMIT 2`,
+        projectId,
+        leadId,
+      )).map((r) => r.title);
+    const openDecisions = (leadId === null
+      ? db.get<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM approval a LEFT JOIN task t ON t.id = a.task_id
+         WHERE a.state = 'open' AND COALESCE(a.project_id, t.project_id) = ? AND COALESCE(a.lead_id, t.lead_id) IS NULL`,
+        projectId,
+      )
+      : db.get<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM approval a LEFT JOIN task t ON t.id = a.task_id
+         WHERE a.state = 'open' AND COALESCE(a.lead_id, t.lead_id) = ?`,
+        leadId,
+      ))?.n ?? 0;
+    const pendingMessages = (leadId === null
+      ? db.get<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM message WHERE project_id = ? AND lead_id IS NULL AND state = 'received'`,
+        projectId,
+      )
+      : db.get<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM message WHERE project_id = ? AND lead_id = ? AND state = 'received'`,
+        projectId,
+        leadId,
+      ))?.n ?? 0;
+    return {
+      active_tasks: activeTasks,
+      running_tasks: runningTasks,
+      queued_tasks: queuedTasks,
+      ready_tasks: readyTasks,
+      waiting_tasks: waitingTasks,
+      running_titles: runningTitles,
+      open_decisions: openDecisions,
+      pending_messages: pendingMessages,
+    };
+  }
+
   function toView(row: ProjectLeadRow): ProjectLeadView {
-    const activeTasks = db.get<{ n: number }>(
-      `SELECT COUNT(*) AS n FROM task WHERE project_id = ? AND lead_id = ? AND state NOT IN ('done', 'abandoned')`,
-      row.project_id, row.id,
-    )?.n ?? 0;
-    const openDecisions = db.get<{ n: number }>(
-      `SELECT COUNT(*) AS n FROM approval a LEFT JOIN task t ON t.id = a.task_id
-       WHERE a.state = 'open' AND COALESCE(a.lead_id, t.lead_id) = ?`,
-      row.id,
-    )?.n ?? 0;
-    const pendingMessages = db.get<{ n: number }>(
-      `SELECT COUNT(*) AS n FROM message WHERE project_id = ? AND lead_id = ? AND state IN ('received', 'processing')`,
-      row.project_id, row.id,
-    )?.n ?? 0;
+    const load = scopeLoadCounts(row.project_id, row.id);
     const openCtx = db.get<{ host_machine_uid: string | null }>(
       `SELECT host_machine_uid FROM router_context WHERE project_id = ? AND lead_id = ? AND state = 'open'`,
       row.project_id, row.id,
@@ -270,9 +340,14 @@ export function createLeads(
       dormant_at: row.dormant_at,
       retired_at: row.retired_at,
       retire_reason: row.retire_reason,
-      active_tasks: activeTasks,
-      open_decisions: openDecisions,
-      pending_messages: pendingMessages,
+      active_tasks: load.active_tasks,
+      running_tasks: load.running_tasks,
+      queued_tasks: load.queued_tasks,
+      ready_tasks: load.ready_tasks,
+      waiting_tasks: load.waiting_tasks,
+      running_titles: load.running_titles,
+      open_decisions: load.open_decisions,
+      pending_messages: load.pending_messages,
       host_machine_uid: openCtx?.host_machine_uid ?? null,
     };
   }
@@ -299,6 +374,10 @@ export function createLeads(
   }
 
   return {
+    rootLoadSummary(projectId: string): ScopeLoadSummary {
+      return scopeLoadCounts(projectId, null);
+    },
+
     getLead(leadId: string): ProjectLeadView {
       return toView(loadLeadRow(leadId));
     },

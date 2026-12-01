@@ -140,12 +140,33 @@ export interface ProjectLead {
   retire_reason: string | null;
   active_tasks: number;
   open_tasks?: number;
+  running_tasks?: number;
+  queued_tasks?: number;
+  ready_tasks?: number;
+  waiting_tasks?: number;
+  running_titles?: string[];
   open_decisions: number;
   pending_messages: number;
   host_machine_uid: string | null;
   busy?: string | null;
+  busy_since?: string | null;
+  effective_grants?: string[];
   online_machines?: string[];
   offline_reason?: string | null;
+}
+
+export interface ProjectRootRuntime {
+  active_tasks: number;
+  running_tasks: number;
+  queued_tasks: number;
+  ready_tasks: number;
+  waiting_tasks: number;
+  running_titles: string[];
+  open_decisions: number;
+  pending_messages: number;
+  busy: string | null;
+  busy_since: string | null;
+  effective_grants: string[];
 }
 
 export interface ApprovalAction {
@@ -1609,6 +1630,8 @@ export interface ProjectWikiVault extends WikiVault {
   effective_commit: string | null;
   page_count: number;
 }
+
+export type { SkillSource, SkillSourceSyncResult, SkippedSkillItem } from '@shared/skill-sources.ts';
 
 export interface ProjectCollaborationPage {
   incoming_refs: CrossProjectRef[];

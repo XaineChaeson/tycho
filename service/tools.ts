@@ -829,6 +829,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         const names = held.map(({ name }) => name);
         const sources = ledger.projectSourceViews(here.projectId);
         const lead = here.leadId ? ledger.findLead(here.leadId) : undefined;
+        const directWork = !here.leadId ? ledger.directWorkSummary(here.projectId, 14) : undefined;
         return json({
           id, name,
           ...(lead ? {
@@ -843,6 +844,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
               default_machine_id: lead.default_machine_id,
             },
           } : {}),
+          ...(directWork && directWork.direct_count >= 4 ? { direct_work_14d: directWork } : {}),
           sources: sources.sources,
           ...(sources.pending.length === 0 ? {} : { sources_pending_machine: `清单里有 ${sources.pending.length} 个来源还在等主人选机器：主人在项目页选好之前，这些来源上的活做不了` }),
           running_by_source: runningBySource(here.projectId),
@@ -1101,8 +1103,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           ...(nextScope !== undefined ? { scope: nextScope } : {}),
         });
         return res.active
-          ? `后续指令已排队：${task_id}，当前轮次结束后自动续接原会话执行`
-          : `任务已续接重排：${task_id}，后续指令将直接送入原会话`;
+          ? `后续指令已排队：${task_id}，当前轮次结束后自动续接原会话执行（异步推进，无需本轮等待）`
+          : `任务已续接重排：${task_id}，后续指令将直接送入原会话（异步执行，完成时自动事件唤醒，无需本轮等待）`;
       },
     },
     {
@@ -1150,6 +1152,52 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         ownTask(here, task_id);
         await runner.abandon(task_id, reason ?? '', ctx);
         return `任务已放弃：${task_id}`;
+      },
+    },
+    {
+      name: 'list_decisions',
+      description: '只读查验本项目已记录的项目级决策原件（含主人拍板人、拍板时间、原始提问与答复）。分管负责人可只读查验全项目共享的项目级决策及本分管自己的决策，用于核验主人正式授权依据。',
+      inputSchema: object({
+        decision_id: described('可选：精确查单条决策 ID'),
+        state: { type: 'string', enum: ['open', 'answered'], description: '可选：按状态筛选（open 待拍板 / answered 已拍板）' },
+        limit: { type: 'integer', description: '最多返回条数（1–50，默认 10）' },
+      }),
+      run({ decision_id, state, limit }, _ctx, here) {
+        const formatCard = (card: ReturnType<Ledger['listProjectDecisions']>[number]) => {
+          const questions = (() => { try { return JSON.parse(card.questions_json) as unknown; } catch { return []; } })();
+          const answers = (() => { try { return card.answers_json ? JSON.parse(card.answers_json) as unknown : null; } catch { return null; } })();
+          return {
+            id: card.id,
+            title: card.task_title,
+            scope: card.lead_id ? `lead:${card.lead_name ?? card.lead_id}` : 'project',
+            lead_id: card.lead_id,
+            state: card.state,
+            mode: card.mode,
+            answered_by: card.answered_by,
+            answered_via: card.answered_via,
+            decided_at: card.decided_at,
+            created_at: card.created_at,
+            next_step: card.next_step,
+            questions,
+            answers,
+          };
+        };
+        if (typeof decision_id === 'string' && decision_id.trim() !== '') {
+          const card = ledger.getApprovalCard(decision_id.trim());
+          if (!card || card.project_id !== here.projectId || card.task_id !== null) {
+            throw new InputError(`找不到本项目的项目级决策：${decision_id}`);
+          }
+          if (here.leadId && card.lead_id !== null && card.lead_id !== here.leadId) {
+            throw new InputError(`该决策属于其他分管私域，当前分管无权查看：${decision_id}`);
+          }
+          return json({ decisions: [formatCard(card)] });
+        }
+        const rows = ledger.listProjectDecisions(here.projectId, {
+          ...(here.leadId ? { leadId: here.leadId } : {}),
+          ...(state === 'open' || state === 'answered' ? { state } : {}),
+          limit: typeof limit === 'number' && Number.isInteger(limit) ? limit : 10,
+        });
+        return json({ decisions: rows.map(formatCard) });
       },
     },
     {
@@ -1973,8 +2021,9 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         summary: described('可选：一句话主题摘要'),
         priority: { type: 'string', enum: ['low', 'normal', 'high', 'urgent'], description: '可选优先级' },
         related_task_ids: { type: 'array', items: STRING, description: '可选关联任务 ID' },
+        related_decision_ids: { type: 'array', items: STRING, description: '可选：关联的项目级主人拍板决策 ID 列表（账本将自动核验并附带原件摘要给分管）' },
       }, ['lead_id', 'instruction']),
-      run({ lead_id, instruction, summary, priority, related_task_ids }, ctx, here) {
+      run({ lead_id, instruction, summary, priority, related_task_ids, related_decision_ids }, ctx, here) {
         const res = ledger.routeToLead(
           here.projectId,
           String(lead_id),
@@ -1983,6 +2032,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             ...(typeof summary === 'string' ? { summary } : {}),
             ...(typeof priority === 'string' ? { priority } : {}),
             ...(Array.isArray(related_task_ids) ? { related_task_ids: related_task_ids as string[] } : {}),
+            ...(Array.isArray(related_decision_ids) ? { related_decision_ids: related_decision_ids as string[] } : {}),
           },
           ctx,
         );
@@ -1992,6 +2042,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           lead_id: res.lead.id,
           lead_name: res.lead.name,
           message_id: res.message_id,
+          ...(res.verified_decision_ids.length > 0 ? { verified_decision_ids: res.verified_decision_ids } : {}),
         });
       },
     },
@@ -2097,7 +2148,34 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         if (held !== undefined) return { content: [{ type: 'text', text: held }] };
         const invalid = problem(schemaOf(tool, here), args ?? {}, 'arguments');
         if (invalid) return refused(invalid);
-        return { content: [{ type: 'text', text: await tool.run((args ?? {}) as Args, ctx, here) }] };
+        const primary = await tool.run((args ?? {}) as Args, ctx, here);
+        const blocks: { type: 'text'; text: string }[] = [{ type: 'text', text: primary }];
+        // Attach protocol facts in additional MCP text blocks so content[0] stays strictly structured.
+        if (name === 'create_task' || name === 'continue_task') {
+          const hints: string[] = [
+            '[异步契约] Worker 异步执行，产出、提问或结案时系统会自动事件唤醒下一轮，本轮无需 sleep 或轮询等待。',
+          ];
+          if (name === 'create_task' && !here.leadId && !(args as Record<string, unknown> | undefined)?.review_of) {
+            const direct = ledger.directWorkSummary(here.projectId, 14);
+            if (direct.direct_count > 0 && direct.direct_count % 6 === 0 && direct.active_leads < direct.soft_max_leads) {
+              hints.push(`[组织负载] 近 14 天总负责人已累计直派 ${direct.direct_count} 条未归口任务（当前活跃分管 ${direct.active_leads}/${direct.soft_max_leads}）；如其中已演化出长期重复方向，可评估用 update_lead 扩边或 ensure_lead 归口。`);
+            }
+          }
+          blocks.push({ type: 'text', text: hints.join('\n') });
+        }
+        // Surface real inbox backlog as a separate MCP text block (never mutating content[0] JSON)
+        // so orchestrators that do not support mid-turn steer know immediately to yield the turn.
+        const pending = name !== 'route_to_lead' && name !== 'report_to_project_router'
+          ? ledger.pendingReceivedSummary(here.projectId, here.leadId ?? null)
+          : { count: 0, samples: [] };
+        if (pending.count > 0) {
+          const sampleText = pending.samples.length > 0 ? `（${pending.samples.join('；')}）` : '';
+          blocks.push({
+            type: 'text',
+            text: `[收件箱排队] 当前作用域收件箱有 ${pending.count} 条待处理新消息${sampleText}。已派发的 Worker 会异步执行并在完成/阻塞时自动事件唤醒，请尽快结束本轮以便承接排队消息。`,
+          });
+        }
+        return { content: blocks };
       } catch (err) {
         if (err instanceof InputError || err instanceof DegradedError) return refused(err.message);
         // The ledger refused to do something the owner has not agreed to yet. The Router

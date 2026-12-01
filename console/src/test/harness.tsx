@@ -99,6 +99,7 @@ const IDLE: Record<string, () => unknown> = {
   // The overview is the page the console opens on: with nothing in the service it says so.
   'GET /api/overview': () => ({ counts: { waiting: 0, moving: 0, ready: 0 }, approvals: [], moving: [], recent: [], state: IDLE_STATE }),
   'GET /api/doctor': () => ({ checks: [] }),
+  'GET /api/skill-sources': () => ({ sources: [] }),
 };
 
 const TURN_CHANGES = /^\/api\/messages\/[^/]+\/changes$/;

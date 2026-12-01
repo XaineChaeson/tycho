@@ -20,6 +20,7 @@ import {
 import { KnowledgeCatalog } from '@/components/knowledge-catalog';
 import { KnowledgeEffectivePanel } from '@/components/knowledge-effective';
 import { KnowledgeWikiPanel } from '@/components/knowledge-wiki';
+import { SkillSourcesPanel, SkillSourcesQuickBar } from '@/components/skill-sources-panel';
 import { PageBar, PageBody, PageLead, PageTabs } from '@/components/page';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -1338,6 +1339,7 @@ function PortableKnowledgeCard() {
 function Access({ page }: { page: Page }) {
   return (
     <div className="grid grid-cols-1 gap-7">
+      <SkillSourcesPanel />
       <SkillDirectoryCard dir={page.skills_dir ?? page.skill_folder} />
       <DotfilesBoundaryCard />
       <MachineKnowledgeSection />
@@ -1407,19 +1409,22 @@ export function KnowledgePage() {
         ) : null}
         {data ? (
           view === 'entries' ? (
-            <KnowledgeCatalog
-              entries={data.entries}
-              directorySkills={data.directory_skills ?? []}
-              ignoredSkills={data.ignored_skills ?? []}
-              skillsDir={data.skills_dir ?? data.skill_folder}
-              projects={data.projects}
-              roles={data.roles}
-              machines={data.machines ?? []}
-              entryMachines={data.entry_machines ?? {}}
-              initialQuery={params.get('q') ?? ''}
-              initialSelectedId={params.get('select')}
-              onSelectedChange={handleSelectedChange}
-            />
+            <>
+              <SkillSourcesQuickBar />
+              <KnowledgeCatalog
+                entries={data.entries}
+                directorySkills={data.directory_skills ?? []}
+                ignoredSkills={data.ignored_skills ?? []}
+                skillsDir={data.skills_dir ?? data.skill_folder}
+                projects={data.projects}
+                roles={data.roles}
+                machines={data.machines ?? []}
+                entryMachines={data.entry_machines ?? {}}
+                initialQuery={params.get('q') ?? ''}
+                initialSelectedId={params.get('select')}
+                onSelectedChange={handleSelectedChange}
+              />
+            </>
           ) : view === 'effective' ? (
             <KnowledgeEffectivePanel projects={data.projects} roles={data.roles} machines={data.machines ?? []} />
           ) : view === 'wiki' ? (

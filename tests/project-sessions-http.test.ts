@@ -101,7 +101,8 @@ test('the tools listed are the asking process\'s project\'s, and a token of no p
   const listed = await json(await list(TOOL_TOKEN));
   const create = listed.tools.find(({ name }: { name: string }) => name === 'create_task');
   assert.equal(create.inputSchema.properties.project_id, undefined, '项目由服务绑定，不是参数');
-  assert.ok(!listed.tools.some(({ name }: { name: string }) => ['create_project', 'set_project_logins', 'add_machine', 'remove_machine', 'note_decision', 'list_decisions', 'list_projects'].includes(name)));
+  assert.ok(!listed.tools.some(({ name }: { name: string }) => ['create_project', 'set_project_logins', 'add_machine', 'remove_machine', 'note_decision', 'list_projects'].includes(name)));
+  assert.ok(listed.tools.some(({ name }: { name: string }) => name === 'list_decisions'));
   assert.equal((await list('not-a-process')).status, 401);
   void f;
 });

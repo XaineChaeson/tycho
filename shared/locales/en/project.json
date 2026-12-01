@@ -741,5 +741,22 @@
   "proj.leads.retireMigrateRoot": "Merge back to Project Lead",
   "proj.leads.retireMigrateLead": "Transfer to lead: {name}",
   "proj.leads.retireReason": "Reason (optional)",
-  "proj.leads.retireConfirm": "Confirm retire"
+  "proj.leads.retireConfirm": "Confirm retire",
+  "proj.leads.presenceThinking": "Thinking",
+  "proj.leads.presenceThinkingElapsed": "Thinking {elapsed}",
+  "proj.leads.presenceRunning": "{count} running",
+  "proj.leads.presenceQueued": "{count} queued",
+  "proj.leads.presenceReady": "{count} ready",
+  "proj.leads.presenceWaiting": "{count} waiting",
+  "proj.leads.presenceDecisions": "{count} pending",
+  "proj.leads.presenceInbox": "{count} queued msg",
+  "proj.leads.presenceIdle": "Idle",
+  "proj.leads.presenceOffline": "Node offline",
+  "proj.leads.presenceHostOnline": "Host · Online",
+  "proj.leads.presenceNodeOnline": "Node {machines} · Online",
+  "proj.leads.presenceGrantsLabel": "Grants: {grants}",
+  "proj.leads.presenceGrantsNone": "Orchestration only",
+  "proj.leads.presenceRunningNow": "Running now",
+  "proj.leads.presenceConfigure": "Configure",
+  "proj.leads.railLeadTooltip": "Domain Lead: {name} (click to open channel)"
 }

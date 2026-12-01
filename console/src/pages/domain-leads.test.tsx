@@ -254,3 +254,59 @@ test('Project Settings Router tab renders Domain Leads panel and creates a new l
     expect(postCall!.body).not.toHaveProperty('local_access');
   });
 });
+
+test('Team Presence Strip surfaces running workers, thinking/inbox backlog, idle/offline states, and Lead Identity Strip', async () => {
+  const leads: ProjectLead[] = [
+    makeLead({
+      id: 'lead-run',
+      name: '线上数据服务',
+      charter: '负责全站数据字典与周期对账',
+      running_tasks: 2,
+      active_tasks: 2,
+      open_decisions: 1,
+      effective_grants: ['accept'],
+      running_titles: ['全站采样排查'],
+    }),
+    makeLead({
+      id: 'lead-think',
+      name: '集群运维',
+      charter: '负责集群平台维护',
+      busy: 'msg-1',
+      busy_since: new Date(Date.now() - 125_000).toISOString(),
+      pending_messages: 2,
+      effective_grants: ['accept', 'integrate'],
+    }),
+    makeLead({
+      id: 'lead-off',
+      name: '量化内核',
+      placement_mode: 'machine',
+      placement_machines: ['ws-1'],
+      offline_reason: '托管机器离线（ws-1）',
+    }),
+  ];
+
+  const { user } = open('#/projects/p1', projectBaseHandler(leads));
+  const tablist = await screen.findByRole('tablist', { name: '项目对话频道切换' });
+  const runTab = within(tablist).getByRole('tab', { name: /线上数据服务/ });
+  expect(runTab).toHaveAttribute('data-presence', 'running');
+  expect(runTab).toHaveTextContent('2 运行中');
+  expect(runTab).toHaveTextContent('1 待拍板');
+
+  const thinkTab = within(tablist).getByRole('tab', { name: /集群运维/ });
+  expect(thinkTab).toHaveAttribute('data-presence', 'thinking');
+  expect(thinkTab).toHaveTextContent(/思考中/);
+  expect(thinkTab).toHaveTextContent('2 待消费');
+
+  const offTab = within(tablist).getByRole('tab', { name: /量化内核/ });
+  expect(offTab).toHaveAttribute('data-presence', 'offline');
+  expect(offTab).toHaveTextContent('托管离线');
+
+  await user.click(runTab);
+  const strip = await waitFor(() => {
+    const el = document.querySelector('[data-slot="lead-identity-strip"]');
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
+  expect(within(strip).getByText('负责全站数据字典与周期对账')).toBeInTheDocument();
+  expect(within(strip).getByText(/交付授权：验收/)).toBeInTheDocument();
+});

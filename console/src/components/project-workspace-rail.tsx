@@ -218,6 +218,7 @@ function ThreadCard({
   children,
   selected,
   showResumablePill,
+  showLeadBadge,
   snoozed,
   onSelect,
   onToggleSnooze,
@@ -228,6 +229,7 @@ function ThreadCard({
   children: readonly Task[];
   selected: boolean;
   showResumablePill: boolean;
+  showLeadBadge?: boolean;
   snoozed: boolean;
   onSelect: (taskId: string) => void;
   onToggleSnooze: (task: ResumableTask) => void;
@@ -276,13 +278,25 @@ function ThreadCard({
               </span>
             ) : null}
           </span>
-          {task.assignment ? (
-            <TaskIdentityStrip
-              assignment={task.assignment}
-              compact
-              showLiveLabel
-              className="mt-1"
-            />
+          {task.assignment || (showLeadBadge && task.lead_name) ? (
+            <span className="mt-1 flex flex-wrap items-center gap-1.5">
+              {showLeadBadge && task.lead_name ? (
+                <span
+                  data-slot="thread-lead-badge"
+                  title={task.lead_name}
+                  className="inline-flex max-w-[130px] flex-none items-center truncate rounded-sm border border-border/80 bg-raised px-1.5 py-px text-2xs font-medium text-muted-foreground"
+                >
+                  {task.lead_name}
+                </span>
+              ) : null}
+              {task.assignment ? (
+                <TaskIdentityStrip
+                  assignment={task.assignment}
+                  compact
+                  showLiveLabel
+                />
+              ) : null}
+            </span>
           ) : null}
           <span className="mt-0.5 flex items-center gap-2">
             <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={line}>
@@ -366,6 +380,7 @@ function ThreadCard({
 
 function ThreadsPane({
   projectId,
+  showLeadBadges,
   waitingThreads,
   runningThreads,
   recentDoneThreads,
@@ -381,6 +396,7 @@ function ThreadsPane({
   onArchiveThread,
 }: {
   projectId: string;
+  showLeadBadges?: boolean;
   waitingThreads: readonly ResumableTask[];
   runningThreads: readonly ResumableTask[];
   recentDoneThreads: readonly ResumableTask[];
@@ -427,6 +443,7 @@ function ThreadsPane({
                       children={childrenByParent.get(task.id) ?? []}
                       selected={selectedThreadId === task.id}
                       showResumablePill={false}
+                      showLeadBadge={showLeadBadges}
                       snoozed={false}
                       onSelect={onSelectThread}
                       onToggleSnooze={onToggleSnooze}
@@ -447,6 +464,7 @@ function ThreadsPane({
                       children={childrenByParent.get(task.id) ?? []}
                       selected={selectedThreadId === task.id}
                       showResumablePill={false}
+                      showLeadBadge={showLeadBadges}
                       snoozed={false}
                       onSelect={onSelectThread}
                       onToggleSnooze={onToggleSnooze}
@@ -997,6 +1015,7 @@ export function ProjectWorkspaceRail({
         {activeTab === 'threads' ? (
           <ThreadsPane
             projectId={projectId}
+            showLeadBadges={leadId == null}
             waitingThreads={waitingThreads}
             runningThreads={runningThreads}
             recentDoneThreads={recentDoneThreads}

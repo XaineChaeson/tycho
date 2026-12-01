@@ -512,6 +512,104 @@ export function createMessages(
     // the context the turn is for; when it is not the current one nothing is taken.
     takeNextTurn,
 
+    peekSteerableMessages(
+      projectId: string,
+      leadId: string | null = null,
+      opts: { segmentId?: string | null; excludeIds?: readonly string[]; limit?: number } = {},
+    ): MessageRow[] {
+      if (!db.mayWriteProject(projectId)) return [];
+      if (leadId !== null) {
+        const lead = db.get<{ state: string }>('SELECT state FROM project_lead WHERE id = ? AND project_id = ?', leadId, projectId);
+        if (!lead || lead.state === 'retired') return [];
+      }
+      if (opts.segmentId) {
+        const cur = currentSegment(projectId, leadId);
+        if (!cur || cur.id !== opts.segmentId) return [];
+      }
+      const exclude = new Set(opts.excludeIds ?? []);
+      const limit = Math.max(1, Math.min(8, opts.limit ?? 4));
+      const rows = db.all<MessageRow>(
+        `SELECT * FROM message
+         WHERE state = 'received' AND project_id = ? AND COALESCE(lead_id, '') = ? AND ${RUNNING_PROJECT('project_id')}
+         ORDER BY rowid LIMIT ?`,
+        projectId,
+        leadId ?? '',
+        limit + exclude.size,
+      );
+      const out: MessageRow[] = [];
+      for (const row of rows) {
+        if (exclude.has(row.id)) continue;
+        // Leave messages with file/image attachments for their own full multimodal turn.
+        if (row.attachments_json && row.attachments_json !== '[]') break;
+        out.push(row);
+        if (out.length >= limit) break;
+      }
+      return out;
+    },
+
+    attachSteeredMessages(
+      projectId: string,
+      leadId: string | null,
+      turnMessageId: string,
+      segmentId: string | null,
+      ids: readonly string[],
+    ): MessageRow[] {
+      if (ids.length === 0) return [];
+      return write(() => {
+        const attached: MessageRow[] = [];
+        const leadMatch = leadId ?? '';
+        for (const id of ids) {
+          const row = db.get<MessageRow>(
+            `SELECT * FROM message WHERE id = ? AND state = 'received' AND project_id = ? AND COALESCE(lead_id, '') = ?`,
+            id,
+            projectId,
+            leadMatch,
+          );
+          if (!row) continue;
+          db.run(`UPDATE message SET state = 'processing', segment_id = ? WHERE id = ?`, segmentId, id);
+          lifecycle('message.take', HOST, id, {
+            project_id: projectId,
+            ...(segmentId ? { segment_id: segmentId } : {}),
+            ...(leadId ? { lead_id: leadId } : {}),
+            turn_message_id: turnMessageId,
+            steered: true,
+          });
+          options.taken?.(row);
+          attached.push({ ...row, state: 'processing', segment_id: segmentId });
+        }
+        return attached;
+      });
+    },
+
+    pendingReceivedSummary(projectId: string, leadId: string | null = null): { count: number; samples: string[] } {
+      const leadMatch = leadId ?? '';
+      const count = db.get<{ n: number }>(
+        `SELECT count(*) AS n FROM message
+         WHERE state = 'received' AND project_id = ? AND COALESCE(lead_id, '') = ? AND ${RUNNING_PROJECT('project_id')}`,
+        projectId,
+        leadMatch,
+      )?.n ?? 0;
+      if (count === 0) return { count: 0, samples: [] };
+      const rows = db.all<{ actor: string; channel: string; text: string }>(
+        `SELECT actor, channel, text FROM message
+         WHERE state = 'received' AND project_id = ? AND COALESCE(lead_id, '') = ? AND ${RUNNING_PROJECT('project_id')}
+         ORDER BY rowid LIMIT 2`,
+        projectId,
+        leadMatch,
+      );
+      const samples = rows.map((row) => {
+        const firstLine = row.text.replace(/\s+/g, ' ').trim();
+        const snippet = firstLine.length > 64 ? `${firstLine.slice(0, 63)}…` : firstLine;
+        const who = row.channel === 'console' || row.channel === 'wecom' || row.channel === 'weixin'
+          ? '主人消息'
+          : row.actor === 'router'
+            ? '总负责人委派'
+            : '内部事件';
+        return `${who}：${snippet}`;
+      });
+      return { count, samples };
+    },
+
     finishMessage(id: string, state: 'processed' | 'unverified'): void {
       write(() => {
         const message = loadMessage(id);
@@ -1008,6 +1106,41 @@ export function createMessages(
          ORDER BY a.rowid`,
         projectId,
         ...leadParams,
+      );
+    },
+
+    // Project-level decisions visible read-only to a scope:
+    // - Project Router (`leadId` null/undefined) sees all project-level decisions in the project.
+    // - Domain Lead (`leadId` string) sees shared project-level decisions (`a.lead_id IS NULL`)
+    //   PLUS its own lead-scoped decisions (`a.lead_id = leadId`), never another lead's private ones.
+    listProjectDecisions: (
+      projectId: string,
+      opts: { leadId?: string | null; state?: 'open' | 'answered'; limit?: number } = {},
+    ): ApprovalCard[] => {
+      const clauses = ['a.task_id IS NULL', 'a.project_id = ?'];
+      const params: (string | number)[] = [projectId];
+      if (opts.state) {
+        clauses.push('a.state = ?');
+        params.push(opts.state);
+      }
+      if (typeof opts.leadId === 'string' && opts.leadId !== '') {
+        clauses.push('(a.lead_id IS NULL OR a.lead_id = ?)');
+        params.push(opts.leadId);
+      }
+      const cap = Math.max(1, Math.min(50, opts.limit ?? 20));
+      params.push(cap);
+      return db.all<ApprovalCard>(
+        `SELECT a.*, COALESCE(t.title, a.title, '') AS task_title,
+                COALESCE(a.project_id, t.project_id) AS project_id, p.name AS project_name,
+                a.lead_id AS lead_id, l.name AS lead_name
+         FROM approval a
+         LEFT JOIN task t ON t.id = a.task_id
+         LEFT JOIN project p ON p.id = COALESCE(a.project_id, t.project_id)
+         LEFT JOIN project_lead l ON l.id = a.lead_id
+         WHERE ${clauses.join(' AND ')}
+         ORDER BY COALESCE(a.decided_at, a.created_at) DESC, a.rowid DESC
+         LIMIT ?`,
+        ...params,
       );
     },
 

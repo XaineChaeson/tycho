@@ -8,4 +8,4 @@
 用可读标题提任务，不输出 26 位 ID；中文简短回复直达用户。
 调槽位先查 get_dispatch_policy 再 propose_config_change；拍板用 ask_user，代答用 answer_approval。
 长期方向用 ensure_lead/update_lead + route_to_lead 分诊，单点直派 Worker。
-有 accept 权限且产物达标通过审阅时直接 accept_task 结案（有疑虑留给主人）。
+派发后即结束本轮勿轮询等 Worker；有 accept 权限且过审时直接 accept_task。

@@ -521,6 +521,19 @@ export interface NodeLeadTurnStatus {
   turn_id: string;
 }
 
+export interface NodeLeadTurnSteer {
+  id: string;
+  kind: 'lead_turn_steer';
+  turn_id: string;
+  text: string;
+}
+
+export interface NodeLeadTurnSteerResult {
+  steered: boolean;
+  turn_id: string;
+  reason?: string;
+}
+
 export interface NodeLeadTurnStartResult {
   started: boolean;
   turn_id: string;
@@ -575,7 +588,8 @@ export type NodeCommand =
   | NodeUpdateExecutor
   | NodeLeadTurnStart
   | NodeLeadTurnStop
-  | NodeLeadTurnStatus;
+  | NodeLeadTurnStatus
+  | NodeLeadTurnSteer;
 
 // One sign-in this machine knows of, as it stands now. `url` and `code` are what the owner opens
 // and types elsewhere, read off the command's screen by the adapter; nothing else the command

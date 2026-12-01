@@ -5,7 +5,7 @@
 // the self-check, the service's own state, what a Run is doing now) is also read on a clock.
 import { api } from './api.ts';
 import type { ExecutorFleetStatus } from '@shared/executor-updates.ts';
-import type { AccountsAndMachines, Approval, ConfigProposalsPage, DoctorCheck, DotfilesBoundaryReport, HostUpdateStatus, ImGroupsPage, InboundPage, KnowledgeEntryPage, KnowledgePage, KnowledgeProposalPage, Overview, PendingJoin, Project, ProjectCollaborationPage, ProjectFileSummary, ProjectGroupsPage, ProjectLead, Role, ServiceState, SettingsPage, Task, TaskPage, TriggersPage, WikiConsolePage } from './types.ts';
+import type { AccountsAndMachines, Approval, ConfigProposalsPage, DoctorCheck, DotfilesBoundaryReport, HostUpdateStatus, ImGroupsPage, InboundPage, KnowledgeEntryPage, KnowledgePage, KnowledgeProposalPage, Overview, PendingJoin, Project, ProjectCollaborationPage, ProjectFileSummary, ProjectGroupsPage, ProjectLead, ProjectRootRuntime, Role, ServiceState, SettingsPage, SkillSource, Task, TaskPage, TriggersPage, WikiConsolePage } from './types.ts';
 
 // How often a read of what no event tells of is made again.
 export const POLL_MS = 15_000;
@@ -160,6 +160,13 @@ export const wikiQuery = {
   queryFn: () => api<WikiConsolePage>('/api/wiki'),
 };
 
+export const SKILL_SOURCES = [PAGE, 'skill-sources'];
+
+export const skillSourcesQuery = {
+  queryKey: SKILL_SOURCES,
+  queryFn: async (): Promise<SkillSource[]> => (await api<{ sources: SkillSource[] }>('/api/skill-sources')).sources,
+};
+
 export const dotfilesBoundaryQuery = {
   queryKey: [PAGE, 'dotfiles-boundary'],
   queryFn: () => api<DotfilesBoundaryReport>('/api/knowledge/dotfiles-boundary'),
@@ -175,6 +182,15 @@ export const projectLeadsQuery = (projectId: string, includeRetired = false) => 
   queryFn: async (): Promise<ProjectLead[]> => (
     await api<{ leads: ProjectLead[] }>(`/api/projects/${encodeURIComponent(projectId)}/leads${includeRetired ? '?include_retired=1' : ''}`)
   ).leads,
+  refetchInterval: POLL_MS,
+});
+
+export const projectTeamQuery = (projectId: string, includeRetired = false) => ({
+  queryKey: [PAGE, 'project-leads', projectId, 'team', includeRetired ? 'all' : 'live'],
+  queryFn: () =>
+    api<{ leads: ProjectLead[]; root?: ProjectRootRuntime }>(
+      `/api/projects/${encodeURIComponent(projectId)}/leads${includeRetired ? '?include_retired=1' : ''}`,
+    ),
   refetchInterval: POLL_MS,
 });
 

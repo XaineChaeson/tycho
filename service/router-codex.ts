@@ -71,6 +71,7 @@ async function main(): Promise<void> {
   let total: Json | undefined, baseline: Json | undefined;
   const queued: Json[] = [];
   const interrupts: string[] = [];
+  const pendingSteers: { id: string; text: string }[] = [];
   const turnTempFiles: string[] = [];
   const cleanupTurnTempFiles = (): void => {
     for (const target of turnTempFiles.splice(0)) {
@@ -99,6 +100,24 @@ async function main(): Promise<void> {
     if (!turnId) return;
     for (const id of interrupts.splice(0)) void call('turn/interrupt', { threadId, turnId }).then(() => emit({ type: 'control_response', response: { request_id: id, subtype: 'success' } }), () => emit({ type: 'control_response', response: { request_id: id, subtype: 'error' } }));
   };
+  const sendSteer = (id: string, text: string): void => {
+    if (!turnId || closed) {
+      emit({ type: 'control_response', response: { request_id: id, subtype: 'error', error: 'no active turn' } });
+      return;
+    }
+    void call('turn/steer', {
+      threadId,
+      expectedTurnId: turnId,
+      input: [{ type: 'text', text, text_elements: [] }],
+    }).then(
+      () => emit({ type: 'control_response', response: { request_id: id, subtype: 'success' } }),
+      () => emit({ type: 'control_response', response: { request_id: id, subtype: 'error', error: 'steer rejected' } }),
+    );
+  };
+  const flushSteers = (): void => {
+    if (!turnId) return;
+    for (const item of pendingSteers.splice(0)) sendSteer(item.id, item.text);
+  };
   const note = (msg: Json): void => {
     const p = msg.params ?? {};
     if (p.threadId !== threadId || !threadId) return;
@@ -118,6 +137,7 @@ async function main(): Promise<void> {
       emit({ type: 'result', is_error: p.turn.status !== 'completed', result: p.turn.status === 'completed' ? finalText : errorText(p.turn.error?.codexErrorInfo), ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}) });
       baseline = total; turnId = undefined; starting = false; finalText = '';
       for (const id of interrupts.splice(0)) emit({ type: 'control_response', response: { request_id: id, subtype: 'error' } });
+      for (const item of pendingSteers.splice(0)) emit({ type: 'control_response', response: { request_id: item.id, subtype: 'error', error: 'turn completed' } });
     }
   };
   createInterface({ input: child.stdout }).on('line', line => {
@@ -166,6 +186,17 @@ async function main(): Promise<void> {
     handleInput = line => {
       let msg: Json; try { msg = JSON.parse(line); } catch { return; }
       if (msg.type === 'control_request' && msg.request?.subtype === 'interrupt') { if (!starting && !turnId) emit({ type: 'control_response', response: { request_id: msg.request_id, subtype: 'error' } }); else { interrupts.push(msg.request_id); flushInterrupts(); } return; }
+      if (msg.type === 'control_request' && msg.request?.subtype === 'steer') {
+        const text = typeof msg.request?.text === 'string' ? msg.request.text : '';
+        if ((!starting && !turnId) || text === '') {
+          emit({ type: 'control_response', response: { request_id: msg.request_id, subtype: 'error', error: 'no active turn' } });
+        } else if (turnId) {
+          sendSteer(msg.request_id, text);
+        } else {
+          pendingSteers.push({ id: msg.request_id, text });
+        }
+        return;
+      }
       if (msg.type !== 'user' || starting || turnId) return;
       cleanupTurnTempFiles();
       const parts = Array.isArray(msg.message?.content) ? msg.message.content : [];
@@ -205,7 +236,7 @@ async function main(): Promise<void> {
         turnInput.push({ type: 'text', text: '', text_elements: [] });
       }
       starting = true; baseline = total; finalText = '';
-      void call('turn/start', { threadId, input: turnInput }).then(result => { if (!starting) return; turnId = result.turn?.id; if (!turnId) throw new Error('missing turn id'); flushInterrupts(); for (const event of queued.splice(0)) note(event); }).catch(() => { cleanupTurnTempFiles(); starting = false; queued.length = 0; emit({ type: 'result', is_error: true, result: 'Codex turn could not start' }); for (const id of interrupts.splice(0)) emit({ type: 'control_response', response: { request_id: id, subtype: 'error' } }); });
+      void call('turn/start', { threadId, input: turnInput }).then(result => { if (!starting) return; turnId = result.turn?.id; if (!turnId) throw new Error('missing turn id'); flushInterrupts(); flushSteers(); for (const event of queued.splice(0)) note(event); }).catch(() => { cleanupTurnTempFiles(); starting = false; queued.length = 0; emit({ type: 'result', is_error: true, result: 'Codex turn could not start' }); for (const id of interrupts.splice(0)) emit({ type: 'control_response', response: { request_id: id, subtype: 'error' } }); for (const item of pendingSteers.splice(0)) emit({ type: 'control_response', response: { request_id: item.id, subtype: 'error', error: 'turn start failed' } }); });
     };
     for (const line of buffered.splice(0)) handleInput(line);
   } catch (error) {

@@ -19,7 +19,8 @@ export interface LeadTurnSession {
   readonly expiresAt: number;
 }
 
-interface StoredTurnGrant extends LeadTurnSession {
+interface StoredTurnGrant extends Omit<LeadTurnSession, 'messageIds'> {
+  readonly messageIds: string[];
   readonly hash: string;
   readonly scope: string;
 }
@@ -120,6 +121,14 @@ export function createLeadTurnAuth(options: {
         contextId: grant.contextId,
         expiresAt: grant.expiresAt,
       };
+    },
+
+    attachMessages(turnId: string, ids: readonly string[]): void {
+      const grant = byTurnId.get(turnId);
+      if (!grant) return;
+      for (const id of ids) {
+        if (id && !grant.messageIds.includes(id)) grant.messageIds.push(id);
+      }
     },
 
     revokeTurn(turnId: string): boolean {

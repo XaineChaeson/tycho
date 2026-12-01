@@ -34,6 +34,7 @@ import { ConfirmationRequired, DegradedError, InputError } from './errors.ts';
 import { ulid } from './ids.ts';
 import { createKnowledge, DEFAULT_KNOWLEDGE_LIMITS, parseKnowledgeTask, type Change, type Entry, type KnowledgeLimits, type KnowledgeTask, type SweptKnowledgeTask } from './knowledge.ts';
 import { exportKnowledgeJsonl, importKnowledgeJsonl } from './knowledge-portable.ts';
+import { createSkillSources } from './skill-sources.ts';
 import { createWiki } from './wiki.ts';
 import { createCollaboration, type FrozenRefPayload } from './collaboration.ts';
 import { parseWikiCitation } from '../shared/wiki.ts';
@@ -1481,6 +1482,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     dataDir: dirname(path),
     ...(options.githubToken ? { githubToken: options.githubToken } : {}),
     listActiveKnowledge: () => knowledge.listEntries({ includeRetired: false }),
+  });
+  const skillSources = createSkillSources(db, write, {
+    dataDir: dirname(path),
+    skillsDir,
+    ...(options.githubToken ? { githubToken: options.githubToken } : {}),
+    readOnly: options.readOnly ?? false,
   });
   const collaboration = createCollaboration(db, write, {
     resolveRefContent: (sourceProjectId, refKind, sourceRefId, pinnedVersion): FrozenRefPayload => {
@@ -3810,6 +3817,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     ...leads,
     ...knowledge,
     wiki,
+    skillSources,
     collaboration,
 
     // Effective delivery grants for a project or a domain lead.
@@ -3959,32 +3967,111 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       projectId: string,
       leadId: string,
       instruction: string,
-      detail: { summary?: string; priority?: string; related_task_ids?: string[] } = {},
+      detail: { summary?: string; priority?: string; related_task_ids?: string[]; related_decision_ids?: string[] } = {},
       ctx: Ctx,
-    ): { message_id: string; lead: ProjectLeadView } {
+    ): { message_id: string; lead: ProjectLeadView; verified_decision_ids: string[] } {
       return write(() => {
         const lead = leads.getLead(leadId);
         if (lead.project_id !== projectId) throw new InputError('分管负责人不属于当前项目');
         if (lead.state === 'retired') throw new InputError(`分管负责人“${lead.name}”已退役，不能再向其路由任务`);
         const activeLead = lead.state === 'dormant' ? leads.activateLead(leadId, ctx) : lead;
+
+        // Attach ledger-verified read-only snapshots of referenced project-level decisions so
+        // the Domain Lead can verify owner sign-off without violating session isolation.
+        const candidateDecisionIds = new Set<string>();
+        for (const id of detail.related_decision_ids ?? []) {
+          if (typeof id === 'string' && id.trim()) candidateDecisionIds.add(id.trim());
+        }
+        for (const match of instruction.matchAll(/\b([0-9A-Z]{26})\b/g)) {
+          candidateDecisionIds.add(match[1]!);
+        }
+        const verifiedBlocks: string[] = [];
+        const verifiedDecisionIds: string[] = [];
+        for (const decId of candidateDecisionIds) {
+          const card = messages.getApprovalCard(decId);
+          if (!card || card.project_id !== projectId || card.task_id !== null) continue;
+          if (card.lead_id !== null && card.lead_id !== leadId) continue;
+          verifiedDecisionIds.push(card.id);
+          const qs = (() => { try { return JSON.parse(card.questions_json) as { question?: string }[]; } catch { return []; } })();
+          const ans = (() => { try { return card.answers_json ? JSON.parse(card.answers_json) as string[] : []; } catch { return []; } })();
+          const qaLines = qs.map((q, idx) => {
+            const qText = (q?.question ?? '').trim();
+            const aText = ans[idx] !== undefined ? String(ans[idx]) : '(未答复)';
+            return `  Q${idx + 1}: ${qText}\n  A${idx + 1}: ${aText}`;
+          }).join('\n');
+          verifiedBlocks.push(
+            `- 决策 ${card.id}「${card.task_title || '项目决策'}」 | 状态：${card.state} | 拍板来源：${card.answered_by ?? '未拍板'}${card.decided_at ? ` | 时间：${card.decided_at}` : ''}${qaLines ? `\n${qaLines}` : ''}`,
+          );
+        }
+
+        const bodyText = verifiedBlocks.length > 0
+          ? `[来自项目总负责人的分诊委派]\n${instruction}\n\n[账本核验的项目级决策原件（只读权威引用）]\n${verifiedBlocks.join('\n')}`
+          : `[来自项目总负责人的分诊委派]\n${instruction}`;
+
         const msgId = tellProjectRouter(
           projectId,
           `lead_route:${leadId}:${ulid()}`,
           ctx.actor || 'router',
-          `[来自项目总负责人的分诊委派]\n${instruction}`,
+          bodyText,
           {
             routed_by: 'project_router',
             lead_id: leadId,
             lead_name: activeLead.name,
             ...detail,
+            ...(verifiedDecisionIds.length > 0 ? { verified_decision_ids: verifiedDecisionIds } : {}),
           },
           { leadId },
         );
         writeChange(db, 'lead.route', ctx, {}, {
           project_id: projectId, lead_id: leadId, lead_name: activeLead.name, message_id: msgId,
+          ...(verifiedDecisionIds.length > 0 ? { verified_decision_ids: verifiedDecisionIds } : {}),
         });
-        return { message_id: msgId, lead: activeLead };
+        return { message_id: msgId, lead: activeLead, verified_decision_ids: verifiedDecisionIds };
       });
+    },
+
+    directWorkSummary(projectId: string, days = 14): {
+      window_days: number;
+      direct_count: number;
+      active_leads: number;
+      soft_max_leads: number;
+      by_source: { source: string; count: number }[];
+      recent_titles: string[];
+    } {
+      const cutoff = new Date(Date.now() - Math.max(1, days) * 86_400_000).toISOString();
+      const rows = db.all<{ title: string; source_json: string | null }>(
+        `SELECT title, source_json FROM task
+         WHERE project_id = ? AND lead_id IS NULL AND review_of_json IS NULL
+           AND state != 'abandoned' AND created_at >= ?
+         ORDER BY created_at DESC, rowid DESC`,
+        projectId,
+        cutoff,
+      );
+      const sourceCounts = new Map<string, number>();
+      for (const row of rows) {
+        let label = '无代码源';
+        if (row.source_json) {
+          try {
+            const parsed = JSON.parse(row.source_json) as { kind?: string; url?: string; path?: string; id?: string };
+            label = parsed.url || parsed.path || parsed.id || parsed.kind || label;
+          } catch {
+            // Keep default label.
+          }
+        }
+        sourceCounts.set(label, (sourceCounts.get(label) ?? 0) + 1);
+      }
+      const bySource = [...sourceCounts.entries()]
+        .map(([source, count]) => ({ source, count }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 6);
+      return {
+        window_days: days,
+        direct_count: rows.length,
+        active_leads: leads.countActiveLeads(projectId),
+        soft_max_leads: tuned('lead.softMaxActive'),
+        by_source: bySource,
+        recent_titles: rows.slice(0, 6).map((r) => r.title),
+      };
     },
 
     reportLeadToProjectRouter(
