@@ -441,6 +441,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       const errMsg = `Wiki 仓库路径不存在：${vault.repo_path}`;
       write(() => {
         db.run('UPDATE wiki_vault SET sync_error = ?, updated_at = ? WHERE id = ?', errMsg, nowIso(), vault.id);
+        db.noteNews();
       });
       throw new InputError(errMsg);
     }
@@ -461,6 +462,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       const msg = err instanceof Error ? err.message : String(err);
       write(() => {
         db.run('UPDATE wiki_vault SET sync_error = ?, updated_at = ? WHERE id = ?', msg, nowIso(), vault.id);
+        db.noteNews();
       });
       throw err;
     }
@@ -583,6 +585,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       const msg = err instanceof Error ? err.message : String(err);
       write(() => {
         db.run('UPDATE wiki_vault SET push_error = ?, updated_at = ? WHERE id = ?', msg, at, vault.id);
+        db.noteNews();
       });
       throw err instanceof InputError ? err : new InputError(msg);
     }

@@ -20,13 +20,13 @@ import type { ExecutorAuthState } from '@shared/node-protocol.ts';
 import type { TierFormSpec } from '@shared/tier-form.ts';
 import type { ProviderDraft, ProviderForm } from '@shared/provider-form.ts';
 import type { TierId } from '@shared/tiers.ts';
-import type { DiagnosticLevel, FileChange, ModelInfo, NormalizedEvent, ToolCall, ToolCategory, ToolOutput } from '../../../adapters/types.ts';
+import type { DiagnosticLevel, FileChange, ModelInfo, NormalizedEvent, Tier, ToolCall, ToolCategory, ToolOutput } from '@shared/adapter-types.ts';
 import type { RetiredTier } from '@shared/logins.ts';
 import type { SourceView, SnapshotSource, TaskSourceView } from '@shared/sources.ts';
 import type { WikiGrant, WikiPage, WikiPageStatus, WikiProposal, WikiVault } from '@shared/wiki.ts';
 import type { CrossProjectRef, TaskContract } from '@shared/collaboration.ts';
 
-export type { DiagnosticLevel, FileChange, Lost, ModelInfo, NormalizedEvent, ReviewGateInfo, RouterState, ToolCall, ToolCategory, ToolOutput };
+export type { DiagnosticLevel, FileChange, Lost, ModelInfo, NormalizedEvent, ReviewGateInfo, RouterState, Tier, ToolCall, ToolCategory, ToolOutput };
 
 export interface WorkSummary extends Summary {
   text: string;
@@ -1104,9 +1104,7 @@ export interface Project {
   leads?: ProjectLeadBrief[];
 }
 
-// A tier is either the executor's own configuration text, which rides this Run's snapshot
-// to the machine, or a place on the machine that already holds it.
-export type Tier = { kind: 'content'; text: string };
+// Tier is re-exported from `@shared/adapter-types.ts` above.
 
 // The models the account's executor last reported, and when that was read. `refreshing`
 // is a query on its way now, which is why the list beside it may be older than this moment.

@@ -24,7 +24,7 @@ const ALLOW_DIRECTIVE = 'i18n-ignore';
 interface Violation {
   file: string;
   line: number;
-  kind: 'hardcoded-cjk' | 'forbidden-bi' | 'pack-error';
+  kind: 'hardcoded-cjk' | 'forbidden-bi' | 'pack-error' | 'missing-key';
   message: string;
 }
 
@@ -348,8 +348,9 @@ function stripCommentsPreserveLines(source: string): string {
 }
 
 const FORBIDDEN_HELPER_RE = /\b(bi|pickLocale)\s*\(/;
+const TRANSLATE_CALL_RE = /(?:^|[^\w$.])(?:t|translate)\(\s*(['"])([a-zA-Z][a-zA-Z0-9_.-]+)\1\s*(?:,|\))/g;
 
-function scanSourceFile(fullPath: string, violations: Violation[]): void {
+function scanSourceFile(fullPath: string, canonicalKeys: ReadonlySet<string>, violations: Violation[]): void {
   const raw = readFileSync(fullPath, 'utf8');
   const rawLines = raw.split('\n');
   const stripped = stripCommentsPreserveLines(raw);
@@ -370,6 +371,19 @@ function scanSourceFile(fullPath: string, violations: Violation[]): void {
         kind: 'forbidden-bi',
         message: `Forbidden hardcoded bilingual helper "${helperMatch[1]}(...)": use t('key', params) with JSON language packs.`,
       });
+    }
+
+    for (const match of line.matchAll(TRANSLATE_CALL_RE)) {
+      const key = match[2]!;
+      if (!key.includes('.')) continue;
+      if (!canonicalKeys.has(key)) {
+        violations.push({
+          file: rel,
+          line: idx + 1,
+          kind: 'missing-key',
+          message: `Unknown translation key "${key}" not found in shared/locales/${BUILTIN_LOCALES[0]}.`,
+        });
+      }
     }
 
     if (CJK_RE.test(line)) {
@@ -394,11 +408,11 @@ const violations: Violation[] = [];
 const canonicalKeys = validateBuiltinPacks(violations);
 const files = collectSourceFiles(scanTargets);
 for (const file of files) {
-  scanSourceFile(file, violations);
+  scanSourceFile(file, canonicalKeys, violations);
 }
 
 if (violations.length === 0) {
-  console.log(`i18n check PASSED: ${canonicalKeys.size} canonical key(s) verified across ${BUILTIN_LOCALES.join(', ')}; ${files.length} source file(s) scanned with 0 hardcoded CJK / bi() violations.`);
+  console.log(`i18n check PASSED: ${canonicalKeys.size} canonical key(s) verified across ${BUILTIN_LOCALES.join(', ')}; ${files.length} source file(s) scanned with 0 hardcoded CJK / bi() / missing-key violations.`);
   process.exit(0);
 }
 

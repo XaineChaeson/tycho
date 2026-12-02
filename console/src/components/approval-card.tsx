@@ -15,7 +15,7 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
 import { messageOf, post } from '@/lib/api';
 import { useI18n, type MessageKey } from '@/lib/i18n';
-import { PAGE, taskQuery } from '@/lib/queries';
+import { invalidateDomains } from '@/lib/query-bus';
 import type { Approval, Question } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -316,12 +316,11 @@ export function ApprovalCard({
   const hasDefaults = open && card.mode === 'default_timeout' && Array.isArray(card.default_answers) && card.default_answers.length === card.questions.length;
 
   async function refreshAll(): Promise<void> {
-    const tasks: Promise<unknown>[] = [
-      client.invalidateQueries({ queryKey: ['approvals'] }),
-      client.invalidateQueries({ queryKey: [PAGE] }),
-    ];
-    if (card.task_id) tasks.push(client.invalidateQueries({ queryKey: taskQuery(card.task_id).queryKey }));
-    await Promise.all(tasks);
+    await invalidateDomains(
+      client,
+      ['approvals', 'tasks', 'overview', 'allPage'],
+      card.task_id ? { taskId: card.task_id } : {},
+    );
   }
 
   async function submit(explicitAnswers?: unknown[]): Promise<void> {

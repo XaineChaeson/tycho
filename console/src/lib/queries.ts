@@ -177,14 +177,6 @@ export const projectCollaborationQuery = (projectId: string) => ({
   queryFn: () => api<ProjectCollaborationPage>(`/api/projects/${encodeURIComponent(projectId)}/collaboration`),
 });
 
-export const projectLeadsQuery = (projectId: string, includeRetired = false) => ({
-  queryKey: [PAGE, 'project-leads', projectId, includeRetired ? 'all' : 'live'],
-  queryFn: async (): Promise<ProjectLead[]> => (
-    await api<{ leads: ProjectLead[] }>(`/api/projects/${encodeURIComponent(projectId)}/leads${includeRetired ? '?include_retired=1' : ''}`)
-  ).leads,
-  refetchInterval: POLL_MS,
-});
-
 export const projectTeamQuery = (projectId: string, includeRetired = false) => ({
   queryKey: [PAGE, 'project-leads', projectId, 'team', includeRetired ? 'all' : 'live'],
   queryFn: () =>
@@ -194,11 +186,17 @@ export const projectTeamQuery = (projectId: string, includeRetired = false) => (
   refetchInterval: POLL_MS,
 });
 
+export const projectLeadsQuery = (projectId: string, includeRetired = false) => ({
+  ...projectTeamQuery(projectId, includeRetired),
+  select: (data: { leads: ProjectLead[]; root?: ProjectRootRuntime }): ProjectLead[] => data.leads,
+});
+
 export const hostUpdateQuery = {
   queryKey: ['host-update'],
   queryFn: () => api<HostUpdateStatus>('/api/host/update'),
   staleTime: 5 * 60_000,
   retry: false,
+  meta: { lasting: true },
 };
 
 export const configProposalsQuery = {

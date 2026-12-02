@@ -14,7 +14,7 @@ import { Textarea } from '@/components/ui/input';
 import { useMounted } from '@/hooks/use-mounted';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { PAGE, taskQuery, tasksQuery } from '@/lib/queries';
+import { invalidateDomains } from '@/lib/query-bus';
 import type { ReviewGateInfo, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -70,18 +70,8 @@ export function useTaskAct(taskId: string, after?: () => void) {
             ? result.review_task_id
             : null;
         if (mounted()) setRequestedReview({ taskId: createdId });
-        await Promise.all([
-          client.invalidateQueries({ queryKey: taskQuery(taskId).queryKey }),
-          client.invalidateQueries({ queryKey: tasksQuery.queryKey }),
-          client.invalidateQueries({ queryKey: [PAGE] }),
-        ]);
-      } else {
-        await Promise.all([
-          client.invalidateQueries({ queryKey: taskQuery(taskId).queryKey }),
-          client.invalidateQueries({ queryKey: tasksQuery.queryKey }),
-          client.invalidateQueries({ queryKey: [PAGE] }),
-        ]);
       }
+      await invalidateDomains(client, ['tasks', 'overview', 'approvals', 'allPage'], { taskId });
       if (mounted()) setDraft('');
       after?.();
       return true;
@@ -474,8 +464,7 @@ export function AcceptNow({ task, context }: { task: Task; context?: string | un
   const { t } = useI18n();
   const client = useQueryClient();
   const control = useTaskAct(task.id, () => {
-    void client.invalidateQueries({ queryKey: tasksQuery.queryKey });
-    void client.invalidateQueries({ queryKey: [PAGE] });
+    void invalidateDomains(client, ['tasks', 'overview', 'allPage'], { taskId: task.id });
   });
   const { draft, pending, error, type } = control;
   const effectiveGate = task.review_gate ?? null;

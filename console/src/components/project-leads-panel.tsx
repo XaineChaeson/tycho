@@ -19,7 +19,8 @@ import { messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { loginChoices } from '@/lib/logins';
 import { isPermanentActiveMachine, machineRefMatches, resolveMachineDisplayName } from '@/lib/machines';
-import { PAGE, projectLeadsQuery } from '@/lib/queries';
+import { projectLeadsQuery } from '@/lib/queries';
+import { invalidateDomains } from '@/lib/query-bus';
 import type { AccountsAndMachines, LeadOfflinePolicy, LeadPlacementMode, Project, ProjectLead } from '@/lib/types';
 
 interface LeadDraft {
@@ -135,11 +136,7 @@ export function ProjectLeadsPanel({
     : undefined;
 
   async function refreshLeads(): Promise<void> {
-    await Promise.all([
-      client.invalidateQueries({ queryKey: [PAGE, 'project-leads', project.id] }),
-      client.invalidateQueries({ queryKey: [PAGE, 'conversation', project.id] }),
-      client.invalidateQueries({ queryKey: ['approvals'] }),
-    ]);
+    await invalidateDomains(client, ['leads', 'projects', 'approvals', 'overview'], { projectId: project.id });
   }
 
   async function saveDraft(): Promise<void> {

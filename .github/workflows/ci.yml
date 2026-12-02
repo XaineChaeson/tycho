@@ -64,6 +64,14 @@ jobs:
             node scripts/gen-third-party-notices.ts --check
           fi
 
+      - name: Install Playwright Chromium for E2E live-sync gate
+        working-directory: console
+        run: npx playwright install chromium
+
+      - name: Run browser E2E live-sync gate
+        working-directory: console
+        run: npx playwright test e2e/live-sync.spec.ts
+
   desktop-rust:
     name: Desktop Rust Tests
     runs-on: ubuntu-latest

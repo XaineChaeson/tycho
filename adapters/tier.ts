@@ -1,10 +1,9 @@
 import { valueLines } from '../shared/tier-form.ts';
 import type { TierForm, TierValues } from '../shared/tier-form.ts';
 import type { TierId } from '../shared/tiers.ts';
+import type { Tier } from '../shared/adapter-types.ts';
 
-// One tier's value: the executor's own configuration text, which rides the snapshot to the
-// machine. `kind` is the stored shape's tag; no other kind is a tier.
-export type Tier = { kind: 'content'; text: string };
+export type { Tier };
 
 // A tier's text becomes one file in a snapshot and, for Codex, one argument of one command
 // line per line: room for any settings file, short of what a shell or an argument list

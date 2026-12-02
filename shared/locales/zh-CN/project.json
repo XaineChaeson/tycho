@@ -1,5 +1,6 @@
 {
   "proj.conv.today": "今天",
+  "proj.card.paused": "已暂停",
   "proj.conv.yesterday": "昨天",
   "proj.conv.dateYmd": "{year} 年 {month} 月 {day} 日",
   "proj.conv.summaryDelivered": "交付 {count} 件",

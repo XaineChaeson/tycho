@@ -1,6 +1,6 @@
 // Node Pools (docs/design/node-pools.md): vendor-neutral compute pool identifiers,
 // labels, transport kinds, and pool-scoped logical login ids.
-import type { Tier } from '../adapters/types.ts';
+import type { Tier } from './adapter-types.ts';
 
 export const POOL_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const POOL_LABEL_RE = /^[a-z0-9][a-z0-9._:/-]{0,47}$/;

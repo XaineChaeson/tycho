@@ -87,6 +87,8 @@ export async function consoleApp(
     runKnowledgeAuth?: HttpOptions['runKnowledgeAuth'];
     leadTurnAuth?: HttpOptions['leadTurnAuth'];
     remoteLeadTurns?: HttpOptions['remoteLeadTurns'];
+    hostUpdate?: HttpOptions['hostUpdate'];
+    executorUpdates?: HttpOptions['executorUpdates'];
   } = {},
 ) {
   const f = options.f ?? fixture(t);
@@ -249,6 +251,8 @@ export async function consoleApp(
     ...(options.runKnowledgeAuth ? { runKnowledgeAuth: options.runKnowledgeAuth } : {}),
     ...(options.leadTurnAuth ? { leadTurnAuth: options.leadTurnAuth } : {}),
     ...(options.remoteLeadTurns ? { remoteLeadTurns: options.remoteLeadTurns } : {}),
+    ...(options.hostUpdate ? { hostUpdate: options.hostUpdate } : {}),
+    ...(options.executorUpdates ? { executorUpdates: options.executorUpdates } : {}),
     knowledgeTokens: knowledgeTokenStore(f.dir),
     inbounds,
     skillFolder: join(f.dir, 'skills'),

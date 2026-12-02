@@ -7,7 +7,7 @@
 // A path here is spelled relative to a data directory, with the prefix the protocol has always
 // carried (".tycho/tasks/<task>/runs/<run>"): the client resolves it under its own data directory
 // (nodes.md §7). The host never learns where that is.
-import type { ModelInfo, QuotaWindow } from '../adapters/types.ts';
+import type { ModelInfo, QuotaWindow } from './adapter-types.ts';
 import { t } from './i18n.ts';
 import type { CodeCheck, ReadOnlyLayer } from './roles.ts';
 import type { ConfigKind } from './machine-inputs.ts';

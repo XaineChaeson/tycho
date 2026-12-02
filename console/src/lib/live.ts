@@ -6,6 +6,7 @@
 // no cursor.
 import type { QueryClient } from '@tanstack/react-query';
 import { t as translate } from '@shared/i18n.ts';
+import type { SseDeltaPayload, SseEventMap, SseEventName, SseTaskPayload } from '@shared/contracts/sse.ts';
 import { api, messageOf, post } from './api.ts';
 import { hasTurn, processing, summaryLine } from './conversation.ts';
 import { composeWithQuotes, MAX_COMPOSER_QUOTES, trimQuoteExcerpt, type ComposerQuote, type QuoteSourceKey } from './quotes.ts';
@@ -354,9 +355,7 @@ export function createLive({
 
   // A draft says which request it answers, in which project, lead and segment: several projects'
   // Routers and Domain Leads write at once, so nothing is guessed from whichever message is being handled.
-  function onDelta({ message_id: id, text, reply_to: replyTo, project_id: project, segment_id: segment, lead_id: lead }: {
-    message_id: string; text: string; reply_to?: string; project_id?: string | null; segment_id?: string | null; lead_id?: string | null;
-  }): void {
+  function onDelta({ message_id: id, text, reply_to: replyTo, project_id: project, segment_id: segment, lead_id: lead }: SseDeltaPayload): void {
     if (!id) return;
     const known = state.messages.get(id);
     if (known?.final === 1) return;
@@ -366,7 +365,7 @@ export function createLive({
     set({ messages: withBoundedMessage(state.messages, row) });
   }
 
-  function onTask({ id, state: taskState }: { id: string; state: string }): void {
+  function onTask({ id, state: taskState }: SseTaskPayload): void {
     // The capsules say the new state at once; the rest is read again on the `changed` the
     // same commit sends.
     const changes = new Map<string, TurnChanges>();
@@ -397,8 +396,12 @@ export function createLive({
     if (token !== run) return;
     const mine: Round = { source: open('/api/stream'), reading: false, backlog: [], backlogOverflow: false };
     round = mine;
-    const on = <T>(type: string, handler: (data: T) => void, coalesceKey?: (data: T) => string | undefined): void => mine.source.addEventListener(type, (event) => {
-      const data = JSON.parse(event.data) as T;
+    const on = <K extends SseEventName>(
+      type: K,
+      handler: (data: SseEventMap[K]) => void,
+      coalesceKey?: (data: SseEventMap[K]) => string | undefined,
+    ): void => mine.source.addEventListener(type, (event) => {
+      const data = JSON.parse(event.data) as SseEventMap[K];
       set({ lastUpdate: now() });
       if (mine.reading) {
         const key = coalesceKey?.(data);
@@ -407,14 +410,14 @@ export function createLive({
         handler(data);
       }
     });
-    on<{ message_id: string; text: string; reply_to?: string; project_id?: string | null; segment_id?: string | null; lead_id?: string | null }>(
+    on(
       'delta',
       onDelta,
       (d) => (d.message_id ? `delta:${d.message_id}` : undefined),
     );
-    on('message', onMessage);
+    on('message', (data) => onMessage(data as Message));
     on('task', onTask);
-    on('changed', invalidate, () => 'changed');
+    on('changed', () => invalidate(), () => 'changed');
     mine.source.onopen = () => {
       snapshot(mine, true).then(
         (keptSnapshot) => {

@@ -127,13 +127,13 @@ const RULES: readonly RuleSpec[] = [
     },
   },
 
-  // ---- Monotonic ratchet rules (burned down to 0 across Waves 2-4; zero new violations allowed) ----
+  // ---- Cross-layer & SSOT invariants (all burned down to 0/0!) ----
   {
     id: 'no-cross-layer-adapter-import',
-    description: 'Console code must not import directly from `adapters/*`; share types via `@shared/*`.',
-    maxAllowed: 1, // legacy: console/src/lib/types.ts:20 (removed in Wave 4)
+    description: 'Console and shared code must not import directly from `adapters/*`; share types via `@shared/*`.',
+    maxAllowed: 0,
     check(rel, lines) {
-      if (!rel.startsWith('console/src/') || isTestFile(rel)) return [];
+      if ((!rel.startsWith('console/src/') && !rel.startsWith('shared/')) || isTestFile(rel)) return [];
       return scanPattern(this.id, rel, lines, /from\s+['"][^'"]*adapters\//);
     },
   },

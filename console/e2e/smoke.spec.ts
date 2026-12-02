@@ -98,11 +98,15 @@ const pagesOf = (at: Stage): [string, string, (page: Page) => Locator][] => [
 test.describe.configure({ mode: 'serial' });
 
 test.beforeAll(async ({ playwright }) => {
-  try {
-    browser = await playwright.chromium.launch({ channel: 'msedge' });
-  } catch (error) {
-    test.skip(true, `这台机器上没有可用的 Edge，冒烟没有运行：${(error as Error).message.split('\n')[0]}`);
-    return;
+  const preferEdge = process.env.CI !== 'true' && process.platform !== 'linux';
+  if (preferEdge) {
+    try {
+      browser = await playwright.chromium.launch({ channel: 'msedge' });
+    } catch {
+      browser = await playwright.chromium.launch();
+    }
+  } else {
+    browser = await playwright.chromium.launch();
   }
   stage = await startStage();
   page = await browser.newPage({ baseURL: stage.url, viewport: DESK });

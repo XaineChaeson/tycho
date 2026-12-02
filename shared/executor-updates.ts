@@ -1,6 +1,6 @@
 // Shared types and helpers for Multi-Machine CLI Fleet Updates (version matrix,
 // idle-safe remote executor CLI upgrades, and optional scheduled auto-update policy).
-import { compareVersions, versionOf } from '../adapters/version.ts';
+import { compareVersions, versionOf } from './version.ts';
 export { compareVersions, versionOf };
 
 export const EXECUTOR_AUTO_UPDATE_SETTING_KEY = 'executor_auto_update_policy';

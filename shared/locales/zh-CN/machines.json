@@ -292,6 +292,7 @@
   "mach.pool.filterLabel": "筛选算力池",
   "mach.pool.filterPlaceholder": "筛选池标识、名称、说明…",
   "mach.pool.noMatch": "没有符合当前筛选条件的算力池。",
+  "mach.pool.noMembers": "该算力池目前没有在线或活跃节点。",
   "mach.pool.selectPrompt": "在左侧选择一个算力池查看成员与接入方式。",
   "mach.pool.selectPool": "选择算力池 {name}",
   "mach.pool.unlimited": "不限",

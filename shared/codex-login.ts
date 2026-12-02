@@ -1,4 +1,4 @@
-import type { ModelInfo } from '../adapters/types.ts';
+import type { ModelInfo } from './adapter-types.ts';
 import { localeMap, onLocaleChange, t } from './i18n.ts';
 import type { ExecutorIdentity } from './logins.ts';
 

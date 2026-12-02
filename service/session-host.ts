@@ -17,6 +17,7 @@ import { codexAdapter } from '../adapters/codex.ts';
 import { geminiAdapter } from '../adapters/gemini.ts';
 import { codexRouterEnv } from './codex-router-safety.ts';
 import type { Tier, Usage } from '../adapters/types.ts';
+import type { SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
 import type { RouterKnowledge } from './knowledge-brief.ts';
 import type { Ledger } from './ledger.ts';
 import type { ContextRow, MessageRow } from './messages.ts';
@@ -258,7 +259,7 @@ export interface SessionHostOptions {
   // Verifies whether a downstream 401 on a stripped OAuth lease (`oauth-*`) reflects a genuinely
   // dead refresh token (`rejected`) or an expired lease that the Host broker just refreshed (`valid`).
   verifyAccountAuth?: (account: string, ref: string) => Promise<'rejected' | 'valid' | 'transient'>;
-  publish?: (event: string, data: unknown) => void;
+  publish?: <K extends SseEventName>(event: K, data: SseEventMap[K]) => void;
   notify?: Pick<Notify, 'finalReply' | 'unverified'>;
   observer?: TurnObserver;
   onHalt?: (reason: string) => void;

@@ -1,5 +1,6 @@
 {
   "proj.conv.today": "Today",
+  "proj.card.paused": "Paused",
   "proj.conv.yesterday": "Yesterday",
   "proj.conv.dateYmd": "{year}-{month}-{day}",
   "proj.conv.summaryDelivered": "{count} delivered",

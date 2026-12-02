@@ -1,5 +1,17 @@
 import type { ResultLimits, ResultReader } from './result-stream.ts';
 import type { Tier } from './tier.ts';
+import type {
+  DiagnosticLevel,
+  FileChange,
+  ModelInfo,
+  NormalizedEvent,
+  QuotaWindow,
+  ReadingError,
+  ToolCall,
+  ToolCategory,
+  ToolOutput,
+  Usage,
+} from '../shared/adapter-types.ts';
 import type { TierForm, TierValues } from '../shared/tier-form.ts';
 import type { TierId } from '../shared/tiers.ts';
 import type { ProviderForm } from '../shared/provider-form.ts';
@@ -7,7 +19,19 @@ import type { ReadOnlyLayer } from '../shared/roles.ts';
 import type { AccountLoginWay, ExecutorIdentity } from '../shared/logins.ts';
 import type { ConfigKind } from '../shared/machine-inputs.ts';
 
-export type { Tier };
+export type {
+  DiagnosticLevel,
+  FileChange,
+  ModelInfo,
+  NormalizedEvent,
+  QuotaWindow,
+  ReadingError,
+  Tier,
+  ToolCall,
+  ToolCategory,
+  ToolOutput,
+  Usage,
+};
 
 export interface Turn {
   prompt: string;
@@ -152,30 +176,6 @@ export interface Launch {
   env: Record<string, string>;
 }
 
-export type ToolCategory = 'read' | 'edit' | 'run' | 'search' | 'other';
-
-// What an executor counted as used, for one model. The four counts do not overlap: input is
-// what was neither read from nor written to the cache, whatever the executor's own count
-// includes. `model` only where the executor names the model it ran; `listCostUsd` only where
-// it priced the use itself, at list prices, which is not what a subscription is billed.
-export interface Usage {
-  model?: string;
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens: number;
-  cacheWriteTokens: number;
-  listCostUsd?: number;
-}
-
-// How much of one quota window a login has used, as an executor itself reported it. `used` is
-// 0 to 1; `resets_at` is when the window starts over, after which the figure says nothing,
-// and null when the executor named no time.
-export interface QuotaWindow {
-  window: string;
-  used: number;
-  resets_at: string | null;
-}
-
 // What one reading of a login's quota gave: the windows the executor named, or why nothing
 // could be read, in the owner's words and never the command's own output — a quota listing
 // may carry an account's identity. A valid answer that names no window at all (a subscription
@@ -214,84 +214,6 @@ export type MachineQuota =
   | { kind: 'talk'; argv: readonly string[]; steps(version: string): readonly QuotaStep[]; parse(answer: string): QuotaReading }
   | { kind: 'probe'; read(ctx: MachineQuotaProbeContext): Promise<QuotaReading> };
 
-export interface ReadingError {
-  kind: 'quota' | 'auth' | 'other';
-  message: string;
-  // With 'quota', when the executor's own output says the quota comes back. Never read
-  // out of the message: that is a sentence for people, in the account's time zone.
-  resetsAt?: string;
-}
-
-// What the executor said about itself while it ran, apart from how the round ends: a
-// `warning` it went on past, a `recovering` it is retrying through, a `fatal` it stopped
-// on. None of them decides the Run's outcome: that is `result()`'s.
-export type DiagnosticLevel = 'warning' | 'recovering' | 'fatal';
-
-// One tool call as the executor reported it. `name` is the executor's own name for the
-// tool, kept to trace it back; `title` is one short line to show by default (a command
-// without the shell it was wrapped in, a path, a pattern); `input` is the whole input as
-// given — a command's text exactly, anything else as JSON — and `paths` the files it
-// names plainly.
-export interface ToolCall {
-  category: ToolCategory;
-  name: string;
-  title: string;
-  input?: string;
-  paths?: string[];
-}
-
-// What a call printed. `executorTruncated` is the executor's own cut; `omittedBytes` is
-// tycho's: the Runner keeps a bounded part of a long text, its mark where it cut.
-export interface ToolOutput {
-  text: string;
-  executorTruncated?: true;
-  omittedBytes?: number;
-}
-
-// A file a completed call reports it changed. `op` is absent when the executor does not
-// say which kind of change; `patch` only when the executor handed over a real one.
-export interface FileChange {
-  path: string;
-  op?: 'add' | 'update' | 'delete';
-  patch?: string;
-}
-
-export type NormalizedEvent =
-  | { kind: 'text'; text: string }
-  | { kind: 'thinking'; text: string }
-  | ({ kind: 'tool.start'; id: string } & ToolCall)
-  // `call` is there when the executor describes the call at its end too: a call reported
-  // only at its end still has a row, and none is made up for one that has neither.
-  | {
-      kind: 'tool.end';
-      id: string;
-      isError: boolean;
-      call?: ToolCall;
-      output?: ToolOutput;
-      exitCode?: number;
-      reason?: string;
-      changes?: FileChange[];
-    }
-  | { kind: 'turn.end' }
-  | { kind: 'interrupted' }
-  // `cause` comes with `fatal`; `attempt` and `maxRetries` with a `recovering` that counts.
-  | {
-      kind: 'diagnostic';
-      level: DiagnosticLevel;
-      message: string;
-      cause?: ReadingError['kind'];
-      attempt?: number;
-      maxRetries?: number;
-    }
-  // What this line adds to the round's use, one entry per model.
-  | { kind: 'usage'; usage: Usage[] }
-  // How much of one of the account's quota windows is used, 0 to 1, and when that window
-  // starts over. Only from an executor that reports it while it runs. It is about the
-  // target, not the Run: the Runner keeps it out of the Run's log.
-  | { kind: 'quota'; window: string; used: number; resetsAt: string | null }
-  // Never from an adapter: the Runner's mark for what its bounded log has dropped.
-  | { kind: 'truncated'; dropped: number };
-
 export interface Reading {
   text?: string;
   sessionRef?: string;
@@ -300,20 +222,6 @@ export interface Reading {
   usage?: Usage[];
   error?: ReadingError;
   finished: boolean;
-}
-
-// One model an executor reports for an account: `id` is what a tier names it by, `name`
-// what the executor shows it as. `efforts` are the strengths this model takes, in its own
-// order, and `defaultEffort` the one the executor uses when a tier names none. `hidden`
-// is a model the executor keeps out of its own picker; it is reported all the same, and
-// what to do with it is the console's. Absent `efforts` means the executor says nothing
-// about that model's strengths, not that it takes none.
-export interface ModelInfo {
-  id: string;
-  name?: string;
-  efforts?: string[];
-  defaultEffort?: string;
-  hidden?: boolean;
 }
 
 // How this executor answers "which models can this login use": one question, and how to

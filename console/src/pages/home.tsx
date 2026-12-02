@@ -28,6 +28,7 @@ import { useLive, useLiveState } from '@/lib/live-context';
 import { hiddenNotices, hideNotice } from '@/lib/notices';
 import { activeProjects, archivedProjectIds } from '@/lib/projects';
 import { accountsQuery, configProposalsQuery, doctorQuery, overviewQuery, PAGE, projectsQuery, tasksQuery, type Doctor } from '@/lib/queries';
+import { invalidateDomains } from '@/lib/query-bus';
 import { rangeOf, usagePath } from '@/lib/usage';
 import type { AccountsAndMachines, Approval, Backup, Change, DoctorCheck, Message, OrphanReport, OutboxFailure, Overview, Project, Restore, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -272,7 +273,7 @@ function BackupPanel({ backup }: { backup: Backup }) {
             setBackingUp(true);
             try {
               await post('/api/backup');
-              await client.invalidateQueries({ queryKey: [PAGE] });
+              await invalidateDomains(client, ['allPage', 'state']);
             } catch (error) {
               live.showError(messageOf(error));
             } finally {
@@ -419,7 +420,7 @@ function DispatchPanel({ overview }: { overview: Overview }) {
             onClick={async () => {
               try {
                 await post('/api/pause', { paused: !paused });
-                await Promise.all([client.invalidateQueries({ queryKey: [PAGE] }), client.invalidateQueries({ queryKey: ['state'] })]);
+                await invalidateDomains(client, ['allPage', 'state']);
               } catch (error) {
                 live.showError(messageOf(error));
               }
@@ -486,7 +487,7 @@ function Unassigned({ messages, projects }: { messages: readonly Message[]; proj
     setProblem(null);
     try {
       await post('/api/messages/assign', { ids, project_id: project });
-      await client.invalidateQueries({ queryKey: [PAGE, 'unassigned'] });
+      await invalidateDomains(client, ['overview', 'projects', 'tasks'], { projectId: project });
     } catch (error) {
       setProblem(messageOf(error));
     }

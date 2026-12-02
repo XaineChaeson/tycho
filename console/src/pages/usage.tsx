@@ -23,6 +23,7 @@ import { Segmented } from '@/components/ui/segmented';
 import { api, messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { PAGE } from '@/lib/queries';
+import { invalidateDomains } from '@/lib/query-bus';
 import {
   DIMENSIONS, DRAWN, RANGES, axisLabel, dayLabel, daysOf, formatDuration, formatTokens, formatUsd, metricOf, niceMax, rangeOf, summarize, tokensOf, usagePath,
   type Day, type Dimension, type Group, type Metric, type Range,
@@ -77,7 +78,7 @@ export function UsagePage() {
     onMutate: () => setFailure(null),
     onSuccess: (answer) => {
       client.setQueryData(QUOTA_KEY, answer);
-      void client.invalidateQueries({ queryKey: [PAGE, 'usage'] });
+      void invalidateDomains(client, ['usage', 'accounts', 'overview']);
     },
     onError: (error) => setFailure(messageOf(error)),
   });

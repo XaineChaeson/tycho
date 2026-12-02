@@ -1,4 +1,6 @@
 import {outputReport,releasesFor,policyOf} from './node-output.ts';
+import type { SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
+import type { Tier } from '../shared/adapter-types.ts';
 import { deviceLoginMissingText, joinMissingText, modelText, NEEDS_LOGIN_TEXT, RECENT_ENDED, WORK_GROUPS, workGroup } from '../shared/labels.ts';
 import { grantsOf } from '../shared/grants.ts';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -316,7 +318,7 @@ class HttpError extends Error {
 }
 
 interface Stream {
-  publish(event: string, data: unknown): void;
+  publish<K extends SseEventName>(event: K, data: SseEventMap[K]): void;
   // A stream opened under a login ends with it; `owner` is what detach() finds it by.
   attach(response: ServerResponse, owner?: string, runs?: readonly string[], valid?: () => boolean): void;
   detach(owner: string): void;
@@ -4224,7 +4226,7 @@ export function createHttp(options: HttpOptions) {
       : id === null ? reported?.identity : state?.identity;
     const aliases = typeof ledger.loginAliases === 'function' ? ledger.loginAliases() : {};
     return {
-      id, name: `${machine.id}/${executor}`, executor, signed_in: signedIn,
+      id, name: `${machine.id}/${executor}`, kind: 'machine' as const, machine: machine.id, executor, signed_in: signedIn,
       display_name: id ? aliases[id] ?? null : null,
       account_label: identity?.accountLabel ?? null,
       plan_label: identity?.planLabel ?? null,
@@ -4247,6 +4249,34 @@ export function createHttp(options: HttpOptions) {
       usable_here: ownLoginHere(reported),
     };
   }
+
+  const buildPoolView = (
+    pool: ReturnType<NonNullable<Ledger['nodePools']>['listPools']>[number],
+    allMachines: readonly MachineRecord[] = options.machines.list(),
+  ) => {
+    const members = allMachines.filter((m) => m.poolId === pool.id && m.leftAt === undefined);
+    const online = members.filter((m) => options.nodes.connected(m.id) && m.drainAt === undefined);
+    const busy = online.filter((m) => ledger.roundsOn(m.id).active > 0);
+    return {
+      id: pool.id,
+      name: pool.name,
+      description: pool.description,
+      project_ids: pool.projectIds,
+      max_nodes: pool.maxNodes,
+      trust_local_executors: pool.trustLocalExecutors,
+      tier_defaults: pool.tierDefaults,
+      token_prefix: pool.tokenPrefix,
+      token_expires_at: pool.tokenExpiresAt,
+      has_token: pool.hasToken,
+      created_at: pool.createdAt,
+      updated_at: pool.updatedAt,
+      total_nodes: members.length,
+      online_nodes: online.length,
+      idle_nodes: online.length - busy.length,
+      busy_nodes: busy.length,
+      queued_tasks: ledger.nodePools.queuedTasksForPool(pool.id),
+    };
+  };
 
   const machineView = (machine: MachineRecord) => {
     // What the machine last said was running on it, counted as what it is: the rounds with a
@@ -5619,37 +5649,14 @@ export function createHttp(options: HttpOptions) {
       method: 'GET', path: '/api/machines', outside: true,
       handle: ({ response }) => {
         const allMachines = options.machines.list();
-        const pools = (ledger.nodePools?.listPools() ?? []).map((pool) => {
-          const members = allMachines.filter((m) => m.poolId === pool.id && m.leftAt === undefined);
-          const online = members.filter((m) => options.nodes.connected(m.id) && m.drainAt === undefined);
-          const busy = online.filter((m) => ledger.roundsOn(m.id).active > 0);
-          return {
-            id: pool.id,
-            name: pool.name,
-            description: pool.description,
-            project_ids: pool.projectIds,
-            max_nodes: pool.maxNodes,
-            trust_local_executors: pool.trustLocalExecutors,
-            tier_defaults: pool.tierDefaults,
-            token_prefix: pool.tokenPrefix,
-            token_expires_at: pool.tokenExpiresAt,
-            has_token: pool.hasToken,
-            created_at: pool.createdAt,
-            updated_at: pool.updatedAt,
-            total_nodes: members.length,
-            online_nodes: online.length,
-            idle_nodes: online.length - busy.length,
-            busy_nodes: busy.length,
-            queued_tasks: ledger.nodePools.queuedTasksForPool(pool.id),
-          };
-        });
+        const pools = (ledger.nodePools?.listPools() ?? []).map((pool) => buildPoolView(pool, allMachines));
         const mappedMachines = allMachines.map(machineView);
         sendJson(response, 200, {
           machines: mappedMachines,
           fleet_counts: computeFleetMachineCounts(mappedMachines),
           pools,
           invites: ledger.listInvites().map(inviteView),
-          host_machine: ledger.hostMachine(),
+          host_machine: ledger.hostMachine() ?? null,
           host_entry: options.globalEntry?.hostReport() ?? null,
           host_version: options.releases.version,
           public_url: options.publicUrl?.() || null,
@@ -5660,30 +5667,7 @@ export function createHttp(options: HttpOptions) {
       method: 'GET', path: '/api/pools', outside: true,
       handle: ({ response }) => {
         const allMachines = options.machines.list();
-        const pools = ledger.nodePools.listPools().map((pool) => {
-          const members = allMachines.filter((m) => m.poolId === pool.id && m.leftAt === undefined);
-          const online = members.filter((m) => options.nodes.connected(m.id) && m.drainAt === undefined);
-          const busy = online.filter((m) => ledger.roundsOn(m.id).active > 0);
-          return {
-            id: pool.id,
-            name: pool.name,
-            description: pool.description,
-            project_ids: pool.projectIds,
-            max_nodes: pool.maxNodes,
-            trust_local_executors: pool.trustLocalExecutors,
-            tier_defaults: pool.tierDefaults,
-            token_prefix: pool.tokenPrefix,
-            token_expires_at: pool.tokenExpiresAt,
-            has_token: pool.hasToken,
-            created_at: pool.createdAt,
-            updated_at: pool.updatedAt,
-            total_nodes: members.length,
-            online_nodes: online.length,
-            idle_nodes: online.length - busy.length,
-            busy_nodes: busy.length,
-            queued_tasks: ledger.nodePools.queuedTasksForPool(pool.id),
-          };
-        });
+        const pools = ledger.nodePools.listPools().map((pool) => buildPoolView(pool, allMachines));
         sendJson(response, 200, { pools });
       },
     },
@@ -5699,25 +5683,12 @@ export function createHttp(options: HttpOptions) {
           project_ids: body.project_ids as string[] | null | undefined,
           max_nodes: body.max_nodes as number | null | undefined,
           trust_local_executors: body.trust_local_executors as string[] | null | undefined,
-          tier_defaults: body.tier_defaults as Record<string, Record<string, import('../adapters/types.ts').Tier>> | null | undefined,
+          tier_defaults: body.tier_defaults as Record<string, Record<string, Tier>> | null | undefined,
           token_ttl_ms: body.token_ttl_ms as number | null | undefined,
         }, { actor: CONSOLE_ACTOR });
         stream.publish('changed', {});
         sendJson(response, 201, {
-          pool: {
-            id: created.pool.id,
-            name: created.pool.name,
-            description: created.pool.description,
-            project_ids: created.pool.projectIds,
-            max_nodes: created.pool.maxNodes,
-            trust_local_executors: created.pool.trustLocalExecutors,
-            tier_defaults: created.pool.tierDefaults,
-            token_prefix: created.pool.tokenPrefix,
-            token_expires_at: created.pool.tokenExpiresAt,
-            has_token: created.pool.hasToken,
-            created_at: created.pool.createdAt,
-            updated_at: created.pool.updatedAt,
-          },
+          pool: buildPoolView(created.pool),
           token: created.token,
         });
       },
@@ -5733,24 +5704,11 @@ export function createHttp(options: HttpOptions) {
           ...(body.project_ids !== undefined ? { project_ids: body.project_ids as string[] | null } : {}),
           ...(body.max_nodes !== undefined ? { max_nodes: body.max_nodes as number | null } : {}),
           ...(body.trust_local_executors !== undefined ? { trust_local_executors: body.trust_local_executors as string[] | null } : {}),
-          ...(body.tier_defaults !== undefined ? { tier_defaults: body.tier_defaults as Record<string, Record<string, import('../adapters/types.ts').Tier>> | null } : {}),
+          ...(body.tier_defaults !== undefined ? { tier_defaults: body.tier_defaults as Record<string, Record<string, Tier>> | null } : {}),
         }, { actor: CONSOLE_ACTOR });
         stream.publish('changed', {});
         sendJson(response, 200, {
-          pool: {
-            id: pool.id,
-            name: pool.name,
-            description: pool.description,
-            project_ids: pool.projectIds,
-            max_nodes: pool.maxNodes,
-            trust_local_executors: pool.trustLocalExecutors,
-            tier_defaults: pool.tierDefaults,
-            token_prefix: pool.tokenPrefix,
-            token_expires_at: pool.tokenExpiresAt,
-            has_token: pool.hasToken,
-            created_at: pool.createdAt,
-            updated_at: pool.updatedAt,
-          },
+          pool: buildPoolView(pool),
         });
       },
     },
@@ -6520,6 +6478,7 @@ export function createHttp(options: HttpOptions) {
       handle: async ({ response }) => {
         if (!options.hostUpdate) throw new HttpError(503, '此服务未启用主机更新检查');
         const next = await options.hostUpdate.checkNow();
+        stream.publish('changed', {});
         sendJson(response, 200, next);
       },
     },

@@ -2,7 +2,7 @@
 // or the Settings header. Consolidates Host (Tycho primary version), Execution Nodes (sync status),
 // and Desktop Thin-Shell (runtime status / unified release downloads) in one top-layer native
 // `<dialog>` built per modern-web-guidance (`dialog` + `light-dismiss-a-dialog`).
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowUpCircle,
@@ -22,8 +22,8 @@ import { Button } from '@/components/ui/button';
 import { api } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { isActiveMachine } from '@/lib/machines';
-import { PAGE, hostUpdateQuery } from '@/lib/queries';
-import type { Machine } from '@/lib/types';
+import { accountsQuery, PAGE, hostUpdateQuery } from '@/lib/queries';
+import type { AccountsAndMachines, Machine } from '@/lib/types';
 import {
   isTychoDesktop,
   triggerTychoDesktopUpdate,
@@ -55,10 +55,16 @@ export function VersionUpdateDialog({
   const { t } = useI18n();
   const titleId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const client = useQueryClient();
   const { data: hostUpdate } = useQuery(hostUpdateQuery);
   const { data: machinesPage } = useQuery({
     queryKey: [PAGE, 'update-center-machines'],
     queryFn: () => api<{ machines: Machine[] }>('/api/machines'),
+    initialData: () => {
+      if (!open) return undefined;
+      const cached = client.getQueryData<AccountsAndMachines>(accountsQuery.queryKey);
+      return cached ? { machines: cached.machines } : undefined;
+    },
     enabled: open,
     retry: false,
   });

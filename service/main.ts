@@ -714,6 +714,7 @@ export async function startService(options: ServiceOptions) {
     nodes.onDisconnect((machineId) => {
       const revoked = leadTurnAuth.revokeMachine(machineId);
       if (revoked > 0) log(`机器 ${machineId} 断联，已即时吊销 ${revoked} 个分管托管回合令牌`);
+      publishChanged();
     });
     teardown.unshift(['吊销分管托管回合令牌', () => leadTurnAuth.revokeAll()]);
     const runner = createRunner({
@@ -925,7 +926,11 @@ export async function startService(options: ServiceOptions) {
         return rawStream.size;
       },
       publish(event, data) {
-        rawStream.publish(event, event === 'message' ? hydrateMessageEvent(ledger, data) : data);
+        if (event === 'message') {
+          rawStream.publish('message', hydrateMessageEvent(ledger, data));
+        } else {
+          rawStream.publish(event, data);
+        }
       },
       attach: rawStream.attach,
       detach: rawStream.detach,
@@ -1766,6 +1771,7 @@ export async function startService(options: ServiceOptions) {
     // step 2). Sent straight, not through the Outbox: the request lives in memory and dies
     // with a restart, so a card held for later would only ever point at nothing.
     nodes.onJoinRequest((join) => {
+      publishChanged();
       const channel = wecom;
       if (channel && imPermissions('wecom').notify) {
         channel.send({ chatid: settings.get('wecom.owner'), chat_type: 1 }, { msgtype: 'template_card', template_card: notify.card(null, joinCard(join), '/machines') })

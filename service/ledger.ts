@@ -6252,6 +6252,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           EXECUTOR_AUTO_UPDATE_SETTING_KEY,
           JSON.stringify(normalized),
         );
+        db.noteNews();
         return normalized;
       });
     },
@@ -6270,6 +6271,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           DISPATCH_SLOTS_SETTING_KEY,
           JSON.stringify(next),
         );
+        db.noteNews();
         return { slots: next, order: expandTierSlotsToLoginIds(normalized) };
       });
     },

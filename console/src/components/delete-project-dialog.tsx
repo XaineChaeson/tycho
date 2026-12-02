@@ -4,7 +4,7 @@ import { t as translate } from '@shared/i18n.ts';
 import { Confirm } from '@/components/ui/dialog';
 import { del, messageOf } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { projectsQuery } from '@/lib/queries';
+import { invalidateDomains } from '@/lib/query-bus';
 import type { DeletionCount, Project, ProjectDeletion } from '@/lib/types';
 
 const RUNS_LABEL = '轮次'; // i18n-ignore
@@ -64,7 +64,7 @@ export function DeleteProjectDialog({
     setError(null);
     try {
       await del(`/api/projects/${encodeURIComponent(project.id)}`, force ? { force: true } : {});
-      await client.invalidateQueries({ queryKey: projectsQuery.queryKey });
+      await invalidateDomains(client, ['projects', 'tasks', 'overview', 'approvals', 'state'], { projectId: project.id });
       onOpenChange(false);
       onDeleted?.();
     } catch (refused) {

@@ -292,6 +292,7 @@
   "mach.pool.filterLabel": "Filter pools",
   "mach.pool.filterPlaceholder": "Filter by pool id, name, description…",
   "mach.pool.noMatch": "No pools match the current filter.",
+  "mach.pool.noMembers": "No active nodes are currently enrolled in this pool.",
   "mach.pool.selectPrompt": "Select a pool on the left to inspect members and enrollment commands.",
   "mach.pool.selectPool": "Select pool {name}",
   "mach.pool.unlimited": "Unlimited",
