@@ -706,16 +706,12 @@ export async function startService(options: ServiceOptions) {
         const cond = ledger.dispatchConditions();
         return !cond.degraded && !cond.recovering;
       },
-      isMachineConnected: (machineId) => nodes.connected(machineId),
+      isMachineConnected: (machineId, machineUid) => nodes.connected(machineId) && ledger.getMachine(machineId)?.uid === machineUid,
       defaultTtlMs: () => settings.get('auth.ephemeralTokenTtlMs'),
       graceMs: () => settings.get('auth.ephemeralTokenGraceMs'),
       ...clock,
     });
-    nodes.onDisconnect((machineId) => {
-      const revoked = leadTurnAuth.revokeMachine(machineId);
-      if (revoked > 0) log(`机器 ${machineId} 断联，已即时吊销 ${revoked} 个分管托管回合令牌`);
-      publishChanged();
-    });
+    nodes.onDisconnect(() => publishChanged());
     teardown.unshift(['吊销分管托管回合令牌', () => leadTurnAuth.revokeAll()]);
     const runner = createRunner({
       ledger, adapters, logins, machines, log, lostGraceMs, reviewFiles, ...clock,
@@ -1516,6 +1512,7 @@ export async function startService(options: ServiceOptions) {
       leadTurnAuth,
       toolNamesFor: (projectId, leadId) => tools.namesFor({ projectId, leadId }),
       resolveLaunch: remoteLeadLaunch,
+      disconnectGraceMs: lostGraceMs,
       log,
     });
 

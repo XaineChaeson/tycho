@@ -1,15 +1,27 @@
 // Node-side custody and process facts. Storage and provider parsers remain their owners'.
-import {existsSync,lstatSync,readFileSync,rmSync,writeFileSync,renameSync,mkdirSync} from 'node:fs';
+import {existsSync,lstatSync,readFileSync,rmSync} from 'node:fs';
+import { lstat, mkdir, rename, writeFile } from 'node:fs/promises';
 import {join} from 'node:path';
 import {ADAPTERS} from '../adapters/all.ts';
 import {normalizeCaptureSpec,normalizeOutputPolicy} from '../shared/node-output.ts';
-import type {CaptureSpec,OutputPolicy} from '../shared/node-output.ts';
+import type { CaptureSpec, OutputCapacity, OutputExternalUsage, OutputPolicy, OutputReference } from '../shared/node-output.ts';
 import {createOutputPool} from './output-pool.ts';
 import {openOutputWriter} from './output-store.ts';
-import {aliveOf,boxOf,listRuns,machineScope,runState,readWatchEvidence} from './runbox.ts';
+import {aliveOf,boxOf,scanRuns,machineScope,runState,readWatchEvidence} from './runbox.ts';
 import type {HostProcesses} from './hostprocess.ts';
 export const DEFAULT_OUTPUT_POLICY:OutputPolicy={store_bytes:1024*1024*1024,raw_bytes:32*1024*1024,result_bytes:16*1024*1024,retention_ms:7*86400000};
-import type {OutputRelease} from '../shared/node-protocol.ts';
+import type { NodeStartResult, OutputRelease } from '../shared/node-protocol.ts';
+
+const SURVEY_INTERVAL_MS = 5_000;
+const SURVEY_MAX_AGE_MS = 120_000;
+const PAGE_SIZE = 32;
+
+async function statIfPresent(path: string) {
+ try { return await lstat(path); }
+ catch (error) {
+  if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+ }
+}
 export function outputMetadata(dataDir:string,runDir:string):{executor:string;capture:CaptureSpec}|undefined {
  const file=join(boxOf(dataDir,runDir).runDir,'snapshot','output.json');
  if(!existsSync(file))return undefined;
@@ -17,40 +29,182 @@ export function outputMetadata(dataDir:string,runDir:string):{executor:string;ca
  if(typeof value.executor!=='string'||!ADAPTERS[value.executor]?.resultReader)throw new Error('输出采集执行器未知或需升级');
  return {executor:value.executor,capture:normalizeCaptureSpec(value.capture)};
 }
-export function captureController(dataDir:string,nodeId:string,procs:HostProcesses){
- const root=join(machineScope(dataDir),'output'),pool=createOutputPool({root,nodeId});
- const policyFile=join(machineScope(dataDir),'output-policy.json');
- let policy=existsSync(policyFile)?normalizeOutputPolicy(JSON.parse(readFileSync(policyFile,'utf8'))):DEFAULT_OUTPUT_POLICY;
- let after:string|undefined;let legacyAfter=0;
+export function captureController(dataDir: string, nodeId: string, procs: HostProcesses, log = (line: string) => console.error(line)) {
+ const machine = machineScope(dataDir);
+ const pool = createOutputPool({ root: join(machine, 'output'), nodeId });
+ const policyFile = join(machine, 'output-policy.json');
+ let policy = existsSync(policyFile) ? normalizeOutputPolicy(JSON.parse(readFileSync(policyFile, 'utf8'))) : DEFAULT_OUTPUT_POLICY;
+ let savedPolicy = JSON.stringify(policy);
+ let policyWrite = Promise.resolve();
+ let after: string | undefined;
+ let legacyAfter = 0;
+ let nextSurveyAt = 0;
+ let survey: Promise<void> | undefined;
+ let revision = 0;
+ let legacyStarts = 0;
+ const startedWithoutOutput = new Set<string>();
+ let surveyFailed = false;
+ let reportedReferences: { items: OutputReference[]; next?: string } | undefined;
+ let latest: {
+  started: number;
+  revision: number;
+  after: string | undefined;
+  usage: OutputExternalUsage;
+  legacy: { run_dir: string }[];
+  capacity: OutputCapacity;
+  references: { items: OutputReference[]; next?: string };
+ } | undefined;
+
  async function legacy(){
   let bytes=0,issue:string|undefined;const refs:{run_dir:string}[]=[];
-  for(const item of listRuns(dataDir)){
-   const box=boxOf(dataDir,item.relative);
-   if(existsSync(join(box.runDir,'snapshot','output.json')))continue;
+  for await (const item of scanRuns(dataDir, true)) {
+   const box=boxOf(dataDir,item.relative,machine);
+   if(await statIfPresent(join(box.runDir,'snapshot','output.json')))continue;
    let present=false;
    for(const name of ['stdout.ndjson','stderr.log']){
-    const st=lstatSync(join(box.runDir,name),{throwIfNoEntry:false});if(!st)continue;
+    const st=await statIfPresent(join(box.runDir,name));if(!st)continue;
     if(!st.isFile()||st.isSymbolicLink()){issue='旧原始输出不是普通文件，需核对来源';continue;}
     bytes+=st.size;present=true;
    }
-   if(!present)continue;refs.push({run_dir:box.relative});
-   if(!existsSync(box.procDir)){issue='旧原始输出缺本机过程归属证据，保留计费';continue;}
-   try{const state=await runState(box,procs);if(aliveOf(state).alive!==false)issue='旧原始输出仍在写或无法核实，暂停新预留';}catch{issue='旧原始输出过程无法核实，保留计费';}
+   if(present)refs.push({run_dir:box.relative});
+   if(!present && !startedWithoutOutput.has(box.relative))continue;
+   if(!await statIfPresent(box.procDir)){issue='旧原始输出缺本机过程归属证据，保留计费';continue;}
+   try {
+    const state = await runState(box, procs);
+    if (aliveOf(state).alive !== false) issue = '旧原始输出仍在写或无法核实，暂停新预留';
+    else startedWithoutOutput.delete(box.relative);
+   } catch { issue = '旧原始输出过程无法核实，保留计费'; }
   }
+  refs.sort((a, b) => a.run_dir.localeCompare(b.run_dir));
   return {usage:{bytes,...(issue?{issue}:{})},refs};
  }
+
+ function fresh(): boolean {
+  return latest !== undefined && latest.revision === revision && !surveyFailed && legacyStarts === 0
+   && performance.now() - latest.started <= SURVEY_MAX_AGE_MS;
+ }
+
+ function capacityUnknown(): OutputCapacity {
+  return {
+   limit_bytes: policy.store_bytes,
+   used_bytes: latest?.capacity.used_bytes ?? 0,
+   reserved_bytes: latest?.capacity.reserved_bytes ?? 0,
+   external_bytes: latest?.usage.bytes ?? 0,
+   free_bytes: 0,
+   available_runs: 0,
+   issue: surveyFailed ? '输出存储无法核实，容量计数待确认' : '节点输出容量清点待完成，暂停新预留',
+  };
+ }
+
+ function refresh(force = false): Promise<void> {
+  if (survey) return survey;
+  const started = performance.now();
+  if (!force && started < nextSurveyAt) return Promise.resolve();
+  nextSurveyAt = started + SURVEY_INTERVAL_MS;
+  const scanRevision = revision;
+  const scanPolicy = policy;
+  const scanAfter = after;
+  let ok = false;
+  survey = (async () => {
+   const old = await legacy();
+   await pool.reap(scanPolicy);
+   const references = await pool.references({ after: scanAfter, limit: PAGE_SIZE });
+   for (const ref of references.items) {
+    if (ref.phase !== 'writing' && ref.phase !== 'release_pending') continue;
+    const box = boxOf(dataDir, ref.run_dir, machine);
+    try {
+     if (!readWatchEvidence(box).pid) continue;
+     const state = await runState(box, procs);
+     if (aliveOf(state).alive === false) await pool.abandon(ref.source, '本机看管进程身份已核实退出，原生采集不完整');
+    } catch { /* Unknown ownership remains charged. */ }
+   }
+   const capacity = await pool.capacity(scanPolicy, old.usage);
+   if (scanRevision !== revision || legacyStarts > 0) return;
+   if (legacyAfter >= old.refs.length) legacyAfter = 0;
+   latest = {
+    started, revision: scanRevision, after: scanAfter, usage: old.usage, legacy: old.refs, capacity,
+    references: { ...references, items: references.items.filter(({ phase }) => phase !== 'released' && phase !== 'release_pending') },
+   };
+   surveyFailed = false;
+   ok = true;
+  })().catch(() => {
+   surveyFailed = true;
+  }).finally(() => {
+   survey = undefined;
+   log(`${new Date().toISOString()} node_output phase=inventory elapsed_ms=${Math.round(performance.now() - started)} published=${ok}`);
+  });
+  return survey;
+ }
+
+ function changed(): void {
+  nextSurveyAt = 0;
+ }
+
  return {
-  pool,
-  async takePolicy(given:unknown){policy=normalizeOutputPolicy(given);mkdirSync(machineScope(dataDir),{recursive:true});const tmp=policyFile+'.'+process.pid+'.tmp';writeFileSync(tmp,JSON.stringify(policy));renameSync(tmp,policyFile);},
-  async prepare(run_dir:string,spec:CaptureSpec){return pool.reserve({run_dir,spec},policy,(await legacy()).usage);},
-  async report(){try{
-   await pool.reap(policy);
-   const old=await legacy(),references=await pool.references({...(after?{after}:{}),limit:32});
-   for(const ref of references.items){if(ref.phase!=='writing'&&ref.phase!=='release_pending')continue;const box=boxOf(dataDir,ref.run_dir);try{const evidence=readWatchEvidence(box);if(!evidence.pid)continue;const state=await runState(box,procs);if(aliveOf(state).alive===false)await pool.abandon(ref.source,'本机看管进程身份已核实退出，原生采集不完整');}catch{/* Unknown local ownership remains charged; never infer deletion. */}}
-   await pool.reap(policy);
-   const items=old.refs.slice(legacyAfter,legacyAfter+32);const nextLegacy=legacyAfter+items.length>=old.refs.length?0:legacyAfter+items.length;
-   return {capacity:await pool.capacity(policy,old.usage),references:{...references,items:references.items.filter(item=>item.phase!=='released'&&item.phase!=='release_pending')},legacy:{items},advance:()=>{after=references.next;legacyAfter=nextLegacy;}};
-  }catch(error){return {capacity:{limit_bytes:policy.store_bytes,used_bytes:0,reserved_bytes:0,external_bytes:0,free_bytes:0,available_runs:0,issue:'输出存储无法核实，容量计数待确认；'+String((error as Error).message).slice(0,512)},references:{items:[]},legacy:{items:[]},advance:()=>{}};}
+  pool, refresh,
+  async drain() {
+   await Promise.all([survey, policyWrite]);
+  },
+  takePolicy(given: unknown): Promise<void> {
+   const next = normalizeOutputPolicy(given);
+   const encoded = JSON.stringify(next);
+   if (encoded !== JSON.stringify(policy)) {
+    policy = next;
+    revision += 1;
+    changed();
+   }
+   const write = policyWrite.then(async () => {
+    if (encoded !== JSON.stringify(policy) || encoded === savedPolicy) return;
+    await mkdir(machine, { recursive: true });
+    const tmp = policyFile + '.' + process.pid + '.tmp';
+    await writeFile(tmp, encoded);
+    await rename(tmp, policyFile);
+    savedPolicy = encoded;
+   });
+   policyWrite = write.catch(() => {});
+   return write;
+  },
+  async duringLegacyStart(runDir: string, start: () => Promise<NodeStartResult>): Promise<NodeStartResult> {
+   const { relative } = boxOf(dataDir, runDir, machine);
+   legacyStarts += 1;
+   revision += 1;
+   try {
+    const result = await start();
+    if (result.code !== 2) startedWithoutOutput.add(relative);
+    return result;
+   } catch (error) {
+    startedWithoutOutput.add(relative);
+    throw error;
+   }
+   finally {
+    legacyStarts -= 1;
+    revision += 1;
+    changed();
+   }
+  },
+  async prepare(run_dir: string, spec: CaptureSpec) {
+   return pool.reserve({ run_dir, spec }, policy, () => fresh()
+    ? latest!.usage : { bytes: latest?.usage.bytes ?? 0, issue: capacityUnknown().issue });
+  },
+  report() {
+   const snapshot = latest;
+   const current = fresh();
+   const references = snapshot && snapshot.after === after && snapshot.references !== reportedReferences
+    ? snapshot.references : undefined;
+   const items = snapshot?.legacy.slice(legacyAfter, legacyAfter + PAGE_SIZE) ?? [];
+   return {
+    capacity: current ? snapshot!.capacity : capacityUnknown(),
+    pending: !current && survey !== undefined,
+    references: references ?? { items: [] },
+    legacy: { items },
+    advance() {
+     if (references) {
+      reportedReferences = references;
+      after = references.next;
+     }
+     if (snapshot === latest) legacyAfter += items.length;
+    },
+   };
   },
   async release(release:OutputRelease){
    if(release.kind==='capture'){if(!/^[a-f0-9]{64}$/.test(release.source))throw new Error('输出释放来源无效');await pool.release(release.source);return;}

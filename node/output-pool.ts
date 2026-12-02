@@ -10,7 +10,8 @@ import type { Manifest } from './output-files.ts';
 export function createOutputPool(options: {root: string; nodeId: string; now?: () => number}): OutputPool {
  const clock=options.now??Date.now;
  let opened:Promise<string>|undefined;
- const root=()=>opened??=rootOf(options.root,options.nodeId);
+ const root=()=>opened??=rootOf(options.root,options.nodeId).catch(error=>{opened=undefined;throw error;});
+ const reaping=new Map<number,Promise<void>>();
  let tail:Promise<unknown>=Promise.resolve();
  const serial=<T>(action:()=>Promise<T>):Promise<T>=>{const answer=tail.then(action);tail=answer.catch(()=>{});return answer;};
  const reason=(error:unknown)=>String(error instanceof Error?error.message:error).slice(0,512);
@@ -112,17 +113,31 @@ export function createOutputPool(options: {root: string; nodeId: string; now?: (
  }
  return {
   capacity:(policy,external)=>serial(()=>capacity(policy,external)),
-  reserve:(request,policy,external)=>serial(async()=>{
+  reserve:(request,policy,externalUsage)=>serial(async()=>{
    const spec=normalizeCaptureSpec(request.spec),run_dir=outputRunDir(request.run_dir);policy=normalizeOutputPolicy(policy);
+   const usage=()=>typeof externalUsage==='function'?externalUsage():externalUsage;
    const at=await root(),existing=await heldAt(at,spec.source,options.nodeId);
    if(existing){
     const lease=existing.lease;if(lease.run_dir!==run_dir||lease.raw_bytes!==spec.raw_bytes||lease.result_bytes!==spec.result_bytes)throw new Error('同一source的输出预留发生冲突');
     await namesSafe(join(at,spec.source));
-    if(await marker(join(at,spec.source),'release.json',spec.source))return {state:'capacity',capacity:await capacity(policy,external),reason:'该source已释放，不能重新启动'};
+    if(await marker(join(at,spec.source),'release.json',spec.source))return {state:'capacity',capacity:await capacity(policy,usage()),reason:'该source已释放，不能重新启动'};
     await manifestAt(join(at,spec.source),spec.source);return {state:'ready',lease};
    }
+   // A stale/unverified legacy survey cannot authorize a new source, even if the
+   // bounded storage has room. An existing lease still gets its ownership checked.
+   const blocked = (external: OutputExternalUsage, issue: string) => ({
+    state: 'capacity' as const,
+    capacity: { limit_bytes: policy.store_bytes, used_bytes: 0, reserved_bytes: 0, external_bytes: external.bytes, free_bytes: 0, available_runs: 0, issue },
+    reason: issue,
+   });
+   const external = usage();
+   if (external.issue !== undefined) return blocked(external, external.issue || 'legacy输出占用尚未核实');
    const reserved_bytes=cost(spec.raw_bytes,spec.result_bytes),available=await capacity(policy,external,reserved_bytes);
    if(available.issue||available.free_bytes<reserved_bytes)return {state:'capacity',capacity:available,reason:available.issue??'节点输出存储暂无足够容量'};
+   const current = usage();
+   if (current.issue !== undefined || current.bytes > external.bytes) {
+    return blocked(current, current.issue || '旧输出占用清点已更新，请重试预留');
+   }
    const lease:OutputLease={root:at,source:spec.source,run_dir,nodeId:options.nodeId,raw_bytes:spec.raw_bytes,result_bytes:spec.result_bytes,reserved_bytes};
    const dir=join(at,'.reserve-'+spec.source+'-'+randomUUID());await mkdir(dir,{mode:0o700});
    await atomic(join(dir,'lease.json'),{version:1,lease,created_at:clock()});
@@ -159,14 +174,19 @@ export function createOutputPool(options: {root: string; nodeId: string; now?: (
    await atomic(join(dir,'capture.json'),m);
    if(await marker(dir,'release.json',source))await collect(source);
   }),
-  reap:policy=>serial(async()=>{
-   policy=normalizeOutputPolicy(policy);const at=await root();
+  reap:policy=>{
+   const retention=normalizeOutputPolicy(policy).retention_ms;
+   const existing=reaping.get(retention);if(existing)return existing;
+   const job=serial(async()=>{
+   const at=await root();
    for(const source of await sources()){
     const dir=join(at,source);const held=await heldAt(at,source);if(!held)throw new Error('节点输出预留丢失');await namesSafe(dir);
     if(await marker(dir,'release.json',source)&&!await released(source))await collect(source);
-    if(await released(source)){await cleanReleased(dir,held.lease);const marker=await json<{version:number;source:string;at:number}>(join(dir,'released.json'));if(marker.version!==1||marker.source!==source||!Number.isSafeInteger(marker.at))throw new Error('释放记录损坏');if(clock()-marker.at>=policy.retention_ms){await namesSafe(dir);await rm(dir,{recursive:true});}}
+    if(await released(source)){await cleanReleased(dir,held.lease);const marker=await json<{version:number;source:string;at:number}>(join(dir,'released.json'));if(marker.version!==1||marker.source!==source||!Number.isSafeInteger(marker.at))throw new Error('释放记录损坏');if(clock()-marker.at>=retention){await namesSafe(dir);await rm(dir,{recursive:true});}}
    }
-  }),
+   }).finally(()=>reaping.delete(retention));
+   reaping.set(retention,job);return job;
+  },
   readCapture:request=>serial(()=>readCapture(request)),
   readResult:request=>serial(()=>readResult(request)),
  };

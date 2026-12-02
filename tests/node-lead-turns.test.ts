@@ -73,13 +73,14 @@ test('createLeadTurnAuth enforces scope binding, writability, node connectivity,
   writable = true;
   assert.ok(auth.authenticate(t1));
 
-  // Machine disconnect invalidates immediately.
+  // Machine disconnect suspends authentication. The same token works on reconnect.
   connected.delete('win-1');
   assert.equal(auth.authenticate(t1), undefined);
-  assert.equal(auth.activeCount(), 0);
+  assert.equal(auth.activeCount(), 1);
 
   // Scope replacement revokes older turn token on the same scope.
   connected.add('win-1');
+  assert.equal(auth.authenticate(t1)?.turnId, 'turn-1');
   const t2 = auth.issue({
     turnId: 'turn-2',
     projectId: 'p1',
@@ -261,7 +262,6 @@ test('end-to-end node-hosted lead turn: capability negotiation, credential fetch
     isWritable: () => true,
     isMachineConnected: (id) => nodes.connected(id),
   });
-  nodes.onDisconnect((machineId) => leadTurnAuth.revokeMachine(machineId));
 
   let capturedToken = '';
   let capturedLocalAccess = '';

@@ -455,7 +455,7 @@ export interface HttpOptions {
   session: Pick<SessionHost, 'admitTool' | 'toolTokens' | 'projectOfToken' | 'kick' | 'interrupt' | 'restart'> & Partial<Pick<SessionHost, 'releaseProject' | 'scopeOfToken'>> & {
     status(): Omit<ReturnType<SessionHost['status']>, 'resting_until' | 'projects'> & {
       resting_until?: string | null;
-      projects: (Omit<ReturnType<SessionHost['status']>['projects'][number], 'resting_until' | 'lead_id' | 'offline_reason' | 'turn_started_at'> & { resting_until?: string | null; lead_id?: string | null; offline_reason?: string | null; turn_started_at?: string | null })[];
+      projects: (Omit<ReturnType<SessionHost['status']>['projects'][number], 'resting_until' | 'lead_id' | 'offline_reason' | 'turn_started_at' | 'remote_status_unknown'> & { resting_until?: string | null; lead_id?: string | null; offline_reason?: string | null; turn_started_at?: string | null; remote_status_unknown?: boolean })[];
     };
   };
   stream: Stream;
@@ -3194,6 +3194,7 @@ export function createHttp(options: HttpOptions) {
       busy: status?.turn ?? null,
       router_error: router.host_error ?? status?.error ?? (effectiveAccount === null ? router.error : null),
       ...(status?.offline_reason ? { offline_reason: status.offline_reason } : {}),
+      remote_status_unknown: status?.remote_status_unknown === true,
     };
   }
 
@@ -3236,7 +3237,7 @@ export function createHttp(options: HttpOptions) {
       for (const m of pool) {
         if (options.nodes.connected(m.id)) onlineMachines.push(m.id);
       }
-      if (!offlineReason && lead.state === 'active' && lead.offline_policy !== 'fallback_host') {
+      if (!offlineReason && !status?.turn && lead.state === 'active' && lead.offline_policy !== 'fallback_host') {
         const capable = pool.filter((m) => options.nodes.connected(m.id) && (options.nodes.supportsLeadTurns?.(m.id) ?? false));
         if (capable.length === 0) {
           offlineReason = onlineMachines.length > 0
@@ -3260,6 +3261,7 @@ export function createHttp(options: HttpOptions) {
       effective_grants: ledger.effectiveProjectGrants(projectId, lead.id),
       online_machines: onlineMachines,
       offline_reason: offlineReason,
+      remote_status_unknown: status?.remote_status_unknown === true,
       error: status?.error ?? null,
     };
   }
@@ -4500,6 +4502,7 @@ export function createHttp(options: HttpOptions) {
     const output_releases=releasesFor(ledger,node.id,node.nodeId!,output);
     const command = await options.nodes.poll(node.id, {
       service_manager:body.service_manager, bounded_output:body.bounded_output,output,output_ready:output_releases.length>0,
+      output_survey_pending: body.output_survey_pending === true,
       runs,
       facts: (body.facts ?? {}) as NodeFacts,
       cursor: typeof body.cursor === 'string' ? body.cursor : null,

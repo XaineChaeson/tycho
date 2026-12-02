@@ -202,6 +202,7 @@ export interface RemoteLeadTurnRunner {
     spec: RouterLaunch;
     turnTimeoutMs: number;
     onDraft: (text: string) => void;
+    onStatusUnknown?: (unknown: boolean) => void;
   }): Promise<{
     ok: boolean;
     replied: boolean;
@@ -214,6 +215,7 @@ export interface RemoteLeadTurnRunner {
     toolsAdmitted?: number;
     error?: string;
     interrupted?: boolean;
+    outcomeUnknown?: boolean;
   }>;
   stopTurn?(projectId: string, leadId: string): Promise<void>;
   steerTurn?(
@@ -297,6 +299,7 @@ interface RemoteTurnState {
   startedAt: string;
   steeredIds: Set<string>;
   steerUnsupported: boolean;
+  statusUnknown?: boolean;
   settledAs?: 'processed' | 'unverified';
 }
 
@@ -1916,6 +1919,10 @@ export function createSessionHost(options: SessionHostOptions) {
               inputText,
               spec,
               turnTimeoutMs: options.turnTimeoutMs(),
+              onStatusUnknown: (unknown) => {
+                remoteTurn.statusUnknown = unknown;
+                publish('changed', {});
+              },
               onDraft: (chunk) => {
                 draftText = chunk;
                 if (draftText.trim() !== '') {
@@ -1968,13 +1975,14 @@ export function createSessionHost(options: SessionHostOptions) {
               publish('changed', {});
             } else {
               const safeErr = hide(res.error ?? '分管托管回合执行失败');
-              const isQuotaFailure = !res.interrupted && REMOTE_QUOTA_RE.test(safeErr);
+              const isQuotaFailure = !res.interrupted && !res.outcomeUnknown && REMOTE_QUOTA_RE.test(safeErr);
               if (isQuotaFailure && spec.account) {
                 quietly('记录远程分管登录额度用完', () => ledger.restRouterLogin(
                   spec.account!, { message: safeErr.slice(0, REASON_CHARS) }, spec.credentialRef ?? null, spec.loginGeneration ?? null,
                 ));
               }
               const canRetryResume = !res.interrupted
+                && !res.outcomeUnknown
                 && wasResumed
                 && res.initSeen === false
                 && (res.toolsAdmitted ?? 0) === 0
@@ -2056,6 +2064,7 @@ export function createSessionHost(options: SessionHostOptions) {
           } finally {
             d.remoteActive = false;
             d.remoteTurn = undefined;
+            publish('changed', {});
           }
           if (shouldYieldRest) return;
           if (shouldRetryResume) continue;
@@ -2461,8 +2470,9 @@ export function createSessionHost(options: SessionHostOptions) {
         turn: d.turn?.message.id ?? d.remoteTurn?.message.id ?? null,
         turn_started_at: d.turn?.startedAt ?? d.remoteTurn?.startedAt ?? null,
         context_id: d.proc?.context.id ?? d.remoteTurn?.contextId ?? null,
-        error: d.error ?? d.lastRemoteError ?? (d.binding == null ? defaultError ?? null : null),
+        error: d.error ?? (d.remoteActive ? null : d.lastRemoteError) ?? (d.binding == null ? defaultError ?? null : null),
         offline_reason: d.offlineNotice ?? null,
+        remote_status_unknown: d.remoteTurn?.statusUnknown === true,
         resting_until: restingIso(d.proc ? d.proc.loginId : d.lastLoginId),
       }));
       let hostLoginId: string | null = null;

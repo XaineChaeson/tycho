@@ -725,6 +725,7 @@ export interface ProjectRouterState {
   alive: boolean;
   error: string | null;
   offline_reason?: string | null;
+  remote_status_unknown?: boolean;
   resting_until?: string | null;
   turn?: string | null;
 }

@@ -121,6 +121,17 @@ test('0-lead project renders without the Domain Lead channel bar (zero visual ov
   expect(screen.queryByRole('tablist', { name: '项目对话频道切换' })).toBeNull();
 });
 
+test('an active hosted turn under verification gets a waiting notice', async () => {
+  const lead = makeLead({
+    placement_mode: 'machine', placement_machines: ['win-box'], busy: 'm-lead', remote_status_unknown: true,
+  });
+  const { user } = open('#/projects/p1', projectBaseHandler([lead]));
+  await user.click(await screen.findByRole('tab', { name: /告警值守/ }));
+  const verifying = await screen.findByText('托管回合状态核实中');
+  expect(verifying.closest('[aria-live="polite"]')).toHaveTextContent('正在重查同一个回合');
+  expect(screen.queryByText('托管机器离线')).not.toBeInTheDocument();
+});
+
 test('N-lead project switches channels and wakes dormant lead', async () => {
   const calls: Call[] = [];
   const leads: ProjectLead[] = [

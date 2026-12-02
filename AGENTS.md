@@ -45,6 +45,8 @@
 
 ## 怎么改
 
+远程分管回合状态暂未知时，Host 保留原回合和令牌，退避续查并维持单活；结算规则见 [domain-leads.md §5.2](docs/design/domain-leads.md#52-内网机器托管placement--machine节点协议-node_protocol--7-能力协商扩展)。Node 在 poll 直接读最后完成的输出容量与引用快照，状态查询只读分管回合内存。
+
 - 原生知识入口的多发布方修复按 [knowledge-publisher-ownership.md](docs/design/knowledge-publisher-ownership.md) 实施。发布集合身份与项目归属服务身份不同；不为投影启用 ProjectHome，不按摘要接管旧格式，也不把新格式能挡旧写方说成旧检查器兼容。主机和它的节点使用同一持久发布集合编号；来源主机和端口仅作展示。固定知识检查识别所有发布方的新旧投影，未知格式不能当作不存在。SQLite侧文件仅作互斥，不存第二份知识；完成线包含独立复审和受控共享原生目录的真实链路验收。
 
 - 额度页只合并已确认属于同一个人订阅的登录。登录凭据和派发状态仍按各自的登录记账。额度读取的 401 绑定发出请求的凭据引用，429 按响应是否带有效窗口呈现。详见 [usage.md](docs/design/usage.md)。
