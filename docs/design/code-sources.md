@@ -47,7 +47,9 @@
 
 来源是 github.com 上的仓库、主机又登记了 GitHub Token 时，机器取这份代码走**无密钥 HTTPS 地址 + 一次性 `GIT_ASKPASS`**：`git@github.com:...`、`ssh://git@github.com:...`、`https://github.com/...` 都归到 `https://github.com/<owner>/<repo>.git`（`shared/github-remote.ts` 的 `githubHttpsUrl`、`node/source.ts` 的 `fetchTransportOf`），镜像、直接克隆和一轮结束时问远端分支头的 `git ls-remote` 用的是同一个地址（`node/source-head.ts`）。Token 只在这次取用的环境里（`GH_TOKEN`/`GITHUB_TOKEN`/`TYCHO_GITHUB_TOKEN`/`GIT_ASKPASS`），不进地址、不进 `origin` remote、不进命令行、不进 git 的原话，askpass 那个文件里也不写它。不是 github.com 的地址、或主机没有 Token：地址和传输方式都不动，SSH host key 的校验也绝不放宽。
 
-只读的一轮也领这份 Token（它的代码同样要取），但看管进程在起 Worker **之前**就把它销毁（`node/watch.ts`）：只读 Worker 的环境里既没有 Token、也没有那个 askpass 文件；可写的一轮照旧，Worker 自己的 git 和 `gh` 用得到它。客户端在 poll 的 `capabilities.github_readonly_fetch` 里表明自己会这么做；没报的（旧客户端，以及 `node/ssh-bridge.ts` 跑的桥接机器）主机照旧不给只读轮这份 Token——宁可不给，也不交给一个会把它留在只读 Worker 环境里的进程。
+用这份 Token 的那几条 git 命令还有一道：命令行上先清空凭据助手（`-c credential.helper=`），机器上配的 system、global、URL 级 helper —— 包括 GitHub 自己的凭据管理器 —— 既不会被问到令牌，也就没法把它写进任何凭据库（`node/source.ts` 的 `githubCredentialArgs`；`-c` 优先级最高，空值把已经攒起来的 helper 列表清空，所以这条盖得住系统级和全局级的配置）。**本地命令一概不给凭据环境**：只读轮自己的检出里 `checkout --detach`、`remote remove origin`、`branch -D`，以及克隆后写 user.email/user.name，都只在这台机器自己的环境里跑——这些命令会启动 `post-checkout` 之类的 hook，而 hook 继承的正是启动它的那条命令的环境。看管进程自己那份交接载荷（`TYCHO_NODE_HANDOVER`，里面就有令牌）在读完的那一刻就从自己的环境里删掉，之后从它启动的任何东西——代码准备的 git 命令和 Worker——都继承不到它。
+
+只读的一轮也领这份 Token（它的代码同样要取），但看管进程在起 Worker **之前**就把它销毁（`node/watch.ts`）：只读 Worker 的环境里既没有 Token、也没有那个 askpass 文件；`GH_TOKEN`/`GITHUB_TOKEN`/`TYCHO_GITHUB_TOKEN`/`GIT_ASKPASS` 这四个名字在合并完机器自己的环境与主机下发的 `env` **之后**被显式删掉，所以哪一条入口都透不进来（`workerEnv`）。可写的一轮照旧，Worker 自己的 git 和 `gh` 用得到它。客户端在 poll 的 `capabilities.github_readonly_fetch` 里表明自己会这么做；没报的（旧客户端，以及 `node/ssh-bridge.ts` 跑的桥接机器）主机照旧不给只读轮这份 Token——宁可不给，也不交给一个会把它留在只读 Worker 环境里的进程。
 
 ## 3. 总控
 - get_project 列出来源（含默认项）和按来源分组的“正在跑的活”；list_tasks / get_task 带每件活用的来源。这是总控安排并发要看的全部事实。

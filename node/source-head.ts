@@ -21,7 +21,7 @@ import type { NodeSourceHead } from '../shared/node-protocol.ts';
 import type { SnapshotSource } from '../shared/sources.ts';
 import type { RunBox } from './runbox.ts';
 import { readOnlyRound } from './code-check.ts';
-import { fetchTransportOf, type FetchTransport } from './source.ts';
+import { fetchTransportOf, githubCredentialArgs, type FetchTransport } from './source.ts';
 
 // A remote that does not answer in this long is not waited on: the round is over, and the host
 // says the commit could not be checked rather than holding the settlement.
@@ -248,8 +248,12 @@ function readAtEnd(box: RunBox, start: Standing | null, githubEnv?: Record<strin
   // private repository over the token is not left unable to read the branch head it just
   // pushed to (a `git@github.com:` address has nothing to do with a token, and its host key is
   // a check tycho never relaxes). The address the project names is still what the reason says.
+  //
+  // It is the one command of this module that reaches the network, so it is the one given that
+  // credential — and the machine's own credential helpers are cleared for it, so the token is
+  // not stored by one of those behind the round's back (node/source.ts githubCredentialArgs).
   const fetch: FetchTransport = fetchTransportOf(url, githubEnv);
-  const answer = gitInto(dir, ['ls-remote', '--', fetch.url, `refs/heads/${now.branch}`], scratchPath(box), join(box.runDir, 'repo.log'), fetch.env);
+  const answer = gitInto(dir, [...githubCredentialArgs(fetch), 'ls-remote', '--', fetch.url, `refs/heads/${now.branch}`], scratchPath(box), join(box.runDir, 'repo.log'), fetch.env);
   if (answer.code !== 0) {
     return { ...record, remote_head: null, problem: `没能问远端 ${url}（见 repo.log）：机器上可能没有这个仓库的访问权限`.slice(0, SAID_MAX) };
   }

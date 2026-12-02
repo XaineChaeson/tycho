@@ -161,6 +161,13 @@ function logger(box: RunBox): (line: string) => void {
   };
 }
 
+// The names a GitHub credential of the host's travels in: the three a git command and `gh` read a
+// token from, and the one that points git at the helper which would answer with it. They are what
+// `prepareGitHubEnv` hands over, and — all four together — what a read-only round's Worker is
+// stripped of (workerEnv below): a round whose whole promise is that it reads and reports is not
+// given a way to reach github.com as the owner, whoever put one in the environment.
+export const GITHUB_CREDENTIAL_ENV = ['GH_TOKEN', 'GITHUB_TOKEN', 'TYCHO_GITHUB_TOKEN', 'GIT_ASKPASS'] as const;
+
 // Ephemeral GIT_ASKPASS + GH_TOKEN environment for zero-config GitHub clone/push/gh
 // inside a round. The token is never written to disk in the askpass helper — it only
 // flows through TYCHO_GITHUB_TOKEN in the child process environment.
@@ -177,6 +184,7 @@ export function prepareGitHubEnv(
     : '#!/bin/sh\ncase "$1" in\n  *[Gg][Ii][Tt][Hh][Uu][Bb].[Cc][Oo][Mm]*)\n    case "$1" in\n      *[Uu]sername*) printf \'%s\\n\' \'x-access-token\' ;;\n      *) printf \'%s\\n\' "$TYCHO_GITHUB_TOKEN" ;;\n    esac\n    ;;\n  *) exit 0 ;;\nesac\n';
   writeFileSync(askpassPath, script, { mode: 0o700 });
   if (!isWin) chmodSync(askpassPath, 0o700);
+  // Exactly GITHUB_CREDENTIAL_ENV, and nothing of the token in the helper's own text.
   return {
     env: {
       GH_TOKEN: token,
@@ -273,12 +281,19 @@ export function prepareKnowledgeMcpInjection(input: {
 // (native-login.md, nodes.md §9). Nobody watches a round's screen: git asks for no credential
 // (on a terminal or in a window) and fails instead, which the brief says is a remote out of
 // reach, not a round that waits out its time.
+//
+// A read-only round is given no GitHub credential of any kind: GITHUB_CREDENTIAL_ENV is removed
+// once both the machine's own environment and the host's `env` are merged, so neither entry can
+// pass one on — the host's token was destroyed above, and one the machine's own shell or the
+// host's panel carried is not this round's either. A round that may write keeps both, as before:
+// its git and its `gh` are how it pushes.
 export function workerEnv(
   inherited: NodeJS.ProcessEnv,
   options: Pick<WatchOptions, 'env' | 'credentialVariable' | 'credential'>,
   runId: string,
   preparedCredentialEnv?: Record<string, string | undefined>,
   githubEnv?: Record<string, string>,
+  readOnly = false,
 ): NodeJS.ProcessEnv {
   const { [HANDOVER_ENV]: _handover, ...rest } = inherited;
   const variable = options.credential === undefined ? null : options.credentialVariable;
@@ -296,9 +311,12 @@ export function workerEnv(
       if (value === undefined) delete merged[key];
       else merged[key] = value;
     }
-    return merged;
+  } else if (variable !== null) {
+    merged[variable] = options.credential!;
   }
-  if (variable !== null) merged[variable] = options.credential!;
+  if (readOnly) {
+    for (const name of GITHUB_CREDENTIAL_ENV) delete merged[name];
+  }
   return merged;
 }
 
@@ -430,7 +448,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
       }
     }
   }
-  const env = workerEnv(process.env, options, box.runId, preparedCredential, githubEnv?.env);
+  const env = workerEnv(process.env, options, box.runId, preparedCredential, githubEnv?.env, readOnly);
   const lookup = options.lookupEnv ?? inherited;
   // For machine-local dsh rounds, unify Desktop and Headless custom `llm-pi-ai` providers:
   // layer Desktop's `llm-pi-ai` block right before any `--patch` tier overlay so custom gateways
@@ -926,13 +944,17 @@ const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
 if (startedAs(import.meta.filename)) {
   // The handover (the Worker's environment and the credential) comes in this process's own
-  // environment; the Worker never sees either of those two entries (nodes.md §9).
+  // environment; the Worker never sees either of those two entries (nodes.md §9). It is taken
+  // out of this process's environment as soon as it has been read: the credential it carries is
+  // in there, and everything started from here on — a git command of the code preparation as
+  // much as the Worker — would otherwise inherit the whole load.
   let handover: { env?: Record<string, string>; credential?: string; githubToken?: string; knowledgeToken?: string; hostOrigin?: string; lookup?: Record<string, string> } = {};
   try {
     handover = JSON.parse(process.env[HANDOVER_ENV] ?? '{}') as typeof handover;
   } catch {
     handover = {};
   }
+  delete process.env[HANDOVER_ENV];
   let options: WatchArgs;
   try {
     options = parseWatchArgs(process.argv.slice(2));

@@ -90,18 +90,19 @@ function machine(t: TestContext) {
     box: (task: string, run: string) => boxOf(dataDir, `tasks/${task}/runs/${run}`),
     // The watch as the client starts it: a process of its own, with the handover in its
     // environment, and no pipes at all (a round's output is written where it belongs).
-    start(task: string, run: string, round: number, options: { env?: Record<string, string>; handover?: Record<string, unknown>; args?: string[] } = {}) {
+    // `unset` removes names this machine's own environment carries from the child's: a test that
+    // must control one of them (a proxy, a credential of the machine's) says so here rather than
+    // mutating the test process and putting it back.
+    start(task: string, run: string, round: number, options: { env?: Record<string, string>; handover?: Record<string, unknown>; args?: string[]; unset?: string[] } = {}) {
+      const env: NodeJS.ProcessEnv = { ...process.env, ...(options.env ?? {}) };
+      for (const name of options.unset ?? []) delete env[name];
       const child = spawn(process.execPath, [
         WATCH, `--data=${dataDir}`, `--run=tasks/${task}/runs/${run}`, `--round=${round}`, ...(options.args ?? []), '--',
         process.execPath, FAKE,
       ], {
         stdio: 'ignore',
         windowsHide: true,
-        env: {
-          ...process.env,
-          ...(options.env ?? {}),
-          [HANDOVER_ENV]: JSON.stringify(options.handover ?? {}),
-        },
+        env: { ...env, [HANDOVER_ENV]: JSON.stringify(options.handover ?? {}) },
       });
       return new Promise<number>((resolve, reject) => {
         child.once('error', reject);

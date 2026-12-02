@@ -19,7 +19,7 @@ import { serviceSettings } from '../service/service-settings.ts';
 import { createTools } from '../service/tools.ts';
 import { NODE_PROTOCOL, type NodeCredentialAnswer, type NodePollAnswer } from '../shared/node-protocol.ts';
 import { snapshotSourceOf } from '../shared/sources.ts';
-import { prepareGitHubEnv, workerEnv } from '../node/watch.ts';
+import { prepareGitHubEnv, workerEnv, GITHUB_CREDENTIAL_ENV } from '../node/watch.ts';
 import { accepting, claudeTier, CONSOLE_DIST, fixture, HTTP_TUNED, memoryLogins, NODES_TUNED, RUN_LIMIT_MS, testCredentialRef, USER } from './helpers.ts';
 
 function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -302,6 +302,9 @@ test('prepareGitHubEnv creates askpass without embedding secret on disk and clea
   assert.equal(posix.env.TYCHO_GITHUB_TOKEN, TOKEN);
   assert.equal(posix.env.GIT_TERMINAL_PROMPT, '0');
   assert.ok(posix.env.GIT_ASKPASS!.endsWith('git-askpass.sh'));
+  // The names it hands over are exactly the ones a read-only round's Worker is stripped of
+  // (GITHUB_CREDENTIAL_ENV, node/watch.ts): the two must not drift apart.
+  for (const name of GITHUB_CREDENTIAL_ENV) assert.notEqual(posix.env[name], undefined, `${name} 是这份环境交给一轮的四个名字之一`);
   assert.equal(existsSync(posix.env.GIT_ASKPASS!), true);
   const posixScript = readFileSync(posix.env.GIT_ASKPASS!, 'utf8');
   assert.equal(posixScript.includes(TOKEN), false, 'token must never be embedded on disk');

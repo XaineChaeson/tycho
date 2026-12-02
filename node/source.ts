@@ -84,9 +84,27 @@ export function fetchTransportOf(url: string, githubEnv?: Record<string, string>
   return overHttps === null ? { url } : { url: overHttps, env: githubEnv };
 }
 
+// The arguments one git command that reaches the network with the host's GitHub credential of
+// this round is run with, ahead of its own: the machine's own credential helpers are emptied out
+// first (`credential.helper=`), so nothing configured below — a system, global or URL-specific
+// helper, or a manager that would *keep* what it is given — is asked for the owner's token or
+// able to store it (GitHub's own credential manager does exactly that), and the credential comes
+// from the one-time askpass of this round and from nowhere else.
+//
+// A command that is not given that credential gets none of this either: clearing a helper of the
+// machine's for a local command would be a change with nothing behind it, and the machine's own
+// git configuration is the machine's.
+export const githubCredentialArgs = (fetch: Pick<FetchTransport, 'env'>): string[] =>
+  fetch.env === undefined ? [] : ['-c', 'credential.helper='];
+
 // One git command of the preparation, its answers appended to the round's repo.log. Nothing
 // of it is piped, and no answer of git's is read here: the exit code is the whole question,
 // and the reason a reader wants is in the log beside the round.
+//
+// `extraEnv` is the host's one-time GitHub credential, and only a command that reaches the
+// network with it is given that: a `checkout`, a `config` or a `remote remove` is this machine's
+// own business, and a credential handed to one of those is inherited by whatever hook or helper
+// git starts for it.
 function gitIn(dir: string, args: string[], log: string, extraEnv?: Record<string, string>): boolean {
   const out = openSync(log, 'a');
   const err = openSync(log, 'a');
@@ -285,7 +303,10 @@ function acquireMirrorLock(lockPath: string): boolean {
 
 // Best-effort bare mirror creation/update. Returns the mirror path when healthy, or null so the
 // caller falls back silently to a direct `git clone` without polluting failure diagnostics.
-function ensureMirror(url: string, mirrorDir: string, log: string, extraEnv?: Record<string, string>): string | null {
+// Both of its commands reach the network, so both are run with the round's transport: when the
+// host holds a GitHub token for it, that is its one-time askpass and no credential helper of the
+// machine's (githubCredentialArgs).
+function ensureMirror(fetch: FetchTransport, mirrorDir: string, log: string): string | null {
   let locked = false;
   const lockPath = `${mirrorDir}.lock`;
   try {
@@ -295,7 +316,7 @@ function ensureMirror(url: string, mirrorDir: string, log: string, extraEnv?: Re
     if (!existsSync(mirrorDir)) {
       const tmp = `${mirrorDir}.tmp.${process.pid}`;
       rmSync(tmp, { recursive: true, force: true });
-      if (!gitClone(['clone', '--mirror', '--quiet', '--', url, tmp], log, extraEnv)) {
+      if (!gitClone([...githubCredentialArgs(fetch), 'clone', '--mirror', '--quiet', '--', fetch.url, tmp], log, fetch.env)) {
         rmSync(tmp, { recursive: true, force: true });
         return null;
       }
@@ -308,7 +329,7 @@ function ensureMirror(url: string, mirrorDir: string, log: string, extraEnv?: Re
       return isHealthyMirror(mirrorDir) ? mirrorDir : null;
     }
     if (!isHealthyMirror(mirrorDir)) return null;
-    if (!gitIn(mirrorDir, ['fetch', '--quiet', '--prune'], log, extraEnv)) return null;
+    if (!gitIn(mirrorDir, [...githubCredentialArgs(fetch), 'fetch', '--quiet', '--prune'], log, fetch.env)) return null;
     return mirrorDir;
   } catch {
     return null;
@@ -334,15 +355,15 @@ function cloneWithMirror(
   // The mirror is a copy of the address as this round reaches it, and is cached under that
   // address: its own `origin` is what a later round's `fetch` asks, so a mirror made over one
   // transport is never refreshed over another one that its login does not answer for.
-  const mirror = ensureMirror(fetch.url, mirrorDirOf(box, fetch.url), log, fetch.env);
+  const mirror = ensureMirror(fetch, mirrorDirOf(box, fetch.url), log);
   if (mirror !== null) {
-    if (gitClone([...baseArgs, '--reference-if-able', mirror, '--dissociate', '--', fetch.url, dest], log, fetch.env)) {
+    if (gitClone([...githubCredentialArgs(fetch), ...baseArgs, '--reference-if-able', mirror, '--dissociate', '--', fetch.url, dest], log, fetch.env)) {
       return { ok: true };
     }
     rmSync(dest, { recursive: true, force: true });
   }
   const from = wordsAt(log);
-  if (gitClone([...baseArgs, '--', fetch.url, dest], log, fetch.env)) {
+  if (gitClone([...githubCredentialArgs(fetch), ...baseArgs, '--', fetch.url, dest], log, fetch.env)) {
     return { ok: true };
   }
   rmSync(dest, { recursive: true, force: true });
@@ -367,9 +388,10 @@ function keptRepo(box: RunBox, source: Extract<SnapshotSource, { kind: 'repo' }>
       return CLONE_FAILED(source.url, cloned.said);
     }
     // A commit needs an identity, and the machine may have none. This clone belongs to the
-    // Worker, so one is set here only where there is nothing to inherit.
-    if (!gitIn(incoming, ['config', 'user.email'], log, fetch.env)) gitIn(incoming, ['config', 'user.email', 'tycho@localhost'], log, fetch.env);
-    if (!gitIn(incoming, ['config', 'user.name'], log, fetch.env)) gitIn(incoming, ['config', 'user.name', 'tycho'], log, fetch.env);
+    // Worker, so one is set here only where there is nothing to inherit — locally, with no
+    // credential of the host's anywhere near it.
+    if (!gitIn(incoming, ['config', 'user.email'], log)) gitIn(incoming, ['config', 'user.email', 'tycho@localhost'], log);
+    if (!gitIn(incoming, ['config', 'user.name'], log)) gitIn(incoming, ['config', 'user.name', 'tycho'], log);
     // The move is the publication: a directory that is already there is a refusal, not this
     // tree moved inside it.
     try {
@@ -400,7 +422,10 @@ function ownCheckout(box: RunBox, source: Extract<SnapshotSource, { kind: 'repo'
   }
   if (source.commit !== undefined) {
     const checkoutFrom = wordsAt(log);
-    if (!gitIn(own, ['checkout', '--quiet', '--detach', source.commit], log, fetch.env)) {
+    // A local detach, with no credential of the host's: whatever this clone's own configuration
+    // starts for it (a `post-checkout` hook, if the machine configures one) is not handed a way
+    // to reach github.com as the owner.
+    if (!gitIn(own, ['checkout', '--quiet', '--detach', source.commit], log)) {
       const said = gitWords(log, checkoutFrom);
       rmSync(own, { recursive: true, force: true });
       return CHECKOUT_FAILED(source.commit, said);
@@ -409,8 +434,8 @@ function ownCheckout(box: RunBox, source: Extract<SnapshotSource, { kind: 'repo'
   // A read-only round is not given a remote: what it can reach with the machine's own git
   // login is not what its read-only way holds it to, so there is nothing to push to. The
   // branch the clone carried is dropped for the same reason; the clone's own HEAD is the code.
-  gitIn(own, ['remote', 'remove', 'origin'], log, fetch.env);
-  gitIn(own, ['branch', '-D', branchOf(box)], log, fetch.env);
+  gitIn(own, ['remote', 'remove', 'origin'], log);
+  gitIn(own, ['branch', '-D', branchOf(box)], log);
   return { dir: own };
 }
 

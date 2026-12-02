@@ -8,8 +8,13 @@
 //     line or git's own words: it travels in the environment the fetch runs in, by way of a
 //     helper whose file holds no secret and is gone with the round;
 //   - a read-only round is given it for its code and nothing else: the Worker is started with no
-//     environment naming it and with the helper already destroyed, while a writable round keeps
-//     what it always had (a Worker's own git and `gh`);
+//     environment naming it — neither the machine's own nor the host's panel can pass one on —
+//     and with the helper already destroyed, while a writable round keeps what it always had;
+//   - the credential goes to the commands that reach the network and to no others: a local
+//     `checkout`, `config` or `remote remove` is this machine's own business, and a hook git
+//     starts for one of those inherits the environment it was run with;
+//   - the handover this process was started with — which carries the token — is out of its own
+//     environment before anything is started from here;
 //   - an address that is not github.com's keeps the transport it had, token or no token.
 //
 // The rewrite a real machine performs over the network is exercised offline: git's own
@@ -18,15 +23,18 @@
 //   - an SSH address would match no rewrite and would fail here;
 //   - and the address git records as `origin` is the one the program passed, which is what the
 //     `origin` assertion reads.
+// (tests/node-github-http-auth.test.ts takes the same transport to a server that really asks for
+// the credential, which is where "the machine's own helper is never called" is checked.)
 import './guard.ts';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
+import { HANDOVER_ENV } from '../node/client.ts';
 import { scratchOf } from '../node/code-check.ts';
-import { readExit } from '../node/runbox.ts';
+import { readExit, type RunBox } from '../node/runbox.ts';
 import { fetchTransportOf } from '../node/source.ts';
 import { githubHttpsUrl, parseGitHubRepo } from '../shared/github-remote.ts';
 import { git, hasGit, repoAsBundle, scratchRepo } from './git-repo.ts';
@@ -37,16 +45,56 @@ const TOKEN = 'ghp_managed_token_never_on_disk_4f21';
 const OWNER = 'tycho-test';
 const NAME = 'private-repo';
 
-// What git's own rewriting is configured through, for the two addresses this program may fetch:
-// the repository's HTTPS address (which the fix uses) is redirected to a bundle of the same
-// repository made here, so the round clones for real without a network.
-function rewriteEnv(bundle: string): Record<string, string> {
+// git's own configuration for one round of this test, in the environment the machine's git reads.
+function gitConfigEnv(pairs: readonly (readonly [string, string])[]): Record<string, string> {
+  const env: Record<string, string> = { GIT_CONFIG_COUNT: String(pairs.length) };
+  pairs.forEach(([key, value], index) => {
+    env[`GIT_CONFIG_KEY_${index}`] = key;
+    env[`GIT_CONFIG_VALUE_${index}`] = value;
+  });
+  return env;
+}
+
+// What sends the address this program fetches to a repository bundle made here: the repository's
+// HTTPS address, which the fix uses, is redirected to the bundle, so the round clones for real
+// without a network.
+const rewriteOf = (bundle: string): [string, string][] =>
+  [[`url.${bundle}.insteadOf`, `https://github.com/${OWNER}/${NAME}.git`]];
+
+// A `post-checkout` hook the machine has configured (`core.hooksPath`), which writes down what
+// every checkout it runs for was given. A hook inherits the environment of the git command that
+// started it, so this is what sees a credential handed to a local command — and what sees the
+// handover this watch process was started with, if it is still in its environment when git runs.
+function checkoutHook(t: TestContext): { config: [string, string][]; seen: () => string[] } {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-hooks-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const record = join(dir, 'seen.txt');
+  writeFileSync(
+    join(dir, 'post-checkout'),
+    `#!/bin/sh\nprintf 'askpass=[%s] tycho=[%s] handover=[%s]\\n' "$GIT_ASKPASS" "$TYCHO_GITHUB_TOKEN" "$TYCHO_NODE_HANDOVER" >> "${record.replace(/\\/g, '/')}"\n`,
+  );
+  chmodSync(join(dir, 'post-checkout'), 0o755);
   return {
-    GIT_CONFIG_COUNT: '1',
-    GIT_CONFIG_KEY_0: `url.${bundle}.insteadOf`,
-    GIT_CONFIG_VALUE_0: `https://github.com/${OWNER}/${NAME}.git`,
+    config: [['core.hooksPath', dir]],
+    seen: () => (existsSync(record) ? readFileSync(record, 'utf8').split('\n').filter((line) => line.trim() !== '') : []),
   };
 }
+
+// The four names a GitHub credential of the host's travels in: a read-only round's Worker is given
+// none of them, whichever entry — the machine's own environment or the host's panel — carried one.
+const GITHUB_KEYS = ['GH_TOKEN', 'GITHUB_TOKEN', 'TYCHO_GITHUB_TOKEN', 'GIT_ASKPASS'] as const;
+
+// Whether one line a checkout hook wrote down says this name was set: an empty value is written
+// `[]`, so what is being asked is whether anything stood between the brackets.
+const wasSet = (line: string, name: 'askpass' | 'tycho' | 'handover'): boolean =>
+  new RegExp(`${name}=\\[(?!\\])`).test(line);
+
+// The helper this round's token would answer with, as the watch made it (node/watch.ts
+// prepareGitHubEnv): a path of the round's own, which is how a hook line is read for "this is the
+// credential the host delivered" rather than one the machine's own environment carried — the
+// latter is the machine's, and tycho neither controls nor promises anything about it.
+const helperOf = (box: RunBox): string =>
+  join(scratchOf(box), process.platform === 'win32' ? 'git-askpass.cmd' : 'git-askpass.sh');
 
 // A repository bundle of this test's own, and the address the source names: `git@github.com:...`,
 // the form that made a private clone fail on an SSH host key before the token was ever used.
@@ -103,10 +151,11 @@ test('可写轮：github.com 的 SSH 地址经无密钥 HTTPS 取代码，origin
   const outside = outsideDir(t, 'write');
   const envFile = join(outside, 'env.json');
   const probeFile = join(outside, 'probe.json');
+  const hook = checkoutHook(t);
   const box = withSource(t, m, 't1', run.r1, { kind: 'repo', url, binding_key: 's-gh' });
 
   const code = await m.start('t1', run.r1, 1, {
-    env: { ...rewriteEnv(bundle), TYCHO_FAKE_ENV_FILE: envFile, TYCHO_FAKE_PROBE_DIR: scratchOf(box), TYCHO_FAKE_PROBE_FILE: probeFile },
+    env: { ...gitConfigEnv([...rewriteOf(bundle), ...hook.config]), TYCHO_FAKE_ENV_FILE: envFile, TYCHO_FAKE_PROBE_DIR: scratchOf(box), TYCHO_FAKE_PROBE_FILE: probeFile },
     handover: { githubToken: TOKEN },
   });
   assert.equal(code, 0, readFileSync(join(box.runDir, 'watch.log'), 'utf8'));
@@ -131,16 +180,46 @@ test('可写轮：github.com 的 SSH 地址经无密钥 HTTPS 取代码，origin
   // no secret of its own, and what it would answer with is in the environment the Worker was
   // given (tests/github-integration.test.ts checks that file's own text).
   const probe = JSON.parse(readFileSync(probeFile, 'utf8')) as { names: string[] | null };
-  const helper = join(scratchOf(box), process.platform === 'win32' ? 'git-askpass.cmd' : 'git-askpass.sh');
+  const helper = helperOf(box);
   assert.equal(seen.GIT_ASKPASS, helper);
   assert.ok(probe.names?.some((name) => name.startsWith('git-askpass')), `Worker 跑的时候 askpass 还在：${JSON.stringify(probe.names)}`);
+
+  // The hook is the control for the read-only round below: the command that really does fetch
+  // over the host's token hands its environment on to what it starts — the token and the path of
+  // the helper that answers with it are both there — while the round's own handover, which
+  // carries the token, is not part of it.
+  const lines = hook.seen();
+  assert.ok(lines.some((line) => line.includes(TOKEN) && line.includes(helper)), `克隆那次 checkout 的环境里应当有这次交付的凭据：${JSON.stringify(lines)}`);
+  assert.equal(lines.some((line) => wasSet(line, 'handover')), false, `git 不该看到交接载荷：${JSON.stringify(lines)}`);
 
   // The token is nowhere the round left behind, and git's own words never carry it.
   assert.equal(everyFile(m.dataDir).includes(TOKEN), false, '这一轮在盘上留下的任何文件里都没有令牌');
   assert.equal(readFileSync(join(box.runDir, 'repo.log'), 'utf8').includes(TOKEN), false);
 });
 
-test('只读轮：令牌只用于取代码，Worker 起来之前 askpass 已销毁，环境里绝不出现它', { skip: noGit }, async (t) => {
+test('可写轮没有托管 Token 时：环境里那四个键照旧是主机给的值，一个都不剥', { skip: noGit }, async (t) => {
+  const m = machine(t);
+  const repo = scratchRepo(t);
+  const url = sourceUrl(t, repo.dir);
+  const outside = outsideDir(t, 'write-panel');
+  const envFile = join(outside, 'env.json');
+  const box = withSource(t, m, 't4', run.r4, { kind: 'repo', url, binding_key: 's-panel' });
+
+  const code = await m.start('t4', run.r4, 1, {
+    // The machine's own environment, and the panel the host sent: a writable round is given both.
+    env: { GH_TOKEN: 'inherited-gh', GITHUB_TOKEN: 'inherited-github', TYCHO_GITHUB_TOKEN: 'inherited-tycho', GIT_ASKPASS: 'inherited-askpass', TYCHO_FAKE_ENV_FILE: envFile },
+    handover: { env: { GH_TOKEN: 'panel-gh', GITHUB_TOKEN: 'panel-github', TYCHO_GITHUB_TOKEN: 'panel-tycho', GIT_ASKPASS: 'panel-askpass' } },
+  });
+  assert.equal(code, 0, readFileSync(join(box.runDir, 'watch.log'), 'utf8'));
+  const seen = JSON.parse(readFileSync(envFile, 'utf8')) as Record<string, string>;
+  assert.deepEqual(
+    Object.fromEntries(GITHUB_KEYS.map((name) => [name, seen[name]])),
+    { GH_TOKEN: 'panel-gh', GITHUB_TOKEN: 'panel-github', TYCHO_GITHUB_TOKEN: 'panel-tycho', GIT_ASKPASS: 'panel-askpass' },
+    '可写轮一个都不剥：面板盖住继承来的那一份',
+  );
+});
+
+test('只读轮：令牌只用于取代码，Worker 起来之前 askpass 已销毁，环境里四个键一条入口都进不来', { skip: noGit }, async (t) => {
   const m = machine(t);
   const repo = scratchRepo(t);
   const head = repo.commit('second.txt', '被审的提交');
@@ -148,11 +227,22 @@ test('只读轮：令牌只用于取代码，Worker 起来之前 askpass 已销�
   const outside = outsideDir(t, 'read');
   const envFile = join(outside, 'env.json');
   const probeFile = join(outside, 'probe.json');
+  const hook = checkoutHook(t);
   const box = withSource(t, m, 't2', run.r2, { kind: 'repo', url, commit: head, binding_key: 's-gh' }, 'read');
 
   const code = await m.start('t2', run.r2, 1, {
-    env: { ...rewriteEnv(bundle), TYCHO_FAKE_ENV_FILE: envFile, TYCHO_FAKE_PROBE_DIR: scratchOf(box), TYCHO_FAKE_PROBE_FILE: probeFile },
-    handover: { githubToken: TOKEN },
+    env: {
+      ...gitConfigEnv([...rewriteOf(bundle), ...hook.config]),
+      // Both entries a GitHub credential could come from, with values of their own: a read-only
+      // round is given neither, on top of the host's token having been destroyed before the
+      // Worker was started.
+      GH_TOKEN: 'inherited-gh', GITHUB_TOKEN: 'inherited-github', TYCHO_GITHUB_TOKEN: 'inherited-tycho', GIT_ASKPASS: 'inherited-askpass',
+      TYCHO_FAKE_ENV_FILE: envFile, TYCHO_FAKE_PROBE_DIR: scratchOf(box), TYCHO_FAKE_PROBE_FILE: probeFile,
+    },
+    handover: {
+      githubToken: TOKEN,
+      env: { GH_TOKEN: 'panel-gh', GITHUB_TOKEN: 'panel-github', TYCHO_GITHUB_TOKEN: 'panel-tycho', GIT_ASKPASS: 'panel-askpass' },
+    },
   });
   assert.equal(code, 0, readFileSync(join(box.runDir, 'watch.log'), 'utf8'));
   assert.equal(readExit(box), 0);
@@ -164,19 +254,28 @@ test('只读轮：令牌只用于取代码，Worker 起来之前 askpass 已销�
   const made = git(['-C', join(box.runDir, 'repo'), 'rev-parse', 'HEAD']);
   assert.notEqual(made.code, 0, '只读轮的检出核对完就删');
 
-  // Nothing of the host's credential reaches the Worker: neither the token nor the path of the
-  // helper that would have answered for it. (Read against what the host delivered rather than
-  // "absent": a machine's own environment is the machine's and this program does not police it —
-  // what it must never do is hand on what the host gave it.)
+  // Nothing of the host's credential, and nothing either entry carried: all four are gone.
   const seen = JSON.parse(readFileSync(envFile, 'utf8')) as Record<string, string>;
-  for (const name of ['GH_TOKEN', 'GITHUB_TOKEN', 'TYCHO_GITHUB_TOKEN']) {
-    assert.notEqual(seen[name], TOKEN, `${name} 绝不进只读 Worker 的环境`);
-  }
-  const helper = join(scratchOf(box), process.platform === 'win32' ? 'git-askpass.cmd' : 'git-askpass.sh');
-  assert.notEqual(seen.GIT_ASKPASS, helper, 'GIT_ASKPASS 不指向这一轮的 askpass');
+  assert.deepEqual(
+    Object.fromEntries(GITHUB_KEYS.map((name) => [name, seen[name]])),
+    { GH_TOKEN: undefined, GITHUB_TOKEN: undefined, TYCHO_GITHUB_TOKEN: undefined, GIT_ASKPASS: undefined },
+    '只读 Worker 的环境里四个键都不在',
+  );
+  assert.equal(seen[HANDOVER_ENV], undefined, '交接变量不进 Worker 的环境');
+
   // And the helper file is already gone when the Worker starts.
   const probe = JSON.parse(readFileSync(probeFile, 'utf8')) as { names: string[] | null };
   assert.equal(probe.names?.some((name) => name.startsWith('git-askpass')) ?? false, false, `Worker 起来时 askpass 应当已经销毁：${JSON.stringify(probe.names)}`);
+
+  // The local detach of this round's own checkout — the one command of it that is not the fetch —
+  // is run with none of the credential the host delivered, so the hook it starts is given none of
+  // it either. (The `inherited-*` values above are this machine's own environment: they are the
+  // machine's, and what must never be handed on here is what the host gave the round.)
+  const lines = hook.seen();
+  assert.ok(lines.length > 0, `这一轮应当跑过一次 checkout，hook 才有得记：${JSON.stringify(lines)}`);
+  const helper = helperOf(box);
+  assert.equal(lines.some((line) => line.includes(TOKEN) || line.includes(helper)), false, `本地 checkout 不该拿到这次交付的凭据：${JSON.stringify(lines)}`);
+  assert.equal(lines.some((line) => wasSet(line, 'handover')), false, `git 不该看到交接载荷：${JSON.stringify(lines)}`);
 
   assert.equal(everyFile(m.dataDir).includes(TOKEN), false, '这一轮在盘上留下的任何文件里都没有令牌');
   assert.equal(readFileSync(join(box.runDir, 'repo.log'), 'utf8').includes(TOKEN), false);
