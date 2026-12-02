@@ -2411,6 +2411,7 @@ export function createHttp(options: HttpOptions) {
     //   Mixed-identity pools (`identityMixed: true`), unlabeled logins with `resets_at: null`, wallet-only balances,
     //   or differing reset timestamps stay strictly separate.
     const isScoped = (row: T): boolean => row.machine !== null || row.isPool === true;
+    const routeOfRow = (row: T): string => (row.route ?? ledger.loginState(row.login_id).identity.routeLabel)?.trim().toLowerCase() ?? '';
     const explicitKey = (row: T): string | undefined => {
       if (row.identityMixed) return undefined;
       const identity = ledger.loginState(row.login_id).identity;
@@ -2419,29 +2420,29 @@ export function createHttp(options: HttpOptions) {
       if (typeof identity.quotaOwner === 'string' && identity.quotaOwner !== '') {
         return JSON.stringify([row.executor, 'owner', identity.quotaOwner]);
       }
-      const route = (row.route ?? identity.routeLabel)?.trim().toLowerCase() ?? '';
+      const route = routeOfRow(row);
       const label = identity.accountLabel?.trim().toLowerCase();
       if (label) {
         return JSON.stringify([row.executor, 'label', label, route]);
       }
-      if (isScoped(row) && route) {
-        return JSON.stringify([row.executor, 'route', route]);
-      }
       return undefined;
     };
     const personal = new Set(rows.filter(isScoped).map(explicitKey));
-    const explicitGroups = new Map<string, { rows: T[]; isExplicit: boolean; plans: Set<string>; fps: Set<string> }>();
+    const explicitGroups = new Map<string, { rows: T[]; isExplicit: boolean; plans: Set<string>; fps: Set<string>; routes: Set<string> }>();
+    const routeOnlyScoped: T[] = [];
     const unlabeledMachines: T[] = [];
     const order: string[] = [];
 
     const registerRow = (groupKey: string, row: T, isExplicit: boolean) => {
       let bucket = explicitGroups.get(groupKey);
       if (!bucket) {
-        bucket = { rows: [], isExplicit, plans: new Set(), fps: new Set() };
+        bucket = { rows: [], isExplicit, plans: new Set(), fps: new Set(), routes: new Set() };
         explicitGroups.set(groupKey, bucket);
         order.push(groupKey);
       }
       bucket.rows.push(row);
+      const route = routeOfRow(row);
+      if (route) bucket.routes.add(`${row.executor.toLowerCase()}::${route}`);
       const fp = quotaCycleFingerprint(row, now);
       if (fp) {
         bucket.fps.add(fp.key);
@@ -2459,8 +2460,39 @@ export function createHttp(options: HttpOptions) {
         registerRow(key, row, true);
       } else if (!isScoped(row) || row.identityMixed) {
         registerRow(row.login_id, row, false);
+      } else if (routeOfRow(row)) {
+        routeOnlyScoped.push(row);
       } else {
         unlabeledMachines.push(row);
+      }
+    }
+
+    // Pass 2A (unique-route bridge for keyless/partial-quotaOwner gateway logins such as dsh):
+    // If a scoped login carries an explicit route (e.g. `lan-gw`) without a quotaOwner/accountLabel,
+    // bridge it into the uniquely matching explicit (executor, route) group; if 2+ distinct explicit
+    // owners share that route (ambiguous), fail closed; if 0 explicit owners exist, group route peers together.
+    const routeOnlyByKey = new Map<string, string>();
+    for (const row of routeOnlyScoped) {
+      const routeKey = `${row.executor.toLowerCase()}::${routeOfRow(row)}`;
+      const matchingExplicit: string[] = [];
+      for (const [key, bucket] of explicitGroups) {
+        if (!bucket.isExplicit) continue;
+        if (bucket.routes.has(routeKey)) matchingExplicit.push(key);
+      }
+      if (matchingExplicit.length === 1) {
+        registerRow(matchingExplicit[0]!, row, true);
+        continue;
+      }
+      if (matchingExplicit.length > 1) {
+        registerRow(row.login_id, row, false);
+        continue;
+      }
+      const existingKey = routeOnlyByKey.get(routeKey);
+      if (existingKey) {
+        registerRow(existingKey, row, false);
+      } else {
+        routeOnlyByKey.set(routeKey, row.login_id);
+        registerRow(row.login_id, row, false);
       }
     }
 

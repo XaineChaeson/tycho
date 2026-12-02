@@ -487,8 +487,10 @@ test('Backend Account ⊥ Machine/Pool decoupling: /api/quota deduplicates acros
   const mlDshOff = f.ledger.getMachineLogin(permB.id, 'dsh')!;
   f.ledger.noteIdentity(mlGem.id, { accountLabel: 'user@g***.com', planLabel: 'Google AI Ultra', quotaOwner: gemOwner });
   f.ledger.noteUsage(mlGem.id, [{ window: 'seven_day', used: 0.2, resetsAt: future7d }], null);
-  f.ledger.noteIdentity(mlDshLan.id, { routeLabel: 'lan-gw' });
-  f.ledger.noteIdentity(mlDshOff.id, { routeLabel: 'deepseek-official' });
+  // Mirror real production behavior: permanent machine's dsh reports quotaOwner + routeLabel,
+  // while compute pool pods report routeLabel (`lan-gw`) without quotaOwner -> MUST still bridge into ONE group!
+  f.ledger.noteIdentity(mlDshLan.id, { routeLabel: 'lan-gw', quotaOwner: ownerOf('lan-gw-key-1') });
+  f.ledger.noteIdentity(mlDshOff.id, { routeLabel: 'deepseek-official', quotaOwner: ownerOf('official-key-1') });
 
   // 2. Two signed-in Compute Pools running the SAME Codex, Gemini, and DSH (lan-gw), PLUS one unsigned pool.
   const { token: tokCluster } = f.ledger.nodePools.createPool({ id: 'cluster', name: '研究集群算力池', max_nodes: null, trust_local_executors: ['codex', 'gemini', 'dsh'] }, USER);
