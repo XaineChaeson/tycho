@@ -146,6 +146,7 @@ fatal: 远端起不来`;
 test('桥接启动失败：真实执行开启 shell 跟踪的 profile，失败日志仍然脱敏', async (t) => {
   const bash = posixBash();
   if (bash === null) return t.skip('没有可用的 bash');
+  let bashStartupFailed = false;
   const { code, error, reasons } = await startBridged(t, {
     source: { kind: 'repo', url: 'git@github.com:acme/private-repo.git' },
     access: 'write',
@@ -162,17 +163,27 @@ test('桥接启动失败：真实执行开启 shell 跟踪的 profile，失败�
       ].join('\n'));
       const launchFile = join(home, 'launch.sh');
       writeFileSync(launchFile, `HOME=${shQuote(home)}\n${script}`);
-      const run = spawnSync(bash, [launchFile], {
+      const runDir = join(remoteDir, 'tasks/t9/runs/r9');
+      const execute = () => spawnSync(bash, [launchFile], {
         env: { ...process.env, HOME: home, PATH: [dirname(bash), process.env.PATH ?? ''].join(delimiter) },
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         timeout: 30_000,
       });
+      // Git for Windows can fail initializing MSYS before Bash reads any of the script.
+      const didNotStart = (run: ReturnType<typeof execute>) => process.platform === 'win32'
+        && run.stderr?.includes('fatal error - add_item')
+        && !existsSync(runDir);
+      let run = execute();
+      if (didNotStart(run)) run = execute();
       assert.ifError(run.error);
+      if (didNotStart(run)) {
+        bashStartupFailed = true;
+        return { code: 1, stdout: run.stdout, stderr: run.stderr };
+      }
       assert.equal(run.status, 2, run.stderr.toString());
       assert.match(run.stderr.toString(), /\+ set \+x \+v/);
       assert.equal(run.stderr.includes(TOKEN), false, 'shell 跟踪没有打印出令牌');
-      const runDir = join(remoteDir, 'tasks/t9/runs/r9');
       const log = readFileSync(join(runDir, 'repo.log'), 'utf8');
       assert.match(log, /simulated clone failure for \[已隐去的凭据\]/);
       assert.equal(log.includes(TOKEN), false);
@@ -181,6 +192,7 @@ test('桥接启动失败：真实执行开启 shell 跟踪的 profile，失败�
       return { code: run.status, stdout: run.stdout, stderr: run.stderr };
     },
   });
+  if (bashStartupFailed) return t.skip('Git for Windows 的 MSYS 初始化失败，未执行到启动脚本');
   assert.equal(code, 2);
   assert.match(error ?? '', /远端克隆仓库失败/);
   assert.deepEqual(reasons, [error]);
