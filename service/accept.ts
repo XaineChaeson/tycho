@@ -6,7 +6,7 @@
 // is said, not waited for, and does not hold the acceptance up.
 //
 // A review registers the reviewed round's artifacts earlier, through the same channel
-// (docs/design/roles-and-tiers.md §4 ①). Taking a round's artifacts over is one act whose
+// (docs/design/roles-and-tiers.md). Taking a round's artifacts over is one act whose
 // commit point is the ledger's registration: they land in a directory of their own, are
 // checked there (every name a disk keeps as written), are moved in one rename to the
 // directory the new registration's id names (releases/<run>/<id>/), and only then is the

@@ -48,7 +48,7 @@ function world(t: TestContext, hosts = ['h1']) {
   // An account: it may run on any machine the project allows, which the owner narrows on
   // the project (docs/design/accounts-machines-decoupled.md).
   const account = (fields: Partial<Account> = {}): Account => ({
-    id: 't1', name: 't1', executor: 'claude', tiers: { execute: claudeTier('/tiers/execute.json') }, ...fields,
+    id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') }, ...fields,
   });
   const owner = {
     sets: ({ machines: allowed, ...fields }: Partial<Account> & { machines?: string[] }): void => {
@@ -87,7 +87,7 @@ function world(t: TestContext, hosts = ['h1']) {
     f, a: sites[A], b: sites[B], logs, owner, runner, dispatcher, runsOf,
     queued(): TaskRow {
       const task = f.ledger.createTask(
-        { projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', loginId: 't1', roleId: 'implement' },
+        { projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', loginId: 't1' },
         OWNER,
       );
       f.ledger.queueTask(task.id, OWNER);
@@ -135,7 +135,7 @@ test('a machine taken out of the project while it is being probed gets no Run: t
 test('a account whose settings change while a machine is being probed is not dispatched under the old ones', async (t) => {
   const w = world(t);
   const task = w.queued();
-  await w.midway(w.a, 'read', () => w.owner.sets({ tiers: { execute: claudeTier('/tiers/new.json') } }), () => w.dispatcher.tick());
+  await w.midway(w.a, 'read', () => w.owner.sets({ tiers: { standard: claudeTier('/tiers/new.json') } }), () => w.dispatcher.tick());
   assert.deepEqual(w.runsOf(task), [], '快照是按旧的档位文件准备的');
   assert.equal(w.f.task(task.id).state, 'queued');
   const run = await w.started(task);
@@ -176,7 +176,7 @@ test('the ledger creates a Run only from current account and machine configurati
   refused({ login: w.f.ledger.getMachineLogin('h2', 'claude')! }, /机器 h1 不在这份登录或项目的允许范围内/);
   const run = w.f.ledger.createRun(w.queued().id, fields, OWNER);
   assert.deepEqual(w.snapshotOf(run).login, {
-    executor: 'claude', machine: null, tiers: { execute: claudeTier('/tiers/execute.json') },
+    executor: 'claude', machine: null, tiers: { standard: claudeTier('/tiers/execute.json') },
     permission_mode: null, timeout_ms: null, max_runs: null,
   });
   assert.deepEqual(w.snapshotOf(run).machine, { host: 'h1', node_id: `${A}#h1` });
@@ -209,7 +209,7 @@ test('a machine taken out of the account during the upload is sent no start: the
 test('settings changed during the upload withhold the start too: the Run was prepared under what the owner has replaced', async (t) => {
   const w = world(t);
   const task = w.queued();
-  await w.midway(w.a, 'upload', () => w.owner.sets({ tiers: { execute: claudeTier('/tiers/new.json') } }), () => w.dispatcher.tick());
+  await w.midway(w.a, 'upload', () => w.owner.sets({ tiers: { standard: claudeTier('/tiers/new.json') } }), () => w.dispatcher.tick());
   const [run] = w.runsOf(task);
   assert.equal(w.a.called('start.sh'), 0);
   assert.equal(w.lostBasis(run!), 'removed');
@@ -231,7 +231,7 @@ test('a Run whose first machine takes no upload is not moved to a machine of a a
   w.a.uploadFails.add('h1');
   const task = w.queued();
   // The upload that h1 is about to fail is on its way when the owner changes the account.
-  await w.midway(w.a, 'upload', () => w.owner.sets({ tiers: { execute: claudeTier('/tiers/new.json') } }), () => w.dispatcher.tick());
+  await w.midway(w.a, 'upload', () => w.owner.sets({ tiers: { standard: claudeTier('/tiers/new.json') } }), () => w.dispatcher.tick());
   const [run] = w.runsOf(task);
   assert.equal(w.a.called('upload', run!.id, 'h2'), 0, '找到的 h2 属于改过以后的目标');
   assert.equal(w.a.called('start.sh'), 0);
@@ -320,7 +320,7 @@ test('the output of an ended Run is read only where it ran: once another client 
 test('account settings that say nothing about where a Run is leave it alone while it runs', async (t) => {
   const w = world(t, ['h1', 'h2']);
   const run = await w.started(w.queued());
-  w.owner.sets({ tiers: { execute: claudeTier('/tiers/new.json') }, machines: ['h2', 'h1'], timeoutMs: 60_000 });
+  w.owner.sets({ tiers: { standard: claudeTier('/tiers/new.json') }, machines: ['h2', 'h1'], timeoutMs: 60_000 });
   assert.equal(await w.runner.verify(run), 'running');
   assert.equal(w.f.run(run.id).state, 'running');
   assert.equal(w.a.called('state.sh', run.id, 'h1'), 1);

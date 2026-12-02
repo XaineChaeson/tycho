@@ -29,9 +29,9 @@ import { DONE, fixture, RUN_LIMIT_MS, USER } from './helpers.ts';
 
 const EXECUTORS = { claude: claudeAdapter, codex: codexAdapter, dsh: dshAdapter };
 const TIER = '{\n  "model": "m",\n  "claudeMdExcludes": ["/owner/own.md"]\n}';
-const CLAUDE: Account = { id: 'a', name: 'a', executor: 'claude', tiers: { execute: { kind: 'content', text: TIER } } };
-const CODEX: Account = { id: 'a', name: 'a', executor: 'codex', tiers: { execute: { kind: 'content', text: 'model=m' } } };
-const DSH: Account = { id: 'a', name: 'a', executor: 'dsh', tiers: { execute: { kind: 'content', text: '- id: agent-default-model\n  config:\n    model: m\n' } } };
+const CLAUDE: Account = { id: 'a', name: 'a', executor: 'claude', tiers: { standard: { kind: 'content', text: TIER } } };
+const CODEX: Account = { id: 'a', name: 'a', executor: 'codex', tiers: { standard: { kind: 'content', text: 'model=m' } } };
+const DSH: Account = { id: 'a', name: 'a', executor: 'dsh', tiers: { standard: { kind: 'content', text: '- id: agent-default-model\n  config:\n    model: m\n' } } };
 const GATE = { kind: 'gate', files: [], listing: '' } as unknown as KnowledgeTaskMaterial;
 
 const reportOf = (executor: string, version: string | null, config?: ReportedStatus['config']): ReportedStatus =>
@@ -45,20 +45,20 @@ const projected = (projection?: NodeEntryReport['executors'][number]['projection
 test('fixed knowledge never blocks dispatch on external entry projection while externalEntryOf reports projection accurately', () => {
   const cli = reportOf('codex', 'codex-cli 0.167.1', [{ kind: 'mcp', names: [] }]);
   const decide = (report: NodeEntryReport | null, enabled = false) =>
-    fixedKnowledgeInput(CODEX, 'execute', EXECUTORS, cli, report, enabled);
+    fixedKnowledgeInput(CODEX, 'standard', EXECUTORS, cli, report, enabled);
   assert.equal(externalEntryOf('codex', projected({ state: 'present', revisions: ['k@2'] })).state, 'present');
   for (const report of [null, projected(), projected({ state: 'present', revisions: ['k@2'] }), projected({ state: 'unknown', why: 'permission' }), projected({ state: 'absent' })]) {
     assert.deepEqual(decide(report, true), { ok: true, require_absence: false });
     assert.deepEqual(decide(report, false), { ok: true, require_absence: false });
   }
   const claude = reportOf('claude', '2.1.303 (Claude Code)');
-  assert.deepEqual(fixedKnowledgeInput(CLAUDE, 'execute', EXECUTORS, claude, null, true), { ok: true, require_absence: false });
+  assert.deepEqual(fixedKnowledgeInput(CLAUDE, 'standard', EXECUTORS, claude, null, true), { ok: true, require_absence: false });
 });
 
 // `report`: what the machine the round goes to reported of the executor, null when it said nothing.
 function snapshotOf(t: Parameters<typeof fixture>[0], login: Account, report: ReportedStatus | null = null, independent = false) {
   const f = fixture(t);
-  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g' }, USER);
   return prepareSnapshot(task, login, EXECUTORS, { timeoutMs: RUN_LIMIT_MS, executorReport: report, ...(independent ? { knowledgeTask: GATE } : {}) });
 }
 
@@ -174,20 +174,19 @@ test('机器报告的配置清单照实记进快照，带问到的时间；没�
   assert.ok('unknown' in mcp && /起起来/.test(mcp.unknown));
 });
 
-test('审阅任务：只读权限生效，不注入隐藏记忆覆盖', (t) => {
+test('复核任务沿用运行工具的原生权限与记忆', (t) => {
   const f = fixture(t);
   const { task, run } = f.runningRun();
   f.ledger.settleRun(run.id, 0, DONE as never);
   const registration = f.ledger.registerArtifacts(run.id, []);
   const review = f.ledger.createTask({
-    projectId: f.projectId, title: '审', goal: '审', acceptance: '结论', roleId: 'review',
-    reviewOf: { taskId: task.id, runId: run.id, revision: f.task(task.id).revision, registration },
+    projectId: f.projectId, title: '审', goal: '审', acceptance: '结论', reviewOf: { taskId: task.id, runId: run.id, revision: f.task(task.id).revision, registration },
   }, USER);
-  const reviewer: Account = { ...CLAUDE, tiers: { ...CLAUDE.tiers, decide: { kind: 'content', text: '{"model":"m"}' } } };
+  const reviewer: Account = { ...CLAUDE, tiers: { ...CLAUDE.tiers, light: { kind: 'content', text: '{"model":"m"}' } } };
   const snapshot = prepareSnapshot(review, reviewer, EXECUTORS, {
-    timeoutMs: RUN_LIMIT_MS, executorReport: reportOf('claude', '2.1.303 (Claude Code)'), role: f.ledger.getRole('review')!,
+    timeoutMs: RUN_LIMIT_MS, executorReport: reportOf('claude', '2.1.303 (Claude Code)'),
   });
-  assert.equal(snapshot.access?.permission, 'read');
+  assert.equal(Object.hasOwn(snapshot, 'access'), false);
   assert.deepEqual(snapshot.machine_inputs!.memory, { scope: 'shared' });
 });
 

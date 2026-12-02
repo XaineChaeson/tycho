@@ -142,7 +142,6 @@
   "proj.traj.viewTask": "查看任务",
   "proj.traj.noCalls": "没有记录到 Tycho 工具调用。",
   "proj.traj.moreCalls": "更多调用",
-  "proj.graph.actorRolePending": "{role} // 待派发",
   "proj.graph.actorPending": "待派发",
   "proj.graph.elapsedContinuous": "持续",
   "proj.graph.elapsedNeedsAttention": "待介入",

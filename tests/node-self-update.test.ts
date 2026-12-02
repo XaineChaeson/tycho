@@ -50,6 +50,7 @@ function environment(dir: string, prefix: string, dataDir: string): NodeJS.Proce
     HOME: home,
     USERPROFILE: home,
     ...(process.platform === 'win32' ? { APPDATA: join(home, 'AppData', 'Roaming') } : {}),
+    TYCHO_NODE_SUPERVISED: '',
     TYCHO_PREFIX: prefix,
     TYCHO_DATA: dataDir,
     TYCHO_NO_MODIFY_PATH: '1',

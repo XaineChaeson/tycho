@@ -42,7 +42,6 @@ import type {
 
 const AT = '2026-11-09T01:00:00Z';
 const PROJECTS = [{ id: 'p1', name: 'QL' }, { id: 'p2', name: 'tycho' }, { id: 'p3', name: '空项目' }];
-const ROLES = [{ id: 'implement', name: '实现' }, { id: 'analyse', name: '分析' }];
 const EXECUTORS = ['claude', 'codex'];
 
 const revision = (over: Partial<KnowledgeRevision>): KnowledgeRevision => ({
@@ -108,9 +107,9 @@ const IMPACT: Record<string, KnowledgeProposalPage['impact']> = {
   pa: {
     kind: 'forecast',
     dropped: [{ knowledge_id: 'k1', title: '承诺与检查', disposition: 'revise', lines: ['检查一次'] }],
-    combos: [{ project_id: 'p1', project: 'QL', role_id: 'analyse', role: '分析', before: { brief: 2048, files: 0 }, after: { brief: 3072, files: 512 } }],
+    combos: [{ project_id: 'p1', project: 'QL', before: { brief: 2048, files: 0 }, after: { brief: 3072, files: 512 } }],
   },
-  pb: { kind: 'actual', dropped: [], combos: [{ project_id: 'p1', project: 'QL', role_id: 'analyse', role: '分析', before: { brief: 0, files: 0 }, after: { brief: 1024, files: 0 } }] },
+  pb: { kind: 'actual', dropped: [], combos: [{ project_id: 'p1', project: 'QL', before: { brief: 0, files: 0 }, after: { brief: 1024, files: 0 } }] },
 };
 
 const CLIENTS: KnowledgeClient[] = [
@@ -148,7 +147,7 @@ function service(answer: (call: Call, store: Store) => unknown = () => undefined
         awaiting: store.proposals.filter((each) => each.state === 'awaiting_owner').map(summary),
         to_review: store.proposals.filter((each) => each.state === 'published' && each.reviewed_at === null).map(summary),
         proposals: store.proposals.map(summary),
-        entries: store.entries, clients: store.clients, projects: PROJECTS, roles: ROLES, executors: EXECUTORS, legacy: store.legacy, skill_folder: '/data/skills',
+        entries: store.entries, clients: store.clients, projects: PROJECTS, executors: EXECUTORS, legacy: store.legacy, skill_folder: '/data/skills',
       };
     }
     if (call.method === 'GET' && kind === 'proposals') {
@@ -226,7 +225,7 @@ test('what waits for the owner, what took effect unreviewed and every change are
 
   const review = await region('待阅');
   const pb = within(review).getByRole('listitem', { name: '新增 差距分解' });
-  for (const text of ['项目 QL · 分析 · 按需', '证据 1 条（已核实 1）', '执行者回执 · run-7']) expect(pb).toHaveTextContent(text);
+  for (const text of ['项目 QL · 按需', '证据 1 条（已核实 1）', '执行者回执 · run-7']) expect(pb).toHaveTextContent(text);
   const pc = within(review).getByRole('listitem', { name: '新增 跨项目的基准；新增 基准的边界；取代 旧的基准规则' });
   expect(pc).toHaveTextContent('项目 QL、tycho · 按需；项目 QL · 按需');
   expect(within(review).queryByRole('listitem', { name: /承诺与检查/ }), '待审批的还没生效').toBeNull();
@@ -276,9 +275,9 @@ test('entries are grouped by their set of projects, 全局 first, each with its 
   expect(tab('条目')).toHaveAttribute('aria-current', 'page');
   expect(within(library).getAllByRole('region').map((each) => each.getAttribute('aria-label')), '没有条目的项目不占一组').toEqual(['全局', '项目 QL', '项目 QL、tycho']);
   const k1 = within(within(library).getByRole('region', { name: '全局' })).getByRole('button', { name: /承诺与检查/ });
-  for (const text of ['k1@2', '不限职能', '常驻', '已审阅']) expect(k1).toHaveTextContent(text);
+  for (const text of ['k1@2', '常驻', '已审阅']) expect(k1).toHaveTextContent(text);
   const k2 = within(within(library).getByRole('region', { name: '项目 QL' })).getByRole('button', { name: /差距分解/ });
-  for (const text of ['k2@1', '分析', '按需', '未审阅']) expect(k2).toHaveTextContent(text);
+  for (const text of ['k2@1', '按需', '未审阅']) expect(k2).toHaveTextContent(text);
   await user.click(within(within(library).getByRole('region', { name: '项目 QL、tycho' })).getByRole('button', { name: /跨项目的基准/ }));
   const drawer = await screen.findByRole('dialog');
   expect(within(drawer).getByRole('link', { name: /完整详情/ })).toHaveAttribute('href', '#/knowledge/entries/k4');
@@ -298,7 +297,7 @@ test('a change\'s page shows its inputs and where they go, its outputs, the line
   expect(k1).not.toHaveTextContent('这条已经变了');
   const outputs = await region('输出');
   const out = within(outputs).getByRole('article', { name: '承诺与检查' });
-  for (const text of ['修订 k1', '全局 · 常驻', '不限职能', '检查三次']) expect(out).toHaveTextContent(text);
+  for (const text of ['修订 k1', '全局 · 常驻', '检查三次']) expect(out).toHaveTextContent(text);
   // What takes effect is what the gate passed, not what was sent.
   expect(out).not.toHaveTextContent('检查五次');
 
@@ -308,7 +307,7 @@ test('a change\'s page shows its inputs and where they go, its outputs, the line
   expect(within(dropped).getByText('检查一次')).toBeInTheDocument();
   const combos = await region('输入的增减');
   const cells = within(within(combos).getAllByRole('row')[1]!).getAllByRole('cell').map((each) => each.textContent);
-  expect(cells).toEqual(['QL', '分析', '2.0 KiB → 3.0 KiB', '0.0 KiB → 0.5 KiB']);
+  expect(cells).toEqual(['QL', '2.0 KiB → 3.0 KiB', '0.0 KiB → 0.5 KiB']);
   // Still waiting, it is a forecast on today's entries, and says so.
   expect(combos).toHaveTextContent('当前影响预测');
 });
@@ -548,7 +547,6 @@ test('the owner\'s own entry, refused once, keeps the draft and is sent again un
   await user.click(within(form).getByRole('checkbox', { name: 'tycho' }));
   await user.click(within(form).getByRole('radio', { name: '全局' }));
   await user.click(within(form).getByRole('radio', { name: '常驻' }));
-  await user.click(within(form).getByRole('checkbox', { name: '分析' }));
   await user.click(within(form).getByRole('button', { name: '保存并生效' }));
   expect(await within(form).findByRole('alert')).toHaveTextContent('第 1 条证据的摘录里像是有令牌：凭据不进摘录，删掉它再交');
   expect(within(form).getByRole('textbox', { name: '标题' })).toHaveValue('先查');
@@ -559,7 +557,7 @@ test('the owner\'s own entry, refused once, keeps the draft and is sent again un
     path: '/api/knowledge/proposals', method: 'POST',
     body: {
       kind: 'knowledge',
-      outputs: [{ title: '先查', when_to_use: '检查时', body: '先查再交', project_ids: null, loading: 'resident', roles: ['analyse'] }],
+      outputs: [{ title: '先查', when_to_use: '检查时', body: '先查再交', project_ids: null, loading: 'resident', roles: [] }],
       why: { when: '一', changes: '二', generalizes: '三' },
       evidence: [{ source: 'owner', location: '对话', excerpt: '原话' }],
       request_id: expect.any(String),

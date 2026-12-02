@@ -1,5 +1,5 @@
 // Shared contract for Tycho's native skills/ directory catalog, top-level Registry Map bindings,
-// and Project x Role effective context preview. Zero runtime dependencies.
+// and project and machine effective context preview. Zero runtime dependencies.
 import type { Loading } from './knowledge.ts';
 
 export const SKILL_REGISTRY_SETTING_KEY = 'skill_registry';
@@ -12,7 +12,7 @@ export interface SkillRegistryBinding {
   loading: Loading;
   // null = global (applies to every project); string[] = explicit project IDs.
   project_ids: string[] | null;
-  // Empty array = applies to any role.
+  // Read-only metadata from older registries.
   roles: string[];
   // null = all machines; string[] = explicit machine IDs allowed to receive/use this skill.
   // Empty array [] = fail-closed (no machine matched, e.g. after its sole bound machine was deleted).
@@ -80,8 +80,6 @@ export interface EffectiveContextItem {
 export interface EffectiveContextReport {
   project_id: string | null;
   project_name: string | null;
-  role_id: string | null;
-  role_name: string | null;
   machine_id: string | null;
   machine_host: string | null;
   resident: EffectiveContextItem[];

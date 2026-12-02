@@ -628,7 +628,7 @@ export const geminiAdapter: Adapter = {
     { kind: 'plugins', argv: ['agy', 'plugin', 'list', '--json'], parse: parsePlugins },
   ],
   tierForm: { ...GEMINI_SETTINGS_JSON, fields: ['model', 'effort'], efforts: TIER_EFFORTS },
-  ownLoginTiers: { decide: { effort: 'high' }, execute: { effort: 'medium' } },
+  ownLoginTiers: { light: { effort: 'medium' }, standard: { effort: 'high' } },
   checkTier,
   listModels: ({ token } = {}) => token !== undefined && token !== ''
     ? {

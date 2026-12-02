@@ -1,4 +1,4 @@
-// Guards the step from ledger version 35 to 36 (docs/design/roles-and-tiers.md §11) against:
+// Guards the step from ledger version 35 to 36 (docs/design/roles-and-tiers.md) against:
 // an existing Task losing the column that holds the Router's preference or being given one;
 // a crash on either side of the step's commit leaving a ledger between the two versions; and
 // a backup of the new version not verifying as a ledger.
@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { Db, SCHEMA_VERSION, verifySnapshot } from '../service/db.ts';
 import { openLedger } from '../service/ledger.ts';
-import { PRESET_ROLES } from '../shared/roles.ts';
+import { HISTORICAL_ROLES } from './synthetic-migration.ts';
 
 const V35 = readFileSync(new URL('./fixtures/ledger/schema-v35.sql', import.meta.url), 'utf8');
 const AT = '2026-11-01T00:00:00.000Z';
@@ -27,7 +27,7 @@ function version35(t: TestContext): string {
   const run = (sql: string, ...params: string[]) => conn.prepare(sql).run(...params);
   run(`INSERT INTO setting (id, created_at, key, value_json) VALUES ('s-version', ?, 'schema_version', '35')`, AT);
   const role = conn.prepare(`INSERT INTO role (id, created_at, updated_at, name, description, default_tier, permission, deliverable, needs_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  for (const each of PRESET_ROLES) role.run(each.id, AT, AT, each.name, each.description, each.default_tier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
+  for (const each of HISTORICAL_ROLES) role.run(each.id, AT, AT, each.name, each.description, each.default_tier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
   run(`INSERT INTO project (id, created_at, name, login_mode) VALUES ('p1', ?, 'tycho', 'all')`, AT);
   run(`INSERT INTO account (id, name, created_at, updated_at, executor, tiers_json) VALUES ('l1', 'l1', ?, ?, 'claude', '{"execute":{"kind":"content","text":"x"}}')`, AT, AT);
   run(`INSERT INTO task (id, created_at, project_id, title, goal, acceptance, role_id, state, created_by) VALUES ('k1', ?, 'p1', '旧任务', '目标', '验收', 'implement', 'queued', 'router')`, AT);
@@ -50,7 +50,7 @@ test('a version 35 ledger’s Tasks carry no preference, and a Task after the st
   t.after(() => ledger.close());
   assert.equal(ledger.getTask('k1').prefer_json, null);
   const task = ledger.createTask({
-    projectId: 'p1', title: '新任务', goal: '目标', acceptance: '验收', roleId: 'implement',
+    projectId: 'p1', title: '新任务', goal: '目标', acceptance: '验收',
     prefer: { loginIds: ['l1'], reason: '先找它' },
   }, { actor: 'user' });
   assert.deepEqual(JSON.parse(ledger.getTask(task.id).prefer_json!), { login_ids: ['l1'], reason: '先找它' });

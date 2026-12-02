@@ -180,7 +180,7 @@ test('ingestRunDeliverables ingests read-only run artifacts and skips no-project
   assert.equal(fetcher.calls, 1, '只读轮次同样可拉取 artifacts/ 交付物');
 
   // Knowledge task with project_id = null.
-  const noProjectTask = f.newTask({ roleId: 'analyse' });
+  const noProjectTask = f.newTask({});
   f.force('UPDATE task SET project_id = NULL WHERE id = ?', noProjectTask.id);
   const noProjectRun = { ...run, task_id: noProjectTask.id };
   const kpResult = await ingestRunDeliverables({ ledger: f.ledger, runner: fetcher, dataDir: f.dir }, noProjectRun);
@@ -193,7 +193,7 @@ test('GET /api/tasks/:id, POST /api/tasks/:id/deliverables, get_task MCP tool, a
   const pid = f.ledger.createProject({ name: '视觉交付项目', loginMode: 'all' }, USER);
   f.ledger.setWhitelist({ console: ['console'] }, USER);
 
-  const login: Login = { id: 'acc1', name: 'acc1', executor: 'claude', tiers: { execute: claudeTier('sonnet') } };
+  const login: Login = { id: 'acc1', name: 'acc1', executor: 'claude', tiers: { standard: claudeTier('sonnet') } };
   f.ledger.putAccount(login, USER, testCredentialRef(login.id));
 
   const task = f.ledger.createTask({
@@ -201,8 +201,7 @@ test('GET /api/tasks/:id, POST /api/tasks/:id/deliverables, get_task MCP tool, a
     title: '品牌 Logo 设计',
     goal: '生成 2 版 Logo 和 HTML 预览页',
     acceptance: '交付 logo.png 和 showcase.html',
-    roleId: 'implement',
-  }, USER);
+    }, USER);
   f.ledger.queueTask(task.id, USER);
   const createdRun = f.ledger.createRun(
     task.id,
@@ -438,21 +437,20 @@ test('GET /api/tasks/:id, POST /api/tasks/:id/deliverables, get_task MCP tool, a
 
 test('snapshot brief tells both writable and read-only Workers about deliverables in artifacts/', (t) => {
   const f = fixture(t);
-  const task = f.newTask({ roleId: 'implement' });
+  const task = f.newTask({});
   const login = f.login.login;
 
-  const noSource = prepareSnapshot(task, login, ADAPTERS, { timeoutMs: 60_000, permission: 'write' });
+  const noSource = prepareSnapshot(task, login, ADAPTERS, { timeoutMs: 60_000 });
   assert.match(noSource.brief, /需回传的文件（报告、图片、HTML\/SVG 预览等普通文件）放入 `\.\.\/artifacts\/`/);
 
   const repoSource = prepareSnapshot(task, login, ADAPTERS, {
     timeoutMs: 60_000,
-    permission: 'write',
     source: { kind: 'repo', url: 'https://example.com/app.git', binding_key: 'repo:https://example.com/app.git' },
   });
   assert.match(repoSource.brief, /需回传的文件（报告、图片、HTML\/SVG 预览等普通文件）放入 `\.\.\/artifacts\/`/);
   assert.match(repoSource.brief, /如有提交、分支或 PR，一并列在回执 `artifacts` 中/);
 
-  const readOnly = prepareSnapshot(task, login, ADAPTERS, { timeoutMs: 60_000, permission: 'read' });
+  const readOnly = prepareSnapshot(task, login, ADAPTERS, { timeoutMs: 60_000 });
   assert.match(readOnly.brief, /需回传的文件（报告、图片、HTML\/SVG 预览等普通文件）放入 `\.\.\/artifacts\/`/);
   assert.doesNotMatch(readOnly.brief, /如有提交、分支或 PR/);
 });

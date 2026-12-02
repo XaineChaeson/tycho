@@ -1,4 +1,4 @@
-import { reviewPolicyRank, type TaskCreationIntent } from '../shared/review.ts';
+import type { TaskCreationIntent } from '../shared/review.ts';
 import { taskCreationIntent } from './review.ts';
 // Triggers (docs/design/triggers.md): a rule of a project that, when it is due, hands the project's
 // Router one message, and the tycho-wide inbound sources whose callers' events do the same (§2.2).
@@ -341,7 +341,8 @@ interface Target {
 }
 
 interface TriggerInput {
-  review_policy?: unknown;
+  independent_review?: unknown;
+  review_focus?: unknown;
   owner_accept_required?: unknown;
   name?: unknown;
   instruction?: unknown;
@@ -419,35 +420,29 @@ export function createTriggers(
   write: <T>(fn: () => T) => T,
   options: { policy: () => TriggerPolicy; notify?: (kind: string, payload: object) => void; touchLead?: (leadId: string, at: string, ctx: Ctx) => void },
 ) {
-  function parametersOf(row: RuleRow): { rule: Schedule | EventFilter; intent: TaskCreationIntent; policyAuthorized: boolean } {
-    const { task_intent, review_policy_authorized, ...rule } = JSON.parse(row.params_json) as (Schedule | EventFilter) & {
-      task_intent?: TaskCreationIntent; review_policy_authorized?: boolean;
-    };
-    return { rule, intent: task_intent ?? {}, policyAuthorized: review_policy_authorized === true };
+  function parametersOf(row: RuleRow): { rule: Schedule | EventFilter; intent: TaskCreationIntent } {
+    const { task_intent, ...rule } = JSON.parse(row.params_json);
+    return { rule, intent: taskCreationIntent(task_intent) };
   }
   const scheduleOf = (row: RuleRow): Schedule => parametersOf(row).rule as Schedule;
   const filterOf = (row: RuleRow): EventFilter => parametersOf(row).rule as EventFilter;
-  function parametersJson(definition: Definition, policyAuthorized: boolean): string {
+  function parametersJson(definition: Definition): string {
     const intent = taskCreationIntent(definition);
-    return JSON.stringify({ ...definition.schedule, ...(Object.keys(intent).length ? { task_intent: intent } : {}),
-      ...(policyAuthorized ? { review_policy_authorized: true } : {}) });
+    return JSON.stringify({ ...definition.schedule, ...(Object.keys(intent).length ? { task_intent: intent } : {}) });
   }
 
   function requireTriggerIntent(next: TaskCreationIntent, previous: TaskCreationIntent, ctx: Ctx): void {
     if (ctx.actor === 'console') return;
-    const policy = next.review_policy;
-    // The role is selected when the trigger fires, so an agent cannot preauthorize a weaker policy.
-    if ((policy !== previous.review_policy && (policy != null ? reviewPolicyRank(policy) < reviewPolicyRank('strict') : previous.review_policy === 'strict'))
+    if ((previous.independent_review === true && next.independent_review !== true)
       || (previous.owner_accept_required === true && next.owner_accept_required === false)) {
       throw new InputError('只有主人能放宽触发器的审阅或人工验收要求');
     }
   }
   function freezeTaskIntent(row: RuleRow | undefined, messageId: string): void {
     if (!row) return;
-    const { intent, policyAuthorized } = parametersOf(row);
+    const { intent } = parametersOf(row);
     if (Object.keys(intent).length === 0) return;
-    writeChange(db, 'message.task_intent', { actor: 'trigger:' + row.id, messageId }, {},
-      { ...intent, ...(policyAuthorized ? { review_policy_authorized: true } : {}) });
+    writeChange(db, 'message.task_intent', { actor: 'trigger:' + row.id, messageId }, {}, intent);
   }
   const projectsOf = (row: SourceRow): string[] => JSON.parse(row.projects_json) as string[];
   const leadRoutesOf = (json: string | null | undefined): Record<string, string> => {
@@ -1122,7 +1117,7 @@ export function createTriggers(
         db.run(
           `INSERT INTO trigger_rule (id, created_at, updated_at, project_id, name, enabled, source, params_json, instruction, missed, expires_at, push_final, broadcast_groups, broadcast_group_ids_json, revision, created_by, lead_id)
            VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-          id, iso(now), iso(now), projectId, def.name, source, parametersJson(def, ctx.actor === 'console' && def.review_policy != null), def.instruction, def.missed, def.expires_at, def.push_final ? 1 : 0,
+          id, iso(now), iso(now), projectId, def.name, source, parametersJson(def), def.instruction, def.missed, def.expires_at, def.push_final ? 1 : 0,
           def.broadcast_groups ? 1 : 0, JSON.stringify(def.broadcast_group_ids), ctx.actor, def.lead_id,
         );
         // Only a time rule has moments to keep its place by.
@@ -1138,7 +1133,7 @@ export function createTriggers(
         const row = loadRule(id);
         const timed = row.source === 'schedule';
         if (patch.source !== undefined && patch.source !== row.source) throw new InputError('触发器的来源建好后不能改：要换就新建一个');
-        const { rule: held, intent, policyAuthorized } = parametersOf(row);
+        const { rule: held, intent } = parametersOf(row);
         const was: Definition = {
           name: row.name, instruction: row.instruction, schedule: held, missed: row.missed, expires_at: row.expires_at,
           push_final: row.push_final === 1, broadcast_groups: row.broadcast_groups === 1, broadcast_group_ids: groupIdsOf(row.broadcast_group_ids_json),
@@ -1160,14 +1155,11 @@ export function createTriggers(
         })();
         const def = parseDefinition({ ...before, ...given }, now, newRule, row.source, row.project_id, timed ? held as Schedule : undefined);
         requireTriggerIntent(def, was, ctx);
-        const authorized = def.review_policy != null && (ctx.actor === 'console' && patch.review_policy !== undefined
-          || policyAuthorized && def.review_policy === was.review_policy);
         const fields = (Object.keys(def) as (keyof Definition)[]).filter((key) => JSON.stringify(def[key]) !== JSON.stringify(was[key]));
-        if (authorized !== policyAuthorized && !fields.includes('review_policy')) fields.push('review_policy');
         if (fields.length === 0) return view(row);
         db.run(
           `UPDATE trigger_rule SET name = ?, instruction = ?, params_json = ?, missed = ?, expires_at = ?, push_final = ?, broadcast_groups = ?, broadcast_group_ids_json = ?, lead_id = ?, revision = revision + 1, updated_at = ? WHERE id = ?`,
-          def.name, def.instruction, parametersJson(def, authorized), def.missed, def.expires_at, def.push_final ? 1 : 0,
+          def.name, def.instruction, parametersJson(def), def.missed, def.expires_at, def.push_final ? 1 : 0,
           def.broadcast_groups ? 1 : 0, JSON.stringify(def.broadcast_group_ids), def.lead_id, iso(now), id,
         );
         if (timed) moveCursor(id, now);

@@ -414,7 +414,7 @@ test('服务在跑：真实的服务用 service.json 里的令牌回答自检', 
 
 const signedOut: ClaudeInspection = { path: '/opt/claude', command: ['/opt/claude'], problem: null, login: { loggedIn: false, detail: '' } };
 const signedIn: ClaudeInspection = { path: '/opt/claude', command: ['/opt/claude'], problem: null, login: { loggedIn: true, detail: 'owner@example.com' } };
-const LOGIN = { id: 'lab', name: 'lab', executor: 'claude', tiers: { execute: claudeTier('/tiers/execute.json') } };
+const LOGIN = { id: 'lab', name: 'lab', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } };
 
 test('服务没在跑、账本在：只读账本，查得出的照查，只有运行时才知道的显示为不知道', async (t) => {
   const s = stage(t);

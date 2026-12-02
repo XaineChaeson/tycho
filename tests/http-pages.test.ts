@@ -23,7 +23,7 @@ const json = async (response: Response): Promise<any> => response.json();
 test('task detail returns its own children, history, Inputs, Approvals, and owning work', async (t) => {
   const { f, get } = await consoleApp(t);
   const work = f.queuedTask();
-  const child = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, parentId: work.id, title: '子任务', goal: '目标' }, USER);
+  const child = f.ledger.createTask({ projectId: f.projectId, parentId: work.id, title: '子任务', goal: '目标' }, USER);
   const { task, run } = f.runningRun();
   f.ledger.addInput(work.id, '补充', USER);
   const approval = f.ledger.openApproval(work.id, [{ question: '继续？' }], USER);
@@ -38,7 +38,7 @@ test('task detail returns its own children, history, Inputs, Approvals, and owni
   f.ledger.settleRun(run.id, 0, { status: 'done', summary: '完成', artifacts: [{ kind: 'commit', ref: 'c0ffee' }, { kind: 'report', ref: 'report.md' }] });
   const history = (await json(await get(`/api/tasks/${task.id}`))).runs[0];
   assert.equal(history.receipt.summary, '完成');
-  assert.equal(history.executor, null);
+  assert.equal(history.executor, f.login.login.executor);
   assert.equal((await get('/api/tasks/missing')).status, 400);
   assert.equal((await get(`/api/tasks/${work.id}`, {})).status, 401);
   const list = await json(await get('/api/tasks?top=1'));
@@ -131,12 +131,12 @@ test('overview counts top-level work but includes open child Approvals and the l
   // Owner-acceptance mode (no `accept` grant): ready work counts in `counts.ready` for the owner.
   f.ledger.setProjectGrants(f.projectId, [], USER);
   const work = f.queuedTask();
-  const child = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, parentId: work.id, title: '子任务', goal: '目标', acceptance: '检查通过' }, USER);
+  const child = f.ledger.createTask({ projectId: f.projectId, parentId: work.id, title: '子任务', goal: '目标', acceptance: '检查通过' }, USER);
   f.ledger.queueTask(child.id, USER);
   f.ledger.openApproval(child.id, [{ question: '决定？' }], USER);
-  const task = f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, title: '验证交付', goal: '目标', acceptance: '检查通过' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '验证交付', goal: '目标', acceptance: '检查通过' }, USER);
   f.ledger.queueTask(task.id, USER);
-  const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { ...f.login.snapshot, tier: 'operate' } }, USER);
+  const run = f.ledger.createRun(task.id, f.login, USER);
   f.ledger.markRunRunning(run.id);
   f.ledger.settleRun(run.id, 0, { status: 'done', summary: '完成', artifacts: [{ kind: 'commit', ref: 'c0ffee' }, { kind: 'report', ref: 'report.md' }] });
   for (let i = 0; i < 12; i++) f.ledger.abandonTask(f.queuedTask().id, '关闭', USER);
@@ -217,7 +217,7 @@ test('draft works expose child progress consistently in all reads', async (t) =>
   // Owner-acceptance mode: ready child rolls up as owner-actionable ready across reads.
   f.ledger.setProjectGrants(f.projectId, [], USER);
   const work = f.newTask();
-  const child = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, parentId: work.id, title: '执行', goal: '目标', acceptance: '通过' }, USER);
+  const child = f.ledger.createTask({ projectId: f.projectId, parentId: work.id, title: '执行', goal: '目标', acceptance: '通过' }, USER);
   f.ledger.queueTask(child.id, USER);
   const run = f.ledger.createRun(child.id, f.login, USER);
   f.ledger.markRunRunning(run.id);
@@ -334,7 +334,7 @@ test('a account with no machine left shows on its waiting tasks at once and unde
     taskWait: ({ login_id: on }) => (on !== null && waiting.some(({ login_id: id }) => id === on) ? noMachine(on) : null),
   });
   const queuedOn = (loginId: string) => {
-    const task = f.ledger.createTask({ projectId: f.projectId, title: loginId, goal: '目标', acceptance: '通过', loginId, roleId: 'implement' }, USER);
+    const task = f.ledger.createTask({ projectId: f.projectId, title: loginId, goal: '目标', acceptance: '通过', loginId }, USER);
     f.ledger.queueTask(task.id, USER);
     return task;
   };
@@ -526,7 +526,7 @@ test('a restore stays on the overview until it is confirmed, and held Tasks bloc
   const active = f.runningRun();
   const task = f.queuedTask();
   const message = f.ledger.receiveMessage({ channel: 'console', externalId: 'm', actor: 'console', text: '旧指令' });
-  f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: '已提交', goal: '目标' }, { actor: 'router', messageId: message.id });
+  f.ledger.createTask({ projectId: f.projectId, title: '已提交', goal: '目标' }, { actor: 'router', messageId: message.id });
   f.ledger.sealRestore('D:/backups/1');
 
   const { restore } = await json(await get('/api/overview'));
@@ -635,7 +635,6 @@ test('tasks and message changes include rich assignment projection across all ta
   });
   const pinnedTask = f.ledger.createTask(
     {
-      roleId: 'implement',
       projectId: f.projectId,
       loginId: acct.id,
       title: '带预选账号任务',
@@ -653,10 +652,7 @@ test('tasks and message changes include rich assignment projection across all ta
   assert.equal(capsuleTask.source_json, undefined);
   assert.equal(typeof capsuleTask.resumable, 'boolean');
   assert.deepEqual(capsuleTask.assignment, {
-    role_id: 'implement',
-    role_name: '工程交付',
-    tier: 'execute',
-    tier_source: 'default',
+    tier: 'standard',
     login_name: 'Claude-主力',
     executor: 'claude',
     machine_name: null,
@@ -679,10 +675,7 @@ test('tasks and message changes include rich assignment projection across all ta
   f.ledger.markRunRunning(run.id);
 
   const expectedLiveAssignment = {
-    role_id: 'implement',
-    role_name: '工程交付',
-    tier: 'execute',
-    tier_source: 'default',
+    tier: 'standard',
     login_name: 'Claude-主力',
     executor: 'claude',
     machine_name: f.login.machine.id,
@@ -693,9 +686,6 @@ test('tasks and message changes include rich assignment projection across all ta
   // Verify on /api/tasks, /api/tasks?top=1, /api/tasks/:id, and /api/messages/:id/changes
   const allTasks = await json(await get('/api/tasks'));
   assert.deepEqual(allTasks.tasks.find((item: any) => item.id === pinnedTask.id)?.assignment, expectedLiveAssignment);
-
-  const v2Tasks = await json(await get('/api/tasks?tier_contract=2'));
-  assert.equal(v2Tasks.tasks.find((item: any) => item.id === pinnedTask.id)?.assignment.tier, 'standard');
 
   const topTasks = await json(await get('/api/tasks?top=1'));
   assert.deepEqual(topTasks.tasks.find((item: any) => item.id === pinnedTask.id)?.assignment, expectedLiveAssignment);
@@ -732,9 +722,8 @@ test('projects GET, conversation, and PUT expose and validate per-project dispat
   const listBefore = await json(await get('/api/projects'));
   const projBefore = listBefore.projects.find((p: any) => p.id === f.projectId);
   assert.equal(projBefore.dispatch_order, null);
-  assert.ok(Array.isArray(projBefore.effective_dispatch_order.operate));
-  assert.ok(Array.isArray(projBefore.effective_dispatch_order.execute));
-  assert.ok(Array.isArray(projBefore.effective_dispatch_order.decide));
+  assert.ok(Array.isArray(projBefore.effective_dispatch_order.light));
+  assert.ok(Array.isArray(projBefore.effective_dispatch_order.standard));
 
   const convBefore = await json(await get(`/api/projects/${f.projectId}/conversation`));
   assert.equal(convBefore.project.dispatch_order, null);
@@ -744,18 +733,18 @@ test('projects GET, conversation, and PUT expose and validate per-project dispat
   assert.equal((await putProject({ dispatch_order: 'bad' })).status, 400);
   assert.equal((await putProject({ dispatch_order: ['a'] })).status, 400);
   assert.equal((await putProject({ dispatch_order: { bogus: [acctA.id] } })).status, 400);
-  assert.equal((await putProject({ dispatch_order: { execute: [123] } })).status, 400);
+  assert.equal((await putProject({ dispatch_order: { standard: [123] } })).status, 400);
 
   // Valid PUT sets project dispatch_order and reflects in GET /api/projects and conversation
-  const updated = await putProject({ dispatch_order: { execute: [acctB.id, acctA.id] } });
+  const updated = await putProject({ dispatch_order: { standard: [acctB.id, acctA.id] } });
   assert.equal(updated.status, 200);
   const updatedBody = await json(updated);
-  assert.deepEqual(updatedBody.project.dispatch_order, { execute: [acctB.id, acctA.id] });
-  assert.deepEqual(updatedBody.project.effective_dispatch_order.execute.slice(0, 2), [acctB.id, acctA.id]);
+  assert.deepEqual(updatedBody.project.dispatch_order, { standard: [acctB.id, acctA.id] });
+  assert.deepEqual(updatedBody.project.effective_dispatch_order.standard.slice(0, 2), [acctB.id, acctA.id]);
 
   const convAfter = await json(await get(`/api/projects/${f.projectId}/conversation`));
-  assert.deepEqual(convAfter.project.dispatch_order, { execute: [acctB.id, acctA.id] });
-  assert.deepEqual(convAfter.project.effective_dispatch_order.execute.slice(0, 2), [acctB.id, acctA.id]);
+  assert.deepEqual(convAfter.project.dispatch_order, { standard: [acctB.id, acctA.id] });
+  assert.deepEqual(convAfter.project.effective_dispatch_order.standard.slice(0, 2), [acctB.id, acctA.id]);
 
   // Setting dispatch_order to null clears the project override
   const cleared = await putProject({ dispatch_order: null });

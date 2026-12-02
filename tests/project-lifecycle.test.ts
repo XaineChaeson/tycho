@@ -138,7 +138,7 @@ test('a project with history cannot go until it is archived and its last round h
 test('deleting an archived project clears what it owns, keeps what it shares, and lets the disk cleanup finish', async (t) => {
   const f = fixture(t);
   const other = f.ledger.createProject({ name: '别的项目' }, USER);
-  const otherTask = f.ledger.createTask({ projectId: other, roleId: 'implement', title: '别的任务', goal: '做', acceptance: '好' }, USER);
+  const otherTask = f.ledger.createTask({ projectId: other, title: '别的任务', goal: '做', acceptance: '好' }, USER);
   const otherMessage = f.ledger.receiveMessage({ channel: 'console', externalId: 'other-1', actor: 'user', text: '别处的话', projectId: other });
 
   const task = f.queuedTask();
@@ -371,7 +371,7 @@ test('a version 37 ledger opens with every project in sight, and its rows of use
     INSERT INTO project (id, created_at, name) VALUES ('p', 'now', '旧项目');
     INSERT INTO task (id, created_at, project_id, title, goal, state, created_by) VALUES ('t', 'now', 'p', '一件工作', '目标', 'done', 'owner');
     INSERT INTO run (id, created_at, task_id, task_revision, host, state, marker, snapshot_json, started_at, ended_at)
-      VALUES ('r', 'now', 't', 1, 'h', 'ended', 'm', '{"brief":"b","tier":"execute"}', '2026-11-10T01:00:00.000Z', '2026-11-10T01:00:30.000Z');
+      VALUES ('r', 'now', 't', 1, 'h', 'ended', 'm', '{"brief":"b","tier":"standard"}', '2026-11-10T01:00:00.000Z', '2026-11-10T01:00:30.000Z');
     INSERT INTO router_segment (id, created_at, project_id, seq, state) VALUES ('s', 'now', 'p', 1, 'closed');
     INSERT INTO router_context (id, created_at, segment_id, project_id, marker, state, login_id)
       VALUES ('c', 'now', 's', 'p', 'mc', 'closed', 'acct');
@@ -463,7 +463,7 @@ test('a project waits for a running knowledge curation before it may go, and cle
   const curationTask = f.task(f.ledger.curate({ entries: [entry], reason: '需要整理' }, USER));
   const run = f.ledger.createRun(curationTask.id, {
     login: GATE, machine: f.ledger.getMachine('h1')!, expectedRevision: curationTask.revision,
-    snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: f.ledger.applicable(curationTask.project_id, curationTask.role_id).map(givenOf) },
+    snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: f.ledger.applicable(curationTask.project_id).map(givenOf) },
   }, USER);
   f.ledger.markRunRunning(run.id);
   f.ledger.setProjectArchived(f.projectId, true, USER);

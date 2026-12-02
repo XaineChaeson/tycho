@@ -17,8 +17,8 @@ import { bounded } from './display.ts';
 import { ListingFailed, Unreachable, Unverifiable, runDirOf } from './host.ts';
 import type { Snapshot, SnapshotFile, Login, LoginStore, Machine, MachineStore } from './snapshot.ts';
 import { hider } from './redact.ts';
-import { sameConfig, sameLoginConfig, loginConfig, machineConfig, eligibleMachines, machineInputsHere, runMachineUid, runOnMachine, roundTurn, tierFor, writeSnapshot } from './snapshot.ts';
-import type { Reported } from '../service/readonly.ts';
+import { sameConfig, loginConfig, machineConfig, eligibleMachines, machineInputsHere, runMachineUid, runOnMachine, roundTurn, tierFor, writeSnapshot } from './snapshot.ts';
+import type { Reported } from '../service/executor-status.ts';
 import { loginName } from '../shared/logins.ts';
 import type { SnapshotSource } from '../shared/sources.ts';
 import type { NodeEntryReport } from '../shared/node-protocol.ts';
@@ -160,10 +160,8 @@ export interface RunnerOptions {
   // it, so that a wall clock set forward or back changes no judgment.
   monotonic?: () => number;
   log?: (line: string) => void;
-  // Whether a machine can take a new round of this executor — read-only or not — by what it
-  // last reported of itself (service/readonly.ts). Asked only when a round that never started
-  // moves to another machine. Absent: none takes a read-only round.
-  fits?: (machineId: string, executor: string, readOnly: boolean, account: boolean) => boolean;
+  // Whether a different machine can take the executor after an unstarted round.
+  fits?: (machineId: string, executor: string, account: boolean) => boolean;
   // New-work admission, separate from executor facts used by check. The service supplies
   // this explicitly; older injected callers may already admit the candidates themselves.
   outputReady?: (machineId: string) => boolean;
@@ -491,7 +489,7 @@ export function createRunner(options: RunnerOptions) {
     const recorded = snapshotOf(run);
     if (login.credential === 'missing') return false;
     if (loginRefused(ledger.loginState(login.id), recorded.credential_ref ?? null)) return false;
-    if (!recorded.login || !sameLoginConfig(recorded.login, loginConfig(login), recorded.tier_origin_key === undefined)) return false;
+    if (!recorded.login || !sameConfig(recorded.login, loginConfig(login))) return false;
     if (!recorded.machine || !sameConfig(recorded.machine, machineConfig(machine))) return false;
     return true;
   }
@@ -1192,7 +1190,7 @@ export function createRunner(options: RunnerOptions) {
   async function actOn(run: RunRow, state: RemoteState, stopIntent: boolean, sending: (() => boolean) | undefined, revoked: boolean): Promise<Verdict> {
     // The machine shows the round started, whether or not its start was ever answered:
     // that is kept before anything is settled, so that a round judged lost below still
-    // counts as one that may have written (roles-and-tiers.md §4 ②).
+    // counts as one that may have written (roles-and-tiers.md).
     // Unless the machine says no Worker of it ever ran, which is the stronger evidence.
     if (state?.started && run.started_at === null && state.not_started === undefined) ledger.noteRunStarted(run.id);
     const verdict = judge(state, stopIntent);
@@ -1234,7 +1232,6 @@ export function createRunner(options: RunnerOptions) {
         await settleLocked(ledger.getRun(run.id), state.exit, {
           ...(stopIntent ? { kind: 'interrupted' as const } : {}),
           ...(state.not_started === undefined || superseded ? {} : { workerNotStarted: state.not_started }),
-          ...(state.code_check === undefined ? {} : { codeCheck: state.code_check }),
           // Where the round's code stood when it was over: a review is bound to it, and the
           // Task's start is the first round's (docs/design/code-sources.md §8 第 4、6 条).
           ...(state.source_head === undefined ? {} : { sourceHead: state.source_head }),
@@ -1427,7 +1424,7 @@ export function createRunner(options: RunnerOptions) {
     // the owner asks about this moment), asked once.
     // Null when there is none to ask: that is not a failure of the login.
     async check(login: Login): Promise<MachineCheck | null> {
-      const fitting = eligibleMachines(login, [], machines).filter((machine) => options.fits?.(machine.id, login.executor, false, login.machine === undefined) ?? true);
+      const fitting = eligibleMachines(login, [], machines).filter((machine) => options.fits?.(machine.id, login.executor, login.machine === undefined) ?? true);
       const machine = await findMachine(login, fitting, true, new Set(), checkTimeoutMs());
       return machine ? checkHost(login, machine) : null;
     },
@@ -1576,14 +1573,13 @@ export function createRunner(options: RunnerOptions) {
             tried.add(placed.machine_id ?? placed.host);
             const target = placed.login_id === null ? undefined : logins.get(placed.login_id);
             // Moved only to a machine that can run this round as its snapshot says: one whose
-            // executor works there, and, for a read-only round, whose read-only way starts there.
+            // executor works there.
             // A folder source never travels: its code is on one machine, and this program does
             // not copy it (docs/design/code-sources.md §2). Neither does a repository round
             // whose source already worked somewhere: that machine holds the checkout, pushed or
             // not, so this round waits for it rather than cloning the work afresh elsewhere
             // (§8.7). The round did not start, and the next dispatch asks after that machine.
             const snapshot = snapshotOf(placed);
-            const readOnly = snapshot.access?.permission === 'read';
             const rehostTask = ledger.getTask(placed.task_id);
             const movable = snapshot.source?.kind !== 'folder' && rehostTask?.machine_id === null && sourceRound(placed) === undefined;
             const inputsHere = (machine: Machine) => machineInputsHere(snapshot, adapters,
@@ -1592,8 +1588,8 @@ export function createRunner(options: RunnerOptions) {
             const preparedKnowledge = revisionSet(snapshot.knowledge ?? []);
             const fitting = movable && target && rehostTask && availableTo(target, placed)
               .filter((each) => (options.outputReady?.(each.id) ?? true)
-                && (options.fits?.(each.id, target.executor, readOnly, target.machine === undefined) ?? !readOnly)
-                && revisionSet(ledger.applicable(rehostTask.project_id, rehostTask.role_id, undefined, each.id)) === preparedKnowledge);
+                && (options.fits?.(each.id, target.executor, target.machine === undefined) ?? true)
+                && revisionSet(ledger.applicable(rehostTask.project_id, undefined, each.id)) === preparedKnowledge);
             const next = target && fitting && (await findMachine(target, fitting, false, tried));
             const moved = await serial(run.id, async () => {
               if (!mayStart(run.id)) return undefined;

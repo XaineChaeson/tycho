@@ -36,11 +36,11 @@ test('v38 账本升到 v39：多出拒用记录表，旧的机器登录一行都
   try {
     const own = ledger.getMachineLogin('h1', 'codex')!;
     assert.deepEqual([own.id, own.executor, own.permissionMode, own.timeoutMs, own.maxRuns], ['own1', 'codex', 'workspace-write', 900000, 2]);
-    assert.deepEqual({ ...own.tiers }, JSON.parse(TIERS));
+    assert.deepEqual({ ...own.tiers }, { standard: JSON.parse(TIERS).decide });
     assert.deepEqual(ledger.listMachineLogins().map(({ id }) => id), ['own1']);
     // The new room exists and takes a removal: the owner deleting a login is not adopted
     // back, which is the one thing this step adds.
-    ledger.putMachineLogin({ executor: 'claude', machine: 'h1', tiers: { execute: { kind: 'content', text: 'model=x\n' } } }, USER);
+    ledger.putMachineLogin({ executor: 'claude', machine: 'h1', tiers: { standard: { kind: 'content', text: 'model=x\n' } } }, USER);
     ledger.deleteMachineLogin('h1', 'claude', USER);
     assert.equal(ledger.getMachineLogin('h1', 'claude'), undefined);
   } finally {
@@ -51,10 +51,8 @@ test('v38 账本升到 v39：多出拒用记录表，旧的机器登录一行都
   try {
     const columns = after.prepare(`SELECT name FROM pragma_table_info('machine_login_refusal')`).all() as { name: string }[];
     assert.deepEqual(columns.map(({ name }) => name).sort(), ['created_at', 'executor', 'machine_uid']);
-    assert.deepEqual(after.prepare('SELECT * FROM machine_login ORDER BY rowid').all().map(({ tiers_v2_json, ...row }) => {
-      assert.equal(tiers_v2_json, null);
-      return { ...row };
-    }), before, 'the old row is as it was');
+    assert.deepEqual(after.prepare('SELECT * FROM machine_login ORDER BY rowid').all().map(row => ({...row})),
+      before.map(row => ({ ...row, tiers_json: JSON.stringify({ standard: JSON.parse(TIERS).decide }) })));
     assert.deepEqual(after.prepare('SELECT machine_uid, executor FROM machine_login_refusal ORDER BY rowid').all().map((row) => ({ ...row })), [{ machine_uid: 'uid-h1', executor: 'claude' }]);
   } finally {
     after.close();

@@ -52,7 +52,7 @@ function setup(t: Parameters<typeof fixture>[0]) {
     machines: memoryMachines({ [MACHINE.id]: MACHINE }, f.ledger), connect: remote.connect,
     credential: () => ({ ...holds }), log: () => {},
   });
-  const task = f.ledger.createTask({ projectId: f.projectId, title: 'redact', goal: 'g', acceptance: '测试通过', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 'redact', goal: 'g', acceptance: '测试通过' }, USER);
   f.ledger.queueTask(task.id, USER);
   const snapshot = prepareSnapshot(task, account, { claude: claudeAdapter }, { timeoutMs: RUN_LIMIT_MS });
   const run = f.ledger.createRun(task.id, { login: account, machine: f.ledger.getMachine('h1')!, snapshot, expectedRevision: task.revision }, USER);
@@ -104,7 +104,7 @@ test('runner hides the host-managed GitHub token even after it is disconnected, 
     githubToken: () => currentGithubToken,
     log: () => {},
   });
-  const task = f.ledger.createTask({ projectId: f.projectId, title: 'gh-redact', goal: 'g', acceptance: '测试通过', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 'gh-redact', goal: 'g', acceptance: '测试通过' }, USER);
   f.ledger.queueTask(task.id, USER);
   const snapshot = prepareSnapshot(task, account, { claude: claudeAdapter }, { timeoutMs: RUN_LIMIT_MS });
   const run = f.ledger.createRun(task.id, { login: account, machine: f.ledger.getMachine('h1')!, snapshot, expectedRevision: task.revision }, USER);

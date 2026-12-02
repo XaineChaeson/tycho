@@ -60,7 +60,7 @@ async function midTurn(service: Service, s: ReturnType<typeof stage>): Promise<{
     headers: { Authorization: `Bearer ${service.session.toolTokens()[0]}` },
     body: JSON.stringify({
       name: 'create_task',
-      arguments: { title: '负责人建的', goal: '目标', acceptance: '测试通过', login_id: LOGIN.name, role_id: 'implement' },
+      arguments: { title: '负责人建的', goal: '目标', acceptance: '测试通过', login_id: LOGIN.name },
     }),
   });
   return { message, call };

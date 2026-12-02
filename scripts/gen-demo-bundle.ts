@@ -15,7 +15,7 @@ import { openLedger } from '../service/ledger.ts';
 import { startService } from '../service/main.ts';
 import { createTools } from '../service/tools.ts';
 import { fakeRemote } from '../tests/fake-remote.ts';
-import { claudeTier, machineLogin, memoryLogins, noAccept, OUTPUT_AVAILABLE, seed, signedInEverywhere, testMachine } from '../tests/helpers.ts';
+import { claudeTier, codexTier, machineLogin, memoryLogins, noAccept, OUTPUT_AVAILABLE, seed, signedInEverywhere, testMachine } from '../tests/helpers.ts';
 import { signIn, until } from '../tests/stage.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -127,9 +127,9 @@ review_after: 2027-06-01
 
 | 节点 | 平台 | 典型职责 | 推荐档位 |
 | --- | --- | --- | --- |
-| \`linux-gpu-01\` | Linux x64 | 主构建、10k 并发压测与长时间实现任务 | \`execute\` / \`operate\` |
-| \`macbook-pro\` | macOS arm64 | 跨模型独立审阅、架构设计与本地交互调试 | \`decide\` / \`review\` |
-| \`win-workstation\` | Windows x64 | 桌面薄壳验证与跨平台兼容性回归 | \`operate\` |
+| \`linux-gpu-01\` | Linux x64 | 主构建、10k 并发压测与长时间实现任务 | \`standard\` / \`light\` |
+| \`macbook-pro\` | macOS arm64 | 跨模型独立审阅、架构设计与本地交互调试 | \`standard\` |
+| \`win-workstation\` | Windows x64 | 桌面薄壳验证与跨平台兼容性回归 | \`light\` |
 
 ## 与 L0 Dotfiles 的硬边界
 
@@ -188,7 +188,7 @@ review_after: 2027-06-01
 ## 触发与账号回避
 
 - 实现任务若由 Codex 完成，独立审阅优先调度至 Claude 或 Gemini 账号池，避免同模型盲区。
-- 审阅轮次通过只读约束启动，仅核查 Diff、单测输出与账本快照，不直接改写代码。
+- 独立复核使用异源执行器的新会话，按复核重点核查 Diff、单测或报告，留下结论与证据。
 
 ## 必查清单
 
@@ -244,12 +244,11 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
   const winMachine = { ...testMachine('win-workstation'), host: 'win-workstation', note: '桌面端与本地验证工作站' };
 
   const allTiers = {
-    decide: claudeTier('/tiers/decide.json'),
-    execute: claudeTier('/tiers/execute.json'),
-    operate: claudeTier('/tiers/operate.json'),
+    standard: claudeTier('/tiers/standard.json'),
+    light: claudeTier('/tiers/light.json'),
   };
-  const primaryLogin = { ...machineLogin('linux-gpu-01', 'claude', { tiers: allTiers }), id: 'work-codex', name: 'Work Codex Pro' };
-  const secondaryLogin = { ...machineLogin('macbook-pro', 'claude', { tiers: allTiers }), id: 'claude-max', name: 'Claude Max' };
+  const primaryLogin = { ...machineLogin('linux-gpu-01', 'claude', { tiers: allTiers }), id: 'work-claude', name: 'Work Claude Pro' };
+  const secondaryLogin = { ...machineLogin('macbook-pro', 'codex', { tiers: { standard: codexTier('gpt-5'), light: codexTier('gpt-5-mini') } }), id: 'mac-codex', name: 'Mac Codex' };
 
   const initDb = openLedger(join(dataDir, 'ledger.db'));
   try {
@@ -262,7 +261,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
 
   seed(dataDir, {
     machines: { 'linux-gpu-01': gpuMachine, 'macbook-pro': macMachine, 'win-workstation': winMachine },
-    logins: { 'work-codex': primaryLogin, 'claude-max': secondaryLogin },
+    logins: { 'work-claude': primaryLogin, 'mac-codex': secondaryLogin },
   });
 
   const service = await startService({
@@ -303,8 +302,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       goal: '定位重试退避溢出、补齐边界与压测回归、执行跨模型独立审阅，并同步灰度播报。',
       acceptance: '全部 18 项边界单测与 10k 并发压测通过，独立审阅无阻断项',
       loginId: primaryLogin.id,
-      roleId: 'implement',
-    }, USER);
+      }, USER);
 
     const reqMsg = ledger.receiveMessage({
       channel: 'console',
@@ -317,7 +315,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     const tc1 = 'demo-call-1';
     ledger.startRouterCall({
       id: tc1, projectId: p1, messageId: reqMsg.id, messageIds: [reqMsg.id], contextId: null,
-      name: 'create_task', request: '{"title":"修复 webhooks/retry.ts 指数退避抖动上限","role":"implement"}',
+      name: 'create_task', request: '{"title":"修复 webhooks/retry.ts 指数退避抖动上限","tier":"standard"}',
     });
     const rctx = { actor: 'router', messageId: reqMsg.id, toolCallId: tc1 };
 
@@ -328,8 +326,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
         title: '修复 webhooks/retry.ts 指数退避抖动上限',
         goal: '1. 定位指数退避抖动计算溢出点\n2. 限制最大退避窗口 300s 并加随机抖动\n3. 补充 18 组边界回归单测',
         acceptance: 'node --test tests/retry-backoff.test.ts 全绿',
-        loginId: primaryLogin.id, roleId: 'implement',
-      }, rctx);
+        loginId: primaryLogin.id, }, rctx);
       ledger.queueTask(t.id, rctx);
       return t;
     });
@@ -364,8 +361,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       title: '补充 10k 并发 Webhook 压测基线',
       goal: '建立 EU 集群 Webhook 并发压测脚本并固化 P99 指标基线。',
       acceptance: 'P99 < 60ms 且零内存泄漏',
-      loginId: primaryLogin.id, roleId: 'verify',
-    }, USER);
+      loginId: primaryLogin.id, }, USER);
     ledger.queueTask(doneTask.id, USER);
     const runDone = await launched(doneTask.id);
     Object.assign(remote.runOf(runDone.id), {
@@ -383,7 +379,11 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       title: '跨模型独立审阅 retry.ts 与向后兼容性',
       goal: '由独立执行器交叉审查 commit e4a91bc，确认无死锁、无旧账本兼容回归。',
       acceptance: '审阅无 P0/P1 阻断项',
-      loginId: secondaryLogin.id, roleId: 'review',
+      loginId: secondaryLogin.id,
+      reviewOf: {
+        taskId: readyTask.id, runId: run1.id, revision: readyTask.revision,
+        registration: ledger.registerArtifacts(run1.id, []),
+      },
     }, USER);
     ledger.queueTask(runTask.id, USER);
     const runRev = await launched(runTask.id);
@@ -398,8 +398,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       title: '灰度上线与 #eng-ops 群播报确认',
       goal: '合入后是否同步触发预发压测并将交付摘要播报到企业微信/飞书值班群。',
       acceptance: '按主人决定执行发布动作',
-      loginId: primaryLogin.id, roleId: 'implement',
-    }, USER);
+      loginId: primaryLogin.id, }, USER);
     ledger.queueTask(askTask.id, USER);
     ledger.openApproval(askTask.id, [{
       question: '验收合入后是否立即触发预发压测并播报 #eng-ops 群？',
@@ -566,7 +565,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
         title: '跨模型审阅前必须附带可复现测试命令与退出码',
         when_to_use: '提交写入类任务 ready 回执前',
         body: '所有写入类任务提交回执前，必须附带精确测试命令、通过数及 commit SHA，以便独立审阅轮次直接核对。',
-        project_ids: null, loading: 'resident', roles: ['implement', 'review'],
+        project_ids: null, loading: 'resident', roles: [],
       }],
       why: { when: '提交代码改动等待验收前', changes: '统一附带可复现测试命令与 commit SHA', generalizes: '全团队所有研发项目通用' },
       evidence: [{ source: 'run', ref: run1.id, location: '交付报告', excerpt: '18 / 18 边界单测通过，commit e4a91bc' }],
@@ -577,7 +576,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
         title: 'atlas-payments 入站幂等键必须按 (source_id, event_id) 联合唯一',
         when_to_use: '新增支付回调或 Webhook 接入点时',
         body: '外部支付回调与入站 Webhook 统一使用复合唯一键防重放，严禁仅依赖时间戳去重。',
-        project_ids: [p1], loading: 'resident', roles: ['implement'],
+        project_ids: [p1], loading: 'resident', roles: [],
       }],
       why: { when: '接入新的外部支付或 Webhook 回调时', changes: '强制按 (source_id, event_id) 建联合唯一键', generalizes: '适用于 atlas-payments 全部外部入站入口' },
       evidence: [{ source: 'run', ref: runDone.id, location: 'tests/retry-backoff.test.ts', excerpt: '10k 并发压测通过（P99 42ms），重复回调 0 穿透' }],
@@ -601,7 +600,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
         title: 'Webhook 重试必须加 300s 退避上限与随机抖动',
         when_to_use: '编写或修改外部 Webhook / HTTP 重试退避逻辑时',
         body: '从 `atlas-payments` #e4a91bc 事故提炼：指数退避在 `attempt > 12` 时禁止无上限增长，必须截断至 `300_000ms` 并叠加随机抖动，防止下游恢复瞬间被重试洪峰击穿。',
-        project_ids: null, loading: 'resident', roles: ['implement', 'review'],
+        project_ids: null, loading: 'resident', roles: [],
       }],
       why: {
         when: '任何 Webhook 或外部 HTTP 重试逻辑',
@@ -619,7 +618,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
         title: '无头远程节点密钥落盘必须收紧仅当前用户可读写权限',
         when_to_use: '新增或修改节点令牌、OAuth 凭据或通道密钥落盘逻辑时',
         body: '所有落盘凭据必须统一复用属主 ACL 工具（POSIX `0600` / Windows `icacls`），严禁将凭据明文暴露给同机其他用户或写入工作区目录。',
-        project_ids: null, loading: 'resident', roles: ['implement', 'review'],
+        project_ids: null, loading: 'resident', roles: [],
       }],
       why: {
         when: '新增或改动凭据落盘与安全边界代码时',
@@ -711,7 +710,6 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       ['/api/machines', true],
       ['/api/node/joins', false],
       ['/api/executors/updates', false],
-      ['/api/roles', true],
       ['/api/knowledge', true],
       ['/api/knowledge/effective', false],
       ['/api/knowledge/dotfiles-boundary', false],
@@ -1087,7 +1085,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     const shortTitle = text.length > 26 ? text.slice(0, 26) + '…' : text;
     const replySteps = [
       '已读取项目生效知识简报（2 条规则），正在拆解「' + shortTitle + '」…',
-      '已读取项目生效知识简报（2 条规则），正在拆解「' + shortTitle + '」并匹配最优账号与机器：\\n\\n1. 已在 **linux-gpu-01** 上派发执行任务（Work Codex Pro · 执行档），已同步加入**工作泳道图与 45° 蓝图**；\\n2. 完成后将自动安排独立模型交叉审阅，并提炼新经验提交至**知识自进化**待审队列。',
+      '已读取项目生效知识简报（2 条规则），正在拆解「' + shortTitle + '」并匹配最优账号与机器：\\n\\n1. 已在 **linux-gpu-01** 上派发执行任务（Work Claude Pro），已同步加入**工作泳道图与 45° 蓝图**；\\n2. 可在任务就绪后请求独立复核，或将新经验提交至**知识自进化**待审队列。',
     ];
 
     setTimeout(() => {
@@ -1104,10 +1102,14 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
         project_id: projectId,
         title: shortTitle,
         goal: text,
+        tier: body.task_intent?.tier || 'standard',
+        independent_review: body.task_intent?.independent_review ? 1 : 0,
+        review_focus: body.task_intent?.review_focus || null,
+        owner_accept_required: body.task_intent?.owner_accept_required ? 1 : 0,
         state: 'running',
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
-        summary: { dot: 'running', line: 'Codex @ linux-gpu-01 正在执行…' },
+        summary: { dot: 'running', line: 'Claude @ linux-gpu-01 正在执行…' },
       };
       listing.children = [...(listing.children || []), newTask];
       const templateDetailKey = Object.keys(db).find((k) => /^\\/api\\/tasks\\/[^/?]+$/.test(k) && db[k]?.task);
@@ -1125,7 +1127,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       db['/api/tasks/' + newTaskId] = templateDetail;
       db['/api/messages/' + inId + '/changes'] = {
         changes: [{ id: uid('chg'), kind: 'create_task', title: shortTitle }],
-        tasks: [{ id: newTaskId, title: shortTitle, state: 'running', role_id: 'implement' }],
+        tasks: [{ id: newTaskId, title: shortTitle, state: 'running', tier: newTask.tier }],
       };
       const outMsg = {
         id: outId, created_at: new Date().toISOString(), direction: 'out', channel: 'console',
@@ -1165,7 +1167,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
               title: '从「' + shortTitle + '」提炼的新工程经验',
               when_to_use: '后续执行类似任务或跨模型审阅时',
               body: '本次交互演示自动沉淀：已通过独立把关核验，点击「同意」即可正式晋升为项目生效知识并同步至全网节点。',
-              project_ids: [projectId], loading: 'resident', roles: ['implement', 'review'],
+              project_ids: [projectId], loading: 'resident', roles: [],
             }],
           },
         };

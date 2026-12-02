@@ -47,13 +47,13 @@ function setup(t: TestContext, policy: Partial<TriggerPolicy> = {}, options: Led
 
 // A Task of the project, under `parentId` when given.
 const makeTask = (f: Fixture, fields: { title: string; parentId?: string }) =>
-  f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, goal: '目标', acceptance: '通过', ...fields }, USER);
+  f.ledger.createTask({ projectId: f.projectId, goal: '目标', acceptance: '通过', ...fields }, USER);
 
 // A Task that is all its work, one round settled with `receipt`. `ctx` makes the Task.
 function round(f: Fixture, receipt: unknown = DONE, taskId?: string, ctx = USER) {
-  const id = taskId ?? f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, title: '交付', goal: '目标', acceptance: '通过' }, ctx).id;
+  const id = taskId ?? f.ledger.createTask({ projectId: f.projectId, title: '交付', goal: '目标', acceptance: '通过' }, ctx).id;
   if (taskId === undefined) f.ledger.queueTask(id, USER);
-  const run = f.ledger.createRun(id, { ...f.login, snapshot: { ...f.login.snapshot, tier: f.task(id).tier ?? 'execute' } }, USER);
+  const run = f.ledger.createRun(id, { ...f.login, snapshot: { ...f.login.snapshot, tier: f.task(id).tier ?? 'standard' } }, USER);
   f.ledger.markRunRunning(run.id);
   f.ledger.settleRun(run.id, receipt === DONE ? 0 : receipt === null ? 1 : 0, receipt as never);
   return { taskId: id, runId: run.id };
@@ -261,7 +261,7 @@ test('work a trigger brought about sets off no trigger: neither its own events n
   const fire = fires(ready.id)[0]!;
   const { message } = f.ledger.takeNextTurn(f.projectId)!;
   assert.equal(message.id, settlement(runId).id);
-  const followUp = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: '接着做', goal: '目标', acceptance: '通过' }, { actor: 'router', messageId: message.id });
+  const followUp = f.ledger.createTask({ projectId: f.projectId, title: '接着做', goal: '目标', acceptance: '通过' }, { actor: 'router', messageId: message.id });
   assert.equal(followUp.trigger_fire_id, fire.id);
   f.ledger.finishMessage(message.id, 'processed');
 
@@ -277,7 +277,7 @@ test('work a trigger brought about sets off no trigger: neither its own events n
 test('a subscription is defined against what the ledger holds, and keeps its source', (t) => {
   const { f, subscribe } = setup(t);
   const other = f.ledger.createProject({ name: '别的', loginMode: 'all' }, USER);
-  const theirs = f.ledger.createTask({ roleId: 'implement', projectId: other, title: '他们的', goal: '目标', acceptance: '通过' }, USER);
+  const theirs = f.ledger.createTask({ projectId: other, title: '他们的', goal: '目标', acceptance: '通过' }, USER);
   assert.throws(() => subscribe({ kind: 'stopped' }), /事件种类/);
   assert.throws(() => subscribe({ kind: 'merged', task_id: theirs.id }), /只能看本项目/);
   assert.throws(() => f.ledger.createTrigger(f.projectId, { name: 'x', instruction: 'y', source: 'email' }, USER), /来源/);

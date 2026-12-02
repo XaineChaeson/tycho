@@ -8,7 +8,6 @@
 // under its own data directory (nodes.md §7). The Runner never learns where that is.
 import type {CaptureRange,ResultRange} from '../shared/node-output.ts';
 import type { NodeExecutorReport, NodeSourceHead } from '../shared/node-protocol.ts';
-import type { CodeCheck } from '../shared/roles.ts';
 import type { CredentialWay } from '../adapters/types.ts';
 
 export class Unreachable extends Error {
@@ -115,8 +114,6 @@ export interface RemoteState {
   unknown?: string | null;
   // The machine's evidence that no Worker of this round ever ran (node/runbox.ts).
   not_started?: string;
-  // A read-only round's code check, as the machine's watch wrote it (node/code-check.ts).
-  code_check?: CodeCheck;
   // Where this round's code stood, as its machine read it when the round was over (docs/design/
   // code-sources.md §8 第 4、6 条): the remote branch head of a repository round, a folder's
   // HEAD, and the HEAD the round began from. A review is bound to these, and the Task's start

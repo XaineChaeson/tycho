@@ -24,12 +24,11 @@ import type { NodeCommand, NodeEntryReport, NodeEntryStatus, NodeExecutorReport,
 export type { NodeFacts } from '../shared/node-protocol.ts';
 import { CONFIG_KINDS, isConfigKind } from '../shared/machine-inputs.ts';
 import { NODE_CONFIG_NAMES_MAX, NODE_LOCAL_SKILL_DESC_MAX, NODE_LOCAL_SKILLS_MAX, NODE_MODEL_EFFORTS_MAX, NODE_MODELS_MAX, NODE_PROTOCOL, NODE_QUOTA_WINDOWS_MAX, SIGN_IN_REASONS, SIGN_IN_STATES } from '../shared/node-protocol.ts';
-import { isReadOnlyLayer } from '../shared/roles.ts';
 import { isNodeTransport, normalizeExternalId, normalizeLabels, normalizePoolId, poolLoginId } from '../shared/node-pools.ts';
 import { InputError } from './errors.ts';
 import { assertSteady } from './degraded.ts';
 import type { Barriers } from './degraded.ts';
-import { ownLoginHere } from './readonly.ts';
+import { ownLoginHere } from './executor-status.ts';
 
 const MINUTE_MS = 60_000;
 // How often being heard from is written to the ledger. Every poll would be a write per
@@ -171,7 +170,7 @@ interface Online {
   // Whether this client said its watch destroys a read-only round's host GitHub token before
   // starting the Worker (node/watch.ts). A client from before it never says so, and no
   // read-only round of that machine is handed one.
-  githubReadonlyFetch: boolean;
+  independentReview: boolean;
   // The connection that said so, as above.
   poll: symbol;
 }
@@ -302,7 +301,6 @@ function asExecutorReport(value: unknown, log: (line: string) => void): NodeExec
       ...(held.path == null ? {} : { path: line(held.path, '位置') }),
       ...(held.error == null ? {} : { error: line(held.error, '说明') }),
       ...(held.unusable == null ? {} : { unusable: line(held.unusable, '用不了的原因') }),
-      ...(held.read_only == null ? {} : { read_only: asReadOnly(held.read_only, executor, line) }),
       ...(held.credential == null ? {} : { credential: asCredential(held.credential, executor) }),
       ...(held.models == null ? {} : { models: asModels(held.models, executor, line) }),
       ...(held.quota == null ? {} : { quota: asQuota(held.quota, executor, line) }),
@@ -389,18 +387,6 @@ export function asSignIns(value: unknown, log: (line: string) => void): NodeSign
   return kept;
 }
 
-function asReadOnly(value: unknown, executor: string, line: (text: unknown, what: string) => string): NonNullable<NodeExecutorStatus['read_only']> {
-  const held = value as Partial<NonNullable<NodeExecutorStatus['read_only']>> | undefined;
-  if (held === null || typeof held !== 'object') throw new InputError(`${executor} 的只读报告不是一份记录`);
-  if (typeof held.available !== 'boolean') throw new InputError(`${executor} 只读能不能用不是一个是或否`);
-  if (!isReadOnlyLayer(held.layer)) throw new InputError(`${executor} 的只读层不是认得的一种`);
-  if (held.error != null && typeof held.error !== 'string') throw new InputError(`${executor} 只读的说明不是文字`);
-  return {
-    available: held.available, layer: held.layer, ...(held.error == null ? {} : { error: line(held.error, '只读的说明') }),
-    // Anything but `true` is a client that did not say it checks a read-only round's code.
-    ...(held.checks_code === true ? { checks_code: true as const } : {}),
-  };
-}
 
 // Whether a machine's executor would take the token tycho hands an account's round, and why
 // not: only the shape the protocol defines, as the read-only part.
@@ -1370,11 +1356,11 @@ export function createNodes(options: NodeOptions) {
       }
       const poll = Symbol('poll');
       const capabilities = typeof asked.capabilities === 'object' && asked.capabilities !== null
-        ? asked.capabilities as { lead_turns?: unknown; github_readonly_fetch?: unknown }
+        ? asked.capabilities as { lead_turns?: unknown; independent_review?: unknown }
         : {};
       const leadTurns = capabilities.lead_turns === true;
-      const githubReadonlyFetch = capabilities.github_readonly_fetch === true;
-      online.set(machineId, { boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, githubReadonlyFetch, ...(executors === undefined ? {} : { executors }), ...(entry === undefined ? {} : { entry }), ...(skills === undefined ? {} : { skills }) });
+      const independentReview = capabilities.independent_review === true;
+      online.set(machineId, { boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(entry === undefined ? {} : { entry }), ...(skills === undefined ? {} : { skills }) });
       noteSeen(machineId, at);
       if (fresh !== undefined) remember(machineId, fresh);
       // What it says about the sign-ins it runs: an entry out of shape is dropped and said, and
@@ -1562,7 +1548,7 @@ export function createNodes(options: NodeOptions) {
     // the credential request it makes for a round comes from the same client, and a client from
     // before the capability said nothing, which is read as "no" — such a round simply gets no
     // token, and so finds none of the host's in its Worker's environment (service/http.ts).
-    supportsGithubReadonlyFetch: (machineId: string): boolean => online.get(machineId)?.githubReadonlyFetch === true,
+    supportsIndependentReview: (machineId: string): boolean => online.get(machineId)?.independentReview === true,
 
     // Make this machine look at its own executors now and answer (nodes.md §1.2, §11 step 5).
     // The command carries nothing: the machine's own closed set decides what runs there. The

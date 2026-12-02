@@ -1,4 +1,4 @@
-import { stripWorkflowSchema } from './synthetic-migration.ts';
+import { historicalLedger } from './synthetic-migration.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -34,9 +34,8 @@ const CLAUDE_A: Account = {
   name: 'claude-a',
   executor: 'claude',
   tiers: {
-    operate: claudeTier('/tiers/op-a.json'),
-    execute: claudeTier('/tiers/ex-a.json'),
-    decide: claudeTier('/tiers/de-a.json'),
+    light: claudeTier('/tiers/op-a.json'),
+    standard: claudeTier('/tiers/ex-a.json'),
   },
 };
 
@@ -45,9 +44,8 @@ const CODEX_B: Account = {
   name: 'codex-b',
   executor: 'codex',
   tiers: {
-    operate: codexTier('operate'),
-    execute: codexTier('execute'),
-    decide: codexTier('decide'),
+    light: codexTier('light'),
+    standard: codexTier('standard'),
   },
 };
 
@@ -56,25 +54,15 @@ const CLAUDE_C: Account = {
   name: 'claude-c',
   executor: 'claude',
   tiers: {
-    execute: claudeTier('/tiers/ex-c.json'),
-    decide: claudeTier('/tiers/de-c.json'),
+    standard: claudeTier('/tiers/ex-c.json'),
+    light: claudeTier('/tiers/de-c.json'),
   },
 };
 
 test('v46 -> v47 migration adds project.dispatch_order_json and verifies snapshot', (t) => {
   const f = fixture(t);
   const path = join(f.dir, 'v46.db');
-  const db = new Db(path, false, {}, { log: () => {} });
-  db.close();
-  // Downgrade to v46 by dropping dispatch_order_json and resetting schema_version to 46.
-  const raw = new DatabaseSync(path);
-  stripWorkflowSchema(raw);
-  raw.exec(`
-    ALTER TABLE project DROP COLUMN dispatch_order_json;
-    UPDATE setting SET value_json = '46' WHERE key = 'schema_version';
-  `);
-  raw.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-  raw.close();
+  historicalLedger(path, 46).close();
 
   const v46Snap = join(f.dir, 'snap-v46.db');
   const c1 = new DatabaseSync(path);
@@ -87,7 +75,7 @@ test('v46 -> v47 migration adds project.dispatch_order_json and verifies snapsho
     assert.ok(SCHEMA_VERSION >= 48);
     const pid = upgraded.createProject({ name: '迁移项目' }, USER);
     assert.equal(upgraded.projectDispatchOrder(pid), null);
-    upgraded.setProjectDispatchOrder(pid, { execute: ['x1', 'x1', 'x2'] }, USER);
+    upgraded.setProjectDispatchOrder(pid, { standard: ['x1', 'x1', 'x2'] }, USER);
     // Non-existent logins are filtered out on read.
     assert.equal(upgraded.projectDispatchOrder(pid), null);
   } finally {
@@ -107,41 +95,41 @@ test('per-project tier priority override falls back to global default and scrubs
   f.ledger.putAccount(CODEX_B, USER, 'ref-b');
   f.ledger.putAccount(CLAUDE_C, USER, 'ref-c');
   f.ledger.setProjectLogins(f.projectId, [CLAUDE_A.id, CODEX_B.id, CLAUDE_C.id], USER, 'selected');
-  tune(f.ledger, 'dispatch.order.execute', [CLAUDE_A.id, CODEX_B.id, CLAUDE_C.id]);
+  tune(f.ledger, 'dispatch.order.standard', [CLAUDE_A.id, CODEX_B.id, CLAUDE_C.id]);
 
   // Without project override, falls back cleanly to global tier order.
   assert.equal(f.ledger.projectDispatchOrder(f.projectId), null);
-  assert.deepEqual(f.ledger.loginOrder('execute', f.projectId).slice(0, 3), [CLAUDE_A.id, CODEX_B.id, CLAUDE_C.id]);
+  assert.deepEqual(f.ledger.loginOrder('standard', f.projectId).slice(0, 3), [CLAUDE_A.id, CODEX_B.id, CLAUDE_C.id]);
 
   // Validation rejects invalid tier keys and non-string arrays.
   assert.throws(() => f.ledger.setProjectDispatchOrder(f.projectId, { bogus: [CLAUDE_A.id] } as never, USER), /不能有 bogus/);
-  assert.throws(() => f.ledger.setProjectDispatchOrder(f.projectId, { execute: [123 as never] }, USER), /须为登录 ID 列表/);
+  assert.throws(() => f.ledger.setProjectDispatchOrder(f.projectId, { standard: [123 as never] }, USER), /须为登录 ID 列表/);
 
   // Set per-project override for execute only (with duplicates & empty decide array removed).
   f.ledger.setProjectDispatchOrder(
     f.projectId,
-    { execute: [CODEX_B.id, CODEX_B.id], decide: [] },
+    { standard: [CODEX_B.id, CODEX_B.id], light: [] },
     USER,
   );
-  assert.deepEqual(f.ledger.projectDispatchOrder(f.projectId), { execute: [CODEX_B.id] });
+  assert.deepEqual(f.ledger.projectDispatchOrder(f.projectId), { standard: [CODEX_B.id] });
 
   // Execute uses project override first, then global order, deduplicated.
-  assert.deepEqual(f.ledger.loginOrder('execute', f.projectId).slice(0, 3), [CODEX_B.id, CLAUDE_A.id, CLAUDE_C.id]);
+  assert.deepEqual(f.ledger.loginOrder('standard', f.projectId).slice(0, 3), [CODEX_B.id, CLAUDE_A.id, CLAUDE_C.id]);
   // Decide has no project override, falls back to global order.
-  assert.equal(f.ledger.loginOrder('decide', f.projectId)[0], CLAUDE_A.id);
+  assert.equal(f.ledger.loginOrder('light', f.projectId)[0], CLAUDE_A.id);
 
   // effectiveProjectDispatchOrder intersects with project's allowed pool.
   f.ledger.setProjectLogins(f.projectId, [CODEX_B.id, CLAUDE_C.id], USER, 'selected');
   const eff = f.ledger.effectiveProjectDispatchOrder(f.projectId);
-  assert.deepEqual(eff.execute, [CODEX_B.id, CLAUDE_C.id]);
-  assert.ok(!eff.execute.includes(CLAUDE_A.id));
+  assert.deepEqual(eff.standard, [CODEX_B.id, CLAUDE_C.id]);
+  assert.ok(!eff.standard?.includes(CLAUDE_A.id));
 
   // Deleting a login scrubs it from dispatch_order_json even in login_mode='all' projects.
   const pAll = f.ledger.createProject({ name: '全登录项目', loginMode: 'all' }, USER);
-  f.ledger.setProjectDispatchOrder(pAll, { execute: [CODEX_B.id, CLAUDE_A.id] }, USER);
+  f.ledger.setProjectDispatchOrder(pAll, { standard: [CODEX_B.id, CLAUDE_A.id] }, USER);
   f.ledger.deleteAccount(CODEX_B.id, USER, { confirmed: true });
   assert.equal(f.ledger.projectDispatchOrder(f.projectId), null);
-  assert.deepEqual(f.ledger.projectDispatchOrder(pAll), { execute: [CLAUDE_A.id] });
+  assert.deepEqual(f.ledger.projectDispatchOrder(pAll), { standard: [CLAUDE_A.id] });
 
   // Clearing back to null works cleanly.
   f.ledger.setProjectDispatchOrder(pAll, null, USER);
@@ -190,11 +178,13 @@ test('plain-prose completion settles gracefully without receipt for ordinary tas
   // Review task must NOT plain-prose settle without verdict receipt.
   const reg = f.ledger.registerArtifacts(run.id, []);
   const revTask = f.ledger.createTask(
-    { projectId: f.projectId, title: '审阅', goal: '审阅', roleId: 'review', reviewOf: { taskId: task.id, runId: run.id, revision: task.revision, registration: reg } },
+    { projectId: f.projectId, title: '审阅', goal: '审阅', reviewOf: { taskId: task.id, runId: run.id, revision: task.revision, registration: reg } },
     USER,
   );
   f.ledger.queueTask(revTask.id, USER);
-  const revRun = f.ledger.createRun(revTask.id, { ...f.login, expectedRevision: revTask.revision, snapshot: { timeout_ms: 60_000, brief: 'b' } }, USER);
+  f.ledger.putAccount(CODEX_B, USER, 'codex-token-ref');
+  f.ledger.setProjectLogins(f.projectId, [CODEX_B.id], USER, 'selected');
+  const revRun = f.ledger.createRun(revTask.id, { ...f.login, login: CODEX_B, expectedRevision: revTask.revision, snapshot: { timeout_ms: 60_000, brief: 'b' } }, USER);
   f.ledger.markRunRunning(revRun.id);
   const revRes = f.ledger.settleRun(revRun.id, 0, null, { finalReply: '看起来没问题' });
   assert.equal(revRes.late, false);
@@ -262,7 +252,7 @@ test('resume failure can cold-start, and proven unstarted work can change login 
   t.after(() => dispatcher.stop());
 
   // Part A: Resume failure clears session_ref, re-queues attached input, auto-requeues once, and next round starts fresh.
-  const task = f.ledger.createTask({ projectId: f.projectId, title: '续接兜底', goal: '目标', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '续接兜底', goal: '目标' }, USER);
   f.ledger.queueTask(task.id, USER);
   await dispatcher.tick();
   const r1 = launched.at(-1)!;
@@ -290,7 +280,7 @@ test('resume failure can cold-start, and proven unstarted work can change login 
   assert.ok(Array.isArray(histR2?.unconfirmed_inputs), 'failed 且无回执的轮次保留 unconfirmed_inputs');
 
   // Part B: The Node confirms before any Worker starts. The failed attempt remains in history.
-  const netTask = f.ledger.createTask({ projectId: f.projectId, title: '网络抖动', goal: '目标', roleId: 'implement' }, USER);
+  const netTask = f.ledger.createTask({ projectId: f.projectId, title: '网络抖动', goal: '目标' }, USER);
   f.ledger.queueTask(netTask.id, USER);
   await dispatcher.tick();
   const nr1 = launched.at(-1)!;
@@ -351,7 +341,7 @@ for (const p1Usage of [0.99, 0.1]) test(`P2 session affinity yields only to a fr
 
   // Rest CLAUDE_A so Round 1 runs on CODEX_B.
   f.ledger.restRouterLogin(CLAUDE_A.id, { message: 'quota' });
-  const task = f.ledger.createTask({ projectId: f.projectId, title: '续接亲和', goal: '目标', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '续接亲和', goal: '目标' }, USER);
   f.ledger.queueTask(task.id, USER);
   await dispatcher.tick();
   const r1 = launched.at(-1)!;
@@ -411,7 +401,7 @@ test('unified roundCode prevents false stale repo reviews and accept.register re
   f.ledger.setProjectSources(f.projectId, [{ kind: 'repo', url: 'https://github.com/org/repo.git', branch: 'feat/x' }], USER);
   const [repo] = f.ledger.projectSources(f.projectId);
   assert.ok(repo && repo.kind === 'repo');
-  const task = f.ledger.createTask({ projectId: f.projectId, title: '改仓库', goal: '实现功能', roleId: 'implement', sourceId: repo.id }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '改仓库', goal: '实现功能', sourceId: repo.id }, USER);
   f.ledger.queueTask(task.id, USER);
   const snapSource = snapshotSourceOf(repo);
   const run = f.ledger.createRun(task.id, { ...f.login, expectedRevision: task.revision, snapshot: { timeout_ms: 60_000, brief: 'b', source: snapSource } }, USER);
@@ -448,7 +438,7 @@ test('unified roundCode prevents false stale repo reviews and accept.register re
   const registered = await okAcceptor.register(task.id);
   assert.deepEqual(registered.reviewed, extracted);
   const revTask = f.ledger.createTask(
-    { projectId: f.projectId, title: '审阅', goal: '审阅', roleId: 'review', reviewOf: { taskId: task.id, ...registered } },
+    { projectId: f.projectId, title: '审阅', goal: '审阅', reviewOf: { taskId: task.id, ...registered } },
     USER,
   );
   const binding = JSON.parse(revTask.review_of_json!);
@@ -469,7 +459,7 @@ test('land.ts scans ended runs newest-first for PR, falls back to sourceHead com
   assert.ok(repo2 && repo2.kind === 'repo');
 
   // Task is pinned to secondary repo.
-  const task = f.ledger.createTask({ projectId: f.projectId, title: '修次仓库', goal: '修复', roleId: 'verify', sourceId: repo2.id }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '修次仓库', goal: '修复', sourceId: repo2.id }, USER);
   f.ledger.queueTask(task.id, USER);
 
   // Round 1 opens PR.

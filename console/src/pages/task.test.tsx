@@ -45,7 +45,6 @@
 // saying what it works on, where it came from and which projects decide where it may run.
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
-import { NO_ROLE_REASON, OLD_NO_ROLE_TEXT, PRESET_ROLES } from '@shared/roles.ts';
 import { ESCALATED_REASON, NEEDS_PASS_TEXT, noReviewerText } from '@shared/review.ts';
 import type { TaskSourceView } from '@shared/sources.ts';
 import { pullRequestCountText, pullRequestShapeText } from '@shared/pull-request.ts';
@@ -56,7 +55,6 @@ const AT = '2026-11-05T00:00:00Z';
 const later = (minutes: number): string => new Date(Date.parse(AT) + minutes * 60_000).toISOString();
 
 const aTask = (over: object = {}) => ({ id: 'task', title: '工作', state: 'needs_verification', reason: null, goal: '目标', acceptance: '验收', revision: 2, login_id: 't1', login_name: 'login_id' in over && over.login_id === null ? null : 't1', role_id: 'implement', tier: 'standard', tier_source: 'default', tier_override: null, tier_reason: null, created_at: AT, ...over });
-const ROLES = PRESET_ROLES.map((role) => ({ ...role, created_at: AT, updated_at: AT }));
 const aRun = (over: object = {}) => ({
   id: 'run', task_id: 'task', state: 'unknown', task_revision: 1, login_id: 't1', login_name: 't1', host: 'h1', session_ref: null, exit_kind: null,
   executor: 'claude', receipt: null, error: null, created_at: AT, started_at: null, ended_at: null, ...over,
@@ -98,7 +96,6 @@ function site(options: Site = {}): Handler {
     if (special !== undefined) return special;
     if (call.method !== 'GET') return {};
     const task = (options.task ?? aTask()) as { id: string; role_id?: string | null };
-    if (call.path === '/api/roles') return { roles: ROLES };
     if (call.path === `/api/tasks/${task.id}`) {
       return {
         task,
@@ -110,7 +107,6 @@ function site(options: Site = {}): Handler {
         // The page requires every part of this, and a test that is about something else
         // gives none of it: what it does give wins.
         releases: { version: '1.0.0', last: null, intent: null, attempting: false, fetch: null, packages: [], ...(options.releases ?? {}) },
-        role: options.role !== undefined ? options.role : ROLES.find((role) => role.id === task.role_id) ?? null,
         ...(options.review === undefined ? {} : { review: options.review }),
         ...(options.landable === undefined ? {} : { landable: options.landable }),
         ...(options.automation === undefined ? {} : { automation: options.automation }),
@@ -1379,7 +1375,7 @@ test('on a wide page the details stand open beside the site, with what the round
   expect(details).toHaveAttribute('open');
   expect(within(details).getByText('所属工作')).toBeVisible();
   expect(within(details).getByRole('link', { name: '上面的工作' })).toHaveAttribute('href', '#/work/work1');
-  expect(await within(details).findByText('账号 t1 · h1 · 决策档'), '档位以那一轮的快照为准，按页面名显示').toBeInTheDocument();
+  expect(await within(details).findByText('账号 t1 · h1 · decide'), '档位以那一轮的快照为准，按页面名显示').toBeInTheDocument();
   const tech = within(details).getByText('技术细节').closest('details')!;
   expect(within(tech).getByText('当前修订')).toBeInTheDocument();
   expect(within(tech).getByText('2')).toBeInTheDocument();
@@ -1487,233 +1483,42 @@ test('a short site offers neither button: there is nowhere to jump and nothing t
   expect(screen.queryByRole('button', { name: '只看汇报' })).toBeNull();
 });
 
-// Roles (docs/design/roles-and-tiers.md §3): what the page says a Task is and runs on, and
-// what the owner's pick sends.
-const details = async (): Promise<HTMLElement> => { await loaded(); return screen.getByText('任务详情').closest('details')!; };
-const roleForm = (): HTMLElement => screen.getByRole('region', { name: '职能与档位' });
-// The list of roles is a read of its own, after the task's.
-const rolesListed = (): Promise<HTMLElement> => within(roleForm()).findByRole('option', { name: '独立审阅' });
-
-test('a task shows its role, the tier it runs on now and where that tier came from', async () => {
-  open('#/task/task', site({ task: aTask({ state: 'held' }), runs: [] }));
-  const where = await details();
-  expect(within(where).getByText('工程交付', { selector: 'p' })).toBeInTheDocument();
-  expect(within(where).getByText('账号 t1 · 标准档（职能默认）')).toBeInTheDocument();
-  expect(within(where).queryByText(/^理由：/)).toBeNull();
-});
-
-// An operate round on a login with no operate content ran on its execute content: the page
-// says so as the snapshot recorded it (roles-and-tiers.md §10.3).
-test('a round that ran on the substitute content says which tier it came from', async () => {
+test('a completed round keeps its historical label and tier after migration', async () => {
   open('#/task/task', site({
-    task: aTask({ state: 'held', role_id: 'verify', tier: 'operate', tier_source: 'default' }),
+    task: aTask({ state: 'done', tier: 'standard' }),
     runs: [ended()],
-    snapshots: { run: { snapshot: { brief: '派发', tier: 'operate', tier_from: 'execute', tier_source: 'default', role: PRESET_ROLES.find((role) => role.id === 'verify')! } } },
-  }));
-  const where = await details();
-  expect(await within(where).findByText('账号 t1 · h1 · 操作档（该账号未配置，当前沿用执行档配置）')).toBeInTheDocument();
-});
-
-test('a review says its tier follows the round it reviews', async () => {
-  const of = {
-    task_id: 'base', run_id: 'base-run', revision: 1, title: '被审', goal: '改', scope: null, acceptance: '测试通过',
-    files: [], writers: ['codex'], tier: 'execute', at: AT, reviewed_title: '被审的活', reviewed_state: 'ready',
-  };
-  open('#/task/task', site({
-    task: aTask({ state: 'queued', role_id: 'review', tier: 'execute', tier_source: 'reviewed' }),
-    runs: [],
-    review: { of, verdict: null, reviews: [], needs_review: false, blocked: null, escalations: [] },
-  }));
-  const where = await details();
-  expect(within(where).getByText('独立审阅', { selector: 'p' })).toBeInTheDocument();
-  expect(within(where).getByText('账号 t1 · 执行档（跟着被审的那一轮）')).toBeInTheDocument();
-  expect(within(where).queryByText(/^理由：/)).toBeNull();
-  // With no override, what the next round runs on is the reviewed round's tier, not the role's.
-  const form = roleForm();
-  expect(within(form).getByRole('option', { name: '跟被审那一轮（执行档）' })).toBeInTheDocument();
-  expect(within(form).queryByRole('option', { name: /跟职能默认/ })).toBeNull();
-});
-
-test('an override says so, with its reason when it has one', async () => {
-  open('#/task/task', site({
-    task: aTask({ state: 'held', role_id: 'verify', tier: 'decide', tier_source: 'override', tier_override: 'decide', tier_reason: '复现很绕，要先想清楚' }),
-    runs: [],
-  }));
-  const where = await details();
-  expect(within(where).getByText('运维操作', { selector: 'p' })).toBeInTheDocument();
-  expect(within(where).getByText('账号 t1 · 决策档（单独指定）')).toBeInTheDocument();
-  expect(within(where).getByText('理由：复现很绕，要先想清楚')).toBeInTheDocument();
-  // Not run yet: nothing is said about how a round would run.
-  expect(within(where).queryByText(/^权限：/)).toBeNull();
-});
-
-// Against a page that promises read-only where the round ran writable, or says nothing of
-// how far the read-only way reached (docs/design/roles-and-tiers.md §5): it is what the
-// round's own snapshot recorded, and a round from before read-only ran writable.
-const ACCESS_CASES: [string, Record<string, unknown>, string][] = [
-  ['read-only to the tools', { access: { permission: 'read', layer: 'tools', args: ['--tools', 'Read,Grep,Glob'] } }, '权限：只读：工具层'],
-  ['read-only to the file system', { access: { permission: 'read', layer: 'filesystem', args: ['--sandbox', 'read-only'] } }, '权限：只读：文件系统层'],
-  ['writable', { access: { permission: 'write' } }, '权限：可写'],
-  ['from before read-only', {}, '权限：可写'],
-];
-for (const [name, snapshot, text] of ACCESS_CASES) {
-  test(`how a round ran is the one its snapshot recorded: ${name}`, async () => {
-    const analyse = PRESET_ROLES.find((role) => role.id === 'analyse')!;
-    open('#/task/task', site({
-      task: aTask({ state: 'held', role_id: 'analyse', tier: 'decide', tier_source: 'default' }),
-      runs: [ended()],
-      snapshots: { run: { snapshot: { brief: '派发', tier: 'decide', tier_source: 'default', role: analyse, ...snapshot } } },
-    }));
-    const where = await details();
-    expect(await within(where).findByText(text)).toBeInTheDocument();
-  });
-}
-
-// Against a round whose snapshot looks like the whole of its input while its machine still gave
-// it more (knowledge-and-skills.md §4.1, §1.3): the machine's global instruction file and the
-// executor's own memory across tasks are each said kept out, or said still there.
-test('what a round may still read on its machine is said as its snapshot recorded it', async () => {
-  open('#/task/task', site({
-    task: aTask({ state: 'held', role_id: 'implement', tier: 'execute', tier_source: 'default' }),
-    runs: [ended()],
-    snapshots: { run: { snapshot: { brief: '派发', tier: 'execute', tier_source: 'default', access: { permission: 'write' }, machine_inputs: {
-      instructions: { reads: 'codex 没有只让这一轮不读它的办法' },
-      memory: { off: '带了 --disable memories，记忆功能不读不写' },
-      knowledge_mcp: { absent: '机器报告的清单里没有开着的它' },
-      config: { asked_at: '2026-11-11T09:00:00.000Z', kinds: [{ kind: 'mcp', names: ['github'] }, { kind: 'plugins', unknown: 'codex 没有不耗额度的问法' }] },
-    } } } },
-  }));
-  const where = await details();
-  expect(await within(where).findByText('这一轮还会读到 tycho 写在机器上的全局知识入口（codex 没有只让这一轮不读它的办法）')).toBeInTheDocument();
-  expect(within(where).getByText('执行器自己跨任务的记忆：这一轮关掉了（带了 --disable memories，记忆功能不读不写）')).toBeInTheDocument();
-  expect(within(where).getByText('机器上的知识 MCP：机器报告的清单里没有开着的它')).toBeInTheDocument();
-  expect(within(where).getByText(`机器上执行器自己的配置照常生效（机器 ${formatTime('2026-11-11T09:00:00.000Z')} 报告）：MCP 服务器 github；插件未知（codex 没有不耗额度的问法）`)).toBeInTheDocument();
-});
-
-test('a round is shown as it went out: the role and tier of its snapshot, not the task as it is now', async () => {
-  const then = { ...PRESET_ROLES.find((role) => role.id === 'verify')!, name: '当时的验证' };
-  open('#/task/task', site({
-    task: aTask({ state: 'held', role_id: 'analyse', tier: 'decide', tier_source: 'default' }),
-    runs: [ended()],
-    snapshots: { run: { snapshot: { brief: '派发', tier: 'execute', tier_source: 'default', role: then } } },
-  }));
-  const where = await details();
-  expect(await within(where).findByText('当时的验证')).toBeInTheDocument();
-  expect(within(where).getByText('账号 t1 · h1 · 执行档（职能默认）')).toBeInTheDocument();
-  expect(within(where).queryByText('分析', { selector: 'p' })).toBeNull();
-});
-
-test('a round on an override shows the reason its own snapshot kept, whatever the task says now', async () => {
-  open('#/task/task', site({
-    task: aTask({ state: 'held', role_id: 'analyse', tier: 'execute', tier_source: 'override', tier_override: 'execute', tier_reason: '后来改的理由' }),
-    runs: [ended()],
-    snapshots: { run: { snapshot: { brief: '派发', tier: 'execute', tier_source: 'override', tier_reason: '当时的理由', role: PRESET_ROLES.find((role) => role.id === 'analyse')! } } },
-  }));
-  const where = await details();
-  expect(await within(where).findByText('理由：当时的理由')).toBeInTheDocument();
-  expect(within(where).queryByText('理由：后来改的理由')).toBeNull();
-});
-
-test('a task that ended before roles says it has none, and offers no pick', async () => {
-  open('#/task/task', site({
-    task: aTask({ state: 'done', role_id: null, tier: null, tier_source: null }),
-    runs: [ended()],
-    snapshots: { run: { snapshot: { brief: '旧格式', tier: 'execute' } } },
-  }));
-  const where = await details();
-  expect(within(where).getByText(OLD_NO_ROLE_TEXT)).toBeInTheDocument();
-  // The round from before roles ran on a tier the snapshot names, with no source to say.
-  expect(await within(where).findByText('账号 t1 · h1 · 执行档')).toBeInTheDocument();
-  expect(screen.queryByRole('region', { name: '职能与档位' })).toBeNull();
-});
-
-test('a role, an override with its reason, and back to the default each send only what moved', async () => {
-  let task = aTask({ state: 'held' }) as Record<string, unknown>;
-  const calls: Call[] = [];
-  const { user } = open('#/task/task', site({
-    get task() { return task; },
-    runs: [],
-    on: (call) => {
-      if (call.method !== 'PUT') return undefined;
-      calls.push(call);
-      const body = call.body as { role_id?: string; tier?: string | null; reason?: string };
-      const role = PRESET_ROLES.find((each) => each.id === (body.role_id ?? task.role_id))!;
-      const override = body.tier === undefined ? task.tier_override : body.tier;
-      task = {
-        ...task, role_id: role.id, tier_override: override, tier: override ?? role.default_tier, tier_source: override ? 'override' : 'default',
-        tier_reason: body.tier === undefined ? task.tier_reason : body.reason ?? null,
-      };
-      return { task };
-    },
+    snapshots: { run: { snapshot: { brief: '派发', tier: 'decide', role: { name: '旧快照上的名称' }, access: { permission: 'read', layer: 'tools' } } } },
   }));
   await loaded();
-  await rolesListed();
-  const form = roleForm();
-  expect(within(form).getByRole('button', { name: '保存' }), '没改什么就没有可存的').toBeDisabled();
-  expect(within(form).queryByRole('textbox', { name: '理由' }), '跟职能默认时不要理由').toBeNull();
+  expect(await screen.findByText('旧快照上的名称')).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: '职能' })).toBeNull();
+});
 
-  await user.selectOptions(within(form).getByRole('combobox', { name: '职能' }), 'analyse');
-  expect(within(form).getByRole('option', { name: '跟职能默认（标准档）' })).toBeInTheDocument();
+test('dispatch settings send the independent review request, focus and selected budget', async () => {
+  const { user, calls } = open('#/task/task', site({
+    task: aTask({ state: 'held', project_id: 'p' }), runs: [],
+    on: (call) => call.method === 'PUT' ? {} : undefined,
+  }));
+  await loaded();
+  const form = screen.getByRole('region', { name: '派发设置', hidden: true });
+  await user.click(form.closest('details')!.querySelector('summary')!);
+  const review = within(form).getByLabelText('跨模型独立复核');
+  expect(review).not.toBeChecked();
+  await user.click(review);
+  await user.type(within(form).getByLabelText('审阅焦点（选填）'), '核对证据');
+  await user.selectOptions(within(form).getByRole('combobox'), 'light');
   await user.click(within(form).getByRole('button', { name: '保存' }));
-  await waitFor(() => expect(calls.map((call) => call.body)).toEqual([{ role_id: 'analyse' }]));
-  expect(calls[0]!.path).toBe('/api/tasks/task/role');
-  expect(await screen.findByText('账号 t1 · 标准档（职能默认）')).toBeInTheDocument();
-
-  await user.selectOptions(within(roleForm()).getByRole('combobox', { name: '档位' }), 'light');
-  await user.type(within(roleForm()).getByRole('textbox', { name: '理由' }), '只是改个文档');
-  await user.click(within(roleForm()).getByRole('button', { name: '保存' }));
-  await waitFor(() => expect(calls.map((call) => call.body)).toEqual([{ role_id: 'analyse' }, { tier: 'light', reason: '只是改个文档' }]));
-  expect(await screen.findByText('理由：只是改个文档')).toBeInTheDocument();
-  expect(screen.getByText('账号 t1 · 轻量档（单独指定）')).toBeInTheDocument();
-
-  await user.selectOptions(within(roleForm()).getByRole('combobox', { name: '档位' }), '');
-  await user.click(within(roleForm()).getByRole('button', { name: '保存' }));
-  await waitFor(() => expect(calls.map((call) => call.body).at(-1)).toEqual({ tier: null }));
-  expect(await screen.findByText('账号 t1 · 标准档（职能默认）')).toBeInTheDocument();
+  await waitFor(() => expect(calls).toContainEqual({ path: '/api/tasks/task/dispatch', method: 'PUT',
+    body: { expected_revision: 2, tier: 'light', independent_review: true, review_focus: '核对证据' } }));
 });
 
-test('an override the owner gives no reason for is sent without one', async () => {
-  const calls: Call[] = [];
-  const { user } = open('#/task/task', site({ task: aTask({ state: 'held' }), runs: [], on: (call) => (call.method === 'PUT' ? (calls.push(call), { task: aTask({ state: 'held' }) }) : undefined) }));
-  await loaded();
-  await user.selectOptions(within(roleForm()).getByRole('combobox', { name: '档位' }), 'light');
-  await user.click(within(roleForm()).getByRole('button', { name: '保存' }));
-  await waitFor(() => expect(calls.map((call) => call.body)).toEqual([{ tier: 'light' }]));
-});
-
-test('a task parked for want of a role is given one here, and then goes on with "继续"', async () => {
-  let task = aTask({ state: 'waiting_person', reason: NO_ROLE_REASON, role_id: null, tier: null, tier_source: null }) as Record<string, unknown>;
-  const calls: Call[] = [];
-  const { user } = open('#/task/task', site({
-    get task() { return task; },
-    runs: [ended()],
-    on: (call) => {
-      if (call.method === 'GET') return undefined;
-      calls.push(call);
-      if (call.path === '/api/tasks/task/role') task = { ...task, role_id: 'implement', tier: 'execute', tier_source: 'default' };
-      return { task };
-    },
+test('a ready product can request a review when independent review was off', async () => {
+  const { user, calls } = open('#/task/task', site({
+    task: aTask({ state: 'ready', project_id: 'p', independent_review: false }), runs: [ended()],
+    on: (call) => call.path === '/api/tasks/task/review' ? { task_id: 'rev' } : undefined,
   }));
-  const where = await details();
-  expect(within(where).getByText(OLD_NO_ROLE_TEXT)).toBeInTheDocument();
-  expect(within(roleForm()).getByRole('button', { name: '保存' }), '还没选职能').toBeDisabled();
-  await rolesListed();
-  await user.selectOptions(within(roleForm()).getByRole('combobox', { name: '职能' }), 'implement');
-  await user.click(within(roleForm()).getByRole('button', { name: '保存' }));
-  await waitFor(() => expect(calls).toEqual([{ path: '/api/tasks/task/role', method: 'PUT', body: { role_id: 'implement' } }]));
-  await waitFor(() => expect(within(where).queryByText(OLD_NO_ROLE_TEXT)).toBeNull());
-  await user.click(screen.getByRole('button', { name: '继续' }));
-  await waitFor(() => expect(calls.at(-1)!.path).toBe('/api/tasks/task/resume'));
-});
-
-test('a pick the service refuses keeps what was picked and says why', async () => {
-  const { user } = open('#/task/task', site({ task: aTask({ state: 'held' }), runs: [], on: (call) => { if (call.method === 'PUT') throw refusal('任务已经结束，不能再改职能'); return undefined; } }));
-  await loaded();
-  await rolesListed();
-  await user.selectOptions(within(roleForm()).getByRole('combobox', { name: '职能' }), 'review');
-  await user.click(within(roleForm()).getByRole('button', { name: '保存' }));
-  expect(await within(roleForm()).findByRole('alert')).toHaveTextContent('任务已经结束，不能再改职能');
-  expect(within(roleForm()).getByRole('combobox', { name: '职能' })).toHaveValue('review');
+  await user.click(await screen.findByRole('button', { name: '跨模型独立复核' }));
+  expect(calls).toContainEqual({ path: '/api/tasks/task/review', method: 'POST', body: {} });
 });
 
 const NO_REVIEW = { of: null, verdict: null, reviews: [], needs_review: true, blocked: NEEDS_PASS_TEXT, escalations: [] };
@@ -1806,7 +1611,7 @@ test('a task lists its reviews and when a rejection moved it up a tier', async (
   await loaded();
   expect(screen.getByRole('link', { name: '审一下' })).toHaveAttribute('href', '#/task/rev');
   expect(screen.getByText('通过 · 没问题')).toBeInTheDocument();
-  expect(screen.getByText(/审阅打回，从执行档升到决策档/)).toBeInTheDocument();
+  expect(screen.getByText(/审阅打回，从execute升到decide/)).toBeInTheDocument();
 });
 
 test('a review that ran on the executor that wrote its product says so on its round and on its verdict', async () => {
@@ -1907,7 +1712,7 @@ test('a finished round opened again is drawn at once from what was read; a round
   const gone = count('/api/runs/r2/events');
   const stopped = count('/api/runs/r3/events');
   expect(gone).toBeGreaterThan(0);
-  await go('#/roles');
+  await go('#/settings');
   await go('#/task/task');
   expect(screen.getAllByText('第一轮的目标').length).toBeGreaterThanOrEqual(1);
   expect(screen.queryByRole('status', { name: '正在读取快照' })).toBeNull();
@@ -2465,7 +2270,6 @@ test('renders failover banner, process/diff tab toggle, and large-paste collapsi
           inputs: [],
           approvals: [],
           releases: { version: '1.0.0', last: null, intent: null, attempting: false, fetch: null, packages: [] },
-          role: ROLES[0],
           dispatch_info: {
             latest_login: 'claude-backup',
             latest_machine: 'gpu-1',

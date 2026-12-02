@@ -33,7 +33,7 @@ function seedAccount(f: Fixture, name: string) {
 
 function seedMachineLogin(f: Fixture) {
   holdMachine(f.ledger, testMachine('gpu-1'), USER);
-  f.ledger.putMachineLogin({ machine: 'gpu-1', executor: 'codex', tiers: { execute: codexTier('m') } }, USER);
+  f.ledger.putMachineLogin({ machine: 'gpu-1', executor: 'codex', tiers: { standard: codexTier('m') } }, USER);
   return f.ledger.getMachineLogin('gpu-1', 'codex')!;
 }
 
@@ -79,7 +79,7 @@ const reply = (f: Fixture, message: MessageRow, text = '**好了**'): MessageRow
 // A Task at whatever state it is, queued and settled ready: its settlement's internal message.
 const readyRun = (f: Fixture, taskId: string): string => {
   f.ledger.queueTask(taskId, USER);
-  const run = f.ledger.createRun(taskId, { ...f.login, snapshot: { ...f.login.snapshot, tier: f.task(taskId).tier ?? 'execute' } }, USER);
+  const run = f.ledger.createRun(taskId, { ...f.login, snapshot: { ...f.login.snapshot, tier: f.task(taskId).tier ?? 'standard' } }, USER);
   f.ledger.markRunRunning(run.id);
   f.ledger.settleRun(run.id, 0, DONE);
   return run.id;
@@ -141,7 +141,7 @@ test('a reply over the size limit is cut on a character boundary and says so', (
 test('an unfinished WeCom request lists what was committed and promises no redo', (t) => {
   const { f, notify, rendered } = setup(t);
   const message = inbound(f, { channel: 'wecom', thread: OWNER, text: '创建一个任务' });
-  f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: '甲', goal: '目标' }, { actor: 'router', messageId: message.id });
+  f.ledger.createTask({ projectId: f.projectId, title: '甲', goal: '目标' }, { actor: 'router', messageId: message.id });
   notify.unverified(message);
   const { body } = rendered()[0]!;
   assert.equal(body.msgtype, 'markdown');
@@ -208,7 +208,7 @@ test('a machine out of contact is told to nobody: the rules are handling it', (t
 
 test('a settled work\'s Router sentence replaces the service\'s own instead of pushing a second row', (t) => {
   const { f, notify, rows } = setup(t);
-  const task = f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, title: '验证', goal: '做', acceptance: '好' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '验证', goal: '做', acceptance: '好' }, USER);
   const runId = readyRun(f, task.id);
   const event = f.ledger.listMessages({ limit: 1000 }).find((row) => row.external_id === `run:${runId}`)!;
   assert.equal(event.state, 'received', '要负责人处理的结果照常投递');
@@ -222,8 +222,8 @@ test('a settled work\'s Router sentence replaces the service\'s own instead of p
 
 test('a merged turn pushes the attached subscription\'s final reply, and only the first Run\'s sentence is replaced', (t) => {
   const { f, notify, rows } = setup(t);
-  const a = f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, title: 'A', goal: '做', acceptance: '好' }, USER);
-  const b = f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, title: 'B', goal: '做', acceptance: '好' }, USER);
+  const a = f.ledger.createTask({ projectId: f.projectId, title: 'A', goal: '做', acceptance: '好' }, USER);
+  const b = f.ledger.createTask({ projectId: f.projectId, title: 'B', goal: '做', acceptance: '好' }, USER);
   // A project subscription that rides on A's settlement message and asks for the final reply.
   f.ledger.createTrigger(f.projectId, { name: '日报', instruction: '看', source: 'event', event: { kind: 'work_ready', task_id: a.id }, push_final: true }, USER);
   const runB = readyRun(f, b.id);
@@ -262,15 +262,15 @@ test('a merged turn pushes the attached subscription\'s final reply, and only th
 
 test('a merged turn\'s unverified push for an attached subscription lists the turn\'s committed operations', (t) => {
   const { f, notify, rows } = setup(t);
-  const a = f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, title: 'A', goal: '做', acceptance: '好' }, USER);
-  const b = f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, title: 'B', goal: '做', acceptance: '好' }, USER);
+  const a = f.ledger.createTask({ projectId: f.projectId, title: 'A', goal: '做', acceptance: '好' }, USER);
+  const b = f.ledger.createTask({ projectId: f.projectId, title: 'B', goal: '做', acceptance: '好' }, USER);
   f.ledger.createTrigger(f.projectId, { name: '日报', instruction: '看', source: 'event', event: { kind: 'work_ready', task_id: a.id }, push_final: true }, USER);
   const runB = readyRun(f, b.id);
   const runA = readyRun(f, a.id);
   const eventOf = (runId: string) => f.ledger.listMessages({ limit: 1000 }).find((row) => row.external_id === `run:${runId}`)!;
   const [first, second] = [eventOf(runB), eventOf(runA)];
   // What the turn committed hangs on its first message, and the second message's push lists it.
-  f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: '新任务', goal: '做', acceptance: '好' }, { actor: 'router', messageId: first.id });
+  f.ledger.createTask({ projectId: f.projectId, title: '新任务', goal: '做', acceptance: '好' }, { actor: 'router', messageId: first.id });
   notify.unverified(second, { committedBy: first.id });
   const finals = rows().filter((row) => (JSON.parse(row.payload_json) as { external_id?: string }).external_id === `trigger-final:${second.id}`);
   assert.equal(finals.length, 1);
@@ -323,7 +323,7 @@ test('an account with no machine left is told once per stretch, and again when a
 
 test('an ordinary settlement raises nothing but the result it makes', (t) => {
   const { f, rows } = setup(t);
-  const task = f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, title: '验证', goal: '做', acceptance: '好' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '验证', goal: '做', acceptance: '好' }, USER);
   readyRun(f, task.id);
   assert.deepEqual(rows().map(({ kind }) => kind), ['work_ready']);
 });
@@ -396,9 +396,9 @@ for (const [status, expected] of [
 ] as const) {
   test(`internal settlement reply: ${status}`, (t) => {
     const { f, notify, rows } = setup(t);
-    const task = f.ledger.createTask({ roleId: status === 'done' ? 'verify' : 'implement', projectId: f.projectId, title: '任务', goal: '目标', acceptance: '通过' }, USER);
+    const task = f.ledger.createTask({ projectId: f.projectId, title: '任务', goal: '目标', acceptance: '通过' }, USER);
     f.ledger.queueTask(task.id, USER);
-    const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { ...f.login.snapshot, tier: status === 'done' ? 'operate' : 'execute' } }, USER);
+    const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { ...f.login.snapshot, tier: task.tier } }, USER);
     f.ledger.markRunRunning(run.id);
     const receipt = status === 'waiting' ? { status: 'waiting', ask: [{ question: '决定？' }] }
       : status === 'timer' ? { status: 'waiting', later: { at: '2099-01-01T00:00:00Z' } }
@@ -422,9 +422,9 @@ test('a successful child stays quiet while another child is advancing; final chi
   const { f, notify, rows } = setup(t);
   const parent = f.newTask({ acceptance: '' });
   const child = () => {
-    const task = f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, parentId: parent.id, title: '子任务', goal: '目标', acceptance: '通过' }, USER);
+    const task = f.ledger.createTask({ projectId: f.projectId, parentId: parent.id, title: '子任务', goal: '目标', acceptance: '通过' }, USER);
     f.ledger.queueTask(task.id, USER);
-    const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { timeout_ms: RUN_LIMIT_MS, tier: 'operate' } }, USER);
+    const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { timeout_ms: RUN_LIMIT_MS, tier: 'standard' } }, USER);
     f.ledger.markRunRunning(run.id);
     return run;
   };
@@ -496,9 +496,9 @@ test('two child results queued before either internal reply produce one work-rea
   const { f, notify, rows } = setup(t);
   const parent = f.newTask({ acceptance: '' });
   const runs = ['甲', '乙'].map((title) => {
-    const task = f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, parentId: parent.id, title, goal: '目标', acceptance: '通过' }, USER);
+    const task = f.ledger.createTask({ projectId: f.projectId, parentId: parent.id, title, goal: '目标', acceptance: '通过' }, USER);
     f.ledger.queueTask(task.id, USER);
-    const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { timeout_ms: RUN_LIMIT_MS, tier: 'operate' } }, USER);
+    const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { timeout_ms: RUN_LIMIT_MS, tier: 'standard' } }, USER);
     f.ledger.markRunRunning(run.id);
     return run;
   });
@@ -524,11 +524,11 @@ for (const reason of ['已中断', '超时']) {
 
 test('work done at settlement is a result there and then, once, whatever happens to the work or the Router after', (t) => {
   const { f, notify, rows } = setup(t);
-  const task = f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, title: '验证', goal: '做', acceptance: '好' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '验证', goal: '做', acceptance: '好' }, USER);
   const runId = readyRun(f, task.id);
   assert.equal(rows('work_ready').length, 1);
   const event = f.ledger.listMessages({ limit: 1000 }).find((row) => row.external_id === `run:${runId}`)!;
-  const child = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, parentId: task.id, title: '新子任务', goal: '目标', acceptance: '通过' }, USER);
+  const child = f.ledger.createTask({ projectId: f.projectId, parentId: task.id, title: '新子任务', goal: '目标', acceptance: '通过' }, USER);
   f.ledger.queueTask(child.id, USER);
   notify.finalReply(event, reply(f, event));
   assert.equal(rows('work_ready').length, 1);
@@ -545,7 +545,7 @@ test('skipReason suppresses stale held and work_ready notifications before send'
   assert.equal(notify.skipReason(heldRow), '已处理');
   assert.equal(notify.render(heldRow), undefined);
 
-  const readyTask = f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, title: '待验收', goal: '做', acceptance: '好' }, USER);
+  const readyTask = f.ledger.createTask({ projectId: f.projectId, title: '待验收', goal: '做', acceptance: '好' }, USER);
   readyRun(f, readyTask.id);
   const [readyRow] = rows('work_ready');
   assert.ok(readyRow);
@@ -561,7 +561,10 @@ test('skipReason suppresses stale held and work_ready notifications before send'
   assert.equal(notify.render(readyRow), undefined);
 
   // A work_ready row for a review-gated ready task is also skipped.
-  const { task: gatedTask, run: gatedRun } = f.runningRun();
+  const gatedTask = f.newTask({ independentReview: true });
+  f.ledger.queueTask(gatedTask.id, USER);
+  const gatedRun = f.ledger.createRun(gatedTask.id, f.login, USER);
+  f.ledger.markRunRunning(gatedRun.id);
   f.ledger.settleRun(gatedRun.id, 0, DONE);
   const fakeReady = f.ledger.outbox.enqueue('wecom', 'work_ready', { external_id: `stale:${gatedTask.id}`, task_id: gatedTask.id });
   assert.equal(notify.skipReason(fakeReady), '需先审阅');

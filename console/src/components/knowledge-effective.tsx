@@ -3,7 +3,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useId, useMemo, useState } from 'react';
 import { Link } from 'react-router';
-import { ANY_ROLE_LABEL, KIND_LABELS, citation } from '@shared/knowledge.ts';
+import { KIND_LABELS, citation } from '@shared/knowledge.ts';
 import { t as tr } from '@shared/i18n.ts';
 import type { EffectiveContextItem, EffectiveContextReport } from '@shared/skill-catalog.ts';
 import { Card, Empty, Mono, Note, Problem, Rows, SectionTitle } from '@/components/bits';
@@ -20,7 +20,6 @@ type MachineOption = { id: string; host: string };
 
 export interface KnowledgeEffectivePanelProps {
   projects: readonly { id: string; name: string }[];
-  roles: readonly { id: string; name: string }[];
   machines?: readonly MachineOption[];
 }
 
@@ -137,7 +136,7 @@ function EffectiveItemRow({
       ) : null}
       <p className="mt-1.5 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-xs text-faint">
         <Mono className="text-muted-foreground">{ref}</Mono>
-        <span className="wrap-anywhere">{scopeOf(names, item.project_ids, item.roles)}</span>
+        <span className="wrap-anywhere">{scopeOf(names, item.project_ids)}</span>
       </p>
     </li>
   );
@@ -203,40 +202,33 @@ function EffectiveSkeleton() {
 
 export function KnowledgeEffectivePanel({
   projects,
-  roles,
   machines = EMPTY_MACHINES,
 }: KnowledgeEffectivePanelProps) {
   const { t } = useI18n();
   const projectSelectId = useId();
-  const roleSelectId = useId();
   const machineSelectId = useId();
   const [selectedProjectId, setSelectedProjectId] = useState<string>(() => projects[0]?.id ?? '');
-  const [selectedRoleId, setSelectedRoleId] = useState<string>('');
   const [selectedMachineId, setSelectedMachineId] = useState<string>('');
 
   const projectId = selectedProjectId && projects.some((project) => project.id === selectedProjectId)
     ? selectedProjectId
     : '';
-  const roleId = selectedRoleId && roles.some((role) => role.id === selectedRoleId)
-    ? selectedRoleId
-    : '';
   const machineId = selectedMachineId && machines.some((machine) => machine.id === selectedMachineId)
     ? selectedMachineId
     : '';
 
-  const names = useMemo<Names>(() => ({ projects: [...projects], roles: [...roles] }), [projects, roles]);
+  const names = useMemo<Names>(() => ({ projects: [...projects] }), [projects]);
 
   const queryUrl = useMemo(() => {
     const params = new URLSearchParams();
     if (projectId) params.set('project_id', projectId);
-    if (roleId) params.set('role_id', roleId);
     if (machineId) params.set('machine_id', machineId);
     const qs = params.toString();
     return qs ? `/api/knowledge/effective?${qs}` : '/api/knowledge/effective';
-  }, [projectId, roleId, machineId]);
+  }, [projectId, machineId]);
 
   const { data, isPending, error } = useQuery({
-    queryKey: [PAGE, 'knowledge-effective', projectId, roleId, machineId],
+    queryKey: [PAGE, 'knowledge-effective', projectId, machineId],
     queryFn: () => api<EffectiveContextReport>(queryUrl),
   });
 
@@ -259,19 +251,6 @@ export function KnowledgeEffectivePanel({
           </Select>
         </div>
 
-        <div className="grid min-w-44 flex-1 gap-1.5 sm:max-w-xs">
-          <label htmlFor={roleSelectId} className="text-xs font-medium text-muted-foreground">{t('know.field.role')}</label>
-          <Select
-            id={roleSelectId}
-            aria-label={t('know.field.role')}
-            wrapperClassName="flex"
-            value={roleId}
-            onChange={(event) => setSelectedRoleId(event.target.value)}
-          >
-            <Option value="">{ANY_ROLE_LABEL}</Option>
-            {roles.map((role) => <Option key={role.id} value={role.id}>{role.name}</Option>)}
-          </Select>
-        </div>
 
         <div className="grid min-w-44 flex-1 gap-1.5 sm:max-w-xs">
           <label htmlFor={machineSelectId} className="text-xs font-medium text-muted-foreground">{t('know.effective.targetMachine')}</label>

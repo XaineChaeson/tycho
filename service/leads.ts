@@ -3,7 +3,7 @@
 // machine-pool placement and strict 2-level hierarchy enforced structurally.
 import { isGrantId, type GrantId } from '../shared/grants.ts';
 import type { LeadState } from '../shared/task-semantics.ts';
-import { isTierId, isTierInput, type TierInput } from '../shared/tiers.ts';
+import { isTierId, type TierId } from '../shared/tiers.ts';
 import type { Ctx, Db } from './db.ts';
 import { nowIso, writeChange } from './db.ts';
 import { InputError } from './errors.ts';
@@ -48,8 +48,7 @@ export interface ProjectLeadRow {
   default_machine_id: string | null;
   default_pool_id: string | null;
   router_account: string | null;
-  router_tier: TierInput | null;
-  router_tier_v2: TierInput | null;
+  router_tier: TierId | null;
   grants_override_json: string | null;
   knowledge_prefixes_json: string;
   sort_order: number;
@@ -78,7 +77,7 @@ export interface ProjectLeadView {
   default_machine_id: string | null;
   default_pool_id: string | null;
   router_account: string | null;
-  router_tier: TierInput | null;
+  router_tier: TierId | null;
   grants_override: GrantId[] | null;
   knowledge_prefixes: string[];
   sort_order: number;
@@ -213,10 +212,10 @@ function normalizeOptionalString(raw: unknown): string | null {
   return trimmed === '' ? null : trimmed;
 }
 
-function normalizeTier(raw: unknown): TierInput | null {
+function normalizeTier(raw: unknown): TierId | null {
   const s = normalizeOptionalString(raw);
   if (s === null) return null;
-  if (!isTierInput(s)) throw new InputError(`档位不对：${s}（可选 operate / execute / decide）`);
+  if (!isTierId(s)) throw new InputError(`档位不对：${s}（可选 light / standard）`);
   return s;
 }
 
@@ -348,7 +347,7 @@ export function createLeads(
       default_machine_id: row.default_machine_id,
       default_pool_id: row.default_pool_id,
       router_account: row.router_account,
-      router_tier: row.router_tier_v2 ?? row.router_tier,
+      router_tier: row.router_tier,
       grants_override: grantsOverrideRaw,
       knowledge_prefixes: parseJsonArray(row.knowledge_prefixes_json),
       sort_order: row.sort_order,
@@ -507,12 +506,12 @@ export function createLeads(
           `INSERT INTO project_lead (
              id, created_at, updated_at, project_id, name, charter, state, pinned, dormant_after_days,
              placement_mode, placement_machines_json, offline_policy, local_access,
-             default_source_id, default_machine_id, default_pool_id, router_account, router_tier, router_tier_v2,
+             default_source_id, default_machine_id, default_pool_id, router_account, router_tier,
              grants_override_json, knowledge_prefixes_json, sort_order, last_active_at
-           ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           id, at, at, projectId, name, charter, pinned, dormantAfterDays,
           placementMode, JSON.stringify(placementMachines), offlinePolicy, localAccess,
-          defaultSourceId, defaultMachineId, defaultPoolId, routerAccount, isTierId(routerTier) ? null : routerTier, isTierId(routerTier) ? routerTier : null,
+          defaultSourceId, defaultMachineId, defaultPoolId, routerAccount, routerTier,
           grantsOverride === null ? null : JSON.stringify(grantsOverride),
           JSON.stringify(knowledgePrefixes), nextOrder, at,
         );
@@ -582,8 +581,6 @@ export function createLeads(
         }
         const routerAccount = patch.router_account !== undefined ? normalizeOptionalString(patch.router_account) : existing.router_account;
         const routerTier = patch.router_tier === undefined ? undefined : normalizeTier(patch.router_tier);
-        const legacyTier = routerTier === undefined || isTierId(routerTier) ? existing.router_tier : routerTier;
-        const canonicalTier = routerTier === undefined ? existing.router_tier_v2 : isTierId(routerTier) ? routerTier : null;
         const grantsOverrideJson = patch.grants_override !== undefined
           ? (normalizeGrantsOverride(patch.grants_override) === null ? null : JSON.stringify(normalizeGrantsOverride(patch.grants_override)))
           : existing.grants_override_json;
@@ -596,12 +593,12 @@ export function createLeads(
           `UPDATE project_lead
            SET updated_at = ?, name = ?, charter = ?, pinned = ?, dormant_after_days = ?,
                placement_mode = ?, placement_machines_json = ?, offline_policy = ?, local_access = ?,
-               default_source_id = ?, default_machine_id = ?, default_pool_id = ?, router_account = ?, router_tier = ?, router_tier_v2 = ?,
+               default_source_id = ?, default_machine_id = ?, default_pool_id = ?, router_account = ?, router_tier = ?,
                grants_override_json = ?, knowledge_prefixes_json = ?, sort_order = ?
            WHERE id = ?`,
           at, name, charter, pinned, dormantAfterDays,
           placementMode, JSON.stringify(placementMachines), offlinePolicy, localAccess,
-          defaultSourceId, defaultMachineId, defaultPoolId, routerAccount, legacyTier, canonicalTier,
+          defaultSourceId, defaultMachineId, defaultPoolId, routerAccount, routerTier === undefined ? existing.router_tier : routerTier,
           grantsOverrideJson, JSON.stringify(knowledgePrefixes), sortOrder,
           leadId,
         );

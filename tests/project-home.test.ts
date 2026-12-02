@@ -211,7 +211,7 @@ test('两个真实账本离线移交，保留稳定项目、消息、任务和�
   const id = source.createProject({ name: 'QL 验证', loginMode: 'all' }, owner);
   const mail = source.receiveMessage({ channel: 'console', externalId: 'request', actor: 'console', text: '跑验证', projectId: id });
   const turn = source.takeNextTurn(id)!;
-  const task = source.createTask({ projectId: id, title: '测试', goal: '跑验证', roleId: 'verify', acceptance: '报告齐全' }, { ...owner, messageId: turn.message.id });
+  const task = source.createTask({ projectId: id, title: '测试', goal: '跑验证', acceptance: '报告齐全' }, { ...owner, messageId: turn.message.id });
   source.queueTask(task.id, owner);
   source.finishMessage(mail.id, 'processed');
   const trigger = source.createTrigger(id, { name: '复查', instruction: '复查验证结果', schedule: { kind: 'once', at: '2099-01-01T00:00:00Z' } }, owner);
@@ -340,7 +340,7 @@ test('移交后的旧端不处理已冻结项目的预约和触发器，其他�
   const at = new Date('2099-01-01T00:00:00Z');
   const before = new Date('2098-12-31T23:59:00Z');
   function schedule(projectId: string) {
-    const task = ledger.createTask({ projectId, title: '预约验证', goal: '验证唤醒', roleId: 'verify', acceptance: '按时唤醒' }, owner);
+    const task = ledger.createTask({ projectId, title: '预约验证', goal: '验证唤醒', acceptance: '按时唤醒' }, owner);
     ledger.queueTask(task.id, owner);
     ledger.scheduleWake(task.id, at, owner);
     ledger.createTrigger(projectId, { name: '定时验证', instruction: '核对结果', schedule: { kind: 'once', at: at.toISOString() } }, owner, before);
@@ -381,7 +381,7 @@ test('已信任的源服务也不能把移交包里的记录送到目标端其�
   const moved = source.createProject({ name: '移交项目', loginMode: 'all' }, owner);
   const existing = dest.createProject({ name: '已有项目', loginMode: 'all' }, owner);
   source.receiveMessage({ channel: 'console', externalId: 'forged-transfer', actor: 'console', text: '测试消息', projectId: moved });
-  source.createTask({ projectId: moved, roleId: 'verify', title: '验证', goal: '验证作用域', acceptance: '验证通过' }, owner);
+  source.createTask({ projectId: moved, title: '验证', goal: '验证作用域', acceptance: '验证通过' }, owner);
   source.setProjectPaused(moved, true, owner);
   source.close();
   dest.close();

@@ -1,4 +1,4 @@
-import { stripWorkflowSchema } from './synthetic-migration.ts';
+import { historicalLedger, advanceUntil } from './synthetic-migration.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -61,10 +61,10 @@ test('archived projects stay out of overview todo, counts, approvals, and summar
   const archivedProj = f.ledger.createProject({ name: '已归档测试项目' }, OWNER);
 
   // Create ready + waiting + held tasks in both projects.
-  const activeTask = f.ledger.createTask({ projectId: activeProj, title: '活跃待验收', goal: 'g', acceptance: 'a', roleId: 'verify' }, OWNER);
-  const archivedReady = f.ledger.createTask({ projectId: archivedProj, title: '归档待验收', goal: 'g', acceptance: 'a', roleId: 'verify' }, OWNER);
-  const archivedHeld = f.ledger.createTask({ projectId: archivedProj, title: '归档已挂起', goal: 'g', acceptance: 'a', roleId: 'verify' }, OWNER);
-  const archivedWait = f.ledger.createTask({ projectId: archivedProj, title: '归档等你决定', goal: 'g', acceptance: 'a', roleId: 'verify' }, OWNER);
+  const activeTask = f.ledger.createTask({ projectId: activeProj, title: '活跃待验收', goal: 'g', acceptance: 'a' }, OWNER);
+  const archivedReady = f.ledger.createTask({ projectId: archivedProj, title: '归档待验收', goal: 'g', acceptance: 'a' }, OWNER);
+  const archivedHeld = f.ledger.createTask({ projectId: archivedProj, title: '归档已挂起', goal: 'g', acceptance: 'a' }, OWNER);
+  const archivedWait = f.ledger.createTask({ projectId: archivedProj, title: '归档等你决定', goal: 'g', acceptance: 'a' }, OWNER);
 
   for (const tid of [activeTask.id, archivedReady.id, archivedHeld.id, archivedWait.id]) {
     f.ledger.queueTask(tid, OWNER);
@@ -94,7 +94,7 @@ test('owner and router can accept, abandon, and retire without typing a reason; 
   const { f } = app;
 
   // 1. Owner normal accept with empty basis succeeds (defaults to '主人验收通过').
-  const tAccept = f.ledger.createTask({ projectId: f.projectId, title: '免填验收', goal: 'g', acceptance: 'a', roleId: 'verify' }, OWNER);
+  const tAccept = f.ledger.createTask({ projectId: f.projectId, title: '免填验收', goal: 'g', acceptance: 'a' }, OWNER);
   f.ledger.queueTask(tAccept.id, OWNER);
   f.db().run(`UPDATE task SET state = 'ready' WHERE id = ?`, tAccept.id);
   const resAccept = await app.send('POST', `/api/tasks/${tAccept.id}/accept`, { basis: '' });
@@ -102,7 +102,7 @@ test('owner and router can accept, abandon, and retire without typing a reason; 
   assert.equal(f.task(tAccept.id).state, 'done');
 
   // 2. Rework still requires non-empty note.
-  const tGate = f.ledger.createTask({ projectId: f.projectId, title: '需审阅验收', goal: 'g', acceptance: 'a', roleId: 'implement' }, OWNER);
+  const tGate = f.ledger.createTask({ projectId: f.projectId, title: '需审阅验收', goal: 'g', acceptance: 'a' }, OWNER);
   f.ledger.queueTask(tGate.id, OWNER);
   f.db().run(`UPDATE task SET state = 'ready' WHERE id = ?`, tGate.id);
   const resRework = await app.send('POST', `/api/tasks/${tGate.id}/rework`, { note: '', revision: f.task(tGate.id).revision });
@@ -114,14 +114,14 @@ test('owner and router can accept, abandon, and retire without typing a reason; 
   assert.equal(f.task(tGate.id).state, 'done');
 
   // 4. Router accept also allows empty basis (defaults to '验收通过').
-  const tRouter = f.ledger.createTask({ projectId: f.projectId, title: '负责人验收', goal: 'g', acceptance: 'a', roleId: 'verify' }, OWNER);
+  const tRouter = f.ledger.createTask({ projectId: f.projectId, title: '负责人验收', goal: 'g', acceptance: 'a' }, OWNER);
   f.ledger.queueTask(tRouter.id, OWNER);
   f.db().run(`UPDATE task SET state = 'ready' WHERE id = ?`, tRouter.id);
   f.ledger.acceptTask(tRouter.id, '', ROUTER);
   assert.equal(f.task(tRouter.id).state, 'done');
 
   // 5. Owner abandon with empty reason succeeds (defaults to '主人放弃').
-  const tAbandon = f.ledger.createTask({ projectId: f.projectId, title: '免填放弃', goal: 'g', acceptance: 'a', roleId: 'verify' }, OWNER);
+  const tAbandon = f.ledger.createTask({ projectId: f.projectId, title: '免填放弃', goal: 'g', acceptance: 'a' }, OWNER);
   const resAbandon = await app.send('POST', `/api/tasks/${tAbandon.id}/abandon`, { reason: '' });
   assert.equal(resAbandon.status, 200);
   assert.equal(f.task(tAbandon.id).state, 'abandoned');
@@ -141,37 +141,23 @@ test('schema migration 43 -> 44 seeds orchestrate role without overwriting exist
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'ledger.db');
 
-  // Create fresh v44 db, roll back schema_version to 43 and delete orchestrate to simulate a pre-44 ledger.
-  const init = openLedger(path, { copyBeforeUpgrade: false });
-  init.close();
-  const raw = new DatabaseSync(path);
-  stripWorkflowSchema(raw);
-  raw.prepare(`DELETE FROM role WHERE id = 'orchestrate'`).run();
-  raw.prepare(`UPDATE setting SET value_json = '43' WHERE key = 'schema_version'`).run();
-  raw.prepare(`UPDATE role SET name = '自定义验证' WHERE id = 'verify'`).run();
+  const raw = historicalLedger(path, 43);
+  raw.exec(`INSERT INTO role(id,created_at,updated_at,name,description,default_tier,permission,deliverable,needs_review)
+    VALUES ('verify','then','then','自定义验证','旧任务','operate','write','report',0)`);
   raw.close();
+  advanceUntil(path, 44);
+  using db = new DatabaseSync(path);
+  assert.equal(db.prepare("SELECT name FROM role WHERE id='verify'").get()?.name, '自定义验证');
+  const row = db.prepare("SELECT default_tier,permission,deliverable,needs_review FROM role WHERE id='orchestrate'").get();
+  assert.deepEqual(Object.values(row!), ['decide','write','report',0]);
 
-  assert.ok(SCHEMA_VERSION >= 46);
-  const upgraded = openLedger(path, { copyBeforeUpgrade: false });
-  try {
-    const orch = upgraded.getRole('orchestrate');
-    assert.ok(orch, 'orchestrate role seeded by migration 43 -> 44');
-    assert.equal(orch.name, '协调者');
-    assert.equal(orch.default_tier, 'decide');
-    assert.equal(orch.permission, 'write');
-    assert.equal(orch.deliverable, 'report');
-    assert.equal(orch.needs_review, false);
-    assert.equal(upgraded.getRole('verify')!.name, '自定义验证', 'existing role customizations preserved');
-  } finally {
-    upgraded.close();
-  }
 });
 
 test('deleting an archived project works without confirm_name while still enforcing archive gate and wrong confirm_name rejection', async (t) => {
   const app = await consoleApp(t);
   const { f } = app;
   const pid = f.ledger.createProject({ name: '待删项目' }, OWNER);
-  f.ledger.createTask({ projectId: pid, title: '留痕任务', goal: 'g', acceptance: 'a', roleId: 'verify' }, OWNER);
+  f.ledger.createTask({ projectId: pid, title: '留痕任务', goal: 'g', acceptance: 'a' }, OWNER);
 
   // Refused before archive even without confirm_name.
   const beforeArchive = await app.send('DELETE', `/api/projects/${pid}`, {});

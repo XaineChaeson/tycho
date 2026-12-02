@@ -94,11 +94,11 @@ async function client(service: Service) {
 
 // A Router account: what it holds is its token (given when the console creates it) and a tier.
 function routerAccount(id = 'router'): Account {
-  return { id, name: id, executor: 'claude', tiers: { decide: claudeTier(`model-${id}`) } };
+  return { id, name: id, executor: 'claude', tiers: { light: claudeTier(`model-${id}`) } };
 }
 
 // What the facts say of a tier: its text is the account's, and the page says how much of it.
-const tierFact = (account: Account): string => `账号里的档位内容（${account.tiers.decide!.text.length} 字）`;
+const tierFact = (account: Account): string => `账号里的档位内容（${account.tiers.light!.text.length} 字）`;
 
 // A restart that has run its course, and the process a project's next message brings up
 // (docs/design/project-sessions.md §3: a Router starts when its project has a message).
@@ -239,7 +239,7 @@ test('a Claude Code that cannot say whether it is signed in is started all the s
 test('the account\'s tier is what the settings file --settings is handed holds; no tier hands an empty object', options, async (t) => {
   const { start, dataDir, greet, routerStarts } = stage(t, {});
   const account = routerAccount();
-  const service = await start({}, { logins: { router: account }, credentials: { router: 'router-test-token' }, settings: { 'router.account': 'router', 'router.tier': 'decide' } });
+  const service = await start({}, { logins: { router: account }, credentials: { router: 'router-test-token' }, settings: { 'router.account': 'router', 'router.tier': 'light' } });
   const c = await client(service);
   await greet(service);
   const argvOf = (index: number): string[] => startsOf(dataDir)[index]!;
@@ -247,7 +247,7 @@ test('the account\'s tier is what the settings file --settings is handed holds; 
   const first = argvOf(before - 1);
   assert.deepEqual(
     JSON.parse(readFileSync(first[first.indexOf('--settings') + 1]!, 'utf8')),
-    JSON.parse(account.tiers.decide!.text),
+    JSON.parse(account.tiers.light!.text),
     '档位内容原样写进负责人的设置文件',
   );
 
@@ -289,7 +289,7 @@ test('the account\'s token and the marker are this start\'s to say, whatever env
   const body = { executor: account.executor, tiers: account.tiers, credential: 'router-token' };
   const { account: { id } } = c.createAccount('router', body);
   assert.equal((await c.put('router.account', id)).status, 200);
-  assert.equal((await c.put('router.tier', 'decide')).status, 200);
+  assert.equal((await c.put('router.tier', 'light')).status, 200);
   let before = logOf(dataDir).length;
   const opened = service.ledger.currentContext(service.ledger.listProjects()[0]?.id ?? '')!;
   await c.restart();
@@ -333,7 +333,7 @@ test('the deployment facts and the login check are about the Claude the Router r
   const account = routerAccount();
   const { account: { id } } = c.createAccount('router', { executor: account.executor, tiers: account.tiers, credential: 'router-token' });
   assert.equal((await c.put('router.account', id)).status, 200);
-  assert.equal((await c.put('router.tier', 'decide')).status, 200);
+  assert.equal((await c.put('router.tier', 'light')).status, 200);
   const before = logOf(dataDir).length;
   facts = await c.facts();
   assert.equal(facts['负责人正在用的账号'], none, '保存了还没重启：显示的仍是在用的那一份');

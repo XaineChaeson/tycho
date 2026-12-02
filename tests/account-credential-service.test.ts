@@ -18,7 +18,7 @@ const TOKEN = 'service-private-token-first';
 const NEXT = 'service-private-token-next';
 
 test('service keeps, sends, rejects and replaces a token; startup removes orphan files', { timeout: 60_000 }, async t => {
-  const s = stage(t, { t1: { id: 't1', name: 't1', executor: 'claude', tiers: { execute: claudeTier('/tiers/execute.json') } } }, ['h1']);
+  const s = stage(t, { t1: { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } } }, ['h1']);
   const dir = join(s.dataDir, 'secrets', 'accounts');
   mkdirSync(dir, { recursive: true });
   const orphan = join(dir, 'removed');

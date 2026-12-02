@@ -218,16 +218,15 @@ test('没有来源的一轮：照常起 Worker，在空的任务目录里，不�
 
 // A review round of a repository source: a checkout of its own, at the reviewed commit and
 // with no origin, checked afterwards and removed (docs/design/code-sources.md §2,
-// roles-and-tiers.md §5).
+// roles-and-tiers.md).
 test('审阅的一轮：按被审的提交检出到这一轮自己的 repo/，没有 origin，核对完就删', { skip: noGit }, async (t) => {
   const m = machine(t);
   const repo = scratchRepo(t);
   const base = repo.commit('second.txt', '被审的提交');
   const url = sourceUrl(t, repo.dir);
-  const box = withSource(t, m, 't10', run.r17, { kind: 'repo', url, commit: base, binding_key: 's-review' }, 'read');
+  const box = withSource(t, m, 't10', run.r17, { kind: 'repo', url, commit: base, binding_key: 's-review' }, true);
   assert.equal(await m.start('t10', run.r17, 1), 0);
-  const check = JSON.parse(readFileSync(join(box.procDir, 'code-check'), 'utf8')) as { result: string };
-  assert.equal(check.result, 'same', '只读那一轮对着自己的检出核对');
+  assert.equal(existsSync(join(box.procDir, 'code-check')), false);
   assert.equal(existsSync(join(box.runDir, 'repo')), false, '这一轮自己的检出核对完就删');
   assert.equal(existsSync(join(box.taskDir, 'repo')), false, '任务保留的 repo/ 不被这一轮碰');
 });

@@ -990,7 +990,7 @@ test('a project\'s standing rules are its resident entries for any role, and a n
     if (call.method === 'GET' && call.path === '/api/knowledge') return {
       legacy: [], awaiting: [], to_review: [], proposals: [], clients: [], executors: ['claude'],
       projects: [{ id: 'p1', name: '试跑' }], roles: [{ id: 'implement', name: '实现' }],
-      entries: [entry('本项目规则', {}), entry('按需的', { loading: 'on_demand' }), entry('限职能的', { roles: ['implement'] }), entry('别的项目的', { project_ids: ['p2'] }), entry('全局的', { project_ids: null }), entry('退役的', { state: 'retired' })],
+      entries: [entry('本项目规则', {}), entry('按需的', { loading: 'on_demand' }), entry('旧项目规则', { roles: ['implement'] }), entry('别的项目的', { project_ids: ['p2'] }), entry('全局的', { project_ids: null }), entry('退役的', { state: 'retired' })],
     };
     if (call.method === 'POST' && call.path === '/api/knowledge/proposals') { calls.push(call); return { id: 'kp1' }; }
     return listed([project()])(call);
@@ -999,7 +999,7 @@ test('a project\'s standing rules are its resident entries for any role, and a n
   await user.click(tab(one, '常驻规则'));
   const rules = part(one, '的常驻规则');
   const list = await within(rules).findByRole('list', { name: '试跑 的常驻规则' });
-  expect(within(list).getAllByRole('listitem').map((row) => row.querySelector('a span')!.textContent)).toEqual(['本项目规则']);
+  expect(within(list).getAllByRole('listitem').map((row) => row.querySelector('a span')!.textContent)).toEqual(['本项目规则', '旧项目规则']);
   expect(within(list).getByRole('link', { name: /本项目规则/ })).toHaveAttribute('href', '#/knowledge/entries/%E6%9C%AC%E9%A1%B9%E7%9B%AE%E8%A7%84%E5%88%99');
   expect(rules).toHaveTextContent('另有 1 条全局常驻的也适用');
   await user.click(within(rules).getByRole('button', { name: '新建规则' }));

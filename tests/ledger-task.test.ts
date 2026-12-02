@@ -29,10 +29,10 @@ test('parent must be in the same project', (t) => {
   const parent = f.newTask();
   const other = f.ledger.createProject({ name: '别的项目' }, USER);
   assert.throws(
-    () => f.ledger.createTask({ roleId: 'implement', projectId: other, parentId: parent.id, title: 't', goal: 'g' }, USER),
+    () => f.ledger.createTask({ projectId: other, parentId: parent.id, title: 't', goal: 'g' }, USER),
     InputError,
   );
-  const child = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, parentId: parent.id, title: 't', goal: 'g' }, USER);
+  const child = f.ledger.createTask({ projectId: f.projectId, parentId: parent.id, title: 't', goal: 'g' }, USER);
   assert.equal(child.parent_id, parent.id);
 });
 

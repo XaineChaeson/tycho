@@ -64,7 +64,7 @@ test('候选期间写进账本的消息，回退后还在；决定和 Run 也一
   // What was in the ledger before the release: a Run of an earlier Task.
   const seeded = openLedger(join(s.dataDir, 'ledger.db'));
   const projectId = seedProject(seeded, '试跑');
-  const task = seeded.createTask({ roleId: 'implement', projectId, title: '任务', goal: '目标', acceptance: '测试通过' }, USER);
+  const task = seeded.createTask({ projectId, title: '任务', goal: '目标', acceptance: '测试通过' }, USER);
   seeded.queueTask(task.id, USER);
   const run = seeded.createRun(task.id, { ...LOGIN, machine: seeded.getMachine('h1')!, login: seeded.getMachineLogin('h1', 'claude')! }, USER);
   seeded.settleRun(run.id, 0, { status: 'done', summary: '完成', artifacts: [{ kind: 'commit', ref: 'c0ffee' }, { kind: 'report', ref: 'report.md' }] });

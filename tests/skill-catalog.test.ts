@@ -294,33 +294,30 @@ describe('registry validation & applicableDirectorySkills', () => {
 
   test('validateSkillBinding validates fields, deduplicates IDs, and throws InputError on invalid input', () => {
     const projects = ['p1', 'p2'];
-    const roles = ['implement', 'review'];
     const machines = ['work-pc', 'home-linux'];
 
     const valid = validateSkillBinding(
-      { enabled: true, loading: 'resident', project_ids: ['p2', 'p1', 'p2'], roles: ['review', 'implement', 'review'], machine_ids: ['work-pc', 'work-pc'] },
+      { enabled: true, loading: 'resident', project_ids: ['p2', 'p1', 'p2'], machine_ids: ['work-pc', 'work-pc'] },
       projects,
-      roles,
       machines,
     );
-    assert.deepEqual(valid, { enabled: true, loading: 'resident', project_ids: ['p1', 'p2'], roles: ['implement', 'review'], machine_ids: ['work-pc'] });
+    assert.deepEqual(valid, { enabled: true, loading: 'resident', project_ids: ['p1', 'p2'], roles: [], machine_ids: ['work-pc'] });
 
     const validGlobal = validateSkillBinding(
       { enabled: false, loading: 'on_demand', project_ids: null, roles: [] },
       projects,
-      roles,
       machines,
     );
     assert.deepEqual(validGlobal, { enabled: false, loading: 'on_demand', project_ids: null, roles: [], machine_ids: null });
 
-    assert.throws(() => validateSkillBinding(null, projects, roles, machines), InputError);
-    assert.throws(() => validateSkillBinding({ enabled: 'yes', loading: 'on_demand', project_ids: null, roles: [] }, projects, roles, machines), InputError);
-    assert.throws(() => validateSkillBinding({ enabled: true, loading: 'eager', project_ids: null, roles: [] }, projects, roles, machines), InputError);
-    assert.throws(() => validateSkillBinding({ enabled: true, loading: 'on_demand', project_ids: [], roles: [] }, projects, roles, machines), InputError);
-    assert.throws(() => validateSkillBinding({ enabled: true, loading: 'on_demand', project_ids: ['p999'], roles: [] }, projects, roles, machines), InputError);
-    assert.throws(() => validateSkillBinding({ enabled: true, loading: 'on_demand', project_ids: null, roles: ['unknown-role'] }, projects, roles, machines), InputError);
-    assert.throws(() => validateSkillBinding({ enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: [] }, projects, roles, machines), InputError);
-    assert.throws(() => validateSkillBinding({ enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: ['missing-box'] }, projects, roles, machines), InputError);
+    assert.throws(() => validateSkillBinding(null, projects, machines), InputError);
+    assert.throws(() => validateSkillBinding({ enabled: 'yes', loading: 'on_demand', project_ids: null, roles: [] }, projects, machines), InputError);
+    assert.throws(() => validateSkillBinding({ enabled: true, loading: 'eager', project_ids: null, roles: [] }, projects, machines), InputError);
+    assert.throws(() => validateSkillBinding({ enabled: true, loading: 'on_demand', project_ids: [], roles: [] }, projects, machines), InputError);
+    assert.throws(() => validateSkillBinding({ enabled: true, loading: 'on_demand', project_ids: ['p999'], roles: [] }, projects, machines), InputError);
+    assert.throws(() => validateSkillBinding({ enabled: true, loading: 'on_demand', project_ids: null, roles: ['unknown-role'] }, projects, machines), InputError);
+    assert.throws(() => validateSkillBinding({ enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: [] }, projects, machines), InputError);
+    assert.throws(() => validateSkillBinding({ enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: ['missing-box'] }, projects, machines), InputError);
   });
 
   test('applicableDirectorySkills filters by scope, enabled, managed marker, sorts deterministically, and tracks content edits via revision', (t) => {
@@ -341,38 +338,38 @@ describe('registry validation & applicableDirectorySkills', () => {
     const registry: SkillRegistryMap = {
       'global-review': { enabled: true, loading: 'resident', project_ids: null, roles: ['review'], machine_ids: null },
       'proj-any': { enabled: true, loading: 'on_demand', project_ids: ['p1'], roles: [], machine_ids: null },
-      'proj-impl': { enabled: true, loading: 'resident', project_ids: ['p1'], roles: ['implement'], machine_ids: null },
+      'proj-impl': { enabled: true, loading: 'resident', project_ids: ['p1'], roles: ['implement'], machine_ids: ['work-pc'] },
       'disabled-one': { enabled: false, loading: 'on_demand', project_ids: null, roles: [], machine_ids: null },
     };
 
-    // For project p1 + role implement: global-any, proj-any, proj-impl (in exact rank order)
-    const p1Impl = applicableDirectorySkills(skillsDir, registry, 'p1', 'implement');
+    // Legacy role metadata does not narrow effective project or machine scope.
+    const work = applicableDirectorySkills(skillsDir, registry, 'p1', 'work-pc');
     assert.deepEqual(
-      p1Impl.map((e) => e.id),
-      ['dir-global-any', 'dir-proj-any', 'dir-proj-impl'],
+      work.map((e) => e.id),
+      ['dir-global-any', 'dir-global-review', 'dir-proj-any', 'dir-proj-impl'],
     );
-    assert.equal(p1Impl[0]!.loading, 'on_demand');
-    assert.equal(p1Impl[2]!.loading, 'resident');
-    assert.equal(p1Impl[0]!.kind, 'skill');
+    assert.equal(work[0]!.loading, 'on_demand');
+    assert.equal(work[3]!.loading, 'resident');
+    assert.equal(work[0]!.kind, 'skill');
 
-    // For project p2 + role review: global-any, global-review
-    const p2Review = applicableDirectorySkills(skillsDir, registry, 'p2', 'review');
+    assert.deepEqual(applicableDirectorySkills(skillsDir, registry, 'p1', 'home-linux').map(({ id }) => id),
+      ['dir-global-any', 'dir-global-review', 'dir-proj-any']);
+    const otherProject = applicableDirectorySkills(skillsDir, registry, 'p2', 'work-pc');
     assert.deepEqual(
-      p2Review.map((e) => e.id),
+      otherProject.map((e) => e.id),
       ['dir-global-any', 'dir-global-review'],
     );
 
-    // For null project + null role: only global-any (no project-scoped or role-scoped skills)
     const globalOnly = applicableDirectorySkills(skillsDir, registry, null, null);
-    assert.deepEqual(globalOnly.map((e) => e.id), ['dir-global-any']);
+    assert.deepEqual(globalOnly.map((e) => e.id), ['dir-global-any', 'dir-global-review']);
 
     // Revision is deterministic while unchanged, and changes when SKILL.md is edited on disk
-    const revBefore = p1Impl[0]!.revision;
+    const revBefore = work[0]!.revision;
     assert.ok(Number.isInteger(revBefore) && revBefore > 0);
-    assert.equal(applicableDirectorySkills(skillsDir, registry, 'p1', 'implement')[0]!.revision, revBefore);
+    assert.equal(applicableDirectorySkills(skillsDir, registry, 'p1', 'work-pc')[0]!.revision, revBefore);
 
     writeSkill('global-any', '---\nname: Global Any\ndescription: Always\n---\nBody G1 updated!\n');
-    const revAfter = applicableDirectorySkills(skillsDir, registry, 'p1', 'implement')[0]!.revision;
+    const revAfter = applicableDirectorySkills(skillsDir, registry, 'p1', 'work-pc')[0]!.revision;
     assert.notEqual(revAfter, revBefore);
     assert.equal(revisionFromHash('0000000abcdef'), 1);
   });
@@ -527,20 +524,17 @@ describe('buildEffectiveContext', () => {
 
     const entries = [residentKnowledge, onDemandKnowledge, ledgerSkill, dirOnDemandSkill, dirResidentSkill];
     const project = { id: 'p1', name: 'Tycho' };
-    const role = { id: 'implement', name: '实现' };
 
     const report = buildEffectiveContext({
       entries,
       project,
-      role,
       limits: DEFAULT_KNOWLEDGE_LIMITS,
       named: ['k_skill_1'],
     });
 
     assert.equal(report.project_id, 'p1');
     assert.equal(report.project_name, 'Tycho');
-    assert.equal(report.role_id, 'implement');
-    assert.equal(report.role_name, '实现');
+    assert.equal(Object.hasOwn(report, 'role_id'), false);
 
     // Resident bucket: residentKnowledge, task-named ledgerSkill, and resident directory skill
     assert.deepEqual(
@@ -581,7 +575,6 @@ describe('buildEffectiveContext', () => {
     const overReport = buildEffectiveContext({
       entries,
       project,
-      role,
       limits: tightLimits,
       named: ['k_skill_1'],
     });

@@ -2,7 +2,7 @@
 // asked to put in place. Every taking-over of a round's artifacts lands in a directory of
 // its own, named by the registration the ledger then commits for it:
 // <数据目录>/releases/<run>/<登记编号>/. The ledger's registration is the one authority over
-// what a round handed back (docs/design/roles-and-tiers.md §9 第 3 步); the directory it
+// what a round handed back (docs/design/roles-and-tiers.md); the directory it
 // names is never written again. Everything that reads a product starts from the
 // registration and finds the files through it, so a directory no registration names — a
 // taking that died before its commit, files in the older layout straight under

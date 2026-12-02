@@ -12,7 +12,7 @@ import { fixture, USER } from './helpers.ts';
 
 test('feedback persists in the existing audit with the actual task and run revisions, without dispatch or publishing', (t) => {
   const f = fixture(t);
-  const task = f.ledger.createTask({ projectId: f.projectId, title: '验证', roleId: 'implement', goal: '目标', acceptance: '报告' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '验证', goal: '目标', acceptance: '报告' }, USER);
   f.ledger.queueTask(task.id, USER);
   const run = f.ledger.createRun(task.id, f.login, USER);
   f.force('UPDATE task SET revision = revision + 1 WHERE id = ?', task.id);
@@ -32,7 +32,7 @@ test('feedback persists in the existing audit with the actual task and run revis
 
 test('a closed task can receive task-wide feedback; foreign or invented sources and malformed fields leave no feedback', (t) => {
   const f = fixture(t);
-  const create = (projectId: string) => f.ledger.createTask({ projectId, title: '验证', roleId: 'implement', goal: '目标', acceptance: '报告' }, USER);
+  const create = (projectId: string) => f.ledger.createTask({ projectId, title: '验证', goal: '目标', acceptance: '报告' }, USER);
   const task = create(f.projectId);
   f.ledger.abandonTask(task.id, '结束', USER);
   const other = create(f.ledger.createProject({ name: '其他项目', loginMode: 'all' }, USER));
@@ -55,7 +55,7 @@ test('archived projects reject feedback and the persistent project-home guard al
   const target = createProjectHome(join(dir, 'target'));
   t.after(() => { home.close(); target.close(); rmSync(dir, { recursive: true, force: true }); });
   const f = fixture(t, { projectHome: home });
-  const task = f.ledger.createTask({ projectId: f.projectId, title: '验证', roleId: 'verify', goal: '目标', acceptance: '报告' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '验证', goal: '目标', acceptance: '报告' }, USER);
   f.ledger.setProjectArchived(f.projectId, true, USER);
   assert.throws(() => f.ledger.addTaskFeedback(task.id, { kind: 'reuse' }, USER), /归档/);
   f.ledger.setProjectArchived(f.projectId, false, USER);
@@ -80,7 +80,7 @@ test('a portable project takes its feedback through the existing audit handoff w
   const opened = [source, target];
   t.after(() => { for (const ledger of opened) ledger.close(); sourceHome.close(); targetHome.close(); rmSync(dir, { recursive: true, force: true }); });
   const project = source.createProject({ name: '便携反馈', loginMode: 'all' }, USER);
-  const task = source.createTask({ projectId: project, title: '报告', roleId: 'verify', goal: '验证', acceptance: '报告' }, USER);
+  const task = source.createTask({ projectId: project, title: '报告', goal: '验证', acceptance: '报告' }, USER);
   source.setProjectPaused(project, true, USER);
   const feedback = source.addTaskFeedback(task.id, { kind: 'reuse', note: '报告格式值得复用' }, USER);
   source.close();

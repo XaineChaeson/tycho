@@ -276,8 +276,7 @@ export function usageReport(db: Db, query: UsageQuery): UsageReport {
 
 function namesOf(db: Db, { from, to }: UsageQuery): UsageNames {
   const projects = Object.fromEntries(db.all<{ id: string; name: string }>('SELECT id, name FROM project').map(({ id, name }) => [id, name]));
-  const roles = Object.fromEntries(db.all<{ id: string; name: string }>('SELECT id, name FROM role').map(({ id, name }) => [id, name]));
-  // A role since removed or renamed keeps the name the round ran it under.
+  const roles: Record<string, string> = Object.create(null);
   for (const { role_id: id, role_name: name } of db.all<{ role_id: string; role_name: string }>(
     `SELECT DISTINCT json_extract(snapshot_json, '$.role.id') AS role_id, json_extract(snapshot_json, '$.role.name') AS role_name
        FROM run WHERE ended_at >= ?1 AND ended_at < ?2 AND json_extract(snapshot_json, '$.role.id') IS NOT NULL`,

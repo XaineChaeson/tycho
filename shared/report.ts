@@ -15,10 +15,8 @@ export interface RunReport {
   source: 'settlement' | 'recovered';
 }
 
-// Only a role whose deliverable is a report may hand its final reply to a reviewer.
 export function finalMessageDelivery(run: { snapshot_json: string; receipt_json: string | null }): boolean {
-  const snapshot = JSON.parse(run.snapshot_json) as { role?: { deliverable?: string } };
-  return snapshot.role?.deliverable === 'report' && hasFinalMessageReport(JSON.parse(run.receipt_json ?? 'null'));
+  return hasFinalMessageReport(JSON.parse(run.receipt_json ?? 'null'));
 }
 
 export type RunReportInfo = Omit<RunReport, 'text'>;

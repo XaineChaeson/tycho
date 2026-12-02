@@ -62,7 +62,7 @@ const urlsOf = (sources: Source[]): (string | null)[] => sources.map((source) =>
 // round in flight for the reassignment test.
 const WORK_LOGIN: Account = {
   id: 't1', name: 't1', executor: 'claude',
-  tiers: { execute: content('{"model":"m"}'), decide: content('{"model":"m"}') },
+  tiers: { standard: content('{"model":"m"}'), light: content('{"model":"m"}') },
 };
 
 test('建任务钉来源：不填用默认，填了用那一项，不存在的 id 被拒', (t) => {
@@ -74,19 +74,19 @@ test('建任务钉来源：不填用默认，填了用那一项，不存在的 i
   assert.notEqual(a!.id, b!.id);
   assert.deepEqual(urlsOf(ledger.projectSources(projectId)), ['https://example.test/a.git', 'https://example.test/b.git']);
 
-  const first = ledger.createTask({ projectId, title: '第一件', goal: '目标', acceptance: '验收', roleId: 'implement' }, USER);
+  const first = ledger.createTask({ projectId, title: '第一件', goal: '目标', acceptance: '验收' }, USER);
   assert.deepEqual(ledger.taskSource(first.id), { source_id: a!.id, pinned: a }, '不填就是第一项');
-  const second = ledger.createTask({ projectId, title: '第二件', goal: '目标', acceptance: '验收', roleId: 'implement', sourceId: b!.id }, USER);
+  const second = ledger.createTask({ projectId, title: '第二件', goal: '目标', acceptance: '验收', sourceId: b!.id }, USER);
   assert.equal(ledger.taskSource(second.id)!.source_id, b!.id);
   assert.equal(ledger.taskSourceState(second.id), 'current');
   assert.throws(
-    () => ledger.createTask({ projectId, title: '第三件', goal: '目标', acceptance: '验收', roleId: 'implement', sourceId: 'nope' }, USER),
+    () => ledger.createTask({ projectId, title: '第三件', goal: '目标', acceptance: '验收', sourceId: 'nope' }, USER),
     /没有这个代码来源：nope/,
   );
 
   // 项目一个来源都没有：任务不钉来源，也不因为没来源被拒。
   const emptyId = ledger.createProject({ name: '没有代码' }, USER);
-  const loose = ledger.createTask({ projectId: emptyId, title: '空目录', goal: '目标', acceptance: '验收', roleId: 'implement' }, USER);
+  const loose = ledger.createTask({ projectId: emptyId, title: '空目录', goal: '目标', acceptance: '验收' }, USER);
   assert.equal(ledger.taskSource(loose.id), null);
   assert.equal(ledger.sourceRefusal(ledger.getTask(loose.id)), undefined);
 });
@@ -95,7 +95,7 @@ test('来源被改只提示、任务照钉住的快照走；被删才停住并�
   const { ledger } = ledgerFor(t);
   const projectId = ledger.createProject({ name: '代码项目', sources: [repo('https://example.test/a.git'), repo('https://example.test/b.git')] }, USER);
   const [s1, s2] = ledger.projectSources(projectId);
-  const task = ledger.createTask({ projectId, title: '钉住第二项', goal: '目标', acceptance: '验收', roleId: 'implement', sourceId: s2!.id }, USER);
+  const task = ledger.createTask({ projectId, title: '钉住第二项', goal: '目标', acceptance: '验收', sourceId: s2!.id }, USER);
   ledger.queueTask(task.id, USER);
 
   // 第二项被改掉地址：同一个 id，内容不一样。下一轮仍按钉住的那份快照，不停住。
@@ -142,7 +142,7 @@ test('改派来源算一次修订，并记下从哪一项到哪一项', (t) => {
   const f = fixture(t);
   const projectId = f.ledger.createProject({ name: '代码项目', sources: [repo('https://example.test/a.git'), repo('https://example.test/b.git')] }, USER);
   const [a, b] = f.ledger.projectSources(projectId);
-  const task = f.ledger.createTask({ projectId, title: '活', goal: '目标', acceptance: '验收', roleId: 'implement', sourceId: a!.id }, USER);
+  const task = f.ledger.createTask({ projectId, title: '活', goal: '目标', acceptance: '验收', sourceId: a!.id }, USER);
   const before = f.task(task.id).revision;
   const moved = f.ledger.updateTask(task.id, { sourceId: b!.id }, USER);
   assert.equal(moved.revision, before + 1, '来源变了就是新的修订');
@@ -157,7 +157,7 @@ test('有未结束的轮次时不能改派来源，拒绝且什么都不写', (t
   f.ledger.putAccount(WORK_LOGIN, USER, 'ref-t1');
   const projectId = f.ledger.createProject({ name: '代码项目', logins: ['t1'], sources: [repo('https://example.test/a.git'), repo('https://example.test/b.git')] }, USER);
   const [a, b] = f.ledger.projectSources(projectId);
-  const task = f.ledger.createTask({ projectId, title: '活', goal: '目标', acceptance: '验收', roleId: 'implement', loginId: 't1', sourceId: a!.id }, USER);
+  const task = f.ledger.createTask({ projectId, title: '活', goal: '目标', acceptance: '验收', loginId: 't1', sourceId: a!.id }, USER);
   f.ledger.queueTask(task.id, USER);
   const run = f.ledger.createRun(
     task.id,
@@ -179,7 +179,7 @@ test('审阅打回遗留问题存在时，负责人不再被锁定，仍可改�
   const f = fixture(t);
   const projectId = f.ledger.createProject({ name: '代码项目', sources: [repo('https://example.test/a.git'), repo('https://example.test/b.git')] }, USER);
   const [a, b] = f.ledger.projectSources(projectId);
-  const task = f.ledger.createTask({ projectId, title: '活', goal: '目标', acceptance: '验收', roleId: 'implement', sourceId: a!.id }, USER);
+  const task = f.ledger.createTask({ projectId, title: '活', goal: '目标', acceptance: '验收', sourceId: a!.id }, USER);
   f.ledger.queueTask(task.id, USER);
   const approval = f.ledger.openApproval(task.id, [{ question: '怎么办？' }], USER);
   f.force('UPDATE approval SET review_task_id = ? WHERE id = ?', 'review-1', approval);
@@ -195,7 +195,7 @@ test('审阅任务继承被审任务钉住的来源，不能另选', (t) => {
   f.ledger.putAccount(WORK_LOGIN, USER, 'ref-t1');
   const projectId = f.ledger.createProject({ name: '代码项目', logins: ['t1'], sources: [repo('https://example.test/a.git'), repo('https://example.test/b.git')] }, USER);
   const [a, b] = f.ledger.projectSources(projectId);
-  const work = f.ledger.createTask({ projectId, title: '做', goal: '目标', acceptance: '验收', roleId: 'implement', loginId: 't1', sourceId: b!.id }, USER);
+  const work = f.ledger.createTask({ projectId, title: '做', goal: '目标', acceptance: '验收', loginId: 't1', sourceId: b!.id }, USER);
   f.ledger.queueTask(work.id, USER);
   const revision = f.task(work.id).revision;
   const run = f.ledger.createRun(
@@ -207,10 +207,10 @@ test('审阅任务继承被审任务钉住的来源，不能另选', (t) => {
   f.ledger.settleRun(run.id, 0, WROTE as never);
   const registration = f.ledger.registerArtifacts(run.id, FILES);
   const reviewOf = { taskId: work.id, runId: run.id, revision, registration };
-  const review = f.ledger.createTask({ projectId, title: '审', goal: '审', acceptance: '给结论', roleId: 'review', reviewOf }, ROUTER);
+  const review = f.ledger.createTask({ projectId, title: '审', goal: '审', acceptance: '给结论', reviewOf }, ROUTER);
   assert.deepEqual(f.ledger.taskSource(review.id), { source_id: b!.id, pinned: b }, '继承被审任务的来源，不是项目默认来源（第一项）');
   assert.throws(
-    () => f.ledger.createTask({ projectId, title: '审', goal: '审', acceptance: '给结论', roleId: 'review', reviewOf, sourceId: a!.id }, ROUTER),
+    () => f.ledger.createTask({ projectId, title: '审', goal: '审', acceptance: '给结论', reviewOf, sourceId: a!.id }, ROUTER),
     /不能另选/,
   );
 });

@@ -83,7 +83,7 @@ function bench(t: TestContext, current = A): Bench {
     log,
     start(env = {}) {
       const child = spawn(process.execPath, [join(prefix, 'versions', A, 'cli', 'main.ts'), 'node', 'run', '--to', 'http://127.0.0.1:1', '--log', log], {
-        env: { ...process.env, TYCHO_DATA: dataDir, TEST_MARKER: marker, ...env },
+        env: { ...process.env, TYCHO_NODE_SUPERVISED: '', TYCHO_DATA: dataDir, TEST_MARKER: marker, ...env },
         stdio: 'ignore',
         windowsHide: true,
       });

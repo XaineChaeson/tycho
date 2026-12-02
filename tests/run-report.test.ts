@@ -121,18 +121,17 @@ test('permanent project deletion removes its report body instead of leaving an u
 
 // Failed labels alone do not make a report adopted or recoverable.
 for(const mode of ['lost','interrupted','quota','auth','never','nonzero','no-exit','malformed'] as const)test('failed report does not bypass the '+mode+' verdict',t=>{
- const f=fixture(t);f.ledger.putRole({...f.ledger.getRole('analyse')!,default_tier:'execute'},USER);const task=f.newTask({roleId:'analyse'});f.ledger.queueTask(task.id,USER);
- const run=f.ledger.createRun(task.id,{...f.login,snapshot:{...f.login.snapshot,tier:'execute',access:{permission:'read',layer:'tools',args:[]}}},USER);f.ledger.markRunRunning(run.id);
+ const f=fixture(t);const task=f.newTask({});f.ledger.queueTask(task.id,USER);
+ const run=f.ledger.createRun(task.id,{...f.login,snapshot:{...f.login.snapshot,tier:'standard',access:{permission:'read',layer:'tools',args:[]}}},USER);f.ledger.markRunRunning(run.id);
  const answer={...receipt,status:mode==='malformed'?'invalid':'failed'};
- f.ledger.settleRun(run.id,mode==='nonzero'?1:mode==='no-exit'?null:0,answer,{finalReply:'not an adopted report',codeCheck:{result:'same'},...(mode==='lost'||mode==='interrupted'||mode==='quota'||mode==='auth'?{kind:mode}:{}),...(mode==='never'?{workerNotStarted:'executable did not run'}:{})});
+ f.ledger.settleRun(run.id,mode==='nonzero'?1:mode==='no-exit'?null:0,answer,{finalReply:'not an adopted report',...(mode==='lost'||mode==='interrupted'||mode==='quota'||mode==='auth'?{kind:mode}:{}),...(mode==='never'?{workerNotStarted:'executable did not run'}:{})});
  assert.equal(f.ledger.runReport(run.id),undefined);const before=f.dump();assert.throws(()=>f.ledger.recordRecoveredRunReport(run.id,answer,'not a recovered report'),/没有采用/);assert.deepEqual(f.dump(),before);
 });
-test('advisory code-changed metadata does not discard an adopted failed report',t=>{
- const f=fixture(t);f.ledger.putRole({...f.ledger.getRole('analyse')!,default_tier:'execute'},USER);const task=f.newTask({roleId:'analyse'});f.ledger.queueTask(task.id,USER);
- const run=f.ledger.createRun(task.id,{...f.login,snapshot:{...f.login.snapshot,tier:'execute',access:{permission:'read',layer:'tools',args:[]}}},USER);f.ledger.markRunRunning(run.id);
- f.ledger.settleRun(run.id,0,{...receipt,status:'failed'},{finalReply:'diagnostic failed report',codeCheck:{result:'changed',changes:['synthetic modified file']}});
+test('an adopted failed report retains the final diagnostic text',t=>{
+ const f=fixture(t);const task=f.newTask({});f.ledger.queueTask(task.id,USER);
+ const run=f.ledger.createRun(task.id,{...f.login,snapshot:{...f.login.snapshot,tier:'standard',access:{permission:'read',layer:'tools',args:[]}}},USER);f.ledger.markRunRunning(run.id);
+ f.ledger.settleRun(run.id,0,{...receipt,status:'failed'},{finalReply:'diagnostic failed report'});
  assert.equal(f.ledger.runReport(run.id)?.text,'diagnostic failed report');
- assert.equal(JSON.parse(f.ledger.getRun(run.id).error_json!).code_check.result,'changed');
 });
 test('an adopted failed receipt recovers only its own report, idempotently without changing the failed Task',t=>{
  const f=fixture(t),{run,task}=f.runningRun(),answer={...receipt,status:'failed',summary:'the failed verdict'};f.ledger.settleRun(run.id,0,answer);

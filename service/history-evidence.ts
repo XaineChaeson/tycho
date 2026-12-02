@@ -16,7 +16,6 @@ const RUNTIME_ERROR_EXIT_KINDS = new Set(['failed', 'lost', 'timeout', 'quota', 
 
 export const historyEvidenceInputSchema = object({
   query: described('在轮次标题、结果摘要、正式报告正文、结算理由和可读知识标题中按关键词找（支持中英文词法与模糊召回）'),
-  role_id: described('轮次开始时的职能编号'),
   since: described('结束时间下限，含该时刻（带时区的 ISO 8601）'),
   as_of: described('截至这个时刻结束的轮次（带时区的 ISO 8601）'),
   commit: described('Git 提交号或至少 6 位的十六进制前缀'),
@@ -80,7 +79,7 @@ function parseInput(input: unknown) {
   }
   const issue = problem(historyEvidenceInputSchema, args, '检索条件');
   if (issue) throw new InputError(issue);
-  const fields = args as Partial<Record<'query' | 'role_id' | 'since' | 'as_of' | 'commit' | 'after' | 'exclude_run_id', string>> & { exclude_errors?: boolean };
+  const fields = args as Partial<Record<'query' | 'since' | 'as_of' | 'commit' | 'after' | 'exclude_run_id', string>> & { exclude_errors?: boolean };
   const since = instant(fields.since || undefined);
   const asOf = instant(fields.as_of || undefined);
   if (since !== undefined && asOf !== undefined && since > asOf) throw new InputError('起始时间应早于或等于截止时间');
@@ -94,7 +93,6 @@ function parseInput(input: unknown) {
     query,
     words,
     queryTokens,
-    roleId: fields.role_id || undefined,
     since,
     asOf,
     commit,
@@ -151,8 +149,8 @@ function evidenceExcerpt(text: string | null, words: string[], limit = 420): str
 
 export function createHistoryEvidence(db: Pick<Db, 'all'>, knowledge: Store, readReport?: (runId: string) => RunReport | undefined) {
   return (projectId: string, input: unknown): HistoryEvidencePage => {
-    const { query, words, queryTokens, roleId, since, asOf, commit, excludeErrors, excludeRunId, after, limit } = parseInput(input);
-    const fingerprint = createHash('sha256').update(JSON.stringify([projectId, words, roleId, since, asOf, commit, excludeErrors, excludeRunId])).digest('base64url');
+    const { query, words, queryTokens, since, asOf, commit, excludeErrors, excludeRunId, after, limit } = parseInput(input);
+    const fingerprint = createHash('sha256').update(JSON.stringify([projectId, words, since, asOf, commit, excludeErrors, excludeRunId])).digest('base64url');
     const cursor = cursorPosition(after, fingerprint);
     const rows = db.all<RunEvidenceRow>(`
       SELECT run.rowid AS position, run.id, run.task_id, run.task_revision, run.ended_at,
@@ -192,7 +190,6 @@ export function createHistoryEvidence(db: Pick<Db, 'all'>, knowledge: Store, rea
       const snapshot = held(row.snapshot_json);
       const role = record(snapshot?.role);
       const recordedRole = typeof role?.id === 'string' ? role.id : null;
-      if (roleId !== undefined && recordedRole !== roleId) continue;
       const receipt = held(row.receipt_json);
       const settlement = held(row.error_json);
       const report = readReport?.(row.id);

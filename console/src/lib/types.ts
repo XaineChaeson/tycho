@@ -10,7 +10,6 @@ import type { InternalEventKind } from '@shared/internal-events.ts';
 import type { MachineInputs } from '@shared/machine-inputs.ts';
 // What the service's /api answers hold, as far as the pages read them.
 import type { Lost, RouterState, Summary, LoginStatus, Wait, CredentialState, MachineEnds, MachineSourceView } from '@shared/labels.ts';
-import type { CodeCheck, ReadOnlyLayer, RoleConfig, RunAccess, TierSource } from '@shared/roles.ts';
 import type { Disposition, EntryState, EvidenceSource, Grant, KnowledgeKind, Loading, OwnerReason, ProposalSource, ProposalState } from '@shared/knowledge.ts';
 import type { DirectorySkill, EntryMachinesMap, IgnoredSkillEntry } from '@shared/skill-catalog.ts';
 import type { ReviewGateInfo, ReviewOf, SameExecutor, VerdictRecord } from '@shared/review.ts';
@@ -19,8 +18,7 @@ import type { AccountLoginOffer, ExecutorIdentity } from '@shared/logins.ts';
 import type { ExecutorAuthState } from '@shared/node-protocol.ts';
 import type { TierFormSpec } from '@shared/tier-form.ts';
 import type { ProviderDraft, ProviderForm } from '@shared/provider-form.ts';
-import type { ReviewPolicy } from '@shared/review.ts';
-import type { TierId, TierInput } from '@shared/tiers.ts';
+import type { TierId } from '@shared/tiers.ts';
 import type { DiagnosticLevel, FileChange, ModelInfo, NormalizedEvent, Tier, ToolCall, ToolCategory, ToolOutput } from '@shared/adapter-types.ts';
 import type { RetiredTier } from '@shared/logins.ts';
 import type { SourceView, SnapshotSource, TaskSourceView } from '@shared/sources.ts';
@@ -234,14 +232,13 @@ export interface Run {
   state: string;
   exit_kind: string | null;
   executor: string | null;
-  // Which group of logins placed this round (roles-and-tiers.md §11): prefer, spread, order,
+  // Which group of logins placed this round (roles-and-tiers.md): prefer, spread, order,
   // pinned, same_executor. Null for a Run from before the ledger recorded it.
   placed_by?: string | null;
   receipt: Receipt | null;
   report_files?: ReportDescriptor[];
   // `quota`: on a Run the executor's quota ended, where it ran and until when that target rests.
-  // `code_check`: on a read-only round, what became of its code (shared/roles.ts).
-  error: { reason?: string; message?: string; lost?: unknown; code_check?: CodeCheck; quota?: { login_id?: string; login_name?: string; account_id?: string; target_id?: string; rest_until?: string | null } } | null;
+  error: { reason?: string; message?: string; lost?: unknown; quota?: { login_id?: string; login_name?: string; account_id?: string; target_id?: string; rest_until?: string | null } } | null;
   created_at: string;
   started_at: string | null;
   ended_at: string | null;
@@ -283,10 +280,8 @@ export interface TaskRunSpan {
 }
 
 export interface TaskAssignment {
-  role_id: string | null;
-  role_name: string | null;
   tier: string | null;
-  tier_source: string | null;
+  tier_source?: string | null;
   login_name: string | null;
   executor: string | null;
   machine_name: string | null;
@@ -330,20 +325,15 @@ export interface Task extends TaskSourceView {
   // the project's list now, and how the owner reads it. Declared there so that the service and
   // this page cannot drift apart without the compiler saying so; all null for a Task of a project
   // with no source at all.
-  // Null on a Task from before roles.
-  role_id?: string | null;
-  // The tier a round would run on now, worked out by the service from the role and the
-  // override; null when there is no role to work it out from.
   tier?: string | null;
-  tier_source?: TierSource | null;
-  tier_override?: TierInput | null;
-  legacy_tier_hint?: TierInput | null;
-  review_policy?: ReviewPolicy | null;
-  effective_review_policy?: ReviewPolicy;
+  review_of_json?: string | null;
+  landing_json?: string | null;
+  knowledge_json?: string | null;
+  independent_review?: boolean | 0 | 1;
+  review_focus?: string | null;
   owner_accept_required?: 0 | 1;
-  tier_reason?: string | null;
   // The logins the Router asked to try first, with why, in the Router's order
-  // (roles-and-tiers.md §11). A preference: the tier's global order is the fallback.
+  // (roles-and-tiers.md). A preference: the tier's global order is the fallback.
   prefer?: { login_ids: string[]; reason: string } | null;
   wake_at?: string | null;
   created_at?: string;
@@ -557,9 +547,7 @@ export interface TaskPage {
   inputs: TaskInput[];
   approvals: Omit<Approval, 'task_title'>[];
   releases: TaskReleases;
-  // The Task's role as it stands now, or null when it names none.
-  role?: Role | null;
-  // Review (docs/design/roles-and-tiers.md §4, §6). Absent from an older service.
+  // Review (docs/design/roles-and-tiers.md). Absent from an older service.
   review?: TaskReview;
   // Whether this Task's delivered PR/branch can be merged into main. Absent from an older service.
   landable?: LandableInfo | null;
@@ -602,11 +590,6 @@ export interface TaskReview {
   escalations: { at: string; review_task_id: string; from: string; to: string; reason?: string }[];
 }
 
-export interface Role extends RoleConfig {
-  created_at: string;
-  updated_at: string;
-}
-
 export interface RunEvents {
   events: NormalizedEvent[];
   first_index?: number;
@@ -619,12 +602,11 @@ export interface RunSnapshot {
   tier?: string;
   // The tier whose content this round ran on, when it is not the Task's own: an operate
   // round on a login with no operate content runs on its execute content
-  // (roles-and-tiers.md §10.3). Absent otherwise, and on every round from before.
-  tier_from?: TierId;
+  // (roles-and-tiers.md). Absent otherwise, and on every round from before.
+  tier_from?: string;
   // The role as it was when this round went out, and where its tier came from. Absent on a
   // round from before roles.
-  role?: RoleConfig;
-  tier_source?: TierSource;
+  role?: { name?: string };
   tier_reason?: string;
   // Where this round's code came from, as that round's own snapshot recorded it (shared/sources.ts
   // SnapshotSource) — not the source the Task is pinned to now, which may have moved since.
@@ -639,7 +621,6 @@ export interface RunSnapshot {
   same_executor?: SameExecutor;
   // How the round was run: read-only and to which layer, or writable. Absent on a round from
   // before read-only was carried out, which ran writable.
-  access?: RunAccess;
   // What the round may still read on its machine beyond the snapshot (knowledge §4.1, §1.3).
   // Absent on a round from before that was recorded.
   machine_inputs?: MachineInputs;
@@ -845,9 +826,7 @@ export interface MachineExecutor {
   // This version cannot run the service's commands at all, and why (shared/node-protocol.ts).
   unusable?: string;
   // Whether the executor's read-only way started there, and how far it reaches.
-  read_only?: { available: boolean; layer: ReadOnlyLayer; error?: string; checks_code?: true };
   // False when this executor offers no read-only way at all: no read-only task goes to it.
-  read_only_offered?: boolean;
   identity?: ExecutorIdentity;
   models?: { list: { id: string }[]; error?: string };
   quota?: { at: string; windows: { window: string; used: number; resets_at?: string | null }[] };
@@ -920,7 +899,7 @@ export interface EntryReport {
 // the machine says it is signed in to, or one set up here. It runs on that machine alone,
 // with the tiers and limits set here. `configured` false is one the machine reports and
 // nobody has given tiers yet: it takes no work until it has them. A login with no operate
-// content takes operate work on its execute content (roles-and-tiers.md §10.3).
+// content takes operate work on its execute content (roles-and-tiers.md).
 export interface MachineLogin {
   display_name?: string | null;
   account_label?: string | null;
@@ -937,7 +916,6 @@ export interface MachineLogin {
   signed_in: boolean | null;
   configured: boolean;
   config_version?: string;
-  tier_origins?: Partial<Record<TierId, TierInput | null>>;
   tiers: Record<string, Tier>;
   // Tiers it holds in a shape no round can be given; absent when there are none.
   retired_tiers?: RetiredTier[];
@@ -1110,8 +1088,6 @@ export interface Project {
   dispatch_slots?: DispatchSlotsConfig | null;
   effective_dispatch_order?: Record<TierId, string[]>;
   dispatch_config_version?: string;
-  legacy_dispatch_slots?: DispatchSlotsConfig | null;
-  dispatch_slot_conflicts?: Record<string, readonly [1 | 2 | 'off', 1 | 2 | 'off']>;
   moving: number;
   waiting: number;
   active_leads?: number;
@@ -1132,7 +1108,6 @@ export interface AccountModels {
 
 export interface Account {
   config_version?: string;
-  tier_origins?: Partial<Record<TierId, TierInput | null>>;
   credential: CredentialState;
   signed_in?: boolean | null;
   id: string;
@@ -1197,10 +1172,7 @@ export interface PoolLoginView {
 }
 
 export interface AccountsAndMachines {
-  tier_contract?: 1 | 2;
   dispatch_config_version?: string;
-  legacy_dispatch_slots?: DispatchSlotsConfig | null;
-  dispatch_slot_conflicts?: Record<string, readonly [1 | 2 | 'off', 1 | 2 | 'off']>;
   accounts: Account[];
   pool_logins?: PoolLoginView[];
   logical_accounts?: LogicalAccountSummary[];
@@ -1211,7 +1183,7 @@ export interface AccountsAndMachines {
   fleet_counts?: FleetMachineCounts;
   pools?: NodePool[];
   invites: Invite[];
-  // Each tier's dispatch order as it stands now (roles-and-tiers.md §11): logins the owner
+  // Each tier's dispatch order as it stands now (roles-and-tiers.md): logins the owner
   // listed first, then the rest. Absent from an answer from a service before this step.
   dispatch_order?: Record<string, string[]>;
   dispatch_slots?: DispatchSlotsConfig | null;
@@ -1412,7 +1384,6 @@ export interface KnowledgePage {
   machines?: { id: string; host: string }[];
   clients: KnowledgeClient[];
   projects: { id: string; name: string }[];
-  roles: { id: string; name: string }[];
   executors: string[];
   public_url?: string | null;
   // Where the old skill files were kept by default: what an import reads unless told otherwise.
@@ -1446,7 +1417,7 @@ export interface KnowledgeProposalPage {
     // actual: what a change in force did, read back from history; forecast: weighed on today's entries.
     kind: 'actual' | 'forecast';
     dropped: { knowledge_id: string; title: string; disposition: Disposition; lines: string[] }[];
-    combos: { project_id: string; project: string; role_id: string; role: string; before: KnowledgeSize; after: KnowledgeSize }[];
+    combos: { project_id: string; project: string; before: KnowledgeSize; after: KnowledgeSize }[];
   };
   gate_task?: { id: string; state: string; reason: string | null };
 }

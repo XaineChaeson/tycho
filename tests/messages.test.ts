@@ -97,7 +97,7 @@ test('listChanges shows what the message committed, not its own lifecycle', (t) 
   const { id } = f.ledger.receiveMessage(message('m1'));
   f.ledger.takeNextTurn(f.projectId);
   const task = f.ledger.createTask(
-    { roleId: 'implement', projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过' },
+    { projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过' },
     { actor: 'router', messageId: id },
   );
   f.ledger.queueTask(task.id, { actor: 'router', messageId: id });

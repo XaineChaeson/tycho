@@ -164,7 +164,7 @@ test('a curation verdict that does not hold is a short delivery: the curation ta
   const t0 = f.task(curationId);
   const run = f.ledger.createRun(t0.id, {
     login: GATE, machine: f.ledger.getMachine('h1')!, expectedRevision: t0.revision,
-    snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: f.ledger.applicable(t0.project_id, t0.role_id).map(givenOf) },
+    snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: f.ledger.applicable(t0.project_id).map(givenOf) },
   }, USER);
   f.ledger.markRunRunning(run.id);
   const { task } = settleGate(f, run, { result: 'maybe' });
@@ -307,12 +307,12 @@ test('curation: one task per group of entries, merged while it waits; its change
   const before = f.count('task');
   const { task } = (() => {
     const t0 = f.task(first);
-    const run = f.ledger.createRun(t0.id, { login: GATE, machine: f.ledger.getMachine('h1')!, expectedRevision: 1, snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: f.ledger.applicable(t0.project_id, t0.role_id).map(givenOf) } }, USER);
+    const run = f.ledger.createRun(t0.id, { login: GATE, machine: f.ledger.getMachine('h1')!, expectedRevision: 1, snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: f.ledger.applicable(t0.project_id).map(givenOf) } }, USER);
     f.ledger.markRunRunning(run.id);
     f.ledger.settleRun(run.id, 0, { status: 'done', summary: '整理', artifacts: [{ kind: 'report', ref: '最后一条消息' }], knowledge_verdict: {
       result: 'pass', reason: '乙重复甲',
       change: { inputs: [{ knowledge_id: b, revision: 1, disposition: 'replaced', replaced_by: a }, { knowledge_id: a, revision: 1, disposition: 'keep', note: '留下的那条' }], why: WHY, evidence: EVIDENCE },
-    } }, { codeCheck: { result: 'no-code' } });
+    } });
     return { task: f.task(first) };
   })();
   assert.equal(task.state, 'done');
@@ -376,7 +376,7 @@ test('an applied curation verdict wakes no Router turn; one that came back short
     const t0 = f.task(taskId);
     const run = f.ledger.createRun(t0.id, {
       login: GATE, machine: f.ledger.getMachine('h1')!, expectedRevision: t0.revision,
-      snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: f.ledger.applicable(t0.project_id, t0.role_id).map(givenOf) },
+      snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: f.ledger.applicable(t0.project_id).map(givenOf) },
     }, USER);
     f.ledger.markRunRunning(run.id);
     return settleGate(f, run, verdict);
@@ -392,7 +392,6 @@ test('an applied curation verdict wakes no Router turn; one that came back short
 test('deleting the analyse role does not block knowledge publication', (t) => {
   const f = setup(t);
   tune(f.ledger, 'knowledge.curateAtPercent', 1);
-  f.ledger.deleteRole('analyse', USER);
   ownerEntry(f, { project_ids: [f.projectId], loading: 'resident' });
   assert.equal(f.ledger.listEntries().length, 1);
 });
@@ -400,13 +399,11 @@ test('deleting the analyse role does not block knowledge publication', (t) => {
 // Knowledge tasks are no longer locked to read-only roles.
 test('a knowledge curation task is allowed on writable roles without read-only lock errors', (t) => {
   const f = setup(t);
-  const analyse = f.ledger.getRole('analyse')!;
   const entry = ownerEntry(f, { project_ids: [f.projectId] });
   const taskId = f.ledger.curate({ entries: [entry], reason: '需要整理' }, OWNER);
-  f.ledger.updateTask(taskId, { roleId: 'implement' }, USER);
-  assert.equal(f.task(taskId).role_id, 'implement');
-  f.ledger.putRole({ ...analyse, permission: 'write', deliverable: 'report' }, USER);
-  f.ledger.updateTask(taskId, { roleId: 'analyse' }, { actor: 'console' });
+  f.ledger.updateTask(taskId, {}, USER);
+  assert.ok(f.task(taskId).knowledge_json);
+  f.ledger.updateTask(taskId, {}, { actor: 'console' });
   const run = f.ledger.createRun(taskId, {
     login: GATE, machine: f.ledger.getMachine('h1')!, expectedRevision: f.task(taskId).revision,
     snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: [] },
@@ -493,10 +490,10 @@ test('the cost of a published change is its real before and after; of a waiting 
   f.ledger.decideProposal(id, { decision: 'approve', via: 'console' }, OWNER);
   const actual = f.ledger.proposalImpact(id);
   assert.equal(actual.kind, 'actual');
-  const combo = actual.combos.find(({ role_id }) => role_id === 'implement')!;
+  const combo = actual.combos.find(({ project_id }) => project_id === f.projectId)!;
   assert.ok(combo.before.brief === 0 && combo.after.brief > 0, '发布前没有，发布后有：不是在今天的集合上再加一次');
   // The forecast weighed the same change on the same entries: it moved the same combinations.
-  assert.deepEqual(actual.combos.map(({ role_id }) => role_id), forecast.combos.map(({ role_id }) => role_id));
+  assert.deepEqual(actual.combos.map(({ project_id }) => project_id), forecast.combos.map(({ project_id }) => project_id));
 });
 
 // The knowledge logins are a setting (§3): an ordered list of logins the owner has. A name that
@@ -607,7 +604,7 @@ test('knowledge admission authorizes evidence before idempotent replay, deriving
   const f=setup(t),{run}=f.runningRun();
   f.ledger.settleRun(run.id,0,{...DONE,artifacts:[{kind:'report',ref:'最后一条消息'}]},{finalReply:'SCOPED_REPORT_BODY'});
   const other=f.ledger.createProject({name:'B',loginMode:'all'},USER);
-  const workerTask=f.ledger.createTask({projectId:other,title:'B工作',goal:'B',roleId:'implement'},USER);
+  const workerTask=f.ledger.createTask({projectId:other,title:'B工作',goal:'B'},USER);
   const evidence=[{source:'run',ref:run.id,location:'正式报告',excerpt:'SCOPED_REPORT_BODY'}];
   const input=create({project_ids:[f.projectId]},{evidence,request_id:'scope-replay'});
   const router={source:'router' as const,by:'router',client:'router',writers:[],projectId:f.projectId};
@@ -672,7 +669,7 @@ test('running curation task does not silently swallow new entries or new reasons
     login: GATE,
     machine: f.ledger.getMachine('h1')!,
     expectedRevision: t0.revision,
-    snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: f.ledger.applicable(t0.project_id, t0.role_id).map(givenOf) },
+    snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: f.ledger.applicable(t0.project_id).map(givenOf) },
   }, USER);
   f.ledger.markRunRunning(run.id);
   assert.equal(f.task(first).state, 'running');

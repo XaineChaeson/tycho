@@ -340,7 +340,7 @@ test('the TY lessons go in through the MCP, publish or await owner, reach a new 
     log: () => {},
   });
   t.after(() => dispatcher.stop());
-  const task = app.f.ledger.createTask({ projectId: ql, title: '读历史逐笔为什么慢', goal: '找出慢在哪', acceptance: '给出闭合的分解', loginId: login.id, roleId: 'implement' }, USER);
+  const task = app.f.ledger.createTask({ projectId: ql, title: '读历史逐笔为什么慢', goal: '找出慢在哪', acceptance: '给出闭合的分解', loginId: login.id }, USER);
   app.f.ledger.queueTask(task.id, USER);
   await dispatcher.tick();
   assert.equal(launched.length, 1, app.f.task(task.id).reason ?? '');
@@ -358,7 +358,7 @@ test('the TY lessons go in through the MCP, publish or await owner, reach a new 
   assert.ok(!brief.includes('7.92') && !brief.includes('48–67'));
 
   // A new session with none of TY's memory reads the method for its project...
-  const context = JSON.parse((await session.tool('get_working_context', { project_id: ql, role_id: 'implement' })).text) as { global: { cite: string; body?: string }[]; project_knowledge: { cite: string; body?: string }[] };
+  const context = JSON.parse((await session.tool('get_working_context', { project_id: ql })).text) as { global: { cite: string; body?: string }[]; project_knowledge: { cite: string; body?: string }[] };
   assert.equal(context.global.length + context.project_knowledge.length, 12);
   // Resident in full; on demand as a catalog line, its text by read_library.
   assert.ok(context.global.every(({ body }) => body !== undefined));

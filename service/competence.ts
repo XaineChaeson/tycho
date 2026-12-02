@@ -145,7 +145,7 @@ const WORK_RUNS_SQL = `
     AND run.ended_at >= ?1
     AND run.ended_at < ?2
     AND task.review_of_json IS NULL
-    AND COALESCE(json_extract(run.snapshot_json, '$.role.id'), task.role_id, '') != 'review'
+    AND task.review_of_json IS NULL
     AND NOT (
       run.started_at IS NULL
       AND (

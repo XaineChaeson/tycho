@@ -31,7 +31,7 @@ import { consoleApp } from './console-helpers.ts';
 import { content, fixture, memoryLogins, readOnlyEverywhere, claudeTier, tuned, USER, DISPATCH_TUNED, type Fixture } from './helpers.ts';
 import { create, EVIDENCE, GATE, MCP, OWNER, OWNER_SAYS, WHY } from './knowledge-helpers.ts';
 
-const ACCOUNT: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { execute: claudeTier('/tiers/execute.json') } };
+const ACCOUNT: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } };
 const SKILL_BODY = '## 在哪里做\n\n在仓库根目录\n\n## 按什么顺序\n\n1. 跑 npm test';
 
 // A skill in force as the owner writes one: at once, with no gate.
@@ -68,8 +68,8 @@ function setup(t: TestContext) {
     log: () => {},
   });
   t.after(() => dispatcher.stop());
-  const queued = (fields: { skillIds?: string[]; roleId?: string } = {}) => {
-    const task = f.ledger.createTask({ projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', loginId: 't1', roleId: fields.roleId ?? 'implement', ...(fields.skillIds ? { skillIds: fields.skillIds } : {}) }, USER);
+  const queued = (fields: { skillIds?: string[] } = {}) => {
+    const task = f.ledger.createTask({ projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', loginId: 't1', ...(fields.skillIds ? { skillIds: fields.skillIds } : {}) }, USER);
     f.ledger.queueTask(task.id, USER);
     return f.task(task.id);
   };
@@ -107,7 +107,7 @@ test('a round gets its skills as a catalog with files, and the skill its Task na
   const listed = skill(f.ledger, { title: '全局技能', body: '全局技能的步骤' });
   const named = skill(f.ledger, { title: '项目技能', body: '项目技能的步骤', project_ids: [f.projectId] });
   skill(f.ledger, { title: '别的项目的技能', body: '别处的步骤', project_ids: [other] });
-  skill(f.ledger, { title: '只给审阅的技能', body: '审阅的步骤', roles: ['review'] });
+  assert.throws(() => skill(f.ledger, { roles: ['review'] }), /仅按项目/);
   queued({ skillIds: [named] });
   await dispatcher.tick();
   const snapshot = snapshotOf(launched[0]!);
@@ -122,31 +122,28 @@ test('a round gets its skills as a catalog with files, and the skill its Task na
   };
   const order = ['## 目标', '## 技能', `全局技能（${listed}@1）`, '## 指定技能', '项目技能的步骤', '## 资料', '## 回执'].map(at);
   assert.deepEqual(order, order.toSorted((a, b) => a - b));
-  for (const absent of ['全局技能的步骤', '别处的步骤', '审阅的步骤']) assert.equal(snapshot.brief.includes(absent), false, absent);
+  for (const absent of ['全局技能的步骤', '别处的步骤']) assert.equal(snapshot.brief.includes(absent), false, absent);
   const files = new Map(snapshotFiles(snapshot).map(({ path, text }) => [path, text]));
   assert.match(files.get(`skills/${listed}@1.md`)!, /全局技能的步骤/);
   assert.equal([...files.keys()].some((path) => path.includes(named)), false, '点名的全文在说明里，不另给文件');
 });
 
-test('a Task names only skills visible to its project regardless of role, and a change of them is a new revision', (t) => {
+test('a Task names only skills visible to its project, and a change of them is a new revision', (t) => {
   const f = fixture(t);
   const other = f.ledger.createProject({ name: '别的项目' }, USER);
   const mine = skill(f.ledger);
   const elsewhere = skill(f.ledger, { project_ids: [other] });
-  const forImplement = skill(f.ledger, { roles: ['implement'] });
+  const projectSkill = skill(f.ledger, { project_ids: [f.projectId] });
   f.ledger.propose(create({ title: '一条知识' }), OWNER_SAYS, OWNER);
   const fact = f.ledger.listEntries().at(-1)!.id;
-  const make = (skillIds: string[]) => f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g', acceptance: 'a', roleId: 'implement', skillIds }, USER);
+  const make = (skillIds: string[]) => f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g', acceptance: 'a', skillIds }, USER);
   assert.throws(() => make([fact]), /是知识，不是技能/);
   assert.throws(() => make([elsewhere]), /不属于这个项目/);
   assert.throws(() => make(['nope']), /没有这个技能/);
-  const task = make([forImplement, forImplement]);
-  assert.deepEqual(JSON.parse(task.skills_json!), [forImplement], '同一个只点一次');
-  // Changing role does not reject a project-visible named skill.
-  const rerole = f.ledger.updateTask(task.id, { roleId: 'analyse' }, { actor: 'console' });
-  assert.equal(rerole.role_id, 'analyse');
+  const task = make([projectSkill, projectSkill]);
+  assert.deepEqual(JSON.parse(task.skills_json!), [projectSkill], '同一个只点一次');
   const renamed = f.ledger.updateTask(task.id, { skillIds: [mine] }, USER);
-  assert.deepEqual([renamed.revision, JSON.parse(renamed.skills_json!)], [rerole.revision + 1, [mine]]);
+  assert.deepEqual([renamed.revision, JSON.parse(renamed.skills_json!)], [task.revision + 1, [mine]]);
   assert.equal(f.ledger.updateTask(task.id, { skillIds: [] }, USER).skills_json, null);
 });
 
@@ -166,12 +163,12 @@ test('a skill retired after the Task named it is skipped with a note instead of 
 test('a round prepared before a skill was published still creates cleanly with its frozen snapshot', (t) => {
   const f = fixture(t);
   skill(f.ledger);
-  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g', acceptance: 'a', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g', acceptance: 'a' }, USER);
   f.ledger.queueTask(task.id, USER);
-  f.ledger.putAccount({ ...ACCOUNT, tiers: { execute: content('{}') } }, USER, 'ref-t1');
-  const prepared = f.ledger.applicable(f.projectId, 'implement').map(givenOf);
+  f.ledger.putAccount({ ...ACCOUNT, tiers: { standard: content('{}') } }, USER, 'ref-t1');
+  const prepared = f.ledger.applicable(f.projectId).map(givenOf);
   skill(f.ledger, { title: '新来的技能' });
-  const run = f.ledger.createRun(task.id, { login: { ...ACCOUNT, tiers: { execute: content('{}') } }, machine: f.ledger.getMachine('h1')!, expectedRevision: 1, snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: prepared } }, USER);
+  const run = f.ledger.createRun(task.id, { login: { ...ACCOUNT, tiers: { standard: content('{}') } }, machine: f.ledger.getMachine('h1')!, expectedRevision: 1, snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: prepared } }, USER);
   const snap = JSON.parse(run.snapshot_json) as Snapshot;
   assert.deepEqual(snap.knowledge, prepared);
 });
@@ -181,23 +178,23 @@ test('the Router and the knowledge MCP see the skills in their catalogs, reads a
   f.ledger.putAccount(GATE, USER, 'ref-g1');
   const global = skill(f.ledger, { title: '全局技能' });
   const project = skill(f.ledger, { title: '项目技能', project_ids: [f.projectId] });
-  skill(f.ledger, { title: '只给实现的技能', roles: ['implement'] });
+  skill(f.ledger, { title: '其他项目的技能', project_ids: [f.ledger.createProject({ name: '别的项目' }, USER)] });
   f.ledger.propose(create({ title: '常驻知识', loading: 'resident' }), OWNER_SAYS, OWNER);
-  const router = routerKnowledge(f.ledger.applicable(f.projectId, null));
+  const router = routerKnowledge(f.ledger.applicable(f.projectId));
   assert.match(router.catalog, /\[tycho 技能\]/);
   assert.ok(router.catalog.includes(`全局技能（${global}@1，全局）`) && router.catalog.includes(`项目技能（${project}@1，项目）`));
-  assert.equal(router.catalog.includes('只给实现的技能'), false, '限了职能的不进负责人');
+  assert.equal(router.catalog.includes('其他项目的技能'), false, '只列当前项目能用的技能');
   assert.equal(router.residentText.includes('全局技能'), false, '技能没有常驻');
 
   const tools = new Map(createLibrary(f.ledger).map((tool) => [tool.name, tool]));
   const caller = { ctx: USER, proposer: MCP };
-  const context = JSON.parse(tools.get('get_working_context')!.run({ project_id: f.projectId, role_id: 'implement' }, caller)) as { global: { title: string }[]; skills: { title: string; kind: string; body?: string }[] };
-  assert.deepEqual(context.skills.map(({ title, kind, body }) => [title, kind, body ?? null]), [['全局技能', 'skill', null], ['只给实现的技能', 'skill', null], ['项目技能', 'skill', null]]);
+  const context = JSON.parse(tools.get('get_working_context')!.run({ project_id: f.projectId }, caller)) as { global: { title: string }[]; skills: { title: string; kind: string; body?: string }[] };
+  assert.deepEqual(context.skills.map(({ title, kind, body }) => [title, kind, body ?? null]), [['全局技能', 'skill', null], ['项目技能', 'skill', null]]);
   assert.deepEqual(context.global.map(({ title }) => title), ['常驻知识']);
   const read = JSON.parse(tools.get('read_library')!.run({ id: global }, caller)) as { kind: string; body: string };
   assert.deepEqual([read.kind, read.body], ['skill', SKILL_BODY]);
   const found = JSON.parse(tools.get('search_library')!.run({ query: '技能', scope: 'global', kind: 'skill' }, caller)) as { items: { title: string }[] };
-  assert.deepEqual(found.items.map(({ title }) => title), ['全局技能', '只给实现的技能']);
+  assert.deepEqual(found.items.map(({ title }) => title), ['全局技能']);
   const proposed = JSON.parse(tools.get('propose_learning')!.run({ ...create({ title: '外部提的技能', body: SKILL_BODY, loading: undefined }), kind: 'skill', request_id: 'r1' }, caller)) as { state: string; proposal_id: string };
   assert.equal(proposed.state, 'published');
   assert.equal(f.ledger.getProposal(proposed.proposal_id).kind, 'skill');
@@ -289,7 +286,7 @@ test('a skill curation round is told to check the steps', (t) => {
   const entry = skill(f.ledger, { title: '部署' });
   const curation = f.task(f.ledger.curate({ entries: [entry], reason: '步骤过时' }, USER));
   const { brief } = prepareSnapshot(curation, GATE, { claude: claudeAdapter }, {
-    timeoutMs: 60_000, permission: 'read',
+    timeoutMs: 60_000,
     knowledgeTask: knowledgeTaskMaterial(f.ledger, parseKnowledgeTask(curation.knowledge_json)!),
   });
   assert.ok(brief.includes(SKILL_CHECK), `${curation.title} 的说明里要有技能的检查要求`);

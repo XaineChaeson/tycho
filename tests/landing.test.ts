@@ -29,7 +29,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { consoleApp } from './console-helpers.ts';
 import { SCHEMA_VERSION, verifySnapshot } from '../service/db.ts';
-import { createLandingTask, landableOf, landingOf, resolveLandingRole } from '../service/land.ts';
+import { createLandingTask, landableOf, landingOf } from '../service/land.ts';
 import { openLedger, type RunRow } from '../service/ledger.ts';
 import { createTools } from '../service/tools.ts';
 import { accepting, DONE, fixture, memoryLogins, RUN_LIMIT_MS, USER, type Fixture } from './helpers.ts';
@@ -45,7 +45,6 @@ function landingChild(f: Fixture, parentId: string, commit = SRC) {
   return f.ledger.createTask({
     projectId: f.projectId,
     parentId,
-    roleId: 'verify',
     title: '合入：任务',
     goal: '把 PR 合进去',
     acceptance: '交回合入后的提交',
@@ -75,7 +74,7 @@ const mergedPushes = (f: Fixture) => f.peek<{ kind: string; state: string }>(
 
 test('合入的那一轮结算：父任务上落的和本机并入是同一种结果，订阅听见，主人只收到一条', (t) => {
   const f = fixture(t);
-  const parent = f.newTask({ roleId: 'verify' });
+  const parent = f.newTask({});
   f.force(`UPDATE task SET state = 'done', closed_at = '2026-01-01T00:00:00Z' WHERE id = ?`, parent.id);
   const child = landingChild(f, parent.id);
   assert.deepEqual(JSON.parse(f.task(child.id).landing_json!), { of: parent.id, pr: PR, commit: SRC }, '建任务时把合入的是什么写进账本');
@@ -151,7 +150,6 @@ test('合入子任务要并入的那个任务必须是它的父任务', (t) => {
     () => f.ledger.createTask({
       projectId: f.projectId,
       parentId: other.id,
-      roleId: 'verify',
       title: '合入：任务',
       goal: '把 PR 合进去',
       acceptance: '交回合入后的提交',
@@ -168,7 +166,7 @@ test('父任务只在那一轮结算为待验收且回执有提交时落结果�
   ] as const) {
     await t.test(what, (sub) => {
       const f = fixture(sub);
-      const parent = f.newTask({ roleId: 'verify' });
+      const parent = f.newTask({});
       f.force(`UPDATE task SET state = 'done', closed_at = '2026-01-01T00:00:00Z' WHERE id = ?`, parent.id);
       const child = landingChild(f, parent.id);
       const heard = f.ledger.createTrigger(f.projectId, { name: '订阅', instruction: '处理', source: 'event', event: { kind: 'merged' } }, USER);
@@ -188,7 +186,7 @@ test('父任务只在那一轮结算为待验收且回执有提交时落结果�
   ] as const) {
     await t.test(what, (sub) => {
       const f = fixture(sub);
-      const parent = f.newTask({ roleId: 'verify' });
+      const parent = f.newTask({});
       f.force(`UPDATE task SET state = 'done', closed_at = '2026-01-01T00:00:00Z' WHERE id = ?`, parent.id);
       const child = landingChild(f, parent.id);
       round(f, child.id, receipt as never);
@@ -207,7 +205,7 @@ test('结算不再因多个 PR 或普通 PR 网址按交付不齐停住，所有
   ] as const) {
     await t.test(what, (sub) => {
       const f = fixture(sub);
-      const id = f.newTask({ roleId: 'verify' }).id;
+      const id = f.newTask({}).id;
       round(f, id, { status: 'done', summary: '完成', artifacts });
       assert.equal(f.task(id).state, 'ready', what);
     });
@@ -225,7 +223,7 @@ test('控制台的本机合并接口已删掉，并入主线入口 POST /api/tas
   assert.equal((await post(`/api/tasks/${noPr}/integrate`, {})).status, 400);
 
   // Accepted task with PR creates a landing child task (201), and deduplicates on repeat (200)
-  const withPr = f.newTask({ roleId: 'verify' }).id;
+  const withPr = f.newTask({}).id;
   round(f, withPr, { status: 'done', summary: '改好', artifacts: [{ kind: 'report', ref: 'r.md' }, { kind: 'commit', ref: SRC }, { kind: 'pr', ref: PR }] });
   f.ledger.acceptTask(withPr, '看过', USER);
   const firstRes = await post(`/api/tasks/${withPr}/integrate`, {});
@@ -276,41 +274,15 @@ test('版本 32 的账本升上来：旧任务的 landing_json 都是 null', (t)
   assert.equal(verifySnapshot(path).get('schema_version'), String(SCHEMA_VERSION));
 });
 
-test('resolveLandingRole 按职能属性（可写且交报告）兜底，删掉或改掉 verify 仍可合 PR', () => {
-  const custom = {
-    id: 'orchestrate',
-    name: '协调',
-    description: '环境协调与合并',
-    default_tier: 'operate' as const,
-    permission: 'write' as const,
-    deliverable: 'report' as const,
-    needs_review: false,
-  };
-  const readOnlyVerify = {
-    id: 'verify',
-    name: '验证',
-    description: '只读验证',
-    default_tier: 'operate' as const,
-    permission: 'read' as const,
-    deliverable: 'report' as const,
-    needs_review: false,
-  };
-  const resolved = resolveLandingRole([readOnlyVerify, custom]);
-  assert.ok('role' in resolved);
-  assert.equal(resolved.role.id, 'orchestrate');
 
-  const refused = resolveLandingRole([readOnlyVerify]);
-  assert.ok('refusal' in refused);
-  assert.match(refused.refusal, /只读/);
-});
 
 test('landableOf 和 createLandingTask 统一判断可合入性并防重复合入', (t) => {
   const f = fixture(t);
-  const task = f.newTask({ roleId: 'verify' });
+  const task = f.newTask({});
   assert.equal(landableOf(f.ledger, task.id).landable, false);
 
   f.ledger.queueTask(task.id, USER);
-  const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', tier: 'operate' }, expectedRevision: 1 }, USER);
+  const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', tier: 'standard' }, expectedRevision: 1 }, USER);
   f.ledger.markRunRunning(run.id);
   f.ledger.settleRun(run.id, 0, { status: 'done', summary: '开了 PR', artifacts: [{ kind: 'report', ref: 'r.md' }, { kind: 'commit', ref: SRC }, { kind: 'pr', ref: PR }] });
   assert.equal(landableOf(f.ledger, task.id).landable, false, '未验收前不能合入');
@@ -339,7 +311,7 @@ test('landableOf 和 createLandingTask 统一判断可合入性并防重复合�
   assert.equal(landableOf(f.ledger, task.id).landable, false);
 
   // Complete landing with merged commit -> child closes to done and parent becomes already_integrated
-  const landRun = f.ledger.createRun(first.child.id, { ...f.login, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', tier: 'operate' }, expectedRevision: 1 }, USER);
+  const landRun = f.ledger.createRun(first.child.id, { ...f.login, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', tier: 'standard' }, expectedRevision: 1 }, USER);
   f.ledger.markRunRunning(landRun.id);
   f.ledger.settleRun(landRun.id, 0, { status: 'done', summary: '已合入', artifacts: [{ kind: 'report', ref: 'r.md' }, { kind: 'commit', ref: MERGED }] });
   assert.equal(f.task(first.child.id).state, 'done');

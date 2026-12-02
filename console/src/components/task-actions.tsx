@@ -418,6 +418,11 @@ export function TaskActions({
           </Button>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {task.project_id && !task.review_of_json && !task.landing_json && !task.knowledge_json ? (
+            <Button variant="secondary" disabled={pending} onClick={() => void control.act('review')}>
+              {t('tsk.review.independent')}
+            </Button>
+          ) : null}
           <Button variant="secondary" disabled={pending} aria-expanded={panel === 'rework'} onClick={() => togglePanel('rework')}>
             {t('tsk.actions.reworkBtn')}
           </Button>

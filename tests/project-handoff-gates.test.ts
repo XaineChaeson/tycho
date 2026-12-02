@@ -20,8 +20,8 @@ function attachLegacyGate(dataDir: string, proposalId: string, writers: readonly
  const at = new Date().toISOString();
  const db = new DatabaseSync(join(dataDir, 'ledger.db'));
  try {
-  db.prepare(`INSERT INTO task (id, project_id, title, goal, acceptance, state, role_id, knowledge_json, revision, created_at, created_by)
-   VALUES (?, NULL, ?, ?, ?, 'queued', 'analyse', ?, 1, ?, 'service')`).run(
+  db.prepare(`INSERT INTO task (id, project_id, title, goal, acceptance, state, knowledge_json, revision, created_at, created_by)
+   VALUES (?, NULL, ?, ?, ?, 'queued', ?, 1, ?, 'service')`).run(
    gateId,
    `把关提议 ${proposalId}`,
    '核验知识提议',
@@ -37,7 +37,7 @@ function attachLegacyGate(dataDir: string, proposalId: string, writers: readonly
 }
 
 async function prepared(t: Parameters<typeof materialProject>[0], origin: 'worker' | 'router' = 'worker', failedFirst = false) {
- const f=await materialProject(t); for(const ledger of [f.s,f.target,f.third])ledger.putRole({...ledger.getRole('analyse')!,permission:'read'},USER);
+ const f=await materialProject(t);
  const pinned=f.s.propose(create({title:'Pinned input',body:'pinned@1',project_ids:[f.p]}),OWNER_SAYS,OWNER);
  const pinnedId=f.s.listEntries().find(row=>row.proposal_id===pinned.id)!.id;
  const change=create({title:'Worker learned',body:'learned body',loading:'resident'});
@@ -52,12 +52,12 @@ async function prepared(t: Parameters<typeof materialProject>[0], origin: 'worke
  const gate=f.s.getTask(gateId);
  const material=knowledgeTaskMaterial(f.s,{kind:'gate',proposal_id:proposal.id,writers:['codex']});
  if(failedFirst){
-  const failed=f.s.createRun(gate.id,{...LOGIN,login:f.s.getAccount('account')!,machine:f.s.getMachine('h1')!,snapshot:{...LOGIN.snapshot,access:{permission:'read',layer:'tools',args:[]},knowledge:[],knowledge_task:{kind:material.kind,files:material.files}}},USER);
+  const failed=f.s.createRun(gate.id,{...LOGIN,login:f.s.getAccount('account')!,machine:f.s.getMachine('h1')!,snapshot:{...LOGIN.snapshot,knowledge:[],knowledge_task:{kind:material.kind,files:material.files}}},USER);
   f.s.markRunRunning(failed.id);f.s.settleRun(failed.id,1,null);if(f.s.getTask(gate.id).state==='held')f.s.resumeTask(gate.id,USER);
  }
- const run=f.s.createRun(gate.id,{...LOGIN,login:f.s.getAccount('account')!,machine:f.s.getMachine('h1')!,snapshot:{...LOGIN.snapshot,access:{permission:'read',layer:'tools',args:[]},knowledge:[],knowledge_task:{kind:material.kind,files:material.files}}},USER);
+ const run=f.s.createRun(gate.id,{...LOGIN,login:f.s.getAccount('account')!,machine:f.s.getMachine('h1')!,snapshot:{...LOGIN.snapshot,knowledge:[],knowledge_task:{kind:material.kind,files:material.files}}},USER);
  f.s.markRunRunning(run.id);
- f.s.settleRun(run.id,0,{status:'done',summary:'gate accepted within P',artifacts:[{kind:'report',ref:'最后一条消息'}],knowledge_verdict:{result:'pass',reason:'only P',change:{inputs:[{knowledge_id:pinnedId,revision:1,disposition:'keep',note:'retained'}],outputs:[output({title:'Worker learned',body:'learned body',project_ids:[f.p]})]}}},{finalReply:'gate formal report',codeCheck:{result:'no-code'}});
+ f.s.settleRun(run.id,0,{status:'done',summary:'gate accepted within P',artifacts:[{kind:'report',ref:'最后一条消息'}],knowledge_verdict:{result:'pass',reason:'only P',change:{inputs:[{knowledge_id:pinnedId,revision:1,disposition:'keep',note:'retained'}],outputs:[output({title:'Worker learned',body:'learned body',project_ids:[f.p]})]}}},{finalReply:'gate formal report'});
  assert.equal(f.s.getTask(gate.id).state,'done');
  f.s.propose({inputs:[{knowledge_id:pinnedId,revision:1,disposition:'revise'}],outputs:[output({revises:pinnedId,title:'Pinned input',body:'pinned@2',project_ids:[f.p]})],why:WHY,evidence:EVIDENCE},OWNER_SAYS,OWNER);
  return {...f,pinnedId,proposal: f.s.getProposal(proposal.id),gate:f.s.getTask(gate.id),gateRun:f.s.getRun(run.id)};
@@ -67,7 +67,7 @@ test('ended Worker gate and exact frozen materials travel with P without rewriti
  const f=await prepared(t);assert.ok(f.gateRun.capture_result_json,'public gate settlement holds source custody');f.ready();const bytes=exportProjectHandoff(f.a,f.p),wire=JSON.parse(bytes.toString());
  assert.ok(wire.rows.run.every((row:any)=>row.capture_result_json===null),'all appended gate histories discard source release authority');assert.ok(wire.rows.change.every((row:any)=>row.action!=='run.capture_release'));
  assert.ok(wire.rows.task.some((r:any)=>r.id===f.gate.id&&r.project_id===null));
- assert.ok(wire.roles.some((r:any)=>r.id==='analyse'));
+ assert.equal(Object.hasOwn(wire,'roles'),false);
  const staged=stageProjectHandoff(f.b,bytes,f.ah.identity),receipt=freezeProjectHandoff(f.a,bytes,staged.id);
  importProjectHandoff(f.b,bytes,receipt);importProjectHandoff(f.b,bytes,receipt);
  const target=openLedger(join(f.b,'ledger.db'),{projectHome:f.bh});try{
@@ -124,14 +124,14 @@ test('stage rejects forged auxiliary tasks, wrong provenance, in-flight gates an
 });
 
 test('a source gate with no active Run is still refused while pending',async t=>{
- const f=await materialProject(t);for(const ledger of [f.s,f.target,f.third])ledger.putRole({...ledger.getRole('analyse')!,permission:'read'},USER);
+ const f=await materialProject(t);
  const proposal=f.s.propose({inputs:[],outputs:[output({title:'pending P',project_ids:[f.p]}),output({key:'out-2',title:'global resident',project_ids:null,loading:'resident'})],why:WHY,evidence:EVIDENCE},{source:'worker',by:f.run.id,client:'run:'+f.run.id,writers:['codex'],taskId:f.task.id,runId:f.run.id},USER);
  attachLegacyGate(f.a,proposal.id,['codex']);
  f.ready();assert.throws(()=>exportProjectHandoff(f.a,f.p),new RegExp(proposal.id));assert.equal(f.ah.describe(f.p,{service_id:f.ah.identity.id,generation:1}).phase,'owned');
 });
 
 test('Console amendment retains its abandoned zero-Run Worker gate predecessor without inventing a verdict',async t=>{
- const f=await materialProject(t,true);for(const ledger of [f.s,f.target,f.third])ledger.putRole({...ledger.getRole('analyse')!,permission:'read'},USER);
+ const f=await materialProject(t,true);
  const previous=f.s.propose({inputs:[],outputs:[output({title:'worker before amendment',project_ids:[f.p]}),output({key:'out-2',title:'global resident',project_ids:null,loading:'resident'})],why:WHY,evidence:EVIDENCE},{source:'worker',by:f.run.id,client:'run:'+f.run.id,writers:['codex'],taskId:f.task.id,runId:f.run.id},USER);
  const gate=attachLegacyGate(f.a,previous.id,['codex']);
  const amended=f.s.amendProposal(previous.id,{outputs:[output({title:'Owner amendment',project_ids:[f.p]})]},OWNER);

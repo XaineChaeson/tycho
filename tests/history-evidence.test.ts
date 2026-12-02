@@ -8,11 +8,11 @@ import { DONE, fixture, type Fixture, USER } from './helpers.ts';
 import { create, EVIDENCE, OWNER, OWNER_SAYS, ownerEntry, output, WHY } from './knowledge-helpers.ts';
 
 function running(f: Fixture, projectId = f.projectId) {
-  const task = f.ledger.createTask({ projectId, roleId: 'implement', title: '后来改过的标题', goal: '目标', acceptance: '测试通过' }, USER);
+  const task = f.ledger.createTask({ projectId, title: '后来改过的标题', goal: '目标', acceptance: '测试通过' }, USER);
   f.ledger.queueTask(task.id, USER);
   const run = f.ledger.createRun(task.id, { ...f.login, snapshot: {
     ...f.login.snapshot,
-    knowledge: f.ledger.applicable(projectId, task.role_id).map(givenOf),
+    knowledge: f.ledger.applicable(projectId).map(givenOf),
   } }, USER);
   f.ledger.markRunRunning(run.id);
   return { task, run };
@@ -62,7 +62,7 @@ test('reads settled evidence at the requested instant and keeps the recorded his
   running(f);
 
   const search = createHistoryEvidence(f.db(), f.ledger);
-  const found = search(f.projectId, { query: '网络超时', role_id: 'implement', as_of: first, commit: 'C0FFEE' });
+  const found = search(f.projectId, { query: '网络超时', as_of: first, commit: 'C0FFEE' });
   assert.deepEqual(found.items.map(({ run_id }) => run_id), [old.run.id]);
   const item = found.items[0]!;
   assert.equal(item.project_id, f.projectId);
@@ -103,7 +103,7 @@ test('pages by a stable run position and keeps absent legacy evidence explicit',
   assert.throws(() => search(f.projectId, { limit: Number.MAX_SAFE_INTEGER + 1 }), /条数/);
   assert.throws(() => search(f.projectId, { limit: '1e1' }), /条数/);
   assert.throws(() => search(f.projectId, { as_of: '2026-11-14' }), /时区/);
-  assert.deepEqual(search(f.projectId, { role_id: 'implement' }).items.map(({ run_id }) => run_id), [newer.run.id]);
+  assert.throws(() => search(f.projectId, { role_id: 'implement' }), /role_id/);
 });
 
 

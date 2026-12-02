@@ -24,7 +24,7 @@ test('Codex account/read 只投影 ChatGPT 邮箱的脱敏身份且不泄漏原�
 });
 
 test('可选对话失败不改变登录状态或清除名称；退出不查询身份', async () => {
-  const questions = questionsFrom({ codex: { ...codexAdapter, readOnly: undefined, listModels: undefined, config: undefined } });
+  const questions = questionsFrom({ codex: { ...codexAdapter, listModels: undefined, config: undefined } });
   const run = async (argv: string[]) => ({ stdout: argv.includes('--version') ? 'codex-cli 0.167.1' : '', stderr: '', code: 0 });
   let reads = 0;
   const talk = async () => {

@@ -27,12 +27,12 @@ test('the parser rejects hidden data and inherited metadata cannot substitute fo
 test('projection from a real ledger exports only structural information, and the draft requires promotion', (t) => {
   const f = fixture(t);
   const task = f.ledger.createTask({
-    projectId: f.projectId, roleId: 'verify', title: 'unique-private-title',
+    projectId: f.projectId, title: 'unique-private-title',
     goal: 'unique-private-goal', acceptance: 'unique-private-acceptance', onReady: 'notify_owner',
   }, USER);
   f.ledger.queueTask(task.id, USER);
   const run = f.ledger.createRun(task.id,
-    { ...f.login, snapshot: { ...f.login.snapshot, brief: 'unique-private-brief', tier: 'operate', credential_ref: 'unique-private-ref' } },
+    { ...f.login, snapshot: { ...f.login.snapshot, brief: 'unique-private-brief', tier: task.tier, credential_ref: 'unique-private-ref' } },
     USER);
   f.ledger.markRunRunning(run.id);
   f.ledger.registerArtifacts(run.id, [{ name: 'unique-private-file.md', sha256: 'b'.repeat(64), bytes: 35 }]);

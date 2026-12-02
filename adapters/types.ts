@@ -13,9 +13,8 @@ import type {
   Usage,
 } from '../shared/adapter-types.ts';
 import type { TierForm, TierValues } from '../shared/tier-form.ts';
-import type { TierInput } from '../shared/tiers.ts';
+import type { TierId } from '../shared/tiers.ts';
 import type { ProviderForm } from '../shared/provider-form.ts';
-import type { ReadOnlyLayer } from '../shared/roles.ts';
 import type { AccountLoginWay, ExecutorIdentity } from '../shared/logins.ts';
 import type { ConfigKind } from '../shared/machine-inputs.ts';
 
@@ -43,8 +42,7 @@ export interface Turn {
   // directory besides its working one is given this.
   materialsDir?: string;
   // Where this round delivers what it made (its own `artifacts/`, beside the material), as the
-  // machine substitutes ARTIFACTS_PLACEHOLDER for it. Always available on both writable and
-  // read-only rounds so review/report artifacts can be delivered cleanly.
+  // machine substitutes ARTIFACTS_PLACEHOLDER for it. Available for ordinary tasks and independent reviews.
   artifactsDir?: string;
   // The tier as the ledger held it: content is the executor's own configuration text,
   // `ref` a place on the machine that has it.
@@ -61,9 +59,6 @@ export interface Turn {
   // What the account named, out of the adapter's permissionModes. Absent means the mode
   // the adapter runs a Worker under.
   permissionMode?: string;
-  // A round of a read-only role: the adapter starts it its declared read-only way, whatever
-  // `permissionMode` says — an account's mode may make it tighter, never looser.
-  readOnly?: boolean;
   // A round that needs a view of its own (a review, a knowledge gate or curation): started with
   // the executor's memory across tasks off, its adapter's declared way (§1.3). Any other round
   // reads and writes it as the machine has it.
@@ -86,18 +81,6 @@ export type InstallPlace =
   // Windows: a path under the folder an installer's uninstall entry (HKCU and HKLM, found by
   // its display name) records as `InstallLocation`.
   | { kind: 'uninstall'; displayName: string; path: readonly string[] };
-
-// How this executor runs a round read-only (docs/design/roles-and-tiers.md §5), measured in
-// docs/spike/readonly.md. `args` are what its command carries for it; `layer` is how far they
-// reach. Whether the way works is a fact of each machine, which its client finds out with
-// `probe`: a command that writes nothing and spends no quota, run in that machine's login
-// shell. Exit code 0 and nothing said by `check` is "available"; anything else — a failure, a
-// timeout, a check that finds the switch missing — is not, with the words it gave.
-export interface ReadOnlyWay {
-  layer: ReadOnlyLayer;
-  args: readonly string[];
-  probe?: { argv: string[]; check?: (stdout: string, stderr: string) => string | undefined };
-}
 
 // Where this executor reads instructions for every session it starts, as its own rules say
 // (docs/design/knowledge-and-skills.md §4.3; measured in docs/spike/global-entry.md). A
@@ -366,21 +349,9 @@ export interface Adapter {
   resumable?: boolean;
   /** The native CLI reapplies changed model and effort when opening an existing session. */
   resumeWithTierChange?: boolean;
-  /** Opt in only with evidence that this CLI recomputes the new process's authority. */
-  resumeAcrossPermissions?: (input: {
-    version: string;
-    os: string;
-    source: 'repo' | 'folder' | 'empty';
-    cwd: string;
-    from: 'read' | 'write';
-    to: 'read' | 'write';
-  }) => boolean;
   // What this executor's own command takes for the permission mode, as the values an
   // account may name. Absent when it takes none, and then an account must not name one.
   permissionModes?: readonly string[];
-  // How a round of this executor is made read-only. Absent when it has no way that holds,
-  // and then no read-only role is ever dispatched to it.
-  readOnly?: ReadOnlyWay;
   // Absent when any version of its command will do.
   minVersion?: MinVersion;
   // Where it reads instructions for every session, and how a round is kept off them. Absent:
@@ -421,7 +392,7 @@ export interface Adapter {
   // by `tierForm.render`. A tier whose declared values are all empty is the empty text, which
   // runs on the machine's own configuration — the only shape dsh can be given without replacing
   // its provider and model. Absent: a reported login is never adopted, and the owner sets it up.
-  ownLoginTiers?: Partial<Record<TierInput, Partial<TierValues>>>;
+  ownLoginTiers?: Partial<Record<TierId, Partial<TierValues>>>;
   // Whether this executor could be handed a tier's value at all: the whole of what can be
   // told without asking the CLI, which drops or replaces a tier it cannot read without a
   // word. A `ref` is a place on the machine, except where the executor's own command reads
@@ -445,5 +416,5 @@ export interface Adapter {
 // which permission modes an account may name and which tier values its command can be
 // given, the model catalog how an account's models are asked for, and the console how a
 // tier of it is written. The adapters themselves are the authority.
-export type ExecutorDeclarations = Pick<Adapter, 'accountLogin' | 'resumable' | 'resumeWithTierChange' | 'resumeAcrossPermissions' | 'permissionModes' | 'checkTier' | 'tierForm' | 'listModels' | 'readOnly' | 'minVersion' | 'globalEntry' | 'memory' | 'config' | 'mcpOff' | 'machineQuota' | 'credential' | 'credentialCheck' | 'provider' | 'signIn' | 'credentialLifetimeDays'>;
+export type ExecutorDeclarations = Pick<Adapter, 'accountLogin' | 'resumable' | 'resumeWithTierChange' | 'permissionModes' | 'checkTier' | 'tierForm' | 'listModels' | 'minVersion' | 'globalEntry' | 'memory' | 'config' | 'mcpOff' | 'machineQuota' | 'credential' | 'credentialCheck' | 'provider' | 'signIn' | 'credentialLifetimeDays'>;
 export type Executors = Readonly<Record<string, ExecutorDeclarations>>;

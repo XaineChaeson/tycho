@@ -178,7 +178,7 @@ test('with no account at all, an unpinned Task stops visibly and a missing pin i
   const service = await start();
   const client = await signIn(service);
   const project = service.ledger.createProject({ name: '试跑' }, USER);
-  const fields = { projectId: project, title: '没处可去', goal: '目标', acceptance: '验收', roleId: 'implement' };
+  const fields = { projectId: project, title: '没处可去', goal: '目标', acceptance: '验收' };
   assert.throws(() => service.ledger.createTask({ ...fields, loginId: 'nowhere' }, USER), /不存在/);
   const task = service.ledger.createTask(fields, USER);
   service.ledger.queueTask(task.id, USER);
@@ -190,7 +190,7 @@ test('with no account at all, an unpinned Task stops visibly and a missing pin i
   const made = await fetch(`${client.base}/api/accounts`, {
     method: 'POST',
     headers: { Cookie: client.cookie, Origin: client.base, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'late', executor: 'codex', tiers: { execute: { kind: 'content', text: 'model=m\n' } }, credential: 'late-key' }),
+    body: JSON.stringify({ name: 'late', executor: 'codex', tiers: { standard: { kind: 'content', text: 'model=m\n' } }, credential: 'late-key' }),
   });
   assert.equal(made.status, 201);
   // The Router is told there is nothing to choose from, in words, not by a broken schema.

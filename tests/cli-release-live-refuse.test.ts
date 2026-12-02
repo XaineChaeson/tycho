@@ -117,7 +117,7 @@ test('服务不归开机自启管（前台运行）：控制台的上线被明�
   let runId: string;
   try {
     const project = seedProject(seeded, '上线');
-    const task = seeded.createTask({ projectId: project, title: '新版', goal: '新版', acceptance: '测试通过', roleId: 'implement' }, USER);
+    const task = seeded.createTask({ projectId: project, title: '新版', goal: '新版', acceptance: '测试通过' }, USER);
     seeded.queueTask(task.id, USER);
     runId = seeded.createRun(task.id, { ...LOGIN, machine: seeded.getMachine('h1')!, login: seeded.getMachineLogin('h1', 'claude')! }, USER).id;
     const registration = seeded.registerArtifacts(runId, [{ name: `tycho-${NEW}.tar.gz`, sha256: sum, bytes: pkg.length }]);

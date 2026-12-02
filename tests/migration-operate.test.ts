@@ -1,4 +1,4 @@
-// Guards the step from ledger version 36 to 37 (docs/design/roles-and-tiers.md §10) against:
+// Guards the step from ledger version 36 to 37 (docs/design/roles-and-tiers.md) against:
 // the preset verify role keeping its old execute default; a role the owner changed being
 // rewritten; a login being given operate content it never had; a crash on either side of the
 // step's commit leaving a ledger between the two versions; and a backup of the new version
@@ -12,7 +12,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { Db, SCHEMA_VERSION, verifySnapshot } from '../service/db.ts';
 import { openLedger } from '../service/ledger.ts';
-import { PRESET_ROLES, VERIFY_ROLE_ID } from '../shared/roles.ts';
+import { HISTORICAL_ROLES, advanceUntil } from './synthetic-migration.ts';
 
 const V36 = readFileSync(new URL('./fixtures/ledger/schema-v36.sql', import.meta.url), 'utf8');
 const AT = '2026-11-01T00:00:00.000Z';
@@ -30,8 +30,8 @@ function version36(t: TestContext): string {
   const run = (sql: string, ...params: string[]) => conn.prepare(sql).run(...params);
   run(`INSERT INTO setting (id, created_at, key, value_json) VALUES ('s-version', ?, 'schema_version', '36')`, AT);
   const role = conn.prepare(`INSERT INTO role (id, created_at, updated_at, name, description, default_tier, permission, deliverable, needs_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  for (const each of PRESET_ROLES) {
-    const defaultTier = each.id === VERIFY_ROLE_ID ? 'execute' : each.id === 'analyse' ? 'execute' : each.default_tier;
+  for (const each of HISTORICAL_ROLES) {
+    const defaultTier = each.id === 'verify' ? 'execute' : each.id === 'analyse' ? 'execute' : each.default_tier;
     role.run(each.id, AT, AT, each.name, each.description, defaultTier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
   }
   run(`INSERT INTO project (id, created_at, name, login_mode) VALUES ('p1', ?, 'tycho', 'all')`, AT);
@@ -52,14 +52,18 @@ const version = (path: string): string => {
 
 test('a version 36 ledger’s verify role moves to the operate tier, a role the owner changed stays, and no login is given operate content', (t) => {
   const path = version36(t);
+  advanceUntil(path, 37);
+  {
+    using raw = new DatabaseSync(path);
+    assert.equal(raw.prepare("SELECT default_tier FROM role WHERE id='verify'").get()?.default_tier, 'operate');
+    assert.equal(raw.prepare("SELECT default_tier FROM role WHERE id='analyse'").get()?.default_tier, 'execute');
+  }
   const ledger = openLedger(path, { copyBeforeUpgrade: false });
   t.after(() => ledger.close());
-  assert.equal(ledger.getRole(VERIFY_ROLE_ID)!.default_tier, 'operate');
-  assert.equal(ledger.getRole('analyse')!.default_tier, 'execute', '主人改过的职能不动');
   // The substitute is a judgment, not a copy: a login with no operate content keeps exactly
-  // what it had, and its operate work runs on the execute content (roles-and-tiers.md §10.3).
-  assert.deepEqual({ ...ledger.getAccount('l1')!.tiers }, { execute: { kind: 'content', text: 'x' } });
-  assert.deepEqual([ledger.getTask('k1').tier, ledger.getTask('k1').tier_source], ['light', 'default'], '没结束的任务不改，档位由职能推出');
+  // what it had, and its operate work runs on the execute content (roles-and-tiers.md).
+  assert.deepEqual({ ...ledger.getAccount('l1')!.tiers }, { standard: { kind: 'content', text: 'x' } });
+  assert.equal(ledger.getTask('k1').tier, 'light');
   ledger.close();
   assert.equal(verifySnapshot(path).get('schema_version'), String(SCHEMA_VERSION));
 });
@@ -72,7 +76,7 @@ test('a crash on either side of the step’s commit leaves version 36 or 37 whol
     }, { copyBeforeUpgrade: false }), Crash);
     assert.equal(version(path), side === 'before' ? '36' : '37');
     const db = new Db(path, false, {}, { copyBeforeUpgrade: false });
-    assert.equal(db.all<{ default_tier: string }>(`SELECT default_tier FROM role WHERE id = 'verify'`)[0]!.default_tier, 'operate');
+    assert.equal(db.get<{ tier: string }>("SELECT tier FROM task WHERE id='k1'")?.tier, 'light');
     db.close();
   }
 });

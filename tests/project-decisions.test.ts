@@ -1,4 +1,4 @@
-import { stripWorkflowSchema } from './synthetic-migration.ts';
+import { historicalLedger } from './synthetic-migration.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -20,28 +20,8 @@ test('v53 → v54 migration rebuilds approval table, backfills project_id, and a
   const path = join(dir, 'ledger.db');
 
   // Seed a realistic v53 database with an existing task approval row.
-  const first = new Db(path, false);
-  first.close();
-  const raw = new DatabaseSync(path);
-  stripWorkflowSchema(raw);
-  raw.exec('PRAGMA foreign_keys = OFF');
+  const raw = historicalLedger(path, 53);
   raw.exec(`
-    DROP TABLE approval;
-    CREATE TABLE approval (
-      id TEXT PRIMARY KEY,
-      created_at TEXT NOT NULL,
-      task_id TEXT NOT NULL REFERENCES task(id),
-      run_id TEXT REFERENCES run(id),
-      task_revision INTEGER NOT NULL,
-      questions_json TEXT NOT NULL,
-      state TEXT NOT NULL,
-      answers_json TEXT,
-      answered_by TEXT,
-      answered_via TEXT,
-      decided_at TEXT,
-      review_task_id TEXT
-    );
-    CREATE UNIQUE INDEX approval_one_open ON approval(task_id) WHERE state = 'open';
     INSERT INTO project (id, created_at, name) VALUES ('p1', '2026-01-01T00:00:00.000Z', 'Demo');
     INSERT INTO task (id, created_at, project_id, title, goal, state, created_by)
       VALUES ('t1', '2026-01-01T00:00:00.000Z', 'p1', 'Task 1', 'Do thing', 'waiting_person', 'router');

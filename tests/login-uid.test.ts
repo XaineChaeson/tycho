@@ -11,13 +11,13 @@ import { fixture, USER, content, testMachine, holdMachine } from './helpers.ts';
 
 test('ledger references, learned state and historical names stay on their ids through rename and name reuse', (t) => {
   const f = fixture(t, {}, false);
-  const input = { id: ulid(), name: 'alice', executor: 'claude', tiers: { execute: content('{}') } };
+  const input = { id: ulid(), name: 'alice', executor: 'claude', tiers: { standard: content('{}') } };
   f.ledger.putAccount(input, USER, 'credential-ref');
   holdMachine(f.ledger, testMachine('m'));
   f.ledger.setProjectLogins(f.projectId, [input.id], USER);
-  const task = f.ledger.createTask({ projectId: f.projectId, roleId: 'implement', title: 'task', goal: 'do', acceptance: 'done', loginId: input.id }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 'task', goal: 'do', acceptance: 'done', loginId: input.id }, USER);
   f.ledger.queueTask(task.id, USER);
-  const run = f.ledger.createRun(task.id, { login: input, machine: f.ledger.getMachine('m')!, expectedRevision: 1, snapshot: { tier: 'execute', timeout_ms: 1000 } }, USER);
+  const run = f.ledger.createRun(task.id, { login: input, machine: f.ledger.getMachine('m')!, expectedRevision: 1, snapshot: { tier: 'standard', timeout_ms: 1000 } }, USER);
   f.ledger.noteIdentity(input.id, { organizationId: 'org' });
   f.ledger.noteUsage(input.id, [{ window: 'week', used: 0.7, resetsAt: null }]);
   const accounts = createAccounts({ ledger: f.ledger, executors: ADAPTERS });
@@ -47,12 +47,12 @@ test('ledger references, learned state and historical names stay on their ids th
 test('account rename preserves references and credentials; reusing its name inherits nothing', (t) => {
   const f = fixture(t, {}, false);
   const accounts = createAccounts({ ledger: f.ledger, executors: ADAPTERS, credentialExecutors: ['claude'], dataDir: f.dir });
-  const input = { executor: 'claude', tiers: { execute: content('{}') }, credential: 'fake-token' };
+  const input = { executor: 'claude', tiers: { standard: content('{}') }, credential: 'fake-token' };
   const first = accounts.put({ ...input, name: 'alice' }, USER).account;
   assert.match(first.id, /^[0-9A-HJKMNP-TV-Z]{26}$/);
   assert.equal(first.name, 'alice');
   f.ledger.setProjectLogins(f.projectId, [first.id], USER);
-  const task = f.ledger.createTask({ projectId: f.projectId, roleId: 'implement', title: 'task', goal: 'do', acceptance: 'done', loginId: first.id }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 'task', goal: 'do', acceptance: 'done', loginId: first.id }, USER);
   const credential = f.ledger.accountCredentialRef(first.id);
   accounts.put({ ...input, id: first.id, name: 'bob', credential: undefined }, USER);
   assert.equal(accounts.get(first.id)!.name, 'bob');
@@ -74,14 +74,14 @@ test('account rename preserves references and credentials; reusing its name inhe
 test('machine login ids survive settings changes and never survive deletion and re-registration', (t) => {
   const f = fixture(t, {}, false);
   holdMachine(f.ledger, testMachine('m'));
-  const input = { machine: 'm', executor: 'codex', tiers: { execute: content('model="x"') } };
+  const input = { machine: 'm', executor: 'codex', tiers: { standard: content('model="x"') } };
   f.ledger.putMachineLogin(input, USER);
   const first = f.ledger.getMachineLogin('m', 'codex')!;
   assert.match(first.id, /^[0-9A-HJKMNP-TV-Z]{26}$/);
   f.ledger.putMachineLogin({ ...input, maxRuns: 2 }, USER);
   assert.equal(f.ledger.getMachineLogin('m', 'codex')!.id, first.id);
   f.ledger.setProjectLogins(f.projectId, [first.id], USER);
-  const task = f.ledger.createTask({ projectId: f.projectId, roleId: 'implement', title: 'task', goal: 'do', acceptance: 'done', loginId: first.id }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 'task', goal: 'do', acceptance: 'done', loginId: first.id }, USER);
   f.ledger.deleteMachine('m', USER);
   holdMachine(f.ledger, { ...testMachine('m'), nodeId: 'replacement' });
   f.ledger.putMachineLogin(input, USER);
@@ -93,8 +93,8 @@ test('machine login ids survive settings changes and never survive deletion and 
 test('renaming preserves even retired tier bytes and does not require repairing unrelated configuration', (t) => {
   const f = fixture(t, {}, false);
   const id = ulid();
-  f.ledger.putAccount({ id, name: 'old', executor: 'claude', tiers: { execute: content('{}') } }, USER, 'ref');
-  const retired = '{"execute":{"kind":"file","value":"old-profile"}}';
+  f.ledger.putAccount({ id, name: 'old', executor: 'claude', tiers: { standard: content('{}') } }, USER, 'ref');
+  const retired = '{"standard":{"kind":"file","value":"old-profile"}}';
   f.force('UPDATE account SET tiers_json = ? WHERE id = ?', retired, id);
   const accounts = createAccounts({ ledger: f.ledger, executors: ADAPTERS });
   accounts.put({ id, name: 'renamed' }, USER);
@@ -113,12 +113,12 @@ test('a remote registration reusing the local machine name cannot become the Rou
 
 test('Router recovery material speaks current login names, including after an account rename', (t) => {
   const f = fixture(t, {}, false);
-  const login = { id: ulid(), name: 'alice', executor: 'claude', tiers: { execute: content('{}') } };
+  const login = { id: ulid(), name: 'alice', executor: 'claude', tiers: { standard: content('{}') } };
   f.ledger.putAccount(login, USER, 'ref');
   holdMachine(f.ledger, testMachine('m'));
-  const task = f.ledger.createTask({ projectId: f.projectId, roleId: 'implement', title: 'task', goal: 'do', acceptance: 'done', loginId: login.id }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 'task', goal: 'do', acceptance: 'done', loginId: login.id }, USER);
   f.ledger.queueTask(task.id, USER);
-  f.ledger.createRun(task.id, { login, machine: f.ledger.getMachine('m')!, expectedRevision: 1, snapshot: { tier: 'execute', timeout_ms: 1000 } }, USER);
+  f.ledger.createRun(task.id, { login, machine: f.ledger.getMachine('m')!, expectedRevision: 1, snapshot: { tier: 'standard', timeout_ms: 1000 } }, USER);
   f.ledger.renameAccount(login.id, 'bob', USER);
   const material = routerMaterial(f.ledger, f.projectId, 100_000).text;
   assert.equal(material.includes(login.id), false);
@@ -127,11 +127,11 @@ test('Router recovery material speaks current login names, including after an ac
 
 test('a login deleted while preparing a round is refused by its known name', (t) => {
   const f = fixture(t, {}, false);
-  const login = { id: ulid(), name: '已知名字', executor: 'claude', tiers: { execute: content('{}') } };
+  const login = { id: ulid(), name: '已知名字', executor: 'claude', tiers: { standard: content('{}') } };
   f.ledger.putAccount(login, USER, 'ref');
   holdMachine(f.ledger, testMachine('m'));
   f.ledger.setProjectLogins(f.projectId, [login.id], USER);
-  const task = f.ledger.createTask({ projectId: f.projectId, roleId: 'implement', title: '任务', goal: '目标', acceptance: '验收' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '任务', goal: '目标', acceptance: '验收' }, USER);
   f.ledger.queueTask(task.id, USER);
   f.ledger.deleteAccount(login.id, USER, { confirmed: true });
   assert.throws(() => f.ledger.createRun(task.id, { login, machine: f.ledger.getMachine('m')!, expectedRevision: task.revision, snapshot: {} }, USER), /账号 已知名字 已经不在了/);

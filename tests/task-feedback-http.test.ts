@@ -6,7 +6,7 @@ import type { TaskFeedback } from '../shared/task-feedback.ts';
 
 test('feedback is owner-only, uses the authenticated actor and cannot masquerade as a model tool or task input', async (t) => {
   const app = await consoleApp(t);
-  const task = app.f.ledger.createTask({ projectId: app.f.projectId, title: '验证', roleId: 'verify', goal: '目标', acceptance: '报告' }, USER);
+  const task = app.f.ledger.createTask({ projectId: app.f.projectId, title: '验证', goal: '目标', acceptance: '报告' }, USER);
   const path = `/api/tasks/${task.id}/feedback`;
   for (const headers of [{}, { Authorization: `Bearer ${TOOL_TOKEN}` }] as Record<string, string>[]) {
     assert.equal((await app.get(path, headers)).status, 401);

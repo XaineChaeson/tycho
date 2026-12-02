@@ -87,13 +87,13 @@ test('both writable and readonly rounds add the delivery directory when present'
   const { argv } = codexAdapter.launch({ ...TURN, artifactsDir: root });
   assert.equal(argv[argv.indexOf('--add-dir') + 1], root);
   assert.ok(!argv.some(arg => arg.includes('writable_roots')));
-  const read = codexAdapter.launch({ ...TURN, artifactsDir: root, readOnly: true });
+  const read = codexAdapter.launch({ ...TURN, artifactsDir: root });
   assert.equal(read.argv[read.argv.indexOf('--add-dir') + 1], root);
   assert.deepEqual(read.argv, ['codex', 'exec', '--json', '-c', 'model="m"', '-c', 'approval_policy="never"', '-c', 'sandbox_mode="danger-full-access"', '--add-dir', root, '--skip-git-repo-check', '-C', '/work', '做事']);
 });
 
 test('the machine fills the raw delivery and materials paths as separate --add-dir arguments', () => {
-  const turn = roundTurn({ brief: 'b', history: [], executor: 'codex', tier: 'execute', tier_value: { kind: 'content', text: 'model="m"\n' }, timeout_ms: 60_000 }, 'r1');
+  const turn = roundTurn({ brief: 'b', history: [], executor: 'codex', tier: 'standard', tier_value: { kind: 'content', text: 'model="m"\n' }, timeout_ms: 60_000 }, 'r1');
   const { argv } = codexAdapter.launch(turn);
   const addDirs = argv.flatMap((arg, i) => (arg === '--add-dir' ? [argv[i + 1]] : []));
   assert.deepEqual(addDirs, [ARTIFACTS_PLACEHOLDER, MATERIALS_PLACEHOLDER]);

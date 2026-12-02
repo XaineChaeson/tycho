@@ -1,4 +1,4 @@
-import { stripWorkflowSchema } from './synthetic-migration.ts';
+import { historicalLedger } from './synthetic-migration.ts';
 // Guards direct task machine targeting (`task.machine_id`), explicit default task directory
 // (`source: null`), automatic fallback when a project's default folder source lives on another
 // machine, elimination of folder/login/machine conflict deadlocks, `list_machines` empty
@@ -75,17 +75,7 @@ const DISPATCHER_DEFAULTS = {
 test('v47 -> v48 migration adds task.machine_id and verifies snapshot', (t) => {
   const f = fixture(t);
   const path = join(f.dir, 'v47.db');
-  const db = new Db(path, false, {}, { log: () => {} });
-  db.close();
-
-  const raw = new DatabaseSync(path);
-  stripWorkflowSchema(raw);
-  raw.exec(`
-    ALTER TABLE task DROP COLUMN machine_id;
-    UPDATE setting SET value_json = '47' WHERE key = 'schema_version';
-  `);
-  raw.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-  raw.close();
+  historicalLedger(path, 47).close();
 
   const v47Snap = join(f.dir, 'snap-v47.db');
   const c1 = new DatabaseSync(path);
@@ -120,7 +110,7 @@ test('machine_id dispatches managed account directly to target machine in defaul
     id: 'acc-gemini',
     name: 'gemini-shared',
     executor: 'gemini',
-    tiers: { decide: content('{"effort":"high"}\n'), execute: content('{"effort":"medium"}\n') },
+    tiers: { light: content('{"effort":"high"}\n'), standard: content('{"effort":"medium"}\n') },
   }, USER, 'ref-gemini');
   const acc = ledgerLogins(f.ledger).get('acc-gemini')!;
   // Project default source is a local folder on work-pc only; home-win has NO folder source and NO own login.
@@ -180,7 +170,7 @@ test('machine_id dispatches managed account directly to target machine in defaul
   assert.throws(() => f.ledger.createRun(pinnedTask.id, {
     login: acc,
     machine: m1,
-    snapshot: { timeout_ms: 60_000, executor: 'gemini', tier: 'execute' },
+    snapshot: { timeout_ms: 60_000, executor: 'gemini', tier: 'standard' },
     expectedRevision: pinnedTask.revision,
     placedBy: 'order',
   }, USER), /任务指定了目标机器 home-win，不能派发到 work-pc/);
@@ -193,7 +183,7 @@ test('explicit source: null uses default task directory even when project has re
     id: 'acc-codex',
     name: 'codex-shared',
     executor: 'codex',
-    tiers: { decide: content('model_reasoning_effort=high\n'), execute: content('model_reasoning_effort=medium\n') },
+    tiers: { light: content('model_reasoning_effort=high\n'), standard: content('model_reasoning_effort=medium\n') },
   }, USER, 'ref-codex');
   f.ledger.setProjectSources(f.projectId, [{ kind: 'repo', url: 'https://example.com/repo.git' }], USER);
   f.ledger.setProjectLogins(f.projectId, ['acc-codex'], USER, 'selected');
@@ -223,12 +213,12 @@ test('placement conflicts reject early on create/update and hold cleanly in disp
   f.ledger.putMachineLogin({
     executor: 'claude',
     machine: 'work-pc',
-    tiers: { decide: content('{"effortLevel":"high"}\n'), execute: content('{"effortLevel":"medium"}\n') },
+    tiers: { light: content('{"effortLevel":"high"}\n'), standard: content('{"effortLevel":"medium"}\n') },
   }, USER);
   f.ledger.putMachineLogin({
     executor: 'claude',
     machine: 'home-win',
-    tiers: { decide: content('{"effortLevel":"high"}\n'), execute: content('{"effortLevel":"medium"}\n') },
+    tiers: { light: content('{"effortLevel":"high"}\n'), standard: content('{"effortLevel":"medium"}\n') },
   }, USER);
   const workLogin = f.ledger.getMachineLogin('work-pc', 'claude')!;
   const homeLogin = f.ledger.getMachineLogin('home-win', 'claude')!;

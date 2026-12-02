@@ -235,9 +235,9 @@ test('Cross-project pinned read-only refs & intra-project task artifact contract
   assert.throws(() => f.ledger.collaboration.readCrossProjectRef(pTarget, ref.id), /已被撤权/);
 
   // Intra-project task contracts: cross-project task pair must be rejected
-  const prod = f.ledger.createTask({ projectId: pSource, roleId: 'implement', title: '后端接口开发', goal: '输出 OpenAPI', acceptance: '单测通过' }, USER);
-  const cons = f.ledger.createTask({ projectId: pSource, roleId: 'implement', title: '前端页面对接', goal: '对接接口', acceptance: '联调通过' }, USER);
-  const foreign = f.ledger.createTask({ projectId: pTarget, roleId: 'implement', title: '外部项目任务', goal: '其他', acceptance: '通过' }, USER);
+  const prod = f.ledger.createTask({ projectId: pSource, title: '后端接口开发', goal: '输出 OpenAPI', acceptance: '单测通过' }, USER);
+  const cons = f.ledger.createTask({ projectId: pSource, title: '前端页面对接', goal: '对接接口', acceptance: '联调通过' }, USER);
+  const foreign = f.ledger.createTask({ projectId: pTarget, title: '外部项目任务', goal: '其他', acceptance: '通过' }, USER);
 
   assert.throws(
     () => f.ledger.collaboration.createTaskContract({

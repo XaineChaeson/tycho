@@ -32,7 +32,7 @@ interface Caller {
   scopedProjectId?: string;
 }
 
-type LibraryLedger = Pick<Ledger, 'applicable' | 'getProject' | 'getRole' | 'searchLibrary' | 'readRevision' | 'getEntry' | 'getDirectorySkillEntry' | 'revisionsOf' | 'getProposal' | 'propose'> & Partial<Pick<Ledger, 'hostVersionState' | 'wiki' | 'collaboration'>>;
+type LibraryLedger = Pick<Ledger, 'applicable' | 'getProject' | 'searchLibrary' | 'readRevision' | 'getEntry' | 'getDirectorySkillEntry' | 'revisionsOf' | 'getProposal' | 'propose'> & Partial<Pick<Ledger, 'hostVersionState' | 'wiki' | 'collaboration'>>;
 
 type Viewed = Pick<Entry, 'id' | 'kind' | 'revision' | 'title' | 'when_to_use' | 'body' | 'roles' | 'project_ids' | 'loading' | 'published_at'>;
 
@@ -67,7 +67,7 @@ const OUTPUT: Schema = object({
   body: described('正文'),
   project_ids: { type: 'array', items: STRING, nullable: true, description: '可选：项目编号列表，null 为全局；不填默认当前项目' },
   loading: { type: 'string', enum: [...LOADINGS], description: '可选：on_demand（默认，按需）或 resident（常驻；技能固定按需）' },
-  roles: { type: 'array', items: STRING, description: '可选：限定职能编号列表' },
+
   search_phrases: { type: 'array', items: STRING, description: '可选：最多 3 条近义检索短语，仅用于 FTS5 词法索引，不改变正文' },
 }, ['title', 'body']);
 
@@ -98,22 +98,21 @@ export function createLibrary(ledger: LibraryLedger): LibraryTool[] {
     {
       name: 'get_working_context',
       grant: 'read',
-      description: '读一个项目、一个职能现在适用的知识和技能：全局的和这个项目的（不限职能的在前，再是这个职能的）。常驻知识给全文，按需知识和技能只给标题和什么时候用，用到时用 read_library 读正文。每条带修订号（编号@修订号），引用时照写。',
-      inputSchema: object({ project_id: described('项目编号'), role_id: described('职能编号；不填只给不限职能的') }, ['project_id']),
-      run({ project_id, role_id }, { scopedProjectId }) {
+      description: '读一个项目现在适用的知识和技能：全局的和这个项目的。常驻知识给全文，按需知识和技能只给标题和什么时候用，用到时用 read_library 读正文。每条带修订号（编号@修订号），引用时照写。',
+      inputSchema: object({ project_id: described('项目编号') }, ['project_id']),
+      run({ project_id }, { scopedProjectId }) {
         if (scopedProjectId && project_id !== scopedProjectId) {
           throw new InputError(`当前运行轮次的知识令牌仅限读取所属项目 ${scopedProjectId}`);
         }
         const project = ledger.getProject(project_id);
-        if (role_id !== undefined && !ledger.getRole(role_id)) throw new InputError(`职能不存在：${String(role_id)}`);
-        const entries = ledger.applicable(project.id, role_id ?? null);
+        const entries = ledger.applicable(project.id);
         const hostVersion = ledger.hostVersionState?.() ?? null;
         const knowledge = entries.filter(({ kind }) => kind === 'knowledge');
         const wikiVaults = ledger.wiki?.listProjectVaults(project.id) ?? [];
         const crossRefs = ledger.collaboration?.listCrossProjectRefs({ projectId: project.id, direction: 'incoming' }) ?? [];
         return json({
           project: { id: project.id, name: project.name },
-          role_id: role_id ?? null,
+
           ...(hostVersion ? { host_version: hostVersion.current } : {}),
           revision_set: revisionSet(entries),
           global: knowledge.filter(({ project_ids: of }) => of === null).map((e) => contextOf(e, hostVersion)),
@@ -142,7 +141,7 @@ export function createLibrary(ledger: LibraryLedger): LibraryTool[] {
               content_sha256: ref.content_sha256,
             })),
           } : {}),
-          ...(entries.length === 0 && wikiVaults.length === 0 ? { note: `${NOT_FOUND_IN_SCOPE}：这个项目和职能现在没有适用的知识和技能` } : {}),
+          ...(entries.length === 0 && wikiVaults.length === 0 ? { note: `${NOT_FOUND_IN_SCOPE}：这个项目现在没有适用的知识和技能` } : {}),
         });
       },
     },
@@ -153,7 +152,7 @@ export function createLibrary(ledger: LibraryLedger): LibraryTool[] {
       inputSchema: object({
         query: described('要找的文字'),
         scope: described('global，或者一个项目编号'),
-        role_id: described('只看不限职能的和这个职能的'),
+
         kind: { type: 'string', enum: [...KNOWLEDGE_KINDS], description: 'knowledge 只查知识，skill 只查技能；不填两种都查' },
         include_retired: { type: 'boolean', description: '连已退役的一起查' },
         include_wiki: { type: 'boolean', description: '是否同时检索本项目已授权的 Git LLM Wiki（默认 true）' },
@@ -161,7 +160,7 @@ export function createLibrary(ledger: LibraryLedger): LibraryTool[] {
         cursor: described('上一页给的 next_cursor'),
         limit: { type: 'integer', description: '每页几条，默认 20，最多 100' },
       }, ['query', 'scope']),
-      run({ query, scope, role_id, kind, include_retired, include_wiki, exclude_ids, cursor, limit }, { scopedProjectId }) {
+      run({ query, scope, kind, include_retired, include_wiki, exclude_ids, cursor, limit }, { scopedProjectId }) {
         if (scopedProjectId && scope !== 'global' && scope !== scopedProjectId) {
           throw new InputError(`当前运行轮次的知识令牌仅限检索 global 或所属项目 ${scopedProjectId}`);
         }
@@ -169,7 +168,7 @@ export function createLibrary(ledger: LibraryLedger): LibraryTool[] {
         const page = ledger.searchLibrary({
           query,
           scope: resolvedScope,
-          roleId: role_id ?? null,
+
           kind: (kind as KnowledgeKind | undefined) ?? null,
           includeRetired: include_retired === true,
           cursor: cursor ?? null,

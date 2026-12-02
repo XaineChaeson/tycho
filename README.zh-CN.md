@@ -26,7 +26,7 @@ Tycho 直接编排你本机与服务器上已有的原生 CLI —— **Claude Co
 - **100% 透传原生 CLI 与官方订阅** — 直接驱动真实的 `claude`、`codex`、`agy`、`dsh`，完整保留原厂工具链、MCP、技能与订阅额度，不重造套壳循环。
 - **单 SQLite 持久化账本** — 服务端零运行时依赖（Node 24 + `node:sqlite`）。先落意图再执行，数据库唯一索引保证单任务至多一个活跃轮次，断电重启如实核对现场。
 - **零入站 SSH 的多机算力池** — 执行节点通过 `tycho node join` 主动外连主机，支持本机、24×7 公网云服务器、Tailscale 私有组网以及穿透公司代理的 NAT 反向隧道（含 SSH-over-WebSocket `:443`）。
-- **统一账号池与剩余额度容错** — 集中托管账号与单机本地登录按 `提供商 × 脱敏身份 × 机器` 统一编排，固定 `operate` / `execute` / `decide` 三档，全站统一剩余百分比口径，支持路由感知 `P1 → P2` 切号、项目级覆盖、本机额度插件与多机空闲自动升级 CLI。
+- **统一账号池与剩余额度容错** — 集中托管账号与单机本地登录按 `提供商 × 脱敏身份 × 机器` 统一编排，提供轻量档 `light` 与标准档 `standard`，全站统一剩余百分比口径，支持路由感知 `P1 → P2` 切号、项目级覆盖、本机额度插件与多机空闲自动升级 CLI。
 - **可插拔 IM 与插件级事件触发器** — 内置企业微信长连接、个人微信扫码（iLink）与飞书桥接，开放 `tycho-v1` 双向签名协议与群聊快慢分流接入任意 IM；支持 IANA 时区 Cron、账本事务内生命周期事件（`ready` / `accepted` / `merged` / `released`）与签名 Webhook。
 - **四层知识体系、GitHub 领域 Wiki 与跨项目协作** — 个人 dotfiles 边界清晰分离（L0）；账本短规则 + 原生 SQLite FTS5 检索 + 跨机 `SKILL.md` 镜像（L1）；Host 统一托管私有 GitHub 领域 Wiki，支持两级可见性与目录前缀隔离、内置零 Token 定期巡检、人类锁定区 CAS 保护与每轮零配置 / Streamable HTTP MCP（L2）；跨项目定版只读引用与任务交付契约（L3）。
 - **分组项目管理与轻量全端客户端** — 控制台支持项目单分类分组与置顶，提供 Web 控制台、**3.6 MB Tauri 桌面薄壳**（Win / macOS / Linux）与 **iOS / Android 全屏 PWA**。
@@ -91,7 +91,7 @@ tycho node service install
 </p>
 
 <details>
-<summary>统一账号池、固定三档与本机即插即用额度探针插件</summary>
+<summary>统一账号池、算力档位与本机即插即用额度探针插件</summary>
 
 <br />
 

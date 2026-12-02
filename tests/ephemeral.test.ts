@@ -93,7 +93,7 @@ const poll = (base: string, token: string, who: NodeFacts): Promise<Response> =>
 // is what a material is handed to. It is another task than the bench's, so the bench's own
 // stays free for the rounds a test wants run.
 function creator(b: NodeBench): { taskId: string; runId: string; round: (label: string) => string } {
-  const task = b.host.ledger.createTask({ projectId: b.projectId, title: '开机器', goal: '开一台', acceptance: '回执', loginId: 't1', roleId: 'implement' }, USER);
+  const task = b.host.ledger.createTask({ projectId: b.projectId, title: '开机器', goal: '开一台', acceptance: '回执', loginId: 't1' }, USER);
   const round = (label: string): string => {
     // Queued and dispatched in one go, before the dispatcher's next tick can take it; it is
     // left waiting for acceptance, which the dispatcher never touches.
@@ -362,7 +362,7 @@ test('一轮的启动只说这一轮有名额：材料和主机地址不在启�
     machines: memoryMachines({ [MACHINE.id]: MACHINE }, f.ledger), connect: remote.connect,
     invite: { open: () => true },
   });
-  const task = f.ledger.createTask({ projectId: f.projectId, title: 'spawn', goal: 'g', acceptance: '测试通过', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 'spawn', goal: 'g', acceptance: '测试通过' }, USER);
   f.ledger.queueTask(task.id, USER);
   const snapshot = prepareSnapshot(task, account, { claude: claudeAdapter }, { timeoutMs: RUN_LIMIT_MS });
   const run = f.ledger.createRun(task.id, { login: account, machine: f.ledger.getMachine('h1')!, snapshot, expectedRevision: task.revision }, USER);

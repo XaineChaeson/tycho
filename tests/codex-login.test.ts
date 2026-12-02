@@ -124,7 +124,7 @@ test('Host Codex device-auth login creates OAuth account, detects duplicates, su
   assert.ok(!logs.join('\n').includes(bundle1.refresh_token));
 
   const { account } = login.save(initial.id, {
-    tiers: { execute: { kind: 'content', text: 'model=gpt-5.4\nmodel_reasoning_effort=high\n' } },
+    tiers: { standard: { kind: 'content', text: 'model=gpt-5.4\nmodel_reasoning_effort=high\n' } },
   }, USER);
   assert.equal(account.signedIn, true);
   assert.equal(decodeCodexOAuth(accounts.credentialOf(account.id)!.value)?.refresh_token, bundle1.refresh_token);
@@ -138,7 +138,7 @@ test('Host Codex device-auth login creates OAuth account, detects duplicates, su
   await login.settled(dupView.id);
   await sleep(20);
   assert.equal(login.get(dupView.id).duplicate, account.name);
-  assert.throws(() => login.save(dupView.id, { tiers: { execute: { kind: 'content', text: 'model=gpt-5.4\n' } } }, USER), /相同，不可重复创建/);
+  assert.throws(() => login.save(dupView.id, { tiers: { standard: { kind: 'content', text: 'model=gpt-5.4\n' } } }, USER), /相同，不可重复创建/);
 
   // 'relogin' replaces the stored OAuth credential directly without needing save().
   const reloginView = login.start(account.id, 'relogin', USER);
@@ -249,7 +249,7 @@ test('HTTP routes serve /api/codex-logins, mark signed_in on OAuth accounts, and
   assert.equal(startBody.login.code, 'WXYZ-98765');
 
   const saved = await app.send('POST', '/api/codex-logins/cx-session-1/save', {
-    tiers: { execute: { kind: 'content', text: 'model=gpt-5.4\n' } },
+    tiers: { standard: { kind: 'content', text: 'model=gpt-5.4\n' } },
   });
   assert.equal(saved.status, 201);
   const savedBody = (await saved.json()) as { account: { id: string; signed_in: boolean } };
@@ -264,7 +264,7 @@ test('HTTP routes serve /api/codex-logins, mark signed_in on OAuth accounts, and
   const rawPaste = await app.send('POST', '/api/accounts', {
     executor: 'codex',
     credential: encoded,
-    tiers: { execute: { kind: 'content', text: 'model=gpt-5.4\n' } },
+    tiers: { standard: { kind: 'content', text: 'model=gpt-5.4\n' } },
   });
   assert.equal(rawPaste.status, 400);
 
@@ -272,7 +272,7 @@ test('HTTP routes serve /api/codex-logins, mark signed_in on OAuth accounts, and
   const keyCreated = await app.send('POST', '/api/accounts', {
     executor: 'codex',
     credential: 'sk-openai-123456',
-    tiers: { execute: { kind: 'content', text: 'model=gpt-5.4\n' } },
+    tiers: { standard: { kind: 'content', text: 'model=gpt-5.4\n' } },
   });
   assert.equal(keyCreated.status, 201);
   const keyBody = (await keyCreated.json()) as { account: { id: string; signed_in: boolean } };
@@ -285,7 +285,7 @@ test('HTTP routes serve /api/codex-logins, mark signed_in on OAuth accounts, and
   const geminiCreated = await app.send('POST', '/api/accounts', {
     executor: 'gemini',
     credential: 'AIzaSyTestGeminiKey001',
-    tiers: { execute: { kind: 'content', text: '{"model":"gemini-2.5-pro","effort":"high"}' } },
+    tiers: { standard: { kind: 'content', text: '{"model":"gemini-2.5-pro","effort":"high"}' } },
   });
   assert.equal(geminiCreated.status, 201);
   const geminiBody = (await geminiCreated.json()) as { account: { id: string; executor: string; signed_in: boolean } };

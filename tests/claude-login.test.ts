@@ -46,7 +46,7 @@ const GOOD = 'GoodCode0123456789abcdef#state-xyz-987';
 const BAD = 'WrongCode99887766#state-bad-555';
 const TOKEN = `sk-ant-oat01-${'Qw3_e-Rt5'.repeat(11)}AA`;
 const OLD = 'old-token-should-stay-0451';
-const TIERS = { execute: claudeTier('m-execute') };
+const TIERS = { standard: claudeTier('m-execute') };
 // The login's limit for the tests that advance it themselves: short in the login's own time,
 // so one tick reaches it, while the cleanup wait keeps the helper's real backstop far enough
 // out that a loaded machine's compile is never what ends a login.
@@ -241,7 +241,7 @@ test('新账号：登录后令牌只在内存里，填好档位才建账号；�
   assert.equal(accounts.get('fresh'), undefined, '档位填好前没有账号');
   await reclaimed(login, started.id);
 
-  assert.throws(() => login.save(started.id, { tiers: { execute: { kind: 'content', text: 'not json' } } }, USER));
+  assert.throws(() => login.save(started.id, { tiers: { standard: { kind: 'content', text: 'not json' } } }, USER));
   assert.equal(accounts.get('fresh'), undefined);
   const { login: saved, account } = login.save(started.id, { tiers: TIERS }, USER);
   assert.equal(saved.saved, true);

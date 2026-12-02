@@ -22,10 +22,10 @@ import { claudeTier, codexTier, fixture, RUN_LIMIT_MS, USER, holdMachine, testMa
 function setup(t: TestContext) {
   const f = fixture(t);
   holdMachine(f.ledger, testMachine('cluster-1'), USER);
-  f.ledger.putMachineLogin({ executor: 'codex', machine: 'cluster-1', tiers: { execute: codexTier('x') } }, USER);
-  f.force(`UPDATE machine_login SET tiers_json = ? WHERE machine_id = 'cluster-1'`, JSON.stringify({ execute: { kind: 'ref', value: 'execute' }, decide: { kind: 'ref', value: 'decide' } }));
-  f.ledger.putAccount({ id: 'a1', name: 'a1', executor: 'claude', tiers: { execute: claudeTier('m') } }, USER, 'ref-a1');
-  f.force(`UPDATE account SET tiers_json = ? WHERE id = 'a1'`, JSON.stringify({ execute: claudeTier('m'), decide: { kind: 'ref', value: '/home/w/.claude/tiers/decide.json' } }));
+  f.ledger.putMachineLogin({ executor: 'codex', machine: 'cluster-1', tiers: { standard: codexTier('x') } }, USER);
+  f.force(`UPDATE machine_login SET tiers_json = ? WHERE machine_id = 'cluster-1'`, JSON.stringify({ standard: { kind: 'ref', value: 'execute' }, light: { kind: 'ref', value: 'decide' } }));
+  f.ledger.putAccount({ id: 'a1', name: 'a1', executor: 'claude', tiers: { standard: claudeTier('m') } }, USER, 'ref-a1');
+  f.force(`UPDATE account SET tiers_json = ? WHERE id = 'a1'`, JSON.stringify({ standard: claudeTier('m'), light: { kind: 'ref', value: '/home/w/.claude/tiers/decide.json' } }));
   return f;
 }
 
@@ -33,13 +33,13 @@ test('the ledger reads a stored file name as a retired tier, not as a tier and n
   const f = setup(t);
   const own = f.ledger.getMachineLogin('cluster-1', 'codex')!;
   assert.deepEqual({ ...own.tiers }, {}, '派发只认内容：这两档都不是档位');
-  assert.deepEqual(own.retiredTiers!.map(({ tier, was }) => [tier, was]), [['execute', 'execute'], ['decide', 'decide']]);
+  assert.deepEqual(own.retiredTiers!.map(({ tier, was }) => [tier, was]), [['standard', 'execute'], ['light', 'decide']]);
   const [first] = own.retiredTiers!;
-  assert.match(first!.text, /机器 cluster-1 上的 codex 账号 的执行档原配置指向机器本地文件或 profile「execute」/);
+  assert.match(first!.text, /机器 cluster-1 上的 codex 账号 的标准档原配置指向机器本地文件或 profile「execute」/);
   assert.match(first!.text, /请到“机器”页重新配置该档位的模型和推理强度/);
   const account = f.ledger.getAccount('a1')!;
-  assert.deepEqual(Object.keys(account.tiers), ['execute'], '内容那一档照常');
-  assert.match(account.retiredTiers![0]!.text, /账号 a1 的决策档原配置指向.*「\/home\/w\/\.claude\/tiers\/decide\.json」.*请到“账号”页/);
+  assert.deepEqual(Object.keys(account.tiers), ['standard'], '内容那一档照常');
+  assert.match(account.retiredTiers![0]!.text, /账号 a1 的轻量档原配置指向.*「\/home\/w\/\.claude\/tiers\/decide\.json」.*请到“账号”页/);
   // A login with nothing retired carries no such list at all.
   assert.equal(f.ledger.getMachineLogin('h1', 'claude')!.retiredTiers, undefined);
 });
@@ -71,10 +71,10 @@ test('the self-check says it, in the same words, and sends the owner to the page
 
 test('a round on such a tier is refused with what it was and where to fill it in, not "no such tier"', (t) => {
   const f = setup(t);
-  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g' }, USER);
   const login = f.ledger.getMachineLogin('cluster-1', 'codex')!;
   assert.throws(
     () => prepareSnapshot(f.ledger.getTask(task.id), login, { claude: claudeAdapter, codex: codexAdapter }, { timeoutMs: RUN_LIMIT_MS }),
-    (err: Error) => err.message === login.retiredTiers!.find(({ tier }) => tier === 'execute')!.text,
+    (err: Error) => err.message === login.retiredTiers!.find(({ tier }) => tier === 'standard')!.text,
   );
 });

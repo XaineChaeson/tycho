@@ -4,7 +4,7 @@
 // handed over one turn each instead of one.
 //
 // What this file is here to catch:
-//   - a quota, lost (including one no machine took) or read-only-refused settlement whose Task is
+//   - a quota or lost settlement (including a round no machine took) whose Task is
 //     back in the queue leaving a message the Router takes, instead of a record only;
 //   - a refused login's settlement being silenced the same way, or the owner's push of a settled
 //     work disappearing with the record;
@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { RunRow } from '../service/ledger.ts';
 import { turnFirsts } from '../service/messages.ts';
-import { claudeTier, DONE, fixture, RUN_LIMIT_MS, stripped, USER } from './helpers.ts';
+import { DONE, fixture, USER } from './helpers.ts';
 import type { Fixture } from './helpers.ts';
 
 const internal = (f: Fixture, tag: string): string =>
@@ -51,25 +51,6 @@ test('结算把任务自动放回队列的几种情况只记账，不叫醒负�
   }
 });
 
-test('只读一轮的 code_check 仅作参考元数据，不丢弃回执也不静默重派', (t) => {
-  const f = fixture(t);
-  const login = f.ledger.getMachineLogin(f.login.login.machine, f.login.login.executor);
-  const task = f.ledger.createTask({ roleId: 'analyse', projectId: f.projectId, title: '看一看', goal: '查原因', acceptance: '交报告' }, USER);
-  f.ledger.queueTask(task.id, USER);
-  const run = f.ledger.createRun(task.id, {
-    ...f.login,
-    login: login ? stripped(login) : f.login.login,
-    snapshot: { brief: 'b', tier_value: claudeTier('/tiers/execute.json'), timeout_ms: RUN_LIMIT_MS, repo: { dir: '/host/repo', branch: 'main', commit: 'c0ffee' } },
-  }, USER);
-  f.ledger.markRunRunning(run.id);
-  f.ledger.settleRun(run.id, 0, { status: 'done', summary: '查清了', artifacts: [{ kind: 'report', ref: '最后一条消息' }] } as never, {
-    codeCheck: { result: 'changed', changes: ['新增 out.txt'] },
-  });
-  assert.equal(f.task(task.id).state, 'ready', '保留回执并结算到 ready');
-  assert.deepEqual(JSON.parse(f.run(run.id).error_json!).code_check, { result: 'changed', changes: ['新增 out.txt'] });
-  assert.equal(stateOf(f, run.id), 'received');
-});
-
 test('登录失效的结算照旧叫醒负责人，主人该收的通知也照旧入队', (t) => {
   const f = fixture(t);
   const { run } = f.runningRun();
@@ -79,7 +60,7 @@ test('登录失效的结算照旧叫醒负责人，主人该收的通知也照�
 
   // A settled work that needs no review still tells the owner through the same push it always did.
   const done = fixture(t);
-  const task = done.newTask({ roleId: 'verify', tierOverride: { tier: 'execute', reason: '测试通知' } });
+  const task = done.newTask({ tier: 'standard', tierReason: '测试通知' });
   readyRun(done, task.id);
   assert.equal(done.peek(`SELECT 1 FROM push WHERE level = 'result'`).length, 1);
 });
@@ -167,12 +148,12 @@ test('合并回合里第二条结算的触发来源，被这一回合新建的�
   f.ledger.fireDue(new Date(when));
   const { message: triggerMessage } = f.ledger.takeNextTurn(f.projectId)!;
   // A was started by that trigger turn: its settlement's message carries the source about it.
-  const a = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: 'A', goal: '做', acceptance: '好' }, { actor: 'router', messageId: triggerMessage.id });
+  const a = f.ledger.createTask({ projectId: f.projectId, title: 'A', goal: '做', acceptance: '好' }, { actor: 'router', messageId: triggerMessage.id });
   const fire = f.ledger.listTriggerFires({ triggerId: trigger.id, limit: 10 })[0]!;
   assert.equal(a.trigger_fire_id, fire.id);
   f.ledger.finishMessage(triggerMessage.id, 'processed');
   // B settles first, so A's settlement is the event attached behind it.
-  const b = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: 'B', goal: '做', acceptance: '好' }, USER);
+  const b = f.ledger.createTask({ projectId: f.projectId, title: 'B', goal: '做', acceptance: '好' }, USER);
   const runB = readyRun(f, b.id);
   const runA = readyRun(f, a.id);
   const eventOf = (runId: string) => f.ledger.listMessages({ limit: 1000 }).find((row) => row.external_id === `run:${runId}`)!.id;
@@ -180,7 +161,7 @@ test('合并回合里第二条结算的触发来源，被这一回合新建的�
   const taken = f.ledger.takeNextTurn(f.projectId)!;
   assert.deepEqual([taken.message.id, ...taken.attached.map(({ id }) => id)], [first, second]);
 
-  const made = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: 'C', goal: '接着做', acceptance: '好' }, {
+  const made = f.ledger.createTask({ projectId: f.projectId, title: 'C', goal: '接着做', acceptance: '好' }, {
     actor: 'router',
     messageId: first,
     messageIds: [first, second],

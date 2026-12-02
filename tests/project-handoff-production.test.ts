@@ -77,7 +77,7 @@ test('Console multi-input and retired/replaced history is carried as one graph w
 });
 
 test('Console amendments cannot hide service-global Worker gate ancestry; related unpublished proposals also block',async t=>{
- const f=await materialProject(t);f.s.putRole({...f.s.getRole('analyse')!,permission:'read'},USER);
+ const f=await materialProject(t);
  const prior=f.s.propose({inputs:[],outputs:[output({title:'待把关',project_ids:[f.p]}),output({key:'out-2',title:'全局常驻规则',project_ids:null,loading:'resident'})],why:WHY,evidence:EVIDENCE},MCP,USER);
  const amended=f.s.amendProposal(prior.id,{outputs:[output({title:'主人修订',project_ids:[f.p]})]},OWNER);assert.ok(amended);
  f.ready();assert.throws(()=>exportProjectHandoff(f.a,f.p),new RegExp('把关来源.*'+prior.id));
@@ -109,25 +109,25 @@ for(const point of ['preparation-write','preparation-publish','registration-publ
 
 
 test('a related pending proposal cannot disappear merely because it has no published revision',async t=>{
- const f=await materialProject(t);f.s.putRole({...f.s.getRole('analyse')!,permission:'read'},USER);
+ const f=await materialProject(t);
  const pending=f.s.propose({inputs:[],outputs:[output({title:'尚未发布的提议',project_ids:[f.p]}),output({key:'out-2',title:'全局常驻规则',project_ids:null,loading:'resident'})],why:WHY,evidence:EVIDENCE},MCP,USER);f.ready();
  assert.throws(()=>exportProjectHandoff(f.a,f.p),new RegExp('项目关联提议.*'+pending.id));
 });
 
 test('a Console publication with a rejected Worker predecessor exposes that gate dependency',async t=>{
- const f=await materialProject(t);f.s.putRole({...f.s.getRole('analyse')!,permission:'read'},USER);
+ const f=await materialProject(t);
  const change={inputs:[],outputs:[output({title:'重提的内容',body:'同一内容',project_ids:[f.p]}),output({key:'out-2',title:'全局常驻规则',body:'规则正文',project_ids:null,loading:'resident'})],why:WHY,evidence:EVIDENCE};
  const previous=f.s.propose(change,MCP,USER);
  const gateId=ulid(),at=new Date().toISOString();
  const db=new DatabaseSync(join(f.a,'ledger.db'));
  try{
-  db.prepare(`INSERT INTO task (id, project_id, title, goal, acceptance, state, role_id, knowledge_json, revision, created_at, created_by) VALUES (?, NULL, ?, ?, ?, 'queued', 'analyse', ?, 1, ?, 'service')`).run(gateId,'把关','把关','给出 verdict',JSON.stringify({kind:'gate',proposal_id:previous.id,writers:[]}),at);
+  db.prepare(`INSERT INTO task (id, project_id, title, goal, acceptance, state, knowledge_json, revision, created_at, created_by) VALUES (?, NULL, ?, ?, ?, 'queued', ?, 1, ?, 'service')`).run(gateId,'把关','把关','给出 verdict',JSON.stringify({kind:'gate',proposal_id:previous.id,writers:[]}),at);
   db.prepare(`UPDATE knowledge_proposal SET state = 'gating', gate_task_id = ?, final_json = NULL, final_digest = NULL, owner_reasons_json = NULL WHERE id = ?`).run(gateId,previous.id);
  }finally{db.close();}
  const gate=f.s.getTask(gateId);
  const login=f.s.getAccount('account')!;
- const run=f.s.createRun(gate.id,{...LOGIN,login,machine:f.s.getMachine('h1')!,snapshot:{...LOGIN.snapshot,access:{permission:'read',layer:'tools',args:[]},knowledge:f.s.applicable(null,'analyse').map(e=>({id:e.id,revision:e.revision,title:e.title,loading:e.loading,scope:e.project_ids===null?'global':'project',roles:e.roles}))}},USER);
- f.s.markRunRunning(run.id);f.s.settleRun(run.id,0,{status:'done',summary:'拒绝',artifacts:[{kind:'report',ref:'最后一条消息'}],knowledge_verdict:{result:'reject',reason:'已有足够反例'}},{finalReply:'把关拒绝',codeCheck:{result:'no-code'}});
+ const run=f.s.createRun(gate.id,{...LOGIN,login,machine:f.s.getMachine('h1')!,snapshot:{...LOGIN.snapshot,knowledge:f.s.applicable(null).map(e=>({id:e.id,revision:e.revision,title:e.title,loading:e.loading,scope:e.project_ids===null?'global':'project',roles:e.roles}))}},USER);
+ f.s.markRunRunning(run.id);f.s.settleRun(run.id,0,{status:'done',summary:'拒绝',artifacts:[{kind:'report',ref:'最后一条消息'}],knowledge_verdict:{result:'reject',reason:'已有足够反例'}},{finalReply:'把关拒绝'});
  assert.equal(f.s.getProposal(previous.id).state,'rejected');
  const pub=f.s.propose(create({title:'重提的内容',body:'同一内容',project_ids:[f.p]}),OWNER_SAYS,OWNER);
  const linkDb=new DatabaseSync(join(f.a,'ledger.db'));

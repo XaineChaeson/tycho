@@ -18,7 +18,7 @@ const ids = (rows: { id: string }[]): string[] => rows.map(({ id }) => id);
 function endWorks(f: Awaited<ReturnType<typeof consoleApp>>['f'], count: number, title = (n: number) => `已结束 ${n}`): string[] {
   const ended: string[] = [];
   for (let n = 0; n < count; n += 1) {
-    const task = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: title(n), goal: '目标' }, USER);
+    const task = f.ledger.createTask({ projectId: f.projectId, title: title(n), goal: '目标' }, USER);
     f.ledger.abandonTask(task.id, '不要了', USER);
     f.force('UPDATE task SET closed_at = ? WHERE id = ?', new Date(Date.UTC(2026, 10, 1, 0, n)).toISOString(), task.id);
     ended.push(task.id);
@@ -55,7 +55,7 @@ test('the ended list filters by project and by words in the title, and refuses a
   const [deploy] = endWorks(f, 1, () => '部署 Deploy 脚本');
   endWorks(f, 1, () => '别的事');
   const other = f.ledger.createProject({ name: '另一个', loginMode: 'all' }, USER);
-  const elsewhere = f.ledger.createTask({ roleId: 'implement', projectId: other, title: '另一个项目里的', goal: '目标' }, USER);
+  const elsewhere = f.ledger.createTask({ projectId: other, title: '另一个项目里的', goal: '目标' }, USER);
   f.ledger.abandonTask(elsewhere.id, '不要了', USER);
 
   assert.deepEqual(ids((await json(await get('/api/tasks/ended?q=deploy'))).works), [deploy]);
@@ -68,8 +68,8 @@ test('the ended list filters by project and by words in the title, and refuses a
 
 test('a work is ended only when everything under it has ended, at the time its last part did', async (t) => {
   const { f, get } = await consoleApp(t);
-  const work = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: '有子任务的工作', goal: '目标' }, USER);
-  const child = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, parentId: work.id, title: '子任务', goal: '目标', acceptance: '测试通过' }, USER);
+  const work = f.ledger.createTask({ projectId: f.projectId, title: '有子任务的工作', goal: '目标' }, USER);
+  const child = f.ledger.createTask({ projectId: f.projectId, parentId: work.id, title: '子任务', goal: '目标', acceptance: '测试通过' }, USER);
   f.ledger.queueTask(child.id, USER);
   assert.equal((await json(await get('/api/tasks/ended'))).total, 0);
   const listing = await json(await get('/api/tasks?top=1'));
@@ -90,7 +90,7 @@ for (const [change, alter] of [
     f.force("UPDATE task SET closed_at = '2026-11-05T00:00:00.000Z' WHERE title = '刚结束的'");
   }],
   ['the first work read reopens', (f: Awaited<ReturnType<typeof consoleApp>>['f'], first: string) => {
-    f.ledger.queueTask(f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, parentId: first, title: '子任务', goal: '目标', acceptance: '测试通过' }, USER).id, USER);
+    f.ledger.queueTask(f.ledger.createTask({ projectId: f.projectId, parentId: first, title: '子任务', goal: '目标', acceptance: '测试通过' }, USER).id, USER);
   }],
 ] as const) {
   test(`${change} between two pages: the next page starts after the last work read, with nothing repeated or missed`, async (t) => {
@@ -129,7 +129,7 @@ test('overview counts real 7d and total ended works, while /api/tasks?top=1 reta
   // 3 recently ended works in quietProject (older than busy project's 10 works, but within 7d).
   const quietIds: string[] = [];
   for (let i = 0; i < 3; i += 1) {
-    const task = f.ledger.createTask({ roleId: 'implement', projectId: quietProject, title: `安静已结束 ${i}`, goal: '目标' }, USER);
+    const task = f.ledger.createTask({ projectId: quietProject, title: `安静已结束 ${i}`, goal: '目标' }, USER);
     f.ledger.abandonTask(task.id, '不要了', USER);
     f.force('UPDATE task SET closed_at = ? WHERE id = ?', recentIso(300 + i), task.id);
     quietIds.push(task.id);
@@ -137,12 +137,12 @@ test('overview counts real 7d and total ended works, while /api/tasks?top=1 reta
 
   // 10 works ended within 7d + 2 works ended 14d ago in the busy default project.
   for (let i = 0; i < 10; i += 1) {
-    const task = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: `忙碌近7天 ${i}`, goal: '目标' }, USER);
+    const task = f.ledger.createTask({ projectId: f.projectId, title: `忙碌近7天 ${i}`, goal: '目标' }, USER);
     f.ledger.abandonTask(task.id, '不要了', USER);
     f.force('UPDATE task SET closed_at = ? WHERE id = ?', recentIso(10 + i), task.id);
   }
   for (let i = 0; i < 2; i += 1) {
-    const task = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: `忙碌14天前 ${i}`, goal: '目标' }, USER);
+    const task = f.ledger.createTask({ projectId: f.projectId, title: `忙碌14天前 ${i}`, goal: '目标' }, USER);
     f.ledger.abandonTask(task.id, '不要了', USER);
     f.force('UPDATE task SET closed_at = ? WHERE id = ?', oldIso, task.id);
   }

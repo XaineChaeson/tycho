@@ -63,7 +63,7 @@ test("a tool call acts on behalf of the Session Host's current message", async (
   state.current = id;
   const response = await post(
     '/tools/call',
-    { name: 'create_task', arguments: { title: '新', goal: '目标', acceptance: '验收', role_id: 'implement' } },
+    { name: 'create_task', arguments: { title: '新', goal: '目标', acceptance: '验收' } },
     bearer,
   );
   assert.equal(((await response.json()) as { isError?: boolean }).isError, undefined);
@@ -78,7 +78,7 @@ test('a committed task has one tool cause and a repeated operation returns its o
   const source = { kind: 'repo', url: 'https://example.test/ql.git' };
   f.ledger.setProjectSources(f.projectId, [source], USER);
   const [origin] = f.ledger.projectSources(f.projectId);
-  const args = { title: '缓存验证', goal: '核对结果 Authorization: Bearer canary-do-not-store', acceptance: '交报告', role_id: 'verify', source: origin!.id, operation_key: 'ql-cache-check' };
+  const args = { title: '缓存验证', goal: '核对结果 Authorization: Bearer canary-do-not-store', acceptance: '交报告', tier: 'light', source: origin!.id, operation_key: 'ql-cache-check' };
   const created = await (await post('/tools/call', { name: 'create_task', arguments: args }, bearer)).json() as ToolResult;
   assert.equal(created.isError, undefined);
   const committed = f.ledger.listChanges({ messageId: first.id });
@@ -97,7 +97,7 @@ test('a committed task has one tool cause and a repeated operation returns its o
   assert.match(conflict.content[0]!.text, /操作编号.*不同/);
   assert.equal(f.ledger.listTasks({ projectId: f.projectId }).length, 1);
 
-  const run = f.ledger.createRun(taskId, { ...f.login, snapshot: { ...f.login.snapshot, tier: 'operate', source: snapshotSourceOf(origin!) } }, USER);
+  const run = f.ledger.createRun(taskId, { ...f.login, snapshot: { ...f.login.snapshot, tier: 'light', source: snapshotSourceOf(origin!) } }, USER);
   const tracePath = '/api/runs/' + run.id + '/trace';
   const trace = await (await get(tracePath)).json() as ReturnType<typeof traceRun>;
   assert.ok(trace.trigger.tool_call);
@@ -132,7 +132,7 @@ test('task creation is still traceable when the connection goes away after commi
   app.state.current = request.id;
   const controller = new AbortController();
   loseReply = () => controller.abort();
-  const args = { title: '只建一次', goal: '核对', acceptance: '报告', role_id: 'verify', operation_key: 'ql-lost-reply' };
+  const args = { title: '只建一次', goal: '核对', acceptance: '报告', tier: 'light', operation_key: 'ql-lost-reply' };
   const headers = { Authorization: 'Bearer ' + TOOL_TOKEN };
   await assert.rejects(fetch(app.url + '/tools/call', {
     method: 'POST', headers, signal: controller.signal,
@@ -165,7 +165,7 @@ test('a connection lost before commit leaves only a diagnostic and can retry the
   app.state.current = request.id;
   const controller = new AbortController();
   cut = () => controller.abort();
-  const args = { title: '只建一次', goal: '核对', acceptance: '报告', role_id: 'verify', operation_key: 'ql-lost-before-commit' };
+  const args = { title: '只建一次', goal: '核对', acceptance: '报告', tier: 'light', operation_key: 'ql-lost-before-commit' };
   const headers = { Authorization: 'Bearer ' + TOOL_TOKEN };
   await assert.rejects(fetch(app.url + '/tools/call', {
     method: 'POST', headers, signal: controller.signal,
@@ -210,7 +210,7 @@ test('outside a turn a tool call does nothing', async (t) => {
   const before = f.ledger.listTasks().length;
   const response = await post(
     '/tools/call',
-    { name: 'create_task', arguments: { title: '新', goal: '目标', acceptance: '验收', role_id: 'implement' } },
+    { name: 'create_task', arguments: { title: '新', goal: '目标', acceptance: '验收' } },
     bearer,
   );
   assert.equal(((await response.json()) as { isError?: boolean }).isError, true);
@@ -221,7 +221,7 @@ test('a refusal from the Session Host reaches the proxy as its own words, with n
   const { f, post, bearer, state } = await setup(t);
   state.refused = '回合已中断，工具不执行';
   const before = f.ledger.listTasks().length;
-  const response = await post('/tools/call', { name: 'create_task', arguments: { title: '新', goal: '目标', acceptance: '验收', role_id: 'implement' } }, bearer);
+  const response = await post('/tools/call', { name: 'create_task', arguments: { title: '新', goal: '目标', acceptance: '验收' } }, bearer);
   const body = (await response.json()) as { isError?: boolean; content: { text: string }[] };
   assert.equal(body.isError, true);
   assert.equal(body.content[0]?.text, '回合已中断，工具不执行');
@@ -242,7 +242,7 @@ test('a tool call belongs to the message current when it arrived, however late i
   call.flushHeaders();
   while (state.calls === 0) await sleep(5);
   state.current = second;
-  call.end(JSON.stringify({ name: 'create_task', arguments: { title: '迟到', goal: '目标', acceptance: '验收', role_id: 'implement' } }));
+  call.end(JSON.stringify({ name: 'create_task', arguments: { title: '迟到', goal: '目标', acceptance: '验收' } }));
   const [response] = (await once(call, 'response')) as [NodeJS.ReadableStream];
   response.resume();
   await once(response, 'end');
@@ -261,7 +261,7 @@ test('a call admitted before the service went degraded does nothing once its bod
   while (state.calls === 0) await sleep(5);
   state.refusedLater = '账本写不进去，服务处于降级模式，工具不执行';
   const tasks = f.ledger.listTasks().length;
-  call.end(JSON.stringify({ name: 'create_task', arguments: { title: '降级时', goal: '目标', acceptance: '验收', role_id: 'implement' } }));
+  call.end(JSON.stringify({ name: 'create_task', arguments: { title: '降级时', goal: '目标', acceptance: '验收' } }));
   const [response] = (await once(call, 'response')) as [NodeJS.ReadableStream & { setEncoding(e: string): void }];
   response.setEncoding('utf8');
   let body = '';

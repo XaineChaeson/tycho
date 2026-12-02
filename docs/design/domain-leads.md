@@ -100,7 +100,7 @@ CREATE TABLE IF NOT EXISTS project_lead (
   default_source_id TEXT,
   default_machine_id TEXT,
   router_account TEXT,
-  router_tier TEXT CHECK (router_tier IS NULL OR router_tier IN ('operate', 'execute', 'decide')),
+  router_tier TEXT CHECK (router_tier IN ('light', 'standard')),
   grants_override_json TEXT,
   knowledge_prefixes_json TEXT NOT NULL DEFAULT '[]',
   sort_order INTEGER NOT NULL DEFAULT 0,

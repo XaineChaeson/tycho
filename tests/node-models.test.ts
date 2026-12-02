@@ -87,8 +87,8 @@ test('问的是适配器声明的那条命令；声明成 HTTP 查询的、没�
     ['gemini', ['agy', 'models']],
   ]);
   const elsewhere = questionsFrom({
-    http: { ...codexAdapter, readOnly: undefined, config: undefined, listModels: () => ({ kind: 'http' as const, url: 'https://stand-in/models', headers: {}, parse: () => [{ id: 'm' }] }) },
-    silent: { ...codexAdapter, readOnly: undefined, config: undefined, listModels: undefined },
+    http: { ...codexAdapter, config: undefined, listModels: () => ({ kind: 'http' as const, url: 'https://stand-in/models', headers: {}, parse: () => [{ id: 'm' }] }) },
+    silent: { ...codexAdapter, config: undefined, listModels: undefined },
   });
   assert.deepEqual(elsewhere.map(({ models }) => models), [undefined, undefined]);
   const { run, commands } = answering({ 'codex --version': ok('codex-cli 0.163.0\n'), 'codex login status': ok('') });
@@ -313,7 +313,7 @@ test('机器页上机器自己的登录给的是机器报告的列表和报告�
   assert.deepEqual(shown.claude!.models, { list: [{ id: 'sonnet' }], at: AT, refreshing: false, reason: null });
   // Filling in the tiers asks nobody: the list is the machine's to report.
   const uid = f.ledger.getMachine('h1')!.uid;
-  const made = await app.send('PUT', `/api/machines/${uid}/logins/codex`, { tiers: { execute: content('model="gpt-x"\n') } });
+  const made = await app.send('PUT', `/api/machines/${uid}/logins/codex`, { tiers: { standard: content('model="gpt-x"\n') } });
   assert.equal(made.status, 201);
   const after = (await made.json() as { machine: { logins: Shown[] } }).machine.logins.find(({ executor }) => executor === 'codex')!;
   assert.deepEqual([after.configured, after.models], [true, { list: LIST, at: AT, refreshing: false, reason: null }]);

@@ -15,7 +15,7 @@ const TOKEN = 'http-account-private-token-842';
 
 // An account whose secret the owner types: a Codex API key.
 async function keyed(app: Awaited<ReturnType<typeof consoleApp>>): Promise<string> {
-  const made = await app.send('POST', '/api/accounts', { executor: 'codex', tiers: { execute: { kind: 'content', text: 'model=m\n' } }, credential: 'first-key-of-the-account' });
+  const made = await app.send('POST', '/api/accounts', { executor: 'codex', tiers: { standard: { kind: 'content', text: 'model=m\n' } }, credential: 'first-key-of-the-account' });
   assert.equal(made.status, 201);
   return ((await made.json()) as { account: { id: string } }).account.id;
 }
@@ -56,7 +56,7 @@ test('a login made on the executor\'s own page is never taken from a page: both 
   const secretDir = join(app.f.dir, 'secrets', 'accounts');
   const secretFiles = () => existsSync(secretDir) ? readdirSync(secretDir).sort() : [];
   const files = secretFiles();
-  const tiers = { execute: { kind: 'content', text: '{"model":"m"}' } };
+  const tiers = { standard: { kind: 'content', text: '{"model":"m"}' } };
   const refusals = [
     await app.send('PUT', '/api/accounts/t1/credential', { value: TOKEN }),
     await app.send('PUT', '/api/accounts/t1', { credential: TOKEN }),
@@ -94,7 +94,7 @@ test('credential writes obey login, Origin, executor support and recovery checks
   assert.equal((await app.send('PUT', path, { value: TOKEN }, app.origin)).status, 401);
   assert.equal((await app.send('PUT', path, { value: TOKEN }, { Cookie: app.cookie, Origin: 'https://elsewhere.example' })).status, 403);
   // A token is checked before anything is kept, whichever executor it is for.
-  const refused = await app.send('POST', '/api/accounts', { name: 'codex', executor: 'codex', tiers: { execute: { kind: 'content', text: 'model=m\n' } }, credential: TOKEN + ' x' });
+  const refused = await app.send('POST', '/api/accounts', { name: 'codex', executor: 'codex', tiers: { standard: { kind: 'content', text: 'model=m\n' } }, credential: TOKEN + ' x' });
   assert.equal(refused.status, 400);
   assert.ok(!(await refused.text()).includes(TOKEN));
   assert.equal(app.f.ledger.listAccounts().some((account) => account.name === 'codex'), false);

@@ -591,7 +591,7 @@ test('codex 那种对话读法在这个客户端上照跑：版本是客户端�
     return { answer: JSON.stringify({ id: 2, result: { rateLimitsByLimitId: { codex: { limitId: 'codex', primary: { usedPercent: 1, windowDurationMins: 10080, resetsAt: 1795066863 }, secondary: null } } } }) };
   };
   const m = machineClient(t, {
-    questions: questionsFrom({ codex: { ...codexAdapter, readOnly: undefined, listModels: undefined, config: undefined, credentialCheck: undefined } }),
+    questions: questionsFrom({ codex: { ...codexAdapter, listModels: undefined, config: undefined, credentialCheck: undefined } }),
     run: async (argv) => (argv[1] === '--version' ? ok('codex-cli 0.167.1\n') : ok('')),
     talk,
     version: '9.9.9',

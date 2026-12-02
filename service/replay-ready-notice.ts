@@ -91,14 +91,14 @@ export function exportReadyNoticeDraft(path: string, runId: string, split: Repla
       SELECT run.id, run.ended_at, run.task_revision, run.exit_kind, run.receipt_json, run.artifacts_json,
              CASE WHEN json_valid(creation.detail_json) THEN json_extract(creation.detail_json, '$.on_ready') END AS on_ready,
              CASE WHEN json_valid(settled.detail_json) THEN json_extract(settled.detail_json, '$.task_state') END AS settled_state,
-             CASE WHEN json_valid(run.snapshot_json) THEN json_extract(run.snapshot_json, '$.role.id') END AS role_id
+             task.review_of_json IS NULL AND task.knowledge_json IS NULL AND task.landing_json IS NULL AS ordinary
       FROM run JOIN task ON task.id = run.task_id
       LEFT JOIN change creation ON creation.task_id = task.id AND creation.action = 'task.create'
       LEFT JOIN change settled ON settled.run_id = run.id AND settled.action = 'run.settle'
       WHERE run.id = ? AND run.state = 'ended' ORDER BY settled.seq DESC LIMIT 1
     `).get(runId);
-    if (row === undefined || row.role_id !== 'verify' || typeof row.ended_at !== 'string' || !Number.isFinite(Date.parse(row.ended_at))) {
-      throw new Error('要选择一个已结算、且快照记有验证职能的轮次');
+    if (row === undefined || row.ordinary !== 1 || typeof row.ended_at !== 'string' || !Number.isFinite(Date.parse(row.ended_at))) {
+      throw new Error('要选择一个普通任务已结算的轮次');
     }
     const receipt = row.receipt_json === null ? null : record(JSON.parse(String(row.receipt_json)));
     const payload = typeof row.artifacts_json === 'string' ? record(JSON.parse(row.artifacts_json)) : undefined;
@@ -113,7 +113,7 @@ export function exportReadyNoticeDraft(path: string, runId: string, split: Repla
     const case_id = `run-${createHash('sha256').update('ready-notice/v1\0').update(String(row.id)).digest('hex').slice(0, 24)}`;
     return {
       schema: CASE, family: FAMILY, status: 'draft', split, case_id, at: new Date(row.ended_at).toISOString().slice(0, 10),
-      observed: { role: 'verify', task_revision: row.task_revision, receipt: receiptKind,
+      observed: { task_kind: 'ordinary', task_revision: row.task_revision, receipt: receiptKind,
         registered_report_files: registered, owner_notice_requested: row.on_ready === null ? null : row.on_ready === 'notify_owner',
         settled_ready: row.settled_state === null ? null : row.settled_state === 'ready', direct_notice_recorded: recorded },
       missing: ['结算前生效的权限和通道', '并行工作、待办与订阅', '独立判定及通知顺序'],
@@ -150,7 +150,7 @@ function makeReadyRound(ledger: Ledger, projectId: string, variant: Variant) {
   if (ledger.takeNextTurn(projectId)?.message.id !== input.id) throw new Error('重放的主人请求没有进入负责人');
   const ctx = { ...ROUTER, messageId: input.id };
   const task = ledger.createTask({
-    projectId, title: '回归检查', roleId: 'verify', goal: '运行回归检查', acceptance: '报告检查结果',
+    projectId, tier: 'light', title: '回归检查', goal: '运行回归检查', acceptance: '报告检查结果',
     ...(variant === 'old-task' ? {} : { onReady: 'notify_owner' as const }),
   }, ctx);
   ledger.queueTask(task.id, ctx);
@@ -159,7 +159,7 @@ function makeReadyRound(ledger: Ledger, projectId: string, variant: Variant) {
   const login = ledger.getMachineLogin(machine.id, 'claude')!;
   const { created_at: _created, updated_at: _updated, ...held } = login;
   const run = ledger.createRun(task.id, { login: held, machine, expectedRevision: task.revision, snapshot: {
-    brief: '冻结的演示报告', tier: 'operate', tier_value: { kind: 'content', text: '{"model":"offline-fixture"}' }, timeout_ms: 60_000, knowledge: [],
+    brief: '冻结的演示报告', tier: 'light', tier_value: { kind: 'content', text: '{"model":"offline-fixture"}' }, timeout_ms: 60_000, knowledge: [],
   } }, SETUP);
   ledger.markRunRunning(run.id);
   return { task, run };
@@ -189,9 +189,9 @@ async function simulate(frozen: ReadyNoticeCase['inputs'], dir: string, enabled:
     ledger.joinMachine({ id: 'replay-node', host: 'replay-node', nodeId: 'replay-node-id', tokenHash: 'fake-hash',
       platform: 'replay', source: null, ephemeral: false }, SETUP);
     ledger.putMachineLogin({ executor: 'claude', machine: 'replay-node',
-      tiers: { execute: { kind: 'content', text: '{"model":"offline-fixture"}' } } }, SETUP);
+      tiers: { standard: { kind: 'content', text: '{"model":"offline-fixture"}' } } }, SETUP);
     if (variant === 'parallel') {
-      const other = ledger.createTask({ projectId: project, title: '并行任务', roleId: 'implement', goal: '同时执行', acceptance: '完成其他任务' }, SETUP);
+      const other = ledger.createTask({ projectId: project, title: '并行任务', goal: '同时执行', acceptance: '完成其他任务' }, SETUP);
       ledger.queueTask(other.id, SETUP);
     }
     const { task, run } = makeReadyRound(ledger, project, variant);
