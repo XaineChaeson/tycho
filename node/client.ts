@@ -13,6 +13,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { lstat } from 'node:fs/promises';
 import { renameWithRetry } from '../shared/fs-retry.ts';
 import { hostname } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
@@ -21,7 +22,7 @@ import { prepareOwnerOnlyDirectory, writeOwnerOnly } from '../service/secrets.ts
 import type { ServiceManagerReport } from '../shared/service-manager.ts';
 import type {
   NodeArtifact, NodeCommand, NodeCredentialAnswer, NodeEntryContent, NodeEntryReport, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeFileHash, NodeJoinAnswer, NodeJoinRequest,
-  NodeLeadTurnCredentialAnswer, NodePollAnswer, NodePollRequest, NodePoolJoin, NodeQuotaStatus, NodeRange, NodeRepairEntryResult, NodeReportRequest, NodeSkillsManifest, NodeSkillsReport, NodeSnapshot, NodeStart, NodeStartResult, NodeState, NodeStopResult, NodeUpdateExecutorResult,
+  NodeLeadTurnCredentialAnswer, NodePollAnswer, NodePollRequest, NodePoolJoin, NodeQuotaStatus, NodeRange, NodeRepairEntryResult, NodeReportRequest, NodeSkillsManifest, NodeSkillsReport, NodeSnapshot, NodeStart, NodeStartResult, NodeState, NodeStopResult, NodeUpdateExecutorResult, OutputRelease,
 } from '../shared/node-protocol.ts';
 import { HOST_URL_ENV, JOIN_MATERIALS_ENV, NODE_CHUNK_BYTES, NODE_HOLD_HEADER, NODE_POLL_MARGIN_MS, NODE_PROTOCOL, NODE_SKILLS_PACKAGE_PREFIX, signInEnded, wayProblem } from '../shared/node-protocol.ts';
 import { createLeadTurnManager, type CustomLeadTurnRunner } from './lead-turn.ts';
@@ -44,7 +45,7 @@ import { selectProcesses, stopProbeTree } from './hostprocess.ts';
 import { createReleaseFollow, releaseIdle } from './follow.ts';
 import type { ReleaseBusy, ReleaseFollowOptions } from './follow.ts';
 import type { HostProcesses } from './hostprocess.ts';
-import { aliveOf, boxOf, dropRun, dropTaskCode, listRuns, lookAtRound, readWatchEvidence, requestStop, runState, takeGate, Unreadable } from './runbox.ts';
+import { aliveOf, boxOf, dropRun, dropTaskCode, listRuns, scanRuns, lookAtRound, readWatchEvidence, requestStop, runState, takeGate, Unreadable } from './runbox.ts';
 import { machineScope } from './runbox.ts';
 import type { ProcessEvidence, RunBox } from './runbox.ts';
 
@@ -349,7 +350,18 @@ export function createClient(options: ClientOptions) {
   const { dataDir, origin } = options;
   const log = options.log ?? ((line: string) => console.error(line));
   const procs = options.procs ?? selectProcesses();
-  const output=captureController(dataDir,options.facts.node_id,procs);
+  const output = captureController(dataDir, options.facts.node_id, procs, log);
+  const releasing = new Map<string, Promise<void>>();
+  function releaseOutputs(releases: readonly OutputRelease[]): void {
+    for (const release of releases) {
+      const key = release.kind === 'capture' ? release.source : release.run_dir;
+      if (releasing.has(key)) continue;
+      const job = Promise.resolve().then(() => output.release(release))
+        .catch(() => log(`${new Date().toISOString()} node_output phase=release_failed kind=${release.kind}`))
+        .finally(() => releasing.delete(key));
+      releasing.set(key, job);
+    }
+  }
   const doFetch = options.fetch ?? globalThis.fetch;
   const base = origin.replace(/\/+$/, '');
 
@@ -444,6 +456,7 @@ export function createClient(options: ClientOptions) {
     log,
     ...(options.leadTurn?.customRunner === undefined ? {} : { customRunner: options.leadTurn.customRunner }),
   });
+  const startingLeads = new Map<string, AbortController>();
 
   // The poll loop's own signal: a leave, a retire, or a version swap ends it (see below).
   const leaving = new AbortController();
@@ -977,7 +990,7 @@ export function createClient(options: ClientOptions) {
       case 'prepare':
         return prepare(command);
       case 'start':
-        return start(command);
+        return command.source === undefined ? output.duringLegacyStart(command.run_dir, () => start(command)) : start(command);
       case 'stop':
         return options.backend ? options.backend.stop(boxOf(dataDir, command.run_dir)) : stop(command);
       case 'state':
@@ -1166,18 +1179,25 @@ export function createClient(options: ClientOptions) {
             error: `本机正在更新执行器（${[...updatingExecutors].join(', ')}），暂不启动分管回合`,
           };
         }
-        const secrets = await post<NodeLeadTurnCredentialAnswer>(
-          `/api/node/lead-turns/${encodeURIComponent(command.turn_id)}/credential`,
-          {},
-        );
-        if (typeof secrets.tools_token !== 'string' || secrets.tools_token === '') {
-          throw new Error('主机未返回分管回合的临时编排令牌');
+        const starting = new AbortController();
+        startingLeads.set(command.turn_id, starting);
+        try {
+          const secrets = await post<NodeLeadTurnCredentialAnswer>(
+            `/api/node/lead-turns/${encodeURIComponent(command.turn_id)}/credential`, {}, DEFAULT_REQUEST_MS, starting.signal,
+          );
+          starting.signal.throwIfAborted();
+          if (typeof secrets.tools_token !== 'string' || secrets.tools_token === '') {
+            throw new Error('主机未返回分管回合的临时编排令牌');
+          }
+          return await leadTurns.start(command, secrets);
+        } finally {
+          startingLeads.delete(command.turn_id);
         }
-        return leadTurns.start(command, secrets);
       }
       case 'lead_turn_status':
         return leadTurns.status(command.turn_id);
       case 'lead_turn_stop':
+        startingLeads.get(command.turn_id)?.abort();
         return leadTurns.stop(command.turn_id);
       case 'lead_turn_steer':
         return leadTurns.steer(command.turn_id, command.text);
@@ -1253,9 +1273,14 @@ export function createClient(options: ClientOptions) {
   async function aliveRuns(): Promise<{ task_id: string; run_id: string; alive: boolean | null }[]> {
     if (options.backend) return options.backend.aliveRuns();
     const runs = [];
-    for (const held of listRuns(dataDir)) {
-      const box = boxOf(dataDir, held.relative);
-      if (!existsSync(join(box.runDir, 'started'))) continue;
+    const machine = machineScope(dataDir);
+    for await (const held of scanRuns(dataDir)) {
+      const box = boxOf(dataDir, held.relative, machine);
+      try { await lstat(join(box.runDir, 'started')); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw error;
+      }
       runs.push({ task_id: held.task_id, run_id: held.run_id, alive: aliveOf(await runState(box, procs)).alive });
     }
     return runs;
@@ -1307,6 +1332,7 @@ export function createClient(options: ClientOptions) {
     const signal = outer === undefined ? leaving.signal : AbortSignal.any([outer, leaving.signal]);
     let cursor: string | null = null;
     let attempt = 0;
+    let polledOnce = false;
     // What this machine has running, as of its last look. The host counts this machine as
     // here for only a moment between two polls (service/nodes.ts), and one look at the
     // process table — a PowerShell per round on Windows — can take longer than that moment.
@@ -1319,47 +1345,48 @@ export function createClient(options: ClientOptions) {
     // answer that carried it began before the round's gate was written and does not have it. Once
     // that command is done the loop looks once more, still on its own, before it may decide the
     // machine is idle; otherwise the stale list would let it leave with the new round running.
-    let surveyAfterStart = false;
+    let startedGeneration = 0;
+    let surveyedGeneration = 0;
     let oneShotStarted = false;
-    const refresh = (): Promise<void> => (looking ??= aliveRuns()
-      .then((found) => {
+    const refresh = (): Promise<void> => {
+      if (looking) return looking;
+      const generation = startedGeneration;
+      looking = aliveRuns().then((found) => {
         runs = found;
-      })
-      .catch((error: unknown) => log(`清点这台机器上的轮次没做成：${(error as Error).message}`))
-      .finally(() => {
-        looking = undefined;
-      }));
+        surveyedGeneration = generation;
+      }).catch((error: unknown) => log(`清点这台机器上的轮次没做成：${(error as Error).message}`))
+        .finally(() => { looking = undefined; });
+      return looking;
+    };
     // "Is this machine idle", from what the poll loop itself already holds: the rounds it
     // last surveyed (the same list it reports to the host), the commands still being carried
     // out, and the sign-ins still running. No second look at the process table.
     const busyNow = (): ReleaseBusy => ({
-      runs: (runs ?? []).filter((run) => run.alive !== false).length + leadTurns.activeCount(),
+      runs: (runs ?? []).filter((run) => run.alive !== false).length + leadTurns.activeCount()
+        + (surveyedGeneration === startedGeneration ? 0 : 1),
       commands: inFlight.size,
       signIns: signIns.report().filter((each) => !signInEnded(each.state)).length,
     });
     while (!signal.aborted && !options.stopped?.()) {
       let answer: NodePollAnswer;
       try {
-        if (surveyAfterStart) {
-          surveyAfterStart = false;
-          // Wait out a look that may still be carrying the answer from before the command, so
-          // that this one, and not that older list, is what the decision below reads.
-          if (looking !== undefined) await looking;
+        void output.refresh();
+        leadTurns.maintain();
+        if (runs === undefined) {
           runs = await aliveRuns();
-        } else {
-          runs ??= await aliveRuns();
+          surveyedGeneration = startedGeneration;
         }
         // The one moment a version swap is decided: the previous poll is over and the next is
         // not sent yet, so no command is on its way. Nothing of this machine's is running or
         // unclear, no command is in flight and no sign-in is under way — only then does the
         // client leave and the supervisor start the version `current` names (§1.4).
-        if (follower !== null && follower.swapTarget() !== null && releaseIdle(busyNow())) {
+        if (polledOnce && follower !== null && follower.swapTarget() !== null && releaseIdle(busyNow())) {
           follower.swapNow();
           return;
         }
         writeEntry();
         refreshLocalSkills();
-        const outputPage=await output.report();
+        const outputPage = output.report();
         answer = await post<NodePollAnswer>(
           '/api/node/poll',
           {
@@ -1380,15 +1407,19 @@ export function createClient(options: ClientOptions) {
             capabilities: { lead_turns: options.backend === undefined },
             bounded_output: 1,
             output: { capacity: outputPage.capacity, references: outputPage.references, legacy: outputPage.legacy },
+            ...(outputPage.pending ? { output_survey_pending: true } : {}),
           } satisfies Omit<NodePollRequest, 'protocol'>,
           // Until the answer starts: then as long as the host says it holds this poll.
           DEFAULT_REQUEST_MS,
           signal,
           true,
         );
+        polledOnce = true;
         outputPage.advance();
-        if(answer.output_policy!==undefined)await output.takePolicy(answer.output_policy);
-        for(const released of answer.output_releases??[]){try{await output.release(released);}catch(error){log('输出释放未完成：'+(error as Error).message);}}
+        if (answer.output_policy !== undefined) {
+          void output.takePolicy(answer.output_policy)
+            .catch(() => log(`${new Date().toISOString()} node_output phase=policy_write_failed`));
+        }
         const reconnected = attempt > 0;
         attempt = 0;
         lookEveryMs(answer.look_every_ms);
@@ -1424,6 +1455,7 @@ export function createClient(options: ClientOptions) {
       void refresh();
       if (answer.entry !== undefined) takeEntry(answer.entry);
       if (answer.skills !== undefined) takeSkills(answer.skills);
+      releaseOutputs(answer.output_releases ?? []);
       // Before the command it carries: a sign-in this answer starts is not in its list yet.
       if (Array.isArray(answer.sign_ins)) signIns.keep(answer.sign_ins.filter((id): id is string => typeof id === 'string'));
       const command: NodeCommand | null = answer.command;
@@ -1439,33 +1471,46 @@ export function createClient(options: ClientOptions) {
       }
       if (command !== null) {
         cursor = command.id;
+        const trace = (phase: string) => {
+          const turn = 'turn_id' in command ? ` turn_id=${command.turn_id}` : '';
+          if (!turn && (phase === 'received' || phase === 'report accepted:true' || phase === 'report accepted:unknown')) return;
+          log(`${new Date().toISOString()} node_command command_id=${command.id} kind=${command.kind}${turn} phase=${phase}`);
+        };
+        trace('received');
+        let mayHaveStartedRun = command.kind === 'start';
         const job = (async () => {
+          let report: Omit<NodeReportRequest, 'protocol'>;
           try {
             const result = await execute(command);
-            if (command.kind === 'start' && (result as NodeStartResult).code === 0) {
-              oneShotStarted = true;
+            if (command.kind === 'start') {
+              const { code } = result as NodeStartResult;
+              mayHaveStartedRun = code !== 2;
+              if (code === 0) oneShotStarted = true;
             }
-            await post('/api/node/report', { command_id: command.id, ok: true, result } satisfies Omit<NodeReportRequest, 'protocol'>);
-            if (command.kind === 'retire') {
+            report = { command_id: command.id, ok: true, result };
+          } catch (error) {
+            trace('execution_failed');
+            report = { command_id: command.id, ok: false, error: (error as Error).message };
+          }
+          try {
+            const { accepted } = await post<{ accepted?: boolean }>('/api/node/report', report);
+            trace(`report accepted:${accepted ?? 'unknown'}`);
+            if (command.kind === 'retire' && report.ok) {
               await post('/api/node/leave', {});
               retired = true;
               leaving.abort();
             }
-          } catch (error) {
-            log(`这一步没做成（${command.kind}）：${(error as Error).message}`);
-            try {
-              await post('/api/node/report', { command_id: command.id, ok: false, error: (error as Error).message } satisfies Omit<NodeReportRequest, 'protocol'>);
-            } catch {
-              // The host will ask about this round again; a report that cannot go out is
-              // not a reason to stop working.
-            }
+          } catch {
+            trace('report_unconfirmed');
           }
         })().finally(() => {
           inFlight.delete(job);
           // This command's round, if any, began after the look that came with its poll
-          // answer: the loop takes one more look of its own before it may see the machine
-          // as idle (see surveyAfterStart).
-          if (command.kind === 'start') surveyAfterStart = true;
+          // answer: the next survey must observe it before the machine can be idle.
+          if (mayHaveStartedRun) {
+            startedGeneration += 1;
+            void refresh();
+          }
         });
         inFlight.add(job);
       }
@@ -1535,6 +1580,7 @@ export function createClient(options: ClientOptions) {
         owedQuota.clear();
         // Nothing this client started for a sign-in or hosted lead turn outlives it.
         await signIns.stopAll();
+        for (const starting of startingLeads.values()) starting.abort();
         await leadTurns.stopAll();
         // What it had already taken out of the queue finishes first — the command and the
         // report that answers for it. A command is not cancelled here: it was answered for
@@ -1542,6 +1588,8 @@ export function createClient(options: ClientOptions) {
         // the host reading a round it never heard the end of. The watch process and the
         // Worker are not this client's to end (nodes.md §4.2) and are not waited on.
         await Promise.allSettled([...inFlight]);
+        await Promise.allSettled([...releasing.values()]);
+        await output.drain();
         await options.backend?.close?.();
       }
     },

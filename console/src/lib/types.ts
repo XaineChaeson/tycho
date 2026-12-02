@@ -160,6 +160,7 @@ export interface ProjectLead {
   effective_grants?: string[];
   online_machines?: string[];
   offline_reason?: string | null;
+  remote_status_unknown?: boolean;
   error?: string | null;
 }
 
@@ -1461,6 +1462,7 @@ export interface Conversation {
   busy: string | null;
   router_error?: string | null;
   offline_reason?: string | null;
+  remote_status_unknown?: boolean;
 }
 
 // A project's trigger as the service shows it (docs/design/triggers.md §1, §7): its rule, the next

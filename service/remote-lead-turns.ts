@@ -16,18 +16,21 @@ import { ulid } from './ids.ts';
 import { scopeKey } from './leads.ts';
 import type { Ledger, MachineRecord } from './ledger.ts';
 import type { LeadTurnAuth } from './lead-turn-auth.ts';
-import type { Nodes } from './nodes.ts';
+import { NodeCommandTimeout, type Nodes } from './nodes.ts';
 import type { RemoteLeadPlacement, RemoteLeadTurnRunner, RouterLaunch } from './session-host.ts';
 
 interface PendingTurnCredential {
   machineId: string;
+  machineUid: string;
   answer: NodeLeadTurnCredentialAnswer;
 }
 
 interface ActiveRemoteTurn {
   turnId: string;
   machineId: string;
-  cancelled: boolean;
+  machineUid: string;
+  cancel: AbortController;
+  stopping?: Promise<void>;
 }
 
 export interface CreateRemoteLeadTurnsOptions {
@@ -38,10 +41,13 @@ export interface CreateRemoteLeadTurnsOptions {
   resolveLaunch?: (projectId: string, leadId: string, machineId: string) => Promise<RouterLaunch>;
   pollIntervalMs?: number;
   commandTimeoutMs?: number;
+  disconnectGraceMs?: () => number;
   log?: (line: string) => void;
 }
 
 const CLAUDE_CRED_ENV = claudeAdapter.credential!({}).variable;
+const MAX_STATUS_BACKOFF_MS = 8_000;
+const DEFAULT_DISCONNECT_GRACE_MS = 10 * 60_000;
 
 export type RemoteRouterExecutor = 'claude' | 'codex' | 'gemini';
 
@@ -91,7 +97,7 @@ export function pickRemoteFallbackExecutor(
 
 export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
   const { ledger, nodes, leadTurnAuth } = options;
-  const log = options.log ?? ((line: string) => console.error(line));
+  const log = options.log ?? ((line: string) => console.error(`${new Date().toISOString()} ${line}`));
   const pollIntervalMs = Math.max(50, options.pollIntervalMs ?? 1000);
   const pendingCredentials = new Map<string, PendingTurnCredential>();
   const activeTurns = new Map<string, ActiveRemoteTurn>();
@@ -164,22 +170,26 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
 
   function credentialForTurn(turnId: string, machineId: string): NodeLeadTurnCredentialAnswer | null {
     const entry = pendingCredentials.get(turnId);
-    if (!entry || entry.machineId !== machineId) return null;
+    if (!entry || entry.machineId !== machineId || !sameMachine(entry)) return null;
     return entry.answer;
   }
 
+  function sameMachine(target: { machineId: string; machineUid: string }): boolean {
+    return ledger.getMachine(target.machineId)?.uid === target.machineUid;
+  }
+
   async function stopTurn(projectId: string, leadId: string): Promise<void> {
-    const key = scopeKey(projectId, leadId);
-    const active = activeTurns.get(key);
-    leadTurnAuth.revokeScope(projectId, leadId);
+    const active = activeTurns.get(scopeKey(projectId, leadId));
     if (!active) return;
-    active.cancelled = true;
+    active.cancel.abort();
+    leadTurnAuth.revokeTurn(active.turnId);
     pendingCredentials.delete(active.turnId);
-    try {
-      await nodes.send(active.machineId, { kind: 'lead_turn_stop', turn_id: active.turnId }, options.commandTimeoutMs ?? 10_000);
-    } catch (err) {
-      log(`停止机器 ${active.machineId} 上的分管回合 ${active.turnId} 未收到确认：${String(err)}`);
-    }
+    if (!sameMachine(active)) return;
+    await (active.stopping ??= nodes.send(
+      active.machineId, { kind: 'lead_turn_stop', turn_id: active.turnId }, options.commandTimeoutMs ?? 10_000,
+    ).then(() => {}, () => {
+      log(`lead_turn turn_id=${active.turnId} phase=stop_unconfirmed`);
+    }));
   }
 
   async function steerTurn(
@@ -190,7 +200,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
   ): Promise<{ steered: boolean; reason?: string }> {
     const key = scopeKey(projectId, leadId);
     const active = activeTurns.get(key);
-    if (!active || active.cancelled || !nodes.connected(active.machineId)) {
+    if (!active || active.cancel.signal.aborted || !nodes.connected(active.machineId) || !sameMachine(active)) {
       return { steered: false, reason: 'not_running' };
     }
     try {
@@ -214,8 +224,12 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     shouldHandle,
     ...(options.resolveLaunch ? { resolveLaunch: options.resolveLaunch } : {}),
     async runTurn(args) {
-      const turnId = ulid();
       const key = scopeKey(args.projectId, args.leadId);
+      if (activeTurns.has(key)) {
+        return { ok: false, replied: false, outcomeUnknown: true, error: '原分管回合仍在运行或核实中' };
+      }
+      const turnId = ulid();
+      const deadline = performance.now() + args.turnTimeoutMs;
       const messageIds = [args.message.id, ...args.attached.map((m) => m.id)];
       const toolsToken = leadTurnAuth.issue({
         turnId,
@@ -241,13 +255,28 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           : {}),
         ...(args.spec.baseUrl ? { base_url: args.spec.baseUrl } : {}),
       };
-      pendingCredentials.set(turnId, { machineId: args.machineId, answer: credAnswer });
+      pendingCredentials.set(turnId, { machineId: args.machineId, machineUid: args.machineUid, answer: credAnswer });
 
-      const active: ActiveRemoteTurn = { turnId, machineId: args.machineId, cancelled: false };
+      const active: ActiveRemoteTurn = { turnId, machineId: args.machineId, machineUid: args.machineUid, cancel: new AbortController() };
       activeTurns.set(key, active);
+      const trace = (phase: string) => log(`lead_turn turn_id=${turnId} phase=${phase}`);
+      let unknownSince: number | undefined;
+      let failures = 0;
+      const unknown = (since: number) => {
+        failures += 1;
+        if (unknownSince !== undefined) return;
+        unknownSince = since;
+        trace('status_unknown');
+        args.onStatusUnknown?.(true);
+      };
+      const bounds = () => Math.min(deadline, unknownSince === undefined
+        ? deadline : unknownSince + (options.disconnectGraceMs?.() ?? DEFAULT_DISCONNECT_GRACE_MS));
+      const wasResumed = Boolean(args.context.session_ref);
+      let lastInitSeen = false;
 
       try {
         const cwd = resolveCwdForMachine(args.projectId, args.leadId, args.machineUid);
+        const startAskedAt = performance.now();
         const startResult = await nodes.send(
           args.machineId,
           {
@@ -267,10 +296,17 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
             tools_names: options.toolNamesFor(args.projectId, args.leadId),
             timeout_ms: args.turnTimeoutMs,
           },
-          options.commandTimeoutMs ?? 30_000,
-        ) as NodeLeadTurnStartResult;
+          Math.max(1, Math.min(options.commandTimeoutMs ?? 30_000, deadline - startAskedAt)),
+        ).then((answer) => answer as NodeLeadTurnStartResult, (error: unknown) => {
+          if (error instanceof NodeCommandTimeout && error.phase === 'queued') {
+            return { started: false, turn_id: turnId, pid: null, error: error.message } satisfies NodeLeadTurnStartResult;
+          }
+          // The original start may already be running. Query its ID and do not resend it.
+          if (!active.cancel.signal.aborted) unknown(startAskedAt);
+          return undefined;
+        });
 
-        if (!startResult?.started) {
+        if (!active.cancel.signal.aborted && startResult?.turn_id === turnId && startResult.started === false) {
           return {
             ok: false,
             replied: false,
@@ -283,45 +319,40 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
 
         const confirmedReceipts = new Set<string>();
         const confirmNewReceipts = (receipts?: readonly string[]): void => {
-          if (!receipts?.length) return;
+          if (!Array.isArray(receipts)) return;
           for (const callId of receipts) {
-            if (!callId || confirmedReceipts.has(callId)) continue;
+            if (typeof callId !== 'string' || !callId || confirmedReceipts.has(callId)) continue;
             confirmedReceipts.add(callId);
             try { ledger.confirmRouterCall(args.projectId, args.message.id, args.context.id, callId); } catch { /* best-effort */ }
           }
         };
 
         let lastDraft = '';
-        let lastInitSeen = false;
-        const wasResumed = Boolean(args.context.session_ref);
-        const deadline = Date.now() + Math.max(15_000, args.turnTimeoutMs + 15_000);
-        while (!active.cancelled && Date.now() < deadline) {
-          if (!nodes.connected(args.machineId)) {
-            return {
-              ok: false,
-              replied: false,
-              initSeen: lastInitSeen,
-              resumed: wasResumed,
-              toolsAdmitted: leadTurnAuth.admittedCount(turnId),
-              error: `托管机器 ${args.machineId} 在分管回合执行期间断联`,
-            };
-          }
-          let status: NodeLeadTurnStatusResult;
-          try {
-            status = await nodes.send(
+        while (!active.cancel.signal.aborted && performance.now() < bounds()) {
+          const askedAt = performance.now();
+          const answer = nodes.connected(args.machineId) && sameMachine(active)
+            ? await nodes.send(
               args.machineId,
               { kind: 'lead_turn_status', turn_id: turnId },
-              options.commandTimeoutMs ?? 15_000,
-            ) as NodeLeadTurnStatusResult;
-          } catch (err) {
-            return {
-              ok: false,
-              replied: false,
-              initSeen: lastInitSeen,
-              resumed: wasResumed,
-              toolsAdmitted: leadTurnAuth.admittedCount(turnId),
-              error: `查询机器 ${args.machineId} 分管回合状态失败：${err instanceof Error ? err.message : String(err)}`,
-            };
+              Math.max(1, Math.min(options.commandTimeoutMs ?? 15_000, bounds() - askedAt)),
+            ).catch(() => undefined)
+            : undefined;
+          if (active.cancel.signal.aborted) break;
+          const status = answer as NodeLeadTurnStatusResult | undefined;
+          // A missing turn can follow a restart or an as-yet unprocessed start.
+          if (status?.turn_id !== turnId || !['running', 'completed', 'failed', 'interrupted'].includes(status.state)) {
+            unknown(askedAt);
+            const backoff = Math.min(MAX_STATUS_BACKOFF_MS, pollIntervalMs * 2 ** Math.min(failures - 1, 10));
+            await sleep(Math.max(0, Math.min(backoff, bounds() - performance.now())), undefined, {
+              signal: active.cancel.signal,
+            }).catch(() => {});
+            continue;
+          }
+          if (unknownSince !== undefined) {
+            unknownSince = undefined;
+            failures = 0;
+            trace('status_recovered');
+            args.onStatusUnknown?.(false);
           }
 
           if (status.init_seen === true) lastInitSeen = true;
@@ -358,7 +389,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
               error: status.error ?? '分管回合已中断',
             };
           }
-          if (status.state === 'failed' || status.state === 'missing') {
+          if (status.state === 'failed') {
             return {
               ok: false,
               replied: false,
@@ -366,32 +397,42 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
               resumed: status.resumed ?? wasResumed,
               toolsAdmitted: leadTurnAuth.admittedCount(turnId),
               ...(status.exit_code !== undefined ? { exitCode: status.exit_code } : {}),
-              error: status.error ?? (status.state === 'missing' ? '节点已丢失该分管回合状态（可能发生重启）' : '分管回合执行失败'),
+              error: status.error ?? '分管回合执行失败',
             };
           }
-          await sleep(pollIntervalMs);
+          await sleep(Math.max(0, Math.min(pollIntervalMs, deadline - performance.now())), undefined, {
+            signal: active.cancel.signal,
+          }).catch(() => {});
         }
 
-        if (active.cancelled) {
+        const toolsAdmitted = leadTurnAuth.admittedCount(turnId);
+        if (active.cancel.signal.aborted) {
+          await active.stopping;
           return {
             ok: false,
             replied: false,
             interrupted: true,
             initSeen: lastInitSeen,
             resumed: wasResumed,
-            toolsAdmitted: leadTurnAuth.admittedCount(turnId),
+            toolsAdmitted,
             error: '分管回合已中断',
           };
         }
-        void stopTurn(args.projectId, args.leadId);
+        const graceExpired = bounds() < deadline;
+        trace(graceExpired ? 'disconnect_grace_expired' : 'deadline_expired');
+        await stopTurn(args.projectId, args.leadId);
         return {
           ok: false,
           replied: false,
+          outcomeUnknown: true,
           initSeen: lastInitSeen,
           resumed: wasResumed,
-          toolsAdmitted: leadTurnAuth.admittedCount(turnId),
-          error: '分管托管回合超时',
+          toolsAdmitted,
+          error: graceExpired ? '托管分管失联超过宽限期，回合结果待核实' : '分管托管回合超时，回合结果待核实',
         };
+      } catch (error) {
+        await stopTurn(args.projectId, args.leadId);
+        throw error;
       } finally {
         leadTurnAuth.revokeTurn(turnId);
         pendingCredentials.delete(turnId);

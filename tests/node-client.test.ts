@@ -593,7 +593,7 @@ test('主机在回答里说多久重看一次执行器：客户端照它重看�
   let poll = Promise.withResolvers<Poll>();
   const client = createClient({
     dataDir, origin: 'http://127.0.0.1:1', token: 'f'.repeat(64), facts: FACTS, procs: processes({ alive: false, tree: [], tagged: [] }),
-    log: (line) => assert.fail(line),
+    log: (line) => { if (!line.includes('phase=inventory') && !line.includes('phase=home_inventory')) assert.fail(line); },
     lookupEnv: () => {
       starts.push(clock);
       const read = Promise.withResolvers<{ env: NodeJS.ProcessEnv }>();
