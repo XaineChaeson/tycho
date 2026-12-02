@@ -57,7 +57,7 @@ import { ReportArtifact } from '@/components/report-artifact';
 import { TrajectoryReplay } from '@/components/trajectory-replay';
 import { PAGE, projectFilesQuery, projectsQuery, rolesQuery, taskQuery, tasksQuery } from '@/lib/queries';
 import { dispatchSummary, goalPreview, hasVisibleNarrative, projectSite, trailingReceiptTextIndex } from '@/lib/timeline';
-import type { Artifact, DroppedRelease, KnowledgeTaskView, LandableInfo, ProjectFileSummary, Receipt, ReleaseResult, ReportDescriptor, Run, RunSnapshot, TaskAutomation, TaskInput, TaskPage as TaskPageData, TaskReleases, TaskReview, Trace } from '@/lib/types';
+import type { Artifact, DroppedRelease, KnowledgeTaskView, LandableInfo, ProjectFileSummary, Receipt, ReleaseFetch, ReleaseResult, ReportDescriptor, Run, RunSnapshot, TaskAutomation, TaskInput, TaskPage as TaskPageData, TaskReleases, TaskReview, Trace } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 const STATUS_TEXT: Record<string, string> = RECEIPT_STATUS_LABELS;
@@ -764,10 +764,8 @@ function outcomeLine(last: ReleaseResult, running: string): string {
   return translate('tsk.release.runningUnexpected', { inUse: last.in_use, to: last.to, from });
 }
 
-// When the card has anything to say: a package to put in place, what the last attempt
-// ended as, a request with no answer yet, or artifacts that did not come back.
-function hasRelease({ packages, last, intent, attempting, fetch: fetched }: TaskReleases): boolean {
-  return packages.length > 0 || last !== null || intent !== null || attempting || (fetched !== null && fetched.failed !== null);
+function hasRelease({ packages, last, intent }: TaskReleases): boolean {
+  return packages.length > 0 || last?.task_release !== undefined || intent !== null;
 }
 
 // Rounds whose registered copies the retention rule cleared (service/retention.ts): said as
@@ -797,11 +795,13 @@ function hasReceiptDeliverableHint(runs: readonly Run[]): boolean {
 function DeliverablesSection({
   taskId,
   projectId,
+  fetched,
   deliverables,
   autoSync = false,
 }: {
   taskId: string;
-  projectId: string;
+  projectId: string | null;
+  fetched: ReleaseFetch | null;
   deliverables: readonly ProjectFileSummary[];
   autoSync?: boolean;
 }) {
@@ -810,18 +810,36 @@ function DeliverablesSection({
   const live = useLive();
   const mounted = useMounted();
   const [syncing, setSyncing] = useState(false);
+  const [refetching, setRefetching] = useState(false);
   const [autoSyncing, setAutoSyncing] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [lightboxFile, setLightboxFile] = useState<ProjectFileSummary | null>(null);
   const autoSyncedTaskRef = useRef<string | null>(null);
   const syncingRef = useRef(false);
+  const refetchingRef = useRef(false);
 
   const images = deliverables.filter((file) => file.is_image && !file.previewable);
   const previews = deliverables.filter((file) => file.previewable);
   const others = deliverables.filter((file) => !file.is_image && !file.previewable);
+  const downloads = fetched?.registered?.files ?? [];
+
+  async function refetch(): Promise<void> {
+    if (refetchingRef.current) return;
+    refetchingRef.current = true;
+    setRefetching(true);
+    try {
+      await post(`/api/tasks/${encodeURIComponent(taskId)}/artifacts`);
+      await client.invalidateQueries({ queryKey: taskQuery(taskId).queryKey });
+    } catch (error) {
+      if (mounted()) live.showError(messageOf(error));
+    } finally {
+      refetchingRef.current = false;
+      if (mounted()) setRefetching(false);
+    }
+  }
 
   async function sync(automatic = false): Promise<void> {
-    if (syncingRef.current) return;
+    if (projectId === null || syncingRef.current) return;
     syncingRef.current = true;
     setSyncing(true);
     if (automatic) setAutoSyncing(true);
@@ -865,8 +883,8 @@ function DeliverablesSection({
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-3.5 py-2">
         <ImageIcon className="size-4 flex-none text-muted-foreground" aria-hidden="true" />
         <h2 className={H}>{t('tsk.deliverables.title')}</h2>
-        <Badge tone="plain">{deliverables.length}</Badge>
-        <Button
+        <Badge tone="plain">{deliverables.length + downloads.length}</Badge>
+        {projectId !== null ? <Button
           size="sm"
           variant="ghost"
           className="ml-auto"
@@ -875,11 +893,20 @@ function DeliverablesSection({
         >
           <RefreshCw className={cn('size-3.5', syncing && 'animate-spin')} aria-hidden="true" />
           {syncing ? t('tsk.deliverables.syncing') : t('tsk.deliverables.syncBtn')}
-        </Button>
+        </Button> : null}
       </div>
       <div className="grid gap-4 px-3.5 py-3">
         {problem ? <Problem>{problem}</Problem> : null}
-        {deliverables.length === 0 ? (
+        {fetched?.failed ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <Problem role="alert" className="min-w-0 flex-1">{fetched.registered === null
+              ? t('tsk.deliverables.fetchFailedNoPrev', { problem: fetched.failed.problem })
+              : t('tsk.deliverables.fetchFailedHasPrev', { problem: fetched.failed.problem })}</Problem>
+            <Button size="sm" disabled={refetching} onClick={() => void refetch()}>{t('tsk.deliverables.refetchBtn')}</Button>
+          </div>
+        ) : null}
+        {refetching ? <Note role="status">{t('tsk.deliverables.refetching')}</Note> : null}
+        {projectId !== null && deliverables.length === 0 && downloads.length === 0 && !fetched?.failed ? (
           <Note>
             {autoSyncing
               ? t('tsk.deliverables.autoSyncing')
@@ -889,8 +916,8 @@ function DeliverablesSection({
         {images.length > 0 ? (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 wide:grid-cols-3">
             {images.map((file) => {
-              const rawUrl = projectFileRawUrl(projectId, file.id);
-              const downloadUrl = projectFileRawUrl(projectId, file.id, true);
+              const rawUrl = projectFileRawUrl(file.project_id, file.id);
+              const downloadUrl = projectFileRawUrl(file.project_id, file.id, true);
               return (
                 <div
                   key={file.id}
@@ -933,7 +960,7 @@ function DeliverablesSection({
             {previews.map((file) => (
               <ArtifactFrame
                 key={file.id}
-                projectId={projectId}
+                projectId={file.project_id}
                 fileId={file.id}
                 title={file.name}
                 mime={file.mime}
@@ -972,7 +999,7 @@ function DeliverablesSection({
                       </Button>
                     ) : null}
                     <Button variant="ghost" size="sm" asChild>
-                      <a href={projectFileRawUrl(projectId, file.id, true)} download>
+                      <a href={projectFileRawUrl(file.project_id, file.id, true)} download>
                         <Download className="size-3.5" aria-hidden="true" />
                         {t('tsk.deliverables.downloadBtn')}
                       </a>
@@ -983,12 +1010,28 @@ function DeliverablesSection({
             })}
           </ul>
         ) : null}
+        {fetched && downloads.length > 0 ? (
+          <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-background">
+            {downloads.map((name) => (
+              <li key={name} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
+                <span className="min-w-0 truncate font-medium" title={name}>{name}</span>
+                <Button variant="ghost" size="sm" asChild>
+                  <a href={`/api/runs/${encodeURIComponent(fetched.run_id)}/artifact?name=${encodeURIComponent(name)}`} download
+                    aria-label={t('tsk.deliverables.downloadAria', { name })}>
+                    <Download className="size-3.5" aria-hidden="true" />
+                    {t('tsk.deliverables.downloadBtn')}
+                  </a>
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
       </div>
-      <ProjectFilePreview
+      {projectId !== null ? <ProjectFilePreview
         projectId={projectId}
         file={lightboxFile}
         onOpenChange={(open) => { if (!open) setLightboxFile(null); }}
-      />
+      /> : null}
     </section>
   );
 }
@@ -1012,7 +1055,7 @@ function ActionCard({ label, icon, title, aside, children }: { label: string; ic
 // service, so it asks once more and says which version and which digest it is about to
 // hand over. What came of it shows from the service's own record once the page has
 // reconnected — told apart by the version that record says is running now.
-function ReleaseCard({ taskId, releases }: { taskId: string; releases: TaskReleases }) {
+function ReleaseCard({ releases }: { releases: TaskReleases }) {
   const { t } = useI18n();
   const client = useQueryClient();
   const live = useLive();
@@ -1024,17 +1067,16 @@ function ReleaseCard({ taskId, releases }: { taskId: string; releases: TaskRelea
   // A click is only a request; the service's record is what says a release is under way.
   // This covers the moment before the page has read that record again.
   const [asked, setAsked] = useState(false);
-  const [fetching, setFetching] = useState(false);
   const lock = useRef(false);
   const latest = releases.packages[0];
   const intent = releases.intent;
-  const fetched = releases.fetch;
+  const last = releases.last?.task_release ? releases.last : null;
   const busy = releases.attempting || asked;
   // Asked for with no command at work any more: the request never finished, and no result
   // answers it. The service is what says so, so the local click cannot hide it.
   const stalled = busy ? null : intent;
   const next = intent?.version ?? latest?.version ?? null;
-  const answeredAt = intent?.at ?? releases.last?.at ?? null;
+  const answeredAt = intent?.at ?? last?.at ?? null;
 
   const samePackage = (
     a: TaskReleases['packages'][number] | null | undefined,
@@ -1068,9 +1110,9 @@ function ReleaseCard({ taskId, releases }: { taskId: string; releases: TaskRelea
     try {
       // The name, digest and size the owner confirmed: the service checks them against
       // the package it received, so this click can put nothing else in place.
-      await post(`/api/releases/${encodeURIComponent(pkg.run_id)}/launch?confirm=1`, { name: pkg.file, sha256: pkg.sha256, bytes: pkg.bytes });
+      const { started } = await post<{ started: boolean }>(`/api/releases/${encodeURIComponent(pkg.run_id)}/launch?confirm=1`, { name: pkg.file, sha256: pkg.sha256, bytes: pkg.bytes });
       if (mounted()) {
-        setAsked(true);
+        setAsked(started);
         setConfirmingPkg(null);
         setPkgChanged(false);
       }
@@ -1082,22 +1124,6 @@ function ReleaseCard({ taskId, releases }: { taskId: string; releases: TaskRelea
     }
   }
 
-  // Asking the machine again for what this Task's last Run left: the way out of artifacts
-  // that did not come back the one time the acceptance tried.
-  async function refetch(): Promise<void> {
-    if (fetching) return;
-    setFetching(true);
-    try {
-      await post(`/api/tasks/${encodeURIComponent(taskId)}/artifacts`);
-      await client.invalidateQueries({ queryKey: taskQuery(taskId).queryKey });
-    } catch (error) {
-      if (mounted()) live.showError(messageOf(error));
-    } finally {
-      if (mounted()) setFetching(false);
-    }
-  }
-
-  const last = releases.last;
   return (
     <ActionCard label={t('tsk.release.title')} icon={<Rocket />} title={t('tsk.release.title')} aside={t('tsk.release.runningAside', { version: releases.version })}>
       {busy ? (
@@ -1108,18 +1134,10 @@ function ReleaseCard({ taskId, releases }: { taskId: string; releases: TaskRelea
       {stalled !== null ? (
         <Note>{t('tsk.release.stalled', { version: stalled.version })}</Note>
       ) : null}
-      {fetched !== null && fetched.failed !== null ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <Problem className="min-w-0 flex-1">{fetched.registered === null
-            ? t('tsk.release.fetchFailedNoPrev', { problem: fetched.failed.problem })
-            : t('tsk.release.fetchFailedHasPrev', { problem: fetched.failed.problem })}</Problem>
-          <Button size="sm" disabled={fetching} onClick={() => void refetch()}>{t('tsk.release.refetchBtn')}</Button>
-        </div>
-      ) : null}
-      {fetching ? <Note>{t('tsk.release.refetching')}</Note> : null}
+      {releases.host_busy ? <Note role="status">{t('tsk.release.hostBusy')}</Note> : null}
       {pkgChanged ? <Note role="status" className="text-waiting-foreground">{t('tsk.release.packageChanged')}</Note> : null}
       {latest ? (
-        confirmingMatchesLatest && confirmingPkg && !busy ? (
+        confirmingMatchesLatest && confirmingPkg && !busy && !releases.host_busy ? (
           <div className="flex flex-wrap items-center gap-2">
             <span className="min-w-0 flex-1 text-muted-foreground">{t('tsk.release.confirmPrompt', { version: confirmingPkg.version, sha: confirmingPkg.sha256.slice(0, 12) })}</span>
             <Button variant="primary" onClick={() => void launch(confirmingPkg)}>{t('tsk.release.confirmBtn')}</Button>
@@ -1128,7 +1146,7 @@ function ReleaseCard({ taskId, releases }: { taskId: string; releases: TaskRelea
         ) : (
           <div className="flex flex-wrap items-center gap-2">
             <Note className="min-w-0 flex-1 text-foreground">{t('tsk.release.packageSummary', { version: latest.version, file: latest.file })}</Note>
-            <Button variant="primary" disabled={busy} onClick={() => { setPkgChanged(false); setConfirmingPkg(latest); }}>{busy ? t('tsk.release.busyBtn') : stalled !== null ? t('tsk.release.retryLaunchBtn') : t('tsk.release.title')}</Button>
+            <Button variant="primary" disabled={busy || releases.host_busy} onClick={() => { setPkgChanged(false); setConfirmingPkg(latest); }}>{busy ? t('tsk.release.busyBtn') : stalled !== null ? t('tsk.release.retryLaunchBtn') : t('tsk.release.title')}</Button>
           </div>
         )
       ) : null}
@@ -2049,18 +2067,19 @@ function TaskSiteBody({
       )}
       {!isTaskDelegatedReady(task) ? <AutomationNotice task={task} automation={data.automation} /> : null}
       {data.landable ? <LandCard taskId={task.id} landable={data.landable} /> : null}
-      {hasRelease(data.releases) ? <ReleaseCard taskId={task.id} releases={data.releases} /> : null}
+      {hasRelease(data.releases) ? <ReleaseCard releases={data.releases} /> : null}
       {data.releases.dropped?.length ? <DroppedCopies dropped={data.releases.dropped} /> : null}
       {(() => {
         const deliverables = data.deliverables ?? [];
         const deliverablesProjectId = task.project_id ?? deliverables[0]?.project_id ?? null;
-        if (!deliverablesProjectId) return null;
-        const autoHint = hasReceiptDeliverableHint(runs);
-        if (deliverables.length === 0 && !autoHint) return null;
+        const autoHint = deliverablesProjectId !== null && hasReceiptDeliverableHint(runs);
+        const fetched = data.releases.fetch;
+        if (deliverables.length === 0 && !autoHint && !fetched?.failed && !fetched?.registered?.files.length) return null;
         return (
           <DeliverablesSection
             taskId={task.id}
             projectId={deliverablesProjectId}
+            fetched={fetched}
             deliverables={deliverables}
             autoSync={autoHint}
           />

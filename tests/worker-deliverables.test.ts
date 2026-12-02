@@ -73,6 +73,7 @@ function mockFetchArtifacts(files: Record<string, Buffer>, problem: string | nul
 
 test('ingestRunDeliverables pulls .png and .html as worker files, skips .tar.gz and oversized files, and dedupes cleanly', async (t) => {
   const f = fixture(t);
+  const htmlName = `核对展示-${'x'.repeat(160)}.html`;
   const { task, run } = f.runningRun();
   f.ledger.settleRun(run.id, 0, {
     status: 'done',
@@ -80,7 +81,7 @@ test('ingestRunDeliverables pulls .png and .html as worker files, skips .tar.gz 
     artifacts: [
       { kind: 'commit', ref: 'c0ffee' },
       { kind: 'file', ref: 'logo.png' },
-      { kind: 'file', ref: 'showcase.html' },
+      { kind: 'file', ref: htmlName },
     ],
   });
   const settledRun = f.ledger.getRun(run.id);
@@ -88,7 +89,7 @@ test('ingestRunDeliverables pulls .png and .html as worker files, skips .tar.gz 
 
   const fetcher = mockFetchArtifacts({
     'logo.png': TINY_PNG,
-    'showcase.html': SAMPLE_HTML,
+    [htmlName]: SAMPLE_HTML,
     'tycho-1.2.3.tar.gz': SAMPLE_TARBALL,
   });
   let changedEvents = 0;
@@ -121,7 +122,7 @@ test('ingestRunDeliverables pulls .png and .html as worker files, skips .tar.gz 
   assert.equal(changedEvents, 1, '新增产物后发布一次 changed 事件');
 
   const png = first.files.find((item) => item.name === 'logo.png');
-  const html = first.files.find((item) => item.name === 'showcase.html');
+  const html = first.files.find((item) => item.name === htmlName);
   assert.ok(png);
   assert.ok(html);
   assert.equal(png.origin, 'worker');

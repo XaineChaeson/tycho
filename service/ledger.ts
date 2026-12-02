@@ -27,7 +27,7 @@ import {
   type BoundFile, type ReviewGateInfo, type ReviewOf, type SameExecutor, type Verdict, type VerdictRecord,
 } from '../shared/review.ts';
 import { deliveryProblem, deliveryOf, executorOf, neverRan, parseReviewOf, productStale, roundCode, roundSourceOf, sameFiles, sourceHeadOf, verdictOf, writersOf, type CodeSource, type HeldArtifacts, type Product, type Registration, type RoundArtifacts } from './review.ts';
-import { nameIsSafe } from './releases.ts';
+import { artifactSubpathIsUsable, nameIsSafe } from './releases.ts';
 import { landingJson, parseLanding, type Landing } from './land.ts';
 import type { Account, Login, LoginConfig, Machine, MachineConfig, MachineLeftReason, MachineSource } from '../runner/snapshot.ts';
 import {
@@ -5385,6 +5385,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return write(() => {
         const run = loadRun(runId);
         if (run.releases_dropped_at !== null) throw new InputError(artifactsDroppedText({ at: run.releases_dropped_at }));
+        if (files.some(({ name }) => !artifactSubpathIsUsable(name))) throw new InputError('产物登记中的文件名不能用');
         const registration: Registration = { id, at: nowIso(), files: files.map(({ name, sha256, bytes }) => ({ name, sha256, bytes })) };
         const held: RoundArtifacts = { registration, registered: [...roundArtifacts(run).registered, id], problem: null };
         db.run('UPDATE run SET artifacts_json = ? WHERE id = ?', JSON.stringify(held), runId);

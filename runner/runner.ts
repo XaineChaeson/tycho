@@ -311,7 +311,11 @@ export function parseReceipt(text: string | undefined): Receipt | null {
 function checkArtifacts(listed: readonly ArtifactOnMachine[]): { files: ArtifactOnMachine[]; problem: string | null } {
   const seen = new Map<string, string>();
   for (const { name, bytes } of listed) {
-    if (!artifactNameIsUsable(name)) return { files: [], problem: `产物清单里的文件名不能用：${name}。${ARTIFACT_NAME_RULE}` };
+    if (!artifactNameIsUsable(name)) {
+      // Keep format characters from reordering the diagnostic itself.
+      const shown = name.replace(/\p{Cf}/gu, (ch) => `\\u{${ch.codePointAt(0)!.toString(16).toUpperCase()}}`);
+      return { files: [], problem: `产物清单里的文件名不能用：${shown}。${ARTIFACT_NAME_RULE}` };
+    }
     const key = name.normalize('NFC').toLowerCase();
     const before = seen.get(key);
     if (before === name) return { files: [], problem: `产物清单损坏：${name} 列了两次` };
