@@ -3105,12 +3105,28 @@ export function createHttp(options: HttpOptions) {
     };
   }
 
+  function projectedProjectDispatch<T>(
+    legacy: Partial<Record<TierInput, T>> | null,
+    canonical: Partial<Record<TierInput, T>> | null,
+    otherLegacy: DispatchSlotsConfig | ProjectDispatchOrder | null,
+  ): Partial<Record<TierInput, T>> | null {
+    const projected = Object.fromEntries(LEGACY_TIER_IDS.flatMap((tier) => {
+      const value = legacy?.[tier] ?? (otherLegacy?.[tier] === undefined ? canonical?.[canonicalTier(tier)!] : undefined);
+      return value === undefined ? [] : [[tier, value]];
+    }));
+    return Object.keys(projected).length ? projected : null;
+  }
+
   function projectDispatchOrderOf(projectId: string, contract: 1 | 2 = 1): ProjectDispatchOrder | null {
-    return typeof ledger.projectDispatchOrder === 'function' ? ledger.projectDispatchOrder(projectId, contract) : null;
+    if (typeof ledger.projectDispatchOrder !== 'function') return null;
+    const canonical = ledger.projectDispatchOrder(projectId, 2);
+    return contract === 2 ? canonical : projectedProjectDispatch(ledger.projectDispatchOrder(projectId, 1), canonical, ledger.projectDispatchSlots(projectId, 1));
   }
 
   function projectDispatchSlotsOf(projectId: string, contract: 1 | 2 = 1): DispatchSlotsConfig | null {
-    return typeof ledger.projectDispatchSlots === 'function' ? ledger.projectDispatchSlots(projectId, contract) : null;
+    if (typeof ledger.projectDispatchSlots !== 'function') return null;
+    const canonical = ledger.projectDispatchSlots(projectId, 2);
+    return contract === 2 ? canonical : projectedProjectDispatch(ledger.projectDispatchSlots(projectId, 1), canonical, ledger.projectDispatchOrder(projectId, 1));
   }
 
   function effectiveProjectDispatchOrderOf(projectId: string, contract: 1 | 2 = 1): EffectiveProjectDispatchOrder {

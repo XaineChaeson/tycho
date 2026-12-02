@@ -85,7 +85,7 @@ const pagesOf = (at: Stage): [string, string, (page: Page) => Locator][] => [
   ['project-settings', `#/projects/${at.project}/settings`, (view) => view.getByRole('article', { name: '项目 试跑' })],
   ['roles', '#/roles', (view) => view.getByRole('heading', { name: '职能', level: 1 })],
   ['knowledge', '#/knowledge', (view) => view.getByRole('navigation', { name: '知识分区' }).getByRole('link', { name: /^待处理/ })],
-  ['knowledge-access', '#/knowledge?view=access', (view) => view.getByRole('region', { name: '知识 MCP 客户端' })],
+  ['knowledge-access', '#/knowledge?view=access', (view) => view.getByRole('link', { name: '外部 MCP 接入' })],
   ['work', `#/work/${at.work}`, (view) => view.getByRole('heading', { name: '发布新控制台' })],
   ['task-reported', `#/task/${at.reported}`, (view) => view.getByRole('heading', { name: '汇报' })],
   ['task-running', `#/task/${at.running}`, (view) => view.getByRole('heading', { name: '修登录页的提示' })],

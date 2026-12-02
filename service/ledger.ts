@@ -2538,6 +2538,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     const stored = row.config ? JSON.parse(row.config) as Record<string, unknown> : {};
     const next = { ...stored };
     const names: readonly TierInput[] = contract === 2 ? TIER_IDS : LEGACY_TIER_IDS;
+    const canonical = contract === 1 ? projectDispatchConfig(projectId, 2) : undefined;
     if (input === null) {
       for (const name of names) delete next[name];
     } else {
@@ -2548,10 +2549,13 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (shape === "slots") {
           const normalized = normalizeTierSlots(value);
           if (!normalized) throw new InputError("派发槽位格式不正确");
+          if (!Object.hasOwn(stored, tier) && canonical && sameConfig(canonical.slots?.[canonicalTier(tier)!], normalized)) continue;
           next[tier] = normalized;
         } else {
           if (!Array.isArray(value) || value.some((id) => typeof id !== "string")) throw new InputError("派发顺序须为登录 ID 列表");
-          next[tier] = [...new Set(value.map((id: string) => id.trim()).filter(Boolean))];
+          const order = [...new Set(value.map((id: string) => id.trim()).filter(Boolean))];
+          if (!Object.hasOwn(stored, tier) && canonical && sameConfig(canonical.order?.[canonicalTier(tier)!], order)) continue;
+          next[tier] = order;
         }
       }
     }

@@ -193,5 +193,20 @@ test('lead tier reads negotiate the contract and a v1 projected echo preserves t
   assert.equal(roundTrip.status, 200);
   const current = await (await get(path + '?tier_contract=2')).json() as { leads: { router_tier: string }[] };
   assert.equal(current.leads[0]!.router_tier, 'standard');
-  assert.deepEqual(f.peek('SELECT router_tier, router_tier_v2 FROM project_lead WHERE id = ?', lead.id).map((row) => ({ ...row })), [{ router_tier: null, router_tier_v2: 'standard' }]);
+  assert.deepEqual(f.peek<{ router_tier: string | null; router_tier_v2: string | null }>('SELECT router_tier, router_tier_v2 FROM project_lead WHERE id = ?', lead.id).map((row) => ({ ...row })), [{ router_tier: null, router_tier_v2: 'standard' }]);
+});
+
+test('project v1 slot views project an explicit v2 slot without persisting the projection', async (t) => {
+  const { f, send, get } = await consoleApp(t);
+  const endpoint = `/api/projects/${f.projectId}`;
+  const standard = { p1: [], p2: [], off: ['t1'] };
+  assert.equal((await send('PUT', endpoint + '?tier_contract=2', { dispatch_slots: { standard } })).status, 200);
+  const legacy = await (await get('/api/projects')).json() as { projects: { id: string; dispatch_slots: unknown }[] };
+  const oldSlots = legacy.projects.find(({ id }) => id === f.projectId)!.dispatch_slots;
+  assert.deepEqual(oldSlots, { execute: standard, decide: standard });
+  const before = f.ledger.dispatchConfigVersion(f.projectId);
+  assert.equal((await send('PUT', endpoint, { dispatch_slots: oldSlots })).status, 200);
+  assert.equal(f.ledger.dispatchConfigVersion(f.projectId), before);
+  assert.equal(f.ledger.projectDispatchSlots(f.projectId, 1), null);
+  assert.deepEqual(f.ledger.projectDispatchSlots(f.projectId, 2)?.standard, standard);
 });
