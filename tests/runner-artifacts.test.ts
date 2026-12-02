@@ -5,9 +5,10 @@
 // not thrown: the acceptance of the Task goes on without its files.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
+import { createClient } from '../node/client.ts';
 import { createRunner } from '../runner/runner.ts';
 import type { ArtifactOnMachine } from '../runner/host.ts';
 import type { Account } from '../runner/snapshot.ts';
@@ -16,8 +17,9 @@ import { ListingFailed, Unreachable } from '../runner/host.ts';
 import { createNodeChannel } from '../runner/node-channel.ts';
 import type { NodeChannelOptions } from '../runner/node-channel.ts';
 import { NodeRefused } from '../service/nodes.ts';
-import { ARTIFACT_NAME_RULE, artifactNameIsUsable } from '../service/releases.ts';
+import { ARTIFACT_NAME_RULE, artifactNameIsUsable, registrationDir } from '../service/releases.ts';
 import { tempDir } from './cli-helpers.ts';
+import { consoleApp } from './console-helpers.ts';
 import type { Fixture } from './helpers.ts';
 import { fixture, LOGIN, memoryLogins, RUNNER_TUNED } from './helpers.ts';
 
@@ -166,6 +168,59 @@ test('产物：按机器给的哈希取回，分几次读完，写进给定的�
   assert.deepEqual(state.reads.map(([, offset]) => offset), [0, 1024, 2048, 3072, 4096, 5120, 6144, 7168]);
 });
 
+test('中文产物从节点取回并登记，报告预览和 HTTP 下载保留原文件名及内容', async (t) => {
+  const f = fixture(t);
+  const nodeDir = tempDir(t);
+  const client = createClient({
+    dataDir: nodeDir, origin: 'http://127.0.0.1:1', token: 'f'.repeat(64),
+    facts: { node_id: 'a1b2c3d4e5f60718', name: 'worker', platform: 'test', hostname: 'worker' },
+    log: () => {},
+  });
+  const channel = createNodeChannel({
+    nodes: {
+      send: async (_machine, command) => client.execute(JSON.parse(JSON.stringify({ ...command, id: 'artifact-test' }))),
+      connected: () => true,
+      lastSeen: () => null,
+      reportedExecutors: () => null,
+      askExecutors: async () => { throw new Error('取产物用不到执行器探针'); },
+    },
+  });
+  const state = fake({});
+  state.host = channel.for('h1');
+  const { run, runner } = runnerOn(f, state);
+  const dir = join(nodeDir, 'tasks', run.task_id, 'runs', run.id, 'artifacts');
+  mkdirSync(dir, { recursive: true });
+  const name = '初始化核对单.md';
+  const text = '# 初始化核对单\n\n库存已核对。\n';
+  writeFileSync(join(dir, name), text);
+  f.ledger.settleRun(run.id, 0, { status: 'done', summary: '核对完毕', artifacts: [{ kind: 'report', ref: `../artifacts/${name}` }] });
+  const { get, post } = await consoleApp(t, { f, runner: { fetchArtifacts: runner.fetchArtifacts, readReportFile: runner.readReportFile } });
+  const reportUrl = `/api/runs/${run.id}/report?ref=${encodeURIComponent(`../artifacts/${name}`)}`;
+  const before = await (await get(reportUrl)).json() as { source: string; name: string; text: string };
+  assert.deepEqual([before.source, before.name, before.text], ['node', name, text]);
+
+  const accepted = await post(`/api/tasks/${run.task_id}/accept`, { basis: '核对通过', without_review: true });
+  assert.equal(accepted.status, 200);
+  assert.deepEqual((await accepted.json() as { artifacts: unknown }).artifacts, { stored: [name], problem: null });
+  const registration = f.ledger.artifactsOfRun(run.id)?.registration;
+  assert.deepEqual(registration?.files, [
+    { name, bytes: Buffer.byteLength(text), sha256: sum(Buffer.from(text)) },
+  ]);
+  const after = await (await get(reportUrl)).json() as { source: string; name: string; text: string };
+  assert.deepEqual([after.source, after.name, after.text], ['registered', name, text]);
+
+  const downloadUrl = `/api/runs/${run.id}/artifact?name=${encodeURIComponent(name)}`;
+  const download = await get(downloadUrl);
+  assert.equal(download.status, 200);
+  assert.equal(download.headers.get('content-disposition'), `attachment; filename="_.md"; filename*=UTF-8''${encodeURIComponent(name)}`);
+  assert.equal(await download.text(), text);
+  assert.equal((await get(downloadUrl, {})).status, 401);
+  assert.equal((await get(`/api/runs/${run.id}/artifact?name=..%2F${encodeURIComponent(name)}`)).status, 400);
+  assert.equal((await get(`/api/runs/${run.id}/artifact?name=unregistered.md`)).status, 404);
+  writeFileSync(join(registrationDir(f.dir, run.id, registration!.id), name), text.replace('库存', '篡改'));
+  assert.equal((await get(downloadUrl)).status, 404);
+});
+
 test('产物：取回来的字节和机器上的哈希对不上，不留下它，并说清是哪一个', async (t) => {
   const f = fixture(t);
   const state = fake({ 'good.bundle': Buffer.from('good'), 'bad.bundle': Buffer.from('bad') }, { tamper: 'bad.bundle' });
@@ -192,7 +247,7 @@ test('产物：机器没算出哈希、名字指到目录之外或当不了文�
   assert.match((await failing.runner.fetchArtifacts(failing.run, into)).problem!, /算不出哈希/);
 
   // Every way a name can break the cross-OS UTF-8 rule, each refusing the whole listing and saying the rule.
-  for (const name of ['../outside.bin', `${'x'.repeat(252)}.bin`, `${'中'.repeat(86)}.md`, 'bad:name.txt', 'bad*name.txt', 'a<b.txt', 'a#frag.md', '.hidden', ' leading.txt', 'trailing ', 'trailing.', 'NUL', 'nul.bundle', 'Com1.txt', 'LPT9']) {
+  for (const name of ['..', '../outside.bin', 'sub\\报告.md', '报告..md', `${'x'.repeat(252)}.bin`, `${'中'.repeat(85)}.md`, 'bad:name.txt', 'bad*name.txt', 'a<b.txt', 'a#frag.md', 'bad\u0085name.txt', '.hidden', ' leading.txt', 'trailing ', 'trailing.', 'NUL', 'nul.bundle', 'Com1.txt', 'COM¹.md', 'LPT9', 'PRN .md']) {
     await refused([{ name: 'a.bin', ...a }, { name, ...a }], new RegExp(`文件名不能用：${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}。${ARTIFACT_NAME_RULE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
   }
   await refused([{ name: 'a.bin', ...a }, { name: 'a.bin', ...a }], /产物清单损坏：a\.bin 列了两次/);
@@ -201,11 +256,12 @@ test('产物：机器没算出哈希、名字指到目录之外或当不了文�
 });
 
 test('产物名：支持中英文与常见符号、禁止路径/非法字符/首尾空白/尾点/设备名、不超过 255 UTF-8 字节', () => {
-  for (const name of ['a', 'tycho-1.2.0.tar.gz', 'my_work.bundle', 'my work.bundle', 'a+b.bundle', '_x.bin', '初始化核对单.md', '报告.txt', 'Q4 报告 (终版).md', 'A1-b.c', 'console.log', 'nulls.txt', 'com10', 'x'.repeat(255)]) {
+  for (const name of ['a', 'tycho-1.2.0.tar.gz', 'my_work.bundle', 'my work.bundle', 'a+b.bundle', '_x.bin', '初始化核对单.md', '报告.txt', 'Q4 报告 (终版).md', 'Résumé-٣_𠀋.md', 'A1-b.c', 'console.log', 'nulls.txt', 'com10', 'x'.repeat(255), `${'中'.repeat(84)}.md`]) {
     assert.equal(artifactNameIsUsable(name), true, name);
   }
   assert.equal(artifactNameIsUsable('x'.repeat(256)), false);
   assert.equal(artifactNameIsUsable(`${'中'.repeat(86)}.md`), false);
+  assert.equal(artifactNameIsUsable('broken\uD800.md'), false);
 });
 
 // The failure this guards: a machine that answered — only that its listing is damaged —

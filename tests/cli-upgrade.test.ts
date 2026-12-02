@@ -21,6 +21,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { UPGRADE_TASK, upgradeArgs, upgradeRunning, upgradeStarter, upgradeTaskXml } from '../cli/upgrade.ts';
 import { processStart } from '../service/lock.ts';
+import { TASK_RELEASE_ENV } from '../service/releases.ts';
 import type { Stage } from './cli-helpers.ts';
 import { stage, tempDir } from './cli-helpers.ts';
 
@@ -30,6 +31,7 @@ const PLAN = {
   version: '1.2.0',
   sha256: 'a'.repeat(64),
   dataDir: '/home/owner/.tycho/host',
+  taskRelease: { run_id: 'run-1', attempt_id: 'attempt-1' },
 };
 
 const said = (s: Stage): string => s.out.join('\n');
@@ -53,9 +55,11 @@ test('Linux：升级命令进自己的临时单元，脱离服务的 cgroup', as
   const ran = s.calls.find(({ file }) => file === 'systemd-run')!;
   assert.deepEqual(ran.args, [
     '--user', '--collect', `--unit=${UPGRADE_TASK}`, '--description=tycho: 上线新版本',
+    '--setenv=TYCHO_DATA', `--setenv=${TASK_RELEASE_ENV}`,
     PLAN.launcher, ...upgradeArgs(PLAN),
   ]);
   assert.equal(ran.env.TYCHO_DATA, PLAN.dataDir);
+  assert.equal(ran.env[TASK_RELEASE_ENV], JSON.stringify(PLAN.taskRelease));
   assert.deepEqual(s.launched, [], 'systemd 起得来就不用自己 spawn');
   assert.match(said(s), /已用 systemd 的临时单元 tycho-upgrade 启动升级命令，它不在服务的 cgroup 里/);
 });
@@ -66,6 +70,7 @@ test('Linux：systemd-run 用不了就退回独立会话，并说清这个服务
   assert.equal(start(PLAN), null);
   assert.deepEqual(s.launched.map(({ file, args }) => [file, args]), [[PLAN.launcher, upgradeArgs(PLAN)]]);
   assert.equal(s.launched[0]!.env.TYCHO_DATA, PLAN.dataDir);
+  assert.equal(s.launched[0]!.env[TASK_RELEASE_ENV], JSON.stringify(PLAN.taskRelease));
   assert.match(said(s), /用 systemd-run 起升级命令没成功（Failed to connect to bus/);
   assert.match(said(s), /systemd 停它时可能把这个进程一起停掉/);
 });
@@ -102,6 +107,7 @@ test('计划任务的 XML：没有触发器、跑的是确认过的那个包、�
   const script = Buffer.from(encoded, 'base64').toString('utf16le');
   assert.ok(script.includes(`'${PLAN.launcher}' 'update' '--from' '${PLAN.packageFile}' '--expect-version' '1.2.0'`), script);
   assert.ok(script.includes(`$env:TYCHO_DATA='${PLAN.dataDir}'`), script);
+  assert.ok(script.includes(`$env:${TASK_RELEASE_ENV}='${JSON.stringify(PLAN.taskRelease)}'`), script);
 });
 
 // The program a task's action names, and the command line it hands it: the console host

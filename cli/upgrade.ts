@@ -20,6 +20,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { holderAlive, readHolder } from '../service/lock.ts';
+import { TASK_RELEASE_ENV, type TaskReleaseAttempt } from '../service/releases.ts';
 import { conhostPath, encodedCommandLine, psQuote, windowsAction, xmlText } from './autostart.ts';
 import { layoutOf } from './paths.ts';
 import type { System } from './system.ts';
@@ -39,6 +40,7 @@ interface UpgradePlan {
   // The data directory the release acts on: the network the manager starts it in carries
   // no environment.
   dataDir: string;
+  taskRelease?: TaskReleaseAttempt;
   // Explicitly confirmed by the owner in Console after a pre-upgrade ledger backup: permits
   // automatic switch even when the target release advances SCHEMA_VERSION forward.
   allowLedgerMigration?: boolean;
@@ -64,10 +66,13 @@ export function upgradeRunning(prefix: string): boolean {
   return holder !== undefined && holderAlive(holder);
 }
 
+const taskRelease = (plan: UpgradePlan): string => plan.taskRelease ? JSON.stringify(plan.taskRelease) : '';
+
 // The default. `log` is told which way was taken and why a way was passed over.
 export function upgradeStarter(system: System, log: (line: string) => void): UpgradeStarter {
+  const env = (plan: UpgradePlan): Record<string, string> => ({ TYCHO_DATA: plan.dataDir, [TASK_RELEASE_ENV]: taskRelease(plan) });
   const detach = (plan: UpgradePlan): string | null =>
-    system.launch(plan.launcher, upgradeArgs(plan), { env: { TYCHO_DATA: plan.dataDir } });
+    system.launch(plan.launcher, upgradeArgs(plan), { env: env(plan) });
 
   if (system.platform === 'linux') {
     return (plan) => {
@@ -75,8 +80,9 @@ export function upgradeStarter(system: System, log: (line: string) => void): Upg
       // a failed attempt leaves nothing behind for the next one to collide with.
       const ran = system.exec('systemd-run', [
         '--user', '--collect', `--unit=${UPGRADE_TASK}`, '--description=tycho: 上线新版本',
+        '--setenv=TYCHO_DATA', `--setenv=${TASK_RELEASE_ENV}`,
         plan.launcher, ...upgradeArgs(plan),
-      ], { env: { TYCHO_DATA: plan.dataDir } });
+      ], { env: env(plan) });
       if (ran.code === 0) {
         log(`已用 systemd 的临时单元 ${UPGRADE_TASK} 启动升级命令，它不在服务的 cgroup 里`);
         return null;
@@ -131,11 +137,10 @@ interface UpgradeTaskInput {
 }
 
 // An on-demand task: no trigger, so nothing ever starts it but the `/Run` that follows.
-// The action is PowerShell through the console host, which sets the one variable the CLI
-// reads and leaves no console window on the owner's screen; the words go as data no shell
-// on the way reads.
+// PowerShell through the console host passes the data directory and attempt to the CLI
+// without leaving a console window on the owner's screen.
 export function upgradeTaskXml({ plan, user, powershell, conhost }: UpgradeTaskInput): string {
-  const script = `$env:TYCHO_DATA=${psQuote(plan.dataDir)}; & ${psQuote(plan.launcher)} ${upgradeArgs(plan).map(psQuote).join(' ')}`;
+  const script = `$env:TYCHO_DATA=${psQuote(plan.dataDir)}; $env:${TASK_RELEASE_ENV}=${psQuote(taskRelease(plan))}; & ${psQuote(plan.launcher)} ${upgradeArgs(plan).map(psQuote).join(' ')}`;
   const action = windowsAction({ conhost, powershell, args: encodedCommandLine(script) });
   return [
     '<?xml version="1.0" encoding="UTF-16"?>',

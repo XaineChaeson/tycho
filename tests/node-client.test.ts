@@ -447,6 +447,7 @@ test('取这一轮的快照：按名字写下每个文件，代码来源也在�
             { path: 'brief.md', text: '# 这一轮\n' },
             { path: 'source.json', text: '{"kind":"repo","url":"https://example.test/a.git"}\n' },
             { path: 'access.json', text: '{"permission":"read"}\n' },
+            { path: 'review-files/files/初始化核对单.md', text: '# 初始化核对单\n' },
           ],
         }), { status: 200 });
       }
@@ -455,7 +456,8 @@ test('取这一轮的快照：按名字写下每个文件，代码来源也在�
   });
   const box = boxOf(dataDir, relative);
   const written = await client.execute({ id: 'c1', kind: 'prepare', run_dir: relative }) as { path: string }[];
-  assert.deepEqual(written.map(({ path }) => path).sort(), ['access.json', 'brief.md', 'source.json']);
+  assert.deepEqual(written.map(({ path }) => path).sort(), ['access.json', 'brief.md', 'review-files/files/初始化核对单.md', 'source.json']);
+  assert.equal(readFileSync(join(box.runDir, 'snapshot', 'review-files', 'files', '初始化核对单.md'), 'utf8'), '# 初始化核对单\n');
   assert.equal(readFileSync(join(box.runDir, 'snapshot', 'source.json'), 'utf8'), '{"kind":"repo","url":"https://example.test/a.git"}\n');
   assert.deepEqual(asked.filter((url) => !url.endsWith('/snapshot')), [], '除了快照没有再取别的');
 });

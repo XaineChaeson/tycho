@@ -384,6 +384,7 @@ export interface ReleasePackage {
 }
 
 export interface ReleaseResult {
+  task_release?: { run_id: string; attempt_id: string };
   at: string;
   from: string | null;
   to: string;
@@ -480,7 +481,8 @@ export type HostUpdateApplyResult =
 // What the host holds of this Task's newest Run's artifacts, both halves: the registration
 // in use, and the last taking since it that failed. A failed re-taking leaves the earlier
 // registration in use.
-interface ReleaseFetch {
+export interface ReleaseFetch {
+  run_id: string;
   registered: { at: string; files: string[] } | null;
   failed: { at: string; problem: string } | null;
 }
@@ -499,6 +501,7 @@ export interface TaskReleases {
   // Asked for and not yet answered; `attempting` says whether its command is still at work.
   intent: ReleaseIntent | null;
   attempting: boolean;
+  host_busy?: boolean;
   fetch: ReleaseFetch | null;
   packages: ReleasePackage[];
   // Rounds the retention rule cleared. Absent from an older service.

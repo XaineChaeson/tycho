@@ -105,7 +105,7 @@ test('createSshBridgeBackend runs deterministic SSH scripts for probe, prepare, 
         }
         // 9. Artifacts listing
         if (script.includes('sha256sum')) {
-          return { code: 0, stdout: Buffer.from('report.md\tabcdef123456\t128\n'), stderr: Buffer.alloc(0) };
+          return { code: 0, stdout: Buffer.from(['初始化核对单.md', 'a'.repeat(64), '128', ''].join('\0')), stderr: Buffer.alloc(0) };
         }
         // 10. Drop run / drop task code
         return { code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
@@ -184,7 +184,7 @@ test('createSshBridgeBackend runs deterministic SSH scripts for probe, prepare, 
 
     // List artifacts
     const arts = await backend.artifacts(box);
-    assert.deepEqual(arts, [{ name: 'report.md', sha256: 'abcdef123456', bytes: 128 }]);
+    assert.deepEqual(arts, [{ name: '初始化核对单.md', sha256: 'a'.repeat(64), bytes: 128 }]);
 
     // Simulate worker finishing normally -> state() drains and seals capture synchronously before returning
     workerRunning = false;
