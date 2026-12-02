@@ -23,7 +23,7 @@ import { probeExecutors, shippedQuestions } from './executors.ts';
 import type { CommandAnswer, CommandRun } from './executors.ts';
 import { taskDirRelative } from './runbox.ts';
 import type { RunBox } from './runbox.ts';
-import { fetchTransportOf, type FetchTransport } from './source.ts';
+import { fetchTransportOf, githubCredentialArgs, redactedGitSaid, type FetchTransport } from './source.ts';
 import { GITHUB_ASKPASS_SCRIPT } from '../shared/github-askpass.ts';
 
 const DEFAULT_SSH_TIMEOUT_MS = 60_000;
@@ -247,10 +247,8 @@ const SAY_FUNCTION = [
 // What one repository round leaves behind on the remote machine about where its code stood
 // (node/source-head.ts writes the same record for a round that runs on this machine): the HEAD it
 // began from, the one it ended on, the branch, and — for a round that could push — the remote head
-// of that branch, asked with the transport rules the fetch used (no credential helper, no debug
-// switches, the helper gone with the process that needed it). A reason a read failed travels
-// base64, so that no shell ever has to quote it into a record.
-function remoteHeadFacts(runDir: string, fetch: FetchTransport, mayPush: boolean): string[] {
+// of that branch, using the same transport as the clone. A reason a read failed travels base64.
+function remoteHeadFacts(runDir: string, fetch: FetchTransport, mayPush: boolean, workerEnv: Record<string, string>): string[] {
   const lines = [
     '# Where this round\'s code stood, as this machine read it: the same record node/source-head.ts',
     '# writes for a round that runs here, in lines rather than JSON so that a shell can write it.',
@@ -263,6 +261,12 @@ function remoteHeadFacts(runDir: string, fetch: FetchTransport, mayPush: boolean
     '  __problem=""',
   ];
   if (mayPush) {
+    // The managed transport keeps the runner's askpass until its EXIT trap removes it.
+    const git = ['git', ...githubCredentialArgs(fetch)].join(' ');
+    const workerGitKeys = fetch.env === undefined
+      ? Object.keys(workerEnv).filter((key) => /^git_(askpass$|config|ssh)/i.test(key) && validateEnvKey(key))
+      : [];
+    const scrubGit = fetch.env === undefined ? 'git_trace*|git_curl_verbose' : 'git_trace*|git_curl_verbose|git_ssh*|git_config*';
     lines.push(
       '  case "$__branch" in',
       '    "") __problem=$(printf \'%s\' \'工作目录不在任何一条分支上（HEAD 是分离的），问不了远端分支头\' | base64 | tr -d "\\r\\n") ;;',
@@ -270,15 +274,16 @@ function remoteHeadFacts(runDir: string, fetch: FetchTransport, mayPush: boolean
       // A sub-environment of its own: by this point the Worker's environment has been exported into
       // this script, and its git switches are not this program's transport.
       '      __said=$(',
-      '        for __name in $(env | cut -d= -f1); do',
+      '        for __name in $(compgen -e); do',
       '          case "${__name,,}" in',
-      '            git_trace*|git_curl_verbose|git_ssh*|git_config*|git_askpass|gh_token|github_token|tycho_github_token) unset "$__name" ;;',
+      `            ${scrubGit}) unset "$__name" ;;`,
       '          esac',
       '        done',
+      ...(workerGitKeys.length === 0 ? [] : [`        unset ${workerGitKeys.join(' ')}`]),
       '        export GIT_TRACE_REDACT=1',
-      `        git -C "$__cwd" -c credential.helper= -c credential.interactive=auto ls-remote -- ${shQuote(fetch.url)} "refs/heads/$__branch" 2>&1`,
+      `        ${git} -C "$__cwd" ls-remote -- ${shQuote(fetch.url)} "refs/heads/$__branch" 2>&1`,
       '      )',
-      '      case "$?" in 0) ;; *) __problem=$(printf \'%s\' \'没能问远端（见 repo.log）：机器上可能没有这个仓库的访问权限\' | base64 | tr -d "\\r\\n") ;; esac',
+      '      case "$?" in 0) ;; *) __problem=$(printf \'%s\' \'没能问远端：机器上可能没有这个仓库的访问权限\' | base64 | tr -d "\\r\\n") ;; esac',
       '      if [ -z "$__problem" ]; then',
       '        __remote=$(printf \'%s\\n\' "$__said" | awk -F\'\\t\' -v b="refs/heads/$__branch" \'$2==b {print $1}\' | head -n 1)',
       '        case "$__remote" in',
@@ -726,9 +731,9 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
           // failure cannot leave it behind. The token is in this script's environment (its stdin,
           // never a file of that machine); the helper holds no part of it.
           cwdPrep.push('umask 077');
+          cwdPrep.push(`trap ${shQuote(`rm -f -- ${shQuote(fetchAskpass)}`)} EXIT`);
           cwdPrep.push(`printf '%s' ${shQuote(Buffer.from(GITHUB_ASKPASS_SCRIPT, 'utf8').toString('base64'))} | base64 -d > ${shQuote(fetchAskpass)}`);
           cwdPrep.push(`chmod 700 ${shQuote(fetchAskpass)}`);
-          cwdPrep.push(`trap "rm -f ${shQuote(fetchAskpass)}" EXIT`);
           cwdPrep.push(`export GIT_ASKPASS=${shQuote(fetchAskpass)} TYCHO_GITHUB_TOKEN=${shQuote(token!)}`);
           cwdPrep.push(`unset ${GIT_DEBUG_UNSET.join(' ')}`);
           cwdPrep.push('export GIT_TRACE_REDACT=1');
@@ -736,7 +741,7 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
         // `-c credential.helper=` on the one command that carries the token: the machine's own
         // helpers — a system or global one, or a manager that keeps what it is given — are neither
         // asked for it nor able to store it.
-        const credentialOff = tokenFetch ? '-c credential.helper= -c credential.interactive=auto ' : '';
+        const credentialOff = githubCredentialArgs(fetch).map((arg) => `${arg} `).join('');
         if (readOnly) {
           cwdPrep.push('rm -rf "$CWD"');
           // The network fetches and nothing else: even the default branch is checked out later, by
@@ -806,16 +811,16 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
           ? [
               '# A round that may write answers its own pushes with this helper: it holds no secret (the',
               '# token is in this process\'s environment), and this script\'s own EXIT trap takes it away.',
+              `trap ${shQuote(`rm -f -- ${shQuote(workerAskpass)}`)} EXIT`,
               `printf '%s' ${shQuote(Buffer.from(GITHUB_ASKPASS_SCRIPT, 'utf8').toString('base64'))} | base64 -d > ${shQuote(workerAskpass)}`,
               `chmod 700 ${shQuote(workerAskpass)}`,
-              `trap "rm -f ${shQuote(workerAskpass)}" EXIT`,
               `export GIT_ASKPASS=${shQuote(workerAskpass)}`,
             ]
           : []),
         'set +e',
         `${argv.map(shQuote).join(' ')} >>${shQuote(`${remoteRunDir}/stdout.ndjson`)} 2>>${shQuote(`${remoteRunDir}/stderr.log`)}`,
         'EC=$?',
-        ...(source?.kind === 'repo' && fetch !== null ? remoteHeadFacts(remoteRunDir, fetch, !readOnly) : []),
+        ...(source?.kind === 'repo' && fetch !== null ? remoteHeadFacts(remoteRunDir, fetch, !readOnly, workerEnvEntries) : []),
         `printf 'none\\n' > ${shQuote(`${remoteRunDir}/left.tmp`)} && mv ${shQuote(`${remoteRunDir}/left.tmp`)} ${shQuote(`${remoteRunDir}/left`)}`,
         `printf '%s\\n' "$EC" > ${shQuote(`${remoteRunDir}/exit.tmp`)} && mv ${shQuote(`${remoteRunDir}/exit.tmp`)} ${shQuote(`${remoteRunDir}/exit`)}`,
         'exit "$EC"',
@@ -838,6 +843,8 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
         // clone, below.
         'if [ -f "$HOME/.profile" ]; then . "$HOME/.profile" >/dev/null 2>&1 || true; fi',
         'if [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc" >/dev/null 2>&1 || true; fi',
+        // The profile can enable tracing. Disable it before exporting credentials.
+        'set +x +v',
         ...launchEnvExports,
         ...cwdPrep,
         // The clone and the checkout are done: what the Worker is given is exported now, so that
@@ -862,11 +869,13 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
         '',
       ].join('\n');
       let res: SshExecResult;
+      const secrets = [ctx.credential, token, ctx.knowledgeToken].filter((secret): secret is string => typeof secret === 'string');
       try {
         res = await transport.exec(launchScript, { timeoutMs: GIT_PREP_TIMEOUT_MS });
       } catch (error) {
-        await capture?.finish(null, `远端启动失败：${(error as Error).message}`);
-        return { code: 2, confirmed: false, pid: null, started_at: null, error: (error as Error).message };
+        const said = redactedGitSaid((error as Error).message, secrets);
+        await capture?.finish(null, `远端启动失败：${said}`);
+        return { code: 2, confirmed: false, pid: null, started_at: null, error: said };
       }
 
       const out = res.stdout.toString('utf8').trim();
@@ -875,13 +884,13 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
         return { code: 3, confirmed: false, pid: null, started_at: null };
       }
       if (out.startsWith('NOT_STARTED ')) {
-        const reason = out.slice('NOT_STARTED '.length).trim();
+        const reason = redactedGitSaid(out.slice('NOT_STARTED '.length).trim(), secrets);
         await capture?.finish(null, reason);
         return { code: 2, confirmed: false, pid: null, started_at: null, error: reason };
       }
       const match = /^STARTED (\d+)(?: (\S+))?$/.exec(out.split('\n').pop()?.trim() ?? '');
       if (res.code !== 0 || !match) {
-        const detail = res.stderr.toString('utf8').trim() || out || `exit ${res.code}`;
+        const detail = redactedGitSaid(res.stderr.toString('utf8').trim() || out || `exit ${res.code}`, secrets);
         await capture?.finish(null, `远端启动失败：${detail}`);
         return { code: 2, confirmed: false, pid: null, started_at: null, error: detail };
       }

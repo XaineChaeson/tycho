@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -9,6 +9,7 @@ import { createSshBridgeBackend, parseSshTarget, readRemoteSourceHead, shQuote, 
 import { boxOf } from '../node/runbox.ts';
 import { ARTIFACTS_PLACEHOLDER, MATERIALS_PLACEHOLDER } from '../shared/node-protocol.ts';
 import { git, scratchRepo } from './git-repo.ts';
+import { PROXY_ENV, serveGitHttp, serveGitTls } from './git-https-server.ts';
 import { posixBash, posixShell } from './posix-shell.ts';
 
 const TOKEN = 'ghp_bridge_managed_token_5b17';
@@ -31,8 +32,11 @@ function remoteAskpassScriptOf(launch: string): string {
 
 // A bridge over a transport that records what it was asked to run and answers as the remote machine
 // would for the two calls one start makes.
-function bridgeRig(t: TestContext) {
+function bridgeRig(t: TestContext, launchOnRemote?: (script: string, remoteDir: string) => SshExecResult) {
   const scripts: string[] = [];
+  const dataDir = mkdtempSync(join(tmpdir(), 'tycho-bridge-gh-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const remoteDir = launchOnRemote === undefined ? '~/.tycho-bridge' : join(dataDir, 'remote').replace(/\\/g, '/');
   const transport: SshTransport = {
     async exec(script: string): Promise<SshExecResult> {
       scripts.push(script);
@@ -40,19 +44,18 @@ function bridgeRig(t: TestContext) {
         return { code: 0, stdout: Buffer.from('/home/worker'), stderr: Buffer.alloc(0) };
       }
       if (script.includes('TYCHO_RUNNER_EOF')) {
-        return { code: 0, stdout: Buffer.from('STARTED 4242 2026-12-01T12:00:00Z\n'), stderr: Buffer.alloc(0) };
+        return launchOnRemote?.(script, remoteDir)
+          ?? { code: 0, stdout: Buffer.from('STARTED 4242 2026-12-01T12:00:00Z\n'), stderr: Buffer.alloc(0) };
       }
       return { code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
     },
   };
   const backend = createSshBridgeBackend({
     target: parseSshTarget('worker@gpu-01'),
-    remoteDir: '~/.tycho-bridge',
+    remoteDir,
     transport,
     tailIntervalMs: 25,
   });
-  const dataDir = mkdtempSync(join(tmpdir(), 'tycho-bridge-gh-'));
-  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   return {
     backend,
     dataDir,
@@ -65,9 +68,16 @@ function bridgeRig(t: TestContext) {
 // it delivered (if any).
 async function startBridged(
   t: TestContext,
-  options: { source: Record<string, unknown>; access?: 'read' | 'write'; githubToken?: string; panel?: Record<string, string> },
-): Promise<{ code: number; launch: string; runner: string }> {
-  const rig = bridgeRig(t);
+  options: {
+    source: Record<string, unknown>;
+    access?: 'read' | 'write';
+    githubToken?: string;
+    panel?: Record<string, string>;
+    launchOnRemote?: (script: string, remoteDir: string) => SshExecResult;
+  },
+): Promise<{ code: number; launch: string; runner: string; error: string | undefined; reasons: string[] }> {
+  const rig = bridgeRig(t, options.launchOnRemote);
+  const reasons: string[] = [];
   const box = boxOf(rig.dataDir, 'tasks/t9/runs/r9');
   mkdirSync(join(box.runDir, 'snapshot'), { recursive: true });
   writeFileSync(join(box.runDir, 'snapshot', 'brief.md'), '# 做点事\n');
@@ -93,11 +103,88 @@ async function startBridged(
     githubToken: options.githubToken,
     knowledgeToken: undefined,
     hostOrigin: 'https://host.example.com',
-    openCapture: async () => undefined,
+    openCapture: async () => options.launchOnRemote === undefined ? undefined : {
+      async finish(_outcome, reason) {
+        if (reason !== undefined) reasons.push(reason);
+        return undefined as never;
+      },
+      feed() { throw new Error('启动失败时不应采集输出'); },
+    },
   });
   const launch = rig.launch();
-  return { code: result.code, launch, runner: runnerScriptOf(launch) };
+  return { code: result.code, launch, runner: runnerScriptOf(launch), error: result.error, reasons };
 }
+
+// A machine whose start did not come up says so in its own words, and those words can carry what
+// this program handed it: a shell profile that turned tracing on prints every export, the credential
+// included. The launch script turns tracing off before it exports anything, and whatever the far
+// side does say passes through the redaction before it is reported or logged.
+test('桥接启动失败：脚本先关掉跟踪，远端回传的原话里绝不出现令牌', async (t) => {
+  const leaked = `+ export TYCHO_GITHUB_TOKEN='${TOKEN}'
++ export GIT_ASKPASS='/home/worker/.git-fetch-askpass.sh'
+fatal: 远端起不来`;
+  const { code, launch, error, reasons } = await startBridged(t, {
+    source: { kind: 'repo', url: 'git@github.com:acme/private-repo.git', binding_key: 's-gh' },
+    access: 'write',
+    githubToken: TOKEN,
+    launchOnRemote: () => ({ code: 1, stdout: Buffer.alloc(0), stderr: Buffer.from(leaked) }),
+  });
+  assert.equal(code, 2, '没能开工的一轮');
+  assert.equal(error?.includes(TOKEN), false, `回传的理由里没有令牌：${error ?? ''}`);
+  assert.match(error ?? '', /\[已隐去的凭据\]/, '而是明确说了那里被隐去了');
+  assert.equal(reasons.some((reason) => reason.includes(TOKEN)), false, '记下的理由里也没有令牌');
+  assert.equal(reasons.some((reason) => reason.includes('[已隐去的凭据]')), true);
+  // And the script itself stops tracing after the machine's profile and before anything is handed
+  // over, which also keeps it out of `SHELLOPTS` for the Worker's own runner.
+  const profile = launch.indexOf('.profile');
+  const off = launch.indexOf('set +x +v');
+  const firstExport = launch.indexOf('export TYCHO_GITHUB_TOKEN=');
+  assert.ok(profile > 0 && off > profile, 'profile 之后立刻关掉跟踪');
+  assert.ok(firstExport > off, '凭据导出之前就已经关掉了');
+});
+
+test('桥接启动失败：真实执行开启 shell 跟踪的 profile，失败日志仍然脱敏', async (t) => {
+  const bash = posixBash();
+  if (bash === null) return t.skip('没有可用的 bash');
+  const { code, error, reasons } = await startBridged(t, {
+    source: { kind: 'repo', url: 'git@github.com:acme/private-repo.git' },
+    access: 'write',
+    githubToken: TOKEN,
+    launchOnRemote(script, remoteDir) {
+      const home = dirname(remoteDir).replace(/\\/g, '/');
+      writeFileSync(join(home, '.profile'), [
+        'set -xv',
+        'git() {',
+        '  printf "%s\n" "fatal: simulated clone failure for $TYCHO_GITHUB_TOKEN" "Authorization: Basic $TYCHO_GITHUB_TOKEN" >&2',
+        '  return 1',
+        '}',
+        '',
+      ].join('\n'));
+      const launchFile = join(home, 'launch.sh');
+      writeFileSync(launchFile, `HOME=${shQuote(home)}\n${script}`);
+      const run = spawnSync(bash, [launchFile], {
+        env: { ...process.env, HOME: home, PATH: [dirname(bash), process.env.PATH ?? ''].join(delimiter) },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        timeout: 30_000,
+      });
+      assert.ifError(run.error);
+      assert.equal(run.status, 2, run.stderr.toString());
+      assert.match(run.stderr.toString(), /\+ set \+x \+v/);
+      assert.equal(run.stderr.includes(TOKEN), false, 'shell 跟踪没有打印出令牌');
+      const runDir = join(remoteDir, 'tasks/t9/runs/r9');
+      const log = readFileSync(join(runDir, 'repo.log'), 'utf8');
+      assert.match(log, /simulated clone failure for \[已隐去的凭据\]/);
+      assert.equal(log.includes(TOKEN), false);
+      assert.equal(log.includes('Authorization:'), false);
+      assert.equal(existsSync(join(runDir, '.git-fetch-askpass.sh')), false);
+      return { code: run.status, stdout: run.stdout, stderr: run.stderr };
+    },
+  });
+  assert.equal(code, 2);
+  assert.match(error ?? '', /远端克隆仓库失败/);
+  assert.deepEqual(reasons, [error]);
+});
 
 test('parseSshTarget parses valid targets and rejects option injection or bad syntax', () => {
   assert.deepEqual(parseSshTarget('alice@10.0.0.5'), { destination: 'alice@10.0.0.5', display: 'alice@10.0.0.5' });
@@ -328,7 +415,7 @@ test('桥接可写轮：托管 Token 走无密钥 HTTPS + 远端一次性 askpas
   // The fetch's helper is written on the remote machine, holds no secret, and this script's own
   // EXIT trap takes it away whether the fetch worked or not.
   assert.match(launch, new RegExp(`chmod 700 '${re(FETCH_ASKPASS)}'`));
-  assert.match(launch, new RegExp(`trap "rm -f '${re(FETCH_ASKPASS)}'" EXIT`));
+  assert.ok(launch.includes(`trap ${shQuote(`rm -f -- ${shQuote(FETCH_ASKPASS)}`)} EXIT`));
   assert.match(launch, new RegExp(`export GIT_ASKPASS='${re(FETCH_ASKPASS)}' TYCHO_GITHUB_TOKEN='${TOKEN}'`));
   assert.match(launch, /unset GIT_TRACE GIT_TRACE_PACKET GIT_TRACE_CURL GIT_TRACE2\b/);
   assert.match(launch, /export GIT_TRACE_REDACT=1/);
@@ -343,7 +430,7 @@ test('桥接可写轮：托管 Token 走无密钥 HTTPS + 远端一次性 askpas
     assert.match(launch, new RegExp(`export ${key}=`), `${key} 照旧给桥接的 Worker`);
   }
   assert.match(runner, new RegExp(`base64 -d > '${re(WORKER_ASKPASS)}'`));
-  assert.match(runner, new RegExp(`trap "rm -f '${re(WORKER_ASKPASS)}'" EXIT`));
+  assert.ok(runner.includes(`trap ${shQuote(`rm -f -- ${shQuote(WORKER_ASKPASS)}`)} EXIT`));
   assert.match(runner, new RegExp(`export GIT_ASKPASS='${re(WORKER_ASKPASS)}'`));
 
   // What the runner is written with holds no credential at all: it is a file of that machine, and
@@ -371,7 +458,7 @@ test('桥接只读轮：联网只取代码，签出与 Worker 都拿不到那四
   // The fetch's helper is destroyed here and now — the Worker is started before this script exits,
   // so its EXIT trap would be too late for that — and the trap is there for every other way out.
   assert.match(launch, new RegExp(`rm -f '${re(FETCH_ASKPASS)}'`));
-  assert.match(launch, new RegExp(`trap "rm -f '${re(FETCH_ASKPASS)}'" EXIT`));
+  assert.ok(launch.includes(`trap ${shQuote(`rm -f -- ${shQuote(FETCH_ASKPASS)}`)} EXIT`));
   assert.ok(launch.indexOf(`rm -f '${FETCH_ASKPASS}'`) < launch.indexOf('TYCHO_RUNNER_EOF'), 'askpass 在起 Worker 之前就销毁');
 
   // No helper for the Worker, no credential exported for it, and the runner strips what the
@@ -444,7 +531,16 @@ test('桥接：不是 github.com 本身（换个主机名或端口）的地址�
 // is the record the runner leaves about the code, if it wrote one.
 async function runBridgedWorker(
   t: TestContext,
-  options: { access: 'read' | 'write'; githubToken: string; source?: Record<string, unknown>; panel?: Record<string, string> },
+  options: {
+    access: 'read' | 'write';
+    githubToken?: string;
+    source?: Record<string, unknown>;
+    panel?: Record<string, string>;
+    // Configuration of the repository the round works on, the way a machine's own repository has
+    // its own: the round-end read runs with `git -C` of that repository.
+    repoConfig?: Record<string, string>;
+    machineEnv?: Record<string, string>;
+  },
 ): Promise<{ worker: Record<string, string>; facts: string; runDir: string } | null> {
   const shell = posixBash();
   if (shell === null) return null;
@@ -487,29 +583,47 @@ async function runBridgedWorker(
   for (const gitArgs of [['init', '-q', '.'], ['symbolic-ref', 'HEAD', 'refs/heads/main'], ['-c', 'user.email=w@e.test', '-c', 'user.name=w', 'commit', '-q', '--allow-empty', '-m', 'one']]) {
     assert.equal(spawnSync('git', ['-C', cwd, ...gitArgs], { stdio: 'ignore', windowsHide: true, timeout: 60_000 }).status, 0, `git ${gitArgs.join(' ')}`);
   }
+  for (const [key, value] of Object.entries(options.repoConfig ?? {})) {
+    assert.equal(spawnSync('git', ['-C', cwd, 'config', key, value], { stdio: 'ignore', windowsHide: true, timeout: 60_000 }).status, 0, `git config ${key}`);
+  }
   const runnerPath = join(root, 'runner.sh');
   writeFileSync(runnerPath, runnerScriptOf(launch));
   // Shell scripts here need the shell's own directory on PATH for `env`, `base64`, `head` and the
   // rest — git's bundle of them lives beside the shell it ships.
   const path = [dirname(shell), process.env.PATH ?? ''].join(delimiter);
-  const run = spawnSync(shell, [runnerPath], {
-    stdio: 'ignore',
-    windowsHide: true,
-    timeout: 120_000,
-    env: {
-      ...process.env,
-      PATH: path,
-      TYCHO_BRIDGE_CWD: cwd,
-      ...(options.panel ?? {}),
-      // What the launch script would have exported for the Worker, and what the machine's profile
-      // and the host's panel put there first.
-      GH_TOKEN: 'profile-gh',
-      Gh_Token: 'profile-mixed-gh',
-      GITHUB_TOKEN: 'panel-github',
-      Tycho_GitHub_Token: 'panel-mixed-tycho',
-      TYCHO_GITHUB_TOKEN: options.githubToken,
-      GIT_ASKPASS: `${remoteRunDir}/.git-fetch-askpass.sh`,
-    },
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: path,
+    TYCHO_BRIDGE_CWD: cwd,
+    ...(options.machineEnv ?? {}),
+    ...(options.panel ?? {}),
+    // What the launch script would have exported for the Worker, and what the machine's profile
+    // and the host's panel put there first.
+    GH_TOKEN: 'profile-gh',
+    Gh_Token: 'profile-mixed-gh',
+    GITHUB_TOKEN: 'panel-github',
+    Tycho_GitHub_Token: 'panel-mixed-tycho',
+    // The round's own credential, when it has one: what the launch script exports for the Worker,
+    // which is also what the round-end read is given.
+    ...(options.githubToken === undefined || options.githubToken === ''
+      ? {}
+      : { TYCHO_GITHUB_TOKEN: options.githubToken, GIT_ASKPASS: `${remoteRunDir}/${WORKER_ASKPASS}` }),
+  };
+  // Use only the proxy configured by the test.
+  for (const name of PROXY_ENV) delete env[name];
+  // Run without blocking: a test that serves the round's read from this process has to be able to
+  // answer it while the runner is up.
+  const run = await new Promise<{ status: number | null }>((resolve) => {
+    const child = spawn(shell, [runnerPath], { stdio: 'ignore', windowsHide: true, env });
+    const stop = setTimeout(() => child.kill(), 120_000);
+    child.once('exit', (code) => {
+      clearTimeout(stop);
+      resolve({ status: code });
+    });
+    child.once('error', () => {
+      clearTimeout(stop);
+      resolve({ status: null });
+    });
   });
   // A shell that died on its way in never ran the script at all (the exit code is Windows'
   // access violation, which no shell script produces by itself — the same MSYS fork failure this
@@ -551,7 +665,25 @@ test('桥接只读轮：真正跑起来的 Worker 环境里四个名字（任何
 });
 
 test('桥接可写轮：真正跑起来的 Worker 拿到四个名字，它自己的 askpass 用完即删，记录里报了远端分支头', async (t) => {
-  const run = await measured(t, { access: 'write', githubToken: TOKEN });
+  const served = await serveGitTls(t, { user: 'x-access-token', token: TOKEN });
+  if (served === null) return t.skip('没有可用的 openssl');
+  const run = await measured(t, {
+    access: 'write',
+    githubToken: TOKEN,
+    repoConfig: {
+      'http.proxy': served.proxy,
+      'http.sslVerify': 'false',
+      'credential.interactive': 'never',
+    },
+    panel: {
+      GIT_TRACE: '1',
+      GIT_CURL_VERBOSE: '1',
+      GIT_SSH_COMMAND: 'ssh -i /nowhere',
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'http.proxy',
+      GIT_CONFIG_VALUE_0: 'http://127.0.0.1:1',
+    },
+  });
   if (run === null) return;
   const { worker, facts, runDir } = run;
   assert.equal(worker.GH_TOKEN, 'profile-gh', '可写轮照旧继承，不剥');
@@ -560,15 +692,13 @@ test('桥接可写轮：真正跑起来的 Worker 拿到四个名字，它自己
   assert.ok(askpass.endsWith('/git-askpass.sh'), `Worker 的 GIT_ASKPASS 指向这一轮的 helper：${askpass}`);
   // The helper is the runner's own, and the runner's EXIT trap took it away when the Worker ended.
   assert.equal(existsSync(askpass), false, 'helper 用完即删');
-  // The record the runner left: where the code began and ended, and the branch it stands on. The
-  // remote read has nowhere to go here (the address is github.com's, and this test has no network),
-  // so it says it could not be read — which is also the shape a review reads.
+  assert.ok(served.authed() > 0, '轮末核对实际完成了 HTTPS 认证');
   assert.match(facts, /^kind\trepo$/m);
   assert.match(facts, /^start\t[0-9a-f]{40}$/m);
   assert.match(facts, /^head\t[0-9a-f]{40}$/m);
   assert.match(facts, /^branch\tmain$/m);
-  assert.match(facts, /^remote_head\t$/m);
-  assert.notEqual(facts.split('\n').find((line) => line.startsWith('problem\t')), 'problem\t', 'why it could not be read is said');
+  assert.equal(readRemoteSourceHead(facts)?.remote_head, served.head);
+  assert.match(facts, /^problem\t$/m);
   assert.equal(readFileSync(join(runDir, 'exit'), 'utf8').trim(), '0');
 });
 
@@ -609,6 +739,32 @@ test('桥接轮末的 ls-remote 在自己的干净环境里跑：Worker 的 git 
   assert.match(facts, /^remote_head\t[0-9a-f]{40}$/m);
   assert.match(facts, /^problem\t$/m);
   assert.equal(facts.split('\n').find((line) => line.startsWith('remote_head\t'))?.slice('remote_head\t'.length), head, '读到的是这个仓库那条分支的头');
+});
+
+// With no managed token for this round, the read is the machine's own: the address the owner gave
+// it, and whatever authentication that machine has for it — the credential helper of the repository
+// itself here, which the read must not clear away.
+test('桥接没有托管令牌：轮末读保持机器原有的认证路径，凭据助手照旧被问到', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-bridge-machine-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const used = join(dir, 'helper-was-asked');
+  const served = await serveGitHttp(t, { user: 'x-access-token', token: TOKEN });
+  // The machine's own helper is selected by its login environment.
+  const helper = `!f() { printf 'username=x-access-token\\npassword=${TOKEN}\\n'; printf 'used\\n' >> ${shQuote(used.replace(/\\/g, '/'))}; }; f`;
+  const config = join(dir, 'machine.gitconfig');
+  assert.equal(git(['config', '--file', config, 'credential.helper', helper]).code, 0);
+  const run = await measured(t, {
+    access: 'write',
+    source: { kind: 'repo', url: served.url, binding_key: 's-machine' },
+    machineEnv: { GIT_CONFIG_GLOBAL: config },
+  });
+  if (run === null) return;
+  const { facts } = run;
+  assert.equal(existsSync(used), true, '机器的凭据助手被叫到了（它没被清掉）');
+  assert.ok(served.authed() > 0, '这次读确实过了一次需要认证的服务');
+  assert.match(facts, /^problem\t$/m);
+  const remote = facts.split('\n').find((line) => line.startsWith('remote_head\t'))?.slice('remote_head\t'.length) ?? '';
+  assert.equal(remote, served.head, '读到的就是这个仓库那条分支的头');
 });
 
 // The record a remote machine writes, read back into the shape the rest of the program uses.

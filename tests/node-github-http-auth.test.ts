@@ -1,6 +1,5 @@
 // Guards what the host's managed GitHub token may touch while a round fetches over it
-// (docs/design/code-sources.md §2), against a real HTTPS git server that requires Basic auth and
-// answers at the address's own port.
+// (docs/design/code-sources.md §2), against a real HTTPS git server that requires Basic auth.
 //
 // What this file is here to catch:
 //   - the token being handed to a credential helper of the machine's: git consults
@@ -14,8 +13,8 @@
 //     machine serves over plain http is refused, and no credential is offered to it;
 //   - a token travelling in the address, into the round's records, or into git's own words.
 //
-// The address the fix produces (`https://github.com/<owner>/<repo>.git`) is used unchanged: git's
-// own `http.curloptResolve` sends `github.com:443` to this test's server, whose certificate is
+// The address the fix produces (`https://github.com/<owner>/<repo>.git`) is used unchanged. A
+// loopback proxy sends the connection to this test's server, whose certificate is
 // self-signed for that name (the test turns verification off, for itself only). The prompt git then
 // asks about is exactly `https://github.com`, which is what the round's own helper answers for — so
 // the thing that answers is the helper tycho made, not one of this test's. The machine's own
@@ -26,17 +25,15 @@ import './guard.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { createServer as createHttpServer, type Server } from 'node:http';
-import { createServer as createHttpsServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { readExit } from '../node/runbox.ts';
 import { readSourceHead } from '../node/source-head.ts';
-import { git, hasGit, scratchRepo } from './git-repo.ts';
+import { git, hasGit } from './git-repo.ts';
+import { PROXY_ENV, serveGitHttp, serveGitTls } from './git-https-server.ts';
 import { everyFile, machine, noGit, run, withSource } from './node-watch-fixture.ts';
-import { gitTool } from './posix-shell.ts';
 
 // A token-shaped secret with a distinctive name: every assertion below looks for it where it must
 // not be, and for it alone where it must be.
@@ -44,11 +41,6 @@ const TOKEN = 'ghp_http_managed_token_9c31';
 const WRONG = 'ghp_http_managed_token_wrong_7d52';
 const OWNER = 'acme';
 const NAME = 'private-repo';
-
-// The proxy this machine may have in its own environment: git honours `http_proxy`, and it has no
-// notion of a `no_proxy` list, so a test that speaks to a server of its own takes it out of the
-// child's environment rather than telling git to skip it.
-const PROXY_ENV = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'ALL_PROXY', 'all_proxy'];
 
 interface Served {
   // The address the source names: the SSH form the managed token has nothing to say to.
@@ -65,44 +57,13 @@ interface Served {
   authed: () => number;
 }
 
-// A self-signed certificate for `github.com`, made here: nothing is committed with this repository
-// and nothing trusts it anywhere but in this test.
-function certificateFor(t: TestContext): { key: string; cert: string } | null {
-  const binary = gitTool('openssl') ?? (spawnSync('openssl', ['version'], { stdio: 'ignore', windowsHide: true }).status === 0 ? 'openssl' : null);
-  if (binary === null) return null;
-  const dir = mkdtempSync(join(tmpdir(), 'tycho-gh-cert-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const key = join(dir, 'key.pem');
-  const cert = join(dir, 'cert.pem');
-  const out = join(dir, 'out.txt');
-  const err = join(dir, 'err.txt');
-  const said = spawnSync(
-    binary,
-    ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '2', '-subj', '/CN=github.com', '-addext', 'subjectAltName=DNS:github.com'],
-    { stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8', windowsHide: true, timeout: 120_000 },
-  );
-  if (said.status !== 0 || !existsSync(key) || !existsSync(cert)) {
-    void out;
-    void err;
-    return null;
-  }
-  return { key: readFileSync(key, 'utf8'), cert: readFileSync(cert, 'utf8') };
-}
-
 // A git repository served at `https://github.com/<owner>/<repo>.git` — the address the round
-// fetches — with Basic auth. Null when this machine cannot serve there (no certificate to make, or
-// port 443 is taken): the tests that need it skip and say why.
+// fetches — with Basic auth, plus the machine's own configuration the transport has to work on.
 async function serveGit(t: TestContext): Promise<Served | null> {
-  const material = certificateFor(t);
-  if (material === null) return null;
-  const root = mkdtempSync(join(tmpdir(), 'tycho-gh-tls-'));
-  const repoDir = join(root, 'serve', OWNER, `${NAME}.git`);
-  mkdirSync(repoDir, { recursive: true });
-  const upstream = scratchRepo(t);
-  const head = upstream.commit('second.txt', '第二个提交');
-  assert.equal(git(['clone', '--bare', '--quiet', upstream.dir, repoDir]).code, 0);
-  assert.equal(git(['-C', repoDir, 'update-server-info']).code, 0);
-
+  const served = await serveGitTls(t, { user: 'x-access-token', token: TOKEN });
+  if (served === null) return null;
+  const root = mkdtempSync(join(tmpdir(), 'tycho-gh-machine-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   const stored = join(root, 'helper-would-store-this');
   const systemConfig = join(root, 'system.gitconfig');
   // The machine's own configuration, and a machine like this is what the transport has to work on:
@@ -118,89 +79,30 @@ async function serveGit(t: TestContext): Promise<Served | null> {
     `[credential]\n\thelper = store --file=${stored.replace(/\\/g, '/')}\n\tinteractive = never\n`,
   );
 
-  const expected = `Basic ${Buffer.from(`x-access-token:${TOKEN}`).toString('base64')}`;
-  let authed = 0;
-  const handler = (request: import('node:http').IncomingMessage, response: import('node:http').ServerResponse): void => {
-    if (request.headers.authorization !== expected) {
-      response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="tycho-test"' });
-      response.end('no');
-      return;
-    }
-    authed += 1;
-    const url = new URL(request.url ?? '/', 'http://x');
-    const file = join(root, 'serve', ...url.pathname.split('/').filter(Boolean));
-    if (!file.startsWith(join(root, 'serve')) || !existsSync(file) || !statSync(file).isFile()) {
-      response.writeHead(404);
-      response.end('missing');
-      return;
-    }
-    response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(statSync(file).size) });
-    response.end(readFileSync(file));
-  };
-  const server: Server = createHttpsServer({ key: material.key, cert: material.cert }, handler);
-  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const listening = await new Promise<boolean>((resolve) => {
-    server.once('error', () => resolve(false));
-    server.listen(443, '127.0.0.1', () => resolve(true));
-  });
-  if (!listening) return null;
-
   return {
     url: `git@github.com:${OWNER}/${NAME}.git`,
-    head,
+    head: served.head,
     stored,
-    authed: () => authed,
+    authed: served.authed,
     config: {
       GIT_CONFIG_SYSTEM: systemConfig,
       GIT_CONFIG_COUNT: '1',
-      GIT_CONFIG_KEY_0: 'http.curloptResolve',
-      GIT_CONFIG_VALUE_0: 'github.com:443:127.0.0.1',
+      GIT_CONFIG_KEY_0: 'http.proxy',
+      GIT_CONFIG_VALUE_0: served.proxy,
     },
     env: { GIT_SSL_NO_VERIFY: '1' },
   };
 }
 
-// A server the round's helper is right to refuse: plain http, on a port of this test's own. What
-// the round does with it is what a fetch of an address that is not the token's endpoint does.
+// A server the round's helper is right to refuse: plain http, on a port of this test's own. What the
+// round does with it is what a fetch of an address that is not the token's endpoint does.
 async function servePlainHttp(t: TestContext): Promise<{ config: Record<string, string>; authed: () => number }> {
-  const root = mkdtempSync(join(tmpdir(), 'tycho-gh-plain-'));
-  const repoDir = join(root, 'serve', OWNER, `${NAME}.git`);
-  mkdirSync(repoDir, { recursive: true });
-  const upstream = scratchRepo(t);
-  upstream.commit('second.txt', '第二个提交');
-  assert.equal(git(['clone', '--bare', '--quiet', upstream.dir, repoDir]).code, 0);
-  assert.equal(git(['-C', repoDir, 'update-server-info']).code, 0);
-  let authed = 0;
-  const expected = `Basic ${Buffer.from(`x-access-token:${TOKEN}`).toString('base64')}`;
-  const server = createHttpServer((request, response) => {
-    // It asks for the credential, as a private repository would: what this test is about is that
-    // the round's helper does not answer a request that is not the endpoint the token is for.
-    if (request.headers.authorization !== expected) {
-      response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="tycho-test"' });
-      response.end('no');
-      return;
-    }
-    authed += 1;
-    const url = new URL(request.url ?? '/', 'http://x');
-    const file = join(root, 'serve', ...url.pathname.split('/').filter(Boolean));
-    if (!existsSync(file) || !statSync(file).isFile()) {
-      response.writeHead(404);
-      response.end('missing');
-      return;
-    }
-    response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(statSync(file).size) });
-    response.end(readFileSync(file));
-  });
-  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const port = (server.address() as { port: number }).port;
+  const served = await serveGitHttp(t, { user: 'x-access-token', token: TOKEN });
   return {
-    authed: () => authed,
+    authed: served.authed,
     config: {
       GIT_CONFIG_COUNT: '1',
-      GIT_CONFIG_KEY_0: `url.http://127.0.0.1:${port}/${OWNER}/${NAME}.git.insteadOf`,
+      GIT_CONFIG_KEY_0: `url.${served.url}.insteadOf`,
       GIT_CONFIG_VALUE_0: `https://github.com/${OWNER}/${NAME}.git`,
     },
   };
@@ -213,12 +115,12 @@ function outsideFile(t: TestContext, what: string): string {
 }
 
 const noGitHere = noGit === false ? false : noGit;
-const noTls = (served: Served | null): string | false => (served === null ? '这台机器不能在 443 上起测试用的 HTTPS 服务（端口被占，或没有可用的 openssl）' : false);
+const noTls = (served: Served | null): string | false => (served === null ? '没有可用的 openssl' : false);
 
 test('可写轮：凭一次性 askpass 在 github.com 的真实地址上取到私有仓库，机器的凭据助手一个都没被叫到', { skip: noGitHere }, async (t) => {
   const served = await serveGit(t);
   if (served === null) {
-    t.skip('这台机器不能在 443 上起测试用的 HTTPS 服务（端口被占，或没有可用的 openssl）');
+    t.skip('没有可用的 openssl');
     return;
   }
   const m = machine(t);
@@ -258,7 +160,7 @@ test('可写轮：凭一次性 askpass 在 github.com 的真实地址上取到�
 test('一轮结束时问远端分支头：同一条 HTTPS + askpass 的路，凭据助手同样没被叫到', { skip: noGitHere }, async (t) => {
   const served = await serveGit(t);
   if (served === null) {
-    t.skip('这台机器不能在 443 上起测试用的 HTTPS 服务（端口被占，或没有可用的 openssl）');
+    t.skip('没有可用的 openssl');
     return;
   }
   const m = machine(t);
@@ -293,7 +195,7 @@ test('一轮结束时问远端分支头：同一条 HTTPS + askpass 的路，凭
 test('进程环境带着 git 的调试开关：取代码照旧成功，repo.log 里没有令牌也没有未脱敏的认证头', { skip: noGitHere }, async (t) => {
   const served = await serveGit(t);
   if (served === null) {
-    t.skip('这台机器不能在 443 上起测试用的 HTTPS 服务（端口被占，或没有可用的 openssl）');
+    t.skip('没有可用的 openssl');
     return;
   }
   const m = machine(t);
@@ -333,7 +235,7 @@ test('进程环境带着 git 的调试开关：取代码照旧成功，repo.log 
 test('认证失败：这一轮没有开工，错误输出里没有令牌', { skip: noGitHere }, async (t) => {
   const served = await serveGit(t);
   if (served === null) {
-    t.skip('这台机器不能在 443 上起测试用的 HTTPS 服务（端口被占，或没有可用的 openssl）');
+    t.skip('没有可用的 openssl');
     return;
   }
   const m = machine(t);

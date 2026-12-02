@@ -69,7 +69,8 @@
 - **启动脚本的文本里没有凭据**：机器自己的 profile 由**启动脚本**（走 stdin、不是那台机器上的文件）source，Worker 的 runner 只继承、不再 source——所以 runner 那份 `.runner.*.sh` 里既没有令牌也没有任何凭据导出。
 - **主机下发的 `command.env` 不进取源阶段**：启动脚本自己只带 git 的那几个守卫（`GIT_TERMINAL_PROMPT`/`GCM_INTERACTIVE`/`SSH_ASKPASS_REQUIRE`/`TYCHO_RUN`）；`command.env`、凭据变量、材料、可写轮的 GitHub 变量都在**克隆与检出完成之后、起 Worker 之前**才 `export`，所以 Worker 自己的 `GIT_SSH_COMMAND`、git 配置影响不到这一轮的取源（那一段是 tycho 自己的传输与凭据）。
 - **只读轮的 runner 在执行 Worker 之前，把环境里四个名字（任何写法）清掉**：profile 或主机面板写进去的都算，用 bash 自己的名字展开（`${名字,,}`）和它导出的名字表（`compgen -e`）逐个比对后 `unset`——一个变量都不为这件事起进程（桥接的机器上一次几十个 fork 正是抖动之源）。
-- 远端 git 的输出也先在 shell 变量里接住、脱掉令牌与授权头再追加到 `repo.log`。一轮结束时 runner 用同一套传输规则（禁凭据助手、把交互提问放回默认、helper 已不在、无调试开关）问远端分支头，并且是在**自己的子环境**里问：那时 Worker 的环境已经导出，它的 `GIT_TRACE*`/`GIT_CURL_VERBOSE` 会把授权头写进日志，它的 `GIT_SSH_COMMAND`/`GIT_CONFIG_*` 会变成这一轮的传输（`url.<某处>.insteadOf` 甚至能把主人的令牌指到别的主机）。读到的 `source_head` 同一份记录（`kind`/`start`/`head`/`branch`/`remote_head`/`problem`，理由用 base64 传）写在那一轮目录里，客户端 `state` 时读回来上报。
+- 启动脚本加载 profile 后关闭 shell 跟踪，再导出凭据。git 取代码的输出先在 shell 变量里接住，脱掉令牌与授权头再追加到 `repo.log`。启动失败回传也先脱敏。
+- 一轮结束时 runner 在子环境里用取代码时的地址问远端分支头。托管 Token 走无密钥 HTTPS，用 runner 的 askpass，清空 Git 凭据助手并恢复默认提问行为。runner 退出时删除 askpass。其他来源沿用机器的认证路径。轮末查询不继承 Worker 指定的 Git 认证和传输配置，也关闭 Git 调试输出。客户端在 `state` 时回读 `source_head` 上报。
 
 ## 3. 总控
 - get_project 列出来源（含默认项）和按来源分组的“正在跑的活”；list_tasks / get_task 带每件活用的来源。这是总控安排并发要看的全部事实。
