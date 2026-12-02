@@ -403,10 +403,13 @@ export async function startService(options: ServiceOptions) {
     let weixin: Weixin | undefined;
     let weixinLoaded = false;
     let github: GitHubService | undefined;
+    let publishContractMessage: ((id: string) => void) | undefined;
+    let wakeDispatch: (reason: string) => void = () => {};
     let onOAuthLeaseAuthFailure: ((loginId: string, ref: string) => void) | undefined;
     const ledger = openLedger(join(dataDir, 'ledger.db'), {
       noticeTargets: () => (weixinLoaded && imPermissions('weixin').notify ? weixin?.noticeTargets() ?? [] : []),
       onOAuthLeaseAuthFailure: (loginId, ref) => onOAuthLeaseAuthFailure?.(loginId, ref),
+      onContractMessage: (id) => publishContractMessage?.(id),
       githubToken: () => github?.readToken() ?? null,
       ...(ownership ? { projectHome: ownership } : {}),
       recovery: { recovering: () => recovering },
@@ -709,7 +712,10 @@ export async function startService(options: ServiceOptions) {
       graceMs: () => settings.get('auth.ephemeralTokenGraceMs'),
       ...clock,
     });
-    nodes.onDisconnect(() => publishChanged());
+    nodes.onDisconnect(() => {
+      publishChanged();
+      wakeDispatch('node_disconnected');
+    });
     teardown.unshift(['吊销分管托管回合令牌', () => leadTurnAuth.revokeAll()]);
     const runner = createRunner({
       ledger, adapters, logins, machines, log, lostGraceMs, reviewFiles, ...clock,
@@ -770,6 +776,7 @@ export async function startService(options: ServiceOptions) {
     // started on, whatever the machine is called now (§7, §9).
     nodes.onReclaim((machineId, runs) => {
       runner.machineBack(machineId);
+      wakeDispatch('node_reconnected');
       for (const claimed of runs) {
         if (claimed.alive !== true) continue;
         // A machine may name a round this host never had (a Task deleted, a data directory
@@ -1063,7 +1070,16 @@ export async function startService(options: ServiceOptions) {
     // Whenever a machine connects or refreshes its executor probe, automatically sync centralized
     // accounts whose adapter relies on a machine-local CLI model catalog (e.g. Codex) if the
     // available model list changed or was never populated.
-    nodes.onExecutors((_machineId, report) => {
+    const placementReports = new Map<string, string>();
+    nodes.onExecutors((machineId, report) => {
+      const placement = JSON.stringify(report.executors.map((status) => [
+        status.executor, status.installed, status.logged_in, status.unusable ?? null,
+        status.read_only?.available, status.read_only?.layer, status.read_only?.checks_code, status.credential?.adopted,
+      ]));
+      if (placementReports.get(machineId) !== placement) {
+        placementReports.set(machineId, placement);
+        wakeDispatch('executor_probe');
+      }
       if (recovering) return;
       const reportedExecutors = new Set<string>();
       for (const status of report.executors) {
@@ -1570,6 +1586,19 @@ export async function startService(options: ServiceOptions) {
       log,
     });
     kickRouterAfterProposal = () => session.kick();
+    publishContractMessage = (id) => {
+      stream.publish('message', ledger.getMessage(id));
+      session.kick(id);
+    };
+    const stopContractReconcile = ledger.onLedgerActions((actions) => {
+      if (!actions.some((action) => /^(?:lead\.|task\.(?:accept|abandon|conclude|update|thread_update)|project\.(?:resume|unarchive))/.test(action))) return;
+      queueMicrotask(() => {
+        if (stopping() || recovering || ledger.dispatchConditions().degraded) return;
+        try { ledger.reconcileContractNotices(); }
+        catch (error) { log(`恢复契约通知失败：${String(error)}`); }
+      });
+    });
+    teardown.unshift(['移除交付契约监听', stopContractReconcile]);
     publishConfigChange = () => stream.publish('changed', {});
     const dispatcher = createDispatcher({
       ledger,
@@ -1615,9 +1644,10 @@ export async function startService(options: ServiceOptions) {
       ...(options.dispatchIntervalMs === undefined ? {} : { intervalMs: options.dispatchIntervalMs }),
       ...(options.watchIntervalMs === undefined ? {} : { watchIntervalMs: options.watchIntervalMs }),
     });
+    wakeDispatch = dispatcher.wake;
     kickAfterAuthRefresh = () => {
       stream.publish('changed', {});
-      void dispatcher.tick();
+      dispatcher.wake('authentication');
     };
 
     const channelStatus = () =>
@@ -1994,7 +2024,15 @@ export async function startService(options: ServiceOptions) {
       sideAsk: async (projectId, context, input) => runSideAsk(await routerLaunch(projectId), context, input),
       quota: quotaReads,
       machines,
-      nodes,
+      nodes: {
+        ...nodes,
+        poll(machineId, ...args) {
+          const before = outputReady(machineId);
+          const command = nodes.poll(machineId, ...args);
+          if (before !== outputReady(machineId)) dispatcher.wake('node_output_admission');
+          return command;
+        },
+      },
       nodeRelease: nodeReleases,
       nodeReleaseCheckMs: () => settings.get('node.releaseCheckMs'),
       // What a machine fetches when it is told to prepare a round, and the one token it
@@ -2180,6 +2218,7 @@ export async function startService(options: ServiceOptions) {
     };
     dueScan();
     recovering = false;
+    ledger.reconcileContractNotices();
     connectWecom();
     weixin.start();
     const WEIXIN_DIRECT_REPLY_KEY = /^(?:front:|assign:|weixin-(?:control|menu|selection|login|device-login|join|chat-disabled|unsupported|rejected)[:-])/;
@@ -2247,6 +2286,8 @@ export async function startService(options: ServiceOptions) {
       await inventory();
       if (stopping()) return;
       recovering = false;
+      ledger.reconcileContractNotices();
+      dispatcher.wake('recovery_completed');
       models.reschedule();
       void backups?.catchUp();
     }

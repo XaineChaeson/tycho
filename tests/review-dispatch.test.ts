@@ -400,8 +400,9 @@ test('with no other executor in the project, a review runs on its author\'s exec
   s.f.ledger.settleRun(sent.id, 0, PASS as never, SAME);
   const verdict = JSON.parse((await s.call('get_task', { task_id: reviewId })).text).task.verdict;
   assert.equal(verdict.same_executor, 'claude');
-  const accepted = await s.call('accept_task', { task_id: taskId, basis: '审阅通过' });
-  assert.equal(accepted.isError, false, accepted.text);
+  assert.equal(s.f.task(taskId).state, 'done');
+  const recorded = s.f.peek<{ detail_json: string }>("SELECT detail_json FROM change WHERE task_id = ? AND action = 'task.accept'", taskId);
+  assert.equal(JSON.parse(recorded[0]!.detail_json).same_executor, 'claude');
 });
 
 test('a review falls back only when other executors are genuinely unavailable, and waits when merely busy', async (t) => {
@@ -527,7 +528,7 @@ test('a review nobody can take, not even its author\'s executor, stops and says 
   assert.equal(s.f.task(taskId).state, 'done');
 });
 
-test('after a pass the Router accepts, and the record the review saw is the one kept', async (t) => {
+test('after a pass the Host accepts the registered product under the Router grant', async (t) => {
   const s = setUp(t);
   const { taskId, runId } = await implemented(s);
   const reviewId = await review(s, taskId);
@@ -535,8 +536,7 @@ test('after a pass the Router accepts, and the record the review saw is the one 
   const round = s.launched.at(-1)!.run;
   s.f.ledger.markRunRunning(round.id);
   s.f.ledger.settleRun(round.id, 0, PASS as never, SAME);
-  const accepted = await s.call('accept_task', { task_id: taskId, basis: '审阅通过' });
-  assert.equal(accepted.isError, false, accepted.text);
+  assert.equal(s.f.task(taskId).state, 'done');
   assert.deepEqual(s.fetched, [runId], '验收不再重取：审阅看的就是留下的这一份');
   const seen = JSON.parse((await s.call('get_task', { task_id: reviewId })).text).task;
   assert.deepEqual([seen.tier, seen.tier_source], ['decide', '跟着被审的那一轮'], '工具输出也认这个来源');
@@ -638,6 +638,7 @@ test('a round that comes in while the files are being taken over is refused, not
 
 test('a taking-over that fails keeps the record and the identity the last one registered', async (t) => {
   const s = setUp(t);
+  s.f.ledger.setProjectGrants(s.f.projectId, [], USER);
   const { taskId, runId } = await implemented(s);
   const first = await review(s, taskId);
   await s.dispatcher.tick();
@@ -654,7 +655,7 @@ test('a taking-over that fails keeps the record and the identity the last one re
   assert.deepEqual(s.f.ledger.currentProduct(taskId).files, bindingOf(s.f, first).files);
   // The pass still speaks for the product, and accepting does not ask the machine again.
   const asked = s.fetched.length;
-  assert.equal((await s.call('accept_task', { task_id: taskId, basis: '审阅通过' })).isError, false);
+  await s.acceptor.accept(taskId, '审阅通过', USER);
   assert.equal(s.fetched.length, asked);
 });
 

@@ -1632,7 +1632,8 @@ test('a round whose machine confirms its Worker never ran did not start: no star
   const ended = w.f.run(run.id);
   assert.deepEqual([ended.state, ended.exit_kind, ended.started_at], ['ended', 'failed', null], '机器说 Worker 没起来：启动记录撤掉');
   assert.equal((JSON.parse(ended.error_json ?? '{}') as { worker_not_started?: string }).worker_not_started, said);
-  assert.deepEqual([w.f.task(task.id).state, w.f.task(task.id).reason], ['held', said], '理由是原话，不是退出码');
+  assert.equal(w.f.task(task.id).state, 'held');
+  assert.equal(w.f.task(task.id).reason, `${said}。启动失败，同一算力池内没有可换用的合格登录`);
   assert.deepEqual(writersOf([ended]), [], '没起来的执行器没写过产物');
   const [input] = w.f.peek<{ state: string; run_id: string | null }>(`SELECT state, run_id FROM input WHERE task_id = ?`, task.id);
   assert.deepEqual([input?.state, input?.run_id], ['queued', null], '绑定的插话没送到，下一轮重新带上');

@@ -54,6 +54,7 @@ import { createKnowledge, DEFAULT_KNOWLEDGE_LIMITS, parseKnowledgeTask, type Cha
 import { exportKnowledgeJsonl, importKnowledgeJsonl } from './knowledge-portable.ts';
 import { createSkillSources } from './skill-sources.ts';
 import { createWiki } from './wiki.ts';
+import type { TaskContract } from '../shared/collaboration.ts';
 import { createCollaboration, type FrozenRefPayload } from './collaboration.ts';
 import { parseWikiCitation } from '../shared/wiki.ts';
 import { readProjectFileBytes } from './project-files.ts';
@@ -63,7 +64,7 @@ import { generatedSize, type HostVersionState } from './knowledge-brief.ts';
 import { DISPATCH_SLOTS_SETTING_KEY, deriveEffectiveTierSlots, effectiveRouteOfLogin, equivalentSlotKeys, mergeTierSlots, normalizeDispatchSlotsConfig, normalizeRouteKey, normalizeTierSlots, parseDispatchSlots, parseExecutorSlotKey, parseProjectDispatchConfig, slotForLogin, type DispatchSlotsConfig, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
 import { EXECUTOR_AUTO_UPDATE_SETTING_KEY, normalizeExecutorAutoUpdatePolicy, parseExecutorAutoUpdatePolicy, type ExecutorAutoUpdatePolicy } from '../shared/executor-updates.ts';
 import { knowledgeRoleRefusal } from './roles.ts';
-import { createMessages } from './messages.ts';
+import { createMessages, type MessageRow } from './messages.ts';
 import { createLeads, parseScopeKey, scopeKey, type CreateLeadInput, type LeadLocalAccess, type LeadOfflinePolicy, type LeadPlacementMode, type LeadState, type ProjectLeadView, type RetireLeadInput, type RouterScope, type UpdateLeadInput } from './leads.ts';
 export { parseScopeKey, scopeKey, type CreateLeadInput, type LeadLocalAccess, type LeadOfflinePolicy, type LeadPlacementMode, type LeadState, type ProjectLeadView, type RetireLeadInput, type RouterScope, type UpdateLeadInput };
 import { createRouterCalls } from './router-calls.ts';
@@ -1005,7 +1006,7 @@ export interface SettleOptions {
   // What the executor reported the round used, one entry per model. Recorded with the
   // settlement, at the round's end; a repeat settlement records nothing.
   usage?: readonly Usage[];
-  // Optional count of tool calls observed during this Run, used to classify zero-work startup network failures.
+  // A nonzero count contradicts a report that no Worker started.
   toolCalls?: number;
 }
 
@@ -1074,6 +1075,7 @@ export interface LedgerOptions {
   onOAuthLeaseAuthFailure?: (loginId: string, ref: string) => void;
   // Optional Host-managed GitHub token reader used by Git LLM Wiki clone/pull/push operations.
   githubToken?: () => string | null;
+  onContractMessage?: (messageId: string) => void;
 }
 
 // §2: what a restored backup left for the owner to go through, until confirmed.
@@ -1249,7 +1251,20 @@ export function neverStarted(run: Pick<RunRow, 'exit_kind' | 'error_json'>): boo
   return lostBasis(run) === 'not_started';
 }
 
-const TRANSIENT_STARTUP_NETWORK_RE = /\b(?:EOF|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|loadCodeAssist|UNAVAILABLE|502|503|504)\b|socket hang up|TLS handshake|fetch failed/i;
+const INVALID_SESSION_RE = /(?:session|thread|conversation).{0,120}(?:not found|does not exist|expired|invalid)|(?:invalid|unknown) (?:session|thread|conversation)/i;
+const EARLY_FAILOVER_NO_BACKUP = '启动失败，同一算力池内没有可换用的合格登录';
+interface EarlyFailover {
+  v: 1;
+  revision: number;
+  attempt: 1;
+  from_login_uid: string;
+  pool_id: string | null;
+  proof: 'worker_not_started';
+  elapsed_ms: number;
+}
+type FailoverOrigin = { run: RunRow; mark: EarlyFailover };
+type RetryHistory = { early_failover?: EarlyFailover; resume_failed?: boolean; startup_network_retry?: boolean };
+const retryHistory = (run: Pick<RunRow, 'error_json'>): RetryHistory => JSON.parse(run.error_json ?? '{}') as RetryHistory;
 
 function inferPlainProseSummary(finalReply: string): string {
   const firstParagraph = finalReply.trim().split(/\r?\n\s*\r?\n/)[0] ?? '';
@@ -1314,7 +1329,19 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const namedSkillsOf = (task: Pick<TaskRow, 'skills_json'>): string[] => (task.skills_json === null ? [] : (JSON.parse(task.skills_json) as string[]));
 
 export function openLedger(path: string, options: LedgerOptions = {}) {
-  const db = new Db(path, options.readOnly ?? false, options.testHooks, options);
+  const dispatchListeners = new Set<(actions: readonly string[]) => void>();
+  // Tests may arm a crash hook after the ledger opens.
+  const hooks: DbHooks = Object.assign(Object.create(options.testHooks ?? null), {
+    afterCommit(actions: string[], retire: () => void) {
+      options.testHooks?.afterCommit?.(actions, retire);
+      if (actions.length > 0) {
+        for (const listener of dispatchListeners) {
+          try { listener(actions); } catch {}
+        }
+      }
+    },
+  });
+  const db = new Db(path, options.readOnly ?? false, hooks, options);
   const degraded = createDegraded(db, join(dirname(path), 'degraded.log'));
   const outbox = createOutbox(db, degraded, { beforeMarkSent: () => options.testHooks?.beforeOutboxMarkSent?.(db) });
   let channels = new Set(['console', NOTICE_CHANNEL]);
@@ -1421,7 +1448,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   const messages = createMessages(db, write, {
     taken: (message) => {
       if (message.channel === TRIGGER_CHANNEL && message.project_id !== null) triggers.queueTaken(message.project_id);
+      return claimContractMessage(message);
     },
+    beforeTake: (projectId) => reconcileContractNotices(projectId),
     internalEventsPerTurnMax: () => tuned('router.internalEventsPerTurnMax'),
     touchLead: (leadId, at, ctx) => leads.touchLeadActivity(leadId, at, ctx),
   });
@@ -1560,6 +1589,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   const poolLocalLogins = (): Login[] =>
     nodePools.poolLocalLogins((executor) => (Object.hasOwn(ADAPTERS, executor) ? ownLoginTiersOf(ADAPTERS[executor]!) : undefined));
   const collaboration = createCollaboration(db, write, {
+    onContractCoalescedNotice: (contract) => enqueueContractNotice(contract),
     resolveRefContent: (sourceProjectId, refKind, sourceRefId, pinnedVersion): FrozenRefPayload => {
       const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
       if (refKind === 'knowledge') {
@@ -2060,6 +2090,75 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     return db.get(`SELECT 1 FROM approval WHERE task_id = ? AND state = 'open' AND review_task_id IS NOT NULL`, taskId) !== undefined;
   }
 
+  function acceptInTransaction(
+    task: TaskRow, basis: string | undefined, ctx: Ctx,
+    options: { withoutReview?: boolean; delegation?: { origin: 'host_auto'; review_run_id: string; product_run_id: string;
+      revision: number; authorization: { project_id: string; lead_id: string | null } } },
+  ): void {
+    const effectiveBasis = isBlank(basis) ? (ctx.actor === 'console' ? '主人验收通过' : '验收通过') : basis!.trim();
+    const taskId = task.id;
+    // Allow explicitly accepting a product parked on a legacy review approval question.
+    const reviewOverride = Boolean(options.withoutReview) && task.state === 'waiting_person' && reviewQuestionOpen(taskId);
+    if (!reviewOverride) requireState(task, ['ready'], '验收');
+    requireGrantOf(task, 'accept', ctx);
+    if (!options.withoutReview) {
+      const why = reviewGateOf(task);
+      if (why !== null) throw new InputError(why);
+    }
+    // When every pass that opened the gate came from the executor that wrote the product
+    // (roles-and-tiers.md §4 ②), the line says so: an acceptance the Router made under its
+    // grant on such a pass is not one an independent review stood behind.
+    const product = productOf(task);
+    const opening = options.withoutReview ? [] : reviewsOf(taskId)
+      .filter((review) => verdictRecord(review)?.result === 'pass' && productStale(parseReviewOf(review.review_of_json)!, product) === null)
+      .map((review) => verdictRecord(review)!.same_executor);
+    const sameExecutor = opening.length > 0 && opening.every((executor) => executor !== undefined) ? opening[0] : undefined;
+    moveTask(taskId, 'done', { closed: true });
+    writeChange(db, 'task.accept', ctx, { taskId }, {
+      ...options.delegation, basis: effectiveBasis, ...(options.withoutReview ? { without_review: true, product } : {}), ...(sameExecutor === undefined ? {} : { same_executor: sameExecutor }),
+    });
+    const nth = db.get<{ n: number }>(`SELECT count(*) AS n FROM change WHERE task_id = ? AND action = 'task.accept'`, taskId)!.n;
+    internalEvent(internalEvents.accepted(taskId, nth, effectiveBasis));
+  }
+
+  function ownerRequestedAcceptance(taskId: string): boolean {
+    return db.get(`SELECT 1 FROM change WHERE task_id = ? AND action = 'task.create'
+      AND json_extract(detail_json, '$.on_ready') = 'notify_owner'`, taskId) !== undefined;
+  }
+
+  function acceptAfterReview(review: TaskRow, run: RunRow, binding: ReviewOf): boolean {
+    const task = loadTask(binding.task_id);
+    const projectId = task.project_id;
+    if (!projectId || review.project_id !== projectId || task.state !== 'ready' || !ordinaryTask(task)
+      || !dispatchConditions().canDispatch || readSetting<RestoreMark | null>('restore', null)
+      || messages.projectStopped(projectId) || !db.mayWriteProject(projectId)
+      || task.thread_archived_at != null || task.owner_accept_required === 1 || ownerRequestedAcceptance(task.id)) return false;
+    const leadId = task.lead_id ?? null;
+    const lead = leadId === null ? undefined : leads.findLead(leadId);
+    if (leadId !== null && (!lead || lead.project_id !== projectId || lead.state === 'retired')) return false;
+    if (!api.effectiveProjectGrants(projectId, leadId).includes('accept')) return false;
+    if (db.get("SELECT 1 FROM input WHERE task_id = ? AND state = 'queued'", task.id)
+      || db.get("SELECT 1 FROM approval WHERE task_id = ? AND state = 'open' AND mode != 'advisory'", task.id)) return false;
+
+    const product = productOf(task);
+    const origin = loadRun(binding.run_id);
+    if (origin.task_revision !== task.revision || origin.exit_kind !== 'completed'
+      || productStale(binding, product) !== null || reviewGateOf(task) !== null) return false;
+    if (db.get(`SELECT 1 FROM change WHERE task_id = ? AND action IN ('task.rework', 'task.hold', 'task.revert_ready')
+      AND seq > (SELECT MAX(seq) FROM change WHERE action = 'run.settle' AND run_id = ?)`, task.id, origin.id)) return false;
+    const verdicts = reviewsOf(task.id).filter((other) => productStale(parseReviewOf(other.review_of_json)!, product) === null);
+    if (verdicts.some((other) => verdictRecord(other)?.result === 'reject') || activeRun(task)) return false;
+    acceptInTransaction(task, '审阅通过', { actor: 'router' }, {
+      delegation: { origin: 'host_auto', review_run_id: run.id, product_run_id: origin.id, revision: task.revision,
+        authorization: { project_id: projectId, lead_id: leadId } },
+    });
+    return true;
+  }
+
+  function ordinaryTask(task: TaskRow): boolean {
+    return task.role_id !== REVIEW_ROLE_ID && task.review_of_json === null && task.knowledge_json === null && task.landing_json === null;
+  }
+
   // A review's verdict, settled in the review's own settlement: records verdict_json and the
   // review.verdict timeline entry without auto-escalating tiers or locking out the Router.
   function settleVerdict(review: TaskRow, run: RunRow, verdict: Verdict): { passCurrent: boolean } {
@@ -2427,6 +2526,80 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return [];
     }
   }
+  function loginSlotOf(task: TaskRow, login: Login, effective: NonNullable<ReturnType<typeof resolveTaskTier>>): ReturnType<typeof slotForLogin> {
+    const tier = task.legacy_tier_hint ?? task.tier;
+    if (tier === null || task.login_id !== null) return undefined;
+    const slots = taskDispatchPolicy(tier, task.project_id).slots;
+    const routes = (id: string) => api.loginState(id).identity;
+    const logins = everyLogin().map(currentLogin).filter((entry): entry is Login => entry !== undefined);
+    const route = effectiveRouteOfLogin({ routeLabel: routes(login.id)?.routeLabel, tiers: { [tier]: effective.value } }, tier);
+    return slotForLogin({ ...login, route }, slots, equivalentSlotKeys(login, logins, routes, tier), tier);
+  }
+
+  function pendingEarlyFailover(task: TaskRow): FailoverOrigin | undefined {
+    const run = db.get<RunRow>(`SELECT r.* FROM run r WHERE r.task_id = ? AND r.task_revision = ?
+      AND r.exit_kind = 'failed' AND json_extract(r.error_json, '$.early_failover.v') = 1
+      AND NOT EXISTS (SELECT 1 FROM run next WHERE next.task_id = r.task_id AND next.task_revision = r.task_revision
+        AND json_extract(next.snapshot_json, '$.early_failover_of') = r.id) ORDER BY r.rowid LIMIT 1`, task.id, task.revision);
+    const mark = run && retryHistory(run).early_failover;
+    return run && mark?.revision === task.revision ? { run, mark } : undefined;
+  }
+
+  function failoverIdentityKeys(loginId: string): string[] {
+    const identity = api.loginState(loginId).identity;
+    return [
+      ...(identity?.quotaOwner?.trim() ? [hashOf(`owner:${identity.quotaOwner.trim()}`)] : []),
+      ...(identity?.organizationId?.trim() ? [hashOf(`org:${identity.organizationId.trim()}`)] : []),
+    ];
+  }
+
+  function failoverLogins(task: TaskRow, origin: FailoverOrigin): string[] {
+    if (task.login_id !== null || !ordinaryTask(task) || sourceRefusalOf(task)) return [];
+    const { run, mark } = origin;
+    const prior = JSON.parse(run.snapshot_json) as { executor?: string; login?: LoginConfig; login_identity_keys?: string[]; source?: SnapshotSource };
+    const pinned = task.source_json === null ? null : (JSON.parse(task.source_json) as TaskSource).pinned;
+    if ((prior.source?.binding_key ?? null) !== (pinned === null ? null : bindingKey(pinned))) return [];
+    const fromExecutor = prior.login?.executor ?? prior.executor;
+    if (!fromExecutor) return [];
+    const oldRef = runCredentialRef(run);
+    const identity = new Set(prior.login_identity_keys ?? []);
+    if (oldRef === credentialRefOf(mark.from_login_uid)) {
+      for (const key of failoverIdentityKeys(mark.from_login_uid)) identity.add(key);
+    }
+    const allowed = new Set(loginPool(task).ids);
+    const machines = api.listMachines().filter((machine) => (machine.poolId ?? null) === mark.pool_id
+      && machine.drainAt === undefined && machine.evidenceAt === undefined
+      && (pinned?.kind !== 'folder' || machine.uid === pinned.machine_uid));
+    const order = api.loginOrder(task.legacy_tier_hint ?? task.tier, task.project_id);
+    return order.filter((id) => {
+      if (id === mark.from_login_uid || !allowed.has(id)) return false;
+      const login = currentLogin(id);
+      if (!login || !executors[login.executor]) return false;
+      const ref = credentialRefOf(id);
+      const state = api.loginState(id);
+      const managed = login.machine === undefined && login.poolId === undefined;
+      if (loginRefused(state, ref) || (managed && executors[login.executor]?.credential && ref === null)) return false;
+      if (oldRef !== null && ref === oldRef) return false;
+      if (login.executor === fromExecutor) {
+        const candidate = failoverIdentityKeys(id);
+        if (candidate.some((key) => identity.has(key))
+          || (oldRef === null && ref === null && (identity.size === 0 || candidate.length === 0))) return false;
+      }
+      if (task.permission === 'read' && readOnlyRefusal(login, executors) !== undefined) return false;
+      const effective = resolveTaskTier(task, login);
+      if (!effective || loginSlotOf(task, login, effective) === 'off') return false;
+      return machines.some((machine) => {
+        try {
+          requireMachine(task, loginConfig(login), machine.id);
+          return true;
+        } catch (error) {
+          if (!(error instanceof InputError)) throw error;
+          return false;
+        }
+      });
+    });
+  }
+
   function requireMachine(task: TaskRow, held: Pick<LoginConfig, 'executor' | 'machine' | 'pool'>, id: string): void {
     if (task.machine_id !== null && task.machine_id !== id) {
       throw new InputError(`任务指定了目标机器 ${task.machine_id}，不能派发到 ${id}`);
@@ -3199,24 +3372,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     );
     return new Date(until).toISOString();
   }
-  function restLoginBriefly(run: RunRow, message: string, durationMs = 60_000): string | undefined {
-    if (run.login_id === null || !loginExists(run.login_id)) return undefined;
-    if (runCredentialRef(run) !== credentialRefOf(run.login_id) || (JSON.parse(run.snapshot_json).quota_generation ?? null) !== quotaGeneration(run.login_id)) return undefined;
-    db.noteNews();
-    const at = nowIso();
-    const now = Date.parse(at);
-    db.run('INSERT INTO login_state (id, created_at) VALUES (?, ?) ON CONFLICT (id) DO NOTHING', run.login_id, at);
-    const state = db.get<LoginStateRow>('SELECT * FROM login_state WHERE id = ?', run.login_id)!;
-    const until = Math.max(now + durationMs, state.rest_until === null ? 0 : Date.parse(state.rest_until));
-    const untilIso = new Date(until).toISOString();
-    db.run(
-      'UPDATE login_state SET rest_until = ?, rest_reason = ? WHERE id = ?',
-      untilIso,
-      message.slice(0, MAX_REST_REASON_CHARS),
-      run.login_id,
-    );
-    return untilIso;
-  }
 
   // A rejection belongs to the number the Run used, not to the account as such. A result
   // from a number the owner has since replaced or cleared only ends its own Run: it
@@ -3348,13 +3503,13 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     actor: string,
     summary: string,
     detail: { task_id: string; [key: string]: unknown },
-    options: { quiet?: boolean } = {},
+    options: { quiet?: boolean; leadId?: string | null } = {},
   ): string {
     const at = nowIso();
     const id = ulid();
     const taskMeta = db.get<{ project_id: string | null; lead_id: string | null }>('SELECT project_id, lead_id FROM task WHERE id = ?', detail.task_id);
     const projectId = taskMeta?.project_id ?? null;
-    const leadId = taskMeta?.lead_id ?? null;
+    const leadId = options.leadId === undefined ? taskMeta?.lead_id ?? null : options.leadId;
     const run = typeof detail.run_id === 'string' ? loadRun(detail.run_id) : undefined;
     const names = (value: unknown): unknown => {
       if (Array.isArray(value)) return value.map(names);
@@ -3384,6 +3539,68 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       leads.touchLeadActivity(leadId, at, { actor });
     }
     return id;
+  }
+
+  function contractScope(contract: TaskContract): { revision: number; leadId: string | null; disposition: string } | undefined {
+    if (!db.mayWriteProject(contract.project_id)) return undefined;
+    const consumer = loadTask(contract.consumer_task_id);
+    if (consumer.project_id !== contract.project_id) return undefined;
+    if (consumer.state === 'done' || consumer.state === 'abandoned' || consumer.thread_archived_at != null) {
+      return { revision: consumer.revision, leadId: null, disposition: 'consumer_closed' };
+    }
+    const leadId = consumer.lead_id ?? null;
+    const lead = leadId === null ? undefined : leads.findLead(leadId);
+    if (leadId !== null && (!lead || lead.project_id !== contract.project_id || lead.state === 'retired')) {
+      return { revision: consumer.revision, leadId: null, disposition: 'lead_unavailable' };
+    }
+    return { revision: consumer.revision, leadId, disposition: 'consumer_scope' };
+  }
+
+  function enqueueContractNotice(contract: TaskContract): void {
+    const scope = contractScope(contract);
+    if (!scope) return;
+    const externalId = `contract:${contract.id}:after:${contract.notified_version}`;
+    const detail = {
+      task_id: contract.consumer_task_id, contract_id: contract.id, after_version: contract.notified_version,
+      consumer_revision: scope.revision, disposition: scope.disposition,
+    };
+    const summary = '上游任务有新的契约交付';
+    const existing = db.get<MessageRow>("SELECT * FROM message WHERE channel = 'internal' AND external_id = ?", externalId);
+    if (existing && existing.state !== 'received') return;
+    const text = `${summary}\n${JSON.stringify(detail)}`;
+    if (existing && existing.lead_id === scope.leadId && existing.text === text) return;
+
+    const id = existing?.id ?? tellRouter(externalId, SERVICE.actor, summary, detail, { leadId: scope.leadId });
+    if (existing) db.run('UPDATE message SET lead_id = ?, text = ? WHERE id = ?', scope.leadId, text, id);
+    writeChange(db, 'collab.contract_wake', { ...SERVICE, messageId: id }, { taskId: contract.consumer_task_id }, {
+      ...detail, lead_id: scope.leadId,
+    });
+    onCommit(() => options.onContractMessage?.(id));
+  }
+
+  function reconcileContractNotices(projectId?: string): void {
+    for (const contract of collaboration.pendingTaskContracts(projectId)) enqueueContractNotice(contract);
+  }
+
+  function claimContractMessage(message: MessageRow): MessageRow {
+    if (message.channel !== 'internal' || message.project_id === null || !message.external_id) return message;
+    const key = /^contract:([^:]+):after:(\d+)$/.exec(message.external_id);
+    if (!key) return message;
+    const contract = collaboration.pendingTaskContracts(message.project_id)
+      .find((candidate) => candidate.id === key[1] && candidate.notified_version === Number(key[2]));
+    if (!contract) return message; // A repeated delivery keeps the first claim's text.
+    const scope = contractScope(contract);
+    if (!scope || scope.leadId !== message.lead_id) return message;
+    const detail = {
+      task_id: contract.consumer_task_id, contract_id: contract.id, after_version: contract.notified_version,
+      consumer_revision: scope.revision, disposition: scope.disposition, version: contract.registered_version,
+      sha256: contract.delivered_sha256, summary: contract.delivery_summary,
+    };
+    const text = `上游任务已登记契约交付\n${JSON.stringify(detail)}`;
+    db.run('UPDATE message SET text = ? WHERE id = ?', text, message.id);
+    db.run('UPDATE task_contract SET notified_version = ? WHERE id = ?', contract.registered_version, contract.id);
+    writeChange(db, 'collab.contract_claim', { ...SERVICE, messageId: message.id }, { taskId: contract.consumer_task_id }, detail);
+    return { ...message, text };
   }
 
   // One internal event (shared/internal-events.ts), inside the transaction of the transition that
@@ -3439,10 +3656,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       || (options.noticeTargets?.() ?? []).some(({ channel }) => channels.has(channel));
     if (!tuned('router.directReadyNotice') || !ownerReachable || !tuned('http.publicUrl')) return false;
     if (task.project_id === null || receipt?.status !== 'done') return false;
-    const creation = db.get<{ on_ready: string | null }>(
-      `SELECT json_extract(detail_json, '$.on_ready') AS on_ready FROM change WHERE task_id = ? AND action = 'task.create' LIMIT 1`, task.id,
-    );
-    return creation?.on_ready === 'notify_owner';
+    return ownerRequestedAcceptance(task.id);
   }
 
   function reportSettlement(
@@ -3455,6 +3669,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       late_reason?: LateReason;
       residue?: boolean;
       work_became_ready?: boolean;
+      accepted_work?: boolean;
+      early_failover?: boolean;
       lost?: SettleOptions['lost'];
       quota?: unknown;
       // A read-only round whose result was not taken for its code check, and why.
@@ -3480,8 +3696,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // back, a lost round is continued, a read-only round whose code was not adopted is sent
     // again once. None of these is the Router's to act on, so the row is only a record.
     // A refused login is not one of them: it waits for the owner.
-    const quiet = task.state === 'queued'
-      && (result.exit_kind === 'quota' || result.exit_kind === 'lost' || result.refused !== undefined);
+    const quiet = (result.accepted_work === true && !result.work_became_ready)
+      || (task.state === 'queued' && (result.exit_kind === 'quota' || result.exit_kind === 'lost'
+        || result.refused !== undefined || result.early_failover === true));
     const compressedReceipt = compressReceiptForWakeup(result.receipt, run.id, tuned('context.receiptSummaryMaxChars'));
     return tellRouter(externalId, RUNNER.actor, `${summary}${note}`, {
       task_id: task.id,
@@ -4032,7 +4249,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       }
       const marks: unknown = JSON.parse(run.error_json ?? '{}');
       if (!marks || typeof marks !== 'object' || Array.isArray(marks)) return { kind: 'unknown' };
-      const errors = marks as { worker_not_started?: unknown; code_check?: unknown };
+      const errors = marks as { worker_not_started?: unknown; worker_start_conflict?: unknown; code_check?: unknown };
+      if (errors.worker_start_conflict === true) return { kind: 'not_used', reason: 'worker_start_conflict' };
       if (errors.worker_not_started !== undefined) {
         if (typeof errors.worker_not_started !== 'string'
           || settlement(run.exit_code, receipt, false, {workerNotStarted: errors.worker_not_started}).exitKind !== run.exit_kind) return { kind: 'unknown' };
@@ -4090,6 +4308,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     nodePools,
     listPoolLocalLogins: poolLocalLogins,
     collaboration,
+    reconcileContractNotices: (): void => write(() => reconcileContractNotices()),
 
     // Effective delivery grants for a project or a domain lead.
     // When `grants_override` is null, the lead inherits the project's default grants;
@@ -4690,6 +4909,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     },
     // That something the ledger keeps has changed: what a page shows may be out of date.
     onChange: (listener: () => void): (() => void) => db.onCommit(listener),
+    onLedgerActions(listener: (actions: readonly string[]) => void): () => void {
+      dispatchListeners.add(listener);
+      return () => { dispatchListeners.delete(listener); };
+    },
     // Lets one tool call commit several operations as a whole.
     transaction: write,
     resultDelivery: pushes.resultDelivery,
@@ -5163,6 +5386,16 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
+    holdQueuedTask(task: TaskRow, reason: string, ctx: Ctx): boolean {
+      return write(() => {
+        const current = db.get<TaskRow>(`${TASK_SELECT} WHERE task.id = ?`, task.id);
+        if (!current || current.state !== 'queued' || !sameConfig(current, task)
+          || !dispatchConditions().canDispatch || !db.mayWriteProject(current.project_id) || messages.projectStopped(current.project_id)) return false;
+        api.holdTask(task.id, reason, ctx);
+        return true;
+      });
+    },
+
     holdTask(taskId: string, reason: string, ctx: Ctx): void {
       write(() => {
         if (isBlank(reason)) throw new InputError('挂起原因不能为空');
@@ -5326,32 +5559,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // pass unless `withoutReview: true` is passed (allowed for the owner, and for the Router
     // whenever the project grants `accept`, audit-logged in the timeline).
     acceptTask(taskId: string, basis: string | undefined, ctx: Ctx, options: { withoutReview?: boolean } = {}): void {
-      write(() => {
-        const effectiveBasis = isBlank(basis) ? (ctx.actor === 'console' ? '主人验收通过' : '验收通过') : basis!.trim();
-        const task = loadTask(taskId);
-        // Allow explicitly accepting a product parked on a legacy review approval question.
-        const reviewOverride = Boolean(options.withoutReview) && task.state === 'waiting_person' && reviewQuestionOpen(taskId);
-        if (!reviewOverride) requireState(task, ['ready'], '验收');
-        requireGrantOf(task, 'accept', ctx);
-        if (!options.withoutReview) {
-          const why = reviewGateOf(task);
-          if (why !== null) throw new InputError(why);
-        }
-        // When every pass that opened the gate came from the executor that wrote the product
-        // (roles-and-tiers.md §4 ②), the line says so: an acceptance the Router made under its
-        // grant on such a pass is not one an independent review stood behind.
-        const product = productOf(task);
-        const opening = options.withoutReview ? [] : reviewsOf(taskId)
-          .filter((review) => verdictRecord(review)?.result === 'pass' && productStale(parseReviewOf(review.review_of_json)!, product) === null)
-          .map((review) => verdictRecord(review)!.same_executor);
-        const sameExecutor = opening.length > 0 && opening.every((executor) => executor !== undefined) ? opening[0] : undefined;
-        moveTask(taskId, 'done', { closed: true });
-        writeChange(db, 'task.accept', ctx, { taskId }, {
-          basis: effectiveBasis, ...(options.withoutReview ? { without_review: true, product } : {}), ...(sameExecutor === undefined ? {} : { same_executor: sameExecutor }),
-        });
-        const nth = db.get<{ n: number }>(`SELECT count(*) AS n FROM change WHERE task_id = ? AND action = 'task.accept'`, taskId)!.n;
-        internalEvent(internalEvents.accepted(taskId, nth, effectiveBasis));
-      });
+      write(() => acceptInTransaction(loadTask(taskId), basis, ctx, options));
     },
 
     // Whether the Router may take this step for this Task without asking (shared/grants.ts). The
@@ -6524,6 +6732,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           key,
           JSON.stringify(next),
         );
+        if (!sameConfig(current, next)) db.noteAction('dispatch.configuration');
         db.noteNews();
         return { slots: next, order: expandTierSlotsToLoginIds(normalized) };
       });
@@ -6717,18 +6926,26 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
+    earlyFailoverPlacement(task: TaskRow): { runId: string; poolId: string | null; loginIds: string[] } | undefined {
+      const origin = pendingEarlyFailover(task);
+      return origin && { runId: origin.run.id, poolId: origin.mark.pool_id, loginIds: failoverLogins(task, origin) };
+    },
+
     createRun(
       taskId: string,
       // Set by the dispatcher on a review no login of another executor could take: the round runs
       // on an executor that wrote the product, and says so (roles-and-tiers.md §4 ②). `placedBy`
       // is which group of logins picked it (§11): prefer, spread, order, pinned, or same_executor.
-      fields: { login: Login; machine: Machine; snapshot: Record<string, unknown>; expectedRevision: number; dispatchVersion?: string; sameExecutor?: SameExecutor; placedBy?: PlacedBy },
+      fields: { login: Login; machine: Machine; snapshot: Record<string, unknown>; expectedRevision: number; dispatchVersion?: string; dispatchNow?: number; loginVersion?: string; failoverOf?: string; sameExecutor?: SameExecutor; placedBy?: PlacedBy },
       ctx: Ctx,
     ): RunRow {
       return write(() => {
         const task = loadTask(taskId);
         requireState(task, ['queued'], '派发');
         if (isPaused()) throw new InputError('已全局暂停，不能派发');
+        if (!dispatchConditions().canDispatch || readSetting<RestoreMark | null>('restore', null) || !db.mayWriteProject(task.project_id)) {
+          throw new InputError('派发暂停或当前账本不可派发');
+        }
         const stopped = messages.projectStopped(task.project_id);
         if (stopped !== null) throw new InputError(stopped === 'archived' ? '项目已归档，恢复后再派发' : '项目已暂停，恢复后再派发');
         if (fields.expectedRevision !== task.revision) throw new InputError('快照按修订 ' + fields.expectedRevision + ' 准备，任务已是修订 ' + task.revision);
@@ -6739,6 +6956,29 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const machine = currentMachine(fields.machine.id);
         if (!machine || machine.uid !== fields.machine.uid || !sameConfig(machineConfig(machine), machineConfig(fields.machine))) throw new InputError('机器 ' + fields.machine.id + ' 在挑机器、准备快照的这段时间里改过或已删，不能派发');
         requireMachine(task, held, machine.id);
+        if (machine.drainAt !== undefined || machine.evidenceAt !== undefined) throw new InputError('机器已停止接收派发');
+        if (fields.loginVersion !== undefined && api.loginConfigVersion(loginId) !== fields.loginVersion) {
+          throw new InputError('登录或凭据在准备快照期间更新');
+        }
+        const failover = api.earlyFailoverPlacement(task);
+        if (fields.failoverOf !== failover?.runId || (failover &&
+          (!failover.loginIds.includes(loginId) || failover.poolId !== (machine.poolId ?? null) || fields.snapshot.session_ref !== undefined))) {
+          throw new InputError('启动失败后的换号意图、算力池或候选登录已变更');
+        }
+        if (fields.dispatchVersion !== undefined || failover) {
+          const state = api.loginState(loginId);
+          if (loginRefused(state, credentialRefOf(loginId)) || restingUntil(state, fields.dispatchNow ?? Date.now()) !== undefined) {
+            throw new InputError('登录当前不可派发');
+          }
+        }
+        if (held.max_runs !== null && db.get<{ n: number }>(
+          "SELECT count(*) AS n FROM run WHERE login_id = ? AND state != 'ended'", loginId,
+        )!.n >= held.max_runs) throw new InputError('登录已满载');
+        const machineCap = tuned('dispatch.maxRunsPerMachine');
+        if (machineCap > 0 && db.get<{ n: number }>(`SELECT count(*) AS n FROM run WHERE machine_id = ? AND node_id = ?
+          AND state != 'ended' AND COALESCE(json_extract(snapshot_json, '$.machine_uid'), ?) = ?`, machine.id, machine.nodeId, machine.uid!, machine.uid!)!.n >= machineCap) {
+          throw new InputError('机器已满载');
+        }
         if (fields.dispatchVersion !== undefined && fields.dispatchVersion !== api.dispatchConfigVersion(task.project_id)) {
           throw new InputError('派发配置在准备快照期间变更');
         }
@@ -6803,14 +7043,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           if (!effective || fields.snapshot.tier_origin_key !== effective.from || !sameConfig(fields.snapshot.tier_value, effective.value)) {
             throw new InputError('有效档位内容在准备快照期间变更');
           }
-          if (dispatchTier && task.login_id === null) {
-            const slots = taskDispatchPolicy(dispatchTier, task.project_id).slots;
-            const routes = (id: string) => api.loginState(id).identity;
-            const logins = everyLogin().map(currentLogin).filter((login): login is Login => login !== undefined);
-            const route = effectiveRouteOfLogin({ routeLabel: routes(loginId)?.routeLabel, tiers: { [dispatchTier]: effective.value } }, dispatchTier);
-            if (slotForLogin({ ...current, route }, slots, equivalentSlotKeys(current, logins, routes, dispatchTier), dispatchTier) === 'off') {
-              throw new InputError('该登录已退出当前档位的派发范围');
-            }
+          if (dispatchTier && loginSlotOf(task, current, effective) === 'off') {
+            throw new InputError('该登录已退出当前档位的派发范围');
           }
         }
         db.run(
@@ -6826,6 +7060,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             })(), access, quota_generation: quotaGeneration(loginId), ...(credentialRef === null ? {} : { credential_ref: credentialRef }), inputs, login: held, machine: machineConfig(machine), machine_uid: machine.uid,
             review_policy: policy, owner_accept_required: task.owner_accept_required === 1,
             placement_pool_id: machine.poolId ?? null,
+            login_identity_keys: failoverIdentityKeys(loginId),
+            early_failover_of: failover?.runId,
             ...(typeof fields.snapshot.tier === 'string' && task.tier !== null ? { tier: task.tier } : {}),
             ...(role ? { role: { ...roleConfig(role), ...(task.review_of_json === null ? {} : REVIEW_SHAPE), needs_review: policy !== 'none' } } : {}), ...(task.tier_source === null ? {} : { tier_source: task.tier_source }),
             ...((task.tier_source === 'override' || task.tier_source === 'escalated') && task.tier_reason !== null ? { tier_reason: task.tier_reason } : {}),
@@ -6836,6 +7072,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         moveTask(taskId, 'running');
         writeChange(db, 'run.create', ctx, { taskId, runId: id }, {
           inputs: inputs.map(input => input.id), dispatchConditions: dispatchConditions(),
+          ...(failover ? { early_failover_of: failover.runId, attempt: 1, to_login_uid: loginId, pool_id: failover.poolId } : {}),
           ...(fields.sameExecutor ? { same_executor: fields.sameExecutor } : {}),
           ...(fields.placedBy === undefined ? {} : { placed_by: fields.placedBy }),
         });
@@ -6859,6 +7096,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         const rehostTask = loadTask(run.task_id);
         requireMachine(rehostTask, held, machine.id);
+        if (snapshot.early_failover_of !== undefined && (current.poolId ?? null) !== snapshot.placement_pool_id) {
+          throw new InputError('换号重试不能跨算力池');
+        }
         const previousCapture=captureOf(run);
         if(previousCapture){
           const publisher=globalEntryPublisher(dirname(path));if(!('id' in publisher))throw new InputError(publisher.problem);
@@ -7132,7 +7372,21 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           && outcome.state === 'held'
           && effectiveReceipt === null
           && !(typeof opts.finalReply === 'string' && opts.finalReply.trim() !== '')
-          && notRestoring;
+          && notRestoring
+          && dispatchConditions().canDispatch
+          && !messages.projectStopped(task.project_id)
+          && db.mayWriteProject(task.project_id);
+        const endedAt = nowIso();
+        const elapsed = Date.parse(endedAt) - Date.parse(run.started_at ?? run.created_at);
+        const workerNotStarted = Boolean(opts.workerNotStarted?.trim())
+          && opts.kind === undefined && !opts.residue && !opts.lost && !opts.quota
+          && !opts.finalReply?.trim() && effectiveReceipt === null
+          && !opts.sessionRef && (!run.session_ref || run.session_ref === usedSessionRef)
+          && (opts.usage?.length ?? 0) === 0 && (opts.toolCalls ?? 0) === 0
+          && codeCheck?.result !== 'changed' && !(codeCheck?.result === 'no-code' && codeCheck.folder_change?.changed)
+          && !(opts.sourceHead?.start && opts.sourceHead.head !== opts.sourceHead.start)
+          && registeredFiles(run) === null && runReport(run.id) === undefined
+          && (!capture || evidence !== undefined || !opts.captureResult);
         const priorRunsOnTask = failedWithoutWork
           ? db.all<{ id: string; task_revision: number; error_json: string | null; snapshot_json: string }>(
               'SELECT id, task_revision, error_json, snapshot_json FROM run WHERE task_id = ? AND id != ?',
@@ -7140,71 +7394,59 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
               runId,
             )
           : [];
-        const priorResumeFallbackForRef = usedSessionRef !== null && priorRunsOnTask.some((other) => {
-          try {
-            const err = JSON.parse(other.error_json ?? '{}') as { resume_failed?: unknown };
-            const snap = JSON.parse(other.snapshot_json) as { session_ref?: unknown };
-            return err.resume_failed === true && snap.session_ref === usedSessionRef;
-          } catch {
-            return false;
-          }
+        const budgetSpent = priorRunsOnTask.some((prior) => {
+          if (prior.task_revision !== task.revision) return false;
+          const history = retryHistory(prior);
+          return Boolean(history.early_failover || history.startup_network_retry || history.resume_failed);
         });
         const failureReasonText = opts.reason ?? opts.workerNotStarted ?? '';
         const deterministicConfigFailure = /does not support reasoning effort|unknown model|invalid model|model\b[^.\n]*\bnot found|unsupported (?:model|parameter|effort|provider)/i.test(failureReasonText);
-        const resumeAutoFallback = failedWithoutWork
-          && !deterministicConfigFailure
-          && usedSessionRef !== null
-          && !priorResumeFallbackForRef
-          && (exitCode !== 0 || opts.workerNotStarted !== undefined || effectiveReceipt === null);
-        const networkReasonText = failureReasonText;
-        const priorStartupNetworkRetries = priorRunsOnTask.filter((other) => {
-          if (other.task_revision !== task.revision) return false;
-          try {
-            return (JSON.parse(other.error_json ?? '{}') as { startup_network_retry?: unknown }).startup_network_retry === true;
-          } catch {
-            return false;
-          }
-        }).length;
-        const startupNetworkAutoRetry = !resumeAutoFallback
-          && failedWithoutWork
-          && (opts.toolCalls === undefined || opts.toolCalls === 0)
-          && TRANSIENT_STARTUP_NETWORK_RE.test(networkReasonText)
-          && priorStartupNetworkRetries < 2;
+        const invalidRef = usedSessionRef !== null && INVALID_SESSION_RE.test(failureReasonText);
+        const earlyFamily = failedWithoutWork && ordinaryTask(task) && workerNotStarted
+          && elapsed >= 0 && elapsed < 60_000 && !deterministicConfigFailure;
+        const placement = JSON.parse(run.snapshot_json) as { placement_pool_id?: string | null; machine_uid?: string };
+        const attempt: EarlyFailover | undefined = earlyFamily && !budgetSpent && run.login_id && placement.machine_uid
+          && (typeof placement.placement_pool_id === 'string' || placement.placement_pool_id === null)
+          ? { v: 1, revision: task.revision, attempt: 1, from_login_uid: run.login_id, pool_id: placement.placement_pool_id,
+              proof: 'worker_not_started', elapsed_ms: elapsed }
+          : undefined;
+        const earlyFailover = attempt && failoverLogins(task, { run, mark: attempt }).length > 0 ? attempt : undefined;
+        const resumeAutoFallback = failedWithoutWork && opts.workerNotStarted === undefined && !budgetSpent && !deterministicConfigFailure && invalidRef
+          && !opts.residue && !opts.lost && !opts.quota && (opts.toolCalls ?? 0) === 0
+          && !priorRunsOnTask.some((prior) => retryHistory(prior).resume_failed && JSON.parse(prior.snapshot_json).session_ref === usedSessionRef);
+        const clearRef = invalidRef && (resumeAutoFallback || earlyFailover !== undefined);
         const lostDetail = basis === 'not_started' && typeof opts.lost?.detail === 'string' && opts.lost.detail.trim() !== ''
           ? opts.lost.detail.trim().slice(0, 200)
           : undefined;
         const lostReasonText = lostDetail ? `${LOST_TEXT[basis]}（${lostDetail}）` : LOST_TEXT[basis];
-        const reason = outcome.state === 'held' || outcome.state === 'retry' ? outcome.reason
+        const reason = outcome.state === 'held' || outcome.state === 'retry'
+          ? (earlyFamily && !budgetSpent && !earlyFailover ? `${outcome.reason}。${EARLY_FAILOVER_NO_BACKUP}` : outcome.reason)
           : outcome.state === 'continue' ? lostReasonText : outcome.state === 'requeue' ? (outcome.exitKind === 'auth' ? authReason(run.login_id) : QUOTA_REASON) : undefined;
-        const never = opts.workerNotStarted === undefined ? {} : { worker_not_started: opts.workerNotStarted };
+        const never = opts.workerNotStarted === undefined ? {}
+          : workerNotStarted ? { worker_not_started: opts.workerNotStarted }
+            : { worker_start_conflict: true };
         const checked = codeCheck === undefined ? {} : { code_check: codeCheck };
         const stood = opts.sourceHead === undefined ? {} : { source_head: opts.sourceHead };
-        const fallbackMark = resumeAutoFallback
-          ? { resume_failed: true }
-          : startupNetworkAutoRetry
-            ? { startup_network_retry: true }
-            : {};
+        const fallbackMark = { ...(clearRef ? { resume_failed: true } : {}), ...(earlyFailover ? { early_failover: earlyFailover } : {}) };
         const settlementDigest = outcome.exitKind === 'completed' && late === undefined ? successfulInput : null;
-        const errorJson = opts.residue || opts.lost || opts.quota || reason !== undefined || opts.workerNotStarted !== undefined || codeCheck !== undefined || opts.sourceHead !== undefined || resumeAutoFallback || startupNetworkAutoRetry
+        const errorJson = opts.residue || opts.lost || opts.quota || reason !== undefined || opts.workerNotStarted !== undefined || codeCheck !== undefined || opts.sourceHead !== undefined || resumeAutoFallback || earlyFailover
           ? JSON.stringify({ ...(run.error_json ? JSON.parse(run.error_json) : {}), ...residue, ...lost, ...quota, ...never, ...checked, ...stood, ...fallbackMark, ...(reason ? { reason } : {}) })
           : run.error_json;
         // The machine's word that nothing ran outweighs a start that was seen: the gate was
         // taken, and that is all. Its inputs were never delivered, and the next round takes them.
-        if (opts.workerNotStarted !== undefined) {
+        if (workerNotStarted && late === undefined && !stopIntent) {
           db.run('UPDATE run SET started_at = NULL WHERE id = ?', runId);
+        }
+        if (late === undefined && !stopIntent && (workerNotStarted || resumeAutoFallback)) {
           db.run(`UPDATE input SET state = 'queued', run_id = NULL WHERE run_id = ? AND state = 'attached'`, runId);
         }
-        if (resumeAutoFallback || startupNetworkAutoRetry) {
-          db.run(`UPDATE input SET state = 'queued', run_id = NULL WHERE run_id = ? AND state = 'attached'`, runId);
-        }
-        const endedAt = nowIso();
         db.run(
-          resumeAutoFallback
+          clearRef
             ? `UPDATE run SET state = 'ended', exit_code = ?, exit_kind = ?, receipt_json = ?, ended_at = ?,
                  session_ref = NULL, error_json = ?, settlement_digest = ? WHERE id = ?`
             : `UPDATE run SET state = 'ended', exit_code = ?, exit_kind = ?, receipt_json = ?, ended_at = ?,
                  session_ref = COALESCE(?, session_ref), error_json = ?, settlement_digest = ? WHERE id = ?`,
-          ...(resumeAutoFallback
+          ...(clearRef
             ? [
                 exitCode,
                 outcome.exitKind,
@@ -7245,6 +7487,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const result = { exit_code: exitCode, exit_kind: outcome.exitKind, receipt: effectiveReceipt, ...residue, ...lost, ...quota, ...(outcome.state === 'retry' ? { refused: outcome.reason } : {}) };
         if (late) {
           dispose(false,'stale_'+late);
+          db.noteAction('dispatch.capacity_released');
           // The Run has just ended, so a Task left in running would have no way out.
           if (late === 'revision') moveTask(task.id, 'held', { reason: STALE_REVISION_REASON });
           writeChange(db, 'run.settle_late', RUNNER, refs, { reason: late, exit_code: exitCode, exit_kind: outcome.exitKind });
@@ -7257,6 +7500,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         options.testHooks?.afterSettleRunWrite?.();
 
         let reviewWorkReady: { work: TaskRow; from: string } | null = null;
+        let reviewAcceptedWork = false;
         switch (outcome.state) {
           case 'ready': {
             // A knowledge gate's or curation's verdict acts in this transaction too
@@ -7284,7 +7528,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
                 const reviewedReadyBefore = workReady(reviewed);
                 const applied = settleVerdict(task, run, verdict);
                 moveTask(task.id, 'done', { closed: true });
-                if (applied.passCurrent && !reviewedReadyBefore && workReady(reviewed)) {
+                reviewAcceptedWork = applied.passCurrent && acceptAfterReview(task, run, binding);
+                if (applied.passCurrent && !reviewedReadyBefore && workReady(loadTask(reviewed.id))) {
                   reviewWorkReady = { work: topWorkOf(reviewed.id), from: reviewed.id };
                 }
               }
@@ -7310,16 +7555,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
               moveTask(task.id, 'queued');
               break;
             }
-            if (startupNetworkAutoRetry) {
-              const hasOtherLogin = task.login_id === null && loginPool(task).ids.some((id) => id !== run.login_id);
-              const briefRestUntil = hasOtherLogin ? restLoginBriefly(run, networkReasonText || '启动网络异常', 60_000) : undefined;
-              writeChange(db, 'task.continue', RUNNER, refs, {
-                reason: outcome.reason,
-                basis: 'startup_network_retry',
-                run_id: run.id,
-                login_id: run.login_id,
-                ...(briefRestUntil ? { rest_until: briefRestUntil } : {}),
-              });
+            if (earlyFailover) {
+              writeChange(db, 'task.early_failover', RUNNER, refs, earlyFailover);
               moveTask(task.id, 'queued');
               break;
             }
@@ -7330,7 +7567,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
               moveTask(task.id, 'queued');
               writeChange(db, 'task.auto_continue', RUNNER, refs, { reason: 'interrupted_with_queued_input' });
             } else {
-              moveTask(task.id, 'held', { reason: outcome.reason });
+              moveTask(task.id, 'held', { reason: reason ?? outcome.reason });
             }
             break;
           }
@@ -7410,7 +7647,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           const becameReady = readyWork !== null;
           const direct = selfBecameReady && taskState === 'ready' && !opts.residue && !opts.quota && !opts.lost
             && mayNotifyReadyDirectly(task, effectiveReceipt);
-          const told = reportSettlement(`run:${runId}`, run, { ...result, work_became_ready: becameReady });
+          const told = reportSettlement(`run:${runId}`, run, { ...result, work_became_ready: becameReady, accepted_work: reviewAcceptedWork, early_failover: earlyFailover !== undefined });
           // A result is the settlement's, in the service's words, whatever becomes of the
           // Router: the Router's sentence may only take their place later (project-sessions §2.1).
           if (readyWork !== null) {
@@ -8075,6 +8312,19 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         moveTask(taskId, 'waiting_timer', { wakeAt, ...(trimmed ? { reason: trimmed } : {}) });
         writeChange(db, 'task.schedule_wake', ctx, { taskId }, { wake_at: wakeAt, ...(trimmed ? { reason: trimmed } : {}) });
       });
+    },
+
+    nextDispatchDeadline(after: number, graceMs: number): number | undefined {
+      const at = new Date(after).toISOString();
+      const wake = db.get<{ at: string | null }>(`SELECT MIN(t.wake_at) AS at FROM task t
+        LEFT JOIN project p ON p.id = t.project_id
+        WHERE t.state = 'waiting_timer' AND t.wake_at > ? AND p.paused_at IS NULL AND p.archived_at IS NULL`, at)?.at;
+      const rest = db.get<{ at: string | null }>('SELECT MIN(rest_until) AS at FROM login_state WHERE rest_until > ?', at)?.at;
+      const lost = api.listActiveRuns().flatMap((run) => {
+        const since = unreachableSince(run);
+        return since === undefined ? [] : [Date.parse(since) + graceMs];
+      });
+      return [Date.parse(wake ?? ''), Date.parse(rest ?? ''), ...lost].filter((value) => value > after).sort((a, b) => a - b)[0];
     },
 
     fireDueWakes(now: Date = new Date()): string[] {

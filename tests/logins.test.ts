@@ -249,7 +249,7 @@ test('a machine\'s own login takes no tier outside the tier names, and a machine
 // --- a login its executor refused (review of 11-09, P2) ---
 
 test("a machine's own login its executor refused under a round takes no more work, until its machine reports it signed in after that", async (t) => {
-  const s = setUp(t, [M1_CODEX], { m1: { codex: signedIn('codex') } });
+  const s = setUp(t, [{ ...M1_CODEX, maxRuns: 1 }], { m1: { codex: signedIn('codex') } });
   const first = s.queued();
   const second = s.queued();
   await s.dispatcher.tick();
@@ -273,7 +273,7 @@ test("a machine's own login its executor refused under a round takes no more wor
 });
 
 test('an account its executor refused takes no more work until it is given another token, as before', async (t) => {
-  const s = setUp(t, [ACCOUNT], { m1: { claude: signedIn('claude') } });
+  const s = setUp(t, [{ ...ACCOUNT, maxRuns: 1 }], { m1: { claude: signedIn('claude') } });
   s.queued();
   const second = s.queued();
   await s.dispatcher.tick();

@@ -230,7 +230,7 @@ test('interrupt with queued follow-up auto-continues, continueTask wakes waiting
   assert.equal(f.task(timerTask.id).wake_at, null);
 });
 
-test('resume failure and transient startup network EOF auto-requeue, clear/rest appropriately, and preserve unconfirmed_inputs', async (t) => {
+test('resume failure can cold-start, and proven unstarted work can change login once', async (t) => {
   const f = fixture(t);
   f.ledger.putAccount(CLAUDE_A, USER, 'ref-a');
   f.ledger.putAccount(CODEX_B, USER, 'ref-b');
@@ -289,38 +289,43 @@ test('resume failure and transient startup network EOF auto-requeue, clear/rest 
   const histR2 = (snap3.history as { run_id: string; unconfirmed_inputs?: unknown[] }[]).find((h) => h.run_id === r2.id);
   assert.ok(Array.isArray(histR2?.unconfirmed_inputs), 'failed 且无回执的轮次保留 unconfirmed_inputs');
 
-  // Part B: Transient startup network EOF auto-retries up to 2 times and switches to backup login.
+  // Part B: The Node confirms before any Worker starts. The failed attempt remains in history.
   const netTask = f.ledger.createTask({ projectId: f.projectId, title: '网络抖动', goal: '目标', roleId: 'implement' }, USER);
   f.ledger.queueTask(netTask.id, USER);
   await dispatcher.tick();
   const nr1 = launched.at(-1)!;
   assert.equal(nr1.login_id, CLAUDE_A.id);
-  f.ledger.markRunRunning(nr1.id);
-  f.ledger.settleRun(nr1.id, 1, null, { reason: 'loadCodeAssist failed: EOF', toolCalls: 0 });
-  assert.equal(f.task(netTask.id).state, 'queued', '启动网络 EOF 自动重排');
-  // Dispatcher now switches to CODEX_B because CLAUDE_A rests briefly.
+  f.ledger.settleRun(nr1.id, 1, null, { workerNotStarted: 'executor spawn failed' });
+  assert.equal(f.task(netTask.id).state, 'queued');
   await dispatcher.tick();
   const nr2 = launched.at(-1)!;
-  assert.equal(nr2.login_id, CODEX_B.id, '启动网络错误短暂歇息原账号并切换下一个账号');
-  f.ledger.markRunRunning(nr2.id);
-  f.ledger.settleRun(nr2.id, 1, null, { reason: 'ECONNRESET during startup', toolCalls: 0 });
-  assert.equal(f.task(netTask.id).state, 'queued', '第 2 次启动网络 EOF 仍自动重排');
-  // End brief rests so 3rd attempt runs and hits the < 2 retry cap.
-  f.ledger.endRest(CLAUDE_A.id, USER);
-  f.ledger.endRest(CODEX_B.id, USER);
+  assert.equal(nr2.login_id, CODEX_B.id);
+  const retry = JSON.parse(nr2.snapshot_json);
+  assert.equal(retry.early_failover_of, nr1.id);
+  assert.equal(retry.session_ref, undefined);
+  f.ledger.settleRun(nr2.id, 1, null, { workerNotStarted: 'executor spawn failed' });
+  assert.equal(f.task(netTask.id).state, 'held');
+  f.ledger.resumeTask(netTask.id, USER);
   await dispatcher.tick();
-  const nr3 = launched.at(-1)!;
-  f.ledger.markRunRunning(nr3.id);
-  f.ledger.settleRun(nr3.id, 1, null, { reason: 'EOF again', toolCalls: 0 });
-  assert.equal(f.task(netTask.id).state, 'held', '超过 2 次启动网络重试后停住');
+  f.ledger.settleRun(launched.at(-1)!.id, 1, null, { workerNotStarted: 'executor spawn failed' });
+  assert.equal(f.task(netTask.id).state, 'held');
+
+  f.ledger.updateTask(netTask.id, { goal: 'Explicitly revised goal' }, USER);
+  f.ledger.resumeTask(netTask.id, USER);
+  await dispatcher.tick();
+  const revised = launched.at(-1)!;
+  assert.equal(revised.task_revision, netTask.revision + 1);
+  f.ledger.settleRun(revised.id, 1, null, { workerNotStarted: 'executor spawn failed' });
+  assert.equal(f.task(netTask.id).state, 'queued');
+  assert.equal(JSON.parse(f.run(revised.id).error_json!).early_failover.attempt, 1);
 });
 
-test('continuation gives first-try affinity to previous round login and machine when usable', async (t) => {
+for (const p1Usage of [0.99, 0.1]) test(`P2 session affinity yields only to a fresh P1 (${p1Usage})`, async (t) => {
   const f = fixture(t);
   f.ledger.putAccount(CLAUDE_A, USER, 'ref-a');
   f.ledger.putAccount(CODEX_B, USER, 'ref-b');
   f.ledger.setProjectLogins(f.projectId, [CLAUDE_A.id, CODEX_B.id], USER, 'selected');
-  tune(f.ledger, 'dispatch.order.execute', [CLAUDE_A.id, CODEX_B.id]);
+  f.ledger.setTierDispatchSlots('standard', { p1: [CLAUDE_A.id], p2: [CODEX_B.id], off: [] });
   holdMachine(f.ledger, testMachine('h1'), USER);
   holdMachine(f.ledger, testMachine('h2'), USER);
   const launched: RunRow[] = [];
@@ -354,13 +359,14 @@ test('continuation gives first-try affinity to previous round login and machine 
   f.ledger.markRunRunning(r1.id);
   f.ledger.settleRun(r1.id, 0, DONE, { sessionRef: 'codex-thread-99' });
 
-  // CLAUDE_A recovers (#1 in global order), yet continuing the task prefers CODEX_B to preserve session!
   f.ledger.endRest(CLAUDE_A.id, USER);
+  f.ledger.noteQuota(CLAUDE_A.id, [{ window: 'five_hour', used: p1Usage, resetsAt: null }], new Date().toISOString());
   f.ledger.continueTask(task.id, '接着刚刚的改', undefined, USER);
   await dispatcher.tick();
   const r2 = launched.at(-1)!;
-  assert.equal(r2.login_id, CODEX_B.id, '续接优先亲和上一轮账号以复用会话');
-  assert.equal((JSON.parse(r2.snapshot_json) as Snapshot).session_ref, 'codex-thread-99');
+  const p1Fresh = p1Usage < DISPATCH_TUNED.usageWarnAt();
+  assert.equal(r2.login_id, p1Fresh ? CLAUDE_A.id : CODEX_B.id);
+  assert.equal((JSON.parse(r2.snapshot_json) as Snapshot).session_ref, p1Fresh ? undefined : 'codex-thread-99');
 });
 
 test('destroyed_machines is applied ONLY on adopted receipts, never on interrupted or stale runs', (t) => {

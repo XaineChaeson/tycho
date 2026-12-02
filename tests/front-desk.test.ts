@@ -49,7 +49,7 @@ for (const channel of ['wecom', 'weixin'] as const) {
   test(`${channel} accepts a product after its fast diff review passes`, (t) => {
     const { f, say, said } = setup(t, channel);
     const owner = { actor: 'console' };
-    const task = f.ledger.createTask({ projectId: f.projectId, title: '快审改动', goal: '修复问题', reviewPolicy: 'fast_diff' }, owner);
+    const task = f.ledger.createTask({ projectId: f.projectId, title: '快审改动', goal: '修复问题', reviewPolicy: 'fast_diff', ownerAcceptRequired: true }, owner);
     f.ledger.queueTask(task.id, owner);
     const author = f.ledger.createRun(task.id, f.login, owner);
     f.ledger.markRunRunning(author.id);

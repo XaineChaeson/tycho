@@ -16,7 +16,7 @@ import { createSignIns } from '../service/sign-ins.ts';
 import { poolLoginId } from '../shared/node-pools.ts';
 import { NODE_PROTOCOL, type NodeExecutorReport } from '../shared/node-protocol.ts';
 import { consoleApp } from './console-helpers.ts';
-import { DISPATCH_TUNED, fixture, NODES_TUNED, USER } from './helpers.ts';
+import { content, DISPATCH_TUNED, fixture, NODES_TUNED, RUN_LIMIT_MS, USER } from './helpers.ts';
 
 const hashOf = (text: string): string => createHash('sha256').update(text).digest('hex');
 const ownerOf = (label: string): string => `v1:${hashOf(label)}`;
@@ -62,6 +62,32 @@ async function reportFromNode(
   await new Promise((r) => setImmediate(r));
   return pollPromise;
 }
+
+test('a persisted early retry uses the physical pool even when another pool can run it', (t) => {
+  const f = fixture(t);
+  for (const id of ['pool-a', 'pool-b']) {
+    const { token } = f.ledger.nodePools.createPool({ id, name: id, trust_local_executors: ['gemini'] }, USER);
+    joinPoolNode(f, { poolId: id, token, machineId: id + '-node' });
+  }
+  f.ledger.putAccount({ id: 'managed', name: 'managed', executor: 'codex', tiers: { execute: content('model="m"') } }, USER, 'managed-ref');
+  const a = poolLoginId('pool-a', 'gemini');
+  const b = poolLoginId('pool-b', 'gemini');
+  const login = (id: string) => f.ledger.listPoolLocalLogins().find((entry) => entry.id === id)!;
+  const task = f.ledger.createTask({ projectId: f.projectId, roleId: 'implement', title: 'retry', goal: 'retry' }, USER);
+  f.ledger.queueTask(task.id, USER);
+  const first = f.ledger.createRun(task.id, { login: f.ledger.getAccount('managed')!, machine: f.ledger.getMachine('pool-a-node')!,
+    snapshot: { timeout_ms: RUN_LIMIT_MS }, expectedRevision: task.revision }, USER);
+  f.ledger.settleRun(first.id, 127, null, { workerNotStarted: 'spawn failed' });
+  const restored = f.open();
+  const queued = restored.getTask(task.id);
+  assert.deepEqual(restored.earlyFailoverPlacement(queued), { runId: first.id, poolId: 'pool-a', loginIds: [a] });
+  assert.throws(() => restored.createRun(task.id, { login: login(b), machine: f.ledger.getMachine('pool-b-node')!,
+    snapshot: { timeout_ms: RUN_LIMIT_MS }, expectedRevision: task.revision, failoverOf: first.id }, USER), /算力池/);
+  const next = restored.createRun(task.id, { login: login(a), machine: f.ledger.getMachine('pool-a-node')!,
+    snapshot: { timeout_ms: RUN_LIMIT_MS }, expectedRevision: task.revision, failoverOf: first.id }, USER);
+  assert.equal(JSON.parse(next.snapshot_json).early_failover_of, first.id);
+  assert.equal(JSON.parse(next.snapshot_json).placement_pool_id, 'pool-a');
+});
 
 test('Nodes poll aggregates pool member identity & quota into pool:<id>:<exec> without quotaGeneration churn or machine_login sprawl', async (t) => {
   const f = fixture(t);

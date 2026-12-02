@@ -41,11 +41,12 @@ export async function pastTheBackup(t: TestContext) {
   const run = await launched(opening, task);
   await stop(opening);
 
-  // Past their first round nothing dispatches or sends, which leaves things waiting.
-  const first = await start({ dispatchIntervalMs: 60_000, outboxIntervalMs: 60_000 });
+  // Pause placement while preparing the exact queue and active Run to capture.
+  const first = await start({ outboxIntervalMs: 60_000 });
+  first.ledger.setPause(true, USER);
   const parked = queued(first, '备份时在排队的');
   const timer = queued(first, '备份时在等预约的');
-  first.ledger.scheduleWake(timer.id, '2020-01-01T00:00:00Z', USER);
+  first.ledger.scheduleWake(timer.id, new Date(Date.now() + 3_600_000), USER);
   const notice = first.ledger.outbox.enqueue('console', 'markdown', { text: '旧通知' });
   const message = say(first, '长回合');
   await until(() => turnsSeen().includes('长回合'), '备份时回合在进行');
@@ -60,6 +61,8 @@ export async function pastTheBackup(t: TestContext) {
   const second = await start({ dispatchIntervalMs: 20 });
   assert.equal(second.ledger.getRun(run.id).state, 'ended');
   second.ledger.acceptTask(task.id, '看过了', USER, { withoutReview: true });
+  second.settings.set('dispatch.maxRunsPerMachine', 1, USER);
+  second.ledger.setPause(false, USER);
   const later = await launched(second, parked);
   // The message queued behind the long turn is handled on the real timeline too: its project's
   // Router starts for it (docs/design/project-sessions.md §3). Nothing else is sent meanwhile.

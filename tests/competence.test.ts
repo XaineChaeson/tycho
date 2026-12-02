@@ -548,7 +548,7 @@ test('ignores stale review verdicts with current=false after a valid pass', (t) 
     },
   }, ROUTER);
   runReviewVerdict(f, task.id, reviewer, PASS);
-  f.ledger.acceptTask(task.id, '审阅通过，验收', USER);
+  assert.equal(f.task(task.id).state, 'done');
 
   f.ledger.queueTask(staleReview.id, ROUTER);
   const staleReviewTask = f.task(staleReview.id);

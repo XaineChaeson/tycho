@@ -270,13 +270,14 @@ test('three verdicts: a pass opens acceptance, a rejection is not "审不了", a
 
 test('a pass on an old product or old criteria does not satisfy acceptance', (t) => {
   const f = fixture(t);
+  f.ledger.setProjectGrants(f.projectId, [], USER);
   const { taskId } = implemented(f);
   const pass = reviewFor(f, taskId);
   round(f, pass, 't2', PASS);
   // Files registered again with other bytes: not the product that was reviewed.
   f.ledger.registerArtifacts(f.ledger.listRuns(taskId).at(-1)!.id, [{ ...FILES[0]!, sha256: 'c'.repeat(64) }, FILES[1]!]);
   assert.match(f.ledger.reviewGate(taskId)!, /不一样/);
-  assert.throws(() => f.ledger.acceptTask(taskId, '看着行', ROUTER), /要独立审阅/);
+  assert.throws(() => f.ledger.acceptTask(taskId, '看着行', CONSOLE), /要独立审阅/);
   f.ledger.registerArtifacts(f.ledger.listRuns(taskId).at(-1)!.id, FILES);
   assert.equal(f.ledger.reviewGate(taskId), null, '登记回审过的那一份就又对得上');
   // Criteria changed: the Task is held for confirmation, and the old pass no longer counts.
@@ -284,7 +285,7 @@ test('a pass on an old product or old criteria does not satisfy acceptance', (t)
   f.ledger.resumeTask(taskId, ROUTER);
   round(f, taskId, 't1', WROTE);
   assert.equal(f.task(taskId).state, 'ready');
-  assert.throws(() => f.ledger.acceptTask(taskId, '看着行', ROUTER), /要独立审阅/);
+  assert.throws(() => f.ledger.acceptTask(taskId, '看着行', CONSOLE), /要独立审阅/);
 });
 
 test('the reviewed product is the source and the commit as well as the files: another source or another commit is not it', (t) => {
@@ -581,6 +582,7 @@ test('a product needing review whose files are not registered cannot be accepted
 
 test('acceptance, the release entry and a review settling all judge the product by the one identity', (t) => {
   const f = fixture(t);
+  f.ledger.setProjectGrants(f.projectId, [], USER);
   const { taskId, runId } = implemented(f);
   round(f, reviewFor(f, taskId), 't2', PASS);
   const pending = reviewFor(f, taskId);
@@ -661,8 +663,9 @@ test('review reject auto-closes the review task to done while leaving the review
   assert.equal(f.task(taskId).state, 'ready');
 });
 
-test('work_ready fires only after review passes for tasks needing review, never prematurely', (t) => {
+test('work_ready fires only after review passes when acceptance remains with the owner', (t) => {
   const f = fixture(t);
+  f.ledger.setProjectGrants(f.projectId, [], USER);
   const sub = f.ledger.createTrigger(f.projectId, { name: '就绪监听', instruction: '处理 {{task_id}}', source: 'event', event: { kind: 'work_ready' } }, USER);
   const { taskId } = implemented(f);
 
