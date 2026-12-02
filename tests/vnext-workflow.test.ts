@@ -10,6 +10,7 @@ import { productStale, type Product } from '../service/review.ts';
 import { canonicalTier, resolveTier, TIER_IDS } from '../shared/tiers.ts';
 import type { ReviewOf } from '../shared/review.ts';
 import { consoleApp } from './console-helpers.ts';
+import { fixture, USER } from './helpers.ts';
 
 const AT = '2026-10-01T00:00:00.000Z';
 const LEGACY_SNAPSHOT = '{"tier":"decide","role":{"needs_review":true}}';
@@ -164,6 +165,21 @@ test('v2 account edits and v1 projected round trips preserve the other physical 
   assert.equal((await send('PUT', endpoint, { name: 't1', executor: 'claude', tiers: legacy.tiers })).status, 200);
   assert.deepEqual(f.peek('SELECT tiers_json, tiers_v2_json FROM account WHERE id = ?', 't1'), stored);
   assert.deepEqual((await read('?tier_contract=2')).tiers.standard, canonical);
+  const decision = { kind: 'content', text: '{"model":"previous-decide"}' };
+  assert.equal((await send('PUT', endpoint, { name: 't1', executor: 'claude', tiers: { decide: decision } })).status, 200);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '任务', goal: '目标', loginId: 't1', tierOverride: { tier: 'execute' } }, USER);
+  f.ledger.queueTask(task.id, USER);
+  const beforeEdit = f.ledger.getAccount('t1')!;
+  const run = f.ledger.createRun(task.id, { ...f.login, login: beforeEdit }, USER);
+  f.ledger.markRunRunning(run.id, { sessionRef: 'in-flight' });
+  const snapshot = f.run(run.id).snapshot_json;
+  const execute = { kind: 'content', text: '{"model":"next-execute"}' };
+  assert.equal((await send('PUT', endpoint, { name: 't1', executor: 'claude', tiers: { execute } })).status, 200);
+  const afterEdit = f.ledger.getAccount('t1')!;
+  assert.deepEqual({ ...afterEdit.tiers }, { ...beforeEdit.tiers, execute });
+  assert.deepEqual(afterEdit.tiers.decide, decision);
+  assert.deepEqual(afterEdit.tiersV2, beforeEdit.tiersV2);
+  assert.deepEqual([f.run(run.id).state, f.run(run.id).session_ref, f.run(run.id).snapshot_json], ['running', 'in-flight', snapshot]);
 });
 
 test('authenticated task intent takes precedence over the agent request and applies only to its message', async (t) => {
@@ -176,8 +192,22 @@ test('authenticated task intent takes precedence over the agent request and appl
   const task = f.ledger.createTask({ projectId: f.projectId, title: 'Task', goal: 'Goal', reviewPolicy: 'none' },
     { actor: 'router', messageId: id });
   assert.deepEqual([task.effective_review_policy, task.owner_accept_required], ['strict', 1]);
-  const separate = f.ledger.createTask({ projectId: f.projectId, title: 'Separate', goal: 'Goal', reviewPolicy: 'none' }, { actor: 'router' });
-  assert.deepEqual([separate.effective_review_policy, separate.owner_accept_required], ['none', 0]);
+  const separate = { projectId: f.projectId, title: 'Separate', goal: 'Goal', roleId: 'implement' };
+  for (const reviewPolicy of ['none', 'fast_diff'] as const) {
+    assert.throws(() => f.ledger.createTask({ ...separate, reviewPolicy }, { actor: 'router' }), /只有主人/);
+    const owner = f.ledger.createTask({ ...separate, reviewPolicy }, { actor: 'console' });
+    assert.deepEqual([owner.effective_review_policy, owner.owner_accept_required], [reviewPolicy, 0]);
+  }
+  for (const roleId of ['analyse', 'verify']) {
+    const created = f.ledger.createTask({ ...separate, roleId }, { actor: 'router' });
+    assert.equal(created.effective_review_policy, 'none');
+    assert.equal(f.ledger.createTask({ ...separate, roleId, reviewPolicy: 'fast_diff' }, { actor: 'router' }).effective_review_policy, 'fast_diff');
+  }
+  const exception = await post('/api/messages', { ...body, task_intent: { review_policy: 'none' } });
+  assert.equal(exception.status, 201);
+  const { id: ownerMessage } = await exception.json() as { id: string };
+  const authorized = f.ledger.createTask(separate, { actor: 'router', messageId: ownerMessage });
+  assert.equal(authorized.effective_review_policy, 'none');
 });
 
 test('lead tier reads negotiate the contract and a v1 projected echo preserves the v2 selection', async (t) => {
@@ -209,4 +239,71 @@ test('project v1 slot views project an explicit v2 slot without persisting the p
   assert.equal(f.ledger.dispatchConfigVersion(f.projectId), before);
   assert.equal(f.ledger.projectDispatchSlots(f.projectId, 1), null);
   assert.deepEqual(f.ledger.projectDispatchSlots(f.projectId, 2)?.standard, standard);
+});
+
+test('canonical project and global slots take precedence over v58 derivation', async (t) => {
+  const { f, get, send } = await consoleApp(t);
+  const project = '/api/projects/' + f.projectId;
+  const off = { p1: [], p2: [], off: ['t1'] };
+  const primary = { p1: ['t1'], p2: [], off: [] };
+  assert.equal((await send('PUT', project, { dispatch_slots: { execute: primary } })).status, 200);
+  assert.deepEqual(f.ledger.taskDispatchPolicy('standard', f.projectId).slots, primary);
+  f.ledger.writeTunable('dispatch.order.standard', { from: [], to: [false], override: true }, USER);
+  assert.deepEqual(f.ledger.taskDispatchPolicy('standard', f.projectId).slots, primary);
+  const staleProject = f.ledger.dispatchConfigVersion(f.projectId);
+  const settings = await (await get('/api/accounts?tier_contract=2')).json() as { dispatch_config_version: string };
+  assert.equal((await send('PUT', '/api/dispatch/slots?tier_contract=2', {
+    tier: 'standard', ...off, config_version: settings.dispatch_config_version,
+  })).status, 200);
+  const effective = f.ledger.taskDispatchPolicy('standard', f.projectId, true);
+  assert.equal(effective.source, 'global');
+  assert.deepEqual(effective.slots, off);
+  assert.equal(effective.conflicts, undefined);
+  assert.deepEqual(f.ledger.taskDispatchPolicy('execute', f.projectId).slots, primary);
+  const canonical = project + '?tier_contract=2';
+  assert.equal((await send('PUT', canonical, { dispatch_slots: { standard: primary }, dispatch_config_version: staleProject })).status, 409);
+  assert.deepEqual(f.ledger.taskDispatchPolicy('standard', f.projectId).slots, off);
+  const currentProject = f.ledger.dispatchConfigVersion(f.projectId);
+  assert.equal((await send('PUT', canonical, { dispatch_slots: { standard: primary }, dispatch_config_version: currentProject })).status, 200);
+  assert.equal(f.ledger.taskDispatchPolicy('standard', f.projectId).source, 'project');
+  assert.deepEqual(f.ledger.taskDispatchPolicy('standard', f.projectId).slots, primary);
+});
+
+test('v58 upgrade and fresh v59 create the same SQLite schema objects and constraints', (t) => {
+  const { path, dir } = v58(t);
+  const freshPath = join(dir, 'fresh.db');
+  new Db(path, false).close();
+  new Db(freshPath, false).close();
+  function schema(dbPath: string) {
+    using conn = new DatabaseSync(dbPath, { readOnly: true });
+    const objects = conn.prepare('SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name').all();
+    assert.deepEqual(conn.prepare('PRAGMA integrity_check').all().map(row => row.integrity_check), ['ok']);
+    assert.deepEqual(conn.prepare('PRAGMA foreign_key_check').all(), []);
+    return objects.map(({ sql, ...object }) => ({ ...object,
+      sql: typeof sql === 'string' ? sql.replaceAll('"', '').replace(/\s+/g, ' ').replace(/\s*([,()=])\s*/g, '$1').trim() : sql,
+    }));
+  }
+  assert.deepEqual(schema(path), schema(freshPath));
+});
+
+test('lead polls aggregate elapsed time by project, minute and outcome', (t) => {
+  const f = fixture(t);
+  const minute = Date.parse(AT);
+  const other = f.ledger.createProject({ name: 'Other' }, USER);
+  assert.throws(() => f.ledger.recordLeadPoll(f.projectId, minute + 1, 'running', 12), /采样无效/);
+  assert.throws(() => f.ledger.recordLeadPoll(f.projectId, minute, 'running', -1), /采样无效/);
+  assert.throws(() => f.ledger.recordLeadPoll(f.projectId, minute, 'preflight_disconnected', 1), /采样无效/);
+  assert.equal(f.count('perf_lead_poll'), 0);
+  assert.equal(f.peek("SELECT * FROM setting WHERE key = 'perf_lead_poll_since'").length, 0);
+  f.ledger.recordLeadPoll(f.projectId, minute, 'running', 12);
+  f.ledger.recordLeadPoll(f.projectId, minute, 'running', 18);
+  f.ledger.recordLeadPoll(f.projectId, minute, 'preflight_disconnected', 0);
+  f.ledger.recordLeadPoll(f.projectId, minute + 60_000, 'running', 14);
+  f.ledger.recordLeadPoll(other, minute, 'running', 16);
+  const buckets = f.peek('SELECT minute_ms, outcome, n, total_ms FROM perf_lead_poll WHERE project_id = ? ORDER BY minute_ms, outcome', f.projectId);
+  assert.deepEqual(buckets.map(row => Object.values(row as object)), [
+    [minute, 'preflight_disconnected', 1, 0], [minute, 'running', 2, 30], [minute + 60_000, 'running', 1, 14],
+  ]);
+  assert.equal(f.count('perf_lead_poll'), 4);
+  assert.equal(f.peek("SELECT * FROM setting WHERE key = 'perf_lead_poll_since'").length, 1);
 });

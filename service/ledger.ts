@@ -2580,31 +2580,25 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     return parseDispatchSlots(row?.value_json, names);
   }
 
-  type DispatchBranch = { slots?: TierDispatchSlots; order: readonly string[]; conflicts?: Record<string, readonly [1 | 2 | 'off', 1 | 2 | 'off']> };
+  type DispatchBranch = { source?: 'project' | 'global'; slots?: TierDispatchSlots; order: readonly string[]; conflicts?: Record<string, readonly [1 | 2 | 'off', 1 | 2 | 'off']> };
   function dispatchBranch(tier: TierInput, projectId: string | null): DispatchBranch | undefined {
     const contract = isTierId(tier) ? 2 : 1;
     const project = projectId === null ? undefined : projectDispatchConfig(projectId, contract);
     const globalOrder = tuned(dispatchOrderKey(tier));
     const projectSlots = project?.slots?.[tier];
-    if (projectSlots) return { slots: projectSlots, order: [...expandTierSlotsToLoginIds(projectSlots), ...globalOrder] };
+    if (projectSlots) return { source: 'project', slots: projectSlots, order: [...expandTierSlotsToLoginIds(projectSlots), ...globalOrder] };
     const projectOrder = project?.order?.[tier];
-    if (projectOrder) return { order: [...projectOrder, ...globalOrder] };
+    if (projectOrder) return { source: 'project', order: [...projectOrder, ...globalOrder] };
     const slots = globalSlots(contract)?.[tier];
-    if (slots) return { slots, order: [...expandTierSlotsToLoginIds(slots), ...globalOrder] };
-    if (globalOrder.length > 0 || (contract === 2 && Object.hasOwn(readSetting('dispatch_order_v2', {}), tier))) return { order: globalOrder };
+    if (slots) return { source: 'global', slots, order: [...expandTierSlotsToLoginIds(slots), ...globalOrder] };
+    const savedOrder = contract === 2 ? readSetting<Partial<Record<TierInput, unknown>>>('dispatch_order_v2', {})[tier] : undefined;
+    if (globalOrder.length > 0 || (Array.isArray(savedOrder) && savedOrder.length === 0)) return { source: 'global', order: globalOrder };
     return undefined;
   }
 
   function taskDispatchPolicy(tier: TierInput, projectId: string | null, reportConflicts = false): DispatchBranch {
     const explicit = dispatchBranch(tier, projectId);
-    if (explicit) {
-      if (projectId === null || isLegacyTierId(tier)) return explicit;
-      const canonical = projectDispatchConfig(projectId, 2);
-      const legacy = projectDispatchConfig(projectId, 1);
-      const inherited = tier === 'light' ? ['operate'] as const : ['execute', 'decide'] as const;
-      if (canonical.slots?.[tier] || canonical.order?.[tier]
-        || !inherited.some((key) => legacy.slots?.[key] || legacy.order?.[key])) return explicit;
-    }
+    if (explicit) return explicit;
     if (tier === 'light') return dispatchBranch('operate', projectId) ?? { order: [] };
     if (tier !== 'standard') return { order: [] };
     const execute = dispatchBranch('execute', projectId);
@@ -4811,21 +4805,31 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return write(() => {
         if (isBlank(fields.title) || isBlank(fields.goal)) throw new InputError('标题和目标不能为空');
         const roleId = isBlank(fields.roleId) ? 'implement' : fields.roleId!.trim();
-        requireRole(roleId);
-        const intents = ctx.actor === 'router' ? [...new Set(ctx.messageIds ?? (ctx.messageId ? [ctx.messageId] : []))]
-          .flatMap((messageId) => db.all<{ detail_json: string }>(
-            `SELECT change.detail_json FROM change JOIN message ON message.id = change.message_id
-             WHERE change.message_id = ? AND change.action = 'message.task_intent'
-               AND message.project_id IS ? AND message.lead_id IS ?`, messageId, fields.projectId, fields.leadId ?? null))
-          .map(({ detail_json }) => JSON.parse(detail_json) as TaskCreationIntent) : [];
-        const prescribed = intents.flatMap((intent) => intent.review_policy ? [intent.review_policy] : [])
-          .sort((a, b) => reviewPolicyRank(b) - reviewPolicyRank(a))[0];
-        const policy = roleId === REVIEW_ROLE_ID || fields.knowledge !== undefined ? fields.reviewPolicy : prescribed ?? fields.reviewPolicy;
-        if (fields.reviewPolicy !== undefined && fields.reviewPolicy !== null && !isReviewPolicy(fields.reviewPolicy)) {
+        const role = requireRole(roleId);
+        const defaultPolicy = effectiveReviewPolicy({ needsReview: role.needs_review });
+        const requestedPolicy = fields.reviewPolicy;
+        if (requestedPolicy != null && !isReviewPolicy(requestedPolicy)) {
           throw new InputError('review_policy 只能为 none、fast_diff、strict 或 null');
         }
-        if ((roleId === REVIEW_ROLE_ID || fields.knowledge !== undefined) && fields.reviewPolicy && fields.reviewPolicy !== 'none') {
-          throw new InputError('独立审阅或知识任务沿用其结构化门禁');
+        const minimum = Math.max(reviewPolicyRank(defaultPolicy), reviewPolicyRank(requestedPolicy ?? defaultPolicy));
+        const intents = ctx.actor === 'router' ? [...new Set(ctx.messageIds ?? (ctx.messageId ? [ctx.messageId] : []))]
+          .flatMap((messageId) => db.all<{ actor: string; detail_json: string }>(
+            `SELECT change.actor, change.detail_json FROM change JOIN message ON message.id = change.message_id
+             WHERE change.message_id = ? AND change.action = 'message.task_intent'
+               AND message.project_id IS ? AND message.lead_id IS ?`, messageId, fields.projectId, fields.leadId ?? null))
+          .map(({ actor, detail_json }) => {
+            const intent = JSON.parse(detail_json) as TaskCreationIntent & { review_policy_authorized?: boolean };
+            return { ...intent, authorized: actor === 'console' || (actor.startsWith('trigger:') && intent.review_policy_authorized === true) };
+          }) : [];
+        const prescribed = intents.flatMap(({ review_policy: value, authorized }) =>
+          isReviewPolicy(value) && (authorized || reviewPolicyRank(value) >= minimum) ? [value] : [])
+          .sort((a, b) => reviewPolicyRank(b) - reviewPolicyRank(a))[0];
+        const policy = roleId === REVIEW_ROLE_ID || fields.knowledge !== undefined ? requestedPolicy : prescribed ?? requestedPolicy;
+        if (roleId === REVIEW_ROLE_ID || fields.knowledge !== undefined) {
+          if (requestedPolicy && requestedPolicy !== 'none') throw new InputError('独立审阅或知识任务沿用其结构化门禁');
+        } else if (ctx.actor !== 'console' && prescribed === undefined && policy != null
+          && reviewPolicyRank(policy) < reviewPolicyRank(defaultPolicy)) {
+          throw new InputError('只有主人能放宽职能默认的审阅要求');
         }
         if (fields.ownerAcceptRequired !== undefined && typeof fields.ownerAcceptRequired !== 'boolean') {
           throw new InputError('owner_accept_required 必须为布尔值');

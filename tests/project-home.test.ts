@@ -158,6 +158,8 @@ test('真实 Tycho 账本事务守住直接与关联写入，恢复旧备份也�
   assert.equal(stale.get<{ name: string }>('SELECT name FROM project WHERE id = ?', PROJECT)?.name, '原始名称');
   assert.throws(() => stale.transaction(() => stale.run("UPDATE project SET name = '旧端不能改' WHERE id = ?", PROJECT)), /冻结/);
   assert.throws(() => stale.transaction(() => stale.run('UPDATE task SET project_id = NULL WHERE id = ?', task)), /冻结/);
+  assert.throws(() => stale.transaction(() => stale.run('DELETE FROM perf_task_state WHERE task_id = ?', task)), /冻结/);
+  assert.throws(() => stale.transaction(() => stale.run('INSERT INTO perf_task_state(task_id, at, state, revision) VALUES (?, ?, ?, 1)', task, created, 'done')), /冻结/);
   assert.throws(() => stale.transaction(() => stale.run("UPDATE run SET state = 'running' WHERE id = 'run'")), /冻结/);
   assert.throws(() => stale.transaction(() => stale.run("UPDATE message SET text = '旧端重写' WHERE id = 'msg'")), /冻结/);
   assert.throws(() => stale.transaction(() => stale.run("INSERT INTO input (id, created_at, task_id, text, actor, state) VALUES ('input', ?, ?, '迟到插话', 'console', 'queued')", created, task)), /冻结/);
@@ -168,6 +170,9 @@ test('真实 Tycho 账本事务守住直接与关联写入，恢复旧备份也�
   const online = openLedger(sourcePath, { projectHome: office.reopen() });
   opened.push(online);
   assert.equal(online.getProject(PROJECT).id, PROJECT);
+  assert.throws(() => online.recordLeadPoll(PROJECT, 0, 'running', 20), /冻结/);
+  assert.equal(stale.get('SELECT 1 FROM perf_lead_poll WHERE project_id = ?', PROJECT), undefined);
+  assert.equal(stale.get("SELECT 1 FROM setting WHERE key = 'perf_lead_poll_since'"), undefined);
   online.setWhitelist({ console: ['console'] }, { actor: 'console' });
   assert.throws(() => online.receiveMessage({ channel: 'console', externalId: 'stale-http-path', actor: 'console',
     text: '再做一件', projectId: PROJECT,

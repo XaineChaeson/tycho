@@ -2049,6 +2049,13 @@ test('after v16 a lost round of an unpinned Task without a role waits for one, t
   assert.equal(ledger.getTask('k-lost').state, 'running');
 });
 
+const V16_ROLES = [
+  { id: 'implement', name: '实现', description: '改代码、写测试并交付提交。', default_tier: 'execute', permission: 'write', deliverable: 'commit', needs_review: true },
+  { id: 'review', name: '审阅', description: '对已有产物进行独立审阅并给出结论（只读）。', default_tier: 'decide', permission: 'read', deliverable: 'verdict', needs_review: false },
+  { id: 'analyse', name: '分析', description: '调研、设计、诊断分析并交付报告（只读）。', default_tier: 'decide', permission: 'read', deliverable: 'report', needs_review: false },
+  { id: 'verify', name: '验证', description: '执行测试、复现或运维操作并交付报告。', default_tier: 'execute', permission: 'write', deliverable: 'report', needs_review: false },
+] as const;
+
 // A ledger as version 16 left it: roles, a Task waiting to be accepted on the implement role
 // with its round, and one in the queue. v17 adds review (docs/design/roles-and-tiers.md §4).
 function version16(t: TestContext) {
@@ -2065,7 +2072,7 @@ function version16(t: TestContext) {
   conn.exec(V16);
   conn.prepare(`INSERT INTO setting (id, created_at, key, value_json) VALUES ('s-version', ?, 'schema_version', '16')`).run(AT);
   const role = conn.prepare(`INSERT INTO role (id, created_at, updated_at, name, description, default_tier, permission, deliverable, needs_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  for (const each of PRESET_ROLES) role.run(each.id, AT, AT, each.name, each.description, each.default_tier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
+  for (const each of V16_ROLES) role.run(each.id, AT, AT, each.name, each.description, each.default_tier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
   conn.prepare(`INSERT INTO account (id, created_at, updated_at, executor, machines_json, config_dir, tiers_json) VALUES ('t1', ?, ?, 'claude', '[]', NULL, ?)`)
     .run(AT, AT, JSON.stringify({ execute: { kind: 'ref', value: '/tiers/execute.json' } }));
   conn.prepare(`INSERT INTO project (id, created_at, name, accounts_json, machines_json) VALUES ('p1', ?, '试跑', '["t1"]', '[]')`).run(AT);
@@ -2075,7 +2082,7 @@ function version16(t: TestContext) {
   task.run('k-queued', AT, '排队的', 'decide', '难', 'queued');
   conn.prepare(`INSERT INTO run (id, created_at, task_id, task_revision, account_id, host, state, marker, snapshot_json, exit_kind, started_at)
     VALUES ('r-ready', ?, 'k-ready', 1, 't1', 'h1', 'ended', 'tycho-run:r-ready', ?, 'completed', ?)`)
-    .run(AT, JSON.stringify({ brief: 'b', executor: 'claude', tier: 'execute', tier_value: { kind: 'ref', value: '/x' }, role: roleConfig(PRESET_ROLES[0]!), tier_source: 'default' }), AT);
+    .run(AT, JSON.stringify({ brief: 'b', executor: 'claude', tier: 'execute', tier_value: { kind: 'ref', value: '/x' }, role: roleConfig(V16_ROLES[0]), tier_source: 'default' }), AT);
   conn.close();
   const read = <T>(sql: string): T[] => {
     const peek = new DatabaseSync(path);
@@ -2138,7 +2145,7 @@ function version18(t: TestContext) {
   conn.exec(V18);
   conn.prepare(`INSERT INTO setting (id, created_at, key, value_json) VALUES ('s-version', ?, 'schema_version', '18')`).run(AT);
   const role = conn.prepare(`INSERT INTO role (id, created_at, updated_at, name, description, default_tier, permission, deliverable, needs_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  for (const each of PRESET_ROLES) role.run(each.id, AT, AT, each.name, each.description, each.default_tier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
+  for (const each of V16_ROLES) role.run(each.id, AT, AT, each.name, each.description, each.default_tier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
   conn.prepare(`INSERT INTO account (id, created_at, updated_at, executor, config_dir, tiers_json, credential_ref) VALUES ('t1', ?, ?, 'claude', NULL, ?, 'c1')`)
     .run(AT, AT, JSON.stringify({ execute: { kind: 'ref', value: '/tiers/execute.json' } }));
   conn.prepare(`INSERT INTO project (id, created_at, name, logins_json, machines_json) VALUES ('p1', ?, '试跑', '["t1"]', '[]')`).run(AT);
@@ -2163,14 +2170,13 @@ for (const point of ['none', 'before', 'after'] as const) {
     const rows = () => {
       const accountRows = old.read<{id:string;name?:string}>('SELECT * FROM account');
       const names = new Map(accountRows.map(({id,name}) => [id, name ?? id]));
-      return ['task', 'run', 'approval', 'project', 'account', 'role'].map((table) => {
+      return ['task', 'run', 'approval', 'project', 'account'].map((table) => {
         const list = old.read(`SELECT * FROM ${table} ORDER BY rowid`) as Record<string, unknown>[];
-        // Historical migration 43->44 seeded legacy `orchestrate` on ledgers upgrading from < v44.
-        const filtered = table === 'role' ? list.filter((r) => r.id !== LEGACY_ORCHESTRATE_ROLE.id) : list;
-        return legacyRows(filtered, names);
+        return legacyRows(list, names);
       });
     };
     const before = rows();
+    const rolesBefore = old.read('SELECT * FROM role ORDER BY rowid');
     const knowledgeTables = ['knowledge', 'knowledge_client', 'knowledge_evidence', 'knowledge_proposal', 'knowledge_revision'];
     if (point !== 'none') {
       const hooks = point === 'before' ? { beforeMigrationCommit() { throw new Crash(); } } : { afterMigrationCommit() { throw new Crash(); } };
@@ -2178,10 +2184,15 @@ for (const point of ['none', 'before', 'after'] as const) {
       assert.equal(old.version(), point === 'before' ? '18' : '19');
       assert.deepEqual(old.tables(), point === 'before' ? [] : knowledgeTables, '五张表和版本号是同一次提交');
     }
+    if (old.version() === '18') {
+      assert.throws(() => new Db(old.path, false, { afterMigrationCommit() { throw new Crash(); } }), Crash);
+    }
+    assert.equal(old.version(), '19');
+    assert.deepEqual(old.read('SELECT * FROM role ORDER BY rowid'), rolesBefore, 'v19 不改动旧职能');
     const ledger = old.closing(openLedger(old.path, { log: () => {} }));
     assert.equal(old.version(), String(SCHEMA_VERSION));
     assert.deepEqual(old.tables(), knowledgeTables);
-    assert.deepEqual(rows(), before, '原有的行一行不动');
+    assert.deepEqual(rows(), before, '旧任务、轮次、审批、项目和账号保持原意');
     assertNoOutputDisposition(old.path);
     assert.deepEqual(old.read<{ knowledge_json: string | null }>('SELECT knowledge_json FROM task').map(({ knowledge_json }) => knowledge_json), [null]);
     // v36 adds a Task's preference for logins; an older Task has none.

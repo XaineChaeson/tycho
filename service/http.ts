@@ -3737,8 +3737,10 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, result);
   }
 
-  const triggerFields = ({ name, instruction, source, schedule, event, missed, expires_at, push_final, broadcast_groups, broadcast_group_ids, lead_id }: Record<string, unknown>) =>
-    ({ name, instruction, source, schedule, event, missed, expires_at, push_final, broadcast_groups, broadcast_group_ids, lead_id });
+  const triggerFields = ({ name, instruction, source, schedule, event, missed, expires_at, push_final, broadcast_groups, broadcast_group_ids, lead_id,
+    review_policy, owner_accept_required }: Record<string, unknown>) =>
+    ({ name, instruction, source, schedule, event, missed, expires_at, push_final, broadcast_groups, broadcast_group_ids, lead_id,
+      review_policy, owner_accept_required });
 
   async function createTrigger(request: IncomingMessage, response: ServerResponse, projectId: string): Promise<void> {
     const body = await readJson(request);

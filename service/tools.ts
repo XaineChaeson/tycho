@@ -542,7 +542,10 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     enum: [...TIER_IDS, ...LEGACY_TIER_IDS],
     description: TIERS.map((tier) => `${tier.id}（${tier.label}）`).join(' / '),
   };
-  const REVIEW_POLICY: Schema = { type: "string", enum: [...REVIEW_POLICIES], nullable: true };
+  const REVIEW_POLICY: Schema = { type: 'string', enum: [...REVIEW_POLICIES], nullable: true,
+    description: '可选：none、fast_diff 或 strict，null 继承职能默认。负责人可以维持或收紧审阅要求，放宽须由主人明确授权。' };
+  const TRIGGER_REVIEW_POLICY: Schema = { type: 'string', enum: ['strict'],
+    description: '可选：触发器产生的任务要求严格审阅。放宽由主人通过控制台设置。' };
   const TIER_CONTRACT: Schema = { type: "integer", description: "2 返回 light/standard；省略沿用三档协议" };
   const ROLE_ID = described('可选：职能 id（见 list_roles，默认 implement）');
   const SKILL_IDS: Schema = { type: 'array', items: STRING, description: '可选：点名本任务必须遵循的技能编号列表（已同步至目标机的技能只附轻量调用提示，不重复贴全文；空数组清空）' };
@@ -650,7 +653,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'create_task',
-      description: '在当前项目创建任务并排队派发。只需 title 与 goal（acceptance、role_id 均可选，role_id 默认 implement）；定向派到单台机器传 machine_id，派到弹性算力池传 pool_id（可配合 target_labels / prefer_machine_id，可用 source: null 在目标机器默认空任务目录运行）；绑定独立审阅时传 role_id="review" 与 review_of。',
+      description: '在当前项目为独立目标或不同授权创建任务并排队。只需 title 和 goal。默认 implement，在同一任务内查、改、自验；只读调研用 analyse，已授权运维用 verify，绑定独立审阅用 review 与 review_of。review_policy 继承职能默认，负责人可收紧，放宽须由主人明确授权。定向派发可传 machine_id 或 pool_id。',
       inputSchema: (here) => object(
         {
           title: STRING, goal: STRING, acceptance: STRING, scope: STRING, operation_key: described('可选：幂等操作编号'), parent_id: described('可选：本项目父任务 id'), login_id: loginId(here), machine_id: machineId(here),
@@ -1212,12 +1215,12 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'continue_task',
-      description: '向已有任务线程发送后续指令并续接原会话（ready / held / done 立即重排续跑；running / queued 排队待本轮结束后自动续跑）。支持附带新 file_ids 与更新 title；同主题串行推进（排查→开发→预检→上线）优先使用。',
+      description: '为同一个目标和授权追加材料或指令。ready、held、done 立即重排，running、queued 将增量送入下一轮。符合复用条件时沿用原作者会话。目标、范围或验收定义变化须用 update_task 更新修订，独立审阅打回用 rework_task。',
       inputSchema: object(
         {
           task_id: STRING,
-          note: described('发给该任务线程的增量后续指令（执行者已保留原会话与通用约束，只写本轮新决策、改动点或验收差异，勿重复首轮背景与环境规范）'),
-          title: described('可选：阶段推进时更新任务标题（保留原会话不重置上下文）'),
+          note: described('发给现有任务的增量材料、新决策或补充指令。定义变更用 update_task。'),
+          title: described('可选：为同一任务更新标题'),
           file_ids: { type: 'array', items: STRING, description: `可选：追加附带本项目文件（含新上传的截图/文档，最多 ${TASK_PROJECT_FILES_LIMIT} 个、总计 ${Math.floor(TASK_PROJECT_FILES_BYTES_LIMIT / (1024 * 1024))} MiB）写入续接快照 project-files/ 目录` },
           expected_revision: { type: 'integer', description: '可选：乐观锁修订号' },
         },
@@ -1255,25 +1258,33 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           ...(nextScope !== undefined ? { scope: nextScope } : {}),
         });
         return res.active
-          ? `后续指令已排队：${task_id}，当前轮次结束后自动续接原会话执行（异步推进，无需本轮等待）`
-          : `任务已续接重排：${task_id}，后续指令将直接送入原会话（异步执行，完成时自动事件唤醒，无需本轮等待）`;
+          ? `后续指令已排队：${task_id}，当前轮次结束后自动续跑（异步推进，无需本轮等待）`
+          : `任务已续接重排：${task_id}，后续指令将在下一轮送达（异步执行，完成时自动事件唤醒，无需本轮等待）`;
       },
     },
     {
       name: 'rework_task',
-      description: '将 ready / held / done 状态的任务退回重新排队执行，附带新一轮要求（note）。',
+      description: '把 ready、held 或 done 的原任务退回给原作者。审阅打回时同时传入 review_run_id 和 product_run_id，账本核对结论及其所绑定的产物。人工返工可以省略两个编号。',
       inputSchema: object(
         {
           task_id: STRING,
-          note: described('写给原任务作者的返工说明'), review_run_id: STRING, product_run_id: STRING,
+          note: described('写给原任务作者的返工说明，列明证据与返工范围'),
+          review_run_id: described('审阅打回时必填：给出 reject 的审阅轮次 ID，与 product_run_id 成对提交'),
+          product_run_id: described('审阅打回时必填：被该审阅结论绑定的原任务产物轮次 ID'),
           expected_revision: { type: 'integer', description: '可选：乐观锁修订号' },
         },
         ['task_id', 'note'],
       ),
       run({ task_id, note, expected_revision, review_run_id, product_run_id }, ctx, here) {
         ownTask(here, task_id);
-        if (Boolean(review_run_id) !== Boolean(product_run_id)) throw new InputError("需同时提供 review_run_id 和 product_run_id");
-        ledger.reworkTask(task_id, note, expected_revision, ctx, review_run_id ? { reviewRunId: review_run_id, productRunId: product_run_id } : undefined);
+        let cause: { reviewRunId: string; productRunId: string } | undefined;
+        if (review_run_id !== undefined || product_run_id !== undefined) {
+          if (typeof review_run_id !== 'string' || !review_run_id.trim() || typeof product_run_id !== 'string' || !product_run_id.trim()) {
+            throw new InputError('需同时提供非空的 review_run_id 和 product_run_id');
+          }
+          cause = { reviewRunId: review_run_id, productRunId: product_run_id };
+        }
+        ledger.reworkTask(task_id, note, expected_revision, ctx, cause);
         return `任务已退回接着做：${task_id}，说明会在下一轮送到机器上`;
       },
     },
@@ -1451,7 +1462,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       inputSchema: object({
         name: STRING,
         instruction: described('触发时投递的固定指令，可用 {{task_id}} 等事件占位符'),
-        review_policy: REVIEW_POLICY, owner_accept_required: { type: "boolean" },
+        review_policy: TRIGGER_REVIEW_POLICY, owner_accept_required: { type: 'boolean' },
         source: { type: 'string', enum: [...TRIGGER_SOURCES], description: 'schedule（默认）或 event' },
         schedule: SCHEDULE,
         event: EVENT,
@@ -1474,7 +1485,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     {
       name: 'update_trigger',
       description: '更新本项目触发器的名称、指令、定时/事件规则或截止时间（expires_at 传空串清除）。',
-      inputSchema: object({ trigger_id: STRING, name: STRING, instruction: STRING, review_policy: REVIEW_POLICY, owner_accept_required: { type: "boolean" }, schedule: SCHEDULE, event: EVENT, missed: MISSED, expires_at: EXPIRES, push_final: PUSH_FINAL }, ['trigger_id']),
+      inputSchema: object({ trigger_id: STRING, name: STRING, instruction: STRING, review_policy: TRIGGER_REVIEW_POLICY, owner_accept_required: { type: 'boolean' }, schedule: SCHEDULE, event: EVENT, missed: MISSED, expires_at: EXPIRES, push_final: PUSH_FINAL }, ['trigger_id']),
       run({ trigger_id, schedule, ...rest }, ctx, here) {
         ownTrigger(here, trigger_id);
         const changed = ledger.updateTrigger(trigger_id, { ...rest, ...(schedule === undefined ? {} : { schedule: scheduleOf(schedule) }) }, ctx);

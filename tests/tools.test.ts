@@ -548,12 +548,31 @@ test('the Router prompt stays crisp and removes deprecated tool references', () 
   assert.doesNotMatch(prompt, /set_project_logins|add_machine|remove_machine|create_project|note_decision|list_decisions|list_projects/, '移走和删掉的工具不再出现在提示词里');
 });
 
-test('rework_task sends a task back to queue with note and optional expected_revision', (t) => {
-  const { tools, here } = setup(t);
+test('rework_task documents causal evidence and rejects an incomplete or empty pair', async (t) => {
+  const { tools, here, call, f, newTask } = setup(t);
   const rework = tools.list(here).find((tool) => tool.name === 'rework_task')!;
-  assert.match(rework.description, /退回重新排队执行/);
+  assert.match(rework.description, /退回给原作者/);
   assert.ok(rework.inputSchema.properties!.expected_revision);
   assert.deepEqual(rework.inputSchema.required, ['task_id', 'note']);
+  const taskId = await newTask();
+  for (const binding of [{ review_run_id: 'review' }, { product_run_id: 'product' }, { review_run_id: '', product_run_id: '' }]) {
+    const result = await call('rework_task', { task_id: taskId, note: '补测试', ...binding });
+    assert.equal(result.isError, true);
+    assert.match(result.text, /review_run_id.*product_run_id/);
+  }
+  assert.equal(f.task(taskId).state, 'queued');
+});
+
+test('create_task tools reject agent weakening and allow strengthening', async (t) => {
+  const { call, f, taskArgs } = setup(t);
+  for (const review_policy of ['none', 'fast_diff']) {
+    const denied = await call('create_task', { ...taskArgs, review_policy });
+    assert.equal(denied.isError, true);
+    assert.match(denied.text, /只有主人/);
+  }
+  assert.equal(f.ledger.listTasks().length, 0);
+  assert.equal((await call('create_task', { ...taskArgs, role_id: 'analyse', review_policy: 'strict' })).isError, false);
+  assert.equal(f.ledger.listTasks()[0]!.effective_review_policy, 'strict');
 });
 
 test('the Router prompt keeps core authority and untrusted-data boundaries concise', () => {

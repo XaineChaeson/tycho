@@ -17,6 +17,8 @@ import { projectOutboxScopes } from './project-home-guard.ts';
 
 const FORMAT = 'tycho-project-handoff-v2';
 const LEGACY_FORMAT = 'tycho-project-handoff-v1';
+const legacyRoleColumns = ['id', 'name', 'description', 'default_tier', 'permission', 'deliverable', 'needs_review'];
+const roleColumns = [...legacyRoleColumns.slice(0, 4), 'default_tier_contract', ...legacyRoleColumns.slice(4)];
 const LIMIT = 64 * 1024 * 1024;
 const PROJECT = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 const INSTALL_KEY = (id: string) => 'handoff-installed:' + id;
@@ -182,7 +184,8 @@ function exportBundle(db: Db, home: ProjectHome, projectId: string, installed: P
     format, schema: SCHEMA_VERSION, project_id: projectId, source: home.identity,
     generation: installed.generation + 1,
     roles: rows.task!.flatMap(row => row.role_id === null ? [] : [String(row.role_id)]).filter((id, index, all) => all.indexOf(id) === index).sort().map(id => {
-      const role = db.get<Row>('SELECT id, name, description, default_tier, default_tier_contract, permission, deliverable, needs_review FROM role WHERE id = ?', id);
+      const columns = format === LEGACY_FORMAT ? legacyRoleColumns : roleColumns;
+      const role = db.get<Row>('SELECT ' + columns.join(', ') + ' FROM role WHERE id = ?', id);
       if (!role) throw new InputError('任务引用了源服务已删除的职能：' + id);
       return role;
     }),
@@ -230,11 +233,12 @@ function parseBundle(db: Db, bytes: Buffer): Bundle {
         return value as Row;
       });
     }
-    const roleKeys = ['id', 'name', 'description', 'default_tier', 'default_tier_contract', 'permission', 'deliverable', 'needs_review'];
+    const legacy = raw.format === LEGACY_FORMAT;
+    const roleKeys = legacy ? legacyRoleColumns : roleColumns;
     const roles: Row[] = [];
     for (const value of raw.roles) {
       if (!exact(value, roleKeys) || roleKeys.some(key => key === 'needs_review' ? value[key] !== 0 && value[key] !== 1 : key === 'default_tier_contract' ? value[key] !== 1 && value[key] !== 2 : typeof value[key] !== 'string') || roles.some(role => role.id === value.id)) throw new InputError('项目移交包的职能无效');
-      roles.push(value as Row);
+      roles.push({ ...value, ...(legacy ? { default_tier_contract: 1 } : {}) } as Row);
     }
     if (rows.project.length !== 1 || rows.project[0]!.id !== raw.project_id || typeof rows.project[0]!.paused_at !== 'string' || rows.project[0]!.archived_at !== null) throw new InputError('项目移交包缺少暂停中的项目');
     const files = parseHandoffFiles(raw.format === FORMAT ? raw.files : [], rows.run, rows.change);

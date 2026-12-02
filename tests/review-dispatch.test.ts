@@ -587,9 +587,8 @@ test('a bound rejection returns to the original author session across standard t
 
 test('fast diff review gets the bounded evidence instructions in a fresh read-only session', async (t) => {
   const s = setUp(t);
-  const created = await s.call('create_task', { title: 'Scoped change', goal: 'Modify one component', review_policy: 'fast_diff', tier_contract: 2 });
-  assert.equal(created.isError, false, created.text);
-  const taskId = created.text.split('：')[1]!;
+  const taskId = s.f.ledger.createTask({ projectId: s.f.projectId, title: 'Scoped change', goal: 'Modify one component', reviewPolicy: 'fast_diff' }, { actor: 'console' }).id;
+  s.f.ledger.queueTask(taskId, USER);
   await s.dispatcher.tick();
   const author = s.launched.at(-1)!.run;
   s.f.ledger.markRunRunning(author.id, { sessionRef: 'author-session' });
@@ -734,3 +733,52 @@ for (const product of ['code', 'report'] as const) {
     assert.equal(s.f.task(taskId).state, 'ready');
   });
 }
+
+test('continuing on the same machine cold-starts when the task changes directories', async (t) => {
+  const s = setUp(t);
+  const { f, dispatcher } = s;
+  const machine = f.ledger.getMachine('h1')!;
+  const source = { id: 'first', kind: 'folder', path: '/work/first', machine_uid: machine.uid };
+  const other = { ...source, id: 'second', path: '/work/second' };
+  f.force('UPDATE project SET sources_json = ? WHERE id = ?', JSON.stringify([source, other]), f.projectId);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '任务', goal: '目标', sourceId: source.id, loginId: CLAUDE.id }, USER);
+  f.ledger.queueTask(task.id, USER);
+  await dispatcher.tick();
+  const first = s.launched[0]!.run;
+  assert.deepEqual(snapshotOf(first).source, snapshotSourceOf({ ...source, kind: 'folder' }));
+  f.ledger.markRunRunning(first.id, { sessionRef: 'old-directory-session' });
+  f.ledger.settleRun(first.id, 1, null, { kind: 'interrupted', sessionRef: 'old-directory-session' });
+  assert.equal(f.run(first.id).session_ref, 'old-directory-session');
+  f.ledger.updateTask(task.id, { sourceId: other.id }, USER);
+  f.ledger.resumeTask(task.id, USER);
+  await dispatcher.tick();
+  const next = s.launched[1]!.run;
+  assert.equal(next.task_id, task.id);
+  assert.equal(next.machine_id, first.machine_id);
+  assert.equal(next.login_id, first.login_id);
+  assert.deepEqual(snapshotOf(next).source, snapshotSourceOf({ ...other, kind: 'folder' }));
+  assert.equal(snapshotOf(next).session_ref, undefined);
+});
+
+test('the same task and login cold-start when read access is raised to unverified write access', async (t) => {
+  const s = setUp(t);
+  const { f, dispatcher } = s;
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '任务', goal: '目标', roleId: 'analyse', loginId: CODEX.id }, USER);
+  f.ledger.queueTask(task.id, USER);
+  await dispatcher.tick();
+  const first = s.launched[0]!.run;
+  assert.equal(snapshotOf(first).access?.permission, 'read');
+  f.ledger.markRunRunning(first.id, { sessionRef: 'read-session' });
+  f.ledger.settleRun(first.id, 1, null, { kind: 'interrupted', sessionRef: 'read-session' });
+  assert.equal(f.run(first.id).session_ref, 'read-session');
+  f.ledger.updateTask(task.id, { roleId: 'implement' }, { actor: 'console' });
+  f.ledger.resumeTask(task.id, USER);
+  await dispatcher.tick();
+  const next = s.launched[1]!.run;
+  assert.equal(next.task_id, task.id);
+  assert.equal(next.machine_id, first.machine_id);
+  assert.equal(next.login_id, first.login_id);
+  assert.deepEqual(snapshotOf(next).tier_value, snapshotOf(first).tier_value);
+  assert.equal(snapshotOf(next).access?.permission, 'write');
+  assert.equal(snapshotOf(next).session_ref, undefined);
+});
