@@ -3,7 +3,8 @@
 //   right when Host dispatches a `lead_turn_start` command to a remote node.
 // - Stored in memory only, indexed by SHA-256 hash; never persisted to SQLite.
 // - Enforces strict scope derivation from the token (never trusting tool arguments) and
-//   millisecond-level revocation on turn end, interrupt, node disconnect, or degraded mode.
+//   immediate revocation on turn end or interrupt. A disconnect or degraded mode
+//   suspends authentication while the original turn may still recover.
 import { createHash, randomBytes } from 'node:crypto';
 import { scopeKey } from './leads.ts';
 
@@ -35,7 +36,7 @@ function sha256(text: string): string {
 
 export function createLeadTurnAuth(options: {
   isWritable?: () => boolean;
-  isMachineConnected?: (machineId: string) => boolean;
+  isMachineConnected?: (machineId: string, machineUid: string) => boolean;
   defaultTtlMs?: () => number;
   graceMs?: () => number;
   now?: () => number;
@@ -54,10 +55,7 @@ export function createLeadTurnAuth(options: {
   function sweepExpired(): void {
     const t = now();
     for (const grant of [...byHash.values()]) {
-      if (
-        grant.expiresAt <= t
-        || (options.isMachineConnected && !options.isMachineConnected(grant.machineId))
-      ) {
+      if (grant.expiresAt <= t) {
         deleteGrant(grant);
       }
     }
@@ -108,8 +106,7 @@ export function createLeadTurnAuth(options: {
         deleteGrant(grant);
         return undefined;
       }
-      if (options.isMachineConnected && !options.isMachineConnected(grant.machineId)) {
-        deleteGrant(grant);
+      if (options.isMachineConnected && !options.isMachineConnected(grant.machineId, grant.machineUid)) {
         return undefined;
       }
       return {

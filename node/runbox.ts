@@ -16,6 +16,7 @@
 // sit beside the round's shared material, and a machine never reads another's. The gate and
 // the round markers stay shared, which is what keeps them from being started twice.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { opendir } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import type { NodeState } from '../shared/node-protocol.ts';
 import { machineId } from '../service/lock.ts';
@@ -226,6 +227,31 @@ export function listRuns(dataDir: string): { task_id: string; run_id: string; re
     }
   }
   return found;
+}
+
+// Inventory iterates directory batches asynchronously so a large history never monopolizes
+// the client event loop. Missing roots are normal; unreadable ones fail the survey closed.
+export async function* scanRuns(dataDir: string, rejectLinks = false): AsyncGenerator<{ task_id: string; run_id: string; relative: string }> {
+  async function* entries(dir: string): AsyncGenerator<string> {
+    let opened;
+    try {
+      opened = await opendir(dir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
+    for await (const entry of opened) {
+      if (entry.name.startsWith('.')) continue;
+      if (entry.isSymbolicLink() && rejectLinks) throw new Error('旧输出轮次目录含链接，需核对归属');
+      if (entry.isDirectory()) yield entry.name;
+    }
+  }
+  const tasks = join(dataDir, 'tasks');
+  for await (const taskId of entries(tasks)) {
+    for await (const runId of entries(join(tasks, taskId, 'runs'))) {
+      yield { task_id: taskId, run_id: runId, relative: `tasks/${taskId}/runs/${runId}` };
+    }
+  }
 }
 
 function safeReaddir(dir: string): string[] {

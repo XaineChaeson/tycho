@@ -91,7 +91,8 @@ import { candidateLogins, needsRoleToPlace } from './pick.ts';
 import { createLoginLimit } from './login-limit.ts';
 import type { LoginLimitPolicy } from './login-limit.ts';
 import type { ReleaseIntent, ReleaseResult } from './releases.ts';
-import { nameIsSafe, releasesOf } from './releases.ts';
+import { artifactNameIsUsable, nameIsSafe, registrationDir, releasesOf } from './releases.ts';
+import { readBoundArtifact } from './artifact-file.ts';
 import type { NodeReleases } from './node-release.ts';
 import type { Acceptor } from './accept.ts';
 import type { SessionHost } from './session-host.ts';
@@ -438,7 +439,7 @@ export interface HttpOptions {
   session: Pick<SessionHost, 'admitTool' | 'toolTokens' | 'projectOfToken' | 'kick' | 'interrupt' | 'restart'> & Partial<Pick<SessionHost, 'releaseProject' | 'scopeOfToken'>> & {
     status(): Omit<ReturnType<SessionHost['status']>, 'resting_until' | 'projects'> & {
       resting_until?: string | null;
-      projects: (Omit<ReturnType<SessionHost['status']>['projects'][number], 'resting_until' | 'lead_id' | 'offline_reason' | 'turn_started_at'> & { resting_until?: string | null; lead_id?: string | null; offline_reason?: string | null; turn_started_at?: string | null })[];
+      projects: (Omit<ReturnType<SessionHost['status']>['projects'][number], 'resting_until' | 'lead_id' | 'offline_reason' | 'turn_started_at' | 'remote_status_unknown'> & { resting_until?: string | null; lead_id?: string | null; offline_reason?: string | null; turn_started_at?: string | null; remote_status_unknown?: boolean })[];
     };
   };
   stream: Stream;
@@ -1370,8 +1371,12 @@ export function createHttp(options: HttpOptions) {
     });
   }
 
-  const encodeRfc5987 = (name: string): string =>
-    encodeURIComponent(name).replace(/[!'()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+  function attachmentDisposition(name: string): string {
+    const ascii = name.replace(/[^A-Za-z0-9._ -]+/g, '_');
+    const fallback = artifactNameIsUsable(ascii) ? ascii : 'download';
+    const encoded = encodeURIComponent(name.toWellFormed()).replace(/[!'()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+    return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
+  }
 
   function listProjectFiles(response: ServerResponse, projectId: string): void {
     ledger.getProject(projectId);
@@ -1509,7 +1514,7 @@ export function createHttp(options: HttpOptions) {
       ETag: etag,
     };
     if (forceDownload || !SAFE_INLINE_MIMES.has(file.mime)) {
-      headers['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeRfc5987(file.name)}`;
+      headers['Content-Disposition'] = attachmentDisposition(file.name);
     }
     response.writeHead(200, headers);
     response.end(bytes);
@@ -1991,7 +1996,7 @@ export function createHttp(options: HttpOptions) {
       }),
       runs: runs.map(runView),
       inputs: ledger.listInputs(taskId),
-      releases: releaseView(taskId),
+      releases: releaseView(task, runs),
       deliverables: taskDeliverables(task, runs),
       approvals: ledger.listApprovals(taskId).map((approval) => ({
         ...approval,
@@ -2243,35 +2248,46 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, { task: ledger.getTask(taskId), ...(artifacts === null ? {} : { artifacts }) });
   }
 
-  // What the page offers to put in place, and how the last time went. An upgrade is
-  // about the program rather than the Task, so the outcome is the service's own. What
-  // came back for this Task — or why nothing did — is what the ledger holds of its rounds:
-  // each round's registration, and nothing on disk that no registration names.
-  function releaseView(taskId: string): unknown {
-    const last = options.releases.last();
-    const intent = options.releases.intent();
-    const held = ledger.artifactsOf(taskId);
+  // Only show results that the installer tied to an attempt from this task's run.
+  function releaseView(task: TaskRow, runs: readonly RunRow[]): unknown {
+    const held = ledger.artifactsOf(task.id);
     const mine = releasesOf(options.releases.dataDir, held);
     const newest = held[0];
+    const ownsRun = (id: string): boolean => task.project_id !== null && runs.some((run) => run.id === id);
+    const result = options.releases.last();
+    const requested = options.releases.intent();
+    const last = result?.task_release && ownsRun(result.task_release.run_id) ? result : null;
+    const answered = last?.task_release?.attempt_id !== undefined
+      && last.task_release.attempt_id === requested?.attempt_id
+      && last.task_release.run_id === requested.run_id;
+    const intent = requested && ownsRun(requested.run_id) && !answered ? requested : null;
+    const packages = task.project_id === null ? [] : mine.flatMap((release) =>
+      release.packages.map((each) => ({ run_id: release.run_id, at: release.at, ...each })));
+    const upgrading = options.releases.attempting();
     return {
       version: options.releases.version,
       last,
       // An intent no result has answered: still being done, or asked for and never
       // finished. Which of the two it is, is `attempting`.
-      intent: intent !== null && (last === null || last.at < intent.at) ? intent : null,
-      attempting: options.releases.attempting(),
+      intent,
+      attempting: intent !== null && upgrading,
+      host_busy: intent === null && packages.length > 0 && upgrading,
       // The newest round's artifacts, both halves: the registration in use, and the last
       // taking since it that failed. A failed re-taking keeps the earlier product in use,
       // and is said all the same, with the way to ask again. A round the retention rule
       // cleared has no registration on disk to describe.
       fetch: newest === undefined || newest.releases_dropped_at !== null || (newest.registration === null && newest.problem === null) ? null : {
-        registered: newest.registration === null ? null : { at: newest.registration.at, files: newest.registration.files.map((file) => file.name) },
+        run_id: newest.run_id,
+        registered: newest.registration === null ? null : {
+          at: newest.registration.at,
+          files: newest.registration.files.filter((file) => artifactNameIsUsable(file.name)).map((file) => file.name),
+        },
         failed: newest.problem,
       },
       // The rounds whose registered copies the retention rule cleared: the page says so, and
       // offers nothing of them (docs/design/phase1-design.md "已结束的工作").
       dropped: mine.flatMap((release) => release.dropped_at === null ? [] : [{ run_id: release.run_id, at: release.dropped_at }]),
-      packages: mine.flatMap((release) => release.packages.map((each) => ({ run_id: release.run_id, at: release.at, ...each }))),
+      packages,
     };
   }
 
@@ -2295,6 +2311,24 @@ export function createHttp(options: HttpOptions) {
   // problem is kept in the release record, and this is the way out of it.
   async function refetchArtifacts({ response, params }: Asked): Promise<void> {
     sendJson(response, 200, await options.accept.refetch(params[0]!));
+  }
+
+  function downloadRunArtifact({ response, params: [runId], url }: Asked): void {
+    const name = url.searchParams.get('name');
+    if (!runId || !nameIsSafe(runId) || name === null || !artifactNameIsUsable(name)) throw new HttpError(400, '产物文件名或轮次编号无效');
+    const held = ledger.artifactsOfRun(runId);
+    const registration = held?.registration;
+    if (held?.releases_dropped_at !== null || !registration || !nameIsSafe(registration.id)) throw new HttpError(404, '找不到这轮已登记的产物');
+    const file = registration.files.find((entry) => entry.name === name);
+    const body = file && readBoundArtifact(join(registrationDir(options.releases.dataDir, runId, registration.id), name), file);
+    if (!body) throw new HttpError(404, '产物已清理或内容与登记摘要不符');
+    response.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Disposition': attachmentDisposition(name),
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+    });
+    response.end(body);
   }
 
   // Pulling visual/document deliverables from the latest ended Run into project files on demand,
@@ -3155,6 +3189,7 @@ export function createHttp(options: HttpOptions) {
       busy: status?.turn ?? null,
       router_error: router.host_error ?? status?.error ?? (effectiveAccount === null ? router.error : null),
       ...(status?.offline_reason ? { offline_reason: status.offline_reason } : {}),
+      remote_status_unknown: status?.remote_status_unknown === true,
     };
   }
 
@@ -3197,7 +3232,7 @@ export function createHttp(options: HttpOptions) {
       for (const m of pool) {
         if (options.nodes.connected(m.id)) onlineMachines.push(m.id);
       }
-      if (!offlineReason && lead.state === 'active' && lead.offline_policy !== 'fallback_host') {
+      if (!offlineReason && !status?.turn && lead.state === 'active' && lead.offline_policy !== 'fallback_host') {
         const capable = pool.filter((m) => options.nodes.connected(m.id) && (options.nodes.supportsLeadTurns?.(m.id) ?? false));
         if (capable.length === 0) {
           offlineReason = onlineMachines.length > 0
@@ -3221,6 +3256,7 @@ export function createHttp(options: HttpOptions) {
       effective_grants: ledger.effectiveProjectGrants(projectId, lead.id),
       online_machines: onlineMachines,
       offline_reason: offlineReason,
+      remote_status_unknown: status?.remote_status_unknown === true,
       error: status?.error ?? null,
     };
   }
@@ -4453,6 +4489,7 @@ export function createHttp(options: HttpOptions) {
     const output_releases=releasesFor(ledger,node.id,node.nodeId!,output);
     const command = await options.nodes.poll(node.id, {
       service_manager:body.service_manager, bounded_output:body.bounded_output,output,output_ready:output_releases.length>0,
+      output_survey_pending: body.output_survey_pending === true,
       runs,
       facts: (body.facts ?? {}) as NodeFacts,
       cursor: typeof body.cursor === 'string' ? body.cursor : null,
@@ -6714,6 +6751,7 @@ export function createHttp(options: HttpOptions) {
     },
     { method: 'GET', path: '/api/runs/:id/:part(events|snapshot|trace)', outside: true, handle: runPart },
     { method: 'GET', path: '/api/runs/:id/diagnostics', outside: true, handle: runDiagnostics },
+    { method: 'GET', path: '/api/runs/:id/artifact', outside: true, handle: downloadRunArtifact },
     { method: 'GET', path: '/api/runs/:id/report', outside: true, handle: async ({ response, params: [id], url }) => {
       const run = ledger.getRun(id!);
       sendJson(response, 200, await readRunReport({ run, ref: url.searchParams.get('ref'), dataDir: options.releases.dataDir,

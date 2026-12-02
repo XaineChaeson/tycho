@@ -4,7 +4,6 @@ import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/input';
-import { Tooltip } from '@/components/ui/menu';
 import { useI18n } from '@/lib/i18n';
 import {
   getHostThemesDir,
@@ -158,17 +157,16 @@ export function ThemeSkinPicker() {
 
   return (
     <>
-      <Tooltip text={t('core.themePicker.tooltip', { name: activePack?.name ?? t('core.theme.pack.hud.name') })}>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={t('core.themePicker.switchLabel')}
-          onClick={openPicker}
-          className="flex-none text-muted-foreground hover:text-foreground"
-        >
-          <Palette className="size-3.5" aria-hidden="true" />
-        </Button>
-      </Tooltip>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label={t('core.themePicker.switchLabel')}
+        title={t('core.themePicker.tooltip', { name: activePack?.name ?? t('core.theme.pack.hud.name') })}
+        onClick={openPicker}
+        className="flex-none text-muted-foreground hover:text-foreground"
+      >
+        <Palette className="size-3.5" aria-hidden="true" />
+      </Button>
 
       <Dialog open={open} onOpenChange={(next) => { setOpen(next); if (!next) { setImportOpen(false); setImportError(null); } }}>
         <DialogContent

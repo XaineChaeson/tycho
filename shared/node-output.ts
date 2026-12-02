@@ -36,7 +36,7 @@ export interface OutputWriter {
 }
 export interface OutputPool {
   capacity(policy: OutputPolicy, externalUsage: OutputExternalUsage): Promise<OutputCapacity>;
-  reserve(request: {run_dir: string; spec: CaptureSpec}, policy: OutputPolicy, externalUsage: OutputExternalUsage): Promise<ReserveResult>;
+  reserve(request: {run_dir: string; spec: CaptureSpec}, policy: OutputPolicy, externalUsage: OutputExternalUsage | (() => OutputExternalUsage)): Promise<ReserveResult>;
   references(request?: {after?: string; limit?: number}): Promise<{items: OutputReference[]; next?: string}>;
   lease(source: string, run_dir: string): Promise<OutputLease | undefined>;
   release(source: string): Promise<void>;

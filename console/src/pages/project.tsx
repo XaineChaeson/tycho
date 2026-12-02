@@ -849,6 +849,7 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
   const [restartProblem, setRestartProblem] = useState<string | null>(null);
   const projectRouter = serviceState?.router.projects?.find((each) => each.project_id === id && (each.lead_id ?? null) === activeLeadId);
   const offlineReason = meta.data?.offline_reason ?? projectRouter?.offline_reason ?? activeLead?.offline_reason ?? null;
+  const remoteStatusUnknown = projectRouter?.remote_status_unknown ?? meta.data?.remote_status_unknown ?? activeLead?.remote_status_unknown ?? false;
   const routerError = serviceState
     ? (serviceState.router.host_error
       ?? projectRouter?.error
@@ -1132,18 +1133,19 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
                   </Callout>
                 </div>
               ) : null}
-              {offlineReason ? (
-                <div className="flex-none px-4 pt-2">
-                  <Callout
-                    tone="waiting"
-                    role="status"
-                    title={t('proj.leads.offlineBannerTitle')}
-                    className="mx-auto w-full max-w-[760px]"
-                  >
-                    <p className="wrap-anywhere">{offlineReason}</p>
-                  </Callout>
-                </div>
-              ) : null}
+              <div className="flex-none" aria-live="polite" aria-atomic="true">
+                {remoteStatusUnknown || offlineReason ? (
+                  <div className="px-4 pt-2">
+                    <Callout
+                      tone="waiting"
+                      title={t(remoteStatusUnknown ? 'proj.leads.verifyingTurn' : 'proj.leads.offlineBannerTitle')}
+                      className="mx-auto w-full max-w-[760px]"
+                    >
+                      <p className="wrap-anywhere">{remoteStatusUnknown ? t('proj.leads.verifyingTurnDetail') : offlineReason}</p>
+                    </Callout>
+                  </div>
+                ) : null}
+              </div>
               <Composer
                 busy={busy}
                 project={id}

@@ -80,8 +80,8 @@ for(const mode of ['no-exit','exit','missing-proc','missing-pid','missing-at','n
  if(mode==='exit'){writeExit(box,0);writeLeft(box,'none');}if(mode==='missing-proc')rmSync(box.procDir,{recursive:true});
  writeFileSync(join(box.runDir,'stdout.ndjson'),'x'.repeat(1024*1024));const procs={...dead,...(mode==='live'?{alive:()=>true,startOf:async()=> 'recorded-start'}:{}),...(mode==='reused'?{alive:()=>true,startOf:async()=> 'another-start'}:{}),...(mode==='unreadable'?{descendants:async()=>undefined,tagged:async()=>undefined}:{})};
  const controller=captureController(nodeDir,h.run.node_id!,procs);await controller.takePolicy({store_bytes:1024*1024,raw_bytes:4096,result_bytes:4096,retention_ms:0});
- assert.equal((await controller.report()).capacity.available_runs,0);const releases=h.release();assert.equal(releases.length,1);
- if(mode==='no-exit'||mode==='exit'){await controller.release(releases[0]!);assert.equal(existsSync(join(box.runDir,'stdout.ndjson')),false);assert.ok((await controller.report()).capacity.available_runs>0);await controller.release(releases[0]!);}
+ await controller.refresh();assert.equal(controller.report().capacity.available_runs,0);const releases=h.release();assert.equal(releases.length,1);
+ if(mode==='no-exit'||mode==='exit'){await controller.release(releases[0]!);assert.equal(existsSync(join(box.runDir,'stdout.ndjson')),false);await controller.refresh(true);assert.ok(controller.report().capacity.available_runs>0);await controller.release(releases[0]!);}
  else {await assert.rejects(controller.release(releases[0]!));assert.equal(existsSync(join(box.runDir,'stdout.ndjson')),true);}
 });
 
@@ -115,8 +115,8 @@ test('real792 independent file report releases raw without requiring final-messa
  takeGate(box);writeWatchEvidence(box,987654,'recorded-start');writeExit(box,0);writeLeft(box,'none');
  const body=frozen.cases['file-report'].file_report_body;writeFileSync(join(box.runDir,'artifacts','report.md'),body);writeFileSync(join(box.runDir,'stdout.ndjson'),'x'.repeat(1024*1024));
  const controller=captureController(data,h.run.node_id!,dead);await controller.takePolicy({store_bytes:1024*1024,raw_bytes:4096,result_bytes:4096,retention_ms:0});
- assert.equal((await controller.report()).capacity.available_runs,0);const releases=h.release();assert.equal(releases.length,1,'ordinary file-report custody has no final-message dependency');
- await controller.release(releases[0]!);assert.equal(existsSync(join(box.runDir,'stdout.ndjson')),false);assert.ok((await controller.report()).capacity.available_runs>0);
+ await controller.refresh();assert.equal(controller.report().capacity.available_runs,0);const releases=h.release();assert.equal(releases.length,1,'ordinary file-report custody has no final-message dependency');
+ await controller.release(releases[0]!);assert.equal(existsSync(join(box.runDir,'stdout.ndjson')),false);await controller.refresh(true);assert.ok(controller.report().capacity.available_runs>0);
  assert.equal(readFileSync(join(box.runDir,'artifacts','report.md'),'utf8'),body,'independent formal file is outside raw cleanup');assert.equal(h.ledger.runReport(h.run.id),undefined,'no invented final-message report');
 });
 for(const [name,receipt] of [['null','null'],['array','[]'],['broken','{'],['status','{"status":"unknown"}']] as const)test('legacy completed retains invalid persisted receipt '+name,t=>{

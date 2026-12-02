@@ -988,12 +988,11 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
         'set -u',
         `D=${shQuote(dir)}`,
         '[ -d "$D" ] || exit 0',
-        'for F in "$D"/*; do',
+        'for F in "$D"/* "$D"/.[!.]* "$D"/..?*; do',
         '  [ -f "$F" ] && [ ! -L "$F" ] || continue',
-        '  NAME=$(basename "$F")',
-        '  BYTES=$(wc -c < "$F" | tr -d " ")',
-        '  HASH=$(sha256sum "$F" 2>/dev/null | awk "{print \\$1}" || shasum -a 256 "$F" | awk "{print \\$1}")',
-        '  printf "%s\\t%s\\t%s\\n" "$NAME" "$HASH" "$BYTES"',
+        '  BYTES=$(wc -c < "$F") || exit 1',
+        '  SUM=$(sha256sum < "$F" 2>/dev/null || shasum -a 256 < "$F") || exit 1',
+        '  printf "%s\\000%s\\000%s\\000" "${F##*/}" "${SUM%% *}" "$BYTES"',
         'done',
         '',
       ].join('\n');
@@ -1001,12 +1000,13 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
       if (res.code !== 0) {
         throw new Error(`列举远端产物失败：${res.stderr.toString('utf8').trim() || `exit ${res.code}`}`);
       }
+      const fields = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(res.stdout).split('\0');
+      if (fields.pop() !== '' || fields.length % 3 !== 0) throw new Error('远端产物清单不完整');
       const found: NodeArtifact[] = [];
-      for (const line of res.stdout.toString('utf8').split(/\r?\n/)) {
-        if (!line.trim()) continue;
-        const [name, sha256, bytesStr] = line.split('\t');
-        if (!name || !sha256) continue;
-        found.push({ name, sha256, bytes: Number(bytesStr ?? 0) });
+      for (let i = 0; i < fields.length; i += 3) {
+        const [name, sha256, bytes] = fields.slice(i, i + 3);
+        if (!name || !sha256 || !/^[a-f0-9]{64}$/i.test(sha256) || !bytes || !/^\d+$/.test(bytes.trim())) throw new Error('远端产物清单损坏');
+        found.push({ name, sha256, bytes: Number(bytes) });
       }
       return found;
     },

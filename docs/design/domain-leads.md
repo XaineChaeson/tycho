@@ -202,7 +202,7 @@ sequenceDiagram
 
 #### 安全与故障边界（严守 Tycho 九条底线）
 1. **无入站端口**：沿用 [nodes.md](nodes.md) 反转连接模型，内网机无需暴露任何端口；CLI 经 `tools-proxy` 带着回合级临时令牌直连 Host 已有网关路径 `/api/node/lead-tools/{list,call}`，凭据仅通过 `POST /api/node/lead-turns/:id/credential` 单独交付，绝不出现在 `NodeCommand` 载荷中。
-2. **令牌强作用域与瞬时性**：令牌仅存 Host 内存、按 SHA-256 哈希索引，绑定 `(projectId, leadId, messageId, contextId, turnId)`，有效期与单回合一致；回合结束、被打断、节点失联或服务进入降级模式时**毫秒级吊销**。服务端在读请求体前从令牌推导 `(projectId, leadId)`，绝不信任模型入参。
+2. **令牌强作用域与瞬时性**：令牌仅存 Host 内存、按 SHA-256 哈希索引，绑定 `(projectId, leadId, messageId, contextId, turnId)`，有效期与单回合一致。回合结算或被打断时立即吊销，节点失联或服务降级时暂停认证。重连且原回合仍活跃时，沿用原令牌。服务端在读请求体前从令牌推导 `(projectId, leadId)`。
 3. **本地权限分级（可配置）**：
    - `local_access = 'readonly'`（**推荐默认**）：节点按执行器原生只读手段启动分管回合（同项目总控），可零延迟直读内网代码、集群状态、日志与数据字典；任何写代码、合 PR、改集群动作一律通过 `create_task` 派发为标准 Worker Task，保留完整时间轴、审阅门禁与失败重试。
    - `local_access = 'controller'`（**显式按需开放**）：允许特定内网网关分管在本地调用受控编排命令（如 `cluster-controller` 探测与调度），由项目主人在该分管设置中显式开启，并如实标注在回合审计记录中。
@@ -211,7 +211,8 @@ sequenceDiagram
    - 池内机器全部离线时：
      - `offline_policy = 'queue'`（默认，强内网依赖）：消息安稳停在 Host 账本 `received` 状态，控制台与总负责人明确提示“所在机器离线，上线自动续接”，所有历史与决策看板照常可查可操作。
      - `offline_policy = 'fallback_host'`（可选，适合家庭场景）：自动切回 Host 本机以只读模式从账本重建上下文继续对话、规划与排队派发，等家庭机器恢复在线后再切回。
-5. **中途断网/崩溃恢复**：节点看管进程负责记录分管回合的启动与退出证据；若机器中途断联，Host 吊销回合令牌、将消息标记为 `unverified`，已提交的 `router_call` 与任务保持完整可追溯，绝不重复执行。
+5. **状态暂未知与结算**：启动可能已交付、状态查询超时、断联或节点答 `missing` 时，保留活动登记、消息及回合授权，对同一机器上的同一 `turn_id` 退避续查。此期间控制台显示“托管回合状态核实中”，不改派或重启。可信状态恢复后按原回合推进。显式中断、总回合时限或连续无法核实超过 `run.lostGraceMs` 时，尝试停止原回合并结算；结果仍未知的消息标记为 `unverified` 并禁止自动重投。已提交的 `router_call` 与任务保持可追溯。
+6. **状态查询和诊断**：节点从内存回答 `lead_turn_status`，过期执行器目录在后台节流清理。主机和节点按 `command_id`、`turn_id` 记录投递和回报阶段，迟到回报记录 `accepted:false`。
 
 ---
 

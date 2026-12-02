@@ -96,11 +96,24 @@ export class NodeRefused extends Error {
   override name = 'NodeRefused';
 }
 
-// The machine never answered a command it was given, or never said it had it at all. The
-// caller's way forward is the same for both: ask the machine what state the round is in,
-// never send the command again (nodes.md §8.2, runner/runner.ts).
+type CommandDeliveryPhase = 'queued' | 'handed_out' | 'received';
+
 export class NodeCommandTimeout extends Error {
   override name = 'NodeCommandTimeout';
+  readonly phase: CommandDeliveryPhase;
+
+  constructor(message: string, phase: CommandDeliveryPhase) {
+    super(message);
+    this.phase = phase;
+  }
+}
+
+function commandDeliveryPhase(delivery: Delivery): CommandDeliveryPhase {
+  return delivery.received ? 'received' : delivery.everHandedOut ? 'handed_out' : 'queued';
+}
+
+function commandTrace(command: NodeCommand): string {
+  return `command_id=${command.id} kind=${command.kind}${'turn_id' in command ? ` turn_id=${command.turn_id}` : ''}`;
 }
 
 interface Delivery {
@@ -111,6 +124,7 @@ interface Delivery {
   // Written into a connection. Not delivered yet: only the machine's own next poll says it
   // took it, and one it does not name is one it never saw (shared/node-protocol.ts).
   handedOut: boolean;
+  everHandedOut: boolean;
   // The machine has named it, or answered it: from here on it is in flight, and the answer
   // to a command that never comes back is a state question, never a second send.
   received: boolean;
@@ -559,7 +573,7 @@ function asReleaseReport(value: unknown): NodeReleaseReport {
 export function createNodes(options: NodeOptions) {
   const { ledger } = options;
   const now = options.now ?? Date.now;
-  const log = options.log ?? ((line: string) => console.error(line));
+  const log = options.log ?? ((line: string) => console.error(`${new Date().toISOString()} ${line}`));
   // Memory only: a restart voids outstanding join requests, like a device login
   // (nodes.md §3, the third point of the conclusion).
   const joins = new Map<string, PendingJoin>();
@@ -569,6 +583,25 @@ export function createNodes(options: NodeOptions) {
   const queued = new Map<string, NodeCommand[]>();
   const waiting = new Map<string, Waiting>();
   const pending = new Map<string, Delivery>();
+  const expiredLeadCommands = new Map<string, { machineId: string; trace: string }>();
+
+  function traceDelivery(delivery: Delivery, phase: string): void {
+    if ('turn_id' in delivery.command || phase.startsWith('timeout_')) {
+      log(`node_command machine=${delivery.machineId} ${commandTrace(delivery.command)} phase=${phase}`);
+    }
+  }
+
+  function rememberExpired(delivery: Delivery): void {
+    if (!('turn_id' in delivery.command)) return;
+    expiredLeadCommands.set(delivery.command.id, { machineId: delivery.machineId, trace: commandTrace(delivery.command) });
+    if (expiredLeadCommands.size > 2048) expiredLeadCommands.delete(expiredLeadCommands.keys().next().value!);
+  }
+
+  function handedOut(delivery: Delivery): void {
+    delivery.handedOut = true;
+    delivery.everHandedOut = true;
+    traceDelivery(delivery, 'handed_out');
+  }
   const seenWritten = new Map<string, number>();
   // The protocol version a machine's client last came in with, when it was not this host's:
   // a fact about that machine, and the reason a Run on it must not be read as lost (§5.3).
@@ -884,12 +917,8 @@ export function createNodes(options: NodeOptions) {
     }
   }
 
-  // Send one command and wait for its answer. Throws NodeAway when the machine is not
-  // connected, NodeCommandTimeout when it took one and never answered — or when it never
-  // said it took it at all, which is the same thing for the caller: the answer to both is
-  // a state question. `timeoutMs` overrides the setting for one call, for a caller the owner
-  // is waiting on (a connection test): a delivery given up on is dropped there and then, so
-  // it is never handed to the machine a second time.
+  // A timeout records the furthest observed delivery stage. Once the caller gives up,
+  // the command is removed from the queue and any later report is diagnostic only.
   function sendTo(machineId: string, command: NodeCommandInput, timeoutMs?: number): Promise<unknown> {
     if (!steady()) {
       dropEverything();
@@ -899,15 +928,26 @@ export function createNodes(options: NodeOptions) {
     const full = { ...command, id: randomUUID() } as NodeCommand;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
+        const delivery = pending.get(full.id)!;
         pending.delete(full.id);
         const queue = queued.get(machineId);
         if (queue) queued.set(machineId, queue.filter((each) => each.id !== full.id));
-        reject(new NodeCommandTimeout(`机器 ${machineId} 收到 ${full.kind} 后没有回答`));
+        const phase = commandDeliveryPhase(delivery);
+        traceDelivery(delivery, `timeout_${phase}`);
+        rememberExpired(delivery);
+        const reason = {
+          queued: `${full.kind} 排队超时，尚未交付`,
+          handed_out: `${full.kind} 已写入 poll 响应，等待节点 cursor 确认超时`,
+          received: `收到 ${full.kind} 后未在时限内回报`,
+        }[phase];
+        reject(new NodeCommandTimeout(`机器 ${machineId} ${reason}`, phase));
       }, timeoutMs ?? options.commandTimeoutMs());
       // A machine that never answers is not a reason to hold a process open: the caller
       // is answered when this fires, and its own shutdown is not held up by it.
       timer.unref?.();
-      pending.set(full.id, { machineId, command: full, handedOut: false, received: false, resolve, reject, timer });
+      const delivery = { machineId, command: full, handedOut: false, everHandedOut: false, received: false, resolve, reject, timer };
+      pending.set(full.id, delivery);
+      traceDelivery(delivery, 'queued');
       queued.set(machineId, [...(queued.get(machineId) ?? []), full]);
       deliver(machineId);
     });
@@ -918,6 +958,8 @@ export function createNodes(options: NodeOptions) {
     for (const [id, delivery] of pending) {
       pending.delete(id);
       clearTimeout(delivery.timer);
+      rememberExpired(delivery);
+      traceDelivery(delivery, 'dropped');
       delivery.reject(new NodeAway('服务处于降级模式，现在不能向机器发命令'));
     }
   }
@@ -1041,7 +1083,7 @@ export function createNodes(options: NodeOptions) {
     if (!holder) return;
     const command = takeQueued(machineId);
     if (!command) return;
-    pending.get(command.id)!.handedOut = true;
+    handedOut(pending.get(command.id)!);
     holder.handed = command;
     finishWaiting(machineId, command);
   }
@@ -1064,7 +1106,10 @@ export function createNodes(options: NodeOptions) {
   function takeWord(machineId: string, cursor: unknown): void {
     if (typeof cursor === 'string') {
       const named = pending.get(cursor);
-      if (named?.machineId === machineId) named.received = true;
+      if (named?.machineId === machineId && named.everHandedOut && !named.received) {
+        named.received = true;
+        traceDelivery(named, 'received');
+      }
     }
     const held = inHand(machineId);
     if (held && cursor !== held.command.id) notDelivered(held, '它下一次连回来时没有提起它');
@@ -1081,8 +1126,11 @@ export function createNodes(options: NodeOptions) {
     if (delivery.command.kind === 'start' || delivery.command.kind === 'lead_turn_start') {
       pending.delete(delivery.command.id);
       clearTimeout(delivery.timer);
+      rememberExpired(delivery);
+      traceDelivery(delivery, 'delivery_unknown');
       delivery.reject(new NodeCommandTimeout(
         `机器 ${delivery.machineId} 没有说收到这一轮的启动（${why}）：启动不重发，改问状态`,
+        'handed_out',
       ));
       return;
     }
@@ -1298,7 +1346,7 @@ export function createNodes(options: NodeOptions) {
     // begins, so the machine can be told how long to wait.
     poll(
       machineId: string,
-      asked: { runs: NodeRunSummary[]; facts: JoinFacts; cursor?: string | null; executors?: unknown; entry?: unknown; skills?: unknown; sign_ins?: unknown; drops_task_code?: unknown; capabilities?: unknown; bounded_output?:unknown; output?:unknown; output_ready?:boolean; service_manager?:unknown },
+      asked: { runs: NodeRunSummary[]; facts: JoinFacts; cursor?: string | null; executors?: unknown; entry?: unknown; skills?: unknown; sign_ins?: unknown; drops_task_code?: unknown; capabilities?: unknown; bounded_output?:unknown; output?:unknown; output_ready?:boolean; output_survey_pending?: boolean; service_manager?:unknown },
       signal?: AbortSignal,
       onHold?: (holdMs: number) => void,
     ): Promise<NodeCommand | null> {
@@ -1376,11 +1424,11 @@ export function createNodes(options: NodeOptions) {
         if (command) {
           // Answered in the same breath, and handed over all the same: this connection is
           // the one carrying it, and only the machine's next poll says it arrived.
-          pending.get(command.id)!.handedOut = true;
+          handedOut(pending.get(command.id)!);
         } else if (asked.output_ready) {
           resolve(null);
         } else {
-          const holdMs = options.pollHoldMs(machineId);
+          const holdMs = Math.min(options.pollHoldMs(machineId), asked.output_survey_pending ? 1000 : Infinity);
           onHold?.(holdMs);
           const timer = setTimeout(() => finishWaiting(machineId, null), holdMs);
           // The socket this answer goes out on is what keeps the process alive; a timer
@@ -1399,13 +1447,17 @@ export function createNodes(options: NodeOptions) {
     // Only the machine the command was given to may answer it (§8.2).
     report(machineId: string, commandId: string, ok: boolean, result: unknown, error?: string): boolean {
       const delivery = pending.get(commandId);
-      if (!delivery) return false;
-      if (delivery.machineId !== machineId) {
-        log(`机器 ${machineId} 回报了发给 ${delivery.machineId} 的命令 ${commandId}：已忽略`);
+      if (!delivery || delivery.machineId !== machineId || !delivery.everHandedOut) {
+        const expired = expiredLeadCommands.get(commandId);
+        const trace = expired?.machineId === machineId ? expired.trace
+          : `command_id=${/^[a-f0-9-]{36}$/.test(commandId) ? commandId : 'invalid'}`;
+        log(`node_command machine=${machineId} ${trace} phase=report accepted:false`);
         return false;
       }
       pending.delete(commandId);
       clearTimeout(delivery.timer);
+      rememberExpired(delivery);
+      traceDelivery(delivery, 'report accepted:true');
       if (ok) delivery.resolve(result);
       else delivery.reject(new NodeRefused(error ?? '机器上的这一步失败了'));
       return true;

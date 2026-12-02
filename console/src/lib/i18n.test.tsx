@@ -13,14 +13,23 @@ describe('hot-pluggable internationalization engine', () => {
     document.documentElement.dir = 'ltr';
   });
 
-  test('built-in zh-CN and en JSON packs maintain exact key parity with non-empty values', () => {
+  test('built-in zh-CN and en JSON packs maintain exact key parity with readable values', () => {
     const zhKeys = Object.keys(BUILTIN_ZH_CN_MESSAGES).sort();
     const enKeys = Object.keys(BUILTIN_EN_MESSAGES).sort();
     expect(enKeys).toEqual(zhKeys);
-    for (const key of zhKeys) {
-      expect(BUILTIN_ZH_CN_MESSAGES[key as keyof typeof BUILTIN_ZH_CN_MESSAGES].trim().length, `zh-CN[${key}]`).toBeGreaterThan(0);
-      expect(BUILTIN_EN_MESSAGES[key]!.trim().length, `en[${key}]`).toBeGreaterThan(0);
+    for (const [locale, messages] of [['zh-CN', BUILTIN_ZH_CN_MESSAGES], ['en', BUILTIN_EN_MESSAGES]] as const) {
+      for (const [key, value] of Object.entries(messages)) {
+        const label = `${locale}[${key}]`;
+        expect(value.trim().length, label).toBeGreaterThan(0);
+        expect(value, label).not.toMatch(/\p{Cs}/u);
+        expect(value, label).not.toContain('\uFFFD');
+        expect(value.trim(), label).not.toMatch(/^(?:[?\uFF1F]\s*)+$/u);
+      }
     }
+  });
+
+  test('the Chinese release card explains that the host upgrade is still in progress', () => {
+    expect(t('tsk.release.hostBusy', undefined, 'zh-CN')).toBe('宿主机正在升级，等它完成后再上线。');
   });
 
   test('hot-plugging a new language pack at runtime switches UI dynamically with automatic fallback', () => {

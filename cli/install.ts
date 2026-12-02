@@ -15,7 +15,7 @@ import { claimLock, elsewhereText, isAlive, lockElsewhere, machineName } from '.
 import type { LedgerPeek, PeekedDriver } from '../service/ledger-peek.ts';
 import { peekLedger } from '../service/ledger-peek.ts';
 import { hostProcesses, type Processes } from '../service/processes.ts';
-import { writeReleaseResult } from '../service/releases.ts';
+import { TASK_RELEASE_ENV, taskReleaseAttempt, writeReleaseResult } from '../service/releases.ts';
 import { archiveProblem } from './archive.ts';
 import { fetchGitHubRelease } from './github-release.ts';
 import type { AutostartState, Role, ServiceSpec } from './autostart.ts';
@@ -793,6 +793,13 @@ async function installLocked(cli: Cli, layout: Layout, version: string, node: st
   // Where the console reads how this attempt ended. The data directory the service runs
   // on, once that is known: the one this terminal was started with can be another.
   let resultDir = dataDirOf(system.env, system.home);
+  const taskRelease = (() => {
+    try {
+      return taskReleaseAttempt(JSON.parse(system.env[TASK_RELEASE_ENV] || 'null'));
+    } catch {
+      return undefined;
+    }
+  })();
   const report = (fields: { verified: boolean; ok: boolean; pending?: string[]; rolledBack: boolean; lines: string[] }): void => {
     if (!existsSync(resultDir)) return;
     try {
@@ -806,6 +813,7 @@ async function installLocked(cli: Cli, layout: Layout, version: string, node: st
         rolled_back: fields.rolledBack,
         in_use: readCurrent(prefix),
         lines: fields.lines,
+        ...(taskRelease === undefined ? {} : { task_release: taskRelease }),
       });
     } catch (err) {
       cli.err(`上线结果没有记到 ${resultDir}：${message(err)} 控制台里也就看不到它。`);

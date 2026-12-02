@@ -9,6 +9,7 @@
 // without either the drawer or confirmation overflowing the viewport; and that the
 // settings page's list of groups stays in sight however far a group's page is scrolled, at
 // a desk's width and a phone's, and its search leads to an item in another group.
+// The sidebar footer must keep every control in bounds and clickable in either language.
 //
 // The service is tests/console-stage.ts: a scratch data directory and a free port, the
 // fake CLI as the Router. The browser is the Edge this machine already has; none is
@@ -137,6 +138,75 @@ test('signing in with a one-time link opens the overview', async () => {
   await expect(projectsNav().getByRole('link', { name: /试跑/ })).toBeVisible();
   // The side column has read the work: it counts what waits for the owner.
   await expect(overviewLink().getByLabel(/^\d+ 件等你$/)).toBeVisible();
+});
+
+test('sidebar footer controls fit and work in Chinese and English on desktop and touch', async () => {
+  const touch = await browser!.newPage({
+    baseURL: stage.url,
+    storageState: await page.context().storageState(),
+    viewport: PHONE,
+    hasTouch: true,
+  });
+  try {
+    await touch.goto('/');
+    await touch.getByRole('button', { name: '菜单', exact: true }).click();
+    for (const view of [page, touch]) {
+      const side = view.locator('#side');
+      const html = view.locator('html');
+      await view.emulateMedia({ colorScheme: 'dark' });
+      for (const locale of ['zh-CN', 'en'] as const) {
+        const en = locale === 'en';
+        const language = side.getByRole('button', { name: en ? 'Switch language' : '切换语言' });
+        const admit = side.getByRole('button', { name: en ? 'Admit' : '放行' });
+        const devices = side.getByRole('button', { name: en ? 'Devices' : '设备' });
+        const skin = side.getByRole('button', { name: en ? 'Switch UI theme' : '切换界面主题', exact: true });
+        const group = side.getByRole('radiogroup', { name: en ? 'Theme' : '深浅色', exact: true });
+        const modes = [
+          { value: 'light', name: en ? 'Light' : '浅色' },
+          { value: 'dark', name: en ? 'Dark' : '深色' },
+          { value: 'system', name: en ? 'System' : '跟随系统' },
+        ] as const;
+        await expect(html).toHaveAttribute('lang', locale);
+        await view.evaluate(() => document.fonts.ready.then(() => undefined));
+        await expect.poll(async () => {
+          const box = await side.boundingBox();
+          return box ? Math.round(box.x) : null;
+        }).toBe(0);
+        const bounds = (await side.boundingBox())!;
+        for (const control of [admit, devices, language, skin, ...modes.map(({ name }) => group.getByTitle(name, { exact: true }))]) {
+          await expect(control).toBeVisible();
+          const box = (await control.boundingBox())!;
+          const label = await control.getAttribute('title') ?? await control.getAttribute('aria-label') ?? await control.innerText();
+          expect(box.x, label).toBeGreaterThanOrEqual(bounds.x);
+          expect(box.x + box.width, label).toBeLessThan(bounds.x + bounds.width);
+          expect(box.y, label).toBeGreaterThanOrEqual(bounds.y);
+          expect(box.y + box.height, label).toBeLessThanOrEqual(bounds.y + bounds.height);
+        }
+        expect(await side.evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0);
+        for (const trigger of [admit, devices, skin]) {
+          await trigger.click();
+          const dialog = view.getByRole('dialog');
+          await expect(dialog).toBeVisible();
+          await dialog.getByRole('button', { name: en ? 'Close' : '关闭', exact: true }).click();
+          await expect(dialog).toBeHidden();
+        }
+        for (const { value, name } of modes) {
+          await group.getByTitle(name, { exact: true }).click();
+          await expect(group.getByRole('radio', { name, exact: true })).toBeChecked();
+          if (value === 'system') await expect(html).not.toHaveAttribute('data-theme', /.+/);
+          else await expect(html).toHaveAttribute('data-theme', value);
+        }
+        await language.click();
+        const saved = view.waitForResponse((response) => response.url().endsWith('/api/settings/ui.locale') && response.request().method() === 'PUT');
+        await view.getByRole('menuitem', { name: en ? /简体中文/ : /English/ }).click();
+        expect((await saved).ok()).toBe(true);
+        await expect(html).toHaveAttribute('lang', en ? 'zh-CN' : 'en');
+      }
+      await view.emulateMedia({ colorScheme: null });
+    }
+  } finally {
+    await touch.close();
+  }
 });
 
 test("a message sent to a project's Router shows at once and gets its reply", async () => {

@@ -162,6 +162,7 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'POST /api/tasks/:id/deliverables',
     'GET /api/runs/:id/:part(events|snapshot|trace)',
     'GET /api/runs/:id/diagnostics',
+    'GET /api/runs/:id/artifact',
     // The owner reads a declared report before deciding whether to accept it.
     'GET /api/runs/:id/report',
     'GET /api/approvals',

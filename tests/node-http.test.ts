@@ -22,7 +22,7 @@ import { prepareSnapshot } from '../runner/snapshot.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
 import { accountCredentialFile } from '../service/secrets.ts';
 import { signIn } from './stage.ts';
-import { bench } from './node-run-fixture.ts';
+import { bench, until } from './node-run-fixture.ts';
 import { RUN_LIMIT_MS } from './helpers.ts';
 import { REPO } from './cli-helpers.ts';
 import { appVersion } from '../cli/paths.ts';
@@ -437,13 +437,17 @@ test('机器页的测试连接：节点机器是让它的客户端现在问一�
   assert.equal(after?.executors[0]?.version, 'stub-cli 1.0');
 });
 
-test('机器页的测试连接：客户端不在时短等待后如实返回不可达', options, async (t) => {
-  const b = await bench(t, {}, { checkTimeoutMs: 500 }, { hold: true });
+test('机器页的测试连接：节点离线后如实返回不可达', options, async (t) => {
+  const b = await bench(t, {}, {}, { hold: true });
+  b.host.settings.set('node.gapSlackMs', 1000, USER);
   const console_ = await signIn(b.host);
   await b.stopClients();
+  // The client can be stopped while the host still considers it between polls.
+  await until(() => !b.host.nodes.connected(b.machine.id), '主机确认节点已离线');
   const away = await (await console_.post(`/api/machines/${encodeURIComponent(b.machine.id)}/check`)).json() as { reachable: boolean; error?: string };
-  assert.equal(away.reachable, false);
-  assert.match(String(away.error), /没有连回来|没有回答/);
+  assert.deepEqual(away, {
+    machine_id: b.machine.id, host: b.machine.host, reachable: false, error: `机器 ${b.machine.id} 没有连回来`,
+  });
 });
 
 test('凭据只交给这一轮：换过令牌之后不再给，没填令牌的轮次没有可取的东西', options, async (t) => {

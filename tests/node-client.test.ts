@@ -447,6 +447,7 @@ test('取这一轮的快照：按名字写下每个文件，代码来源也在�
             { path: 'brief.md', text: '# 这一轮\n' },
             { path: 'source.json', text: '{"kind":"repo","url":"https://example.test/a.git"}\n' },
             { path: 'access.json', text: '{"permission":"read"}\n' },
+            { path: 'review-files/files/初始化核对单.md', text: '# 初始化核对单\n' },
           ],
         }), { status: 200 });
       }
@@ -455,7 +456,8 @@ test('取这一轮的快照：按名字写下每个文件，代码来源也在�
   });
   const box = boxOf(dataDir, relative);
   const written = await client.execute({ id: 'c1', kind: 'prepare', run_dir: relative }) as { path: string }[];
-  assert.deepEqual(written.map(({ path }) => path).sort(), ['access.json', 'brief.md', 'source.json']);
+  assert.deepEqual(written.map(({ path }) => path).sort(), ['access.json', 'brief.md', 'review-files/files/初始化核对单.md', 'source.json']);
+  assert.equal(readFileSync(join(box.runDir, 'snapshot', 'review-files', 'files', '初始化核对单.md'), 'utf8'), '# 初始化核对单\n');
   assert.equal(readFileSync(join(box.runDir, 'snapshot', 'source.json'), 'utf8'), '{"kind":"repo","url":"https://example.test/a.git"}\n');
   assert.deepEqual(asked.filter((url) => !url.endsWith('/snapshot')), [], '除了快照没有再取别的');
 });
@@ -593,7 +595,7 @@ test('主机在回答里说多久重看一次执行器：客户端照它重看�
   let poll = Promise.withResolvers<Poll>();
   const client = createClient({
     dataDir, origin: 'http://127.0.0.1:1', token: 'f'.repeat(64), facts: FACTS, procs: processes({ alive: false, tree: [], tagged: [] }),
-    log: (line) => assert.fail(line),
+    log: (line) => { if (!line.includes('phase=inventory') && !line.includes('phase=home_inventory')) assert.fail(line); },
     lookupEnv: () => {
       starts.push(clock);
       const read = Promise.withResolvers<{ env: NodeJS.ProcessEnv }>();

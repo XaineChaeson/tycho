@@ -1,6 +1,6 @@
 import type {OutputCapacity} from '../shared/node-output.ts';
 import { globalEntryPublisher } from './global-entry-publisher.ts';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir, hostname, tmpdir } from 'node:os';
@@ -73,7 +73,6 @@ import {
   isRasterImageMime,
   MAX_PROJECT_FILE_BYTES,
   normalizeProjectFileMime,
-  normalizeProjectFileName,
   removeProjectFileBytes,
   toProjectFileSummary,
   writeProjectFileBytes,
@@ -245,8 +244,7 @@ export function createDeliverableIngestor(deps: DeliverableIngestorDeps) {
         for (const { name, sha256, bytes } of fetched.files) {
           if (bytes > MAX_PROJECT_FILE_BYTES || name.toLowerCase().endsWith('.tar.gz')) continue;
 
-          const safeName = normalizeProjectFileName(name);
-          const mime = normalizeProjectFileMime(undefined, safeName);
+          const mime = normalizeProjectFileMime(undefined, name);
           // Only auto-promote genuine visual/interactive deliverables (HTML, SVG, raster charts/images)
           // into the Project Library. Routine stage-report .md/.txt files stay on the run and are read
           // on-demand inside the task thread without polluting Project Files.
@@ -268,7 +266,7 @@ export function createDeliverableIngestor(deps: DeliverableIngestorDeps) {
             const created = deps.ledger.createProjectFile({
               id,
               projectId: task.project_id,
-              name: safeName,
+              name,
               mime,
               size: written.size,
               sha256: written.sha256,
@@ -706,16 +704,12 @@ export async function startService(options: ServiceOptions) {
         const cond = ledger.dispatchConditions();
         return !cond.degraded && !cond.recovering;
       },
-      isMachineConnected: (machineId) => nodes.connected(machineId),
+      isMachineConnected: (machineId, machineUid) => nodes.connected(machineId) && ledger.getMachine(machineId)?.uid === machineUid,
       defaultTtlMs: () => settings.get('auth.ephemeralTokenTtlMs'),
       graceMs: () => settings.get('auth.ephemeralTokenGraceMs'),
       ...clock,
     });
-    nodes.onDisconnect((machineId) => {
-      const revoked = leadTurnAuth.revokeMachine(machineId);
-      if (revoked > 0) log(`机器 ${machineId} 断联，已即时吊销 ${revoked} 个分管托管回合令牌`);
-      publishChanged();
-    });
+    nodes.onDisconnect(() => publishChanged());
     teardown.unshift(['吊销分管托管回合令牌', () => leadTurnAuth.revokeAll()]);
     const runner = createRunner({
       ledger, adapters, logins, machines, log, lostGraceMs, reviewFiles, ...clock,
@@ -1519,6 +1513,7 @@ export async function startService(options: ServiceOptions) {
       leadTurnAuth,
       toolNamesFor: (projectId, leadId) => tools.namesFor({ projectId, leadId }),
       resolveLaunch: remoteLeadLaunch,
+      disconnectGraceMs: lostGraceMs,
       log,
     });
 
@@ -1685,16 +1680,17 @@ export async function startService(options: ServiceOptions) {
       ledger.noteAction('release.launch', ctx, { taskId: ledger.getRun(runId)?.task_id, runId }, { name: found.name, version: found.version, sha256: found.sha256 });
       // The intent is written before the command exists: it is what the console reads
       // while the service is going down, and what the command is checked against.
+      const taskRelease = { run_id: runId, attempt_id: randomUUID() };
       writeReleaseIntent(dataDir, {
         at: new Date().toISOString(),
-        run_id: runId,
+        ...taskRelease,
         name: found.name,
         version: found.version,
         sha256: found.sha256,
         bytes: found.bytes,
         file: found.file,
       });
-      const trouble = startUpgrade({ launcher, packageFile: found.file, version: found.version, sha256: found.sha256, dataDir });
+      const trouble = startUpgrade({ launcher, packageFile: found.file, version: found.version, sha256: found.sha256, dataDir, taskRelease });
       if (trouble !== null) throw new Error(`没能启动升级命令（${trouble}）：自己运行 tycho update --from ${found.file}`);
       launching = true;
       log(`开始上线 ${found.version}：${found.file}`);
@@ -2282,9 +2278,11 @@ export async function startService(options: ServiceOptions) {
         ledger.expiryReminders(now);
         if (settings.get('push.daily')) ledger.dailyBrief(now, latestMoment(now, settings.get('push.dailyAt')));
         const release = readReleaseResult(dataDir);
-        const intent = readReleaseIntent(dataDir);
-        if (release?.ok && release.verified && intent?.version === release.to) {
-          ledger.noteReleased(release.at, { runId: intent.run_id, version: release.to });
+        if (release?.ok && release.verified) {
+          const intent = readReleaseIntent(dataDir);
+          if (release.task_release || (intent?.version === release.to && release.at >= intent.at)) {
+            ledger.noteReleased(release.at, { runId: release.task_release?.run_id ?? null, version: release.to });
+          }
         }
       } catch (err) {
         log(`主动推送这一轮没有做完：${String(err)}`);

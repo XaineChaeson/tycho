@@ -15,7 +15,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { SCHEMA_VERSION } from '../service/db.ts';
-import { readReleaseResult } from '../service/releases.ts';
+import { readReleaseResult, TASK_RELEASE_ENV } from '../service/releases.ts';
 import { OLD, NEW, breakEntry, currentOf, installVersion, ledgerVersion, liveStage, manager, oldUp, ownUnit } from './cli-release-live-fixture.ts';
 
 test('正常候选：服务先停下、current 才换，新版起来并通过健康检查', async (t) => {
@@ -38,6 +38,8 @@ test('正常候选：服务先停下、current 才换，新版起来并通过健
   await oldUp(t, prefix, s.dataDir);
 
   const m = manager(t, live);
+  const attempt = { run_id: 'release-run', attempt_id: 'attempt-1' };
+  s.cli.system.env[TASK_RELEASE_ENV] = JSON.stringify(attempt);
   const upgrading = installVersion(live, NEW);
   assert.notEqual(await m.serve('请服务管理器启动新版'), null, `新版服务要起得来。${m.said()}`);
   assert.equal(await upgrading, 0, s.text());
@@ -46,6 +48,7 @@ test('正常候选：服务先停下、current 才换，新版起来并通过健
   assert.equal(m.starts(), 1, '只有这一次启动请求');
   assert.equal(ledgerVersion(s.dataDir), SCHEMA_VERSION);
   const result = readReleaseResult(s.dataDir)!;
+  assert.deepEqual(result.task_release, attempt);
   assert.deepEqual(
     { from: result.from, to: result.to, ok: result.ok, rolled_back: result.rolled_back, in_use: result.in_use },
     { from: OLD, to: NEW, ok: true, rolled_back: false, in_use: NEW },

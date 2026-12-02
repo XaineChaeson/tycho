@@ -160,6 +160,7 @@ export interface ProjectLead {
   effective_grants?: string[];
   online_machines?: string[];
   offline_reason?: string | null;
+  remote_status_unknown?: boolean;
   error?: string | null;
 }
 
@@ -383,6 +384,7 @@ export interface ReleasePackage {
 }
 
 export interface ReleaseResult {
+  task_release?: { run_id: string; attempt_id: string };
   at: string;
   from: string | null;
   to: string;
@@ -479,7 +481,8 @@ export type HostUpdateApplyResult =
 // What the host holds of this Task's newest Run's artifacts, both halves: the registration
 // in use, and the last taking since it that failed. A failed re-taking leaves the earlier
 // registration in use.
-interface ReleaseFetch {
+export interface ReleaseFetch {
+  run_id: string;
   registered: { at: string; files: string[] } | null;
   failed: { at: string; problem: string } | null;
 }
@@ -498,6 +501,7 @@ export interface TaskReleases {
   // Asked for and not yet answered; `attempting` says whether its command is still at work.
   intent: ReleaseIntent | null;
   attempting: boolean;
+  host_busy?: boolean;
   fetch: ReleaseFetch | null;
   packages: ReleasePackage[];
   // Rounds the retention rule cleared. Absent from an older service.
@@ -1461,6 +1465,7 @@ export interface Conversation {
   busy: string | null;
   router_error?: string | null;
   offline_reason?: string | null;
+  remote_status_unknown?: boolean;
 }
 
 // A project's trigger as the service shows it (docs/design/triggers.md §1, §7): its rule, the next
