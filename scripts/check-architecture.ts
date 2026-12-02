@@ -139,11 +139,20 @@ const RULES: readonly RuleSpec[] = [
   },
   {
     id: 'no-duplicated-is-in-review',
-    description: 'Prevent new copy-pasted `isInReview` predicates; consolidate into `shared/task-semantics.ts` in Wave 2.',
-    maxAllowed: 5, // legacy baseline (burned down to 0 in Wave 2)
+    description: 'Forbid copy-pasted `isInReview` predicates; use `isTaskInReview()` from `@shared/task-semantics.ts`.',
+    maxAllowed: 0,
     check(rel, lines) {
       if (!rel.startsWith('console/src/') || isTestFile(rel)) return [];
       return scanPattern(this.id, rel, lines, /\b(?:function|const)\s+is(?:Child)?InReview\b/);
+    },
+  },
+  {
+    id: 'no-hardcoded-waits-array',
+    description: 'Forbid hardcoded `WAITS = [...]` task-state attention arrays in UI; use `taskNeedsOwnerAttention()` from `@shared/task-semantics.ts`.',
+    maxAllowed: 0,
+    check(rel, lines) {
+      if (!rel.startsWith('console/src/') || isTestFile(rel)) return [];
+      return scanPattern(this.id, rel, lines, /\bconst\s+WAITS\s*=\s*\[/);
     },
   },
   {

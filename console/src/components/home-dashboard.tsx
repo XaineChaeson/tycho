@@ -4,6 +4,7 @@ import { BookOpen, Cpu, FolderKanban, MessageSquare, Pin, Server, Sparkles } fro
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { WORK_GROUPS, workGroup } from '@shared/labels.ts';
+import { taskRecencyMs } from '@shared/task-semantics.ts';
 import type { UsageReport } from '@shared/usage.ts';
 import {
   collectQuotaLogins,
@@ -29,10 +30,12 @@ const projectPath = (id: string, tab?: 'work'): string =>
   tab ? `/projects/${encodeURIComponent(id)}/${tab}` : `/projects/${encodeURIComponent(id)}`;
 
 function taskStampMs(task: Task): number {
-  const raw = task.finished_at ?? task.summary?.ended_at ?? task.latest_run?.started_at ?? task.updated_at ?? task.created_at;
-  if (!raw) return 0;
-  const ms = Date.parse(raw);
-  return Number.isNaN(ms) ? 0 : ms;
+  return taskRecencyMs({
+    updated_at: task.updated_at,
+    finished_at: task.finished_at ?? task.summary?.ended_at,
+    started_at: task.latest_run?.started_at,
+    created_at: task.created_at,
+  });
 }
 
 function taskStampIso(task: Task): string | null {

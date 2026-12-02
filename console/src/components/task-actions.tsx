@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { taskLine, taskStateLabels } from '@shared/labels.ts';
 import { ACCEPT_WITHOUT_REVIEW_LABEL, type ReviewGateKind } from '@shared/review.ts';
+import { isTaskInReview, isTaskReviewHeld } from '@shared/task-semantics.ts';
 import { Note, StatusDot } from '@/components/bits';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
@@ -75,7 +76,11 @@ export function useTaskAct(taskId: string, after?: () => void) {
           client.invalidateQueries({ queryKey: [PAGE] }),
         ]);
       } else {
-        await client.invalidateQueries({ queryKey: taskQuery(taskId).queryKey });
+        await Promise.all([
+          client.invalidateQueries({ queryKey: taskQuery(taskId).queryKey }),
+          client.invalidateQueries({ queryKey: tasksQuery.queryKey }),
+          client.invalidateQueries({ queryKey: [PAGE] }),
+        ]);
       }
       if (mounted()) setDraft('');
       after?.();
@@ -468,11 +473,14 @@ export function TaskActions({
 export function AcceptNow({ task, context }: { task: Task; context?: string | undefined }) {
   const { t } = useI18n();
   const client = useQueryClient();
-  const control = useTaskAct(task.id, () => { void client.invalidateQueries({ queryKey: [PAGE] }); });
+  const control = useTaskAct(task.id, () => {
+    void client.invalidateQueries({ queryKey: tasksQuery.queryKey });
+    void client.invalidateQueries({ queryKey: [PAGE] });
+  });
   const { draft, pending, error, type } = control;
   const effectiveGate = task.review_gate ?? null;
-  const inReview = effectiveGate?.kind === 'in_review' || Boolean(task.active_review);
-  const reviewHeld = effectiveGate?.kind === 'review_held';
+  const inReview = isTaskInReview(task);
+  const reviewHeld = isTaskReviewHeld(task);
   const reviewTaskId = task.active_review ?? effectiveGate?.review_task_id ?? null;
 
   if (inReview) {

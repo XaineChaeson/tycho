@@ -82,6 +82,7 @@ import { readTaskDiff } from './diff.ts';
 import { ownLoginHere } from './readonly.ts';
 import { parsePoolLoginId } from '../shared/node-pools.ts';
 import { executorAuthState } from '../shared/node-protocol.ts';
+import { taskBucketOf, type AttentionOwner, type TaskBucket } from '../shared/task-semantics.ts';
 import type { Wait } from './pick.ts';
 import { candidateLogins, needsRoleToPlace } from './pick.ts';
 import { createLoginLimit } from './login-limit.ts';
@@ -693,8 +694,81 @@ export function createHttp(options: HttpOptions) {
     };
   };
 
-  function workSummary(taskId: string) {
-    return summarizeWork(taskId, ledger.listTasks(), ledger.listApprovalCards());
+  interface AttentionContext {
+    handoffs: ReadonlyMap<string, 'router_processing' | 'router_queued'>;
+    ownerRequested: ReadonlySet<string>;
+    readySince: ReadonlyMap<string, string>;
+    nowMs: number;
+    isScopeHealthy: (projectId: string | null, leadId: string | null) => boolean;
+    isScopeBusy: (projectId: string | null, leadId: string | null) => boolean;
+    isDelegatedReady: (task: { id: string; state: string; project_id?: string | null; lead_id?: string | null; created_at?: string }) => boolean;
+    isDelegatedReadyById: (taskId: string) => boolean;
+  }
+
+  function buildAttentionContext(allTasks?: readonly TaskRow[]): AttentionContext {
+    const tasks = allTasks ?? ledger.listTasks();
+    const byId = new Map(tasks.map((task) => [task.id, task]));
+    const handoffs = ledger.readyAcceptanceHandoffs();
+    const ownerRequested = ledger.readyOwnerRequestedIds();
+    const readySince = ledger.readySinceByTaskId();
+    const nowMs = (options.now ?? Date.now)();
+    const router = session.status() as {
+      error?: string | null;
+      projects?: { project_id: string; lead_id?: string | null; turn?: string | null; error?: string | null; offline_reason?: string | null }[];
+    };
+    const scopeOf = (projectId: string | null, leadId: string | null) =>
+      projectId === null
+        ? undefined
+        : router.projects?.find((each) => each.project_id === projectId && (each.lead_id ?? null) === leadId);
+    const isScopeHealthy = (projectId: string | null, leadId: string | null): boolean => {
+      if (projectId === null) return false;
+      if (router.error) return false;
+      const scope = scopeOf(projectId, leadId);
+      if (scope?.error || scope?.offline_reason) return false;
+      return true;
+    };
+    const isScopeBusy = (projectId: string | null, leadId: string | null): boolean =>
+      Boolean(scopeOf(projectId, leadId)?.turn);
+    const delegatedCache = new Map<string, boolean>();
+    const isDelegatedReady = (task: { id: string; state: string; project_id?: string | null; lead_id?: string | null; created_at?: string }): boolean => {
+      const cached = delegatedCache.get(task.id);
+      if (cached !== undefined) return cached;
+      if (task.state !== 'ready') {
+        delegatedCache.set(task.id, false);
+        return false;
+      }
+      const gate = ledger.reviewGateInfo(task.id);
+      if (gate?.kind === 'in_review' || gate?.kind === 'review_held') {
+        delegatedCache.set(task.id, false);
+        return false;
+      }
+      const projectId = task.project_id ?? null;
+      const leadId = task.lead_id ?? null;
+      const delegated = ledger.isReadyDelegatedToCoordinator(
+        { id: task.id, state: task.state, project_id: projectId, lead_id: leadId, created_at: task.created_at ?? '' },
+        {
+          handoffs,
+          ownerRequested,
+          readySince,
+          scopeHealthy: isScopeHealthy(projectId, leadId),
+          scopeBusy: isScopeBusy(projectId, leadId),
+          nowMs,
+        },
+      );
+      delegatedCache.set(task.id, delegated);
+      return delegated;
+    };
+    const isDelegatedReadyById = (taskId: string): boolean => {
+      const task = byId.get(taskId);
+      return task ? isDelegatedReady(task) : false;
+    };
+    return { handoffs, ownerRequested, readySince, nowMs, isScopeHealthy, isScopeBusy, isDelegatedReady, isDelegatedReadyById };
+  }
+
+  function workSummary(taskId: string, attentionCtx?: AttentionContext) {
+    const all = ledger.listTasks();
+    const ctx = attentionCtx ?? buildAttentionContext(all);
+    return summarizeWork(taskId, all, ledger.listApprovalCards(), { isDelegatedReady: ctx.isDelegatedReadyById });
   }
 
   // Every top-level work with its summary, over one reading of the ledger. A work has ended
@@ -703,13 +777,14 @@ export function createHttp(options: HttpOptions) {
   // page at a time from the ended list.
   function listWorks() {
     const all = ledger.listTasks();
-    const summarize = workSummaries(all, ledger.listApprovalCards());
+    const attentionCtx = buildAttentionContext(all);
+    const summarize = workSummaries(all, ledger.listApprovalCards(), { isDelegatedReady: attentionCtx.isDelegatedReadyById });
     const projectOf = new Map(all.map((task) => [task.id, task.project_id]));
     const works = ledger.listTaskSummaries({ top: true }).map((row) => ({ ...row, summary: summarize(row.id) }));
-    return { all, works, projectOf };
+    return { all, works, projectOf, attentionCtx };
   }
 
-  const ended = (work: { summary: WorkSummary }): boolean => work.summary.dot === 'done';
+  const ended = (work: { summary: WorkSummary }): boolean => work.summary.dot === 'done' || work.summary.dot === 'abandoned';
   // The most recently ended first; the id keeps works that ended at the same moment in one order.
   const byEnding = (a: { id: string; summary: WorkSummary }, b: { id: string; summary: WorkSummary }): number =>
     (b.summary.ended_at ?? '').localeCompare(a.summary.ended_at ?? '') || b.id.localeCompare(a.id);
@@ -873,12 +948,13 @@ export function createHttp(options: HttpOptions) {
   // way. That moment is when the Task may go on, never a promise that it will by then.
   // `prefer` is left out of listings that only need a Task's place in the queue: the
   // side column's works and their children never show it.
-  function present<T extends { id: string; state: string; project_id?: string | null; lead_id?: string | null; source_json?: string | null; role_id?: string | null; tier?: string | null; tier_source?: string | null; login_id?: string | null; machine_id?: string | null; thread_pinned?: number | boolean | null; thread_archived_at?: string | null }>(
+  function present<T extends { id: string; state: string; project_id?: string | null; lead_id?: string | null; source_json?: string | null; target_labels_json?: string | null; role_id?: string | null; tier?: string | null; tier_source?: string | null; login_id?: string | null; machine_id?: string | null; thread_pinned?: number | boolean | null; thread_archived_at?: string | null; created_at?: string; summary?: WorkSummary }>(
     task: T,
-    { prefer: withPrefer = true, leadNames, handoffs }: {
+    { prefer: withPrefer = true, leadNames, handoffs, attentionCtx }: {
       prefer?: boolean;
       leadNames?: ReadonlyMap<string, string>;
       handoffs?: ReadonlyMap<string, 'router_processing' | 'router_queued'>;
+      attentionCtx?: AttentionContext;
     } = {},
   ) {
     const loginId = (task as { login_id?: string | null }).login_id;
@@ -891,7 +967,14 @@ export function createHttp(options: HttpOptions) {
       ? null
       : { login_ids: parsed.login_ids.map((id) => options.logins.get(id)?.name ?? '（已删除的登录）'), reason: parsed.reason };
     // The stored pin is the ledger's; a page gets its projection (source, state, label) only.
-    const { source_json: _stored, thread_pinned: rawPinned, thread_archived_at: rawArchivedAt, ...row } = task;
+    const { source_json: _stored, target_labels_json: rawTargetLabels, thread_pinned: rawPinned, thread_archived_at: rawArchivedAt, ...row } = task;
+    let targetLabels: string[] | undefined;
+    if (typeof rawTargetLabels === 'string' && rawTargetLabels.trim() !== '') {
+      try {
+        const parsedLabels = JSON.parse(rawTargetLabels);
+        if (Array.isArray(parsedLabels)) targetLabels = parsedLabels.filter((x): x is string => typeof x === 'string');
+      } catch { /* ignore malformed legacy json */ }
+    }
     const resumable = ledger.isTaskResumable(task.id);
     const threadPinned = Boolean(rawPinned);
     const threadArchivedAt = rawArchivedAt ?? null;
@@ -908,32 +991,54 @@ export function createHttp(options: HttpOptions) {
       warmThreadTtlMs(),
     );
     const reviewGate = task.state === 'ready' ? ledger.reviewGateInfo(task.id) : null;
+    const activeReviewId = task.state === 'ready' ? (ledger.activeReview(task.id)?.id ?? null) : null;
+    const attCtx = attentionCtx ?? (task.state === 'ready' ? buildAttentionContext() : undefined);
     let acceptanceHandoff: 'router_processing' | 'router_queued' | 'owner' | null = null;
-    if (task.state === 'ready' && reviewGate?.kind !== 'in_review') {
-      const projectId = task.project_id ?? null;
-      if (projectId !== null) {
-        const effectiveGrants = ledger.effectiveProjectGrants(projectId, leadId);
-        const inFlight = effectiveGrants.includes('accept')
-          ? (handoffs ?? ledger.readyAcceptanceHandoffs()).get(task.id)
-          : undefined;
-        acceptanceHandoff = inFlight ?? 'owner';
-      } else {
+    let attentionOwner: AttentionOwner = 'none';
+    if (task.state === 'waiting_person' || task.state === 'held') {
+      attentionOwner = 'owner';
+    } else if (task.state === 'ready') {
+      if (reviewGate?.kind === 'in_review') {
+        attentionOwner = 'none';
+      } else if (reviewGate?.kind === 'review_held') {
+        attentionOwner = 'owner';
         acceptanceHandoff = 'owner';
+      } else {
+        const inFlight = (handoffs ?? attCtx?.handoffs)?.get(task.id);
+        const delegated = attCtx ? attCtx.isDelegatedReady(task) : false;
+        if (delegated) {
+          attentionOwner = leadId ? 'lead' : 'router';
+          acceptanceHandoff = inFlight ?? 'router_queued';
+        } else {
+          attentionOwner = 'owner';
+          acceptanceHandoff = 'owner';
+        }
       }
     }
+    const displayBucket: TaskBucket = taskBucketOf({
+      state: task.state,
+      summary: task.summary ?? null,
+      review_gate: reviewGate,
+      active_review: activeReviewId,
+      attention_owner: attentionOwner,
+      acceptance_handoff: acceptanceHandoff,
+    });
     const shown = {
       ...row,
       lead_name: leadName,
       ...ledger.taskSourceView(task),
+      ...(targetLabels === undefined ? {} : { target_labels: targetLabels }),
       assignment: assignmentOf(task),
       resumable,
       thread_pinned: threadPinned,
       thread_archived_at: threadArchivedAt,
       thread_lifecycle: threadLifecycle,
       review_gate: reviewGate,
+      attention_owner: attentionOwner,
+      display_bucket: displayBucket,
       ...(task.state === 'ready' ? {
         accept_blocked: reviewGate?.message ?? null,
-        active_review: ledger.activeReview(task.id)?.id ?? null,
+        active_review: activeReviewId,
         acceptance_handoff: acceptanceHandoff,
       } : {}),
       ...(loginId === undefined ? {} : { login_name: loginId === null ? null : options.logins.get(loginId)?.name ?? '（已删除的登录）' }),
@@ -1662,8 +1767,9 @@ export function createHttp(options: HttpOptions) {
     const archived = archivedProjectIds();
     const visible = (projectId: string | null | undefined): boolean => projectId == null || !archived.has(projectId);
     const all = ledger.listTasks().filter(({ project_id }) => visible(project_id));
+    const attentionCtx = buildAttentionContext(all);
     const approvals = ledger.listApprovalCards().filter((card) => visible(card.project_id));
-    const summarize = workSummaries(all, approvals);
+    const summarize = workSummaries(all, approvals, { isDelegatedReady: attentionCtx.isDelegatedReadyById });
     const works = ledger.listTaskSummaries({ top: true })
       .filter(({ project_id }) => visible(project_id))
       .map((work) => ({ ...work, summary: summarize(work.id) }));
@@ -1674,7 +1780,7 @@ export function createHttp(options: HttpOptions) {
         const latestAt = s.ended_at && s.ended_at > updated_at ? s.ended_at : updated_at;
         return (s.dot === 'ready' || (s.dot === 'done' && state !== 'abandoned' && (s.counts.done ?? 0) > 0)) && latestAt > since;
       }).length,
-      running: works.filter(({ summary: s }) => s.dot === 'running' || s.dot === 'needs_verification').length,
+      running: works.filter(({ summary: s }) => s.dot === 'running' || s.dot === 'needs_verification' || s.dot === 'waiting_timer').length,
       waiting: works.filter(({ summary: s }) => s.dot === 'waiting_person').length + openProjectDecisions,
     };
   }
@@ -1828,7 +1934,8 @@ export function createHttp(options: HttpOptions) {
     let work = task;
     while (work.parent_id !== null) work = ledger.getTask(work.parent_id);
     const leadNames = ledger.leadNamesById();
-    const handoffs = ledger.readyAcceptanceHandoffs();
+    const attentionCtx = buildAttentionContext();
+    const { handoffs } = attentionCtx;
     const routerStatus = session.status() as {
       turn?: string | null;
       resting_until?: string | null;
@@ -1845,8 +1952,10 @@ export function createHttp(options: HttpOptions) {
       ?? routerStatus.resting_until
       ?? (fallbackRestingMs !== undefined ? new Date(fallbackRestingMs).toISOString() : null);
     const activeRev = task.state === 'ready' ? ledger.activeReview(task.id) : null;
+    const taskSum = workSummary(task.id, attentionCtx);
+    const workSum = workSummary(work.id, attentionCtx);
     return {
-      task: { ...present(task, { leadNames, handoffs }), summary: workSummary(task.id) },
+      task: { ...present({ ...task, summary: taskSum }, { leadNames, handoffs, attentionCtx }), summary: taskSum },
       // The role as it is now; a Run's snapshot holds the one that round ran as.
       role: task.role_id === null ? null : roles.get(task.role_id) ?? null,
       review: reviewView(task),
@@ -1866,13 +1975,16 @@ export function createHttp(options: HttpOptions) {
         const entry = isDirectorySkillId(id) ? ledger.getDirectorySkillEntry(id) : ledger.getEntry(id);
         return entry === undefined ? { id, title: null, revision: null, state: null } : { id, title: entry.title, revision: entry.revision, state: entry.state };
       }),
-      summary: workSummary(task.id),
-      work: { ...present(work, { leadNames, handoffs }), summary: workSummary(work.id) },
-      children: ledger.listTasks().filter(({ parent_id }) => parent_id === taskId).map((child) => ({
-        ...present(child, { leadNames, handoffs }),
-        summary: workSummary(child.id),
-        latest_run: ledger.listRuns(child.id).map(runView).at(-1) ?? null,
-      })),
+      summary: taskSum,
+      work: { ...present({ ...work, summary: workSum }, { leadNames, handoffs, attentionCtx }), summary: workSum },
+      children: ledger.listTasks().filter(({ parent_id }) => parent_id === taskId).map((child) => {
+        const childSum = workSummary(child.id, attentionCtx);
+        return {
+          ...present({ ...child, summary: childSum }, { leadNames, handoffs, attentionCtx }),
+          summary: childSum,
+          latest_run: ledger.listRuns(child.id).map(runView).at(-1) ?? null,
+        };
+      }),
       runs: runs.map(runView),
       inputs: ledger.listInputs(taskId),
       releases: releaseView(taskId),
@@ -1883,6 +1995,7 @@ export function createHttp(options: HttpOptions) {
         questions: JSON.parse(approval.questions_json),
         answers: approval.answers_json === null ? null : JSON.parse(approval.answers_json),
         prior_answers: approval.prior_answers_json === null ? null : JSON.parse(approval.prior_answers_json),
+        action: approval.action_json ? JSON.parse(approval.action_json) : null,
         reviewed_at: approval.reviewed_at ?? null,
         reviewed_by: approval.reviewed_by ?? null,
         next_step: approval.next_step ?? null,
@@ -1893,7 +2006,7 @@ export function createHttp(options: HttpOptions) {
   function overview(): unknown {
     const archived = archivedProjectIds();
     const visible = (projectId: string | null | undefined): boolean => projectId == null || !archived.has(projectId);
-    const { all, works: listed } = listWorks();
+    const { all, works: listed, attentionCtx } = listWorks();
     const activeListed = listed.filter(({ project_id }) => visible(project_id));
     const tasks = new Map(all.filter(({ parent_id }) => parent_id === null).map((task) => [task.id, task]));
     const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
@@ -1921,13 +2034,15 @@ export function createHttp(options: HttpOptions) {
     }
     const dailyEnded7d = dailyKeys.map((day) => ({ day, count: dailyCounts.get(day) ?? 0 }));
     const leadNames = ledger.leadNamesById();
-    const handoffs = ledger.readyAcceptanceHandoffs();
+    const { handoffs } = attentionCtx;
     const works = currentWorks(activeListed).map((work) => ({
       ...tasks.get(work.id)!,
-      ...present(work, { leadNames, handoffs }),
+      ...present(work, { leadNames, handoffs, attentionCtx }),
       latest_run: ledger.listRuns(work.id).map(runView).at(-1) ?? null,
     }));
-    const moving = works.filter(({ summary }) => [...MOVING].some((state) => summary.counts[state]) || Boolean(summary.counts.in_review));
+    const moving = works.filter(({ summary }) => [...MOVING].some((state) => summary.counts[state]) || Boolean(summary.counts.in_review) || Boolean(summary.counts.router_ready));
+    const scheduled = works.filter(({ summary }) => summary.dot === 'waiting_timer');
+    const reviewTaskIds = new Set(all.filter((t) => t.review_of_json !== null).map((t) => t.id));
     const openCards = ledger.listApprovalCards({ state: 'open' }).filter((card) => visible(card.project_id));
     const openCardTaskIds = new Set(openCards.map((card) => card.task_id).filter((id): id is string => id !== null));
     const openProjectCardCount = openCards.filter((card) => card.task_id === null).length;
@@ -1961,10 +2076,20 @@ export function createHttp(options: HttpOptions) {
       }
     });
     const state = stateOf();
+    const heldWorks = works.filter((work) => {
+      // Avoid double-surfacing standalone review tasks whose target work already surfaces `review_held`.
+      if (reviewTaskIds.has(work.id)) {
+        const raw = tasks.get(work.id);
+        const reviewedId = raw?.review_of_json ? (JSON.parse(raw.review_of_json) as { task_id?: string }).task_id : null;
+        if (reviewedId && works.some((w) => w.id === reviewedId && (w.summary.counts.review_held ?? 0) > 0)) return false;
+      }
+      return work.summary.dot === 'held' || (work.summary.counts.held ?? 0) > 0 || (work.summary.counts.review_held ?? 0) > 0;
+    });
     return {
       counts: {
         waiting: waitingCount,
         moving: moving.length,
+        scheduled: scheduled.length,
         ready: works.filter(({ summary }) => summary.dot === 'ready').length,
         ended_7d: ended7d,
         ended_total: endedTotal,
@@ -1983,11 +2108,12 @@ export function createHttp(options: HttpOptions) {
       outbox: { ...ledger.outbox.counts(), failures: outboxFailures },
       approvals,
       recent_decisions: recentDecisions,
-      parked_waiting: parkedWaiting.map((task) => present(task)),
+      parked_waiting: parkedWaiting.map((task) => present(task, { leadNames, handoffs, attentionCtx })),
       moving,
+      scheduled,
       // Stopped work moves only on the owner's or the router's word, so it is listed
       // with what needs the owner, not with what has ended.
-      held: works.filter(({ summary }) => summary.dot === 'held').map((work) => ({
+      held: heldWorks.map((work) => ({
         ...work,
         stopped_at: ledger.listChanges({ taskId: work.id }).findLast(({ action }) => action === 'task.hold')?.at
           ?? work.latest_run?.ended_at ?? null,
@@ -2019,7 +2145,7 @@ export function createHttp(options: HttpOptions) {
       return ledger.transaction(() => {
         const current = active();
         if (current) return current.id;
-        const review = ledger.createTask({ projectId: task.project_id, title: `审阅：${task.title}`, goal: '独立审阅当前产物', acceptance: '交付审阅结论', roleId: 'review', reviewOf: { taskId, ...registered } }, { actor: CONSOLE_ACTOR });
+        const review = ledger.createTask({ projectId: task.project_id, leadId: task.lead_id ?? null, title: `审阅：${task.title}`, goal: '独立审阅当前产物', acceptance: '交付审阅结论', roleId: 'review', reviewOf: { taskId, ...registered } }, { actor: CONSOLE_ACTOR });
         ledger.queueTask(review.id, { actor: CONSOLE_ACTOR });
         return review.id;
       });
@@ -2840,12 +2966,16 @@ export function createHttp(options: HttpOptions) {
   // moving or waiting for the owner. The counts are of top-level work, as the overview's are.
   function projectView({ id, name, spawn_machines, logins_json, login_mode, paused_at, archived_at, grants_json, router_account, router_tier, category, pinned, sort_order }: ProjectRow) {
     const own = ledger.listTasks({ projectId: id });
-    const summarize = workSummaries(own, ledger.listApprovalCards());
+    const attentionCtx = buildAttentionContext(own);
+    const summarize = workSummaries(own, ledger.listApprovalCards(), { isDelegatedReady: attentionCtx.isDelegatedReadyById });
     const topWorks = own
       .filter(({ parent_id }) => parent_id === null)
       .map((work) => {
         const summary = summarize(work.id);
-        return { summary, group: workGroup({ state: work.state, summary }) };
+        const attention_owner: AttentionOwner | undefined = attentionCtx.isDelegatedReady(work)
+          ? (work.lead_id ? 'lead' : 'router')
+          : undefined;
+        return { summary, group: workGroup({ state: work.state, summary, attention_owner }) };
       });
     const sources = ledger.projectSourceViews(id);
     const projectLeads = ledger.listLeads(id, { includeDormant: true, includeRetired: false });
@@ -3008,7 +3138,33 @@ export function createHttp(options: HttpOptions) {
     };
   }
 
-  function leadRuntimeView(projectId: string, lead: ReturnType<Ledger['listLeads']>[number]) {
+  function scopeOwnerReadyAndWaiting(projectId: string, leadId: string | null, allTasks: readonly TaskRow[], attentionCtx: AttentionContext) {
+    const scopeTasks = allTasks.filter((t) => t.project_id === projectId && (t.lead_id ?? null) === leadId);
+    const openApprovalTaskIds = new Set(
+      ledger.listApprovalCards({ state: 'open' })
+        .filter((card) => card.task_id !== null)
+        .map((card) => card.task_id!),
+    );
+    let ownerReady = 0;
+    let parkedWaiting = 0;
+    for (const task of scopeTasks) {
+      if (task.state === 'waiting_person' && !openApprovalTaskIds.has(task.id)) {
+        parkedWaiting += 1;
+      } else if (task.state === 'ready') {
+        const gate = ledger.reviewGateInfo(task.id);
+        if (gate?.kind !== 'in_review' && !attentionCtx.isDelegatedReady(task)) {
+          ownerReady += 1;
+        }
+      }
+    }
+    return { ready_tasks: ownerReady, waiting_tasks: parkedWaiting };
+  }
+
+  function leadRuntimeView(
+    projectId: string,
+    lead: ReturnType<Ledger['listLeads']>[number],
+    opts?: { allTasks?: readonly TaskRow[]; attentionCtx?: AttentionContext; projectPaused?: boolean },
+  ) {
     const router = session.status();
     const status = router.projects.find((each) => each.project_id === projectId && each.lead_id === lead.id);
     const onlineMachines: string[] = [];
@@ -3032,8 +3188,13 @@ export function createHttp(options: HttpOptions) {
         }
       }
     }
+    const normalized = opts?.allTasks && opts?.attentionCtx
+      ? scopeOwnerReadyAndWaiting(projectId, lead.id, opts.allTasks, opts.attentionCtx)
+      : null;
     return {
       ...lead,
+      ...(normalized ?? {}),
+      ...(opts?.projectPaused ? { pending_messages: 0 } : {}),
       open_tasks: lead.active_tasks,
       busy: status?.turn ?? null,
       busy_since: status?.turn_started_at ?? null,
@@ -3045,14 +3206,20 @@ export function createHttp(options: HttpOptions) {
   }
 
   function listProjectLeads(response: ServerResponse, projectId: string, includeRetired: boolean): void {
-    ledger.getProject(projectId);
+    const project = ledger.getProject(projectId);
+    const projectPaused = project.paused_at !== null || project.archived_at !== null;
+    const allTasks = ledger.listTasks({ projectId });
+    const attentionCtx = buildAttentionContext(allTasks);
     const leads = ledger.listLeads(projectId, { includeDormant: true, includeRetired })
-      .map((lead) => leadRuntimeView(projectId, lead));
+      .map((lead) => leadRuntimeView(projectId, lead, { allTasks, attentionCtx, projectPaused }));
     const router = session.status();
     const rootStatus = router.projects.find((each) => each.project_id === projectId && (each.lead_id ?? null) === null);
     const rootLoad = ledger.rootLoadSummary(projectId);
+    const rootNormalized = scopeOwnerReadyAndWaiting(projectId, null, allTasks, attentionCtx);
     const root = {
       ...rootLoad,
+      ...rootNormalized,
+      ...(projectPaused ? { pending_messages: 0 } : {}),
       busy: rootStatus?.turn ?? null,
       busy_since: rootStatus?.turn_started_at ?? null,
       effective_grants: ledger.effectiveProjectGrants(projectId, null),
@@ -3291,9 +3458,22 @@ export function createHttp(options: HttpOptions) {
     ({ id, channel, chat_id, chat_name, project_id, enabled, notify_events });
 
   function triggersOf(response: ServerResponse, projectId: string): void {
-    ledger.getProject(projectId);
+    const project = ledger.getProject(projectId);
+    const leadNames = ledger.leadNamesById();
+    const scheduledTasks = ledger.listTasks({ projectId, states: ['waiting_timer'] })
+      .sort((a, b) => (a.wake_at ?? '').localeCompare(b.wake_at ?? '') || a.id.localeCompare(b.id))
+      .map((task) => ({
+        id: task.id,
+        title: task.title,
+        lead_id: task.lead_id ?? null,
+        lead_name: task.lead_id ? (leadNames.get(task.lead_id) ?? null) : null,
+        wake_at: task.wake_at,
+        reason: task.reason,
+        paused: project.paused_at !== null || project.archived_at !== null,
+      }));
     sendJson(response, 200, {
       triggers: ledger.listTriggers(projectId),
+      scheduled_tasks: scheduledTasks,
       leads: ledger.listLeads(projectId, { includeDormant: true, includeRetired: false }).map(({ id, name, state }) => ({ id, name, state })),
       // Its own rules' occurrences: inbound events delivered here are the inbound page's, not
       // this project's triggers' (§2.2, §7).
@@ -4879,22 +5059,28 @@ export function createHttp(options: HttpOptions) {
 
   function listTasks({ response, url }: Asked): void {
     const leadNames = ledger.leadNamesById();
-    const handoffs = ledger.readyAcceptanceHandoffs();
     if (url.searchParams.get('top') !== '1') {
-      const summarize = workSummaries(ledger.listTasks(), ledger.listApprovalCards());
-      sendJson(response, 200, { tasks: ledger.listTaskSummaries().map((task) => ({ ...present(task, { leadNames, handoffs }), summary: summarize(task.id) })) });
+      const all = ledger.listTasks();
+      const attentionCtx = buildAttentionContext(all);
+      const summarize = workSummaries(all, ledger.listApprovalCards(), { isDelegatedReady: attentionCtx.isDelegatedReadyById });
+      sendJson(response, 200, {
+        tasks: ledger.listTaskSummaries().map((task) => {
+          const sum = summarize(task.id);
+          return { ...present({ ...task, summary: sum }, { leadNames, handoffs: attentionCtx.handoffs, attentionCtx }), summary: sum };
+        }),
+      });
       return;
     }
     // The side column's listing, read again on every change: every open work plus up to
     // `RECENT_ENDED` most recently ended works per project, together with true per-project
     // ended totals and all descendants under the returned works.
-    const { all, works } = listWorks();
+    const { all, works, attentionCtx } = listWorks();
     const shown = currentWorksPerProject(works);
     const kids = descendants(all, shown);
     const spansByTask = ledger.listRunSpans([...shown.map((t) => t.id), ...kids.map((t) => t.id)]);
     sendJson(response, 200, {
-      tasks: shown.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs }), run_spans: spansByTask.get(task.id) ?? [] })),
-      children: kids.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs }), run_spans: spansByTask.get(task.id) ?? [] })),
+      tasks: shown.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx }), run_spans: spansByTask.get(task.id) ?? [] })),
+      children: kids.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx }), run_spans: spansByTask.get(task.id) ?? [] })),
       ended_counts: endedCountsByProject(works),
     });
   }
@@ -4919,7 +5105,7 @@ export function createHttp(options: HttpOptions) {
     const project = url.searchParams.get('project');
     const rawLead = url.searchParams.get('lead');
     const words = (url.searchParams.get('q') ?? '').trim().toLowerCase();
-    const { all, works, projectOf } = listWorks();
+    const { all, works, projectOf, attentionCtx } = listWorks();
     const leadNames = ledger.leadNamesById();
     const matched = works
       .filter((work) => ended(work)
@@ -4930,14 +5116,10 @@ export function createHttp(options: HttpOptions) {
     const rest = mark ? matched.filter((work) => byEnding(mark, work) < 0) : matched;
     const page = rest.slice(0, limit);
     const last = page.at(-1);
-    const withLeadName = <T extends { lead_id?: string | null }>(row: T): T & { lead_name: string | null } => ({
-      ...row,
-      lead_name: row.lead_id ? (leadNames.get(row.lead_id) ?? null) : null,
-    });
     sendJson(response, 200, {
       total: matched.length,
-      works: page.map(withLeadName),
-      children: descendants(all, page).map(withLeadName),
+      works: page.map((work) => present(work, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx })),
+      children: descendants(all, page).map((child) => present(child, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx })),
       next: last && rest.length > limit ? `${last.summary.ended_at ?? ''}|${last.id}` : null,
     });
   }

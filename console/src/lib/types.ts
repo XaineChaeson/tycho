@@ -1,3 +1,4 @@
+import type { AttentionOwner, DecisionMode as CanonicalDecisionMode, LeadState as CanonicalLeadState, SummaryDot, TaskBucket, TaskState } from '@shared/task-semantics.ts';
 import type { Locale } from '@shared/i18n.ts';
 import type {OutputCapacity} from '@shared/node-output.ts';
 import type { ReportDescriptor } from '@shared/report.ts';
@@ -106,12 +107,13 @@ export interface Question {
   recommend?: number;
 }
 
-export type DecisionMode = 'blocking' | 'default_timeout' | 'advisory';
+export type DecisionMode = CanonicalDecisionMode;
 
-export type LeadState = 'active' | 'dormant' | 'retired';
+export type LeadState = CanonicalLeadState;
 export type LeadPlacementMode = 'host' | 'machine';
 export type LeadOfflinePolicy = 'queue' | 'fallback_host';
 export type LeadLocalAccess = 'readonly' | 'controller';
+export type { AttentionOwner, SummaryDot, TaskBucket, TaskState };
 
 export interface ProjectLead {
   id: string;
@@ -144,6 +146,8 @@ export interface ProjectLead {
   open_tasks?: number;
   running_tasks?: number;
   queued_tasks?: number;
+  scheduled_tasks?: number;
+  held_tasks?: number;
   ready_tasks?: number;
   waiting_tasks?: number;
   running_titles?: string[];
@@ -162,6 +166,8 @@ export interface ProjectRootRuntime {
   active_tasks: number;
   running_tasks: number;
   queued_tasks: number;
+  scheduled_tasks?: number;
+  held_tasks?: number;
   ready_tasks: number;
   waiting_tasks: number;
   running_titles: string[];
@@ -170,6 +176,7 @@ export interface ProjectRootRuntime {
   busy: string | null;
   busy_since: string | null;
   effective_grants: string[];
+  error?: string | null;
 }
 
 export interface ApprovalAction {
@@ -343,6 +350,8 @@ export interface Task extends TaskSourceView {
   active_review?: string | null;
   review_gate?: ReviewGateInfo | null;
   acceptance_handoff?: AcceptanceHandoff | null;
+  attention_owner?: AttentionOwner;
+  display_bucket?: TaskBucket;
   latest_run?: Run | null;
   run_spans?: TaskRunSpan[];
   finished_at?: string | null;
@@ -729,6 +738,7 @@ export interface Overview {
     waiting: number;
     moving: number;
     ready: number;
+    scheduled?: number;
     ended_7d?: number;
     ended_total?: number;
     knowledge_awaiting?: number;
@@ -739,6 +749,7 @@ export interface Overview {
   approvals: Approval[];
   recent_decisions?: Approval[];
   moving: Task[];
+  scheduled?: Task[];
   recent: Task[];
   daily_ended_7d?: { day: string; count: number }[];
   held?: Task[];
@@ -1513,9 +1524,20 @@ export interface TriggerFire {
   data: Record<string, unknown>;
 }
 
+export interface ScheduledTaskWake {
+  id: string;
+  title: string;
+  lead_id: string | null;
+  lead_name: string | null;
+  wake_at: string;
+  reason: string | null;
+  paused: boolean;
+}
+
 export interface TriggersPage {
   triggers: Trigger[];
   leads?: { id: string; name: string; state: string }[];
+  scheduled_tasks?: ScheduledTaskWake[];
   recent: TriggerFire[];
   recent_total?: number;
   // The host's zone, for a new cron rule; how close two moments of a rule may come.

@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { LOADING_LABELS } from '@shared/knowledge.ts';
 import { taskLine, WORK_GROUPS, workGroup } from '@shared/labels.ts';
+import { isTaskInReview, isTaskResumable, taskRecencyMs } from '@shared/task-semantics.ts';
 import { StatusDot } from '@/components/bits';
 import { PLACES } from '@/components/nav';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
@@ -16,29 +17,15 @@ import type { Task } from '@/lib/types';
 
 const MAX_QUICK_JUMP = 6;
 
-const isInReview = (task: Task): boolean =>
-  task.state === 'ready' && (
-    task.review_gate?.kind === 'in_review'
-    || Boolean(task.active_review)
-    || task.summary?.dot === 'running'
-  );
-
 // Priority order when the palette opens:
 // 待你处理 (0) > 待验收 (1) > 进行中 (2) > 近期可续接 (3) > 其他 (4).
 export function paletteTaskRank(task: Task): number {
   const group = workGroup(task);
   if (group === WORK_GROUPS.waiting) return 0;
-  if (group === WORK_GROUPS.ready && !isInReview(task)) return 1;
-  if (group === WORK_GROUPS.moving || isInReview(task)) return 2;
-  if (task.state === 'done' && task.resumable !== false) return 3;
+  if (group === WORK_GROUPS.ready && !isTaskInReview(task)) return 1;
+  if (group === WORK_GROUPS.moving || isTaskInReview(task)) return 2;
+  if (task.state === 'done' && isTaskResumable(task)) return 3;
   return 4;
-}
-
-function taskRecencyMs(task: Task): number {
-  const raw = task.updated_at ?? task.finished_at ?? task.created_at;
-  if (!raw) return 0;
-  const ms = Date.parse(raw);
-  return Number.isNaN(ms) ? 0 : ms;
 }
 
 function comparePaletteTasks(a: Task, b: Task): number {

@@ -6,6 +6,7 @@ import { ArrowDown, ArrowUp, Check, ChevronRight, Ellipsis, FolderInput, FolderP
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router';
 import { bannerNotes, PROJECT_PAUSED_LABEL, restoreHeadline, WORK_GROUPS, workGroup, type BannerNote } from '@shared/labels.ts';
+import { isTaskResumable, taskNeedsOwnerAttention, taskRecencyMs } from '@shared/task-semantics.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { AccountQuotaPopover } from '@/components/account-quota-popover';
 import { Admit } from '@/components/admit';
@@ -37,34 +38,15 @@ import { cn } from '@/lib/utils';
 // How the program is named in the side column. The version is put there by the build, as
 // it is to be read (src/build-version.ts), so an installed console cannot claim another.
 const VERSION = typeof __TYCHO_VERSION__ === 'string' ? __TYCHO_VERSION__ : '';
-// The states in which a task waits for the owner.
-const WAITS = ['waiting_person', 'ready', 'held'];
 const MAC = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
-const isInReview = (task: Task): boolean =>
-  task.state === 'ready' && (
-    task.review_gate?.kind === 'in_review'
-    || Boolean(task.active_review)
-    || task.summary?.dot === 'running'
-  );
-
-function isResumableTask(task: Task): boolean {
-  return task.resumable === true;
-}
 
 function sidebarThreadPriority(task: Task): number {
   const group = workGroup(task);
   if (group === WORK_GROUPS.waiting) return 0;
   if (group === WORK_GROUPS.ready) return 1;
   if (group === WORK_GROUPS.moving) return 2;
-  if (task.state === 'done' && isResumableTask(task)) return 3;
+  if (task.state === 'done' && isTaskResumable(task)) return 3;
   return 4;
-}
-
-function taskRecency(task: Task): number {
-  const raw = task.updated_at ?? task.finished_at ?? task.created_at;
-  if (!raw) return 0;
-  const ms = Date.parse(raw);
-  return Number.isNaN(ms) ? 0 : ms;
 }
 
 function projectSidebarThreads(tasks: readonly Task[] | undefined, projectId: string): Task[] {
@@ -73,7 +55,7 @@ function projectSidebarThreads(tasks: readonly Task[] | undefined, projectId: st
     .sort((a, b) => {
       const diff = sidebarThreadPriority(a) - sidebarThreadPriority(b);
       if (diff !== 0) return diff;
-      return taskRecency(b) - taskRecency(a);
+      return taskRecencyMs(b) - taskRecencyMs(a);
     });
   // Completed resumable tasks stay out of the sidebar when active work exists (reduces noise in
   // long-lived projects); when a project is idle, show up to 2 recent resumable threads.
@@ -622,10 +604,16 @@ export function Shell() {
     (card) => card.state === 'open' && (card.project_id == null || !archived.has(card.project_id)),
   );
   const openProjectDecisions = openApprovals.filter((card) => card.task_id == null).length;
-  const waiting = [...(listing?.tasks ?? []), ...(listing?.children ?? [])].filter(
+  const allListedTasks = [...(listing?.tasks ?? []), ...(listing?.children ?? [])];
+  const heldReviewTaskIds = new Set(
+    allListedTasks
+      .map((task) => (task.review_gate?.kind === 'review_held' ? task.review_gate.review_task_id : null))
+      .filter((id): id is string => Boolean(id)),
+  );
+  const waiting = allListedTasks.filter(
     (task) => task.summary?.leaf !== false
-      && WAITS.includes(task.state)
-      && !isInReview(task)
+      && !heldReviewTaskIds.has(task.id)
+      && taskNeedsOwnerAttention(task)
       && (task.project_id == null || !archived.has(task.project_id)),
   ).length + openProjectDecisions;
   const knowledgeAwaiting = overview?.counts.knowledge_awaiting ?? 0;

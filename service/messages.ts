@@ -226,6 +226,7 @@ export interface TaskSummary {
   // A Task has no column for this; its audit trail knows.
   updated_at: string;
   reason: string | null;
+  wake_at: string | null;
   // The source the Task is pinned to (shared/sources.ts TaskSource), for the page's list.
   source_json: string | null;
   role_id: string | null;
@@ -1008,7 +1009,7 @@ export function createMessages(
           ? 't.parent_id IS NULL'
           : '1 = 1';
       return db.all<TaskSummary>(
-        `SELECT t.id, t.created_at, t.closed_at, t.project_id, t.lead_id, t.title, t.state, t.reason, t.source_json,
+        `SELECT t.id, t.created_at, t.closed_at, t.project_id, t.lead_id, t.title, t.state, t.reason, t.wake_at, t.source_json,
                 t.role_id, t.tier_override, t.login_id, t.thread_pinned, t.thread_archived_at,
                 COALESCE(t.tier_override, json_extract(t.review_of_json, '$.tier'), r.default_tier) AS tier,
                 CASE WHEN t.tier_override IS NOT NULL AND t.tier_escalated = 1 THEN 'escalated'

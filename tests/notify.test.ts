@@ -549,6 +549,11 @@ test('skipReason suppresses stale held and work_ready notifications before send'
   readyRun(f, readyTask.id);
   const [readyRow] = rows('work_ready');
   assert.ok(readyRow);
+  // With default `accept` grant active, owner push is suppressed while coordinator handles acceptance.
+  assert.equal(notify.skipReason(readyRow), '负责人自动验收中');
+  assert.equal(notify.render(readyRow), undefined);
+  // When owner acceptance is required (no `accept` grant), push goes through until accepted.
+  f.ledger.setProjectGrants(f.projectId, [], USER);
   assert.equal(notify.skipReason(readyRow), undefined);
   f.ledger.acceptTask(readyTask.id, '已看', USER);
   assert.equal(notify.skipReason(readyRow), '已处理');

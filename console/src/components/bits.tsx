@@ -5,6 +5,7 @@ import { Check, ChevronRight, Copy, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { taskDotClasses, taskStateLabel } from '@shared/labels.ts';
+import { isTaskState } from '@shared/task-semantics.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { useI18n } from '@/lib/i18n';
 import { Badge, type BadgeTone } from '@/components/ui/badge';
@@ -26,7 +27,7 @@ const DOTS: Record<Tone, string> = {
 // wrong or over; of the two ways to be over, the one that was accepted is green.
 export function toneOf(state: string | undefined): Tone {
   if (state === 'done') return 'success';
-  const tone = taskDotClasses[state ?? ''];
+  const tone = state && isTaskState(state) ? taskDotClasses[state] : undefined;
   return tone === 'running' || tone === 'waiting' || tone === 'failed' ? tone : 'ended';
 }
 
@@ -85,6 +86,7 @@ export function StatusDot({ state, className }: { state: string; className?: str
         return <>{disc}<path d="m5 8.2 2.1 2.1L11 6" {...white} /></>;
       case 'abandoned':
         return <>{disc}<path d="m5.8 5.8 4.4 4.4M10.2 5.8l-4.4 4.4" {...white} /></>;
+      case 'draft':
       default:
         return <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2.6 2.3" />;
     }

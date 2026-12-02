@@ -502,6 +502,7 @@
   "core.home.doctorFailure": "Could not load self-check results: {failure}",
   "core.home.summaryAria": "Work summary",
   "core.home.statMoving": "In progress",
+  "core.home.scheduledSection": "Scheduled",
   "core.home.needsAttention": "Needs your attention",
   "core.home.pendingTaskPrefix": "Action needed: {title}",
   "core.home.pendingDefaultReason": "Waiting for you to fix the configuration or resume manually",

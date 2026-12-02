@@ -626,7 +626,7 @@ test('一轮只签发一次：同一轮再取凭据，拿回的是它已经拿�
 test('第 1 版协议的客户端被拒绝并记在那台机器上：凭据回答的新形状和 retire 是第 2 版才有的', options, async (t) => {
   const b = await bench(t, {}, {}, { hold: true });
   // The bench's own client speaks the current version and would clear the record.
-  b.stopClients();
+  await b.stopClients();
   // The client of version 1 is still refused by every later host.
   assert.ok(NODE_PROTOCOL > 1);
   const answer = await fetch(`${b.base}/api/node/status`, {

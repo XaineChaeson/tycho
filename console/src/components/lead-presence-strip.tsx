@@ -46,6 +46,8 @@ interface SeatData {
   busySince?: string | null;
   runningTasks: number;
   queuedTasks: number;
+  scheduledTasks: number;
+  heldTasks: number;
   readyTasks: number;
   waitingTasks: number;
   activeTasks: number;
@@ -64,7 +66,7 @@ function classifySeat(seat: SeatData): PresenceKind {
   if (seat.offlineReason) return 'offline';
   if (seat.busy || seat.pendingMessages > 0) return 'thinking';
   if (seat.runningTasks > 0 || seat.queuedTasks > 0) return 'running';
-  if (seat.openDecisions > 0 || seat.waitingTasks > 0 || seat.readyTasks > 0) return 'attention';
+  if (seat.openDecisions > 0 || seat.waitingTasks > 0 || seat.readyTasks > 0 || seat.heldTasks > 0) return 'attention';
   return 'idle';
 }
 
@@ -87,11 +89,17 @@ function seatSubtitle(seat: SeatData, kind: PresenceKind, nowMs: number, t: Retu
   if (parts.length < 2 && seat.openDecisions > 0) {
     parts.push(t('proj.leads.presenceDecisions', { count: seat.openDecisions }));
   }
+  if (parts.length < 2 && seat.heldTasks > 0) {
+    parts.push(t('proj.leads.presenceHeld', { count: seat.heldTasks }));
+  }
   if (parts.length < 2 && seat.waitingTasks > 0) {
     parts.push(t('proj.leads.presenceWaiting', { count: seat.waitingTasks }));
   }
   if (parts.length < 2 && seat.readyTasks > 0) {
     parts.push(t('proj.leads.presenceReady', { count: seat.readyTasks }));
+  }
+  if (parts.length < 2 && seat.scheduledTasks > 0) {
+    parts.push(t('proj.leads.presenceScheduled', { count: seat.scheduledTasks }));
   }
   if (parts.length > 0) return parts.slice(0, 2).join(' · ');
   if (seat.activeTasks > 0) return t('proj.leads.presenceRunning', { count: seat.activeTasks });
@@ -345,12 +353,15 @@ export function LeadPresenceStrip({
     busySince: root?.busy_since ?? null,
     runningTasks: root?.running_tasks ?? 0,
     queuedTasks: root?.queued_tasks ?? 0,
+    scheduledTasks: root?.scheduled_tasks ?? 0,
+    heldTasks: root?.held_tasks ?? 0,
     readyTasks: root?.ready_tasks ?? 0,
     waitingTasks: root?.waiting_tasks ?? 0,
     activeTasks: root?.active_tasks ?? 0,
     openDecisions: Math.max(rootOpenDecisions, root?.open_decisions ?? 0),
     pendingMessages: root?.pending_messages ?? 0,
     runningTitles: root?.running_titles ?? [],
+    error: root?.error ?? null,
     placementLabel: t('proj.leads.presenceHostOnline'),
     effectiveGrants: root?.effective_grants,
   };
@@ -386,6 +397,8 @@ export function LeadPresenceStrip({
             busySince: lead.busy_since ?? null,
             runningTasks: lead.running_tasks ?? 0,
             queuedTasks: lead.queued_tasks ?? 0,
+            scheduledTasks: lead.scheduled_tasks ?? 0,
+            heldTasks: lead.held_tasks ?? 0,
             readyTasks: lead.ready_tasks ?? 0,
             waitingTasks: lead.waiting_tasks ?? 0,
             activeTasks: lead.active_tasks,

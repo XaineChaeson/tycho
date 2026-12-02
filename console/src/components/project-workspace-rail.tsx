@@ -7,6 +7,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 
 import { Link } from 'react-router';
 import { GLOBAL_LABEL, KIND_LABELS } from '@shared/knowledge.ts';
 import { taskLine, WORK_GROUPS, workGroup } from '@shared/labels.ts';
+import { isTaskDelegatedReady, isTaskInReview, isTaskReadyForOwner, isTaskReviewHeld, taskRecencyMs } from '@shared/task-semantics.ts';
 import { Dot, Note, Problem, StatusDot, Time, type Tone } from '@/components/bits';
 import { isProjectLibraryFile, ProjectFilesPanel } from '@/components/project-files';
 import { TaskIdentityStrip } from '@/components/task-identity-strip';
@@ -98,7 +99,8 @@ function writeSnoozed(map: SnoozeMap): void {
 }
 
 function shouldAutoUnsnooze(task: Task, entry: SnoozeEntry & { updatedAt?: string }): boolean {
-  if (task.state !== 'waiting_person' && task.state !== 'ready') return false;
+  const needsOwner = task.state === 'waiting_person' || isTaskReadyForOwner(task) || isTaskReviewHeld(task);
+  if (!needsOwner) return false;
   if (task.state !== entry.state) return true;
   // A fresh attention episode on the same state (e.g. waiting_person -> running -> waiting_person)
   // advances updated_at beyond the snoozed revision and must unsnooze automatically.
@@ -110,13 +112,6 @@ function shouldAutoUnsnooze(task: Task, entry: SnoozeEntry & { updatedAt?: strin
   }
   return false;
 }
-
-const isInReview = (task: Task): boolean =>
-  task.state === 'ready' && (
-    task.review_gate?.kind === 'in_review'
-    || Boolean(task.active_review)
-    || task.summary?.dot === 'running'
-  );
 
 type ActionPillTone = 'waiting' | 'running' | 'failed' | 'brand' | 'ended';
 
@@ -138,13 +133,13 @@ function actionPillOf(task: ResumableTask, showResumablePill: boolean): ActionPi
   if (task.state === 'waiting_person' || task.summary?.dot === 'waiting_person') {
     return { labelKey: 'proj.rail.pillReply', tone: 'waiting' };
   }
-  if (task.state === 'held') {
+  if (task.state === 'held' || isTaskReviewHeld(task)) {
     return { labelKey: 'proj.rail.pillHeld', tone: 'failed' };
   }
-  if (isInReview(task)) {
+  if (isTaskInReview(task)) {
     return { labelKey: 'proj.rail.pillReviewing', tone: 'running' };
   }
-  if (task.state === 'ready' && (task.acceptance_handoff === 'router_processing' || task.acceptance_handoff === 'router_queued')) {
+  if (isTaskDelegatedReady(task)) {
     return {
       labelKey: task.acceptance_handoff === 'router_processing'
         ? 'proj.rail.pillRouterAccepting'
@@ -158,7 +153,13 @@ function actionPillOf(task: ResumableTask, showResumablePill: boolean): ActionPi
   if (task.state === 'running' || task.state === 'stopping') {
     return { labelKey: 'proj.rail.pillRunning', tone: 'running' };
   }
-  if (task.state === 'queued' || task.state === 'waiting_timer' || task.state === 'needs_verification') {
+  if (task.state === 'needs_verification') {
+    return { labelKey: 'proj.rail.pillVerifying', tone: 'running' };
+  }
+  if (task.state === 'waiting_timer') {
+    return { labelKey: 'proj.rail.pillScheduled', tone: 'ended' };
+  }
+  if (task.state === 'queued') {
     return { labelKey: 'proj.rail.pillQueued', tone: 'ended' };
   }
   if (task.state === 'done' && showResumablePill) {
@@ -177,10 +178,7 @@ function taskTimestamp(task: Task): string | null | undefined {
 }
 
 function taskSortMs(task: Task): number {
-  const raw = taskTimestamp(task);
-  if (!raw) return 0;
-  const ms = Date.parse(raw);
-  return Number.isNaN(ms) ? 0 : ms;
+  return taskRecencyMs(task);
 }
 
 function formatMachineBadge(machineIds: readonly string[], format: (machines: string) => string): { label: string; title: string } {

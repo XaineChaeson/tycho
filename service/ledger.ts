@@ -29,6 +29,12 @@ import { deliveryProblem, deliveryOf, executorOf, neverRan, parseReviewOf, produ
 import { nameIsSafe } from './releases.ts';
 import { landingJson, parseLanding, type Landing } from './land.ts';
 import type { Account, Login, LoginConfig, Machine, MachineConfig, MachineLeftReason, MachineSource } from '../runner/snapshot.ts';
+import {
+  READY_HANDOFF_GRACE_MS,
+  type ExitKind,
+  type RunState,
+  type TaskState,
+} from '../shared/task-semantics.ts';
 import type { MachineInputs } from '../shared/machine-inputs.ts';
 import { accountLabelOf, accountNameProblem, ACCOUNT_NAME_MAX_CHARS, LOGIN_ALIASES_SETTING_KEY, loginName as displayLogin, machineLoginName, NO_CREDENTIAL_TEXT, parseLoginAliases, planLabelOf, retiredTier, type RetiredTier, type ExecutorIdentity } from '../shared/logins.ts';
 import type { NodeFacts, NodeSourceHead } from '../shared/node-protocol.ts';
@@ -219,23 +225,7 @@ function imGroupBindingView(row: ImGroupBindingRow): ImGroupBindingView {
   };
 }
 
-export type TaskState =
-  | 'draft'
-  | 'queued'
-  | 'running'
-  | 'stopping'
-  | 'ready'
-  | 'done'
-  | 'held'
-  | 'waiting_person'
-  | 'waiting_timer'
-  | 'needs_verification'
-  | 'abandoned';
-
-type RunState = 'launching' | 'running' | 'stopping' | 'unknown' | 'ended';
-// `quota`: the executor's quota was used up under the Run. Neither a failure of the Task
-// nor a loss: the quota comes back by itself, and the Task goes on when it has.
-type ExitKind = 'completed' | 'failed' | 'interrupted' | 'lost' | 'quota' | 'auth';
+export type { TaskState, RunState, ExitKind };
 // How a Run was judged gone without a result. `seen`: the host answered and nothing of
 // the Run was there. `removed`: its machine left the account. `presumed`: out of contact
 // for longer than the grace period. `not_started`: no machine took the upload.
@@ -1077,7 +1067,7 @@ type Settlement =
   | { exitKind: ExitKind; state: 'ready' }
   | { exitKind: ExitKind; state: 'held'; reason: string }
   | { exitKind: ExitKind; state: 'waiting_person'; questions: Question[] }
-  | { exitKind: ExitKind; state: 'waiting_timer'; wakeAt: string }
+  | { exitKind: ExitKind; state: 'waiting_timer'; wakeAt: string; reason?: string }
   // Lost: the Task goes on by itself, unless settleRun finds a reason it cannot.
   | { exitKind: 'lost'; state: 'continue' }
   // The quota ran out: the Task goes back to the queue, and no count is kept of that.
@@ -1267,10 +1257,11 @@ function settlement(exitCode: number | null, receipt: Receipt | null, stopIntent
     }
     case 'waiting': {
       const questions = Array.isArray(receipt.ask) && receipt.ask.length > 0 ? (receipt.ask as Question[]) : undefined;
-      const later = receipt.later as { at?: unknown } | null | undefined;
+      const later = receipt.later as { at?: unknown; about?: unknown } | null | undefined;
       const wakeAt = typeof later?.at === 'string' ? parseInstant(later.at) : undefined;
+      const wakeAbout = typeof later?.about === 'string' && later.about.trim() !== '' ? later.about.trim() : undefined;
       if (questions && !later) return { exitKind: 'completed', state: 'waiting_person', questions };
-      if (wakeAt && !questions) return { exitKind: 'completed', state: 'waiting_timer', wakeAt };
+      if (wakeAt && !questions) return { exitKind: 'completed', state: 'waiting_timer', wakeAt, ...(wakeAbout ? { reason: wakeAbout } : {}) };
       return { exitKind: 'completed', state: 'held', reason: '等待要求冲突' };
     }
     default:
@@ -4121,6 +4112,88 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (reviewedId) record(reviewedId, handoff);
       }
       return result;
+    },
+
+    readyOwnerRequestedIds(): Set<string> {
+      const rows = db.all<{ task_id: string }>(
+        `SELECT DISTINCT c.task_id
+         FROM change c
+         JOIN task t ON t.id = c.task_id
+         WHERE t.state = 'ready'
+           AND c.action = 'task.create'
+           AND json_extract(c.detail_json, '$.on_ready') = 'notify_owner'`,
+      );
+      return new Set(rows.map((r) => r.task_id));
+    },
+
+    readySinceByTaskId(): Map<string, string> {
+      const rows = db.all<{ task_id: string; at: string }>(
+        `SELECT t.id AS task_id, COALESCE(MAX(c.at), t.created_at) AS at
+         FROM task t
+         LEFT JOIN change c ON c.task_id = t.id
+         WHERE t.state = 'ready'
+         GROUP BY t.id`,
+      );
+      return new Map(rows.map((r) => [r.task_id, r.at]));
+    },
+
+    // Whether a ready task's acceptance is delegated to an `accept`-granted Router or Domain Lead
+    // (rather than waiting on the human owner). Used by both HTTP projections and WeCom/Weixin
+    // push gating so owner disturbance rules stay mathematically identical across every surface.
+    isReadyDelegatedToCoordinator(
+      task: Pick<TaskRow, 'id' | 'project_id' | 'lead_id' | 'state' | 'created_at'>,
+      opts?: {
+        handoffs?: ReadonlyMap<string, 'router_processing' | 'router_queued'>;
+        ownerRequested?: ReadonlySet<string>;
+        readySince?: ReadonlyMap<string, string>;
+        scopeHealthy?: boolean;
+        scopeBusy?: boolean;
+        nowMs?: number;
+      },
+    ): boolean {
+      if (task.state !== 'ready' || task.project_id === null) return false;
+      const project = db.get<{ paused_at: string | null; archived_at: string | null }>(
+        'SELECT paused_at, archived_at FROM project WHERE id = ?',
+        task.project_id,
+      );
+      if (!project || project.paused_at !== null || project.archived_at !== null) return false;
+      if (opts?.scopeHealthy === false) return false;
+      const leadId = task.lead_id ?? null;
+      if (!this.effectiveProjectGrants(task.project_id, leadId).includes('accept')) return false;
+      const ownerRequested = opts?.ownerRequested
+        ? opts.ownerRequested.has(task.id)
+        : Boolean(db.get(
+          `SELECT 1 FROM change WHERE task_id = ? AND action = 'task.create' AND json_extract(detail_json, '$.on_ready') = 'notify_owner' LIMIT 1`,
+          task.id,
+        ));
+      if (ownerRequested) return false;
+      const handoff = opts?.handoffs ? opts.handoffs.get(task.id) : undefined;
+      if (handoff !== undefined || opts?.scopeBusy === true) return true;
+      // Check for any pending/processing message in the owning scope (not only `run:%`).
+      const activeScopeMsg = leadId === null
+        ? db.get(`SELECT 1 FROM message WHERE project_id = ? AND lead_id IS NULL AND direction = 'in' AND state IN ('received', 'processing') LIMIT 1`, task.project_id)
+        : db.get(`SELECT 1 FROM message WHERE project_id = ? AND lead_id = ? AND direction = 'in' AND state IN ('received', 'processing') LIMIT 1`, task.project_id, leadId);
+      if (activeScopeMsg !== undefined) return true;
+      // If the coordinator already processed the latest settlement event for this task and
+      // intentionally left it in `ready`, hand attention back to the owner immediately rather
+      // than waiting out the 5-minute grace window.
+      const latestRun = db.get<{ id: string }>('SELECT id FROM run WHERE task_id = ? ORDER BY id DESC LIMIT 1', task.id);
+      if (latestRun) {
+        const settledMsg = db.get<{ state: string | null }>(
+          `SELECT state FROM message WHERE external_id = ? ORDER BY id DESC LIMIT 1`,
+          `run:${latestRun.id}`,
+        );
+        if (settledMsg?.state === 'processed') return false;
+      }
+      // Within the 5-minute grace window since reaching `ready`, keep ownership with Router/Lead;
+      // past the grace window while the scope is completely idle, auto-escalate to `'owner'`.
+      const nowMs = opts?.nowMs ?? Date.now();
+      const sinceIso = opts?.readySince
+        ? opts.readySince.get(task.id)
+        : db.get<{ at: string }>(`SELECT COALESCE(MAX(at), ?) AS at FROM change WHERE task_id = ?`, task.created_at, task.id)?.at;
+      const sinceMs = sinceIso ? Date.parse(sinceIso) : Number.NaN;
+      if (!Number.isNaN(sinceMs) && (nowMs - sinceMs) <= READY_HANDOFF_GRACE_MS) return true;
+      return false;
     },
 
     routeToLead(
@@ -6980,7 +7053,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             askQuestions(task, runId, outcome.questions, RUNNER);
             break;
           case 'waiting_timer':
-            moveTask(task.id, 'waiting_timer', { wakeAt: outcome.wakeAt });
+            moveTask(task.id, 'waiting_timer', { wakeAt: outcome.wakeAt, ...(outcome.reason ? { reason: outcome.reason } : {}) });
             break;
           case 'continue': {
             // Bound to a round nothing of which ran, so never delivered: the next round
@@ -7708,20 +7781,27 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
-    scheduleWake(taskId: string, at: string | Date, ctx: Ctx): void {
+    scheduleWake(taskId: string, at: string | Date, ctx: Ctx, reason?: string | null): void {
       write(() => {
         const wakeAt = parseInstant(at);
         if (!wakeAt) throw new InputError(`预约时间必须带时区：${String(at)}`);
         requireState(loadTask(taskId), ['queued', 'held', 'waiting_person', 'waiting_timer'], '预约');
-        moveTask(taskId, 'waiting_timer', { wakeAt });
-        writeChange(db, 'task.schedule_wake', ctx, { taskId }, { wake_at: wakeAt });
+        const trimmed = typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : undefined;
+        moveTask(taskId, 'waiting_timer', { wakeAt, ...(trimmed ? { reason: trimmed } : {}) });
+        writeChange(db, 'task.schedule_wake', ctx, { taskId }, { wake_at: wakeAt, ...(trimmed ? { reason: trimmed } : {}) });
       });
     },
 
     fireDueWakes(now: Date = new Date()): string[] {
       return write(() => {
         const due = db.all<{ id: string; project_id: string | null }>(
-          `SELECT id, project_id FROM task WHERE state = 'waiting_timer' AND wake_at <= ? ORDER BY wake_at, rowid`,
+          `SELECT t.id, t.project_id
+           FROM task t
+           LEFT JOIN project p ON p.id = t.project_id
+           WHERE t.state = 'waiting_timer'
+             AND t.wake_at <= ?
+             AND (t.project_id IS NULL OR (p.paused_at IS NULL AND p.archived_at IS NULL))
+           ORDER BY t.wake_at, t.rowid`,
           now.toISOString(),
         ).filter(({ project_id }) => db.mayWriteProject(project_id));
         for (const { id } of due) {

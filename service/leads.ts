@@ -2,6 +2,7 @@
 // Persistent scoped coordinators (`active` <-> `dormant` -> `retired`) with optional
 // machine-pool placement and strict 2-level hierarchy enforced structurally.
 import { isGrantId, type GrantId } from '../shared/grants.ts';
+import type { LeadState } from '../shared/task-semantics.ts';
 import { isTierId, type TierId } from '../shared/tiers.ts';
 import type { Ctx, Db } from './db.ts';
 import { nowIso, writeChange } from './db.ts';
@@ -9,7 +10,7 @@ import { InputError } from './errors.ts';
 import { ulid } from './ids.ts';
 import type { SettingKey, SettingValue } from './settings.ts';
 
-export type LeadState = 'active' | 'dormant' | 'retired';
+export type { LeadState };
 export type LeadPlacementMode = 'host' | 'machine';
 export type LeadOfflinePolicy = 'queue' | 'fallback_host';
 export type LeadLocalAccess = 'readonly' | 'controller';
@@ -88,6 +89,8 @@ export interface ProjectLeadView {
   active_tasks: number;
   running_tasks: number;
   queued_tasks: number;
+  scheduled_tasks: number;
+  held_tasks: number;
   ready_tasks: number;
   waiting_tasks: number;
   running_titles: string[];
@@ -100,6 +103,8 @@ export interface ScopeLoadSummary {
   active_tasks: number;
   running_tasks: number;
   queued_tasks: number;
+  scheduled_tasks: number;
+  held_tasks: number;
   ready_tasks: number;
   waiting_tasks: number;
   running_titles: string[];
@@ -258,12 +263,16 @@ export function createLeads(
     let activeTasks = 0;
     let runningTasks = 0;
     let queuedTasks = 0;
+    let scheduledTasks = 0;
+    let heldTasks = 0;
     let readyTasks = 0;
     let waitingTasks = 0;
     for (const r of taskRows) {
       activeTasks += r.n;
-      if (r.state === 'running') runningTasks += r.n;
+      if (r.state === 'running' || r.state === 'stopping' || r.state === 'needs_verification') runningTasks += r.n;
       else if (r.state === 'queued') queuedTasks += r.n;
+      else if (r.state === 'waiting_timer') scheduledTasks += r.n;
+      else if (r.state === 'held') heldTasks += r.n;
       else if (r.state === 'ready') readyTasks += r.n;
       else if (r.state === 'waiting_person') waitingTasks += r.n;
     }
@@ -302,6 +311,8 @@ export function createLeads(
       active_tasks: activeTasks,
       running_tasks: runningTasks,
       queued_tasks: queuedTasks,
+      scheduled_tasks: scheduledTasks,
+      held_tasks: heldTasks,
       ready_tasks: readyTasks,
       waiting_tasks: waitingTasks,
       running_titles: runningTitles,
@@ -347,6 +358,8 @@ export function createLeads(
       active_tasks: load.active_tasks,
       running_tasks: load.running_tasks,
       queued_tasks: load.queued_tasks,
+      scheduled_tasks: load.scheduled_tasks,
+      held_tasks: load.held_tasks,
       ready_tasks: load.ready_tasks,
       waiting_tasks: load.waiting_tasks,
       running_titles: load.running_titles,

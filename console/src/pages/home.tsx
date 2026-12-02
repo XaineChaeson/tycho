@@ -7,6 +7,7 @@ import { Activity, CircleCheck, CircleHelp, History, PackageCheck, Pause, Play }
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { ACTION_TEXT, eventHeadline, exitKindLabels as EXIT_TEXT, missingLoginText, restoreHeadline, runStateLabels, runTime, taskLine } from '@shared/labels.ts';
+import { isTaskDelegatedReady, isTaskInReview, isTaskReadyForOwner } from '@shared/task-semantics.ts';
 import { loginName } from '@shared/logins.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import type { UsageReport } from '@shared/usage.ts';
@@ -449,14 +450,6 @@ function DispatchPanel({ overview }: { overview: Overview }) {
   );
 }
 
-function isInReview(task: Task): boolean {
-  return task.state === 'ready' && (
-    task.review_gate?.kind === 'in_review'
-    || Boolean(task.active_review)
-    || task.summary?.dot === 'running'
-  );
-}
-
 // The sentence at the top: what needs the owner if anything does, else what is moving.
 function headline(counts: {
   decisions: number;
@@ -572,20 +565,19 @@ function HomeBody({ overview, doctor, tasks, children, endedCounts, projects, un
   // A project picker lists only the ones in sight: archived is out of every list until restored.
   const open = activeProjects(projects);
   const archived = archivedProjectIds(projects);
-  const { approvals, moving, recent, held = [], parked_waiting: parkedWaitingRaw = [], no_machine: noMachine = [] } = overview;
-  // Only a Task that is itself waiting to be accepted can be accepted: a work whose
-  // summary says one of its tasks waits reads as ready without being acceptable, and the
-  // ledger would refuse it. Ready tasks whose automatic independent review is currently
-  // running belong in 正在进行, not 需要你处理. Tasks of archived projects stay out of todo.
+  const { approvals, moving, scheduled: scheduledRaw = [], recent, held = [], parked_waiting: parkedWaitingRaw = [], no_machine: noMachine = [] } = overview;
+  // Only a Task that requires the human owner's acceptance belongs in 需要你处理:
+  // independent-review, review_held (already in `held`), and Router/Lead-delegated
+  // ready tasks stay out of the owner's acceptance queue.
   const allReady = [...tasks, ...children].filter((task) => task.state === 'ready' && (task.project_id == null || !archived.has(task.project_id)));
-  const ready = allReady.filter((task) => !isInReview(task));
-  const reviewingTasks = allReady.filter((task) => isInReview(task));
+  const ready = allReady.filter(isTaskReadyForOwner);
+  const autoMovingReady = allReady.filter((task) => isTaskInReview(task) || isTaskDelegatedReady(task));
   const movingIds = new Set(moving.map((task) => task.id));
   const taskById = new Map<string, Task>();
   for (const task of tasks) taskById.set(task.id, task);
   for (const child of children) taskById.set(child.id, child);
-  // A reviewing subtask whose parent work is already counted in `overview.moving` must not be
-  // added again as an extra row or double-counted in the moving stat.
+  // A reviewing or delegated subtask whose parent work is already counted in `overview.moving`
+  // must not be added again as an extra row or double-counted in the moving stat.
   const coveredByMoving = (task: Task): boolean => {
     let cursor: Task | undefined = task;
     const seen = new Set<string>();
@@ -596,8 +588,9 @@ function HomeBody({ overview, doctor, tasks, children, endedCounts, projects, un
     }
     return false;
   };
-  const extraMoving = reviewingTasks.filter((task) => !coveredByMoving(task));
+  const extraMoving = autoMovingReady.filter((task) => !coveredByMoving(task));
   const movingList = [...moving, ...extraMoving];
+  const scheduledList = scheduledRaw.filter((task) => task.project_id == null || !archived.has(task.project_id));
 
   const approvalTaskIds = new Set(approvals.map((approval) => approval.task_id).filter((id): id is string => id != null));
   const projectLevelOpenCount = approvals.filter((approval) => approval.task_id == null).length;
@@ -617,7 +610,7 @@ function HomeBody({ overview, doctor, tasks, children, endedCounts, projects, un
   const governanceTodo = (knowledgeAwaiting > 0 ? 1 : 0) + (pendingJoins > 0 ? 1 : 0) + (pendingConfigProposals > 0 ? 1 : 0);
   const todo = approvals.length + parkedWaiting.length + ready.length + held.length + noMachine.length + unassigned.length;
   const attentionTotal = todo + governanceTodo;
-  const idle = !attentionTotal && !movingList.length && !recent.length && recentDecisions.length === 0;
+  const idle = !attentionTotal && !movingList.length && !scheduledList.length && !recent.length && recentDecisions.length === 0;
   const projectName = (id: string | null | undefined): string | undefined => projects.find((each) => each.id === id)?.name;
   const parentOf = (task: Task): string | undefined => (task.parent_id ? [...tasks, ...children].find((each) => each.id === task.parent_id)?.title : undefined);
   const checks = doctor?.checks ?? [];
@@ -736,6 +729,20 @@ function HomeBody({ overview, doctor, tasks, children, endedCounts, projects, un
                 </Rows>
               ) : <Note>{t('core.home.noActiveWork')}</Note>}
             </Aside>
+            {scheduledList.length > 0 ? (
+              <Aside title={t('core.home.scheduledSection')} count={scheduledList.length}>
+                <Rows>
+                  {scheduledList.map((task) => (
+                    <WorkRow
+                      key={task.id}
+                      task={task}
+                      project={projectName(task.project_id)}
+                      meta={task.wake_at ? <Time at={task.wake_at} /> : undefined}
+                    />
+                  ))}
+                </Rows>
+              </Aside>
+            ) : null}
             <FleetQuotaPanel accounts={accounts} />
             {recentDecisions.length > 0 ? (
               <Aside

@@ -6,6 +6,8 @@ import { CalendarRange, Moon, Sun } from 'lucide-react';
 import { useEffect, useId, useMemo, useState } from 'react';
 import { taskLine, taskStateLabels } from '@shared/labels.ts';
 import { parseLoginName } from '@shared/logins.ts';
+import { isActiveExecutionState, isScheduledTaskState, isTerminalTaskState } from '@shared/task-semantics.ts';
+import { formatTime } from '@shared/time.ts';
 import { toneOf, type Tone } from '@/components/bits';
 import { useI18n, type TranslationParams } from '@/lib/i18n';
 import type { Project, ProjectLead, Task, TaskAssignment, TaskRunSpan } from '@/lib/types';
@@ -79,8 +81,10 @@ interface DispatchNode {
   startMs: number | null;
   runStartMs: number | null;
   endMs: number | null;
+  wakeAt: string | null;
   runSpans: ParsedRunSpan[];
   isLive: boolean;
+  isScheduled: boolean;
   children: DispatchNode[];
 }
 
@@ -117,6 +121,9 @@ const ADAPTIVE_TONE_COLOR: Record<Tone, string> = {
   ended: 'var(--ended)',
 };
 
+const SCHEDULED_COLOR_DEEP = '#a78bfa';
+const SCHEDULED_COLOR_ADAPTIVE = '#7c3aed';
+
 function loadDeepTone(): boolean {
   try {
     if (typeof localStorage === 'undefined') return false;
@@ -144,7 +151,7 @@ function parseIsoMs(iso: string | null | undefined): number | null {
 }
 
 function isTerminalState(state: string): boolean {
-  return state === 'done' || state === 'abandoned';
+  return isTerminalTaskState(state);
 }
 
 function isBranchActive(task: Task, byParent: Map<string, Task[]>): boolean {
@@ -226,7 +233,7 @@ function isSameLocalDay(aMs: number, bMs: number): boolean {
 }
 
 function isQueuedState(state: string): boolean {
-  return state === 'queued' || state === 'waiting_timer';
+  return state === 'queued';
 }
 
 function runSpanTone(span: Pick<TaskRunSpan, 'state' | 'exit_kind'>, fallback: Tone): Tone {
@@ -288,11 +295,18 @@ function effectiveNodeEndMs(node: DispatchNode, nowMs: number): number | null {
 function elapsedLabel(node: DispatchNode, nowMs: number, t: TranslateFn): string {
   if (node.kind === 'router') return t('proj.graph.elapsedContinuous');
   if (node.kind === 'lead') return node.stateLabel;
-  if (node.state === 'held' || node.state === 'waiting_person' || node.state === 'needs_verification') {
+  if (node.state === 'waiting_timer') {
+    if (node.wakeAt) return t('proj.graph.elapsedScheduled', { at: formatTime(node.wakeAt, new Date(nowMs)) });
+    return taskStateLabels.waiting_timer ?? t('proj.graph.legendScheduled');
+  }
+  if (node.state === 'needs_verification') {
+    return taskStateLabels.needs_verification ?? node.stateLabel;
+  }
+  if (node.state === 'held' || node.state === 'waiting_person') {
     return t('proj.graph.elapsedNeedsAttention');
   }
-  if (node.state === 'queued' || node.state === 'waiting_timer') {
-    return taskStateLabels[node.state] ?? t('cli.queuing');
+  if (node.state === 'queued') {
+    return taskStateLabels.queued ?? t('cli.queuing');
   }
   if (node.runSpans.length > 0) {
     const activeMs = totalActiveRunMs(node.runSpans, nowMs);
@@ -426,7 +440,8 @@ function buildDispatchTree(
       return toNode(child, task.id, depth + 1, childCode, childKind);
     });
     const effectiveState = task.summary?.dot ?? task.state;
-    const nodeTone = toneOf(effectiveState);
+    const isScheduled = isScheduledTaskState(task.state);
+    const nodeTone: Tone = isScheduled ? 'ended' : toneOf(effectiveState);
     const runSpans = parseTaskRunSpans(task, nodeTone);
     const firstRun = runSpans[0];
     const lastRun = runSpans.at(-1);
@@ -451,8 +466,10 @@ function buildDispatchTree(
       startMs,
       runStartMs,
       endMs,
+      wakeAt: task.wake_at ?? null,
       runSpans,
       isLive,
+      isScheduled,
       children: childNodes,
     };
   }
@@ -491,23 +508,28 @@ function buildDispatchTree(
         workSeq += 1;
         return toNode(work, leadNodeId, 2, `WRK.${pad2(workSeq)}`, 'work');
       });
-      const leadRunning = childWorkNodes.some((n) => n.tone === 'running' || n.isLive);
+      const leadRunning = childWorkNodes.some((n) => isActiveExecutionState(n.state) || n.isLive);
       const leadWaiting = childWorkNodes.some((n) => n.tone === 'waiting' || n.tone === 'failed');
+      const leadScheduled = !leadRunning && !leadWaiting && childWorkNodes.some((n) => n.isScheduled);
       const leadTone: Tone = leadRunning
         ? 'running'
         : leadWaiting
           ? 'waiting'
-          : lead?.state === 'dormant'
+          : leadScheduled
             ? 'ended'
-            : 'success';
+            : lead?.state === 'dormant'
+              ? 'ended'
+              : 'success';
       const leadTitle = lead?.name ?? list.find((w) => w.lead_name)?.lead_name ?? lid;
       const leadStateLabel = leadRunning
         ? t('proj.graph.leadStateRunning')
         : leadWaiting
           ? t('proj.graph.routerStateWaiting')
-          : lead?.state === 'dormant'
-            ? t('proj.leads.stateDormant')
-            : t('proj.graph.routerStateReady');
+          : leadScheduled
+            ? t('proj.graph.legendScheduled')
+            : lead?.state === 'dormant'
+              ? t('proj.leads.stateDormant')
+              : t('proj.graph.routerStateReady');
       return {
         id: leadNodeId,
         code: `LEAD.${pad2(idx + 1)}`,
@@ -516,7 +538,7 @@ function buildDispatchTree(
         kind: 'lead',
         leadId: lid,
         title: leadTitle,
-        state: leadRunning ? 'running' : leadWaiting ? 'waiting_person' : 'done',
+        state: leadRunning ? 'running' : leadWaiting ? 'waiting_person' : leadScheduled ? 'waiting_timer' : 'done',
         stateLabel: leadStateLabel,
         tone: leadTone,
         actor: formatLeadActor(lead, t),
@@ -524,8 +546,10 @@ function buildDispatchTree(
         startMs: null,
         runStartMs: null,
         endMs: null,
+        wakeAt: null,
         runSpans: [],
         isLive: leadRunning,
+        isScheduled: leadScheduled,
         children: childWorkNodes,
       };
     });
@@ -538,9 +562,10 @@ function buildDispatchTree(
     rootChildren = [...directWorkNodes, ...leadNodes];
   }
 
-  const anyRunning = rootChildren.some((n) => n.tone === 'running') || hasRunning;
+  const anyRunning = rootChildren.some((n) => (n.kind === 'lead' ? n.isLive : (isActiveExecutionState(n.state) || n.isLive))) || hasRunning;
   const anyWaiting = rootChildren.some((n) => n.tone === 'waiting' || n.tone === 'failed');
-  const routerTone: Tone = anyRunning ? 'running' : anyWaiting ? 'waiting' : 'success';
+  const anyScheduled = !anyRunning && !anyWaiting && rootChildren.some((n) => n.isScheduled);
+  const routerTone: Tone = anyRunning ? 'running' : anyWaiting ? 'waiting' : anyScheduled ? 'ended' : 'success';
   const rawRouterAccount = project?.router?.account?.trim() || null;
   const routerAccount = project?.router?.account_name?.trim()
     || (rawRouterAccount && !ULID_RE.test(rawRouterAccount) ? rawRouterAccount : null);
@@ -555,12 +580,14 @@ function buildDispatchTree(
     depth: 0,
     kind: 'router',
     title: project?.name ? t('proj.graph.routerTitleNamed', { name: project.name }) : t('proj.graph.routerTitleDefault'),
-    state: anyRunning ? 'running' : anyWaiting ? 'waiting_person' : 'done',
+    state: anyRunning ? 'running' : anyWaiting ? 'waiting_person' : anyScheduled ? 'waiting_timer' : 'done',
     stateLabel: anyRunning
       ? t('proj.graph.routerStateRunning')
       : anyWaiting
         ? t('proj.graph.routerStateWaiting')
-        : t('proj.graph.routerStateReady'),
+        : anyScheduled
+          ? t('proj.graph.legendScheduled')
+          : t('proj.graph.routerStateReady'),
     tone: routerTone,
     actor: routerActor,
     detailLine: hasLeadTier
@@ -569,8 +596,10 @@ function buildDispatchTree(
     startMs: null,
     runStartMs: null,
     endMs: null,
+    wakeAt: null,
     runSpans: [],
     isLive: anyRunning,
+    isScheduled: anyScheduled,
     children: rootChildren,
   };
 
@@ -906,6 +935,9 @@ export function ProjectDispatchGraph({
   }, [ganttRows, nowMs, hasRunning, ganttZoom, historyScope, customStartMs, customEndMs]);
 
   const toneColor = (tone: Tone): string => (deepCanvas ? DEEP_TONE_COLOR[tone] : ADAPTIVE_TONE_COLOR[tone]);
+  const scheduledColor = deepCanvas ? SCHEDULED_COLOR_DEEP : SCHEDULED_COLOR_ADAPTIVE;
+  const nodeColor = (node: Pick<DispatchNode, 'tone' | 'isScheduled'>): string =>
+    (node.isScheduled ? scheduledColor : toneColor(node.tone));
 
   const toggleCanvas = (): void => {
     setDeepCanvas((prev) => {
@@ -955,6 +987,9 @@ export function ProjectDispatchGraph({
           <span>{t('proj.graph.nodeCount', { count: totalCount + 1 })}</span>
           <span className="inline-flex items-center gap-1">
             <span className="size-1.5 rounded-full" style={{ background: toneColor('running') }} />{t('proj.graph.legendRunning')}
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="size-1.5 rounded-full" style={{ background: scheduledColor }} />{t('proj.graph.legendScheduled')}
           </span>
           <span className="inline-flex items-center gap-1">
             <span className="size-1.5 rounded-full" style={{ background: toneColor('waiting') }} />{t('proj.graph.legendWaiting')}
@@ -1176,19 +1211,20 @@ export function ProjectDispatchGraph({
                 const y1 = from.y + from.h / 2;
                 const x2 = to.x;
                 const y2 = to.y + to.h / 2;
-                const col = toneColor(to.node.tone);
+                const col = nodeColor(to.node);
                 const dimmed = lineage !== null && (!lineage.has(from.node.id) || !lineage.has(to.node.id));
                 const d = pcbPath(x1, y1, x2, y2);
                 const isRunning = to.node.isLive;
                 const isReview = to.node.kind === 'review';
+                const isScheduledEdge = to.node.isScheduled;
                 return (
-                  <g key={`${from.node.id}->${to.node.id}`} style={{ opacity: dimmed ? 0.16 : (to.node.tone === 'success' || to.node.tone === 'ended' ? 0.45 : 0.92), transition: 'opacity 150ms ease' }}>
+                  <g key={`${from.node.id}->${to.node.id}`} style={{ opacity: dimmed ? 0.16 : (!isScheduledEdge && (to.node.tone === 'success' || to.node.tone === 'ended') ? 0.45 : 0.92), transition: 'opacity 150ms ease' }}>
                     <path
                       d={d}
                       fill="none"
                       stroke={col}
                       strokeWidth={isRunning ? 2 : 1.6}
-                      strokeDasharray={!isRunning && isReview ? '5 4' : undefined}
+                      strokeDasharray={!isRunning && (isReview || isScheduledEdge) ? '5 4' : undefined}
                       className={isRunning ? 'dispatch-dash-flow' : undefined}
                     />
                     <circle cx={x1 + 1} cy={y1} r="3.4" fill={deepCanvas ? '#060913' : 'var(--background)'} stroke={col} strokeWidth="1.7" />
@@ -1199,7 +1235,7 @@ export function ProjectDispatchGraph({
             </svg>
 
             {hud.nodes.map(({ node, x, y, w, h }) => {
-              const col = toneColor(node.tone);
+              const col = nodeColor(node);
               const dimmed = lineage !== null && !lineage.has(node.id);
               const highlighted = hoveredId === node.id;
               return (
@@ -1349,7 +1385,7 @@ export function ProjectDispatchGraph({
 
               {ganttRows.map((row) => {
                 const { node, seqIndex, parentStartMs, spanStartMs, spanEndMs, hasChildren } = row;
-                const col = toneColor(node.tone);
+                const col = nodeColor(node);
                 const indentPx = Math.min(node.depth, 4) * 16;
                 const dimmed = lineage !== null && !lineage.has(node.id);
                 const highlighted = hoveredId === node.id;

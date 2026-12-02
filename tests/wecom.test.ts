@@ -360,7 +360,7 @@ test('after a lost link the same stream goes on with the newest snapshot on the 
   await gateway.until(() => delivered.length === 1, '入账');
   const stream = wecom.streamFor(delivered[0]!)!;
   stream.update({ body: '断线前' });
-  await gateway.until(() => gateway.streams().at(-1)!.content === '断线前', '断线前的帧');
+  await gateway.until(() => gateway.streams().at(-1)?.content === '断线前', '断线前的帧');
   const { id } = gateway.streams()[0]!;
   gateway.answer = () => undefined;
   gateway.cut();
@@ -368,7 +368,7 @@ test('after a lost link the same stream goes on with the newest snapshot on the 
   gateway.answer = () => ({ errcode: 0, errmsg: 'ok' });
   stream.update({ body: '断线时' });
   await gateway.until(() => wecom.status().connected, '重连');
-  await gateway.until(() => gateway.streams().at(-1)!.content === '断线时', '重发');
+  await gateway.until(() => gateway.streams().at(-1)?.content === '断线时', '重发');
   const last = gateway.streams().at(-1)!;
   assert.equal(last.id, id);
   assert.equal(last.reqId, reqId);

@@ -21,6 +21,7 @@ import { TIERS, tierLabel, tierSubstituteText } from '@shared/tiers.ts';
 import { knowledgeTaskPlaceText } from '@shared/knowledge.ts';
 import { isDirectorySkillId } from '@shared/skill-catalog.ts';
 import { listText, SAME_EXECUTOR_LABEL, VERDICT_LABELS, type VerdictRecord } from '@shared/review.ts';
+import { canContinueTaskState, isTaskDelegatedReady, isTaskInReview } from '@shared/task-semantics.ts';
 import { ApprovalCard } from '@/components/approval-card';
 import { ArtifactFrame } from '@/components/artifact-preview';
 import { Callout, Copyable, Details, Mono, Note, PRE, Problem, StateBadge, StatusDot, Time } from '@/components/bits';
@@ -572,7 +573,7 @@ function TaskComposer({
   const lock = useRef(false);
   const quotes = live.getTaskQuotes(taskId);
   const prevQuoteCountRef = useRef(quotes.length);
-  const isContinue = state === 'done' || state === 'ready' || state === 'held' || state === 'draft';
+  const isContinue = canContinueTaskState(state);
 
   useEffect(() => {
     setDraft(live.getTaskDraft(taskId));
@@ -1234,15 +1235,14 @@ function AutomationNotice({ task, automation }: { task: TaskPageData['task']; au
   const resting = automation?.resting_until && Date.parse(automation.resting_until) > Date.now()
     ? automation.resting_until
     : null;
-  const inReview = Boolean(task.active_review) || Boolean(automation?.active_review_id) || task.review_gate?.kind === 'in_review';
-  const handoff = task.state === 'ready' && !inReview ? (task.acceptance_handoff ?? null) : null;
-  const processingNext = task.state === 'ready'
-    && !inReview
-    && (handoff === 'router_processing' || Boolean(automation?.router_busy));
-  const queuedNext = task.state === 'ready'
-    && !inReview
-    && !processingNext
-    && handoff === 'router_queued';
+  const inReview = isTaskInReview(task) || Boolean(automation?.active_review_id);
+  const delegated = !inReview && (
+    isTaskDelegatedReady(task)
+    || (task.state === 'ready' && task.attention_owner === undefined && task.acceptance_handoff === undefined && Boolean(automation?.router_busy))
+  );
+  const processingNext = delegated
+    && (task.acceptance_handoff === 'router_processing' || Boolean(automation?.router_busy));
+  const queuedNext = delegated && !processingNext;
   if (!resting && !processingNext && !queuedNext) return null;
   const leadName = task.lead_name?.trim() || null;
   return (
@@ -2017,8 +2017,11 @@ function TaskSiteBody({
           {data.dispatch_info.failover_note}
         </Callout>
       ) : null}
-      {/* What waits for the owner stands before the record of how it got there. */}
+      {/* What waits for the owner stands before the record of how it got there.
+          When acceptance is delegated to the Router/Lead, show the calm automation
+          status ahead of manual override controls. */}
       {questions.map((approval) => <ApprovalCard key={approval.id} card={{ ...approval, task_title: task.title }} />)}
+      {isTaskDelegatedReady(task) ? <AutomationNotice task={task} automation={data.automation} /> : null}
       {active && task.state !== 'needs_verification' ? null : (
         <TaskActions
           task={task}
@@ -2030,7 +2033,7 @@ function TaskSiteBody({
           control={control}
         />
       )}
-      <AutomationNotice task={task} automation={data.automation} />
+      {!isTaskDelegatedReady(task) ? <AutomationNotice task={task} automation={data.automation} /> : null}
       {data.landable ? <LandCard taskId={task.id} landable={data.landable} /> : null}
       {hasRelease(data.releases) ? <ReleaseCard taskId={task.id} releases={data.releases} /> : null}
       {data.releases.dropped?.length ? <DroppedCopies dropped={data.releases.dropped} /> : null}
@@ -2436,6 +2439,11 @@ export function TaskThreadPane({
                     <Link to={data.task.project_id ? `/projects/${encodeURIComponent(data.task.project_id)}/settings` : '/accounts'}>{t('tsk.checkProjectLogins')}</Link>
                   </>
                 ) : null}
+              </p>
+            ) : null}
+            {data?.task.wake_at ? (
+              <p className="mt-0.5 text-2xs text-muted-foreground">
+                <Time at={data.task.wake_at} prefix={t('tsk.page.wakePrefix')} suffix={t('tsk.page.wakeSuffix')} />
               </p>
             ) : null}
           </header>

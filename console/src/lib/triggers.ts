@@ -4,7 +4,7 @@
 import { t } from '@shared/i18n.ts';
 import { FIRE_MESSAGE_LABELS, MISSED_LABELS, OUTCOME_LABELS, SCHEDULE_LABELS, type MissedPolicy, type ScheduleKind, type TriggerSource } from '@shared/triggers.ts';
 import { INTERNAL_EVENT_LABELS, type InternalEventKind } from '@shared/internal-events.ts';
-import type { Trigger, TriggerFire } from './types.ts';
+import type { ScheduledTaskWake, Trigger, TriggerFire } from './types.ts';
 
 const MINUTE_MS = 60_000;
 
@@ -400,7 +400,8 @@ export interface TimelineNode {
   enabled: boolean;
   row: 'top' | 'bottom';
   countdown: string;
-  kind: ScheduleKind | 'unknown';
+  kind: ScheduleKind | 'task_wake' | 'unknown';
+  taskId?: string;
 }
 
 export interface TimelinePastDot {
@@ -435,31 +436,69 @@ export function buildScheduleTimeline(
   recent: readonly TriggerFire[],
   zone: string,
   nowMs: number = Date.now(),
+  scheduledTasks: readonly ScheduledTaskWake[] = [],
 ): ScheduleTimeline {
   const nowParts = zonedPartsOf(nowMs, zone);
   const todayStr = nowParts.dateStr;
   const tomorrowStr = addDaysDateStr(todayStr, 1);
 
-  const scheduled = triggers
+  interface ScheduledEntry {
+    id: string;
+    name: string;
+    nextAt: string;
+    nextMs: number;
+    parts: ZonedParts;
+    enabled: boolean;
+    kind: ScheduleKind | 'task_wake' | 'unknown';
+    taskId?: string;
+  }
+
+  const triggerEntries: ScheduledEntry[] = triggers
     .filter((item) => item.enabled && item.source === 'schedule' && item.next_at !== null && !item.ended && !item.next_error)
     .map((item) => {
       const nextMs = Date.parse(item.next_at!);
-      return { trigger: item, nextMs, parts: zonedPartsOf(nextMs, zone) };
+      return {
+        id: item.id,
+        name: item.name,
+        nextAt: item.next_at!,
+        nextMs,
+        parts: zonedPartsOf(nextMs, zone),
+        enabled: item.enabled,
+        kind: (item.schedule?.kind ?? 'unknown') as ScheduleKind | 'unknown',
+      };
     })
-    .filter((item) => Number.isFinite(item.nextMs))
-    .sort((a, b) => a.nextMs - b.nextMs);
+    .filter((item) => Number.isFinite(item.nextMs));
+
+  const taskEntries: ScheduledEntry[] = scheduledTasks
+    .filter((task) => !task.paused && Boolean(task.wake_at))
+    .map((task) => {
+      const nextMs = Date.parse(task.wake_at);
+      return {
+        id: `task:${task.id}`,
+        name: task.title,
+        nextAt: task.wake_at,
+        nextMs,
+        parts: zonedPartsOf(nextMs, zone),
+        enabled: true,
+        kind: 'task_wake' as const,
+        taskId: task.id,
+      };
+    })
+    .filter((item) => Number.isFinite(item.nextMs));
+
+  const scheduled = [...triggerEntries, ...taskEntries].sort((a, b) => a.nextMs - b.nextMs);
 
   const earliest = scheduled[0];
   const nextTrigger = earliest ? {
-    id: earliest.trigger.id,
-    name: earliest.trigger.name,
+    id: earliest.id,
+    name: earliest.name,
     timeLabel: earliest.parts.clock,
     dateTag: earliest.parts.dateStr === todayStr
       ? t('set.trig.today')
       : earliest.parts.dateStr === tomorrowStr
         ? t('set.trig.tomorrow')
         : earliest.parts.monthDay,
-    countdown: formatCountdown(earliest.trigger.next_at!, nowMs),
+    countdown: formatCountdown(earliest.nextAt, nowMs),
   } : null;
 
   const todayItems = scheduled.filter((item) => item.parts.dateStr === todayStr);
@@ -489,7 +528,8 @@ export function buildScheduleTimeline(
   let lastBottom = -Infinity;
   const nodes: TimelineNode[] = dayItems
     .sort((a, b) => a.parts.minutesOfDay - b.parts.minutesOfDay)
-    .map(({ trigger, parts }) => {
+    .map((entry) => {
+      const { parts } = entry;
       let row: 'top' | 'bottom';
       if (parts.minutesOfDay - lastTop >= TIMELINE_COLLISION_GAP_MIN) {
         row = 'top';
@@ -505,15 +545,16 @@ export function buildScheduleTimeline(
         lastBottom = parts.minutesOfDay;
       }
       return {
-        id: trigger.id,
-        name: trigger.name,
+        id: entry.id,
+        name: entry.name,
         timeLabel: parts.clock,
         minutes: parts.minutesOfDay,
         pct: Math.max(2, Math.min(98, (parts.minutesOfDay / 1440) * 100)),
-        enabled: trigger.enabled,
+        enabled: entry.enabled,
         row,
-        countdown: formatCountdown(trigger.next_at!, nowMs),
-        kind: trigger.schedule?.kind ?? 'unknown',
+        countdown: formatCountdown(entry.nextAt, nowMs),
+        kind: entry.kind,
+        ...(entry.taskId ? { taskId: entry.taskId } : {}),
       };
     });
 

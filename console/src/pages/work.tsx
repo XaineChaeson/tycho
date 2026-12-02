@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { MessageSquare } from 'lucide-react';
 import { Link, useNavigate } from 'react-router';
 import { runTime } from '@shared/labels.ts';
+import { isTaskReadyForOwner, isTaskReviewHeld } from '@shared/task-semantics.ts';
 import { fullTime } from '@shared/time.ts';
 import { ApprovalCard } from '@/components/approval-card';
 import { Rows, SectionTitle, StatusDot, Time } from '@/components/bits';
@@ -15,16 +16,7 @@ import { taskPath, WorkRow } from '@/components/work-row';
 import { useI18n } from '@/lib/i18n';
 import { useLive } from '@/lib/live-context';
 import { approvalsQuery, projectsQuery, taskQuery } from '@/lib/queries';
-import type { Task } from '@/lib/types';
 import { TaskPage } from '@/pages/task';
-
-function isChildInReview(child: Task): boolean {
-  return child.state === 'ready' && (
-    child.review_gate?.kind === 'in_review'
-    || Boolean(child.active_review)
-    || child.summary?.dot === 'running'
-  );
-}
 
 function WorkWithTasks({ id }: { id: string }) {
   const { t } = useI18n();
@@ -39,8 +31,8 @@ function WorkWithTasks({ id }: { id: string }) {
   const children = [...data.children].sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? ''));
   const childIds = new Set(children.map((child) => child.id));
   const childApprovals = (approvals ?? []).filter((approval) => approval.state === 'open' && approval.task_id !== null && childIds.has(approval.task_id));
-  const readyChildren = children.filter((child) => child.state === 'ready' && !isChildInReview(child));
-  const heldChildren = children.filter((child) => child.state === 'held');
+  const readyChildren = children.filter(isTaskReadyForOwner);
+  const heldChildren = children.filter((child) => child.state === 'held' || isTaskReviewHeld(child));
   const attentionCount = childApprovals.length + readyChildren.length + heldChildren.length;
   const projectId = task.project_id ?? data.work.project_id ?? null;
   const project = projects?.find((each) => each.id === projectId);

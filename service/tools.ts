@@ -18,6 +18,7 @@ import {
 import type { Runner } from '../runner/runner.ts';
 import { loginStatusLine, machineEndLines, machineScopeText, machineSourceText, nodeReleaseText } from '../shared/labels.ts';
 import { loginName } from '../shared/logins.ts';
+import { TASK_STATES } from '../shared/task-semantics.ts';
 import { TIERS, TIER_IDS, tierLabel, tierValueFrom } from '../shared/tiers.ts';
 import { deliverableLabel, OLD_NO_ROLE_TEXT, permissionLabel, TIER_SOURCE_TEXT } from '../shared/roles.ts';
 import { VERDICT_LABELS, type VerdictRecord } from '../shared/review.ts';
@@ -169,19 +170,6 @@ const TASK_PROJECT_FILES_BYTES_LIMIT = 10 * 1024 * 1024;
 // list_tasks: one page, and what the Router reads without noticing more than this.
 const LIST_TASKS_LIMIT = 50;
 const LIST_TASKS_MAX = 200;
-const TASK_STATES: TaskState[] = [
-  'draft',
-  'queued',
-  'running',
-  'stopping',
-  'ready',
-  'done',
-  'held',
-  'waiting_person',
-  'waiting_timer',
-  'needs_verification',
-  'abandoned',
-];
 
 const QUESTION: Schema = {
   type: 'object',
@@ -1037,7 +1025,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       name: 'list_tasks',
       description: `分页列出本项目任务；不传 states 时仅返回未结束任务（不含 done / abandoned），传 after 翻下一页。`,
       inputSchema: object({
-        states: { type: 'array', items: { ...STRING, enum: TASK_STATES } },
+        states: { type: 'array', items: { ...STRING, enum: [...TASK_STATES] } },
         lead_id: described('可选（仅总负责人有效）：按分管负责人 ID 过滤；传 "root" 只看总负责人直管任务'),
         limit: { type: 'integer', description: `每页条数（1–${LIST_TASKS_MAX}，默认 ${LIST_TASKS_LIMIT}）` },
         after: described('上一页返回的 next 任务 id'),
@@ -1418,10 +1406,10 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     {
       name: 'schedule_wake',
       description: '预约到时重新排队，替换当前预约。',
-      inputSchema: object({ task_id: STRING, at: described('ISO 8601，必须带时区') }, ['task_id', 'at']),
-      run({ task_id, at }, ctx, here) {
+      inputSchema: object({ task_id: STRING, at: described('ISO 8601，必须带时区'), reason: described('可选：预约唤醒原因说明') }, ['task_id', 'at']),
+      run({ task_id, at, reason }, ctx, here) {
         ownTask(here, task_id);
-        ledger.scheduleWake(task_id, at, ctx);
+        ledger.scheduleWake(task_id, at, ctx, typeof reason === 'string' ? reason : undefined);
         return `已预约：${task_id} 于 ${at}`;
       },
     },
@@ -1430,11 +1418,13 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     // alone: no tool here reaches them, and no key or secret is in any answer.
     {
       name: 'list_triggers',
-      description: '列出本项目的定时/事件触发器、下次触发时间与最近触发记录。',
+      description: '列出本项目的定时/事件触发器、预约唤醒中的任务、下次触发时间与最近触发记录。',
       inputSchema: object({}),
       run: (_args, _ctx, here) => json({
         triggers: ledger.listTriggers(here.projectId).map(({ id, name, enabled, source, event, schedule_text, instruction, missed, expires_at, push_final, revision, next_at, next_local, next_error, zone, ended, rejected, problem }) =>
           ({ id, name, enabled, source, schedule: schedule_text, event, instruction, missed, expires_at, push_final, revision, next_at, next_local, next_error, zone, ended, rejected, problem })),
+        scheduled_tasks: ledger.listTasks({ projectId: here.projectId, states: ['waiting_timer'] }).map(({ id, title, lead_id, wake_at, reason }) =>
+          ({ id, title, lead_id: lead_id ?? null, wake_at, reason })),
         recent: ledger.listTriggerFires({ projectId: here.projectId, ruleOnly: true, limit: RECENT_FIRES }).map(({ trigger_id, trigger_name, event_id, scheduled_at, outcome, merged_count, merged_capped, message_id, message_state, created_at }) =>
           ({ trigger_id, trigger_name, event_id, scheduled_at, accepted_at: created_at, outcome, moments: merged_count, moments_at_least: merged_capped, message_id, message_state })),
       }),

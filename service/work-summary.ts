@@ -1,3 +1,5 @@
+import type { SummaryDot } from '../shared/task-semantics.ts';
+
 interface SummaryTask {
   id: string;
   parent_id: string | null;
@@ -8,13 +10,20 @@ interface SummaryTask {
 }
 interface SummaryApproval { task_id: string | null; state: string }
 
+export interface WorkSummaryOptions {
+  // Optional predicate returning true when a `ready` task is currently delegated to the Router
+  // or Domain Lead for acceptance (rather than waiting on the human owner). Delegated ready
+  // tasks roll up into `counts.router_ready` / `dot = 'running'` instead of amber `'ready'`.
+  isDelegatedReady?: (taskId: string) => boolean;
+}
+
 export interface WorkSummary {
-  dot: string;
+  dot: SummaryDot;
   text: string;
   counts: Record<string, number>;
   // No descendants: the pages show the task's own state and reason instead of counts.
   leaf: boolean;
-  // When the last of an ended work ended (`dot` is 'done'); null while any of it goes on.
+  // When the last of an ended work ended (`dot` is 'done' or 'abandoned'); null while any of it goes on.
   ended_at: string | null;
 }
 
@@ -39,13 +48,22 @@ function verdictResultOf(json: string | null | undefined): string | null {
 }
 
 // Draft containers do not compete with the work represented by their descendants.
-export function summarizeWork(taskId: string, tasks: readonly SummaryTask[], approvals: readonly SummaryApproval[]): WorkSummary {
-  return workSummaries(tasks, approvals)(taskId);
+export function summarizeWork(
+  taskId: string,
+  tasks: readonly SummaryTask[],
+  approvals: readonly SummaryApproval[],
+  opts: WorkSummaryOptions = {},
+): WorkSummary {
+  return workSummaries(tasks, approvals, opts)(taskId);
 }
 
 // The same for many works over one reading of the ledger: the tree is indexed once, so a
 // listing of every work costs what the tasks number, not its square.
-export function workSummaries(tasks: readonly SummaryTask[], approvals: readonly SummaryApproval[]): (taskId: string) => WorkSummary {
+export function workSummaries(
+  tasks: readonly SummaryTask[],
+  approvals: readonly SummaryApproval[],
+  opts: WorkSummaryOptions = {},
+): (taskId: string) => WorkSummary {
   const children = new Map<string, SummaryTask[]>();
   for (const task of tasks) {
     if (!task.parent_id) continue;
@@ -87,22 +105,29 @@ export function workSummaries(tasks: readonly SummaryTask[], approvals: readonly
           counts[effective] = (counts[effective] ?? 0) + 1;
           continue;
         }
+        if (opts.isDelegatedReady?.(task.id)) {
+          counts.router_ready = (counts.router_ready ?? 0) + 1;
+          continue;
+        }
       }
       counts[task.state] = (counts[task.state] ?? 0) + 1;
     }
     const leaf = tree.length <= 1;
     const waiting = Math.max(counts.waiting_person ?? 0, open);
-    const moving = ['running', 'launching', 'stopping', 'queued'].reduce((n, state) => n + (counts[state] ?? 0), 0);
+    const moving = ['running', 'stopping', 'queued'].reduce((n, state) => n + (counts[state] ?? 0), 0);
     const inReview = counts.in_review ?? 0;
     const reviewHeld = counts.review_held ?? 0;
+    const routerReady = counts.router_ready ?? 0;
+    const endedAbandoned = (counts.abandoned ?? 0) > 0 && !(counts.done ?? 0);
     // A machine out of contact is work in progress: the rules judge it and continue it.
     // It shows as itself only when nothing else of the work is moving.
-    const dot = waiting ? 'waiting_person' : (moving || inReview) ? 'running' : counts.needs_verification ? 'needs_verification'
+    const dot: SummaryDot = waiting ? 'waiting_person' : (moving || inReview || routerReady) ? 'running' : counts.needs_verification ? 'needs_verification'
       : counts.ready ? 'ready' : (counts.held || reviewHeld) ? 'held' : counts.waiting_timer ? 'waiting_timer'
-        : counts.draft ? 'draft' : 'done';
+        : counts.draft ? 'draft' : endedAbandoned ? 'abandoned' : 'done';
     const parts = [
       moving && `${moving} 个在执行`,
       inReview && (leaf ? '审阅中' : `${inReview} 个审阅中`),
+      routerReady && (leaf ? '负责人验收中' : `${routerReady} 个待负责人验收`),
       counts.needs_verification && `${counts.needs_verification} 个执行机器失联`,
       counts.ready && `${counts.ready} 个待验收`,
       waiting && `${waiting} 个等你决定`,
@@ -112,10 +137,10 @@ export function workSummaries(tasks: readonly SummaryTask[], approvals: readonly
     ].filter(Boolean);
     return {
       dot,
-      text: parts.join('，') || (dot === 'draft' ? '草稿' : '已结束'),
+      text: parts.join('，') || (dot === 'draft' ? '草稿' : dot === 'abandoned' ? '已放弃' : '已结束'),
       counts,
       leaf,
-      ended_at: dot === 'done' ? endedAt : null,
+      ended_at: dot === 'done' || dot === 'abandoned' ? endedAt : null,
     };
   };
 }

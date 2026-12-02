@@ -4,6 +4,16 @@ import { getActiveLocale, localeMap, onLocaleChange, t, type Locale } from './i1
 import { NO_ROLE_LOST_TEXT } from './roles.ts';
 import { formatTime } from './time.ts';
 import { loginName, loginPage, parseLoginName } from './logins.ts';
+import {
+  assertNever,
+  isTaskReadyForOwner,
+  isTaskState,
+  type ExitKind,
+  type RunState,
+  type SummaryDot,
+  type TaskSemanticsInput,
+  type TaskState,
+} from './task-semantics.ts';
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -174,7 +184,7 @@ const TASK_STATE_KEYS = {
   waiting_timer: 'sh.labels.taskState.waiting_timer',
   needs_verification: 'sh.labels.taskState.needs_verification',
   abandoned: 'sh.labels.taskState.abandoned',
-} as const;
+} as const satisfies Record<TaskState, string>;
 export const taskStateLabels: Readonly<Record<string, string>> = localeMap(TASK_STATE_KEYS);
 export const taskStateLabelsEn: Readonly<Record<string, string>> = fixedLocaleMap(TASK_STATE_KEYS, 'en');
 export const taskStateLabel = (state: string, locale: Locale = getActiveLocale()): string =>
@@ -188,7 +198,7 @@ const EXIT_KIND_KEYS = {
   lost: 'sh.labels.exitKind.lost',
   quota: 'sh.labels.exitKind.quota',
   auth: 'sh.labels.exitKind.auth',
-} as const;
+} as const satisfies Record<ExitKind, string>;
 export const exitKindLabels: Readonly<Record<string, string>> = localeMap(EXIT_KIND_KEYS);
 export const exitKindLabelsEn: Readonly<Record<string, string>> = fixedLocaleMap(EXIT_KIND_KEYS, 'en');
 export const exitKindLabel = (kind: string, locale: Locale = getActiveLocale()): string =>
@@ -200,7 +210,7 @@ const RUN_STATE_KEYS = {
   stopping: 'sh.labels.runState.stopping',
   unknown: 'sh.labels.runState.unknown',
   ended: 'sh.labels.runState.ended',
-} as const;
+} as const satisfies Record<RunState, string>;
 export const runStateLabels: Readonly<Record<string, string>> = localeMap(RUN_STATE_KEYS);
 export const runStateLabelsEn: Readonly<Record<string, string>> = fixedLocaleMap(RUN_STATE_KEYS, 'en');
 export const runStateLabel = (state: string, locale: Locale = getActiveLocale()): string =>
@@ -225,7 +235,7 @@ export const tierDisplayLabel = (tierId: string, locale: Locale = getActiveLocal
   if (tierId === 'decide') return t('sh.tiers.decide.label', undefined, locale);
   return tierId;
 };
-export const taskDotClasses: Record<string, string> = {
+export const taskDotClasses: Readonly<Record<TaskState, string>> = {
   draft: 'running', queued: 'running', running: 'running', stopping: 'running', waiting_timer: 'running', needs_verification: 'running',
   ready: 'waiting', waiting_person: 'waiting', held: 'failed', done: 'finished', abandoned: 'finished',
 };
@@ -250,7 +260,7 @@ export function artifactsDroppedText({ at }: { at: string }, now: Date = new Dat
   return t('sh.labels.artifactsDropped', { at: formatTime(at, now) });
 }
 
-export interface Summary { dot: string; text?: string; leaf?: boolean }
+export interface Summary { dot: SummaryDot | string; text?: string; leaf?: boolean }
 
 // Why none of the logins a Task may run on can take it now: the resting one that comes
 // back first and when, the ones at their ceiling, the ones with no machine that answers.
@@ -374,7 +384,14 @@ export function lostLine(lost: Lost | null | undefined, now: number = Date.now()
 // A task that is its own work reads as itself. Only a work with children reads as counts,
 // except when a leaf ready task is currently gated by an active review (`审阅中` / `审阅停住`).
 export function taskLine(
-  { state, reason, summary, lost, waiting }: { state: string; reason?: string | null; summary?: Summary; lost?: Lost | null; waiting?: Wait | null },
+  { state, reason, wake_at, summary, lost, waiting }: {
+    state: string;
+    reason?: string | null;
+    wake_at?: string | null;
+    summary?: Summary;
+    lost?: Lost | null;
+    waiting?: Wait | null;
+  },
   now: number = Date.now(),
 ): string {
   if (summary && !summary.leaf) return summary.text ?? '';
@@ -387,8 +404,12 @@ export function taskLine(
   // Nor here: the machine answers, and says why it cannot tell.
   if (shown === 'needs_verification' && lost?.unverifiable) return unverifiableText(lost.unverifiable);
   const label = taskStateLabels[shown] ?? shown;
+  const wakeDetail = shown === 'waiting_timer'
+    ? [wake_at ? formatTime(wake_at, new Date(now)) : null, reason?.trim() || null].filter(Boolean).join(' · ') || null
+    : null;
   const detail = shown === 'needs_verification' ? lostLine(lost, now)
-    : shown !== state ? null : state === 'queued' ? waitLine(waiting, now) ?? reason : reason;
+    : shown === 'waiting_timer' ? wakeDetail
+      : shown !== state ? null : state === 'queued' ? waitLine(waiting, now) ?? reason : reason;
   return detail ? t('sh.labels.colonPair', { label, detail }) : label;
 }
 
@@ -420,11 +441,30 @@ export const RECENT_ENDED = 8;
 
 // Stopped work moves only when the owner or the router says so: it waits, it has not ended.
 // Work whose machine is out of contact moves by itself: it is judged and continued.
-export function workGroup(task: { state: string; summary?: Summary }): WorkGroup {
-  const status = task.summary?.dot ?? task.state;
-  if (['waiting_person', 'held'].includes(status)) return WORK_GROUPS.waiting;
-  if (status === 'ready') return WORK_GROUPS.ready;
-  return ['done', 'abandoned'].includes(status) ? WORK_GROUPS.ended : WORK_GROUPS.moving;
+// Ready work delegated to an `accept`-granted Router/Lead stays in `moving`, not owner `ready`.
+export function workGroup(task: TaskSemanticsInput): WorkGroup {
+  const raw = task.summary?.dot ?? task.state;
+  const status: TaskState = isTaskState(raw) ? raw : 'running';
+  switch (status) {
+    case 'waiting_person':
+    case 'held':
+      return WORK_GROUPS.waiting;
+    case 'ready':
+      if (task.state === 'ready') return isTaskReadyForOwner(task) ? WORK_GROUPS.ready : WORK_GROUPS.moving;
+      return task.attention_owner === 'router' || task.attention_owner === 'lead' ? WORK_GROUPS.moving : WORK_GROUPS.ready;
+    case 'done':
+    case 'abandoned':
+      return WORK_GROUPS.ended;
+    case 'draft':
+    case 'queued':
+    case 'running':
+    case 'stopping':
+    case 'waiting_timer':
+    case 'needs_verification':
+      return WORK_GROUPS.moving;
+    default:
+      return assertNever(status, 'Unhandled TaskState in workGroup');
+  }
 }
 
 export function runTime(

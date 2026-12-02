@@ -3,11 +3,12 @@
 // inspector, recent occurrences below, and the sheet form that makes or changes one. The service
 // parses every definition; this only carries it. Inbound sources live on their own page.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Bell, Check, Clock, Copy, CopyPlus, Pencil, Plus, Radio, Trash2, Zap } from 'lucide-react';
+import { AlertTriangle, Bell, Check, Clock, Copy, CopyPlus, Pause, Pencil, Play, Plus, Radio, Trash2, Zap } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate } from 'react-router';
 import { MISSED_LABELS, MISSED_POLICIES, SCHEDULE_KINDS, SCHEDULE_LABELS, SOURCE_LABELS, TRIGGER_SOURCES, type MissedPolicy, type ScheduleKind } from '@shared/triggers.ts';
 import { INTERNAL_EVENT_KINDS, INTERNAL_EVENT_LABELS, INTERNAL_EVENT_WHEN, type InternalEventKind } from '@shared/internal-events.ts';
-import { Empty, Field, Problem, Rows, SectionTitle, Time } from '@/components/bits';
+import { Empty, Field, Problem, Rows, SectionTitle, StatusDot, Time } from '@/components/bits';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox, Choice } from '@/components/ui/checkbox';
@@ -18,9 +19,9 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { tasksQuery, triggersQuery } from '@/lib/queries';
+import { PAGE, tasksQuery, triggersQuery } from '@/lib/queries';
 import { buildScheduleTimeline, cloneDraftOf, draftOf, emptyDraft, fireLine, isTriggerActive, isTriggerEnded, nextLine, triggerBody, triggerClockMeta, type ScheduleTimeline, type TriggerDraft, type TriggerSource } from '@/lib/triggers';
-import type { BroadcastGroupChoice, Task, Trigger, TriggerFire } from '@/lib/types';
+import type { BroadcastGroupChoice, ScheduledTaskWake, Task, Trigger, TriggerFire } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 const RECENT_SHOWN = 10;
@@ -266,10 +267,11 @@ function InstructionBlock({ text }: { text: string }) {
   );
 }
 
-function ScheduleTimelineBar({ timeline, selectedId, onSelect }: {
+function ScheduleTimelineBar({ timeline, selectedId, onSelect, onOpenTask }: {
   timeline: ScheduleTimeline;
   selectedId: string | null;
   onSelect: (id: string) => void;
+  onOpenTask?: (taskId: string) => void;
 }) {
   const { t } = useI18n();
   if (!timeline.visible) return null;
@@ -371,13 +373,17 @@ function ScheduleTimelineBar({ timeline, selectedId, onSelect }: {
           {timeline.nodes.map((node) => {
             const active = node.id === selectedId;
             const isTop = node.row === 'top';
+            const isTaskWake = node.kind === 'task_wake' && Boolean(node.taskId);
             return (
               <button
                 key={node.id}
                 type="button"
                 aria-label={t('proj.trig.nodeAria', { time: node.timeLabel, name: node.name })}
                 aria-pressed={active}
-                onClick={() => onSelect(node.id)}
+                onClick={() => {
+                  if (isTaskWake && node.taskId && onOpenTask) onOpenTask(node.taskId);
+                  else onSelect(node.id);
+                }}
                 className="group absolute top-[1px] cursor-pointer focus-visible:outline-none"
                 style={{ left: `${node.pct}%` }}
                 title={t('proj.trig.nodeTitle', { time: node.timeLabel, countdown: node.countdown, name: node.name })}
@@ -385,9 +391,11 @@ function ScheduleTimelineBar({ timeline, selectedId, onSelect }: {
                 <span
                   className={cn(
                     'block size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-raised transition-transform',
-                    active
-                      ? 'scale-125 bg-primary ring-4 ring-primary/25'
-                      : 'bg-primary/80 group-hover:scale-115 group-hover:bg-primary',
+                    isTaskWake
+                      ? 'bg-waiting group-hover:scale-115'
+                      : active
+                        ? 'scale-125 bg-primary ring-4 ring-primary/25'
+                        : 'bg-primary/80 group-hover:scale-115 group-hover:bg-primary',
                   )}
                 />
                 <span
@@ -395,7 +403,9 @@ function ScheduleTimelineBar({ timeline, selectedId, onSelect }: {
                     'absolute left-0 -translate-x-1/2 whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-2xs tabular-nums transition-colors',
                     active
                       ? 'bg-primary font-semibold text-primary-foreground shadow-xs'
-                      : 'border border-border bg-background text-foreground group-hover:border-primary',
+                      : isTaskWake
+                        ? 'border border-waiting-border bg-waiting-soft/80 text-waiting-foreground'
+                        : 'border border-border bg-background text-foreground group-hover:border-primary',
                   )}
                   style={isTop ? { bottom: '12px' } : { top: '10px' }}
                 >
@@ -697,8 +707,65 @@ function TriggerInspector({ trigger, zone, nowMs, groups, fires, busy, onEdit, o
   );
 }
 
+function ScheduledTasksSection({
+  items,
+  busy,
+  onWakeNow,
+  onHold,
+}: {
+  items: readonly ScheduledTaskWake[];
+  busy: boolean;
+  onWakeNow: (taskId: string) => void;
+  onHold: (taskId: string) => void;
+}) {
+  const { t } = useI18n();
+  if (items.length === 0) return null;
+  return (
+    <section aria-label={t('proj.trig.scheduledHeading')} className="space-y-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <SectionTitle count={items.length} className="mb-0">{t('proj.trig.scheduledHeading')}</SectionTitle>
+        <p className="text-xs text-muted-foreground">{t('proj.trig.scheduledHint')}</p>
+      </div>
+      <Rows>
+        <ul aria-label={t('proj.trig.scheduledHeading')} className="divide-y divide-border">
+          {items.map((item) => (
+            <li key={item.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2.5 text-sm">
+              <StatusDot state="waiting_timer" className="size-3.5 flex-none" />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Link
+                    to={`/task/${encodeURIComponent(item.id)}`}
+                    className="font-medium text-foreground no-underline wrap-anywhere hover:underline"
+                  >
+                    {item.title}
+                  </Link>
+                  {item.lead_name ? <Badge tone="plain" className="text-2xs">{item.lead_name}</Badge> : null}
+                  {item.paused ? <Badge tone="waiting" className="text-2xs">{t('proj.trig.scheduledPaused')}</Badge> : null}
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                  <Time at={item.wake_at} className="font-mono tabular-nums" />
+                  {item.reason ? <span className="wrap-anywhere">· {item.reason}</span> : null}
+                </div>
+              </div>
+              <div className="flex flex-none items-center gap-1.5">
+                <Button size="sm" variant="secondary" disabled={busy} onClick={() => onWakeNow(item.id)}>
+                  <Play className="size-3" />{t('proj.trig.scheduledWakeNow')}
+                </Button>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => onHold(item.id)}>
+                  <Pause className="size-3" />{t('common.pause')}
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </Rows>
+    </section>
+  );
+}
+
 export function ProjectTriggers({ projectId, projectName }: { projectId: string; projectName: string }) {
   const { t } = useI18n();
+  const navigate = useNavigate();
   const query = triggersQuery(projectId);
   const { data, error: unread, isPending } = useQuery(query);
   const { data: taskListing } = useQuery(tasksQuery);
@@ -729,6 +796,7 @@ export function ProjectTriggers({ projectId, projectName }: { projectId: string;
   const [showAllRecent, setShowAllRecent] = useState(false);
 
   const triggers = data?.triggers ?? [];
+  const scheduledTasks = data?.scheduled_tasks ?? [];
   const recent = data?.recent ?? [];
   const recentTotal = data?.recent_total ?? recent.length;
   const zone = data?.zone ?? 'UTC';
@@ -756,8 +824,8 @@ export function ProjectTriggers({ projectId, projectName }: { projectId: string;
   }, [triggers, filter]);
 
   const timeline = useMemo(
-    () => buildScheduleTimeline(triggers, recent, zone, nowMs),
-    [triggers, recent, zone, nowMs],
+    () => buildScheduleTimeline(triggers, recent, zone, nowMs, scheduledTasks),
+    [triggers, recent, zone, nowMs, scheduledTasks],
   );
 
   const selected = useMemo(() => {
@@ -771,6 +839,10 @@ export function ProjectTriggers({ projectId, projectName }: { projectId: string;
   }, [recent, selected]);
 
   function selectFromTimeline(id: string): void {
+    if (id.startsWith('task:')) {
+      void navigate(`/task/${encodeURIComponent(id.slice(5))}`);
+      return;
+    }
     if (!visibleTriggers.some((t) => t.id === id)) setFilter('active');
     setSelectedId(id);
   }
@@ -780,7 +852,11 @@ export function ProjectTriggers({ projectId, projectName }: { projectId: string;
     setError(null);
     try {
       await send();
-      await client.invalidateQueries({ queryKey: query.queryKey });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: query.queryKey }),
+        client.invalidateQueries({ queryKey: tasksQuery.queryKey }),
+        client.invalidateQueries({ queryKey: [PAGE] }),
+      ]);
       return true;
     } catch (refused) {
       setError(messageOf(refused));
@@ -897,15 +973,23 @@ export function ProjectTriggers({ projectId, projectName }: { projectId: string;
 
       {data ? (
         <>
+          {/* Synced 24h Telemetry Schedule Timeline (triggers + scheduled waiting_timer tasks) */}
+          <ScheduleTimelineBar
+            timeline={timeline}
+            selectedId={selected?.id ?? null}
+            onSelect={selectFromTimeline}
+            onOpenTask={(taskId) => void navigate(`/task/${encodeURIComponent(taskId)}`)}
+          />
+
+          <ScheduledTasksSection
+            items={scheduledTasks}
+            busy={busy}
+            onWakeNow={(taskId) => void act(() => post(`/api/tasks/${encodeURIComponent(taskId)}/continue`, { note: '' }))}
+            onHold={(taskId) => void act(() => post(`/api/tasks/${encodeURIComponent(taskId)}/hold`, { reason: '' }))}
+          />
+
           {triggers.length > 0 ? (
             <>
-              {/* Synced 24h Telemetry Schedule Timeline */}
-              <ScheduleTimelineBar
-                timeline={timeline}
-                selectedId={selected?.id ?? null}
-                onSelect={selectFromTimeline}
-              />
-
               {/* Scheme B Master-Detail Split Workbench */}
               {visibleTriggers.length > 0 && selected ? (
                 <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(300px,380px)_minmax(0,1fr)] lg:items-start">
@@ -959,11 +1043,11 @@ export function ProjectTriggers({ projectId, projectName }: { projectId: string;
                 </div>
               )}
             </>
-          ) : (
+          ) : scheduledTasks.length === 0 ? (
             <Empty icon={<Zap />} title={t('proj.trig.emptyTitle')}>
               {t('proj.trig.emptyDesc')}
             </Empty>
-          )}
+          ) : null}
 
           {!editing && !confirming && error ? <Problem role="alert" className="mt-2">{error}</Problem> : null}
 

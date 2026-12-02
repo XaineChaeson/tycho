@@ -94,6 +94,7 @@ export function routerMaterial(
       const verdict = task.verdict_json === null ? null : (JSON.parse(task.verdict_json) as VerdictRecord);
       yield JSON.stringify({
         id: task.id, title: task.title, state: task.state, reason: task.reason, revision: task.revision,
+        ...(task.wake_at === null ? {} : { wake_at: task.wake_at }),
         parent_id: task.parent_id,
         role_id: task.role_id, tier: task.tier, login_id: loginName(task.login_id),
         ...(task.machine_id === null ? {} : { machine_id: task.machine_id }),

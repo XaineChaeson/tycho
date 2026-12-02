@@ -502,6 +502,7 @@
   "core.home.doctorFailure": "自检结果读不到：{failure}",
   "core.home.summaryAria": "工作概况",
   "core.home.statMoving": "正在推进",
+  "core.home.scheduledSection": "预约等待",
   "core.home.needsAttention": "需要你处理",
   "core.home.pendingTaskPrefix": "待处理：{title}",
   "core.home.pendingDefaultReason": "等待你修正配置或手动继续",

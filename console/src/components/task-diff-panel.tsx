@@ -9,6 +9,7 @@ import { Textarea } from '@/components/ui/input';
 import { Option, Select } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useMounted } from '@/hooks/use-mounted';
+import { canContinueTaskState } from '@shared/task-semantics.ts';
 import { api, messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { PAGE, taskQuery, tasksQuery } from '@/lib/queries';
@@ -315,7 +316,7 @@ export function TaskDiffPanel({
     setSubmitting(true);
     setSubmitError(null);
     const payload = formatAnnotationsMarkdown(annotations, currentCommit);
-    const isContinue = taskState === 'done' || taskState === 'ready' || taskState === 'held';
+    const isContinue = canContinueTaskState(taskState);
     try {
       if (isContinue) {
         await post(`/api/tasks/${encodeURIComponent(taskId)}/continue`, { note: payload });

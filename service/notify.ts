@@ -196,7 +196,9 @@ export function createNotify({ ledger, owner, publicUrl, direct, log = (line) =>
       try {
         const task = ledger.getTask(payload.task_id);
         if (task.state !== 'ready') return '已处理';
-        return ledger.reviewGate(task.id) === null ? undefined : '需先审阅';
+        if (ledger.reviewGate(task.id) !== null) return '需先审阅';
+        if (!payload.summary && ledger.isReadyDelegatedToCoordinator(task)) return '负责人自动验收中';
+        return undefined;
       } catch (err) {
         if (err instanceof InputError) return DELETED_SKIP_REASON;
         throw err;
