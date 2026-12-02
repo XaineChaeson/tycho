@@ -715,6 +715,8 @@
   "proj.leads.activateNow": "Wake now",
   "proj.leads.retiredNotice": "Domain lead \"{name}\" is retired. History is read-only.",
   "proj.leads.offlineBannerTitle": "Hosted machine offline",
+  "proj.leads.verifyingTurn": "Checking hosted turn status",
+  "proj.leads.verifyingTurnDetail": "Tycho is checking the same turn again. Messages stay in the current turn or in the queue.",
   "proj.leads.composerRecipient": "Sending to lead: {name}",
   "proj.leads.sectionTitle": "Domain Leads",
   "proj.leads.sectionHint": "Configure persistent domain leads for long-running heterogeneous streams (ops, portal dev, cluster research), with optional node hosting. Collapsed and zero-intrusion when empty.",

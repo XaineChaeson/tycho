@@ -568,7 +568,7 @@ test('读额度没能确认结束的那条命令：客户端离开前再停一�
   assert.equal(m.polls.at(-1)!.executors[0]!.quota!.error, '无法确认读额度命令的进程树已经结束', '没能确认的状态一起上报');
   await m.finish();
   assert.deepEqual(stopped, [700], '离开前把这条命令再停一次');
-  assert.deepEqual(logs, [], '核实过了就不多说');
+  assert.ok(!logs.some((line) => line.includes('读额度用的')), '额度进程核实过了就不多说');
   // The same leaving where the ending still cannot be confirmed: said, not passed over.
   const loose: string[] = [];
   const stuck = machineClient(t, {

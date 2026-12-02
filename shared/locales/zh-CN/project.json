@@ -715,6 +715,8 @@
   "proj.leads.activateNow": "立即唤醒",
   "proj.leads.retiredNotice": "分管「{name}」已退役，历史对话仅只读展示。",
   "proj.leads.offlineBannerTitle": "托管机器离线",
+  "proj.leads.verifyingTurn": "托管回合状态核实中",
+  "proj.leads.verifyingTurnDetail": "正在重查同一个回合。此期间消息保留在当前回合或队列中。",
   "proj.leads.composerRecipient": "发送给分管：{name}",
   "proj.leads.sectionTitle": "分管负责人",
   "proj.leads.sectionHint": "当项目包含多条长期异构方向（如告警值守、研发、集群研究）时，可配置常驻分管负责人并支持托管到内网节点；0 分管项目默认折叠且不影响对话界面。",

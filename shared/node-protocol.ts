@@ -977,6 +977,9 @@ export interface NodePollRequest {
   service_manager?: import('./service-manager.ts').ServiceManagerReport;
   bounded_output?:1;
   output?:NodeOutputReport;
+  // Capacity is currently unknown while the first or a replacement inventory runs.
+  // Ask for a shorter idle hold so the next completed snapshot reaches the host promptly.
+  output_survey_pending?: true;
   protocol: number;
   // The last command this client took delivery of: the only proof the host ever gets that
   // one arrived. A command the host sent and no poll carries is one the machine never saw,

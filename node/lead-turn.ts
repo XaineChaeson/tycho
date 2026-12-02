@@ -5,7 +5,8 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, fchmodSync, mkdirSync, openSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fchmodSync, mkdirSync, openSync, statSync, writeFileSync } from 'node:fs';
+import { lstat, opendir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -32,6 +33,7 @@ const ROUTER_ENV = { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1', GIT_OPTIONAL_LOCKS: 
 const READONLY_DISALLOWED_TOOLS = 'Bash,Edit,Write,NotebookEdit';
 const FINISHED_KEEP_MS = 10 * 60_000;
 const MANAGED_HOME_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const MANAGED_HOME_SWEEP_MS = 60 * 60_000;
 const MAX_FINISHED_TURNS = 64;
 const STDERR_TAIL = 2000;
 
@@ -140,17 +142,15 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
   const turnsDir = join(options.dataDir, 'lead-turns');
   const emptyDir = join(turnsDir, 'empty');
   const turns = new Map<string, ManagedTurn>();
+  const removingHomes = new Map<string, Promise<void>>();
+  let sweeping: Promise<void> | undefined;
+  let nextSweep = 0;
 
-  function sweepFinished(): void {
-    const now = Date.now();
-    const cutoff = now - FINISHED_KEEP_MS;
+  function evictFinished(): void {
+    const cutoff = Date.now() - FINISHED_KEEP_MS;
     const ended: ManagedTurn[] = [];
-    const activeMarkers = new Set<string>();
     for (const turn of turns.values()) {
-      if (turn.state === 'running') {
-        activeMarkers.add(safeMarkerSegment(turn.marker));
-        continue;
-      }
+      if (turn.state === 'running') continue;
       if ((turn.finishedAt ?? 0) < cutoff) {
         turns.delete(turn.turnId);
       } else {
@@ -163,20 +163,33 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         turns.delete(old.turnId);
       }
     }
-    // Sweep abandoned per-context managed homes older than TTL (never deleting active contexts).
-    try {
-      for (const entry of readdirSync(turnsDir, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
-        const match = /^(?:codex|gemini)-home-(.+)$/.exec(entry.name);
-        if (!match || activeMarkers.has(match[1]!)) continue;
+  }
+
+  function maintain(): void {
+    const at = performance.now();
+    if (sweeping || at < nextSweep) return;
+    nextSweep = at + MANAGED_HOME_SWEEP_MS;
+    const started = Date.now();
+    evictFinished();
+    sweeping = (async () => {
+      for await (const entry of await opendir(turnsDir)) {
+        const marker = /^(?:codex|gemini)-home-(.+)$/.exec(entry.name)?.[1];
+        if (!entry.isDirectory() || marker === undefined) continue;
         const full = join(turnsDir, entry.name);
-        try {
-          if (now - statSync(full).mtimeMs > MANAGED_HOME_TTL_MS) {
-            rmSync(full, { recursive: true, force: true });
-          }
-        } catch { /* ignore */ }
+        const stat = await lstat(full).catch(() => undefined);
+        if (!stat?.isDirectory() || started - stat.mtimeMs <= MANAGED_HOME_TTL_MS) continue;
+        if ([...turns.values()].some((turn) => turn.state === 'running' && safeMarkerSegment(turn.marker) === marker)) continue;
+        // A new turn registers before waiting here. The check above and the registration
+        // of this deletion are adjacent, so no turn can open its home during removal.
+        const removal = rm(full, { recursive: true, force: true }).catch(() => {});
+        removingHomes.set(marker, removal);
+        await removal;
+        removingHomes.delete(marker);
       }
-    } catch { /* turnsDir may not exist yet */ }
+    })().catch(() => { /* The directory may not exist yet. */ }).finally(() => {
+      sweeping = undefined;
+      log(`${new Date().toISOString()} lead_turn phase=home_inventory elapsed_ms=${Math.round(performance.now() - at)}`);
+    });
   }
 
   function cleanup(turn: ManagedTurn): void {
@@ -191,7 +204,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
     turn.pendingSteers.clear();
     turn.customSteer = undefined;
     for (const path of turn.cleanupPaths) {
-      try { rmSync(path, { recursive: true, force: true }); } catch { /* best-effort */ }
+      void rm(path, { force: true }).catch(() => {});
     }
     turn.cleanupPaths = [];
   }
@@ -208,6 +221,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
     if (details.exitCode !== undefined) turn.exitCode = details.exitCode;
     turn.finishedAt = Date.now();
     cleanup(turn);
+    evictFinished();
   }
 
   function resolveCwd(requested?: string): string {
@@ -225,7 +239,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
     command: NodeLeadTurnStart,
     secrets: NodeLeadTurnCredentialAnswer,
   ): Promise<NodeLeadTurnStartResult> {
-    sweepFinished();
+    maintain();
     const existing = turns.get(command.turn_id);
     if (existing) {
       return { started: true, turn_id: command.turn_id, pid: existing.pid };
@@ -301,6 +315,8 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       // Key managed executor homes by durable context marker (NOT per-turn ID) so Codex/Gemini
       // native thread rollouts survive across Turn 1 -> Turn 2+ resume on the same context.
       const markerKey = safeMarkerSegment(command.marker);
+      await removingHomes.get(markerKey);
+      abort.signal.throwIfAborted();
       const managedCodexHome = resolve(turnsDir, `codex-home-${markerKey}`);
       const managedGeminiHome = resolve(turnsDir, `gemini-home-${markerKey}`);
       turn.cleanupPaths.push(mcpConfigPath, tierFilePath);
@@ -527,7 +543,6 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
   }
 
   function status(turnId: string): NodeLeadTurnStatusResult {
-    sweepFinished();
     const turn = turns.get(turnId);
     if (!turn) return { turn_id: turnId, state: 'missing' };
     return {
@@ -608,7 +623,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
     }
   }
 
-  return { start, status, stop, steer, activeCount, stopAll };
+  return { start, status, stop, steer, activeCount, stopAll, maintain };
 }
 
 export type LeadTurnManager = ReturnType<typeof createLeadTurnManager>;
