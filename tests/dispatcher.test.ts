@@ -140,6 +140,27 @@ test('queue and settlement commits wake a started dispatcher with one login slot
   assert.equal(runs.length, 2);
 });
 
+test('a global slot change wakes a task waiting on an unavailable login', { timeout: 2_000 }, async (t) => {
+  const blocked = Promise.withResolvers<void>();
+  const launched = Promise.withResolvers<RunRow>();
+  const { dispatcher, f } = setup(t, { t1: LOGIN, t2: { ...LOGIN, id: 't2', name: 't2' } }, {
+    findMachine: async (login, machines) => {
+      if (login.id === 't2') return machines[0];
+      blocked.resolve();
+      return undefined;
+    },
+    launch: async (run) => { launched.resolve(run); },
+  }, {}, { intervalMs: 5_000 });
+  f.ledger.setProjectLogins(f.projectId, ['t1', 't2'], USER, 'selected');
+  f.ledger.setTierDispatchSlots('standard', { p1: ['t1'], p2: [], off: ['t2'] });
+  const task = f.newTask();
+  dispatcher.start();
+  f.ledger.queueTask(task.id, USER);
+  await blocked.promise;
+  f.ledger.setTierDispatchSlots('standard', { p1: ['t2'], p2: [], off: ['t1'] });
+  assert.equal((await launched.promise).login_id, 't2');
+});
+
 test('the fallback scans a blocked queue after an availability change with no wake', { timeout: 2_000 }, async (t) => {
   const blocked = Promise.withResolvers<void>();
   const launched = Promise.withResolvers<RunRow>();

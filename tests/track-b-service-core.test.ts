@@ -309,6 +309,15 @@ test('resume failure can cold-start, and proven unstarted work can change login 
   await dispatcher.tick();
   f.ledger.settleRun(launched.at(-1)!.id, 1, null, { workerNotStarted: 'executor spawn failed' });
   assert.equal(f.task(netTask.id).state, 'held');
+
+  f.ledger.updateTask(netTask.id, { goal: 'Explicitly revised goal' }, USER);
+  f.ledger.resumeTask(netTask.id, USER);
+  await dispatcher.tick();
+  const revised = launched.at(-1)!;
+  assert.equal(revised.task_revision, netTask.revision + 1);
+  f.ledger.settleRun(revised.id, 1, null, { workerNotStarted: 'executor spawn failed' });
+  assert.equal(f.task(netTask.id).state, 'queued');
+  assert.equal(JSON.parse(f.run(revised.id).error_json!).early_failover.attempt, 1);
 });
 
 for (const p1Usage of [0.99, 0.1]) test(`P2 session affinity yields only to a fresh P1 (${p1Usage})`, async (t) => {

@@ -50,12 +50,12 @@ const DISPATCH_ACTIONS = new Set([
   'task.schedule_wake', 'task.update', 'task.accept', 'task.abandon', 'task.early_failover', 'task.source_machine',
   'run.settle', 'dispatch.capacity_released', 'run.unknown', 'approval.answer', 'approval.auto_proceed',
   'project.update', 'project.resume', 'project.pause', 'project.delete', 'project.archive', 'project.unarchive', 'project.force_stop',
-  'setting.update', 'pause.set', 'ledger.restore_confirm', 'input.add', 'input.update', 'input.delete', 'input.void',
+  'setting.update', 'dispatch.configuration', 'pause.set', 'ledger.restore_confirm', 'input.add', 'input.update', 'input.delete', 'input.void',
   'role.create', 'role.update', 'role.delete', 'account.create', 'account.update', 'account.delete', 'account.credential_set',
   'machine_login.create', 'machine_login.update', 'machine_login.delete', 'pool_login.update',
   'login.rest_end', 'login.signed_in_again', 'node_pool.create', 'node_pool.update', 'node_pool.delete',
   'machine.create', 'machine.update', 'machine.delete', 'machine.drain', 'machine.destroyed',
-  'machine.join_pool', 'machine.join_spawned', 'machine.join_reclaimed',
+  'machine.join', 'machine.join_pool', 'machine.join_spawned', 'machine.join_reclaimed',
 ]);
 type DispatchStep = 'launched' | 'held' | 'blocked' | 'raced';
 

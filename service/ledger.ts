@@ -2562,7 +2562,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     const fromExecutor = prior.login?.executor ?? prior.executor;
     if (!fromExecutor) return [];
     const oldRef = runCredentialRef(run);
-    const identity = prior.login_identity_keys ?? (oldRef === credentialRefOf(mark.from_login_uid) ? failoverIdentityKeys(mark.from_login_uid) : []);
+    const identity = new Set(prior.login_identity_keys ?? []);
+    if (oldRef === credentialRefOf(mark.from_login_uid)) {
+      for (const key of failoverIdentityKeys(mark.from_login_uid)) identity.add(key);
+    }
     const allowed = new Set(loginPool(task).ids);
     const machines = api.listMachines().filter((machine) => (machine.poolId ?? null) === mark.pool_id
       && machine.drainAt === undefined && machine.evidenceAt === undefined
@@ -2579,8 +2582,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       if (oldRef !== null && ref === oldRef) return false;
       if (login.executor === fromExecutor) {
         const candidate = failoverIdentityKeys(id);
-        if (candidate.some((key) => identity.includes(key))
-          || (oldRef === null && ref === null && (identity.length === 0 || candidate.length === 0))) return false;
+        if (candidate.some((key) => identity.has(key))
+          || (oldRef === null && ref === null && (identity.size === 0 || candidate.length === 0))) return false;
       }
       if (task.permission === 'read' && readOnlyRefusal(login, executors) !== undefined) return false;
       const effective = resolveTaskTier(task, login);
@@ -6729,6 +6732,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           key,
           JSON.stringify(next),
         );
+        if (!sameConfig(current, next)) db.noteAction('dispatch.configuration');
         db.noteNews();
         return { slots: next, order: expandTierSlotsToLoginIds(normalized) };
       });
