@@ -11,6 +11,8 @@ import type { SseDeltaPayload, SseEventMap, SseEventName, SseTaskPayload } from 
 import { api, messageOf, post } from './api.ts';
 import { hasTurn, processing, summaryLine } from './conversation.ts';
 import { composeWithQuotes, MAX_COMPOSER_QUOTES, trimQuoteExcerpt, type ComposerQuote, type QuoteSourceKey } from './quotes.ts';
+import { composerReferenceKey, flattenComposerReferences, MAX_MESSAGE_REFERENCES } from '@shared/composer-references.ts';
+import type { ComposerReference } from '@shared/composer-references.ts';
 import type { Message, ProjectFileSummary, TurnChanges } from './types.ts';
 
 const SNAPSHOT_SIZE = 50;
@@ -77,10 +79,14 @@ export interface LiveState {
   // What the owner sent and the ledger has not shown back yet.
   sending: string | null;
   sendingAttachments: readonly ProjectFileSummary[];
+  sendingReferences: readonly ComposerReference[];
   // What the owner has typed to the Router and not sent. Kept here and not by the page:
   // a walk to another page and back does not lose it.
   draft: string;
   attachments: readonly ProjectFileSummary[];
+  // What the owner picked from the `/` and `@` menus and has not sent yet. Kept beside the
+  // attachments and not in the text: a picked thing is a chip, not a token to keep in step with.
+  references: readonly ComposerReference[];
   quotes: readonly ComposerQuote[];
   // Why the draft is a text that was sent and came back.
   refused: string | null;
@@ -116,6 +122,7 @@ interface PendingSend {
   text: string;
   attachments: readonly ProjectFileSummary[];
   attachmentIds: readonly string[];
+  references: readonly ComposerReference[];
   row: string | null;
   awaiting: string | null;
 }
@@ -138,7 +145,7 @@ export function createLive({
   now = Date.now,
   gather = (fn) => setTimeout(fn, GATHER_MS),
 }: LiveOptions) {
-  let state: LiveState = { focus: null, loaded: false, messages: new Map(), changes: new Map(), connected: false, lastUpdate: null, sending: null, sendingAttachments: [], draft: '', attachments: [], quotes: [], refused: null, summary: '', error: null, taskDraftVersion: 0 };
+  let state: LiveState = { focus: null, loaded: false, messages: new Map(), changes: new Map(), connected: false, lastUpdate: null, sending: null, sendingAttachments: [], sendingReferences: [], draft: '', attachments: [], references: [], quotes: [], refused: null, summary: '', error: null, taskDraftVersion: 0 };
   const listeners = new Set<() => void>();
   // The round under way, if the console is connected or connecting. A read that comes
   // back to find another round, or none, belongs to a connection that is over: all of
@@ -154,6 +161,7 @@ export function createLive({
   // What was typed to each project's Router and not sent, while another one is in view.
   const drafts = new Map<string, string>();
   const draftAttachments = new Map<string, ProjectFileSummary[]>();
+  const draftReferences = new Map<string, ComposerReference[]>();
   const draftQuotes = new Map<string, ComposerQuote[]>();
   let nextQuoteSeq = 0;
   // What was typed & quoted into each task's follow-up/interjection composer, with revision
@@ -291,7 +299,7 @@ export function createLive({
     if (!pending || pending.awaiting !== id) return;
     pendingSends.delete(scopeKeyStr);
     if (state.focus && scopeDraftKey(state.focus.project, state.focus.lead ?? null) === scopeKeyStr) {
-      set({ sending: null, sendingAttachments: [] });
+      set({ sending: null, sendingAttachments: [], sendingReferences: [] });
     }
   }
 
@@ -301,6 +309,17 @@ export function createLive({
     if (expected.length === 0) return true;
     const actualIds = new Set(row.attachments.map((att) => att.id));
     return actualIds.size === expected.length && expected.every((id) => actualIds.has(id));
+  }
+
+  // The row the service echoes back carries the references it derived from the ledger. A row
+  // that says nothing about them is taken as agreeing: the text and the attachments have
+  // already spoken, and a stream that never carried them must not leave a send unsettled.
+  function sameReferenceKeys(row: Message, expected: readonly ComposerReference[]): boolean {
+    if (row.references === undefined) return true;
+    const actual = flattenComposerReferences(row.references);
+    if (actual.length !== expected.length) return false;
+    const actualKeys = new Set(actual.map((reference) => composerReferenceKey(reference)));
+    return actualKeys.size === expected.length && expected.every((reference) => actualKeys.has(composerReferenceKey(reference)));
   }
 
   const withBoundedMessage = (map: ReadonlyMap<string, Message>, row: Message): Map<string, Message> => {
@@ -335,6 +354,7 @@ export function createLive({
         && ((row.lead_id ?? null) === pending.lead)
         && row.text === pending.text
         && sameAttachmentIds(row, pending.attachmentIds)
+        && sameReferenceKeys(row, pending.references)
       ) {
         pending.row = row.id;
         pending.awaiting = row.id;
@@ -345,11 +365,13 @@ export function createLive({
     }
 
     const existing = state.messages.get(row.id);
-    // An unhydrated status update (`processing`/`processed`) must never wipe attachments
-    // already attached to the known row.
-    const merged = row.attachments === undefined && existing?.attachments?.length
-      ? { ...row, attachments: existing.attachments }
-      : row;
+    // An unhydrated status update (`processing`/`processed`) must never wipe attachments or
+    // references already attached to the known row.
+    const merged: Message = existing === undefined ? row : {
+      ...row,
+      ...(row.attachments === undefined && existing.attachments !== undefined ? { attachments: existing.attachments } : {}),
+      ...(row.references === undefined && existing.references !== undefined ? { references: existing.references } : {}),
+    };
     set({ messages: withBoundedMessage(state.messages, merged) });
     if (hasTurn(merged)) refreshChanges(merged.id).catch(() => undefined);
   }
@@ -529,6 +551,45 @@ export function createLive({
       set({ attachments: next, refused: null });
     },
 
+    // A picked `/` or `@` reference. Returns false when the message already carries it or is
+    // full, so the box can say why rather than dropping it silently.
+    addReference(reference: ComposerReference): boolean {
+      if (state.focus === null) {
+        if (state.references.length >= MAX_MESSAGE_REFERENCES) return false;
+        if (state.references.some((existing) => composerReferenceKey(existing) === composerReferenceKey(reference))) return false;
+        set({ references: [...state.references, reference], refused: null });
+        return true;
+      }
+      const key = scopeDraftKey(state.focus.project, state.focus.lead ?? null);
+      const current = state.references;
+      if (current.length >= MAX_MESSAGE_REFERENCES) return false;
+      if (current.some((existing) => composerReferenceKey(existing) === composerReferenceKey(reference))) return false;
+      const next = [...current, reference];
+      draftReferences.set(key, next);
+      refusals.delete(key);
+      set({ references: next, refused: null });
+      return true;
+    },
+
+    removeReference(reference: ComposerReference): void {
+      const wanted = composerReferenceKey(reference);
+      const next = state.references.filter((existing) => composerReferenceKey(existing) !== wanted);
+      if (next.length === state.references.length) return;
+      if (state.focus) {
+        const key = scopeDraftKey(state.focus.project, state.focus.lead ?? null);
+        if (next.length > 0) draftReferences.set(key, next);
+        else draftReferences.delete(key);
+        refusals.delete(key);
+      }
+      set({ references: next, refused: null });
+    },
+
+    clearReferences(): void {
+      if (state.references.length === 0) return;
+      if (state.focus) draftReferences.delete(scopeDraftKey(state.focus.project, state.focus.lead ?? null));
+      set({ references: [], refused: null });
+    },
+
     addQuote(input: { source: string; sourceKey?: QuoteSourceKey; excerpt: string }, targetProject?: string, targetLead?: string | null): boolean {
       const excerpt = trimQuoteExcerpt(input.excerpt);
       if (!excerpt) return false;
@@ -705,6 +766,8 @@ export function createLive({
         drafts.set(prevKey, state.draft);
         if (state.attachments.length > 0) draftAttachments.set(prevKey, [...state.attachments]);
         else draftAttachments.delete(prevKey);
+        if (state.references.length > 0) draftReferences.set(prevKey, [...state.references]);
+        else draftReferences.delete(prevKey);
         if (state.quotes.length > 0) draftQuotes.set(prevKey, [...state.quotes]);
         else draftQuotes.delete(prevKey);
         if (state.refused === null) refusals.delete(prevKey);
@@ -713,6 +776,7 @@ export function createLive({
       const nextKey = focus ? scopeDraftKey(focus.project, focus.lead ?? null) : null;
       const draft = nextKey ? drafts.get(nextKey) ?? '' : '';
       const attachments = nextKey ? draftAttachments.get(nextKey) ?? [] : [];
+      const references = nextKey ? draftReferences.get(nextKey) ?? [] : [];
       const quotes = nextKey ? draftQuotes.get(nextKey) ?? [] : [];
       const refused = nextKey ? refusals.get(nextKey) ?? null : null;
       if (state.focus && state.loaded) rememberConversation(focusKey(state.focus), { messages: state.messages, changes: state.changes });
@@ -727,10 +791,12 @@ export function createLive({
         focus,
         draft,
         attachments,
+        references,
         quotes,
         refused,
         sending: pending?.text ?? null,
         sendingAttachments: pending?.attachments ?? [],
+        sendingReferences: pending?.references ?? [],
         loaded: back !== undefined,
         messages: back?.messages ?? new Map(),
         changes: back?.changes ?? new Map(),
@@ -746,23 +812,25 @@ export function createLive({
       const quotes = state.quotes;
       const text = composeWithQuotes(rawDraft, quotes, translate);
       const attachments = state.attachments;
+      const references = state.references;
       const project = state.focus?.project;
       const lead = state.focus?.lead ?? null;
       const segment = state.focus?.segment ?? null;
       if (project === undefined) {
-        if (text.trim() === '' && attachments.length === 0) return false;
+        if (text.trim() === '' && attachments.length === 0 && references.length === 0) return false;
         set({ refused: translate('core.live.requireProjectPage') });
         return false;
       }
       const scopeKeyStr = scopeDraftKey(project, lead);
-      if ((text.trim() === '' && attachments.length === 0) || pendingSends.has(scopeKeyStr)) return false;
+      if ((text.trim() === '' && attachments.length === 0 && references.length === 0) || pendingSends.has(scopeKeyStr)) return false;
       drafts.delete(scopeKeyStr);
       draftAttachments.delete(scopeKeyStr);
+      draftReferences.delete(scopeKeyStr);
       draftQuotes.delete(scopeKeyStr);
       const attachmentIds = attachments.map((file) => file.id);
-      const pending: PendingSend = { project, lead, segment, text, attachments, attachmentIds, row: null, awaiting: null };
+      const pending: PendingSend = { project, lead, segment, text, attachments, attachmentIds, references, row: null, awaiting: null };
       pendingSends.set(scopeKeyStr, pending);
-      set({ sending: text, sendingAttachments: attachments, draft: '', attachments: [], quotes: [], refused: null, error: null });
+      set({ sending: text, sendingAttachments: attachments, sendingReferences: references, draft: '', attachments: [], references: [], quotes: [], refused: null, error: null });
       try {
         const body = {
           text,
@@ -770,6 +838,7 @@ export function createLive({
           ...(intent ? { task_intent: intent } : {}),
           ...(lead ? { lead_id: lead } : {}),
           ...(attachmentIds.length > 0 ? { attachment_ids: attachmentIds } : {}),
+          ...(references.length > 0 ? { references } : {}),
         };
         const { id } = await post<{ id: string }>('/api/messages', body);
         // Its row may be here already and the pending text gone with it. Otherwise the
@@ -789,6 +858,7 @@ export function createLive({
         const isFocused = state.focus !== null && scopeDraftKey(state.focus.project, state.focus.lead ?? null) === scopeKeyStr;
         const back = [rawDraft, isFocused ? state.draft : drafts.get(scopeKeyStr) ?? ''].filter(Boolean).join('\n');
         const currentAttachments = isFocused ? state.attachments : draftAttachments.get(scopeKeyStr) ?? [];
+        const currentReferences = isFocused ? state.references : draftReferences.get(scopeKeyStr) ?? [];
         const currentQuotes = isFocused ? state.quotes : draftQuotes.get(scopeKeyStr) ?? [];
         const mergedQuotes = [...quotes, ...currentQuotes].slice(0, MAX_COMPOSER_QUOTES);
         const mergedAttachments: ProjectFileSummary[] = [];
@@ -797,13 +867,22 @@ export function createLive({
             mergedAttachments.push(item);
           }
         }
+        const mergedReferences: ComposerReference[] = [];
+        for (const item of [...references, ...currentReferences]) {
+          const key = composerReferenceKey(item);
+          if (!mergedReferences.some((existing) => composerReferenceKey(existing) === key) && mergedReferences.length < MAX_MESSAGE_REFERENCES) {
+            mergedReferences.push(item);
+          }
+        }
         if (isFocused) {
           if (mergedAttachments.length > 0) draftAttachments.set(scopeKeyStr, mergedAttachments);
+          if (mergedReferences.length > 0) draftReferences.set(scopeKeyStr, mergedReferences);
           if (mergedQuotes.length > 0) draftQuotes.set(scopeKeyStr, mergedQuotes);
-          set({ sending: null, sendingAttachments: [], draft: back, attachments: mergedAttachments, quotes: mergedQuotes, refused: messageOf(err) });
+          set({ sending: null, sendingAttachments: [], sendingReferences: [], draft: back, attachments: mergedAttachments, references: mergedReferences, quotes: mergedQuotes, refused: messageOf(err) });
         } else {
           drafts.set(scopeKeyStr, back);
           if (mergedAttachments.length > 0) draftAttachments.set(scopeKeyStr, mergedAttachments);
+          if (mergedReferences.length > 0) draftReferences.set(scopeKeyStr, mergedReferences);
           if (mergedQuotes.length > 0) draftQuotes.set(scopeKeyStr, mergedQuotes);
           refusals.set(scopeKeyStr, messageOf(err));
         }

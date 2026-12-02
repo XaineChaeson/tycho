@@ -37,6 +37,8 @@ import { toJsonSchemaToolsList } from './tool-schema.ts';
 import { KNOWLEDGE_MCP } from '../shared/knowledge.ts';
 import { assertSteady } from './degraded.ts';
 import { ConfigConflict, ConfirmationRequired, DegradedError, InputError, RevisionConflict } from './errors.ts';
+import { createComposerRefs } from './composer-refs.ts';
+import { composerRequestReferences, countComposerReferences, groupComposerReferences, parseMessageReferences, type ComposerReference, type ComposerReferences } from '../shared/composer-references.ts';
 import { hostZone } from './schedule.ts';
 import type { Inbounds } from './inbound.ts';
 import type { createProjectDirectory } from './project-directory.ts';
@@ -352,16 +354,21 @@ export function hydrateMessageEvent(
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return payload;
   const record = payload as Record<string, unknown>;
   if (Array.isArray(record.attachments)) return payload;
-  if (typeof record.project_id !== 'string' || typeof record.attachments_json !== 'string') return payload;
-  const ids = parseAttachmentIds(record.attachments_json);
-  if (ids.length === 0) return payload;
+  const raw = typeof record.attachments_json === 'string' ? record.attachments_json : null;
+  const references = groupComposerReferences(parseMessageReferences(raw));
+  const hasReferences = countComposerReferences(references) > 0;
+  const withReferences = (): Record<string, unknown> => ({ ...record, references });
+  if (typeof record.project_id !== 'string' || raw === null) return hasReferences ? withReferences() : payload;
+  const ids = parseAttachmentIds(raw);
+  if (ids.length === 0) return hasReferences ? withReferences() : payload;
   const byId = new Map(
     ledger.listProjectFilesByIds(record.project_id, ids).map((row) => [row.id, toProjectFileSummary(row)]),
   );
   const attachments = ids
     .map((id) => byId.get(id))
     .filter((file): file is ProjectFileSummary => file !== undefined);
-  return attachments.length > 0 ? { ...record, attachments } : payload;
+  if (attachments.length === 0 && !hasReferences) return payload;
+  return { ...record, ...(attachments.length > 0 ? { attachments } : {}), ...(hasReferences ? { references } : {}) };
 }
 
 export function createStream({ keepaliveMs = KEEPALIVE_MS }: { keepaliveMs?: number } = {}): Stream {
@@ -698,6 +705,12 @@ export function createHttp(options: HttpOptions) {
   // Roles read and write straight through the ledger: nothing here holds a copy.
   const roles = createRoles({ ledger: options.ledger });
   const library = createLibrary(options.ledger);
+  // What the chat box may offer for a project, and the server's own reading of a posted
+  // reference (service/composer-refs.ts). A machine-local skill comes from what that machine
+  // last reported, keyed the way the hub keys it: the machine's own id.
+  const composerRefs = createComposerRefs(options.ledger, {
+    localSkills: (machineId) => options.nodes.reportedSkills?.(machineId)?.local_skills ?? null,
+  });
   const { ledger, tools, auth, session, stream, loginToken, shutdownToken, onShutdown } = options;
   const log = options.log ?? ((line: string) => console.error(line));
   const loginLimit = createLoginLimit(options.loginLimit, options.now);
@@ -1404,7 +1417,7 @@ export function createHttp(options: HttpOptions) {
     }
   }
 
-  function hydrateMessages(messages: readonly MessageRow[]): (MessageRow & { attachments?: ProjectFileSummary[] })[] {
+  function hydrateMessages(messages: readonly MessageRow[]): (MessageRow & { attachments?: ProjectFileSummary[]; references?: ComposerReferences })[] {
     const byProject = new Map<string, Set<string>>();
     const parsed = messages.map((msg) => {
       const ids = parseAttachmentIds(msg.attachments_json);
@@ -1416,21 +1429,24 @@ export function createHttp(options: HttpOptions) {
         }
         for (const id of ids) set.add(id);
       }
-      return { msg, ids };
+      return { msg, ids, references: groupComposerReferences(parseMessageReferences(msg.attachments_json)) };
     });
-    if (byProject.size === 0) return [...messages];
     const filesByProject = new Map<string, Map<string, ProjectFileSummary>>();
     for (const [projectId, idSet] of byProject) {
       const rows = ledger.listProjectFilesByIds(projectId, [...idSet]);
       filesByProject.set(projectId, new Map(rows.map((row) => [row.id, toProjectFileSummary(row)])));
     }
-    return parsed.map(({ msg, ids }) => {
-      if (ids.length === 0 || msg.project_id === null) return msg;
-      const lookup = filesByProject.get(msg.project_id);
-      const attachments = ids
-        .map((id) => lookup?.get(id))
-        .filter((file): file is ProjectFileSummary => file !== undefined);
-      return attachments.length > 0 ? { ...msg, attachments } : msg;
+    return parsed.map(({ msg, ids, references }) => {
+      const attachments = ids.length === 0 || msg.project_id === null
+        ? []
+        : ids.map((id) => filesByProject.get(msg.project_id!)?.get(id)).filter((file): file is ProjectFileSummary => file !== undefined);
+      const hasReferences = countComposerReferences(references) > 0;
+      if (attachments.length === 0 && !hasReferences) return msg;
+      return {
+        ...msg,
+        ...(attachments.length > 0 ? { attachments } : {}),
+        ...(hasReferences ? { references } : {}),
+      };
     });
   }
 
@@ -1656,7 +1672,18 @@ export function createHttp(options: HttpOptions) {
         throw new HttpError(400, `单条消息最多附带 ${MAX_MESSAGE_ATTACHMENTS} 个附件`);
       }
     }
-    if (text.trim() === '' && attachmentIds.length === 0) throw new HttpError(400, '消息不能为空');
+    const requested = composerRequestReferences(body.references);
+    if (requested === null) {
+      throw new HttpError(400, 'references 应为形状正确的引用数组（/ 技能与 @ 上下文引用，条数不超过上限）');
+    }
+    let resolvedReferences: ComposerReference[] = [];
+    if (requested.length > 0) {
+      if (projectId === undefined) throw new HttpError(400, '带引用的消息必须指定项目：project_id');
+      // The labels, revisions and slugs are the catalogue's: the client names an object, the
+      // server says what it is. A reference of another project is refused here.
+      resolvedReferences = composerRefs.resolve(projectId, requested);
+    }
+    if (text.trim() === '' && attachmentIds.length === 0 && resolvedReferences.length === 0) throw new HttpError(400, '消息不能为空');
     if (attachmentIds.length > 0) {
       if (projectId === undefined) throw new HttpError(400, '带附件的消息必须指定项目：project_id');
       ledger.getProject(projectId);
@@ -1680,6 +1707,7 @@ export function createHttp(options: HttpOptions) {
         ...(projectId === undefined ? {} : { projectId }),
         ...(leadId === null ? {} : { leadId }),
         ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+        ...(resolvedReferences.length > 0 ? { references: resolvedReferences } : {}),
       });
       ledger.setMessageTaskIntent(result.id, taskIntent);
       if (projectId !== undefined && attachmentIds.length > 0) {
@@ -6574,6 +6602,19 @@ export function createHttp(options: HttpOptions) {
       method: 'GET', path: '/api/projects/:id/history-evidence', outside: true, handle: ({ response, params: [id], url }) => {
         ledger.getProject(id!);
         sendJson(response, 200, ledger.searchHistoryEvidence(id!, Object.fromEntries(url.searchParams)));
+      },
+    },
+    {
+      method: 'GET', path: '/api/projects/:id/composer-references', outside: true, handle: ({ response, params }) => {
+        // What the box may offer for this project. Read-only, and a project that is not there
+        // is a 404 rather than an empty catalogue.
+        try {
+          ledger.getProject(params[0]!);
+        } catch (error) {
+          if (error instanceof InputError) throw new HttpError(404, error.message);
+          throw error;
+        }
+        sendJson(response, 200, composerRefs.catalogue(params[0]!));
       },
     },
     { method: 'GET', path: '/api/projects/:id/conversation', outside: true, handle: ({ response, params, url }) => sendJson(response, 200, conversationOf(params[0]!, url.searchParams.get('segment'), url.searchParams.get('lead'))) },

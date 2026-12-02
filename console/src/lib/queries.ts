@@ -4,6 +4,7 @@
 // changed (live.ts); only what the ledger does not keep (whether a machine is connected,
 // the self-check, the service's own state, what a Run is doing now) is also read on a clock.
 import { api } from './api.ts';
+import type { ComposerReferenceCatalogue } from '@shared/composer-references.ts';
 import type { ExecutorFleetStatus } from '@shared/executor-updates.ts';
 import type { AccountsAndMachines, Approval, ConfigProposalsPage, DoctorCheck, DotfilesBoundaryReport, HostUpdateStatus, ImGroupsPage, InboundPage, KnowledgeEntryPage, KnowledgePage, KnowledgeProposalPage, Overview, PendingJoin, Project, ProjectCollaborationPage, ProjectFileSummary, ProjectGroupsPage, ProjectLead, ProjectRootRuntime, Role, ServiceState, SettingsPage, SkillSource, Task, TaskPage, TriggersPage, WikiConsolePage } from './types.ts';
 
@@ -137,6 +138,17 @@ export const inboundQuery = {
 export const projectFilesQuery = (projectId: string) => ({
   queryKey: [PAGE, 'project-files', projectId],
   queryFn: () => api<{ files: ProjectFileSummary[] }>(`/api/projects/${encodeURIComponent(projectId)}/files`),
+});
+
+// What the composer's `/` and `@` menus may offer for one project: its skills, knowledge, wiki
+// pages, tasks, machines and pools (shared/composer-references.ts). Read on demand, only while
+// one of those triggers is open; project files come from `projectFilesQuery` instead, because a
+// picked file becomes an attachment rather than a reference.
+export const COMPOSER_REFERENCES = [PAGE, 'composer-references'];
+
+export const composerReferencesQuery = (projectId: string) => ({
+  queryKey: [...COMPOSER_REFERENCES, projectId],
+  queryFn: () => api<ComposerReferenceCatalogue>(`/api/projects/${encodeURIComponent(projectId)}/composer-references`),
 });
 
 // Unified IM group bindings across all projects, plus recently discovered unbound groups.

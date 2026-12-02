@@ -57,6 +57,7 @@
 | 不可撤销的事再问一次 | `Confirm`（服务端拒绝的原因显示在它里面） | 同上 |
 | 不常用的动作、图标按钮的名字 | `Menu…`、`Tooltip` | `components/ui/menu.tsx` |
 | Markdown | `Markdown`（原始 HTML 一律丢掉） | `components/markdown.tsx` |
+| 聊天框里的技能与上下文引用、引用胶囊 | `ComposerReferenceMenu`、`ComposerReferenceTray` | `components/composer-references.tsx` |
 
 缺什么加在这些文件里，不在页面里另起一套样式。
 
@@ -75,6 +76,18 @@
 - **登录。** 账号抽屉可以改名，保存始终按内部编号更新；项目和设置也存登录编号、显示当前名字。登录的完整称呼只经 `shared/logins.ts`，机器自己的登录显示为“机器 M 上的 E 登录”；轮次历史显示启动时的名字。
 - **窄屏。** 每个页面在 375px 宽时不横向滚动；第二栏在 `wide` 以下折到正文下面或收进折叠。
 - **文字。** 界面文字用中文大白话、用主人的词；执行器、档位、职能的叫法只从 `shared/` 读。
+
+## 聊天框的引用
+
+项目对话的输入框用两个触发符拿本项目的东西：`/`（旧的 `$` 同样可用）列技能，`@` 列知识、Wiki 页面、项目文件、任务、机器与算力池，`@file`／`@wiki`／`@task`／`@machine`／`@pool`／`@knowledge`（以及 `@skill`）把清单收窄到一组，其余输入按名字全局模糊搜。前缀后面空一格也行（`@task 整理`）。
+
+- 选中的东西是**胶囊，不是正文里的字**：正文照常写要说的话，胶囊排在输入框里，可一键移除；输入框为空时退格移除最后一个。
+- 清单只有一个来源：`GET /api/projects/:id/composer-references`（`GET`、只读、要控制台会话；查询在 `service/composer-refs.ts`）。它按项目隔离——全局条目加本项目的，别的项目的一条都不在；只读账本，组内条数有上限。技能是三个来源的同一份清单：账本里的技能条目、主机技能目录里对本项目生效的、以及本项目可用机器上次上报的本机技能摘要。
+- 发送时正文之外还带 `references`（`shared/composer-references.ts` 的六个分组）。**服务端不信浏览器给的标题与修订**：它拿标识回到同一份清单取出那一份，取不到就拒收这条消息，再把服务端那一份按同一形状投给负责人会话（`service/session-host.ts` 的 `[主人引用]` 段），负责人据此直接填 `skill_ids`、知识的 `id@rev`、`file_ids`、`machine_id`、`pool_id`，不必再搜。
+- **项目文件不是引用。** `@` 选中一个文件就是一次附件，走既有的 `attachment_ids`：一份表示，缩略图、图片视觉输入和 `read_project_file` 都照旧。
+- 引用与被引用的文件一起写在消息既有的 `attachments_json` 里（字符串是文件编号，对象是引用）：账本 schema 不动，只取字符串的旧读者照旧工作（`shared/composer-references.ts` 的 `parseMessageReferences`）。
+- 气泡把引用画成徽章，指向知识条目页、任务页、Wiki 页或机器页；技能只在本机目录里时没有页面，就只写名字。
+- 输入法组合期间不识别触发符、也不拦按键：确认候选的那次 Enter 是主人的，不是控制台的。
 
 ## 数据怎么保持新
 

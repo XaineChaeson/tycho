@@ -1,9 +1,11 @@
 // A conversation with a Router as the rows it is drawn from (lib/conversation.ts): the
 // owner's messages on the right, the Router's replies as written text on the left, what
 // happened in between as one gray line, the tasks a turn made, and the questions asked.
-import { AppWindow, Download, FileText, Paperclip, Quote, Sparkles, Zap } from 'lucide-react';
+import { AppWindow, BookOpen, Cpu, Download, FileText, Layers, ListTodo, Paperclip, Quote, Sparkles, Waypoints, Zap } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
+import { composerReferenceName, composerReferenceKey } from '@shared/composer-references.ts';
+import type { ComposerReference } from '@shared/composer-references.ts';
 import { ACTION_TEXT, taskLine } from '@shared/labels.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { ApprovalCard } from '@/components/approval-card';
@@ -285,6 +287,72 @@ function isTaskResumable(task: Task): boolean {
   return task.resumable === true;
 }
 
+// Where a reference badge leads: the page that holds the thing named. A skill that lives only
+// in a machine's own directory has no page of its own, so its badge is text.
+function referencePath(reference: ComposerReference): string | null {
+  switch (reference.kind) {
+    case 'skill': return reference.origin === 'ledger' ? `/knowledge/entries/${reference.id}` : null;
+    case 'knowledge': return `/knowledge/entries/${reference.id}`;
+    case 'wiki': return '/knowledge?view=wiki';
+    case 'task': return `/task/${reference.id}`;
+    case 'machine': return '/machines';
+    case 'pool': return '/machines';
+  }
+}
+
+// The precise identifier, for the badge's tooltip: what the Lead was given, so a reader can
+// check that the two agree.
+function referenceIdentifiers(reference: ComposerReference): string {
+  switch (reference.kind) {
+    case 'skill': return reference.slug === null ? `skill ${reference.id}` : `skill ${reference.id} · ${reference.slug}`;
+    case 'knowledge': return `${reference.id}@${reference.revision}`;
+    case 'wiki': return `wiki:${reference.vault_id}/${reference.path}`;
+    case 'task': return reference.id;
+    case 'machine': return reference.id;
+    case 'pool': return reference.id;
+  }
+}
+
+const REFERENCE_KIND_KEY: Record<ComposerReference['kind'], string> = {
+  skill: 'proj.composer.kindSkill',
+  knowledge: 'proj.composer.kindKnowledge',
+  wiki: 'proj.composer.kindWiki',
+  task: 'proj.composer.kindTask',
+  machine: 'proj.composer.kindMachine',
+  pool: 'proj.composer.kindPool',
+};
+
+// What a message references, as badges under it: the owner picked these, the service derived
+// their identifiers from the ledger, and the Lead was told the same ones.
+function MineReferences({ references }: { references: readonly ComposerReference[] }) {
+  const { t } = useI18n();
+  if (references.length === 0) return null;
+  return (
+    <div role="list" aria-label={t('proj.composer.refBadgesLabel')} className="flex max-w-[82%] flex-wrap items-center justify-end gap-1">
+      {references.map((reference) => {
+        const Icon = reference.kind === 'skill' ? Sparkles
+          : reference.kind === 'knowledge' ? BookOpen
+            : reference.kind === 'wiki' ? Waypoints
+              : reference.kind === 'task' ? ListTodo
+                : reference.kind === 'pool' ? Layers
+                  : Cpu;
+        const className = 'inline-flex max-w-[220px] items-center gap-1 rounded-lg border border-border bg-muted/60 px-1.5 py-0.5 text-2xs text-muted-foreground';
+        const body = (
+          <>
+            <Icon className="size-3 flex-none" aria-hidden="true" />
+            <span className="min-w-0 truncate font-medium text-foreground">{composerReferenceName(reference)}</span>
+            <span className="flex-none text-faint">{t(REFERENCE_KIND_KEY[reference.kind])}</span>
+          </>
+        );
+        const path = referencePath(reference);
+        return path === null
+          ? <span key={composerReferenceKey(reference)} title={referenceIdentifiers(reference)} className={className}>{body}</span>
+          : <Link key={composerReferenceKey(reference)} to={path} title={referenceIdentifiers(reference)} className={cn(className, 'hover:bg-hover hover:text-foreground')}>{body}</Link>;
+      })}
+    </div>
+  );
+}
+
 export function ItemView({ item, empty, projectId, onSelectTask, liveTasks, onQuote }: {
   item: Item;
   empty?: ReactNode;
@@ -300,6 +368,7 @@ export function ItemView({ item, empty, projectId, onSelectTask, liveTasks, onQu
     case 'mine':
       return (
         <div className="group flex flex-col items-end gap-0.5">
+          {item.references?.length ? <MineReferences references={item.references} /> : null}
           {item.attachments?.length ? (
             <div className="flex max-w-[82%] flex-col items-end gap-1.5">
               <MineAttachments attachments={item.attachments} projectId={projectId} />

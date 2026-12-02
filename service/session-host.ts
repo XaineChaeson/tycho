@@ -25,6 +25,8 @@ import type { Notify } from './notify.ts';
 import type { Processes } from './processes.ts';
 import { hostProcesses, MARKER_ENV, rootSpawnOptions } from './processes.ts';
 import type { Material } from './router-material.ts';
+import { renderComposerReferenceSection } from './composer-refs.ts';
+import { parseMessageReferences } from '../shared/composer-references.ts';
 import { instructionsOf } from '../runner/snapshot.ts';
 import type { MachineInputs } from '../shared/machine-inputs.ts';
 import { restingUntil, scopeKey } from './ledger.ts';
@@ -1456,66 +1458,76 @@ export function createSessionHost(options: SessionHostOptions) {
     return result;
   }
 
+  // What the Lead is handed for one message: what the owner wrote, then the project files the
+  // message carries, then what the owner picked from the chat box's `/` and `@` menus. The
+  // reference section is the point of the menus: the Lead is given the identifiers the tools
+  // take, so it does not have to search for what the owner already named.
   function buildTurnInput(current: Pick<Turn, 'message' | 'attached'>, prefix: string): string | UserContentBlock[] {
     const baseText = renderTurn(current);
     const attachmentIds = parseAttachmentIds(current.message.attachments_json);
     const projectId = current.message.project_id;
-    if (attachmentIds.length === 0 || !projectId) {
+    const referenceSection = renderComposerReferenceSection(parseMessageReferences(current.message.attachments_json));
+    const withAttachments = attachmentIds.length > 0 && Boolean(projectId);
+    if (!withAttachments && referenceSection === null) {
       return prefix === '' ? baseText : `${prefix}\n---\n\n${baseText}`;
     }
-    const rowsById = new Map(
-      ledger.listProjectFilesByIds(projectId, attachmentIds).map((row) => [row.id, row]),
-    );
-    const lines: string[] = [];
+    const sections: string[] = [];
     const imageBlocks: UserContentBlock[] = [];
-    let attachedImageBytes = 0;
-    for (const fileId of attachmentIds) {
-      const file = rowsById.get(fileId);
-      if (!file) {
-        lines.push(`- (id=${fileId}，文件已删除或不可用)`);
-        continue;
-      }
-      const summaryPart = file.summary ? `, summary=${file.summary}` : '';
-      let note = '';
-      if (isRasterImageMime(file.mime)) {
-        if (file.size > MAX_IMAGE_FILE_BYTES) {
-          note = ' [超过图片大小上限，未直接附带视觉输入]';
-        } else if (imageBlocks.length >= MAX_TURN_IMAGES) {
-          note = ` [单回合最多附带 ${MAX_TURN_IMAGES} 张图片，未继续附带视觉输入]`;
-        } else if (!options.dataDir) {
-          note = ' [文件目录未配置，磁盘文件暂不可用]';
-        } else {
-          let bytes: Buffer | null = null;
-          try {
-            bytes = readProjectFileBytes(options.dataDir, projectId, file.id);
-          } catch {
-            bytes = null;
-          }
-          if (bytes === null) {
-            note = ' [磁盘文件缺失，暂不可读]';
-          } else if (bytes.length > MAX_IMAGE_FILE_BYTES) {
+    if (withAttachments) {
+      const rowsById = new Map(
+        ledger.listProjectFilesByIds(projectId!, attachmentIds).map((row) => [row.id, row]),
+      );
+      const lines: string[] = [];
+      let attachedImageBytes = 0;
+      for (const fileId of attachmentIds) {
+        const file = rowsById.get(fileId);
+        if (!file) {
+          lines.push(`- (id=${fileId}，文件已删除或不可用)`);
+          continue;
+        }
+        const summaryPart = file.summary ? `, summary=${file.summary}` : '';
+        let note = '';
+        if (isRasterImageMime(file.mime)) {
+          if (file.size > MAX_IMAGE_FILE_BYTES) {
             note = ' [超过图片大小上限，未直接附带视觉输入]';
-          } else if (!matchesRasterImageMagic(bytes, file.mime)) {
-            note = ' [文件内容与图片格式不符，未作为视觉输入发送]';
-          } else if (attachedImageBytes + bytes.length > MAX_TURN_IMAGE_TOTAL_BYTES) {
-            note = ` [超过单回合图片总大小上限（${Math.floor(MAX_TURN_IMAGE_TOTAL_BYTES / (1024 * 1024))} MiB），未继续附带视觉输入]`;
+          } else if (imageBlocks.length >= MAX_TURN_IMAGES) {
+            note = ` [单回合最多附带 ${MAX_TURN_IMAGES} 张图片，未继续附带视觉输入]`;
+          } else if (!options.dataDir) {
+            note = ' [文件目录未配置，磁盘文件暂不可用]';
           } else {
-            attachedImageBytes += bytes.length;
-            imageBlocks.push({
-              type: 'image',
-              source: { type: 'base64', media_type: file.mime, data: bytes.toString('base64') },
-            });
+            let bytes: Buffer | null = null;
+            try {
+              bytes = readProjectFileBytes(options.dataDir, projectId!, file.id);
+            } catch {
+              bytes = null;
+            }
+            if (bytes === null) {
+              note = ' [磁盘文件缺失，暂不可读]';
+            } else if (bytes.length > MAX_IMAGE_FILE_BYTES) {
+              note = ' [超过图片大小上限，未直接附带视觉输入]';
+            } else if (!matchesRasterImageMagic(bytes, file.mime)) {
+              note = ' [文件内容与图片格式不符，未作为视觉输入发送]';
+            } else if (attachedImageBytes + bytes.length > MAX_TURN_IMAGE_TOTAL_BYTES) {
+              note = ` [超过单回合图片总大小上限（${Math.floor(MAX_TURN_IMAGE_TOTAL_BYTES / (1024 * 1024))} MiB），未继续附带视觉输入]`;
+            } else {
+              attachedImageBytes += bytes.length;
+              imageBlocks.push({
+                type: 'image',
+                source: { type: 'base64', media_type: file.mime, data: bytes.toString('base64') },
+              });
+            }
           }
         }
+        lines.push(`- ${file.name} (id=${file.id}, mime=${file.mime}, size=${file.size} bytes${summaryPart})${note}`);
       }
-      lines.push(`- ${file.name} (id=${file.id}, mime=${file.mime}, size=${file.size} bytes${summaryPart})${note}`);
+      sections.push([
+        '[项目附件]',
+        ...lines,
+        '说明：文本类文件可用 read_project_file 读取，或通过 create_task 的 file_ids 传给执行者。',
+      ].join('\n'));
     }
-    const attachmentSection = [
-      '[项目附件]',
-      ...lines,
-      '说明：文本类文件可用 read_project_file 读取，或通过 create_task 的 file_ids 传给执行者。',
-    ].join('\n');
-    const body = baseText === '' ? attachmentSection : `${baseText}\n\n${attachmentSection}`;
+    if (referenceSection !== null) sections.push(referenceSection);
+    const body = [baseText, ...sections].filter((part) => part !== '').join('\n\n');
     const text = prefix === '' ? body : `${prefix}\n---\n\n${body}`;
     if (imageBlocks.length === 0) return text;
     return [{ type: 'text', text }, ...imageBlocks];

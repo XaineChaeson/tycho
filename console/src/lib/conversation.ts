@@ -5,11 +5,13 @@
 import { t } from '@shared/i18n.ts';
 import { eventHeadline } from '@shared/labels.ts';
 import { fromOwner } from '@shared/triggers.ts';
+import { flattenComposerReferences } from '@shared/composer-references.ts';
+import type { ComposerReference } from '@shared/composer-references.ts';
 import type { Approval, Change, Message, ProjectFileSummary, TaskCapsule, TurnChanges } from './types.ts';
 
 export type Item =
   | { key: string; kind: 'date'; text: string }
-  | { key: string; kind: 'mine'; text: string; attachments?: readonly ProjectFileSummary[]; messageId?: string; at?: string }
+  | { key: string; kind: 'mine'; text: string; attachments?: readonly ProjectFileSummary[]; references?: readonly ComposerReference[]; messageId?: string; at?: string }
   | { key: string; kind: 'note'; text: string; messageId?: string; at?: string }
   | { key: string; kind: 'reply'; id: string; text: string; attachments?: readonly ProjectFileSummary[]; incomplete: boolean; at?: string }
   // `changes` null: what it committed has not been read, so nothing can be said about it.
@@ -23,6 +25,8 @@ const isVisibleInbound = (row: Message): boolean => row.direction === 'in' && ro
 const at = (value: string | undefined): { at?: string } => (value ? { at: value } : {});
 const attachmentsOf = (list: readonly ProjectFileSummary[] | undefined): { attachments?: readonly ProjectFileSummary[] } =>
   list && list.length > 0 ? { attachments: list } : {};
+const referencesOf = (list: readonly ComposerReference[] | undefined): { references?: readonly ComposerReference[] } =>
+  list && list.length > 0 ? { references: list } : {};
 
 // A day, of the reader's own clock: the line between two days of a conversation.
 export function dayKey(value: string | number): string {
@@ -79,12 +83,13 @@ function withDays(items: Item[], paired: ReadonlySet<string>): Item[] {
   return out;
 }
 
-export function conversationItems({ messages, changes, approvals, sending, sendingAttachments }: {
+export function conversationItems({ messages, changes, approvals, sending, sendingAttachments, sendingReferences }: {
   messages: Iterable<Message>;
   changes: ReadonlyMap<string, TurnChanges>;
   approvals: readonly Approval[];
   sending: string | null;
   sendingAttachments?: readonly ProjectFileSummary[];
+  sendingReferences?: readonly ComposerReference[];
 }): Item[] {
   const rows = [...messages].sort((a, b) => (a.id < b.id ? -1 : 1));
   const replies = new Map<string, Message>();
@@ -113,7 +118,7 @@ export function conversationItems({ messages, changes, approvals, sending, sendi
     const trajectory = row.project_id && ['processing', 'processed', 'unverified'].includes(row.state ?? '') ? { messageId: row.id } : {};
     const drawn: Item[] = [!fromOwner(row.channel ?? '')
       ? { key: `in:${row.id}`, kind: 'note', text: eventHeadline(row.text), ...trajectory, ...at(row.created_at) }
-      : { key: `in:${row.id}`, kind: 'mine', text: row.text, ...attachmentsOf(row.attachments), ...trajectory, ...at(row.created_at) }];
+      : { key: `in:${row.id}`, kind: 'mine', text: row.text, ...attachmentsOf(row.attachments), ...referencesOf(row.references ? flattenComposerReferences(row.references) : undefined), ...trajectory, ...at(row.created_at) }];
     const reply = replies.get(row.id);
     if (reply) {
       const rendered = replyItem(reply, row);
@@ -125,7 +130,7 @@ export function conversationItems({ messages, changes, approvals, sending, sendi
     if (turn?.tasks.length) drawn.push({ key: `tasks:${row.id}`, kind: 'capsules', tasks: turn.tasks });
     return drawn;
   });
-  if (sending !== null) items.push({ key: 'sending', kind: 'mine', text: sending, ...attachmentsOf(sendingAttachments) });
+  if (sending !== null) items.push({ key: 'sending', kind: 'mine', text: sending, ...attachmentsOf(sendingAttachments), ...referencesOf(sendingReferences) });
   if (items.length === 0) items.push({ key: 'empty', kind: 'empty' });
   return withDays(items, paired);
 }
