@@ -1111,13 +1111,14 @@ const CANONICAL_TASK_TIER = LEGACY_TIER_IDS
   .map((raw) => `WHEN '${raw}' THEN '${canonicalTier(raw)}'`).join(' ');
 const TASK_TIER_CONTRACT = `CASE WHEN task.tier_override IS NOT NULL THEN task.tier_override_contract
   WHEN json_extract(task.review_of_json, '$.tier') IS NOT NULL THEN 2 ELSE role.default_tier_contract END`;
-export const TASK_TIER_COLUMNS = `CASE WHEN ${TASK_TIER_CONTRACT} = 2 AND ${RAW_TASK_TIER} IN ('${TIER_IDS.join("', '")}') THEN ${RAW_TASK_TIER}
+export const TASK_TIER_COLUMNS = `${RAW_TASK_TIER} AS tier_raw,
+  CASE WHEN ${TASK_TIER_CONTRACT} = 2 AND ${RAW_TASK_TIER} IN ('${TIER_IDS.join("', '")}') THEN ${RAW_TASK_TIER}
     ELSE CASE ${RAW_TASK_TIER} ${CANONICAL_TASK_TIER} END END AS tier,
   CASE WHEN task.tier_override IS NOT NULL AND task.tier_escalated = 1 THEN 'escalated'
        WHEN task.tier_override IS NOT NULL THEN 'override'
        WHEN json_extract(task.review_of_json, '$.tier') IS NOT NULL THEN 'reviewed'
        WHEN role.id IS NOT NULL THEN 'default' END AS tier_source`;
-export const TASK_SELECT = `SELECT task.*, ${RAW_TASK_TIER} AS tier_raw, ${TASK_TIER_COLUMNS},
+export const TASK_SELECT = `SELECT task.*, ${TASK_TIER_COLUMNS},
   CASE WHEN task.review_of_json IS NOT NULL THEN 'none'
     ELSE COALESCE(task.review_policy, CASE WHEN role.needs_review = 1 THEN 'strict' ELSE 'none' END) END AS effective_review_policy,
   CASE WHEN task.review_policy IS NULL THEN 'role' ELSE 'override' END AS review_policy_source,

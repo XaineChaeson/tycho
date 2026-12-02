@@ -232,6 +232,7 @@ export interface TaskSummary {
   source_json: string | null;
   role_id: string | null;
   tier: TierId | null;
+  tier_raw: TaskRow['tier_raw'];
   tier_override: TaskRow['tier_override'];
   legacy_tier_hint: TaskRow['legacy_tier_hint'];
   tier_source: TierSource | null;

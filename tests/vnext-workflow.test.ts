@@ -169,7 +169,10 @@ test('task summaries and their HTTP projections share the ledger tier including 
   const inherited = f.ledger.createTask({ projectId: f.projectId, title: '旧操作档', goal: '运行检查', roleId: 'analyse' }, ctx);
   // A v58 migration can freeze a hint that differs from today's default for the role.
   f.force('UPDATE task SET legacy_tier_hint = ? WHERE id = ?', 'operate', inherited.id);
-  const expected = new Map([[pinned.id, 'standard'], [inherited.id, 'light']]);
+  f.ledger.putRole({ id: 'legacy-decide', name: '旧决策', description: '保留原档位', default_tier: 'decide',
+    permission: 'read', deliverable: 'report', needs_review: false }, USER);
+  const custom = f.ledger.createTask({ projectId: f.projectId, title: '自定义旧档', goal: '只读核查', roleId: 'legacy-decide' }, ctx);
+  const expected = new Map([[pinned.id, 'standard'], [inherited.id, 'light'], [custom.id, 'standard']]);
   for (const [id, tier] of expected) {
     assert.equal(f.ledger.getTask(id).tier, tier);
     assert.equal(f.ledger.listTaskSummaries({ ids: [id] })[0]!.tier, f.ledger.getTask(id).tier);
@@ -181,7 +184,7 @@ test('task summaries and their HTTP projections share the ledger tier including 
     assert.deepEqual(new Map(tasks.map(({ id, tier }) => [id, tier])), expected);
   }
   const { tasks } = await (await get('/api/tasks')).json() as { tasks: { id: string; tier: string }[] };
-  assert.deepEqual(new Map(tasks.map(({ id, tier }) => [id, tier])), new Map([[pinned.id, 'decide'], [inherited.id, 'operate']]));
+  assert.deepEqual(new Map(tasks.map(({ id, tier }) => [id, tier])), new Map([[pinned.id, 'decide'], [inherited.id, 'operate'], [custom.id, 'decide']]));
 });
 
 test('the dispatch policy tool projects the canonical Router tier ahead of retained legacy configuration', async (t) => {

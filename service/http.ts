@@ -48,7 +48,7 @@ import type { WaitingLogin } from './dispatcher.ts';
 import type { Logins } from './logins.ts';
 import type { LoginSettingsInput } from './accounts.ts';
 import { accountNameProblem, loginName, organizationIdOf, takesTypedLogin, typedLoginRefusal, type AccountLoginOffer } from '../shared/logins.ts';
-import { canonicalTier, isTierId, isTierInput, legacyTierProjection, resolveTier, showTier, LEGACY_TIER_IDS, TIER_IDS, tierDictionaryView, type TierId, type TierInput } from '../shared/tiers.ts';
+import { canonicalTier, isLegacyTierId, isTierId, isTierInput, legacyTierProjection, resolveTier, showTier, LEGACY_TIER_IDS, TIER_IDS, tierDictionaryView, type TierId, type TierInput } from '../shared/tiers.ts';
 import { effectiveRouteOfLogin, equivalentSlotKeys, normalizeDispatchSlotsConfig, normalizeTierSlots, slotForLogin, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
 import { dispatchOrderKey } from './settings.ts';
 import { ROUTER_RECEIPT, type RouterCallTrace } from '../shared/trajectory.ts';
@@ -901,9 +901,11 @@ export function createHttp(options: HttpOptions) {
     return ledger.activeReview(taskId);
   }
 
-  function projectedTaskTier(task: { tier?: string | null; role_id?: string | null; legacy_tier_hint?: string | null }, contract: 1 | 2): string | null {
+  function projectedTaskTier(task: { tier?: string | null; tier_raw?: string | null; role_id?: string | null; legacy_tier_hint?: string | null }, contract: 1 | 2): string | null {
     const { tier } = task;
-    return contract === 2 ? tier ?? null : task.legacy_tier_hint ?? (isTierInput(tier) ? legacyTierForRole(task.role_id ?? '', tier) : tier) ?? null;
+    if (contract === 2) return tier ?? null;
+    const legacy = task.legacy_tier_hint ?? (isLegacyTierId(task.tier_raw) ? task.tier_raw : undefined);
+    return legacy ?? (isTierInput(tier) ? legacyTierForRole(task.role_id ?? '', tier) : tier) ?? null;
   }
 
   function assignmentOf(task: {
@@ -911,6 +913,7 @@ export function createHttp(options: HttpOptions) {
     state: string;
     role_id?: string | null;
     tier?: string | null;
+    tier_raw?: string | null;
     tier_source?: string | null;
     legacy_tier_hint?: string | null;
     login_id?: string | null;
