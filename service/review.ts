@@ -133,8 +133,9 @@ export function writersOf(rounds: readonly WrittenRound[]): string[] {
 }
 
 // The executor a round ran on, as its snapshot recorded it.
-export function executorOf(snapshotJson: string): string | undefined {
-  const snapshot = JSON.parse(snapshotJson) as { executor?: unknown; login?: { executor?: unknown } };
+type ExecutorSnapshot = { executor?: unknown; login?: { executor?: unknown } };
+export function executorOf(stored: string | ExecutorSnapshot): string | undefined {
+  const snapshot: ExecutorSnapshot = typeof stored === 'string' ? JSON.parse(stored) : stored;
   const executor = typeof snapshot.executor === 'string' ? snapshot.executor : snapshot.login?.executor;
   return typeof executor === 'string' ? executor : undefined;
 }

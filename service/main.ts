@@ -1607,6 +1607,7 @@ export async function startService(options: ServiceOptions) {
       knowledgeLimits: () => knowledgeLimits(settings),
       reportedEntry: nodes.reportedEntry,
       reportedSkills: nodes.reportedSkills,
+      supportsIndependentReview: nodes.supportsIndependentReview,
       outputReady,
       externalEntryEnabled,
       log,

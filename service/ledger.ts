@@ -24,7 +24,7 @@ import {
 import {
   cannotReviewText, DECIDE_ABANDON_OPTION, DECIDE_ACCEPT_OPTION, NEEDS_PASS_TEXT,
   RELEASE_NEEDS_PASS_TEXT, REVIEW_IN_PROGRESS_TEXT,
-  REVIEW_ONLY_TEXT, REVIEW_ROLE_LOCK_TEXT, reviewHeldGateText, shortDeliveryText,
+  reviewHeldGateText,
   type BoundFile, type ReviewGateInfo, type ReviewOf, type SameExecutor, type Verdict, type VerdictRecord,
 } from '../shared/review.ts';
 import { deliveryOf, executorOf, neverRan, parseReviewOf, productStale, roundCode, roundSourceOf, sameFiles, sourceHeadOf, verdictOf, writersOf, type CodeSource, type HeldArtifacts, type Product, type Registration, type RoundArtifacts } from './review.ts';
@@ -1425,7 +1425,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     whitelisted: (actor, channel) => (readSetting<Whitelist>('whitelist', {})[channel] ?? []).includes(actor),
     newTopic: (projectId, ctx) => messages.newTopic(projectId, ctx),
     answerApproval: (id, answers, actor, via, messageId) => api.answerApproval(id, answers, actor, via, messageId),
-    currentProduct: (taskId) => api.currentProduct(taskId),
+    acceptTask: (taskId, basis, ctx) => acceptInTransaction(loadTask(taskId), basis, ctx, {}),
   });
   // Gate and curation Tasks are made by the knowledge module, with the same checks as any
   // other, and queued at once (docs/design/knowledge-and-skills.md §3, §5.3). Bound late: the

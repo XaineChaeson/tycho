@@ -101,6 +101,7 @@ export interface DispatcherOptions {
   capable?: (machineId: string, executor: string) => boolean;
   // Last executor status from the machine, if one has arrived.
   reported?: Reported;
+  supportsIndependentReview?: (machineId: string) => boolean;
   reportedEntry?: (machineId: string) => NodeEntryReport | null;
   reportedSkills?: (machineId: string) => NodeSkillsReport | null;
   externalEntryEnabled?: () => boolean;
@@ -486,6 +487,7 @@ export function createDispatcher(options: DispatcherOptions) {
       }
     }
     return scoped
+      .filter(machine => task.review_of_json === null || (options.supportsIndependentReview?.(machine.id) ?? true))
       .filter(machine=>!requireOutput||options.outputReady?.(machine.id)===true)
       .filter((machine) => machine.drainAt === undefined && (!machine.ephemeral || (options.capable?.(machine.id, login.executor) ?? true)));
   }

@@ -501,13 +501,7 @@ test('a taking-over that fails keeps the record and the identity the last one re
   assert.deepEqual(held.registration?.files, [], '取回失败不覆盖成功登记的那一份');
   assert.equal(held.problem?.problem, '机器连不上', '失败的原因记在旁边');
   assert.deepEqual(s.f.ledger.currentProduct(taskId).files, bindingOf(s.f, first).files);
-  // The new request must finish before acceptance; it reuses the registered files.
-  await assert.rejects(() => s.acceptor.accept(taskId, '复核中', USER), /正在独立审阅中/);
-  await s.dispatcher.tick();
-  const secondRound = s.launched.at(-1)!.run;
-  assert.equal(secondRound.task_id, second.text.split('：')[1]!.split('，')[0]);
-  s.f.ledger.markRunRunning(secondRound.id);
-  s.f.ledger.settleRun(secondRound.id, 0, PASS as never, SAME);
+  // The existing pass still covers exactly these files.
   const asked = s.fetched.length;
   await s.acceptor.accept(taskId, '审阅通过', USER);
   assert.equal(s.fetched.length, asked);

@@ -104,6 +104,11 @@ test("a project's Router is given the global and its own entries: resident in fu
   const onDemand = put({ title: '全局按需的', body: '按需正文' });
   const mine = put({ title: '项目里的', body: '项目正文', project_ids: [f.projectId, other], loading: 'resident' });
   const theirs = put({ title: '别人的', body: '别人正文', project_ids: [other], loading: 'resident' });
+  const legacyGlobal = { ...f.ledger.getEntry(global)!, roles: ['review'] };
+  assert.deepEqual(
+    f.ledger.applicable(f.projectId, null, [legacyGlobal, f.ledger.getEntry(onDemand)!]).map(({ id }) => id),
+    [global, onDemand],
+  );
   const given = routerKnowledge(f.ledger.applicable(f.projectId, null));
   assert.deepEqual(given.resident, [`${global}@1`, `${mine}@1`], '全局的和本项目的常驻条目全文');
   assert.ok(given.residentText.includes('全局正文') && given.residentText.includes('项目正文'));

@@ -1616,15 +1616,12 @@ export function createKnowledge(db: Db, write: <T>(fn: () => T) => T, options: K
       return [...kept, ...added];
     },
 
-    // What applies to a round of this project and role, in the order the brief lists it (§4.1):
-    // knowledge before skills; in each, global before project, and in each group the entries for
-    // any role before the ones narrowed to this role. Entries of other projects, or narrowed to
-    // other roles, are not here. `from` is the entries to choose among: those in force, unless a
-    // change is being weighed. The set a round is given, skills and all: one comparable set.
+    // Select active entries by project, listing global entries first within knowledge and skills.
+    // A proposed change can supply its own entries for the same selection.
     applicable(projectId: string | null, roleId: string | null, from?: readonly Entry[]): Entry[] {
       const rows = from ?? db.all<Joined>(`${ENTRY_SELECT} WHERE knowledge.state = 'active' ORDER BY knowledge.rowid`).map(joinedEntry);
-      const fits = rows.filter(({ state, project_ids: projects, roles }) => state === 'active' && (projects === null || (projectId !== null && projects.includes(projectId))));
-      const rank = ({ kind, project_ids: projects, roles }: Entry): number => (kind === 'skill' ? 4 : 0) + (projects === null ? 0 : 2) + (roles.length === 0 ? 0 : 1);
+      const fits = rows.filter(({ state, project_ids: projects }) => state === 'active' && (projects === null || (projectId !== null && projects.includes(projectId))));
+      const rank = ({ kind, project_ids: projects }: Entry): number => (kind === 'skill' ? 2 : 0) + (projects === null ? 0 : 1);
       return fits.map((entry, at) => ({ entry, at })).sort((a, b) => rank(a.entry) - rank(b.entry) || a.at - b.at).map(({ entry }) => entry);
     },
 

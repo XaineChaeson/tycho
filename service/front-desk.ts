@@ -9,8 +9,6 @@ import { InputError } from './errors.ts';
 import { ulid } from './ids.ts';
 import { projectStoppedIn, type MessageRow } from './messages.ts';
 import { ACTION_TEXT, ALL_PROJECTS_ARCHIVED_TEXT, PROJECT_ARCHIVED_TEXT, PROJECT_PAUSED_LABEL, PROJECT_PAUSED_TEXT } from '../shared/labels.ts';
-import { NEEDS_PASS_TEXT, REVIEW_IN_PROGRESS_TEXT, reviewHeldGateText, type VerdictRecord } from '../shared/review.ts';
-import { parseReviewOf, productStale, type Product } from './review.ts';
 import { createKnowledge, DEFAULT_KNOWLEDGE_LIMITS } from './knowledge.ts';
 
 // What a choice or an answer is typed with: the end of the id, its random part.
@@ -108,8 +106,7 @@ interface Deps {
   whitelisted(actor: string, channel: FrontChannel): boolean;
   newTopic(projectId: string, ctx: Ctx): void;
   answerApproval(id: string, answers: string[], actor: string, via: string, messageId?: string): { status: string };
-  currentProduct(taskId: string): Product;
-  acceptTask?: (taskId: string, basis: string, ctx: Ctx) => void;
+  acceptTask(taskId: string, basis: string, ctx: Ctx): void;
   resumeTask?: (taskId: string, ctx: Ctx) => void;
   decideProposal?: (proposalId: string, decision: { decision: 'approve' | 'reject'; digest: string; note?: string; via: string }, ctx: Ctx) => { state: string };
 }
@@ -208,45 +205,6 @@ export function createFrontDesk(db: Db, write: <T>(fn: () => T) => T, deps: Deps
     project_id: string | null;
     title: string;
     state: string;
-    review_of_json: string | null;
-    verdict_json: string | null;
-    reason: string | null;
-  }
-
-  function taskReviewCheck(task: DeskTaskRow): { blocked: string | null; sameExecutor?: string } {
-    const product = deps.currentProduct(task.id);
-    if (!product.needsReview) return { blocked: null };
-    const reviews = db.all<DeskTaskRow>(
-      `SELECT id, project_id, title, state, review_of_json, verdict_json, reason
-       FROM task WHERE json_extract(review_of_json, '$.task_id') = ? ORDER BY rowid`,
-      task.id,
-    );
-    const passes: { binding: NonNullable<ReturnType<typeof parseReviewOf>>; verdict: VerdictRecord }[] = [];
-    for (const review of reviews) {
-      if (review.verdict_json === null) continue;
-      const verdict = JSON.parse(review.verdict_json) as VerdictRecord;
-      const binding = parseReviewOf(review.review_of_json);
-      if (verdict.result === 'pass' && binding !== null) passes.push({ binding, verdict });
-    }
-    const validPasses = passes.filter(({ binding }) => productStale(binding, product) === null);
-    if (validPasses.length > 0) {
-      const executors = validPasses.map(({ verdict }) => verdict.same_executor);
-      const sameExecutor = executors.every((ex) => ex !== undefined) ? executors[0] : undefined;
-      return sameExecutor === undefined ? { blocked: null } : { blocked: null, sameExecutor };
-    }
-    const active = reviews.filter((review) => {
-      if (review.state === 'done' || review.state === 'abandoned') return false;
-      const binding = parseReviewOf(review.review_of_json);
-      return binding !== null && productStale(binding, product) === null;
-    }).at(-1);
-    if (active) {
-      const blocked = active.state === 'held' || active.state === 'waiting_person'
-        ? reviewHeldGateText(active.reason)
-        : REVIEW_IN_PROGRESS_TEXT;
-      return { blocked };
-    }
-    const stale = passes.map(({ binding }) => productStale(binding, product)).filter((why): why is string => why !== null);
-    return { blocked: stale.length > 0 ? `${NEEDS_PASS_TEXT}（有过的“通过”已经不算：${stale.at(-1)}）` : NEEDS_PASS_TEXT };
   }
 
   const knowledgeDesk = createKnowledge(db, (fn) => fn(), {
@@ -595,7 +553,7 @@ export function createFrontDesk(db: Db, write: <T>(fn: () => T) => T, deps: Deps
           case 'accept': {
             const code = said.code.toUpperCase();
             const ready = db.all<DeskTaskRow>(
-              `SELECT id, project_id, title, state, review_of_json, verdict_json, reason
+              `SELECT id, project_id, title, state
                FROM task WHERE state = 'ready' ORDER BY rowid`,
             ).filter((row) => row.id.endsWith(code));
             if (ready.length !== 1) {
@@ -622,21 +580,7 @@ export function createFrontDesk(db: Db, write: <T>(fn: () => T) => T, deps: Deps
             const done = command(task.project_id);
             const effectiveBasis = said.basis || '主人验收通过';
             try {
-              db.savepoint(() => {
-                if (deps.acceptTask) {
-                  deps.acceptTask(task.id, effectiveBasis, ctx);
-                  return;
-                }
-                const { blocked, sameExecutor } = taskReviewCheck(task);
-                if (blocked !== null) throw new InputError(blocked);
-                const now = nowIso();
-                db.run(`UPDATE approval SET state = 'closed', decided_at = ? WHERE task_id = ? AND state = 'open'`, now, task.id);
-                db.run(`UPDATE task SET state = 'done', reason = NULL, wake_at = NULL, closed_at = ? WHERE id = ?`, now, task.id);
-                writeChange(db, 'task.accept', ctx, { taskId: task.id }, {
-                  basis: effectiveBasis,
-                  ...(sameExecutor === undefined ? {} : { same_executor: sameExecutor }),
-                });
-              });
+              db.savepoint(() => deps.acceptTask(task.id, effectiveBasis, ctx));
               reply(id, input, `已验收通过：${task.title}（${shortCode(task.id)}）`, { projectId: task.project_id, path: `/task/${task.id}` });
             } catch (err) {
               if (!(err instanceof InputError)) throw err;
@@ -648,7 +592,7 @@ export function createFrontDesk(db: Db, write: <T>(fn: () => T) => T, deps: Deps
           case 'resume': {
             const code = said.code.toUpperCase();
             const candidates = db.all<DeskTaskRow>(
-              `SELECT id, project_id, title, state, review_of_json, verdict_json, reason
+              `SELECT id, project_id, title, state
                FROM task WHERE state IN ('held', 'waiting_person') ORDER BY rowid`,
             ).filter((row) => row.id.endsWith(code));
             if (candidates.length !== 1) {

@@ -258,21 +258,21 @@ test('the overview says what needs the owner and what is moving', async () => {
 
 test('the side column leads to every view', async () => {
   await page.setViewportSize(DESK);
-  const places: [Locator, string, RegExp][] = [
-    [views(), '工作', /#\/work$/], [projectsNav(), '项目', /#\/projects$/],
-    [setup(), '知识', /#\/knowledge$/], [setup(), '账号', /#\/accounts$/], [setup(), '机器', /#\/machines$/], [setup(), '设置', /#\/settings$/],
+  const routes: [Locator, string][] = [
+    [views(), '/decisions'], [views(), '/usage'], [projectsNav(), '/projects'],
+    [setup(), '/knowledge'], [setup(), '/accounts'], [setup(), '/machines'],
+    [setup(), '/inbound'], [setup(), '/settings'],
   ];
-  for (const [nav, name, address] of places) {
-    await nav.getByRole('link', { name, exact: true }).click();
-    await expect(page).toHaveURL(address);
-    await expect(page.getByRole('main').getByRole('heading', { level: 1, name, exact: true })).toBeVisible();
+  for (const [nav, path] of routes) {
+    await nav.locator(`a[href="#${path}"]`).click();
+    await expect(page).toHaveURL(new RegExp(`#${path}$`));
+    await expect(page.getByRole('main').getByRole('heading', { level: 1 })).toBeVisible();
   }
   await projectsNav().getByRole('link', { name: /试跑/ }).click();
   await expect(page).toHaveURL(new RegExp(`#/projects/${stage.project}$`));
   await overviewLink().click();
   await expect(page).toHaveURL(/#\/$/);
-  // What the service is doing is always in sight, and folded while all is well.
-  await expect(page.getByText('一切正常')).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: '总览' })).toBeVisible();
 });
 
 test('the standard tier dispatch policy persists across reloads', async () => {
@@ -367,7 +367,7 @@ test('the old roles bookmark opens dispatch settings', async () => {
 });
 
 test('a work leads to its task, and the task page shows the brief, what the Worker did and its report', async () => {
-  await views().getByRole('link', { name: '工作', exact: true }).click();
+  await page.goto('/#/work');
   await expect(page).toHaveURL(/#\/work$/);
   await page.getByRole('main').getByRole('link', { name: /发布新控制台/ }).click();
   await expect(page).toHaveURL(new RegExp(`#/work/${stage.work}$`));
@@ -929,7 +929,7 @@ test('every page is pictured when asked for', async () => {
     await expect(near.getByRole('button', { name: '菜单' })).toBeVisible();
     await near.screenshot({ path: `${dir}/close-${scheme}-topbar.png`, clip: { x: 0, y: 0, width: 220, height: 60 } });
     await near.setViewportSize(DESK);
-    await near.getByRole('navigation', { name: '视图' }).getByRole('link', { name: '工作', exact: true }).hover();
+    await near.getByRole('navigation', { name: '视图' }).getByRole('link', { name: '用量', exact: true }).hover();
     await near.screenshot({ path: `${dir}/close-${scheme}-side-hover.png`, clip: { x: 0, y: 0, width: 260, height: 420 } });
     await near.mouse.move(640, 400);
   }

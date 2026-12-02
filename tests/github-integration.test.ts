@@ -627,7 +627,7 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
   // Helper to verify poll + credential scoping for a given run, in the order a client works:
   // the poll (which carries this client's capabilities and answers with the start command), then
   // the credential request the command asks for.
-  async function checkRunTokenDelivery(targetTaskId: string, targetRunId: string, capabilities?: Record<string, unknown>): Promise<{ credStatus: number; credBody: NodeCredentialAnswer | null; pollGithub: boolean | undefined }> {
+  async function checkRunTokenDelivery(targetTaskId: string, targetRunId: string, capabilities?: Record<string, unknown>, refused = false): Promise<{ credStatus: number; credBody: NodeCredentialAnswer | null; pollGithub: boolean | undefined }> {
     const pPromise = fetch(`${base}/api/node/poll`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${nodeToken}`, 'Content-Type': 'application/json' },
@@ -646,15 +646,16 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
       env: {},
       credential: null,
     });
+    const delivery = refused ? assert.rejects(sPromise, /需要升级/) : sPromise;
     const pRes = await pPromise;
     assert.equal(pRes.status, 200);
     const pJson = (await pRes.json()) as NodePollAnswer;
-    assert.equal(pJson.command?.kind, 'start');
+    assert.equal(pJson.command?.kind, refused ? undefined : 'start');
     const pollGithub = pJson.command?.kind === 'start' ? pJson.command.github : undefined;
     if (pJson.command?.kind === 'start') {
       nodes.report(machine.id, pJson.command.id, true, { code: 0, confirmed: true, pid: 123, started_at: new Date().toISOString() });
     }
-    await sPromise;
+    await delivery;
     const cRes = await fetch(`${base}/api/node/runs/${encodeURIComponent(targetRunId)}/credential`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${nodeToken}`, 'Content-Type': 'application/json' },
@@ -692,7 +693,7 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
     },
     USER,
   );
-  const roResult = await checkRunTokenDelivery(roTask.id, roRun.id, { github_review_fetch: true });
+  const roResult = await checkRunTokenDelivery(roTask.id, roRun.id, { independent_review: true });
   assert.equal(roResult.credStatus, 200);
   assert.equal(roResult.credBody?.github_token, PAT_TOKEN);
   assert.equal(roResult.pollGithub, true);
@@ -716,9 +717,13 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
     },
     USER,
   );
-  const roLegacy = await checkRunTokenDelivery(roLegacyTask.id, roLegacyRun.id);
+  const roLegacy = await checkRunTokenDelivery(roLegacyTask.id, roLegacyRun.id, { github_readonly_fetch: true }, true);
   assert.equal(roLegacy.credStatus, 409);
   assert.equal(roLegacy.pollGithub, undefined);
+  const legacySnapshot = await fetch(`${base}/api/node/runs/${roLegacyRun.id}/snapshot`, {
+    headers: { Authorization: `Bearer ${nodeToken}` },
+  });
+  assert.equal(legacySnapshot.status, 409);
 
   // A read-only round whose own source is a folder on that machine: no token either, even for a
   // client that would destroy it — the project names a GitHub repository, but this round has no
@@ -746,7 +751,7 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
     },
     USER,
   );
-  const roFolder = await checkRunTokenDelivery(roFolderTask.id, roFolderRun.id, { github_review_fetch: true });
+  const roFolder = await checkRunTokenDelivery(roFolderTask.id, roFolderRun.id, { independent_review: true });
   assert.equal(roFolder.credStatus, 409);
   assert.equal(roFolder.pollGithub, undefined);
 
@@ -762,7 +767,7 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
     { login: account, machine, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b' }, expectedRevision: nonGhTask.revision },
     USER,
   );
-  const nonGhResult = await checkRunTokenDelivery(nonGhTask.id, nonGhRun.id, { github_review_fetch: true });
+  const nonGhResult = await checkRunTokenDelivery(nonGhTask.id, nonGhRun.id, { independent_review: true });
   assert.equal(nonGhResult.credStatus, 409);
   assert.equal(nonGhResult.pollGithub, undefined);
 
@@ -799,7 +804,7 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
     { login: account, machine, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b' }, expectedRevision: knowledgeTask.revision },
     USER,
   );
-  const knowledgeResult = await checkRunTokenDelivery(knowledgeTask.id, knowledgeRun.id, { github_review_fetch: true });
+  const knowledgeResult = await checkRunTokenDelivery(knowledgeTask.id, knowledgeRun.id, { independent_review: true });
   assert.equal(knowledgeResult.credStatus, 409);
   assert.equal(knowledgeResult.pollGithub, undefined);
 

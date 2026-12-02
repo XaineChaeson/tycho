@@ -699,7 +699,7 @@
   "sh.competence.reason.caution": "打回或升档偏高，建议调低此档位优先级或改用更强登录",
   "sh.competence.reason.steady": "表现平稳，可按当前路由继续使用",
   "sh.grants.accept.label": "验收",
-  "sh.grants.accept.hint": "审阅通过（职能要审阅的）后由负责人直接验收，取回产物。",
+  "sh.grants.accept.hint": "允许负责人直接验收并取回产物。需要独立复核时，先等待复核通过。",
   "sh.grants.integrate.label": "并入主线",
   "sh.grants.integrate.hint": "已验收任务的代码由负责人合入：派执行器在代码托管平台上合那一轮开的 PR，只合审过的那个提交，平台的分支保护照旧。",
   "sh.grants.release.label": "上线",

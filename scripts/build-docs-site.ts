@@ -1588,7 +1588,7 @@ const INST = {
 const VIEWS = {
   zh: {
     trace: { route: 'work', workMode: 'trace', title: 'TRACE // 执行脉搏泳道', desc: '真实 ELK 工作泳道图：实时呈现已完成、待验收、审阅中与待审批波次，点击任意任务节点即可查看报告与操作。', href: 'docs/architecture.html' },
-    hud: { route: 'work', workMode: 'hud', title: 'HUD // 45° PCB 派发蓝图', desc: '航天测控风 45° 走线蓝图视图，直观呈现父子任务依赖、角色分配与多机算力流向。', href: 'docs/architecture.html' },
+    hud: { route: 'work', workMode: 'hud', title: 'HUD // 45° PCB 派发蓝图', desc: '航天测控风 45° 走线蓝图视图，直观呈现父子任务依赖与多机算力流向。', href: 'docs/architecture.html' },
     project: { route: 'project', title: '项目对话与双栏工作台', desc: '现在就可以在底部输入框发一条真实指令 —— 观看总控拆活、派发执行、并自动生成一条新知识进化提案！', href: 'docs/quickstart.html' },
     wiki: { route: 'wiki', title: 'GitHub 领域 LLM Wiki 阅读器', desc: '分层目录树 + 单 H1 编辑式正文 + 粘性大纲 + 6h 巡检状态：点击左侧文档树、检索 FTS5 或一键体验健康巡检。', href: 'docs/knowledge-and-skills.html' },
     knowledge: { route: 'knowledge', title: '知识自进化中心', desc: '查看「等你点头」待审提案，点击进入核验原始证据与影响面，点「同意」立即晋升为全局/项目生效知识。', href: 'docs/knowledge-and-skills.html' },
@@ -1597,7 +1597,7 @@ const VIEWS = {
   },
   en: {
     trace: { route: 'work', workMode: 'trace', title: 'TRACE // Execution Pulse Swimlane', desc: 'Live ELK swimlane DAG showing done, ready-to-accept, reviewing, and awaiting-owner tasks — click any node to inspect.', href: 'docs/architecture.html' },
-    hud: { route: 'work', workMode: 'hud', title: 'HUD // 45° PCB Dispatch Blueprint', desc: 'Mission-control 45° routed DAG blueprint visualizing parent/child dependencies, roles, and worker machines.', href: 'docs/architecture.html' },
+    hud: { route: 'work', workMode: 'hud', title: 'HUD // 45° PCB Dispatch Blueprint', desc: 'Mission-control 45° routed DAG blueprint visualizing parent/child dependencies and worker machines.', href: 'docs/architecture.html' },
     project: { route: 'project', title: 'Project Router & Split Workspace', desc: 'Type any prompt in the bottom composer right now — watch the router dispatch a live task and propose a new Knowledge Lesson!', href: 'docs/quickstart.html' },
     wiki: { route: 'wiki', title: 'GitHub Domain LLM Wiki Reader', desc: 'Layered folder tree, editorial single-H1 reader, sticky TOC, prefix visibility, and 6h zero-token patrol — try search & patrol live.', href: 'docs/knowledge-and-skills.html' },
     knowledge: { route: 'knowledge', title: 'Knowledge Self-Evolution Center', desc: 'Inspect evidence-backed proposals awaiting your approval; click Approve to promote live into active Knowledge & Skills.', href: 'docs/knowledge-and-skills.html' },

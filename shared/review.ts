@@ -106,10 +106,6 @@ export let ESCALATED_REASON: string = escalatedReason('standard');
 // Why the Router cannot move an escalated Task back down: it was put on this tier by the
 // service, and only the owner changes that (§6).
 export const reviewTierLockText = (tier: string): string => t('sh.review.tierLock', { tier: tierLabel(tier) });
-export let REVIEW_NEEDS_TARGET_TEXT: string = t('sh.review.needsTarget');
-export let REVIEW_ONLY_TEXT: string = t('sh.review.onlyReview');
-export let REVIEW_ROLE_LOCK_TEXT: string = t('sh.review.roleLock');
-export let REVIEW_OWNER_TEXT: string = t('sh.review.ownerPending');
 export let ACCEPT_WITHOUT_REVIEW_LABEL: string = t('sh.review.acceptWithoutReview');
 
 export const listText = (items: readonly string[]): string => items.length === 0 ? t('sh.review.listEmpty') : items.join(t('sh.listSep'));
@@ -178,10 +174,6 @@ export const DECIDE_REJECTION_OPTIONS: readonly [string, string, string] = decid
 
 onLocaleChange(() => {
   ESCALATED_REASON = escalatedReason('standard');
-  REVIEW_NEEDS_TARGET_TEXT = t('sh.review.needsTarget');
-  REVIEW_ONLY_TEXT = t('sh.review.onlyReview');
-  REVIEW_ROLE_LOCK_TEXT = t('sh.review.roleLock');
-  REVIEW_OWNER_TEXT = t('sh.review.ownerPending');
   ACCEPT_WITHOUT_REVIEW_LABEL = t('sh.review.acceptWithoutReview');
   SAME_EXECUTOR_LABEL = t('sh.review.sameExecutorLabel');
   NEEDS_PASS_TEXT = t('sh.review.needsPass');
@@ -233,8 +225,3 @@ export function rejectedOnDecideAbout(verdict: Verdict): string {
 
 export const cannotReviewText = (verdict: Verdict): string =>
   t('sh.review.cannotReview', { detail: verdict.missing ?? verdict.summary });
-
-// Why a round that ended saying "done" is not ready to be accepted: its role's deliverable
-// is not in the receipt.
-export const shortDeliveryText = (role: string, problem: string): string =>
-  t('sh.review.shortDelivery', { role, problem });

@@ -752,7 +752,7 @@ export function createClient(options: ClientOptions) {
     const finalDir = join(box.runDir, 'snapshot');
     // The whole snapshot or none of it: written under another name and moved into place once
     // every file is there, so a prepare cut short leaves no snapshot/ a start would take — a
-    // read-only round whose access.json had not arrived would otherwise be started writable.
+    // review must have its task-kind marker in place before it can start.
     const snapshotDir = join(box.runDir, `snapshot.incoming.${process.pid}`);
     rmSync(finalDir, { recursive: true, force: true });
     rmSync(snapshotDir, { recursive: true, force: true });
@@ -1422,7 +1422,7 @@ export function createClient(options: ClientOptions) {
               // on the machine it reaches by the bridge (node/ssh-bridge.ts), which writes the
               // helper there for the fetch, exports none of the four names to the Worker, and takes
               // the helper away before starting it.
-              github_review_fetch: true,
+              independent_review: true,
             },
             bounded_output: 1,
             output: { capacity: outputPage.capacity, references: outputPage.references, legacy: outputPage.legacy },

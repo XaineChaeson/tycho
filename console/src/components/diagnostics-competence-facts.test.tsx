@@ -159,7 +159,7 @@ test('a noteworthy task prefills an editable proposal and submits the edited dra
   expect(screen.getByRole('status')).toHaveTextContent('已提交至知识库并生效');
   expect(app.calls).toEqual([{
     path: PROPOSALS_PATH, method: 'POST',
-    body: { ...draft, outputs: [{ ...output, title: '检查目标索引' }] },
+    body: { ...draft, outputs: [{ ...output, title: '检查目标索引', roles: [] }] },
   }]);
 });
 
@@ -198,7 +198,7 @@ test('a noteworthy task proposal can be submitted with just title and body after
     path: PROPOSALS_PATH, method: 'POST',
     body: {
       ...draft,
-      outputs: [{ ...output, when_to_use: '' }],
+      outputs: [{ ...output, when_to_use: '', roles: [] }],
       why: { when: '', changes: '', generalizes: '' },
       evidence: [],
     },

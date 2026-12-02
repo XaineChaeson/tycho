@@ -46,10 +46,10 @@ function setup(t: TestContext, channel: FrontChannel = 'wecom') {
 const message = (f: Fixture, id: string) => f.ledger.getMessage(id);
 
 for (const channel of ['wecom', 'weixin'] as const) {
-  test(`${channel} accepts a product after its fast diff review passes`, (t) => {
+  test(`${channel} requires a current independent pass before accepting the owner's reviewed product`, (t) => {
     const { f, say, said } = setup(t, channel);
     const owner = { actor: 'console' };
-    const task = f.ledger.createTask({ projectId: f.projectId, title: '快审改动', goal: '修复问题', independentReview: true, reviewFocus: '核对报告', ownerAcceptRequired: true }, owner);
+    const task = f.ledger.createTask({ projectId: f.projectId, title: '快审改动', goal: '修复问题', independentReview: channel === 'wecom', reviewFocus: '核对报告', ownerAcceptRequired: true }, owner);
     f.ledger.queueTask(task.id, owner);
     const author = f.ledger.createRun(task.id, f.login, owner);
     f.ledger.markRunRunning(author.id);
@@ -62,6 +62,11 @@ for (const channel of ['wecom', 'weixin'] as const) {
       projectId: f.projectId, title: '审阅改动', goal: '核对验收项', reviewOf: { taskId: task.id, runId: author.id, revision: task.revision, registration },
     }, { actor: 'router' });
     assert.equal(JSON.parse(review.review_of_json!).review_focus, '核对报告');
+    // Weixin explicitly requests review on a task that left the switch at its default.
+    say(`验 ${shortCode(task.id)}`);
+    assert.equal(f.task(task.id).state, 'ready');
+    assert.equal(said().at(-1), f.ledger.reviewGate(task.id));
+    f.ledger.setProjectGrants(f.projectId, ['accept'], owner);
     f.ledger.queueTask(review.id, USER);
     const run = f.ledger.createRun(review.id, { ...f.login, login: reviewer, snapshot: {
       ...f.login.snapshot, tier: review.tier!, executor: reviewer.executor, tier_value: reviewer.tiers.standard,
@@ -70,6 +75,16 @@ for (const channel of ['wecom', 'weixin'] as const) {
     f.ledger.settleRun(run.id, 0, { status: 'done', summary: '通过', verdict: { result: 'pass', summary: '满足验收要求' } },
       { codeCheck: { result: 'no-code' } });
     assert.equal(f.ledger.reviewGate(task.id), null);
+
+    assert.equal(f.task(task.id).state, 'ready', 'owner acceptance prevents host auto-accept');
+    assert.throws(() => f.ledger.acceptTask(task.id, '代验收', { actor: 'router' }), /主人验收/);
+    // Migration can invalidate a v59 same-author verdict without changing the bound product.
+    const verdict = f.task(review.id).verdict_json!;
+    f.force('UPDATE task SET verdict_json = ? WHERE id = ?', JSON.stringify({ ...JSON.parse(verdict), current: false }), review.id);
+    say(`验 ${shortCode(task.id)}`);
+    assert.equal(f.task(task.id).state, 'ready');
+    assert.equal(said().at(-1), f.ledger.reviewGate(task.id));
+    f.force('UPDATE task SET verdict_json = ? WHERE id = ?', verdict, review.id);
 
     const accepted = say(`验 ${shortCode(task.id)} 证据齐全`);
     assert.equal(accepted.state, 'processed');

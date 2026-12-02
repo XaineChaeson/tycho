@@ -105,7 +105,7 @@ import type { QuotaReads } from './quota-read.ts';
 import { latestQuota, type QuotaAlias, type QuotaLogin } from '../shared/usage.ts';
 import type { UsageQuery } from './usage.ts';
 import type { Machines } from './machines.ts';
-import { parseReviewOf, taskCreationIntent } from './review.ts';
+import { executorOf, parseReviewOf, taskCreationIntent } from './review.ts';
 import { createLandingTask, landableOf } from './land.ts';
 import type { VerdictRecord } from '../shared/review.ts';
 import { NodeAway, NodeCommandTimeout, NodeRefused, type Nodes } from './nodes.ts';
@@ -477,7 +477,7 @@ export interface HttpOptions {
   machines: Pick<Machines, 'list' | 'get' | 'setNote' | 'remove'>;
   // The machines that came back by themselves: who is asking to be let in, who is
   // connected right now, and the one command each of them carries (nodes.md §5.3).
-  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'reportedEntry' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'reportedSkills' | 'send' | 'setEntryReport' | 'supportsLeadTurns' | 'supportsGithubReviewFetch' | 'redeemPool'>>;
+  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'reportedEntry' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'reportedSkills' | 'send' | 'setEntryReport' | 'supportsLeadTurns' | 'supportsIndependentReview' | 'redeemPool'>>;
   // The host's own release, as a machine's client fetches it (docs/design/nodes.md §1.4).
   // Absent in a service that has none to hand out: the routes answer with why.
   nodeRelease?: Pick<NodeReleases, 'answer' | 'package'>;
@@ -1871,10 +1871,9 @@ export function createHttp(options: HttpOptions) {
   }
 
   function runView({ snapshot_json, ...run }: ReturnType<Ledger['getRun']>) {
-    const snapshot = JSON.parse(snapshot_json);
     return {
       ...run,
-      executor: typeof snapshot.executor === 'string' ? snapshot.executor : null,
+      executor: executorOf(snapshot_json) ?? null,
       placed_by: options.ledger.placementOf(run.id) ?? null,
       receipt: run.receipt_json === null ? null : JSON.parse(run.receipt_json),
       report_files: reportFilesOf(run, ledger.runReport(run.id)),
@@ -4596,7 +4595,11 @@ export function createHttp(options: HttpOptions) {
     const startRun = command?.kind === 'start' && ledger.hasRun(command.run_id)
       ? ledger.getRun(command.run_id)
       : undefined;
-    const outgoingCommand = command?.kind === 'start' && runNeedsGitHubToken(startRun, stripsGithubTokenAfterFetch(node.id)) && options.github?.readToken()
+    // Recheck the current poll as a client may downgrade after placement or staging.
+    const incompatible = command?.kind === 'start' && startRun !== undefined &&
+      ledger.getTask(startRun.task_id).review_of_json !== null && !supportsIndependentReview(node.id);
+    if (incompatible) options.nodes.report(node.id, command.id, false, null, reviewUpgradeRequired);
+    const outgoingCommand = incompatible ? null : command?.kind === 'start' && runNeedsGitHubToken(startRun, supportsIndependentReview(node.id)) && options.github?.readToken()
       ? { ...command, github: true as const }
       : command ?? null;
     const answer: NodePollAnswer = {
@@ -4637,6 +4640,9 @@ export function createHttp(options: HttpOptions) {
     const held = ledger.getRun(runId);
     if (!held) throw new InputError(`没有这一轮：${runId}`);
     if (!isThisMachine(held, node)) throw new HttpError(403, '这一轮不在这台机器上');
+    if (ledger.getTask(held.task_id).review_of_json !== null && !supportsIndependentReview(node.id)) {
+      throw new HttpError(409, reviewUpgradeRequired);
+    }
     const snapshot = options.roundSnapshot(runId);
     if (!snapshot) throw new InputError(`这一轮 ${runId} 没有可下的快照`);
     sendJson(response, 200, { protocol: NODE_PROTOCOL, ...snapshot });
@@ -4646,13 +4652,7 @@ export function createHttp(options: HttpOptions) {
   // host-managed GitHub token; a folder source, a project with no such repository, and a
   // knowledge task never do.
   //
-  // A read-only round is eligible too, but only for its own repository source: fetching that
-  // source is the one thing it has to use the token on, and a round whose code is a folder (or
-  // nothing) has no fetch at all. That the machine destroys the token before the Worker is
-  // started is the client's own promise, so it is only made to a client that says it keeps it
-  // (`capabilities.github_review_fetch`, service/nodes.ts): a client from before it — or a
-  // bridged one — is given none, and the round fetches its code the way it did before, rather
-  // than being handed a token it would pass on to the Worker.
+  // Only clients supporting isolated review checkouts can receive fetch credentials for them.
   function runNeedsGitHubToken(run: RunRow | undefined, stripsAfterFetch: boolean): boolean {
     if (!run || run.state === 'ended') return false;
     if (!ledger.hasTask(run.task_id)) return false;
@@ -4664,8 +4664,7 @@ export function createHttp(options: HttpOptions) {
     } catch {
       return false;
     }
-    const readOnly = task.review_of_json !== null;
-    if (readOnly) {
+    if (task.review_of_json !== null) {
       return stripsAfterFetch && snapshot.source?.kind === 'repo' && strictGitHubRepo(snapshot.source.url) !== null;
     }
     // If this run is bound to an explicit repository source, decide strictly from THAT
@@ -4679,10 +4678,9 @@ export function createHttp(options: HttpOptions) {
     );
   }
 
-  // Whether the client that is talking to us now said it destroys a read-only round's GitHub
-  // token before starting the Worker. Nothing is assumed of a client that said nothing.
-  const stripsGithubTokenAfterFetch = (machineId: string): boolean =>
-    options.nodes.supportsGithubReviewFetch?.(machineId) ?? false;
+  const reviewUpgradeRequired = '此节点客户端需要升级后才能执行独立复核';
+  const supportsIndependentReview = (machineId: string): boolean =>
+    options.nodes.supportsIndependentReview?.(machineId) ?? false;
 
   // Every active project run (excluding isolated knowledge gate/curation tasks) can receive
   // an ephemeral run-scoped Knowledge MCP token for zero-config access to project guardrails
@@ -4717,6 +4715,9 @@ export function createHttp(options: HttpOptions) {
     const run = ledger.getRun(runId);
     if (!run) throw new InputError(`没有这一轮：${runId}`);
     if (!isThisMachine(run, node)) throw new HttpError(403, '这一轮不在这台机器上');
+    if (ledger.getTask(run.task_id).review_of_json !== null && !supportsIndependentReview(node.id)) {
+      throw new HttpError(409, reviewUpgradeRequired);
+    }
     const held = await options.roundCredential(runId);
     // If this round explicitly pinned an account credential_ref, fail closed before minting any
     // auxiliary tokens (GitHub / ephemeral Knowledge MCP / join materials) when the credential
@@ -4740,7 +4741,7 @@ export function createHttp(options: HttpOptions) {
     // Host-managed GitHub token rides the same channel: for a writable project round on a
     // github.com source, and for a read-only one on a machine whose client destroys it before the
     // Worker (see runNeedsGitHubToken).
-    const githubToken = runNeedsGitHubToken(run, stripsGithubTokenAfterFetch(node.id)) ? (options.github?.readToken() ?? null) : null;
+    const githubToken = runNeedsGitHubToken(run, supportsIndependentReview(node.id)) ? (options.github?.readToken() ?? null) : null;
     // Ephemeral run-scoped Knowledge MCP token rides the same secure channel for zero-config
     // Worker access to project rules & authorized Git LLM Wikis (revoked automatically on run end).
     const mcpSpec = options.runKnowledgeAuth ? runKnowledgeMcpSpec(run) : null;
@@ -5324,7 +5325,7 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, {
           run_id: run.id,
           snapshot,
-          executor: typeof snapshot.executor === 'string' ? snapshot.executor : null,
+          executor: executorOf(snapshot) ?? null,
         });
         break;
       }
