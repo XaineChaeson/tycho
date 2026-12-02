@@ -247,7 +247,8 @@ function historyEntry(run: RunRow): unknown {
 
 export function createDispatcher(options: DispatcherOptions) {
   const { ledger, runner, logins, machines, executors } = options;
-  const intervalMs = Math.max(1, Math.min(5000, options.intervalMs ?? 5000));
+  const sweepIntervalMs = Math.max(1, options.intervalMs ?? 5000);
+  const intervalMs = Math.min(5000, sweepIntervalMs);
   const graceMs = options.lostGraceMs;
   const now = options.now ?? Date.now;
   const log = options.log ?? ((line: string) => console.error(line));
@@ -265,6 +266,7 @@ export function createDispatcher(options: DispatcherOptions) {
   let launchesSinceOldest = 0;
   let lastScanAt = now();
   let sweeping: Promise<void> | undefined;
+  let lastSweepAt = -Infinity;
 
   function follow(run: RunRow): void {
     if (watchers.has(run.id)) return;
@@ -1241,13 +1243,13 @@ export function createDispatcher(options: DispatcherOptions) {
     lastScanAt = now();
     ledger.fireDueWakes(new Date(lastScanAt));
     watchActive();
-    // Not awaited: a sweep takes as long as the stops it sends.
-    if (maintain) sweeping ??= runner
-      .sweep()
-      .catch((err: unknown) => log(`重连清理出错：${String(err)}`))
-      .finally(() => {
-        sweeping = undefined;
-      });
+    // Keep independent cleanup moving even when continuous wakes keep the fallback timer idle.
+    if (!sweeping && (maintain || performance.now() - lastSweepAt >= sweepIntervalMs)) {
+      lastSweepAt = performance.now();
+      sweeping = runner.sweep()
+        .catch((err: unknown) => log(`重连清理出错：${String(err)}`))
+        .finally(() => { sweeping = undefined; });
+    }
     if (!ledger.dispatchConditions().canDispatch) return;
     if (first) {
       retireEphemeral();

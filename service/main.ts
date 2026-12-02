@@ -712,7 +712,10 @@ export async function startService(options: ServiceOptions) {
       graceMs: () => settings.get('auth.ephemeralTokenGraceMs'),
       ...clock,
     });
-    nodes.onDisconnect(() => publishChanged());
+    nodes.onDisconnect(() => {
+      publishChanged();
+      wakeDispatch('node_disconnected');
+    });
     teardown.unshift(['吊销分管托管回合令牌', () => leadTurnAuth.revokeAll()]);
     const runner = createRunner({
       ledger, adapters, logins, machines, log, lostGraceMs, reviewFiles, ...clock,
