@@ -79,7 +79,7 @@ test('产物取不回来时说清楚，验收照常记下，原因留在记录�
   assert.equal(f.ledger.artifactsOfRun(run.id)?.registration, null, '取不回来就没有登记');
   const later = await consoleApp(t, { f });
   const page = await json(await later.get(`/api/tasks/${task.id}`));
-  assert.deepEqual(page.releases.fetch, { registered: null, failed: { at: page.releases.fetch.failed.at, problem: '连不上 h1：ssh 超时' } });
+  assert.deepEqual(page.releases.fetch, { run_id: run.id, registered: null, failed: { at: page.releases.fetch.failed.at, problem: '连不上 h1：ssh 超时' } });
 });
 
 test('重新取产物：验收过的任务可以再取一次，没验收的不行', async (t) => {
@@ -186,9 +186,10 @@ test('上线：确认了就以那个包启动升级命令，不再自己停服�
 
 test('上线：已经有一次在做，第二次请求得到它的状态，不再启动一个', async (t) => {
   const f = fixture(t);
+  const { task, run } = f.runningRun();
   const launched: string[] = [];
   const intent = {
-    at: '2026-01-01T00:00:00Z', run_id: 'run-1', name: 'tycho-1.2.0.tar.gz',
+    at: '2026-01-01T00:00:00Z', run_id: run.id, name: 'tycho-1.2.0.tar.gz',
     version: '1.2.0', sha256: sha(PACKAGE), bytes: PACKAGE.length, file: '/releases/run-1/tycho-1.2.0.tar.gz',
   };
   const { post, get } = await consoleApp(t, {
@@ -208,45 +209,51 @@ test('上线：已经有一次在做，第二次请求得到它的状态，不�
   const answer = await post('/api/releases/run-1/launch?confirm=1', { name: 'tycho-1.2.0.tar.gz', sha256: sha(PACKAGE), bytes: PACKAGE.length });
   assert.equal(answer.status, 202);
   assert.deepEqual(await json(answer), { started: false, version: '1.2.0' });
-  const { task } = f.runningRun();
   const page = await json(await get(`/api/tasks/${task.id}`));
   assert.deepEqual({ attempting: page.releases.attempting, intent: page.releases.intent, last: page.releases.last }, { attempting: true, intent, last: null });
 });
 
 test('上线：要求过的那一次有了结果以后，页面上就不再是「没有下文」', async (t) => {
   const f = fixture(t);
+  const { task, run } = f.runningRun();
+  const attempt = { run_id: run.id, attempt_id: 'attempt-1' };
   const intent = {
-    at: '2026-01-01T00:00:00Z', run_id: 'run-1', name: 'tycho-1.2.0.tar.gz',
+    at: '2026-01-01T00:00:00Z', ...attempt, name: 'tycho-1.2.0.tar.gz',
     version: '1.2.0', sha256: sha(PACKAGE), bytes: PACKAGE.length, file: '/releases/run-1/tycho-1.2.0.tar.gz',
   };
-  const result = { at: '2026-01-01T00:01:00Z', from: '1.1.0', to: '1.2.0', verified: true, ok: true, rolled_back: false, in_use: '1.2.0', lines: [] };
+  const result = { at: '2026-01-01T00:01:00Z', from: '1.1.0', to: '1.2.0', verified: true, ok: true, rolled_back: false, in_use: '1.2.0', lines: [], task_release: attempt };
   const { get } = await consoleApp(t, {
     f,
     releases: { dataDir: f.dir, version: '1.2.0', last: () => result, intent: () => intent, attempting: () => false, launch: () => ({ started: true, version: '1.2.0' }) },
   });
-  const { task } = f.runningRun();
   const page = await json(await get(`/api/tasks/${task.id}`));
-  assert.equal(page.releases.intent, null, '结果比意图新，就没有在等的那一次');
+  assert.equal(page.releases.intent, null, '这次意图收到了对应结果');
   assert.deepEqual(page.releases.last, result);
+  const other = await json(await get(`/api/tasks/${f.queuedTask().id}`));
+  assert.equal(other.releases.last, null, '不同任务不显示这次上线');
 });
 
-test('上线结果取自服务记下的那一次，页面上看得到验没验过、成没成、退没退、current 现在指哪一版', async (t) => {
+test('宿主机升级结果不会被当成任务上线，即使升级到了任务准备上线的版本', async (t) => {
   const f = fixture(t);
-  const { get } = await consoleApp(t, { f });
-  const { task } = f.runningRun();
+  const { task, run } = f.runningRun();
   const result = { at: '2026-01-01T00:00:00Z', from: '1.1.0', to: '1.2.0', verified: true, ok: false, rolled_back: true, in_use: '1.1.0', lines: ['新版没有通过健康检查'] };
+  const intent = {
+    at: '2025-12-31T23:00:00Z', run_id: run.id, attempt_id: 'pending', name: 'tycho-1.2.0.tar.gz',
+    version: '1.2.0', sha256: sha(PACKAGE), bytes: PACKAGE.length, file: 'tycho-1.2.0.tar.gz',
+  };
+  const { get } = await consoleApp(t, {
+    f,
+    releases: {
+      dataDir: f.dir, version: '1.1.0', last: () => readReleaseResult(f.dir), intent: () => intent, attempting: () => true,
+      launch: () => ({ started: false, version: '1.2.0' }),
+    },
+  });
   writeReleaseResult(f.dir, result);
   const page = await json(await get(`/api/tasks/${task.id}`));
-  assert.deepEqual(page.releases, { version: '0.0.0', last: result, intent: null, attempting: false, fetch: null, dropped: [], packages: [] });
-
-  // A version that went in without ever being started: the page is told so, and is not left
-  // to read it as a release that worked.
-  const unverified = {
-    at: '2026-01-01T00:02:00Z', from: '1.2.0', to: '1.3.0', verified: false, ok: false, rolled_back: false, in_use: '1.3.0',
-    lines: ['装上了 tycho 1.3.0，但这一版还没有验证：这次没有把在跑的服务换到它上面，也就没有做健康检查，下次启动才生效。'],
-  };
-  writeReleaseResult(f.dir, unverified);
-  assert.deepEqual((await json(await get(`/api/tasks/${task.id}`))).releases.last, unverified);
+  assert.equal(page.releases.last, null);
+  assert.deepEqual(page.releases.intent, intent);
+  const other = await json(await get(`/api/tasks/${f.queuedTask().id}`));
+  assert.deepEqual(other.releases, { version: '1.1.0', last: null, intent: null, attempting: false, host_busy: false, fetch: null, dropped: [], packages: [] });
 });
 
 test('服务自己的状态和等待回合：只在内部监听上、只认自己的令牌', async (t) => {

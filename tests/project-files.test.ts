@@ -291,7 +291,7 @@ test('project files HTTP API supports binary/JSON upload, listing, safe /raw, ai
   const pngDl = await get(`/api/projects/${pid}/files/${pngFile.id}/raw?download=1`);
   assert.equal(pngDl.status, 200);
   assert.equal(pngDl.headers.get('content-security-policy'), "default-src 'none'; sandbox");
-  assert.match(pngDl.headers.get('content-disposition') ?? '', /^attachment; filename\*=UTF-8''/);
+  assert.equal(pngDl.headers.get('content-disposition'), `attachment; filename="_ 01.png"; filename*=UTF-8''${encodeURIComponent('截图 01.png')}`);
 
   // PDF must NOT be served inline (forces Content-Disposition: attachment) and includes CSP sandbox.
   const pdfBytes = Buffer.from('%PDF-1.4\n%EOF\n', 'utf8');
@@ -311,7 +311,7 @@ test('project files HTTP API supports binary/JSON upload, listing, safe /raw, ai
   assert.equal(pdfRaw.status, 200);
   assert.equal(pdfRaw.headers.get('content-type'), 'application/pdf');
   assert.equal(pdfRaw.headers.get('content-security-policy'), "default-src 'none'; sandbox");
-  assert.match(pdfRaw.headers.get('content-disposition') ?? '', /^attachment; filename\*=UTF-8''report\.pdf$/);
+  assert.equal(pdfRaw.headers.get('content-disposition'), "attachment; filename=\"report.pdf\"; filename*=UTF-8''report.pdf");
 
   // Raw .json upload with X-File-Name preserves EXACT raw JSON bytes even when containing "name" & "content" fields!
   const rawPkgJson = Buffer.from('{\n  "name": "my-pkg",\n  "content": "should not be unwrapped",\n  "version": "1.0.0"\n}\n', 'utf8');
@@ -354,13 +354,13 @@ test('project files HTTP API supports binary/JSON upload, listing, safe /raw, ai
   assert.equal(htmlRaw.status, 200);
   assert.equal(htmlRaw.headers.get('content-type'), 'text/html');
   assert.equal(htmlRaw.headers.get('content-security-policy'), "default-src 'none'; sandbox");
-  assert.match(htmlRaw.headers.get('content-disposition') ?? '', /^attachment; filename\*=UTF-8''chart\.html$/);
+  assert.equal(htmlRaw.headers.get('content-disposition'), "attachment; filename=\"chart.html\"; filename*=UTF-8''chart.html");
 
   const svgRaw = await get(`/api/projects/${pid}/files/${svgFile.id}/raw`);
   assert.equal(svgRaw.status, 200);
   assert.equal(svgRaw.headers.get('content-type'), 'image/svg+xml');
   assert.equal(svgRaw.headers.get('content-security-policy'), "default-src 'none'; sandbox");
-  assert.match(svgRaw.headers.get('content-disposition') ?? '', /^attachment; filename\*=UTF-8''architecture\.svg$/);
+  assert.equal(svgRaw.headers.get('content-disposition'), "attachment; filename=\"architecture.svg\"; filename*=UTF-8''architecture.svg");
 
   // 6. /preview headers and wrapped output.
   const htmlPreview = await get(`/api/projects/${pid}/files/${htmlFile.id}/preview?theme=dark`);

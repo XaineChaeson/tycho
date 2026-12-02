@@ -260,12 +260,19 @@ test.each([
 );
 
 const aPackage = { run_id: 'run', at: AT, file: 'tycho-1.2.0.tar.gz', version: '1.2.0', bytes: 1024, sha256: 'a'.repeat(64) };
+const releaseAttempt = { run_id: 'run', attempt_id: 'attempt-1' };
+const hostUpgrade = { at: AT, from: '1.1.0', to: '1.2.0', verified: true, ok: true, rolled_back: false, in_use: '1.2.0', lines: ['宿主机升级完成'] };
 // What the owner asked for, while no result has answered it yet.
 const anIntent = { at: later(1), run_id: 'run', name: aPackage.file, version: '1.2.0', sha256: aPackage.sha256, bytes: aPackage.bytes };
 
 test('a task with a release package offers "上线", asks once more naming what it will hand over, and says the service is going down', async () => {
-  const { user, calls } = open('#/task/task', site({ task: aTask({ state: 'done' }), runs: [ended()], releases: { version: '1.1.0', last: null, intent: null, attempting: false, fetch: null, packages: [aPackage] } }));
+  const { user, calls } = open('#/task/task', site({
+    task: aTask({ state: 'done' }), runs: [ended()],
+    releases: { version: '1.1.0', packages: [aPackage], last: hostUpgrade },
+    on: (call) => (call.path.startsWith('/api/releases/') ? { started: true } : undefined),
+  }));
   await loaded();
+  expect(screen.queryByText(/已升到|宿主机升级完成/)).toBeNull();
   await user.click(screen.getByRole('button', { name: '上线' }));
   expect(screen.getByText(/要上线 tycho 1\.2\.0 吗？（sha256 aaaaaaaaaaaa…）/)).toBeInTheDocument();
   expect(screen.getByText(/服务会先让负责人把手头这一回合做完再停；起不来会自己退回上一版。/)).toBeInTheDocument();
@@ -286,15 +293,16 @@ test('a task with a release package offers "上线", asks once more naming what 
 });
 
 test('a task with no release package has no "上线", and one that came back shows what came of it', async () => {
-  const plain = open('#/task/task', site({ runs: [ended()] }));
+  const plain = open('#/task/task', site({ runs: [ended()], releases: { version: '1.2.0', last: hostUpgrade, attempting: true } }));
   await loaded();
   expect(button('上线')).toBeNull();
   expect(screen.queryByLabelText('上线')).toBeNull();
+  expect(screen.queryByText(/现在在跑的是|已升到|宿主机升级完成/)).toBeNull();
   plain.unmount();
 
   open('#/task/task', site({
     runs: [ended()],
-    releases: { version: '1.1.0', last: { at: AT, from: '1.1.0', to: '1.2.0', verified: true, ok: false, rolled_back: true, in_use: '1.1.0', lines: ['核对：控制台资源取不到', '已经退回 1.1.0，账本没有动'] }, intent: null, attempting: false, fetch: null, packages: [] },
+    releases: { version: '1.1.0', last: { ...hostUpgrade, ok: false, rolled_back: true, in_use: '1.1.0', lines: ['核对：控制台资源取不到', '已经退回 1.1.0，账本没有动'], task_release: releaseAttempt } },
   }));
   await loaded();
   expect(await screen.findByText(/从 tycho 1\.2\.0 退回了 tycho 1\.1\.0/)).toBeInTheDocument();
@@ -317,7 +325,7 @@ test.each([
   open('#/task/task', site({
     task: aTask({ state: 'done' }),
     runs: [ended()],
-    releases: { version, last: { at: AT, from: '1.1.0', to: '1.2.0', lines: ['核对：控制台资源取不到'], ...outcome }, intent: null, attempting: false, fetch: null, packages: [] },
+    releases: { version, last: { ...hostUpgrade, lines: ['核对：控制台资源取不到'], task_release: releaseAttempt, ...outcome } },
   }));
   await loaded();
   expect(await screen.findByText(line)).toBeInTheDocument();
@@ -327,25 +335,26 @@ test.each([
 });
 
 test('artifacts that did not come back are said with why, and can be asked for again', async () => {
-  const first = { version: '1.1.0', last: null, intent: null, attempting: false, packages: [], fetch: { registered: null, failed: { at: AT, problem: '连不上 h1：超时' } } };
+  const name = '初始化核对单.md';
+  const first = { version: '1.2.0', last: hostUpgrade, fetch: { run_id: 'run', registered: null, failed: { at: AT, problem: '连不上 h1：超时' } } };
   const options: Site = {
     task: aTask({ state: 'done' }),
     runs: [ended()],
     releases: first,
     on: (call) => {
       if (call.method !== 'POST' || call.path !== '/api/tasks/task/artifacts') return undefined;
-      // The machine answered this time: the package is here and nothing is wrong any more.
-      options.releases = { ...first, fetch: { registered: { at: later(1), files: [aPackage.file] }, failed: null }, packages: [aPackage] };
-      return { stored: [aPackage.file], problem: null };
+      options.releases = { ...first, fetch: { run_id: 'run', registered: { at: later(1), files: [name] }, failed: null } };
+      return { stored: [name], problem: null };
     },
   };
   const { user, calls } = open('#/task/task', site(options));
   await loaded();
-  expect(await screen.findByText('这一轮的产物没取回来：连不上 h1：超时')).toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: '重新取产物' }));
+  const deliverables = within(await screen.findByRole('region', { name: '交付产物预览' }));
+  expect(deliverables.getByRole('alert')).toHaveTextContent('这一轮的产物没取回来：连不上 h1：超时');
+  expect(screen.queryByRole('region', { name: '上线' })).toBeNull();
+  await user.click(deliverables.getByRole('button', { name: '重新取产物' }));
   await waitFor(() => expect(calls).toEqual([{ path: '/api/tasks/task/artifacts', method: 'POST', body: {} }]));
-  // Taken again, the page reads the Task again: the package is here and the reason is gone.
-  expect(await screen.findByText(`这一轮带回了 tycho 1.2.0 的发布包（${aPackage.file}）`)).toBeInTheDocument();
+  expect(await deliverables.findByRole('link', { name: `下载 ${name}` })).toHaveAttribute('href', `/api/runs/run/artifact?name=${encodeURIComponent(name)}`);
   expect(screen.queryByText(/这一轮的产物没取回来/)).toBeNull();
 });
 
@@ -354,16 +363,19 @@ test('a re-taking that failed is said beside the product still in use, with the 
     task: aTask({ state: 'done' }),
     runs: [ended()],
     releases: {
-      version: '1.1.0', last: null, intent: null, attempting: false, packages: [aPackage],
-      fetch: { registered: { at: AT, files: [aPackage.file] }, failed: { at: later(1), problem: '连不上 h1：超时' } },
+      version: '1.2.0', last: { ...hostUpgrade, task_release: releaseAttempt, lines: ['这次任务上线完成'] }, packages: [aPackage],
+      fetch: { run_id: 'run', registered: { at: AT, files: [aPackage.file] }, failed: { at: later(1), problem: '连不上 h1：超时' } },
     },
     on: (call) => (call.path.endsWith('/artifacts') ? { stored: [aPackage.file], problem: null } : undefined),
   }));
   await loaded();
-  expect(await screen.findByText('最近一次重新取产物没成功：连不上 h1：超时。现在用的还是之前取回的那一份。')).toBeInTheDocument();
-  // The product kept is still the one offered.
-  expect(screen.getByText(`这一轮带回了 tycho 1.2.0 的发布包（${aPackage.file}）`)).toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: '重新取产物' }));
+  const deliverables = within(await screen.findByRole('region', { name: '交付产物预览' }));
+  expect(deliverables.getByRole('alert')).toHaveTextContent('最近一次重新取产物没成功：连不上 h1：超时。现在用的还是之前取回的那一份。');
+  const release = within(screen.getByRole('region', { name: '上线' }));
+  expect(release.getByText(`这一轮带回了 tycho 1.2.0 的发布包（${aPackage.file}）`)).toBeInTheDocument();
+  expect(release.getByText(/已升到 tycho 1\.2\.0/)).toBeInTheDocument();
+  expect(release.queryByRole('button', { name: '重新取产物' })).toBeNull();
+  await user.click(deliverables.getByRole('button', { name: '重新取产物' }));
   await waitFor(() => expect(calls).toEqual([{ path: '/api/tasks/task/artifacts', method: 'POST', body: {} }]));
 });
 

@@ -30,19 +30,19 @@ export const nameIsSafe = (name: string): boolean => SAFE_NAME.test(name) && nam
 
 // What a round may call a file it leaves for the host to take: any cross-platform UTF-8
 // filename (including CJK / Unicode and internal spaces) that every host's disk keeps
-// safely — no path separators, no Windows-illegal or control characters, no URL fragment
+// safely — no path separators, no Windows-illegal, control or format characters, no URL fragment
 // `#`, no leading dot or leading/trailing whitespace, no trailing dot (Windows drops it),
 // no Windows device name, and at most 255 UTF-8 bytes. Separate from `nameIsSafe` above,
 // which is strictly for ASCII ledger ids (`run_id`, `registration_id`).
-const ARTIFACT_FORBIDDEN = /[\u0000-\u001f\u007f<>:"/\\|?*#]/;
-const WINDOWS_DEVICE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+const ARTIFACT_FORBIDDEN = /[\p{Cc}\p{Cf}<>:"/\\|?*#]/u;
+const WINDOWS_DEVICE = /^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/i;
 const ARTIFACT_NAME_MAX_BYTES = 255;
 export const ARTIFACT_NAME_RULE =
-  '产物名支持中英文、数字与常见符号，但不能包含 / \\ : * ? " < > | # 或控制字符，不能以点或空白开头、不能以点或空白结尾，不能是 Windows 设备名（CON、PRN、AUX、NUL、COM1–9、LPT1–9），且不超过 255 字节';
+  '产物名支持中英文、数字与常见符号，但不能包含 / \\ : * ? " < > | #、连续两点、控制字符或不可见的格式字符，不能以点或空白开头、不能以点或空白结尾，不能是 Windows 设备名（如 CON、PRN、AUX、NUL、COM1–9、LPT1–9），且不超过 255 个 UTF-8 字节';
 export const artifactNameIsUsable = (name: string): boolean =>
   name.length > 0
-  && name !== '.'
-  && name !== '..'
+  && name.isWellFormed()
+  && !name.includes('..')
   && !name.startsWith('.')
   && !name.endsWith('.')
   && name === name.trim()
@@ -51,9 +51,7 @@ export const artifactNameIsUsable = (name: string): boolean =>
   && Buffer.byteLength(name, 'utf8') <= ARTIFACT_NAME_MAX_BYTES;
 
 export const artifactSubpathIsUsable = (rel: string): boolean => {
-  if (rel === '' || rel.includes('\\') || /[\u0000-\u001f\u007f]/.test(rel)) return false;
-  const parts = rel.split('/');
-  return parts.length > 0 && parts.every((part) => artifactNameIsUsable(part));
+  return rel.split('/').every(artifactNameIsUsable);
 };
 
 // Where one registration's files are. A taking writes them under a name starting with
@@ -316,16 +314,18 @@ export interface ReleaseIntent {
   bytes: number;
   // Where that file is on this machine: what the upgrade command is started on.
   file: string;
+  attempt_id?: string;
 }
 
 const releaseIntentFile = (dataDir: string): string => join(dataDir, 'release-intent.json');
 
 export function readReleaseIntent(dataDir: string): ReleaseIntent | null {
   try {
-    const { at, run_id, name, version, sha256, bytes, file } = JSON.parse(readFileSync(releaseIntentFile(dataDir), 'utf8')) as Partial<ReleaseIntent>;
+    const { at, run_id, name, version, sha256, bytes, file, attempt_id } = JSON.parse(readFileSync(releaseIntentFile(dataDir), 'utf8')) as Partial<ReleaseIntent>;
     const texts = [at, run_id, name, version, sha256, file];
     if (texts.some((each) => typeof each !== 'string') || !Number.isInteger(bytes) || !nameIsSafe(name as string)) return null;
-    return { at: at as string, run_id: run_id as string, name: name as string, version: version as string, sha256: sha256 as string, bytes: bytes as number, file: file as string };
+    return { at: at as string, run_id: run_id as string, name: name as string, version: version as string, sha256: sha256 as string, bytes: bytes as number, file: file as string,
+      ...(typeof attempt_id === 'string' ? { attempt_id } : {}) };
   } catch {
     return null;
   }
@@ -339,6 +339,20 @@ export function writeReleaseIntent(dataDir: string, intent: ReleaseIntent): void
 }
 
 // ---- What the last launch ended as ----
+
+export interface TaskReleaseAttempt {
+  run_id: string;
+  attempt_id: string;
+}
+
+export const TASK_RELEASE_ENV = 'TYCHO_TASK_RELEASE_ATTEMPT';
+
+export function taskReleaseAttempt(value: unknown): TaskReleaseAttempt | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { run_id, attempt_id } = value as Partial<TaskReleaseAttempt>;
+  if (typeof run_id !== 'string' || !nameIsSafe(run_id) || typeof attempt_id !== 'string' || attempt_id === '') return undefined;
+  return { run_id, attempt_id };
+}
 
 export interface ReleaseResult {
   at: string;
@@ -357,14 +371,16 @@ export interface ReleaseResult {
   in_use: string | null;
   // What the command said, one line each: the page shows them as they are.
   lines: string[];
+  task_release?: TaskReleaseAttempt;
 }
 
 const releaseResultFile = (dataDir: string): string => join(dataDir, 'release.json');
 
 export function readReleaseResult(dataDir: string): ReleaseResult | null {
   try {
-    const { at, from, to, verified, ok, pending, rolled_back, in_use, lines } = JSON.parse(readFileSync(releaseResultFile(dataDir), 'utf8')) as Partial<ReleaseResult>;
+    const { at, from, to, verified, ok, pending, rolled_back, in_use, lines, task_release } = JSON.parse(readFileSync(releaseResultFile(dataDir), 'utf8')) as Partial<ReleaseResult>;
     if (typeof at !== 'string' || typeof to !== 'string' || typeof verified !== 'boolean' || typeof ok !== 'boolean' || typeof rolled_back !== 'boolean') return null;
+    const attempt = taskReleaseAttempt(task_release);
     return {
       at,
       from: typeof from === 'string' ? from : null,
@@ -375,6 +391,7 @@ export function readReleaseResult(dataDir: string): ReleaseResult | null {
       rolled_back,
       in_use: typeof in_use === 'string' ? in_use : null,
       lines: Array.isArray(lines) ? lines.filter((line) => typeof line === 'string') : [],
+      ...(attempt === undefined ? {} : { task_release: attempt }),
     };
   } catch {
     return null;

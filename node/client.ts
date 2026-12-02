@@ -1259,6 +1259,8 @@ export function createClient(options: ClientOptions) {
     if (names.some((name) => /[\r\n]/.test(name))) throw new Error('产物清单损坏：文件名里有换行');
     const found: NodeArtifact[] = [];
     for (const name of names) {
+      // A POSIX filename can contain a backslash, which inside() treats as a separator.
+      if (name.includes('\\')) throw new Error(`产物文件名包含反斜杠：${name}`);
       const at = inside(box.relative + '/artifacts/' + name);
       const stat = statSync(at, { throwIfNoEntry: false });
       if (!stat?.isFile()) continue;
