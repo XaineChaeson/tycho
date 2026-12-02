@@ -91,7 +91,7 @@ const pagesOf = (at: Stage): [string, string, (page: Page) => Locator][] => [
   ['task-running', `#/task/${at.running}`, (view) => view.getByRole('heading', { name: '修登录页的提示' })],
   ['work-long', `#/work/${at.long}`, (view) => view.getByRole('heading', { name: LONG_TITLE })],
   ['task-long', `#/task/${at.long}`, (view) => view.getByRole('heading', { name: LONG_TITLE })],
-  ['settings', '#/settings', (view) => view.getByRole('region', { name: '总控' })],
+  ['settings', '#/settings', (view) => view.getByRole('heading', { name: '设置', level: 1 })],
   ['accounts', '#/accounts', (view) => view.getByRole('heading', { level: 1, name: '账号' })],
   ['machines', '#/machines', (view) => view.getByRole('heading', { level: 1, name: '机器' })],
 ];
@@ -875,9 +875,9 @@ test('at a phone width every page fits: the side column is a menu and nothing sc
   expect(box!.x + box!.width, '选项伸到了卡片外面').toBeLessThanOrEqual(card!.x + card!.width);
   expect(box!.height, '长选项没有换行').toBeGreaterThan(60);
   // The work beside the conversation has no room here: it is the project's 工作 tab.
-  await expect(page.getByRole('complementary', { name: '这个项目的工作' })).toBeHidden();
+  await expect(page.getByRole('complementary', { name: '项目工作台' })).toBeHidden();
   await page.goto('/#/');
-  await expect(page.getByRole('main').getByRole('link', { name: LONG_TITLE })).toBeVisible();
+  await expect(page.getByRole('main').getByRole('link', { name: /^feature\/console-frontend-rewrite/ })).toBeVisible();
 
   // The menu opens over the page, takes the keyboard, and Escape shuts it again.
   await expect(views()).toBeHidden();
@@ -890,8 +890,8 @@ test('at a phone width every page fits: the side column is a menu and nothing sc
   await expect(page.getByRole('button', { name: '菜单' })).toBeFocused();
   // And it leads somewhere.
   await page.getByRole('button', { name: '菜单' }).click();
-  await views().getByRole('link', { name: '工作', exact: true }).click();
-  await expect(page).toHaveURL(/#\/work$/);
+  await views().getByRole('link', { name: '用量', exact: true }).click({ timeout: 5_000 });
+  await expect(page).toHaveURL(/#\/usage$/);
   await expect(views()).toBeHidden();
   // The page come to has its own bar, and its menu button has the keyboard.
   await expect(page.getByRole('button', { name: '菜单' })).toBeFocused();
