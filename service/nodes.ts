@@ -168,6 +168,10 @@ interface Online {
   dropsTaskCode: boolean;
   // Additive Phase 2 capability: whether this client supports node-hosted Domain Lead turns.
   leadTurns: boolean;
+  // Whether this client said its watch destroys a read-only round's host GitHub token before
+  // starting the Worker (node/watch.ts). A client from before it never says so, and no
+  // read-only round of that machine is handed one.
+  githubReadonlyFetch: boolean;
   // The connection that said so, as above.
   poll: symbol;
 }
@@ -1365,9 +1369,12 @@ export function createNodes(options: NodeOptions) {
         else serviceManagers.delete(machineId);
       }
       const poll = Symbol('poll');
-      const leadTurns = typeof asked.capabilities === 'object' && asked.capabilities !== null
-        && (asked.capabilities as { lead_turns?: unknown }).lead_turns === true;
-      online.set(machineId, { boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, ...(executors === undefined ? {} : { executors }), ...(entry === undefined ? {} : { entry }), ...(skills === undefined ? {} : { skills }) });
+      const capabilities = typeof asked.capabilities === 'object' && asked.capabilities !== null
+        ? asked.capabilities as { lead_turns?: unknown; github_readonly_fetch?: unknown }
+        : {};
+      const leadTurns = capabilities.lead_turns === true;
+      const githubReadonlyFetch = capabilities.github_readonly_fetch === true;
+      online.set(machineId, { boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, githubReadonlyFetch, ...(executors === undefined ? {} : { executors }), ...(entry === undefined ? {} : { entry }), ...(skills === undefined ? {} : { skills }) });
       noteSeen(machineId, at);
       if (fresh !== undefined) remember(machineId, fresh);
       // What it says about the sign-ins it runs: an entry out of shape is dropped and said, and
@@ -1550,6 +1557,12 @@ export function createNodes(options: NodeOptions) {
     reportedDropTaskCode: (machineId: string): boolean => online.get(machineId)?.dropsTaskCode === true,
     // Whether the connected client advertised Phase 2 node-hosted Domain Lead turn support.
     supportsLeadTurns: (machineId: string): boolean => connected(machineId) && online.get(machineId)?.leadTurns === true,
+    // Whether the client that last polled here said its watch destroys a read-only round's host
+    // GitHub token before starting the Worker (node/watch.ts). Read while answering that client:
+    // the credential request it makes for a round comes from the same client, and a client from
+    // before the capability said nothing, which is read as "no" — such a round simply gets no
+    // token, and so finds none of the host's in its Worker's environment (service/http.ts).
+    supportsGithubReadonlyFetch: (machineId: string): boolean => online.get(machineId)?.githubReadonlyFetch === true,
 
     // Make this machine look at its own executors now and answer (nodes.md §1.2, §11 step 5).
     // The command carries nothing: the machine's own closed set decides what runs there. The

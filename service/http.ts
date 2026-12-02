@@ -132,7 +132,8 @@ import { runErrorView } from './run-view.ts';
 import { readRunReport, reportFilesOf } from './reports.ts';
 import type { Weixin } from './weixin.ts';
 import type { ImGroupBindingInput, ImGroupBindingPatch, ImGroupBindingView } from '../shared/im.ts';
-import { parseGitHubRepo, type GitHubService } from './github.ts';
+import { strictGitHubRepo } from '../shared/github-remote.ts';
+import type { GitHubService } from './github.ts';
 import type { ReplayConsole } from './replay-console.ts';
 import type { ClaudeLogin } from './claude-login.ts';
 import type { CodexLogin } from './codex-login.ts';
@@ -487,7 +488,7 @@ export interface HttpOptions {
   machines: Pick<Machines, 'list' | 'get' | 'setNote' | 'remove'>;
   // The machines that came back by themselves: who is asking to be let in, who is
   // connected right now, and the one command each of them carries (nodes.md §5.3).
-  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'reportedEntry' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'reportedSkills' | 'send' | 'setEntryReport' | 'supportsLeadTurns' | 'redeemPool'>>;
+  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'reportedEntry' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'reportedSkills' | 'send' | 'setEntryReport' | 'supportsLeadTurns' | 'supportsGithubReadonlyFetch' | 'redeemPool'>>;
   // The host's own release, as a machine's client fetches it (docs/design/nodes.md §1.4).
   // Absent in a service that has none to hand out: the routes answer with why.
   nodeRelease?: Pick<NodeReleases, 'answer' | 'package'>;
@@ -4678,7 +4679,7 @@ export function createHttp(options: HttpOptions) {
     const startRun = command?.kind === 'start' && ledger.hasRun(command.run_id)
       ? ledger.getRun(command.run_id)
       : undefined;
-    const outgoingCommand = command?.kind === 'start' && runNeedsGitHubToken(startRun) && options.github?.readToken()
+    const outgoingCommand = command?.kind === 'start' && runNeedsGitHubToken(startRun, stripsGithubTokenAfterFetch(node.id)) && options.github?.readToken()
       ? { ...command, github: true as const }
       : command ?? null;
     const answer: NodePollAnswer = {
@@ -4724,9 +4725,18 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, { protocol: NODE_PROTOCOL, ...snapshot });
   }
 
-  // Only writable project runs associated with a GitHub repository receive the host-managed
-  // GitHub token; read-only runs, knowledge tasks, and non-GitHub projects never do.
-  function runNeedsGitHubToken(run: RunRow | undefined): boolean {
+  // Only a project round whose code source is a repository on github.com receives the
+  // host-managed GitHub token; a folder source, a project with no such repository, and a
+  // knowledge task never do.
+  //
+  // A read-only round is eligible too, but only for its own repository source: fetching that
+  // source is the one thing it has to use the token on, and a round whose code is a folder (or
+  // nothing) has no fetch at all. That the machine destroys the token before the Worker is
+  // started is the client's own promise, so it is only made to a client that says it keeps it
+  // (`capabilities.github_readonly_fetch`, service/nodes.ts): a client from before it — or a
+  // bridged one — is given none, and the round fetches its code the way it did before, rather
+  // than being handed a token it would pass on to the Worker.
+  function runNeedsGitHubToken(run: RunRow | undefined, stripsAfterFetch: boolean): boolean {
     if (!run || run.state === 'ended') return false;
     if (!ledger.hasTask(run.task_id)) return false;
     const task = ledger.getTask(run.task_id);
@@ -4737,17 +4747,25 @@ export function createHttp(options: HttpOptions) {
     } catch {
       return false;
     }
-    if (snapshot.access?.permission === 'read' || snapshot.role?.permission === 'read') return false;
+    const readOnly = snapshot.access?.permission === 'read' || snapshot.role?.permission === 'read';
+    if (readOnly) {
+      return stripsAfterFetch && snapshot.source?.kind === 'repo' && strictGitHubRepo(snapshot.source.url) !== null;
+    }
     // If this run is bound to an explicit repository source, decide strictly from THAT
     // repository URL so a GitLab/non-GitHub repo in a mixed-source project never receives
     // the host GitHub token (or feeds it to non-GitHub hosts via GIT_ASKPASS).
     if (snapshot.source?.kind === 'repo') {
-      return parseGitHubRepo(snapshot.source.url) !== null;
+      return strictGitHubRepo(snapshot.source.url) !== null;
     }
     return ledger.projectSources(task.project_id).some(
-      (source) => source.kind === 'repo' && parseGitHubRepo(source.url) !== null,
+      (source) => source.kind === 'repo' && strictGitHubRepo(source.url) !== null,
     );
   }
+
+  // Whether the client that is talking to us now said it destroys a read-only round's GitHub
+  // token before starting the Worker. Nothing is assumed of a client that said nothing.
+  const stripsGithubTokenAfterFetch = (machineId: string): boolean =>
+    options.nodes.supportsGithubReadonlyFetch?.(machineId) ?? false;
 
   // Every active project run (excluding isolated knowledge gate/curation tasks) can receive
   // an ephemeral run-scoped Knowledge MCP token for zero-config access to project guardrails
@@ -4802,8 +4820,10 @@ export function createHttp(options: HttpOptions) {
     // The join materials ride the same channel (nodes.md §1.3): minted now, for this
     // round, by the host that keeps only their hashes. A round with neither has nothing here.
     const materials = options.roundInvite(runId);
-    // Host-managed GitHub token rides the same channel only for eligible writable GitHub project runs.
-    const githubToken = runNeedsGitHubToken(run) ? (options.github?.readToken() ?? null) : null;
+    // Host-managed GitHub token rides the same channel: for a writable project round on a
+    // github.com source, and for a read-only one on a machine whose client destroys it before the
+    // Worker (see runNeedsGitHubToken).
+    const githubToken = runNeedsGitHubToken(run, stripsGithubTokenAfterFetch(node.id)) ? (options.github?.readToken() ?? null) : null;
     // Ephemeral run-scoped Knowledge MCP token rides the same secure channel for zero-config
     // Worker access to project rules & authorized Git LLM Wikis (revoked automatically on run end).
     const mcpSpec = options.runKnowledgeAuth ? runKnowledgeMcpSpec(run) : null;

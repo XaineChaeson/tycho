@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { isAlive } from '../service/lock.ts';
-import { HANDOVER_ENV } from '../node/client.ts';
 import { readExit, readLeft } from '../node/runbox.ts';
 import { workerOwnGroup } from '../node/watch.ts';
 
@@ -27,7 +26,7 @@ test('本地时限结束的一轮：Worker 留下的进程一起结束，不留�
   ], {
     stdio: 'ignore',
     windowsHide: true,
-    env: { ...process.env, TYCHO_FAKE_LEAK: leak, TYCHO_FAKE_WAIT_FILE: join(tmpdir(), 'never-appears-tycho'), [HANDOVER_ENV]: '{}' },
+    env: { ...process.env, TYCHO_FAKE_LEAK: leak, TYCHO_FAKE_WAIT_FILE: join(tmpdir(), 'never-appears-tycho') },
   });
   const code = await new Promise<number>((resolve) => child.once('exit', (value) => resolve(value ?? -1)));
   assert.equal(code, 0);
@@ -47,7 +46,7 @@ test('Worker 退出后还要等残留核实：看管进程等完再走，退出�
   const child = spawn(process.execPath, [RESIDUE_CHILD, m.dataDir, `tasks/t1/runs/${run.r14}`, FAKE], {
     stdio: 'ignore',
     windowsHide: true,
-    env: { ...process.env, [HANDOVER_ENV]: '{}' },
+    env: { ...process.env },
   });
   await new Promise<void>((resolve) => child.once('exit', () => resolve()));
   assert.equal(readExit(box), 0, readFileSync(join(box.runDir, 'watch.log'), 'utf8'));

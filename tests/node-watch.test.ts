@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { HANDOVER_ENV } from '../node/client.ts';
+import { HANDOVER_FILE_ENV } from '../node/client.ts';
 import { subtree } from '../node/hostprocess.ts';
 import { readExit, readLeft, readWatchEvidence, requestStop } from '../node/runbox.ts';
 import { workerEnv } from '../node/watch.ts';
@@ -67,12 +67,13 @@ test('任务里已经有更后一轮：这一轮不启动，退出码 86', async
 });
 
 test('Worker 的环境：带上轮次标记，不带看管进程手上的交接', () => {
-  // What the client hands the watch in its environment, and what the Worker must not see.
-  const inherited = { PATH: '/usr/bin', [HANDOVER_ENV]: '{"env":{"A":"1"},"credential":"秘密"}', KEEP: 'x' };
+  // What the client hands the watch in its environment, and what the Worker must not see: the
+  // handover's own file path is an internal of this program too.
+  const inherited = { PATH: '/usr/bin', [HANDOVER_FILE_ENV]: '/tmp/handover.json', KEEP: 'x' };
   const options = { env: { A: '1' }, credentialVariable: 'CLAUDE_CODE_OAUTH_TOKEN', credential: '秘密' };
 
   const withoutCredential = workerEnv(inherited, { env: { A: '1' }, credentialVariable: null }, 'r1');
-  assert.equal(withoutCredential[HANDOVER_ENV], undefined, '看管进程手上的交接不进 Worker 的环境');
+  assert.equal(withoutCredential[HANDOVER_FILE_ENV], undefined, '看管进程手上的交接不进 Worker 的环境');
   assert.equal(withoutCredential.KEEP, 'x');
   assert.equal(withoutCredential.A, '1');
   assert.equal(withoutCredential.TYCHO_RUN, 'r1', '每个进程都带着这一轮的标记');
@@ -82,14 +83,14 @@ test('Worker 的环境：带上轮次标记，不带看管进程手上的交接'
   assert.equal(workerEnv({}, { env: { GIT_TERMINAL_PROMPT: '1' }, credentialVariable: null }, 'r5').GIT_TERMINAL_PROMPT, '0', '主机下发的也盖不掉');
 
   const withCredential = workerEnv(inherited, options, 'r2');
-  assert.equal(withCredential[HANDOVER_ENV], undefined);
+  assert.equal(withCredential[HANDOVER_FILE_ENV], undefined);
   assert.equal(withCredential.CLAUDE_CODE_OAUTH_TOKEN, '秘密', '凭据是声明的那个变量的值');
 
   // An executor that reads its key from nowhere else gets it the same way; the handover still
   // does not reach it.
   const asValue = workerEnv(inherited, { env: { A: '1' }, credentialVariable: 'DSH_KEY', credential: '秘密' }, 'r3');
   assert.equal(asValue.DSH_KEY, '秘密');
-  assert.equal(asValue[HANDOVER_ENV], undefined);
+  assert.equal(asValue[HANDOVER_FILE_ENV], undefined);
   // The host's own env cannot put something else in that variable's place.
   assert.equal(workerEnv(inherited, { env: { DSH_KEY: 'other' }, credentialVariable: 'DSH_KEY', credential: '秘密' }, 'r4').DSH_KEY, '秘密');
 });

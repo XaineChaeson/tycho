@@ -6,7 +6,6 @@ import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { HANDOVER_ENV } from '../node/client.ts';
 import { readExit, readLeft } from '../node/runbox.ts';
 
 import { FAKE, WATCH, run, until, machine } from './node-watch-fixture.ts';
@@ -21,7 +20,7 @@ test('到本地时限：Worker 被结束，退出码照记', async (t) => {
   ], {
     stdio: 'ignore',
     windowsHide: true,
-    env: { ...process.env, TYCHO_FAKE_WAIT_FILE: join(tmpdir(), 'never-appears-tycho'), [HANDOVER_ENV]: '{}' },
+    env: { ...process.env, TYCHO_FAKE_WAIT_FILE: join(tmpdir(), 'never-appears-tycho') },
   });
   const code = await new Promise<number>((resolve) => child.once('exit', (value) => resolve(value ?? -1)));
   assert.equal(code, 0);

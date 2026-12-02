@@ -811,18 +811,27 @@ export function createClient(options: ClientOptions) {
     // only one read elsewhere (a login shell's) is handed over; on Windows it is that one.
     const found = await lookupEnv();
     const handedLookup = found === process.env ? undefined : (found as Record<string, string>);
-    const child = spawnWatch(args, dataDir, {
+    // What the watch is handed (the Worker's environment, the credential, the host's tokens) goes
+    // in a one-time file of this user's own, and only its path rides in the environment: on Linux
+    // any process of the same user can read `/proc/<pid>/environ`, and the Worker of a read-only
+    // round — a later round's process, or this one's own — is such a process. The watch reads it
+    // and takes it away before it starts anything (nodes.md §9).
+    const handoverPath = join(box.runDir, 'handover.json');
+    writeFileSync(handoverPath, `${JSON.stringify({
       env,
       ...(credential === undefined ? {} : { credential }),
       ...(githubToken === undefined ? {} : { githubToken }),
       ...(knowledgeToken === undefined ? {} : { knowledgeToken, hostOrigin: base }),
       ...(handedLookup === undefined ? {} : { lookup: handedLookup }),
-    }, options.workdirRoot);
+    })}\n`, { mode: 0o600 });
+    const child = spawnWatch(args, dataDir, handoverPath, options.workdirRoot);
     child.unref();
     // Either the watch registers itself (pid and the moment it began), or it leaves with
     // one of the codes the client reports. Nothing else is a reason to start anything.
     const exited = new Promise<number | null>((resolve) => {
       child.once('error', (error) => {
+        // A watch that never started never read the file: it is not left behind.
+        rmSync(handoverPath, { force: true });
         log(`第 ${command.round} 轮的看管进程没能启动：${error.message}`);
         resolve(null);
       });
@@ -1406,7 +1415,15 @@ export function createClient(options: ClientOptions) {
             // the retention period passed (service/retention.ts). A client from before it
             // never says so, and its machine's copies are left alone.
             drops_task_code: true,
-            capabilities: { lead_turns: options.backend === undefined },
+            capabilities: {
+              lead_turns: options.backend === undefined,
+              // A read-only round's GitHub token serves its code fetch and is destroyed before the
+              // Worker is started — by the watch process (node/watch.ts) for a round run here, and
+              // on the machine it reaches by the bridge (node/ssh-bridge.ts), which writes the
+              // helper there for the fetch, exports none of the four names to the Worker, and takes
+              // the helper away before starting it.
+              github_readonly_fetch: true,
+            },
             bounded_output: 1,
             output: { capacity: outputPage.capacity, references: outputPage.references, legacy: outputPage.legacy },
             ...(outputPage.pending ? { output_survey_pending: true } : {}),
@@ -1636,15 +1653,13 @@ function safeReaddir(dir: string): string[] {
 // A child of its own, detached: the client may be restarted, upgraded or killed while a
 // round is running, and the round is the watch process's from then on (nodes.md §4.2).
 // Nothing is piped to it — a round's output goes to files of its own — so what it needs to
-// know travels in the environment it is started with.
-export const HANDOVER_ENV = 'TYCHO_NODE_HANDOVER';
+// know travels in the environment it is started with, except the handover: that one is a
+// file of this user's own whose path is all the environment carries, because the process
+// environment of a Linux process is readable by any process of the same user and the Worker
+// of a read-only round is such a process.
+export const HANDOVER_FILE_ENV = 'TYCHO_NODE_HANDOVER_FILE';
 
-function spawnWatch(
-  args: string[],
-  dataDir: string,
-  handover: { env: Record<string, string>; credential?: string; githubToken?: string; knowledgeToken?: string; hostOrigin?: string; lookup?: Record<string, string> },
-  workdirRoot?: string,
-) {
+function spawnWatch(args: string[], dataDir: string, handoverPath: string, workdirRoot?: string) {
   return spawn(process.execPath, args, {
     detached: true,
     windowsHide: true,
@@ -1653,7 +1668,7 @@ function spawnWatch(
       ...process.env,
       TYCHO_DATA: dataDir,
       ...(workdirRoot === undefined ? {} : { [WORKDIR_ROOT_ENV]: workdirRoot }),
-      [HANDOVER_ENV]: JSON.stringify(handover),
+      [HANDOVER_FILE_ENV]: handoverPath,
     },
   });
 }

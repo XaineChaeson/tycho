@@ -33,7 +33,7 @@ import { delimiter, dirname } from 'node:path';
 import { batToken, launchOf, roundDirs } from '../node/launch.ts';
 import { boxOf, readExit, readLeft, readNotStarted, readWorkerEvidence, runState, writeExit, writeNotStarted } from '../node/runbox.ts';
 import { selectProcesses } from '../node/hostprocess.ts';
-import { HANDOVER_ENV } from '../node/client.ts';
+import { HANDOVER_FILE_ENV } from '../node/client.ts';
 import { shellRun } from '../node/executors.ts';
 import { runId } from './helpers.ts';
 import { ADAPTERS } from '../adapters/all.ts';
@@ -238,8 +238,14 @@ test('Windows 探针和 Worker 同一套找法：探针也找得到只有 .cmd �
 
 function startWatch(dataDir: string, run: string, argv: string[], env: NodeJS.ProcessEnv, credential?: string): Promise<number> {
   const cred = credential === undefined ? [] : ['--credential=TYCHO_TEST_CRED'];
+  // The handover travels in a file of this user's own whose path is all the environment carries
+  // (node/client.ts): the watch reads it and takes it away before it starts anything.
+  const box = boxOf(dataDir, `tasks/t1/runs/${run}`);
+  mkdirSync(box.runDir, { recursive: true });
+  const handover = join(box.runDir, 'handover.json');
+  writeFileSync(handover, JSON.stringify(credential === undefined ? {} : { credential }), { mode: 0o600 });
   const child = spawn(process.execPath, [WATCH, `--data=${dataDir}`, `--run=tasks/t1/runs/${run}`, '--round=1', ...cred, '--', ...argv], {
-    stdio: 'ignore', windowsHide: true, env: { ...env, [HANDOVER_ENV]: JSON.stringify(credential === undefined ? {} : { credential }) },
+    stdio: 'ignore', windowsHide: true, env: { ...env, [HANDOVER_FILE_ENV]: handover },
   });
   return new Promise((resolve, reject) => {
     child.once('error', reject);

@@ -25,8 +25,9 @@ import { processStart } from '../service/lock.ts';
 import { parseUnifiedDiff, type TaskDiffFile } from '../service/diff.ts';
 import { removeCodexAuthFile } from '../adapters/codex-auth.ts';
 import { extractDesktopProvidersPatch } from '../adapters/dsh-routes.ts';
-import { HANDOVER_ENV } from './client.ts';
+import { HANDOVER_FILE_ENV } from './client.ts';
 import { KNOWLEDGE_MCP } from '../shared/knowledge.ts';
+import { GITHUB_ASKPASS_SCRIPT } from '../shared/github-askpass.ts';
 import { ARTIFACTS_PLACEHOLDER, ARTIFACTS_TOML_PLACEHOLDER, MATERIALS_PLACEHOLDER, tomlString, wayProblem } from '../shared/node-protocol.ts';
 import { selectProcesses } from './hostprocess.ts';
 import type { HostProcesses } from './hostprocess.ts';
@@ -79,7 +80,7 @@ interface WatchOptions {
   // started: a name no system takes is a round that does not start.
   credentialVariable: string | null;
   credential?: string;
-  // Optional host-managed GitHub token handed over via HANDOVER_ENV (never CLI argv).
+  // Optional host-managed GitHub token handed over in the round's handover file (never CLI argv).
   githubToken?: string;
   // Optional ephemeral run-scoped Knowledge MCP token + host origin for zero-config Worker MCP injection.
   knowledgeToken?: string;
@@ -161,22 +162,27 @@ function logger(box: RunBox): (line: string) => void {
   };
 }
 
+// The names a GitHub credential of the host's travels in: the three a git command and `gh` read a
+// token from, and the one that points git at the helper which would answer with it. They are what
+// `prepareGitHubEnv` hands over, and — all four together, in any spelling — what a read-only
+// round's Worker is stripped of (workerEnv below): a round whose whole promise is that it reads and
+// reports is not given a way to reach github.com as the owner, whoever put one in the environment
+// and however they spelled it.
+export const GITHUB_CREDENTIAL_ENV = ['GH_TOKEN', 'GITHUB_TOKEN', 'TYCHO_GITHUB_TOKEN', 'GIT_ASKPASS'] as const;
+
 // Ephemeral GIT_ASKPASS + GH_TOKEN environment for zero-config GitHub clone/push/gh
 // inside a round. The token is never written to disk in the askpass helper — it only
-// flows through TYCHO_GITHUB_TOKEN in the child process environment.
+// flows through TYCHO_GITHUB_TOKEN in the child process environment, and the helper itself
+// (shared/github-askpass.ts) answers for https on github.com and nothing else.
 export function prepareGitHubEnv(
   scratchDir: string,
   token: string,
-  platform: NodeJS.Platform = process.platform,
 ): { env: Record<string, string>; cleanup: () => void } {
   mkdirSync(scratchDir, { recursive: true, mode: 0o700 });
-  const isWin = platform === 'win32';
-  const askpassPath = join(scratchDir, isWin ? 'git-askpass.cmd' : 'git-askpass.sh');
-  const script = isWin
-    ? '@echo off\r\necho %~1 | findstr /I "github.com" >nul\r\nif not %errorlevel%==0 exit /b 0\r\necho %~1 | findstr /I "username" >nul\r\nif %errorlevel%==0 (\r\n  echo x-access-token\r\n) else (\r\n  echo %TYCHO_GITHUB_TOKEN%\r\n)\r\n'
-    : '#!/bin/sh\ncase "$1" in\n  *[Gg][Ii][Tt][Hh][Uu][Bb].[Cc][Oo][Mm]*)\n    case "$1" in\n      *[Uu]sername*) printf \'%s\\n\' \'x-access-token\' ;;\n      *) printf \'%s\\n\' "$TYCHO_GITHUB_TOKEN" ;;\n    esac\n    ;;\n  *) exit 0 ;;\nesac\n';
-  writeFileSync(askpassPath, script, { mode: 0o700 });
-  if (!isWin) chmodSync(askpassPath, 0o700);
+  const askpassPath = join(scratchDir, 'git-askpass.sh');
+  writeFileSync(askpassPath, GITHUB_ASKPASS_SCRIPT, { mode: 0o700 });
+  if (process.platform !== 'win32') chmodSync(askpassPath, 0o700);
+  // Exactly GITHUB_CREDENTIAL_ENV, and nothing of the token in the helper's own text.
   return {
     env: {
       GH_TOKEN: token,
@@ -273,14 +279,21 @@ export function prepareKnowledgeMcpInjection(input: {
 // (native-login.md, nodes.md §9). Nobody watches a round's screen: git asks for no credential
 // (on a terminal or in a window) and fails instead, which the brief says is a remote out of
 // reach, not a round that waits out its time.
+//
+// A read-only round is given no GitHub credential of any kind: GITHUB_CREDENTIAL_ENV is removed
+// once both the machine's own environment and the host's `env` are merged, so neither entry can
+// pass one on — the host's token was destroyed above, and one the machine's own shell or the
+// host's panel carried is not this round's either. A round that may write keeps both, as before:
+// its git and its `gh` are how it pushes.
 export function workerEnv(
   inherited: NodeJS.ProcessEnv,
   options: Pick<WatchOptions, 'env' | 'credentialVariable' | 'credential'>,
   runId: string,
   preparedCredentialEnv?: Record<string, string | undefined>,
   githubEnv?: Record<string, string>,
+  readOnly = false,
 ): NodeJS.ProcessEnv {
-  const { [HANDOVER_ENV]: _handover, ...rest } = inherited;
+  const { [HANDOVER_FILE_ENV]: _handoverPath, ...rest } = inherited;
   const variable = options.credential === undefined ? null : options.credentialVariable;
   const merged: NodeJS.ProcessEnv = {
     ...rest,
@@ -296,9 +309,18 @@ export function workerEnv(
       if (value === undefined) delete merged[key];
       else merged[key] = value;
     }
-    return merged;
+  } else if (variable !== null) {
+    merged[variable] = options.credential!;
   }
-  if (variable !== null) merged[variable] = options.credential!;
+  if (readOnly) {
+    // Compared case-insensitively: this environment may be a Windows one, where `Gh_Token` is the
+    // same variable as `GH_TOKEN` and a git command or `gh` would read it just the same. Both
+    // entries it was merged from are behind this point, so neither can spell its way past it.
+    const github = new Set(GITHUB_CREDENTIAL_ENV.map((name) => name.toLowerCase()));
+    for (const name of Object.keys(merged)) {
+      if (github.has(name.toLowerCase())) delete merged[name];
+    }
+  }
   return merged;
 }
 
@@ -353,7 +375,15 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   // that never ran (docs/design/code-sources.md §2). A read-only round's checkout is
   // baselined before the Worker starts (node/code-check.ts): a round whose code could not be
   // checked afterwards is not started.
-  const githubEnv = options.githubToken !== undefined && options.githubToken !== ''
+  //
+  // The host's GitHub token, when it has one, is what the code fetch of a github.com source
+  // runs over (node/source.ts), and on a writable round it is the Worker's own as well (its git
+  // and `gh` find it in their environment, as before). A read-only round is given it for its
+  // code and nothing else: it is destroyed here, before the Worker is started, and the Worker's
+  // environment never names it — nothing a read-only round starts reaches github.com as the
+  // owner (roles-and-tiers.md §5). The helper it lives in is a file of this machine's own,
+  // under the round's scratch directory, and is gone before the round ends either way.
+  let githubEnv = options.githubToken !== undefined && options.githubToken !== ''
     ? prepareGitHubEnv(scratchOf(box), options.githubToken)
     : undefined;
   let knowledgeMcp: ReturnType<typeof prepareKnowledgeMcpInjection> | undefined;
@@ -363,6 +393,10 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   if (typeof readOnly === 'string') return endUnstarted(box, note, readOnly);
   const prepared = prepareSource(box, readOnly, githubEnv?.env);
   if (typeof prepared === 'string') return endUnstarted(box, note, prepared);
+  if (readOnly) {
+    githubEnv?.cleanup();
+    githubEnv = undefined;
+  }
   let checked: { repo: string; base?: Baseline } | null = null;
   if (readOnly && prepared.check !== null) {
     try {
@@ -393,7 +427,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   // The material's place is the machine's to fill in: the arguments were built where the data
   // directory is not known, and the Worker's working directory is not under it.
   const argv = fillPlaces(options.argv, { materials: join(box.runDir, 'snapshot'), artifacts: join(box.runDir, 'artifacts') });
-  const { [HANDOVER_ENV]: _handover, ...inherited } = process.env;
+  const { [HANDOVER_FILE_ENV]: _handoverPath, ...inherited } = process.env;
   if (options.credential !== undefined && options.credentialVariable !== null) {
     const adapter = Object.values(ADAPTERS).find((each) => each.prepareCredential !== undefined && each.probe?.command === options.argv[0]);
     if (adapter?.prepareCredential) {
@@ -418,7 +452,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
       }
     }
   }
-  const env = workerEnv(process.env, options, box.runId, preparedCredential, githubEnv?.env);
+  const env = workerEnv(process.env, options, box.runId, preparedCredential, githubEnv?.env, readOnly);
   const lookup = options.lookupEnv ?? inherited;
   // For machine-local dsh rounds, unify Desktop and Headless custom `llm-pi-ai` providers:
   // layer Desktop's `llm-pi-ai` block right before any `--patch` tier overlay so custom gateways
@@ -634,7 +668,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   // stands and, for a repository round that could push, the remote head of its branch. Skip on
   // explicit stop so slow `git ls-remote` never blows past STOP_GRACE_MS.
   if (stopReason !== 'stop') {
-    endRound(box, began, note);
+    endRound(box, began, note, githubEnv?.env);
     if (existsSync(join(prepared.cwd, '.git'))) {
       writeBoundedGitDiff(box, prepared.cwd, began?.head ?? null);
     }
@@ -912,21 +946,59 @@ async function endWorker(pid: number | undefined, procs: HostProcesses): Promise
 // after it. The command-line entry ends with process.exit, so nothing waits on it longer.
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-if (startedAs(import.meta.filename)) {
-  // The handover (the Worker's environment and the credential) comes in this process's own
-  // environment; the Worker never sees either of those two entries (nodes.md §9).
-  let handover: { env?: Record<string, string>; credential?: string; githubToken?: string; knowledgeToken?: string; hostOrigin?: string; lookup?: Record<string, string> } = {};
+// The handover file gone, or emptied: true when nothing of what it held can be read from it again.
+// Removal is the way out; a file that will not be removed is emptied instead, and one that can be
+// neither is reported as still there — the caller refuses the round rather than start anything on
+// top of a file that may still hold the host's credential.
+function handoverDestroyed(path: string): boolean {
   try {
-    handover = JSON.parse(process.env[HANDOVER_ENV] ?? '{}') as typeof handover;
+    rmSync(path, { force: true });
   } catch {
-    handover = {};
+    // It may still be there: emptied next, and checked with a read.
   }
+  if (!existsSync(path)) return true;
+  try {
+    writeFileSync(path, '', { mode: 0o600 });
+    return readFileSync(path, 'utf8') === '';
+  } catch {
+    return false;
+  }
+}
+
+if (startedAs(import.meta.filename)) {
+  // The handover (the Worker's environment, the credential and the host's tokens) comes in a file
+  // of its own — the environment carries its path and nothing else, because the environment of a
+  // Linux process is readable by any process of the same user and a Worker is such a process. It
+  // is read here and taken away in the same breath: nothing is started from here on — a git
+  // command of the code preparation as much as the Worker — while it is still there to be found
+  // (nodes.md §9).
   let options: WatchArgs;
   try {
     options = parseWatchArgs(process.argv.slice(2));
   } catch (error) {
     console.error(String(error));
     process.exit(2);
+  }
+  const box = boxOf(options.dataDir, options.runDir);
+  let handover: { env?: Record<string, string>; credential?: string; githubToken?: string; knowledgeToken?: string; hostOrigin?: string; lookup?: Record<string, string> } = {};
+  const handoverPath = process.env[HANDOVER_FILE_ENV];
+  delete process.env[HANDOVER_FILE_ENV];
+  if (handoverPath !== undefined && handoverPath !== '') {
+    try {
+      handover = JSON.parse(readFileSync(handoverPath, 'utf8')) as typeof handover;
+    } catch {
+      // A handover that cannot be read is a round without one: it starts as the machine does, and
+      // a round that needed a credential is refused by the checks below.
+      handover = {};
+    }
+    // And it is gone before this process starts anything at all. A file that will not go away is
+    // nothing this round may run on top of: it holds the credential the host handed over (and its
+    // tokens), so a round that cannot destroy it does not start — not even to the point of
+    // preparing code (nodes.md §9). Emptying it is the second way out, and a file that can be
+    // neither removed nor emptied is one the round is refused for, in the round's own words.
+    if (!handoverDestroyed(handoverPath)) {
+      process.exit(endUnstarted(box, (line) => console.error(line), '这一轮的交接文件删不掉，也清不空：这一轮没有开工'));
+    }
   }
   runWatch({
     ...options,

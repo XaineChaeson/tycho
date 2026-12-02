@@ -25,7 +25,6 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { HANDOVER_ENV } from '../node/client.ts';
 import { boxOf, readExit, runState } from '../node/runbox.ts';
 import { selectProcesses } from '../node/hostprocess.ts';
 import { git, hasGit, repoAsBundle, scratchRepo } from './git-repo.ts';
@@ -55,7 +54,7 @@ function machine(t: TestContext) {
       const child = spawn(process.execPath, [WATCH, `--data=${dataDir}`, `--run=tasks/${task}/runs/${id}`, '--round=1', '--', process.execPath, FAKE], {
         stdio: 'ignore',
         windowsHide: true,
-        env: { ...process.env, ...env, [HANDOVER_ENV]: '{}' },
+        env: { ...process.env, ...env },
       });
       return new Promise<number>((resolve, reject) => {
         child.once('error', reject);

@@ -6,6 +6,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { parseGitHubRepo } from '../shared/github-remote.ts';
 import { InputError } from './errors.ts';
 import type { Ledger } from './ledger.ts';
 import {
@@ -28,7 +29,12 @@ const BODY_PREVIEW_MAX_CHARS = 2_000;
 const DEFAULT_PR_LIMIT = 20;
 const MAX_PR_LIMIT = 100;
 const MAX_CLIENT_ID_CHARS = 200;
-const REPO_SEGMENT = /^[A-Za-z0-9_.-]+$/;
+
+// The one reading of a GitHub address lives in shared/github-remote.ts, because a machine reads
+// it too (it decides whether the host's token has anything to say to the address a round was
+// given). Re-exported here: this is where the host reaches GitHub from, and what its tools and
+// its console name.
+export { parseGitHubRepo };
 
 export interface GitHubConnection {
   login: string;
@@ -119,50 +125,6 @@ export interface GitHubServiceOptions {
   ledger?: Pick<Ledger, 'dispatchConditions'>;
   fetchFn?: typeof globalThis.fetch;
   now?: () => number;
-}
-
-function validRepoSegment(segment: string): boolean {
-  return segment !== '.' && segment !== '..' && REPO_SEGMENT.test(segment);
-}
-
-// Accepts `owner/repo`, `https://github.com/owner/repo(.git)`, `ssh://git@github.com/owner/repo(.git)`,
-// and `git@github.com:owner/repo(.git)`.
-export function parseGitHubRepo(input: string): { owner: string; repo: string } | null {
-  if (typeof input !== 'string') return null;
-  const trimmed = input.trim();
-  if (trimmed === '') return null;
-
-  const scpMatch = /^git@github\.com:([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i.exec(trimmed);
-  if (scpMatch) {
-    const owner = scpMatch[1]!;
-    const repo = scpMatch[2]!;
-    return validRepoSegment(owner) && validRepoSegment(repo) ? { owner, repo } : null;
-  }
-
-  if (/^(?:https?|ssh):\/\//i.test(trimmed)) {
-    let parsed: URL;
-    try {
-      parsed = new URL(trimmed);
-    } catch {
-      return null;
-    }
-    const host = parsed.hostname.toLowerCase();
-    if (host !== 'github.com' && host !== 'www.github.com') return null;
-    const segments = parsed.pathname.replace(/^\/+|\/+$/g, '').split('/');
-    if (segments.length !== 2) return null;
-    const owner = segments[0]!;
-    const repo = segments[1]!.replace(/\.git$/i, '');
-    return validRepoSegment(owner) && validRepoSegment(repo) ? { owner, repo } : null;
-  }
-
-  const slugMatch = /^([^/\s]+)\/([^/\s]+?)(?:\.git)?$/.exec(trimmed);
-  if (slugMatch) {
-    const owner = slugMatch[1]!;
-    const repo = slugMatch[2]!;
-    return validRepoSegment(owner) && validRepoSegment(repo) ? { owner, repo } : null;
-  }
-
-  return null;
 }
 
 function sanitizeError(err: unknown, secret?: string): string {

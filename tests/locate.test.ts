@@ -35,7 +35,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { ADAPTERS } from '../adapters/all.ts';
-import { HANDOVER_ENV } from '../node/client.ts';
+import { HANDOVER_FILE_ENV } from '../node/client.ts';
 import { probeExecutors, shellRun } from '../node/executors.ts';
 import { launchOf } from '../node/launch.ts';
 import { CommandMissing, installLocations, locate, missingText, placesOf } from '../node/locate.ts';
@@ -418,18 +418,22 @@ function printer(root: string): string {
 }
 
 // A watch process the way the client starts one, with the environment it inherits (a
-// scheduler's) and the handover: the host's env for the Worker and the machine's lookup env.
+// scheduler's) and the handover: the host's env for the Worker and the machine's lookup env. The
+// handover is a file of this user's own — the environment carries its path, never the load.
 async function watchRound(t: TestContext, inherited: NodeJS.ProcessEnv, handover: Record<string, unknown>, argv: string[]): Promise<string> {
   const dataDir = dir(t);
   const run = runId('locate-watch');
+  const box = boxOf(dataDir, `tasks/t1/runs/${run}`);
+  mkdirSync(box.runDir, { recursive: true });
+  const handoverFile = join(box.runDir, 'handover.json');
+  writeFileSync(handoverFile, JSON.stringify(handover), { mode: 0o600 });
   const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'node', 'watch.ts'), `--data=${dataDir}`, `--run=tasks/t1/runs/${run}`, '--round=1', '--', ...argv], {
-    stdio: 'ignore', windowsHide: true, env: { ...inherited, [HANDOVER_ENV]: JSON.stringify(handover) },
+    stdio: 'ignore', windowsHide: true, env: { ...inherited, [HANDOVER_FILE_ENV]: handoverFile },
   });
   await new Promise<void>((resolve, reject) => {
     child.once('error', reject);
     child.once('exit', () => resolve());
   });
-  const box = boxOf(dataDir, `tasks/t1/runs/${run}`);
   assert.equal(readExit(box), 0, readFileSync(join(box.runDir, 'stderr.log'), 'utf8'));
   return (JSON.parse(readFileSync(join(box.runDir, 'stdout.ndjson'), 'utf8').trim()) as { ran: string }).ran;
 }
