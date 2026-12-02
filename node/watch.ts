@@ -27,6 +27,7 @@ import { removeCodexAuthFile } from '../adapters/codex-auth.ts';
 import { extractDesktopProvidersPatch } from '../adapters/dsh-routes.ts';
 import { HANDOVER_ENV } from './client.ts';
 import { KNOWLEDGE_MCP } from '../shared/knowledge.ts';
+import { GITHUB_ASKPASS_SCRIPT } from '../shared/github-askpass.ts';
 import { ARTIFACTS_PLACEHOLDER, ARTIFACTS_TOML_PLACEHOLDER, MATERIALS_PLACEHOLDER, tomlString, wayProblem } from '../shared/node-protocol.ts';
 import { selectProcesses } from './hostprocess.ts';
 import type { HostProcesses } from './hostprocess.ts';
@@ -171,20 +172,16 @@ export const GITHUB_CREDENTIAL_ENV = ['GH_TOKEN', 'GITHUB_TOKEN', 'TYCHO_GITHUB_
 
 // Ephemeral GIT_ASKPASS + GH_TOKEN environment for zero-config GitHub clone/push/gh
 // inside a round. The token is never written to disk in the askpass helper — it only
-// flows through TYCHO_GITHUB_TOKEN in the child process environment.
+// flows through TYCHO_GITHUB_TOKEN in the child process environment, and the helper itself
+// (shared/github-askpass.ts) answers for https on github.com and nothing else.
 export function prepareGitHubEnv(
   scratchDir: string,
   token: string,
-  platform: NodeJS.Platform = process.platform,
 ): { env: Record<string, string>; cleanup: () => void } {
   mkdirSync(scratchDir, { recursive: true, mode: 0o700 });
-  const isWin = platform === 'win32';
-  const askpassPath = join(scratchDir, isWin ? 'git-askpass.cmd' : 'git-askpass.sh');
-  const script = isWin
-    ? '@echo off\r\necho %~1 | findstr /I "github.com" >nul\r\nif not %errorlevel%==0 exit /b 0\r\necho %~1 | findstr /I "username" >nul\r\nif %errorlevel%==0 (\r\n  echo x-access-token\r\n) else (\r\n  echo %TYCHO_GITHUB_TOKEN%\r\n)\r\n'
-    : '#!/bin/sh\ncase "$1" in\n  *[Gg][Ii][Tt][Hh][Uu][Bb].[Cc][Oo][Mm]*)\n    case "$1" in\n      *[Uu]sername*) printf \'%s\\n\' \'x-access-token\' ;;\n      *) printf \'%s\\n\' "$TYCHO_GITHUB_TOKEN" ;;\n    esac\n    ;;\n  *) exit 0 ;;\nesac\n';
-  writeFileSync(askpassPath, script, { mode: 0o700 });
-  if (!isWin) chmodSync(askpassPath, 0o700);
+  const askpassPath = join(scratchDir, 'git-askpass.sh');
+  writeFileSync(askpassPath, GITHUB_ASKPASS_SCRIPT, { mode: 0o700 });
+  if (process.platform !== 'win32') chmodSync(askpassPath, 0o700);
   // Exactly GITHUB_CREDENTIAL_ENV, and nothing of the token in the helper's own text.
   return {
     env: {

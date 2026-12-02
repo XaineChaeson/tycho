@@ -37,6 +37,9 @@ import type { RunBox } from './runbox.ts';
 // A checkout the owner has open elsewhere can hold a lock for a while, and a repository can
 // be large; past this the round is refused rather than waited on.
 const GIT_TIMEOUT_MS = 120_000;
+// How much of what git says is held in this process before it is filtered into the round's log:
+// enough for the line that says why, not a whole transcript.
+const GIT_SAID_MAX = 8 * 1024 * 1024;
 // How much of what git said may travel on as a reason: enough for the line that says why, not
 // a whole transcript. Cut from the front, because git says the reason last.
 const GIT_WORDS_MAX = 600;
@@ -139,48 +142,35 @@ export function redactedGitSaid(text: string, secrets: readonly string[]): strin
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s]*@/gi, '$1');
 }
 
-// What one git command said, filtered, appended where the round's git words belong, and the file it
-// was said into taken away: nothing git said is left unfiltered on this machine.
-function appendSaid(log: string, saidPath: string, extraEnv?: Record<string, string>): void {
-  let text = '';
+// What one git command said, filtered, appended where the round's git words belong. git's own words
+// are held in this process and never put on a file of this machine unfiltered — a trace or a verbose
+// request echoes the credential, and a file like that is one somebody could read later.
+function appendSaid(log: string, said: string, extraEnv?: Record<string, string>): void {
   try {
-    text = readFileSync(saidPath, 'utf8');
-  } catch {
-    text = '';
-  }
-  try {
-    rmSync(saidPath, { force: true });
-  } catch {
-    // A file the system still holds stays; it is never read again.
-  }
-  // Written even when git said nothing: the log is a file of the round either way, and a reader
-  // of it is not asked to tell "nothing was said" from "nothing was made".
-  try {
-    writeFileSync(log, redactedGitSaid(text, gitSaidSecrets(extraEnv)), { flag: 'a' });
+    writeFileSync(log, redactedGitSaid(said, gitSaidSecrets(extraEnv)), { flag: 'a' });
   } catch {
     // A round that cannot write its words is still a round that ran the command.
   }
 }
 
-// One git command of the preparation. Nothing of it is piped, and no answer of git's is read here:
-// the exit code is the whole question. What it said goes beside the round first and only then into
-// repo.log — through the filter above — so that a trace or a verbose request cannot leave the
-// credential in a file kept with the round.
+// One git command of the preparation. Its exit code is the whole question, and what it said is
+// filtered before it is written (appendSaid above) — the command's output is buffered here, so
+// nothing it says reaches a file of this machine unfiltered.
 //
 // `extraEnv` is the host's one-time GitHub credential, and only a command that reaches the network
 // with it is given that: a `checkout`, a `config` or a `remote remove` is this machine's own
 // business, and a credential handed to one of those is inherited by whatever hook or helper git
 // starts for it.
 function runGit(args: string[], dir: string | null, log: string, extraEnv?: Record<string, string>): boolean {
-  const saidPath = `${log}.said`;
-  rmSync(saidPath, { force: true });
-  const out = openSync(saidPath, 'a');
-  const err = openSync(saidPath, 'a');
   let code: number | null = null;
+  let said = '';
   try {
     const env: NodeJS.ProcessEnv = { ...process.env, ...(extraEnv ?? {}) };
-    const said = spawnSync('git', dir === null ? args : ['-C', dir, ...args], {
-      stdio: ['ignore', out, err],
+    const answer = spawnSync('git', dir === null ? args : ['-C', dir, ...args], {
+      encoding: 'utf8',
+      // git's words are bounded: more than this is not a reason anybody reads, and a command that
+      // says that much is one whose output is not worth holding.
+      maxBuffer: GIT_SAID_MAX,
       timeout: GIT_TIMEOUT_MS,
       killSignal: 'SIGKILL',
       windowsHide: true,
@@ -189,14 +179,14 @@ function runGit(args: string[], dir: string | null, log: string, extraEnv?: Reco
       // the host's credential in it, its debug switches are taken out first.
       env: { ...(extraEnv === undefined ? env : tightenedGitEnv(env)), GIT_TERMINAL_PROMPT: '0' },
     });
-    code = said.status;
+    code = answer.status;
+    // Standard error last, because that is where git puts the reason a command failed.
+    said = `${answer.stdout ?? ''}${answer.stderr ?? ''}`;
   } catch {
     code = null;
-  } finally {
-    closeSync(out);
-    closeSync(err);
+    said = '';
   }
-  appendSaid(log, saidPath, extraEnv);
+  appendSaid(log, said, extraEnv);
   return code === 0;
 }
 

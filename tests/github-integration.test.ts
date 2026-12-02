@@ -295,32 +295,23 @@ test('prepareGitHubEnv creates askpass without embedding secret on disk and clea
 
   const TOKEN = 'ghp_never_write_to_disk_token_xyz';
 
-  // POSIX script
-  const posix = prepareGitHubEnv(scratchDir, TOKEN, 'linux');
-  assert.equal(posix.env.GH_TOKEN, TOKEN);
-  assert.equal(posix.env.GITHUB_TOKEN, TOKEN);
-  assert.equal(posix.env.TYCHO_GITHUB_TOKEN, TOKEN);
-  assert.equal(posix.env.GIT_TERMINAL_PROMPT, '0');
-  assert.ok(posix.env.GIT_ASKPASS!.endsWith('git-askpass.sh'));
+  // One helper on every platform: git runs its shebang with the sh it ships (shared/github-askpass.ts
+  // answers for https on github.com alone, which tests/github-askpass.test.ts exercises through git).
+  const env = prepareGitHubEnv(scratchDir, TOKEN);
+  assert.equal(env.env.GH_TOKEN, TOKEN);
+  assert.equal(env.env.GITHUB_TOKEN, TOKEN);
+  assert.equal(env.env.TYCHO_GITHUB_TOKEN, TOKEN);
+  assert.equal(env.env.GIT_TERMINAL_PROMPT, '0');
+  assert.ok(env.env.GIT_ASKPASS!.endsWith('git-askpass.sh'));
   // The names it hands over are exactly the ones a read-only round's Worker is stripped of
   // (GITHUB_CREDENTIAL_ENV, node/watch.ts): the two must not drift apart.
-  for (const name of GITHUB_CREDENTIAL_ENV) assert.notEqual(posix.env[name], undefined, `${name} 是这份环境交给一轮的四个名字之一`);
-  assert.equal(existsSync(posix.env.GIT_ASKPASS!), true);
-  const posixScript = readFileSync(posix.env.GIT_ASKPASS!, 'utf8');
-  assert.equal(posixScript.includes(TOKEN), false, 'token must never be embedded on disk');
-  assert.match(posixScript, /TYCHO_GITHUB_TOKEN/);
-  posix.cleanup();
-  assert.equal(existsSync(posix.env.GIT_ASKPASS!), false);
-
-  // Windows script
-  const win = prepareGitHubEnv(scratchDir, TOKEN, 'win32');
-  assert.ok(win.env.GIT_ASKPASS!.endsWith('git-askpass.cmd'));
-  assert.equal(existsSync(win.env.GIT_ASKPASS!), true);
-  const winScript = readFileSync(win.env.GIT_ASKPASS!, 'utf8');
-  assert.equal(winScript.includes(TOKEN), false, 'token must never be embedded on disk');
-  assert.match(winScript, /%TYCHO_GITHUB_TOKEN%/);
-  win.cleanup();
-  assert.equal(existsSync(win.env.GIT_ASKPASS!), false);
+  for (const name of GITHUB_CREDENTIAL_ENV) assert.notEqual(env.env[name], undefined, `${name} 是这份环境交给一轮的四个名字之一`);
+  assert.equal(existsSync(env.env.GIT_ASKPASS!), true);
+  const script = readFileSync(env.env.GIT_ASKPASS!, 'utf8');
+  assert.equal(script.includes(TOKEN), false, 'token must never be embedded on disk');
+  assert.match(script, /TYCHO_GITHUB_TOKEN/);
+  env.cleanup();
+  assert.equal(existsSync(env.env.GIT_ASKPASS!), false);
 
   // workerEnv without githubEnv preserves existing behavior and injects nothing for GH_TOKEN/GIT_ASKPASS.
   const plainEnv = workerEnv({ PATH: '/usr/bin' }, { env: {}, credentialVariable: null }, 'run-1');
@@ -328,10 +319,12 @@ test('prepareGitHubEnv creates askpass without embedding secret on disk and clea
   assert.equal(plainEnv.GIT_ASKPASS, undefined);
 
   // workerEnv with githubEnv propagates GH_TOKEN and GIT_ASKPASS.
-  const injectedEnv = workerEnv({ PATH: '/usr/bin' }, { env: {}, credentialVariable: null }, 'run-1', undefined, win.env);
+  const made = prepareGitHubEnv(scratchDir, TOKEN);
+  t.after(() => made.cleanup());
+  const injectedEnv = workerEnv({ PATH: '/usr/bin' }, { env: {}, credentialVariable: null }, 'run-1', undefined, made.env);
   assert.equal(injectedEnv.GH_TOKEN, TOKEN);
   assert.equal(injectedEnv.GITHUB_TOKEN, TOKEN);
-  assert.equal(injectedEnv.GIT_ASKPASS, win.env.GIT_ASKPASS);
+  assert.equal(injectedEnv.GIT_ASKPASS, made.env.GIT_ASKPASS);
 });
 
 test('Router MCP tools github_list_prs and github_get_pr enforce project-bound GitHub repo isolation', async (t) => {

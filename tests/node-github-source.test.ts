@@ -103,8 +103,7 @@ const wasSet = (line: string, name: 'askpass' | 'tycho' | 'handover'): boolean =
 // prepareGitHubEnv): a path of the round's own, which is how a hook line is read for "this is the
 // credential the host delivered" rather than one the machine's own environment carried — the
 // latter is the machine's, and tycho neither controls nor promises anything about it.
-const helperOf = (box: RunBox): string =>
-  join(scratchOf(box), process.platform === 'win32' ? 'git-askpass.cmd' : 'git-askpass.sh');
+const helperOf = (box: RunBox): string => join(scratchOf(box), 'git-askpass.sh');
 
 // A repository bundle of this test's own, and the address the source names: `git@github.com:...`,
 // the form that made a private clone fail on an SSH host key before the token was ever used.
@@ -144,6 +143,8 @@ test('fetchTransportOf：只有严格是 github.com 的地址会换成 HTTPS，�
   // The SSH form is what the fix rewrites: it authenticates with a key nothing here has.
   assert.deepEqual(fetchTransportOf('git@github.com:o/r.git', githubEnv), { url: 'https://github.com/o/r.git', env: githubEnv });
   assert.deepEqual(fetchTransportOf('ssh://git@github.com/o/r.git', githubEnv), { url: 'https://github.com/o/r.git', env: githubEnv });
+  assert.deepEqual(fetchTransportOf('ssh://git@github.com:22/o/r.git', githubEnv), { url: 'https://github.com/o/r.git', env: githubEnv });
+  assert.deepEqual(fetchTransportOf('https://github.com:443/o/r.git', githubEnv), { url: 'https://github.com/o/r.git', env: githubEnv });
   assert.deepEqual(fetchTransportOf('https://github.com/o/r.git', githubEnv), { url: 'https://github.com/o/r.git', env: githubEnv });
   // No token: the address the owner gave is the one used, even for github.com.
   assert.deepEqual(fetchTransportOf('git@github.com:o/r.git'), { url: 'git@github.com:o/r.git' });
@@ -162,12 +163,13 @@ test('fetchTransportOf：只有严格是 github.com 的地址会换成 HTTPS，�
 });
 
 test('strictGitHubRepo：只有 github.com 本身、默认端口上的仓库才算，别的一律不发券也不改写', () => {
-  // What the transport may rewrite: the three forms, and the same repository on the default port
-  // written out.
+  // What the transport may rewrite: the three forms, and the same endpoint with the scheme's own
+  // default port written out.
   for (const url of [
     'git@github.com:o/r.git',
     'git@github.com:o/r',
     'ssh://git@github.com/o/r.git',
+    'ssh://git@github.com:22/o/r.git',
     'https://github.com/o/r',
     'https://github.com/o/r.git',
     'https://github.com:443/o/r.git',
@@ -175,7 +177,7 @@ test('strictGitHubRepo：只有 github.com 本身、默认端口上的仓库才�
     assert.deepEqual(strictGitHubRepo(url), { owner: 'o', repo: 'r' }, url);
     assert.equal(githubHttpsUrl(url), 'https://github.com/o/r.git', url);
   }
-  // Refused: another host (a look-alike), another endpoint (a port), another scheme, and the
+  // Refused: another host (a look-alike), another endpoint (another port), another scheme, and the
   // tools' shorthand — none of which may be rewritten to github.com's default HTTPS address or be
   // given the owner's token.
   for (const url of [

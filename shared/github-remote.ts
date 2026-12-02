@@ -25,6 +25,12 @@ function validRepoSegment(segment: string): boolean {
   return segment !== '.' && segment !== '..' && REPO_SEGMENT.test(segment);
 }
 
+// The default port of the schemes an address may be written with: written out (`:443`, `:22`) is
+// the same endpoint as left out, so both are read as github.com itself. The WHATWG parser keeps an
+// ssh address's port (ssh is not a scheme it knows a default for) and drops https/http's own, so
+// this is what tells "written out" from "another port".
+const DEFAULT_PORT: Record<string, string> = { https: '443', http: '80', ssh: '22' };
+
 // `owner` and `repo`, with the `.git` suffix the address may carry taken off, or null for a
 // segment that could not be a repository's.
 function repoOf(owner: string, repo: string): { owner: string; repo: string } | null {
@@ -39,8 +45,8 @@ function addressOf(input: string, strict: boolean): { owner: string; repo: strin
   const trimmed = input.trim();
   if (trimmed === '') return null;
 
-  // git's own scp-like form. A port cannot be written here, and a segment carrying `:` is not a
-  // repository's name (it would be an attempt to smuggle one in).
+  // git's own scp-like form. A port is only written out in the URL forms below; a segment carrying
+  // `:` here is not a repository's name (it would be an attempt to smuggle a port in).
   const scpMatch = /^git@github\.com:([^/\s:]+)\/([^/\s:]+?)(?:\.git)?\/?$/i.exec(trimmed);
   if (scpMatch) return repoOf(scpMatch[1]!, scpMatch[2]!);
 
@@ -51,11 +57,12 @@ function addressOf(input: string, strict: boolean): { owner: string; repo: strin
     } catch {
       return null;
     }
+    const scheme = parsed.protocol.slice(0, -1).toLowerCase();
     const host = parsed.hostname.toLowerCase();
     if (strict ? host !== 'github.com' : host !== 'github.com' && host !== 'www.github.com') return null;
-    // An explicit non-default port is another endpoint (a `new URL` keeps the port out of `.port`
-    // when it is the scheme's default, so this refuses only what really is another one).
-    if (strict && parsed.port !== '') return null;
+    // A port written out on the scheme's own default is the same endpoint; any other is another
+    // one, and rewriting it to github.com's 443 would fetch somewhere the owner never named.
+    if (strict && parsed.port !== '' && parsed.port !== DEFAULT_PORT[scheme]) return null;
     const segments = parsed.pathname.replace(/^\/+|\/+$/g, '').split('/');
     if (segments.length !== 2) return null;
     return repoOf(segments[0]!, segments[1]!);

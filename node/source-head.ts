@@ -15,7 +15,7 @@
 // environment denies a child process. The record is this machine's own (box.procDir), like the
 // read-only code check beside it.
 import { spawnSync } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { NodeSourceHead } from '../shared/node-protocol.ts';
 import type { SnapshotSource } from '../shared/sources.ts';
@@ -26,6 +26,8 @@ import { fetchTransportOf, githubCredentialArgs, gitSaidSecrets, redactedGitSaid
 // A remote that does not answer in this long is not waited on: the round is over, and the host
 // says the commit could not be checked rather than holding the settlement.
 const GIT_TIMEOUT_MS = 60_000;
+// How much of what git says is held in this process before it is filtered into the round's log.
+const GIT_SAID_MAX = 8 * 1024 * 1024;
 const COMMIT = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const SAID_MAX = 300;
 
@@ -58,44 +60,38 @@ function gitEnv(): NodeJS.ProcessEnv {
   return { ...env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', SSH_ASKPASS_REQUIRE: 'never', GIT_OPTIONAL_LOCKS: '0' };
 }
 
-// One git command, its standard output read from a file and its words appended to repo.log.
-// The write goes beside the round's own records, never into the folder the code is in.
+// One git command, its two streams read here and its words appended to repo.log.
 //
 // `githubEnv` is the host's one-time GitHub askpass environment for this round, when it has one,
 // and only the one command that leaves the machine gets it (the remote head below): a reading of
 // the working copy is this machine's own and is never given a credential of the host's. With that
-// credential in play, git's own debug switches are taken out of the environment and what it says
-// is filtered before it reaches repo.log — a trace or a verbose request can echo the token, and
-// the log is kept with the round (node/source.ts does the same for the code preparation).
-function gitInto(dir: string, args: string[], outPath: string, log: string, githubEnv?: Record<string, string>): Said {
-  const saidPath = `${log}.said`;
-  rmSync(saidPath, { force: true });
-  const fdOut = openSync(outPath, 'w');
-  const fdErr = openSync(saidPath, 'a');
-  let code: number;
+// credential in play, git's own debug switches are taken out of the environment and what it says is
+// filtered before it reaches repo.log — a trace or a verbose request can echo the token, and the log
+// is kept with the round (node/source.ts does the same for the code preparation). What it says is
+// held in this process until then: nothing of it is written to a file of this machine unfiltered.
+function gitInto(dir: string, args: string[], log: string, githubEnv?: Record<string, string>): Said {
+  let code = -1;
+  let out = '';
+  let said = '';
   try {
     const env: NodeJS.ProcessEnv = { ...gitEnv(), ...(githubEnv ?? {}) };
-    const said = spawnSync('git', ['-C', dir, ...args], {
-      stdio: ['ignore', fdOut, fdErr],
+    const answer = spawnSync('git', ['-C', dir, ...args], {
+      encoding: 'utf8',
+      maxBuffer: GIT_SAID_MAX,
       timeout: GIT_TIMEOUT_MS,
       killSignal: 'SIGKILL',
       windowsHide: true,
       env: githubEnv === undefined ? env : tightenedGitEnv(env),
     });
-    code = said.status ?? -1;
+    code = answer.status ?? -1;
+    out = answer.stdout ?? '';
+    said = answer.stderr ?? '';
   } catch (error) {
     code = -1;
-    try { writeFileSync(saidPath, `git ${args[0] ?? ''} 没能运行：${(error as Error).message}\n`, { flag: 'a' }); } catch { /* the round goes on */ }
-  } finally {
-    closeSync(fdOut);
-    closeSync(fdErr);
+    said = `git ${args[0] ?? ''} 没能运行：${(error as Error).message}\n`;
   }
-  let words = '';
-  try { words = readFileSync(saidPath, 'utf8'); } catch { words = ''; }
-  try { rmSync(saidPath, { force: true }); } catch { /* never read again */ }
   // Written even when git said nothing: the log is a file of the round either way.
-  try { writeFileSync(log, redactedGitSaid(words, gitSaidSecrets(githubEnv)), { flag: 'a' }); } catch { /* the round goes on */ }
-  const out = existsSync(outPath) ? readFileSync(outPath, 'utf8') : '';
+  try { writeFileSync(log, redactedGitSaid(said, gitSaidSecrets(githubEnv)), { flag: 'a' }); } catch { /* the round goes on */ }
   return { code, out };
 }
 
@@ -177,8 +173,8 @@ export interface Standing {
 // What the working copy stands on right now, as git answers: the commit HEAD names and the
 // branch it names. Nothing is written into the directory, so this is safe on a folder the
 // owner owns.
-function standing(dir: string, source: SnapshotSource, scratch: string, log: string): Standing {
-  const at = (args: string[]): Said => gitInto(dir, args, scratch, log);
+function standing(dir: string, source: SnapshotSource, log: string): Standing {
+  const at = (args: string[]): Said => gitInto(dir, args, log);
   const head = at(['rev-parse', '--verify', '--quiet', 'HEAD']);
   const commit = head.code === 0 ? head.out.trim() : '';
   if (!COMMIT.test(commit)) {
@@ -203,7 +199,7 @@ export function beginRound(box: RunBox, note?: Logger): Standing | null {
     note?.('这一轮的代码目录不在，起点的 HEAD 读不了');
     return null;
   }
-  return standing(dir, source, scratchPath(box), join(box.runDir, 'repo.log'));
+  return standing(dir, source, join(box.runDir, 'repo.log'));
 }
 
 // Called by the watch once the Worker is over and before the exit code is written. Writes what
@@ -238,7 +234,7 @@ function readAtEnd(box: RunBox, start: Standing | null, githubEnv?: Record<strin
   if (dir === null) {
     return { kind: source.kind, head: null, start: start?.head ?? null, problem: '这一轮的代码目录不在了，读不出 HEAD' };
   }
-  const now = standing(dir, source, scratchPath(box), join(box.runDir, 'repo.log'));
+  const now = standing(dir, source, join(box.runDir, 'repo.log'));
   const record: NodeSourceHead = {
     kind: source.kind,
     head: now.head,
@@ -266,20 +262,13 @@ function readAtEnd(box: RunBox, start: Standing | null, githubEnv?: Record<strin
   // credential — and the machine's own credential helpers are cleared for it, so the token is
   // not stored by one of those behind the round's back (node/source.ts githubCredentialArgs).
   const fetch: FetchTransport = fetchTransportOf(url, githubEnv);
-  const answer = gitInto(dir, [...githubCredentialArgs(fetch), 'ls-remote', '--', fetch.url, `refs/heads/${now.branch}`], scratchPath(box), join(box.runDir, 'repo.log'), fetch.env);
+  const answer = gitInto(dir, [...githubCredentialArgs(fetch), 'ls-remote', '--', fetch.url, `refs/heads/${now.branch}`], join(box.runDir, 'repo.log'), fetch.env);
   if (answer.code !== 0) {
     return { ...record, remote_head: null, problem: `没能问远端 ${url}（见 repo.log）：机器上可能没有这个仓库的访问权限`.slice(0, SAID_MAX) };
   }
   const remote = readRemoteHead(answer.out, now.branch);
   return { ...record, remote_head: remote.head, ...(remote.problem === null ? {} : { problem: remote.problem.slice(0, SAID_MAX) }) };
 }
-
-// One scratch file per use, beside the round's own records: git's standard output, read whole
-// and then gone.
-const scratchPath = (box: RunBox): string => {
-  mkdirSync(box.procDir, { recursive: true });
-  return join(box.procDir, 'source-head.out');
-};
 
 // The record as the client reports it with the round's state, written before the exit code so
 // that whoever reads the round's end finds it beside (node/code-check.ts does the same). One that
@@ -290,9 +279,7 @@ export function writeSourceHead(box: RunBox, record: NodeSourceHead): void {
   const path = join(box.procDir, 'source-head');
   writeFileSync(`${path}.tmp`, `${JSON.stringify(record)}\n`);
   renameSync(`${path}.tmp`, path);
-  rmSync(scratchPath(box), { force: true });
 }
-
 // Null when the watch wrote none. A record that is there and cannot be read is reported as one
 // nobody can act on — head null, with the reason — and never as no source: the host refuses to
 // bind a review to a guess, and a round that had code is not a round without it. The kind is not
