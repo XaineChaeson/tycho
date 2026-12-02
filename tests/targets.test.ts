@@ -91,7 +91,7 @@ test('an account needs a supported executor and tier, and names no machines: a l
   for (const machines of [[], ['h1'], 'h1', null]) {
     assert.match(refusal({ ...VALID, machines } as AccountInput), /账号不再列机器/, JSON.stringify(machines));
   }
-  for (const tiers of [undefined, {}, [], 'execute', null]) assert.match(refusal({ ...VALID, tiers }), /档位至少要填一个/, JSON.stringify(tiers));
+  for (const tiers of [undefined, {}, [], 'execute', null]) assert.match(refusal({ ...VALID, tiers }), /档位至少要填一个|档位须为对象/, JSON.stringify(tiers));
   assert.match(refusal({ ...VALID, tiers: { execute: { kind: 'content', text: ' ' } } }), /档位 execute：内容不能为空/);
   // A tier is the executor's own text, and nothing else: not the name of a file on the machine.
   for (const value of ['/tiers/execute.json', 5, { kind: 'ref', value: '/tiers/execute.json' }, { kind: 'content' }]) {

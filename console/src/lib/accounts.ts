@@ -186,6 +186,14 @@ export function loginSettingsBody(form: AccountForm, permissionModes: readonly s
   };
 }
 
+export function loginTierPatch(body: ReturnType<typeof loginSettingsBody>, login: Pick<Account, 'tiers' | 'config_version' | 'tier_origins'>) {
+  if (!login.tier_origins) return body;
+  const tiers = Object.fromEntries(Object.entries(body.tiers).filter(([tier, value]) =>
+    login.tiers[tier]?.kind !== value.kind || login.tiers[tier]?.text !== value.text));
+  const reset = TIER_IDS.filter(id => login.tier_origins?.[id] === id && !Object.hasOwn(body.tiers, id));
+  return { ...body, tiers, ...(reset.length ? { reset_tiers: reset } : {}), config_version: login.config_version };
+}
+
 // An account's: the executor besides, the token when one was typed — a
 // new account is made with it, and an existing one keeps the one it holds without it — and the
 // line, for an account that is one (left out, an existing account keeps the line it has).

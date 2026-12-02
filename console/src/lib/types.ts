@@ -933,6 +933,8 @@ export interface MachineLogin {
   executor: string;
   signed_in: boolean | null;
   configured: boolean;
+  config_version?: string;
+  tier_origins?: Partial<Record<TierId, TierInput | null>>;
   tiers: Record<string, Tier>;
   // Tiers it holds in a shape no round can be given; absent when there are none.
   retired_tiers?: RetiredTier[];
@@ -1106,6 +1108,7 @@ export interface Project {
   effective_dispatch_order?: Record<TierId, string[]>;
   dispatch_config_version?: string;
   legacy_dispatch_slots?: DispatchSlotsConfig | null;
+  dispatch_slot_conflicts?: Record<string, readonly [1 | 2 | 'off', 1 | 2 | 'off']>;
   moving: number;
   waiting: number;
   active_leads?: number;
@@ -1194,6 +1197,7 @@ export interface AccountsAndMachines {
   tier_contract?: 1 | 2;
   dispatch_config_version?: string;
   legacy_dispatch_slots?: DispatchSlotsConfig | null;
+  dispatch_slot_conflicts?: Record<string, readonly [1 | 2 | 'off', 1 | 2 | 'off']>;
   accounts: Account[];
   pool_logins?: PoolLoginView[];
   logical_accounts?: LogicalAccountSummary[];

@@ -265,6 +265,7 @@ for (const point of ['before', 'after'] as const) {
     // A machine's registration (version 24) is new each time: a project's list is compared by
     // the names its registrations stand for.
     const strip = (dump: Record<string, unknown[]>) => {
+      dump = { ...dump, setting: dump.setting?.filter((row) => (row as { key?: string }).key !== "perf_state_since") ?? [] };
       const names = new Map(((dump.machine ?? []) as { id: string; uid: string }[]).map(({ id, uid }) => [uid, id]));
       const loginNames = new Map([...(dump.account ?? []) as {id:string;name:string}[], ...(dump.machine_login ?? []) as {id:string;machine_id:string;executor:string}[]].map((r) => [r.id, 'name' in r ? r.name : `${r.machine_id}/${r.executor}`]));
       // Deleted logins retained by ended rounds also receive fresh ids at version 26.

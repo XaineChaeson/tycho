@@ -36,7 +36,7 @@ import { accountsQuery, LOGINS_CHANGE, settingsQuery } from '@/lib/queries';
 import { resolveLogicalAccounts, unsignedPoolsForExecutor, type ResolvedLogicalAccount } from '@/lib/logical-accounts';
 import { isActiveMachine, machineLoginPath, machineLoginStanding } from '@/lib/machines';
 import {
-  accountBody, formOf, loginSettingsBody, modelsLine, tierEditorOf, tierRefusal, withAccount, withField, type AccountForm,
+  accountBody, formOf, loginSettingsBody, loginTierPatch, modelsLine, tierEditorOf, tierRefusal, withAccount, withField, type AccountForm,
 } from '@/lib/accounts';
 import type { Account, AccountModels, AccountsAndMachines, LoginTelemetry, Machine, MachineCheck, MachineLogin, PoolLoginView } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -1620,7 +1620,7 @@ export function AccountsPage() {
     const route = line === undefined ? undefined : page.provider_forms?.[form.executor]?.lines.find(({ id }) => id === line.line)?.route;
     const tiers = route === undefined ? form.tiers : withField(form.tiers, tierEditorOf(page.tier_forms, form.executor), 'provider', route);
     const body = accountBody({ ...form, tiers }, page.permission_modes[form.executor] ?? [], line === undefined ? undefined : sendableLine(line, page.provider_forms?.[form.executor]));
-    void changeAccount(key, () => put(`/api/accounts/${encodeURIComponent(account.id)}`, { ...body, config_version: account.config_version }), (accounts, answer) => withAccount(accounts, (answer as { account: Account }).account))
+    void changeAccount(key, () => put(`/api/accounts/${encodeURIComponent(account.id)}`, { ...body, ...loginTierPatch(body, account) }), (accounts, answer) => withAccount(accounts, (answer as { account: Account }).account))
       .then((taken) => { if (taken) setLines(({ [key]: _saved, ...rest }) => rest); });
   }
 
@@ -1674,7 +1674,7 @@ export function AccountsPage() {
       patch(key, { error: beside ? null : tierProblem.message, tierProblem: beside ? tierProblem : null });
       return;
     }
-    void changeOwn(key, () => put(machineLoginPath(machine, login), loginSettingsBody(form, data.permission_modes[form.executor] ?? [])));
+    void changeOwn(key, () => put(machineLoginPath(machine, login), loginTierPatch(loginSettingsBody(form, data.permission_modes[form.executor] ?? []), login)));
   }
 
   async function deleteOwn(machine: Machine, login: MachineLogin): Promise<void> {

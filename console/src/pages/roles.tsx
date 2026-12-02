@@ -30,7 +30,7 @@ const CHANGE = ['role-change'];
 
 // A new role starts shaped like analysis: the roles the owner adds (design, diagnosis,
 // research) are, by the design (docs/design/roles-and-tiers.md §3.1).
-const BLANK: RoleConfig = { id: '', name: '', description: '', default_tier: 'decide', permission: 'read', deliverable: 'report', needs_review: false };
+const BLANK: RoleConfig = { id: '', name: '', description: '', default_tier: 'standard', permission: 'read', deliverable: 'report', needs_review: false };
 
 // Every field goes with a save: the service takes a role whole.
 const bodyOf = ({ id: _id, ...rest }: RoleConfig) => ({ ...rest, name: rest.name.trim(), description: rest.description.trim() });

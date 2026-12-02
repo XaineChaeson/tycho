@@ -5,7 +5,7 @@
 import type { Executors } from '../adapters/types.ts';
 import type { Account, Login, LoginStore } from '../runner/snapshot.ts';
 import type { Accounts } from './accounts.ts';
-import { checkLoginSettings, type LoginSettingsInput } from './accounts.ts';
+import { checkLoginSettings, checkTierResets, type LoginSettingsInput } from './accounts.ts';
 import { InputError } from './errors.ts';
 import type { Ctx, Ledger, MachineLoginRecord } from './ledger.ts';
 
@@ -36,8 +36,8 @@ export function createLogins({ ledger, accounts, executors }: LoginsOptions) {
     putMachineLogin(machine: string, executor: string, input: LoginSettingsInput, ctx: Ctx): { login: MachineLoginRecord; created: boolean } {
       if (!ledger.getMachine(machine)) throw new InputError('机器不存在：' + machine);
       if (!Object.hasOwn(executors, executor)) throw new InputError(`没有执行器 ${executor} 的适配器，可选：${Object.keys(executors).join('、')}`);
-      const settings = checkLoginSettings(executor, input, executors);
-      const { created } = ledger.putMachineLogin({ executor, machine, ...settings }, ctx);
+      const settings = checkLoginSettings(executor, input, executors, ledger.getMachineLogin(machine, executor) !== undefined);
+      const { created } = ledger.putMachineLogin({ executor, machine, ...settings }, ctx, checkTierResets(input));
       return { login: ledger.getMachineLogin(machine, executor)!, created };
     },
     // The projects it was removed from come back, with what each has left (native-login.md §2).

@@ -115,18 +115,26 @@ function contentAt<T extends ContentValue>(tiers: TierDictionary<T>, key: TierIn
 export function resolveTier<T extends ContentValue>(
   rawHint: unknown,
   login: { tiers: TierDictionary<T>; tiersV2?: TierDictionary<T> | null },
-  _scope: 'task' | 'router' = 'task',
+  scope: 'task' | 'router' | 'current_legacy' = 'task',
 ): TierValue<T> | undefined {
   const tier = parseTier(rawHint);
   if (!tier) return undefined;
   const legacy = (key: LegacyTierId) => contentAt(login.tiers, key);
   const explicit = (key: TierId) => contentAt(login.tiersV2 ?? {}, key);
   if (tier.legacyHint) {
-    return legacy(tier.legacyHint) ?? (tier.legacyHint === 'operate' ? legacy('execute') : undefined);
+    const held = legacy(tier.legacyHint) ?? (tier.legacyHint === 'operate' ? legacy('execute') : undefined);
+    return held ?? (scope === 'task' ? undefined : explicit(tier.canonical));
   }
   const standard = () => explicit('standard') ?? legacy('execute') ?? legacy('decide');
   if (tier.canonical === 'standard') return standard();
   return explicit('light') ?? legacy('operate') ?? standard();
+}
+
+export function resolveTaskTier<T extends ContentValue>(
+  task: { tier: string | null; legacy_tier_hint?: LegacyTierId | null; tier_override_contract?: 1 | 2 },
+  login: { tiers: TierDictionary<T>; tiersV2?: TierDictionary<T> | null },
+): TierValue<T> | undefined {
+  return resolveTier(task.legacy_tier_hint ?? task.tier, login, task.tier_override_contract === 2 ? 'current_legacy' : 'task');
 }
 
 export function tierValueFrom<T extends ContentValue>(

@@ -194,6 +194,7 @@ const ACCOUNT_FIELDS: Record<string, keyof AccountInput> = {
   name: 'name',
   executor: 'executor',
   tiers: 'tiers',
+  reset_tiers: 'resetTiers',
   permission_mode: 'permissionMode',
   timeout_ms: 'timeoutMs',
   max_runs: 'maxRuns',
@@ -203,6 +204,7 @@ const ACCOUNT_FIELDS: Record<string, keyof AccountInput> = {
 // A machine's own login as the console writes it: the same settings an account carries.
 const MACHINE_LOGIN_FIELDS: Record<string, keyof LoginSettingsInput> = {
   tiers: 'tiers',
+  reset_tiers: 'resetTiers',
   permission_mode: 'permissionMode',
   timeout_ms: 'timeoutMs',
   max_runs: 'maxRuns',
@@ -2917,7 +2919,15 @@ export function createHttp(options: HttpOptions) {
   }
 
   function dispatchSlotsView(contract: 1 | 2, projectId: string | null, legacy?: DispatchSlotsConfig | null): DispatchSlotsConfig | null {
-    if (contract === 1) return legacy ?? (projectId === null ? ledger.dispatchSlots() : ledger.projectDispatchSlots(projectId));
+    if (contract === 1) {
+      const raw = legacy ?? (projectId === null ? ledger.dispatchSlots(1) : ledger.projectDispatchSlots(projectId, 1));
+      const explicit = projectId === null ? ledger.dispatchSlots(2) : ledger.projectDispatchSlots(projectId, 2);
+      const projected = Object.fromEntries(LEGACY_TIER_IDS.flatMap((tier) => {
+        const slots = raw?.[tier] ?? explicit?.[canonicalTier(tier)!];
+        return slots ? [[tier, slots]] : [];
+      }));
+      return Object.keys(projected).length ? projected : null;
+    }
     const slots = Object.fromEntries(TIER_IDS.flatMap((tier) => {
       const effective = ledger.taskDispatchPolicy(tier, projectId).slots;
       return effective ? [[tier, effective]] : [];
@@ -2988,7 +2998,7 @@ export function createHttp(options: HttpOptions) {
     dispatch_order: Object.fromEntries((contract === 2 ? TIER_IDS : LEGACY_TIER_IDS).map((tier) => [tier, options.ledger.loginOrder(tier)])),
     dispatch_slots: dispatchSlotsView(contract, null),
     dispatch_config_version: ledger.dispatchConfigVersion(null),
-    ...(contract === 2 ? { legacy_dispatch_slots: ledger.dispatchSlots(1) } : {}),
+    ...(contract === 2 ? { legacy_dispatch_slots: ledger.dispatchSlots(1), dispatch_slot_conflicts: ledger.taskDispatchPolicy('standard', null, true).conflicts } : {}),
     tier_contract: contract,
     executors: options.accounts.executors,
     // What each executor's own command takes for a permission mode, by executor: the
@@ -3073,7 +3083,7 @@ export function createHttp(options: HttpOptions) {
       dispatch_order: projectDispatchOrderOf(id, contract),
       dispatch_slots: projectDispatchSlotsOf(id, contract),
       dispatch_config_version: ledger.dispatchConfigVersion(id),
-      ...(contract === 2 ? { legacy_dispatch_slots: ledger.projectDispatchSlots(id, 1) } : {}),
+      ...(contract === 2 ? { legacy_dispatch_slots: ledger.projectDispatchSlots(id, 1), dispatch_slot_conflicts: ledger.taskDispatchPolicy('standard', id, true).conflicts } : {}),
       effective_dispatch_order: effectiveProjectDispatchOrderOf(id, contract),
       tier_contract: contract,
       // The machines it names, and how many it names that were deleted since: those match
@@ -4291,7 +4301,7 @@ export function createHttp(options: HttpOptions) {
       can_route: (options.accounts.canRoute?.(executor) ?? false) && machine.id === ledger.hostMachine(),
       router_reason: machine.id !== ledger.hostMachine() ? '不在主机上' : null,
       tiers: held === undefined ? {} : tierDictionaryView(held, contract),
-      ...(contract === 2 && held ? { config_version: ledger.loginConfigVersion(held.id) } : {}),
+      ...(contract === 2 && held ? { config_version: ledger.loginConfigVersion(held.id), tier_origins: Object.fromEntries(TIER_IDS.map(key => [key, resolveTier(key, held)?.from ?? null])) } : {}),
       ...(held?.retiredTiers ? { retired_tiers: held.retiredTiers } : {}),
       permission_mode: held?.permissionMode ?? null,
       timeout_ms: held?.timeoutMs ?? null,
@@ -5034,9 +5044,8 @@ export function createHttp(options: HttpOptions) {
 
   async function settingsPage(includeInternal = false, contract: 1 | 2 = 1) {
     return {
-      tier_contract: contract,
+      ...(contract === 2 ? { tier_contract: contract, dispatch_config_version: ledger.dispatchConfigVersion(null) } : {}),
       settings: tierSettings(includeInternal, contract),
-      dispatch_config_version: ledger.dispatchConfigVersion(null),
       deployment: await options.deployment(),
       wecom: { secret_set: options.wecomSecret.isSet() },
       router: session.status(),

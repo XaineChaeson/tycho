@@ -194,6 +194,7 @@ export function DispatchSlotsPanel({
   page,
   entries,
   slotsByTier,
+  conflicts = page.dispatch_slot_conflicts,
   busy,
   error,
   onSaveTier,
@@ -208,6 +209,7 @@ export function DispatchSlotsPanel({
   page: AccountsAndMachines;
   entries: readonly LogicalAccountEntry[];
   slotsByTier: Record<TierId, TierDispatchSlots>;
+  conflicts?: AccountsAndMachines['dispatch_slot_conflicts'];
   busy: boolean;
   error?: string | null;
   onSaveTier: (tier: TierId, next: TierDispatchSlots) => void;
@@ -452,7 +454,7 @@ export function DispatchSlotsPanel({
         {/* Matrix Header (desktop) */}
         <div className={cn(
           'hidden items-center gap-2 border-b border-border bg-muted/55 px-4 py-2 text-xs font-medium text-muted-foreground sm:grid',
-          compact ? 'grid-cols-[minmax(0,1fr)_112px_112px_112px]' : 'grid-cols-[minmax(0,1fr)_128px_128px_128px]',
+          compact ? 'grid-cols-[minmax(0,1fr)_112px_112px]' : 'grid-cols-[minmax(0,1fr)_128px_128px]',
         )}>
           <span>{t('slots.headerAccount')}</span>
           {TIERS.map((tier) => (
@@ -468,7 +470,7 @@ export function DispatchSlotsPanel({
                 key={entry.key}
                 className={cn(
                   'grid grid-cols-1 items-center gap-2.5 px-4 transition-colors hover:bg-hover/35 sm:gap-2',
-                  compact ? 'py-2.5 sm:grid-cols-[minmax(0,1fr)_112px_112px_112px]' : 'py-3 sm:grid-cols-[minmax(0,1fr)_128px_128px_128px]',
+                  compact ? 'py-2.5 sm:grid-cols-[minmax(0,1fr)_112px_112px]' : 'py-3 sm:grid-cols-[minmax(0,1fr)_128px_128px]',
                 )}
               >
                 <div className="min-w-0">
@@ -519,11 +521,17 @@ export function DispatchSlotsPanel({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2 sm:contents">
+                <div className="grid grid-cols-2 gap-2 sm:contents">
                   {TIERS.map((tier) => {
                     const supported = !showTierSupport || entry.supportedTiers[tier.id];
                     const current = slotOf(tier.id, entry.key);
                     const tierLabel = tierDisplayLabel(tier.id, locale);
+                    const legacyConflicts = tier.id === 'standard' ? (entry.loginIds.length ? entry.loginIds : [entry.key])
+                      .flatMap((id) => conflicts?.[id] ? [conflicts[id]] : []) : [];
+                    const labelSlot = (slot: 1 | 2 | 'off') => slot === 'off' ? t('slots.offLabel') : `P${slot}`;
+                    const pairs = [...new Set(legacyConflicts.map(([left, right]) => t('acct.slots.legacyConflict', {
+                      execute: labelSlot(left), decide: labelSlot(right),
+                    })))];
                     return (
                       <div key={tier.id} className="flex flex-col items-center gap-1 sm:justify-center">
                         <span className="text-2xs text-muted-foreground sm:hidden">{tierLabel}</span>
@@ -566,6 +574,7 @@ export function DispatchSlotsPanel({
                             })}
                           </div>
                         )}
+                        {pairs.map((pair) => <span key={pair} className="text-center text-2xs text-muted-foreground">{pair}</span>)}
                       </div>
                     );
                   })}
@@ -577,7 +586,7 @@ export function DispatchSlotsPanel({
           <p className="px-4 py-4 text-xs text-muted-foreground">{t('acct.slots.emptyEntries')}</p>
         )}
 
-        {/* Built-in Live Effective Topology Footer — 3-column tier-aligned cards */}
+        {/* Built-in Live Effective Topology Footer — Tier-aligned cards */}
         <div className="space-y-3 border-t border-border bg-muted/35 px-4 py-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium text-muted-foreground">{t('slots.effectiveTitle')}</span>
@@ -594,7 +603,7 @@ export function DispatchSlotsPanel({
             ) : null}
           </div>
 
-          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
             {TIERS.map((tier) => {
               const s = slotsByTier[tier.id];
               const p1 = s.p1

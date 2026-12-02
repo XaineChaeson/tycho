@@ -114,8 +114,8 @@ test('per-project tier priority override falls back to global default and scrubs
   assert.deepEqual(f.ledger.loginOrder('execute', f.projectId).slice(0, 3), [CLAUDE_A.id, CODEX_B.id, CLAUDE_C.id]);
 
   // Validation rejects invalid tier keys and non-string arrays.
-  assert.throws(() => f.ledger.setProjectDispatchOrder(f.projectId, { bogus: [CLAUDE_A.id] } as never, USER), /未知档位/);
-  assert.throws(() => f.ledger.setProjectDispatchOrder(f.projectId, { execute: [123 as never] }, USER), /字符串数组/);
+  assert.throws(() => f.ledger.setProjectDispatchOrder(f.projectId, { bogus: [CLAUDE_A.id] } as never, USER), /不能有 bogus/);
+  assert.throws(() => f.ledger.setProjectDispatchOrder(f.projectId, { execute: [123 as never] }, USER), /须为登录 ID 列表/);
 
   // Set per-project override for execute only (with duplicates & empty decide array removed).
   f.ledger.setProjectDispatchOrder(

@@ -79,7 +79,7 @@ const pagesOf = (at: Stage): [string, string, (page: Page) => Locator][] => [
   ['work-ended', '#/work?show=ended', (view) => view.getByRole('search', { name: '筛选已结束的工作' })],
   ['usage', '#/usage', (view) => view.getByRole('heading', { name: '剩余额度' })],
   ['projects', '#/projects', (view) => view.getByRole('list', { name: '项目' }).getByRole('link', { name: '项目 试跑' })],
-  ['project', `#/projects/${at.project}`, (view) => view.getByRole('textbox', { name: '给总控发消息' })],
+  ['project', `#/projects/${at.project}`, (view) => view.getByRole('textbox', { name: '给负责人发消息' })],
   ['project-work', `#/projects/${at.project}/work`, (view) => view.getByRole('main').getByRole('link', { name: /发布新控制台/ })],
   ['project-triggers', `#/projects/${at.project}/triggers`, (view) => view.getByRole('region', { name: '试跑 的触发器' }).getByRole('button', { name: '新建触发器' })],
   ['project-settings', `#/projects/${at.project}/settings`, (view) => view.getByRole('article', { name: '项目 试跑' })],
@@ -212,24 +212,28 @@ test('sidebar footer controls fit and work in Chinese and English on desktop and
 test("a message sent to a project's Router shows at once and gets its reply", async () => {
   await projectsNav().getByRole('link', { name: /试跑/ }).click();
   await expect(page).toHaveURL(new RegExp(`#/projects/${stage.project}$`));
-  const box = page.getByRole('textbox', { name: '给总控发消息' });
+  const box = page.getByRole('textbox', { name: '给负责人发消息' });
+  await page.getByLabel('独立审阅策略').selectOption('fast_diff');
+  await page.getByLabel('由主人验收').check();
+  const sent = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === '/api/messages');
   await box.fill('冒烟：你好');
   await box.press('Enter');
+  expect((await sent).postDataJSON().task_intent).toEqual({ review_policy: 'fast_diff', owner_accept_required: true });
   const log = page.getByRole('log', { name: '对话' });
   await expect(log.getByText('冒烟：你好', { exact: true })).toBeVisible();
   await expect(log.getByText('回复：冒烟：你好')).toBeVisible();
   await expect(box).toHaveValue('');
   await log.getByRole('button', { name: '查看经过' }).last().click();
   const trajectory = page.getByRole('dialog', { name: '这条消息的处理经过' });
-  await expect(trajectory.getByText('发给总控的本轮输入')).toBeVisible();
-  await trajectory.getByText('发给总控的本轮输入').click();
+  await expect(trajectory.getByText('发给负责人的本轮输入')).toBeVisible();
+  await trajectory.getByText('发给负责人的本轮输入').click();
   await expect(trajectory.locator('pre').first()).toContainText('冒烟：你好');
   await page.keyboard.press('Escape');
   await expect(trajectory).toHaveCount(0);
   // The question a task is waiting on stands in the conversation too.
   await expect(log.getByText('冒烟用哪个浏览器？')).toBeVisible();
   // Beside the conversation, the project's work that is not over.
-  await expect(page.getByRole('complementary', { name: '这个项目的工作' }).getByRole('link', { name: /发布新控制台/ })).toBeVisible();
+  await expect(page.getByRole('complementary', { name: '项目工作台' }).getByRole('button', { name: /发布新控制台/ })).toBeVisible();
   // The button sends too.
   await box.fill('冒烟：再来');
   await page.getByRole('button', { name: '发送' }).click();

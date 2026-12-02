@@ -150,6 +150,7 @@ function resumableSession(
   source?: SnapshotSource,
   allRuns: readonly RunRow[] = rounds,
   credentialRef?: string | null,
+  tierContract?: 1 | 2,
 ): string | undefined {
   const last = rounds.at(-1);
   if (!last?.session_ref?.trim() || last.state !== 'ended' || !RESUMABLE_EXIT.includes(last.exit_kind ?? '')) return undefined;
@@ -166,7 +167,7 @@ function resumableSession(
   if (source?.kind === 'repo' && permission === 'read') return undefined;
   const canonical = canonicalTier(tier);
   if (!canonical || canonicalTier(previous.tier) !== canonical) return undefined;
-  const value = resolveTier(tier, login)?.value;
+  const value = resolveTier(tier, login, tierContract === 2 ? "current_legacy" : "task")?.value;
   if (!value || (previous.tier_value?.text !== value.text && executors[executor]?.resumeWithTierChange !== true)) return undefined;
   // And to the permission it ran with: a session that wrote is not continued read-only, nor
   // the other way round, after the Task's role changed.
@@ -266,7 +267,7 @@ export function createDispatcher(options: DispatcherOptions) {
     const tier = task.legacy_tier_hint ?? task.tier;
     const sessionRef = independent || slotOf(login, tierSlotsFor(task), undefined, tier) === 'off'
       ? undefined
-      : resumableSession(rounds, login, machine, executors, task.legacy_tier_hint ?? task.tier ?? undefined, permission, source, runs, ledger.accountCredentialRef(login.id));
+      : resumableSession(rounds, login, machine, executors, task.legacy_tier_hint ?? task.tier ?? undefined, permission, source, runs, ledger.accountCredentialRef(login.id), task.tier_override_contract);
     const role = task.role_id === null ? undefined : ledger.getRole(task.role_id);
     const project = task.project_id === null ? null : ledger.getProject(task.project_id);
     const job = parseKnowledgeTask(task.knowledge_json);
@@ -869,7 +870,7 @@ export function createDispatcher(options: DispatcherOptions) {
     const machine = machines.list().find((each) => runOnMachine(last, each));
     if (!machine) return undefined;
     const permission = task.permission ?? 'write';
-    const ref = resumableSession(rounds, login, machine, executors, task.legacy_tier_hint ?? task.tier ?? undefined, permission, snapshotSourceFor(task, pinOf(task)), runs, ledger.accountCredentialRef(login.id));
+    const ref = resumableSession(rounds, login, machine, executors, task.legacy_tier_hint ?? task.tier ?? undefined, permission, snapshotSourceFor(task, pinOf(task)), runs, ledger.accountCredentialRef(login.id), task.tier_override_contract);
     return ref ? { login, machine } : undefined;
   }
 

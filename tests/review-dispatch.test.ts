@@ -585,6 +585,28 @@ test('a bound rejection returns to the original author session across standard t
   assert.deepEqual([snapshot.tier, snapshot.tier_origin_key, snapshot.session_ref], ['standard', 'decide', 'author-session']);
 });
 
+test('fast diff review gets the bounded evidence instructions in a fresh read-only session', async (t) => {
+  const s = setUp(t);
+  const created = await s.call('create_task', { title: 'Scoped change', goal: 'Modify one component', review_policy: 'fast_diff', tier_contract: 2 });
+  assert.equal(created.isError, false, created.text);
+  const taskId = created.text.split('：')[1]!;
+  await s.dispatcher.tick();
+  const author = s.launched.at(-1)!.run;
+  s.f.ledger.markRunRunning(author.id, { sessionRef: 'author-session' });
+  s.f.ledger.settleRun(author.id, 0, { status: 'done', summary: AUTHOR_SAYS, artifacts: [{ kind: 'commit', ref: COMMIT }] });
+  const reviewId = await review(s, taskId);
+  await s.dispatcher.tick();
+  const reviewRun = s.launched.at(-1)!.run;
+  assert.equal(reviewRun.task_id, reviewId);
+  const snapshot = snapshotOf(reviewRun);
+  assert.match(snapshot.brief, /差异快审/);
+  assert.match(snapshot.brief, /start\.\.reviewed\.commit/);
+  assert.match(snapshot.brief, /证据覆盖全部要求/);
+  assert.equal(snapshot.access?.permission, 'read');
+  assert.equal(snapshot.review_policy, 'none');
+  assert.equal(snapshot.session_ref, undefined);
+});
+
 test('a brief says what its role must hand over', (t) => {
   const f = fixture(t);
   const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g', roleId: 'analyse' }, USER);

@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { ACCOUNT_LOGIN_FIX, artifactsDroppedText, missingLoginText, taskStateLabels, runStateLabels, unverifiableText } from '../shared/labels.ts';
 import type { MachineEnds } from '../shared/labels.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { canonicalTier, legacyTierProjection, isLegacyTierId, isTierId, isTierInput, LEGACY_TIER_IDS, resolveTier, TIER_IDS, tierDictionaryView, tierLabel, tierOnlyText, type LegacyTierId, type TierId, type TierInput } from '../shared/tiers.ts';
+import { canonicalTier, legacyTierProjection, isLegacyTierId, isTierId, isTierInput, LEGACY_TIER_IDS, resolveTaskTier, resolveTier, TIER_IDS, tierDictionaryView, tierLabel, tierOnlyText, type LegacyTierId, type TierId, type TierInput } from '../shared/tiers.ts';
 import { effectiveReviewPolicy, isReviewPolicy, reviewPolicyRank, type ReviewPolicy, type TaskCreationIntent } from '../shared/review.ts';
 import { ANALYSE_ROLE_ID, codeCheckAdopted, legacyTierForRole, NO_ROLE_LOST_TEXT, NO_ROLE_REASON, readOnlyMissingText, REVIEW_ROLE_ID, REVIEW_SHAPE, ROLE_REQUIRED_TEXT, VERIFY_ROLE_ID, type CodeCheck, type PermissionId, type RoleConfig, type RunAccess, type TierSource } from '../shared/roles.ts';
 import { ADAPTERS } from '../adapters/all.ts';
@@ -267,6 +267,7 @@ export interface TaskRow {
   tier_override: TierInput | null;
   tier_raw?: string | null;
   legacy_tier_hint?: LegacyTierId | null;
+  tier_override_contract?: 1 | 2;
   review_policy?: ReviewPolicy | null;
   effective_review_policy?: ReviewPolicy;
   review_policy_source?: 'role' | 'override';
@@ -767,10 +768,11 @@ function tiersOf(json: string, loginId: string, canonicalJson: string | null): {
   return { tiers, ...(Object.keys(tiersV2).length === 0 ? {} : { tiersV2 }), ...(retired.length === 0 ? {} : { retiredTiers: retired }) };
 }
 
-function mergeLoginTiers(login: Pick<Login, 'tiers' | 'tiersV2'>, row?: { tiers_json: string; tiers_v2_json: string | null }): { legacy: string; canonical: string | null; settings: Pick<Login, 'tiers' | 'tiersV2'> } {
+function mergeLoginTiers(login: Pick<Login, 'tiers' | 'tiersV2'>, row?: { tiers_json: string; tiers_v2_json: string | null }, reset: readonly TierInput[] = []): { legacy: string; canonical: string | null; settings: Pick<Login, 'tiers' | 'tiersV2'> } {
   const legacy = row ? JSON.parse(row.tiers_json) as Record<string, Tier> : {};
   const canonical = row?.tiers_v2_json ? JSON.parse(row.tiers_v2_json) as Record<string, Tier> : {};
   const projected = tierDictionaryView({ tiers: legacy, tiersV2: canonical }, 1);
+  for (const tier of reset) delete (isTierId(tier) ? canonical : legacy)[tier];
   for (const [key, value] of Object.entries(login.tiers)) {
     if (isTierId(key)) canonical[key] = value;
     if (isLegacyTierId(key) && (Object.hasOwn(legacy, key) || !sameConfig(projected[key], value))) legacy[key] = value;
@@ -2574,7 +2576,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     return parseDispatchSlots(row?.value_json, names);
   }
 
-  type DispatchBranch = { slots?: TierDispatchSlots; order: readonly string[] };
+  type DispatchBranch = { slots?: TierDispatchSlots; order: readonly string[]; conflicts?: Record<string, readonly [1 | 2 | 'off', 1 | 2 | 'off']> };
   function dispatchBranch(tier: TierInput, projectId: string | null): DispatchBranch | undefined {
     const contract = isTierId(tier) ? 2 : 1;
     const project = projectId === null ? undefined : projectDispatchConfig(projectId, contract);
@@ -2589,7 +2591,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     return undefined;
   }
 
-  function taskDispatchPolicy(tier: TierInput, projectId: string | null): DispatchBranch {
+  function taskDispatchPolicy(tier: TierInput, projectId: string | null, reportConflicts = false): DispatchBranch {
     const explicit = dispatchBranch(tier, projectId);
     if (explicit) {
       if (projectId === null || isLegacyTierId(tier)) return explicit;
@@ -2620,7 +2622,17 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         return slotForLogin({ ...login, route }, slots, equivalentSlotKeys(login, logins, routes, raw), raw) ?? 2;
       };
     };
-    return { slots: mergeTierSlots(ordered, branchSlot('execute', execute), branchSlot('decide', decide)), order };
+    const executeSlot = branchSlot('execute', execute);
+    const decideSlot = branchSlot('decide', decide);
+    const slots = mergeTierSlots(ordered, executeSlot, decideSlot);
+    if (!reportConflicts) return { slots, order };
+    const conflicts: NonNullable<DispatchBranch['conflicts']> = Object.create(null);
+    for (const id of ordered) {
+      const left = executeSlot(id);
+      const right = decideSlot(id);
+      if (left !== right) conflicts[id] = [left, right];
+    }
+    return { slots, order, conflicts };
   }
 
   function loginOrder(tier: string | null, projectId: string | null = null): string[] {
@@ -4907,7 +4919,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         db.run('UPDATE task SET review_policy = ?, owner_accept_required = ?, legacy_tier_hint = ?, tier_override_contract = ? WHERE id = ?',
           policy ?? null, Number(fields.ownerAcceptRequired === true || fields.onReady === 'notify_owner'
             || intents.some((intent) => intent.owner_accept_required === true)),
-          isLegacyTierId(rawHint) ? rawHint : null, isTierId(override?.tier) ? 2 : 1, id);
+          isLegacyTierId(rawHint) ? rawHint : null, 2, id);
         if (timeoutOverride !== null) {
           const tt = readTaskTimeouts();
           writeSetting(TASK_TIMEOUTS_SETTING_KEY, { ...tt, [id]: timeoutOverride });
@@ -5096,7 +5108,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           const hint = raw ?? parseReviewOf(task.review_of_json)?.tier
             ?? (patch.legacyTierRequest && nextRole ? legacyTierForRole(nextRole.id, nextRole.default_tier) : undefined);
           db.run('UPDATE task SET legacy_tier_hint = ? WHERE id = ?', isLegacyTierId(hint) ? hint : null, taskId);
-          if (override !== undefined) db.run('UPDATE task SET tier_override_contract = ? WHERE id = ?', isTierId(override?.tier) ? 2 : 1, taskId);
+          if (override !== undefined) db.run('UPDATE task SET tier_override_contract = 2 WHERE id = ?', taskId);
         }
         // Pending questions and finished work both answer the old revision.
         // When `requeue: true` on a `ready` task, re-queue immediately instead of parking in held.
@@ -6486,6 +6498,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const key = contract === 2 ? 'dispatch_slots_v2' : DISPATCH_SLOTS_SETTING_KEY;
         const current = readSetting<Record<string, unknown>>(key, {});
         const next: DispatchSlotsConfig = { ...current };
+        if (contract === 1 && slots !== null && !Object.hasOwn(current, tier)) {
+          const projected = globalSlots(2)?.[canonicalTier(tier)!];
+          if (projected && JSON.stringify(projected) === JSON.stringify(normalized)) {
+            return { slots: next, order: expandTierSlotsToLoginIds(normalized) };
+          }
+        }
         if (slots === null) delete next[tier];
         else next[tier] = normalized;
         const now = nowIso();
@@ -6772,7 +6790,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (fields.snapshot.tier_origin_key !== undefined) {
           const dispatchTier = task.legacy_tier_hint ?? task.tier;
           const current = currentLogin(loginId)!;
-          const effective = resolveTier(dispatchTier, current);
+          const effective = resolveTaskTier(task, current);
           if (!effective || fields.snapshot.tier_origin_key !== effective.from || !sameConfig(fields.snapshot.tier_value, effective.value)) {
             throw new InputError('有效档位内容在准备快照期间变更');
           }
@@ -8170,11 +8188,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // A name is display, not a reference: a new account's is decided here, in this same
     // transaction, from what was written, and a name already held is numbered rather than
     // refused.
-    putAccount(account: Omit<Account, 'name'> & { name?: string }, ctx: Ctx, credentialRef?: string): { created: boolean } {
+    putAccount(account: Omit<Account, 'name'> & { name?: string }, ctx: Ctx, credentialRef?: string, resetTiers: readonly TierInput[] = []): { created: boolean } {
       return write(() => {
         const at = nowIso();
         const row = db.get<AccountRow>('SELECT * FROM account WHERE id = ?', account.id);
-        const tierColumns = mergeLoginTiers(account, row);
+        const tierColumns = mergeLoginTiers(account, row, resetTiers);
         if (!row) {
           if (credentialRef === undefined) throw new InputError(NO_CREDENTIAL_TEXT);
           const name = newAccountName(account.name, account.executor);
@@ -8240,7 +8258,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // the ledger holds: a login of a machine that is not there is nobody's. The owner writing
     // it is also the owner accepting the login: a refusal recorded when it was removed in this
     // registration no longer stands.
-    putMachineLogin(login: Omit<Login, 'id' | 'name'> & { machine: string }, ctx: Ctx): { created: boolean } {
+    putMachineLogin(login: Omit<Login, 'id' | 'name'> & { machine: string }, ctx: Ctx, resetTiers: readonly TierInput[] = []): { created: boolean } {
       return write(() => {
         const machine = currentMachine(login.machine);
         if (!machine) throw new InputError('机器不存在：' + login.machine);
@@ -8248,7 +8266,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const at = nowIso();
         const row = db.get<MachineLoginRow>('SELECT * FROM machine_login WHERE machine_id = ? AND executor = ?', login.machine, login.executor);
         const id = row?.id ?? ulid();
-        const tierColumns = mergeLoginTiers(login, row);
+        const tierColumns = mergeLoginTiers(login, row, resetTiers);
         const next = loginConfig({ ...login, ...tierColumns.settings, id, name: `${login.machine}/${login.executor}` });
         if (!row) {
           db.run(
@@ -8260,7 +8278,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         const before = loginConfig(machineLoginOf(row));
         const changed = Object.fromEntries(
-          (Object.keys(next) as (keyof typeof next)[])
+          ([...new Set([...Object.keys(before), ...Object.keys(next)])] as (keyof typeof next)[])
             .filter((field) => JSON.stringify(before[field]) !== JSON.stringify(next[field]))
             .map((field) => [field, { from: before[field], to: next[field] }]),
         );

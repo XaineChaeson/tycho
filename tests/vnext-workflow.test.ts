@@ -122,7 +122,8 @@ test('legacy slot branches stay separate and standard projects conflict by actua
   assert.equal((await send('PUT', v1, { tier: 'decide', off: ['t1'] })).status, 200);
   assert.deepEqual(f.ledger.taskDispatchPolicy('execute', null).slots?.p1, ['t1']);
   assert.deepEqual(f.ledger.taskDispatchPolicy('standard', null).slots?.off, ['t1']);
-  const before = await (await get('/api/accounts?tier_contract=2')).json() as { dispatch_config_version: string };
+  const before = await (await get('/api/accounts?tier_contract=2')).json() as { dispatch_config_version: string; dispatch_slot_conflicts: Record<string, [1 | 2 | 'off', 1 | 2 | 'off']> };
+  assert.deepEqual(before.dispatch_slot_conflicts.t1, [1, 'off']);
   assert.equal((await send('PUT', v2, { tier: 'standard', p1: ['t1'], config_version: before.dispatch_config_version })).status, 200);
   assert.equal((await send('PUT', v2, { tier: 'light', off: ['t1'], config_version: before.dispatch_config_version })).status, 409);
   assert.deepEqual(f.ledger.taskDispatchPolicy('standard', null).slots?.p1, ['t1']);

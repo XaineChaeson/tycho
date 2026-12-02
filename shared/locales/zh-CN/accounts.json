@@ -191,6 +191,7 @@
   "acct.slots.hintMid": "内按「最少活跃并发 → 剩余额度优先」自动均衡；全满或冷却时降级至 ",
   "acct.slots.hintP2Strong": "P2 备选",
   "acct.slots.hintEnd": "；同执行器不同线路（如内网与官网）会自动拆行独立配置优先级。",
+  "acct.slots.legacyConflict": "旧执行档 {execute} · 旧决策档 {decide}",
   "acct.slots.rowGroupAria": "{tier} {name} 优先级",
   "acct.slots.setSlotAria": "把 {name} 设为 {slot}",
   "acct.slots.emptyEntries": "暂无可用账号。",

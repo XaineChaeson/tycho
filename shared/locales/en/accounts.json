@@ -191,6 +191,7 @@
   "acct.slots.hintMid": " load-balances by fewest active runs then remaining quota; falls back to ",
   "acct.slots.hintP2Strong": "P2 Fallback",
   "acct.slots.hintEnd": " when full or cooling down. Distinct routes of the same executor split into independent rows.",
+  "acct.slots.legacyConflict": "Legacy Execute {execute} · Decide {decide}",
   "acct.slots.rowGroupAria": "{tier} slot for {name}",
   "acct.slots.setSlotAria": "Set {name} to {slot}",
   "acct.slots.emptyEntries": "No available accounts.",

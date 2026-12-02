@@ -71,15 +71,15 @@ test('the brief carries the fixed structure and the revision', (t) => {
 test('an operate round on a login with no operate content sends its execute content, and records where it came from', (t) => {
   const f = fixture(t);
   const task = f.ledger.createTask({ projectId: f.projectId, title: '跑一遍', goal: '复现', roleId: 'verify' }, USER);
-  assert.equal(task.tier, 'operate');
+  assert.equal(task.tier, 'light');
   const snapshot = prepareSnapshot(task, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS });
-  assert.deepEqual([snapshot.tier, snapshot.tier_from, snapshot.tier_value], ['operate', 'execute', claudeTier('/tiers/execute.json')]);
+  assert.deepEqual([snapshot.tier, snapshot.tier_from, snapshot.tier_origin_key, snapshot.tier_value], ['light', 'standard', 'execute', claudeTier('/tiers/execute.json')]);
   // Its own operate content wins, and there is no substitute to record.
   const own = { ...LOGIN, tiers: { ...LOGIN.tiers, operate: claudeTier('/tiers/operate.json') } };
   const direct = prepareSnapshot(task, own, EXECUTORS, { timeoutMs: RUN_LIMIT_MS });
-  assert.deepEqual([direct.tier, direct.tier_from, direct.tier_value], ['operate', undefined, claudeTier('/tiers/operate.json')]);
+  assert.deepEqual([direct.tier, direct.tier_from, direct.tier_origin_key, direct.tier_value], ['light', undefined, 'operate', claudeTier('/tiers/operate.json')]);
   // One tier down: a decide round on a login without decide content is refused before a Run.
-  const analyse = f.ledger.createTask({ projectId: f.projectId, title: '想清楚', goal: '设计', roleId: 'analyse' }, USER);
+  const analyse = f.ledger.createTask({ projectId: f.projectId, title: '想清楚', goal: '设计', roleId: 'analyse', tierOverride: { tier: 'decide' } }, USER);
   assert.throws(() => prepareSnapshot(analyse, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS }), /没有档位 decide/);
 });
 
@@ -90,7 +90,7 @@ test('a task without a usable tier is refused before any Run exists', (t) => {
   f.force('UPDATE task SET role_id = NULL WHERE id = ?', old.id);
   assert.throws(() => prepareSnapshot(f.task(old.id), LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS }), /没有职能/);
   const task = f.ledger.createTask(
-    { projectId: f.projectId, title: 't', goal: 'g', acceptance: 'a', roleId: 'analyse' },
+    { projectId: f.projectId, title: 't', goal: 'g', acceptance: 'a', roleId: 'analyse', tierOverride: { tier: 'decide' } },
     USER,
   );
   assert.throws(() => prepareSnapshot(task, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS }), InputError);

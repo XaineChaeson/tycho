@@ -9,7 +9,7 @@ import { InputError } from '../service/errors.ts';
 import type { RunRow, TaskRow } from '../service/ledger.ts';
 import { RECEIPT_STATUSES } from '../shared/labels.ts';
 import { deliverableLabel, REVIEW_ROLE_ID, type DeliverableId, type PermissionId, type RoleConfig, type RunAccess, type TierSource } from '../shared/roles.ts';
-import { canonicalTier, isTierId, resolveTier, type TierId, type TierInput, type TierValue } from '../shared/tiers.ts';
+import { canonicalTier, isTierId, resolveTaskTier, resolveTier, type TierId, type TierInput, type TierValue } from '../shared/tiers.ts';
 import type { ReviewOf, ReviewPolicy, SameExecutor } from '../shared/review.ts';
 import { parseReviewOf } from '../service/review.ts';
 import { readOnlyRefusal } from '../service/readonly.ts';
@@ -747,8 +747,9 @@ ${deliverySection(role)}${receiptSpec({ spawn, knowledgeVerdict: material !== un
 // would drop or replace is refused here, so that a Run is never created on it: an account
 // saved by an older program, or a ledger written by hand, is not a reason to start a round on
 // the machine's own tier.
-function tierValueOf(login: Login, tier: string, executors: Executors): TierValue<Tier> {
-  const held = resolveTier(tier, login);
+function tierValueOf(task: TaskRow, login: Login, executors: Executors): TierValue<Tier> {
+  const tier = task.legacy_tier_hint ?? task.tier;
+  const held = resolveTaskTier(task, login);
   const retired = login.retiredTiers?.find((each) => each.tier === tier || (isTierId(tier) && canonicalTier(each.tier) === tier));
   if (held === undefined) throw new InputError(retired?.text ?? `${loginName(login)} 没有档位 ${tier}`);
   const value = held.value;
@@ -965,7 +966,7 @@ export function prepareSnapshot(
   if (!task.tier) throw new InputError(task.tier_raw
     ? `任务 ${task.id} 的旧档位 ${task.tier_raw} 已停用，请选择有效档位`
     : `任务 ${task.id} 没有职能，推不出档位`);
-  const tier = tierValueOf(login, task.legacy_tier_hint ?? task.tier, executors);
+  const tier = tierValueOf(task, login, executors);
   const tierValue = tier.value;
   // An account that is a line: its tier has to be one of that line's, checked where the tier
   // is about to be sent as at a save, and the line is written out as its executor reads it.
