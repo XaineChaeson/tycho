@@ -29,7 +29,7 @@ import { useI18n, type I18nContextValue } from '@/lib/i18n';
 import { accountsQuery, executorUpdatesQuery, LOGINS_CHANGE, nodeJoinsQuery } from '@/lib/queries';
 import { formOf, loginSettingsBody, loginTierPatch, tierEditorOf, tierRefusal, type TierEditor } from '@/lib/accounts';
 import {
-  entryLine, executorEntryText, executorsCaption, executorsEmptyText, executorInstalledText, executorLoginText, executorReadOnlyText, executorWhereText, inviteExecutorsText, inviteMaterialText,
+  entryLine, executorEntryText, executorsCaption, executorsEmptyText, executorInstalledText, executorLoginText, executorWhereText, inviteExecutorsText, inviteMaterialText,
   inviteRevocable, inviteUsedText, inviteValidText, isActiveMachine, joinExpiryText, joinGuide, machineExecutorRows, machineLoginPath, machineLoginStanding, machineRemoval, nodeRunsText, nodeStateLine,
   type JoinGuide,
   type MachineExecutorRow,
@@ -300,7 +300,6 @@ function ExecutorBlock({ machine, row, login, editor, draft, busy, failure, canS
   const status = login?.status;
   const facts: [string, string][] = [
     [t('mach.exec.localLogin'), executorLoginText(row)],
-    [t('mach.exec.readOnlySandbox'), executorReadOnlyText(row)],
     ...(entryAbnormal ? [[t('mach.exec.globalEntry'), executorEntryText(row, machine.node.entry)] as [string, string]] : []),
   ];
   return (

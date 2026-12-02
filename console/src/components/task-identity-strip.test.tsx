@@ -9,7 +9,7 @@ import { open } from '@/test/harness';
 const BASE_ASSIGNMENT: TaskAssignment = {
   role_id: 'coordinator',
   role_name: '协调者',
-  tier: 'decide',
+  tier: 'standard',
   tier_source: 'default',
   login_name: 'DEV-WORKSTATION/gemini',
   executor: 'gemini',
@@ -21,7 +21,7 @@ const BASE_ASSIGNMENT: TaskAssignment = {
 test('TaskIdentityStrip formats role · tier, login @ machine, 待派发, notable placements, and 上轮： prefix', () => {
   const { rerender, container } = render(<TaskIdentityStrip assignment={BASE_ASSIGNMENT} showLiveLabel />);
   const strip = () => container.querySelector('[data-slot="task-identity-strip"]')!;
-  expect(strip()).toHaveTextContent('协调者 · 决策档');
+  expect(strip()).toHaveTextContent('协调者 · 标准档');
   expect(strip()).toHaveTextContent('gemini @ DEV-WORKSTATION');
   expect(strip()).not.toHaveTextContent('上轮：');
   expect(strip()).not.toHaveTextContent('手工指定');
@@ -31,7 +31,7 @@ test('TaskIdentityStrip formats role · tier, login @ machine, 待派发, notabl
       assignment={{
         ...BASE_ASSIGNMENT,
         role_name: '实现者',
-        tier: 'execute',
+        tier: 'standard',
         login_name: 'codex 账号',
         machine_name: 'kr',
         placed_by: 'pinned',
@@ -41,7 +41,7 @@ test('TaskIdentityStrip formats role · tier, login @ machine, 待派发, notabl
     />,
   );
   expect(strip()).toHaveTextContent('上轮：');
-  expect(strip()).toHaveTextContent('实现者 · 执行档');
+  expect(strip()).toHaveTextContent('实现者 · 标准档');
   expect(strip()).toHaveTextContent('codex 账号 @ kr');
   expect(strip()).toHaveTextContent('手工指定');
 
@@ -74,7 +74,7 @@ test('chat inline task capsules render TaskIdentityStrip and require resumable =
         assignment: {
           ...BASE_ASSIGNMENT,
           role_name: '实现者',
-          tier: 'execute',
+          tier: 'standard',
           login_name: 'codex 账号',
           machine_name: 'kr',
           is_live: true,
@@ -123,7 +123,7 @@ test('chat inline task capsules render TaskIdentityStrip and require resumable =
   const runningBtn = screen.getByRole('button', { name: /修复部署脚本/ });
   const strip = runningBtn.querySelector('[data-slot="task-identity-strip"]')!;
   expect(strip).not.toBeNull();
-  expect(strip).toHaveTextContent('实现者 · 执行档');
+  expect(strip).toHaveTextContent('实现者 · 标准档');
   expect(strip).toHaveTextContent('codex 账号 @ kr');
 
   expect(screen.getByRole('button', { name: /历史归档任务/ })).not.toHaveTextContent('可续接');
@@ -143,12 +143,12 @@ test('TaskPage header renders synthesized TaskIdentityStrip without expanding de
           acceptance: '给出评审清单',
           revision: 1,
           role_id: 'plan',
-          tier: 'decide',
+          tier: 'standard',
           tier_source: 'default',
           created_at: '2026-11-25T08:00:00Z',
         },
         work: { id: 't-draft', title: '草稿规划任务', state: 'draft', project_id: 'p1' },
-        role: { id: 'plan', name: '规划者', default_tier: 'decide', read_only: true, description: '', prompt: '', created_at: '2026-11-25T08:00:00Z', updated_at: '2026-11-25T08:00:00Z' },
+        role: { id: 'plan', name: '规划者', default_tier: 'standard', read_only: true, description: '', prompt: '', created_at: '2026-11-25T08:00:00Z', updated_at: '2026-11-25T08:00:00Z' },
         children: [],
         runs: [
           {
@@ -187,7 +187,7 @@ test('TaskPage header renders synthesized TaskIdentityStrip without expanding de
   const strip = header.querySelector('[data-slot="task-identity-strip"]')!;
   expect(strip).not.toBeNull();
   expect(strip).toHaveTextContent('上轮：');
-  expect(strip).toHaveTextContent('规划者 · 决策档');
+  expect(strip).toHaveTextContent('标准档');
   expect(strip).toHaveTextContent('codex 账号 @ kr');
   expect(strip).toHaveTextContent('审阅分散');
 
@@ -229,7 +229,7 @@ test('TaskThreadPane header inside ProjectPage displays TaskIdentityStrip at fir
   await waitFor(() => {
     const strip = pane.querySelector('[data-slot="task-identity-strip"]');
     expect(strip).not.toBeNull();
-    expect(strip).toHaveTextContent('协调者 · 决策档');
+    expect(strip).toHaveTextContent('协调者 · 标准档');
     expect(strip).toHaveTextContent('gemini @ DEV-WORKSTATION');
   });
   expect(within(pane).getByText('gemini @ DEV-WORKSTATION')).toBeVisible();

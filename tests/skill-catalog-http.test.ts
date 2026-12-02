@@ -35,9 +35,8 @@ async function setup(t: TestContext) {
       entries: Entry[];
     };
   };
-  const effective = async (projectId: string, roleId?: string, machineId?: string) => {
+  const effective = async (projectId: string, machineId?: string) => {
     const query = new URLSearchParams({ project_id: projectId });
-    if (roleId !== undefined) query.set('role_id', roleId);
     if (machineId !== undefined) query.set('machine_id', machineId);
     const response = await app.get(`/api/knowledge/effective?${query}`);
     assert.equal(response.status, 200);
@@ -65,7 +64,7 @@ test('GET /api/knowledge scans standard skills and reports ignored legacy direct
 
 test('PUT validates registry bindings and leaves the skill file intact', async (t) => {
   const { f, send, catalog, alpha } = await setup(t);
-  const binding = { enabled: true, loading: 'resident', project_ids: [f.projectId], roles: ['analyse'], machine_ids: null };
+  const binding = { enabled: true, loading: 'resident', project_ids: [f.projectId], roles: [], machine_ids: null };
   const path = `${REGISTRY}/alpha-skill`;
   const response = await send('PUT', path, binding);
   assert.equal(response.status, 200);
@@ -73,7 +72,7 @@ test('PUT validates registry bindings and leaves the skill file intact', async (
 
   for (const [badPath, input, error] of [
     [path, { ...binding, project_ids: ['missing-project'] }, /项目不存在/],
-    [path, { ...binding, roles: ['missing-role'] }, /职能不存在/],
+    [path, { ...binding, roles: ['missing-role'] }, /仅按项目与机器/],
     [path, { ...binding, enabled: 'yes' }, /enabled/],
     // An encoded separator keeps the traversal segment intact until the route decodes the slug.
     [`${REGISTRY}/${encodeURIComponent('../alpha-skill')}`, binding, /技能目录名不合法/],
@@ -88,19 +87,19 @@ test('PUT validates registry bindings and leaves the skill file intact', async (
   assert.deepEqual(readFileSync(alpha), Buffer.from(ALPHA_FILE));
 });
 
-test('GET /api/knowledge/effective applies both selectors and measures UTF-8 brief and snapshot bytes', async (t) => {
+test('GET /api/knowledge/effective applies project scope and measures UTF-8 brief and snapshot bytes', async (t) => {
   const { f, send, effective } = await setup(t);
   const otherProject = f.ledger.createProject({ name: '另一项目' }, USER);
   const project = f.ledger.getProject(f.projectId);
-  const binding = { enabled: true, loading: 'on_demand', project_ids: [project.id], roles: ['analyse'] };
+  const binding = { enabled: true, loading: 'on_demand', project_ids: [project.id], roles: [] };
   const update = async (loading: 'on_demand' | 'resident') => {
     const response = await send('PUT', `${REGISTRY}/alpha-skill`, { ...binding, loading });
     assert.equal(response.status, 200);
   };
 
   await update('on_demand');
-  const demand = await effective(project.id, 'analyse');
-  const entries = f.ledger.applicable(project.id, 'analyse');
+  const demand = await effective(project.id);
+  const entries = f.ledger.applicable(project.id, null);
   assert.deepEqual(demand.on_demand.map(({ id }) => id), [ALPHA_ID]);
   assert.deepEqual(demand.resident, []);
   assert.equal(demand.budget.brief_bytes, Buffer.byteLength(briefSections(entries, project.name)));
@@ -110,26 +109,21 @@ test('GET /api/knowledge/effective applies both selectors and measures UTF-8 bri
   assert.equal(demand.budget.snapshot_bytes, Buffer.byteLength(attachment));
 
   await update('resident');
-  const resident = await effective(project.id, 'analyse');
-  assert.deepEqual([resident.project_id, resident.role_id], [project.id, 'analyse']);
+  const resident = await effective(project.id);
+  assert.equal(resident.project_id, project.id);
   assert.deepEqual(resident.resident.map(({ id, origin, bytes }) => ({ id, origin, bytes })),
     [{ id: ALPHA_ID, origin: 'directory', bytes: Buffer.byteLength(ALPHA_BODY) }]);
   assert.deepEqual(resident.on_demand, []);
   assert.ok(resident.budget.brief_bytes > 0);
-  assert.equal(resident.budget.brief_bytes, Buffer.byteLength(briefSections(f.ledger.applicable(project.id, 'analyse'), project.name)));
+  assert.equal(resident.budget.brief_bytes, Buffer.byteLength(briefSections(f.ledger.applicable(project.id, null), project.name)));
   assert.equal(resident.budget.snapshot_bytes, 0);
   assert.equal(resident.budget.over_limit, null);
 
-  for (const excluded of [
-    await effective(otherProject, 'analyse'),
-    await effective(project.id, 'implement'),
-    await effective(project.id),
-  ]) {
-    assert.deepEqual(excluded.resident, []);
-    assert.deepEqual(excluded.on_demand, []);
-    assert.equal(excluded.budget.brief_bytes, 0);
-    assert.equal(excluded.budget.snapshot_bytes, 0);
-  }
+  const excluded = await effective(otherProject);
+  assert.deepEqual(excluded.resident, []);
+  assert.deepEqual(excluded.on_demand, []);
+  assert.equal(excluded.budget.brief_bytes, 0);
+  assert.equal(excluded.budget.snapshot_bytes, 0);
 });
 
 test('owner publication materializes a single managed skill and retirement removes only its directory', async (t) => {
@@ -166,11 +160,11 @@ test('createRun freezes the applicable directory revision and read_library resol
   const { f, alpha } = await setup(t);
   const { ledger } = f;
   const task = f.queuedTask();
-  const initial = ledger.applicable(task.project_id, task.role_id);
+  const initial = ledger.applicable(task.project_id, null);
   assert.deepEqual(initial.map(({ id }) => id), [ALPHA_ID]);
 
   writeFileSync(alpha, ALPHA_FILE + '\n最后记录核对结果。\n');
-  const applicable = ledger.applicable(task.project_id, task.role_id);
+  const applicable = ledger.applicable(task.project_id, null);
   assert.notEqual(revisionSet(initial), revisionSet(applicable));
 
   const run = ledger.createRun(task.id, {
@@ -226,12 +220,12 @@ test('machine_ids scope filters effective preview, ledger entry machines, node s
   assert.equal(putEntry.status, 200);
 
   // 3D effective preview strictly separates work-pc vs home-linux.
-  const workEff = await effective(f.projectId, undefined, 'work-pc');
+  const workEff = await effective(f.projectId, 'work-pc');
   assert.equal(workEff.machine_id, 'work-pc');
   assert.deepEqual(workEff.resident.map(({ id }) => id), []);
   assert.deepEqual(workEff.on_demand.map(({ id }) => id), [ALPHA_ID]);
 
-  const homeEff = await effective(f.projectId, undefined, 'home-linux');
+  const homeEff = await effective(f.projectId, 'home-linux');
   assert.equal(homeEff.machine_id, 'home-linux');
   assert.deepEqual(homeEff.resident.map(({ id }) => id), [entryId]);
   assert.deepEqual(homeEff.on_demand.map(({ id }) => id), []);
@@ -253,7 +247,7 @@ test('machine_ids scope filters effective preview, ledger entry machines, node s
 
   // Task-level timeout_ms override.
   const task = ledger.createTask({
-    projectId: f.projectId, title: '长程训练', goal: '跑 24 小时训练', acceptance: '完成', roleId: 'implement', timeoutMs: 86_400_000,
+    projectId: f.projectId, title: '长程训练', goal: '跑 24 小时训练', acceptance: '完成', timeoutMs: 86_400_000,
   }, USER);
   assert.equal(ledger.taskTimeoutMs(task.id), 86_400_000);
   ledger.updateTask(task.id, { timeoutMs: null }, USER);

@@ -158,9 +158,9 @@ test('every core mutation route emits an SSE changed event to connected clients'
 
   const { f, url, browser, post, send } = app;
   const projectId = f.ledger.createProject({ name: 'SSE Matrix Proj' }, USER);
-  const task = f.ledger.createTask({ projectId, title: 'SSE Task', goal: 'run', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId, title: 'SSE Task', goal: 'run' }, USER);
   f.ledger.queueTask(task.id, USER);
-  const approvalTask = f.ledger.createTask({ projectId, title: 'SSE Approval Task', goal: 'decide', roleId: 'implement' }, USER);
+  const approvalTask = f.ledger.createTask({ projectId, title: 'SSE Approval Task', goal: 'decide' }, USER);
   f.ledger.queueTask(approvalTask.id, USER);
   const approval = f.ledger.openApproval(approvalTask.id, [{ question: 'Ship?', options: ['Yes', 'No'] }], USER);
 
@@ -190,11 +190,11 @@ test('every core mutation route emits an SSE changed event to connected clients'
 
   const plId = poolLoginId('sse-pool', 'codex');
   await expectChanged('PUT /api/dispatch/slots (initial)', () =>
-    send('PUT', '/api/dispatch/slots', { tier: 'decide', p1: [plId], p2: [], off: [] }));
+    send('PUT', '/api/dispatch/slots', { tier: 'light', p1: [plId], p2: [], off: [] }));
   // Moving plId from p1 to p2 keeps flat dispatch_order identical ([plId]) — ledger.setTierDispatchSlots
   // MUST still fire db.noteNews() -> SSE changed!
   await expectChanged('PUT /api/dispatch/slots (p1->p2 same flat order)', () =>
-    send('PUT', '/api/dispatch/slots', { tier: 'decide', p1: [], p2: [plId], off: [] }));
+    send('PUT', '/api/dispatch/slots', { tier: 'light', p1: [], p2: [plId], off: [] }));
 
   await expectChanged('PUT /api/logins/pool:*/max-runs', () =>
     send('PUT', `/api/logins/${encodeURIComponent(plId)}/max-runs`, { max_runs: 2 }));

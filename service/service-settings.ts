@@ -9,7 +9,7 @@ import { createSettings, DISPATCH_ORDER_KEYS } from './settings.ts';
 import type { SettingKey } from './settings.ts';
 import { isValidLocaleId, normalizeLocale, setActiveLocale } from '../shared/i18n.ts';
 import { syncDirectoryLocales } from './locales.ts';
-import { isTierInput, tierNamesText } from '../shared/tiers.ts';
+import { isTierId, tierNamesText } from '../shared/tiers.ts';
 import { knowledgeLimitsOf, type KnowledgeLimits } from './knowledge.ts';
 
 interface ServiceSettingsOptions {
@@ -39,7 +39,7 @@ export function serviceSettings({ ledger, dataDir, log }: ServiceSettingsOptions
       // The Router's own tier is one of the two names, or empty for the executor's own
       // default. A value left by an older layout is not written over here: the Router says
       // why it will not start and the page offers to change or clear it.
-      'router.tier': (tier) => (tier === '' || (typeof tier === 'string' && isTierInput(tier)) ? null : `负责人的档位只能是${tierNamesText}之一`),
+      'router.tier': (tier) => (tier === '' || (typeof tier === 'string' && isTierId(tier)) ? null : `负责人的档位只能是${tierNamesText}之一`),
       'router.account': (id) => id === '' || (typeof id === 'string' && (ledger.getAccount(id) || ledger.getMachineLoginById(id))) ? null : `账号不存在：${id}`,
       // A channel is switched on only with what it needs to connect and someone to tell.
       'wecom.botId'(botId) {

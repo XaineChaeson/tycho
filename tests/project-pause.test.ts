@@ -46,7 +46,7 @@ test('pausing one project leaves the others and the knowledge Tasks alone; pausi
   const f = fixture(t);
   const other = f.ledger.createProject({ name: '另一个', loginMode: 'all' }, USER);
   const mine = f.queuedTask();
-  const theirs = f.ledger.createTask({ roleId: 'implement', projectId: other, title: '别的', goal: '目标', acceptance: '测试通过' }, USER);
+  const theirs = f.ledger.createTask({ projectId: other, title: '别的', goal: '目标', acceptance: '测试通过' }, USER);
   f.ledger.queueTask(theirs.id, USER);
   f.ledger.setProjectPaused(f.projectId, true, USER);
   const since = f.ledger.getProject(f.projectId).paused_at;

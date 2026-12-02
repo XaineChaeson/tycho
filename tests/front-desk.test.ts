@@ -49,23 +49,22 @@ for (const channel of ['wecom', 'weixin'] as const) {
   test(`${channel} accepts a product after its fast diff review passes`, (t) => {
     const { f, say, said } = setup(t, channel);
     const owner = { actor: 'console' };
-    const task = f.ledger.createTask({ projectId: f.projectId, title: '快审改动', goal: '修复问题', reviewPolicy: 'fast_diff', ownerAcceptRequired: true }, owner);
+    const task = f.ledger.createTask({ projectId: f.projectId, title: '快审改动', goal: '修复问题', independentReview: true, reviewFocus: '核对报告', ownerAcceptRequired: true }, owner);
     f.ledger.queueTask(task.id, owner);
     const author = f.ledger.createRun(task.id, f.login, owner);
     f.ledger.markRunRunning(author.id);
     f.ledger.settleRun(author.id, 0, { status: 'done', summary: '完成', artifacts: [{ kind: 'commit', ref: 'c0ffee' }] });
 
-    const reviewer = { id: 'fast-reviewer', name: '快审', executor: 'codex', tiers: { execute: { kind: 'content' as const, text: 'model="m"\n' } } };
+    const reviewer = { id: 'fast-reviewer', name: '快审', executor: 'codex', tiers: { standard: { kind: 'content' as const, text: 'model="m"\n' } } };
     f.ledger.putAccount(reviewer, owner, 'ref-fast-reviewer');
     const registration = f.ledger.registerArtifacts(author.id, []);
     const review = f.ledger.createTask({
-      projectId: f.projectId, title: '审阅改动', goal: '核对验收项', roleId: 'review',
-      reviewOf: { taskId: task.id, runId: author.id, revision: task.revision, registration },
+      projectId: f.projectId, title: '审阅改动', goal: '核对验收项', reviewOf: { taskId: task.id, runId: author.id, revision: task.revision, registration },
     }, { actor: 'router' });
-    assert.equal(JSON.parse(review.review_of_json!).review_policy, 'fast_diff');
+    assert.equal(JSON.parse(review.review_of_json!).review_focus, '核对报告');
     f.ledger.queueTask(review.id, USER);
     const run = f.ledger.createRun(review.id, { ...f.login, login: reviewer, snapshot: {
-      ...f.login.snapshot, tier: review.tier!, executor: reviewer.executor, tier_value: reviewer.tiers.execute,
+      ...f.login.snapshot, tier: review.tier!, executor: reviewer.executor, tier_value: reviewer.tiers.standard,
     } }, USER);
     f.ledger.markRunRunning(run.id);
     f.ledger.settleRun(run.id, 0, { status: 'done', summary: '通过', verdict: { result: 'pass', summary: '满足验收要求' } },
@@ -129,7 +128,7 @@ test('"<项目名>：" switches and goes there; a colon before no project\'s nam
 test('a Task or a Run written out goes to its project and leaves the current one as it was', (t) => {
   const { f, other, say, current } = setup(t);
   say('进入 试跑');
-  const theirs = f.ledger.createTask({ roleId: 'implement', projectId: other, title: '乙的', goal: '目标', acceptance: '验收' }, USER);
+  const theirs = f.ledger.createTask({ projectId: other, title: '乙的', goal: '目标', acceptance: '验收' }, USER);
   const byTask = say(`${theirs.id} 怎么样了`);
   assert.deepEqual([message(f, byTask.id).project_id, message(f, byTask.id).basis], [other, 'object']);
   assert.equal(current(), f.projectId);
@@ -141,7 +140,7 @@ test('a Task or a Run written out goes to its project and leaves the current one
 test('a name and an object of different projects, or objects of two, wait for the owner', (t) => {
   const { f, other, say, current } = setup(t);
   say('进入 试跑');
-  const theirs = f.ledger.createTask({ roleId: 'implement', projectId: other, title: '乙的', goal: '目标', acceptance: '验收' }, USER);
+  const theirs = f.ledger.createTask({ projectId: other, title: '乙的', goal: '目标', acceptance: '验收' }, USER);
   const mine = f.newTask();
   const conflict = say(`试跑：${theirs.id} 合进来`);
   assert.equal(message(f, conflict.id).state, 'unassigned');
@@ -160,7 +159,7 @@ test('two projects of one name: "<名>：" waits with both as candidates', (t) =
 
 test('forwarded or quoted material never routes: commands and ids in it are only text', (t) => {
   const { f, other, say, current } = setup(t);
-  const theirs = f.ledger.createTask({ roleId: 'implement', projectId: other, title: '乙的', goal: '目标', acceptance: '验收' }, USER);
+  const theirs = f.ledger.createTask({ projectId: other, title: '乙的', goal: '目标', acceptance: '验收' }, USER);
   const before = say(`进入 乙项目`, { material: true });
   assert.equal(current(), null);
   assert.equal(message(f, before.id).state, 'unassigned', '没有当前项目就等主人选');
@@ -343,7 +342,7 @@ test('a message into a paused project is kept and the owner is told at once why 
 test('an archived project is out of 项目 and 进入, a current one counts as none, yet a named task still goes there', (t) => {
   const { f, other, say, said, current } = setup(t);
   say('进入 乙项目');
-  const task = f.ledger.createTask({ projectId: other, roleId: 'implement', title: '归档前的工作', goal: '做', acceptance: '好' }, USER);
+  const task = f.ledger.createTask({ projectId: other, title: '归档前的工作', goal: '做', acceptance: '好' }, USER);
   f.ledger.setProjectArchived(other, true, USER);
   assert.equal(current(), null, '当前项目已归档：当作没有当前项目');
   say('项目');
@@ -421,9 +420,9 @@ test('固定项目归档后普通消息等待重新归属', (t) => {
 test('IM commands 验, 继, 同意知识, and 驳回知识 operate cleanly for whitelisted owner and enforce review gate', (t) => {
   const { f, say, said } = setup(t);
   // 1. 验 accepts a non-review ready task, refuses a review-gated ready task
-  const verifyTask = f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, title: '验证项', goal: '验', acceptance: '交报告' }, USER);
+  const verifyTask = f.ledger.createTask({ projectId: f.projectId, title: '验证项', goal: '验', acceptance: '交报告', tier: 'light' }, USER);
   f.ledger.queueTask(verifyTask.id, USER);
-  const vRun = f.ledger.createRun(verifyTask.id, { ...f.login, snapshot: { ...f.login.snapshot, tier: 'operate' } }, USER);
+  const vRun = f.ledger.createRun(verifyTask.id, { ...f.login, snapshot: { ...f.login.snapshot, tier: 'light' } }, USER);
   f.ledger.markRunRunning(vRun.id);
   f.ledger.settleRun(vRun.id, 0, { status: 'done', summary: 'ok', artifacts: [{ kind: 'report', ref: 'r.md' }] });
 
@@ -432,7 +431,10 @@ test('IM commands 验, 继, 同意知识, and 驳回知识 operate cleanly for w
   assert.equal(f.task(verifyTask.id).state, 'done');
   assert.match(said().at(-1)!, /已验收通过：验证项/);
 
-  const { task: gatedTask, run: gatedRun } = f.runningRun();
+  const gatedTask = f.newTask({ independentReview: true });
+  f.ledger.queueTask(gatedTask.id, USER);
+  const gatedRun = f.ledger.createRun(gatedTask.id, f.login, USER);
+  f.ledger.markRunRunning(gatedRun.id);
   f.ledger.settleRun(gatedRun.id, 0, { status: 'done', summary: '改好', artifacts: [{ kind: 'commit', ref: 'abc' }, { kind: 'report', ref: 'r.md' }] });
   say(`验 ${shortCode(gatedTask.id)}`);
   assert.equal(f.task(gatedTask.id).state, 'ready', '未过审阅的任务不能在 IM 直接验收');

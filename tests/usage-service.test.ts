@@ -74,7 +74,7 @@ test('a round reports its use on the usage page; the quota page lists every logi
   const s = stage(t, { t1: ACCOUNT }, ['h1']);
   const service = await s.start({}, { credentials: { t1: 'token-t1' } });
   const projectId = service.ledger.createProject({ name: '用量', logins: ['t1'] }, USER);
-  const task = service.ledger.createTask({ projectId, title: '算一算', goal: '目标', acceptance: '测试通过', roleId: 'implement' }, USER);
+  const task = service.ledger.createTask({ projectId, title: '算一算', goal: '目标', acceptance: '测试通过' }, USER);
   service.ledger.queueTask(task.id, USER);
   const run = await until(() => {
     const held = s.runsOf(service, service.ledger.getTask(task.id)).at(-1);

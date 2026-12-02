@@ -5,17 +5,16 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { canonicalTier, LEGACY_TIER_IDS, TIER_IDS, type LegacyTierId } from '../shared/tiers.ts';
-import { LEGACY_ORCHESTRATE_ROLE, NO_ROLE_REASON, PRESET_ROLES, VERIFY_ROLE_ID, type RoleConfig } from '../shared/roles.ts';
 import { getActiveLocale } from '../shared/i18n.ts';
 import { DEFAULT_GRANTS } from '../shared/grants.ts';
 import { PENDING_MACHINE_UID, type Source } from '../shared/sources.ts';
 import { machineRemote } from '../shared/remote.ts';
 import { ulid } from './ids.ts';
+import { migrateTo60 } from './migrate-v60.ts';
 import { bindProjectHomeGuard } from './project-home-guard.ts';
 import { PROJECT_HOME_KEY_PREFIX, type ProjectHome, type ProjectOwnership } from './project-home.ts';
 
-export const SCHEMA_VERSION = 59;
+export const SCHEMA_VERSION = 60;
 // 42 adds admitted Router calls and links their committed business changes.
 // 41 is code sources (docs/design/code-sources.md; shared/sources.ts SOURCES_LEDGER_VERSION):
 // a project's repo/code_dir columns become an ordered sources list, and a Task is pinned to the
@@ -139,13 +138,11 @@ CREATE TABLE IF NOT EXISTS project (
   -- shared/sources.ts Source).
   sources_json TEXT NOT NULL DEFAULT '[]',
   router_account TEXT,
-  router_tier TEXT CHECK (router_tier IS NULL OR router_tier IN ('operate', 'execute', 'decide')),
   dispatch_order_json TEXT,
   category TEXT,
   pinned INTEGER NOT NULL DEFAULT 0,
   sort_order INTEGER NOT NULL DEFAULT 0,
-  router_tier_v2 TEXT CHECK (router_tier_v2 IN ('light', 'standard')),
-  dispatch_order_v2_json TEXT
+  router_tier TEXT CHECK (router_tier IN ('light', 'standard'))
 );
 
 -- Persistent domain leads inside a project (docs/design/domain-leads.md §3.1).
@@ -167,7 +164,6 @@ CREATE TABLE IF NOT EXISTS project_lead (
   default_source_id TEXT,
   default_machine_id TEXT,
   router_account TEXT,
-  router_tier TEXT CHECK (router_tier IS NULL OR router_tier IN ('operate', 'execute', 'decide')),
   grants_override_json TEXT,
   knowledge_prefixes_json TEXT NOT NULL DEFAULT '[]',
   sort_order INTEGER NOT NULL DEFAULT 0,
@@ -176,7 +172,7 @@ CREATE TABLE IF NOT EXISTS project_lead (
   retired_at TEXT,
   retire_reason TEXT,
   default_pool_id TEXT REFERENCES node_pool(id) ON DELETE SET NULL,
-  router_tier_v2 TEXT CHECK (router_tier_v2 IN ('light', 'standard')),
+  router_tier TEXT CHECK (router_tier IN ('light', 'standard')),
   UNIQUE (project_id, name)
 );
 
@@ -200,10 +196,7 @@ CREATE TABLE IF NOT EXISTS task (
   wake_at TEXT,
   created_by TEXT NOT NULL,
   closed_at TEXT,
-  role_id TEXT,
-  tier_override TEXT,
   tier_reason TEXT,
-  tier_escalated INTEGER NOT NULL DEFAULT 0,
   review_of_json TEXT,
   verdict_json TEXT,
   knowledge_json TEXT,
@@ -229,10 +222,10 @@ CREATE TABLE IF NOT EXISTS task (
   pool_id TEXT REFERENCES node_pool(id) ON DELETE SET NULL,
   target_labels_json TEXT,
   prefer_machine_id TEXT,
-  review_policy TEXT CHECK (review_policy IN ('none', 'fast_diff', 'strict')),
-  legacy_tier_hint TEXT CHECK (legacy_tier_hint IN ('operate', 'execute', 'decide')),
   owner_accept_required INTEGER NOT NULL DEFAULT 0 CHECK (owner_accept_required IN (0, 1)),
-  tier_override_contract INTEGER NOT NULL DEFAULT 1 CHECK (tier_override_contract IN (1, 2))
+  tier TEXT NOT NULL DEFAULT 'standard' CHECK (tier IN ('light', 'standard')),
+  independent_review INTEGER NOT NULL DEFAULT 0 CHECK (independent_review IN (0, 1)),
+  review_focus TEXT
 );
 
 CREATE INDEX IF NOT EXISTS task_by_lead ON task(project_id, lead_id, state);
@@ -587,8 +580,7 @@ CREATE TABLE IF NOT EXISTS account (
   provider_json TEXT,
   -- When the token this account holds now was stored; null when nothing recorded one
   -- (docs/design/native-login.md §2). A fact about the credential, not part of its configuration.
-  credential_at TEXT,
-  tiers_v2_json TEXT
+  credential_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS machine_login (
@@ -602,7 +594,6 @@ CREATE TABLE IF NOT EXISTS machine_login (
   permission_mode TEXT,
   timeout_ms INTEGER,
   max_runs INTEGER,
-  tiers_v2_json TEXT,
   PRIMARY KEY (machine_id, executor)
 );
 
@@ -689,19 +680,6 @@ CREATE TABLE IF NOT EXISTS login_state (
   models_at TEXT,
   auth_failed_at TEXT,
   identity_json TEXT NOT NULL DEFAULT '{}'
-);
-
-CREATE TABLE IF NOT EXISTS role (
-  id TEXT PRIMARY KEY,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  name TEXT NOT NULL UNIQUE,
-  description TEXT NOT NULL,
-  default_tier TEXT NOT NULL,
-  permission TEXT NOT NULL,
-  deliverable TEXT NOT NULL,
-  needs_review INTEGER NOT NULL,
-  default_tier_contract INTEGER NOT NULL DEFAULT 1 CHECK (default_tier_contract IN (1, 2))
 );
 
 CREATE TABLE IF NOT EXISTS knowledge (
@@ -1094,40 +1072,18 @@ CREATE TABLE IF NOT EXISTS node_pool (
   tier_defaults_json TEXT,
   token_hash TEXT,
   token_prefix TEXT,
-  token_expires_at TEXT,
-  tier_defaults_v2_json TEXT
+  token_expires_at TEXT
 );
 CREATE INDEX IF NOT EXISTS machine_by_pool ON machine(pool_id);
 CREATE INDEX IF NOT EXISTS task_by_pool ON task(pool_id, state);
 `;
 
-// A Task as every reader gets it: its own columns, and the tier it runs on, derived here
-// and nowhere else — the Task's override, or else the tier the round it reviews ran on (a
-// review follows its product, roles-and-tiers.md §11.5), or else its role's default — with
-// where that came from. Nothing stores a copy (docs/design/roles-and-tiers.md §3.3). Callers
-// qualify their own conditions with `task.`: the role has an id and a created_at of its own.
-const RAW_TASK_TIER = `COALESCE(task.tier_override, json_extract(task.review_of_json, '$.tier'), task.legacy_tier_hint, role.default_tier)`;
-const CANONICAL_TASK_TIER = LEGACY_TIER_IDS
-  .map((raw) => `WHEN '${raw}' THEN '${canonicalTier(raw)}'`).join(' ');
-const TASK_TIER_CONTRACT = `CASE WHEN task.tier_override IS NOT NULL THEN task.tier_override_contract
-  WHEN json_extract(task.review_of_json, '$.tier') IS NOT NULL THEN 2 ELSE role.default_tier_contract END`;
-export const TASK_TIER_COLUMNS = `${RAW_TASK_TIER} AS tier_raw,
-  CASE WHEN ${TASK_TIER_CONTRACT} = 2 AND ${RAW_TASK_TIER} IN ('${TIER_IDS.join("', '")}') THEN ${RAW_TASK_TIER}
-    ELSE CASE ${RAW_TASK_TIER} ${CANONICAL_TASK_TIER} END END AS tier,
-  CASE WHEN task.tier_override IS NOT NULL AND task.tier_escalated = 1 THEN 'escalated'
-       WHEN task.tier_override IS NOT NULL THEN 'override'
-       WHEN json_extract(task.review_of_json, '$.tier') IS NOT NULL THEN 'reviewed'
-       WHEN role.id IS NOT NULL THEN 'default' END AS tier_source`;
-export const TASK_SELECT = `SELECT task.*, ${TASK_TIER_COLUMNS},
-  CASE WHEN task.review_of_json IS NOT NULL THEN 'none'
-    ELSE COALESCE(task.review_policy, CASE WHEN role.needs_review = 1 THEN 'strict' ELSE 'none' END) END AS effective_review_policy,
-  CASE WHEN task.review_policy IS NULL THEN 'role' ELSE 'override' END AS review_policy_source,
-  CASE WHEN task.review_of_json IS NOT NULL THEN 'read' ELSE role.permission END AS permission
-  FROM task LEFT JOIN role ON role.id = task.role_id`;
+export const TASK_SELECT = 'SELECT task.* FROM task';
 
 // The preset roles, written into a new ledger and into one the step to version 16 brings
 // forward: the ones this program declares, so both start from the same four.
-function seedRoles(conn: DatabaseSync, roles: readonly RoleConfig[] = PRESET_ROLES): void {
+type HistoricalRole = (typeof V58_ROLE_SHAPES)[number];
+function seedRoles(conn: DatabaseSync, roles: readonly (Omit<HistoricalRole, 'default_tier'> & {name: string; description: string; default_tier: string})[]): void {
   const at = new Date().toISOString();
   const insert = conn.prepare(`INSERT INTO role (id, created_at, updated_at, name, description, default_tier, permission, deliverable, needs_review)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`);
@@ -1145,7 +1101,7 @@ const ROUTER_TIER = 'default';
 // what each becomes — the only guess made about an old name. A Map rather than an object:
 // `constructor`, `toString` and `__proto__` are names a tier list can really hold, and none of
 // them is one the mapping knows (docs/design/roles-and-tiers.md §8).
-export const TIER_RENAMES: ReadonlyMap<string, LegacyTierId> = new Map<string, LegacyTierId>([
+export const TIER_RENAMES: ReadonlyMap<string, string> = new Map<string, string>([
   ['cheap', 'execute'],
   ['strong', 'decide'],
 ]);
@@ -1249,6 +1205,52 @@ const V58_ROLE_TEXT = {
     ]
   }
 } as const;
+const V59_ROLE_TEXT = {
+  "zh-CN": {
+    "implement": [
+      "工程交付",
+      "在同一任务和作者会话内查代码、定方案、修改并自验，交付提交与测试证据。"
+    ],
+    "review": [
+      "独立审阅",
+      "以只读方式核对绑定版本与证据，给出通过、打回或无法审阅的结论。"
+    ],
+    "analyse": [
+      "只读调研",
+      "以只读方式调研、比较方案或诊断问题，交付报告。"
+    ],
+    "verify": [
+      "运维操作",
+      "执行已授权的环境检查与运维操作，报告环境和结果。业务源码修改归工程交付。"
+    ],
+    "orchestrate": [
+      "协调者",
+      "在指定机器上借助本机工具与技能协调完成复杂工作流并交付报告。"
+    ]
+  },
+  "en": {
+    "implement": [
+      "Engineering delivery",
+      "Investigate, plan, edit, and verify in one author task and session. Deliver the commit and test evidence."
+    ],
+    "review": [
+      "Independent review",
+      "Read the bound version and its evidence and return pass, reject, or cannot."
+    ],
+    "analyse": [
+      "Read-only research",
+      "Research, compare options, or diagnose in read-only mode and deliver a report."
+    ],
+    "verify": [
+      "Operations",
+      "Run authorized environment checks and operational procedures. Report the environment and results. Source changes belong to engineering delivery."
+    ],
+    "orchestrate": [
+      "Orchestrate",
+      "Coordinate complex workflows on a designated machine using local tools and skills, and deliver a report."
+    ]
+  }
+} as const;
 const V58_ROLE_SHAPES = [
   { id: 'implement', default_tier: 'execute', permission: 'write', deliverable: 'commit', needs_review: true },
   { id: 'review', default_tier: 'decide', permission: 'read', deliverable: 'verdict', needs_review: false },
@@ -1257,7 +1259,7 @@ const V58_ROLE_SHAPES = [
 ] as const;
 
 // Migration 15 seeded the pre-operate verification role. Migration 36 changes it to operate.
-function rolesAt16(locale: keyof typeof V58_ROLE_TEXT): readonly RoleConfig[] {
+function rolesAt16(locale: keyof typeof V58_ROLE_TEXT) {
   return V58_ROLE_SHAPES.map(role => {
     const [name, description] = V58_ROLE_TEXT[locale][role.id];
     return { ...role, name, description, default_tier: role.id === 'verify' ? 'execute' : role.default_tier };
@@ -1271,9 +1273,9 @@ function refreshPresetRoleText(conn: DatabaseSync): void {
     AND NOT EXISTS (SELECT 1 FROM role WHERE name = ? AND id <> ?)`);
   for (const role of V58_ROLE_SHAPES) {
     const row = find.get(role.id, role.default_tier, role.permission, role.deliverable, Number(role.needs_review));
-    const next = PRESET_ROLES.find(preset => preset.id === role.id);
-    if (!row || !next || !Object.values(V58_ROLE_TEXT).some(text => text[role.id][0] === row.name && text[role.id][1] === row.description)) continue;
-    update.run(next.name, next.description, role.id, next.name, role.id);
+    const [name, description] = V59_ROLE_TEXT[getActiveLocale() === 'en' ? 'en' : 'zh-CN'][role.id];
+    if (!row || !Object.values(V58_ROLE_TEXT).some(text => text[role.id][0] === row.name && text[role.id][1] === row.description)) continue;
+    update.run(name, description, role.id, name, role.id);
   }
 }
 const MIGRATIONS: Record<number, Migration> = {
@@ -1632,7 +1634,7 @@ ALTER TABLE task ADD COLUMN tier_reason TEXT;`);
        WHERE (state IN ('queued', 'held', 'waiting_timer')
               OR (state = 'waiting_person' AND NOT EXISTS (SELECT 1 FROM approval WHERE approval.task_id = task.id AND approval.state = 'open')))
          AND NOT EXISTS (SELECT 1 FROM run WHERE run.task_id = task.id AND run.state != 'ended')`,
-    ).run(NO_ROLE_REASON);
+    ).run(getActiveLocale() === 'en' ? 'This task has no role yet; select a role to continue' : '这个任务还没有职能，选一个职能再继续');
     conn.exec('ALTER TABLE task DROP COLUMN tier');
   },
   // To 17: review (docs/design/roles-and-tiers.md §4, §6). A review Task carries what it is
@@ -2503,7 +2505,7 @@ ALTER TABLE run ADD COLUMN code_dropped_at TEXT`),
   // execute tier to operate; a role the owner has changed is left as it is. No login is
   // given operate content: one without it runs operate work on its own execute content
   // (§10.3), so nothing changes for a login the owner has not filled in.
-  36: (conn) => conn.prepare(`UPDATE role SET default_tier = 'operate', updated_at = ? WHERE id = ? AND default_tier = 'execute'`).run(nowIso(), VERIFY_ROLE_ID),
+  36: (conn) => conn.prepare(`UPDATE role SET default_tier = 'operate', updated_at = ? WHERE id = ? AND default_tier = 'execute'`).run(nowIso(), 'verify'),
   // To 38: an archived project with history can be deleted (project-sessions, "项目的生命周期").
   // What it left on disk outlives its rows: work_cleanup names the round and its machine without
   // a foreign key, so the cleanup can still be asked for once the Task and Run are gone. A row
@@ -2789,11 +2791,11 @@ DELETE FROM trigger_rule WHERE source = 'webhook';`);
   },
   42: (conn) => { conn.exec('ALTER TABLE run ADD COLUMN capture_result_json TEXT; ALTER TABLE work_cleanup ADD COLUMN output_release_json TEXT'); },
   43: (conn) => {
-    const orchestrate = LEGACY_ORCHESTRATE_ROLE;
+    const [name, description] = V59_ROLE_TEXT[getActiveLocale() === 'en' ? 'en' : 'zh-CN'].orchestrate;
     const at = nowIso();
     conn.prepare(`INSERT INTO role (id, created_at, updated_at, name, description, default_tier, permission, deliverable, needs_review)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`)
-      .run(orchestrate.id, at, at, orchestrate.name, orchestrate.description, orchestrate.default_tier, orchestrate.permission, orchestrate.deliverable, orchestrate.needs_review ? 1 : 0);
+      .run('orchestrate', at, at, name, description, 'decide', 'write', 'report', 0);
   },
   44: (conn) => {
     const cols = conn.prepare('PRAGMA table_info(message)').all() as { name: string }[];
@@ -3268,6 +3270,7 @@ DELETE FROM trigger_rule WHERE source = 'webhook';`);
     conn.exec(PERF_SCHEMA);
     beginPerfStateCoverage(conn, nowIso());
   },
+  59: migrateTo60,
 };
 
 // The tables a ledger of each version cannot be without: what tells one from a file that
@@ -3417,6 +3420,10 @@ const LEDGER_TABLES: Record<number, readonly string[]> = {
     'trigger_rule', 'trigger_fire', 'trigger_cursor', 'inbound_source', 'inbound_key', 'usage', 'work_cleanup', 'machine_login_refusal', 'router_call', 'router_exchange', 'router_template', 'inbound_receipt_reply', 'project_file', 'project_files_cleanup', 'im_group_binding', 'im_group_context',
     'wiki_vault', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'cross_project_ref', 'task_contract', 'project_lead', 'skill_source', 'node_pool'],
   59: [...V4_TABLES.filter((table) => table !== 'router_session' && table !== 'decision'), 'account', 'machine', 'machine_login', 'login_state', 'machine_invite', 'machine_material', 'role',
+    'knowledge', 'knowledge_proposal', 'knowledge_revision', 'knowledge_evidence', 'knowledge_client', 'router_segment', 'router_context', 'front_desk', 'push',
+    'trigger_rule', 'trigger_fire', 'trigger_cursor', 'inbound_source', 'inbound_key', 'usage', 'work_cleanup', 'machine_login_refusal', 'router_call', 'router_exchange', 'router_template', 'inbound_receipt_reply', 'project_file', 'project_files_cleanup', 'im_group_binding', 'im_group_context',
+    'wiki_vault', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'cross_project_ref', 'task_contract', 'project_lead', 'skill_source', 'node_pool', 'perf_task_state', 'perf_lead_poll'],
+  60: [...V4_TABLES.filter((table) => table !== 'router_session' && table !== 'decision'), 'account', 'machine', 'machine_login', 'login_state', 'machine_invite', 'machine_material',
     'knowledge', 'knowledge_proposal', 'knowledge_revision', 'knowledge_evidence', 'knowledge_client', 'router_segment', 'router_context', 'front_desk', 'push',
     'trigger_rule', 'trigger_fire', 'trigger_cursor', 'inbound_source', 'inbound_key', 'usage', 'work_cleanup', 'machine_login_refusal', 'router_call', 'router_exchange', 'router_template', 'inbound_receipt_reply', 'project_file', 'project_files_cleanup', 'im_group_binding', 'im_group_context',
     'wiki_vault', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'cross_project_ref', 'task_contract', 'project_lead', 'skill_source', 'node_pool', 'perf_task_state', 'perf_lead_poll'],
@@ -3811,8 +3818,6 @@ function applySchema(conn: DatabaseSync): void {
     conn.exec(SCHEMA);
     conn.exec(PERF_SCHEMA);
     beginPerfStateCoverage(conn, nowIso());
-    seedRoles(conn);
-    conn.exec('UPDATE role SET default_tier_contract = 2');
     conn
       .prepare('INSERT INTO setting (id, created_at, key, value_json) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO NOTHING')
       .run(ulid(), nowIso(), 'schema_version', JSON.stringify(SCHEMA_VERSION));

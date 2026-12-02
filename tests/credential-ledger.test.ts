@@ -214,7 +214,7 @@ test('a rejected account sends an unpinned Task to its next account without repl
   withRef(f, REF_A);
   f.ledger.putAccount({ ...T1, id: 't2', name: 't2' }, USER, 'ref-t2');
   f.ledger.setProjectLogins(f.projectId, ['t1', 't2'], USER);
-  const task = f.ledger.createTask({ projectId: f.projectId, title: '换账号', goal: '目标', acceptance: '通过', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '换账号', goal: '目标', acceptance: '通过' }, USER);
   f.ledger.queueTask(task.id, USER);
   f.ledger.addInput(task.id, '上一轮的输入', USER);
   const first = start(f, task.id);

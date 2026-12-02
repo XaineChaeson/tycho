@@ -48,7 +48,6 @@ test('delegated ready task with accept grant never disturbs owner across overvie
   // Default grants include `accept`; create a Domain Lead too.
   const lead = f.ledger.createLead(f.projectId, { name: '数据分管', charter: '负责数据链路' }, USER);
   const task = f.ledger.createTask({
-    roleId: 'verify',
     projectId: f.projectId,
     leadId: lead.id,
     title: '回归校验任务',
@@ -56,7 +55,7 @@ test('delegated ready task with accept grant never disturbs owner across overvie
     acceptance: '对比无差异',
   }, USER);
   f.ledger.queueTask(task.id, USER);
-  const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { ...f.login.snapshot, tier: 'operate' } }, USER);
+  const run = f.ledger.createRun(task.id, { ...f.login, snapshot: f.login.snapshot }, USER);
   f.ledger.markRunRunning(run.id);
   f.ledger.settleRun(run.id, 0, DONE_RECEIPT);
 
@@ -100,9 +99,9 @@ test('delegated ready task with accept grant never disturbs owner across overvie
   assert.equal(notify.skipReason(readyOutbox), undefined, 'notification allowed once handed back to owner');
 
   // 3) Grace timeout escalation test on a fresh task with no settlement message processed and timestamp > 5m ago.
-  const staleTask = f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, title: '超时未验收', goal: '测试', acceptance: '通过' }, USER);
+  const staleTask = f.ledger.createTask({ projectId: f.projectId, title: '超时未验收', goal: '测试', acceptance: '通过' }, USER);
   f.ledger.queueTask(staleTask.id, USER);
-  const staleRun = f.ledger.createRun(staleTask.id, { ...f.login, snapshot: { ...f.login.snapshot, tier: 'operate' } }, USER);
+  const staleRun = f.ledger.createRun(staleTask.id, { ...f.login, snapshot: f.login.snapshot }, USER);
   f.ledger.markRunRunning(staleRun.id);
   f.ledger.settleRun(staleRun.id, 0, DONE_RECEIPT);
   // Remove pending inbound message so scope is completely idle, and backdate all changes beyond READY_HANDOFF_GRACE_MS.
@@ -118,7 +117,6 @@ test('waiting_timer preserves reason, surfaces across overview, triggers, and le
   const { f, get } = await consoleApp(t);
   const lead = f.ledger.createLead(f.projectId, { name: '上线分管', charter: '管理窗口切换' }, USER);
   const task = f.ledger.createTask({
-    roleId: 'implement',
     projectId: f.projectId,
     leadId: lead.id,
     title: '切换生产定时任务',

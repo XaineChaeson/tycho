@@ -45,7 +45,7 @@ test('the outside owner can write and reset every host management setting', asyn
     'gateway.ssh': 'deploy@door.example', 'gateway.keyFile': file,
     'gateway.remotePort': 18081, 'gateway.localPort': 18082,
     'http.host': '0.0.0.0', 'http.port': 18083, 'http.publicUrl': PUBLIC,
-    'router.cli': file, 'router.account': app.accounts.list()[0]!.id, 'router.tier': 'decide',
+    'router.cli': file, 'router.account': app.accounts.list()[0]!.id, 'router.tier': 'light',
     'backup.dir': backup,
     'wecom.url': 'wss://wecom.example/channel', 'wecom.owner': 'mobile-owner',
   };
@@ -88,7 +88,7 @@ test('the outside owner can manage all account and machine fields and router con
   assert.equal((await ask('GET', '/api/machines')).status, 200);
   assert.equal((await ask('POST', '/api/machines/mobile-worker/check')).status, 200);
   // An account made from outside is one whose secret is typed: a Codex API key.
-  const body = { executor: 'codex', tiers: { execute: { kind: 'content', text: 'model=m\n' } }, credential: 'mobile-key',
+  const body = { executor: 'codex', tiers: { standard: { kind: 'content', text: 'model=m\n' } }, credential: 'mobile-key',
     timeout_ms: 1234, max_runs: 2 };
   const created = await ask('POST', '/api/accounts', { ...body, name: 'mobile' });
   assert.equal(created.status, 201);

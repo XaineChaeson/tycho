@@ -67,7 +67,7 @@ test('giving messages a project is all or none, and never moves one a Router alr
 test('an internal event goes to its Task\'s project, and one about no project to no Router', (t) => {
   const f = fixture(t);
   const other = f.ledger.createProject({ name: '乙', loginMode: 'all' }, USER);
-  const task = f.ledger.createTask({ roleId: 'implement', projectId: other, title: '乙的任务', goal: '目标', acceptance: '验收' }, USER);
+  const task = f.ledger.createTask({ projectId: other, title: '乙的任务', goal: '目标', acceptance: '验收' }, USER);
   f.ledger.queueTask(task.id, USER);
   const run = f.ledger.createRun(task.id, f.login, USER);
   f.ledger.markRunRunning(run.id);
@@ -76,7 +76,7 @@ test('an internal event goes to its Task\'s project, and one about no project to
   assert.deepEqual(event.map((row) => ({ ...row })), [{ project_id: other, state: 'received', basis: 'object' }]);
   assert.deepEqual(f.ledger.projectsWaiting(), [other]);
   // A Task of no project (as a knowledge Task is): kept, delivered to nobody.
-  const orphan = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: '无主', goal: '目标', acceptance: '验收' }, USER);
+  const orphan = f.ledger.createTask({ projectId: f.projectId, title: '无主', goal: '目标', acceptance: '验收' }, USER);
   f.force('UPDATE task SET project_id = NULL WHERE id = ?', orphan.id);
   f.ledger.addInput(orphan.id, '也补一句', USER);
   const kept = f.peek<{ project_id: string | null; state: string }>(`SELECT project_id, state FROM message WHERE channel = 'internal' ORDER BY rowid DESC LIMIT 1`);
@@ -134,7 +134,7 @@ test('every open request of the owner is listed, oldest first, and one that led 
   const ids = Array.from({ length: 5 }, (_, n) => say(f, `要求 ${n}`, f.projectId).id);
   for (const id of ids) {
     f.ledger.takeNextTurn(f.projectId);
-    if (id === ids[2]) f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: '落实了', goal: '目标', acceptance: '验收' }, { actor: 'router', messageId: id });
+    if (id === ids[2]) f.ledger.createTask({ projectId: f.projectId, title: '落实了', goal: '目标', acceptance: '验收' }, { actor: 'router', messageId: id });
     f.ledger.writeOutbound({ channel: 'console', text: '好', final: true, replyTo: id });
     f.ledger.finishMessage(id, 'processed');
   }
@@ -148,7 +148,7 @@ test('a fresh context keeps the owner requests behind an unfinished task, includ
   const f = fixture(t);
   const original = say(f, '作者做完先等我；审阅由我发起，不要替我验收。', f.projectId);
   f.ledger.takeNextTurn(f.projectId);
-  const task = f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, title: '作者', goal: '核验', acceptance: '报告' }, { actor: 'router', messageId: original.id });
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '作者', goal: '核验', acceptance: '报告' }, { actor: 'router', messageId: original.id });
   f.ledger.queueTask(task.id, { actor: 'router', messageId: original.id });
   f.ledger.finishMessage(original.id, 'processed');
   const changed = say(f, '改一下：现在可以接着审阅；验收仍由我处理。', f.projectId);
@@ -167,7 +167,7 @@ test('a fresh context keeps the owner requests behind an unfinished task, includ
 test('restored task requests exclude internal, trigger and foreign-project text', (t) => {
   const f = fixture(t);
   const original = say(f, '这份工作先交报告。', f.projectId);
-  const task = f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, title: '作者', goal: '核验', acceptance: '报告' }, { actor: 'router', messageId: original.id });
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '作者', goal: '核验', acceptance: '报告' }, { actor: 'router', messageId: original.id });
   const other = f.ledger.createProject({ name: '另一个项目' }, USER);
   for (const [channel, projectId, secret] of [['internal', f.projectId, '内部资料不是Owner指令'], ['trigger', f.projectId, '来源资料不是Owner指令'], ['console', other, '另一个项目的私聊']] as const) {
     const request = say(f, secret, projectId, channel);
@@ -181,15 +181,15 @@ test('restored task requests exclude internal, trigger and foreign-project text'
 
 test('a pin narrows the project\'s pool and never reaches past it, also after the project narrows', (t) => {
   const f = fixture(t);
-  for (const id of ['a', 'b']) f.ledger.putAccount({ id, name: id, executor: 'claude', tiers: { execute: claudeTier('x') } }, USER, `ref-${id}`);
+  for (const id of ['a', 'b']) f.ledger.putAccount({ id, name: id, executor: 'claude', tiers: { standard: claudeTier('x') } }, USER, `ref-${id}`);
   const every = f.ledger.createProject({ name: '全部', loginMode: 'all' }, USER);
   assert.deepEqual(f.ledger.loginPool({ project_id: every }).ids.filter((id) => id === 'a' || id === 'b'), ['a', 'b'], '全部登录：账号都在池里');
   f.ledger.setProjectLogins(f.projectId, ['a', 'b'], USER);
-  const task = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: '钉住的', goal: '目标', acceptance: '验收', loginId: 'b' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '钉住的', goal: '目标', acceptance: '验收', loginId: 'b' }, USER);
   assert.equal(f.ledger.loginRefusal(task, 'b'), undefined);
   f.ledger.setProjectLogins(f.projectId, ['a'], USER);
   assert.match(f.ledger.loginRefusal(task, 'b') ?? '', /不在项目 试跑 选用的登录里/);
-  assert.throws(() => f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: '再钉', goal: '目标', acceptance: '验收', loginId: 'b' }, USER), /不在项目/);
+  assert.throws(() => f.ledger.createTask({ projectId: f.projectId, title: '再钉', goal: '目标', acceptance: '验收', loginId: 'b' }, USER), /不在项目/);
   // A project whose list is empty dispatches nothing, pinned or not.
   f.ledger.setProjectLogins(f.projectId, [], USER);
   assert.deepEqual(f.ledger.loginPool(task).ids, []);
@@ -203,7 +203,7 @@ test('an unverified request is in the recovery material however many messages ca
   const f = fixture(t);
   const old = f.ledger.receiveMessage({ channel: 'console', externalId: 'old', actor: 'user', text: '很早以前做到一半的', projectId: f.projectId }).id;
   f.ledger.takeNextTurn(f.projectId);
-  f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: '半截', goal: '目标', acceptance: '验收' }, { actor: 'router', messageId: old });
+  f.ledger.createTask({ projectId: f.projectId, title: '半截', goal: '目标', acceptance: '验收' }, { actor: 'router', messageId: old });
   f.ledger.finishMessage(old, 'unverified');
   for (let n = 0; n < 1001; n += 1) {
     const id = f.ledger.receiveMessage({ channel: 'internal', externalId: `later-${n}`, actor: 'runner', text: `后来的 ${n}`, projectId: f.projectId }).id;
@@ -218,7 +218,7 @@ test('an unverified request is in the recovery material however many messages ca
 
 test('the material stays within the limit as a whole, and says how to read what did not fit', (t) => {
   const f = fixture(t);
-  for (let n = 0; n < 40; n += 1) f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: `任务 ${n} ${'很长的标题'.repeat(20)}`, goal: '目标', acceptance: '验收' }, USER);
+  for (let n = 0; n < 40; n += 1) f.ledger.createTask({ projectId: f.projectId, title: `任务 ${n} ${'很长的标题'.repeat(20)}`, goal: '目标', acceptance: '验收' }, USER);
   for (let n = 0; n < 30; n += 1) {
     const id = f.ledger.receiveMessage({ channel: 'console', externalId: `ask-${n}`, actor: 'user', text: `要求 ${n} ${'细节'.repeat(50)}`, projectId: f.projectId }).id;
     f.ledger.takeNextTurn(f.projectId);

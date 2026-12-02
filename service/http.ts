@@ -48,7 +48,7 @@ import type { WaitingLogin } from './dispatcher.ts';
 import type { Logins } from './logins.ts';
 import type { LoginSettingsInput } from './accounts.ts';
 import { accountNameProblem, loginName, organizationIdOf, takesTypedLogin, typedLoginRefusal, type AccountLoginOffer } from '../shared/logins.ts';
-import { canonicalTier, isLegacyTierId, isTierId, isTierInput, legacyTierProjection, resolveTier, showTier, LEGACY_TIER_IDS, TIER_IDS, tierDictionaryView, type TierId, type TierInput } from '../shared/tiers.ts';
+import { isTierId, resolveTier, TIER_IDS, type TierId } from '../shared/tiers.ts';
 import { effectiveRouteOfLogin, equivalentSlotKeys, normalizeDispatchSlotsConfig, normalizeTierSlots, slotForLogin, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
 import { dispatchOrderKey } from './settings.ts';
 import { ROUTER_RECEIPT, type RouterCallTrace } from '../shared/trajectory.ts';
@@ -82,13 +82,13 @@ import {
 } from './project-files.ts';
 import { loginRefused, machineEnds, namedSkillsOf, materialEnd, NotFoundError, restingUntil, loginMissing, threadLifecycleOf, unconfirmedSince, unknownFrom, unreachableSince, unverifiableReason, usageNow } from './ledger.ts';
 import { readTaskDiff } from './diff.ts';
-import { ownLoginHere } from './readonly.ts';
+import { ownLoginHere } from './executor-status.ts';
 import { parsePoolLoginId } from '../shared/node-pools.ts';
 import { executorAuthState } from '../shared/node-protocol.ts';
 import { classifyMachine, isUnreviewedAiDecision, taskBucketOf, type AttentionOwner, type TaskBucket } from '../shared/task-semantics.ts';
 import { buildLogicalLoginAliasMap, computeFleetMachineCounts, resolveBackendLogicalAccounts } from './logical-accounts.ts';
 import type { Wait } from './pick.ts';
-import { candidateLogins, needsRoleToPlace } from './pick.ts';
+import { candidateLogins } from './pick.ts';
 import { createLoginLimit } from './login-limit.ts';
 import type { LoginLimitPolicy } from './login-limit.ts';
 import type { ReleaseIntent, ReleaseResult } from './releases.ts';
@@ -105,8 +105,6 @@ import type { QuotaReads } from './quota-read.ts';
 import { latestQuota, type QuotaAlias, type QuotaLogin } from '../shared/usage.ts';
 import type { UsageQuery } from './usage.ts';
 import type { Machines } from './machines.ts';
-import { createRoles, type RoleInput } from './roles.ts';
-import { legacyTierForRole } from "../shared/roles.ts";
 import { parseReviewOf, taskCreationIntent } from './review.ts';
 import { createLandingTask, landableOf } from './land.ts';
 import type { VerdictRecord } from '../shared/review.ts';
@@ -314,12 +312,6 @@ function forwardedFrom(request: IncomingMessage): string {
   return entries.at(-1) ?? '';
 }
 
-function tierContract(request: IncomingMessage): 1 | 2 {
-  const url = new URL(request.url ?? "/", "http://localhost");
-  const declared = url.searchParams.get("tier_contract") ?? request.headers["x-tycho-tier-contract"];
-  return declared === "2" ? 2 : 1;
-}
-
 function requireConfigVersion(version: unknown, current: string | undefined): void {
   if (version === undefined) return;
   if (typeof version !== "string" || version.length !== 64) throw new InputError("配置版本格式无效");
@@ -427,10 +419,7 @@ export function createStream({ keepaliveMs = KEEPALIVE_MS }: { keepaliveMs?: num
 }
 
 export interface TaskAssignment {
-  role_id: string | null;
-  role_name: string | null;
   tier: string | null;
-  tier_source: string | null;
   login_name: string | null;
   executor: string | null;
   machine_name: string | null;
@@ -438,8 +427,8 @@ export interface TaskAssignment {
   is_live: boolean;
 }
 
-type ProjectDispatchOrder = Partial<Record<TierInput, string[]>>;
-type EffectiveProjectDispatchOrder = Partial<Record<TierInput, string[]>>;
+type ProjectDispatchOrder = Partial<Record<TierId, string[]>>;
+type EffectiveProjectDispatchOrder = Partial<Record<TierId, string[]>>;
 
 export interface HttpOptions {
   dataDir?: string;
@@ -488,7 +477,7 @@ export interface HttpOptions {
   machines: Pick<Machines, 'list' | 'get' | 'setNote' | 'remove'>;
   // The machines that came back by themselves: who is asking to be let in, who is
   // connected right now, and the one command each of them carries (nodes.md §5.3).
-  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'reportedEntry' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'reportedSkills' | 'send' | 'setEntryReport' | 'supportsLeadTurns' | 'supportsGithubReadonlyFetch' | 'redeemPool'>>;
+  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'reportedEntry' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'reportedSkills' | 'send' | 'setEntryReport' | 'supportsLeadTurns' | 'supportsGithubReviewFetch' | 'redeemPool'>>;
   // The host's own release, as a machine's client fetches it (docs/design/nodes.md §1.4).
   // Absent in a service that has none to hand out: the routes answer with why.
   nodeRelease?: Pick<NodeReleases, 'answer' | 'package'>;
@@ -695,8 +684,6 @@ async function readJsonOrNone(request: IncomingMessage): Promise<Record<string, 
 }
 
 export function createHttp(options: HttpOptions) {
-  // Roles read and write straight through the ledger: nothing here holds a copy.
-  const roles = createRoles({ ledger: options.ledger });
   const library = createLibrary(options.ledger);
   const { ledger, tools, auth, session, stream, loginToken, shutdownToken, onShutdown } = options;
   const log = options.log ?? ((line: string) => console.error(line));
@@ -887,14 +874,13 @@ export function createHttp(options: HttpOptions) {
 
   // What keeps a Task whose Run is past its grace period from going on right now. Null
   // when nothing does and the next round of dispatch takes it up.
-  function continuationBlock(taskId: string, noMachine: boolean): 'recovering' | 'paused' | 'project_paused' | 'project_archived' | 'no_role' | 'no_machine' | 'limit' | null {
+  function continuationBlock(taskId: string, noMachine: boolean): 'recovering' | 'paused' | 'project_paused' | 'project_archived' | 'no_machine' | 'limit' | null {
     const { paused, recovering } = ledger.dispatchConditions();
     if (recovering || ledger.getRestore()) return 'recovering';
     if (paused) return 'paused';
     const held = ledger.projectStopped(ledger.getTask(taskId).project_id);
     if (held === 'archived') return 'project_archived';
     if (held === 'paused') return 'project_paused';
-    if (needsRoleToPlace(ledger.getTask(taskId))) return 'no_role';
     if (noMachine) return 'no_machine';
     return ledger.lostLimitReached(taskId) ? 'limit' : null;
   }
@@ -903,28 +889,14 @@ export function createHttp(options: HttpOptions) {
     return ledger.activeReview(taskId);
   }
 
-  function projectedTaskTier(task: { tier?: string | null; tier_raw?: string | null; role_id?: string | null; legacy_tier_hint?: string | null }, contract: 1 | 2): string | null {
-    const { tier } = task;
-    if (contract === 2) return tier ?? null;
-    const legacy = task.legacy_tier_hint ?? (isLegacyTierId(task.tier_raw) ? task.tier_raw : undefined);
-    return legacy ?? (isTierInput(tier) ? legacyTierForRole(task.role_id ?? '', tier) : tier) ?? null;
-  }
-
   function assignmentOf(task: {
     id: string;
     state: string;
-    role_id?: string | null;
     tier?: string | null;
-    tier_raw?: string | null;
-    tier_source?: string | null;
-    legacy_tier_hint?: string | null;
     login_id?: string | null;
     machine_id?: string | null;
-  }, contract: 1 | 2): TaskAssignment {
-    const roleId = task.role_id ?? null;
-    const roleName = roleId === null ? null : roles.get(roleId)?.name ?? null;
-    const tier = projectedTaskTier(task, contract);
-    const tierSource = task.tier_source ?? null;
+  }): TaskAssignment {
+    const tier = task.tier ?? null;
     const pinnedLoginId = task.login_id ?? null;
     const latestRun = ledger.listRuns(task.id).at(-1);
 
@@ -958,10 +930,7 @@ export function createHttp(options: HttpOptions) {
     }
 
     return {
-      role_id: roleId,
-      role_name: roleName,
       tier,
-      tier_source: tierSource,
       login_name: loginName,
       executor,
       machine_name: machineName,
@@ -980,18 +949,17 @@ export function createHttp(options: HttpOptions) {
   // side column's works and their children never show it.
   function present<T extends {
     id: string; state: string; project_id?: string | null; lead_id?: string | null; source_json?: string | null;
-    target_labels_json?: string | null; role_id?: string | null; tier?: string | null; tier_source?: string | null;
-    tier_raw?: string | null; legacy_tier_hint?: string | null; revision?: number;
+    target_labels_json?: string | null; tier?: string | null;
+    revision?: number;
     login_id?: string | null; machine_id?: string | null; thread_pinned?: number | boolean | null;
     thread_archived_at?: string | null; created_at?: string; summary?: WorkSummary;
   }>(
     task: T,
-    { prefer: withPrefer = true, leadNames, handoffs, attentionCtx, contract = 1 }: {
+    { prefer: withPrefer = true, leadNames, handoffs, attentionCtx }: {
       prefer?: boolean;
       leadNames?: ReadonlyMap<string, string>;
       handoffs?: ReadonlyMap<string, 'router_processing' | 'router_queued'>;
       attentionCtx?: AttentionContext;
-      contract?: 1 | 2;
     } = {},
   ) {
     const loginId = (task as { login_id?: string | null }).login_id;
@@ -1005,7 +973,7 @@ export function createHttp(options: HttpOptions) {
       : { login_ids: parsed.login_ids.map((id) => options.logins.get(id)?.name ?? '（已删除的登录）'), reason: parsed.reason };
     // The stored pin is the ledger's; a page gets its projection (source, state, label) only.
     const { source_json: _stored, target_labels_json: rawTargetLabels, thread_pinned: rawPinned, thread_archived_at: rawArchivedAt,
-      tier_raw, legacy_tier_hint, ...row } = task;
+      ...row } = task;
     let targetLabels: string[] | undefined;
     if (typeof rawTargetLabels === 'string' && rawTargetLabels.trim() !== '') {
       try {
@@ -1063,13 +1031,10 @@ export function createHttp(options: HttpOptions) {
     });
     const shown = {
       ...row,
-      // Summaries use the raw tier only for projection. Full Task rows already expose it.
-      ...(task.revision === undefined ? {} : { tier_raw, legacy_tier_hint }),
       lead_name: leadName,
       ...ledger.taskSourceView(task),
       ...(targetLabels === undefined ? {} : { target_labels: targetLabels }),
-      ...(task.tier === undefined ? {} : { tier: projectedTaskTier(task, contract) }),
-      assignment: assignmentOf(task, contract),
+      assignment: assignmentOf(task),
       resumable,
       thread_pinned: threadPinned,
       thread_archived_at: threadArchivedAt,
@@ -1778,11 +1743,11 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, ledger.routerTurnTrace(message.project_id, message.id, after));
   }
 
-  function changesOf(messageId: string, contract: 1 | 2 = 1): unknown {
+  function changesOf(messageId: string): unknown {
     ledger.getMessage(messageId);
     const changes = ledger.listChanges({ messageId });
     const ids = changes.flatMap(({ action, task_id }) => (action === 'task.create' && task_id ? [task_id] : []));
-    return { changes, tasks: ids.length ? ledger.listTaskSummaries({ ids }).map((task) => present(task, { contract })) : [] };
+    return { changes, tasks: ids.length ? ledger.listTaskSummaries({ ids }).map((task) => present(task)) : [] };
   }
 
   function formatApprovalCard(card: ReturnType<Ledger['listApprovalCards']>[number]) {
@@ -2003,7 +1968,7 @@ export function createHttp(options: HttpOptions) {
     return { latest_login, latest_machine, failover_note };
   }
 
-  function taskPage(taskId: string, contract: 1 | 2 = 1): unknown {
+  function taskPage(taskId: string): unknown {
     const task = ledger.getTask(taskId);
     const runs = ledger.listRuns(taskId);
     let work = task;
@@ -2030,9 +1995,7 @@ export function createHttp(options: HttpOptions) {
     const taskSum = workSummary(task.id, attentionCtx);
     const workSum = workSummary(work.id, attentionCtx);
     return {
-      task: { ...present({ ...task, summary: taskSum }, { leadNames, handoffs, attentionCtx, contract }), summary: taskSum },
-      // The role as it is now; a Run's snapshot holds the one that round ran as.
-      role: task.role_id === null ? null : roles.get(task.role_id) ?? null,
+      task: { ...present({ ...task, summary: taskSum }, { leadNames, handoffs, attentionCtx }), summary: taskSum },
       review: reviewView(task),
       landable: landableOf(ledger, task),
       dispatch_info: dispatchInfoOf(task, runs),
@@ -2051,11 +2014,11 @@ export function createHttp(options: HttpOptions) {
         return entry === undefined ? { id, title: null, revision: null, state: null } : { id, title: entry.title, revision: entry.revision, state: entry.state };
       }),
       summary: taskSum,
-      work: { ...present({ ...work, summary: workSum }, { leadNames, handoffs, attentionCtx, contract }), summary: workSum },
+      work: { ...present({ ...work, summary: workSum }, { leadNames, handoffs, attentionCtx }), summary: workSum },
       children: ledger.listTasks().filter(({ parent_id }) => parent_id === taskId).map((child) => {
         const childSum = workSummary(child.id, attentionCtx);
         return {
-          ...present({ ...child, summary: childSum }, { leadNames, handoffs, attentionCtx, contract }),
+          ...present({ ...child, summary: childSum }, { leadNames, handoffs, attentionCtx }),
           summary: childSum,
           latest_run: ledger.listRuns(child.id).map(runView).at(-1) ?? null,
         };
@@ -2208,15 +2171,18 @@ export function createHttp(options: HttpOptions) {
     const request = (async () => {
       const task = ledger.getTask(taskId);
       if (task.state !== 'ready' || task.project_id === null) throw new InputError('任务不在待验收状态');
+      if (task.review_of_json || task.landing_json || task.knowledge_json) throw new InputError('系统任务不能再发起复核');
       const active = () => activeReview(taskId);
       const prior = active();
       if (prior) return prior.id;
-      if (!ledger.reviewGate(taskId)) throw new InputError('当前产物不需要审阅');
+
       const registered = await options.accept.register(taskId);
       return ledger.transaction(() => {
+        if (ledger.getTask(taskId).state !== 'ready') throw new InputError('任务不在待验收状态');
         const current = active();
         if (current) return current.id;
-        const review = ledger.createTask({ projectId: task.project_id, leadId: task.lead_id ?? null, title: `审阅：${task.title}`, goal: '独立审阅当前产物', acceptance: '交付审阅结论', roleId: 'review', reviewOf: { taskId, ...registered } }, { actor: CONSOLE_ACTOR });
+
+        const review = ledger.createTask({ projectId: task.project_id, leadId: task.lead_id ?? null, title: `审阅：${task.title}`, goal: '独立审阅当前产物', acceptance: '交付审阅结论', reviewOf: { taskId, ...registered } }, { actor: CONSOLE_ACTOR });
         ledger.queueTask(review.id, { actor: CONSOLE_ACTOR });
         return review.id;
       });
@@ -2408,9 +2374,9 @@ export function createHttp(options: HttpOptions) {
 
   async function putDispatchSlots(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const body = await readJson(request);
-    const contract = tierContract(request);
-    if (!(contract === 2 ? isTierId(body.tier) : isTierInput(body.tier))) {
-      throw new InputError('请指定有效的档位（operate / execute / decide）');
+
+    if (!isTierId(body.tier)) {
+      throw new InputError('请指定有效的档位（light / standard）');
     }
     const isStringArray = (value: unknown): value is string[] =>
       Array.isArray(value) && value.every((item) => typeof item === 'string');
@@ -2425,12 +2391,12 @@ export function createHttp(options: HttpOptions) {
     if (!normalized) throw new InputError('派发槽位格式不正确');
     const saved = ledger.transaction(() => {
       requireConfigVersion(body.config_version, ledger.dispatchConfigVersion(null));
-      return ledger.setTierDispatchSlots(body.tier as TierInput, body.reset === true ? null : normalized);
+      return ledger.setTierDispatchSlots(body.tier as TierId, body.reset === true ? null : normalized);
     });
     sendJson(response, 200, {
-      dispatch_slots: dispatchSlotsView(contract, null, saved.slots),
+      dispatch_slots: saved.slots,
       dispatch_config_version: ledger.dispatchConfigVersion(null),
-      dispatch_order: Object.fromEntries((contract === 2 ? TIER_IDS : LEGACY_TIER_IDS).map((tier) => [tier, options.ledger.loginOrder(tier)])),
+      dispatch_order: Object.fromEntries(TIER_IDS.map((tier) => [tier, options.ledger.loginOrder(tier)])),
     });
   }
 
@@ -2442,16 +2408,14 @@ export function createHttp(options: HttpOptions) {
   ): Promise<void> {
     const ctx = { actor: opts.actor ?? CONSOLE_ACTOR };
     const key = settingKey(name);
-    const contract = tierContract(request);
+
     if (request.method === "DELETE") options.settings.reset(key, ctx);
     else {
       const body = await readJson(request);
       requireConfigVersion(body.config_version, ledger.dispatchConfigVersion(null));
-      const current = options.settings.get("router.tier");
-      const roundTrip = key === "router.tier" && contract === 1 && isTierId(current) && legacyTierProjection(current) === body.value;
-      if (!roundTrip) options.settings.set(key, body.value as SettingValue<SettingKey>, ctx);
+      options.settings.set(key, body.value as SettingValue<SettingKey>, ctx);
     }
-    sendJson(response, 200, { settings: tierSettings(opts.includeInternal, contract), dispatch_config_version: ledger.dispatchConfigVersion(null) });
+    sendJson(response, 200, { settings: options.settings.list({ includeInternal: opts.includeInternal }), dispatch_config_version: ledger.dispatchConfigVersion(null) });
   }
 
   // The queued Tasks a login may be given: those pinned to it and those that name no
@@ -2459,10 +2423,10 @@ export function createHttp(options: HttpOptions) {
   function queuedFor(loginId: string): number {
     return ledger.listTasks({ states: ['queued'] }).filter((task) => {
       if (task.login_id !== null && ledger.loginRefusal(task, task.login_id) !== undefined) return false;
-      const candidates = candidateLogins(task, ledger.loginPool(task).ids, options.logins, undefined, ledger.loginOrder(task.legacy_tier_hint ?? task.tier, task.project_id));
+      const candidates = candidateLogins(task, ledger.loginPool(task).ids, options.logins, ledger.loginOrder(task.tier, task.project_id));
       const matched = candidates.find(({ id }) => id === loginId);
       if (!matched) return false;
-      const tier = task.legacy_tier_hint ?? task.tier;
+      const tier = task.tier;
       if (task.login_id !== null || tier === null) return true;
       const slots = ledger.taskDispatchPolicy(tier, task.project_id).slots;
       const route = effectiveRouteOfLogin({ ...matched, routeLabel: ledger.loginState(matched.id).identity.routeLabel }, tier);
@@ -2473,7 +2437,7 @@ export function createHttp(options: HttpOptions) {
   // Every tier goes out as the value the ledger holds, kind and all: a page that cannot
   // tell content from a place on the machine would write one back as the other. A bare
   // string is still taken on the way in as the place it always was.
-  function accountView(account: AccountRecord, contract: 1 | 2 = 1) {
+  function accountView(account: AccountRecord) {
     const now = (options.now ?? Date.now)();
     // When the token this account holds came in, and when it is expected to run out: the
     // derivation the scan and the self-check use is the ledger's (docs/design/native-login.md
@@ -2493,8 +2457,9 @@ export function createHttp(options: HttpOptions) {
       expected_expiry: expected,
       // Whether this account may be the Router: the settings page lists only these.
       can_route: account.canRoute === true,
-      tiers: tierDictionaryView(account, contract),
-      ...(contract === 2 ? { config_version: ledger.loginConfigVersion(account.id), tier_origins: Object.fromEntries(TIER_IDS.map(key => [key, resolveTier(key, account)?.from ?? null])) } : {}),
+      tiers: account.tiers,
+      config_version: ledger.loginConfigVersion(account.id),
+      tier_origins: Object.fromEntries(TIER_IDS.map(key => [key, resolveTier(key, account)?.from ?? null])),
       // Tiers held in a shape no round can be given, said as the ledger read them (shared/logins.ts).
       ...(account.retiredTiers ? { retired_tiers: account.retiredTiers } : {}),
       permission_mode: account.permissionMode ?? null,
@@ -2996,24 +2961,7 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, quotaPage());
   }
 
-  function dispatchSlotsView(contract: 1 | 2, projectId: string | null, legacy?: DispatchSlotsConfig | null): DispatchSlotsConfig | null {
-    if (contract === 1) {
-      const raw = legacy ?? (projectId === null ? ledger.dispatchSlots(1) : ledger.projectDispatchSlots(projectId, 1));
-      const explicit = projectId === null ? ledger.dispatchSlots(2) : ledger.projectDispatchSlots(projectId, 2);
-      const projected = Object.fromEntries(LEGACY_TIER_IDS.flatMap((tier) => {
-        const slots = raw?.[tier] ?? explicit?.[canonicalTier(tier)!];
-        return slots ? [[tier, slots]] : [];
-      }));
-      return Object.keys(projected).length ? projected : null;
-    }
-    const slots = Object.fromEntries(TIER_IDS.flatMap((tier) => {
-      const effective = ledger.taskDispatchPolicy(tier, projectId).slots;
-      return effective ? [[tier, effective]] : [];
-    }));
-    return Object.keys(slots).length ? slots : null;
-  }
-
-  const accountsPage = (contract: 1 | 2 = 1) => {
+  const accountsPage = () => {
     const now = (options.now ?? Date.now)();
     const poolLogins = typeof ledger.listPoolLocalLogins === 'function' ? ledger.listPoolLocalLogins() : [];
     const poolViews = poolLogins.map(poolLoginView);
@@ -3024,7 +2972,7 @@ export function createHttp(options: HttpOptions) {
         || view.status?.rest !== null
         || view.status?.rejected === true;
     });
-    const accounts = options.accounts.list().map((account) => accountView(account, contract));
+    const accounts = options.accounts.list().map((account) => accountView(account));
     const loginAliases = typeof ledger.loginAliases === 'function' ? ledger.loginAliases() : {};
     const loginTelemetry = typeof ledger.recentLoginTelemetry === 'function' ? ledger.recentLoginTelemetry() : {};
     const loginGroups = groupLogins([
@@ -3056,7 +3004,7 @@ export function createHttp(options: HttpOptions) {
     ], now).filter((group) => group.length > 1).map((group) => group.map((row) => row.login_id));
     const logicalAccounts = resolveBackendLogicalAccounts({
       accounts,
-      machines: options.machines.list().map((machine) => machineView(machine, contract)),
+      machines: options.machines.list().map((machine) => machineView(machine)),
       pool_logins: poolViews,
       login_groups: loginGroups,
       login_aliases: loginAliases,
@@ -3073,11 +3021,10 @@ export function createHttp(options: HttpOptions) {
     // Each tier's dispatch order as it stands now (roles-and-tiers.md §11): the logins the
     // owner listed for it first, then the rest. The accounts page's 派发顺序 section moves
     // names in this list and saves the result.
-    dispatch_order: Object.fromEntries((contract === 2 ? TIER_IDS : LEGACY_TIER_IDS).map((tier) => [tier, options.ledger.loginOrder(tier)])),
-    dispatch_slots: dispatchSlotsView(contract, null),
+    dispatch_order: Object.fromEntries(TIER_IDS.map((tier) => [tier, options.ledger.loginOrder(tier)])),
+    dispatch_slots: ledger.dispatchSlots(),
     dispatch_config_version: ledger.dispatchConfigVersion(null),
-    ...(contract === 2 ? { legacy_dispatch_slots: ledger.dispatchSlots(1), dispatch_slot_conflicts: ledger.taskDispatchPolicy('standard', null, true).conflicts } : {}),
-    tier_contract: contract,
+
     executors: options.accounts.executors,
     // What each executor's own command takes for a permission mode, by executor: the
     // console offers the field only where the chosen executor declared any.
@@ -3108,7 +3055,7 @@ export function createHttp(options: HttpOptions) {
 
   // A project as the console shows it: what it may run on, and how much of its work is
   // moving or waiting for the owner. The counts are of top-level work, as the overview's are.
-  function projectView({ id, name, spawn_machines, logins_json, login_mode, paused_at, archived_at, grants_json, router_account, router_tier, router_tier_v2, category, pinned, sort_order }: ProjectRow, contract: 1 | 2 = 1) {
+  function projectView({ id, name, spawn_machines, logins_json, login_mode, paused_at, archived_at, grants_json, router_account, router_tier, category, pinned, sort_order }: ProjectRow) {
     const own = ledger.listTasks({ projectId: id });
     const attentionCtx = buildAttentionContext(own);
     const summarize = workSummaries(own, ledger.listApprovalCards(), { isDelegatedReady: attentionCtx.isDelegatedReadyById });
@@ -3151,19 +3098,18 @@ export function createHttp(options: HttpOptions) {
       router: {
         account: router_account,
         account_name: router_account ? (options.logins.get(router_account)?.name ?? null) : null,
-        tier: showTier(router_tier_v2 ?? router_tier, contract),
+        tier: router_tier,
       },
       home: ledger.projectHome(id),
       logins: JSON.parse(logins_json) as string[],
       login_mode,
       // The logins it runs as now: the ledger's one derivation (project-sessions §5).
       pool: ledger.loginPool({ project_id: id }).ids,
-      dispatch_order: projectDispatchOrderOf(id, contract),
-      dispatch_slots: projectDispatchSlotsOf(id, contract),
+      dispatch_order: projectDispatchOrderOf(id),
+      dispatch_slots: projectDispatchSlotsOf(id),
       dispatch_config_version: ledger.dispatchConfigVersion(id),
-      ...(contract === 2 ? { legacy_dispatch_slots: ledger.projectDispatchSlots(id, 1), dispatch_slot_conflicts: ledger.taskDispatchPolicy('standard', id, true).conflicts } : {}),
-      effective_dispatch_order: effectiveProjectDispatchOrderOf(id, contract),
-      tier_contract: contract,
+      effective_dispatch_order: effectiveProjectDispatchOrderOf(id),
+
       // The machines it names, and how many it names that were deleted since: those match
       // nothing, so a list of only them allows no machine (service/ledger.ts machineRange).
       // Each by its registration, which is what a save sends back, and the name it goes by now.
@@ -3175,44 +3121,24 @@ export function createHttp(options: HttpOptions) {
     };
   }
 
-  function projectedProjectDispatch<T>(
-    legacy: Partial<Record<TierInput, T>> | null,
-    canonical: Partial<Record<TierInput, T>> | null,
-    otherLegacy: DispatchSlotsConfig | ProjectDispatchOrder | null,
-  ): Partial<Record<TierInput, T>> | null {
-    const projected = Object.fromEntries(LEGACY_TIER_IDS.flatMap((tier) => {
-      const value = legacy?.[tier] ?? (otherLegacy?.[tier] === undefined ? canonical?.[canonicalTier(tier)!] : undefined);
-      return value === undefined ? [] : [[tier, value]];
-    }));
-    return Object.keys(projected).length ? projected : null;
+  function projectDispatchOrderOf(projectId: string): ProjectDispatchOrder | null {
+    return ledger.projectDispatchOrder?.(projectId) ?? null;
   }
 
-  function projectDispatchOrderOf(projectId: string, contract: 1 | 2 = 1): ProjectDispatchOrder | null {
-    if (typeof ledger.projectDispatchOrder !== 'function') return null;
-    const canonical = ledger.projectDispatchOrder(projectId, 2);
-    return contract === 2 ? canonical : projectedProjectDispatch(ledger.projectDispatchOrder(projectId, 1), canonical, ledger.projectDispatchSlots(projectId, 1));
+  function projectDispatchSlotsOf(projectId: string): DispatchSlotsConfig | null {
+    return ledger.projectDispatchSlots?.(projectId) ?? null;
   }
 
-  function projectDispatchSlotsOf(projectId: string, contract: 1 | 2 = 1): DispatchSlotsConfig | null {
-    if (typeof ledger.projectDispatchSlots !== 'function') return null;
-    const canonical = ledger.projectDispatchSlots(projectId, 2);
-    return contract === 2 ? canonical : projectedProjectDispatch(ledger.projectDispatchSlots(projectId, 1), canonical, ledger.projectDispatchOrder(projectId, 1));
-  }
-
-  function effectiveProjectDispatchOrderOf(projectId: string, contract: 1 | 2 = 1): EffectiveProjectDispatchOrder {
-    if (typeof ledger.effectiveProjectDispatchOrder === 'function') return ledger.effectiveProjectDispatchOrder(projectId, contract);
+  function effectiveProjectDispatchOrderOf(projectId: string): EffectiveProjectDispatchOrder {
+    if (typeof ledger.effectiveProjectDispatchOrder === 'function') return ledger.effectiveProjectDispatchOrder(projectId);
     const pool = new Set(ledger.loginPool({ project_id: projectId }).ids);
-    return {
-      operate: ledger.loginOrder('operate').filter((loginId) => pool.has(loginId)),
-      execute: ledger.loginOrder('execute').filter((loginId) => pool.has(loginId)),
-      decide: ledger.loginOrder('decide').filter((loginId) => pool.has(loginId)),
-    };
+    return Object.fromEntries(TIER_IDS.map(tier => [tier, ledger.loginOrder(tier).filter(id => pool.has(id))]));
   }
 
   // A project as the console's project page shows it. Its code sources are the same list the
   // Router's get_project answers with; nothing about a checkout is asked of the disk any more.
-  async function shownProject(row: ProjectRow, contract: 1 | 2 = 1): Promise<Record<string, unknown>> {
-    return projectView(row, contract);
+  async function shownProject(row: ProjectRow): Promise<Record<string, unknown>> {
+    return projectView(row);
   }
 
   // The console's "新建项目" (project-sessions §5, §8 step 1): a name, and where its code comes
@@ -3236,7 +3162,7 @@ export function createHttp(options: HttpOptions) {
       ...(body.category !== undefined ? { category: body.category as string | null } : {}),
       ...(body.pinned === true ? { pinned: true } : {}),
     }, { actor: CONSOLE_ACTOR });
-    sendJson(response, 201, { project: await shownProject(ledger.getProject(id), tierContract(request)) });
+    sendJson(response, 201, { project: await shownProject(ledger.getProject(id)) });
   }
 
   function requireProjectLead(projectId: string, leadId: string) {
@@ -3327,7 +3253,7 @@ export function createHttp(options: HttpOptions) {
   function leadRuntimeView(
     projectId: string,
     lead: ReturnType<Ledger['listLeads']>[number],
-    opts?: { allTasks?: readonly TaskRow[]; attentionCtx?: AttentionContext; projectPaused?: boolean; contract?: 1 | 2 },
+    opts?: { allTasks?: readonly TaskRow[]; attentionCtx?: AttentionContext; projectPaused?: boolean },
   ) {
     const router = session.status();
     const status = router.projects.find((each) => each.project_id === projectId && each.lead_id === lead.id);
@@ -3357,7 +3283,7 @@ export function createHttp(options: HttpOptions) {
       : null;
     return {
       ...lead,
-      router_tier: showTier(lead.router_tier, opts?.contract ?? 1),
+      router_tier: lead.router_tier,
       ...(normalized ?? {}),
       ...(opts?.projectPaused ? { pending_messages: 0 } : {}),
       open_tasks: lead.active_tasks,
@@ -3371,13 +3297,13 @@ export function createHttp(options: HttpOptions) {
     };
   }
 
-  function listProjectLeads(response: ServerResponse, projectId: string, includeRetired: boolean, contract: 1 | 2): void {
+  function listProjectLeads(response: ServerResponse, projectId: string, includeRetired: boolean): void {
     const project = ledger.getProject(projectId);
     const projectPaused = project.paused_at !== null || project.archived_at !== null;
     const allTasks = ledger.listTasks({ projectId });
     const attentionCtx = buildAttentionContext(allTasks);
     const leads = ledger.listLeads(projectId, { includeDormant: true, includeRetired })
-      .map((lead) => leadRuntimeView(projectId, lead, { allTasks, attentionCtx, projectPaused, contract }));
+      .map((lead) => leadRuntimeView(projectId, lead, { allTasks, attentionCtx, projectPaused }));
     const router = session.status();
     const rootStatus = router.projects.find((each) => each.project_id === projectId && (each.lead_id ?? null) === null);
     const rootLoad = ledger.rootLoadSummary(projectId);
@@ -3415,15 +3341,13 @@ export function createHttp(options: HttpOptions) {
       ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}),
     }, { actor: CONSOLE_ACTOR });
     stream.publish('changed', {});
-    sendJson(response, 201, { lead: leadRuntimeView(projectId, lead, { contract: tierContract(request) }) });
+    sendJson(response, 201, { lead: leadRuntimeView(projectId, lead) });
   }
 
   async function updateProjectLead(request: IncomingMessage, response: ServerResponse, projectId: string, leadId: string): Promise<void> {
     requireSteady('修改分管负责人');
     const current = requireProjectLead(projectId, leadId);
     const body = await readJson(request);
-    const tierRoundTrip = tierContract(request) === 1 && isTierId(current.router_tier)
-      && body.router_tier === legacyTierProjection(current.router_tier);
     const lead = ledger.updateLead(leadId, {
       ...(typeof body.name === 'string' ? { name: body.name } : {}),
       ...(typeof body.charter === 'string' ? { charter: body.charter } : {}),
@@ -3432,7 +3356,7 @@ export function createHttp(options: HttpOptions) {
       ...(typeof body.offline_policy === 'string' ? { offline_policy: body.offline_policy as 'queue' | 'fallback_host' } : {}),
       ...(typeof body.local_access === 'string' ? { local_access: body.local_access as 'readonly' | 'controller' } : {}),
       ...(body.router_account !== undefined ? { router_account: body.router_account === null || body.router_account === '' ? null : String(body.router_account) } : {}),
-      ...(body.router_tier !== undefined && !tierRoundTrip ? { router_tier: body.router_tier === null || body.router_tier === '' ? null : String(body.router_tier) } : {}),
+      ...(body.router_tier !== undefined ? { router_tier: body.router_tier === null || body.router_tier === '' ? null : String(body.router_tier) } : {}),
       ...(body.default_source_id !== undefined ? { default_source_id: body.default_source_id === null || body.default_source_id === '' ? null : String(body.default_source_id) } : {}),
       ...(body.default_machine_id !== undefined ? { default_machine_id: body.default_machine_id === null || body.default_machine_id === '' ? null : String(body.default_machine_id) } : {}),
       ...(body.default_pool_id !== undefined ? { default_pool_id: body.default_pool_id === null || body.default_pool_id === '' ? null : String(body.default_pool_id) } : {}),
@@ -3443,7 +3367,7 @@ export function createHttp(options: HttpOptions) {
     }, { actor: CONSOLE_ACTOR });
     stream.publish('changed', {});
     session.kick();
-    sendJson(response, 200, { lead: leadRuntimeView(projectId, lead, { contract: tierContract(request) }) });
+    sendJson(response, 200, { lead: leadRuntimeView(projectId, lead) });
   }
 
   function activateProjectLead(response: ServerResponse, projectId: string, leadId: string): void {
@@ -3808,9 +3732,9 @@ export function createHttp(options: HttpOptions) {
   }
 
   const triggerFields = ({ name, instruction, source, schedule, event, missed, expires_at, push_final, broadcast_groups, broadcast_group_ids, lead_id,
-    review_policy, owner_accept_required }: Record<string, unknown>) =>
+    independent_review, review_focus, owner_accept_required }: Record<string, unknown>) =>
     ({ name, instruction, source, schedule, event, missed, expires_at, push_final, broadcast_groups, broadcast_group_ids, lead_id,
-      review_policy, owner_accept_required });
+      independent_review, review_focus, owner_accept_required });
 
   async function createTrigger(request: IncomingMessage, response: ServerResponse, projectId: string): Promise<void> {
     const body = await readJson(request);
@@ -3894,7 +3818,7 @@ export function createHttp(options: HttpOptions) {
   // edit would be a combination nobody chose. The code directory goes with them: it is what
   // every Task of the project is handed.
   async function putProject(request: IncomingMessage, response: ServerResponse, id: string): Promise<void> {
-    const contract = tierContract(request);
+
     const body = await readJson(request);
     const names = (value: unknown, what: string): string[] => {
       if (!Array.isArray(value) || value.some((each) => typeof each !== 'string')) throw new InputError(`${what}要是一个清单`);
@@ -3927,14 +3851,14 @@ export function createHttp(options: HttpOptions) {
       if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new InputError('负责人设置无效');
       const { account, tier } = raw as Record<string, unknown>;
       if (account !== null && (typeof account !== 'string' || account === '')) throw new InputError('请选择负责人账号');
-      if (tier !== null && (typeof tier !== 'string' || !isTierInput(tier))) throw new InputError('请选择有效的负责人档位');
+      if (tier !== null && (typeof tier !== 'string' || !isTierId(tier))) throw new InputError('请选择有效的负责人档位');
       if (account !== null) {
         const held = options.logins.get(account);
         if (!held || !(options.accounts.canRoute?.(held.executor) ?? options.accounts.get(account)?.canRoute) ||
           (held.machine && held.machine !== ledger.hostMachine())) {
           throw new InputError('请选择支持负责人的账号或本机登录');
         }
-        if (tier !== null && !resolveTier(tier, held, "router")) throw new InputError('这个登录没有所选档位');
+        if (tier !== null && !resolveTier(tier, held)) throw new InputError('这个登录没有所选档位');
       }
       router = { account, tier };
     }
@@ -3949,14 +3873,14 @@ export function createHttp(options: HttpOptions) {
         }
         const parsed: ProjectDispatchOrder = {};
         for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-          if (!(contract === 2 ? isTierId(key) : isTierInput(key) && !isTierId(key))) {
+          if (!isTierId(key)) {
             throw new InputError(`派发顺序包含无效档位：${key}`);
           }
           if (value === undefined) continue;
           if (!Array.isArray(value) || value.some((each) => typeof each !== 'string')) {
             throw new InputError(`派发顺序的 ${key} 档位应为登录编号清单`);
           }
-          parsed[key as TierInput] = value as string[];
+          parsed[key as TierId] = value as string[];
         }
         dispatchOrder = parsed;
       }
@@ -3971,7 +3895,7 @@ export function createHttp(options: HttpOptions) {
           throw new InputError('派发槽位应为 null 或按档位给出的槽位配置对象');
         }
         for (const key of Object.keys(raw as Record<string, unknown>)) {
-          if (!(contract === 2 ? isTierId(key) : isTierInput(key) && !isTierId(key))) {
+          if (!isTierId(key)) {
             throw new InputError(`派发槽位包含无效档位：${key}`);
           }
         }
@@ -3990,8 +3914,8 @@ export function createHttp(options: HttpOptions) {
       if (typeof body.pinned === 'boolean') ledger.setProjectPinned(id, body.pinned, { actor: CONSOLE_ACTOR });
       if (logins || loginMode) ledger.setProjectLogins(id, logins, { actor: CONSOLE_ACTOR }, loginMode);
       requireConfigVersion(body.dispatch_config_version, ledger.dispatchConfigVersion(id));
-      if (dispatchSlots !== undefined) ledger.setProjectDispatchSlots(id, dispatchSlots, { actor: CONSOLE_ACTOR }, contract);
-      else if (dispatchOrder !== undefined) ledger.setProjectDispatchOrder(id, dispatchOrder, { actor: CONSOLE_ACTOR }, contract);
+      if (dispatchSlots !== undefined) ledger.setProjectDispatchSlots(id, dispatchSlots, { actor: CONSOLE_ACTOR });
+      else if (dispatchOrder !== undefined) ledger.setProjectDispatchOrder(id, dispatchOrder, { actor: CONSOLE_ACTOR });
       if (machines) ledger.setProjectMachines(id, machines, { actor: CONSOLE_ACTOR });
       if (sources !== undefined) ledger.setProjectSources(id, sources, { actor: CONSOLE_ACTOR });
       if (typeof body.spawn_machines === 'boolean') ledger.setProjectSpawnMachines(id, body.spawn_machines, { actor: CONSOLE_ACTOR });
@@ -3999,7 +3923,7 @@ export function createHttp(options: HttpOptions) {
       if (router) ledger.setProjectRouter(id, router.account, router.tier, { actor: CONSOLE_ACTOR });
     });
     if (router) session.kick();
-    sendJson(response, 200, { project: await shownProject(ledger.getProject(id), tierContract(request)) });
+    sendJson(response, 200, { project: await shownProject(ledger.getProject(id)) });
   }
 
   async function renameProjectCategory(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -4085,7 +4009,7 @@ export function createHttp(options: HttpOptions) {
     // rather than an older list as if it were this moment's.
     askModels(account);
     if (created) askQuota(account.id);
-    sendJson(response, created ? 201 : 200, { account: accountView(account, tierContract(request)), created });
+    sendJson(response, created ? 201 : 200, { account: accountView(account), created });
   }
 
   // The projects the login was allowed by, and what each has left after it goes: the answer
@@ -4262,7 +4186,7 @@ export function createHttp(options: HttpOptions) {
     const current = ledger.getMachineLogin(machineId, executor);
     requireConfigVersion(body.config_version, current ? ledger.loginConfigVersion(current.id) : undefined);
     const { created } = options.logins.putMachineLogin(machineId, executor, input, { actor: CONSOLE_ACTOR });
-    sendJson(response, created ? 201 : 200, { machine: machineView(ledger.getMachine(machineId)!, tierContract(request)), created });
+    sendJson(response, created ? 201 : 200, { machine: machineView(ledger.getMachine(machineId)!), created });
   }
 
   // Batch-sync shared settings (tiers, permission mode, timeout, concurrency) across all machine
@@ -4380,7 +4304,7 @@ export function createHttp(options: HttpOptions) {
   // there are any, and what the service has learned using it.
   // `reported` is what the machine said of this executor, null when it said nothing of it;
   // `at` is when it said so.
-  function machineLoginView(machine: MachineRecord, executor: string, reported: NodeExecutorStatus | null, at: string | null, contract: 1 | 2 = 1) {
+  function machineLoginView(machine: MachineRecord, executor: string, reported: NodeExecutorStatus | null, at: string | null) {
     const signedIn = reported?.installed ? reported.logged_in : null;
     const held = options.logins.machineLogins().find((login) => login.machine === machine.id && login.executor === executor);
     const id = held?.id ?? null;
@@ -4399,8 +4323,8 @@ export function createHttp(options: HttpOptions) {
       configured: held !== undefined,
       can_route: (options.accounts.canRoute?.(executor) ?? false) && machine.id === ledger.hostMachine(),
       router_reason: machine.id !== ledger.hostMachine() ? '不在主机上' : null,
-      tiers: held === undefined ? {} : tierDictionaryView(held, contract),
-      ...(contract === 2 && held ? { config_version: ledger.loginConfigVersion(held.id), tier_origins: Object.fromEntries(TIER_IDS.map(key => [key, resolveTier(key, held)?.from ?? null])) } : {}),
+      tiers: held?.tiers ?? {},
+      ...(held ? { config_version: ledger.loginConfigVersion(held.id), tier_origins: Object.fromEntries(TIER_IDS.map(key => [key, resolveTier(key, held)?.from ?? null])) } : {}),
       ...(held?.retiredTiers ? { retired_tiers: held.retiredTiers } : {}),
       permission_mode: held?.permissionMode ?? null,
       timeout_ms: held?.timeoutMs ?? null,
@@ -4417,18 +4341,11 @@ export function createHttp(options: HttpOptions) {
 
   const buildPoolView = (
     pool: ReturnType<NonNullable<Ledger['nodePools']>['listPools']>[number],
-    contract: 1 | 2,
     allMachines: readonly MachineRecord[] = options.machines.list(),
   ) => {
     const members = allMachines.filter((m) => m.poolId === pool.id && m.leftAt === undefined);
     const online = members.filter((m) => options.nodes.connected(m.id) && m.drainAt === undefined);
     const busy = online.filter((m) => ledger.roundsOn(m.id).active > 0);
-    const tierDefaults = contract === 1 ? pool.tierDefaults : Object.fromEntries(
-      [...new Set([...Object.keys(pool.tierDefaults), ...Object.keys(pool.tierDefaultsV2)])].flatMap((executor) => {
-        const tiers = tierDictionaryView({ tiers: pool.tierDefaults[executor] ?? {}, tiersV2: pool.tierDefaultsV2[executor] }, contract);
-        return Object.keys(tiers).length > 0 ? [[executor, tiers]] : [];
-      }),
-    );
     return {
       id: pool.id,
       name: pool.name,
@@ -4436,7 +4353,7 @@ export function createHttp(options: HttpOptions) {
       project_ids: pool.projectIds,
       max_nodes: pool.maxNodes,
       trust_local_executors: pool.trustLocalExecutors,
-      tier_defaults: tierDefaults,
+      tier_defaults: pool.tierDefaults,
       token_prefix: pool.tokenPrefix,
       token_expires_at: pool.tokenExpiresAt,
       has_token: pool.hasToken,
@@ -4450,7 +4367,7 @@ export function createHttp(options: HttpOptions) {
     };
   };
 
-  const machineView = (machine: MachineRecord, contract: 1 | 2 = 1) => {
+  const machineView = (machine: MachineRecord) => {
     // What the machine last said was running on it, counted as what it is: the rounds with a
     // process, and the ones it could not read. The rounds it merely holds are neither (§4.3).
     const runs = options.nodes.reportedRuns(machine.id);
@@ -4493,7 +4410,7 @@ export function createHttp(options: HttpOptions) {
       active_runs: rounds.active,
       idle_since: rounds.active > 0 ? null : (lastActivity ?? machine.joinedAt ?? null),
       unfinished_tasks: unfinishedTasks,
-      logins: own.map((executor) => machineLoginView(machine, executor, said.get(executor) ?? null, reported?.at ?? null, contract)),
+      logins: own.map((executor) => machineLoginView(machine, executor, said.get(executor) ?? null, reported?.at ?? null)),
       // Which client it is, and whether it is here now. Nothing here is a secret; the token's
       // hash never leaves the ledger.
       node: {
@@ -4733,7 +4650,7 @@ export function createHttp(options: HttpOptions) {
   // source is the one thing it has to use the token on, and a round whose code is a folder (or
   // nothing) has no fetch at all. That the machine destroys the token before the Worker is
   // started is the client's own promise, so it is only made to a client that says it keeps it
-  // (`capabilities.github_readonly_fetch`, service/nodes.ts): a client from before it — or a
+  // (`capabilities.github_review_fetch`, service/nodes.ts): a client from before it — or a
   // bridged one — is given none, and the round fetches its code the way it did before, rather
   // than being handed a token it would pass on to the Worker.
   function runNeedsGitHubToken(run: RunRow | undefined, stripsAfterFetch: boolean): boolean {
@@ -4747,7 +4664,7 @@ export function createHttp(options: HttpOptions) {
     } catch {
       return false;
     }
-    const readOnly = snapshot.access?.permission === 'read' || snapshot.role?.permission === 'read';
+    const readOnly = task.review_of_json !== null;
     if (readOnly) {
       return stripsAfterFetch && snapshot.source?.kind === 'repo' && strictGitHubRepo(snapshot.source.url) !== null;
     }
@@ -4765,7 +4682,7 @@ export function createHttp(options: HttpOptions) {
   // Whether the client that is talking to us now said it destroys a read-only round's GitHub
   // token before starting the Worker. Nothing is assumed of a client that said nothing.
   const stripsGithubTokenAfterFetch = (machineId: string): boolean =>
-    options.nodes.supportsGithubReadonlyFetch?.(machineId) ?? false;
+    options.nodes.supportsGithubReviewFetch?.(machineId) ?? false;
 
   // Every active project run (excluding isolated knowledge gate/curation tasks) can receive
   // an ephemeral run-scoped Knowledge MCP token for zero-config access to project guardrails
@@ -4782,7 +4699,7 @@ export function createHttp(options: HttpOptions) {
       return null;
     }
     if (snapshot.knowledge_task) return null;
-    const readOnly = snapshot.access?.permission === 'read' || snapshot.role?.permission === 'read';
+    const readOnly = task.review_of_json !== null;
     return {
       projectId: task.project_id,
       executor: snapshot.executor ?? 'worker',
@@ -5036,38 +4953,19 @@ export function createHttp(options: HttpOptions) {
     const machine = options.machines.setNote(id, body.note ?? null, { actor: CONSOLE_ACTOR });
     sendJson(response, 200, { machine: machineView(machine) });
   }
-  async function putRole(request: IncomingMessage, response: ServerResponse, id: string): Promise<void> {
+  async function putTaskDispatch(request: IncomingMessage, response: ServerResponse, taskId: string): Promise<void> {
     const body = await readJson(request);
-    const names: Record<string, keyof RoleInput> = {
-      name: 'name', description: 'description', default_tier: 'defaultTier', permission: 'permission', deliverable: 'deliverable', needs_review: 'needsReview',
-    };
-    const input: RoleInput = {};
-    for (const [key, value] of Object.entries(body)) {
-      const field = Object.hasOwn(names, key) ? names[key] : undefined;
-      if (!field) throw new InputError('职能没有 ' + key + ' 这一项');
-      input[field] = value;
-    }
-    const { role, created } = roles.put(id, input, { actor: CONSOLE_ACTOR });
-    sendJson(response, created ? 201 : 200, { role, created });
-  }
-
-  // The owner picks a Task's role and its tier from the page. `tier` null is the role's
-  // default; a tier is an override, whose reason the owner may leave out (§3.3).
-  async function putTaskRole(request: IncomingMessage, response: ServerResponse, taskId: string): Promise<void> {
-    const body = await readJson(request);
-    for (const key of Object.keys(body)) if (!['role_id', 'tier', 'reason', 'review_policy', 'owner_accept_required', 'expected_revision', 'requeue'].includes(key)) throw new InputError('任务的职能没有 ' + key + ' 这一项');
-    const { role_id, tier, reason } = body as { role_id?: unknown; tier?: unknown; reason?: unknown };
-    if (role_id !== undefined && typeof role_id !== 'string') throw new InputError('职能要是一个职能的标识');
-    if (tier !== undefined && tier !== null && typeof tier !== 'string') throw new InputError('档位要是决策档、执行档之一，或者不指定');
+    for (const key of Object.keys(body)) if (!['tier', 'reason', 'independent_review', 'review_focus', 'owner_accept_required', 'expected_revision', 'requeue'].includes(key)) throw new InputError('未知派发设置 ' + key);
+    const { tier, reason } = body;
+    if (tier !== undefined && !isTierId(tier)) throw new InputError('档位必须为 light 或 standard');
     if (reason !== undefined && reason !== null && typeof reason !== 'string') throw new InputError('理由应为文字');
     const intent = taskCreationIntent(body);
-    if (role_id === undefined && tier === undefined && Object.keys(intent).length === 0) throw new InputError("没有要改的");
+    if (tier === undefined && Object.keys(intent).length === 0) throw new InputError('没有要改的设置');
     const task = ledger.updateTask(taskId, {
-      reviewPolicy: intent.review_policy, ownerAcceptRequired: intent.owner_accept_required,
+      independentReview: intent.independent_review, reviewFocus: intent.review_focus, ownerAcceptRequired: intent.owner_accept_required,
       expectedRevision: typeof body.expected_revision === "number" ? body.expected_revision : undefined,
       requeue: body.requeue === true,
-      ...(role_id === undefined ? {} : { roleId: role_id }),
-      ...(tier === undefined ? {} : { tierOverride: tier === null ? null : { tier: tier as string, reason: (reason as string | null | undefined) ?? null } }),
+      tier, tierReason: reason,
     }, { actor: CONSOLE_ACTOR });
     sendJson(response, 200, { task });
   }
@@ -5159,18 +5057,10 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 202, { restarting: true, waiting_for_turn: waitingFor });
   }
 
-  function tierSettings(includeInternal: boolean | undefined, contract: 1 | 2) {
-    return options.settings.list({ includeInternal }).flatMap((entry) => {
-      if (entry.key.startsWith("dispatch.order.") && isTierId(entry.key.split(".").at(-1)) !== (contract === 2)) return [];
-      return [entry.key === "router.tier" && typeof entry.value === "string"
-        ? { ...entry, value: showTier(entry.value, contract) } : entry];
-    });
-  }
-
-  async function settingsPage(includeInternal = false, contract: 1 | 2 = 1) {
+  async function settingsPage(includeInternal = false) {
     return {
-      ...(contract === 2 ? { tier_contract: contract, dispatch_config_version: ledger.dispatchConfigVersion(null) } : {}),
-      settings: tierSettings(includeInternal, contract),
+      dispatch_config_version: ledger.dispatchConfigVersion(null),
+      settings: options.settings.list({ includeInternal }),
       deployment: await options.deployment(),
       wecom: { secret_set: options.wecomSecret.isSet() },
       router: session.status(),
@@ -5317,7 +5207,7 @@ export function createHttp(options: HttpOptions) {
   }
 
   function listTasks({ request, response, url }: Asked): void {
-    const contract = tierContract(request);
+
     const leadNames = ledger.leadNamesById();
     if (url.searchParams.get('top') !== '1') {
       const all = ledger.listTasks();
@@ -5326,7 +5216,7 @@ export function createHttp(options: HttpOptions) {
       sendJson(response, 200, {
         tasks: ledger.listTaskSummaries().map((task) => {
           const sum = summarize(task.id);
-          return { ...present({ ...task, summary: sum }, { leadNames, handoffs: attentionCtx.handoffs, attentionCtx, contract }), summary: sum };
+          return { ...present({ ...task, summary: sum }, { leadNames, handoffs: attentionCtx.handoffs, attentionCtx }), summary: sum };
         }),
       });
       return;
@@ -5339,8 +5229,8 @@ export function createHttp(options: HttpOptions) {
     const kids = descendants(all, shown);
     const spansByTask = ledger.listRunSpans([...shown.map((t) => t.id), ...kids.map((t) => t.id)]);
     sendJson(response, 200, {
-      tasks: shown.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx, contract }), run_spans: spansByTask.get(task.id) ?? [] })),
-      children: kids.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx, contract }), run_spans: spansByTask.get(task.id) ?? [] })),
+      tasks: shown.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx }), run_spans: spansByTask.get(task.id) ?? [] })),
+      children: kids.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx }), run_spans: spansByTask.get(task.id) ?? [] })),
       ended_counts: endedCountsByProject(works),
     });
   }
@@ -5348,7 +5238,7 @@ export function createHttp(options: HttpOptions) {
   // Ended works, the most recently ended first, a page at a time: by project, optional lead,
   // and by words in the title or the work's id.
   function listEndedWorks({ request, response, url }: Asked): void {
-    const contract = tierContract(request);
+
     const count = (name: string, fallback: number, min: number, max: number): number => {
       const text = url.searchParams.get(name);
       if (text === null) return fallback;
@@ -5379,8 +5269,8 @@ export function createHttp(options: HttpOptions) {
     const last = page.at(-1);
     sendJson(response, 200, {
       total: matched.length,
-      works: page.map((work) => present(work, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx, contract })),
-      children: descendants(all, page).map((child) => present(child, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx, contract })),
+      works: page.map((work) => present(work, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx })),
+      children: descendants(all, page).map((child) => present(child, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx })),
       next: last && rest.length > limit ? `${last.summary.ended_at ?? ''}|${last.id}` : null,
     });
   }
@@ -5685,7 +5575,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'GET', path: '/api/doctor', token: () => shutdownToken, ifShown: true, handle: selfCheck },
     {
       method: 'GET', path: '/api/settings', token: () => shutdownToken, ifShown: true,
-      handle: async ({ request, response, url }: Asked) => sendJson(response, 200, await settingsPage(url.searchParams.get('include_internal') === '1', tierContract(request))),
+      handle: async ({ request, response, url }: Asked) => sendJson(response, 200, await settingsPage(url.searchParams.get('include_internal') === '1')),
     },
     {
       method: 'PUT', path: SETTING, token: () => shutdownToken, ifShown: true,
@@ -5755,7 +5645,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/backup', outside: true, handle: async ({ response }) => sendJson(response, 200, await options.backup.trigger()) },
     {
       method: 'GET', path: '/api/settings', outside: true,
-      handle: async ({ request, response, url }) => sendJson(response, 200, await settingsPage(url.searchParams.get('include_internal') === '1', tierContract(request))),
+      handle: async ({ request, response, url }) => sendJson(response, 200, await settingsPage(url.searchParams.get('include_internal') === '1')),
     },
     {
       method: 'GET', path: '/api/themes', outside: true,
@@ -5855,9 +5745,9 @@ export function createHttp(options: HttpOptions) {
       method: 'GET', path: '/api/machines', outside: true,
       handle: ({ request, response }) => {
         const allMachines = options.machines.list();
-        const contract = tierContract(request);
-        const pools = (ledger.nodePools?.listPools() ?? []).map((pool) => buildPoolView(pool, contract, allMachines));
-        const mappedMachines = allMachines.map((machine) => machineView(machine, contract));
+
+        const pools = (ledger.nodePools?.listPools() ?? []).map((pool) => buildPoolView(pool, allMachines));
+        const mappedMachines = allMachines.map((machine) => machineView(machine));
         sendJson(response, 200, {
           machines: mappedMachines,
           fleet_counts: computeFleetMachineCounts(mappedMachines),
@@ -5874,8 +5764,8 @@ export function createHttp(options: HttpOptions) {
       method: 'GET', path: '/api/pools', outside: true,
       handle: ({ request, response }) => {
         const allMachines = options.machines.list();
-        const contract = tierContract(request);
-        const pools = ledger.nodePools.listPools().map((pool) => buildPoolView(pool, contract, allMachines));
+
+        const pools = ledger.nodePools.listPools().map((pool) => buildPoolView(pool, allMachines));
         sendJson(response, 200, { pools });
       },
     },
@@ -5896,7 +5786,7 @@ export function createHttp(options: HttpOptions) {
         }, { actor: CONSOLE_ACTOR });
         stream.publish('changed', {});
         sendJson(response, 201, {
-          pool: buildPoolView(created.pool, tierContract(request)),
+          pool: buildPoolView(created.pool),
           token: created.token,
         });
       },
@@ -5906,7 +5796,7 @@ export function createHttp(options: HttpOptions) {
       handle: async ({ request, response, params }) => {
         requireSteady('修改算力池');
         const body = await readJson(request);
-        const contract = tierContract(request);
+
         const pool = ledger.nodePools.updatePool(accountId(params[0]!), {
           ...(body.name !== undefined ? { name: body.name as string } : {}),
           ...(body.description !== undefined ? { description: body.description as string | null } : {}),
@@ -5914,10 +5804,10 @@ export function createHttp(options: HttpOptions) {
           ...(body.max_nodes !== undefined ? { max_nodes: body.max_nodes as number | null } : {}),
           ...(body.trust_local_executors !== undefined ? { trust_local_executors: body.trust_local_executors as string[] | null } : {}),
           ...(body.tier_defaults !== undefined ? { tier_defaults: body.tier_defaults as Record<string, Record<string, Tier>> | null } : {}),
-        }, { actor: CONSOLE_ACTOR }, contract);
+        }, { actor: CONSOLE_ACTOR });
         stream.publish('changed', {});
         sendJson(response, 200, {
-          pool: buildPoolView(pool, contract),
+          pool: buildPoolView(pool),
         });
       },
     },
@@ -6072,22 +5962,14 @@ export function createHttp(options: HttpOptions) {
     { method: 'GET', path: `${NODE_SKILLS_PACKAGE_PREFIX}/:slug`, node: true, outside: true, handle: nodeSkillPackage },
     // What the owner does about them from the console.
     { method: 'GET', path: '/api/node/joins', outside: true, handle: listJoins },
-    { method: 'GET', path: '/api/roles', outside: true, handle: ({ request, response, url }) => sendJson(response, 200, { roles: roles.list().map(role => ({ ...role, default_tier: tierContract(request) === 1 ? legacyTierForRole(role.id, role.default_tier) : showTier(role.default_tier, 2) })) }) },
-    { method: 'PUT', path: '/api/roles/:id', outside: true, handle: ({ request, response, params }) => putRole(request, response, accountId(params[0]!)) },
-    {
-      method: 'DELETE', path: '/api/roles/:id', outside: true,
-      handle: ({ response, params }) => { roles.remove(accountId(params[0]!), { actor: CONSOLE_ACTOR }); sendJson(response, 200, { deleted: true }); },
-    },
     { method: 'GET', path: '/api/knowledge', outside: true, handle: ({ response }) => sendJson(response, 200, knowledgePage()) },
     {
       method: 'GET', path: '/api/knowledge/effective', outside: true,
       handle: ({ url, response }) => {
         const projectId = url.searchParams.get('project_id');
-        const roleId = url.searchParams.get('role_id');
         const machineId = url.searchParams.get('machine_id');
         sendJson(response, 200, ledger.effectiveContext(
           projectId === null || projectId === '' ? null : projectId,
-          roleId === null || roleId === '' ? null : roleId,
           knowledgeLimits(options.settings),
           machineId === null || machineId === '' ? null : machineId,
         ));
@@ -6540,8 +6422,8 @@ export function createHttp(options: HttpOptions) {
         return knowledgeStreamMcp(request, response, auth.client, '（机器 ' + node.id + '）', auth.runSession);
       },
     },
-    { method: 'PUT', path: '/api/tasks/:id/role', outside: true, handle: ({ request, response, params }) => putTaskRole(request, response, params[0]!) },
-    { method: 'GET', path: '/api/accounts', outside: true, handle: ({ request, response, url }) => sendJson(response, 200, accountsPage(tierContract(request))) },
+    { method: 'PUT', path: '/api/tasks/:id/dispatch', outside: true, handle: ({ request, response, params }) => putTaskDispatch(request, response, params[0]!) },
+    { method: 'GET', path: '/api/accounts', outside: true, handle: ({ request, response, url }) => sendJson(response, 200, accountsPage()) },
     { method: 'GET', path: '/api/usage', outside: true, handle: ({ response, url }) => sendJson(response, 200, ledger.usageReport(usageQuery(url))) },
     { method: 'GET', path: '/api/usage/performance', outside: true, handle: ({ response, url }) => usagePerformance(response, url) },
     { method: 'GET', path: '/api/usage/competence', outside: true, handle: ({ response, url }) => {
@@ -6566,7 +6448,7 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, view ?? { local: null, peers: [] });
       },
     },
-    { method: 'GET', path: '/api/projects', outside: true, handle: async ({ request, response, url }) => sendJson(response, 200, { projects: await Promise.all(ledger.listProjects().map((project) => shownProject(project, tierContract(request)))) }) },
+    { method: 'GET', path: '/api/projects', outside: true, handle: async ({ request, response, url }) => sendJson(response, 200, { projects: await Promise.all(ledger.listProjects().map((project) => shownProject(project))) }) },
     { method: 'POST', path: '/api/projects', outside: true, handle: ({ request, response }) => createProject(request, response) },
     { method: 'POST', path: '/api/projects/reorder', outside: true, handle: ({ request, response }) => reorderProjects(request, response) },
     { method: 'POST', path: '/api/projects/categories/rename', outside: true, handle: ({ request, response }) => renameProjectCategory(request, response) },
@@ -6577,7 +6459,7 @@ export function createHttp(options: HttpOptions) {
       },
     },
     { method: 'GET', path: '/api/projects/:id/conversation', outside: true, handle: ({ response, params, url }) => sendJson(response, 200, conversationOf(params[0]!, url.searchParams.get('segment'), url.searchParams.get('lead'))) },
-    { method: 'GET', path: '/api/projects/:id/leads', outside: true, handle: ({ request, response, params, url }) => listProjectLeads(response, params[0]!, url.searchParams.get('include_retired') === '1', tierContract(request)) },
+    { method: 'GET', path: '/api/projects/:id/leads', outside: true, handle: ({ request, response, params, url }) => listProjectLeads(response, params[0]!, url.searchParams.get('include_retired') === '1') },
     { method: 'POST', path: '/api/projects/:id/leads', outside: true, handle: ({ request, response, params }) => createProjectLead(request, response, params[0]!) },
     { method: 'PUT', path: '/api/projects/:id/leads/:leadId', outside: true, handle: ({ request, response, params }) => updateProjectLead(request, response, params[0]!, params[1]!) },
     { method: 'POST', path: '/api/projects/:id/leads/:leadId/activate', outside: true, handle: ({ response, params }) => activateProjectLead(response, params[0]!, params[1]!) },
@@ -6891,7 +6773,7 @@ export function createHttp(options: HttpOptions) {
       const feedback = ledger.addTaskFeedback(params[0]!, await readJson(request), { actor: CONSOLE_ACTOR });
       sendJson(response, 201, { feedback });
     } },
-    { method: 'GET', path: '/api/tasks/:id', outside: true, handle: ({ request, response, params, url }) => sendJson(response, 200, taskPage(params[0]!, tierContract(request))) },
+    { method: 'GET', path: '/api/tasks/:id', outside: true, handle: ({ request, response, params, url }) => sendJson(response, 200, taskPage(params[0]!)) },
     { method: 'POST', path: '/api/tasks/:id/thread', outside: true, handle: ({ request, response, params }) => updateTaskThread(request, response, params[0]!) },
     {
       method: 'POST', path: '/api/tasks/:id/:action(resume|abandon|accept|rework|continue|interrupt|inputs|review|hold|integrate)', outside: true,
@@ -6934,7 +6816,7 @@ export function createHttp(options: HttpOptions) {
       sendJson(response, 200, await options.replay.run(await readJson(request)));
     } },
     { method: 'GET', path: '/api/messages/:id/trajectory', outside: true, handle: routerTurn },
-    { method: 'GET', path: '/api/messages/:id/changes', outside: true, handle: ({ request, response, params }) => sendJson(response, 200, changesOf(params[0]!, tierContract(request))) },
+    { method: 'GET', path: '/api/messages/:id/changes', outside: true, handle: ({ request, response, params }) => sendJson(response, 200, changesOf(params[0]!)) },
     { method: 'POST', path: '/api/approvals/:id/answer', outside: true, handle: ({ request, response, params }) => answer(request, response, params[0]!) },
     { method: 'POST', path: '/api/approvals/:id/override', outside: true, handle: ({ request, response, params }) => overrideApproval(request, response, params[0]!) },
     { method: 'POST', path: '/api/approvals/:id/review', outside: true, handle: ({ response, params }) => reviewApproval(response, params[0]!) },
@@ -7069,7 +6951,6 @@ export function createHttp(options: HttpOptions) {
       public_url: options.publicUrl?.() || null,
       clients: ledger.listClients(),
       projects: ledger.listProjects().map(({ id, name }) => ({ id, name })),
-      roles: ledger.listRoles().map(({ id, name }) => ({ id, name })),
       executors: options.accounts.executors,
       // Where the old skill files were kept by default: what an import reads unless told otherwise.
       skill_folder: options.skillFolder,

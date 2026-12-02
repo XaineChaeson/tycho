@@ -35,7 +35,7 @@ import { codexTier, content, DONE, fixture, LOGIN, RUN_LIMIT_MS, USER, type Fixt
 
 const json = async (response: Response): Promise<any> => response.json();
 const sha = (body: Buffer): string => createHash('sha256').update(body).digest('hex');
-const CODEX: Account = { id: 't2', name: 't2', executor: 'codex', tiers: { decide: content('model=x'), execute: content('model=y') } };
+const CODEX: Account = { id: 't2', name: 't2', executor: 'codex', tiers: { light: content('model=x'), standard: content('model=y') } };
 const PASS = { status: 'done', summary: '审过', verdict: { result: 'pass', summary: '没问题' } };
 const PACKAGE = 'tycho-1.2.0.tar.gz';
 
@@ -66,7 +66,10 @@ async function stage(t: TestContext) {
   });
   const { f } = app;
   f.ledger.putAccount(CODEX, USER, 'ref-t2');
-  const { task, run } = f.runningRun();
+  const task = f.newTask({ independentReview: true });
+  f.ledger.queueTask(task.id, USER);
+  const run = f.ledger.createRun(task.id, f.login, USER);
+  f.ledger.markRunRunning(run.id);
   f.ledger.settleRun(run.id, 0, DONE);
   assert.equal(f.task(task.id).state, 'ready');
 
@@ -93,10 +96,10 @@ async function stage(t: TestContext) {
   // A pass of the product the Task holds now, by a reviewer that did not write it.
   const passed = async (): Promise<string> => {
     const registered = await app.accept.register(task.id);
-    const review = f.ledger.createTask({ projectId: f.projectId, title: '审', goal: '审', acceptance: '结论', roleId: 'review', reviewOf: { taskId: task.id, ...registered } }, { actor: 'router' });
+    const review = f.ledger.createTask({ projectId: f.projectId, title: '审', goal: '审', acceptance: '结论', reviewOf: { taskId: task.id, ...registered } }, { actor: 'router' });
     f.ledger.queueTask(review.id, USER);
     const round = f.ledger.createRun(review.id, {
-      login: f.ledger.getAccount('t2')!, machine: f.ledger.getMachine('h1')!, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', executor: 'codex', tier: 'execute', tier_value: codexTier('/d') }, expectedRevision: 1,
+      login: f.ledger.getAccount('t2')!, machine: f.ledger.getMachine('h1')!, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', executor: 'codex', tier: 'standard', tier_value: codexTier('/d') }, expectedRevision: 1,
     }, USER);
     f.ledger.markRunRunning(round.id);
     f.ledger.settleRun(round.id, 0, PASS as never, { codeCheck: { result: 'same' } });

@@ -63,19 +63,16 @@ const BOTH = (login: 'logged-in' | 'logged-out'): Record<string, CommandAnswer> 
   'codex login status': recorded(CODEX, login),
 });
 
-// The version and login questions alone: the read-only probe each adapter declares beside
-// them is guarded in node-readonly-probe.test.ts, the models question in node-models.test.ts,
-// the configuration questions in executor-config.test.ts, the token question in
-// node-credential-probe.test.ts, and the quota question in node-quota.test.ts.
+// Limit these probes to version and login.
 const TWO = questionsFrom({
-  claude: { ...claudeAdapter, readOnly: undefined, listModels: undefined, credentialCheck: undefined, config: undefined, machineQuota: undefined },
-  codex: { ...codexAdapter, readOnly: undefined, listModels: undefined, credentialCheck: undefined, config: undefined, machineQuota: undefined, identityTalk: undefined },
+  claude: { ...claudeAdapter, listModels: undefined, credentialCheck: undefined, config: undefined, machineQuota: undefined },
+  codex: { ...codexAdapter, listModels: undefined, credentialCheck: undefined, config: undefined, machineQuota: undefined, identityTalk: undefined },
 });
 
 test('要问的是哪几条命令：适配器声明什么就问什么，程序里带的执行器一个不少', () => {
   assert.deepEqual(TWO, [
-    { executor: 'claude', command: 'claude', version: ['--version'], login: ['auth', 'status'], loginIdentity: claudeAdapter.loginIdentity, readOnly: { layer: 'contract' } },
-    { executor: 'codex', command: 'codex', version: ['--version'], login: ['login', 'status'], readOnly: { layer: 'contract' } },
+    { executor: 'claude', command: 'claude', version: ['--version'], login: ['auth', 'status'], loginIdentity: claudeAdapter.loginIdentity },
+    { executor: 'codex', command: 'codex', version: ['--version'], login: ['login', 'status'] },
   ], '问的就是实录里那两条命令：版本是 <命令> --version，登录是 <命令> auth status / login status');
   // A question with no declaration is no question: an adapter that says nothing about its own
   // command is not guessed at.
@@ -88,8 +85,8 @@ test('实录：已登录的两份都按退出码答，版本读的是它自己�
   const report = await probeExecutors({ questions: TWO, run, now: () => AT });
   assert.equal(report.at, '2026-11-06T10:00:00.000Z', '报告带着这台机器读到的时刻');
   assert.deepEqual(report.executors, [
-    { executor: 'claude', installed: true, version: '2.1.303 (Claude Code)', logged_in: true, read_only: { available: true, layer: 'contract', checks_code: true }, identity: { organizationId: null, accountLabel: null, planLabel: 'Max' } },
-    { executor: 'codex', installed: true, version: 'codex-cli 0.162.0', logged_in: true, read_only: { available: true, layer: 'contract', checks_code: true } },
+    { executor: 'claude', installed: true, version: '2.1.303 (Claude Code)', logged_in: true, identity: { organizationId: null, accountLabel: null, planLabel: 'Max' } },
+    { executor: 'codex', installed: true, version: 'codex-cli 0.162.0', logged_in: true },
   ]);
   // The two executors are asked side by side, so what is fixed is the set of questions, not
   // their order.
@@ -185,7 +182,6 @@ test('登录命令跑不起来：版本还在，登录如实说说不清', async
   const [claude] = (await probeExecutors({ questions: TWO.slice(0, 1), run })).executors;
   assert.deepEqual(claude, {
     executor: 'claude', installed: true, version: '2.1.303 (Claude Code)', logged_in: null,
-    read_only: { available: true, layer: 'contract', checks_code: true },
     error: 'claude auth status 超过 6000 毫秒没有回答',
   });
 });

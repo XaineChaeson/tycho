@@ -26,7 +26,7 @@ Tycho orchestrates the CLI agents you already use and pay for — **Claude Code*
 - **Bring your own CLIs & subscriptions** — Drives native `claude`, `codex`, `agy`, and `dsh` directly with their real tools, MCP servers, Git credentials, and subscriptions intact. Zero reimplemented agent loop.
 - **One durable SQLite ledger** — Zero backend runtime dependencies (Node 24 + `node:sqlite`). Intent is persisted before execution, one active Run per task is enforced by unique index, and restarts reconcile reality instead of guessing.
 - **Multi-machine fleet without inbound SSH** — Worker machines join outbound via `tycho node join` over HTTP/HTTPS. Works across Localhost, a 24×7 Public Cloud VPS, Tailscale, or NAT-traversal reverse tunnels (including SSH-over-WebSocket `:443`).
-- **Unified accounts pool & remaining-quota failover** — Group centralized managed accounts and per-machine local logins across fixed `operate` / `execute` / `decide` tiers with unified remaining-percentage 5h/7d telemetry, route-aware `P1 → P2` cooldown failover, project-level overrides, drop-in local quota plugins, and idle-safe fleet CLI upgrades.
+- **Unified accounts pool & remaining-quota failover** — Group centralized managed accounts and per-machine local logins across the `light` and `standard` compute tiers with unified remaining-percentage 5h/7d telemetry, route-aware `P1 → P2` cooldown failover, project-level overrides, drop-in local quota plugins, and idle-safe fleet CLI upgrades.
 - **Pluggable IMs & event triggers** — Chat from built-in WeCom (WebSocket), Personal WeChat (QR), Feishu bridge, or any custom IM via signed `tycho-v1` + thread readback; automate routers with IANA-TZ Cron, transactional ledger events (`ready` / `accepted` / `merged` / `released`), and signed webhooks.
 - **4-layer knowledge, GitHub Domain LLM Wiki & collaboration** — Keep personal dotfiles cleanly external (`L0`), govern short ledger rules + native SQLite FTS5 + cross-machine `SKILL.md` mirroring (`L1`), host-sync private GitHub Domain Wikis with directory-prefix visibility, zero-token 6h Host patrol, human-locked CAS protection, and zero-config per-run & Streamable HTTP Knowledge MCP (`L2`), and pin cross-project read-only refs & producer→consumer task contracts (`L3`).
 - **Lightweight multi-platform clients** — Organize projects by category & pinning in the Web Console, a **3.6 MB Tauri Desktop app** (Win / macOS / Linux), or **iOS / Android full-screen PWA**.
@@ -91,7 +91,7 @@ tycho node service install
 </p>
 
 <details>
-<summary>Accounts pool, 3 tiers &amp; drop-in local quota probe plugins</summary>
+<summary>Accounts pool, compute tiers &amp; drop-in local quota probe plugins</summary>
 
 <br />
 

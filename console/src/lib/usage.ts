@@ -6,14 +6,13 @@ import { getActiveLocale, t } from '@shared/i18n.ts';
 import { tierDisplayLabel } from '@shared/labels.ts';
 import { USAGE_SOURCE_TEXT, type UnitCell, type UsageCell, type UsageFigures, type UsageNames, type UsageReport } from '@shared/usage.ts';
 
-export type Dimension = 'project' | 'account' | 'model' | 'role' | 'tier' | 'login';
+export type Dimension = 'project' | 'account' | 'model' | 'tier' | 'login';
 export type Metric = 'tokens' | 'cost';
 
 export const DIMENSIONS: readonly { value: Dimension; label: string }[] = [
   { value: 'project', get label() { return t('acct.usage.dim.project'); } },
   { value: 'account', get label() { return t('acct.usage.dim.account'); } },
   { value: 'model', get label() { return t('acct.usage.dim.model'); } },
-  { value: 'role', get label() { return t('acct.usage.dim.role'); } },
   { value: 'tier', get label() { return t('acct.usage.dim.tier'); } },
   { value: 'login', get label() { return t('acct.usage.dim.login'); } },
 ];
@@ -55,7 +54,7 @@ function add(into: UsageFigures, more: UsageFigures): UsageFigures {
 // The key a cell is filed under for a dimension. What belongs to no project or role of its
 // own (a Router turn, a quota read) has a key of its own, so it is never mixed into another;
 // a use whose project was deleted is its own class, not a use of no project.
-type Cell = Pick<UnitCell, 'source' | 'project_id' | 'project_dropped' | 'role_id' | 'tier' | 'login_id' | 'executor'> & { model?: string | null; model_basis?: UsageCell['model_basis'] };
+type Cell = Pick<UnitCell, 'source' | 'project_id' | 'project_dropped' | 'tier' | 'login_id' | 'executor'> & { model?: string | null; model_basis?: UsageCell['model_basis'] };
 
 const EXECUTOR_ACCOUNT_NAMES: Record<string, string> = {
   gemini: 'Gemini',
@@ -84,8 +83,6 @@ export function keyOf(cell: Cell, dimension: Dimension, names?: UsageNames, alia
       return cell.source === 'quota' ? '@quota' : cell.project_dropped ? '@deleted' : cell.project_id ?? '@none';
     case 'account':
       return accountKeyOf(cell, names, aliasToPrimary);
-    case 'role':
-      return cell.source === 'run' ? cell.role_id ?? '@none' : `@${cell.source}`;
     case 'tier':
       return cell.source === 'run' ? cell.tier ?? '@none' : `@${cell.source}`;
     case 'login':
@@ -111,8 +108,6 @@ export function labelOf(key: string, dimension: Dimension, names: UsageNames): s
       }
       return names.logins[key] ?? t('acct.usage.deletedAccount');
     }
-    case 'role':
-      return key === '@none' ? t('acct.usage.noRole') : names.roles[key] ?? key;
     case 'tier':
       return key === '@none' ? t('acct.usage.noTier') : tierDisplayLabel(key);
     case 'login':

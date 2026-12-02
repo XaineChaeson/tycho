@@ -25,7 +25,7 @@ import { NODE_CHUNK_BYTES } from '../shared/node-protocol.ts';
 import type { NodeArtifact, NodeExecutorReport, NodeFileHash, NodeRange, NodeSourceHead, NodeStartResult, NodeState, NodeStopResult } from '../shared/node-protocol.ts';
 import type { Nodes } from '../service/nodes.ts';
 import { NodeAway, NodeCommandTimeout, NodeRefused } from '../service/nodes.ts';
-import type { CodeCheck, FolderChange } from '../shared/roles.ts';
+import type { CodeCheck, FolderChange } from '../shared/historical-run.ts';
 
 // What the Runner says, in the words the machine's client reads.
 const place = (runDir: string): string => runDir.replace(/^\.tycho\//, '');

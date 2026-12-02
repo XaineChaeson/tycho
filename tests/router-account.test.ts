@@ -34,7 +34,7 @@ const options = { timeout: 90_000 };
 const json = async (response: Response): Promise<any> => response.json();
 const TOKEN = 'oauth-token-of-the-router-account';
 // The tier the Router is bound to in these tests: one of the two names the system uses.
-const TIER = 'decide';
+const TIER = 'light';
 // The name the version 10 migration gives the Router's own tier file. It is not one this
 // program uses, and the step to version 15 leaves it standing: the Router stops and says
 // which two names to pick from (docs/design/roles-and-tiers.md §8).
@@ -134,10 +134,10 @@ test('the account an upgrade makes gives way to a name already taken, and carrie
   const dir = mkdtempSync(join(tmpdir(), 'tycho-router-v9-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, 'router-home');
-  const taken: Account = { id: 'router', name: 'router', executor: 'codex', tiers: { execute: codexTier('execute') } };
+  const taken: Account = { id: 'router', name: 'router', executor: 'codex', tiers: { standard: codexTier('standard') } };
   const { ledger } = upgraded(t, { 'router.configDir': home, 'router.tierFile': '' }, [taken]);
   assert.deepEqual(ledger.getTunables(), { 'router.account': 'router@2' }, '名字被占了就加 @2');
-  assert.deepEqual({ ...ledger.getAccount('router')!.tiers }, { execute: codexTier('execute') }, '原来那个账号不动');
+  assert.deepEqual({ ...ledger.getAccount('router')!.tiers }, { standard: codexTier('standard') }, '原来那个账号不动');
   assert.deepEqual(
     [ledger.getAccount('router@2')!.configDir, { ...ledger.getAccount('router@2')!.tiers }],
     [home, {}],
@@ -285,7 +285,7 @@ test('a tier the CLI would drop without a word stops the Router before it opens 
     settings: { 'router.account': 'router', 'router.tier': TIER },
   });
   assert.equal(routerStarts(), 0, '不拿一条消息去试一个 CLI 会丢掉的档位');
-  assert.match(service.session.status().error!, /负责人的档位 decide 用不了：应为一份 settings 对象/);
+  assert.match(service.session.status().error!, /负责人的档位 light 用不了：应为一份 settings 对象/);
   assert.match(service.session.status().error!, /设置 › 负责人/, '理由说去哪里改');
   assert.equal(service.ledger.currentContext(service.ledger.listProjects()[0]?.id ?? ''), undefined, '没有会话被开出来');
   const c = await client(service);
@@ -349,7 +349,7 @@ test('a Router tier on a name the system no longer uses stops the Router and say
     logins: {
       router: {
         ...account,
-        tiers: { cheap: claudeTier('/tiers/cheap.json'), execute: claudeTier('/tiers/execute.json') },
+        tiers: { standard: claudeTier('/tiers/execute.json') },
       },
     },
     credentials: { router: TOKEN },

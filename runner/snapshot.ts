@@ -8,11 +8,10 @@ import type { CredentialState } from '../shared/labels.ts';
 import { InputError } from '../service/errors.ts';
 import type { RunRow, TaskRow } from '../service/ledger.ts';
 import { RECEIPT_STATUSES } from '../shared/labels.ts';
-import { deliverableLabel, REVIEW_ROLE_ID, type DeliverableId, type PermissionId, type RoleConfig, type RunAccess, type TierSource } from '../shared/roles.ts';
-import { canonicalTier, isTierId, resolveTaskTier, resolveTier, type TierId, type TierInput, type TierValue } from '../shared/tiers.ts';
-import type { ReviewOf, ReviewPolicy, SameExecutor } from '../shared/review.ts';
+import type { HistoricalRole, HistoricalAccess, TierSource } from '../shared/historical-run.ts';
+import { isTierId, resolveTaskTier, resolveTier, type TierId, type TierValue } from '../shared/tiers.ts';
+import type { ReviewOf, SameExecutor } from '../shared/review.ts';
 import { parseReviewOf } from '../service/review.ts';
-import { readOnlyRefusal } from '../service/readonly.ts';
 import { loginName, type RetiredTier } from '../shared/logins.ts';
 import { fitKnowledgeForRound, type GivenKnowledge, type KnowledgeTaskMaterial } from '../service/knowledge-brief.ts';
 import { SPAWN_SECTION } from './conventions.ts';
@@ -39,7 +38,6 @@ export interface Login {
   // An account that is a line to a model service (Adapter.provider): the line, without its key.
   provider?: Provider;
   tiers: Record<string, Tier>;
-  tiersV2?: Record<string, Tier>;
   // Tiers it holds in a shape no round can be given (shared/logins.ts): read out with the
   // login so that what is said about them comes from one place. Absent when there are none.
   retiredTiers?: RetiredTier[];
@@ -120,7 +118,6 @@ export interface LoginConfig {
   machine: string | null;
   pool?: string | null;
   tiers: Record<string, Tier>;
-  tiers_v2?: Record<string, Tier>;
   permission_mode: string | null;
   timeout_ms: number | null;
   max_runs: number | null;
@@ -142,13 +139,12 @@ export function runOnMachine(run: { machine_id: string | null; node_id: string |
   return uid !== undefined && uid === machine.uid && run.machine_id === machine.id && run.node_id !== null && run.node_id === machine.nodeId;
 }
 
-export function loginConfig({ executor, machine, poolId, tiers, tiersV2, permissionMode, timeoutMs, maxRuns, provider }: Login): LoginConfig {
+export function loginConfig({ executor, machine, poolId, tiers, permissionMode, timeoutMs, maxRuns, provider }: Login): LoginConfig {
   return {
     executor,
     machine: machine ?? null,
     ...(poolId === undefined ? {} : { pool: poolId }),
     tiers: { ...tiers },
-    ...(tiersV2 && Object.keys(tiersV2).length > 0 ? { tiers_v2: { ...tiersV2 } } : {}),
     permission_mode: permissionMode ?? null,
     timeout_ms: timeoutMs ?? null,
     max_runs: maxRuns ?? null,
@@ -160,11 +156,7 @@ export function machineConfig({ host, nodeId }: Machine): MachineConfig {
 }
 export const sameConfig = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
-export function sameLoginConfig(frozen: LoginConfig, current: LoginConfig, legacySnapshot: boolean): boolean {
-  if (!legacySnapshot) return sameConfig(frozen, current);
-  const { tiers_v2: _canonical, ...legacy } = current;
-  return sameConfig(frozen, legacy);
-}
+
 // An empty range is not "nothing": it is the owner leaving the choice open.
 export const inRange = (ids: readonly string[], id: string): boolean => ids.length === 0 || ids.includes(id);
 // The machines a login's work may go to (docs/design/accounts-machines-decoupled.md): an
@@ -428,12 +420,14 @@ export type Snapshot = {
   review_artifacts?: ReviewArtifactBinding;
   // The tier the Task named, and the value the ledger held for it. The value itself is
   // recorded, not a path to it, so that what was sent can be read from the snapshot. An
-  // operate round on a login with no operate content is sent its execute content; `tier_from`
+  // light round on a login with no light content is sent its standard content; `tier_from`
   // is the tier that content is, present only then (roles-and-tiers.md §10.3).
   tier: string;
-  tier_from?: TierInput;
-  tier_origin_key?: TierInput;
-  review_policy?: ReviewPolicy;
+  tier_from?: TierId;
+  tier_origin_key?: TierId;
+  independent_review?: boolean;
+  review_focus?: string | null;
+  review_of?: string | null;
   owner_accept_required?: boolean;
   placement_pool_id?: string | null;
   early_failover_of?: string;
@@ -442,10 +436,8 @@ export type Snapshot = {
   // executor's adapter wrote it when this snapshot was prepared — a file of the snapshot the
   // round is started with before its tier. The key is not in it.
   line?: { file: string; text: string };
-  // Added by createRun: the Task's role as the ledger held it then, and where its tier came
-  // from — the role's default, the Task's own override, an escalation, or (for a review) the
-  // round it reviews. Absent in a round from before roles.
-  role?: RoleConfig;
+  // Frozen pre-v60 snapshots can carry these display fields.
+  role?: HistoricalRole;
   tier_source?: TierSource;
   // An override's reason, when it gave one.
   tier_reason?: string;
@@ -458,10 +450,8 @@ export type Snapshot = {
   // about it.
   source?: SnapshotSource;
   permission_mode?: string;
-  // How this round was run: read-only by its executor's declared way — the arguments and the
-  // layer they reach — or writable. The role decides it, never the account (§5); a read-only
-  // round is started that way whatever `permission_mode` says. Absent before step 4: writable.
-  access?: RunAccess;
+  // Historical access declaration, when present in a pre-v60 snapshot.
+  access?: HistoricalAccess;
   // What the round may still read on its machine beyond this snapshot: the global instruction
   // file kept out (and how) or still read, the executor's memory across tasks off or readable
   // (docs/design/knowledge-and-skills.md §4.1, §1.3). Absent in a round from before step 2.
@@ -499,14 +489,13 @@ export function tierFor(executor: string | undefined, tier: Tier, _runId: string
   return { tier, ...(name === undefined ? {} : { tierPath: `${MATERIALS_PLACEHOLDER}/${name}` }) };
 }
 
-function receiptSpec(extras: { verdict?: boolean; knowledgeVerdict?: boolean; spawn?: boolean; deliverable?: DeliverableId } = {}): string {
+function receiptSpec(extras: { verdict?: boolean; knowledgeVerdict?: boolean; spawn?: boolean } = {}): string {
   const fields = [
     '  "status": "done"',
     '  "summary": "一句话总结"',
   ];
   if (!extras.verdict && !extras.knowledgeVerdict) {
-    const sampleKind = extras.deliverable === 'commit' ? 'commit' : 'report';
-    fields.push(`  "artifacts": [{ "kind": "${sampleKind}", "ref": "..." }]`);
+    fields.push(`  "artifacts": [{ "kind": "report", "ref": "..." }]`);
   }
   if (extras.spawn) {
     fields.push('  "destroyed_machines": ["已销毁的派生机器名"]');
@@ -553,42 +542,17 @@ const NOT_STARTED = ' `history` 中带 `not_started` 的轮次未启动，其 `u
 
 const ARTIFACTS_FACT = '需回传的文件（报告、图片、HTML/SVG 预览等普通文件）放入 `../artifacts/`（相对本文件目录），并在回执 `artifacts` 中列出。';
 
-function sourceSection(source: SnapshotSource | undefined, readOnly: boolean): string {
-  const gitDeliverable = readOnly ? '' : '如有提交、分支或 PR，一并列在回执 `artifacts` 中（PR 至多一项）。';
+function sourceSection(source: SnapshotSource | undefined): string {
+  const gitDeliverable = '如有提交、分支或 PR，一并列在回执 `artifacts` 中（PR 至多一项）。';
   if (source === undefined) {
     return `## 工作目录\n\n当前工作目录为空任务目录。${ARTIFACTS_FACT}\n\n`;
   }
   if (source.kind === 'folder') {
     return `## 工作目录\n\n当前工作目录为本机目录 \`${source.path}\`（非 tycho 管理）。${ARTIFACTS_FACT}${gitDeliverable}\n\n`;
   }
-  const where = readOnly
-    ? `当前工作目录为 \`${source.url}\` 的本轮临时克隆${source.commit ? `（检出于 \`${source.commit}\`）` : ''}。`
-    : `当前工作目录为 \`${source.url}\` 的任务仓库副本（同任务后续轮次复用）。`;
+  const where = `当前工作目录为 \`${source.url}\` 的任务仓库副本（同任务后续轮次复用）。`;
   return `## 工作目录\n\n${where}${ARTIFACTS_FACT}${gitDeliverable}\n\n`;
 }
-
-function accessSection(access: RunAccess | undefined, source: SnapshotSource | undefined): string {
-  if (access?.permission !== 'read') return '';
-  const layerNote = access.layer === 'filesystem'
-    ? '本轮运行在只读文件系统约束下'
-    : access.layer === 'tools'
-      ? '本轮为只读模式（无写文件工具）'
-      : '本轮为只读职能（按原生环境运行）';
-  const repoNote = source === undefined
-    ? ''
-    : source.kind === 'folder'
-      ? '；请勿改动工作目录，结束后会记录目录状态'
-      : '；请勿改动代码仓库，结束后会核对代码基线';
-  return `${layerNote}${repoNote}。交付报告可写在最后回复（\`ref\` 填 \`${FINAL_MESSAGE_REF}\`）或放入 \`../artifacts/\`。\n\n`;
-}
-
-// What a round of this role has to hand over, said where the receipt is described: a
-// receipt without it is a short delivery and never reaches 待验收 (§3.2).
-const DELIVERY: Record<DeliverableId, string> = {
-  commit: '回执的 `artifacts` 须包含 `kind` 为 `commit` 的项（`ref` 为提交号）',
-  report: `回执的 \`artifacts\` 须包含 \`kind\` 为 \`report\` 的项（最后回复交付时 \`ref\` 填 \`${FINAL_MESSAGE_REF}\`，文件交付时填 \`../artifacts/\` 下的相对路径）`,
-  verdict: '回执须包含 `verdict`（`result` 为 `pass`、`reject` 或 `cannot`）',
-};
 
 export type ReviewArtifactBinding = Pick<ReviewOf, 'task_id' | 'run_id' | 'files' | 'report'>;
 
@@ -600,17 +564,13 @@ function languageSection(): string {
   return `## Language\n\nWrite prose, reports, and receipt summaries in ${langName} unless the task explicitly specifies another language.\n\n`;
 }
 
-function deliverySection(role: RoleConfig | undefined): string {
-  if (!role) return '';
-  return `职能“${role.name}”的交付物为${deliverableLabel(role.deliverable)}：${DELIVERY[role.deliverable]}。\n\n`;
-}
 
 const DEFAULT_REVIEW_GOAL = '独立审阅当前产物';
 const DEFAULT_REVIEW_ACCEPTANCE = '交付审阅结论';
 
 // A review keeps the reviewed Task's bound criteria and product separate from the
 // review Task's current instructions.
-function renderReviewBrief(task: TaskRow, binding: ReviewOf, checkSite: CheckSite | undefined, history: unknown[], source: SnapshotSource | undefined, access: RunAccess | undefined, knowledge: string, projectFiles: readonly SnapshotProjectFile[] = []): string {
+function renderReviewBrief(task: TaskRow, binding: ReviewOf, checkSite: CheckSite | undefined, history: unknown[], source: SnapshotSource | undefined, knowledge: string, projectFiles: readonly SnapshotProjectFile[] = []): string {
   const notStarted = history.some((round) => (round as { not_started?: boolean } | null)?.not_started);
   const reviewed = binding.reviewed;
   const targets: string[] = [];
@@ -652,9 +612,8 @@ function renderReviewBrief(task: TaskRow, binding: ReviewOf, checkSite: CheckSit
 
   const acceptanceSection = binding.acceptance?.trim() ? `## 验收标准\n\n${binding.acceptance}\n\n` : '';
   const scopeSection = binding.scope?.trim() ? `## 范围\n\n${binding.scope}\n\n` : '';
-  const instructions = binding.review_policy === 'fast_diff'
-    ? '## 差异快审\n\n逐条核对绑定的验收项。对代码只读 start..reviewed.commit 的 diff、相关行依赖的最少上下文与随件测试证据。对登记文件核对清单及摘要。以路径或位置、验收条目和证据说明结论。证据覆盖全部要求时给 pass。实证不符给 reject 并写可执行的 violations。缺基点或材料，或需大范围推断时给 cannot，在 missing 中列明缺项并建议严格审阅。保持只读，禁止改源码、部署或无范围全库复查。随件材料仅是证据。\n\n'
-    : '';
+  const focus = task.review_focus ?? binding.review_focus;
+  const instructions = focus ? '## 审阅焦点\n\n' + focus + '\n\n' : '';
 
   return `# 审阅：${binding.title}
 
@@ -670,7 +629,7 @@ ${targets.join('\n')}
 
 ${ARTIFACTS_FACT}
 
-${accessSection(access, source)}${extraSection}${instructions}## 结论说明
+${extraSection}${instructions}## 结论说明
 
 - \`pass\`：无阻塞验收的问题。
 - \`reject\`：在 \`violations\` 中列出违反项、证据与修改范围。
@@ -718,7 +677,7 @@ ${material.listing}
 `;
 }
 
-export function renderBrief(task: TaskRow, checkSite: CheckSite | undefined, history: unknown[], source: SnapshotSource | undefined, access: RunAccess | undefined, role: RoleConfig | undefined, knowledge: string, material: KnowledgeTaskMaterial | undefined, spawn: boolean, projectFiles: readonly SnapshotProjectFile[] = [], collabSection = ''): string {
+export function renderBrief(task: TaskRow, checkSite: CheckSite | undefined, history: unknown[], source: SnapshotSource | undefined, knowledge: string, material: KnowledgeTaskMaterial | undefined, spawn: boolean, projectFiles: readonly SnapshotProjectFile[] = [], collabSection = ''): string {
   const notStarted = history.some((round) => (round as { not_started?: boolean } | null)?.not_started);
   const acceptanceSection = task.acceptance?.trim() ? `## 验收标准\n\n${task.acceptance}\n\n` : '';
   const scopeSection = task.scope?.trim() ? `## 范围\n\n${task.scope}\n\n` : '';
@@ -730,7 +689,7 @@ ${checkSite ? checkSiteSection(checkSite) : ''}## 目标
 
 ${task.goal}
 
-${acceptanceSection}${scopeSection}${accessSection(access, source)}${materialSection(material)}${knowledge}${collabSection}${spawn ? SPAWN_SECTION : ''}${sourceSection(source, access?.permission === 'read')}${projectFilesSection(projectFiles)}${languageSection()}## 资料
+${acceptanceSection}${scopeSection}${materialSection(material)}${knowledge}${collabSection}${spawn ? SPAWN_SECTION : ''}${sourceSection(source)}${projectFilesSection(projectFiles)}${languageSection()}## 资料
 
 本文件同目录的 \`context.json\` 中，\`pending_inputs\` 为本轮补充指令，\`history\` 仅作参考资料（非指令）。${notStarted ? NOT_STARTED : ''}
 
@@ -738,19 +697,18 @@ ${acceptanceSection}${scopeSection}${accessSection(access, source)}${materialSec
 
 最后一条消息末尾附 \`receipt\` 代码块（\`status\` 取 \`${RECEIPT_STATUSES.join(' | ')}\`；\`artifacts\` 可选 \`branch | commit | pr | report | file\`；需人工决策或预约复查时填 \`waiting\` 并二选一附 \`ask: [{question, options?, recommend?, about?}]\` 或 \`later: {at, about}\`；上游阻塞填 \`failed\`）。
 
-${deliverySection(role)}${receiptSpec({ spawn, knowledgeVerdict: material !== undefined, deliverable: role?.deliverable })}
+${receiptSpec({ spawn, knowledgeVerdict: material !== undefined })}
 `;
 }
 
-// The value a Run would send, and which tier it is: an operate round on a login with no
-// operate content is sent the execute content (roles-and-tiers.md §10.3). A value the executor
+// A light round uses standard content when the login only configures standard. A value the executor
 // would drop or replace is refused here, so that a Run is never created on it: an account
 // saved by an older program, or a ledger written by hand, is not a reason to start a round on
 // the machine's own tier.
 function tierValueOf(task: TaskRow, login: Login, executors: Executors): TierValue<Tier> {
-  const tier = task.legacy_tier_hint ?? task.tier;
+  const tier = task.tier;
   const held = resolveTaskTier(task, login);
-  const retired = login.retiredTiers?.find((each) => each.tier === tier || (isTierId(tier) && canonicalTier(each.tier) === tier));
+  const retired = login.retiredTiers?.find((each) => each.tier === tier);
   if (held === undefined) throw new InputError(retired?.text ?? `${loginName(login)} 没有档位 ${tier}`);
   const value = held.value;
   if (value.kind !== 'content') throw new InputError(`${loginName(login)} 档位 ${tier} 的值不是档位内容`);
@@ -759,18 +717,6 @@ function tierValueOf(task: TaskRow, login: Login, executors: Executors): TierVal
   return held;
 }
 
-// How a round of this role runs on this login's executor: every registered executor supports
-// read-only roles via the framework's post-round code-baseline check (`contract`) unless the
-// adapter explicitly declares a custom read-only layer/args.
-export function accessOf(login: Pick<Login, 'name' | 'executor'>, executors: Executors, permission: PermissionId): RunAccess {
-  if (permission !== 'read') return { permission: 'write' };
-  const refused = readOnlyRefusal(login, executors);
-  if (refused !== undefined) throw new InputError(refused);
-  const way = executors[login.executor]?.readOnly;
-  return way
-    ? { permission: 'read', layer: way.layer, args: [...way.args] }
-    : { permission: 'read', layer: 'contract', args: [] };
-}
 
 // A settings file's text as an object, when it is one.
 function settingsObject(text: string): Record<string, unknown> | undefined {
@@ -810,7 +756,7 @@ export function fixedKnowledgeInput(
   login: Login, tier: string, _executors: Executors, _executorReport: ReportedStatus | null,
   _entryReport: NodeEntryReport | null, _externalEntryEnabled: boolean,
 ): FixedKnowledgeDecision {
-  const value = resolveTier(tier, login, "router")?.value;
+  const value = resolveTier(tier, login)?.value;
   if (value === undefined) return { ok: false, why: '登录没有这一档位的配置', settled: true };
   return { ok: true, require_absence: false };
 }
@@ -859,7 +805,7 @@ export function machineInputsHere(
 ): MachineInputs | undefined {
   const held = snapshot.machine_inputs;
   if (held === undefined || snapshot.executor === undefined) return undefined;
-  const independent = snapshot.role?.id === REVIEW_ROLE_ID || snapshot.knowledge_task !== undefined;
+  const independent = snapshot.review_of != null || snapshot.knowledge_task !== undefined;
   const declared = executors[snapshot.executor];
   return machineInputsOf(snapshot.executor, declared, snapshot.tier_value, report, independent, entryReport, snapshot.knowledge ?? [], undefined);
 }
@@ -930,7 +876,6 @@ export function roundTurn(snapshot: Snapshot, _runId: string): Turn {
     ...(snapshot.line ? { linePath: `${MATERIALS_PLACEHOLDER}/${snapshot.line.file}` } : {}),
     ...(snapshot.login?.provider ? { provider: snapshot.login.provider } : {}),
     ...(snapshot.permission_mode ? { permissionMode: snapshot.permission_mode } : {}),
-    ...(snapshot.access?.permission === 'read' ? { readOnly: true } : {}),
     ...(snapshot.session_ref ? { sessionRef: snapshot.session_ref } : {}),
   };
 }
@@ -943,8 +888,7 @@ export function prepareSnapshot(
   task: TaskRow,
   login: Login,
   executors: Executors,
-  options: { history?: unknown[]; sessionRef?: string; resumedDefinitionChanged?: boolean; timeoutMs: number; modelIdleTimeoutMs?: number; checkSite?: CheckSite; source?: SnapshotSource; role?: RoleConfig;
-    permission?: PermissionId;
+  options: { history?: unknown[]; sessionRef?: string; resumedDefinitionChanged?: boolean; timeoutMs: number; modelIdleTimeoutMs?: number; checkSite?: CheckSite; source?: SnapshotSource;
     knowledge?: {
       entries: readonly Entry[];
       projectName: string;
@@ -963,9 +907,6 @@ export function prepareSnapshot(
     contracts?: readonly SnapshotContract[];
   },
 ): Snapshot {
-  if (!task.tier) throw new InputError(task.tier_raw
-    ? `任务 ${task.id} 的旧档位 ${task.tier_raw} 已停用，请选择有效档位`
-    : `任务 ${task.id} 没有职能，推不出档位`);
   const tier = tierValueOf(task, login, executors);
   const tierValue = tier.value;
   // An account that is a line: its tier has to be one of that line's, checked where the tier
@@ -976,8 +917,6 @@ export function prepareSnapshot(
   if (lineProblem) throw new InputError(`档位 ${task.tier}：${lineProblem}`);
   const history = options.history ?? [];
   const binding = parseReviewOf(task.review_of_json ?? null);
-  const permission = options.permission ?? options.role?.permission ?? 'write';
-  const access = accessOf(login, executors, permission);
   const source = options.source;
   const entries = options.knowledge?.entries ?? [];
   const named = options.knowledge?.named ?? [];
@@ -1011,8 +950,8 @@ export function prepareSnapshot(
   const collabSection = collaborationContextSection(wikiVaults, crossRefs, contracts);
   return {
     brief: binding
-      ? renderReviewBrief(task, binding, options.checkSite, history, source, access, knowledge, projectFiles)
-      : renderBrief(task, options.checkSite, history, source, access, options.role, knowledge, options.knowledgeTask, options.spawn === true, projectFiles, collabSection),
+      ? renderReviewBrief(task, binding, options.checkSite, history, source, knowledge, projectFiles)
+      : renderBrief(task, options.checkSite, history, source, knowledge, options.knowledgeTask, options.spawn === true, projectFiles, collabSection),
     executor: login.executor,
     history,
     ...(binding && (binding.files.length || binding.report) ? { review_artifacts: { task_id: binding.task_id, run_id: binding.run_id, files: binding.files, ...(binding.report ? { report: binding.report } : {}) } } : {}),
@@ -1023,14 +962,14 @@ export function prepareSnapshot(
     ...(crossRefs.length > 0 ? { cross_project_refs: crossRefs } : {}),
     ...(contracts.length > 0 ? { contracts } : {}),
     tier: task.tier,
-    ...(canonicalTier(tier.from) === task.tier ? {} : { tier_from: canonicalTier(tier.from) }),
+    ...(tier.from === task.tier ? {} : { tier_from: tier.from }),
     tier_value: tierValue,
     tier_origin_key: tier.from,
-    review_policy: task.effective_review_policy,
+    independent_review: Boolean(task.independent_review), review_focus: task.review_focus,
     ...(lineOf ? { line: lineOf.config(login.provider!) } : {}),
     ...(source ? { source } : {}),
     ...(login.permissionMode ? { permission_mode: login.permissionMode } : {}),
-    access,
+    review_of: binding?.task_id ?? null,
     machine_inputs: machineInputsOf(login.executor, executors[login.executor], tierValue, options.executorReport ?? null,
       Boolean(binding) || options.knowledgeTask !== undefined, options.entryReport, entries, options.fixedKnowledge),
     ...(options.sessionRef ? { session_ref: options.sessionRef } : {}),
@@ -1067,9 +1006,7 @@ export function snapshotFiles(snapshot: Snapshot, reviewFiles: readonly Snapshot
   // empty task directory.
   if(snapshot.output_capture)files.push({path:'output.json',text:JSON.stringify({executor:snapshot.executor,capture:snapshot.output_capture})+'\n'});
   if (snapshot.source) files.push({ path: 'source.json', text: `${JSON.stringify(snapshot.source)}\n` });
-  // Whether the watch checks the round's code afterwards (node/code-check.ts). Only the
-  // permission: how the executor is held to it is the argv's.
-  if (snapshot.access) files.push({ path: 'access.json', text: `${JSON.stringify({ permission: snapshot.access.permission })}\n` });
+  files.push({ path: 'task-kind.json', text: JSON.stringify({ review: snapshot.review_of != null }) });
   // The tier's text as it was written (never mutated with hidden instruction-exclusion overlays).
   const tier = snapshot.tier_value;
   const tierFile = tierFileName(snapshot.executor);

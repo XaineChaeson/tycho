@@ -32,7 +32,7 @@ test('the side column leads to every place, and the one in view is marked', asyn
   await home();
   const links = (name: string) => within(screen.getByRole('navigation', { name })).getAllByRole('link').map((link) => [link.textContent, link.getAttribute('href'), link.getAttribute('aria-current')]);
   expect(links('视图')).toEqual([['总览', '#/', 'page'], ['决策看板', '#/decisions', null], ['用量', '#/usage', null]]);
-  expect(links('配置')).toEqual([['知识', '#/knowledge', null], ['职能', '#/roles', null], ['账号', '#/accounts', null], ['机器', '#/machines', null], ['入站来源', '#/inbound', null], ['设置', '#/settings', null]]);
+  expect(links('配置')).toEqual([['知识', '#/knowledge', null], ['账号', '#/accounts', null], ['机器', '#/machines', null], ['入站来源', '#/inbound', null], ['设置', '#/settings', null]]);
   await user.click(within(screen.getByRole('navigation', { name: '视图' })).getByRole('link', { name: '用量' }));
   expect(await screen.findByRole('heading', { level: 1, name: '用量' })).toBeInTheDocument();
   expect(links('视图')).toEqual([['总览', '#/', null], ['决策看板', '#/decisions', null], ['用量', '#/usage', 'page']]);
@@ -125,7 +125,7 @@ test('Ctrl K opens one box that goes to any page, project or work', async () => 
   fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
   const palette = await screen.findByRole('dialog', { name: '搜索或跳转' });
   const options = () => within(palette).getAllByRole('option').map((option) => option.textContent);
-  await waitFor(() => expect(options()).toEqual(expect.arrayContaining(['总览', '历史工作档案', '用量', '知识', '职能', '账号', '机器', '入站来源', '设置', '新建项目'])));
+  await waitFor(() => expect(options()).toEqual(expect.arrayContaining(['总览', '历史工作档案', '用量', '知识', '账号', '机器', '入站来源', '设置', '新建项目'])));
   expect(options().some((text) => text?.startsWith('试跑'))).toBe(true);
   expect(options().some((text) => text?.startsWith('工作 w1'))).toBe(true);
   await user.type(within(palette).getByRole('combobox', { name: '搜索或跳转' }), '机器');
@@ -287,14 +287,14 @@ test('on a phone the side column is a menu: it opens, says so, names the page be
   await user.click(menu);
   expect(side()).toHaveAttribute('data-open', 'false');
   await user.click(menu);
-  await user.click(within(side()).getByRole('link', { name: '职能' }));
+  await user.click(within(side()).getByRole('link', { name: '设置' }));
   // The page come to has a bar of its own, and its own button for the menu.
-  await waitFor(() => expect(screen.getByRole('button', { name: '菜单' }).parentElement).toHaveTextContent('职能'));
+  await waitFor(() => expect(screen.getByRole('button', { name: '菜单' }).parentElement).toHaveTextContent('设置'));
   expect(screen.getByRole('button', { name: '菜单' })).toHaveAttribute('aria-expanded', 'false');
   expect(side()).toHaveAttribute('data-open', 'false');
   // The page already in view: choosing it again changes no address, and still shuts the menu.
   await user.click(screen.getByRole('button', { name: '菜单' }));
-  await user.click(within(side()).getByRole('link', { name: '职能' }));
+  await user.click(within(side()).getByRole('link', { name: '设置' }));
   expect(side()).toHaveAttribute('data-open', 'false');
   // A page come to without the menu, as by the browser's back button, shuts it too.
   await user.click(screen.getByRole('button', { name: '菜单' }));
@@ -331,7 +331,7 @@ test('the failure of one page does not follow the owner to the next', async () =
   });
   await user.click(await screen.findByRole('button', { name: '打断' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('账本不可用');
-  await user.click(screen.getByRole('link', { name: '职能' }));
+  await user.click(within(side()).getByRole('link', { name: '设置' }));
   await waitFor(() => expect(screen.queryByText('账本不可用')).toBeNull());
 });
 
@@ -501,7 +501,7 @@ test('sidebar constrains horizontal overflow, truncates long thread titles, enri
             assignment: {
               role_id: 'implement',
               role_name: '实现者',
-              tier: 'execute',
+              tier: 'standard',
               tier_source: 'default',
               login_name: 'DEV-WORKSTATION/gemini',
               executor: 'gemini',
@@ -534,7 +534,7 @@ test('sidebar constrains horizontal overflow, truncates long thread titles, enri
   expect(threadLink.parentElement!.className).toContain('grid-cols-[minmax(0,1fr)]');
   expect(threadLink.parentElement!.className).toContain('min-w-0');
   expect(threadLink.querySelector('span')?.className).toContain('truncate');
-  expect(threadLink).toHaveAttribute('title', `${longTitle} · 实现者 · 执行档 · gemini @ DEV-WORKSTATION`);
+  expect(threadLink).toHaveAttribute('title', `${longTitle} · 实现者 · 标准档 · gemini @ DEV-WORKSTATION`);
 
   // Active threads stay in the sidebar; completed tasks are suppressed while active work exists.
   expect(within(nav).queryByRole('link', { name: '可续接已完成' })).toBeNull();

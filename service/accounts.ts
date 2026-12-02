@@ -17,12 +17,12 @@ import type { Executors, Provider, Tier } from '../adapters/types.ts';
 import type { Account, AccountStore, Login } from '../runner/snapshot.ts';
 import { tierFormSpec, type TierFormSpec } from '../shared/tier-form.ts';
 import type { ProviderForm } from '../shared/provider-form.ts';
-import { isTierInput, tierOnlyText, type TierInput } from '../shared/tiers.ts';
+import { isTierId, tierOnlyText, type TierId } from '../shared/tiers.ts';
 import type { CredentialState, LoginStatus } from '../shared/labels.ts';
 import { accountNameProblem, NO_CREDENTIAL_TEXT, takesTypedLogin, type AccountLoginWay } from '../shared/logins.ts';
 import { InputError } from './errors.ts';
 import { ulid } from './ids.ts';
-import { unusableHere } from './readonly.ts';
+import { unusableHere } from './executor-status.ts';
 import type { NodeExecutorStatus } from '../shared/node-protocol.ts';
 import { credentialRejected, loginRefused } from './ledger.ts';
 import type { Ctx, Ledger, AccountRecord } from './ledger.ts';
@@ -109,7 +109,7 @@ export function checkLoginSettings(executor: string, input: LoginSettingsInput, 
   for (const [tier, value] of tierEntries) {
     // The names are the interface between a Task and a login: a login may have only these
     // two, and only this many (docs/design/roles-and-tiers.md §2).
-    if (!isTierInput(tier)) throw new InputError(tierOnlyText(tier));
+    if (!isTierId(tier)) throw new InputError(tierOnlyText(tier));
     tiers[tier] = tierOf(executors, executor, tier, value);
   }
 
@@ -179,10 +179,10 @@ function lineOf(executor: string, input: AccountInput, tiers: Record<string, Tie
 // The name is optional for an account that does not exist yet: the ledger decides one in the
 // transaction that writes the row (service/ledger.ts). `held`
 // is the account as it stands, so that an edit which names no line keeps the one it has.
-export function checkTierResets(input: LoginSettingsInput): TierInput[] {
+export function checkTierResets(input: LoginSettingsInput): TierId[] {
   const values = input.resetTiers;
   if (values === undefined) return [];
-  if (!Array.isArray(values) || !values.every(isTierInput)) throw new InputError("reset_tiers 须为有效档位列表");
+  if (!Array.isArray(values) || !values.every(isTierId)) throw new InputError("reset_tiers 须为有效档位列表");
   for (const tier of values) {
     if (input.tiers && typeof input.tiers === "object" && Object.hasOwn(input.tiers, tier)) throw new InputError("同一档位不能同时保存与复位");
   }
@@ -302,9 +302,9 @@ export function createAccounts({ ledger, executors, credentialExecutors = [], ro
     // A machine's report of its executors as this host reads it (nodes.md §1.2): whether the
     // executor offers a read-only way at all, and, by this host's own lowest version, why it
     // takes no work there — a client older than the host would not know to say so.
-    judgeReport: (status: NodeExecutorStatus): NodeExecutorStatus & { read_only_offered: boolean } => {
+    judgeReport: (status: NodeExecutorStatus): NodeExecutorStatus => {
       const unusable = unusableHere(status, executors[status.executor]?.minVersion);
-      return { ...status, ...(unusable === undefined || !status.installed ? {} : { unusable }), read_only_offered: executors[status.executor] !== undefined };
+      return { ...status, ...(unusable === undefined || !status.installed ? {} : { unusable }) };
     },
 
     // Whether this executor can be asked for the quota of its own login there

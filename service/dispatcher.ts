@@ -19,16 +19,15 @@ import { InputError } from './errors.ts';
 import type { Ctx, Ledger, RunRow, TaskRow } from './ledger.ts';
 import { loginRefused, namedSkillsOf, neverStarted, restingUntil, usageNow, workerNeverRan } from './ledger.ts';
 import type { Candidate, Wait } from './pick.ts';
-import { candidateLogins, excludedExecutors, needsRoleToPlace, outReason, pickLogin, placementGroups, sameExecutorReviewers, usable } from './pick.ts';
+import { candidateLogins, excludedExecutors, outReason, pickLogin, placementGroups, sameExecutorReviewers, usable } from './pick.ts';
 import type { PlacementGroup } from './pick.ts';
-import { knowledgeRoleRefusal } from './roles.ts';
-import { fitsHere, ownLoginHere, readOnlyRefusal, type Reported } from './readonly.ts';
+import { fitsHere, ownLoginHere, type Reported } from './executor-status.ts';
 import { knowledgeTaskMaterial } from './knowledge-brief.ts';
 import { noGateKeeperText } from '../shared/knowledge.ts';
 import { parseKnowledgeTask, type KnowledgeLimits } from './knowledge.ts';
 import { isDirectorySkillId } from '../shared/skill-catalog.ts';
 import { effectiveRouteOfLogin, equivalentSlotKeys, quotaPressureOf, slotForLogin, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
-import { canonicalTier, resolveTier, type TierInput } from '../shared/tiers.ts';
+import { resolveTier, type TierId } from '../shared/tiers.ts';
 import type { PlacedBy } from '../shared/tasks.ts';
 import type { NodeEntryReport, NodeSkillsReport } from '../shared/node-protocol.ts';
 import { matchesLabels } from '../shared/node-pools.ts';
@@ -100,11 +99,7 @@ export interface DispatcherOptions {
   // itself (docs/design/nodes.md §1.3, the fourth part of the intersection). Absent, or
   // nothing reported yet, counts as "not known to be missing".
   capable?: (machineId: string, executor: string) => boolean;
-  // What a machine last reported about one of its executors, or null when it has said
-  // nothing yet. Read where new work is placed: a machine whose
-  // executor cannot run this program's commands takes none of its work, and a read-only Task
-  // goes only where that executor's read-only way was found to start (service/readonly.ts).
-  // Absent: nothing reported anywhere, and no read-only Task is placed.
+  // Last executor status from the machine, if one has arrived.
   reported?: Reported;
   reportedEntry?: (machineId: string) => NodeEntryReport | null;
   reportedSkills?: (machineId: string) => NodeSkillsReport | null;
@@ -178,17 +173,13 @@ function resumableSession(
   if (executor !== login.executor) return undefined;
   const adapter = executors[executor];
   if (adapter?.resumable !== true) return undefined;
-  const permission = task.permission ?? 'write';
-  const from = previous.access?.permission ?? 'write';
-  if (from === 'write' && permission === 'read') return undefined;
   if (previous.source?.binding_key !== source?.binding_key || previous.source?.kind !== source?.kind) return undefined;
   if (source?.kind === 'folder' && (previous.source?.kind !== 'folder' || previous.source.path !== source.path)) return undefined;
   if (source?.kind === 'repo' && (previous.source?.kind !== 'repo' || previous.source.url !== source.url)) return undefined;
-  if (source?.kind === 'repo' && permission === 'read') return undefined;
-  const tier = task.legacy_tier_hint ?? task.tier;
-  const canonical = canonicalTier(tier);
-  if (!canonical || canonicalTier(previous.tier) !== canonical) return undefined;
-  const value = resolveTier(tier, login, task.tier_override_contract === 2 ? "current_legacy" : "task")?.value;
+  if (task.review_of_json != null) return undefined;
+  const tier = task.tier;
+  if (!tier || previous.tier !== tier) return undefined;
+  const value = resolveTier(tier, login)?.value;
   if (!value || (previous.tier_value?.text !== value.text && adapter.resumeWithTierChange !== true)) return undefined;
   // And to the line it ran on: a session continued on another endpoint would send the whole of
   // its history there.
@@ -198,19 +189,6 @@ function resumableSession(
   const previousRoute = effectiveRouteOfLogin({ tiers: { value: previous.tier_value } });
   const currentRoute = effectiveRouteOfLogin({ tiers: { value } });
   if (previousRoute !== currentRoute) return undefined;
-  if (from !== permission) {
-    if (from !== 'read' || permission !== 'write' || task.revision <= last.task_revision
-      || allRuns.some((run) => run.state !== 'ended')) return undefined;
-    // Only a pinned folder gives both access modes the exact same known cwd on this node.
-    // A read-only repository checkout is private to its round and an empty workdir has no
-    // absolute path in the Host's snapshot.
-    const os = machine.platform?.trim().split(/\s+/, 1)[0];
-    const version = report?.version?.trim();
-    if (source?.kind !== 'folder' || !source.binding_key || !os || !version) return undefined;
-    const cwd = source.path;
-    const absolute = os === 'win32' ? win32.isAbsolute(cwd) && win32.parse(cwd).root.length > 1 : posix.isAbsolute(cwd);
-    if (!absolute || adapter.resumeAcrossPermissions?.({ version, os, source: source.kind, cwd, from, to: permission }) !== true) return undefined;
-  }
   return last.session_ref;
 }
 
@@ -283,10 +261,9 @@ export function createDispatcher(options: DispatcherOptions) {
   // the role may change while a machine is being asked. createRun checks it still holds and
   // refuses the round otherwise; the Task stays queued and the next round places it afresh.
   function prepare(task: TaskRow, login: Login, machine: Machine, runs: RunRow[], source: SnapshotSource | undefined): Snapshot {
-    const permission = task.permission ?? 'write';
     // What the previous round left is what the last round that ran left.
     const rounds = runs.filter((run) => !neverStarted(run) && !workerNeverRan(run));
-    const knowledge = [...ledger.applicable(task.project_id, task.role_id, undefined, machine.id)];
+    const knowledge = [...ledger.applicable(task.project_id, null, undefined, machine.id)];
     const named = namedSkillsOf(task);
     for (const id of named) {
       if (knowledge.some((entry) => entry.id === id)) continue;
@@ -297,12 +274,11 @@ export function createDispatcher(options: DispatcherOptions) {
       }
     }
     const independent = task.review_of_json !== null || task.knowledge_json !== null;
-    const tier = task.legacy_tier_hint ?? task.tier;
+    const tier = task.tier;
     const executorReport = reportOf(machine, login.executor);
     const sessionRef = independent || ledger.earlyFailoverPlacement(task) !== undefined || slotOf(login, tierSlotsFor(task), undefined, tier) === 'off'
       ? undefined
       : resumableSession(rounds, login, machine, executors, task, source, runs, ledger.accountCredentialRef(login.id), executorReport);
-    const role = task.role_id === null ? undefined : ledger.getRole(task.role_id);
     const project = task.project_id === null ? null : ledger.getProject(task.project_id);
     const job = parseKnowledgeTask(task.knowledge_json);
     const last = rounds.at(-1);
@@ -406,8 +382,6 @@ export function createDispatcher(options: DispatcherOptions) {
       ...(options.modelIdleTimeoutMs ? { modelIdleTimeoutMs: options.modelIdleTimeoutMs() } : {}),
       ...(checkSite ? { checkSite } : {}),
       ...(source ? { source } : {}),
-      ...(role ? { role } : {}),
-      permission,
       // What the machine said of the executor: its version, which what a round is promised turns
       // on, and its own configuration there, which the snapshot records.
       executorReport,
@@ -501,7 +475,7 @@ export function createDispatcher(options: DispatcherOptions) {
     let scoped = candidates.filter((machine) => machineFitsTaskPool(machine, task));
     if (named.length > 0 && scoped.length > 0) {
       const hasNamedOn = (machineId: string): boolean => {
-        const available = ledger.applicable(task.project_id, task.role_id, undefined, machineId);
+        const available = ledger.applicable(task.project_id, null, undefined, machineId);
         return named.every((id) => available.some((entry) => entry.id === id && entry.kind === 'skill'));
       };
       // Only narrow by machine scope when at least one registered machine can satisfy the named
@@ -646,7 +620,6 @@ export function createDispatcher(options: DispatcherOptions) {
     const localLogin = login.machine !== undefined || login.poolId !== undefined;
     return offeredMachines(login, task, requireOutput)
       .filter((machine) => fitsHere(reportOf(machine, login.executor), {
-        readOnly: task.permission === 'read',
         ...(!localLogin ? { account: true } : {}),
       }, declarations))
       .filter((machine) => !localLogin || (ownLoginHere(reportOf(machine, login.executor)) && !options.signingIn?.(machine.id, login.executor)));
@@ -723,8 +696,8 @@ export function createDispatcher(options: DispatcherOptions) {
 
   // Logical-account priority slots for this task's tier: project-level slot override first,
   // legacy linear project dispatch_order falls back to linear mode, otherwise global slots.
-  function tierSlotsFor(task: Pick<TaskRow, 'tier' | 'legacy_tier_hint' | 'project_id'>): TierDispatchSlots | undefined {
-    const tier = task.legacy_tier_hint ?? task.tier;
+  function tierSlotsFor(task: Pick<TaskRow, 'tier' | 'project_id'>): TierDispatchSlots | undefined {
+    const tier = task.tier;
     return tier === null ? undefined : ledger.taskDispatchPolicy(tier, task.project_id).slots;
   }
 
@@ -732,7 +705,7 @@ export function createDispatcher(options: DispatcherOptions) {
     login: Login,
     tierSlots: TierDispatchSlots | undefined,
     states?: ReadonlyMap<string, { identity?: { routeLabel?: string | null; organizationId?: string | null; quotaOwner?: string | null; accountLabel?: string | null } }>,
-    tier?: TierInput | null,
+    tier?: TierId | null,
   ): 1 | 2 | 'off' | undefined {
     if (!tierSlots) return undefined;
     const isScoped = Boolean(login.machine || login.poolId);
@@ -770,29 +743,30 @@ export function createDispatcher(options: DispatcherOptions) {
   }
   function candidatesOf(task: TaskRow): Login[] {
     const failover = ledger.earlyFailoverPlacement(task);
-    const raw = compatibleWithFix(task, candidateLogins(task, failover?.loginIds ?? allowedOf(task), logins, executors, ledger.loginOrder(task.legacy_tier_hint ?? task.tier, task.project_id)));
+    const raw = compatibleWithFix(task, candidateLogins(task, failover?.loginIds ?? allowedOf(task), logins, ledger.loginOrder(task.tier, task.project_id)));
     if (task.login_id !== null) return raw;
     const slots = tierSlotsFor(task);
     if (!slots) return raw;
-    const tier = task.legacy_tier_hint ?? task.tier;
+    const tier = task.tier;
     const states = typeof ledger.loginStates === 'function' ? ledger.loginStates() : undefined;
     return raw.filter((login) => slotOf(login, slots, states, tier) !== 'off');
   }
   // A review's fallback: logins of the executors that wrote its product (including a pinned
   // writer login when explicitly requested).
   function fallbackOf(task: TaskRow): Login[] {
+    if (task.review_of_json !== null) return [];
     if (task.login_id !== null) {
       const writers = excludedExecutors(task);
       const pinned = logins.get(task.login_id);
-      if (pinned && writers.includes(pinned.executor) && (task.permission !== 'read' || readOnlyRefusal(pinned, executors) === undefined)) {
+      if (pinned && writers.includes(pinned.executor)) {
         return compatibleWithFix(task, [pinned]);
       }
       return [];
     }
-    const raw = compatibleWithFix(task, sameExecutorReviewers(task, allowedOf(task), logins, executors, ledger.loginOrder(task.legacy_tier_hint ?? task.tier, task.project_id)));
+    const raw = compatibleWithFix(task, sameExecutorReviewers(task, allowedOf(task), logins, ledger.loginOrder(task.tier, task.project_id)));
     const slots = tierSlotsFor(task);
     if (!slots) return raw;
-    const tier = task.legacy_tier_hint ?? task.tier;
+    const tier = task.tier;
     const states = typeof ledger.loginStates === 'function' ? ledger.loginStates() : undefined;
     return raw.filter((login) => slotOf(login, slots, states, tier) !== 'off');
   }
@@ -800,7 +774,7 @@ export function createDispatcher(options: DispatcherOptions) {
   // Those logins as they stand now: what runs on each, whether it rests, how much of
   // its quota is used. `without` are logins known to have no machine that answers;
   // `except` is a Run not to count, for the Task that waits to go on in its place.
-  function standing(candidates: readonly Login[], without: ReadonlySet<string>, except?: string, tierSlots?: TierDispatchSlots, tier?: TierInput | null): Candidate[] {
+  function standing(candidates: readonly Login[], without: ReadonlySet<string>, except?: string, tierSlots?: TierDispatchSlots, tier?: TierId | null): Candidate[] {
     const at = now();
     const active = ledger.listActiveRuns().filter((run) => run.id !== except);
     const states = ledger.loginStates();
@@ -918,7 +892,7 @@ export function createDispatcher(options: DispatcherOptions) {
     task: TaskRow, candidates: readonly Login[], without: Set<string>, forContinuation = false, except?: string, grouped = true,
   ): Promise<{ login: Login; machine: Machine; placedBy: PlacedBy } | undefined> {
     const slots = task.login_id === null ? tierSlotsFor(task) : undefined;
-    const tier = task.legacy_tier_hint ?? task.tier;
+    const tier = task.tier;
     if (grouped) {
       const affinity = resumableAffinity(task, candidates);
       if (affinity) {
@@ -1028,12 +1002,6 @@ export function createDispatcher(options: DispatcherOptions) {
       // not counting the one being judged, with a machine that answers now. Asked for
       // each candidate afresh: the judgment is final, and so is what it is made on.
       const task = ledger.getTask(run.task_id);
-      // No role and no login: no candidate could ever be found. The old round is left as
-      // it is, not judged gone, and the Router is told once what would let it go on.
-      if (needsRoleToPlace(task)) {
-        ledger.reportLostWithoutRole(run.id);
-        continue;
-      }
       // A paused project starts nothing new (project-sessions §5): the old round is left as it
       // is, judged and continued once the project resumes.
       if (ledger.projectPaused(task.project_id)) continue;
@@ -1108,32 +1076,23 @@ export function createDispatcher(options: DispatcherOptions) {
     // Waiting will not fix a Task that cannot be prepared, and left queued it would
     // block the queue.
     const hold = (reason: string): DispatchStep => ledger.holdQueuedTask(task, reason, DISPATCHER) ? 'held' : 'raced';
-    // A knowledge Task is read-only by structure and goes only where every project of its
-    // material allows (knowledge §3): on a role turned writable, or with projects that share
-    // no machine, it stops and says so rather than wait for what cannot come.
-    // A pin outside the Task's logins (the list narrowed after it was made) stops it the same way.
-    const writable = task.knowledge_json === null || task.role_id === null ? undefined : knowledgeRoleRefusal(ledger.getRole(task.role_id));
+    // Knowledge tasks must run within every source project’s machine scope.
     const range = ledger.machineRange(task);
     const unpinned = task.login_id === null ? undefined : ledger.loginRefusal(task, task.login_id);
     // The source the Task is pinned to, as the project holds it now: a source taken out of
     // the list, or a machine that registration has left, stops the Task with the reason.
     const pin = pinOf(task);
-    const stuck = writable ?? ('conflict' in range ? range.conflict : undefined) ?? (unpinned === undefined ? undefined : `${unpinned}：改钉别的登录，或者取消钉住`) ?? sourceStop(task, pin, range);
+    const stuck = ('conflict' in range ? range.conflict : undefined) ?? (unpinned === undefined ? undefined : `${unpinned}：改钉别的登录，或者取消钉住`) ?? sourceStop(task, pin, range);
     if (stuck !== undefined) return hold(stuck);
     const binding = parseReviewOf(task.review_of_json);
-    // A review no login of another executor can take falls back to the executors that wrote
-    // its product, in a new session (§4 ②): only with neither does it stop.
+    // Only knowledge proposals permit a fresh session on a contributing executor.
     const fallback = fallbackOf(task);
-    // A review with nobody eligible stops and says who wrote the product: the Router
-    // cannot widen that, only the owner can accept without review (§4 ②). Asked of the
-    // logins before the read-only cut, so that the reason is the one that holds.
-    const readOnly = task.permission === 'read';
-    const reviewers = readOnly ? candidateLogins({ ...task, permission: 'write' }, allowedOf(task), logins, executors, ledger.loginOrder(task.legacy_tier_hint ?? task.tier, task.project_id)) : candidates;
+    const reviewers = candidates;
     if (reviewers.length === 0 && binding !== null && fallback.length === 0) {
       return hold(noReviewerText(binding.writers, task.tier));
     }
     // A knowledge gate prefers another executor, and falls back to a fresh independent session
-    // on the writer's executor when no other eligible executor exists (matching code review).
+    // on the writer's executor when no other eligible executor exists.
     const gateWriters = binding === null ? excludedExecutors(task) : [];
     if (reviewers.length === 0 && gateWriters.length > 0 && fallback.length === 0) {
       return hold(noGateKeeperText(gateWriters));

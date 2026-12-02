@@ -194,7 +194,6 @@ export function DispatchSlotsPanel({
   page,
   entries,
   slotsByTier,
-  conflicts = page.dispatch_slot_conflicts,
   busy,
   error,
   onSaveTier,
@@ -209,7 +208,6 @@ export function DispatchSlotsPanel({
   page: AccountsAndMachines;
   entries: readonly LogicalAccountEntry[];
   slotsByTier: Record<TierId, TierDispatchSlots>;
-  conflicts?: AccountsAndMachines['dispatch_slot_conflicts'];
   busy: boolean;
   error?: string | null;
   onSaveTier: (tier: TierId, next: TierDispatchSlots) => void;
@@ -526,12 +524,6 @@ export function DispatchSlotsPanel({
                     const supported = !showTierSupport || entry.supportedTiers[tier.id];
                     const current = slotOf(tier.id, entry.key);
                     const tierLabel = tierDisplayLabel(tier.id, locale);
-                    const legacyConflicts = tier.id === 'standard' ? (entry.loginIds.length ? entry.loginIds : [entry.key])
-                      .flatMap((id) => conflicts?.[id] ? [conflicts[id]] : []) : [];
-                    const labelSlot = (slot: 1 | 2 | 'off') => slot === 'off' ? t('slots.offLabel') : `P${slot}`;
-                    const pairs = [...new Set(legacyConflicts.map(([left, right]) => t('acct.slots.legacyConflict', {
-                      execute: labelSlot(left), decide: labelSlot(right),
-                    })))];
                     return (
                       <div key={tier.id} className="flex flex-col items-center gap-1 sm:justify-center">
                         <span className="text-2xs text-muted-foreground sm:hidden">{tierLabel}</span>
@@ -574,7 +566,6 @@ export function DispatchSlotsPanel({
                             })}
                           </div>
                         )}
-                        {pairs.map((pair) => <span key={pair} className="text-center text-2xs text-muted-foreground">{pair}</span>)}
                       </div>
                     );
                   })}

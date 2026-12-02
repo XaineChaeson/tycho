@@ -60,22 +60,18 @@ export function formatAssignmentSummary(
 export function synthesizeTaskAssignment(data: TaskPage): TaskAssignment | null {
   if (data.task.assignment) return data.task.assignment;
   const latestRun = data.runs.at(-1);
-  const roleName = data.role?.name ?? null;
   const tier = data.task.tier ?? null;
   const loginName = data.dispatch_info?.latest_login ?? latestRun?.login_name ?? data.task.login_name ?? null;
   const machineName = data.dispatch_info?.latest_machine ?? latestRun?.machine_id ?? latestRun?.host ?? null;
 
-  if (!roleName && !tier && !loginName && !machineName) return null;
+  if (!tier && !loginName && !machineName) return null;
 
   const isLive = latestRun
     ? latestRun.state !== 'ended'
     : data.task.state === 'running' || data.task.state === 'stopping' || data.task.state === 'queued';
 
   return {
-    role_id: data.task.role_id ?? null,
-    role_name: roleName,
     tier,
-    tier_source: data.task.tier_source ?? null,
     login_name: loginName,
     executor: latestRun?.executor ?? null,
     machine_name: machineName,

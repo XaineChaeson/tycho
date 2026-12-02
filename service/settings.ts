@@ -4,7 +4,7 @@
 // is the one exception, for the policy it applies itself: it holds the values, and reads
 // them through `inForce` in the transaction that applies them.
 import { statSync } from 'node:fs';
-import { LEGACY_TIER_IDS, TIER_IDS, tierLabel, type TierInput } from '../shared/tiers.ts';
+import { TIER_IDS, tierLabel, type TierId } from '../shared/tiers.ts';
 import { DegradedError, InputError } from './errors.ts';
 import type { Ctx, Ledger } from './ledger.ts';
 
@@ -72,10 +72,10 @@ export const WILDCARD = '0.0.0.0';
 
 // Which login a tier looks for first, one setting per tier (docs/design/roles-and-tiers.md §11).
 // Generated from the tiers, so a tier added there gets its order without another edit here.
-export type DispatchOrderKey = `dispatch.order.${TierInput}`;
-export const dispatchOrderKey = (tier: TierInput): DispatchOrderKey => `dispatch.order.${tier}`;
+export type DispatchOrderKey = `dispatch.order.${TierId}`;
+export const dispatchOrderKey = (tier: TierId): DispatchOrderKey => `dispatch.order.${tier}`;
 type DispatchOrderDefinition = Described & { type: 'logins'; default: readonly string[] };
-const DISPATCH_ORDER = Object.fromEntries([...LEGACY_TIER_IDS, ...TIER_IDS].map((tier): [DispatchOrderKey, DispatchOrderDefinition] => [
+const DISPATCH_ORDER = Object.fromEntries(TIER_IDS.map((tier): [DispatchOrderKey, DispatchOrderDefinition] => [
   dispatchOrderKey(tier),
   {
     group: RUNS,
@@ -86,7 +86,7 @@ const DISPATCH_ORDER = Object.fromEntries([...LEGACY_TIER_IDS, ...TIER_IDS].map(
     default: [],
   },
 ])) as Record<DispatchOrderKey, DispatchOrderDefinition>;
-export const DISPATCH_ORDER_KEYS: readonly DispatchOrderKey[] = [...LEGACY_TIER_IDS, ...TIER_IDS].map(dispatchOrderKey);
+export const DISPATCH_ORDER_KEYS: readonly DispatchOrderKey[] = TIER_IDS.map(dispatchOrderKey);
 
 export const SETTINGS = {
   'ui.locale': {
@@ -359,12 +359,12 @@ export const SETTINGS = {
   },
   'knowledge.externalEntry': {
     group: KNOWLEDGE, title: '将全局常驻知识写给 Tycho 之外的会话', type: 'boolean',
-    help: '开启后，机器把全局、常驻、不限职能的知识写进 Claude、Codex、dsh、Gemini（agy）的原生入口。关闭时只撤下本知识发布集合的入口；其他发布方、旧版归属不明的投影和自己的文件会保留，并报告占用。由 Tycho 派发的轮次照常从快照读取；没有隔离能力的机器可能无法承担固定知识版本的审阅。',
+    help: '开启后，机器把全局常驻知识写进 Claude、Codex、dsh、Gemini（agy）的原生入口。关闭时只撤下本知识发布集合的入口；其他发布方、旧版归属不明的投影和自己的文件会保留，并报告占用。由 Tycho 派发的轮次照常从快照读取；没有隔离能力的机器可能无法承担固定知识版本的审阅。',
     default: false,
   },
   'knowledge.globalEntryLimitKb': {
     group: KNOWLEDGE, title: '执行器入口里的知识上限', type: 'integer',
-    help: '机器上的 Claude、Codex、dsh、Gemini（agy）每次启动都会读一份全局指令；tycho 把全局、常驻、不限职能的知识写进那里（每台机器的客户端写，主机本机也写），这是那份文件正文的上限（KiB）。超了就不写、把旧的撤下，机器页写明超了多少，不会只写一部分。派出的每一轮不读这份文件（读不了的会在任务页上标出），它们的知识照常随说明送达。改完下一次写入口时生效。',
+    help: '机器上的 Claude、Codex、dsh、Gemini（agy）每次启动都会读一份全局指令；tycho 把全局常驻知识写进那里（每台机器的客户端写，主机本机也写），这是那份文件正文的上限（KiB）。超了就不写、把旧的撤下，机器页写明超了多少，不会只写一部分。派出的每一轮不读这份文件（读不了的会在任务页上标出），它们的知识照常随说明送达。改完下一次写入口时生效。',
     default: 24, min: 1, max: 1024,
   },
   'knowledge.globalEntryCheckMs': {
@@ -374,7 +374,7 @@ export const SETTINGS = {
   },
   'knowledge.curateAtPercent': {
     group: KNOWLEDGE, title: '知识自动整理阈值', type: 'integer',
-    help: '某个项目、某个职能每一轮实际带上的知识，到了上面两个上限的这么多百分比，服务就为进入它的那些条目建一个整理任务（已经有没结束的整理任务就并进去），赶在超限不开之前把重复的、放错作用域或加载方式的理一理。调低更早整理，调高更少打扰执行器。',
+    help: '某个项目每一轮实际带上的知识，到了上面两个上限的这么多百分比，服务就为进入它的那些条目建一个整理任务（已经有没结束的整理任务就并进去），赶在超限不开之前把重复的、放错作用域或加载方式的理一理。调低更早整理，调高更少打扰执行器。',
     default: 75, min: 1, max: 100,
   },
   'knowledge.logins': {

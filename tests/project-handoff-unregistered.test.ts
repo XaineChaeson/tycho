@@ -19,13 +19,12 @@ async function project(t: TestContext, declaresFile: boolean, files?: 'real' | '
   let closed = false;
   t.after(() => { if (!closed) { a.close(); b.close(); } ah.close(); bh.close(); rmSync(root, { recursive: true, force: true }); });
   const p = a.createProject({ name: '登记前置', loginMode: 'all' }, USER);
-  const role = { ...a.getRole('analyse')!, permission: 'write' as const, default_tier: 'execute' as const };
-  a.putRole(role, USER); b.putRole(role, USER); a.setWhitelist({ console: ['user'] }, USER);
+  a.setWhitelist({ console: ['user'] }, USER);
   holdMachine(a, MACHINE);
   const login = { id: 'synthetic-account', name: 'synthetic', executor: 'claude', tiers: LOGIN.login.tiers };
   a.putAccount(login, USER, 'synthetic-reference');
-  const task = a.createTask({ projectId: p, title: '结束轮次', goal: '报告', acceptance: '正式报告与声明材料齐全', roleId: 'analyse' }, USER); a.queueTask(task.id, USER);
-  const run = a.createRun(task.id, { ...LOGIN, login, machine: a.getMachine(MACHINE.id)!, snapshot: { ...LOGIN.snapshot, access: { permission: 'write', layer: 'tools', args: [] } } }, USER);
+  const task = a.createTask({ projectId: p, title: '结束轮次', goal: '报告', acceptance: '正式报告与声明材料齐全' }, USER); a.queueTask(task.id, USER);
+  const run = a.createRun(task.id, { ...LOGIN, login, machine: a.getMachine(MACHINE.id)!, snapshot: { ...LOGIN.snapshot } }, USER);
   a.markRunRunning(run.id);
   const receipt = { status: 'done', summary: '完成', artifacts: [{ kind: 'report', ref: '最后一条消息' }, ...(declaresFile ? [{ kind: 'file', ref: '/not-a-portable-path/../../do-not-open' }] : [])] };
   a.settleRun(run.id, 0, receipt, { finalReply: '正式最后回复' });

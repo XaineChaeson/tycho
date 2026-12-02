@@ -52,7 +52,7 @@ test('adapter declarations stay honest to agy 1.5.9 capabilities', () => {
   assert.deepEqual(geminiAdapter.signIn?.argv, ['agy', 'acp', '--login']);
   assert.equal(geminiAdapter.signIn?.acceptsCode, true);
   assert.equal(geminiAdapter.signIn?.minVersion?.version, '1.5.0');
-  assert.equal(geminiAdapter.readOnly, undefined);
+  assert.equal('readOnly' in geminiAdapter, false);
   assert.equal(geminiAdapter.canRoute, true);
   assert.equal(geminiAdapter.minVersion, undefined);
   assert.deepEqual(geminiAdapter.globalEntry?.home, { dir: '.gemini' });
@@ -104,7 +104,7 @@ test('launch handles empty content, effort omission, modes, duplicate dirs, and 
     assert.equal(argv[argv.indexOf('--mode') + 1], mode);
   }
 
-  const roArgv = geminiAdapter.launch({ ...TURN, readOnly: true, materialsDir: '/work/repo' }).argv;
+  const roArgv = geminiAdapter.launch({ ...TURN, materialsDir: '/work/repo' }).argv;
   const dirs: string[] = [];
   for (let i = 0; i < roArgv.length; i++) if (roArgv[i] === '--add-dir') dirs.push(roArgv[i + 1]!);
   assert.deepEqual(dirs, ['/work/repo', '/work/artifacts']);

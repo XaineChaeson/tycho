@@ -612,7 +612,7 @@ test('recover finishes a stop before anything else and reports every Run', async
 
 function snapshotRun(f: Fixture): RunRow {
   const task = f.ledger.createTask(
-    { projectId: f.projectId, title: '任务', goal: '目标', acceptance: '验收', roleId: 'implement' },
+    { projectId: f.projectId, title: '任务', goal: '目标', acceptance: '验收' },
     USER,
   );
   f.ledger.queueTask(task.id, USER);
@@ -1105,7 +1105,7 @@ const NODE_REPORT = {
 function nodeBench(t: TestContext, answer: (machineId: string, timeoutMs: number) => Promise<ExecutorsAnswer> | ExecutorsAnswer) {
   const f = fixture(t);
   const machine = { id: 'mac-mini-01', host: 'mac-mini-01.local', nodeId: 'a1b2c3d4e5f60718' };
-  const account: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { execute: claudeTier('/tiers/execute.json') } };
+  const account: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } };
   const fake = fakeHost(ALIVE);
   const runner = createRunner({ ...RUNNER_TUNED,
     ledger: f.ledger, adapters: { claude: claudeAdapter, codex: codexAdapter },
@@ -1124,7 +1124,7 @@ function nodeBench(t: TestContext, answer: (machineId: string, timeoutMs: number
 test('账号的连接检查：挑一台在线、装了这个执行器的机器问一次', async (t) => {
   const f = fixture(t);
   const list = ['bare', 'away', 'ready', 'spare'].map((id, n) => ({ id, host: id, nodeId: String(n).padStart(16, '0') }));
-  const account: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { execute: claudeTier('/tiers/execute.json') } };
+  const account: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } };
   const asked: string[] = [];
   const make = (installed: (id: string) => boolean, here: (id: string) => boolean) => createRunner({ ...RUNNER_TUNED,
     ledger: f.ledger, adapters: { claude: claudeAdapter },
@@ -1266,7 +1266,7 @@ test('机器连接检查：节点机器是它的客户端现在答了一次', as
 test('机器刚成功应答、随后 connected() 变成 false：下一次选机器不选它，也不产生一轮没启动的 Run、不写入失败冷却', async (t) => {
   const f = fixture(t);
   const machine = { id: 'mac-mini-01', host: 'mac-mini-01.local', nodeId: 'a1b2c3d4e5f60718' };
-  const account: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { execute: claudeTier('/tiers/execute.json') } };
+  const account: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } };
   const fake = fakeHost(ALIVE);
   let here = true;
   let probes = 0;

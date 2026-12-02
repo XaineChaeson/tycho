@@ -10,7 +10,7 @@ import { DEFAULT_LOCALE, normalizeLocale } from '@shared/i18n.ts';
 import { changedByText, projectRouterErrors, routerLine, tierText } from '@shared/labels.ts';
 import { loginName } from '@shared/logins.ts';
 import { formatTime } from '@shared/time.ts';
-import { TIER_IDS, canonicalTier, isTierInput, tierLabel, tierValueFrom, type TierId } from '@shared/tiers.ts';
+import { TIER_IDS, isTierId, tierLabel, tierValueFrom, type TierId } from '@shared/tiers.ts';
 import { Copyable, Fact, Facts, HashLink, Note, Problem } from '@/components/bits';
 import { Badge } from '@/components/ui/badge';
 import { ConfigProposalsCard } from '@/components/config-proposals-card';
@@ -74,6 +74,7 @@ const LEGACY_WEIXIN = '微信'; // i18n-ignore
 const GATEWAY_GROUP = '远程网关'; // i18n-ignore
 const LEGACY_GATEWAY = '门牌'; // i18n-ignore
 const GROUP_LABEL_KEYS: Record<string, string> = {
+  dispatch: 'set.group.dispatch',
   '执行': 'set.group.runs', // i18n-ignore
   '账号': 'set.group.accounts', // i18n-ignore
   '机器': 'set.group.machines', // i18n-ignore
@@ -192,7 +193,7 @@ function routerChoices(
     // own name, and a name the system no longer uses is marked as such.
     ...(held === '' || offered.includes(held as TierId)
       ? []
-      : [[held, isTierInput(held) ? (bound && offered.length > 0 ? tierLabel(held) : held) : t('set.router.tierStale', { tier: held, stale: tierText.stale })] as [string, string]]),
+      : [[held, isTierId(held) ? (bound && offered.length > 0 ? tierLabel(held) : held) : t('set.router.tierStale', { tier: held, stale: tierText.stale })] as [string, string]]),
   ];
 }
 
@@ -316,7 +317,7 @@ function SettingRow({ item, current, draft, saving, saved, busy, save, edit, acc
         <>
           {/* The operate tier is offered, not refused: the owner may want it anyway
               (roles-and-tiers.md §10.3). */}
-          {item.key === ROUTER_TIER && canonicalTier(field) === 'light' ? <Note className="mt-1 text-xs text-waiting-foreground">{t('set.router.operateTierWarn')}</Note> : null}
+          {item.key === ROUTER_TIER && field === 'light' ? <Note className="mt-1 text-xs text-waiting-foreground">{t('set.router.operateTierWarn')}</Note> : null}
           {item.stored && !item.overridden
             ? <Note className="mt-1 text-xs text-waiting-foreground">{t('set.row.staleStoredWarn')}</Note>
             : null}
@@ -721,6 +722,13 @@ function SettingsSearch({ entries, groups, onPick }: { entries: Entry[]; groups:
   );
 }
 
+function groupDispatchSettings(page: Listing): Listing {
+  return { ...page, settings: page.settings.map((item) =>
+    item.key.startsWith('dispatch.') || item.key === 'quota.warnPercent'
+      ? { ...item, group: 'dispatch' }
+      : item) };
+}
+
 export function SettingsPage() {
   const { locale, pack, setLocale, t } = useI18n();
   const hasOverride = Boolean(pack?.hasOverride);
@@ -728,7 +736,7 @@ export function SettingsPage() {
   // A group, or one item: a link to an item opens its group at it.
   const { place } = useParams();
   const navigate = useNavigate();
-  const { data, isPending, error } = useQuery(settingsQuery);
+  const { data, isPending, error } = useQuery({ ...settingsQuery, select: groupDispatchSettings });
   // What the Router's account and tier rows pick from, read for those two rows alone:
   // the page is drawn from its own read and does not wait for this one, and a failure
   // here leaves them offering nothing to bind.
@@ -1009,12 +1017,9 @@ export function SettingsPage() {
                       : t('set.groupNoteDefault')}
                   </Note>
                   <ConfigProposalsCard />
-                  {hiddenLegacyDispatch ? (
+                  {current === 'dispatch' ? (
                     <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand-border/70 bg-brand-soft/60 px-4 py-2.5 text-xs">
-                      <span className="flex items-center gap-2 text-foreground">
-                        <SlidersHorizontal className="size-3.5 text-primary" aria-hidden="true" />
-                        <span>{t('set.legacyDispatchBanner')}</span>
-                      </span>
+                      <SlidersHorizontal className="size-3.5 text-primary" aria-hidden="true" />
                       <HashLink href="#/accounts?tab=policy" className="font-medium text-link hover:underline">
                         {t('set.legacyDispatchLink')} →
                       </HashLink>

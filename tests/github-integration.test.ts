@@ -332,7 +332,7 @@ test('Router MCP tools github_list_prs and github_get_pr enforce project-bound G
   const projectId = f.ledger.createProject({ name: 'GitHub 项目', logins: ['t1'] }, USER);
   const otherProjectId = f.ledger.createProject({ name: '其他 GitHub 项目', logins: ['t1'] }, USER);
   f.ledger.putAccount(
-    { id: 't1', name: 't1', executor: 'claude', tiers: { execute: claudeTier('/tiers/execute.json') } },
+    { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } },
     USER,
     'ref-t1',
   );
@@ -448,7 +448,7 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
     id: 't1',
     name: 't1',
     executor: 'claude',
-    tiers: { execute: claudeTier('/tiers/execute.json') },
+    tiers: { standard: claudeTier('/tiers/execute.json') },
   };
   f.ledger.putAccount(account, USER, testCredentialRef('t1'));
 
@@ -616,7 +616,7 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
   const nodeToken = joined.token;
   const machine = f.ledger.getMachine(joined.machine_id)!;
 
-  const task = f.ledger.createTask({ projectId: f.projectId, roleId: 'implement', title: 'Test GH injection', goal: 'Push branch', acceptance: 'PR open' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 'Test GH injection', goal: 'Push branch', acceptance: 'PR open' }, USER);
   f.ledger.queueTask(task.id, USER);
   const run = f.ledger.createRun(
     task.id,
@@ -675,7 +675,8 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
   // Read-only run on the SAME GitHub project: a client that says its watch destroys the token
   // before the Worker is started gets it — the code fetch of that round's own repository source
   // is what needs it — and one that says nothing gets none.
-  const roTask = f.ledger.createTask({ projectId: f.projectId, roleId: 'analyse', title: 'Read-only analyse', goal: 'Inspect', acceptance: 'Report' }, USER);
+  const roTask = f.ledger.createTask({ projectId: f.projectId, title: 'Read-only analyse', goal: 'Inspect', acceptance: 'Report' }, USER);
+  f.force('UPDATE task SET review_of_json = ? WHERE id = ?', JSON.stringify({ task_id: task.id, run_id: run.id, writers: [] }), roTask.id);
   f.ledger.queueTask(roTask.id, USER);
   const roRun = f.ledger.createRun(
     roTask.id,
@@ -685,21 +686,21 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
       snapshot: {
         timeout_ms: RUN_LIMIT_MS,
         brief: 'b',
-        access: { permission: 'read', layer: 'sandbox' },
         source: ghSnapshotSource,
       },
       expectedRevision: roTask.revision,
     },
     USER,
   );
-  const roResult = await checkRunTokenDelivery(roTask.id, roRun.id, { github_readonly_fetch: true });
+  const roResult = await checkRunTokenDelivery(roTask.id, roRun.id, { github_review_fetch: true });
   assert.equal(roResult.credStatus, 200);
   assert.equal(roResult.credBody?.github_token, PAT_TOKEN);
   assert.equal(roResult.pollGithub, true);
 
   // The same round, on a client that does not claim it (a client from before the fix): no
   // token at all, rather than one handed to a Worker that would keep it.
-  const roLegacyTask = f.ledger.createTask({ projectId: f.projectId, roleId: 'analyse', title: 'Read-only analyse, older client', goal: 'Inspect', acceptance: 'Report' }, USER);
+  const roLegacyTask = f.ledger.createTask({ projectId: f.projectId, title: 'Read-only analyse, older client', goal: 'Inspect', acceptance: 'Report' }, USER);
+  f.force('UPDATE task SET review_of_json = ? WHERE id = ?', JSON.stringify({ task_id: task.id, run_id: run.id, writers: [] }), roLegacyTask.id);
   f.ledger.queueTask(roLegacyTask.id, USER);
   const roLegacyRun = f.ledger.createRun(
     roLegacyTask.id,
@@ -709,7 +710,6 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
       snapshot: {
         timeout_ms: RUN_LIMIT_MS,
         brief: 'b',
-        access: { permission: 'read', layer: 'sandbox' },
         source: ghSnapshotSource,
       },
       expectedRevision: roLegacyTask.revision,
@@ -729,7 +729,8 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
     { kind: 'repo', url: 'https://github.com/acme/other-repo.git' },
   ], USER);
   const folderSource = f.ledger.projectSources(mixedProjectId)[0]!;
-  const roFolderTask = f.ledger.createTask({ projectId: mixedProjectId, roleId: 'analyse', title: 'Read-only analyse in a folder', goal: 'Inspect', acceptance: 'Report' }, USER);
+  const roFolderTask = f.ledger.createTask({ projectId: mixedProjectId, title: 'Read-only analyse in a folder', goal: 'Inspect', acceptance: 'Report' }, USER);
+  f.force('UPDATE task SET review_of_json = ? WHERE id = ?', JSON.stringify({ task_id: task.id, run_id: run.id, writers: [] }), roFolderTask.id);
   f.ledger.queueTask(roFolderTask.id, USER);
   const roFolderRun = f.ledger.createRun(
     roFolderTask.id,
@@ -739,14 +740,13 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
       snapshot: {
         timeout_ms: RUN_LIMIT_MS,
         brief: 'b',
-        access: { permission: 'read', layer: 'sandbox' },
         source: snapshotSourceOf(folderSource),
       },
       expectedRevision: roFolderTask.revision,
     },
     USER,
   );
-  const roFolder = await checkRunTokenDelivery(roFolderTask.id, roFolderRun.id, { github_readonly_fetch: true });
+  const roFolder = await checkRunTokenDelivery(roFolderTask.id, roFolderRun.id, { github_review_fetch: true });
   assert.equal(roFolder.credStatus, 409);
   assert.equal(roFolder.pollGithub, undefined);
 
@@ -755,14 +755,14 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
   f.ledger.setProjectSources(nonGhProjectId, [
     { kind: 'repo', url: 'https://gitlab.example.com/team/internal.git' },
   ], USER);
-  const nonGhTask = f.ledger.createTask({ projectId: nonGhProjectId, roleId: 'implement', title: 'GitLab task', goal: 'Code', acceptance: 'Pass' }, USER);
+  const nonGhTask = f.ledger.createTask({ projectId: nonGhProjectId, title: 'GitLab task', goal: 'Code', acceptance: 'Pass' }, USER);
   f.ledger.queueTask(nonGhTask.id, USER);
   const nonGhRun = f.ledger.createRun(
     nonGhTask.id,
     { login: account, machine, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b' }, expectedRevision: nonGhTask.revision },
     USER,
   );
-  const nonGhResult = await checkRunTokenDelivery(nonGhTask.id, nonGhRun.id, { github_readonly_fetch: true });
+  const nonGhResult = await checkRunTokenDelivery(nonGhTask.id, nonGhRun.id, { github_review_fetch: true });
   assert.equal(nonGhResult.credStatus, 409);
   assert.equal(nonGhResult.pollGithub, undefined);
 
@@ -773,7 +773,7 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
     const oddProjectId = f.ledger.createProject({ name: `不是 github.com 的项目 ${index + 1}`, logins: ['t1'] }, USER);
     f.ledger.setProjectSources(oddProjectId, [{ kind: 'repo', url }], USER);
     const oddSource = f.ledger.projectSources(oddProjectId)[0]!;
-    const oddTask = f.ledger.createTask({ projectId: oddProjectId, roleId: 'implement', title: '写的活', goal: 'Code', acceptance: 'Pass' }, USER);
+    const oddTask = f.ledger.createTask({ projectId: oddProjectId, title: '写的活', goal: 'Code', acceptance: 'Pass' }, USER);
     f.ledger.queueTask(oddTask.id, USER);
     const oddRun = f.ledger.createRun(
       oddTask.id,
@@ -799,7 +799,7 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
     { login: account, machine, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b' }, expectedRevision: knowledgeTask.revision },
     USER,
   );
-  const knowledgeResult = await checkRunTokenDelivery(knowledgeTask.id, knowledgeRun.id, { github_readonly_fetch: true });
+  const knowledgeResult = await checkRunTokenDelivery(knowledgeTask.id, knowledgeRun.id, { github_review_fetch: true });
   assert.equal(knowledgeResult.credStatus, 409);
   assert.equal(knowledgeResult.pollGithub, undefined);
 

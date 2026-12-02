@@ -13,7 +13,7 @@ const project: Project = {
   login_mode: 'all',
   machines: [],
   spawn_machines: false,
-  router: { account: 'gemini', tier: 'decide' },
+  router: { account: 'gemini', tier: 'standard' },
   moving: 1,
   waiting: 1,
 };
@@ -42,7 +42,7 @@ const sampleWorks: Task[] = [
     assignment: {
       role_id: 'r1',
       role_name: '协调者',
-      tier: 'decide',
+      tier: 'standard',
       tier_source: 'role',
       login_name: 'gemini',
       executor: 'gemini',
@@ -71,7 +71,7 @@ const sampleChildren: Task[] = [
     assignment: {
       role_id: 'r2',
       role_name: '实施',
-      tier: 'execute',
+      tier: 'standard',
       tier_source: 'role',
       login_name: 'codex',
       executor: 'codex',
@@ -82,6 +82,7 @@ const sampleChildren: Task[] = [
   }),
   makeTask({
     id: 'c-rev',
+    review_of_json: JSON.stringify({ task_id: 'c-impl' }),
     parent_id: 'w-upgrade',
     title: '独立审阅：合并端兼容风险',
     state: 'ready',
@@ -90,7 +91,7 @@ const sampleChildren: Task[] = [
     assignment: {
       role_id: 'r3',
       role_name: '审阅',
-      tier: 'decide',
+      tier: 'standard',
       tier_source: 'role',
       login_name: 'gemini',
       executor: 'gemini',
@@ -342,7 +343,7 @@ describe('ProjectDispatchGraph', () => {
     const user = userEvent.setup();
     const ulidProject: Project = {
       ...project,
-      router: { account: '01M7YCRB7KSBECBCJXHM0Q6SZH', account_name: 'gemini-main', tier: 'decide' },
+      router: { account: '01M7YCRB7KSBECBCJXHM0Q6SZH', account_name: 'gemini-main', tier: 'standard' },
     };
     const multiRoundWorks: Task[] = [
       makeTask({

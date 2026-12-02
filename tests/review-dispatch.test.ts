@@ -40,8 +40,8 @@ import { snapshotSourceOf } from '../shared/sources.ts';
 import type { NodeSourceHead } from '../shared/node-protocol.ts';
 import { claudeTier, content, DISPATCH_TUNED, fixture, type Fixture, memoryLogins, readOnlyEverywhere, RUN_LIMIT_MS, tuned, USER } from './helpers.ts';
 
-const CLAUDE: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { execute: claudeTier('/tiers/execute.json'), decide: claudeTier('/tiers/decide.json') } };
-const CODEX: Account = { id: 't2', name: 't2', executor: 'codex', tiers: { decide: { kind: 'content', text: 'model = "x"\n' }, execute: { kind: 'content', text: 'model = "y"\n' } } };
+const CLAUDE: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json'), light: claudeTier('/tiers/decide.json') } };
+const CODEX: Account = { id: 't2', name: 't2', executor: 'codex', tiers: { light: { kind: 'content', text: 'model = "x"\n' }, standard: { kind: 'content', text: 'model = "y"\n' } } };
 const AUTHOR_SAYS = '作者自己说：全部测试都过了，放心';
 const ROUTER_SAYS = '负责人的话：作者说已经修好，你确认一下就行';
 const COMMIT = 'c'.repeat(40);
@@ -111,7 +111,7 @@ function setUp(t: TestContext, accounts: Account[] = [CLAUDE, CODEX], codex = co
       const report = reports.get(executor);
       if (report === undefined) return everywhere.reported(machineId, executor);
       const base = everywhere.reported(machineId, executor);
-      return report === null ? null : { ...base, read_only: { ...base.read_only!, available: false, error: '只读起不来' } };
+      return report === null ? null : base;
     },
     executors: { claude: claudeAdapter, codex },
     log: () => {},
@@ -130,8 +130,9 @@ const folderHead = (overrides: Partial<NodeSourceHead> = {}): NodeSourceHead =>
 // The implementation's round, dispatched and settled by its author with its own words, and what
 // its machine read of the code (absent: the machine reported nothing).
 async function implemented(s: ReturnType<typeof setUp>, receipt: Record<string, unknown> = {}, head?: NodeSourceHead): Promise<{ taskId: string; runId: string }> {
-  const created = await s.call('create_task', { title: '修缓存', goal: '让缓存不过期', acceptance: '测试通过', scope: '只动 cache/', role_id: 'implement' });
-  const taskId = created.text.split('：')[1]!;
+  const created = await s.call('create_task', { title: '修缓存', goal: '让缓存不过期', acceptance: '测试通过', scope: '只动 cache/', independent_review: true });
+  assert.equal(created.isError, false, created.text);
+  const taskId = created.text.split('：')[1]!.split('，')[0]!;
   await s.dispatcher.tick();
   const run = s.launched.at(-1)!.run;
   s.f.ledger.markRunRunning(run.id, { sessionRef: 'author-session' });
@@ -162,7 +163,7 @@ function pin(s: ReturnType<typeof setUp>, taskId: string, pinned: { id: string; 
 }
 
 const review = async (s: ReturnType<typeof setUp>, taskId: string): Promise<string> => {
-  const made = await s.call('create_task', { title: '审修缓存', goal: ROUTER_SAYS, acceptance: '给结论', role_id: 'review', review_of: taskId });
+  const made = await s.call('create_task', { title: '审修缓存', goal: ROUTER_SAYS, acceptance: '给结论', review_of: taskId });
   assert.equal(made.isError, false, made.text);
   return made.text.split('：')[1]!.split('，')[0]!;
 };
@@ -193,9 +194,9 @@ test('a review is bound to the commit the round reported, as its machine read it
     [],
     ['claude'],
   ]);
-  // Without naming a Task, a standalone review task is allowed and fetches nothing.
+  // A standalone task does not bind another task's artifacts.
   const before = s.fetched.length;
-  const standalone = await s.call('create_task', { title: 'x', goal: 'x', acceptance: 'x', role_id: 'review' });
+  const standalone = await s.call('create_task', { title: 'x', goal: 'x', acceptance: 'x' });
   assert.equal(standalone.isError, false, standalone.text);
   assert.equal(s.fetched.length, before);
 });
@@ -253,7 +254,7 @@ test('a Task with no code source is bound to its files alone: there is no commit
 
 test('a review binds best-effort to the round source even if repinned, falling back to pinned when snapshot lacks source', async (t) => {
   const s = setUp(t);
-  const task = s.f.ledger.createTask({ projectId: s.f.projectId, title: '修缓存', goal: '让缓存不过期', acceptance: '测试通过', roleId: 'implement' }, USER);
+  const task = s.f.ledger.createTask({ projectId: s.f.projectId, title: '修缓存', goal: '让缓存不过期', acceptance: '测试通过' }, USER);
   s.f.ledger.queueTask(task.id, USER);
   const repo = { id: 's1', kind: 'repo' as const, url: REMOTE };
   s.f.force('UPDATE project SET sources_json = ? WHERE id = ?', JSON.stringify([repo]), s.f.projectId);
@@ -286,7 +287,7 @@ test('the review brief keeps the bound Task and commit while delivering the revi
   // The first review of a product has nobody to spread from: it is placed by the order.
   assert.equal(createdRun(s.f, sent.run).placed_by, 'order');
   const snapshot = snapshotOf(sent.run);
-  assert.deepEqual([snapshot.tier, snapshot.tier_source], ['standard', 'reviewed'], '审阅跟着被审那一轮的档位');
+  assert.equal(snapshot.tier, 'standard');
   for (const expected of ['让缓存不过期', '测试通过', '只动 cache/', HEAD, REMOTE, 'main', START, '"verdict"', 'pass', 'reject', 'cannot']) {
     assert.ok(snapshot.brief.includes(expected), expected);
   }
@@ -377,152 +378,29 @@ test('a Task without a start gives the reviewed commit without a start commit ra
 });
 
 
-test('with no other executor in the project, a review runs on its author\'s executor in a new session and says so', async (t) => {
+test('a bound review holds when only its author is available', async t => {
   const s = setUp(t, [CLAUDE]);
   const { taskId } = await implemented(s);
   const reviewId = await review(s, taskId);
   await s.dispatcher.tick();
-  const sent = s.launched.at(-1)!.run;
-  assert.deepEqual([sent.task_id, sent.login_id], [reviewId, 't1'], '没有别的执行器：由写它的 claude 来审');
-  const snapshot = snapshotOf(sent);
-  assert.equal(snapshot.session_ref, undefined, '开新会话');
-  assert.ok(!snapshot.brief.includes(AUTHOR_SAYS), '不自动带作者自述');
-  assert.ok(snapshot.brief.includes(ROUTER_SAYS), '审阅任务自己的要求要送达，不能替换冻结基准');
-  assert.equal(snapshot.same_executor?.executor, 'claude');
-  assert.equal(snapshot.access?.permission, 'read', '照样只读');
-  assert.match(snapshot.same_executor!.reason, /未换执行器/);
-  assert.match(snapshot.same_executor!.reason, /没有其他执行器/);
-  assert.deepEqual(createdRun(s.f, sent).same_executor, snapshot.same_executor, '时间线上记着');
-  // Cross-executor is a soft preference, so pinning the author's account is allowed.
-  assert.equal((await s.call('update_task', { task_id: reviewId, login_id: 't1' })).isError, false);
-  // Its pass counts, and says it was not independent.
-  s.f.ledger.markRunRunning(sent.id);
-  s.f.ledger.settleRun(sent.id, 0, PASS as never, SAME);
-  const verdict = JSON.parse((await s.call('get_task', { task_id: reviewId })).text).task.verdict;
-  assert.equal(verdict.same_executor, 'claude');
-  assert.equal(s.f.task(taskId).state, 'done');
-  const recorded = s.f.peek<{ detail_json: string }>("SELECT detail_json FROM change WHERE task_id = ? AND action = 'task.accept'", taskId);
-  assert.equal(JSON.parse(recorded[0]!.detail_json).same_executor, 'claude');
-});
-
-test('a review falls back only when other executors are genuinely unavailable, and waits when merely busy', async (t) => {
-  const cases: [string, (s: ReturnType<typeof setUp>) => void, RegExp][] = [
-    ['resting', (s) => s.f.ledger.restRouterLogin('t2', { message: '额度用完' }), /t2 额度歇到/],
-    ['signed out', (s) => s.f.ledger.rejectCredential('t2', 'ref-t2'), /t2 登录已失效/],
-    ['no machine', (s) => s.unreachable.add('t2'), /t2 没有能用的机器/],
-  ];
-  for (const [name, out, said] of cases) {
-    const s = setUp(t);
-    const { taskId } = await implemented(s);
-    const reviewId = await review(s, taskId);
-    out(s);
-    await s.dispatcher.tick();
-    const sent = s.launched.at(-1)!.run;
-    assert.deepEqual([sent.task_id, sent.login_id], [reviewId, 't1'], name);
-    assert.match(snapshotOf(sent).same_executor!.reason, said, name);
-  }
-  // When the independent non-writer executor is merely busy (full), the review waits instead of falling back to the writer.
-  const s = setUp(t, [CLAUDE, { ...CODEX, maxRuns: 0 }]);
-  const { taskId } = await implemented(s);
-  const reviewId = await review(s, taskId);
-  const launchedBefore = s.launched.length;
+  assert.equal(s.f.task(reviewId).state, 'held');
+  assert.equal(s.f.ledger.listRuns(reviewId).length, 0);
+  s.f.ledger.updateTask(reviewId, { loginId: CLAUDE.id }, USER);
+  s.f.ledger.resumeTask(reviewId, USER);
   await s.dispatcher.tick();
-  assert.equal(s.launched.length, launchedBefore, '非作者审阅者仅并发满时等待，不退回作者执行器');
-  assert.equal(s.f.task(reviewId).state, 'queued');
-});
-
-test("a review respects an explicit pin while not stalling on missing read-only probes", async (t) => {
-  // Pinned to the other executor, which rests: the pin is the choice, and the review waits for it.
-  const pinned = setUp(t);
-  const first = await implemented(pinned);
-  const reviewId = await review(pinned, first.taskId);
-  assert.equal((await pinned.call('update_task', { task_id: reviewId, login_id: 't2' })).isError, false);
-  pinned.f.ledger.restRouterLogin('t2', { message: '额度用完' });
-  await pinned.dispatcher.tick();
-  assert.equal(pinned.f.task(reviewId).state, 'queued');
-  assert.notEqual(pinned.launched.at(-1)!.run.task_id, reviewId);
-  // Missing read-only probe never blocks dispatch: codex runs immediately.
-  const waiting = setUp(t);
-  const second = await implemented(waiting);
-  const other = await review(waiting, second.taskId);
-  waiting.reports.set('codex', null);
-  await waiting.dispatcher.tick();
-  assert.equal(waiting.launched.at(-1)!.run.task_id, other);
-  assert.equal(waiting.launched.at(-1)!.run.login_id, 't2');
-});
-
-test('read-only probe errors are advisory and never block codex review dispatch', async (t) => {
-  // Legacy read_only.available=false is advisory only: codex still dispatches in read permission.
-  const s = setUp(t);
-  const first = await implemented(s);
-  const reviewId = await review(s, first.taskId);
-  s.reports.set('codex', 'down');
-  await s.dispatcher.tick();
-  const sent = s.launched.at(-1)!.run;
-  assert.deepEqual([sent.task_id, sent.login_id, snapshotOf(sent).access?.permission], [reviewId, 't2', 'read']);
-});
-
-test('a fallback review out of contact is judged when its executor has somewhere to go on, and its login stays on the record while it waits for a machine', async (t) => {
-  const s = setUp(t, [CLAUDE]);
-  const { taskId } = await implemented(s);
-  const reviewId = await review(s, taskId);
-  await s.dispatcher.tick();
-  const round = s.launched.at(-1)!.run;
-  assert.equal(round.task_id, reviewId);
-  s.f.ledger.markRunRunning(round.id);
-  s.lost.push(round);
-  await s.dispatcher.tick();
-  assert.deepEqual(s.presumed, [round.id], '写它的执行器有地方接着做：旧的一轮拿去判定');
-  // A review whose other executor rests, and whose author's login has no machine that answers:
-  // that login is what it waits for, round after round, until a machine answers.
-  const w = setUp(t);
-  const second = await implemented(w);
-  const waiting = await review(w, second.taskId);
-  w.f.ledger.restRouterLogin('t2', { message: '额度用完' });
-  w.unreachable.add('t1');
-  await w.dispatcher.tick();
-  await w.dispatcher.tick();
-  assert.deepEqual(w.dispatcher.waitingLogins().map(({ login_id }) => login_id), ['t1']);
-  w.unreachable.delete('t1');
-  await w.dispatcher.tick();
-  assert.equal(w.launched.at(-1)!.run.task_id, waiting);
-  assert.deepEqual(w.dispatcher.waitingLogins(), []);
-});
-
-test("a review whose author's executor rests too waits for whichever comes back first", async (t) => {
-  const s = setUp(t, [CLAUDE]);
-  const { taskId } = await implemented(s);
-  const reviewId = await review(s, taskId);
-  s.f.ledger.restRouterLogin('t1', { message: '额度用完' });
-  await s.dispatcher.tick();
-  assert.equal(s.f.task(reviewId).state, 'queued');
-  assert.equal(s.dispatcher.waitOf(s.f.task(reviewId))?.rest?.login, 't1');
-});
-
-test("cross-executor is a soft preference: createRun allows author's executor and records sameExecutor metadata", async (t) => {
-  const s = setUp(t, [CLAUDE]);
-  const { taskId } = await implemented(s);
-  const reviewId = await review(s, taskId);
-  const login = s.f.ledger.getAccount('t1')!;
-  const machine = s.f.ledger.listMachines()[0]!;
-  const same = { executor: 'claude', reason: '未换执行器' };
-  const run = s.f.ledger.createRun(reviewId, {
-    login, machine, snapshot: { timeout_ms: RUN_LIMIT_MS }, expectedRevision: s.f.task(reviewId).revision, sameExecutor: same,
-  }, { actor: 'dispatcher' });
-  assert.deepEqual(createdRun(s.f, run).same_executor, same);
-  assert.deepEqual(snapshotOf(run).same_executor, same);
+  assert.equal(s.f.task(reviewId).state, 'held');
+  assert.equal(s.f.ledger.listRuns(reviewId).length, 0);
 });
 
 test('a review nobody can take, not even its author\'s executor, stops and says which executors wrote the product', async (t) => {
   // The only writer has been left with light content. Its standard product still requires standard review.
   const s = setUp(t, [{ ...CLAUDE }]);
   const { taskId } = await implemented(s);
-  s.accounts[0]!.tiers = { operate: CLAUDE.tiers.execute! };
+  s.accounts[0]!.tiers = { light: CLAUDE.tiers.standard! };
   const reviewId = await review(s, taskId);
   await s.dispatcher.tick();
   assert.deepEqual([s.f.task(reviewId).state, s.f.task(reviewId).reason], ['held', noReviewerText(['claude'], 'standard')]);
   // The Router cannot make a review something other than a review, nor accept without review unless explicit.
-  assert.match((await s.call('update_task', { task_id: reviewId, role_id: 'analyse' })).text, /审阅任务的职能不能改/);
   assert.match((await s.call('accept_task', { task_id: taskId, basis: '只有一个执行器' })).text, /要独立审阅/);
   await createAcceptor({ ledger: s.f.ledger, dataDir: s.f.dir }).accept(taskId, '只有一个执行器，我看过了', { actor: 'console' }, { withoutReview: true });
   assert.equal(s.f.task(taskId).state, 'done');
@@ -539,13 +417,13 @@ test('after a pass the Host accepts the registered product under the Router gran
   assert.equal(s.f.task(taskId).state, 'done');
   assert.deepEqual(s.fetched, [runId], '验收不再重取：审阅看的就是留下的这一份');
   const seen = JSON.parse((await s.call('get_task', { task_id: reviewId })).text).task;
-  assert.deepEqual([seen.tier, seen.tier_source], ['decide', '跟着被审的那一轮'], '工具输出也认这个来源');
+  assert.equal(seen.tier, 'standard');
   const verdict = seen.verdict;
   assert.match(verdict.result, /通过/);
   assert.equal(verdict.same_executor, undefined, '换了执行器的结论不带标注');
 });
 
-test('a rejected Task stays ready until reworked; reworking on decide tier starts a new session', async (t) => {
+test('a rejected Task stays ready until reworked; changing tiers for rework starts a new session', async (t) => {
   const s = setUp(t);
   const { taskId } = await implemented(s);
   const reviewId = await review(s, taskId);
@@ -555,19 +433,19 @@ test('a rejected Task stays ready until reworked; reworking on decide tier start
   s.f.ledger.settleRun(round.id, 0, REJECT as never, SAME);
   assert.equal(s.f.task(taskId).state, 'ready');
   assert.equal(s.f.task(reviewId).state, 'done');
-  s.f.ledger.updateTask(taskId, { tierOverride: { tier: 'decide', reason: '按审阅意见升档修改' } }, USER);
+  s.f.ledger.updateTask(taskId, { tier: 'light', tierReason: '按审阅意见改用轻量档' }, USER);
   s.f.ledger.reworkTask(taskId, '按审阅意见修改', s.f.task(taskId).revision, USER);
   await s.dispatcher.tick();
   const next = s.launched.at(-1)!.run;
   assert.equal(next.task_id, taskId);
   const snapshot = snapshotOf(next);
-  assert.deepEqual([snapshot.tier, snapshot.tier_source, snapshot.session_ref], ['standard', 'override', undefined]);
+  assert.deepEqual([snapshot.tier, snapshot.session_ref], ['light', undefined]);
   assert.match(JSON.stringify(snapshot.inputs), /按审阅意见修改/);
   assert.match(snapshot.brief, /先核对现场/);
 });
 
-test('a bound rejection returns to the original author session across standard tier aliases', async (t) => {
-  const s = setUp(t, [{ ...CLAUDE, tiers: { execute: CLAUDE.tiers.execute!, decide: CLAUDE.tiers.execute! } }, CODEX]);
+test('a bound rejection returns to the original author session when its tier is unchanged', async (t) => {
+  const s = setUp(t, [{ ...CLAUDE, tiers: { standard: CLAUDE.tiers.standard!, light: CLAUDE.tiers.standard! } }, CODEX]);
   const product = await implemented(s);
   const reviewId = await review(s, product.taskId);
   await s.dispatcher.tick();
@@ -576,43 +454,13 @@ test('a bound rejection returns to the original author session across standard t
   assert.equal(snapshotOf(reviewRun).session_ref, undefined);
   s.f.ledger.markRunRunning(reviewRun.id, { sessionRef: 'review-session' });
   s.f.ledger.settleRun(reviewRun.id, 0, REJECT as never, SAME);
-  s.f.ledger.updateTask(product.taskId, { tierOverride: { tier: 'decide', reason: '有绑定的返工' } }, USER);
   s.f.ledger.reworkTask(product.taskId, '核对打回证据并修正', s.f.task(product.taskId).revision, USER,
     { reviewRunId: reviewRun.id, productRunId: product.runId });
   await s.dispatcher.tick();
   const next = s.launched.at(-1)!.run;
   assert.equal(next.task_id, product.taskId);
   const snapshot = snapshotOf(next);
-  assert.deepEqual([snapshot.tier, snapshot.tier_origin_key, snapshot.session_ref], ['standard', 'decide', 'author-session']);
-});
-
-test('fast diff review gets the bounded evidence instructions in a fresh read-only session', async (t) => {
-  const s = setUp(t);
-  const taskId = s.f.ledger.createTask({ projectId: s.f.projectId, title: 'Scoped change', goal: 'Modify one component', reviewPolicy: 'fast_diff' }, { actor: 'console' }).id;
-  s.f.ledger.queueTask(taskId, USER);
-  await s.dispatcher.tick();
-  const author = s.launched.at(-1)!.run;
-  s.f.ledger.markRunRunning(author.id, { sessionRef: 'author-session' });
-  s.f.ledger.settleRun(author.id, 0, { status: 'done', summary: AUTHOR_SAYS, artifacts: [{ kind: 'commit', ref: COMMIT }] });
-  const reviewId = await review(s, taskId);
-  await s.dispatcher.tick();
-  const reviewRun = s.launched.at(-1)!.run;
-  assert.equal(reviewRun.task_id, reviewId);
-  const snapshot = snapshotOf(reviewRun);
-  assert.match(snapshot.brief, /差异快审/);
-  assert.match(snapshot.brief, /start\.\.reviewed\.commit/);
-  assert.match(snapshot.brief, /证据覆盖全部要求/);
-  assert.equal(snapshot.access?.permission, 'read');
-  assert.equal(snapshot.review_policy, 'none');
-  assert.equal(snapshot.session_ref, undefined);
-});
-
-test('a brief says what its role must hand over', (t) => {
-  const f = fixture(t);
-  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g', roleId: 'analyse' }, USER);
-  // An analysis is read-only: its Claude round takes model-only content.
-  const { brief } = prepareSnapshot(task, { ...CLAUDE, tiers: { decide: content('{"model":"m"}') } }, { claude: claudeAdapter }, { timeoutMs: RUN_LIMIT_MS, role: f.ledger.getRole('analyse')! });
-  assert.match(brief, /职能“只读调研”的交付物为报告：回执的 `artifacts` 须包含 `kind` 为 `report` 的项/);
+  assert.deepEqual([snapshot.tier, snapshot.tier_origin_key, snapshot.session_ref], ['standard', 'standard', 'author-session']);
 });
 
 test('a round that comes in while the files are being taken over is refused, not paired with them', async (t) => {
@@ -647,13 +495,19 @@ test('a taking-over that fails keeps the record and the identity the last one re
   s.f.ledger.settleRun(round.id, 0, PASS as never, SAME);
   // A second review is asked for while the machine is gone: falls back to the previous registration cleanly.
   s.machine.fail = '机器连不上';
-  const second = await s.call('create_task', { title: '再审', goal: 'g', acceptance: 'a', role_id: 'review', review_of: taskId });
+  const second = await s.call('create_task', { title: '再审', goal: 'g', acceptance: 'a', review_of: taskId });
   assert.equal(second.isError, false, second.text);
   const held = s.f.ledger.artifactsOfRun(runId)!;
   assert.deepEqual(held.registration?.files, [], '取回失败不覆盖成功登记的那一份');
   assert.equal(held.problem?.problem, '机器连不上', '失败的原因记在旁边');
   assert.deepEqual(s.f.ledger.currentProduct(taskId).files, bindingOf(s.f, first).files);
-  // The pass still speaks for the product, and accepting does not ask the machine again.
+  // The new request must finish before acceptance; it reuses the registered files.
+  await assert.rejects(() => s.acceptor.accept(taskId, '复核中', USER), /正在独立审阅中/);
+  await s.dispatcher.tick();
+  const secondRound = s.launched.at(-1)!.run;
+  assert.equal(secondRound.task_id, second.text.split('：')[1]!.split('，')[0]);
+  s.f.ledger.markRunRunning(secondRound.id);
+  s.f.ledger.settleRun(secondRound.id, 0, PASS as never, SAME);
   const asked = s.fetched.length;
   await s.acceptor.accept(taskId, '审阅通过', USER);
   assert.equal(s.fetched.length, asked);
@@ -668,7 +522,7 @@ test('concurrent requests share one taking, and a binding takes only the latest 
   assert.equal(s.fetched.length, 1);
   const second = await s.acceptor.register(taskId);
   assert.notEqual(first.registration, second.registration);
-  const bind = (registered: typeof first) => () => s.f.ledger.createTask({ projectId: s.f.projectId, title: '审', goal: 'g', roleId: 'review', reviewOf: { taskId, ...registered } }, { actor: 'router' });
+  const bind = (registered: typeof first) => () => s.f.ledger.createTask({ projectId: s.f.projectId, title: '审', goal: 'g', reviewOf: { taskId, ...registered } }, { actor: 'router' });
   assert.throws(bind(first), /又被重新取回登记了一次/, '被后一次登记替换的那一份不能再绑');
   const review = bind(second)();
   const binding = bindingOf(s.f, review.id);
@@ -686,7 +540,7 @@ for (const product of ['code', 'report'] as const) {
       ({ taskId } = await implemented(s, { artifacts: [{ kind: 'commit', ref: HEAD }, { kind: 'branch', ref: 'main' }, { kind: 'report', ref: AUTHOR_SAYS }] }, repoHead({ head: HEAD, remote_head: HEAD })));
       pin(s, taskId, { id: 's1', kind: 'repo', url: REMOTE });
     } else {
-      const made = await s.call('create_task', { title: '核对系统', goal: '核对版本及实际命令输出', acceptance: '原始版本与退出码可核对', scope: '只核对版本', role_id: 'verify' });
+      const made = await s.call('create_task', { title: '核对系统', goal: '核对版本及实际命令输出', acceptance: '原始版本与退出码可核对', scope: '只核对版本' });
       assert.equal(made.isError, false, made.text);
       taskId = made.text.split('：')[1]!;
       await s.dispatcher.tick();
@@ -731,7 +585,7 @@ for (const product of ['code', 'report'] as const) {
     assert.ok(!firstSnapshot.includes(extra.scope));
     assert.ok(!deliveredBrief.includes(AUTHOR_SAYS));
     assert.ok(!JSON.stringify(snapshot.history).includes(AUTHOR_SAYS));
-    assert.equal(snapshot.access?.permission, 'read');
+    assert.equal(snapshot.review_of, taskId);
     assert.equal(s.f.task(taskId).state, 'ready');
   });
 }
@@ -761,51 +615,3 @@ test('continuing on the same machine cold-starts when the task changes directori
   assert.deepEqual(snapshotOf(next).source, snapshotSourceOf({ ...other, kind: 'folder' }));
   assert.equal(snapshotOf(next).session_ref, undefined);
 });
-
-for (const { name, from, to, allows, cwd, calls, warm } of [
-  { name: 'the default adapter cold-starts when write access is added', from: 'read', to: 'write', cwd: '/work/stable' },
-  { name: 'read to write resumes with adapter proof for the same pinned directory', from: 'read', to: 'write', allows: true, cwd: '/work/stable', calls: true, warm: true },
-  { name: 'read to write cold-starts when the adapter rejects the transition', from: 'read', to: 'write', allows: false, cwd: '/work/stable', calls: true },
-  { name: 'read to write cold-starts for an unverifiable directory', from: 'read', to: 'write', allows: true, cwd: 'relative' },
-  { name: 'write to read is always cold without consulting the adapter', from: 'write', to: 'read', allows: true, cwd: '/work/stable' },
-] as const) {
-  test(name, async (t) => {
-    type ResumeInput = Parameters<NonNullable<Adapter['resumeAcrossPermissions']>>[0];
-    const inputs: ResumeInput[] = [];
-    const adapter = allows === undefined ? codexAdapter : {
-      ...codexAdapter,
-      resumeAcrossPermissions(input: ResumeInput) { inputs.push(input); return allows; },
-    };
-    const s = setUp(t, [CLAUDE, CODEX], adapter);
-    const { f, dispatcher } = s;
-    const machine = f.ledger.getMachine('h1')!;
-    f.force('UPDATE machine SET platform = ? WHERE id = ?', 'linux v24.0.0', machine.id);
-    const source = { kind: 'folder', path: cwd, machine_uid: machine.uid };
-    f.ledger.setProjectSources(f.projectId, [source], USER);
-    const role = (permission: 'read' | 'write') => permission === 'read' ? 'analyse' : 'implement';
-    const task = f.ledger.createTask({ projectId: f.projectId, title: '任务', goal: '目标', roleId: role(from), loginId: CODEX.id }, USER);
-    f.ledger.queueTask(task.id, USER);
-    await dispatcher.tick();
-    const first = s.launched[0]!.run;
-    assert.equal(snapshotOf(first).access?.permission, from);
-    f.ledger.markRunRunning(first.id, { sessionRef: 'original-session' });
-    const patch = { roleId: role(to) };
-    const owner = { actor: 'console' };
-    assert.throws(() => f.ledger.updateTask(task.id, patch, owner), /变更执行权限/);
-    f.ledger.settleRun(first.id, 1, null, { kind: 'interrupted', sessionRef: 'original-session' });
-    assert.equal(f.run(first.id).state, 'ended');
-    assert.equal(f.run(first.id).session_ref, 'original-session');
-    const changed = f.ledger.updateTask(task.id, patch, owner);
-    assert.equal(changed.revision, first.task_revision + 1);
-    f.ledger.resumeTask(task.id, USER);
-    await dispatcher.tick();
-    const next = s.launched[1]!.run;
-    assert.deepEqual([next.task_id, next.machine_id, next.login_id, next.task_revision],
-      [task.id, first.machine_id, first.login_id, changed.revision]);
-    assert.deepEqual(snapshotOf(next).tier_value, snapshotOf(first).tier_value);
-    assert.equal(snapshotOf(next).access?.permission, to);
-    assert.equal(snapshotOf(next).session_ref, warm ? 'original-session' : undefined);
-    assert.equal(inputs.length > 0, calls === true);
-    for (const input of inputs) assert.deepEqual(input, { version: 'v', os: 'linux', source: 'folder', cwd, from, to });
-  });
-}

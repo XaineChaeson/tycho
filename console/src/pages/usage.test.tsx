@@ -13,8 +13,8 @@ import { rangeOf } from '@/lib/usage';
 
 const today = rangeOf(7).days.at(-1)!;
 const figures = (input: number, cost = 0, unpriced = 0) => ({ input, output: 10, cache_read: 100, cache_write: 0, list_cost_usd: cost, unpriced });
-const unit = (over: object) => ({ day: today, source: 'run', project_id: 'p1', project_dropped: false, role_id: 'implement', tier: 'execute', login_id: 'a1', executor: 'claude', units: 1, without_usage: 0, duration_ms: 600_000, ...over });
-const cell = (over: object) => ({ day: today, source: 'run', project_id: 'p1', project_dropped: false, role_id: 'implement', tier: 'execute', login_id: 'a1', executor: 'claude', model: 'model-a', model_basis: 'reported', units: 1, ...figures(1000, 0.5), ...over });
+const unit = (over: object) => ({ day: today, source: 'run', project_id: 'p1', project_dropped: false, role_id: 'implement', tier: 'standard', login_id: 'a1', executor: 'claude', units: 1, without_usage: 0, duration_ms: 600_000, ...over });
+const cell = (over: object) => ({ day: today, source: 'run', project_id: 'p1', project_dropped: false, role_id: 'implement', tier: 'standard', login_id: 'a1', executor: 'claude', model: 'model-a', model_basis: 'reported', units: 1, ...figures(1000, 0.5), ...over });
 
 const REPORT: UsageReport = {
   from: '', to: '', tz_offset_minutes: 480,
@@ -156,14 +156,11 @@ test('use adds up by project, with the Router and quota reads apart, and by mode
   expect(screen.getByText('3 轮')).toBeInTheDocument();
   expect(screen.getByText('负责人 3 个回合')).toBeInTheDocument();
 
-  await page.user.click(screen.getByRole('radio', { name: '职能' }));
-  const roles = await screen.findByRole('table', { name: '按职能分的用量' });
-  expect(within(roles).getByRole('row', { name: /^负责人/ })).toHaveTextContent('200');
-  expect(within(roles).getByRole('row', { name: /^实现/ })).toBeInTheDocument();
+  expect(screen.queryByRole('radio', { name: '职能' })).toBeNull();
 
   await page.user.click(screen.getByRole('radio', { name: '档位' }));
   const tiers = await screen.findByRole('table', { name: '按档位分的用量' });
-  expect(within(tiers).getByRole('row', { name: /^执行档/ })).toHaveTextContent('6,000');
+  expect(within(tiers).getByRole('row', { name: /^标准档/ })).toHaveTextContent('6,000');
   expect(within(tiers).getByRole('row', { name: /^负责人/ })).toBeInTheDocument();
 
   await page.user.click(screen.getByRole('radio', { name: '模型' }));

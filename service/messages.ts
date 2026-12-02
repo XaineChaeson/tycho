@@ -1,8 +1,7 @@
 import { reportAuditView } from './run-report.ts';
 import type { Ctx, Db } from './db.ts';
-import { nowIso, TASK_SELECT, TASK_TIER_COLUMNS, writeChange } from './db.ts';
+import { nowIso, TASK_SELECT, writeChange } from './db.ts';
 import { InputError } from './errors.ts';
-import type { TierSource } from '../shared/roles.ts';
 import type { TierId } from '../shared/tiers.ts';
 import { fromOwner } from '../shared/triggers.ts';
 import { ulid } from './ids.ts';
@@ -136,7 +135,6 @@ export interface ProjectRow {
   // Null account inherits the service default. Null tier uses the selected executor's default.
   router_account: string | null;
   router_tier: string | null;
-  router_tier_v2?: string | null;
   // Optional single-group category for organizing projects in the sidebar and projects directory.
   category: string | null;
   // 1 when pinned to the top of the project list.
@@ -230,12 +228,7 @@ export interface TaskSummary {
   wake_at: string | null;
   // The source the Task is pinned to (shared/sources.ts TaskSource), for the page's list.
   source_json: string | null;
-  role_id: string | null;
-  tier: TierId | null;
-  tier_raw: TaskRow['tier_raw'];
-  tier_override: TaskRow['tier_override'];
-  legacy_tier_hint: TaskRow['legacy_tier_hint'];
-  tier_source: TierSource | null;
+  tier: TierId;
   login_id: string | null;
   thread_pinned: number;
   thread_archived_at: string | null;
@@ -1015,9 +1008,9 @@ export function createMessages(
           : '1 = 1';
       return db.all<TaskSummary>(
         `SELECT task.id, task.created_at, task.closed_at, task.project_id, task.lead_id, task.title, task.state, task.reason, task.wake_at, task.source_json,
-                task.role_id, task.tier_override, task.legacy_tier_hint, task.login_id, task.thread_pinned, task.thread_archived_at,
-                ${TASK_TIER_COLUMNS}, COALESCE(MAX(c.at), task.created_at) AS updated_at
-         FROM task LEFT JOIN role ON role.id = task.role_id
+                task.tier, task.login_id, task.thread_pinned, task.thread_archived_at,
+                COALESCE(MAX(c.at), task.created_at) AS updated_at
+         FROM task
          LEFT JOIN change c ON c.task_id = task.id
          WHERE ${where} GROUP BY task.id ORDER BY updated_at DESC, task.rowid DESC`,
         ...(ids ?? []),

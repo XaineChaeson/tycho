@@ -105,41 +105,39 @@ test('console trigger policies validate on create and update and authorize the f
   const list = '/api/projects/' + f.projectId + '/triggers';
   const at = SOON();
   const rule = { name: '回归', instruction: '核对构建', schedule: { kind: 'once', at } };
-  for (const invalid of [{ review_policy: 'invalid' }, { owner_accept_required: 'yes' }]) {
+  for (const invalid of [{ independent_review: 'invalid' }, { owner_accept_required: 'yes' }]) {
     assert.equal((await send('POST', list, { ...rule, ...invalid })).status, 400);
   }
   assert.deepEqual((await json(await get(list))).triggers, []);
-  assert.throws(() => f.ledger.createTrigger(f.projectId, { ...rule, review_policy: 'none' }, { actor: 'router' }), /只有主人/);
-  const made = await send('POST', list, { ...rule, review_policy: 'strict', owner_accept_required: true });
+  const made = await send('POST', list, { ...rule, independent_review: true, owner_accept_required: true });
   assert.equal(made.status, 201);
   const { trigger } = await json(made);
-  assert.deepEqual([trigger.review_policy, trigger.owner_accept_required], ['strict', true]);
+  assert.deepEqual([trigger.independent_review, trigger.owner_accept_required], [true, true]);
   const edit = '/api/triggers/' + trigger.id;
-  for (const invalid of [{ review_policy: 'unknown' }, { owner_accept_required: null }]) {
+  for (const invalid of [{ independent_review: 'unknown' }, { owner_accept_required: null }]) {
     assert.equal((await send('PUT', edit, invalid)).status, 400);
   }
-  assert.throws(() => f.ledger.updateTrigger(trigger.id, { review_policy: 'fast_diff' }, { actor: 'router' }), /只有主人/);
+  assert.throws(() => f.ledger.updateTrigger(trigger.id, { independent_review: false }, { actor: 'router' }), /只有主人/);
   assert.throws(() => f.ledger.updateTrigger(trigger.id, { owner_accept_required: false }, { actor: 'router' }), /只有主人/);
-  const owner = await send('PUT', edit, { review_policy: 'fast_diff' });
+  const owner = await send('PUT', edit, { independent_review: false });
   assert.equal(owner.status, 200);
   const changed = (await json(owner)).trigger;
-  assert.deepEqual([changed.review_policy, changed.owner_accept_required, changed.revision], ['fast_diff', true, trigger.revision + 1]);
+  assert.deepEqual([changed.independent_review, changed.owner_accept_required, changed.revision], [false, true, trigger.revision + 1]);
   assert.equal(f.ledger.fireDue(new Date(at)).fired, 1);
   const { message } = f.ledger.takeNextTurn(f.projectId)!;
   const task = f.ledger.createTask({ projectId: f.projectId, title: 'Change', goal: 'Goal' }, { actor: 'router', messageId: message.id });
-  assert.deepEqual([task.effective_review_policy, task.owner_accept_required], ['fast_diff', 1]);
+  assert.deepEqual([task.independent_review, task.owner_accept_required], [0, 1]);
 });
 
 test('an unmarked historical trigger cannot authorize a weaker task policy', (t) => {
   const f = fixture(t);
   const scheduled = f.ledger.createTrigger(f.projectId, { name: '旧规则', instruction: '核对', schedule: { kind: 'once', at: SOON() } }, { actor: 'router' });
   const sql = "UPDATE trigger_rule SET params_json = json_set(params_json, '$.task_intent', json(?)) WHERE id = ?";
-  f.force(sql, JSON.stringify({ review_policy: 'none' }), scheduled.id);
+  f.force(sql, JSON.stringify({ independent_review: false }), scheduled.id);
   assert.equal(f.ledger.fireDue(new Date(scheduled.next_at!)).fired, 1);
   const { message } = f.ledger.takeNextTurn(f.projectId)!;
   const fields = { projectId: f.projectId, title: 'Change', goal: 'Goal' };
   const ctx = { actor: 'router', messageId: message.id };
-  assert.equal(f.ledger.createTask(fields, ctx).effective_review_policy, 'strict');
-  assert.throws(() => f.ledger.createTask({ ...fields, reviewPolicy: 'none' }, ctx), /只有主人/);
-  assert.equal(f.ledger.createTask({ ...fields, roleId: 'analyse', reviewPolicy: 'strict' }, ctx).effective_review_policy, 'strict');
+  assert.equal(f.ledger.createTask(fields, ctx).independent_review, 0);
+  assert.equal(f.ledger.createTask({ ...fields, independentReview: true }, ctx).independent_review, 1);
 });

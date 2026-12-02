@@ -12,14 +12,17 @@ const acceptances = (f: Fixture, taskId: string) =>
     .map(({ detail_json }) => JSON.parse(detail_json));
 
 function preparedReview(f: Fixture) {
-  const { task, run } = f.runningRun();
+  const task = f.newTask({ independentReview: true });
+  f.ledger.queueTask(task.id, USER);
+  const run = f.ledger.createRun(task.id, f.login, USER);
+  f.ledger.markRunRunning(run.id);
   f.ledger.settleRun(run.id, 0, DONE);
   const registration = f.ledger.registerArtifacts(run.id, []);
   f.ledger.putAccount({
     id: 'review-codex', name: 'review-codex', executor: 'codex', tiers: { standard: content('model="m"') },
   }, USER, 'review-ref');
   const review = f.ledger.createTask({
-    projectId: f.projectId, roleId: 'review', title: 'review', goal: 'review', acceptance: 'verdict',
+    projectId: f.projectId, title: 'review', goal: 'review', acceptance: 'verdict',
     reviewOf: { taskId: task.id, runId: run.id, revision: task.revision, registration },
   }, USER);
   f.ledger.queueTask(review.id, USER);
@@ -56,7 +59,7 @@ for (const veto of ['revoked grant', 'owner flag', 'notify owner', 'paused', 'ar
       case 'pending input': f.ledger.addInput(task.id, 'more work', USER); f.force("UPDATE task SET state = 'ready' WHERE id = ?", task.id); break;
       case 'conflict': {
         const rejected = f.ledger.createTask({
-          projectId: f.projectId, roleId: 'review', title: 'other review', goal: 'review', acceptance: 'verdict',
+          projectId: f.projectId, title: 'other review', goal: 'review', acceptance: 'verdict',
           reviewOf: { taskId: task.id, runId: run.id, revision: task.revision, registration: f.ledger.artifactsOfRun(run.id)!.registration!.id },
         }, USER);
         f.force('UPDATE task SET verdict_json = ? WHERE id = ?', JSON.stringify({ result: 'reject', current: true }), rejected.id);
@@ -119,7 +122,7 @@ for (const scenario of ['59999', '60000', 'negative', 'dirty', 'network text', '
     f.ledger.putAccount({ id: 'b', executor: 'codex', tiers: { standard: tier } }, USER, scenario === 'alias' ? 'a-ref' : 'b-ref');
     f.ledger.setProjectLogins(f.projectId, ['a', 'b'], USER, 'selected');
     const task = f.ledger.createTask({
-      projectId: f.projectId, roleId: 'implement', title: 'work', goal: 'work', ...(scenario === 'pinned' ? { loginId: 'a' } : {}),
+      projectId: f.projectId, title: 'work', goal: 'work', ...(scenario === 'pinned' ? { loginId: 'a' } : {}),
     }, USER);
     f.ledger.queueTask(task.id, USER);
     const runFields = { login: f.ledger.getAccount('a')!, machine: f.login.machine, snapshot: { timeout_ms: RUN_LIMIT_MS }, expectedRevision: task.revision };

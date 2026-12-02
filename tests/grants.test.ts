@@ -72,13 +72,27 @@ function setup(t: Parameters<typeof fixture>[0]) {
 // A Task whose round handed back `receipt` and whose registration holds `files` and the commit:
 // ready to be accepted. Verify asks for no review; the gate has its own tests.
 function readyTask(f: Fixture, receipt: Record<string, unknown>, files = [PACKAGE]): { id: string; run: RunRow } {
-  const task = f.newTask({ roleId: 'verify' });
+  const task = f.newTask({});
   f.ledger.queueTask(task.id, USER);
   const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b' }, expectedRevision: f.task(task.id).revision }, USER);
   f.ledger.markRunRunning(run.id);
   f.ledger.settleRun(run.id, 0, { status: 'done', summary: '完成', artifacts: [{ kind: 'report', ref: 'r.md' }], ...receipt });
   f.ledger.registerArtifacts(run.id, files);
   return { id: task.id, run: f.run(run.id) };
+}
+
+function passReview(f: Fixture, reviewId: string): void {
+  const login = { id: 'review-codex', name: 'review-codex', executor: 'codex', tiers: { standard: { kind: 'content' as const, text: '' } } };
+  f.ledger.putAccount(login, USER, 'ref-review-codex');
+  f.ledger.queueTask(reviewId, USER);
+  const review = f.task(reviewId);
+  const run = f.ledger.createRun(reviewId, {
+    ...f.login, login, expectedRevision: review.revision,
+    snapshot: { timeout_ms: RUN_LIMIT_MS, brief: '核验', executor: login.executor, tier: review.tier },
+  }, USER);
+  f.ledger.markRunRunning(run.id);
+  f.ledger.settleRun(run.id, 0, { status: 'done', summary: '已核验', verdict: { result: 'pass', summary: '可以' } });
+  assert.equal(f.task(reviewId).state, 'done');
 }
 
 test('a new project lets its Router accept and nothing more; the owner changes that, and the timeline says so', (t) => {
@@ -135,16 +149,14 @@ test("a pull request is merged at the commit the review was bound to, through th
   pinRepo(f, id);
   const registration = f.ledger.artifactsOfRun(run.id)!.registration!.id;
   const review = f.ledger.createTask({
-    projectId: f.projectId, title: '审', goal: '审', acceptance: '结论', roleId: 'review',
-    reviewOf: { taskId: id, runId: run.id, revision: 1, registration, reviewed: { source_kind: 'repo', commit: COMMIT, branch: 'tycho/x', url: REMOTE } },
+    projectId: f.projectId, title: '审', goal: '审', acceptance: '结论', reviewOf: { taskId: id, runId: run.id, revision: 1, registration, reviewed: { source_kind: 'repo', commit: COMMIT, branch: 'tycho/x', url: REMOTE } },
   }, USER);
-  // The verdict as the ledger keeps one a review handed over.
-  f.force('UPDATE task SET verdict_json = ? WHERE id = ?', JSON.stringify({ result: 'pass', summary: '可以', run_id: 'rv', at: 'now', current: true }), review.id);
-  assert.equal((await call('accept_task', { task_id: id, basis: '审阅通过' })).isError, false);
+  passReview(f, review.id);
+  assert.equal(f.task(id).state, 'done');
   const said = await call('integrate_task', { task_id: id });
   assert.equal(said.isError, false, said.text);
   const child = f.ledger.listTasks({ projectId: f.projectId }).find((task) => task.parent_id === id)!;
-  assert.equal(child.role_id, 'verify');
+  assert.ok(child.landing_json);
   assert.equal(child.state, 'queued');
   assert.match(child.goal, new RegExp(`gh pr merge ${PR} --match-head-commit ${COMMIT}`));
   assert.match(child.goal, new RegExp(`glab mr merge ${PR} --sha ${COMMIT}`));
@@ -163,7 +175,7 @@ test('when a pass no longer matches the latest registration, landing falls back 
   const FOLDER = { id: 's1', kind: 'folder', machine_uid: f.ledger.getMachine('h1')!.uid, path: '/work/repo' } as const;
   const REPORTED = 'a'.repeat(40);
   const HEAD = 'b'.repeat(40);
-  const task = f.newTask(); // implement: its role asks for review
+  const task = f.newTask({ independentReview: true });
   f.ledger.queueTask(task.id, USER);
   f.force('UPDATE project SET sources_json = ? WHERE id = ?', JSON.stringify([FOLDER]), f.projectId);
   f.force('UPDATE task SET source_json = ? WHERE id = ?', JSON.stringify({ source_id: FOLDER.id, pinned: FOLDER }), task.id);
@@ -174,11 +186,10 @@ test('when a pass no longer matches the latest registration, landing falls back 
   });
   const registration = f.ledger.registerArtifacts(run.id, [PACKAGE]);
   const review = f.ledger.createTask({
-    projectId: f.projectId, title: '审', goal: '审', acceptance: '结论', roleId: 'review',
-    reviewOf: { taskId: task.id, runId: run.id, revision: 1, registration, reviewed: { source_kind: 'folder', commit: HEAD, path: FOLDER.path } },
+    projectId: f.projectId, title: '审', goal: '审', acceptance: '结论', reviewOf: { taskId: task.id, runId: run.id, revision: 1, registration, reviewed: { source_kind: 'folder', commit: HEAD, path: FOLDER.path } },
   }, USER);
-  f.force('UPDATE task SET verdict_json = ? WHERE id = ?', JSON.stringify({ result: 'pass', summary: '可以', run_id: 'rv', at: 'now', current: true }), review.id);
-  assert.equal((await call('accept_task', { task_id: task.id, basis: '审阅通过' })).isError, false);
+  passReview(f, review.id);
+  assert.equal(f.task(task.id).state, 'done');
   // Taken over again with other bytes: currentPass is null, so land.ts falls back to delivery.commit (REPORTED).
   f.ledger.registerArtifacts(run.id, [{ ...PACKAGE, sha256: 'f'.repeat(64) }]);
   const said = await call('integrate_task', { task_id: task.id });
@@ -190,7 +201,7 @@ test('when a pass no longer matches the latest registration, landing falls back 
 test("a product the owner accepted without review lands at the commit its round reported, as before", async (t) => {
   const { f, call } = setup(t);
   f.ledger.setProjectGrants(f.projectId, ['integrate'], USER);
-  const task = f.newTask(); // implement: its role asks for review
+  const task = f.newTask({ independentReview: true });
   f.ledger.queueTask(task.id, USER);
   const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b' }, expectedRevision: 1 }, USER);
   f.ledger.markRunRunning(run.id);
@@ -234,37 +245,39 @@ test('a pull request failing basic http(s) URL hygiene is refused before anythin
   }
 });
 
-test('a merge round falls back to another writable report role and refuses only when none exist', async (t) => {
+test('a merge round requires the integration grant and records its landing intent', async (t) => {
   const { f, call } = setup(t);
   f.ledger.setProjectGrants(f.projectId, ['integrate'], USER);
   const { id } = readyTask(f, { artifacts: [{ kind: 'report', ref: 'r.md' }, { kind: 'commit', ref: COMMIT }, { kind: 'pr', ref: PR }] });
   f.ledger.acceptTask(id, '看过', USER);
-  // Make all writable+report roles read-only so no landing role is available.
-  f.force(`UPDATE role SET permission = 'read' WHERE deliverable = 'report'`);
-  const said = await call('integrate_task', { task_id: id });
-  assert.equal(said.isError, true);
-  assert.match(said.text, /现在是只读的，合不了/);
+  f.ledger.setProjectGrants(f.projectId, [], USER);
+  const refused = await call('integrate_task', { task_id: id });
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /没有授权负责人自己并入主线/);
   assert.equal(f.ledger.listTasks({ projectId: f.projectId }).filter((task) => task.parent_id === id).length, 0);
-  f.ledger.deleteRole('verify', USER);
-  const gone = await call('integrate_task', { task_id: id });
-  assert.match(gone.text, /没有这样的职能.*PR 页面合/);
-  assert.equal(f.ledger.listTasks({ projectId: f.projectId }).filter((task) => task.parent_id === id).length, 0);
+  f.ledger.setProjectGrants(f.projectId, ['integrate'], USER);
+  const allowed = await call('integrate_task', { task_id: id });
+  assert.equal(allowed.isError, false, allowed.text);
+  const child = f.ledger.listTasks({ projectId: f.projectId }).find((task) => task.parent_id === id)!;
+  assert.ok(child.landing_json);
+  assert.equal(child.state, 'queued');
 });
 
-test('an acceptance on a pass by the executor that wrote the product says so on its line', async (t) => {
+test('an acceptance grant cannot bypass the requirement for a different review executor', async (t) => {
   const { f, call } = setup(t);
-  const task = f.newTask({ roleId: 'implement' });
+  const task = f.newTask({});
   f.ledger.queueTask(task.id, USER);
   const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b' }, expectedRevision: 1 }, USER);
   f.ledger.markRunRunning(run.id);
   f.ledger.settleRun(run.id, 0, { status: 'done', summary: '完成', artifacts: [{ kind: 'commit', ref: COMMIT }] });
   const registration = f.ledger.registerArtifacts(run.id, [BUNDLE]);
-  const review = f.ledger.createTask({ projectId: f.projectId, title: '审', goal: '审', acceptance: '结论', roleId: 'review', reviewOf: { taskId: task.id, runId: run.id, revision: 1, registration } }, USER);
-  // The verdict as the ledger keeps one a fallback review handed over.
-  f.force('UPDATE task SET verdict_json = ? WHERE id = ?', JSON.stringify({ result: 'pass', summary: '可以', run_id: 'rv', at: 'now', current: true, same_executor: 'claude' }), review.id);
-  assert.equal((await call('accept_task', { task_id: task.id, basis: '审阅通过' })).isError, false);
-  const line = f.peek<{ detail_json: string }>(`SELECT detail_json FROM change WHERE action = 'task.accept' AND task_id = ?`, task.id)[0]!;
-  assert.equal(JSON.parse(line.detail_json).same_executor, 'claude');
+  const review = f.ledger.createTask({ projectId: f.projectId, title: '审', goal: '审', acceptance: '结论', reviewOf: { taskId: task.id, runId: run.id, revision: 1, registration } }, USER);
+  f.ledger.queueTask(review.id, USER);
+  assert.throws(() => f.ledger.createRun(review.id, f.login, USER), /复核执行器参与过产物制作/);
+  const refused = await call('accept_task', { task_id: task.id, basis: '核验' });
+  assert.equal(refused.isError, true);
+  assert.equal(f.task(task.id).state, 'ready');
+  assert.equal(f.peek("SELECT 1 FROM change WHERE action = 'task.accept' AND task_id = ?", task.id).length, 0);
 });
 
 test('the owner is never asked for a grant', (t) => {

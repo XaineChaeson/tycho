@@ -300,12 +300,7 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'GET /api/sign-ins/:id',
     'POST /api/sign-ins/:id/code',
     'POST /api/sign-ins/:id/cancel',
-    // Roles, and a Task's role and tier (roles-and-tiers.md §3): the console's own editing,
-    // which the signed-in owner does through the gateway like any other.
-    'GET /api/roles',
-    'PUT /api/roles/:id',
-    'DELETE /api/roles/:id',
-    'PUT /api/tasks/:id/role',
+    'PUT /api/tasks/:id/dispatch',
     // Knowledge (knowledge-and-skills.md §3): reading, proposing and deciding are the owner's
     // own console, wherever it is opened. The knowledge MCP is not here: on this machine it is
     // the inside listener's, and a machine elsewhere reaches it through its node channel.

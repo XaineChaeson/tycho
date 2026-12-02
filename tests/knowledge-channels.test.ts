@@ -92,7 +92,7 @@ test('a press on the card decides nothing: it shows where the change stands, and
   assert.deepEqual(after.button_list.map(({ text }) => text), ['已处理']);
 });
 
-test("a project's Router is given the global and its own entries for any role: resident in full, on-demand as a catalog", (t) => {
+test("a project's Router is given the global and its own entries: resident in full, on-demand as a catalog", (t) => {
   const f = fixture(t);
   const other = f.ledger.createProject({ name: '别的项目' }, USER);
   const put = (fields: Record<string, unknown>): string => {
@@ -100,16 +100,16 @@ test("a project's Router is given the global and its own entries for any role: r
     return f.ledger.listEntries({ includeRetired: true }).at(-1)!.id;
   };
   const global = put({ body: '全局正文', loading: 'resident' });
-  const narrowed = put({ title: '只给审阅的', body: '审阅正文', roles: ['review'], loading: 'resident' });
+  assert.throws(() => put({ roles: ['review'] }), /仅按项目/);
   const onDemand = put({ title: '全局按需的', body: '按需正文' });
   const mine = put({ title: '项目里的', body: '项目正文', project_ids: [f.projectId, other], loading: 'resident' });
   const theirs = put({ title: '别人的', body: '别人正文', project_ids: [other], loading: 'resident' });
   const given = routerKnowledge(f.ledger.applicable(f.projectId, null));
   assert.deepEqual(given.resident, [`${global}@1`, `${mine}@1`], '全局的和本项目的常驻条目全文');
   assert.ok(given.residentText.includes('全局正文') && given.residentText.includes('项目正文'));
-  assert.ok(!given.residentText.includes('审阅正文') && !given.residentText.includes('别人正文') && !given.residentText.includes('按需正文'), '限职能的、别的项目的、按需的都不给全文');
+  assert.ok(!given.residentText.includes('别人正文') && !given.residentText.includes('按需正文'), '别的项目的和按需的都不给全文');
   assert.ok(given.catalog.includes(`全局按需的（${onDemand}@1，全局）`), '按需的给目录');
-  assert.ok(!given.catalog.includes(narrowed) && !given.catalog.includes(theirs), '限职能的和别的项目的连目录都不给');
+  assert.ok(!given.catalog.includes(theirs), '别的项目的连目录都不给');
   f.ledger.retireEntry(global, { reason: '不用了', revision: 1 }, OWNER);
   assert.deepEqual(routerKnowledge(f.ledger.applicable(f.projectId, null)).resident, [`${mine}@1`]);
   assert.deepEqual(routerKnowledge([]), { resident: [], residentText: '', catalog: '' }, '没有知识时什么都不加');

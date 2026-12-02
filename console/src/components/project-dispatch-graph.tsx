@@ -162,7 +162,7 @@ function isBranchActive(task: Task, byParent: Map<string, Task[]>): boolean {
 }
 
 function classifyChildKind(task: Task): 'review' | 'cluster' | 'sub' {
-  if (task.review_gate || /审阅|review/i.test(task.title) || /审阅|review/i.test(task.assignment?.role_name ?? '')) { // i18n-ignore
+  if (task.review_of_json != null) {
     return 'review';
   }
   if (/集群|cluster|worker|验证|回归|dev|prod/i.test(task.title)) { // i18n-ignore

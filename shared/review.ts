@@ -2,23 +2,17 @@
 // verdicts it can hand over, and the words the service and the console both use about it.
 // Declared once here: the service settles by this vocabulary and the pages show it.
 import { localeMap, onLocaleChange, t } from './i18n.ts';
-import { tierLabel, type TierInput } from './tiers.ts';
+import { tierLabel, type TierId } from './tiers.ts';
 import { loginName } from './logins.ts';
 import { formatTime } from './time.ts';
 import type { RunReportInfo } from './report.ts';
 import type { ReviewedCommit } from './sources.ts';
 
-export const REVIEW_POLICIES = ['none', 'fast_diff', 'strict'] as const;
-export type ReviewPolicy = (typeof REVIEW_POLICIES)[number];
 export interface TaskCreationIntent {
-  review_policy?: ReviewPolicy | null;
+  independent_review?: boolean;
+  review_focus?: string | null;
   owner_accept_required?: boolean;
 }
-export const isReviewPolicy = (value: unknown): value is ReviewPolicy =>
-  (REVIEW_POLICIES as readonly unknown[]).includes(value);
-export const reviewPolicyRank = (policy: ReviewPolicy): number => REVIEW_POLICIES.indexOf(policy);
-export const effectiveReviewPolicy = (product: { review_policy?: ReviewPolicy | null; needsReview?: boolean }): ReviewPolicy =>
-  product.review_policy ?? (product.needsReview ? 'strict' : 'none');
 
 const VERDICT_IDS = ['pass', 'reject', 'cannot'] as const;
 type VerdictId = (typeof VERDICT_IDS)[number];
@@ -86,8 +80,8 @@ export interface ReviewOf {
   // The tier the reviewed round ran on, copied from its snapshot when the binding is made:
   // the review runs on that tier unless the Task's own override says otherwise (§11.5). A
   // binding made before that rule has none, and its review stays on the role's default.
-  tier?: TierInput;
-  review_policy?: ReviewPolicy;
+  tier?: TierId;
+  review_focus?: string | null;
   at: string;
 }
 
@@ -105,10 +99,10 @@ export interface VerdictRecord extends Verdict {
 // Why a rejection moves the reviewed Task up a tier, in the words of the tier it goes to
 // (roles-and-tiers.md §6, §10.3): the operate tier's product goes to execute, the execute
 // tier's to decide. A Task already on the highest tier is the owner's to settle, below.
-export const escalatedReason = (tier: TierInput): string => t('sh.review.escalatedReason', { tier: tierLabel(tier) });
+export const escalatedReason = (tier: TierId): string => t('sh.review.escalatedReason', { tier: tierLabel(tier) });
 // The reason an execute-tier product used to be given, and the one the owner's own ledger
 // already holds. Kept as the same sentence, so history reads as it was written.
-export let ESCALATED_REASON: string = escalatedReason('decide');
+export let ESCALATED_REASON: string = escalatedReason('standard');
 // Why the Router cannot move an escalated Task back down: it was put on this tier by the
 // service, and only the owner changes that (§6).
 export const reviewTierLockText = (tier: string): string => t('sh.review.tierLock', { tier: tierLabel(tier) });
@@ -183,7 +177,7 @@ const decideRejectionOptions: [string, string, string] = [DECIDE_REWORK_OPTION, 
 export const DECIDE_REJECTION_OPTIONS: readonly [string, string, string] = decideRejectionOptions;
 
 onLocaleChange(() => {
-  ESCALATED_REASON = escalatedReason('decide');
+  ESCALATED_REASON = escalatedReason('standard');
   REVIEW_NEEDS_TARGET_TEXT = t('sh.review.needsTarget');
   REVIEW_ONLY_TEXT = t('sh.review.onlyReview');
   REVIEW_ROLE_LOCK_TEXT = t('sh.review.roleLock');
@@ -217,7 +211,7 @@ export function rejectionInput(verdict: Verdict): string {
 export const rejectedOnDecideText = (verdict: Verdict): string => {
   const count = verdict.violations?.length ?? 0;
   const countPart = count > 0 ? t('sh.review.rejectedOnDecideCount', { count }) : '';
-  return t('sh.review.rejectedOnDecide', { tier: tierLabel('decide'), countPart });
+  return t('sh.review.rejectedOnDecide', { tier: tierLabel('standard'), countPart });
 };
 
 // Structured Markdown detail of a decide-tier rejection for the owner's approval card

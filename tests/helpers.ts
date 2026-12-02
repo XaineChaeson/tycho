@@ -253,7 +253,7 @@ export interface Fixture {
   count(table: string): number;
   // Every row of every table, to prove an operation wrote nothing at all.
   dump(): Record<string, unknown[]>;
-  newTask(fields?: { acceptance?: string; roleId?: string; tierOverride?: { tier: string; reason?: string | null } }): TaskRow;
+  newTask(fields?: { acceptance?: string; tier?: 'light' | 'standard'; tierReason?: string | null; independentReview?: boolean; reviewFocus?: string }): TaskRow;
   queuedTask(): TaskRow;
   runningRun(): { task: TaskRow; run: RunRow };
 }
@@ -329,7 +329,7 @@ export function fixture(t: TestContext, options: LedgerOptions = {}, held = true
       return Object.fromEntries(tables.map(({ name }) => [name, peek(`SELECT * FROM ${name} ORDER BY rowid`)]));
     },
     newTask: (fields = {}) =>
-      ledger.createTask({ roleId: 'implement', projectId, title: '任务', goal: '目标', acceptance: '测试通过', ...fields }, USER),
+      ledger.createTask({ projectId, title: '任务', goal: '目标', acceptance: '测试通过', ...fields }, USER),
     queuedTask() {
       const task = f.newTask();
       ledger.queueTask(task.id, USER);
@@ -353,11 +353,11 @@ export const stripped = <L extends Login>({ created_at: _made, updated_at: _chan
 // A template for the fixture's default Run input. Each fixture registers its own copy and
 // exposes the actual id in f.login; this shared template is never changed by registration.
 export const LOGIN = {
-  login: { id: ulid(), name: 'h1/claude', executor: 'claude', machine: 'h1', tiers: { execute: claudeTier('/tiers/execute.json') } } satisfies Login & { machine: string },
+  login: { id: ulid(), name: 'h1/claude', executor: 'claude', machine: 'h1', tiers: { standard: claudeTier('/tiers/execute.json') } } satisfies Login & { machine: string },
   machine: { id: 'h1', host: 'h1', nodeId: 'node-h1' } satisfies Machine,
   // As a Run created for this login records it: the tier it would send, itself, and the
   // time limit the dispatcher writes into every Run.
-  snapshot: { brief: 'b', tier: 'execute', tier_value: claudeTier('/tiers/execute.json'), timeout_ms: RUN_LIMIT_MS },
+  snapshot: { brief: 'b', tier: 'standard', tier_value: claudeTier('/tiers/execute.json'), timeout_ms: RUN_LIMIT_MS },
   expectedRevision: 1,
 };
 // A round that did its work hands over what every preset role but review asks for: a commit
@@ -476,7 +476,6 @@ export function readOnlyEverywhere(store: MachineStore): { machines: MachineStor
     machines: { get: (id) => { const machine = store.get(id); return machine && node(machine); }, list: () => store.list().map(node) },
     reported: (_machineId, executor) => ({
       executor, installed: true, version: 'v', logged_in: true,
-      read_only: { available: true, layer: ADAPTERS[executor]?.readOnly?.layer ?? 'tools', checks_code: true },
       credential: { adopted: true },
     }),
   };

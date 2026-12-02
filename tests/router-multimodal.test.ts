@@ -499,8 +499,8 @@ test('Router MCP project file tools and create_task file_ids -> dispatcher snaps
     name: 'Claude Account',
     executor: 'claude',
     tiers: {
-      execute: claudeTier('sonnet'),
-      decide: claudeTier('opus'),
+      standard: claudeTier('sonnet'),
+      light: claudeTier('opus'),
     },
   };
   const logins = memoryLogins({ [login.id]: login }, f.ledger);
@@ -667,7 +667,6 @@ test('Router MCP project file tools and create_task file_ids -> dispatcher snaps
     title: '跨项目文件测试',
     goal: '检查隔离',
     acceptance: '应被拒',
-    role_id: 'implement',
     file_ids: ['other_doc'],
   });
   assert.equal(badCrossTask.isError, true);
@@ -680,7 +679,6 @@ test('Router MCP project file tools and create_task file_ids -> dispatcher snaps
     goal: '按参考文档实现接口',
     acceptance: '通过所有单元测试',
     scope: '仅修改 service/',
-    role_id: 'implement',
     file_ids: ['owner_spec', w1Data.file.id, mdData.file.id, 'owner_png'],
   });
   assert.equal(createdRes.isError, false, createdRes.text);

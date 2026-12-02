@@ -61,9 +61,9 @@
 
 看管进程的交接载荷（里面就有令牌、材料与主机给的环境）走**一次性文件**：环境里只放那条路径（`TYCHO_NODE_HANDOVER_FILE`，0600、只有这个用户可读），看管进程读到内存后**立刻销毁它**——删得掉就删，删不掉就清空（清空也做不到、文件可能还带着令牌时就**不开工**，`handoverDestroyed`），之后从它启动的任何东西——代码准备的 git 命令和 Worker——都碰不到它。只把它从 `process.env` 里删掉是不够的：Linux 上同用户的任何进程都能读 `/proc/<pid>/environ`，而内核保留的是进程的初始环境块。
 
-只读的一轮也领这份 Token（它的代码同样要取），但看管进程在起 Worker **之前**就把它销毁（`node/watch.ts`）：只读 Worker 的环境里既没有 Token、也没有那个 askpass 文件；`GH_TOKEN`/`GITHUB_TOKEN`/`TYCHO_GITHUB_TOKEN`/`GIT_ASKPASS` 这四个名字在合并完机器自己的环境与主机下发的 `env` **之后**按大小写不敏感地被删掉（Windows 环境里 `Gh_Token` 就是 `GH_TOKEN`），所以哪一条入口、哪一种写法都透不进来（`workerEnv`）。可写的一轮照旧，Worker 自己的 git 和 `gh` 用得到它。客户端在 poll 的 `capabilities.github_readonly_fetch` 里表明自己会这么做；没报的（更早的客户端）主机照旧不给只读轮这份 Token——宁可不给，也不交给一个会把它留在只读 Worker 环境里的进程。
+只读的一轮也领这份 Token（它的代码同样要取），但看管进程在起 Worker **之前**就把它销毁（`node/watch.ts`）：只读 Worker 的环境里既没有 Token、也没有那个 askpass 文件；`GH_TOKEN`/`GITHUB_TOKEN`/`TYCHO_GITHUB_TOKEN`/`GIT_ASKPASS` 这四个名字在合并完机器自己的环境与主机下发的 `env` **之后**按大小写不敏感地被删掉（Windows 环境里 `Gh_Token` 就是 `GH_TOKEN`），所以哪一条入口、哪一种写法都透不进来（`workerEnv`）。可写的一轮照旧，Worker 自己的 git 和 `gh` 用得到它。客户端在 poll 的 `capabilities.github_review_fetch` 里表明自己会这么做；没报的（更早的客户端）主机照旧不给只读轮这份 Token——宁可不给，也不交给一个会把它留在只读 Worker 环境里的进程。
 
-桥接（`tycho node bridge`）走同一条路，只是发生在远端机器上（`node/ssh-bridge.ts`）：严格判据 + `fetchTransportOf` + 远端写的一次性 helper（同一份 `shared/github-askpass.ts`）+ `-c credential.helper=` + 拿掉调试开关 + 只读轮 `--no-checkout` 后在干净环境里签出；它也因此上报 `github_readonly_fetch`。几条边界：
+桥接（`tycho node bridge`）走同一条路，只是发生在远端机器上（`node/ssh-bridge.ts`）：严格判据 + `fetchTransportOf` + 远端写的一次性 helper（同一份 `shared/github-askpass.ts`）+ `-c credential.helper=` + 拿掉调试开关 + 只读轮 `--no-checkout` 后在干净环境里签出；它也因此上报 `github_review_fetch`。几条边界：
 
 - **取代码用的 helper 与 Worker 用的 helper 分开两个路径**。取代码的那个由启动脚本写，启动脚本自己的 `EXIT` trap 无论成功失败都删掉它（只读轮还在起 Worker 之前显式删一次——启动脚本比 Worker 先退出，那一步不能只靠 trap）。可写轮另外由 Worker 的 runner 写一个自己的、`trap ... EXIT` 删掉，给它的 `git push` 用；文件里都没有令牌。
 - **启动脚本的文本里没有凭据**：机器自己的 profile 由**启动脚本**（走 stdin、不是那台机器上的文件）source，Worker 的 runner 只继承、不再 source——所以 runner 那份 `.runner.*.sh` 里既没有令牌也没有任何凭据导出。

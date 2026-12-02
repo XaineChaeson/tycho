@@ -12,30 +12,30 @@ import { accepting, claudeTier, codexTier, fixture, holdMachine, RUN_LIMIT_MS, t
 test('router tools speak current login names while task references hold internal ids', async (t) => {
   const f = fixture(t);
   const id = '01LOGININTERNALNUMBER';
-  f.ledger.putAccount({ id, name: '当前账号', executor: 'claude', tiers: { execute: claudeTier('test') } }, USER, 'ref');
+  f.ledger.putAccount({ id, name: '当前账号', executor: 'claude', tiers: { standard: claudeTier('test') } }, USER, 'ref');
   f.ledger.setProjectLogins(f.projectId, [id], USER);
   const logins = createLogins({ ledger: f.ledger, accounts: { get: f.ledger.getAccount, list: f.ledger.listAccounts }, executors: ADAPTERS });
   const tools = createTools({ ledger: f.ledger, logins, machines: { list: () => [] }, accept: accepting(f.ledger), runner: { interrupt: async () => 'ended', events: () => [], abandon: async () => {} } });
   const here = { projectId: f.projectId };
   const listed = await tools.call('list_logins', {}, USER, here);
   assert.equal(JSON.parse(listed.content[0]!.text)[0].id, '当前账号');
-  const create = await tools.call('create_task', { title: '任务', goal: '目标', acceptance: '验收', role_id: 'implement', login_id: '当前账号' }, USER, here);
+  const create = await tools.call('create_task', { title: '任务', goal: '目标', acceptance: '验收', login_id: '当前账号' }, USER, here);
   assert.equal(create.isError, undefined, create.content[0]!.text);
   const task = f.ledger.listTasks({ projectId: f.projectId }).find(({ title }) => title === '任务')!;
   assert.equal(task.login_id, id);
   f.ledger.putAccount({ ...f.ledger.getAccount(id)!, name: '改名以后' }, USER);
   const shown = await tools.call('get_task', { task_id: task.id }, USER, here);
   assert.equal(JSON.parse(shown.content[0]!.text).task.login_id, '改名以后');
-  const missing = await tools.call('create_task', { title: '旧名', goal: '目标', acceptance: '验收', role_id: 'implement', login_id: '当前账号' }, USER, here);
+  const missing = await tools.call('create_task', { title: '旧名', goal: '目标', acceptance: '验收', login_id: '当前账号' }, USER, here);
   assert.equal(missing.isError, true);
   assert.match(missing.content[0]!.text, /改名以后/);
-  const internal = await tools.call('create_task', { title: '内部编号', goal: '目标', acceptance: '验收', role_id: 'implement', login_id: id }, USER, here);
+  const internal = await tools.call('create_task', { title: '内部编号', goal: '目标', acceptance: '验收', login_id: id }, USER, here);
   assert.equal(internal.isError, true, '工具不另收内部编号');
-  f.ledger.putMachineLogin({ machine: 'h1', executor: 'codex', tiers: { execute: { kind: 'content', text: 'model="test"' } } }, USER);
+  f.ledger.putMachineLogin({ machine: 'h1', executor: 'codex', tiers: { standard: { kind: 'content', text: 'model="test"' } } }, USER);
   const own = f.ledger.getMachineLogin('h1', 'codex')!;
   assert.notEqual(own.id, 'h1/codex');
   f.ledger.setProjectLogins(f.projectId, [id, own.id], USER);
-  const placed = await tools.call('create_task', { title: '机器的登录', goal: '目标', acceptance: '验收', role_id: 'implement', login_id: 'h1/codex' }, USER, here);
+  const placed = await tools.call('create_task', { title: '机器的登录', goal: '目标', acceptance: '验收', login_id: 'h1/codex' }, USER, here);
   assert.equal(placed.isError, undefined, placed.content[0]!.text);
   assert.equal(f.ledger.listTasks({ projectId: f.projectId }).find(({ title }) => title === '机器的登录')!.login_id, own.id);
   const run = f.ledger.createRun(task.id, { login: f.ledger.getAccount(id)!, machine: f.ledger.getMachine('h1')!, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b' }, expectedRevision: task.revision }, USER);
@@ -56,7 +56,7 @@ test('router tools speak current login names while task references hold internal
 
 test('router account settings accept only an existing internal account id', (t) => {
   const f = fixture(t);
-  f.ledger.putAccount({ id: 'internal', name: '显示名字', executor: 'claude', tiers: { execute: claudeTier('test') } }, USER, 'ref');
+  f.ledger.putAccount({ id: 'internal', name: '显示名字', executor: 'claude', tiers: { standard: claudeTier('test') } }, USER, 'ref');
   const settings = serviceSettings({ ledger: f.ledger, dataDir: f.dir });
   assert.throws(() => settings.set('router.account', '显示名字', USER), /账号/);
   settings.set('router.account', 'internal', USER);
@@ -67,7 +67,7 @@ test('account HTTP creates by name then renames by immutable id', async (t) => {
   const { send } = await consoleApp(t);
   // An account whose login the owner types in: the page cannot hand in one that tycho obtains
   // by a login session (docs/design/native-login.md §5).
-  const created = await send('POST', '/api/accounts', { name: '可改名字', executor: 'codex', credential: 'test-token', tiers: { execute: codexTier('test') } });
+  const created = await send('POST', '/api/accounts', { name: '可改名字', executor: 'codex', credential: 'test-token', tiers: { standard: codexTier('test') } });
   assert.equal(created.status, 201);
   const first = ((await created.json()) as { account: { id: string; name: string } }).account;
   assert.notEqual(first.id, first.name);
@@ -82,7 +82,7 @@ test('account HTTP creates by name then renames by immutable id', async (t) => {
 test('HTTP login settings write, store and return ids while the login list supplies names', async (t) => {
   const { f, send, get } = await consoleApp(t);
   f.ledger.renameAccount('t1', '设置里的账号', USER);
-  f.ledger.putMachineLogin({ machine: 'h1', executor: 'codex', tiers: { execute: { kind: 'content', text: 'model="test"' } } }, USER);
+  f.ledger.putMachineLogin({ machine: 'h1', executor: 'codex', tiers: { standard: { kind: 'content', text: 'model="test"' } } }, USER);
   const own = f.ledger.getMachineLogin('h1', 'codex')!;
   for (const [key, value, wrong] of [
     ['router.account', 't1', '设置里的账号'],
@@ -117,7 +117,7 @@ test('machine HTTP distinguishes a fresh host from an unresolved migrated local 
 
 test('HTTP quota history keeps the round name after rename without rewriting evidence', async (t) => {
   const { f, get } = await consoleApp(t);
-  const task = f.ledger.createTask({ projectId: f.projectId, roleId: 'implement', title: '额度历史', goal: '目标', acceptance: '验收', loginId: 't1' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '额度历史', goal: '目标', acceptance: '验收', loginId: 't1' }, USER);
   f.ledger.queueTask(task.id, USER);
   const run = f.ledger.createRun(task.id, { login: f.ledger.getAccount('t1')!, machine: f.ledger.getMachine('h1')!, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b' }, expectedRevision: task.revision }, USER);
   f.ledger.markRunRunning(run.id);
@@ -132,7 +132,7 @@ test('HTTP quota history keeps the round name after rename without rewriting evi
 
 test('HTTP rename keeps task ids and displays the current name; machine routes use the registered login id', async (t) => {
   const { f, send, get } = await consoleApp(t);
-  const pinned = f.ledger.createTask({ projectId: f.projectId, title: '按编号钉住', goal: '目标', acceptance: '验收', roleId: 'implement', loginId: 't1' }, USER);
+  const pinned = f.ledger.createTask({ projectId: f.projectId, title: '按编号钉住', goal: '目标', acceptance: '验收', loginId: 't1' }, USER);
   const renamed = await send('PUT', '/api/accounts/t1', { name: '现在的名字' });
   assert.equal(renamed.status, 200);
   const task = ((await (await get(`/api/tasks/${pinned.id}`)).json()) as { task: { login_id: string; login_name: string } }).task;
@@ -140,7 +140,7 @@ test('HTTP rename keeps task ids and displays the current name; machine routes u
   assert.equal(task.login_name, '现在的名字');
   const byName = await send('PUT', `/api/accounts/${encodeURIComponent('现在的名字')}`, { name: '误按名字更新' });
   assert.equal(byName.status, 400);
-  const made = await send('PUT', `/api/machines/${f.ledger.getMachine('h1')!.uid}/logins/codex`, { tiers: { execute: { kind: 'content', text: 'model="test"' } } });
+  const made = await send('PUT', `/api/machines/${f.ledger.getMachine('h1')!.uid}/logins/codex`, { tiers: { standard: { kind: 'content', text: 'model="test"' } } });
   assert.equal(made.status, 201);
   const own = f.ledger.getMachineLogin('h1', 'codex')!;
   assert.notEqual(own.id, 'h1/codex');
@@ -154,7 +154,7 @@ test('HTTP rename keeps task ids and displays the current name; machine routes u
 
 test('stale machine and login forms cannot write a replacement registration or login', async (t) => {
   const { f, send } = await consoleApp(t);
-  const settings = { tiers: { execute: { kind: 'content', text: 'model="test"' } } };
+  const settings = { tiers: { standard: { kind: 'content', text: 'model="test"' } } };
   const oldUid = f.ledger.getMachine('h1')!.uid;
   f.ledger.deleteMachine('h1', USER, { confirmed: true });
   holdMachine(f.ledger, testMachine('h1', 'new-host'), USER);
@@ -184,7 +184,7 @@ test('stale machine and login forms cannot write a replacement registration or l
 
 test('native relogin binds an account id while its displayed name follows renames', async (t) => {
   const f = fixture(t);
-  f.ledger.putAccount({ id: 'internal', name: '名字', executor: 'claude', tiers: { execute: claudeTier('test') } }, USER, 'ref');
+  f.ledger.putAccount({ id: 'internal', name: '名字', executor: 'claude', tiers: { standard: claudeTier('test') } }, USER, 'ref');
   const accounts = createAccounts({ ledger: f.ledger, dataDir: f.dir, executors: ADAPTERS, credentialExecutors: ['claude'] });
   const login = createClaudeLogin({ dataDir: f.dir, accounts, ledger: f.ledger, platform: 'win32', models: { executors: ADAPTERS, timeoutMs: 1, fetch: async () => { throw new Error('must not request'); } },
     limitMs: () => 1000, cleanupMs: () => 10, settleMs: () => 1, log: () => {},

@@ -3,10 +3,7 @@
 // failed sits out for a while and is then let one request through to try, and among
 // those that can take work the order is kept without letting the first one queue alone.
 // Everything here is decided from facts handed in: nothing is read, nothing is asked.
-import { ADAPTERS } from '../adapters/all.ts';
-import { resolveTaskTier, resolveTier, type LegacyTierId } from '../shared/tiers.ts';
-import type { Executors } from '../adapters/types.ts';
-import { readOnlyRefusal } from './readonly.ts';
+import { resolveTaskTier } from '../shared/tiers.ts';
 import type { Login, LoginStore } from '../runner/snapshot.ts';
 import type { Wait } from '../shared/labels.ts';
 import { parseReviewOf } from './review.ts';
@@ -117,16 +114,6 @@ export function pickLogin(candidates: readonly Candidate[], { now, lead, warnAt 
   return { pick: pick.id };
 }
 
-// A login takes the Task's tier when it holds content for it — or, for an operate round, when
-// it holds the execute content that stands in (shared/tiers.ts, roles-and-tiers.md §10.3).
-const hasTier = (login: Login, tier: string | null): boolean =>
-  tier !== null && resolveTier(tier, login) !== undefined;
-
-// A Task that names no login and has no tier (no role yet) has nowhere its next Run
-// could go: that is the owner's to settle, not a wait for capacity.
-export const needsRoleToPlace = (task: { login_id: string | null; tier: string | null }): boolean =>
-  task.login_id === null && task.tier === null;
-
 // The logins a Task may run as, in order of preference. A Task that names a login is pinned
 // to it and waits for it. One that names none takes whichever of its project's logins has
 // its tier: `allowed` says which may be used, and `order` — the tier's global order
@@ -135,22 +122,16 @@ export const needsRoleToPlace = (task: { login_id: string | null; tier: string |
 // candidate is an account, which can go to any machine the project allows, or a machine's own
 // login, which can go only to its machine; the machine is chosen afterwards
 // (service/dispatcher.ts).
-// A review Task is not run by an executor that wrote what it reviews (roles-and-tiers.md
-// §4 ②) — unless none other can take it, which sameExecutorReviewers below answers — and a
-// read-only Task never by one with no read-only way (§5): a login of either is not a
-// candidate here, pinned or not. Which machine can run that way is the machines' own
-// report, asked where a machine is chosen (service/readonly.ts).
+// Explicit pins and unpinned candidates both exclude every product author.
 export function candidateLogins(
-  task: { login_id: string | null; tier: string | null; legacy_tier_hint?: LegacyTierId | null; tier_override_contract?: 1 | 2; review_of_json?: string | null; knowledge_json?: string | null; permission?: string | null },
+  task: { login_id: string | null; tier: string | null; review_of_json?: string | null; knowledge_json?: string | null },
   allowed: readonly string[],
   logins: LoginStore,
-  executors: Executors = ADAPTERS,
   order: readonly string[] = allowed,
 ): Login[] {
   const writers = excludedExecutors(task);
-  const readOnly = task.permission === 'read';
   const reviewer = (login: Login): boolean =>
-    !writers.includes(login.executor) && (!readOnly || readOnlyRefusal(login, executors) === undefined);
+    !writers.includes(login.executor);
   // Whether a pin may stand at all is the ledger's loginRefusal, asked before this.
   if (task.login_id !== null) {
     const pinned = logins.get(task.login_id);
@@ -194,19 +175,18 @@ export function placementGroups(
   ].filter((group) => group.logins.length > 0);
 }
 
-// The logins a review or knowledge gate may fall back to once no login of another executor
+// The logins a knowledge gate may fall back to once no login of another executor
 // can take it: those of the executors that wrote its product/proposal, each in a fresh
 // independent session (roles-and-tiers.md §4 ②). Never for a task pinned to a login.
 export function sameExecutorReviewers(
-  task: { login_id: string | null; tier: string | null; review_of_json?: string | null; knowledge_json?: string | null; permission?: string | null },
+  task: { login_id: string | null; tier: string | null; review_of_json?: string | null; knowledge_json?: string | null },
   allowed: readonly string[],
   logins: LoginStore,
-  executors: Executors = ADAPTERS,
   order: readonly string[] = allowed,
 ): Login[] {
   const writers = excludedExecutors(task);
-  if (writers.length === 0 || task.login_id !== null) return [];
-  return candidateLogins({ ...task, review_of_json: null, knowledge_json: null }, allowed, logins, executors, order).filter((login) => writers.includes(login.executor));
+  if (task.review_of_json != null || writers.length === 0 || task.login_id !== null) return [];
+  return candidateLogins({ ...task, review_of_json: null, knowledge_json: null }, allowed, logins, order).filter((login) => writers.includes(login.executor));
 }
 
 // Why a login of another executor cannot review now, when the reason does not end with a Run
@@ -223,7 +203,7 @@ export function outReason(candidate: Candidate, now: number): OutReason | undefi
 // The executors a Task may not run on: for a review, those that wrote its product; for a
 // knowledge gate, the one that wrote the proposal (docs/design/knowledge-and-skills.md §3). The
 // one judgment the pick, a pin and createRun share: nobody checks what they wrote themselves —
-// except a review no other executor can take, which falls back (sameExecutorReviewers).
+// Independent reviews always exclude product authors; knowledge gates have their own fallback.
 export const excludedExecutors = (task: { review_of_json?: string | null; knowledge_json?: string | null }): string[] => {
   const job = parseKnowledgeTask(task.knowledge_json);
   return [...(parseReviewOf(task.review_of_json ?? null)?.writers ?? []), ...(job?.kind === 'gate' ? job.writers : [])];

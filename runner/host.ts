@@ -8,7 +8,7 @@
 // under its own data directory (nodes.md §7). The Runner never learns where that is.
 import type {CaptureRange,ResultRange} from '../shared/node-output.ts';
 import type { NodeExecutorReport, NodeSourceHead } from '../shared/node-protocol.ts';
-import type { CodeCheck } from '../shared/roles.ts';
+import type { CodeCheck } from '../shared/historical-run.ts';
 import type { CredentialWay } from '../adapters/types.ts';
 
 export class Unreachable extends Error {

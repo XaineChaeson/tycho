@@ -85,7 +85,7 @@ test('Codex：原生记忆透传，不再声明 memory.off 或追加 --disable m
   assert.equal(codexAdapter.memory!.off, undefined);
   assert.ok(!codexAdapter.launch(turn).argv.includes('--disable'));
   assert.ok(!codexAdapter.launch({ ...turn, memoryOff: true, tier: { kind: 'content', text: 'features.memories=true' } }).argv.includes('--disable'));
-  assert.ok(!codexAdapter.launch({ ...turn, memoryOff: true, readOnly: true }).argv.includes('--disable'));
+  assert.ok(!codexAdapter.launch({ ...turn, memoryOff: true }).argv.includes('--disable'));
   assert.equal(codexAdapter.minVersion, undefined);
 });
 

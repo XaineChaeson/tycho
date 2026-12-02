@@ -46,11 +46,11 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     const ledger = openLedger(join(dataDir, 'ledger.db'));
     const OWNER = { actor: 'test' };
     writeTokenFile(dataDir, 'router', 'token-of-the-router-account');
-    ledger.putAccount({ id: 'router', name: 'router', executor: 'claude', tiers: { decide: claudeTier(tierFile) } }, OWNER, testCredentialRef('router'));
+    ledger.putAccount({ id: 'router', name: 'router', executor: 'claude', tiers: { light: claudeTier(tierFile) } }, OWNER, testCredentialRef('router'));
     const settings = serviceSettings({ ledger, dataDir, log: () => {} });
     settings.set('router.cli', cli, OWNER);
     settings.set('router.account', 'router', OWNER);
-    settings.set('router.tier', 'decide', OWNER);
+    settings.set('router.tier', 'light', OWNER);
     // A Router starts when its project has a message (project-sessions §3): one waiting at the
     // start is what brings this project's up, and its process is what the stop must clear.
     ledger.setWhitelist({ console: ['console'] }, OWNER);

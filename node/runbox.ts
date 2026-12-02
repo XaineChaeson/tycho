@@ -21,7 +21,7 @@ import { basename, dirname, join } from 'node:path';
 import type { NodeState } from '../shared/node-protocol.ts';
 import { machineId } from '../service/lock.ts';
 import { subtree, type HostProcesses } from './hostprocess.ts';
-import { readCodeCheck } from './code-check.ts';
+import { readCodeCheck } from './run-workspace.ts';
 import { readSourceHead } from './source-head.ts';
 
 export type LeftBehind = 'none' | 'some' | 'unverified';

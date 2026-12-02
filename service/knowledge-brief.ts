@@ -453,7 +453,7 @@ type MaterialReader = { knowledgeMaterial(job: KnowledgeTask): KnowledgeMaterial
 
 function entryFile(entry: Revision & { state?: string; retired_reason?: string | null }): { path: string; text: string } {
   const scope = entry.project_ids === null ? GLOBAL_LABEL : `项目 ${entry.project_ids.join('、')}`;
-  const header = `${KIND_LABELS[entry.kind]}；编号 ${entry.id}，修订 ${entry.revision}；${scope}；${entry.kind === 'skill' ? '目录给到、正文另取' : LOADING_LABELS[entry.loading]}；${entry.roles.length ? `只对 ${entry.roles.join('、')}` : '不限职能'}；${entry.reviewed_at ? '主人写过或审过' : '未经主人审阅'}${entry.state === 'retired' ? `；已退役：${entry.retired_reason ?? ''}` : ''}`;
+  const header = `${KIND_LABELS[entry.kind]}；编号 ${entry.id}，修订 ${entry.revision}；${scope}；${entry.kind === 'skill' ? '目录给到、正文另取' : LOADING_LABELS[entry.loading]}；${entry.reviewed_at ? '主人写过或审过' : '未经主人审阅'}${entry.state === 'retired' ? `；已退役：${entry.retired_reason ?? ''}` : ''}`;
   return { path: `${DIR}/entries/${citation(entry.id, entry.revision)}.md`, text: `${entryText(entry, '#')}
 ---
 ${header}

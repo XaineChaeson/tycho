@@ -64,7 +64,7 @@ test('a registered report stays readable from history after acceptance without r
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'report.md'), body);
   app.f.ledger.registerArtifacts(run.id, files, 'report-registration');
-  const review = app.f.ledger.createTask({ projectId: app.f.projectId, title: '独立审阅', goal: '核对报告', roleId: 'review', reviewOf: { taskId: task.id, runId: run.id, revision: task.revision, registration: 'report-registration' } }, USER);
+  const review = app.f.ledger.createTask({ projectId: app.f.projectId, title: '独立审阅', goal: '核对报告', reviewOf: { taskId: task.id, runId: run.id, revision: task.revision, registration: 'report-registration' } }, USER);
   const before = app.f.ledger.getTask(review.id).review_of_json;
   const registration = app.f.ledger.artifactsOfRun(run.id);
   const path = '/api/runs/' + run.id + '/report?ref=report.md';

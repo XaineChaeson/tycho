@@ -128,7 +128,7 @@ test('从签发到临时机器加入、跑一轮、离开：真的 tycho node jo
       .some((executor) => executor.executor === b.account.executor && executor.installed),
     () => `临时机器上报已安装的执行器\n${said()}`,
   );
-  const next = b.host.ledger.createTask({ projectId: b.projectId, title: '在新机器上干', goal: '跑通', acceptance: '回执', loginId: 't1', roleId: 'implement' }, USER);
+  const next = b.host.ledger.createTask({ projectId: b.projectId, title: '在新机器上干', goal: '跑通', acceptance: '回执', loginId: 't1' }, USER);
   b.host.ledger.queueTask(next.id, USER);
   const run = await until(() => b.host.ledger.listRuns(next.id).find((each) => each.state === 'ended'), () => `新机器上的一轮跑完\n${said()}`, 90_000);
   assert.equal(run.machine_id, 'eph-1', '这一轮跑在派生的机器上');

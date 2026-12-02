@@ -54,21 +54,20 @@ import { create, OWNER, OWNER_SAYS } from './knowledge-helpers.ts';
 import { createLogins } from '../service/logins.ts';
 import type { Ledger } from '../service/ledger.ts';
 import type { NodeExecutorStatus, NodeReleaseHeld } from '../shared/node-protocol.ts';
-import { OLD_NO_ROLE_TEXT, READ_ONLY_ROUND_TEXT } from '../shared/roles.ts';
 import { TIER_IDS } from '../shared/tiers.ts';
 
 const skipWithoutGit = hasGit() ? false : '这台机器上没有可用的 git';
 // What the tool schema answers with a name outside the tiers: the tiers in their one order
 // (shared/tiers.ts), read from TIER_IDS so that a tier added there does not leave this behind.
-const TIER_REFUSAL = new RegExp(`arguments\\.tier_override\\.tier 只能是 ${TIER_IDS.join('、')}`);
+const TIER_REFUSAL = new RegExp(`arguments\\.tier 只能是 ${TIER_IDS.join('、')}`);
 
 const LOGIN: Account = {
   id: 't1', name: 't1', executor: 'claude',
-  tiers: { execute: claudeTier('/tiers/execute.json'), decide: claudeTier('/tiers/decide.json') },
+  tiers: { standard: claudeTier('/tiers/execute.json'), light: claudeTier('/tiers/decide.json') },
 };
-const OTHER: Account = { ...LOGIN, id: 't2', name: 't2', tiers: { execute: claudeTier('/tiers/execute.json') } };
+const OTHER: Account = { ...LOGIN, id: 't2', name: 't2', tiers: { standard: claudeTier('/tiers/execute.json') } };
 // One that holds an operate tier of its own: nothing to substitute, so nothing to explain.
-const OWN_OPERATE: Account = { ...LOGIN, id: 't3', name: 't3', tiers: { operate: claudeTier('/tiers/operate.json'), execute: claudeTier('/tiers/execute.json') } };
+const OWN_OPERATE: Account = { ...LOGIN, id: 't3', name: 't3', tiers: { light: claudeTier('/tiers/operate.json'), standard: claudeTier('/tiers/execute.json') } };
 // The store the service hands the tools: the accounts and the machines' own logins.
 const loginsOf = (ledger: Ledger) => createLogins({ ledger, accounts: { get: ledger.getAccount, list: ledger.listAccounts }, executors: ADAPTERS });
 
@@ -126,8 +125,7 @@ function setup(t: Parameters<typeof fixture>[0]) {
     goal: '目标',
     acceptance: '测试通过',
     login_id: 't1',
-    role_id: 'implement',
-  };
+    };
   const newTask = async () => (await call('create_task', taskArgs)).text.split('：')[1]!;
   return { f, tools, call, ctx, here, projectId, messageId, taskArgs, newTask, interrupted, machines, fetched, reports };
 }
@@ -137,7 +135,7 @@ test('get_task returns the causal owner requests when recovery material sends th
   const { f, projectId, messageId, call } = setup(t);
   const original = f.ledger.receiveMessage({ channel: 'console', externalId: 'owner-control', actor: 'user', projectId,
     text: '先做这一项。等我回来再处理下一步。' + '原始上下文'.repeat(1800) });
-  const task = f.ledger.createTask({ projectId, roleId: 'verify', title: '保留Owner要求', goal: '目标', acceptance: '报告' }, { actor: 'router', messageId: original.id });
+  const task = f.ledger.createTask({ projectId, title: '保留Owner要求', goal: '目标', acceptance: '报告' }, { actor: 'router', messageId: original.id });
   for (const id of [messageId, original.id]) {
     assert.equal(f.ledger.takeNextTurn(projectId)?.message.id, id);
     f.ledger.finishMessage(id, 'processed');
@@ -149,7 +147,7 @@ test('get_task returns the causal owner requests when recovery material sends th
   assert.doesNotMatch(material.text, /原始上下文/, '不截出半份Owner要求');
   const detail = JSON.parse((await call('get_task', { task_id: task.id })).text);
   assert.deepEqual(detail.owner_requests.map(({ id, text }: { id: string; text: string }) => ({ id, text })), [{ id: original.id, text: f.ledger.getMessage(original.id).text }]);
-  const foreign = f.ledger.createTask({ projectId: f.projectId, roleId: 'verify', title: '外部', goal: '目标', acceptance: '报告' }, { actor: 'router', messageId: original.id });
+  const foreign = f.ledger.createTask({ projectId: f.projectId, title: '外部', goal: '目标', acceptance: '报告' }, { actor: 'router', messageId: original.id });
   const denied = await call('get_task', { task_id: foreign.id });
   assert.equal(denied.isError, true);
   assert.doesNotMatch(denied.text, /原始上下文/);
@@ -157,13 +155,13 @@ test('get_task returns the causal owner requests when recovery material sends th
 
 test('project controller can read owner feedback as evidence without gaining feedback write authority', async t => {
   const { f, projectId, call } = setup(t);
-  const task = f.ledger.createTask({ projectId, roleId: 'implement', title: '复用案例', goal: '目标', acceptance: '报告' }, USER);
+  const task = f.ledger.createTask({ projectId, title: '复用案例', goal: '目标', acceptance: '报告' }, USER);
   const saved = f.ledger.addTaskFeedback(task.id, { kind: 'reuse', note: '保留原始输出和退出码' }, USER);
   const before = f.count('run');
   const detail = JSON.parse((await call('get_task', { task_id: task.id })).text);
   assert.deepEqual(detail.feedback, [saved]);
   assert.equal(f.count('run'), before);
-  const foreign = f.ledger.createTask({ projectId: f.projectId, roleId: 'implement', title: '别项目', goal: '目标', acceptance: '报告' }, USER);
+  const foreign = f.ledger.createTask({ projectId: f.projectId, title: '别项目', goal: '目标', acceptance: '报告' }, USER);
   f.ledger.addTaskFeedback(foreign.id, { kind: 'incorrect', note: '不能读到这条' }, USER);
   const denied = await call('get_task', { task_id: foreign.id });
   assert.equal(denied.isError, true);
@@ -221,7 +219,6 @@ test('the list is the orchestration tools and nothing that controls the service'
       'list_pools',
       'list_project_files',
       'list_project_refs',
-      'list_roles',
       'list_task_contracts',
       'list_tasks',
       'list_triggers',
@@ -288,8 +285,7 @@ test('create_task refuses what it cannot deliver and commits nothing', async (t)
   assert.match((await call('create_task', { ...taskArgs, login_id: 't2' })).text, /arguments.login_id 只能是 t1/);
   // A name outside the two never reaches the ledger's own checks: the schema is where it
   // stops (docs/design/roles-and-tiers.md §2).
-  assert.match((await call('create_task', { ...taskArgs, tier_override: { tier: 'strong2', reason: '想快点' } })).text, TIER_REFUSAL);
-  assert.match((await call('create_task', { ...taskArgs, tier: 'execute' })).text, /未知参数 arguments\.tier/, '档位不再是任务自己的字段');
+  assert.match((await call('create_task', { ...taskArgs, tier: 'strong2' })).text, TIER_REFUSAL);
   assert.match((await call('create_task', { ...taskArgs, login_id: 'none' })).text, /只能是/);
   // The pin's old name is not read as the new one: it is an argument nobody declares.
   assert.match((await call('create_task', { ...taskArgs, account_id: 't1' })).text, /未知参数 arguments\.account_id/);
@@ -301,8 +297,8 @@ test('create_task refuses what it cannot deliver and commits nothing', async (t)
 test('update_task changes fields, leaves the absent ones alone, and revises on goal', async (t) => {
   const { call, f, newTask } = setup(t);
   const id = await newTask();
-  await call('update_task', { task_id: id, tier_override: { tier: 'decide', reason: '要先想清楚' } });
-  assert.equal(f.task(id).tier, 'standard');
+  await call('update_task', { task_id: id, tier: 'light' });
+  assert.equal(f.task(id).tier, 'light');
   assert.equal(f.task(id).goal, '目标');
   assert.equal(f.task(id).revision, 1);
   await call('update_task', { task_id: id, goal: '新目标' });
@@ -312,7 +308,7 @@ test('update_task changes fields, leaves the absent ones alone, and revises on g
 test('names every object inherits are not tiers, and the schema refuses them before the ledger', async (t) => {
   const { call, taskArgs, f } = setup(t);
   for (const tier of ['toString', 'constructor', '__proto__']) {
-    assert.match((await call('create_task', { ...taskArgs, tier_override: { tier, reason: '试试' } })).text, TIER_REFUSAL, tier);
+    assert.match((await call('create_task', { ...taskArgs, tier })).text, TIER_REFUSAL, tier);
   }
   assert.equal(f.ledger.listTasks().length, 0);
 });
@@ -322,7 +318,7 @@ test('update_task checks a new account and tier and refuses an empty patch', asy
   const id = await newTask();
   assert.match((await call('update_task', { task_id: id, login_id: 't2' })).text, /arguments.login_id 只能是 t1/);
   assert.match((await call('update_task', { task_id: id, account_id: 't2' })).text, /未知参数 arguments\.account_id/);
-  assert.match((await call('update_task', { task_id: id, tier_override: { tier: 'none', reason: '试试' } })).text, TIER_REFUSAL);
+  assert.match((await call('update_task', { task_id: id, tier: 'none' })).text, TIER_REFUSAL);
   assert.match((await call('update_task', { task_id: id })).text, /没有要改的字段/);
 });
 
@@ -421,7 +417,7 @@ test('get_run_log tails the events and refuses an unknown Run', async (t) => {
 test('accept_task closes a ready task, brings back what its Run left, and refuses anything else', async (t) => {
   const { call, f, taskArgs, fetched } = setup(t);
   // A role that asks for no review: the review gate has its own tests (review-tools.test.ts).
-  const id = (await call('create_task', { ...taskArgs, role_id: 'verify' })).text.split('：')[1]!;
+  const id = (await call('create_task', { ...taskArgs })).text.split('：')[1]!;
   // Refused before the machine is touched at all: a Task that cannot be accepted has no
   // release to fetch, and nothing is left on disk for the console to offer.
   assert.match((await call('accept_task', { task_id: id, basis: '看过' })).text, /不能验收/);
@@ -485,7 +481,7 @@ test('a project is pointed only at logins the ledger holds, of either kind, chec
   const f = fixture(t, {}, false);
   f.ledger.putAccount(OTHER, USER, 'ref-t2');
   holdMachine(f.ledger, testMachine('h1'), USER);
-  f.ledger.putMachineLogin({ executor: 'codex', machine: 'h1', tiers: { execute: codexTier('execute') } }, USER);
+  f.ledger.putMachineLogin({ executor: 'codex', machine: 'h1', tiers: { standard: codexTier('standard') } }, USER);
   const projectId = f.ledger.createProject({ name: '项目', logins: ['t1'] }, USER);
   const before = f.dump();
   // A reference the ledger does not hold is refused as one that is gone; the number it was
@@ -505,10 +501,10 @@ test('list_logins says what each login runs with, of both kinds, whether a machi
   const ownId = f.ledger.getMachineLogin('h1', 'claude')!.id;
   f.ledger.setProjectLogins(projectId, ['t1', 't2', ownId], USER);
   assert.deepEqual(JSON.parse((await call('list_logins')).text), [
-    { id: 't1', kind: 'account', executor: 'claude', tiers: ['operate', 'execute', 'decide'], tier_from: { operate: 'execute' }, order: { operate: 1, execute: 1, decide: 1 }, active_runs: 0, max_runs: null, status: '可用' },
-    { id: 't2', kind: 'account', executor: 'claude', tiers: ['operate', 'execute'], tier_from: { operate: 'execute' }, order: { operate: 2, execute: 2 }, active_runs: 0, max_runs: null, status: '可用' },
+    { id: 't1', kind: 'account', executor: 'claude', tiers: ['light', 'standard'], order: { light: 1, standard: 1 }, active_runs: 0, max_runs: null, status: '可用' },
+    { id: 't2', kind: 'account', executor: 'claude', tiers: ['light', 'standard'], tier_from: { light: 'standard' }, order: { light: 2, standard: 2 }, active_runs: 0, max_runs: null, status: '可用' },
     // The fixture's own: h1's Claude Code, which h1 has not reported on yet.
-    { id: 'h1/claude', kind: 'machine', executor: 'claude', machine: 'h1', signed_in: null, tiers: ['operate', 'execute'], tier_from: { operate: 'execute' }, order: { operate: 3, execute: 3 }, active_runs: 0, max_runs: null, status: '可用' },
+    { id: 'h1/claude', kind: 'machine', executor: 'claude', machine: 'h1', signed_in: null, tiers: ['light', 'standard'], tier_from: { light: 'standard' }, order: { light: 3, standard: 3 }, active_runs: 0, max_runs: null, status: '可用' },
   ]);
   reports['h1/claude'] = { executor: 'claude', installed: true, version: 'v', logged_in: false };
   assert.equal((JSON.parse((await call('list_logins')).text) as { signed_in?: boolean | null }[])[2]!.signed_in, false);
@@ -522,7 +518,7 @@ test('list_logins says what each login runs with, of both kinds, whether a machi
   assert.match((await call('list_accounts')).text, /list_accounts/, '旧的工具名没有了');
 });
 
-test('list_logins reports the operate substitute as a tier the login takes, and says which tier its content is', async (t) => {
+test('list_logins reports when a light task will use standard content', async (t) => {
   const { call, f, projectId } = setup(t);
   f.ledger.putAccount(OWN_OPERATE, USER, 'ref-t3');
   f.ledger.setProjectLogins(projectId, ['t2', 't3'], USER);
@@ -530,12 +526,12 @@ test('list_logins reports the operate substitute as a tier the login takes, and 
   assert.deepEqual(JSON.parse((await call('list_logins')).text), [
     {
       id: 't2', kind: 'account', executor: 'claude',
-      tiers: ['operate', 'execute'], tier_from: { operate: 'execute' }, order: { operate: 2, execute: 2 },
+      tiers: ['light', 'standard'], tier_from: { light: 'standard' }, order: { light: 2, standard: 2 },
       active_runs: 0, max_runs: null, status: '可用',
     },
     {
       id: 't3', kind: 'account', executor: 'claude',
-      tiers: ['operate', 'execute'], order: { operate: 3, execute: 3 },
+      tiers: ['light', 'standard'], order: { light: 3, standard: 3 },
       active_runs: 0, max_runs: null, status: '可用',
     },
   ]);
@@ -563,16 +559,12 @@ test('rework_task documents causal evidence and rejects an incomplete or empty p
   assert.equal(f.task(taskId).state, 'queued');
 });
 
-test('create_task tools reject agent weakening and allow strengthening', async (t) => {
+test('create_task records requested review and focus; default work needs no review', async t => {
   const { call, f, taskArgs } = setup(t);
-  for (const review_policy of ['none', 'fast_diff']) {
-    const denied = await call('create_task', { ...taskArgs, review_policy });
-    assert.equal(denied.isError, true);
-    assert.match(denied.text, /只有主人/);
-  }
-  assert.equal(f.ledger.listTasks().length, 0);
-  assert.equal((await call('create_task', { ...taskArgs, role_id: 'analyse', review_policy: 'strict' })).isError, false);
-  assert.equal(f.ledger.listTasks()[0]!.effective_review_policy, 'strict');
+  assert.equal((await call('create_task', taskArgs)).isError, false);
+  assert.equal(f.ledger.listTasks()[0]!.independent_review, 0);
+  assert.equal((await call('create_task', { ...taskArgs, independent_review: true, review_focus: '证据' })).isError, false);
+  assert.ok(f.ledger.listTasks().some(task => task.independent_review === 1 && task.review_focus === '证据'));
 });
 
 test('the Router prompt keeps core authority and untrusted-data boundaries concise', () => {
@@ -596,10 +588,10 @@ test('with no logins configured the schemas stay valid, a made-up login is refus
   const tools = createTools({ ledger: f.ledger, runner: { interrupt: async () => 'ended', events: () => [], abandon: async () => {} }, logins: memoryLogins({}), machines: createMachines({ ledger: f.ledger }), accept: accepting(f.ledger) });
   const here = { projectId: f.projectId };
   assert.equal(JSON.stringify(tools.list(here)).includes('"enum":[]'), false);
-  const refused = await tools.call('create_task', { title: '标题', goal: '目标', acceptance: '验收', role_id: 'implement', login_id: 'none' }, USER, here);
+  const refused = await tools.call('create_task', { title: '标题', goal: '目标', acceptance: '验收', login_id: 'none' }, USER, here);
   assert.equal(refused.isError, true);
   assert.match(refused.content[0]!.text, /没有这个登录：none/);
-  const warned = await tools.call('create_task', { title: '标题', goal: '目标', acceptance: '验收', role_id: 'implement' }, USER, here);
+  const warned = await tools.call('create_task', { title: '标题', goal: '目标', acceptance: '验收' }, USER, here);
   assert.equal(warned.isError, undefined);
   assert.match(warned.content[0]!.text, /注意：项目 .* 暂无可用登录.*“项目”页/);
 });
@@ -614,7 +606,7 @@ test('a degraded ledger refuses with its own words instead of throwing through',
     machines: createMachines({ ledger }),
     accept: accepting(ledger),
   });
-  const result = await tools.call('create_task', { title: '标题', goal: '目标', acceptance: '验收', role_id: 'implement' }, USER, { projectId: f.projectId });
+  const result = await tools.call('create_task', { title: '标题', goal: '目标', acceptance: '验收' }, USER, { projectId: f.projectId });
   assert.equal(result.isError, true);
   assert.match(result.content[0]!.text, /降级/);
 });
@@ -653,14 +645,14 @@ test('list_tasks leaves ended tasks out unless asked, and pages with after until
   assert.equal((JSON.parse((await call('list_tasks', { after: '' })).text) as { tasks: unknown[] }).tasks.length, 3, '空串按没传');
   // A cursor from another project is not a place in this one's order.
   const other = f.ledger.createProject({ name: '别的', loginMode: 'all' }, USER);
-  const theirs = f.ledger.createTask({ roleId: 'implement', projectId: other, title: '别人的', goal: '目标', acceptance: '验收' }, USER);
+  const theirs = f.ledger.createTask({ projectId: other, title: '别人的', goal: '目标', acceptance: '验收' }, USER);
   assert.match((await call('list_tasks', { after: theirs.id })).text, /没有这个任务/);
 });
 
 test('list_tasks with 201 open tasks: 50 by default, 200 at most, and the last page has no next', async (t) => {
   const { f, call, projectId } = setup(t);
   const ids = Array.from({ length: 201 }, (_, n) =>
-    f.ledger.createTask({ roleId: 'implement', projectId, title: `任务 ${n}`, goal: '目标', acceptance: '验收' }, USER).id);
+    f.ledger.createTask({ projectId, title: `任务 ${n}`, goal: '目标', acceptance: '验收' }, USER).id);
   const def = JSON.parse((await call('list_tasks')).text) as { tasks: { id: string }[]; next?: string };
   assert.equal(def.tasks.length, 50, '默认一页 50 条');
   assert.equal(def.tasks[0]!.id, ids[0]);
@@ -692,12 +684,8 @@ test('a Task is created without a account when its project has one with the tier
   assert.equal(created.isError, false);
   const task = f.ledger.getTask(created.text.split('：')[1]!);
   assert.deepEqual([task.login_id, task.tier, task.state], [null, 'standard', 'queued']);
-  // Omitting role_id defaults to implement; unknown role_id is still refused.
-  const { role_id: _role, ...noRole } = unplaced;
-  const defaulted = await call('create_task', noRole);
-  assert.equal(defaulted.isError, false, defaulted.text);
-  assert.equal(f.ledger.getTask(defaulted.text.split('：')[1]!).role_id, 'implement');
-  assert.match((await call('create_task', { ...unplaced, role_id: 'design' })).text, /职能不存在：design，可选：implement、review、analyse、verify/);
+  assert.equal(task.independent_review, 0);
+  assert.match((await call('create_task', { ...unplaced, role_id: 'design' })).text, /未知参数/);
 });
 
 test('a Task with no account returns an advisory warning when no account of its project holds the tier', async (t) => {
@@ -705,9 +693,9 @@ test('a Task with no account returns an advisory warning when no account of its 
   const { login_id: _none, ...unplaced } = taskArgs;
   const tasks = f.count('task');
   f.ledger.setProjectLogins(projectId, ['t2'], USER);
-  const wrongTier = await call('create_task', { ...unplaced, role_id: 'analyse' });
+  const wrongTier = await call('create_task', { ...unplaced, tier: 'light' });
   assert.equal(wrongTier.isError, false, wrongTier.text);
-  assert.match(wrongTier.text, /注意：项目 项目 当前登录里没有档位 decide：t2（execute）/);
+  assert.equal(f.ledger.listTasks()[0]?.tier, 'light');
   f.ledger.setProjectLogins(projectId, [], USER);
   const empty = await call('create_task', unplaced);
   assert.equal(empty.isError, false, empty.text);
@@ -720,7 +708,7 @@ test('naming a account still pins the Task to it under the old checks, and updat
   const id = await newTask();
   assert.equal(f.task(id).login_id, 't1');
   assert.match((await call('create_task', { ...taskArgs, login_id: 't2' })).text, /arguments.login_id 只能是 t1/);
-  assert.match((await call('create_task', { ...taskArgs, tier_override: { tier: 'nope', reason: '试试' } })).text, TIER_REFUSAL);
+  assert.match((await call('create_task', { ...taskArgs, tier: 'nope' })).text, TIER_REFUSAL);
   // Null is "no account": allowed by the schema (without putting '' in enum), and checked like a new Task.
   const freed = await call('update_task', { task_id: id, login_id: null });
   assert.equal(freed.isError, false);
@@ -728,16 +716,8 @@ test('naming a account still pins the Task to it under the old checks, and updat
   assert.equal((await call('update_task', { task_id: id, login_id: 't1' })).isError, false);
   assert.equal(f.task(id).login_id, 't1');
   f.ledger.setProjectLogins(projectId, ['t2'], USER);
-  const refused = await call('update_task', { task_id: id, login_id: null, role_id: 'analyse' });
-  assert.equal(refused.isError, true);
-  assert.match(refused.text, /只有主人/);
-  assert.deepEqual([f.task(id).role_id, f.task(id).review_policy, f.task(id).login_id], ['implement', null, 't1']);
-  f.ledger.updateTask(id, { reviewPolicy: 'strict', expectedRevision: f.task(id).revision }, { actor: 'console' });
-  const warned = await call('update_task', { task_id: id, login_id: null, role_id: 'analyse' });
-  assert.equal(warned.isError, false, warned.text);
-  assert.match(warned.text, /注意：项目 项目 当前登录里没有档位 decide：t2（execute）/);
+  assert.equal((await call('update_task', { task_id: id, login_id: null })).isError, false);
   assert.equal(f.task(id).login_id, null);
-  assert.equal(f.task(id).role_id, 'analyse');
   // A change that has nothing to do with where it runs is not warned for where it runs.
   const scoped = await call('update_task', { task_id: id, scope: '范围更新' });
   assert.equal(scoped.isError, false);
@@ -785,53 +765,18 @@ test('the tools tell the Router that a account is normally left out in the schem
   assert.equal(schema('create_task').properties!.account_id, undefined);
 });
 
-test('an override the Router makes allows an optional reason; the tier it gives is the one the Task runs on, and the timeline has why', async (t) => {
-  const { f, call, taskArgs, newTask } = setup(t);
-  const noReason = await call('create_task', { ...taskArgs, tier_override: { tier: 'decide' } });
-  assert.equal(noReason.isError, false, noReason.text);
-  assert.deepEqual([f.task(noReason.text.split('：')[1]!).tier_override, f.task(noReason.text.split('：')[1]!).tier_reason], ['decide', null]);
-  const blankReason = await call('create_task', { ...taskArgs, tier_override: { tier: 'decide', reason: '  ' } });
-  assert.equal(blankReason.isError, false, blankReason.text);
-  assert.deepEqual([f.task(blankReason.text.split('：')[1]!).tier_override, f.task(blankReason.text.split('：')[1]!).tier_reason], ['decide', null]);
-  const created = await call('create_task', { ...taskArgs, tier_override: { tier: 'decide', reason: '根因还要再确认一次' } });
-  assert.equal(created.isError, false, created.text);
-  const id = created.text.split('：')[1]!;
-  assert.deepEqual([f.task(id).tier_override, f.task(id).tier_reason], ['decide', '根因还要再确认一次']);
-  const other = await newTask();
-  const clearedReason = await call('update_task', { task_id: other, tier_override: { tier: 'decide', reason: '' } });
-  assert.equal(clearedReason.isError, false, clearedReason.text);
-  assert.deepEqual([f.task(other).tier_override, f.task(other).tier_reason], ['decide', null]);
-  // Null takes it off, and needs no reason: the Task goes back to its role's default.
-  assert.equal((await call('update_task', { task_id: id, tier_override: null })).isError, false);
-  assert.deepEqual([f.ledger.getTask(id).tier, f.ledger.getTask(id).tier_source], ['standard', 'default']);
-  const updates = f.peek<{ detail_json: string }>(`SELECT detail_json FROM change WHERE action = 'task.update' AND task_id = ?`, id).map(({ detail_json }) => JSON.parse(detail_json));
-  assert.deepEqual(updates.at(-1).tier_override, { from: { tier: 'decide', reason: '根因还要再确认一次' }, to: null });
+test('the router can select either task tier and the change is recorded', async t => {
+  const { f, call, taskArgs } = setup(t);
+  const result = await call('create_task', { ...taskArgs, tier: 'light' });
+  assert.equal(result.isError, false);
+  const task = f.ledger.listTasks()[0]!;
+  assert.equal(task.tier, 'light');
+  assert.equal((await call('update_task', {task_id: task.id, tier: 'standard'})).isError, false);
+  assert.equal(f.task(task.id).tier, 'standard');
 });
 
-test('list_roles reads the roles, list_tasks and get_task say a Task’s role, its tier and where that came from, and no tool changes a role', async (t) => {
-  const { f, call, taskArgs, tools } = setup(t);
-  const roles = JSON.parse((await call('list_roles')).text) as { id: string; name: string; default_tier: string; permission: string; deliverable: string; needs_review: boolean }[];
-  assert.deepEqual(roles.map(({ id }) => id), ['implement', 'review', 'analyse', 'verify']);
-  assert.deepEqual(roles[1], { ...roles[1], name: '独立审阅', default_tier: '决策档（decide）', permission: '只读', deliverable: '结论', needs_review: false });
-  assert.equal(READ_ONLY_ROUND_TEXT, '只读职能不改代码仓');
-  assert.equal(roles[3]!.permission, '可写');
-  const created = await call('create_task', { ...taskArgs, role_id: 'verify', tier_override: { tier: 'decide', reason: '只是跑一遍现成脚本' } });
-  const id = created.text.split('：')[1]!;
-  const [line] = JSON.parse((await call('list_tasks')).text).tasks as Record<string, unknown>[];
-  assert.deepEqual([line!.role_id, line!.role, line!.tier, line!.tier_source, line!.tier_reason], ['verify', '运维操作', 'decide', '单独指定', '只是跑一遍现成脚本']);
-  const { task } = JSON.parse((await call('get_task', { task_id: id })).text) as { task: Record<string, unknown> };
-  assert.deepEqual([task.role, task.tier, task.tier_source], ['运维操作', 'decide', '单独指定']);
-  // One from before roles says so in the same words the page uses.
-  f.force('UPDATE task SET role_id = NULL, tier_override = NULL, legacy_tier_hint = NULL WHERE id = ?', id);
-  const { task: old } = JSON.parse((await call('get_task', { task_id: id })).text) as { task: Record<string, unknown> };
-  assert.deepEqual([old.role, old.tier, old.tier_source], [OLD_NO_ROLE_TEXT, null, null]);
-  assert.ok(!tools.names.some((name) => /role/.test(name) && name !== 'list_roles'), '没有改职能的工具');
-  // A Task with no role is given one by update_task, and then let back in.
-  f.force(`UPDATE task SET state = 'waiting_person', reason = '这个任务还没有职能，选一个职能再继续' WHERE id = ?`, id);
-  assert.match((await call('resume_task', { task_id: id })).text, /还没有职能/);
-  assert.equal((await call('update_task', { task_id: id, role_id: 'verify' })).isError, false);
-  assert.equal((await call('resume_task', { task_id: id })).isError, false);
-  assert.equal(f.task(id).state, 'queued');
+test('role management is absent from tool discovery', t => {
+  assert.ok(!setup(t).tools.names.includes('list_roles'));
 });
 
 test('the Router prompt keeps project-scoped orchestration and omits deprecated tier-mandate wording', () => {
@@ -846,7 +791,7 @@ test('a Task or Run of another project reads as one that is not there, to every 
   const { f, call, newTask } = setup(t);
   const mine = await newTask();
   const other = f.ledger.createProject({ name: '别的项目', logins: ['t1'] }, USER);
-  const theirs = f.ledger.createTask({ roleId: 'implement', projectId: other, title: '别人的', goal: '目标', acceptance: '验收' }, USER);
+  const theirs = f.ledger.createTask({ projectId: other, title: '别人的', goal: '目标', acceptance: '验收' }, USER);
   const before = f.dump();
   for (const [name, args] of [
     ['get_task', { task_id: theirs.id }], ['update_task', { task_id: theirs.id, goal: '新目标' }], ['interrupt_task', { task_id: theirs.id }],
@@ -864,7 +809,7 @@ test('a Task or Run of another project reads as one that is not there, to every 
   assert.deepEqual((JSON.parse((await call('list_tasks')).text) as { tasks: { id: string }[] }).tasks.map(({ id }) => id), [mine]);
   // The model's own word for a project is not an argument at all.
   assert.match((await call('list_tasks', { project_id: other })).text, /未知参数 arguments\.project_id/);
-  assert.match((await call('create_task', { title: '标题', goal: '目标', acceptance: '验收', role_id: 'implement', project_id: other })).text, /未知参数 arguments\.project_id/);
+  assert.match((await call('create_task', { title: '标题', goal: '目标', acceptance: '验收', project_id: other })).text, /未知参数 arguments\.project_id/);
   // The same tool from the other project's Router sees the other way round.
   assert.equal((await call('get_task', { task_id: mine }, { projectId: other })).isError, true);
   assert.equal((await call('get_task', { task_id: theirs.id }, { projectId: other })).isError, false);
@@ -873,7 +818,7 @@ test('a Task or Run of another project reads as one that is not there, to every 
 test("a review of another project's Task is refused before anything of it is taken over", async (t) => {
   const f = fixture(t);
   const other = f.ledger.createProject({ name: '别的项目' }, USER);
-  const theirs = f.ledger.createTask({ roleId: 'implement', projectId: other, title: '别人的', goal: '目标', acceptance: '验收' }, USER);
+  const theirs = f.ledger.createTask({ projectId: other, title: '别人的', goal: '目标', acceptance: '验收' }, USER);
   const registered: string[] = [];
   const tools = createTools({
     ledger: f.ledger,
@@ -882,7 +827,7 @@ test("a review of another project's Task is refused before anything of it is tak
     machines: createMachines({ ledger: f.ledger }),
     accept: { ...accepting(f.ledger), async register(taskId) { registered.push(taskId); throw new Error('不该走到这里'); } },
   });
-  const result = await tools.call('create_task', { title: '审', goal: '审', acceptance: '结论', role_id: 'review', review_of: theirs.id }, USER, { projectId: f.projectId });
+  const result = await tools.call('create_task', { title: '审', goal: '审', acceptance: '结论', review_of: theirs.id }, USER, { projectId: f.projectId });
   assert.equal(result.isError, true);
   assert.match(result.content[0]!.text, /任务不存在/);
   assert.deepEqual(registered, [], '先判定归属，再取回产物');
@@ -1176,11 +1121,11 @@ test('hold_task, create_task parent_id, review_of deduplication, and routerMater
   const run = f.ledger.createRun(parentId, { ...f.login, login: f.ledger.getAccount('t1')! }, USER);
   f.ledger.markRunRunning(run.id);
   f.ledger.settleRun(run.id, 0, { status: 'done', summary: '改好', artifacts: [{ kind: 'commit', ref: 'abc' }, { kind: 'report', ref: 'r.md' }] });
-  const r1 = await call('create_task', { title: '审1', goal: '审', acceptance: '给结论', role_id: 'review', review_of: parentId });
+  const r1 = await call('create_task', { title: '审1', goal: '审', acceptance: '给结论', review_of: parentId });
   assert.equal(r1.isError, false, r1.text);
   const revId = /审阅任务已创建并排队：([0-9A-Z]+)/.exec(r1.text)?.[1]!;
   assert.ok(revId);
-  const r2 = await call('create_task', { title: '审2', goal: '审', acceptance: '给结论', role_id: 'review', review_of: parentId });
+  const r2 = await call('create_task', { title: '审2', goal: '审', acceptance: '给结论', review_of: parentId });
   assert.equal(r2.isError, false, r2.text);
   assert.match(r2.text, new RegExp(`已有进行中的审阅任务：${revId}`));
   assert.equal(f.ledger.reviewsOf(parentId).length, 1);

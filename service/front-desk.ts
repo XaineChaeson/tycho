@@ -9,7 +9,6 @@ import { InputError } from './errors.ts';
 import { ulid } from './ids.ts';
 import { projectStoppedIn, type MessageRow } from './messages.ts';
 import { ACTION_TEXT, ALL_PROJECTS_ARCHIVED_TEXT, PROJECT_ARCHIVED_TEXT, PROJECT_PAUSED_LABEL, PROJECT_PAUSED_TEXT } from '../shared/labels.ts';
-import { NO_ROLE_REASON } from '../shared/roles.ts';
 import { NEEDS_PASS_TEXT, REVIEW_IN_PROGRESS_TEXT, reviewHeldGateText, type VerdictRecord } from '../shared/review.ts';
 import { parseReviewOf, productStale, type Product } from './review.ts';
 import { createKnowledge, DEFAULT_KNOWLEDGE_LIMITS } from './knowledge.ts';
@@ -209,7 +208,6 @@ export function createFrontDesk(db: Db, write: <T>(fn: () => T) => T, deps: Deps
     project_id: string | null;
     title: string;
     state: string;
-    role_id: string | null;
     review_of_json: string | null;
     verdict_json: string | null;
     reason: string | null;
@@ -219,7 +217,7 @@ export function createFrontDesk(db: Db, write: <T>(fn: () => T) => T, deps: Deps
     const product = deps.currentProduct(task.id);
     if (!product.needsReview) return { blocked: null };
     const reviews = db.all<DeskTaskRow>(
-      `SELECT id, project_id, title, state, role_id, review_of_json, verdict_json, reason
+      `SELECT id, project_id, title, state, review_of_json, verdict_json, reason
        FROM task WHERE json_extract(review_of_json, '$.task_id') = ? ORDER BY rowid`,
       task.id,
     );
@@ -597,7 +595,7 @@ export function createFrontDesk(db: Db, write: <T>(fn: () => T) => T, deps: Deps
           case 'accept': {
             const code = said.code.toUpperCase();
             const ready = db.all<DeskTaskRow>(
-              `SELECT id, project_id, title, state, role_id, review_of_json, verdict_json, reason
+              `SELECT id, project_id, title, state, review_of_json, verdict_json, reason
                FROM task WHERE state = 'ready' ORDER BY rowid`,
             ).filter((row) => row.id.endsWith(code));
             if (ready.length !== 1) {
@@ -650,7 +648,7 @@ export function createFrontDesk(db: Db, write: <T>(fn: () => T) => T, deps: Deps
           case 'resume': {
             const code = said.code.toUpperCase();
             const candidates = db.all<DeskTaskRow>(
-              `SELECT id, project_id, title, state, role_id, review_of_json, verdict_json, reason
+              `SELECT id, project_id, title, state, review_of_json, verdict_json, reason
                FROM task WHERE state IN ('held', 'waiting_person') ORDER BY rowid`,
             ).filter((row) => row.id.endsWith(code));
             if (candidates.length !== 1) {
@@ -684,9 +682,7 @@ export function createFrontDesk(db: Db, write: <T>(fn: () => T) => T, deps: Deps
                 if (task.state === 'waiting_person' && db.get<{ id: string }>(`SELECT id FROM approval WHERE task_id = ? AND state = 'open'`, task.id)) {
                   throw new InputError(`任务 ${task.id} 在等你回答问题，回答后才能继续`);
                 }
-                if (!task.role_id || !db.get('SELECT 1 FROM role WHERE id = ?', task.role_id)) {
-                  throw new InputError(NO_ROLE_REASON);
-                }
+
                 if (db.get(`SELECT id FROM run WHERE task_id = ? AND state != 'ended'`, task.id)) {
                   throw new InputError(`任务 ${task.id} 还有未结束的执行轮次，不能继续`);
                 }

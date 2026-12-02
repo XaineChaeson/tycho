@@ -54,7 +54,7 @@ test('the page says how a line is defined, by executor; an account shows its lin
   assert.deepEqual(page.provider_forms.dsh.lines.map((line: { id: string }) => line.id), ['custom', 'official']);
   assert.deepEqual(page.provider_forms.gemini.lines.map((line: { id: string }) => line.id), ['custom', 'official']);
   assert.ok(page.credential_executors.includes('dsh') && page.credential_executors.includes('codex'));
-  const made = await send('POST', '/api/accounts', { name: 'ds', executor: 'dsh', provider: { line: 'official' }, tiers: { execute: OFFICIAL_TIER }, credential: KEY });
+  const made = await send('POST', '/api/accounts', { name: 'ds', executor: 'dsh', provider: { line: 'official' }, tiers: { standard: OFFICIAL_TIER }, credential: KEY });
   assert.equal(made.status, 201);
   const body = await json(made);
   assert.deepEqual(body.account.provider, { line: 'official' });
@@ -67,10 +67,10 @@ test('the page says how a line is defined, by executor; an account shows its lin
 
 test('a line is checked where it is saved, with the field it is about', async (t) => {
   const { send } = await app(t);
-  const bad = await send('POST', '/api/accounts', { name: 'ds', executor: 'dsh', provider: { ...CUSTOM, baseURL: 'nope' }, tiers: { execute: CUSTOM_TIER }, credential: KEY });
+  const bad = await send('POST', '/api/accounts', { name: 'ds', executor: 'dsh', provider: { ...CUSTOM, baseURL: 'nope' }, tiers: { standard: CUSTOM_TIER }, credential: KEY });
   assert.equal(bad.status, 400);
   assert.match((await json(bad)).error, /^线路：地址/);
-  const none = await send('POST', '/api/accounts', { name: 'ds', executor: 'dsh', tiers: { execute: CUSTOM_TIER }, credential: KEY });
+  const none = await send('POST', '/api/accounts', { name: 'ds', executor: 'dsh', tiers: { standard: CUSTOM_TIER }, credential: KEY });
   assert.match((await json(none)).error, /要有一条线路/);
 });
 
@@ -99,7 +99,7 @@ test('reading a line\'s models asks with the key in the form, keeps nothing, and
 
 test('a key the service keeps never goes out with a line the request names', async (t) => {
   const { send, asked } = await app(t);
-  const made = await json(await send('POST', '/api/accounts', { name: 'ds', executor: 'dsh', provider: { line: 'official' }, tiers: { execute: OFFICIAL_TIER }, credential: KEY }));
+  const made = await json(await send('POST', '/api/accounts', { name: 'ds', executor: 'dsh', provider: { line: 'official' }, tiers: { standard: OFFICIAL_TIER }, credential: KEY }));
   const answer = await json(await send('POST', '/api/account-lines/models', { executor: 'dsh', provider: { ...CUSTOM, models: undefined, baseURL: 'https://elsewhere.test/v1' }, account: made.account.id }));
   assert.equal(asked.some((each) => each.key === KEY), false);
   assert.equal(JSON.stringify(answer).includes(KEY), false);

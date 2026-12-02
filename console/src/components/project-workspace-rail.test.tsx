@@ -126,7 +126,7 @@ test('renders compact TaskIdentityStrip on ThreadCard when task.assignment is pr
       assignment: {
         role_id: 'implement',
         role_name: '实现者',
-        tier: 'execute',
+        tier: 'standard',
         tier_source: 'default',
         login_name: 'codex 账号',
         executor: 'codex',
@@ -145,7 +145,7 @@ test('renders compact TaskIdentityStrip on ThreadCard when task.assignment is pr
       assignment: {
         role_id: 'review',
         role_name: '审阅者',
-        tier: 'decide',
+        tier: 'standard',
         tier_source: 'default',
         login_name: 'DEV-WORKSTATION/gemini',
         executor: 'gemini',
@@ -160,7 +160,7 @@ test('renders compact TaskIdentityStrip on ThreadCard when task.assignment is pr
   const liveBtn = await screen.findByRole('button', { name: /前端构建验证/ });
   const liveStrip = liveBtn.querySelector('[data-slot="task-identity-strip"]')!;
   expect(liveStrip).not.toBeNull();
-  expect(liveStrip).toHaveTextContent('实现者 · 执行档');
+  expect(liveStrip).toHaveTextContent('实现者 · 标准档');
   expect(liveStrip).toHaveTextContent('codex 账号 @ kr');
   expect(liveStrip).toHaveTextContent('手工指定');
   expect(liveStrip).not.toHaveTextContent('上轮：');
@@ -168,7 +168,7 @@ test('renders compact TaskIdentityStrip on ThreadCard when task.assignment is pr
   const prevBtn = screen.getByRole('button', { name: /审阅历史报告/ });
   const prevStrip = prevBtn.querySelector('[data-slot="task-identity-strip"]')!;
   expect(prevStrip).toHaveTextContent('上轮：');
-  expect(prevStrip).toHaveTextContent('审阅者 · 决策档');
+  expect(prevStrip).toHaveTextContent('审阅者 · 标准档');
   expect(prevStrip).toHaveTextContent('gemini @ DEV-WORKSTATION');
   expect(prevStrip).toHaveTextContent('审阅分散');
 });

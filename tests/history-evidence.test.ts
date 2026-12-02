@@ -8,11 +8,11 @@ import { DONE, fixture, type Fixture, USER } from './helpers.ts';
 import { create, EVIDENCE, OWNER, OWNER_SAYS, ownerEntry, output, WHY } from './knowledge-helpers.ts';
 
 function running(f: Fixture, projectId = f.projectId) {
-  const task = f.ledger.createTask({ projectId, roleId: 'implement', title: '后来改过的标题', goal: '目标', acceptance: '测试通过' }, USER);
+  const task = f.ledger.createTask({ projectId, title: '后来改过的标题', goal: '目标', acceptance: '测试通过' }, USER);
   f.ledger.queueTask(task.id, USER);
   const run = f.ledger.createRun(task.id, { ...f.login, snapshot: {
     ...f.login.snapshot,
-    knowledge: f.ledger.applicable(projectId, task.role_id).map(givenOf),
+    knowledge: f.ledger.applicable(projectId, null).map(givenOf),
   } }, USER);
   f.ledger.markRunRunning(run.id);
   return { task, run };

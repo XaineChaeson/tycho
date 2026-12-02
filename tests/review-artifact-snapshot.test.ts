@@ -35,11 +35,10 @@ test('a remote review snapshot carries verified registered report text and expla
   const binding = { task_id: task.id, run_id: run.id, files };
   f.ledger.settleRun(run.id, 0, DONE);
   f.ledger.registerArtifacts(run.id, files, registration);
-  const review = f.ledger.createTask({ projectId: f.projectId, title: '审阅', goal: '审阅', roleId: 'review',
-    reviewOf: { taskId: task.id, runId: run.id, revision: task.revision, registration } }, USER);
+  const review = f.ledger.createTask({ projectId: f.projectId, title: '审阅', goal: '审阅', reviewOf: { taskId: task.id, runId: run.id, revision: task.revision, registration } }, USER);
   const snapshot = prepareSnapshot(review, {
-    id: 'reviewer', name: 'reviewer', executor: 'claude', tiers: { execute: claudeTier('/d') },
-  }, { claude: claudeAdapter }, { timeoutMs: RUN_LIMIT_MS, permission: 'read' });
+    id: 'reviewer', name: 'reviewer', executor: 'claude', tiers: { standard: claudeTier('/d') },
+  }, { claude: claudeAdapter }, { timeoutMs: RUN_LIMIT_MS });
   assert.deepEqual(snapshot.review_artifacts, binding);
   assert.match(snapshot.brief, /review-files\/manifest\.md/);
   const copy = reviewArtifactSnapshot(f.dir, held, binding);

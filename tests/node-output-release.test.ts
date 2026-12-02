@@ -11,7 +11,7 @@ import {releasesFor} from '../service/node-output.ts';
 for(const hasSnapshot of [false,true])test('public prepare then untouched rehost releases the old reservation: snapshot='+hasSnapshot,async t=>{
  const f=fixture(t),nodeDir=join(f.dir,'node');holdMachine(f.ledger,testMachine('h2'));
  const login={id:'move-account',name:'move-account',executor:'claude',tiers:f.login.login.tiers};memoryLogins({move:login},f.ledger);
- const task=f.ledger.createTask({projectId:f.projectId,title:'move',goal:'move',acceptance:'test',roleId:'implement',loginId:login.id},USER);f.ledger.queueTask(task.id,USER);const run=f.ledger.createRun(task.id,{...f.login,login},USER),spec=JSON.parse(run.snapshot_json).output_capture,dir=`tasks/${run.task_id}/runs/${run.id}`;
+ const task=f.ledger.createTask({projectId:f.projectId,title:'move',goal:'move',acceptance:'test',loginId:login.id},USER);f.ledger.queueTask(task.id,USER);const run=f.ledger.createRun(task.id,{...f.login,login},USER),spec=JSON.parse(run.snapshot_json).output_capture,dir=`tasks/${run.task_id}/runs/${run.id}`;
  const controller=captureController(nodeDir,run.node_id!,selectProcesses());await controller.refresh();const before=controller.report();assert.equal((await controller.prepare(dir,spec)).state,'ready');
  if(hasSnapshot){const box=boxOf(nodeDir,dir);mkdirSync(join(box.runDir,'snapshot'),{recursive:true});writeFileSync(join(box.runDir,'snapshot','output.json'),JSON.stringify({executor:'claude',capture:spec}));}
  const moved=f.ledger.rehostRun(run.id,f.ledger.getMachine('h2')!);assert.notEqual(JSON.parse(moved.snapshot_json).output_capture.source,spec.source);

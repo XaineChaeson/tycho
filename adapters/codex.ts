@@ -449,10 +449,6 @@ export const codexAdapter: Adapter = {
   // Native Codex session resume via `codex exec ... resume --all <sessionRef> <prompt>`.
   resumable: true,
   permissionModes: PERMISSION_MODES,
-  readOnly: {
-    layer: 'contract',
-    args: NON_INTERACTIVE_ARGS,
-  },
   globalEntry: GLOBAL_ENTRY,
   memory: MEMORY,
   config: CONFIG,
@@ -461,7 +457,7 @@ export const codexAdapter: Adapter = {
   tierForm: { ...KEY_VALUE_LINES, fields: ['model', 'effort'], efforts: TIER_EFFORTS },
   // A login adopted from what a machine reports signed in runs on the machine's own model,
   // with the strength each tier is for.
-  ownLoginTiers: { decide: { effort: 'high' }, execute: { effort: 'medium' } },
+  ownLoginTiers: { light: { effort: 'medium' }, standard: { effort: 'high' } },
   checkTier,
   // The CLI's own catalog, which it prints without a login and without the network.
   listModels: () => ({ kind: 'command', argv: ['codex', 'debug', 'models'], parse: parseCodexModels }),

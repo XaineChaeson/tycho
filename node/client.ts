@@ -1422,7 +1422,7 @@ export function createClient(options: ClientOptions) {
               // on the machine it reaches by the bridge (node/ssh-bridge.ts), which writes the
               // helper there for the fetch, exports none of the four names to the Worker, and takes
               // the helper away before starting it.
-              github_readonly_fetch: true,
+              github_review_fetch: true,
             },
             bounded_output: 1,
             output: { capacity: outputPage.capacity, references: outputPage.references, legacy: outputPage.legacy },

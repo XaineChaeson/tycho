@@ -23,7 +23,7 @@ import type { TestContext } from 'node:test';
 import { Db, SCHEMA_VERSION } from '../service/db.ts';
 import { openLedger } from '../service/ledger.ts';
 import { peekLedger } from '../service/ledger-peek.ts';
-import { PRESET_ROLES } from '../shared/roles.ts';
+import { HISTORICAL_ROLES } from './synthetic-migration.ts';
 
 const V19 = readFileSync(new URL('./fixtures/ledger/schema-v19.sql', import.meta.url), 'utf8');
 const AT = '2026-11-01T00:00:00.000Z';
@@ -49,7 +49,7 @@ function version19(t: TestContext) {
   const run = (sql: string, ...params: (string | null)[]) => conn.prepare(sql).run(...params);
   run(`INSERT INTO setting (id, created_at, key, value_json) VALUES ('s-version', ?, 'schema_version', '19')`, AT);
   const role = conn.prepare(`INSERT INTO role (id, created_at, updated_at, name, description, default_tier, permission, deliverable, needs_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  for (const each of PRESET_ROLES) role.run(each.id, AT, AT, each.name, each.description, each.default_tier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
+  for (const each of HISTORICAL_ROLES) role.run(each.id, AT, AT, each.name, each.description, each.default_tier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
   run(`INSERT INTO account (id, created_at, updated_at, executor, config_dir, tiers_json, credential_ref) VALUES ('t1', ?, ?, 'claude', NULL, '{}', 'c1')`, AT, AT);
   run(`INSERT INTO project (id, created_at, name, logins_json, machines_json) VALUES ('p1', ?, 'tycho', '["t1"]', '[]')`, AT);
   run(`INSERT INTO project (id, created_at, name, logins_json, machines_json) VALUES ('p2', ?, '空清单', '[]', '[]')`, AT);

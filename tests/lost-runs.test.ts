@@ -100,7 +100,7 @@ function world(t: TestContext, hosts = ['h1', 'h2'], { lostLimit, executors = { 
   const reportOf = reported ?? ((_machine: string, executor: string): NodeExecutorStatus => signedInEverywhere([executor])().executors[0]!);
   // An account: it runs on any of the machines there are, its token handed to each round.
   const accounts: Record<string, Login> = {
-    t1: { id: 't1', name: 't1', executor: 'claude', tiers: { execute: claudeTier('/tiers/execute.json') } },
+    t1: { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } },
   };
   for (const id of new Set(hosts)) holdMachine(f.ledger, testMachine(id), USER);
   const machines = { get: f.ledger.getMachine, list: f.ledger.listMachines };
@@ -169,7 +169,7 @@ function world(t: TestContext, hosts = ['h1', 'h2'], { lostLimit, executors = { 
     unconfirmedSince: (run: RunRow): string | undefined => unconfirmedSince(f.run(run.id)),
     queued(title = '任务'): TaskRow {
       const task = f.ledger.createTask(
-        { projectId: f.projectId, title, goal: '目标', acceptance: '测试通过', loginId: 't1', roleId: 'implement' },
+        { projectId: f.projectId, title, goal: '目标', acceptance: '测试通过', loginId: 't1' },
         USER,
       );
       f.ledger.queueTask(task.id, USER);
@@ -640,10 +640,10 @@ test('a Run moved to another machine records that machine\'s MCP list: its knowl
       config: [{ kind: 'mcp', names: machine === 'h1' ? ['github', 'tycho-knowledge'] : ['github'] }],
     }),
   });
-  w.accounts.t2 = { id: 't2', name: 't2', executor: 'codex', tiers: { execute: codexTier('m') } };
+  w.accounts.t2 = { id: 't2', name: 't2', executor: 'codex', tiers: { standard: codexTier('m') } };
   w.store.list();
   const task = w.f.ledger.createTask(
-    { projectId: w.f.projectId, title: '换机器', goal: '目标', acceptance: '测试通过', loginId: 't2', roleId: 'implement' },
+    { projectId: w.f.projectId, title: '换机器', goal: '目标', acceptance: '测试通过', loginId: 't2' },
     USER,
   );
   w.f.ledger.queueTask(task.id, USER);
@@ -694,7 +694,7 @@ test('a account with no machine answering keeps its Tasks queued, lets other acc
   w.remote.down.add('h1').add('h2');
   const waiting = w.queued('等机器');
   const other = w.f.ledger.createTask(
-    { projectId: elsewhere, title: '别的目标', goal: '目标', acceptance: '测试通过', loginId: w.accounts.t2.id, roleId: 'implement' },
+    { projectId: elsewhere, title: '别的目标', goal: '目标', acceptance: '测试通过', loginId: w.accounts.t2.id },
     USER,
   );
   w.f.ledger.queueTask(other.id, USER);
@@ -1003,7 +1003,7 @@ test('a Run can change machine only before it starts, and leaves the old machine
   const snapshot = JSON.parse(moved.snapshot_json) as Snapshot;
   assert.equal(snapshot.session_ref, undefined);
   assert.equal(snapshot.brief, 'b');
-  f.ledger.putAccount({ ...account, tiers: { execute: claudeTier('/tiers/other.json') } }, USER);
+  f.ledger.putAccount({ ...account, tiers: { standard: claudeTier('/tiers/other.json') } }, USER);
   assert.throws(() => f.ledger.rehostRun(run.id, f.ledger.getMachine('h3')!), /已改或已删/, '目标改过以后，它的机器不再是这一轮的');
   f.ledger.putAccount(account, USER);
   f.ledger.markRunRunning(run.id);

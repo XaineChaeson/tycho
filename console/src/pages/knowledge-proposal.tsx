@@ -14,7 +14,7 @@ import { localeMap } from '@shared/i18n.ts';
 import { Callout, Details, Mono, Note, PRE, Problem, Rows, SectionTitle, Time } from '@/components/bits';
 import {
   CandidateFields, EvidenceList, FORM_LEGEND, FORM_PART, candidateBody, loadingText, candidateMissing, changeTitle, draftOf, entryPath, keepDraft, kib, proposalPath,
-  reviewText, rolesText, sameCandidate, scopeOf, useKnowledgeAction, type CandidateDraft, type KnowledgeAction, type Names,
+  reviewText, sameCandidate, scopeOf, useKnowledgeAction, type CandidateDraft, type KnowledgeAction, type Names,
 } from '@/components/knowledge-bits';
 import { Markdown } from '@/components/markdown';
 import { PageBar, PageBody, PageTitle } from '@/components/page';
@@ -57,7 +57,7 @@ function Diff({ before, after }: { before: string; after: string }) {
 }
 
 const scopeLine = (names: Names | undefined, output: Pick<ChangeOutput, 'project_ids' | 'loading'>, kind: KnowledgeChange['kind']): string =>
-  `${scopeOf(names, output.project_ids, [])} · ${loadingText(kind, output.loading)}`;
+  `${scopeOf(names, output.project_ids)} · ${loadingText(kind, output.loading)}`;
 
 function OutputList({ change, inputs, names }: { change: KnowledgeChange; inputs: Inputs; names: Names | undefined }) {
   const { t } = useI18n();
@@ -71,7 +71,7 @@ function OutputList({ change, inputs, names }: { change: KnowledgeChange; inputs
             <h3 className="font-semibold wrap-anywhere">{output.title}</h3>
             <p className="mt-1 text-xs text-muted-foreground wrap-anywhere">
               {output.revises === null ? t('know.proposal.outputNew') : t('know.proposal.outputRevises', { ref: citation(output.revises, base?.revision ?? 0) })}
-              {t('know.proposal.outputMeta', { scope: scopeLine(names, output, change.kind), roles: rolesText(names, output.roles) })}
+               · {scopeLine(names, output, change.kind)}
             </p>
             {output.when_to_use ? <p className="mt-2 text-sm wrap-anywhere"><span className="text-muted-foreground">{t('know.entry.whenToUsePrefix')}</span>{output.when_to_use}</p> : null}
             <Markdown text={output.body} className="mt-2" />
@@ -126,8 +126,8 @@ function Changes({ change, inputs, names }: { change: KnowledgeChange; inputs: I
         if (!base) return <Note key={output.key}>{t('know.proposal.cannotReadBase', { title: output.title, ref: at })}</Note>;
         const fields: [string, string, string][] = [[t('know.field.title'), base.title, output.title], [t('know.field.whenToUse'), base.when_to_use, output.when_to_use], [t('know.field.body'), base.body, output.body]];
         const changed = fields.filter(([, before, after]) => before !== after);
-        const wasScope = scopeOf(names, base.project_ids, base.roles);
-        const isScope = scopeOf(names, output.project_ids, output.roles);
+        const wasScope = scopeOf(names, base.project_ids);
+        const isScope = scopeOf(names, output.project_ids);
         return (
           <div key={output.key} className="text-sm">
             <p className="wrap-anywhere">{t('know.proposal.diffAgainst', { title: output.title })}<Mono>{at}</Mono></p>
@@ -177,16 +177,14 @@ function Impact({ impact }: { impact: KnowledgeProposalPage['impact'] }) {
               <thead className="bg-muted text-xs text-muted-foreground">
                 <tr>
                   <th className="px-3 py-1.5 font-semibold">{t('know.field.project')}</th>
-                  <th className="px-3 py-1.5 font-semibold">{t('know.field.role')}</th>
                   <th className="px-3 py-1.5 font-semibold">{t('know.proposal.colBriefKnowledge')}</th>
                   <th className="px-3 py-1.5 font-semibold">{t('know.proposal.colSnapshotFiles')}</th>
                 </tr>
               </thead>
               <tbody>
                 {impact.combos.map((each) => (
-                  <tr key={`${each.project_id}:${each.role_id}`} className="border-t border-border">
+                  <tr key={each.project_id} className="border-t border-border">
                     <td className="px-3 py-1.5">{each.project}</td>
-                    <td className="px-3 py-1.5">{each.role}</td>
                     <td className="px-3 py-1.5 font-mono text-xs whitespace-nowrap tabular-nums">{`${kib(each.before.brief)} → ${kib(each.after.brief)}`}</td>
                     <td className="px-3 py-1.5 font-mono text-xs whitespace-nowrap tabular-nums">{`${kib(each.before.files)} → ${kib(each.after.files)}`}</td>
                   </tr>

@@ -297,7 +297,7 @@ test('同账号多台 Gemini 机器（含 Windows 无明文邮箱和离线节点
   // Create 5 machines for gemini testing
   for (const host of ['kr', 'win-box', 'offline-box', 'other-acct', 'untouched-acct']) {
     f.ledger.joinMachine({ id: host, host, nodeId: `node-${host}`, tokenHash: `hash-${host}`, platform: 'linux', source: null, ephemeral: false }, USER);
-    f.ledger.putMachineLogin({ ...LOGIN.login, machine: host, executor: 'gemini', tiers: { decide: { kind: 'content', text: '{}' } } }, USER);
+    f.ledger.putMachineLogin({ ...LOGIN.login, machine: host, executor: 'gemini', tiers: { light: { kind: 'content', text: '{}' } } }, USER);
   }
   const krId = f.ledger.getMachineLogin('kr', 'gemini')!.id;
   const winId = f.ledger.getMachineLogin('win-box', 'gemini')!.id;

@@ -1,7 +1,6 @@
 // The words the service and the console both say: state labels, action names and the
 // lines built from them. One copy, so a notification and a page never disagree.
 import { getActiveLocale, localeMap, onLocaleChange, t, type Locale } from './i18n.ts';
-import { NO_ROLE_LOST_TEXT } from './roles.ts';
 import { formatTime } from './time.ts';
 import { loginName, loginPage, parseLoginName } from './logins.ts';
 import {
@@ -379,7 +378,7 @@ export function lostLine(lost: Lost | null | undefined, now: number = Date.now()
   if (lost.stopping) return t('sh.labels.lost.settleInterruptedAt', { time });
   if (Date.parse(lost.eligible_at) > now) return t('sh.labels.lost.autoContinueAfter', { time });
   if (lost.blocked === 'no_machine' && lost.waiting) return waitLine(lost.waiting, now) ?? t('sh.labels.noMachine');
-  if (lost.blocked === 'no_role') return NO_ROLE_LOST_TEXT;
+  if (lost.blocked === 'no_role') return t('sh.roles.noRoleLost');
   return (lost.blocked && CONTINUATION_BLOCKS[lost.blocked]) ?? t('sh.labels.lost.waitingContinuation');
 }
 

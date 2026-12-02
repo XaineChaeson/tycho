@@ -32,7 +32,7 @@ const TIER_FORMS: Record<string, TierFormSpec> = {
 };
 
 test('an account names no machines: it runs wherever its executor is, and machine identity stays with machines', () => {
-  const form = formOf({ executor: 'claude', tiers: { execute: { kind: 'content', text: '{"model":"m"}' } }, timeout_ms: 90_000, max_runs: 2 });
+  const form = formOf({ executor: 'claude', tiers: { standard: { kind: 'content', text: '{"model":"m"}' } }, timeout_ms: 90_000, max_runs: 2 });
   const body = accountBody(form);
   expect(body).not.toHaveProperty('machines');
   expect(body.timeout_ms).toBe(90_000);
@@ -46,7 +46,7 @@ test('blank optional values stay unset, and an existing account sends no token u
 });
 
 test("a machine's own login sends only what tycho adds to it: no executor, directory, token or name", () => {
-  const body = loginSettingsBody({ ...formOf({ executor: 'codex', tiers: { decide: { kind: 'content', text: 'model = "x"' } }, max_runs: 1 }), credential: 'never' });
+  const body = loginSettingsBody({ ...formOf({ executor: 'codex', tiers: { standard: { kind: 'content', text: 'model = "x"' } }, max_runs: 1 }), credential: 'never' });
   expect(Object.keys(body).sort()).toEqual(['max_runs', 'permission_mode', 'tiers', 'timeout_ms']);
   expect(body.max_runs).toBe(1);
 });
@@ -73,7 +73,7 @@ test('a tier keeps its text through the form, byte for byte', () => {
     executor: 'claude',
     // One of the names, and a name the ledger still keeps from an older layout: the
     // fixed rows come first either way, the missing ones as blank rows.
-    tiers: { execute: { kind: 'content' as const, text }, plain: { kind: 'content' as const, text: 'old' } },
+    tiers: { standard: { kind: 'content' as const, text }, plain: { kind: 'content' as const, text: 'old' } },
   };
   const form = formOf(account);
   expect(form.tiers).toEqual([
@@ -91,19 +91,19 @@ test('a tier keeps its text through the form, byte for byte', () => {
 // machine's own configuration", so a save must keep them, not send an empty map (which the
 // service refuses, and which would leave the owner unable to edit such a login at all).
 test('a login that holds a tier with an empty text keeps that tier when it is saved', () => {
-  const form = formOf({ executor: 'dsh', tiers: { decide: { kind: 'content' as const, text: '' }, execute: { kind: 'content' as const, text: '' } } });
+  const form = formOf({ executor: 'dsh', tiers: { standard: { kind: 'content' as const, text: '' } } });
   expect(form.tiers.map(({ held }) => held)).toEqual([false, true]);
   expect(loginSettingsBody(form).tiers).toEqual({
     standard: { kind: 'content', text: '' },
   });
   // A row the login does not hold, still blank, is not a tier: clearing one it did hold drops it.
-  const cleared = formOf({ executor: 'claude', tiers: { execute: { kind: 'content' as const, text: 'model=x\n' } } });
+  const cleared = formOf({ executor: 'claude', tiers: { standard: { kind: 'content' as const, text: 'model=x\n' } } });
   expect(loginSettingsBody({ ...cleared, tiers: cleared.tiers.map((row) => ({ ...row, value: '', held: row.value.trim() === '' ? row.held : false })) }).tiers).toEqual({});
 });
 
 test('saving another field leaves a tier exactly as it was', () => {
   const text = 'model=<模型名>\nmodel_reasoning_effort=high\n';
-  const form = { ...formOf({ executor: 'codex', tiers: { execute: { kind: 'content' as const, text } } }), max_runs: '2' };
+  const form = { ...formOf({ executor: 'codex', tiers: { standard: { kind: 'content' as const, text } } }), max_runs: '2' };
   expect(loginSettingsBody(form).tiers, '只改并发上限，内容一个字节不动').toEqual({ standard: { kind: 'content', text } });
 });
 
@@ -161,8 +161,7 @@ test('a text its shape cannot read is refused beside that row; a model left out 
 test('the form always draws the two tiers first, blank when the account does not provide them', () => {
   expect(tierRowsOf({
     plain: { kind: 'content', text: 'model=<旧>\n' },
-    execute: { kind: 'content', text: 'model=<模型乙>\n' },
-    decide: { kind: 'content', text: 'model=<模型甲>\n' },
+    standard: { kind: 'content', text: 'model=<模型乙>\n' },
   })).toEqual([
     { name: 'light', value: '', held: false },
     { name: 'standard', value: 'model=<模型乙>\n', held: true },
@@ -172,8 +171,8 @@ test('the form always draws the two tiers first, blank when the account does not
     { name: 'light', value: '', held: false },
     { name: 'standard', value: '', held: false },
   ]);
-  expect(blankTier({ name: 'decide', value: '  ' })).toBe(true);
-  expect(blankTier({ name: 'decide', value: 'model=<模型名>\n' })).toBe(false);
+  expect(blankTier({ name: 'standard', value: '  ' })).toBe(true);
+  expect(blankTier({ name: 'standard', value: 'model=<模型名>\n' })).toBe(false);
 
 });
 

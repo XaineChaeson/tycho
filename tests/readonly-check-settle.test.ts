@@ -28,7 +28,7 @@ import type { TestContext } from 'node:test';
 import { createAcceptor } from '../service/accept.ts';
 import { refusedByCheck } from '../service/ledger.ts';
 import { codeCheckOf, sourceHeadOf } from '../runner/node-channel.ts';
-import type { CodeCheck } from '../shared/roles.ts';
+import type { CodeCheck } from '../shared/historical-run.ts';
 import { claudeTier, DONE, fixture, LOGIN, stripped, USER } from './helpers.ts';
 
 const REPORT_DONE = { status: 'done', summary: '查清了', artifacts: [{ kind: 'report', ref: '最后一条消息' }], learned: [] };
@@ -52,7 +52,7 @@ function setUp(t: TestContext) {
     return run.id;
   };
   const task = (roleId = 'analyse') => {
-    const made = f.ledger.createTask({ roleId, projectId: f.projectId, title: '看一看', goal: '查原因', acceptance: '交报告' }, USER);
+    const made = f.ledger.createTask({ projectId: f.projectId, title: '看一看', goal: '查原因', acceptance: '交报告' }, USER);
     f.ledger.queueTask(made.id, USER);
     return made.id;
   };

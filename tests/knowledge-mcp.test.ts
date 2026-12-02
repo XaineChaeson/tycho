@@ -340,7 +340,7 @@ test('the TY lessons go in through the MCP, publish or await owner, reach a new 
     log: () => {},
   });
   t.after(() => dispatcher.stop());
-  const task = app.f.ledger.createTask({ projectId: ql, title: '读历史逐笔为什么慢', goal: '找出慢在哪', acceptance: '给出闭合的分解', loginId: login.id, roleId: 'implement' }, USER);
+  const task = app.f.ledger.createTask({ projectId: ql, title: '读历史逐笔为什么慢', goal: '找出慢在哪', acceptance: '给出闭合的分解', loginId: login.id }, USER);
   app.f.ledger.queueTask(task.id, USER);
   await dispatcher.tick();
   assert.equal(launched.length, 1, app.f.task(task.id).reason ?? '');

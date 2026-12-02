@@ -33,7 +33,7 @@ const atMachine = (id: string | undefined): Machine | undefined => id ? testMach
 const LOGIN: Account = {
   id: 't1', name: 't1',
   executor: 'claude',
-  tiers: { execute: claudeTier('/tiers/execute.json') },
+  tiers: { standard: claudeTier('/tiers/execute.json') },
 };
 
 type FakeRunner = Pick<Runner, 'launch' | 'watch' | 'findMachine' | 'lostCandidates' | 'presume' | 'sweep'>;
@@ -88,9 +88,9 @@ function setup(
     log: (line) => logs.push(line),
   });
   t.after(() => dispatcher.stop());
-  const queued = (fields: { loginId?: string; roleId?: string; priority?: number; tierOverride?: { tier: string; reason?: string } } = {}): TaskRow => {
+  const queued = (fields: { loginId?: string; priority?: number; tier?: 'light' | 'standard'; tierReason?: string } = {}): TaskRow => {
     const task = f.ledger.createTask(
-      { projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', loginId: 't1', roleId: 'implement', ...fields },
+      { projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', loginId: 't1', ...fields },
       USER,
     );
     f.ledger.queueTask(task.id, USER);
@@ -213,7 +213,7 @@ test('equal priorities rotate projects and the eighth slot goes to the oldest qu
   f.force("UPDATE task SET created_at = '2026-01-01T00:00:00.000Z' WHERE id = ?", lowest.id);
   const a = queued({ priority: 5 });
   for (let i = 0; i < 8; i += 1) queued({ priority: 5 });
-  const b = f.ledger.createTask({ projectId: other, roleId: 'implement', priority: 5, loginId: 't1', title: 'b', goal: 'b' }, USER);
+  const b = f.ledger.createTask({ projectId: other, priority: 5, loginId: 't1', title: 'b', goal: 'b' }, USER);
   f.ledger.queueTask(b.id, USER);
   await dispatcher.tick();
   assert.deepEqual(launched.slice(0, 2).map(({ task_id }) => task_id), [a.id, b.id]);
@@ -221,20 +221,18 @@ test('equal priorities rotate projects and the eighth slot goes to the oldest qu
   assert.equal(launched.length, 11);
 });
 
-test('an old execute hint retains its own route when the standard route is off', async (t) => {
+test('the selected tier uses its own provider route', async (t) => {
   const local: Account = { id: 'local-codex', name: 'local-codex', executor: 'codex', machine: 'h1',
-    tiers: { execute: content('model="m"\nprovider="work"') },
-    tiersV2: { standard: content('model="m"\nprovider="other"') } };
+    tiers: { standard: content('model="m"\nprovider="work"'), light: content('model="m"\nprovider="other"') } };
   const { dispatcher, f, launched } = setup(t, { [local.id]: local });
   const id = f.ledger.getMachineLogin('h1', local.executor)!.id;
   f.ledger.setProjectLogins(f.projectId, [id], USER, 'selected');
-  f.ledger.setTierDispatchSlots('execute', { p1: ['executor:codex:work'], p2: [], off: ['executor:codex:other'] });
+  f.ledger.setTierDispatchSlots('standard', { p1: ['executor:codex:work'], p2: [], off: ['executor:codex:other'] });
   const task = f.newTask();
-  f.force("UPDATE task SET legacy_tier_hint = 'execute' WHERE id = ?", task.id);
   f.ledger.queueTask(task.id, USER);
   await dispatcher.tick();
   assert.equal(launched[0]?.login_id, id);
-  assert.equal(JSON.parse(launched[0]!.snapshot_json).tier_origin_key, 'execute');
+  assert.equal(JSON.parse(launched[0]!.snapshot_json).tier_origin_key, 'standard');
 });
 
 test('priority beats age', async (t) => {
@@ -274,9 +272,9 @@ test('a Run is launched from what the ledger says about the Task and its account
 // A login with no operate content is still a candidate for an operate Task: its execute
 // content stands in, and the Run says so (roles-and-tiers.md §10.3). Never the other way:
 // an execute Task on a login with only operate content waits.
-test('a verify Task runs on a login that filled in only the execute tier, and its snapshot records the substitute', async (t) => {
+test('a light task records the standard content supplied by a login', async (t) => {
   const { dispatcher, launched, queued, snapshotOf } = setup(t);
-  const task = queued({ roleId: 'verify' });
+  const task = queued({ tier: 'light' });
   await dispatcher.tick();
   const run = launched[0]!;
   assert.equal(run.task_id, task.id);
@@ -353,7 +351,7 @@ test('the host moving under the same account also starts fresh', async (t) => {
 });
 
 test('only adapters declaring resumable=true resume sessions', async (t) => {
-  const { dispatcher, launched, queued, snapshotOf, finish } = setup(t, { t1: { ...LOGIN, executor: 'codex', tiers: { execute: codexTier('execute') } } });
+  const { dispatcher, launched, queued, snapshotOf, finish } = setup(t, { t1: { ...LOGIN, executor: 'codex', tiers: { standard: codexTier('standard') } } });
   queued();
   await dispatcher.tick();
   finish(launched[0]!, 0, { sessionRef: 's1' });
@@ -362,16 +360,12 @@ test('only adapters declaring resumable=true resume sessions', async (t) => {
 });
 
 test('a Task that cannot be prepared is held with the reason, and the queue moves on', async (t) => {
-  const accounts: Record<string, Account> = { t1: LOGIN, gone: { ...LOGIN, id: 'gone', name: 'gone' } };
+  const accounts: Record<string, Account> = { t1: LOGIN, small: { ...LOGIN, id: 'small', name: 'small', tiers: { light: claudeTier('light') } }, gone: { ...LOGIN, id: 'gone', name: 'gone' } };
   const { dispatcher, f, launched, queued } = setup(t, accounts);
   const noAccount = queued({ loginId: 'gone' });
   f.ledger.deleteAccount('gone', USER, { confirmed: true });
   delete accounts.gone;
-  // A name outside the two would never reach the queue at all, so what cannot be prepared
-  // here is one of the two that this account does not hold (docs/design/roles-and-tiers.md §8).
-  // A writable role on the decide tier: a read-only one would stop earlier, for want of a
-  // machine that reported its read-only way (readonly-dispatch.test.ts).
-  const noTier = queued({ tierOverride: { tier: 'decide', reason: '要先想清楚' } });
+  const noTier = queued({ loginId: 'small', tier: 'standard' });
   const good = queued();
   await dispatcher.tick();
   await dispatcher.tick();
@@ -379,7 +373,7 @@ test('a Task that cannot be prepared is held with the reason, and the queue move
   assert.equal(f.task(noAccount.id).state, 'held');
   assert.match(f.task(noAccount.id).reason!, /没有可用的登录.*指定的登录已删除，请重新选择/);
   assert.equal(f.task(noTier.id).state, 'held');
-  assert.match(f.task(noTier.id).reason!, /档位 decide/);
+  assert.match(f.task(noTier.id).reason!, /档位 standard/);
   assert.deepEqual(launched.map((run) => run.task_id), [good.id]);
 });
 
@@ -434,7 +428,7 @@ test('stop aborts the watchers and ends the loop', async (t) => {
 });
 
 test('a account that became Claude does not take a Codex thread for a Claude session', async (t) => {
-  const accounts = { t1: { ...LOGIN, executor: 'codex', tiers: { execute: codexTier('execute') } } };
+  const accounts = { t1: { ...LOGIN, executor: 'codex', tiers: { standard: codexTier('standard') } } };
   const { dispatcher, launched, queued, snapshotOf, finish } = setup(t, accounts);
   queued();
   await dispatcher.tick();
@@ -447,7 +441,7 @@ test('a account that became Claude does not take a Codex thread for a Claude ses
 });
 
 test('a Codex account follows codexAdapter.resumable and keeps history on continuation', async (t) => {
-  const { dispatcher, launched, queued, snapshotOf, finish } = setup(t, { t1: { ...LOGIN, executor: 'codex', tiers: { execute: codexTier('execute') } } });
+  const { dispatcher, launched, queued, snapshotOf, finish } = setup(t, { t1: { ...LOGIN, executor: 'codex', tiers: { standard: codexTier('standard') } } });
   queued();
   await dispatcher.tick();
   finish(launched[0]!, 0, { sessionRef: 'thread-1' });

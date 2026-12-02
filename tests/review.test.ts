@@ -42,7 +42,7 @@ import { claudeTier, codexTier, content, fixture, type Fixture, LOGIN, RUN_LIMIT
 const ROUTER = { actor: 'router' };
 const CONSOLE = { actor: 'console' };
 // Content of the model alone: a Codex reviewer's read-only round takes no profile (§5).
-const CODEX: Account = { id: 't2', name: 't2', executor: 'codex', tiers: { decide: content('model=x\n'), execute: content('model=y\n') } };
+const CODEX: Account = { id: 't2', name: 't2', executor: 'codex', tiers: { light: content('model=x\n'), standard: content('model=y\n') } };
 const FILES = [{ name: 'work.bundle', sha256: 'a'.repeat(64), bytes: 10 }, { name: 'tycho-1.2.3.tar.gz', sha256: 'b'.repeat(64), bytes: 20 }];
 const WROTE = { status: 'done', summary: '改好了', artifacts: [{ kind: 'commit', ref: 'c0ffee' }] };
 const NO_CODE = { result: 'no-code' } as const;
@@ -59,7 +59,7 @@ const account = (f: Fixture, id: string) => f.ledger.getAccount(id)!;
 // tier and gets decide here too) and another (codex) with both tiers.
 function setUp(f: Fixture): void {
   // Model-only content: some rounds here are read-only, which take no file of the machine (§5).
-  f.ledger.putAccount({ id: 't1', name: 't1', executor: 'claude', tiers: { execute: content('{"model":"m"}'), decide: content('{"model":"m"}') } }, USER, 'ref-t1');
+  f.ledger.putAccount({ id: 't1', name: 't1', executor: 'claude', tiers: { standard: content('{"model":"m"}'), light: content('{"model":"m"}') } }, USER, 'ref-t1');
   f.ledger.putAccount(CODEX, USER, 'ref-t2');
 }
 
@@ -101,7 +101,7 @@ function round(f: Fixture, taskId: string, loginId: string, receipt: unknown, ti
 // An implementation that has been done once, by claude, and waits to be accepted.
 function implemented(f: Fixture): { taskId: string; runId: string } {
   setUp(f);
-  const task = f.newTask();
+  const task = f.newTask({ independentReview: true });
   f.ledger.queueTask(task.id, USER);
   const runId = round(f, task.id, 't1', WROTE);
   assert.equal(f.task(task.id).state, 'ready');
@@ -119,7 +119,7 @@ function registered(f: Fixture, taskId: string, files = FILES, reviewed: { sourc
 
 function reviewFor(f: Fixture, taskId: string, files = FILES): string {
   const review = f.ledger.createTask({
-    projectId: f.projectId, title: '审一下', goal: '审', acceptance: '给结论', roleId: 'review', reviewOf: registered(f, taskId, files),
+    projectId: f.projectId, title: '审一下', goal: '审', acceptance: '给结论', reviewOf: registered(f, taskId, files),
   }, ROUTER);
   f.ledger.queueTask(review.id, ROUTER);
   return review.id;
@@ -143,22 +143,19 @@ test('the binding is generated from the reviewed round, and the Router only name
   );
   // Only a Task with an ended round in ready/done/held has a product to review; only the review role binds.
   const other = f.newTask();
-  assert.throws(() => f.ledger.createTask({ projectId: f.projectId, title: 'x', goal: 'x', roleId: 'review', reviewOf: { taskId: other.id } }, ROUTER), /没有已结束的轮次/);
+  assert.throws(() => f.ledger.createTask({ projectId: f.projectId, title: 'x', goal: 'x', reviewOf: { taskId: other.id } }, ROUTER), /没有已结束的轮次/);
   // Standalone review task without reviewOf is allowed.
-  const standalone = f.ledger.createTask({ projectId: f.projectId, title: 'x', goal: 'x', roleId: 'review' }, ROUTER);
+  const standalone = f.ledger.createTask({ projectId: f.projectId, title: 'x', goal: 'x' }, ROUTER);
   assert.equal(standalone.review_of_json, null);
-  assert.throws(() => f.ledger.createTask({ projectId: f.projectId, title: 'x', goal: 'x', roleId: 'analyse', reviewOf: { taskId } }, ROUTER), /只有审阅职能/);
   // Nor without naming the round the files were taken over for.
-  assert.throws(() => f.ledger.createTask({ projectId: f.projectId, title: 'x', goal: 'x', roleId: 'review', reviewOf: { taskId } }, ROUTER), /又跑了一轮或改了修订/);
+  assert.throws(() => f.ledger.createTask({ projectId: f.projectId, title: 'x', goal: 'x', reviewOf: { taskId } }, ROUTER), /又跑了一轮或改了修订/);
   // A Task with no code source is bound to its files alone: there is no commit to check out.
-  const declared = f.ledger.createTask({ projectId: f.projectId, title: 'x', goal: 'x', roleId: 'review', reviewOf: registered(f, taskId, [], null) }, ROUTER);
+  const declared = f.ledger.createTask({ projectId: f.projectId, title: 'x', goal: 'x', reviewOf: registered(f, taskId, [], null) }, ROUTER);
   assert.deepEqual([bindingOf(f, declared.id).reviewed, bindingOf(f, declared.id).files], [undefined, []]);
   // Minimal repo commit metadata without optional branch/url is accepted best-effort.
-  const minimalRepo = f.ledger.createTask({ projectId: f.projectId, title: 'x', goal: 'x', roleId: 'review', reviewOf: registered(f, taskId, FILES, { source_kind: 'repo', commit: 'c0ffee' } as never) }, ROUTER);
+  const minimalRepo = f.ledger.createTask({ projectId: f.projectId, title: 'x', goal: 'x', reviewOf: registered(f, taskId, FILES, { source_kind: 'repo', commit: 'c0ffee' } as never) }, ROUTER);
   assert.deepEqual(bindingOf(f, minimalRepo.id).reviewed, { source_kind: 'repo', commit: 'c0ffee' });
   // The role of a bound review cannot be changed away; changing an ordinary task to standalone review is allowed.
-  assert.throws(() => f.ledger.updateTask(reviewId, { roleId: 'analyse' }, ROUTER), /审阅任务的职能不能改/);
-  assert.equal(f.ledger.updateTask(other.id, { roleId: 'review' }, CONSOLE).role_id, 'review');
 });
 
 test('a review runs on the tier of the round it reviews, and its own override still wins', (t) => {
@@ -166,30 +163,29 @@ test('a review runs on the tier of the round it reviews, and its own override st
   const { taskId } = implemented(f);
   const reviewId = reviewFor(f, taskId);
   // The implementation ran on the execute tier: its review does too, and says where it came from.
-  assert.deepEqual([bindingOf(f, reviewId).tier, f.task(reviewId).tier, f.task(reviewId).tier_source], ['standard', 'standard', 'reviewed']);
+  assert.deepEqual([bindingOf(f, reviewId).tier, f.task(reviewId).tier], ['standard', 'standard']);
   // Its role's default is still the decide tier: the binding is what moved this review down.
-  assert.equal(f.ledger.getRole('review')!.default_tier, 'standard');
   // An override on the review itself wins over the reviewed round's tier.
-  f.ledger.updateTask(reviewId, { tierOverride: { tier: 'light', reason: '改到认证，要更仔细地看' } }, ROUTER);
+  f.ledger.updateTask(reviewId, { tier: 'light', tierReason: '改到认证，要更仔细地看' }, ROUTER);
   assert.deepEqual(
-    [f.task(reviewId).tier, f.task(reviewId).tier_source, f.task(reviewId).tier_reason],
-    ['light', 'override', '改到认证，要更仔细地看'],
+    [f.task(reviewId).tier, f.task(reviewId).tier_reason],
+    ['light', '改到认证，要更仔细地看'],
   );
 });
 
 test('a decide-tier product is reviewed on decide, and a binding from before the rule keeps the role default', (t) => {
   const f = fixture(t);
   setUp(f);
-  const task = f.newTask({ tierOverride: { tier: 'decide', reason: '改账本迁移' } });
+  const task = f.newTask({ tier: 'standard', tierReason: '改账本迁移' });
   f.ledger.queueTask(task.id, USER);
   round(f, task.id, 't1', WROTE);
   const reviewId = reviewFor(f, task.id);
-  assert.deepEqual([bindingOf(f, reviewId).tier, f.task(reviewId).tier, f.task(reviewId).tier_source], ['standard', 'standard', 'reviewed']);
+  assert.deepEqual([bindingOf(f, reviewId).tier, f.task(reviewId).tier], ['standard', 'standard']);
   // A binding made before this rule carries no tier, whatever its product ran on: the review
   // role's own default, as an old review stays.
   const before = reviewFor(f, implemented(f).taskId);
   f.force(`UPDATE task SET review_of_json = json_remove(review_of_json, '$.tier') WHERE id = ?`, before);
-  assert.deepEqual([bindingOf(f, before).tier, f.task(before).tier, f.task(before).tier_source], [undefined, 'standard', 'default']);
+  assert.deepEqual([bindingOf(f, before).tier, f.task(before).tier], [undefined, 'standard']);
 });
 
 test('after explicit rework on decide tier, the review of the reworked product is on decide', (t) => {
@@ -197,12 +193,12 @@ test('after explicit rework on decide tier, the review of the reworked product i
   const { taskId } = implemented(f);
   round(f, reviewFor(f, taskId), 't2', REJECT);
   assert.equal(f.task(taskId).state, 'ready');
-  f.ledger.updateTask(taskId, { tierOverride: { tier: 'decide', reason: '按审阅意见升档修改' } }, ROUTER);
+  f.ledger.updateTask(taskId, { tier: 'standard', tierReason: '按审阅意见升档修改' }, ROUTER);
   f.ledger.reworkTask(taskId, '按审阅意见修改', f.task(taskId).revision, ROUTER);
   const next = round(f, taskId, 't1', WROTE);
   assert.equal((JSON.parse(f.run(next).snapshot_json) as { tier: string }).tier, 'standard', '重做在决策档');
   const reviewId = reviewFor(f, taskId);
-  assert.deepEqual([bindingOf(f, reviewId).tier, f.task(reviewId).tier, f.task(reviewId).tier_source], ['standard', 'standard', 'reviewed']);
+  assert.deepEqual([bindingOf(f, reviewId).tier, f.task(reviewId).tier], ['standard', 'standard']);
 });
 
 test('cross-executor review is a soft dispatcher preference while explicit pinning is permitted', (t) => {
@@ -216,10 +212,9 @@ test('cross-executor review is a soft dispatcher preference while explicit pinni
   // Explicit pinning and running on t1 are allowed without hard throws.
   f.ledger.updateTask(reviewId, { loginId: 't1' }, ROUTER);
   assert.equal(f.task(reviewId).login_id, 't1');
-  const explicit = f.ledger.createTask({ projectId: f.projectId, title: 'x', goal: 'x', roleId: 'review', loginId: 't1', reviewOf: registered(f, taskId) }, ROUTER);
+  const explicit = f.ledger.createTask({ projectId: f.projectId, title: 'x', goal: 'x', loginId: 't1', reviewOf: registered(f, taskId) }, ROUTER);
   assert.equal(explicit.login_id, 't1');
-  round(f, reviewId, 't1', PASS);
-  assert.equal(f.task(reviewId).state, 'done');
+  assert.throws(() => round(f, reviewId, 't1', PASS), /复核执行器参与过/);
   assert.deepEqual(bindingOf(f, reviewId).writers, ['claude']);
 });
 
@@ -230,7 +225,7 @@ test('only a round that really started counts as a writer', (t) => {
   f.ledger.queueTask(task.id, USER);
   // A codex round no machine took: settled lost, not started.
   const unstarted = f.ledger.createRun(task.id, {
-    login: account(f, 't2'), machine: f.ledger.getMachine('h1')!, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', executor: 'codex', tier: 'execute', tier_value: codexTier('/x') }, expectedRevision: 1,
+    login: account(f, 't2'), machine: f.ledger.getMachine('h1')!, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', executor: 'codex', tier: 'standard', tier_value: codexTier('/x') }, expectedRevision: 1,
   }, USER);
   f.ledger.settleRun(unstarted.id, null, null, { kind: 'lost', lost: { basis: 'not_started' } });
   round(f, task.id, 't1', WROTE);
@@ -247,7 +242,7 @@ test('three verdicts: a pass opens acceptance, a rejection is not "审不了", a
   round(f, cannot, 't2', CANNOT);
   assert.equal(f.task(cannot).state, 'held');
   assert.match(f.task(cannot).reason!, /审不了：没有测试记录/);
-  assert.deepEqual([f.task(taskId).state, f.task(taskId).tier_override], ['ready', null]);
+  assert.deepEqual([f.task(taskId).state, f.task(taskId).tier], ['ready', 'standard']);
   // Minimal verdict (only result required) is accepted; unknown result is a short delivery.
   const minimal = reviewFor(f, taskId);
   round(f, minimal, 't2', { status: 'done', summary: '行', verdict: { result: 'reject', summary: '不行', violations: [] } });
@@ -256,7 +251,7 @@ test('three verdicts: a pass opens acceptance, a rejection is not "审不了", a
   const bad = reviewFor(f, taskId);
   round(f, bad, 't2', { status: 'done', summary: '行', verdict: { result: 'maybe' } });
   assert.equal(f.task(bad).state, 'held');
-  assert.match(f.task(bad).reason!, /交付不齐/);
+  assert.match(f.task(bad).reason!, /verdict.result/);
   assert.equal(f.task(taskId).state, 'ready', '格式不对的结论不算打回');
   // A pass: kept on the review, auto-closes the review task to done, and opens acceptance.
   const pass = reviewFor(f, taskId);
@@ -341,7 +336,7 @@ test('a release of a Task that needs review is let through only for a package a 
   assert.equal(f.ledger.releaseGate(runId, FILES[1]!), null);
   assert.equal(f.ledger.releaseGate(runId, { ...FILES[1]!, bytes: 21 }), RELEASE_NEEDS_PASS_TEXT, '换过的包不算审过');
   // A Task whose role needs no review is not asked.
-  const verify = f.newTask({ roleId: 'verify' });
+  const verify = f.newTask({ tier: 'light' });
   f.ledger.queueTask(verify.id, USER);
   const verifyRun = round(f, verify.id, 't1', { status: 'done', summary: '跑了', artifacts: [{ kind: 'report', ref: 'r.md' }] });
   assert.equal(f.ledger.releaseGate(verifyRun, FILES[1]!), null);
@@ -353,21 +348,21 @@ test('a rejection on the execute tier records the verdict without auto-escalatin
   const reviewId = reviewFor(f, taskId);
   round(f, reviewId, 't2', REJECT);
   const task = f.task(taskId);
-  assert.deepEqual([task.state, task.tier, task.tier_source, task.tier_reason], ['ready', 'standard', 'default', null]);
+  assert.deepEqual([task.state, task.tier, task.tier_reason], ['ready', 'standard', null]);
   assert.deepEqual([verdictOf(f, reviewId).result, verdictOf(f, reviewId).current, f.task(reviewId).state], ['reject', true, 'done']);
   assert.equal(f.ledger.listInputs(taskId).length, 0);
   assert.deepEqual(changes(f, 'task.escalate'), []);
   // Router can freely update tier or rework without tier lock.
-  f.ledger.updateTask(taskId, { tierOverride: { tier: 'decide', reason: '按审阅意见升档' } }, ROUTER);
-  assert.deepEqual([f.task(taskId).tier, f.task(taskId).tier_source], ['standard', 'override']);
-  f.ledger.updateTask(taskId, { tierOverride: null }, ROUTER);
-  assert.deepEqual([f.task(taskId).tier, f.task(taskId).tier_source], ['standard', 'default']);
+  f.ledger.updateTask(taskId, { tier: 'standard', tierReason: '按审阅意见升档' }, ROUTER);
+  assert.deepEqual([f.task(taskId).tier], ['standard']);
+  f.ledger.updateTask(taskId, { tier: 'standard' }, ROUTER);
+  assert.deepEqual([f.task(taskId).tier], ['standard']);
 });
 
 test('a rejection on the operate tier records the verdict without auto-escalating', (t) => {
   const f = fixture(t);
   setUp(f);
-  const task = f.newTask({ roleId: 'verify' });
+  const task = f.newTask({ tier: 'light' });
   f.ledger.queueTask(task.id, USER);
   const REPORT = { status: 'done', summary: '跑完了', artifacts: [{ kind: 'report', ref: 'r.md' }] };
   round(f, task.id, 't1', REPORT);
@@ -375,14 +370,14 @@ test('a rejection on the operate tier records the verdict without auto-escalatin
   const reviewId = reviewFor(f, task.id);
   round(f, reviewId, 't2', REJECT);
   const after = f.task(task.id);
-  assert.deepEqual([after.state, after.tier, after.tier_source, after.tier_reason], ['ready', 'light', 'default', null]);
+  assert.deepEqual([after.state, after.tier, after.tier_reason], ['ready', 'light', null]);
   assert.deepEqual(changes(f, 'task.escalate'), []);
 });
 
 test('a rejection on the decide tier leaves the Task ready without opening a blocking owner-only approval', (t) => {
   const f = fixture(t);
   setUp(f);
-  const task = f.newTask({ tierOverride: { tier: 'decide', reason: '难' } });
+  const task = f.newTask({ tier: 'standard', tierReason: '难' });
   f.ledger.queueTask(task.id, USER);
   round(f, task.id, 't1', WROTE);
   const reviewId = reviewFor(f, task.id);
@@ -398,7 +393,7 @@ test('a rejection on the decide tier leaves the Task ready without opening a blo
 test('owner can accept a task with a legacy open review approval directly without review, closing the approval', (t) => {
   const f = fixture(t);
   setUp(f);
-  const task = f.newTask({ tierOverride: { tier: 'decide', reason: '难' } });
+  const task = f.newTask({ tier: 'standard', tierReason: '难' });
   f.ledger.queueTask(task.id, USER);
   const approvalId = f.ledger.openApproval(task.id, [{ question: '审阅打回，怎么处理？', options: [...DECIDE_REJECTION_OPTIONS] }], USER);
   f.force('UPDATE approval SET review_task_id = ? WHERE id = ?', 'legacy-review-1', approvalId);
@@ -433,18 +428,18 @@ test('a quota, a lost round or "审不了" is not a rejection and escalates noth
   const { taskId } = implemented(f);
   const reviewId = reviewFor(f, taskId);
   const quota = f.ledger.createRun(reviewId, {
-    login: account(f, 't2'), machine: f.ledger.getMachine('h1')!, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', executor: 'codex', tier: 'execute', tier_value: codexTier('/x') }, expectedRevision: 1,
+    login: account(f, 't2'), machine: f.ledger.getMachine('h1')!, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', executor: 'codex', tier: 'standard', tier_value: codexTier('/x') }, expectedRevision: 1,
   }, USER);
   f.ledger.markRunRunning(quota.id);
   f.ledger.settleRun(quota.id, 1, REJECT as never, { kind: 'quota', quota: { message: '额度没了' } });
   f.ledger.endRest('t2', USER);
   const lost = f.ledger.createRun(reviewId, {
-    login: account(f, 't2'), machine: f.ledger.getMachine('h1')!, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', executor: 'codex', tier: 'execute', tier_value: codexTier('/x') }, expectedRevision: 1,
+    login: account(f, 't2'), machine: f.ledger.getMachine('h1')!, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', executor: 'codex', tier: 'standard', tier_value: codexTier('/x') }, expectedRevision: 1,
   }, USER);
   f.ledger.markRunRunning(lost.id);
   f.ledger.settleRun(lost.id, null, REJECT as never, { kind: 'lost', lost: { basis: 'seen' } });
   round(f, reviewId, 't2', CANNOT);
-  assert.deepEqual([f.task(taskId).state, f.task(taskId).tier_override], ['ready', null]);
+  assert.deepEqual([f.task(taskId).state, f.task(taskId).tier], ['ready', 'standard']);
   assert.equal(changes(f, 'task.escalate').length, 0);
 });
 
@@ -455,7 +450,7 @@ test('commit/report deliverables missing from receipt settle to ready without sh
   f.ledger.queueTask(implement.id, USER);
   round(f, implement.id, 't1', { status: 'done', summary: '改好了' });
   assert.equal(f.task(implement.id).state, 'ready');
-  const analyse = f.newTask({ roleId: 'analyse' });
+  const analyse = f.newTask({});
   f.ledger.queueTask(analyse.id, USER);
   round(f, analyse.id, 't1', { status: 'done', summary: '想清楚了', artifacts: [{ kind: 'report', ref: 'report.md' }] });
   assert.equal(f.task(analyse.id).state, 'ready');
@@ -487,7 +482,7 @@ test("a Task's start is the first round that really began work, never a later ro
   f.ledger.queueTask(fresh.id, USER);
   const silent = f.ledger.createRun(fresh.id, {
     login: account(f, 't1'), machine: f.ledger.getMachine('h1')!,
-    snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', executor: 'claude', tier: 'execute', tier_value: claudeTier('/x') }, expectedRevision: 1,
+    snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', executor: 'claude', tier: 'standard', tier_value: claudeTier('/x') }, expectedRevision: 1,
   }, USER);
   f.ledger.settleRun(silent.id, null, null, { kind: 'lost', lost: { basis: 'not_started' } });
   round(f, fresh.id, 't1', WROTE);
@@ -506,7 +501,7 @@ for (const point of ['afterSettleRunWrite', 'beforeCommit', 'afterCommit'] as co
     const { taskId } = implemented(f);
     const reviewId = reviewFor(f, taskId);
     const run = f.ledger.createRun(reviewId, {
-      login: account(f, 't2'), machine: f.ledger.getMachine('h1')!, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', executor: 'codex', tier: 'execute', tier_value: codexTier('/x') }, expectedRevision: 1,
+      login: account(f, 't2'), machine: f.ledger.getMachine('h1')!, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', executor: 'codex', tier: 'standard', tier_value: codexTier('/x') }, expectedRevision: 1,
     }, USER);
     f.ledger.markRunRunning(run.id);
     const before = f.dump();
@@ -521,23 +516,15 @@ for (const point of ['afterSettleRunWrite', 'beforeCommit', 'afterCommit'] as co
     assert.equal(reopened.getRun(run.id).state, 'ended');
     assert.equal(reopened.getTask(reviewId).state, 'done');
     assert.equal(JSON.parse(reopened.getTask(reviewId).verdict_json!).result, 'reject');
-    assert.deepEqual([reopened.getTask(taskId).state, reopened.getTask(taskId).tier_source], ['ready', 'default']);
+    assert.deepEqual([reopened.getTask(taskId).state], ['ready']);
   });
 }
 
-test('the review a product needs is its round\'s even after the owner switches to a role without review', (t) => {
+test('the router cannot turn off independent review on a ready product', t => {
   const f = fixture(t);
-  const { taskId, runId } = implemented(f);
-  registered(f, taskId);
-  f.ledger.updateTask(taskId, { roleId: 'verify' }, CONSOLE);
-  assert.deepEqual([f.task(taskId).state, f.task(taskId).role_id], ['ready', 'verify']);
-  assert.throws(() => f.ledger.acceptTask(taskId, '验证不用审', ROUTER), /要独立审阅/);
-  assert.equal(f.ledger.releaseGate(runId, FILES[1]!), RELEASE_NEEDS_PASS_TEXT);
-  // Only the new round inherits the new role's review requirement.
-  f.ledger.reworkTask(taskId, '再跑一遍', f.task(taskId).revision, USER);
-  round(f, taskId, 't1', { status: 'done', summary: '跑了', artifacts: [{ kind: 'report', ref: 'r.md' }] });
-  assert.equal(f.task(taskId).effective_review_policy, 'none');
-  assert.equal(f.ledger.reviewGate(taskId), null);
+  const { taskId } = implemented(f);
+  assert.throws(() => f.ledger.updateTask(taskId, { independentReview: false, requeue: true, expectedRevision: 1 }, ROUTER), /只有主人/);
+  assert.equal(f.task(taskId).independent_review, 1);
 });
 
 test('a round whose start went out counts as a writer unless it was judged never to have started', (t) => {
@@ -547,7 +534,7 @@ test('a round whose start went out counts as a writer unless it was judged never
   f.ledger.queueTask(task.id, USER);
   // codex's start was never answered and its machine then showed nothing: lost, not "not started".
   const silent = f.ledger.createRun(task.id, {
-    login: account(f, 't2'), machine: f.ledger.getMachine('h1')!, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', executor: 'codex', tier: 'execute', tier_value: codexTier('/x') }, expectedRevision: 1,
+    login: account(f, 't2'), machine: f.ledger.getMachine('h1')!, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', executor: 'codex', tier: 'standard', tier_value: codexTier('/x') }, expectedRevision: 1,
   }, USER);
   f.ledger.settleRun(silent.id, null, null, { kind: 'lost', lost: { basis: 'seen' } });
   assert.equal(f.run(silent.id).started_at, null);
@@ -564,7 +551,7 @@ test('a round that came in while the files were being taken over is not paired w
   f.ledger.reworkTask(taskId, '再改', f.task(taskId).revision, USER);
   round(f, taskId, 't1', WROTE);
   assert.throws(
-    () => f.ledger.createTask({ projectId: f.projectId, title: 'x', goal: 'x', roleId: 'review', reviewOf: fixed }, ROUTER),
+    () => f.ledger.createTask({ projectId: f.projectId, title: 'x', goal: 'x', reviewOf: fixed }, ROUTER),
     /在取回产物的这段时间里又跑了一轮/,
   );
   assert.equal(f.ledger.reviewsOf(taskId).length, 0);
@@ -574,7 +561,7 @@ test('a product needing review whose files are not registered cannot be accepted
   const f = fixture(t);
   const { taskId, runId } = implemented(f);
   assert.equal(f.ledger.currentProduct(taskId).files, null);
-  assert.throws(() => f.ledger.createTask({ projectId: f.projectId, title: 'x', goal: 'x', roleId: 'review', reviewOf: { taskId, runId, revision: 1 } }, ROUTER), /还没有登记/);
+  assert.throws(() => f.ledger.createTask({ projectId: f.projectId, title: 'x', goal: 'x', reviewOf: { taskId, runId, revision: 1 } }, ROUTER), /还没有登记/);
   assert.throws(() => f.ledger.acceptTask(taskId, '看着行', ROUTER), /要独立审阅/);
   f.ledger.registerArtifacts(runId, []);
   assert.deepEqual(f.ledger.currentProduct(taskId).files, []);
@@ -595,17 +582,17 @@ test('acceptance, the release entry and a review settling all judge the product 
   // A review of the old files that rejects now is history: it moves nothing.
   round(f, pending, 't2', REJECT);
   assert.equal(verdictOf(f, pending).current, false);
-  assert.deepEqual([f.task(taskId).state, f.task(taskId).tier_source], ['ready', 'default']);
+  assert.deepEqual([f.task(taskId).state], ['ready']);
 });
 
 test('a round after a tier override records the reason with its tier, and a branch-only receipt settles cleanly', (t) => {
   const f = fixture(t);
   const { taskId } = implemented(f);
-  f.ledger.updateTask(taskId, { tierOverride: { tier: 'decide', reason: '按审阅意见升档修改' } }, ROUTER);
+  f.ledger.updateTask(taskId, { tier: 'standard', tierReason: '按审阅意见升档修改' }, ROUTER);
   f.ledger.reworkTask(taskId, '按审阅意见修改', f.task(taskId).revision, ROUTER);
   const next = round(f, taskId, 't1', WROTE);
   const snapshot = JSON.parse(f.run(next).snapshot_json) as { tier: string; tier_source: string; tier_reason?: string };
-  assert.deepEqual([snapshot.tier, snapshot.tier_source, snapshot.tier_reason], ['standard', 'override', '按审阅意见升档修改']);
+  assert.deepEqual([snapshot.tier, snapshot.tier_reason], ['standard', '按审阅意见升档修改']);
   const branch = f.newTask();
   f.ledger.queueTask(branch.id, USER);
   round(f, branch.id, 't1', { status: 'done', summary: '在分支上', artifacts: [{ kind: 'branch', ref: 'tycho/x' }] });
@@ -693,7 +680,7 @@ test('work_ready fires only after review passes when acceptance remains with the
 test('legacy review rejection approval deterministically handles accept-without-review and abandon', (t) => {
   const makeLegacyRejectedApproval = (f: Fixture) => {
     setUp(f);
-    const task = f.newTask({ tierOverride: { tier: 'decide', reason: '难' } });
+    const task = f.newTask({ tier: 'standard', tierReason: '难' });
     f.ledger.queueTask(task.id, USER);
     const approvalId = f.ledger.openApproval(task.id, [{ question: '审阅打回，怎么处理？', options: [...DECIDE_REJECTION_OPTIONS] }], USER);
     f.force('UPDATE approval SET review_task_id = ? WHERE id = ?', 'legacy-review-1', approvalId);

@@ -34,7 +34,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { HANDOVER_FILE_ENV } from '../node/client.ts';
-import { scratchOf } from '../node/code-check.ts';
+import { scratchOf } from '../node/run-workspace.ts';
 import { readExit, type RunBox } from '../node/runbox.ts';
 import { readSourceHead } from '../node/source-head.ts';
 import { fetchTransportOf, githubCredentialArgs, redactedGitSaid, tightenedGitEnv } from '../node/source.ts';
@@ -334,7 +334,7 @@ test('只读轮：四个键换个大小写写进来（两条入口各两个）�
   const url = sourceUrl(t, repo.dir);
   const outside = outsideDir(t, 'read-case');
   const envFile = join(outside, 'env.json');
-  const box = withSource(t, m, 't6', run.r6, { kind: 'repo', url, binding_key: 's-case' }, 'read');
+  const box = withSource(t, m, 't6', run.r6, { kind: 'repo', url, binding_key: 's-case' }, true);
 
   // One spelling per name, and only two of them per entry: a Windows environment cannot hold two
   // spellings of one variable at once, so what is being proven here is that a spelling of its own
@@ -361,7 +361,7 @@ test('只读轮：令牌只用于取代码，Worker 起来之前 askpass 已销�
   const envFile = join(outside, 'env.json');
   const probeFile = join(outside, 'probe.json');
   const hook = checkoutHook(t);
-  const box = withSource(t, m, 't2', run.r2, { kind: 'repo', url, commit: head, binding_key: 's-gh' }, 'read');
+  const box = withSource(t, m, 't2', run.r2, { kind: 'repo', url, commit: head, binding_key: 's-gh' }, true);
 
   const code = await m.start('t2', run.r2, 1, {
     env: {
@@ -382,8 +382,7 @@ test('只读轮：令牌只用于取代码，Worker 起来之前 askpass 已销�
 
   // The code was fetched: the round read its own checkout at the reviewed commit, and the
   // read-only check found it unchanged. That clone could only have gone over the HTTPS address.
-  const check = JSON.parse(readFileSync(join(box.procDir, 'code-check'), 'utf8')) as { result: string };
-  assert.equal(check.result, 'same');
+  assert.equal(existsSync(join(box.procDir, 'code-check')), false);
   const made = git(['-C', join(box.runDir, 'repo'), 'rev-parse', 'HEAD']);
   assert.notEqual(made.code, 0, '只读轮的检出核对完就删');
 
@@ -426,7 +425,7 @@ test('只读轮没指定提交（默认分支）：网络只取代码，签出�
   const hook = checkoutHook(t);
   // No `commit`: this round reviews the repository's default branch, which used to be checked out
   // *by the clone* — inside the command that carries the host's credential.
-  const box = withSource(t, m, 't5', run.r5, { kind: 'repo', url, binding_key: 's-gh-head' }, 'read');
+  const box = withSource(t, m, 't5', run.r5, { kind: 'repo', url, binding_key: 's-gh-head' }, true);
 
   const code = await m.start('t5', run.r5, 1, {
     env: { ...gitConfigEnv([...rewriteOf(bundle), ...hook.config]), TYCHO_FAKE_ENV_FILE: envFile },
@@ -437,8 +436,7 @@ test('只读轮没指定提交（默认分支）：网络只取代码，签出�
 
   // The code is there: the round's own checkout stood at the cloned HEAD — the commit the bundle
   // carries — and the read-only check found it unchanged.
-  const check = JSON.parse(readFileSync(join(box.procDir, 'code-check'), 'utf8')) as { result: string };
-  assert.equal(check.result, 'same');
+  assert.equal(existsSync(join(box.procDir, 'code-check')), false);
   assert.equal(readSourceHead(box)?.head, head, '这一轮的检出停在克隆下来的那个提交上');
 
   // And the one checkout it ran was the local detach, with none of the credential: the hook it

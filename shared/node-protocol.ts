@@ -9,7 +9,7 @@
 // (nodes.md §7). The host never learns where that is.
 import type { ModelInfo, QuotaWindow } from './adapter-types.ts';
 import { t } from './i18n.ts';
-import type { CodeCheck, ReadOnlyLayer } from './roles.ts';
+import type { CodeCheck } from './historical-run.ts';
 import type { ConfigKind } from './machine-inputs.ts';
 import type { ExecutorIdentity } from './logins.ts';
 
@@ -569,7 +569,7 @@ export interface NodeCapabilities {
   // so, and the host then keeps a read-only round's token from that machine: the round fetches
   // its code the way it did before, rather than being handed a token it would pass on to the
   // Worker (service/http.ts runNeedsGitHubToken).
-  github_readonly_fetch?: boolean;
+  github_review_fetch?: boolean;
 }
 
 export type NodeCommand =
@@ -774,13 +774,6 @@ export interface NodeExecutorStatus {
   // lowest version): what it lacks and what to upgrade to. Nothing of this executor's is
   // dispatched to this machine while it is.
   unusable?: string;
-  // Whether the executor's read-only way, as this program declares it, starts here: a probe
-  // that writes nothing and spends no quota (roles-and-tiers.md §5). `layer` is how far the
-  // declared way reaches; `error` is why it did not start, in the executor's own words where
-  // it gave any. Absent when it was not asked: not installed, or the executor declares no way.
-  // `checks_code` is this client's word that it checks a read-only round's code once the round
-  // is over (node/code-check.ts); a client that does not say so takes no read-only work.
-  read_only?: { available: boolean; layer: ReadOnlyLayer; error?: string; checks_code?: true };
   // Whether this machine's executor would take the token tycho hands an account's round, asked
   // with the adapter's own command and a placeholder value, so that nothing is written and no
   // quota is spent (Adapter.credentialCheck). `adopted` false with `error` saying why; absent

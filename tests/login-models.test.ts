@@ -13,7 +13,7 @@ import type { LoginView } from '../shared/claude-login.ts';
 import { claudeTier, fixture, USER } from './helpers.ts';
 
 const TOKEN = 'sk-ant-oat01-fake-token-only';
-const TIERS = { execute: claudeTier('m-one') };
+const TIERS = { standard: claudeTier('m-one') };
 const BODY = JSON.stringify({ data: [{ id: 'm-one' }] });
 
 async function until(login: ReturnType<typeof createClaudeLogin>, id: string, pass: (view: LoginView) => boolean) {

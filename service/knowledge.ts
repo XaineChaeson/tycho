@@ -566,7 +566,7 @@ export function createKnowledge(db: Db, write: <T>(fn: () => T) => T, options: K
     if (value === undefined || value === null) return [];
     if (!Array.isArray(value) || value.some((each) => typeof each !== 'string')) throw new InputError('roles 要是职能编号的列表');
     const roles = [...new Set(value as string[])].sort();
-    for (const role of roles) if (!db.get('SELECT 1 FROM role WHERE id = ?', role)) throw new InputError(`职能不存在：${role}`);
+    if (roles.length) throw new InputError('知识条目仅按项目限定范围');
     return roles;
   }
 
@@ -1623,8 +1623,7 @@ export function createKnowledge(db: Db, write: <T>(fn: () => T) => T, options: K
     // change is being weighed. The set a round is given, skills and all: one comparable set.
     applicable(projectId: string | null, roleId: string | null, from?: readonly Entry[]): Entry[] {
       const rows = from ?? db.all<Joined>(`${ENTRY_SELECT} WHERE knowledge.state = 'active' ORDER BY knowledge.rowid`).map(joinedEntry);
-      const fits = rows.filter(({ state, project_ids: projects, roles }) => state === 'active' && (projects === null || (projectId !== null && projects.includes(projectId)))
-        && (roles.length === 0 || (roleId !== null && roles.includes(roleId))));
+      const fits = rows.filter(({ state, project_ids: projects, roles }) => state === 'active' && (projects === null || (projectId !== null && projects.includes(projectId))));
       const rank = ({ kind, project_ids: projects, roles }: Entry): number => (kind === 'skill' ? 4 : 0) + (projects === null ? 0 : 2) + (roles.length === 0 ? 0 : 1);
       return fits.map((entry, at) => ({ entry, at })).sort((a, b) => rank(a.entry) - rank(b.entry) || a.at - b.at).map(({ entry }) => entry);
     },
@@ -1647,7 +1646,6 @@ export function createKnowledge(db: Db, write: <T>(fn: () => T) => T, options: K
         if (!fields.includeRetired && entry.state !== 'active') continue;
         if (excluded.has(entry.id)) continue;
         if (scope === 'global' ? entry.project_ids !== null : entry.project_ids?.includes(scope.projectId) !== true) continue;
-        if (fields.roleId && entry.roles.length > 0 && !entry.roles.includes(fields.roleId)) continue;
         if (fields.kind && entry.kind !== fields.kind) continue;
         allowedIds.add(entry.id);
       }

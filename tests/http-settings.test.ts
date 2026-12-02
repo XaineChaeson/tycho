@@ -19,7 +19,7 @@ test('GET /api/settings lists every item with the deployment facts beside it', a
   const { get, settings } = await consoleApp(t, { deployment });
   settings.set('login.sessionDays', 7, { actor: 'console' });
   const body = await json(await get('/api/settings'));
-  assert.deepEqual(Object.keys(body).sort(), ['deployment', 'router', 'settings', 'wecom']);
+  assert.deepEqual(Object.keys(body).sort(), ['deployment', 'dispatch_config_version', 'router', 'settings', 'wecom']);
   assert.deepEqual(body.wecom, { secret_set: false });
   assert.deepEqual(body.deployment, deployment);
   const item = body.settings.find(({ key }: { key: string }) => key === 'login.sessionDays');

@@ -81,7 +81,7 @@ test('建账号那一步只收档位和限额：执行器、令牌和名字都�
 
 test('登录保存接口使用会话已登记的模型，不再次查询，也不接受页面伪造身份事实', async (t) => {
   const f = fixture(t);
-  f.ledger.putAccount({ id: 'a', name: 'a', executor: 'claude', tiers: { execute: claudeTier('m') } }, USER, 'fake-ref');
+  f.ledger.putAccount({ id: 'a', name: 'a', executor: 'claude', tiers: { standard: claudeTier('m') } }, USER, 'fake-ref');
   f.ledger.noteModels('a', [{ id: 'm' }], '2026-11-10T00:00:00Z');
   let refreshes = 0;
   let scheduled = 0;
@@ -95,7 +95,7 @@ test('登录保存接口使用会话已登记的模型，不再次查询，也�
   for (const field of ['identity', 'organizationId', 'models']) {
     assert.equal((await app.send('POST', '/api/claude-logins/s1/save', { tiers: {}, [field]: 'fake' })).status, 400);
   }
-  const saved = await app.send('POST', '/api/claude-logins/s1/save', { tiers: { execute: claudeTier('m') } });
+  const saved = await app.send('POST', '/api/claude-logins/s1/save', { tiers: { standard: claudeTier('m') } });
   assert.equal(saved.status, 201);
   const body = await saved.json() as { account: { models: { list: { id: string }[] } } };
   assert.deepEqual(body.account.models.list, [{ id: 'm' }]);
@@ -105,7 +105,7 @@ test('登录保存接口使用会话已登记的模型，不再次查询，也�
 
 test('新账号一建好就读一次额度：账号页不用等用量页打开才有 7 天窗口', async (t) => {
   const f = fixture(t);
-  f.ledger.putAccount({ id: 'a', name: 'a', executor: 'claude', tiers: { execute: claudeTier('m') } }, USER, 'fake-ref');
+  f.ledger.putAccount({ id: 'a', name: 'a', executor: 'claude', tiers: { standard: claudeTier('m') } }, USER, 'fake-ref');
   const asked: string[][] = [];
   const login = standIn();
   login.save = (id) => ({ login: { ...login.get(id), state: 'signed_in', saved: true }, account: f.ledger.getAccount('a')! });
@@ -115,10 +115,10 @@ test('新账号一建好就读一次额度：账号页不用等用量页打开�
     readStale: (accounts) => { asked.push(accounts.map((account) => account.id)); },
     state: () => ({ reading: false, tried_at: null, failure: null, limited: null, retry_at: null }),
   } });
-  assert.equal((await app.send('POST', '/api/claude-logins/s1/save', { tiers: { execute: claudeTier('m') } })).status, 201);
+  assert.equal((await app.send('POST', '/api/claude-logins/s1/save', { tiers: { standard: claudeTier('m') } })).status, 201);
   assert.deepEqual(asked, [['a']], '登录窗口建好的账号');
   const route = { kind: 'content', text: '- id: agent-default-model\n  config:\n    provider: tycho\n    model: m1\n    reasoningEffort: high\n' };
-  const made = await app.send('POST', '/api/accounts', { executor: 'dsh', tiers: { execute: route, decide: route }, credential: 'sk-fake-line-key',
+  const made = await app.send('POST', '/api/accounts', { executor: 'dsh', tiers: { standard: route, light: route }, credential: 'sk-fake-line-key',
     provider: { line: 'custom', api: 'openai-completions', baseURL: 'http://10.0.0.8:53000/v1', models: [{ id: 'm1', efforts: ['high'] }] } });
   assert.equal(made.status, 201, await made.clone().text());
   const created = ((await made.json()) as { account: { id: string } }).account.id;
@@ -197,7 +197,7 @@ test('经接口走完一次新账号登录：账号建好，读接口里没有�
   assert.equal((await served.send('POST', `/api/claude-logins/${id}/code`, { code: GOOD })).status, 200);
   const signedIn = await poll(served, id, (view) => view.state !== 'exchanging' && view.ended);
   assert.equal(signedIn.state, 'signed_in');
-  const saved = await served.send('POST', `/api/claude-logins/${id}/save`, { tiers: { execute: claudeTier('m') } });
+  const saved = await served.send('POST', `/api/claude-logins/${id}/save`, { tiers: { standard: claudeTier('m') } });
   assert.equal(saved.status, 201, await saved.clone().text());
   const { account } = await saved.json() as { account: { id: string; name: string; credential: string } };
   // No name was sent and the identity could not be read: the ledger's own fallback names it.

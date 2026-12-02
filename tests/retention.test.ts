@@ -65,9 +65,9 @@ function endedWorkWithoutEnd(f: Fixture): { task: TaskRow; run: RunRow } {
 // A child that ran, was accepted and ended long ago, under a parent that is still moving: the
 // work as a whole has not ended, so nothing of it is due.
 function workWithEndedChild(f: Fixture, endedAt: string): { parent: TaskRow; child: TaskRow } {
-  const parent = f.ledger.createTask({ projectId: f.projectId, title: '父', goal: '目标', acceptance: '验收', roleId: 'implement' }, USER);
+  const parent = f.ledger.createTask({ projectId: f.projectId, title: '父', goal: '目标', acceptance: '验收' }, USER);
   f.ledger.queueTask(parent.id, USER);
-  const child = f.ledger.createTask({ projectId: f.projectId, parentId: parent.id, title: '子', goal: '目标', acceptance: '验收', roleId: 'implement' }, USER);
+  const child = f.ledger.createTask({ projectId: f.projectId, parentId: parent.id, title: '子', goal: '目标', acceptance: '验收' }, USER);
   f.ledger.queueTask(child.id, USER);
   const run = f.ledger.createRun(child.id, { ...f.login, expectedRevision: child.revision }, USER);
   f.ledger.markRunRunning(run.id);
@@ -220,7 +220,7 @@ test('已清理的登记：重新取回、合入、审阅绑定都说清是保�
   // happens for work that ended). Forced here rather than left to a state the owner cannot make.
   f.force(`UPDATE task SET state = 'ready' WHERE id = ?`, work.task.id);
   await assert.rejects(
-    async () => f.ledger.createTask({ projectId: f.projectId, title: '审', goal: '审', acceptance: '结论', roleId: 'review', reviewOf: { taskId: work.task.id, runId: work.run.id, revision: work.task.revision, registration: product.id } }, USER),
+    async () => f.ledger.createTask({ projectId: f.projectId, title: '审', goal: '审', acceptance: '结论', reviewOf: { taskId: work.task.id, runId: work.run.id, revision: work.task.revision, registration: product.id } }, USER),
     text,
     '审阅绑定不了已清理的那一份',
   );
@@ -409,7 +409,7 @@ test('标记写下了、change 写不进去：一次回滚，标记也不留，�
 
 // A finished work that ran twice on the same machine: two rounds, one Task's code once.
 function workOnMachine(f: Fixture, endedAt: string): { task: TaskRow; runs: RunRow[] } {
-  const task = f.ledger.createTask({ projectId: f.projectId, title: '任务', goal: '目标', acceptance: '验收', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '任务', goal: '目标', acceptance: '验收' }, USER);
   f.ledger.queueTask(task.id, USER);
   const runs: RunRow[] = [];
   for (const note of [null, '再改一次']) {

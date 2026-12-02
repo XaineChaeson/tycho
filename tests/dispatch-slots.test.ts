@@ -65,17 +65,17 @@ test('logicalAccountKey groups machine logins by executor and ledger persists pr
   try {
     const ledger = openLedger(join(dir, 'ledger.db'));
     assert.equal(ledger.dispatchSlots(), null);
-    const saved = ledger.setTierDispatchSlots('decide', {
+    const saved = ledger.setTierDispatchSlots('light', {
       p1: ['executor:gemini', 'acc-1'],
       p2: ['executor:dsh'],
       off: ['acc-cheap'],
     });
-    assert.deepEqual(saved.slots.decide, {
+    assert.deepEqual(saved.slots.light, {
       p1: ['executor:gemini', 'acc-1'],
       p2: ['executor:dsh'],
       off: ['acc-cheap'],
     });
-    assert.deepEqual(ledger.dispatchSlots()?.decide, saved.slots.decide);
+    assert.deepEqual(ledger.dispatchSlots()?.light, saved.slots.light);
     ledger.close();
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
@@ -93,16 +93,16 @@ test('deriveEffectiveTierSlots and executionPermissionSummary return expected de
 });
 
 test('route-qualified logical keys split distinct channels (lan-gw vs deepseek-official) while preserving broad fallback and project slot overrides', () => {
-  const lanTier = { execute: { kind: 'content' as const, text: '- id: agent-default-model\n  config:\n    provider: "lan-gw"\n    model: deepseek-flash\n' } };
-  const officialTier = { execute: { kind: 'content' as const, text: '- id: agent-default-model\n  config:\n    provider: deepseek-official\n    model: deepseek-flash\n' } };
+  const lanTier = { standard: { kind: 'content' as const, text: '- id: agent-default-model\n  config:\n    provider: "lan-gw"\n    model: deepseek-flash\n' } };
+  const officialTier = { standard: { kind: 'content' as const, text: '- id: agent-default-model\n  config:\n    provider: deepseek-official\n    model: deepseek-flash\n' } };
   const multiRouteTiers = {
-    execute: { kind: 'content' as const, text: '- id: agent-default-model\n  config:\n    provider: lan-gw\n' },
-    decide: { kind: 'content' as const, text: '- id: agent-default-model\n  config:\n    provider: deepseek-official\n' },
+    standard: { kind: 'content' as const, text: '- id: agent-default-model\n  config:\n    provider: lan-gw\n' },
+    light: { kind: 'content' as const, text: '- id: agent-default-model\n  config:\n    provider: deepseek-official\n' },
   };
 
   assert.equal(effectiveRouteOfLogin({ routeLabel: 'deepseek-official', tiers: lanTier }), 'lan-gw');
-  assert.equal(effectiveRouteOfLogin({ routeLabel: 'deepseek-official', tiers: multiRouteTiers }, 'execute'), 'lan-gw');
-  assert.equal(effectiveRouteOfLogin({ routeLabel: 'deepseek-official', tiers: multiRouteTiers }, 'decide'), 'deepseek-official');
+  assert.equal(effectiveRouteOfLogin({ routeLabel: 'deepseek-official', tiers: multiRouteTiers }, 'standard'), 'lan-gw');
+  assert.equal(effectiveRouteOfLogin({ routeLabel: 'deepseek-official', tiers: multiRouteTiers }, 'light'), 'deepseek-official');
   assert.equal(effectiveRouteOfLogin({ routeLabel: 'deepseek-official', tiers: {} }), 'deepseek-official');
   assert.equal(effectiveRouteOfLogin({ routeLabel: null, tiers: {} }), null);
 
@@ -143,20 +143,20 @@ test('route-qualified logical keys split distinct channels (lan-gw vs deepseek-o
   assert.equal(slotForLogin({ id: 'ml-covered', executor: 'codex', machine: 'home-desktop' }, splitSlots, ['acc-off']), 'off');
 
   // Project-level dispatch slots persist in dispatch_order_json without breaking legacy array parsing
-  const parsedNew = parseProjectDispatchConfig(JSON.stringify({ execute: splitSlots }));
-  assert.deepEqual(parsedNew.slots?.execute, splitSlots);
+  const parsedNew = parseProjectDispatchConfig(JSON.stringify({ standard: splitSlots }));
+  assert.deepEqual(parsedNew.slots?.standard, splitSlots);
   assert.equal(parsedNew.order, null);
-  const parsedLegacy = parseProjectDispatchConfig(JSON.stringify({ execute: ['acc-1', 'acc-2'] }));
+  const parsedLegacy = parseProjectDispatchConfig(JSON.stringify({ standard: ['acc-1', 'acc-2'] }));
   assert.equal(parsedLegacy.slots, null);
-  assert.deepEqual(parsedLegacy.order, { execute: ['acc-1', 'acc-2'] });
+  assert.deepEqual(parsedLegacy.order, { standard: ['acc-1', 'acc-2'] });
 
   const dir = mkdtempSync(join(tmpdir(), 'tycho-proj-slots-'));
   try {
     const ledger = openLedger(join(dir, 'ledger.db'));
     const projectId = ledger.createProject({ name: 'slot-proj', loginMode: 'all' }, { actor: 'test' });
     assert.equal(ledger.projectDispatchSlots(projectId), null);
-    ledger.setProjectDispatchSlots(projectId, { execute: splitSlots }, { actor: 'test' });
-    assert.deepEqual(ledger.projectDispatchSlots(projectId), { execute: splitSlots });
+    ledger.setProjectDispatchSlots(projectId, { standard: splitSlots }, { actor: 'test' });
+    assert.deepEqual(ledger.projectDispatchSlots(projectId), { standard: splitSlots });
     assert.equal(ledger.projectDispatchOrder(projectId), null);
     ledger.setProjectDispatchSlots(projectId, null, { actor: 'test' });
     assert.equal(ledger.projectDispatchSlots(projectId), null);

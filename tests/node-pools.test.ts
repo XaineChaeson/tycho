@@ -1,4 +1,4 @@
-import { stripWorkflowSchema } from './synthetic-migration.ts';
+import { historicalLedger } from './synthetic-migration.ts';
 // Guards Node Pools (docs/design/node-pools.md):
 //   - Vendor-neutral Pool CRUD with optional max_nodes ceiling (null = unlimited)
 //   - Token-based pool enrollment with idempotent claim retry & zero 6-digit approval
@@ -32,43 +32,23 @@ import { DISPATCH_TUNED, fixture, NODES_TUNED, USER } from './helpers.ts';
 
 const hashOf = (text: string): string => createHash('sha256').update(text).digest('hex');
 
-test('pool endpoints expose the selected tier contract and reset only its saved branches', async (t) => {
-  const { f, get, post, send, browser } = await consoleApp(t);
-  const v2 = { ...browser, 'X-Tycho-Tier-Contract': '2' };
+test('pool tier edits merge explicit settings and reset their single dictionary', async (t) => {
+  const { f, get, post, send } = await consoleApp(t);
   const endpoint = '/api/pools/tier-pool';
-  const standard = { kind: 'content', text: 'model="standard"\n' };
-  const light = { kind: 'content', text: 'model="light"\n' };
-  const execute = { kind: 'content', text: 'model="legacy"\n' };
+  const standard = { kind: 'content', text: 'model="standard"' };
+  const light = { kind: 'content', text: 'model="light"' };
   type Pool = { tier_defaults: Record<string, Record<string, unknown>> };
-  const updated = async (response: Response) => (await response.json() as { pool: Pool }).pool.tier_defaults;
-  const made = await post('/api/pools', { id: 'tier-pool', name: 'Tier pool', tier_defaults: { codex: { standard } } }, v2);
+  const made = await post('/api/pools', { id: 'tier-pool', name: 'Tier pool', tier_defaults: { codex: { standard } } });
   assert.equal(made.status, 201);
-  assert.deepEqual(await updated(made), { codex: { light: standard, standard } });
-
-  const legacy = await send('PUT', endpoint, { tier_defaults: { codex: { execute } } });
-  assert.equal(legacy.status, 200);
-  assert.deepEqual(await updated(legacy), { codex: { execute } });
-  const edited = await send('PUT', endpoint, { tier_defaults: { codex: { light } } }, v2);
-  assert.equal(edited.status, 200);
-  assert.deepEqual(await updated(edited), { codex: { light, standard } });
+  assert.deepEqual((await made.json() as { pool: Pool }).pool.tier_defaults, { codex: { standard } });
+  assert.equal((await send('PUT', endpoint, { tier_defaults: { codex: { execute: light } } })).status, 400);
+  assert.equal((await send('PUT', endpoint, { tier_defaults: { codex: { light } } })).status, 200);
   for (const path of ['/api/pools', '/api/machines']) {
-    const current = await (await get(path, v2)).json() as { pools: Pool[] };
-    const old = await (await get(path)).json() as { pools: Pool[] };
-    assert.deepEqual(current.pools[0]!.tier_defaults, { codex: { light, standard } });
-    assert.deepEqual(old.pools[0]!.tier_defaults, { codex: { execute } });
+    const current = await (await get(path)).json() as { pools: Pool[] };
+    assert.deepEqual(current.pools[0]!.tier_defaults, { codex: { standard, light } });
   }
-
-  const reset = await send('PUT', endpoint, { tier_defaults: null }, v2);
-  assert.equal(reset.status, 200);
-  assert.deepEqual(await updated(reset), { codex: { light: execute, standard: execute } });
-  assert.deepEqual(f.ledger.nodePools.getPool('tier-pool')!.tierDefaultsV2, {});
-  assert.deepEqual(f.ledger.nodePools.getPool('tier-pool')!.tierDefaults, { codex: { execute } });
-
-  assert.equal((await send('PUT', endpoint, { tier_defaults: { codex: { light, standard } } }, v2)).status, 200);
-  const resetLegacy = await send('PUT', endpoint, { tier_defaults: null });
-  assert.equal(resetLegacy.status, 200);
-  assert.deepEqual(await updated(resetLegacy), {});
-  assert.deepEqual(f.ledger.nodePools.getPool('tier-pool')!.tierDefaultsV2, { codex: { light, standard } });
+  assert.equal((await send('PUT', endpoint, { tier_defaults: null })).status, 200);
+  assert.deepEqual(f.ledger.nodePools.getPool('tier-pool')!.tierDefaults, {});
 });
 
 test('pool CRUD supports unlimited max_nodes (null) and bounded ceilings, token rotate/revoke, and idempotent join', (t) => {
@@ -211,7 +191,6 @@ test('retirePoolNode safety gate blocks on unfinished tasks/active runs unless f
     projectId: f.projectId,
     title: '阻塞等待反馈的训练任务',
     goal: '等待主人回复',
-    roleId: 'implement',
     poolId: 'compute',
   }, USER);
   f.ledger.queueTask(task.id, USER);
@@ -219,7 +198,7 @@ test('retirePoolNode safety gate blocks on unfinished tasks/active runs unless f
   const run = f.ledger.createRun(task.id, {
     login: poolLogin,
     machine,
-    snapshot: { brief: 'b', executor: 'claude', tier: 'execute', tier_value: { kind: 'content', text: '' }, timeout_ms: 60_000 },
+    snapshot: { brief: 'b', executor: 'claude', tier: 'standard', tier_value: { kind: 'content', text: '' }, timeout_ms: 60_000 },
     expectedRevision: task.revision,
   }, USER);
 
@@ -314,7 +293,6 @@ test('pool nodes NEVER auto-drain in dispatcher even when idle, and tools expose
   const taskRes = await tools.call('create_task', {
     title: '池任务',
     goal: '在 GPU 池上执行',
-    role_id: 'implement',
     pool_id: 'gpu-east',
     target_labels: ['gpu'],
     prefer_machine_id: joined.machine_id,
@@ -404,15 +382,7 @@ test('schema migration 57 -> 58 adds node_pool table and columns while preservin
   const dir = mkdtempSync(join(tmpdir(), 'tycho-mig58-'));
   const dbPath = join(dir, 'ledger.sqlite');
   try {
-    // Open at current schema, downgrade schema_version to 57 and drop v58 artifacts to verify upgrade path
-    const initial = new Db(dbPath, false);
-    initial.close();
-
-    const raw = new DatabaseSync(dbPath);
-  stripWorkflowSchema(raw);
-    raw.exec('DROP TABLE IF EXISTS node_pool');
-    raw.exec("UPDATE setting SET value_json = '57' WHERE key = 'schema_version'");
-    raw.close();
+    historicalLedger(dbPath, 57).close();
 
     const upgraded = openLedger(dbPath);
     try {

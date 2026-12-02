@@ -718,7 +718,6 @@ export function ProjectSettings({ project }: { project: Project }) {
                   page={options}
                   entries={projectLogicalEntries}
                   slotsByTier={customProjectSlots}
-                  conflicts={project.dispatch_slot_conflicts ?? {}}
                   busy={busy}
                   compact
                   hideSimulator

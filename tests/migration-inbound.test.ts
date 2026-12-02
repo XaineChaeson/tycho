@@ -18,7 +18,7 @@ import { Db, SCHEMA_VERSION, verifySnapshot } from '../service/db.ts';
 import { createInbounds, inboundSecretDir } from '../service/inbound.ts';
 import { openLedger } from '../service/ledger.ts';
 import { putSecret } from '../service/secrets.ts';
-import { PRESET_ROLES } from '../shared/roles.ts';
+import { HISTORICAL_ROLES } from './synthetic-migration.ts';
 import { TYCHO_V1_HEADERS } from '../shared/triggers.ts';
 import { tychoSignature } from '../service/inbound/tycho-v1.ts';
 import { USER } from './helpers.ts';
@@ -44,7 +44,7 @@ function version39(t: TestContext, webhook = true): { dir: string; path: string 
   run(`INSERT INTO setting (id, created_at, key, value_json) VALUES ('s-tunables', ?, 'tunables', ?)`, AT,
     JSON.stringify({ 'triggers.webhookSkewMs': 60_000, 'triggers.webhookRotateMs': 3_600_000, 'triggers.queueMax': 9 }));
   const role = conn.prepare(`INSERT INTO role (id, created_at, updated_at, name, description, default_tier, permission, deliverable, needs_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  for (const each of PRESET_ROLES) role.run(each.id, AT, AT, each.name, each.description, each.default_tier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
+  for (const each of HISTORICAL_ROLES) role.run(each.id, AT, AT, each.name, each.description, each.default_tier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
   run(`INSERT INTO project (id, created_at, name, login_mode) VALUES ('p1', ?, '甲', 'all')`, AT);
   run(`INSERT INTO project (id, created_at, name, login_mode) VALUES ('p2', ?, '乙', 'all')`, AT);
   const rule = conn.prepare(`INSERT INTO trigger_rule (id, created_at, updated_at, project_id, name, enabled, source, params_json, instruction, missed, expires_at, push_final, revision, created_by, deleted_at, rejected_count, rejected_at, rejected_reason, streak_reason, streak_count, problem_since, alerted_at)

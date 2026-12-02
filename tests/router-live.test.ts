@@ -33,7 +33,7 @@ const CLI = process.env.TYCHO_CLAUDE_CLI;
 const TIER = process.env.TYCHO_ROUTER_TIER;
 const TURN_MS = 120_000;
 const options = { skip: CLI && TIER ? false : '没有设置 TYCHO_CLAUDE_CLI 和 TYCHO_ROUTER_TIER', timeout: 600_000 };
-const LOGIN = { id: 't1', name: 't1', executor: 'claude', tiers: { execute: claudeTier('/t.json') } };
+const LOGIN = { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/t.json') } };
 
 async function until<T>(read: () => T | undefined | false, what: string): Promise<T> {
   const deadline = Date.now() + TURN_MS;

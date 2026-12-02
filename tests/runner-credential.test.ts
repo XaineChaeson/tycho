@@ -29,7 +29,7 @@ function setup(t: Parameters<typeof fixture>[0], token = TOKEN) {
     log: line => logs.push(line),
   });
   const make = (sessionRef?: string) => {
-    const task = f.ledger.createTask({ projectId: f.projectId, title: 'credential', goal: 'g', acceptance: '测试通过', roleId: 'implement' }, USER);
+    const task = f.ledger.createTask({ projectId: f.projectId, title: 'credential', goal: 'g', acceptance: '测试通过' }, USER);
     f.ledger.queueTask(task.id, USER);
     const snapshot = prepareSnapshot(task, account, { claude: claudeAdapter }, { timeoutMs: RUN_LIMIT_MS, sessionRef });
     return f.ledger.createRun(task.id, { login: account, machine: f.ledger.getMachine('h1')!, snapshot, expectedRevision: task.revision }, USER);
@@ -92,7 +92,7 @@ test('two accounts on the same machine each start under their own token number',
   const runner = createRunner({ ...RUNNER_TUNED, ledger: f.ledger, adapters: { claude: claudeAdapter }, logins: accounts,
     machines: memoryMachines({ [MACHINE.id]: MACHINE }, f.ledger), connect: remote.connect, credential: id => ({ ref: refs[id]!, value: tokens[id]! }) });
   for (const account of [a, b]) {
-    const task = f.ledger.createTask({ projectId: f.projectId, title: account.id, goal: 'g', acceptance: '测试通过', roleId: 'implement' }, USER);
+    const task = f.ledger.createTask({ projectId: f.projectId, title: account.id, goal: 'g', acceptance: '测试通过' }, USER);
     f.ledger.queueTask(task.id, USER);
     const snapshot = prepareSnapshot(task, account, { claude: claudeAdapter }, { timeoutMs: RUN_LIMIT_MS });
     const run = f.ledger.createRun(task.id, { login: account, machine: f.ledger.getMachine('h1')!, snapshot, expectedRevision: task.revision }, USER);

@@ -279,7 +279,7 @@ test('Unified IM Gateway Fast/Slow Path: unbound fallback, non-mention drop, @me
 
   // Create a task tied to ext-2's message so ext-4 replying to ext-2 anchors the task ID!
   const task = f.ledger.createTask(
-    { roleId: 'implement', projectId: f.projectId, title: '排查502', goal: '定位支付502', acceptance: '恢复正常' },
+    { projectId: f.projectId, title: '排查502', goal: '定位支付502', acceptance: '恢复正常' },
     { actor: 'router', messageId: rulePass.received.id },
   );
 
@@ -635,7 +635,7 @@ test('Lead MCP tool read_group_context returns chronological messages + linked_t
   });
   assert.equal(admitted.handled && admitted.admitted, true);
   const task = f.ledger.createTask(
-    { roleId: 'implement', projectId: f.projectId, title: '修登录bug', goal: '修复登录', acceptance: '通过测试' },
+    { projectId: f.projectId, title: '修登录bug', goal: '修复登录', acceptance: '通过测试' },
     { actor: 'router', messageId: admitted.handled && admitted.admitted ? admitted.received.id : '' },
   );
 
@@ -1338,8 +1338,7 @@ test('automatic closure broadcast routes inbound-derived and group-mention-deriv
   const inboundTurn = f.ledger.takeNextTurn(f.projectId)!;
   assert.equal(inboundTurn.message.id, inboundMsgId);
   const inboundTask = f.ledger.createTask({
-    projectId: f.projectId, title: '诊断对账失败', goal: '查根因', acceptance: '出报告', roleId: 'verify',
-    tierOverride: { tier: 'execute', reason: '测试' },
+    projectId: f.projectId, title: '诊断对账失败', goal: '查根因', acceptance: '出报告', tier: 'standard', tierReason: '测试',
   }, { actor: 'router', messageId: inboundMsgId });
   f.ledger.finishMessage(inboundMsgId, 'processed');
   f.ledger.queueTask(inboundTask.id, USER);
@@ -1365,8 +1364,7 @@ test('automatic closure broadcast routes inbound-derived and group-mention-deriv
   const mentionTurn = f.ledger.takeNextTurn(f.projectId)!;
   assert.equal(mentionTurn.message.id, mentionMsg.id);
   const groupTask = f.ledger.createTask({
-    projectId: f.projectId, title: '放行并复跑水位', goal: '写断言并复跑', acceptance: '水位推进', roleId: 'verify',
-    tierOverride: { tier: 'execute', reason: '测试' },
+    projectId: f.projectId, title: '放行并复跑水位', goal: '写断言并复跑', acceptance: '水位推进', tier: 'standard', tierReason: '测试',
   }, { actor: 'router', messageId: mentionMsg.id });
   f.ledger.finishMessage(mentionMsg.id, 'processed');
   f.ledger.queueTask(groupTask.id, USER);
@@ -1393,8 +1391,7 @@ test('automatic closure broadcast routes inbound-derived and group-mention-deriv
   });
   f.ledger.takeNextTurn(f.projectId);
   const groupTask2 = f.ledger.createTask({
-    projectId: f.projectId, title: '核查集群磁盘', goal: '查磁盘', acceptance: '出结论', roleId: 'verify',
-    tierOverride: { tier: 'execute', reason: '测试' },
+    projectId: f.projectId, title: '核查集群磁盘', goal: '查磁盘', acceptance: '出结论', tier: 'standard', tierReason: '测试',
   }, { actor: 'router', messageId: mentionMsg2.id });
   f.ledger.finishMessage(mentionMsg2.id, 'processed');
   f.ledger.queueTask(groupTask2.id, USER);

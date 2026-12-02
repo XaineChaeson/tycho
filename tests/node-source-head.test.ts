@@ -74,7 +74,7 @@ function snapshot(box: RunBox, source: unknown, permission: 'read' | 'write' = '
   const dir = join(box.runDir, 'snapshot');
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'brief.md'), '# 做点事\n');
-  writeFileSync(join(dir, 'access.json'), `${JSON.stringify({ permission })}\n`);
+  writeFileSync(join(dir, 'task-kind.json'), `${JSON.stringify({ review: permission === 'read' })}\n`);
   if (source !== undefined) writeFileSync(join(dir, 'source.json'), `${JSON.stringify(source)}\n`);
 }
 

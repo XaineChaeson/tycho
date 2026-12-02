@@ -9,7 +9,7 @@ Tycho 的知识与协作体系遵循一条核心不变量：**知识按生命周
 | 层级 | 权威存储 | 承载内容与生命周期 | 执行轮次如何消费 |
 | --- | --- | --- | --- |
 | **L0 · 个人 Dotfiles** | 外部仓库（如 `chezmoi` / 系统软链） | `.zshrc`、Git alias、SSH/终端个人配置 | **明确留在 Tycho 之外**；控制台提供只读边界体检，防止双写冲突 |
-| **L1 · 账本规则与技能** | 主机 SQLite `ledger.db` + `~/.tycho/host/skills/` | 短小、可验证的工作纪律（`resident` / `on_demand`）与步骤化 `SKILL.md` | 派发时按项目与职能冻结进 `Snapshot` 与 `brief.md`，配合原生 FTS5 检索 |
+| **L1 · 账本规则与技能** | 主机 SQLite `ledger.db` + `~/.tycho/host/skills/` | 短小、可验证的工作纪律（`resident` / `on_demand`）与步骤化 `SKILL.md` | 派发时按项目与机器范围冻结进 `Snapshot` 与 `brief.md`，配合原生 FTS5 检索 |
 | **L2 · 领域 LLM Wiki** | 主机托管的私有 Git / GitHub Markdown 仓库 | 长生命周期的系统架构、环境定位、排障手册与领域共识 | Host 统一拉取、索引与推送；按两级可见性与目录前缀暴露冻结提交，Worker 经内置 MCP 按需检索与提议 |
 | **L3 · 跨项目协作契约** | 主机 SQLite `ledger.db` | 跨项目只读定版引用（`cross_project_ref`）与项目内上下游交付契约（`task_contract`） | 单跳冻结 SHA-256 摘要注入 `brief.md`，可随时撤销且不影响历史轮次审计 |
 
@@ -19,7 +19,7 @@ Tycho 的知识与协作体系遵循一条核心不变量：**知识按生命周
 
 所有工作规则保存在主机 SQLite 账本中，每次修订保留完整版本链与审阅记录。每条规则声明两个关键维度：
 
-- **作用域（Scope）**：全局（所有项目可见），或显式指定的一组项目，并可按职能（Role）进一步收敛。
+- **作用域（Scope）**：全局（所有项目可见），或显式指定的一组项目，还可指定允许同步的机器。
 - **加载方式（Loading）**：
   - **常驻（`resident`）**：每轮执行全文注入 `brief.md`（仅用于每轮都必须遵守的硬性约束）。
   - **按需（`on_demand`）**：只注入标题与触发条件目录，执行器通过 Knowledge MCP 按需读取正文，节省上下文窗口。
@@ -129,7 +129,7 @@ Tycho 原生支持标准的 **`<技能名>/SKILL.md`** 目录格式（完整携�
    # Windows (PowerShell)
    New-Item -ItemType Junction -Path "$HOME/.tycho/host/skills/my-skill" -Target "$HOME/.agents/skills/my-skill"
    ```
-2. 打开控制台 **「知识」** 页查看自动扫描出的技能，配置 **启用状态、加载方式、作用域、职能** 与 **允许同步的机器（`machine_ids`）**。
+2. 打开控制台 **「知识」** 页查看自动扫描出的技能，配置 **启用状态、加载方式、项目范围** 与 **允许同步的机器（`machine_ids`）**。
 3. **跨机增量镜像**：主机通过已鉴权的节点通道，将授权给各节点的技能包增量同步到节点本地缓存并自动联接到该机各原生执行器目录，绝不覆盖节点原有的非托管技能目录。
 
 ---

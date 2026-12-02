@@ -196,7 +196,7 @@ test('HTTP /api/node/lead-tools/{list,call} enforces ephemeral token auth, 2-lev
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       name: 'create_task',
-      arguments: { title: '跑因子回测', goal: '验证 IC', role_id: 'implement' },
+      arguments: { title: '跑因子回测', goal: '验证 IC' },
     }),
   });
   assert.equal(createRes.status, 200);
@@ -320,7 +320,7 @@ test('end-to-end node-hosted lead turn: capability negotiation, credential fetch
           },
           body: JSON.stringify({
             name: 'create_task',
-            arguments: { title: '集群回测批次', goal: '在 gpu-01 跑基线', role_id: 'implement' },
+            arguments: { title: '集群回测批次', goal: '在 gpu-01 跑基线' },
           }),
         });
         assert.equal(toolCall.status, 200);

@@ -3,9 +3,9 @@
 // with zero runtime dependencies and no backend-only imports.
 import type { Loading } from './knowledge.ts';
 import type { MachineInputs } from './machine-inputs.ts';
-import type { RoleConfig, RunAccess, TierSource } from './roles.ts';
+import type { HistoricalRole, HistoricalAccess, TierSource } from './historical-run.ts';
 import type { SnapshotSource } from './sources.ts';
-import type { TierInput } from './tiers.ts';
+import type { TierId } from './tiers.ts';
 import type { RouterCallTrace } from './trajectory.ts';
 
 export type DiagnosticErrorSource = 'diagnostic' | 'run_error' | 'stderr';
@@ -83,14 +83,14 @@ export interface SafeKnowledgeProjection {
 export interface SafeSnapshotProjection {
   goal?: string | null;
   acceptance?: string | null;
-  role?: RoleConfig | null;
+  role?: HistoricalRole | null;
   tier?: string | null;
-  tier_from?: TierInput | null;
+  tier_from?: string | null;
   tier_source?: TierSource | null;
   executor?: string | null;
   login?: SafeLoginProjection | string | null;
   source?: SnapshotSource | null;
-  access?: RunAccess | null;
+  access?: HistoricalAccess | null;
   machine_inputs?: MachineInputs | null;
   knowledge?: SafeKnowledgeProjection[] | null;
 }

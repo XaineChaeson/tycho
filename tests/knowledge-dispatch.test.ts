@@ -40,7 +40,7 @@ import { claudeTier, content, DISPATCH_TUNED, DONE, fixture, memoryLogins, readO
 const OWNER: Ctx = { actor: 'console' };
 const OWNER_SAYS: Proposer = { source: 'console', by: 'console', client: 'console', writers: [] };
 const WHY = { when: '何时', changes: '改什么', generalizes: '依据和边界' };
-const ACCOUNT: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { execute: claudeTier('/tiers/execute.json') } };
+const ACCOUNT: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } };
 
 // An entry in force, as the owner's own change makes one: at once, with no gate. A revision
 // names the entry and the revision it is based on.
@@ -94,8 +94,8 @@ function setup(t: TestContext, options: {
     log: (line) => logs.push(line),
   });
   t.after(() => dispatcher.stop());
-  const queued = (roleId = 'implement') => {
-    const task = f.ledger.createTask({ projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', loginId: 't1', roleId }, USER);
+  const queued = () => {
+    const task = f.ledger.createTask({ projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', loginId: 't1' }, USER);
     f.ledger.queueTask(task.id, USER);
     return f.task(task.id);
   };
@@ -108,29 +108,25 @@ function setup(t: TestContext, options: {
   return { f, dispatcher, launched, logs, queued, snapshotOf, finish };
 }
 
-test('a round gets the knowledge of its project and role, global first, any role before its own, and records the revisions', async (t) => {
+test('a round receives global and project knowledge with pinned revisions, excluding other projects', async (t) => {
   const { f, dispatcher, launched, queued, snapshotOf } = setup(t);
   const other = f.ledger.createProject({ name: '别的项目' }, USER);
-  const roleOnly = publish(f.ledger, { title: '全局·只给实现', body: '全局实现正文', roles: ['implement'] });
   const global = publish(f.ledger, { title: '全局通用', body: '全局通用正文' });
-  const reviewOnly = publish(f.ledger, { title: '全局·只给审阅', body: '审阅正文', roles: ['review'] });
-  const projectRole = publish(f.ledger, { title: '项目·只给实现', body: '项目实现正文', project_ids: [f.projectId], roles: ['implement'] });
   const project = publish(f.ledger, { title: '项目通用', body: '项目通用正文', project_ids: [f.projectId] });
   publish(f.ledger, { title: '别的项目的', body: '别的项目正文', project_ids: [other] });
   queued();
   await dispatcher.tick();
   const snapshot = snapshotOf(launched[0]!);
-  assert.deepEqual(snapshot.knowledge!.map(({ id, revision }) => `${id}@${revision}`), [global, roleOnly, project, projectRole].map(({ id }) => `${id}@1`));
+  assert.deepEqual(snapshot.knowledge!.map(({ id, revision }) => `${id}@${revision}`), [global, project].map(({ id }) => `${id}@1`));
   const at = (text: string): number => {
     const index = snapshot.brief.indexOf(text);
     assert.ok(index >= 0, `brief 里应有：${text}`);
     return index;
   };
-  const order = ['## 目标', '## 全局知识', '全局通用正文', '全局实现正文', '## 项目知识', '项目通用正文', '项目实现正文', '## 资料', '## 回执'].map(at);
-  assert.deepEqual(order, order.toSorted((a, b) => a - b), '顺序：目标、全局、项目（不限职能在前）、技能、资料与回执');
-  assert.ok(!snapshot.brief.includes('审阅正文') && !snapshot.brief.includes('别的项目正文'));
+  const order = ['## 目标', '## 全局知识', '全局通用正文', '## 项目知识', '项目通用正文', '## 资料', '## 回执'].map(at);
+  assert.deepEqual(order, order.toSorted((a, b) => a - b), '顺序：目标、全局、项目、技能、资料与回执');
+  assert.ok(!snapshot.brief.includes('别的项目正文'));
   assert.ok(snapshot.brief.includes(`${global.id}@1`), '每条带修订号');
-  assert.ok(!snapshot.knowledge!.some(({ id }) => id === reviewOnly.id));
 });
 
 test('over a limit, the round still opens by downgrading resident entries or truncating oversized text with a notice', async (t) => {
@@ -252,7 +248,7 @@ test('a publication during a running round keeps its pinned file and the next ro
 });
 
 test('a Codex knowledge curation dispatches cleanly even when global entry projection is enabled, recording machine inputs transparently', async (t) => {
-  const codex = { id: 'g2', name: 'g2', executor: 'codex', tiers: { decide: content('model="m"') } };
+  const codex = { id: 'g2', name: 'g2', executor: 'codex', tiers: { standard: content('model="m"') } };
   const { f, dispatcher, launched, snapshotOf } = setup(t, {
     logins: { g2: codex },
     knowledgeLogins: () => [codex.id],
@@ -395,7 +391,7 @@ test('a revision that only changes how an entry is loaded updates the snapshot w
 
 // A curation round reads its material from snapshot files and reports its decision via knowledge_verdict.
 test('a curation round is handed its entries and evidence as snapshot files with curation instructions', async (t) => {
-  const { f, dispatcher, launched, snapshotOf } = setup(t, { logins: { g1: { id: 'g1', name: 'g1', executor: 'claude', tiers: { decide: content('{"model":"m"}') } } } });
+  const { f, dispatcher, launched, snapshotOf } = setup(t, { logins: { g1: { id: 'g1', name: 'g1', executor: 'claude', tiers: { standard: content('{"model":"m"}') } } } });
   f.ledger.setProjectLogins(f.projectId, ['t1', 'g1'], USER);
   const entry = publish(f.ledger, { title: '先分解差距再转向', body: '把总差距拆成能乘回去的因子再决定方向', project_ids: [f.projectId], loading: 'on_demand' });
   f.ledger.curate({ entries: [entry.id], reason: '条目需要复查' }, OWNER);
@@ -414,7 +410,7 @@ test('a curation round is handed its entries and evidence as snapshot files with
 // gracefully without throwing while knowledgeOverLimit reports each source's exact bytes.
 test('a curation’s material counts towards the snapshot limit in diagnostics while prepareSnapshot fits gracefully', (t) => {
   const f = fixture(t);
-  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g' }, USER);
   const material = { kind: 'curation' as const, files: [{ path: 'knowledge-task/entries/x@1.md', text: '材'.repeat(400) }], listing: '- 材料' };
   const limits = { ...DEFAULT_KNOWLEDGE_LIMITS, snapshotBytes: 1024 };
   const diag = knowledgeOverLimit([], '', limits, material);
@@ -429,8 +425,8 @@ test('a curation’s material counts towards the snapshot limit in diagnostics w
 // Two logins that can run knowledge tasks (decide tier, read-only), and the project's own one,
 // which cannot: a knowledge task's logins are the knowledge logins, never the project's (§3).
 const GATES = {
-  g1: { id: 'g1', name: 'g1', executor: 'claude', tiers: { decide: content('{"model":"m"}') } },
-  g2: { id: 'g2', name: 'g2', executor: 'claude', tiers: { decide: content('{"model":"m"}') } },
+  g1: { id: 'g1', name: 'g1', executor: 'claude', tiers: { standard: content('{"model":"m"}') } },
+  g2: { id: 'g2', name: 'g2', executor: 'claude', tiers: { standard: content('{"model":"m"}') } },
 };
 const mcp = (writers: string[]): Proposer => ({ source: 'mcp', by: '外部会话', client: 'mcp:c1', writers });
 const change = (fields: Record<string, unknown> = {}) => ({
@@ -444,7 +440,7 @@ test('a knowledge task runs as the knowledge logins — all of the owner’s whe
   // The project allows only t1, which has no decide tier: a task of the project could not run.
   f.ledger.setProjectLogins(f.projectId, ['t1'], USER);
   // The tier's global order decides which knowledge login goes first, as for any other Task.
-  tune(f.ledger, 'dispatch.order.decide', ['g2', 'g1']);
+  tune(f.ledger, 'dispatch.order.standard', ['g2', 'g1']);
   const e1 = publish(f.ledger, { title: '第一条', project_ids: null, loading: 'on_demand' });
   const first = f.ledger.curate({ entries: [e1.id], reason: '整理一' }, OWNER);
   await dispatcher.tick();
@@ -508,12 +504,11 @@ test('a curation task goes where the projects of its entries allow, and global m
   assert.ok(!paths.some((path) => path.includes(ofB.id)), '别的项目的相近条目不进材料');
 });
 
-test('a knowledge task left on a role turned writable dispatches cleanly instead of holding', async (t) => {
+test('knowledge curation is dispatched from its structured task binding', async (t) => {
   const { f, dispatcher, launched } = setup(t, { logins: GATES });
   const entry = publish(f.ledger, { title: '要整理的', project_ids: null, loading: 'on_demand' });
   const taskId = f.ledger.curate({ entries: [entry.id], reason: '需要整理' }, OWNER);
-  const analyse = f.ledger.getRole('analyse')!;
-  f.ledger.putRole({ ...analyse, permission: 'write', deliverable: 'report' }, USER);
+  assert.ok(f.task(taskId).knowledge_json);
   await dispatcher.tick();
   const task = f.task(taskId);
   assert.deepEqual([launched.length, task.state, task.reason], [1, 'running', null]);

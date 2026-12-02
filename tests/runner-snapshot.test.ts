@@ -27,12 +27,12 @@ const EXECUTORS = { claude: claudeAdapter };
 const LOGIN: Account = {
   id: 't1', name: 't1',
   executor: 'claude',
-  tiers: { execute: claudeTier('/tiers/execute.json') },
+  tiers: { standard: claudeTier('/tiers/execute.json') },
 };
 
 test('the snapshot retains which executor was dispatched when the account configuration changes', (t) => {
   const f = fixture(t);
-  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g' }, USER);
   const account = { ...LOGIN };
   const snapshot = prepareSnapshot(task, account, EXECUTORS, { timeoutMs: RUN_LIMIT_MS });
   account.executor = 'codex';
@@ -42,14 +42,14 @@ test('the snapshot retains which executor was dispatched when the account config
 test('an override named after an inherited property is not a tier, and never reaches a snapshot', (t) => {
   const f = fixture(t);
   for (const tier of ['toString', 'constructor', '__proto__']) {
-    assert.throws(() => f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: 't', goal: 'g', tierOverride: { tier, reason: '试试' } }, USER), InputError);
+    assert.throws(() => f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g', tier: tier as never }, USER), InputError);
   }
 });
 
 test('the brief carries the fixed structure and the revision', (t) => {
   const f = fixture(t);
   const task = f.ledger.createTask(
-    { projectId: f.projectId, title: '修缓存', goal: '让缓存不过期', scope: '只动 cache/', acceptance: '测试通过', roleId: 'implement' },
+    { projectId: f.projectId, title: '修缓存', goal: '让缓存不过期', scope: '只动 cache/', acceptance: '测试通过' },
     USER,
   );
   const { brief, tier_value } = prepareSnapshot(task, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS });
@@ -68,37 +68,30 @@ test('the brief carries the fixed structure and the revision', (t) => {
 // The operate tier runs on the login's own execute content when it holds no operate content,
 // and the snapshot says which tier that content is (roles-and-tiers.md §10.3). A login with
 // its own operate content is sent that; the decide tier never substitutes.
-test('an operate round on a login with no operate content sends its execute content, and records where it came from', (t) => {
+test('a light round can use standard content and records its origin', (t) => {
   const f = fixture(t);
-  const task = f.ledger.createTask({ projectId: f.projectId, title: '跑一遍', goal: '复现', roleId: 'verify' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '跑一遍', goal: '复现', tier: 'light' }, USER);
   assert.equal(task.tier, 'light');
   const snapshot = prepareSnapshot(task, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS });
-  assert.deepEqual([snapshot.tier, snapshot.tier_from, snapshot.tier_origin_key, snapshot.tier_value], ['light', 'standard', 'execute', claudeTier('/tiers/execute.json')]);
+  assert.deepEqual([snapshot.tier, snapshot.tier_from, snapshot.tier_origin_key, snapshot.tier_value], ['light', 'standard', 'standard', claudeTier('/tiers/execute.json')]);
   // Its own operate content wins, and there is no substitute to record.
-  const own = { ...LOGIN, tiers: { ...LOGIN.tiers, operate: claudeTier('/tiers/operate.json') } };
+  const own = { ...LOGIN, tiers: { ...LOGIN.tiers, light: claudeTier('/tiers/operate.json') } };
   const direct = prepareSnapshot(task, own, EXECUTORS, { timeoutMs: RUN_LIMIT_MS });
-  assert.deepEqual([direct.tier, direct.tier_from, direct.tier_origin_key, direct.tier_value], ['light', undefined, 'operate', claudeTier('/tiers/operate.json')]);
-  // One tier down: a decide round on a login without decide content is refused before a Run.
-  const analyse = f.ledger.createTask({ projectId: f.projectId, title: '想清楚', goal: '设计', roleId: 'analyse', tierOverride: { tier: 'decide' } }, USER);
-  assert.throws(() => prepareSnapshot(analyse, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS }), /没有档位 decide/);
+  assert.deepEqual([direct.tier, direct.tier_from, direct.tier_origin_key, direct.tier_value], ['light', undefined, 'light', claudeTier('/tiers/operate.json')]);
 });
 
-test('a task without a usable tier is refused before any Run exists', (t) => {
+test('a task without usable standard content is refused before any run exists', (t) => {
   const f = fixture(t);
-  // One from before roles has no tier at all.
-  const old = f.newTask();
-  f.force('UPDATE task SET role_id = NULL WHERE id = ?', old.id);
-  assert.throws(() => prepareSnapshot(f.task(old.id), LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS }), /没有职能/);
-  const task = f.ledger.createTask(
-    { projectId: f.projectId, title: 't', goal: 'g', acceptance: 'a', roleId: 'analyse', tierOverride: { tier: 'decide' } },
-    USER,
-  );
-  assert.throws(() => prepareSnapshot(task, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS }), InputError);
+  const task = f.newTask();
+  assert.equal(task.tier, 'standard');
+  const login = { ...LOGIN, tiers: { light: claudeTier('small') } };
+  assert.throws(() => prepareSnapshot(task, login, EXECUTORS, { timeoutMs: RUN_LIMIT_MS }), /没有档位 standard/);
+  assert.equal(f.ledger.listRuns(task.id).length, 0);
 });
 
 test('a skill the Task names that is not among the round\'s entries is skipped with a note in the brief', (t) => {
   const f = fixture(t);
-  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g' }, USER);
   const snapshot = prepareSnapshot(task, LOGIN, EXECUTORS, {
     timeoutMs: RUN_LIMIT_MS,
     knowledge: { entries: [], projectName: '试跑', limits: DEFAULT_KNOWLEDGE_LIMITS, named: ['gone'] },
@@ -114,7 +107,7 @@ test('files split pending inputs from history, and a round from before skills we
     timeout_ms: RUN_LIMIT_MS,
     history: [{ text: '旧' }],
     skills: [{ name: 'deploy', content: '步骤' }],
-    tier: 'execute',
+    tier: 'standard',
     tier_value: claudeTier('/t'),
     inputs: [{ id: 'i1', text: '插话' }],
   };
@@ -132,7 +125,7 @@ test('files split pending inputs from history, and a round from before skills we
 test('a snapshot with a source writes where the code comes from, and one without writes none', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const base = { brief: '简报', history: [], skills: [], tier: 'execute', tier_value: claudeTier('/t'), timeout_ms: RUN_LIMIT_MS } satisfies Snapshot;
+  const base = { brief: '简报', history: [], skills: [], tier: 'standard', tier_value: claudeTier('/t'), timeout_ms: RUN_LIMIT_MS } satisfies Snapshot;
   writeSnapshot({ ...base, source: { kind: 'repo', url: 'https://example.test/owner/project.git', binding_key: 's-one-1a2b3c4d', commit: 'a'.repeat(40) } }, dir);
   assert.deepEqual(JSON.parse(readFileSync(join(dir, 'source.json'), 'utf8')), {
     kind: 'repo', url: 'https://example.test/owner/project.git', binding_key: 's-one-1a2b3c4d', commit: 'a'.repeat(40),
@@ -140,12 +133,12 @@ test('a snapshot with a source writes where the code comes from, and one without
   // A second snapshot in the same directory as the first: without a source, it writes none.
   const other = join(dir, 'other');
   writeSnapshot(base, other);
-  assert.deepEqual(readdirSync(other).sort(), ['brief.md', 'context.json']);
+  assert.deepEqual(readdirSync(other).sort(), ['brief.md', 'context.json', 'task-kind.json']);
 });
 
 test('the brief says where the code is for each kind of source, and that there is none', (t) => {
   const f = fixture(t);
-  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g' }, USER);
   const repo = prepareSnapshot(task, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS, source: { kind: 'repo', url: 'https://example.test/a.git', binding_key: 's-one-1a2b3c4d' } }).brief;
   assert.match(repo, /当前工作目录为 `https:\/\/example\.test\/a\.git` 的任务仓库副本/);
   const folder = prepareSnapshot(task, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS, source: { kind: 'folder', path: '/srv/project', binding_key: 's-two-5e6f7a8b' } }).brief;
@@ -158,7 +151,7 @@ test('the brief says where the code is for each kind of source, and that there i
 // plain round's brief, a review's and a knowledge gate's alike.
 test('the receipt example in every kind of brief parses as JSON', (t) => {
   const f = fixture(t);
-  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g' }, USER);
   const plain = prepareSnapshot(task, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS }).brief;
   const gate = prepareSnapshot(task, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS, knowledgeTask: { kind: 'gate', files: [], listing: '- 材料' } }).brief;
   for (const brief of [plain, gate]) {
@@ -172,78 +165,10 @@ test('the receipt example in every kind of brief parses as JSON', (t) => {
 });
 
 
-for(const executor of ['claude','codex'] as const) for(const source of [undefined,{kind:'folder' as const,path:'/srv/readonly-analysis',binding_key:'source-folder'},{kind:'repo' as const,url:'https://example.test/readonly-analysis.git',binding_key:'source-repo'}]) {
-  test(`read-only ${executor} ${source?.kind??'no-source'} brief allows final message or artifacts/ and states the actual code-check boundary`,t=>{
-    const f=fixture(t);
-    const task=f.ledger.createTask({projectId:f.projectId,title:'只读分析',goal:'只核对环境',roleId:'analyse'},USER);
-    const login={...LOGIN,executor,tiers:{decide:executor==='claude'?claudeTier('/tiers/decide.json'):codexTier('/tiers/decide.toml')}};
-    const snapshot=prepareSnapshot(task,login,{claude:claudeAdapter,codex:codexAdapter},{timeoutMs:RUN_LIMIT_MS,permission:'read',role:f.ledger.getRole('analyse')!,...(source?{source}:{})});
-    assert.equal(snapshot.access?.permission,'read');
-    assert.match(snapshot.brief,/交付报告可写在最后回复（`ref` 填 `最后一条消息`）或放入 `\.\.\/artifacts\/`/);
-    assert.match(snapshot.brief,/最后一条消息/);
-    assert.doesNotMatch(snapshot.brief,/如有提交、分支或 PR|一个发布包|按这个顺序做：|git fetch origin/);
-    if(source===undefined){
-      assert.match(snapshot.brief,/当前工作目录为空任务目录/);
-      assert.doesNotMatch(snapshot.brief,/请勿改动代码仓库|请勿改动工作目录/);
-    } else if(source.kind==='folder'){
-      assert.match(snapshot.brief,/`\/srv\/readonly-analysis`/);
-      assert.match(snapshot.brief,/请勿改动工作目录，结束后会记录目录状态/);
-      assert.doesNotMatch(snapshot.brief,/请勿改动代码仓库，结束后会核对代码基线/);
-    } else {
-      assert.match(snapshot.brief,/https:\/\/example\.test\/readonly-analysis\.git/);
-      assert.match(snapshot.brief,/请勿改动代码仓库，结束后会核对代码基线/);
-    }
-  });
-}
-
-
-test('a folder code review describes external directory changes as observations throughout its full brief',t=>{
-  const f=fixture(t),{run,task}=f.runningRun();
-  f.ledger.settleRun(run.id,0,DONE);
-  const registration=f.ledger.registerArtifacts(run.id,[]);
-  const review=f.ledger.createTask({projectId:f.projectId,title:'审代码',goal:'核对提交',roleId:'review',reviewOf:{taskId:task.id,runId:run.id,revision:task.revision,registration,reviewed:{source_kind:'folder',commit:'c0ffee',path:'/srv/shared-code'}}},USER);
-  const snapshot=prepareSnapshot(review,LOGIN,EXECUTORS,{timeoutMs:RUN_LIMIT_MS,permission:'read',source:{kind:'folder',path:'/srv/shared-code',binding_key:'folder-source'}});
-  assert.match(snapshot.brief,/c0ffee/);assert.match(snapshot.brief,/`\/srv\/shared-code`/);
-  assert.match(snapshot.brief,/请勿改动工作目录，结束后会记录目录状态/);
-  assert.doesNotMatch(snapshot.brief,/请勿改动代码仓库，结束后会核对代码基线|一个发布包/);
-});
-
-
-for(const executor of ['claude','codex'] as const) for(const sourceKind of ['none','folder','repo'] as const) {
-  test(`missing check record settles ${executor}/${sourceKind} without discarding receipt and recheck brief follows the current source`,t=>{
-    const f=fixture(t);
-    f.ledger.putRole({...f.ledger.getRole('analyse')!,default_tier:'execute'},USER);
-    if(sourceKind!=='none') f.ledger.setProjectSources(f.projectId,[sourceKind==='repo'
-      ? {kind:'repo',url:'https://example.test/recheck.git'}
-      : {kind:'folder',path:'/srv/recheck-folder',machine_uid:f.ledger.getMachine('h1')!.uid}],USER);
-    const task=f.ledger.createTask({projectId:f.projectId,title:'核对环境',goal:'只读检查',acceptance:'报告命令结果',roleId:'analyse'},USER);
-    f.ledger.queueTask(task.id,USER);
-    const login={id:`recheck-${executor}`,name:`recheck-${executor}`,executor,tiers:{execute:executor==='claude'?claudeTier('/tiers/check.json'):codexTier('/tiers/check.toml')}};
-    f.ledger.putAccount(login,USER,'fixture-credential-reference');
-    const pinned=f.ledger.taskSource(task.id)?.pinned;
-    const source=pinned?snapshotSourceOf(pinned):undefined;
-    const options={timeoutMs:RUN_LIMIT_MS,permission:'read' as const,role:f.ledger.getRole('analyse')!,...(source?{source}:{})};
-    const snapshot=prepareSnapshot(f.ledger.getTask(task.id),login,{claude:claudeAdapter,codex:codexAdapter},options);
-    const run=f.ledger.createRun(task.id,{login,machine:f.ledger.getMachine('h1')!,snapshot,expectedRevision:task.revision},USER);
-    f.ledger.markRunRunning(run.id);
-    f.ledger.settleRun(run.id,0,{status:'done',summary:'命令正常',artifacts:[{kind:'report',ref:'最后一条消息'}]});
-    assert.equal(f.ledger.getTask(task.id).state,'ready','missing codeCheck is advisory and never discards receipts');
-    const retry=prepareSnapshot(f.ledger.getTask(task.id),login,{claude:claudeAdapter,codex:codexAdapter},{...options,checkSite:'recheck'});
-    assert.match(retry.brief,/## 现场提示\n\n上一轮代码基线核对未通过，本轮为重新派发的新会话/);
-    assert.doesNotMatch(retry.brief,/核对发现代码目录被改了/);
-    if(sourceKind==='repo') assert.match(retry.brief,/请勿改动代码仓库，结束后会核对代码基线/);
-    else {
-      assert.doesNotMatch(retry.brief,/请勿改动代码仓库，结束后会核对代码基线/);
-      if(sourceKind==='none') assert.doesNotMatch(retry.brief,/请勿改动工作目录|请勿改动代码仓库/);
-      else assert.match(retry.brief,/请勿改动工作目录，结束后会记录目录状态/);
-    }
-  });
-}
-
 for(const checkSite of ['auth','lost','quota'] as const) {
   test(`a no-source ${checkSite} continuation preserves the event and unconfirmed inputs without prescribing Git work`,t=>{
     const f=fixture(t),task=f.newTask();
-    const brief=prepareSnapshot(task,LOGIN,EXECUTORS,{timeoutMs:RUN_LIMIT_MS,permission:'read',checkSite}).brief;
+    const brief=prepareSnapshot(task,LOGIN,EXECUTORS,{timeoutMs:RUN_LIMIT_MS,checkSite}).brief;
     assert.match(brief,/## 现场提示/);
     assert.match(brief,/unconfirmed_inputs/);
     assert.match(brief,/请先核对现场/);
@@ -254,7 +179,7 @@ for(const checkSite of ['auth','lost','quota'] as const) {
 
 test('roundTurn emits single-line brief/followup prompts and snapshotFiles writes followup.md on resumed inputs', (t) => {
   const f = fixture(t);
-  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g' }, USER);
 
   // Cold start: single-line prompt naming BOTH brief.md and artifacts dir
   const cold = prepareSnapshot(task, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS });
@@ -340,7 +265,7 @@ test('roundTurn emits single-line brief/followup prompts and snapshotFiles write
 
 test('prepareSnapshot deduplicates native-synced skills from brief.md and snapshot/skills while keeping audit revisions', (t) => {
   const f = fixture(t);
-  const task = f.ledger.createTask({ projectId: f.projectId, title: 'dedup', goal: 'g', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 'dedup', goal: 'g' }, USER);
   const syncedNamed = {
     id: 'dir-engineering-architect',
     revision: 101,

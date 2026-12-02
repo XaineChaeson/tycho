@@ -1,4 +1,3 @@
-import { legacyTierForRole } from '../shared/roles.ts';
 import { createHash } from 'node:crypto';
 import type { Login, LoginStore } from '../runner/snapshot.ts';
 import { formatTaskProjectFilesScope, inRange } from '../runner/snapshot.ts';
@@ -20,9 +19,8 @@ import type { Runner } from '../runner/runner.ts';
 import { loginStatusLine, machineEndLines, machineScopeText, machineSourceText, nodeReleaseText } from '../shared/labels.ts';
 import { loginName } from '../shared/logins.ts';
 import { TASK_STATES } from '../shared/task-semantics.ts';
-import { canonicalTier, isTierInput, LEGACY_TIER_IDS, resolveTier, showTier, TIERS, TIER_IDS, tierLabel } from '../shared/tiers.ts';
-import { deliverableLabel, OLD_NO_ROLE_TEXT, permissionLabel, TIER_SOURCE_TEXT } from '../shared/roles.ts';
-import { REVIEW_POLICIES, VERDICT_LABELS, type VerdictRecord } from '../shared/review.ts';
+import { isTierId, resolveTier, TIERS, TIER_IDS, tierLabel } from '../shared/tiers.ts';
+import { VERDICT_LABELS, type VerdictRecord } from '../shared/review.ts';
 import { parseReviewOf, taskCreationIntent } from './review.ts';
 import { JOIN_MATERIALS_ENV, HOST_URL_ENV } from '../shared/node-protocol.ts';
 import type { NodeReleaseHeld } from '../shared/node-protocol.ts';
@@ -43,7 +41,7 @@ import { isDirectorySkillId } from '../shared/skill-catalog.ts';
 import type { Machines } from './machines.ts';
 import type { Nodes } from './nodes.ts';
 import { candidateLogins } from './pick.ts';
-import type { Reported } from './readonly.ts';
+import type { Reported } from './executor-status.ts';
 import { KNOWLEDGE_KINDS } from '../shared/knowledge.ts';
 import { parseWikiCitation } from '../shared/wiki.ts';
 import { parseTaskPrefer } from '../shared/tasks.ts';
@@ -148,7 +146,7 @@ interface ToolOptions {
   // Optional self-configuration proposal engine & live dispatch policy reader so Router can
   // inspect load-balancing policy and propose (or safely auto-apply) project/global tuning.
   configProposals?: ConfigProposals;
-  dispatchPolicy?: (projectId: string, contract: 1 | 2) => {
+  dispatchPolicy?: (projectId: string) => {
     warn_percent: number;
     max_runs_per_machine: number;
     agent_auto_apply: boolean;
@@ -229,15 +227,8 @@ function parsed(text: string | null): unknown {
 // What a Task is and what it runs on: its role by id and name, the tier it runs on now, and
 // whether that is the role's default, an override, a review following its product, or an
 // escalation — with its reason where it has one.
-function roleFields(ledger: Pick<Ledger, 'getRole'>, { role_id, tier, tier_source, tier_reason }: TaskRow) {
-  const role = role_id === null ? undefined : ledger.getRole(role_id);
-  return {
-    role_id,
-    role: role_id === null ? OLD_NO_ROLE_TEXT : role?.name ?? `（已删除的职能 ${role_id}）`,
-    tier,
-    tier_source: tier_source === null ? null : TIER_SOURCE_TEXT[tier_source],
-    ...(tier_source === 'override' || tier_source === 'escalated' ? { tier_reason } : {}),
-  };
+function dispatchFields(task: TaskRow) {
+  return { tier: task.tier, independent_review: !!task.independent_review, review_focus: task.review_focus };
 }
 
 // What a review is bound to and what it concluded; for a reviewed Task, its reviews and
@@ -354,7 +345,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       login_id: nameOf(login_id),
       ...(machine_id === null ? {} : { machine_id }),
       prefer: preferView(task),
-      ...roleFields(ledger, task),
+      ...dispatchFields(task),
       ...sourceFields(task),
       resumable: ledger.isTaskResumable(task.id),
       revision,
@@ -432,11 +423,6 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
   const poolOf = (scope: Scope): string[] => ledger.loginPool({ project_id: scope.projectId }).ids;
   const projectPage = (scope: Scope): string => `控制台“项目”页里的项目 ${ledger.getProject(scope.projectId).name}（#/projects/${scope.projectId}/settings）`;
 
-  function requireRole(roleId: string) {
-    const role = ledger.getRole(roleId);
-    if (!role) throw new InputError(`职能不存在：${roleId}，可选：${ledger.listRoles().map(({ id }) => id).join('、')}`);
-    return role;
-  }
 
   function overrideOf(override: { tier: string; reason?: string } | null | undefined) {
     if (override === undefined || override === null) return override;
@@ -472,7 +458,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
 
   function candidateWarning(scope: Scope, tier: string, fixedMachine?: string | null): string | undefined {
     const allowed = poolOf(scope);
-    const matching = candidateLogins({ login_id: null, tier }, allowed, logins, undefined, ledger.loginOrder(tier, scope.projectId));
+    const matching = candidateLogins({ login_id: null, tier }, allowed, logins, ledger.loginOrder(tier, scope.projectId));
     if (fixedMachine) {
       if (matching.some((login) => login.machine === undefined || login.machine === fixedMachine)) return undefined;
       if (matching.length > 0) {
@@ -490,7 +476,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
   function placeWarning(scope: Scope, task: TaskRow): string | undefined {
     const source = ledger.sourceRefusal(task);
     if (source !== undefined) return source;
-    const tier = task.legacy_tier_hint ?? task.tier;
+    const tier = task.tier;
     if (tier === null) return undefined;
     const pinned = task.source_json === null ? null : (JSON.parse(task.source_json) as TaskSource);
     const folderUid = pinned?.pinned.kind === 'folder' ? pinned.pinned.machine_uid : undefined;
@@ -539,20 +525,10 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
 
   const TIER = {
     type: 'string' as const,
-    enum: [...TIER_IDS, ...LEGACY_TIER_IDS],
+    enum: [...TIER_IDS],
     description: TIERS.map((tier) => `${tier.id}（${tier.label}）`).join(' / '),
   };
-  const REVIEW_POLICY: Schema = { type: 'string', enum: [...REVIEW_POLICIES], nullable: true,
-    description: '可选：none、fast_diff 或 strict，null 继承职能默认。负责人可以维持或收紧审阅要求，放宽须由主人明确授权。' };
-  const TRIGGER_REVIEW_POLICY: Schema = { type: 'string', enum: ['strict'],
-    description: '可选：触发器产生的任务要求严格审阅。放宽由主人通过控制台设置。' };
-  const TIER_CONTRACT: Schema = { type: "integer", description: "2 返回 light/standard；省略沿用三档协议" };
-  const ROLE_ID = described('可选：职能 id（见 list_roles，默认 implement）');
   const SKILL_IDS: Schema = { type: 'array', items: STRING, description: '可选：点名本任务必须遵循的技能编号列表（已同步至目标机的技能只附轻量调用提示，不重复贴全文；空数组清空）' };
-  const TIER_OVERRIDE: Schema = {
-    ...object({ tier: TIER, reason: described('可选：覆盖原因') }, ['tier']),
-    description: '可选：覆盖职能默认档位',
-  };
 
   // The knowledge tools the knowledge MCP offers, held to this project for its Router: what it
   // reads is global or this project's, and what it proposes is for one of the two (§4).
@@ -615,19 +591,15 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       name: 'list_logins',
       description:
         '列出本项目可用的登录（托管账号 account 和机器自有登录 machine），含名称 id、执行器、支持档位与顺序、当前并发和额度状态。',
-      inputSchema: object({ tier_contract: TIER_CONTRACT }),
+      inputSchema: object({}),
       run: (args, _ctx, here) =>
         json(
           poolOf(here).flatMap((id) => { const login = logins.get(id); return login ? [login] : []; }).map((login: Login) => {
             const own = login.machine !== undefined;
             const status = own && login.machine !== undefined ? reported?.(login.machine, login.executor) ?? null : null;
             const learned = loginStatus(ledger, login);
-            // The tiers this login can take, by the one substitution rule (shared/tiers.ts):
-            // a login with no operate content takes an operate round on its execute content.
-            // Each one's position is that tier's own global order — an operate round is
-            // placed by the operate order whether its content is the login's own or not —
-            // and one that substitutes says which tier its content is.
-            const takes = (args.tier_contract === 2 ? TIER_IDS : LEGACY_TIER_IDS).flatMap((tier) => {
+            // A light round may use standard content while keeping its own queue position.
+            const takes = TIER_IDS.flatMap((tier) => {
               const held = resolveTier(tier, login);
               if (held === undefined) return [];
               const position = ledger.loginOrder(tier, here.projectId).indexOf(login.id);
@@ -653,15 +625,15 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'create_task',
-      description: '在当前项目为独立目标或不同授权创建任务并排队。只需 title 和 goal。默认 implement，在同一任务内查、改、自验；只读调研用 analyse，已授权运维用 verify，绑定独立审阅用 review 与 review_of。review_policy 继承职能默认，负责人可收紧，放宽须由主人明确授权。定向派发可传 machine_id 或 pool_id。',
+      description: '为独立目标创建任务并排队。选择机器或池、档位及技能。跨模型独立复核默认关闭，可设置审阅焦点，或用 review_of 显式复核就绪产物。',
       inputSchema: (here) => object(
         {
           title: STRING, goal: STRING, acceptance: STRING, scope: STRING, operation_key: described('可选：幂等操作编号'), parent_id: described('可选：本项目父任务 id'), login_id: loginId(here), machine_id: machineId(here),
           pool_id: described('可选：目标算力池 ID（从 list_pools 获取，按池调度而非绑死单台机器）'),
           target_labels: { type: 'array', items: STRING, description: '可选：要求池节点具备的能力标签列表（如 ["gpu", "linux"]）' },
           prefer_machine_id: described('可选：软亲和优先机器 ID（该节点在线且空闲时优先复用热缓存，否则无缝回退同池其他节点）'),
-          source: sourceId(here), role_id: ROLE_ID, tier_override: TIER_OVERRIDE, skill_ids: SKILL_IDS,
-          review_policy: REVIEW_POLICY, owner_accept_required: { type: "boolean" }, review_strength: { type: "string", enum: ["fast_diff", "strict"] }, tier_contract: TIER_CONTRACT,
+          source: sourceId(here), tier: TIER, skill_ids: SKILL_IDS,
+          independent_review: { type: 'boolean' }, review_focus: STRING, owner_accept_required: { type: 'boolean' },
           file_ids: { type: 'array', items: STRING, description: `可选：附带本项目文件（含文本、图片、PDF、数据集，最多 ${TASK_PROJECT_FILES_LIMIT} 个、总计 ${Math.floor(TASK_PROJECT_FILES_BYTES_LIMIT / (1024 * 1024))} MiB）写入快照 project-files/ 目录` },
           on_ready: { type: 'string', enum: ['notify_owner'], description: '可选：notify_owner 表示任务就绪时直接通知主人' },
           review_of: described('可选：审阅任务绑定的被审任务 id（本项目已结束过轮次的任务）'),
@@ -674,13 +646,10 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       },
       async run(args, ctx, here) {
         const operation = taskOperation(args, ctx);
-        const { title, goal, acceptance, scope, parent_id, machine_id, pool_id, target_labels, prefer_machine_id, source, role_id, tier_override, review_of, skill_ids, file_ids, on_ready } = args;
+        const { title, goal, acceptance, scope, parent_id, machine_id, pool_id, target_labels, prefer_machine_id, source, tier, review_of, skill_ids, file_ids, on_ready } = args;
         let { login_id } = args;
         if (login_id !== undefined) login_id = idOf(login_id);
         const intent = taskCreationIntent(args);
-        const override = overrideOf(tier_override);
-        const resolvedRoleId = typeof role_id === 'string' && role_id.trim() !== '' ? role_id.trim() : 'implement';
-        requireRole(resolvedRoleId);
         if (login_id !== undefined) requireAllowed(here, login_id);
         if (parent_id !== undefined) ownTask(here, parent_id);
         // Whose the reviewed Task is, before anything of it is taken over.
@@ -746,7 +715,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           const resolvedSourceId = source !== undefined ? source : (leadScope?.default_source_id ?? undefined);
           const created = ledger.createTask(
             {
-              projectId: here.projectId, title, goal, acceptance, scope: effectiveScope, loginId: login_id, roleId: resolvedRoleId, tierOverride: override, legacyTierRequest: args.tier_contract !== 2, reviewPolicy: intent.review_policy, ownerAcceptRequired: intent.owner_accept_required,
+              projectId: here.projectId, title, goal, acceptance, scope: effectiveScope, loginId: login_id, tier, independentReview: intent.independent_review, reviewFocus: intent.review_focus, ownerAcceptRequired: intent.owner_accept_required,
               ...(here.leadId ? { leadId: here.leadId } : {}),
               ...(parent_id === undefined ? {} : { parentId: parent_id }),
               ...(resolvedMachineId === undefined ? {} : { machineId: resolvedMachineId }),
@@ -756,7 +725,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
               ...(resolvedSourceId === undefined ? {} : { sourceId: resolvedSourceId }),
               ...(skill_ids === undefined ? {} : { skillIds: skill_ids }),
               ...(on_ready === 'notify_owner' ? { onReady: on_ready } : {}),
-              ...(review_of === undefined ? {} : { reviewOf: { taskId: review_of, ...registered, policy: args.review_strength } }),
+              ...(review_of === undefined ? {} : { reviewOf: { taskId: review_of, ...registered } }),
             },
             ctx,
           );
@@ -772,19 +741,19 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     {
       name: 'update_task',
       description:
-        '更新本项目任务的目标、范围、验收标准、目标机器、代码来源、登录、职能或档位覆盖；改内容字段递增修订，传 requeue=true 可将 ready 任务立即重新排队。任务有在跑轮次时不要改目标/范围/验收标准，请改用 continue_task。',
+        '更新本项目任务的目标、范围、验收标准、目标机器、代码来源、登录或算力档位；改内容字段递增修订，传 requeue=true 可将 ready 任务立即重新排队。任务有在跑轮次时不要改目标/范围/验收标准，请改用 continue_task。',
       inputSchema: (here) => object(
         {
-          review_policy: REVIEW_POLICY, owner_accept_required: { type: "boolean" }, expected_revision: { type: "integer" }, tier_contract: TIER_CONTRACT,
+          independent_review: { type: 'boolean' }, review_focus: STRING, owner_accept_required: { type: 'boolean' }, expected_revision: { type: 'integer' },
           task_id: STRING, goal: STRING, acceptance: STRING, scope: STRING, login_id: loginIdOrNone(here), machine_id: machineIdOrNone(here),
           pool_id: { type: 'string', nullable: true, description: '可选：目标算力池 ID（传 null 或空字符串清空）' },
           target_labels: { type: 'array', items: STRING, nullable: true, description: '可选：要求池节点具备的标签列表（传 null 或空数组清空）' },
           prefer_machine_id: { type: 'string', nullable: true, description: '可选：软亲和优先机器 ID（传 null 或空字符串清空）' },
-          source: sourceId(here), role_id: ROLE_ID, tier_override: { ...TIER_OVERRIDE, nullable: true }, skill_ids: SKILL_IDS, requeue: { type: 'boolean', description: '可选：true 时若任务在 ready 状态则立即重新排队' },
+          source: sourceId(here), tier: TIER, skill_ids: SKILL_IDS, requeue: { type: 'boolean' },
         },
         ['task_id'],
       ),
-      run({ task_id, goal, acceptance, scope, login_id, machine_id, pool_id, target_labels, prefer_machine_id, source, role_id, tier_override, skill_ids, requeue, review_policy, owner_accept_required, expected_revision, tier_contract }, ctx, here) {
+      run({ task_id, goal, acceptance, scope, login_id, machine_id, pool_id, target_labels, prefer_machine_id, source, tier, skill_ids, requeue, independent_review, review_focus, owner_accept_required, expected_revision }, ctx, here) {
         const clearingLogin = login_id === null || login_id === '';
         if (login_id !== undefined && !clearingLogin) login_id = idOf(login_id);
         const clearingMachine = machine_id === null || machine_id === '';
@@ -797,28 +766,25 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         ) {
           throw new InputError(`任务 ${task_id} 当前有运行中的轮次，不能直接修改目标/范围/验收标准（否则会令在跑轮次因修订过期而作废）；请改用 continue_task 发送后续指令`);
         }
-        const override = overrideOf(tier_override);
-        if (role_id !== undefined) requireRole(role_id);
         if (login_id && !clearingLogin) requireAllowed(here, login_id);
         const patch = Object.fromEntries(
           Object.entries({
             goal, acceptance, scope,
-            reviewPolicy: review_policy, ownerAcceptRequired: owner_accept_required, expectedRevision: expected_revision,
+            independentReview: independent_review, reviewFocus: review_focus, ownerAcceptRequired: owner_accept_required, expectedRevision: expected_revision,
             loginId: clearingLogin ? null : login_id,
             machineId: clearingMachine ? null : machine_id,
             poolId: clearingPool ? null : pool_id,
             targetLabels: target_labels,
             preferMachineId: clearingPrefer ? null : prefer_machine_id,
-            sourceId: source, roleId: role_id, tierOverride: override, skillIds: skill_ids, requeue,
+            sourceId: source, tier, skillIds: skill_ids, requeue,
           }).filter(
             ([, value]) => value !== undefined,
           ),
         );
         if (Object.keys(patch).length === 0) throw new InputError('没有要改的字段');
-        if (override !== undefined || role_id !== undefined) patch.legacyTierRequest = tier_contract !== 2;
         const { updated, warning } = ledger.transaction(() => {
           const next = ledger.updateTask(task_id, patch, ctx);
-          const warn = next.login_id !== null || clearingLogin || machine_id !== undefined || source !== undefined || role_id !== undefined || override !== undefined ? placeWarning(here, next) : undefined;
+          const warn = next.login_id !== null || clearingLogin || machine_id !== undefined || source !== undefined || tier !== undefined ? placeWarning(here, next) : undefined;
           return { updated: next, warning: warn };
         });
         const base = `任务已更新：${updated.id}，修订 ${updated.revision}，状态 ${updated.state}`;
@@ -838,18 +804,6 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           ? `Run ${run.id} 已停止并结算`
           : `Run ${run.id} 已记下停止要求，当前核实结果是 ${verdict}，结算后会收到内部事件`;
       },
-    },
-    {
-      name: 'list_roles',
-      description: '列出所有职能的 id、名称、默认档位、权限、交付物和是否默认独立审阅。',
-      inputSchema: object({ tier_contract: TIER_CONTRACT }),
-      run: ({ tier_contract }) => json(ledger.listRoles().map(({ id, name, description, default_tier, permission, deliverable, needs_review }) => ({
-        id, name, description,
-        default_tier: tier_contract === 2 ? canonicalTier(default_tier) ?? default_tier : `${tierLabel(legacyTierForRole(id, default_tier) ?? default_tier)}（${legacyTierForRole(id, default_tier) ?? default_tier}）`,
-        permission: permissionLabel(permission),
-        deliverable: deliverableLabel(deliverable),
-        needs_review,
-      }))),
     },
     {
       name: 'get_project',
@@ -1039,13 +993,12 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       name: 'list_tasks',
       description: `分页列出本项目任务；不传 states 时仅返回未结束任务（不含 done / abandoned），传 after 翻下一页。`,
       inputSchema: object({
-        tier_contract: TIER_CONTRACT,
         states: { type: 'array', items: { ...STRING, enum: [...TASK_STATES] } },
         lead_id: described('可选（仅总负责人有效）：按分管负责人 ID 过滤；传 "root" 只看总负责人直管任务'),
         limit: { type: 'integer', description: `每页条数（1–${LIST_TASKS_MAX}，默认 ${LIST_TASKS_LIMIT}）` },
         after: described('上一页返回的 next 任务 id'),
       }),
-      run({ states, lead_id, limit, after, tier_contract }, _ctx, here) {
+      run({ states, lead_id, limit, after }, _ctx, here) {
         const size = typeof limit === 'number' ? limit : LIST_TASKS_LIMIT;
         if (size < 1) throw new InputError('limit 至少是 1');
         const pageSize = Math.min(size, LIST_TASKS_MAX);
@@ -1073,8 +1026,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           ? (ledger.listRecentResumableTasks?.(here.projectId, 5, undefined, effectiveLeadFilter) ?? [])
           : [];
         const shown = {
-          tasks: page.map((task) => ({ ...taskLine(task), tier: tier_contract === 2 ? task.tier
-            : task.legacy_tier_hint ?? legacyTierForRole(task.role_id ?? "", task.tier ?? undefined) ?? null })),
+          tasks: page.map(task => taskLine(task)),
           ...(rows.length > page.length ? { next: page.at(-1)!.id } : {}),
           ...(recentResumable.length > 0 ? { recent_resumable: recentResumable } : {}),
         };
@@ -1085,8 +1037,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     {
       name: 'get_task',
       description: '查询本项目单个任务的完整账本详情：各轮 Run 及 report_files、补充输入、提问审批、反馈、交付文件（deliverables）与最近结算。',
-      inputSchema: object({ task_id: STRING, tier_contract: TIER_CONTRACT }, ['task_id']),
-      run({ task_id, tier_contract }, _ctx, here) {
+      inputSchema: object({ task_id: STRING }, ['task_id']),
+      run({ task_id }, _ctx, here) {
         const task = ownTask(here, task_id);
         const runs = ledger.listRuns(task_id);
         const { prefer_json: _preference, ...shownTask } = task;
@@ -1117,8 +1069,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
               })
           : undefined;
         return json({
-          task: { ...shownTask, login_id: nameOf(task.login_id), prefer: preferView(task), ...roleFields(ledger, task),
-            tier: tier_contract === 2 ? task.tier : task.legacy_tier_hint ?? legacyTierForRole(task.role_id ?? "", task.tier ?? undefined) ?? null,
+          task: { ...shownTask, login_id: nameOf(task.login_id), prefer: preferView(task), ...dispatchFields(task),
+            tier: task.tier,
             ...sourceFields(task), ...reviewFields(ledger, task) },
           runs: runs.map((run) => ({ ...runView(run, (id) => logins.get(id)?.name), report_files: reportFilesOf(run, ledger.runReport(run.id)), placed_by: ledger.placementOf(run.id) ?? null, login_id: run.login_id === null ? run.login_name : nameOf(run.login_id) })),
           owner_requests: ledger.taskOwnerRequests(task_id).map(requestView),
@@ -1462,7 +1414,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       inputSchema: object({
         name: STRING,
         instruction: described('触发时投递的固定指令，可用 {{task_id}} 等事件占位符'),
-        review_policy: TRIGGER_REVIEW_POLICY, owner_accept_required: { type: 'boolean' },
+        independent_review: { type: 'boolean' }, review_focus: STRING, owner_accept_required: { type: 'boolean' },
         source: { type: 'string', enum: [...TRIGGER_SOURCES], description: 'schedule（默认）或 event' },
         schedule: SCHEDULE,
         event: EVENT,
@@ -1471,10 +1423,10 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         push_final: PUSH_FINAL,
         lead_id: described('可选：将触发消息确定性直投指定分管负责人 ID'),
       }, ['name', 'instruction']),
-      run({ name, instruction, source, schedule, event, missed, expires_at, push_final, lead_id, review_policy, owner_accept_required }, ctx, here) {
+      run({ name, instruction, source, schedule, event, missed, expires_at, push_final, lead_id, independent_review, review_focus, owner_accept_required }, ctx, here) {
         const targetLeadId = here.leadId ?? (typeof lead_id === 'string' && lead_id.trim() !== '' ? lead_id.trim() : null);
         const made = ledger.createTrigger(here.projectId, {
-          name, instruction, source, ...(schedule === undefined ? {} : { schedule: scheduleOf(schedule) }), event, missed, expires_at, push_final, review_policy, owner_accept_required,
+          name, instruction, source, ...(schedule === undefined ? {} : { schedule: scheduleOf(schedule) }), event, missed, expires_at, push_final, independent_review, review_focus, owner_accept_required,
           ...(targetLeadId ? { lead_id: targetLeadId } : {}),
         }, ctx);
         return made.source === 'event'
@@ -1485,7 +1437,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     {
       name: 'update_trigger',
       description: '更新本项目触发器的名称、指令、定时/事件规则或截止时间（expires_at 传空串清除）。',
-      inputSchema: object({ trigger_id: STRING, name: STRING, instruction: STRING, review_policy: TRIGGER_REVIEW_POLICY, owner_accept_required: { type: 'boolean' }, schedule: SCHEDULE, event: EVENT, missed: MISSED, expires_at: EXPIRES, push_final: PUSH_FINAL }, ['trigger_id']),
+      inputSchema: object({ trigger_id: STRING, name: STRING, instruction: STRING, independent_review: { type: 'boolean' }, review_focus: STRING, owner_accept_required: { type: 'boolean' }, schedule: SCHEDULE, event: EVENT, missed: MISSED, expires_at: EXPIRES, push_final: PUSH_FINAL }, ['trigger_id']),
       run({ trigger_id, schedule, ...rest }, ctx, here) {
         ownTrigger(here, trigger_id);
         const changed = ledger.updateTrigger(trigger_id, { ...rest, ...(schedule === undefined ? {} : { schedule: scheduleOf(schedule) }) }, ctx);
@@ -1553,9 +1505,9 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'get_working_context',
-      description: '读这个项目现在适用的知识和技能：全局的和这个项目的（不限职能的在前，再是 role_id 这个职能的）。常驻知识给全文，按需知识和技能只给标题和什么时候用，用到时用 read_library 读正文；建任务时可以用 skill_ids 点名技能，执行者就照它做。每条带修订号（编号@修订号），引用时照写。',
-      inputSchema: object({ role_id: described('职能编号；不填只给不限职能的') }),
-      run: ({ role_id }, ctx, here) => libraryTool('get_working_context').run({ project_id: here.projectId, ...(role_id === undefined ? {} : { role_id }) }, caller(ctx, here)),
+      description: '读这个项目现在适用的知识和技能：全局的和这个项目的。常驻知识给全文，按需知识和技能只给标题和什么时候用，用到时用 read_library 读正文；建任务时可以用 skill_ids 点名技能，执行者就照它做。每条带修订号（编号@修订号），引用时照写。',
+      inputSchema: object({}),
+      run: (_, ctx, here) => libraryTool('get_working_context').run({ project_id: here.projectId }, caller(ctx, here)),
     },
     {
       name: 'search_library',
@@ -1563,7 +1515,6 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       inputSchema: object({
         query: described('要找的文字'),
         scope: { type: 'string', enum: ['global', 'project'], description: 'global 全局，project 这个项目' },
-        role_id: described('只看不限职能的和这个职能的'),
         kind: { type: 'string', enum: [...KNOWLEDGE_KINDS], description: 'knowledge 只查知识，skill 只查技能；不填两种都查' },
         include_retired: { type: 'boolean', description: '连已退役的一起查' },
         cursor: described('上一页给的 next_cursor'),
@@ -1941,13 +1892,13 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'get_dispatch_policy',
-      description: '查看当前全局与本项目的负载均衡与调度策略：各档位（decide/execute/operate）P1/P2/停用槽位、低余量切流阈值（quota.warnPercent，内部以已用占比 1-100 存储，如 85 表示剩 ≤ 15% 时切流）、单机最大并行会话数、各登录当前并行会话数上限与燃尽率压力、项目负责人绑定，以及允许 Agent 调优的配置白名单。',
-      inputSchema: object({ tier_contract: TIER_CONTRACT }),
+      description: '查看当前全局与本项目的负载均衡与调度策略：各档位（light/standard）P1/P2/停用槽位、低余量切流阈值（quota.warnPercent，内部以已用占比 1-100 存储，如 85 表示剩 ≤ 15% 时切流）、单机最大并行会话数、各登录当前并行会话数上限与燃尽率压力、项目负责人绑定，以及允许 Agent 调优的配置白名单。',
+      inputSchema: object({}),
       run(args: Args, _ctx: Ctx, here: Scope) {
-        const contract = args.tier_contract === 2 ? 2 : 1;
+
         const at = Date.now();
         const project = ledger.getProject(here.projectId);
-        const policy = dispatchPolicy?.(here.projectId, contract) ?? {
+        const policy = dispatchPolicy?.(here.projectId) ?? {
           warn_percent: 85,
           max_runs_per_machine: 0,
           agent_auto_apply: false,
@@ -1955,7 +1906,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           project_slots: ledger.projectDispatchSlots(here.projectId),
           project_router: {
             account: project.router_account,
-            tier: showTier(project.router_tier_v2 ?? project.router_tier, contract),
+            tier: project.router_tier,
           },
         };
         const states = ledger.loginStates();
@@ -1976,15 +1927,6 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         });
         return json({
           ...policy,
-          ...(contract === 2 ? {
-            global_slots: Object.fromEntries(TIER_IDS.flatMap(tier => {
-              const slots = ledger.taskDispatchPolicy(tier, null).slots;
-              return slots ? [[tier, slots]] : [];
-            })),
-            project_slots: ledger.projectDispatchSlots(here.projectId, 2),
-            compatibility: { global_slots: ledger.dispatchSlots(), project_slots: ledger.projectDispatchSlots(here.projectId) },
-          } : {}),
-          tier_contract: contract,
           tunable_settings: [...AGENT_TUNABLE_SETTINGS],
           logins: loginSummary,
           pending_proposals: configProposals?.list({ status: 'pending', projectId: here.projectId }).length ?? 0,
@@ -2003,7 +1945,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         },
         key: described('kind=global_setting 时填写白名单内的设置键名，如 quota.warnPercent、dispatch.maxRunsPerMachine'),
         value: described('kind=global_setting 时的目标值（以字符串传入，如 "85"、"2"、"true"、"09:00"）'),
-        tier: { type: 'string', enum: [...TIER_IDS, ...LEGACY_TIER_IDS], nullable: true, description: 'kind=global_dispatch_slots / project_dispatch_slots / project_router 时的档位' },
+        tier: { type: 'string', enum: [...TIER_IDS], nullable: true, description: 'kind=global_dispatch_slots / project_dispatch_slots / project_router 时的档位' },
         slots: {
           type: 'object',
           nullable: true,

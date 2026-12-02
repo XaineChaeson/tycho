@@ -38,8 +38,7 @@ import { noteNotStarted, prepareSource } from './source.ts';
 import { beginRound, endRound } from './source-head.ts';
 import { envHome } from './global-entry.ts';
 import { ADAPTERS } from '../adapters/all.ts';
-import { checkAgainst, dropOwn, folderChangeOf, readFolder, readOnlyRound, scratchOf, takeBaseline, writeCodeCheck } from './code-check.ts';
-import type { Baseline } from './code-check.ts';
+import { dropOwn, reviewRound, scratchOf } from './run-workspace.ts';
 import type { NodeCodeCheck } from '../shared/node-protocol.ts';
 import {
   boxOf, highestRound, markSuperseded, markerOf, publishRound, readExit, residueOf, stopRequested, Unreadable,
@@ -389,29 +388,13 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   let knowledgeMcp: ReturnType<typeof prepareKnowledgeMcpInjection> | undefined;
   let preparedCredential: Record<string, string | undefined> | undefined;
   try {
-  const readOnly = readOnlyRound(box);
-  if (typeof readOnly === 'string') return endUnstarted(box, note, readOnly);
-  const prepared = prepareSource(box, readOnly, githubEnv?.env);
+  const review = reviewRound(box);
+  const prepared = prepareSource(box, review, githubEnv?.env);
   if (typeof prepared === 'string') return endUnstarted(box, note, prepared);
-  if (readOnly) {
+  if (review) {
     githubEnv?.cleanup();
     githubEnv = undefined;
   }
-  let checked: { repo: string; base?: Baseline } | null = null;
-  if (readOnly && prepared.check !== null) {
-    try {
-      checked = { repo: prepared.check, base: takeBaseline(prepared.check, scratchOf(box)) };
-    } catch (error) {
-      checked = { repo: prepared.check };
-      note(`记不下这一轮代码的基线（仅作提示，不阻止开工）：${(error as Error).message}`);
-    }
-  }
-  // A read-only round whose code is a folder reads that folder now and again once it is over:
-  // information for the host, never a check (docs/design/code-sources.md §8.1, §8.2). The
-  // reading only reads — the folder is not tycho's, and nothing is written into it.
-  const folderBefore = readOnly && prepared.folder !== null ? readFolder(prepared.folder, scratchOf(box)) : null;
-  // Where this round delivers what it made: always created on both writable and read-only
-  // rounds so review/report artifacts can be written cleanly.
   try {
     mkdirSync(join(box.runDir, 'artifacts'), { recursive: true });
   } catch (error) {
@@ -452,7 +435,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
       }
     }
   }
-  const env = workerEnv(process.env, options, box.runId, preparedCredential, githubEnv?.env, readOnly);
+  const env = workerEnv(process.env, options, box.runId, preparedCredential, githubEnv?.env, review);
   const lookup = options.lookupEnv ?? inherited;
   // For machine-local dsh rounds, unify Desktop and Headless custom `llm-pi-ai` providers:
   // layer Desktop's `llm-pi-ai` block right before any `--patch` tier overlay so custom gateways
@@ -673,27 +656,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
       writeBoundedGitDiff(box, prepared.cwd, began?.head ?? null);
     }
   }
-  // A read-only round's code is checked once nothing of it runs any more, and the evidence is
-  // on disk before the exit code: a code with no evidence beside it is a check not made.
-  // A record that cannot be written leaves the round ended all the same: the exit code goes on
-  // without it, and the host reads that as a check it cannot vouch for, never as a lost round.
-  if (readOnly) {
-    const advisory: NodeCodeCheck = checked !== null
-      ? checkAgainst(checked.repo, checked.base, scratchOf(box))
-      : {
-          result: 'no-code' as const,
-          ...(folderBefore === null || prepared.folder === null
-            ? {}
-            : { folder_change: folderChangeOf(folderBefore, readFolder(prepared.folder, scratchOf(box))) }),
-        };
-    try {
-      writeCodeCheck(box, advisory);
-    } catch (error) {
-      note(`代码核对的记录没能写下：${(error as Error).message}`);
-    }
-    dropOwn(box);
-    note(`代码核对（仅提示）：${advisory.result}${advisory.result === 'changed' ? `：${advisory.changes.join('；')}` : advisory.result === 'unverifiable' ? `：${advisory.why}` : ''}`);
-  }
+  if (review) dropOwn(box);
   if(capture){
     if(left!=='none' || stopReason === 'turn_hang'){child.stdout?.destroy();child.stderr?.destroy();}
     await outputClosed;

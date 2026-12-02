@@ -1,7 +1,7 @@
 // Guards what unit tests cannot see: that the built console, served by the real service
 // under its content policy, loads at all; that the pages talk to the real interfaces in
 // the shapes they expect (sign in, send a message and get the Router's reply, read the
-// overview, open a task, list the roles, change a setting, read how a machine joins, note a
+// overview, open a task, visit dispatch settings, change a setting, read how a machine joins, note a
 // machine and set up the login signed in on it, add an account, make a project's
 // trigger); and that at a phone's width no page scrolls sideways; and a signed-in phone can
 // approve a new browser through the
@@ -83,7 +83,6 @@ const pagesOf = (at: Stage): [string, string, (page: Page) => Locator][] => [
   ['project-work', `#/projects/${at.project}/work`, (view) => view.getByRole('main').getByRole('button', { name: /发布新控制台/ })],
   ['project-triggers', `#/projects/${at.project}/triggers`, (view) => view.getByRole('region', { name: '试跑 的触发器' }).getByRole('button', { name: '新建触发器' })],
   ['project-settings', `#/projects/${at.project}/settings`, (view) => view.getByRole('article', { name: '项目 试跑' })],
-  ['roles', '#/roles', (view) => view.getByRole('heading', { name: '职能', level: 1 })],
   ['knowledge', '#/knowledge', (view) => view.getByRole('navigation', { name: '知识分区' }).getByRole('link', { name: /^待处理/ })],
   ['knowledge-access', '#/knowledge?view=access', (view) => view.getByRole('link', { name: '外部 MCP 接入' })],
   ['work', `#/work/${at.work}`, (view) => view.getByRole('heading', { name: '发布新控制台' })],
@@ -213,12 +212,15 @@ test("a message sent to a project's Router shows at once and gets its reply", as
   await projectsNav().getByRole('link', { name: /试跑/ }).click();
   await expect(page).toHaveURL(new RegExp(`#/projects/${stage.project}$`));
   const box = page.getByRole('textbox', { name: '给负责人发消息' });
-  await page.getByLabel('独立审阅策略').selectOption('fast_diff');
+  await page.getByRole('button', { name: '新建任务设置' }).click();
+  await page.getByLabel('跨模型独立复核').check();
+  await page.getByLabel('审阅焦点（选填）').fill('核对证据');
   await page.getByLabel('由主人验收').check();
+  await page.getByRole('dialog').getByRole('button', { name: '关闭' }).click();
   const sent = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === '/api/messages');
   await box.fill('冒烟：你好');
   await box.press('Enter');
-  expect((await sent).postDataJSON().task_intent).toEqual({ review_policy: 'fast_diff', owner_accept_required: true });
+  expect((await sent).postDataJSON().task_intent).toEqual({ independent_review: true, review_focus: '核对证据', owner_accept_required: true });
   const log = page.getByRole('log', { name: '对话' });
   await expect(log.getByText('冒烟：你好', { exact: true })).toBeVisible();
   await expect(log.getByText('回复：冒烟：你好')).toBeVisible();
@@ -258,7 +260,7 @@ test('the side column leads to every view', async () => {
   await page.setViewportSize(DESK);
   const places: [Locator, string, RegExp][] = [
     [views(), '工作', /#\/work$/], [projectsNav(), '项目', /#\/projects$/],
-    [setup(), '知识', /#\/knowledge$/], [setup(), '职能', /#\/roles$/], [setup(), '账号', /#\/accounts$/], [setup(), '机器', /#\/machines$/], [setup(), '设置', /#\/settings$/],
+    [setup(), '知识', /#\/knowledge$/], [setup(), '账号', /#\/accounts$/], [setup(), '机器', /#\/machines$/], [setup(), '设置', /#\/settings$/],
   ];
   for (const [nav, name, address] of places) {
     await nav.getByRole('link', { name, exact: true }).click();
@@ -273,18 +275,19 @@ test('the side column leads to every view', async () => {
   await expect(page.getByText('一切正常')).toBeVisible();
 });
 
-test('a tier’s dispatch order is moved on the accounts page, and it holds', async () => {
+test('the standard tier dispatch policy persists across reloads', async () => {
   await page.goto('#/accounts');
-  const decide = page.getByRole('list', { name: '执行档派发顺序' });
-  // Each row's second span is its name; the list is read only once the page has drawn it.
-  const names = () => decide.getByRole('listitem').locator('span:nth-of-type(2)').allTextContents();
-  await expect.poll(async () => (await names()).length).toBeGreaterThan(1);
-  const before = await names();
-  await decide.getByRole('listitem').filter({ hasText: before[0]! }).getByRole('button', { name: /往后挪$/ }).click();
-  const after = [before[1]!, before[0]!, ...before.slice(2)];
-  await expect.poll(names).toEqual(after);
+  const policyTab = page.getByRole('tab', { name: /派发策略/ });
+  await policyTab.click();
+  const row = page.getByRole('group', { name: /^标准档 .+ 优先级$/ }).first();
+  const target = row.getByRole('button', { name: /设为 P2$/ });
+  const previous = await row.getByRole('button', { pressed: true }).getAttribute('aria-label');
+  await target.click();
+  await expect(target).toHaveAttribute('aria-pressed', 'true');
   await page.reload();
-  await expect.poll(names).toEqual(after);
+  await policyTab.click();
+  await expect(target).toHaveAttribute('aria-pressed', 'true');
+  await row.getByRole('button', { name: previous!, exact: true }).click();
 });
 
 // project-sessions §1: every login and back, through the service; the chosen list waits.
@@ -313,12 +316,12 @@ test('a project controller and its tier can be saved and reset independently', a
   await expect(local).toHaveCount(1);
   await controller.selectOption(await local.getAttribute('value') ?? '');
   const tier = card.getByRole('combobox', { name: '项目总控档位' });
-  await tier.selectOption('execute');
+  await tier.selectOption('standard');
   await save(card).click();
   await expect(save(card)).toHaveCount(0);
   await page.reload();
   await expect(controller).not.toHaveValue('');
-  await expect(tier).toHaveValue('execute');
+  await expect(tier).toHaveValue('standard');
   await controller.selectOption('');
   await save(card).click();
   await expect(save(card)).toHaveCount(0);
@@ -357,10 +360,10 @@ test("a trigger made on a project's page is kept by the service and listed with 
   await expect(row).toContainText(/下一次：\d{4}-\d{2}-\d{2} 08:00/);
 });
 
-test('the roles page lists the four roles every service starts with', async () => {
+test('the old roles bookmark opens dispatch settings', async () => {
   await page.goto('/#/roles');
-  for (const name of ['实现', '审阅', '分析', '验证']) await expect(page.getByRole('region', { name: `职能 ${name}` })).toBeVisible();
-  await expect(page.getByRole('region', { name: /^职能 / })).toHaveCount(4);
+  await expect(page).toHaveURL(/#\/settings\/dispatch$/);
+  await expect(page.getByRole('link', { name: '职能' })).toHaveCount(0);
 });
 
 test('a work leads to its task, and the task page shows the brief, what the Worker did and its report', async () => {
@@ -547,11 +550,11 @@ test('an account is added on the accounts page with the API key that is the acco
   // An account is the login tycho keeps: it is made with one.
   await expect(account.getByRole('textbox', { name: '名字' })).toHaveCount(0);
   await account.getByLabel('API 密钥', { exact: true }).fill('smoke-first-credential');
-  // A new account offers all three tiers; leaving the operation tier blank uses the execution tier.
+  // A new account offers the standard and light compute tiers.
   const tiers = account.getByRole('group', { name: /^第 \d+ 个档位$/ });
-  await expect(tiers).toHaveCount(3);
-  await tiers.filter({ has: page.getByText('执行档', { exact: true }) }).getByLabel('模型').fill('<模型名>');
-  await tiers.filter({ has: page.getByText('决策档', { exact: true }) }).getByLabel('模型').fill('<模型名>');
+  await expect(tiers).toHaveCount(2);
+  await tiers.filter({ has: page.getByText('标准档', { exact: true }) }).getByLabel('模型').fill('<模型名>');
+  await tiers.filter({ has: page.getByText('轻量档', { exact: true }) }).getByLabel('模型').fill('<模型名>');
   await account.getByRole('button', { name: '保存' }).click();
   await expect(account).toHaveCount(0);
   const given = await addedSince(before);
@@ -582,7 +585,7 @@ test('a dsh account is a line and its key: picked, filled and saved in the same 
   await account.getByLabel('API 密钥', { exact: true }).fill('smoke-line-key-0001');
   // The tiers pick from the models this line serves, and do not ask which line.
   const tiers = account.getByRole('group', { name: /^第 \d+ 个档位$/ });
-  await tiers.filter({ has: page.getByText('执行档', { exact: true }) }).getByRole('combobox').first().selectOption('smoke-model');
+  await tiers.filter({ has: page.getByText('标准档', { exact: true }) }).getByRole('combobox').first().selectOption('smoke-model');
   await account.getByRole('button', { name: '保存' }).click();
   await expect(account).toHaveCount(0);
   // Named by the service: the card that was not there before.
@@ -629,7 +632,7 @@ test('a Claude account is signed in on Claude\'s own page from the one "添加�
   await window.getByRole('button', { name: '提交授权码' }).click();
   // The tiers are asked for once the login is in and its models were read, or given up on.
   const tiers = window.getByRole('group', { name: /^第 \d+ 个档位$/ });
-  await tiers.filter({ has: page.getByText('执行档', { exact: true }) }).getByLabel('模型').selectOption('<模型名>', { timeout: 60_000 });
+  await tiers.filter({ has: page.getByText('标准档', { exact: true }) }).getByLabel('模型').selectOption('<模型名>', { timeout: 60_000 });
   await window.getByRole('button', { name: '保存' }).click();
   await expect(window).toHaveCount(0);
   // Named by the service, after who the login said it was where it said.

@@ -2,9 +2,8 @@
 // handed in: whether a receipt carries its role's deliverable, which verdict it hands over,
 // which executors wrote a product, and whether a binding still speaks for the product a
 // Task holds now. The ledger asks these in the transactions that act on them.
-import { deliverableLabel, type DeliverableId } from '../shared/roles.ts';
 import type { NodeSourceHead } from '../shared/node-protocol.ts';
-import { effectiveReviewPolicy, isReviewPolicy, isVerdictId, reviewPolicyRank, type BoundFile, type ReviewOf, type ReviewPolicy, type TaskCreationIntent, type Verdict, type Violation } from '../shared/review.ts';
+import { isVerdictId, type BoundFile, type ReviewOf, type TaskCreationIntent, type Verdict, type Violation } from '../shared/review.ts';
 import { InputError } from './errors.ts';
 import { bindingKey, type Delivery, type ReviewedCommit, type SnapshotSource, type Source } from '../shared/sources.ts';
 
@@ -13,15 +12,13 @@ const filled = (value: unknown): value is string => typeof value === 'string' &&
 export function taskCreationIntent(value: unknown): TaskCreationIntent {
   if (value === undefined || value === null) return {};
   if (typeof value !== 'object' || Array.isArray(value)) throw new InputError('任务创建意图须为对象');
-  const { review_policy, owner_accept_required } = value as Record<string, unknown>;
-  if (review_policy !== undefined && review_policy !== null && !isReviewPolicy(review_policy)) {
-    throw new InputError('review_policy 只能为 none、fast_diff、strict 或 null');
-  }
-  if (owner_accept_required !== undefined && typeof owner_accept_required !== 'boolean') {
-    throw new InputError('owner_accept_required 必须为布尔值');
-  }
+  const { independent_review, review_focus, owner_accept_required } = value as Record<string, unknown>;
+  if (independent_review !== undefined && typeof independent_review !== 'boolean') throw new InputError('independent_review 必须为布尔值');
+  if (review_focus != null && typeof review_focus !== 'string') throw new InputError('review_focus 必须为文字');
+  if (owner_accept_required !== undefined && typeof owner_accept_required !== 'boolean') throw new InputError('owner_accept_required 必须为布尔值');
   return {
-    ...(review_policy === undefined ? {} : { review_policy }),
+    ...(independent_review === undefined ? {} : { independent_review }),
+    ...(review_focus === undefined ? {} : { review_focus: review_focus?.trim() || null }),
     ...(owner_accept_required === undefined ? {} : { owner_accept_required }),
   };
 }
@@ -64,16 +61,6 @@ export function verdictOf(receipt: unknown): Verdict | string {
     }
   }
   return { result: 'reject', summary, ...(violations.length > 0 ? { violations } : {}) };
-}
-
-// Only verdict deliverables are checked at settlement; commit/report deliverables are never
-// hard-rejected so a completed status:"done" run is never demoted to held for missing artifact tags.
-export function deliveryProblem(deliverable: DeliverableId, receipt: unknown): string | null {
-  if (deliverable === 'verdict') {
-    const verdict = verdictOf(receipt);
-    return typeof verdict === 'string' ? `${deliverableLabel(deliverable)}：${verdict}` : null;
-  }
-  return null;
 }
 
 export interface DeliveryDetail extends Delivery {
@@ -139,8 +126,6 @@ export function writersOf(rounds: readonly WrittenRound[]): string[] {
   const found = new Set<string>();
   for (const round of rounds) {
     if (neverRan(round)) continue;
-    const snapshot = JSON.parse(round.snapshot_json) as { role?: { permission?: unknown } };
-    if (snapshot.role?.permission === 'read') continue;
     const executor = executorOf(round.snapshot_json);
     if (executor !== undefined) found.add(executor);
   }
@@ -199,7 +184,6 @@ export interface Product {
   revision: number;
   files: BoundFile[] | null;
   needsReview: boolean;
-  review_policy?: ReviewPolicy;
   report?: ReviewOf['report'] | null;
   // The code this product is: the source that round itself ran on (its snapshot's `source`) and
   // the commit it handed over, as the round's own facts say it (roundCode). The round's own
@@ -241,7 +225,6 @@ export const codeSourceKey = (source: CodeSource | null | undefined): string => 
 export function productStale(binding: ReviewOf, product: Product): string | null {
   if (product.revision !== binding.revision) return `验收标准已改过（现在是修订 ${product.revision}，审的是修订 ${binding.revision}）`;
   if (product.runId !== binding.run_id) return '任务在审阅之后又跑过一轮，产物已经不是审的那一份';
-  if (reviewPolicyRank(binding.review_policy ?? 'strict') < reviewPolicyRank(effectiveReviewPolicy(product))) return '审阅级别低于当前产物要求';
   if (binding.report) {
     if (!product.report || JSON.stringify([binding.report.id, binding.report.sha256, binding.report.bytes, binding.report.complete]) !== JSON.stringify([product.report.id, product.report.sha256, product.report.bytes, product.report.complete])) return '正式报告和审阅时绑定的不是同一份完整正文';
   } else if (codeKey(product.reviewed) !== codeKey(binding.reviewed)

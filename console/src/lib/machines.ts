@@ -8,7 +8,6 @@ import { t } from '@shared/i18n.ts';
 import { loginFull, materialText } from '@shared/labels.ts';
 import { RETIRED_TIER_STANDING } from '@shared/logins.ts';
 import { executorAuthState } from '@shared/node-protocol.ts';
-import { CHECK_MISSING_TEXT, READ_ONLY_LAYERS } from '@shared/roles.ts';
 import { formatTime } from '@shared/time.ts';
 import type { EntryReport, EntryStatus, Invite, Machine, MachineExecutor, MachineExecutors, MachineLogin, MachineNode } from './types.ts';
 
@@ -110,22 +109,6 @@ export function executorLoginText({ reported, login }: MachineExecutorRow): stri
   if (authState === 'signed_in') return t('mach.exec.signedIn');
   if (authState === 'signed_out') return t('mach.exec.signedOut');
   return reported.error ? t('mach.exec.loginUnknownReason', { reason: reported.error }) : t('mach.exec.loginUnknown');
-}
-
-// Whether its read-only way started on this machine, as the machine found out itself: only
-// then does a read-only Task go here. An executor that offers none says so, rather than
-// nothing; one that was not asked says nothing, and the two are not the same.
-export function executorReadOnlyText({ reported }: MachineExecutorRow): string {
-  if (!reported) return t('mach.exec.notReported');
-  if (!reported.installed || reported.unusable) return NOT_ASKED;
-  if (reported.read_only_offered === false) return t('mach.exec.noReadOnly');
-  if (!reported.read_only) return t('mach.exec.notReported');
-  const layer = READ_ONLY_LAYERS[reported.read_only.layer] ?? reported.read_only.layer;
-  if (!reported.read_only.available) return t('mach.exec.readOnlyUnavailable', { reason: reported.read_only.error ?? t('mach.exec.noReason') });
-  // A client that does not check a read-only round's code afterwards takes none (§5).
-  return reported.read_only.checks_code
-    ? t('mach.exec.readOnlyAvailable', { layer })
-    : t('mach.exec.readOnlyUnavailable', { reason: CHECK_MISSING_TEXT });
 }
 
 // What the machine's own report is headed by: the moment it asked its executors, so a

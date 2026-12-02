@@ -11,12 +11,12 @@ import {
   codeCheckText,
   isDeliverableId,
   isPermissionId,
-  isReadOnlyLayer,
+  isRecordedLayer,
   type CodeCheck,
-  type RoleConfig,
-  type RunAccess,
+  type HistoricalRole,
+  type HistoricalAccess,
   type TierSource,
-} from '../shared/roles.ts';
+} from '../shared/historical-run.ts';
 import type {
   DiagnosticCoverage,
   DiagnosticFirstError,
@@ -31,7 +31,6 @@ import type {
   UnfinishedTool,
 } from '../shared/run-diagnostics.ts';
 import type { SnapshotSource } from '../shared/sources.ts';
-import { isTierInput } from '../shared/tiers.ts';
 import type { RunRow, TaskRow } from './ledger.ts';
 import type { traceRun } from './trace.ts';
 
@@ -172,12 +171,12 @@ function durationMsOf(startedAt: string | null, finishedAt: string | null): numb
   return Math.max(0, end - start);
 }
 
-function projectRole(value: unknown): RoleConfig | undefined {
+function projectRole(value: unknown): HistoricalRole | undefined {
   if (!isRecord(value)) return undefined;
   const id = nonEmptyString(value.id);
   const name = nonEmptyString(value.name);
   const description = typeof value.description === 'string' ? scrubSecrets(value.description) : '';
-  const defaultTier = typeof value.default_tier === 'string' && isTierInput(value.default_tier)
+  const defaultTier = typeof value.default_tier === 'string'
     ? value.default_tier
     : undefined;
   const permission = isPermissionId(value.permission) ? value.permission : undefined;
@@ -237,10 +236,10 @@ function projectSource(value: unknown): SnapshotSource | undefined {
   return undefined;
 }
 
-function projectAccess(value: unknown): RunAccess | undefined {
+function projectAccess(value: unknown): HistoricalAccess | undefined {
   if (!isRecord(value)) return undefined;
   if (value.permission === 'write') return { permission: 'write' };
-  if (value.permission === 'read' && isReadOnlyLayer(value.layer) && Array.isArray(value.args)) {
+  if (value.permission === 'read' && isRecordedLayer(value.layer) && Array.isArray(value.args)) {
     return {
       permission: 'read',
       layer: value.layer,
@@ -411,7 +410,7 @@ function projectSnapshot(
   if (role !== undefined) projection.role = role;
 
   if (typeof raw.tier === 'string') projection.tier = raw.tier;
-  if (typeof raw.tier_from === 'string' && isTierInput(raw.tier_from)) projection.tier_from = raw.tier_from;
+  if (typeof raw.tier_from === 'string') projection.tier_from = raw.tier_from;
   if (typeof raw.tier_source === 'string' && TIER_SOURCES.has(raw.tier_source as TierSource)) {
     projection.tier_source = raw.tier_source as TierSource;
   }

@@ -68,7 +68,7 @@ test('GET /api/accounts emits logical_accounts, PUT /api/dispatch/slots & PUT /a
   const plId = poolLoginId(pool.id, 'codex');
 
   // PUT /api/dispatch/slots must accept pool:* and executor:* without crashing in knownLogins.
-  const slotRes = await put('/api/dispatch/slots', { tier: 'decide', p1: [plId], p2: ['executor:gemini'], off: [] });
+  const slotRes = await put('/api/dispatch/slots', { tier: 'light', p1: [plId], p2: ['executor:gemini'], off: [] });
   assert.equal(slotRes.status, 200, 'PUT /api/dispatch/slots accepts pool:* login without 400');
 
   // PUT /api/logins/:id/max-runs must accept pool:* logins cleanly.

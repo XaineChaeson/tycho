@@ -103,7 +103,7 @@ export function workerAdapter(plan: WorkerPlan): Adapter {
   };
 }
 
-// What this machine's executors are, and what they answer, is the test's to decide: no test
+// What this machine's executors are, and what they answer, is the test's to light: no test
 // runs a real executor's own command (docs/design/nodes.md §1.2).
 export const STAND_IN_EXECUTORS = {
   questions: [{ executor: 'claude', command: 'stub-cli', version: ['--version'], login: ['login', 'status'] }],
@@ -241,7 +241,7 @@ export async function bench(
 
   const account: Account = {
     id: 't1', name: 't1', executor: 'claude',
-    tiers: { execute: content('{"model":"stub"}') },
+    tiers: { standard: content('{"model":"stub"}') },
   };
   // An account: its token, kept on the host, goes to the machine with each round.
   writeTokenFile(hostDataDir, 't1', 'token-t1');
@@ -249,7 +249,7 @@ export async function bench(
   const project = host.ledger.createProject({ name: '试跑', logins: ['t1'], machines: uidsOf(host.ledger, projectOptions.anyMachine ? [] : [approved.id]) }, USER);
   if (projectOptions.spawn) host.ledger.setProjectSpawnMachines(project, true, USER);
   const task = host.ledger.createTask(
-    { projectId: project, title: '节点跑一轮', goal: '跑通', acceptance: '回执', loginId: 't1', roleId: 'implement' },
+    { projectId: project, title: '节点跑一轮', goal: '跑通', acceptance: '回执', loginId: 't1' },
     USER,
   );
   if (!projectOptions.hold) host.ledger.queueTask(task.id, USER);

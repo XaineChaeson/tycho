@@ -62,7 +62,7 @@ const held = (p: LoginsApp) => {
 const executorOf = (p: LoginsApp, name: string) => within(p.target(name)!).getByTitle('执行器');
 
 test('清空仅有模型的结构化档位后不再提交该档', async () => {
-  const account = { ...GPU, executor: 'codex', tiers: { decide: { kind: 'content', text: 'model=example\n' } } };
+  const account = { ...GPU, executor: 'codex', tiers: { standard: { kind: 'content', text: 'model=example\n' } } };
   const p = await accountsApp(saved, () => accountsPage(account));
   await p.click('gpu', '修改');
   const row = within(p.form('gpu')!).getByRole('group', { name: '第 2 个档位' });
@@ -73,7 +73,7 @@ test('清空仅有模型的结构化档位后不再提交该档', async () => {
 });
 
 test('机器登录的空文本档位说明使用本机配置，未提供的档位说明不接活', async () => {
-  const login = own('b1', 'dsh', { tiers: { decide: { kind: 'content', text: '' } } });
+  const login = own('b1', 'dsh', { tiers: { standard: { kind: 'content', text: '' } } });
   const machine = { ...nodeMachine('b1', { connected: true }), logins: [login] };
   const p = await loginsApp({ hash: '#/accounts', title: '账号', readMachines: () => [machine], answer: saved });
   selectOwn('b1', 'dsh');
@@ -205,8 +205,8 @@ test('the accounts page lists each account as it is set, and nothing of the mach
   const p = await accountsApp();
   const gpu = p.target('gpu')!.textContent!;
   expect(executorOf(p, 'gpu')).toHaveTextContent('claude');
-  expect(within(p.target('gpu')!).getByTitle(GPU.tiers.decide.text)).toHaveTextContent('决策档');
-  expect(within(p.target('gpu')!).getByTitle(GPU.tiers.execute.text)).toHaveTextContent('执行档');
+  expect(within(p.target('gpu')!).getByTitle(GPU.tiers.standard.text)).toHaveTextContent('标准档');
+  expect(within(p.target('gpu')!).getByTitle(GPU.tiers.light.text)).toHaveTextContent('轻量档');
   expect(gpu).not.toMatch(/配置目录|登录目录/);
   expect(gpu).toMatch(/权限 acceptEdits/);
   expect(gpu).toMatch(/时限 90 分钟/);
@@ -218,7 +218,7 @@ test('the accounts page lists each account as it is set, and nothing of the mach
   selectAccount('cx');
   const cx = p.target('cx')!.textContent!;
   expect(executorOf(p, 'cx')).toHaveTextContent('claude');
-  expect(within(p.target('cx')!).getByTitle(CX.tiers.decide.text)).toHaveTextContent('决策档');
+  expect(within(p.target('cx')!).getByTitle(CX.tiers.standard.text)).toHaveTextContent('标准档');
   expect(cx).not.toMatch(/登录目录|时限|排队/);
   expect(cx).toMatch(/bypassPermissions/);
   expect(screen.getAllByRole('button', { name: '测试连接' }), '只有账号自己的连接测试').toHaveLength(1);
@@ -374,7 +374,7 @@ test('a time limit that cannot be read goes as typed, for the service to refuse 
   p.type('cx', '单轮最大执行时长', 'abc');
   await p.submit('cx');
   await within(p.form('cx')!).findByRole('alert');
-  expect(p.calls.at(-1)!.body).toEqual({ name: 'cx', executor: 'claude', tiers: { standard: CX.tiers.decide }, permission_mode: null, timeout_ms: 'abc', max_runs: null });
+  expect(p.calls.at(-1)!.body).toEqual({ name: 'cx', executor: 'claude', tiers: { standard: CX.tiers.standard }, permission_mode: null, timeout_ms: 'abc', max_runs: null });
   p.type('cx', '单轮最大执行时长', '0.5');
   await p.submit('cx');
   await waitFor(() => expect(p.calls).toHaveLength(2));
@@ -1203,8 +1203,8 @@ test('account quota section supports inline 刷新额度 calling POST /api/quota
 });
 
 test('groups multi-machine logins of the same executor into one unified logical account with batch sync', async () => {
-  const krLogin = own('kr', 'gemini', { id: 'ml-kr', account_label: 'same@gmail.com', tiers: { decide: { kind: 'content', text: '' } } });
-  const winLogin = own('DP-DM', 'gemini', { id: 'ml-win', account_label: 'same@gmail.com', tiers: { decide: { kind: 'content', text: '' } } });
+  const krLogin = own('kr', 'gemini', { id: 'ml-kr', account_label: 'same@gmail.com', tiers: { standard: { kind: 'content', text: '' } } });
+  const winLogin = own('DP-DM', 'gemini', { id: 'ml-win', account_label: 'same@gmail.com', tiers: { standard: { kind: 'content', text: '' } } });
   const krMachine = { ...nodeMachine('kr', { connected: true }), logins: [krLogin] };
   const winMachine = { ...nodeMachine('DP-DM', { connected: true }), logins: [winLogin] };
 
@@ -1246,8 +1246,8 @@ test('groups multi-machine logins of the same executor into one unified logical 
 });
 
 test('does not merge multi-machine Gemini (agy) logins when account identity is missing', async () => {
-  const m1Login = own('box-1', 'gemini', { id: 'ml-1', account_label: null, tiers: { decide: { kind: 'content', text: '' } } });
-  const m2Login = own('box-2', 'gemini', { id: 'ml-2', account_label: null, tiers: { decide: { kind: 'content', text: '' } } });
+  const m1Login = own('box-1', 'gemini', { id: 'ml-1', account_label: null, tiers: { standard: { kind: 'content', text: '' } } });
+  const m2Login = own('box-2', 'gemini', { id: 'ml-2', account_label: null, tiers: { standard: { kind: 'content', text: '' } } });
   const m1 = { ...nodeMachine('box-1', { connected: true }), logins: [m1Login] };
   const m2 = { ...nodeMachine('box-2', { connected: true }), logins: [m2Login] };
 

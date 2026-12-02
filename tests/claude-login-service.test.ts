@@ -44,7 +44,7 @@ async function service(t: TestContext, bridge?: ClaudeLoginOptions['bridge']) {
     await running.stop();
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
-  running.ledger.putAccount({ id: 'acct', name: 'acct', executor: 'claude', tiers: { execute: claudeTier('m') } }, USER, 'initial-ref');
+  running.ledger.putAccount({ id: 'acct', name: 'acct', executor: 'claude', tiers: { standard: claudeTier('m') } }, USER, 'initial-ref');
   running.accounts.setCredential('acct', 'old-token', USER);
   const cliStarted = (): boolean => existsSync(record) && readFileSync(record, 'utf8').includes('"event":"start"');
   return { dataDir, running, cliStarted };

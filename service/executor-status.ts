@@ -1,8 +1,5 @@
-// Whether a machine can take a round of one executor, by what that machine last reported of
-// itself. Only a missing installation blocks dispatch; minVersion, credentialCheck, and
-// checks_code probes are advisory and never block task dispatch.
+// Dispatch uses the machine’s reported executor installation and credential state.
 import type { CredentialCheck, ExecutorDeclarations, MinVersion } from '../adapters/types.ts';
-import { readOnlyMissingText } from '../shared/roles.ts';
 import type { NodeExecutorStatus, ReportedStatus } from '../shared/node-protocol.ts';
 
 export type Reported = (machineId: string, executor: string) => ReportedStatus | null;
@@ -12,14 +9,6 @@ export function unusableHere(status: NodeExecutorStatus | null, _min?: MinVersio
   if (status === null) return undefined;
   if (!status.installed) return '没装';
   return undefined;
-}
-
-// Read-only dispatch only checks that the executor is installed (never blocks on checks_code
-// or legacy read_only probe fields).
-export function readOnlyHere(status: NodeExecutorStatus | null, min?: MinVersion): { ok: true } | { ok: false; why: string; settled: boolean } {
-  const unusable = unusableHere(status, min);
-  if (unusable !== undefined) return { ok: false, why: unusable, settled: true };
-  return { ok: true };
 }
 
 type CredentialDeclarations = Pick<ExecutorDeclarations, 'minVersion' | 'credentialCheck'>;
@@ -47,7 +36,6 @@ export const ownLoginHere = (status: NodeExecutorStatus | null): boolean =>
   status !== null && unusableHere(status) === undefined && status.logged_in !== false;
 
 export interface RoundNeed {
-  readOnly: boolean;
   account?: boolean;
 }
 
@@ -57,12 +45,4 @@ export const fitsHere = (
   declarations?: CredentialDeclarations,
 ): boolean =>
   unusableHere(status, declarations?.minVersion) === undefined
-  && (!need.readOnly || readOnlyHere(status, declarations?.minVersion).ok)
   && (!need.account || accountHere(status, declarations).ok);
-
-export function readOnlyRefusal(
-  login: { name: string; executor: string },
-  executors: Readonly<Record<string, Pick<ExecutorDeclarations, 'readOnly'>>>,
-): string | undefined {
-  return executors[login.executor] !== undefined ? undefined : readOnlyMissingText(login.name, login.executor);
-}

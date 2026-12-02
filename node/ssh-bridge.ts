@@ -1,3 +1,4 @@
+import { reviewRound } from './run-workspace.ts';
 // Node-side deterministic SSH bridge backend (docs/design/node-pools.md §4.3).
 //
 // Runs on a jumpbox or developer workstation that can reach both the Tycho Host (outbound
@@ -195,15 +196,6 @@ function readLocalSnapshotJson<T>(box: RunBox, file: string): T | null {
   } catch {
     return null;
   }
-}
-
-// Whether this round is read-only, as the snapshot carries it (runner/snapshot.ts writes
-// `access.json` with the permission; the older spellings are what a snapshot written before it
-// may hold). A read-only round's code is a checkout of its own on the remote machine, fetched and
-// then checked, and none of the host's credential is handed to its Worker.
-function isReadOnlySnapshot(box: RunBox): boolean {
-  const access = readLocalSnapshotJson<{ permission?: unknown; mode?: unknown; read_only?: unknown }>(box, 'access.json');
-  return access?.permission === 'read' || access?.mode === 'read-only' || access?.read_only === true;
 }
 
 // The one-time helper a bridged round's git answers with on the remote machine: the same script a
@@ -662,7 +654,7 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
       }
 
       const source = readLocalSnapshotJson<SnapshotSource>(box, 'source.json');
-      const readOnly = isReadOnlySnapshot(box);
+      const readOnly = reviewRound(box);
       // The host's GitHub token, when it has one for this round, reaches the remote git through a
       // one-time helper written there and nothing else: the same keyless HTTPS transport a round
       // that fetches here uses (node/source.ts fetchTransportOf), with the machine's credential

@@ -41,7 +41,7 @@ function argvOf(remote: FakeRemote, runId: string): string[] {
 const materialPath = (file: string): string => `${MATERIALS_PLACEHOLDER}/${file}`;
 
 // The rounds here run on h1's own login of each executor: the tier is what is under test.
-const claudeContent = (text: string): Account => machineLogin('h1', 'claude', { tiers: { execute: content(text) } });
+const claudeContent = (text: string): Account => machineLogin('h1', 'claude', { tiers: { standard: content(text) } });
 
 test('a Claude account runs under the tier its own snapshot carries', options, async (t) => {
   const text = '{\n  "model": "<模型名>",\n  "effortLevel": "high"\n}';
@@ -58,7 +58,7 @@ test('a Claude account runs under the tier its own snapshot carries', options, a
 
 test('a dsh account gets the snapshot\'s own patch file', options, async (t) => {
   const text = '- id: agent-default-model\n  config:\n    model: <模型名>\n';
-  const account: Account = machineLogin('h1', 'dsh', { tiers: { execute: content(text) } });
+  const account: Account = machineLogin('h1', 'dsh', { tiers: { standard: content(text) } });
   const { remote, start, queued, launched, snapshotOf } = stage(t, { t1: account });
   const service = await start();
   const task = queued(service);
@@ -72,7 +72,7 @@ test('a dsh account gets the snapshot\'s own patch file', options, async (t) => 
 
 test('a Codex account gets its tier as -c arguments, one per line, and no profile', options, async (t) => {
   const text = 'model=<模型名>\nmodel_reasoning_effort=high';
-  const account: Account = machineLogin('h1', 'codex', { tiers: { execute: content(text) } });
+  const account: Account = machineLogin('h1', 'codex', { tiers: { standard: content(text) } });
   const { remote, start, queued, launched, snapshotOf } = stage(t, { t1: account });
   const service = await start();
   const task = queued(service);
@@ -120,7 +120,7 @@ test('a resumed round is handed the tier its own snapshot carries, by the same p
 
 test('the snapshot file carries the tier text as written without mutating exclusions, and only where the executor reads one', (t) => {
   const f = fixture(t, {}, false);
-  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g' }, USER);
   const text = '{\n  "model": "<模型名>",\n  "effortLevel": "high"\n}\n';
   const where = mkdtempSync(join(tmpdir(), 'tycho-tier-'));
   t.after(() => rmSync(where, { recursive: true, force: true }));
@@ -130,14 +130,14 @@ test('the snapshot file carries the tier text as written without mutating exclus
     writeSnapshot(prepareSnapshot(f.ledger.getTask(task.id), account, EXECUTORS, { timeoutMs: RUN_LIMIT_MS }), dir);
     return dir;
   };
-  const claude = write({ id: 't1', name: 't1', executor: 'claude', tiers: { execute: content(text) } }, 'claude');
+  const claude = write({ id: 't1', name: 't1', executor: 'claude', tiers: { standard: content(text) } }, 'claude');
   assert.deepEqual(JSON.parse(readFileSync(join(claude, 'tier.json'), 'utf8')), JSON.parse(text));
   assert.match(readFileSync(join(claude, 'brief.md'), 'utf8'), /^# t\n/, '简报还是照旧写在旁边');
   const patch = '- id: agent-default-model\n  config:\n    model: <模型名>\n';
-  const dsh = write({ id: 't1', name: 't1', executor: 'dsh', tiers: { execute: content(patch) } }, 'dsh');
+  const dsh = write({ id: 't1', name: 't1', executor: 'dsh', tiers: { standard: content(patch) } }, 'dsh');
   assert.equal(readFileSync(join(dsh, 'tier.patch.yml'), 'utf8'), patch, 'dsh 的一个字节不动');
-  const codex = write({ id: 't1', name: 't1', executor: 'codex', tiers: { execute: content('model=<模型名>\nmodel_reasoning_effort=high') } }, 'codex');
-  assert.deepEqual(readdirSync(codex).sort(), ['access.json', 'brief.md', 'context.json'], 'Codex 走命令行，档位不落文件');
+  const codex = write({ id: 't1', name: 't1', executor: 'codex', tiers: { standard: content('model=<模型名>\nmodel_reasoning_effort=high') } }, 'codex');
+  assert.deepEqual(readdirSync(codex).sort(), ['brief.md', 'context.json', 'task-kind.json'], 'Codex 走命令行，档位不落文件');
 });
 
 test('the tier an adapter is handed comes from the record, in the snapshot where the executor reads a file', () => {
@@ -151,19 +151,19 @@ test('content the executor would drop is refused at the door, and the ledger is 
   const f = fixture(t, {}, false);
   const accounts = createAccounts({ ledger: f.ledger, executors: EXECUTORS, credentialExecutors: ['claude'], dataDir: f.dir, log: () => {} });
   const refusals: { executor: string; tiers: Record<string, unknown>; why: RegExp }[] = [
-    { executor: 'claude', tiers: { execute: content('{"model":') }, why: /档位 execute：不是合法的 JSON/ },
-    { executor: 'claude', tiers: { execute: content('[1, 2]') }, why: /settings 对象/ },
-    { executor: 'claude', tiers: { execute: content('   ') }, why: /内容不能为空/ },
-    { executor: 'codex', tiers: { execute: content('model=x\nhigh') }, why: /第 2 行没有 =/ },
-    { executor: 'codex', tiers: { execute: content('=x') }, why: /第 1 行的键是空的/ },
-    { executor: 'codex', tiers: { execute: content('model=x\u0000y') }, why: /传不过去的字符/ },
+    { executor: 'claude', tiers: { standard: content('{"model":') }, why: /档位 standard：不是合法的 JSON/ },
+    { executor: 'claude', tiers: { standard: content('[1, 2]') }, why: /settings 对象/ },
+    { executor: 'claude', tiers: { standard: content('   ') }, why: /内容不能为空/ },
+    { executor: 'codex', tiers: { standard: content('model=x\nhigh') }, why: /第 2 行没有 =/ },
+    { executor: 'codex', tiers: { standard: content('=x') }, why: /第 1 行的键是空的/ },
+    { executor: 'codex', tiers: { standard: content('model=x\u0000y') }, why: /传不过去的字符/ },
     // dsh reads a patch list, and a mapping at the top level is not one.
-    { executor: 'dsh', tiers: { execute: content('id: agent-default-model\n') }, why: /YAML 列表/ },
-    { executor: 'dsh', tiers: { execute: content('# 只有注释\n') }, why: /内容不能为空/ },
+    { executor: 'dsh', tiers: { standard: content('id: agent-default-model\n') }, why: /YAML 列表/ },
+    { executor: 'dsh', tiers: { standard: content('# 只有注释\n') }, why: /内容不能为空/ },
     // The name of a file on the machine is not a tier, in whatever shape it comes.
-    { executor: 'claude', tiers: { execute: '/tiers/execute.json' }, why: /档位 execute 要写成 \{ "kind": "content"/ },
-    { executor: 'claude', tiers: { execute: { kind: 'ref', value: '/tiers/execute.json' } }, why: /档位 execute 要写成 \{ "kind": "content"/ },
-    { executor: 'claude', tiers: { execute: { kind: 'other', text: 'x' } }, why: /kind/ },
+    { executor: 'claude', tiers: { standard: '/tiers/execute.json' }, why: /档位 standard 要写成 \{ "kind": "content"/ },
+    { executor: 'claude', tiers: { standard: { kind: 'ref', value: '/tiers/execute.json' } }, why: /档位 standard 要写成 \{ "kind": "content"/ },
+    { executor: 'claude', tiers: { standard: { kind: 'other', text: 'x' } }, why: /kind/ },
   ];
   const before = f.dump();
   for (const { executor, tiers, why } of refusals) {
@@ -174,17 +174,17 @@ test('content the executor would drop is refused at the door, and the ledger is 
 
   // What is stored is what was written, byte for byte: the check is not a rewrite. The two
   // names are the only ones an account may hold.
-  const { account: { id } } = accounts.put({ name: 't1', executor: 'claude', tiers: { execute: content('{"model":"m","effortLevel":"high","permissions":{"defaultMode":"bypassPermissions"}}'), decide: content('{"model":"m"}') }, credential: 'token-t1' }, USER);
-  assert.deepEqual({ ...accounts.get(id)!.tiers }, { execute: content('{"model":"m","effortLevel":"high","permissions":{"defaultMode":"bypassPermissions"}}'), decide: content('{"model":"m"}') });
+  const { account: { id } } = accounts.put({ name: 't1', executor: 'claude', tiers: { standard: content('{"model":"m","effortLevel":"high","permissions":{"defaultMode":"bypassPermissions"}}'), light: content('{"model":"m"}') }, credential: 'token-t1' }, USER);
+  assert.deepEqual({ ...accounts.get(id)!.tiers }, { standard: content('{"model":"m","effortLevel":"high","permissions":{"defaultMode":"bypassPermissions"}}'), light: content('{"model":"m"}') });
   // Codex and dsh are machines' own logins: the same check, the same store.
   holdMachine(f.ledger, testMachine('h1'), USER);
   const logins = createLogins({ ledger: f.ledger, accounts, executors: EXECUTORS });
-  logins.putMachineLogin('h1', 'codex', { tiers: { execute: content('model=x\n\n') } }, USER);
-  assert.deepEqual(logins.get(f.ledger.getMachineLogin('h1', 'codex')!.id)!.tiers.execute, content('model=x\n\n'), '行尾的空行是文本文件的收尾，不是内容的一部分');
-  logins.putMachineLogin('h1', 'dsh', { tiers: { execute: content('- id: agent-default-model\n  config:\n    model: <模型名>\n') } }, USER);
-  assert.deepEqual(logins.get(f.ledger.getMachineLogin('h1', 'dsh')!.id)!.tiers.execute, content('- id: agent-default-model\n  config:\n    model: <模型名>\n'));
+  logins.putMachineLogin('h1', 'codex', { tiers: { standard: content('model=x\n\n') } }, USER);
+  assert.deepEqual(logins.get(f.ledger.getMachineLogin('h1', 'codex')!.id)!.tiers.standard, content('model=x\n\n'), '行尾的空行是文本文件的收尾，不是内容的一部分');
+  logins.putMachineLogin('h1', 'dsh', { tiers: { standard: content('- id: agent-default-model\n  config:\n    model: <模型名>\n') } }, USER);
+  assert.deepEqual(logins.get(f.ledger.getMachineLogin('h1', 'dsh')!.id)!.tiers.standard, content('- id: agent-default-model\n  config:\n    model: <模型名>\n'));
   // And a machine's own login refuses what an account refuses, by the same check.
-  assert.throws(() => logins.putMachineLogin('h1', 'claude', { tiers: { execute: content('{"model":') } }, USER), /不是合法的 JSON/);
+  assert.throws(() => logins.putMachineLogin('h1', 'claude', { tiers: { standard: content('{"model":') } }, USER), /不是合法的 JSON/);
   assert.equal(f.ledger.getMachineLogin('h1', 'claude'), undefined);
 });
 
@@ -192,12 +192,12 @@ test('content the executor would drop is refused at the door, and the ledger is 
 // a tier the executor would silently replace with the machine's own.
 test('a tier the executor would drop behind the console is not started on either', options, async (t) => {
   const cases: Account[] = [
-    machineLogin('h1', 'claude', { tiers: { execute: content('{"model":') } }),
-    machineLogin('h1', 'dsh', { tiers: { execute: content('id: x\n') } }),
+    machineLogin('h1', 'claude', { tiers: { standard: content('{"model":') } }),
+    machineLogin('h1', 'dsh', { tiers: { standard: content('id: x\n') } }),
   ];
   const said = [
-    /派发失败：机器 h1 上的 claude 账号 档位 execute 的内容用不了：不是合法的 JSON/,
-    /派发失败：机器 h1 上的 dsh 账号 档位 execute 的内容用不了：.*YAML 列表/,
+    /派发失败：机器 h1 上的 claude 账号 档位 standard 的内容用不了：不是合法的 JSON/,
+    /派发失败：机器 h1 上的 dsh 账号 档位 standard 的内容用不了：.*YAML 列表/,
   ];
   for (const [index, account] of cases.entries()) {
     const { remote, start, queued } = stage(t, { t1: account });
@@ -222,16 +222,16 @@ test("an account's tiers are content: the API refuses the name of a file on the 
   const json = async (response: Response): Promise<any> => response.json();
 
   // The account is made the way the login window makes one; its tiers are then the API's to edit.
-  service.accounts.put({ name: 'mix', executor: 'claude', credential: 'token-mix', tiers: { execute: claudeTier('x'), decide: { kind: 'content', text: '{"model":"m"}' } } }, USER);
+  service.accounts.put({ name: 'mix', executor: 'claude', credential: 'token-mix', tiers: { standard: claudeTier('x'), light: { kind: 'content', text: '{"model":"m"}' } } }, USER);
   const account = (await json(await client.get('/api/accounts'))).accounts[0];
-  const file = await put(`/api/accounts/${account.id}`, { executor: 'claude', tiers: { execute: '/tiers/execute.json' } });
+  const file = await put(`/api/accounts/${account.id}`, { executor: 'claude', tiers: { standard: '/tiers/execute.json' } });
   assert.equal(file.status, 400);
-  assert.match((await json(file)).error, /档位 execute 要写成 \{ "kind": "content"/);
+  assert.match((await json(file)).error, /档位 standard 要写成 \{ "kind": "content"/);
   assert.deepEqual(account.tiers, {
-    execute: claudeTier('x'),
-    decide: content('{"model":"m"}'),
+    standard: claudeTier('x'),
+    light: content('{"model":"m"}'),
   });
-  const refused = await put(`/api/accounts/${account.id}`, { executor: 'claude', tiers: { execute: { kind: 'content', text: 'nope' } } });
+  const refused = await put(`/api/accounts/${account.id}`, { executor: 'claude', tiers: { standard: { kind: 'content', text: 'nope' } } });
   assert.equal(refused.status, 400);
   assert.match((await json(refused)).error, /不是合法的 JSON/);
   // A name outside them is refused by the same entrance (docs/design/roles-and-tiers.md §2).
@@ -239,8 +239,8 @@ test("an account's tiers are content: the API refuses the name of a file on the 
   assert.equal(stale.status, 400);
   assert.match((await json(stale)).error, /档位只有轻量档（light）、标准档（standard）两个，不能有 escalation/);
   assert.deepEqual((await json(await client.get('/api/accounts'))).accounts[0].tiers, {
-    execute: claudeTier('x'),
-    decide: content('{"model":"m"}'),
+    standard: claudeTier('x'),
+    light: content('{"model":"m"}'),
   }, '被拒的保存不动已经存下的那一个');
 });
 
@@ -255,7 +255,7 @@ test('gemini tier uses tier.json in snapshot and strips effort from settings whi
   const f = fixture(t);
   // Machine's own login leaves modelProvider untouched (uses machine's OS Keyring login);
   // managed account injects modelProvider: "gemini" so agy uses GEMINI_API_KEY and never falls back to Keyring.
-  const ownLogin = { id: 'm1/gemini', name: 'm1/gemini', machine: 'm1', executor: 'gemini', tiers: { execute: tier } };
+  const ownLogin = { id: 'm1/gemini', name: 'm1/gemini', machine: 'm1', executor: 'gemini', tiers: { standard: tier } };
   const ownSnapshot = prepareSnapshot(f.newTask(), ownLogin, EXECUTORS, { timeoutMs: 60_000 });
   const ownFiles = snapshotFiles(ownSnapshot);
   assert.deepEqual(JSON.parse(ownFiles.find((each) => each.path === 'tier.json')!.text), {
@@ -276,7 +276,7 @@ test('gemini tier uses tier.json in snapshot and strips effort from settings whi
   // User-supplied modelProvider is allowed by checkTier and preserved in tier.json.
   assert.equal(geminiAdapter.checkTier!(content('{"modelProvider":"antigravity"}')), undefined);
   const customProviderTier = content(JSON.stringify({ model: 'gemini-4-carbon-high', effort: 'high', modelProvider: 'antigravity' }));
-  const customSnapshot = { ...prepareSnapshot(f.newTask(), { ...ownLogin, tiers: { execute: customProviderTier } }, EXECUTORS, { timeoutMs: 60_000 }), credential_ref: 'ref-gemini-2' };
+  const customSnapshot = { ...prepareSnapshot(f.newTask(), { ...ownLogin, tiers: { standard: customProviderTier } }, EXECUTORS, { timeoutMs: 60_000 }), credential_ref: 'ref-gemini-2' };
   assert.deepEqual(JSON.parse(snapshotFiles(customSnapshot).find((each) => each.path === 'tier.json')!.text), {
     model: 'gemini-4-carbon-high',
     modelProvider: 'antigravity',
