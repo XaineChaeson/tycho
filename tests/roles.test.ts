@@ -141,7 +141,7 @@ test('the role and an override go on the timeline with what they were; the owner
   const f = fixture(t);
   const task = f.ledger.createTask({ projectId: f.projectId, title: '任务', goal: '目标', roleId: 'implement', tierOverride: { tier: 'decide', reason: '根因要再确认' } }, USER);
   assert.deepEqual(changesOf(f, 'task.create')[0], { role_id: 'implement', tier_override: { tier: 'decide', reason: '根因要再确认' } });
-  f.ledger.updateTask(task.id, { roleId: 'analyse', tierOverride: { tier: 'execute', reason: '  ' } }, USER);
+  f.ledger.updateTask(task.id, { roleId: 'analyse', tierOverride: { tier: 'execute', reason: '  ' } }, { actor: 'console' });
   const [update] = changesOf(f, 'task.update');
   assert.deepEqual(update.role, { from: 'implement', to: 'analyse' });
   assert.deepEqual(update.tier_override, { from: { tier: 'decide', reason: '根因要再确认' }, to: { tier: 'execute', reason: null } });

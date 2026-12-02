@@ -7,6 +7,7 @@ import { createConfigProposals } from '../service/config-proposals.ts';
 import { openLedger } from '../service/ledger.ts';
 import { createSettings } from '../service/settings.ts';
 import { createTools } from '../service/tools.ts';
+import { showTier } from '../shared/tiers.ts';
 import { claudeTier, memoryLogins } from './helpers.ts';
 
 function setup(t: { after: (fn: () => void) => void }) {
@@ -60,7 +61,7 @@ function setup(t: { after: (fn: () => void) => void }) {
     machines: { list: () => [] },
     accept: { accept: async () => ({ adopted: false, artifacts: [] }), sweep: () => {} } as never,
     configProposals: proposals,
-    dispatchPolicy: (projectId) => {
+    dispatchPolicy: (projectId, contract) => {
       const p = ledger.getProject(projectId);
       return {
         warn_percent: settings.get('quota.warnPercent'),
@@ -68,7 +69,7 @@ function setup(t: { after: (fn: () => void) => void }) {
         agent_auto_apply: settings.get('config.agentAutoApply'),
         global_slots: ledger.dispatchSlots(),
         project_slots: ledger.projectDispatchSlots(projectId),
-        project_router: { account: p.router_account, tier: p.router_tier },
+        project_router: { account: p.router_account, tier: showTier(p.router_tier_v2 ?? p.router_tier, contract) },
       };
     },
   });
@@ -162,6 +163,15 @@ test('configProposals default approval lifecycle supports dedupe, approve, rejec
   const rejected = s.proposals.reject(p2.proposal.id, { actor: 'owner' }, '暂不需要');
   assert.equal(rejected.status, 'rejected');
   assert.equal(s.settings.get('dispatch.maxRunsPerMachine'), 0);
+});
+
+test('the dispatch policy callback receives the requested tier contract', async (t) => {
+  const { ledger, projectA, tools } = setup(t);
+  ledger.setProjectRouter(projectA, 'acc-codex', 'operate', { actor: 'console' });
+  ledger.setProjectRouter(projectA, 'acc-codex', 'standard', { actor: 'console' });
+  const response = await tools.call('get_dispatch_policy', { tier_contract: 2 }, { actor: 'router' }, { projectId: projectA });
+  assert.equal(response.isError, undefined);
+  assert.deepEqual(JSON.parse(response.content[0]!.text).project_router, { account: 'acc-codex', tier: 'standard' });
 });
 
 test('configProposals autopilot mode applies safe tuning immediately and supports 1-click revert across all 5 change kinds', async (t) => {

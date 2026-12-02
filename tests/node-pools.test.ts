@@ -32,6 +32,45 @@ import { DISPATCH_TUNED, fixture, NODES_TUNED, USER } from './helpers.ts';
 
 const hashOf = (text: string): string => createHash('sha256').update(text).digest('hex');
 
+test('pool endpoints expose the selected tier contract and reset only its saved branches', async (t) => {
+  const { f, get, post, send, browser } = await consoleApp(t);
+  const v2 = { ...browser, 'X-Tycho-Tier-Contract': '2' };
+  const endpoint = '/api/pools/tier-pool';
+  const standard = { kind: 'content', text: 'model="standard"\n' };
+  const light = { kind: 'content', text: 'model="light"\n' };
+  const execute = { kind: 'content', text: 'model="legacy"\n' };
+  type Pool = { tier_defaults: Record<string, Record<string, unknown>> };
+  const updated = async (response: Response) => (await response.json() as { pool: Pool }).pool.tier_defaults;
+  const made = await post('/api/pools', { id: 'tier-pool', name: 'Tier pool', tier_defaults: { codex: { standard } } }, v2);
+  assert.equal(made.status, 201);
+  assert.deepEqual(await updated(made), { codex: { light: standard, standard } });
+
+  const legacy = await send('PUT', endpoint, { tier_defaults: { codex: { execute } } });
+  assert.equal(legacy.status, 200);
+  assert.deepEqual(await updated(legacy), { codex: { execute } });
+  const edited = await send('PUT', endpoint, { tier_defaults: { codex: { light } } }, v2);
+  assert.equal(edited.status, 200);
+  assert.deepEqual(await updated(edited), { codex: { light, standard } });
+  for (const path of ['/api/pools', '/api/machines']) {
+    const current = await (await get(path, v2)).json() as { pools: Pool[] };
+    const old = await (await get(path)).json() as { pools: Pool[] };
+    assert.deepEqual(current.pools[0]!.tier_defaults, { codex: { light, standard } });
+    assert.deepEqual(old.pools[0]!.tier_defaults, { codex: { execute } });
+  }
+
+  const reset = await send('PUT', endpoint, { tier_defaults: null }, v2);
+  assert.equal(reset.status, 200);
+  assert.deepEqual(await updated(reset), { codex: { light: execute, standard: execute } });
+  assert.deepEqual(f.ledger.nodePools.getPool('tier-pool')!.tierDefaultsV2, {});
+  assert.deepEqual(f.ledger.nodePools.getPool('tier-pool')!.tierDefaults, { codex: { execute } });
+
+  assert.equal((await send('PUT', endpoint, { tier_defaults: { codex: { light, standard } } }, v2)).status, 200);
+  const resetLegacy = await send('PUT', endpoint, { tier_defaults: null });
+  assert.equal(resetLegacy.status, 200);
+  assert.deepEqual(await updated(resetLegacy), {});
+  assert.deepEqual(f.ledger.nodePools.getPool('tier-pool')!.tierDefaultsV2, { codex: { light, standard } });
+});
+
 test('pool CRUD supports unlimited max_nodes (null) and bounded ceilings, token rotate/revoke, and idempotent join', (t) => {
   const f = fixture(t);
   const initialMachineLogins = f.ledger.listMachineLogins().length;

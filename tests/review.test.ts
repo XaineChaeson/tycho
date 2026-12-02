@@ -158,7 +158,7 @@ test('the binding is generated from the reviewed round, and the Router only name
   assert.deepEqual(bindingOf(f, minimalRepo.id).reviewed, { source_kind: 'repo', commit: 'c0ffee' });
   // The role of a bound review cannot be changed away; changing an ordinary task to standalone review is allowed.
   assert.throws(() => f.ledger.updateTask(reviewId, { roleId: 'analyse' }, ROUTER), /审阅任务的职能不能改/);
-  assert.equal(f.ledger.updateTask(other.id, { roleId: 'review' }, ROUTER).role_id, 'review');
+  assert.equal(f.ledger.updateTask(other.id, { roleId: 'review' }, CONSOLE).role_id, 'review');
 });
 
 test('a review runs on the tier of the round it reviews, and its own override still wins', (t) => {
@@ -524,20 +524,19 @@ for (const point of ['afterSettleRunWrite', 'beforeCommit', 'afterCommit'] as co
   });
 }
 
-test('the review a product needs is its round\'s: the Router changing the Task to a role without review lets nothing through', (t) => {
+test('the review a product needs is its round\'s even after the owner switches to a role without review', (t) => {
   const f = fixture(t);
   const { taskId, runId } = implemented(f);
   registered(f, taskId);
-  f.ledger.updateTask(taskId, { roleId: 'verify' }, ROUTER);
+  f.ledger.updateTask(taskId, { roleId: 'verify' }, CONSOLE);
   assert.deepEqual([f.task(taskId).state, f.task(taskId).role_id], ['ready', 'verify']);
   assert.throws(() => f.ledger.acceptTask(taskId, '验证不用审', ROUTER), /要独立审阅/);
   assert.equal(f.ledger.releaseGate(runId, FILES[1]!), RELEASE_NEEDS_PASS_TEXT);
-  // The Router's role change cannot weaken the original policy on later rounds.
+  // Only the new round inherits the new role's review requirement.
   f.ledger.reworkTask(taskId, '再跑一遍', f.task(taskId).revision, USER);
-  const next = round(f, taskId, 't1', { status: 'done', summary: '跑了', artifacts: [{ kind: 'report', ref: 'r.md' }] });
-  assert.equal(f.task(taskId).effective_review_policy, 'strict');
-  assert.match(f.ledger.reviewGate(taskId)!, /要独立审阅/);
-  assert.equal(f.ledger.releaseGate(next, FILES[1]!), RELEASE_NEEDS_PASS_TEXT);
+  round(f, taskId, 't1', { status: 'done', summary: '跑了', artifacts: [{ kind: 'report', ref: 'r.md' }] });
+  assert.equal(f.task(taskId).effective_review_policy, 'none');
+  assert.equal(f.ledger.reviewGate(taskId), null);
 });
 
 test('a round whose start went out counts as a writer unless it was judged never to have started', (t) => {

@@ -20,7 +20,7 @@ import type { Runner } from '../runner/runner.ts';
 import { loginStatusLine, machineEndLines, machineScopeText, machineSourceText, nodeReleaseText } from '../shared/labels.ts';
 import { loginName } from '../shared/logins.ts';
 import { TASK_STATES } from '../shared/task-semantics.ts';
-import { canonicalTier, isTierInput, LEGACY_TIER_IDS, resolveTier, TIERS, TIER_IDS, tierLabel } from '../shared/tiers.ts';
+import { canonicalTier, isTierInput, LEGACY_TIER_IDS, resolveTier, showTier, TIERS, TIER_IDS, tierLabel } from '../shared/tiers.ts';
 import { deliverableLabel, OLD_NO_ROLE_TEXT, permissionLabel, TIER_SOURCE_TEXT } from '../shared/roles.ts';
 import { REVIEW_POLICIES, VERDICT_LABELS, type VerdictRecord } from '../shared/review.ts';
 import { parseReviewOf, taskCreationIntent } from './review.ts';
@@ -148,7 +148,7 @@ interface ToolOptions {
   // Optional self-configuration proposal engine & live dispatch policy reader so Router can
   // inspect load-balancing policy and propose (or safely auto-apply) project/global tuning.
   configProposals?: ConfigProposals;
-  dispatchPolicy?: (projectId: string) => {
+  dispatchPolicy?: (projectId: string, contract: 1 | 2) => {
     warn_percent: number;
     max_runs_per_machine: number;
     agent_auto_apply: boolean;
@@ -1946,15 +1946,16 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       run(args: Args, _ctx: Ctx, here: Scope) {
         const contract = args.tier_contract === 2 ? 2 : 1;
         const at = Date.now();
-        const policy = dispatchPolicy?.(here.projectId) ?? {
+        const project = ledger.getProject(here.projectId);
+        const policy = dispatchPolicy?.(here.projectId, contract) ?? {
           warn_percent: 85,
           max_runs_per_machine: 0,
           agent_auto_apply: false,
           global_slots: ledger.dispatchSlots(),
           project_slots: ledger.projectDispatchSlots(here.projectId),
           project_router: {
-            account: ledger.getProject(here.projectId).router_account,
-            tier: ledger.getProject(here.projectId).router_tier,
+            account: project.router_account,
+            tier: showTier(project.router_tier_v2 ?? project.router_tier, contract),
           },
         };
         const states = ledger.loginStates();

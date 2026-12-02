@@ -34,6 +34,11 @@ export const canonicalTier = (raw: unknown): TierId | undefined => parseTier(raw
 export const legacyTierProjection = (raw: TierInput): LegacyTierId =>
   isLegacyTierId(raw) ? raw : raw === 'light' ? 'operate' : 'execute';
 
+export function showTier(raw: string | null, contract: 1 | 2): string | null {
+  if (!isTierInput(raw)) return raw;
+  return contract === 2 ? canonicalTier(raw)! : legacyTierProjection(raw);
+}
+
 export interface TierDecl {
   id: TierId;
   label: string;

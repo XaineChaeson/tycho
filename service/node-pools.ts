@@ -94,15 +94,20 @@ function parseTierDefaults(raw: string | null): Record<string, Record<string, Ti
   return {};
 }
 
-function mergePoolDefaults(input: CreateNodePoolInput["tier_defaults"], row?: NodePoolRow): { legacy: string | null; canonical: string | null } {
+function mergePoolDefaults(input: CreateNodePoolInput["tier_defaults"], row?: NodePoolRow, contract: 1 | 2 = 1): { legacy: string | null; canonical: string | null } {
   const legacy = parseTierDefaults(row?.tier_defaults_json ?? null);
   const canonical = parseTierDefaults(row?.tier_defaults_v2_json ?? null);
   if (input !== undefined && input !== null && (!input || typeof input !== "object" || Array.isArray(input))) {
     throw new InputError("池默认档位须为对象或 null");
   }
-  // A null legacy request explicitly clears the three old branches.
+  // Null clears the branches of the caller's contract; the other dictionary is preserved.
   if (input === null) {
-    for (const tiers of Object.values(legacy)) for (const tier of Object.keys(tiers)) if (isLegacyTierId(tier)) delete tiers[tier];
+    const defaults = contract === 2 ? canonical : legacy;
+    const isBranch = contract === 2 ? isTierId : isLegacyTierId;
+    for (const [executor, tiers] of Object.entries(defaults)) {
+      for (const tier of Object.keys(tiers)) if (isBranch(tier)) delete tiers[tier];
+      if (Object.keys(tiers).length === 0) delete defaults[executor];
+    }
   }
   for (const [executor, tiers] of Object.entries(input ?? {})) {
     if (!/^[a-z][a-z0-9_-]*$/.test(executor) || executor === "constructor" || !tiers || typeof tiers !== "object" || Array.isArray(tiers)) {
@@ -284,7 +289,7 @@ export function createNodePools(
     });
   }
 
-  function updatePool(id: string, patch: UpdateNodePoolInput, ctx: Ctx): NodePoolRecord {
+  function updatePool(id: string, patch: UpdateNodePoolInput, ctx: Ctx, contract: 1 | 2 = 1): NodePoolRecord {
     return write(() => {
       const existing = loadRow(id);
       if (!existing) throw new InputError(`算力池不存在：${id}`);
@@ -303,7 +308,7 @@ export function createNodePools(
             return list.length > 0 ? JSON.stringify(list) : null;
           })()
         : existing.trust_local_executors_json;
-      const tiers = mergePoolDefaults(patch.tier_defaults, existing);
+      const tiers = mergePoolDefaults(patch.tier_defaults, existing, contract);
       const at = nowIso();
       db.run(
         `UPDATE node_pool

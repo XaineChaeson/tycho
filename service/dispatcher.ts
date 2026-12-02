@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { posix, win32 } from 'node:path';
 import type { Executors } from '../adapters/types.ts';
 import { noReviewerText, otherOutText, sameExecutorText, type SameExecutor } from '../shared/review.ts';
 import { bindingKey, snapshotSourceOf, sourceLabel, type SnapshotSource, type TaskSource } from '../shared/sources.ts';
@@ -145,15 +146,15 @@ function resumableSession(
   login: Login,
   machine: Machine,
   executors: Executors,
-  tier?: string,
-  permission: string = 'write',
-  source?: SnapshotSource,
-  allRuns: readonly RunRow[] = rounds,
-  credentialRef?: string | null,
-  tierContract?: 1 | 2,
+  task: TaskRow,
+  source: SnapshotSource | undefined,
+  allRuns: readonly RunRow[],
+  credentialRef: string | null,
+  report: ReturnType<Reported>,
 ): string | undefined {
   const last = rounds.at(-1);
   if (!last?.session_ref?.trim() || last.state !== 'ended' || !RESUMABLE_EXIT.includes(last.exit_kind ?? '')) return undefined;
+  if (last.login_id !== login.id || !runOnMachine(last, machine)) return undefined;
   const failedRefs = failedResumeRefsOf(allRuns);
   if (failedRefs.has(last.session_ref)) return undefined;
   let previous: Snapshot;
@@ -161,28 +162,42 @@ function resumableSession(
   if (!previous) return undefined;
   const { executor } = previous;
   if (executor !== login.executor) return undefined;
+  const adapter = executors[executor];
+  if (adapter?.resumable !== true) return undefined;
+  const permission = task.permission ?? 'write';
+  const from = previous.access?.permission ?? 'write';
+  if (from === 'write' && permission === 'read') return undefined;
   if (previous.source?.binding_key !== source?.binding_key || previous.source?.kind !== source?.kind) return undefined;
   if (source?.kind === 'folder' && (previous.source?.kind !== 'folder' || previous.source.path !== source.path)) return undefined;
   if (source?.kind === 'repo' && (previous.source?.kind !== 'repo' || previous.source.url !== source.url)) return undefined;
   if (source?.kind === 'repo' && permission === 'read') return undefined;
+  const tier = task.legacy_tier_hint ?? task.tier;
   const canonical = canonicalTier(tier);
   if (!canonical || canonicalTier(previous.tier) !== canonical) return undefined;
-  const value = resolveTier(tier, login, tierContract === 2 ? "current_legacy" : "task")?.value;
-  if (!value || (previous.tier_value?.text !== value.text && executors[executor]?.resumeWithTierChange !== true)) return undefined;
-  // And to the permission it ran with: a session that wrote is not continued read-only, nor
-  // the other way round, after the Task's role changed.
-  if ((previous.access?.permission ?? 'write') !== permission) return undefined;
+  const value = resolveTier(tier, login, task.tier_override_contract === 2 ? "current_legacy" : "task")?.value;
+  if (!value || (previous.tier_value?.text !== value.text && adapter.resumeWithTierChange !== true)) return undefined;
   // And to the line it ran on: a session continued on another endpoint would send the whole of
   // its history there.
-  const line = login.provider === undefined ? undefined : executors[login.executor]?.provider?.config(login.provider).text;
+  const line = login.provider === undefined ? undefined : adapter.provider?.config(login.provider).text;
   if (previous.line?.text !== line || previous.permission_mode !== login.permissionMode
     || (previous.credential_ref ?? null) !== (credentialRef ?? null)) return undefined;
   const previousRoute = effectiveRouteOfLogin({ tiers: { value: previous.tier_value } });
   const currentRoute = effectiveRouteOfLogin({ tiers: { value } });
   if (previousRoute !== currentRoute) return undefined;
-  if (executors[login.executor]?.resumable !== true || executors[executor ?? '']?.resumable !== true) return undefined;
-  // A session is kept on the machine it ran on: the same node identity, not only the name.
-  return last.login_id === login.id && runOnMachine(last, machine) ? last.session_ref : undefined;
+  if (from !== permission) {
+    if (from !== 'read' || permission !== 'write' || task.revision <= last.task_revision
+      || allRuns.some((run) => run.state !== 'ended')) return undefined;
+    // Only a pinned folder gives both access modes the exact same known cwd on this node.
+    // A read-only repository checkout is private to its round and an empty workdir has no
+    // absolute path in the Host's snapshot.
+    const os = machine.platform?.trim().split(/\s+/, 1)[0];
+    const version = report?.version?.trim();
+    if (source?.kind !== 'folder' || !source.binding_key || !os || !version) return undefined;
+    const cwd = source.path;
+    const absolute = os === 'win32' ? win32.isAbsolute(cwd) && win32.parse(cwd).root.length > 1 : posix.isAbsolute(cwd);
+    if (!absolute || adapter.resumeAcrossPermissions?.({ version, os, source: source.kind, cwd, from, to: permission }) !== true) return undefined;
+  }
+  return last.session_ref;
 }
 
 // §5.4: someone let this Task go on after a Run, and may have touched things since. Sending
@@ -265,9 +280,10 @@ export function createDispatcher(options: DispatcherOptions) {
     }
     const independent = task.review_of_json !== null || task.knowledge_json !== null;
     const tier = task.legacy_tier_hint ?? task.tier;
+    const executorReport = reportOf(machine, login.executor);
     const sessionRef = independent || slotOf(login, tierSlotsFor(task), undefined, tier) === 'off'
       ? undefined
-      : resumableSession(rounds, login, machine, executors, task.legacy_tier_hint ?? task.tier ?? undefined, permission, source, runs, ledger.accountCredentialRef(login.id), task.tier_override_contract);
+      : resumableSession(rounds, login, machine, executors, task, source, runs, ledger.accountCredentialRef(login.id), executorReport);
     const role = task.role_id === null ? undefined : ledger.getRole(task.role_id);
     const project = task.project_id === null ? null : ledger.getProject(task.project_id);
     const job = parseKnowledgeTask(task.knowledge_json);
@@ -376,7 +392,7 @@ export function createDispatcher(options: DispatcherOptions) {
       permission,
       // What the machine said of the executor: its version, which what a round is promised turns
       // on, and its own configuration there, which the snapshot records.
-      executorReport: reportOf(machine, login.executor),
+      executorReport,
       entryReport: options.reportedEntry?.(machine.id),
       knowledge: {
         entries: knowledge,
@@ -869,8 +885,7 @@ export function createDispatcher(options: DispatcherOptions) {
     if (!login) return undefined;
     const machine = machines.list().find((each) => runOnMachine(last, each));
     if (!machine) return undefined;
-    const permission = task.permission ?? 'write';
-    const ref = resumableSession(rounds, login, machine, executors, task.legacy_tier_hint ?? task.tier ?? undefined, permission, snapshotSourceFor(task, pinOf(task)), runs, ledger.accountCredentialRef(login.id), task.tier_override_contract);
+    const ref = resumableSession(rounds, login, machine, executors, task, snapshotSourceFor(task, pinOf(task)), runs, ledger.accountCredentialRef(login.id), reportOf(machine, login.executor));
     return ref ? { login, machine } : undefined;
   }
 

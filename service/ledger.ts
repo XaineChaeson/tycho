@@ -1439,6 +1439,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     whitelisted: (actor, channel) => (readSetting<Whitelist>('whitelist', {})[channel] ?? []).includes(actor),
     newTopic: (projectId, ctx) => messages.newTopic(projectId, ctx),
     answerApproval: (id, answers, actor, via, messageId) => api.answerApproval(id, answers, actor, via, messageId),
+    currentProduct: (taskId) => api.currentProduct(taskId),
   });
   // Gate and curation Tasks are made by the knowledge module, with the same checks as any
   // other, and queued at once (docs/design/knowledge-and-skills.md §3, §5.3). Bound late: the
@@ -4999,7 +5000,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (patch.roleId !== undefined && task.knowledge_json !== null) requireKnowledgeRole(patch.roleId);
         const override = patch.tierOverride === undefined ? undefined : overrideOf(patch.tierOverride);
         const policyInput = patch.reviewPolicy !== undefined || patch.ownerAcceptRequired !== undefined;
-        let nextPolicy = patch.reviewPolicy === undefined ? task.review_policy ?? null : patch.reviewPolicy;
+        const nextPolicy = patch.reviewPolicy === undefined ? task.review_policy ?? null : patch.reviewPolicy;
         const nextOwner = patch.ownerAcceptRequired === undefined ? task.owner_accept_required ?? 0 : Number(patch.ownerAcceptRequired);
         const changingPolicy = nextPolicy !== (task.review_policy ?? null) || nextOwner !== (task.owner_accept_required ?? 0);
         const roleId = patch.roleId ?? task.role_id;
@@ -5020,11 +5021,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         const effectiveNext = effectiveReviewPolicy({ review_policy: nextPolicy, needsReview: nextRole?.needs_review });
         const previousPolicy = task.effective_review_policy ?? "none";
-        if (ctx.actor !== "console" && patch.roleId !== undefined && !policyInput && reviewPolicyRank(effectiveNext) < reviewPolicyRank(previousPolicy)) {
-          nextPolicy = previousPolicy;
-        }
         if ((policyInput || patch.roleId !== undefined) && ctx.actor !== 'console'
-          && (reviewPolicyRank(effectiveReviewPolicy({ review_policy: nextPolicy, needsReview: nextRole?.needs_review })) < reviewPolicyRank(previousPolicy)
+          && (reviewPolicyRank(effectiveNext) < reviewPolicyRank(previousPolicy)
             || (task.owner_accept_required === 1 && nextOwner === 0))) {
           throw new InputError('只有主人能放宽已要求的审阅或人工验收');
         }
@@ -5071,12 +5069,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // the one being recorded for the next one.
         const sourceMoved = sourceJson !== task.source_json;
         const machineMoved = nextMachineId !== task.machine_id || nextPoolId !== (task.pool_id ?? null);
+        const permissionChanged = patch.roleId !== undefined && task.permission !== null && nextRole?.permission !== task.permission;
         if (sourceMoved) requireNoActiveRun(task, '改派代码来源');
         if (machineMoved) requireNoActiveRun(task, '改派目标机器或算力池');
+        if (permissionChanged) requireNoActiveRun(task, '变更执行权限');
         if (isBlank(next.title) || isBlank(next.goal)) throw new InputError('标题和目标不能为空');
         const revised =
           next.goal !== task.goal || next.scope !== task.scope || next.acceptance !== task.acceptance
-          || skillsJson !== task.skills_json || sourceMoved || changingPolicy;
+          || skillsJson !== task.skills_json || sourceMoved || changingPolicy || permissionChanged;
         // Settlement refusing the old receipt protects the ledger, but the Worker
         // would keep acting on the old brief; the stop has to come first.
         if (revised && (task.state === 'stopping' || activeRun(task))) {
@@ -5108,7 +5108,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           nextPreferMachineId,
           taskId,
         );
-        if (changingPolicy || nextPolicy !== (task.review_policy ?? null)) {
+        if (changingPolicy) {
           db.run('UPDATE task SET review_policy = ?, owner_accept_required = ? WHERE id = ?', nextPolicy, nextOwner, taskId);
         }
         if (override !== undefined || patch.roleId !== undefined) {
@@ -5124,7 +5124,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           requireNoActiveRun(task, '重新排队');
           moveTask(taskId, 'queued');
         } else if (revised && (task.state === 'waiting_person' || task.state === 'ready')) {
-          moveTask(taskId, 'held', { reason: '目标、范围、验收、点名的技能或代码来源已变更，请确认后继续', byHand: true });
+          moveTask(taskId, 'held', { reason: permissionChanged ? '执行权限已变更，请确认后继续' : '目标、范围、验收、点名的技能或代码来源已变更，请确认后继续', byHand: true });
         }
         // The role and the override are said with what they were: the timeline is where an
         // override and its reason are read back (docs/design/roles-and-tiers.md §3.3).
@@ -5142,7 +5142,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         writeChange(db, 'task.update', ctx, { taskId }, {
           fields: Object.keys(patch), revision,
-          ...(changingPolicy || nextPolicy !== (task.review_policy ?? null) ? { review_policy: { from: task.review_policy ?? null, to: nextPolicy }, owner_accept_required: { from: task.owner_accept_required ?? 0, to: nextOwner } } : {}),
+          ...(changingPolicy ? { review_policy: { from: task.review_policy ?? null, to: nextPolicy }, owner_accept_required: { from: task.owner_accept_required ?? 0, to: nextOwner } } : {}),
           ...(roleChanged ? { role: { from: task.role_id, to: patch.roleId } } : {}),
           ...(sourceMoved ? { source: { from: task.source_json === null ? null : JSON.parse(task.source_json), to: source } } : {}),
           ...(machineMoved ? { machine_id: { from: task.machine_id, to: nextMachineId } } : {}),

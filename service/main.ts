@@ -112,7 +112,7 @@ import type { NodeExecutorReport, ReportedStatus } from '../shared/node-protocol
 import { readRunReport } from './reports.ts';
 import { createTools } from './tools.ts';
 import { turnFirsts } from './messages.ts';
-import { isTierInput, resolveTier, tierOnlyText } from '../shared/tiers.ts';
+import { isTierInput, resolveTier, showTier, tierOnlyText } from '../shared/tiers.ts';
 import { foldedRouterText } from '../shared/logins.ts';
 
 const SERVICE: Ctx = { actor: 'service' };
@@ -889,7 +889,7 @@ export async function startService(options: ServiceOptions) {
     const tools = createTools({
       ledger, dataDir, github, runner, logins, machines, accept, nodes, reported, release: launchRelease,
       configProposals,
-      dispatchPolicy: (projectId) => {
+      dispatchPolicy: (projectId, contract) => {
         const project = ledger.getProject(projectId);
         return {
           warn_percent: settings.get('quota.warnPercent'),
@@ -897,7 +897,7 @@ export async function startService(options: ServiceOptions) {
           agent_auto_apply: settings.get('config.agentAutoApply'),
           global_slots: ledger.dispatchSlots(),
           project_slots: ledger.projectDispatchSlots(projectId),
-          project_router: { account: project.router_account, tier: project.router_tier },
+          project_router: { account: project.router_account, tier: showTier(project.router_tier_v2 ?? project.router_tier, contract) },
         };
       },
       readReport: (run, ref, range) => readRunReport({ run, ref, dataDir, held: ledger.artifactsOfRun(run.id), readNode: runner.readReportFile, finalMessage: ledger.runReport(run.id), recoverFinal: runner.recoverRunReport, ...range }),

@@ -145,7 +145,7 @@ test('the Router overrides a Task\'s tier only with one of the names, and the sc
   const warnRole = await call('create_task', { ...args, role_id: 'analyse' });
   assert.equal(warnRole.isError, false, warnRole.text);
   assert.match(warnRole.text, /注意：账号 t1 没有档位 decide/);
-  const made = await call('create_task', args);
+  const made = await call('create_task', { ...args, review_policy: 'strict' });
   assert.equal(made.isError, false, made.text);
   const taskId = made.text.split('：')[1]!;
   assert.match((await call('update_task', { task_id: taskId, tier_override: override('cheap') })).text, /arguments\.tier_override\.tier 只能是 light、standard、operate、execute、decide/);

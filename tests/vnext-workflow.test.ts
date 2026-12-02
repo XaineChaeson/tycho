@@ -9,7 +9,7 @@ import { Db, SCHEMA_VERSION, TASK_SELECT, verifySnapshot } from '../service/db.t
 import { productStale, type Product } from '../service/review.ts';
 import { canonicalTier, resolveTier, TIER_IDS } from '../shared/tiers.ts';
 import type { ReviewOf } from '../shared/review.ts';
-import { consoleApp } from './console-helpers.ts';
+import { consoleApp, TOOL_TOKEN } from './console-helpers.ts';
 import { fixture, USER } from './helpers.ts';
 
 const AT = '2026-10-01T00:00:00.000Z';
@@ -145,6 +145,62 @@ test('task policy mutation requires a revision and the owner may weaken explicit
   assert.equal((await send('PUT', path, { review_policy: null, expected_revision: 2 })).status, 200);
   assert.equal(f.ledger.getTask(task.id).effective_review_policy, 'strict');
 });
+
+test('a role change cannot silently replace the inherited review policy', (t) => {
+  const f = fixture(t);
+  const task = f.newTask();
+  const before = f.ledger.listChanges({ taskId: task.id });
+  for (const patch of [{ roleId: 'analyse' }, { roleId: 'verify', expectedRevision: task.revision }]) {
+    assert.throws(() => f.ledger.updateTask(task.id, patch, { actor: 'router' }), /只有主人/);
+    const current = f.ledger.getTask(task.id);
+    assert.deepEqual([current.revision, current.role_id, current.review_policy, current.effective_review_policy],
+      [task.revision, 'implement', null, 'strict']);
+    assert.deepEqual(f.ledger.listChanges({ taskId: task.id }), before);
+  }
+  const changed = f.ledger.updateTask(task.id, { roleId: 'analyse' }, { actor: 'console' });
+  assert.deepEqual([changed.role_id, changed.review_policy, changed.effective_review_policy], ['analyse', null, 'none']);
+});
+
+test('task summaries and their HTTP projections share the ledger tier including legacy hints', async (t) => {
+  const { f, get, post, browser } = await consoleApp(t);
+  const message = await (await post('/api/messages', { project_id: f.projectId, text: '安排验证和交付' })).json() as { id: string };
+  const ctx = { actor: 'router', messageId: message.id };
+  const pinned = f.ledger.createTask({ projectId: f.projectId, title: '旧标准档', goal: '源代码交付', tierOverride: { tier: 'decide' } }, ctx);
+  const inherited = f.ledger.createTask({ projectId: f.projectId, title: '旧操作档', goal: '运行检查', roleId: 'analyse' }, ctx);
+  // A v58 migration can freeze a hint that differs from today's default for the role.
+  f.force('UPDATE task SET legacy_tier_hint = ? WHERE id = ?', 'operate', inherited.id);
+  const expected = new Map([[pinned.id, 'standard'], [inherited.id, 'light']]);
+  for (const [id, tier] of expected) {
+    assert.equal(f.ledger.getTask(id).tier, tier);
+    assert.equal(f.ledger.listTaskSummaries({ ids: [id] })[0]!.tier, f.ledger.getTask(id).tier);
+  }
+  for (const path of ['/api/tasks', '/api/tasks?top=1', `/api/messages/${message.id}/changes`]) {
+    const response = await get(path, { ...browser, 'X-Tycho-Tier-Contract': '2' });
+    assert.equal(response.status, 200);
+    const { tasks } = await response.json() as { tasks: { id: string; tier: string }[] };
+    assert.deepEqual(new Map(tasks.map(({ id, tier }) => [id, tier])), expected);
+  }
+  const { tasks } = await (await get('/api/tasks')).json() as { tasks: { id: string; tier: string }[] };
+  assert.deepEqual(new Map(tasks.map(({ id, tier }) => [id, tier])), new Map([[pinned.id, 'decide'], [inherited.id, 'operate']]));
+});
+
+test('the dispatch policy tool projects the canonical Router tier ahead of retained legacy configuration', async (t) => {
+  const { f, post, state } = await consoleApp(t);
+  f.ledger.setProjectRouter(f.projectId, 't1', 'operate', USER);
+  f.ledger.setProjectRouter(f.projectId, 't1', 'standard', USER);
+  assert.equal(f.ledger.getProject(f.projectId).router_tier, 'operate');
+  state.current = f.ledger.receiveMessage({
+    channel: 'console', externalId: 'dispatch-policy', actor: 'console', text: '查看派发配置', projectId: f.projectId,
+  }).id;
+  for (const [contract, tier] of [[1, 'execute'], [2, 'standard']] as const) {
+    const result = await post('/tools/call', { name: 'get_dispatch_policy', arguments: { tier_contract: contract } },
+      { Authorization: `Bearer ${TOOL_TOKEN}` });
+    assert.equal(result.status, 200);
+    const { content } = await result.json() as { content: { text: string }[] };
+    assert.deepEqual(JSON.parse(content[0]!.text).project_router, { account: 't1', tier });
+  }
+});
+
 
 test('v2 account edits and v1 projected round trips preserve the other physical tier branches', async (t) => {
   const { f, get, send } = await consoleApp(t);

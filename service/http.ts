@@ -48,7 +48,7 @@ import type { WaitingLogin } from './dispatcher.ts';
 import type { Logins } from './logins.ts';
 import type { LoginSettingsInput } from './accounts.ts';
 import { accountNameProblem, loginName, organizationIdOf, takesTypedLogin, typedLoginRefusal, type AccountLoginOffer } from '../shared/logins.ts';
-import { canonicalTier, isTierId, isTierInput, legacyTierProjection, LEGACY_TIER_IDS, resolveTier, TIER_IDS, tierDictionaryView, type TierId, type TierInput } from '../shared/tiers.ts';
+import { canonicalTier, isTierId, isTierInput, legacyTierProjection, resolveTier, showTier, LEGACY_TIER_IDS, TIER_IDS, tierDictionaryView, type TierId, type TierInput } from '../shared/tiers.ts';
 import { effectiveRouteOfLogin, equivalentSlotKeys, normalizeDispatchSlotsConfig, normalizeTierSlots, slotForLogin, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
 import { dispatchOrderKey } from './settings.ts';
 import { ROUTER_RECEIPT, type RouterCallTrace } from '../shared/trajectory.ts';
@@ -322,11 +322,6 @@ function requireConfigVersion(version: unknown, current: string | undefined): vo
   if (version === undefined) return;
   if (typeof version !== "string" || version.length !== 64) throw new InputError("配置版本格式无效");
   if (version !== current) throw new HttpError(409, "配置已变更，请重新读取后再保存");
-}
-
-function showTier(raw: string | null, contract: 1 | 2): string | null {
-  if (!isTierInput(raw)) return raw;
-  return contract === 2 ? canonicalTier(raw)! : legacyTierProjection(raw);
 }
 
 class HttpError extends Error {
@@ -4381,11 +4376,18 @@ export function createHttp(options: HttpOptions) {
 
   const buildPoolView = (
     pool: ReturnType<NonNullable<Ledger['nodePools']>['listPools']>[number],
+    contract: 1 | 2,
     allMachines: readonly MachineRecord[] = options.machines.list(),
   ) => {
     const members = allMachines.filter((m) => m.poolId === pool.id && m.leftAt === undefined);
     const online = members.filter((m) => options.nodes.connected(m.id) && m.drainAt === undefined);
     const busy = online.filter((m) => ledger.roundsOn(m.id).active > 0);
+    const tierDefaults = contract === 1 ? pool.tierDefaults : Object.fromEntries(
+      [...new Set([...Object.keys(pool.tierDefaults), ...Object.keys(pool.tierDefaultsV2)])].flatMap((executor) => {
+        const tiers = tierDictionaryView({ tiers: pool.tierDefaults[executor] ?? {}, tiersV2: pool.tierDefaultsV2[executor] }, contract);
+        return Object.keys(tiers).length > 0 ? [[executor, tiers]] : [];
+      }),
+    );
     return {
       id: pool.id,
       name: pool.name,
@@ -4393,7 +4395,7 @@ export function createHttp(options: HttpOptions) {
       project_ids: pool.projectIds,
       max_nodes: pool.maxNodes,
       trust_local_executors: pool.trustLocalExecutors,
-      tier_defaults: pool.tierDefaults,
+      tier_defaults: tierDefaults,
       token_prefix: pool.tokenPrefix,
       token_expires_at: pool.tokenExpiresAt,
       has_token: pool.hasToken,
@@ -5793,8 +5795,9 @@ export function createHttp(options: HttpOptions) {
       method: 'GET', path: '/api/machines', outside: true,
       handle: ({ request, response }) => {
         const allMachines = options.machines.list();
-        const pools = (ledger.nodePools?.listPools() ?? []).map((pool) => buildPoolView(pool, allMachines));
-        const mappedMachines = allMachines.map((machine) => machineView(machine, tierContract(request)));
+        const contract = tierContract(request);
+        const pools = (ledger.nodePools?.listPools() ?? []).map((pool) => buildPoolView(pool, contract, allMachines));
+        const mappedMachines = allMachines.map((machine) => machineView(machine, contract));
         sendJson(response, 200, {
           machines: mappedMachines,
           fleet_counts: computeFleetMachineCounts(mappedMachines),
@@ -5809,9 +5812,10 @@ export function createHttp(options: HttpOptions) {
     },
     {
       method: 'GET', path: '/api/pools', outside: true,
-      handle: ({ response }) => {
+      handle: ({ request, response }) => {
         const allMachines = options.machines.list();
-        const pools = ledger.nodePools.listPools().map((pool) => buildPoolView(pool, allMachines));
+        const contract = tierContract(request);
+        const pools = ledger.nodePools.listPools().map((pool) => buildPoolView(pool, contract, allMachines));
         sendJson(response, 200, { pools });
       },
     },
@@ -5832,7 +5836,7 @@ export function createHttp(options: HttpOptions) {
         }, { actor: CONSOLE_ACTOR });
         stream.publish('changed', {});
         sendJson(response, 201, {
-          pool: buildPoolView(created.pool),
+          pool: buildPoolView(created.pool, tierContract(request)),
           token: created.token,
         });
       },
@@ -5842,6 +5846,7 @@ export function createHttp(options: HttpOptions) {
       handle: async ({ request, response, params }) => {
         requireSteady('修改算力池');
         const body = await readJson(request);
+        const contract = tierContract(request);
         const pool = ledger.nodePools.updatePool(accountId(params[0]!), {
           ...(body.name !== undefined ? { name: body.name as string } : {}),
           ...(body.description !== undefined ? { description: body.description as string | null } : {}),
@@ -5849,10 +5854,10 @@ export function createHttp(options: HttpOptions) {
           ...(body.max_nodes !== undefined ? { max_nodes: body.max_nodes as number | null } : {}),
           ...(body.trust_local_executors !== undefined ? { trust_local_executors: body.trust_local_executors as string[] | null } : {}),
           ...(body.tier_defaults !== undefined ? { tier_defaults: body.tier_defaults as Record<string, Record<string, Tier>> | null } : {}),
-        }, { actor: CONSOLE_ACTOR });
+        }, { actor: CONSOLE_ACTOR }, contract);
         stream.publish('changed', {});
         sendJson(response, 200, {
-          pool: buildPoolView(pool),
+          pool: buildPoolView(pool, contract),
         });
       },
     },

@@ -728,6 +728,11 @@ test('naming a account still pins the Task to it under the old checks, and updat
   assert.equal((await call('update_task', { task_id: id, login_id: 't1' })).isError, false);
   assert.equal(f.task(id).login_id, 't1');
   f.ledger.setProjectLogins(projectId, ['t2'], USER);
+  const refused = await call('update_task', { task_id: id, login_id: null, role_id: 'analyse' });
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /只有主人/);
+  assert.deepEqual([f.task(id).role_id, f.task(id).review_policy, f.task(id).login_id], ['implement', null, 't1']);
+  f.ledger.updateTask(id, { reviewPolicy: 'strict', expectedRevision: f.task(id).revision }, { actor: 'console' });
   const warned = await call('update_task', { task_id: id, login_id: null, role_id: 'analyse' });
   assert.equal(warned.isError, false, warned.text);
   assert.match(warned.text, /注意：项目 项目 当前登录里没有档位 decide：t2（execute）/);

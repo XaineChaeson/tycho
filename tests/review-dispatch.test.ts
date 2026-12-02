@@ -28,6 +28,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { claudeAdapter } from '../adapters/claude.ts';
 import { codexAdapter } from '../adapters/codex.ts';
+import type { Adapter } from '../adapters/types.ts';
 import type { Account, Snapshot } from '../runner/snapshot.ts';
 import { prepareSnapshot, snapshotFiles } from '../runner/snapshot.ts';
 import { createAcceptor } from '../service/accept.ts';
@@ -54,7 +55,7 @@ const REJECT = { status: 'done', summary: '不行', verdict: { result: 'reject',
 // What the round's machine read of where the code stands arrives with the settlement
 // (NodeSourceHead, docs/design/code-sources.md §8 第 4、6 条), and the binding acts on that
 // alone: the host never asks a remote itself.
-function setUp(t: TestContext, accounts: Account[] = [CLAUDE, CODEX]) {
+function setUp(t: TestContext, accounts: Account[] = [CLAUDE, CODEX], codex = codexAdapter) {
   const f = fixture(t);
   for (const account of accounts) f.ledger.putAccount(account, USER, `ref-${account.id}`);
   f.ledger.setProjectLogins(f.projectId, accounts.map(({ id }) => id), USER);
@@ -112,7 +113,7 @@ function setUp(t: TestContext, accounts: Account[] = [CLAUDE, CODEX]) {
       const base = everywhere.reported(machineId, executor);
       return report === null ? null : { ...base, read_only: { ...base.read_only!, available: false, error: '只读起不来' } };
     },
-    executors: { claude: claudeAdapter, codex: codexAdapter },
+    executors: { claude: claudeAdapter, codex },
     log: () => {},
   });
   t.after(() => dispatcher.stop());
@@ -760,25 +761,50 @@ test('continuing on the same machine cold-starts when the task changes directori
   assert.equal(snapshotOf(next).session_ref, undefined);
 });
 
-test('the same task and login cold-start when read access is raised to unverified write access', async (t) => {
-  const s = setUp(t);
-  const { f, dispatcher } = s;
-  const task = f.ledger.createTask({ projectId: f.projectId, title: '任务', goal: '目标', roleId: 'analyse', loginId: CODEX.id }, USER);
-  f.ledger.queueTask(task.id, USER);
-  await dispatcher.tick();
-  const first = s.launched[0]!.run;
-  assert.equal(snapshotOf(first).access?.permission, 'read');
-  f.ledger.markRunRunning(first.id, { sessionRef: 'read-session' });
-  f.ledger.settleRun(first.id, 1, null, { kind: 'interrupted', sessionRef: 'read-session' });
-  assert.equal(f.run(first.id).session_ref, 'read-session');
-  f.ledger.updateTask(task.id, { roleId: 'implement' }, { actor: 'console' });
-  f.ledger.resumeTask(task.id, USER);
-  await dispatcher.tick();
-  const next = s.launched[1]!.run;
-  assert.equal(next.task_id, task.id);
-  assert.equal(next.machine_id, first.machine_id);
-  assert.equal(next.login_id, first.login_id);
-  assert.deepEqual(snapshotOf(next).tier_value, snapshotOf(first).tier_value);
-  assert.equal(snapshotOf(next).access?.permission, 'write');
-  assert.equal(snapshotOf(next).session_ref, undefined);
-});
+for (const { name, from, to, allows, cwd, calls, warm } of [
+  { name: 'the default adapter cold-starts when write access is added', from: 'read', to: 'write', cwd: '/work/stable' },
+  { name: 'read to write resumes with adapter proof for the same pinned directory', from: 'read', to: 'write', allows: true, cwd: '/work/stable', calls: true, warm: true },
+  { name: 'read to write cold-starts when the adapter rejects the transition', from: 'read', to: 'write', allows: false, cwd: '/work/stable', calls: true },
+  { name: 'read to write cold-starts for an unverifiable directory', from: 'read', to: 'write', allows: true, cwd: 'relative' },
+  { name: 'write to read is always cold without consulting the adapter', from: 'write', to: 'read', allows: true, cwd: '/work/stable' },
+] as const) {
+  test(name, async (t) => {
+    type ResumeInput = Parameters<NonNullable<Adapter['resumeAcrossPermissions']>>[0];
+    const inputs: ResumeInput[] = [];
+    const adapter = allows === undefined ? codexAdapter : {
+      ...codexAdapter,
+      resumeAcrossPermissions(input: ResumeInput) { inputs.push(input); return allows; },
+    };
+    const s = setUp(t, [CLAUDE, CODEX], adapter);
+    const { f, dispatcher } = s;
+    const machine = f.ledger.getMachine('h1')!;
+    f.force('UPDATE machine SET platform = ? WHERE id = ?', 'linux v24.0.0', machine.id);
+    const source = { kind: 'folder', path: cwd, machine_uid: machine.uid };
+    f.ledger.setProjectSources(f.projectId, [source], USER);
+    const role = (permission: 'read' | 'write') => permission === 'read' ? 'analyse' : 'implement';
+    const task = f.ledger.createTask({ projectId: f.projectId, title: '任务', goal: '目标', roleId: role(from), loginId: CODEX.id }, USER);
+    f.ledger.queueTask(task.id, USER);
+    await dispatcher.tick();
+    const first = s.launched[0]!.run;
+    assert.equal(snapshotOf(first).access?.permission, from);
+    f.ledger.markRunRunning(first.id, { sessionRef: 'original-session' });
+    const patch = { roleId: role(to) };
+    const owner = { actor: 'console' };
+    assert.throws(() => f.ledger.updateTask(task.id, patch, owner), /变更执行权限/);
+    f.ledger.settleRun(first.id, 1, null, { kind: 'interrupted', sessionRef: 'original-session' });
+    assert.equal(f.run(first.id).state, 'ended');
+    assert.equal(f.run(first.id).session_ref, 'original-session');
+    const changed = f.ledger.updateTask(task.id, patch, owner);
+    assert.equal(changed.revision, first.task_revision + 1);
+    f.ledger.resumeTask(task.id, USER);
+    await dispatcher.tick();
+    const next = s.launched[1]!.run;
+    assert.deepEqual([next.task_id, next.machine_id, next.login_id, next.task_revision],
+      [task.id, first.machine_id, first.login_id, changed.revision]);
+    assert.deepEqual(snapshotOf(next).tier_value, snapshotOf(first).tier_value);
+    assert.equal(snapshotOf(next).access?.permission, to);
+    assert.equal(snapshotOf(next).session_ref, warm ? 'original-session' : undefined);
+    assert.equal(inputs.length > 0, calls === true);
+    for (const input of inputs) assert.deepEqual(input, { version: 'v', os: 'linux', source: 'folder', cwd, from, to });
+  });
+}

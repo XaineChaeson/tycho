@@ -406,7 +406,7 @@ test('a knowledge curation task is allowed on writable roles without read-only l
   f.ledger.updateTask(taskId, { roleId: 'implement' }, USER);
   assert.equal(f.task(taskId).role_id, 'implement');
   f.ledger.putRole({ ...analyse, permission: 'write', deliverable: 'report' }, USER);
-  f.ledger.updateTask(taskId, { roleId: 'analyse' }, USER);
+  f.ledger.updateTask(taskId, { roleId: 'analyse' }, { actor: 'console' });
   const run = f.ledger.createRun(taskId, {
     login: GATE, machine: f.ledger.getMachine('h1')!, expectedRevision: f.task(taskId).revision,
     snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: [] },
