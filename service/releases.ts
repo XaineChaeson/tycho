@@ -30,15 +30,15 @@ export const nameIsSafe = (name: string): boolean => SAFE_NAME.test(name) && nam
 
 // What a round may call a file it leaves for the host to take: any cross-platform UTF-8
 // filename (including CJK / Unicode and internal spaces) that every host's disk keeps
-// safely — no path separators, no Windows-illegal or control characters, no URL fragment
+// safely — no path separators, no Windows-illegal, control or format characters, no URL fragment
 // `#`, no leading dot or leading/trailing whitespace, no trailing dot (Windows drops it),
 // no Windows device name, and at most 255 UTF-8 bytes. Separate from `nameIsSafe` above,
 // which is strictly for ASCII ledger ids (`run_id`, `registration_id`).
-const ARTIFACT_FORBIDDEN = /[\p{Cc}<>:"/\\|?*#]/u;
+const ARTIFACT_FORBIDDEN = /[\p{Cc}\p{Cf}<>:"/\\|?*#]/u;
 const WINDOWS_DEVICE = /^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/i;
 const ARTIFACT_NAME_MAX_BYTES = 255;
 export const ARTIFACT_NAME_RULE =
-  '产物名支持中英文、数字与常见符号，但不能包含 / \\ : * ? " < > | #、连续两点或控制字符，不能以点或空白开头、不能以点或空白结尾，不能是 Windows 设备名（如 CON、PRN、AUX、NUL、COM1–9、LPT1–9），且不超过 255 个 UTF-8 字节';
+  '产物名支持中英文、数字与常见符号，但不能包含 / \\ : * ? " < > | #、连续两点、控制字符或不可见的格式字符，不能以点或空白开头、不能以点或空白结尾，不能是 Windows 设备名（如 CON、PRN、AUX、NUL、COM1–9、LPT1–9），且不超过 255 个 UTF-8 字节';
 export const artifactNameIsUsable = (name: string): boolean =>
   name.length > 0
   && name.isWellFormed()

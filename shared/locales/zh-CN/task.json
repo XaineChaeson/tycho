@@ -413,7 +413,7 @@
   "tsk.release.launchingUnknown": "正在上线一个新版本的 tycho：服务会按这个版本的流程停、换、再起来，这一页会自己连回来",
   "tsk.release.launchingVersion": "正在上线 tycho {version}：服务会按这个版本的流程停、换、再起来，这一页会自己连回来",
   "tsk.release.stalled": "上一次要求上线 tycho {version} 没有下文（升级命令已经不在了），上线的记录里没有它的结果。",
-  "tsk.release.hostBusy": "???????????????",
+  "tsk.release.hostBusy": "宿主机正在升级，等它完成后再上线。",
   "tsk.release.confirmPrompt": "要上线 tycho {version} 吗？（sha256 {sha}…）服务会先让负责人把手头这一回合做完再停；起不来会自己退回上一版。",
   "tsk.release.confirmBtn": "确认上线",
   "tsk.release.cancelBtn": "取消",

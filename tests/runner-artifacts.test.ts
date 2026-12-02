@@ -193,6 +193,9 @@ test('中文产物从节点取回并登记，报告预览和 HTTP 下载保留�
   const name = '初始化核对单.md';
   const text = '# 初始化核对单\n\n库存已核对。\n';
   writeFileSync(join(dir, name), text);
+  const file = { name, bytes: Buffer.byteLength(text), sha256: sum(Buffer.from(text)) };
+  const runDir = `tasks/${run.task_id}/runs/${run.id}`;
+  assert.deepEqual(await channel.for('h1').artifacts(runDir), [file], '节点清单保留原名、大小和摘要');
   f.ledger.settleRun(run.id, 0, { status: 'done', summary: '核对完毕', artifacts: [{ kind: 'report', ref: `../artifacts/${name}` }] });
   const { get, post } = await consoleApp(t, { f, runner: { fetchArtifacts: runner.fetchArtifacts, readReportFile: runner.readReportFile } });
   const reportUrl = `/api/runs/${run.id}/report?ref=${encodeURIComponent(`../artifacts/${name}`)}`;
@@ -203,9 +206,14 @@ test('中文产物从节点取回并登记，报告预览和 HTTP 下载保留�
   assert.equal(accepted.status, 200);
   assert.deepEqual((await accepted.json() as { artifacts: unknown }).artifacts, { stored: [name], problem: null });
   const registration = f.ledger.artifactsOfRun(run.id)?.registration;
-  assert.deepEqual(registration?.files, [
-    { name, bytes: Buffer.byteLength(text), sha256: sum(Buffer.from(text)) },
-  ]);
+  assert.deepEqual(registration?.files, [file]);
+  assert.throws(() => f.ledger.registerArtifacts(run.id, [{ ...file, name: '核对\u202E.md' }]), /产物登记中的文件名不能用/);
+  assert.deepEqual(f.ledger.artifactsOfRun(run.id)?.registration, registration);
+  const page = await (await get(`/api/tasks/${run.task_id}`)).json() as {
+    releases: { fetch: { run_id: string; registered: { files: string[] } } };
+  };
+  assert.equal(page.releases.fetch.run_id, run.id);
+  assert.deepEqual(page.releases.fetch.registered.files, [name]);
   const after = await (await get(reportUrl)).json() as { source: string; name: string; text: string };
   assert.deepEqual([after.source, after.name, after.text], ['registered', name, text]);
 
@@ -216,6 +224,7 @@ test('中文产物从节点取回并登记，报告预览和 HTTP 下载保留�
   assert.equal(await download.text(), text);
   assert.equal((await get(downloadUrl, {})).status, 401);
   assert.equal((await get(`/api/runs/${run.id}/artifact?name=..%2F${encodeURIComponent(name)}`)).status, 400);
+  assert.equal((await get(`/api/runs/${run.id}/artifact?name=${encodeURIComponent('核对\u202E.md')}`)).status, 400);
   assert.equal((await get(`/api/runs/${run.id}/artifact?name=unregistered.md`)).status, 404);
   writeFileSync(join(registrationDir(f.dir, run.id, registration!.id), name), text.replace('库存', '篡改'));
   assert.equal((await get(downloadUrl)).status, 404);
@@ -252,6 +261,7 @@ test('产物：机器没算出哈希、名字指到目录之外或当不了文�
   }
   await refused([{ name: 'a.bin', ...a }, { name: 'a.bin', ...a }], /产物清单损坏：a\.bin 列了两次/);
   await refused([{ name: 'a.bin', ...a }, { name: 'A.bin', ...a }], /产物清单里 a\.bin 和 A\.bin 在主机上会是同一个文件/);
+  await refused([{ name: '核对\u202E.md', ...a }], /产物清单里的文件名不能用：核对\\u\{202E\}\.md/);
   await refused([{ name: 'a.bin', sha256: a.sha256, bytes: 2 ** 60 }], /产物清单损坏：a\.bin 的大小不对/);
 });
 
@@ -262,6 +272,8 @@ test('产物名：支持中英文与常见符号、禁止路径/非法字符/首
   assert.equal(artifactNameIsUsable('x'.repeat(256)), false);
   assert.equal(artifactNameIsUsable(`${'中'.repeat(86)}.md`), false);
   assert.equal(artifactNameIsUsable('broken\uD800.md'), false);
+  assert.equal(artifactNameIsUsable('不可见\u200B.md'), false);
+  assert.equal(artifactNameIsUsable('تقرير.md'), true);
 });
 
 // The failure this guards: a machine that answered — only that its listing is damaged —

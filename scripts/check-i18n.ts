@@ -1,7 +1,7 @@
 // CI internationalization hygiene gate (`npm run check:i18n`):
 // 1. Validates all built-in JSON language packs in `shared/locales/{zh-CN,en}/*.json`:
 //    - identical namespace files & exact key parity
-//    - non-empty string values
+//    - non-empty strings with valid UTF-8 and no encoding placeholders
 //    - matching `{placeholder}` variables across locales
 //    - zero duplicate keys across namespace files within a locale
 // 2. Lexes TypeScript / TSX source files in `shared/` and `console/src/` (ignoring comments,
@@ -19,6 +19,8 @@ const LOCALES_ROOT = join(ROOT, 'shared', 'locales');
 const BUILTIN_LOCALES = ['zh-CN', 'en'] as const;
 const CJK_RE = /[\u4e00-\u9fff]/;
 const PLACEHOLDER_RE = /\{([a-zA-Z0-9_]+)\}/g;
+const UTF8 = new TextDecoder('utf-8', { fatal: true });
+const QUESTION_MARKS_ONLY = /^(?:[?\uFF1F]\s*)+$/u;
 const ALLOW_DIRECTIVE = 'i18n-ignore';
 
 interface Violation {
@@ -54,7 +56,7 @@ function validateBuiltinPacks(violations: Violation[]): Set<string> {
       const rel = relative(ROOT, fullPath).replace(/\\/g, '/');
       let parsed: unknown;
       try {
-        parsed = JSON.parse(readFileSync(fullPath, 'utf8'));
+        parsed = JSON.parse(UTF8.decode(readFileSync(fullPath)));
       } catch (err) {
         violations.push({
           file: rel,
@@ -76,6 +78,11 @@ function validateBuiltinPacks(violations: Violation[]): Set<string> {
         if (value.trim() === '') {
           violations.push({ file: rel, line: 1, kind: 'pack-error', message: `Key "${key}" cannot be empty.` });
           continue;
+        }
+        if (!value.isWellFormed() || value.includes('\uFFFD') || QUESTION_MARKS_ONLY.test(value.trim())) {
+          violations.push({
+            file: rel, line: 1, kind: 'pack-error', message: `Key "${key}" contains an encoding placeholder or ill-formed Unicode.`,
+          });
         }
         const prev = map.get(key);
         if (prev) {
