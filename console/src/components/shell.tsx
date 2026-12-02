@@ -472,20 +472,19 @@ function LanguageSwitch() {
   }
   return (
     <Menu>
-      <Tooltip text={t('common.switchLanguage')}>
-        <MenuTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            type="button"
-            aria-label={t('common.switchLanguage')}
-            className="h-7 w-auto gap-0.5 px-1.5 font-mono text-2xs text-muted-foreground hover:text-foreground"
-          >
-            <Languages className="size-3.5" aria-hidden="true" />
-            <span>{pack?.shortLabel ?? locale}</span>
-          </Button>
-        </MenuTrigger>
-      </Tooltip>
+      <MenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          type="button"
+          aria-label={t('common.switchLanguage')}
+          title={t('common.switchLanguage')}
+          className="h-7 w-auto gap-0.5 px-1.5 font-mono text-2xs text-muted-foreground hover:text-foreground"
+        >
+          <Languages className="size-3.5" aria-hidden="true" />
+          <span>{pack?.shortLabel ?? locale}</span>
+        </Button>
+      </MenuTrigger>
       <MenuContent align="end" side="top" className="min-w-48">
         {packs.map((item) => {
           const active = item.id === locale;
@@ -941,24 +940,27 @@ export function Shell() {
             <Health className="min-w-0 flex-1 truncate" />
             <LastHeard at={lastUpdate} className="flex-none leading-[18px] whitespace-nowrap" />
           </div>
-          <div className="flex min-w-0 items-center gap-0.5">
-            <div className="relative inline-flex flex-none items-center">
-              <Admit />
-              {pendingJoins > 0 ? (
-                <span
-                  aria-label={t('nav.pendingMachines', { count: pendingJoins })}
-                  title={t('nav.pendingMachines', { count: pendingJoins })}
-                  className="pointer-events-none absolute -top-0.5 -right-0.5 flex min-w-4 items-center justify-center rounded-full bg-waiting px-1 text-2xs leading-4 font-semibold text-ink-foreground tabular-nums"
-                >
-                  {pendingJoins}
-                </span>
-              ) : null}
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
+            <div className="flex max-w-full flex-wrap items-center gap-0.5">
+              <div className="relative inline-flex flex-none items-center">
+                <Admit />
+                {pendingJoins > 0 ? (
+                  <span
+                    aria-label={t('nav.pendingMachines', { count: pendingJoins })}
+                    title={t('nav.pendingMachines', { count: pendingJoins })}
+                    className="pointer-events-none absolute -top-0.5 -right-0.5 flex min-w-4 items-center justify-center rounded-full bg-waiting px-1 text-2xs leading-4 font-semibold text-ink-foreground tabular-nums"
+                  >
+                    {pendingJoins}
+                  </span>
+                ) : null}
+              </div>
+              <DeviceLogin />
             </div>
-            <DeviceLogin />
-            <span className="flex-1" />
-            <LanguageSwitch />
-            <ThemeSkinPicker />
-            <ThemeSwitch />
+            <div className="flex max-w-full flex-wrap items-center gap-0.5">
+              <LanguageSwitch />
+              <ThemeSkinPicker />
+              <ThemeSwitch />
+            </div>
           </div>
         </div>
       </aside>
