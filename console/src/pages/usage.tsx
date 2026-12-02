@@ -16,6 +16,7 @@ import { formatCompactTokens, formatProviderName } from '@/components/account-qu
 import { Details, Empty, Mono, Note, Problem, Rows, SectionTitle } from '@/components/bits';
 import { PageBar, PageBody, PageLead, PageTabs } from '@/components/page';
 import { CompetencePanel } from '@/components/competence-panel';
+import { PerformancePanel } from '@/components/performance-panel';
 import { QuotaWindow } from '@/components/quota';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -54,19 +55,50 @@ const OTHER = 'bg-ended';
 
 const showMetric = (value: number, metric: Metric): string => (metric === 'tokens' ? formatTokens(value) : formatUsd(value));
 
-const USAGE_VIEWS = ['spend', 'quota', 'competence'] as const;
+const USAGE_VIEWS = ['spend', 'quota', 'competence', 'performance'] as const;
 type UsageView = (typeof USAGE_VIEWS)[number];
 const isUsageView = (value: string | null): value is UsageView =>
   value !== null && (USAGE_VIEWS as readonly string[]).includes(value);
 
 export function UsagePage() {
-  const { t } = useI18n();
-  const client = useQueryClient();
   const [params] = useSearchParams();
   const askedView = params.get('view');
   const view: UsageView = isUsageView(askedView) ? askedView : 'spend';
-  const quota = useQuery(quotaQuery);
   const [days, setDays] = useState<Range>(7);
+  if (view === 'performance') return (
+    <>
+      <UsageBar view={view} />
+      <PageBody width="wide"><PerformancePanel days={days} onDays={setDays} /></PageBody>
+    </>
+  );
+  return <LegacyUsage view={view} days={days} setDays={setDays} />;
+}
+
+function UsageBar({ view, quotaCount, actions }: {
+  view: UsageView; quotaCount?: number | undefined; actions?: React.ReactNode;
+}) {
+  const { t } = useI18n();
+  return (
+    <PageBar title={t('usage.title')} actions={actions}>
+      <PageTabs
+        label={t('acct.usage.tabsAria')}
+        tabs={[
+          { to: '/usage?view=spend', label: t('acct.usage.tabSpend'), current: view === 'spend' },
+          { to: '/usage?view=quota', label: t('acct.usage.tabQuota'), current: view === 'quota', count: quotaCount },
+          { to: '/usage?view=competence', label: t('acct.usage.tabCompetence'), current: view === 'competence' },
+          { to: '/usage?view=performance', label: t('acct.usage.tabPerformance'), current: view === 'performance' },
+        ]}
+      />
+    </PageBar>
+  );
+}
+
+function LegacyUsage({ view, days, setDays }: {
+  view: Exclude<UsageView, 'performance'>; days: Range; setDays(days: Range): void;
+}) {
+  const { t } = useI18n();
+  const client = useQueryClient();
+  const quota = useQuery(quotaQuery);
   const [dimension, setDimension] = useState<Dimension>('project');
   const [metric, setMetric] = useState<Metric>('tokens');
   const usage = useQuery(usageQuery(days));
@@ -118,24 +150,16 @@ export function UsagePage() {
 
   return (
     <>
-      <PageBar
-        title={t('usage.title')}
+      <UsageBar
+        view={view}
+        quotaCount={unifiedQuotaCount}
         actions={(
           <Button size="sm" disabled={!readable || refresh.isPending || reading} title={readable ? t('acct.usage.refreshAllTitle') : t('acct.usage.noReadableQuota')} onClick={() => refresh.mutate({ all: true })}>
             <RefreshCw aria-hidden="true" className={cn(refreshingAll || reading ? 'animate-spin motion-reduce:animate-none' : undefined)} />
             {refreshingAll || reading ? t('acct.usage.quotaRefreshing') : t('acct.quota.refreshBtn')}
           </Button>
         )}
-      >
-        <PageTabs
-          label={t('acct.usage.tabsAria')}
-          tabs={[
-            { to: '/usage?view=spend', label: t('acct.usage.tabSpend'), current: view === 'spend' },
-            { to: '/usage?view=quota', label: t('acct.usage.tabQuota'), current: view === 'quota', count: unifiedQuotaCount },
-            { to: '/usage?view=competence', label: t('acct.usage.tabCompetence'), current: view === 'competence' },
-          ]}
-        />
-      </PageBar>
+      />
       <PageBody
         width="wide"
         loading={view === 'quota' ? quota.isPending : (quota.isPending && usage.isPending)}

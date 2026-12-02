@@ -60,6 +60,7 @@ import { NO_MACHINE_SIGN_IN_TEXT } from '../shared/sign-in.ts';
 import { isCodexOAuthLease, isCodexOAuthSecret } from '../adapters/codex-auth.ts';
 import type { Login, Snapshot } from '../runner/snapshot.ts';
 import type { ConsoleSession, Ctx, InviteRow, Ledger, AccountRecord, MachineRecord, RunRow, TaskRow } from './ledger.ts';
+import { performanceQuery, readPerformance } from './performance.ts';
 import type { LoginMode, MessageRow, ProjectRow } from './messages.ts';
 import {
   buildSandboxedPreviewHtml,
@@ -1373,6 +1374,33 @@ export function createHttp(options: HttpOptions) {
     const dir = options.dataDir ?? options.releases?.dataDir;
     if (!dir) throw new HttpError(500, '服务未配置数据目录，无法访问项目文件');
     return dir;
+  }
+
+  async function usagePerformance(response: ServerResponse, url: URL): Promise<void> {
+    response.setHeader('Cache-Control', 'no-store');
+    let query;
+    try {
+      query = performanceQuery(url.searchParams, Date.now());
+    } catch {
+      throw new HttpError(400, '耗时诊断需要有效的 UTC 时间窗，最长为 90 天');
+    }
+
+    const abort = new AbortController();
+    const cancel = () => abort.abort();
+    response.once('close', cancel);
+    try {
+      // All Console sessions are owner sessions. Use the same project read check
+      // as the other browser routes, including access to archived projects.
+      if (query.project !== null) ledger.getProject(query.project);
+      const report = await readPerformance(join(requireDataDir(), 'ledger.db'), query, abort.signal);
+      if (!abort.signal.aborted) sendJson(response, 200, report);
+    } catch (error) {
+      if (abort.signal.aborted) return;
+      if (error instanceof InputError) throw new HttpError(error instanceof NotFoundError ? 404 : 400, '没有这个项目');
+      throw new HttpError(503, '暂时无法读取耗时诊断');
+    } finally {
+      response.off('close', cancel);
+    }
   }
 
   function hydrateMessages(messages: readonly MessageRow[]): (MessageRow & { attachments?: ProjectFileSummary[] })[] {
@@ -6495,6 +6523,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'PUT', path: '/api/tasks/:id/role', outside: true, handle: ({ request, response, params }) => putTaskRole(request, response, params[0]!) },
     { method: 'GET', path: '/api/accounts', outside: true, handle: ({ request, response, url }) => sendJson(response, 200, accountsPage(tierContract(request))) },
     { method: 'GET', path: '/api/usage', outside: true, handle: ({ response, url }) => sendJson(response, 200, ledger.usageReport(usageQuery(url))) },
+    { method: 'GET', path: '/api/usage/performance', outside: true, handle: ({ response, url }) => usagePerformance(response, url) },
     { method: 'GET', path: '/api/usage/competence', outside: true, handle: ({ response, url }) => {
       const { from, to } = usageQuery(url);
       const logicalAccounts = buildLogicalLoginAliasMap(accountsPage().logical_accounts);

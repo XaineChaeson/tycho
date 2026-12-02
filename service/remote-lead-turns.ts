@@ -12,11 +12,13 @@ import type {
   NodeLeadTurnStatusResult,
   NodeLeadTurnSteerResult,
 } from '../shared/node-protocol.ts';
+import { LEAD_POLL_REPLIES } from '../shared/performance.ts';
+import type { LeadPollOutcome } from './db.ts';
 import { ulid } from './ids.ts';
 import { scopeKey } from './leads.ts';
 import type { Ledger, MachineRecord } from './ledger.ts';
 import type { LeadTurnAuth } from './lead-turn-auth.ts';
-import { NodeCommandTimeout, type Nodes } from './nodes.ts';
+import { NodeAway, NodeCommandTimeout, NodeRefused, type Nodes } from './nodes.ts';
 import type { RemoteLeadPlacement, RemoteLeadTurnRunner, RouterLaunch } from './session-host.ts';
 
 interface PendingTurnCredential {
@@ -220,6 +222,49 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     }
   }
 
+  async function pollStatus(active: ActiveRemoteTurn, projectId: string, timeout: number) {
+    let outcome: LeadPollOutcome = 'preflight_disconnected';
+    let elapsed = 0;
+    let status: NodeLeadTurnStatusResult | undefined;
+    if (nodes.connected(active.machineId) && sameMachine(active)) {
+      const started = performance.now();
+      try {
+        const answer = await nodes.send(active.machineId, { kind: 'lead_turn_status', turn_id: active.turnId }, timeout);
+        const candidate = answer as NodeLeadTurnStatusResult | undefined;
+        if (candidate?.turn_id === active.turnId && LEAD_POLL_REPLIES.includes(candidate.state)
+          && (candidate.final_text === undefined || typeof candidate.final_text === 'string')
+          && (candidate.draft === undefined || typeof candidate.draft === 'string')
+          && (candidate.error === undefined || typeof candidate.error === 'string')
+          && (candidate.session_ref == null || typeof candidate.session_ref === 'string')
+          && (candidate.context_tokens == null || Number.isFinite(candidate.context_tokens))
+          && (candidate.exit_code == null || Number.isInteger(candidate.exit_code))
+          && (candidate.init_seen === undefined || typeof candidate.init_seen === 'boolean')
+          && (candidate.resumed === undefined || typeof candidate.resumed === 'boolean')
+          && (candidate.confirmed_receipts === undefined || Array.isArray(candidate.confirmed_receipts)
+            && candidate.confirmed_receipts.every((id) => typeof id === 'string'))) {
+          status = candidate;
+          outcome = candidate.state;
+        } else {
+          outcome = 'invalid_response';
+        }
+      } catch (error) {
+        outcome = error instanceof NodeCommandTimeout ? 'timeout'
+          : error instanceof NodeAway ? 'away' : error instanceof NodeRefused ? 'refused' : 'other';
+      }
+      elapsed = Math.round(performance.now() - started);
+    }
+    const minuteMs = Math.floor(Date.now() / 60_000) * 60_000;
+    try {
+      const home = ledger.projectHome(projectId);
+      if (!home || home.phase === 'owned') {
+        ledger.recordLeadPoll(projectId, minuteMs, outcome, elapsed);
+      }
+    } catch {
+      // Sampling is passive. Turn recovery follows the same path even if the ledger cannot write.
+    }
+    return status;
+  }
+
   const runner: RemoteLeadTurnRunner = {
     shouldHandle,
     ...(options.resolveLaunch ? { resolveLaunch: options.resolveLaunch } : {}),
@@ -330,17 +375,11 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         let lastDraft = '';
         while (!active.cancel.signal.aborted && performance.now() < bounds()) {
           const askedAt = performance.now();
-          const answer = nodes.connected(args.machineId) && sameMachine(active)
-            ? await nodes.send(
-              args.machineId,
-              { kind: 'lead_turn_status', turn_id: turnId },
-              Math.max(1, Math.min(options.commandTimeoutMs ?? 15_000, bounds() - askedAt)),
-            ).catch(() => undefined)
-            : undefined;
+          const status = await pollStatus(active, args.projectId,
+            Math.max(1, Math.min(options.commandTimeoutMs ?? 15_000, bounds() - askedAt)));
           if (active.cancel.signal.aborted) break;
-          const status = answer as NodeLeadTurnStatusResult | undefined;
           // A missing turn can follow a restart or an as-yet unprocessed start.
-          if (status?.turn_id !== turnId || !['running', 'completed', 'failed', 'interrupted'].includes(status.state)) {
+          if (!status || status.state === 'missing') {
             unknown(askedAt);
             const backoff = Math.min(MAX_STATUS_BACKOFF_MS, pollIntervalMs * 2 ** Math.min(failures - 1, 10));
             await sleep(Math.max(0, Math.min(backoff, bounds() - performance.now())), undefined, {
