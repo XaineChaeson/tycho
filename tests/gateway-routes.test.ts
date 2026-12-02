@@ -206,6 +206,7 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     // What the executors used, and asking a login's quota again (docs/design/usage.md §4).
     'GET /api/usage',
     'GET /api/usage/competence',
+    'GET /api/usage/performance',
     'GET /api/quota',
     'POST /api/quota/refresh',
     'GET /api/project-directory',
