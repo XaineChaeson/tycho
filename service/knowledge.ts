@@ -1618,7 +1618,7 @@ export function createKnowledge(db: Db, write: <T>(fn: () => T) => T, options: K
 
     // Select active entries by project, listing global entries first within knowledge and skills.
     // A proposed change can supply its own entries for the same selection.
-    applicable(projectId: string | null, roleId: string | null, from?: readonly Entry[]): Entry[] {
+    applicable(projectId: string | null, from?: readonly Entry[]): Entry[] {
       const rows = from ?? db.all<Joined>(`${ENTRY_SELECT} WHERE knowledge.state = 'active' ORDER BY knowledge.rowid`).map(joinedEntry);
       const fits = rows.filter(({ state, project_ids: projects }) => state === 'active' && (projects === null || (projectId !== null && projects.includes(projectId))));
       const rank = ({ kind, project_ids: projects }: Entry): number => (kind === 'skill' ? 2 : 0) + (projects === null ? 0 : 1);
@@ -1628,7 +1628,7 @@ export function createKnowledge(db: Db, write: <T>(fn: () => T) => T, options: K
     // A search in a range the caller names (§4.3): the global entries, or one project's — never
     // "everything" by leaving it out. Native SQLite FTS5 + CJK/Latin hybrid tokenization +
     // search_phrases + coverage floor + optional snapshot-bound deduplication (`excludeIds`).
-    searchLibrary(fields: { query: string; scope: 'global' | { projectId: string }; roleId?: string | null; kind?: KnowledgeKind | null; includeRetired?: boolean; cursor?: string | null; limit?: number; minCoverage?: number; excludeIds?: readonly string[] }): Page<Entry> {
+    searchLibrary(fields: { query: string; scope: 'global' | { projectId: string }; kind?: KnowledgeKind | null; includeRetired?: boolean; cursor?: string | null; limit?: number; minCoverage?: number; excludeIds?: readonly string[] }): Page<Entry> {
       const query = fields.query.trim();
       if (query === '') throw new InputError('要写查什么');
       const limit = Math.min(Math.max(fields.limit ?? PAGE_DEFAULT, 1), PAGE_MAX);

@@ -1466,8 +1466,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return machineId === null || allowed.includes(machineId);
     });
   }
-  function applicableAll(projectId: string | null, roleId: string | null, machineId: string | null = null): Entry[] {
-    const ledgerEntries = filterLedgerEntriesByMachine(knowledge.applicable(projectId, roleId), machineId);
+  function applicableAll(projectId: string | null, machineId: string | null = null): Entry[] {
+    const ledgerEntries = filterLedgerEntriesByMachine(knowledge.applicable(projectId), machineId);
     if (skillsDir === null) return ledgerEntries;
     return [...ledgerEntries, ...applicableDirectorySkills(skillsDir, readSkillRegistry(), projectId, machineId)];
   }
@@ -4529,8 +4529,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     exportKnowledgeJsonl: (opts?: { includeRetired?: boolean }) => exportKnowledgeJsonl(knowledge, opts),
     importKnowledgeJsonl: (jsonl: string, opts: { dryRun?: boolean; targetProjectIds?: string[] | null; ctx: Ctx }) =>
       importKnowledgeJsonl(knowledge, jsonl, opts),
-    applicable: (projectId: string | null, roleId: string | null, from?: readonly Entry[], machineId: string | null = null): Entry[] =>
-      from !== undefined ? knowledge.applicable(projectId, roleId, from) : applicableAll(projectId, roleId, machineId),
+    applicable: (projectId: string | null, from?: readonly Entry[], machineId: string | null = null): Entry[] =>
+      from !== undefined ? knowledge.applicable(projectId, from) : applicableAll(projectId, machineId),
     getDirectorySkillEntry: directorySkillEntry,
     skillsDirPath: (): string | null => skillsDir,
     scanSkills: (): SkillDirectoryScan =>
@@ -4597,7 +4597,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (!row) throw new InputError(`机器不存在：${machineId}`);
         return { id: row.id, host: row.host };
       })();
-      const entries = applicableAll(project?.id ?? null, null, machine?.id ?? null);
+      const entries = applicableAll(project?.id ?? null, machine?.id ?? null);
       return buildEffectiveContext({
         entries,
         project,
@@ -9671,8 +9671,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     const before = sets?.before ?? knowledge.listEntries();
     const after = sets?.after ?? knowledge.entriesAfter(change);
     const combos = db.all<{ id: string; name: string }>('SELECT id, name FROM project ORDER BY rowid').flatMap(project => {
-      const was = generatedSize(knowledge.applicable(project.id, null, before), project.name);
-      const will = generatedSize(knowledge.applicable(project.id, null, after), project.name);
+      const was = generatedSize(knowledge.applicable(project.id, before), project.name);
+      const will = generatedSize(knowledge.applicable(project.id, after), project.name);
       return was.brief === will.brief && was.files === will.files ? [] : [{ project_id: project.id, project: project.name, before: was, after: will }];
     });
     return { dropped, combos };

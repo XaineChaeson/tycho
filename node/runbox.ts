@@ -404,8 +404,7 @@ async function stateOf(box: RunBox, procs: HostProcesses): Promise<NodeState> {
   // started, what it may have written is never taken back on its own word.
   const over = (exit: number): NodeState => {
     const never = exit === NOTHING_STARTED_EXIT && !workerStarted(box) ? readNotStarted(box) : null;
-    // A read-only round's code check and where this round's code stood, both written before the
-    // exit code (node/code-check.ts, node/source-head.ts).
+    // Older watches may have left a code check alongside the source head.
     const check = readCodeCheck(box);
     const head = readSourceHead(box);
     return {

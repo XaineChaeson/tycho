@@ -39,11 +39,7 @@ export interface FolderChange {
   why?: string;
 }
 
-// What became of a read-only round's code (§5): there was none to check; it is as it was; it was
-// changed, and how; or it could not be told, and why. The machine's watch finds it out
-// (node/code-check.ts); the settlement takes its word, or "cannot check" where it gave none
-// that holds. Only the first two let the round's result be taken — and for a folder source
-// "no code" is the machine's honest answer, with what it read of the folder beside it.
+// Code-change evidence recorded by pre-v60 watches, retained for historical display.
 export type CodeCheck =
   | { result: 'no-code'; folder_change?: FolderChange }
   | { result: 'same' }

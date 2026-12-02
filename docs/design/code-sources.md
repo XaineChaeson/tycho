@@ -261,7 +261,7 @@
 | `service/ledger.ts:1215` `requireLandable`、`reviewGateOf`、`:1249` `settleVerdict`、`:2465` `acceptTask` | 共用 `productStale` 开关审阅和验收。 | 保留关卡，改读新代码身份；不能因不再收 bundle 而绕过审阅。 |
 | `service/ledger.ts:2511` `registerArtifacts` | 登记 files、commits、编号，拒绝已清理轮次重新登记。 | 保留非代码登记和事务；停止从新 bundle 产生 commits。 |
 | `service/ledger.ts:2607` `releaseGate` | 发布包必须属于审过的完整文件集合。 | 保留这个文件摘要保证；代码 commit 不能替代发布包字节身份。 |
-| `runner/snapshot.ts` `renderReviewBrief` | 展示 bundle/base→commit diff；没 bundle 就说没有代码；代码统一在专用 repo。 | 展示来源、核实提交和实际代码位置；repo clone 后检出提交，folder 原地针对提交审阅；审阅输入边界统一按 [职能与档位 §4](roles-and-tiers.md#4-审阅) 处理。 |
+| `runner/snapshot.ts` `renderReviewBrief` | 展示 bundle/base→commit diff；没 bundle 就说没有代码；代码统一在专用 repo。 | 展示来源、核实提交和实际代码位置；repo clone 后检出提交，folder 原地针对提交审阅；审阅输入边界统一按 [独立复核与验收](roles-and-tiers.md#独立复核与验收) 处理。 |
 | `service/dispatcher.ts` `reviewRepo` | 用主机登记 bundle 给审阅机器代码。 | 删除；B 使用 C 的绑定来源/提交准备审阅现场。 |
 | `service/releases.ts:76` `TaskRelease`、`:126` `releasesOf` | 把登记文件中特定后缀投影成 `bundles`。 | 删除新代码 bundle 操作投影；旧登记保留只读历史。packages、files、摘要校验、登记目录和清理继续存在。 |
 | `service/releases.ts` `registeredFile/registeredPackage`、`sweepReleases` | 校验登记身份和磁盘字节，清理无登记目录。 | 保留非代码用途；删调用方后再删仅为 bundle 服务的部分，不能整文件删除。 |

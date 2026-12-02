@@ -115,7 +115,7 @@ export interface RemoteState {
   unknown?: string | null;
   // The machine's evidence that no Worker of this round ever ran (node/runbox.ts).
   not_started?: string;
-  // A read-only round's code check, as the machine's watch wrote it (node/code-check.ts).
+  // Optional diagnostic from a pre-v60 watch.
   code_check?: CodeCheck;
   // Where this round's code stood, as its machine read it when the round was over (docs/design/
   // code-sources.md §8 第 4、6 条): the remote branch head of a repository round, a folder's

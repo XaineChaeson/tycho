@@ -29,7 +29,7 @@ for(const oldGlobal of [false,true]) test(`public populated handoff preserves Co
  const proposal=s.propose(create({title:'项目方法',body:'方法@1',project_ids:oldGlobal?null:[p]}),OWNER_SAYS,OWNER);
  const kid=s.listEntries().find(e=>e.proposal_id===proposal.id)!.id;
  const task=s.createTask({projectId:p,title:'完成的报告',goal:'核对方法@1',acceptance:'正式正文和证据齐全',tier:'standard',independentReview:true,reviewFocus:'核对原始来源'},USER);s.queueTask(task.id,USER);
- const snap={...LOGIN.snapshot,brief:'实际样条原输入方法@1',knowledge:s.applicable(p,'analyse').map(givenOf)};
+ const snap={...LOGIN.snapshot,brief:'实际样条原输入方法@1',knowledge:s.applicable(p).map(givenOf)};
  const run=s.createRun(task.id,{...LOGIN,login,machine:s.getMachine(MACHINE.id)!,snapshot:snap},USER);s.markRunRunning(run.id);
  const receipt={status:'done',summary:'完成',artifacts:[{kind:'report',ref:'最后一条消息'},{kind:'file',ref:'artifacts/evidence.bin'}]};
  s.settleRun(run.id,0,receipt,{finalReply:'按方法@1完成的正式报告'});
@@ -65,10 +65,10 @@ for(const oldGlobal of [false,true]) test(`public populated handoff preserves Co
  assert.deepEqual([imported.tier,imported.independent_review,imported.review_focus],['standard',1,'核对原始来源']);
  assert.equal(landed.getRun(run.id).snapshot_json,before.snapshot);assert.deepEqual(landed.runReport(run.id),before.report);assert.equal(landed.getTask(review.id).review_of_json,before.review);
  assert.deepEqual(landed.revisionsOf(kid),before.revisions);assert.deepEqual(landed.getEntry(kid),before.heads);assert.deepEqual(landed.getProposal(proposal.id),before.proposal);
- assert.deepEqual(landed.readRevision(kid,1)?.project_ids,oldGlobal?null:[p]);assert.equal(landed.applicable(null,null).some(e=>e.id===kid),false);assert.equal(landed.readRevision(kid,1)?.body,'方法@1');assert.equal(landed.readRevision(kid,2)?.body,'方法@2');
+ assert.deepEqual(landed.readRevision(kid,1)?.project_ids,oldGlobal?null:[p]);assert.equal(landed.applicable(null).some(e=>e.id===kid),false);assert.equal(landed.readRevision(kid,1)?.body,'方法@1');assert.equal(landed.readRevision(kid,2)?.body,'方法@2');
  const readback=readBoundArtifact(join(registrationDir(b,run.id,registered.registration),file.name),file);console.log(JSON.stringify({event:'file-raw-read',path:join(registrationDir(b,run.id,registered.registration),file.name),actualSha:sha(readFileSync(join(registrationDir(b,run.id,registered.registration),file.name)))}));assert.ok(readback,'registered binary is readable');assert.equal(sha(readback),file.sha256);if(process.env.TYCHO_HANDOFF_EVIDENCE_DIR)writeFileSync(join(process.env.TYCHO_HANDOFF_EVIDENCE_DIR,'readback-'+p+'.bin'),readback);
  assert.throws(()=>old.createTask({projectId:p,title:'旧服务拒写',goal:'x'},USER),/冻结|归属/);
- const next=landed.createTask({projectId:p,title:'下一件工作',goal:'按方法@2'},USER);assert.equal(landed.applicable(p,null).find(e=>e.id===kid)?.revision,2);
+ const next=landed.createTask({projectId:p,title:'下一件工作',goal:'按方法@2'},USER);assert.equal(landed.applicable(p).find(e=>e.id===kid)?.revision,2);
  console.log(JSON.stringify({event:'target-readback',project:p,task:task.id,run:run.id,knowledge:kid,revisions:landed.revisionsOf(kid).map(r=>({id:r.id,revision:r.revision,body:r.body})),report:before.report,fileSha256:sha(readFileSync(join(registrationDir(b,run.id,registered.registration),file.name))),snapshotSha256:sha(before.snapshot),nextTask:next.id}));
 });
 

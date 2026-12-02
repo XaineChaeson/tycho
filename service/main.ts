@@ -473,7 +473,7 @@ export async function startService(options: ServiceOptions) {
     const entryContent = (): NodeEntryContent => {
       const publisher = globalEntryPublisher(dataDir);
       return globalEntryContent(
-        ledger.applicable(null, null),
+        ledger.applicable(null),
         settings.get('knowledge.globalEntryLimitKb') * 1024,
         'id' in publisher ? { ...publisher, source: { hostname: hostname(), port } } : publisher,
         externalEntryEnabled(),
@@ -1549,7 +1549,7 @@ export async function startService(options: ServiceOptions) {
       toolDefinitions: (projectId, leadId) => tools.list({ projectId, leadId }),
       // A project's Router or Domain Lead: global + project entries (optionally narrowed by lead prefix).
       knowledge: (projectId, leadId) => {
-        const raw = ledger.applicable(projectId, null);
+        const raw = ledger.applicable(projectId);
         const lead = leadId ? ledger.findLead(leadId) : undefined;
         const filtered = lead && lead.knowledge_prefixes.length > 0
           ? raw.filter((e) => e.project_ids === null || lead.knowledge_prefixes.some((p) => e.title.startsWith(p) || e.id.startsWith(p)))

@@ -92,8 +92,7 @@ function round(f: Fixture, taskId: string, loginId: string, receipt: unknown, ti
     snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', executor: account(f, loginId).executor, tier: tier ?? task.tier!, tier_value: claudeTier('/x'), source: snapshotSourceOf(sourceOf(f)) }, expectedRevision: task.revision,
   }, USER);
   f.ledger.markRunRunning(run.id);
-  // What a read-only round's machine reports of a round handed no code (node/code-check.ts), and
-  // where this round's code stood (node/source-head.ts).
+  // Include legacy check evidence alongside the reported source head.
   f.ledger.settleRun(run.id, 0, receipt as never, { codeCheck: NO_CODE, sourceHead: FOLDER_HEAD });
   return run.id;
 }

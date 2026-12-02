@@ -12,7 +12,7 @@ function running(f: Fixture, projectId = f.projectId) {
   f.ledger.queueTask(task.id, USER);
   const run = f.ledger.createRun(task.id, { ...f.login, snapshot: {
     ...f.login.snapshot,
-    knowledge: f.ledger.applicable(projectId, null).map(givenOf),
+    knowledge: f.ledger.applicable(projectId).map(givenOf),
   } }, USER);
   f.ledger.markRunRunning(run.id);
   return { task, run };

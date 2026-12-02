@@ -30,7 +30,7 @@ export async function materialProject(t: TestContext, oldGlobal = false) {
  const proposal=s.propose(create({title:'项目方法',body:'方法@1',project_ids:oldGlobal?null:[p]}),OWNER_SAYS,OWNER);
  const kid=s.listEntries().find(e=>e.proposal_id===proposal.id)!.id;
  const task=s.createTask({projectId:p,title:'完成的报告',goal:'核对方法@1',acceptance:'正式正文和证据齐全'},USER);s.queueTask(task.id,USER);
- const snap={...LOGIN.snapshot,brief:'实际样条原输入方法@1',knowledge:s.applicable(p,'analyse').map(givenOf)};
+ const snap={...LOGIN.snapshot,brief:'实际样条原输入方法@1',knowledge:s.applicable(p).map(givenOf)};
  const run=s.createRun(task.id,{...LOGIN,login,machine:s.getMachine(MACHINE.id)!,snapshot:snap},USER);s.markRunRunning(run.id);
  const receipt={status:'done',summary:'完成',artifacts:[{kind:'report',ref:'最后一条消息'},{kind:'file',ref:'artifacts/evidence.bin'}]};
  s.settleRun(run.id,0,receipt,{finalReply:'按方法@1完成的正式报告'});

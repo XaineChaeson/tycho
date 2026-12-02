@@ -1590,7 +1590,7 @@ export function createRunner(options: RunnerOptions) {
             const fitting = movable && target && rehostTask && availableTo(target, placed)
               .filter((each) => (options.outputReady?.(each.id) ?? true)
                 && (options.fits?.(each.id, target.executor, target.machine === undefined) ?? true)
-                && revisionSet(ledger.applicable(rehostTask.project_id, null, undefined, each.id)) === preparedKnowledge);
+                && revisionSet(ledger.applicable(rehostTask.project_id, undefined, each.id)) === preparedKnowledge);
             const next = target && fitting && (await findMachine(target, fitting, false, tried));
             const moved = await serial(run.id, async () => {
               if (!mayStart(run.id)) return undefined;

@@ -274,10 +274,8 @@ export function requireWithinLimits(...args: Parameters<typeof knowledgeOverLimi
   return knowledgeOverLimit(...args);
 }
 
-// What a project's Router is given (docs/design/project-sessions.md §3, knowledge §4.2): of the
-// global entries and this project's, those for any role — the ledger's applicable(project, no
-// role), which is what `entries` are. The resident ones go into a context once, in full, when it
-// starts: `resident` are their revisions, which the context keeps, and any change to them means a
+// The ledger selects global entries and this project's entries for the Router (knowledge §4.2).
+// Resident entries go into a context once, in full, when it starts: `resident` are their revisions, which the context keeps, and any change to them means a
 // new context, so that no rule that stopped holding stays in one. The rest are a catalog — what
 // there is, not what it says — that a turn carries whenever it changed.
 export interface HostVersionState {

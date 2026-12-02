@@ -270,10 +270,7 @@ function readAtEnd(box: RunBox, start: Standing | null, githubEnv?: Record<strin
   return { ...record, remote_head: remote.head, ...(remote.problem === null ? {} : { problem: remote.problem.slice(0, SAID_MAX) }) };
 }
 
-// The record as the client reports it with the round's state, written before the exit code so
-// that whoever reads the round's end finds it beside (node/code-check.ts does the same). One that
-// cannot be written leaves the round's end as it is, and the host then reads "the machine
-// reported nothing" and binds no review.
+// Write the source head before the exit code so both are visible when the host reads the result.
 export function writeSourceHead(box: RunBox, record: NodeSourceHead): void {
   mkdirSync(box.procDir, { recursive: true });
   const path = join(box.procDir, 'source-head');

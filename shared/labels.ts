@@ -351,7 +351,7 @@ export let ALL_PROJECTS_ARCHIVED_TEXT: string = t('sh.labels.allProjectsArchived
 export interface Lost {
   eligible_at: string | null;
   stopping: boolean;
-  blocked: 'paused' | 'project_paused' | 'project_archived' | 'recovering' | 'no_role' | 'no_machine' | 'limit' | null;
+  blocked: 'paused' | 'project_paused' | 'project_archived' | 'recovering' | 'no_machine' | 'limit' | null;
   missing_login?: string | null;
   unverifiable?: string | null;
   // With `no_machine`: what exactly no login of the Task can take the continuation for.
@@ -363,6 +363,7 @@ const CONTINUATION_BLOCKS: Readonly<Record<string, string>> = localeMap({
   project_paused: 'sh.labels.lost.blockedProjectPaused',
   project_archived: 'sh.labels.lost.blockedProjectArchived',
   recovering: 'sh.labels.lost.blockedRecovering',
+  no_role: 'sh.roles.noRoleLost', // Pre-v60 records.
   no_machine: 'sh.labels.noMachine',
   limit: 'sh.labels.lost.blockedLimit',
 });
@@ -378,7 +379,6 @@ export function lostLine(lost: Lost | null | undefined, now: number = Date.now()
   if (lost.stopping) return t('sh.labels.lost.settleInterruptedAt', { time });
   if (Date.parse(lost.eligible_at) > now) return t('sh.labels.lost.autoContinueAfter', { time });
   if (lost.blocked === 'no_machine' && lost.waiting) return waitLine(lost.waiting, now) ?? t('sh.labels.noMachine');
-  if (lost.blocked === 'no_role') return t('sh.roles.noRoleLost');
   return (lost.blocked && CONTINUATION_BLOCKS[lost.blocked]) ?? t('sh.labels.lost.waitingContinuation');
 }
 

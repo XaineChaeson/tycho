@@ -164,7 +164,7 @@ test('a curation verdict that does not hold is a short delivery: the curation ta
   const t0 = f.task(curationId);
   const run = f.ledger.createRun(t0.id, {
     login: GATE, machine: f.ledger.getMachine('h1')!, expectedRevision: t0.revision,
-    snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: f.ledger.applicable(t0.project_id, null).map(givenOf) },
+    snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: f.ledger.applicable(t0.project_id).map(givenOf) },
   }, USER);
   f.ledger.markRunRunning(run.id);
   const { task } = settleGate(f, run, { result: 'maybe' });
@@ -307,7 +307,7 @@ test('curation: one task per group of entries, merged while it waits; its change
   const before = f.count('task');
   const { task } = (() => {
     const t0 = f.task(first);
-    const run = f.ledger.createRun(t0.id, { login: GATE, machine: f.ledger.getMachine('h1')!, expectedRevision: 1, snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: f.ledger.applicable(t0.project_id, null).map(givenOf) } }, USER);
+    const run = f.ledger.createRun(t0.id, { login: GATE, machine: f.ledger.getMachine('h1')!, expectedRevision: 1, snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: f.ledger.applicable(t0.project_id).map(givenOf) } }, USER);
     f.ledger.markRunRunning(run.id);
     f.ledger.settleRun(run.id, 0, { status: 'done', summary: '整理', artifacts: [{ kind: 'report', ref: '最后一条消息' }], knowledge_verdict: {
       result: 'pass', reason: '乙重复甲',
@@ -376,7 +376,7 @@ test('an applied curation verdict wakes no Router turn; one that came back short
     const t0 = f.task(taskId);
     const run = f.ledger.createRun(t0.id, {
       login: GATE, machine: f.ledger.getMachine('h1')!, expectedRevision: t0.revision,
-      snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: f.ledger.applicable(t0.project_id, null).map(givenOf) },
+      snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: f.ledger.applicable(t0.project_id).map(givenOf) },
     }, USER);
     f.ledger.markRunRunning(run.id);
     return settleGate(f, run, verdict);
@@ -669,7 +669,7 @@ test('running curation task does not silently swallow new entries or new reasons
     login: GATE,
     machine: f.ledger.getMachine('h1')!,
     expectedRevision: t0.revision,
-    snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: f.ledger.applicable(t0.project_id, null).map(givenOf) },
+    snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: f.ledger.applicable(t0.project_id).map(givenOf) },
   }, USER);
   f.ledger.markRunRunning(run.id);
   assert.equal(f.task(first).state, 'running');

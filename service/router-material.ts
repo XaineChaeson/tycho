@@ -61,7 +61,7 @@ export function routerMaterial(
   const recentResumableLimit = Math.max(0, Math.floor(options.recentResumableLimit ?? 8));
   const project = ledger.getProject(projectId);
   const lead = leadId !== null ? ledger.getLead?.(leadId) ?? null : null;
-  const rawEntries = ledger.applicable(projectId, null);
+  const rawEntries = ledger.applicable(projectId);
   const entries = lead && lead.knowledge_prefixes.length > 0
     ? rawEntries.filter((entry) => {
       if (entry.project_ids === null) return true;

@@ -166,7 +166,7 @@ test('a round prepared before a skill was published still creates cleanly with i
   const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g', acceptance: 'a' }, USER);
   f.ledger.queueTask(task.id, USER);
   f.ledger.putAccount({ ...ACCOUNT, tiers: { standard: content('{}') } }, USER, 'ref-t1');
-  const prepared = f.ledger.applicable(f.projectId, 'implement').map(givenOf);
+  const prepared = f.ledger.applicable(f.projectId).map(givenOf);
   skill(f.ledger, { title: '新来的技能' });
   const run = f.ledger.createRun(task.id, { login: { ...ACCOUNT, tiers: { standard: content('{}') } }, machine: f.ledger.getMachine('h1')!, expectedRevision: 1, snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: prepared } }, USER);
   const snap = JSON.parse(run.snapshot_json) as Snapshot;
@@ -180,7 +180,7 @@ test('the Router and the knowledge MCP see the skills in their catalogs, reads a
   const project = skill(f.ledger, { title: '项目技能', project_ids: [f.projectId] });
   skill(f.ledger, { title: '其他项目的技能', project_ids: [f.ledger.createProject({ name: '别的项目' }, USER)] });
   f.ledger.propose(create({ title: '常驻知识', loading: 'resident' }), OWNER_SAYS, OWNER);
-  const router = routerKnowledge(f.ledger.applicable(f.projectId, null));
+  const router = routerKnowledge(f.ledger.applicable(f.projectId));
   assert.match(router.catalog, /\[tycho 技能\]/);
   assert.ok(router.catalog.includes(`全局技能（${global}@1，全局）`) && router.catalog.includes(`项目技能（${project}@1，项目）`));
   assert.equal(router.catalog.includes('其他项目的技能'), false, '只列当前项目能用的技能');

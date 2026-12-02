@@ -17,7 +17,6 @@ export interface FactTaskInput {
   project_id: string | null;
   title: string;
   goal?: string | null;
-  role_id?: string | null;
   state?: string;
   reason?: string | null;
 }

@@ -371,9 +371,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
 
   // Where this round's code is, prepared here and now: after the gate and the round marker,
   // and before anything is started, so that a round whose code cannot be prepared is one
-  // that never ran (docs/design/code-sources.md §2). A read-only round's checkout is
-  // baselined before the Worker starts (node/code-check.ts): a round whose code could not be
-  // checked afterwards is not started.
+  // that never ran (docs/design/code-sources.md §2).
   //
   // The host's GitHub token, when it has one, is what the code fetch of a github.com source
   // runs over (node/source.ts), and on a writable round it is the Worker's own as well (its git

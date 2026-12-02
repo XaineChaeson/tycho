@@ -180,7 +180,6 @@ export const WHY_QUESTIONS = localeMap({
 });
 
 export let GLOBAL_LABEL: string = t('sh.knowledge.globalLabel');
-export let ANY_ROLE_LABEL: string = t('sh.knowledge.anyRoleLabel');
 
 // One entry's scope in words: 全局, or the projects it names, with the roles it is narrowed to.
 export function scopeText(projectNames: readonly string[] | null, roleNames: readonly string[]): string {
@@ -205,7 +204,6 @@ onLocaleChange(() => {
   VERIFIED_TEXT = t('sh.knowledge.verified');
   UNVERIFIED_TEXT = t('sh.knowledge.unverified');
   GLOBAL_LABEL = t('sh.knowledge.globalLabel');
-  ANY_ROLE_LABEL = t('sh.knowledge.anyRoleLabel');
   NOT_FOUND_IN_SCOPE = t('sh.knowledge.notFoundInScope');
   SERVICE_UNAVAILABLE = t('sh.knowledge.serviceUnavailable');
 });

@@ -105,7 +105,7 @@ export function createLibrary(ledger: LibraryLedger): LibraryTool[] {
           throw new InputError(`当前运行轮次的知识令牌仅限读取所属项目 ${scopedProjectId}`);
         }
         const project = ledger.getProject(project_id);
-        const entries = ledger.applicable(project.id, null);
+        const entries = ledger.applicable(project.id);
         const hostVersion = ledger.hostVersionState?.() ?? null;
         const knowledge = entries.filter(({ kind }) => kind === 'knowledge');
         const wikiVaults = ledger.wiki?.listProjectVaults(project.id) ?? [];

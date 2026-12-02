@@ -336,8 +336,8 @@ test('an entry for a set of projects reaches the rounds of each of them, and of 
   const other = f.ledger.createProject({ name: '别的项目' }, USER);
   const third = f.ledger.createProject({ name: '第三个' }, USER);
   const shared = publish(f.ledger, { title: '两个项目共用', body: '共用正文', project_ids: [f.projectId, other] });
-  assert.deepEqual(f.ledger.applicable(other, 'implement').map(({ id }) => id), [shared.id]);
-  assert.deepEqual(f.ledger.applicable(third, 'implement'), []);
+  assert.deepEqual(f.ledger.applicable(other).map(({ id }) => id), [shared.id]);
+  assert.deepEqual(f.ledger.applicable(third), []);
   queued();
   await dispatcher.tick();
   const snapshot = snapshotOf(launched[0]!);
@@ -359,7 +359,7 @@ test('an on-demand body counts towards the snapshot limit and trims gracefully i
   const trimmedFile = snapshotFiles(firstSnap).find(({ path }) => path === `knowledge/${big.id}@1.md`);
   assert.ok(trimmedFile === undefined || Buffer.byteLength(trimmedFile.text, 'utf8') <= 1000);
   // Advisory diagnostic still accurately reports snapshot over-limit without complaining about brief.
-  const entries = f.ledger.applicable(f.projectId, 'implement');
+  const entries = f.ledger.applicable(f.projectId);
   const diag = knowledgeOverLimit(entries, '', limits)!;
   assert.match(diag, /快照里的知识与技能文件合计 [\d.]+ KiB，超过上限 1\.0 KiB/);
   assert.ok(diag.includes(`${big.id}@1“长的按需条目”`));

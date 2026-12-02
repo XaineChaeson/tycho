@@ -50,7 +50,7 @@ const DISPATCH_ACTIONS = new Set([
   'run.settle', 'dispatch.capacity_released', 'run.unknown', 'approval.answer', 'approval.auto_proceed',
   'project.update', 'project.resume', 'project.pause', 'project.delete', 'project.archive', 'project.unarchive', 'project.force_stop',
   'setting.update', 'dispatch.configuration', 'pause.set', 'ledger.restore_confirm', 'input.add', 'input.update', 'input.delete', 'input.void',
-  'role.create', 'role.update', 'role.delete', 'account.create', 'account.update', 'account.delete', 'account.credential_set',
+  'account.create', 'account.update', 'account.delete', 'account.credential_set',
   'machine_login.create', 'machine_login.update', 'machine_login.delete', 'pool_login.update',
   'login.rest_end', 'login.signed_in_again', 'node_pool.create', 'node_pool.update', 'node_pool.delete',
   'machine.create', 'machine.update', 'machine.delete', 'machine.drain', 'machine.destroyed',
@@ -264,7 +264,7 @@ export function createDispatcher(options: DispatcherOptions) {
   function prepare(task: TaskRow, login: Login, machine: Machine, runs: RunRow[], source: SnapshotSource | undefined): Snapshot {
     // What the previous round left is what the last round that ran left.
     const rounds = runs.filter((run) => !neverStarted(run) && !workerNeverRan(run));
-    const knowledge = [...ledger.applicable(task.project_id, null, undefined, machine.id)];
+    const knowledge = [...ledger.applicable(task.project_id, undefined, machine.id)];
     const named = namedSkillsOf(task);
     for (const id of named) {
       if (knowledge.some((entry) => entry.id === id)) continue;
@@ -476,7 +476,7 @@ export function createDispatcher(options: DispatcherOptions) {
     let scoped = candidates.filter((machine) => machineFitsTaskPool(machine, task));
     if (named.length > 0 && scoped.length > 0) {
       const hasNamedOn = (machineId: string): boolean => {
-        const available = ledger.applicable(task.project_id, null, undefined, machineId);
+        const available = ledger.applicable(task.project_id, undefined, machineId);
         return named.every((id) => available.some((entry) => entry.id === id && entry.kind === 'skill'));
       };
       // Only narrow by machine scope when at least one registered machine can satisfy the named

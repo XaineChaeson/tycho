@@ -55,7 +55,7 @@
   "set.router.accountOptionReason": "{name} ({executor}, {reason})",
   "set.router.accountOptionUnsupported": "{name} ({executor}, does not support Router)",
   "set.router.tierStale": "{tier} ({stale})",
-  "set.router.operateTierWarn": "The Router's job is judgment and coordination; the Operate tier is not recommended.",
+  "set.router.operateTierWarn": "The Router's job is judgment and coordination; the Light tier is not recommended.",
   "set.router.processLabel": "Router process",
   "set.router.processHelp": "Changes to {names} take effect the next time the Router starts. Click \"Restart Router\" to apply them now.",
   "set.wecom.secretHelp": "WeCom Smart Bot Secret. Write-only — once saved, it is never displayed again. Stored locally on this host outside the ledger, so it is not included in backups. Reconnects immediately after saving.",

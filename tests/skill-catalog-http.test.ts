@@ -99,7 +99,7 @@ test('GET /api/knowledge/effective applies project scope and measures UTF-8 brie
 
   await update('on_demand');
   const demand = await effective(project.id);
-  const entries = f.ledger.applicable(project.id, null);
+  const entries = f.ledger.applicable(project.id);
   assert.deepEqual(demand.on_demand.map(({ id }) => id), [ALPHA_ID]);
   assert.deepEqual(demand.resident, []);
   assert.equal(demand.budget.brief_bytes, Buffer.byteLength(briefSections(entries, project.name)));
@@ -115,7 +115,7 @@ test('GET /api/knowledge/effective applies project scope and measures UTF-8 brie
     [{ id: ALPHA_ID, origin: 'directory', bytes: Buffer.byteLength(ALPHA_BODY) }]);
   assert.deepEqual(resident.on_demand, []);
   assert.ok(resident.budget.brief_bytes > 0);
-  assert.equal(resident.budget.brief_bytes, Buffer.byteLength(briefSections(f.ledger.applicable(project.id, null), project.name)));
+  assert.equal(resident.budget.brief_bytes, Buffer.byteLength(briefSections(f.ledger.applicable(project.id), project.name)));
   assert.equal(resident.budget.snapshot_bytes, 0);
   assert.equal(resident.budget.over_limit, null);
 
@@ -143,7 +143,7 @@ test('owner publication materializes a single managed skill and retirement remov
   assert.deepEqual(page.directory_skills.map(({ slug, managed_ledger_id }) => [slug, managed_ledger_id]), [
     ['alpha-skill', null], ['release-checklist', entry.id],
   ]);
-  assert.deepEqual(f.ledger.applicable(f.projectId, 'implement').map(({ id }) => id).sort(),
+  assert.deepEqual(f.ledger.applicable(f.projectId).map(({ id }) => id).sort(),
     [ALPHA_ID, entry.id].sort());
 
   const retired = await post(`/api/knowledge/entries/${entry.id}/retire`, { revision: 1, reason: '发布流程已更换' });
@@ -153,18 +153,18 @@ test('owner publication materializes a single managed skill and retirement remov
   assert.equal(existsSync(managedDir), false);
   assert.deepEqual(readFileSync(alpha), Buffer.from(ALPHA_FILE));
   assert.deepEqual(readFileSync(legacy), Buffer.from(LEGACY_FILE));
-  assert.deepEqual(f.ledger.applicable(f.projectId, 'implement').map(({ id }) => id), [ALPHA_ID]);
+  assert.deepEqual(f.ledger.applicable(f.projectId).map(({ id }) => id), [ALPHA_ID]);
 });
 
 test('createRun freezes the applicable directory revision and read_library resolves its ID', async (t) => {
   const { f, alpha } = await setup(t);
   const { ledger } = f;
   const task = f.queuedTask();
-  const initial = ledger.applicable(task.project_id, null);
+  const initial = ledger.applicable(task.project_id);
   assert.deepEqual(initial.map(({ id }) => id), [ALPHA_ID]);
 
   writeFileSync(alpha, ALPHA_FILE + '\n最后记录核对结果。\n');
-  const applicable = ledger.applicable(task.project_id, null);
+  const applicable = ledger.applicable(task.project_id);
   assert.notEqual(revisionSet(initial), revisionSet(applicable));
 
   const run = ledger.createRun(task.id, {

@@ -463,7 +463,7 @@ test('a project waits for a running knowledge curation before it may go, and cle
   const curationTask = f.task(f.ledger.curate({ entries: [entry], reason: '需要整理' }, USER));
   const run = f.ledger.createRun(curationTask.id, {
     login: GATE, machine: f.ledger.getMachine('h1')!, expectedRevision: curationTask.revision,
-    snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: f.ledger.applicable(curationTask.project_id, null).map(givenOf) },
+    snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: f.ledger.applicable(curationTask.project_id).map(givenOf) },
   }, USER);
   f.ledger.markRunRunning(run.id);
   f.ledger.setProjectArchived(f.projectId, true, USER);
