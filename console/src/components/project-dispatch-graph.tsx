@@ -10,7 +10,8 @@ import { isActiveExecutionState, isScheduledTaskState, isTerminalTaskState } fro
 import { formatTime } from '@shared/time.ts';
 import { toneOf, type Tone } from '@/components/bits';
 import { useI18n, type TranslationParams } from '@/lib/i18n';
-import type { Project, ProjectLead, Task, TaskAssignment, TaskRunSpan } from '@/lib/types';
+import { resolveMachineDisplayName } from '@/lib/machines';
+import type { Machine, Project, ProjectLead, Task, TaskAssignment, TaskRunSpan } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 type TranslateFn = (key: string, params?: TranslationParams) => string;
@@ -323,9 +324,14 @@ function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
-function formatLeadActor(lead: ProjectLead | undefined, t: TranslateFn): string {
+function formatLeadActor(
+  lead: ProjectLead | undefined,
+  t: TranslateFn,
+  machines: readonly Pick<Machine, 'id' | 'uid'>[] = [],
+): string {
   if (!lead) return t('proj.graph.leadActorDefault');
-  const firstMachine = lead.online_machines?.[0] ?? lead.placement_machines[0];
+  const rawMachine = lead.online_machines?.[0] ?? lead.placement_machines[0];
+  const firstMachine = rawMachine ? resolveMachineDisplayName(machines, rawMachine) : undefined;
   const place = lead.placement_mode === 'machine'
     ? (firstMachine ? `@${firstMachine}` : t('proj.leads.placementMachine', { machines: 'node' }))
     : 'Host';

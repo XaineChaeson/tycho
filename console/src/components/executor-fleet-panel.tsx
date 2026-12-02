@@ -18,6 +18,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { messageOf, post, put } from '@/lib/api';
 import { useI18n, type I18nContextValue } from '@/lib/i18n';
+import { isActiveMachine } from '@/lib/machines';
 import { accountsQuery, executorUpdatesQuery } from '@/lib/queries';
 import type { Machine } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -75,7 +76,8 @@ function stateBadge(job: ExecutorUpdateJobView, t: I18nContextValue['t']) {
   }
 }
 
-export function countOutdatedCliCells(machines: Machine[], fleet: ExecutorFleetStatus | undefined): number {
+export function countOutdatedCliCells(rawMachines: Machine[], fleet: ExecutorFleetStatus | undefined): number {
+  const machines = rawMachines.filter(isActiveMachine);
   const executors = new Set<string>();
   for (const m of machines) {
     for (const e of m.node.executors?.executors ?? []) {
@@ -99,7 +101,8 @@ export function countOutdatedCliCells(machines: Machine[], fleet: ExecutorFleetS
   return count;
 }
 
-export function ExecutorFleetPanel({ machines }: { machines: Machine[] }) {
+export function ExecutorFleetPanel({ machines: rawMachines }: { machines: Machine[] }) {
+  const machines = useMemo(() => rawMachines.filter(isActiveMachine), [rawMachines]);
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const { data: fleet, isPending, error } = useQuery(executorUpdatesQuery);

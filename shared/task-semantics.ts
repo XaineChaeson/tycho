@@ -202,3 +202,55 @@ export function taskRecencyMs(
   const ms = Date.parse(raw);
   return Number.isNaN(ms) ? 0 : ms;
 }
+
+// ---- Canonical Decision Attribution & AI-Unreviewed SSOT (shared by http.ts & Console) ----
+
+export type DecisionAttribution = 'owner' | 'ai' | 'timeout' | 'overridden';
+
+export interface DecisionAttributionInput {
+  state?: string | null;
+  answered_by?: string | null;
+  answered_via?: string | null;
+  prior_answers?: readonly unknown[] | null;
+  reviewed_at?: string | null;
+}
+
+export function decisionAttribution(card: Pick<DecisionAttributionInput, 'answered_by' | 'answered_via' | 'prior_answers'>): DecisionAttribution {
+  if (Array.isArray(card.prior_answers) && card.prior_answers.length > 0) return 'overridden';
+  if (card.answered_via === 'timeout' || card.answered_by === 'auto') return 'timeout';
+  if (card.answered_via === 'advisory' || card.answered_via === 'router' || card.answered_by === 'router') return 'ai';
+  return 'owner';
+}
+
+export function isUnreviewedAiDecision(card: DecisionAttributionInput): boolean {
+  if (card.state !== undefined && card.state !== 'answered') return false;
+  const attr = decisionAttribution(card);
+  return (attr === 'ai' || attr === 'timeout') && !card.reviewed_at;
+}
+
+// ---- Canonical Machine Classification & Lifecycle SSOT (shared by http.ts, tools.ts & Console) ----
+
+export const MACHINE_CLASSES = ['permanent', 'pool_member', 'ephemeral'] as const;
+export type MachineClass = (typeof MACHINE_CLASSES)[number];
+
+export const MACHINE_LIFECYCLES = ['active', 'draining', 'retired'] as const;
+export type MachineLifecycle = (typeof MACHINE_LIFECYCLES)[number];
+
+export function classifyMachine(input: {
+  poolId?: string | null;
+  ephemeral?: boolean;
+  drainAt?: string | null;
+  leftAt?: string | null;
+}): { machine_class: MachineClass; lifecycle: MachineLifecycle } {
+  const machine_class: MachineClass = input.poolId
+    ? 'pool_member'
+    : input.ephemeral
+      ? 'ephemeral'
+      : 'permanent';
+  const lifecycle: MachineLifecycle = input.leftAt
+    ? 'retired'
+    : input.drainAt
+      ? 'draining'
+      : 'active';
+  return { machine_class, lifecycle };
+}

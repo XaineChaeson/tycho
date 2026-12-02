@@ -460,6 +460,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     const names = range.machines.map(({ name }) => name);
     const allows = (id: string): boolean => (names.length === 0 && range.gone > 0 ? false : inRange(names, id));
     return machines.list().filter((machine) => {
+      if (machine.leftAt !== undefined) return false;
       if (machine.poolId !== undefined) {
         const pool = ledger.nodePools?.getPool(machine.poolId);
         return pool !== undefined && poolAllowedForProject(pool, scope.projectId);
@@ -628,8 +629,9 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             const substitutes = takes.filter(({ tier, from }) => tier !== from);
             return {
               id: login.name,
-              kind: own ? 'machine' : 'account',
+              kind: login.poolId !== undefined ? 'pool' : own ? 'machine' : 'account',
               executor: login.executor,
+              ...(login.poolId !== undefined ? { pool_id: login.poolId } : {}),
               ...(own ? { machine: login.machine, signed_in: status === null ? null : status.installed && status.logged_in !== false } : {}),
               tiers: takes.map(({ tier }) => tier),
               ...(substitutes.length === 0 ? {} : { tier_from: Object.fromEntries(substitutes.map(({ tier, from }) => [tier, from] as const)) }),

@@ -4,6 +4,7 @@ import { BookOpen, Cpu, FolderKanban, MessageSquare, Pin, Server, Sparkles } fro
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { WORK_GROUPS, workGroup } from '@shared/labels.ts';
+import { quotaSeverityTone, selectPrimaryQuotaWindow } from '@shared/logical-accounts.ts';
 import { taskRecencyMs } from '@shared/task-semantics.ts';
 import type { UsageReport } from '@shared/usage.ts';
 import {
@@ -433,8 +434,9 @@ export function RhythmSpendPanel({
 }
 
 function quotaBarColor(remaining: number): string {
-  if (remaining < 15) return 'bg-failed';
-  if (remaining < 40) return 'bg-waiting';
+  const tone = quotaSeverityTone(remaining);
+  if (tone === 'failed') return 'bg-failed';
+  if (tone === 'waiting') return 'bg-waiting';
   return 'bg-success';
 }
 
@@ -443,12 +445,15 @@ function QuotaMeterRow({ item }: { item: QuotaLoginItem }) {
   const special = item.usage
     .map((fig) => formatSpecialQuotaLabel(fig.window))
     .find((label) => label !== null) ?? null;
-  const tightWindow = item.fiveHour ?? item.sevenDay ?? item.usage[0] ?? null;
+  // Pair the tightest remaining percentage with THAT EXACT SAME window's reset countdown.
+  const primaryWindow = selectPrimaryQuotaWindow(item.usage);
+  const effectiveRemaining = primaryWindow?.remaining_pct ?? item.tightestRemaining;
   const resetText = item.resting
     ? formatResetCountdown(item.restUntil)
-    : formatResetCountdown(tightWindow?.resets_at);
+    : formatResetCountdown(primaryWindow?.resets_at ?? item.sevenDay?.resets_at ?? item.fiveHour?.resets_at);
 
   const showProvider = !titleMentionsProvider(item.name, item.providerLabel, item.executor);
+  const severity = effectiveRemaining !== null ? quotaSeverityTone(effectiveRemaining) : null;
 
   return (
     <li className="grid gap-1 py-2 first:pt-0 last:pb-0">
@@ -468,9 +473,9 @@ function QuotaMeterRow({ item }: { item: QuotaLoginItem }) {
             <Badge tone="failed">{t('core.home.quotaRelogin')}</Badge>
           ) : item.resting ? (
             <Badge tone="waiting">{t('core.home.quotaResting')}</Badge>
-          ) : item.tightestRemaining !== null ? (
-            <span className={cn('font-semibold', item.tightestRemaining < 15 ? 'text-failed-foreground' : item.tightestRemaining < 40 ? 'text-waiting-foreground' : 'text-foreground')}>
-              {`${item.tightestRemaining}%`}
+          ) : effectiveRemaining !== null ? (
+            <span className={cn('font-semibold', severity === 'failed' ? 'text-failed-foreground' : severity === 'waiting' ? 'text-waiting-foreground' : 'text-foreground')}>
+              {`${effectiveRemaining}%`}
             </span>
           ) : special ? (
             <span className="font-medium text-muted-foreground">{special.value}</span>
@@ -479,12 +484,12 @@ function QuotaMeterRow({ item }: { item: QuotaLoginItem }) {
           )}
         </span>
       </div>
-      {item.tightestRemaining !== null && !item.needsRelogin ? (
+      {effectiveRemaining !== null && !item.needsRelogin ? (
         <div className="flex items-center gap-2">
           <div className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
             <div
-              className={cn('h-full rounded-full transition-[width] duration-200 motion-reduce:transition-none', quotaBarColor(item.tightestRemaining))}
-              style={{ width: `${Math.max(2, Math.min(100, item.tightestRemaining))}%` }}
+              className={cn('h-full rounded-full transition-[width] duration-200 motion-reduce:transition-none', quotaBarColor(effectiveRemaining))}
+              style={{ width: `${Math.max(2, Math.min(100, effectiveRemaining))}%` }}
             />
           </div>
           {resetText ? <span className="flex-none text-2xs text-faint tabular-nums">{resetText}</span> : null}

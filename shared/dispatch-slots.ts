@@ -389,7 +389,12 @@ export function quotaPressureOf(windows: readonly QuotaWindowInput[], now: numbe
       hasUnlimited = true;
       continue;
     }
-    if (name.startsWith('balance:') || name.startsWith('spend:')) {
+    if (
+      name.startsWith('balance:')
+      || name.startsWith('bonus_balance:')
+      || name.startsWith('api_balance:')
+      || name.startsWith('spend:')
+    ) {
       hasPayg = true;
       continue;
     }

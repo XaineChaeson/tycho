@@ -1,7 +1,8 @@
 // Login x Tier competence & cost evidence panel for the Usage page.
 // Fetches /api/usage/competence for the active time window and renders deterministic
 // routing advice grounded in actual work rounds, review verdicts, escalations and cost.
-import { useEffect, useState, type ReactNode } from 'react';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import type { ReactNode } from 'react';
 import {
   COMPETENCE_ADVICE_LABELS,
   COMPETENCE_MIN_SAMPLE_SIZE,
@@ -15,6 +16,7 @@ import { Empty, Mono, Note, Problem, SectionTitle } from '@/components/bits';
 import { Badge, type BadgeTone } from '@/components/ui/badge';
 import { api, messageOf } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
+import { PAGE } from '@/lib/queries';
 import { formatDuration, formatTokens, formatUsd, rangeOf, type Range } from '@/lib/usage';
 import { cn } from '@/lib/utils';
 
@@ -65,35 +67,14 @@ function formatRowCost(row: CompetenceRow): { text: string; faint: boolean } {
 
 export function CompetencePanel({ days, className, action }: { days: Range; className?: string; action?: ReactNode }) {
   const { t } = useI18n();
-  const [loaded, setLoaded] = useState<{ days: Range; report: CompetenceReport } | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    setError(null);
-
-    api<CompetenceReport>(competencePath(days), { signal: controller.signal })
-      .then((data) => {
-        if (controller.signal.aborted) return;
-        setLoaded({ days, report: data });
-        setLoading(false);
-      })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted) return;
-        setError(messageOf(err));
-        setLoading(false);
-      });
-
-    return () => {
-      controller.abort();
-    };
-  }, [days]);
-
-  // Keep the previous window visible (faded) while fetching the newly selected window so switching
-  // 7d/30d/90d never collapses the page height or jolts the user's scroll position.
-  const report = error === null ? (loaded?.report ?? null) : null;
+  const query = useQuery({
+    queryKey: [PAGE, 'competence', days],
+    queryFn: ({ signal }) => api<CompetenceReport>(competencePath(days), { signal }),
+    placeholderData: keepPreviousData,
+  });
+  const loading = query.isFetching;
+  const error = query.error ? messageOf(query.error) : null;
+  const report = error === null ? (query.data ?? null) : null;
   const minSample = report?.min_sample_size ?? COMPETENCE_MIN_SAMPLE_SIZE;
   const hasPartialPricing = report?.rows.some((row) => row.unpriced_rounds > 0 && row.list_cost_usd > 0) ?? false;
 

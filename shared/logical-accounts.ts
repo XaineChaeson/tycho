@@ -1,0 +1,123 @@
+// Canonical LogicalAccount & Quota Presentation SSOT shared across Backend (`service/`)
+// and Console (`console/src/`). Zero external dependencies.
+//
+// Guarantees:
+//   1. Single primary quota window selection: remaining percentage and reset countdown ALWAYS
+//      come from the EXACT SAME tightest quota window (never 7d % paired with 5h reset).
+//   2. Single quota severity threshold across all UI meters (<= 10% failed, <= 20% waiting, else success).
+//   3. Single wire contract (`LogicalAccountSummary`) emitted by `/api/accounts` and consumed by
+//      Accounts, Dispatch Slots, Quota Popover, Overview Fleet Panel, Usage, and Competence views.
+import { remainingPercent, type LoginStatus } from './labels.ts';
+
+export type QuotaWindowFigure = LoginStatus['usage'][number];
+
+export type QuotaSeverityTone = 'failed' | 'waiting' | 'success';
+
+export const QUOTA_CRITICAL_PCT = 10;
+export const QUOTA_LOW_PCT = 20;
+
+export function quotaSeverityTone(remainingPct: number): QuotaSeverityTone {
+  if (remainingPct <= QUOTA_CRITICAL_PCT) return 'failed';
+  if (remainingPct <= QUOTA_LOW_PCT) return 'waiting';
+  return 'success';
+}
+
+export interface PrimaryQuotaWindow {
+  window: string;
+  used: number;
+  remaining_pct: number;
+  resets_at: string | null;
+  at: string | null;
+}
+
+const SPECIAL_WINDOW_PREFIXES = ['balance:', 'bonus_balance:', 'api_balance:', 'gateway_budget:', 'gateway_unlimited:', 'spend:'] as const;
+
+export function isPercentageQuotaWindow(figure: Pick<QuotaWindowFigure, 'window' | 'used'>): boolean {
+  if (typeof figure.used !== 'number' || !Number.isFinite(figure.used)) return false;
+  for (const prefix of SPECIAL_WINDOW_PREFIXES) {
+    if (figure.window.startsWith(prefix)) return false;
+  }
+  return true;
+}
+
+// Selects the single tightest active percentage quota window and pairs its `remaining_pct`
+// with THAT EXACT SAME window's `resets_at` (eliminating cross-window countdown drift).
+export function selectPrimaryQuotaWindow(
+  usage: readonly QuotaWindowFigure[],
+  nowMs: number = Date.now(),
+): PrimaryQuotaWindow | null {
+  let best: PrimaryQuotaWindow | null = null;
+  for (const fig of usage) {
+    if (!isPercentageQuotaWindow(fig)) continue;
+    if (fig.resets_at) {
+      const resetMs = Date.parse(fig.resets_at);
+      if (Number.isFinite(resetMs) && resetMs <= nowMs) continue;
+    }
+    const rem = remainingPercent(fig.used);
+    if (rem === null) continue;
+    if (
+      best === null
+      || rem < best.remaining_pct
+      || (rem === best.remaining_pct && fig.window.includes('seven_day'))
+    ) {
+      best = {
+        window: fig.window,
+        used: fig.used,
+        remaining_pct: rem,
+        resets_at: fig.resets_at ?? null,
+        at: fig.at ?? null,
+      };
+    }
+  }
+  return best;
+}
+
+export type LogicalAccountStanding = 'usable' | 'resting' | 'quota_exhausted' | 'needs_relogin' | 'unavailable';
+
+export interface LogicalAccountTelemetry {
+  five_hour_tokens: number;
+  five_hour_runs: number;
+  day_tokens: number;
+  day_runs: number;
+  week_tokens: number;
+  week_runs: number;
+  total_tokens: number;
+  total_runs: number;
+  last_at: string | null;
+}
+
+export interface LogicalAccountSummary {
+  key: string;
+  slot_key: string;
+  fallback_slot_keys: string[];
+  member_login_ids: string[];
+  executor: string;
+  name: string;
+  account_label: string | null;
+  plan_label: string | null;
+  route: string | null;
+  identity_mixed: boolean;
+  has_central_account: boolean;
+  covered_machines: string[];
+  covered_pools: string[];
+  standing: LogicalAccountStanding;
+  can_route: boolean;
+  needs_relogin: boolean;
+  resting: boolean;
+  rest_until: string | null;
+  primary_quota_window: PrimaryQuotaWindow | null;
+  usage: QuotaWindowFigure[];
+  telemetry: LogicalAccountTelemetry | null;
+  refresh_login_id: string;
+}
+
+export interface FleetMachineCounts {
+  permanent: number;
+  permanent_online: number;
+  pool_members: number;
+  pool_members_online: number;
+  ephemeral_active: number;
+  retired: number;
+  total_active: number;
+  total_online: number;
+}

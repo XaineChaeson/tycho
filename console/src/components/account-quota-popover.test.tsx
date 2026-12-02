@@ -91,9 +91,9 @@ test('renders compact provider remaining summary, opens upward popover with 5h/7
   ]);
 
   const { user, calls } = renderPopover((call) => {
-    if (call.method === 'POST' && call.path === '/api/accounts/acc-codex/check') {
+    if (call.method === 'POST' && call.path === '/api/quota/refresh') {
       codexUsed = 0.4;
-      return { machine: null };
+      return { stale_ms: 600_000, logins: [] };
     }
     if (call.method === 'GET' && call.path === '/api/accounts') {
       const base = baseHandler(call) as { accounts: { id: string; status: { usage: { window: string; used: number }[] } }[] };
@@ -118,7 +118,7 @@ test('renders compact provider remaining summary, opens upward popover with 5h/7
   expect(within(dialog).getByRole('link', { name: '管理全部账号 →' })).toHaveAttribute('href', '/accounts');
 
   await user.click(within(dialog).getByRole('button', { name: '刷新 Codex 主力 额度' }));
-  await waitFor(() => expect(calls).toEqual([{ path: '/api/accounts/acc-codex/check', method: 'POST', body: {} }]));
+  await waitFor(() => expect(calls).toEqual([{ path: '/api/quota/refresh', method: 'POST', body: { login_id: 'acc-codex' } }]));
   await waitFor(() => expect(within(dialog).getByText('剩 60%')).toBeInTheDocument());
 
   await user.keyboard('{Escape}');

@@ -7,6 +7,7 @@ import { useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { t as translate } from '@shared/i18n.ts';
 import { ACCEPT_WITHOUT_REVIEW_LABEL } from '@shared/review.ts';
+import { decisionAttribution, isUnreviewedAiDecision, type DecisionAttribution } from '@shared/task-semantics.ts';
 import { Time } from '@/components/bits';
 import { Markdown } from '@/components/markdown';
 import { Badge, type BadgeTone } from '@/components/ui/badge';
@@ -30,20 +31,7 @@ export interface PresentedQuestion {
   hint: string | null;
 }
 
-export type DecisionAttribution = 'owner' | 'ai' | 'timeout' | 'overridden';
-
-export function decisionAttribution(card: Pick<Approval, 'answered_by' | 'answered_via' | 'prior_answers'>): DecisionAttribution {
-  if (Array.isArray(card.prior_answers) && card.prior_answers.length > 0) return 'overridden';
-  if (card.answered_via === 'timeout' || card.answered_by === 'auto') return 'timeout';
-  if (card.answered_via === 'advisory' || card.answered_via === 'router' || card.answered_by === 'router') return 'ai';
-  return 'owner';
-}
-
-export function isUnreviewedAiDecision(card: Pick<Approval, 'state' | 'answered_by' | 'answered_via' | 'prior_answers' | 'reviewed_at'>): boolean {
-  if (card.state !== 'answered') return false;
-  const attr = decisionAttribution(card);
-  return (attr === 'ai' || attr === 'timeout') && !card.reviewed_at;
-}
+export { decisionAttribution, isUnreviewedAiDecision, type DecisionAttribution };
 
 export function priorAttribution(card: Pick<Approval, 'prior_answered_by' | 'prior_answered_via'>): Exclude<DecisionAttribution, 'overridden'> {
   if (card.prior_answered_via === 'timeout' || card.prior_answered_by === 'auto') return 'timeout';

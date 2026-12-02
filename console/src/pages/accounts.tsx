@@ -305,12 +305,14 @@ function TelemetrySummaryCard({ telemetry, note }: { telemetry: LoginTelemetry |
   );
 }
 
-function SlotMiniPills({ logicalKey, slotsByTier, onOpenPolicy }: {
+function SlotMiniPills({ logicalKey, matchKeys, slotsByTier, onOpenPolicy }: {
   logicalKey: string;
+  matchKeys?: readonly string[];
   slotsByTier: Record<TierId, TierDispatchSlots>;
   onOpenPolicy: () => void;
 }) {
   const { t } = useI18n();
+  const keys = matchKeys && matchKeys.length > 0 ? matchKeys : [logicalKey];
   return (
     <button
       type="button"
@@ -320,7 +322,11 @@ function SlotMiniPills({ logicalKey, slotsByTier, onOpenPolicy }: {
     >
       {TIERS.map((tier) => {
         const slot = slotsByTier[tier.id];
-        const tag = slot.p1.includes(logicalKey) ? 'P1' : slot.p2.includes(logicalKey) ? 'P2' : t('slots.offLabel');
+        const tag = keys.some((k) => slot.p1.includes(k))
+          ? 'P1'
+          : keys.some((k) => slot.p2.includes(k))
+            ? 'P2'
+            : t('slots.offLabel');
         const tone = tag === 'P1'
           ? 'border-brand-border bg-brand-soft text-brand-foreground'
           : tag === 'P2'
@@ -738,6 +744,7 @@ function UnifiedGroupDetail({
 
 function PoolLoginDetail({
   poolLogin,
+  logical,
   page,
   slotsByTier,
   usageOverride,
@@ -752,6 +759,7 @@ function PoolLoginDetail({
   onSignInMember,
 }: {
   poolLogin: PoolLoginView;
+  logical?: ResolvedLogicalAccount;
   page: AccountsAndMachines;
   slotsByTier: Record<TierId, TierDispatchSlots>;
   usageOverride?: NonNullable<Account['status']>['usage'];
@@ -766,20 +774,30 @@ function PoolLoginDetail({
   onSignInMember: (machine: Machine) => void;
 }) {
   const { t } = useI18n();
+  const pools = logical && logical.pools.length > 0 ? logical.pools : [poolLogin];
+  const poolIdSet = new Set(pools.map((p) => p.pool_id));
+  const totalMembers = pools.reduce((sum, p) => sum + p.member_count, 0);
+  const onlineMembers = pools.reduce((sum, p) => sum + p.online_members, 0);
+  const signedInMembers = pools.reduce((sum, p) => sum + p.signed_in_members, 0);
+  const queuedTasks = pools.reduce((sum, p) => sum + p.queued_tasks, 0);
   const provider = formatProviderName(poolLogin.executor);
   const standing = poolLoginStanding(poolLogin);
-  const displayTitle = page.login_aliases?.[poolLogin.id] || `${poolLogin.pool_name} · ${provider}`;
+  const displayTitle = page.login_aliases?.[poolLogin.id]
+    || (pools.length > 1 && logical?.name ? logical.name : `${poolLogin.pool_name} · ${provider}`);
   const verifiedIdentity = poolLogin.identity_mixed
     ? t('acct.pool.identityMixed')
     : [
-        poolLogin.account_label,
-        poolLogin.plan_label,
-        poolLogin.route_label ? t('acct.routeLabel', { route: poolLogin.route_label }) : null,
+        logical?.accountLabel ?? poolLogin.account_label,
+        logical?.planLabel ?? poolLogin.plan_label,
+        (logical?.route ?? poolLogin.route_label) ? t('acct.routeLabel', { route: logical?.route ?? poolLogin.route_label ?? '' }) : null,
       ].filter(Boolean).join(' · ') || t('acct.pool.localIdentityFallback');
-  const usage = usageOverride ?? poolLogin.status?.usage ?? [];
+  const usage = usageOverride ?? logical?.usage ?? poolLogin.status?.usage ?? [];
   const read = usageReadLine(usage);
-  const telemetry = page.login_telemetry?.[poolLogin.id] ?? null;
-  const activeMembers = page.machines.filter((m) => m.pool_id === poolLogin.pool_id && isActiveMachine(m));
+  const telemetry = logical?.telemetry ?? page.login_telemetry?.[poolLogin.id] ?? null;
+  const activeMembers = page.machines.filter((m) => m.pool_id != null && poolIdSet.has(m.pool_id) && isActiveMachine(m));
+  const slotMatchKeys = logical
+    ? [logical.slotKey, ...logical.fallbackSlotKeys, ...logical.memberLoginIds]
+    : [poolLogin.id];
   const statusLine = poolLogin.status?.rejected
     ? NEEDS_LOGIN_TEXT
     : poolLogin.status?.rest
@@ -853,26 +871,28 @@ function PoolLoginDetail({
         <div>
           <div className="text-faint">{t('acct.pool.readinessHeading')}</div>
           <div className="mt-0.5 font-mono font-semibold text-foreground tabular-nums">
-            {t('acct.pool.readyDetail', { signedIn: poolLogin.signed_in_members, online: poolLogin.online_members, total: poolLogin.member_count })}
+            {t('acct.pool.readyDetail', { signedIn: signedInMembers, online: onlineMembers, total: totalMembers })}
           </div>
-          {poolLogin.queued_tasks > 0 ? (
+          {queuedTasks > 0 ? (
             <div className="mt-0.5 text-2xs text-waiting-foreground tabular-nums">
-              {t('acct.detail.badgeQueued', { count: poolLogin.queued_tasks })}
+              {t('acct.detail.badgeQueued', { count: queuedTasks })}
             </div>
           ) : null}
         </div>
         <div>
           <div className="text-faint">{t('mach.pool.factScope')}</div>
           <div className="mt-0.5 font-medium text-foreground">
-            {poolLogin.project_ids === null
-              ? t('mach.pool.scopeAll')
-              : t('mach.pool.scopeSelected', { count: poolLogin.project_ids.length })}
+            {pools.length > 1
+              ? pools.map((p) => p.pool_name).join(' · ')
+              : poolLogin.project_ids === null
+                ? t('mach.pool.scopeAll')
+                : t('mach.pool.scopeSelected', { count: poolLogin.project_ids.length })}
           </div>
-          <div className="mt-0.5 font-mono text-2xs text-faint">{poolLogin.id}</div>
+          <div className="mt-0.5 font-mono text-2xs text-faint">{logical?.slotKey ?? poolLogin.id}</div>
         </div>
         <div>
           <div className="text-faint">{t('acct.detail.currentSlotTitle')}</div>
-          <SlotMiniPills logicalKey={poolLogin.id} slotsByTier={slotsByTier} onOpenPolicy={onOpenPolicy} />
+          <SlotMiniPills logicalKey={logical?.slotKey ?? poolLogin.id} matchKeys={slotMatchKeys} slotsByTier={slotsByTier} onOpenPolicy={onOpenPolicy} />
         </div>
       </div>
 
@@ -1898,6 +1918,7 @@ export function AccountsPage() {
         <PoolLoginDetail
           key={row.key}
           poolLogin={poolLogin}
+          logical={logical}
           page={data!}
           slotsByTier={slotsByTier}
           usageOverride={logical.usage}

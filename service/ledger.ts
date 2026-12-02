@@ -8014,9 +8014,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
-    // Update only `max_runs` (maximum concurrent sessions) for either a centralized account
-    // or a machine login, without touching tiers, credentials, or route settings.
-    setLoginMaxRuns(loginId: string, maxRuns: number | null, ctx: Ctx): { login_id: string; kind: 'account' | 'machine'; max_runs: number | null; previous: number | null } {
+    // Update only `max_runs` (maximum concurrent sessions) for a centralized account,
+    // machine login, or pool-local login (`pool:<poolId>:<executor>`), without touching tiers or credentials.
+    setLoginMaxRuns(loginId: string, maxRuns: number | null, ctx: Ctx): { login_id: string; kind: 'account' | 'machine' | 'pool'; max_runs: number | null; previous: number | null } {
       if (maxRuns !== null && (!Number.isInteger(maxRuns) || maxRuns < 1 || maxRuns > 64)) {
         throw new InputError('最大并行会话数需要为 1 到 64 的整数，或填 null 表示不限');
       }
@@ -8040,8 +8040,39 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           }
           return { login_id: loginId, kind: 'machine', max_runs: maxRuns, previous };
         }
+        const parsedPool = parsePoolLoginId(loginId);
+        if (parsedPool && nodePools.getPool(parsedPool.poolId)) {
+          const settingKeyName = `pool_login.max_runs.${loginId}`;
+          const prevRow = db.get<{ value_json: string }>('SELECT value_json FROM setting WHERE key = ?', settingKeyName);
+          const prevParsed = prevRow ? Number(JSON.parse(prevRow.value_json)) : null;
+          const previous = prevParsed !== null && Number.isInteger(prevParsed) && prevParsed >= 1 && prevParsed <= 64 ? prevParsed : null;
+          if (previous !== maxRuns) {
+            if (maxRuns === null) {
+              db.run('DELETE FROM setting WHERE key = ?', settingKeyName);
+            } else {
+              db.run(
+                `INSERT INTO setting (id, created_at, key, value_json) VALUES (?, ?, ?, ?)
+                 ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json`,
+                ulid(),
+                at,
+                settingKeyName,
+                JSON.stringify(maxRuns),
+              );
+            }
+            writeChange(db, 'pool_login.update', ctx, {}, { login_id: loginId, changed: { max_runs: { from: previous, to: maxRuns } } });
+            db.noteNews();
+          }
+          return { login_id: loginId, kind: 'pool', max_runs: maxRuns, previous };
+        }
         throw new InputError(`找不到这个登录：${loginId}`);
       });
+    },
+
+    getPoolLoginMaxRuns(loginId: string): number | null {
+      const row = db.get<{ value_json: string }>('SELECT value_json FROM setting WHERE key = ?', `pool_login.max_runs.${loginId}`);
+      if (!row) return null;
+      const n = Number(JSON.parse(row.value_json));
+      return Number.isInteger(n) && n >= 1 && n <= 64 ? n : null;
     },
 
     // A machine reported, in this registration, that one of its executors is signed in, and the

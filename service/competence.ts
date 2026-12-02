@@ -16,6 +16,9 @@ export interface CompetenceQuery {
   // ISO-8601 instants; matches service/usage.ts half-open window [from, to).
   from: string;
   to: string;
+  // Optional canonical logical-account mapping (member login_id -> logical key & display name)
+  // so runs across permanent machines and pool pods of one subscription aggregate together.
+  logicalAccounts?: ReadonlyMap<string, { key: string; name: string }>;
 }
 
 interface RawWorkRun {
@@ -335,17 +338,20 @@ export function competenceReport(db: CompetenceDb, query: CompetenceQuery): Comp
   for (const run of runs) {
     const executor = run.executor ?? (run.login_id !== null ? directory.executors.get(run.login_id) : undefined) ?? 'unknown';
     const tier = run.tier;
+    const logical = run.login_id !== null ? query.logicalAccounts?.get(run.login_id) : undefined;
     const rawLoginName = run.login_name !== null && run.login_name.trim() !== '' ? run.login_name.trim() : undefined;
-    const loginName = (run.login_id !== null ? directory.names.get(run.login_id) : undefined)
+    const resolvedLoginId = logical ? logical.key : run.login_id;
+    const loginName = logical?.name
+      ?? (run.login_id !== null ? directory.names.get(run.login_id) : undefined)
       ?? rawLoginName
       ?? run.login_id
       ?? FALLBACK_LOGIN_NAME;
 
-    const key = `${run.login_id === null ? '\0null' : run.login_id}\u0000${executor}\u0000${tier}`;
+    const key = `${resolvedLoginId === null ? '\0null' : resolvedLoginId}\u0000${executor}\u0000${tier}`;
     let group = groups.get(key);
     if (!group) {
       group = {
-        login_id: run.login_id,
+        login_id: resolvedLoginId,
         login_name: loginName,
         executor,
         tier,

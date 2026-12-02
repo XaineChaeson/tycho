@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { ExternalLink, RefreshCw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { api, messageOf } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
+import { PAGE } from '@/lib/queries';
 import { formatTime } from '@shared/time.ts';
 import type { DirectoryPeer, DirectoryView } from '@shared/project-directory.ts';
 
@@ -39,34 +40,21 @@ function PeerProjects({ peer }: { peer: DirectoryPeer }) {
 
 export function ProjectDirectory() {
   const { t } = useI18n();
-  const [view, setView] = useState<DirectoryView>();
-  const [error, setError] = useState('');
-  const [attempt, refresh] = useState(0);
-  const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    const controller = new AbortController();
-    void api<DirectoryView>('/api/project-directory', { signal: controller.signal })
-      .then((directory) => {
-        if (!controller.signal.aborted) {
-          setView(directory);
-          setError('');
-        }
-      })
-      .catch((reason: unknown) => {
-        if (!controller.signal.aborted) setError(messageOf(reason));
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-    return () => controller.abort();
-  }, [attempt]);
+  const query = useQuery({
+    queryKey: [PAGE, 'project-directory'],
+    queryFn: ({ signal }) => api<DirectoryView>('/api/project-directory', { signal }),
+    retry: false,
+  });
+  const view = query.data;
+  const error = query.error ? messageOf(query.error) : '';
+  const loading = query.isFetching;
 
   if (!error && !view?.peers.length) return null;
   return (
     <section className="mt-8" aria-labelledby="remote-project-heading">
       <div className="mb-3 flex items-center justify-between gap-3">
         <h2 id="remote-project-heading" className="text-base font-semibold">{t('proj.dir.otherEnvsHeading')}</h2>
-        <Button variant="ghost" size="sm" disabled={loading} onClick={() => { setLoading(true); refresh((n) => n + 1); }}>
+        <Button variant="ghost" size="sm" disabled={loading} onClick={() => { void query.refetch(); }}>
           <RefreshCw size={14} aria-hidden /> {t('proj.dir.refreshCatalog')}
         </Button>
       </div>

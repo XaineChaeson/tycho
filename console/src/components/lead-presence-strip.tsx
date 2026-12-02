@@ -12,7 +12,8 @@ import { formatTime } from '@shared/time.ts';
 import { Dot } from '@/components/bits';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/menu';
 import { useI18n } from '@/lib/i18n';
-import type { ProjectLead, ProjectRootRuntime } from '@/lib/types';
+import { resolveMachineDisplayName } from '@/lib/machines';
+import type { Machine, ProjectLead, ProjectRootRuntime } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 type PresenceKind = 'error' | 'offline' | 'thinking' | 'running' | 'attention' | 'idle';
@@ -318,6 +319,7 @@ function PresenceSeatCard({
 export function LeadPresenceStrip({
   leads,
   root,
+  machines = [],
   activeLeadId,
   rootOpenDecisions,
   rootBusy,
@@ -325,6 +327,7 @@ export function LeadPresenceStrip({
 }: {
   leads: readonly ProjectLead[];
   root?: ProjectRootRuntime | null;
+  machines?: readonly Pick<Machine, 'id' | 'uid'>[];
   activeLeadId: string | null;
   rootOpenDecisions: number;
   rootBusy?: boolean;
@@ -381,11 +384,13 @@ export function LeadPresenceStrip({
         />
 
         {activeLeads.map((lead) => {
+          const machineRefs = lead.online_machines?.length ? lead.online_machines : lead.placement_machines;
+          const resolvedMachines = machineRefs.map((ref) => resolveMachineDisplayName(machines, ref));
           const placementLabel = lead.placement_mode === 'machine'
             ? (lead.offline_reason
               ? t('proj.leads.presenceOffline')
               : t('proj.leads.presenceNodeOnline', {
-                machines: (lead.online_machines?.length ? lead.online_machines : lead.placement_machines).join(', ') || 'node',
+                machines: resolvedMachines.join(', ') || 'node',
               }))
             : t('proj.leads.presenceHostOnline');
           const seat: SeatData = {

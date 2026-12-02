@@ -6,6 +6,7 @@ import { useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { t as translate } from '@shared/i18n.ts';
 import { quotaUsedUp, remainingPercent, type LoginStatus } from '@shared/labels.ts';
+import { QUOTA_CRITICAL_PCT, QUOTA_LOW_PCT, quotaSeverityTone } from '@shared/logical-accounts.ts';
 import { loginName } from '@shared/logins.ts';
 import { formatTime } from '@shared/time.ts';
 import { latestQuota } from '@shared/usage.ts';
@@ -436,8 +437,9 @@ export function standingBadgeOf(item: QuotaLoginItem): { label: string; tone: Ba
 }
 
 function barColorClass(remaining: number): string {
-  if (remaining <= 10) return 'bg-failed';
-  if (remaining <= 20) return 'bg-waiting';
+  const tone = quotaSeverityTone(remaining);
+  if (tone === 'failed') return 'bg-failed';
+  if (tone === 'waiting') return 'bg-waiting';
   return 'bg-success';
 }
 
@@ -594,7 +596,7 @@ export function QuotaMiniBars({
   );
 }
 
-const SHORT_WINDOW_ALERT_PCT = 20;
+const SHORT_WINDOW_ALERT_PCT = QUOTA_LOW_PCT;
 
 export function selectPillQuota(item: QuotaLoginItem): { remaining: number; windowTag: '5h' | '7d' | null } | null {
   const rem7d = item.sevenDay ? remainingPct(item.sevenDay.used) : null;
@@ -686,11 +688,9 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
     setRefreshing((prev) => ({ ...prev, [item.key]: true }));
     setErrors(({ [item.key]: _gone, ...rest }) => rest);
     try {
-      if (item.kind === 'account') {
-        await post(`/api/accounts/${encodeURIComponent(item.id)}/check`);
-      } else if (item.kind === 'machine' || item.kind === 'group' || item.kind === 'pool') {
-        await post('/api/quota/refresh', { login_id: item.id });
-      }
+      // Every logical account kind (centralized account, permanent machine, group, or pool)
+      // refreshes its quota via the single canonical `/api/quota/refresh` endpoint.
+      await post('/api/quota/refresh', { login_id: item.id });
       await client.invalidateQueries({ queryKey: accountsQuery.queryKey });
     } catch (failure) {
       setErrors((prev) => ({ ...prev, [item.key]: messageOf(failure) }));

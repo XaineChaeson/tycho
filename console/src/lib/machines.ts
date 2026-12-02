@@ -280,11 +280,15 @@ export const inviteRevocable = (invite: Invite, now: number = Date.now()): boole
 //   ephemeral nodes (`node.ephemeral === true`), and retired nodes (`ends.left_at != null`).
 //   MUST be used by every static/persistent configuration picker (Project allowed machines,
 //   folder source pinning, Domain Lead host machines, New Project, Knowledge scopes, Add Account).
-export function isActiveMachine(machine: Pick<Machine, 'node'>): boolean {
+export function isActiveMachine(machine: Pick<Machine, 'node' | 'lifecycle'>): boolean {
+  if (machine.lifecycle !== undefined) return machine.lifecycle !== 'retired';
   return !machine.node?.ends?.left_at;
 }
 
-export function isPermanentActiveMachine(machine: Pick<Machine, 'pool_id' | 'node'>): boolean {
+export function isPermanentActiveMachine(machine: Pick<Machine, 'pool_id' | 'machine_class' | 'lifecycle' | 'node'>): boolean {
+  if (machine.machine_class !== undefined) {
+    return machine.machine_class === 'permanent' && isActiveMachine(machine);
+  }
   return !machine.pool_id && !machine.node?.ephemeral && isActiveMachine(machine);
 }
 

@@ -82,7 +82,8 @@ import { readTaskDiff } from './diff.ts';
 import { ownLoginHere } from './readonly.ts';
 import { parsePoolLoginId } from '../shared/node-pools.ts';
 import { executorAuthState } from '../shared/node-protocol.ts';
-import { taskBucketOf, type AttentionOwner, type TaskBucket } from '../shared/task-semantics.ts';
+import { classifyMachine, isUnreviewedAiDecision, taskBucketOf, type AttentionOwner, type TaskBucket } from '../shared/task-semantics.ts';
+import { buildLogicalLoginAliasMap, computeFleetMachineCounts, resolveBackendLogicalAccounts } from './logical-accounts.ts';
 import type { Wait } from './pick.ts';
 import { candidateLogins, needsRoleToPlace } from './pick.ts';
 import { createLoginLimit } from './login-limit.ts';
@@ -654,11 +655,11 @@ async function readJson(request: IncomingMessage): Promise<Record<string, unknow
   return parseObject(await readText(request));
 }
 
-function pageSize(value: string | null): number {
+function pageSize(value: string | null, max = MAX_PAGE): number {
   if (value === null) return DEFAULT_PAGE;
   const size = Number(value);
   if (!Number.isInteger(size) || size < 1) throw new HttpError(400, 'limit 应为正整数');
-  return Math.min(size, MAX_PAGE);
+  return Math.min(size, max);
 }
 
 // A write whose body may be left out: what a caller with nothing to say sends. Every
@@ -2057,11 +2058,7 @@ export function createHttp(options: HttpOptions) {
       if (Number.isNaN(ms) || ms < sevenDaysAgo) return false;
       return card.answered_by === 'router' || card.answered_by === 'auto';
     }).length;
-    const aiUnreviewed = answeredVisible.filter((card) =>
-      (card.answered_by === 'router' || card.answered_by === 'auto')
-      && card.reviewed_at === null
-      && card.prior_answers === null,
-    ).length;
+    const aiUnreviewed = answeredVisible.filter(isUnreviewedAiDecision).length;
     const knowledgeAwaiting = ledger.listProposals({ state: 'awaiting_owner' }).length;
     const pendingJoins = options.nodes.pendingJoins().length;
     const taskTitleById = new Map(all.map((task) => [task.id, task.title]));
@@ -2450,7 +2447,7 @@ export function createHttp(options: HttpOptions) {
       tiers: { ...login.tiers },
       permission_mode: login.permissionMode ?? null,
       timeout_ms: login.timeoutMs ?? null,
-      max_runs: login.maxRuns ?? null,
+      max_runs: login.maxRuns ?? (typeof ledger.getPoolLoginMaxRuns === 'function' ? ledger.getPoolLoginMaxRuns(login.id) : null),
       can_route: false as const,
       account_label: identity.accountLabel ?? null,
       plan_label: identity.planLabel ?? null,
@@ -2897,12 +2894,10 @@ export function createHttp(options: HttpOptions) {
         || view.status?.rest !== null
         || view.status?.rejected === true;
     });
-    return {
-    accounts: options.accounts.list().map(accountView),
-    pool_logins: poolViews,
-    login_aliases: typeof ledger.loginAliases === 'function' ? ledger.loginAliases() : {},
-    login_telemetry: typeof ledger.recentLoginTelemetry === 'function' ? ledger.recentLoginTelemetry() : {},
-    login_groups: groupLogins([
+    const accounts = options.accounts.list().map(accountView);
+    const loginAliases = typeof ledger.loginAliases === 'function' ? ledger.loginAliases() : {};
+    const loginTelemetry = typeof ledger.recentLoginTelemetry === 'function' ? ledger.recentLoginTelemetry() : {};
+    const loginGroups = groupLogins([
       ...options.accounts.list().map((account) => ({
         login_id: account.id,
         executor: account.executor,
@@ -2928,7 +2923,23 @@ export function createHttp(options: HttpOptions) {
           route: effectiveRouteOfLogin({ routeLabel: ledger.loginState(login.id).identity.routeLabel, tiers: login.tiers }),
         };
       }),
-    ], now).filter((group) => group.length > 1).map((group) => group.map((row) => row.login_id)),
+    ], now).filter((group) => group.length > 1).map((group) => group.map((row) => row.login_id));
+    const logicalAccounts = resolveBackendLogicalAccounts({
+      accounts,
+      machines: options.machines.list().map(machineView),
+      pool_logins: poolViews,
+      login_groups: loginGroups,
+      login_aliases: loginAliases,
+      login_telemetry: loginTelemetry,
+      nowMs: now,
+    });
+    return {
+    accounts,
+    pool_logins: poolViews,
+    logical_accounts: logicalAccounts,
+    login_aliases: loginAliases,
+    login_telemetry: loginTelemetry,
+    login_groups: loginGroups,
     // Each tier's dispatch order as it stands now (roles-and-tiers.md §11): the logins the
     // owner listed for it first, then the rest. The accounts page's 派发顺序 section moves
     // names in this list and saves the result.
@@ -3437,10 +3448,16 @@ export function createHttp(options: HttpOptions) {
     const locale = typeof body.locale === 'string' && body.locale.trim()
       ? normalizeLocale(body.locale)
       : normalizeLocale(options.settings.get('ui.locale'));
-    const segment = ledger.currentSegment(projectId);
-    const recentMessages = (segment ? ledger.listMessages({ segmentId: segment.id, limit: 12 }) : ledger.listMessages({ projectId, limit: 12 }))
+    const rawLeadId = typeof body.lead_id === 'string' && body.lead_id.trim() !== '' && body.lead_id !== 'root'
+      ? body.lead_id.trim()
+      : null;
+    const segment = ledger.currentSegment(projectId, rawLeadId);
+    const recentMessages = (segment
+      ? ledger.listMessages({ segmentId: segment.id, limit: 12 })
+      : ledger.listMessages({ projectId, leadId: rawLeadId, limit: 12 }))
       .map((msg) => ({ direction: msg.direction, text: msg.text, created_at: msg.created_at }));
     const recentTasks = ledger.listTasks({ projectId })
+      .filter((t) => (rawLeadId === null ? true : t.lead_id === rawLeadId))
       .slice(0, 8)
       .map((t) => ({ id: t.id, title: t.title, state: t.state, summary: t.reason ?? null }));
     const result = await options.sideAsk(
@@ -4256,10 +4273,18 @@ export function createHttp(options: HttpOptions) {
     const rounds = ledger.roundsOn(machine.id);
     const unfinishedTasks = ledger.nodePools?.unfinishedTasksOnMachine(machine.id) ?? [];
     const lastActivity = ledger.nodePools?.lastActivityOnMachine(machine.id) ?? null;
+    const { machine_class, lifecycle } = classifyMachine({
+      poolId: machine.poolId ?? null,
+      ephemeral: machine.ephemeral === true,
+      drainAt: machine.drainAt ?? null,
+      leftAt: machine.leftAt ?? null,
+    });
     return {
       id: machine.id, uid: machine.uid, host: machine.host, note: machine.note ?? null,
       created_at: machine.created_at, updated_at: machine.updated_at,
       pool_id: machine.poolId ?? null,
+      machine_class,
+      lifecycle,
       labels: machine.labels ?? [],
       external_id: machine.externalId ?? null,
       transport: machine.transport ?? 'direct',
@@ -5032,9 +5057,9 @@ export function createHttp(options: HttpOptions) {
   function listMessages({ response, url, visitor }: Asked & { visitor: Visitor }): void {
     const after = url.searchParams.get('after') ?? undefined;
     const before = url.searchParams.get('before') ?? undefined;
-    const limit = pageSize(url.searchParams.get('limit'));
     const segmentId = url.searchParams.get('segment') ?? undefined;
     const projectId = url.searchParams.get('project') ?? undefined;
+    const limit = pageSize(url.searchParams.get('limit'), segmentId || projectId ? CONVERSATION_LIMIT : MAX_PAGE);
     const rawLead = url.searchParams.get('lead');
     const leadId = rawLead === null ? undefined : (rawLead === 'root' || rawLead === '' ? null : rawLead);
     const legacy = url.searchParams.get('legacy') === '1';
@@ -5618,8 +5643,10 @@ export function createHttp(options: HttpOptions) {
             queued_tasks: ledger.nodePools.queuedTasksForPool(pool.id),
           };
         });
+        const mappedMachines = allMachines.map(machineView);
         sendJson(response, 200, {
-          machines: allMachines.map(machineView),
+          machines: mappedMachines,
+          fleet_counts: computeFleetMachineCounts(mappedMachines),
           pools,
           invites: ledger.listInvites().map(inviteView),
           host_machine: ledger.hostMachine(),
@@ -6351,7 +6378,8 @@ export function createHttp(options: HttpOptions) {
     { method: 'GET', path: '/api/usage', outside: true, handle: ({ response, url }) => sendJson(response, 200, ledger.usageReport(usageQuery(url))) },
     { method: 'GET', path: '/api/usage/competence', outside: true, handle: ({ response, url }) => {
       const { from, to } = usageQuery(url);
-      sendJson(response, 200, ledger.competenceReport({ from, to }));
+      const logicalAccounts = buildLogicalLoginAliasMap(accountsPage().logical_accounts);
+      sendJson(response, 200, ledger.competenceReport({ from, to, logicalAccounts }));
     } },
     { method: 'GET', path: '/api/quota', outside: true, handle: ({ response }) => sendJson(response, 200, quotaPage()) },
     { method: 'POST', path: '/api/quota/refresh', outside: true, handle: ({ request, response }) => refreshQuota(request, response) },

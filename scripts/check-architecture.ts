@@ -158,7 +158,7 @@ const RULES: readonly RuleSpec[] = [
   {
     id: 'no-raw-pool-prefix-string',
     description: 'Use `isPoolLoginId()` / `parsePoolLoginId()` from `@shared/node-pools.ts` instead of hardcoded `.startsWith(\'pool:\')`.',
-    maxAllowed: 3, // legacy baseline (burned down to 0 in Wave 3)
+    maxAllowed: 0,
     check(rel, lines) {
       if (isTestFile(rel) || rel === 'shared/node-pools.ts') return [];
       return scanPattern(this.id, rel, lines, /\.startsWith\(\s*['"]pool:['"]\s*\)/);

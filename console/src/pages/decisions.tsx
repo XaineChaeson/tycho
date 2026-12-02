@@ -236,16 +236,26 @@ export function DecisionsPage() {
     return [...map.entries()];
   }, [approvals, projectFilter]);
 
+  const archivedIds = useMemo(
+    () => new Set((projects ?? []).filter((p) => p.archived_at != null).map((p) => p.id)),
+    [projects],
+  );
+
   const scoped = useMemo(() => {
     const list = approvals ?? [];
     const needle = queryText.trim().toLowerCase();
     return list.filter((card) => {
-      if (projectFilter && card.project_id !== projectFilter) return false;
+      if (projectFilter) {
+        if (card.project_id !== projectFilter) return false;
+      } else if (card.project_id != null && archivedIds.has(card.project_id)) {
+        // Match Sidebar badge & Overview by excluding archived projects from default view.
+        return false;
+      }
       if (leadFilter === 'root' && card.lead_id != null) return false;
       if (leadFilter && leadFilter !== 'root' && card.lead_id !== leadFilter) return false;
       return matchesSearch(card, needle);
     });
-  }, [approvals, projectFilter, leadFilter, queryText]);
+  }, [approvals, archivedIds, projectFilter, leadFilter, queryText]);
 
   const counts = useMemo(() => {
     let open = 0;

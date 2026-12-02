@@ -31,6 +31,10 @@ export function parsePoolLoginId(loginId: string): { poolId: string; executor: s
   return { poolId, executor };
 }
 
+export function isPoolLoginId(loginId: string): boolean {
+  return parsePoolLoginId(loginId) !== null;
+}
+
 export function normalizePoolId(raw: string): string {
   return raw.trim().toLowerCase();
 }

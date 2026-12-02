@@ -1,4 +1,5 @@
-import type { AttentionOwner, DecisionMode as CanonicalDecisionMode, LeadState as CanonicalLeadState, SummaryDot, TaskBucket, TaskState } from '@shared/task-semantics.ts';
+import type { AttentionOwner, DecisionMode as CanonicalDecisionMode, LeadState as CanonicalLeadState, MachineClass, MachineLifecycle, SummaryDot, TaskBucket, TaskState } from '@shared/task-semantics.ts';
+import type { FleetMachineCounts, LogicalAccountSummary } from '@shared/logical-accounts.ts';
 import type { Locale } from '@shared/i18n.ts';
 import type {OutputCapacity} from '@shared/node-output.ts';
 import type { ReportDescriptor } from '@shared/report.ts';
@@ -113,7 +114,7 @@ export type LeadState = CanonicalLeadState;
 export type LeadPlacementMode = 'host' | 'machine';
 export type LeadOfflinePolicy = 'queue' | 'fallback_host';
 export type LeadLocalAccess = 'readonly' | 'controller';
-export type { AttentionOwner, SummaryDot, TaskBucket, TaskState };
+export type { AttentionOwner, FleetMachineCounts, LogicalAccountSummary, MachineClass, MachineLifecycle, SummaryDot, TaskBucket, TaskState };
 
 export interface ProjectLead {
   id: string;
@@ -978,6 +979,8 @@ export interface Machine {
   host: string;
   note: string | null;
   pool_id?: string | null;
+  machine_class?: MachineClass;
+  lifecycle?: MachineLifecycle;
   labels?: string[];
   external_id?: string | null;
   transport?: 'direct' | 'ssh_bridge';
@@ -1182,10 +1185,12 @@ export interface PoolLoginView {
 export interface AccountsAndMachines {
   accounts: Account[];
   pool_logins?: PoolLoginView[];
+  logical_accounts?: LogicalAccountSummary[];
   login_aliases?: Record<string, string>;
   login_telemetry?: Record<string, LoginTelemetry>;
   login_groups?: string[][];
   machines: Machine[];
+  fleet_counts?: FleetMachineCounts;
   pools?: NodePool[];
   invites: Invite[];
   // Each tier's dispatch order as it stands now (roles-and-tiers.md §11): logins the owner

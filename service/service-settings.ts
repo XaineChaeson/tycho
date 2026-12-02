@@ -24,7 +24,8 @@ export function serviceSettings({ ledger, dataDir, log }: ServiceSettingsOptions
   // Every list of logins is held to the logins this data directory has: a removed one is
   // passed over where it is used, but one typed in now has to exist.
   const knownLogins = (ids: unknown): string | null => {
-    const known = new Set([...ledger.listAccounts(), ...ledger.listMachineLogins()].map(({ id }) => id));
+    const poolLogins = typeof ledger.listPoolLocalLogins === 'function' ? ledger.listPoolLocalLogins() : [];
+    const known = new Set([...ledger.listAccounts(), ...ledger.listMachineLogins(), ...poolLogins].map(({ id }) => id));
     const unknown = (ids as string[]).filter((id) => !known.has(id));
     return unknown.length === 0 ? null : `没有这个登录：${unknown.join('、')}`;
   };

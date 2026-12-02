@@ -639,7 +639,8 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
   const [sideAskOpen, setSideAskOpen] = useState(false);
   const [sideAskQuote, setSideAskQuote] = useState<SideAskQuote | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeLeadId = searchParams.get('lead') || null;
+  const rawLeadParam = searchParams.get('lead');
+  const activeLeadId = rawLeadParam && rawLeadParam !== 'root' ? rawLeadParam : null;
   const teamRes = useQuery(projectTeamQuery(id));
   const leads = teamRes.data?.leads ?? [];
   const rootRuntime = teamRes.data?.root ?? null;
@@ -816,13 +817,13 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
   const projectApprovals = useMemo(
     () => (writable
       ? (approvals ?? []).filter((card) =>
-        (card.project_id == null || card.project_id === id)
+        (card.project_id === undefined || card.project_id === id)
         && (activeLeadId === null ? (card.lead_id ?? null) === null : card.lead_id === activeLeadId))
       : []),
     [approvals, writable, id, activeLeadId],
   );
   const rootOpenDecisions = useMemo(
-    () => (approvals ?? []).filter((card) => card.state === 'open' && card.project_id === id && (card.lead_id ?? null) === null).length,
+    () => (approvals ?? []).filter((card) => card.state === 'open' && (card.project_id === undefined || card.project_id === id) && (card.lead_id ?? null) === null).length,
     [approvals, id],
   );
   const openProjectApprovals = useMemo(
@@ -1228,6 +1229,7 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
       />
       <SideAskDrawer
         projectId={id}
+        leadId={activeLeadId}
         open={sideAskOpen}
         initialQuote={sideAskQuote}
         onClose={() => setSideAskOpen(false)}

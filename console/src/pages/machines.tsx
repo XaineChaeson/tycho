@@ -30,7 +30,7 @@ import { accountsQuery, executorUpdatesQuery, LOGINS_CHANGE, nodeJoinsQuery } fr
 import { formOf, loginSettingsBody, tierEditorOf, tierRefusal, type TierEditor } from '@/lib/accounts';
 import {
   entryLine, executorEntryText, executorsCaption, executorsEmptyText, executorInstalledText, executorLoginText, executorReadOnlyText, executorWhereText, inviteExecutorsText, inviteMaterialText,
-  inviteRevocable, inviteUsedText, inviteValidText, joinExpiryText, joinGuide, machineExecutorRows, machineLoginPath, machineLoginStanding, machineRemoval, nodeRunsText, nodeStateLine,
+  inviteRevocable, inviteUsedText, inviteValidText, isActiveMachine, joinExpiryText, joinGuide, machineExecutorRows, machineLoginPath, machineLoginStanding, machineRemoval, nodeRunsText, nodeStateLine,
   type JoinGuide,
   type MachineExecutorRow,
 } from '@/lib/machines';
@@ -566,16 +566,18 @@ export function MachinesPage() {
   const allMachines = data?.machines ?? [];
   const pools = data?.pools ?? [];
   const machines = useMemo(() => allMachines.filter((m) => !m.pool_id), [allMachines]);
+  const activeStandaloneMachines = useMemo(() => machines.filter(isActiveMachine), [machines]);
   const poolOnlineTotal = useMemo(() => pools.reduce((sum, p) => sum + p.online_nodes, 0), [pools]);
   const fleetCounts = useMemo(() => ({
-    all: machines.length,
-    online: machines.filter((m) => m.node.connected).length,
-    offline: machines.filter((m) => !m.node.connected).length,
+    all: activeStandaloneMachines.length,
+    online: activeStandaloneMachines.filter((m) => m.node.connected).length,
+    offline: activeStandaloneMachines.filter((m) => !m.node.connected).length,
     ephemeral: machines.filter((m) => m.node.ephemeral).length,
-  }), [machines]);
+  }), [activeStandaloneMachines, machines]);
   const visibleMachines = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return machines.filter((m) => {
+    const source = statusFilter === 'online' || statusFilter === 'offline' ? activeStandaloneMachines : machines;
+    return source.filter((m) => {
       if (statusFilter === 'online' && !m.node.connected) return false;
       if (statusFilter === 'offline' && m.node.connected) return false;
       if (statusFilter === 'ephemeral' && !m.node.ephemeral) return false;
@@ -584,7 +586,7 @@ export function MachinesPage() {
         || m.host.toLowerCase().includes(needle)
         || (m.note ?? '').toLowerCase().includes(needle);
     });
-  }, [machines, statusFilter, query]);
+  }, [machines, activeStandaloneMachines, statusFilter, query]);
 
   const explicitSelected = selectedUid ? machines.find((m) => m.uid === selectedUid) ?? null : null;
   const activeMachine = isWide

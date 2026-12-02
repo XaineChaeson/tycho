@@ -10,6 +10,7 @@ import { t as translate } from '@shared/i18n.ts';
 import { NEEDS_LOGIN_TEXT, loginFull, quotaUsedUp, usageReadLine } from '@shared/labels.ts';
 import { loginName } from '@shared/logins.ts';
 import { formatTime } from '@shared/time.ts';
+import { isPoolLoginId } from '@shared/node-pools.ts';
 import { latestQuota, type LoginTelemetry, type QuotaLogin, type QuotaPage, type TaskUsage, type UsageReport } from '@shared/usage.ts';
 import { formatCompactTokens, formatProviderName } from '@/components/account-quota-popover';
 import { Details, Empty, Mono, Note, Problem, Rows, SectionTitle } from '@/components/bits';
@@ -223,8 +224,8 @@ function unifyQuotaLogins(logins: readonly QuotaLogin[]): UnifiedQuotaLogin[] {
   const result: UnifiedQuotaLogin[] = [];
   const verifiedBuckets = new Map<string, QuotaLogin[]>();
   for (const login of logins) {
-    const poolAliases = (login.aliases ?? []).filter((a) => a.login_id.startsWith('pool:'));
-    const machineAliases = (login.aliases ?? []).filter((a) => !a.login_id.startsWith('pool:'));
+    const poolAliases = (login.aliases ?? []).filter((a) => isPoolLoginId(a.login_id));
+    const machineAliases = (login.aliases ?? []).filter((a) => !isPoolLoginId(a.login_id));
     if (login.machine === null) {
       if (poolAliases.length > 0) {
         const { aliases: _all, ...rest } = login;
@@ -242,7 +243,7 @@ function unifyQuotaLogins(logins: readonly QuotaLogin[]): UnifiedQuotaLogin[] {
     // surface its covered permanent machines & pools cleanly without repeating raw aliases underneath.
     const aliasMachines = machineAliases.map((a) => a.machine).filter((m): m is string => Boolean(m));
     if (aliasMachines.length > 0 || poolAliases.length > 0) {
-      const machines = login.login_id.startsWith('pool:')
+      const machines = isPoolLoginId(login.login_id)
         ? aliasMachines
         : [...new Set([login.machine, ...aliasMachines])];
       const baseTitle = login.display_name || formatProviderName(login.executor);

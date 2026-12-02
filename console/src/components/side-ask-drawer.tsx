@@ -30,12 +30,14 @@ interface SideAskResponse {
 
 export function SideAskDrawer({
   projectId,
+  leadId = null,
   open,
   initialQuote,
   onClose,
   onPromoteToMain,
 }: {
   projectId: string;
+  leadId?: string | null;
   open: boolean;
   initialQuote: SideAskQuote | null;
   onClose: () => void;
@@ -65,7 +67,7 @@ export function SideAskDrawer({
     setError(null);
     setPromotedId(null);
     setQuote(null);
-  }, [projectId]);
+  }, [projectId, leadId]);
 
   useEffect(() => {
     if (initialQuote) setQuote(initialQuote);
@@ -123,6 +125,7 @@ export function SideAskDrawer({
     try {
       const res = await post<SideAskResponse>(`/api/projects/${encodeURIComponent(projectId)}/side-ask`, {
         question,
+        ...(leadId ? { lead_id: leadId } : {}),
         ...(quote ? { quote } : {}),
         ...(history.length > 0 ? { history } : {}),
         locale,
