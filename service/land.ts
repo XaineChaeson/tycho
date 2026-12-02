@@ -3,7 +3,6 @@
 // git sign-in. What the service adds is what no executor knows: which commit was reviewed, and
 // that only that commit may go in. The platform's branch protection (required checks, required
 // reviews) stays the platform's; a merge it refuses is reported as it is.
-import { VERIFY_ROLE_ID, type RoleConfig } from '../shared/roles.ts';
 import type { Ctx } from './db.ts';
 import { InputError } from './errors.ts';
 import type { Ledger, RunRow, TaskRow } from './ledger.ts';
@@ -74,31 +73,11 @@ export function landingOf<T extends { landing_json: string | null; state: string
   });
 }
 
-// The role the merge round is made with is an object the owner may change: one deleted, or made
-// read-only, cannot merge anything, and is said before a Task is made of it.
-export function landingRoleRefusal(role: { name: string; permission: string; deliverable: string } | undefined): string | null {
-  if (role === undefined) return '合 PR 的子任务需要一个可写且交报告的职能，当前没有这样的职能：请主人在职能页添加一个可写、交报告的职能，或者自己在 PR 页面合';
-  if (role.permission !== 'write') return `合 PR 的子任务用“${role.name}”职能，它现在是只读的，合不了：请主人把它改回可写，或者自己在 PR 页面合`;
-  return role.deliverable === 'report' ? null : `合 PR 的子任务用“${role.name}”职能，它现在不交报告，合入的结果交不回来：请主人把交付物改回报告，或者自己在 PR 页面合`;
-}
-
-// Resolve a role capable of merging a PR by its properties (writable + report deliverable),
-// preferring the preset `verify` role when it satisfies those properties so custom/renamed
-// role setups never break PR landing.
-export function resolveLandingRole(roles: readonly RoleConfig[]): { role: RoleConfig } | { refusal: string } {
-  const usable = (role: RoleConfig): boolean => role.permission === 'write' && role.deliverable === 'report';
-  const preset = roles.find((role) => role.id === VERIFY_ROLE_ID);
-  if (preset && usable(preset)) return { role: preset };
-  const fallback = roles.find((role) => usable(role) && !role.needs_review) ?? roles.find(usable);
-  if (fallback) return { role: fallback };
-  return { refusal: landingRoleRefusal(preset)! };
-}
 
 // The child Task that merges it: a writable report-delivering round.
-export function landingTask(task: { id: string; title: string }, pr: string, commit: string, roleId = VERIFY_ROLE_ID) {
+export function landingTask(task: { id: string; title: string }, pr: string, commit: string) {
   return {
     parentId: task.id,
-    roleId,
     landing: { of: task.id, pr, commit } satisfies Landing,
     title: `合入：${task.title}`,
     goal: [
@@ -138,7 +117,7 @@ type LandingReadLedger = Pick<
 
 type LandingWriteLedger = LandingReadLedger & Pick<
   Ledger,
-  'requireLandable' | 'listRoles' | 'transaction' | 'createTask' | 'queueTask'
+  'requireLandable' | 'transaction' | 'createTask' | 'queueTask'
 >;
 
 function parseReceiptJson(text: string | null): unknown {
@@ -294,8 +273,6 @@ export function createLandingTask(
   return ledger.transaction(() => {
     const asked = landingOf(ledger.listTasks({ projectId }), taskId, commit);
     if (asked !== undefined) return { made: false, child: asked, pr, commit };
-    const resolvedRole = resolveLandingRole(ledger.listRoles());
-    if ('refusal' in resolvedRole) throw new InputError(resolvedRole.refusal);
     const parentSourceId = pinnedSourceIdOf(task);
     const sourceId = parentSourceId !== undefined && (!ledger.projectSources || ledger.projectSources(projectId).some((source) => source.id === parentSourceId))
       ? parentSourceId
@@ -303,7 +280,7 @@ export function createLandingTask(
     const created = ledger.createTask({
       projectId,
       ...(sourceId === undefined ? {} : { sourceId }),
-      ...landingTask(task, pr, commit, resolvedRole.role.id),
+      ...landingTask(task, pr, commit),
     }, ctx);
     options?.beforeQueue?.(created);
     ledger.queueTask(created.id, ctx);

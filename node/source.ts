@@ -2,18 +2,14 @@
 // The watch prepares it after the gate and before the Worker, and the Worker's working
 // directory is the source's:
 //
-//   - repository, writable: the Task's kept checkout for this source binding, under
+//   - repository, ordinary task: the Task's kept checkout for this source binding, under
 //     `tasks/<task>/<binding key>/` (shared/sources.ts bindingKey). The first round of the
 //     binding clones it with the machine's own git login; later rounds reuse it, uncommitted work
 //     and all. Two bindings of one Task never share a directory (§8.7), so repinning the Task —
 //     or the owner re-pointing the same source id elsewhere — leaves the old checkout where it is.
-//   - repository, read-only: a checkout of this round's own under `runs/<run>/repo/`, at the
-//     commit the round names or at the cloned HEAD, with no origin: nothing of it is left for a
-//     later round, and nothing a later round left is part of it. A read-only round is checked
-//     afterwards against what it was when it started (node/code-check.ts).
-//   - folder: the folder as the machine has it. tycho writes nothing into it and vouches for
-//     nothing about it, so there is no code check; a read-only round reads its HEAD and its
-//     `git status --porcelain` for information only (§8.1, §8.2).
+//   - repository, independent review: an isolated checkout at the bound commit or cloned HEAD,
+//     with origin removed. The watch removes this checkout when the round ends.
+//   - folder: the existing directory on this machine.
 //   - no source: the Task's directory, with no checkout.
 //
 // Everything git says is read from files rather than pipes: a pipe is the one channel this

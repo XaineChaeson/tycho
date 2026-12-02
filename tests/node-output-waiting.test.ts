@@ -12,13 +12,13 @@ import {stage,signIn} from './stage.ts';
 import {createRunner} from '../runner/runner.ts';
 import {Unreachable} from '../runner/host.ts';
 import {fakeRemote} from './fake-remote.ts';
-const account={id:'t1',name:'t1',executor:'claude',tiers:{execute:claudeTier('/tiers/execute.json')}};
+const account={id:'t1',name:'t1',executor:'claude',tiers:{standard:claudeTier('/tiers/execute.json')}};
 
 test('public dispatcher exposes pinned online output wait and resumes when capacity returns',async t=>{
  const f=fixture(t);let ready=false;const launched:string[]=[];
  const logins=memoryLogins({t1:{...account}},f.ledger),machine=f.ledger.getMachine('h1')!;
  f.ledger.setProjectSources(f.projectId,[{kind:'folder',machine_uid:machine.uid,path:'/qa/pinned'}],USER);
- const task=f.ledger.createTask({projectId:f.projectId,title:'任务',goal:'目标',acceptance:'测试通过',roleId:'implement',loginId:'t1'},USER);f.ledger.queueTask(task.id,USER);
+ const task=f.ledger.createTask({projectId:f.projectId,title:'任务',goal:'目标',acceptance:'测试通过',loginId:'t1'},USER);f.ledger.queueTask(task.id,USER);
  const dispatcher=createDispatcher({...DISPATCH_TUNED,runTimeoutMs:tuned('run.timeoutMs'),ledger:f.ledger,logins,machines:{get:f.ledger.getMachine,list:f.ledger.listMachines},executors:{claude:claudeAdapter},outputReady:()=>ready,connected:()=>true,
  runner:{findMachine:async(_login,candidates)=>candidates[0],lostCandidates:()=>[],presume:async()=> 'unknown',sweep:async()=>{},launch:async run=>{launched.push(run.id);},watch:async()=>{}},log:()=>{}});
  t.after(()=>dispatcher.stop());await dispatcher.tick();assert.equal(f.task(task.id).state,'queued');assert.equal(launched.length,0);
@@ -53,7 +53,7 @@ test('rehost admission remains independent of executor capability and does not e
  const f=fixture(t),remote=fakeRemote(),placed:string[]=[];
  const machines=memoryMachines({h1:testMachine('h1'),h2:testMachine('h2')},f.ledger);
  const logins=memoryLogins({t1:{...account}},f.ledger),login=logins.get('t1')!,machine=f.ledger.getMachine('h1')!;
- const task=f.ledger.createTask({projectId:f.projectId,title:'任务',goal:'目标',acceptance:'测试通过',roleId:'implement',loginId:'t1'},USER);f.ledger.queueTask(task.id,USER);
+ const task=f.ledger.createTask({projectId:f.projectId,title:'任务',goal:'目标',acceptance:'测试通过',loginId:'t1'},USER);f.ledger.queueTask(task.id,USER);
  const ref=f.ledger.accountCredentialRef('t1')!;
  const run=f.ledger.createRun(task.id,{login,machine,expectedRevision:task.revision,snapshot:{...LOGIN.snapshot,executor:'claude',credential_ref:ref}},USER);
  const runner=createRunner({...RUNNER_TUNED,ledger:f.ledger,adapters:{claude:claudeAdapter},logins,machines,outputReady:()=>false,fits:()=>true,credential:()=>({ref,value:'qa-fixture-token'}),connect:machine=>{
@@ -69,14 +69,14 @@ function alternatives(t:TestContext,options:{own?:boolean;fullSecond?:boolean;pi
  const logins=memoryLogins(records,f.ledger),project=f.ledger.createProject({name:'候选路径',logins:logins.list().map(login=>login.id)},USER);
  if(options.pinned)f.ledger.setProjectSources(project,[{kind:'folder',machine_uid:f.ledger.getMachine('h1')!.uid,path:'/qa/h1'}],USER);
  if(options.fullSecond){
-  const login=logins.list().find(login=>login.machine==='h2')!,busy=f.ledger.createTask({projectId:project,title:'占用第二登录',goal:'目标',acceptance:'验收',roleId:'implement',loginId:login.id},USER);f.ledger.queueTask(busy.id,USER);
+  const login=logins.list().find(login=>login.machine==='h2')!,busy=f.ledger.createTask({projectId:project,title:'占用第二登录',goal:'目标',acceptance:'验收',loginId:login.id},USER);f.ledger.queueTask(busy.id,USER);
   const run=f.ledger.createRun(busy.id,{login,machine:f.ledger.getMachine('h2')!,snapshot:LOGIN.snapshot,expectedRevision:busy.revision},USER);f.ledger.markRunRunning(run.id);
  }
  const report=signedInEverywhere()(),status=report.executors.find(each=>each.executor==='claude')!;
  const dispatcher=createDispatcher({...DISPATCH_TUNED,runTimeoutMs:tuned('run.timeoutMs'),ledger:f.ledger,logins,machines,executors:{claude:claudeAdapter},
   connected:()=>options.connected!==false,outputReady:options.ready??(id=>id==='h1'),reported:()=>({...status,installed:options.installed!==false,asked_at:report.at}),
   runner:{findMachine:async(_login,candidates)=>options.connected===false?undefined:candidates[0],lostCandidates:()=>[],presume:async()=> 'unknown',sweep:async()=>{},launch:async run=>{launched.push(run.id);},watch:async()=>{}},log:()=>{}});
- t.after(()=>dispatcher.stop());const task=f.ledger.createTask({projectId:project,title:'候选任务',goal:'目标',acceptance:'验收',roleId:'implement'},USER);f.ledger.queueTask(task.id,USER);return {f,dispatcher,task,launched};
+ t.after(()=>dispatcher.stop());const task=f.ledger.createTask({projectId:project,title:'候选任务',goal:'目标',acceptance:'验收'},USER);f.ledger.queueTask(task.id,USER);return {f,dispatcher,task,launched};
 }
 
 for(const options of [{},{pinned:true},{own:true,fullSecond:true}])test(`a usable output path is not polluted by an unusable alternative ${JSON.stringify(options)}`,async t=>{

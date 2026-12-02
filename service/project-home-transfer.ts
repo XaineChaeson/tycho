@@ -1,4 +1,3 @@
-import { canonicalTier, isTierId } from '../shared/tiers.ts';
 import { collectPortableKnowledge, validatePortableKnowledge, requireKnowledgeHandoffTargetReady, KNOWLEDGE_TABLES } from './project-handoff-knowledge.ts';
 import { collectHandoffFiles, parseHandoffFiles, handoffFileWire, prepareHandoffFiles, verifyHandoffFiles, type HandoffFile } from './project-handoff-files.ts';
 import { createHash } from 'node:crypto';
@@ -17,8 +16,6 @@ import { projectOutboxScopes } from './project-home-guard.ts';
 
 const FORMAT = 'tycho-project-handoff-v2';
 const LEGACY_FORMAT = 'tycho-project-handoff-v1';
-const legacyRoleColumns = ['id', 'name', 'description', 'default_tier', 'permission', 'deliverable', 'needs_review'];
-const roleColumns = [...legacyRoleColumns.slice(0, 4), 'default_tier_contract', ...legacyRoleColumns.slice(4)];
 const LIMIT = 64 * 1024 * 1024;
 const PROJECT = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 const INSTALL_KEY = (id: string) => 'handoff-installed:' + id;
@@ -32,7 +29,6 @@ const contextIds = `SELECT id FROM router_context WHERE ${byProject}`;
 const messageIds = `SELECT id FROM message WHERE ${byProject} OR task_id IN (${taskIds})`;
 const ruleIds = `SELECT id FROM trigger_rule WHERE ${byProject}`;
 const calls = `SELECT id FROM router_call WHERE ${byProject}`;
-const roleIds = `SELECT DISTINCT role_id FROM task WHERE ${byProject} AND role_id IS NOT NULL`;
 const contextAuditActions = new Set(['router.material', 'router.session_ref']);
 const contextAuditSql = [...contextAuditActions].map((action) => `'${action}'`).join(', ');
 const audit = `projectScope.id IS NOT NULL OR task_id IN (${taskIds}) OR run_id IN (${runIds})
@@ -76,7 +72,6 @@ interface Bundle {
   project_id: string;
   source: ProjectHomeIdentity;
   generation: number;
-  roles: Row[];
   rows: Record<Table, Row[]>;
 }
 
@@ -123,7 +118,6 @@ function requirePortable(db: Db, projectId: string, materials = false): void {
     ['还在等待发送的成果或提醒', "SELECT 1 FROM push WHERE project_id = ?1 AND state = 'open'"],
     ['还在发送、失败待核实的通知', `SELECT 1 FROM outbox queued WHERE state != 'sent' AND ?1 IN (${projectOutboxScopes('queued').join(' UNION ')})`],
     ['派生节点接入记录', 'SELECT 1 FROM machine_invite WHERE project_id = ?1'],
-    ['任务引用了源服务已删除的职能', `SELECT 1 FROM (${roleIds}) requested WHERE NOT EXISTS(SELECT 1 FROM role WHERE role.id = requested.role_id)`],
     ['本机代码目录', "SELECT 1 FROM project, json_each(sources_json) item WHERE project.id = ?1 AND json_extract(item.value, '$.kind') != 'repo'"],
     ['工作绑定了本机代码目录、登录或技能', `SELECT 1 FROM task WHERE id IN (${taskIds}) AND
       (login_id IS NOT NULL OR machine_id IS NOT NULL OR prefer_json IS NOT NULL OR skills_json IS NOT NULL OR json_extract(source_json, '$.pinned.kind') = 'folder')`],
@@ -183,12 +177,6 @@ function exportBundle(db: Db, home: ProjectHome, projectId: string, installed: P
   const bytes = Buffer.from(JSON.stringify({
     format, schema: SCHEMA_VERSION, project_id: projectId, source: home.identity,
     generation: installed.generation + 1,
-    roles: rows.task!.flatMap(row => row.role_id === null ? [] : [String(row.role_id)]).filter((id, index, all) => all.indexOf(id) === index).sort().map(id => {
-      const columns = format === LEGACY_FORMAT ? legacyRoleColumns : roleColumns;
-      const role = db.get<Row>('SELECT ' + columns.join(', ') + ' FROM role WHERE id = ?', id);
-      if (!role) throw new InputError('任务引用了源服务已删除的职能：' + id);
-      return role;
-    }),
     rows: wireRows, ...(format===FORMAT?{files: handoffFileWire(files)}:{}),
   }), 'utf8');
   if (bytes.length > LIMIT) throw new InputError('项目移交包超过 64 MiB');
@@ -204,10 +192,10 @@ function parseBundle(db: Db, bytes: Buffer): Bundle {
     const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
     const exact = (value: unknown, keys: readonly string[]): value is Record<string, unknown> => object(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
     if (!object(raw) || (raw.format !== FORMAT && raw.format !== LEGACY_FORMAT)) throw new InputError('项目移交包版本无效');
-    const keys = ['format', 'schema', 'project_id', 'source', 'generation', 'roles', 'rows', ...(raw.format === FORMAT ? ['files'] : [])];
+    const keys = ['format', 'schema', 'project_id', 'source', 'generation', 'rows', ...(raw.format === FORMAT ? ['files'] : [])];
     if (!exact(raw, keys) || raw.schema !== SCHEMA_VERSION || typeof raw.project_id !== 'string' || !PROJECT.test(raw.project_id)
       || !Number.isSafeInteger(raw.generation) || Number(raw.generation) < 2 || !exact(raw.source, ['id', 'public_key'])
-      || typeof raw.source.id !== 'string' || typeof raw.source.public_key !== 'string' || !Array.isArray(raw.roles)) throw new InputError('项目移交包的身份或结构无效');
+      || typeof raw.source.id !== 'string' || typeof raw.source.public_key !== 'string') throw new InputError('项目移交包的身份或结构无效');
     const included: readonly Table[] = raw.format === FORMAT ? tables : coreTables;
     if (!exact(raw.rows, included)) throw new InputError('项目移交包的表集合无效');
     const rows = {} as Record<Table, Row[]>;
@@ -233,16 +221,9 @@ function parseBundle(db: Db, bytes: Buffer): Bundle {
         return value as Row;
       });
     }
-    const legacy = raw.format === LEGACY_FORMAT;
-    const roleKeys = legacy ? legacyRoleColumns : roleColumns;
-    const roles: Row[] = [];
-    for (const value of raw.roles) {
-      if (!exact(value, roleKeys) || roleKeys.some(key => key === 'needs_review' ? value[key] !== 0 && value[key] !== 1 : key === 'default_tier_contract' ? value[key] !== 1 && value[key] !== 2 : typeof value[key] !== 'string') || roles.some(role => role.id === value.id)) throw new InputError('项目移交包的职能无效');
-      roles.push({ ...value, ...(legacy ? { default_tier_contract: 1 } : {}) } as Row);
-    }
     if (rows.project.length !== 1 || rows.project[0]!.id !== raw.project_id || typeof rows.project[0]!.paused_at !== 'string' || rows.project[0]!.archived_at !== null) throw new InputError('项目移交包缺少暂停中的项目');
     const files = parseHandoffFiles(raw.format === FORMAT ? raw.files : [], rows.run, rows.change);
-    const bundle: Bundle = { format: raw.format, schema: raw.schema as number, project_id: raw.project_id, source: raw.source as unknown as ProjectHomeIdentity, generation: raw.generation as number, roles, rows, files };
+    const bundle: Bundle = { format: raw.format, schema: raw.schema as number, project_id: raw.project_id, source: raw.source as unknown as ProjectHomeIdentity, generation: raw.generation as number, rows, files };
     const gates = validatePortableKnowledge(rows, bundle.project_id, rows.task, rows.run, rows.message, rows.change, rows.router_call);
     validateBundleScope(db, bundle, gates);
     return bundle;
@@ -255,15 +236,6 @@ function parseBundle(db: Db, bytes: Buffer): Bundle {
 function requireTargetReady(db: Db, bundle: Bundle): void {
   if (db.get('SELECT 1 FROM project WHERE id = ? OR name = ? COLLATE NOCASE', bundle.project_id, bundle.rows.project[0]!.name)) {
     throw new InputError('目标已有同编号或同名项目，请处理冲突后再准备移交');
-  }
-  for (const role of bundle.roles) {
-    const local = db.get<Row>('SELECT id, name, description, default_tier, default_tier_contract, permission, deliverable, needs_review FROM role WHERE id = ?', role?.id);
-    const currentTier = (row: Row) => row.default_tier_contract === 1 && isTierId(row.default_tier) ? undefined : canonicalTier(row.default_tier);
-    const sameTier = local && (currentTier(local) !== undefined ? currentTier(local) === currentTier(role)
-      : local.default_tier === role.default_tier && local.default_tier_contract === role.default_tier_contract);
-    if (!local || !sameTier || Object.keys(local).some((field) => field !== "default_tier" && field !== "default_tier_contract" && local[field] !== role[field])) {
-      throw new InputError('目标服务需配置相同的任务职能后才能接管：' + String(role?.id ?? '∅'));
-    }
   }
   for (const table of tables) {
     if (table === 'project' || table === 'router_template') continue;
@@ -286,8 +258,6 @@ function validateBundleScope(db: Db, bundle: Bundle, gates: ReadonlySet<string>)
     || rows.router_call.some(row => row.finished_at === null) || rows.router_exchange.some(row => row.finished_at === null)
     || rows.message.some(row => row.state === 'processing' || row.state === 'unverified') || rows.push.some(row => row.state === 'open')) throw new InputError('项目移交包仍有在途工作');
   if (rows.task.some(row => row.login_id !== null || row.prefer_json !== null || row.skills_json !== null)) throw new InputError('任务仍绑定源服务的登录或点名技能');
-  const roleIds = new Set(bundle.roles.map(role => role.id));
-  if (rows.task.some(row => row.role_id !== null && !roleIds.has(row.role_id))) throw new InputError('项目移交包缺少任务职能');
   const ids = Object.fromEntries(tables.map((table) => [table, new Set(rows[table].map((row) => row?.id))]));
   const contained = (table: string, field: string, value: unknown, target: string): void => {
     if (value !== null && !ids[target]?.has(value as string)) throw new InputError(`项目移交包引用了包外的账本对象（${table}.${field}）`);

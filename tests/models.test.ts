@@ -90,7 +90,7 @@ test('模型请求返回 401 时不记下响应头中的组织', async () => {
 // The account under test, in the ledger and as the catalog is handed it. Its tier is
 // written the way that executor writes one, so what a tier uses is read the same way.
 const accountOf = (id: string, executor: string, tierText: string): Account =>
-  ({ id, name: id, executor, tiers: { execute: { kind: 'content', text: tierText } } });
+  ({ id, name: id, executor, tiers: { standard: { kind: 'content', text: tierText } } });
 const CLAUDE_TIER = (model: string): string => `{\n  "model": "${model}"\n}\n`;
 
 type Answer = { status?: number; body?: string; headers?: Record<string, string> };

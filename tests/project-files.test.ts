@@ -1,4 +1,4 @@
-import { stripWorkflowSchema } from './synthetic-migration.ts';
+import { historicalLedger } from './synthetic-migration.ts';
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -129,47 +129,11 @@ test('project-files helpers normalize names, mimes, disk storage, and sandboxed 
 test('schema migration v44 -> v45 adds message.attachments_json, project_file, and project_files_cleanup', (t) => {
   const dir = tempDir(t, 'tycho-mig45-');
   const dbPath = join(dir, 'ledger.db');
-  // Seed a ledger, then roll its schema back to v44 shape to simulate an existing v44 database.
-  const initial = openLedger(dbPath);
-  const projectId = initial.createProject({ name: '旧项目' }, USER);
-  initial.setWhitelist({ console: ['console'] }, USER);
-  const oldMsg = initial.receiveMessage({ channel: 'console', externalId: 'old-1', actor: 'console', text: '旧消息', projectId });
-  initial.close();
-
-  const raw = new DatabaseSync(dbPath);
-  stripWorkflowSchema(raw);
-  raw.exec('PRAGMA foreign_keys = OFF');
-  raw.exec(`
-    DROP TABLE project_file;
-    DROP TABLE project_files_cleanup;
-    CREATE TABLE message_v44 (
-      id TEXT PRIMARY KEY,
-      created_at TEXT NOT NULL,
-      channel TEXT NOT NULL,
-      external_id TEXT NOT NULL,
-      thread TEXT,
-      direction TEXT NOT NULL,
-      actor TEXT,
-      text TEXT NOT NULL,
-      state TEXT,
-      final INTEGER NOT NULL DEFAULT 0,
-      at TEXT NOT NULL,
-      project_id TEXT REFERENCES project(id),
-      segment_id TEXT REFERENCES router_segment(id),
-      basis TEXT,
-      candidates_json TEXT,
-      task_id TEXT REFERENCES task(id),
-      UNIQUE (channel, external_id)
-    );
-    INSERT INTO message_v44
-      SELECT id, created_at, channel, external_id, thread, direction, actor, text, state, final, at, project_id, segment_id, basis, candidates_json, task_id
-      FROM message;
-    DROP TABLE message;
-    ALTER TABLE message_v44 RENAME TO message;
-    CREATE INDEX message_by_project ON message(project_id, state);
-    UPDATE setting SET value_json = '44' WHERE key = 'schema_version';
-  `);
-  raw.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  const projectId = 'p1';
+  const raw = historicalLedger(dbPath, 44);
+  raw.exec(`INSERT INTO project(id,created_at,name) VALUES ('p1','then','旧项目');
+    INSERT INTO message(id,created_at,channel,external_id,direction,actor,text,at,project_id)
+    VALUES ('m1','then','console','old-1','in','console','旧消息','then','p1')`);
   raw.close();
 
   assert.equal(verifySnapshot(dbPath).get('schema_version'), '44');
@@ -179,7 +143,7 @@ test('schema migration v44 -> v45 adds message.attachments_json, project_file, a
   t.after(() => migrated.close());
 
   assert.ok(SCHEMA_VERSION >= 48);
-  const restoredMsg = migrated.getMessage(oldMsg.id);
+  const restoredMsg = migrated.getMessage('m1');
   assert.equal(restoredMsg.text, '旧消息');
   assert.equal(restoredMsg.attachments_json, null);
 

@@ -24,7 +24,7 @@ import { claudeTier, DISPATCH_TUNED, fixture, holdMachine, testMachine, tuned, U
 
 const json = async (response: Response): Promise<any> => response.json();
 
-const SECOND: Account = { id: 't2', name: 't2', executor: 'claude', tiers: { execute: claudeTier('/tiers/execute.json') } };
+const SECOND: Account = { id: 't2', name: 't2', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } };
 
 test('a project is listed with its logins as stored, its machines and the work waiting on it', async (t) => {
   const { f, get, send } = await consoleApp(t);

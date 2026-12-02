@@ -28,7 +28,7 @@ import { ARTIFACTS_PLACEHOLDER, MATERIALS_PLACEHOLDER } from '../shared/node-pro
 import { bindingKey, snapshotSourceOf, type Source } from '../shared/sources.ts';
 import { claudeTier, DISPATCH_TUNED, fixture, memoryLogins, memoryMachines, testMachine, tuned, USER } from './helpers.ts';
 
-const LOGIN = { id: 't1', name: 't1', executor: 'claude', tiers: { execute: claudeTier('/tiers/execute.json') } };
+const LOGIN = { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } };
 
 // One dispatcher over a fixture, with machines the ledger knows (so that a folder source's
 // registration id can be resolved) and a runner whose machine choice the test decides.
@@ -69,7 +69,7 @@ function setup(
   // that this fixture needs no source of its own).
   const queued = (source?: Source): TaskRow => {
     const task = f.ledger.createTask(
-      { projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', loginId: 't1', roleId: 'implement' },
+      { projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', loginId: 't1' },
       USER,
     );
     if (source !== undefined) f.force('UPDATE task SET source_json = ? WHERE id = ?', JSON.stringify({ source_id: source.id, pinned: source }), task.id);
@@ -323,7 +323,7 @@ test('snapshotSourceOf keeps a source\'s own shape and its binding identity, and
 });
 
 test('a round is told the material by the machine\'s own path, and Claude is given it by --add-dir', () => {
-  const snapshot: Snapshot = { brief: 'b', history: [], executor: 'claude', tier: 'execute', tier_value: claudeTier('/t'), timeout_ms: 60_000, source: snapshotSourceOf({ id: 's1', kind: 'repo', url: 'https://example.test/a.git' }) };
+  const snapshot: Snapshot = { brief: 'b', history: [], executor: 'claude', tier: 'standard', tier_value: claudeTier('/t'), timeout_ms: 60_000, source: snapshotSourceOf({ id: 's1', kind: 'repo', url: 'https://example.test/a.git' }) };
   const turn = roundTurn(snapshot, 'r1');
   assert.equal(turn.materialsDir, MATERIALS_PLACEHOLDER);
   assert.equal(turn.artifactsDir, ARTIFACTS_PLACEHOLDER);
@@ -335,7 +335,7 @@ test('a round is told the material by the machine\'s own path, and Claude is giv
   assert.ok(dirs.includes(MATERIALS_PLACEHOLDER), '这一轮的材料目录也在里面');
   assert.ok(dirs.includes(ARTIFACTS_PLACEHOLDER), '交东西的目录也在里面，否则可写不成立');
   // Even a read-only round gets artifactsDir so review/report artifacts can be delivered.
-  const read = claudeAdapter.launch({ ...turn, tierPath: '/snapshot/tier.json', readOnly: true });
+  const read = claudeAdapter.launch({ ...turn, tierPath: '/snapshot/tier.json' });
   const readDirs = read.argv.flatMap((arg, at) => (arg === '--add-dir' ? [read.argv[at + 1]] : []));
   assert.ok(readDirs.includes(MATERIALS_PLACEHOLDER));
   assert.equal(readDirs.includes(ARTIFACTS_PLACEHOLDER), true, '只读的一轮也带交付目录，用于写报告或产物');

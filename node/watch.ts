@@ -38,9 +38,7 @@ import { noteNotStarted, prepareSource } from './source.ts';
 import { beginRound, endRound } from './source-head.ts';
 import { envHome } from './global-entry.ts';
 import { ADAPTERS } from '../adapters/all.ts';
-import { checkAgainst, dropOwn, folderChangeOf, readFolder, readOnlyRound, scratchOf, takeBaseline, writeCodeCheck } from './code-check.ts';
-import type { Baseline } from './code-check.ts';
-import type { NodeCodeCheck } from '../shared/node-protocol.ts';
+import { dropOwn, reviewRound, scratchOf } from './run-workspace.ts';
 import {
   boxOf, highestRound, markSuperseded, markerOf, publishRound, readExit, residueOf, stopRequested, Unreadable,
   takeGate, writeExit, writeLeft, writeNotStarted, writeWatchEvidence, writeWorkerEvidence,
@@ -164,7 +162,7 @@ function logger(box: RunBox): (line: string) => void {
 
 // The names a GitHub credential of the host's travels in: the three a git command and `gh` read a
 // token from, and the one that points git at the helper which would answer with it. They are what
-// `prepareGitHubEnv` hands over, and — all four together, in any spelling — what a read-only
+// `prepareGitHubEnv` hands over, and — all four together, in any spelling — what a review
 // round's Worker is stripped of (workerEnv below): a round whose whole promise is that it reads and
 // reports is not given a way to reach github.com as the owner, whoever put one in the environment
 // and however they spelled it.
@@ -280,7 +278,7 @@ export function prepareKnowledgeMcpInjection(input: {
 // (on a terminal or in a window) and fails instead, which the brief says is a remote out of
 // reach, not a round that waits out its time.
 //
-// A read-only round is given no GitHub credential of any kind: GITHUB_CREDENTIAL_ENV is removed
+// A review worker receives no host-managed GitHub credential: GITHUB_CREDENTIAL_ENV is removed
 // once both the machine's own environment and the host's `env` are merged, so neither entry can
 // pass one on — the host's token was destroyed above, and one the machine's own shell or the
 // host's panel carried is not this round's either. A round that may write keeps both, as before:
@@ -372,16 +370,13 @@ export async function runWatch(options: WatchOptions): Promise<number> {
 
   // Where this round's code is, prepared here and now: after the gate and the round marker,
   // and before anything is started, so that a round whose code cannot be prepared is one
-  // that never ran (docs/design/code-sources.md §2). A read-only round's checkout is
-  // baselined before the Worker starts (node/code-check.ts): a round whose code could not be
-  // checked afterwards is not started.
+  // that never ran (docs/design/code-sources.md §2).
   //
   // The host's GitHub token, when it has one, is what the code fetch of a github.com source
-  // runs over (node/source.ts), and on a writable round it is the Worker's own as well (its git
-  // and `gh` find it in their environment, as before). A read-only round is given it for its
+  // runs over (node/source.ts), and on an ordinary round it is available to the Worker (its git
+  // and `gh` find it in their environment, as before). A review round is given it for its
   // code and nothing else: it is destroyed here, before the Worker is started, and the Worker's
-  // environment never names it — nothing a read-only round starts reaches github.com as the
-  // owner (roles-and-tiers.md §5). The helper it lives in is a file of this machine's own,
+  // environment never names it — the review Worker cannot use that managed token (roles-and-tiers.md). The helper it lives in is a file of this machine's own,
   // under the round's scratch directory, and is gone before the round ends either way.
   let githubEnv = options.githubToken !== undefined && options.githubToken !== ''
     ? prepareGitHubEnv(scratchOf(box), options.githubToken)
@@ -389,29 +384,13 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   let knowledgeMcp: ReturnType<typeof prepareKnowledgeMcpInjection> | undefined;
   let preparedCredential: Record<string, string | undefined> | undefined;
   try {
-  const readOnly = readOnlyRound(box);
-  if (typeof readOnly === 'string') return endUnstarted(box, note, readOnly);
-  const prepared = prepareSource(box, readOnly, githubEnv?.env);
+  const review = reviewRound(box);
+  const prepared = prepareSource(box, review, githubEnv?.env);
   if (typeof prepared === 'string') return endUnstarted(box, note, prepared);
-  if (readOnly) {
+  if (review) {
     githubEnv?.cleanup();
     githubEnv = undefined;
   }
-  let checked: { repo: string; base?: Baseline } | null = null;
-  if (readOnly && prepared.check !== null) {
-    try {
-      checked = { repo: prepared.check, base: takeBaseline(prepared.check, scratchOf(box)) };
-    } catch (error) {
-      checked = { repo: prepared.check };
-      note(`记不下这一轮代码的基线（仅作提示，不阻止开工）：${(error as Error).message}`);
-    }
-  }
-  // A read-only round whose code is a folder reads that folder now and again once it is over:
-  // information for the host, never a check (docs/design/code-sources.md §8.1, §8.2). The
-  // reading only reads — the folder is not tycho's, and nothing is written into it.
-  const folderBefore = readOnly && prepared.folder !== null ? readFolder(prepared.folder, scratchOf(box)) : null;
-  // Where this round delivers what it made: always created on both writable and read-only
-  // rounds so review/report artifacts can be written cleanly.
   try {
     mkdirSync(join(box.runDir, 'artifacts'), { recursive: true });
   } catch (error) {
@@ -452,7 +431,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
       }
     }
   }
-  const env = workerEnv(process.env, options, box.runId, preparedCredential, githubEnv?.env, readOnly);
+  const env = workerEnv(process.env, options, box.runId, preparedCredential, githubEnv?.env, review);
   const lookup = options.lookupEnv ?? inherited;
   // For machine-local dsh rounds, unify Desktop and Headless custom `llm-pi-ai` providers:
   // layer Desktop's `llm-pi-ai` block right before any `--patch` tier overlay so custom gateways
@@ -673,27 +652,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
       writeBoundedGitDiff(box, prepared.cwd, began?.head ?? null);
     }
   }
-  // A read-only round's code is checked once nothing of it runs any more, and the evidence is
-  // on disk before the exit code: a code with no evidence beside it is a check not made.
-  // A record that cannot be written leaves the round ended all the same: the exit code goes on
-  // without it, and the host reads that as a check it cannot vouch for, never as a lost round.
-  if (readOnly) {
-    const advisory: NodeCodeCheck = checked !== null
-      ? checkAgainst(checked.repo, checked.base, scratchOf(box))
-      : {
-          result: 'no-code' as const,
-          ...(folderBefore === null || prepared.folder === null
-            ? {}
-            : { folder_change: folderChangeOf(folderBefore, readFolder(prepared.folder, scratchOf(box))) }),
-        };
-    try {
-      writeCodeCheck(box, advisory);
-    } catch (error) {
-      note(`代码核对的记录没能写下：${(error as Error).message}`);
-    }
-    dropOwn(box);
-    note(`代码核对（仅提示）：${advisory.result}${advisory.result === 'changed' ? `：${advisory.changes.join('；')}` : advisory.result === 'unverifiable' ? `：${advisory.why}` : ''}`);
-  }
+  if (review) dropOwn(box);
   if(capture){
     if(left!=='none' || stopReason === 'turn_hang'){child.stdout?.destroy();child.stderr?.destroy();}
     await outputClosed;

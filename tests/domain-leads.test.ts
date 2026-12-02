@@ -87,7 +87,7 @@ test('emergent ensure_lead: routine advisory auto-creation, one-click revoke-mer
   assert.equal(firstAction.lead_id, first.lead.id);
 
   // Assign a task & queued message to the emergent lead, then owner clicks one-click "撤回并归并".
-  const task = f.ledger.createTask({ projectId: pid, leadId: first.lead.id, roleId: 'implement', title: '查告警', goal: '排查' }, USER);
+  const task = f.ledger.createTask({ projectId: pid, leadId: first.lead.id, title: '查告警', goal: '排查' }, USER);
   const msg = f.ledger.receiveMessage({ channel: 'console', externalId: 'lead-q1', actor: 'console', text: '继续查', projectId: pid, leadId: first.lead.id });
   const revokeRes = await post(`/api/projects/${encodeURIComponent(pid)}/leads/${encodeURIComponent(first.lead.id)}/revoke-merge`, {});
   assert.equal(revokeRes.status, 200);
@@ -147,7 +147,7 @@ test('dormantSweepLeads respects pinned, open tasks, and open decisions; retireL
   const busy = f.ledger.createLead(pid, { name: '研发线', charter: '有进行中任务' }, USER);
   const idle = f.ledger.createLead(pid, { name: '临时线', charter: '5天休眠', dormant_after_days: 5 }, USER);
 
-  const openTask = f.ledger.createTask({ projectId: pid, leadId: busy.id, roleId: 'implement', title: '在做', goal: '目标' }, USER);
+  const openTask = f.ledger.createTask({ projectId: pid, leadId: busy.id, title: '在做', goal: '目标' }, USER);
 
   // 6 days later: only `idle` (5d override) transitions to dormant.
   const day6 = new Date(Date.now() + 6 * 86_400_000);
@@ -195,7 +195,7 @@ test('structural 2-level tool ceiling, cross-lead task isolation, narrowed grant
   assert.match(forbidden.content[0]!.text, /分管负责人不能调用/);
 
   // Lead A creates a task -> automatically stamped with leadA.id.
-  const createdRes = await tools.call('create_task', { title: '排查报错', goal: '定位原因', role_id: 'implement' }, USER, { projectId: pid, leadId: leadA.id });
+  const createdRes = await tools.call('create_task', { title: '排查报错', goal: '定位原因' }, USER, { projectId: pid, leadId: leadA.id });
   assert.equal(createdRes.isError, undefined);
   const taskA = f.ledger.listTasks({ projectId: pid, leadId: leadA.id })[0]!;
   assert.equal(taskA.lead_id, leadA.id);
@@ -288,9 +288,9 @@ test('routerMaterial aggregates leads for Project Router and scopes tasks + know
   }, USER);
   const leadDev = f.ledger.createLead(pid, { name: '门户开发', charter: '开发控制台' }, USER);
 
-  f.ledger.createTask({ projectId: pid, leadId: null, roleId: 'implement', title: '总控直派任务', goal: '根目标' }, USER);
-  f.ledger.createTask({ projectId: pid, leadId: leadOps.id, roleId: 'implement', title: '告警排查任务', goal: '告警目标' }, USER);
-  f.ledger.createTask({ projectId: pid, leadId: leadDev.id, roleId: 'implement', title: '门户需求任务', goal: '门户目标' }, USER);
+  f.ledger.createTask({ projectId: pid, leadId: null, title: '总控直派任务', goal: '根目标' }, USER);
+  f.ledger.createTask({ projectId: pid, leadId: leadOps.id, title: '告警排查任务', goal: '告警目标' }, USER);
+  f.ledger.createTask({ projectId: pid, leadId: leadDev.id, title: '门户需求任务', goal: '门户目标' }, USER);
 
   const rootMat = routerMaterial(f.ledger, pid, 64_000, { leadId: null });
   assert.match(rootMat.text, /告警值守/);
@@ -346,7 +346,7 @@ test('update_lead applies metadata in place, forbids grant/local_access mutation
   assert.equal(f.ledger.getLead(lead.id).local_access, 'readonly');
 
   // HTTP /api/projects exposes active_leads & compact leads, and /api/tasks exposes lead_name.
-  const leadTask = f.ledger.createTask({ projectId: pid, leadId: lead.id, roleId: 'implement', title: '巡检集群', goal: '巡检' }, USER);
+  const leadTask = f.ledger.createTask({ projectId: pid, leadId: lead.id, title: '巡检集群', goal: '巡检' }, USER);
   const projJson = await (await get('/api/projects')).json() as { projects: { id: string; active_leads: number; leads: { id: string; name: string }[] }[] };
   const proj = projJson.projects.find((p) => p.id === pid)!;
   assert.equal(proj.active_leads, 1);

@@ -1,4 +1,4 @@
-import { stripWorkflowSchema } from './synthetic-migration.ts';
+import { historicalLedger } from './synthetic-migration.ts';
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -42,26 +42,7 @@ test('schema migration v45 -> v46, verifySnapshot, and bindProjectHomeGuard', (t
   });
   const dbPath = join(dir, 'ledger.db');
 
-  // Create a fresh DB then roll it back to an authentic v45 layout.
-  const initial = new Db(dbPath, false);
-  initial.close();
-
-  const raw = new DatabaseSync(dbPath, { enableForeignKeyConstraints: false });
-  stripWorkflowSchema(raw);
-  raw.exec(`
-    DROP TABLE im_group_binding;
-    DROP TABLE im_group_context;
-    ALTER TABLE message DROP COLUMN reply_to_external_id;
-    ALTER TABLE inbound_source DROP COLUMN broadcast_groups;
-    ALTER TABLE inbound_source DROP COLUMN broadcast_group_ids_json;
-    ALTER TABLE trigger_rule DROP COLUMN broadcast_groups;
-    ALTER TABLE trigger_rule DROP COLUMN broadcast_group_ids_json;
-    ALTER TABLE trigger_fire DROP COLUMN broadcast_groups;
-    ALTER TABLE trigger_fire DROP COLUMN broadcast_group_ids_json;
-    UPDATE setting SET value_json = '45' WHERE key = 'schema_version';
-  `);
-  raw.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-  raw.close();
+  historicalLedger(dbPath, 45).close();
 
   // Standalone copy verifies as v45.
   const v45Snap = join(dir, 'v45.db');
@@ -439,7 +420,7 @@ test('im_group_context 200-row ring buffer pruning, discovered groups, cross-pro
   assert.equal(storedMsg.reply_to_external_id, 'msg-199');
   f.ledger.linkImGroupContextMessage(ids[199]!, msg200.id, f.projectId);
   const task = f.ledger.createTask(
-    { roleId: 'implement', projectId: f.projectId, title: '跟进200', goal: '处理200', acceptance: '完成' },
+    { projectId: f.projectId, title: '跟进200', goal: '处理200', acceptance: '完成' },
     { actor: 'router', messageId: msg200.id },
   );
 

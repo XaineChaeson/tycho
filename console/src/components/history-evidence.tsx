@@ -65,7 +65,6 @@ export function HistoryEvidence({ projectId }: { projectId: string }) {
         </div>
         <Details id={`history-evidence-filters:${projectId}`} title={t('tsk.history.filtersTitle')} className="mt-1">
           <div className="grid gap-2 sm:grid-cols-2">
-            <label className="grid gap-1 text-sm">{t('tsk.history.roleIdLabel')}<Input name="role_id" placeholder={t('tsk.history.roleIdPlaceholder')} /></label>
             <label className="grid gap-1 text-sm">{t('tsk.history.commitLabel')}<Input name="commit" pattern="[0-9a-fA-F]{6,64}" placeholder={t('tsk.history.commitPlaceholder')} /></label>
             <label className="grid gap-1 text-sm">{t('tsk.history.sinceLabel')}<Input name="since" type="datetime-local" /></label>
             <label className="grid gap-1 text-sm">{t('tsk.history.asOfLabel')}<Input name="as_of" type="datetime-local" /></label>
@@ -90,7 +89,7 @@ export function HistoryEvidence({ projectId }: { projectId: string }) {
                   <li key={item.run_id} className="rounded-lg bg-muted px-2.5 py-2 text-sm">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <Time at={item.ended_at} />
-                      <span>{item.role_name ?? item.role_id ?? t('tsk.history.roleUnrecorded')}</span>
+                      <span>{item.role_name ?? item.role_id}</span>
                       <span>{exitKindLabels[item.exit_kind ?? ''] ?? t('tsk.common.ended')}</span>
                       <Link to={`/task/${encodeURIComponent(taskId)}?run=${encodeURIComponent(item.run_id)}`}>{t('tsk.history.viewRoundLink', { revision: item.task_revision })}</Link>
                     </div>

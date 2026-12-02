@@ -133,13 +133,13 @@ function everyFile(dir: string): string {
 // §2): one file of the snapshot, written before the watch starts.
 function withSource(
   t: TestContext, m: ReturnType<typeof machine>, task: string, run: string,
-  source: SnapshotSource, access?: 'read' | 'write',
+  source: SnapshotSource, review = false,
 ): RunBox {
   const box = m.box(task, run);
   mkdirSync(join(box.runDir, 'snapshot'), { recursive: true });
   writeFileSync(join(box.runDir, 'snapshot', 'brief.md'), '# 带上代码的一轮\n');
   writeFileSync(join(box.runDir, 'snapshot', 'source.json'), `${JSON.stringify(source)}\n`);
-  if (access !== undefined) writeFileSync(join(box.runDir, 'snapshot', 'access.json'), `${JSON.stringify({ permission: access })}\n`);
+  writeFileSync(join(box.runDir, 'snapshot', 'task-kind.json'), `${JSON.stringify({ review })}\n`);
   return box;
 }
 

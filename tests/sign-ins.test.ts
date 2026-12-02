@@ -33,7 +33,7 @@ const MACHINES: Record<string, Machine> = {
   m1: { id: 'm1', host: 'm1', nodeId: 'a1a1a1a1a1a1a1a1' },
   m2: { id: 'm2', host: 'm2', nodeId: 'b2b2b2b2b2b2b2b2' },
 };
-const M1_CODEX = machineLogin('m1', 'codex', { tiers: { execute: content('model=x\n'), decide: content('model=y\n') } });
+const M1_CODEX = machineLogin('m1', 'codex', { tiers: { standard: content('model=x\n'), light: content('model=y\n') } });
 const URL = 'https://auth.openai.com/codex/device';
 const CODE = 'ABCD-12345';
 
@@ -89,7 +89,7 @@ function setUp(t: TestContext, logins: Login[] = [M1_CODEX]) {
   });
   t.after(() => dispatcher.stop());
   const queued = (): string => {
-    const task = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: '活', goal: '做', acceptance: '交' }, USER);
+    const task = f.ledger.createTask({ projectId: f.projectId, title: '活', goal: '做', acceptance: '交' }, USER);
     f.ledger.queueTask(task.id, USER);
     return task.id;
   };
@@ -284,7 +284,7 @@ test('poll 里的登录状态：形状不对的条目丢掉并记一行，不拒
 });
 
 test('gemini acp --login：minVersion 仅作参考不阻断；提交授权码转入 exchanging、挡住陈旧 waiting 轮询，完成后清掉 auth_failed_at', async (t) => {
-  const m1Gemini = machineLogin('m1', 'gemini', { tiers: { decide: content('{"effort":"high"}\n'), execute: content('{"effort":"medium"}\n') } });
+  const m1Gemini = machineLogin('m1', 'gemini', { tiers: { light: content('{"effort":"high"}\n'), standard: content('{"effort":"medium"}\n') } });
   const s = setUp(t, [m1Gemini]);
   // Version string is advisory only and does not gate sign-in; settle a failed auth round so `auth_failed_at` is set.
   s.reports.m1 = { at: '2026-11-18T00:01:00.000Z', executors: [{ executor: 'gemini', installed: true, version: 'agy 1.5.10', logged_in: null }] };

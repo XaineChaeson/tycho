@@ -274,10 +274,8 @@ export function requireWithinLimits(...args: Parameters<typeof knowledgeOverLimi
   return knowledgeOverLimit(...args);
 }
 
-// What a project's Router is given (docs/design/project-sessions.md §3, knowledge §4.2): of the
-// global entries and this project's, those for any role — the ledger's applicable(project, no
-// role), which is what `entries` are. The resident ones go into a context once, in full, when it
-// starts: `resident` are their revisions, which the context keeps, and any change to them means a
+// The ledger selects global entries and this project's entries for the Router (knowledge §4.2).
+// Resident entries go into a context once, in full, when it starts: `resident` are their revisions, which the context keeps, and any change to them means a
 // new context, so that no rule that stopped holding stays in one. The rest are a catalog — what
 // there is, not what it says — that a turn carries whenever it changed.
 export interface HostVersionState {
@@ -453,7 +451,7 @@ type MaterialReader = { knowledgeMaterial(job: KnowledgeTask): KnowledgeMaterial
 
 function entryFile(entry: Revision & { state?: string; retired_reason?: string | null }): { path: string; text: string } {
   const scope = entry.project_ids === null ? GLOBAL_LABEL : `项目 ${entry.project_ids.join('、')}`;
-  const header = `${KIND_LABELS[entry.kind]}；编号 ${entry.id}，修订 ${entry.revision}；${scope}；${entry.kind === 'skill' ? '目录给到、正文另取' : LOADING_LABELS[entry.loading]}；${entry.roles.length ? `只对 ${entry.roles.join('、')}` : '不限职能'}；${entry.reviewed_at ? '主人写过或审过' : '未经主人审阅'}${entry.state === 'retired' ? `；已退役：${entry.retired_reason ?? ''}` : ''}`;
+  const header = `${KIND_LABELS[entry.kind]}；编号 ${entry.id}，修订 ${entry.revision}；${scope}；${entry.kind === 'skill' ? '目录给到、正文另取' : LOADING_LABELS[entry.loading]}；${entry.reviewed_at ? '主人写过或审过' : '未经主人审阅'}${entry.state === 'retired' ? `；已退役：${entry.retired_reason ?? ''}` : ''}`;
   return { path: `${DIR}/entries/${citation(entry.id, entry.revision)}.md`, text: `${entryText(entry, '#')}
 ---
 ${header}

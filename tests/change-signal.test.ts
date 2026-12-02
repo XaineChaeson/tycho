@@ -61,7 +61,7 @@ test('a conversation is read with what each request committed, in one answer', a
   const { projectId } = f;
   const asked = f.ledger.receiveMessage({ channel: 'console', externalId: 'x1', actor: 'console', text: '建个任务', projectId });
   const quiet = f.ledger.receiveMessage({ channel: 'console', externalId: 'x2', actor: 'console', text: '只是问问', projectId });
-  const task = f.ledger.createTask({ roleId: 'implement', projectId, title: '探针', goal: '目标', acceptance: '测试通过' }, { ...USER, messageId: asked.id });
+  const task = f.ledger.createTask({ projectId, title: '探针', goal: '目标', acceptance: '测试通过' }, { ...USER, messageId: asked.id });
   const body = await (await get(`/api/messages?project=${projectId}&limit=50`)).json() as { messages: { id: string }[]; changes: Record<string, { changes: { action: string }[]; tasks: { id: string }[] }> };
   assert.deepEqual(body.messages.map(({ id }) => id).sort(), [asked.id, quiet.id].sort());
   assert.deepEqual(body.changes[asked.id]!.tasks.map(({ id }) => id), [task.id]);

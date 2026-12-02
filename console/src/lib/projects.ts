@@ -2,7 +2,7 @@
 // anything is sent. All pure: the order of a project's code sources is the preference the
 // service follows, so moving a source is an edit of the list, never of where the code is.
 // A project's list of logins only says which may be used; which one comes first is the
-// tier's global order, so the list has no order of its own (roles-and-tiers.md §11).
+// tier's global order, so the list has no order of its own (roles-and-tiers.md).
 import { t } from '@shared/i18n.ts';
 import type { Source } from '@shared/sources.ts';
 import type { LoginMode, Project } from './types.ts';

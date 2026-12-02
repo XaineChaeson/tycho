@@ -10,14 +10,13 @@ import type {
   TaskRunFactsCoverage,
   ToolRepeatFact,
 } from '../shared/run-facts.ts';
-import { isTierInput, tierLabel } from '../shared/tiers.ts';
+import { isTierId, tierLabel } from '../shared/tiers.ts';
 
 export interface FactTaskInput {
   id: string;
   project_id: string | null;
   title: string;
   goal?: string | null;
-  role_id?: string | null;
   state?: string;
   reason?: string | null;
 }
@@ -160,7 +159,7 @@ function eventsForRun(
 
 function formatTier(raw: string | null): string {
   if (!raw) return '未知档位';
-  return isTierInput(raw) ? tierLabel(raw) : raw;
+  return isTierId(raw) ? tierLabel(raw) : raw;
 }
 
 function clip(text: string, maxChars: number): string {

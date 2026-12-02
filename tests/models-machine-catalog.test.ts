@@ -32,7 +32,7 @@ test('readModels and createModels sync centralized codex account from machine-re
     name: 'codex 账号',
     executor: 'codex',
     tiers: {
-      execute: { kind: 'content', text: 'model = "gpt-6.2-sol"\n' },
+      standard: { kind: 'content', text: 'model = "gpt-6.2-sol"\n' },
     },
   };
   f.ledger.putAccount(account, USER, 'ref-codex-central');

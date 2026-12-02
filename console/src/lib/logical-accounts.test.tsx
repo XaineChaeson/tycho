@@ -256,10 +256,9 @@ function buildRealisticMultiPoolFixture(extraIdenticalPools = 0): AccountsAndMac
       'pool:cluster:dsh': { five_hour_tokens: 0, five_hour_runs: 0, day_tokens: 241_000_000, day_runs: 40, week_tokens: 241_000_000, week_runs: 40, total_tokens: 241_000_000, total_runs: 40, last_at: '2026-12-02T12:20:00Z' },
     },
     login_groups: [codexGroup, geminiGroup, dshLanGroup],
-    dispatch_order: { operate: [], execute: [], decide: [] },
+    dispatch_order: { light: [], standard: [] },
     dispatch_slots: {
-      operate: { p1: ['executor:dsh:lan-gw'], p2: ['acc-codex', 'executor:gemini', 'executor:dsh:deepseek-official'], off: [] },
-      execute: { p1: ['executor:gemini', 'executor:dsh:lan-gw'], p2: ['acc-codex', 'executor:dsh:deepseek-official'], off: [] },
+      light: { p1: ['executor:dsh:lan-gw'], p2: ['acc-codex', 'executor:gemini', 'executor:dsh:deepseek-official'], off: [] },
       // Deliberately contains stale legacy `pool:*` keys to verify clean migration & scrubbing!
       standard: {
         p1: ['executor:gemini', 'acc-codex', 'executor:dsh:lan-gw', 'pool:cluster:gemini', 'pool:cluster-produce:gemini'],

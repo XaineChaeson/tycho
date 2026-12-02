@@ -468,7 +468,7 @@ export const dshAdapter: Adapter = {
   // Both tiers are the empty text: a patch that writes a strength alone replaces the whole
   // `config`, and with it the provider and model the machine is configured for. So an adopted
   // login runs on the machine's own dsh configuration.
-  ownLoginTiers: { decide: {}, execute: {} },
+  ownLoginTiers: { light: {}, standard: {} },
   checkTier,
   // What the configuration itself writes down, read from a dump of the profile a round boots
   // (the launcher prints nothing without one: "--profile <name> is required", exit 1). dsh

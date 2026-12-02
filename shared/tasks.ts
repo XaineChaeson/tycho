@@ -1,4 +1,4 @@
-// The Router's preference for one Task (docs/design/roles-and-tiers.md §11): a few logins to
+// The Router's preference for one Task (docs/design/roles-and-tiers.md): a few logins to
 // try first, in the order named, and why. It narrows nothing: the project's list still says
 // which logins the Task may use, and the tier's global order is what it falls back to.
 // Referenced by ledger id; names belong only to the tool boundary and the pages.
@@ -21,6 +21,6 @@ export function parseTaskPrefer(json: string | null | undefined): TaskPrefer | n
   }
 }
 
-// Which of the three groups placed a Run (roles-and-tiers.md §11.3). `same_executor` is a
+// Which of the three groups placed a Run (roles-and-tiers.md). `same_executor` is a
 // review's degraded fallback; it is not one of the ordinary groups.
 export type PlacedBy = 'prefer' | 'spread' | 'order' | 'pinned' | 'same_executor';

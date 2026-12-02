@@ -56,11 +56,11 @@ test('the Router manages its own project\'s triggers: make, read, change, stop �
 
   assert.equal((await call('update_trigger', { trigger_id: id, instruction: '检查构建和测试' })).isError, false);
   assert.equal(f.ledger.getTrigger(id)!.revision, 2);
-  const strict = await call('update_trigger', { trigger_id: id, review_policy: 'strict' });
+  const strict = await call('update_trigger', { trigger_id: id, independent_review: true });
   assert.equal(strict.isError, false, strict.text);
-  const weaker = await call('update_trigger', { trigger_id: id, review_policy: 'none' });
+  const weaker = await call('update_trigger', { trigger_id: id, independent_review: false });
   assert.equal(weaker.isError, true);
-  assert.deepEqual([f.ledger.getTrigger(id)!.review_policy, f.ledger.getTrigger(id)!.revision], ['strict', 3]);
+  assert.deepEqual([f.ledger.getTrigger(id)!.independent_review, f.ledger.getTrigger(id)!.revision], [true, 3]);
   assert.equal((await call('set_trigger_enabled', { trigger_id: id, enabled: false })).isError, false);
   assert.equal(f.ledger.getTrigger(id)!.enabled, false);
 });
@@ -107,7 +107,7 @@ test('the Router reads a capped count of moments as at least that many', async (
 test('the Router subscribes its project to an internal event, and only to its own Tasks', async (t) => {
   const { f, other, call } = setup(t);
   const mine = f.newTask();
-  const theirs = f.ledger.createTask({ roleId: 'implement', projectId: other, title: '乙的', goal: '目标', acceptance: '通过' }, USER);
+  const theirs = f.ledger.createTask({ projectId: other, title: '乙的', goal: '目标', acceptance: '通过' }, USER);
   const made = await call('create_trigger', { name: '合入后', instruction: '接着做 {{task_id}}', source: 'event', event: { kind: 'merged', task_id: mine.id } });
   assert.equal(made.isError, false, made.text);
   const id = /触发器已建：([0-9A-Z]+)/.exec(made.text)![1]!;

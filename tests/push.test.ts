@@ -41,7 +41,7 @@ function setup(t: TestContext, publicUrl = 'https://tycho.example') {
 
 // A Task that is all its work, settled done: its work is ready, and the Router is told.
 function readyWork(f: Fixture, projectId = f.projectId) {
-  const task = f.ledger.createTask({ roleId: 'verify', projectId, title: `交付-${Math.random().toString(36).slice(2, 6)}`, goal: '目标', acceptance: '通过' }, USER);
+  const task = f.ledger.createTask({ projectId, title: `交付-${Math.random().toString(36).slice(2, 6)}`, goal: '目标', acceptance: '通过' }, USER);
   f.ledger.queueTask(task.id, USER);
   const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { timeout_ms: RUN_LIMIT_MS } }, USER);
   f.ledger.markRunRunning(run.id);
@@ -213,7 +213,7 @@ test('the daily brief lists only projects where something changed, and is not se
   assert.equal(f.ledger.dailyBrief(day(2), day(2)), false, '全都没变化就不发');
   assert.equal(rows().length, 1);
   // Something in the other project only: the brief names it alone.
-  f.ledger.createTask({ roleId: 'implement', projectId: other, title: '乙的', goal: '目标', acceptance: '验收' }, USER);
+  f.ledger.createTask({ projectId: other, title: '乙的', goal: '目标', acceptance: '验收' }, USER);
   const theirs = f.ledger.listTasks().find((task) => task.project_id === other)!;
   f.ledger.queueTask(theirs.id, USER);
   f.ledger.holdTask(theirs.id, '等等', USER);
@@ -226,7 +226,7 @@ test('an archived project is not reminded; a paused one is only resting and stil
   const { f, policy, rows, later } = setup(t);
   const other = f.ledger.createProject({ name: '乙项目', loginMode: 'all' }, USER);
   f.ledger.openApproval(f.queuedTask().id, [{ question: '用哪个？' }], USER);
-  const theirs = f.ledger.createTask({ roleId: 'implement', projectId: other, title: '乙的', goal: '目标', acceptance: '验收' }, USER);
+  const theirs = f.ledger.createTask({ projectId: other, title: '乙的', goal: '目标', acceptance: '验收' }, USER);
   f.ledger.queueTask(theirs.id, USER);
   f.ledger.openApproval(theirs.id, [{ question: '乙用哪个？' }], USER);
   f.ledger.setProjectArchived(f.projectId, true, USER);
@@ -251,7 +251,7 @@ test('the daily brief leaves an archived project out, and keeps a paused one', (
   assert.equal(f.ledger.dailyBrief(day(0), day(0)), false);
   const mine = f.queuedTask();
   f.ledger.holdTask(mine.id, '先放着', USER);
-  const theirs = f.ledger.createTask({ roleId: 'implement', projectId: other, title: '乙的', goal: '目标', acceptance: '验收' }, USER);
+  const theirs = f.ledger.createTask({ projectId: other, title: '乙的', goal: '目标', acceptance: '验收' }, USER);
   f.ledger.queueTask(theirs.id, USER);
   f.ledger.holdTask(theirs.id, '等等', USER);
   f.ledger.setProjectArchived(f.projectId, true, USER);
@@ -280,7 +280,6 @@ test('the daily brief counts an actively-reviewing ready task as running rather 
   f.ledger.settleRun(run.id, 0, DONE);
   const regId = f.ledger.registerArtifacts(run.id, []);
   const review = f.ledger.createTask({
-    roleId: 'review',
     projectId: f.projectId,
     title: '独立审阅',
     goal: '审阅',

@@ -5,7 +5,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { useRef, useState } from 'react';
 import {
-  ANY_ROLE_LABEL, EVIDENCE_SOURCES, EVIDENCE_SOURCE_LABELS, GLOBAL_LABEL, KIND_LABELS, KNOWLEDGE_KINDS, LOADINGS, LOADING_LABELS, REVIEW_LABELS,
+  EVIDENCE_SOURCES, EVIDENCE_SOURCE_LABELS, GLOBAL_LABEL, KIND_LABELS, KNOWLEDGE_KINDS, LOADINGS, LOADING_LABELS, REVIEW_LABELS,
   SKILL_TEMPLATE, SKILL_TEMPLATE_TEXT, UNVERIFIED_TEXT, VERIFIED_TEXT, WHY_QUESTIONS, citation, scopeText, type EvidenceSource, type KnowledgeKind, type Loading,
 } from '@shared/knowledge.ts';
 import { t as tr } from '@shared/i18n.ts';
@@ -31,15 +31,11 @@ export const entryPath = (id: string): string => `/knowledge/entries/${encodeURI
 export const ROW_LINK = 'block px-3.5 py-2.5 text-sm no-underline transition-colors duration-100 hover:bg-muted focus-visible:-outline-offset-2';
 
 // The names a scope is shown by. A project or role that is gone is shown by its id.
-export type Names = Pick<KnowledgePage, 'projects' | 'roles'>;
+export type Names = Pick<KnowledgePage, 'projects'>;
 
-export function scopeOf(names: Names | undefined, projectIds: readonly string[] | null, roles: readonly string[] | null): string {
+export function scopeOf(names: Names | undefined, projectIds: readonly string[] | null): string {
   const projects = projectIds === null ? null : projectIds.map((id) => names?.projects.find((each) => each.id === id)?.name ?? id);
-  return scopeText(projects, (roles ?? []).map((id) => names?.roles.find((each) => each.id === id)?.name ?? id));
-}
-
-export function rolesText(names: Names | undefined, roles: readonly string[]): string {
-  return roles.length ? roles.map((id) => names?.roles.find((each) => each.id === id)?.name ?? id).join(tr('know.listSep')) : ANY_ROLE_LABEL;
+  return scopeText(projects, []);
 }
 
 export const reviewText = (reviewedAt: string | null): string => (reviewedAt === null ? REVIEW_LABELS.unreviewed : REVIEW_LABELS.reviewed);
@@ -53,7 +49,7 @@ export const skillLoadingText = (): string => tr('know.bits.skillLoadingText');
 
 // Each output's scope and loading, as one line.
 export const outputsScope = (names: Names | undefined, change: KnowledgeChange): string =>
-  change.outputs.map((output) => `${scopeOf(names, output.project_ids, output.roles)} · ${loadingText(change.kind, output.loading)}`).join(tr('know.itemSep'));
+  change.outputs.map((output) => `${scopeOf(names, output.project_ids)} · ${loadingText(change.kind, output.loading)}`).join(tr('know.itemSep'));
 
 // A change in a line: what it puts out, then the entries it retires or has replaced. An entry
 // it keeps is only context, and is left out.
@@ -145,10 +141,9 @@ export interface CandidateDraft {
   scope: '' | 'global' | 'projects';
   projects: string[];
   loading: Loading | '';
-  roles: string[];
 }
 
-export const BLANK_CANDIDATE: CandidateDraft = { kind: 'knowledge', title: '', when_to_use: '', body: '', search_phrases: '', scope: 'global', projects: [], loading: 'on_demand', roles: [] };
+export const BLANK_CANDIDATE: CandidateDraft = { kind: 'knowledge', title: '', when_to_use: '', body: '', search_phrases: '', scope: 'global', projects: [], loading: 'on_demand' };
 
 // The same draft as another kind: a skill is always on demand; SKILL_TEMPLATE stays a placeholder.
 export function asKind(draft: CandidateDraft, kind: KnowledgeKind): CandidateDraft {
@@ -166,7 +161,6 @@ export const draftOf = (output: Pick<ChangeOutput, 'title' | 'when_to_use' | 'bo
   scope: output.project_ids === null ? 'global' : 'projects',
   projects: output.project_ids ?? [],
   loading: output.loading,
-  roles: output.roles,
 });
 
 // What the service takes: null for 全局, else the projects ticked, as the service keeps them.
@@ -189,7 +183,7 @@ export const candidateBody = (draft: CandidateDraft) => {
     ...(searchPhrases.length > 0 ? { search_phrases: searchPhrases } : {}),
     project_ids: projectIdsOf(draft),
     ...(draft.kind === 'skill' ? {} : { loading: draft.loading }),
-    roles: draft.roles,
+    roles: [],
   };
 };
 
@@ -282,9 +276,6 @@ export function CandidateFields({ draft, names, disabled, onChange, chooseKind =
           </div>
         </Field>
       )}
-      <Field label={t('know.field.role')} hint={t('know.bits.rolesHint', { anyRole: ANY_ROLE_LABEL })}>
-        <Ticks legend={t('know.bits.rolesLegend')} items={names.roles} picked={draft.roles} disabled={disabled} onChange={(roles) => onChange({ ...draft, roles })} />
-      </Field>
     </div>
   );
 }

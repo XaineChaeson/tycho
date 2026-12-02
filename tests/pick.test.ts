@@ -102,39 +102,37 @@ test('with nowhere to go the answer is what the Task waits for and the earliest 
 });
 
 const ACCOUNTS: Record<string, Login> = {
-  a: { id: 'a', name: 'a', executor: 'claude', tiers: { execute: claudeTier('/c.json'), decide: claudeTier('/s.json') } },
-  b: { id: 'b', name: 'b', executor: 'codex', tiers: { execute: codexTier('execute') } },
-  c: { id: 'c', name: 'c', executor: 'codex', tiers: { decide: codexTier('decide'), empty: content('') } },
+  a: { id: 'a', name: 'a', executor: 'claude', tiers: { standard: claudeTier('/c.json'), light: claudeTier('/s.json') } },
+  b: { id: 'b', name: 'b', executor: 'codex', tiers: { standard: codexTier('standard') } },
+  c: { id: 'c', name: 'c', executor: 'codex', tiers: { light: codexTier('light'), empty: content('') } },
 };
 
 test('a Task that names no account may run on the project accounts that have its tier, in the tier’s global order', () => {
   const store = memoryLogins(ACCOUNTS);
   const ids = (task: { login_id: string | null; tier: string | null }, allowed: string[], order: string[]) =>
-    candidateLogins(task, allowed, store, undefined, order).map(({ id }) => id);
+    candidateLogins(task, allowed, store, order).map(({ id }) => id);
   // The order decides, never the project list's own order.
-  assert.deepEqual(ids({ login_id: null, tier: 'execute' }, ['b', 'a', 'c'], ['a', 'b', 'c']), ['a', 'b']);
-  assert.deepEqual(ids({ login_id: null, tier: 'execute' }, ['c', 'a', 'b'], ['b', 'a', 'c']), ['b', 'a']);
-  assert.deepEqual(ids({ login_id: null, tier: 'decide' }, ['b', 'a', 'c'], ['c', 'a', 'b']), ['c', 'a']);
-  // The operate tier runs on a login's own execute content when it holds no operate content
-  // (roles-and-tiers.md §10.3); a login with only decide content does not take it. A real
-  // operate value is never preferred over a substitute: the order alone decides.
-  assert.deepEqual(ids({ login_id: null, tier: 'operate' }, ['a', 'b', 'c'], ['c', 'b', 'a']), ['b', 'a']);
-  assert.deepEqual(ids({ login_id: null, tier: 'operate' }, ['c'], ['c']), []);
+  assert.deepEqual(ids({ login_id: null, tier: 'standard' }, ['b', 'a', 'c'], ['a', 'b', 'c']), ['a', 'b']);
+  assert.deepEqual(ids({ login_id: null, tier: 'standard' }, ['c', 'a', 'b'], ['b', 'a', 'c']), ['b', 'a']);
+  assert.deepEqual(ids({ login_id: null, tier: 'light' }, ['b', 'a', 'c'], ['c', 'a', 'b']), ['c', 'a', 'b']);
+  // Both explicitly configured and substituted light content follow the same dispatch order.
+  assert.deepEqual(ids({ login_id: null, tier: 'light' }, ['a', 'b', 'c'], ['c', 'b', 'a']), ['c', 'b', 'a']);
+  assert.deepEqual(ids({ login_id: null, tier: 'standard' }, ['c'], ['c']), []);
   // Not in the pool, gone from the store, a tier nobody has, no tier at all. An empty text is
   // a tier the login holds: the executor runs on its own configuration (how an adopted dsh
   // login is), and whether its command can be given that text is checked where a round is made.
-  assert.deepEqual(ids({ login_id: null, tier: 'execute' }, ['b', 'gone'], ['b', 'gone']), ['b']);
-  assert.deepEqual(ids({ login_id: null, tier: 'execute' }, [], ['a', 'b']), []);
+  assert.deepEqual(ids({ login_id: null, tier: 'standard' }, ['b', 'gone'], ['b', 'gone']), ['b']);
+  assert.deepEqual(ids({ login_id: null, tier: 'standard' }, [], ['a', 'b']), []);
   assert.deepEqual(ids({ login_id: null, tier: 'constructor' }, ['a', 'b', 'c'], ['a', 'b', 'c']), []);
   assert.deepEqual(ids({ login_id: null, tier: 'empty' }, ['c'], ['c']), []);
   assert.deepEqual(ids({ login_id: null, tier: null }, ['a'], ['a']), []);
   // An unlisted login is not picked by a list the order does not name.
-  assert.deepEqual(ids({ login_id: null, tier: 'execute' }, ['a', 'b'], ['b']), ['b']);
+  assert.deepEqual(ids({ login_id: null, tier: 'standard' }, ['a', 'b'], ['b']), ['b']);
 });
 
 test('a Task that names a account is pinned to it: no other is a candidate, and a missing one leaves none', () => {
   const store = memoryLogins(ACCOUNTS);
-  const ids = (account: string) => candidateLogins({ login_id: account, tier: 'execute' }, ['a', 'b'], store, undefined, ['b', 'a']).map(({ id }) => id);
+  const ids = (account: string) => candidateLogins({ login_id: account, tier: 'standard' }, ['a', 'b'], store, ['b', 'a']).map(({ id }) => id);
   assert.deepEqual(ids('b'), ['b']);
   // As before this step: the pin holds whatever the project's list or the tiers say.
   assert.deepEqual(ids('c'), ['c']);
@@ -144,13 +142,13 @@ test('a Task that names a account is pinned to it: no other is a candidate, and 
   // (requireTier) and again when the round's snapshot is prepared (runner/snapshot.ts 的
   // tierValueOf, which names the tier) — so a login with execute content takes an operate
   // pin, and one with only decide content is still the pin, exactly as before this step.
-  assert.deepEqual(candidateLogins({ login_id: 'b', tier: 'operate' }, ['a', 'b'], store, undefined, ['b', 'a']).map(({ id }) => id), ['b']);
-  assert.deepEqual(candidateLogins({ login_id: 'c', tier: 'operate' }, ['a', 'c'], store, undefined, ['c', 'a']).map(({ id }) => id), ['c']);
+  assert.deepEqual(candidateLogins({ login_id: 'b', tier: 'light' }, ['a', 'b'], store, ['b', 'a']).map(({ id }) => id), ['b']);
+  assert.deepEqual(candidateLogins({ login_id: 'c', tier: 'light' }, ['a', 'c'], store, ['c', 'a']).map(({ id }) => id), ['c']);
 });
 
 test('placement strictly follows pinned > spread > order and ignores legacy Router preference', () => {
   const store = memoryLogins(ACCOUNTS);
-  const all = candidateLogins({ login_id: null, tier: 'execute' }, ['a', 'b', 'c'], store, undefined, ['a', 'b', 'c']);
+  const all = candidateLogins({ login_id: null, tier: 'standard' }, ['a', 'b', 'c'], store, ['a', 'b', 'c']);
   const groups = (task: { login_id: string | null; prefer_json?: string | null; review_of_json?: string | null }, reviewed: string[] = []) =>
     placementGroups(task, all, reviewed).map((group) => [group.placedBy, group.logins.map(({ id }) => id)]);
   const prefer = JSON.stringify({ login_ids: ['b', 'a'], reason: '这类活先找 codex' });

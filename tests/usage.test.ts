@@ -32,7 +32,7 @@ test('a round records what it used once, with the model the executor named or el
   assert.equal(report.units[0]!.units, 1, '两个模型仍是一轮');
   assert.equal(report.units[0]!.without_usage, 0);
   assert.equal(report.units[0]!.project_id, f.projectId);
-  assert.equal(report.units[0]!.role_id, 'implement');
+  assert.equal(report.units[0]!.role_id, null);
   assert.equal(report.units[0]!.tier, 'standard');
   assert.equal(report.units[0]!.executor, 'claude');
   assert.equal(report.usage.length, 2);
@@ -45,7 +45,19 @@ test('a round records what it used once, with the model the executor named or el
   assert.equal(report.top_tasks[0]!.rounds, 1);
   assert.equal(report.names.projects[f.projectId], '试跑');
   assert.equal(report.names.logins[run.login_id!], 'h1/claude');
-  assert.ok(report.names.roles.implement);
+  assert.deepEqual(Object.keys(report.names.roles), []);
+});
+
+test('historical usage reads the recorded name and tier after the role table is retired', t => {
+  const f = fixture(t);
+  const { run } = f.runningRun();
+  f.ledger.settleRun(run.id, 0, DONE);
+  f.force(`UPDATE run SET snapshot_json = json_set(snapshot_json,'$.role',json(?),'$.tier','decide') WHERE id = ?`,
+    JSON.stringify({id:'retired',name:'Historical label'}),run.id);
+  const report = f.ledger.usageReport(DAY);
+  assert.equal(report.units[0]!.role_id,'retired');
+  assert.equal(report.units[0]!.tier,'decide');
+  assert.equal(report.names.roles.retired,'Historical label');
 });
 
 test('a round that reported nothing is counted, and said to have no figure', (t) => {
@@ -182,7 +194,7 @@ test('resumed Codex rounds record per-round deltas from session-cumulative total
   const makeSnap = (sessionRef?: string) => JSON.stringify({
     brief: 'b',
     executor: 'codex',
-    tier: 'decide',
+    tier: 'light',
     tier_value: { kind: 'content', text: 'model=gpt-6.2-astra\n' },
     timeout_ms: 60_000,
     ...(sessionRef ? { session_ref: sessionRef } : {}),

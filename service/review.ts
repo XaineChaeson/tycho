@@ -1,10 +1,6 @@
-// What the service decides about review (docs/design/roles-and-tiers.md §4, §6), from facts
-// handed in: whether a receipt carries its role's deliverable, which verdict it hands over,
-// which executors wrote a product, and whether a binding still speaks for the product a
-// Task holds now. The ledger asks these in the transactions that act on them.
-import { deliverableLabel, type DeliverableId } from '../shared/roles.ts';
+// Review verdicts and product bindings are evaluated inside the ledger transaction.
 import type { NodeSourceHead } from '../shared/node-protocol.ts';
-import { effectiveReviewPolicy, isReviewPolicy, isVerdictId, reviewPolicyRank, type BoundFile, type ReviewOf, type ReviewPolicy, type TaskCreationIntent, type Verdict, type Violation } from '../shared/review.ts';
+import { isVerdictId, type BoundFile, type ReviewOf, type TaskCreationIntent, type Verdict, type Violation } from '../shared/review.ts';
 import { InputError } from './errors.ts';
 import { bindingKey, type Delivery, type ReviewedCommit, type SnapshotSource, type Source } from '../shared/sources.ts';
 
@@ -13,15 +9,13 @@ const filled = (value: unknown): value is string => typeof value === 'string' &&
 export function taskCreationIntent(value: unknown): TaskCreationIntent {
   if (value === undefined || value === null) return {};
   if (typeof value !== 'object' || Array.isArray(value)) throw new InputError('任务创建意图须为对象');
-  const { review_policy, owner_accept_required } = value as Record<string, unknown>;
-  if (review_policy !== undefined && review_policy !== null && !isReviewPolicy(review_policy)) {
-    throw new InputError('review_policy 只能为 none、fast_diff、strict 或 null');
-  }
-  if (owner_accept_required !== undefined && typeof owner_accept_required !== 'boolean') {
-    throw new InputError('owner_accept_required 必须为布尔值');
-  }
+  const { independent_review, review_focus, owner_accept_required } = value as Record<string, unknown>;
+  if (independent_review !== undefined && typeof independent_review !== 'boolean') throw new InputError('independent_review 必须为布尔值');
+  if (review_focus != null && typeof review_focus !== 'string') throw new InputError('review_focus 必须为文字');
+  if (owner_accept_required !== undefined && typeof owner_accept_required !== 'boolean') throw new InputError('owner_accept_required 必须为布尔值');
   return {
-    ...(review_policy === undefined ? {} : { review_policy }),
+    ...(independent_review === undefined ? {} : { independent_review }),
+    ...(review_focus === undefined ? {} : { review_focus: review_focus?.trim() || null }),
     ...(owner_accept_required === undefined ? {} : { owner_accept_required }),
   };
 }
@@ -64,16 +58,6 @@ export function verdictOf(receipt: unknown): Verdict | string {
     }
   }
   return { result: 'reject', summary, ...(violations.length > 0 ? { violations } : {}) };
-}
-
-// Only verdict deliverables are checked at settlement; commit/report deliverables are never
-// hard-rejected so a completed status:"done" run is never demoted to held for missing artifact tags.
-export function deliveryProblem(deliverable: DeliverableId, receipt: unknown): string | null {
-  if (deliverable === 'verdict') {
-    const verdict = verdictOf(receipt);
-    return typeof verdict === 'string' ? `${deliverableLabel(deliverable)}：${verdict}` : null;
-  }
-  return null;
 }
 
 export interface DeliveryDetail extends Delivery {
@@ -130,17 +114,11 @@ export function neverRan(round: WrittenRound): boolean {
   return (round.exit_kind === 'lost' && error.lost?.basis === 'not_started') || typeof error.worker_not_started === 'string';
 }
 
-// The executors of every round that may have written: every round whose start went out,
-// unless it was judged never to have started. A start whose answer was lost is not a start
-// that did not happen. A round from before roles recorded no permission, so it is counted
-// as one that could write: excluding too many reviewers only makes the owner decide;
-// excluding too few lets an author review itself.
+// Include every executor that may have contributed to the product, including reports.
 export function writersOf(rounds: readonly WrittenRound[]): string[] {
   const found = new Set<string>();
   for (const round of rounds) {
     if (neverRan(round)) continue;
-    const snapshot = JSON.parse(round.snapshot_json) as { role?: { permission?: unknown } };
-    if (snapshot.role?.permission === 'read') continue;
     const executor = executorOf(round.snapshot_json);
     if (executor !== undefined) found.add(executor);
   }
@@ -148,8 +126,9 @@ export function writersOf(rounds: readonly WrittenRound[]): string[] {
 }
 
 // The executor a round ran on, as its snapshot recorded it.
-export function executorOf(snapshotJson: string): string | undefined {
-  const snapshot = JSON.parse(snapshotJson) as { executor?: unknown; login?: { executor?: unknown } };
+type ExecutorSnapshot = { executor?: unknown; login?: { executor?: unknown } };
+export function executorOf(stored: string | ExecutorSnapshot): string | undefined {
+  const snapshot: ExecutorSnapshot = typeof stored === 'string' ? JSON.parse(stored) : stored;
   const executor = typeof snapshot.executor === 'string' ? snapshot.executor : snapshot.login?.executor;
   return typeof executor === 'string' ? executor : undefined;
 }
@@ -158,10 +137,6 @@ const fileKey = ({ name, sha256, bytes }: BoundFile): string => `${name}\u0000${
 export const sameFiles = (a: readonly BoundFile[], b: readonly BoundFile[]): boolean =>
   JSON.stringify(a.map(fileKey).sort()) === JSON.stringify(b.map(fileKey).sort());
 
-// The product a Task holds now: its latest round, its revision, and the whole set of files
-// the host registered for that round — null while none is registered, which is not the
-// same as an empty set. Whether that round's role asks for review is read from the round
-// itself: what a Task becomes later does not change what its product needed.
 // One whole taking-over of a round's artifacts, as the ledger registers it: the files, when
 // it was registered, and an id that tells this taking from any later one of the same round.
 // The id also names the directory the files are in (releases/<run>/<id>/, service/releases.ts);
@@ -199,7 +174,6 @@ export interface Product {
   revision: number;
   files: BoundFile[] | null;
   needsReview: boolean;
-  review_policy?: ReviewPolicy;
   report?: ReviewOf['report'] | null;
   // The code this product is: the source that round itself ran on (its snapshot's `source`) and
   // the commit it handed over, as the round's own facts say it (roundCode). The round's own
@@ -241,7 +215,6 @@ export const codeSourceKey = (source: CodeSource | null | undefined): string => 
 export function productStale(binding: ReviewOf, product: Product): string | null {
   if (product.revision !== binding.revision) return `验收标准已改过（现在是修订 ${product.revision}，审的是修订 ${binding.revision}）`;
   if (product.runId !== binding.run_id) return '任务在审阅之后又跑过一轮，产物已经不是审的那一份';
-  if (reviewPolicyRank(binding.review_policy ?? 'strict') < reviewPolicyRank(effectiveReviewPolicy(product))) return '审阅级别低于当前产物要求';
   if (binding.report) {
     if (!product.report || JSON.stringify([binding.report.id, binding.report.sha256, binding.report.bytes, binding.report.complete]) !== JSON.stringify([product.report.id, product.report.sha256, product.report.bytes, product.report.complete])) return '正式报告和审阅时绑定的不是同一份完整正文';
   } else if (codeKey(product.reviewed) !== codeKey(binding.reviewed)
@@ -253,8 +226,8 @@ export function productStale(binding: ReviewOf, product: Product): string | null
   return null;
 }
 
-// Where a round's code stood, as the settlement kept it in the Run's error_json beside its code
-// check (NodeSourceHead, written by the machine's watch). Null when the machine reported none:
+// Where a round's code stood, as the settlement kept it in the Run's error_json
+// (NodeSourceHead, written by the machine's watch). Null when the machine reported none:
 // a client that does not read these, or a round nothing ran in.
 export function sourceHeadOf(run: { error_json: string | null }): NodeSourceHead | null {
   const held = (JSON.parse(run.error_json ?? '{}') as { source_head?: NodeSourceHead }).source_head;

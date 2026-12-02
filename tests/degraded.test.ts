@@ -100,7 +100,7 @@ test('recover on a healthy ledger is a no-op', (t) => {
 test('a caller mistake does not degrade the service', (t) => {
   const f = fixture(t);
   assert.throws(() => f.ledger.holdTask('nope', '挂起', USER), InputError);
-  assert.throws(() => f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: 't', goal: 'g' }, { actor: 'u', messageId: 'x' }));
+  assert.throws(() => f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g' }, { actor: 'u', messageId: 'x' }));
   assert.equal(f.ledger.dispatchConditions().degraded, false);
 });
 

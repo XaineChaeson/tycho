@@ -23,7 +23,7 @@ import type { RemoteHost } from '../runner/host.ts';
 import { createAcceptor } from '../service/accept.ts';
 import { openLedger } from '../service/ledger.ts';
 import { createLogins } from '../service/logins.ts';
-import { PRESET_ROLES } from '../shared/roles.ts';
+import { HISTORICAL_ROLES } from './synthetic-migration.ts';
 import { RUNNER_TUNED, USER, holdMachine, testMachine } from './helpers.ts';
 
 const V17 = readFileSync(new URL('./fixtures/ledger/schema-v17.sql', import.meta.url), 'utf8');
@@ -45,7 +45,7 @@ function finishedBeforeTheStep(t: TestContext) {
   conn.prepare('INSERT INTO setting (id, created_at, key, value_json) VALUES (?, ?, ?, ?)').run('s-version', AT, 'schema_version', '17');
   // The preset roles, as every ledger since version 16 holds them.
   const role = conn.prepare(`INSERT INTO role (id, created_at, updated_at, name, description, default_tier, permission, deliverable, needs_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  for (const each of PRESET_ROLES) role.run(each.id, AT, AT, each.name, each.description, each.default_tier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
+  for (const each of HISTORICAL_ROLES) role.run(each.id, AT, AT, each.name, each.description, each.default_tier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
   // A machine whose client joined: one that never did is gone at version 24.
   conn.prepare('INSERT INTO machine (id, created_at, updated_at, host, ssh_config, node_id, token_hash) VALUES (?, ?, ?, ?, ?, ?, ?)').run('DEV-WORKSTATION', AT, AT, 'me@dev-workstation', null, 'node-dp', 'token-dp');
   conn.prepare(`INSERT INTO account (id, created_at, updated_at, executor, config_dir, tiers_json, permission_mode, timeout_ms, max_runs, machines_json, credential_ref)
@@ -112,7 +112,7 @@ test('a round that ended on an account the step folded is still read, taken over
   // Bound for review: the round and revision the reviewer will look at, from its registration.
   const registered = await accept.register('k-done');
   assert.equal(registered.runId, 'r-done');
-  const review = ledger.createTask({ projectId: 'p1', title: '审', goal: '审', acceptance: '结论', roleId: 'review', reviewOf: { taskId: 'k-done', ...registered } }, { actor: 'router' });
+  const review = ledger.createTask({ projectId: 'p1', title: '审', goal: '审', acceptance: '结论', reviewOf: { taskId: 'k-done', ...registered } }, { actor: 'router' });
   assert.equal(JSON.parse(ledger.getTask(review.id).review_of_json!).run_id, 'r-done');
 });
 

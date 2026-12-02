@@ -28,7 +28,7 @@ import { createDispatcher } from '../service/dispatcher.ts';
 import { createAccounts } from '../service/accounts.ts';
 import { InputError } from '../service/errors.ts';
 import { createNodes } from '../service/nodes.ts';
-import { accountHere, fitsHere } from '../service/readonly.ts';
+import { accountHere, fitsHere } from '../service/executor-status.ts';
 import type { NodeExecutorStatus } from '../shared/node-protocol.ts';
 import type { RunRow } from '../service/ledger.ts';
 import { content, DISPATCH_TUNED, fixture, machineLogin, memoryLogins, memoryMachines, NODES_TUNED, testMachine, tuned, USER } from './helpers.ts';
@@ -159,15 +159,15 @@ test('判定：credentialCheck 仅作参考，只有没装才阻断派发', () =
   });
   assert.deepEqual(accountHere(status({ adopted: true }), CLAUDE_WITH_CHECK), { ok: true });
   assert.deepEqual(accountHere({ ...status(), installed: false }, CLAUDE_WITH_CHECK), { ok: false, why: '没装', settled: true });
-  assert.equal(fitsHere(status({ adopted: true }), { readOnly: false, account: true }, CLAUDE_WITH_CHECK), true);
-  assert.equal(fitsHere(status({ adopted: false }), { readOnly: false, account: true }, CLAUDE_WITH_CHECK), true);
-  assert.equal(fitsHere({ ...status(), installed: false }, { readOnly: false, account: true }, CLAUDE_WITH_CHECK), false);
-  assert.equal(fitsHere(status(), { readOnly: false }, CLAUDE_WITH_CHECK), true);
+  assert.equal(fitsHere(status({ adopted: true }), { account: true }, CLAUDE_WITH_CHECK), true);
+  assert.equal(fitsHere(status({ adopted: false }), { account: true }, CLAUDE_WITH_CHECK), true);
+  assert.equal(fitsHere({ ...status(), installed: false }, { account: true }, CLAUDE_WITH_CHECK), false);
+  assert.equal(fitsHere(status(), {  }, CLAUDE_WITH_CHECK), true);
 });
 
 // One account's Task, two machines: what their clients said decides where it goes.
-const ACCOUNT: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { execute: content('{"model":"m"}') } };
-const OWN = machineLogin('m1', 'claude', { tiers: { execute: content('{"model":"m"}') } });
+const ACCOUNT: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { standard: content('{"model":"m"}') } };
+const OWN = machineLogin('m1', 'claude', { tiers: { standard: content('{"model":"m"}') } });
 const MACHINES: Record<string, Machine> = { m1: testMachine('m1'), m2: testMachine('m2') };
 type Reports = Record<string, NodeExecutorStatus | null>;
 
@@ -193,7 +193,7 @@ function setUp(t: TestContext, login: Login, reports: Reports) {
     log: () => {},
   });
   t.after(() => dispatcher.stop());
-  const id = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: '做', goal: '做', acceptance: '过' }, USER).id;
+  const id = f.ledger.createTask({ projectId: f.projectId, title: '做', goal: '做', acceptance: '过' }, USER).id;
   f.ledger.queueTask(id, USER);
   return { f, dispatcher, launched, id, login };
 }

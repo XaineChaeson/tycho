@@ -33,7 +33,6 @@ const CANNOT = {
   summary: '审不了',
   verdict: { result: 'cannot', summary: '缺材料', missing: '缺少测试输出' },
 };
-const NO_CODE = { result: 'no-code' } as const;
 const FOLDER_HEAD: NodeSourceHead = { kind: 'folder', head: 'c0ffee', start: 'a1b2'.repeat(10) };
 
 const usageRow = (model: string, input: number, output: number, cost?: number) => ({
@@ -115,7 +114,6 @@ function runReviewVerdict(
     title: '独立审阅',
     goal: '审阅产物',
     acceptance: '给出结论',
-    roleId: 'review',
     reviewOf: {
       taskId: targetTaskId,
       runId: targetRunId,
@@ -141,7 +139,6 @@ function runReviewVerdict(
   }, USER);
   f.ledger.markRunRunning(reviewRun.id);
   f.ledger.settleRun(reviewRun.id, 0, verdictReceipt as never, {
-    codeCheck: NO_CODE,
     sourceHead: FOLDER_HEAD,
     // Give the review run its own usage to prove review rounds are excluded from competence rows.
     usage: [usageRow('reviewer-model', 9999, 9999, 9.99)],
@@ -183,8 +180,8 @@ test('aggregates mixed Login x Tier groups with reviews, reworks, escalations, f
     name: 'Claude Pro',
     executor: 'claude',
     tiers: {
-      execute: content('{"model":"sonnet"}'),
-      decide: content('{"model":"opus"}'),
+      standard: content('{"model":"sonnet"}'),
+      light: content('{"model":"opus"}'),
     },
   };
   const claudeStd: Account = {
@@ -192,8 +189,8 @@ test('aggregates mixed Login x Tier groups with reviews, reworks, escalations, f
     name: 'Claude Std',
     executor: 'claude',
     tiers: {
-      execute: content('{"model":"sonnet"}'),
-      decide: content('{"model":"opus"}'),
+      standard: content('{"model":"sonnet"}'),
+      light: content('{"model":"opus"}'),
     },
   };
   const codexFast: Account = {
@@ -201,8 +198,8 @@ test('aggregates mixed Login x Tier groups with reviews, reworks, escalations, f
     name: 'Codex Fast',
     executor: 'codex',
     tiers: {
-      execute: content('model="o4-mini"\n'),
-      decide: content('model="o3"\n'),
+      standard: content('model="o4-mini"\n'),
+      light: content('model="o3"\n'),
     },
   };
   const reviewerClaude: Account = {
@@ -210,8 +207,8 @@ test('aggregates mixed Login x Tier groups with reviews, reworks, escalations, f
     name: 'Reviewer Claude',
     executor: 'claude',
     tiers: {
-      execute: content('{"model":"sonnet"}'),
-      decide: content('{"model":"opus"}'),
+      standard: content('{"model":"sonnet"}'),
+      light: content('{"model":"opus"}'),
     },
   };
   const reviewerCodex: Account = {
@@ -219,8 +216,8 @@ test('aggregates mixed Login x Tier groups with reviews, reworks, escalations, f
     name: 'Reviewer Codex',
     executor: 'codex',
     tiers: {
-      execute: content('model="o4-mini"\n'),
-      decide: content('model="o3"\n'),
+      standard: content('model="o4-mini"\n'),
+      light: content('model="o3"\n'),
     },
   };
 
@@ -263,7 +260,7 @@ test('aggregates mixed Login x Tier groups with reviews, reworks, escalations, f
     });
     runReviewVerdict(f, escalatedTask.id, reviewerCodex, REJECT);
     assert.equal(f.task(escalatedTask.id).tier, 'standard');
-    assert.equal(f.task(escalatedTask.id).tier_escalated, 0);
+    assert.equal(f.task(escalatedTask.id).tier, escalatedTask.tier);
   }
   {
     const cannotTask = f.queuedTask();
@@ -319,7 +316,7 @@ test('aggregates mixed Login x Tier groups with reviews, reworks, escalations, f
     f.ledger.reworkTask(manualReworkTask.id, '补充边界测试', f.task(manualReworkTask.id).revision, USER);
 
     // Group 4 (round 1 of 2): (Claude Pro, claude, light)
-    f.ledger.updateTask(manualReworkTask.id, { tierOverride: { tier: 'light', reason: '改用轻量档复核' } }, USER);
+    f.ledger.updateTask(manualReworkTask.id, { tier: 'light', tierReason: '改用轻量档复核' }, USER);
     runWorkRound(f, manualReworkTask.id, claudePro, {
       tier: 'light',
       usage: [usageRow('opus', 3000, 1000, 0.75)],
@@ -332,7 +329,7 @@ test('aggregates mixed Login x Tier groups with reviews, reworks, escalations, f
 
   // Group 4: (Claude Pro, claude, light) -> 2 additional reviewed passes (3 rounds total, 2 reviewed < 5) -> 'insufficient'
   for (let i = 0; i < 2; i += 1) {
-    const task = f.newTask({ tierOverride: { tier: 'light', reason: '低风险改动' } });
+    const task = f.newTask({ tier: 'light', tierReason: '低风险改动' });
     f.ledger.queueTask(task.id, USER);
     runWorkRound(f, task.id, claudePro, {
       tier: 'light',
@@ -467,7 +464,7 @@ test('handles deleted/null login fallbacks, null durations, and excludes never-s
     id: 'acct-temp',
     name: '已删账号',
     executor: 'claude',
-    tiers: { execute: content('{"model":"m"}') },
+    tiers: { standard: content('{"model":"m"}') },
   };
   f.ledger.putAccount(tempAcct, USER, 'ref-temp');
   const task1 = f.queuedTask();
@@ -513,13 +510,13 @@ test('ignores stale review verdicts with current=false after a valid pass', (t) 
     id: 'acct-worker-stale',
     name: 'Worker Claude',
     executor: 'claude',
-    tiers: { execute: content('{"model":"sonnet"}'), decide: content('{"model":"opus"}') },
+    tiers: { standard: content('{"model":"sonnet"}'), light: content('{"model":"opus"}') },
   };
   const reviewer: Account = {
     id: 'acct-rev-codex',
     name: 'Rev Codex',
     executor: 'codex',
-    tiers: { execute: content('model = "m"'), decide: content('model = "m"') },
+    tiers: { standard: content('model = "m"'), light: content('model = "m"') },
   };
   f.ledger.putAccount(worker, USER, 'ref-worker-stale');
   f.ledger.putAccount(reviewer, USER, 'ref-rev-codex');
@@ -538,7 +535,6 @@ test('ignores stale review verdicts with current=false after a valid pass', (t) 
     title: '过期审阅',
     goal: '审阅',
     acceptance: '给出结论',
-    roleId: 'review',
     reviewOf: {
       taskId: task.id,
       runId,
@@ -566,7 +562,7 @@ test('ignores stale review verdicts with current=false after a valid pass', (t) 
     expectedRevision: staleReviewTask.revision,
   }, USER);
   f.ledger.markRunRunning(staleReviewRun.id);
-  f.ledger.settleRun(staleReviewRun.id, 0, REJECT as never, { codeCheck: NO_CODE, sourceHead: FOLDER_HEAD });
+  f.ledger.settleRun(staleReviewRun.id, 0, REJECT as never, { sourceHead: FOLDER_HEAD });
 
   const report = competenceReport(f.db(), WIDE);
   assert.equal(report.rows.length, 1);

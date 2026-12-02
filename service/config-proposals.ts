@@ -15,7 +15,7 @@ import {
   type DispatchSlotsConfig,
   type TierDispatchSlots,
 } from '../shared/dispatch-slots.ts';
-import { isTierId, isTierInput, type TierInput } from '../shared/tiers.ts';
+import { isTierId, type TierId } from '../shared/tiers.ts';
 import { ConfigConflict, InputError } from './errors.ts';
 import type { Ctx, Ledger } from './ledger.ts';
 import { dispatchOrderKey, SETTINGS, type SettingKey, type Settings } from './settings.ts';
@@ -47,9 +47,9 @@ export type ConfigProposalStatus = 'pending' | 'applied' | 'auto_applied' | 'rej
 
 export type ConfigProposalChange =
   | { kind: 'global_setting'; key: AgentTunableSettingKey; value: number | string | boolean }
-  | { kind: 'global_dispatch_slots'; tier: TierInput; slots: TierDispatchSlots }
-  | { kind: 'project_dispatch_slots'; project_id: string; tier: TierInput; slots: TierDispatchSlots | null }
-  | { kind: 'project_router'; project_id: string; account: string | null; tier: TierInput | null }
+  | { kind: 'global_dispatch_slots'; tier: TierId; slots: TierDispatchSlots }
+  | { kind: 'project_dispatch_slots'; project_id: string; tier: TierId; slots: TierDispatchSlots | null }
+  | { kind: 'project_router'; project_id: string; account: string | null; tier: TierId | null }
   | { kind: 'login_max_runs'; login_id: string; max_runs: number | null };
 
 export interface ConfigProposalRecord {
@@ -203,10 +203,10 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
         };
       }
       case 'global_dispatch_slots': {
-        if (!isTierInput(raw.tier)) throw new InputError(`不认识的档位：${String(raw.tier)}`);
+        if (!isTierId(raw.tier)) throw new InputError(`不认识的档位：${String(raw.tier)}`);
         const normalized = normalizeTierSlots(raw.slots);
         if (!normalized) throw new InputError('派发槽位格式无效，需提供 p1 / p2 / off 数组');
-        const current = ledger.dispatchSlots(isTierId(raw.tier) ? 2 : 1)?.[raw.tier] ?? null;
+        const current = ledger.dispatchSlots()?.[raw.tier] ?? null;
         return {
           change: { kind: 'global_dispatch_slots', tier: raw.tier, slots: normalized },
           scope: 'global',
@@ -224,11 +224,11 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
         if (callerProjectId && projectId !== callerProjectId) {
           throw new InputError('不能跨项目修改其他项目的派发槽位');
         }
-        if (!isTierInput(raw.tier)) throw new InputError(`不认识的档位：${String(raw.tier)}`);
+        if (!isTierId(raw.tier)) throw new InputError(`不认识的档位：${String(raw.tier)}`);
         const project = ledger.getProject(projectId);
         const normalized = raw.slots === null ? null : normalizeTierSlots(raw.slots);
         if (raw.slots !== null && !normalized) throw new InputError('派发槽位格式无效，需提供 p1 / p2 / off 数组或 null');
-        const current = ledger.projectDispatchSlots(projectId, isTierId(raw.tier) ? 2 : 1)?.[raw.tier] ?? null;
+        const current = ledger.projectDispatchSlots(projectId)?.[raw.tier] ?? null;
         return {
           change: { kind: 'project_dispatch_slots', project_id: projectId, tier: raw.tier, slots: normalized },
           scope: 'project',
@@ -252,7 +252,7 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
         if (account !== null && !logins.get(account)) {
           throw new InputError(`找不到负责人账号：${account}`);
         }
-        if (tier !== null && !isTierInput(tier)) {
+        if (tier !== null && !isTierId(tier)) {
           throw new InputError(`不认识的负责人档位：${String(tier)}`);
         }
         const beforeAcctName = project.router_account ? (logins.get(project.router_account)?.name ?? project.router_account) : '沿用全局';
@@ -262,7 +262,7 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
           scope: 'project',
           projectId,
           projectName: project.name,
-          before: { account: project.router_account, tier: project.router_tier_v2 ?? project.router_tier },
+          before: { account: project.router_account, tier: project.router_tier },
           summary: `调整项目「${project.name}」的负责人绑定`,
           beforeText: `${beforeAcctName}${project.router_tier ? ` (${project.router_tier})` : ''}`,
           afterText: `${afterAcctName}${tier ? ` (${tier})` : ''}`,
@@ -303,7 +303,7 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
         break;
       }
       case 'project_dispatch_slots': {
-        ledger.setProjectDispatchSlots(change.project_id, { [change.tier]: change.slots }, ctx, isTierId(change.tier) ? 2 : 1);
+        ledger.setProjectDispatchSlots(change.project_id, { [change.tier]: change.slots }, ctx);
         break;
       }
       case 'project_router': {
@@ -332,14 +332,14 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
       }
       case 'project_dispatch_slots': {
         const prevSlots = (before.slots as TierDispatchSlots | null) ?? null;
-        ledger.setProjectDispatchSlots(record.change.project_id, { [record.change.tier]: prevSlots }, ctx, isTierId(record.change.tier) ? 2 : 1);
+        ledger.setProjectDispatchSlots(record.change.project_id, { [record.change.tier]: prevSlots }, ctx);
         break;
       }
       case 'project_router': {
         ledger.setProjectRouter(
           record.change.project_id,
           (before.account as string | null) ?? null,
-          (before.tier as TierInput | null) ?? null,
+          (before.tier as TierId | null) ?? null,
           ctx,
         );
         options.onRouterChanged?.();

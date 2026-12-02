@@ -19,7 +19,7 @@ import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { ADAPTERS } from '../adapters/all.ts';
-import type { Adapter, CredentialCheck, MachineQuota, MinVersion, ModelInfo, ModelQuery, QuotaReading, QuotaStep, QuotaWindow, ReadOnlyWay } from '../adapters/types.ts';
+import type { Adapter, CredentialCheck, MachineQuota, MinVersion, ModelInfo, ModelQuery, QuotaReading, QuotaStep, QuotaWindow } from '../adapters/types.ts';
 import type { ExecutorIdentity } from '../shared/logins.ts';
 import { tooOld } from '../adapters/version.ts';
 import { NODE_CONFIG_NAMES_MAX, NODE_MODEL_EFFORTS_MAX, NODE_MODELS_MAX, NODE_QUOTA_WINDOWS_MAX } from '../shared/node-protocol.ts';
@@ -67,7 +67,6 @@ export interface ExecutorQuestion {
   localIdentity?: NonNullable<Adapter['localIdentity']>;
   // The executor's read-only way, whose probe is asked after the version; and the lowest
   // version its commands work on, below which nothing else is asked.
-  readOnly?: Pick<ReadOnlyWay, 'layer' | 'probe'>;
   minVersion?: MinVersion;
   // Whether the executor would take the token tycho hands an account's round, asked after the
   // version: the adapter's command and reading, and the variable the placeholder goes in.
@@ -105,9 +104,6 @@ export function questionsFrom(adapters: Record<string, Adapter>): ExecutorQuesti
       ...(adapter.loginIdentity === undefined ? {} : { loginIdentity: adapter.loginIdentity }),
       ...(adapter.identityTalk === undefined ? {} : { identityTalk: adapter.identityTalk }),
       ...(adapter.localIdentity === undefined ? {} : { localIdentity: adapter.localIdentity }),
-      readOnly: adapter.readOnly === undefined
-        ? { layer: 'contract' as const }
-        : { layer: adapter.readOnly.layer, ...(adapter.readOnly.probe === undefined ? {} : { probe: adapter.readOnly.probe }) },
       ...(adapter.minVersion === undefined ? {} : { minVersion: adapter.minVersion }),
       ...(credential === undefined ? {} : { credential }),
       ...(models?.kind === 'command' ? { models } : {}),
@@ -633,9 +629,8 @@ async function askOne(
   const versionWarning = question.minVersion === undefined || said === null ? undefined : tooOld(question.minVersion, said);
   const loginRead = question.login === undefined ? undefined : runQuietly(run, [question.command, ...question.login], timeoutMs);
   const modelsRead = question.models === undefined ? undefined : listModels(question.models, run, modelsTimeoutMs);
-  const [login, readOnly, modelAnswer, credential, config, talkedIdentity] = await Promise.all([
+  const [login, modelAnswer, credential, config, talkedIdentity] = await Promise.all([
     loginRead,
-    question.readOnly === undefined ? undefined : probeReadOnly(question.readOnly, run, timeoutMs),
     modelsRead,
     question.credential === undefined ? undefined : probeCredential(question.credential, run, timeoutMs),
     question.config === undefined ? undefined : Promise.all(question.config.map((query) => listConfig(query, run, timeoutMs))),
@@ -653,7 +648,6 @@ async function askOne(
     executor: question.executor, installed: true, version: said, logged_in: null,
     ...(version.path === undefined ? {} : { path: version.path }),
     ...(versionWarning === undefined ? {} : { error: versionWarning }),
-    ...(readOnly === undefined ? {} : { read_only: versionWarning === undefined || readOnly.error !== undefined ? readOnly : { ...readOnly, error: versionWarning } }),
     ...(models === undefined ? {} : { models }),
     ...(credential === undefined ? {} : { credential }),
     ...(config === undefined ? {} : { config }),
@@ -702,22 +696,6 @@ function wordsOf(answer: CommandAnswer): string {
   return words.length > PROBE_WORDS ? `…${words.slice(-PROBE_WORDS)}` : words;
 }
 
-// Whether the read-only way starts on this machine (roles-and-tiers.md §5). Only a clean
-// answer is "available": a command that failed, did not answer, or answered without what the
-// declaration checks for is not — what cannot be told is never taken for yes.
-async function probeReadOnly(way: NonNullable<ExecutorQuestion['readOnly']>, run: CommandRun, timeoutMs: number): Promise<NonNullable<NodeExecutorStatus['read_only']>> {
-  // No extra probe required when read-only relies on the native harness + post-round
-  // code-baseline verification (`node/code-check.ts`).
-  if (way.probe === undefined) return { available: true, layer: way.layer, checks_code: true };
-  const argv = way.probe.argv;
-  const answer = await runQuietly(run, argv, timeoutMs);
-  const no = (error: string) => ({ available: false, layer: way.layer, error });
-  if (answer.failure !== undefined || answer.code === null) return no(answer.failure ?? `运行不了 ${argv.join(' ')}`);
-  if (answer.code !== 0) return no(`${argv.join(' ')} 退出码 ${answer.code}${wordsOf(answer) ? `：${wordsOf(answer)}` : ''}`);
-  const missing = way.probe.check?.(answer.stdout, answer.stderr);
-  // This client checks a read-only round's code once it is over (node/code-check.ts).
-  return missing === undefined ? { available: true, layer: way.layer, checks_code: true } : no(missing);
-}
 
 // A value that is plainly not a token. The probe hands the executor this, never a real one: a
 // command that echoes its environment then leaks nothing.

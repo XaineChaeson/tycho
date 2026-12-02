@@ -115,7 +115,7 @@ test('an account that keeps a token stays an account and loses only its machine 
   const { created_at: _made, updated_at: _changed, ...claude } = ledger.getAccount(migrationId(ledger, 'claude'))!;
   assert.deepEqual({ ...claude, tiers: { ...claude.tiers } }, {
     id: migrationId(ledger, 'claude'), name: 'claude', executor: 'claude', permissionMode: 'bypassPermissions',
-    tiers: { decide: { kind: 'content', text: '{"model":"<丙>"}' } }, timeoutMs: 3_600_000, maxRuns: 3,
+    tiers: { standard: { kind: 'content', text: '{"model":"<丙>"}' } }, timeoutMs: 3_600_000, maxRuns: 3,
   });
   assert.equal(ledger.accountCredentialRef(migrationId(ledger, 'claude')), 'ref-claude', '令牌编号不动');
   assert.equal(ledger.loginState(migrationId(ledger, 'claude')).credential_rejected_ref, 'ref-old', '学到的状态不动');
@@ -131,15 +131,15 @@ test('an account with no token becomes the login of each machine it named, with 
     .map(({ machine_id, executor, tiers_json }) => [`${machine_id}/${executor}`, tiers_json]));
   const own = ledger.listMachineLogins().map(({ name, permissionMode, timeoutMs, maxRuns }) => ({ id: name, tiers: stored.get(name), permissionMode, timeoutMs, maxRuns }));
   assert.deepEqual(own, [
-    { id: 'DEV-WORKSTATION/codex', tiers: CODEX_TIERS, permissionMode: undefined, timeoutMs: 1000, maxRuns: 2 },
-    { id: 'cluster-1/codex', tiers: CODEX_TIERS, permissionMode: undefined, timeoutMs: undefined, maxRuns: undefined },
+    { id: 'DEV-WORKSTATION/codex', tiers: JSON.stringify({ standard: JSON.parse(CODEX_TIERS).execute }), permissionMode: undefined, timeoutMs: 1000, maxRuns: 2 },
+    { id: 'cluster-1/codex', tiers: JSON.stringify({ standard: JSON.parse(CODEX_TIERS).execute }), permissionMode: undefined, timeoutMs: undefined, maxRuns: undefined },
     // Several machines, one login each; a machine the ledger no longer has gets none.
-    { id: 'cluster-1/dsh', tiers: '{"execute":{"kind":"ref","value":"/tiers/execute.patch.yml"}}', permissionMode: 'workspace-write', timeoutMs: undefined, maxRuns: 1 },
-    { id: 'cluster-2/dsh', tiers: '{"execute":{"kind":"ref","value":"/tiers/execute.patch.yml"}}', permissionMode: 'workspace-write', timeoutMs: undefined, maxRuns: 1 },
+    { id: 'cluster-1/dsh', tiers: '{}', permissionMode: 'workspace-write', timeoutMs: undefined, maxRuns: 1 },
+    { id: 'cluster-2/dsh', tiers: '{}', permissionMode: 'workspace-write', timeoutMs: undefined, maxRuns: 1 },
     // One that named none: every machine still registered, and not the one that has left.
-    { id: 'DEV-WORKSTATION/claude', tiers: '{"decide":{"kind":"ref","value":"/tiers/router.json"}}', permissionMode: undefined, timeoutMs: undefined, maxRuns: undefined },
-    { id: 'cluster-1/claude', tiers: '{"decide":{"kind":"ref","value":"/tiers/router.json"}}', permissionMode: undefined, timeoutMs: undefined, maxRuns: undefined },
-    { id: 'cluster-2/claude', tiers: '{"decide":{"kind":"ref","value":"/tiers/router.json"}}', permissionMode: undefined, timeoutMs: undefined, maxRuns: undefined },
+    { id: 'DEV-WORKSTATION/claude', tiers: '{}', permissionMode: undefined, timeoutMs: undefined, maxRuns: undefined },
+    { id: 'cluster-1/claude', tiers: '{}', permissionMode: undefined, timeoutMs: undefined, maxRuns: undefined },
+    { id: 'cluster-2/claude', tiers: '{}', permissionMode: undefined, timeoutMs: undefined, maxRuns: undefined },
   ]);
   // The rest, the usage and the model list go with the login; the old name's row goes.
   const learned = ledger.loginState(migrationId(ledger, 'DEV-WORKSTATION/codex'));
@@ -202,7 +202,7 @@ test('a round still out there counts against its login; historical names and eve
 test('the Router folded-account audit survives; the later uid migration clears its dangling binding', (t) => {
   const old = version17(t);
   const { ledger } = migrated(old);
-  assert.deepEqual(ledger.getTunables(), { 'router.account': '', 'router.tier': 'decide', 'run.timeoutMs': 1000, 'knowledge.externalEntry': true });
+  assert.deepEqual(ledger.getTunables(), { 'router.account': '', 'router.tier': 'standard', 'run.timeoutMs': 1000, 'knowledge.externalEntry': true });
   assert.equal(ledger.accountFolded('anywhere'), true);
   const [noted] = old.read<{ detail_json: string }>(`SELECT detail_json FROM change WHERE action = 'login.migrate' AND json_extract(detail_json, '$.router_account') IS NOT NULL`);
   assert.deepEqual(JSON.parse(noted!.detail_json), {
@@ -233,7 +233,7 @@ test('the owner\'s shape: the Claude account stays, each Codex one becomes its m
     const logins = createLogins({ ledger, accounts: { get: ledger.getAccount, list: ledger.listAccounts }, executors: EXECUTORS });
     assert.deepEqual(logins.list().map(({ name, machine }) => [name, machine ?? null]), [['claude', null], ['DEV-WORKSTATION/codex', 'DEV-WORKSTATION'], ['cluster-gpu/codex', 'cluster-gpu']]);
     assert.deepEqual(migrationNames(ledger, ledger.getProject('p').logins_json), ['claude','DEV-WORKSTATION/codex','cluster-gpu/codex']);
-    assert.deepEqual(ledger.getTunables(), { 'router.account': migrationId(ledger, 'claude'), 'router.tier': 'decide', 'knowledge.externalEntry': true }, '负责人绑的是带令牌的账号：不动');
+    assert.deepEqual(ledger.getTunables(), { 'router.account': migrationId(ledger, 'claude'), 'router.tier': 'standard', 'knowledge.externalEntry': true }, '负责人绑的是带令牌的账号：不动');
   } finally { ledger.close(); }
 });
 

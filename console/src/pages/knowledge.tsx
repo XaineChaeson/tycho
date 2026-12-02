@@ -1466,7 +1466,7 @@ export function KnowledgePage() {
                 ignoredSkills={data.ignored_skills ?? []}
                 skillsDir={data.skills_dir ?? data.skill_folder}
                 projects={data.projects}
-                roles={data.roles}
+
                 machines={data.machines ?? []}
                 entryMachines={data.entry_machines ?? {}}
                 initialQuery={params.get('q') ?? ''}
@@ -1475,7 +1475,7 @@ export function KnowledgePage() {
               />
             </>
           ) : view === 'effective' ? (
-            <KnowledgeEffectivePanel projects={data.projects} roles={data.roles} machines={data.machines ?? []} />
+            <KnowledgeEffectivePanel projects={data.projects} machines={data.machines ?? []} />
           ) : view === 'wiki' ? (
             // A badge in a message names the vault and the page it references; both ride in the
             // address, so the reader opens on that page and a refresh lands on it again.

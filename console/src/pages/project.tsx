@@ -1,7 +1,6 @@
-import type { ReviewPolicy } from '@shared/review.ts';
 import { composerReferenceKey, MAX_MESSAGE_REFERENCES } from '@shared/composer-references.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
-import { ReviewPolicyFields } from '@/components/review-policy-fields';
+import { IndependentReviewFields } from '@/components/independent-review-fields';
 // A project is one place with four sides (docs/design/project-sessions.md §1): the
 // conversation with its Router, the work that came of it, what sets it off by itself, and
 // how it is set up. Each side is an address of its own under the project's.
@@ -31,7 +30,7 @@ import { SelectionQuotePopover, type SelectedExcerpt } from '@/components/select
 import { SideAskDrawer, type SideAskQuote } from '@/components/side-ask-drawer';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Sheet, SheetContent } from '@/components/ui/dialog';
+import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Menu, MenuContent, MenuItem, MenuTrigger, Tooltip } from '@/components/ui/menu';
@@ -248,15 +247,16 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
   const composingRef = useRef(false);
   const [composing, setComposing] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [policy, setPolicy] = useState<ReviewPolicy | "">("");
+  const [review, setReview] = useState(false);
+  const [focus, setFocus] = useState('');
   const [ownerAccept, setOwnerAccept] = useState(false);
 
   async function send(): Promise<void> {
-    const valid = await live.send(policy || ownerAccept ? {
-      ...(policy ? { review_policy: policy } : {}),
+    const valid = await live.send(review || ownerAccept ? {
+      ...(review ? { independent_review: true, ...(focus.trim() ? { review_focus: focus.trim() } : {}) } : {}),
       ...(ownerAccept ? { owner_accept_required: true } : {}),
     } : undefined);
-    if (valid) { setPolicy(""); setOwnerAccept(false); }
+    if (valid) { setReview(false); setFocus(''); setOwnerAccept(false); }
   }
 
   useEffect(() => {
@@ -637,7 +637,12 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
           </div>
         </div>
         <div className="mt-2 px-1">
-          <ReviewPolicyFields policy={policy} owner={ownerAccept} disabled={sending !== null} onPolicy={setPolicy} onOwner={setOwnerAccept} />
+          <Sheet>
+            <SheetTrigger asChild><Button type="button" size="sm" variant="ghost">{t('tsk.review.newTaskSettings')}</Button></SheetTrigger>
+            <SheetContent title={t('tsk.review.newTaskSettings')}>
+              <IndependentReviewFields review={review} focus={focus} owner={ownerAccept} disabled={sending !== null} onReview={setReview} onFocus={setFocus} onOwner={setOwnerAccept} />
+            </SheetContent>
+          </Sheet>
         </div>
         {/* A phone sends with its keyboard's own key: the line would only take space there. */}
         <p className="mt-1.5 hidden text-center text-2xs text-faint shell:block">{t('project.composerHint')}</p>

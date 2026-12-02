@@ -7,6 +7,7 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import { taskLine, taskStateLabels } from '@shared/labels.ts';
 import { parseLoginName } from '@shared/logins.ts';
 import { isActiveExecutionState, isScheduledTaskState, isTerminalTaskState } from '@shared/task-semantics.ts';
+import { tierLabel } from '@shared/tiers.ts';
 import { formatTime } from '@shared/time.ts';
 import { toneOf, type Tone } from '@/components/bits';
 import { useI18n, type TranslationParams } from '@/lib/i18n';
@@ -162,7 +163,7 @@ function isBranchActive(task: Task, byParent: Map<string, Task[]>): boolean {
 }
 
 function classifyChildKind(task: Task): 'review' | 'cluster' | 'sub' {
-  if (task.review_gate || /审阅|review/i.test(task.title) || /审阅|review/i.test(task.assignment?.role_name ?? '')) { // i18n-ignore
+  if (task.review_of_json != null) {
     return 'review';
   }
   if (/集群|cluster|worker|验证|回归|dev|prod/i.test(task.title)) { // i18n-ignore
@@ -172,7 +173,6 @@ function classifyChildKind(task: Task): 'review' | 'cluster' | 'sub' {
 }
 
 function formatCompactActor(assignment: TaskAssignment | null | undefined, fallbackLogin: string | null | undefined, t: TranslateFn): string {
-  const role = assignment?.role_name?.trim() || null;
   const rawLogin = assignment?.login_name?.trim() || fallbackLogin?.trim() || null;
   const rawMachine = assignment?.machine_name?.trim() || null;
 
@@ -189,10 +189,8 @@ function formatCompactActor(assignment: TaskAssignment | null | undefined, fallb
     runner = `@${rawMachine}`;
   }
 
-  if (role && runner) return `${role} // ${runner}`;
-  if (runner) return runner;
-  if (role) return t('proj.graph.actorRolePending', { role });
-  return t('proj.graph.actorPending');
+  const actor = runner ?? t('proj.graph.actorPending');
+  return assignment?.tier ? `${tierLabel(assignment.tier)} // ${actor}` : actor;
 }
 
 function formatDuration(ms: number): string {

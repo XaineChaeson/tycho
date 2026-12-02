@@ -25,7 +25,6 @@ import { NODE_CHUNK_BYTES } from '../shared/node-protocol.ts';
 import type { NodeArtifact, NodeExecutorReport, NodeFileHash, NodeRange, NodeSourceHead, NodeStartResult, NodeState, NodeStopResult } from '../shared/node-protocol.ts';
 import type { Nodes } from '../service/nodes.ts';
 import { NodeAway, NodeCommandTimeout, NodeRefused } from '../service/nodes.ts';
-import type { CodeCheck, FolderChange } from '../shared/roles.ts';
 
 // What the Runner says, in the words the machine's client reads.
 const place = (runDir: string): string => runDir.replace(/^\.tycho\//, '');
@@ -179,8 +178,8 @@ export function createNodeChannel(options: NodeChannelOptions): NodeChannel {
           return {
             started: answer.started, launcher_alive: answer.launcher_alive, pid_alive: answer.pid_alive,
             marked: answer.marked, exit: answer.exit, unknown: answer.unknown,
-            ...(typeof answer.not_started === 'string' && answer.not_started !== '' ? { not_started: answer.not_started } : {}),
-            ...(answer.code_check === undefined ? {} : { code_check: codeCheckOf(answer.code_check) }),
+            // A pre-v60 watch with an end-of-run check cannot prove the worker never ran.
+            ...(!('code_check' in answer) && typeof answer.not_started === 'string' && answer.not_started !== '' ? { not_started: answer.not_started } : {}),
             ...(head === undefined ? {} : { source_head: head }),
           };
         },
@@ -227,37 +226,6 @@ export function createNodeChannel(options: NodeChannelOptions): NodeChannel {
       };
     },
   };
-}
-
-// A read-only round's code check as the machine said it, rebuilt field by field: one that is not
-// of the protocol's shape is a check nobody can vouch for, never one that passed. Its words go
-// into the Task's reason and the pages, so they are cut where the machine's other words are: the
-// file is the Worker's user's to write (nodes.md §4.2).
-const CHECK_LINES = 31;
-const CHECK_CHARS = 500;
-// What a folder round read of its folder (§8.2): information the page shows beside the round,
-// so it is rebuilt as narrowly as the check itself — a shape that is not the protocol's is
-// dropped rather than repeated, and never turns a "no code" into something else.
-function folderChangeOf(value: unknown): FolderChange | undefined {
-  const held = value as { changed?: unknown; why?: unknown } | null;
-  if (held === null || typeof held !== 'object' || typeof held.changed !== 'boolean') return undefined;
-  return held.why === undefined
-    ? { changed: held.changed }
-    : { changed: held.changed, why: typeof held.why === 'string' ? held.why.slice(0, CHECK_CHARS) : '机器给的说法读不出来' };
-}
-export function codeCheckOf(value: unknown): CodeCheck {
-  const held = value as { result?: unknown; changes?: unknown; why?: unknown; folder_change?: unknown } | null;
-  const result = held !== null && typeof held === 'object' ? held.result : undefined;
-  if (result === 'no-code') {
-    const folder = folderChangeOf(held!.folder_change);
-    return folder === undefined ? { result } : { result, folder_change: folder };
-  }
-  if (result === 'same') return { result };
-  if (result === 'changed' && Array.isArray(held!.changes) && held!.changes.length > 0 && held!.changes.every((each) => typeof each === 'string')) {
-    return { result, changes: (held!.changes as string[]).slice(0, CHECK_LINES).map((each) => each.slice(0, CHECK_CHARS)) };
-  }
-  if (result === 'unverifiable' && typeof held!.why === 'string') return { result, why: held!.why.slice(0, CHECK_CHARS) };
-  return { result: 'unverifiable', why: '机器给的核对记录形状不对' };
 }
 
 // Where a round's code stood, as the machine said it, rebuilt field by field: a report that is

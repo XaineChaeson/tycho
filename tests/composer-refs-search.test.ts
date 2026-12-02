@@ -117,8 +117,8 @@ async function searchSetup(t: TestContext) {
   f.ledger.wiki.grantProject(vaultA.id, { project_id: a, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
   f.ledger.wiki.grantProject(vaultB.id, { project_id: b, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
 
-  f.ledger.createTask({ projectId: a, title: '季度任务 A', goal: 'g', acceptance: 'a', roleId: 'implement' }, USER);
-  f.ledger.createTask({ projectId: b, title: '季度任务 B', goal: 'g', acceptance: 'a', roleId: 'implement' }, USER);
+  f.ledger.createTask({ projectId: a, title: '季度任务 A', goal: 'g', acceptance: 'a' }, USER);
+  f.ledger.createTask({ projectId: b, title: '季度任务 B', goal: 'g', acceptance: 'a' }, USER);
 
   f.ledger.nodePools.createPool({ id: 'q-pool-a', name: '季度池 A', description: 'A 的池', max_nodes: null, project_ids: [a] }, USER);
   f.ledger.nodePools.createPool({ id: 'q-pool-b', name: '季度池 B', description: 'B 的池', max_nodes: null, project_ids: [b] }, USER);
@@ -181,7 +181,7 @@ test('任务超过浏览上限时 q 仍能命中，且浏览答案被上限约�
   const f = fixture(t);
   const project = f.ledger.createProject({ name: '任务上限', loginMode: 'all' }, USER);
   for (let index = 0; index < 100; index += 1) {
-    f.ledger.createTask({ projectId: project, title: `任务编号 ${String(index).padStart(3, '0')}`, goal: 'g', acceptance: 'a', roleId: 'implement' }, USER);
+    f.ledger.createTask({ projectId: project, title: `任务编号 ${String(index).padStart(3, '0')}`, goal: 'g', acceptance: 'a' }, USER);
   }
   const app = await consoleApp(t, { f });
 
@@ -500,7 +500,7 @@ test('createComposerRefs 的 resolve 按身份解析，不受浏览上限影响'
   const f = fixture(t);
   const project = f.ledger.createProject({ name: '身份解析', loginMode: 'all' }, USER);
   const refs = createComposerRefs(f.ledger, { localSkills: () => null });
-  const task = f.ledger.createTask({ projectId: project, title: '要解析的任务', goal: 'g', acceptance: 'a', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId: project, title: '要解析的任务', goal: 'g', acceptance: 'a' }, USER);
   const resolved = refs.resolve(project, [{ kind: 'task', id: task.id, title: '客户端伪造', state: 'queued', detail: '' }]);
   assert.deepEqual(resolved, [{ kind: 'task', id: task.id, title: '要解析的任务', state: task.state, detail: task.id }]);
   assert.throws(

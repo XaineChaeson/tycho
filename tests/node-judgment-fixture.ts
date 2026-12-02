@@ -216,7 +216,7 @@ export async function bench(
       outboxIntervalMs: 50,
       degradedRecoveryMs: 50,
       stopWaitMs: 3000,
-      // The wait a Run may be out of contact for is the test's to decide: the rules are the
+      // The wait a Run may be out of contact for is the test's to light: the rules are the
       // same, only the clock is short.
       lostGraceMs: () => 400,
       ...hostOptions,
@@ -252,14 +252,14 @@ export async function bench(
 
   const account: Account = {
     id: 't1', name: 't1', executor: 'claude',
-    tiers: { execute: content('{"model":"stub"}') },
+    tiers: { standard: content('{"model":"stub"}') },
   };
   // An account: its token, kept on the host, goes to the machine with each round.
   writeTokenFile(dataDir, 't1', 'token-t1');
   host.ledger.putAccount(account, USER, testCredentialRef('t1'));
   const project = host.ledger.createProject({ name: '判定', logins: ['t1'], machines: uidsOf(host.ledger, machines.map(({ id }) => id)) }, USER);
   const task = host.ledger.createTask(
-    { projectId: project, title: '节点判定', goal: '跑通', acceptance: '回执', loginId: 't1', roleId: 'implement' },
+    { projectId: project, title: '节点判定', goal: '跑通', acceptance: '回执', loginId: 't1' },
     USER,
   );
   host.ledger.queueTask(task.id, USER);

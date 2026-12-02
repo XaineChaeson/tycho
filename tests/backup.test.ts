@@ -149,7 +149,7 @@ test('restored accounts report missing credentials until replaced', async (t) =>
   const { f, dir, backups } = setup(t);
   const options = { executors: { codex: codexAdapter }, credentialExecutors: ['codex'] };
   const accounts = createAccounts({ ...options, ledger: f.ledger, dataDir: f.dir });
-  const { account } = accounts.put({ executor: 'codex', tiers: { execute: { kind: 'content', text: 'model = "m"' } }, credential: 'first-secret' }, USER);
+  const { account } = accounts.put({ executor: 'codex', tiers: { standard: { kind: 'content', text: 'model = "m"' } }, credential: 'first-secret' }, USER);
   ok(await backups.trigger());
   const restoredDir = join(f.dir, 'restored-credentials');
   mkdirSync(restoredDir);

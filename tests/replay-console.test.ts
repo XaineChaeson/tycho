@@ -54,15 +54,15 @@ test('published fixed cases are independent copies and replay uses only isolated
 test('draft export reads only the configured ledger and never exports prompts or accepts a draft as a runnable case', async t => {
   const f = fixture(t);
   const replay = createReplayConsole({ dataDir: f.dir });
-  const task = f.ledger.createTask({ projectId: f.projectId, roleId: 'verify', title: 'private-title', goal: 'private-goal', acceptance: 'private-acceptance', onReady: 'notify_owner' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 'private-title', goal: 'private-goal', acceptance: 'private-acceptance', onReady: 'notify_owner' }, USER);
   f.ledger.queueTask(task.id, USER);
-  const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { ...f.login.snapshot, tier: 'operate', brief: 'private-brief' } }, USER);
+  const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { ...f.login.snapshot, tier: 'standard', brief: 'private-brief' } }, USER);
   f.ledger.markRunRunning(run.id);
   f.ledger.settleRun(run.id, 0, { status: 'done', summary: 'private-summary', artifacts: [{ kind: 'report', ref: '/private-path/report.md' }] });
   const before = f.dump();
   const draft = replay.draft(run.id, 'release');
   assert.equal(draft.status, 'draft');
-  assert.equal(draft.observed.role, 'verify');
+  assert.equal(draft.observed.task_kind, 'ordinary');
   assert.doesNotMatch(JSON.stringify(draft), /private-|private\/|private-path/);
   assert.deepEqual(f.dump(), before);
   await assert.rejects(replay.run(draft), /草稿/);
@@ -70,8 +70,9 @@ test('draft export reads only the configured ledger and never exports prompts or
   assert.throws(() => replay.draft(run.id, 'invalid'), InputError);
   assert.throws(() => replay.draft({ runId: run.id, path: f.path }, 'release'), InputError);
   const ordinary = f.runningRun();
+  assert.throws(() => replay.draft(ordinary.run.id, 'release'), /普通任务已结算/);
   f.ledger.settleRun(ordinary.run.id, 0, { status: 'done', summary: 'done', artifacts: [] });
-  assert.throws(() => replay.draft(ordinary.run.id, 'release'), /验证职能/);
+  assert.equal(replay.draft(ordinary.run.id, 'release').observed.task_kind, 'ordinary');
 });
 
 test('a request cannot select code, an executor or an external ledger and only one run occupies the instance', async t => {

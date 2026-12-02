@@ -22,13 +22,13 @@ function startReport(f: Fixture, onReady = true, beforeStart?: (f: Fixture, task
   assert.equal(f.ledger.takeNextTurn(f.projectId)?.message.id, incoming.id);
   const ctx = { ...ROUTER, messageId: incoming.id };
   const task = f.ledger.createTask({
-    projectId: f.projectId, title: '回归检查', roleId: 'verify', goal: '运行回归检查', acceptance: '报告检查结果',
+    projectId: f.projectId, title: '回归检查', goal: '运行回归检查', acceptance: '报告检查结果',
     ...(onReady ? { onReady: 'notify_owner' as const } : {}),
   }, ctx);
   f.ledger.queueTask(task.id, ctx);
   f.ledger.finishMessage(incoming.id, 'processed');
   beforeStart?.(f, task.id);
-  const run = f.ledger.createRun(task.id, { ...f.login, expectedRevision: f.ledger.getTask(task.id).revision, snapshot: { ...f.login.snapshot, tier: 'operate' } }, USER);
+  const run = f.ledger.createRun(task.id, { ...f.login, expectedRevision: f.ledger.getTask(task.id).revision, snapshot: f.login.snapshot }, USER);
   f.ledger.markRunRunning(run.id);
   return { task, run };
 }
@@ -143,9 +143,9 @@ test('待验收订阅在原结算消息进入负责人回合，仍按订阅要�
 test('已有成果等待合并通知，保留负责人并沿用原通知时窗', (t) => {
   const f = setup(t, { pushPolicy: () => ({ ...DEFAULT_PUSH_POLICY, resultWindowMs: 60 * 60 * 1000 }) });
   f.ledger.setProjectGrants(f.projectId, [], USER);
-  const task = f.newTask({ roleId: 'verify' });
+  const task = f.newTask({});
   f.ledger.queueTask(task.id, USER);
-  const prior = f.ledger.createRun(task.id, { ...f.login, snapshot: { ...f.login.snapshot, tier: 'operate' } }, USER);
+  const prior = f.ledger.createRun(task.id, { ...f.login, snapshot: f.login.snapshot }, USER);
   f.ledger.markRunRunning(prior.id);
   f.ledger.settleRun(prior.id, 0, REPORT);
   takeTurns(f);
@@ -156,33 +156,22 @@ test('已有成果等待合并通知，保留负责人并沿用原通知时窗',
   assert.deepEqual(takeTurns(f), [['run:' + run.id]]);
 });
 
-test('onReady=notify_owner 对任意职能（包括只读分析和自定义协调职能）均可用并直接通知主人', (t) => {
+test('onReady=notify_owner 请求主人验收并发送通知', (t) => {
   const f = setup(t);
   f.ledger.setProjectGrants(f.projectId, [], USER);
-  f.ledger.putRole({
-    id: 'orchestrate',
-    name: '协调者',
-    description: '本地环境编排与集群转达',
-    default_tier: 'operate',
-    permission: 'write',
-    deliverable: 'report',
-    needs_review: false,
-  }, USER);
 
-  // Read-only or commit roles are also allowed to set onReady: 'notify_owner'.
-  const analyseTask = f.ledger.createTask({ projectId: f.projectId, title: '只读分析', roleId: 'analyse', goal: '分析', acceptance: '交报告', onReady: 'notify_owner' }, USER);
-  assert.equal(analyseTask.role_id, 'analyse');
+  const analyseTask = f.ledger.createTask({ projectId: f.projectId, title: '只读分析', goal: '分析', acceptance: '交报告', onReady: 'notify_owner' }, USER);
+  assert.equal(analyseTask.owner_accept_required, 1);
 
-  // Custom write+report+no-review role succeeds and triggers direct owner notice
   const incoming = f.ledger.receiveMessage({ channel: 'console', externalId: 'orch-req', actor: 'user', text: '跑一次编排并通知我验收', projectId: f.projectId });
   assert.equal(f.ledger.takeNextTurn(f.projectId)?.message.id, incoming.id);
   const ctx = { ...ROUTER, messageId: incoming.id };
   const task = f.ledger.createTask({
-    projectId: f.projectId, title: '回归检查', roleId: 'orchestrate', goal: '本地编排', acceptance: '交报告', onReady: 'notify_owner',
+    projectId: f.projectId, title: '回归检查', goal: '本地编排', acceptance: '交报告', onReady: 'notify_owner',
   }, ctx);
   f.ledger.queueTask(task.id, ctx);
   f.ledger.finishMessage(incoming.id, 'processed');
-  const run = f.ledger.createRun(task.id, { ...f.login, expectedRevision: f.ledger.getTask(task.id).revision, snapshot: { ...f.login.snapshot, tier: 'operate' } }, USER);
+  const run = f.ledger.createRun(task.id, { ...f.login, expectedRevision: f.ledger.getTask(task.id).revision, snapshot: f.login.snapshot }, USER);
   f.ledger.markRunRunning(run.id);
   f.ledger.registerArtifacts(run.id, FILES);
   assert.deepEqual(f.ledger.settleRun(run.id, 0, REPORT), { late: false, task_state: 'ready' });

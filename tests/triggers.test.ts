@@ -332,12 +332,12 @@ test('work a trigger turn starts carries where it came from, and an event carryi
   const { message } = f.ledger.takeNextTurn(f.projectId)!;
   const fire = fires(trigger.id)[0]!;
   const turn = { actor: 'router', messageId: message.id };
-  const task = f.ledger.createTask({ projectId: f.projectId, title: '例行检查', goal: '查', acceptance: '报', roleId: 'analyse' }, turn);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '例行检查', goal: '查', acceptance: '报' }, turn);
   assert.equal(task.trigger_fire_id, fire.id);
-  const child = f.ledger.createTask({ projectId: f.projectId, parentId: task.id, title: '子', goal: '查', acceptance: '报', roleId: 'analyse' }, USER);
+  const child = f.ledger.createTask({ projectId: f.projectId, parentId: task.id, title: '子', goal: '查', acceptance: '报' }, USER);
   assert.equal(child.trigger_fire_id, fire.id, '子任务沿父任务带下去');
   const owner = f.ledger.receiveMessage({ channel: 'console', externalId: 'o', actor: 'user', text: '主人', projectId: f.projectId });
-  const mine = f.ledger.createTask({ projectId: f.projectId, title: '主人的', goal: '做', acceptance: '好', roleId: 'analyse' }, { actor: 'router', messageId: owner.id });
+  const mine = f.ledger.createTask({ projectId: f.projectId, title: '主人的', goal: '做', acceptance: '好' }, { actor: 'router', messageId: owner.id });
   assert.equal(mine.trigger_fire_id, null);
 
   const listener = make({ name: '听事件', schedule: { kind: 'once', at: at(24 * 60 * MIN).toISOString() } });
@@ -426,7 +426,7 @@ test('work started from an internal event about a Task a trigger began carries t
   f.ledger.fireDue(at(5 * MIN));
   const turn = f.ledger.takeNextTurn(f.projectId)!.message;
   const fire = fires(trigger.id)[0]!;
-  const a = f.ledger.createTask({ projectId: f.projectId, title: 'A', goal: '做', acceptance: '好', roleId: 'implement' }, { actor: 'router', messageId: turn.id });
+  const a = f.ledger.createTask({ projectId: f.projectId, title: 'A', goal: '做', acceptance: '好' }, { actor: 'router', messageId: turn.id });
   f.ledger.finishMessage(turn.id, 'processed');
   assert.equal(a.trigger_fire_id, fire.id);
   f.ledger.queueTask(a.id, USER);
@@ -436,7 +436,7 @@ test('work started from an internal event about a Task a trigger began carries t
   // The settlement's internal message is the Router's next turn; what it starts is A's follow-up.
   const event = f.ledger.takeNextTurn(f.projectId)!.message;
   assert.equal(event.external_id, `run:${run.id}`);
-  const b = f.ledger.createTask({ projectId: f.projectId, title: 'B', goal: '接着做', acceptance: '好', roleId: 'implement' }, { actor: 'router', messageId: event.id });
+  const b = f.ledger.createTask({ projectId: f.projectId, title: 'B', goal: '接着做', acceptance: '好' }, { actor: 'router', messageId: event.id });
   assert.equal(b.trigger_fire_id, fire.id);
   // An internal event about a Task no trigger began passes on nothing.
   f.ledger.finishMessage(event.id, 'processed');
@@ -447,7 +447,7 @@ test('work started from an internal event about a Task a trigger began carries t
   f.ledger.settleRun(plainRun.id, 0, DONE);
   const plainEvent = f.ledger.takeNextTurn(f.projectId)!.message;
   assert.equal(plainEvent.external_id, `run:${plainRun.id}`);
-  const c = f.ledger.createTask({ projectId: f.projectId, title: 'C', goal: '做', acceptance: '好', roleId: 'implement' }, { actor: 'router', messageId: plainEvent.id });
+  const c = f.ledger.createTask({ projectId: f.projectId, title: 'C', goal: '做', acceptance: '好' }, { actor: 'router', messageId: plainEvent.id });
   assert.equal(c.trigger_fire_id, null);
 });
 

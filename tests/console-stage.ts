@@ -102,7 +102,7 @@ try {
   // Two logins in the project, so its order is something the owner can see and change.
   const projectId = ledger.createProject({ name: '试跑', logins: [ownLogin.id, otherLogin.id] }, USER);
   const task = (title: string, parentId?: string) =>
-    ledger.createTask({ projectId, title, goal: `把“${title}”做完。\n\n- 先看现状\n- 再动手`, acceptance: '`npm test` 通过', loginId: ownLogin.id, roleId: 'implement', ...(parentId ? { parentId } : {}) }, USER);
+    ledger.createTask({ projectId, title, goal: `把“${title}”做完。\n\n- 先看现状\n- 再动手`, acceptance: '`npm test` 通过', loginId: ownLogin.id, ...(parentId ? { parentId } : {}) }, USER);
   const launched = (taskId: string) => until(() => {
     const run = ledger.listRuns(taskId).at(-1);
     return run && remote.called('start.sh', run.id) > 0 && ledger.getRun(run.id).state === 'running' && run;
@@ -115,7 +115,7 @@ try {
   ledger.startRouterCall({ id: traceCall, projectId, messageId: request.id, messageIds: [request.id], contextId: null, name: 'create_task', request: '{"title":"整理设计变量"}' });
   const ctx = { actor: 'router', messageId: request.id, toolCallId: traceCall };
   const reported = ledger.transaction(() => {
-    const created = ledger.createTask({ projectId, parentId: work.id, title: '整理设计变量', goal: '把“整理设计变量”做完。\n\n- 先看现状\n- 再动手', acceptance: '`npm test` 通过', loginId: ownLogin.id, roleId: 'implement' }, ctx);
+    const created = ledger.createTask({ projectId, parentId: work.id, title: '整理设计变量', goal: '把“整理设计变量”做完。\n\n- 先看现状\n- 再动手', acceptance: '`npm test` 通过', loginId: ownLogin.id }, ctx);
     ledger.queueTask(created.id, ctx);
     return created;
   });

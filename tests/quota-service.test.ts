@@ -42,7 +42,7 @@ function setup(t: Parameters<typeof stage>[0]) {
     first = false;
     const projectId = service.ledger.createProject({ name: '贯穿', logins: ['t1', 't2'] }, USER);
     const queued = (title: string, loginId?: string): TaskRow => {
-      const task = service.ledger.createTask({ projectId, title, goal: '目标', acceptance: '测试通过', roleId: 'implement', ...(loginId ? { loginId } : {}) }, USER);
+      const task = service.ledger.createTask({ projectId, title, goal: '目标', acceptance: '测试通过', ...(loginId ? { loginId } : {}) }, USER);
       service.ledger.queueTask(task.id, USER);
       return service.ledger.getTask(task.id);
     };
@@ -138,7 +138,7 @@ test('a pinned Task waits where the pages can see why, under what is moving, and
 test('the ceiling is saved and cleared from the console, and the dispatcher goes by it at once', options, async (t) => {
   const { start, next } = setup(t);
   const { service, queued, browser, put, account } = await start();
-  const body = { executor: 'claude', tiers: { execute: { kind: 'content', text: '{"model":"m"}' } } };
+  const body = { executor: 'claude', tiers: { standard: { kind: 'content', text: '{"model":"m"}' } } };
   for (const bad of [0, -1, 1.5, 'two']) {
     const refused = await put('/api/accounts/t1', { ...body, max_runs: bad });
     assert.equal(refused.status, 400);

@@ -1,7 +1,6 @@
 // The words the service and the console both say: state labels, action names and the
 // lines built from them. One copy, so a notification and a page never disagree.
 import { getActiveLocale, localeMap, onLocaleChange, t, type Locale } from './i18n.ts';
-import { NO_ROLE_LOST_TEXT } from './roles.ts';
 import { formatTime } from './time.ts';
 import { loginName, loginPage, parseLoginName } from './logins.ts';
 import {
@@ -216,7 +215,7 @@ export const runStateLabelsEn: Readonly<Record<string, string>> = fixedLocaleMap
 export const runStateLabel = (state: string, locale: Locale = getActiveLocale()): string =>
   Object.hasOwn(RUN_STATE_KEYS, state) ? t(RUN_STATE_KEYS[state as keyof typeof RUN_STATE_KEYS], undefined, locale) : state;
 
-// Which group of logins a Run was placed from (roles-and-tiers.md §11.3), in the owner's words.
+// Which group of logins a Run was placed from (roles-and-tiers.md), in the owner's words.
 const PLACED_BY_KEYS = {
   prefer: 'sh.labels.placedBy.prefer',
   spread: 'sh.labels.placedBy.spread',
@@ -352,7 +351,7 @@ export let ALL_PROJECTS_ARCHIVED_TEXT: string = t('sh.labels.allProjectsArchived
 export interface Lost {
   eligible_at: string | null;
   stopping: boolean;
-  blocked: 'paused' | 'project_paused' | 'project_archived' | 'recovering' | 'no_role' | 'no_machine' | 'limit' | null;
+  blocked: 'paused' | 'project_paused' | 'project_archived' | 'recovering' | 'no_machine' | 'limit' | null;
   missing_login?: string | null;
   unverifiable?: string | null;
   // With `no_machine`: what exactly no login of the Task can take the continuation for.
@@ -364,6 +363,7 @@ const CONTINUATION_BLOCKS: Readonly<Record<string, string>> = localeMap({
   project_paused: 'sh.labels.lost.blockedProjectPaused',
   project_archived: 'sh.labels.lost.blockedProjectArchived',
   recovering: 'sh.labels.lost.blockedRecovering',
+  no_role: 'sh.roles.noRoleLost', // Pre-v60 records.
   no_machine: 'sh.labels.noMachine',
   limit: 'sh.labels.lost.blockedLimit',
 });
@@ -379,7 +379,6 @@ export function lostLine(lost: Lost | null | undefined, now: number = Date.now()
   if (lost.stopping) return t('sh.labels.lost.settleInterruptedAt', { time });
   if (Date.parse(lost.eligible_at) > now) return t('sh.labels.lost.autoContinueAfter', { time });
   if (lost.blocked === 'no_machine' && lost.waiting) return waitLine(lost.waiting, now) ?? t('sh.labels.noMachine');
-  if (lost.blocked === 'no_role') return NO_ROLE_LOST_TEXT;
   return (lost.blocked && CONTINUATION_BLOCKS[lost.blocked]) ?? t('sh.labels.lost.waitingContinuation');
 }
 
@@ -538,10 +537,10 @@ export const tierText = {
   get blank(): string { return t('sh.labels.tierText.blank'); },
   get blankHeld(): string { return t('sh.labels.tierText.blankHeld'); },
   // The operate tier is the one tier a login need not fill: its work runs on the login's
-  // execute content when it holds none (roles-and-tiers.md §10.3).
+  // execute content when it holds none (roles-and-tiers.md).
   get blankOperate(): string { return t('sh.labels.tierText.blankOperate'); },
   // A tier name the system no longer uses, kept from an older layout
-  // (docs/design/roles-and-tiers.md §8): what the row is called, and the action that
+  // (docs/design/roles-and-tiers.md): what the row is called, and the action that
   // settles it. A name mapped to a row that already holds something says so first.
   get stale(): string { return t('sh.labels.tierText.stale'); },
   get staleNote(): string { return t('sh.labels.tierText.staleNote'); },

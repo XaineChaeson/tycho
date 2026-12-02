@@ -29,7 +29,7 @@ const KEY = 'sk-line-private-key-55';
 const EXECUTORS = { claude: claudeAdapter, dsh: dshAdapter };
 const tierOn = (route: string, model = 'm1') => ({ kind: 'content' as const, text: `- id: agent-default-model\n  config:\n    provider: ${route}\n    model: ${model}\n    reasoningEffort: high\n` });
 const CUSTOM = { line: 'custom', api: 'openai-completions', baseURL: 'http://10.0.0.8:53000/v1', models: [{ id: 'm1', efforts: ['high', 'max'] }] };
-const custom = { executor: 'dsh', provider: CUSTOM, tiers: { execute: tierOn('tycho'), decide: tierOn('tycho') }, credential: KEY };
+const custom = { executor: 'dsh', provider: CUSTOM, tiers: { standard: tierOn('tycho'), light: tierOn('tycho') }, credential: KEY };
 
 function setup(t: TestContext) {
   const f = fixture(t, {}, false);
@@ -53,17 +53,17 @@ test('such an account never stands without a line, and no other executor\'s acco
   assert.throws(() => accounts.put({ name: 'a', executor: 'dsh', tiers: custom.tiers, credential: KEY }, USER), /要有一条线路/);
   assert.throws(() => accounts.put({ name: 'a', ...custom, provider: { ...CUSTOM, baseURL: 'https://u:p@x/v1' } }, USER), /线路：.*用户名和密码/);
   assert.throws(() => accounts.put({ name: 'a', ...custom, credential: undefined }, USER), /令牌|密钥/);
-  assert.throws(() => accounts.put({ name: 'c', executor: 'claude', provider: CUSTOM, tiers: { execute: { kind: 'content', text: '{"model":"m"}' } }, credential: KEY }, USER), /没有线路这一说/);
+  assert.throws(() => accounts.put({ name: 'c', executor: 'claude', provider: CUSTOM, tiers: { standard: { kind: 'content', text: '{"model":"m"}' } }, credential: KEY }, USER), /没有线路这一说/);
 });
 
 test('a later write that names no line keeps the one the account has; one that names another replaces it', (t) => {
   const { f, accounts } = setup(t);
   const { account } = accounts.put({ name: 'ty-local', ...custom }, USER);
-  const tiers = { execute: tierOn('tycho', 'm2') };
+  const tiers = { standard: tierOn('tycho', 'm2') };
   const kept = accounts.put({ id: account.id, name: 'ty-local', executor: 'dsh', tiers }, USER).account;
   assert.deepEqual(kept.provider, CUSTOM);
   assert.equal(accounts.credentialOf(account.id)!.value, KEY, '密钥也还是原来那把');
-  const official = accounts.put({ id: account.id, name: 'ty-local', executor: 'dsh', provider: { line: 'official' }, tiers: { execute: tierOn('deepseek-official') } }, USER).account;
+  const official = accounts.put({ id: account.id, name: 'ty-local', executor: 'dsh', provider: { line: 'official' }, tiers: { standard: tierOn('deepseek-official') } }, USER).account;
   assert.deepEqual(official.provider, { line: 'official' });
   const changes = f.peek<{ detail_json: string }>("SELECT detail_json FROM change WHERE action = 'account.update' ORDER BY seq").map(({ detail_json }) => JSON.parse(detail_json).changed);
   assert.deepEqual(changes.at(-1).provider, { from: CUSTOM, to: { line: 'official' } });
@@ -75,8 +75,8 @@ test('tiers are accepted without regex policing because line.patch.yml structura
     name: 'a',
     ...custom,
     tiers: {
-      execute: tierOn('deepseek-official'),
-      decide: { kind: 'content', text: `- id: credentials\n  disabled: false\n${tierOn('tycho').text}` },
+      standard: tierOn('deepseek-official'),
+      light: { kind: 'content', text: `- id: credentials\n  disabled: false\n${tierOn('tycho').text}` },
     },
   }, USER);
   assert.equal(saved.created, true);
@@ -92,7 +92,7 @@ function running(t: TestContext) {
     machines: memoryMachines({ [MACHINE.id]: MACHINE }, f.ledger), connect: remote.connect,
     credential: (id) => accounts.credentialOf(id), log: () => {},
   });
-  const task = f.ledger.createTask({ projectId: f.projectId, title: 'line', goal: 'g', acceptance: '测试通过', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 'line', goal: 'g', acceptance: '测试通过' }, USER);
   f.ledger.queueTask(task.id, USER);
   return { f, accounts, account, remote, runner, task };
 }
@@ -135,7 +135,7 @@ test('27 → 28 keeps every account as it was, with no line; reopening holds', (
   const db = new DatabaseSync(path);
   db.exec(readFileSync(new URL('./fixtures/ledger/schema-v27.sql', import.meta.url), 'utf8'));
   db.exec(`INSERT INTO setting (id, created_at, key, value_json) VALUES ('version', 'now', 'schema_version', '27');
-    INSERT INTO account (id, name, created_at, updated_at, executor, tiers_json, credential_ref) VALUES ('01A', 'claude', 'now', 'now', 'claude', '{"execute":{"kind":"content","text":"{}"}}', 'ref');`);
+    INSERT INTO account (id, name, created_at, updated_at, executor, tiers_json, credential_ref) VALUES ('01A', 'claude', 'now', 'now', 'claude', '{"standard":{"kind":"content","text":"{}"}}', 'ref');`);
   db.close();
   assert.ok(SCHEMA_VERSION >= 50);
   for (const round of [1, 2]) {

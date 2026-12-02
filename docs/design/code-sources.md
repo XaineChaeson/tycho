@@ -23,25 +23,24 @@
 仓库：
 - 派到项目允许的任意机器；同一任务后续轮次固定在第一轮那台（成果在它的任务目录里）。那台机器没了：任务停住说明原因，总控决定重来。改派来源会解除这条固定（§8 第 7 条）。
 - 第一轮：机器在任务目录里 `git clone <url> tasks/<任务>/<binding_key>/`（机器自己的 git 登录；失败把这台机器 git 的原话带回这一轮，脱敏后写进理由）。在默认分支开工；分支策略由常驻规则或任务说明决定，tycho 不建分支。后续轮次沿用同一个绑定下的那一份：来源钉住之后不再变（§8 第 11 条），所以不再删掉重建 `origin`，第一轮 clone 出来的远端配置和跟踪引用都留着。
-- 只读的一轮（审阅、分析、验证）都在**自己的一份检出**里跑（`runs/<轮>/repo/`，审阅按被审提交检出，其余的按 clone 下来的 HEAD），不碰任务保留的那一份，结束后核对并删掉。这样上一轮改过又没被采用的代码不会成为这一轮的基线。
+- 系统独立复核使用本轮专属的仓库副本 `runs/<轮>/repo/`。有已绑定的提交时检出该提交，移除 origin，轮次结束后删除副本。报告、分析、验证等普通任务使用该任务自己的工作目录。
 - 交付：执行器推分支、开 PR，回执报分支、提交、PR（现有回执格式）；合入就是合这个 PR（现有 land 流程）。
 - 审阅：审阅机器 clone 后检出被审的那个提交（回执里报的）。
 
 工作目录：
 - 只派到那台机器（不受项目“允许的机器”限制：主人点名了这台）。离线就等，任务页写“等 <机器> 上线”。
-- 机器核一下目录存在且可读写；执行器 cwd 就是这个文件夹。tycho 不往这个文件夹里写任何东西，一轮的材料（说明、知识）和交付目录都在任务目录里，把绝对路径交给执行器（Claude 用 `--add-dir`；Codex 用 `sandbox_workspace_write.writable_roots` 把交付目录单独开给可写的一轮；没有等价手段的执行器见下面的“落地说明”）。后续轮次同一个文件夹，现状就是现状。
-- 只读的那一轮读这个文件夹的 HEAD 和 `git status --porcelain`（开始、结束各一次，只读、不留可选锁），变化记一条“这一轮期间目录有变化”随结束报告上报，只作信息（§8 第 1、2 条）。
+- 执行器的 cwd 是所选文件夹，任务说明与回传的 `artifacts/` 位于任务目录。Harness 按自身配置运行。
+- 主机可记录机器报告的提交身份，供复核绑定及合入时核验。
 - 交付：改动在文件夹里；提交与否、提交到哪个分支，按常驻规则和任务说明；回执报分支和提交（有的话）。
-- 审阅：同一个文件夹，执行器原生只读模式，对着被审的那个提交看。并发同样由总控安排。
+- 系统独立复核对照绑定的提交与文件摘要核实成果。共享工作目录的并发仍由负责人安排。
 
 审阅绑定和合入把关：原来绑在“收回的 bundle 及其提交”上，改成绑在回执报的提交上（仓库：推上去的那个提交，由干活的机器在一轮结束时用 `git ls-remote` 读那条分支的远端头、随这一轮的结束报告报回，主机照报告绑定；工作目录：同一份报告里机器读到的 HEAD。持有仓库访问身份的是机器，主机自己不问远端）。合 PR 仍只合审阅过的那个提交（`--match-head-commit`）。审阅身份 = 来源 + 提交 + 非代码产物的文件摘要集合；任务起点是第一轮开工时机器读到的 HEAD（仓库来源就是克隆下来那条默认分支的头），审阅范围是起点..被审提交。
 
 ### 落地说明：实际目录、占位符和交付目录
 
-- 仓库来源的副本放在任务目录的 `tasks/<任务>/<binding_key>/`（快照里的 `binding_key`，即 `<来源 id>-<短哈希>`），只读的一轮放在 `runs/<轮>/repo/`；执行器的 cwd 就是这两处之一，或者是工作目录来源的那个文件夹；任务目录只放这一轮的材料和记录。
-- 材料（说明、知识）和交付目录（`artifacts/`）都在任务目录里，而执行器的 cwd 是来源那一处，所以适配器命令里把它们写成占位符（`{tycho-materials}`、`{tycho-artifacts}`，Codex 的可写根再加一个 `{tycho-artifacts-toml}`），机器在起 Worker 之前换成绝对路径（TOML 那个换成编码之后的值）。
-- 可写的一轮要把交付目录单独开给执行器的沙箱：Claude 用 `--add-dir`，Codex 用 `sandbox_workspace_write.writable_roots`。Codex 那个开关的值是 TOML，适配器写的又是第三个占位符 `{tycho-artifacts-toml}`：机器换进去的必须是**编码成 TOML 字符串之后**的绝对路径（路径带单引号时才合法），编码要在替换之后做——先编码再替换，带单引号的路径会提前结束字符串。Codex 这一条**没有实录**（本机没有可对照的录制），按它的配置参考写的，机器上实测要补。dsh 没有等价手段：`--permission-mode` 挑的是机器 profile 里定义好的预设，命令行加不了一个可写根。
-- tycho 自己的默认（`danger-full-access`）能写交付目录；账号若自己选了 `workspace-write`，这一轮可能写不了，如实报在回执里，不悄悄放宽账号的权限模式，也不另立一条交付约定。
+- 仓库来源的副本放在任务目录的 `tasks/<任务>/<binding_key>/`（快照里的 `binding_key`，即 `<来源 id>-<短哈希>`），系统独立复核放在 `runs/<轮>/repo/`；执行器的 cwd 就是这两处之一，或者是工作目录来源的那个文件夹；任务目录只放这一轮的材料和记录。
+- 适配器的 `{tycho-materials}` 和 `{tycho-artifacts}` 占位符在目标机器解析为这一轮的绝对路径。
+- 新轮次按账号和原生 Harness 的配置执行。Tycho 将审阅焦点、被审目标和绑定产物写入复核说明。
 
 ### 主机托管的 GitHub Token 和机器取代码的路子
 
@@ -57,18 +56,18 @@
 - 再把交互提问放回默认（`-c credential.interactive=auto`）：机器配了 `credential.interactive = never`（或 `false`）时，git 会**根本不去问**，连 `GIT_ASKPASS` 都不碰，取代码就会像没拿到凭据一样失败。这条命令要的正是默认的含义——经 helper 问、不经终端问（`GIT_TERMINAL_PROMPT=0` 无论如何都在环境里）。本机、轮末的 `ls-remote` 和桥接的取源/核对都是同一条。
 - git 自己的调试开关（`GIT_TRACE*`、`GIT_CURL_VERBOSE`，任何大小写）从这条命令的环境里拿掉，并设 `GIT_TRACE_REDACT=1`；git 说的话在内存里接住，落进 `repo.log` **之前**先脱敏（令牌本身、`Authorization:` 头、`Basic` 凭据片段、地址里的用户部分）——verbose 的请求会把花掉令牌的那个头原样打出来，而 `repo.log` 是跟着这一轮留下的文件。**没有任何未脱敏的 git 输出落盘**：没有 `.said` 之类的临时文件，远端也一样（`node/source.ts` 的 `tightenedGitEnv`/`redactedGitSaid`/`runGit`，`node/source-head.ts` 的 `gitInto`，`node/ssh-bridge.ts` 的 `say`）。
 
-**本地命令一概不给凭据环境**：只读轮自己的检出里 `checkout --detach`、`remote remove origin`、`branch -D`，以及克隆后写 user.email/user.name，都只在这台机器自己的环境里跑——这些命令会启动 `post-checkout` 之类的 hook，而 hook 继承的正是启动它的那条命令的环境。只读轮**无论有没有指定提交**都这样：`--no-checkout` 克隆（联网那段不带出任何工作树），签出交给后面的本地命令。
+**本地命令一概不给凭据环境**：复核轮自己的检出里 `checkout --detach`、`remote remove origin`、`branch -D`，以及克隆后写 user.email/user.name，都只在这台机器自己的环境里跑——这些命令会启动 `post-checkout` 之类的 hook，而 hook 继承的正是启动它的那条命令的环境。复核轮**无论有没有指定提交**都这样：`--no-checkout` 克隆（联网那段不带出任何工作树），签出交给后面的本地命令。
 
 看管进程的交接载荷（里面就有令牌、材料与主机给的环境）走**一次性文件**：环境里只放那条路径（`TYCHO_NODE_HANDOVER_FILE`，0600、只有这个用户可读），看管进程读到内存后**立刻销毁它**——删得掉就删，删不掉就清空（清空也做不到、文件可能还带着令牌时就**不开工**，`handoverDestroyed`），之后从它启动的任何东西——代码准备的 git 命令和 Worker——都碰不到它。只把它从 `process.env` 里删掉是不够的：Linux 上同用户的任何进程都能读 `/proc/<pid>/environ`，而内核保留的是进程的初始环境块。
 
-只读的一轮也领这份 Token（它的代码同样要取），但看管进程在起 Worker **之前**就把它销毁（`node/watch.ts`）：只读 Worker 的环境里既没有 Token、也没有那个 askpass 文件；`GH_TOKEN`/`GITHUB_TOKEN`/`TYCHO_GITHUB_TOKEN`/`GIT_ASKPASS` 这四个名字在合并完机器自己的环境与主机下发的 `env` **之后**按大小写不敏感地被删掉（Windows 环境里 `Gh_Token` 就是 `GH_TOKEN`），所以哪一条入口、哪一种写法都透不进来（`workerEnv`）。可写的一轮照旧，Worker 自己的 git 和 `gh` 用得到它。客户端在 poll 的 `capabilities.github_readonly_fetch` 里表明自己会这么做；没报的（更早的客户端）主机照旧不给只读轮这份 Token——宁可不给，也不交给一个会把它留在只读 Worker 环境里的进程。
+系统独立复核在克隆后清除托管 Token 和 askpass，复核 Worker 的环境也会移除 GitHub 凭据变量。节点必须声明 `capabilities.independent_review` 才能接收复核的快照、启动指令与凭据。普通任务按原有项目凭据策略运行。
 
-桥接（`tycho node bridge`）走同一条路，只是发生在远端机器上（`node/ssh-bridge.ts`）：严格判据 + `fetchTransportOf` + 远端写的一次性 helper（同一份 `shared/github-askpass.ts`）+ `-c credential.helper=` + 拿掉调试开关 + 只读轮 `--no-checkout` 后在干净环境里签出；它也因此上报 `github_readonly_fetch`。几条边界：
+桥接（`tycho node bridge`）走同一条路，只是发生在远端机器上（`node/ssh-bridge.ts`）：严格判据 + `fetchTransportOf` + 远端写的一次性 helper（同一份 `shared/github-askpass.ts`）+ `-c credential.helper=` + 拿掉调试开关 + 复核轮 `--no-checkout` 后在干净环境里签出；它也因此上报 `independent_review`。几条边界：
 
-- **取代码用的 helper 与 Worker 用的 helper 分开两个路径**。取代码的那个由启动脚本写，启动脚本自己的 `EXIT` trap 无论成功失败都删掉它（只读轮还在起 Worker 之前显式删一次——启动脚本比 Worker 先退出，那一步不能只靠 trap）。可写轮另外由 Worker 的 runner 写一个自己的、`trap ... EXIT` 删掉，给它的 `git push` 用；文件里都没有令牌。
+- **取代码用的 helper 与 Worker 用的 helper 分开两个路径**。取代码的那个由启动脚本写，启动脚本自己的 `EXIT` trap 无论成功失败都删掉它（复核轮还在起 Worker 之前显式删一次——启动脚本比 Worker 先退出，那一步不能只靠 trap）。普通轮次另外由 Worker 的 runner 写一个自己的、`trap ... EXIT` 删掉，给它的 `git push` 用；文件里都没有令牌。
 - **启动脚本的文本里没有凭据**：机器自己的 profile 由**启动脚本**（走 stdin、不是那台机器上的文件）source，Worker 的 runner 只继承、不再 source——所以 runner 那份 `.runner.*.sh` 里既没有令牌也没有任何凭据导出。
 - **主机下发的 `command.env` 不进取源阶段**：启动脚本自己只带 git 的那几个守卫（`GIT_TERMINAL_PROMPT`/`GCM_INTERACTIVE`/`SSH_ASKPASS_REQUIRE`/`TYCHO_RUN`）；`command.env`、凭据变量、材料、可写轮的 GitHub 变量都在**克隆与检出完成之后、起 Worker 之前**才 `export`，所以 Worker 自己的 `GIT_SSH_COMMAND`、git 配置影响不到这一轮的取源（那一段是 tycho 自己的传输与凭据）。
-- **只读轮的 runner 在执行 Worker 之前，把环境里四个名字（任何写法）清掉**：profile 或主机面板写进去的都算，用 bash 自己的名字展开（`${名字,,}`）和它导出的名字表（`compgen -e`）逐个比对后 `unset`——一个变量都不为这件事起进程（桥接的机器上一次几十个 fork 正是抖动之源）。
+- **复核轮的 runner 在执行 Worker 之前，把环境里四个名字（任何写法）清掉**：profile 或主机面板写进去的都算，用 bash 自己的名字展开（`${名字,,}`）和它导出的名字表（`compgen -e`）逐个比对后 `unset`——一个变量都不为这件事起进程（桥接的机器上一次几十个 fork 正是抖动之源）。
 - 启动脚本加载 profile 后关闭 shell 跟踪，再导出凭据。git 取代码的输出先在 shell 变量里接住，脱掉令牌与授权头再追加到 `repo.log`。启动失败回传也先脱敏。
 - 一轮结束时 runner 在子环境里用取代码时的地址问远端分支头。托管 Token 走无密钥 HTTPS，用 runner 的 askpass，清空 Git 凭据助手并恢复默认提问行为。runner 退出时删除 askpass。其他来源沿用机器的认证路径。轮末查询不继承 Worker 指定的 Git 认证和传输配置，也关闭 Git 调试输出。客户端在 `state` 时回读 `source_head` 上报。
 
@@ -97,7 +96,7 @@
 - 主机替机器 clone 或保存仓库副本：那就是又搬了一次代码。
 
 ## 8. 盘点后的裁决（2026-11-12）
-实现清单（附录）找出 11 处设计没说清的地方，逐条裁决如下，正文以本节为准。
+以下为首次落地代码来源时的设计记录。v60 的复核工作区、取源凭据及产物采用规则见上文 §2 和[派发档位与独立复核](roles-and-tiers.md)。其中的历史代码路径与只读检查描述仅用于定位旧版本。
 
 1. **工作目录里 tycho 只读。** 一轮结束时的核对对工作目录来源只读（`git rev-parse HEAD` 和 `git status --porcelain`，开始、结束各一次），不改 `.gitignore`、`.git/info/exclude` 或任何文件；改写规则文件的做法只留给任务目录里 tycho 自己的 `repo/`。读的时候不带可选锁（`GIT_OPTIONAL_LOCKS=0`），主人目录的 index 不被这次读取刷新；读不出来（不是 git 仓库、git 失败）就如实说读不出来，不说“没变化”。
 2. **工作目录里的变化只作信息。** 一轮期间文件夹有变化，记一条“这一轮期间目录有变化”，随结束报告上报（`code_check.folder_change`），不据此拒收回执：那个文件夹不归 tycho，别的活和主人也在动它；只读轮次“改了代码就拒收”的保证只对仓库来源（任务目录里独占的 `repo/`）成立。
@@ -211,9 +210,9 @@
 | `node/watch.ts:195` 代码准备 | 根据只读与否调用 unpack。 | 根据 source 准备 cwd，代码准备和权限分别判定。 |
 | `node/watch.ts:225`、`:235` | 定位执行器时排除任务目录；spawn cwd 固定任务目录。 | 使用实际来源 cwd，并把它加入命令定位排除；日志、快照、证据仍放任务目录。 |
 | `node/watch.ts:327` 核对与清理 | 等进程树退出，核对独占代码，再删除专用目录。 | 只删除 tycho 创建的 clone/scratch；folder 走不写目录的核对方案，不能调用原清理。 |
-| `node/code-check.ts:149` `metaOf`、`:160` `takeBaseline` | 假设 `.git` 是目录，记录 Git 元数据、ignore 和文件。 | 支持来源目录及 worktree；基线材料仍写任务目录。folder/非 Git 目录核对边界见末节。 |
-| `node/code-check.ts:173` `restoreRules`、`:276` 调用 | 为按基线规则枚举文件，实际恢复 `.gitignore` 和 `.git/info/exclude`。 | folder 不能复用这一写目录实现；改为纯读取核对。 |
-| `node/code-check.ts:253` `dropOwn` | 删除本轮代码副本和 scratch。 | 只接受明确由 tycho 创建的临时目录，不按实际 cwd 删除。 |
+| 历史实现 `node/code-check.ts:149` `metaOf`、`:160` `takeBaseline` | 假设 `.git` 是目录，记录 Git 元数据、ignore 和文件。 | 支持来源目录及 worktree；基线材料仍写任务目录。folder/非 Git 目录核对边界见末节。 |
+| 历史实现 `node/code-check.ts:173` `restoreRules`、`:276` 调用 | 为按基线规则枚举文件，实际恢复 `.gitignore` 和 `.git/info/exclude`。 | folder 不能复用这一写目录实现；改为纯读取核对。 |
+| `node/run-workspace.ts` 的 `dropOwn` | 清理本轮独立副本与 scratch。 | 只清理本轮创建的目录，保留来源工作区。 |
 | `node/runbox.ts:166` | 用解包失败解释 not-started。 | 改为 clone/来源目录准备失败；证据语义不变。 |
 | `node/launch.ts:66` `roundDirs/launchOf` | 排除任务目录、repo、cwd 中的执行器候选。 | 传真实来源 cwd，保留不能从任务代码中启动执行器的保证。 |
 | `runner/conventions.ts:14` | 秘密禁止写入 repo、artifacts、任务目录等。 | 保留，目录例子覆盖 folder 实际 cwd。 |
@@ -227,7 +226,7 @@
 | `shared/node-protocol.ts` `NodeState`、`NodeCodeCheck` | 上报进程和只读核对，没有独立结束 HEAD。 | 补机器在 Worker 结束时采集的 HEAD 事实及失败原因，供 C 核实 folder 提交。 |
 | `service/nodes.ts` 协议检查、poll/report 解析；`service/http.ts` node 入口 | 当前按整版协议一致性接纳通信。 | 同步新消息解析和能力判断；旧客户端处理政策见末节。 |
 | `service/ledger.ts:661` `judgedCheck` | 根据 `snapshot.repo` 拒绝“有代码却报 no-code”。 | 改按 source，不能把 folder 核对不了当作无代码。 |
-| `shared/roles.ts:109` `CodeCheck` 及采用函数 | 仅 same/no-code 采用只读回执。 | 对齐新的 folder 核对语义；保留如实报告不可核实。 |
+| v59 历史结算的 `code_check` | 旧版记录核对结果与采用原因。 | v60 仅解析已存记录供回看；新轮次按回执及绑定产物结算。 |
 | `service/retention.ts:80` `dropMachineCopies` | 对到期任务的每台机器发清理任务 repo。 | repo clone 仍可清理；folder 不作为代码副本清理。 |
 | `service/ledger.ts` `retentionDue`、`noteTaskCodeDropped` | 按任务/机器记清理完成。 | 只对确实拥有 tycho 代码副本的轮次记账，不把 folder 记成已清理。 |
 | `runner/node-channel.ts:106`、`node/client.ts:635`、`node/runbox.ts:457`、`shared/node-protocol.ts` `NodeDropTaskCode` | 清理 `tasks/<task>/repo/`，有进程或未知时拒绝。 | 保留有限删除范围，服务 repo clone；禁止扩展成删除 source.path。 |
@@ -262,7 +261,7 @@
 | `service/ledger.ts:1215` `requireLandable`、`reviewGateOf`、`:1249` `settleVerdict`、`:2465` `acceptTask` | 共用 `productStale` 开关审阅和验收。 | 保留关卡，改读新代码身份；不能因不再收 bundle 而绕过审阅。 |
 | `service/ledger.ts:2511` `registerArtifacts` | 登记 files、commits、编号，拒绝已清理轮次重新登记。 | 保留非代码登记和事务；停止从新 bundle 产生 commits。 |
 | `service/ledger.ts:2607` `releaseGate` | 发布包必须属于审过的完整文件集合。 | 保留这个文件摘要保证；代码 commit 不能替代发布包字节身份。 |
-| `runner/snapshot.ts` `renderReviewBrief` | 展示 bundle/base→commit diff；没 bundle 就说没有代码；代码统一在专用 repo。 | 展示来源、核实提交和实际代码位置；repo clone 后检出提交，folder 原地针对提交审阅；审阅输入边界统一按 [职能与档位 §4](roles-and-tiers.md#4-审阅) 处理。 |
+| `runner/snapshot.ts` `renderReviewBrief` | 展示 bundle/base→commit diff；没 bundle 就说没有代码；代码统一在专用 repo。 | 展示来源、核实提交和实际代码位置；repo clone 后检出提交，folder 原地针对提交审阅；审阅输入边界统一按 [独立复核与验收](roles-and-tiers.md#独立复核与验收) 处理。 |
 | `service/dispatcher.ts` `reviewRepo` | 用主机登记 bundle 给审阅机器代码。 | 删除；B 使用 C 的绑定来源/提交准备审阅现场。 |
 | `service/releases.ts:76` `TaskRelease`、`:126` `releasesOf` | 把登记文件中特定后缀投影成 `bundles`。 | 删除新代码 bundle 操作投影；旧登记保留只读历史。packages、files、摘要校验、登记目录和清理继续存在。 |
 | `service/releases.ts` `registeredFile/registeredPackage`、`sweepReleases` | 校验登记身份和磁盘字节，清理无登记目录。 | 保留非代码用途；删调用方后再删仅为 bundle 服务的部分，不能整文件删除。 |
@@ -464,7 +463,7 @@
 | `runner/repo.ts` | B：删打包/主机检查；C：删 bundle 校验和本机合并。 | B/C 消费者先迁完，再一次删除剩余文件，不留下共用工具箱。 |
 | `shared/review.ts`、`service/review.ts` | C：新代码身份和 current-product；A：账本写入；D：展示消费。 | C 定契约，A 接事务，D 后接页面。 |
 | `shared/node-protocol.ts`、`service/nodes.ts`、`node/client.ts` | B：协议/source；C：结束 HEAD 证据。 | C 先交证据形状，B 一次升版并整合。 |
-| `node/watch.ts`、`node/code-check.ts` | B：代码准备/cwd/清理；C：审阅提交和只读核对要求。 | 先补决 folder 保证，再由 B 统一实现。 |
+| `node/watch.ts`、`node/run-workspace.ts` | 准备复核代码副本，选择工作目录并清理本轮材料。 | v60 按复核绑定选择提交，用独立副本隔离仓库。 |
 | `service/accept.ts`、`service/releases.ts` | C：删 bundle 专用部分，保留文件登记；B：传输链变化；D：响应消费。 | C 持有，不让 B 随删传输一并删文件登记。 |
 | `service/retention.ts`、`tests/retention.test.ts` | B：repo clone/folder 清理；C：非代码与历史 bundle 保留。 | 先定历史政策和副本归属，再统一改 fixture/清理。 |
 | `tests/helpers.ts` | A：来源任务 fixture；B：删 bundle getter；C：新 review helper/删 MERGE。 | 一人一次整合公共 helper，各块尽量新增独立测试文件。 |
@@ -479,13 +478,13 @@
 
 ### 1．原地 folder 的“不写目录”与现有只读核对直接冲突
 
-`node/code-check.ts:173` 的 `restoreRules` 会删除、重写 `.gitignore` 和 `.git/info/exclude`；`node/watch.ts:333` 在结束时调用核对。它目前依赖可丢弃的独占副本。
+历史实现（v60 之前）：`node/code-check.ts:173` 的 `restoreRules` 会删除、重写 `.gitignore` 和 `.git/info/exclude`；`node/watch.ts:333` 在结束时调用核对。它当时依赖可丢弃的独占副本。
 
 把 folder 路径传进去会实际修改主人目录。必须先改成不写目录的核对，不能只换 cwd。
 
 ### 2．共享 folder 上的前后差异无法归因给审阅者
 
-`node/watch.ts:203` 当前为只读轮次准备独占代码；`node/code-check.ts:264` 将起止差异作为该轮代码变化；`shared/roles.ts` 的采用规则据此拒绝回执。`tests/node-watch-readonly.test.ts:87` 明确保护这一保证。
+历史实现（v60 之前）：`node/watch.ts:203` 当时为只读轮次准备独占代码；`node/code-check.ts:264` 将起止差异作为该轮代码变化；`shared/roles.ts` 的采用规则据此拒绝回执。`tests/node-watch-readonly.test.ts:87` 明确保护这一保证。
 
 新设计同时要求原地目录、允许并发、tycho 不加锁。主人或其他任务的修改也会造成差异。建议明确：核对只能报告目录变化，不能据此声称审阅者写了代码；是否拒收该轮仍须统一决定，不能悄悄取消核对。
 
@@ -539,6 +538,6 @@
 
 ### 11．现有 worktree 和来源契约骨架尚不能直接兑现设计
 
-`node/code-check.ts:149`、`:166` 写死 `.git` 为目录；设计允许执行器自行建 worktree，实际 `.git` 可以是文件，核对还涉及共享 Git 元数据。
+历史实现（v60 之前）：`node/code-check.ts:149`、`:166` 写死 `.git` 为目录；设计允许执行器自行建 worktree，实际 `.git` 可以是文件，核对还涉及共享 Git 元数据。
 
 此外，`shared/sources.ts:52` 的注释说来源快照“不用于执行”，`:73` 又说来源被修改后“按钉住内容继续”；两处指向不同执行依据。必须先统一哪个对象决定下一轮来源，再接派发，避免各块实现出不同答案。

@@ -338,7 +338,6 @@ export function validateMachineIds(input: unknown, knownMachines: readonly strin
 export function validateSkillBinding(
   input: unknown,
   knownProjects: readonly string[],
-  knownRoles: readonly string[],
   knownMachines: readonly string[] = [],
 ): SkillRegistryBinding {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
@@ -374,18 +373,12 @@ export function validateSkillBinding(
     throw new InputError('project_ids 必须为 null（全局）或项目编号数组');
   }
 
-  const roleSet = new Set(knownRoles);
-  if (!Array.isArray(obj.roles) || obj.roles.some((role) => typeof role !== 'string' || role === '')) {
-    throw new InputError('roles 必须是职能编号数组（空数组表示不限职能）');
+  if (obj.roles !== undefined && (!Array.isArray(obj.roles) || obj.roles.length)) {
+    throw new InputError('技能仅按项目与机器限定范围');
   }
-  const roles = [...new Set(obj.roles as string[])].sort(compareCodePoint);
-  for (const role of roles) {
-    if (!roleSet.has(role)) throw new InputError(`职能不存在：${role}`);
-  }
-
   const machineIds = obj.machine_ids === undefined ? null : validateMachineIds(obj.machine_ids, knownMachines);
 
-  return { enabled: obj.enabled, loading, project_ids: projectIds, roles, machine_ids: machineIds };
+  return { enabled: obj.enabled, loading, project_ids: projectIds, roles: [], machine_ids: machineIds };
 }
 
 // ---- Safe read-only directory scanner ----
@@ -502,16 +495,14 @@ export function applicableDirectorySkills(
   skillsDir: string,
   registry: SkillRegistryMap,
   projectId: string | null,
-  roleId: string | null,
   machineId: string | null = null,
 ): Entry[] {
   const { skills } = scanSkillDirectory(skillsDir, registry);
   const matched = skills.filter((skill) => {
     if (skill.managed_ledger_id !== null) return false;
-    const { enabled, project_ids: projects, roles, machine_ids: machines } = skill.binding;
+    const { enabled, project_ids: projects, machine_ids: machines } = skill.binding;
     if (!enabled) return false;
     if (projects !== null && (projectId === null || !projects.includes(projectId))) return false;
-    if (roles.length > 0 && (roleId === null || !roles.includes(roleId))) return false;
     if (machines !== null) {
       if (machines.length === 0) return false;
       if (machineId !== null && !machines.includes(machineId)) return false;
@@ -520,7 +511,7 @@ export function applicableDirectorySkills(
   });
 
   const rank = ({ binding }: DirectorySkill): number =>
-    (binding.project_ids === null ? 0 : 2) + (binding.roles.length === 0 ? 0 : 1);
+    binding.project_ids === null ? 0 : 1;
 
   matched.sort((a, b) => rank(a) - rank(b) || compareCodePoint(a.slug, b.slug));
 
@@ -533,7 +524,7 @@ export function applicableDirectorySkills(
     body: skill.body,
     project_ids: skill.binding.project_ids === null ? null : [...skill.binding.project_ids],
     loading: skill.binding.loading,
-    roles: [...skill.binding.roles],
+    roles: [],
     proposal_id: '',
     published_by: 'directory',
     published_at: '',
@@ -736,7 +727,6 @@ export function syncManagedSkills(
 export function buildEffectiveContext(input: {
   entries: readonly Entry[];
   project: { id: string; name: string } | null;
-  role: { id: string; name: string } | null;
   machine?: { id: string; host: string } | null;
   registry?: SkillRegistryMap;
   entryMachines?: EntryMachinesMap;
@@ -789,8 +779,6 @@ export function buildEffectiveContext(input: {
   return {
     project_id: input.project?.id ?? null,
     project_name: input.project?.name ?? null,
-    role_id: input.role?.id ?? null,
-    role_name: input.role?.name ?? null,
     machine_id: input.machine?.id ?? null,
     machine_host: input.machine?.host ?? null,
     resident,

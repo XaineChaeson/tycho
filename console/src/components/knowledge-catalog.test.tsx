@@ -6,7 +6,6 @@ import { open, type Handler } from '@/test/harness';
 
 const AT = '2026-11-09T01:00:00Z';
 const PROJECTS = [{ id: 'p1', name: '发布平台' }, { id: 'p2', name: '数据平台' }];
-const ROLES = [{ id: 'implement', name: '实现' }, { id: 'analyse', name: '分析' }];
 const MACHINES = [{ id: 'work-pc', host: 'work.local' }, { id: 'home-linux', host: 'home.local' }];
 const ENTRY: KnowledgeEntry = {
   id: 'k1', revision: 1, kind: 'knowledge', title: '发布准则', when_to_use: 'release: 准备发版',
@@ -37,7 +36,7 @@ function service(answer: Handler = () => undefined): Handler {
         skills_dir: '/data/skills',
         entry_machines: entryMachines,
         machines: MACHINES,
-        projects: PROJECTS, roles: ROLES, proposals: [], awaiting: [], to_review: [],
+        projects: PROJECTS, proposals: [], awaiting: [], to_review: [],
         clients: [], executors: [], legacy: [], skill_folder: '/data/skills',
       } satisfies KnowledgePage;
     }
@@ -83,13 +82,6 @@ test('the unified catalog searches both sources and filters by loading, scope an
   expect(directoryRow()).not.toBeInTheDocument();
   await user.selectOptions(scope, '');
 
-  const role = catalog.getByRole('combobox', { name: '职能筛选' });
-  await user.selectOptions(role, 'analyse');
-  expect(ledgerRow()).toBeVisible();
-  expect(directoryRow()).not.toBeInTheDocument();
-  await user.selectOptions(role, 'implement');
-  expect(ledgerRow()).not.toBeInTheDocument();
-
   const summary = catalog.getByText('技能目录里略过 1 项非标准内容');
   const details = summary.closest('details')!;
   expect(details).not.toHaveAttribute('open');
@@ -117,13 +109,12 @@ test('the directory preview renders Markdown and saves the exact dispatch bindin
   await user.click(within(sheet.getByRole('radiogroup', { name: '作用域' })).getByRole('radio', { name: '指定项目' }));
   expect(save).toBeDisabled();
   await user.click(sheet.getByRole('checkbox', { name: '发布平台' }));
-  await user.click(sheet.getByRole('checkbox', { name: '分析' }));
   await user.click(save);
 
   expect(await sheet.findByText('已保存派发注入配置。')).toBeVisible();
   expect(calls).toEqual([{
     method: 'PUT', path: '/api/knowledge/registry/alpha-skill',
-    body: { enabled: false, loading: 'resident', project_ids: ['p1'], roles: ['analyse'], machine_ids: null },
+    body: { enabled: false, loading: 'resident', project_ids: ['p1'], roles: [], machine_ids: null },
   }]);
   await waitFor(() => expect(save).toBeDisabled());
 });
@@ -134,12 +125,10 @@ test('the effective view fetches each selected context and displays both byte bu
     if (method !== 'GET' || !path.startsWith('/api/knowledge/effective?')) return undefined;
     const params = new URLSearchParams(path.split('?')[1]);
     const projectId = params.get('project_id');
-    const roleId = params.get('role_id');
     const machineId = params.get('machine_id');
-    const matched = projectId === 'p2' && roleId === 'analyse';
+    const matched = projectId === 'p2';
     return {
       project_id: projectId, project_name: PROJECTS.find(({ id }) => id === projectId)?.name ?? null,
-      role_id: roleId, role_name: ROLES.find(({ id }) => id === roleId)?.name ?? null,
       machine_id: machineId, machine_host: MACHINES.find(({ id }) => id === machineId)?.host ?? null,
       resident: matched ? [{
         id: ENTRY.id, title: ENTRY.title, when_to_use: ENTRY.when_to_use, loading: 'resident',
@@ -161,9 +150,8 @@ test('the effective view fetches each selected context and displays both byte bu
   expect(reads).toContain('/api/knowledge/effective?project_id=p1');
   await user.selectOptions(panel.getByRole('combobox', { name: '项目' }), 'p2');
   await waitFor(() => expect(reads).toContain('/api/knowledge/effective?project_id=p2'));
-  await user.selectOptions(panel.getByRole('combobox', { name: '职能' }), 'analyse');
   expect(await panel.findByRole('alert')).toHaveTextContent(warning);
-  expect(reads).toContain('/api/knowledge/effective?project_id=p2&role_id=analyse');
+  expect(reads).toContain('/api/knowledge/effective?project_id=p2');
 
   const resident = within(panel.getByRole('region', { name: /常驻全文/ }));
   const demand = within(panel.getByRole('region', { name: /按需目录/ }));
@@ -176,7 +164,7 @@ test('the effective view fetches each selected context and displays both byte bu
   expect(panel.getByText('3.0 / 2 KiB')).toBeVisible();
 
   await user.selectOptions(panel.getByRole('combobox', { name: '目标机器' }), 'work-pc');
-  await waitFor(() => expect(reads).toContain('/api/knowledge/effective?project_id=p2&role_id=analyse&machine_id=work-pc'));
+  await waitFor(() => expect(reads).toContain('/api/knowledge/effective?project_id=p2&machine_id=work-pc'));
 });
 
 test('both directory skills and ledger entries can edit their machine distribution scope from the catalog', async () => {

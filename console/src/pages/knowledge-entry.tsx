@@ -43,7 +43,7 @@ function RevisionContents({ revision, library }: { revision: KnowledgeEntryPage[
     <>
       <p className="font-semibold wrap-anywhere">{revision.title}</p>
       {revision.when_to_use ? <p className="mt-1 wrap-anywhere"><span className={LABEL}>{t('know.entry.whenToUsePrefix')}</span>{revision.when_to_use}</p> : null}
-      <p className="mt-1 wrap-anywhere"><span className={LABEL}>{t('know.entry.scopePrefix')}</span>{scopeOf(library, revision.project_ids, revision.roles)}</p>
+      <p className="mt-1 wrap-anywhere"><span className={LABEL}>{t('know.entry.scopePrefix')}</span>{scopeOf(library, revision.project_ids)}</p>
       <p className="mt-1"><span className={LABEL}>{t('know.entry.loadingPrefix')}</span>{loadingText(revision.kind, revision.loading)}</p>
       <Markdown text={revision.body} className="my-2" />
       <p className="text-xs text-muted-foreground wrap-anywhere">
@@ -123,7 +123,7 @@ export function EntryPage({ id }: { id: string }) {
                 <Badge tone={active ? 'plain' : 'ended'}>{ENTRY_STATE_LABELS[entry.state]}</Badge>
                 <Badge tone={entry.reviewed_at === null ? 'waiting' : 'plain'}>{reviewText(entry.reviewed_at)}</Badge>
                 <Mono className="text-muted-foreground">{citation(entry.id, entry.revision)}</Mono>
-                <span className="text-sm text-muted-foreground wrap-anywhere">{scopeOf(library, entry.project_ids, entry.roles)}</span>
+                <span className="text-sm text-muted-foreground wrap-anywhere">{scopeOf(library, entry.project_ids)}</span>
               </div>
             </header>
             {active ? null : <Retired entry={entry} library={library} />}

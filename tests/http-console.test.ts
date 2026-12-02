@@ -25,12 +25,12 @@ test('GET /api/tasks?top=1 lists top-level Tasks with creation time, run_spans, 
   const { f, get } = await consoleApp(t);
   const { task, run } = f.runningRun();
   f.ledger.settleRun(run.id, 0, { status: 'done', summary: '首轮完成' });
-  const child = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, parentId: task.id, title: '子任务', goal: '目标' }, USER);
+  const child = f.ledger.createTask({ projectId: f.projectId, parentId: task.id, title: '子任务', goal: '目标' }, USER);
   const body = await json(await get('/api/tasks?top=1'));
   assert.deepEqual(body.tasks.map(({ id }: { id: string }) => id), [task.id]);
   assert.deepEqual(
     Object.keys(body.tasks[0]).sort(),
-    ['accept_blocked', 'acceptance_handoff', 'active_review', 'assignment', 'attention_owner', 'closed_at', 'created_at', 'display_bucket', 'id', 'lead_id', 'lead_name', 'login_id', 'login_name', 'project_id', 'reason', 'resumable', 'review_gate', 'role_id', 'run_spans', 'source', 'source_label', 'source_state', 'state', 'summary', 'thread_archived_at', 'thread_lifecycle', 'thread_pinned', 'tier', 'tier_override', 'tier_source', 'title', 'updated_at', 'wake_at'],
+    ['accept_blocked', 'acceptance_handoff', 'active_review', 'assignment', 'attention_owner', 'closed_at', 'created_at', 'display_bucket', 'id', 'lead_id', 'lead_name', 'login_id', 'login_name', 'project_id', 'reason', 'resumable', 'review_gate', 'run_spans', 'source', 'source_label', 'source_state', 'state', 'summary', 'thread_archived_at', 'thread_lifecycle', 'thread_pinned', 'tier', 'title', 'updated_at', 'wake_at'],
   );
   assert.equal(body.tasks[0].created_at, task.created_at);
   assert.equal(body.tasks[0].run_spans.length, 1);
@@ -75,7 +75,7 @@ test('GET /api/messages/<id>/changes gives the records and the Tasks created in 
   const { f, get } = await consoleApp(t);
   const { id } = f.ledger.receiveMessage({ channel: 'console', externalId: 'm', actor: 'console', text: '建任务' });
   const created = f.ledger.createTask(
-    { roleId: 'implement', projectId: f.projectId, title: '探针', goal: '目标' },
+    { projectId: f.projectId, title: '探针', goal: '目标' },
     { actor: 'router', messageId: id },
   );
   const body = await json(await get(`/api/messages/${id}/changes`));
@@ -322,7 +322,7 @@ test('POST /api/tasks/:id/hold, POST /api/knowledge/proposals/review-all, overvi
 
   // 3. overview parked_waiting + counts.knowledge_awaiting + counts.pending_joins + outbox.failures[].task_title
   const parked = f.queuedTask();
-  f.force(`UPDATE task SET state = 'waiting_person', reason = '这个任务还没有职能，选一个职能再继续', role_id = NULL WHERE id = ?`, parked.id);
+  f.force(`UPDATE task SET state = 'waiting_person', reason = '等待主人确认项目范围' WHERE id = ?`, parked.id);
   const { id: awaitingProp } = f.ledger.propose(
     {
       kind: 'knowledge',
@@ -348,7 +348,10 @@ test('POST /api/tasks/:id/hold, POST /api/knowledge/proposals/review-all, overvi
   assert.equal(enrichedFailure?.task_title, q.title);
 
   // 4. taskPage review.gate, landable, automation + summary & projectView.waiting
-  const { task: implTask, run: implRun } = f.runningRun();
+  const implTask = f.newTask({ independentReview: true });
+  f.ledger.queueTask(implTask.id, USER);
+  const implRun = f.ledger.createRun(implTask.id, f.login, USER);
+  f.ledger.markRunRunning(implRun.id);
   f.ledger.settleRun(implRun.id, 0, { status: 'done', summary: '改好', artifacts: [{ kind: 'commit', ref: 'abc123' }, { kind: 'report', ref: 'r.md' }] });
   const pageBefore = await json(await get(`/api/tasks/${implTask.id}`));
   assert.equal(pageBefore.task.review_gate.kind, 'no_review');
@@ -364,7 +367,6 @@ test('POST /api/tasks/:id/hold, POST /api/knowledge/proposals/review-all, overvi
   // Start an active review on implTask -> summary counts it as running (not delivered), projectView counts owner-actionable ready in waiting
   const regId = f.ledger.registerArtifacts(implRun.id, []);
   const rev = f.ledger.createTask({
-    roleId: 'review',
     projectId: f.projectId,
     title: '审阅',
     goal: '审',
@@ -380,9 +382,9 @@ test('POST /api/tasks/:id/hold, POST /api/knowledge/proposals/review-all, overvi
 
   // Verify a genuinely owner-actionable ready work counts in projectView().waiting (disable auto-accept grant)
   f.force(`UPDATE project SET grants_json = '[]' WHERE id = ?`, f.projectId);
-  const verifyTask = f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, title: '直接可验', goal: '验', acceptance: '交报告' }, USER);
+  const verifyTask = f.ledger.createTask({ projectId: f.projectId, title: '直接可验', goal: '验', acceptance: '交报告' }, USER);
   f.ledger.queueTask(verifyTask.id, USER);
-  const verifyRun = f.ledger.createRun(verifyTask.id, { ...f.login, snapshot: { ...f.login.snapshot, tier: 'operate' } }, USER);
+  const verifyRun = f.ledger.createRun(verifyTask.id, { ...f.login, snapshot: f.login.snapshot }, USER);
   f.ledger.markRunRunning(verifyRun.id);
   f.ledger.settleRun(verifyRun.id, 0, { status: 'done', summary: '完成', artifacts: [{ kind: 'report', ref: 'r.md' }] });
   const projectsBody = await json(await get('/api/projects'));

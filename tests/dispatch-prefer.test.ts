@@ -1,5 +1,5 @@
 // Guards dispatch against the preference layers being flattened into one another
-// (docs/design/roles-and-tiers.md §11): the tier's global order ignored in favour of a
+// (docs/design/roles-and-tiers.md): the tier's global order ignored in favour of a
 // project's list order; the Router's preference not tried first, or still waited on after
 // all of it is used up instead of falling back to the order; a preference naming a login
 // without the tier taken as a reason to wait; a pinned Task moved by a preference; the
@@ -16,9 +16,9 @@ import type { Account, LoginStore } from '../runner/snapshot.ts';
 import { createDispatcher } from '../service/dispatcher.ts';
 import { DISPATCH_TUNED, claudeTier, codexTier, DONE, dshTier, fixture, readOnlyEverywhere, tuned, USER } from './helpers.ts';
 
-const A: Account = { id: 'a', name: 'a', executor: 'claude', tiers: { execute: claudeTier('/a.json'), decide: claudeTier('/ad.json') } };
-const B: Account = { id: 'b', name: 'b', executor: 'codex', tiers: { execute: codexTier('execute'), decide: codexTier('decide') } };
-const C: Account = { id: 'c', name: 'c', executor: 'codex', tiers: { decide: codexTier('decide') } };
+const A: Account = { id: 'a', name: 'a', executor: 'claude', tiers: { standard: claudeTier('/a.json'), light: claudeTier('/ad.json') } };
+const B: Account = { id: 'b', name: 'b', executor: 'codex', tiers: { standard: codexTier('standard'), light: codexTier('light') } };
+const C: Account = { id: 'c', name: 'c', executor: 'codex', tiers: { light: codexTier('light') } };
 
 function setup(t: TestContext) {
   const f = fixture(t);
@@ -53,9 +53,9 @@ function setup(t: TestContext) {
   t.after(() => dispatcher.stop());
   const order = (tier: string, ids: string[]): unknown =>
     f.ledger.writeTunable(`dispatch.order.${tier}`, { from: null, to: ids, override: true }, USER);
-  const make = (fields: { loginId?: string; tierOverride?: { tier: string; reason?: string }; prefer?: { loginIds: string[]; reason: string } } = {}) => {
+  const make = (fields: { loginId?: string; tier?: 'light' | 'standard'; tierReason?: string; prefer?: { loginIds: string[]; reason: string } } = {}) => {
     const task = f.ledger.createTask({
-      projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', roleId: 'implement', ...fields,
+      projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', ...fields,
     }, USER);
     f.ledger.queueTask(task.id, USER);
     return f.task(task.id);
@@ -66,10 +66,9 @@ function setup(t: TestContext) {
 // A reviewer that is not the author: codex, which a claude round's product may go to.
 const REJECT = { status: 'done', summary: '不行', verdict: { result: 'reject', summary: '漏了', violations: [{ requirement: 'r', evidence: 'e', scope: 's' }] } };
 // A read-only round's machine found the code as it was before the round.
-const SAME = { codeCheck: { result: 'same' } } as const;
 // The author's executor is neither of the reviewers': a product written by dsh can be
 // reviewed by claude and by codex, which is what a second review needs.
-const DSH: Account = { id: 'd', name: 'd', executor: 'dsh', tiers: { execute: dshTier('execute'), decide: dshTier('decide') } };
+const DSH: Account = { id: 'd', name: 'd', executor: 'dsh', tiers: { standard: dshTier('standard'), light: dshTier('light') } };
 
 // A reviewed Task whose round was written by dsh, ready to bind reviews to.
 async function reviewedByDsh(s: ReturnType<typeof setup>): Promise<{ task: string; run: string; registration: string }> {
@@ -85,8 +84,7 @@ async function reviewedByDsh(s: ReturnType<typeof setup>): Promise<{ task: strin
 // A review of that product, bound as the host does it and waiting in the queue.
 function queueReview(s: ReturnType<typeof setup>, reviewed: { task: string; run: string; registration: string }): string {
   const review = s.f.ledger.createTask({
-    projectId: s.f.projectId, title: '审', goal: '审', acceptance: '结论', roleId: 'review',
-    reviewOf: { taskId: reviewed.task, runId: reviewed.run, revision: s.f.task(reviewed.task).revision, registration: reviewed.registration },
+    projectId: s.f.projectId, title: '审', goal: '审', acceptance: '结论', reviewOf: { taskId: reviewed.task, runId: reviewed.run, revision: s.f.task(reviewed.task).revision, registration: reviewed.registration },
   }, USER);
   s.f.ledger.queueTask(review.id, USER);
   return review.id;
@@ -98,7 +96,7 @@ const preferred = (f: ReturnType<typeof setup>['f'], id: string): string[] =>
 test('the tier order decides, not the project list order', async (t) => {
   const { f, dispatcher, order, make } = setup(t);
   f.ledger.setProjectLogins(f.projectId, [A.id, B.id], USER);
-  order('execute', [B.id, A.id]);
+  order('standard', [B.id, A.id]);
   const task = make();
   await dispatcher.tick();
   const [run] = f.ledger.listRuns(task.id);
@@ -109,7 +107,7 @@ test('the tier order decides, not the project list order', async (t) => {
 test('legacy Router preference does not override strict owner order', async (t) => {
   const { f, dispatcher, order, make } = setup(t);
   f.ledger.setProjectLogins(f.projectId, [A.id, B.id], USER);
-  order('execute', [B.id, A.id]);
+  order('standard', [B.id, A.id]);
   const task = make({ prefer: { loginIds: [A.id], reason: '这类活更适合它' } });
   await dispatcher.tick();
   const [run] = f.ledger.listRuns(task.id);
@@ -120,7 +118,7 @@ test('legacy Router preference does not override strict owner order', async (t) 
 test('a preference whose login is used up falls back to the order instead of waiting', async (t) => {
   const { f, dispatcher, order, make } = setup(t);
   f.ledger.putAccount({ ...A, maxRuns: 0 }, USER, 'ref-a');
-  order('execute', [A.id, B.id]);
+  order('standard', [A.id, B.id]);
   const task = make({ prefer: { loginIds: [A.id], reason: '先找它' } });
   await dispatcher.tick();
   const [run] = f.ledger.listRuns(task.id);
@@ -131,8 +129,8 @@ test('a preference whose login is used up falls back to the order instead of wai
 test('a preference naming a login without the tier is ignored, not waited on', async (t) => {
   const { f, dispatcher, order, make } = setup(t);
   f.ledger.setProjectLogins(f.projectId, [A.id, B.id, C.id], USER);
-  order('execute', [C.id, B.id, A.id]);
-  const task = make({ tierOverride: { tier: 'execute' }, prefer: { loginIds: [C.id], reason: '它只填了决策档' } });
+  order('standard', [C.id, B.id, A.id]);
+  const task = make({ tier: 'standard', prefer: { loginIds: [C.id], reason: '它只填了决策档' } });
   await dispatcher.tick();
   const [run] = f.ledger.listRuns(task.id);
   assert.equal(run!.login_id, B.id);
@@ -142,7 +140,7 @@ test('a preference naming a login without the tier is ignored, not waited on', a
 test('a pinned Task goes to its login whatever the preference says', async (t) => {
   const { f, dispatcher, order, make } = setup(t);
   f.ledger.setProjectLogins(f.projectId, [A.id, B.id], USER);
-  order('execute', [B.id, A.id]);
+  order('standard', [B.id, A.id]);
   const task = make({ loginId: A.id, prefer: { loginIds: [B.id], reason: '偏好不该动钉住的任务' } });
   await dispatcher.tick();
   const [run] = f.ledger.listRuns(task.id);
@@ -200,7 +198,7 @@ test('a spread group at its ceiling falls back to the order instead of waiting',
 test('legacy preference metadata survives rework_task while placement keeps owner order', async (t) => {
   const { f, dispatcher, order, make } = setup(t);
   f.ledger.setProjectLogins(f.projectId, [A.id, B.id], USER);
-  order('execute', [B.id, A.id]);
+  order('standard', [B.id, A.id]);
   const task = make({ prefer: { loginIds: [A.id], reason: '先找它' } });
   await dispatcher.tick();
   const run = f.ledger.listRuns(task.id)[0]!;
@@ -222,8 +220,8 @@ test('legacy preference metadata survives review rejection while placement follo
   const s = setup(t);
   const { f, dispatcher, order, make } = s;
   f.ledger.setProjectLogins(f.projectId, [A.id, B.id], USER);
-  order('execute', [B.id, A.id]);
-  order('decide', [B.id, A.id]);
+  order('standard', [B.id, A.id]);
+  order('light', [B.id, A.id]);
   const task = make({ prefer: { loginIds: [A.id], reason: '先找它' } });
   await dispatcher.tick();
   const authorRun = f.ledger.listRuns(task.id)[0]!;
@@ -238,13 +236,13 @@ test('legacy preference metadata survives review rejection while placement follo
   const reviewRun = f.ledger.listRuns(review)[0]!;
   assert.equal(reviewRun.login_id, A.id);
   f.ledger.markRunRunning(reviewRun.id);
-  f.ledger.settleRun(reviewRun.id, 0, REJECT as never, SAME);
+  f.ledger.settleRun(reviewRun.id, 0, REJECT as never);
   const rejected = f.task(task.id);
   assert.equal(rejected.state, 'ready');
   assert.equal(rejected.tier, 'standard');
   assert.deepEqual(preferred(f, task.id), [A.id], '审阅打回保留历史偏好字段');
   // Reworking and moving the Task to the decide tier follows owner order.
-  f.ledger.updateTask(task.id, { tierOverride: { tier: 'decide', reason: '升档返工' } }, USER);
+  f.ledger.updateTask(task.id, { tier: 'light', tierReason: '升档返工' }, USER);
   f.ledger.reworkTask(task.id, '按审阅意见修改', rejected.revision, USER);
   await dispatcher.tick();
   const next = f.ledger.listRuns(task.id).at(-1)!;
@@ -255,14 +253,14 @@ test('legacy preference metadata survives review rejection while placement follo
 test('the spread group knows which executors already reviewed this product', (t) => {
   const { f } = setup(t);
   const binding = JSON.stringify({ task_id: 'base', run_id: 'base-run', revision: 1, commits: [], files: [], writers: ['dsh'] });
-  const prior = f.ledger.createTask({ projectId: f.projectId, title: '先审的', goal: '审', acceptance: '结论', roleId: 'implement' }, USER);
+  const prior = f.ledger.createTask({ projectId: f.projectId, title: '先审的', goal: '审', acceptance: '结论' }, USER);
   f.force('UPDATE task SET review_of_json = ? WHERE id = ?', binding, prior.id);
   f.force(
     `INSERT INTO run (id, created_at, task_id, task_revision, host, state, marker, snapshot_json)
      VALUES ('prior', ?, ?, 1, 'h1', 'ended', 'm', ?)`,
     new Date().toISOString(), prior.id, JSON.stringify({ executor: 'claude' }),
   );
-  const current = f.ledger.createTask({ projectId: f.projectId, title: '再审的', goal: '审', acceptance: '结论', roleId: 'implement' }, USER);
+  const current = f.ledger.createTask({ projectId: f.projectId, title: '再审的', goal: '审', acceptance: '结论' }, USER);
   f.force('UPDATE task SET review_of_json = ? WHERE id = ?', binding, current.id);
   assert.deepEqual(f.ledger.spreadExecutorsOf(f.ledger.getTask(current.id)), ['claude']);
   assert.deepEqual(f.ledger.spreadExecutorsOf(f.ledger.getTask(prior.id)), [], '自己的轮次不算“别人审过”');

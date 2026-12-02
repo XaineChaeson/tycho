@@ -20,7 +20,7 @@ const TOKEN = 'private-account-token-78a';
 const AT = '2026-11-01T00:00:00.000Z';
 class Crash extends Error {}
 const FIRST = 'first-private-token';
-const settings = { executor: 'claude', tiers: { execute: { kind: 'content', text: '{"model":"m"}' } } };
+const settings = { executor: 'claude', tiers: { standard: { kind: 'content', text: '{"model":"m"}' } } };
 // What an account is made with: its token.
 const input = { ...settings, credential: FIRST };
 const setup = (t: Parameters<typeof fixture>[0]) => {
@@ -63,7 +63,7 @@ test('an executor whose login tycho cannot keep, and whitespace or oversized tok
   const ref = refOf(f, oneId);
   const dir = join(f.dir, 'secrets', 'accounts');
   const files = readdirSync(dir);
-  assert.throws(() => accounts.put({ ...({ ...input, executor: 'codex', tiers: { execute: { kind: 'content', text: 'model=m' } } }), name: 'codex' }, USER), /只能是机器自己的登录/);
+  assert.throws(() => accounts.put({ ...({ ...input, executor: 'codex', tiers: { standard: { kind: 'content', text: 'model=m' } } }), name: 'codex' }, USER), /只能是机器自己的登录/);
   assert.equal(f.ledger.getAccount('codex'), undefined);
   for (const value of ['', ' token', 'token ', 'a\nb', 'a\rb', 'a\0b', 'x'.repeat(501)]) {
     assert.throws(() => accounts.setCredential(oneId, value, USER));

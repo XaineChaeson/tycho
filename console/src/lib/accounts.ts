@@ -3,7 +3,7 @@ import { shapeOf, type TierFieldName, type TierFormSpec, type TierShape } from '
 import type { ProviderDraft } from '@shared/provider-form.ts';
 import { modelText, tierText } from '@shared/labels.ts';
 import { formatTime } from '@shared/time.ts';
-import { TIER_IDS, isLegacyTierId, isTierId } from '@shared/tiers.ts';
+import { TIER_IDS, isTierId } from '@shared/tiers.ts';
 import type { AccountModels, MachineCheck, Account, Tier } from './types.ts';
 
 const MINUTE_MS = 60_000;
@@ -58,11 +58,11 @@ export const blankTier = (row: TierRow): boolean => row.value.trim() === '';
 // the account does not hold is a blank row — and then any name the ledger still keeps from
 // an older layout, marked as such by its not being one of the tiers.
 export const tierRowsOf = (tiers: Record<string, Tier> | undefined): TierRow[] => {
-  const displayed = { light: tiers?.light ?? tiers?.operate, standard: tiers?.standard ?? tiers?.execute ?? tiers?.decide };
-  return [
-    ...TIER_IDS.map((id) => displayed[id] === undefined ? { name: id, value: "", held: false } : rowOf(id, displayed[id]!)),
-    ...Object.entries(tiers ?? {}).filter(([name]) => !isTierId(name) && !isLegacyTierId(name)).map(([name, tier]) => rowOf(name, tier)),
-  ];
+  const rows = TIER_IDS.map((id) => {
+    const tier = tiers?.[id];
+    return tier ? rowOf(id, tier) : { name: id, value: '', held: false };
+  });
+  return [...rows, ...Object.entries(tiers ?? {}).filter(([id]) => !isTierId(id)).map(([id, tier]) => rowOf(id, tier))];
 };
 
 export const formOf = (account: Partial<Omit<Account, 'credential' | 'id'>> & { executor: string }): AccountForm => ({
@@ -186,12 +186,8 @@ export function loginSettingsBody(form: AccountForm, permissionModes: readonly s
   };
 }
 
-export function loginTierPatch(body: ReturnType<typeof loginSettingsBody>, login: Pick<Account, 'tiers' | 'config_version' | 'tier_origins'>) {
-  if (!login.tier_origins) return body;
-  const tiers = Object.fromEntries(Object.entries(body.tiers).filter(([tier, value]) =>
-    login.tiers[tier]?.kind !== value.kind || login.tiers[tier]?.text !== value.text));
-  const reset = TIER_IDS.filter(id => login.tier_origins?.[id] === id && !Object.hasOwn(body.tiers, id));
-  return { ...body, tiers, ...(reset.length ? { reset_tiers: reset } : {}), config_version: login.config_version };
+export function loginTierPatch(body: ReturnType<typeof loginSettingsBody>, login: Pick<Account, 'config_version'>) {
+  return { ...body, config_version: login.config_version };
 }
 
 // An account's: the executor besides, the token when one was typed — a

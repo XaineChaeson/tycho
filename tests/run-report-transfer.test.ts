@@ -24,12 +24,10 @@ test('project handoff carries the sole formal report with stable identity; froze
   holdMachine(source,MACHINE);
   const login={id:'account',name:'account',executor:'claude',tiers:LOGIN.login.tiers};
   source.putAccount(login,USER,'test-reference');
-  source.putRole({...source.getRole('analyse')!,default_tier:'execute'},USER);
-  target.putRole({...target.getRole('analyse')!,default_tier:'execute'},USER);
   const make=(body?:string)=>{
-    const task=source.createTask({projectId:project,title:'报告',goal:'分析',acceptance:'报告齐全',roleId:'analyse'},USER);source.queueTask(task.id,USER);
+    const task=source.createTask({projectId:project,title:'报告',goal:'分析',acceptance:'报告齐全'},USER);source.queueTask(task.id,USER);
     const run=source.createRun(task.id,{...LOGIN,snapshot:{...LOGIN.snapshot,access:{permission:'read',layer:'tools',args:[]}},login,machine:source.getMachine(MACHINE.id)!},USER);source.markRunRunning(run.id);
-    source.settleRun(run.id,0,receipt,{...(body?{finalReply:body}:{}),codeCheck:{result:'same'}});return run;
+    source.settleRun(run.id,0,receipt,{...(body?{finalReply:body}:{})});return run;
   };
   const saved=make('可移交的唯一正式正文'),legacy=make();
   const report=source.runReport(saved.id)!;

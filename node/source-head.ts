@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import type { NodeSourceHead } from '../shared/node-protocol.ts';
 import type { SnapshotSource } from '../shared/sources.ts';
 import type { RunBox } from './runbox.ts';
-import { readOnlyRound } from './code-check.ts';
+import { reviewRound } from './run-workspace.ts';
 import { fetchTransportOf, githubCredentialArgs, gitSaidSecrets, redactedGitSaid, tightenedGitEnv, type FetchTransport } from './source.ts';
 
 // A remote that does not answer in this long is not waited on: the round is over, and the host
@@ -157,7 +157,7 @@ export function codeDirOf(box: RunBox, source: SnapshotSource): string | null {
   const there = (dir: string): boolean => existsSync(join(dir, '.git'));
   // A read-only round that was handed a commit has a checkout of its own, and the Task's kept
   // copy is another round's: the two are told apart by which one this round was given.
-  if (readOnlyRound(box) === true && there(own)) return own;
+  if (reviewRound(box) === true && there(own)) return own;
   if (there(kept)) return kept;
   return there(own) ? own : null;
 }
@@ -246,7 +246,7 @@ function readAtEnd(box: RunBox, start: Standing | null, githubEnv?: Record<strin
   // A repository round that could write is the one that pushes: what the remote's branch head is
   // now is what the host checks the receipt's commit against. A read-only round is handed no
   // remote and pushes nothing, so there is nothing to ask.
-  if (readOnlyRound(box) === true) return record;
+  if (reviewRound(box) === true) return record;
   if (now.branch === null) {
     return { ...record, remote_head: null, problem: '工作目录不在任何一条分支上（HEAD 是分离的），问不了远端分支头' };
   }
@@ -270,10 +270,7 @@ function readAtEnd(box: RunBox, start: Standing | null, githubEnv?: Record<strin
   return { ...record, remote_head: remote.head, ...(remote.problem === null ? {} : { problem: remote.problem.slice(0, SAID_MAX) }) };
 }
 
-// The record as the client reports it with the round's state, written before the exit code so
-// that whoever reads the round's end finds it beside (node/code-check.ts does the same). One that
-// cannot be written leaves the round's end as it is, and the host then reads "the machine
-// reported nothing" and binds no review.
+// Write the source head before the exit code so both are visible when the host reads the result.
 export function writeSourceHead(box: RunBox, record: NodeSourceHead): void {
   mkdirSync(box.procDir, { recursive: true });
   const path = join(box.procDir, 'source-head');

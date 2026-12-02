@@ -106,7 +106,7 @@ const sentCards = (gateway: Gateway) =>
 function openQuestion(service: Service, questions: { question: string; options?: string[] }[]): string {
   const { ledger } = service;
   const projectId = ledger.createProject({ name: '试跑' }, USER);
-  const task = ledger.createTask({ roleId: 'implement', projectId, title: '选库', goal: '目标', acceptance: '测试通过' }, USER);
+  const task = ledger.createTask({ projectId, title: '选库', goal: '目标', acceptance: '测试通过' }, USER);
   ledger.queueTask(task.id, USER);
   return ledger.openApproval(task.id, questions, USER);
 }
@@ -214,11 +214,11 @@ test('what an internal event needs from the owner is pushed in the service\'s wo
   await gateway.until(() => sentText(gateway).includes('服务已启动'), '启动');
   const { ledger } = service;
   const projectId = ledger.createProject({ name: '试跑', loginMode: 'all' }, USER);
-  const task = ledger.createTask({ roleId: 'implement', projectId, title: '跑', goal: '目标', acceptance: '测试通过' }, USER);
+  const task = ledger.createTask({ projectId, title: '跑', goal: '目标', acceptance: '测试通过' }, USER);
   ledger.queueTask(task.id, USER);
   // A Run needs a account the ledger holds. It is gone again before the service, which
   // has real ssh here, takes its next look.
-  const account = { id: 't1', name: 't1', executor: 'claude', tiers: { execute: claudeTier('/tiers/execute.json') } };
+  const account = { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } };
   ledger.putAccount(account, USER, 'ref-t1');
   holdMachine(ledger, testMachine('h1'), USER);
   const machine = ledger.getMachine('h1')!;
@@ -449,8 +449,8 @@ test('forwarded material switches nothing; objects of two projects wait for the 
   const { ledger } = service;
   const first = ledger.listProjects()[0]!.id;
   const second = ledger.createProject({ name: '乙项目', loginMode: 'all' }, USER);
-  const mine = ledger.createTask({ roleId: 'implement', projectId: first, title: '甲的', goal: '目标', acceptance: '验收' }, USER);
-  const theirs = ledger.createTask({ roleId: 'implement', projectId: second, title: '乙的', goal: '目标', acceptance: '验收' }, USER);
+  const mine = ledger.createTask({ projectId: first, title: '甲的', goal: '目标', acceptance: '验收' }, USER);
+  const theirs = ledger.createTask({ projectId: second, title: '乙的', goal: '目标', acceptance: '验收' }, USER);
   gateway.message({ msgid: 'fwd', from: { userid: OWNER }, chattype: 'single', msgtype: 'text', text: { content: '进入 乙项目' }, compat_info: { source: '群聊记录' } });
   await gateway.until(() => ledger.listMessages({ limit: 50 }).some(({ external_id, state }) => external_id === 'fwd' && state === 'processed'), '资料交给当前项目');
   assert.equal(ledger.frontCurrent('bot', OWNER, OWNER), first, '转发的资料不改当前项目');

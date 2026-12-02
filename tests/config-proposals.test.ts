@@ -7,7 +7,6 @@ import { createConfigProposals } from '../service/config-proposals.ts';
 import { openLedger } from '../service/ledger.ts';
 import { createSettings } from '../service/settings.ts';
 import { createTools } from '../service/tools.ts';
-import { showTier } from '../shared/tiers.ts';
 import { claudeTier, memoryLogins } from './helpers.ts';
 
 function setup(t: { after: (fn: () => void) => void }) {
@@ -20,8 +19,8 @@ function setup(t: { after: (fn: () => void) => void }) {
   const ctx = { actor: 'test' };
   const settings = createSettings({ ledger });
   ledger.joinMachine({ id: 'm1', host: 'm1', nodeId: 'n1', tokenHash: 'h1', platform: 'linux', source: null, ephemeral: false }, ctx);
-  ledger.putAccount({ id: 'acc-codex', name: 'codex 账号', executor: 'codex', tiers: { execute: claudeTier('/x') } }, ctx, 'cred-1');
-  ledger.putMachineLogin({ machine: 'm1', executor: 'gemini', tiers: { execute: claudeTier('/y') } }, ctx);
+  ledger.putAccount({ id: 'acc-codex', name: 'codex 账号', executor: 'codex', tiers: { standard: claudeTier('/x') } }, ctx, 'cred-1');
+  ledger.putMachineLogin({ machine: 'm1', executor: 'gemini', tiers: { standard: claudeTier('/y') } }, ctx);
   const ml = ledger.getMachineLogin('m1', 'gemini')!;
   const projectA = ledger.createProject({ name: 'alpha', loginMode: 'all' }, ctx);
   const projectB = ledger.createProject({ name: 'beta', loginMode: 'all' }, ctx);
@@ -29,8 +28,8 @@ function setup(t: { after: (fn: () => void) => void }) {
   let changedCount = 0;
   let routerKicks = 0;
   const logins = memoryLogins({
-    'acc-codex': { id: 'acc-codex', name: 'codex 账号', executor: 'codex', tiers: { execute: claudeTier('/x') } },
-    [ml.id]: { id: ml.id, name: 'm1/gemini', executor: 'gemini', machine: 'm1', tiers: { execute: claudeTier('/y') } },
+    'acc-codex': { id: 'acc-codex', name: 'codex 账号', executor: 'codex', tiers: { standard: claudeTier('/x') } },
+    [ml.id]: { id: ml.id, name: 'm1/gemini', executor: 'gemini', machine: 'm1', tiers: { standard: claudeTier('/y') } },
   });
   const liveLogins = {
     get: (id: string) => {
@@ -61,7 +60,7 @@ function setup(t: { after: (fn: () => void) => void }) {
     machines: { list: () => [] },
     accept: { accept: async () => ({ adopted: false, artifacts: [] }), sweep: () => {} } as never,
     configProposals: proposals,
-    dispatchPolicy: (projectId, contract) => {
+    dispatchPolicy: (projectId) => {
       const p = ledger.getProject(projectId);
       return {
         warn_percent: settings.get('quota.warnPercent'),
@@ -69,7 +68,7 @@ function setup(t: { after: (fn: () => void) => void }) {
         agent_auto_apply: settings.get('config.agentAutoApply'),
         global_slots: ledger.dispatchSlots(),
         project_slots: ledger.projectDispatchSlots(projectId),
-        project_router: { account: p.router_account, tier: showTier(p.router_tier_v2 ?? p.router_tier, contract) },
+        project_router: { account: p.router_account, tier: p.router_tier },
       };
     },
   });
@@ -110,7 +109,7 @@ test('configProposals enforces strict security allowlist and project isolation',
       projectId: s.projectA,
       actor: 'router:alpha',
       reason: 'touch other project',
-      change: { kind: 'project_router', project_id: s.projectB, account: 'acc-codex', tier: 'execute' },
+      change: { kind: 'project_router', project_id: s.projectB, account: 'acc-codex', tier: 'standard' },
     }),
     /不能跨项目/,
   );
@@ -165,11 +164,11 @@ test('configProposals default approval lifecycle supports dedupe, approve, rejec
   assert.equal(s.settings.get('dispatch.maxRunsPerMachine'), 0);
 });
 
-test('the dispatch policy callback receives the requested tier contract', async (t) => {
+test('the dispatch policy callback exposes the saved router tier', async (t) => {
   const { ledger, projectA, tools } = setup(t);
-  ledger.setProjectRouter(projectA, 'acc-codex', 'operate', { actor: 'console' });
+  ledger.setProjectRouter(projectA, 'acc-codex', 'light', { actor: 'console' });
   ledger.setProjectRouter(projectA, 'acc-codex', 'standard', { actor: 'console' });
-  const response = await tools.call('get_dispatch_policy', { tier_contract: 2 }, { actor: 'router' }, { projectId: projectA });
+  const response = await tools.call('get_dispatch_policy', {}, { actor: 'router' }, { projectId: projectA });
   assert.equal(response.isError, undefined);
   assert.deepEqual(JSON.parse(response.content[0]!.text).project_router, { account: 'acc-codex', tier: 'standard' });
 });
@@ -206,18 +205,18 @@ test('configProposals autopilot mode applies safe tuning immediately and support
   // 3. global_dispatch_slots via MCP
   const slotRes = await s.tools.call(
     'propose_config_change',
-    { kind: 'global_dispatch_slots', tier: 'execute', slots: { p1: [s.mlId], p2: ['acc-codex'], off: [] }, reason: 'Codex 额度偏低，先走 Gemini' },
+    { kind: 'global_dispatch_slots', tier: 'standard', slots: { p1: [s.mlId], p2: ['acc-codex'], off: [] }, reason: 'Codex 额度偏低，先走 Gemini' },
     { actor: 'router' },
     { projectId: s.projectA },
   );
   assert.equal(slotRes.isError, undefined);
-  assert.deepEqual(s.ledger.dispatchSlots()?.execute, { p1: [s.mlId], p2: ['acc-codex'], off: [] });
+  assert.deepEqual(s.ledger.dispatchSlots()?.standard, { p1: [s.mlId], p2: ['acc-codex'], off: [] });
 
   // 4. project_router via MCP -> kicks Router
   const kicksBefore = s.routerKicks;
   const routerRes = await s.tools.call(
     'propose_config_change',
-    { kind: 'project_router', account: 'acc-codex', tier: 'execute', reason: '切换本项目负责人' },
+    { kind: 'project_router', account: 'acc-codex', tier: 'standard', reason: '切换本项目负责人' },
     { actor: 'router' },
     { projectId: s.projectA },
   );

@@ -21,7 +21,6 @@ import { basename, dirname, join } from 'node:path';
 import type { NodeState } from '../shared/node-protocol.ts';
 import { machineId } from '../service/lock.ts';
 import { subtree, type HostProcesses } from './hostprocess.ts';
-import { readCodeCheck } from './code-check.ts';
 import { readSourceHead } from './source-head.ts';
 
 export type LeftBehind = 'none' | 'some' | 'unverified';
@@ -404,13 +403,10 @@ async function stateOf(box: RunBox, procs: HostProcesses): Promise<NodeState> {
   // started, what it may have written is never taken back on its own word.
   const over = (exit: number): NodeState => {
     const never = exit === NOTHING_STARTED_EXIT && !workerStarted(box) ? readNotStarted(box) : null;
-    // A read-only round's code check and where this round's code stood, both written before the
-    // exit code (node/code-check.ts, node/source-head.ts).
-    const check = readCodeCheck(box);
     const head = readSourceHead(box);
     return {
       started: true, launcher_alive: false, pid_alive: false, marked: false, exit, unknown: null,
-      ...(never === null ? {} : { not_started: never }), ...(check === null ? {} : { code_check: check }),
+      ...(never === null ? {} : { not_started: never }),
       ...(head === null ? {} : { source_head: head }),
     };
   };

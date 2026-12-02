@@ -82,8 +82,8 @@ async function startBridged(
   mkdirSync(join(box.runDir, 'snapshot'), { recursive: true });
   writeFileSync(join(box.runDir, 'snapshot', 'brief.md'), '# 做点事\n');
   writeFileSync(join(box.runDir, 'snapshot', 'source.json'), `${JSON.stringify(options.source)}\n`);
-  if (options.access !== undefined) {
-    writeFileSync(join(box.runDir, 'snapshot', 'access.json'), `${JSON.stringify({ permission: options.access })}\n`);
+  {
+    writeFileSync(join(box.runDir, 'snapshot', 'task-kind.json'), `${JSON.stringify({ review: options.access === 'read' })}\n`);
   }
   const result = await rig.backend.start({
     box,
@@ -575,7 +575,7 @@ async function runBridgedWorker(
   mkdirSync(join(box.runDir, 'snapshot'), { recursive: true });
   writeFileSync(join(box.runDir, 'snapshot', 'brief.md'), '# 做点事\n');
   writeFileSync(join(box.runDir, 'snapshot', 'source.json'), `${JSON.stringify(options.source ?? { kind: 'repo', url: 'git@github.com:acme/private-repo.git', binding_key: 's-gh' })}\n`);
-  writeFileSync(join(box.runDir, 'snapshot', 'access.json'), `${JSON.stringify({ permission: options.access })}\n`);
+  writeFileSync(join(box.runDir, 'snapshot', 'task-kind.json'), `${JSON.stringify({ review: options.access === 'read' })}\n`);
   await backend.start({
     box,
     command: { id: 'cmd-1', kind: 'start', run_dir: 'tasks/t9/runs/r9', task_id: 't9', run_id: 'r9', round: 1, argv: ['env'], env: options.panel ?? {}, credential: null },

@@ -26,7 +26,6 @@ interface EditableProposal {
   when_to_use: string;
   body: string;
   project_ids: string[] | null;
-  roles: string[];
   why: { when: string; changes: string; generalizes: string };
   evidence: KnowledgeProposalDraftEvidence[];
   requestId: string;
@@ -47,7 +46,6 @@ function editableFromDraft(draft: KnowledgeProposalDraft, projectId: string | nu
     when_to_use: first?.when_to_use ?? '',
     body: first?.body ?? '',
     project_ids: first ? first.project_ids : (projectId ? [projectId] : null),
-    roles: first?.roles ?? [],
     why: {
       when: draft.why.when,
       changes: draft.why.changes,
@@ -136,7 +134,7 @@ export function RunFactsCard({ taskId, projectId }: { taskId: string; projectId:
           body: form.body.trim(),
           project_ids: form.project_ids,
           loading: form.kind === 'skill' ? 'on_demand' : form.loading,
-          roles: form.roles,
+          roles: [],
         },
       ],
       why: {

@@ -28,7 +28,7 @@ const FAKE = join(import.meta.dirname, 'fake-claude.mjs');
 const USER = { actor: 'test' };
 
 // The machine h1's own Claude Code login: what the stage's rounds run as.
-export const LOGIN: Login = machineLogin('h1', 'claude', { tiers: { execute: claudeTier('/tiers/execute.json') } });
+export const LOGIN: Login = machineLogin('h1', 'claude', { tiers: { standard: claudeTier('/tiers/execute.json') } });
 
 export const MACHINE = testMachine('h1');
 
@@ -224,7 +224,7 @@ export function stage(t: TestContext, logins: Record<string, Login> = { own: { .
 
   function queued(service: Service, title = '任务'): TaskRow {
     const task = service.ledger.createTask(
-      { projectId: project(service), title, goal: '目标', acceptance: '测试通过', loginId: Object.values(logins)[0]!.id, roleId: 'implement' },
+      { projectId: project(service), title, goal: '目标', acceptance: '测试通过', loginId: Object.values(logins)[0]!.id },
       USER,
     );
     service.ledger.queueTask(task.id, USER);

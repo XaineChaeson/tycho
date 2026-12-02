@@ -67,7 +67,6 @@ import { realSystem } from '../cli/system.ts';
 import type { Ctx, Ledger, LedgerOptions, RunRow } from './ledger.ts';
 import { openLedger, loginMissing, loginRefused, restingUntil, usageNow } from './ledger.ts';
 import { ulid } from './ids.ts';
-import type { RunAccess } from '../shared/roles.ts';
 import {
   isPreviewableArtifactMime,
   isRasterImageMime,
@@ -107,12 +106,12 @@ import { createQuotaReads } from './quota-read.ts';
 import { createNodes } from './nodes.ts';
 import { createNodeReleases } from './node-release.ts';
 import { createSignIns } from './sign-ins.ts';
-import { fitsHere } from './readonly.ts';
+import { fitsHere } from './executor-status.ts';
 import type { NodeExecutorReport, ReportedStatus } from '../shared/node-protocol.ts';
 import { readRunReport } from './reports.ts';
 import { createTools } from './tools.ts';
 import { turnFirsts } from './messages.ts';
-import { isTierInput, resolveTier, showTier, tierOnlyText } from '../shared/tiers.ts';
+import { isTierId, resolveTier, tierOnlyText } from '../shared/tiers.ts';
 import { foldedRouterText } from '../shared/logins.ts';
 
 const SERVICE: Ctx = { actor: 'service' };
@@ -474,7 +473,7 @@ export async function startService(options: ServiceOptions) {
     const entryContent = (): NodeEntryContent => {
       const publisher = globalEntryPublisher(dataDir);
       return globalEntryContent(
-        ledger.applicable(null, null),
+        ledger.applicable(null),
         settings.get('knowledge.globalEntryLimitKb') * 1024,
         'id' in publisher ? { ...publisher, source: { hostname: hostname(), port } } : publisher,
         externalEntryEnabled(),
@@ -669,7 +668,7 @@ export async function startService(options: ServiceOptions) {
       },
     };
     // What a machine last said of one of its executors (nodes.md §1.2): where new work may go,
-    // read-only or not, is judged by it in one place (service/readonly.ts).
+    // is judged against the executor’s installation and credential status.
     const reported = (machineId: string, executor: string): ReportedStatus | null => {
       const report = (options.reportedExecutors ?? nodes.reportedExecutors)(machineId);
       const status = report?.executors.find((each) => each.executor === executor);
@@ -730,8 +729,7 @@ export async function startService(options: ServiceOptions) {
       sweepMs: () => settings.get('machine.sweepMs'),
       maxRunsPerMachine: () => settings.get('dispatch.maxRunsPerMachine'),
       outputReady,
-      fits: (machineId, executor, readOnly, account) => fitsHere(reported(machineId, executor), {
-        readOnly,
+      fits: (machineId, executor, account) => fitsHere(reported(machineId, executor), {
         ...(account ? { account: true } : {}),
       }, adapters[executor]),
       reported,
@@ -811,7 +809,6 @@ export async function startService(options: ServiceOptions) {
       if (task.state !== 'ready' || task.project_id === null) return;
       if (task.review_of_json !== null || task.landing_json !== null || task.knowledge_json !== null) return;
       if (ledger.projectStopped(task.project_id) !== null) return;
-      if (!ledger.listRoles().some((role) => role.id === 'review')) return;
       const gate = ledger.reviewGateInfo(taskId);
       if (gate === null || (gate.kind !== 'no_review' && gate.kind !== 'stale_pass')) return;
       if (ledger.activeReview(taskId) !== null) return;
@@ -832,7 +829,6 @@ export async function startService(options: ServiceOptions) {
               title: `独立审阅：${current.title}`,
               goal: '独立审阅当前产物',
               acceptance: '交付审阅结论',
-              roleId: 'review',
               reviewOf: { taskId, ...registered },
             },
             { actor: 'service' },
@@ -896,7 +892,7 @@ export async function startService(options: ServiceOptions) {
     const tools = createTools({
       ledger, dataDir, github, runner, logins, machines, accept, nodes, reported, release: launchRelease,
       configProposals,
-      dispatchPolicy: (projectId, contract) => {
+      dispatchPolicy: (projectId) => {
         const project = ledger.getProject(projectId);
         return {
           warn_percent: settings.get('quota.warnPercent'),
@@ -904,7 +900,7 @@ export async function startService(options: ServiceOptions) {
           agent_auto_apply: settings.get('config.agentAutoApply'),
           global_slots: ledger.dispatchSlots(),
           project_slots: ledger.projectDispatchSlots(projectId),
-          project_router: { account: project.router_account, tier: showTier(project.router_tier_v2 ?? project.router_tier, contract) },
+          project_router: { account: project.router_account, tier: project.router_tier },
         };
       },
       readReport: (run, ref, range) => readRunReport({ run, ref, dataDir, held: ledger.artifactsOfRun(run.id), readNode: runner.readReportFile, finalMessage: ledger.runReport(run.id), recoverFinal: runner.recoverRunReport, ...range }),
@@ -1074,7 +1070,7 @@ export async function startService(options: ServiceOptions) {
     nodes.onExecutors((machineId, report) => {
       const placement = JSON.stringify(report.executors.map((status) => [
         status.executor, status.installed, status.logged_in, status.unusable ?? null,
-        status.read_only?.available, status.read_only?.layer, status.read_only?.checks_code, status.credential?.adopted,
+        status.credential?.adopted,
       ]));
       if (placementReports.get(machineId) !== placement) {
         placementReports.set(machineId, placement);
@@ -1117,7 +1113,7 @@ export async function startService(options: ServiceOptions) {
       executor: string;
       // The tier the settings name, as the account can run it: a place on the machine, or
       // the executor's own text. Null when no tier is named, or the account cannot run that
-      // one (an operate name runs on the account's execute content, roles-and-tiers.md §10.3).
+      // one (light can use the login's standard content).
       tier: Tier | null;
       token: string;
       // The number the ledger gives the token named above, or null for none. A number,
@@ -1146,17 +1142,16 @@ export async function startService(options: ServiceOptions) {
       const tier = lead?.router_account != null
         ? lead.router_tier ?? ''
         : project?.router_account != null
-          ? project.router_tier_v2 ?? project.router_tier ?? ''
+          ? project.router_tier ?? ''
           : settings.get('router.tier');
-      // An operate Router on an account with no operate content runs on its execute content
-      // (roles-and-tiers.md §10.3); the setting still names the tier it asked for.
-      const named = (tier === '' ? undefined : resolveTier(tier, held, "router")?.value) ?? null;
+      // A light router can use the account’s standard content.
+      const named = (tier === '' ? undefined : resolveTier(tier, held)?.value) ?? null;
       const token = accounts.credentialOf(account);
       const bound: Binding = { account, executor: held.executor, tier: named, token: token?.value ?? '', credentialRef: token?.ref ?? null, problem: null };
       if (!held.machine && held.credential === 'missing') return { ...bound, problem: `账号 ${held.name} 的登录凭据缺失。请到账号页重新登录或更换密钥` };
       // A name the system no longer uses is not a missing tier of this account: it is said
       // as what it is, so the owner knows to pick one of the names in shared/tiers.ts.
-      if (tier !== '' && !isTierInput(tier)) return { ...bound, problem: tierOnlyText(tier) };
+      if (tier !== '' && !isTierId(tier)) return { ...bound, problem: tierOnlyText(tier) };
       if (tier !== '' && named === null) return { ...bound, problem: `账号 ${held.name} 没有档位 ${tier}` };
       // The executor's own reading of the value: a tier the CLI would drop without a word is
       // refused here rather than started on the CLI's own default one.
@@ -1417,7 +1412,7 @@ export async function startService(options: ServiceOptions) {
       let inheritedTierName = lead?.router_account != null
         ? lead.router_tier ?? ''
         : project.router_account != null
-          ? project.router_tier_v2 ?? project.router_tier ?? ''
+          ? project.router_tier ?? ''
           : settings.get('router.tier');
 
       if (account !== '') {
@@ -1431,7 +1426,7 @@ export async function startService(options: ServiceOptions) {
             throw new RouterUnavailable(`分管负责人「${lead?.name ?? leadId}」绑定的账号（${held.executor}）不支持作为负责人运行`);
           }
         } else {
-          const namedTier = (inheritedTierName === '' ? undefined : resolveTier(inheritedTierName, held, "router")?.value) ?? undefined;
+          const namedTier = (inheritedTierName === '' ? undefined : resolveTier(inheritedTierName, held)?.value) ?? undefined;
           const exec: RemoteRouterExecutor = held.executor === 'codex' || held.executor === 'gemini' ? held.executor : 'claude';
           inheritedExecutor = exec;
           const loginGen = ledger.quotaGeneration(held.id);
@@ -1481,7 +1476,7 @@ export async function startService(options: ServiceOptions) {
       // Fall back to the target machine's best healthy router-capable executor:
       // prefer healthy > inherited executor > configured machine_login > P1/P2 slot > claude/codex/gemini.
       const report = nodes.reportedExecutors(machineId);
-      const tierKey = isTierInput(inheritedTierName) ? inheritedTierName : 'standard';
+      const tierKey = isTierId(inheritedTierName) ? inheritedTierName : 'standard';
       const tierSlots = ledger.taskDispatchPolicy(tierKey, projectId).slots;
       const candidates: RemoteFallbackCandidate[] = (['claude', 'codex', 'gemini'] as const).map((exec) => {
         const st = report?.executors.find((each) => each.executor === exec);
@@ -1492,7 +1487,7 @@ export async function startService(options: ServiceOptions) {
         const exhausted = reportQuotaUsedUp
           || (local ? isLoginExhausted(local.id, exec) : allKnownExecExhausted);
         const slot = local && tierSlots
-          ? slotForLogin({ id: local.id, executor: exec, machine: machineId, tiers: { [tierKey]: resolveTier(tierKey, local, "router")?.value } }, tierSlots, [], tierKey)
+          ? slotForLogin({ id: local.id, executor: exec, machine: machineId, tiers: { [tierKey]: resolveTier(tierKey, local)?.value } }, tierSlots, [], tierKey)
           : tierSlots
             ? slotForLogin({ id: `executor:${exec}`, executor: exec, machine: machineId }, tierSlots, [], tierKey)
             : undefined;
@@ -1510,7 +1505,7 @@ export async function startService(options: ServiceOptions) {
       const preferred = pickRemoteFallbackExecutor(candidates, inheritedExecutor);
       const localLogin = ledger.getMachineLogin(machineId, preferred);
       const localGen = localLogin ? ledger.quotaGeneration(localLogin.id) : null;
-      const localTier = (localLogin && inheritedTierName !== '' ? resolveTier(inheritedTierName, localLogin, "router")?.value : undefined) ?? undefined;
+      const localTier = (localLogin && inheritedTierName !== '' ? resolveTier(inheritedTierName, localLogin)?.value : undefined) ?? undefined;
       return {
         claude: [preferred],
         executor: preferred,
@@ -1554,7 +1549,7 @@ export async function startService(options: ServiceOptions) {
       toolDefinitions: (projectId, leadId) => tools.list({ projectId, leadId }),
       // A project's Router or Domain Lead: global + project entries (optionally narrowed by lead prefix).
       knowledge: (projectId, leadId) => {
-        const raw = ledger.applicable(projectId, null);
+        const raw = ledger.applicable(projectId);
         const lead = leadId ? ledger.findLead(leadId) : undefined;
         const filtered = lead && lead.knowledge_prefixes.length > 0
           ? raw.filter((e) => e.project_ids === null || lead.knowledge_prefixes.some((p) => e.title.startsWith(p) || e.id.startsWith(p)))
@@ -1612,6 +1607,7 @@ export async function startService(options: ServiceOptions) {
       knowledgeLimits: () => knowledgeLimits(settings),
       reportedEntry: nodes.reportedEntry,
       reportedSkills: nodes.reportedSkills,
+      supportsIndependentReview: nodes.supportsIndependentReview,
       outputReady,
       externalEntryEnabled,
       log,
@@ -1695,7 +1691,7 @@ export async function startService(options: ServiceOptions) {
           + `或者自己运行 tycho update --from <包>：程序会换，但这一版不会有人核对，下次启动才生效。`,
         );
       }
-      // The same gate as acceptance (roles-and-tiers.md §4): a package of a Task that
+      // The same gate as acceptance (roles-and-tiers.md): a package of a Task that
       // needs review goes in place only when a current pass covers this very file, or
       // when the owner accepted the Task without review. A Run the ledger does not hold
       // is refused in its own words: nothing says it was reviewed.
@@ -2042,7 +2038,7 @@ export async function startService(options: ServiceOptions) {
       roundSnapshot(runId) {
         const run = ledger.getRun(runId);
         if (!run) return null;
-        return { run_dir: runDirOf(run.task_id, run.id), files: snapshotFiles(snapshotOf(run), reviewFiles(run)) };
+        return { run_dir: runDirOf(run.task_id, run.id), files: snapshotFiles({ ...snapshotOf(run), review_of: ledger.getTask(run.task_id).review_of_json }, reviewFiles(run)) };
       },
       async roundCredential(runId) {
         const run = ledger.getRun(runId);

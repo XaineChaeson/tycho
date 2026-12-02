@@ -52,7 +52,7 @@ const scopes: Record<string, (row: string) => readonly string[]> = {
   ],
   setting: () => [],
 };
-const serviceTables = new Set(['account', 'machine_login', 'machine_login_refusal', 'login_state', 'node_pool', 'role', 'router_template', 'knowledge_client', 'front_desk', 'im_group_context', 'wiki_vault', 'wiki_page', 'skill_source']);
+const serviceTables = new Set(['account', 'machine_login', 'machine_login_refusal', 'login_state', 'node_pool', 'router_template', 'knowledge_client', 'front_desk', 'im_group_context', 'wiki_vault', 'wiki_page', 'skill_source']);
 
 function direct(row: string): readonly string[] {
   return [`SELECT ${row}.project_id`];

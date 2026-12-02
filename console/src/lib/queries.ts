@@ -6,7 +6,7 @@
 import { api } from './api.ts';
 import type { ComposerReferenceCatalogue } from '@shared/composer-references.ts';
 import type { ExecutorFleetStatus } from '@shared/executor-updates.ts';
-import type { AccountsAndMachines, Approval, ConfigProposalsPage, DoctorCheck, DotfilesBoundaryReport, HostUpdateStatus, ImGroupsPage, InboundPage, KnowledgeEntryPage, KnowledgePage, KnowledgeProposalPage, Overview, PendingJoin, Project, ProjectCollaborationPage, ProjectFileSummary, ProjectGroupsPage, ProjectLead, ProjectRootRuntime, Role, ServiceState, SettingsPage, SkillSource, Task, TaskPage, TriggersPage, WikiConsolePage } from './types.ts';
+import type { AccountsAndMachines, Approval, ConfigProposalsPage, DoctorCheck, DotfilesBoundaryReport, HostUpdateStatus, ImGroupsPage, InboundPage, KnowledgeEntryPage, KnowledgePage, KnowledgeProposalPage, Overview, PendingJoin, Project, ProjectCollaborationPage, ProjectFileSummary, ProjectGroupsPage, ProjectLead, ProjectRootRuntime, ServiceState, SettingsPage, SkillSource, Task, TaskPage, TriggersPage, WikiConsolePage } from './types.ts';
 
 // How often a read of what no event tells of is made again.
 export const POLL_MS = 15_000;
@@ -94,11 +94,6 @@ export const taskQuery = (id: string) => ({
   queryFn: () => api<TaskPage>(`/api/tasks/${encodeURIComponent(id)}`),
   refetchInterval: POLL_MS,
 });
-
-export const rolesQuery = {
-  queryKey: [PAGE, 'roles'],
-  queryFn: async (): Promise<Role[]> => (await api<{ roles: Role[] }>('/api/roles')).roles,
-};
 
 // The knowledge page and its two detail pages are under one key: a decision, a retirement
 // or a new proposal reads all three again.

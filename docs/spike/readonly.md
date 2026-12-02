@@ -1,6 +1,6 @@
 # 三个执行器的“只读”拦住什么（2026-11-09，含 Linux 集群）
 
-对应 [roles-and-tiers.md](../design/roles-and-tiers.md) §5 和 §9 第 4 步。读者：要写适配器只读声明的实现者。
+历史实测，记录 2026-11-09 各 CLI 版本及当时适配器的行为。v60 已移除 Worker 只读探针与代码变化拦截。现行复核规则见[独立复核与验收](../design/roles-and-tiers.md#独立复核与验收)。
 
 ## 结论
 
@@ -14,7 +14,7 @@ Linux 集群一列是在一台集群实例上实测的（Apptainer 容器、内�
 
 **后来的结论（2026-11-09）：dsh 不声明只读。** 上表说的是 dsh 自己的 read-only 模式在没被改动的配置下拦住了什么；档位能重新定义这个模式、换掉沙箱 runner 和文件后端，见“dsh 不声明只读”一节。只读职能现在只交给 Codex（文件系统层）和 Claude（工具层）。
 
-**再后来（2026-11-11）：只读改成执行器原生的手段加事后核对。** Claude 不再收窄成 Read/Grep/Glob、不再关 MCP，只拒掉写文件的工具，见“拒写文件的工具”一节；上表 Claude 那一行和“Claude 同一条规则”一节是旧做法。代码变没变由这一轮结束后的核对查（roles-and-tiers.md §5）。
+**再后来（2026-11-11）：只读改成执行器原生的手段加事后核对。** Claude 不再收窄成 Read/Grep/Glob、不再关 MCP，只拒掉写文件的工具，见“拒写文件的工具”一节；上表 Claude 那一行和“Claude 同一条规则”一节是旧做法。代码变没变由这一轮结束后的核对查（roles-and-tiers.md）。
 
 只读这一轮写不了 `artifacts/`（读代码得出，没有实测）：Worker 的工作目录是这一轮的任务目录（`node/watch.ts` 起 Worker 时 `cwd: box.taskDir`），可写职能的 brief 要它把 bundle 和发布包写进这一轮的 `artifacts/`（`runner/snapshot.ts` 里“交回的东西放在这一轮的 `artifacts/` 里”）。Codex 和 dsh 的只读在工作目录内外都拒写，所以只读的一轮交不出任何文件。审阅不受影响：它的结论写在最后一条消息的 receipt 里，审阅 brief 没要它写文件；但如果以后有只读职能要交“报告”这种文件，交付物就只能走 receipt，或者给只读那一轮单独放开一个可写目录（两个执行器都有这种参数，没测）。
 

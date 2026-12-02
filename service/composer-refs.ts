@@ -133,10 +133,12 @@ const SEARCH: CatalogueLimits = {
 // call these, so what the owner picked is spelled exactly like what the Lead receives, and a
 // field that moves (a title, a revision, an origin) moves in one place only.
 
-const skillDetail = (entry: { when_to_use: string; roles: string[] }): string =>
-  entry.roles.length > 0 ? `${entry.when_to_use} · 限 ${entry.roles.length} 个职能` : entry.when_to_use;
+// A ledger skill's one-line note is what it is for. A legacy revision may still carry role ids,
+// but since v60 a role no longer narrows what a project may use (`knowledge.applicable` reads the
+// project scope alone), so saying "限 N 个职能" here would name a restriction that is not in force.
+const skillDetail = (entry: { when_to_use: string }): string => entry.when_to_use;
 
-function ledgerSkillRef(entry: { id: string; revision: number; title: string; when_to_use: string; roles: string[] }): ComposerSkillRef {
+function ledgerSkillRef(entry: { id: string; revision: number; title: string; when_to_use: string }): ComposerSkillRef {
   return {
     kind: 'skill',
     id: `ledger:${entry.id}`,

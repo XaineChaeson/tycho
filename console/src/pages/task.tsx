@@ -1,5 +1,4 @@
-import type { ReviewPolicy } from '@shared/review.ts';
-import { ReviewPolicyFields } from '@/components/review-policy-fields';
+import { IndependentReviewFields } from '@/components/independent-review-fields';
 // A Task's own page. What needs the owner comes first — a round to accept, a question, a
 // stop to lift. Under it the site: each round's dispatch note and what the Worker did, its
 // report, what the owner put in between. Beside it the facts: what the Task is, where it
@@ -16,7 +15,6 @@ import { ANY_LOGIN_TEXT, artifactsDroppedText, RECEIPT_STATUS_LABELS, exitKindLa
 import { loginName } from '@shared/logins.ts';
 import { type ReviewedCommit, type SnapshotSource, type SourceView, type TaskSource, type TaskSourceState } from '@shared/sources.ts';
 import { pullRequestReading, type PullRequestReading } from '@shared/pull-request.ts';
-import { accessText, codeCheckText, OLD_NO_ROLE_TEXT, TIER_SOURCE_TEXT, type TierSource } from '@shared/roles.ts';
 import { machineInputsText } from '@shared/machine-inputs.ts';
 import { ROUTER_CALL_RESULT_TEXT } from '@shared/trajectory.ts';
 import { TIERS, tierLabel, tierSubstituteText } from '@shared/tiers.ts';
@@ -55,7 +53,7 @@ import { useLive, useLiveState } from '@/lib/live-context';
 import { Markdown } from '@/components/markdown';
 import { ReportArtifact } from '@/components/report-artifact';
 import { TrajectoryReplay } from '@/components/trajectory-replay';
-import { PAGE, projectFilesQuery, projectsQuery, rolesQuery, taskQuery, tasksQuery } from '@/lib/queries';
+import { PAGE, projectFilesQuery, projectsQuery, taskQuery, tasksQuery } from '@/lib/queries';
 import { dispatchSummary, goalPreview, hasVisibleNarrative, projectSite, trailingReceiptTextIndex } from '@/lib/timeline';
 import type { Artifact, DroppedRelease, KnowledgeTaskView, LandableInfo, ProjectFileSummary, Receipt, ReleaseFetch, ReleaseResult, ReportDescriptor, Run, RunSnapshot, TaskAutomation, TaskInput, TaskPage as TaskPageData, TaskReleases, TaskReview, Trace } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -467,82 +465,60 @@ function QueuedInputCard({
   );
 }
 
-// What the owner picks for a Task that is not over: its role, and whether its tier is the
-// role's default or one named here. Only what was moved is sent, so a change of role keeps
-// an override the owner did not touch, and the next round is the first to run on it.
-// `followed` is a review's tier from the round it reviews (§11.5): with no override that,
-// not the role's default, is what the next round would run on.
-function RoleForm({ task, role, followed }: { task: TaskPageData['task']; role: TaskPageData['role']; followed: string | null }) {
+function DispatchForm({ task, systemTask }: { task: TaskPageData['task']; systemTask: boolean }) {
   const { t } = useI18n();
   const client = useQueryClient();
   const mounted = useMounted();
-  const { data: roles } = useQuery(rolesQuery);
-  const [draft, setDraft] = useState<{ role: string; tier: string; reason: string; policy: ReviewPolicy | ""; owner: boolean } | null>(null);
+  const original = {
+    tier: task.tier ?? 'standard',
+    review: Boolean(task.independent_review),
+    focus: task.review_focus ?? '',
+    owner: Boolean(task.owner_accept_required),
+  };
+  const [draft, setDraft] = useState<typeof original | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const defaultShown = { role: task.role_id ?? '', tier: task.tier_override ?? '', reason: task.tier_reason ?? '', policy: task.review_policy ?? '' as const, owner: task.owner_accept_required === 1 };
-  const shown = draft ?? defaultShown;
-  const policyMoved = shown.policy !== defaultShown.policy || shown.owner !== defaultShown.owner;
-  const roleMoved = shown.role !== (task.role_id ?? '');
-  const tierMoved = shown.tier !== (task.tier_override ?? '') || (shown.tier !== '' && shown.reason.trim() !== (task.tier_reason ?? ''));
-  const picked = roles?.find((each) => each.id === shown.role) ?? (shown.role === task.role_id ? role ?? undefined : undefined);
-
-  async function save(): Promise<void> {
-    if (saving || shown.role === '' || (!roleMoved && !tierMoved && !policyMoved)) return;
+  const shown = draft ?? original;
+  const edit = (patch: Partial<typeof original>) => setDraft({ ...shown, ...patch });
+  const reviewMoved = shown.review !== original.review || shown.focus.trim() !== original.focus || shown.owner !== original.owner;
+  const moved = reviewMoved || shown.tier !== original.tier;
+  async function save() {
+    if (saving || !moved) return;
     setSaving(true);
     setError(null);
     try {
-      await put(`/api/tasks/${encodeURIComponent(task.id)}/role`, {
-        ...(policyMoved ? { expected_revision: task.revision, ...(task.state === "ready" ? { requeue: true } : {}) } : {}),
-        ...(shown.policy !== defaultShown.policy ? { review_policy: shown.policy || null } : {}),
-        ...(shown.owner !== defaultShown.owner ? { owner_accept_required: shown.owner } : {}),
-        ...(roleMoved ? { role_id: shown.role } : {}),
-        ...(tierMoved ? { tier: shown.tier === '' ? null : shown.tier, ...(shown.tier !== '' && shown.reason.trim() ? { reason: shown.reason.trim() } : {}) } : {}),
+      await put(`/api/tasks/${encodeURIComponent(task.id)}/dispatch`, {
+        expected_revision: task.revision,
+        ...(task.state === 'ready' && reviewMoved ? { requeue: true } : {}),
+        ...(shown.tier !== original.tier ? { tier: shown.tier } : {}),
+        ...(shown.review !== original.review ? { independent_review: shown.review } : {}),
+        ...(shown.focus.trim() !== original.focus ? { review_focus: shown.focus.trim() || null } : {}),
+        ...(shown.owner !== original.owner ? { owner_accept_required: shown.owner } : {}),
       });
       await client.invalidateQueries({ queryKey: taskQuery(task.id).queryKey });
       if (mounted()) setDraft(null);
-    } catch (refused) {
-      if (mounted()) setError(messageOf(refused));
+    } catch (err) {
+      if (mounted()) setError(messageOf(err));
     } finally {
       if (mounted()) setSaving(false);
     }
   }
-
-  const edit = (patch: Partial<typeof shown>): void => setDraft({ ...shown, ...patch });
-  const moved = roleMoved || tierMoved || policyMoved;
   return (
-    <section aria-label={t('tsk.roleForm.sectionAria')} className="grid gap-2 pt-1 pb-2">
-      <Select aria-label={t('tsk.roleForm.roleAria')} wrapperClassName="flex" value={shown.role} disabled={saving} onChange={(event) => edit({ role: event.target.value })}>
-        {shown.role === '' ? <Option value="">{t('tsk.roleForm.pickRole')}</Option> : null}
-        {/* A role the list no longer has is still the one this Task names. */}
-        {shown.role !== '' && !roles?.some((each) => each.id === shown.role) ? <Option value={shown.role}>{picked?.name ?? shown.role}</Option> : null}
-        {(roles ?? []).map((each) => <Option key={each.id} value={each.id}>{each.name}</Option>)}
-      </Select>
-      <Select aria-label={t('tsk.roleForm.tierAria')} wrapperClassName="flex" value={shown.tier} disabled={saving} onChange={(event) => edit({ tier: event.target.value })}>
-        <Option value="">
-          {followed !== null
-            ? t('tsk.roleForm.followReviewedTier', { tier: tierLabel(followed) })
-            : picked ? t('tsk.roleForm.followRoleDefaultWithTier', { tier: tierLabel(picked.default_tier) }) : t('tsk.roleForm.followRoleDefault')}
-        </Option>
-        {shown.tier && !TIERS.some((tier) => tier.id === shown.tier) ? <Option value={shown.tier}>{tierLabel(shown.tier)}</Option> : null}
-        {TIERS.map((tier) => <Option key={tier.id} value={tier.id}>{tier.label}</Option>)}
-      </Select>
-      {shown.tier === '' ? null : (
-        <Input aria-label={t('tsk.roleForm.reasonAria')} placeholder={followed !== null ? t('tsk.roleForm.reasonPlaceholderReviewed') : t('tsk.roleForm.reasonPlaceholderDefault')} value={shown.reason} disabled={saving} onChange={(event) => edit({ reason: event.target.value })} />
-      )}
-      {task.legacy_tier_hint ? <Note className="text-xs">{t("tsk.reviewPolicy.legacyTier", { tier: tierLabel(task.legacy_tier_hint) })}</Note> : null}
-      {task.effective_review_policy ? <Note className="text-xs">{t("tsk.reviewPolicy.effective", { policy: t(`tsk.reviewPolicy.${task.effective_review_policy}`) })}</Note> : null}
-      {shown.role !== "review" && task.project_id !== null ? (
-        <ReviewPolicyFields policy={shown.policy} owner={shown.owner} disabled={saving || task.state === "running" || task.state === "stopping"}
-          onPolicy={(policy) => edit({ policy })} onOwner={(owner) => edit({ owner })} />
+    <section aria-label={t('tsk.dispatch.title')} className="grid gap-3 pt-1 pb-2">
+      <label className="grid gap-1.5 text-sm">
+        {t('tsk.dispatch.tier')}
+        <Select wrapperClassName="flex" value={shown.tier} disabled={saving} onChange={(event) => edit({ tier: event.target.value })}>
+          {TIERS.map((tier) => <Option key={tier.id} value={tier.id}>{tier.label}</Option>)}
+        </Select>
+      </label>
+      {!systemTask && task.project_id != null ? (
+        <IndependentReviewFields {...shown} disabled={saving || task.state === 'running' || task.state === 'stopping'}
+          onReview={(review) => edit({ review })} onFocus={(focus) => edit({ focus })} onOwner={(owner) => edit({ owner })} />
       ) : null}
-      {(
-        <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant={moved ? 'primary' : 'secondary'} disabled={saving || shown.role === '' || !moved} onClick={() => void save()}>{saving ? t('tsk.roleForm.saving') : policyMoved && task.state === 'ready' ? t('tsk.reviewPolicy.requeue') : t('common.save')}</Button>
-          {draft ? <Button size="sm" variant="ghost" disabled={saving} onClick={() => { setDraft(null); setError(null); }}>{t('common.cancel')}</Button> : null}
-        </div>
-      )}
-      <Note className="text-xs">{t('tsk.roleForm.futureRoundsNote')}</Note>
+      <div className="flex items-center gap-2">
+        <Button size="sm" disabled={saving || !moved} onClick={() => void save()}>{reviewMoved && task.state === 'ready' ? t('tsk.reviewPolicy.requeue') : t('common.save')}</Button>
+        {draft ? <Button size="sm" variant="ghost" disabled={saving} onClick={() => { setDraft(null); setError(null); }}>{t('common.cancel')}</Button> : null}
+      </div>
       {error ? <Problem role="alert">{error}</Problem> : null}
     </section>
   );
@@ -1309,25 +1285,13 @@ function AutomationNotice({ task, automation }: { task: TaskPageData['task']; au
   );
 }
 
-// What a round ran as: its own snapshot when it has been read, the Task as it stands
-// otherwise. A snapshot is taken whole, so one round's tier never sits beside the Task's
-// current source; a snapshot without a role is a round from before roles. `from` is the tier
-// whose content a substitute round ran on (roles-and-tiers.md §10.3): an operate round on a
-// login with no operate content.
-function ranAs(data: TaskPageData, snapshot: RunSnapshot | undefined): { role: string; tier: string | null; source: TierSource | null; reason: string | null; from: string | null } {
-  const { task } = data;
-  if (snapshot?.tier !== undefined) {
-    const source = snapshot.tier_source ?? null;
-    const reason = source === 'override' || source === 'escalated' ? snapshot.tier_reason ?? null : null;
-    return { role: snapshot.role?.name ?? OLD_NO_ROLE_TEXT, tier: snapshot.tier, source, reason, from: snapshot.tier_from ?? null };
-  }
-  const source = task.tier_source ?? null;
+// Historical snapshots keep the recorded tier and label even after a task changes.
+function ranAs(data: TaskPageData, snapshot: RunSnapshot | undefined) {
   return {
-    role: task.role_id ? data.role?.name ?? task.role_id : OLD_NO_ROLE_TEXT,
-    tier: task.tier ?? null,
-    source,
-    reason: source === 'override' || source === 'escalated' ? task.tier_reason ?? null : null,
-    from: null,
+    role: snapshot?.role?.name,
+    tier: snapshot ? snapshot.tier : data.task.tier,
+    reason: snapshot?.tier_reason,
+    from: snapshot?.tier_from,
   };
 }
 
@@ -1361,7 +1325,7 @@ function reviewedText(reviewed: ReviewedCommit): string {
 }
 
 // What a review is bound to and what it concluded; for a reviewed Task, its reviews and the
-// times a rejection moved it up a tier (docs/design/roles-and-tiers.md §4, §6).
+// times a rejection moved it up a tier (docs/design/roles-and-tiers.md).
 function ReviewFacts({ review }: { review: TaskReview }) {
   const { t } = useI18n();
   const { of, verdict, reviews, escalations } = review;
@@ -1607,24 +1571,21 @@ function TaskDetails({ data, run, wide, embedded = false, selected, snapshot, so
 
         {/* (4) 紧凑配置摘要 */}
         <section className="mt-5 border-t border-border pt-4">
-          <p className={LABEL}>{t('tsk.roleForm.roleAria')}</p>
-          <p className="wrap-anywhere">{shown.role}</p>
+          {shown.role ? <p className="wrap-anywhere">{shown.role}</p> : null}
           <p className={LABEL}>{t('tsk.details.loginAndTier')}</p>
           {/* The tier is named the way every page names it; a Run's own snapshot decides which
-              one that round ran on (docs/design/roles-and-tiers.md §2). */}
+              one that round ran on (docs/design/roles-and-tiers.md). */}
           <p className="wrap-anywhere">{loginLine([
             (run?.login_name ?? task.login_name) ? loginName((run?.login_name ?? task.login_name)!) : ANY_LOGIN_TEXT,
             run?.machine_id ?? run?.host ?? task.machine_id,
             shown.tier
               ? (shown.from
                 ? t('tsk.details.tierWithNote', { tier: tierLabel(shown.tier), note: tierSubstituteText(shown.from) })
-                : shown.source
-                  ? t('tsk.details.tierWithNote', { tier: tierLabel(shown.tier), note: TIER_SOURCE_TEXT[shown.source] })
-                  : tierLabel(shown.tier))
+                : tierLabel(shown.tier))
               : null,
           ])}</p>
           {shown.reason ? <Note className="mt-1 text-xs">{t('tsk.details.reasonLine', { reason: shown.reason })}</Note> : null}
-          {/* The Router's preference for this Task, if it wrote one (roles-and-tiers.md §11):
+          {/* The Router's preference for this Task, if it wrote one (roles-and-tiers.md):
               names, in its order, and why. A fallback to the tier's order, never a pin. */}
           {task.prefer ? (
             <>
@@ -1632,16 +1593,6 @@ function TaskDetails({ data, run, wide, embedded = false, selected, snapshot, so
               <p className="wrap-anywhere">{task.prefer.login_ids.join(t('tsk.details.preferListSep')) || t('tsk.details.preferListEmpty')}</p>
               <Note className="mt-1 text-xs">{t('tsk.details.reasonLine', { reason: task.prefer.reason })}</Note>
             </>
-          ) : null}
-          {/* How the round shown actually ran, as its snapshot recorded it: read-only and to which
-              layer, or writable. Nothing is said for a Task that has not run yet. */}
-          {/* A read-only round's code check, as its settlement judged it (roles-and-tiers.md §5). */}
-          {snapshot ? (
-            <p className="mt-1.5 wrap-anywhere">
-              {run?.error?.code_check
-                ? t('tsk.details.accessWithCheck', { access: accessText(snapshot.access), check: codeCheckText(run.error.code_check) })
-                : t('tsk.details.accessOnly', { access: accessText(snapshot.access) })}
-            </p>
           ) : null}
           {/* What the round may still read on its machine beyond its snapshot (knowledge §4.1, §1.3). */}
           {snapshot?.machine_inputs ? machineInputsText(snapshot.machine_inputs).map((line) => <p key={line} className="mt-1.5 text-xs text-muted-foreground wrap-anywhere">{line}</p>) : null}
@@ -1657,15 +1608,13 @@ function TaskDetails({ data, run, wide, embedded = false, selected, snapshot, so
           {run && !sameSource ? <RoundSourceFacts run={run} snapshot={snapshot} /> : null}
         </section>
 
-        {/* (5) 折叠的调整职能与档位 */}
         {editable ? (
           <Details
-            id={`role-form:${task.id}`}
-            title={t('tsk.details.adjustRoleTier')}
-            {...(task.role_id === null ? { open: true } : {})}
+            id={`dispatch-form:${task.id}`}
+            title={t('tsk.dispatch.title')}
             className="mt-4 border-t border-border pt-2"
           >
-            <RoleForm key={`${task.role_id}:${task.tier_override}:${task.tier_reason}`} task={task} role={data.role} followed={data.review?.of?.tier ?? null} />
+            <DispatchForm key={task.revision} task={task} systemTask={Boolean(task.review_of_json || task.landing_json || task.knowledge_json || data.review?.of)} />
           </Details>
         ) : null}
 
@@ -1862,7 +1811,7 @@ function useTaskWorkspace(
   const current = shown.at(-1);
   const active = runs.some((run) => run.state !== 'ended');
   const over = data ? ['done', 'abandoned'].includes(data.task.state) : false;
-  const isSystemTask = data ? Boolean(data.knowledge) || Boolean(data.review?.of) || data.task.project_id === null : false;
+  const isSystemTask = data ? Boolean(data.knowledge || data.review?.of || data.task.landing_json || data.task.review_of_json || data.task.knowledge_json) || data.task.project_id === null : false;
   const hideComposer = !data
     || data.task.state === 'abandoned'
     || data.task.state === 'waiting_person'

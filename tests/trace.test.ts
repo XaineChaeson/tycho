@@ -9,7 +9,7 @@ test('message-created work points to its queue change and original message', (t)
   f.ledger.setWhitelist({ console: ['user'] }, USER);
   const message = f.ledger.receiveMessage({ channel: 'console', externalId: 'request', actor: 'user', text: '开始这项工作' });
   const ctx = { actor: 'router', messageId: message.id };
-  const task = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: '工作', goal: '完成', acceptance: '通过' }, ctx);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '工作', goal: '完成', acceptance: '通过' }, ctx);
   f.ledger.queueTask(task.id, ctx);
   const input = f.ledger.addInput(task.id, '额外要求', USER);
   const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: '原始目标', session_ref: 'previous-session' } }, USER);
@@ -83,9 +83,9 @@ test('old records with missing dispatch evidence remain explicitly unknown', (t)
 
 test('settlement reports its own result notice through the Outbox', (t) => {
   const f = fixture(t);
-  const task = f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, title: '验证任务', goal: '验证', acceptance: '交报告' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '验证任务', goal: '验证', acceptance: '交报告' }, USER);
   f.ledger.queueTask(task.id, USER);
-  const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { ...f.login.snapshot, tier: 'operate' } }, USER);
+  const run = f.ledger.createRun(task.id, { ...f.login, snapshot: f.login.snapshot }, USER);
   f.ledger.markRunRunning(run.id);
   f.ledger.settleRun(run.id, 0, DONE);
   const delivery = () => traceRun(f.ledger, run.id).settlement;

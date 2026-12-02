@@ -74,7 +74,7 @@ test('the machines page lists each machine as the service has it, with its execu
   const row = ownRow(p, 'b1', 'codex');
   expect(row).toHaveTextContent('codex');
   expect(row).toHaveTextContent('已登录');
-  expect(within(row).getByTitle('model=<模型名>')).toHaveTextContent('决策档');
+  expect(within(row).getByTitle('model=<模型名>')).toHaveTextContent('标准档');
   expect(within(row).getByRole('button', { name: '修改' })).toBeInTheDocument();
   // An account is not a machine: nothing of the accounts page is here.
   expect(screen.queryByRole('button', { name: ADD })).toBeNull();
@@ -255,7 +255,7 @@ test('each machine shows what became of the global entry, executor by executor, 
     executors: [
       { executor: 'claude', installed: true, version: '2.1.303 (Claude Code)', logged_in: true },
       { executor: 'codex', installed: true, version: 'codex-cli 0.162.0', logged_in: true },
-      { executor: 'dsh', installed: true, version: '0.2.2-rc.1', logged_in: null, read_only_offered: false },
+      { executor: 'dsh', installed: true, version: '0.2.2-rc.1', logged_in: null },
     ],
   };
   const p = await machinesApp(undefined, () => ACCOUNTS_PAGE, () => [
@@ -293,9 +293,9 @@ test('a machine that came back by itself shows what it read on itself, row by ro
       executors: {
         at: '2026-11-06T10:30:00.000Z',
         executors: [
-          { executor: 'claude', installed: true, version: '2.1.0 (Claude Code)', logged_in: true, read_only: { available: true, layer: 'tools', checks_code: true } },
-          { executor: 'codex', installed: true, version: 'codex-cli 0.9', logged_in: false, read_only: { available: false, layer: 'filesystem', error: "bwrap: Can't bind mount" } },
-          { executor: 'dsh', installed: true, version: '0.2.2-rc.1', logged_in: null, read_only_offered: false },
+          { executor: 'claude', installed: true, version: '2.1.0 (Claude Code)', logged_in: true },
+          { executor: 'codex', installed: true, version: 'codex-cli 0.9', logged_in: false },
+          { executor: 'dsh', installed: true, version: '0.2.2-rc.1', logged_in: null },
           { executor: 'gone', installed: false, version: null, logged_in: null },
           { executor: 'gemini', installed: true, version: null, logged_in: null, error: '命令没有回答' },
           { executor: 'old', installed: true, version: '0.2.1-rc.5', logged_in: null, unusable: '这一版用不了：不认 --permission-mode，升到 0.2.2-rc.1 以上' },
@@ -311,12 +311,9 @@ test('a machine that came back by itself shows what it read on itself, row by ro
   // named by its id, which is what the rest of the console shows.
   expect(execRow(p, 'mac-mini-01', 'claude')).toHaveTextContent('已安装 · 2.1.0 (Claude Code)');
   expect(execRow(p, 'mac-mini-01', 'claude')).toHaveTextContent('已登录');
-  expect(execRow(p, 'mac-mini-01', 'claude')).toHaveTextContent('可用（工具层）');
   expect(execRow(p, 'mac-mini-01', 'codex')).toHaveTextContent('没登录');
-  expect(execRow(p, 'mac-mini-01', 'codex')).toHaveTextContent("不可用（bwrap: Can't bind mount）");
   // An executor that offers no read-only way says so rather than nothing; one that could not
   // answer keeps its own words; a strength or a login it never read is not invented.
-  expect(execRow(p, 'mac-mini-01', 'dsh')).toHaveTextContent('这个执行器不提供只读');
   expect(execRow(p, 'mac-mini-01', 'dsh')).toHaveTextContent('无法判定');
   expect(execRow(p, 'mac-mini-01', 'gemini')).toHaveTextContent('无法判定（命令没有回答）');
   // Not there at all: nothing else of that entry is said about it.
@@ -584,7 +581,7 @@ test("when there is no list for a machine's own login, its block and its form sa
 
 test("a machine's own login reads as usable only where dispatch would use it: never while signed out, refused, unreported or holding a retired tier", async () => {
   // What the service says of a tier stored as a profile name (service/ledger.ts reads it out).
-  const retired = { tier: 'execute', was: 'execute', text: '机器 b1 上的 opencode 登录 的执行档原来写的是机器上的文件或 profile「execute」：到“机器”页这份登录那里重新填' };
+  const retired = { tier: 'standard', was: 'execute', text: '机器 b1 上的 opencode 登录 的标准档原来写的是机器上的文件或 profile「execute」：到“机器”页这份登录那里重新填' };
   const machines = () => MACHINES.map((each) => (each.id === 'b1' ? { ...each, logins: [
     own('b1', 'codex'),
     own('b1', 'claude', { signed_in: false, usable_here: false }),

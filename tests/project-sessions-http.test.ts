@@ -153,7 +153,7 @@ test('a project is renamed with the same save as its other settings, and a bad n
 // ones (project-sessions, "项目的生命周期"): a ready work is unfinished too, an ended one is not.
 test('a project\'s view counts every unfinished work, not only the moving and the waiting ones', async (t) => {
   const { f, get } = await consoleApp(t);
-  const task = (title: string): string => f.ledger.createTask({ projectId: f.projectId, roleId: 'implement', title, goal: '做', acceptance: '好' }, USER).id;
+  const task = (title: string): string => f.ledger.createTask({ projectId: f.projectId, title, goal: '做', acceptance: '好' }, USER).id;
   f.ledger.queueTask(task('在办'), USER);
   const ready = task('待验收');
   f.force(`UPDATE task SET state = 'ready' WHERE id = ?`, ready);
@@ -196,7 +196,7 @@ test('an empty project is deleted from the console once its name is typed, and o
   assert.equal((await send('DELETE', `/api/projects/${empty}`, { confirm_name: '空项目' })).status, 200);
   assert.equal((await json(await get('/api/projects'))).projects.some(({ id }: { id: string }) => id === empty), false);
 
-  f.ledger.createTask({ projectId: f.projectId, roleId: 'implement', title: '留下的工作', goal: '做', acceptance: '好' }, USER);
+  f.ledger.createTask({ projectId: f.projectId, title: '留下的工作', goal: '做', acceptance: '好' }, USER);
   const listedAgain = (await json(await get('/api/projects'))).projects.find(({ id }: { id: string }) => id === f.projectId);
   assert.deepEqual([listedAgain.deletable.allowed, listedAgain.deletable.reason], [false, '先归档才能删除']);
   const refused = await send('DELETE', `/api/projects/${f.projectId}`, { confirm_name: '试跑' });

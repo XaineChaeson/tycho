@@ -366,8 +366,8 @@ function world(t: TestContext, edit: (accounts: Record<string, Login>) => void =
   const now = (): number => Date.now() + skew;
   let lead = 1;
   const accounts: Record<string, Login> = {
-    t1: machineLogin('h1', 'claude', { tiers: { execute: claudeTier('/tiers/execute.json'), decide: claudeTier('/tiers/decide.json') } }),
-    t2: machineLogin('h2', 'claude', { tiers: { execute: claudeTier('/tiers/execute.json') } }),
+    t1: machineLogin('h1', 'claude', { tiers: { standard: claudeTier('/tiers/execute.json'), light: claudeTier('/tiers/decide.json') } }),
+    t2: machineLogin('h2', 'claude', { tiers: { standard: claudeTier('/tiers/execute.json') } }),
   };
   edit(accounts);
   const machines = memoryMachines({h1:testMachine('h1'),h2:testMachine('h2')},f.ledger);
@@ -394,8 +394,8 @@ function world(t: TestContext, edit: (accounts: Record<string, Login>) => void =
   });
   t.after(() => dispatcher.stop());
   const runsOf = (task: TaskRow): RunRow[] => f.ledger.listRuns(task.id);
-  const queued = (fields: { loginId?: string; roleId?: string; title?: string; tierOverride?: { tier: string; reason?: string } } = {}): TaskRow => {
-    const task = f.ledger.createTask({ projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', roleId: 'implement', ...fields }, USER);
+  const queued = (fields: { loginId?: string; roleId?: string; title?: string; tier?: 'light' | 'standard'; tierReason?: string } = {}): TaskRow => {
+    const task = f.ledger.createTask({ projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', ...fields }, USER);
     f.ledger.queueTask(task.id, USER);
     return f.task(task.id);
   };
@@ -459,7 +459,7 @@ test("a machine's own login refused by its executor is not a quota: the round en
 
 test('a Task that names no account goes on by itself on the next account, told to check the site, in a new session', async (t) => {
   const w = world(t);
-  const task = w.queued({ roleId: 'verify' });
+  const task = w.queued({});
   w.f.ledger.addInput(task.id, '顺便改下文档', USER);
   const first = (await w.tick(task))!;
   assert.equal(first.login_id, T1);
@@ -551,11 +551,11 @@ test('Tasks that name no account follow the tier’s global order without lettin
   // The order is the tier's global one; the project's list only says which logins are allowed.
   w.f.ledger.setProjectLogins(w.f.projectId, [T2, T1], USER);
   assert.equal((await w.tick(w.queued({ title: '项目清单的顺序不算' })))?.login_id, T1);
-  tune(w.f.ledger, 'dispatch.order.execute', [T2, T1]);
+  tune(w.f.ledger, 'dispatch.order.standard', [T2, T1]);
   assert.equal((await w.tick(w.queued({ title: '按全局顺序' })))?.login_id, T2);
   // A writable role on the decide tier: a read-only one waits for a machine that reported its
   // read-only way (readonly-dispatch.test.ts).
-  assert.equal((await w.tick(w.queued({ title: '只有 t1 有', tierOverride: { tier: 'decide', reason: '要先想清楚' } })))?.login_id, T1);
+  assert.equal((await w.tick(w.queued({ title: '只有 t1 有', tier: 'light', tierReason: '要先想清楚' })))?.login_id, T1);
 });
 
 test('a account near the end of its quota goes last when quota.warnPercent is reached until the window starts over', async (t) => {
@@ -575,11 +575,11 @@ test('a account near the end of its quota goes last when quota.warnPercent is re
 });
 
 test('a Task no account of its project can ever take is held with the reason, and does not block the queue', async (t) => {
-  // No account holds the decide tier: the Task can never be placed, and says so. A tier
-  // name outside the two would never reach the queue at all (docs/design/roles-and-tiers.md §8).
-  const w = world(t, (accounts) => { accounts.t1!.tiers = { execute: claudeTier('/tiers/execute.json') }; });
-  const stuck = w.queued({ roleId: 'analyse', tierOverride: { tier: 'decide' } });
-  const fine = w.queued();
+  const w = world(t, accounts => {
+    for (const account of Object.values(accounts)) account.tiers = { light: claudeTier('small') };
+  });
+  const stuck = w.queued({ tier: 'standard' });
+  const fine = w.queued({ tier: 'light' });
   await w.dispatcher.tick();
   assert.deepEqual([w.f.task(stuck.id).state, w.f.task(stuck.id).reason], ['held', '派发失败：没有可用的登录：项目允许的登录里没有带档位 standard 的']);
   assert.equal(w.runsOf(fine)[0]?.login_id, T1);
@@ -671,7 +671,7 @@ test("a machine's own login runs on its machine alone, and only while the projec
 test('two logins on one machine hold separate ceilings, quota rests and usage', async (t) => {
   const w = world(t, accounts => {
     accounts.t1!.maxRuns = 1;
-    accounts.t2 = { id: 'acct', name: 'acct', executor: 'claude', maxRuns: 1, tiers: { execute: claudeTier('/tiers/execute.json') } };
+    accounts.t2 = { id: 'acct', name: 'acct', executor: 'claude', maxRuns: 1, tiers: { standard: claudeTier('/tiers/execute.json') } };
   });
   const T2 = 'acct';
   w.f.ledger.setProjectMachines(w.f.projectId, uidsOf(w.f.ledger, ['h1']), USER);
@@ -693,13 +693,13 @@ test('two logins on one machine hold separate ceilings, quota rests and usage', 
 
 test('a blocked project does not deny another project the same account on an allowed machine', async (t) => {
   // An account: its login goes with the round, so it may run on h1 or h2.
-  const w = world(t, accounts => { accounts.t1 = { id: 'acct', name: 'acct', executor: 'claude', tiers: { execute: claudeTier('/tiers/execute.json') } }; });
+  const w = world(t, accounts => { accounts.t1 = { id: 'acct', name: 'acct', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } }; });
   const T1 = 'acct';
   w.f.ledger.setProjectMachines(w.f.projectId,uidsOf(w.f.ledger,['h1']),USER);
   w.remote.down.add('h1');
   const blocked = w.queued({loginId:T1});
   const other = w.f.ledger.createProject({name:'另一项目',logins:[T1],machines:uidsOf(w.f.ledger,['h2'])},USER);
-  const task = w.f.ledger.createTask({ roleId: 'implement', projectId:other,title:'另一任务',goal:'目标',acceptance:'通过',loginId:T1},USER);
+  const task = w.f.ledger.createTask({ projectId:other,title:'另一任务',goal:'目标',acceptance:'通过',loginId:T1},USER);
   w.f.ledger.queueTask(task.id,USER);
   await w.dispatcher.tick();
   assert.equal(w.f.task(blocked.id).state,'queued');

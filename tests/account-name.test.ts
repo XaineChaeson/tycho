@@ -12,7 +12,7 @@ import { accountNameProblem } from '../shared/logins.ts';
 import { claudeTier, fixture, USER } from './helpers.ts';
 import { consoleApp } from './console-helpers.ts';
 
-const tiers = { execute: claudeTier('m') };
+const tiers = { standard: claudeTier('m') };
 
 test('a new account\'s default name is the executor\'s, and a clash is numbered', (t) => {
   const f = fixture(t);
@@ -105,7 +105,7 @@ test('deleting an account takes it out of every project that allowed it, and say
 test('deleting a machine\'s own login takes it out of the projects too', (t) => {
   const f = fixture(t);
   f.ledger.putAccount({ id: 't1', name: 't1', executor: 'claude', tiers }, USER, 'ref-t1');
-  f.ledger.putMachineLogin({ executor: 'codex', machine: 'h1', tiers: { execute: { kind: 'content', text: 'model=m\n' } } }, USER);
+  f.ledger.putMachineLogin({ executor: 'codex', machine: 'h1', tiers: { standard: { kind: 'content', text: 'model=m\n' } } }, USER);
   const ownId = f.ledger.getMachineLogin('h1', 'codex')!.id;
   const project = f.ledger.createProject({ name: '用它', logins: [ownId, 't1'] }, USER);
   const { projects } = f.ledger.deleteMachineLogin('h1', 'codex', USER);

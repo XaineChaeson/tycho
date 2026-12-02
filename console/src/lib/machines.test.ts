@@ -13,15 +13,14 @@
 // lapsed, a round judged gone read as evidence still to come, a quota that is over still
 // offered for revoking (or one still open not offered), and a spawned machine's delete named
 // as if it were a manual one's — revoking one still registered is not deleting its record.
-// And the read-only probe (roles-and-tiers.md §5): a way that did not start read as
+// And the read-only probe (roles-and-tiers.md): a way that did not start read as
 // available, its own words lost, the layer it reaches left out, or a version too old to take
 // any work read as usable.
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
-import { CHECK_MISSING_TEXT } from '@shared/roles.ts';
 import { joinDecisionText, machineEndLines, machineSourceText, nodeReleaseText } from '@shared/labels.ts';
 import {
-  MACHINE_NAME_FIXED, joinGuide, executorsCaption, executorsEmptyText, executorInstalledText, executorLoginText, executorReadOnlyText, executorWhereText,
+  MACHINE_NAME_FIXED, joinGuide, executorsCaption, executorsEmptyText, executorInstalledText, executorLoginText, executorWhereText,
   inviteExecutorsText, inviteMaterialText, inviteRevocable, inviteUsedText, inviteValidText, joinExpiryText,
   entryLine, executorEntryText, machineExecutorRows, machineRemoval, nodeRunsText, nodeStateLine,
 } from './machines.ts';
@@ -130,24 +129,6 @@ test('what the machine said of being signed in: signed in, not signed in, or wha
   assert.equal(executorLoginText({ executor: 'x', reported: null, login: null }), '没有报告');
 });
 
-test('whether its read-only way started there, by the probe that machine ran, and one that offers none', () => {
-  const readOnly = (over: Partial<MachineExecutor>): string =>
-    executorReadOnlyText({ executor: 'x', reported: { executor: 'x', installed: true, version: '1.0', logged_in: true, ...over }, login: null });
-  assert.equal(readOnly({ read_only: { available: true, layer: 'tools', checks_code: true } }), '可用（工具层）');
-  // A client that does not say it checks a read-only round's code afterwards takes none.
-  assert.equal(readOnly({ read_only: { available: true, layer: 'tools' } }), `不可用（${CHECK_MISSING_TEXT}）`);
-  assert.equal(readOnly({ read_only: { available: false, layer: 'filesystem', error: "bwrap: Can't bind mount" } }), "不可用（bwrap: Can't bind mount）");
-  // Its way did not start and it gave no reason: said as such, not left blank.
-  assert.equal(readOnly({ read_only: { available: false, layer: 'tools' } }), '不可用（未提供原因）');
-  // An executor with no read-only way of its own says so rather than nothing.
-  assert.equal(readOnly({ read_only_offered: false }), '这个执行器不提供只读');
-  // A client that did not ask says nothing — and that is not the same as offering none.
-  assert.equal(readOnly({}), '没有报告');
-  assert.notEqual(readOnly({}), readOnly({ read_only_offered: false }));
-  assert.equal(readOnly({ installed: false }), '—');
-  assert.equal(readOnly({ unusable: '这一版用不了' }), '—');
-  assert.equal(executorReadOnlyText({ executor: 'x', reported: null, login: ownLogin('x') }), '没有报告');
-});
 
 // When the machine read its executors is always said, so an old report cannot read as a
 // fresh one.

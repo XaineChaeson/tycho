@@ -106,12 +106,12 @@ test('queued inputs can be updated and deleted via ledger and HTTP, emit change 
 
 test('landableOf populates active_landing_task_state and active_landing_task_title when landing is active', (t) => {
   const f = fixture(t);
-  const task = f.ledger.createTask({ projectId: f.projectId, roleId: 'verify', title: '修复鉴权', goal: '修复鉴权流程' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '修复鉴权', goal: '修复鉴权流程' }, USER);
   const commit = 'a'.repeat(40);
   const pr = 'https://github.com/o/r/pull/42';
 
   f.ledger.queueTask(task.id, USER);
-  const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', tier: 'operate' }, expectedRevision: 1 }, USER);
+  const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', tier: 'standard' }, expectedRevision: 1 }, USER);
   f.ledger.markRunRunning(run.id);
   f.ledger.settleRun(run.id, 0, {
     status: 'done',

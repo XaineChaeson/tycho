@@ -8,7 +8,7 @@ import { codexAdapter } from '../adapters/codex.ts';
 import { encodeCodexOAuthLease, materializeCodexWorkerHome, removeCodexAuthFile } from '../adapters/codex-auth.ts';
 import { roundTurn } from '../runner/snapshot.ts';
 import { fillPlaces } from '../node/watch.ts';
-const turn = roundTurn({ brief: 'b', history: [], executor: 'codex', tier: 'execute', tier_value: { kind: 'content', text: 'model="m"\n' }, timeout_ms: 60_000 }, 'r1');
+const turn = roundTurn({ brief: 'b', history: [], executor: 'codex', tier: 'standard', tier_value: { kind: 'content', text: 'model="m"\n' }, timeout_ms: 60_000 }, 'r1');
 test('writable launch defaults to danger-full-access without --approve-for-me/--sandbox, and inherit-machine defers to native config', () => {
   const made = codexAdapter.launch(turn).argv;
   assert.ok(made.includes('approval_policy="never"'));
@@ -27,7 +27,7 @@ test('writable launch defaults to danger-full-access without --approve-for-me/--
   }
 });
 test('readonly launch keeps native harness without overlaying --sandbox read-only and still passes --add-dir artifacts', () => {
-  const argv = codexAdapter.launch({ ...turn, readOnly: true }).argv;
+  const argv = codexAdapter.launch({ ...turn }).argv;
   assert.ok(!argv.includes('--sandbox'));
   assert.ok(argv.includes('approval_policy="never"'));
   assert.ok(!argv.includes('--approve-for-me'));

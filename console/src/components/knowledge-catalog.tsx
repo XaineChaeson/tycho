@@ -5,7 +5,7 @@ import { ExternalLink, Search, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import {
-  ANY_ROLE_LABEL, ENTRY_STATE_LABELS, GLOBAL_LABEL, KIND_LABELS, LOADING_LABELS, citation,
+  ENTRY_STATE_LABELS, GLOBAL_LABEL, KIND_LABELS, LOADING_LABELS, citation,
   type KnowledgeKind, type Loading,
 } from '@shared/knowledge.ts';
 import { t as tr } from '@shared/i18n.ts';
@@ -13,7 +13,7 @@ import type {
   DirectorySkill, EntryMachinesMap, IgnoredSkillEntry, SkillRegistryBinding,
 } from '@shared/skill-catalog.ts';
 import { Copyable, Details, Empty, Mono, Note, Problem, Rows, SectionTitle } from '@/components/bits';
-import { entryPath, kib, loadingText, reviewText, rolesText, scopeOf, type Names } from '@/components/knowledge-bits';
+import { entryPath, kib, loadingText, reviewText, scopeOf, type Names } from '@/components/knowledge-bits';
 import { Markdown } from '@/components/markdown';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -35,7 +35,6 @@ export interface KnowledgeCatalogProps {
   ignoredSkills: readonly IgnoredSkillEntry[];
   skillsDir?: string;
   projects: readonly { id: string; name: string }[];
-  roles: readonly { id: string; name: string }[];
   machines?: readonly { id: string; host: string }[];
   entryMachines?: EntryMachinesMap;
   initialQuery?: string;
@@ -55,7 +54,6 @@ type CatalogItem =
       kind: KnowledgeKind;
       loading: Loading;
       project_ids: string[] | null;
-      roles: string[];
       machine_ids: string[] | null;
       inactive: boolean;
       inactiveLabel: string | null;
@@ -72,7 +70,6 @@ type CatalogItem =
       kind: 'skill';
       loading: Loading;
       project_ids: string[] | null;
-      roles: string[];
       machine_ids: string[] | null;
       inactive: boolean;
       inactiveLabel: string | null;
@@ -118,7 +115,7 @@ const normalizeBinding = (binding: SkillRegistryBinding): SkillRegistryBinding =
   enabled: binding.enabled,
   loading: binding.loading,
   project_ids: normalizeIds(binding.project_ids),
-  roles: [...binding.roles].sort(),
+  roles: [],
   machine_ids: normalizeIds(binding.machine_ids),
 });
 
@@ -159,7 +156,6 @@ function machineBadgeInfo(
 
 function CatalogRow({
   item,
-  names,
   machines,
   active,
   compact = false,
@@ -167,7 +163,6 @@ function CatalogRow({
   buttonRef,
 }: {
   item: CatalogItem;
-  names: Names;
   machines: readonly MachineOption[];
   active: boolean;
   compact?: boolean;
@@ -230,12 +225,6 @@ function CatalogRow({
             </>
           ) : null}
 
-          {(!compact || item.roles.length > 0) ? (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="truncate text-muted-foreground">{rolesText(names, item.roles)}</span>
-            </>
-          ) : null}
 
           <span aria-hidden="true">·</span>
           {machineBadge ? (
@@ -448,11 +437,7 @@ function LedgerDetailPane({
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-muted-foreground">
           <span>
             <span className="text-faint">{t('know.catalog.metaScope')}</span>
-            <span className="font-medium text-foreground">{scopeOf(names, entry.project_ids, entry.roles)}</span>
-          </span>
-          <span>
-            <span className="text-faint">{t('know.catalog.metaRole')}</span>
-            <span className="font-medium text-foreground">{rolesText(names, entry.roles)}</span>
+            <span className="font-medium text-foreground">{scopeOf(names, entry.project_ids)}</span>
           </span>
           <span>
             <span className="text-faint">{t('know.catalog.metaLoading')}</span>
@@ -521,13 +506,11 @@ function LedgerDetailPane({
 function DirectorySkillPane({
   skill,
   projects,
-  roles,
   machines,
   showHeader,
 }: {
   skill: DirectorySkill;
   projects: readonly { id: string; name: string }[];
-  roles: readonly { id: string; name: string }[];
   machines: readonly MachineOption[];
   showHeader: boolean;
 }) {
@@ -546,13 +529,10 @@ function DirectorySkillPane({
     { value: 'machines', label: t('know.machine.specific') },
   ] as const;
   const projectIdsKey = projects.map((project) => project.id).join('\0');
-  const roleIdsKey = roles.map((role) => role.id).join('\0');
   const machineIdsKey = machines.map((machine) => machine.id).join('\0');
   const knownProjectIds = useMemo(() => new Set(projects.map((project) => project.id)), [projectIdsKey]);
-  const knownRoleIds = useMemo(() => new Set(roles.map((role) => role.id)), [roleIdsKey]);
   const knownMachineIds = useMemo(() => new Set(machines.map((machine) => machine.id)), [machineIdsKey]);
   const filterProjects = (ids: readonly string[] | null): string[] => (ids ?? []).filter((id) => knownProjectIds.has(id));
-  const filterRoles = (ids: readonly string[]): string[] => ids.filter((id) => knownRoleIds.has(id));
   const filterMachines = (ids: readonly string[] | null | undefined): string[] => {
     if (!ids) return [];
     return machines.length > 0 ? ids.filter((id) => knownMachineIds.has(id)) : [...ids];
@@ -565,7 +545,6 @@ function DirectorySkillPane({
   const [loading, setLoading] = useState<Loading>(normalizedServer.loading);
   const [scope, setScope] = useState<'global' | 'projects'>(normalizedServer.project_ids === null ? 'global' : 'projects');
   const [projectIds, setProjectIds] = useState<string[]>(() => filterProjects(normalizedServer.project_ids));
-  const [selectedRoles, setSelectedRoles] = useState<string[]>(() => filterRoles(normalizedServer.roles));
   const [machineScope, setMachineScope] = useState<'all' | 'machines'>(normalizedServer.machine_ids === null ? 'all' : 'machines');
   const [selectedMachines, setSelectedMachines] = useState<string[]>(() => filterMachines(normalizedServer.machine_ids));
   const [busy, setBusy] = useState(false);
@@ -578,16 +557,15 @@ function DirectorySkillPane({
     setLoading(normalizedServer.loading);
     setScope(normalizedServer.project_ids === null ? 'global' : 'projects');
     setProjectIds(filterProjects(normalizedServer.project_ids));
-    setSelectedRoles(filterRoles(normalizedServer.roles));
     setMachineScope(normalizedServer.machine_ids === null ? 'all' : 'machines');
     setSelectedMachines(filterMachines(normalizedServer.machine_ids));
-  }, [skill.slug, bindingKey, projectIdsKey, roleIdsKey, machineIdsKey]);
+  }, [skill.slug, bindingKey, projectIdsKey, machineIdsKey]);
 
   const draftBinding: SkillRegistryBinding = {
     enabled,
     loading,
     project_ids: scope === 'global' ? null : [...projectIds].sort(),
-    roles: [...selectedRoles].sort(),
+    roles: [],
     machine_ids: machineScope === 'all' ? null : [...selectedMachines].sort(),
   };
 
@@ -756,38 +734,6 @@ function DirectorySkillPane({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-            <span className="w-14 flex-none text-muted-foreground">{t('know.catalog.applicableRoles')}</span>
-            {roles.length ? (
-              <fieldset className="min-w-0 flex-1">
-                <legend className="sr-only">{t('know.catalog.applicableRoles')}</legend>
-                <ul className="flex flex-wrap items-center gap-x-4 gap-y-0.5">
-                  {roles.map((role) => (
-                    <li key={role.id}>
-                      <Choice className="min-h-hit-sm text-xs">
-                        <Checkbox
-                          checked={selectedRoles.includes(role.id)}
-                          disabled={busy}
-                          onChange={(event) => {
-                            setSelectedRoles(
-                              event.target.checked
-                                ? [...selectedRoles, role.id]
-                                : selectedRoles.filter((each) => each !== role.id),
-                            );
-                            markEdited();
-                          }}
-                        />
-                        {role.name}
-                      </Choice>
-                    </li>
-                  ))}
-                  {selectedRoles.length === 0 ? (
-                    <li className="text-faint">{t('know.catalog.anyRoleParen', { label: ANY_ROLE_LABEL })}</li>
-                  ) : null}
-                </ul>
-              </fieldset>
-            ) : <Note className="text-xs">{t('know.catalog.noRolesDefined', { anyRole: ANY_ROLE_LABEL })}</Note>}
-          </div>
         </div>
 
         {invalidScope ? <Note className="text-xs">{t('know.catalog.selectProjectHint')}</Note> : null}
@@ -835,7 +781,6 @@ function ItemDetailPane({
   item,
   names,
   projects,
-  roles,
   machines,
   entryMachines,
   showHeader,
@@ -843,7 +788,6 @@ function ItemDetailPane({
   item: CatalogItem;
   names: Names;
   projects: readonly { id: string; name: string }[];
-  roles: readonly { id: string; name: string }[];
   machines: readonly MachineOption[];
   entryMachines: EntryMachinesMap;
   showHeader: boolean;
@@ -865,7 +809,6 @@ function ItemDetailPane({
       key={item.skill.slug}
       skill={item.skill}
       projects={projects}
-      roles={roles}
       machines={machines}
       showHeader={showHeader}
     />
@@ -920,7 +863,6 @@ export function KnowledgeCatalog({
   ignoredSkills,
   skillsDir,
   projects,
-  roles,
   machines = EMPTY_MACHINES,
   entryMachines = EMPTY_ENTRY_MACHINES,
   initialQuery = '',
@@ -937,7 +879,6 @@ export function KnowledgeCatalog({
   const [query, setQuery] = useState(initialQuery);
   const [loadingFilter, setLoadingFilter] = useState<LoadingFilter>('all');
   const [scopeFilter, setScopeFilter] = useState('');
-  const [roleFilter, setRoleFilter] = useState('');
   const [machineFilter, setMachineFilter] = useState('');
   const [showInactive, setShowInactive] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(initialSelectedId);
@@ -956,7 +897,7 @@ export function KnowledgeCatalog({
     onSelectedChange?.(id);
   };
 
-  const names = useMemo<Names>(() => ({ projects: [...projects], roles: [...roles] }), [projects, roles]);
+  const names = useMemo<Names>(() => ({ projects: [...projects] }), [projects]);
 
   // Merge ledger entries and directory skills, skipping any managed ledger-materialized SKILL.md
   // (matching backend applicableDirectorySkills so UI and dispatch never diverge).
@@ -972,7 +913,6 @@ export function KnowledgeCatalog({
         kind: entry.kind,
         loading: entry.loading,
         project_ids: entry.project_ids,
-        roles: entry.roles,
         machine_ids: normalizeIds(entryMachines[entry.id]),
         inactive: retired,
         inactiveLabel: retired ? ENTRY_STATE_LABELS.retired : null,
@@ -995,7 +935,6 @@ export function KnowledgeCatalog({
         kind: 'skill',
         loading: skill.binding.loading,
         project_ids: skill.binding.project_ids,
-        roles: skill.binding.roles,
         machine_ids: normalizeIds(skill.binding.machine_ids),
         inactive: disabled,
         inactiveLabel: disabled ? t('common.disabled') : null,
@@ -1021,11 +960,6 @@ export function KnowledgeCatalog({
     } else if (scopeFilter) {
       if (item.project_ids === null || !item.project_ids.includes(scopeFilter)) return false;
     }
-    if (roleFilter === ROLE_ANY) {
-      if (item.roles.length !== 0) return false;
-    } else if (roleFilter) {
-      if (!item.roles.includes(roleFilter)) return false;
-    }
     if (machineFilter === MACHINE_ALL_ONLY) {
       if (item.machine_ids !== null) return false;
     } else if (machineFilter) {
@@ -1033,7 +967,7 @@ export function KnowledgeCatalog({
     }
     if (queryTokens.length > 0 && !queryTokens.every((token) => item.searchText.includes(token))) return false;
     return true;
-  }), [allItems, loadingFilter, scopeFilter, roleFilter, machineFilter, queryTokens]);
+  }), [allItems, loadingFilter, scopeFilter, machineFilter, queryTokens]);
 
   const hiddenInactive = useMemo(() => matchedBase.filter((item) => item.inactive).length, [matchedBase]);
   const shown = useMemo(
@@ -1073,7 +1007,7 @@ export function KnowledgeCatalog({
         .sort(([, a], [, b]) => order(a, b))
         .map(([key, ids]) => ({
           key,
-          label: scopeOf(names, ids, []),
+          label: scopeOf(names, ids),
           items: sortItems(shown.filter((item) => item.project_ids !== null && keyOf(item.project_ids) === key)),
         })),
     ].filter((group) => group.items.length > 0);
@@ -1081,7 +1015,7 @@ export function KnowledgeCatalog({
 
   const visibleItems = useMemo(() => groups.flatMap((group) => group.items), [groups]);
 
-  const hasActiveFilters = Boolean(query.trim() || loadingFilter !== 'all' || scopeFilter || roleFilter || machineFilter);
+  const hasActiveFilters = Boolean(query.trim() || loadingFilter !== 'all' || scopeFilter || machineFilter);
   const explicitSelectedItem = selectedId === null ? null : allItems.find((item) => item.id === selectedId) ?? null;
   const wideActiveItem = isWide
     ? ((selectedId !== null ? visibleItems.find((item) => item.id === selectedId) : undefined) ?? visibleItems[0] ?? explicitSelectedItem)
@@ -1118,7 +1052,6 @@ export function KnowledgeCatalog({
     setQuery('');
     setLoadingFilter('all');
     setScopeFilter('');
-    setRoleFilter('');
     setMachineFilter('');
   };
 
@@ -1161,11 +1094,6 @@ export function KnowledgeCatalog({
             {projects.map((project) => <Option key={project.id} value={project.id}>{project.name}</Option>)}
           </Select>
 
-          <Select aria-label={t('know.catalog.filterRoleAria')} className="w-auto max-w-[116px] min-w-0" value={roleFilter} onChange={(event) => setRoleFilter(event.target.value)}>
-            <Option value="">{t('know.catalog.allRoles')}</Option>
-            <Option value={ROLE_ANY}>{ANY_ROLE_LABEL}</Option>
-            {roles.map((role) => <Option key={role.id} value={role.id}>{role.name}</Option>)}
-          </Select>
 
           <Select aria-label={t('know.catalog.filterMachineAria')} className="w-auto max-w-[136px] min-w-0" value={machineFilter} onChange={(event) => setMachineFilter(event.target.value)}>
             <Option value="">{t('know.machine.all')}</Option>
@@ -1210,7 +1138,6 @@ export function KnowledgeCatalog({
                         <CatalogRow
                           key={item.id}
                           item={item}
-                          names={names}
                           machines={machines}
                           active={wideActiveItem?.id === item.id}
                           compact
@@ -1229,7 +1156,6 @@ export function KnowledgeCatalog({
                     item={wideActiveItem}
                     names={names}
                     projects={projects}
-                    roles={roles}
                     machines={machines}
                     entryMachines={entryMachines}
                     showHeader
@@ -1256,7 +1182,6 @@ export function KnowledgeCatalog({
                         <CatalogRow
                           key={item.id}
                           item={item}
-                          names={names}
                           machines={machines}
                           active={false}
                           onSelect={selectItem}
@@ -1314,7 +1239,6 @@ export function KnowledgeCatalog({
               item={explicitSelectedItem}
               names={names}
               projects={projects}
-              roles={roles}
               machines={machines}
               entryMachines={entryMachines}
               showHeader={false}

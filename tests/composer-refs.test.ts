@@ -103,8 +103,8 @@ async function isolationSetup(t: TestContext) {
   f.ledger.wiki.grantProject(vaultA.id, { project_id: a, can_propose: false }, OWNER);
   f.ledger.wiki.grantProject(vaultB.id, { project_id: b, can_propose: false }, OWNER);
 
-  f.ledger.createTask({ projectId: a, title: 'A 任务', goal: '做 A 的事', acceptance: '做完', roleId: 'implement' }, USER);
-  f.ledger.createTask({ projectId: b, title: 'B 任务', goal: '做 B 的事', acceptance: '做完', roleId: 'implement' }, USER);
+  f.ledger.createTask({ projectId: a, title: 'A 任务', goal: '做 A 的事', acceptance: '做完' }, USER);
+  f.ledger.createTask({ projectId: b, title: 'B 任务', goal: '做 B 的事', acceptance: '做完' }, USER);
 
   f.ledger.nodePools.createPool({ id: 'refs-pool-a', name: 'A 池', description: 'A 专用池', max_nodes: null, project_ids: [a] }, USER);
   f.ledger.nodePools.createPool({ id: 'refs-pool-b', name: 'B 池', description: 'B 专用池', max_nodes: null, project_ids: [b] }, USER);
@@ -268,7 +268,7 @@ test('catalogue 里的 machines[].id 就是 create_task 的 machine_id 接受的
 
   // The registration number is not what `machine_id` takes: the ledger refuses it.
   assert.throws(
-    () => f.ledger.createTask({ projectId: a, title: '注册号', goal: 'g', acceptance: 'a', roleId: 'implement', machineId: machineA.uid }, USER),
+    () => f.ledger.createTask({ projectId: a, title: '注册号', goal: 'g', acceptance: 'a', machineId: machineA.uid }, USER),
     /不在项目允许的机器范围内|机器不存在/,
   );
 });
@@ -460,7 +460,7 @@ test('offset 分页：第 2 页与第 1 页不重叠，has_more 到最后一页�
   const f = fixture(t);
   const project = f.ledger.createProject({ name: '分页', loginMode: 'all' }, USER);
   for (let index = 0; index < 100; index += 1) {
-    f.ledger.createTask({ projectId: project, title: `分页任务 ${String(index).padStart(3, '0')}`, goal: 'g', acceptance: 'a', roleId: 'implement' }, USER);
+    f.ledger.createTask({ projectId: project, title: `分页任务 ${String(index).padStart(3, '0')}`, goal: 'g', acceptance: 'a' }, USER);
   }
   const app = await consoleApp(t, { f });
 

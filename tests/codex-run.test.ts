@@ -17,9 +17,9 @@ import { stage, until } from './stage.ts';
 const options = { timeout: 60_000 };
 const DIR = join(import.meta.dirname, 'fixtures', 'codex', '0.163.0');
 // The machine h1's own Codex login: a Codex subscription stays on the machine it is on.
-const CODEX: Account = machineLogin('h1', 'codex', { tiers: { execute: codexTier('execute') } });
+const CODEX: Account = machineLogin('h1', 'codex', { tiers: { standard: codexTier('standard') } });
 // An account, which can change executor under one name.
-const T1: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { execute: claudeTier('/tiers/execute.json') } };
+const T1: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } };
 
 const recording = (name: string): string => readFileSync(join(DIR, `${name}.ndjson`), 'utf8');
 
@@ -35,7 +35,7 @@ test('the service starts a Codex login on its tier content, and settles what it 
   const service = await start();
   const task = queued(service);
   const run = await launched(service, task);
-  assert.deepEqual(snapshotOf(run).tier_value, codexTier('execute'));
+  assert.deepEqual(snapshotOf(run).tier_value, codexTier('standard'));
   Object.assign(remote.runOf(run.id), { stdout: finalMessage({ status: 'done', summary: '好了', artifacts: [{ kind: 'commit', ref: 'c0ffee' }, { kind: 'report', ref: 'report.md' }] }), exit: 0, pid_alive: false, marked: false });
   await until(() => service.ledger.getRun(run.id).state === 'ended', '结算');
   assert.equal(service.ledger.getRun(run.id).exit_kind, 'completed');
@@ -63,7 +63,7 @@ test('a account changed to Codex still settles its old Claude Run as Claude, fro
   // This case changes only executor configuration. Keep the staged synthetic credential
   // generation readable; real replacement/ref-change rejection has its own guard tests.
   const configured=openLedger(join(dataDir,'ledger.db'));
-  try{configured.putAccount({...T1,executor:'codex',tiers:{execute:codexTier('execute')}},{actor:'test'},credential.ref);}finally{configured.close();}
+  try{configured.putAccount({...T1,executor:'codex',tiers:{standard:codexTier('standard')}},{actor:'test'},credential.ref);}finally{configured.close();}
   const service = await start();
   assert.equal(service.ledger.getAccount('t1')!.executor,'codex');
   assert.equal(service.accounts.credentialOf('t1')?.ref,credential.ref);

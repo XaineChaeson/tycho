@@ -164,9 +164,9 @@ test('only Weixin enabled still receives actual ready results, batched results a
   const f = fixture(t, { noticeTargets: () => [{ channel: 'weixin', target: { chatid: owner, chat_type: 1 } }],
     pushPolicy: () => ({ resultWindowMs: 1000, remindMs: 1000, remindMax: 1 }) });
   f.ledger.setChannels(['console', 'weixin']);
-  const firstTask = f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, title: '微信验证交付', goal: '验证', acceptance: '交报告' }, USER);
+  const firstTask = f.ledger.createTask({ projectId: f.projectId, title: '微信验证交付', goal: '验证', acceptance: '交报告' }, USER);
   f.ledger.queueTask(firstTask.id, USER);
-  const firstRun = f.ledger.createRun(firstTask.id, { ...f.login, snapshot: { ...f.login.snapshot, tier: 'operate' } }, USER);
+  const firstRun = f.ledger.createRun(firstTask.id, { ...f.login, snapshot: f.login.snapshot }, USER);
   f.ledger.markRunRunning(firstRun.id);
   const first = { task: f.task(firstTask.id), run: f.run(firstRun.id) };
   f.ledger.settleRun(first.run.id, 0, { status: 'done', summary: '完成', artifacts: [{ kind: 'commit', ref: 'c0ffee' }, { kind: 'report', ref: 'report.md' }] });
@@ -205,10 +205,10 @@ test('only Weixin can deliver an owner-accepted report without a Router wake or 
   const incoming = f.ledger.receiveMessage({ channel: 'console', externalId: 'request', actor: 'user', text: '验证完成后通知我，由我验收', projectId: f.projectId });
   f.ledger.takeNextTurn(f.projectId);
   const ctx = { actor: 'router', messageId: incoming.id };
-  const task = f.ledger.createTask({ projectId: f.projectId, title: '微信验证', roleId: 'verify', goal: '验证', acceptance: '交报告', onReady: 'notify_owner' }, ctx);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '微信验证', goal: '验证', acceptance: '交报告', onReady: 'notify_owner' }, ctx);
   f.ledger.queueTask(task.id, ctx);
   f.ledger.finishMessage(incoming.id, 'processed');
-  const run = f.ledger.createRun(task.id, { ...f.login, expectedRevision: task.revision, snapshot: { ...f.login.snapshot, tier: 'operate' } }, USER);
+  const run = f.ledger.createRun(task.id, { ...f.login, expectedRevision: task.revision, snapshot: f.login.snapshot }, USER);
   f.ledger.markRunRunning(run.id);
   const report = { status: 'done', summary: '验证完成', artifacts: [{ kind: 'report', ref: 'report.md' }] };
   assert.deepEqual(f.ledger.settleRun(run.id, 0, report), { late: false, task_state: 'ready' });

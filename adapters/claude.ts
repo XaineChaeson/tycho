@@ -667,7 +667,7 @@ export const claudeAdapter: Adapter = {
   tierForm: { ...SETTINGS_JSON, fields: ['model', 'effort'], efforts: TIER_EFFORTS },
   // A login adopted from what a machine reports signed in runs on the machine's own model,
   // with the strength each tier is for.
-  ownLoginTiers: { decide: { effort: 'high' }, execute: { effort: 'medium' } },
+  ownLoginTiers: { light: { effort: 'medium' }, standard: { effort: 'high' } },
   checkTier,
   // A token is the account's own access to the API, so the account's list is the API's;
   // without one the CLI can still say which aliases and levels it takes.

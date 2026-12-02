@@ -40,11 +40,11 @@ import { signIn, stage, until } from './stage.ts';
 
 // The adapters themselves: an account is checked against what its executor declares.
 const EXECUTORS = { claude: claudeAdapter, codex: codexAdapter, dsh: dshAdapter };
-const VALID: AccountInput = { executor: 'claude', tiers: { execute: claudeTier('/tiers/execute.json') } };
+const VALID: AccountInput = { executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } };
 // What a new account is made with: its login token.
 const MADE: AccountInput = { ...VALID, credential: 'token-1' };
 // An account as the whole service holds one, and its token.
-const T1: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { execute: claudeTier('/tiers/execute.json') } };
+const T1: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } };
 const options = { timeout: 60_000 };
 const json = async (response: Response): Promise<any> => response.json();
 
@@ -73,7 +73,7 @@ function setup(t: TestContext, f: Fixture = fixture(t, {}, false)) {
 
 test('a complete account passes, with what is optional left out', () => {
   const checked = checkAccount({ ...VALID, name: 't1' }, EXECUTORS);
-  assert.deepEqual({ ...checked, tiers: { ...checked.tiers } }, { name: 't1', executor: 'claude', tiers: { execute: claudeTier('/tiers/execute.json') } });
+  assert.deepEqual({ ...checked, tiers: { ...checked.tiers } }, { name: 't1', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } });
   // What a form sends for a field left empty is the same as leaving it out.
   const blank = checkAccount({ ...VALID, name: 't1', permissionMode: '', timeoutMs: null }, EXECUTORS);
   for (const field of ['permissionMode', 'timeoutMs'] as const) assert.ok(!(field in blank), field);
@@ -91,11 +91,11 @@ test('an account needs a supported executor and tier, and names no machines: a l
   for (const machines of [[], ['h1'], 'h1', null]) {
     assert.match(refusal({ ...VALID, machines } as AccountInput), /账号不再列机器/, JSON.stringify(machines));
   }
-  for (const tiers of [undefined, {}, [], 'execute', null]) assert.match(refusal({ ...VALID, tiers }), /档位至少要填一个|档位须为对象/, JSON.stringify(tiers));
-  assert.match(refusal({ ...VALID, tiers: { execute: { kind: 'content', text: ' ' } } }), /档位 execute：内容不能为空/);
+  for (const tiers of [undefined, {}, [], 'standard', null]) assert.match(refusal({ ...VALID, tiers }), /档位至少要填一个|档位须为对象/, JSON.stringify(tiers));
+  assert.match(refusal({ ...VALID, tiers: { standard: { kind: 'content', text: ' ' } } }), /档位 standard：内容不能为空/);
   // A tier is the executor's own text, and nothing else: not the name of a file on the machine.
   for (const value of ['/tiers/execute.json', 5, { kind: 'ref', value: '/tiers/execute.json' }, { kind: 'content' }]) {
-    assert.match(refusal({ ...VALID, tiers: { execute: value } }), /档位 execute (要写成 \{ "kind": "content"|的内容应为一段文字)/, JSON.stringify(value));
+    assert.match(refusal({ ...VALID, tiers: { standard: value } }), /档位 standard (要写成 \{ "kind": "content"|的内容应为一段文字)/, JSON.stringify(value));
   }
 });
 
@@ -107,10 +107,10 @@ test('the tier map holds only the fixed names, and has no prototype to read one 
     refusal(JSON.parse('{"executor":"claude","tiers":{"__proto__":"/p.json"}}') as AccountInput),
     /不能有 __proto__/,
   );
-  const { tiers } = checkAccount({ executor: 'claude', tiers: { execute: { kind: 'content', text: '{"model":"m"}' } } }, EXECUTORS);
+  const { tiers } = checkAccount({ executor: 'claude', tiers: { standard: { kind: 'content', text: '{"model":"m"}' } } }, EXECUTORS);
   assert.equal(tiers.toString, undefined);
   assert.equal(tiers.constructor, undefined);
-  assert.deepEqual(Object.keys(tiers), ['execute']);
+  assert.deepEqual(Object.keys(tiers), ['standard']);
 });
 
 // What a permission mode may be is the executor's own declaration: Claude's, Codex's, and
@@ -118,10 +118,10 @@ test('the tier map holds only the fixed names, and has no prototype to read one 
 test('a permission mode is one the account\'s own executor declares', () => {
   assert.equal(checkAccount({ ...VALID, permissionMode: 'acceptEdits' }, EXECUTORS).permissionMode, 'acceptEdits');
   assert.match(refusal({ ...VALID, permissionMode: 'anything' }), /权限模式应为 bypassPermissions、acceptEdits、default、plan 之一/);
-  assert.equal(checkAccount({ ...VALID, executor: 'codex', tiers: { execute: codexTier('m') }, permissionMode: 'workspace-write' }, EXECUTORS).permissionMode, 'workspace-write');
-  assert.match(refusal({ ...VALID, executor: 'codex', tiers: { execute: codexTier('m') }, permissionMode: 'acceptEdits' }), /权限模式应为 danger-full-access、workspace-write、read-only、inherit-machine 之一/);
+  assert.equal(checkAccount({ ...VALID, executor: 'codex', tiers: { standard: codexTier('m') }, permissionMode: 'workspace-write' }, EXECUTORS).permissionMode, 'workspace-write');
+  assert.match(refusal({ ...VALID, executor: 'codex', tiers: { standard: codexTier('m') }, permissionMode: 'acceptEdits' }), /权限模式应为 danger-full-access、workspace-write、read-only、inherit-machine 之一/);
   // A dsh account is a line; its tier names a model on that line.
-  const dsh = { executor: 'dsh', provider: { line: 'official' }, tiers: { execute: { kind: 'content', text: '- id: agent-default-model\n  config:\n    provider: deepseek-official\n    model: m\n' } } };
+  const dsh = { executor: 'dsh', provider: { line: 'official' }, tiers: { standard: { kind: 'content', text: '- id: agent-default-model\n  config:\n    provider: deepseek-official\n    model: m\n' } } };
   assert.equal(checkAccount({ ...dsh, permissionMode: 'workspace-write' }, EXECUTORS).permissionMode, 'workspace-write');
   assert.match(refusal({ ...dsh, permissionMode: 'acceptEdits' }), /权限模式应为 read-only、workspace-write、danger-full-access 之一/);
 });
@@ -152,10 +152,10 @@ test('an account is made with its login token or not at all, and only for an exe
   assert.throws(() => accounts.put({ ...({ ...VALID, credential: '' }), name: 't1' }, USER), (err: Error) => err.message === NO_CREDENTIAL_TEXT);
   assert.throws(() => accounts.put({ ...({ ...VALID, credential: 'has space' }), name: 't1' }, USER), /登录的密钥应为一段不含空白的文字/);
   // Codex's subscription login cannot be carried from machine to machine: it is a machine's own.
-  assert.throws(() => accounts.put({ ...({ executor: 'codex', tiers: { execute: { kind: 'content', text: 'model=m\n' } }, credential: 'k' }), name: 'c1' }, USER), /codex 的登录不能交给 tycho 保管：它只能是机器自己的登录/);
+  assert.throws(() => accounts.put({ ...({ executor: 'codex', tiers: { standard: { kind: 'content', text: 'model=m\n' } }, credential: 'k' }), name: 'c1' }, USER), /codex 的登录不能交给 tycho 保管：它只能是机器自己的登录/);
   assert.deepEqual(f.dump(), before, '一个字也没写进账本');
   // The ledger refuses one too, whoever asks it.
-  assert.throws(() => f.ledger.putAccount({ id: 'raw', name: 'raw', executor: 'claude', tiers: { execute: claudeTier('/t.json') } }, USER), (err: Error) => err.message === NO_CREDENTIAL_TEXT);
+  assert.throws(() => f.ledger.putAccount({ id: 'raw', name: 'raw', executor: 'claude', tiers: { standard: claudeTier('/t.json') } }, USER), (err: Error) => err.message === NO_CREDENTIAL_TEXT);
 
   const { account, created } = accounts.put({ ...(MADE), name: 't1' }, USER);
   const t1 = account.id;
@@ -171,8 +171,8 @@ test('an account is made with its login token or not at all, and only for an exe
   assert.equal(existsSync(accountCredentialFile(f.dir, ref1)), false, '换下来的令牌文件删掉');
   // Another executor reads another kind of token: the change has to bring one.
   const ledger = f.ledger;
-  ledger.putAccount({ id: 'x1', name: 'x1', executor: 'claude', tiers: { execute: claudeTier('/t.json') } }, USER, 'ref-x1');
-  assert.throws(() => ledger.putAccount({ id: 'x1', name: 'x1', executor: 'dsh', tiers: { execute: dshTier('/t.yml') } }, USER), /换执行器要同时填新执行器的登录令牌/);
+  ledger.putAccount({ id: 'x1', name: 'x1', executor: 'claude', tiers: { standard: claudeTier('/t.json') } }, USER, 'ref-x1');
+  assert.throws(() => ledger.putAccount({ id: 'x1', name: 'x1', executor: 'dsh', tiers: { standard: dshTier('/t.yml') } }, USER), /换执行器要同时填新执行器的登录令牌/);
   // And there is no clearing it: an account without a login is not an account.
   assert.equal('clearCredential' in accounts, false);
 });
@@ -194,7 +194,7 @@ test('a account is created, read, changed and removed, and every holder of the s
   // canRoute is the store's own reading, from the executors it was told can drive the
   // Router: this one was told none.
   assert.deepEqual({ ...stored, tiers: { ...stored.tiers } }, {
-    id: t1, name: 't1', executor: 'claude', permissionMode: 'plan', tiers: { execute: claudeTier('/tiers/execute.json') }, timeoutMs: 5000, canRoute: false, signedIn: false, credential: 'set',
+    id: t1, name: 't1', executor: 'claude', permissionMode: 'plan', tiers: { standard: claudeTier('/tiers/execute.json') }, timeoutMs: 5000, canRoute: false, signedIn: false, credential: 'set',
   });
   assert.equal(createdAt, updatedAt);
   assert.equal(other.get(t1)!.tiers.constructor, undefined, '从账本读回来的档位表也没有继承来的名字');
@@ -218,7 +218,7 @@ test('each change leaves a row saying who did it and what changed; a save that c
   accounts.put({ id: t1, ...(VALID), name: 't1' }, { actor: 'console' });
   accounts.put({ id: t1, ...({ ...VALID, timeoutMs: 9000 }), name: 't1' }, { actor: 'console' });
   accounts.remove(t1, { actor: 'console' });
-  const fields = { name: 't1', executor: 'claude', machine: null, tiers: { execute: claudeTier('/tiers/execute.json') }, permission_mode: null, timeout_ms: null, max_runs: null };
+  const fields = { name: 't1', executor: 'claude', machine: null, tiers: { standard: claudeTier('/tiers/execute.json') }, permission_mode: null, timeout_ms: null, max_runs: null };
   assert.deepEqual(changes(), [
     { action: 'account.create', actor: 'console', detail: { account_id: t1, account: fields } },
     { action: 'account.update', actor: 'console', detail: { account_id: t1, changed: { timeout_ms: { from: null, to: 9000 } } } },
@@ -228,7 +228,7 @@ test('each change leaves a row saying who did it and what changed; a save that c
 
 test('a reference to a deleted account is named by what it was called, never by its internal id', (t) => {
   const { f } = setup(t);
-  f.ledger.putAccount({ id: 'internal-1', name: 'claude', executor: 'claude', tiers: { execute: claudeTier('/tiers/execute.json') } }, USER, 'ref-one');
+  f.ledger.putAccount({ id: 'internal-1', name: 'claude', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } }, USER, 'ref-one');
   assert.equal(f.ledger.deletedAccountName('internal-1'), null, '还在的账号不问它被删时的名字');
   assert.equal(f.ledger.deletedAccountName('never-existed'), null, '账本里从来没有过的引用没有名字');
   f.ledger.deleteAccount('internal-1', USER);
@@ -251,7 +251,7 @@ test('deleting a account with work on it takes the owner\'s word: the count come
   const { f, accounts, changes } = setup(t);
   const { account: { id: t1 } } = accounts.put({ ...(MADE), name: 't1' }, USER);
   f.ledger.createRun(f.queuedTask().id, { ...RUN, machine: f.ledger.getMachine('h1')!, login: accounts.get(t1)! }, USER);
-  const waiting = f.ledger.createTask({ projectId: f.projectId, title: '排队的', goal: '目标', acceptance: '验收', loginId: t1, roleId: 'implement' }, USER);
+  const waiting = f.ledger.createTask({ projectId: f.projectId, title: '排队的', goal: '目标', acceptance: '验收', loginId: t1 }, USER);
   f.ledger.queueTask(waiting.id, USER);
   const before = f.dump();
   assert.throws(
@@ -273,7 +273,7 @@ test('deleting a account names the projects it leaves with nowhere to run and sa
   const { f, accounts } = setup(t);
   const { account: { id: t1 } } = accounts.put({ ...(MADE), name: 't1' }, USER);
   const { account: { id: t2 } } = accounts.put({ ...(MADE), name: 't2' }, USER);
-  f.ledger.putMachineLogin({ executor: 'claude', machine: 'h1', tiers: { execute: claudeTier('/t.json') } }, USER);
+  f.ledger.putMachineLogin({ executor: 'claude', machine: 'h1', tiers: { standard: claudeTier('/t.json') } }, USER);
   const own = f.ledger.getMachineLogin('h1', 'claude')!.id;
   const only = f.ledger.createProject({ name: '只有一个', logins: [t1] }, USER);
   const two = f.ledger.createProject({ name: '有两个', logins: [t1, t2] }, USER);
@@ -330,7 +330,7 @@ test('a account with work on it and no project stranded says what the stopped ta
   const { account: { id: t1 } } = accounts.put({ ...(MADE), name: 't1' }, USER);
   const { account: { id: t2 } } = accounts.put({ ...(MADE), name: 't2' }, USER);
   const projectId = f.ledger.createProject({ name: '有两个', logins: [t1, t2] }, USER);
-  const waiting = f.ledger.createTask({ projectId, title: '排队的', goal: '目标', acceptance: '验收', loginId: t1, roleId: 'implement' }, USER);
+  const waiting = f.ledger.createTask({ projectId, title: '排队的', goal: '目标', acceptance: '验收', loginId: t1 }, USER);
   f.ledger.queueTask(waiting.id, USER);
   assert.throws(() => accounts.remove(t1, USER), (err: Error) => {
     assert.ok(err instanceof ConfirmationRequired);
@@ -353,7 +353,7 @@ test('GET /api/accounts lists each account with what is known of the machines it
   f.ledger.putAccount({ ...f.ledger.getAccount('t1')!, timeoutMs: 60_000 }, USER);
   f.ledger.setProjectLogins(f.projectId, ['t1'], USER);
   f.queuedTask();
-  const waiting = f.ledger.createTask({ projectId: f.projectId, title: '排队的', goal: '目标', acceptance: '验收', loginId: 't1', roleId: 'implement' }, USER);
+  const waiting = f.ledger.createTask({ projectId: f.projectId, title: '排队的', goal: '目标', acceptance: '验收', loginId: 't1' }, USER);
   f.ledger.queueTask(waiting.id, USER);
   const body = await json(await get('/api/accounts'));
   assert.deepEqual(body.executors, ['claude', 'codex', 'dsh', 'gemini']);
@@ -381,7 +381,8 @@ test('GET /api/accounts lists each account with what is known of the machines it
   assert.ok(credentialAt && !Number.isNaN(Date.parse(credentialAt)));
   assert.equal(expectedExpiryAt, expectedExpiry(credentialAt, claudeAdapter.credentialLifetimeDays));
   assert.deepEqual(account, {
-    id: 't1', name: 't1', executor: 'claude', account_label: null, plan_label: null, credential: 'missing', signed_in: true, can_route: true, tiers: { execute: claudeTier('/tiers/execute.json') },
+    config_version: f.ledger.loginConfigVersion('t1'), tier_origins: { light: 'standard', standard: 'standard' },
+    id: 't1', name: 't1', executor: 'claude', account_label: null, plan_label: null, credential: 'missing', signed_in: true, can_route: true, tiers: { standard: claudeTier('/tiers/execute.json') },
     permission_mode: null, timeout_ms: 60_000, max_runs: null, provider: null,
     // Nothing has run on it yet: no rest, no usage, and the Runs the ledger counts.
     status: { active_runs: 0, max_runs: null, rest: null, usage: [] },
@@ -395,7 +396,7 @@ test('GET /api/accounts lists each account with what is known of the machines it
 
 test('POST creates a named account and PUT changes it by id; a refusal is a 400 with the reason', async (t) => {
   const { f, send } = await consoleApp(t);
-  const body = { executor: 'codex', tiers: { execute: codexTier('m') }, permission_mode: null, timeout_ms: 120_000 };
+  const body = { executor: 'codex', tiers: { standard: codexTier('m') }, permission_mode: null, timeout_ms: 120_000 };
   const bare = await send('POST', '/api/accounts', { ...body, name: 'c1' });
   assert.equal(bare.status, 400);
   assert.equal((await json(bare)).error, NO_CREDENTIAL_TEXT);
@@ -435,7 +436,7 @@ test('POST creates a named account and PUT changes it by id; a refusal is a 400 
   assert.equal(listed.status, 400);
   assert.match((await json(listed)).error, /没有 machines 这一项/, '账号不再有机器清单，旧字段名照样拒');
   // A Codex account is an API key, which tycho keeps like any account's login.
-  const codex = await send('POST', '/api/accounts', { name: 'codex-key', executor: 'codex', tiers: { execute: { kind: 'content', text: 'model=m\n' } }, credential: 'sk-codex-k' });
+  const codex = await send('POST', '/api/accounts', { name: 'codex-key', executor: 'codex', tiers: { standard: { kind: 'content', text: 'model=m\n' } }, credential: 'sk-codex-k' });
   assert.equal(codex.status, 201);
   assert.equal(JSON.stringify(await json(codex)).includes('sk-codex-k'), false);
   const typo = await send('POST', '/api/accounts', { ...body, name: 'c2', credential: 'k', host: 'box-1' });
@@ -502,7 +503,7 @@ test('the overview lists the projects whose effective pool of logins is empty, f
 
 test('without a login nothing is shown or changed, and from another site nothing is changed', async (t) => {
   const { f, url, cookie, get, send, post } = await consoleApp(t);
-  const body = { executor: 'claude', tiers: { execute: { kind: 'content', text: '{"model":"m"}' } }, credential: 'k' };
+  const body = { executor: 'claude', tiers: { standard: { kind: 'content', text: '{"model":"m"}' } }, credential: 'k' };
   const anonymous = { Origin: url };
   assert.equal((await get('/api/accounts', anonymous)).status, 401);
   assert.equal((await send('PUT', '/api/accounts/x', body, anonymous)).status, 401);
@@ -524,7 +525,7 @@ test('a change is answered 503 while an inventory runs or the ledger cannot be w
     testHooks: { beforeCommit: () => { if (crash.armed) throw Object.assign(new Error('disk I/O error'), { errcode: 10 }); } },
   });
   const { send, get, post } = await consoleApp(t, { f, runner: { check: async () => ({ machine_id: 'h1', host: 'h1', reachable: true, version: '1', logged_in: null }) } });
-  const body = { executor: 'claude', tiers: { execute: { kind: 'content', text: '{"model":"m"}' } }, timeout_ms: 120_000 };
+  const body = { executor: 'claude', tiers: { standard: { kind: 'content', text: '{"model":"m"}' } }, timeout_ms: 120_000 };
   barrier.recovering = true;
   for (const answer of [await send('PUT', '/api/accounts/t1', body), await send('DELETE', '/api/accounts/t1')]) {
     assert.equal(answer.status, 503);
@@ -567,7 +568,7 @@ function runnerOn(t: TestContext, login: Login, machineIds: readonly string[], c
 // accounts-machines-decoupled "控制台": the first machine that answers is asked, once; one
 // that does not answer is passed over, and the rest are not asked at all.
 test('a connection test of an account asks one machine that answers, and that machine\'s client says what it has', async (t) => {
-  const account: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { execute: claudeTier('/t.json') } };
+  const account: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/t.json') } };
   const { remote, runner, asked } = runnerOn(t, account, ['h1', 'h2', 'h3']);
   remote.down.add('h1');
   const result = await runner.check(account);
@@ -580,7 +581,7 @@ test('a connection test of an account asks one machine that answers, and that ma
 });
 
 test('a machine\'s own login is asked on its own machine, and a machine without the executor says so in its own words', async (t) => {
-  const own = machineLogin('h1', 'codex', { tiers: { execute: codexTier('execute') } });
+  const own = machineLogin('h1', 'codex', { tiers: { standard: codexTier('standard') } });
   let installed = false;
   const { runner, asked, report } = runnerOn(t, own, ['h1', 'h2'], 2000, async () => ({
     connected: true, fresh: true,
@@ -595,7 +596,7 @@ test('a machine\'s own login is asked on its own machine, and a machine without 
 });
 
 test('a connection test only asks: nothing is run, uploaded or written, on the machine or in the ledger', async (t) => {
-  const account: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { execute: claudeTier('/t.json') } };
+  const account: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/t.json') } };
   const { f, remote, runner } = runnerOn(t, account, ['h1', 'h2']);
   f.runningRun();
   const before = f.dump();
@@ -606,7 +607,7 @@ test('a connection test only asks: nothing is run, uploaded or written, on the m
 });
 
 test('a machine that never answers costs the test its short limit and the other machines nothing', async (t) => {
-  const account: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { execute: claudeTier('/t.json') } };
+  const account: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/t.json') } };
   const { runner } = runnerOn(t, account, ['h1'], 150, () => new Promise<ExecutorsAnswer>(() => {}));
   const started = performance.now();
   const machine = await runner.check(account);
@@ -615,7 +616,7 @@ test('a machine that never answers costs the test its short limit and the other 
 });
 
 test('a machine that cannot be asked now shows what it last said, and says so', async (t) => {
-  const account: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { execute: claudeTier('/t.json') } };
+  const account: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/t.json') } };
   const { runner, report } = runnerOn(t, account, ['h1'], 2000, async () => ({ connected: false, fresh: false, report: report('claude'), problem: '机器现在没连回来' }));
   const machine = await runner.check(account);
   assert.equal(machine!.reachable, false);
@@ -624,7 +625,7 @@ test('a machine that cannot be asked now shows what it last said, and says so', 
 });
 
 test('the transport is told the same short limit, and what the Runner has learned shows in its facts about machines', async (t) => {
-  const account: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { execute: claudeTier('/t.json') } };
+  const account: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/t.json') } };
   const f = fixture(t);
   const remote = fakeRemote();
   const limits: (number | undefined)[] = [];
@@ -696,7 +697,7 @@ test('a connection test asks for the models too, and a save asks without waiting
 
   // A save answers without the query: its answer is on its way while the query is not.
   waiting.resolve();
-  const saved = await send('PUT', '/api/accounts/t1', { executor: 'claude', tiers: { execute: { kind: 'content', text: '{"model":"m"}' } } });
+  const saved = await send('PUT', '/api/accounts/t1', { executor: 'claude', tiers: { standard: { kind: 'content', text: '{"model":"m"}' } } });
   assert.equal(saved.status, 200);
   assert.equal((await json(saved)).account.models.list.length, 1);
   await new Promise((resolve) => setTimeout(resolve, 20));
@@ -721,12 +722,12 @@ test('an account just made takes work at once on a machine it never named, its t
   // A machine comes in by joining; the console cannot add one.
   assert.equal((await put(client, '/api/machines/m1', 'PUT', { note: '新机器' })).status, 400);
   holdMachine(service.ledger, testMachine('m1'));
-  const tiers = { execute: { kind: 'content' as const, text: '{"model":"m"}' } };
+  const tiers = { standard: { kind: 'content' as const, text: '{"model":"m"}' } };
   // Made the way the login window makes one: a Claude login is not typed into a form.
   const { account: { id } } = service.accounts.put({ name: 'fresh', executor: 'claude', tiers, credential: 'fresh-token' }, USER);
   assert.notEqual(id, 'fresh');
   const project = service.ledger.createProject({ name: '试跑', logins: [id] }, USER);
-  const task = service.ledger.createTask({ projectId: project, title: '新目标上的任务', goal: '目标', acceptance: '验收', loginId: id, roleId: 'implement' }, USER);
+  const task = service.ledger.createTask({ projectId: project, title: '新目标上的任务', goal: '目标', acceptance: '验收', loginId: id }, USER);
   service.ledger.queueTask(task.id, USER);
   const run = await until(() => service.ledger.listRuns(task.id).at(-1), '在新目标上派发');
   assert.deepEqual([run.login_id, run.login_name, run.host], [id, 'fresh', 'm1']);
@@ -743,7 +744,7 @@ test('a machine taken off the project\'s list ends its Run as "machine removed",
   const service = await start({}, { credentials: { t1: 'token-t1' } });
   const client = await signIn(service);
   const project = service.ledger.createProject({ name: '试跑', logins: ['t1'], machines: uidsOf(service.ledger, ['h1']) }, USER);
-  const task = service.ledger.createTask({ projectId: project, title: '任务', goal: '目标', acceptance: '测试通过', roleId: 'implement' }, USER);
+  const task = service.ledger.createTask({ projectId: project, title: '任务', goal: '目标', acceptance: '测试通过' }, USER);
   service.ledger.queueTask(task.id, USER);
   const first = await launched(service, task);
   assert.equal(first.host, 'h1');
@@ -850,7 +851,7 @@ for (const operation of ['create', 'update', 'delete'] as const) {
 test('connection fields and retired target routes are rejected instead of becoming another configuration source', async (t) => {
   const { send, get } = await consoleApp(t);
   for (const field of ['hosts', 'ssh_config', 'machines']) {
-    const response = await send('POST', '/api/accounts', { name: 'new', executor: 'claude', tiers: { execute: { kind: 'content', text: '{"model":"m"}' } }, credential: 'k', [field]: field === 'ssh_config' ? '' : ['h1'] });
+    const response = await send('POST', '/api/accounts', { name: 'new', executor: 'claude', tiers: { standard: { kind: 'content', text: '{"model":"m"}' } }, credential: 'k', [field]: field === 'ssh_config' ? '' : ['h1'] });
     assert.equal(response.status, 400);
     assert.match((await json(response)).error, new RegExp('没有 '+field+' 这一项'));
   }

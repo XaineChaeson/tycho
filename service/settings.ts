@@ -4,7 +4,7 @@
 // is the one exception, for the policy it applies itself: it holds the values, and reads
 // them through `inForce` in the transaction that applies them.
 import { statSync } from 'node:fs';
-import { LEGACY_TIER_IDS, TIER_IDS, tierLabel, type TierInput } from '../shared/tiers.ts';
+import { TIER_IDS, tierLabel, type TierId } from '../shared/tiers.ts';
 import { DegradedError, InputError } from './errors.ts';
 import type { Ctx, Ledger } from './ledger.ts';
 
@@ -70,12 +70,12 @@ const INBOUND = '入站来源';
 export const LOOPBACK = '127.0.0.1';
 export const WILDCARD = '0.0.0.0';
 
-// Which login a tier looks for first, one setting per tier (docs/design/roles-and-tiers.md §11).
+// Which login a tier looks for first, one setting per tier (docs/design/roles-and-tiers.md).
 // Generated from the tiers, so a tier added there gets its order without another edit here.
-export type DispatchOrderKey = `dispatch.order.${TierInput}`;
-export const dispatchOrderKey = (tier: TierInput): DispatchOrderKey => `dispatch.order.${tier}`;
+export type DispatchOrderKey = `dispatch.order.${TierId}`;
+export const dispatchOrderKey = (tier: TierId): DispatchOrderKey => `dispatch.order.${tier}`;
 type DispatchOrderDefinition = Described & { type: 'logins'; default: readonly string[] };
-const DISPATCH_ORDER = Object.fromEntries([...LEGACY_TIER_IDS, ...TIER_IDS].map((tier): [DispatchOrderKey, DispatchOrderDefinition] => [
+const DISPATCH_ORDER = Object.fromEntries(TIER_IDS.map((tier): [DispatchOrderKey, DispatchOrderDefinition] => [
   dispatchOrderKey(tier),
   {
     group: RUNS,
@@ -86,7 +86,7 @@ const DISPATCH_ORDER = Object.fromEntries([...LEGACY_TIER_IDS, ...TIER_IDS].map(
     default: [],
   },
 ])) as Record<DispatchOrderKey, DispatchOrderDefinition>;
-export const DISPATCH_ORDER_KEYS: readonly DispatchOrderKey[] = [...LEGACY_TIER_IDS, ...TIER_IDS].map(dispatchOrderKey);
+export const DISPATCH_ORDER_KEYS: readonly DispatchOrderKey[] = TIER_IDS.map(dispatchOrderKey);
 
 export const SETTINGS = {
   'ui.locale': {
@@ -194,12 +194,12 @@ export const SETTINGS = {
   'node.resultLimitMb': { group: MACHINES, title: '每轮原生结果上限（MiB）', type: 'integer', help: '每轮冻结的解析状态与结果体积上限。超出后将标记为待核实，请查看执行日志后改用文件交付或调大上限，不自动重做。', default: 16, min: 1, max: 1024 },
   'node.executorRefreshMs': {
     group: MACHINES, title: '节点执行器检测间隔', type: 'duration', unit: 'minutes',
-    help: '机器上的客户端隔这么久重新看一次本机装了哪些执行器、什么版本、登录了没有、能不能只读，看完随下一次询问报给服务。机器页上的“测试连接”随时能让它马上看一次。调小更早发现机器上的变化，调大更少打扰机器。客户端在下一次询问时拿到新值。',
+    help: '机器上的客户端隔这么久重新看一次本机装了哪些执行器、什么版本、登录了没有，看完随下一次询问报给服务。机器页上的“测试连接”随时能让它马上看一次。调小更早发现机器上的变化，调大更少打扰机器。客户端在下一次询问时拿到新值。',
     default: 10 * MINUTE_MS, min: MINUTE_MS, max: DAY_MS,
   },
   'node.modelListTimeoutMs': {
     group: MACHINES, title: '节点模型列表探测超时', type: 'duration', unit: 'seconds',
-    help: '机器上的客户端问执行器“你能用哪些模型”时，这一条命令最多等多久。刚登录完的执行器要上网重新拉厂商的模型列表，比别的探针慢，所以单独给它更长的时限；其余探针（版本、登录、只读）仍是 6 秒。超时时机器页会写明是这一问超时，模型可以手填。客户端在下一次询问时拿到新值。',
+    help: '机器上的客户端问执行器“你能用哪些模型”时，这一条命令最多等多久。刚登录完的执行器要上网重新拉厂商的模型列表，比别的探针慢，所以单独给它更长的时限；其余探针（版本、登录）仍是 6 秒。超时时机器页会写明是这一问超时，模型可以手填。客户端在下一次询问时拿到新值。',
     default: 30 * SECOND_MS, min: 5 * SECOND_MS, max: 5 * MINUTE_MS,
   },
   'node.quotaReadTimeoutMs': {
@@ -359,12 +359,12 @@ export const SETTINGS = {
   },
   'knowledge.externalEntry': {
     group: KNOWLEDGE, title: '将全局常驻知识写给 Tycho 之外的会话', type: 'boolean',
-    help: '开启后，机器把全局、常驻、不限职能的知识写进 Claude、Codex、dsh、Gemini（agy）的原生入口。关闭时只撤下本知识发布集合的入口；其他发布方、旧版归属不明的投影和自己的文件会保留，并报告占用。由 Tycho 派发的轮次照常从快照读取；没有隔离能力的机器可能无法承担固定知识版本的审阅。',
+    help: '开启后，机器把全局常驻知识写进 Claude、Codex、dsh、Gemini（agy）的原生入口。关闭时只撤下本知识发布集合的入口；其他发布方、旧版归属不明的投影和自己的文件会保留，并报告占用。由 Tycho 派发的轮次照常从快照读取；没有隔离能力的机器可能无法承担固定知识版本的审阅。',
     default: false,
   },
   'knowledge.globalEntryLimitKb': {
     group: KNOWLEDGE, title: '执行器入口里的知识上限', type: 'integer',
-    help: '机器上的 Claude、Codex、dsh、Gemini（agy）每次启动都会读一份全局指令；tycho 把全局、常驻、不限职能的知识写进那里（每台机器的客户端写，主机本机也写），这是那份文件正文的上限（KiB）。超了就不写、把旧的撤下，机器页写明超了多少，不会只写一部分。派出的每一轮不读这份文件（读不了的会在任务页上标出），它们的知识照常随说明送达。改完下一次写入口时生效。',
+    help: '机器上的 Claude、Codex、dsh、Gemini（agy）每次启动都会读一份全局指令；tycho 把全局常驻知识写进那里（每台机器的客户端写，主机本机也写），这是那份文件正文的上限（KiB）。超了就不写、把旧的撤下，机器页写明超了多少，不会只写一部分。派出的每一轮不读这份文件（读不了的会在任务页上标出），它们的知识照常随说明送达。改完下一次写入口时生效。',
     default: 24, min: 1, max: 1024,
   },
   'knowledge.globalEntryCheckMs': {
@@ -374,7 +374,7 @@ export const SETTINGS = {
   },
   'knowledge.curateAtPercent': {
     group: KNOWLEDGE, title: '知识自动整理阈值', type: 'integer',
-    help: '某个项目、某个职能每一轮实际带上的知识，到了上面两个上限的这么多百分比，服务就为进入它的那些条目建一个整理任务（已经有没结束的整理任务就并进去），赶在超限不开之前把重复的、放错作用域或加载方式的理一理。调低更早整理，调高更少打扰执行器。',
+    help: '某个项目每一轮实际带上的知识，到了上面两个上限的这么多百分比，服务就为进入它的那些条目建一个整理任务（已经有没结束的整理任务就并进去），赶在超限不开之前把重复的、放错作用域或加载方式的理一理。调低更早整理，调高更少打扰执行器。',
     default: 75, min: 1, max: 100,
   },
   'knowledge.logins': {

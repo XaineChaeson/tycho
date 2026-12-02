@@ -29,7 +29,7 @@ import { createDispatcher } from '../service/dispatcher.ts';
 import { Db, SCHEMA_VERSION, verifySnapshot } from '../service/db.ts';
 import { openLedger } from '../service/ledger.ts';
 import { createLogins } from '../service/logins.ts';
-import { PRESET_ROLES } from '../shared/roles.ts';
+import { HISTORICAL_ROLES } from './synthetic-migration.ts';
 import { fakeRemote } from './fake-remote.ts';
 import { DISPATCH_TUNED, holdMachine, RUNNER_TUNED, testMachine, machineNamesOf } from './helpers.ts';
 
@@ -50,7 +50,7 @@ function version23(t: TestContext): string {
   const run = (sql: string, ...params: (string | null)[]) => conn.prepare(sql).run(...params);
   run(`INSERT INTO setting (id, created_at, key, value_json) VALUES ('s-version', ?, 'schema_version', '23')`, AT);
   const role = conn.prepare(`INSERT INTO role (id, created_at, updated_at, name, description, default_tier, permission, deliverable, needs_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  for (const each of PRESET_ROLES) role.run(each.id, AT, AT, each.name, each.description, ({ implement: 'execute', verify: 'operate', review: 'decide', analyse: 'decide' } as Record<string, string>)[each.id]!, each.permission, each.deliverable, each.needs_review ? 1 : 0);
+  for (const each of HISTORICAL_ROLES) role.run(each.id, AT, AT, each.name, each.description, ({ implement: 'execute', verify: 'operate', review: 'decide', analyse: 'decide' } as Record<string, string>)[each.id]!, each.permission, each.deliverable, each.needs_review ? 1 : 0);
   run(`INSERT INTO machine (id, created_at, updated_at, host, ssh_config, note) VALUES ('cluster-a1', ?, ?, 'me@cluster-a1', '/home/me/.ssh/config', '集群实例')`, AT, AT);
   run(`INSERT INTO machine (id, created_at, updated_at, host, node_id, token_hash, platform, joined_at) VALUES ('DEV-WORKSTATION', ?, ?, 'dev-workstation', 'a1b2c3d4e5f60718', 'hash-of-the-token', 'win32', ?)`, AT, AT, AT);
   for (const machine of ['cluster-a1', 'DEV-WORKSTATION']) {
@@ -172,7 +172,7 @@ test('a login of a machine deleted before the step leaves projects too, said apa
   assert.deepEqual(said.find(({ project_id }) => project_id === 'p-only')?.logins_removed, { machine_removed: ['cluster-a1/codex'], no_such_login: [] });
   // A machine of that name joins later and is given that login: the project does not take it.
   holdMachine(ledger, testMachine('old'));
-  ledger.putMachineLogin({ executor: 'codex', machine: 'old', tiers: { execute: { kind: 'content', text: 'model="x"\n' } } }, { actor: 'console' });
+  ledger.putMachineLogin({ executor: 'codex', machine: 'old', tiers: { standard: { kind: 'content', text: 'model="x"\n' } } }, { actor: 'console' });
   assert.equal(ledger.loginPool({ project_id: 'p-stale' }).ids.includes('old/codex'), false);
   ledger.close();
 });

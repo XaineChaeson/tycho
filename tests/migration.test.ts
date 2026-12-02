@@ -74,8 +74,8 @@ import { fakeRemote } from './fake-remote.ts';
 import { loginConfig, sameConfig } from '../runner/snapshot.ts';
 import type { Snapshot } from '../runner/snapshot.ts';
 import { TIER_RENAMES } from '../service/db.ts';
-import { legacyTierForRole, LEGACY_ORCHESTRATE_ROLE, NO_ROLE_REASON, PRESET_ROLES } from '../shared/roles.ts';
-import { roleConfig } from '../service/ledger.ts';
+import { HISTORICAL_ROLES } from './synthetic-migration.ts';
+const NO_ROLE_REASON = '这个任务还没有职能，选一个职能再继续';
 import { stage } from './stage.ts';
 import { DISPATCH_TUNED, joinedBefore24, RUNNER_TUNED, RUN_LIMIT_MS, signedInEverywhere, uidsOf } from './helpers.ts';
 import { snapshotSourceOf } from '../shared/sources.ts';
@@ -151,7 +151,7 @@ function atV17(path: string, options: { log?: (line: string) => void } = {}) {
       };
     },
     getRun: (id: string) => one<RunRow & { account_id: string }>('SELECT * FROM run WHERE id = ?', id)!,
-    getTask: (id: string) => one<TaskRow & { account_id: string | null }>(`${OLD_TASK_SELECT} WHERE task.id = ?`, id)!,
+    getTask: (id: string) => one<Omit<TaskRow, 'tier'> & { account_id: string | null; role_id: string | null; tier: string | null }>(`${OLD_TASK_SELECT} WHERE task.id = ?`, id)!,
     listTasks: () => conn.prepare(`${OLD_TASK_SELECT} ORDER BY task.rowid`).all() as unknown as (TaskRow & { account_id: string | null })[],
     getProject: (id: string) => one<{ name: string; repo: string | null; code_dir: string | null; accounts_json: string; machines_json: string; spawn_machines: number }>('SELECT * FROM project WHERE id = ?', id)!,
     close: () => { if (conn.isOpen) conn.close(); },
@@ -161,11 +161,10 @@ function atV17(path: string, options: { log?: (line: string) => void } = {}) {
 // Compare every pre-existing value across the deliberate v7 column renames, the v15 tier
 // renames and the columns later versions add. Newly introduced columns are asserted
 // independently in the tests of the step that adds them, v7 and v13 below.
-// The changes an upgrade leaves, but for the audit v32 keeps of a configuration directory it
-// dropped, for an account or a Router context (tests/migration-config-dir.test.ts): that one is
-// the upgrade's own record of a value.
+// Migration-specific tests verify the audits for retired configuration directories and tiers.
 const ownChanges = (rows: unknown[]): unknown[] => rows.filter((row) => {
   const each = row as { action?: unknown; actor?: unknown; detail_json?: unknown };
+  if (each.actor === 'migration' && each.action === 'migration.tier_entries_discarded') return false;
   const audit = each.actor === 'migration' && (each.action === 'account.update' || each.action === 'router_context.update');
   return !(audit && String(each.detail_json).includes('config_dir_removed'));
 });
@@ -236,7 +235,7 @@ function legacyRows(rows: unknown[], names = new Map<string, string>()): object[
     if (row.host_machine_uid === null) delete row.host_machine_uid;
     if (row.lead_routes_json === null) delete row.lead_routes_json;
     // v59 compatibility columns and coverage are checked against the real v58 fixture.
-    for (const field of ["review_policy", "legacy_tier_hint", "owner_accept_required", "tier_override_contract", "default_tier_contract", "router_tier_v2", "dispatch_order_v2_json", "tiers_v2_json"]) delete row[field];
+    for (const field of ["independent_review", "review_focus", "review_policy", "legacy_tier_hint", "owner_accept_required", "tier_override_contract", "default_tier_contract", "router_tier_v2", "dispatch_order_v2_json", "tiers_v2_json"]) delete row[field];
     // v58 adds pool_id/target_labels_json/prefer_machine_id on task.
     if (row.pool_id === null) delete row.pool_id;
     if (row.target_labels_json === null) delete row.target_labels_json;
@@ -301,16 +300,6 @@ function wrapTiers(tiers: unknown): Record<string, unknown> {
 // know is left as it is.
 function renameTiers(tiers: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(tiers).map(([name, value]) => [TIER_RENAMES.get(name) ?? name, value]));
-}
-
-// What the owner does for a Task v16 left waiting for a role: picks one, and lets it go on.
-// The tests of older versions that go on to dispatch do it before they do.
-function pickRoles(ledger: ReturnType<typeof openLedger>, roleId = 'implement'): void {
-  for (const task of ledger.listTasks()) {
-    if (task.role_id !== null || task.state === 'done' || task.state === 'abandoned') continue;
-    ledger.updateTask(task.id, { roleId }, { actor: 'test' });
-    if (task.state === 'waiting_person' && task.reason === NO_ROLE_REASON) ledger.resumeTask(task.id, { actor: 'test' });
-  }
 }
 
 // A ledger as the previous program version left it: its schema as recorded, and rows of
@@ -766,7 +755,7 @@ function filledIn(path: string): void {
     for (const table of ['account', 'machine_login']) {
       for (const row of conn.prepare(`SELECT rowid, executor, tiers_json FROM ${table}`).all() as { rowid: number; executor: string; tiers_json: string }[]) {
         const text = row.executor === 'codex' ? 'model=m\n' : '{"model":"m"}\n';
-        const tiers = Object.fromEntries(Object.keys(JSON.parse(row.tiers_json) as object).map((name) => [name, { kind: 'content', text }]));
+        const tiers = { standard: { kind: 'content', text } };
         conn.prepare(`UPDATE ${table} SET tiers_json = ? WHERE rowid = ?`).run(JSON.stringify(tiers), row.rowid);
       }
     }
@@ -801,7 +790,6 @@ test('Tasks of an older ledger all name their target, and after the upgrade they
   t.after(() => dispatcher.stop());
   // Its login rests: the project also allows h2's, and lists it first, but the Task waits.
   ledger.settleRun('r1', 1, null, { kind: 'quota', quota: { message: '额度没了' } });
-  pickRoles(ledger);
   await dispatcher.tick();
   await dispatcher.tick();
   assert.deepEqual(launched, [], '旧任务不换登录');
@@ -942,7 +930,6 @@ test('a v6 queue after its accounts become machines\' own logins: the order, the
     log: () => {},
   });
   t.after(() => dispatcher.stop());
-  pickRoles(ledger);
   await dispatcher.tick();
   await dispatcher.tick();
   assert.deepEqual(launched, expected);
@@ -1028,7 +1015,7 @@ test('a v6 Run whose machine is gone is judged removed, not left waiting for con
   }
   assert.deepEqual(remote.calls, [], '机器被移除是不看就能下的判定');
   // They go on as any lost Run's Task does, and, having no role, wait for one instead of the queue.
-  assert.deepEqual(['gone', 'moved'].map((id) => [ledger.getTask(id).state, ledger.getTask(id).reason]), [['waiting_person', NO_ROLE_REASON], ['waiting_person', NO_ROLE_REASON]], '任务自动接续，没职能就停在等你决定');
+  assert.deepEqual(['gone', 'moved'].map((id) => [ledger.getTask(id).state, ledger.getTask(id).reason]), [['queued', null], ['queued', null]], '任务自动接续，没职能就停在等你决定');
 });
 // v8 must preserve old behavior and commit the two credential columns with its version.
 for (const point of ['none', 'before', 'after'] as const) {
@@ -1177,7 +1164,7 @@ for (const point of ['none', 'before', 'after'] as const) {
     assert.deepEqual(['a'].map((id) => ({ ...ledger.getAccount(id)!.tiers })), [{ execute: { kind: 'ref', value: '/tiers/cheap.json' } }], '档位值已经是 9 的形状，不再包一层；名字换成这一版用的');
     // The name v10 gives the Router's own tier file is not one this program uses: it is
     // left standing, and the Router says why it will not start until the owner picks one of
-    // the two (docs/design/roles-and-tiers.md §8).
+    // the two (docs/design/roles-and-tiers.md).
     assert.equal(ledger.getTunables()['router.tier'], 'default', '猜不出来的名字原样留着');
     assert.equal(ledger.loginState('a').rest_streak, 2, '学到的状态不动');
     // Closed, so that the file stands alone: what a copy of it is checked against.
@@ -1194,7 +1181,7 @@ for (const [what, tunables] of [['no tunables row', undefined], ['empty settings
     const ledger = old.closing(atV17(old.path));
     assert.equal(ledger.getAccount('router'), undefined, '没有旧设置就不造账号');
     assert.deepEqual(ledger.getTunables(), {}, '也没有可指的绑定');
-    assert.deepEqual(ownChanges(old.read('SELECT * FROM change')), [], '升级不写 change');
+    assert.deepEqual(ownChanges(old.read('SELECT * FROM change')), [], '升级不生成用户操作记录');
   });
 }
 
@@ -1351,7 +1338,7 @@ for (const point of ['none', 'before', 'after'] as const) {
     );
     assert.equal(ledger.getTask('k1').title, '旧任务');
     assert.deepEqual(ledger.getTunables(), { 'run.timeoutMs': 1000, 'knowledge.externalEntry': true });
-    assert.deepEqual(ownChanges(old.read('SELECT * FROM change')), [], '升级不写 change');
+    assert.deepEqual(ownChanges(old.read('SELECT * FROM change')), [], '升级不生成用户操作记录');
     // Written the way the console writes it now, on a ledger that came from before the column:
     // an existing item keeps its id, and what is not in the list is not accepted.
     const [kept] = ledger.projectSources('p1');
@@ -1535,7 +1522,7 @@ test('v13 binds a Run to the node identity of the machine it was dispatched to',
   const account = { id: 't1', name: 't1', executor: 'claude' as const, tiers: {} };
   ledger.putAccount(account, { actor: 'test' }, 'ref-t1');
   ledger.setProjectLogins('p1', [account.id], { actor: 'test' });
-  const task = ledger.createTask({ roleId: 'implement', projectId: 'p1', title: '新任务', goal: '目标', acceptance: '验收' }, { actor: 'test' });
+  const task = ledger.createTask({ projectId: 'p1', title: '新任务', goal: '目标', acceptance: '验收' }, { actor: 'test' });
   ledger.queueTask(task.id, { actor: 'test' });
   // The migration left the project's folder source waiting for a machine (§8.8), and the Task it
   // pinned carries the same gap: naming the machine in the project page confirms both, in the same
@@ -1748,13 +1735,10 @@ for (const point of ['none', 'before', 'after'] as const) {
 
 // A Task a v14 ledger left on a name v15 could not map comes through v16 like any other:
 // it waits for a role, and a role is what lets it in — not a tier name.
-test('a v14 Task on a name v15 could not map waits for a role after v16, and picking one lets it in', (t) => {
+test('v60 releases a v14 task parked solely for the retired role requirement', (t) => {
   const old = version14(t);
   const ledger = old.closing(openLedger(old.path, { log: () => {} }));
   assert.equal(ledger.getTask('k-own').wake_at, null);
-  assert.throws(() => ledger.resumeTask('k-own', { actor: 'test' }), new RegExp(NO_ROLE_REASON));
-  ledger.updateTask('k-own', { roleId: 'implement' }, { actor: 'test' });
-  ledger.resumeTask('k-own', { actor: 'test' });
   assert.deepEqual([ledger.getTask('k-own').state, ledger.getTask('k-own').tier], ['queued', 'standard'], '选了职能就能放行，档位由职能推出');
   assert.equal(ledger.getTask('k-done').reason, null, '已经结束的任务不因为这一版多出一条理由');
   ledger.close();
@@ -1923,14 +1907,11 @@ for (const point of ['none', 'before', 'after'] as const) {
       assert.equal(old.read<{ state: string }>(`SELECT state FROM task WHERE id = 'k-queued'`)[0]!.state, point === 'before' ? 'queued' : 'waiting_person');
     }
     const ledger = old.closing(openLedger(old.path, { log: () => {} }));
-    assert.deepEqual(ledger.listRoles().map(roleConfig), [...PRESET_ROLES, LEGACY_ORCHESTRATE_ROLE].map(role => ({ ...roleConfig(role), default_tier: legacyTierForRole(role.id, role.default_tier) })), '预置职能（含历史 v44 迁入的 orchestrate）');
-    assert.ok(!old.columns().includes('tier'), '任务不再存一份档位');
-    // No role is guessed from the old tier, ended or not.
-    assert.deepEqual(ledger.listTasks().filter(({ role_id }) => role_id !== null), []);
-    // A Task whose next step is the queue waits for a role, its timer and old reason gone.
+    assert.ok(!old.columns().includes('role_id'));
+    assert.ok(old.columns().includes('tier'));
     for (const id of ['k-queued', 'k-held', 'k-timer', 'k-stale']) {
       const task = ledger.getTask(id);
-      assert.deepEqual([task.state, task.reason, task.wake_at, task.tier], ['waiting_person', NO_ROLE_REASON, null, null], id);
+      assert.deepEqual([task.state, task.reason, task.wake_at, task.tier], ['queued', null, null, 'standard'], id);
     }
     // The rest keep their state; the queue's own guard stops them when they would go in.
     assert.deepEqual(
@@ -1944,28 +1925,18 @@ for (const point of ['none', 'before', 'after'] as const) {
   });
 }
 
-test('after v16 every way a Task with no role goes back to the queue stops it until a role is picked', (t) => {
+test('migrated tasks resume ordinary work after an answer, rework, queue or quota settlement', t => {
   const old = version15(t);
   const ledger = old.closing(openLedger(old.path, { log: () => {} }));
   const ctx = { actor: 'test' };
-  const parked = (id: string) => assert.deepEqual([ledger.getTask(id).state, ledger.getTask(id).reason], ['waiting_person', NO_ROLE_REASON], id);
-  // An answer, a rework, the draft being queued, and a round settling all stop at the guard.
   ledger.answerApproval('a-open', ['甲'], 'user', 'console');
-  parked('k-asked');
   ledger.reworkTask('k-ready', '再核一遍', ledger.getTask('k-ready').revision, ctx);
-  parked('k-ready');
   ledger.queueTask('k-draft', ctx);
-  parked('k-draft');
   ledger.settleRun('r-running', 1, null, { kind: 'quota', quota: { message: '额度没了' } });
-  parked('k-running');
-  assert.deepEqual(ledger.queuedTasks(), [], '一个没职能的任务都进不了队列');
-  // "继续" says what is missing; picking a role is what lets it in, on the role's tier.
-  assert.throws(() => ledger.resumeTask('k-held', ctx), new RegExp(NO_ROLE_REASON));
-  ledger.updateTask('k-held', { roleId: 'verify' }, ctx);
-  ledger.resumeTask('k-held', ctx);
-  assert.deepEqual([ledger.getTask('k-held').state, ledger.getTask('k-held').tier, ledger.getTask('k-held').tier_source], ['queued', 'light', 'default']);
-  // A Task that ended keeps no role and cannot be given one: it is the record of what it was.
-  assert.throws(() => ledger.updateTask('k-done', { roleId: 'implement' }, ctx), /已关闭/);
+  for (const id of ['k-asked', 'k-ready', 'k-draft', 'k-running']) {
+    assert.equal(ledger.getTask(id).state, 'queued', id);
+  }
+  assert.throws(() => ledger.updateTask('k-done', { tier: 'light' }, ctx), /已关闭/);
   ledger.close();
 });
 
@@ -1973,7 +1944,7 @@ test('a v15 Task waiting to be accepted can still be accepted after v16, with no
   const old = version15(t);
   const ledger = old.closing(openLedger(old.path, { log: () => {} }));
   ledger.acceptTask('k-ready', '看过了', { actor: 'test' });
-  assert.deepEqual([ledger.getTask('k-ready').state, ledger.getTask('k-ready').role_id], ['done', null]);
+  assert.deepEqual([ledger.getTask('k-ready').state, ledger.getTask('k-ready').tier], ['done', 'standard']);
   ledger.close();
 });
 
@@ -1982,7 +1953,7 @@ test('a v15 Task waiting to be accepted can still be accepted after v16, with no
 // which accounts its continuation could go to: the old round is left as it is (not judged
 // gone), the Router is told once, and picking a role is what lets the usual judgment and
 // continuation run — on the machine that answers.
-test('after v16 a lost round of an unpinned Task without a role waits for one, then is judged and continued as before', async (t) => {
+test('an unpinned migrated task continues on the available machine after a lost run', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-migrate15-lost-'));
   const path = join(dir, 'ledger.db');
   const opened: { close(): void }[] = [];
@@ -2034,30 +2005,14 @@ test('after v16 a lost round of an unpinned Task without a role waits for one, t
   });
   t.after(() => dispatcher.stop());
   await dispatcher.tick();
-  await dispatcher.tick();
-  assert.deepEqual([presumed, launched], [[], []], '没有职能就不判死、不接续');
-  assert.deepEqual([ledger.getTask('k-lost').state, ledger.getRun('r-lost').state], ['needs_verification', 'unknown']);
-  const told = (): number => ledger.listChanges({ taskId: 'k-lost' }).filter(({ action }) => action === 'run.lost_without_role').length;
-  assert.equal(told(), 1, '告诉负责人一次，不是每一轮都说');
-  // The owner picks a role: the round is judged by the usual rule, and the Task goes on
-  // on the machine that answers.
-  ledger.updateTask('k-lost', { roleId: 'implement' }, { actor: 'test' });
-  await dispatcher.tick();
   assert.deepEqual(presumed, ['r-lost']);
   assert.equal(ledger.getRun('r-lost').state, 'ended');
   assert.deepEqual(launched, ['spare'], '同一轮派发里接续到答话的那台');
   assert.equal(ledger.getTask('k-lost').state, 'running');
 });
 
-const V16_ROLES = [
-  { id: 'implement', name: '实现', description: '改代码、写测试并交付提交。', default_tier: 'execute', permission: 'write', deliverable: 'commit', needs_review: true },
-  { id: 'review', name: '审阅', description: '对已有产物进行独立审阅并给出结论（只读）。', default_tier: 'decide', permission: 'read', deliverable: 'verdict', needs_review: false },
-  { id: 'analyse', name: '分析', description: '调研、设计、诊断分析并交付报告（只读）。', default_tier: 'decide', permission: 'read', deliverable: 'report', needs_review: false },
-  { id: 'verify', name: '验证', description: '执行测试、复现或运维操作并交付报告。', default_tier: 'execute', permission: 'write', deliverable: 'report', needs_review: false },
-] as const;
-
 // A ledger as version 16 left it: roles, a Task waiting to be accepted on the implement role
-// with its round, and one in the queue. v17 adds review (docs/design/roles-and-tiers.md §4).
+// with its round, and one in the queue. v17 adds review (docs/design/roles-and-tiers.md).
 function version16(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-migrate16-'));
   const path = join(dir, 'ledger.db');
@@ -2072,7 +2027,7 @@ function version16(t: TestContext) {
   conn.exec(V16);
   conn.prepare(`INSERT INTO setting (id, created_at, key, value_json) VALUES ('s-version', ?, 'schema_version', '16')`).run(AT);
   const role = conn.prepare(`INSERT INTO role (id, created_at, updated_at, name, description, default_tier, permission, deliverable, needs_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  for (const each of V16_ROLES) role.run(each.id, AT, AT, each.name, each.description, each.default_tier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
+  for (const each of HISTORICAL_ROLES) role.run(each.id, AT, AT, each.name, each.description, each.default_tier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
   conn.prepare(`INSERT INTO account (id, created_at, updated_at, executor, machines_json, config_dir, tiers_json) VALUES ('t1', ?, ?, 'claude', '[]', NULL, ?)`)
     .run(AT, AT, JSON.stringify({ execute: { kind: 'ref', value: '/tiers/execute.json' } }));
   conn.prepare(`INSERT INTO project (id, created_at, name, accounts_json, machines_json) VALUES ('p1', ?, '试跑', '["t1"]', '[]')`).run(AT);
@@ -2082,7 +2037,7 @@ function version16(t: TestContext) {
   task.run('k-queued', AT, '排队的', 'decide', '难', 'queued');
   conn.prepare(`INSERT INTO run (id, created_at, task_id, task_revision, account_id, host, state, marker, snapshot_json, exit_kind, started_at)
     VALUES ('r-ready', ?, 'k-ready', 1, 't1', 'h1', 'ended', 'tycho-run:r-ready', ?, 'completed', ?)`)
-    .run(AT, JSON.stringify({ brief: 'b', executor: 'claude', tier: 'execute', tier_value: { kind: 'ref', value: '/x' }, role: roleConfig(V16_ROLES[0]), tier_source: 'default' }), AT);
+    .run(AT, JSON.stringify({ brief: 'b', executor: 'claude', tier: 'execute', tier_value: { kind: 'ref', value: '/x' }, role: HISTORICAL_ROLES[0], tier_source: 'default' }), AT);
   conn.close();
   const read = <T>(sql: string): T[] => {
     const peek = new DatabaseSync(path);
@@ -2113,15 +2068,15 @@ for (const point of ['none', 'before', 'after'] as const) {
     const ledger = old.closing(openLedger(old.path, { log: () => {} }));
     assert.equal(old.version(), String(SCHEMA_VERSION));
     // Nothing older is a review or escalated; an override stays an override.
-    assert.deepEqual([ledger.getTask('k-queued').tier_source, ledger.getTask('k-queued').review_of_json], ['override', null]);
+    assert.deepEqual([ledger.getTask('k-queued').tier, ledger.getTask('k-queued').review_of_json], ['standard', null]);
     // A v16 Task of a role that needs review now waits for one before it can be accepted,
     // and can be reviewed: its round is what the binding is made from.
     assert.throws(() => ledger.acceptTask('k-ready', '看过了', { actor: 'console' }), /要独立审阅/);
-    ledger.putAccount({ id: 't2', name: 't2', executor: 'codex', tiers: { decide: { kind: 'content', text: 'model=d\n' } } }, { actor: 'test' }, 'ref-t2');
+    ledger.putAccount({ id: 't2', name: 't2', executor: 'codex', tiers: { standard: { kind: 'content', text: 'model=d\n' } } }, { actor: 'test' }, 'ref-t2');
     // Its round's files are not known until the host takes them over; then it can be bound.
     assert.equal(ledger.currentProduct('k-ready').files, null);
     const registration = ledger.registerArtifacts('r-ready', []);
-    const reviewed = ledger.createTask({ projectId: 'p1', title: '审', goal: '审', roleId: 'review', reviewOf: { taskId: 'k-ready', runId: 'r-ready', revision: 1, registration } }, { actor: 'router' });
+    const reviewed = ledger.createTask({ projectId: 'p1', title: '审', goal: '审', reviewOf: { taskId: 'k-ready', runId: 'r-ready', revision: 1, registration } }, { actor: 'router' });
     assert.deepEqual(JSON.parse(ledger.getTask(reviewed.id).review_of_json!).writers, ['claude']);
     ledger.close();
   });
@@ -2145,7 +2100,7 @@ function version18(t: TestContext) {
   conn.exec(V18);
   conn.prepare(`INSERT INTO setting (id, created_at, key, value_json) VALUES ('s-version', ?, 'schema_version', '18')`).run(AT);
   const role = conn.prepare(`INSERT INTO role (id, created_at, updated_at, name, description, default_tier, permission, deliverable, needs_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  for (const each of V16_ROLES) role.run(each.id, AT, AT, each.name, each.description, each.default_tier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
+  for (const each of HISTORICAL_ROLES) role.run(each.id, AT, AT, each.name, each.description, each.default_tier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
   conn.prepare(`INSERT INTO account (id, created_at, updated_at, executor, config_dir, tiers_json, credential_ref) VALUES ('t1', ?, ?, 'claude', NULL, ?, 'c1')`)
     .run(AT, AT, JSON.stringify({ execute: { kind: 'ref', value: '/tiers/execute.json' } }));
   conn.prepare(`INSERT INTO project (id, created_at, name, logins_json, machines_json) VALUES ('p1', ?, '试跑', '["t1"]', '[]')`).run(AT);
@@ -2189,10 +2144,11 @@ for (const point of ['none', 'before', 'after'] as const) {
     }
     assert.equal(old.version(), '19');
     assert.deepEqual(old.read('SELECT * FROM role ORDER BY rowid'), rolesBefore, 'v19 不改动旧职能');
+    assert.deepEqual(rows(), before, 'v19 不改动旧任务、轮次、审批、项目和账号');
     const ledger = old.closing(openLedger(old.path, { log: () => {} }));
     assert.equal(old.version(), String(SCHEMA_VERSION));
     assert.deepEqual(old.tables(), knowledgeTables);
-    assert.deepEqual(rows(), before, '旧任务、轮次、审批、项目和账号保持原意');
+
     assertNoOutputDisposition(old.path);
     assert.deepEqual(old.read<{ knowledge_json: string | null }>('SELECT knowledge_json FROM task').map(({ knowledge_json }) => knowledge_json), [null]);
     // v36 adds a Task's preference for logins; an older Task has none.
@@ -2212,7 +2168,7 @@ for (const point of ['none', 'before', 'after'] as const) {
     } else {
       assert.ok(createdProposal.state === 'published' || createdProposal.state === 'awaiting_owner');
     }
-    assert.throws(() => ledger.createTask({ projectId: 'nope', title: 't', goal: 'g', roleId: 'implement' }, { actor: 'user' }), /FOREIGN KEY|项目不存在/);
+    assert.throws(() => ledger.createTask({ projectId: 'nope', title: 't', goal: 'g' }, { actor: 'user' }), /FOREIGN KEY|项目不存在/);
     ledger.close();
     // Closed, so that the commits are in the file and not only in its -wal.
     assert.equal(verifySnapshot(old.path).get('schema_version'), String(SCHEMA_VERSION));

@@ -162,7 +162,7 @@ test('a binding that cannot start is a failing login line about the next start, 
   assert.deepEqual([deleted.level, deleted.text, deleted.fix], ['fail', gone, { label: '去设置', href: '#/settings/router.account' }]);
   const executor = '账号 codex-on-box 的执行器是 codex，不能当负责人（今天只有 Claude Code 能）';
   assert.equal(run({ routerLogin: { account: 'codex-on-box', token: false, problem: executor } })['claude-login']!.text, executor);
-  const tier = '负责人的档位 decide 用不了：档位内容里不能写管权限、沙箱、审批的设置（permissions）';
+  const tier = '负责人的档位 light 用不了：档位内容里不能写管权限、沙箱、审批的设置（permissions）';
   assert.equal(run({ routerLogin: { account: 'claude', token: false, problem: tier } })['claude-login']!.fix?.href, '#/settings/router.account');
   // The machine's own Claude Code being found and signed in does not make the binding fine.
   assert.equal(run({ routerLogin: { account: 'claude', token: false, problem: gone } })['claude-cli']!.level, 'ok');

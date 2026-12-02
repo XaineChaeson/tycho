@@ -25,7 +25,7 @@ import { fakeRemote } from './fake-remote.ts';
 import { accepting, claudeTier, DISPATCH_TUNED, DONE, fixture, memoryLogins, RUNNER_TUNED, USER } from './helpers.ts';
 
 // The machine h1's own Claude Code login: the fixture's.
-const LOGIN = { id: 'h1/claude', name: 'h1/claude', executor: 'claude', machine: 'h1', tiers: { execute: claudeTier('/tiers/execute.json') } };
+const LOGIN = { id: 'h1/claude', name: 'h1/claude', executor: 'claude', machine: 'h1', tiers: { standard: claudeTier('/tiers/execute.json') } };
 
 // A Task that has run once and is waiting to be accepted: the state the owner sends back.
 function accepted(t: TestContext): { f: ReturnType<typeof fixture>; task: TaskRow } {
@@ -115,7 +115,7 @@ test('退回后接续的一轮：同一个代码来源、同一个会话，说�
   f.force('UPDATE project SET sources_json = ? WHERE id = ?', JSON.stringify([source]), f.projectId);
 
   const task = f.ledger.createTask(
-    { projectId: f.projectId, title: '改一处', goal: '目标', acceptance: '测试通过', loginId: LOGIN.id, roleId: 'implement' },
+    { projectId: f.projectId, title: '改一处', goal: '目标', acceptance: '测试通过', loginId: LOGIN.id },
     USER,
   );
   f.force('UPDATE task SET source_json = ? WHERE id = ?', JSON.stringify({ source_id: source.id, pinned: source }), task.id);
@@ -249,7 +249,7 @@ test('continueTask 续接已验收(done)任务：重排并沿用原 session_ref�
   t.after(() => dispatcher.stop());
 
   const task = f.ledger.createTask(
-    { projectId: f.projectId, title: '主功能线程', goal: '实现初版', acceptance: '单测通过', loginId: LOGIN.id, roleId: 'implement' },
+    { projectId: f.projectId, title: '主功能线程', goal: '实现初版', acceptance: '单测通过', loginId: LOGIN.id },
     USER,
   );
   f.ledger.queueTask(task.id, USER);

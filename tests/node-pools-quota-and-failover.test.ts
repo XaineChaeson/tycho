@@ -69,11 +69,11 @@ test('a persisted early retry uses the physical pool even when another pool can 
     const { token } = f.ledger.nodePools.createPool({ id, name: id, trust_local_executors: ['gemini'] }, USER);
     joinPoolNode(f, { poolId: id, token, machineId: id + '-node' });
   }
-  f.ledger.putAccount({ id: 'managed', name: 'managed', executor: 'codex', tiers: { execute: content('model="m"') } }, USER, 'managed-ref');
+  f.ledger.putAccount({ id: 'managed', name: 'managed', executor: 'codex', tiers: { standard: content('model="m"') } }, USER, 'managed-ref');
   const a = poolLoginId('pool-a', 'gemini');
   const b = poolLoginId('pool-b', 'gemini');
   const login = (id: string) => f.ledger.listPoolLocalLogins().find((entry) => entry.id === id)!;
-  const task = f.ledger.createTask({ projectId: f.projectId, roleId: 'implement', title: 'retry', goal: 'retry' }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 'retry', goal: 'retry' }, USER);
   f.ledger.queueTask(task.id, USER);
   const first = f.ledger.createRun(task.id, { login: f.ledger.getAccount('managed')!, machine: f.ledger.getMachine('pool-a-node')!,
     snapshot: { timeout_ms: RUN_LIMIT_MS }, expectedRevision: task.revision }, USER);
@@ -198,7 +198,7 @@ test('Nodes poll aggregates pool member identity & quota into pool:<id>:<exec> w
   assert.equal(geminiState.identity.accountLabel, undefined);
 
   // Pool auth refusal (via settleRun auth failure) and recovery (`signedInAgain`).
-  const tAuth = f.ledger.createTask({ projectId: f.projectId, title: 'Auth refusal test', goal: 'g', roleId: 'implement', poolId: 'cluster' }, USER);
+  const tAuth = f.ledger.createTask({ projectId: f.projectId, title: 'Auth refusal test', goal: 'g', poolId: 'cluster' }, USER);
   f.ledger.queueTask(tAuth.id, USER);
   const poolCodexLogin = f.ledger.listPoolLocalLogins().find((l) => l.id === codexPoolId)!;
   const clusterDevMachine = f.ledger.getMachine('cluster-dev')!;
@@ -236,7 +236,7 @@ test('Dispatcher cross-login quotaOwner headroom propagation triggers P1->P2 fai
     id: codexAccId,
     name: 'codex 账号',
     executor: 'codex',
-    tiers: { execute: { kind: 'content', text: 'model = "gpt-5"\n' } },
+    tiers: { standard: { kind: 'content', text: 'model = "gpt-5"\n' } },
   }, USER, 'oauth-codex-shared');
   const future5h = new Date(Date.now() + 3 * 3_600_000).toISOString();
   const sharedOwner = ownerOf('shared-codex-owner');
@@ -260,7 +260,7 @@ test('Dispatcher cross-login quotaOwner headroom propagation triggers P1->P2 fai
   f.ledger.noteUsage(poolGeminiId, [{ window: 'five_hour', used: 0.1, resetsAt: future5h }], null);
 
   // Put pool:cluster:codex in P1 and pool:cluster:gemini in P2.
-  f.ledger.setTierDispatchSlots('execute', { p1: [poolCodexId], p2: [poolGeminiId], off: [] });
+  f.ledger.setTierDispatchSlots('standard', { p1: [poolCodexId], p2: [poolGeminiId], off: [] });
 
   const startedLogins: string[] = [];
   const dispatcher = createDispatcher({
@@ -303,7 +303,6 @@ test('Dispatcher cross-login quotaOwner headroom propagation triggers P1->P2 fai
     projectId: f.projectId,
     title: '验证共享额度故障转移',
     goal: '应避开已耗尽的 codex 并自动切到 P2 gemini',
-    roleId: 'implement',
     poolId: 'cluster',
   }, USER);
   f.ledger.queueTask(task.id, USER);
@@ -386,7 +385,7 @@ test('HTTP & Ledger contracts: pool_logins in /api/accounts & /api/quota, static
   assert.equal(poolNodeInFolder.status, 400, 'binding a folder code source to a pool node must return 400');
 
   const poolNodeLoginPut = await app.send('PUT', `/api/machines/${poolNode.uid}/logins/gemini`, {
-    tiers: { execute: { kind: 'content', text: '' } },
+    tiers: { standard: { kind: 'content', text: '' } },
   });
   assert.equal(poolNodeLoginPut.status, 400, 'PUT /api/machines/:uid/logins/:executor on a pool node must return 400');
 
@@ -426,7 +425,7 @@ test('HTTP & Ledger contracts: pool_logins in /api/accounts & /api/quota, static
   assert.equal(updateJobs.some((j) => j.machine_id === poolNode.id), false, 'ExecutorUpdates bulk update must skip pool nodes');
 
   // 6. SignIns refuses starting sign-in on a pool node that has an active run under pool:<id>:<exec>.
-  const tRun = f.ledger.createTask({ projectId: f.projectId, title: 'Pool active run', goal: 'g', roleId: 'implement', poolId: 'gpu' }, USER);
+  const tRun = f.ledger.createTask({ projectId: f.projectId, title: 'Pool active run', goal: 'g', poolId: 'gpu' }, USER);
   f.ledger.queueTask(tRun.id, USER);
   const poolGemLogin = f.ledger.listPoolLocalLogins().find((l) => l.id === poolLoginId('gpu', 'gemini'))!;
   f.ledger.createRun(
@@ -448,8 +447,8 @@ test('HTTP & Ledger contracts: pool_logins in /api/accounts & /api/quota, static
     'SignIns must block while pool:<id>:<exec> has an active run on that pool node',
   );
 
-  // 7. deletePool scrubs login_state, dispatch_slots_v1, project.logins_json, and marks remaining rows left.
-  f.ledger.setTierDispatchSlots('execute', { p1: [poolLoginId('gpu', 'gemini')], p2: [], off: [] });
+  // 7. deletePool scrubs login_state, dispatch_slots, project.logins_json, and marks remaining rows left.
+  f.ledger.setTierDispatchSlots('standard', { p1: [poolLoginId('gpu', 'gemini')], p2: [], off: [] });
   const putProjRes = await app.send('PUT', `/api/projects/${f.projectId}`, { logins: [poolLoginId('gpu', 'gemini')], login_mode: 'selected' });
   assert.equal(putProjRes.status, 200);
   const activeRun = f.ledger.listActiveRuns()[0]!;
@@ -457,7 +456,7 @@ test('HTTP & Ledger contracts: pool_logins in /api/accounts & /api/quota, static
   f.ledger.retirePoolNode(poolNode.id, { force: true }, USER);
   f.ledger.nodePools.deletePool('gpu', USER);
 
-  assert.equal(f.ledger.dispatchSlots()?.execute?.p1.includes(poolLoginId('gpu', 'gemini')), false, 'deletePool must scrub dispatch_slots_v1');
+  assert.equal(f.ledger.dispatchSlots()?.standard?.p1.includes(poolLoginId('gpu', 'gemini')), false, 'deletePool must scrub dispatch_slots');
   assert.equal(f.ledger.getProject(f.projectId).logins_json.includes(poolLoginId('gpu', 'gemini')), false, 'deletePool must scrub project.logins_json');
   assert.equal(f.ledger.listPoolLocalLogins().some((l) => l.poolId === 'gpu'), false);
   const residual = f.ledger.listMachines().find((m) => m.uid === poolNode.uid);
@@ -483,7 +482,7 @@ test('Backend Account ⊥ Machine/Pool decoupling: /api/quota deduplicates acros
     id: codexAccId,
     name: 'codex-central',
     executor: 'codex',
-    tiers: { decide: { kind: 'content', text: 'model = "gpt-5.4"' }, execute: { kind: 'content', text: 'model = "gpt-5.4"' } },
+    tiers: { light: { kind: 'content', text: 'model = "gpt-5.4"' }, standard: { kind: 'content', text: 'model = "gpt-5.4"' } },
   }, USER, 'oauth-codex-token');
   const codexOwner = ownerOf('shared-codex-sub');
   const gemOwner = ownerOf('shared-gemini-sub');
@@ -505,9 +504,9 @@ test('Backend Account ⊥ Machine/Pool decoupling: /api/quota deduplicates acros
   };
   const permA = joinPerm('perm-a');
   const permB = joinPerm('perm-b');
-  f.ledger.putMachineLogin({ machine: permA.id, executor: 'gemini', tiers: { decide: { kind: 'content', text: 'model = "gemini-3-pro"' }, execute: { kind: 'content', text: 'model = "gemini-3-pro"' } } }, USER);
-  f.ledger.putMachineLogin({ machine: permA.id, executor: 'dsh', tiers: { decide: { kind: 'content', text: 'provider = "lan-gw"' }, execute: { kind: 'content', text: 'provider = "lan-gw"' } } }, USER);
-  f.ledger.putMachineLogin({ machine: permB.id, executor: 'dsh', tiers: { decide: { kind: 'content', text: 'provider = "deepseek-official"' }, execute: { kind: 'content', text: 'provider = "deepseek-official"' } } }, USER);
+  f.ledger.putMachineLogin({ machine: permA.id, executor: 'gemini', tiers: { light: { kind: 'content', text: 'model = "gemini-3-pro"' }, standard: { kind: 'content', text: 'model = "gemini-3-pro"' } } }, USER);
+  f.ledger.putMachineLogin({ machine: permA.id, executor: 'dsh', tiers: { light: { kind: 'content', text: 'provider = "lan-gw"' }, standard: { kind: 'content', text: 'provider = "lan-gw"' } } }, USER);
+  f.ledger.putMachineLogin({ machine: permB.id, executor: 'dsh', tiers: { light: { kind: 'content', text: 'provider = "deepseek-official"' }, standard: { kind: 'content', text: 'provider = "deepseek-official"' } } }, USER);
   const mlGem = f.ledger.getMachineLogin(permA.id, 'gemini')!;
   const mlDshLan = f.ledger.getMachineLogin(permA.id, 'dsh')!;
   const mlDshOff = f.ledger.getMachineLogin(permB.id, 'dsh')!;
@@ -603,7 +602,7 @@ test('Backend Account ⊥ Machine/Pool decoupling: /api/quota deduplicates acros
   );
 
   // 3. Dispatcher with pure account-level dispatch_slots (ZERO pool:* keys!) governs pool runs cleanly!
-  f.ledger.setTierDispatchSlots('execute', {
+  f.ledger.setTierDispatchSlots('standard', {
     p1: ['executor:gemini'],
     p2: [codexAccId, 'executor:dsh:lan-gw', 'executor:dsh:deepseek-official'],
     off: [],
@@ -643,7 +642,6 @@ test('Backend Account ⊥ Machine/Pool decoupling: /api/quota deduplicates acros
     projectId: f.projectId,
     title: '纯账号级槽位调度算力池任务',
     goal: '仅配置 executor:gemini 为 P1，不写任何 pool:* 键',
-    roleId: 'implement',
     poolId: 'cluster',
   }, USER);
   f.ledger.queueTask(task.id, USER);
@@ -652,7 +650,7 @@ test('Backend Account ⊥ Machine/Pool decoupling: /api/quota deduplicates acros
 
   // 4. Two distinct Gemini accounts (alice=P1 via mlGem, bob=P2 via mlBob) route their respective pools independently!
   const bobOwner = ownerOf('bob-distinct-gemini');
-  f.ledger.putMachineLogin({ machine: permB.id, executor: 'gemini', tiers: { decide: { kind: 'content', text: 'model = "gemini-3-pro"' }, execute: { kind: 'content', text: 'model = "gemini-3-pro"' } } }, USER);
+  f.ledger.putMachineLogin({ machine: permB.id, executor: 'gemini', tiers: { light: { kind: 'content', text: 'model = "gemini-3-pro"' }, standard: { kind: 'content', text: 'model = "gemini-3-pro"' } } }, USER);
   const mlBob = f.ledger.getMachineLogin(permB.id, 'gemini')!;
   f.ledger.noteIdentity(mlBob.id, { accountLabel: 'bob@corp.com', quotaOwner: bobOwner });
   const { token: tokBob } = f.ledger.nodePools.createPool({ id: 'bob-pool', name: 'Bob 算力池', max_nodes: null, trust_local_executors: ['gemini'] }, USER);
@@ -672,7 +670,7 @@ test('Backend Account ⊥ Machine/Pool decoupling: /api/quota deduplicates acros
   for (const run of f.ledger.listActiveRuns()) {
     f.ledger.settleRun(run.id, 0, { status: 'done', summary: 'ok' });
   }
-  f.ledger.setTierDispatchSlots('execute', {
+  f.ledger.setTierDispatchSlots('standard', {
     p1: [mlGem.id],
     p2: [codexAccId, mlBob.id],
     off: ['executor:dsh:lan-gw', 'executor:dsh:deepseek-official'],
@@ -681,7 +679,6 @@ test('Backend Account ⊥ Machine/Pool decoupling: /api/quota deduplicates acros
     projectId: f.projectId,
     title: '双 Gemini 账号按身份继承槽位',
     goal: '仅配 mlGem=P1、codex/mlBob=P2，pool:cluster:gemini 仍按同身份赢得 P1',
-    roleId: 'implement',
     poolId: 'cluster',
   }, USER);
   f.ledger.queueTask(task2.id, USER);

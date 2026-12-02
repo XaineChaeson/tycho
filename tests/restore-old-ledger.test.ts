@@ -90,7 +90,7 @@ test('restoring an SSH-era backup settles rounds on removed machines without ask
   // Named the same as the old objects, which no new object may inherit: an account whose login
   // the owner types is the one a page makes (docs/design/native-login.md §5).
   for (const name of ['t1', 't2']) {
-    const response = await browser.post('/api/accounts', { name, executor: 'codex', credential: 'token-' + name, tiers: { execute: codexTier('m') } });
+    const response = await browser.post('/api/accounts', { name, executor: 'codex', credential: 'token-' + name, tiers: { standard: codexTier('m') } });
     assert.equal(response.status, 201);
     const { account } = await response.json() as { account: { id: string } };
     assert.notEqual(account.id, name);

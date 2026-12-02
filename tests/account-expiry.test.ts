@@ -31,7 +31,7 @@ const LIFETIME = 365;
 // A token that came in at the start of 2026 with a year to live.
 const CAME_IN = '2026-01-01T00:00:00.000Z';
 const EXPIRES = '2027-01-01T00:00:00.000Z';
-const ACCOUNT = { id: 't1', name: 'claude', executor: 'claude', tiers: { execute: claudeTier('model') } };
+const ACCOUNT = { id: 't1', name: 'claude', executor: 'claude', tiers: { standard: claudeTier('model') } };
 const NOTICE_ROWS = `SELECT kind, payload_json FROM outbox WHERE channel = 'wecom' AND json_extract(payload_json, '$.external_id') LIKE 'account-expiry:%' ORDER BY rowid`;
 
 interface Notice { kind: string; payload: Record<string, any> }
@@ -62,7 +62,7 @@ test('a credential is stamped with when it came in, and only a new credential mo
   const at = f.ledger.accountCredentialAt(ACCOUNT.id);
   assert.ok(at !== null && !Number.isNaN(Date.parse(at)), '新建账号就有时刻');
   // Editing the account without a token leaves the moment alone: the token did not change.
-  f.ledger.putAccount({ ...ACCOUNT, tiers: { execute: claudeTier('another-model') } }, USER);
+  f.ledger.putAccount({ ...ACCOUNT, tiers: { standard: claudeTier('another-model') } }, USER);
   assert.equal(f.ledger.accountCredentialAt(ACCOUNT.id), at, '换档位不是换令牌');
   // A replacement, in the same write that names the new token file.
   f.force(`UPDATE account SET credential_at = ? WHERE id = ?`, '2020-01-01T00:00:00.000Z', ACCOUNT.id);
@@ -132,7 +132,7 @@ test('the expiry notice goes out once per credential, from the ledger\'s own dec
   f.ledger.expiryReminders(new Date(now));
   assert.equal(codexAdapter.credentialLifetimeDays, undefined);
   assert.equal(dshAdapter.credentialLifetimeDays, undefined);
-  f.ledger.putAccount({ id: 'nolife', name: 'nolife', executor: 'codex', tiers: { execute: { kind: 'content', text: 'model=m\n' } } }, USER, 'ref-nolife');
+  f.ledger.putAccount({ id: 'nolife', name: 'nolife', executor: 'codex', tiers: { standard: { kind: 'content', text: 'model=m\n' } } }, USER, 'ref-nolife');
   f.force(`UPDATE account SET credential_at = ? WHERE id = 'nolife'`, cameIn(1));
   assert.deepEqual(f.ledger.expiringAccounts(new Date(now)).map(({ id }) => id), [], '没声明有效期就不算在提醒期里');
   f.ledger.expiryReminders(new Date(now));
@@ -182,7 +182,7 @@ test('the accounts page carries when the token came in and when it is expected t
   assert.equal(claudeAdapter.credentialLifetimeDays, LIFETIME, '适配器声明大约一年');
 
   // An executor whose lifetime nothing declares: no estimate, whatever the moment says.
-  app.f.ledger.putAccount({ id: 'own', name: 'own', executor: 'codex', tiers: { execute: { kind: 'content', text: 'model=m\n' } } }, USER, 'ref-own');
+  app.f.ledger.putAccount({ id: 'own', name: 'own', executor: 'codex', tiers: { standard: { kind: 'content', text: 'model=m\n' } } }, USER, 'ref-own');
   app.f.force(`UPDATE account SET credential_at = ? WHERE id = 'own'`, CAME_IN);
   const own = (await accountsOf(app)).find(({ id }) => id === 'own')!;
   assert.equal(own.credential_at, CAME_IN);
@@ -196,7 +196,7 @@ test('29 → 30 leaves the moment of an existing credential unknown, does not gu
   const old = new DatabaseSync(path);
   old.exec(readFileSync(new URL('./fixtures/ledger/schema-v29.sql', import.meta.url), 'utf8'));
   old.exec(`INSERT INTO setting (id, created_at, key, value_json) VALUES ('version', 'now', 'schema_version', '29');
-    INSERT INTO account (id, name, created_at, updated_at, executor, tiers_json, credential_ref) VALUES ('kept', 'kept', 'now', 'now', 'claude', '{"execute":{"kind":"content","text":"m"}}', 'ref');
+    INSERT INTO account (id, name, created_at, updated_at, executor, tiers_json, credential_ref) VALUES ('kept', 'kept', 'now', 'now', 'claude', '{"standard":{"kind":"content","text":"m"}}', 'ref');
     INSERT INTO project (id, created_at, name, logins_json) VALUES ('p', 'now', 'p', '["kept","gone"]');
     INSERT INTO project (id, created_at, name, logins_json) VALUES ('q', 'now', 'q', '["gone"]');
     INSERT INTO project (id, created_at, name, logins_json) VALUES ('r', 'now', 'r', '["kept","old-acc","old-own"]');

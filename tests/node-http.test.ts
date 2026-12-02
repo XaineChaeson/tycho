@@ -402,13 +402,10 @@ test('机器页：执行器状态是这台机器报的那一份，没报过的�
   // way, and the page takes the newest report there is (the same reason as the count below).
   assert.equal(await shown(), null, '还没说过就是没有，不是"没装"');
   void b.host.nodes.poll(quiet.id, { runs: [], facts, executors: report });
-  // As reported, each read by this host's own declarations: this bench's service ships only a
-  // stand-in adapter, so neither executor named here offers a read-only way on it.
   const read = {
     ...report,
     executors: report.executors.map((each) => ({
       ...each,
-      read_only_offered: each.executor === 'claude',
       auth_state: each.installed ? 'signed_in' : 'not_installed',
     })),
   };

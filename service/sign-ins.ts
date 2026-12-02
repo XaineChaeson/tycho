@@ -15,7 +15,7 @@ import { parsePoolLoginId, poolLoginId } from '../shared/node-pools.ts';
 import type { Ledger } from './ledger.ts';
 import { NodeAway, NodeRefused } from './nodes.ts';
 import type { Nodes } from './nodes.ts';
-import { unusableHere } from './readonly.ts';
+import { unusableHere } from './executor-status.ts';
 
 // How long an ended sign-in stays for the page to read.
 const ENDED_KEEP_MS = 10 * 60 * 1000;

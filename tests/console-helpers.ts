@@ -29,7 +29,7 @@ import { readReleaseResult } from '../service/releases.ts';
 const LOGIN: Account = {
   id: 't1', name: 't1',
   executor: 'claude',
-  tiers: { execute: claudeTier('/tiers/execute.json') },
+  tiers: { standard: claudeTier('/tiers/execute.json') },
 };
 
 // What a test's Runner answers: the HTTP surface's own calls, and what accepting fetches.

@@ -19,7 +19,7 @@ function assertHasFields(obj: Record<string, unknown>, fields: readonly string[]
 test('GET /api/state, /api/overview, /api/tasks?top=1, /api/projects, /api/approvals satisfy canonical wire contracts', async (t) => {
   const { f, get } = await consoleApp(t);
   const projectId = f.ledger.createProject({ name: 'Contract Proj' }, USER);
-  const task = f.ledger.createTask({ projectId, title: 'Contract Task', goal: 'verify wire shape', roleId: 'implement' }, USER);
+  const task = f.ledger.createTask({ projectId, title: 'Contract Task', goal: 'verify wire shape' }, USER);
   f.ledger.queueTask(task.id, USER);
   f.ledger.openApproval(task.id, [{ question: 'Proceed?', options: ['Yes', 'No'] }], USER);
 

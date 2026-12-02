@@ -1,5 +1,5 @@
-// The rules every round of one project starts from: its own resident knowledge entries for any
-// role, which are what Claude Code Projects calls project instructions. Not a second store: each
+// The rules every round of one project starts from: its own resident knowledge entries,
+// which are what Claude Code Projects calls project instructions. Not a second store: each
 // row is the knowledge entry itself, new ones and edits go through the knowledge page's own form
 // as the owner's change (in force at once), and the knowledge page stays where all of it lives.
 import { useQuery } from '@tanstack/react-query';
@@ -13,9 +13,8 @@ import { useI18n } from '@/lib/i18n';
 import { knowledgeQuery } from '@/lib/queries';
 import type { KnowledgeEntry, Project } from '@/lib/types';
 
-// Resident, for any role, in force, knowledge rather than a skill.
 const standing = (entry: KnowledgeEntry): boolean =>
-  entry.state === 'active' && entry.kind === 'knowledge' && entry.loading === 'resident' && entry.roles.length === 0;
+  entry.state === 'active' && entry.kind === 'knowledge' && entry.loading === 'resident';
 
 export function ProjectRules({ project }: { project: Project }) {
   const { t } = useI18n();

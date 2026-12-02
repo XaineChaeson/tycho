@@ -81,14 +81,14 @@ test('a process that dies in a merged turn leaves every event of it unverified',
 
 test('a merged turn answers the subscription attached to a later event, and replaces only the first Run\'s sentence', options, async (t) => {
   const { f, make, settled } = setup(t);
-  const makeTask = (title: string) => f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, title, goal: '做', acceptance: '好' }, USER);
+  const makeTask = (title: string) => f.ledger.createTask({ projectId: f.projectId, title, goal: '做', acceptance: '好' }, USER);
   const a = makeTask('A');
   const b = makeTask('B');
   // A project subscription that rides on A's settlement message and asks for the final reply.
   f.ledger.createTrigger(f.projectId, { name: '日报', instruction: '看', source: 'event', event: { kind: 'work_ready', task_id: a.id }, push_final: true }, USER);
   const ready = (taskId: string): string => {
     f.ledger.queueTask(taskId, USER);
-    const run = f.ledger.createRun(taskId, { ...f.login, snapshot: { ...f.login.snapshot, tier: f.task(taskId).tier ?? 'execute' } }, USER);
+    const run = f.ledger.createRun(taskId, { ...f.login, snapshot: { ...f.login.snapshot, tier: f.task(taskId).tier ?? 'standard' } }, USER);
     f.ledger.markRunRunning(run.id);
     f.ledger.settleRun(run.id, 0, DONE);
     return run.id;
@@ -243,7 +243,7 @@ test('an interrupt the CLI ignores ends in killing it, and the next message resu
 test('quota exhaustion with zero admitted tools requeues the message and exposes resting_until until recovery', options, async (t) => {
   const f = fixture(t);
   const accountId = 'quota-router-acct';
-  f.ledger.putAccount({ id: accountId, name: 'quota-router', executor: 'claude', tiers: { execute: claudeTier('m') } }, USER, 'ref-q1');
+  f.ledger.putAccount({ id: accountId, name: 'quota-router', executor: 'claude', tiers: { standard: claudeTier('m') } }, USER, 'ref-q1');
   const script = join(f.dir, 'mock-quota-router.mjs');
   const flag = join(f.dir, 'quota-hit-once');
   writeFileSync(script, `

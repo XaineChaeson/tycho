@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Component, useEffect, useState, type ReactNode } from 'react';
-import { HashRouter, Route, Routes, useParams } from 'react-router';
+import { HashRouter, Navigate, Route, Routes, useParams } from 'react-router';
 import { Shell } from '@/components/shell';
 import { Button } from '@/components/ui/button';
 import { getActiveLocale } from '@shared/i18n.ts';
@@ -17,7 +17,6 @@ import { ProposalPage } from '@/pages/knowledge-proposal';
 import { MachinesPage } from '@/pages/machines';
 import { LegacyPage, ProjectPage } from '@/pages/project';
 import { ProjectsPage } from '@/pages/projects';
-import { RolesPage } from '@/pages/roles';
 import { SettingsPage } from '@/pages/settings';
 import { TaskPage } from '@/pages/task';
 import { UsagePage } from '@/pages/usage';
@@ -104,7 +103,7 @@ export function App() {
                   <Route path="/projects" element={<ProjectsPage />} />
                   <Route path="/projects/:id/:tab?" element={<Keyed page={ProjectPage} />} />
                   <Route path="/legacy" element={<LegacyPage />} />
-                  <Route path="/roles" element={<RolesPage />} />
+                  <Route path="/roles" element={<Navigate replace to="/settings/dispatch" />} />
                   <Route path="/inbound" element={<InboundPage />} />
                   <Route path="/knowledge" element={<KnowledgePage />} />
                   <Route path="/knowledge/proposals/:id" element={<Keyed page={ProposalPage} />} />

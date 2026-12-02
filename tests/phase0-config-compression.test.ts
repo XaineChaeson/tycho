@@ -44,7 +44,7 @@ test('settings visibility hides internal keys from default Console /api/settings
 
   const allBody = await (await get('/api/settings?include_internal=1')).json() as { settings: { key: string; visibility: string }[] };
   assert.ok(allBody.settings.some((s) => s.key === 'context.receiptSummaryMaxChars' && s.visibility === 'internal'));
-  assert.equal(allBody.settings.length, Object.keys(SETTINGS).filter((key) => key !== 'dispatch.order.light' && key !== 'dispatch.order.standard').length);
+  assert.equal(allBody.settings.length, Object.keys(SETTINGS).length);
 
   // Ops CLI token can read, override, and reset internal settings without browser session cookie.
   const tokenHeaders = { Authorization: `Bearer ${SHUTDOWN_TOKEN}` };

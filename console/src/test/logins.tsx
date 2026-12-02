@@ -21,11 +21,11 @@ export const JOINS = '/api/node/joins';
 
 export const GPU = {
   id: 'gpu', name: 'gpu', executor: 'claude', credential: 'set',
-  tiers: { decide: { kind: 'content' as const, text: '{"model":"<决策模型>"}' }, execute: { kind: 'content' as const, text: '{"model":"<执行模型>"}' } }, permission_mode: 'acceptEdits', timeout_ms: 5_400_000,
+  tiers: { standard: { kind: 'content' as const, text: '{"model":"<决策模型>"}' }, light: { kind: 'content' as const, text: '{"model":"<执行模型>"}' } }, permission_mode: 'acceptEdits', timeout_ms: 5_400_000,
   created_at: '2026-11-05T00:00:00Z', updated_at: '2026-11-05T00:00:00Z', queued_tasks: 4,
 };
 export const CX = {
-  id: 'cx', name: 'cx', executor: 'claude', credential: 'set', tiers: { decide: { kind: 'content' as const, text: '{"model":"<模型丙>"}' } }, permission_mode: null, timeout_ms: null,
+  id: 'cx', name: 'cx', executor: 'claude', credential: 'set', tiers: { standard: { kind: 'content' as const, text: '{"model":"<模型丙>"}' } }, permission_mode: null, timeout_ms: null,
   created_at: '2026-11-05T00:00:00Z', updated_at: '2026-11-05T00:00:00Z', queued_tasks: 0,
 };
 // What the service answers: the executors it has, the permission modes each one's own
@@ -63,7 +63,7 @@ export const ACCOUNTS_PAGE = accountsPage(GPU, CX);
 // a tier unless said otherwise.
 export const own = (machine: string, executor: string, over: object = {}) => ({
   id: (over as { configured?: boolean }).configured === false ? null : ('01K' + [...machine + executor].map((letter) => String(letter.charCodeAt(0)).padStart(3, '0')).join('')).slice(0, 26).padEnd(26, '0'),
-  name: `${machine}/${executor}`, kind: 'machine', machine, executor, signed_in: true, configured: true, tiers: { decide: { kind: 'content', text: 'model=<模型名>\n' } },
+  name: `${machine}/${executor}`, kind: 'machine', machine, executor, signed_in: true, configured: true, tiers: { standard: { kind: 'content', text: 'model=<模型名>\n' } },
   permission_mode: null, timeout_ms: null, max_runs: null, status: { active_runs: 0, max_runs: null, rest: null, usage: [] }, queued_tasks: 0,
   refused: false, usable_here: true, ...over,
 });
@@ -107,7 +107,7 @@ export const CODEX = 'b1 上的 codex 账号';
 // ledger still keeps, which is what the form has to let the owner settle.
 export const LEGACY = {
   ...CX, id: 'legacy', name: 'legacy',
-  tiers: { decide: { kind: 'content' as const, text: '{\n  "model": "<模型甲>"\n}\n' }, old: { kind: 'content' as const, text: '{"model":"<旧模型>"}' } },
+  tiers: { standard: { kind: 'content' as const, text: '{\n  "model": "<模型甲>"\n}\n' }, old: { kind: 'content' as const, text: '{"model":"<旧模型>"}' } },
 };
 
 // The machines a task spawned, and the quotas they came in under (nodes.md §1.3).

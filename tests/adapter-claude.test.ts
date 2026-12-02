@@ -131,7 +131,7 @@ test('the adapter declares that it continues a session, and the modes the CLI ta
 });
 
 test('launch passes native auto memory and MCPs through without CLAUDE_CODE_DISABLE_AUTO_MEMORY or --disallowedTools', () => {
-  const launch = claudeAdapter.launch({ ...TURN, memoryOff: true, mcpOff: ['tycho-knowledge'], artifactsDir: '/work/artifacts', readOnly: true });
+  const launch = claudeAdapter.launch({ ...TURN, memoryOff: true, mcpOff: ['tycho-knowledge'], artifactsDir: '/work/artifacts' });
   assert.deepEqual(launch.env, { IS_SANDBOX: '1' });
   assert.equal(launch.argv.includes('--disallowedTools'), false);
   assert.equal(launch.argv[launch.argv.lastIndexOf('--add-dir') + 1], '/work/artifacts');

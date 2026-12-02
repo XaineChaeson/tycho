@@ -5,7 +5,7 @@
 // while distinct routes/providers (e.g. office LAN `lan-gw` vs paid `deepseek-official`)
 // naturally split into independent priority slots.
 import { t } from './i18n.ts';
-import { LEGACY_TIER_IDS, TIER_IDS, type TierInput } from './tiers.ts';
+import { TIER_IDS, type TierId } from './tiers.ts';
 
 export type DispatchSlotName = 'p1' | 'p2' | 'off';
 
@@ -15,9 +15,9 @@ export interface TierDispatchSlots {
   off: string[];
 }
 
-export type DispatchSlotsConfig = Partial<Record<TierInput, TierDispatchSlots>>;
+export type DispatchSlotsConfig = Partial<Record<TierId, TierDispatchSlots>>;
 
-export const DISPATCH_SLOTS_SETTING_KEY = 'dispatch_slots_v1';
+export const DISPATCH_SLOTS_SETTING_KEY = 'dispatch_slots';
 
 const TIER_PROVIDER_LINE = /^\s*["']?provider["']?\s*[:=]\s*["']?([A-Za-z0-9._:/-]+)["']?\s*,?\s*(?:#.*)?$/gm;
 
@@ -60,7 +60,7 @@ export function effectiveRouteOfLogin(
     route_label?: string | null;
     tiers?: Record<string, { text?: string } | undefined> | null;
   },
-  tier?: TierInput | null,
+  tier?: TierId | null,
 ): string | null {
   if (typeof login.route === 'string') {
     const trimmed = login.route.trim();
@@ -97,7 +97,7 @@ export function equivalentSlotKeys(
   login: SlotLoginLike,
   allLogins: readonly SlotLoginLike[],
   identityOf: (loginId: string) => SlotIdentityLike | undefined,
-  tier?: TierInput | null,
+  tier?: TierId | null,
 ): string[] {
   if (!login.machine && !login.poolId) return [];
   const ownId = identityOf(login.id);
@@ -130,7 +130,7 @@ export function equivalentSlotKeys(
   return [...centralKeys, ...peerKeys];
 }
 
-export function logicalAccountKey(login: SlotLoginLike, tier?: TierInput | null): string {
+export function logicalAccountKey(login: SlotLoginLike, tier?: TierId | null): string {
   if (!login.machine && !login.poolId) return login.id;
   const route = normalizeRouteKey(login.route !== undefined ? login.route : effectiveRouteOfLogin(login, tier));
   return route ? `executor:${login.executor}:${route}` : `executor:${login.executor}`;
@@ -191,9 +191,7 @@ export function normalizeTierSlots(raw: unknown): TierDispatchSlots | null {
   };
 }
 
-const ALL_TIERS = [...LEGACY_TIER_IDS, ...TIER_IDS];
-
-export function normalizeDispatchSlotsConfig(raw: unknown, tiers: readonly TierInput[] = ALL_TIERS): DispatchSlotsConfig | null {
+export function normalizeDispatchSlotsConfig(raw: unknown, tiers: readonly TierId[] = TIER_IDS): DispatchSlotsConfig | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const out: DispatchSlotsConfig = {};
@@ -204,7 +202,7 @@ export function normalizeDispatchSlotsConfig(raw: unknown, tiers: readonly TierI
   return Object.keys(out).length > 0 ? out : null;
 }
 
-export function parseDispatchSlots(raw: string | null | undefined, tiers?: readonly TierInput[]): DispatchSlotsConfig | null {
+export function parseDispatchSlots(raw: string | null | undefined, tiers?: readonly TierId[]): DispatchSlotsConfig | null {
   if (!raw) return null;
   try {
     return normalizeDispatchSlotsConfig(JSON.parse(raw), tiers);
@@ -216,9 +214,9 @@ export function parseDispatchSlots(raw: string | null | undefined, tiers?: reado
 // Parse project `dispatch_order_json`, supporting both new priority-slot configs (per-tier
 // `{ p1, p2, off }` objects) and legacy linear login-id arrays (`string[]`) seamlessly without
 // a database migration.
-export function parseProjectDispatchConfig(raw: string | null | undefined, tiers: readonly TierInput[] = ALL_TIERS): {
+export function parseProjectDispatchConfig(raw: string | null | undefined, tiers: readonly TierId[] = TIER_IDS): {
   slots: DispatchSlotsConfig | null;
-  order: Partial<Record<TierInput, string[]>> | null;
+  order: Partial<Record<TierId, string[]>> | null;
 } {
   if (!raw) return { slots: null, order: null };
   try {
@@ -226,7 +224,7 @@ export function parseProjectDispatchConfig(raw: string | null | undefined, tiers
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { slots: null, order: null };
     const obj = parsed as Record<string, unknown>;
     const slots: DispatchSlotsConfig = {};
-    const order: Partial<Record<TierInput, string[]>> = {};
+    const order: Partial<Record<TierId, string[]>> = {};
     for (const tier of tiers) {
       if (!Object.hasOwn(obj, tier)) continue;
       const value = obj[tier];
@@ -257,7 +255,7 @@ export function slotForLogin(
   login: SlotLoginLike,
   tierSlots: TierDispatchSlots | undefined,
   extraKeys: readonly string[] = [],
-  tier?: TierInput | null,
+  tier?: TierId | null,
 ): 1 | 2 | 'off' | undefined {
   if (!tierSlots) return undefined;
   const candidates: string[] = [login.id];
@@ -337,22 +335,6 @@ export function deriveEffectiveTierSlots(
   };
 }
 
-type Slot = 1 | 2 | 'off';
-
-export function mergeTierSlots(
-  loginIds: readonly string[],
-  left: (id: string) => Slot,
-  right: (id: string) => Slot,
-): TierDispatchSlots {
-  const merged: TierDispatchSlots = { p1: [], p2: [], off: [] };
-  for (const id of loginIds) {
-    const a = left(id);
-    const b = right(id);
-    const slot = a === 'off' || b === 'off' ? 'off' : a === 2 || b === 2 ? 'p2' : 'p1';
-    merged[slot].push(id);
-  }
-  return merged;
-}
 
 export interface QuotaWindowInput {
   window: string;
@@ -450,7 +432,7 @@ export function sameTierSlots(a: TierDispatchSlots | undefined, b: TierDispatchS
 export function sameDispatchSlotsConfig(a: DispatchSlotsConfig | null | undefined, b: DispatchSlotsConfig | null | undefined): boolean {
   if (a == null && b == null) return true;
   if (a == null || b == null) return false;
-  return ALL_TIERS.every((tier) => sameTierSlots(a[tier], b[tier]));
+  return TIER_IDS.every((tier) => sameTierSlots(a[tier], b[tier]));
 }
 
 // Human-readable execution permission descriptions across all four executors.

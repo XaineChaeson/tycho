@@ -100,7 +100,7 @@ test('single-flight Host refresher rotates token in place keeping credential_ref
   const { account } = accounts.put({
     executor: 'codex',
     credential: encodeCodexOAuth(initial),
-    tiers: { execute: { kind: 'content', text: 'model=gpt-5.4\n' } },
+    tiers: { standard: { kind: 'content', text: 'model=gpt-5.4\n' } },
   }, USER);
   assert.equal(account.signedIn, true);
   const initialRef = f.ledger.accountCredentialRef(account.id)!;
@@ -167,7 +167,7 @@ test('transient failure degrades gracefully while access_token is unexpired; per
   const { account } = accounts.put({
     executor: 'codex',
     credential: encodeCodexOAuth(bundle),
-    tiers: { execute: { kind: 'content', text: 'model=gpt-5.4\n' } },
+    tiers: { standard: { kind: 'content', text: 'model=gpt-5.4\n' } },
   }, USER);
   const ref = f.ledger.accountCredentialRef(account.id)!;
 
@@ -217,12 +217,12 @@ test('Host quotaReader reads 5h and 7d windows for Codex OAuth accounts using st
   const { account: oauthAcc } = accounts.put({
     executor: 'codex',
     credential: encodeCodexOAuth(bundle),
-    tiers: { execute: { kind: 'content', text: 'model=gpt-5.4\n' } },
+    tiers: { standard: { kind: 'content', text: 'model=gpt-5.4\n' } },
   }, USER);
   const { account: keyAcc } = accounts.put({
     executor: 'codex',
     credential: 'sk-openai-plain-key-123456',
-    tiers: { execute: { kind: 'content', text: 'model=gpt-5.4\n' } },
+    tiers: { standard: { kind: 'content', text: 'model=gpt-5.4\n' } },
   }, USER);
   assert.equal(keyAcc.signedIn, false);
 
@@ -350,7 +350,7 @@ test('10-day access_token renews 24h ahead of expiry, and downstream lease 401 v
   const { account } = accounts.put({
     executor: 'codex',
     credential: encodeCodexOAuth(initial10d),
-    tiers: { execute: { kind: 'content', text: 'model=gpt-5.4\n' } },
+    tiers: { standard: { kind: 'content', text: 'model=gpt-5.4\n' } },
   }, USER);
   const ref = f.ledger.accountCredentialRef(account.id)!;
 
