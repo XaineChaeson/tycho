@@ -657,14 +657,15 @@ test('a change answered while the owner is on another page holds nothing afterwa
   await p.submit('gpu');
   await go('#/');
   answer.resolve({ account: NARROWED, created: false });
-  // Nobody is on the accounts page to show the answer: there is no result to wait for.
+  // Sidebar AccountQuotaPopover & Home FleetQuotaPanel stay live on `#/`, so the answered
+  // mutation refreshes `accountsQuery` (read #3) rather than freezing cached quota/account state.
   await pass();
-  expect(reads, '不在账号页上，迟到的答复不该替这一页去读').toBe(2);
+  expect(reads, '侧栏与总览订阅账号状态，改动完成后应启动最新读取以保持同步').toBe(3);
   early.resolve(ACCOUNTS_PAGE);
-  // An answer that must change nothing, as far as it will ever get before the owner is back.
+  // An answer that must change nothing: the stale read from before the edit must not overwrite NARROWED.
   await pass();
   await go('#/accounts');
-  // The read made on coming back is the one this test holds.
+  // The fresh read started after the mutation is still in flight; the page keeps NARROWED without locking.
   await p.shown();
   expect(reads).toBe(3);
   // Before the read made on coming back is answered: what the change left, not the

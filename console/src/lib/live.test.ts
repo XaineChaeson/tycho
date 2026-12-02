@@ -573,3 +573,47 @@ test('task quotes stay isolated per task and revision-guarded clearTaskDraft nev
   expect(f.live.getTaskDraft('task-alpha')).toBe('');
   expect(f.live.getTaskQuotes('task-alpha')).toHaveLength(0);
 });
+
+test('Domain Lead attachments, quotes, and streaming deltas stay strictly isolated from Project Root', async () => {
+  const f = fixture();
+  await f.started();
+  await f.connected();
+
+  // Focus Domain Lead `lead-1` under project `p1`.
+  f.live.focusOn({ project: 'p1', lead: 'lead-1', segment: null });
+  f.live.addAttachment({
+    id: 'file-lead',
+    project_id: 'p1',
+    name: 'lead.png',
+    mime: 'image/png',
+    size: 128,
+    kind: 'upload',
+    origin: 'owner',
+    summary: null,
+    message_id: null,
+    created_at: '2026-12-02T00:00:00Z',
+    updated_at: '2026-12-02T00:00:00Z',
+    previewable: true,
+    is_image: true,
+  });
+  expect(f.live.addQuote({ source: '分管消息', excerpt: '只在分管展示' })).toBe(true);
+  expect(f.live.getState().attachments.map((a) => a.id)).toEqual(['file-lead']);
+  expect(f.live.getState().quotes).toHaveLength(1);
+
+  // Switch to Project Root -> MUST NOT inherit lead-1's attachments or quotes!
+  f.live.focusOn({ project: 'p1', lead: null, segment: 's1' });
+  expect(f.live.getState().attachments).toEqual([]);
+  expect(f.live.getState().quotes).toEqual([]);
+
+  // Switch back to Domain Lead `lead-1` -> restores lead-1's attachments and quotes intact!
+  f.live.focusOn({ project: 'p1', lead: 'lead-1', segment: null });
+  await tick();
+  expect(f.live.getState().attachments.map((a) => a.id)).toEqual(['file-lead']);
+  expect(f.live.getState().quotes).toHaveLength(1);
+
+  // Streaming delta carries `lead_id` and ignores malformed empty `message_id`.
+  f.stream().emit('delta', { message_id: 'd-lead', text: '分管回复中', reply_to: 'm-lead', project_id: 'p1', segment_id: null, lead_id: 'lead-1' });
+  expect(f.live.getState().messages.get('d-lead')).toMatchObject({ id: 'd-lead', lead_id: 'lead-1', text: '分管回复中', final: 0 });
+  f.stream().emit('delta', { message_id: '', text: 'ghost' });
+  expect(f.live.getState().messages.has('')).toBe(false);
+});

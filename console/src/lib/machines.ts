@@ -7,6 +7,7 @@
 import { t } from '@shared/i18n.ts';
 import { loginFull, materialText } from '@shared/labels.ts';
 import { RETIRED_TIER_STANDING } from '@shared/logins.ts';
+import { executorAuthState } from '@shared/node-protocol.ts';
 import { CHECK_MISSING_TEXT, READ_ONLY_LAYERS } from '@shared/roles.ts';
 import { formatTime } from '@shared/time.ts';
 import type { EntryReport, EntryStatus, Invite, Machine, MachineExecutor, MachineExecutors, MachineLogin, MachineNode } from './types.ts';
@@ -104,9 +105,10 @@ export function executorLoginText({ reported, login }: MachineExecutorRow): stri
     if (!login) return t('mach.exec.notReported');
     return login.signed_in === true ? t('mach.exec.signedIn') : login.signed_in === false ? t('mach.standing.signedOut') : t('mach.exec.notReported');
   }
-  if (!reported.installed || reported.unusable) return NOT_ASKED;
-  if (reported.logged_in === true) return t('mach.exec.signedIn');
-  if (reported.logged_in === false) return t('mach.exec.signedOut');
+  const authState = executorAuthState(reported);
+  if (authState === 'not_installed' || authState === 'unusable') return NOT_ASKED;
+  if (authState === 'signed_in') return t('mach.exec.signedIn');
+  if (authState === 'signed_out') return t('mach.exec.signedOut');
   return reported.error ? t('mach.exec.loginUnknownReason', { reason: reported.error }) : t('mach.exec.loginUnknown');
 }
 

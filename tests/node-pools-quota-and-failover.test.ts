@@ -501,19 +501,21 @@ test('Backend Account ⊥ Machine/Pool decoupling: /api/quota deduplicates acros
   const podProd = joinPoolNode(f, { poolId: 'prod', token: tokProd, machineId: 'prod-pod-1', ephemeral: true });
   const podEmpty = joinPoolNode(f, { poolId: 'empty', token: tokEmpty, machineId: 'empty-pod-1', ephemeral: true });
 
+  // Mirror real production CLI probes: codex reports `logged_in: true`, while gemini (`agy`) and
+  // dsh have no `loginStatus` subcommand and ALWAYS emit `logged_in: null` alongside identity/quota!
   const signedPoll = {
     at: new Date().toISOString(),
     executors: [
       { executor: 'codex', installed: true, version: '0.170.0', logged_in: true, identity: { accountLabel: 'user@g***.com', planLabel: 'promax', quotaOwner: codexOwner }, quota: { at: new Date().toISOString(), windows: [{ window: 'seven_day', used: 0.3, resets_at: future7d }] } },
-      { executor: 'gemini', installed: true, version: '0.10.0', logged_in: true, identity: { accountLabel: 'user@g***.com', planLabel: 'Google AI Ultra', quotaOwner: gemOwner }, quota: { at: new Date().toISOString(), windows: [{ window: 'seven_day', used: 0.2, resets_at: future7d }] } },
-      { executor: 'dsh', installed: true, version: '1.0.0', logged_in: true, identity: { routeLabel: 'lan-gw' } },
+      { executor: 'gemini', installed: true, version: '1.5.21', logged_in: null, identity: { accountLabel: 'user@g***.com', planLabel: 'Google AI Ultra', quotaOwner: gemOwner }, quota: { at: new Date().toISOString(), windows: [{ window: 'seven_day', used: 0.2, resets_at: future7d }] } },
+      { executor: 'dsh', installed: true, version: '1.0.0', logged_in: null, identity: { routeLabel: 'lan-gw' } },
     ],
   };
   const unsignedPoll = {
     at: new Date().toISOString(),
     executors: [
       { executor: 'codex', installed: true, version: '0.170.0', logged_in: false },
-      { executor: 'gemini', installed: true, version: '0.10.0', logged_in: false },
+      { executor: 'gemini', installed: true, version: '1.5.21', logged_in: null },
     ],
   };
   const p1 = await reportFromNode(nodes, podCluster.id, signedPoll, abort.signal);
@@ -525,7 +527,34 @@ test('Backend Account ⊥ Machine/Pool decoupling: /api/quota deduplicates acros
   // /api/accounts login_groups must collapse ALL 3 Codex, ALL 3 Gemini, and ALL 3 DSH lan-gw logins!
   const acctRes = await app.send('GET', '/api/accounts');
   assert.equal(acctRes.status, 200);
-  const acctBody = await acctRes.json() as { login_groups: string[][] };
+  const acctBody = await acctRes.json() as {
+    login_groups: string[][];
+    pool_logins: { id: string; pool_id: string; executor: string; signed_in_members: number; online_members: number }[];
+  };
+  const machRes = await app.send('GET', '/api/machines');
+  assert.equal(machRes.status, 200);
+  const machBody = await machRes.json() as {
+    machines: { id: string; pool_id: string | null; node: { connected: boolean; executors: { executors: { executor: string; auth_state?: string }[] } | null } }[];
+  };
+  // Hard invariant: Pool header `signed_in_members` MUST equal the count of pool members whose
+  // canonical `auth_state === 'signed_in'` (including `logged_in: null` gemini/dsh with identity/quota!).
+  for (const pl of acctBody.pool_logins) {
+    const members = machBody.machines.filter((m) => m.pool_id === pl.pool_id && m.node.connected);
+    const memberSignedIn = members.filter((m) =>
+      m.node.executors?.executors.find((e) => e.executor === pl.executor)?.auth_state === 'signed_in',
+    ).length;
+    assert.equal(
+      pl.signed_in_members,
+      memberSignedIn,
+      `Pool ${pl.id} header signed_in_members (${pl.signed_in_members}) must match member auth_state count (${memberSignedIn})`,
+    );
+  }
+  const clusterPod = machBody.machines.find((m) => m.id === podCluster.id)!;
+  assert.equal(clusterPod.node.executors?.executors.find((e) => e.executor === 'gemini')?.auth_state, 'signed_in');
+  assert.equal(clusterPod.node.executors?.executors.find((e) => e.executor === 'dsh')?.auth_state, 'signed_in');
+  const emptyPod = machBody.machines.find((m) => m.id === podEmpty.id)!;
+  assert.equal(emptyPod.node.executors?.executors.find((e) => e.executor === 'codex')?.auth_state, 'signed_out');
+  assert.equal(emptyPod.node.executors?.executors.find((e) => e.executor === 'gemini')?.auth_state, 'unverified');
   const hasGroup = (ids: string[]) => acctBody.login_groups.some((g) => ids.every((id) => g.includes(id)));
   assert.equal(hasGroup([codexAccId, poolLoginId('cluster', 'codex'), poolLoginId('prod', 'codex')]), true, 'Codex central + 2 pools must group');
   assert.equal(hasGroup([mlGem.id, poolLoginId('cluster', 'gemini'), poolLoginId('prod', 'gemini')]), true, 'Gemini machine + 2 pools must group');

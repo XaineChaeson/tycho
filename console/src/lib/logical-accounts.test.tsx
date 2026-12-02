@@ -92,8 +92,17 @@ function makePoolNode(id: string, poolId: string, executors: string[], loggedIn 
         executors: executors.map((executor) => ({
           executor,
           installed: true,
-          version: '1.0.0',
-          logged_in: loggedIn,
+          version: executor === 'gemini' ? '1.5.21' : '1.0.0',
+          // Mirror real production probes: gemini & dsh have no `loginStatus` command and report
+          // `logged_in: null` even when authenticated (proving auth via identity/models/quota).
+          logged_in: executor === 'codex' ? loggedIn : null,
+          ...(loggedIn
+            ? {
+                identity: executor === 'dsh'
+                  ? { routeLabel: 'lan-gw' }
+                  : { accountLabel: 'user@g***.com', planLabel: executor === 'gemini' ? 'Google AI Ultra' : 'promax' },
+              }
+            : {}),
         })),
       },
       release: null,
@@ -440,6 +449,11 @@ test('AccountsPage renders 4 unified accounts with embedded Compute Pool coverag
   expect(within(gemDetail).getByText('算力池覆盖（2）')).toBeInTheDocument();
   expect(within(gemDetail).getByText('研究集群算力池')).toBeInTheDocument();
   expect(within(gemDetail).getByText('生产工作空间算力池')).toBeInTheDocument();
+  // Hard invariant: Gemini nodes report `logged_in: null` + identity -> MUST render as green `已登录`
+  // with subtle `重新登录`, NEVER contradicting the `2/2 已登录` / `1/1 已登录` header with `未登录`!
+  const poolNodesSignedIn = within(gemDetail).getAllByText('已登录');
+  expect(poolNodesSignedIn.length).toBeGreaterThanOrEqual(3);
+  expect(within(gemDetail).getAllByRole('button', { name: '重新登录' }).length).toBeGreaterThanOrEqual(3);
   expect(within(gemDetail).getByText('未登录 Gemini 的算力池（1）')).toBeInTheDocument();
   expect(within(gemDetail).getByText('训练算力池')).toBeInTheDocument();
 

@@ -82,6 +82,12 @@ test('a question stands where it was asked, and one still open shows however old
   expect(shape(list)).toEqual([['card', 'card:01'], ['mine', '后来的话'], ['card', 'card:06']]);
 });
 
+test('an empty new topic keeps open questions but never floods historical answered approvals', () => {
+  const list = items([], { approvals: [card('01', 'open'), card('02', 'answered'), card('03', 'answered')] });
+  expect(shape(list)).toEqual([['card', 'card:01']]);
+  expect(shape(items([], { approvals: [card('02', 'answered')] }))).toEqual([['empty', 'empty']]);
+});
+
 test('what was just sent shows last until the ledger shows it back', () => {
   expect(shape(items([inbound('01', '早先')], { sending: '刚发的' }))).toEqual([['mine', '早先'], ['mine', '刚发的']]);
 });

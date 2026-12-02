@@ -838,12 +838,11 @@ export function HomePage() {
   // never the work, it is the task that is itself waiting.
   const { data: listing } = useQuery(tasksQuery);
   const { data: projects } = useQuery(projectsQuery);
-  const hasCachedAccounts = client.getQueryData<AccountsAndMachines>(accountsQuery.queryKey) !== undefined;
+  // Keep observer active so SSE `changed` invalidations refresh Overview FleetQuotaPanel live.
   const { data: accounts } = useQuery({
     ...accountsQuery,
     retry: false,
     refetchInterval: false,
-    enabled: !hasCachedAccounts,
   });
   const { data: configProposals } = useQuery(configProposalsQuery);
   const usage7d = useQuery({

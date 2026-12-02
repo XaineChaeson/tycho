@@ -353,3 +353,49 @@ test('keeps multiple unverified or distinct agy (gemini) accounts separate in po
   expect(within(popover).getByText('剩 90%')).toBeInTheDocument();
   expect(within(popover).getByText('剩 30%')).toBeInTheDocument();
 });
+
+test('closed popover stays active for SSE invalidateQueries so sidebar quota updates without reopening', async () => {
+  let codexUsed = 0.2;
+  const { client } = renderPopover((call) => {
+    if (call.method === 'GET' && call.path === '/api/accounts') {
+      return {
+        accounts: [{
+          id: 'acc-codex-live',
+          name: 'Codex',
+          executor: 'codex',
+          credential: 'set',
+          can_route: true,
+          tiers: {},
+          permission_mode: null,
+          timeout_ms: null,
+          max_runs: null,
+          queued_tasks: 0,
+          status: {
+            active_runs: 0,
+            max_runs: 2,
+            rest: null,
+            usage: [{ window: 'seven_day', used: codexUsed, resets_at: FUTURE_3D, at: new Date().toISOString() }],
+          },
+        }],
+        executors: ['codex'],
+        permission_modes: {},
+        tier_forms: {},
+        credential_executors: ['codex'],
+      };
+    }
+    if (call.method === 'GET' && call.path === '/api/machines') {
+      return { machines: [], invites: [] };
+    }
+    return undefined;
+  });
+
+  // Popover remains CLOSED while displaying initial 80%.
+  expect(await screen.findByRole('button', { name: /Codex 7d 80%/ })).toBeInTheDocument();
+
+  // Backend quota drops to 0% and SSE broadcasts `changed` -> client.invalidateQueries().
+  codexUsed = 1.0;
+  await client.invalidateQueries();
+
+  // Closed popover observer MUST refetch and update the sidebar pill immediately!
+  expect(await screen.findByRole('button', { name: /Codex 7d 0%/ })).toBeInTheDocument();
+});

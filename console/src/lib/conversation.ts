@@ -92,11 +92,12 @@ export function conversationItems({ messages, changes, approvals, sending, sendi
     if (row.direction === 'out' && row.external_id.startsWith(REPLY)) replies.set(row.external_id.slice(REPLY.length), row);
   }
   const inboundIds = new Set(rows.filter(isVisibleInbound).map(({ id }) => id));
-  const oldest = rows[0]?.id ?? '';
+  const oldest = rows[0]?.id ?? null;
   const entries: ({ id: string; row: Message } | { id: string; card: Approval })[] = [
     ...rows.map((row) => ({ id: row.id, row })),
-    // A question still open matters however old it is.
-    ...approvals.filter((card) => card.state === 'open' || card.id >= oldest).map((card) => ({ id: card.id, card })),
+    // A question still open matters however old it is; an empty new topic must not dump
+    // historical answered approvals from earlier segments.
+    ...approvals.filter((card) => card.state === 'open' || (oldest !== null && card.id >= oldest)).map((card) => ({ id: card.id, card })),
   ].sort((a, b) => (a.id < b.id ? -1 : 1));
 
   const paired = new Set<string>();

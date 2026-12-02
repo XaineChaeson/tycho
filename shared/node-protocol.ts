@@ -798,6 +798,54 @@ export interface NodeExecutorStatus {
   // only while it is signed in. Absent when it was not asked — not installed, a version that
   // cannot be used, not signed in, no way declared — or the client is older than this field.
   quota?: NodeQuotaStatus;
+  // Server-derived canonical authentication state (computed before stripping secret-derived
+  // fields like `quotaOwner` so pool headers and per-node rows always agree).
+  auth_state?: ExecutorAuthState;
+}
+
+export type ExecutorAuthState = 'not_installed' | 'unusable' | 'signed_in' | 'signed_out' | 'unverified';
+
+export interface ExecutorAuthEvidence {
+  installed?: boolean | null;
+  unusable?: string | null;
+  logged_in?: boolean | null;
+  identity?: ExecutorIdentity | null;
+  models?: { list?: readonly unknown[] } | null;
+  quota?: { windows?: readonly unknown[] } | null;
+  credential?: { adopted?: boolean } | null;
+  auth_state?: ExecutorAuthState | null;
+}
+
+export function hasReportedAuthEvidence(status: ExecutorAuthEvidence | null | undefined): boolean {
+  if (!status) return false;
+  const id = status.identity;
+  if (id && (
+    Boolean(id.accountLabel?.trim())
+    || Boolean(id.organizationId?.trim())
+    || Boolean(id.quotaOwner?.trim())
+    || Boolean(id.routeLabel?.trim())
+    || Boolean(id.planLabel?.trim())
+  )) return true;
+  if ((status.models?.list?.length ?? 0) > 0) return true;
+  if ((status.quota?.windows?.length ?? 0) > 0) return true;
+  if (status.credential?.adopted === true) return true;
+  return false;
+}
+
+// Single source of truth for whether a reported node executor is authenticated.
+// Executors with a `loginStatus` probe (`claude`, `codex`) emit explicit boolean `logged_in`.
+// Executors without one (`gemini`/`agy`, `dsh`) emit `logged_in: null` and prove authentication
+// through reported identity, discovered models, quota windows, or adopted credentials.
+export function executorAuthState(
+  status: ExecutorAuthEvidence | null | undefined,
+  opts?: { rejected?: boolean },
+): ExecutorAuthState {
+  if (!status || !status.installed) return 'not_installed';
+  if (status.unusable !== undefined && status.unusable !== null) return 'unusable';
+  if (opts?.rejected === true || status.logged_in === false) return 'signed_out';
+  if (status.auth_state) return status.auth_state;
+  if (status.logged_in === true) return 'signed_in';
+  return hasReportedAuthEvidence(status) ? 'signed_in' : 'unverified';
 }
 
 // One executor's status as the host keeps it for placing work: what its machine reported,

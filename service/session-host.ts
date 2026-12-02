@@ -1345,8 +1345,15 @@ export function createSessionHost(options: SessionHostOptions) {
         final: false,
         replyTo: current.message.id,
       });
-      // Which request, project and segment it answers: several projects stream at once.
-      publish('delta', { message_id: row.id, text: row.text, reply_to: current.message.id, project_id: current.message.project_id, segment_id: current.message.segment_id });
+      // Which request, project, lead and segment it answers: several projects/leads stream at once.
+      publish('delta', {
+        message_id: row.id,
+        text: row.text,
+        reply_to: current.message.id,
+        project_id: current.message.project_id,
+        segment_id: current.message.segment_id,
+        lead_id: current.message.lead_id ?? null,
+      });
     });
     observe((observer) => observer.onDraft(current.message.id, current.draft));
   }
@@ -1912,7 +1919,14 @@ export function createSessionHost(options: SessionHostOptions) {
                 draftText = chunk;
                 if (draftText.trim() !== '') {
                   const row = ledger.writeOutbound({ channel: outboundChannel, thread: taken.message.thread, text: draftText, final: false, replyTo: taken.message.id });
-                  publish('delta', row);
+                  publish('delta', {
+                    message_id: row.id,
+                    text: row.text,
+                    reply_to: taken.message.id,
+                    project_id: taken.message.project_id,
+                    segment_id: taken.message.segment_id,
+                    lead_id: taken.message.lead_id ?? d.leadId ?? null,
+                  });
                   observe((o) => o.onDraft(taken.message.id, draftText));
                 }
               },

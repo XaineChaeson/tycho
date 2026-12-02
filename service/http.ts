@@ -81,6 +81,7 @@ import { loginRefused, machineEnds, namedSkillsOf, materialEnd, NotFoundError, r
 import { readTaskDiff } from './diff.ts';
 import { ownLoginHere } from './readonly.ts';
 import { parsePoolLoginId } from '../shared/node-pools.ts';
+import { executorAuthState } from '../shared/node-protocol.ts';
 import type { Wait } from './pick.ts';
 import { candidateLogins, needsRoleToPlace } from './pick.ts';
 import { createLoginLimit } from './login-limit.ts';
@@ -2290,7 +2291,7 @@ export function createHttp(options: HttpOptions) {
     let probeMachineId: string | null = null;
     for (const member of online) {
       const st = options.nodes.reportedExecutors(member.id)?.executors.find((each) => each.executor === executor);
-      if (st && ownLoginHere(st)) {
+      if (st && executorAuthState(st) === 'signed_in') {
         signedIn += 1;
         if (!probeMachineId) probeMachineId = member.id;
         const owner = st.identity?.quotaOwner?.trim() || st.identity?.organizationId?.trim() || st.identity?.accountLabel?.trim();
@@ -3020,7 +3021,7 @@ export function createHttp(options: HttpOptions) {
       for (const m of pool) {
         if (options.nodes.connected(m.id)) onlineMachines.push(m.id);
       }
-      if (!offlineReason && lead.state === 'active') {
+      if (!offlineReason && lead.state === 'active' && lead.offline_policy !== 'fallback_host') {
         const capable = pool.filter((m) => options.nodes.connected(m.id) && (options.nodes.supportsLeadTurns?.(m.id) ?? false));
         if (capable.length === 0) {
           offlineReason = onlineMachines.length > 0
@@ -3055,6 +3056,7 @@ export function createHttp(options: HttpOptions) {
       busy: rootStatus?.turn ?? null,
       busy_since: rootStatus?.turn_started_at ?? null,
       effective_grants: ledger.effectiveProjectGrants(projectId, null),
+      error: rootStatus?.error ?? null,
     };
     sendJson(response, 200, { leads, root });
   }
@@ -4061,9 +4063,10 @@ export function createHttp(options: HttpOptions) {
     const judge = options.accounts.judgeReport;
     const executors = reported === null ? null : { ...reported, executors: reported.executors.map((entry) => {
       const item = judge === undefined ? entry : judge(entry);
-      if (!item.identity) return item;
+      const auth_state = executorAuthState(item);
+      if (!item.identity) return { ...item, auth_state };
       const { quotaOwner: _owner, ...identity } = item.identity;
-      return { ...item, identity };
+      return { ...item, identity, auth_state };
     }) };
     // Its own logins: every executor it says it is signed in to, and every one the owner has
     // set up here, signed in now or not (docs/design/accounts-machines-decoupled.md).

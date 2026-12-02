@@ -144,8 +144,8 @@ jobs:
       - name: Install console dependencies
         run: npm --prefix console ci
 
-      - name: Typecheck
-        run: npm run typecheck
+      - name: Typecheck (server, CLI & console)
+        run: npm run typecheck:all
 
       - name: Build web console
         run: npm run build:console
@@ -156,8 +156,10 @@ jobs:
       - name: Run server & CLI tests
         run: npm test
 
-      - name: Verify OSS hygiene, docs & third-party notices
+      - name: Verify architecture, i18n, OSS hygiene, docs & third-party notices
         run: |
+          npm run check:arch
+          npm run check:i18n
           npm run check:hygiene
           npm run docs:check
           node scripts/gen-third-party-notices.ts --check

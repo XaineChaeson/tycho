@@ -13,7 +13,8 @@ import type { Disposition, EntryState, EvidenceSource, Grant, KnowledgeKind, Loa
 import type { DirectorySkill, EntryMachinesMap, IgnoredSkillEntry } from '@shared/skill-catalog.ts';
 import type { ReviewGateInfo, ReviewOf, SameExecutor, VerdictRecord } from '@shared/review.ts';
 import type { DispatchSlotsConfig } from '@shared/dispatch-slots.ts';
-import type { AccountLoginOffer } from '@shared/logins.ts';
+import type { AccountLoginOffer, ExecutorIdentity } from '@shared/logins.ts';
+import type { ExecutorAuthState } from '@shared/node-protocol.ts';
 import type { TierFormSpec } from '@shared/tier-form.ts';
 import type { ProviderDraft, ProviderForm } from '@shared/provider-form.ts';
 import type { TierId } from '@shared/tiers.ts';
@@ -826,6 +827,11 @@ export interface MachineExecutor {
   read_only?: { available: boolean; layer: ReadOnlyLayer; error?: string; checks_code?: true };
   // False when this executor offers no read-only way at all: no read-only task goes to it.
   read_only_offered?: boolean;
+  identity?: ExecutorIdentity;
+  models?: { list: { id: string }[]; error?: string };
+  quota?: { at: string; windows: { window: string; used: number; resets_at?: string | null }[] };
+  credential?: { adopted: boolean; error?: string };
+  auth_state?: ExecutorAuthState;
 }
 
 // What a machine last reported of its own executors, and when it asked them. Null on a

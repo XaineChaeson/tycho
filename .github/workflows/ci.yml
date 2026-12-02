@@ -1,7 +1,14 @@
 name: CI
 
-# Manual trigger only so frequent releases do not burn CI quota or create noise.
+# Automatic quality gates on main pushes and pull requests, plus manual dispatch.
 on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'README*.md'
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -30,8 +37,8 @@ jobs:
       - name: Install console dependencies
         run: npm --prefix console ci
 
-      - name: Typecheck server & CLI
-        run: npm run typecheck
+      - name: Typecheck server, CLI & web console
+        run: npm run typecheck:all
 
       - name: Build web console
         run: npm run build:console
@@ -42,9 +49,11 @@ jobs:
       - name: Test server & CLI
         run: npm test
 
-      - name: Verify OSS hygiene & generated references
+      - name: Verify architecture, i18n, OSS hygiene & generated references
         shell: bash
         run: |
+          npm run check:arch
+          npm run check:i18n
           if [ -f scripts/check-oss-hygiene.ts ]; then
             node scripts/check-oss-hygiene.ts
           fi

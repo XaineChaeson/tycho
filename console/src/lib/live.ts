@@ -352,16 +352,17 @@ export function createLive({
     if (hasTurn(merged)) refreshChanges(merged.id).catch(() => undefined);
   }
 
-  // A draft says which request it answers, in which project and segment: several projects'
-  // Routers write at once, so nothing is guessed from whichever message is being handled.
-  function onDelta({ message_id: id, text, reply_to: replyTo, project_id: project, segment_id: segment }: {
-    message_id: string; text: string; reply_to?: string; project_id?: string | null; segment_id?: string | null;
+  // A draft says which request it answers, in which project, lead and segment: several projects'
+  // Routers and Domain Leads write at once, so nothing is guessed from whichever message is being handled.
+  function onDelta({ message_id: id, text, reply_to: replyTo, project_id: project, segment_id: segment, lead_id: lead }: {
+    message_id: string; text: string; reply_to?: string; project_id?: string | null; segment_id?: string | null; lead_id?: string | null;
   }): void {
+    if (!id) return;
     const known = state.messages.get(id);
     if (known?.final === 1) return;
     // The first draft of a reply arrives before any row for it has been pushed.
     const row: Message = known ? { ...known, text }
-      : { id, direction: 'out', external_id: replyTo ? `reply:${replyTo}` : `out:${id}`, text, final: 0, state: null, project_id: project ?? null, segment_id: segment ?? null };
+      : { id, direction: 'out', external_id: replyTo ? `reply:${replyTo}` : `out:${id}`, text, final: 0, state: null, project_id: project ?? null, segment_id: segment ?? null, lead_id: lead ?? null };
     set({ messages: withBoundedMessage(state.messages, row) });
   }
 
@@ -406,10 +407,10 @@ export function createLive({
         handler(data);
       }
     });
-    on<{ message_id: string; text: string; reply_to?: string; project_id?: string | null; segment_id?: string | null }>(
+    on<{ message_id: string; text: string; reply_to?: string; project_id?: string | null; segment_id?: string | null; lead_id?: string | null }>(
       'delta',
       onDelta,
-      (d) => `delta:${d.message_id}`,
+      (d) => (d.message_id ? `delta:${d.message_id}` : undefined),
     );
     on('message', onMessage);
     on('task', onTask);
@@ -498,13 +499,15 @@ export function createLive({
         set({ attachments: [...state.attachments, file], refused: null });
         return;
       }
-      const isFocused = state.focus?.project === projectId;
-      const current = isFocused ? state.attachments : (draftAttachments.get(projectId) ?? []);
+      const targetLead = state.focus?.project === projectId ? (state.focus.lead ?? null) : null;
+      const key = scopeDraftKey(projectId, targetLead);
+      const isFocused = state.focus?.project === projectId && (state.focus.lead ?? null) === targetLead;
+      const current = isFocused ? state.attachments : (draftAttachments.get(key) ?? []);
       if (current.some((existing) => existing.id === file.id)) return;
       if (current.length >= MAX_ATTACHMENTS) return;
       const next = [...current, file];
-      draftAttachments.set(projectId, next);
-      refusals.delete(projectId);
+      draftAttachments.set(key, next);
+      refusals.delete(key);
       if (isFocused) {
         set({ attachments: next, refused: null });
       }
@@ -514,14 +517,15 @@ export function createLive({
       const next = state.attachments.filter((existing) => existing.id !== fileId);
       if (next.length === state.attachments.length) return;
       if (state.focus) {
-        if (next.length > 0) draftAttachments.set(state.focus.project, next);
-        else draftAttachments.delete(state.focus.project);
-        refusals.delete(state.focus.project);
+        const key = scopeDraftKey(state.focus.project, state.focus.lead ?? null);
+        if (next.length > 0) draftAttachments.set(key, next);
+        else draftAttachments.delete(key);
+        refusals.delete(key);
       }
       set({ attachments: next, refused: null });
     },
 
-    addQuote(input: { source: string; sourceKey?: QuoteSourceKey; excerpt: string }, targetProject?: string): boolean {
+    addQuote(input: { source: string; sourceKey?: QuoteSourceKey; excerpt: string }, targetProject?: string, targetLead?: string | null): boolean {
       const excerpt = trimQuoteExcerpt(input.excerpt);
       if (!excerpt) return false;
       const quote: ComposerQuote = {
@@ -537,12 +541,16 @@ export function createLive({
         set({ quotes: [...state.quotes, quote], refused: null });
         return true;
       }
-      const isFocused = state.focus?.project === projectId;
-      const current = isFocused ? state.quotes : (draftQuotes.get(projectId) ?? []);
+      const resolvedLead = targetLead !== undefined
+        ? (targetLead ?? null)
+        : (state.focus?.project === projectId ? (state.focus.lead ?? null) : null);
+      const key = scopeDraftKey(projectId, resolvedLead);
+      const isFocused = state.focus?.project === projectId && (state.focus.lead ?? null) === resolvedLead;
+      const current = isFocused ? state.quotes : (draftQuotes.get(key) ?? []);
       if (current.length >= MAX_COMPOSER_QUOTES) return false;
       const next = [...current, quote];
-      draftQuotes.set(projectId, next);
-      refusals.delete(projectId);
+      draftQuotes.set(key, next);
+      refusals.delete(key);
       if (isFocused) set({ quotes: next, refused: null });
       return true;
     },
@@ -556,8 +564,9 @@ export function createLive({
       });
       if (!changed) return;
       if (state.focus) {
-        draftQuotes.set(state.focus.project, next);
-        refusals.delete(state.focus.project);
+        const key = scopeDraftKey(state.focus.project, state.focus.lead ?? null);
+        draftQuotes.set(key, next);
+        refusals.delete(key);
       }
       set({ quotes: next, refused: null });
     },
@@ -566,16 +575,17 @@ export function createLive({
       const next = state.quotes.filter((existing) => existing.id !== quoteId);
       if (next.length === state.quotes.length) return;
       if (state.focus) {
-        if (next.length > 0) draftQuotes.set(state.focus.project, next);
-        else draftQuotes.delete(state.focus.project);
-        refusals.delete(state.focus.project);
+        const key = scopeDraftKey(state.focus.project, state.focus.lead ?? null);
+        if (next.length > 0) draftQuotes.set(key, next);
+        else draftQuotes.delete(key);
+        refusals.delete(key);
       }
       set({ quotes: next, refused: null });
     },
 
     clearQuotes(): void {
       if (state.quotes.length === 0) return;
-      if (state.focus) draftQuotes.delete(state.focus.project);
+      if (state.focus) draftQuotes.delete(scopeDraftKey(state.focus.project, state.focus.lead ?? null));
       set({ quotes: [] });
     },
 

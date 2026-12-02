@@ -5,6 +5,7 @@ import { Check, Ellipsis, KeyRound, Layers, LogIn, Pencil, Plus, RefreshCw, Sear
 import { t as translate } from '@shared/i18n.ts';
 import { NEEDS_LOGIN_TEXT, credentialText, loginFull, loginStatusLine, machineLoginRefusedText, modelText, remainingPercent, tierDisplayLabel, tierText, usageReadLine } from '@shared/labels.ts';
 import { loginName, RETIRED_TIER_STANDING, takesTypedLogin } from '@shared/logins.ts';
+import { executorAuthState } from '@shared/node-protocol.ts';
 import { isTierId, TIERS, type TierId } from '@shared/tiers.ts';
 import { effectiveRouteOfLogin, executionPermissionSummary, type DispatchSlotsConfig, type TierDispatchSlots } from '@shared/dispatch-slots.ts';
 import { formatTime } from '@shared/time.ts';
@@ -366,20 +367,25 @@ function PoolCoverageSection({
         {members.map((member) => {
           const reported = member.node.executors?.executors.find((e) => e.executor === executor);
           const connected = Boolean(member.node?.connected);
-          const signedIn = reported?.logged_in === true;
+          const authState = executorAuthState(reported);
           const canSignIn = connected && Boolean(reported?.installed) && reported?.unusable === undefined;
+          const badge = !connected
+            ? { text: t('acct.coverage.nodeOffline'), tone: 'plain' as BadgeTone, dot: 'ended' as Tone }
+            : authState === 'signed_in'
+              ? { text: t('acct.check.signedIn'), tone: 'success' as BadgeTone, dot: 'success' as Tone }
+              : authState === 'signed_out'
+                ? { text: t('acct.coverage.nodeNotSignedIn'), tone: 'waiting' as BadgeTone, dot: 'waiting' as Tone }
+                : authState === 'unusable'
+                  ? { text: t('mach.pool.memberUnusable'), tone: 'failed' as BadgeTone, dot: 'failed' as Tone }
+                  : authState === 'not_installed'
+                    ? { text: t('mach.pool.memberNotInstalled'), tone: 'waiting' as BadgeTone, dot: 'ended' as Tone }
+                    : { text: t('mach.pool.memberAuthUnknown'), tone: 'plain' as BadgeTone, dot: 'ended' as Tone };
           return (
             <div key={member.uid} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <Dot tone={connected ? (signedIn ? 'success' : 'waiting') : 'ended'} />
+                <Dot tone={badge.dot} />
                 <Mono className="font-semibold text-foreground">{member.id}</Mono>
-                <Badge tone={connected ? (signedIn ? 'success' : 'waiting') : 'plain'}>
-                  {!connected
-                    ? t('acct.coverage.nodeOffline')
-                    : signedIn
-                      ? t('acct.check.signedIn')
-                      : t('acct.coverage.nodeNotSignedIn')}
-                </Badge>
+                <Badge tone={badge.tone}>{badge.text}</Badge>
                 {reported?.version ? <Mono className="text-2xs text-muted-foreground">{reported.version}</Mono> : null}
               </div>
               {canSignIn ? (
@@ -387,12 +393,12 @@ function PoolCoverageSection({
                   type="button"
                   size="sm"
                   variant="ghost"
-                  className="h-7 px-2 text-xs"
+                  className={cn('h-7 px-2 text-xs', authState === 'signed_in' ? 'text-muted-foreground' : '')}
                   disabled={busy}
                   onClick={() => onSignInMember(member, executor)}
                 >
                   <LogIn className="size-3.5" aria-hidden="true" />
-                  {t('mach.pool.signInBtn')}
+                  {authState === 'signed_in' ? t('mach.exec.reSignIn') : t('mach.pool.signInBtn')}
                 </Button>
               ) : null}
             </div>
@@ -924,16 +930,17 @@ function PoolLoginDetail({
           <div className="divide-y divide-border/70 rounded-lg border border-border bg-background/70">
             {activeMembers.map((member) => {
               const execReport = member.node.executors?.executors.find((e) => e.executor === poolLogin.executor);
+              const authState = executorAuthState(execReport);
               const canSignIn = member.node.connected && Boolean(execReport?.installed) && execReport?.unusable === undefined;
               const statusBadge = !member.node.connected
                 ? { text: t('common.offline'), tone: 'ended' as BadgeTone }
-                : !execReport?.installed
+                : authState === 'not_installed'
                   ? { text: t('mach.pool.memberNotInstalled'), tone: 'waiting' as BadgeTone }
-                  : execReport.unusable
+                  : authState === 'unusable'
                     ? { text: t('mach.pool.memberUnusable'), tone: 'failed' as BadgeTone }
-                    : execReport.logged_in === true
+                    : authState === 'signed_in'
                       ? { text: t('mach.pool.memberSignedIn'), tone: 'success' as BadgeTone }
-                      : execReport.logged_in === false
+                      : authState === 'signed_out'
                         ? { text: t('mach.pool.memberSignedOut'), tone: 'waiting' as BadgeTone }
                         : { text: t('mach.pool.memberAuthUnknown'), tone: 'plain' as BadgeTone };
               return (
@@ -949,12 +956,12 @@ function PoolLoginDetail({
                       type="button"
                       size="sm"
                       variant="ghost"
-                      className="h-7 px-2 text-xs"
+                      className={cn('h-7 px-2 text-xs', authState === 'signed_in' ? 'text-muted-foreground' : '')}
                       disabled={busy}
                       onClick={() => onSignInMember(member)}
                     >
                       <LogIn className="size-3.5" aria-hidden="true" />
-                      {t('mach.pool.signInBtn')}
+                      {authState === 'signed_in' ? t('mach.exec.reSignIn') : t('mach.pool.signInBtn')}
                     </Button>
                   ) : null}
                 </div>

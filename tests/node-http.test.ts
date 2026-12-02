@@ -404,7 +404,14 @@ test('机器页：执行器状态是这台机器报的那一份，没报过的�
   void b.host.nodes.poll(quiet.id, { runs: [], facts, executors: report });
   // As reported, each read by this host's own declarations: this bench's service ships only a
   // stand-in adapter, so neither executor named here offers a read-only way on it.
-  const read = { ...report, executors: report.executors.map((each) => ({ ...each, read_only_offered: each.executor==='claude' })) };
+  const read = {
+    ...report,
+    executors: report.executors.map((each) => ({
+      ...each,
+      read_only_offered: each.executor === 'claude',
+      auth_state: each.installed ? 'signed_in' : 'not_installed',
+    })),
+  };
   assert.deepEqual(await shown(), read);
   // A poll with no report is a machine with no news: what it said last stands.
   void b.host.nodes.poll(quiet.id, { runs: [], facts });

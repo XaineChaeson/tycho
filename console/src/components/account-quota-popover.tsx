@@ -616,12 +616,12 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
   const { t, locale } = useI18n();
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
-  const hasCached = client.getQueryData<AccountsAndMachines>(accountsQuery.queryKey) !== undefined;
+  // Keep this observer active even while the popover is closed so SSE `changed` invalidations
+  // always refresh sidebar quota/resting status across every route (never `enabled: !hasCached`).
   const { data, isError } = useQuery({
     ...accountsQuery,
     retry: false,
     refetchInterval: open ? accountsQuery.refetchInterval : false,
-    enabled: open || !hasCached,
   });
   const [refreshing, setRefreshing] = useState<Record<string, boolean>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});

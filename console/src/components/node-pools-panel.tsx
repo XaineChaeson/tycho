@@ -7,6 +7,7 @@ import { Ellipsis, KeyRound, Layers, LogIn, Plus, RefreshCw, Search, ShieldAlert
 import { useId, useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { remainingPercent } from '@shared/labels.ts';
+import { executorAuthState } from '@shared/node-protocol.ts';
 import { formatTime } from '@shared/time.ts';
 import { formatProviderName, formatSpecialQuotaLabel } from '@/components/account-quota-popover';
 import { Callout, Card, CommandLine, Dot, Empty, Field, Mono, Note, Problem } from '@/components/bits';
@@ -558,16 +559,19 @@ export function NodePoolsPanel({
                         if (relevant.length === 0) return null;
                         return (
                           <div className="flex flex-wrap items-center gap-1.5 pl-4 pt-0.5">
-                            {relevant.map((exec) => (
-                              <span
-                                key={exec.executor}
-                                className="inline-flex items-center gap-1 rounded border border-border/70 bg-background/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
-                                title={exec.logged_in === true ? t('mach.pool.memberSignedIn') : exec.logged_in === false ? t('mach.pool.memberSignedOut') : t('mach.pool.memberAuthUnknown')}
-                              >
-                                <Dot tone={exec.unusable ? 'failed' : exec.logged_in === true ? 'success' : exec.logged_in === false ? 'waiting' : 'ended'} className="size-1.5" />
-                                <span>{exec.executor}</span>
-                              </span>
-                            ))}
+                            {relevant.map((exec) => {
+                              const authState = executorAuthState(exec);
+                              return (
+                                <span
+                                  key={exec.executor}
+                                  className="inline-flex items-center gap-1 rounded border border-border/70 bg-background/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+                                  title={authState === 'signed_in' ? t('mach.pool.memberSignedIn') : authState === 'signed_out' ? t('mach.pool.memberSignedOut') : authState === 'unusable' ? t('mach.pool.memberUnusable') : t('mach.pool.memberAuthUnknown')}
+                                >
+                                  <Dot tone={authState === 'unusable' ? 'failed' : authState === 'signed_in' ? 'success' : authState === 'signed_out' ? 'waiting' : 'ended'} className="size-1.5" />
+                                  <span>{exec.executor}</span>
+                                </span>
+                              );
+                            })}
                           </div>
                         );
                       })()}

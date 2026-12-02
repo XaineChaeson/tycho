@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { createLeadTurnManager } from '../node/lead-turn.ts';
 import { pickRemoteFallbackExecutor } from '../service/remote-lead-turns.ts';
 import { createSessionHost, type RemoteLeadTurnRunner, type RouterLaunch } from '../service/session-host.ts';
+import { consoleApp } from './console-helpers.ts';
 import { fixture, USER } from './helpers.ts';
 
 const GEMINI_BRIDGE = fileURLToPath(new URL('../service/router-gemini.ts', import.meta.url));
@@ -177,7 +178,16 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 
 test('node/lead-turn persists managedCodexHome by durable marker across Turn 1 -> Turn 2 resume', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'lead-turn-home-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 }));
+  t.after(async () => {
+    for (let i = 0; i < 6; i += 1) {
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        return;
+      } catch {
+        await sleep(100);
+      }
+    }
+  });
 
   // Create a fake `codex` binary in a temp bin directory so launchOf(['codex']) finds it cleanly.
   const binDir = join(dir, 'bin');
@@ -377,6 +387,7 @@ test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once
   let mode: 'ok' | 'resume_refused_once' | 'poison_fail' | 'quota_failover' = 'ok';
   let launchExec: 'codex' | 'gemini' = 'codex';
   const calls: { contextId: string; sessionRef: string | null; executor: string; input: string }[] = [];
+  const published: { event: string; data: unknown }[] = [];
   const unverifiedNotices: string[] = [];
   const logs: string[] = [];
   let attempt = 0;
@@ -397,6 +408,9 @@ test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once
         executor: args.spec.executor ?? 'claude',
         input: args.inputText,
       });
+      if (mode === 'ok') {
+        args.onDraft?.(`streaming-${attempt}`);
+      }
       if (mode === 'resume_refused_once' && attempt === 1) {
         return { ok: false, replied: false, error: 'thread/resume rejected', initSeen: false, resumed: true, toolsAdmitted: 0 };
       }
@@ -437,6 +451,7 @@ test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once
       finalReply: () => {},
       unverified: (msg) => { unverifiedNotices.push(msg.id); },
     },
+    publish: (event, data) => { published.push({ event, data }); },
     log: (line) => logs.push(line),
   });
   await session.start(8799);
@@ -452,6 +467,13 @@ test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once
   });
   session.kick();
   await waitUntil(() => f.ledger.getMessage(m1.id).state === 'processed');
+  const deltaEvt = published.find((e) => e.event === 'delta')?.data as Record<string, unknown> | undefined;
+  assert.ok(deltaEvt, 'remote lead draft must emit SSE delta event');
+  assert.equal(typeof deltaEvt.message_id, 'string', 'remote lead delta must carry canonical message_id');
+  assert.equal(deltaEvt.reply_to, m1.id, 'remote lead delta must carry reply_to');
+  assert.equal(deltaEvt.project_id, f.projectId);
+  assert.equal(deltaEvt.lead_id, lead.id, 'remote lead delta must carry lead_id');
+  assert.equal(deltaEvt.text, 'streaming-1');
   const out1 = f.ledger.listMessages({ projectId: f.projectId, leadId: lead.id, limit: 20 }).find((m) => m.direction === 'out');
   assert.ok(out1);
   assert.equal(out1.channel, 'console', 'internal wakeup reply must route to console');
@@ -527,4 +549,44 @@ test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once
   assert.equal(lastCall.executor, 'gemini', 'quota-exhausted codex must immediately fail over to healthy gemini');
   assert.equal(session.status().projects.find((p) => p.lead_id === lead.id)?.error, null, 'error clears after successful failover');
   await session.stop();
+});
+
+test('GET /api/projects/:id/leads: fallback_host lead is NOT marked offline when host machine disconnects, while queue lead IS', async (t) => {
+  const f = fixture(t);
+  f.ledger.joinMachine({
+    id: 'remote-box',
+    host: 'remote-box.local',
+    nodeId: '0123456789abcdef0123456789abcdef',
+    platform: 'linux x64',
+    tokenHash: 'tok-remote-box',
+    source: null,
+    ephemeral: false,
+  }, USER);
+  const fallbackLead = f.ledger.createLead(f.projectId, {
+    name: '自动回退分管',
+    charter: '托管机离线时自动切回云端 Host',
+    placement_mode: 'machine',
+    placement_machines: ['remote-box'],
+    offline_policy: 'fallback_host',
+  }, USER);
+  const queueLead = f.ledger.createLead(f.projectId, {
+    name: '离线排队分管',
+    charter: '托管机离线时排队等待',
+    placement_mode: 'machine',
+    placement_machines: ['remote-box'],
+    offline_policy: 'queue',
+  }, USER);
+
+  const app = await consoleApp(t, { f });
+  const res = await app.send('GET', `/api/projects/${f.projectId}/leads`);
+  assert.equal(res.status, 200);
+  const body = await res.json() as {
+    leads: { id: string; offline_reason: string | null }[];
+    root: { error: string | null };
+  };
+  const fb = body.leads.find((l) => l.id === fallbackLead.id)!;
+  const qu = body.leads.find((l) => l.id === queueLead.id)!;
+  assert.equal(fb.offline_reason, null, 'fallback_host lead must not be stamped offline when candidate machine disconnects');
+  assert.match(qu.offline_reason ?? '', /离线/, 'queue lead should still report offline reason');
+  assert.equal(body.root.error, null, 'root payload must explicitly include nullable error field');
 });
