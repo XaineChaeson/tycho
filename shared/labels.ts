@@ -230,6 +230,8 @@ export const placedByLabel = (by: string, locale: Locale = getActiveLocale()): s
   Object.hasOwn(PLACED_BY_KEYS, by) ? t(PLACED_BY_KEYS[by as keyof typeof PLACED_BY_KEYS], undefined, locale) : by;
 
 export const tierDisplayLabel = (tierId: string, locale: Locale = getActiveLocale()): string => {
+  if (tierId === 'light') return t('sh.tiers.light.label', undefined, locale);
+  if (tierId === 'standard') return t('sh.tiers.standard.label', undefined, locale);
   if (tierId === 'operate') return t('sh.tiers.operate.label', undefined, locale);
   if (tierId === 'execute') return t('sh.tiers.execute.label', undefined, locale);
   if (tierId === 'decide') return t('sh.tiers.decide.label', undefined, locale);

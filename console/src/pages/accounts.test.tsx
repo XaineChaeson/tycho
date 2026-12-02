@@ -65,7 +65,7 @@ test('清空仅有模型的结构化档位后不再提交该档', async () => {
   const account = { ...GPU, executor: 'codex', tiers: { decide: { kind: 'content', text: 'model=example\n' } } };
   const p = await accountsApp(saved, () => accountsPage(account));
   await p.click('gpu', '修改');
-  const row = within(p.form('gpu')!).getByRole('group', { name: '第 3 个档位' });
+  const row = within(p.form('gpu')!).getByRole('group', { name: '第 2 个档位' });
   await p.user.clear(within(row).getByLabelText('模型'));
   await p.submit('gpu');
   await waitFor(() => expect(p.calls).toHaveLength(1));
@@ -80,12 +80,11 @@ test('机器登录的空文本档位说明使用本机配置，未提供的档�
   const card = screen.getByRole('region', { name: /机器 b1.*dsh/ });
   await p.user.click(within(card).getByRole('button', { name: '修改' }));
   const drawer = screen.getByRole('dialog');
-  expect(within(drawer).getByRole('group', { name: '第 3 个档位' })).toHaveTextContent('不改这台机器上执行器自己的配置');
+  expect(within(drawer).getByRole('group', { name: '第 2 个档位' })).toHaveTextContent('不改这台机器上执行器自己的配置');
   expect(within(drawer).getByRole('group', { name: '第 1 个档位' })).toHaveTextContent(tierText.blankOperate);
-  expect(within(drawer).getByRole('group', { name: '第 2 个档位' })).toHaveTextContent(tierText.blank);
   await p.user.click(within(drawer).getByRole('button', { name: '保存' }));
   await waitFor(() => expect(p.calls.some((call) => call.method === 'PUT')).toBe(true));
-  expect(p.calls.find((call) => call.method === 'PUT')!.body).toMatchObject({ tiers: { decide: { kind: 'content', text: '' } } });
+  expect(p.calls.find((call) => call.method === 'PUT')!.body).toMatchObject({ tiers: { standard: { kind: 'content', text: '' } } });
 });
 
 test('confirmed subscription surfaces freshest quota directly on the centralized account and folds duplicate machine login inline', async () => {
@@ -115,7 +114,7 @@ test('同一台机器的同名账号按执行器区分，dsh 显示默认线路�
   const logins = [claude, codex, dsh];
   const machine = { ...nodeMachine('b1', { connected: true }), logins };
   const p = await loginsApp({ hash: '#/accounts', title: '账号', readMachines: () => [machine],
-    read: () => ({ ...accountsPage(), dispatch_order: { decide: logins.map((login) => login.id!), execute: [], operate: [] } }) });
+    read: () => ({ ...accountsPage(), dispatch_order: { standard: logins.map((login) => login.id!), light: [] } }) });
   selectOwn('b1', 'claude', 'sample');
   expect(within(screen.getByRole('region', { name: 'sample' })).getByTitle('执行器').textContent).toBe('claude');
   selectOwn('b1', 'codex', 'sample');
@@ -128,7 +127,7 @@ test('同一台机器的同名账号按执行器区分，dsh 显示默认线路�
   expect(within(dshCard).getByText('机器 b1')).toBeVisible();
 
   await p.user.click(screen.getByRole('tab', { name: /派发策略/ }));
-  const decide = screen.getByRole('region', { name: '决策档派发优先级' });
+  const decide = screen.getByRole('region', { name: '标准档派发优先级' });
   expect(decide).toHaveTextContent('DSH · custom-gw');
 });
 
@@ -149,24 +148,24 @@ test('accounts page separates 账号池 and 派发策略 tabs, and priority slot
   // Switch to 派发策略 tab
   await p.user.click(screen.getByRole('tab', { name: /派发策略/ }));
   const policy = screen.getByRole('region', { name: '各档位全局默认派发策略' });
-  const decide = within(policy).getByRole('region', { name: '决策档派发优先级' });
+  const decide = within(policy).getByRole('region', { name: '标准档派发优先级' });
   // Initially gpu is in P1 and cx is in P2; promote cx to P1 for parallel load balancing
-  const cxGroup = within(policy).getByRole('group', { name: '决策档 cx 优先级' });
+  const cxGroup = within(policy).getByRole('group', { name: '标准档 cx 优先级' });
   await p.user.click(within(cxGroup).getByRole('button', { name: '把 cx 设为 P1' }));
   await waitFor(() => expect(sent).toEqual([{
     method: 'PUT',
     path: '/api/dispatch/slots',
-    body: { tier: 'decide', p1: ['gpu', 'cx'], p2: [], off: [] },
+    body: { tier: 'standard', p1: ['gpu', 'cx'], p2: [], off: [] },
   }]));
   expect(decide).toHaveTextContent('均衡');
 
   // Exclude gpu from decide tier
-  const gpuGroup = within(policy).getByRole('group', { name: '决策档 gpu 优先级' });
+  const gpuGroup = within(policy).getByRole('group', { name: '标准档 gpu 优先级' });
   await p.user.click(within(gpuGroup).getByRole('button', { name: '把 gpu 设为 停' }));
   await waitFor(() => expect(sent.at(-1)).toEqual({
     method: 'PUT',
     path: '/api/dispatch/slots',
-    body: { tier: 'decide', p1: ['cx'], p2: [], off: ['gpu'] },
+    body: { tier: 'standard', p1: ['cx'], p2: [], off: ['gpu'] },
   }));
 });
 
@@ -251,7 +250,7 @@ test('adding an account posts its token once and no name, the form in pairs and 
   await waitFor(() => expect(within(p.form(ADD)!).getByRole('alert')).toHaveTextContent(/先填 API 密钥/));
   expect(p.calls).toEqual([]);
   p.type(ADD, 'API 密钥', 'new-private-token');
-  p.type(ADD, '档位', 'decide=<模型乙>@high\nexecute=<模型甲>');
+  p.type(ADD, '档位', 'standard=<模型乙>@high\nlight=<模型甲>');
   p.type(ADD, '权限模式', 'plan');
   p.type(ADD, '单轮最大执行时长', '90');
   await p.submit(ADD);
@@ -261,8 +260,8 @@ test('adding an account posts its token once and no name, the form in pairs and 
     executor: 'claude', credential: 'new-private-token',
     // The tier's text is written from what the owner filled in, and only from that.
     tiers: {
-      decide: { kind: 'content', text: '{\n  "model": "<模型乙>",\n  "effortLevel": "high"\n}\n' },
-      execute: { kind: 'content', text: '{\n  "model": "<模型甲>"\n}\n' },
+      standard: { kind: 'content', text: '{\n  "model": "<模型乙>",\n  "effortLevel": "high"\n}\n' },
+      light: { kind: 'content', text: '{\n  "model": "<模型甲>"\n}\n' },
     },
     permission_mode: 'plan', timeout_ms: 5_400_000, max_runs: null,
   } }]);
@@ -280,27 +279,27 @@ test('an old reference can be turned into a tier tycho sets, and what is typed g
   const p = await accountsApp();
   await p.addByKey();
   p.type(ADD, 'API 密钥', 'tok');
-  p.type(ADD, '档位', 'execute=<模型名>');
+  p.type(ADD, '档位', 'light=<模型名>');
   // The row as the form wrote it, and as it is sent.
   await p.submit(ADD);
   await waitFor(() => expect(p.form(ADD), '保存成功后表单收起').toBeNull());
-  expect((p.calls[0]!.body as { tiers: unknown }).tiers).toEqual({ execute: { kind: 'content', text: patch } });
+  expect((p.calls[0]!.body as { tiers: unknown }).tiers).toEqual({ light: { kind: 'content', text: patch } });
 });
 
 // The values are read out of the text and written back into it: what the form does not
 // manage is nobody's to drop, and the row says how much of it there is.
 test('changing a model keeps every other setting, and the row says how many there are', async () => {
   const text = '{\n  "model": "<旧模型>",\n  "effortLevel": "low",\n  "permissions": {\n    "defaultMode": "acceptEdits"\n  }\n}\n';
-  let listed = accountsPage({ ...GPU, tiers: { decide: { kind: 'content', text } } }, CX);
+  let listed = accountsPage({ ...GPU, tiers: { standard: { kind: 'content', text } } }, CX);
   const p = await accountsApp((call) => { listed = accountsPage(GPU, CX); return saved(call); }, () => listed);
   await p.click('gpu', '修改');
-  expect(p.modelOf('gpu', 2)).toHaveValue('<旧模型>');
-  expect(p.effortOf('gpu', 2)).toHaveValue('low');
-  expect(p.row('gpu', 2).textContent).toContain('还有 1 项高级设置');
-  fireEvent.change(p.modelOf('gpu', 2), { target: { value: '<模型名>' } });
+  expect(p.modelOf('gpu', 1)).toHaveValue('<旧模型>');
+  expect(p.effortOf('gpu', 1)).toHaveValue('low');
+  expect(p.row('gpu', 1).textContent).toContain('还有 1 项高级设置');
+  fireEvent.change(p.modelOf('gpu', 1), { target: { value: '<模型名>' } });
   await p.submit('gpu');
   await waitFor(() => expect(p.editing('gpu')).toBe(false));
-  expect((p.calls[0]!.body as { tiers: { decide: { text: string } } }).tiers.decide.text).toBe(
+  expect((p.calls[0]!.body as { tiers: { standard: { text: string } } }).tiers.standard.text).toBe(
     '{\n  "model": "<模型名>",\n  "effortLevel": "low",\n  "permissions": {\n    "defaultMode": "acceptEdits"\n  }\n}\n',
   );
 });
@@ -311,10 +310,10 @@ test('a tier the form filled in without a model keeps the executor\'s own defaul
   const p = await accountsApp();
   await p.addByKey();
   p.type(ADD, 'API 密钥', 'tok');
-  fireEvent.change(p.effortOf(ADD, 2), { target: { value: 'high' } });
+  fireEvent.change(p.effortOf(ADD, 1), { target: { value: 'high' } });
   await p.submit(ADD);
   await waitFor(() => expect(p.calls).toHaveLength(1));
-  expect((p.calls[0]!.body as { tiers: unknown }).tiers).toEqual({ decide: { kind: 'content', text: '{\n  "effortLevel": "high"\n}\n' } });
+  expect((p.calls[0]!.body as { tiers: unknown }).tiers).toEqual({ standard: { kind: 'content', text: '{\n  "effortLevel": "high"\n}\n' } });
 });
 
 // The account's card says how many models were read and when, never that an older list is
@@ -335,15 +334,15 @@ test('a connection test shows what models it just read without cluttering idle c
 
 test('an executor that declares no tier form is its raw text only', async () => {
   const raw = 'model=<模型名>\n';
-  const page = { ...accountsPage({ ...CX, tiers: { decide: { kind: 'content', text: raw } } }), tier_forms: {} };
+  const page = { ...accountsPage({ ...CX, tiers: { standard: { kind: 'content', text: raw } } }), tier_forms: {} };
   let listed: object = page;
   const p = await accountsApp((call) => { listed = page; return saved(call); }, () => listed);
   await p.click('cx', '修改');
-  expect(within(p.row('cx', 2)).queryByLabelText('模型')).toBeNull();
-  expect(p.rawOf('cx', 2)).toHaveValue(raw);
+  expect(within(p.row('cx', 1)).queryByLabelText('模型')).toBeNull();
+  expect(p.rawOf('cx', 1)).toHaveValue(raw);
   await p.submit('cx');
   await waitFor(() => expect(p.editing('cx')).toBe(false));
-  expect((p.calls[0]!.body as { tiers: unknown }).tiers).toEqual({ decide: { kind: 'content', text: raw } });
+  expect((p.calls[0]!.body as { tiers: unknown }).tiers).toEqual({ standard: { kind: 'content', text: raw } });
 });
 
 test('a save the service refuses keeps the form and shows the reason, through the page\'s own refresh', async () => {
@@ -375,7 +374,7 @@ test('a time limit that cannot be read goes as typed, for the service to refuse 
   p.type('cx', '单轮最大执行时长', 'abc');
   await p.submit('cx');
   await within(p.form('cx')!).findByRole('alert');
-  expect(p.calls.at(-1)!.body).toEqual({ name: 'cx', executor: 'claude', tiers: CX.tiers, permission_mode: null, timeout_ms: 'abc', max_runs: null });
+  expect(p.calls.at(-1)!.body).toEqual({ name: 'cx', executor: 'claude', tiers: { standard: CX.tiers.decide }, permission_mode: null, timeout_ms: 'abc', max_runs: null });
   p.type('cx', '单轮最大执行时长', '0.5');
   await p.submit('cx');
   await waitFor(() => expect(p.calls).toHaveLength(2));
@@ -391,37 +390,34 @@ test('a time limit that cannot be read goes as typed, for the service to refuse 
 test('the tiers are fixed rows, and a name the system no longer uses is refused where it stands', async () => {
   const p = await accountsApp(undefined, () => accountsPage(LEGACY, CX));
   await p.addByKey();
-  expect(p.tierRows(ADD)).toHaveLength(3);
-  expect(p.row(ADD, 0)).toHaveTextContent('操作档');
+  expect(p.tierRows(ADD)).toHaveLength(2);
+  expect(p.row(ADD, 0)).toHaveTextContent('轻量档');
   expect(p.row(ADD, 0)).toHaveTextContent(TIERS[0]!.use);
   expect(p.row(ADD, 0)).toHaveTextContent(tierText.blankOperate);
-  expect(p.row(ADD, 1)).toHaveTextContent('执行档');
+  expect(p.row(ADD, 1)).toHaveTextContent('标准档');
   expect(p.row(ADD, 1)).toHaveTextContent(TIERS[1]!.use);
-  expect(p.row(ADD, 2)).toHaveTextContent('决策档');
-  expect(p.row(ADD, 2)).toHaveTextContent(TIERS[2]!.use);
   expect(within(p.form(ADD)!).queryByRole('button', { name: '加一个档位' })).toBeNull();
   expect(within(p.form(ADD)!).queryByLabelText(/第 \d+ 个档位的名字/)).toBeNull();
   expect(within(p.form(ADD)!).queryByRole('button', { name: /删掉第 \d+ 个档位/ })).toBeNull();
   p.type(ADD, 'API 密钥', 'tok');
-  p.type(ADD, '档位', `decide=<模型名>`);
+  p.type(ADD, '档位', `standard=<模型名>`);
   // A row that holds content says what the tier wants in it, in place of the blank note.
-  expect(p.row(ADD, 2)).toHaveTextContent(`${tierText.legend}内容：${TIERS[2]!.recommend}`);
+  expect(p.row(ADD, 1)).toHaveTextContent(`${tierText.legend}内容：${TIERS[1]!.recommend}`);
   await p.submit(ADD);
   await waitFor(() => expect(p.calls).toHaveLength(1));
-  expect((p.calls[0]!.body as { tiers: unknown }).tiers).toEqual({ decide: { kind: 'content', text: '{\n  "model": "<模型名>"\n}\n' } });
+  expect((p.calls[0]!.body as { tiers: unknown }).tiers).toEqual({ standard: { kind: 'content', text: '{\n  "model": "<模型名>"\n}\n' } });
   p.unmount();
 
   const q = await accountsApp(undefined, () => accountsPage(LEGACY, CX));
   // Its card says the same of it: the name as it stands, marked as one the system dropped.
   expect(within(q.target('legacy')!).getByTitle(LEGACY.tiers.old.text)).toHaveTextContent(tierText.stale);
   await q.click('legacy', '修改');
-  expect(q.tierRows('legacy')).toHaveLength(4);
-  const stale = q.row('legacy', 3);
+  expect(q.tierRows('legacy')).toHaveLength(3);
+  const stale = q.row('legacy', 2);
   expect(stale).toHaveTextContent('old');
   expect(stale).toHaveTextContent(tierText.stale);
-  expect(within(stale).getByRole('button', { name: '把第 4 个档位改成决策档' })).toBeInTheDocument();
-  expect(within(stale).getByRole('button', { name: '把第 4 个档位改成执行档' })).toBeInTheDocument();
-  expect(within(stale).getByRole('button', { name: '把第 4 个档位改成操作档' })).toBeInTheDocument();
+  expect(within(stale).getByRole('button', { name: '把第 3 个档位改成标准档' })).toBeInTheDocument();
+  expect(within(stale).getByRole('button', { name: '把第 3 个档位改成轻量档' })).toBeInTheDocument();
   expect(within(stale).getByRole('button', { name: tierText.remove })).toBeInTheDocument();
   fireEvent.change(q.modelOf('legacy', 0), { target: { value: '<模型名>' } });
   await q.submit('legacy');
@@ -437,31 +433,31 @@ test('a name the system no longer uses moves onto a tier: at once when it is emp
   const legacy = {
     ...CX, id: 'legacy', name: 'legacy',
     tiers: {
-      decide: { kind: 'content' as const, text: '{\n  "model": "<模型甲>"\n}\n' },
+      standard: { kind: 'content' as const, text: '{\n  "model": "<模型甲>"\n}\n' },
       fast: { kind: 'content' as const, text: '{"model":"<模型丙>"}' },
       slow: { kind: 'content' as const, text: '{\n  "model": "<模型乙>"\n}\n' },
     },
   };
   let listed: object = accountsPage(legacy, CX);
   const p = await accountsApp((call) => {
-    listed = accountsPage({ ...CX, id: 'legacy', name: 'legacy', tiers: { decide: { kind: 'content', text: '{\n  "model": "<模型乙>"\n}\n' }, execute: { kind: 'content', text: '{"model":"<模型丙>"}' } } }, CX);
+    listed = accountsPage({ ...CX, id: 'legacy', name: 'legacy', tiers: { standard: { kind: 'content', text: '{\n  "model": "<模型乙>"\n}\n' }, light: { kind: 'content', text: '{"model":"<模型丙>"}' } } }, CX);
     return saved(call);
   }, () => listed);
   await p.click('legacy', '修改');
   // execute holds nothing: one click moves the old row's content over and the row is gone.
-  await p.click('legacy', '把第 4 个档位改成执行档');
-  expect(p.tiersOf('legacy')).toEqual(['operate=@', 'execute=<模型丙>@', 'decide=<模型甲>@', 'slow']);
+  await p.click('legacy', '把第 3 个档位改成轻量档');
+  expect(p.tiersOf('legacy')).toEqual(['light=<模型丙>@', 'standard=<模型甲>@', 'slow']);
   // decide already holds content: the first click only says so, and nothing moves.
-  await p.click('legacy', '把第 4 个档位改成决策档');
-  expect(within(p.row('legacy', 3)).getByText(tierText.overwrite('决策档'))).toBeInTheDocument();
-  expect(p.tiersOf('legacy')).toEqual(['operate=@', 'execute=<模型丙>@', 'decide=<模型甲>@', 'slow']);
-  await p.click('legacy', '把第 4 个档位改成决策档');
-  expect(p.tiersOf('legacy')).toEqual(['operate=@', 'execute=<模型丙>@', 'decide=<模型乙>@']);
+  await p.click('legacy', '把第 3 个档位改成标准档');
+  expect(within(p.row('legacy', 2)).getByText(tierText.overwrite('标准档'))).toBeInTheDocument();
+  expect(p.tiersOf('legacy')).toEqual(['light=<模型丙>@', 'standard=<模型甲>@', 'slow']);
+  await p.click('legacy', '把第 3 个档位改成标准档');
+  expect(p.tiersOf('legacy')).toEqual(['light=<模型丙>@', 'standard=<模型乙>@']);
   await p.submit('legacy');
   await waitFor(() => expect(p.editing('legacy')).toBe(false));
   expect((p.calls[0]!.body as { tiers: unknown }).tiers).toEqual({
-    decide: { kind: 'content', text: '{\n  "model": "<模型乙>"\n}\n' },
-    execute: { kind: 'content', text: '{"model":"<模型丙>"}' },
+    standard: { kind: 'content', text: '{\n  "model": "<模型乙>"\n}\n' },
+    light: { kind: 'content', text: '{"model":"<模型丙>"}' },
   });
 });
 
@@ -469,27 +465,27 @@ test('the consent to overwrite a tier is for the move that was asked for, not fo
   const legacy = {
     ...CX, id: 'legacy', name: 'legacy',
     tiers: {
-      decide: { kind: 'content' as const, text: '{\n  "model": "<模型甲>"\n}\n' },
-      execute: { kind: 'content' as const, text: '{\n  "model": "<模型乙>"\n}\n' },
+      standard: { kind: 'content' as const, text: '{\n  "model": "<模型甲>"\n}\n' },
+      light: { kind: 'content' as const, text: '{\n  "model": "<模型乙>"\n}\n' },
       fast: { kind: 'content' as const, text: '{"model":"<模型丙>"}' },
     },
   };
   const p = await accountsApp(undefined, () => accountsPage(legacy, CX));
   await p.click('legacy', '修改');
-  const before = ['operate=@', 'execute=<模型乙>@', 'decide=<模型甲>@', 'fast'];
-  // Both tiers hold something, so the first click only says what it would do to 决策档.
-  await p.click('legacy', '把第 4 个档位改成决策档');
-  expect(within(p.row('legacy', 3)).getByText(tierText.overwrite('决策档'))).toBeInTheDocument();
+  const before = ['light=<模型乙>@', 'standard=<模型甲>@', 'fast'];
+  // Both tiers hold something, so the first click only says what it would do to 标准档.
+  await p.click('legacy', '把第 3 个档位改成标准档');
+  expect(within(p.row('legacy', 2)).getByText(tierText.overwrite('标准档'))).toBeInTheDocument();
   expect(p.tiersOf('legacy')).toEqual(before);
-  // Aiming at the other tier is another move: it says what it would do to 执行档 rather
+  // Aiming at the other tier is another move: it says what it would do to 轻量档 rather
   // than taking the click before it for consent, and nothing has moved.
-  await p.click('legacy', '把第 4 个档位改成执行档');
-  expect(within(p.row('legacy', 3)).getByText(tierText.overwrite('执行档'))).toBeInTheDocument();
-  expect(within(p.row('legacy', 3)).queryByText(tierText.overwrite('决策档'))).toBeNull();
+  await p.click('legacy', '把第 3 个档位改成轻量档');
+  expect(within(p.row('legacy', 2)).getByText(tierText.overwrite('轻量档'))).toBeInTheDocument();
+  expect(within(p.row('legacy', 2)).queryByText(tierText.overwrite('标准档'))).toBeNull();
   expect(p.tiersOf('legacy')).toEqual(before);
   // The second click on that same tier is the consent, and takes the old row's content over.
-  await p.click('legacy', '把第 4 个档位改成执行档');
-  expect(p.tiersOf('legacy')).toEqual(['operate=@', 'execute=<模型丙>@', 'decide=<模型甲>@']);
+  await p.click('legacy', '把第 3 个档位改成轻量档');
+  expect(p.tiersOf('legacy')).toEqual(['light=<模型丙>@', 'standard=<模型甲>@']);
 });
 
 test('one change at a time, and the list after it is the one read after it: an earlier read cannot put the old one back', async () => {
@@ -558,7 +554,7 @@ test('an account just added is on the page from the answer that made it, under t
   const p = await accountsApp((call) => { down = true; return saved(call, true); }, () => (down ? unreadable() : ACCOUNTS_PAGE));
   await p.addByKey();
   p.type(ADD, 'API 密钥', 'tok');
-  p.type(ADD, '档位', 'decide=/etc/decide.json');
+  p.type(ADD, '档位', 'standard=/etc/decide.json');
   await p.submit(ADD);
   await waitFor(() => expect(p.target(SERVICE_NAMED), '新加的账号不在页面上').toBeInTheDocument());
   expect(executorOf(p, SERVICE_NAMED)).toHaveTextContent('claude');
@@ -1108,7 +1104,7 @@ test('账号页左侧按提供商列出所有登录：单机登录用同一个�
   await p.user.click(within(card).getByRole('button', { name: '修改' }));
   const drawer = await screen.findByRole('dialog', { name: `修改 机器 ${CODEX}` });
   expect(within(drawer).getAllByRole('group', { name: /^第 \d+ 个档位$/ })).toHaveLength(TIERS.length);
-  const decide = within(drawer).getByRole('group', { name: '第 3 个档位' });
+  const decide = within(drawer).getByRole('group', { name: '第 2 个档位' });
   const model = within(decide).getAllByRole('combobox')[0]!;
   expect([...model.querySelectorAll('option')].map((option) => option.textContent)).toEqual(expect.arrayContaining(['<模型乙>']));
   await p.user.selectOptions(model, '<模型乙>');
@@ -1116,8 +1112,8 @@ test('账号页左侧按提供商列出所有登录：单机登录用同一个�
   await waitFor(() => expect(calls).toHaveLength(1));
   expect(calls[0]!.path).toBe(`/api/logins/${TIERED.id}`);
   const body = calls[0]!.body as { tiers: Record<string, { kind: string; text: string }> };
-  expect(body.tiers.decide!.text).toBe('model=<模型乙>\n');
-  expect(body.tiers.execute!.text).toBe('model=<别名>\n');
+  expect(body.tiers.standard!.text).toBe('model=<模型乙>\n');
+  expect(body.tiers.light!.text).toBe('model=<别名>\n');
   await p.user.click(within(screen.getByRole('region', { name: `机器 ${CODEX}` })).getByRole('button', { name: '删除' }));
   const question = await screen.findByRole('alertdialog');
   expect(question).toHaveTextContent('可在“机器”页重新启用');

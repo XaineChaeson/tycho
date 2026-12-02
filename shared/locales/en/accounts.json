@@ -26,6 +26,7 @@
   "acct.tier.short.operate": "Op",
   "acct.tier.short.execute": "Exec",
   "acct.tier.short.decide": "Dec",
+  "acct.tier.origin": "Uses {tier} configuration",
   "acct.tier.unconfigured": "Not configured",
   "acct.tier.effortValue": "Effort {effort}",
   "acct.tier.missingName": "Tier #{place} has no name: enter a name or remove this row",

@@ -26,6 +26,7 @@
   "acct.tier.short.operate": "操作",
   "acct.tier.short.execute": "执行",
   "acct.tier.short.decide": "决策",
+  "acct.tier.origin": "沿用{tier}配置",
   "acct.tier.unconfigured": "未配置",
   "acct.tier.effortValue": "推理强度 {effort}",
   "acct.tier.missingName": "第 {place} 个档位没有名字：填上名字，或者把这一行删掉",

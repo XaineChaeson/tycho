@@ -149,7 +149,7 @@ test('DispatchSlotsPanel splits unverified multi-machine logins, renders live ba
       },
     ],
     dispatch_slots: {
-      decide: { p1: ['codex-1'], p2: ['executor:gemini'], off: [] },
+      standard: { p1: ['codex-1'], p2: ['executor:gemini'], off: [] },
       execute: { p1: ['codex-1'], p2: ['executor:gemini'], off: [] },
     },
     executors: ['codex', 'gemini'],
@@ -187,7 +187,7 @@ test('DispatchSlotsPanel splits unverified multi-machine logins, renders live ba
   );
 
   // Both unverified gemini machines split into independent slottable rows while inheriting legacy P2 slot
-  const decideRegion = screen.getByRole('region', { name: /决策档/ });
+  const decideRegion = screen.getByRole('region', { name: /标准档/ });
   expect(within(decideRegion).getByText('kr · Gemini')).toBeInTheDocument();
   expect(within(decideRegion).getByText('workstation · Gemini')).toBeInTheDocument();
 

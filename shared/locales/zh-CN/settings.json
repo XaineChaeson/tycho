@@ -55,7 +55,7 @@
   "set.router.accountOptionReason": "{name}（{executor}，{reason}）",
   "set.router.accountOptionUnsupported": "{name}（{executor}，不支持负责人）",
   "set.router.tierStale": "{tier}（{stale}）",
-  "set.router.operateTierWarn": "负责人主要承担拆解与决策工作，不建议使用操作档。",
+  "set.router.operateTierWarn": "负责人主要承担拆解与决策工作，不建议使用轻量档。",
   "set.router.processLabel": "负责人进程",
   "set.router.processHelp": "{names}这几项改了以后，下次启动负责人时才生效。点“重启负责人”，负责人就按现在的设置重新启动。",
   "set.wecom.secretHelp": "企业微信智能机器人的 Secret（仅写入，保存后不再明文显示）。单独存储在主机本地，不纳入备份。保存后立即按新配置重连。",

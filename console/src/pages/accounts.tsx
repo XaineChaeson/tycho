@@ -6,7 +6,7 @@ import { t as translate } from '@shared/i18n.ts';
 import { NEEDS_LOGIN_TEXT, credentialText, loginFull, loginStatusLine, machineLoginRefusedText, modelText, remainingPercent, tierDisplayLabel, tierText, usageReadLine } from '@shared/labels.ts';
 import { loginName, RETIRED_TIER_STANDING, takesTypedLogin } from '@shared/logins.ts';
 import { executorAuthState } from '@shared/node-protocol.ts';
-import { isTierId, TIERS, type TierId } from '@shared/tiers.ts';
+import { isTierInput, isTierId, TIERS, type TierId } from '@shared/tiers.ts';
 import { effectiveRouteOfLogin, executionPermissionSummary, type DispatchSlotsConfig, type TierDispatchSlots } from '@shared/dispatch-slots.ts';
 import { formatTime } from '@shared/time.ts';
 import { formatCompactTokens, formatProviderName, formatSpecialQuotaLabel } from '@/components/account-quota-popover';
@@ -1070,7 +1070,9 @@ function LoginDetail({ row, page, slotsByTier, unsignedPools, draft, busy, failu
       : null;
   const editor = tierEditorOf(page.tier_forms, login.executor);
   const tierEntries = Object.entries(login.tiers ?? {});
-  const staleTiers = tierEntries.filter(([tierName]) => !isTierId(tierName));
+  const staleTiers = tierEntries.filter(([tierName]) => !isTierInput(tierName));
+  const hasLegacyView = page.tier_contract !== 2 && tierEntries.some(([name]) => isTierInput(name) && !isTierId(name));
+  const shownTierIds = hasLegacyView ? tierEntries.filter(([name]) => isTierInput(name)).map(([name]) => name) : TIERS.map(({ id }) => id);
   const configuredCount = tierEntries.length;
 
   const perm = executionPermissionSummary(login.executor, login.permission_mode);
@@ -1296,13 +1298,14 @@ function LoginDetail({ row, page, slotsByTier, unsignedPools, draft, busy, failu
           <h3 className="text-xs font-semibold text-muted-foreground">{t('acct.detail.tiersHeading')}</h3>
           <span className="text-xs text-faint">{configuredCount > 0 ? t('acct.detail.tiersConfiguredCount', { count: configuredCount }) : t('acct.detail.tiersEmpty')}</span>
         </div>
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-          {TIERS.map((decl) => {
-            const tier = login.tiers?.[decl.id];
-            const tierName = tierDisplayLabel(decl.id, locale);
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          {shownTierIds.map((id) => {
+            const tier = login.tiers?.[id];
+            const tierName = tierDisplayLabel(id, locale);
+            const origin = isTierId(id) ? login.tier_origins?.[id] : undefined;
             if (!tier) {
               return (
-                <div key={decl.id} className="grid gap-1 rounded-lg border border-dashed border-border/80 bg-muted/25 px-3 py-2.5">
+                <div key={id} className="grid gap-1 rounded-lg border border-dashed border-border/80 bg-muted/25 px-3 py-2.5">
                   <span className="text-xs font-medium text-muted-foreground">{tierName}</span>
                   <span className="text-xs text-faint">{t('acct.tier.unconfigured')}</span>
                 </div>
@@ -1310,8 +1313,9 @@ function LoginDetail({ row, page, slotsByTier, unsignedPools, draft, busy, failu
             }
             const parsed = editor?.parse(tier.text);
             return (
-              <div key={decl.id} title={tier.text} className="grid content-start gap-1 rounded-lg border border-border bg-background/70 px-3 py-2.5">
+              <div key={id} title={tier.text} className="grid content-start gap-1 rounded-lg border border-border bg-background/70 px-3 py-2.5">
                 <span className="text-xs font-semibold text-foreground">{tierName}</span>
+                {origin && origin !== id ? <span className="text-2xs text-muted-foreground">{t('acct.tier.origin', { tier: tierDisplayLabel(origin, locale) })}</span> : null}
                 {parsed?.model ? (
                   <>
                     <Mono className="text-xs font-medium text-foreground">{parsed.model}</Mono>

@@ -905,18 +905,24 @@ export function createHttp(options: HttpOptions) {
     return ledger.activeReview(taskId);
   }
 
+  function projectedTaskTier(task: { tier?: string | null; role_id?: string | null; legacy_tier_hint?: string | null }, contract: 1 | 2): string | null {
+    const { tier } = task;
+    return contract === 2 ? tier ?? null : task.legacy_tier_hint ?? (isTierInput(tier) ? legacyTierForRole(task.role_id ?? '', tier) : tier) ?? null;
+  }
+
   function assignmentOf(task: {
     id: string;
     state: string;
     role_id?: string | null;
     tier?: string | null;
     tier_source?: string | null;
+    legacy_tier_hint?: string | null;
     login_id?: string | null;
     machine_id?: string | null;
-  }): TaskAssignment {
+  }, contract: 1 | 2): TaskAssignment {
     const roleId = task.role_id ?? null;
     const roleName = roleId === null ? null : roles.get(roleId)?.name ?? null;
-    const tier = task.tier ?? null;
+    const tier = projectedTaskTier(task, contract);
     const tierSource = task.tier_source ?? null;
     const pinnedLoginId = task.login_id ?? null;
     const latestRun = ledger.listRuns(task.id).at(-1);
@@ -971,13 +977,14 @@ export function createHttp(options: HttpOptions) {
   // way. That moment is when the Task may go on, never a promise that it will by then.
   // `prefer` is left out of listings that only need a Task's place in the queue: the
   // side column's works and their children never show it.
-  function present<T extends { id: string; state: string; project_id?: string | null; lead_id?: string | null; source_json?: string | null; target_labels_json?: string | null; role_id?: string | null; tier?: string | null; tier_source?: string | null; login_id?: string | null; machine_id?: string | null; thread_pinned?: number | boolean | null; thread_archived_at?: string | null; created_at?: string; summary?: WorkSummary }>(
+  function present<T extends { id: string; state: string; project_id?: string | null; lead_id?: string | null; source_json?: string | null; target_labels_json?: string | null; role_id?: string | null; tier?: string | null; tier_source?: string | null; legacy_tier_hint?: string | null; login_id?: string | null; machine_id?: string | null; thread_pinned?: number | boolean | null; thread_archived_at?: string | null; created_at?: string; summary?: WorkSummary }>(
     task: T,
-    { prefer: withPrefer = true, leadNames, handoffs, attentionCtx }: {
+    { prefer: withPrefer = true, leadNames, handoffs, attentionCtx, contract = 1 }: {
       prefer?: boolean;
       leadNames?: ReadonlyMap<string, string>;
       handoffs?: ReadonlyMap<string, 'router_processing' | 'router_queued'>;
       attentionCtx?: AttentionContext;
+      contract?: 1 | 2;
     } = {},
   ) {
     const loginId = (task as { login_id?: string | null }).login_id;
@@ -1051,7 +1058,8 @@ export function createHttp(options: HttpOptions) {
       lead_name: leadName,
       ...ledger.taskSourceView(task),
       ...(targetLabels === undefined ? {} : { target_labels: targetLabels }),
-      assignment: assignmentOf(task),
+      ...(task.tier === undefined ? {} : { tier: projectedTaskTier(task, contract) }),
+      assignment: assignmentOf(task, contract),
       resumable,
       thread_pinned: threadPinned,
       thread_archived_at: threadArchivedAt,
@@ -1729,11 +1737,11 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, ledger.routerTurnTrace(message.project_id, message.id, after));
   }
 
-  function changesOf(messageId: string): unknown {
+  function changesOf(messageId: string, contract: 1 | 2 = 1): unknown {
     ledger.getMessage(messageId);
     const changes = ledger.listChanges({ messageId });
     const ids = changes.flatMap(({ action, task_id }) => (action === 'task.create' && task_id ? [task_id] : []));
-    return { changes, tasks: ids.length ? ledger.listTaskSummaries({ ids }).map((task) => present(task)) : [] };
+    return { changes, tasks: ids.length ? ledger.listTaskSummaries({ ids }).map((task) => present(task, { contract })) : [] };
   }
 
   function formatApprovalCard(card: ReturnType<Ledger['listApprovalCards']>[number]) {
@@ -1981,7 +1989,7 @@ export function createHttp(options: HttpOptions) {
     const taskSum = workSummary(task.id, attentionCtx);
     const workSum = workSummary(work.id, attentionCtx);
     return {
-      task: { ...present({ ...task, summary: taskSum }, { leadNames, handoffs, attentionCtx }), tier: showTier(contract === 1 ? task.legacy_tier_hint ?? task.tier : task.tier, contract), summary: taskSum },
+      task: { ...present({ ...task, summary: taskSum }, { leadNames, handoffs, attentionCtx, contract }), summary: taskSum },
       // The role as it is now; a Run's snapshot holds the one that round ran as.
       role: task.role_id === null ? null : roles.get(task.role_id) ?? null,
       review: reviewView(task),
@@ -2002,11 +2010,11 @@ export function createHttp(options: HttpOptions) {
         return entry === undefined ? { id, title: null, revision: null, state: null } : { id, title: entry.title, revision: entry.revision, state: entry.state };
       }),
       summary: taskSum,
-      work: { ...present({ ...work, summary: workSum }, { leadNames, handoffs, attentionCtx }), summary: workSum },
+      work: { ...present({ ...work, summary: workSum }, { leadNames, handoffs, attentionCtx, contract }), summary: workSum },
       children: ledger.listTasks().filter(({ parent_id }) => parent_id === taskId).map((child) => {
         const childSum = workSummary(child.id, attentionCtx);
         return {
-          ...present({ ...child, summary: childSum }, { leadNames, handoffs, attentionCtx }),
+          ...present({ ...child, summary: childSum }, { leadNames, handoffs, attentionCtx, contract }),
           summary: childSum,
           latest_run: ledger.listRuns(child.id).map(runView).at(-1) ?? null,
         };
@@ -3233,7 +3241,7 @@ export function createHttp(options: HttpOptions) {
   function leadRuntimeView(
     projectId: string,
     lead: ReturnType<Ledger['listLeads']>[number],
-    opts?: { allTasks?: readonly TaskRow[]; attentionCtx?: AttentionContext; projectPaused?: boolean },
+    opts?: { allTasks?: readonly TaskRow[]; attentionCtx?: AttentionContext; projectPaused?: boolean; contract?: 1 | 2 },
   ) {
     const router = session.status();
     const status = router.projects.find((each) => each.project_id === projectId && each.lead_id === lead.id);
@@ -3263,6 +3271,7 @@ export function createHttp(options: HttpOptions) {
       : null;
     return {
       ...lead,
+      router_tier: showTier(lead.router_tier, opts?.contract ?? 1),
       ...(normalized ?? {}),
       ...(opts?.projectPaused ? { pending_messages: 0 } : {}),
       open_tasks: lead.active_tasks,
@@ -3276,13 +3285,13 @@ export function createHttp(options: HttpOptions) {
     };
   }
 
-  function listProjectLeads(response: ServerResponse, projectId: string, includeRetired: boolean): void {
+  function listProjectLeads(response: ServerResponse, projectId: string, includeRetired: boolean, contract: 1 | 2): void {
     const project = ledger.getProject(projectId);
     const projectPaused = project.paused_at !== null || project.archived_at !== null;
     const allTasks = ledger.listTasks({ projectId });
     const attentionCtx = buildAttentionContext(allTasks);
     const leads = ledger.listLeads(projectId, { includeDormant: true, includeRetired })
-      .map((lead) => leadRuntimeView(projectId, lead, { allTasks, attentionCtx, projectPaused }));
+      .map((lead) => leadRuntimeView(projectId, lead, { allTasks, attentionCtx, projectPaused, contract }));
     const router = session.status();
     const rootStatus = router.projects.find((each) => each.project_id === projectId && (each.lead_id ?? null) === null);
     const rootLoad = ledger.rootLoadSummary(projectId);
@@ -3320,13 +3329,15 @@ export function createHttp(options: HttpOptions) {
       ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}),
     }, { actor: CONSOLE_ACTOR });
     stream.publish('changed', {});
-    sendJson(response, 201, { lead: leadRuntimeView(projectId, lead) });
+    sendJson(response, 201, { lead: leadRuntimeView(projectId, lead, { contract: tierContract(request) }) });
   }
 
   async function updateProjectLead(request: IncomingMessage, response: ServerResponse, projectId: string, leadId: string): Promise<void> {
     requireSteady('修改分管负责人');
-    requireProjectLead(projectId, leadId);
+    const current = requireProjectLead(projectId, leadId);
     const body = await readJson(request);
+    const tierRoundTrip = tierContract(request) === 1 && isTierId(current.router_tier)
+      && body.router_tier === legacyTierProjection(current.router_tier);
     const lead = ledger.updateLead(leadId, {
       ...(typeof body.name === 'string' ? { name: body.name } : {}),
       ...(typeof body.charter === 'string' ? { charter: body.charter } : {}),
@@ -3335,7 +3346,7 @@ export function createHttp(options: HttpOptions) {
       ...(typeof body.offline_policy === 'string' ? { offline_policy: body.offline_policy as 'queue' | 'fallback_host' } : {}),
       ...(typeof body.local_access === 'string' ? { local_access: body.local_access as 'readonly' | 'controller' } : {}),
       ...(body.router_account !== undefined ? { router_account: body.router_account === null || body.router_account === '' ? null : String(body.router_account) } : {}),
-      ...(body.router_tier !== undefined ? { router_tier: body.router_tier === null || body.router_tier === '' ? null : String(body.router_tier) } : {}),
+      ...(body.router_tier !== undefined && !tierRoundTrip ? { router_tier: body.router_tier === null || body.router_tier === '' ? null : String(body.router_tier) } : {}),
       ...(body.default_source_id !== undefined ? { default_source_id: body.default_source_id === null || body.default_source_id === '' ? null : String(body.default_source_id) } : {}),
       ...(body.default_machine_id !== undefined ? { default_machine_id: body.default_machine_id === null || body.default_machine_id === '' ? null : String(body.default_machine_id) } : {}),
       ...(body.default_pool_id !== undefined ? { default_pool_id: body.default_pool_id === null || body.default_pool_id === '' ? null : String(body.default_pool_id) } : {}),
@@ -3346,7 +3357,7 @@ export function createHttp(options: HttpOptions) {
     }, { actor: CONSOLE_ACTOR });
     stream.publish('changed', {});
     session.kick();
-    sendJson(response, 200, { lead: leadRuntimeView(projectId, lead) });
+    sendJson(response, 200, { lead: leadRuntimeView(projectId, lead, { contract: tierContract(request) }) });
   }
 
   function activateProjectLead(response: ServerResponse, projectId: string, leadId: string): void {
@@ -5191,7 +5202,8 @@ export function createHttp(options: HttpOptions) {
     if (!after && !before) markSeen(visitor.id);
   }
 
-  function listTasks({ response, url }: Asked): void {
+  function listTasks({ request, response, url }: Asked): void {
+    const contract = tierContract(request);
     const leadNames = ledger.leadNamesById();
     if (url.searchParams.get('top') !== '1') {
       const all = ledger.listTasks();
@@ -5200,7 +5212,7 @@ export function createHttp(options: HttpOptions) {
       sendJson(response, 200, {
         tasks: ledger.listTaskSummaries().map((task) => {
           const sum = summarize(task.id);
-          return { ...present({ ...task, summary: sum }, { leadNames, handoffs: attentionCtx.handoffs, attentionCtx }), summary: sum };
+          return { ...present({ ...task, summary: sum }, { leadNames, handoffs: attentionCtx.handoffs, attentionCtx, contract }), summary: sum };
         }),
       });
       return;
@@ -5213,15 +5225,16 @@ export function createHttp(options: HttpOptions) {
     const kids = descendants(all, shown);
     const spansByTask = ledger.listRunSpans([...shown.map((t) => t.id), ...kids.map((t) => t.id)]);
     sendJson(response, 200, {
-      tasks: shown.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx }), run_spans: spansByTask.get(task.id) ?? [] })),
-      children: kids.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx }), run_spans: spansByTask.get(task.id) ?? [] })),
+      tasks: shown.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx, contract }), run_spans: spansByTask.get(task.id) ?? [] })),
+      children: kids.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx, contract }), run_spans: spansByTask.get(task.id) ?? [] })),
       ended_counts: endedCountsByProject(works),
     });
   }
 
   // Ended works, the most recently ended first, a page at a time: by project, optional lead,
   // and by words in the title or the work's id.
-  function listEndedWorks({ response, url }: Asked): void {
+  function listEndedWorks({ request, response, url }: Asked): void {
+    const contract = tierContract(request);
     const count = (name: string, fallback: number, min: number, max: number): number => {
       const text = url.searchParams.get(name);
       if (text === null) return fallback;
@@ -5252,8 +5265,8 @@ export function createHttp(options: HttpOptions) {
     const last = page.at(-1);
     sendJson(response, 200, {
       total: matched.length,
-      works: page.map((work) => present(work, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx })),
-      children: descendants(all, page).map((child) => present(child, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx })),
+      works: page.map((work) => present(work, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx, contract })),
+      children: descendants(all, page).map((child) => present(child, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx, contract })),
       next: last && rest.length > limit ? `${last.summary.ended_at ?? ''}|${last.id}` : null,
     });
   }
@@ -6446,7 +6459,7 @@ export function createHttp(options: HttpOptions) {
       },
     },
     { method: 'GET', path: '/api/projects/:id/conversation', outside: true, handle: ({ response, params, url }) => sendJson(response, 200, conversationOf(params[0]!, url.searchParams.get('segment'), url.searchParams.get('lead'))) },
-    { method: 'GET', path: '/api/projects/:id/leads', outside: true, handle: ({ response, params, url }) => listProjectLeads(response, params[0]!, url.searchParams.get('include_retired') === '1') },
+    { method: 'GET', path: '/api/projects/:id/leads', outside: true, handle: ({ request, response, params, url }) => listProjectLeads(response, params[0]!, url.searchParams.get('include_retired') === '1', tierContract(request)) },
     { method: 'POST', path: '/api/projects/:id/leads', outside: true, handle: ({ request, response, params }) => createProjectLead(request, response, params[0]!) },
     { method: 'PUT', path: '/api/projects/:id/leads/:leadId', outside: true, handle: ({ request, response, params }) => updateProjectLead(request, response, params[0]!, params[1]!) },
     { method: 'POST', path: '/api/projects/:id/leads/:leadId/activate', outside: true, handle: ({ response, params }) => activateProjectLead(response, params[0]!, params[1]!) },
@@ -6802,7 +6815,7 @@ export function createHttp(options: HttpOptions) {
       sendJson(response, 200, await options.replay.run(await readJson(request)));
     } },
     { method: 'GET', path: '/api/messages/:id/trajectory', outside: true, handle: routerTurn },
-    { method: 'GET', path: '/api/messages/:id/changes', outside: true, handle: ({ response, params }) => sendJson(response, 200, changesOf(params[0]!)) },
+    { method: 'GET', path: '/api/messages/:id/changes', outside: true, handle: ({ request, response, params }) => sendJson(response, 200, changesOf(params[0]!, tierContract(request))) },
     { method: 'POST', path: '/api/approvals/:id/answer', outside: true, handle: ({ request, response, params }) => answer(request, response, params[0]!) },
     { method: 'POST', path: '/api/approvals/:id/override', outside: true, handle: ({ request, response, params }) => overrideApproval(request, response, params[0]!) },
     { method: 'POST', path: '/api/approvals/:id/review', outside: true, handle: ({ response, params }) => reviewApproval(response, params[0]!) },

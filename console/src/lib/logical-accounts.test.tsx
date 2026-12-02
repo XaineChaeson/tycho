@@ -261,7 +261,7 @@ function buildRealisticMultiPoolFixture(extraIdenticalPools = 0): AccountsAndMac
       operate: { p1: ['executor:dsh:lan-gw'], p2: ['acc-codex', 'executor:gemini', 'executor:dsh:deepseek-official'], off: [] },
       execute: { p1: ['executor:gemini', 'executor:dsh:lan-gw'], p2: ['acc-codex', 'executor:dsh:deepseek-official'], off: [] },
       // Deliberately contains stale legacy `pool:*` keys to verify clean migration & scrubbing!
-      decide: {
+      standard: {
         p1: ['executor:gemini', 'acc-codex', 'executor:dsh:lan-gw', 'pool:cluster:gemini', 'pool:cluster-produce:gemini'],
         p2: ['executor:dsh:deepseek-official'],
         off: [],
@@ -412,11 +412,11 @@ test('DispatchSlotsPanel scrubs legacy absorbed pool:* keys when saving canonica
   );
 
   // Move Gemini (`executor:gemini`) from P1 to P2 in decide tier.
-  const decideGroup = screen.getByRole('group', { name: '决策档 Gemini 优先级' });
+  const decideGroup = screen.getByRole('group', { name: '标准档 Gemini 优先级' });
   await user.click(within(decideGroup).getByRole('button', { name: '把 Gemini 设为 P2' }));
 
   expect(saved).toHaveLength(1);
-  expect(saved[0]!.tier).toBe('decide');
+  expect(saved[0]!.tier).toBe('standard');
   expect(saved[0]!.p2).toContain('executor:gemini');
   // Legacy absorbed pool keys MUST be scrubbed so backend slot resolution follows `executor:gemini` cleanly!
   expect(saved[0]!.p1).not.toContain('pool:cluster:gemini');

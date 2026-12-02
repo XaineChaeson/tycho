@@ -179,3 +179,19 @@ test('authenticated task intent takes precedence over the agent request and appl
   const separate = f.ledger.createTask({ projectId: f.projectId, title: 'Separate', goal: 'Goal', reviewPolicy: 'none' }, { actor: 'router' });
   assert.deepEqual([separate.effective_review_policy, separate.owner_accept_required], ['none', 0]);
 });
+
+test('lead tier reads negotiate the contract and a v1 projected echo preserves the v2 selection', async (t) => {
+  const { f, send, get } = await consoleApp(t);
+  const path = `/api/projects/${f.projectId}/leads`;
+  const result = await send('POST', path + '?tier_contract=2', { name: 'Lead', charter: 'Check work', router_tier: 'standard' });
+  assert.equal(result.status, 201);
+  const { lead } = await result.json() as { lead: { id: string; router_tier: string } };
+  assert.equal(lead.router_tier, 'standard');
+  const legacy = await (await get(path)).json() as { leads: { router_tier: string }[] };
+  assert.equal(legacy.leads[0]!.router_tier, 'execute');
+  const roundTrip = await send('PUT', `${path}/${lead.id}`, { router_tier: legacy.leads[0]!.router_tier });
+  assert.equal(roundTrip.status, 200);
+  const current = await (await get(path + '?tier_contract=2')).json() as { leads: { router_tier: string }[] };
+  assert.equal(current.leads[0]!.router_tier, 'standard');
+  assert.deepEqual(f.peek('SELECT router_tier, router_tier_v2 FROM project_lead WHERE id = ?', lead.id).map((row) => ({ ...row })), [{ router_tier: null, router_tier_v2: 'standard' }]);
+});
