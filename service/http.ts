@@ -1881,7 +1881,7 @@ export function createHttp(options: HttpOptions) {
     };
   }
 
-  // Review on a Task's page (roles-and-tiers.md §4, §6): for a review, what it is bound to
+  // Review on a Task's page (roles-and-tiers.md): for a review, what it is bound to
   // and what it concluded; for any Task, the reviews of it, why it cannot be accepted yet,
   // and the times a rejection moved it up a tier. All as the ledger holds it.
   function reviewView(task: ReturnType<Ledger['getTask']>) {
@@ -2247,7 +2247,7 @@ export function createHttp(options: HttpOptions) {
         // the page can offer it as the next release. The ledger decides first — a Task
         // that cannot be accepted touches no machine — and the release record is written
         // only for an acceptance that happened.
-        // "不经审阅验收" is the owner's alone (roles-and-tiers.md §4): the page asks for it in
+        // "不经审阅验收" is the owner's alone (roles-and-tiers.md): the page asks for it in
         // so many words, and the ledger writes it on the timeline.
         if (body.without_review !== undefined && typeof body.without_review !== 'boolean') throw new InputError('without_review 要是 true 或 false');
         artifacts = await options.accept.accept(taskId, basis, ctx, body.without_review === true ? { withoutReview: true } : {});
@@ -3017,7 +3017,7 @@ export function createHttp(options: HttpOptions) {
     login_aliases: loginAliases,
     login_telemetry: loginTelemetry,
     login_groups: loginGroups,
-    // Each tier's dispatch order as it stands now (roles-and-tiers.md §11): the logins the
+    // Each tier's dispatch order as it stands now (roles-and-tiers.md): the logins the
     // owner listed for it first, then the rest. The accounts page's 派发顺序 section moves
     // names in this list and saves the result.
     dispatch_order: Object.fromEntries(TIER_IDS.map((tier) => [tier, options.ledger.loginOrder(tier)])),

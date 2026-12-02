@@ -201,7 +201,7 @@ export interface Skill {
 // Why a brief opens with "check the site first": the owner let the Task go on after a
 // Run, the previous round was lost with its machine or its process, or it ended halfway
 // because the executor's quota was used up. Or the previous round was read-only and its result
-// was not taken because its code changed (`recheck`, roles-and-tiers.md §5).
+// was not taken because its code changed (`recheck`, roles-and-tiers.md).
 export type CheckSite = 'resumed' | 'lost' | 'quota' | 'auth' | 'recheck';
 
 interface BoundInput {
@@ -421,7 +421,7 @@ export type Snapshot = {
   // The tier the Task named, and the value the ledger held for it. The value itself is
   // recorded, not a path to it, so that what was sent can be read from the snapshot. An
   // light round on a login with no light content is sent its standard content; `tier_from`
-  // is the tier that content is, present only then (roles-and-tiers.md §10.3).
+  // is the tier that content is, present only then (roles-and-tiers.md).
   tier: string;
   tier_from?: TierId;
   tier_origin_key?: TierId;
@@ -442,7 +442,7 @@ export type Snapshot = {
   // An override's reason, when it gave one.
   tier_reason?: string;
   // Added by createRun on a review no other executor could take: it runs on the executor that
-  // wrote the product, in a new session, and why (roles-and-tiers.md §4 ②).
+  // wrote the product, in a new session, and why (roles-and-tiers.md).
   same_executor?: SameExecutor;
   // Where this round's code comes from (docs/design/code-sources.md §2): a repository the
   // machine clones, or a folder already on that machine. Absent: the project names no source,

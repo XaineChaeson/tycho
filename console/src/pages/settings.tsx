@@ -146,11 +146,7 @@ type Save = <T>(key: string, request: () => Promise<T>, taken: (saved: T, page: 
 
 const listOf = (saved: { settings: Setting[] }): Partial<Listing> => ({ settings: saved.settings });
 
-// A tier is one of the names in shared/tiers.ts, and only if the account the row is about
-// can run it: an account that does not take a tier cannot be bound to it, and a name the
-// system no longer uses is not one to bind the Router to (docs/design/roles-and-tiers.md
-// §2, §10.3). An operate choice runs on the execute content when the account holds no
-// operate content of its own, so it is offered there too.
+// Light can use the bound account's standard configuration.
 const tiersOf = (accounts: Pick<Account, 'id' | 'tiers'>[] | undefined, bound: string): TierId[] => {
   const held: Record<string, Tier> = accounts?.find(({ id }) => id === bound)?.tiers ?? {};
   return TIER_IDS.filter((id) => tierValueFrom(held, id) !== undefined);
@@ -158,7 +154,7 @@ const tiersOf = (accounts: Pick<Account, 'id' | 'tiers'>[] | undefined, bound: s
 
 // What the Router's two rows offer: the empty choice, then what the service knows of
 // accounts — the ones whose executor can be the Router, or the tiers the bound account can
-// run (roles-and-tiers.md §10.3).
+// run (roles-and-tiers.md).
 // `accounts` is undefined while that read is on its way or has failed. `empty` is what
 // the service says an empty value stands for, so the row and its choice say one thing.
 // `held` is the value in force: one this version will not take is offered back under its
@@ -289,7 +285,7 @@ function SettingRow({ item, current, draft, saving, saved, busy, save, edit, acc
   // so it has no "away from the default" to show: it is put back by the same small button.
   const clearable = away || (item.stored && !item.overridden);
   // The tier row is the one item whose value is a name the page shows in its own words: the
-  // summary and the choice say the same thing (docs/design/roles-and-tiers.md §2).
+  // summary and the choice say the same thing (docs/design/roles-and-tiers.md).
   const shownValue = (): string => {
     if (item.key === 'ui.locale' && typeof item.value === 'string') return localeChoiceLabel(item.value);
     const text = settingShown(localizedItem, item.value, logins);
@@ -315,8 +311,6 @@ function SettingRow({ item, current, draft, saving, saved, busy, save, edit, acc
       help={help}
       extra={
         <>
-          {/* The operate tier is offered, not refused: the owner may want it anyway
-              (roles-and-tiers.md §10.3). */}
           {item.key === ROUTER_TIER && field === 'light' ? <Note className="mt-1 text-xs text-waiting-foreground">{t('set.router.operateTierWarn')}</Note> : null}
           {item.stored && !item.overridden
             ? <Note className="mt-1 text-xs text-waiting-foreground">{t('set.row.staleStoredWarn')}</Note>

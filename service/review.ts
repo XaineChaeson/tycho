@@ -1,7 +1,4 @@
-// What the service decides about review (docs/design/roles-and-tiers.md §4, §6), from facts
-// handed in: whether a receipt carries its role's deliverable, which verdict it hands over,
-// which executors wrote a product, and whether a binding still speaks for the product a
-// Task holds now. The ledger asks these in the transactions that act on them.
+// Review verdicts and product bindings are evaluated inside the ledger transaction.
 import type { NodeSourceHead } from '../shared/node-protocol.ts';
 import { isVerdictId, type BoundFile, type ReviewOf, type TaskCreationIntent, type Verdict, type Violation } from '../shared/review.ts';
 import { InputError } from './errors.ts';
@@ -117,11 +114,7 @@ export function neverRan(round: WrittenRound): boolean {
   return (round.exit_kind === 'lost' && error.lost?.basis === 'not_started') || typeof error.worker_not_started === 'string';
 }
 
-// The executors of every round that may have written: every round whose start went out,
-// unless it was judged never to have started. A start whose answer was lost is not a start
-// that did not happen. A round from before roles recorded no permission, so it is counted
-// as one that could write: excluding too many reviewers only makes the owner decide;
-// excluding too few lets an author review itself.
+// Include every executor that may have contributed to the product, including reports.
 export function writersOf(rounds: readonly WrittenRound[]): string[] {
   const found = new Set<string>();
   for (const round of rounds) {
@@ -144,10 +137,6 @@ const fileKey = ({ name, sha256, bytes }: BoundFile): string => `${name}\u0000${
 export const sameFiles = (a: readonly BoundFile[], b: readonly BoundFile[]): boolean =>
   JSON.stringify(a.map(fileKey).sort()) === JSON.stringify(b.map(fileKey).sort());
 
-// The product a Task holds now: its latest round, its revision, and the whole set of files
-// the host registered for that round — null while none is registered, which is not the
-// same as an empty set. Whether that round's role asks for review is read from the round
-// itself: what a Task becomes later does not change what its product needed.
 // One whole taking-over of a round's artifacts, as the ledger registers it: the files, when
 // it was registered, and an id that tells this taking from any later one of the same round.
 // The id also names the directory the files are in (releases/<run>/<id>/, service/releases.ts);
@@ -237,8 +226,8 @@ export function productStale(binding: ReviewOf, product: Product): string | null
   return null;
 }
 
-// Where a round's code stood, as the settlement kept it in the Run's error_json beside its code
-// check (NodeSourceHead, written by the machine's watch). Null when the machine reported none:
+// Where a round's code stood, as the settlement kept it in the Run's error_json
+// (NodeSourceHead, written by the machine's watch). Null when the machine reported none:
 // a client that does not read these, or a round nothing ran in.
 export function sourceHeadOf(run: { error_json: string | null }): NodeSourceHead | null {
   const held = (JSON.parse(run.error_json ?? '{}') as { source_head?: NodeSourceHead }).source_head;

@@ -70,7 +70,7 @@ const INBOUND = '入站来源';
 export const LOOPBACK = '127.0.0.1';
 export const WILDCARD = '0.0.0.0';
 
-// Which login a tier looks for first, one setting per tier (docs/design/roles-and-tiers.md §11).
+// Which login a tier looks for first, one setting per tier (docs/design/roles-and-tiers.md).
 // Generated from the tiers, so a tier added there gets its order without another edit here.
 export type DispatchOrderKey = `dispatch.order.${TierId}`;
 export const dispatchOrderKey = (tier: TierId): DispatchOrderKey => `dispatch.order.${tier}`;
@@ -194,12 +194,12 @@ export const SETTINGS = {
   'node.resultLimitMb': { group: MACHINES, title: '每轮原生结果上限（MiB）', type: 'integer', help: '每轮冻结的解析状态与结果体积上限。超出后将标记为待核实，请查看执行日志后改用文件交付或调大上限，不自动重做。', default: 16, min: 1, max: 1024 },
   'node.executorRefreshMs': {
     group: MACHINES, title: '节点执行器检测间隔', type: 'duration', unit: 'minutes',
-    help: '机器上的客户端隔这么久重新看一次本机装了哪些执行器、什么版本、登录了没有、能不能只读，看完随下一次询问报给服务。机器页上的“测试连接”随时能让它马上看一次。调小更早发现机器上的变化，调大更少打扰机器。客户端在下一次询问时拿到新值。',
+    help: '机器上的客户端隔这么久重新看一次本机装了哪些执行器、什么版本、登录了没有，看完随下一次询问报给服务。机器页上的“测试连接”随时能让它马上看一次。调小更早发现机器上的变化，调大更少打扰机器。客户端在下一次询问时拿到新值。',
     default: 10 * MINUTE_MS, min: MINUTE_MS, max: DAY_MS,
   },
   'node.modelListTimeoutMs': {
     group: MACHINES, title: '节点模型列表探测超时', type: 'duration', unit: 'seconds',
-    help: '机器上的客户端问执行器“你能用哪些模型”时，这一条命令最多等多久。刚登录完的执行器要上网重新拉厂商的模型列表，比别的探针慢，所以单独给它更长的时限；其余探针（版本、登录、只读）仍是 6 秒。超时时机器页会写明是这一问超时，模型可以手填。客户端在下一次询问时拿到新值。',
+    help: '机器上的客户端问执行器“你能用哪些模型”时，这一条命令最多等多久。刚登录完的执行器要上网重新拉厂商的模型列表，比别的探针慢，所以单独给它更长的时限；其余探针（版本、登录）仍是 6 秒。超时时机器页会写明是这一问超时，模型可以手填。客户端在下一次询问时拿到新值。',
     default: 30 * SECOND_MS, min: 5 * SECOND_MS, max: 5 * MINUTE_MS,
   },
   'node.quotaReadTimeoutMs': {

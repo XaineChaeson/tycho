@@ -35,7 +35,7 @@ test('a repository-backed read-only report uses the public review registration a
   f.ledger.queueTask(task.id,USER);
   const run=f.ledger.createRun(task.id,{...f.login,snapshot:{...f.login.snapshot,tier:'standard',access:{permission:'read',layer:'tools',args:[]},source:snapshotSourceOf(source)}},USER);
   f.ledger.markRunRunning(run.id);
-  f.ledger.settleRun(run.id,0,receipt,{finalReply:'正式的分析交付物',codeCheck:{result:'same'}});
+  f.ledger.settleRun(run.id,0,receipt,{finalReply:'正式的分析交付物'});
   const accept=createAcceptor({ledger:f.ledger,dataDir:f.dir,runner:{fetchArtifacts:async()=>({files:[],problem:null})}});
   const registered=await accept.register(task.id);
   assert.equal(registered.reviewed,null);
@@ -61,7 +61,7 @@ test('public review registration is best-effort for unavailable and truncated fi
   for(const text of [undefined,'汉'.repeat(50_000)]) {
     const f=fixture(t);const task=f.newTask({});f.ledger.queueTask(task.id,USER);
     const run=f.ledger.createRun(task.id,{...f.login,snapshot:{...f.login.snapshot,tier:'standard',access:{permission:'read',layer:'tools',args:[]}}},USER);f.ledger.markRunRunning(run.id);
-    f.ledger.settleRun(run.id,0,receipt,{...(text===undefined?{}:{finalReply:text}),codeCheck:{result:'same'}});
+    f.ledger.settleRun(run.id,0,receipt,{...(text===undefined?{}:{finalReply:text})});
     const accept=createAcceptor({ledger:f.ledger,dataDir:f.dir,runner:{fetchArtifacts:async()=>({files:[],problem:null})}});
     const registered=await accept.register(task.id);
     assert.equal(registered.runId,run.id);
@@ -97,7 +97,7 @@ test('review registration proceeds best-effort for absent, unsupported and read-
     const task = f.newTask({}); f.ledger.queueTask(task.id, USER);
     const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { ...f.login.snapshot, tier: 'standard', access: { permission: 'read', layer: 'tools', args: [] } } }, USER);
     f.ledger.markRunRunning(run.id);
-    f.ledger.settleRun(run.id, 0, receipt, { finalReply: '正文内容', codeCheck: { result: 'same' } });
+    f.ledger.settleRun(run.id, 0, receipt, { finalReply: '正文内容' });
     f.force('UPDATE run SET receipt_json=? WHERE id=?', JSON.stringify({ ...DONE, artifacts: refs.map(ref => ({ kind: 'report', ref })) }), run.id);
     let fetches = 0;
     const accept = createAcceptor({ ledger: f.ledger, dataDir: f.dir, runner: { fetchArtifacts: async () => { fetches++; return { files: [], problem: null }; } } });
@@ -174,7 +174,7 @@ for(const captured of [true,false]) test('Owner reads an adopted failed report t
  const run=f.ledger.createRun(task.id,{...f.login,snapshot:{...f.login.snapshot,tier:'standard',access:{permission:'read',layer:'tools',args:[]}}},USER);f.ledger.markRunRunning(run.id);
  const spec=JSON.parse(run.snapshot_json).output_capture,body='实际失败原因与核验结果，仍是主人要读的报告';
  const answer={status:'failed',summary:'核验失败，原因见报告',artifacts:[{kind:'report',ref:FINAL_MESSAGE_REF}]};
- f.ledger.settleRun(run.id,0,answer,{finalReply:body,codeCheck:{result:'same'},...(captured?{captureResult:{source:spec.source,complete:true,ref:{version:1 as const,source:spec.source,state:'ready' as const,size:123,sha256:'b'.repeat(64)}}}:{})});
+ f.ledger.settleRun(run.id,0,answer,{finalReply:body,...(captured?{captureResult:{source:spec.source,complete:true,ref:{version:1 as const,source:spec.source,state:'ready' as const,size:123,sha256:'b'.repeat(64)}}}:{})});
  const before=f.ledger.getTask(task.id),app=await consoleApp(t,{f});
  const detail=await app.get('/api/tasks/'+task.id);assert.equal(detail.status,200);const metadata=await detail.text();
  const response=await app.get('/api/runs/'+run.id+'/report?ref='+encodeURIComponent(FINAL_MESSAGE_REF));const raw=await response.text();

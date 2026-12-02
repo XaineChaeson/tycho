@@ -361,7 +361,7 @@ export const LOGIN = {
   expectedRevision: 1,
 };
 // A round that did its work hands over what every preset role but review asks for: a commit
-// and a report (docs/design/roles-and-tiers.md §3.2). A receipt without them is a short delivery.
+// and a report (docs/design/roles-and-tiers.md). A receipt without them is a short delivery.
 export const DONE = { status: 'done', summary: '完成', artifacts: [{ kind: 'commit', ref: 'c0ffee' }, { kind: 'report', ref: 'report.md' }] };
 
 // A machine as a test has one: joined, under a client identity of its own name unless given.
@@ -469,7 +469,7 @@ export async function freePort(): Promise<number> {
 
 // For a test whose read-only rounds are about something else: every machine of the store is
 // one that came back by itself, and each says every executor's read-only way starts there
-// (docs/design/roles-and-tiers.md §5). Handed to the dispatcher as `machines` and `reported`.
+// (docs/design/roles-and-tiers.md). Handed to the dispatcher as `machines` and `reported`.
 export function readOnlyEverywhere(store: MachineStore): { machines: MachineStore; reported: (machineId: string, executor: string) => NodeExecutorStatus } {
   const node = (machine: Machine): Machine => ({ ...machine, nodeId: machine.nodeId ?? 'f0f0f0f0f0f0f0f0' });
   return {

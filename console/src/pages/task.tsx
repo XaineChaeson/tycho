@@ -1325,7 +1325,7 @@ function reviewedText(reviewed: ReviewedCommit): string {
 }
 
 // What a review is bound to and what it concluded; for a reviewed Task, its reviews and the
-// times a rejection moved it up a tier (docs/design/roles-and-tiers.md §4, §6).
+// times a rejection moved it up a tier (docs/design/roles-and-tiers.md).
 function ReviewFacts({ review }: { review: TaskReview }) {
   const { t } = useI18n();
   const { of, verdict, reviews, escalations } = review;
@@ -1574,7 +1574,7 @@ function TaskDetails({ data, run, wide, embedded = false, selected, snapshot, so
           {shown.role ? <p className="wrap-anywhere">{shown.role}</p> : null}
           <p className={LABEL}>{t('tsk.details.loginAndTier')}</p>
           {/* The tier is named the way every page names it; a Run's own snapshot decides which
-              one that round ran on (docs/design/roles-and-tiers.md §2). */}
+              one that round ran on (docs/design/roles-and-tiers.md). */}
           <p className="wrap-anywhere">{loginLine([
             (run?.login_name ?? task.login_name) ? loginName((run?.login_name ?? task.login_name)!) : ANY_LOGIN_TEXT,
             run?.machine_id ?? run?.host ?? task.machine_id,
@@ -1585,7 +1585,7 @@ function TaskDetails({ data, run, wide, embedded = false, selected, snapshot, so
               : null,
           ])}</p>
           {shown.reason ? <Note className="mt-1 text-xs">{t('tsk.details.reasonLine', { reason: shown.reason })}</Note> : null}
-          {/* The Router's preference for this Task, if it wrote one (roles-and-tiers.md §11):
+          {/* The Router's preference for this Task, if it wrote one (roles-and-tiers.md):
               names, in its order, and why. A fallback to the tier's order, never a pin. */}
           {task.prefer ? (
             <>

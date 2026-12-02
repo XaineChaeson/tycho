@@ -572,7 +572,7 @@ test('the tier row offers the tiers of the account it is about, and keeps the va
 });
 
 // The operate tier is offered, not refused: the Router may be put on it anyway, and the page
-// says why it is not recommended (roles-and-tiers.md §10.3).
+// says why it is not recommended (roles-and-tiers.md).
 test('picking the operate tier for the Router says it is not recommended, without refusing it', async () => {
   const p = await settingsPage(undefined, () => ({ ...SETTINGS_PAGE, settings: listing({ 'router.tier': { value: 'light' } }) }), AT_ROUTER);
   expect(p.row('负责人档位')).toHaveTextContent('负责人主要承担拆解与决策工作，不建议使用轻量档。');

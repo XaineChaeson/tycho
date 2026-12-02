@@ -1,4 +1,4 @@
-// Guards review on the console's side (docs/design/roles-and-tiers.md §4, §6). Against: the
+// Guards review on the console's side (docs/design/roles-and-tiers.md). Against: the
 // page's "验收通过" going past the review gate; the owner's "不经审阅验收" not reaching the
 // ledger as such, or leaving no line on the timeline; the task page not saying why a Task
 // cannot be accepted yet, what a review is bound to and what it concluded, or when a

@@ -232,7 +232,7 @@ export interface Run {
   state: string;
   exit_kind: string | null;
   executor: string | null;
-  // Which group of logins placed this round (roles-and-tiers.md §11): prefer, spread, order,
+  // Which group of logins placed this round (roles-and-tiers.md): prefer, spread, order,
   // pinned, same_executor. Null for a Run from before the ledger recorded it.
   placed_by?: string | null;
   receipt: Receipt | null;
@@ -280,8 +280,6 @@ export interface TaskRunSpan {
 }
 
 export interface TaskAssignment {
-  role_id?: string | null;
-  role_name?: string | null;
   tier: string | null;
   tier_source?: string | null;
   login_name: string | null;
@@ -335,7 +333,7 @@ export interface Task extends TaskSourceView {
   review_focus?: string | null;
   owner_accept_required?: 0 | 1;
   // The logins the Router asked to try first, with why, in the Router's order
-  // (roles-and-tiers.md §11). A preference: the tier's global order is the fallback.
+  // (roles-and-tiers.md). A preference: the tier's global order is the fallback.
   prefer?: { login_ids: string[]; reason: string } | null;
   wake_at?: string | null;
   created_at?: string;
@@ -549,7 +547,7 @@ export interface TaskPage {
   inputs: TaskInput[];
   approvals: Omit<Approval, 'task_title'>[];
   releases: TaskReleases;
-  // Review (docs/design/roles-and-tiers.md §4, §6). Absent from an older service.
+  // Review (docs/design/roles-and-tiers.md). Absent from an older service.
   review?: TaskReview;
   // Whether this Task's delivered PR/branch can be merged into main. Absent from an older service.
   landable?: LandableInfo | null;
@@ -604,7 +602,7 @@ export interface RunSnapshot {
   tier?: string;
   // The tier whose content this round ran on, when it is not the Task's own: an operate
   // round on a login with no operate content runs on its execute content
-  // (roles-and-tiers.md §10.3). Absent otherwise, and on every round from before.
+  // (roles-and-tiers.md). Absent otherwise, and on every round from before.
   tier_from?: string;
   // The role as it was when this round went out, and where its tier came from. Absent on a
   // round from before roles.
@@ -901,7 +899,7 @@ export interface EntryReport {
 // the machine says it is signed in to, or one set up here. It runs on that machine alone,
 // with the tiers and limits set here. `configured` false is one the machine reports and
 // nobody has given tiers yet: it takes no work until it has them. A login with no operate
-// content takes operate work on its execute content (roles-and-tiers.md §10.3).
+// content takes operate work on its execute content (roles-and-tiers.md).
 export interface MachineLogin {
   display_name?: string | null;
   account_label?: string | null;
@@ -1185,7 +1183,7 @@ export interface AccountsAndMachines {
   fleet_counts?: FleetMachineCounts;
   pools?: NodePool[];
   invites: Invite[];
-  // Each tier's dispatch order as it stands now (roles-and-tiers.md §11): logins the owner
+  // Each tier's dispatch order as it stands now (roles-and-tiers.md): logins the owner
   // listed first, then the rest. Absent from an answer from a service before this step.
   dispatch_order?: Record<string, string[]>;
   dispatch_slots?: DispatchSlotsConfig | null;

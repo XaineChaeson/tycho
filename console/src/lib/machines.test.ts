@@ -13,7 +13,7 @@
 // lapsed, a round judged gone read as evidence still to come, a quota that is over still
 // offered for revoking (or one still open not offered), and a spawned machine's delete named
 // as if it were a manual one's — revoking one still registered is not deleting its record.
-// And the read-only probe (roles-and-tiers.md §5): a way that did not start read as
+// And the read-only probe (roles-and-tiers.md): a way that did not start read as
 // available, its own words lost, the layer it reaches left out, or a version too old to take
 // any work read as usable.
 import assert from 'node:assert/strict';

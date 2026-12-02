@@ -42,8 +42,7 @@ export interface Turn {
   // directory besides its working one is given this.
   materialsDir?: string;
   // Where this round delivers what it made (its own `artifacts/`, beside the material), as the
-  // machine substitutes ARTIFACTS_PLACEHOLDER for it. Always available on both writable and
-  // read-only rounds so review/report artifacts can be delivered cleanly.
+  // machine substitutes ARTIFACTS_PLACEHOLDER for it. Available for ordinary tasks and independent reviews.
   artifactsDir?: string;
   // The tier as the ledger held it: content is the executor's own configuration text,
   // `ref` a place on the machine that has it.
@@ -60,8 +59,6 @@ export interface Turn {
   // What the account named, out of the adapter's permissionModes. Absent means the mode
   // the adapter runs a Worker under.
   permissionMode?: string;
-  // A round of a read-only role: the adapter starts it its declared read-only way, whatever
-  // `permissionMode` says — an account's mode may make it tighter, never looser.
   // A round that needs a view of its own (a review, a knowledge gate or curation): started with
   // the executor's memory across tasks off, its adapter's declared way (§1.3). Any other round
   // reads and writes it as the machine has it.
@@ -84,13 +81,6 @@ export type InstallPlace =
   // Windows: a path under the folder an installer's uninstall entry (HKCU and HKLM, found by
   // its display name) records as `InstallLocation`.
   | { kind: 'uninstall'; displayName: string; path: readonly string[] };
-
-// How this executor runs a round read-only (docs/design/roles-and-tiers.md §5), measured in
-// docs/spike/readonly.md. `args` are what its command carries for it; `layer` is how far they
-// reach. Whether the way works is a fact of each machine, which its client finds out with
-// `probe`: a command that writes nothing and spends no quota, run in that machine's login
-// shell. Exit code 0 and nothing said by `check` is "available"; anything else — a failure, a
-// timeout, a check that finds the switch missing — is not, with the words it gave.
 
 // Where this executor reads instructions for every session it starts, as its own rules say
 // (docs/design/knowledge-and-skills.md §4.3; measured in docs/spike/global-entry.md). A
@@ -362,8 +352,6 @@ export interface Adapter {
   // What this executor's own command takes for the permission mode, as the values an
   // account may name. Absent when it takes none, and then an account must not name one.
   permissionModes?: readonly string[];
-  // How a round of this executor is made read-only. Absent when it has no way that holds,
-  // and then no read-only role is ever dispatched to it.
   // Absent when any version of its command will do.
   minVersion?: MinVersion;
   // Where it reads instructions for every session, and how a round is kept off them. Absent:

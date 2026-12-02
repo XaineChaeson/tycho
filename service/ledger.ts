@@ -291,7 +291,7 @@ export interface TaskRow {
   pool_id?: string | null;
   target_labels_json?: string | null;
   prefer_machine_id?: string | null;
-  // The logins the Router asked to try first, in its order, with why (roles-and-tiers.md §11):
+  // The logins the Router asked to try first, in its order, with why (roles-and-tiers.md):
   // a TaskPrefer as JSON; null when it asked for none. A preference, never a pin.
   prefer_json: string | null;
   priority: number;
@@ -953,11 +953,8 @@ export interface SettleOptions {
   // The machine's evidence that no Worker of this round ever ran, with why: the round did
   // not start, though its gate was taken. Nothing it was bound to was delivered.
   workerNotStarted?: string;
-  // A read-only round's code check, as its machine reported it with the exit code
-  // (roles-and-tiers.md §5). Absent: the machine gave none.
-  codeCheck?: CodeCheck;
   // Where the round's code stood when it was over, as its machine read it (docs/design/
-  // code-sources.md §8 第 4、6 条). Kept beside the code check in the Run's error_json: a
+  // code-sources.md §8 第 4、6 条). Kept in the Run's error_json: a
   // review is bound to it, and the first round's `start` is the Task's start.
   sourceHead?: NodeSourceHead;
   // What the executor reported the round used, one entry per model. Recorded with the
@@ -1061,15 +1058,7 @@ type Settlement =
   // Lost: the Task goes on by itself, unless settleRun finds a reason it cannot.
   | { exitKind: 'lost'; state: 'continue' }
   // The quota ran out: the Task goes back to the queue, and no count is kept of that.
-  | { exitKind: 'quota' | 'auth'; state: 'requeue' }
-  // A read-only round's result not taken, the first in a row: sent again, fresh (§5).
-  | { exitKind: 'failed'; state: 'retry'; reason: string };
-
-// Whether a round's code_check metadata reported a non-adopted code change (advisory).
-export const refusedByCheck = (run: Pick<RunRow, 'error_json'>): boolean => {
-  const check = (JSON.parse(run.error_json ?? '{}') as { code_check?: CodeCheck }).code_check;
-  return check !== undefined && !codeCheckAdopted(check);
-};
+  | { exitKind: 'quota' | 'auth'; state: 'requeue' };
 
 const RUNNER: Ctx = { actor: 'runner' };
 const SERVICE: Ctx = { actor: 'service' };
@@ -1703,7 +1692,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     return { tier: override.tier, reason };
   }
 
-  // A preference as it is stored (roles-and-tiers.md §11.3): one or more existing logins, with
+  // A preference as it is stored (roles-and-tiers.md): one or more existing logins, with
   // optional reason.
   function preferOf(prefer: { loginIds: readonly string[]; reason?: string | null } | null | undefined): TaskPrefer | null {
     if (prefer === undefined || prefer === null) return null;
@@ -1743,7 +1732,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     return id;
   }
 
-  // ---- Review (docs/design/roles-and-tiers.md §4, §6) ----
+  // ---- Review (docs/design/roles-and-tiers.md) ----
 
   const RESUMABLE_THREAD_EXITS = new Set(['completed', 'interrupted', 'auth', 'quota', 'failed']);
 
@@ -1875,7 +1864,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
   // The executors that have already reviewed this very product: the executors of the Runs of
   // other review Tasks bound to the same reviewed Task and the same round. A review's picks
-  // put those executors behind the ones that have not seen it (roles-and-tiers.md §11.3), so
+  // put those executors behind the ones that have not seen it (roles-and-tiers.md), so
   // that a second review of one product lands somewhere new.
   function spreadExecutorsOf(task: Pick<TaskRow, 'id' | 'review_of_json'>): string[] {
     const binding = parseReviewOf(task.review_of_json);
@@ -2563,7 +2552,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     ...everyNonPoolLogin(),
     ...poolLocalLogins().map(({ id }) => id),
   ];
-  // The order one tier tries its logins in (roles-and-tiers.md §11.3): the logins the owner
+  // The order one tier tries its logins in (roles-and-tiers.md): the logins the owner
   // listed for that tier, in that order, then every other login in the order it was added.
   // A login deleted since is dropped. This is the only place the order is worked out; the
   // pools below still say which logins a Task may use, never which comes first.
@@ -3521,15 +3510,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       early_failover?: boolean;
       lost?: SettleOptions['lost'];
       quota?: unknown;
-      // A read-only round whose result was not taken for its code check, and why.
-      refused?: string;
     },
   ): string {
     const task = loadTask(run.task_id);
     const summary = result.late_reason
       ? `任务“${task.title}”的 Run 迟到结算，结果没有推进任务`
-      : result.refused !== undefined && task.state === 'queued'
-        ? `任务“${task.title}”只读的这一轮没有采用（${result.refused}），已自动重派一次，开新会话，不需要处理`
       : result.exit_kind === 'auth' && task.state === 'queued'
         ? `任务“${task.title}”的一轮执行因为${loginName(run.login_id, run.login_name)} 的登录失效而结束，已自动重新排队，${ACCOUNT_LOGIN_FIX}、或换到别的登录后接续`
       : result.exit_kind === 'quota' && task.state === 'queued'
@@ -3540,13 +3525,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         ? `任务“${task.title}”的一轮执行丢失（${LOST_TEXT[result.lost?.basis ?? 'seen']}），已自动重新排队接续，不需要处理`
         : `任务“${task.title}”的 Run 已结算，任务转为 ${taskStateLabels[task.state]}`;
     const note = result.residue ? '。Worker 结束后仍有后台进程，已清理' : '';
-    // The Task is back in the queue and the next round takes it by itself: the quota comes
-    // back, a lost round is continued, a read-only round whose code was not adopted is sent
-    // again once. None of these is the Router's to act on, so the row is only a record.
-    // A refused login is not one of them: it waits for the owner.
+    // Automatic requeues need only a timeline record.
     const quiet = (result.accepted_work === true && !result.work_became_ready)
       || (task.state === 'queued' && (result.exit_kind === 'quota' || result.exit_kind === 'lost'
-        || result.refused !== undefined || result.early_failover === true));
+        || result.early_failover === true));
     const compressedReceipt = compressReceiptForWakeup(result.receipt, run.id, tuned('context.receiptSummaryMaxChars'));
     return tellRouter(externalId, RUNNER.actor, `${summary}${note}`, {
       task_id: task.id,
@@ -4104,6 +4086,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           || settlement(run.exit_code, receipt, false, {workerNotStarted: errors.worker_not_started}).exitKind !== run.exit_kind) return { kind: 'unknown' };
         return { kind: 'not_used', reason: errors.worker_not_started };
       }
+      // Pre-v60 settlements may contain a code check on the original run.
       const check = errors.code_check;
       if (check !== undefined && (!check || typeof check !== 'object' || Array.isArray(check) || !codeCheckAdopted(check as CodeCheck))) return { kind: 'unknown' };
       if (outcome.exitKind !== run.exit_kind) return { kind: 'unknown' };
@@ -4700,7 +4683,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     spreadExecutorsOf,
 
     // Which group of logins placed a Run, from the one audit row that says so
-    // (roles-and-tiers.md §11.3): the task page reads it for each round.
+    // (roles-and-tiers.md): the task page reads it for each round.
     placementOf(runId: string): PlacedBy | undefined {
       const row = db.get<{ detail_json: string | null }>(
         `SELECT detail_json FROM change WHERE run_id = ? AND action = 'run.create' ORDER BY seq DESC LIMIT 1`, runId,
@@ -6708,7 +6691,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     createRun(
       taskId: string,
       // Set by the dispatcher on a review no login of another executor could take: the round runs
-      // on an executor that wrote the product, and says so (roles-and-tiers.md §4 ②). `placedBy`
+      // on an executor that wrote the product, and says so (roles-and-tiers.md). `placedBy`
       // is which group of logins picked it (§11): prefer, spread, order, pinned, or same_executor.
       fields: { login: Login; machine: Machine; snapshot: Record<string, unknown>; expectedRevision: number; dispatchVersion?: string; dispatchNow?: number; loginVersion?: string; failoverOf?: string; sameExecutor?: SameExecutor; placedBy?: PlacedBy },
       ctx: Ctx,
@@ -7074,9 +7057,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
         const readyBefore = workReady(task);
         let outcome = settlement(exitCode, effectiveReceipt, stopIntent, opts);
-        // Keep read-only code_check purely as advisory metadata on the run record; never discard
-        // receipts or retry/hold runs based on it.
-        const codeCheck = opts.codeCheck;
         const delivery: Delivery | null = effectiveReceipt === null ? null : deliveryOf(effectiveReceipt);
         if (outcome.state === 'ready' && task.review_of_json !== null) {
           const verdict = verdictOf(effectiveReceipt);
@@ -7126,7 +7106,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           && !opts.finalReply?.trim() && effectiveReceipt === null
           && !opts.sessionRef && (!run.session_ref || run.session_ref === usedSessionRef)
           && (opts.usage?.length ?? 0) === 0 && (opts.toolCalls ?? 0) === 0
-          && codeCheck?.result !== 'changed' && !(codeCheck?.result === 'no-code' && codeCheck.folder_change?.changed)
           && !(opts.sourceHead?.start && opts.sourceHead.head !== opts.sourceHead.start)
           && registeredFiles(run) === null && runReport(run.id) === undefined
           && (!capture || evidence !== undefined || !opts.captureResult);
@@ -7162,18 +7141,17 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ? opts.lost.detail.trim().slice(0, 200)
           : undefined;
         const lostReasonText = lostDetail ? `${LOST_TEXT[basis]}（${lostDetail}）` : LOST_TEXT[basis];
-        const reason = outcome.state === 'held' || outcome.state === 'retry'
+        const reason = outcome.state === 'held'
           ? (earlyFamily && !budgetSpent && !earlyFailover ? `${outcome.reason}。${EARLY_FAILOVER_NO_BACKUP}` : outcome.reason)
           : outcome.state === 'continue' ? lostReasonText : outcome.state === 'requeue' ? (outcome.exitKind === 'auth' ? authReason(run.login_id) : QUOTA_REASON) : undefined;
         const never = opts.workerNotStarted === undefined ? {}
           : workerNotStarted ? { worker_not_started: opts.workerNotStarted }
             : { worker_start_conflict: true };
-        const checked = codeCheck === undefined ? {} : { code_check: codeCheck };
         const stood = opts.sourceHead === undefined ? {} : { source_head: opts.sourceHead };
         const fallbackMark = { ...(clearRef ? { resume_failed: true } : {}), ...(earlyFailover ? { early_failover: earlyFailover } : {}) };
         const settlementDigest = outcome.exitKind === 'completed' && late === undefined ? successfulInput : null;
-        const errorJson = opts.residue || opts.lost || opts.quota || reason !== undefined || opts.workerNotStarted !== undefined || codeCheck !== undefined || opts.sourceHead !== undefined || resumeAutoFallback || earlyFailover
-          ? JSON.stringify({ ...(run.error_json ? JSON.parse(run.error_json) : {}), ...residue, ...lost, ...quota, ...never, ...checked, ...stood, ...fallbackMark, ...(reason ? { reason } : {}) })
+        const errorJson = opts.residue || opts.lost || opts.quota || reason !== undefined || opts.workerNotStarted !== undefined || opts.sourceHead !== undefined || resumeAutoFallback || earlyFailover
+          ? JSON.stringify({ ...(run.error_json ? JSON.parse(run.error_json) : {}), ...residue, ...lost, ...quota, ...never, ...stood, ...fallbackMark, ...(reason ? { reason } : {}) })
           : run.error_json;
         // The machine's word that nothing ran outweighs a start that was seen: the gate was
         // taken, and that is all. Its inputs were never delivered, and the next round takes them.
@@ -7227,7 +7205,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           }
           knowledge.proposeFromReceipt(run, executorOf(run.snapshot_json), effectiveReceipt?.learned);
         }
-        const result = { exit_code: exitCode, exit_kind: outcome.exitKind, receipt: effectiveReceipt, ...residue, ...lost, ...quota, ...(outcome.state === 'retry' ? { refused: outcome.reason } : {}) };
+        const result = { exit_code: exitCode, exit_kind: outcome.exitKind, receipt: effectiveReceipt, ...residue, ...lost, ...quota };
         if (late) {
           dispose(false,'stale_'+late);
           db.noteAction('dispatch.capacity_released');
@@ -7337,21 +7315,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             moveTask(task.id, next.state, next.state === 'held' ? { reason: next.reason } : {});
             break;
           }
-          case 'retry':
-            // A ledger restored from a copy waits for the owner, as every way on by itself does.
-            if (readSetting<RestoreMark | null>('restore', null)) {
-              moveTask(task.id, 'held', { reason: RESTORE_HOLD_REASON });
-              break;
-            }
-            writeChange(db, 'task.continue', RUNNER, refs, { reason: outcome.reason, run_id: run.id });
-            moveTask(task.id, 'queued');
-            break;
         }
         // A merge round's settlement is where the Task it lands learns the pull request went in
         // (project-sessions, "负责人可以自己做的事"): the commit the receipt names is the commit on
         // the main line, and the one landing_json holds was the reviewed one. Only a round that
         // settled ready lands it: a short delivery, a pull request no one can tell, a delivery
-        // that names no one commit, or read-only code that was not adopted leaves the parent
+        // that names no one commit leaves the parent
         // untouched, and the round that goes on after the stop settles it then. A receipt that
         // does not say the merge happened leaves the parent untouched and settles this Task as it
         // is. The commit is the one this settlement read (deliveryOf), never a second reading.
@@ -9291,7 +9260,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // §1): "only these" (`selected`, the default, so choosing a list is choosing them, an empty
     // list included) or every login there is (`all`), when the list stays as written and takes no
     // part in dispatch, so switching back finds it. The list carries no order: which login comes
-    // first is the tier's own (roles-and-tiers.md §11). `logins` undefined keeps the list. Checked
+    // first is the tier's own (roles-and-tiers.md). `logins` undefined keeps the list. Checked
     // here, in the transaction that writes it: a login removed a moment ago is not one a project
     // can be pointed at.
     setProjectLogins(projectId: string, logins: string[] | undefined, ctx: Ctx, mode: LoginMode = 'selected'): void {

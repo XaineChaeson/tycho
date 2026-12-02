@@ -2,7 +2,7 @@
 // machine's own login on its machine (docs/design/accounts-machines-decoupled.md — the two
 // carry the same tiers and limits, so they are one component and one set of words).
 // The values the form shows are read out of the text every time a row is drawn, so the text
-// stays the one thing that is true (docs/design/roles-and-tiers.md §8).
+// stays the one thing that is true (docs/design/roles-and-tiers.md).
 import { useId, useState, type ReactNode } from 'react';
 import { credentialText, modelText, tierText } from '@shared/labels.ts';
 import { TIERS, isTierId, tierDecl, tierLabel, type TierDecl, type TierId } from '@shared/tiers.ts';

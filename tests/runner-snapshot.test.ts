@@ -3,7 +3,7 @@
 // inputs not reaching the Worker's files, changed account configuration inventing a
 // history's executor, a round that carries a code source not saying where it comes from, and a
 // receipt format that leaves out the field a round reports destroyed machines in, and a receipt
-// example that is not JSON. And the operate tier's substitute (roles-and-tiers.md §10.3): an
+// example that is not JSON. And the operate tier's substitute (roles-and-tiers.md): an
 // operate round sent the execute content while saying so in its snapshot, a login with its own
 // operate content sent that instead, and a decide round on a login without decide content refused.
 import assert from 'node:assert/strict';
@@ -66,7 +66,7 @@ test('the brief carries the fixed structure and the revision', (t) => {
 });
 
 // The operate tier runs on the login's own execute content when it holds no operate content,
-// and the snapshot says which tier that content is (roles-and-tiers.md §10.3). A login with
+// and the snapshot says which tier that content is (roles-and-tiers.md). A login with
 // its own operate content is sent that; the decide tier never substitutes.
 test('a light round can use standard content and records its origin', (t) => {
   const f = fixture(t);

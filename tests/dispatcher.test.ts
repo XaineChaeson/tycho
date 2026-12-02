@@ -270,7 +270,7 @@ test('a Run is launched from what the ledger says about the Task and its account
 });
 
 // A login with no operate content is still a candidate for an operate Task: its execute
-// content stands in, and the Run says so (roles-and-tiers.md §10.3). Never the other way:
+// content stands in, and the Run says so (roles-and-tiers.md). Never the other way:
 // an execute Task on a login with only operate content waits.
 test('a light task records the standard content supplied by a login', async (t) => {
   const { dispatcher, launched, queued, snapshotOf } = setup(t);

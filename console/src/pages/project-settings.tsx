@@ -201,7 +201,7 @@ function Setting({ label, title, hint, danger = false, children }: {
 }
 
 // The list only says which logins a project may use; which one comes first is the tier's
-// own order, set on the accounts page (roles-and-tiers.md §11). Ticking is the whole edit.
+// own order, set on the accounts page (roles-and-tiers.md). Ticking is the whole edit.
 // A login the project names stays on the list while the page cannot read all of them, and one
 // deleted since is still shown as such: hiding either would let a save of another field drop
 // a choice the owner never saw.

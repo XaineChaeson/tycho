@@ -98,8 +98,8 @@ for (const stage of ['beforeMigrationCommit', 'afterMigrationCommit'] as const) 
 test('v59 consolidates per-task review intent and binary dispatch settings in the original ledger', t => {
   const { path } = oldLedger(t, 59);
   const content = (text: string) => ({ kind: 'content', text });
-  const old = { operate: content('small'), execute: content('implementation'), decide: content('reasoning') };
-  const explicit = { standard: content('') };
+  const old = { operate: content('small'), execute: content('implementation'), decide: content('reasoning'), standard: content('retired') };
+  const explicit = { standard: content(''), light: { kind: 'invalid' } };
   const a = { p1: ['core', 'x'], p2: [], off: ['disabled'] };
   const b = { p1: ['core'], p2: ['x'], off: ['disconnected'] };
   const merged = { p1: ['core'], p2: ['x'], off: ['disabled', 'disconnected'] };
@@ -150,6 +150,15 @@ test('v59 consolidates per-task review intent and binary dispatch settings in th
     assert.deepEqual(JSON.parse(String(db.get<Record<string, unknown>>('SELECT tiers_json AS j FROM account')!.j)),{light:old.operate,standard:explicit.standard});
     assert.deepEqual(JSON.parse(String(db.get<Record<string, unknown>>('SELECT tiers_json AS j FROM machine_login')!.j)),{light:old.operate,standard:old.execute});
     assert.deepEqual(JSON.parse(String(db.get<Record<string, unknown>>('SELECT tier_defaults_json AS j FROM node_pool')!.j)),{claude:{light:old.operate,standard:explicit.standard}});
+    const discarded = db.all<{detail_json: string}>(`SELECT detail_json FROM change
+      WHERE actor = 'migration' AND action = 'migration.tier_entries_discarded' ORDER BY seq`).map(r => JSON.parse(r.detail_json));
+    assert.deepEqual(discarded, [
+      {table:'account', id:'login', column:'tiers_v2_json', keys:['light']},
+      {table:'account', id:'login', column:'tiers_json', keys:['decide','execute','standard']},
+      {table:'machine_login', id:'m/claude', column:'tiers_json', keys:['decide','standard']},
+      {table:'node_pool', id:'pool', column:'tier_defaults_v2_json', executor:'claude', keys:['light']},
+      {table:'node_pool', id:'pool', column:'tier_defaults_json', executor:'claude', keys:['decide','execute','standard']},
+    ]);
     assert.equal(db.get<Record<string, unknown>>('SELECT router_tier FROM project')!.router_tier,'light');
     assert.equal(db.get<Record<string, unknown>>('SELECT router_tier FROM project_lead')!.router_tier,'standard');
     assert.deepEqual(JSON.parse(String(db.get<Record<string, unknown>>('SELECT dispatch_order_json AS j FROM project')!.j)),configured);
@@ -197,5 +206,27 @@ test('pending v59 reviews exclude all report authors and stale same-author passe
     assert.equal(review('history').review_of_json, binding('done'));
     assert.equal(review('history').verdict_json, verdict('accepted'));
     assert.equal(db.get<{snapshot_json:string}>("SELECT snapshot_json FROM run WHERE id='source'")!.snapshot_json,snapshot);
+  } finally { db.close(); }
+});
+
+test('v59 corruption holds unbound work, clears unreadable verdicts and disables invalid triggers', t => {
+  const { path } = oldLedger(t, 59);
+  {
+    using db = new DatabaseSync(path);
+    db.exec(`UPDATE task SET review_of_json='{bad', verdict_json='{"current":true,"result":"pass"}' WHERE id='running';
+      UPDATE task SET review_of_json='{"task_id":"ready"}', verdict_json='broken' WHERE id='retired';
+      UPDATE task SET review_of_json='[]' WHERE id='done';
+      INSERT INTO trigger_rule(id,created_at,updated_at,project_id,name,enabled,source,params_json,instruction,missed,push_final,revision,created_by)
+      VALUES ('rule','then','then','p','rule',1,'event','{','run','skip',0,1,'console')`);
+  }
+  const db = new Db(path, false);
+  try {
+    assert.deepEqual(Object.values(db.get(`SELECT state,revision,review_of_json,verdict_json,owner_accept_required
+      FROM task WHERE id='running'`)!), ['held',2,null,null,1]);
+    assert.deepEqual(Object.values(db.get("SELECT state,review_of_json FROM task WHERE id='done'")!), ['done',null]);
+    assert.deepEqual(Object.values(db.get("SELECT json_extract(review_of_json,'$.task_id'),verdict_json FROM task WHERE id='retired'")!), ['ready',null]);
+    assert.deepEqual(Object.values(db.get('SELECT enabled, params_json FROM trigger_rule')!), [0,'{}']);
+    assert.deepEqual(db.all('PRAGMA foreign_key_check'), []);
+    assert.equal(db.get<{integrity_check:string}>('PRAGMA integrity_check')!.integrity_check, 'ok');
   } finally { db.close(); }
 });

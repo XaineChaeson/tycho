@@ -1,4 +1,4 @@
-// Guards the step from ledger version 35 to 36 (docs/design/roles-and-tiers.md §11) against:
+// Guards the step from ledger version 35 to 36 (docs/design/roles-and-tiers.md) against:
 // an existing Task losing the column that holds the Router's preference or being given one;
 // a crash on either side of the step's commit leaving a ledger between the two versions; and
 // a backup of the new version not verifying as a ledger.

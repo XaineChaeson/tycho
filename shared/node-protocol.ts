@@ -9,7 +9,6 @@
 // (nodes.md §7). The host never learns where that is.
 import type { ModelInfo, QuotaWindow } from './adapter-types.ts';
 import { t } from './i18n.ts';
-import type { CodeCheck } from './historical-run.ts';
 import type { ConfigKind } from './machine-inputs.ts';
 import type { ExecutorIdentity } from './logins.ts';
 
@@ -638,13 +637,6 @@ export interface NodeState {
   // Set only on a round that is over and whose Worker the watch never ran, with why: the
   // round did not start, whatever its gate says. A client from before this says nothing.
   not_started?: string;
-  // A read-only round's code check (roles-and-tiers.md §5), on a round that is over: what the
-  // watch found when it compared the round's own code with the baseline it took before the
-  // Worker started. Absent on a writable round, and on a read-only one whose watch wrote none.
-  // A folder source has no code of tycho's to compare: the machine reports `no-code` with what
-  // it read of the folder — `folder_change`, information only (docs/design/code-sources.md
-  // §8.2) — and is never held to have proved anything about the folder.
-  code_check?: NodeCodeCheck;
   // What the watch read of this round's code source once the round was over (docs/design/
   // code-sources.md §8 第 4、6 条). Absent when the round has no source, nothing ran, or a
   // client that does not read these. The host binds a review to it and takes the Task's start
@@ -673,8 +665,6 @@ export interface NodeSourceHead {
   // Why one of the facts above could not be read, in the machine's words.
   problem?: string;
 }
-
-export type NodeCodeCheck = CodeCheck;
 
 export interface NodeRunSummary {
   task_id: string;

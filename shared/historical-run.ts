@@ -18,8 +18,7 @@ export interface HistoricalRole {
 }
 
 export type TierSource = 'default' | 'override' | 'escalated' | 'reviewed';
-// `reviewed`: a review Task whose tier comes from the round it reviews (roles-and-tiers.md
-// §11.5), rather than from its own role's default.
+// Historical review tasks inherited the tier of the round they reviewed.
 const READ_ONLY_LAYER_IDS = ['tools', 'filesystem', 'contract'] as const;
 export type RecordedLayer = (typeof READ_ONLY_LAYER_IDS)[number];
 export const isRecordedLayer = (value: unknown): value is RecordedLayer => (READ_ONLY_LAYER_IDS as readonly unknown[]).includes(value);

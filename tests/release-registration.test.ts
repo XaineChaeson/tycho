@@ -1,5 +1,4 @@
-// Guards the one authority over what a round handed back (docs/design/roles-and-tiers.md
-// §9 第 3 步): the ledger's registration. Against:
+// Guards the one authority over what a round handed back: the ledger's registration. Against:
 // - a taking whose directory is written but whose registration never commits (the service
 //   dies in between, or the commit fails) becoming what acceptance, the release entry, the
 //   page or the review binding read, while the registration and the pass on it still name
@@ -102,7 +101,7 @@ async function stage(t: TestContext) {
       login: f.ledger.getAccount('t2')!, machine: f.ledger.getMachine('h1')!, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', executor: 'codex', tier: 'standard', tier_value: codexTier('/d') }, expectedRevision: 1,
     }, USER);
     f.ledger.markRunRunning(round.id);
-    f.ledger.settleRun(round.id, 0, PASS as never, { codeCheck: { result: 'same' } });
+    f.ledger.settleRun(round.id, 0, PASS as never);
     assert.equal(f.ledger.reviewGate(task.id), null);
     return registered.registration;
   };

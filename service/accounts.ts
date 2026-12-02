@@ -108,7 +108,7 @@ export function checkLoginSettings(executor: string, input: LoginSettingsInput, 
   const tiers = Object.create(null) as Record<string, Tier>;
   for (const [tier, value] of tierEntries) {
     // The names are the interface between a Task and a login: a login may have only these
-    // two, and only this many (docs/design/roles-and-tiers.md §2).
+    // two, and only this many (docs/design/roles-and-tiers.md).
     if (!isTierId(tier)) throw new InputError(tierOnlyText(tier));
     tiers[tier] = tierOf(executors, executor, tier, value);
   }

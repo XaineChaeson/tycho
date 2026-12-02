@@ -17,16 +17,27 @@ function tier(value: unknown): BinaryTier | null {
   return null;
 }
 
-function loginTiers(old: Fields, current: Fields): Fields {
-  // V59 isolated primary-column keys named light/standard: they predate the v2 contract.
-  // Only valid content was executable. The empty string is a valid model configuration.
-  const content = (value: unknown) => {
-    const item = fields(value);
-    return item.kind === 'content' && typeof item.text === 'string' ? item : undefined;
-  };
-  const standard = content(current.standard) ?? content(old.execute) ?? content(old.decide);
-  const light = content(current.light) ?? content(old.operate);
-  return { ...(light && { light }), ...(standard && { standard }) };
+type Discard = (column: 'v2' | 'legacy', keys: string[], executor?: string) => void;
+
+function loginTiers(old: Fields, current: Fields, discard: Discard, executor?: string): Fields {
+  // A v2 entry wins even when its model text is empty. Only the source actually
+  // selected is consumed; the audit identifies everything left in either column.
+  const result: Fields = {};
+  for (const [column, entries, mapping] of [
+    ['v2', current, { light: 'light', standard: 'standard' }],
+    ['legacy', old, { operate: 'light', execute: 'standard', decide: 'standard' }],
+  ] as const) {
+    const unused = new Set(Object.keys(entries));
+    for (const [key, target] of Object.entries(mapping)) {
+      const entry = fields(entries[key]);
+      if (!(target in result) && entry.kind === 'content' && typeof entry.text === 'string') {
+        result[target] = entry;
+        unused.delete(key);
+      }
+    }
+    if (unused.size) discard(column, [...unused].sort(), executor);
+  }
+  return result;
 }
 
 function mergeOrders(left: unknown, right: unknown): unknown {
@@ -55,13 +66,20 @@ function dispatch(old: Fields, current: Fields): Fields {
 }
 
 function mergeColumns(conn: DatabaseSync, table: string, primary: string, extra: string,
-  convert: (old: Fields, current: Fields) => Fields): void {
+  convert: (old: Fields, current: Fields, discard: Discard) => Fields): void {
   const rows = conn.prepare(`SELECT id, ${primary} AS old, ${extra} AS current FROM ${table}
     WHERE ${primary} IS NOT NULL OR ${extra} IS NOT NULL`).all();
   const update = conn.prepare(`UPDATE ${table} SET ${primary} = ? WHERE id = ?`);
+  const audit = conn.prepare(`INSERT INTO change (id,created_at,at,actor,action,detail_json)
+    VALUES (?, ?, ?, 'migration', 'migration.tier_entries_discarded', ?)`);
   for (const row of rows) {
     const read = (raw: unknown) => fields(raw == null ? null : JSON.parse(String(raw)));
-    update.run(JSON.stringify(convert(read(row.old), read(row.current))), row.id!);
+    const discard: Discard = (source, keys, executor) => {
+      const at = new Date().toISOString();
+      audit.run(ulid(), at, at, JSON.stringify({ table, id: row.id,
+        column: source === 'v2' ? extra : primary, executor, keys }));
+    };
+    update.run(JSON.stringify(convert(read(row.old), read(row.current), discard)), row.id!);
   }
   conn.exec(`ALTER TABLE ${table} DROP COLUMN ${extra}`);
 }
@@ -96,6 +114,17 @@ export function migrateTo60(conn: DatabaseSync): void {
   conn.exec(`ALTER TABLE task ADD COLUMN tier TEXT NOT NULL DEFAULT 'standard' CHECK (tier IN ('light', 'standard'));
     ALTER TABLE task ADD COLUMN independent_review INTEGER NOT NULL DEFAULT 0 CHECK (independent_review IN (0, 1));
     ALTER TABLE task ADD COLUMN review_focus TEXT;`);
+  // An unreadable binding cannot authorize a verdict or a new dispatch. Invalidate
+  // active runs by revision and leave terminal history in its original state.
+  conn.exec(`UPDATE task SET review_of_json = NULL, verdict_json = NULL, owner_accept_required = 1,
+      revision = revision + CASE WHEN state IN ('done','abandoned') THEN 0 ELSE 1 END,
+      reason = CASE WHEN state IN ('done','abandoned') THEN reason ELSE '升级时无法读取复核绑定，请主人核对' END,
+      state = CASE WHEN state IN ('done','abandoned') THEN state ELSE 'held' END
+    WHERE review_of_json IS NOT NULL AND CASE WHEN json_valid(review_of_json) THEN json_type(review_of_json) <> 'object' ELSE 1 END;
+    UPDATE task SET verdict_json = NULL WHERE verdict_json IS NOT NULL
+      AND CASE WHEN json_valid(verdict_json) THEN json_type(verdict_json) <> 'object' ELSE 1 END;
+    UPDATE trigger_rule SET enabled = 0, params_json = '{}' WHERE
+      CASE WHEN json_valid(params_json) THEN json_type(params_json) <> 'object' ELSE 1 END`);
   const updateTask = conn.prepare('UPDATE task SET tier = ?, independent_review = ? WHERE id = ?');
   const normalizeBinding = conn.prepare('UPDATE task SET review_of_json = ? WHERE id = ?');
   const productState = conn.prepare('SELECT state FROM task WHERE id = ?');
@@ -146,9 +175,9 @@ export function migrateTo60(conn: DatabaseSync): void {
   }
   conn.exec('DROP TABLE role');
   for (const table of ['account', 'machine_login']) mergeColumns(conn, table, 'tiers_json', 'tiers_v2_json', loginTiers);
-  mergeColumns(conn, 'node_pool', 'tier_defaults_json', 'tier_defaults_v2_json', (old, current) =>
+  mergeColumns(conn, 'node_pool', 'tier_defaults_json', 'tier_defaults_v2_json', (old, current, discard) =>
     Object.fromEntries([...new Set([...Object.keys(old), ...Object.keys(current)])].map(executor =>
-      [executor, loginTiers(fields(old[executor]), fields(current[executor]))])));
+      [executor, loginTiers(fields(old[executor]), fields(current[executor]), discard, executor)])));
   mergeColumns(conn, 'project', 'dispatch_order_json', 'dispatch_order_v2_json', dispatch);
   for (const table of ['project', 'project_lead']) {
     conn.exec(`UPDATE ${table} SET router_tier_v2 = COALESCE(router_tier_v2,
@@ -178,7 +207,7 @@ export function migrateTo60(conn: DatabaseSync): void {
     FROM change JOIN message ON message.id = change.message_id
     WHERE change.action = 'message.task_intent' AND change.actor = 'console'
       AND message.state IN ('unassigned', 'received', 'processing', 'unverified')
-      AND json_extract(change.detail_json, '$.review_policy') IN ('fast_diff', 'strict')
+      AND CASE WHEN json_valid(change.detail_json) THEN json_extract(change.detail_json, '$.review_policy') END IN ('fast_diff', 'strict')
     GROUP BY change.message_id ORDER BY change.message_id`).all();
   for (const row of pending) carry.run(ulid(), row.at!, row.at!, row.message_id!);
   if (conn.prepare('PRAGMA foreign_key_check').get()) throw new Error('v60 迁移后外键引用不完整');

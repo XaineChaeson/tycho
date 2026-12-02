@@ -4,7 +4,7 @@
 // handed over one turn each instead of one.
 //
 // What this file is here to catch:
-//   - a quota, lost (including one no machine took) or read-only-refused settlement whose Task is
+//   - a quota or lost settlement (including a round no machine took) whose Task is
 //     back in the queue leaving a message the Router takes, instead of a record only;
 //   - a refused login's settlement being silenced the same way, or the owner's push of a settled
 //     work disappearing with the record;
@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { RunRow } from '../service/ledger.ts';
 import { turnFirsts } from '../service/messages.ts';
-import { claudeTier, DONE, fixture, RUN_LIMIT_MS, stripped, USER } from './helpers.ts';
+import { DONE, fixture, USER } from './helpers.ts';
 import type { Fixture } from './helpers.ts';
 
 const internal = (f: Fixture, tag: string): string =>
@@ -49,25 +49,6 @@ test('结算把任务自动放回队列的几种情况只记账，不叫醒负�
     assert.equal(stateOf(f, run.id), 'ignored', what);
     assert.equal(f.ledger.takeNextTurn(f.projectId), undefined, what);
   }
-});
-
-test('只读一轮的 code_check 仅作参考元数据，不丢弃回执也不静默重派', (t) => {
-  const f = fixture(t);
-  const login = f.ledger.getMachineLogin(f.login.login.machine, f.login.login.executor);
-  const task = f.ledger.createTask({ projectId: f.projectId, title: '看一看', goal: '查原因', acceptance: '交报告' }, USER);
-  f.ledger.queueTask(task.id, USER);
-  const run = f.ledger.createRun(task.id, {
-    ...f.login,
-    login: login ? stripped(login) : f.login.login,
-    snapshot: { brief: 'b', tier_value: claudeTier('/tiers/execute.json'), timeout_ms: RUN_LIMIT_MS, repo: { dir: '/host/repo', branch: 'main', commit: 'c0ffee' } },
-  }, USER);
-  f.ledger.markRunRunning(run.id);
-  f.ledger.settleRun(run.id, 0, { status: 'done', summary: '查清了', artifacts: [{ kind: 'report', ref: '最后一条消息' }] } as never, {
-    codeCheck: { result: 'changed', changes: ['新增 out.txt'] },
-  });
-  assert.equal(f.task(task.id).state, 'ready', '保留回执并结算到 ready');
-  assert.deepEqual(JSON.parse(f.run(run.id).error_json!).code_check, { result: 'changed', changes: ['新增 out.txt'] });
-  assert.equal(stateOf(f, run.id), 'received');
 });
 
 test('登录失效的结算照旧叫醒负责人，主人该收的通知也照旧入队', (t) => {

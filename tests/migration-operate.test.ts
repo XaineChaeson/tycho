@@ -1,4 +1,4 @@
-// Guards the step from ledger version 36 to 37 (docs/design/roles-and-tiers.md §10) against:
+// Guards the step from ledger version 36 to 37 (docs/design/roles-and-tiers.md) against:
 // the preset verify role keeping its old execute default; a role the owner changed being
 // rewritten; a login being given operate content it never had; a crash on either side of the
 // step's commit leaving a ledger between the two versions; and a backup of the new version
@@ -61,7 +61,7 @@ test('a version 36 ledger’s verify role moves to the operate tier, a role the 
   const ledger = openLedger(path, { copyBeforeUpgrade: false });
   t.after(() => ledger.close());
   // The substitute is a judgment, not a copy: a login with no operate content keeps exactly
-  // what it had, and its operate work runs on the execute content (roles-and-tiers.md §10.3).
+  // what it had, and its operate work runs on the execute content (roles-and-tiers.md).
   assert.deepEqual({ ...ledger.getAccount('l1')!.tiers }, { standard: { kind: 'content', text: 'x' } });
   assert.equal(ledger.getTask('k1').tier, 'light');
   ledger.close();

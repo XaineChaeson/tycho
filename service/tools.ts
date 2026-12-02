@@ -351,7 +351,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       revision,
     };
   };
-  // The Router's preference, with the names it knows (roles-and-tiers.md §11).
+  // The Router's preference, with the names it knows (roles-and-tiers.md).
   const preferView = (task: TaskRow) => {
     const prefer = parseTaskPrefer(task.prefer_json);
     return prefer === null ? null : { login_ids: prefer.login_ids.map((id) => nameOf(id) ?? '（已删除的登录）'), reason: prefer.reason };
@@ -1499,7 +1499,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'search_history_evidence',
-      description: '查本项目已结束轮次的当时报告、提交和知识版本。可按关键词、职能、时间和提交前缀筛选；给出实际记录，未留下的字段标明未知。next_cursor 非空时，沿用搜索条件并把它填入 after 继续查。',
+      description: '查本项目已结束轮次的当时报告、提交和知识版本。可按关键词、时间和提交前缀筛选；给出实际记录，未留下的字段标明未知。next_cursor 非空时，沿用搜索条件并把它填入 after 继续查。',
       inputSchema: historyEvidenceInputSchema,
       run: (args, _ctx, here) => json(ledger.searchHistoryEvidence(here.projectId, args)),
     },

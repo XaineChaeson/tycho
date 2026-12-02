@@ -22,7 +22,7 @@ export const create = (fields: Record<string, unknown> = {}, extra: Partial<Prop
 
 // A running knowledge task round settled with this verdict.
 export function settleGate(f: Fixture, run: { id: string; task_id: string }, verdict: unknown, ledger: Ledger = f.ledger) {
-  const result = ledger.settleRun(run.id, 0, { status: 'done', summary: '把关', artifacts: [{ kind: 'report', ref: '最后一条消息' }], knowledge_verdict: verdict }, { codeCheck: { result: 'no-code' } });
+  const result = ledger.settleRun(run.id, 0, { status: 'done', summary: '把关', artifacts: [{ kind: 'report', ref: '最后一条消息' }], knowledge_verdict: verdict });
   return { run, task: f.task(run.task_id), result };
 }
 

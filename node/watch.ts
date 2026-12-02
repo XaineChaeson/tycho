@@ -39,7 +39,6 @@ import { beginRound, endRound } from './source-head.ts';
 import { envHome } from './global-entry.ts';
 import { ADAPTERS } from '../adapters/all.ts';
 import { dropOwn, reviewRound, scratchOf } from './run-workspace.ts';
-import type { NodeCodeCheck } from '../shared/node-protocol.ts';
 import {
   boxOf, highestRound, markSuperseded, markerOf, publishRound, readExit, residueOf, stopRequested, Unreadable,
   takeGate, writeExit, writeLeft, writeNotStarted, writeWatchEvidence, writeWorkerEvidence,
@@ -163,7 +162,7 @@ function logger(box: RunBox): (line: string) => void {
 
 // The names a GitHub credential of the host's travels in: the three a git command and `gh` read a
 // token from, and the one that points git at the helper which would answer with it. They are what
-// `prepareGitHubEnv` hands over, and — all four together, in any spelling — what a read-only
+// `prepareGitHubEnv` hands over, and — all four together, in any spelling — what a review
 // round's Worker is stripped of (workerEnv below): a round whose whole promise is that it reads and
 // reports is not given a way to reach github.com as the owner, whoever put one in the environment
 // and however they spelled it.
@@ -279,7 +278,7 @@ export function prepareKnowledgeMcpInjection(input: {
 // (on a terminal or in a window) and fails instead, which the brief says is a remote out of
 // reach, not a round that waits out its time.
 //
-// A read-only round is given no GitHub credential of any kind: GITHUB_CREDENTIAL_ENV is removed
+// A review worker receives no host-managed GitHub credential: GITHUB_CREDENTIAL_ENV is removed
 // once both the machine's own environment and the host's `env` are merged, so neither entry can
 // pass one on — the host's token was destroyed above, and one the machine's own shell or the
 // host's panel carried is not this round's either. A round that may write keeps both, as before:
@@ -374,11 +373,10 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   // that never ran (docs/design/code-sources.md §2).
   //
   // The host's GitHub token, when it has one, is what the code fetch of a github.com source
-  // runs over (node/source.ts), and on a writable round it is the Worker's own as well (its git
-  // and `gh` find it in their environment, as before). A read-only round is given it for its
+  // runs over (node/source.ts), and on an ordinary round it is available to the Worker (its git
+  // and `gh` find it in their environment, as before). A review round is given it for its
   // code and nothing else: it is destroyed here, before the Worker is started, and the Worker's
-  // environment never names it — nothing a read-only round starts reaches github.com as the
-  // owner (roles-and-tiers.md §5). The helper it lives in is a file of this machine's own,
+  // environment never names it — the review Worker cannot use that managed token (roles-and-tiers.md). The helper it lives in is a file of this machine's own,
   // under the round's scratch directory, and is gone before the round ends either way.
   let githubEnv = options.githubToken !== undefined && options.githubToken !== ''
     ? prepareGitHubEnv(scratchOf(box), options.githubToken)

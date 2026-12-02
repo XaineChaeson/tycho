@@ -19,6 +19,7 @@
 // objects), so the answer's parsing is exercised on its own and the live command only on its
 // failure: what the remote answered is read by readRemoteHead either way.
 import './guard.ts';
+import { sourceHeadOf } from '../runner/node-channel.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -231,4 +232,42 @@ test('a folder round run by the watch reads the folder it stood in when it began
   // round's own machine wrote.
   assert.deepEqual(readSourceHead(box), { kind: 'folder', head: repo.head(), branch: 'main', start: repo.head() });
   assert.equal(git(['-C', repo.dir, 'status', '--porcelain']).out.trim(), '', '只读地看，没有往文件夹里写东西');
+});
+
+test('机器报的代码现场形状不对：整份报告当没报，不补齐字段、不丢下不合法的字段继续用', () => {
+  const A = 'a'.repeat(40);
+  const B = 'b'.repeat(40);
+  // A whole one, as the protocol says it, and every field it may leave out.
+  assert.deepEqual(sourceHeadOf({ kind: 'repo', head: A, branch: 'main', remote_head: B, start: B }), { kind: 'repo', head: A, branch: 'main', remote_head: B, start: B });
+  assert.deepEqual(sourceHeadOf({ kind: 'repo', head: A }), { kind: 'repo', head: A, remote_head: null }, '远端没报就是没报；只读的一轮本来就不带');
+  assert.deepEqual(sourceHeadOf({ kind: 'folder', head: A, branch: 'main', start: B }), { kind: 'folder', head: A, branch: 'main', start: B });
+  assert.deepEqual(sourceHeadOf({ kind: 'folder', head: null, problem: '不是一个仓库' }), { kind: 'folder', head: null, problem: '不是一个仓库' });
+  assert.deepEqual(sourceHeadOf({ kind: 'repo', head: A, remote_head: null, problem: '问不到远端' }), { kind: 'repo', head: A, remote_head: null, problem: '问不到远端' });
+  assert.deepEqual(sourceHeadOf({ kind: 'folder', head: A, start: null }), { kind: 'folder', head: A, start: null }, '开始就读不出，明写成 null');
+  // A word that is there but empty is no word, not a reason to throw the report away.
+  assert.deepEqual(sourceHeadOf({ kind: 'repo', head: A, branch: '' }), { kind: 'repo', head: A, remote_head: null });
+  assert.deepEqual(sourceHeadOf({ kind: 'repo', head: A, branch: null }), { kind: 'repo', head: A, remote_head: null });
+
+  for (const value of [
+    undefined,
+    null,
+    'repo',
+    {},
+    { kind: 'repo' },                                        // 必填的 head 缺了，不能补成 null
+    { kind: 'repo', head: undefined },
+    { kind: 'repo', head: 7 },
+    { kind: 'repo', head: 'c0ffee' },                        // 不是提交号
+    { kind: 'repo', head: A, branch: 7 },
+    { kind: 'repo', head: A, remote_head: 7 },
+    { kind: 'repo', head: A, remote_head: 'c0ffee' },
+    { kind: 'repo', head: A, start: 123 },                   // 出现了但不是提交号：整份不认
+    { kind: 'repo', head: A, start: 'c0ffee' },
+    { kind: 'repo', head: A, problem: 7 },
+    { kind: 'folder', head: A, remote_head: B },             // 工作目录没有远端
+    { kind: 'folder', head: A, start: 123 },
+    { kind: 'worktree', head: A },
+  ]) assert.equal(sourceHeadOf(value), undefined, `形状不对的报告 ${JSON.stringify(value)}`);
+
+  const long = 'x'.repeat(2000);
+  assert.deepEqual(sourceHeadOf({ kind: 'folder', head: A, problem: long }), { kind: 'folder', head: A, problem: 'x'.repeat(500) }, '机器的话截到能显示的长度');
 });

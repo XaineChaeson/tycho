@@ -863,7 +863,7 @@ export function createDispatcher(options: DispatcherOptions) {
     });
   }
 
-  // The groups a Task's next Run is tried in, in order (roles-and-tiers.md §11.3). A review's
+  // The groups a Task's next Run is tried in, in order (roles-and-tiers.md). A review's
   // group order asks the ledger which executors have already reviewed this product; a pin has
   // one group, its login, so no preference or spread narrows it.
   function groupsOf(task: TaskRow, candidates: readonly Login[]): PlacementGroup[] {

@@ -127,7 +127,7 @@ test('a Console publication with a rejected Worker predecessor exposes that gate
  const gate=f.s.getTask(gateId);
  const login=f.s.getAccount('account')!;
  const run=f.s.createRun(gate.id,{...LOGIN,login,machine:f.s.getMachine('h1')!,snapshot:{...LOGIN.snapshot,knowledge:f.s.applicable(null).map(e=>({id:e.id,revision:e.revision,title:e.title,loading:e.loading,scope:e.project_ids===null?'global':'project',roles:e.roles}))}},USER);
- f.s.markRunRunning(run.id);f.s.settleRun(run.id,0,{status:'done',summary:'拒绝',artifacts:[{kind:'report',ref:'最后一条消息'}],knowledge_verdict:{result:'reject',reason:'已有足够反例'}},{finalReply:'把关拒绝',codeCheck:{result:'no-code'}});
+ f.s.markRunRunning(run.id);f.s.settleRun(run.id,0,{status:'done',summary:'拒绝',artifacts:[{kind:'report',ref:'最后一条消息'}],knowledge_verdict:{result:'reject',reason:'已有足够反例'}},{finalReply:'把关拒绝'});
  assert.equal(f.s.getProposal(previous.id).state,'rejected');
  const pub=f.s.propose(create({title:'重提的内容',body:'同一内容',project_ids:[f.p]}),OWNER_SAYS,OWNER);
  const linkDb=new DatabaseSync(join(f.a,'ledger.db'));

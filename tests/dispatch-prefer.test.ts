@@ -1,5 +1,5 @@
 // Guards dispatch against the preference layers being flattened into one another
-// (docs/design/roles-and-tiers.md §11): the tier's global order ignored in favour of a
+// (docs/design/roles-and-tiers.md): the tier's global order ignored in favour of a
 // project's list order; the Router's preference not tried first, or still waited on after
 // all of it is used up instead of falling back to the order; a preference naming a login
 // without the tier taken as a reason to wait; a pinned Task moved by a preference; the
@@ -66,7 +66,6 @@ function setup(t: TestContext) {
 // A reviewer that is not the author: codex, which a claude round's product may go to.
 const REJECT = { status: 'done', summary: '不行', verdict: { result: 'reject', summary: '漏了', violations: [{ requirement: 'r', evidence: 'e', scope: 's' }] } };
 // A read-only round's machine found the code as it was before the round.
-const SAME = { codeCheck: { result: 'same' } } as const;
 // The author's executor is neither of the reviewers': a product written by dsh can be
 // reviewed by claude and by codex, which is what a second review needs.
 const DSH: Account = { id: 'd', name: 'd', executor: 'dsh', tiers: { standard: dshTier('standard'), light: dshTier('light') } };
@@ -237,7 +236,7 @@ test('legacy preference metadata survives review rejection while placement follo
   const reviewRun = f.ledger.listRuns(review)[0]!;
   assert.equal(reviewRun.login_id, A.id);
   f.ledger.markRunRunning(reviewRun.id);
-  f.ledger.settleRun(reviewRun.id, 0, REJECT as never, SAME);
+  f.ledger.settleRun(reviewRun.id, 0, REJECT as never);
   const rejected = f.task(task.id);
   assert.equal(rejected.state, 'ready');
   assert.equal(rejected.tier, 'standard');

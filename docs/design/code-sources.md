@@ -210,9 +210,9 @@
 | `node/watch.ts:195` 代码准备 | 根据只读与否调用 unpack。 | 根据 source 准备 cwd，代码准备和权限分别判定。 |
 | `node/watch.ts:225`、`:235` | 定位执行器时排除任务目录；spawn cwd 固定任务目录。 | 使用实际来源 cwd，并把它加入命令定位排除；日志、快照、证据仍放任务目录。 |
 | `node/watch.ts:327` 核对与清理 | 等进程树退出，核对独占代码，再删除专用目录。 | 只删除 tycho 创建的 clone/scratch；folder 走不写目录的核对方案，不能调用原清理。 |
-| `node/code-check.ts:149` `metaOf`、`:160` `takeBaseline` | 假设 `.git` 是目录，记录 Git 元数据、ignore 和文件。 | 支持来源目录及 worktree；基线材料仍写任务目录。folder/非 Git 目录核对边界见末节。 |
-| `node/code-check.ts:173` `restoreRules`、`:276` 调用 | 为按基线规则枚举文件，实际恢复 `.gitignore` 和 `.git/info/exclude`。 | folder 不能复用这一写目录实现；改为纯读取核对。 |
-| `node/code-check.ts:253` `dropOwn` | 删除本轮代码副本和 scratch。 | 只接受明确由 tycho 创建的临时目录，不按实际 cwd 删除。 |
+| 历史实现 `node/code-check.ts:149` `metaOf`、`:160` `takeBaseline` | 假设 `.git` 是目录，记录 Git 元数据、ignore 和文件。 | 支持来源目录及 worktree；基线材料仍写任务目录。folder/非 Git 目录核对边界见末节。 |
+| 历史实现 `node/code-check.ts:173` `restoreRules`、`:276` 调用 | 为按基线规则枚举文件，实际恢复 `.gitignore` 和 `.git/info/exclude`。 | folder 不能复用这一写目录实现；改为纯读取核对。 |
+| `node/run-workspace.ts` 的 `dropOwn` | 清理本轮独立副本与 scratch。 | 只清理本轮创建的目录，保留来源工作区。 |
 | `node/runbox.ts:166` | 用解包失败解释 not-started。 | 改为 clone/来源目录准备失败；证据语义不变。 |
 | `node/launch.ts:66` `roundDirs/launchOf` | 排除任务目录、repo、cwd 中的执行器候选。 | 传真实来源 cwd，保留不能从任务代码中启动执行器的保证。 |
 | `runner/conventions.ts:14` | 秘密禁止写入 repo、artifacts、任务目录等。 | 保留，目录例子覆盖 folder 实际 cwd。 |
@@ -226,7 +226,7 @@
 | `shared/node-protocol.ts` `NodeState`、`NodeCodeCheck` | 上报进程和只读核对，没有独立结束 HEAD。 | 补机器在 Worker 结束时采集的 HEAD 事实及失败原因，供 C 核实 folder 提交。 |
 | `service/nodes.ts` 协议检查、poll/report 解析；`service/http.ts` node 入口 | 当前按整版协议一致性接纳通信。 | 同步新消息解析和能力判断；旧客户端处理政策见末节。 |
 | `service/ledger.ts:661` `judgedCheck` | 根据 `snapshot.repo` 拒绝“有代码却报 no-code”。 | 改按 source，不能把 folder 核对不了当作无代码。 |
-| `shared/roles.ts:109` `CodeCheck` 及采用函数 | 仅 same/no-code 采用只读回执。 | 对齐新的 folder 核对语义；保留如实报告不可核实。 |
+| v59 历史结算的 `code_check` | 旧版记录核对结果与采用原因。 | v60 仅解析已存记录供回看；新轮次按回执及绑定产物结算。 |
 | `service/retention.ts:80` `dropMachineCopies` | 对到期任务的每台机器发清理任务 repo。 | repo clone 仍可清理；folder 不作为代码副本清理。 |
 | `service/ledger.ts` `retentionDue`、`noteTaskCodeDropped` | 按任务/机器记清理完成。 | 只对确实拥有 tycho 代码副本的轮次记账，不把 folder 记成已清理。 |
 | `runner/node-channel.ts:106`、`node/client.ts:635`、`node/runbox.ts:457`、`shared/node-protocol.ts` `NodeDropTaskCode` | 清理 `tasks/<task>/repo/`，有进程或未知时拒绝。 | 保留有限删除范围，服务 repo clone；禁止扩展成删除 source.path。 |
@@ -463,7 +463,7 @@
 | `runner/repo.ts` | B：删打包/主机检查；C：删 bundle 校验和本机合并。 | B/C 消费者先迁完，再一次删除剩余文件，不留下共用工具箱。 |
 | `shared/review.ts`、`service/review.ts` | C：新代码身份和 current-product；A：账本写入；D：展示消费。 | C 定契约，A 接事务，D 后接页面。 |
 | `shared/node-protocol.ts`、`service/nodes.ts`、`node/client.ts` | B：协议/source；C：结束 HEAD 证据。 | C 先交证据形状，B 一次升版并整合。 |
-| `node/watch.ts`、`node/code-check.ts` | B：代码准备/cwd/清理；C：审阅提交和只读核对要求。 | 先补决 folder 保证，再由 B 统一实现。 |
+| `node/watch.ts`、`node/run-workspace.ts` | 准备复核代码副本，选择工作目录并清理本轮材料。 | v60 按复核绑定选择提交，用独立副本隔离仓库。 |
 | `service/accept.ts`、`service/releases.ts` | C：删 bundle 专用部分，保留文件登记；B：传输链变化；D：响应消费。 | C 持有，不让 B 随删传输一并删文件登记。 |
 | `service/retention.ts`、`tests/retention.test.ts` | B：repo clone/folder 清理；C：非代码与历史 bundle 保留。 | 先定历史政策和副本归属，再统一改 fixture/清理。 |
 | `tests/helpers.ts` | A：来源任务 fixture；B：删 bundle getter；C：新 review helper/删 MERGE。 | 一人一次整合公共 helper，各块尽量新增独立测试文件。 |
@@ -478,13 +478,13 @@
 
 ### 1．原地 folder 的“不写目录”与现有只读核对直接冲突
 
-`node/code-check.ts:173` 的 `restoreRules` 会删除、重写 `.gitignore` 和 `.git/info/exclude`；`node/watch.ts:333` 在结束时调用核对。它目前依赖可丢弃的独占副本。
+历史实现（v60 之前）：`node/code-check.ts:173` 的 `restoreRules` 会删除、重写 `.gitignore` 和 `.git/info/exclude`；`node/watch.ts:333` 在结束时调用核对。它当时依赖可丢弃的独占副本。
 
 把 folder 路径传进去会实际修改主人目录。必须先改成不写目录的核对，不能只换 cwd。
 
 ### 2．共享 folder 上的前后差异无法归因给审阅者
 
-`node/watch.ts:203` 当前为只读轮次准备独占代码；`node/code-check.ts:264` 将起止差异作为该轮代码变化；`shared/roles.ts` 的采用规则据此拒绝回执。`tests/node-watch-readonly.test.ts:87` 明确保护这一保证。
+历史实现（v60 之前）：`node/watch.ts:203` 当时为只读轮次准备独占代码；`node/code-check.ts:264` 将起止差异作为该轮代码变化；`shared/roles.ts` 的采用规则据此拒绝回执。`tests/node-watch-readonly.test.ts:87` 明确保护这一保证。
 
 新设计同时要求原地目录、允许并发、tycho 不加锁。主人或其他任务的修改也会造成差异。建议明确：核对只能报告目录变化，不能据此声称审阅者写了代码；是否拒收该轮仍须统一决定，不能悄悄取消核对。
 
@@ -538,6 +538,6 @@
 
 ### 11．现有 worktree 和来源契约骨架尚不能直接兑现设计
 
-`node/code-check.ts:149`、`:166` 写死 `.git` 为目录；设计允许执行器自行建 worktree，实际 `.git` 可以是文件，核对还涉及共享 Git 元数据。
+历史实现（v60 之前）：`node/code-check.ts:149`、`:166` 写死 `.git` 为目录；设计允许执行器自行建 worktree，实际 `.git` 可以是文件，核对还涉及共享 Git 元数据。
 
 此外，`shared/sources.ts:52` 的注释说来源快照“不用于执行”，`:73` 又说来源被修改后“按钉住内容继续”；两处指向不同执行依据。必须先统一哪个对象决定下一轮来源，再接派发，避免各块实现出不同答案。

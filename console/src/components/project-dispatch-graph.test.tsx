@@ -40,10 +40,8 @@ const sampleWorks: Task[] = [
     state: 'running',
     created_at: isoAgo(12),
     assignment: {
-      role_id: 'r1',
-      role_name: '协调者',
       tier: 'standard',
-      tier_source: 'role',
+      tier_source: 'default',
       login_name: 'gemini',
       executor: 'gemini',
       machine_name: 'DP-DM',
@@ -69,10 +67,8 @@ const sampleChildren: Task[] = [
     state: 'running',
     created_at: isoAgo(6),
     assignment: {
-      role_id: 'r2',
-      role_name: '实施',
       tier: 'standard',
-      tier_source: 'role',
+      tier_source: 'default',
       login_name: 'codex',
       executor: 'codex',
       machine_name: 'kr',
@@ -89,10 +85,8 @@ const sampleChildren: Task[] = [
     created_at: isoAgo(3),
     finished_at: isoAgo(1),
     assignment: {
-      role_id: 'r3',
-      role_name: '审阅',
       tier: 'standard',
-      tier_source: 'role',
+      tier_source: 'default',
       login_name: 'gemini',
       executor: 'gemini',
       machine_name: 'kr',
@@ -136,7 +130,7 @@ describe('ProjectDispatchGraph', () => {
     expect(within(region).getByText('SUB.011')).toBeInTheDocument();
     expect(within(region).getByText('REV.012')).toBeInTheDocument();
     expect(within(region).getByText('CLU.013')).toBeInTheDocument();
-    expect(within(region).getByText('协调者 // gemini@DP-DM')).toBeInTheDocument();
+    expect(within(region).getByText('标准档 // gemini@DP-DM')).toBeInTheDocument();
     expect(within(region).queryByText('上周历史巡检任务')).toBeNull();
 
     // Expand all completed works via scope toolbar

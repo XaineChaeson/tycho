@@ -57,7 +57,7 @@ async function prepared(t: Parameters<typeof materialProject>[0], origin: 'worke
  }
  const run=f.s.createRun(gate.id,{...LOGIN,login:f.s.getAccount('account')!,machine:f.s.getMachine('h1')!,snapshot:{...LOGIN.snapshot,knowledge:[],knowledge_task:{kind:material.kind,files:material.files}}},USER);
  f.s.markRunRunning(run.id);
- f.s.settleRun(run.id,0,{status:'done',summary:'gate accepted within P',artifacts:[{kind:'report',ref:'最后一条消息'}],knowledge_verdict:{result:'pass',reason:'only P',change:{inputs:[{knowledge_id:pinnedId,revision:1,disposition:'keep',note:'retained'}],outputs:[output({title:'Worker learned',body:'learned body',project_ids:[f.p]})]}}},{finalReply:'gate formal report',codeCheck:{result:'no-code'}});
+ f.s.settleRun(run.id,0,{status:'done',summary:'gate accepted within P',artifacts:[{kind:'report',ref:'最后一条消息'}],knowledge_verdict:{result:'pass',reason:'only P',change:{inputs:[{knowledge_id:pinnedId,revision:1,disposition:'keep',note:'retained'}],outputs:[output({title:'Worker learned',body:'learned body',project_ids:[f.p]})]}}},{finalReply:'gate formal report'});
  assert.equal(f.s.getTask(gate.id).state,'done');
  f.s.propose({inputs:[{knowledge_id:pinnedId,revision:1,disposition:'revise'}],outputs:[output({revises:pinnedId,title:'Pinned input',body:'pinned@2',project_ids:[f.p]})],why:WHY,evidence:EVIDENCE},OWNER_SAYS,OWNER);
  return {...f,pinnedId,proposal: f.s.getProposal(proposal.id),gate:f.s.getTask(gate.id),gateRun:f.s.getRun(run.id)};

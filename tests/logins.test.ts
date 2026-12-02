@@ -1,7 +1,7 @@
 // Guards the logins a round can run as (docs/design/accounts-machines-decoupled.md) where
 // they meet a machine at dispatch: a machine's own login sent to another machine, or to its
 // own while that machine says it is signed out; an account kept to some machines when any the
-// project allows would do; the read-only probe (roles-and-tiers.md §5) or the review's change
+// project allows would do; the read-only probe (roles-and-tiers.md) or the review's change
 // of executor (§4) skipped because a login is a machine's rather than an account; a snapshot
 // that does not say which login and which machine a round ran as, or a machine's own login
 // handed a token it does not have; and the machines page unable to set a machine's own login,

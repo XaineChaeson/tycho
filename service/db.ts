@@ -1100,7 +1100,7 @@ const ROUTER_TIER = 'default';
 // program knows only the names in shared/tiers.ts. The two names the tiers had before, and
 // what each becomes — the only guess made about an old name. A Map rather than an object:
 // `constructor`, `toString` and `__proto__` are names a tier list can really hold, and none of
-// them is one the mapping knows (docs/design/roles-and-tiers.md §8).
+// them is one the mapping knows (docs/design/roles-and-tiers.md).
 export const TIER_RENAMES: ReadonlyMap<string, string> = new Map<string, string>([
   ['cheap', 'execute'],
   ['strong', 'decide'],
@@ -1542,7 +1542,7 @@ ALTER TABLE machine ADD COLUMN destroyed_at TEXT;
 ALTER TABLE machine ADD COLUMN destroyed_by TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS machine_one_claim ON machine(claim_hash) WHERE claim_hash IS NOT NULL`),
   // To 15: the tiers become two, named decide and execute
-  // (docs/design/roles-and-tiers.md §2, §8). An account keeps every value it had; only the
+  // (docs/design/roles-and-tiers.md). An account keeps every value it had; only the
   // two old names change, and a name the mapping does not know (`escalation`, a name the
   // owner invented, or the Router's own file name from an older layout) is left exactly as
   // it was — the console marks it and offers to move it, and this step does not guess what
@@ -1603,8 +1603,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS machine_one_claim ON machine(claim_hash) WHERE
     const to = rename(held);
     if (to !== undefined) conn.prepare(`UPDATE setting SET value_json = ? WHERE key = 'tunables'`).run(JSON.stringify({ ...tunables, 'router.tier': to }));
   },
-  // To 16: a Task names a role, and its tier follows from it (docs/design/roles-and-tiers.md
-  // §3, §8). The role table comes with the four presets. A Task's old tier is not a role and
+  // To 16: a Task names a role, and its tier follows from it.
+  // The role table comes with the four presets. A Task's old tier is not a role and
   // says nothing about which one it was, so none is guessed: the column goes, and a Task
   // whose next step is the queue (queued, held, waiting on a timer, or waiting for the owner
   // with no question open) waits for the owner to pick one, with the reason on it. The rest
@@ -1637,7 +1637,7 @@ ALTER TABLE task ADD COLUMN tier_reason TEXT;`);
     ).run(getActiveLocale() === 'en' ? 'This task has no role yet; select a role to continue' : '这个任务还没有职能，选一个职能再继续');
     conn.exec('ALTER TABLE task DROP COLUMN tier');
   },
-  // To 17: review (docs/design/roles-and-tiers.md §4, §6). A review Task carries what it is
+  // To 17: review (docs/design/roles-and-tiers.md). A review Task carries what it is
   // bound to and the verdict it handed over; a Task the service moved to the decide tier
   // after a rejection says so, so that the Router cannot move it back. Nothing older is a
   // review or was escalated: the columns start empty, and no Task changes state. A Run gets
@@ -2498,10 +2498,10 @@ ALTER TABLE run ADD COLUMN code_dropped_at TEXT`),
   // It dispatches nothing and its Router takes nothing until it is restored, as a paused one.
   34: (conn) => conn.exec('ALTER TABLE project ADD COLUMN archived_at TEXT'),
   // To 36: a Task may ask for a few logins first, in an order of its own, with why
-  // (roles-and-tiers.md §11): the Router's preference, kept beside the Task and never part of
+  // (roles-and-tiers.md): the Router's preference, kept beside the Task and never part of
   // what it asks (no new revision). No Task from before this step asked for one.
   35: (conn) => conn.exec('ALTER TABLE task ADD COLUMN prefer_json TEXT'),
-  // To 37: the operate tier (roles-and-tiers.md §10). The preset verify role moves from the
+  // To 37: the operate tier (roles-and-tiers.md). The preset verify role moves from the
   // execute tier to operate; a role the owner has changed is left as it is. No login is
   // given operate content: one without it runs operate work on its own execute content
   // (§10.3), so nothing changes for a login the owner has not filled in.

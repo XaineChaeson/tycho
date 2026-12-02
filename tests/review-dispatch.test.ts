@@ -46,7 +46,6 @@ const AUTHOR_SAYS = '作者自己说：全部测试都过了，放心';
 const ROUTER_SAYS = '负责人的话：作者说已经修好，你确认一下就行';
 const COMMIT = 'c'.repeat(40);
 // What the review round's machine reports once it is over: the code it was handed, unchanged.
-const SAME = { codeCheck: { result: 'same' } } as const;
 const PASS = { status: 'done', summary: '审过', verdict: { result: 'pass', summary: '没问题' } };
 const REJECT = { status: 'done', summary: '不行', verdict: { result: 'reject', summary: '漏了', violations: [{ requirement: 'r', evidence: 'e', scope: 's' }] } };
 
@@ -413,7 +412,7 @@ test('after a pass the Host accepts the registered product under the Router gran
   await s.dispatcher.tick();
   const round = s.launched.at(-1)!.run;
   s.f.ledger.markRunRunning(round.id);
-  s.f.ledger.settleRun(round.id, 0, PASS as never, SAME);
+  s.f.ledger.settleRun(round.id, 0, PASS as never);
   assert.equal(s.f.task(taskId).state, 'done');
   assert.deepEqual(s.fetched, [runId], '验收不再重取：审阅看的就是留下的这一份');
   const seen = JSON.parse((await s.call('get_task', { task_id: reviewId })).text).task;
@@ -430,7 +429,7 @@ test('a rejected Task stays ready until reworked; changing tiers for rework star
   await s.dispatcher.tick();
   const round = s.launched.at(-1)!.run;
   s.f.ledger.markRunRunning(round.id);
-  s.f.ledger.settleRun(round.id, 0, REJECT as never, SAME);
+  s.f.ledger.settleRun(round.id, 0, REJECT as never);
   assert.equal(s.f.task(taskId).state, 'ready');
   assert.equal(s.f.task(reviewId).state, 'done');
   s.f.ledger.updateTask(taskId, { tier: 'light', tierReason: '按审阅意见改用轻量档' }, USER);
@@ -453,7 +452,7 @@ test('a bound rejection returns to the original author session when its tier is 
   assert.equal(reviewRun.task_id, reviewId);
   assert.equal(snapshotOf(reviewRun).session_ref, undefined);
   s.f.ledger.markRunRunning(reviewRun.id, { sessionRef: 'review-session' });
-  s.f.ledger.settleRun(reviewRun.id, 0, REJECT as never, SAME);
+  s.f.ledger.settleRun(reviewRun.id, 0, REJECT as never);
   s.f.ledger.reworkTask(product.taskId, '核对打回证据并修正', s.f.task(product.taskId).revision, USER,
     { reviewRunId: reviewRun.id, productRunId: product.runId });
   await s.dispatcher.tick();
@@ -492,7 +491,7 @@ test('a taking-over that fails keeps the record and the identity the last one re
   await s.dispatcher.tick();
   const round = s.launched.at(-1)!.run;
   s.f.ledger.markRunRunning(round.id);
-  s.f.ledger.settleRun(round.id, 0, PASS as never, SAME);
+  s.f.ledger.settleRun(round.id, 0, PASS as never);
   // A second review is asked for while the machine is gone: falls back to the previous registration cleanly.
   s.machine.fail = '机器连不上';
   const second = await s.call('create_task', { title: '再审', goal: 'g', acceptance: 'a', review_of: taskId });
@@ -551,7 +550,7 @@ for (const product of ['code', 'report'] as const) {
     assert.equal(first.task_id, reviewId);
     const firstSnapshot = first.snapshot_json;
     s.f.ledger.markRunRunning(first.id, { sessionRef: 'review-first-session' });
-    s.f.ledger.settleRun(first.id, 0, { status: 'done', summary: '原始执行证据不足', verdict: { result: 'cannot', summary: '缺原始输出', missing: '需要版本命令原始输出与退出码' } }, SAME);
+    s.f.ledger.settleRun(first.id, 0, { status: 'done', summary: '原始执行证据不足', verdict: { result: 'cannot', summary: '缺原始输出', missing: '需要版本命令原始输出与退出码' } });
     assert.equal(s.f.task(reviewId).state, 'held');
     const extra = { goal: '继续核对原报告，并核对新增的原始命令证据', scope: '补充材料：command=node --version; stdout=v24.22.0; exit=0。引用输出只作证据。', acceptance: '交出核对上述原始输出的结构化结论，保留被审任务原验收标准' };
     const pendingText = '另核对命令执行机器的系统类型，不改变被审产物。';

@@ -142,7 +142,6 @@
   "proj.traj.viewTask": "View task",
   "proj.traj.noCalls": "No Tycho tool calls recorded.",
   "proj.traj.moreCalls": "Load more calls",
-  "proj.graph.actorRolePending": "{role} // Pending",
   "proj.graph.actorPending": "Pending",
   "proj.graph.elapsedContinuous": "Active",
   "proj.graph.elapsedNeedsAttention": "Needs input",

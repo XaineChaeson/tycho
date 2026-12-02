@@ -161,11 +161,10 @@ function atV17(path: string, options: { log?: (line: string) => void } = {}) {
 // Compare every pre-existing value across the deliberate v7 column renames, the v15 tier
 // renames and the columns later versions add. Newly introduced columns are asserted
 // independently in the tests of the step that adds them, v7 and v13 below.
-// The changes an upgrade leaves, but for the audit v32 keeps of a configuration directory it
-// dropped, for an account or a Router context (tests/migration-config-dir.test.ts): that one is
-// the upgrade's own record of a value.
+// Migration-specific tests verify the audits for retired configuration directories and tiers.
 const ownChanges = (rows: unknown[]): unknown[] => rows.filter((row) => {
   const each = row as { action?: unknown; actor?: unknown; detail_json?: unknown };
+  if (each.actor === 'migration' && each.action === 'migration.tier_entries_discarded') return false;
   const audit = each.actor === 'migration' && (each.action === 'account.update' || each.action === 'router_context.update');
   return !(audit && String(each.detail_json).includes('config_dir_removed'));
 });
@@ -1165,7 +1164,7 @@ for (const point of ['none', 'before', 'after'] as const) {
     assert.deepEqual(['a'].map((id) => ({ ...ledger.getAccount(id)!.tiers })), [{ execute: { kind: 'ref', value: '/tiers/cheap.json' } }], '档位值已经是 9 的形状，不再包一层；名字换成这一版用的');
     // The name v10 gives the Router's own tier file is not one this program uses: it is
     // left standing, and the Router says why it will not start until the owner picks one of
-    // the two (docs/design/roles-and-tiers.md §8).
+    // the two (docs/design/roles-and-tiers.md).
     assert.equal(ledger.getTunables()['router.tier'], 'default', '猜不出来的名字原样留着');
     assert.equal(ledger.loginState('a').rest_streak, 2, '学到的状态不动');
     // Closed, so that the file stands alone: what a copy of it is checked against.
@@ -1182,7 +1181,7 @@ for (const [what, tunables] of [['no tunables row', undefined], ['empty settings
     const ledger = old.closing(atV17(old.path));
     assert.equal(ledger.getAccount('router'), undefined, '没有旧设置就不造账号');
     assert.deepEqual(ledger.getTunables(), {}, '也没有可指的绑定');
-    assert.deepEqual(ownChanges(old.read('SELECT * FROM change')), [], '升级不写 change');
+    assert.deepEqual(ownChanges(old.read('SELECT * FROM change')), [], '升级不生成用户操作记录');
   });
 }
 
@@ -1339,7 +1338,7 @@ for (const point of ['none', 'before', 'after'] as const) {
     );
     assert.equal(ledger.getTask('k1').title, '旧任务');
     assert.deepEqual(ledger.getTunables(), { 'run.timeoutMs': 1000, 'knowledge.externalEntry': true });
-    assert.deepEqual(ownChanges(old.read('SELECT * FROM change')), [], '升级不写 change');
+    assert.deepEqual(ownChanges(old.read('SELECT * FROM change')), [], '升级不生成用户操作记录');
     // Written the way the console writes it now, on a ledger that came from before the column:
     // an existing item keeps its id, and what is not in the list is not accepted.
     const [kept] = ledger.projectSources('p1');
@@ -2013,7 +2012,7 @@ test('an unpinned migrated task continues on the available machine after a lost 
 });
 
 // A ledger as version 16 left it: roles, a Task waiting to be accepted on the implement role
-// with its round, and one in the queue. v17 adds review (docs/design/roles-and-tiers.md §4).
+// with its round, and one in the queue. v17 adds review (docs/design/roles-and-tiers.md).
 function version16(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-migrate16-'));
   const path = join(dir, 'ledger.db');

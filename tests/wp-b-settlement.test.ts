@@ -136,7 +136,7 @@ for (const scenario of ['59999', '60000', 'negative', 'dirty', 'network text', '
     clock.setTime(EPOCH + (scenario === '60000' ? 60_000 : scenario === 'negative' ? -1 : 59_999));
     f.ledger.settleRun(run.id, 1, null, scenario === 'network text' ? { reason: 'fetch failed: EOF', toolCalls: 0 } : {
       workerNotStarted: 'spawn failed',
-      ...(scenario === 'dirty' ? { codeCheck: { result: 'changed', changes: ['index'] } as const } : {}),
+      ...(scenario === 'dirty' ? { sourceHead: { kind: 'repo', start: 'a'.repeat(40), head: 'b'.repeat(40) } as const } : {}),
     });
     const mark = JSON.parse(f.run(run.id).error_json!).early_failover;
     assert.equal(f.task(task.id).state, scenario === '59999' ? 'queued' : 'held');

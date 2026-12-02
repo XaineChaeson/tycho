@@ -7,8 +7,6 @@ import type { Task, TaskAssignment } from '@/lib/types';
 import { open } from '@/test/harness';
 
 const BASE_ASSIGNMENT: TaskAssignment = {
-  role_id: 'coordinator',
-  role_name: '协调者',
   tier: 'standard',
   tier_source: 'default',
   login_name: 'DEV-WORKSTATION/gemini',
@@ -18,10 +16,10 @@ const BASE_ASSIGNMENT: TaskAssignment = {
   is_live: true,
 };
 
-test('TaskIdentityStrip formats role · tier, login @ machine, 待派发, notable placements, and 上轮： prefix', () => {
+test('TaskIdentityStrip formats tier, login @ machine, 待派发, notable placements, and 上轮： prefix', () => {
   const { rerender, container } = render(<TaskIdentityStrip assignment={BASE_ASSIGNMENT} showLiveLabel />);
   const strip = () => container.querySelector('[data-slot="task-identity-strip"]')!;
-  expect(strip()).toHaveTextContent('协调者 · 标准档');
+  expect(strip()).toHaveTextContent('标准档');
   expect(strip()).toHaveTextContent('gemini @ DEV-WORKSTATION');
   expect(strip()).not.toHaveTextContent('上轮：');
   expect(strip()).not.toHaveTextContent('手工指定');
@@ -30,7 +28,6 @@ test('TaskIdentityStrip formats role · tier, login @ machine, 待派发, notabl
     <TaskIdentityStrip
       assignment={{
         ...BASE_ASSIGNMENT,
-        role_name: '实现者',
         tier: 'standard',
         login_name: 'codex 账号',
         machine_name: 'kr',
@@ -41,7 +38,7 @@ test('TaskIdentityStrip formats role · tier, login @ machine, 待派发, notabl
     />,
   );
   expect(strip()).toHaveTextContent('上轮：');
-  expect(strip()).toHaveTextContent('实现者 · 标准档');
+  expect(strip()).toHaveTextContent('标准档');
   expect(strip()).toHaveTextContent('codex 账号 @ kr');
   expect(strip()).toHaveTextContent('手工指定');
 
@@ -73,7 +70,6 @@ test('chat inline task capsules render TaskIdentityStrip and require resumable =
         state: 'running',
         assignment: {
           ...BASE_ASSIGNMENT,
-          role_name: '实现者',
           tier: 'standard',
           login_name: 'codex 账号',
           machine_name: 'kr',
@@ -123,7 +119,7 @@ test('chat inline task capsules render TaskIdentityStrip and require resumable =
   const runningBtn = screen.getByRole('button', { name: /修复部署脚本/ });
   const strip = runningBtn.querySelector('[data-slot="task-identity-strip"]')!;
   expect(strip).not.toBeNull();
-  expect(strip).toHaveTextContent('实现者 · 标准档');
+  expect(strip).toHaveTextContent('标准档');
   expect(strip).toHaveTextContent('codex 账号 @ kr');
 
   expect(screen.getByRole('button', { name: /历史归档任务/ })).not.toHaveTextContent('可续接');
@@ -142,7 +138,6 @@ test('TaskPage header renders synthesized TaskIdentityStrip without expanding de
           goal: '先拟定架构方案',
           acceptance: '给出评审清单',
           revision: 1,
-          role_id: 'plan',
           tier: 'standard',
           tier_source: 'default',
           created_at: '2026-11-25T08:00:00Z',
@@ -229,7 +224,7 @@ test('TaskThreadPane header inside ProjectPage displays TaskIdentityStrip at fir
   await waitFor(() => {
     const strip = pane.querySelector('[data-slot="task-identity-strip"]');
     expect(strip).not.toBeNull();
-    expect(strip).toHaveTextContent('协调者 · 标准档');
+    expect(strip).toHaveTextContent('标准档');
     expect(strip).toHaveTextContent('gemini @ DEV-WORKSTATION');
   });
   expect(within(pane).getByText('gemini @ DEV-WORKSTATION')).toBeVisible();

@@ -150,6 +150,7 @@ function extractRunError(run: RunRow): string | null {
     ?? nonEmptyString(parsed.reason)
     ?? nonEmptyString(parsed.worker_not_started);
   if (direct) return cleanText(direct, MAX_ERROR_CHARS);
+  // Display the original check on pre-v60 settlements.
   if (isRecord(parsed.code_check) && typeof parsed.code_check.result === 'string') {
     const check = parsed.code_check as unknown as CodeCheck;
     if (check.result === 'changed' || check.result === 'unverifiable') {

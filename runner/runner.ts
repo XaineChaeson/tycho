@@ -1190,7 +1190,7 @@ export function createRunner(options: RunnerOptions) {
   async function actOn(run: RunRow, state: RemoteState, stopIntent: boolean, sending: (() => boolean) | undefined, revoked: boolean): Promise<Verdict> {
     // The machine shows the round started, whether or not its start was ever answered:
     // that is kept before anything is settled, so that a round judged lost below still
-    // counts as one that may have written (roles-and-tiers.md §4 ②).
+    // counts as one that may have written (roles-and-tiers.md).
     // Unless the machine says no Worker of it ever ran, which is the stronger evidence.
     if (state?.started && run.started_at === null && state.not_started === undefined) ledger.noteRunStarted(run.id);
     const verdict = judge(state, stopIntent);
@@ -1232,7 +1232,6 @@ export function createRunner(options: RunnerOptions) {
         await settleLocked(ledger.getRun(run.id), state.exit, {
           ...(stopIntent ? { kind: 'interrupted' as const } : {}),
           ...(state.not_started === undefined || superseded ? {} : { workerNotStarted: state.not_started }),
-          ...(state.code_check === undefined ? {} : { codeCheck: state.code_check }),
           // Where the round's code stood when it was over: a review is bound to it, and the
           // Task's start is the first round's (docs/design/code-sources.md §8 第 4、6 条).
           ...(state.source_head === undefined ? {} : { sourceHead: state.source_head }),

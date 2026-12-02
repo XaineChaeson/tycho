@@ -33,7 +33,6 @@ const CANNOT = {
   summary: '审不了',
   verdict: { result: 'cannot', summary: '缺材料', missing: '缺少测试输出' },
 };
-const NO_CODE = { result: 'no-code' } as const;
 const FOLDER_HEAD: NodeSourceHead = { kind: 'folder', head: 'c0ffee', start: 'a1b2'.repeat(10) };
 
 const usageRow = (model: string, input: number, output: number, cost?: number) => ({
@@ -140,7 +139,6 @@ function runReviewVerdict(
   }, USER);
   f.ledger.markRunRunning(reviewRun.id);
   f.ledger.settleRun(reviewRun.id, 0, verdictReceipt as never, {
-    codeCheck: NO_CODE,
     sourceHead: FOLDER_HEAD,
     // Give the review run its own usage to prove review rounds are excluded from competence rows.
     usage: [usageRow('reviewer-model', 9999, 9999, 9.99)],
@@ -564,7 +562,7 @@ test('ignores stale review verdicts with current=false after a valid pass', (t) 
     expectedRevision: staleReviewTask.revision,
   }, USER);
   f.ledger.markRunRunning(staleReviewRun.id);
-  f.ledger.settleRun(staleReviewRun.id, 0, REJECT as never, { codeCheck: NO_CODE, sourceHead: FOLDER_HEAD });
+  f.ledger.settleRun(staleReviewRun.id, 0, REJECT as never, { sourceHead: FOLDER_HEAD });
 
   const report = competenceReport(f.db(), WIDE);
   assert.equal(report.rows.length, 1);

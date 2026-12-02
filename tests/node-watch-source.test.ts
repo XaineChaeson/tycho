@@ -218,7 +218,7 @@ test('没有来源的一轮：照常起 Worker，在空的任务目录里，不�
 
 // A review round of a repository source: a checkout of its own, at the reviewed commit and
 // with no origin, checked afterwards and removed (docs/design/code-sources.md §2,
-// roles-and-tiers.md §5).
+// roles-and-tiers.md).
 test('审阅的一轮：按被审的提交检出到这一轮自己的 repo/，没有 origin，核对完就删', { skip: noGit }, async (t) => {
   const m = machine(t);
   const repo = scratchRepo(t);

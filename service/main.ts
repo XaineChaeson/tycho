@@ -1691,7 +1691,7 @@ export async function startService(options: ServiceOptions) {
           + `或者自己运行 tycho update --from <包>：程序会换，但这一版不会有人核对，下次启动才生效。`,
         );
       }
-      // The same gate as acceptance (roles-and-tiers.md §4): a package of a Task that
+      // The same gate as acceptance (roles-and-tiers.md): a package of a Task that
       // needs review goes in place only when a current pass covers this very file, or
       // when the owner accepted the Task without review. A Run the ledger does not hold
       // is refused in its own words: nothing says it was reviewed.

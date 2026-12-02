@@ -1,4 +1,4 @@
-// Guards review in the ledger (docs/design/roles-and-tiers.md §4, §6). Against: a binding
+// Guards review in the ledger (docs/design/roles-and-tiers.md). Against: a binding
 // the Router writes rather than one the service generates from the reviewed round; a
 // verdict on an old product, or on old criteria, still letting the Task be accepted; a
 // reviewer whose executor wrote the product — by the pick, by a pinned account, by a
@@ -45,7 +45,6 @@ const CONSOLE = { actor: 'console' };
 const CODEX: Account = { id: 't2', name: 't2', executor: 'codex', tiers: { light: content('model=x\n'), standard: content('model=y\n') } };
 const FILES = [{ name: 'work.bundle', sha256: 'a'.repeat(64), bytes: 10 }, { name: 'tycho-1.2.3.tar.gz', sha256: 'b'.repeat(64), bytes: 20 }];
 const WROTE = { status: 'done', summary: '改好了', artifacts: [{ kind: 'commit', ref: 'c0ffee' }] };
-const NO_CODE = { result: 'no-code' } as const;
 const PASS = { status: 'done', summary: '看过了', verdict: { result: 'pass', summary: '没有挡住验收的问题' } };
 const REJECT = {
   status: 'done', summary: '不行',
@@ -92,8 +91,7 @@ function round(f: Fixture, taskId: string, loginId: string, receipt: unknown, ti
     snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', executor: account(f, loginId).executor, tier: tier ?? task.tier!, tier_value: claudeTier('/x'), source: snapshotSourceOf(sourceOf(f)) }, expectedRevision: task.revision,
   }, USER);
   f.ledger.markRunRunning(run.id);
-  // Include legacy check evidence alongside the reported source head.
-  f.ledger.settleRun(run.id, 0, receipt as never, { codeCheck: NO_CODE, sourceHead: FOLDER_HEAD });
+  f.ledger.settleRun(run.id, 0, receipt as never, { sourceHead: FOLDER_HEAD });
   return run.id;
 }
 
@@ -412,7 +410,7 @@ test('a review settled twice is idempotent, and a review becomes stale after rew
   const second = reviewFor(f, taskId);
   const run = round(f, first, 't2', REJECT);
   // The same Run settled again is a late result: nothing more happens.
-  assert.equal(f.ledger.settleRun(run, 0, REJECT as never, { codeCheck: NO_CODE }).late, true);
+  assert.equal(f.ledger.settleRun(run, 0, REJECT as never).late, true);
   assert.equal(changes(f, 'review.verdict').length, 1);
   // Once the task is reworked and a new round finishes, settling the older review marks it not current.
   f.ledger.reworkTask(taskId, '修复问题', f.task(taskId).revision, ROUTER);
@@ -505,11 +503,11 @@ for (const point of ['afterSettleRunWrite', 'beforeCommit', 'afterCommit'] as co
     f.ledger.markRunRunning(run.id);
     const before = f.dump();
     armed = true;
-    assert.throws(() => f.ledger.settleRun(run.id, 0, REJECT as never, { codeCheck: NO_CODE }), Crash);
+    assert.throws(() => f.ledger.settleRun(run.id, 0, REJECT as never), Crash);
     armed = false;
     if (point !== 'afterCommit') {
       assert.deepEqual(f.dump(), before, '结算没提交，结论和任务状态也都没有写');
-      f.ledger.settleRun(run.id, 0, REJECT as never, { codeCheck: NO_CODE });
+      f.ledger.settleRun(run.id, 0, REJECT as never);
     }
     const reopened = f.open();
     assert.equal(reopened.getRun(run.id).state, 'ended');

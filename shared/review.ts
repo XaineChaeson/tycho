@@ -1,4 +1,4 @@
-// Review (docs/design/roles-and-tiers.md §4, §6): what a review Task is bound to, the three
+// Review (docs/design/roles-and-tiers.md): what a review Task is bound to, the three
 // verdicts it can hand over, and the words the service and the console both use about it.
 // Declared once here: the service settles by this vocabulary and the pages show it.
 import { localeMap, onLocaleChange, t } from './i18n.ts';
@@ -97,7 +97,7 @@ export interface VerdictRecord extends Verdict {
 }
 
 // Why a rejection moves the reviewed Task up a tier, in the words of the tier it goes to
-// (roles-and-tiers.md §6, §10.3): the operate tier's product goes to execute, the execute
+// (roles-and-tiers.md): the operate tier's product goes to execute, the execute
 // tier's to decide. A Task already on the highest tier is the owner's to settle, below.
 export const escalatedReason = (tier: TierId): string => t('sh.review.escalatedReason', { tier: tierLabel(tier) });
 // The reason an execute-tier product used to be given, and the one the owner's own ledger

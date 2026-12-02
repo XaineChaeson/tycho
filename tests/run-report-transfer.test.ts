@@ -27,7 +27,7 @@ test('project handoff carries the sole formal report with stable identity; froze
   const make=(body?:string)=>{
     const task=source.createTask({projectId:project,title:'报告',goal:'分析',acceptance:'报告齐全'},USER);source.queueTask(task.id,USER);
     const run=source.createRun(task.id,{...LOGIN,snapshot:{...LOGIN.snapshot,access:{permission:'read',layer:'tools',args:[]}},login,machine:source.getMachine(MACHINE.id)!},USER);source.markRunRunning(run.id);
-    source.settleRun(run.id,0,receipt,{...(body?{finalReply:body}:{}),codeCheck:{result:'same'}});return run;
+    source.settleRun(run.id,0,receipt,{...(body?{finalReply:body}:{})});return run;
   };
   const saved=make('可移交的唯一正式正文'),legacy=make();
   const report=source.runReport(saved.id)!;

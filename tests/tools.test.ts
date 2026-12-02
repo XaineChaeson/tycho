@@ -25,7 +25,7 @@
 // tools (projects, machines, decisions) still being there.
 // And against the Router creating or changing a Task without a role, overriding the role's
 // tier without a reason, being given a tool to change a role, or reading a Task without
-// its role, the tier it runs on and where that tier came from (roles-and-tiers.md §3, §8).
+// its role, the tier it runs on and where that tier came from (roles-and-tiers.md).
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -284,7 +284,7 @@ test('create_task refuses what it cannot deliver and commits nothing', async (t)
   const count = f.count('task');
   assert.match((await call('create_task', { ...taskArgs, login_id: 't2' })).text, /arguments.login_id 只能是 t1/);
   // A name outside the two never reaches the ledger's own checks: the schema is where it
-  // stops (docs/design/roles-and-tiers.md §2).
+  // stops (docs/design/roles-and-tiers.md).
   assert.match((await call('create_task', { ...taskArgs, tier: 'strong2' })).text, TIER_REFUSAL);
   assert.match((await call('create_task', { ...taskArgs, login_id: 'none' })).text, /只能是/);
   // The pin's old name is not read as the new one: it is an argument nobody declares.

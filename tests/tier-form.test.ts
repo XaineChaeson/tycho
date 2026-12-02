@@ -133,8 +133,8 @@ test('every adapter declares a form the console can find, with nothing a JSON an
 // save, after the owner has left the row: the form's own text has to be one the executor takes.
 test('a tier the form writes is a tier the adapter itself takes', () => {
   const cases: [string, Adapter, string, TierValues][] = [
-    // Not CLAUDE_TEXT: its permissions block is a setting no tier may carry (roles-and-tiers.md
-    // §5), which the form keeps as it was and the adapter refuses on its own account.
+    // Not CLAUDE_TEXT: its permissions block is a setting no tier may carry,
+    // which the form keeps as it was and the adapter refuses on its own account.
     ['claude', claudeAdapter, CLAUDE_TEXT.replace('"permissions"', '"env"').replace('"defaultMode": "acceptEdits"', '"A": "1"'), PLAIN],
     ['codex', codexAdapter, CODEX_TEXT.replace('sandbox_mode=danger-full-access', 'model_verbosity=low'), PLAIN],
     ['dsh', dshAdapter, DSH_TEXT, WITH_PROVIDER],

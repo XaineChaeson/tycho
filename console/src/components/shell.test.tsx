@@ -499,8 +499,6 @@ test('sidebar constrains horizontal overflow, truncates long thread titles, enri
             project_id: 'p1',
             title: longTitle,
             assignment: {
-              role_id: 'implement',
-              role_name: '实现者',
               tier: 'standard',
               tier_source: 'default',
               login_name: 'DEV-WORKSTATION/gemini',
@@ -534,7 +532,7 @@ test('sidebar constrains horizontal overflow, truncates long thread titles, enri
   expect(threadLink.parentElement!.className).toContain('grid-cols-[minmax(0,1fr)]');
   expect(threadLink.parentElement!.className).toContain('min-w-0');
   expect(threadLink.querySelector('span')?.className).toContain('truncate');
-  expect(threadLink).toHaveAttribute('title', `${longTitle} · 实现者 · 标准档 · gemini @ DEV-WORKSTATION`);
+  expect(threadLink).toHaveAttribute('title', `${longTitle} · 标准档 · gemini @ DEV-WORKSTATION`);
 
   // Active threads stay in the sidebar; completed tasks are suppressed while active work exists.
   expect(within(nav).queryByRole('link', { name: '可续接已完成' })).toBeNull();

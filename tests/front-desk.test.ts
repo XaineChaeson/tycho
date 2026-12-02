@@ -72,8 +72,7 @@ for (const channel of ['wecom', 'weixin'] as const) {
       ...f.login.snapshot, tier: review.tier!, executor: reviewer.executor, tier_value: reviewer.tiers.standard,
     } }, USER);
     f.ledger.markRunRunning(run.id);
-    f.ledger.settleRun(run.id, 0, { status: 'done', summary: '通过', verdict: { result: 'pass', summary: '满足验收要求' } },
-      { codeCheck: { result: 'no-code' } });
+    f.ledger.settleRun(run.id, 0, { status: 'done', summary: '通过', verdict: { result: 'pass', summary: '满足验收要求' } });
     assert.equal(f.ledger.reviewGate(task.id), null);
 
     assert.equal(f.task(task.id).state, 'ready', 'owner acceptance prevents host auto-accept');

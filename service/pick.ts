@@ -55,7 +55,7 @@ const full = (candidate: Candidate): boolean => candidate.maxRuns !== undefined 
 export const usable = (candidate: Candidate, now: number): boolean => !candidate.credentialRejected && !candidate.credentialMissing && !resting(candidate, now) && !full(candidate) && !candidate.noMachine;
 
 // `candidates` are in the order to try them in — the tier's global order, or a group of it
-// (roles-and-tiers.md §11). The answer is the login to try, or what the Task is waiting for
+// (roles-and-tiers.md). The answer is the login to try, or what the Task is waiting for
 // when none can be tried.
 export function pickLogin(candidates: readonly Candidate[], { now, lead, warnAt }: PickOptions): { pick: string } | { wait: Wait } {
   const open = candidates.filter((candidate) => usable(candidate, now));
@@ -117,7 +117,7 @@ export function pickLogin(candidates: readonly Candidate[], { now, lead, warnAt 
 // The logins a Task may run as, in order of preference. A Task that names a login is pinned
 // to it and waits for it. One that names none takes whichever of its project's logins has
 // its tier: `allowed` says which may be used, and `order` — the tier's global order
-// (roles-and-tiers.md §11) — says which comes first; the project's own list no longer has an
+// (roles-and-tiers.md) — says which comes first; the project's own list no longer has an
 // order of its own. A login that is not in the store any more is not a candidate. Each
 // candidate is an account, which can go to any machine the project allows, or a machine's own
 // login, which can go only to its machine; the machine is chosen afterwards
@@ -147,7 +147,7 @@ export function candidateLogins(
   });
 }
 
-// The groups a Task's next Run is tried in, in order (roles-and-tiers.md §11.3): the
+// The groups a Task's next Run is tried in, in order (roles-and-tiers.md): the
 // Router's preference first, then the reviewers that have not seen this product, then every
 // candidate in the tier's order. Empty groups are left out; a pinned Task has one group,
 // its login, because the pin is the choice. A spread group exists only once another review
@@ -177,7 +177,7 @@ export function placementGroups(
 
 // The logins a knowledge gate may fall back to once no login of another executor
 // can take it: those of the executors that wrote its product/proposal, each in a fresh
-// independent session (roles-and-tiers.md §4 ②). Never for a task pinned to a login.
+// independent session (roles-and-tiers.md). Never for a task pinned to a login.
 export function sameExecutorReviewers(
   task: { login_id: string | null; tier: string | null; review_of_json?: string | null; knowledge_json?: string | null },
   allowed: readonly string[],

@@ -37,7 +37,7 @@ const TOKEN = 'oauth-token-of-the-router-account';
 const TIER = 'light';
 // The name the version 10 migration gives the Router's own tier file. It is not one this
 // program uses, and the step to version 15 leaves it standing: the Router stops and says
-// which two names to pick from (docs/design/roles-and-tiers.md §8).
+// which two names to pick from (docs/design/roles-and-tiers.md).
 const UPGRADE_TIER = 'default';
 const V9 = readFileSync(new URL('./fixtures/ledger/schema-v9.sql', import.meta.url), 'utf8');
 const V17 = readFileSync(new URL('./fixtures/ledger/schema-v17.sql', import.meta.url), 'utf8');

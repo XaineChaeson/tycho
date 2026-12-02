@@ -312,7 +312,7 @@ test('curation: one task per group of entries, merged while it waits; its change
     f.ledger.settleRun(run.id, 0, { status: 'done', summary: '整理', artifacts: [{ kind: 'report', ref: '最后一条消息' }], knowledge_verdict: {
       result: 'pass', reason: '乙重复甲',
       change: { inputs: [{ knowledge_id: b, revision: 1, disposition: 'replaced', replaced_by: a }, { knowledge_id: a, revision: 1, disposition: 'keep', note: '留下的那条' }], why: WHY, evidence: EVIDENCE },
-    } }, { codeCheck: { result: 'no-code' } });
+    } });
     return { task: f.task(first) };
   })();
   assert.equal(task.state, 'done');
