@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { isTierId, type TierId } from '../shared/tiers.ts';
-import { LEGACY_ORCHESTRATE_ROLE, NO_ROLE_REASON, PRESET_ROLES, VERIFY_ROLE_ID } from '../shared/roles.ts';
+import { canonicalTier, LEGACY_TIER_IDS, TIER_IDS, type LegacyTierId } from '../shared/tiers.ts';
+import { LEGACY_ORCHESTRATE_ROLE, NO_ROLE_REASON, PRESET_ROLES, VERIFY_ROLE_ID, type RoleConfig } from '../shared/roles.ts';
+import { getActiveLocale } from '../shared/i18n.ts';
 import { DEFAULT_GRANTS } from '../shared/grants.ts';
 import { PENDING_MACHINE_UID, type Source } from '../shared/sources.ts';
 import { machineRemote } from '../shared/remote.ts';
@@ -14,7 +15,7 @@ import { ulid } from './ids.ts';
 import { bindProjectHomeGuard } from './project-home-guard.ts';
 import { PROJECT_HOME_KEY_PREFIX, type ProjectHome, type ProjectOwnership } from './project-home.ts';
 
-export const SCHEMA_VERSION = 58;
+export const SCHEMA_VERSION = 59;
 // 42 adds admitted Router calls and links their committed business changes.
 // 41 is code sources (docs/design/code-sources.md; shared/sources.ts SOURCES_LEDGER_VERSION):
 // a project's repo/code_dir columns become an ordered sources list, and a Task is pinned to the
@@ -72,6 +73,52 @@ CREATE TABLE IF NOT EXISTS router_template (
 );
 `;
 
+const PERF_SCHEMA = `
+CREATE TABLE perf_task_state (
+  event_seq INTEGER PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+  at TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('draft', 'queued', 'running', 'stopping', 'ready', 'done', 'held', 'waiting_person', 'waiting_timer', 'needs_verification', 'abandoned')),
+  revision INTEGER NOT NULL
+);
+CREATE TABLE perf_lead_poll (
+  project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  minute_ms INTEGER NOT NULL CHECK (typeof(minute_ms) = 'integer' AND minute_ms % 60000 = 0),
+  outcome TEXT NOT NULL CHECK (outcome IN ('running', 'completed', 'failed', 'interrupted', 'missing', 'timeout', 'away', 'refused', 'invalid_response', 'other', 'preflight_disconnected')),
+  n INTEGER NOT NULL CHECK (typeof(n) = 'integer' AND n > 0),
+  total_ms INTEGER NOT NULL CHECK (typeof(total_ms) = 'integer' AND total_ms >= 0),
+  PRIMARY KEY(project_id, minute_ms, outcome)
+);
+CREATE INDEX perf_task_state_by_task_at ON perf_task_state(task_id, at, event_seq);
+CREATE INDEX perf_lead_poll_by_minute ON perf_lead_poll(minute_ms, project_id);
+CREATE INDEX perf_run_by_task_created ON run(task_id, created_at);
+CREATE INDEX perf_run_by_ended_task ON run(ended_at, task_id);
+CREATE INDEX perf_change_by_action_at ON change(action, at, run_id);
+CREATE INDEX perf_task_by_parent ON task(parent_id);
+`;
+const PERF_STATE_TRIGGERS = `
+CREATE TRIGGER perf_task_state_insert AFTER INSERT ON task
+BEGIN
+  INSERT INTO perf_task_state (task_id, at, state, revision) VALUES (NEW.id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), NEW.state, NEW.revision);
+END;
+CREATE TRIGGER perf_task_state_update AFTER UPDATE OF state, revision ON task
+WHEN NEW.state IS NOT OLD.state OR NEW.revision IS NOT OLD.revision
+BEGIN
+  INSERT INTO perf_task_state (task_id, at, state, revision) VALUES (NEW.id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), NEW.state, NEW.revision);
+END;
+`;
+
+export const LEAD_POLL_OUTCOMES = ['running','completed','failed','interrupted','missing','timeout','away','refused','invalid_response','other','preflight_disconnected'] as const;
+export type LeadPollOutcome = (typeof LEAD_POLL_OUTCOMES)[number];
+
+function beginPerfStateCoverage(conn: DatabaseSync, at: string): void {
+  conn.prepare(`INSERT INTO setting (id, created_at, key, value_json) VALUES (?, ?, 'perf_state_since', ?)`)
+    .run(ulid(), at, JSON.stringify(at));
+  conn.prepare(`INSERT INTO perf_task_state (task_id, at, state, revision)
+    SELECT id, ?, state, revision FROM task ORDER BY rowid`).run(at);
+  conn.exec(PERF_STATE_TRIGGERS);
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS project (
   id TEXT PRIMARY KEY,
@@ -96,7 +143,9 @@ CREATE TABLE IF NOT EXISTS project (
   dispatch_order_json TEXT,
   category TEXT,
   pinned INTEGER NOT NULL DEFAULT 0,
-  sort_order INTEGER NOT NULL DEFAULT 0
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  router_tier_v2 TEXT CHECK (router_tier_v2 IN ('light', 'standard')),
+  dispatch_order_v2_json TEXT
 );
 
 -- Persistent domain leads inside a project (docs/design/domain-leads.md §3.1).
@@ -127,6 +176,7 @@ CREATE TABLE IF NOT EXISTS project_lead (
   retired_at TEXT,
   retire_reason TEXT,
   default_pool_id TEXT REFERENCES node_pool(id) ON DELETE SET NULL,
+  router_tier_v2 TEXT CHECK (router_tier_v2 IN ('light', 'standard')),
   UNIQUE (project_id, name)
 );
 
@@ -178,7 +228,11 @@ CREATE TABLE IF NOT EXISTS task (
   -- Optional Node Pool scheduling target, required node labels, and soft warm-machine preference (docs/design/node-pools.md).
   pool_id TEXT REFERENCES node_pool(id) ON DELETE SET NULL,
   target_labels_json TEXT,
-  prefer_machine_id TEXT
+  prefer_machine_id TEXT,
+  review_policy TEXT CHECK (review_policy IN ('none', 'fast_diff', 'strict')),
+  legacy_tier_hint TEXT CHECK (legacy_tier_hint IN ('operate', 'execute', 'decide')),
+  owner_accept_required INTEGER NOT NULL DEFAULT 0 CHECK (owner_accept_required IN (0, 1)),
+  tier_override_contract INTEGER NOT NULL DEFAULT 1 CHECK (tier_override_contract IN (1, 2))
 );
 
 CREATE INDEX IF NOT EXISTS task_by_lead ON task(project_id, lead_id, state);
@@ -533,7 +587,8 @@ CREATE TABLE IF NOT EXISTS account (
   provider_json TEXT,
   -- When the token this account holds now was stored; null when nothing recorded one
   -- (docs/design/native-login.md §2). A fact about the credential, not part of its configuration.
-  credential_at TEXT
+  credential_at TEXT,
+  tiers_v2_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS machine_login (
@@ -547,6 +602,7 @@ CREATE TABLE IF NOT EXISTS machine_login (
   permission_mode TEXT,
   timeout_ms INTEGER,
   max_runs INTEGER,
+  tiers_v2_json TEXT,
   PRIMARY KEY (machine_id, executor)
 );
 
@@ -644,7 +700,8 @@ CREATE TABLE IF NOT EXISTS role (
   default_tier TEXT NOT NULL,
   permission TEXT NOT NULL,
   deliverable TEXT NOT NULL,
-  needs_review INTEGER NOT NULL
+  needs_review INTEGER NOT NULL,
+  default_tier_contract INTEGER NOT NULL DEFAULT 1 CHECK (default_tier_contract IN (1, 2))
 );
 
 CREATE TABLE IF NOT EXISTS knowledge (
@@ -1037,7 +1094,8 @@ CREATE TABLE IF NOT EXISTS node_pool (
   tier_defaults_json TEXT,
   token_hash TEXT,
   token_prefix TEXT,
-  token_expires_at TEXT
+  token_expires_at TEXT,
+  tier_defaults_v2_json TEXT
 );
 CREATE INDEX IF NOT EXISTS machine_by_pool ON machine(pool_id);
 CREATE INDEX IF NOT EXISTS task_by_pool ON task(pool_id, state);
@@ -1048,7 +1106,18 @@ CREATE INDEX IF NOT EXISTS task_by_pool ON task(pool_id, state);
 // review follows its product, roles-and-tiers.md §11.5), or else its role's default — with
 // where that came from. Nothing stores a copy (docs/design/roles-and-tiers.md §3.3). Callers
 // qualify their own conditions with `task.`: the role has an id and a created_at of its own.
-export const TASK_SELECT = `SELECT task.*, COALESCE(task.tier_override, json_extract(task.review_of_json, '$.tier'), role.default_tier) AS tier, role.permission AS permission,
+const RAW_TASK_TIER = `COALESCE(task.tier_override, json_extract(task.review_of_json, '$.tier'), task.legacy_tier_hint, role.default_tier)`;
+const CANONICAL_TASK_TIER = LEGACY_TIER_IDS
+  .map((raw) => `WHEN '${raw}' THEN '${canonicalTier(raw)}'`).join(' ');
+const TASK_TIER_CONTRACT = `CASE WHEN task.tier_override IS NOT NULL THEN task.tier_override_contract
+  WHEN json_extract(task.review_of_json, '$.tier') IS NOT NULL THEN 2 ELSE role.default_tier_contract END`;
+export const TASK_SELECT = `SELECT task.*, ${RAW_TASK_TIER} AS tier_raw,
+  CASE WHEN ${TASK_TIER_CONTRACT} = 2 AND ${RAW_TASK_TIER} IN ('${TIER_IDS.join("', '")}') THEN ${RAW_TASK_TIER}
+    ELSE CASE ${RAW_TASK_TIER} ${CANONICAL_TASK_TIER} END END AS tier,
+  CASE WHEN task.review_of_json IS NOT NULL THEN 'none'
+    ELSE COALESCE(task.review_policy, CASE WHEN role.needs_review = 1 THEN 'strict' ELSE 'none' END) END AS effective_review_policy,
+  CASE WHEN task.review_policy IS NULL THEN 'role' ELSE 'override' END AS review_policy_source,
+  CASE WHEN task.review_of_json IS NOT NULL THEN 'read' ELSE role.permission END AS permission,
   CASE WHEN task.tier_override IS NOT NULL AND task.tier_escalated = 1 THEN 'escalated'
        WHEN task.tier_override IS NOT NULL THEN 'override'
        WHEN json_extract(task.review_of_json, '$.tier') IS NOT NULL THEN 'reviewed'
@@ -1057,11 +1126,11 @@ export const TASK_SELECT = `SELECT task.*, COALESCE(task.tier_override, json_ext
 
 // The preset roles, written into a new ledger and into one the step to version 16 brings
 // forward: the ones this program declares, so both start from the same four.
-function seedRoles(conn: DatabaseSync): void {
+function seedRoles(conn: DatabaseSync, roles: readonly RoleConfig[] = PRESET_ROLES): void {
   const at = new Date().toISOString();
   const insert = conn.prepare(`INSERT INTO role (id, created_at, updated_at, name, description, default_tier, permission, deliverable, needs_review)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`);
-  for (const role of PRESET_ROLES) {
+  for (const role of roles) {
     insert.run(role.id, at, at, role.name, role.description, role.default_tier, role.permission, role.deliverable, role.needs_review ? 1 : 0);
   }
 }
@@ -1075,7 +1144,7 @@ const ROUTER_TIER = 'default';
 // what each becomes — the only guess made about an old name. A Map rather than an object:
 // `constructor`, `toString` and `__proto__` are names a tier list can really hold, and none of
 // them is one the mapping knows (docs/design/roles-and-tiers.md §8).
-export const TIER_RENAMES: ReadonlyMap<string, TierId> = new Map<string, TierId>([
+export const TIER_RENAMES: ReadonlyMap<string, LegacyTierId> = new Map<string, LegacyTierId>([
   ['cheap', 'execute'],
   ['strong', 'decide'],
 ]);
@@ -1141,6 +1210,71 @@ function redactedRemote(value: string): string {
   }
 }
 
+const V58_ROLE_TEXT = {
+  "zh-CN": {
+    "implement": [
+      "实现",
+      "改代码、写测试并交付提交。"
+    ],
+    "review": [
+      "审阅",
+      "对已有产物进行独立审阅并给出结论（只读）。"
+    ],
+    "analyse": [
+      "分析",
+      "调研、设计、诊断分析并交付报告（只读）。"
+    ],
+    "verify": [
+      "验证",
+      "执行测试、复现或运维操作并交付报告。"
+    ]
+  },
+  "en": {
+    "implement": [
+      "Implement",
+      "Edit code, write tests, and deliver commits."
+    ],
+    "review": [
+      "Review",
+      "Independently review existing deliverables and return a verdict (read-only)."
+    ],
+    "analyse": [
+      "Analyse",
+      "Research, design, diagnose, and deliver a report (read-only)."
+    ],
+    "verify": [
+      "Verify",
+      "Run tests, reproductions, or operational checks and deliver a report."
+    ]
+  }
+} as const;
+const V58_ROLE_SHAPES = [
+  { id: 'implement', default_tier: 'execute', permission: 'write', deliverable: 'commit', needs_review: true },
+  { id: 'review', default_tier: 'decide', permission: 'read', deliverable: 'verdict', needs_review: false },
+  { id: 'analyse', default_tier: 'decide', permission: 'read', deliverable: 'report', needs_review: false },
+  { id: 'verify', default_tier: 'operate', permission: 'write', deliverable: 'report', needs_review: false },
+] as const;
+
+// Migration 15 seeded the pre-operate verification role. Migration 36 changes it to operate.
+function rolesAt16(locale: keyof typeof V58_ROLE_TEXT): readonly RoleConfig[] {
+  return V58_ROLE_SHAPES.map(role => {
+    const [name, description] = V58_ROLE_TEXT[locale][role.id];
+    return { ...role, name, description, default_tier: role.id === 'verify' ? 'execute' : role.default_tier };
+  });
+}
+
+function refreshPresetRoleText(conn: DatabaseSync): void {
+  const find = conn.prepare(`SELECT name, description FROM role WHERE id = ? AND default_tier = ?
+    AND permission = ? AND deliverable = ? AND needs_review = ?`);
+  const update = conn.prepare(`UPDATE role SET name = ?, description = ? WHERE id = ?
+    AND NOT EXISTS (SELECT 1 FROM role WHERE name = ? AND id <> ?)`);
+  for (const role of V58_ROLE_SHAPES) {
+    const row = find.get(role.id, role.default_tier, role.permission, role.deliverable, Number(role.needs_review));
+    const next = PRESET_ROLES.find(preset => preset.id === role.id);
+    if (!row || !next || !Object.values(V58_ROLE_TEXT).some(text => text[role.id][0] === row.name && text[role.id][1] === row.description)) continue;
+    update.run(next.name, next.description, role.id, next.name, role.id);
+  }
+}
 const MIGRATIONS: Record<number, Migration> = {
   // To 5: execution targets moved from config.json into the ledger.
   4: (conn) =>
@@ -1454,7 +1588,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS machine_one_claim ON machine(claim_hash) WHERE
         setTier.run(to, task.id);
         continue;
       }
-      if (isTierId(task.tier) || task.state === 'done' || task.state === 'abandoned' || live.has(task.id)) continue;
+      if (['operate', 'execute', 'decide'].includes(task.tier) || task.state === 'done' || task.state === 'abandoned' || live.has(task.id)) continue;
       const holders = collided.get(task.tier);
       park.run(holders ? collidedTierText(task.tier, holders) : staleTierReason(task.tier), task.id);
     }
@@ -1491,7 +1625,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS machine_one_claim ON machine(claim_hash) WHERE
 ALTER TABLE task ADD COLUMN role_id TEXT;
 ALTER TABLE task ADD COLUMN tier_override TEXT;
 ALTER TABLE task ADD COLUMN tier_reason TEXT;`);
-    seedRoles(conn);
+    seedRoles(conn, rolesAt16(getActiveLocale() === 'en' ? 'en' : 'zh-CN'));
     conn.prepare(
       `UPDATE task SET state = 'waiting_person', reason = ?, wake_at = NULL
        WHERE (state IN ('queued', 'held', 'waiting_timer')
@@ -3101,6 +3235,38 @@ DELETE FROM trigger_rule WHERE source = 'webhook';`);
       CREATE INDEX IF NOT EXISTS task_by_pool ON task(pool_id, state);
     `);
   },
+  // To 59: expand the ledger without altering historical Run, review, or receipt payloads.
+  58: (conn) => {
+    conn.exec(`
+      ALTER TABLE project ADD COLUMN router_tier_v2 TEXT CHECK (router_tier_v2 IN ('light', 'standard'));
+      ALTER TABLE project ADD COLUMN dispatch_order_v2_json TEXT;
+      ALTER TABLE project_lead ADD COLUMN router_tier_v2 TEXT CHECK (router_tier_v2 IN ('light', 'standard'));
+      ALTER TABLE account ADD COLUMN tiers_v2_json TEXT;
+      ALTER TABLE machine_login ADD COLUMN tiers_v2_json TEXT;
+      ALTER TABLE node_pool ADD COLUMN tier_defaults_v2_json TEXT;
+      ALTER TABLE task ADD COLUMN review_policy TEXT CHECK (review_policy IN ('none', 'fast_diff', 'strict'));
+      ALTER TABLE task ADD COLUMN legacy_tier_hint TEXT CHECK (legacy_tier_hint IN ('operate', 'execute', 'decide'));
+      ALTER TABLE task ADD COLUMN owner_accept_required INTEGER NOT NULL DEFAULT 0 CHECK (owner_accept_required IN (0, 1));
+      ALTER TABLE task ADD COLUMN tier_override_contract INTEGER NOT NULL DEFAULT 1 CHECK (tier_override_contract IN (1, 2));
+      ALTER TABLE role ADD COLUMN default_tier_contract INTEGER NOT NULL DEFAULT 1 CHECK (default_tier_contract IN (1, 2));
+    `);
+    conn.exec(`WITH effective AS (
+      SELECT task.id, COALESCE(task.tier_override,
+        CASE WHEN json_valid(task.review_of_json) THEN json_extract(task.review_of_json, '$.tier') END, role.default_tier) AS raw
+      FROM task LEFT JOIN role ON role.id = task.role_id
+      WHERE task.state NOT IN ('done', 'abandoned')
+    )
+    UPDATE task SET owner_accept_required = 1, legacy_tier_hint = (
+      SELECT raw FROM effective WHERE effective.id = task.id AND raw IN ('operate', 'execute', 'decide')
+    ) WHERE id IN (SELECT id FROM effective);`);
+    conn.exec(`UPDATE task SET owner_accept_required = 1 WHERE id IN (
+      SELECT task_id FROM change WHERE action = 'task.create'
+      AND CASE WHEN json_valid(detail_json) THEN json_extract(detail_json, '$.on_ready') END = 'notify_owner'
+    )`);
+    refreshPresetRoleText(conn);
+    conn.exec(PERF_SCHEMA);
+    beginPerfStateCoverage(conn, nowIso());
+  },
 };
 
 // The tables a ledger of each version cannot be without: what tells one from a file that
@@ -3249,6 +3415,10 @@ const LEDGER_TABLES: Record<number, readonly string[]> = {
     'knowledge', 'knowledge_proposal', 'knowledge_revision', 'knowledge_evidence', 'knowledge_client', 'router_segment', 'router_context', 'front_desk', 'push',
     'trigger_rule', 'trigger_fire', 'trigger_cursor', 'inbound_source', 'inbound_key', 'usage', 'work_cleanup', 'machine_login_refusal', 'router_call', 'router_exchange', 'router_template', 'inbound_receipt_reply', 'project_file', 'project_files_cleanup', 'im_group_binding', 'im_group_context',
     'wiki_vault', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'cross_project_ref', 'task_contract', 'project_lead', 'skill_source', 'node_pool'],
+  59: [...V4_TABLES.filter((table) => table !== 'router_session' && table !== 'decision'), 'account', 'machine', 'machine_login', 'login_state', 'machine_invite', 'machine_material', 'role',
+    'knowledge', 'knowledge_proposal', 'knowledge_revision', 'knowledge_evidence', 'knowledge_client', 'router_segment', 'router_context', 'front_desk', 'push',
+    'trigger_rule', 'trigger_fire', 'trigger_cursor', 'inbound_source', 'inbound_key', 'usage', 'work_cleanup', 'machine_login_refusal', 'router_call', 'router_exchange', 'router_template', 'inbound_receipt_reply', 'project_file', 'project_files_cleanup', 'im_group_binding', 'im_group_context',
+    'wiki_vault', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'cross_project_ref', 'task_contract', 'project_lead', 'skill_source', 'node_pool', 'perf_task_state', 'perf_lead_poll'],
 };
 
 interface MigrationHooks {
@@ -3638,7 +3808,10 @@ function applySchema(conn: DatabaseSync): void {
   conn.exec('BEGIN IMMEDIATE');
   try {
     conn.exec(SCHEMA);
+    conn.exec(PERF_SCHEMA);
+    beginPerfStateCoverage(conn, nowIso());
     seedRoles(conn);
+    conn.exec('UPDATE role SET default_tier_contract = 2');
     conn
       .prepare('INSERT INTO setting (id, created_at, key, value_json) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO NOTHING')
       .run(ulid(), nowIso(), 'schema_version', JSON.stringify(SCHEMA_VERSION));

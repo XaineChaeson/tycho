@@ -1,3 +1,5 @@
+import type { TaskCreationIntent } from '../shared/review.ts';
+import { taskCreationIntent } from './review.ts';
 // Triggers (docs/design/triggers.md): a rule of a project that, when it is due, hands the project's
 // Router one message, and the tycho-wide inbound sources whose callers' events do the same (§2.2).
 // The rule, each accepted occurrence and the cursor of a scheduled rule are ledger rows; an
@@ -180,7 +182,7 @@ interface FireRow {
 
 // A rule as pages and tools read it, with what follows from it now: the next moment, whether it
 // has none left, and what was last refused.
-export interface TriggerView {
+export interface TriggerView extends TaskCreationIntent {
   id: string;
   project_id: string;
   name: string;
@@ -339,6 +341,8 @@ interface Target {
 }
 
 interface TriggerInput {
+  review_policy?: unknown;
+  owner_accept_required?: unknown;
   name?: unknown;
   instruction?: unknown;
   // 'schedule' (the default) or 'event'; fixed once the rule is made.
@@ -365,7 +369,7 @@ interface InboundInput {
   lead_routes?: unknown;
 }
 
-interface Definition {
+interface Definition extends TaskCreationIntent {
   name: string;
   instruction: string;
   // The time rule or the subscription, by the rule's source.
@@ -415,8 +419,22 @@ export function createTriggers(
   write: <T>(fn: () => T) => T,
   options: { policy: () => TriggerPolicy; notify?: (kind: string, payload: object) => void; touchLead?: (leadId: string, at: string, ctx: Ctx) => void },
 ) {
-  const scheduleOf = (row: RuleRow): Schedule => JSON.parse(row.params_json) as Schedule;
-  const filterOf = (row: RuleRow): EventFilter => JSON.parse(row.params_json) as EventFilter;
+  function parametersOf(row: RuleRow): { rule: Schedule | EventFilter; intent: TaskCreationIntent } {
+    const { task_intent, ...rule } = JSON.parse(row.params_json) as (Schedule | EventFilter) & { task_intent?: TaskCreationIntent };
+    return { rule, intent: task_intent ?? {} };
+  }
+  const scheduleOf = (row: RuleRow): Schedule => parametersOf(row).rule as Schedule;
+  const filterOf = (row: RuleRow): EventFilter => parametersOf(row).rule as EventFilter;
+  function parametersJson(definition: Definition): string {
+    const intent = taskCreationIntent(definition);
+    return JSON.stringify({ ...definition.schedule, ...(Object.keys(intent).length ? { task_intent: intent } : {}) });
+  }
+  function freezeTaskIntent(row: RuleRow | undefined, messageId: string): void {
+    if (!row) return;
+    const { intent } = parametersOf(row);
+    if (Object.keys(intent).length === 0) return;
+    writeChange(db, "message.task_intent", { actor: "trigger:" + row.id, messageId }, {}, intent);
+  }
   const projectsOf = (row: SourceRow): string[] => JSON.parse(row.projects_json) as string[];
   const leadRoutesOf = (json: string | null | undefined): Record<string, string> => {
     if (!json) return {};
@@ -536,9 +554,10 @@ export function createTriggers(
     const broadcast_groups = parseBroadcastGroups(raw.broadcast_groups, false);
     const broadcast_group_ids = parseBroadcastGroupIds(raw.broadcast_group_ids, []);
     const lead_id = parseLeadId(raw.lead_id, projectId);
+    const intent = taskCreationIntent(raw);
     if (source === 'event') {
       // No moments: nothing is missed, and a deadline is the only time it has.
-      return { name, instruction, schedule: filterIn(raw.event, projectId), missed: 'latest', expires_at: expiresIn(raw.expires_at), push_final: raw.push_final === true, broadcast_groups, broadcast_group_ids, lead_id };
+      return { name, instruction, schedule: filterIn(raw.event, projectId), missed: 'latest', expires_at: expiresIn(raw.expires_at), push_final: raw.push_final === true, broadcast_groups, broadcast_group_ids, lead_id, ...intent };
     }
     const schedule = !newRule && held !== undefined ? held : scheduleIn(raw.schedule);
     if (newRule && schedule.kind === 'once' && Date.parse(schedule.at) <= now.getTime()) throw new InputError(`一次性的时刻已经过了：${schedule.at}`);
@@ -549,7 +568,7 @@ export function createTriggers(
     }
     const missed = raw.missed ?? 'latest';
     if (!MISSED_POLICIES.includes(missed as MissedPolicy)) throw new InputError(`错过怎么办只能是 ${MISSED_POLICIES.join(' 或 ')}：${String(missed)}`);
-    return { name, instruction, schedule, missed: missed as MissedPolicy, expires_at: expiresIn(raw.expires_at), push_final: raw.push_final === true, broadcast_groups, broadcast_group_ids, lead_id };
+    return { name, instruction, schedule, missed: missed as MissedPolicy, expires_at: expiresIn(raw.expires_at), push_final: raw.push_final === true, broadcast_groups, broadcast_group_ids, lead_id, ...intent };
   }
 
   function expiresIn(raw: unknown): string | null {
@@ -598,6 +617,7 @@ export function createTriggers(
     const leadId = row.lead_id ?? null;
     const leadName = leadId === null ? null : (db.get<{ name: string }>('SELECT name FROM project_lead WHERE id = ?', leadId)?.name ?? null);
     return {
+      ...parametersOf(row).intent,
       instruction: row.instruction,
       missed: row.missed,
       expires_at: row.expires_at,
@@ -980,6 +1000,7 @@ export function createTriggers(
       if (!body) throw new Error(`附带触发器的消息不存在：${occurrence.attachTo}`);
       db.run('UPDATE message SET text = ? WHERE id = ?', `${body.text}\n\n${render(rule!, occurrence.data, moments, atLeast, late)}`, occurrence.attachTo);
       insert({ outcome: 'delivered', messageId: occurrence.attachTo });
+      freezeTaskIntent(rule, occurrence.attachTo);
       return receipt({ id: fireId, outcome: 'delivered', message_id: occurrence.attachTo }, false);
     } else {
       // Independent facts wait in a bounded queue of the project's trigger messages; the owner's
@@ -990,6 +1011,7 @@ export function createTriggers(
     const body = rule !== undefined ? render(rule, occurrence.data, moments, atLeast, late) : renderInbound(source!, occurrence.eventId, occurrence.data);
     const messageId = deliverMessage(target, fireId, body, now);
     insert({ outcome: 'delivered', messageId });
+    freezeTaskIntent(rule, messageId);
     if (source?.result_reply === 1 && source.kind === 'tycho-v1') db.run('INSERT INTO inbound_receipt_reply (fire_id) VALUES (?)', fireId);
     return receipt({ id: fireId, outcome: 'delivered', message_id: messageId }, false);
   }
@@ -1085,7 +1107,7 @@ export function createTriggers(
         db.run(
           `INSERT INTO trigger_rule (id, created_at, updated_at, project_id, name, enabled, source, params_json, instruction, missed, expires_at, push_final, broadcast_groups, broadcast_group_ids_json, revision, created_by, lead_id)
            VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-          id, iso(now), iso(now), projectId, def.name, source, JSON.stringify(def.schedule), def.instruction, def.missed, def.expires_at, def.push_final ? 1 : 0,
+          id, iso(now), iso(now), projectId, def.name, source, parametersJson(def), def.instruction, def.missed, def.expires_at, def.push_final ? 1 : 0,
           def.broadcast_groups ? 1 : 0, JSON.stringify(def.broadcast_group_ids), ctx.actor, def.lead_id,
         );
         // Only a time rule has moments to keep its place by.
@@ -1101,11 +1123,12 @@ export function createTriggers(
         const row = loadRule(id);
         const timed = row.source === 'schedule';
         if (patch.source !== undefined && patch.source !== row.source) throw new InputError('触发器的来源建好后不能改：要换就新建一个');
-        const held = JSON.parse(row.params_json) as Schedule | EventFilter;
+        const { rule: held, intent } = parametersOf(row);
         const was: Definition = {
           name: row.name, instruction: row.instruction, schedule: held, missed: row.missed, expires_at: row.expires_at,
           push_final: row.push_final === 1, broadcast_groups: row.broadcast_groups === 1, broadcast_group_ids: groupIdsOf(row.broadcast_group_ids_json),
           lead_id: row.lead_id ?? null,
+          ...intent,
         };
         const before: TriggerInput = { ...was, schedule: timed ? held : undefined, event: row.source === 'event' ? held : undefined };
         // The rule's own source decides which of the two it reads; the other is not its to take.
@@ -1125,7 +1148,7 @@ export function createTriggers(
         if (fields.length === 0) return view(row);
         db.run(
           `UPDATE trigger_rule SET name = ?, instruction = ?, params_json = ?, missed = ?, expires_at = ?, push_final = ?, broadcast_groups = ?, broadcast_group_ids_json = ?, lead_id = ?, revision = revision + 1, updated_at = ? WHERE id = ?`,
-          def.name, def.instruction, JSON.stringify(def.schedule), def.missed, def.expires_at, def.push_final ? 1 : 0,
+          def.name, def.instruction, parametersJson(def), def.missed, def.expires_at, def.push_final ? 1 : 0,
           def.broadcast_groups ? 1 : 0, JSON.stringify(def.broadcast_group_ids), def.lead_id, iso(now), id,
         );
         if (timed) moveCursor(id, now);

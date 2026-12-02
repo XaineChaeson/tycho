@@ -9,7 +9,7 @@ import {
   DELIVERABLES, ENFORCED_TEXT, PERMISSIONS, REVIEW_KEEP_TEXT, REVIEW_ROLE_ID, REVIEW_SHAPE, REVIEW_SHAPE_TEXT,
   REVIEW_TIER_TEXT, deliverableLabel, permissionLabel, type DeliverableId, type PermissionId, type RoleConfig,
 } from '@shared/roles.ts';
-import { TIERS, tierLabel, type TierId } from '@shared/tiers.ts';
+import { TIERS, canonicalTier, tierLabel, type TierId } from '@shared/tiers.ts';
 import { Callout, Card, Field, Mono, Note, Problem } from '@/components/bits';
 import { Page, PageLead } from '@/components/page';
 import { Badge } from '@/components/ui/badge';
@@ -368,7 +368,7 @@ export function RolesPage() {
                           <Mono className="flex-none text-[11px] text-faint">{role.id}</Mono>
                         </div>
                         <div className="flex flex-wrap items-center gap-1">
-                          <Badge tone="plain" className="px-1.5 py-0 text-[11px]">{shortTierLabel(role.default_tier)}</Badge>
+                          <Badge tone="plain" className="px-1.5 py-0 text-[11px]">{shortTierLabel(canonicalTier(role.default_tier) ?? "standard")}</Badge>
                           <Badge tone={role.permission === 'read' ? 'plain' : 'running'} className="px-1.5 py-0 text-[11px]">
                             {permissionLabel(role.permission)}
                           </Badge>

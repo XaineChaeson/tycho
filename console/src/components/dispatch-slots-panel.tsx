@@ -222,7 +222,7 @@ export function DispatchSlotsPanel({
   const { locale, t } = useI18n();
   const resolvedAriaLabel = ariaLabel ?? t('acct.slots.defaultAria');
   const [simOpen, setSimOpen] = useState(false);
-  const [simTier, setSimTier] = useState<TierId>('execute');
+  const [simTier, setSimTier] = useState<TierId>('standard');
   const [simMachine, setSimMachine] = useState<string>('any');
   const [simBusy, setSimBusy] = useState<Record<string, number>>({});
   const [draftWarn, setDraftWarn] = useState<number | null>(null);

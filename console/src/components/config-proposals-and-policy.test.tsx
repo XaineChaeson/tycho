@@ -161,7 +161,7 @@ test('DispatchSlotsPanel splits unverified multi-machine logins, renders live ba
   const allKeys = entries.map((e) => e.key);
   const fallbackKeys = new Map(entries.map((e) => [e.key, e.fallbackKeys]));
   const slotsByTier = Object.fromEntries(
-    (['decide', 'execute', 'operate'] as TierId[]).map((tier) => [
+    (['standard', 'light'] as TierId[]).map((tier) => [
       tier,
       deriveEffectiveTierSlots(allKeys, page.dispatch_slots?.[tier], [], fallbackKeys),
     ]),

@@ -1,3 +1,4 @@
+import { stripWorkflowSchema } from './synthetic-migration.ts';
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -46,6 +47,7 @@ test('schema migration v45 -> v46, verifySnapshot, and bindProjectHomeGuard', (t
   initial.close();
 
   const raw = new DatabaseSync(dbPath, { enableForeignKeyConstraints: false });
+  stripWorkflowSchema(raw);
   raw.exec(`
     DROP TABLE im_group_binding;
     DROP TABLE im_group_context;

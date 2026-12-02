@@ -77,6 +77,7 @@ export interface NodePoolRecord {
   maxNodes: number | null;
   trustLocalExecutors: string[];
   tierDefaults: Record<string, Record<string, Tier>>;
+  tierDefaultsV2: Record<string, Record<string, Tier>>;
   tokenPrefix: string | null;
   tokenExpiresAt: string | null;
   hasToken: boolean;

@@ -17,7 +17,7 @@ import type { Executors, Provider, Tier } from '../adapters/types.ts';
 import type { Account, AccountStore, Login } from '../runner/snapshot.ts';
 import { tierFormSpec, type TierFormSpec } from '../shared/tier-form.ts';
 import type { ProviderForm } from '../shared/provider-form.ts';
-import { isTierId, tierOnlyText } from '../shared/tiers.ts';
+import { isTierInput, tierOnlyText } from '../shared/tiers.ts';
 import type { CredentialState, LoginStatus } from '../shared/labels.ts';
 import { accountNameProblem, NO_CREDENTIAL_TEXT, takesTypedLogin, type AccountLoginWay } from '../shared/logins.ts';
 import { InputError } from './errors.ts';
@@ -107,7 +107,7 @@ export function checkLoginSettings(executor: string, input: LoginSettingsInput, 
   for (const [tier, value] of tierEntries) {
     // The names are the interface between a Task and a login: a login may have only these
     // two, and only this many (docs/design/roles-and-tiers.md §2).
-    if (!isTierId(tier)) throw new InputError(tierOnlyText(tier));
+    if (!isTierInput(tier)) throw new InputError(tierOnlyText(tier));
     tiers[tier] = tierOf(executors, executor, tier, value);
   }
 

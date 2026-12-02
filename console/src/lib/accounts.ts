@@ -3,7 +3,7 @@ import { shapeOf, type TierFieldName, type TierFormSpec, type TierShape } from '
 import type { ProviderDraft } from '@shared/provider-form.ts';
 import { modelText, tierText } from '@shared/labels.ts';
 import { formatTime } from '@shared/time.ts';
-import { TIER_IDS, isTierId } from '@shared/tiers.ts';
+import { TIER_IDS, isLegacyTierId, isTierId } from '@shared/tiers.ts';
 import type { AccountModels, MachineCheck, Account, Tier } from './types.ts';
 
 const MINUTE_MS = 60_000;
@@ -57,10 +57,13 @@ export const blankTier = (row: TierRow): boolean => row.value.trim() === '';
 // The rows of the form, in the one order there is: the tiers, always all present — a name
 // the account does not hold is a blank row — and then any name the ledger still keeps from
 // an older layout, marked as such by its not being one of the tiers.
-export const tierRowsOf = (tiers: Record<string, Tier> | undefined): TierRow[] => [
-  ...TIER_IDS.map((id) => (tiers?.[id] === undefined ? { name: id, value: '', held: false } : rowOf(id, tiers[id]!))),
-  ...Object.entries(tiers ?? {}).filter(([name]) => !isTierId(name)).map(([name, tier]) => rowOf(name, tier)),
-];
+export const tierRowsOf = (tiers: Record<string, Tier> | undefined): TierRow[] => {
+  const displayed = { light: tiers?.light ?? tiers?.operate, standard: tiers?.standard ?? tiers?.execute ?? tiers?.decide };
+  return [
+    ...TIER_IDS.map((id) => displayed[id] === undefined ? { name: id, value: "", held: false } : rowOf(id, displayed[id]!)),
+    ...Object.entries(tiers ?? {}).filter(([name]) => !isTierId(name) && !isLegacyTierId(name)).map(([name, tier]) => rowOf(name, tier)),
+  ];
+};
 
 export const formOf = (account: Partial<Omit<Account, 'credential' | 'id'>> & { executor: string }): AccountForm => ({
   name: account.name ?? '',

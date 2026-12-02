@@ -136,6 +136,7 @@ export interface ProjectRow {
   // Null account inherits the service default. Null tier uses the selected executor's default.
   router_account: string | null;
   router_tier: string | null;
+  router_tier_v2?: string | null;
   // Optional single-group category for organizing projects in the sidebar and projects directory.
   category: string | null;
   // 1 when pinned to the top of the project list.

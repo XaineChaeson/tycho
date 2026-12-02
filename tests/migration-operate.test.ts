@@ -59,7 +59,7 @@ test('a version 36 ledger’s verify role moves to the operate tier, a role the 
   // The substitute is a judgment, not a copy: a login with no operate content keeps exactly
   // what it had, and its operate work runs on the execute content (roles-and-tiers.md §10.3).
   assert.deepEqual({ ...ledger.getAccount('l1')!.tiers }, { execute: { kind: 'content', text: 'x' } });
-  assert.deepEqual([ledger.getTask('k1').tier, ledger.getTask('k1').tier_source], ['operate', 'default'], '没结束的任务不改，档位由职能推出');
+  assert.deepEqual([ledger.getTask('k1').tier, ledger.getTask('k1').tier_source], ['light', 'default'], '没结束的任务不改，档位由职能推出');
   ledger.close();
   assert.equal(verifySnapshot(path).get('schema_version'), String(SCHEMA_VERSION));
 });

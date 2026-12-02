@@ -19,7 +19,7 @@ import { InputError } from '../service/errors.ts';
 import { createMachines } from '../service/machines.ts';
 import { serviceSettings } from '../service/service-settings.ts';
 import { createTools } from '../service/tools.ts';
-import { TIER_IDS, tierNamesText, tierValueFrom } from '../shared/tiers.ts';
+import { LEGACY_TIER_IDS, TIER_IDS, tierNamesText, tierValueFrom } from '../shared/tiers.ts';
 import { accepting, claudeTier, content, fixture, USER } from './helpers.ts';
 
 const EXECUTORS = { claude: claudeAdapter, codex: codexAdapter, dsh: dshAdapter };
@@ -48,7 +48,7 @@ test('an account holds the tier names, some or all, and no other name', () => {
   for (const name of ['cheap', 'strong', 'escalation', 'fast', 'constructor', '__proto__']) {
     assert.equal(
       refusal(() => account({ [name]: claudeTier('/t') })),
-      `档位只有${tierNamesText}三个，不能有 ${name}`,
+      `档位只有${tierNamesText}两个，不能有 ${name}`,
       name,
     );
   }
@@ -126,16 +126,16 @@ test('the Router overrides a Task\'s tier only with one of the names, and the sc
   const override = (tier: string) => ({ tier, reason: '这一个确实不同' });
   for (const name of ['create_task', 'update_task'] as const) {
     const tier = schema(name).tier_override.properties.tier;
-    assert.deepEqual(tier.enum, [...TIER_IDS], name);
-    assert.match(tier.description, /operate（操作档）/, name);
-    assert.match(tier.description, /execute（执行档）/, name);
-    assert.match(tier.description, /decide（决策档）/, name);
+    assert.deepEqual(tier.enum, [...TIER_IDS, ...LEGACY_TIER_IDS], name);
+    assert.match(tier.description, /light（轻量档）/, name);
+    assert.match(tier.description, /standard（标准档）/, name);
+
   }
   // A name outside them never reaches the ledger: the schema is the check.
   for (const tier of ['cheap', 'strong', 'escalation', 'nope']) {
     const refused = await call('create_task', { ...args, tier_override: override(tier) });
     assert.equal(refused.isError, true, tier);
-    assert.match(refused.text, /arguments\.tier_override\.tier 只能是 operate、execute、decide/, tier);
+    assert.match(refused.text, /arguments\.tier_override\.tier 只能是 light、standard、operate、execute、decide/, tier);
   }
   assert.equal(f.count('task'), 0, '被拒的调用什么都不写');
   // A tier the account does not hold and cannot substitute succeeds with an advisory warning.
@@ -148,24 +148,24 @@ test('the Router overrides a Task\'s tier only with one of the names, and the sc
   const made = await call('create_task', args);
   assert.equal(made.isError, false, made.text);
   const taskId = made.text.split('：')[1]!;
-  assert.match((await call('update_task', { task_id: taskId, tier_override: override('cheap') })).text, /arguments\.tier_override\.tier 只能是 operate、execute、decide/);
-  assert.equal(f.ledger.getTask(taskId).tier, 'execute', '被拒的修改不动原来那个');
+  assert.match((await call('update_task', { task_id: taskId, tier_override: override('cheap') })).text, /arguments\.tier_override\.tier 只能是 light、standard、operate、execute、decide/);
+  assert.equal(f.ledger.getTask(taskId).tier, 'standard', '被拒的修改不动原来那个');
   const warnUpdateOverride = await call('update_task', { task_id: taskId, tier_override: override('decide') });
   assert.equal(warnUpdateOverride.isError, false, warnUpdateOverride.text);
   assert.match(warnUpdateOverride.text, /注意：账号 t1 没有档位 decide/);
-  assert.equal(f.ledger.getTask(taskId).tier, 'decide');
+  assert.equal(f.ledger.getTask(taskId).tier, 'standard');
   const warnUpdateRole = await call('update_task', { task_id: taskId, role_id: 'analyse', tier_override: null });
   assert.equal(warnUpdateRole.isError, false, warnUpdateRole.text);
   assert.match(warnUpdateRole.text, /注意：账号 t1 没有档位 decide/);
-  assert.equal(f.ledger.getTask(taskId).tier, 'decide');
+  assert.equal(f.ledger.getTask(taskId).tier, 'standard');
   const changed = await call('update_task', { task_id: taskId, tier_override: override('execute') });
   assert.equal(changed.isError, false, changed.text);
-  assert.equal(f.ledger.getTask(taskId).tier, 'execute');
+  assert.equal(f.ledger.getTask(taskId).tier, 'standard');
   // The operate tier runs on the login's execute content (roles-and-tiers.md §10.3): a verify
   // Task on an account with only execute content is a candidate, not one missing a tier.
   const verify = await call('create_task', { ...args, role_id: 'verify' });
   assert.equal(verify.isError, false, verify.text);
-  assert.equal(f.ledger.getTask(verify.text.split('：')[1]!).tier, 'operate');
+  assert.equal(f.ledger.getTask(verify.text.split('：')[1]!).tier, 'light');
 });
 
 test('a Task waiting on an answer is answered, not resumed', (t) => {
@@ -192,6 +192,7 @@ test('the Router\'s tier is one of the names, or empty for the executor\'s own d
   assert.equal(settings().get('router.tier'), '');
   // A value an older layout left is not accepted by this version and not used either; the
   // Router says why it will not start and the page offers to change or clear it.
+  settings().reset('router.tier', USER);
   f.force(`UPDATE setting SET value_json = ? WHERE key = 'tunables'`, JSON.stringify({ 'router.tier': 'default' }));
   const reopened = settings();
   assert.equal(reopened.get('router.tier'), 'default', '账本里的值还在，页面才看得到要改什么');

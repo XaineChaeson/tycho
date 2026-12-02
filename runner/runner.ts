@@ -17,7 +17,7 @@ import { bounded } from './display.ts';
 import { ListingFailed, Unreachable, Unverifiable, runDirOf } from './host.ts';
 import type { Snapshot, SnapshotFile, Login, LoginStore, Machine, MachineStore } from './snapshot.ts';
 import { hider } from './redact.ts';
-import { sameConfig, loginConfig, machineConfig, eligibleMachines, machineInputsHere, runMachineUid, runOnMachine, roundTurn, tierFor, writeSnapshot } from './snapshot.ts';
+import { sameConfig, sameLoginConfig, loginConfig, machineConfig, eligibleMachines, machineInputsHere, runMachineUid, runOnMachine, roundTurn, tierFor, writeSnapshot } from './snapshot.ts';
 import type { Reported } from '../service/readonly.ts';
 import { loginName } from '../shared/logins.ts';
 import type { SnapshotSource } from '../shared/sources.ts';
@@ -487,7 +487,7 @@ export function createRunner(options: RunnerOptions) {
     const recorded = snapshotOf(run);
     if (login.credential === 'missing') return false;
     if (loginRefused(ledger.loginState(login.id), recorded.credential_ref ?? null)) return false;
-    if (!recorded.login || !sameConfig(recorded.login, loginConfig(login))) return false;
+    if (!recorded.login || !sameLoginConfig(recorded.login, loginConfig(login), recorded.tier_origin_key === undefined)) return false;
     if (!recorded.machine || !sameConfig(recorded.machine, machineConfig(machine))) return false;
     return true;
   }

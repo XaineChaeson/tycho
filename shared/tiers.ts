@@ -1,62 +1,72 @@
-// The tiers, and the only names an account's tier list, a Task or the Router's own tier may
-// use. Declared once here: the service and the console both read this, so a page can never
-// offer a name the service would refuse, and the page never invents a second name for one
-// tier. What a tier *holds* — the model and the strength — is the executor's own, and lives
-// in that account's value for the name.
-//
-// From "按职能派发，档位由职能推出" (docs/design/roles-and-tiers.md §2): the name says what
-// the work is for, not how hard it is. Later steps pick the tier from the work's role; this
-// step only fixes the names and their meanings.
-//
-// The order is the one thing the names carry besides their meaning: from the cheapest work
-// (operate) to the one that thinks the most (decide). It is used in exactly two places: the
-// next tier an escalation goes to (§10.3) and the substitute a login without operate content
-// gets (§10.2).
+// Tier names describe two compute budgets. Model and effort remain login configuration.
 import { onLocaleChange, t } from './i18n.ts';
 
-export const TIER_IDS = ['operate', 'execute', 'decide'] as const;
-
+export const TIER_IDS = ['light', 'standard'] as const;
+export const LEGACY_TIER_IDS = ['operate', 'execute', 'decide'] as const;
 export type TierId = (typeof TIER_IDS)[number];
+export type LegacyTierId = (typeof LEGACY_TIER_IDS)[number];
+export type TierInput = TierId | LegacyTierId;
+
+const CANONICAL: Readonly<Record<LegacyTierId, TierId>> = {
+  operate: 'light',
+  execute: 'standard',
+  decide: 'standard',
+};
+
+export const isTierId = (value: unknown): value is TierId =>
+  typeof value === 'string' && (TIER_IDS as readonly string[]).includes(value);
+export const isLegacyTierId = (value: unknown): value is LegacyTierId =>
+  typeof value === 'string' && Object.hasOwn(CANONICAL, value);
+export const isTierInput = (value: unknown): value is TierInput => isTierId(value) || isLegacyTierId(value);
+
+export interface ParsedTier {
+  canonical: TierId;
+  legacyHint?: LegacyTierId;
+}
+
+export function parseTier(raw: unknown): ParsedTier | undefined {
+  if (isTierId(raw)) return { canonical: raw };
+  if (isLegacyTierId(raw)) return { canonical: CANONICAL[raw], legacyHint: raw };
+  return undefined;
+}
+
+export const canonicalTier = (raw: unknown): TierId | undefined => parseTier(raw)?.canonical;
+export const legacyTierProjection = (raw: TierInput): LegacyTierId =>
+  isLegacyTierId(raw) ? raw : raw === 'light' ? 'operate' : 'execute';
 
 export interface TierDecl {
   id: TierId;
-  // What the page calls it.
   label: string;
-  // One sentence: what this tier is for.
   use: string;
-  // What its content should be, without naming a model: the strength belongs to the tier's
-  // content, and a tier is not "everything at maximum".
   recommend: string;
 }
 
 export const TIERS: readonly TierDecl[] = [
   {
-    id: 'operate',
-    get label(): string { return t('sh.tiers.operate.label'); },
-    get use(): string { return t('sh.tiers.operate.use'); },
-    get recommend(): string { return t('sh.tiers.operate.recommend'); },
+    id: 'light',
+    get label(): string { return t('sh.tiers.light.label'); },
+    get use(): string { return t('sh.tiers.light.use'); },
+    get recommend(): string { return t('sh.tiers.light.recommend'); },
   },
   {
-    id: 'execute',
-    get label(): string { return t('sh.tiers.execute.label'); },
-    get use(): string { return t('sh.tiers.execute.use'); },
-    get recommend(): string { return t('sh.tiers.execute.recommend'); },
-  },
-  {
-    id: 'decide',
-    get label(): string { return t('sh.tiers.decide.label'); },
-    get use(): string { return t('sh.tiers.decide.use'); },
-    get recommend(): string { return t('sh.tiers.decide.recommend'); },
+    id: 'standard',
+    get label(): string { return t('sh.tiers.standard.label'); },
+    get use(): string { return t('sh.tiers.standard.use'); },
+    get recommend(): string { return t('sh.tiers.standard.recommend'); },
   },
 ];
 
-export const isTierId = (name: string): name is TierId => (TIER_IDS as readonly string[]).includes(name);
+export const tierDecl = (name: string): TierDecl | undefined =>
+  TIERS.find((tier) => tier.id === canonicalTier(name));
 
-export const tierDecl = (name: string): TierDecl | undefined => TIERS.find((tier) => tier.id === name);
-
-// An account may hold a name the system no longer uses: what it was is all that can be said
-// of it, and every page says the same thing about it.
-export const tierLabel = (name: string): string => tierDecl(name)?.label ?? name;
+export const tierLabel = (name: string): string => {
+  switch (name) {
+    case 'operate': return t('sh.tiers.operate.label');
+    case 'execute': return t('sh.tiers.execute.label');
+    case 'decide': return t('sh.tiers.decide.label');
+    default: return tierDecl(name)?.label ?? name;
+  }
+};
 
 const computeTierNamesText = (): string =>
   TIERS.map((tier) => t('sh.tiers.nameWithId', { label: tier.label, id: tier.id })).join(t('sh.listSep'));
@@ -87,39 +97,54 @@ onLocaleChange(() => {
 export const tierOnlyText = (name: string): string =>
   t('sh.tiers.onlyText', { names: tierNamesText, count: TIER_COUNT_TEXT, name });
 
-// A held content tier uses the executor's own configuration even when its text is empty.
-// An omitted tier is absent; only an absent operate tier takes the execute content.
-export const hasTierValue = (value: { kind: string; text: string } | undefined): boolean => value !== undefined && value.kind === 'content';
+type ContentValue = { kind: string; text: string };
+type TierDictionary<T> = Readonly<Record<string, T | undefined>>;
 
-// The value a login would be given for a tier, and which tier it is: an operate-tier round
-// runs on the login's own execute content when it holds no operate content of its own
-// (roles-and-tiers.md §10.3). One substitution, upwards one step: a login without execute
-// content does not take the cheaper operate content, and the decide tier never substitutes.
-// The pick, the snapshot and the tool checks all ask here, so a login is never "missing" a
-// tier the service would have run it on.
+export const hasTierValue = (value: ContentValue | undefined): boolean => value?.kind === 'content';
+
 export interface TierValue<T> {
   value: T;
-  // The tier the value is: the task's own, or `execute` for an operate round on a login with
-  // no operate content.
-  from: TierId;
+  from: TierInput;
 }
 
-export function tierValueFrom<T extends { kind: string; text: string }>(
-  tiers: Readonly<Record<string, T | undefined>>,
+function contentAt<T extends ContentValue>(tiers: TierDictionary<T>, key: TierInput): TierValue<T> | undefined {
+  const value = Object.hasOwn(tiers, key) ? tiers[key] : undefined;
+  return value?.kind === 'content' && typeof value.text === 'string' ? { value, from: key } : undefined;
+}
+
+export function resolveTier<T extends ContentValue>(
+  rawHint: unknown,
+  login: { tiers: TierDictionary<T>; tiersV2?: TierDictionary<T> | null },
+  _scope: 'task' | 'router' = 'task',
+): TierValue<T> | undefined {
+  const tier = parseTier(rawHint);
+  if (!tier) return undefined;
+  const legacy = (key: LegacyTierId) => contentAt(login.tiers, key);
+  const explicit = (key: TierId) => contentAt(login.tiersV2 ?? {}, key);
+  if (tier.legacyHint) {
+    return legacy(tier.legacyHint) ?? (tier.legacyHint === 'operate' ? legacy('execute') : undefined);
+  }
+  const standard = () => explicit('standard') ?? legacy('execute') ?? legacy('decide');
+  if (tier.canonical === 'standard') return standard();
+  return explicit('light') ?? legacy('operate') ?? standard();
+}
+
+export function tierValueFrom<T extends ContentValue>(
+  tiers: TierDictionary<T>,
   tier: string,
 ): TierValue<T> | undefined {
-  if (!isTierId(tier)) return undefined;
-  const held = (name: TierId): T | undefined => {
-    const value = Object.hasOwn(tiers, name) ? tiers[name] : undefined;
-    return hasTierValue(value) ? value : undefined;
-  };
-  const own = held(tier);
-  if (own !== undefined) return { value: own, from: tier };
-  if (tier !== 'operate') return undefined;
-  const execute = held('execute');
-  return execute === undefined ? undefined : { value: execute, from: 'execute' };
+  return resolveTier(tier, { tiers, tiersV2: tiers });
 }
 
-// What a page says when a round runs on a substitute (roles-and-tiers.md §10.3): the tier it
-// ran as, and the one its content came from.
+export function tierDictionaryView<T extends ContentValue>(
+  login: { tiers: TierDictionary<T>; tiersV2?: TierDictionary<T> | null },
+  contract: 1 | 2,
+): Record<string, T> {
+  const entries = contract === 2
+    ? TIER_IDS.map((key) => [key, resolveTier(key, login)?.value] as const)
+    : LEGACY_TIER_IDS.map((key) => [key,
+      contentAt(login.tiers, key)?.value ?? contentAt(login.tiersV2 ?? {}, CANONICAL[key])?.value] as const);
+  return Object.fromEntries(entries.filter((entry): entry is readonly [TierInput, T] => entry[1] !== undefined));
+}
+
 export const tierSubstituteText = (from: string): string => t('sh.tiers.substitute', { label: tierLabel(from) });

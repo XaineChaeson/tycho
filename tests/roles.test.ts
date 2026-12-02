@@ -37,9 +37,9 @@ const changesOf = (f: ReturnType<typeof fixture>, action: string) =>
 test('a new ledger holds the four preset roles, as the program declares them', (t) => {
   const f = fixture(t);
   assert.deepEqual(f.ledger.listRoles().map(roleConfig), PRESET_ROLES.map(roleConfig));
-  assert.deepEqual(f.ledger.listRoles().map(({ name }) => name), ['实现', '审阅', '分析', '验证']);
+  assert.deepEqual(f.ledger.listRoles().map(({ name }) => name), ['工程交付', '独立审阅', '只读调研', '运维操作']);
   const review = f.ledger.getRole('review')!;
-  assert.deepEqual([review.permission, review.deliverable, review.default_tier], ['read', 'verdict', 'decide']);
+  assert.deepEqual([review.permission, review.deliverable, review.default_tier], ['read', 'verdict', 'standard']);
 });
 
 test('roles are added, changed and removed, with what changed on the timeline', (t) => {
@@ -74,7 +74,7 @@ test('a role outside the vocabulary, or with a name another has, is refused', (t
   refused('x', { description: 123 }, /职能说明要是文字/);
   refused('x', { needsReview: 'yes' }, /要独立审阅/);
   refused('a b', {}, /标识 a b 不能用/);
-  refused('x', { name: '分析' }, /职能名 分析 已经被 analyse 用了/);
+  refused('x', { name: '只读调研' }, /职能名 只读调研 已经被 analyse 用了/);
   assert.deepEqual(f.ledger.listRoles().map(({ id }) => id), ['implement', 'review', 'analyse', 'verify'], '被拒的一个也没写进去');
   // Blank description is allowed.
   roles.put('empty_desc', { ...ANALYST, name: '空说明', description: '' }, USER);
@@ -118,22 +118,22 @@ test("a Task's tier is its override, or else its role's default, read fresh each
   const f = fixture(t);
   const roles = createRoles({ ledger: f.ledger });
   const task = f.newTask({ roleId: 'analyse' });
-  assert.deepEqual([task.tier, task.tier_source, task.tier_override], ['decide', 'default', null]);
+  assert.deepEqual([task.tier, task.tier_source, task.tier_override], ['standard', 'default', null]);
   assert.ok(!Object.hasOwn(f.peek<Record<string, unknown>>('SELECT * FROM task WHERE id = ?', task.id)[0]!, 'tier'), '账本不存一份档位');
   // The role's default moves, and the Task follows it.
   const analyse = roles.get('analyse')!;
-  roles.put('analyse', { name: analyse.name, description: analyse.description, defaultTier: 'execute', permission: 'read', deliverable: 'report', needsReview: false }, USER);
-  assert.deepEqual([f.ledger.getTask(task.id).tier, f.ledger.getTask(task.id).tier_source], ['execute', 'default']);
+  roles.put('analyse', { name: analyse.name, description: analyse.description, defaultTier: 'light', permission: 'read', deliverable: 'report', needsReview: false }, USER);
+  assert.deepEqual([f.ledger.getTask(task.id).tier, f.ledger.getTask(task.id).tier_source], ['light', 'default']);
   // An override stands until it is taken off.
   f.ledger.updateTask(task.id, { tierOverride: { tier: 'decide', reason: '要先想清楚' } }, USER);
-  assert.deepEqual([f.ledger.getTask(task.id).tier, f.ledger.getTask(task.id).tier_source, f.ledger.getTask(task.id).tier_reason], ['decide', 'override', '要先想清楚']);
+  assert.deepEqual([f.ledger.getTask(task.id).tier, f.ledger.getTask(task.id).tier_source, f.ledger.getTask(task.id).tier_reason], ['standard', 'override', '要先想清楚']);
   f.ledger.updateTask(task.id, { roleId: 'implement' }, USER);
-  assert.equal(f.ledger.getTask(task.id).tier, 'decide', '换职能不动覆盖');
+  assert.equal(f.ledger.getTask(task.id).tier, 'standard', '换职能不动覆盖');
   f.ledger.updateTask(task.id, { tierOverride: null }, USER);
-  assert.deepEqual([f.ledger.getTask(task.id).tier, f.ledger.getTask(task.id).tier_source, f.ledger.getTask(task.id).tier_reason], ['execute', 'default', null]);
+  assert.deepEqual([f.ledger.getTask(task.id).tier, f.ledger.getTask(task.id).tier_source, f.ledger.getTask(task.id).tier_reason], ['standard', 'default', null]);
   // listTasks and the queue read it the same way.
   f.ledger.queueTask(task.id, USER);
-  assert.equal(f.ledger.queuedTasks()[0]!.tier, 'execute');
+  assert.equal(f.ledger.queuedTasks()[0]!.tier, 'standard');
   assert.equal(f.ledger.listTasks()[0]!.tier_source, 'default');
 });
 
@@ -158,11 +158,11 @@ test('the accounts a Task may run on are picked by its derived tier', (t) => {
   const accounts = { get: (id: string) => store.get(id), list: () => [...store.values()] } satisfies AccountStore;
   const ids = (id: string) => candidateLogins(f.ledger.getTask(id), ['e', 'd'], accounts).map(({ id }) => id);
   const task = f.newTask({ roleId: 'verify' });
-  assert.deepEqual(ids(task.id), ['e'], '验证默认操作档：e 没有操作档，用它的执行档内容顶上');
+  assert.deepEqual(ids(task.id), ['e', 'd'], '轻量档能用有内容的标准档替代');
   f.ledger.updateTask(task.id, { tierOverride: { tier: 'decide', reason: '复现要先想' } }, USER);
   assert.deepEqual(ids(task.id), ['d'], '覆盖成决策档就只挑有决策档的');
   f.ledger.updateTask(task.id, { tierOverride: null, roleId: 'analyse' }, USER);
-  assert.deepEqual(ids(task.id), ['d'], '分析默认决策档');
+  assert.deepEqual(ids(task.id), ['e', 'd'], '调研默认标准档');
 });
 
 test("a Run's snapshot records the role as it was and where its tier came from; later edits reach only later Runs", (t) => {
@@ -172,7 +172,7 @@ test("a Run's snapshot records the role as it was and where its tier came from; 
   const run = f.ledger.createRun(task.id, f.login, USER);
   const snapshot = JSON.parse(f.run(run.id).snapshot_json) as Snapshot;
   assert.deepEqual(snapshot.role, roleConfig(PRESET_ROLES[0]!));
-  assert.deepEqual([snapshot.tier, snapshot.tier_source, snapshot.tier_reason], ['execute', 'default', undefined]);
+  assert.deepEqual([snapshot.tier, snapshot.tier_source, snapshot.tier_reason], ['standard', 'default', undefined]);
   roles.put('implement', { name: '写代码', description: '改过的说明', defaultTier: 'execute', permission: 'write', deliverable: 'commit', needsReview: false }, USER);
   assert.equal(f.run(run.id).snapshot_json, JSON.stringify(snapshot), '已开的这一轮不受影响');
   // The next round, on an override, says so.
@@ -181,7 +181,7 @@ test("a Run's snapshot records the role as it was and where its tier came from; 
   const analysed = f.newTask({ roleId: 'verify', tierOverride: { tier: 'execute', reason: '只是跑一遍' } });
   f.ledger.queueTask(analysed.id, USER);
   const second = JSON.parse(f.run(f.ledger.createRun(analysed.id, f.login, USER).id).snapshot_json) as Snapshot;
-  assert.deepEqual([second.role?.name, second.tier, second.tier_source, second.tier_reason], ['验证', 'execute', 'override', '只是跑一遍']);
+  assert.deepEqual([second.role?.name, second.tier, second.tier_source, second.tier_reason], ['运维操作', 'standard', 'override', '只是跑一遍']);
   const third = JSON.parse(f.run(f.ledger.createRun(task.id, f.login, USER).id).snapshot_json) as Snapshot;
   assert.deepEqual([third.role?.name, third.role?.needs_review], ['写代码', false], '改职能之后的那一轮用改过的内容');
 });
@@ -189,8 +189,8 @@ test("a Run's snapshot records the role as it was and where its tier came from; 
 test('a snapshot prepared for one tier is not sent once the Task runs on another', (t) => {
   const f = fixture(t);
   const task = f.queuedTask();
-  f.ledger.updateTask(task.id, { tierOverride: { tier: 'decide', reason: '临时改' } }, USER);
-  assert.throws(() => f.ledger.createRun(task.id, f.login, USER), /档位在准备快照的这段时间里变成了 decide/);
+  f.ledger.updateTask(task.id, { tierOverride: { tier: 'light', reason: '临时改' } }, USER);
+  assert.throws(() => f.ledger.createRun(task.id, f.login, USER), /档位在准备快照的这段时间里变成了 light/);
   assert.equal(f.task(task.id).state, 'queued');
   assert.equal(f.count('run'), 0);
 });
@@ -230,7 +230,7 @@ test('the console lists roles, edits them under the same rules, and sets a Task�
   const set = await app.send('PUT', `/api/tasks/${task.id}/role`, { role_id: 'analyse', tier: 'execute' });
   assert.equal(set.status, 200);
   const page = await json(await app.get(`/api/tasks/${task.id}`));
-  assert.deepEqual([page.task.role_id, page.task.tier, page.task.tier_source, page.task.tier_reason, page.role.name], ['analyse', 'execute', 'override', null, '分析']);
+  assert.deepEqual([page.task.role_id, page.task.tier, page.task.tier_source, page.task.tier_reason, page.role.name], ['analyse', 'execute', 'override', null, '只读调研']);
   assert.equal((await app.send('PUT', `/api/tasks/${task.id}/role`, { tier: null })).status, 200);
   assert.deepEqual([app.f.task(task.id).tier_override], [null]);
   assert.equal((await app.send('PUT', `/api/tasks/${task.id}/role`, { tier: 'strong' })).status, 400);
@@ -243,7 +243,7 @@ test('"继续" needs a role that exists: an override alone is refused, and nothi
   const f = fixture(t);
   const task = f.newTask();
   f.force(`UPDATE task SET role_id = NULL, tier_override = 'execute', state = 'waiting_person', reason = ? WHERE id = ?`, NO_ROLE_REASON, task.id);
-  assert.equal(f.ledger.getTask(task.id).tier, 'execute', '有覆盖就有档位，但没有职能');
+  assert.equal(f.ledger.getTask(task.id).tier, 'standard', '有覆盖就有档位，但没有职能');
   const resumes = () => f.count('change') ;
   const before = resumes();
   assert.throws(() => f.ledger.resumeTask(task.id, USER), new RegExp(NO_ROLE_REASON));

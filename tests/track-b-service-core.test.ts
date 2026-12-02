@@ -1,3 +1,4 @@
+import { stripWorkflowSchema } from './synthetic-migration.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -67,6 +68,7 @@ test('v46 -> v47 migration adds project.dispatch_order_json and verifies snapsho
   db.close();
   // Downgrade to v46 by dropping dispatch_order_json and resetting schema_version to 46.
   const raw = new DatabaseSync(path);
+  stripWorkflowSchema(raw);
   raw.exec(`
     ALTER TABLE project DROP COLUMN dispatch_order_json;
     UPDATE setting SET value_json = '46' WHERE key = 'schema_version';

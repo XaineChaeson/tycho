@@ -1,3 +1,4 @@
+import { stripWorkflowSchema } from './synthetic-migration.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,6 +23,7 @@ test('v53 → v54 migration rebuilds approval table, backfills project_id, and a
   const first = new Db(path, false);
   first.close();
   const raw = new DatabaseSync(path);
+  stripWorkflowSchema(raw);
   raw.exec('PRAGMA foreign_keys = OFF');
   raw.exec(`
     DROP TABLE approval;

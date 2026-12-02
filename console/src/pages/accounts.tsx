@@ -1542,12 +1542,13 @@ export function AccountsPage() {
     setMovingOrder(tier);
     setOrderError(null);
     try {
-      const answer = await put<{ dispatch_slots?: DispatchSlotsConfig; dispatch_order?: Record<string, string[]> }>(
+      const answer = await put<{ dispatch_slots?: DispatchSlotsConfig; dispatch_order?: Record<string, string[]>; dispatch_config_version?: string }>(
         '/api/dispatch/slots',
-        { tier, p1: next.p1, p2: next.p2, off: next.off },
+        { tier, p1: next.p1, p2: next.p2, off: next.off, config_version: data?.dispatch_config_version },
       );
       client.setQueryData<AccountsAndMachines>(accountsQuery.queryKey, (page) => page && {
         ...page,
+        dispatch_config_version: answer.dispatch_config_version ?? page.dispatch_config_version,
         dispatch_slots: answer.dispatch_slots ?? { ...(page.dispatch_slots ?? {}), [tier]: next },
         ...(answer.dispatch_order ? { dispatch_order: answer.dispatch_order } : {}),
       });
@@ -1619,7 +1620,7 @@ export function AccountsPage() {
     const route = line === undefined ? undefined : page.provider_forms?.[form.executor]?.lines.find(({ id }) => id === line.line)?.route;
     const tiers = route === undefined ? form.tiers : withField(form.tiers, tierEditorOf(page.tier_forms, form.executor), 'provider', route);
     const body = accountBody({ ...form, tiers }, page.permission_modes[form.executor] ?? [], line === undefined ? undefined : sendableLine(line, page.provider_forms?.[form.executor]));
-    void changeAccount(key, () => put(`/api/accounts/${encodeURIComponent(account.id)}`, body), (accounts, answer) => withAccount(accounts, (answer as { account: Account }).account))
+    void changeAccount(key, () => put(`/api/accounts/${encodeURIComponent(account.id)}`, { ...body, config_version: account.config_version }), (accounts, answer) => withAccount(accounts, (answer as { account: Account }).account))
       .then((taken) => { if (taken) setLines(({ [key]: _saved, ...rest }) => rest); });
   }
 
@@ -1847,9 +1848,8 @@ export function AccountsPage() {
   );
   const slotsByTier = useMemo(
     () => (data ? effectiveSlotsByTier(data, logicalEntries) : {
-      operate: { p1: [], p2: [], off: [] },
-      execute: { p1: [], p2: [], off: [] },
-      decide: { p1: [], p2: [], off: [] },
+      light: { p1: [], p2: [], off: [] },
+      standard: { p1: [], p2: [], off: [] },
     }),
     [data, logicalEntries],
   );
@@ -2001,7 +2001,7 @@ export function AccountsPage() {
     );
   };
 
-  const decideP1Names = slotsByTier.decide.p1
+  const standardP1Names = slotsByTier.standard.p1
     .map((k) => logicalEntries.find((e) => e.key === k)?.name)
     .filter((name): name is string => Boolean(name));
 
@@ -2051,14 +2051,14 @@ export function AccountsPage() {
                 </button>
               </div>
 
-              {activeTab === 'pool' && decideP1Names.length > 0 ? (
+              {activeTab === 'pool' && standardP1Names.length > 0 ? (
                 <button
                   type="button"
                   onClick={() => setActiveTab('policy')}
                   className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border bg-raised px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-primary hover:text-foreground"
                 >
                   <span>{t('acct.decideP1Prefix')}</span>
-                  <strong className="font-medium text-foreground">{decideP1Names.join(' + ')}</strong>
+                  <strong className="font-medium text-foreground">{standardP1Names.join(' + ')}</strong>
                   <span className="text-primary">{t('acct.decideP1Edit')}</span>
                 </button>
               ) : null}

@@ -1,3 +1,4 @@
+import { stripWorkflowSchema } from './synthetic-migration.ts';
 // Guards Node Pools (docs/design/node-pools.md):
 //   - Vendor-neutral Pool CRUD with optional max_nodes ceiling (null = unlimited)
 //   - Token-based pool enrollment with idempotent claim retry & zero 6-digit approval
@@ -369,6 +370,7 @@ test('schema migration 57 -> 58 adds node_pool table and columns while preservin
     initial.close();
 
     const raw = new DatabaseSync(dbPath);
+  stripWorkflowSchema(raw);
     raw.exec('DROP TABLE IF EXISTS node_pool');
     raw.exec("UPDATE setting SET value_json = '57' WHERE key = 'schema_version'");
     raw.close();

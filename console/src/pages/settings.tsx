@@ -38,9 +38,8 @@ import { cn } from '@/lib/utils';
 
 const LEGACY_DISPATCH_KEYS = new Set([
   'dispatch.frontLead',
-  'dispatch.order.operate',
-  'dispatch.order.execute',
-  'dispatch.order.decide',
+  'dispatch.order.light',
+  'dispatch.order.standard',
 ]);
 // `value` is the canonical `quota.warnPercent` setting (used %, 1..100);
 // UI displays the remaining-quota threshold (`100 - value`) in ascending left-to-right order.
@@ -317,7 +316,7 @@ function SettingRow({ item, current, draft, saving, saved, busy, save, edit, acc
         <>
           {/* The operate tier is offered, not refused: the owner may want it anyway
               (roles-and-tiers.md §10.3). */}
-          {item.key === ROUTER_TIER && field === 'operate' ? <Note className="mt-1 text-xs text-waiting-foreground">{t('set.router.operateTierWarn')}</Note> : null}
+          {item.key === ROUTER_TIER && field === 'light' ? <Note className="mt-1 text-xs text-waiting-foreground">{t('set.router.operateTierWarn')}</Note> : null}
           {item.stored && !item.overridden
             ? <Note className="mt-1 text-xs text-waiting-foreground">{t('set.row.staleStoredWarn')}</Note>
             : null}

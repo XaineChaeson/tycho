@@ -10,7 +10,7 @@ import type {
   TaskRunFactsCoverage,
   ToolRepeatFact,
 } from '../shared/run-facts.ts';
-import { isTierId, tierLabel } from '../shared/tiers.ts';
+import { isTierInput, tierLabel } from '../shared/tiers.ts';
 
 export interface FactTaskInput {
   id: string;
@@ -160,7 +160,7 @@ function eventsForRun(
 
 function formatTier(raw: string | null): string {
   if (!raw) return '未知档位';
-  return isTierId(raw) ? tierLabel(raw) : raw;
+  return isTierInput(raw) ? tierLabel(raw) : raw;
 }
 
 function clip(text: string, maxChars: number): string {

@@ -26,7 +26,7 @@ import { noGateKeeperText } from '../shared/knowledge.ts';
 import { parseKnowledgeTask, type KnowledgeLimits } from './knowledge.ts';
 import { isDirectorySkillId } from '../shared/skill-catalog.ts';
 import { effectiveRouteOfLogin, equivalentSlotKeys, quotaPressureOf, slotForLogin, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
-import { isTierId, type TierId } from '../shared/tiers.ts';
+import { canonicalTier, isTierId, resolveTier, type TierInput } from '../shared/tiers.ts';
 import type { PlacedBy } from '../shared/tasks.ts';
 import type { NodeEntryReport, NodeSkillsReport } from '../shared/node-protocol.ts';
 import { matchesLabels } from '../shared/node-pools.ts';
@@ -147,27 +147,38 @@ function resumableSession(
   executors: Executors,
   tier?: string,
   permission: string = 'write',
-  sourceBindingKey?: string,
+  source?: SnapshotSource,
   allRuns: readonly RunRow[] = rounds,
+  credentialRef?: string | null,
 ): string | undefined {
-  const last = rounds.findLast((run) => typeof run.session_ref === 'string' && run.session_ref !== '');
-  if (!last?.session_ref || !RESUMABLE_EXIT.includes(last.exit_kind ?? '')) return undefined;
+  const last = rounds.at(-1);
+  if (!last?.session_ref?.trim() || last.state !== 'ended' || !RESUMABLE_EXIT.includes(last.exit_kind ?? '')) return undefined;
   const failedRefs = failedResumeRefsOf(allRuns);
   if (failedRefs.has(last.session_ref)) return undefined;
-  const previous = JSON.parse(last.snapshot_json) as Snapshot;
+  let previous: Snapshot;
+  try { previous = JSON.parse(last.snapshot_json) as Snapshot; } catch { return undefined; }
+  if (!previous) return undefined;
   const { executor } = previous;
   if (executor !== login.executor) return undefined;
-  if (previous.source?.binding_key !== sourceBindingKey) return undefined;
-  // A session belongs to the tier it ran on: a round on another one — after a review's
-  // rejection moved the Task up, or after the owner changed it — starts fresh (§6).
-  if (tier !== undefined && previous.tier !== tier) return undefined;
+  if (previous.source?.binding_key !== source?.binding_key || previous.source?.kind !== source?.kind) return undefined;
+  if (source?.kind === 'folder' && (previous.source?.kind !== 'folder' || previous.source.path !== source.path)) return undefined;
+  if (source?.kind === 'repo' && (previous.source?.kind !== 'repo' || previous.source.url !== source.url)) return undefined;
+  if (source?.kind === 'repo' && permission === 'read') return undefined;
+  const canonical = canonicalTier(tier);
+  if (!canonical || canonicalTier(previous.tier) !== canonical) return undefined;
+  const value = resolveTier(tier, login)?.value;
+  if (!value || (previous.tier_value?.text !== value.text && executors[executor]?.resumeWithTierChange !== true)) return undefined;
   // And to the permission it ran with: a session that wrote is not continued read-only, nor
   // the other way round, after the Task's role changed.
   if ((previous.access?.permission ?? 'write') !== permission) return undefined;
   // And to the line it ran on: a session continued on another endpoint would send the whole of
   // its history there.
   const line = login.provider === undefined ? undefined : executors[login.executor]?.provider?.config(login.provider).text;
-  if (previous.line?.text !== line) return undefined;
+  if (previous.line?.text !== line || previous.permission_mode !== login.permissionMode
+    || (previous.credential_ref ?? null) !== (credentialRef ?? null)) return undefined;
+  const previousRoute = effectiveRouteOfLogin({ tiers: { value: previous.tier_value } });
+  const currentRoute = effectiveRouteOfLogin({ tiers: { value } });
+  if (previousRoute !== currentRoute) return undefined;
   if (executors[login.executor]?.resumable !== true || executors[executor ?? '']?.resumable !== true) return undefined;
   // A session is kept on the machine it ran on: the same node identity, not only the name.
   return last.login_id === login.id && runOnMachine(last, machine) ? last.session_ref : undefined;
@@ -252,9 +263,10 @@ export function createDispatcher(options: DispatcherOptions) {
       }
     }
     const independent = task.review_of_json !== null || task.knowledge_json !== null;
-    const sessionRef = independent
+    const tier = task.legacy_tier_hint ?? task.tier;
+    const sessionRef = independent || slotOf(login, tierSlotsFor(task), undefined, tier) === 'off'
       ? undefined
-      : resumableSession(rounds, login, machine, executors, task.tier ?? undefined, permission, source?.binding_key, runs);
+      : resumableSession(rounds, login, machine, executors, task.legacy_tier_hint ?? task.tier ?? undefined, permission, source, runs, ledger.accountCredentialRef(login.id));
     const role = task.role_id === null ? undefined : ledger.getRole(task.role_id);
     const project = task.project_id === null ? null : ledger.getProject(task.project_id);
     const job = parseKnowledgeTask(task.knowledge_json);
@@ -674,33 +686,23 @@ export function createDispatcher(options: DispatcherOptions) {
 
   // Logical-account priority slots for this task's tier: project-level slot override first,
   // legacy linear project dispatch_order falls back to linear mode, otherwise global slots.
-  function tierSlotsFor(task: Pick<TaskRow, 'tier' | 'project_id'>): TierDispatchSlots | undefined {
-    if (task.tier === null || !isTierId(task.tier)) return undefined;
-    if (task.project_id !== null) {
-      if (typeof ledger.projectDispatchSlots === 'function') {
-        const projSlots = ledger.projectDispatchSlots(task.project_id);
-        if (projSlots?.[task.tier]) return projSlots[task.tier];
-      }
-      if (typeof ledger.projectDispatchOrder === 'function') {
-        const projOrder = ledger.projectDispatchOrder(task.project_id);
-        if (projOrder?.[task.tier] && projOrder[task.tier]!.length > 0) return undefined;
-      }
-    }
-    return typeof ledger.dispatchSlots === 'function' ? ledger.dispatchSlots()?.[task.tier] : undefined;
+  function tierSlotsFor(task: Pick<TaskRow, 'tier' | 'legacy_tier_hint' | 'project_id'>): TierDispatchSlots | undefined {
+    const tier = task.legacy_tier_hint ?? task.tier;
+    return tier === null ? undefined : ledger.taskDispatchPolicy(tier, task.project_id).slots;
   }
 
   function slotOf(
     login: Login,
     tierSlots: TierDispatchSlots | undefined,
     states?: ReadonlyMap<string, { identity?: { routeLabel?: string | null; organizationId?: string | null; quotaOwner?: string | null; accountLabel?: string | null } }>,
-    tier?: TierId | null,
+    tier?: TierInput | null,
   ): 1 | 2 | 'off' | undefined {
     if (!tierSlots) return undefined;
     const isScoped = Boolean(login.machine || login.poolId);
     const routeLabel = isScoped
       ? (states?.get(login.id)?.identity?.routeLabel ?? (typeof ledger.loginState === 'function' ? ledger.loginState(login.id)?.identity?.routeLabel : null))
       : null;
-    const route = isScoped ? effectiveRouteOfLogin({ routeLabel, tiers: login.tiers }, tier) : null;
+    const route = isScoped ? effectiveRouteOfLogin({ routeLabel, tiers: tier ? { [tier]: resolveTier(tier, login)?.value } : login.tiers }, tier) : null;
     const covering = states
       ? equivalentSlotKeys(login, logins.list(), (id) => states.get(id)?.identity, tier)
       : [];
@@ -730,7 +732,7 @@ export function createDispatcher(options: DispatcherOptions) {
       && (login.poolId === undefined || login.poolId === fix.machine.poolId));
   }
   function candidatesOf(task: TaskRow): Login[] {
-    const raw = compatibleWithFix(task, candidateLogins(task, allowedOf(task), logins, executors, ledger.loginOrder(task.tier, task.project_id)));
+    const raw = compatibleWithFix(task, candidateLogins(task, allowedOf(task), logins, executors, ledger.loginOrder(task.legacy_tier_hint ?? task.tier, task.project_id)));
     if (task.login_id !== null) return raw;
     const slots = tierSlotsFor(task);
     if (!slots) return raw;
@@ -749,7 +751,7 @@ export function createDispatcher(options: DispatcherOptions) {
       }
       return [];
     }
-    const raw = compatibleWithFix(task, sameExecutorReviewers(task, allowedOf(task), logins, executors, ledger.loginOrder(task.tier, task.project_id)));
+    const raw = compatibleWithFix(task, sameExecutorReviewers(task, allowedOf(task), logins, executors, ledger.loginOrder(task.legacy_tier_hint ?? task.tier, task.project_id)));
     const slots = tierSlotsFor(task);
     if (!slots) return raw;
     const tier = task.tier !== null && isTierId(task.tier) ? task.tier : null;
@@ -760,7 +762,7 @@ export function createDispatcher(options: DispatcherOptions) {
   // Those logins as they stand now: what runs on each, whether it rests, how much of
   // its quota is used. `without` are logins known to have no machine that answers;
   // `except` is a Run not to count, for the Task that waits to go on in its place.
-  function standing(candidates: readonly Login[], without: ReadonlySet<string>, except?: string, tierSlots?: TierDispatchSlots, tier?: TierId | null): Candidate[] {
+  function standing(candidates: readonly Login[], without: ReadonlySet<string>, except?: string, tierSlots?: TierDispatchSlots, tier?: TierInput | null): Candidate[] {
     const at = now();
     const active = ledger.listActiveRuns().filter((run) => run.id !== except);
     const states = ledger.loginStates();
@@ -839,7 +841,7 @@ export function createDispatcher(options: DispatcherOptions) {
         ...(rest === undefined ? {} : { restUntil: rest }),
         ...(q.peakUsage === undefined ? {} : { usage: q.peakUsage }),
         pressure: q.pressure,
-        noMachine: without.has(login.id),
+        noMachine: slot === 'off' || without.has(login.id),
         credentialMissing: logins.get(login.id)?.credential === 'missing',
         credentialRejected: loginRefused(state, ledger.accountCredentialRef(login.id)),
         ...(slot === 1 || slot === 2 ? { slot } : {}),
@@ -860,16 +862,14 @@ export function createDispatcher(options: DispatcherOptions) {
     const runs = ledger.listRuns(task.id);
     if (runs.length === 0) return undefined;
     const rounds = runs.filter((run) => !neverStarted(run) && !workerNeverRan(run));
-    const last = rounds.findLast((run) => typeof run.session_ref === 'string' && run.session_ref !== '');
+    const last = rounds.at(-1);
     if (!last?.login_id) return undefined;
     const login = candidates.find((candidate) => candidate.id === last.login_id);
     if (!login) return undefined;
     const machine = machines.list().find((each) => runOnMachine(last, each));
     if (!machine) return undefined;
-    const pin = pinOf(task);
-    const sourceKey = pin ? bindingKey(pin.pinned) : undefined;
     const permission = task.permission ?? 'write';
-    const ref = resumableSession(rounds, login, machine, executors, task.tier ?? undefined, permission, sourceKey, runs);
+    const ref = resumableSession(rounds, login, machine, executors, task.legacy_tier_hint ?? task.tier ?? undefined, permission, snapshotSourceFor(task, pinOf(task)), runs, ledger.accountCredentialRef(login.id));
     return ref ? { login, machine } : undefined;
   }
 
@@ -880,16 +880,20 @@ export function createDispatcher(options: DispatcherOptions) {
   async function placeFor(
     task: TaskRow, candidates: readonly Login[], without: Set<string>, forContinuation = false, except?: string, grouped = true,
   ): Promise<{ login: Login; machine: Machine; placedBy: PlacedBy } | undefined> {
+    const slots = task.login_id === null ? tierSlotsFor(task) : undefined;
+    const tier = task.legacy_tier_hint ?? task.tier;
     if (grouped) {
       const affinity = resumableAffinity(task, candidates);
       if (affinity) {
-        const currentStanding = standing([affinity.login], without, except)[0]!;
+        const currentStanding = standing([affinity.login], without, except, tierSlotsFor(task), tier)[0]!;
+        const priorityWins = slots !== undefined && currentStanding.slot !== 1
+          && standing(candidates, without, except, slots, tier).some((candidate) => candidate.slot === 1 && usable(candidate, now()));
         const warnAt = options.usageWarnAt();
         const affinityNearLimit = currentStanding.usage !== undefined && currentStanding.usage >= warnAt;
         const hasFreshAlternative = affinityNearLimit && standing(candidates, without, except).some((c) =>
           c.id !== affinity.login.id && usable(c, now()) && !(c.usage !== undefined && c.usage >= warnAt),
         );
-        if (usable(currentStanding, now()) && !hasFreshAlternative) {
+        if (usable(currentStanding, now()) && !hasFreshAlternative && !priorityWins) {
           const fitting = fittingMachines(affinity.login, task);
           const matchingMachine = fitting.find((each) => each.id === affinity.machine.id && each.uid === affinity.machine.uid);
           if (matchingMachine) {
@@ -902,8 +906,8 @@ export function createDispatcher(options: DispatcherOptions) {
               true,
             );
             if (probed) {
-              const after = standing([affinity.login], without, except)[0]!;
-              if (usable(after, now())) {
+              const after = standing([affinity.login], without, except, tierSlotsFor(task), tier)[0]!;
+              if (usable(after, now()) && resumableAffinity(task, candidates)?.machine.uid === probed.uid) {
                 return { login: affinity.login, machine: probed, placedBy: task.login_id !== null ? 'pinned' : 'order' };
               }
             }
@@ -912,8 +916,6 @@ export function createDispatcher(options: DispatcherOptions) {
       }
     }
     const groups: PlacementGroup[] = grouped ? groupsOf(task, candidates) : [{ logins: [...candidates], placedBy: 'order' }];
-    const slots = task.login_id === null ? tierSlotsFor(task) : undefined;
-    const tier = task.tier !== null && isTierId(task.tier) ? task.tier : null;
     for (const { logins: group, placedBy } of groups) {
       for (;;) {
         const choice = pickLogin(standing(group, without, except, slots, tier), picking());
@@ -1030,11 +1032,11 @@ export function createDispatcher(options: DispatcherOptions) {
   // Creates the Run a prepared Round goes into, and starts it. Whatever launch did, the
   // Run exists from here on and only the watcher can resolve it.
   async function createAndLaunch(
-    task: TaskRow, login: Login, machine: Machine, snapshot: Snapshot, sameExecutor: SameExecutor | undefined, placedBy: PlacedBy,
+    task: TaskRow, login: Login, machine: Machine, snapshot: Snapshot, sameExecutor: SameExecutor | undefined, placedBy: PlacedBy, dispatchVersion: string,
   ): Promise<void> {
     let run: RunRow;
     try {
-      run = ledger.createRun(task.id, { login, machine, snapshot, expectedRevision: task.revision, placedBy, ...(sameExecutor ? { sameExecutor } : {}) }, DISPATCHER);
+      run = ledger.createRun(task.id, { login, machine, snapshot, expectedRevision: task.revision, dispatchVersion, placedBy, ...(sameExecutor ? { sameExecutor } : {}) }, DISPATCHER);
     } catch (err) {
       // Pause, a new revision, a move out of queued or a change to the login arrived
       // since the reads above: the Task stays queued and the next round picks again.
@@ -1088,7 +1090,7 @@ export function createDispatcher(options: DispatcherOptions) {
       // cannot widen that, only the owner can accept without review (§4 ②). Asked of the
       // logins before the read-only cut, so that the reason is the one that holds.
       const readOnly = task.permission === 'read';
-      const reviewers = readOnly ? candidateLogins({ ...task, permission: 'write' }, allowedOf(task), logins, executors, ledger.loginOrder(task.tier, task.project_id)) : candidates;
+      const reviewers = readOnly ? candidateLogins({ ...task, permission: 'write' }, allowedOf(task), logins, executors, ledger.loginOrder(task.legacy_tier_hint ?? task.tier, task.project_id)) : candidates;
       if (reviewers.length === 0 && binding !== null && fallback.length === 0) {
         ledger.holdTask(task.id, noReviewerText(binding.writers, task.tier), DISPATCHER);
         return;
@@ -1110,6 +1112,7 @@ export function createDispatcher(options: DispatcherOptions) {
           : `没有可用的登录：${logins.get(task.login_id)?.name ?? '指定的登录已删除，请重新选择'}`);
         return;
       }
+      const dispatchVersion = ledger.dispatchConfigVersion(task.project_id);
       const place = await placeTask(task, candidates, without);
       // The probes took as long as the machines liked.
       if (!sending()) return;
@@ -1128,7 +1131,7 @@ export function createDispatcher(options: DispatcherOptions) {
         hold((err as Error).message);
         return;
       }
-      await createAndLaunch(task, login, machine, snapshot, sameExecutor, placedBy);
+      await createAndLaunch(task, login, machine, snapshot, sameExecutor, placedBy, dispatchVersion);
       return;
     }
   }

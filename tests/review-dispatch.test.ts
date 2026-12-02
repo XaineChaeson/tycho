@@ -285,7 +285,7 @@ test('the review brief keeps the bound Task and commit while delivering the revi
   // The first review of a product has nobody to spread from: it is placed by the order.
   assert.equal(createdRun(s.f, sent.run).placed_by, 'order');
   const snapshot = snapshotOf(sent.run);
-  assert.deepEqual([snapshot.tier, snapshot.tier_source], ['execute', 'reviewed'], '审阅跟着被审那一轮的档位');
+  assert.deepEqual([snapshot.tier, snapshot.tier_source], ['standard', 'reviewed'], '审阅跟着被审那一轮的档位');
   for (const expected of ['让缓存不过期', '测试通过', '只动 cache/', HEAD, REMOTE, 'main', START, '"verdict"', 'pass', 'reject', 'cannot']) {
     assert.ok(snapshot.brief.includes(expected), expected);
   }
@@ -512,14 +512,13 @@ test("cross-executor is a soft preference: createRun allows author's executor an
 });
 
 test('a review nobody can take, not even its author\'s executor, stops and says which executors wrote the product', async (t) => {
-  // The only login wrote the product on the execute tier, and the owner has since taken that
-  // tier away from it: a review of this product runs on execute, and nobody has it now.
+  // The only writer has been left with light content. Its standard product still requires standard review.
   const s = setUp(t, [{ ...CLAUDE }]);
   const { taskId } = await implemented(s);
-  s.accounts[0]!.tiers = { decide: CLAUDE.tiers.decide! };
+  s.accounts[0]!.tiers = { operate: CLAUDE.tiers.execute! };
   const reviewId = await review(s, taskId);
   await s.dispatcher.tick();
-  assert.deepEqual([s.f.task(reviewId).state, s.f.task(reviewId).reason], ['held', noReviewerText(['claude'], 'execute')]);
+  assert.deepEqual([s.f.task(reviewId).state, s.f.task(reviewId).reason], ['held', noReviewerText(['claude'], 'standard')]);
   // The Router cannot make a review something other than a review, nor accept without review unless explicit.
   assert.match((await s.call('update_task', { task_id: reviewId, role_id: 'analyse' })).text, /审阅任务的职能不能改/);
   assert.match((await s.call('accept_task', { task_id: taskId, basis: '只有一个执行器' })).text, /要独立审阅/);
@@ -539,7 +538,7 @@ test('after a pass the Router accepts, and the record the review saw is the one 
   assert.equal(accepted.isError, false, accepted.text);
   assert.deepEqual(s.fetched, [runId], '验收不再重取：审阅看的就是留下的这一份');
   const seen = JSON.parse((await s.call('get_task', { task_id: reviewId })).text).task;
-  assert.deepEqual([seen.tier, seen.tier_source], ['execute', '跟着被审的那一轮'], '工具输出也认这个来源');
+  assert.deepEqual([seen.tier, seen.tier_source], ['decide', '跟着被审的那一轮'], '工具输出也认这个来源');
   const verdict = seen.verdict;
   assert.match(verdict.result, /通过/);
   assert.equal(verdict.same_executor, undefined, '换了执行器的结论不带标注');
@@ -561,9 +560,29 @@ test('a rejected Task stays ready until reworked; reworking on decide tier start
   const next = s.launched.at(-1)!.run;
   assert.equal(next.task_id, taskId);
   const snapshot = snapshotOf(next);
-  assert.deepEqual([snapshot.tier, snapshot.tier_source, snapshot.session_ref], ['decide', 'override', undefined]);
+  assert.deepEqual([snapshot.tier, snapshot.tier_source, snapshot.session_ref], ['standard', 'override', undefined]);
   assert.match(JSON.stringify(snapshot.inputs), /按审阅意见修改/);
   assert.match(snapshot.brief, /先核对现场/);
+});
+
+test('a bound rejection returns to the original author session across standard tier aliases', async (t) => {
+  const s = setUp(t, [{ ...CLAUDE, tiers: { execute: CLAUDE.tiers.execute!, decide: CLAUDE.tiers.execute! } }, CODEX]);
+  const product = await implemented(s);
+  const reviewId = await review(s, product.taskId);
+  await s.dispatcher.tick();
+  const reviewRun = s.launched.at(-1)!.run;
+  assert.equal(reviewRun.task_id, reviewId);
+  assert.equal(snapshotOf(reviewRun).session_ref, undefined);
+  s.f.ledger.markRunRunning(reviewRun.id, { sessionRef: 'review-session' });
+  s.f.ledger.settleRun(reviewRun.id, 0, REJECT as never, SAME);
+  s.f.ledger.updateTask(product.taskId, { tierOverride: { tier: 'decide', reason: '有绑定的返工' } }, USER);
+  s.f.ledger.reworkTask(product.taskId, '核对打回证据并修正', s.f.task(product.taskId).revision, USER,
+    { reviewRunId: reviewRun.id, productRunId: product.runId });
+  await s.dispatcher.tick();
+  const next = s.launched.at(-1)!.run;
+  assert.equal(next.task_id, product.taskId);
+  const snapshot = snapshotOf(next);
+  assert.deepEqual([snapshot.tier, snapshot.tier_origin_key, snapshot.session_ref], ['standard', 'decide', 'author-session']);
 });
 
 test('a brief says what its role must hand over', (t) => {
@@ -571,7 +590,7 @@ test('a brief says what its role must hand over', (t) => {
   const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g', roleId: 'analyse' }, USER);
   // An analysis is read-only: its Claude round takes model-only content.
   const { brief } = prepareSnapshot(task, { ...CLAUDE, tiers: { decide: content('{"model":"m"}') } }, { claude: claudeAdapter }, { timeoutMs: RUN_LIMIT_MS, role: f.ledger.getRole('analyse')! });
-  assert.match(brief, /职能“分析”的交付物为报告：回执的 `artifacts` 须包含 `kind` 为 `report` 的项/);
+  assert.match(brief, /职能“只读调研”的交付物为报告：回执的 `artifacts` 须包含 `kind` 为 `report` 的项/);
 });
 
 test('a round that comes in while the files are being taken over is refused, not paired with them', async (t) => {

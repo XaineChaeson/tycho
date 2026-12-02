@@ -1,3 +1,4 @@
+import { stripWorkflowSchema } from './synthetic-migration.ts';
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -136,6 +137,7 @@ test('schema migration v44 -> v45 adds message.attachments_json, project_file, a
   initial.close();
 
   const raw = new DatabaseSync(dbPath);
+  stripWorkflowSchema(raw);
   raw.exec('PRAGMA foreign_keys = OFF');
   raw.exec(`
     DROP TABLE project_file;

@@ -113,7 +113,7 @@ import type { NodeExecutorReport, ReportedStatus } from '../shared/node-protocol
 import { readRunReport } from './reports.ts';
 import { createTools } from './tools.ts';
 import { turnFirsts } from './messages.ts';
-import { isTierId, tierOnlyText, tierValueFrom } from '../shared/tiers.ts';
+import { isTierInput, resolveTier, tierOnlyText } from '../shared/tiers.ts';
 import { foldedRouterText } from '../shared/logins.ts';
 
 const SERVICE: Ctx = { actor: 'service' };
@@ -1136,17 +1136,17 @@ export async function startService(options: ServiceOptions) {
       const tier = lead?.router_account != null
         ? lead.router_tier ?? ''
         : project?.router_account != null
-          ? project.router_tier ?? ''
+          ? project.router_tier_v2 ?? project.router_tier ?? ''
           : settings.get('router.tier');
       // An operate Router on an account with no operate content runs on its execute content
       // (roles-and-tiers.md §10.3); the setting still names the tier it asked for.
-      const named = (tier === '' ? undefined : tierValueFrom(held.tiers, tier)?.value) ?? null;
+      const named = (tier === '' ? undefined : resolveTier(tier, held, "router")?.value) ?? null;
       const token = accounts.credentialOf(account);
       const bound: Binding = { account, executor: held.executor, tier: named, token: token?.value ?? '', credentialRef: token?.ref ?? null, problem: null };
       if (!held.machine && held.credential === 'missing') return { ...bound, problem: `账号 ${held.name} 的登录凭据缺失。请到账号页重新登录或更换密钥` };
       // A name the system no longer uses is not a missing tier of this account: it is said
       // as what it is, so the owner knows to pick one of the names in shared/tiers.ts.
-      if (tier !== '' && !isTierId(tier)) return { ...bound, problem: tierOnlyText(tier) };
+      if (tier !== '' && !isTierInput(tier)) return { ...bound, problem: tierOnlyText(tier) };
       if (tier !== '' && named === null) return { ...bound, problem: `账号 ${held.name} 没有档位 ${tier}` };
       // The executor's own reading of the value: a tier the CLI would drop without a word is
       // refused here rather than started on the CLI's own default one.
@@ -1407,7 +1407,7 @@ export async function startService(options: ServiceOptions) {
       let inheritedTierName = lead?.router_account != null
         ? lead.router_tier ?? ''
         : project.router_account != null
-          ? project.router_tier ?? ''
+          ? project.router_tier_v2 ?? project.router_tier ?? ''
           : settings.get('router.tier');
 
       if (account !== '') {
@@ -1421,7 +1421,7 @@ export async function startService(options: ServiceOptions) {
             throw new RouterUnavailable(`分管负责人「${lead?.name ?? leadId}」绑定的账号（${held.executor}）不支持作为负责人运行`);
           }
         } else {
-          const namedTier = (inheritedTierName === '' ? undefined : tierValueFrom(held.tiers, inheritedTierName)?.value) ?? undefined;
+          const namedTier = (inheritedTierName === '' ? undefined : resolveTier(inheritedTierName, held, "router")?.value) ?? undefined;
           const exec: RemoteRouterExecutor = held.executor === 'codex' || held.executor === 'gemini' ? held.executor : 'claude';
           inheritedExecutor = exec;
           const loginGen = ledger.quotaGeneration(held.id);
@@ -1471,11 +1471,8 @@ export async function startService(options: ServiceOptions) {
       // Fall back to the target machine's best healthy router-capable executor:
       // prefer healthy > inherited executor > configured machine_login > P1/P2 slot > claude/codex/gemini.
       const report = nodes.reportedExecutors(machineId);
-      const effectiveSlots = ledger.projectDispatchSlots?.(projectId) ?? ledger.dispatchSlots?.() ?? null;
-      const tierKey = inheritedTierName === 'operate' || inheritedTierName === 'execute' || inheritedTierName === 'decide'
-        ? inheritedTierName
-        : 'decide';
-      const tierSlots = effectiveSlots?.[tierKey];
+      const tierKey = isTierInput(inheritedTierName) ? inheritedTierName : 'standard';
+      const tierSlots = ledger.taskDispatchPolicy(tierKey, projectId).slots;
       const candidates: RemoteFallbackCandidate[] = (['claude', 'codex', 'gemini'] as const).map((exec) => {
         const st = report?.executors.find((each) => each.executor === exec);
         const local = ledger.getMachineLogin(machineId, exec);
@@ -1485,7 +1482,7 @@ export async function startService(options: ServiceOptions) {
         const exhausted = reportQuotaUsedUp
           || (local ? isLoginExhausted(local.id, exec) : allKnownExecExhausted);
         const slot = local && tierSlots
-          ? slotForLogin({ id: local.id, executor: exec, machine: machineId, tiers: local.tiers }, tierSlots, [], tierKey)
+          ? slotForLogin({ id: local.id, executor: exec, machine: machineId, tiers: { [tierKey]: resolveTier(tierKey, local, "router")?.value } }, tierSlots, [], tierKey)
           : tierSlots
             ? slotForLogin({ id: `executor:${exec}`, executor: exec, machine: machineId }, tierSlots, [], tierKey)
             : undefined;
@@ -1503,7 +1500,7 @@ export async function startService(options: ServiceOptions) {
       const preferred = pickRemoteFallbackExecutor(candidates, inheritedExecutor);
       const localLogin = ledger.getMachineLogin(machineId, preferred);
       const localGen = localLogin ? ledger.quotaGeneration(localLogin.id) : null;
-      const localTier = (localLogin && inheritedTierName !== '' ? tierValueFrom(localLogin.tiers, inheritedTierName)?.value : undefined) ?? undefined;
+      const localTier = (localLogin && inheritedTierName !== '' ? resolveTier(inheritedTierName, localLogin, "router")?.value : undefined) ?? undefined;
       return {
         claude: [preferred],
         executor: preferred,

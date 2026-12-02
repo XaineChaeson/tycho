@@ -323,9 +323,8 @@ export function ProjectSettings({ project }: { project: Project }) {
     : [];
   const projectEntryMap = new Map(projectLogicalEntries.map((entry) => [entry.key, entry]));
   const emptyTierSlots: Record<TierId, TierDispatchSlots> = {
-    operate: { p1: [], p2: [], off: [] },
-    execute: { p1: [], p2: [], off: [] },
-    decide: { p1: [], p2: [], off: [] },
+    light: { p1: [], p2: [], off: [] },
+    standard: { p1: [], p2: [], off: [] },
   };
   const inheritedProjectSlots: Record<TierId, TierDispatchSlots> = options
     ? effectiveSlotsByTier(options, projectLogicalEntries, null, project.dispatch_order)
@@ -369,7 +368,7 @@ export function ProjectSettings({ project }: { project: Project }) {
       const body: Record<string, unknown> = {
         ...(draft ? projectBody(project, draft) : {}),
         ...(dispatchSlotsDirty
-          ? { dispatch_slots: shownDispatchSlots === null ? null : customProjectSlots }
+          ? { dispatch_slots: shownDispatchSlots, dispatch_config_version: project.dispatch_config_version }
           : {}),
       };
       await change.send(

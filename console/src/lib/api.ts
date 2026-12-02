@@ -22,7 +22,10 @@ export const session = {
 };
 
 export async function api<T = unknown>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, init);
+  const endpoint = path.split('?')[0]!;
+  const tierEndpoint = /^\/api\/(?:accounts(?:\/[^/]+)?|machines(?:\/[^/]+\/logins\/[^/]+)?|machine-logins(?:\/[^/]+)?|roles(?:\/[^/]+)?|settings(?:\/[^/]+)?|projects(?:\/[^/]+(?:\/leads(?:\/[^/]+)?)?)?|tasks(?:\/[^/]+(?:\/role)?)?|dispatch\/slots)$/.test(endpoint);
+  const request = tierEndpoint ? { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), 'X-Tycho-Tier-Contract': '2' } } : init;
+  const response = await fetch(path, request);
   if (response.status === 401) {
     session.toLogin();
     throw new ApiError(t('core.api.loginRequired'), 401, {});
