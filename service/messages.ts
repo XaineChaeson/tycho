@@ -265,7 +265,8 @@ export function createMessages(
   db: Db,
   write: <T>(fn: () => T) => T,
   options: {
-    taken?: (message: MessageRow) => void;
+    taken?: (message: MessageRow) => MessageRow;
+    beforeTake?: (projectId: string) => void;
     internalEventsPerTurnMax?: () => number;
     touchLead?: (leadId: string, at: string, ctx: Ctx) => void;
   } = {},
@@ -348,6 +349,7 @@ export function createMessages(
   ): { message: MessageRow; attached: MessageRow[] } | undefined {
     return write(() => {
       if (!db.mayWriteProject(projectId)) return undefined;
+      options.beforeTake?.(projectId);
       if (leadId !== null) {
         const lead = db.get<{ state: string }>('SELECT state FROM project_lead WHERE id = ? AND project_id = ?', leadId, projectId);
         if (!lead || lead.state === 'retired') return undefined;
@@ -369,9 +371,8 @@ export function createMessages(
           ...(leadId ? { lead_id: leadId } : {}),
           ...(firstId ? { turn_message_id: firstId } : {}),
         });
-        options.taken?.(row);
         const { rowid: _rowid, ...rest } = row;
-        return { ...rest, state: 'processing', segment_id: segment.id };
+        return { ...(options.taken?.(rest) ?? rest), state: 'processing', segment_id: segment.id };
       };
       const message = take(next);
       const attached: MessageRow[] = [];
@@ -560,6 +561,8 @@ export function createMessages(
     ): MessageRow[] {
       if (ids.length === 0) return [];
       return write(() => {
+        if (!db.mayWriteProject(projectId) || projectStoppedIn(db, projectId)) return [];
+        options.beforeTake?.(projectId);
         const attached: MessageRow[] = [];
         const leadMatch = leadId ?? '';
         for (const id of ids) {
@@ -578,8 +581,7 @@ export function createMessages(
             turn_message_id: turnMessageId,
             steered: true,
           });
-          options.taken?.(row);
-          attached.push({ ...row, state: 'processing', segment_id: segmentId });
+          attached.push({ ...(options.taken?.(row) ?? row), state: 'processing', segment_id: segmentId });
         }
         return attached;
       });

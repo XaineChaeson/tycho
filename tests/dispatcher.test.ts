@@ -1,5 +1,5 @@
 // Guards against dispatch doing what §5.2, §5.6 and §8 forbid: starting while paused
-// or degraded, several Runs in one round, a Task with no way to run jamming the queue,
+// or degraded, losing a wake or launching a Task twice, a Task with no way to run jamming the queue,
 // resuming a session that belongs to another host or a failed Run, a stale snapshot,
 // a restart losing track of a Run it should keep following, a Codex session resumed, a
 // account's clock not reaching the Run, what a wake is for not reaching the Run it starts,
@@ -22,7 +22,7 @@ import { claudeAdapter } from '../adapters/claude.ts';
 import { codexAdapter } from '../adapters/codex.ts';
 import type { Runner } from '../runner/runner.ts';
 import type { Snapshot, Account, Login, Machine } from '../runner/snapshot.ts';
-import { claudeTier, codexTier, DISPATCH_TUNED, memoryLogins, memoryMachines, holdMachine, testMachine, uidsOf } from './helpers.ts';
+import { claudeTier, codexTier, content, DISPATCH_TUNED, tune, memoryLogins, memoryMachines, holdMachine, testMachine, uidsOf } from './helpers.ts';
 import type { DispatcherOptions } from '../service/dispatcher.ts';
 import { createDispatcher } from '../service/dispatcher.ts';
 import type { LedgerOptions, RunRow, TaskRow } from '../service/ledger.ts';
@@ -43,7 +43,7 @@ function setup(
   accounts: Record<string, Account> = { t1: LOGIN },
   overrides: Partial<FakeRunner> = {},
   ledgerOptions: LedgerOptions = {},
-  dispatching: Partial<Pick<DispatcherOptions, 'lostGraceMs' | 'now' | 'onNoMachine' | 'outputReady'>> = {},
+  dispatching: Partial<Pick<DispatcherOptions, 'lostGraceMs' | 'now' | 'onNoMachine' | 'outputReady' | 'intervalMs'>> = {},
   // The machines there are: an account may run on any of them.
   machineIds: string[] = ['h1'],
 ) {
@@ -83,7 +83,7 @@ function setup(
     machines: {get:id=>f.ledger.getMachine(id),list:()=>f.ledger.listMachines()},
     // What the adapters declare: the same ones the service registers.
     executors: { claude: claudeAdapter, codex: codexAdapter },
-    intervalMs: 10,
+    intervalMs: dispatching.intervalMs ?? 10,
     watchIntervalMs: 7,
     log: (line) => logs.push(line),
   });
@@ -98,7 +98,7 @@ function setup(
   };
   const snapshotOf = (run: RunRow) => JSON.parse(run.snapshot_json) as Snapshot;
   // Ends the Run the tick just started, then queues its Task again.
-  const finish = (run: RunRow, exitCode: number, options: { sessionRef?: string; kind?: 'interrupted' | 'lost' } = {}) => {
+  const finish = (run: RunRow, exitCode: number, options: { sessionRef?: string; kind?: 'interrupted' | 'lost'; reason?: string } = {}) => {
     f.ledger.markRunRunning(run.id);
     f.ledger.settleRun(run.id, exitCode, exitCode === 0 ? DONE : null, options);
     if (f.task(run.task_id).state === 'ready') f.ledger.updateTask(run.task_id, { goal: `目标 ${run.id}` }, USER);
@@ -107,17 +107,94 @@ function setup(
   return { f, dispatcher, launched, watched, logs, queued, snapshotOf, finish };
 }
 
-test('one round dispatches one Task, and the next round the next', async (t) => {
+test('concurrent ticks share one drain and fill all available capacity', async (t) => {
   const { dispatcher, launched, watched, queued, f } = setup(t);
   const first = queued();
   const second = queued();
+  const third = queued();
+  await Promise.all(Array.from({ length: 20 }, () => dispatcher.tick()));
+  assert.deepEqual(launched.map((run) => run.task_id), [first.id, second.id, third.id]);
+  assert.ok([first, second, third].every(({ id }) => f.task(id).state === 'running'));
+  assert.deepEqual(watched.map(({ run }) => run.id), launched.map(({ id }) => id));
+});
+
+test('queue and settlement commits wake a started dispatcher with one login slot', { timeout: 2_000 }, async (t) => {
+  const first = Promise.withResolvers<RunRow>();
+  const second = Promise.withResolvers<RunRow>();
+  const runs: RunRow[] = [];
+  const { dispatcher, f, queued } = setup(t, { t1: { ...LOGIN, maxRuns: 1 } }, {
+    launch: async (run) => {
+      runs.push(run);
+      (runs.length === 1 ? first : second).resolve(run);
+    },
+  }, {}, { intervalMs: 5_000 });
+  dispatcher.start();
   await dispatcher.tick();
-  assert.deepEqual(launched.map((run) => run.task_id), [first.id]);
-  assert.equal(f.task(first.id).state, 'running');
-  assert.equal(f.task(second.id).state, 'queued');
-  assert.deepEqual(watched.map(({ run }) => run.id), [launched[0]?.id]);
+  const a = queued();
+  const b = queued();
+  const firstRun = await first.promise;
+  assert.equal(firstRun.task_id, a.id);
+  assert.equal(f.task(b.id).state, 'queued');
+  f.ledger.settleRun(firstRun.id, 0, DONE);
+  assert.equal((await second.promise).task_id, b.id);
+  assert.equal(runs.length, 2);
+});
+
+test('a revision change and a newly occupied machine slot during the probe are rechecked before create', async (t) => {
+  const probe = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const { dispatcher, f, queued, launched } = setup(t, undefined, {
+    findMachine: async (_login, machines) => {
+      probe.resolve();
+      await resume.promise;
+      return machines[0];
+    },
+  });
+  tune(f.ledger, 'dispatch.maxRunsPerMachine', 1);
+  const task = queued();
+  const draining = dispatcher.tick();
+  await probe.promise;
+  f.ledger.updateTask(task.id, { goal: 'updated while probing' }, USER);
+  const occupant = f.runningRun();
+  resume.resolve();
+  await draining;
+  assert.equal(launched.length, 0);
+  assert.equal(f.task(task.id).revision, task.revision + 1);
+  assert.equal(f.task(task.id).state, 'queued');
+  f.ledger.settleRun(occupant.run.id, 0, DONE);
   await dispatcher.tick();
-  assert.deepEqual(launched.map((run) => run.task_id), [first.id, second.id]);
+  assert.equal(launched[0]!.task_revision, task.revision + 1);
+});
+
+test('equal priorities rotate projects and the eighth slot goes to the oldest queued task', async (t) => {
+  const { dispatcher, f, queued, launched } = setup(t);
+  const other = f.ledger.createProject({ name: 'other project', loginMode: 'all' }, USER);
+  const lowest = queued({ priority: 1 });
+  f.force("UPDATE task SET created_at = '2026-01-01T00:00:00.000Z' WHERE id = ?", lowest.id);
+  const a = queued({ priority: 5 });
+  for (let i = 0; i < 8; i += 1) queued({ priority: 5 });
+  const b = f.ledger.createTask({ projectId: other, roleId: 'implement', priority: 5, loginId: 't1', title: 'b', goal: 'b' }, USER);
+  f.ledger.queueTask(b.id, USER);
+  await dispatcher.tick();
+  assert.deepEqual(launched.slice(0, 2).map(({ task_id }) => task_id), [a.id, b.id]);
+  assert.equal(launched[7]!.task_id, lowest.id);
+  assert.equal(launched.length, 11);
+});
+
+test('an old execute hint retains its own route when the standard route is off', async (t) => {
+  const local: Account = { id: 'local-codex', name: 'local-codex', executor: 'codex', machine: 'h1',
+    tiers: { execute: content('model="m"\nprovider="work"') },
+    tiersV2: { standard: content('model="m"\nprovider="other"') } };
+  const { dispatcher, f, launched } = setup(t, { [local.id]: local });
+  const id = f.ledger.getMachineLogin('h1', local.executor)!.id;
+  f.ledger.setProjectLogins(f.projectId, [id], USER, 'selected');
+  f.ledger.setTierDispatchSlots('execute', { p1: ['executor:codex:work'], p2: [], off: ['executor:codex:other'] });
+  const task = f.newTask();
+  f.force("UPDATE task SET legacy_tier_hint = 'execute' WHERE id = ?", task.id);
+  f.ledger.queueTask(task.id, USER);
+  await dispatcher.tick();
+  assert.equal(launched[0]?.login_id, id);
+  assert.equal(JSON.parse(launched[0]!.snapshot_json).tier_origin_key, 'execute');
 });
 
 test('priority beats age', async (t) => {
@@ -200,7 +277,7 @@ test('a completed or interrupted Run is continued; a failed resume automatically
   await dispatcher.tick();
   assert.equal(snapshotOf(launched[2]!).session_ref, 'interrupted-session');
   // Resuming 'interrupted-session' fails immediately -> clears session_ref, auto-requeues, and starts fresh.
-  finish(launched[2]!, 1, { sessionRef: 'failed-session' });
+  finish(launched[2]!, 1, { reason: 'session not found' });
   await dispatcher.tick();
   assert.equal(snapshotOf(launched[3]!).session_ref, undefined);
   assert.equal(f.task(launched[3]!.task_id).state, 'running');
@@ -494,7 +571,7 @@ test('a Run out of contact past the grace period is judged only once a machine a
   assert.deepEqual(order.slice(0, 2), ['ask:continuation', `presume:${first.run.id}`]);
   assert.equal(order.filter((step) => step.startsWith('presume')).length, 1, '一轮只判定一个');
   assert.equal(f.run(second.run.id).state, 'unknown');
-  assert.equal(launched.length, 1, '判定之后这一轮照常派发');
+  assert.equal(launched.length, 2, '判定之后本轮派完所有就绪任务');
 });
 
 test('a account without machines for a whole grace period is told once, and again only for a new stretch', async (t) => {
@@ -522,6 +599,7 @@ test('a account without machines for a whole grace period is told once, and agai
   await dispatcher.tick();
   assert.deepEqual(dispatcher.waitingLogins(), []);
   machine = undefined;
+  queued();
   clock += 5000;
   await dispatcher.tick();
   clock += 600;

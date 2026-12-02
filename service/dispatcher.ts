@@ -1,4 +1,5 @@
-import { setTimeout as sleep } from 'node:timers/promises';
+import { setImmediate as yieldTurn } from 'node:timers/promises';
+import { createDispatchLoop } from './dispatch-loop.ts';
 import { posix, win32 } from 'node:path';
 import type { Executors } from '../adapters/types.ts';
 import { noReviewerText, otherOutText, sameExecutorText, type SameExecutor } from '../shared/review.ts';
@@ -27,7 +28,7 @@ import { noGateKeeperText } from '../shared/knowledge.ts';
 import { parseKnowledgeTask, type KnowledgeLimits } from './knowledge.ts';
 import { isDirectorySkillId } from '../shared/skill-catalog.ts';
 import { effectiveRouteOfLogin, equivalentSlotKeys, quotaPressureOf, slotForLogin, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
-import { canonicalTier, isTierId, resolveTier, type TierInput } from '../shared/tiers.ts';
+import { canonicalTier, resolveTier, type TierInput } from '../shared/tiers.ts';
 import type { PlacedBy } from '../shared/tasks.ts';
 import type { NodeEntryReport, NodeSkillsReport } from '../shared/node-protocol.ts';
 import { matchesLabels } from '../shared/node-pools.ts';
@@ -44,6 +45,19 @@ const DISPATCHER: Ctx = { actor: 'dispatcher' };
 // before leaving and came back.
 const DEFAULT_RETIRE_AGAIN_MS = 60_000;
 const RESUMABLE_EXIT = ['completed', 'interrupted', 'auth', 'quota', 'failed'];
+const DISPATCH_ACTIONS = new Set([
+  'task.create', 'task.queue', 'task.resume', 'task.rework', 'task.continue', 'task.auto_continue', 'task.wake',
+  'task.schedule_wake', 'task.update', 'task.accept', 'task.abandon', 'task.early_failover', 'task.source_machine',
+  'run.settle', 'dispatch.capacity_released', 'run.unknown', 'approval.answer', 'approval.auto_proceed',
+  'project.update', 'project.resume', 'project.pause', 'project.delete', 'project.archive', 'project.unarchive', 'project.force_stop',
+  'setting.update', 'pause.set', 'ledger.restore_confirm', 'input.add', 'input.update', 'input.delete', 'input.void',
+  'role.create', 'role.update', 'role.delete', 'account.create', 'account.update', 'account.delete', 'account.credential_set',
+  'machine_login.create', 'machine_login.update', 'machine_login.delete', 'pool_login.update',
+  'login.rest_end', 'login.signed_in_again', 'node_pool.create', 'node_pool.update', 'node_pool.delete',
+  'machine.create', 'machine.update', 'machine.delete', 'machine.drain', 'machine.destroyed',
+  'machine.join_pool', 'machine.join_spawned', 'machine.join_reclaimed',
+]);
+type DispatchStep = 'launched' | 'held' | 'blocked' | 'raced';
 
 export interface DispatcherOptions {
   ledger: Ledger;
@@ -233,7 +247,7 @@ function historyEntry(run: RunRow): unknown {
 
 export function createDispatcher(options: DispatcherOptions) {
   const { ledger, runner, logins, machines, executors } = options;
-  const intervalMs = options.intervalMs ?? 5000;
+  const intervalMs = Math.max(1, Math.min(5000, options.intervalMs ?? 5000));
   const graceMs = options.lostGraceMs;
   const now = options.now ?? Date.now;
   const log = options.log ?? ((line: string) => console.error(line));
@@ -247,7 +261,9 @@ export function createDispatcher(options: DispatcherOptions) {
   // they go behind the candidates that have not had theirs.
   const passed = new Map<string, number>();
   let turns = 0;
-  let loop: Promise<void> | undefined;
+  const lastProject = new Map<number, string | null>();
+  let launchesSinceOldest = 0;
+  let lastScanAt = now();
   let sweeping: Promise<void> | undefined;
 
   function follow(run: RunRow): void {
@@ -281,7 +297,7 @@ export function createDispatcher(options: DispatcherOptions) {
     const independent = task.review_of_json !== null || task.knowledge_json !== null;
     const tier = task.legacy_tier_hint ?? task.tier;
     const executorReport = reportOf(machine, login.executor);
-    const sessionRef = independent || slotOf(login, tierSlotsFor(task), undefined, tier) === 'off'
+    const sessionRef = independent || ledger.earlyFailoverPlacement(task) !== undefined || slotOf(login, tierSlotsFor(task), undefined, tier) === 'off'
       ? undefined
       : resumableSession(rounds, login, machine, executors, task, source, runs, ledger.accountCredentialRef(login.id), executorReport);
     const role = task.role_id === null ? undefined : ledger.getRole(task.role_id);
@@ -442,6 +458,8 @@ export function createDispatcher(options: DispatcherOptions) {
   }
 
   function machineFitsTaskPool(machine: Machine, task: TaskRow): boolean {
+    const failover = ledger.earlyFailoverPlacement(task);
+    if (failover && failover.poolId !== (machine.poolId ?? null)) return false;
     if (machine.poolId !== undefined) {
       const pool = ledger.nodePools?.getPool(machine.poolId);
       if (!pool || !poolAllowedForProject(pool, task.project_id)) return false;
@@ -749,11 +767,12 @@ export function createDispatcher(options: DispatcherOptions) {
       && (login.poolId === undefined || login.poolId === fix.machine.poolId));
   }
   function candidatesOf(task: TaskRow): Login[] {
-    const raw = compatibleWithFix(task, candidateLogins(task, allowedOf(task), logins, executors, ledger.loginOrder(task.legacy_tier_hint ?? task.tier, task.project_id)));
+    const failover = ledger.earlyFailoverPlacement(task);
+    const raw = compatibleWithFix(task, candidateLogins(task, failover?.loginIds ?? allowedOf(task), logins, executors, ledger.loginOrder(task.legacy_tier_hint ?? task.tier, task.project_id)));
     if (task.login_id !== null) return raw;
     const slots = tierSlotsFor(task);
     if (!slots) return raw;
-    const tier = task.tier !== null && isTierId(task.tier) ? task.tier : null;
+    const tier = task.legacy_tier_hint ?? task.tier;
     const states = typeof ledger.loginStates === 'function' ? ledger.loginStates() : undefined;
     return raw.filter((login) => slotOf(login, slots, states, tier) !== 'off');
   }
@@ -771,7 +790,7 @@ export function createDispatcher(options: DispatcherOptions) {
     const raw = compatibleWithFix(task, sameExecutorReviewers(task, allowedOf(task), logins, executors, ledger.loginOrder(task.legacy_tier_hint ?? task.tier, task.project_id)));
     const slots = tierSlotsFor(task);
     if (!slots) return raw;
-    const tier = task.tier !== null && isTierId(task.tier) ? task.tier : null;
+    const tier = task.legacy_tier_hint ?? task.tier;
     const states = typeof ledger.loginStates === 'function' ? ledger.loginStates() : undefined;
     return raw.filter((login) => slotOf(login, slots, states, tier) !== 'off');
   }
@@ -875,7 +894,7 @@ export function createDispatcher(options: DispatcherOptions) {
   }
 
   function resumableAffinity(task: TaskRow, candidates: readonly Login[]): { login: Login; machine: Machine } | undefined {
-    if (task.review_of_json !== null || task.knowledge_json !== null) return undefined;
+    if (task.review_of_json !== null || task.knowledge_json !== null || ledger.earlyFailoverPlacement(task)) return undefined;
     const runs = ledger.listRuns(task.id);
     if (runs.length === 0) return undefined;
     const rounds = runs.filter((run) => !neverStarted(run) && !workerNeverRan(run));
@@ -902,9 +921,10 @@ export function createDispatcher(options: DispatcherOptions) {
       const affinity = resumableAffinity(task, candidates);
       if (affinity) {
         const currentStanding = standing([affinity.login], without, except, tierSlotsFor(task), tier)[0]!;
-        const priorityWins = slots !== undefined && currentStanding.slot !== 1
-          && standing(candidates, without, except, slots, tier).some((candidate) => candidate.slot === 1 && usable(candidate, now()));
         const warnAt = options.usageWarnAt();
+        const priorityWins = slots !== undefined && currentStanding.slot !== 1
+          && standing(candidates, without, except, slots, tier).some((candidate) => candidate.slot === 1 && usable(candidate, now())
+            && (candidate.usage === undefined || candidate.usage < warnAt));
         const affinityNearLimit = currentStanding.usage !== undefined && currentStanding.usage >= warnAt;
         const hasFreshAlternative = affinityNearLimit && standing(candidates, without, except).some((c) =>
           c.id !== affinity.login.id && usable(c, now()) && !(c.usage !== undefined && c.usage >= warnAt),
@@ -1048,17 +1068,19 @@ export function createDispatcher(options: DispatcherOptions) {
   // Creates the Run a prepared Round goes into, and starts it. Whatever launch did, the
   // Run exists from here on and only the watcher can resolve it.
   async function createAndLaunch(
-    task: TaskRow, login: Login, machine: Machine, snapshot: Snapshot, sameExecutor: SameExecutor | undefined, placedBy: PlacedBy, dispatchVersion: string,
-  ): Promise<void> {
+    task: TaskRow, login: Login, machine: Machine, snapshot: Snapshot, sameExecutor: SameExecutor | undefined,
+    placedBy: PlacedBy, dispatchVersion: string, loginVersion: string | undefined, failoverOf: string | undefined,
+  ): Promise<DispatchStep> {
     let run: RunRow;
     try {
-      run = ledger.createRun(task.id, { login, machine, snapshot, expectedRevision: task.revision, dispatchVersion, placedBy, ...(sameExecutor ? { sameExecutor } : {}) }, DISPATCHER);
+      run = ledger.createRun(task.id, { login, machine, snapshot, expectedRevision: task.revision, dispatchVersion, loginVersion,
+        failoverOf, placedBy, ...(sameExecutor ? { sameExecutor } : {}) }, DISPATCHER);
     } catch (err) {
       // Pause, a new revision, a move out of queued or a change to the login arrived
       // since the reads above: the Task stays queued and the next round picks again.
       if (!(err instanceof InputError)) throw err;
       log(`任务 ${task.id} 本轮未派发：${err.message}`);
-      return;
+      return 'raced';
     }
     try {
       await runner.launch(run);
@@ -1074,82 +1096,78 @@ export function createDispatcher(options: DispatcherOptions) {
       waiting?.projects.delete(task.project_id);
       if (waiting?.projects.size === 0) starved.delete(login.id);
     }
+    return 'launched';
   }
 
-  async function dispatchOne(): Promise<void> {
-    for (const task of ledger.queuedTasks()) {
-      const without = new Set<string>();
-      const candidates = candidatesOf(task);
-      // Waiting will not fix a Task that cannot be prepared, and left queued it would
-      // block the queue.
-      const hold = (reason: string): void => ledger.holdTask(task.id, `派发失败：${reason}`, DISPATCHER);
-      // A knowledge Task is read-only by structure and goes only where every project of its
-      // material allows (knowledge §3): on a role turned writable, or with projects that share
-      // no machine, it stops and says so rather than wait for what cannot come.
-      // A pin outside the Task's logins (the list narrowed after it was made) stops it the same way.
-      const writable = task.knowledge_json === null || task.role_id === null ? undefined : knowledgeRoleRefusal(ledger.getRole(task.role_id));
-      const range = ledger.machineRange(task);
-      const unpinned = task.login_id === null ? undefined : ledger.loginRefusal(task, task.login_id);
-      // The source the Task is pinned to, as the project holds it now: a source taken out of
-      // the list, or a machine that registration has left, stops the Task with the reason.
-      const pin = pinOf(task);
-      const stuck = writable ?? ('conflict' in range ? range.conflict : undefined) ?? (unpinned === undefined ? undefined : `${unpinned}：改钉别的登录，或者取消钉住`) ?? sourceStop(task, pin, range);
-      if (stuck !== undefined) {
-        ledger.holdTask(task.id, stuck, DISPATCHER);
-        return;
-      }
-      const binding = parseReviewOf(task.review_of_json);
-      // A review no login of another executor can take falls back to the executors that wrote
-      // its product, in a new session (§4 ②): only with neither does it stop.
-      const fallback = fallbackOf(task);
-      // A review with nobody eligible stops and says who wrote the product: the Router
-      // cannot widen that, only the owner can accept without review (§4 ②). Asked of the
-      // logins before the read-only cut, so that the reason is the one that holds.
-      const readOnly = task.permission === 'read';
-      const reviewers = readOnly ? candidateLogins({ ...task, permission: 'write' }, allowedOf(task), logins, executors, ledger.loginOrder(task.legacy_tier_hint ?? task.tier, task.project_id)) : candidates;
-      if (reviewers.length === 0 && binding !== null && fallback.length === 0) {
-        ledger.holdTask(task.id, noReviewerText(binding.writers, task.tier), DISPATCHER);
-        return;
-      }
-      // A knowledge gate prefers another executor, and falls back to a fresh independent session
-      // on the writer's executor when no other eligible executor exists (matching code review).
-      const gateWriters = binding === null ? excludedExecutors(task) : [];
-      if (reviewers.length === 0 && gateWriters.length > 0 && fallback.length === 0) {
-        ledger.holdTask(task.id, noGateKeeperText(gateWriters), DISPATCHER);
-        return;
-      }
-      const readers = [...candidates, ...fallback];
-      if (readers.length === 0) {
-        const fix = fixOf(task, pin);
-        hold(task.login_id === null
-          ? (fix.kind === 'machine'
-            ? `没有能在机器 ${fix.machine.id} 上跑的可用登录：项目允许的登录里既没有带档位 ${task.tier ?? '（未选）'} 的托管账号，也没有 ${fix.machine.id} 本机登录`
-            : `没有可用的登录：项目允许的登录里没有带档位 ${task.tier ?? '（未选）'} 的`)
-          : `没有可用的登录：${logins.get(task.login_id)?.name ?? '指定的登录已删除，请重新选择'}`);
-        return;
-      }
-      const dispatchVersion = ledger.dispatchConfigVersion(task.project_id);
-      const place = await placeTask(task, candidates, without);
-      // The probes took as long as the machines liked.
-      if (!sending()) return;
-      // Its logins rest, are at their ceiling or have no machine: it waits in the queue,
-      // and Tasks behind it that can go elsewhere still go.
-      if (!place) continue;
-      const { login, machine, sameExecutor, placedBy } = place;
-      const runs = ledger.listRuns(task.id);
-      // The snapshot is made before the Run exists: a source the round cannot be told about
-      // — a value the executor would drop — is a Task held with the reason, never a Round
-      // that starts without the code it was promised.
-      let snapshot: Snapshot;
-      try {
-        snapshot = prepare(task, login, machine, runs, snapshotSourceFor(task, pin));
-      } catch (err) {
-        hold((err as Error).message);
-        return;
-      }
-      await createAndLaunch(task, login, machine, snapshot, sameExecutor, placedBy, dispatchVersion);
-      return;
+  async function dispatchOne(task: TaskRow): Promise<DispatchStep> {
+    const failover = ledger.earlyFailoverPlacement(task);
+    const without = new Set<string>();
+    const candidates = candidatesOf(task);
+    // Waiting will not fix a Task that cannot be prepared, and left queued it would
+    // block the queue.
+    const hold = (reason: string): DispatchStep => ledger.holdQueuedTask(task, reason, DISPATCHER) ? 'held' : 'raced';
+    // A knowledge Task is read-only by structure and goes only where every project of its
+    // material allows (knowledge §3): on a role turned writable, or with projects that share
+    // no machine, it stops and says so rather than wait for what cannot come.
+    // A pin outside the Task's logins (the list narrowed after it was made) stops it the same way.
+    const writable = task.knowledge_json === null || task.role_id === null ? undefined : knowledgeRoleRefusal(ledger.getRole(task.role_id));
+    const range = ledger.machineRange(task);
+    const unpinned = task.login_id === null ? undefined : ledger.loginRefusal(task, task.login_id);
+    // The source the Task is pinned to, as the project holds it now: a source taken out of
+    // the list, or a machine that registration has left, stops the Task with the reason.
+    const pin = pinOf(task);
+    const stuck = writable ?? ('conflict' in range ? range.conflict : undefined) ?? (unpinned === undefined ? undefined : `${unpinned}：改钉别的登录，或者取消钉住`) ?? sourceStop(task, pin, range);
+    if (stuck !== undefined) return hold(stuck);
+    const binding = parseReviewOf(task.review_of_json);
+    // A review no login of another executor can take falls back to the executors that wrote
+    // its product, in a new session (§4 ②): only with neither does it stop.
+    const fallback = fallbackOf(task);
+    // A review with nobody eligible stops and says who wrote the product: the Router
+    // cannot widen that, only the owner can accept without review (§4 ②). Asked of the
+    // logins before the read-only cut, so that the reason is the one that holds.
+    const readOnly = task.permission === 'read';
+    const reviewers = readOnly ? candidateLogins({ ...task, permission: 'write' }, allowedOf(task), logins, executors, ledger.loginOrder(task.legacy_tier_hint ?? task.tier, task.project_id)) : candidates;
+    if (reviewers.length === 0 && binding !== null && fallback.length === 0) {
+      return hold(noReviewerText(binding.writers, task.tier));
     }
+    // A knowledge gate prefers another executor, and falls back to a fresh independent session
+    // on the writer's executor when no other eligible executor exists (matching code review).
+    const gateWriters = binding === null ? excludedExecutors(task) : [];
+    if (reviewers.length === 0 && gateWriters.length > 0 && fallback.length === 0) {
+      return hold(noGateKeeperText(gateWriters));
+    }
+    const readers = [...candidates, ...fallback];
+    if (readers.length === 0) {
+      const fix = fixOf(task, pin);
+      if (failover) return hold('启动失败，同一算力池内没有可换用的合格登录');
+      return hold(task.login_id === null
+        ? (fix.kind === 'machine'
+          ? `没有能在机器 ${fix.machine.id} 上跑的可用登录：项目允许的登录里既没有带档位 ${task.tier ?? '（未选）'} 的托管账号，也没有 ${fix.machine.id} 本机登录`
+          : `没有可用的登录：项目允许的登录里没有带档位 ${task.tier ?? '（未选）'} 的`)
+        : `没有可用的登录：${logins.get(task.login_id)?.name ?? '指定的登录已删除，请重新选择'}`);
+    }
+    const dispatchVersion = ledger.dispatchConfigVersion(task.project_id);
+    const loginVersions = new Map(readers.map((login) => [login.id, ledger.loginConfigVersion(login.id)]));
+    const place = await placeTask(task, candidates, without);
+    // The probes took as long as the machines liked.
+    if (!sending()) return 'raced';
+    // Its logins rest, are at their ceiling or have no machine: it waits in the queue,
+    // and Tasks behind it that can go elsewhere still go.
+    if (!place) return 'blocked';
+    const { login, machine, sameExecutor, placedBy } = place;
+    if (!options.outputReady?.(machine.id) || options.connected?.(machine.id) === false
+      || logins.get(login.id)?.credential === 'missing') return 'raced';
+    const runs = ledger.listRuns(task.id);
+    // The snapshot is made before the Run exists: a source the round cannot be told about
+    // — a value the executor would drop — is a Task held with the reason, never a Round
+    // that starts without the code it was promised.
+    let snapshot: Snapshot;
+    try {
+      snapshot = prepare(task, login, machine, runs, snapshotSourceFor(task, pin));
+    } catch (err) {
+      return hold(`派发失败：${(err as Error).message}`);
+    }
+    return createAndLaunch(task, login, machine, snapshot, sameExecutor, placedBy, dispatchVersion, loginVersions.get(login.id), failover?.runId);
   }
 
   // Also repairs a watcher that died on a failed write. A Run whose login was removed
@@ -1158,10 +1176,70 @@ export function createDispatcher(options: DispatcherOptions) {
     for (const run of ledger.listActiveRuns()) follow(run);
   }
 
-  async function tick(): Promise<void> {
+  function fairQueue(queue: TaskRow[]): TaskRow[] {
+    const priorities = new Map<number, Map<string | null, TaskRow[]>>();
+    for (const task of queue) {
+      const projects = priorities.get(task.priority) ?? new Map<string | null, TaskRow[]>();
+      priorities.set(task.priority, projects);
+      const pending = projects.get(task.project_id) ?? [];
+      projects.set(task.project_id, pending);
+      pending.push(task);
+    }
+    const ordered: TaskRow[] = [];
+    for (const [priority, projects] of priorities) {
+      const groups = [...projects.entries()];
+      const previous = groups.findIndex(([projectId]) => lastProject.get(priority) === projectId);
+      let ring = [...groups.slice(previous + 1), ...groups.slice(0, previous + 1)].map(([, tasks]) => tasks);
+      for (let index = 0; ring.length > 0; index += 1) {
+        ring = ring.filter((tasks) => {
+          const task = tasks[index];
+          if (task) ordered.push(task);
+          return index + 1 < tasks.length;
+        });
+      }
+    }
+    return ordered;
+  }
+
+  async function drainQueue(): Promise<void> {
+    const queue = ledger.queuedTasks();
+    const fair = fairQueue(queue);
+    const oldest = [...queue].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+    const scanned = new Set<string>();
+    let nextFair = 0;
+    let nextOldest = 0;
+    let selected = 0;
+    let launched = 0;
+    let startedAt = performance.now();
+    while (scanned.size < queue.length && sending()) {
+      const reserve = launchesSinceOldest >= 7;
+      const candidates = reserve ? oldest : fair;
+      let task: TaskRow;
+      do {
+        task = candidates[reserve ? nextOldest++ : nextFair++]!;
+      } while (scanned.has(task.id));
+      scanned.add(task.id);
+      const result = await dispatchOne(task);
+      if (result === 'launched') {
+        lastProject.set(task.priority, task.project_id);
+        launchesSinceOldest = reserve ? 0 : launchesSinceOldest + 1;
+        launched += 1;
+      }
+      selected += 1;
+      if (scanned.size < queue.length && (launched >= 16 || selected >= 64 || performance.now() - startedAt >= 25)) {
+        await yieldTurn();
+        launched = 0;
+        selected = 0;
+        startedAt = performance.now();
+      }
+    }
+  }
+
+  async function drain(first: boolean): Promise<void> {
     const { degraded, recovering } = ledger.dispatchConditions();
     if (degraded || recovering) return;
-    ledger.fireDueWakes();
+    lastScanAt = now();
+    ledger.fireDueWakes(new Date(lastScanAt));
     watchActive();
     // Not awaited: a sweep takes as long as the stops it sends.
     sweeping ??= runner
@@ -1171,11 +1249,13 @@ export function createDispatcher(options: DispatcherOptions) {
         sweeping = undefined;
       });
     if (!ledger.dispatchConditions().canDispatch) return;
-    retireEphemeral();
-    await continueLost();
-    if (sending()) await dispatchOne();
+    if (first) {
+      retireEphemeral();
+      await continueLost();
+    }
+    if (sending()) await drainQueue();
     // A login stays in the record for as long as work waits on it, whether or not this
-    // round got as far as asking about it: a round dispatches one Task and stops.
+    // drain got as far as asking about it.
     const wanted = loginsWithWork();
     for (const [id, waiting] of starved) {
       if (logins.get(id)?.credential === 'missing' || loginRefused(ledger.loginState(id), ledger.accountCredentialRef(id))) { starved.delete(id); continue; }
@@ -1184,19 +1264,23 @@ export function createDispatcher(options: DispatcherOptions) {
     }
   }
 
-  async function runLoop(): Promise<void> {
-    while (!stopping.signal.aborted) {
-      try {
-        await tick();
-      } catch (err) {
-        log(`派发循环出错：${String(err)}`);
-      }
-      await sleep(intervalMs, undefined, { signal: stopping.signal }).catch(() => {});
-    }
-  }
+  const loop = createDispatchLoop({
+    drain,
+    delay: () => {
+      if (ledger.dispatchConditions().degraded || ledger.dispatchConditions().recovering) return intervalMs;
+      const at = now();
+      const deadline = ledger.nextDispatchDeadline(lastScanAt, graceMs());
+      return deadline === undefined ? intervalMs : Math.max(1, Math.min(intervalMs, deadline - at));
+    },
+    onError: (error) => log(`派发循环出错：${String(error)}`),
+  });
+  const unlisten = ledger.onLedgerActions((actions) => {
+    if (actions.some((action) => DISPATCH_ACTIONS.has(action))) loop.wake('ledger_commit');
+  });
 
   return {
-    tick,
+    tick: loop.tick,
+    wake: loop.wake,
     watchActive,
 
     waitingLogins: (): WaitingLogin[] =>
@@ -1249,13 +1333,12 @@ export function createDispatcher(options: DispatcherOptions) {
         rest: wait.rest ? { ...wait.rest, login: name(wait.rest.login) } : null };
     },
 
-    start(): void {
-      loop = runLoop();
-    },
+    start: loop.start,
 
     async stop(): Promise<void> {
       stopping.abort();
-      await loop;
+      unlisten();
+      await loop.stop();
       await Promise.allSettled([...watchers.values(), sweeping]);
     },
   };

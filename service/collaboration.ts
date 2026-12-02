@@ -288,12 +288,18 @@ export function createCollaboration(db: Db, write: <T>(fn: () => T) => T, option
       run_id?: string | null;
       expected_project_id?: string;
     }, ctx: Ctx): { contract: TaskContract; coalesced: boolean } {
-      let shouldNotify = false;
-      const updated = write(() => {
+      return write(() => {
         const row = db.get<ContractRow>('SELECT * FROM task_contract WHERE id = ?', contractId);
         if (!row) throw new InputError(`交付契约不存在：${contractId}`);
         if (fields.expected_project_id && row.project_id !== fields.expected_project_id) {
           throw new InputError(`交付契约 ${contractId} 不属于当前项目`);
+        }
+        const producer = requireTask(row.producer_task_id, '生产方任务');
+        const consumer = requireTask(row.consumer_task_id, '消费方任务');
+        const run = fields.run_id ? db.get<{ task_id: string; task_revision: number }>('SELECT task_id, task_revision FROM run WHERE id = ?', fields.run_id) : undefined;
+        if (producer.project_id !== row.project_id || consumer.project_id !== row.project_id
+          || (fields.run_id && (run?.task_id !== producer.id || run.task_revision !== producer.revision))) {
+          throw new InputError('契约交付须对应同项目生产任务的当前修订');
         }
         const nextVersion = row.registered_version + 1;
         const artifactPath = typeof fields.artifact_path === 'string' && fields.artifact_path.trim() !== ''
@@ -307,30 +313,32 @@ export function createCollaboration(db: Db, write: <T>(fn: () => T) => T, option
         // Coalescing rule: if there is already an unacknowledged newer version (`registered_version > notified_version`),
         // merge into the pending re-evaluation instead of firing another wakeup.
         const alreadyPendingNotice = row.registered_version > row.notified_version;
-        shouldNotify = !alreadyPendingNotice;
-        const nextNotified = shouldNotify ? nextVersion : row.notified_version;
         db.run(
           `UPDATE task_contract SET
              updated_at = ?, artifact_path = ?, registered_version = ?, status = 'delivered',
              delivered_run_id = ?, delivered_sha256 = ?, delivery_summary = ?,
-             coalesced_revision = coalesced_revision + 1, notified_version = ?
+             coalesced_revision = coalesced_revision + 1
            WHERE id = ?`,
-          at, artifactPath, nextVersion, fields.run_id ?? null, sha, summary || null, nextNotified, row.id,
+          at, artifactPath, nextVersion, fields.run_id ?? null, sha, summary || null, row.id,
         );
         writeChange(db, 'collab.contract_deliver', ctx, {
           taskId: row.producer_task_id,
           ...(fields.run_id ? { runId: fields.run_id } : {}),
         }, {
           contract_id: row.id, version: nextVersion, artifact_path: artifactPath,
-          sha256: sha, coalesced: alreadyPendingNotice,
+          sha256: sha, coalesced: alreadyPendingNotice, wake_v: 1,
         });
-        return contractOf(db.get<ContractRow>('SELECT * FROM task_contract WHERE id = ?', row.id)!);
+        const contract = contractOf(db.get<ContractRow>('SELECT * FROM task_contract WHERE id = ?', row.id)!);
+        if (!alreadyPendingNotice) options.onContractCoalescedNotice?.(contract, ctx);
+        return { contract, coalesced: alreadyPendingNotice };
       });
+    },
 
-      if (shouldNotify) {
-        options.onContractCoalescedNotice?.(updated, ctx);
-      }
-      return { contract: updated, coalesced: !shouldNotify };
+    pendingTaskContracts(projectId?: string): TaskContract[] {
+      return db.all<ContractRow>(`SELECT * FROM task_contract AS tc WHERE registered_version > notified_version
+        AND EXISTS (SELECT 1 FROM change c WHERE c.task_id = tc.producer_task_id AND c.action = 'collab.contract_deliver'
+          AND json_extract(c.detail_json, '$.contract_id') = tc.id AND json_extract(c.detail_json, '$.wake_v') = 1)
+        ${projectId === undefined ? '' : 'AND tc.project_id = ?'}`, ...(projectId === undefined ? [] : [projectId])).map(contractOf);
     },
 
     // Consumer marks a contract blocked with a bounded structured clarification question
