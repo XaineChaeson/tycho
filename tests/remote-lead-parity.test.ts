@@ -1,10 +1,12 @@
 // Guards Remote Domain Lead parity with Host Router, Codex/Gemini single-call context_tokens
 // accounting, durable managedHome across multi-turn resume, quota-aware fallback executor
-// selection, and remote quota failover / requeue / poison-context recovery.
+// selection, remote quota failover / requeue / poison-context recovery, and the one turn body a
+// Local Lead and a Remote Lead are both handed (project files by id plus the owner's `/` and `@`
+// references, images only where the bytes are).
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -14,9 +16,11 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createLeadTurnManager } from '../node/lead-turn.ts';
 import { pickRemoteFallbackExecutor } from '../service/remote-lead-turns.ts';
+import { writeProjectFileBytes } from '../service/project-files.ts';
 import { createSessionHost, type RemoteLeadTurnRunner, type RouterLaunch } from '../service/session-host.ts';
+import type { ComposerReference } from '../shared/composer-references.ts';
 import { consoleApp } from './console-helpers.ts';
-import { fixture, USER } from './helpers.ts';
+import { claudeTier, fixture, ROUTER_TUNED, USER, type Fixture } from './helpers.ts';
 
 const GEMINI_BRIDGE = fileURLToPath(new URL('../service/router-gemini.ts', import.meta.url));
 
@@ -27,6 +31,66 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 6_000): Promise<v
     await sleep(20);
   }
   throw new Error('等待条件超时');
+}
+
+// The message a Local Lead and a Remote Lead are both handed by the tests below: the same `/` and
+// `@` references and the same project files, so the two bodies can be compared identifier by
+// identifier. Kept beside the assertions, so a change to one is a change to what the other expects.
+const PARITY_MESSAGE_TEXT = '请按引用处理附件';
+const PARITY_REFS: ComposerReference[] = [
+  { kind: 'skill', id: 'cref-skill-1', ref_id: 'cref-skill-1', slug: 'parity-skill', title: '灰度发布技能', detail: '按顺序发布', origin: 'ledger', revision: 3, machine_id: null },
+  { kind: 'knowledge', id: 'cref-knowledge-1', revision: 7, title: '发布纪律', detail: '先灰度', scope: 'project', loading: 'resident' },
+  { kind: 'wiki', vault_id: 'cref-vault-1', vault: '运维库', page_id: 'cref-page-1', path: 'notes/cref-runbook.md', title: '运行手册', detail: '演练步骤', commit: 'abc1234', indexed_commit: 'abc1234' },
+  { kind: 'task', id: 'cref-task-1', title: '迁移任务', state: 'queued', detail: '迁到 v2' },
+  { kind: 'machine', id: 'cref-machine-1', name: 'parity-box', pool_id: null, ephemeral: false, detail: '离线' },
+  { kind: 'pool', id: 'cref-pool-1', name: '训练池', detail: 'A100' },
+];
+// Minimal valid 1x1 PNG bytes, the same ones tests/router-multimodal.test.ts uses.
+const PARITY_PNG = Buffer.from(
+  '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+  'hex',
+);
+
+// One owner message's payload: a text doc (with a summary) and a raster image, the image being the
+// one thing a Remote Lead cannot be given as bytes. Seeded on disk, because the host has to be able
+// to read the image for a Local Lead to attach it.
+function seedParityAttachments(f: Fixture): { docId: string; pngId: string } {
+  const docId = 'file_parity_doc';
+  const doc = writeProjectFileBytes(f.dir, f.projectId, docId, Buffer.from('# 对照说明\nhello', 'utf8'));
+  f.ledger.createProjectFile({
+    id: docId, projectId: f.projectId, name: 'parity.md', mime: 'text/markdown',
+    size: doc.size, sha256: doc.sha256, kind: 'doc', origin: 'owner', summary: '对照说明',
+  });
+  const pngId = 'file_parity_png';
+  const png = writeProjectFileBytes(f.dir, f.projectId, pngId, PARITY_PNG);
+  f.ledger.createProjectFile({
+    id: pngId, projectId: f.projectId, name: 'parity.png', mime: 'image/png',
+    size: png.size, sha256: png.sha256, kind: 'upload', origin: 'owner',
+  });
+  return { docId, pngId };
+}
+
+function assertParityAttachmentSection(text: string): void {
+  assert.match(text, /\[项目附件\]/);
+  assert.match(text, /- parity\.md \(id=file_parity_doc, mime=text\/markdown, size=\d+ bytes, summary=对照说明\)/);
+  assert.match(text, /- parity\.png \(id=file_parity_png, mime=image\/png, size=\d+ bytes\)/);
+  assert.match(text, /文本类文件可用 read_project_file 读取，或通过 create_task 的 file_ids 传给执行者。/);
+  assert.ok(text.indexOf(PARITY_MESSAGE_TEXT) < text.indexOf('[项目附件]'), '消息正文必须在 [项目附件] 段之前');
+  assert.ok(text.indexOf('[项目附件]') < text.indexOf('[主人引用]'), '[项目附件] 段必须在 [主人引用] 段之前');
+  assert.equal(text.indexOf('[项目附件]', text.indexOf('[项目附件]') + 1), -1, '[项目附件] 段只能出现一次');
+}
+
+function assertParityReferenceSection(text: string): void {
+  assert.match(text, /\[主人引用\]/);
+  assert.equal(text.indexOf('[主人引用]', text.indexOf('[主人引用]') + 1), -1, '[主人引用] 段只能出现一次');
+  // The exact identifiers the tools take: the point of the section is that the Lead never has to
+  // search for what the owner already named.
+  for (const id of ['cref-skill-1', 'cref-knowledge-1', 'cref-vault-1', 'cref-task-1', 'cref-machine-1', 'cref-pool-1']) {
+    assert.ok(text.includes(id), `[主人引用] 段缺少标识 ${id}`);
+  }
+  for (const name of ['灰度发布技能', '发布纪律', 'notes/cref-runbook.md', '迁移任务', 'parity-box', '训练池']) {
+    assert.ok(text.includes(name), `[主人引用] 段缺少名称 ${name}`);
+  }
 }
 
 test('router-codex emits single-call last usage (not cumulative total) on fresh AND resumed turns', async () => {
@@ -589,4 +653,172 @@ test('GET /api/projects/:id/leads: fallback_host lead is NOT marked offline when
   assert.equal(fb.offline_reason, null, 'fallback_host lead must not be stamped offline when candidate machine disconnects');
   assert.match(qu.offline_reason ?? '', /离线/, 'queue lead should still report offline reason');
   assert.equal(body.root.error, null, 'root payload must explicitly include nullable error field');
+});
+
+test('Remote Lead turn: input_text carries the owner’s [项目附件] and [主人引用] sections, and the audit input does too', async (t) => {
+  const f = fixture(t);
+  f.ledger.setWhitelist({ console: ['console'] }, USER);
+  const { docId, pngId } = seedParityAttachments(f);
+  const lead = f.ledger.createLead(f.projectId, {
+    name: '远程输入对齐分管',
+    charter: '核对远程负责人拿到的正文与本地一致',
+    placement_mode: 'machine',
+    placement_machines: ['dp-box'],
+  }, USER);
+
+  const inputs: string[] = [];
+  const remoteRunner: RemoteLeadTurnRunner = {
+    shouldHandle: () => ({ mode: 'machine', machineId: 'dp-box', machineUid: 'uid-dp', localAccess: 'readonly' }),
+    resolveLaunch: async (): Promise<RouterLaunch> => ({ claude: ['claude'], executor: 'claude', account: 'ml-claude', accountName: 'dp-box/claude' }),
+    runTurn: async (args) => {
+      inputs.push(args.inputText);
+      return {
+        ok: true,
+        replied: true,
+        finalText: '已按引用处理',
+        sessionRef: 'sess-parity-remote',
+        initSeen: true,
+        resumed: Boolean(args.context.session_ref),
+        toolsAdmitted: 0,
+      };
+    },
+  };
+
+  const session = createSessionHost({
+    ledger: f.ledger,
+    dataDir: f.dir,
+    launchWith: async () => ({ claude: ['claude'], executor: 'claude' }),
+    remoteLeadTurn: remoteRunner,
+    toolNames: [],
+    turnTimeoutMs: () => 15_000,
+    initTimeoutMs: () => 15_000,
+    interruptGraceMs: () => 5_000,
+    pollMs: 25,
+    contextTokens: () => 200_000,
+    notify: { finalReply: () => {}, unverified: () => {} },
+    log: () => {},
+  });
+  await session.start(1);
+  try {
+    const received = f.ledger.receiveMessage({
+      channel: 'console',
+      externalId: 'parity-remote-body',
+      actor: 'console',
+      text: PARITY_MESSAGE_TEXT,
+      projectId: f.projectId,
+      leadId: lead.id,
+      attachmentIds: [docId, pngId],
+      references: PARITY_REFS,
+    });
+    session.kick();
+    await waitUntil(() => f.ledger.getMessage(received.id).state === 'processed');
+
+    assert.equal(inputs.length, 1, '远程分管应当只收到一回合输入');
+    const inputText = inputs[0]!;
+    assert.equal(typeof inputText, 'string', '远程负责人的输入只能是文本');
+    assert.ok(inputText.startsWith(PARITY_MESSAGE_TEXT), `远程正文应以主人消息开头：${inputText.slice(0, 120)}`);
+    assertParityAttachmentSection(inputText);
+    assertParityReferenceSection(inputText);
+    // Image bytes live on the host, not on the machine running this Lead, so the remote body gets
+    // no visual-input judgement at all — but the file is still named, id/mime/size included.
+    assert.equal(/parity\.png[^\n]*未直接附带视觉输入|parity\.png[^\n]*磁盘文件/.test(inputText), false, '远程正文不应对图片做视觉输入判定');
+    assert.match(inputText, /- parity\.png \(id=file_parity_png, mime=image\/png, size=\d+ bytes\)\n/, '远程的附件行以说明结尾，不带视觉输入附注');
+
+    // The exchange record is the service's account of what a Lead was handed: it carries the same
+    // two sections, so an audit of a remote turn shows what the machine's process was told.
+    const exchanges = f.peek<{ input: string }>(
+      'SELECT input FROM router_exchange WHERE message_id = ? AND phase = ?',
+      received.id,
+      'request',
+    );
+    assert.equal(exchanges.length, 1, '远程回合应当有一条 request 审计');
+    assert.ok(exchanges[0]!.input.includes(inputText), '审计输入必须包含送给节点的正文');
+    assertParityAttachmentSection(exchanges[0]!.input);
+    assertParityReferenceSection(exchanges[0]!.input);
+  } finally {
+    await session.stop();
+  }
+});
+
+test('Local Lead turn: the same message keeps both sections and still builds the image block', async (t) => {
+  const f = fixture(t);
+  f.ledger.setWhitelist({ console: ['console'] }, USER);
+  const { docId, pngId } = seedParityAttachments(f);
+  const lead = f.ledger.createLead(f.projectId, {
+    name: '本地输入对齐分管',
+    charter: '本地负责人的正文回归保护',
+  }, USER);
+
+  const captureFile = join(f.dir, 'parity-local-users.ndjson');
+  const mockCli = join(f.dir, 'mock-parity-lead.mjs');
+  writeFileSync(
+    mockCli,
+    `
+import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const capture = process.env.CAPTURE_FILE;
+const emit = (v) => process.stdout.write(JSON.stringify(v) + '\\n');
+let initSent = false;
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.type !== 'user') return;
+  if (!initSent) {
+    initSent = true;
+    emit({ type: 'system', subtype: 'init', session_id: 'sess-parity-local', tools: ['Read', 'mcp__tycho__list_project_files'] });
+  }
+  appendFileSync(capture, JSON.stringify(msg) + '\\n');
+  emit({ type: 'result', subtype: 'success', is_error: false, result: '收到' });
+});
+`,
+  );
+
+  const prevCapture = process.env.CAPTURE_FILE;
+  process.env.CAPTURE_FILE = captureFile;
+  const host = createSessionHost({
+    ...ROUTER_TUNED,
+    ledger: f.ledger,
+    dataDir: f.dir,
+    launchWith: async () => ({ claude: [process.execPath, mockCli], tier: claudeTier('sonnet') }),
+    toolNames: ['list_project_files'],
+    log: () => {},
+    pollMs: 20,
+    turnTimeoutMs: () => 15_000,
+  });
+  try {
+    await host.start(1);
+    const received = f.ledger.receiveMessage({
+      channel: 'console',
+      externalId: 'parity-local-body',
+      actor: 'console',
+      text: PARITY_MESSAGE_TEXT,
+      projectId: f.projectId,
+      leadId: lead.id,
+      attachmentIds: [docId, pngId],
+      references: PARITY_REFS,
+    });
+    host.kick();
+    await waitUntil(() => f.ledger.getMessage(received.id).state === 'processed', 15_000);
+  } finally {
+    try {
+      await host.stop();
+    } finally {
+      if (prevCapture === undefined) delete process.env.CAPTURE_FILE;
+      else process.env.CAPTURE_FILE = prevCapture;
+    }
+  }
+
+  const captured = readFileSync(captureFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as {
+    message: { content: Array<Record<string, unknown>> };
+  });
+  // The first user message is the recovery material; the last one is the request turn.
+  const blocks = captured.at(-1)!.message.content;
+  assert.equal(blocks[0]!.type, 'text');
+  const text = blocks[0]!.text as string;
+  assertParityAttachmentSection(text);
+  assertParityReferenceSection(text);
+  const images = blocks.filter((block) => block.type === 'image');
+  assert.deepEqual(images, [{
+    type: 'image',
+    source: { type: 'base64', media_type: 'image/png', data: PARITY_PNG.toString('base64') },
+  }], '本地负责人仍应拿到图片视觉输入');
 });

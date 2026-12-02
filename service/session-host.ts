@@ -1461,16 +1461,25 @@ export function createSessionHost(options: SessionHostOptions) {
   // What the Lead is handed for one message: what the owner wrote, then the project files the
   // message carries, then what the owner picked from the chat box's `/` and `@` menus. The
   // reference section is the point of the menus: the Lead is given the identifiers the tools
-  // take, so it does not have to search for what the owner already named.
-  function buildTurnInput(current: Pick<Turn, 'message' | 'attached'>, prefix: string): string | UserContentBlock[] {
+  // take, so it does not have to search for what the owner already named. Sections are separated
+  // by one blank line, an empty message body leaves none behind, and the prefix the caller passes
+  // (restored material, the knowledge catalogue) keeps its place ahead of the body.
+  //
+  // This is the one constructor the Host's Local Lead and a machine-run Remote Lead both use, so
+  // a Lead that runs elsewhere is told exactly what one that runs here is. `images` is the one
+  // thing they may not share: image bytes live on the host, so a Remote Lead is built with
+  // `images: false` and never gets a visual input — but its attachment section still names every
+  // file with its id, mime and size, one line each, so the remote process is never left guessing
+  // which files the message carried.
+  function renderTurnBody(
+    current: Pick<Turn, 'message' | 'attached'>,
+    { prefix, images }: { prefix: string; images: boolean },
+  ): { text: string; imageBlocks: UserContentBlock[] } {
     const baseText = renderTurn(current);
     const attachmentIds = parseAttachmentIds(current.message.attachments_json);
     const projectId = current.message.project_id;
     const referenceSection = renderComposerReferenceSection(parseMessageReferences(current.message.attachments_json));
     const withAttachments = attachmentIds.length > 0 && Boolean(projectId);
-    if (!withAttachments && referenceSection === null) {
-      return prefix === '' ? baseText : `${prefix}\n---\n\n${baseText}`;
-    }
     const sections: string[] = [];
     const imageBlocks: UserContentBlock[] = [];
     if (withAttachments) {
@@ -1487,7 +1496,9 @@ export function createSessionHost(options: SessionHostOptions) {
         }
         const summaryPart = file.summary ? `, summary=${file.summary}` : '';
         let note = '';
-        if (isRasterImageMime(file.mime)) {
+        // Only a Lead that can actually receive the bytes is asked whether this file is one:
+        // with `images: false` the file is still named below, and no visual-input note is written.
+        if (images && isRasterImageMime(file.mime)) {
           if (file.size > MAX_IMAGE_FILE_BYTES) {
             note = ' [超过图片大小上限，未直接附带视觉输入]';
           } else if (imageBlocks.length >= MAX_TURN_IMAGES) {
@@ -1529,8 +1540,7 @@ export function createSessionHost(options: SessionHostOptions) {
     if (referenceSection !== null) sections.push(referenceSection);
     const body = [baseText, ...sections].filter((part) => part !== '').join('\n\n');
     const text = prefix === '' ? body : `${prefix}\n---\n\n${body}`;
-    if (imageBlocks.length === 0) return text;
-    return [{ type: 'text', text }, ...imageBlocks];
+    return { text, imageBlocks };
   }
 
   async function converse(d: Driver, current: Turn): Promise<Outcome> {
@@ -1562,7 +1572,11 @@ export function createSessionHost(options: SessionHostOptions) {
       prefix = `${knowledge.catalog}\n`;
       d.sentCatalog = knowledge.catalog;
     }
-    const turnInput = buildTurnInput(current, prefix);
+    // The Local Lead runs beside the host's files, so it is the one that may get image bytes.
+    const { text: turnText, imageBlocks } = renderTurnBody(current, { prefix, images: true });
+    const turnInput: string | UserContentBlock[] = imageBlocks.length === 0
+      ? turnText
+      : [{ type: 'text', text: turnText }, ...imageBlocks];
     return recordedExchange(d, current, 'request', turnInput, {
       onDelta: (each) => onDelta(current, each),
       onBlock: (block) => onBlock(current, block),
@@ -1875,8 +1889,11 @@ export function createSessionHost(options: SessionHostOptions) {
             ? `${INTERNAL_PREFIX} 知识目录没有读出来（${knowledge.failed}），这一轮按没有知识库继续，别把没读到的当成不存在。`
             : knowledge.catalog;
           const catalogPrefix = catalog !== '' && catalog !== d.sentCatalog ? catalog : '';
-          const turnBody = renderTurn(taken);
-          const inputText = catalogPrefix ? `${catalogPrefix}\n---\n\n${turnBody}` : turnBody;
+          // The same body a Local Lead is handed: the owner's message, the files the message
+          // carries by id, mime and size, and the owner's `/` and `@` references by their exact
+          // identifiers. `images: false`: the bytes are here, not on the machine running this
+          // Lead, so no visual input is built — the file lines still name every one of them.
+          const { text: inputText } = renderTurnBody(taken, { prefix: catalogPrefix, images: false });
           const wasResumed = Boolean(context.session_ref);
           const outboundChannel = replyChannel(taken.message);
           const remoteTurn: RemoteTurnState = {

@@ -229,6 +229,7 @@
   "proj.composer.refContextHint": "类别前缀：@file @wiki @task @machine @pool @knowledge；其余按名称全局模糊搜索",
   "proj.composer.refEmpty": "没有匹配的引用",
   "proj.composer.refResultCount": "引用列表：{count} 项",
+  "proj.composer.refPickedAria": "已引用",
   "proj.composer.refLoading": "正在查找……",
   "proj.composer.refFailed": "引用列表暂时读不到：{reason}",
   "proj.composer.refTooMany": "一条消息最多引用 {max} 项，多余的没有加上",

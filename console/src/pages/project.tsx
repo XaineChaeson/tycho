@@ -243,7 +243,9 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
   const [pasteNotice, setPasteNotice] = useState<string | null>(null);
   const [referenceNotice, setReferenceNotice] = useState<string | null>(null);
   // Set while an IME is composing. No trigger is recognised and no key is taken then: an Enter
-  // that confirms a candidate is the user's, not the console's.
+  // that confirms a candidate is the user's, not the console's. The ref is the handler's copy:
+  // a keystroke can land before React has re-rendered the state.
+  const composingRef = useRef(false);
   const [composing, setComposing] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [policy, setPolicy] = useState<ReviewPolicy | "">("");
@@ -376,16 +378,19 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
+    // An IME owns the keyboard while it is composing. React state lags a keystroke, so the ref
+    // is what the handlers ask; `isComposing`/229 catch a browser that does not fire the events
+    // in the order we expect. Neither the menu, nor Enter-to-send, nor Backspace-to-remove takes
+    // the key then: the candidate the owner is choosing is theirs.
+    if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (triggerController.current.handleKeyDown(event)) return;
-    // Enter that confirms an IME candidate is not a send.
-    if (event.key === 'Enter' && (event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229)) return;
+    if (event.key === 'Enter' && event.shiftKey) return;
     // Backspace at the very start of an empty box takes back the last reference, the way it
     // takes back a character: a chip is something the owner put in and can put out again.
     if (
       event.key === 'Backspace'
       && draft === ''
       && references.length > 0
-      && !event.nativeEvent.isComposing
       && (event.currentTarget.selectionStart ?? 0) === 0
       && (event.currentTarget.selectionEnd ?? 0) === 0
     ) {
@@ -393,7 +398,7 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
       live.removeReference(references[references.length - 1]!);
       return;
     }
-    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key !== 'Enter') return;
     event.preventDefault();
     if (!uploading) void send();
   }
@@ -587,8 +592,12 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
               onSelect={(event) => syncCaretFromEl(event.currentTarget)}
               onClick={(event) => syncCaretFromEl(event.currentTarget)}
               onKeyUp={(event) => syncCaretFromEl(event.currentTarget)}
-              onCompositionStart={() => setComposing(true)}
+              onCompositionStart={() => {
+                composingRef.current = true;
+                setComposing(true);
+              }}
               onCompositionEnd={(event) => {
+                composingRef.current = false;
                 setComposing(false);
                 syncCaretFromEl(event.currentTarget);
               }}

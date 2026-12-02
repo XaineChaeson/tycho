@@ -1477,7 +1477,9 @@ export function KnowledgePage() {
           ) : view === 'effective' ? (
             <KnowledgeEffectivePanel projects={data.projects} roles={data.roles} machines={data.machines ?? []} />
           ) : view === 'wiki' ? (
-            <KnowledgeWikiPanel />
+            // A badge in a message names the vault and the page it references; both ride in the
+            // address, so the reader opens on that page and a refresh lands on it again.
+            <KnowledgeWikiPanel vaultId={params.get('vault')} pageId={params.get('page')} />
           ) : view === 'proposals' ? (
             <Proposals page={data} />
           ) : view === 'access' ? (

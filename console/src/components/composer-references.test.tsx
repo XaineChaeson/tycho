@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useLayoutEffect, useRef, useState } from 'react';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import {
   ComposerReferenceMenu,
   ComposerReferenceTray,
@@ -21,15 +21,28 @@ import { serve, type Handler } from '@/test/harness';
 import type { ProjectFileSummary } from '@/lib/types';
 
 const SKILL: ComposerReference = {
-  kind: 'skill', id: 's1', slug: 'deploy-pipeline', title: 'Deploy pipeline', detail: '上线流程',
-  origin: 'ledger', revision: 3, machine: null,
+  kind: 'skill', id: 's1', ref_id: 's1', slug: 'deploy-pipeline', title: 'Deploy pipeline', detail: '上线流程',
+  origin: 'ledger', revision: 3, machine_id: null,
 };
 const SKILL_ZH: ComposerReference = {
-  kind: 'skill', id: 'dir-release', slug: 'release-checklist', title: '发布检查清单', detail: '上线前核对',
-  origin: 'directory', revision: null, machine: null,
+  kind: 'skill', id: 'dir-release', ref_id: 'dir-release-checklist', slug: 'release-checklist', title: '发布检查清单',
+  detail: '上线前核对', origin: 'directory', revision: null, machine_id: null,
 };
-const KNOWLEDGE: ComposerReference = {
-  kind: 'knowledge', id: 'k1', revision: 2, title: '部署规范', detail: '上线时遵守',
+// Plenty of skills, so a bare `/` has a seventh and beyond: the browse used to stop at six.
+const FILLER_SKILLS: ComposerReference[] = ['build', 'lint', 'docs', 'migrate', 'package', 'scan', 'triage', 'verify']
+  .map((slug, index) => ({
+    kind: 'skill', id: `s-${slug}`, ref_id: `s-${slug}`, slug, title: `Extra skill ${index + 1}`,
+    detail: `第 ${index + 1} 个技能`, origin: 'ledger', revision: 1, machine_id: null,
+  }));
+// A ledger entry as the service really sends one: no slug, because a ULID is not a name. Its
+// exact id is what a Task's `skill_ids` takes, and it is said in the option's accessible name
+// rather than printed on a row that has to stay readable at 375px.
+const SKILL_LEDGER_ULID = '01M8W66W1CBF6JN24XFHWRFZ5Q';
+const SKILL_LEDGER_ONLY: ComposerReference = {
+  kind: 'skill', id: `ledger:${SKILL_LEDGER_ULID}`, ref_id: SKILL_LEDGER_ULID, slug: null,
+  title: 'Ledger only', detail: '账本里的技能', origin: 'ledger', revision: 7, machine_id: null,
+};
+const KNOWLEDGE: ComposerReference = {  kind: 'knowledge', id: 'k1', revision: 2, title: '部署规范', detail: '上线时遵守',
   scope: 'project', loading: 'resident',
 };
 const KNOWLEDGE_NOTE: ComposerReference = {
@@ -42,7 +55,7 @@ const KNOWLEDGE_HANDBOOK: ComposerReference = {
 };
 const WIKI: ComposerReference = {
   kind: 'wiki', vault_id: 'v1', vault: '工程 Wiki', page_id: 'w1', path: 'ops/deploy.md',
-  title: '部署手册', detail: 'deploy runbook', commit: 'abc',
+  title: '部署手册', detail: 'deploy runbook', commit: 'abc', indexed_commit: 'abc',
 };
 const TASK: ComposerReference = { kind: 'task', id: 't1', title: '部署到生产', state: 'running', detail: 't1' };
 const TASK_TWO: ComposerReference = { kind: 'task', id: 't2', title: 'Refactor deploy script', state: 'waiting', detail: 't2' };
@@ -52,7 +65,7 @@ const POOL: ComposerReference = { kind: 'pool', id: 'pool-1', name: '弹性池',
 const CATALOGUE = {
   project_id: 'p1',
   generated_at: '2026-11-05T00:00:00Z',
-  skills: [SKILL, SKILL_ZH],
+  skills: [SKILL, SKILL_ZH, ...FILLER_SKILLS, SKILL_LEDGER_ONLY],
   knowledge: [KNOWLEDGE, KNOWLEDGE_NOTE, KNOWLEDGE_HANDBOOK],
   wiki_pages: [WIKI],
   tasks: [TASK, TASK_TWO],
@@ -459,6 +472,130 @@ test('/usage without a callback writes the summary into the body instead', async
   await user.keyboard('{Enter}');
   expect((box as HTMLTextAreaElement).value).toContain('claude-main');
   expect(spies.usage).toHaveLength(0);
+});
+
+test('/ browses every skill of the project, past the six the preview used to stop at', async () => {
+  const { user } = mount();
+  const box = input();
+  await user.type(box, '/');
+
+  const group = await screen.findByRole('group', { name: '技能' });
+  const skills = within(group).getAllByRole('option');
+  // Every skill the project holds, the seventh and beyond included.
+  expect(skills).toHaveLength(CATALOGUE.skills.length);
+  expect(skills.length).toBeGreaterThan(6);
+  expect(within(group).getByRole('option', { name: /Extra skill 8/ })).toBeInTheDocument();
+
+  // The arrows walk past the sixth onto the seventh, and the highlight is the row they name.
+  await user.click(box);
+  for (let step = 0; step < 6; step += 1) await user.keyboard('{ArrowDown}');
+  const selected = screen.getAllByRole('option').find((option) => option.getAttribute('aria-selected') === 'true');
+  expect(selected).toBe(skills[6]);
+  expect(selected).toHaveAccessibleName(/Extra skill 5/);
+
+  // And on to the very end, where the quick commands are.
+  await user.keyboard('{End}');
+  expect(screen.getAllByRole('option').at(-1)).toHaveAttribute('aria-selected', 'true');
+  expect(screen.getAllByRole('option').at(-1)).toHaveAccessibleName(/\/status/);
+});
+
+test('a skill row keeps its slug and its note readable on a narrow screen', async () => {
+  const { user } = mount();
+  await user.type(input(), '/');
+  const row = await screen.findByRole('option', { name: /发布检查清单/ });
+
+  // The slug and the note sit on the row's own narrow line, which `sm` does not hide: below
+  // the breakpoint they move under the title rather than being dropped.
+  const narrow = row.querySelector<HTMLElement>('[data-option-note]');
+  expect(narrow).not.toBeNull();
+  expect(narrow).toHaveClass('sm:hidden');
+  expect(narrow!.textContent).toContain('release-checklist');
+  expect(narrow!.textContent).toContain('上线前核对');
+  expect(within(narrow!).getByTitle('上线前核对')).toBeInTheDocument();
+  // The title keeps its full text for the case where the row truncates it.
+  expect(within(row).getByTitle('发布检查清单')).toBeInTheDocument();
+  // A screen reader hears all three from one name, not from fragments.
+  expect(row).toHaveAccessibleName('发布检查清单 · 技能 · release-checklist · 上线前核对');
+});
+
+test('a ledger skill keeps its ULID off the row and in the name a screen reader reads', async () => {
+  const { user } = mount();
+  await user.type(input(), '/');
+  const row = await screen.findByRole('option', { name: /Ledger only/ });
+
+  // The identifier is not printed: a 375px row spends its width on the note instead.
+  expect(row.textContent).not.toContain(SKILL_LEDGER_ULID);
+  expect(row.querySelector<HTMLElement>('[data-option-note]')?.textContent).toContain('账本里的技能');
+  // It is not lost either: the id `skill_ids` takes is in the accessible name.
+  expect(row).toHaveAccessibleName(`Ledger only · 技能 · skill_id=${SKILL_LEDGER_ULID} · 账本里的技能`);
+});
+
+test('the arrows scroll the highlighted choice into the menu\'s own view', async () => {
+  const { user } = mount();
+  const box = input();
+  await user.type(box, '/');
+  await screen.findByRole('group', { name: '技能' });
+  const options = screen.getAllByRole('option');
+  const scroll = vi.mocked(Element.prototype.scrollIntoView);
+  scroll.mockClear();
+
+  await user.click(box);
+  await user.keyboard('{ArrowDown}');
+  expect(scroll).toHaveBeenCalledWith({ block: 'nearest' });
+  expect(scroll.mock.contexts.at(-1)).toBe(options[1]);
+
+  await user.keyboard('{End}');
+  expect(scroll.mock.contexts.at(-1)).toBe(options.at(-1));
+});
+
+test('a composer near the top opens the menu below itself, and back above when there is room', async () => {
+  const { user } = mount();
+  const box = input();
+  const anchor = box.parentElement!;
+  const rect = (top: number, bottom: number): DOMRect => ({
+    top, bottom, left: 0, right: 375, width: 375, height: bottom - top, x: 0, y: top,
+    toJSON: () => ({}),
+  }) as DOMRect;
+  // A tall composer sitting at the top of the viewport: nothing above it, and 162px below.
+  const measured = vi.spyOn(anchor, 'getBoundingClientRect').mockReturnValue(rect(10, 600));
+
+  await user.type(box, '/');
+  await screen.findByRole('group', { name: '技能' });
+  const panel = screen.getByRole('listbox', { name: '引用' });
+  expect(panel).toHaveClass('top-full');
+  expect(panel).not.toHaveClass('bottom-full');
+  // The list takes what is left of that space (768 - 600 - 6 - 64), under the `max-h-56` cap.
+  const list = panel.querySelector<HTMLElement>('.overflow-y-auto')!;
+  expect(Number.parseInt(list.style.maxHeight, 10)).toBe(98);
+
+  // The page moves: now there is room above and almost none below, so it opens upward again.
+  measured.mockReturnValue(rect(600, 700));
+  fireEvent(window, new Event('resize'));
+  await waitFor(() => expect(panel).toHaveClass('bottom-full'));
+  expect(panel).not.toHaveClass('top-full');
+  expect(Number.parseInt(list.style.maxHeight, 10)).toBe(224);
+});
+
+test('the menu is announced as one single-choice list, each option as one readable name', async () => {
+  const { user } = mount({ seedPicked: [KNOWLEDGE] });
+  const box = input();
+  await user.type(box, '@knowledge');
+
+  const listbox = await screen.findByRole('listbox', { name: '引用' });
+  expect(listbox).toHaveAttribute('aria-multiselectable', 'false');
+  expect(screen.getAllByRole('group').map((group) => group.getAttribute('aria-label'))).toEqual(['知识']);
+
+  const picked = screen.getByRole('option', { name: /^部署规范/ });
+  expect(picked.id).not.toBe('');
+  expect(picked).toHaveAttribute('aria-selected', 'true');
+  expect(picked).toHaveAttribute('aria-disabled', 'true');
+  expect(picked).toHaveAccessibleName('部署规范 · 知识 · 上线时遵守 · 已引用');
+
+  // A menu with nothing to show still speaks its state.
+  await user.clear(box);
+  await user.type(box, '@knowledge 不存在的条目');
+  await waitFor(() => expect(screen.queryAllByRole('option')).toHaveLength(0));
+  expect(screen.getByRole('status')).toHaveTextContent('没有匹配的引用');
 });
 
 test('ComposerReferenceTray lists chips in group order and removes the one clicked', () => {

@@ -271,6 +271,21 @@ export interface Entry extends Revision {
   replaced_by: string | null;
 }
 
+// An entry as a completion menu needs it: what names it and how it loads, never the body.
+// `listEntries` reads every entry's full text, which is what the chat box's `/` and `@` menus
+// must not do (service/composer-refs.ts); this is a copy of the same row, one kind at a time.
+export interface EntryRef {
+  id: string;
+  revision: number;
+  kind: KnowledgeKind;
+  title: string;
+  when_to_use: string;
+  project_ids: string[] | null;
+  loading: Loading;
+  roles: string[];
+  state: EntryState;
+}
+
 export interface Evidenced extends Omit<EvidenceRow, 'verified'> {
   verified: boolean;
 }
@@ -1589,6 +1604,48 @@ export function createKnowledge(db: Db, write: <T>(fn: () => T) => T, options: K
 
     listEntries(filter: { includeRetired?: boolean } = {}): Entry[] {
       return db.all<Joined>(`${ENTRY_SELECT}${filter.includeRetired ? '' : ` WHERE knowledge.state = 'active'`} ORDER BY knowledge.rowid`).map(joinedEntry);
+    },
+
+    // The metadata the chat box's `/` and `@` menus need (service/composer-refs.ts): the same
+    // rows as `listEntries`, one kind at a time, reading no body at all. Retired entries are read
+    // too (`state` says which they are), as `listEntries({ includeRetired: true })` does; the
+    // caller already decides what it offers. `query` is a case-insensitive substring of the
+    // title, the "when to use" text or the id, filtered in SQL so the caller's cap is applied
+    // after the search rather than before it.
+    listEntryRefs(filter: { kind?: KnowledgeKind; query?: string } = {}): EntryRef[] {
+      const where: string[] = [];
+      const params: (string | number)[] = [];
+      if (filter.kind !== undefined) {
+        where.push('knowledge.kind = ?');
+        params.push(filter.kind);
+      }
+      const query = filter.query?.trim() ?? '';
+      if (query !== '') {
+        // `instr` rather than `LIKE`, so `%` and `_` in what was typed are literal.
+        where.push('(instr(lower(knowledge_revision.title), lower(?)) > 0 OR instr(lower(knowledge_revision.when_to_use), lower(?)) > 0 OR instr(lower(knowledge.id), lower(?)) > 0)');
+        params.push(query, query, query);
+      }
+      const rows = db.all<Pick<EntryRow, 'id' | 'revision' | 'kind' | 'state'>
+        & Pick<RevisionRow, 'title' | 'when_to_use' | 'projects_json' | 'loading' | 'roles_json'>>(
+        `SELECT knowledge.id, knowledge.revision, knowledge.kind, knowledge.state,
+            knowledge_revision.title, knowledge_revision.when_to_use, knowledge_revision.projects_json,
+            knowledge_revision.loading, knowledge_revision.roles_json
+          FROM knowledge JOIN knowledge_revision
+            ON knowledge_revision.knowledge_id = knowledge.id AND knowledge_revision.revision = knowledge.revision
+          ${where.length === 0 ? '' : `WHERE ${where.join(' AND ')}`} ORDER BY knowledge.rowid`,
+        ...params,
+      );
+      return rows.map((row) => ({
+        id: row.id,
+        revision: row.revision,
+        kind: row.kind,
+        title: row.title,
+        when_to_use: row.when_to_use,
+        project_ids: parseList(row.projects_json),
+        loading: row.loading,
+        roles: JSON.parse(row.roles_json) as string[],
+        state: row.state,
+      }));
     },
 
     // Every revision an entry has had, the one in force last.

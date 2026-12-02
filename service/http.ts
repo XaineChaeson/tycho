@@ -6605,16 +6605,17 @@ export function createHttp(options: HttpOptions) {
       },
     },
     {
-      method: 'GET', path: '/api/projects/:id/composer-references', outside: true, handle: ({ response, params }) => {
+      method: 'GET', path: '/api/projects/:id/composer-references', outside: true, handle: ({ response, params, url }) => {
         // What the box may offer for this project. Read-only, and a project that is not there
-        // is a 404 rather than an empty catalogue.
+        // is a 404 rather than an empty catalogue. `q` is an optional search: every group is
+        // filtered by it before its own cap, so a match past what a menu browses is still found.
         try {
           ledger.getProject(params[0]!);
         } catch (error) {
           if (error instanceof InputError) throw new HttpError(404, error.message);
           throw error;
         }
-        sendJson(response, 200, composerRefs.catalogue(params[0]!));
+        sendJson(response, 200, composerRefs.catalogue(params[0]!, url.searchParams.get('q') ?? undefined));
       },
     },
     { method: 'GET', path: '/api/projects/:id/conversation', outside: true, handle: ({ response, params, url }) => sendJson(response, 200, conversationOf(params[0]!, url.searchParams.get('segment'), url.searchParams.get('lead'))) },

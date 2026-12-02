@@ -5,7 +5,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Circle, Ellipsis, Layers, Plus, RefreshCw, Search, Server } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { joinDecisionText, loginFull, loginStatusLine, machineLoginRefusedText, machineEndLines, machineScopeText, machineSourceText, nodeReleaseText } from '@shared/labels.ts';
 import { serviceObservationText } from '@shared/service-manager.ts';
 import { HOST_MACHINE_UNKNOWN_TEXT } from '@shared/logins.ts';
@@ -352,10 +352,11 @@ function ExecutorBlock({ machine, row, login, editor, draft, busy, failure, canS
   );
 }
 
-function FleetRow({ machine, isHost, active, buttonRef, onSelect }: {
+function FleetRow({ machine, isHost, active, located, buttonRef, onSelect }: {
   machine: Machine;
   isHost: boolean;
   active: boolean;
+  located?: boolean;
   buttonRef?: (node: HTMLButtonElement | null) => void;
   onSelect: () => void;
 }) {
@@ -375,6 +376,8 @@ function FleetRow({ machine, isHost, active, buttonRef, onSelect }: {
         className={cn(
           'grid w-full gap-1 px-3.5 py-2.5 text-left transition-colors duration-100',
           active ? 'bg-brand-soft/75 shadow-[inset_3px_0_0_0_var(--primary)]' : 'hover:bg-muted/70',
+          // A row the address named: marked all round, not just on the edge the selection uses.
+          located && 'bg-brand-soft shadow-[inset_0_0_0_2px_var(--primary)]',
         )}
       >
         <div className="flex items-center gap-2">
@@ -439,6 +442,11 @@ export function MachinesPage() {
   const isWide = useMediaQuery(WIDE_QUERY);
   const { data, isPending, error } = useQuery(accountsQuery);
   const { data: fleetStatus } = useQuery(executorUpdatesQuery);
+  // A message's reference badge names a machine or a pool in the address: the page opens on
+  // the side that holds it and points at it.
+  const [params] = useSearchParams();
+  const askedMachine = params.get('machine');
+  const askedPool = params.get('pool');
   const [activeTab, setActiveTab] = useState<'machines' | 'pools' | 'cli-updates'>('machines');
   const tabRefs = useRef<Partial<Record<'machines' | 'pools' | 'cli-updates', HTMLButtonElement | null>>>({});
   const tabBaseId = useId();
@@ -592,6 +600,32 @@ export function MachinesPage() {
   const activeMachine = isWide
     ? ((selectedUid ? visibleMachines.find((m) => m.uid === selectedUid) : undefined) ?? visibleMachines[0] ?? explicitSelected)
     : explicitSelected;
+
+  // A machine a pool holds is not in this rail: the address then leads to the pool it belongs
+  // to, which is where the page lists it.
+  const poolInAddress = askedPool ?? (askedMachine === null
+    ? null
+    : allMachines.find((machine) => machine.id === askedMachine)?.pool_id ?? null);
+
+  // Applied once per address: the page opens where the badge pointed, and the owner browses on
+  // from there without the address pulling the view back.
+  const appliedAddress = useRef<string | null>(null);
+  useEffect(() => {
+    if (askedMachine === null && poolInAddress === null) return;
+    const address = askedMachine === null ? `pool:${poolInAddress}` : `machine:${askedMachine}`;
+    if (appliedAddress.current === address) return;
+    if (askedMachine !== null && !allMachines.some((machine) => machine.id === askedMachine)) return;
+    appliedAddress.current = address;
+    if (poolInAddress !== null) {
+      setActiveTab('pools');
+      return;
+    }
+    setActiveTab('machines');
+    const target = allMachines.find((machine) => machine.id === askedMachine);
+    if (!target) return;
+    setSelectedUid(target.uid);
+    rowRefs.current.get(target.uid)?.scrollIntoView({ block: 'nearest' });
+  }, [askedMachine, poolInAddress, allMachines]);
 
   const handleRailKeyDown = (event: ReactKeyboardEvent<HTMLUListElement>) => {
     if (!isWide || visibleMachines.length <= 1) return;
@@ -863,6 +897,7 @@ export function MachinesPage() {
               machine={machine}
               isHost={data?.host_machine !== undefined && data.host_machine === machine.id}
               active={activeMachine?.uid === machine.uid}
+              located={askedMachine !== null && machine.id === askedMachine && poolInAddress === null}
               buttonRef={(node) => {
                 if (node) rowRefs.current.set(machine.uid, node);
                 else rowRefs.current.delete(machine.uid);
@@ -998,6 +1033,7 @@ export function MachinesPage() {
                 executors={data.executors}
                 publicUrl={data.public_url}
                 isWide={isWide}
+                focusPoolId={poolInAddress}
               />
             </div>
           ) : machines.length ? (

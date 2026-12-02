@@ -30,7 +30,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import {
   WIKI_DEFAULT_ACCESS_LABELS,
@@ -811,7 +811,7 @@ function WikiProposalRow({
   );
 }
 
-export function KnowledgeWikiPanel() {
+export function KnowledgeWikiPanel({ vaultId = null, pageId = null }: { vaultId?: string | null; pageId?: string | null } = {}) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const headingPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, '');
@@ -849,7 +849,24 @@ export function KnowledgeWikiPanel() {
     }
   }, [vaults, selectedVaultId]);
 
-  const activeVault = vaults.find((v) => v.id === selectedVaultId) ?? vaults[0] ?? null;
+  // The address may name the vault and the page a message's reference points at. Each is
+  // applied once, so opening the link — or refreshing on it — lands on that page, while the
+  // owner browses on from there without the address pulling the reader back.
+  const askedVault = useRef<string | null>(null);
+  const askedPage = useRef<string | null>(null);
+  useEffect(() => {
+    if (vaultId === null || askedVault.current === vaultId) return;
+    if (!vaults.some((v) => v.id === vaultId)) return;
+    askedVault.current = vaultId;
+    setSelectedVaultId(vaultId);
+  }, [vaultId, vaults]);
+
+  // The vault the address names stands in until the selection catches up, so the deep link
+  // reads the page it names straight away rather than the first vault's.
+  const activeVault = vaults.find((v) => v.id === selectedVaultId)
+    ?? vaults.find((v) => v.id === vaultId)
+    ?? vaults[0]
+    ?? null;
 
   const pagesQuery = useQuery({
     queryKey: [PAGE, 'wiki-pages', activeVault?.id],
@@ -878,6 +895,15 @@ export function KnowledgeWikiPanel() {
       setSelectedPageId(firstOrdered);
     }
   }, [pages, folderGroups, selectedPageId]);
+
+  // The page the address names, once the vault's list has arrived: the reader opens on it.
+  useEffect(() => {
+    if (pageId === null || askedPage.current === pageId) return;
+    if (!pages.some((p) => p.page_id === pageId)) return;
+    askedPage.current = pageId;
+    setSelectedPageId(pageId);
+    setSubTab('docs');
+  }, [pageId, pages]);
 
   const pageDetailQuery = useQuery({
     queryKey: [PAGE, 'wiki-page-detail', activeVault?.id, selectedPageId],

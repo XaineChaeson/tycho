@@ -304,6 +304,17 @@ export interface WikiSearchHit {
   coverage: number;
 }
 
+// One page as a completion menu needs it: what names it and where it is read, never the body.
+// `listPages` reads every page's full text; a menu that only lists pages must not.
+export interface WikiPageRef {
+  page_id: string;
+  path: string;
+  title: string;
+  summary: string;
+  status: WikiPageStatus;
+  commit_sha: string;
+}
+
 export interface WikiOptions {
   dataDir?: string;
   githubToken?: () => string | null;
@@ -1110,6 +1121,59 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     listPages(vaultId: string): WikiPage[] {
       requireVault(vaultId);
       return db.all<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? ORDER BY path', vaultId).map(pageOf);
+    },
+
+    // Page metadata for a completion menu: only the columns that name a page and say where it is
+    // read (service/composer-refs.ts). Filtering, ordering and the cap all happen in SQL, before
+    // the `LIMIT`, so a search is never narrowed by the browse cap and a vault of thousands of
+    // pages costs one index scan instead of reading every body.
+    listPageRefs(
+      vaultId: string,
+      options: { pathPrefixes?: readonly string[]; query?: string; limit?: number } = {},
+    ): WikiPageRef[] {
+      requireVault(vaultId);
+      const where = ['vault_id = ?', "status != 'deprecated'"];
+      const params: (string | number)[] = [vaultId];
+
+      // `wikiPathMatchesPrefixes` (shared/wiki.ts) normalizes the page's path first — backslashes
+      // to slashes, then leading slashes away — and then, per prefix: one ending in `/` matches by
+      // `startsWith(prefix)`, any other matches only by equality. SQLite spells the same two steps
+      // `replace(path, '\', '/')` (the literal backslash needs no escape in SQL, only in this
+      // template) and `ltrim(..., '/')`; `instr(norm, prefix) = 1` is exactly `startsWith(prefix)`
+      // and `norm = prefix` is exactly equality. The prefix is a bound parameter, so no path
+      // character is a wildcard. An empty list is unmatched here and the predicate is left out,
+      // which is `wikiPathMatchesPrefixes`'s "every path".
+      const normPath = `ltrim(replace(path, '\\', '/'), '/')`;
+      const prefixClauses: string[] = [];
+      for (const prefix of options.pathPrefixes ?? []) {
+        if (prefix.endsWith('/')) {
+          // `instr(norm, prefix) = 1` is `norm.startsWith(prefix)` exactly, and unlike
+          // `substr(norm, 1, length(prefix))` it does not depend on JS and SQLite agreeing on
+          // what the length of the prefix is.
+          prefixClauses.push(`instr(${normPath}, ?) = 1`);
+          params.push(prefix);
+        } else {
+          prefixClauses.push(`${normPath} = ?`);
+          params.push(prefix);
+        }
+      }
+      if (prefixClauses.length > 0) where.push(`(${prefixClauses.join(' OR ')})`);
+
+      // Case-insensitive substring, with `instr` rather than `LIKE` so `%` and `_` in what was
+      // typed are literal. SQLite's `lower()` folds ASCII; CJK has no case to fold, which is the
+      // only kind of path this vault holds.
+      const query = options.query?.trim() ?? '';
+      if (query !== '') {
+        where.push('(instr(lower(path), lower(?)) > 0 OR instr(lower(title), lower(?)) > 0 OR instr(lower(summary), lower(?)) > 0)');
+        params.push(query, query, query);
+      }
+
+      let sql = `SELECT page_id, path, title, summary, status, commit_sha FROM wiki_page WHERE ${where.join(' AND ')} ORDER BY path`;
+      if (options.limit !== undefined) {
+        sql += ' LIMIT ?';
+        params.push(options.limit);
+      }
+      return db.all<WikiPageRef>(sql, ...params);
     },
 
     readPage(vaultId: string, pageId: string, options?: { projectId?: string; commit?: string }): (WikiPage & { backlinks: string[]; vault_name: string }) {

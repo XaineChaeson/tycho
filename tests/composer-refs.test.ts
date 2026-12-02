@@ -135,12 +135,12 @@ test('补全路由严格按项目隔离，且答案里没有凭据', async (t) =
   assert.ok(!skillsA.includes('B 机器本机技能'), 'B 机器的本机技能漏进了 A');
   assert.deepEqual(
     catA.skills.find(({ title }) => title === 'A 机器本机技能'),
-    { kind: 'skill', id: 'dir-local-a', slug: 'local-a', title: 'A 机器本机技能', detail: '只报在 A 的机器上', origin: 'machine', revision: null, machine: 'refs-a' },
+    { kind: 'skill', id: 'machine:refs-a:local-a', ref_id: null, slug: 'local-a', title: 'A 机器本机技能', detail: '只报在 A 的机器上', origin: 'machine', revision: null, machine_id: 'refs-a' },
   );
   const directorySkillA = catA.skills.find(({ title }) => title === 'A 专属技能')!;
   assert.deepEqual(
     { ...directorySkillA, revision: 0 },
-    { kind: 'skill', id: 'dir-refs-a-skill', slug: 'refs-a-skill', title: 'A 专属技能', detail: '只在 A 项目里', origin: 'directory', revision: 0, machine: null },
+    { kind: 'skill', id: 'host:refs-a-skill', ref_id: 'dir-refs-a-skill', slug: 'refs-a-skill', title: 'A 专属技能', detail: '只在 A 项目里', origin: 'directory', revision: 0, machine_id: null },
   );
   assert.equal(typeof directorySkillA.revision, 'number');
 
@@ -155,10 +155,12 @@ test('补全路由严格按项目隔离，且答案里没有凭据', async (t) =
   );
   assert.equal(catA.knowledge.find(({ title }) => title === '全局知识')!.scope, 'global');
 
-  // Wiki: only the vault A was granted.
+  // Wiki: only the vault A was granted. The pin and the index agree here, so the two commits
+  // are one number.
   assert.deepEqual(catA.wiki_pages.map(({ title }) => title), ['A 的部署说明']);
   assert.equal(catA.wiki_pages[0]!.page_id, 'a-doc');
   assert.match(catA.wiki_pages[0]!.commit ?? '', /^[0-9a-f]{40}$/);
+  assert.equal(catA.wiki_pages[0]!.indexed_commit, catA.wiki_pages[0]!.commit);
 
   // Tasks, machines and pools: A's own only.
   assert.deepEqual(catA.tasks.map(({ title }) => title), ['A 任务']);
@@ -184,6 +186,58 @@ test('补全路由严格按项目隔离，且答案里没有凭据', async (t) =
   // No credential of any kind rides along: neither a key nor a value.
   const raw = JSON.stringify(catA) + JSON.stringify(catB);
   assert.doesNotMatch(raw, /token|token_hash|secret|tokenPrefix|credential/i);
+});
+
+test('技能按来源各自成条：两台机器的同 slug 不合并，机器独有技能不伪造可派发的 ID', async (t) => {
+  const f = fixture(t);
+  const project = f.ledger.createProject({ name: '技能身份', loginMode: 'all' }, USER);
+  holdMachine(f.ledger, testMachine('ids-x'));
+  holdMachine(f.ledger, testMachine('ids-y'));
+  f.ledger.setProjectMachines(project, [f.ledger.getMachine('ids-x')!.uid, f.ledger.getMachine('ids-y')!.uid], USER);
+
+  // A host directory skill and a ledger entry that carry the same slug as the machines' own.
+  writeSkill(f.dir, 'deploy', '主机部署技能', '主机目录里的');
+  f.ledger.putSkillBinding('deploy', { enabled: true, loading: 'on_demand', project_ids: [project], roles: [], machine_ids: null }, USER);
+  f.ledger.propose(proposal({ title: '账本部署技能', when_to_use: '账本里的', project_ids: [project] }, { kind: 'skill' }), OWNER_SAYS, OWNER);
+  const ledgerSkillId = f.ledger.listEntries({ includeRetired: true }).at(-1)!.id;
+
+  const local: Record<string, { slug: string; name: string; description: string }[]> = {
+    'ids-x': [{ slug: 'deploy', name: 'X 的 deploy', description: 'X 机器上的部署技能' }],
+    'ids-y': [{ slug: 'deploy', name: 'Y 的 deploy', description: 'Y 机器上的部署技能' }],
+  };
+  const hub = createNodes({ ...NODES_TUNED, ledger: f.ledger, log: () => {} });
+  const app = await consoleApp(t, {
+    f,
+    nodes: { ...hub, reportedSkills: (id: string) => ({ digest: `digest-${id}`, synced: [], local_skills: local[id] ?? [] }) },
+  });
+
+  const cat = await catalogueOf(app, project);
+  const ids = cat.skills.map(({ id }) => id);
+  // Three origins, four entries: the same slug on two machines is two entries, and neither
+  // shadows the host's own directory skill nor the ledger entry.
+  for (const wanted of ['host:deploy', `ledger:${ledgerSkillId}`, 'machine:ids-x:deploy', 'machine:ids-y:deploy']) {
+    assert.deepEqual(ids.filter((id) => id === wanted), [wanted], `缺少 ${wanted}：${ids.join('、')}`);
+  }
+  assert.equal(ids.filter((id) => id.startsWith('machine:') && id.endsWith(':deploy')).length, 2, '两台机器的同 slug 技能被合并了');
+
+  // What a Task's `skill_ids` takes: the ledger entry's own id, and `dir-<slug>` for the host's.
+  const host = cat.skills.find(({ id }) => id === 'host:deploy')!;
+  assert.equal(host.ref_id, 'dir-deploy');
+  assert.equal(host.machine_id, null);
+  const ledgerSkill = cat.skills.find(({ id }) => id === `ledger:${ledgerSkillId}`)!;
+  assert.equal(ledgerSkill.ref_id, ledgerSkillId);
+  assert.equal(ledgerSkill.slug, null);
+  assert.equal(ledgerSkill.revision, 1);
+
+  // A machine's own skill has no id the host can name, and says which machine it is on.
+  for (const machineId of ['ids-x', 'ids-y']) {
+    const entry = cat.skills.find(({ id }) => id === `machine:${machineId}:deploy`)!;
+    assert.equal(entry.ref_id, null, '机器独有技能不该给出可派发的 ID');
+    assert.equal(entry.slug, 'deploy');
+    assert.equal(entry.origin, 'machine');
+    assert.equal(entry.machine_id, machineId);
+    assert.equal(entry.title, `${machineId === 'ids-x' ? 'X' : 'Y'} 的 deploy`);
+  }
 });
 
 test('catalogue 里的 machines[].id 就是 create_task 的 machine_id 接受的标识', async (t) => {
@@ -282,7 +336,7 @@ async function messageSetup(t: TestContext) {
 }
 
 const skillRef = (over: Record<string, unknown> = {}): ComposerReference =>
-  ({ kind: 'skill', id: 'dir-msg-skill', slug: 'msg-skill', title: '客户端伪造的技能名', detail: '客户端伪造', origin: 'directory', revision: null, machine: null, ...over } as ComposerReference);
+  ({ kind: 'skill', id: 'host:msg-skill', ref_id: 'dir-msg-skill', slug: 'msg-skill', title: '客户端伪造的技能名', detail: '客户端伪造', origin: 'directory', revision: null, machine_id: null, ...over } as ComposerReference);
 
 test('POST /api/messages 落库结构化引用，文件与引用互不混淆', async (t) => {
   const { f, app, a, file, knowledgeA } = await messageSetup(t);
@@ -312,13 +366,13 @@ test('POST /api/messages 落库结构化引用，文件与引用互不混淆', a
   // The SSE projection hydrates both, and the references are the ledger's words.
   const event = hydrateMessageEvent(f.ledger, f.ledger.getMessage(received.id)) as {
     attachments?: { id: string }[];
-    references?: { skills: { id: string; slug: string | null; title: string; detail: string; origin: string; revision: number | null; machine: string | null }[] };
+    references?: { skills: { id: string; ref_id: string | null; slug: string | null; title: string; detail: string; origin: string; revision: number | null; machine_id: string | null }[] };
   };
   assert.deepEqual(event.attachments?.map(({ id }) => id), [file.id]);
   const streamedSkill = event.references!.skills[0]!;
   assert.deepEqual(
-    { id: streamedSkill.id, slug: streamedSkill.slug, title: streamedSkill.title, detail: streamedSkill.detail, origin: streamedSkill.origin, machine: streamedSkill.machine },
-    { id: 'dir-msg-skill', slug: 'msg-skill', title: '消息技能', detail: '用在消息里', origin: 'directory', machine: null },
+    { id: streamedSkill.id, ref_id: streamedSkill.ref_id, slug: streamedSkill.slug, title: streamedSkill.title, detail: streamedSkill.detail, origin: streamedSkill.origin, machine_id: streamedSkill.machine_id },
+    { id: 'host:msg-skill', ref_id: 'dir-msg-skill', slug: 'msg-skill', title: '消息技能', detail: '用在消息里', origin: 'directory', machine_id: null },
   );
   assert.equal(typeof streamedSkill.revision, 'number');
 
@@ -363,11 +417,12 @@ test('客户端伪造的标题不会落库，服务端用账本派生的文案',
 test('[主人引用] 段落给出可以直接填进工具参数的准确标识', () => {
   assert.equal(renderComposerReferenceSection([]), null);
   const section = renderComposerReferenceSection([
-    { kind: 'skill', id: 'dir-frontend-verify', slug: 'frontend-verify', title: '前端验证', detail: 'x', origin: 'directory', revision: 11, machine: null },
-    { kind: 'skill', id: 'ledger-skill', slug: null, title: '账本技能', detail: 'x', origin: 'ledger', revision: 3, machine: null },
+    { kind: 'skill', id: 'host:frontend-verify', ref_id: 'dir-frontend-verify', slug: 'frontend-verify', title: '前端验证', detail: 'x', origin: 'directory', revision: 11, machine_id: null },
+    { kind: 'skill', id: 'ledger:01ABC', ref_id: '01ABC', slug: null, title: '账本技能', detail: 'x', origin: 'ledger', revision: 3, machine_id: null },
     { kind: 'knowledge', id: '01ABC', revision: 7, title: '发布流程', detail: 'x', scope: 'project', loading: 'on_demand' },
     { kind: 'knowledge', id: '01GLOB', revision: 2, title: '全局规范', detail: 'x', scope: 'global', loading: 'resident' },
-    { kind: 'wiki', vault_id: 'v1', vault: '核心库', page_id: 'docs/deploy', path: 'docs/deploy.md', title: '部署说明', detail: 'x', commit: '7333b698' },
+    { kind: 'wiki', vault_id: 'v1', vault: '核心库', page_id: 'docs/deploy', path: 'docs/deploy.md', title: '部署说明', detail: 'x', commit: '7333b698', indexed_commit: '7333b698' },
+    { kind: 'wiki', vault_id: 'v2', vault: '旧库', page_id: 'docs/legacy', path: 'docs/legacy.md', title: '旧部署说明', detail: 'x', commit: 'aaaa1111', indexed_commit: 'bbbb2222' },
     { kind: 'task', id: '01XYZ', title: '修登录页的提示', state: 'running', detail: '01XYZ' },
     { kind: 'machine', id: 'gpu-01', name: 'gpu-01', pool_id: null, ephemeral: false, detail: 'host' },
     { kind: 'pool', id: 'kr', name: 'kr', detail: '' },
@@ -375,17 +430,21 @@ test('[主人引用] 段落给出可以直接填进工具参数的准确标识',
   assert.deepEqual(section.split('\n'), [
     '[主人引用] 以下为本条消息由主人在控制台显式引用的对象，请直接使用这些准确标识（不要另行搜索、不要改写）：',
     '- 技能 前端验证（skill_id=dir-frontend-verify, slug=frontend-verify, 来源=本机目录技能）',
-    '- 技能 账本技能（skill_id=ledger-skill, 来源=账本技能）',
+    '- 技能 账本技能（skill_id=01ABC, 来源=账本技能）',
     '- 知识 发布流程（knowledge_id=01ABC@7, 范围=项目, 加载=按需）',
     '- 知识 全局规范（knowledge_id=01GLOB@2, 范围=全局, 加载=常驻）',
+    // One commit when the pin and the index agree; both, told apart, when they do not.
     '- Wiki 页面 部署说明（wiki:v1/docs/deploy.md, 提交=7333b698）',
+    '- Wiki 页面 旧部署说明（wiki:v2/docs/legacy.md, 读取提交=aaaa1111, 索引提交=bbbb2222）',
     '- 任务 修登录页的提示（task_id=01XYZ, 状态=running）',
     '- 机器 gpu-01（machine_id=gpu-01）',
     '- 算力池 kr（pool_id=kr）',
   ]);
-  // A machine-local skill says which machine it was read from.
-  assert.match(
-    renderComposerReferenceSection([{ kind: 'skill', id: 'dir-local-a', slug: 'local-a', title: '本机技能', detail: 'x', origin: 'machine', revision: null, machine: 'refs-a' }])!,
-    /来源=机器本机技能（refs-a）/,
+  // A machine-local skill has no id `skill_ids` takes, and the line says so instead of offering one.
+  assert.deepEqual(
+    renderComposerReferenceSection([
+      { kind: 'skill', id: 'machine:refs-a:local-a', ref_id: null, slug: 'local-a', title: '本机技能', detail: 'x', origin: 'machine', revision: null, machine_id: 'refs-a' },
+    ])!.split('\n')[1],
+    '- 机器本机技能 本机技能（不在主机技能目录里，不能填 skill_ids；只在机器 refs-a 上可用，本机 slug=local-a）',
   );
 });

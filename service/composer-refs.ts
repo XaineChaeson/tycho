@@ -8,11 +8,13 @@
 // global knowledge and skills plus this project's, this project's Wiki grants, its Tasks, the
 // machines its rounds may use and the pools it may use. An object of another project is not
 // there at all.
+//
+// Every group is read as metadata and bounded: the answer is a menu, not the ledger. A query
+// (`?q=`) filters every group before its cap, so a search reaches what a menu does not browse.
 import type { Ledger } from './ledger.ts';
 import { InputError } from './errors.ts';
-import { directorySkillId } from '../shared/skill-catalog.ts';
+import { directorySkillId, type SkillDirectoryScan } from '../shared/skill-catalog.ts';
 import { revisionForDirectorySkill } from './skill-catalog.ts';
-import { wikiPathMatchesPrefixes } from '../shared/wiki.ts';
 import { poolAllowedForProject } from './node-pools.ts';
 import {
   composerReferenceKey,
@@ -35,20 +37,87 @@ export interface ComposerRefsDeps {
 }
 
 export interface ComposerRefs {
-  catalogue(projectId: string): ComposerReferenceCatalogue;
+  // `query` narrows every group before its cap; absent or blank is the browse menu.
+  catalogue(projectId: string, query?: string): ComposerReferenceCatalogue;
   // 把浏览器请求的引用映射成服务端自己派生的引用（标签以账本为准，绝不采用客户端文案）；
   // 不在本项目范围内的抛 InputError。
   resolve(projectId: string, requested: readonly ComposerReference[]): ComposerReference[];
 }
 
+// How many entries a group offers before anyone types, per group. Small on purpose: a menu
+// scrolled by hand is useful for a few dozen entries, and the answer stays cheap to read.
+const SKILL_BROWSE_LIMIT = 200;
+const KNOWLEDGE_BROWSE_LIMIT = 200;
 // A Wiki vault can hold thousands of pages; the box offers the first few hundred so a read
-// stays cheap. The cap is per vault, applied after the deprecation and prefix filters.
+// stays cheap. The cap is per vault, applied after the deprecation and prefix filters — in SQL,
+// so filtering happens before the cap.
 const WIKI_PAGES_PER_VAULT = 200;
 // How many Tasks a project's box offers, most recently created first.
-const TASK_LIMIT = 80;
+const TASK_BROWSE_LIMIT = 80;
+// How many machines a project's box offers. A project with no machine list may land on any
+// machine, so this group is the one that can be as large as the fleet: it is capped before the
+// answer is built rather than after.
+const MACHINE_BROWSE_LIMIT = 200;
+
+// How many entries a group offers when a query is given. A query means the owner is looking for
+// one named thing, so the result set *is* the answer rather than a menu: wide enough to hold a
+// vault's or a project's worth of matches in one pass, still bounded so one request and one JSON
+// body stay in the low hundreds of KiB. Filtering happens before this cap (in SQL for Wiki and
+// Tasks), so a match past the browse cap is still found.
+const SEARCH_LIMIT = 500;
+
+// A very short memory of the host's own skill directory scan. `ledger.scanSkills()` reads the
+// directory and hashes every `SKILL.md`, and the completion route runs on every keystroke-level
+// refresh, so the same answer is reused for two seconds instead of being recomputed. The ledger's
+// own `scanSkills()` is deliberately left alone: dispatch (`applicableDirectorySkills`, the
+// `createRun` snapshot) is correctness-sensitive about freshness, while a menu that is up to two
+// seconds behind is not.
+const SKILL_SCAN_TTL_MS = 2_000;
+
+// The caps one catalogue build works under. `undefined` means no cap: resolving a posted
+// reference asks the ledger by identity, and an object found through a search past the browse
+// cap must still be accepted when the message is sent.
+interface CatalogueLimits {
+  skills?: number;
+  knowledge?: number;
+  wikiPerVault?: number;
+  tasks?: number;
+  machines?: number;
+}
+
+const BROWSE: CatalogueLimits = {
+  skills: SKILL_BROWSE_LIMIT,
+  knowledge: KNOWLEDGE_BROWSE_LIMIT,
+  wikiPerVault: WIKI_PAGES_PER_VAULT,
+  tasks: TASK_BROWSE_LIMIT,
+  machines: MACHINE_BROWSE_LIMIT,
+};
+const SEARCH: CatalogueLimits = {
+  skills: SEARCH_LIMIT,
+  knowledge: SEARCH_LIMIT,
+  wikiPerVault: SEARCH_LIMIT,
+  tasks: SEARCH_LIMIT,
+  machines: SEARCH_LIMIT,
+};
+const BY_IDENTITY: CatalogueLimits = {};
 
 export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): ComposerRefs {
-  function buildCatalogue(projectId: string): ComposerReferenceCatalogue {
+  let skillScan: { at: number; scan: SkillDirectoryScan } | null = null;
+  const scanSkills = (): SkillDirectoryScan => {
+    const at = Date.now();
+    if (skillScan !== null && at - skillScan.at < SKILL_SCAN_TTL_MS) return skillScan.scan;
+    const scan = ledger.scanSkills();
+    skillScan = { at, scan };
+    return scan;
+  };
+
+  // Case-insensitive substring over the fields a group is searched by, for the groups that
+  // cannot be filtered in SQL (the host's own scan and the machine reports are in memory). Wiki,
+  // knowledge and Tasks filter in SQL, before their caps.
+  const searchable = (fields: readonly (string | null)[], query: string): boolean =>
+    query === '' || fields.some((field) => field !== null && field.toLowerCase().includes(query));
+
+  function buildCatalogue(projectId: string, query: string, limits: CatalogueLimits): ComposerReferenceCatalogue {
     // The project has to be there first: a catalogue of nothing for a project that is not
     // there would read as an empty project.
     ledger.getProject(projectId);
@@ -69,29 +138,36 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
         : [];
     const machineIds = new Set(listed.map((machine) => machine.name));
 
+    // Skills, told apart by origin. Each entry's `id` is its own identity and is the only thing
+    // deduped: a ledger entry is `ledger:<entry id>`, a host directory skill `host:<slug>`, and a
+    // skill a machine reported `machine:<machine id>:<slug>` — two machines carrying the same
+    // slug stay two entries, and none of the three shadows another. What a Task's `skill_ids`
+    // takes is `ref_id`: the ledger entry's id, or `dir-<slug>` for a host directory skill;
+    // null for a machine's own skill, which no `skill_ids` can name (shared/composer-references.ts).
+    const skillDetail = (entry: { when_to_use: string; roles: string[] }): string =>
+      entry.roles.length > 0 ? `${entry.when_to_use} · 限 ${entry.roles.length} 个职能` : entry.when_to_use;
     const skills: ComposerSkillRef[] = [];
-    const skillKeys = new Set<string>();
+    const skillIds = new Set<string>();
     const pushSkill = (reference: ComposerSkillRef): void => {
       const key = composerReferenceKey(reference);
-      if (skillKeys.has(key)) return;
-      skillKeys.add(key);
+      if (skillIds.has(key)) return;
+      skillIds.add(key);
       skills.push(reference);
     };
 
-    // One reading of the entries serves both the skills and the knowledge groups.
-    const entries = ledger.listEntries({ includeRetired: false });
-    for (const entry of entries) {
-      if (entry.state !== 'active' || entry.kind !== 'skill') continue;
+    for (const entry of ledger.listEntryRefs({ kind: 'skill' })) {
+      if (entry.state !== 'active') continue;
       if (entry.project_ids !== null && !entry.project_ids.includes(projectId)) continue;
       pushSkill({
         kind: 'skill',
-        id: entry.id,
+        id: `ledger:${entry.id}`,
+        ref_id: entry.id,
         slug: null,
         title: entry.title,
-        detail: entry.roles.length > 0 ? `${entry.when_to_use} · 限 ${entry.roles.length} 个职能` : entry.when_to_use,
+        detail: skillDetail(entry),
         origin: 'ledger',
         revision: entry.revision,
-        machine: null,
+        machine_id: null,
       });
     }
 
@@ -100,7 +176,7 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
     // machine ids (`ledger.ts` `putSkillBinding` validates against `SELECT id FROM machine`),
     // not registrations. An unrestricted project may land on any machine, so any machine-bound
     // skill may apply there; an empty binding list stays fail-closed either way.
-    for (const skill of ledger.scanSkills().skills) {
+    for (const skill of scanSkills().skills) {
       if (skill.managed_ledger_id !== null) continue;
       const binding = skill.binding;
       if (!binding.enabled) continue;
@@ -110,39 +186,41 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
           || (!unrestricted && !binding.machine_ids.some((id) => machineIds.has(id))))) continue;
       pushSkill({
         kind: 'skill',
-        id: directorySkillId(skill.slug),
+        id: `host:${skill.slug}`,
+        ref_id: directorySkillId(skill.slug),
         slug: skill.slug,
         title: skill.name,
         detail: skill.description,
         origin: 'directory',
         revision: revisionForDirectorySkill(skill.sha256, binding.loading),
-        machine: null,
+        machine_id: null,
       });
     }
 
-    // What the machines this project may use last read from their own skill directories. Their
-    // ids collide with a directory skill's by design (`dir-<slug>`), and the directory copy is
-    // the one the host can vouch for, so it stays.
+    // What the machines this project may use last read from their own skill directories. Each
+    // machine keeps its own entry even when another reports the same slug: it is that machine's
+    // skill, and the host cannot name it at all (`ref_id` is null).
     for (const machine of listed) {
       const local = deps.localSkills(machine.name);
       if (local === null) continue;
       for (const skill of local) {
         pushSkill({
           kind: 'skill',
-          id: directorySkillId(skill.slug),
+          id: `machine:${machine.name}:${skill.slug}`,
+          ref_id: null,
           slug: skill.slug,
           title: skill.name,
           detail: skill.description,
           origin: 'machine',
           revision: null,
-          machine: machine.name,
+          machine_id: machine.name,
         });
       }
     }
 
     const knowledge: ComposerKnowledgeRef[] = [];
-    for (const entry of entries) {
-      if (entry.state !== 'active' || entry.kind !== 'knowledge') continue;
+    for (const entry of ledger.listEntryRefs({ kind: 'knowledge', ...(query === '' ? {} : { query }) })) {
+      if (entry.state !== 'active') continue;
       if (entry.project_ids !== null && !entry.project_ids.includes(projectId)) continue;
       knowledge.push({
         kind: 'knowledge',
@@ -157,10 +235,11 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
 
     const wiki_pages: ComposerWikiRef[] = [];
     for (const vault of ledger.wiki.listProjectVaults(projectId)) {
-      let kept = 0;
-      for (const page of ledger.wiki.listPages(vault.id)) {
-        if (page.status === 'deprecated') continue;
-        if (!wikiPathMatchesPrefixes(page.path, vault.effective_path_prefixes)) continue;
+      for (const page of ledger.wiki.listPageRefs(vault.id, {
+        pathPrefixes: vault.effective_path_prefixes,
+        ...(query === '' ? {} : { query }),
+        ...(limits.wikiPerVault === undefined ? {} : { limit: limits.wikiPerVault }),
+      })) {
         wiki_pages.push({
           kind: 'wiki',
           vault_id: vault.id,
@@ -169,55 +248,68 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
           path: page.path,
           title: page.title || page.path,
           detail: `${vault.name} · ${page.path}`,
+          // Two different commits, said apart: what this project's read resolves to (the grant's
+          // pinned commit, or the vault's published one) and what this page's indexed row came
+          // from. They differ when the project reads at a pin older than the index.
           commit: vault.effective_commit,
+          indexed_commit: page.commit_sha,
         });
-        kept += 1;
-        if (kept >= WIKI_PAGES_PER_VAULT) break;
       }
     }
 
-    const tasks: ComposerTaskRef[] = ledger.listTasks({ projectId })
-      .slice()
-      .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id))
-      .slice(0, TASK_LIMIT)
+    const tasks: ComposerTaskRef[] = ledger
+      .listTaskRefs(projectId, limits.tasks, query === '' ? undefined : query)
       .map((task) => ({ kind: 'task', id: task.id, title: task.title, state: task.state, detail: task.id }));
 
     const byUid = new Map(allMachines.map((machine) => [machine.uid, machine]));
-    const machines: ComposerMachineRef[] = listed.map(({ uid, name }) => {
-      const record = byUid.get(uid);
-      return {
-        kind: 'machine',
-        // The id a Task's `machine_id` takes: the machine's own id, never the registration
-        // (`uid`). `projectMachines` resolves each registration to `name: row.id`, and
-        // `create_task` accepts exactly that — `service/tools.ts` `machineId()` builds the enum
-        // from `machines.list().map((machine) => machine.id)`, and `ledger.createTask` resolves
-        // it with `currentMachine(machineId)` (`WHERE machine.id = ?`).
-        id: name,
-        name,
-        pool_id: record?.poolId ?? null,
-        ephemeral: record?.ephemeral === true,
-        detail: record?.host ?? '',
-      };
-    });
+    const machines: ComposerMachineRef[] = listed
+      .map(({ uid, name }) => {
+        const record = byUid.get(uid);
+        return {
+          kind: 'machine' as const,
+          // The id a Task's `machine_id` takes: the machine's own id, never the registration
+          // (`uid`). `projectMachines` resolves each registration to `name: row.id`, and
+          // `create_task` accepts exactly that — `service/tools.ts` `machineId()` builds the enum
+          // from `machines.list().map((machine) => machine.id)`, and `ledger.createTask` resolves
+          // it with `currentMachine(machineId)` (`WHERE machine.id = ?`).
+          id: name,
+          name,
+          pool_id: record?.poolId ?? null,
+          ephemeral: record?.ephemeral === true,
+          detail: record?.host ?? '',
+        };
+      })
+      .filter((machine) => searchable([machine.name, machine.detail], query));
+    const machinesBounded = limits.machines === undefined ? machines : machines.slice(0, limits.machines);
 
     const pools: ComposerPoolRef[] = (ledger.nodePools?.listPools() ?? [])
       .filter((pool) => poolAllowedForProject(pool, projectId))
-      .map((pool) => ({ kind: 'pool', id: pool.id, name: pool.name, detail: pool.description ?? '' }));
+      .map((pool) => ({ kind: 'pool' as const, id: pool.id, name: pool.name, detail: pool.description ?? '' }))
+      .filter((pool) => searchable([pool.name, pool.detail], query));
 
     return {
       project_id: projectId,
       generated_at: new Date().toISOString(),
-      skills,
-      knowledge,
+      skills: skills
+        .filter((skill) => searchable([skill.title, skill.slug, skill.detail], query))
+        .slice(0, limits.skills),
+      knowledge: knowledge.slice(0, limits.knowledge),
       wiki_pages,
       tasks,
-      machines,
+      machines: machinesBounded,
       pools,
     };
   }
 
+  function catalogue(projectId: string, rawQuery?: string): ComposerReferenceCatalogue {
+    const query = (rawQuery ?? '').trim().toLowerCase();
+    return buildCatalogue(projectId, query, query === '' ? BROWSE : SEARCH);
+  }
+
   function resolve(projectId: string, requested: readonly ComposerReference[]): ComposerReference[] {
-    const catalogue = buildCatalogue(projectId);
+    // By identity, uncapped: what the owner picked through a search past the browse cap is still
+    // this project's object, and refusing it on send would make the menu offer a dead end.
+    const catalogue = buildCatalogue(projectId, '', BY_IDENTITY);
     const groups: readonly (readonly ComposerReference[])[] = [
       catalogue.skills, catalogue.knowledge, catalogue.wiki_pages, catalogue.tasks, catalogue.machines, catalogue.pools,
     ];
@@ -230,7 +322,7 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
     });
   }
 
-  return { catalogue: buildCatalogue, resolve };
+  return { catalogue, resolve };
 }
 
 const KIND_TEXT: Record<ComposerReference['kind'], string> = {
@@ -263,17 +355,29 @@ export function renderComposerReferenceSection(references: readonly ComposerRefe
   const lines = references.map((reference) => {
     switch (reference.kind) {
       case 'skill': {
-        const parts = [`skill_id=${reference.id}`];
+        // A skill the host can name is spelled by the id `skill_ids` takes. One only a machine
+        // has is not, and the line says so rather than offering an id `create_task` would refuse.
+        if (reference.ref_id === null) {
+          return `- 机器本机技能 ${reference.title}（不在主机技能目录里，不能填 skill_ids；只在机器 ${reference.machine_id ?? '（未知）'} 上可用，本机 slug=${reference.slug ?? '（未知）'}）`;
+        }
+        const parts = [`skill_id=${reference.ref_id}`];
         if (reference.slug !== null) parts.push(`slug=${reference.slug}`);
-        parts.push(`来源=${reference.origin === 'machine' && reference.machine !== null
-          ? `${SKILL_ORIGIN_TEXT.machine}（${reference.machine}）`
+        parts.push(`来源=${reference.origin === 'machine' && reference.machine_id !== null
+          ? `${SKILL_ORIGIN_TEXT.machine}（${reference.machine_id}）`
           : SKILL_ORIGIN_TEXT[reference.origin]}`);
         return `- 技能 ${reference.title}（${parts.join(', ')}）`;
       }
       case 'knowledge':
         return `- 知识 ${reference.title}（knowledge_id=${reference.id}@${reference.revision}, 范围=${reference.scope === 'global' ? '全局' : '项目'}, 加载=${reference.loading === 'resident' ? '常驻' : '按需'}）`;
-      case 'wiki':
-        return `- Wiki 页面 ${reference.title}（wiki:${reference.vault_id}/${reference.path}, 提交=${reference.commit ?? '未发布'}）`;
+      case 'wiki': {
+        // Two commits, told apart: what this project's read resolves to, and what the page's own
+        // indexed row came from. When they are the same commit, one number is the whole truth.
+        const indexed = reference.indexed_commit ?? null;
+        const commits = reference.commit === indexed
+          ? `提交=${reference.commit ?? '未发布'}`
+          : `读取提交=${reference.commit ?? '未发布'}, 索引提交=${indexed ?? '未知'}`;
+        return `- Wiki 页面 ${reference.title}（wiki:${reference.vault_id}/${reference.path}, ${commits}）`;
+      }
       case 'task':
         return `- 任务 ${reference.title}（task_id=${reference.id}, 状态=${reference.state}）`;
       case 'machine':

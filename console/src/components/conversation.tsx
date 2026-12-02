@@ -287,16 +287,18 @@ function isTaskResumable(task: Task): boolean {
   return task.resumable === true;
 }
 
-// Where a reference badge leads: the page that holds the thing named. A skill that lives only
-// in a machine's own directory has no page of its own, so its badge is text.
-function referencePath(reference: ComposerReference): string | null {
+// Where a reference badge leads: the page that holds the thing named, and inside it the thing
+// itself. A Wiki page is read in the wiki pane's reader, so its vault and page ride in the
+// address; a machine and a pool are rows of the machines page, named the same way. A skill that
+// lives only in a machine's own directory has no page of its own, so its badge stays text.
+export function referencePath(reference: ComposerReference): string | null {
   switch (reference.kind) {
     case 'skill': return reference.origin === 'ledger' ? `/knowledge/entries/${reference.id}` : null;
     case 'knowledge': return `/knowledge/entries/${reference.id}`;
-    case 'wiki': return '/knowledge?view=wiki';
+    case 'wiki': return `/knowledge?view=wiki&vault=${encodeURIComponent(reference.vault_id)}&page=${encodeURIComponent(reference.page_id)}`;
     case 'task': return `/task/${reference.id}`;
-    case 'machine': return '/machines';
-    case 'pool': return '/machines';
+    case 'machine': return `/machines?machine=${encodeURIComponent(reference.id)}`;
+    case 'pool': return `/machines?pool=${encodeURIComponent(reference.id)}`;
   }
 }
 

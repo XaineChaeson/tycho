@@ -34,7 +34,7 @@ import {
   type ComposerTriggerKind,
   type DetectedTrigger,
 } from '@/components/composer-triggers';
-import { useI18n } from '@/lib/i18n';
+import { useI18n, type I18nContextValue } from '@/lib/i18n';
 import { accountsQuery, composerReferencesQuery, projectFilesQuery } from '@/lib/queries';
 import type { ProjectFileSummary } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -166,9 +166,19 @@ export function rankComposerReferences<T extends ComposerRankableItem>(items: re
     .map((row) => row.item);
 }
 
-// How many of one group a browse shows, and how many results one search may carry.
+// How many of one group a browse shows, and how many results one search may carry. A skill
+// browse — a bare `/` or `$` — carries the search ceiling rather than the preview: the project's
+// own catalogue is what bounds it, and the owner has to be able to reach every skill it holds.
 const GROUP_PREVIEW = 6;
 const MATCH_LIMIT = 60;
+
+// Where the panel stands and how much of it the viewport can hold. The menu opens upward when
+// there is room above the composer and flips below it when there is not; either way the list
+// takes what the measured space allows, between a floor of a few rows and `max-h-56`.
+const MENU_GAP_PX = 6;
+const MENU_CHROME_PX = 64;
+const MENU_MIN_PX = 96;
+const MENU_MAX_PX = 224;
 
 export type ComposerOptionKind = ComposerRefCategory | 'command';
 
@@ -217,9 +227,13 @@ function referenceDetail(reference: ComposerReference): string {
   return reference.detail;
 }
 
+// What a row shows beside its title. A skill has a slug only when it lives in a directory that
+// names it — the host's own, or a machine's. A ledger entry's identity is a ULID, which is exact
+// but unreadable: showing it would push the one-line note out of a 375px row and tell the owner
+// nothing they can use, so it stays in the accessible name and the chip's tooltip instead.
 function referenceSlug(reference: ComposerReference): string | null {
   switch (reference.kind) {
-    case 'skill': return reference.slug ?? reference.id;
+    case 'skill': return reference.slug;
     case 'knowledge': return reference.id;
     case 'wiki': return reference.path;
     case 'task': return reference.id;
@@ -278,6 +292,29 @@ function commandMatches(command: ComposerOption, query: string): boolean {
   return command.label.slice(1).toLowerCase().includes(needle)
     || (command.slug ?? '').toLowerCase().includes(needle)
     || command.detail.toLowerCase().includes(needle);
+}
+
+// What a screen reader hears for one choice, in one name: the thing, what kind of thing it is,
+// the directory name a skill is known by when that says more than its title, the one-line note,
+// and whether the message already carries it. Assembled here so the row's fragments are read
+// as one choice rather than a pile of text.
+function optionAriaLabel(option: ComposerOption, showsSlug: boolean, alreadyPicked: boolean, t: I18nContextValue['t']): string {
+  const parts = [option.label, t(KIND_BADGE_KEYS[option.category])];
+  if (showsSlug && option.slug !== null) parts.push(option.slug);
+  // A ledger skill has no slug, and the row no longer prints its ULID: the exact id a Task's
+  // `skill_ids` takes is said here instead, where it costs the row no width.
+  if (option.reference?.kind === 'skill' && option.slug === null && option.reference.ref_id !== null) {
+    parts.push(`skill_id=${option.reference.ref_id}`);
+  }
+  if (option.detail !== '') parts.push(option.detail);
+  if (alreadyPicked) parts.push(t('proj.composer.refPickedAria'));
+  return parts.join(' · ');
+}
+
+// Whether a row shows the slug beside its title. Only a skill is named by one: for the other
+// kinds the slug is the entry's own id, which the row would only be reciting.
+function optionShowsSlug(option: ComposerOption): boolean {
+  return option.category === 'skill' && option.slug !== null && option.slug !== option.label;
 }
 
 export interface ComposerReferenceController {
@@ -399,9 +436,11 @@ export function ComposerReferenceMenu({
     const groups: ComposerSection[] = [];
     if (activeTrigger.kind === '/' || activeTrigger.kind === '$') {
       // `$` and `/` both name skills; their prefix carries no category, so `parseReferenceQuery`
-      // only strips the trigger word and hands back the search text.
+      // only strips the trigger word and hands back the search text. Every skill the service sent
+      // is offered — the catalogue is where the bound lives, and one cap in one place is what
+      // keeps the box from offering less than the service is willing to name.
       const query = parseReferenceQuery(activeTrigger.kind, activeTrigger.query).text;
-      const skills = rankComposerReferences(optionsOf('skill'), query).slice(0, query === '' ? GROUP_PREVIEW : MATCH_LIMIT);
+      const skills = rankComposerReferences(optionsOf('skill'), query);
       if (skills.length > 0) groups.push({ key: 'skills', labelKey: GROUP_KEYS.skill, entries: skills });
       // The quick commands belong to `/` alone; `$` is the skills trigger and nothing else.
       if (activeTrigger.kind === '$') return groups;
@@ -466,6 +505,55 @@ export function ComposerReferenceMenu({
   const failure = queryFailure(catalogue) ?? queryFailure(projectFiles) ?? queryFailure(accounts);
   const loading = isOpen && options.length === 0
     && (catalogue.isLoading || (activeKind === '@' && projectFiles.isLoading) || (activeKind === '/' && accounts.isLoading));
+
+  // The list the highlights move through, and the panel the viewport is measured around.
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const [spaceAbove, setSpaceAbove] = useState<number | null>(null);
+  const [spaceBelow, setSpaceBelow] = useState<number | null>(null);
+
+  // The highlighted choice follows the arrows into view. `block: 'nearest'` leaves the page
+  // where it is whenever the menu's own list can hold the row.
+  useEffect(() => {
+    if (activeOptionId === null) return;
+    const list = listRef.current;
+    if (!list) return;
+    const option = Array.from(list.querySelectorAll<HTMLElement>('[role="option"]'))
+      .find((each) => each.id === activeOptionId);
+    option?.scrollIntoView({ block: 'nearest' });
+  }, [activeOptionId]);
+
+  // How much room the viewport leaves above and below the composer the menu belongs to, taken
+  // when the menu opens and again whenever the page moves or is resized.
+  useEffect(() => {
+    if (!isOpen) {
+      setSpaceAbove(null);
+      setSpaceBelow(null);
+      return;
+    }
+    const measure = (): void => {
+      const anchor = panelRef.current?.parentElement;
+      if (!anchor) return;
+      const rect = anchor.getBoundingClientRect();
+      setSpaceAbove(rect.top - MENU_GAP_PX);
+      setSpaceBelow(window.innerHeight - rect.bottom - MENU_GAP_PX);
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    window.addEventListener('scroll', measure, true);
+    return () => {
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('scroll', measure, true);
+    };
+  }, [isOpen]);
+
+  // Not enough room above for a usable panel, and more below: the menu flips under the box.
+  const opensBelow = spaceAbove !== null && spaceBelow !== null
+    && spaceAbove < MENU_MIN_PX + MENU_CHROME_PX && spaceBelow > spaceAbove;
+  const openingSpace = opensBelow ? spaceBelow : spaceAbove;
+  const listMaxHeight = openingSpace === null
+    ? null
+    : Math.max(MENU_MIN_PX, Math.min(MENU_MAX_PX, openingSpace - MENU_CHROME_PX));
 
   function confirm(option: ComposerOption): void {
     if (!activeTrigger) return;
@@ -579,6 +667,8 @@ export function ComposerReferenceMenu({
     const alreadyPicked = option.reference !== null && pickedKeys.has(option.key);
     const unavailable = alreadyPicked || (atCapacity && option.reference !== null);
     const Icon = OPTION_ICONS[option.category];
+    const showsSlug = optionShowsSlug(option);
+    const hasNote = showsSlug || option.detail !== '';
     return (
       <button
         key={option.key}
@@ -587,22 +677,36 @@ export function ComposerReferenceMenu({
         role="option"
         aria-selected={selected}
         aria-disabled={unavailable || undefined}
+        aria-label={optionAriaLabel(option, showsSlug, alreadyPicked, t)}
         onMouseDown={(event) => event.preventDefault()}
         onMouseEnter={() => setActiveIndex(index)}
         onClick={() => confirm(option)}
         className={cn(
-          'flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors',
+          'flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-1.5 text-left text-xs transition-colors',
           selected ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-hover hover:text-foreground',
           unavailable && 'opacity-60',
         )}
       >
-        <Icon className="size-3.5 flex-none text-muted-foreground" aria-hidden="true" />
-        <span className="min-w-0 flex-1 truncate font-medium text-foreground">{option.label}</span>
-        {option.detail ? (
-          <span className="hidden min-w-0 max-w-[45%] flex-none truncate text-2xs text-faint sm:inline">{option.detail}</span>
+        <Icon className="size-3.5 flex-none self-start text-muted-foreground" aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate font-semibold text-foreground" title={option.label}>{option.label}</span>
+        {showsSlug ? (
+          <span className="hidden min-w-0 max-w-[35%] flex-none truncate font-mono text-2xs text-faint sm:inline">{option.slug}</span>
+        ) : null}
+        {option.detail !== '' ? (
+          <span title={option.detail} className="hidden min-w-0 max-w-[45%] flex-none truncate text-2xs text-faint sm:inline">{option.detail}</span>
         ) : null}
         {alreadyPicked ? <Check className="size-3.5 flex-none text-success-foreground" aria-hidden="true" /> : null}
         <Badge tone="plain" className="flex-none text-2xs">{t(KIND_BADGE_KEYS[option.category])}</Badge>
+        {hasNote ? (
+          // Narrow rows hold the slug and the note on their own line under the title, truncated
+          // and with the note's full text in `title`, so a 375px screen still reads both.
+          <span data-option-note className="flex min-w-0 basis-full items-baseline gap-1.5 pl-[22px] sm:hidden">
+            {showsSlug ? <span className="max-w-[60%] flex-none truncate font-mono text-2xs text-faint">{option.slug}</span> : null}
+            {option.detail !== '' ? (
+              <span title={option.detail} className="min-w-0 truncate text-2xs text-faint">{option.detail}</span>
+            ) : null}
+          </span>
+        ) : null}
       </button>
     );
   }
@@ -629,9 +733,14 @@ export function ComposerReferenceMenu({
   return (
     <div
       id={listboxId}
+      ref={panelRef}
       role="listbox"
       aria-label={t('proj.composer.refTitle')}
-      className="absolute right-0 bottom-full left-0 z-30 mb-1.5 overflow-hidden rounded-xl border border-border-strong bg-raised shadow-dialog"
+      aria-multiselectable="false"
+      className={cn(
+        'absolute right-0 left-0 z-30 overflow-hidden rounded-xl border border-border-strong bg-raised shadow-dialog',
+        opensBelow ? 'top-full mt-1.5' : 'bottom-full mb-1.5',
+      )}
     >
       <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-muted/40 px-3 py-1.5 text-2xs text-muted-foreground">
         <span className="min-w-0 truncate">
@@ -639,7 +748,11 @@ export function ComposerReferenceMenu({
         </span>
         <span className="hidden flex-none sm:inline">{t('proj.composer.refNavHint')}</span>
       </div>
-      <div className="max-h-56 overflow-y-auto py-1">
+      <div
+        ref={listRef}
+        className="max-h-56 overflow-y-auto py-1"
+        style={listMaxHeight === null ? undefined : { maxHeight: `${listMaxHeight}px` }}
+      >
         {options.length > 0
           ? sections.map((section) => renderSection(section))
           : failure
@@ -653,6 +766,8 @@ export function ComposerReferenceMenu({
           {t('proj.composer.refTooMany', { max })}
         </div>
       ) : null}
+      {/* One live region for every state the menu can be in, the empty ones included: a read
+          that failed, one still going, and no match at all are all said here. */}
       <div aria-live="polite" role="status" className="sr-only">{liveText}</div>
     </div>
   );

@@ -4,7 +4,7 @@
 // safety-gated explicit retirement and collapsed retired history.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ellipsis, KeyRound, Layers, LogIn, Plus, RefreshCw, Search, ShieldAlert } from 'lucide-react';
-import { useId, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { remainingPercent } from '@shared/labels.ts';
 import { executorAuthState } from '@shared/node-protocol.ts';
@@ -105,12 +105,15 @@ export function NodePoolsPanel({
   executors,
   publicUrl,
   isWide,
+  focusPoolId = null,
 }: {
   pools: NodePool[];
   machines: Machine[];
   executors: string[];
   publicUrl?: string | null;
   isWide: boolean;
+  /** The pool a message's reference badge named, or the one holding the machine it named. */
+  focusPoolId?: string | null;
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
@@ -130,6 +133,7 @@ export function NodePoolsPanel({
   const [forceRetire, setForceRetire] = useState<ForceRetireState | null>(null);
   const [signInTarget, setSignInTarget] = useState<{ machine: Machine; executor: string } | null>(null);
   const [refreshingQuota, setRefreshingQuota] = useState<Record<string, boolean>>({});
+  const rowRefs = useRef(new Map<string, HTMLButtonElement>());
 
   const idInputId = useId();
   const nameInputId = useId();
@@ -152,6 +156,17 @@ export function NodePoolsPanel({
   const activePool = isWide
     ? ((selectedId ? visiblePools.find((p) => p.id === selectedId) : undefined) ?? visiblePools[0] ?? explicitSelected)
     : explicitSelected;
+
+  // The address named a pool: select it once, so a badge in a message lands on that pool rather
+  // than on the first one, and bring its row into view in the rail.
+  const appliedFocus = useRef<string | null>(null);
+  useEffect(() => {
+    if (focusPoolId === null || appliedFocus.current === focusPoolId) return;
+    if (!pools.some((pool) => pool.id === focusPoolId)) return;
+    appliedFocus.current = focusPoolId;
+    setSelectedId(focusPoolId);
+    rowRefs.current.get(focusPoolId)?.scrollIntoView({ block: 'nearest' });
+  }, [focusPoolId, pools]);
 
   async function refresh(): Promise<void> {
     await client.invalidateQueries({ queryKey: accountsQuery.queryKey });
@@ -735,9 +750,14 @@ export function NodePoolsPanel({
           {visiblePools.map((pool) => {
             const maxText = pool.max_nodes === null ? t('mach.pool.unlimited') : String(pool.max_nodes);
             const active = activePool?.id === pool.id;
+            const located = focusPoolId !== null && pool.id === focusPoolId;
             return (
               <li key={pool.id}>
                 <button
+                  ref={(node) => {
+                    if (node) rowRefs.current.set(pool.id, node);
+                    else rowRefs.current.delete(pool.id);
+                  }}
                   type="button"
                   aria-label={t('mach.pool.selectPool', { name: pool.name })}
                   aria-current={active ? 'true' : undefined}
@@ -745,6 +765,9 @@ export function NodePoolsPanel({
                   className={cn(
                     'grid w-full gap-1 px-3.5 py-2.5 text-left transition-colors duration-100',
                     active ? 'bg-brand-soft/75 shadow-[inset_3px_0_0_0_var(--primary)]' : 'hover:bg-muted/70',
+                    // The address named this pool: marked all round, not only on the edge the
+                    // selection uses, so the badge's landing place is visible.
+                    located && 'bg-brand-soft shadow-[inset_0_0_0_2px_var(--primary)]',
                   )}
                 >
                   <div className="flex items-center gap-2">

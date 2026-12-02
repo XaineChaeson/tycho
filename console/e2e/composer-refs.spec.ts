@@ -17,6 +17,9 @@ interface Stage {
   url: string;
   project: string;
   login: string;
+  // What the stage managed to seed; the Wiki group needs `git`, so the spec is told rather than
+  // assuming.
+  composer?: { wiki: boolean; wikiProblem?: string };
 }
 
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
@@ -87,18 +90,30 @@ test('a project conversation offers its skills with `/` and its context with `@`
   const box = composer();
   await expect(box).toBeVisible();
 
-  // --- `/`: every skill this project can use, global first.
+  // --- `/`: every skill this project can use, global first, browsable past the fold.
   await box.click();
   await box.type('/');
   const skills = page.getByRole('listbox', { name: '引用' });
   await expect(skills).toBeVisible();
-  await expect(skills.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.globalSkill) })).toBeVisible();
-  await expect(skills.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.projectSkill) })).toBeVisible();
+  const expectedSkills = 2 + COMPOSER_FIXTURE.extraSkills;
+  // The skills group holds every skill; the two quick commands follow it.
+  const skillGroup = skills.getByRole('group', { name: '技能' });
+  await expect(skillGroup.getByRole('option')).toHaveCount(expectedSkills);
+  await expect(skillGroup.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.globalSkill) })).toBeVisible();
+  await expect(skillGroup.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.projectSkill) })).toBeVisible();
+  // The last one is reachable by keyboard and scrolled into sight: the list is browsed, not cut
+  // off at a handful with no way past them.
+  const last = skillGroup.getByRole('option', { name: new RegExp(`${COMPOSER_FIXTURE.skillPrefix} 08`) });
+  await expect(last).toHaveCount(1);
+  for (let step = 1; step < expectedSkills; step += 1) await box.press('ArrowDown');
+  await expect(last).toBeInViewport();
+  await expect(box).toHaveAttribute('aria-activedescendant', new RegExp(`${await last.getAttribute('id')}$`));
+  await shot('01-slash-skills-light-zh-desk');
+
   // Typing narrows it down; the listbox is the same one.
-  await box.type('视觉');
+  await box.fill('/视觉');
   await expect(skills.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.projectSkill) })).toBeVisible();
   await expect(skills.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.globalSkill) })).toHaveCount(0);
-  await shot('01-slash-skills-light-zh-desk');
 
   // Enter picks the highlighted skill into a chip and does not send.
   await box.press('Enter');
@@ -129,6 +144,18 @@ test('a project conversation offers its skills with `/` and its context with `@`
   await context.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.globalKnowledge) }).click();
   await expect(page.getByRole('list', { name: '本条消息的引用' })).toContainText(COMPOSER_FIXTURE.globalKnowledge);
 
+  // A page of the Domain Wiki this project is granted, by its own prefix.
+  if (stage.composer?.wiki === true) {
+    await box.type('@wiki');
+    await expect(context.getByRole('group', { name: 'Wiki 页面' })).toBeVisible();
+    await shot('07-at-wiki-light-zh-desk');
+    await context.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.wikiPage) }).click();
+    await expect(page.getByRole('list', { name: '本条消息的引用' })).toContainText(COMPOSER_FIXTURE.wikiPage);
+  } else {
+    // Said, not swallowed: no `git` on the host means no vault could be indexed.
+    test.info().annotations.push({ type: 'composer-fixture', description: `no wiki: ${stage.composer?.wikiProblem ?? 'unknown'}` });
+  }
+
   // The machine this project's rounds land on, by the group rather than by a name the fixture
   // happens to use.
   await box.type('@machine');
@@ -158,12 +185,25 @@ test('a project conversation offers its skills with `/` and its context with `@`
   const posted = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/messages');
   await box.press('Enter');
   const body = (await posted).postDataJSON() as { references?: { kind: string }[]; attachment_ids?: string[] };
-  expect(body.references?.map((each) => each.kind).sort()).toEqual(['knowledge', 'machine', 'skill', 'task']);
+  expect(body.references?.map((each) => each.kind).sort())
+    .toEqual(stage.composer?.wiki === true ? ['knowledge', 'machine', 'skill', 'task', 'wiki'] : ['knowledge', 'machine', 'skill', 'task']);
   expect(body.attachment_ids).toHaveLength(1);
   const log = page.getByRole('log', { name: '对话' });
-  await expect(log.getByRole('list', { name: '本条消息引用的东西' }).first()).toBeVisible();
-  await expect(log.getByRole('list', { name: '本条消息引用的东西' }).first()).toContainText(COMPOSER_FIXTURE.projectSkill);
+  const badges = log.getByRole('list', { name: '本条消息引用的东西' }).first();
+  await expect(badges).toBeVisible();
+  await expect(badges).toContainText(COMPOSER_FIXTURE.projectSkill);
   await shot('04-sent-badges-light-zh-desk');
+
+  // Every badge goes to the thing it names, not to that page's top: a skill to its entry, a
+  // Task to its page, a machine to that machine, and a Wiki page to its own vault and page.
+  await expect(badges.getByRole('link', { name: new RegExp(COMPOSER_FIXTURE.projectSkill) })).toHaveAttribute('href', /\/knowledge\/entries\//);
+  await expect(badges.getByRole('link', { name: new RegExp(COMPOSER_FIXTURE.globalKnowledge) })).toHaveAttribute('href', /\/knowledge\/entries\//);
+  await expect(badges.getByRole('link', { name: /整理设计变量/ })).toHaveAttribute('href', /#\/task\//);
+  await expect(badges.getByRole('link', { name: /h1/ })).toHaveAttribute('href', /#\/machines\?machine=h1/);
+  if (stage.composer?.wiki === true) {
+    await expect(badges.getByRole('link', { name: new RegExp(COMPOSER_FIXTURE.wikiPage) }))
+      .toHaveAttribute('href', /#\/knowledge\?view=wiki&vault=[^&]+&page=docs%2Fdeploy/);
+  }
 
   // --- The same menus at a phone's width, in English and in the dark.
   await page.emulateMedia({ colorScheme: 'dark' });

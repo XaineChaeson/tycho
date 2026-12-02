@@ -1,8 +1,12 @@
-// What the console's chat box needs to have something to offer: the skills, knowledge and
-// project files the `/` and `@` menus list. It is written as the owner's own changes, so each
-// one takes effect at once and leaves no gate Task behind (knowledge-and-skills.md §2), and it
-// is additive: the smoke suite's own fixtures are untouched.
+// What the console's chat box needs to have something to offer: the skills, knowledge, Wiki
+// pages and project files the `/` and `@` menus list. It is written as the owner's own changes,
+// so each one takes effect at once and leaves no gate Task behind (knowledge-and-skills.md §2),
+// and it is additive: the smoke suite's own fixtures are untouched.
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import type { Ctx, Ledger } from '../service/ledger.ts';
 import type { Proposer } from '../service/knowledge.ts';
 import { writeProjectFileBytes } from '../service/project-files.ts';
@@ -20,7 +24,15 @@ const PNG = Buffer.from(
   'base64',
 );
 
-export function seedComposerFixture(ledger: Ledger, { dataDir, projectId }: { dataDir: string; projectId: string }): void {
+// What the seed managed to lay down, so the browser spec can say so rather than quietly assert
+// nothing. The Wiki part needs `git` on PATH: a vault is indexed out of a real repository, and
+// there is no second way to make one.
+export interface ComposerSeedResult {
+  wiki: boolean;
+  wikiProblem?: string;
+}
+
+export function seedComposerFixture(ledger: Ledger, { dataDir, projectId }: { dataDir: string; projectId: string }): ComposerSeedResult {
   const publish = (fields: { kind?: 'skill'; title: string; when_to_use: string; body: string; project_ids: string[] | null }): void => {
     ledger.propose({
       ...(fields.kind === undefined ? {} : { kind: fields.kind }),
@@ -64,6 +76,18 @@ export function seedComposerFixture(ledger: Ledger, { dataDir, projectId }: { da
     project_ids: [projectId],
   });
 
+  // Enough skills that the `/` menu has to be browsed rather than read at a glance: the review
+  // found the list was cut off at six with no way past them.
+  for (let index = 1; index <= COMPOSER_FIXTURE.extraSkills; index += 1) {
+    publish({
+      kind: 'skill',
+      title: `${COMPOSER_FIXTURE.skillPrefix} ${String(index).padStart(2, '0')}`,
+      when_to_use: `第 ${index} 条只有一句话的说明，窄屏上也要读得出来。`,
+      body: `## 步骤\n\n第 ${index} 条。`,
+      project_ids: [projectId],
+    });
+  }
+
   const file = (name: string, mime: string, bytes: Buffer, summary: string): void => {
     const row = ledger.createProjectFile({
       projectId,
@@ -88,4 +112,35 @@ export function seedComposerFixture(ledger: Ledger, { dataDir, projectId }: { da
     project_ids: [projectId],
     max_nodes: 2,
   }, OWNER);
+
+  return seedWikiVault(ledger, { dataDir, projectId });
+}
+
+// A Domain Wiki the project is granted: a real repository with one page, indexed through the
+// same entry point the console uses. A vault is indexed out of a repository and there is no
+// second way to make one, so a host without `git` gets no Wiki group — reported, not guessed at.
+function seedWikiVault(ledger: Ledger, { dataDir, projectId }: { dataDir: string; projectId: string }): ComposerSeedResult {
+  const repo = join(dataDir, 'composer-wiki');
+  try {
+    mkdirSync(join(repo, 'docs'), { recursive: true });
+    const page = join(repo, 'docs', 'deploy.md');
+    writeFileSync(page, `---\nid: docs/deploy\ntitle: ${COMPOSER_FIXTURE.wikiPage}\nowner: owner\nscope: release\nstatus: active\n---\n# ${COMPOSER_FIXTURE.wikiPage}\n\n上线之前照着做一遍。\n`, 'utf8');
+    const git = (...args: string[]): void => {
+      execFileSync('git', ['-C', repo, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+    };
+    git('init', '-b', 'main');
+    git('config', 'user.name', 'Tycho Smoke');
+    git('config', 'user.email', 'smoke@test.local');
+    git('add', '.');
+    git('commit', '-m', 'composer seed');
+  } catch (error) {
+    return { wiki: false, wikiProblem: error instanceof Error ? error.message : String(error) };
+  }
+  try {
+    const { vault } = ledger.wiki.createVault({ name: COMPOSER_FIXTURE.wikiVault, repo_path: repo, branch: 'main' }, OWNER);
+    ledger.wiki.grantProject(vault.id, { project_id: projectId, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
+    return { wiki: true };
+  } catch (error) {
+    return { wiki: false, wikiProblem: error instanceof Error ? error.message : String(error) };
+  }
 }

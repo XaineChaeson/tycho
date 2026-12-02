@@ -22,17 +22,25 @@ export type ComposerSkillOrigin = 'ledger' | 'directory' | 'machine';
 
 export interface ComposerSkillRef {
   kind: 'skill';
-  // The entry id an executor's `skill_ids` takes: a knowledge entry's id, or `dir-<slug>`.
+  // This catalogue entry's own identity, unique per origin and machine:
+  // `ledger:<entry id>`, `host:<slug>` or `machine:<machine id>:<slug>`. Two machines that each
+  // carry a skill of the same slug are two entries, not one.
   id: string;
-  // The directory name a machine's own skills are known by; null for a ledger entry.
+  // What a Task's `skill_ids` takes, when this skill is one the *host* can name: a ledger
+  // entry's id, or `dir-<slug>` for a skill in the host's own directory. Null for a skill that
+  // exists only on one machine, which no `skill_ids` can name: offering one would be offering
+  // an id that `create_task` refuses (docs/design/knowledge-and-skills.md §3).
+  ref_id: string | null;
+  // The directory name a skill is known by; null for a ledger entry.
   slug: string | null;
   title: string;
   detail: string;
   origin: ComposerSkillOrigin;
   // A ledger entry's revision; null for a directory or machine-local skill.
   revision: number | null;
-  // The machine a machine-local skill was read from; null otherwise.
-  machine: string | null;
+  // The machine whose own skill directory this came from, by the id a Task's `machine_id`
+  // takes; null for a ledger entry or a host directory skill.
+  machine_id: string | null;
 }
 
 export interface ComposerKnowledgeRef {
@@ -53,7 +61,13 @@ export interface ComposerWikiRef {
   path: string;
   title: string;
   detail: string;
+  // The commit this project reads this page at: its grant's pinned commit, or the vault's
+  // published one. This is what a read through the project resolves to.
   commit: string | null;
+  // The commit the page's own indexed rows came from. It differs from `commit` when the
+  // project reads at a pin older than what the index holds, and the difference is said aloud
+  // rather than one number standing for both.
+  indexed_commit: string | null;
 }
 
 export interface ComposerTaskRef {
@@ -164,6 +178,26 @@ export function isComposerReference(value: unknown): value is ComposerReference 
   }
 }
 
+// The fields a reference of each kind may be missing in a shape written before they existed.
+// Filled in to the nulls the type promises, so a reader never has to ask whether a field is
+// absent or empty.
+function normalizeReference(reference: ComposerReference): ComposerReference {
+  switch (reference.kind) {
+    case 'skill':
+      return {
+        ...reference,
+        ref_id: reference.ref_id ?? null,
+        slug: reference.slug ?? null,
+        revision: reference.revision ?? null,
+        machine_id: reference.machine_id ?? null,
+      };
+    case 'wiki':
+      return { ...reference, commit: reference.commit ?? null, indexed_commit: reference.indexed_commit ?? null };
+    default:
+      return reference;
+  }
+}
+
 // Reads references back out of a message's attachments payload, where a string is a project
 // file id (as it has always been) and an object is one of these. Unknown entries of either
 // shape are ignored, so an older reader keeps working and a newer one never trusts junk.
@@ -180,10 +214,11 @@ export function parseMessageReferences(raw: string | null | undefined): Composer
   const references: ComposerReference[] = [];
   for (const item of parsed) {
     if (!isComposerReference(item)) continue;
-    const key = composerReferenceKey(item);
+    const reference = normalizeReference(item);
+    const key = composerReferenceKey(reference);
     if (seen.has(key)) continue;
     seen.add(key);
-    references.push(item);
+    references.push(reference);
     if (references.length >= MAX_MESSAGE_REFERENCES) break;
   }
   return references;
@@ -192,8 +227,9 @@ export function parseMessageReferences(raw: string | null | undefined): Composer
 function dedupe(references: readonly ComposerReference[]): ComposerReference[] {
   const seen = new Set<string>();
   const kept: ComposerReference[] = [];
-  for (const reference of references) {
-    if (!isComposerReference(reference)) continue;
+  for (const raw of references) {
+    if (!isComposerReference(raw)) continue;
+    const reference = normalizeReference(raw);
     const key = composerReferenceKey(reference);
     if (seen.has(key)) continue;
     seen.add(key);

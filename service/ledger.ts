@@ -322,6 +322,15 @@ export interface TaskRow {
   lead_id?: string | null;
 }
 
+// A Task as the chat box's `@` menu needs it: what names it and where it stands, none of the
+// goal, acceptance, snapshot or binding columns (service/composer-refs.ts).
+export interface TaskRef {
+  id: string;
+  title: string;
+  state: TaskState;
+  created_at: string;
+}
+
 export type ThreadLifecycle = 'active' | 'pinned' | 'warm' | 'archived';
 
 // A completed thread stays warm (hot prompt/session cache, worth continuing) for `thread.warmTtlHours`
@@ -9769,6 +9778,29 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         ...sweptTaskIds,
       );
       return [...projectRuns, ...sweptRuns];
+    },
+
+    // What the chat box's `@` menu offers of a project's Tasks, most recently created first:
+    // ordering and the cap both in SQL, reading four columns instead of the whole row
+    // (`listTasks` reads every column and sorts in memory). `query` is a case-insensitive
+    // substring of the title or the id and is filtered in SQL before the cap, so a Task past the
+    // browse cap is still found by a search. No `limit` reads them all: resolving a posted
+    // reference asks by identity, not for a menu.
+    listTaskRefs(projectId: string, limit?: number, query?: string): TaskRef[] {
+      const params: (string | number)[] = [projectId];
+      let where = 'project_id = ?';
+      const search = query?.trim() ?? '';
+      if (search !== '') {
+        // `instr` rather than `LIKE`, so `%` and `_` in what was typed are literal.
+        where += ' AND (instr(lower(title), lower(?)) > 0 OR instr(lower(id), lower(?)) > 0)';
+        params.push(search, search);
+      }
+      let sql = `SELECT id, title, state, created_at FROM task WHERE ${where} ORDER BY created_at DESC, id DESC`;
+      if (limit !== undefined) {
+        sql += ' LIMIT ?';
+        params.push(limit);
+      }
+      return db.all<TaskRef>(sql, ...params);
     },
 
     // Force-ends any lingering non-ended runs (e.g. stuck after network outages on offline nodes),

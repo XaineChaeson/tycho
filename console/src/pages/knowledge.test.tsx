@@ -1112,3 +1112,38 @@ test('historical revision body is rendered as formatted Markdown instead of raw 
   expect(bold.closest('pre')).toBeNull();
   expect(within(historical).getByText('第一条规则').closest('li')).not.toBeNull();
 });
+
+// A message's reference badge leads to the wiki tab with the vault and page it names in the
+// address (conversation.tsx's referencePath); the page hands both to the reader, which opens on
+// them rather than on the first vault and its first page.
+test('a wiki address opens the wiki tab on the vault and the page it names', async () => {
+  const wikiVault = (id: string, name: string) => ({
+    id, created_at: AT, updated_at: AT, name, description: '', repo_path: `/w/${id}`, remote_url: null,
+    branch: 'main', auto_push: false, default_access: 'granted_only', default_path_prefixes: [],
+    published_commit: null, last_synced_at: null, sync_error: null, last_pushed_commit: null, push_error: null,
+    last_patrol_at: null, last_patrol_issues: 0, last_patrol_summary: null, page_count: 2, pending_proposals: 0, grants: [],
+  });
+  const wikiPage = (vaultId: string, pageId: string, title: string, path: string) => ({
+    vault_id: vaultId, page_id: pageId, path, title, summary: '', body: `# ${title}\n\n正文`, owner: '', scope: '',
+    status: 'active', review_after: null, superseded_by: null, search_phrases: [], sources: [], links: [],
+    locked_sections: [], content_sha256: 'sha', commit_sha: 'abcdef1234567890', mutation_version: 1, dirty: false,
+    updated_at: AT, backlinks: [], vault_name: '工程 Wiki',
+  });
+  const base = service();
+  open('#/knowledge?view=wiki&vault=v2&page=p2', (call) => {
+    if (call.path === '/api/wiki') {
+      return { vaults: [wikiVault('v1', '一号库'), wikiVault('v2', '二号库')], proposals: [], projects: [] };
+    }
+    if (call.path === '/api/wiki/vaults/v2/pages') {
+      return { pages: [wikiPage('v2', 'p2', 'Second page', 'b/second.md'), wikiPage('v2', 'w1', 'Another page', 'b/another.md')] };
+    }
+    if (call.path === '/api/wiki/vaults/v2/page?page_id=p2') {
+      return wikiPage('v2', 'p2', 'Second page', 'b/second.md');
+    }
+    return base(call);
+  });
+
+  expect(await screen.findByRole('heading', { level: 3, name: 'Second page' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /二号库/ })).toHaveAttribute('aria-current', 'true');
+  expect(screen.getByRole('button', { name: /Second page/ })).toHaveAttribute('aria-current', 'true');
+});

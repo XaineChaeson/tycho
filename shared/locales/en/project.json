@@ -229,6 +229,7 @@
   "proj.composer.refContextHint": "Category prefixes: @file @wiki @task @machine @pool @knowledge; anything else searches every name",
   "proj.composer.refEmpty": "No matching reference",
   "proj.composer.refResultCount": "Reference list: {count} items",
+  "proj.composer.refPickedAria": "already referenced",
   "proj.composer.refLoading": "Looking…",
   "proj.composer.refFailed": "The reference list cannot be read right now: {reason}",
   "proj.composer.refTooMany": "A message may reference at most {max} items; the rest were not added",
