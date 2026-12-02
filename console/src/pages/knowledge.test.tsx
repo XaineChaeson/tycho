@@ -1111,10 +1111,11 @@ test('historical revision body is rendered as formatted Markdown instead of raw 
   expect(within(historical).getByText('第一条规则').closest('li')).not.toBeNull();
 });
 
-// A message's reference badge leads to the wiki tab with the vault and page it names in the
-// address (conversation.tsx's referencePath); the page hands both to the reader, which opens on
-// them rather than on the first vault and its first page.
-test('a wiki address opens the wiki tab on the vault and the page it names', async () => {
+// A message's reference badge leads to the wiki tab with the vault, the page and the commit it
+// reads at in the address (conversation.tsx's referencePath); the page hands all three to the
+// reader, which opens on that version of that page rather than on the first vault, its first
+// page and the current index.
+test('a wiki address opens the wiki tab on the vault, the page and the commit it names', async () => {
   const wikiVault = (id: string, name: string) => ({
     id, created_at: AT, updated_at: AT, name, description: '', repo_path: `/w/${id}`, remote_url: null,
     branch: 'main', auto_push: false, default_access: 'granted_only', default_path_prefixes: [],
@@ -1128,14 +1129,16 @@ test('a wiki address opens the wiki tab on the vault and the page it names', asy
     updated_at: AT, backlinks: [], vault_name: '工程 Wiki',
   });
   const base = service();
-  open('#/knowledge?view=wiki&vault=v2&page=p2', (call) => {
+  const reads: string[] = [];
+  open('#/knowledge?view=wiki&vault=v2&page=p2&commit=abc123', (call) => {
+    if (call.method === 'GET') reads.push(call.path);
     if (call.path === '/api/wiki') {
       return { vaults: [wikiVault('v1', '一号库'), wikiVault('v2', '二号库')], proposals: [], projects: [] };
     }
     if (call.path === '/api/wiki/vaults/v2/pages') {
       return { pages: [wikiPage('v2', 'p2', 'Second page', 'b/second.md'), wikiPage('v2', 'w1', 'Another page', 'b/another.md')] };
     }
-    if (call.path === '/api/wiki/vaults/v2/page?page_id=p2') {
+    if (call.path === '/api/wiki/vaults/v2/page?page_id=p2&commit=abc123') {
       return wikiPage('v2', 'p2', 'Second page', 'b/second.md');
     }
     return base(call);
@@ -1144,4 +1147,7 @@ test('a wiki address opens the wiki tab on the vault and the page it names', asy
   expect(await screen.findByRole('heading', { level: 3, name: 'Second page' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /二号库/ })).toHaveAttribute('aria-current', 'true');
   expect(screen.getByRole('button', { name: /Second page/ })).toHaveAttribute('aria-current', 'true');
+  // The reader asked for the version the address named, not for the current index.
+  expect(reads).toContain('/api/wiki/vaults/v2/page?page_id=p2&commit=abc123');
+  expect(reads).not.toContain('/api/wiki/vaults/v2/page?page_id=p2');
 });

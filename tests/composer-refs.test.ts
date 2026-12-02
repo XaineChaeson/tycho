@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { hydrateMessageEvent } from '../service/http.ts';
-import { renderComposerReferenceSection } from '../service/composer-refs.ts';
+import { createComposerRefs, renderComposerReferenceSection } from '../service/composer-refs.ts';
 import { createMachines } from '../service/machines.ts';
 import { createNodes } from '../service/nodes.ts';
 import { parseAttachmentIds } from '../service/project-files.ts';
@@ -544,3 +544,120 @@ test('知识引用带 @修订：选中的旧修订原样落库并被 [主人引�
   assert.match(((await missing.json()) as { error: string }).error, new RegExp(`${entry} 的修订 9 不存在`));
   assert.equal(f.count('message'), before, '被拒的消息一条都不写进账本');
 });
+
+// A revision carries its own scope, not the entry's scope now. An entry that was one project's
+// private knowledge when a revision was written must not hand that revision to another project
+// merely because the entry has since been made global: the revision's title and note are that
+// project's own words (`revision.project_ids`), and only a revision whose scope covers this
+// project — global, or listing it — may be named here.
+test('知识修订自身的项目范围同样要校验：全局化之前的私有修订不被别的项目引用', async (t) => {
+  const f = fixture(t);
+  const a = f.ledger.createProject({ name: '修订 A', loginMode: 'all' }, USER);
+  const b = f.ledger.createProject({ name: '修订 B', loginMode: 'all' }, USER);
+  const entry = ownerEntry(f, { title: 'A 私有知识', when_to_use: '只在 A', project_ids: [a] });
+  // The owner makes it global; revision 1 stays A's own.
+  f.ledger.propose({
+    inputs: [{ knowledge_id: entry, revision: 1, disposition: 'revise' }],
+    outputs: [output({ revises: entry, title: 'A 私有知识', when_to_use: '现在全局', project_ids: null, body: '第二版' })],
+    why: WHY,
+    evidence: EVIDENCE,
+  }, OWNER_SAYS, OWNER);
+  const app = await consoleApp(t, { f });
+
+  // B may use the entry now, and the catalogue offers the revision in force.
+  assert.equal((await catalogueOf(app, b)).knowledge.find(({ id }) => id === entry)?.revision, 2);
+
+  const before = f.count('message');
+  const privateRevision = await app.post('/api/messages', {
+    text: '引用旧修订', project_id: b,
+    references: [{ kind: 'knowledge', id: entry, revision: 1, title: '客户端伪造', detail: '', scope: 'global', loading: 'on_demand' }],
+  });
+  assert.equal(privateRevision.status, 400, '别的项目不该能引用这条私有的旧修订');
+  assert.match(
+    ((await privateRevision.json()) as { error: string }).error,
+    new RegExp(`${entry} 的修订 1 不在本项目范围内`),
+    '被拒的原因要说清是哪个条目的哪个修订不在本项目范围内',
+  );
+  assert.equal(f.count('message'), before, '被拒的消息一条都不写进账本');
+
+  // The revision that covers both projects goes through, and A keeps its own revision 1.
+  const globalRevision = await app.post('/api/messages', {
+    text: '引用新修订', project_id: b,
+    references: [{ kind: 'knowledge', id: entry, revision: 2, title: '客户端伪造', detail: '', scope: 'global', loading: 'on_demand' }],
+  });
+  assert.equal(globalRevision.status, 201);
+  const stored = parseMessageReferences(f.ledger.getMessage(((await globalRevision.json()) as { id: string }).id).attachments_json);
+  assert.equal(stored[0]!.kind === 'knowledge' ? stored[0]!.revision : 0, 2);
+  const ownRevision = await app.post('/api/messages', {
+    text: 'A 引用自己的旧修订', project_id: a,
+    references: [{ kind: 'knowledge', id: entry, revision: 1, title: '客户端伪造', detail: '', scope: 'project', loading: 'on_demand' }],
+  });
+  assert.equal(ownRevision.status, 201, 'A 自己的修订仍然可用');
+});
+
+// A machine is offered only if a round of this project could really land on it, by the one
+// judgment createRun makes (`ledger.machineAllowedInRange`): a machine another project spawned,
+// and one whose pool does not name this project, are not candidates — and resolve and the
+// message route refuse them too, so the menu cannot offer what sending would then reject.
+test('机器与算力池按派发的同一条判定可见：别的项目的专属机器与别的池的机器都不出现', async (t) => {
+  const f = fixture(t);
+  const a = f.ledger.createProject({ name: '可见 A', loginMode: 'all' }, USER);
+  const b = f.ledger.createProject({ name: '可见 B', loginMode: 'all', spawnMachines: true }, USER);
+  // B's own spawned machine: the invite it came in under names B, so only B may use it.
+  const taskB = f.ledger.createTask({ projectId: b, title: 'B 的任务', goal: 'g', acceptance: 'a' }, USER);
+  holdMachine(f.ledger, testMachine('scoped-b'));
+  const invite = f.ledger.createInvite({ taskId: taskB.id, executors: null, ttlMs: 60_000, maxMachines: 1 }, USER);
+  f.force('UPDATE machine SET invite_id = ? WHERE id = ?', invite.id, 'scoped-b');
+  assert.equal(f.ledger.getMachine('scoped-b')!.scope?.project_id, b, '这台机器应当只属于 B');
+  // Two pool machines: one in a pool only B may use, one in a pool A may use. Which project a
+  // pool allows is the pool's own answer, not the project's machine list.
+  f.ledger.nodePools.createPool({ id: 'pool-b-only', name: 'B 专属池', description: '只给 B', max_nodes: null, project_ids: [b] }, USER);
+  f.ledger.nodePools.createPool({ id: 'pool-for-a', name: 'A 的池', description: '给了 A', max_nodes: null, project_ids: [a] }, USER);
+  for (const [machine, pool] of [['pool-node-b', 'pool-b-only'], ['pool-node-a', 'pool-for-a']] as const) {
+    holdMachine(f.ledger, testMachine(machine));
+    f.force('UPDATE machine SET pool_id = ? WHERE id = ?', pool, machine);
+  }
+
+  const local = ['scoped-b', 'pool-node-b', 'pool-node-a', 'h1'];
+  const localSkills = (id: string) => (local.includes(id) ? [{ slug: 'local', name: `${id} 本机技能`, description: '只在这台上' }] : []);
+  const hub = createNodes({ ...NODES_TUNED, ledger: f.ledger, log: () => {} });
+  const app = await consoleApp(t, {
+    f,
+    nodes: { ...hub, reportedSkills: (id: string) => ({ digest: `digest-${id}`, synced: [], local_skills: localSkills(id) }) },
+  });
+
+  const catA = await catalogueOf(app, a);
+  assert.deepEqual(catA.machines.map(({ id }) => id).sort(), ['h1', 'pool-node-a'], '别的项目的专属机器与别的池的机器都不该出现');
+  const skillsA = catA.skills.map(({ id }) => id);
+  assert.ok(skillsA.includes('machine:pool-node-a:local'), '本项目可用的机器，本机技能要在');
+  assert.ok(!skillsA.some((id) => id.startsWith('machine:scoped-b:')), 'B 专属机器的本机技能漏进了 A');
+  assert.ok(!skillsA.some((id) => id.startsWith('machine:pool-node-b:')), '别的池的机器本机技能漏进了 A');
+
+  // B sees its own spawned machine and its own pool's machine, and not A's pool machine.
+  assert.deepEqual((await catalogueOf(app, b)).machines.map(({ id }) => id).sort(), ['h1', 'pool-node-b', 'scoped-b']);
+
+  // The same judgment on the way in: resolve refuses both of A's, and a machine-local skill of
+  // one of them with it; the message route refuses them and writes nothing.
+  const refs = createComposerRefs(f.ledger, { localSkills: (id) => (local.includes(id) ? [{ slug: 'local', name: `${id} 本机技能`, description: '' }] : null) });
+  const machineRef = (id: string): ComposerReference => ({ kind: 'machine', id, name: id, pool_id: null, ephemeral: false, detail: '' });
+  const machineSkillRef = (machineId: string): ComposerReference =>
+    ({ kind: 'skill', id: `machine:${machineId}:local`, ref_id: null, slug: 'local', title: '客户端伪造', detail: '', origin: 'machine', revision: null, machine_id: machineId });
+  for (const id of ['scoped-b', 'pool-node-b']) {
+    assert.throws(() => refs.resolve(a, [machineRef(id)]), /不属于本项目/, `resolve 应当拒收 ${id}`);
+    assert.throws(() => refs.resolve(a, [machineSkillRef(id)]), /不属于本项目/, `resolve 应当拒收 ${id} 的本机技能`);
+  }
+  const resolvedForB = refs.resolve(b, [machineRef('scoped-b')])[0]!;
+  assert.deepEqual(
+    resolvedForB.kind === 'machine' ? { id: resolvedForB.id, name: resolvedForB.name, detail: resolvedForB.detail } : null,
+    { id: 'scoped-b', name: 'scoped-b', detail: 'scoped-b' },
+  );
+
+  const before = f.count('message');
+  for (const id of ['scoped-b', 'pool-node-b']) {
+    const refused = await app.post('/api/messages', { text: `引用 ${id}`, project_id: a, references: [machineRef(id)] });
+    assert.equal(refused.status, 400, `引用 ${id} 应当被拒`);
+  }
+  assert.equal((await app.post('/api/messages', { text: '引用 B 的机器', project_id: b, references: [machineRef('scoped-b')] })).status, 201);
+  assert.equal(f.count('message'), before + 1, '被拒的消息一条都不写进账本；B 的那条写了');
+});
+

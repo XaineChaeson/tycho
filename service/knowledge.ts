@@ -1607,34 +1607,37 @@ export function createKnowledge(db: Db, write: <T>(fn: () => T) => T, options: K
     },
 
     // The metadata the chat box's `/` and `@` menus need (service/composer-refs.ts): the same
-    // rows as `listEntries`, one kind at a time, reading no body at all. Retired entries are read
-    // too (`state` says which they are), as `listEntries({ includeRetired: true })` does; the
-    // caller already decides what it offers. `query` is a case-insensitive substring of the
-    // title, the "when to use" text or the id, filtered in SQL so the caller's cap is applied
-    // after the search rather than before it.
-    listEntryRefs(filter: { kind?: KnowledgeKind; query?: string } = {}): EntryRef[] {
-      const where: string[] = [];
+    // rows as `listEntries`, one kind at a time, reading no body at all. Only entries in force
+    // are read (`state = 'active'`): a completion menu offers nothing else, and filtering here
+    // rather than in the caller keeps the reader's window full of entries it may actually show.
+    // `projectId` narrows in SQL to the entries that apply to that project — global ones
+    // (`projects_json IS NULL`) and those whose list holds it — instead of reading every entry
+    // and filtering in memory; `limit` bounds the window (ordered, so it is stable) because the
+    // search word is matched with `composerReferenceMatches` afterwards, which SQL cannot spell.
+    listEntryRefs(filter: { kind?: KnowledgeKind; projectId?: string; limit?: number } = {}): EntryRef[] {
+      const where: string[] = [`knowledge.state = 'active'`];
       const params: (string | number)[] = [];
       if (filter.kind !== undefined) {
         where.push('knowledge.kind = ?');
         params.push(filter.kind);
       }
-      const query = filter.query?.trim() ?? '';
-      if (query !== '') {
-        // `instr` rather than `LIKE`, so `%` and `_` in what was typed are literal.
-        where.push('(instr(lower(knowledge_revision.title), lower(?)) > 0 OR instr(lower(knowledge_revision.when_to_use), lower(?)) > 0 OR instr(lower(knowledge.id), lower(?)) > 0)');
-        params.push(query, query, query);
+      if (filter.projectId !== undefined) {
+        where.push(`(knowledge_revision.projects_json IS NULL
+          OR EXISTS (SELECT 1 FROM json_each(knowledge_revision.projects_json) WHERE json_each.value = ?))`);
+        params.push(filter.projectId);
       }
-      const rows = db.all<Pick<EntryRow, 'id' | 'revision' | 'kind' | 'state'>
-        & Pick<RevisionRow, 'title' | 'when_to_use' | 'projects_json' | 'loading' | 'roles_json'>>(
-        `SELECT knowledge.id, knowledge.revision, knowledge.kind, knowledge.state,
+      let sql = `SELECT knowledge.id, knowledge.revision, knowledge.kind, knowledge.state,
             knowledge_revision.title, knowledge_revision.when_to_use, knowledge_revision.projects_json,
             knowledge_revision.loading, knowledge_revision.roles_json
           FROM knowledge JOIN knowledge_revision
             ON knowledge_revision.knowledge_id = knowledge.id AND knowledge_revision.revision = knowledge.revision
-          ${where.length === 0 ? '' : `WHERE ${where.join(' AND ')}`} ORDER BY knowledge.rowid`,
-        ...params,
-      );
+          WHERE ${where.join(' AND ')} ORDER BY knowledge.rowid`;
+      if (filter.limit !== undefined) {
+        sql += ' LIMIT ?';
+        params.push(filter.limit);
+      }
+      const rows = db.all<Pick<EntryRow, 'id' | 'revision' | 'kind' | 'state'>
+        & Pick<RevisionRow, 'title' | 'when_to_use' | 'projects_json' | 'loading' | 'roles_json'>>(sql, ...params);
       return rows.map((row) => ({
         id: row.id,
         revision: row.revision,

@@ -139,6 +139,24 @@ export function emptyComposerReferences(): ComposerReferences {
   return { skills: [], knowledge: [], wiki_pages: [], tasks: [], machines: [], pools: [] };
 }
 
+// Whether one search word names a thing. A plain substring counts, and so do the word's letters
+// appearing in order with anything between them: `dpg` names `deployment guide`. One
+// implementation, because the service filters by `?q=` and the console ranks what came back — if
+// they matched differently, a query could return nothing and still highlight something.
+export function composerReferenceMatches(text: string, query: string): boolean {
+  const word = query.trim().toLowerCase();
+  if (word === '') return true;
+  const haystack = text.toLowerCase();
+  if (haystack.includes(word)) return true;
+  const needle = [...word];
+  let at = 0;
+  for (const character of haystack) {
+    if (character === needle[at]) at += 1;
+    if (at === needle.length) return true;
+  }
+  return false;
+}
+
 // One identity per reference, so the same thing picked twice is one chip and one line. A
 // knowledge entry is identified by the revision the owner picked, not by "whatever is in force
 // now": two revisions of one entry are two references, and the Lead is told which one was meant.

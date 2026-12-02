@@ -1,9 +1,9 @@
 // Guards where a message's reference badges lead: the page that holds the thing named, and
-// inside that page the thing itself — a Wiki page's vault and page, a machine or a pool on the
-// machines page, a knowledge entry at the revision the owner picked — rather than one overview
-// for each kind. The link an id makes is the id the reader of the ledger can resolve: a ledger
-// skill's badge opens its knowledge entry by `ref_id`, never by the `ledger:<编号>` catalogue
-// identity, and a skill with no entry of its own keeps a plain, unlinked badge.
+// inside that page the thing itself — a Wiki page's vault, page and fixed commit, a machine or a
+// pool on the machines page, a knowledge entry at the revision the owner picked — rather than one
+// overview for each kind. The link an id makes is the id the reader of the ledger can resolve: a
+// ledger skill's badge opens its knowledge entry by `ref_id`, never by the `ledger:<编号>`
+// catalogue identity, and a skill with no entry of its own keeps a plain, unlinked badge.
 import { render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { expect, test } from 'vitest';
@@ -41,7 +41,7 @@ const POOL: ComposerReference = { kind: 'pool', id: 'pool-1', name: '弹性池',
 test('each badge leads to the object itself, not to its kind\'s overview', () => {
   expect(referencePath(SKILL)).toBe('/knowledge/entries/s1');
   expect(referencePath(KNOWLEDGE)).toBe('/knowledge/entries/k1?revision=2');
-  expect(referencePath(WIKI)).toBe('/knowledge?view=wiki&vault=v1&page=w1');
+  expect(referencePath(WIKI)).toBe('/knowledge?view=wiki&vault=v1&page=w1&commit=abc');
   expect(referencePath(TASK)).toBe('/task/t1');
   expect(referencePath(MACHINE)).toBe('/machines?machine=gpu-01');
   expect(referencePath(POOL)).toBe('/machines?pool=pool-1');
@@ -59,8 +59,17 @@ test('a skill with no entry of its own has no page, and an identifier that needs
   // open, so the badge stays text.
   expect(referencePath(DIRECTORY_SKILL)).toBeNull();
   expect(referencePath(MACHINE_SKILL)).toBeNull();
-  expect(referencePath({ ...WIKI, vault_id: 'v/1', page_id: 'p 2' })).toBe('/knowledge?view=wiki&vault=v%2F1&page=p%202');
+  expect(referencePath({ ...WIKI, vault_id: 'v/1', page_id: 'p 2' })).toBe('/knowledge?view=wiki&vault=v%2F1&page=p%202&commit=abc');
   expect(referencePath({ ...MACHINE, id: 'gpu 01' })).toBe('/machines?machine=gpu%2001');
+});
+
+test('a Wiki badge carries the commit the project reads the page at, and none when there is no pin', () => {
+  // The commit is the fixed version the Lead was given; without it the reader would show whatever
+  // the index holds now. With nothing pinned and nothing published there is no fixed version to
+  // name, so the address leaves the parameter out and the reader falls back to the current index.
+  expect(referencePath({ ...WIKI, commit: null })).toBe('/knowledge?view=wiki&vault=v1&page=w1');
+  expect(referencePath({ ...WIKI, commit: '9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c' }))
+    .toBe('/knowledge?view=wiki&vault=v1&page=w1&commit=9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c');
 });
 
 test('the badges themselves link the same way, and a machine-local skill stays plain text', () => {

@@ -3,12 +3,12 @@
 // (service/composer-refs.ts, service/wiki.ts, service/http.ts).
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createNodes } from '../service/nodes.ts';
-import { createComposerRefs, renderComposerReferenceSection } from '../service/composer-refs.ts';
+import { createComposerRefs, parseComposerScope, renderComposerReferenceSection } from '../service/composer-refs.ts';
 import { wikiPathMatchesPrefixes } from '../shared/wiki.ts';
 import { parseMessageReferences, type ComposerReference, type ComposerReferenceCatalogue, type ComposerSkillRef } from '../shared/composer-references.ts';
 import type { Ledger } from '../service/ledger.ts';
@@ -79,10 +79,11 @@ function insertPage(f: Fixture, vaultId: string, path: string, title: string, co
   );
 }
 
-const catalogueOf = async (app: App, projectId: string, q?: string, offset?: number): Promise<ComposerReferenceCatalogue> => {
+const catalogueOf = async (app: App, projectId: string, q?: string, offset?: number, scope?: string): Promise<ComposerReferenceCatalogue> => {
   const search = new URLSearchParams();
   if (q !== undefined) search.set('q', q);
   if (offset !== undefined) search.set('offset', String(offset));
+  if (scope !== undefined) search.set('scope', scope);
   const suffix = search.size === 0 ? '' : `?${search}`;
   const response = await app.get(`/api/projects/${projectId}/composer-references${suffix}`);
   assert.equal(response.status, 200);
@@ -240,13 +241,9 @@ test('Wiki 前缀、检索与固定提交：SQL 在截断前过滤，候选只�
       .map(({ path }) => path);
     assert.deepEqual(inSql, inJs, `前缀 ${JSON.stringify(prefixes)} 的 SQL 谓词与 wikiPathMatchesPrefixes 不一致`);
   }
-  // The query predicate is the same answer too.
-  const quotaSql = f.ledger.wiki.listPageRefs(vault.id, { query: 'QUARTER' }).map(({ path }) => path);
-  const quotaJs = f.ledger.wiki.listPages(vault.id)
-    .filter((page) => page.status !== 'deprecated' && `${page.path} ${page.title} ${page.summary}`.toLowerCase().includes('quarter'))
-    .map(({ path }) => path);
-  assert.deepEqual(quotaSql, quotaJs);
-  assert.deepEqual(quotaSql, ['docs/quarter.md']);
+  // The query predicate now lives in the completion layer, not in SQL: the reader hands back a
+  // bounded window and `composerReferenceMatches` filters it (`?q=` below), so there is no
+  // second SQL spelling of the search word to keep in agreement with the console's.
   // A grant's `page_count` is the same predicate as its list of pages: the number means the
   // pages inside the granted prefixes, deprecated ones included, exactly as it always did.
   const insideGrant = f.ledger.wiki.listPages(vault.id)
@@ -267,7 +264,10 @@ test('Wiki 前缀、检索与固定提交：SQL 在截断前过滤，候选只�
   assert.equal(second.has_more.wiki_pages, false, '取到最后一页就没有更多了');
   const firstIds = new Set(browse.wiki_pages.map(({ page_id }) => page_id));
   assert.deepEqual(second.wiki_pages.filter(({ page_id }) => firstIds.has(page_id)), [], '两页不该重叠');
-  assert.deepEqual(second.wiki_pages.map(({ path }) => path).slice(51), ['docs/quarter.md', 'docs\\win\\page.md']);
+  // The two extra pages are spelled the way the pinned commit spells them: the index row wrote
+  // `docs\win\page.md` on Windows, and the pinned commit's own path is `docs/win/page.md`
+  // (`normalizeRepoPath`), which is what the candidate carries.
+  assert.deepEqual(second.wiki_pages.map(({ path }) => path).slice(51), ['docs/quarter.md', 'docs/win/page.md']);
 
   // Search reaches past the browse cap, and only inside the granted prefix.
   const searched = await catalogueOf(app, project, 'quarter');
@@ -276,7 +276,7 @@ test('Wiki 前缀、检索与固定提交：SQL 在截断前过滤，候选只�
   assert.deepEqual((await catalogueOf(app, project, 'secret')).wiki_pages, [], '前缀外的页搜不到');
   // The pinned commit's own path carries `/`, the index row was written with `\`: the two sides
   // meet after the same normalization `wikiPathMatchesPrefixes` does.
-  assert.deepEqual((await catalogueOf(app, project, 'win')).wiki_pages.map(({ path }) => path), ['docs\\win\\page.md']);
+  assert.deepEqual((await catalogueOf(app, project, 'win')).wiki_pages.map(({ path }) => path), ['docs/win/page.md']);
 
   // The pin is what the project reads; the page's own row came from the newer commit.
   const page = searched.wiki_pages[0]!;
@@ -508,3 +508,213 @@ test('createComposerRefs 的 resolve 按身份解析，不受浏览上限影响'
     /不属于本项目/,
   );
 });
+
+// A project that pins a commit reads the page as that commit holds it — title, summary and path
+// — never the newer name the index has moved on to. Before this, the candidate list took the
+// index's title and only checked whether the path existed at the pin, so a page renamed after the
+// pin was offered under the new name with the old commit.
+test('固定提交里的标题说了算：钉住之后改名的页仍用旧提交那一份', async (t) => {
+  const f = fixture(t);
+  const project = f.ledger.createProject({ name: '固定标题', loginMode: 'all' }, USER);
+  const repo = makeWikiRepo(t, [{ path: 'docs/handbook.md', title: '旧名字', body: '旧正文' }]);
+  const pinned = repo.commit;
+  const vault = f.ledger.wiki.createVault({ name: '标题库', repo_path: repo.dir, branch: 'main' }, OWNER).vault;
+  // The page is renamed after the pin; the index moves on with it.
+  const indexed = commitFiles(repo.dir, [{ path: 'docs/handbook.md', title: '新名字', body: '新正文' }]);
+  f.ledger.wiki.syncVault(vault.id, OWNER);
+  f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: pinned, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
+  const app = await consoleApp(t, { f });
+
+  assert.equal(f.ledger.wiki.pageRef(vault.id, 'docs/handbook')!.title, '新名字', '索引已经走到新提交');
+  const [candidate] = (await catalogueOf(app, project)).wiki_pages;
+  assert.deepEqual(candidate, {
+    kind: 'wiki', vault_id: vault.id, vault: '标题库', page_id: 'docs/handbook', path: 'docs/handbook.md',
+    title: '旧名字', detail: '标题库 · docs/handbook.md', commit: pinned, indexed_commit: indexed,
+  }, '候选的标题/摘要/路径都应当来自钉住的那份提交');
+  // The search word matches the pinned commit's title, and the newer one matches nothing: the
+  // name the project reads is the only one it can be found by.
+  assert.deepEqual((await catalogueOf(app, project, '旧名字')).wiki_pages.map(({ title }) => title), ['旧名字']);
+  assert.deepEqual((await catalogueOf(app, project, '新名字')).wiki_pages, []);
+
+  // The same pinned title on the way in, so a chip's badge and the [主人引用] line agree with
+  // the menu about which commit, and which name, a reference names.
+  const sent = await app.post('/api/messages', {
+    text: '引用手册', project_id: project, references: [wikiRef(vault.id, 'docs/handbook', 'docs/handbook.md')],
+  });
+  assert.equal(sent.status, 201);
+  const stored = parseMessageReferences(f.ledger.getMessage(((await sent.json()) as { id: string }).id).attachments_json);
+  assert.deepEqual(
+    stored.map((each) => (each.kind === 'wiki' ? { title: each.title, path: each.path, commit: each.commit, indexed_commit: each.indexed_commit } : null)),
+    [{ title: '旧名字', path: 'docs/handbook.md', commit: pinned, indexed_commit: indexed }],
+  );
+
+  // The badge's preview link is that same read: `/api/wiki/vaults/:id/page` with the message's
+  // `commit` returns that commit's content, and without one it returns what is indexed now.
+  const atPin = (await (await app.get(`/api/wiki/vaults/${vault.id}/page?page_id=docs/handbook&commit=${pinned}`)).json()) as { title: string; body: string; commit_sha: string };
+  assert.equal(atPin.title, '旧名字');
+  assert.match(atPin.body, /旧正文/);
+  assert.equal(atPin.commit_sha, pinned);
+  const atHead = (await (await app.get(`/api/wiki/vaults/${vault.id}/page?page_id=docs/handbook`)).json()) as { title: string };
+  assert.equal(atHead.title, '新名字', '不带 commit 读的是索引当前那一版');
+});
+
+// The pinned-commit page index, in both of its memories. A commit is immutable, so what was read
+// for it can never go stale; the only two questions are whether git is asked twice, and whether a
+// later process reuses the answer. Removing the repository between reads answers both: no git
+// process can run at all, so a candidate can only come from the memory or from the disk file.
+test('固定提交索引的两级缓存：热缓存不再问 git，落盘文件被新实例复用', async (t) => {
+  const f = fixture(t);
+  const project = f.ledger.createProject({ name: '索引缓存', loginMode: 'all' }, USER);
+  const repo = makeWikiRepo(t, [{ path: 'docs/one.md', title: '缓存页', body: 'CACHE' }]);
+  const pinned = repo.commit;
+  const vault = f.ledger.wiki.createVault({ name: '缓存库', repo_path: repo.dir, branch: 'main' }, OWNER).vault;
+  f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: pinned, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
+  const app = await consoleApp(t, { f });
+
+  assert.deepEqual((await catalogueOf(app, project)).wiki_pages.map(({ title }) => title), ['缓存页']);
+  const cacheFile = join(f.dir, 'wiki-pinned', `${vault.id}-${pinned}.json`);
+  assert.ok(existsSync(cacheFile), '冷缓存应当把这一页的标题写进落盘索引');
+
+  rmSync(repo.dir, { recursive: true, force: true });
+  assert.deepEqual(
+    (await catalogueOf(app, project)).wiki_pages.map(({ title }) => title),
+    ['缓存页'],
+    '热缓存不该再起 git：仓库已经不在，再问只会把候选丢掉',
+  );
+
+  const reopened = f.open();
+  const refs = createComposerRefs(reopened, { localSkills: () => null });
+  const cold = refs.catalogue(project, '', 0, parseComposerScope('wiki')!);
+  assert.deepEqual(cold.wiki_pages.map(({ title }) => title), ['缓存页'], '新实例应当复用落盘索引');
+});
+
+// `?scope=` is what the console uses to ask for only what a trigger needs. This counted ledger is
+// what proves the other groups are not queried at all: a call that must not happen cannot pass
+// for the wrong reason the way a timing budget could. The counters that must move are asserted
+// too, so a fixture that simply had nothing to read cannot satisfy this test.
+test('scope 只查询当前需要的类别：不在 scope 里的分组一次都不问', async (t) => {
+  const f = fixture(t);
+  const project = f.ledger.createProject({ name: 'scope', loginMode: 'all' }, USER);
+  holdMachine(f.ledger, testMachine('scope-m'));
+  f.ledger.setProjectMachines(project, [f.ledger.getMachine('scope-m')!.uid], USER);
+  writeSkill(f.dir, 'scope-skill', '范围技能', 'scope 用');
+  f.ledger.putSkillBinding('scope-skill', { enabled: true, loading: 'on_demand', project_ids: [project], roles: [], machine_ids: null }, USER);
+  ownerEntry(f, { title: '范围知识', project_ids: [project] });
+  f.ledger.createTask({ projectId: project, title: '范围任务', goal: 'g', acceptance: 'a' }, USER);
+  f.ledger.nodePools.createPool({ id: 'scope-pool', name: '范围池', description: '', max_nodes: null, project_ids: [project] }, USER);
+  const repo = makeWikiRepo(t, [{ path: 'docs/scope.md', title: '范围页', body: 'SCOPE' }]);
+  const vault = f.ledger.wiki.createVault({ name: '范围库', repo_path: repo.dir, branch: 'main' }, OWNER).vault;
+  f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false }, OWNER);
+
+  const counts = { skills: 0, entries: 0, vaults: 0, pages: 0, meta: 0, tasks: 0, machines: 0, projectMachines: 0, pools: 0 };
+  const counted = {
+    ...f.ledger,
+    scanSkills: () => { counts.skills += 1; return f.ledger.scanSkills(); },
+    listEntryRefs: (filter?: Parameters<Ledger['listEntryRefs']>[0]) => { counts.entries += 1; return f.ledger.listEntryRefs(filter); },
+    listTaskRefs: (projectId: string, limit?: number) => { counts.tasks += 1; return f.ledger.listTaskRefs(projectId, limit); },
+    listMachines: () => { counts.machines += 1; return f.ledger.listMachines(); },
+    projectMachines: (projectId: string) => { counts.projectMachines += 1; return f.ledger.projectMachines(projectId); },
+    wiki: {
+      ...f.ledger.wiki,
+      listProjectVaults: (projectId: string) => { counts.vaults += 1; return f.ledger.wiki.listProjectVaults(projectId); },
+      listPageRefs: (vaultId: string, options?: Parameters<Ledger['wiki']['listPageRefs']>[1]) => { counts.pages += 1; return f.ledger.wiki.listPageRefs(vaultId, options); },
+      pageMetaAtCommit: (vaultId: string, repoPath: string, commit: string, paths: readonly string[]) => {
+        counts.meta += 1;
+        return f.ledger.wiki.pageMetaAtCommit(vaultId, repoPath, commit, paths);
+      },
+    },
+    nodePools: { ...f.ledger.nodePools!, listPools: () => { counts.pools += 1; return f.ledger.nodePools!.listPools(); } },
+  } as unknown as Ledger;
+  const refs = createComposerRefs(counted, { localSkills: () => [{ slug: 'local', name: '本机技能', description: '只在这台上' }] });
+
+  const skillsOnly = refs.catalogue(project, '', 0, parseComposerScope('skills')!);
+  // The skills group has three origins and two of them are read from the project's machine range:
+  // a host directory skill bound to machines, and a machine's own reported skills. So a
+  // skills-only request reads that range — because the *skills* need it — and never knowledge,
+  // Wiki pages, Tasks or pools.
+  assert.deepEqual(skillsOnly.skills.map(({ id }) => id).sort(), ['host:scope-skill', 'machine:scope-m:local']);
+  assert.deepEqual(
+    [skillsOnly.knowledge, skillsOnly.wiki_pages, skillsOnly.tasks, skillsOnly.machines, skillsOnly.pools],
+    [[], [], [], [], []],
+    '不在 scope 里的分组是空数组',
+  );
+  assert.deepEqual(skillsOnly.has_more, { skills: false, knowledge: false, wiki_pages: false, tasks: false, machines: false, pools: false });
+  assert.equal(counts.skills, 1, '技能组要看本机目录，扫描必须真的发生（否则这个测试证明不了什么）');
+  assert.deepEqual(
+    [counts.entries, counts.vaults, counts.pages, counts.meta, counts.tasks, counts.machines, counts.projectMachines, counts.pools],
+    [1, 0, 0, 0, 0, 1, 1, 0],
+    'scope=skills 只读技能条目和它自己需要的机器范围：知识、Wiki、任务、池一次都不该问',
+  );
+
+  // The `@` trigger's own word: everything except skills, and the skill directory is not scanned.
+  const context = refs.catalogue(project, '', 0, parseComposerScope('context')!);
+  assert.deepEqual(context.skills, [], 'scope=context 不含技能分组');
+  assert.ok(context.knowledge.length > 0 && context.wiki_pages.length > 0 && context.tasks.length > 0
+    && context.machines.length > 0 && context.pools.length > 0, '其余五组都在');
+  assert.equal(counts.skills, 1, 'scope=context 不该再扫技能目录');
+  assert.ok(counts.tasks > 0 && counts.machines > 0 && counts.projectMachines > 0 && counts.pools > 0 && counts.meta > 0);
+
+  // The machine group's own word: the fleet without the skills that hang off it.
+  const machinesOnly = refs.catalogue(project, '', 0, parseComposerScope('machine')!);
+  assert.deepEqual(machinesOnly.skills, [], 'scope=machine 不含技能分组');
+  assert.ok(machinesOnly.machines.length > 0, '机器分组在');
+});
+
+test('scope 走真实路由：context 不含技能，非法取值 400，空值仍是六组都查', async (t) => {
+  const f = fixture(t);
+  const project = f.ledger.createProject({ name: 'scope 路由', loginMode: 'all' }, USER);
+  writeSkill(f.dir, 'scope-route', '路由技能', 'scope 用');
+  f.ledger.putSkillBinding('scope-route', { enabled: true, loading: 'on_demand', project_ids: [project], roles: [], machine_ids: null }, USER);
+  ownerEntry(f, { title: '路由知识', project_ids: [project] });
+  const app = await consoleApp(t, { f });
+
+  const skills = await catalogueOf(app, project, undefined, undefined, 'skills');
+  assert.deepEqual(skills.skills.map(({ id }) => id), ['host:scope-route']);
+  assert.deepEqual([skills.knowledge, skills.wiki_pages, skills.tasks, skills.machines, skills.pools], [[], [], [], [], []]);
+
+  const context = await catalogueOf(app, project, undefined, undefined, 'context');
+  assert.deepEqual(context.skills, []);
+  assert.deepEqual(context.knowledge.map(({ title }) => title), ['路由知识']);
+  assert.deepEqual(context.has_more, { skills: false, knowledge: false, wiki_pages: false, tasks: false, machines: false, pools: false });
+
+  for (const bad of ['nope', 'skills,nope', 'skill']) {
+    const response = await app.get(`/api/projects/${project}/composer-references?scope=${bad}`);
+    assert.equal(response.status, 400, `scope=${bad} 应当被拒`);
+  }
+  assert.equal((await app.get(`/api/projects/${project}/composer-references?scope=`)).status, 200, '空 scope 是六组都查');
+});
+
+// The service's search is the shared fuzzy rule (`composerReferenceMatches`): a substring, or the
+// word's letters in order. `dpg` naming `deployment guide` is the case plain SQL `instr` could
+// not answer, so both the knowledge reader and the Wiki candidates go through the one function.
+test('服务端用同一套模糊规则：?q=dpg 命中 deployment guide 的知识与 Wiki 页', async (t) => {
+  const f = fixture(t);
+  const project = f.ledger.createProject({ name: '模糊', loginMode: 'all' }, USER);
+  ownerEntry(f, { title: 'deployment guide', when_to_use: '上线前看', project_ids: [project] });
+  const repo = makeWikiRepo(t, [{ path: 'docs/deploy.md', title: 'deployment guide', body: 'DPG' }]);
+  const vault = f.ledger.wiki.createVault({ name: '模糊库', repo_path: repo.dir, branch: 'main' }, OWNER).vault;
+  f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false }, OWNER);
+  const app = await consoleApp(t, { f });
+
+  // A browse holds both, so the filtered answer is a match and not "the group is empty anyway".
+  const browse = await catalogueOf(app, project);
+  assert.deepEqual(browse.knowledge.map(({ title }) => title), ['deployment guide']);
+  assert.deepEqual(browse.wiki_pages.map(({ title }) => title), ['deployment guide']);
+  assert.deepEqual(browse.machines.map(({ id }) => id), ['h1'], '浏览里有一台名字不含查询词的机器');
+
+  const hit = await catalogueOf(app, project, 'dpg');
+  assert.deepEqual(hit.knowledge.map(({ title }) => title), ['deployment guide']);
+  assert.deepEqual(hit.wiki_pages.map(({ title }) => title), ['deployment guide']);
+  assert.deepEqual([hit.skills, hit.tasks, hit.machines, hit.pools], [[], [], [], []], '名字不含 dpg 的对象不该回来');
+
+  // A word nothing is named by: every group empty. A fresh project is what makes this exact —
+  // an entry's own ULID is searchable too (pasting an id reaches one), and a ULID may happen to
+  // spell `zzz` in order, so the project that must answer nothing holds nothing at all.
+  const bare = f.ledger.createProject({ name: '模糊空', loginMode: 'all' }, USER);
+  const none = await catalogueOf(app, bare, 'zzz');
+  assert.deepEqual(
+    [none.skills, none.knowledge, none.wiki_pages, none.tasks, none.machines, none.pools],
+    [[], [], [], [], [], []],
+  );
+});
+

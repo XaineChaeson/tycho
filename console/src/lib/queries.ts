@@ -143,18 +143,22 @@ export const COMPOSER_REFERENCES = [PAGE, 'composer-references'];
 
 // One read of that catalogue is one page: `q` filters every group on the service, `offset` skips
 // that many rows of each group's own order, and the answer's `has_more` says which groups kept
-// rows back. A browse — the menu opened with no search word — is the plain address, so an older
-// service that knows neither parameter still answers it.
-function composerReferenceQuery(options: { q?: string; offset?: number }): string {
+// rows back. `scope` is the comma-separated list of groups this read needs (`skills`, `knowledge`,
+// `wiki`, `task`, `machine`, `pool`, or the alias `context` for the five `@` groups); left out, the
+// service answers all six, which is what an older service knows anyway. A browse — the menu opened
+// with no search word — is the plain address, so an older service that knows none of these
+// parameters still answers it.
+function composerReferenceQuery(options: { q?: string; offset?: number; scope?: string }): string {
   const params = new URLSearchParams();
   if (options.q) params.set('q', options.q);
   if (options.offset) params.set('offset', String(options.offset));
+  if (options.scope) params.set('scope', options.scope);
   const encoded = params.toString();
   return encoded === '' ? '' : `?${encoded}`;
 }
 
-export const composerReferencesQuery = (projectId: string, options: { q?: string; offset?: number } = {}) => ({
-  queryKey: [...COMPOSER_REFERENCES, projectId, options.q ?? '', options.offset ?? 0],
+export const composerReferencesQuery = (projectId: string, options: { q?: string; offset?: number; scope?: string } = {}) => ({
+  queryKey: [...COMPOSER_REFERENCES, projectId, options.q ?? '', options.offset ?? 0, options.scope ?? ''],
   queryFn: () => api<ComposerReferenceCatalogue>(`/api/projects/${encodeURIComponent(projectId)}/composer-references${composerReferenceQuery(options)}`),
 });
 

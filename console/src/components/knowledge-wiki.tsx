@@ -811,7 +811,7 @@ function WikiProposalRow({
   );
 }
 
-export function KnowledgeWikiPanel({ vaultId = null, pageId = null }: { vaultId?: string | null; pageId?: string | null } = {}) {
+export function KnowledgeWikiPanel({ vaultId = null, pageId = null, commit = null }: { vaultId?: string | null; pageId?: string | null; commit?: string | null } = {}) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const headingPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, '');
@@ -905,11 +905,15 @@ export function KnowledgeWikiPanel({ vaultId = null, pageId = null }: { vaultId?
     setSubTab('docs');
   }, [pageId, pages]);
 
+  // The page the address named, read at the commit it named when it named one: a message's badge
+  // carries the commit its project reads the page at, and opening or refreshing that address has
+  // to show that version rather than whatever the index holds now. The commit is part of the
+  // query's identity, so coming to the same page at another commit is another read.
   const pageDetailQuery = useQuery({
-    queryKey: [PAGE, 'wiki-page-detail', activeVault?.id, selectedPageId],
+    queryKey: [PAGE, 'wiki-page-detail', activeVault?.id, selectedPageId, commit],
     enabled: activeVault !== null && selectedPageId !== null,
     queryFn: () => api<WikiPageDetail>(
-      `/api/wiki/vaults/${encodeURIComponent(activeVault!.id)}/page?page_id=${encodeURIComponent(selectedPageId!)}`,
+      `/api/wiki/vaults/${encodeURIComponent(activeVault!.id)}/page?page_id=${encodeURIComponent(selectedPageId!)}${commit ? `&commit=${encodeURIComponent(commit)}` : ''}`,
     ),
   });
 

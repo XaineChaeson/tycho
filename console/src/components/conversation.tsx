@@ -288,12 +288,12 @@ function isTaskResumable(task: Task): boolean {
 }
 
 // Where a reference badge leads: the page that holds the thing named, and inside it the thing
-// itself. A Wiki page is read in the wiki pane's reader, so its vault and page ride in the
-// address; a machine and a pool are rows of the machines page, named the same way. A ledger
-// skill is a knowledge entry, so its badge leads to that entry's page — named by the `ref_id` a
-// Task's `skill_ids` takes, not by the catalogue identity (`ledger:<编号>`) the menu knows it by.
-// A skill that lives only in a machine's or the host's own directory has no entry page, so its
-// badge stays text.
+// itself. A Wiki page is read in the wiki pane's reader, so its vault, its page and the commit
+// this project reads it at ride in the address; a machine and a pool are rows of the machines
+// page, named the same way. A ledger skill is a knowledge entry, so its badge leads to that
+// entry's page — named by the `ref_id` a Task's `skill_ids` takes, not by the catalogue identity
+// (`ledger:<编号>`) the menu knows it by. A skill that lives only in a machine's or the host's own
+// directory has no entry page, so its badge stays text.
 export function referencePath(reference: ComposerReference): string | null {
   switch (reference.kind) {
     case 'skill':
@@ -303,7 +303,10 @@ export function referencePath(reference: ComposerReference): string | null {
     // The revision rides along: the entry page selects the one the owner picked, so the badge
     // opens the revision the Lead was told about rather than whatever is in force now.
     case 'knowledge': return `/knowledge/entries/${encodeURIComponent(reference.id)}?revision=${reference.revision}`;
-    case 'wiki': return `/knowledge?view=wiki&vault=${encodeURIComponent(reference.vault_id)}&page=${encodeURIComponent(reference.page_id)}`;
+    // The vault, the page and the commit this project reads it at all ride along: the reader opens
+    // the page the badge names, and reads the version the Lead was given rather than the current
+    // index. A page with no fixed commit (nothing pinned, nothing published) leaves it out.
+    case 'wiki': return `/knowledge?view=wiki&vault=${encodeURIComponent(reference.vault_id)}&page=${encodeURIComponent(reference.page_id)}${reference.commit ? `&commit=${encodeURIComponent(reference.commit)}` : ''}`;
     case 'task': return `/task/${reference.id}`;
     case 'machine': return `/machines?machine=${encodeURIComponent(reference.id)}`;
     case 'pool': return `/machines?pool=${encodeURIComponent(reference.id)}`;

@@ -66,6 +66,23 @@ const CATEGORY_ALIASES: Record<string, ComposerRefCategory> = {
   skill: 'skill', skills: 'skill', '技能': 'skill', // i18n-ignore
 };
 
+// The `?scope=` group one `@` prefix names, so the service answers only the groups the fragment on
+// screen can show. Files are absent on purpose: they are not a catalogue group at all (they come
+// from `projectFilesQuery`), so a fragment that names only files asks the catalogue nothing.
+const CATEGORY_SCOPE: Record<ComposerRefCategory, string | null> = {
+  skill: 'skills',
+  knowledge: 'knowledge',
+  wiki: 'wiki',
+  task: 'task',
+  machine: 'machine',
+  pool: 'pool',
+  file: null,
+};
+
+// What a bare `@` browses — and an `@` search word with no prefix, which is ranked across every
+// group at once: the service's alias for all five `@` groups that are not skills.
+const CONTEXT_SCOPE = 'context';
+
 // `file:报告`, `file/报告` and a bare `file` all name the file group. A bare `@file` lists every
 // file rather than searching for one called "file"; a file that really is named `file` is reached
 // with `@file:` or by another word of its name — a deliberate trade for a short prefix.
@@ -245,6 +262,16 @@ interface CataloguePage {
   // group, say) is not the page the other should be answered with: every group but that one would
   // come back empty at that offset and the menu would look as if the project had nothing.
   kind: ComposerTriggerKind | null;
+}
+
+// The page a changed search word starts from: the offset the last word was browsed to does not
+// belong to this one — it may not even have that many rows — so the remembered page is given up
+// for the first. Same object when it is already the first page, so nothing re-renders for a word
+// the menu is about to redraw anyway.
+function firstCataloguePage(previous: CataloguePage): CataloguePage {
+  return previous.offset === 0 && previous.group === null
+    ? previous
+    : { ...previous, offset: 0, group: null };
 }
 
 function groupsOf(data: ComposerReferences): Record<ComposerCatalogueGroup, ComposerReference[]> {
@@ -534,12 +561,14 @@ export function ComposerReferenceMenu({
   const isDismissed = currentKey !== null && currentKey === dismissKey;
   const activeTrigger = isDismissed ? null : trigger;
   const activeKind = activeTrigger?.kind ?? null;
-  // The word the service is asked to filter by: for `@` the text behind a category prefix, for
-  // `$` and `/` the whole trigger word. A bare trigger has none, which is a browse.
-  const searchText = useMemo(
-    () => (activeTrigger ? parseReferenceQuery(activeTrigger.kind, activeTrigger.query).text : ''),
+  // The word the service is asked to filter by, and the category prefix it was written with: for
+  // `@` the text behind a category prefix, for `$` and `/` the whole trigger word. A bare trigger
+  // has none, which is a browse.
+  const parsed = useMemo(
+    () => (activeTrigger ? parseReferenceQuery(activeTrigger.kind, activeTrigger.query) : null),
     [activeTrigger],
   );
+  const searchText = parsed?.text ?? '';
 
   useEffect(() => {
     if (currentKey === null) setDismissKey(null);
@@ -547,14 +576,23 @@ export function ComposerReferenceMenu({
   }, [currentKey, trigger?.query]);
 
   // A search word waits for the typing to pause; clearing it (back to a browse) takes effect at
-  // once, so backspacing out of a search redraws the groups without a 200ms gap.
+  // once, so backspacing out of a search redraws the groups without a 200ms gap. The remembered
+  // page is given up in the same update as the word: a page belongs to the word it was asked
+  // under, so a word that changed — cleared included — starts again at the first page instead of
+  // at the offset the last word was browsed to. It rides with the word rather than in an effect of
+  // its own because such an effect runs a commit later, after the page at that stale offset has
+  // already been asked for once.
   useEffect(() => {
     if (searchText === '') {
       setDebouncedText('');
+      setPage(firstCataloguePage);
       return;
     }
     if (searchText === debouncedText) return;
-    const timer = setTimeout(() => setDebouncedText(searchText), SEARCH_DEBOUNCE_MS);
+    const timer = setTimeout(() => {
+      setDebouncedText(searchText);
+      setPage(firstCataloguePage);
+    }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [searchText, debouncedText]);
 
@@ -570,12 +608,33 @@ export function ComposerReferenceMenu({
   // A debounced word that has not gone out yet is a read still coming, exactly as one in flight is.
   const searchPending = searchText !== debouncedText;
 
-  // Only fetched while the trigger that needs them is open; never retried on a refusal. A search
+  // The category prefix an `@` fragment was written with, and what the fragment can therefore
+  // show. A fragment that names only files (`@file`) asks the catalogue nothing: its rows come
+  // from the file read, and a catalogue page for it would only be a request nothing renders. A
+  // fragment that may land on a file — a bare `@`, or a search word with no prefix, which is
+  // ranked across every group — is not this fragment's answer until that file read is in.
+  const parsedCategory = activeKind === '@' ? parsed?.category ?? null : null;
+  const filesOnly = activeKind === '@' && parsedCategory === 'file';
+  const filesAnswer = Boolean(projectId) && activeKind === '@' && (parsedCategory === null || parsedCategory === 'file');
+  // Which groups this trigger needs: `/` and `$` name skills, an `@` prefix names its one group,
+  // and a bare `@` (or an unprefixed `@` word) browses the context alias of the other five. The
+  // service's own browse limit is per group, so asking for less never hides a row this fragment
+  // could show.
+  const scope = activeKind === null || filesOnly
+    ? undefined
+    : activeKind === '@'
+      ? (parsedCategory === null ? CONTEXT_SCOPE : CATEGORY_SCOPE[parsedCategory] ?? undefined)
+      : 'skills';
+  // Whether this fragment has a catalogue read of its own to wait for. `@file` does not: no
+  // catalogue answer belongs to it, so its pending query is not a read still coming.
+  const catalogueRead = Boolean(projectId) && activeKind !== null && !filesOnly;
+
+  // Only fetched while the trigger that needs it is open; never retried on a refusal. A search
   // word still waiting for its pause asks for nothing yet: the browse page it would ask for first
   // is a request the word on the way makes pointless.
   const catalogue = useQuery({
-    ...composerReferencesQuery(projectKey, { q: request.q, offset: request.offset }),
-    enabled: Boolean(projectId) && (activeKind === '@' || activeKind === '/' || activeKind === '$') && !searchPending,
+    ...composerReferencesQuery(projectKey, { q: request.q, offset: request.offset, scope }),
+    enabled: catalogueRead && !searchPending,
     retry: false,
   });
   const projectFiles = useQuery({
@@ -676,16 +735,16 @@ export function ComposerReferenceMenu({
       return groups;
     }
 
-    const parsed = parseReferenceQuery('@', activeTrigger.query);
-    const categories: ComposerRefCategory[] = parsed.category
-      ? [parsed.category]
+    const prefix = parsed?.category ?? null;
+    const categories: ComposerRefCategory[] = prefix
+      ? [prefix]
       : ['knowledge', 'wiki', 'file', 'task', 'machine', 'pool'];
     // A word to search for is ranked across every category at once, so the best match is first
     // wherever it lives; a bare prefix, or no prefix at all, browses the groups in order.
     if (searchText !== '') {
       const matches = rankComposerReferences(categories.flatMap(optionsOf), searchText).slice(0, MATCH_LIMIT);
       return matches.length > 0
-        ? [{ key: 'matches', labelKey: parsed.category ? GROUP_KEYS[parsed.category] : null, entries: matches }]
+        ? [{ key: 'matches', labelKey: prefix ? GROUP_KEYS[prefix] : null, entries: matches }]
         : [];
     }
     for (const category of categories) {
@@ -700,7 +759,7 @@ export function ComposerReferenceMenu({
       }
     }
     return groups;
-  }, [activeTrigger, searchText, loaded, projectFiles.data, accounts.data, t]);
+  }, [activeTrigger, searchText, parsed, loaded, projectFiles.data, accounts.data, t]);
 
   const options = useMemo(() => sections.flatMap((section) => section.entries), [sections]);
   const optionIndexes = useMemo(
@@ -716,17 +775,23 @@ export function ComposerReferenceMenu({
   // Not "nothing to show" but "not all in": a first read that has not answered, a debounced search
   // word that has not gone out, or one of the menu's other reads still coming. What is already on
   // screen stays there while this is true — the previous answer is better than a blank list.
-  const catalogueRead = Boolean(projectId) && activeKind !== null;
   const loading = isOpen && (
     searchPending
     || (catalogueRead && catalogue.isPending)
-    || (activeKind === '@' && projectFiles.isPending)
+    || (filesAnswer && projectFiles.isPending)
     || (activeKind === '/' && accounts.isPending)
   );
-  // The rows on screen answer the fragment being typed only once that fragment's own read has
+  // The rows on screen answer the fragment being typed only once that fragment's own reads have
   // come back. While a search word is waiting for its pause, or its answer is on the way, the
-  // list holds whatever was asked before — so it is not this list that Enter may act on.
-  const settled = !searchPending && !(catalogueRead && catalogue.isPending);
+  // list holds whatever was asked before — so it is not this list that Enter may act on. A
+  // fragment that may land on a project file waits for the file read the same way: the catalogue
+  // can be back while the file list is still coming, and a file picked from a half-filled list is
+  // not the pick the owner saw. A fragment that names another category (`@task 整理`) does not
+  // wait for the file read: the files are not rows it could take, and waiting would eat an Enter
+  // that has a task to take.
+  const settled = !searchPending
+    && !(catalogueRead && catalogue.isPending)
+    && !(filesAnswer && projectFiles.isPending);
 
   // The list the highlights move through, and the panel the viewport is measured around.
   const listRef = useRef<HTMLDivElement | null>(null);

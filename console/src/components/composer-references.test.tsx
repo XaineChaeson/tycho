@@ -17,6 +17,7 @@ import {
   emptyComposerReferenceTally,
   MAX_MESSAGE_REFERENCES,
   type ComposerReference,
+  type ComposerReferenceCatalogue,
   type ComposerSkillRef,
   type ComposerWikiRef,
 } from '@shared/composer-references.ts';
@@ -136,10 +137,31 @@ function searchable(reference: ComposerReference): string {
   }
 }
 
+// The group a `scope` token names, in the mock's own vocabulary. `context` is the alias for the
+// five `@` groups that are not skills; no scope at all means every group, which is what an older
+// caller gets and what the client asked for before it learned to narrow.
+const SCOPE_GROUPS: Record<string, (keyof CatalogueGroups)[]> = {
+  skills: ['skills'],
+  knowledge: ['knowledge'],
+  wiki: ['wiki_pages'],
+  task: ['tasks'],
+  machine: ['machines'],
+  pool: ['pools'],
+  context: ['knowledge', 'wiki_pages', 'tasks', 'machines', 'pools'],
+};
+
+function askedGroups(params: URLSearchParams): Set<keyof CatalogueGroups> | null {
+  const tokens = (params.get('scope') ?? '').split(',').map((token) => token.trim()).filter(Boolean);
+  if (tokens.length === 0) return null;
+  const groups = new Set<keyof CatalogueGroups>();
+  for (const token of tokens) for (const group of SCOPE_GROUPS[token] ?? []) groups.add(group);
+  return groups;
+}
+
 // The service's side of the read as the brief writes it: `q` filters every group before the cap
-// is applied (`offset` skips that many rows of each group's own order, after the filter), and
-// `has_more` says per group whether the cap left something out. The browse cap stands for the
-// service's own page size; the search cap is the wider net one search word is drawn with.
+// is applied (`offset` skips that many rows of each group's own order, after the filter),
+// `has_more` says per group whether the cap left something out, and `scope` leaves out the groups
+// the caller did not ask for — with none of the groups it left out in the answer at all.
 function catalogueService(groups: CatalogueGroups, caps: { browse: number; search: number } = { browse: 60, search: 60 }): Handler {
   const one = (rows: ComposerReference[], needle: string, offset: number, cap: number) => {
     const matched = needle === '' ? rows : rows.filter((row) => searchable(row).toLowerCase().includes(needle));
@@ -152,19 +174,24 @@ function catalogueService(groups: CatalogueGroups, caps: { browse: number; searc
       const needle = (params.get('q') ?? '').trim().toLowerCase();
       const offset = Number(params.get('offset') ?? '0');
       const cap = needle === '' ? caps.browse : caps.search;
-      const skills = one(groups.skills, needle, offset, cap);
-      const knowledge = one(groups.knowledge, needle, offset, cap);
-      const tasks = one(groups.tasks, needle, offset, cap);
-      const machines = one(groups.machines, needle, offset, cap);
-      const pools = one(groups.pools, needle, offset, cap);
+      const wanted = askedGroups(params);
+      const of = (group: keyof CatalogueGroups, rows: ComposerReference[]) =>
+        (wanted === null || wanted.has(group) ? one(rows, needle, offset, cap) : { rows: [] as ComposerReference[], more: false });
+      const skills = of('skills', groups.skills);
+      const knowledge = of('knowledge', groups.knowledge);
+      const tasks = of('tasks', groups.tasks);
+      const machines = of('machines', groups.machines);
+      const pools = of('pools', groups.pools);
       // A Wiki group is paged per vault on the service: a project may be granted several, and each
       // one skips `offset` of its own rows. This is why the menu asks this group for no next page.
       const wiki = { rows: [] as ComposerReference[], more: false };
-      for (const vault of [...new Set(groups.wiki_pages.map((page) => page.vault_id))]) {
-        const rows = groups.wiki_pages.filter((page) => page.vault_id === vault);
-        const page = one(rows, needle, offset, cap);
-        wiki.rows.push(...page.rows);
-        if (page.more) wiki.more = true;
+      if (wanted === null || wanted.has('wiki_pages')) {
+        for (const vault of [...new Set(groups.wiki_pages.map((page) => page.vault_id))]) {
+          const rows = groups.wiki_pages.filter((page) => page.vault_id === vault);
+          const page = one(rows, needle, offset, cap);
+          wiki.rows.push(...page.rows);
+          if (page.more) wiki.more = true;
+        }
       }
       return {
         project_id: 'p1',
@@ -599,6 +626,37 @@ test('an Enter on a settled list is the list\'s, even while another read is stil
   expect(screen.getByTestId('submitted')).toHaveTextContent('');
 });
 
+test('an Enter while the file list is still coming waits for it, and takes the file once it is in', async () => {
+  // `@file` is answered by the project's file read alone, and that read can come back after the
+  // catalogue's — or, as here, be the only read this fragment makes. Until it is in, the list on
+  // screen is not this fragment's answer: Enter may neither take a row nor send `@file` as prose.
+  const held = deferred<unknown>();
+  const holding: Handler = (call) => (call.path === '/api/projects/p1/files' ? held.promise : respond(call));
+  const { user, spies } = mount({}, holding);
+  const box = input();
+  await user.type(box, '@file');
+  await screen.findByRole('listbox', { name: '引用' });
+  expect(screen.queryAllByRole('option')).toHaveLength(0);
+  await waitFor(() => expect(spies.states.at(-1)).toMatchObject({ open: true, loading: true, settled: false }));
+
+  // Nothing is chosen and nothing is sent: the key is the popup's while it waits.
+  await user.keyboard('{Enter}');
+  expect(screen.getByTestId('submitted')).toHaveTextContent('');
+  expect(spies.applied).toEqual([]);
+  expect(spies.picks).toEqual([]);
+  expect(spies.files).toEqual([]);
+  expect(box).toHaveValue('@file');
+
+  // The file's answer arrives, the same Enter lands on the list, and the pick clears the fragment.
+  await act(async () => { held.resolve({ files: [FILE] }); });
+  await screen.findByRole('option', { name: /design-spec\.md/ });
+  await waitFor(() => expect(spies.states.at(-1)).toMatchObject({ open: true, loading: false, settled: true }));
+  await user.keyboard('{Enter}');
+  expect(spies.files).toEqual([FILE]);
+  expect(spies.picks).toEqual([]);
+  expect(box).toHaveValue('');
+});
+
 test('at the reference ceiling the menu says so and still hands the pick to the caller', async () => {
   const seeds: ComposerReference[] = Array.from({ length: MAX_MESSAGE_REFERENCES }, (_, index) => ({
     kind: 'knowledge', id: `seed-${index}`, revision: 1, title: `Seed ${index}`,
@@ -801,14 +859,58 @@ test('a search word goes to the service as q=, once, after the typing pauses', a
     await pass(100);
     expect(asked()).toEqual([]);
     await pass(150);
-    expect(asked()).toEqual(['/api/projects/p1/composer-references?q=deploy']);
+    expect(asked()).toEqual(['/api/projects/p1/composer-references?q=deploy&scope=skills']);
 
     // And it is asked once: going on does not send the same word again.
     await pass(500);
-    expect(asked()).toEqual(['/api/projects/p1/composer-references?q=deploy']);
+    expect(asked()).toEqual(['/api/projects/p1/composer-references?q=deploy&scope=skills']);
   } finally {
     vi.useRealTimers();
   }
+});
+
+test('each trigger asks the catalogue for the one scope it browses, and @file asks it nothing', async () => {
+  // The service answers only the groups `scope` names, so a caller that asked for the wrong ones
+  // would be handed rows it cannot show — and a caller that asked for `@file` anything at all
+  // would pay for a read nothing renders. The scopes: skills for `/` and `$`, the one category an
+  // `@` prefix names, and the `context` alias for the five groups a bare `@` browses.
+  const answers: ComposerReferenceCatalogue[] = [];
+  const record: Handler = (call) => {
+    const answer = respond(call);
+    if (call.path.startsWith('/api/projects/p1/composer-references')) answers.push(answer as ComposerReferenceCatalogue);
+    return answer;
+  };
+  const { user, service } = mount({}, record);
+  const box = input();
+  const asks = (): string[] => service.reads.filter((path) => path.startsWith('/api/projects/p1/composer-references'));
+  const lastScope = (): string | null => new URLSearchParams(splitPath(asks().at(-1)!)[1]).get('scope');
+
+  await user.type(box, '/');
+  await screen.findByRole('group', { name: '技能' });
+  await waitFor(() => expect(lastScope()).toBe('skills'));
+  // Skills alone: no knowledge, Wiki, task, machine or pool group came back at all.
+  const forSlash = answers.at(-1)!;
+  expect(forSlash.skills.length).toBeGreaterThan(0);
+  expect([forSlash.knowledge, forSlash.wiki_pages, forSlash.tasks, forSlash.machines, forSlash.pools])
+    .toEqual([[], [], [], [], []]);
+
+  await user.clear(box);
+  await user.type(box, '@');
+  await screen.findByRole('group', { name: '知识' });
+  await waitFor(() => expect(lastScope()).toBe('context'));
+
+  await user.clear(box);
+  await user.type(box, '@task 整理');
+  await waitFor(() => expect(lastScope()).toBe('task'));
+  await waitFor(() => expect(new URLSearchParams(splitPath(asks().at(-1)!)[1]).get('q')).toBe('整理'));
+
+  // `@file`'s rows come from the file read; the catalogue is never asked for them. Typed in one
+  // go, so no intermediate word (a bare `@`, say) is what asked for anything.
+  const before = asks().length;
+  await user.clear(box);
+  fireEvent.change(box, { target: { value: '@file' } });
+  await screen.findByRole('option', { name: /design-spec\.md/ });
+  expect(asks()).toHaveLength(before);
 });
 
 const MANY_SKILLS: ComposerSkillRef[] = Array.from({ length: 10 }, (_, index) => ({
@@ -834,7 +936,7 @@ test('a group the service kept rows back for offers 继续加载, and the page i
   await user.click(more);
 
   // The next page is asked for at the offset the menu has already shown, and appended after it.
-  await waitFor(() => expect(service.reads).toContain('/api/projects/p1/composer-references?offset=6'));
+  await waitFor(() => expect(service.reads).toContain('/api/projects/p1/composer-references?offset=6&scope=skills'));
   await waitFor(() => expect(within(screen.getByRole('group', { name: '技能' })).getAllByRole('option')).toHaveLength(10));
   const rows = within(screen.getByRole('group', { name: '技能' })).getAllByRole('option');
   expect(rows.map((option) => option.querySelector('span')?.textContent))
@@ -871,6 +973,47 @@ test('a skill past the browse cap is still found by searching for it, and can be
   expect(found).toHaveAccessibleName(/perf-299/);
   expect(spies.picks).toEqual([BULK_SKILLS[200]]);
   expect(spies.applied.some((call) => call.value.includes('perf-299'))).toBe(false);
+});
+
+test('a search word that clears gives up the page the last browse stopped at', async () => {
+  // The remembered offset belongs to the word it was browsed under. Coming back to a browse from
+  // a search used to reuse it: the menu asked for the 200th row of a word whose first page it had
+  // never shown, and only the tail of the list came back. Every word change — clearing included —
+  // starts again at the first page, while a "load more" under the same word is left alone.
+  holdClock();
+  try {
+    const { service } = mount({}, BULK);
+    const box = input();
+    const asked = (): string[] =>
+      service.reads.filter((path) => path.startsWith('/api/projects/p1/composer-references'));
+    const skills = () => within(screen.getByRole('group', { name: '技能' })).getAllByRole('option');
+
+    fireEvent.change(box, { target: { value: '/' } });
+    await act(async () => { await pass(0); });
+    expect(skills()).toHaveLength(201);
+
+    // A "load more" under this word is the same word's next page: it is asked at the offset the
+    // menu has already shown, and appended.
+    fireEvent.click(within(screen.getByRole('group', { name: '技能' })).getByRole('option', { name: '继续加载… · 技能' }));
+    await act(async () => { await pass(0); });
+    await waitFor(() => expect(skills()).toHaveLength(300));
+    expect(asked()).toContain('/api/projects/p1/composer-references?offset=200&scope=skills');
+
+    fireEvent.change(box, { target: { value: '/perf-299' } });
+    await act(async () => { await pass(250); });
+    await waitFor(() => expect(skills()).toHaveLength(1));
+
+    // Clearing the word goes back to the browse — at its first page, not at the 200th row.
+    const before = asked().length;
+    fireEvent.change(box, { target: { value: '/' } });
+    await act(async () => { await pass(0); });
+    const after = asked().slice(before);
+    expect(after).toContain('/api/projects/p1/composer-references?scope=skills');
+    expect(after).not.toContain('/api/projects/p1/composer-references?offset=200&scope=skills');
+    await waitFor(() => expect(skills()).toHaveLength(201));
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 function wikiPage(vault: string, name: string): ComposerWikiRef {

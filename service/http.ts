@@ -37,7 +37,7 @@ import { toJsonSchemaToolsList } from './tool-schema.ts';
 import { KNOWLEDGE_MCP } from '../shared/knowledge.ts';
 import { assertSteady } from './degraded.ts';
 import { ConfigConflict, ConfirmationRequired, DegradedError, InputError, RevisionConflict } from './errors.ts';
-import { createComposerRefs } from './composer-refs.ts';
+import { createComposerRefs, parseComposerScope } from './composer-refs.ts';
 import { composerRequestReferences, countComposerReferences, groupComposerReferences, parseMessageReferences, type ComposerReference, type ComposerReferences } from '../shared/composer-references.ts';
 import { hostZone } from './schedule.ts';
 import type { Inbounds } from './inbound.ts';
@@ -6491,10 +6491,14 @@ export function createHttp(options: HttpOptions) {
       method: 'GET', path: '/api/projects/:id/composer-references', outside: true, handle: ({ response, params, url }) => {
         // What the box may offer for this project. Read-only, and a project that is not there
         // is a 404 rather than an empty catalogue. `q` is an optional search: every group is
-        // filtered by it before its own cap, so a match past what a menu browses is still found.
+        // matched by it before its own cap, so a match past what a menu browses is still found.
         // `offset` asks for the next slice of every group, in the same order every time; the
         // answer's `has_more` says per group whether the service held anything back, so the box
         // can offer to load more instead of pretending it has shown everything.
+        // `scope` asks for only the groups the caller needs (`skills`, `knowledge`, `wiki`,
+        // `task`, `machine`, `pool`, or `context` for everything but skills): a group that is
+        // not in it is not queried at all and answers empty (`service/composer-refs.ts`). A
+        // word the service does not know is refused rather than quietly dropped.
         try {
           ledger.getProject(params[0]!);
         } catch (error) {
@@ -6507,7 +6511,12 @@ export function createHttp(options: HttpOptions) {
         // that silently receives the wrong slice shows the owner the wrong entries.
         const offset = rawOffset === null || rawOffset.trim() === '' ? 0 : Number(rawOffset);
         if (!Number.isSafeInteger(offset) || offset < 0) throw new HttpError(400, `offset 要是不小于 0 的整数：${rawOffset}`);
-        sendJson(response, 200, composerRefs.catalogue(params[0]!, url.searchParams.get('q') ?? undefined, offset));
+        const rawScope = url.searchParams.get('scope');
+        const scope = parseComposerScope(rawScope);
+        if (scope === null) {
+          throw new HttpError(400, `scope 只能取 skills、knowledge、wiki、task、machine、pool，或用 context 表示除技能外的那几组：${rawScope}`);
+        }
+        sendJson(response, 200, composerRefs.catalogue(params[0]!, url.searchParams.get('q') ?? undefined, offset, scope));
       },
     },
     { method: 'GET', path: '/api/projects/:id/conversation', outside: true, handle: ({ response, params, url }) => sendJson(response, 200, conversationOf(params[0]!, url.searchParams.get('segment'), url.searchParams.get('lead'))) },
