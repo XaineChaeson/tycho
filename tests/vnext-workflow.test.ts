@@ -182,7 +182,10 @@ test('task summaries and their HTTP projections share the ledger tier including 
     assert.equal(response.status, 200);
     const { tasks } = await response.json() as { tasks: { id: string; tier: string }[] };
     assert.deepEqual(new Map(tasks.map(({ id, tier }) => [id, tier])), expected);
+    assert.ok(tasks.every((task) => !Object.hasOwn(task, 'tier_raw') && !Object.hasOwn(task, 'legacy_tier_hint')));
   }
+  const detail = await (await get(`/api/tasks/${pinned.id}?tier_contract=2`)).json() as { task: { tier: string; tier_raw: string; legacy_tier_hint: string } };
+  assert.deepEqual([detail.task.tier, detail.task.tier_raw, detail.task.legacy_tier_hint], ['standard', 'decide', 'decide']);
   const { tasks } = await (await get('/api/tasks')).json() as { tasks: { id: string; tier: string }[] };
   assert.deepEqual(new Map(tasks.map(({ id, tier }) => [id, tier])), new Map([[pinned.id, 'decide'], [inherited.id, 'operate'], [custom.id, 'decide']]));
 });

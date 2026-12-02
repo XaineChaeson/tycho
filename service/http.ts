@@ -976,7 +976,13 @@ export function createHttp(options: HttpOptions) {
   // way. That moment is when the Task may go on, never a promise that it will by then.
   // `prefer` is left out of listings that only need a Task's place in the queue: the
   // side column's works and their children never show it.
-  function present<T extends { id: string; state: string; project_id?: string | null; lead_id?: string | null; source_json?: string | null; target_labels_json?: string | null; role_id?: string | null; tier?: string | null; tier_source?: string | null; legacy_tier_hint?: string | null; login_id?: string | null; machine_id?: string | null; thread_pinned?: number | boolean | null; thread_archived_at?: string | null; created_at?: string; summary?: WorkSummary }>(
+  function present<T extends {
+    id: string; state: string; project_id?: string | null; lead_id?: string | null; source_json?: string | null;
+    target_labels_json?: string | null; role_id?: string | null; tier?: string | null; tier_source?: string | null;
+    tier_raw?: string | null; legacy_tier_hint?: string | null; revision?: number;
+    login_id?: string | null; machine_id?: string | null; thread_pinned?: number | boolean | null;
+    thread_archived_at?: string | null; created_at?: string; summary?: WorkSummary;
+  }>(
     task: T,
     { prefer: withPrefer = true, leadNames, handoffs, attentionCtx, contract = 1 }: {
       prefer?: boolean;
@@ -996,7 +1002,8 @@ export function createHttp(options: HttpOptions) {
       ? null
       : { login_ids: parsed.login_ids.map((id) => options.logins.get(id)?.name ?? '（已删除的登录）'), reason: parsed.reason };
     // The stored pin is the ledger's; a page gets its projection (source, state, label) only.
-    const { source_json: _stored, target_labels_json: rawTargetLabels, thread_pinned: rawPinned, thread_archived_at: rawArchivedAt, ...row } = task;
+    const { source_json: _stored, target_labels_json: rawTargetLabels, thread_pinned: rawPinned, thread_archived_at: rawArchivedAt,
+      tier_raw, legacy_tier_hint, ...row } = task;
     let targetLabels: string[] | undefined;
     if (typeof rawTargetLabels === 'string' && rawTargetLabels.trim() !== '') {
       try {
@@ -1054,6 +1061,8 @@ export function createHttp(options: HttpOptions) {
     });
     const shown = {
       ...row,
+      // Summaries use the raw tier only for projection. Full Task rows already expose it.
+      ...(task.revision === undefined ? {} : { tier_raw, legacy_tier_hint }),
       lead_name: leadName,
       ...ledger.taskSourceView(task),
       ...(targetLabels === undefined ? {} : { target_labels: targetLabels }),
