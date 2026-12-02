@@ -4,7 +4,7 @@
 // is the one exception, for the policy it applies itself: it holds the values, and reads
 // them through `inForce` in the transaction that applies them.
 import { statSync } from 'node:fs';
-import { TIERS, type TierId } from '../shared/tiers.ts';
+import { LEGACY_TIER_IDS, TIER_IDS, tierLabel, type TierInput } from '../shared/tiers.ts';
 import { DegradedError, InputError } from './errors.ts';
 import type { Ctx, Ledger } from './ledger.ts';
 
@@ -72,21 +72,21 @@ export const WILDCARD = '0.0.0.0';
 
 // Which login a tier looks for first, one setting per tier (docs/design/roles-and-tiers.md §11).
 // Generated from the tiers, so a tier added there gets its order without another edit here.
-export type DispatchOrderKey = `dispatch.order.${TierId}`;
-export const dispatchOrderKey = (tier: TierId): DispatchOrderKey => `dispatch.order.${tier}`;
+export type DispatchOrderKey = `dispatch.order.${TierInput}`;
+export const dispatchOrderKey = (tier: TierInput): DispatchOrderKey => `dispatch.order.${tier}`;
 type DispatchOrderDefinition = Described & { type: 'logins'; default: readonly string[] };
-const DISPATCH_ORDER = Object.fromEntries(TIERS.map((tier): [DispatchOrderKey, DispatchOrderDefinition] => [
-  dispatchOrderKey(tier.id),
+const DISPATCH_ORDER = Object.fromEntries([...LEGACY_TIER_IDS, ...TIER_IDS].map((tier): [DispatchOrderKey, DispatchOrderDefinition] => [
+  dispatchOrderKey(tier),
   {
     group: RUNS,
-    title: `${tier.label}账号优先级`,
+    title: `${tierLabel(tier)}账号优先级`,
     type: 'logins',
     empty: '未自定义：沿用默认顺序（先托管账号，再本机账号）',
-    help: `派发${tier.label}任务时的全局默认账号偏好顺序：列出的账号按顺序优先尝试，未列出的排在后面；留空则沿用默认顺序。额度耗尽、并发已满或节点离线时会自动顺延。`,
+    help: `派发${tierLabel(tier)}任务时的全局默认账号偏好顺序：列出的账号按顺序优先尝试，未列出的排在后面；留空则沿用默认顺序。额度耗尽、并发已满或节点离线时会自动顺延。`,
     default: [],
   },
 ])) as Record<DispatchOrderKey, DispatchOrderDefinition>;
-export const DISPATCH_ORDER_KEYS: readonly DispatchOrderKey[] = TIERS.map((tier) => dispatchOrderKey(tier.id));
+export const DISPATCH_ORDER_KEYS: readonly DispatchOrderKey[] = [...LEGACY_TIER_IDS, ...TIER_IDS].map(dispatchOrderKey);
 
 export const SETTINGS = {
   'ui.locale': {

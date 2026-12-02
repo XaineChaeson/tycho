@@ -6,7 +6,7 @@ import {
   DELIVERABLES, isDeliverableId, isPermissionId, PERMISSIONS, REVIEW_KEEP_TEXT, REVIEW_ROLE_ID,
   type RoleConfig,
 } from '../shared/roles.ts';
-import { isTierId, tierNamesText } from '../shared/tiers.ts';
+import { isTierInput, tierNamesText } from '../shared/tiers.ts';
 import { InputError } from './errors.ts';
 import type { Ctx, Ledger, RoleRecord } from './ledger.ts';
 
@@ -34,7 +34,7 @@ function checkRole(id: string, input: RoleInput): RoleConfig {
     throw new InputError('职能说明要是文字');
   }
   const description = typeof input.description === 'string' ? input.description.trim() : '';
-  if (typeof input.defaultTier !== 'string' || !isTierId(input.defaultTier)) throw new InputError(`默认档位只能是${tierNamesText}之一`);
+  if (typeof input.defaultTier !== 'string' || !isTierInput(input.defaultTier)) throw new InputError(`默认档位只能是${tierNamesText}之一`);
   if (!isPermissionId(input.permission)) throw new InputError(`权限只能是${PERMISSIONS.map((each) => each.label).join('、')}之一`);
   if (!isDeliverableId(input.deliverable)) throw new InputError(`交付物只能是${DELIVERABLES.map((each) => each.label).join('、')}之一`);
   if (input.needsReview !== undefined && typeof input.needsReview !== 'boolean') throw new InputError('“要独立审阅”要是开或关');

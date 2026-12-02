@@ -33,7 +33,7 @@ test('a round records what it used once, with the model the executor named or el
   assert.equal(report.units[0]!.without_usage, 0);
   assert.equal(report.units[0]!.project_id, f.projectId);
   assert.equal(report.units[0]!.role_id, 'implement');
-  assert.equal(report.units[0]!.tier, 'execute');
+  assert.equal(report.units[0]!.tier, 'standard');
   assert.equal(report.units[0]!.executor, 'claude');
   assert.equal(report.usage.length, 2);
   assert.deepEqual({ ...report.usage.find((cell) => cell.model === 'big') }, {

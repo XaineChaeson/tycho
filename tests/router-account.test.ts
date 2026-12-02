@@ -316,7 +316,7 @@ test('a Router tier left by an older layout stops the Router and says which two 
   });
   assert.equal(service.ledger.getTunables()['router.tier'], UPGRADE_TIER, '账本里的旧名字没有被换掉或清掉');
   assert.equal(routerStarts(), 0, '不拿旧名字去起负责人');
-  assert.match(service.session.status().error!, /档位只有操作档（operate）、执行档（execute）、决策档（decide）三个，不能有 default/);
+  assert.match(service.session.status().error!, /档位只有轻量档（light）、标准档（standard）两个，不能有 default/);
   assert.match(service.session.status().error!, /设置 › 负责人/, '理由说去哪里改');
   assert.equal(service.ledger.currentContext(service.ledger.listProjects()[0]?.id ?? ''), undefined, '没有会话被开出来');
   // Picking one of the names is what lets it start again.
@@ -357,7 +357,7 @@ test('a Router tier on a name the system no longer uses stops the Router and say
   });
   assert.equal(service.ledger.getTunables()['router.tier'], 'cheap', '账本里的旧名字没有被换掉或清掉');
   assert.equal(routerStarts(), 0, '用哪一份还没定，不拿旧名字去起负责人');
-  assert.match(service.session.status().error!, /档位只有操作档（operate）、执行档（execute）、决策档（decide）三个，不能有 cheap/);
+  assert.match(service.session.status().error!, /档位只有轻量档（light）、标准档（standard）两个，不能有 cheap/);
   assert.equal(service.ledger.currentContext(service.ledger.listProjects()[0]?.id ?? ''), undefined, '没有会话被开出来');
   const c = await client(service);
   assert.equal((await c.get('/api/overview')).status, 200, '控制台照常');

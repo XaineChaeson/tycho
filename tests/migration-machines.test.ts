@@ -50,7 +50,7 @@ function version23(t: TestContext): string {
   const run = (sql: string, ...params: (string | null)[]) => conn.prepare(sql).run(...params);
   run(`INSERT INTO setting (id, created_at, key, value_json) VALUES ('s-version', ?, 'schema_version', '23')`, AT);
   const role = conn.prepare(`INSERT INTO role (id, created_at, updated_at, name, description, default_tier, permission, deliverable, needs_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  for (const each of PRESET_ROLES) role.run(each.id, AT, AT, each.name, each.description, each.default_tier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
+  for (const each of PRESET_ROLES) role.run(each.id, AT, AT, each.name, each.description, ({ implement: 'execute', verify: 'operate', review: 'decide', analyse: 'decide' } as Record<string, string>)[each.id]!, each.permission, each.deliverable, each.needs_review ? 1 : 0);
   run(`INSERT INTO machine (id, created_at, updated_at, host, ssh_config, note) VALUES ('cluster-a1', ?, ?, 'me@cluster-a1', '/home/me/.ssh/config', '集群实例')`, AT, AT);
   run(`INSERT INTO machine (id, created_at, updated_at, host, node_id, token_hash, platform, joined_at) VALUES ('DEV-WORKSTATION', ?, ?, 'dev-workstation', 'a1b2c3d4e5f60718', 'hash-of-the-token', 'win32', ?)`, AT, AT, AT);
   for (const machine of ['cluster-a1', 'DEV-WORKSTATION']) {

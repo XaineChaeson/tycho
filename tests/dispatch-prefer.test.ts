@@ -53,7 +53,7 @@ function setup(t: TestContext) {
   t.after(() => dispatcher.stop());
   const order = (tier: string, ids: string[]): unknown =>
     f.ledger.writeTunable(`dispatch.order.${tier}`, { from: null, to: ids, override: true }, USER);
-  const make = (fields: { loginId?: string; prefer?: { loginIds: string[]; reason: string } } = {}) => {
+  const make = (fields: { loginId?: string; tierOverride?: { tier: string; reason?: string }; prefer?: { loginIds: string[]; reason: string } } = {}) => {
     const task = f.ledger.createTask({
       projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', roleId: 'implement', ...fields,
     }, USER);
@@ -132,7 +132,7 @@ test('a preference naming a login without the tier is ignored, not waited on', a
   const { f, dispatcher, order, make } = setup(t);
   f.ledger.setProjectLogins(f.projectId, [A.id, B.id, C.id], USER);
   order('execute', [C.id, B.id, A.id]);
-  const task = make({ prefer: { loginIds: [C.id], reason: '它只填了决策档' } });
+  const task = make({ tierOverride: { tier: 'execute' }, prefer: { loginIds: [C.id], reason: '它只填了决策档' } });
   await dispatcher.tick();
   const [run] = f.ledger.listRuns(task.id);
   assert.equal(run!.login_id, B.id);
@@ -241,7 +241,7 @@ test('legacy preference metadata survives review rejection while placement follo
   f.ledger.settleRun(reviewRun.id, 0, REJECT as never, SAME);
   const rejected = f.task(task.id);
   assert.equal(rejected.state, 'ready');
-  assert.equal(rejected.tier, 'execute');
+  assert.equal(rejected.tier, 'standard');
   assert.deepEqual(preferred(f, task.id), [A.id], '审阅打回保留历史偏好字段');
   // Reworking and moving the Task to the decide tier follows owner order.
   f.ledger.updateTask(task.id, { tierOverride: { tier: 'decide', reason: '升档返工' } }, USER);

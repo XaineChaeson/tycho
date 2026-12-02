@@ -654,7 +654,7 @@ test('tasks and message changes include rich assignment projection across all ta
   assert.equal(typeof capsuleTask.resumable, 'boolean');
   assert.deepEqual(capsuleTask.assignment, {
     role_id: 'implement',
-    role_name: '实现',
+    role_name: '工程交付',
     tier: 'execute',
     tier_source: 'default',
     login_name: 'Claude-主力',
@@ -680,7 +680,7 @@ test('tasks and message changes include rich assignment projection across all ta
 
   const expectedLiveAssignment = {
     role_id: 'implement',
-    role_name: '实现',
+    role_name: '工程交付',
     tier: 'execute',
     tier_source: 'default',
     login_name: 'Claude-主力',
@@ -693,6 +693,9 @@ test('tasks and message changes include rich assignment projection across all ta
   // Verify on /api/tasks, /api/tasks?top=1, /api/tasks/:id, and /api/messages/:id/changes
   const allTasks = await json(await get('/api/tasks'));
   assert.deepEqual(allTasks.tasks.find((item: any) => item.id === pinnedTask.id)?.assignment, expectedLiveAssignment);
+
+  const v2Tasks = await json(await get('/api/tasks?tier_contract=2'));
+  assert.equal(v2Tasks.tasks.find((item: any) => item.id === pinnedTask.id)?.assignment.tier, 'standard');
 
   const topTasks = await json(await get('/api/tasks?top=1'));
   assert.deepEqual(topTasks.tasks.find((item: any) => item.id === pinnedTask.id)?.assignment, expectedLiveAssignment);

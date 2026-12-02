@@ -300,6 +300,7 @@ function events(line: Json): NormalizedEvent[] {
 // its line.
 function checkTier(tier: Tier): string | undefined {
   const text = tier.text;
+  if (text === '') return undefined;
   const why = checkTierText(text);
   if (why) return why;
   if (text.includes('\0')) return '内容里有 tycho 传不过去的字符';

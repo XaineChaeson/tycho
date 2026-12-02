@@ -401,7 +401,7 @@ test('a curation round is handed its entries and evidence as snapshot files with
   f.ledger.curate({ entries: [entry.id], reason: '条目需要复查' }, OWNER);
   await dispatcher.tick();
   const snapshot = snapshotOf(launched[0]!);
-  assert.equal(launched[0]!.login_id, 'g1');
+  assert.equal(launched[0]!.login_id, 't1', '标准档可使用旧执行档或决策档');
   assert.equal(snapshot.knowledge_task?.kind, 'curation');
   const files = new Map(snapshotFiles(snapshot).map(({ path, text }) => [path, text]));
   assert.ok(files.get(`knowledge-task/entries/${entry.id}@1.md`)!.includes('把总差距拆成能乘回去的因子再决定方向'));

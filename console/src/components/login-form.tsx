@@ -392,7 +392,7 @@ function TierRowEditor({ owner, place, row, decl, editor, models, problem, disab
           <strong className="text-sm font-semibold">{decl.label}</strong>
           <Note className="text-xs">{decl.use}</Note>
         </div>
-        <Note className="mt-0.5 text-xs">{blank ? (row.held ? tierText.blankHeld : decl.id === 'operate' ? tierText.blankOperate : tierText.blank) : t('acct.form.tierContentRecommend', { legend: tierText.legend, recommend: decl.recommend })}</Note>
+        <Note className="mt-0.5 text-xs">{blank ? (row.held ? tierText.blankHeld : decl.id === 'light' ? tierText.blankOperate : tierText.blank) : t('acct.form.tierContentRecommend', { legend: tierText.legend, recommend: decl.recommend })}</Note>
       </div>
       {editor ? (
         values === undefined ? <Note>{tierText.unreadable}</Note> : (

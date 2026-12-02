@@ -202,11 +202,12 @@ test('PUT 一台机器的登录：没有就建，有就覆盖并回答 created:f
   const uid = f.ledger.getMachine('h1')!.uid;
   const path = `/api/machines/${uid}/logins/claude`;
   // The fixture's h1/claude is already set up.
+  const previous = { ...own(f, 'claude')!.tiers };
   const mine = content('{"model":"owner-picked","effortLevel":"low"}\n');
   const updated = await send('PUT', path, { tiers: { decide: mine }, max_runs: 3 });
   assert.equal(updated.status, 200);
   assert.equal((await updated.json() as { created: boolean }).created, false);
-  assert.deepEqual({ ...own(f, 'claude')!.tiers }, { decide: mine });
+  assert.deepEqual({ ...own(f, 'claude')!.tiers }, { ...previous, decide: mine });
   assert.equal(own(f, 'claude')!.maxRuns, 3);
   // An executor the machine has reported nothing of yet: the write is its first login.
   const made = await send('PUT', `/api/machines/${uid}/logins/codex`, { tiers: { execute: content('model=x\n') } });

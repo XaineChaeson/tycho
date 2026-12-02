@@ -11,8 +11,7 @@ import { projectStoppedIn, type MessageRow } from './messages.ts';
 import { ACTION_TEXT, ALL_PROJECTS_ARCHIVED_TEXT, PROJECT_ARCHIVED_TEXT, PROJECT_PAUSED_LABEL, PROJECT_PAUSED_TEXT } from '../shared/labels.ts';
 import { NO_ROLE_REASON } from '../shared/roles.ts';
 import { NEEDS_PASS_TEXT, REVIEW_IN_PROGRESS_TEXT, reviewHeldGateText, type VerdictRecord } from '../shared/review.ts';
-import { parseReviewOf, productStale, roundCode, roundSourceOf, type CodeSource, type Product, type RoundArtifacts } from './review.ts';
-import { readRecordedReport } from './run-report.ts';
+import { parseReviewOf, productStale, type Product } from './review.ts';
 import { createKnowledge, DEFAULT_KNOWLEDGE_LIMITS } from './knowledge.ts';
 
 // What a choice or an answer is typed with: the end of the id, its random part.
@@ -110,6 +109,7 @@ interface Deps {
   whitelisted(actor: string, channel: FrontChannel): boolean;
   newTopic(projectId: string, ctx: Ctx): void;
   answerApproval(id: string, answers: string[], actor: string, via: string, messageId?: string): { status: string };
+  currentProduct(taskId: string): Product;
   acceptTask?: (taskId: string, basis: string, ctx: Ctx) => void;
   resumeTask?: (taskId: string, ctx: Ctx) => void;
   decideProposal?: (proposalId: string, decision: { decision: 'approve' | 'reject'; digest: string; note?: string; via: string }, ctx: Ctx) => { state: string };
@@ -209,70 +209,17 @@ export function createFrontDesk(db: Db, write: <T>(fn: () => T) => T, deps: Deps
     project_id: string | null;
     title: string;
     state: string;
-    revision: number;
     role_id: string | null;
-    source_json: string | null;
     review_of_json: string | null;
     verdict_json: string | null;
     reason: string | null;
   }
 
-  interface DeskRunRow {
-    id: string;
-    task_id: string;
-    snapshot_json: string;
-    receipt_json: string | null;
-    error_json: string | null;
-    artifacts_json: string | null;
-  }
-
-  function taskProductOf(task: DeskTaskRow): Product {
-    const run = db.get<DeskRunRow>(
-      'SELECT id, task_id, snapshot_json, receipt_json, error_json, artifacts_json FROM run WHERE task_id = ? ORDER BY rowid DESC LIMIT 1',
-      task.id,
-    );
-    const snapshot = run === undefined ? undefined : (JSON.parse(run.snapshot_json) as { role?: { needs_review?: boolean; deliverable?: string } });
-    const isFinalReport = snapshot?.role?.deliverable === 'report' && (() => {
-      try {
-        const receipt = run?.receipt_json ? (JSON.parse(run.receipt_json) as { artifacts?: { kind?: unknown; ref?: unknown }[] }) : null;
-        return Array.isArray(receipt?.artifacts) && receipt.artifacts.some((a) => a?.kind === 'report' && a?.ref === 'final_message');
-      } catch {
-        return false;
-      }
-    })();
-    const report = run && isFinalReport ? readRecordedReport(db, run) : undefined;
-    const files = run?.artifacts_json ? ((JSON.parse(run.artifacts_json) as RoundArtifacts).registration?.files ?? null) : null;
-    let pinned: CodeSource | null = null;
-    if (task.source_json) {
-      try {
-        const parsed = JSON.parse(task.source_json) as { pinned?: { kind?: string; url?: string; path?: string } | null };
-        if (parsed.pinned?.kind === 'repo' && typeof parsed.pinned.url === 'string') {
-          pinned = { source_kind: 'repo', url: parsed.pinned.url };
-        } else if (parsed.pinned?.kind === 'folder' && typeof parsed.pinned.path === 'string') {
-          pinned = { source_kind: 'folder', path: parsed.pinned.path };
-        }
-      } catch {
-        pinned = null;
-      }
-    }
-    return {
-      runId: run?.id ?? null,
-      revision: task.revision,
-      files,
-      needsReview: snapshot?.role?.needs_review === true,
-      reviewed: run === undefined ? null : roundCode(run, roundSourceOf(run)),
-      ...(run && isFinalReport
-        ? { report: report ? { id: report.id, sha256: report.sha256, bytes: report.bytes, complete: report.complete } : null }
-        : {}),
-      pinned,
-    };
-  }
-
   function taskReviewCheck(task: DeskTaskRow): { blocked: string | null; sameExecutor?: string } {
-    const product = taskProductOf(task);
+    const product = deps.currentProduct(task.id);
     if (!product.needsReview) return { blocked: null };
     const reviews = db.all<DeskTaskRow>(
-      `SELECT id, project_id, title, state, revision, role_id, source_json, review_of_json, verdict_json, reason
+      `SELECT id, project_id, title, state, role_id, review_of_json, verdict_json, reason
        FROM task WHERE json_extract(review_of_json, '$.task_id') = ? ORDER BY rowid`,
       task.id,
     );
@@ -650,7 +597,7 @@ export function createFrontDesk(db: Db, write: <T>(fn: () => T) => T, deps: Deps
           case 'accept': {
             const code = said.code.toUpperCase();
             const ready = db.all<DeskTaskRow>(
-              `SELECT id, project_id, title, state, revision, role_id, source_json, review_of_json, verdict_json, reason
+              `SELECT id, project_id, title, state, role_id, review_of_json, verdict_json, reason
                FROM task WHERE state = 'ready' ORDER BY rowid`,
             ).filter((row) => row.id.endsWith(code));
             if (ready.length !== 1) {
@@ -703,7 +650,7 @@ export function createFrontDesk(db: Db, write: <T>(fn: () => T) => T, deps: Deps
           case 'resume': {
             const code = said.code.toUpperCase();
             const candidates = db.all<DeskTaskRow>(
-              `SELECT id, project_id, title, state, revision, role_id, source_json, review_of_json, verdict_json, reason
+              `SELECT id, project_id, title, state, role_id, review_of_json, verdict_json, reason
                FROM task WHERE state IN ('held', 'waiting_person') ORDER BY rowid`,
             ).filter((row) => row.id.endsWith(code));
             if (candidates.length !== 1) {

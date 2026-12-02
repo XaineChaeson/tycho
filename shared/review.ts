@@ -2,11 +2,23 @@
 // verdicts it can hand over, and the words the service and the console both use about it.
 // Declared once here: the service settles by this vocabulary and the pages show it.
 import { localeMap, onLocaleChange, t } from './i18n.ts';
-import { tierLabel, type TierId } from './tiers.ts';
+import { tierLabel, type TierInput } from './tiers.ts';
 import { loginName } from './logins.ts';
 import { formatTime } from './time.ts';
 import type { RunReportInfo } from './report.ts';
 import type { ReviewedCommit } from './sources.ts';
+
+export const REVIEW_POLICIES = ['none', 'fast_diff', 'strict'] as const;
+export type ReviewPolicy = (typeof REVIEW_POLICIES)[number];
+export interface TaskCreationIntent {
+  review_policy?: ReviewPolicy | null;
+  owner_accept_required?: boolean;
+}
+export const isReviewPolicy = (value: unknown): value is ReviewPolicy =>
+  (REVIEW_POLICIES as readonly unknown[]).includes(value);
+export const reviewPolicyRank = (policy: ReviewPolicy): number => REVIEW_POLICIES.indexOf(policy);
+export const effectiveReviewPolicy = (product: { review_policy?: ReviewPolicy | null; needsReview?: boolean }): ReviewPolicy =>
+  product.review_policy ?? (product.needsReview ? 'strict' : 'none');
 
 const VERDICT_IDS = ['pass', 'reject', 'cannot'] as const;
 type VerdictId = (typeof VERDICT_IDS)[number];
@@ -74,7 +86,8 @@ export interface ReviewOf {
   // The tier the reviewed round ran on, copied from its snapshot when the binding is made:
   // the review runs on that tier unless the Task's own override says otherwise (§11.5). A
   // binding made before that rule has none, and its review stays on the role's default.
-  tier?: TierId;
+  tier?: TierInput;
+  review_policy?: ReviewPolicy;
   at: string;
 }
 
@@ -92,7 +105,7 @@ export interface VerdictRecord extends Verdict {
 // Why a rejection moves the reviewed Task up a tier, in the words of the tier it goes to
 // (roles-and-tiers.md §6, §10.3): the operate tier's product goes to execute, the execute
 // tier's to decide. A Task already on the highest tier is the owner's to settle, below.
-export const escalatedReason = (tier: TierId): string => t('sh.review.escalatedReason', { tier: tierLabel(tier) });
+export const escalatedReason = (tier: TierInput): string => t('sh.review.escalatedReason', { tier: tierLabel(tier) });
 // The reason an execute-tier product used to be given, and the one the owner's own ledger
 // already holds. Kept as the same sentence, so history reads as it was written.
 export let ESCALATED_REASON: string = escalatedReason('decide');

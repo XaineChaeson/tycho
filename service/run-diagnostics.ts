@@ -31,7 +31,7 @@ import type {
   UnfinishedTool,
 } from '../shared/run-diagnostics.ts';
 import type { SnapshotSource } from '../shared/sources.ts';
-import { isTierId } from '../shared/tiers.ts';
+import { isTierInput } from '../shared/tiers.ts';
 import type { RunRow, TaskRow } from './ledger.ts';
 import type { traceRun } from './trace.ts';
 
@@ -177,7 +177,7 @@ function projectRole(value: unknown): RoleConfig | undefined {
   const id = nonEmptyString(value.id);
   const name = nonEmptyString(value.name);
   const description = typeof value.description === 'string' ? scrubSecrets(value.description) : '';
-  const defaultTier = typeof value.default_tier === 'string' && isTierId(value.default_tier)
+  const defaultTier = typeof value.default_tier === 'string' && isTierInput(value.default_tier)
     ? value.default_tier
     : undefined;
   const permission = isPermissionId(value.permission) ? value.permission : undefined;
@@ -411,7 +411,7 @@ function projectSnapshot(
   if (role !== undefined) projection.role = role;
 
   if (typeof raw.tier === 'string') projection.tier = raw.tier;
-  if (typeof raw.tier_from === 'string' && isTierId(raw.tier_from)) projection.tier_from = raw.tier_from;
+  if (typeof raw.tier_from === 'string' && isTierInput(raw.tier_from)) projection.tier_from = raw.tier_from;
   if (typeof raw.tier_source === 'string' && TIER_SOURCES.has(raw.tier_source as TierSource)) {
     projection.tier_source = raw.tier_source as TierSource;
   }

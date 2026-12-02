@@ -1,3 +1,5 @@
+import type { ReviewPolicy } from '@shared/review.ts';
+import { ReviewPolicyFields } from '@/components/review-policy-fields';
 // A Task's own page. What needs the owner comes first — a round to accept, a question, a
 // stop to lift. Under it the site: each round's dispatch note and what the Worker did, its
 // report, what the owner put in between. Beside it the facts: what the Task is, where it
@@ -475,20 +477,25 @@ function RoleForm({ task, role, followed }: { task: TaskPageData['task']; role: 
   const client = useQueryClient();
   const mounted = useMounted();
   const { data: roles } = useQuery(rolesQuery);
-  const [draft, setDraft] = useState<{ role: string; tier: string; reason: string } | null>(null);
+  const [draft, setDraft] = useState<{ role: string; tier: string; reason: string; policy: ReviewPolicy | ""; owner: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const shown = draft ?? { role: task.role_id ?? '', tier: task.tier_override ?? '', reason: task.tier_reason ?? '' };
+  const defaultShown = { role: task.role_id ?? '', tier: task.tier_override ?? '', reason: task.tier_reason ?? '', policy: task.review_policy ?? '' as const, owner: task.owner_accept_required === 1 };
+  const shown = draft ?? defaultShown;
+  const policyMoved = shown.policy !== defaultShown.policy || shown.owner !== defaultShown.owner;
   const roleMoved = shown.role !== (task.role_id ?? '');
   const tierMoved = shown.tier !== (task.tier_override ?? '') || (shown.tier !== '' && shown.reason.trim() !== (task.tier_reason ?? ''));
   const picked = roles?.find((each) => each.id === shown.role) ?? (shown.role === task.role_id ? role ?? undefined : undefined);
 
   async function save(): Promise<void> {
-    if (saving || shown.role === '' || (!roleMoved && !tierMoved)) return;
+    if (saving || shown.role === '' || (!roleMoved && !tierMoved && !policyMoved)) return;
     setSaving(true);
     setError(null);
     try {
       await put(`/api/tasks/${encodeURIComponent(task.id)}/role`, {
+        ...(policyMoved ? { expected_revision: task.revision, ...(task.state === "ready" ? { requeue: true } : {}) } : {}),
+        ...(shown.policy !== defaultShown.policy ? { review_policy: shown.policy || null } : {}),
+        ...(shown.owner !== defaultShown.owner ? { owner_accept_required: shown.owner } : {}),
         ...(roleMoved ? { role_id: shown.role } : {}),
         ...(tierMoved ? { tier: shown.tier === '' ? null : shown.tier, ...(shown.tier !== '' && shown.reason.trim() ? { reason: shown.reason.trim() } : {}) } : {}),
       });
@@ -502,7 +509,7 @@ function RoleForm({ task, role, followed }: { task: TaskPageData['task']; role: 
   }
 
   const edit = (patch: Partial<typeof shown>): void => setDraft({ ...shown, ...patch });
-  const moved = roleMoved || tierMoved;
+  const moved = roleMoved || tierMoved || policyMoved;
   return (
     <section aria-label={t('tsk.roleForm.sectionAria')} className="grid gap-2 pt-1 pb-2">
       <Select aria-label={t('tsk.roleForm.roleAria')} wrapperClassName="flex" value={shown.role} disabled={saving} onChange={(event) => edit({ role: event.target.value })}>
@@ -517,14 +524,21 @@ function RoleForm({ task, role, followed }: { task: TaskPageData['task']; role: 
             ? t('tsk.roleForm.followReviewedTier', { tier: tierLabel(followed) })
             : picked ? t('tsk.roleForm.followRoleDefaultWithTier', { tier: tierLabel(picked.default_tier) }) : t('tsk.roleForm.followRoleDefault')}
         </Option>
+        {shown.tier && !TIERS.some((tier) => tier.id === shown.tier) ? <Option value={shown.tier}>{tierLabel(shown.tier)}</Option> : null}
         {TIERS.map((tier) => <Option key={tier.id} value={tier.id}>{tier.label}</Option>)}
       </Select>
       {shown.tier === '' ? null : (
         <Input aria-label={t('tsk.roleForm.reasonAria')} placeholder={followed !== null ? t('tsk.roleForm.reasonPlaceholderReviewed') : t('tsk.roleForm.reasonPlaceholderDefault')} value={shown.reason} disabled={saving} onChange={(event) => edit({ reason: event.target.value })} />
       )}
+      {task.legacy_tier_hint ? <Note className="text-xs">{t("tsk.reviewPolicy.legacyTier", { tier: tierLabel(task.legacy_tier_hint) })}</Note> : null}
+      {task.effective_review_policy ? <Note className="text-xs">{t("tsk.reviewPolicy.effective", { policy: t(`tsk.reviewPolicy.${task.effective_review_policy}`) })}</Note> : null}
+      {shown.role !== "review" && task.project_id !== null ? (
+        <ReviewPolicyFields policy={shown.policy} owner={shown.owner} disabled={saving || task.state === "running" || task.state === "stopping"}
+          onPolicy={(policy) => edit({ policy })} onOwner={(owner) => edit({ owner })} />
+      ) : null}
       {(
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant={moved ? 'primary' : 'secondary'} disabled={saving || shown.role === '' || !moved} onClick={() => void save()}>{saving ? t('tsk.roleForm.saving') : t('common.save')}</Button>
+          <Button size="sm" variant={moved ? 'primary' : 'secondary'} disabled={saving || shown.role === '' || !moved} onClick={() => void save()}>{saving ? t('tsk.roleForm.saving') : policyMoved && task.state === 'ready' ? t('tsk.reviewPolicy.requeue') : t('common.save')}</Button>
           {draft ? <Button size="sm" variant="ghost" disabled={saving} onClick={() => { setDraft(null); setError(null); }}>{t('common.cancel')}</Button> : null}
         </div>
       )}

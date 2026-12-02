@@ -57,7 +57,7 @@ function makeTask(overrides: Partial<TaskRow> = {}): TaskRow {
     role_id: 'implement',
     tier_override: null,
     tier_reason: null,
-    tier: 'execute',
+    tier: 'standard',
     tier_source: 'default',
     permission: 'write',
     tier_escalated: 0,

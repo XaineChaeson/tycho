@@ -435,12 +435,12 @@ test("a machine's own login is edited on its machine: only its tiers and limits,
   for (const label of ['名字', '执行器', 'API 密钥']) expect(p.control(CODEX, label), label).toBeNull();
   expect(p.control(CODEX, '权限模式'), 'codex 的命令没有权限模式').toBeNull();
   // The tier rows are the same rows, written the way codex reads them.
-  expect(p.providerOf(CODEX, 2), 'provider 只有 dsh 有').toBeNull();
-  p.type(CODEX, '档位', 'decide=<模型名>');
+  expect(p.providerOf(CODEX, 1), 'provider 只有 dsh 有').toBeNull();
+  p.type(CODEX, '档位', 'standard=<模型名>');
   await p.submit(CODEX);
   await waitFor(() => expect(p.calls).toHaveLength(1));
   expect(p.calls).toEqual([{ path: `/api/logins/${own('b1', 'codex').id}`, method: 'PUT', body: {
-    tiers: { decide: { kind: 'content', text: 'model=<模型名>\n' } }, permission_mode: null, timeout_ms: null, max_runs: null,
+    tiers: { standard: { kind: 'content', text: 'model=<模型名>\n' } }, permission_mode: null, timeout_ms: null, max_runs: null,
   } }]);
 });
 
@@ -453,13 +453,13 @@ test("another executor's own login offers its own permission modes and tier boxe
     .toEqual(['', 'read-only', 'workspace-write', 'danger-full-access']);
   // dsh's tier names a provider as well; the strength is offered from its own declaration.
   expect([...p.effortOf(dsh, 0).options].map((option) => option.value)).toEqual(['', 'low', 'medium', 'high', 'max']);
-  p.type(dsh, '档位', 'execute=<模型名>@max');
-  fireEvent.change(p.providerOf(dsh, 1)!, { target: { value: 'deepseek-official' } });
+  p.type(dsh, '档位', 'light=<模型名>@max');
+  fireEvent.change(p.providerOf(dsh, 0)!, { target: { value: 'deepseek-official' } });
   p.type(dsh, '权限模式', 'workspace-write');
   await p.submit(dsh);
   await waitFor(() => expect(p.calls).toHaveLength(1));
   expect(p.calls).toEqual([{ path: '/api/machines/uid-b1/logins/dsh', method: 'PUT', body: {
-    tiers: { execute: { kind: 'content', text: '- id: agent-default-model\n  config:\n    provider: deepseek-official\n    model: <模型名>\n    reasoningEffort: max\n' } },
+    tiers: { light: { kind: 'content', text: '- id: agent-default-model\n  config:\n    provider: deepseek-official\n    model: <模型名>\n    reasoningEffort: max\n' } },
     permission_mode: 'workspace-write', timeout_ms: null, max_runs: null,
   } }]);
 });
@@ -471,43 +471,43 @@ test('the model is chosen from what the login\'s executor reported, and the stre
   const p = await machinesApp(ownSaved(TIERED), () => accountsPage(), onB1(TIERED));
   await p.click(CODEX, '修改');
   // The models on offer are this login's own, with the one the executor hides left out.
-  expect(p.modelOf(CODEX, 2).tagName).toBe('SELECT');
+  expect(p.modelOf(CODEX, 1).tagName).toBe('SELECT');
   // Around them: leaving the tier blank, and the way out of the list.
-  expect(optionTexts(p.modelOf(CODEX, 2))).toEqual([modelText.none, '<模型甲>', '<模型乙>', modelText.typeByHand]);
+  expect(optionTexts(p.modelOf(CODEX, 1))).toEqual([modelText.none, '<模型甲>', '<模型乙>', modelText.typeByHand]);
   // The strengths are the model's own, and the empty choice names the one the executor
   // would use when the tier names none.
-  expect([...p.effortOf(CODEX, 2).options].map((option) => option.value)).toEqual(['', 'low', 'high']);
-  fireEvent.change(p.modelOf(CODEX, 2), { target: { value: '<模型乙>' } });
-  expect([...p.effortOf(CODEX, 2).options].map((option) => option.value)).toEqual(['', 'low', 'medium', 'high', 'xhigh', 'max']);
+  expect([...p.effortOf(CODEX, 1).options].map((option) => option.value)).toEqual(['', 'low', 'high']);
+  fireEvent.change(p.modelOf(CODEX, 1), { target: { value: '<模型乙>' } });
+  expect([...p.effortOf(CODEX, 1).options].map((option) => option.value)).toEqual(['', 'low', 'medium', 'high', 'xhigh', 'max']);
   await p.submit(CODEX);
   await waitFor(() => expect(p.calls).toHaveLength(1));
   expect((p.calls[0]!.body as { tiers: unknown }).tiers).toEqual({
-    decide: { kind: 'content', text: 'model=<模型乙>\n' },
-    execute: { kind: 'content', text: 'model=<别名>\n' },
+    standard: { kind: 'content', text: 'model=<模型乙>\n' },
+    light: { kind: 'content', text: 'model=<别名>\n' },
   });
 });
 
 test('a model outside the login\'s list is kept, marked, and can be moved to one from the list', async () => {
   const p = await machinesApp(ownSaved(TIERED), () => accountsPage(), onB1(TIERED));
   await p.click(CODEX, '修改');
-  const row = p.row(CODEX, 1);
+  const row = p.row(CODEX, 0);
   expect(within(row).getByLabelText(modelText.handWritten)).toHaveValue('<别名>');
   fireEvent.change(within(row).getByLabelText(modelText.pick), { target: { value: '<模型乙>' } });
-  expect(p.tiersOf(CODEX)[1]).toBe('execute=<模型乙>@');
+  expect(p.tiersOf(CODEX)[0]).toBe('light=<模型乙>@');
   await p.submit(CODEX);
   await waitFor(() => expect(p.calls).toHaveLength(1));
   expect((p.calls[0]!.body as { tiers: unknown }).tiers).toEqual({
-    decide: { kind: 'content', text: 'model=<模型甲>\n' },
-    execute: { kind: 'content', text: 'model=<模型乙>\n' },
+    standard: { kind: 'content', text: 'model=<模型甲>\n' },
+    light: { kind: 'content', text: 'model=<模型乙>\n' },
   });
 });
 
 test('with nothing read yet a model is typed by hand, and the row is not marked', async () => {
-  const plain = own('b1', 'codex', { tiers: { decide: { kind: 'content', text: 'model=<别名>\n' } } });
+  const plain = own('b1', 'codex', { tiers: { standard: { kind: 'content', text: 'model=<别名>\n' } } });
   const p = await machinesApp(undefined, () => accountsPage(), onB1(plain));
   await p.click(CODEX, '修改');
-  expect(p.modelOf(CODEX, 2).tagName).toBe('INPUT');
-  expect(p.modelOf(CODEX, 2)).toHaveValue('<别名>');
+  expect(p.modelOf(CODEX, 1).tagName).toBe('INPUT');
+  expect(p.modelOf(CODEX, 1)).toHaveValue('<别名>');
 });
 
 // The models of a machine's own login are what its machine reported of the executor
@@ -520,19 +520,19 @@ test("a machine's own login not yet set up picks its models from what the machin
   expect(block).not.toHaveTextContent(modelText.hidden(1));
   await p.click(CODEX, '填档位');
   // A row that names no model yet: the reported models are choices to pick, not a bare box.
-  const pick = p.modelOf(CODEX, 2) as HTMLSelectElement;
+  const pick = p.modelOf(CODEX, 1) as HTMLSelectElement;
   expect(pick.tagName).toBe('SELECT');
   expect(optionTexts(pick)).toEqual([modelText.pick, '<模型甲>', '<模型乙>', modelText.typeByHand]);
-  expect(within(p.row(CODEX, 2)).queryByLabelText(modelText.handWritten), '读到了列表，先给的是下拉，不是手填的框').toBeNull();
+  expect(within(p.row(CODEX, 1)).queryByLabelText(modelText.handWritten), '读到了列表，先给的是下拉，不是手填的框').toBeNull();
   await p.user.selectOptions(pick, '<模型甲>');
-  expect(p.modelOf(CODEX, 2).tagName).toBe('SELECT');
-  expect(optionTexts(p.modelOf(CODEX, 2))).toEqual([modelText.none, '<模型甲>', '<模型乙>', modelText.typeByHand]);
-  expect([...p.effortOf(CODEX, 2).options].map((option) => option.value), '强度跟着选中的模型').toEqual(['', 'low', 'high']);
+  expect(p.modelOf(CODEX, 1).tagName).toBe('SELECT');
+  expect(optionTexts(p.modelOf(CODEX, 1))).toEqual([modelText.none, '<模型甲>', '<模型乙>', modelText.typeByHand]);
+  expect([...p.effortOf(CODEX, 1).options].map((option) => option.value), '强度跟着选中的模型').toEqual(['', 'low', 'high']);
   expect(p.form(CODEX), '读到了列表就没有“没读到”那一行').not.toHaveTextContent('可选模型没读到');
   await p.submit(CODEX);
   await waitFor(() => expect(p.calls).toHaveLength(1));
   expect(p.calls).toEqual([{ path: '/api/machines/uid-b1/logins/codex', method: 'PUT', body: {
-    tiers: { decide: { kind: 'content', text: 'model=<模型甲>\n' } }, permission_mode: null, timeout_ms: null, max_runs: null,
+    tiers: { standard: { kind: 'content', text: 'model=<模型甲>\n' } }, permission_mode: null, timeout_ms: null, max_runs: null,
   } }]);
 });
 
@@ -540,8 +540,8 @@ test('with a list read, typing a model by hand is a choice of the list itself, a
   const fresh = own('b1', 'codex', { configured: false, tiers: {}, models: { ...MODELS, reason: null } });
   const p = await machinesApp(ownSaved(TIERED), () => accountsPage(), onB1(fresh));
   await p.click(CODEX, '填档位');
-  const row = p.row(CODEX, 2);
-  await p.user.selectOptions(p.modelOf(CODEX, 2), modelText.typeByHand);
+  const row = p.row(CODEX, 1);
+  await p.user.selectOptions(p.modelOf(CODEX, 1), modelText.typeByHand);
   // The box to type in, holding the focus the list had, and the list still beside it.
   const box = within(row).getByLabelText<HTMLInputElement>(modelText.handWritten);
   expect(box.tagName).toBe('INPUT');
@@ -554,12 +554,12 @@ test('with a list read, typing a model by hand is a choice of the list itself, a
   expect(within(row).getByLabelText(modelText.handWritten)).toHaveValue('<别名>');
   expect(row).toHaveTextContent(modelText.missing);
   fireEvent.change(within(row).getByLabelText(modelText.pick), { target: { value: '<模型乙>' } });
-  expect(p.modelOf(CODEX, 2).tagName).toBe('SELECT');
-  expect(p.modelOf(CODEX, 2)).toHaveValue('<模型乙>');
+  expect(p.modelOf(CODEX, 1).tagName).toBe('SELECT');
+  expect(p.modelOf(CODEX, 1)).toHaveValue('<模型乙>');
   // And a tier that names a model can be left blank again from the same list.
-  fireEvent.change(p.modelOf(CODEX, 2), { target: { value: '' } });
-  expect(p.modelOf(CODEX, 2).tagName).toBe('SELECT');
-  expect(p.modelOf(CODEX, 2)).toHaveValue('');
+  fireEvent.change(p.modelOf(CODEX, 1), { target: { value: '' } });
+  expect(p.modelOf(CODEX, 1).tagName).toBe('SELECT');
+  expect(p.modelOf(CODEX, 1)).toHaveValue('');
   expect(p.calls).toEqual([]);
 });
 
@@ -576,10 +576,10 @@ test("when there is no list for a machine's own login, its block and its form sa
   await p.click(CODEX, '填档位');
   expect(within(p.form(CODEX)!).getByText(modelText.listMissing(failed))).toBeInTheDocument();
   expect(modelText.listMissing(failed)).toContain('手填');
-  expect(p.modelOf(CODEX, 2).tagName).toBe('INPUT');
-  expect(within(p.row(CODEX, 2)).queryByRole('combobox', { name: modelText.label })).toBeNull();
-  p.type(CODEX, '档位', 'decide=<手填的>');
-  expect(p.tiersOf(CODEX)[2]).toBe('decide=<手填的>@');
+  expect(p.modelOf(CODEX, 1).tagName).toBe('INPUT');
+  expect(within(p.row(CODEX, 1)).queryByRole('combobox', { name: modelText.label })).toBeNull();
+  p.type(CODEX, '档位', 'standard=<手填的>');
+  expect(p.tiersOf(CODEX)[1]).toBe('standard=<手填的>@');
 });
 
 test("a machine's own login reads as usable only where dispatch would use it: never while signed out, refused, unreported or holding a retired tier", async () => {

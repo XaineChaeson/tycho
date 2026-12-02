@@ -167,16 +167,15 @@ function supportedTiersOf(
   tiersList: readonly (Record<string, { kind: string; text: string } | undefined> | undefined)[],
 ): Record<TierId, boolean> {
   const hasAny = tiersList.some((raw) => raw && Object.keys(raw).length > 0);
-  if (!hasAny) return { operate: true, execute: true, decide: true };
+  if (!hasAny) return { light: true, standard: true };
   const supports = (tierId: TierId): boolean =>
     tiersList.some((raw) => {
       if (!raw) return false;
       return tierValueFrom(raw, tierId) !== undefined || Boolean(raw[tierId]);
     });
   return {
-    operate: supports('operate'),
-    execute: supports('execute'),
-    decide: supports('decide'),
+    light: supports('light'),
+    standard: supports('standard'),
   };
 }
 

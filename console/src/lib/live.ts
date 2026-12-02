@@ -1,3 +1,4 @@
+import type { TaskCreationIntent } from '@shared/review.ts';
 // What the console keeps in step with the service while it is open: the conversation,
 // from a snapshot plus what the stream pushes, and the word that everything else has to
 // be read again (`changed`, sent after every change the ledger commits: whatever is on
@@ -740,7 +741,7 @@ export function createLive({
 
     // Sends the draft. False when the service did not take it: the text is the draft
     // again, with the reason.
-    async send(): Promise<boolean> {
+    async send(intent?: TaskCreationIntent): Promise<boolean> {
       const rawDraft = state.draft;
       const quotes = state.quotes;
       const text = composeWithQuotes(rawDraft, quotes, translate);
@@ -766,6 +767,7 @@ export function createLive({
         const body = {
           text,
           project_id: project,
+          ...(intent ? { task_intent: intent } : {}),
           ...(lead ? { lead_id: lead } : {}),
           ...(attachmentIds.length > 0 ? { attachment_ids: attachmentIds } : {}),
         };

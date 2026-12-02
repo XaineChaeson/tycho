@@ -1,6 +1,6 @@
 import { reportAuditView } from './run-report.ts';
 import type { Ctx, Db } from './db.ts';
-import { nowIso, TASK_SELECT, writeChange } from './db.ts';
+import { nowIso, TASK_SELECT, TASK_TIER_COLUMNS, writeChange } from './db.ts';
 import { InputError } from './errors.ts';
 import type { TierSource } from '../shared/roles.ts';
 import type { TierId } from '../shared/tiers.ts';
@@ -136,6 +136,7 @@ export interface ProjectRow {
   // Null account inherits the service default. Null tier uses the selected executor's default.
   router_account: string | null;
   router_tier: string | null;
+  router_tier_v2?: string | null;
   // Optional single-group category for organizing projects in the sidebar and projects directory.
   category: string | null;
   // 1 when pinned to the top of the project list.
@@ -231,7 +232,9 @@ export interface TaskSummary {
   source_json: string | null;
   role_id: string | null;
   tier: TierId | null;
-  tier_override: TierId | null;
+  tier_raw: TaskRow['tier_raw'];
+  tier_override: TaskRow['tier_override'];
+  legacy_tier_hint: TaskRow['legacy_tier_hint'];
   tier_source: TierSource | null;
   login_id: string | null;
   thread_pinned: number;
@@ -1004,23 +1007,17 @@ export function createMessages(
     // Newest change first; `ids` picks Tasks whatever their depth.
     listTaskSummaries({ top, ids }: { top?: boolean; ids?: string[] } = {}): TaskSummary[] {
       const where = ids
-        ? `t.id IN (${ids.map(() => '?').join(', ')})`
+        ? `task.id IN (${ids.map(() => '?').join(', ')})`
         : top
-          ? 't.parent_id IS NULL'
+          ? 'task.parent_id IS NULL'
           : '1 = 1';
       return db.all<TaskSummary>(
-        `SELECT t.id, t.created_at, t.closed_at, t.project_id, t.lead_id, t.title, t.state, t.reason, t.wake_at, t.source_json,
-                t.role_id, t.tier_override, t.login_id, t.thread_pinned, t.thread_archived_at,
-                COALESCE(t.tier_override, json_extract(t.review_of_json, '$.tier'), r.default_tier) AS tier,
-                CASE WHEN t.tier_override IS NOT NULL AND t.tier_escalated = 1 THEN 'escalated'
-                     WHEN t.tier_override IS NOT NULL THEN 'override'
-                     WHEN json_extract(t.review_of_json, '$.tier') IS NOT NULL THEN 'reviewed'
-                     WHEN r.id IS NOT NULL THEN 'default' END AS tier_source,
-                COALESCE(MAX(c.at), t.created_at) AS updated_at
-         FROM task t
-         LEFT JOIN role r ON r.id = t.role_id
-         LEFT JOIN change c ON c.task_id = t.id
-         WHERE ${where} GROUP BY t.id ORDER BY updated_at DESC, t.rowid DESC`,
+        `SELECT task.id, task.created_at, task.closed_at, task.project_id, task.lead_id, task.title, task.state, task.reason, task.wake_at, task.source_json,
+                task.role_id, task.tier_override, task.legacy_tier_hint, task.login_id, task.thread_pinned, task.thread_archived_at,
+                ${TASK_TIER_COLUMNS}, COALESCE(MAX(c.at), task.created_at) AS updated_at
+         FROM task LEFT JOIN role ON role.id = task.role_id
+         LEFT JOIN change c ON c.task_id = task.id
+         WHERE ${where} GROUP BY task.id ORDER BY updated_at DESC, task.rowid DESC`,
         ...(ids ?? []),
       );
     },

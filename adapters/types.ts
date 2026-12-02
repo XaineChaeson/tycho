@@ -13,7 +13,7 @@ import type {
   Usage,
 } from '../shared/adapter-types.ts';
 import type { TierForm, TierValues } from '../shared/tier-form.ts';
-import type { TierId } from '../shared/tiers.ts';
+import type { TierInput } from '../shared/tiers.ts';
 import type { ProviderForm } from '../shared/provider-form.ts';
 import type { ReadOnlyLayer } from '../shared/roles.ts';
 import type { AccountLoginWay, ExecutorIdentity } from '../shared/logins.ts';
@@ -364,6 +364,17 @@ export interface Adapter {
   // Whether a later Run of the same Task, on the same account and machine, may adopt the
   // session this one leaves. Absent means it may not: the next round starts a new session.
   resumable?: boolean;
+  /** The native CLI reapplies changed model and effort when opening an existing session. */
+  resumeWithTierChange?: boolean;
+  /** Opt in only with evidence that this CLI recomputes the new process's authority. */
+  resumeAcrossPermissions?: (input: {
+    version: string;
+    os: string;
+    source: 'repo' | 'folder' | 'empty';
+    cwd: string;
+    from: 'read' | 'write';
+    to: 'read' | 'write';
+  }) => boolean;
   // What this executor's own command takes for the permission mode, as the values an
   // account may name. Absent when it takes none, and then an account must not name one.
   permissionModes?: readonly string[];
@@ -410,7 +421,7 @@ export interface Adapter {
   // by `tierForm.render`. A tier whose declared values are all empty is the empty text, which
   // runs on the machine's own configuration — the only shape dsh can be given without replacing
   // its provider and model. Absent: a reported login is never adopted, and the owner sets it up.
-  ownLoginTiers?: Partial<Record<TierId, Partial<TierValues>>>;
+  ownLoginTiers?: Partial<Record<TierInput, Partial<TierValues>>>;
   // Whether this executor could be handed a tier's value at all: the whole of what can be
   // told without asking the CLI, which drops or replaces a tier it cannot read without a
   // word. A `ref` is a place on the machine, except where the executor's own command reads
@@ -434,5 +445,5 @@ export interface Adapter {
 // which permission modes an account may name and which tier values its command can be
 // given, the model catalog how an account's models are asked for, and the console how a
 // tier of it is written. The adapters themselves are the authority.
-export type ExecutorDeclarations = Pick<Adapter, 'accountLogin' | 'resumable' | 'permissionModes' | 'checkTier' | 'tierForm' | 'listModels' | 'readOnly' | 'minVersion' | 'globalEntry' | 'memory' | 'config' | 'mcpOff' | 'machineQuota' | 'credential' | 'credentialCheck' | 'provider' | 'signIn' | 'credentialLifetimeDays'>;
+export type ExecutorDeclarations = Pick<Adapter, 'accountLogin' | 'resumable' | 'resumeWithTierChange' | 'resumeAcrossPermissions' | 'permissionModes' | 'checkTier' | 'tierForm' | 'listModels' | 'readOnly' | 'minVersion' | 'globalEntry' | 'memory' | 'config' | 'mcpOff' | 'machineQuota' | 'credential' | 'credentialCheck' | 'provider' | 'signIn' | 'credentialLifetimeDays'>;
 export type Executors = Readonly<Record<string, ExecutorDeclarations>>;

@@ -1,3 +1,4 @@
+import { isLegacyTierId, isTierId, isTierInput } from '../shared/tiers.ts';
 // Node Pools ledger operations (docs/design/node-pools.md):
 // CRUD for vendor-neutral compute pools, rotatable scoped enrollment tokens,
 // synthesized pool-local logins (zero per-pod machine_login sprawl), and
@@ -29,6 +30,7 @@ interface NodePoolRow {
   max_nodes: number | null;
   trust_local_executors_json: string | null;
   tier_defaults_json: string | null;
+  tier_defaults_v2_json: string | null;
   token_hash: string | null;
   token_prefix: string | null;
   token_expires_at: string | null;
@@ -92,6 +94,36 @@ function parseTierDefaults(raw: string | null): Record<string, Record<string, Ti
   return {};
 }
 
+function mergePoolDefaults(input: CreateNodePoolInput["tier_defaults"], row?: NodePoolRow, contract: 1 | 2 = 1): { legacy: string | null; canonical: string | null } {
+  const legacy = parseTierDefaults(row?.tier_defaults_json ?? null);
+  const canonical = parseTierDefaults(row?.tier_defaults_v2_json ?? null);
+  if (input !== undefined && input !== null && (!input || typeof input !== "object" || Array.isArray(input))) {
+    throw new InputError("池默认档位须为对象或 null");
+  }
+  // Null clears the branches of the caller's contract; the other dictionary is preserved.
+  if (input === null) {
+    const defaults = contract === 2 ? canonical : legacy;
+    const isBranch = contract === 2 ? isTierId : isLegacyTierId;
+    for (const [executor, tiers] of Object.entries(defaults)) {
+      for (const tier of Object.keys(tiers)) if (isBranch(tier)) delete tiers[tier];
+      if (Object.keys(tiers).length === 0) delete defaults[executor];
+    }
+  }
+  for (const [executor, tiers] of Object.entries(input ?? {})) {
+    if (!/^[a-z][a-z0-9_-]*$/.test(executor) || executor === "constructor" || !tiers || typeof tiers !== "object" || Array.isArray(tiers)) {
+      throw new InputError("池默认档位的执行器或字典无效");
+    }
+    for (const [tier, value] of Object.entries(tiers)) {
+      if (!isTierInput(tier) || value?.kind !== "content" || typeof value.text !== "string") throw new InputError("池默认档位须为有效的内容档位");
+      const target = isTierId(tier) ? canonical : legacy;
+      const branch = Object.hasOwn(target, executor) ? target[executor]! : {};
+      target[executor] = { ...branch, [tier]: value };
+    }
+  }
+  const json = (value: typeof legacy) => Object.keys(value).length ? JSON.stringify(value) : null;
+  return { legacy: json(legacy), canonical: json(canonical) };
+}
+
 function poolOf(row: NodePoolRow): NodePoolRecord {
   return {
     id: row.id,
@@ -101,6 +133,7 @@ function poolOf(row: NodePoolRow): NodePoolRecord {
     maxNodes: row.max_nodes,
     trustLocalExecutors: parseStringArray(row.trust_local_executors_json),
     tierDefaults: parseTierDefaults(row.tier_defaults_json),
+    tierDefaultsV2: parseTierDefaults(row.tier_defaults_v2_json),
     tokenPrefix: row.token_prefix,
     tokenExpiresAt: row.token_expires_at,
     hasToken: row.token_hash !== null,
@@ -224,13 +257,13 @@ export function createNodePools(
       const projectIds = checkProjectIds(db, input.project_ids);
       const maxNodes = checkMaxNodes(input.max_nodes);
       const trustLocal = checkExecutors(input.trust_local_executors, options.knownExecutors?.());
-      const tierDefaults = input.tier_defaults && typeof input.tier_defaults === 'object' ? input.tier_defaults : {};
+      const tiers = mergePoolDefaults(input.tier_defaults);
       const at = nowIso();
       const minted = mintPoolToken();
       const expiresAt = checkTokenExpires(input.token_ttl_ms, at);
       db.run(
-        `INSERT INTO node_pool (id, created_at, updated_at, name, description, project_ids_json, max_nodes, trust_local_executors_json, tier_defaults_json, token_hash, token_prefix, token_expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO node_pool (id, created_at, updated_at, name, description, project_ids_json, max_nodes, trust_local_executors_json, tier_defaults_json, tier_defaults_v2_json, token_hash, token_prefix, token_expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id,
         at,
         at,
@@ -239,7 +272,8 @@ export function createNodePools(
         projectIds === null ? null : JSON.stringify(projectIds),
         maxNodes,
         trustLocal.length > 0 ? JSON.stringify(trustLocal) : null,
-        Object.keys(tierDefaults).length > 0 ? JSON.stringify(tierDefaults) : null,
+        tiers.legacy,
+        tiers.canonical,
         minted.hash,
         minted.prefix,
         expiresAt,
@@ -255,7 +289,7 @@ export function createNodePools(
     });
   }
 
-  function updatePool(id: string, patch: UpdateNodePoolInput, ctx: Ctx): NodePoolRecord {
+  function updatePool(id: string, patch: UpdateNodePoolInput, ctx: Ctx, contract: 1 | 2 = 1): NodePoolRecord {
     return write(() => {
       const existing = loadRow(id);
       if (!existing) throw new InputError(`算力池不存在：${id}`);
@@ -274,13 +308,11 @@ export function createNodePools(
             return list.length > 0 ? JSON.stringify(list) : null;
           })()
         : existing.trust_local_executors_json;
-      const tierDefaultsJson = patch.tier_defaults !== undefined
-        ? (patch.tier_defaults && Object.keys(patch.tier_defaults).length > 0 ? JSON.stringify(patch.tier_defaults) : null)
-        : existing.tier_defaults_json;
+      const tiers = mergePoolDefaults(patch.tier_defaults, existing, contract);
       const at = nowIso();
       db.run(
         `UPDATE node_pool
-         SET updated_at = ?, name = ?, description = ?, project_ids_json = ?, max_nodes = ?, trust_local_executors_json = ?, tier_defaults_json = ?
+         SET updated_at = ?, name = ?, description = ?, project_ids_json = ?, max_nodes = ?, trust_local_executors_json = ?, tier_defaults_json = ?, tier_defaults_v2_json = ?
          WHERE id = ?`,
         at,
         name,
@@ -288,7 +320,8 @@ export function createNodePools(
         projectIdsJson,
         maxNodes,
         trustLocalJson,
-        tierDefaultsJson,
+        tiers.legacy,
+        tiers.canonical,
         id,
       );
       writeChange(db, 'node_pool.update', ctx, {}, { pool_id: id, name, max_nodes: maxNodes });
@@ -365,14 +398,17 @@ export function createNodePools(
     const out: Login[] = [];
     for (const pool of listPools()) {
       for (const executor of pool.trustLocalExecutors) {
-        const tiers = pool.tierDefaults[executor] ?? ownLoginTiers(executor);
-        if (!tiers || Object.keys(tiers).length === 0) continue;
+        const defaults = ownLoginTiers(executor) ?? {};
+        const tiers = Object.hasOwn(pool.tierDefaults, executor) ? pool.tierDefaults[executor]! : defaults;
+        const tiersV2 = Object.hasOwn(pool.tierDefaultsV2, executor) ? pool.tierDefaultsV2[executor] : undefined;
+        if (Object.keys(tiers).length === 0 && !tiersV2) continue;
         out.push({
           id: poolLoginId(pool.id, executor),
           name: `${pool.name} (${executor})`,
           executor,
           poolId: pool.id,
           tiers,
+          ...(tiersV2 === undefined ? {} : { tiersV2 }),
         });
       }
     }

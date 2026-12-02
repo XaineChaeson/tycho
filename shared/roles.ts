@@ -7,7 +7,7 @@
 // whether it needs an independent review gates acceptance (§9 step 3); a read-only role only
 // goes to a machine whose own probe says the executor's read-only way starts there (step 4).
 import { localeMap, onLocaleChange, t } from './i18n.ts';
-import type { TierId } from './tiers.ts';
+import { isLegacyTierId, legacyTierProjection, type LegacyTierId, type TierInput } from './tiers.ts';
 import { loginName } from './logins.ts';
 
 const PERMISSION_IDS = ['read', 'write'] as const;
@@ -40,7 +40,7 @@ export interface RoleConfig {
   name: string;
   // What it is for, and when not to use it.
   description: string;
-  default_tier: TierId;
+  default_tier: TierInput;
   permission: PermissionId;
   deliverable: DeliverableId;
   needs_review: boolean;
@@ -57,6 +57,11 @@ export const VERIFY_ROLE_ID = 'verify';
 // The role for an Orchestrator running on a specific machine to coordinate local/cluster
 // sub-workflows using machine-local skills and environment.
 export const ORCHESTRATE_ROLE_ID = 'orchestrate';
+export function legacyTierForRole(roleId: string, tier: TierInput | undefined): LegacyTierId | undefined {
+  if (isLegacyTierId(tier) || tier === undefined) return tier;
+  if (tier === 'standard' && (roleId === REVIEW_ROLE_ID || roleId === ANALYSE_ROLE_ID)) return 'decide';
+  return legacyTierProjection(tier);
+}
 export const REVIEW_SHAPE = { permission: 'read', deliverable: 'verdict' } as const;
 export let REVIEW_SHAPE_TEXT: string = t('sh.roles.reviewShape');
 export let REVIEW_KEEP_TEXT: string = t('sh.roles.reviewKeep');
@@ -69,7 +74,7 @@ export const PRESET_ROLES: readonly RoleConfig[] = [
   {
     id: 'implement',
     get name(): string { return t('sh.roles.preset.implement.name'); },
-    default_tier: 'execute',
+    default_tier: 'standard',
     permission: 'write',
     deliverable: 'commit',
     needs_review: true,
@@ -78,7 +83,7 @@ export const PRESET_ROLES: readonly RoleConfig[] = [
   {
     id: REVIEW_ROLE_ID,
     get name(): string { return t('sh.roles.preset.review.name'); },
-    default_tier: 'decide',
+    default_tier: 'standard',
     permission: 'read',
     deliverable: 'verdict',
     needs_review: false,
@@ -87,7 +92,7 @@ export const PRESET_ROLES: readonly RoleConfig[] = [
   {
     id: 'analyse',
     get name(): string { return t('sh.roles.preset.analyse.name'); },
-    default_tier: 'decide',
+    default_tier: 'standard',
     permission: 'read',
     deliverable: 'report',
     needs_review: false,
@@ -96,7 +101,7 @@ export const PRESET_ROLES: readonly RoleConfig[] = [
   {
     id: VERIFY_ROLE_ID,
     get name(): string { return t('sh.roles.preset.verify.name'); },
-    default_tier: 'operate',
+    default_tier: 'light',
     permission: 'write',
     deliverable: 'report',
     needs_review: false,

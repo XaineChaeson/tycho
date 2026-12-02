@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { shortCode } from '../service/front-desk.ts';
+import { shortCode, type FrontChannel } from '../service/front-desk.ts';
 import type { OutboxRow } from '../service/outbox.ts';
 import { fixture, USER } from './helpers.ts';
 import type { Fixture } from './helpers.ts';
@@ -20,13 +20,15 @@ import type { Fixture } from './helpers.ts';
 const OWNER = 'zhang';
 const BOT = 'bot';
 
-function setup(t: TestContext) {
+function setup(t: TestContext, channel: FrontChannel = 'wecom') {
   const f = fixture(t);
-  f.ledger.setWhitelist({ wecom: [OWNER], console: ['console'] }, USER);
+  f.ledger.setWhitelist({ [channel]: [OWNER], console: ['console'] }, USER);
+  if (channel === 'weixin') f.ledger.setChannels(['console', 'weixin']);
   const other = f.ledger.createProject({ name: '乙项目', loginMode: 'all' }, USER);
   let n = 0;
   const say = (text: string, fields: { thread?: string; actor?: string; bot?: string; material?: boolean; externalId?: string } = {}) =>
     f.ledger.frontReceive({
+      channel,
       bot: fields.bot ?? BOT,
       externalId: fields.externalId ?? `w${(n += 1)}`,
       actor: fields.actor ?? OWNER,
@@ -42,6 +44,40 @@ function setup(t: TestContext) {
 }
 
 const message = (f: Fixture, id: string) => f.ledger.getMessage(id);
+
+for (const channel of ['wecom', 'weixin'] as const) {
+  test(`${channel} accepts a product after its fast diff review passes`, (t) => {
+    const { f, say, said } = setup(t, channel);
+    const owner = { actor: 'console' };
+    const task = f.ledger.createTask({ projectId: f.projectId, title: '快审改动', goal: '修复问题', reviewPolicy: 'fast_diff' }, owner);
+    f.ledger.queueTask(task.id, owner);
+    const author = f.ledger.createRun(task.id, f.login, owner);
+    f.ledger.markRunRunning(author.id);
+    f.ledger.settleRun(author.id, 0, { status: 'done', summary: '完成', artifacts: [{ kind: 'commit', ref: 'c0ffee' }] });
+
+    const reviewer = { id: 'fast-reviewer', name: '快审', executor: 'codex', tiers: { execute: { kind: 'content' as const, text: 'model="m"\n' } } };
+    f.ledger.putAccount(reviewer, owner, 'ref-fast-reviewer');
+    const registration = f.ledger.registerArtifacts(author.id, []);
+    const review = f.ledger.createTask({
+      projectId: f.projectId, title: '审阅改动', goal: '核对验收项', roleId: 'review',
+      reviewOf: { taskId: task.id, runId: author.id, revision: task.revision, registration },
+    }, { actor: 'router' });
+    assert.equal(JSON.parse(review.review_of_json!).review_policy, 'fast_diff');
+    f.ledger.queueTask(review.id, USER);
+    const run = f.ledger.createRun(review.id, { ...f.login, login: reviewer, snapshot: {
+      ...f.login.snapshot, tier: review.tier!, executor: reviewer.executor, tier_value: reviewer.tiers.execute,
+    } }, USER);
+    f.ledger.markRunRunning(run.id);
+    f.ledger.settleRun(run.id, 0, { status: 'done', summary: '通过', verdict: { result: 'pass', summary: '满足验收要求' } },
+      { codeCheck: { result: 'no-code' } });
+    assert.equal(f.ledger.reviewGate(task.id), null);
+
+    const accepted = say(`验 ${shortCode(task.id)} 证据齐全`);
+    assert.equal(accepted.state, 'processed');
+    assert.equal(f.task(task.id).state, 'done');
+    assert.match(said().at(-1)!, /已验收通过：快审改动/);
+  });
+}
 
 test('进入 a project remembers it for this bot, chat and sender only, and says so once', (t) => {
   const { f, other, say, said, current } = setup(t);

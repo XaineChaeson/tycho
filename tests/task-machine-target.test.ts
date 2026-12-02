@@ -1,3 +1,4 @@
+import { stripWorkflowSchema } from './synthetic-migration.ts';
 // Guards direct task machine targeting (`task.machine_id`), explicit default task directory
 // (`source: null`), automatic fallback when a project's default folder source lives on another
 // machine, elimination of folder/login/machine conflict deadlocks, `list_machines` empty
@@ -78,6 +79,7 @@ test('v47 -> v48 migration adds task.machine_id and verifies snapshot', (t) => {
   db.close();
 
   const raw = new DatabaseSync(path);
+  stripWorkflowSchema(raw);
   raw.exec(`
     ALTER TABLE task DROP COLUMN machine_id;
     UPDATE setting SET value_json = '47' WHERE key = 'schema_version';

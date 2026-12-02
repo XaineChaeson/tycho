@@ -10,7 +10,7 @@ import { DEFAULT_LOCALE, normalizeLocale } from '@shared/i18n.ts';
 import { changedByText, projectRouterErrors, routerLine, tierText } from '@shared/labels.ts';
 import { loginName } from '@shared/logins.ts';
 import { formatTime } from '@shared/time.ts';
-import { TIER_IDS, isTierId, tierLabel, tierValueFrom, type TierId } from '@shared/tiers.ts';
+import { TIER_IDS, canonicalTier, isTierInput, tierLabel, tierValueFrom, type TierId } from '@shared/tiers.ts';
 import { Copyable, Fact, Facts, HashLink, Note, Problem } from '@/components/bits';
 import { Badge } from '@/components/ui/badge';
 import { ConfigProposalsCard } from '@/components/config-proposals-card';
@@ -38,9 +38,8 @@ import { cn } from '@/lib/utils';
 
 const LEGACY_DISPATCH_KEYS = new Set([
   'dispatch.frontLead',
-  'dispatch.order.operate',
-  'dispatch.order.execute',
-  'dispatch.order.decide',
+  'dispatch.order.light',
+  'dispatch.order.standard',
 ]);
 // `value` is the canonical `quota.warnPercent` setting (used %, 1..100);
 // UI displays the remaining-quota threshold (`100 - value`) in ascending left-to-right order.
@@ -193,7 +192,7 @@ function routerChoices(
     // own name, and a name the system no longer uses is marked as such.
     ...(held === '' || offered.includes(held as TierId)
       ? []
-      : [[held, isTierId(held) ? held : t('set.router.tierStale', { tier: held, stale: tierText.stale })] as [string, string]]),
+      : [[held, isTierInput(held) ? (bound && offered.length > 0 ? tierLabel(held) : held) : t('set.router.tierStale', { tier: held, stale: tierText.stale })] as [string, string]]),
   ];
 }
 
@@ -317,7 +316,7 @@ function SettingRow({ item, current, draft, saving, saved, busy, save, edit, acc
         <>
           {/* The operate tier is offered, not refused: the owner may want it anyway
               (roles-and-tiers.md §10.3). */}
-          {item.key === ROUTER_TIER && field === 'operate' ? <Note className="mt-1 text-xs text-waiting-foreground">{t('set.router.operateTierWarn')}</Note> : null}
+          {item.key === ROUTER_TIER && canonicalTier(field) === 'light' ? <Note className="mt-1 text-xs text-waiting-foreground">{t('set.router.operateTierWarn')}</Note> : null}
           {item.stored && !item.overridden
             ? <Note className="mt-1 text-xs text-waiting-foreground">{t('set.row.staleStoredWarn')}</Note>
             : null}

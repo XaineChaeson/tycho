@@ -62,7 +62,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { Db, migrate, SCHEMA_VERSION, TASK_SELECT, verifySnapshot } from '../service/db.ts';
+import { Db, migrate, SCHEMA_VERSION, verifySnapshot } from '../service/db.ts';
 import type { RunRow, TaskRow } from '../service/ledger.ts';
 import { createDispatcher } from '../service/dispatcher.ts';
 import { loginMissing, openLedger } from '../service/ledger.ts';
@@ -74,7 +74,7 @@ import { fakeRemote } from './fake-remote.ts';
 import { loginConfig, sameConfig } from '../runner/snapshot.ts';
 import type { Snapshot } from '../runner/snapshot.ts';
 import { TIER_RENAMES } from '../service/db.ts';
-import { LEGACY_ORCHESTRATE_ROLE, NO_ROLE_REASON, PRESET_ROLES } from '../shared/roles.ts';
+import { legacyTierForRole, LEGACY_ORCHESTRATE_ROLE, NO_ROLE_REASON, PRESET_ROLES } from '../shared/roles.ts';
 import { roleConfig } from '../service/ledger.ts';
 import { stage } from './stage.ts';
 import { DISPATCH_TUNED, joinedBefore24, RUNNER_TUNED, RUN_LIMIT_MS, signedInEverywhere, uidsOf } from './helpers.ts';
@@ -90,6 +90,10 @@ const V11 = readFileSync(new URL('./fixtures/ledger/schema-v11.sql', import.meta
 const V14 = readFileSync(new URL('./fixtures/ledger/schema-v14.sql', import.meta.url), 'utf8');
 const V15 = readFileSync(new URL('./fixtures/ledger/schema-v15.sql', import.meta.url), 'utf8');
 const V16 = readFileSync(new URL('./fixtures/ledger/schema-v16.sql', import.meta.url), 'utf8');
+const OLD_TASK_SELECT = `SELECT task.*, COALESCE(task.tier_override, json_extract(task.review_of_json, '$.tier'), role.default_tier) AS tier,
+  role.permission AS permission, CASE WHEN task.tier_override IS NOT NULL THEN 'override'
+    WHEN json_extract(task.review_of_json, '$.tier') IS NOT NULL THEN 'reviewed'
+    WHEN role.id IS NOT NULL THEN 'default' END AS tier_source FROM task LEFT JOIN role ON role.id = task.role_id`;
 const AT = '2026-11-01T00:00:00.000Z';
 // Where the copy of a version 4 ledger goes, and what it is called while being written.
 const COPY = 'ledger.before-v5.db';
@@ -147,8 +151,8 @@ function atV17(path: string, options: { log?: (line: string) => void } = {}) {
       };
     },
     getRun: (id: string) => one<RunRow & { account_id: string }>('SELECT * FROM run WHERE id = ?', id)!,
-    getTask: (id: string) => one<TaskRow & { account_id: string | null }>(`${TASK_SELECT} WHERE task.id = ?`, id)!,
-    listTasks: () => conn.prepare(`${TASK_SELECT} ORDER BY task.rowid`).all() as unknown as (TaskRow & { account_id: string | null })[],
+    getTask: (id: string) => one<TaskRow & { account_id: string | null }>(`${OLD_TASK_SELECT} WHERE task.id = ?`, id)!,
+    listTasks: () => conn.prepare(`${OLD_TASK_SELECT} ORDER BY task.rowid`).all() as unknown as (TaskRow & { account_id: string | null })[],
     getProject: (id: string) => one<{ name: string; repo: string | null; code_dir: string | null; accounts_json: string; machines_json: string; spawn_machines: number }>('SELECT * FROM project WHERE id = ?', id)!,
     close: () => { if (conn.isOpen) conn.close(); },
   };
@@ -167,7 +171,7 @@ const ownChanges = (rows: unknown[]): unknown[] => rows.filter((row) => {
 });
 
 function legacyRows(rows: unknown[], names = new Map<string, string>()): object[] {
-  return rows.map((value) => {
+  return rows.filter((value) => (value as { key?: string })?.key !== "perf_state_since").map((value) => {
     const row = { ...(value as Record<string, unknown>) };
     // Version 26 introduces opaque identities and separate historical labels.
     if (Object.hasOwn(row, 'name') && Object.hasOwn(row, 'executor')) { row.id = row.name; delete row.name; }
@@ -231,6 +235,8 @@ function legacyRows(rows: unknown[], names = new Map<string, string>()): object[
     if (row.lead_id === null) delete row.lead_id;
     if (row.host_machine_uid === null) delete row.host_machine_uid;
     if (row.lead_routes_json === null) delete row.lead_routes_json;
+    // v59 compatibility columns and coverage are checked against the real v58 fixture.
+    for (const field of ["review_policy", "legacy_tier_hint", "owner_accept_required", "tier_override_contract", "default_tier_contract", "router_tier_v2", "dispatch_order_v2_json", "tiers_v2_json"]) delete row[field];
     // v58 adds pool_id/target_labels_json/prefer_machine_id on task.
     if (row.pool_id === null) delete row.pool_id;
     if (row.target_labels_json === null) delete row.target_labels_json;
@@ -1749,7 +1755,7 @@ test('a v14 Task on a name v15 could not map waits for a role after v16, and pic
   assert.throws(() => ledger.resumeTask('k-own', { actor: 'test' }), new RegExp(NO_ROLE_REASON));
   ledger.updateTask('k-own', { roleId: 'implement' }, { actor: 'test' });
   ledger.resumeTask('k-own', { actor: 'test' });
-  assert.deepEqual([ledger.getTask('k-own').state, ledger.getTask('k-own').tier], ['queued', 'execute'], '选了职能就能放行，档位由职能推出');
+  assert.deepEqual([ledger.getTask('k-own').state, ledger.getTask('k-own').tier], ['queued', 'standard'], '选了职能就能放行，档位由职能推出');
   assert.equal(ledger.getTask('k-done').reason, null, '已经结束的任务不因为这一版多出一条理由');
   ledger.close();
 });
@@ -1917,7 +1923,7 @@ for (const point of ['none', 'before', 'after'] as const) {
       assert.equal(old.read<{ state: string }>(`SELECT state FROM task WHERE id = 'k-queued'`)[0]!.state, point === 'before' ? 'queued' : 'waiting_person');
     }
     const ledger = old.closing(openLedger(old.path, { log: () => {} }));
-    assert.deepEqual(ledger.listRoles().map(roleConfig), [...PRESET_ROLES, LEGACY_ORCHESTRATE_ROLE].map(roleConfig), '预置职能（含历史 v44 迁入的 orchestrate）');
+    assert.deepEqual(ledger.listRoles().map(roleConfig), [...PRESET_ROLES, LEGACY_ORCHESTRATE_ROLE].map(role => ({ ...roleConfig(role), default_tier: legacyTierForRole(role.id, role.default_tier) })), '预置职能（含历史 v44 迁入的 orchestrate）');
     assert.ok(!old.columns().includes('tier'), '任务不再存一份档位');
     // No role is guessed from the old tier, ended or not.
     assert.deepEqual(ledger.listTasks().filter(({ role_id }) => role_id !== null), []);
@@ -1957,7 +1963,7 @@ test('after v16 every way a Task with no role goes back to the queue stops it un
   assert.throws(() => ledger.resumeTask('k-held', ctx), new RegExp(NO_ROLE_REASON));
   ledger.updateTask('k-held', { roleId: 'verify' }, ctx);
   ledger.resumeTask('k-held', ctx);
-  assert.deepEqual([ledger.getTask('k-held').state, ledger.getTask('k-held').tier, ledger.getTask('k-held').tier_source], ['queued', 'operate', 'default']);
+  assert.deepEqual([ledger.getTask('k-held').state, ledger.getTask('k-held').tier, ledger.getTask('k-held').tier_source], ['queued', 'light', 'default']);
   // A Task that ended keeps no role and cannot be given one: it is the record of what it was.
   assert.throws(() => ledger.updateTask('k-done', { roleId: 'implement' }, ctx), /已关闭/);
   ledger.close();
@@ -2043,6 +2049,13 @@ test('after v16 a lost round of an unpinned Task without a role waits for one, t
   assert.equal(ledger.getTask('k-lost').state, 'running');
 });
 
+const V16_ROLES = [
+  { id: 'implement', name: '实现', description: '改代码、写测试并交付提交。', default_tier: 'execute', permission: 'write', deliverable: 'commit', needs_review: true },
+  { id: 'review', name: '审阅', description: '对已有产物进行独立审阅并给出结论（只读）。', default_tier: 'decide', permission: 'read', deliverable: 'verdict', needs_review: false },
+  { id: 'analyse', name: '分析', description: '调研、设计、诊断分析并交付报告（只读）。', default_tier: 'decide', permission: 'read', deliverable: 'report', needs_review: false },
+  { id: 'verify', name: '验证', description: '执行测试、复现或运维操作并交付报告。', default_tier: 'execute', permission: 'write', deliverable: 'report', needs_review: false },
+] as const;
+
 // A ledger as version 16 left it: roles, a Task waiting to be accepted on the implement role
 // with its round, and one in the queue. v17 adds review (docs/design/roles-and-tiers.md §4).
 function version16(t: TestContext) {
@@ -2059,7 +2072,7 @@ function version16(t: TestContext) {
   conn.exec(V16);
   conn.prepare(`INSERT INTO setting (id, created_at, key, value_json) VALUES ('s-version', ?, 'schema_version', '16')`).run(AT);
   const role = conn.prepare(`INSERT INTO role (id, created_at, updated_at, name, description, default_tier, permission, deliverable, needs_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  for (const each of PRESET_ROLES) role.run(each.id, AT, AT, each.name, each.description, each.default_tier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
+  for (const each of V16_ROLES) role.run(each.id, AT, AT, each.name, each.description, each.default_tier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
   conn.prepare(`INSERT INTO account (id, created_at, updated_at, executor, machines_json, config_dir, tiers_json) VALUES ('t1', ?, ?, 'claude', '[]', NULL, ?)`)
     .run(AT, AT, JSON.stringify({ execute: { kind: 'ref', value: '/tiers/execute.json' } }));
   conn.prepare(`INSERT INTO project (id, created_at, name, accounts_json, machines_json) VALUES ('p1', ?, '试跑', '["t1"]', '[]')`).run(AT);
@@ -2069,7 +2082,7 @@ function version16(t: TestContext) {
   task.run('k-queued', AT, '排队的', 'decide', '难', 'queued');
   conn.prepare(`INSERT INTO run (id, created_at, task_id, task_revision, account_id, host, state, marker, snapshot_json, exit_kind, started_at)
     VALUES ('r-ready', ?, 'k-ready', 1, 't1', 'h1', 'ended', 'tycho-run:r-ready', ?, 'completed', ?)`)
-    .run(AT, JSON.stringify({ brief: 'b', executor: 'claude', tier: 'execute', tier_value: { kind: 'ref', value: '/x' }, role: roleConfig(PRESET_ROLES[0]!), tier_source: 'default' }), AT);
+    .run(AT, JSON.stringify({ brief: 'b', executor: 'claude', tier: 'execute', tier_value: { kind: 'ref', value: '/x' }, role: roleConfig(V16_ROLES[0]), tier_source: 'default' }), AT);
   conn.close();
   const read = <T>(sql: string): T[] => {
     const peek = new DatabaseSync(path);
@@ -2103,7 +2116,7 @@ for (const point of ['none', 'before', 'after'] as const) {
     assert.deepEqual([ledger.getTask('k-queued').tier_source, ledger.getTask('k-queued').review_of_json], ['override', null]);
     // A v16 Task of a role that needs review now waits for one before it can be accepted,
     // and can be reviewed: its round is what the binding is made from.
-    assert.throws(() => ledger.acceptTask('k-ready', '看过了', { actor: 'router' }), /要独立审阅/);
+    assert.throws(() => ledger.acceptTask('k-ready', '看过了', { actor: 'console' }), /要独立审阅/);
     ledger.putAccount({ id: 't2', name: 't2', executor: 'codex', tiers: { decide: { kind: 'content', text: 'model=d\n' } } }, { actor: 'test' }, 'ref-t2');
     // Its round's files are not known until the host takes them over; then it can be bound.
     assert.equal(ledger.currentProduct('k-ready').files, null);
@@ -2132,7 +2145,7 @@ function version18(t: TestContext) {
   conn.exec(V18);
   conn.prepare(`INSERT INTO setting (id, created_at, key, value_json) VALUES ('s-version', ?, 'schema_version', '18')`).run(AT);
   const role = conn.prepare(`INSERT INTO role (id, created_at, updated_at, name, description, default_tier, permission, deliverable, needs_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  for (const each of PRESET_ROLES) role.run(each.id, AT, AT, each.name, each.description, each.default_tier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
+  for (const each of V16_ROLES) role.run(each.id, AT, AT, each.name, each.description, each.default_tier, each.permission, each.deliverable, each.needs_review ? 1 : 0);
   conn.prepare(`INSERT INTO account (id, created_at, updated_at, executor, config_dir, tiers_json, credential_ref) VALUES ('t1', ?, ?, 'claude', NULL, ?, 'c1')`)
     .run(AT, AT, JSON.stringify({ execute: { kind: 'ref', value: '/tiers/execute.json' } }));
   conn.prepare(`INSERT INTO project (id, created_at, name, logins_json, machines_json) VALUES ('p1', ?, '试跑', '["t1"]', '[]')`).run(AT);
@@ -2157,14 +2170,13 @@ for (const point of ['none', 'before', 'after'] as const) {
     const rows = () => {
       const accountRows = old.read<{id:string;name?:string}>('SELECT * FROM account');
       const names = new Map(accountRows.map(({id,name}) => [id, name ?? id]));
-      return ['task', 'run', 'approval', 'project', 'account', 'role'].map((table) => {
+      return ['task', 'run', 'approval', 'project', 'account'].map((table) => {
         const list = old.read(`SELECT * FROM ${table} ORDER BY rowid`) as Record<string, unknown>[];
-        // Historical migration 43->44 seeded legacy `orchestrate` on ledgers upgrading from < v44.
-        const filtered = table === 'role' ? list.filter((r) => r.id !== LEGACY_ORCHESTRATE_ROLE.id) : list;
-        return legacyRows(filtered, names);
+        return legacyRows(list, names);
       });
     };
     const before = rows();
+    const rolesBefore = old.read('SELECT * FROM role ORDER BY rowid');
     const knowledgeTables = ['knowledge', 'knowledge_client', 'knowledge_evidence', 'knowledge_proposal', 'knowledge_revision'];
     if (point !== 'none') {
       const hooks = point === 'before' ? { beforeMigrationCommit() { throw new Crash(); } } : { afterMigrationCommit() { throw new Crash(); } };
@@ -2172,10 +2184,15 @@ for (const point of ['none', 'before', 'after'] as const) {
       assert.equal(old.version(), point === 'before' ? '18' : '19');
       assert.deepEqual(old.tables(), point === 'before' ? [] : knowledgeTables, '五张表和版本号是同一次提交');
     }
+    if (old.version() === '18') {
+      assert.throws(() => new Db(old.path, false, { afterMigrationCommit() { throw new Crash(); } }), Crash);
+    }
+    assert.equal(old.version(), '19');
+    assert.deepEqual(old.read('SELECT * FROM role ORDER BY rowid'), rolesBefore, 'v19 不改动旧职能');
     const ledger = old.closing(openLedger(old.path, { log: () => {} }));
     assert.equal(old.version(), String(SCHEMA_VERSION));
     assert.deepEqual(old.tables(), knowledgeTables);
-    assert.deepEqual(rows(), before, '原有的行一行不动');
+    assert.deepEqual(rows(), before, '旧任务、轮次、审批、项目和账号保持原意');
     assertNoOutputDisposition(old.path);
     assert.deepEqual(old.read<{ knowledge_json: string | null }>('SELECT knowledge_json FROM task').map(({ knowledge_json }) => knowledge_json), [null]);
     // v36 adds a Task's preference for logins; an older Task has none.

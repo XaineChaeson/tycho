@@ -43,9 +43,8 @@ export const accountsPage = (...accounts: object[]) => ({
   // Each tier's dispatch order as the service sends it: the accounts in this stand-in, in
   // the order given. A test about the order passes its own.
   dispatch_order: {
-    operate: accounts.map((account) => (account as { id: string }).id),
-    execute: accounts.map((account) => (account as { id: string }).id),
-    decide: accounts.map((account) => (account as { id: string }).id),
+    light: accounts.map((account) => (account as { id: string }).id),
+    standard: accounts.map((account) => (account as { id: string }).id),
   },
   executors: ['claude', 'codex', 'dsh'],
   permission_modes: { claude: ['bypassPermissions', 'acceptEdits', 'default', 'plan'], dsh: ['read-only', 'workspace-write', 'danger-full-access'] },
@@ -100,7 +99,7 @@ export const MODELS = {
 };
 // b1's own codex login, whose tiers name models, with the list its executor reported.
 export const TIERED = own('b1', 'codex', {
-  tiers: { decide: { kind: 'content', text: 'model=<模型甲>\n' }, execute: { kind: 'content', text: 'model=<别名>\n' } },
+  tiers: { standard: { kind: 'content', text: 'model=<模型甲>\n' }, light: { kind: 'content', text: 'model=<别名>\n' } },
   models: MODELS,
 });
 export const CODEX = 'b1 上的 codex 账号';

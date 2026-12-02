@@ -15,8 +15,8 @@ import {
   type DispatchSlotsConfig,
   type TierDispatchSlots,
 } from '../shared/dispatch-slots.ts';
-import { isTierId, type TierId } from '../shared/tiers.ts';
-import { InputError } from './errors.ts';
+import { isTierId, isTierInput, type TierInput } from '../shared/tiers.ts';
+import { ConfigConflict, InputError } from './errors.ts';
 import type { Ctx, Ledger } from './ledger.ts';
 import { dispatchOrderKey, SETTINGS, type SettingKey, type Settings } from './settings.ts';
 import type { LoginStore } from '../runner/snapshot.ts';
@@ -47,9 +47,9 @@ export type ConfigProposalStatus = 'pending' | 'applied' | 'auto_applied' | 'rej
 
 export type ConfigProposalChange =
   | { kind: 'global_setting'; key: AgentTunableSettingKey; value: number | string | boolean }
-  | { kind: 'global_dispatch_slots'; tier: TierId; slots: TierDispatchSlots }
-  | { kind: 'project_dispatch_slots'; project_id: string; tier: TierId; slots: TierDispatchSlots | null }
-  | { kind: 'project_router'; project_id: string; account: string | null; tier: TierId | null }
+  | { kind: 'global_dispatch_slots'; tier: TierInput; slots: TierDispatchSlots }
+  | { kind: 'project_dispatch_slots'; project_id: string; tier: TierInput; slots: TierDispatchSlots | null }
+  | { kind: 'project_router'; project_id: string; account: string | null; tier: TierInput | null }
   | { kind: 'login_max_runs'; login_id: string; max_runs: number | null };
 
 export interface ConfigProposalRecord {
@@ -63,6 +63,8 @@ export interface ConfigProposalRecord {
   status: ConfigProposalStatus;
   change: ConfigProposalChange;
   before: unknown;
+  config_version?: string;
+  applied_version?: string;
   summary: string;
   before_text: string;
   after_text: string;
@@ -84,6 +86,7 @@ export interface ConfigProposalsOptions {
     | 'setProjectRouter'
     | 'setLoginMaxRuns'
     | 'noteAction'
+    | 'dispatchConfigVersion'
   >;
   settings: Pick<Settings, 'get' | 'set'>;
   logins: Pick<LoginStore, 'get' | 'list'>;
@@ -140,6 +143,12 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
   const now = options.now ?? Date.now;
   const nowIso = (): string => new Date(now()).toISOString();
 
+  function versionOf(change: ConfigProposalChange): string | undefined {
+    if (change.kind === "global_dispatch_slots") return ledger.dispatchConfigVersion(null);
+    if (change.kind === "project_dispatch_slots" || change.kind === "project_router") return ledger.dispatchConfigVersion(change.project_id);
+    return undefined;
+  }
+
   function loadAll(): ConfigProposalRecord[] {
     return parseStoredProposals(ledger.readConfigProposalsJson());
   }
@@ -194,10 +203,10 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
         };
       }
       case 'global_dispatch_slots': {
-        if (!isTierId(raw.tier)) throw new InputError(`不认识的档位：${String(raw.tier)}`);
+        if (!isTierInput(raw.tier)) throw new InputError(`不认识的档位：${String(raw.tier)}`);
         const normalized = normalizeTierSlots(raw.slots);
         if (!normalized) throw new InputError('派发槽位格式无效，需提供 p1 / p2 / off 数组');
-        const current = ledger.dispatchSlots()?.[raw.tier] ?? null;
+        const current = ledger.dispatchSlots(isTierId(raw.tier) ? 2 : 1)?.[raw.tier] ?? null;
         return {
           change: { kind: 'global_dispatch_slots', tier: raw.tier, slots: normalized },
           scope: 'global',
@@ -215,11 +224,11 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
         if (callerProjectId && projectId !== callerProjectId) {
           throw new InputError('不能跨项目修改其他项目的派发槽位');
         }
-        if (!isTierId(raw.tier)) throw new InputError(`不认识的档位：${String(raw.tier)}`);
+        if (!isTierInput(raw.tier)) throw new InputError(`不认识的档位：${String(raw.tier)}`);
         const project = ledger.getProject(projectId);
         const normalized = raw.slots === null ? null : normalizeTierSlots(raw.slots);
         if (raw.slots !== null && !normalized) throw new InputError('派发槽位格式无效，需提供 p1 / p2 / off 数组或 null');
-        const current = ledger.projectDispatchSlots(projectId)?.[raw.tier] ?? null;
+        const current = ledger.projectDispatchSlots(projectId, isTierId(raw.tier) ? 2 : 1)?.[raw.tier] ?? null;
         return {
           change: { kind: 'project_dispatch_slots', project_id: projectId, tier: raw.tier, slots: normalized },
           scope: 'project',
@@ -243,7 +252,7 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
         if (account !== null && !logins.get(account)) {
           throw new InputError(`找不到负责人账号：${account}`);
         }
-        if (tier !== null && !isTierId(tier)) {
+        if (tier !== null && !isTierInput(tier)) {
           throw new InputError(`不认识的负责人档位：${String(tier)}`);
         }
         const beforeAcctName = project.router_account ? (logins.get(project.router_account)?.name ?? project.router_account) : '沿用全局';
@@ -253,7 +262,7 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
           scope: 'project',
           projectId,
           projectName: project.name,
-          before: { account: project.router_account, tier: project.router_tier },
+          before: { account: project.router_account, tier: project.router_tier_v2 ?? project.router_tier },
           summary: `调整项目「${project.name}」的负责人绑定`,
           beforeText: `${beforeAcctName}${project.router_tier ? ` (${project.router_tier})` : ''}`,
           afterText: `${afterAcctName}${tier ? ` (${tier})` : ''}`,
@@ -290,19 +299,11 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
         break;
       }
       case 'global_dispatch_slots': {
-        const saved = ledger.setTierDispatchSlots(change.tier, change.slots);
-        settings.set(dispatchOrderKey(change.tier), saved.order, ctx);
+        ledger.setTierDispatchSlots(change.tier, change.slots);
         break;
       }
       case 'project_dispatch_slots': {
-        const existing: DispatchSlotsConfig = { ...(ledger.projectDispatchSlots(change.project_id) ?? {}) };
-        if (change.slots === null) {
-          delete existing[change.tier];
-        } else {
-          existing[change.tier] = change.slots;
-        }
-        const next = Object.keys(existing).length > 0 ? existing : null;
-        ledger.setProjectDispatchSlots(change.project_id, next, ctx);
+        ledger.setProjectDispatchSlots(change.project_id, { [change.tier]: change.slots }, ctx, isTierId(change.tier) ? 2 : 1);
         break;
       }
       case 'project_router': {
@@ -325,24 +326,20 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
         break;
       }
       case 'global_dispatch_slots': {
-        const prevSlots = (before.slots as TierDispatchSlots | null) ?? { p1: [], p2: [], off: [] };
-        const saved = ledger.setTierDispatchSlots(record.change.tier, prevSlots);
-        settings.set(dispatchOrderKey(record.change.tier), saved.order, ctx);
+        const prevSlots = (before.slots as TierDispatchSlots | null) ?? null;
+        ledger.setTierDispatchSlots(record.change.tier, prevSlots);
         break;
       }
       case 'project_dispatch_slots': {
         const prevSlots = (before.slots as TierDispatchSlots | null) ?? null;
-        const existing: DispatchSlotsConfig = { ...(ledger.projectDispatchSlots(record.change.project_id) ?? {}) };
-        if (prevSlots === null) delete existing[record.change.tier];
-        else existing[record.change.tier] = prevSlots;
-        ledger.setProjectDispatchSlots(record.change.project_id, Object.keys(existing).length > 0 ? existing : null, ctx);
+        ledger.setProjectDispatchSlots(record.change.project_id, { [record.change.tier]: prevSlots }, ctx, isTierId(record.change.tier) ? 2 : 1);
         break;
       }
       case 'project_router': {
         ledger.setProjectRouter(
           record.change.project_id,
           (before.account as string | null) ?? null,
-          (before.tier as TierId | null) ?? null,
+          (before.tier as TierInput | null) ?? null,
           ctx,
         );
         options.onRouterChanged?.();
@@ -373,11 +370,12 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
       if (!reason) throw new InputError('提出配置调整需要写明原因 reason');
       const validated = normalizeAndValidateChange(input.change, input.projectId);
       const all = loadAll();
+      const version = versionOf(validated.change);
       const autoApply = settings.get('config.agentAutoApply') === true;
 
       if (!autoApply) {
         const sig = JSON.stringify(validated.change);
-        const dup = all.find((item) => item.status === 'pending' && JSON.stringify(item.change) === sig);
+        const dup = all.find((item) => item.status === 'pending' && item.config_version === version && JSON.stringify(item.change) === sig);
         if (dup) {
           return { proposal: dup, auto_applied: false, deduped: true };
         }
@@ -395,6 +393,7 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
         status: autoApply ? 'auto_applied' : 'pending',
         change: validated.change,
         before: validated.before,
+        ...(version === undefined ? {} : { config_version: version }),
         summary: validated.summary,
         before_text: validated.beforeText,
         after_text: validated.afterText,
@@ -405,6 +404,7 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
 
       if (autoApply) {
         applyChange(record.change, { actor: input.actor });
+        record.applied_version = versionOf(record.change);
       }
       saveAll([record, ...all]);
       ledger.noteAction('config.proposal', { actor: input.actor }, {}, {
@@ -425,14 +425,18 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
       if (index === -1) throw new InputError(`找不到这个配置提案：${id}`);
       const target = all[index]!;
       if (target.status !== 'pending') throw new InputError(`提案 ${id} 当前状态为 ${target.status}，无法重复批准`);
-      // Refresh before snapshot right before applying so revert restores the true pre-apply state.
       const fresh = normalizeAndValidateChange(target.change, null);
+      const version = versionOf(target.change);
+      if (version !== undefined && (target.config_version === undefined ? JSON.stringify(target.before) !== JSON.stringify(fresh.before) : target.config_version !== version)) {
+        throw new ConfigConflict();
+      }
       applyChange(fresh.change, ctx);
       const updated: ConfigProposalRecord = {
         ...target,
         before: fresh.before,
         before_text: fresh.beforeText,
         status: 'applied',
+        applied_version: versionOf(target.change),
         decided_at: nowIso(),
         decided_by: ctx.actor,
         decision_note: note?.trim() || null,
@@ -470,6 +474,7 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
       if (target.status !== 'applied' && target.status !== 'auto_applied') {
         throw new InputError(`提案 ${id} 当前状态为 ${target.status}，只有已生效的变更可以回滚`);
       }
+      if (target.applied_version !== undefined && target.applied_version !== versionOf(target.change)) throw new ConfigConflict();
       revertChange(target, ctx);
       const updated: ConfigProposalRecord = {
         ...target,
