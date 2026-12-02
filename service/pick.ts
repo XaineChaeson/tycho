@@ -4,7 +4,7 @@
 // those that can take work the order is kept without letting the first one queue alone.
 // Everything here is decided from facts handed in: nothing is read, nothing is asked.
 import { ADAPTERS } from '../adapters/all.ts';
-import { tierValueFrom } from '../shared/tiers.ts';
+import { resolveTaskTier, resolveTier, type LegacyTierId } from '../shared/tiers.ts';
 import type { Executors } from '../adapters/types.ts';
 import { readOnlyRefusal } from './readonly.ts';
 import type { Login, LoginStore } from '../runner/snapshot.ts';
@@ -120,7 +120,7 @@ export function pickLogin(candidates: readonly Candidate[], { now, lead, warnAt 
 // A login takes the Task's tier when it holds content for it — or, for an operate round, when
 // it holds the execute content that stands in (shared/tiers.ts, roles-and-tiers.md §10.3).
 const hasTier = (login: Login, tier: string | null): boolean =>
-  tier !== null && tierValueFrom(login.tiers, tier) !== undefined;
+  tier !== null && resolveTier(tier, login) !== undefined;
 
 // A Task that names no login and has no tier (no role yet) has nowhere its next Run
 // could go: that is the owner's to settle, not a wait for capacity.
@@ -141,7 +141,7 @@ export const needsRoleToPlace = (task: { login_id: string | null; tier: string |
 // candidate here, pinned or not. Which machine can run that way is the machines' own
 // report, asked where a machine is chosen (service/readonly.ts).
 export function candidateLogins(
-  task: { login_id: string | null; tier: string | null; review_of_json?: string | null; knowledge_json?: string | null; permission?: string | null },
+  task: { login_id: string | null; tier: string | null; legacy_tier_hint?: LegacyTierId | null; tier_override_contract?: 1 | 2; review_of_json?: string | null; knowledge_json?: string | null; permission?: string | null },
   allowed: readonly string[],
   logins: LoginStore,
   executors: Executors = ADAPTERS,
@@ -162,7 +162,7 @@ export function candidateLogins(
   return order.flatMap((id) => {
     if (!permitted.has(id)) return [];
     const login = logins.get(id);
-    return login && hasTier(login, task.tier) && reviewer(login) ? [login] : [];
+    return login && resolveTaskTier(task, login) !== undefined && reviewer(login) ? [login] : [];
   });
 }
 

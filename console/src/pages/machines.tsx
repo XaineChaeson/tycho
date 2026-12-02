@@ -27,7 +27,7 @@ import { EARLIER_CHANGE, useChange } from '@/hooks/use-change';
 import { ApiError, del, messageOf, post, put } from '@/lib/api';
 import { useI18n, type I18nContextValue } from '@/lib/i18n';
 import { accountsQuery, executorUpdatesQuery, LOGINS_CHANGE, nodeJoinsQuery } from '@/lib/queries';
-import { formOf, loginSettingsBody, tierEditorOf, tierRefusal, type TierEditor } from '@/lib/accounts';
+import { formOf, loginSettingsBody, loginTierPatch, tierEditorOf, tierRefusal, type TierEditor } from '@/lib/accounts';
 import {
   entryLine, executorEntryText, executorsCaption, executorsEmptyText, executorInstalledText, executorLoginText, executorReadOnlyText, executorWhereText, inviteExecutorsText, inviteMaterialText,
   inviteRevocable, inviteUsedText, inviteValidText, isActiveMachine, joinExpiryText, joinGuide, machineExecutorRows, machineLoginPath, machineLoginStanding, machineRemoval, nodeRunsText, nodeStateLine,
@@ -490,7 +490,7 @@ export function MachinesPage() {
       patch(key, { error: beside ? null : tierProblem.message, tierProblem: beside ? tierProblem : null });
       return;
     }
-    void changeOwn(key, () => put(ownPath(machine, login), loginSettingsBody(form, page.permission_modes[form.executor] ?? [])));
+    void changeOwn(key, () => put(ownPath(machine, login), loginTierPatch(loginSettingsBody(form, page.permission_modes[form.executor] ?? []), login)));
   }
 
   async function deleteOwn(machine: Machine, login: MachineLogin): Promise<void> {

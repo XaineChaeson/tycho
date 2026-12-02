@@ -17,7 +17,7 @@ import type { Executors, Provider, Tier } from '../adapters/types.ts';
 import type { Account, AccountStore, Login } from '../runner/snapshot.ts';
 import { tierFormSpec, type TierFormSpec } from '../shared/tier-form.ts';
 import type { ProviderForm } from '../shared/provider-form.ts';
-import { isTierId, tierOnlyText } from '../shared/tiers.ts';
+import { isTierInput, tierOnlyText, type TierInput } from '../shared/tiers.ts';
 import type { CredentialState, LoginStatus } from '../shared/labels.ts';
 import { accountNameProblem, NO_CREDENTIAL_TEXT, takesTypedLogin, type AccountLoginWay } from '../shared/logins.ts';
 import { InputError } from './errors.ts';
@@ -37,6 +37,7 @@ import { restingUntil, usageNow } from './ledger.ts';
 // the console or a tool. Every field is a claim until checked.
 export interface LoginSettingsInput {
   tiers?: unknown;
+  resetTiers?: unknown;
   permissionMode?: unknown;
   timeoutMs?: unknown;
   maxRuns?: unknown;
@@ -97,17 +98,18 @@ function requireExecutor(executors: Executors, value: unknown): string {
 // What a login carries, checked the one way for an account and for a machine's own login:
 // the two tiers by the executor's own reading, the permission modes its command takes, and
 // two positive numbers.
-export function checkLoginSettings(executor: string, input: LoginSettingsInput, executors: Executors): Pick<Login, 'tiers' | 'permissionMode' | 'timeoutMs' | 'maxRuns'> {
+export function checkLoginSettings(executor: string, input: LoginSettingsInput, executors: Executors, editing = false): Pick<Login, 'tiers' | 'permissionMode' | 'timeoutMs' | 'maxRuns'> {
   const tierEntries = input.tiers !== null && typeof input.tiers === 'object' && !Array.isArray(input.tiers)
     ? Object.entries(input.tiers)
     : [];
-  if (tierEntries.length === 0) throw new InputError('档位至少要填一个');
+  if (input.tiers !== undefined && (!input.tiers || typeof input.tiers !== 'object' || Array.isArray(input.tiers))) throw new InputError('档位须为对象');
+  if (!editing && tierEntries.length === 0) throw new InputError('档位至少要填一个');
   // No prototype: a tier name comes from the Router, and "constructor" is not a tier.
   const tiers = Object.create(null) as Record<string, Tier>;
   for (const [tier, value] of tierEntries) {
     // The names are the interface between a Task and a login: a login may have only these
     // two, and only this many (docs/design/roles-and-tiers.md §2).
-    if (!isTierId(tier)) throw new InputError(tierOnlyText(tier));
+    if (!isTierInput(tier)) throw new InputError(tierOnlyText(tier));
     tiers[tier] = tierOf(executors, executor, tier, value);
   }
 
@@ -177,10 +179,20 @@ function lineOf(executor: string, input: AccountInput, tiers: Record<string, Tie
 // The name is optional for an account that does not exist yet: the ledger decides one in the
 // transaction that writes the row (service/ledger.ts). `held`
 // is the account as it stands, so that an edit which names no line keeps the one it has.
+export function checkTierResets(input: LoginSettingsInput): TierInput[] {
+  const values = input.resetTiers;
+  if (values === undefined) return [];
+  if (!Array.isArray(values) || !values.every(isTierInput)) throw new InputError("reset_tiers 须为有效档位列表");
+  for (const tier of values) {
+    if (input.tiers && typeof input.tiers === "object" && Object.hasOwn(input.tiers, tier)) throw new InputError("同一档位不能同时保存与复位");
+  }
+  return [...new Set(values)];
+}
+
 export function checkAccount(input: AccountInput, executors: Executors, held?: Pick<Account, 'executor' | 'provider'>): Omit<Account, 'id' | 'name'> & { name?: string } {
   if (Object.hasOwn(input, 'machines')) throw new InputError('账号不再列机器：带登录的账号在任何在线、装了这个执行器的机器上都能跑。要限定在哪儿跑，改项目允许的机器');
   const executor = requireExecutor(executors, input.executor);
-  const settings = checkLoginSettings(executor, input, executors);
+  const settings = checkLoginSettings(executor, input, executors, held !== undefined);
   const { tiers, ...rest } = settings;
   const provider = lineOf(executor, input, tiers, executors, held?.executor === executor ? held.provider : undefined);
   return {
@@ -409,6 +421,7 @@ export function createAccounts({ ledger, executors, credentialExecutors = [], ro
         ledger.renameAccount(existing.id, name, ctx);
         return { account: view(ledger.getAccount(existing.id)!), created: false };
       }
+      const resetTiers = checkTierResets(input);
       const account: Omit<Account, 'name'> & { name?: string } = { ...checkAccount(input, executors, existing), id: existing?.id ?? ulid() };
       // An edit that sends no name keeps the one it has — but an empty one is a rename to
       // nothing, and is refused rather than quietly ignored. A new account with no name gets
@@ -418,7 +431,7 @@ export function createAccounts({ ledger, executors, credentialExecutors = [], ro
       const before = existing ? ledger.accountCredentialRef(existing.id) : null;
       if (!existing && absent(input.credential)) throw new InputError(NO_CREDENTIAL_TEXT);
       const ref = absent(input.credential) ? undefined : stage(account.executor, input.credential);
-      const { created } = ledger.putAccount(account, ctx, ref);
+      const { created } = ledger.putAccount(account, ctx, ref, resetTiers);
       if (before !== null && ref !== undefined && before !== ref) dropFile(before, `账号 ${account.name ?? account.id}`);
       return { account: view(ledger.getAccount(account.id)!), created };
     },

@@ -51,7 +51,10 @@ test('v38 账本升到 v39：多出拒用记录表，旧的机器登录一行都
   try {
     const columns = after.prepare(`SELECT name FROM pragma_table_info('machine_login_refusal')`).all() as { name: string }[];
     assert.deepEqual(columns.map(({ name }) => name).sort(), ['created_at', 'executor', 'machine_uid']);
-    assert.deepEqual(after.prepare('SELECT * FROM machine_login ORDER BY rowid').all().map((row) => ({ ...row })), before, 'the old row is as it was');
+    assert.deepEqual(after.prepare('SELECT * FROM machine_login ORDER BY rowid').all().map(({ tiers_v2_json, ...row }) => {
+      assert.equal(tiers_v2_json, null);
+      return { ...row };
+    }), before, 'the old row is as it was');
     assert.deepEqual(after.prepare('SELECT machine_uid, executor FROM machine_login_refusal ORDER BY rowid').all().map((row) => ({ ...row })), [{ machine_uid: 'uid-h1', executor: 'claude' }]);
   } finally {
     after.close();

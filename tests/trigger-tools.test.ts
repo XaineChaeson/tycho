@@ -56,6 +56,11 @@ test('the Router manages its own project\'s triggers: make, read, change, stop �
 
   assert.equal((await call('update_trigger', { trigger_id: id, instruction: '检查构建和测试' })).isError, false);
   assert.equal(f.ledger.getTrigger(id)!.revision, 2);
+  const strict = await call('update_trigger', { trigger_id: id, review_policy: 'strict' });
+  assert.equal(strict.isError, false, strict.text);
+  const weaker = await call('update_trigger', { trigger_id: id, review_policy: 'none' });
+  assert.equal(weaker.isError, true);
+  assert.deepEqual([f.ledger.getTrigger(id)!.review_policy, f.ledger.getTrigger(id)!.revision], ['strict', 3]);
   assert.equal((await call('set_trigger_enabled', { trigger_id: id, enabled: false })).isError, false);
   assert.equal(f.ledger.getTrigger(id)!.enabled, false);
 });

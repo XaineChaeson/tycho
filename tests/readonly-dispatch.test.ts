@@ -208,7 +208,7 @@ test('挑账号、钉账号、建 Run 用同一个判断', (t) => {
   // A pin, on creation and on change, of the role or of the account.
   assert.throws(() => f.ledger.createTask({ roleId: 'analyse', projectId: f.projectId, title: 'a', goal: 'g', acceptance: 'x', loginId: 'p' }, USER), /不提供只读/);
   const pinned = f.ledger.createTask({ roleId: 'implement', projectId: f.projectId, title: 'i', goal: 'g', acceptance: 'x', loginId: 'p' }, USER);
-  assert.throws(() => f.ledger.updateTask(pinned.id, { roleId: 'analyse' }, USER), /不提供只读/);
+  assert.throws(() => f.ledger.updateTask(pinned.id, { roleId: 'analyse' }, { actor: 'console' }), /不提供只读/);
   assert.throws(() => f.ledger.updateTask(analyse.id, { loginId: 'p' }, USER), /不提供只读/);
   // The Run: a read-only role's round has to be one made read-only, and the other way round.
   f.ledger.queueTask(analyse.id, USER);

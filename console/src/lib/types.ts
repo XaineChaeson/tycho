@@ -19,7 +19,8 @@ import type { AccountLoginOffer, ExecutorIdentity } from '@shared/logins.ts';
 import type { ExecutorAuthState } from '@shared/node-protocol.ts';
 import type { TierFormSpec } from '@shared/tier-form.ts';
 import type { ProviderDraft, ProviderForm } from '@shared/provider-form.ts';
-import type { TierId } from '@shared/tiers.ts';
+import type { ReviewPolicy } from '@shared/review.ts';
+import type { TierId, TierInput } from '@shared/tiers.ts';
 import type { DiagnosticLevel, FileChange, ModelInfo, NormalizedEvent, Tier, ToolCall, ToolCategory, ToolOutput } from '@shared/adapter-types.ts';
 import type { RetiredTier } from '@shared/logins.ts';
 import type { SourceView, SnapshotSource, TaskSourceView } from '@shared/sources.ts';
@@ -335,7 +336,11 @@ export interface Task extends TaskSourceView {
   // override; null when there is no role to work it out from.
   tier?: string | null;
   tier_source?: TierSource | null;
-  tier_override?: TierId | null;
+  tier_override?: TierInput | null;
+  legacy_tier_hint?: TierInput | null;
+  review_policy?: ReviewPolicy | null;
+  effective_review_policy?: ReviewPolicy;
+  owner_accept_required?: 0 | 1;
   tier_reason?: string | null;
   // The logins the Router asked to try first, with why, in the Router's order
   // (roles-and-tiers.md §11). A preference: the tier's global order is the fallback.
@@ -931,6 +936,8 @@ export interface MachineLogin {
   executor: string;
   signed_in: boolean | null;
   configured: boolean;
+  config_version?: string;
+  tier_origins?: Partial<Record<TierId, TierInput | null>>;
   tiers: Record<string, Tier>;
   // Tiers it holds in a shape no round can be given; absent when there are none.
   retired_tiers?: RetiredTier[];
@@ -1102,6 +1109,9 @@ export interface Project {
   dispatch_order?: Partial<Record<TierId, string[]>> | null;
   dispatch_slots?: DispatchSlotsConfig | null;
   effective_dispatch_order?: Record<TierId, string[]>;
+  dispatch_config_version?: string;
+  legacy_dispatch_slots?: DispatchSlotsConfig | null;
+  dispatch_slot_conflicts?: Record<string, readonly [1 | 2 | 'off', 1 | 2 | 'off']>;
   moving: number;
   waiting: number;
   active_leads?: number;
@@ -1121,6 +1131,8 @@ export interface AccountModels {
 }
 
 export interface Account {
+  config_version?: string;
+  tier_origins?: Partial<Record<TierId, TierInput | null>>;
   credential: CredentialState;
   signed_in?: boolean | null;
   id: string;
@@ -1185,6 +1197,10 @@ export interface PoolLoginView {
 }
 
 export interface AccountsAndMachines {
+  tier_contract?: 1 | 2;
+  dispatch_config_version?: string;
+  legacy_dispatch_slots?: DispatchSlotsConfig | null;
+  dispatch_slot_conflicts?: Record<string, readonly [1 | 2 | 'off', 1 | 2 | 'off']>;
   accounts: Account[];
   pool_logins?: PoolLoginView[];
   logical_accounts?: LogicalAccountSummary[];

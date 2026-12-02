@@ -5,7 +5,7 @@ import type { Loading } from './knowledge.ts';
 import type { MachineInputs } from './machine-inputs.ts';
 import type { RoleConfig, RunAccess, TierSource } from './roles.ts';
 import type { SnapshotSource } from './sources.ts';
-import type { TierId } from './tiers.ts';
+import type { TierInput } from './tiers.ts';
 import type { RouterCallTrace } from './trajectory.ts';
 
 export type DiagnosticErrorSource = 'diagnostic' | 'run_error' | 'stderr';
@@ -85,7 +85,7 @@ export interface SafeSnapshotProjection {
   acceptance?: string | null;
   role?: RoleConfig | null;
   tier?: string | null;
-  tier_from?: TierId | null;
+  tier_from?: TierInput | null;
   tier_source?: TierSource | null;
   executor?: string | null;
   login?: SafeLoginProjection | string | null;

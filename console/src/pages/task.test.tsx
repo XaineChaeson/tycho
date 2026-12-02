@@ -55,7 +55,7 @@ import { deferred, FakeEventSource, go, holdClock, open, pass, refusal, shellStr
 const AT = '2026-11-05T00:00:00Z';
 const later = (minutes: number): string => new Date(Date.parse(AT) + minutes * 60_000).toISOString();
 
-const aTask = (over: object = {}) => ({ id: 'task', title: '工作', state: 'needs_verification', reason: null, goal: '目标', acceptance: '验收', revision: 2, login_id: 't1', login_name: 'login_id' in over && over.login_id === null ? null : 't1', role_id: 'implement', tier: 'execute', tier_source: 'default', tier_override: null, tier_reason: null, created_at: AT, ...over });
+const aTask = (over: object = {}) => ({ id: 'task', title: '工作', state: 'needs_verification', reason: null, goal: '目标', acceptance: '验收', revision: 2, login_id: 't1', login_name: 'login_id' in over && over.login_id === null ? null : 't1', role_id: 'implement', tier: 'standard', tier_source: 'default', tier_override: null, tier_reason: null, created_at: AT, ...over });
 const ROLES = PRESET_ROLES.map((role) => ({ ...role, created_at: AT, updated_at: AT }));
 const aRun = (over: object = {}) => ({
   id: 'run', task_id: 'task', state: 'unknown', task_revision: 1, login_id: 't1', login_name: 't1', host: 'h1', session_ref: null, exit_kind: null,
@@ -1458,7 +1458,7 @@ test('a queued task says on its own page what it waits for, and one that names n
   const details = screen.getByText('任务详情').closest('details')!;
   // What it waits for is said at the head of the page, under its name.
   expect(screen.getByRole('heading', { level: 1 }).parentElement).toHaveTextContent('排队中：等 账号 cluster-codex 空出来');
-  expect(details).toHaveTextContent('不指定，由服务挑 · 执行档');
+  expect(details).toHaveTextContent('不指定，由服务挑 · 标准档');
 });
 
 test('a long site offers the way to its end and to leave the events out', async () => {
@@ -1492,13 +1492,13 @@ test('a short site offers neither button: there is nowhere to jump and nothing t
 const details = async (): Promise<HTMLElement> => { await loaded(); return screen.getByText('任务详情').closest('details')!; };
 const roleForm = (): HTMLElement => screen.getByRole('region', { name: '职能与档位' });
 // The list of roles is a read of its own, after the task's.
-const rolesListed = (): Promise<HTMLElement> => within(roleForm()).findByRole('option', { name: '审阅' });
+const rolesListed = (): Promise<HTMLElement> => within(roleForm()).findByRole('option', { name: '独立审阅' });
 
 test('a task shows its role, the tier it runs on now and where that tier came from', async () => {
   open('#/task/task', site({ task: aTask({ state: 'held' }), runs: [] }));
   const where = await details();
-  expect(within(where).getByText('实现', { selector: 'p' })).toBeInTheDocument();
-  expect(within(where).getByText('账号 t1 · 执行档（职能默认）')).toBeInTheDocument();
+  expect(within(where).getByText('工程交付', { selector: 'p' })).toBeInTheDocument();
+  expect(within(where).getByText('账号 t1 · 标准档（职能默认）')).toBeInTheDocument();
   expect(within(where).queryByText(/^理由：/)).toBeNull();
 });
 
@@ -1525,7 +1525,7 @@ test('a review says its tier follows the round it reviews', async () => {
     review: { of, verdict: null, reviews: [], needs_review: false, blocked: null, escalations: [] },
   }));
   const where = await details();
-  expect(within(where).getByText('审阅', { selector: 'p' })).toBeInTheDocument();
+  expect(within(where).getByText('独立审阅', { selector: 'p' })).toBeInTheDocument();
   expect(within(where).getByText('账号 t1 · 执行档（跟着被审的那一轮）')).toBeInTheDocument();
   expect(within(where).queryByText(/^理由：/)).toBeNull();
   // With no override, what the next round runs on is the reviewed round's tier, not the role's.
@@ -1540,7 +1540,7 @@ test('an override says so, with its reason when it has one', async () => {
     runs: [],
   }));
   const where = await details();
-  expect(within(where).getByText('验证', { selector: 'p' })).toBeInTheDocument();
+  expect(within(where).getByText('运维操作', { selector: 'p' })).toBeInTheDocument();
   expect(within(where).getByText('账号 t1 · 决策档（单独指定）')).toBeInTheDocument();
   expect(within(where).getByText('理由：复现很绕，要先想清楚')).toBeInTheDocument();
   // Not run yet: nothing is said about how a round would run.
@@ -1653,32 +1653,32 @@ test('a role, an override with its reason, and back to the default each send onl
   expect(within(form).queryByRole('textbox', { name: '理由' }), '跟职能默认时不要理由').toBeNull();
 
   await user.selectOptions(within(form).getByRole('combobox', { name: '职能' }), 'analyse');
-  expect(within(form).getByRole('option', { name: '跟职能默认（决策档）' })).toBeInTheDocument();
+  expect(within(form).getByRole('option', { name: '跟职能默认（标准档）' })).toBeInTheDocument();
   await user.click(within(form).getByRole('button', { name: '保存' }));
   await waitFor(() => expect(calls.map((call) => call.body)).toEqual([{ role_id: 'analyse' }]));
   expect(calls[0]!.path).toBe('/api/tasks/task/role');
-  expect(await screen.findByText('账号 t1 · 决策档（职能默认）')).toBeInTheDocument();
+  expect(await screen.findByText('账号 t1 · 标准档（职能默认）')).toBeInTheDocument();
 
-  await user.selectOptions(within(roleForm()).getByRole('combobox', { name: '档位' }), 'execute');
+  await user.selectOptions(within(roleForm()).getByRole('combobox', { name: '档位' }), 'light');
   await user.type(within(roleForm()).getByRole('textbox', { name: '理由' }), '只是改个文档');
   await user.click(within(roleForm()).getByRole('button', { name: '保存' }));
-  await waitFor(() => expect(calls.map((call) => call.body)).toEqual([{ role_id: 'analyse' }, { tier: 'execute', reason: '只是改个文档' }]));
+  await waitFor(() => expect(calls.map((call) => call.body)).toEqual([{ role_id: 'analyse' }, { tier: 'light', reason: '只是改个文档' }]));
   expect(await screen.findByText('理由：只是改个文档')).toBeInTheDocument();
-  expect(screen.getByText('账号 t1 · 执行档（单独指定）')).toBeInTheDocument();
+  expect(screen.getByText('账号 t1 · 轻量档（单独指定）')).toBeInTheDocument();
 
   await user.selectOptions(within(roleForm()).getByRole('combobox', { name: '档位' }), '');
   await user.click(within(roleForm()).getByRole('button', { name: '保存' }));
   await waitFor(() => expect(calls.map((call) => call.body).at(-1)).toEqual({ tier: null }));
-  expect(await screen.findByText('账号 t1 · 决策档（职能默认）')).toBeInTheDocument();
+  expect(await screen.findByText('账号 t1 · 标准档（职能默认）')).toBeInTheDocument();
 });
 
 test('an override the owner gives no reason for is sent without one', async () => {
   const calls: Call[] = [];
   const { user } = open('#/task/task', site({ task: aTask({ state: 'held' }), runs: [], on: (call) => (call.method === 'PUT' ? (calls.push(call), { task: aTask({ state: 'held' }) }) : undefined) }));
   await loaded();
-  await user.selectOptions(within(roleForm()).getByRole('combobox', { name: '档位' }), 'decide');
+  await user.selectOptions(within(roleForm()).getByRole('combobox', { name: '档位' }), 'light');
   await user.click(within(roleForm()).getByRole('button', { name: '保存' }));
-  await waitFor(() => expect(calls.map((call) => call.body)).toEqual([{ tier: 'decide' }]));
+  await waitFor(() => expect(calls.map((call) => call.body)).toEqual([{ tier: 'light' }]));
 });
 
 test('a task parked for want of a role is given one here, and then goes on with "继续"', async () => {

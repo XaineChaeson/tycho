@@ -174,7 +174,7 @@ for (const point of ['afterSettleRunWrite', 'beforeCommit', 'afterCommit'] as co
   });
 }
 
-test('dispatcher skips rejected accounts, waits without a clock, then resumes Claude after replacement', async (t) => {
+test('dispatcher skips rejected accounts, waits without a clock, then opens a fresh Claude session after credential replacement', async (t) => {
   const f = fixture(t);
   withRef(f, REF_A);
   const task = f.queuedTask();
@@ -202,7 +202,7 @@ test('dispatcher skips rejected accounts, waits without a clock, then resumes Cl
   await dispatcher.tick();
   assert.equal(launches.length, 1);
   const snapshot = JSON.parse(f.ledger.getRun(launches[0]!).snapshot_json);
-  assert.equal(snapshot.session_ref, 'auth-session');
+  assert.equal(snapshot.session_ref, undefined);
   assert.equal(snapshot.credential_ref, REF_B);
   assert.match(snapshot.brief, /先核对现场/);
   assert.equal(snapshot.history[0].exit_kind, 'auth');

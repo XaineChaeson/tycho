@@ -1,3 +1,5 @@
+import type { ReviewPolicy } from '@shared/review.ts';
+import { ReviewPolicyFields } from '@/components/review-policy-fields';
 // A project is one place with four sides (docs/design/project-sessions.md §1): the
 // conversation with its Router, the work that came of it, what sets it off by itself, and
 // how it is set up. Each side is an address of its own under the project's.
@@ -234,6 +236,16 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [pasteNotice, setPasteNotice] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [policy, setPolicy] = useState<ReviewPolicy | "">("");
+  const [ownerAccept, setOwnerAccept] = useState(false);
+
+  async function send(): Promise<void> {
+    const valid = await live.send(policy || ownerAccept ? {
+      ...(policy ? { review_policy: policy } : {}),
+      ...(ownerAccept ? { owner_accept_required: true } : {}),
+    } : undefined);
+    if (valid) { setPolicy(""); setOwnerAccept(false); }
+  }
 
   useEffect(() => {
     if (begun || focusSignal > 0) input.current?.focus();
@@ -352,7 +364,7 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
     // Enter that confirms an IME candidate is not a send.
     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
     event.preventDefault();
-    if (!uploading) void live.send();
+    if (!uploading) void send();
   }
 
   function syncCaretFromEl(el: HTMLTextAreaElement | null): void {
@@ -381,7 +393,7 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
       )}
       onSubmit={(event) => {
         event.preventDefault();
-        if (!uploading) void live.send();
+        if (!uploading) void send();
       }}
     >
       <div className="relative mx-auto w-full max-w-[760px]">
@@ -421,7 +433,7 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
             onRemove={(quoteId) => live.removeQuote(quoteId)}
             onClear={() => live.clearQuotes()}
             onUpdateReply={(quoteId, reply) => live.updateQuoteReply(quoteId, reply)}
-            onSubmit={() => { if (!uploading && sending === null) void live.send(); }}
+            onSubmit={() => { if (!uploading && sending === null) void send(); }}
           />
           {attachments.length > 0 || uploading ? (
             <div className="flex flex-wrap items-center gap-2 border-b border-border/60 px-3 pt-2.5 pb-2">
@@ -522,6 +534,9 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
             <span>{leadName ? t('proj.leads.composerRecipient', { name: leadName }) : t('project.composerRecipient')}</span>
             <ComposerTargetChip mode="project" projectId={project} routerError={routerError} compact />
           </div>
+        </div>
+        <div className="mt-2 px-1">
+          <ReviewPolicyFields policy={policy} owner={ownerAccept} disabled={sending !== null} onPolicy={setPolicy} onOwner={setOwnerAccept} />
         </div>
         {/* A phone sends with its keyboard's own key: the line would only take space there. */}
         <p className="mt-1.5 hidden text-center text-2xs text-faint shell:block">{t('project.composerHint')}</p>

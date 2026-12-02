@@ -6,7 +6,7 @@
 // and the text itself, byte for byte, so that saving another field cannot turn content
 // into a path. Also: a machine missing a ref tier's file is not shown as a passed check.
 //
-// And the tier form itself: a new account opens on the three fixed rows, always all and in
+// And the tier form itself: a new account opens on the two fixed rows, always all and in
 // their one order, a blank one being an account that does not take that tier; a name the
 // system no longer uses, or content whose model is missing or whose text its executor's
 // shape cannot read, is refused beside that row rather than saved; a reference names a
@@ -77,13 +77,12 @@ test('a tier keeps its text through the form, byte for byte', () => {
   };
   const form = formOf(account);
   expect(form.tiers).toEqual([
-    { name: 'operate', value: '', held: false },
-    { name: 'execute', value: text, held: true },
-    { name: 'decide', value: '', held: false },
+    { name: 'light', value: '', held: false },
+    { name: 'standard', value: text, held: true },
     { name: 'plain', value: 'old', held: true },
   ]);
   expect(accountBody(form).tiers).toEqual({
-    execute: { kind: 'content', text },
+    standard: { kind: 'content', text },
     plain: { kind: 'content', text: 'old' },
   });
 });
@@ -93,10 +92,9 @@ test('a tier keeps its text through the form, byte for byte', () => {
 // service refuses, and which would leave the owner unable to edit such a login at all).
 test('a login that holds a tier with an empty text keeps that tier when it is saved', () => {
   const form = formOf({ executor: 'dsh', tiers: { decide: { kind: 'content' as const, text: '' }, execute: { kind: 'content' as const, text: '' } } });
-  expect(form.tiers.map(({ held }) => held)).toEqual([false, true, true]);
+  expect(form.tiers.map(({ held }) => held)).toEqual([false, true]);
   expect(loginSettingsBody(form).tiers).toEqual({
-    decide: { kind: 'content', text: '' },
-    execute: { kind: 'content', text: '' },
+    standard: { kind: 'content', text: '' },
   });
   // A row the login does not hold, still blank, is not a tier: clearing one it did hold drops it.
   const cleared = formOf({ executor: 'claude', tiers: { execute: { kind: 'content' as const, text: 'model=x\n' } } });
@@ -106,7 +104,7 @@ test('a login that holds a tier with an empty text keeps that tier when it is sa
 test('saving another field leaves a tier exactly as it was', () => {
   const text = 'model=<模型名>\nmodel_reasoning_effort=high\n';
   const form = { ...formOf({ executor: 'codex', tiers: { execute: { kind: 'content' as const, text } } }), max_runs: '2' };
-  expect(loginSettingsBody(form).tiers, '只改并发上限，内容一个字节不动').toEqual({ execute: { kind: 'content', text } });
+  expect(loginSettingsBody(form).tiers, '只改并发上限，内容一个字节不动').toEqual({ standard: { kind: 'content', text } });
 });
 
 test('a connection test line says what the machine answered, and a signed-out login is not a pass', () => {
@@ -120,9 +118,8 @@ test('a new account opens on the fixed tiers, all blank, with the model left to 
   const form = newAccountForm('claude');
   expect(form.executor).toBe('claude');
   expect(form.tiers).toEqual([
-    { name: 'operate', value: '', held: false },
-    { name: 'execute', value: '', held: false },
-    { name: 'decide', value: '', held: false },
+    { name: 'light', value: '', held: false },
+    { name: 'standard', value: '', held: false },
   ]);
   expect(form.tiers.every(blankTier)).toBe(true);
 });
@@ -132,27 +129,27 @@ test('a text its shape cannot read is refused beside that row; a model left out 
   expect([...claude.fields]).toEqual(['model', 'effort']);
   expect([...tierEditorOf(TIER_FORMS, 'dsh')!.fields]).toEqual(['provider', 'model', 'effort']);
   // A blank row is not a fault: it is an account that does not take that tier.
-  expect(tierRefusal([{ name: 'decide', value: '' }], claude)).toBeNull();
-  expect(tierRefusal([{ name: 'decide', value: '{"model":' }], claude)).toEqual({ at: 0, message: tierText.unreadable });
-  expect(tierRefusal([{ name: 'decide', value: '{"model":"<模型名>"}' }], claude)).toBeNull();
+  expect(tierRefusal([{ name: 'standard', value: '' }], claude)).toBeNull();
+  expect(tierRefusal([{ name: 'standard', value: '{"model":' }], claude)).toEqual({ at: 0, message: tierText.unreadable });
+  expect(tierRefusal([{ name: 'standard', value: '{"model":"<模型名>"}' }], claude)).toBeNull();
   // Content the form filled in without a model: the executor's own default, which is how a
   // login adopted from a machine's report starts. Not a fault.
-  expect(tierRefusal([{ name: 'decide', value: '{"effortLevel":"high"}' }], claude)).toBeNull();
+  expect(tierRefusal([{ name: 'standard', value: '{"effortLevel":"high"}' }], claude)).toBeNull();
   expect(tierRefusal([
-    { name: 'decide', value: '{"model":"<模型名>"}' },
-    { name: 'execute', value: '{"effortLevel":"low"}' },
+    { name: 'standard', value: '{"model":"<模型名>"}' },
+    { name: 'light', value: '{"effortLevel":"low"}' },
   ], claude)).toBeNull();
 
   // An executor that declares no form is its raw text only, and nothing is known to check.
-  expect(tierRefusal([{ name: 'decide', value: 'whatever' }], undefined)).toBeNull();
+  expect(tierRefusal([{ name: 'standard', value: 'whatever' }], undefined)).toBeNull();
   // A name the system no longer uses cannot be saved, and is refused on its own row.
   expect(tierRefusal([{ name: 'plain', value: 'x' }], claude)).toEqual({ at: 0, message: `${tierText.stale}：${tierText.staleNote}` });
   // Two rows of one name would keep the last of them: about the list, not one row. The form
   // cannot make them (the tier names are fixed), so this guards the boundary itself.
   expect(tierRefusal([
-    { name: 'decide', value: '{"model":"<模型甲>"}' },
-    { name: 'decide', value: '{"model":"<模型乙>"}' },
-  ], claude)).toEqual({ at: null, message: '第 2 个档位和第 1 个都叫 decide：档位名不能重复' });
+    { name: 'standard', value: '{"model":"<模型甲>"}' },
+    { name: 'standard', value: '{"model":"<模型乙>"}' },
+  ], claude)).toEqual({ at: null, message: '第 2 个档位和第 1 个都叫 standard：档位名不能重复' });
   // What is wrong with the list itself is not beside any one row.
   expect(tierRefusal([{ name: ' ', value: '' }], claude)?.at).toBeNull();
   expect(tierRefusal([{ name: ' ', value: '' }], claude)?.message).toMatch(/第 1 个档位没有名字/);
@@ -161,21 +158,19 @@ test('a text its shape cannot read is refused beside that row; a model left out 
 // The rows the form holds: the three names always there, in their one order, each a blank row
 // when the account does not provide it, and then whatever names the ledger still keeps from
 // an older layout, in the order the account holds them. A blank row is one that says nothing.
-test('the form always draws the three tiers first, blank when the account does not provide them', () => {
+test('the form always draws the two tiers first, blank when the account does not provide them', () => {
   expect(tierRowsOf({
     plain: { kind: 'content', text: 'model=<旧>\n' },
     execute: { kind: 'content', text: 'model=<模型乙>\n' },
     decide: { kind: 'content', text: 'model=<模型甲>\n' },
   })).toEqual([
-    { name: 'operate', value: '', held: false },
-    { name: 'execute', value: 'model=<模型乙>\n', held: true },
-    { name: 'decide', value: 'model=<模型甲>\n', held: true },
+    { name: 'light', value: '', held: false },
+    { name: 'standard', value: 'model=<模型乙>\n', held: true },
     { name: 'plain', value: 'model=<旧>\n', held: true },
   ]);
   expect(tierRowsOf(undefined)).toEqual([
-    { name: 'operate', value: '', held: false },
-    { name: 'execute', value: '', held: false },
-    { name: 'decide', value: '', held: false },
+    { name: 'light', value: '', held: false },
+    { name: 'standard', value: '', held: false },
   ]);
   expect(blankTier({ name: 'decide', value: '  ' })).toBe(true);
   expect(blankTier({ name: 'decide', value: 'model=<模型名>\n' })).toBe(false);

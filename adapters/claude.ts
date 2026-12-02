@@ -91,6 +91,7 @@ function loginIdentity(stdout: string): ExecutorIdentity {
 // The CLI reads a settings file or a JSON string; tycho always hands it a file, so that
 // the tier's text never reaches a command line and both executors have one shape.
 function checkTier(tier: Tier): string | undefined {
+  if (tier.text === '') return undefined;
   return checkTierText(tier.text) ?? settingsProblem(tier.text);
 }
 
@@ -110,8 +111,7 @@ function command(turn: Turn, extra: string[] = []): Launch {
       'stream-json',
       '--verbose',
       '--include-partial-messages',
-      '--settings',
-      settingsOf(turn.tierPath),
+      ...(turn.tier.text === '' ? [] : ['--settings', settingsOf(turn.tierPath)]),
       '--permission-mode',
       turn.permissionMode ?? WORKER_MODE,
       '--add-dir',

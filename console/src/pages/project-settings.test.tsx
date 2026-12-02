@@ -67,8 +67,8 @@ test('project settings enriches selected login rows and edits per-project dispat
     dispatch_order: null,
     dispatch_slots: null,
     effective_dispatch_order: {
-      operate: ['a2', 'ml-lan', 'ml-official'],
-      execute: ['a1', 'a2', 'ml-lan', 'ml-official'],
+      light: ['a2', 'ml-lan', 'ml-official'],
+      standard: ['a1', 'a2', 'ml-lan', 'ml-official'],
       decide: ['a1'],
     },
   };
@@ -79,7 +79,7 @@ test('project settings enriches selected login rows and edits per-project dispat
       executor: 'claude',
       credential: 'set',
       tiers: {
-        execute: { kind: 'content', text: '{"model":"sonnet"}' },
+        standard: { kind: 'content', text: '{"model":"sonnet"}' },
         decide: { kind: 'content', text: '{"model":"opus"}' },
       },
       permission_mode: null,
@@ -93,8 +93,8 @@ test('project settings enriches selected login rows and edits per-project dispat
       executor: 'codex',
       credential: 'set',
       tiers: {
-        operate: { kind: 'content', text: 'model="mini"' },
-        execute: { kind: 'content', text: 'model="codex"' },
+        light: { kind: 'content', text: 'model="mini"' },
+        standard: { kind: 'content', text: 'model="codex"' },
       },
       permission_mode: null,
       timeout_ms: null,
@@ -107,7 +107,7 @@ test('project settings enriches selected login rows and edits per-project dispat
       executor: 'gemini',
       credential: 'set',
       tiers: {
-        execute: { kind: 'content', text: 'model="pro"' },
+        standard: { kind: 'content', text: 'model="pro"' },
       },
       permission_mode: null,
       timeout_ms: null,
@@ -130,7 +130,7 @@ test('project settings enriches selected login rows and edits per-project dispat
           configured: true,
           route_label: 'lan-gw',
           tiers: {
-            execute: { kind: 'content', text: '- id: agent-default-model\n  config:\n    provider: "lan-gw"\n    model: deepseek-flash\n' },
+            standard: { kind: 'content', text: '- id: agent-default-model\n  config:\n    provider: "lan-gw"\n    model: deepseek-flash\n' },
           },
           permission_mode: null,
           timeout_ms: null,
@@ -156,7 +156,7 @@ test('project settings enriches selected login rows and edits per-project dispat
           configured: true,
           route_label: 'deepseek-official',
           tiers: {
-            execute: { kind: 'content', text: '- id: agent-default-model\n  config:\n    provider: deepseek-official\n    model: deepseek-v4.1-flash\n' },
+            standard: { kind: 'content', text: '- id: agent-default-model\n  config:\n    provider: deepseek-official\n    model: deepseek-v4.1-flash\n' },
           },
           permission_mode: null,
           timeout_ms: null,
@@ -177,11 +177,11 @@ test('project settings enriches selected login rows and edits per-project dispat
         accounts,
         executors: ['claude', 'codex', 'gemini', 'dsh'],
         permission_modes: {},
-        dispatch_order: { operate: ['a2'], execute: ['a1', 'a2'], decide: ['a1'] },
+        dispatch_order: { light: ['a2'], standard: ['a1', 'a2'] },
         dispatch_slots: {
-          operate: { p1: ['a2'], p2: [], off: [] },
-          execute: { p1: ['a1', 'executor:dsh:lan-gw'], p2: ['a2', 'executor:dsh:deepseek-official'], off: [] },
-          decide: { p1: ['a1'], p2: [], off: [] },
+          light: { p1: ['a2'], p2: [], off: [] },
+          standard: { p1: ['a1', 'executor:dsh:lan-gw'], p2: ['a2', 'executor:dsh:deepseek-official'], off: [] },
+
         },
       };
     }
@@ -205,8 +205,7 @@ test('project settings enriches selected login rows and edits per-project dispat
   const loginsList = await within(article).findByRole('list', { name: '允许的账号' });
   const claudeRow = within(loginsList).getByRole('checkbox', { name: '账号 主力 Claude' }).closest('li')!;
   expect(claudeRow).toHaveTextContent('claude');
-  expect(claudeRow).toHaveTextContent('执行档');
-  expect(claudeRow).toHaveTextContent('决策档');
+  expect(claudeRow).toHaveTextContent('标准档');
 
   // Default mode: 沿用全局默认策略 shows distinct dsh routes cleanly in preview.
   const slotSection = within(article).getByRole('region', { name: '试跑 项目派发策略' });
@@ -223,7 +222,7 @@ test('project settings enriches selected login rows and edits per-project dispat
   expect(matrix).not.toHaveTextContent('未选 Gemini');
 
   // Exclude paid deepseek-official on execute tier while keeping lan-gw in P1, then save via PUT /api/projects/p1.
-  const officialGroup = within(matrix).getByRole('group', { name: '执行档 DSH · deepseek-official 优先级' });
+  const officialGroup = within(matrix).getByRole('group', { name: '标准档 DSH · deepseek-official 优先级' });
   await user.click(within(officialGroup).getByRole('button', { name: '把 DSH · deepseek-official 设为 停' }));
   await user.click(within(article).getByRole('button', { name: '保存' }));
 
@@ -233,9 +232,9 @@ test('project settings enriches selected login rows and edits per-project dispat
     method: 'PUT',
     body: {
       dispatch_slots: {
-        operate: { p1: ['a2'], p2: ['a1', 'executor:dsh:lan-gw', 'executor:dsh:deepseek-official'], off: [] },
-        execute: { p1: ['a1', 'executor:dsh:lan-gw'], p2: ['a2'], off: ['executor:dsh:deepseek-official'] },
-        decide: { p1: ['a1'], p2: ['a2', 'executor:dsh:lan-gw', 'executor:dsh:deepseek-official'], off: [] },
+        light: { p1: ['a2'], p2: ['a1', 'executor:dsh:lan-gw', 'executor:dsh:deepseek-official'], off: [] },
+        standard: { p1: ['a1', 'executor:dsh:lan-gw'], p2: ['a2'], off: ['executor:dsh:deepseek-official'] },
+
       },
     },
   });

@@ -71,7 +71,7 @@ function builtIn(case_id: string, variant: Variant, at: string, split: ReplaySpl
 const noSaving: ReadyNoticeCase['expected'] = { state: 'ready', router_can_accept: false, delivered: ['work_ready'], saved_router_turns: 0 };
 export const baselineCases: readonly ReadyNoticeCase[] = [
   builtIn('report-request', 'owner-review', '2026-10-01', 'tune', { ...noSaving, saved_router_turns: 1 }),
-  builtIn('granted-router-review', 'router-grant', '2026-10-15', 'tune', { ...noSaving, router_can_accept: true, saved_router_turns: 1 }),
+  builtIn('granted-router-review', 'router-grant', '2026-10-15', 'tune', { ...noSaving, saved_router_turns: 1 }),
   builtIn('legacy-request', 'old-task', '2026-10-25', 'tune', noSaving),
   builtIn('clean-owner-review', 'owner-review', '2026-11-01', 'release', { ...noSaving, saved_router_turns: 1 }),
   builtIn('parallel-report', 'parallel', '2026-11-02', 'release', { ...noSaving, saved_router_turns: 1 }),
@@ -258,7 +258,7 @@ async function simulate(frozen: ReadyNoticeCase['inputs'], dir: string, enabled:
     try {
       ledger.acceptTask(task.id, '报告已看过', ROUTER);
     } catch (error) {
-      if (!/没有授权负责人自己验收/.test((error as Error).message)) throw error;
+      if (!/没有授权负责人自己验收|这项任务需要主人验收/.test((error as Error).message)) throw error;
       routerCanAccept = false;
     }
     if (!routerCanAccept) ledger.acceptTask(task.id, '报告已看过', { actor: 'console' });

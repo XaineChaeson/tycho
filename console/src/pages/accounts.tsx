@@ -6,7 +6,7 @@ import { t as translate } from '@shared/i18n.ts';
 import { NEEDS_LOGIN_TEXT, credentialText, loginFull, loginStatusLine, machineLoginRefusedText, modelText, remainingPercent, tierDisplayLabel, tierText, usageReadLine } from '@shared/labels.ts';
 import { loginName, RETIRED_TIER_STANDING, takesTypedLogin } from '@shared/logins.ts';
 import { executorAuthState } from '@shared/node-protocol.ts';
-import { isTierId, TIERS, type TierId } from '@shared/tiers.ts';
+import { isTierInput, isTierId, TIERS, type TierId } from '@shared/tiers.ts';
 import { effectiveRouteOfLogin, executionPermissionSummary, type DispatchSlotsConfig, type TierDispatchSlots } from '@shared/dispatch-slots.ts';
 import { formatTime } from '@shared/time.ts';
 import { formatCompactTokens, formatProviderName, formatSpecialQuotaLabel } from '@/components/account-quota-popover';
@@ -36,7 +36,7 @@ import { accountsQuery, LOGINS_CHANGE, settingsQuery } from '@/lib/queries';
 import { resolveLogicalAccounts, unsignedPoolsForExecutor, type ResolvedLogicalAccount } from '@/lib/logical-accounts';
 import { isActiveMachine, machineLoginPath, machineLoginStanding } from '@/lib/machines';
 import {
-  accountBody, formOf, loginSettingsBody, modelsLine, tierEditorOf, tierRefusal, withAccount, withField, type AccountForm,
+  accountBody, formOf, loginSettingsBody, loginTierPatch, modelsLine, tierEditorOf, tierRefusal, withAccount, withField, type AccountForm,
 } from '@/lib/accounts';
 import type { Account, AccountModels, AccountsAndMachines, LoginTelemetry, Machine, MachineCheck, MachineLogin, PoolLoginView } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -1070,7 +1070,9 @@ function LoginDetail({ row, page, slotsByTier, unsignedPools, draft, busy, failu
       : null;
   const editor = tierEditorOf(page.tier_forms, login.executor);
   const tierEntries = Object.entries(login.tiers ?? {});
-  const staleTiers = tierEntries.filter(([tierName]) => !isTierId(tierName));
+  const staleTiers = tierEntries.filter(([tierName]) => !isTierInput(tierName));
+  const hasLegacyView = page.tier_contract !== 2 && tierEntries.some(([name]) => isTierInput(name) && !isTierId(name));
+  const shownTierIds = hasLegacyView ? tierEntries.filter(([name]) => isTierInput(name)).map(([name]) => name) : TIERS.map(({ id }) => id);
   const configuredCount = tierEntries.length;
 
   const perm = executionPermissionSummary(login.executor, login.permission_mode);
@@ -1296,13 +1298,14 @@ function LoginDetail({ row, page, slotsByTier, unsignedPools, draft, busy, failu
           <h3 className="text-xs font-semibold text-muted-foreground">{t('acct.detail.tiersHeading')}</h3>
           <span className="text-xs text-faint">{configuredCount > 0 ? t('acct.detail.tiersConfiguredCount', { count: configuredCount }) : t('acct.detail.tiersEmpty')}</span>
         </div>
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-          {TIERS.map((decl) => {
-            const tier = login.tiers?.[decl.id];
-            const tierName = tierDisplayLabel(decl.id, locale);
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          {shownTierIds.map((id) => {
+            const tier = login.tiers?.[id];
+            const tierName = tierDisplayLabel(id, locale);
+            const origin = isTierId(id) ? login.tier_origins?.[id] : undefined;
             if (!tier) {
               return (
-                <div key={decl.id} className="grid gap-1 rounded-lg border border-dashed border-border/80 bg-muted/25 px-3 py-2.5">
+                <div key={id} className="grid gap-1 rounded-lg border border-dashed border-border/80 bg-muted/25 px-3 py-2.5">
                   <span className="text-xs font-medium text-muted-foreground">{tierName}</span>
                   <span className="text-xs text-faint">{t('acct.tier.unconfigured')}</span>
                 </div>
@@ -1310,8 +1313,9 @@ function LoginDetail({ row, page, slotsByTier, unsignedPools, draft, busy, failu
             }
             const parsed = editor?.parse(tier.text);
             return (
-              <div key={decl.id} title={tier.text} className="grid content-start gap-1 rounded-lg border border-border bg-background/70 px-3 py-2.5">
+              <div key={id} title={tier.text} className="grid content-start gap-1 rounded-lg border border-border bg-background/70 px-3 py-2.5">
                 <span className="text-xs font-semibold text-foreground">{tierName}</span>
+                {origin && origin !== id ? <span className="text-2xs text-muted-foreground">{t('acct.tier.origin', { tier: tierDisplayLabel(origin, locale) })}</span> : null}
                 {parsed?.model ? (
                   <>
                     <Mono className="text-xs font-medium text-foreground">{parsed.model}</Mono>
@@ -1542,12 +1546,13 @@ export function AccountsPage() {
     setMovingOrder(tier);
     setOrderError(null);
     try {
-      const answer = await put<{ dispatch_slots?: DispatchSlotsConfig; dispatch_order?: Record<string, string[]> }>(
+      const answer = await put<{ dispatch_slots?: DispatchSlotsConfig; dispatch_order?: Record<string, string[]>; dispatch_config_version?: string }>(
         '/api/dispatch/slots',
-        { tier, p1: next.p1, p2: next.p2, off: next.off },
+        { tier, p1: next.p1, p2: next.p2, off: next.off, config_version: data?.dispatch_config_version },
       );
       client.setQueryData<AccountsAndMachines>(accountsQuery.queryKey, (page) => page && {
         ...page,
+        dispatch_config_version: answer.dispatch_config_version ?? page.dispatch_config_version,
         dispatch_slots: answer.dispatch_slots ?? { ...(page.dispatch_slots ?? {}), [tier]: next },
         ...(answer.dispatch_order ? { dispatch_order: answer.dispatch_order } : {}),
       });
@@ -1619,7 +1624,7 @@ export function AccountsPage() {
     const route = line === undefined ? undefined : page.provider_forms?.[form.executor]?.lines.find(({ id }) => id === line.line)?.route;
     const tiers = route === undefined ? form.tiers : withField(form.tiers, tierEditorOf(page.tier_forms, form.executor), 'provider', route);
     const body = accountBody({ ...form, tiers }, page.permission_modes[form.executor] ?? [], line === undefined ? undefined : sendableLine(line, page.provider_forms?.[form.executor]));
-    void changeAccount(key, () => put(`/api/accounts/${encodeURIComponent(account.id)}`, body), (accounts, answer) => withAccount(accounts, (answer as { account: Account }).account))
+    void changeAccount(key, () => put(`/api/accounts/${encodeURIComponent(account.id)}`, { ...body, ...loginTierPatch(body, account) }), (accounts, answer) => withAccount(accounts, (answer as { account: Account }).account))
       .then((taken) => { if (taken) setLines(({ [key]: _saved, ...rest }) => rest); });
   }
 
@@ -1673,7 +1678,7 @@ export function AccountsPage() {
       patch(key, { error: beside ? null : tierProblem.message, tierProblem: beside ? tierProblem : null });
       return;
     }
-    void changeOwn(key, () => put(machineLoginPath(machine, login), loginSettingsBody(form, data.permission_modes[form.executor] ?? [])));
+    void changeOwn(key, () => put(machineLoginPath(machine, login), loginTierPatch(loginSettingsBody(form, data.permission_modes[form.executor] ?? []), login)));
   }
 
   async function deleteOwn(machine: Machine, login: MachineLogin): Promise<void> {
@@ -1847,9 +1852,8 @@ export function AccountsPage() {
   );
   const slotsByTier = useMemo(
     () => (data ? effectiveSlotsByTier(data, logicalEntries) : {
-      operate: { p1: [], p2: [], off: [] },
-      execute: { p1: [], p2: [], off: [] },
-      decide: { p1: [], p2: [], off: [] },
+      light: { p1: [], p2: [], off: [] },
+      standard: { p1: [], p2: [], off: [] },
     }),
     [data, logicalEntries],
   );
@@ -2001,7 +2005,7 @@ export function AccountsPage() {
     );
   };
 
-  const decideP1Names = slotsByTier.decide.p1
+  const standardP1Names = slotsByTier.standard.p1
     .map((k) => logicalEntries.find((e) => e.key === k)?.name)
     .filter((name): name is string => Boolean(name));
 
@@ -2051,14 +2055,14 @@ export function AccountsPage() {
                 </button>
               </div>
 
-              {activeTab === 'pool' && decideP1Names.length > 0 ? (
+              {activeTab === 'pool' && standardP1Names.length > 0 ? (
                 <button
                   type="button"
                   onClick={() => setActiveTab('policy')}
                   className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border bg-raised px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-primary hover:text-foreground"
                 >
                   <span>{t('acct.decideP1Prefix')}</span>
-                  <strong className="font-medium text-foreground">{decideP1Names.join(' + ')}</strong>
+                  <strong className="font-medium text-foreground">{standardP1Names.join(' + ')}</strong>
                   <span className="text-primary">{t('acct.decideP1Edit')}</span>
                 </button>
               ) : null}

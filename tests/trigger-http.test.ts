@@ -99,3 +99,47 @@ test('a rule the service can no longer work out is listed with why, and stopped 
   assert.equal(stopped.status, 200);
   assert.equal((await json(stopped)).trigger.enabled, false);
 });
+
+test('console trigger policies validate on create and update and authorize the frozen task intent', async (t) => {
+  const { f, get, send } = await consoleApp(t);
+  const list = '/api/projects/' + f.projectId + '/triggers';
+  const at = SOON();
+  const rule = { name: '回归', instruction: '核对构建', schedule: { kind: 'once', at } };
+  for (const invalid of [{ review_policy: 'invalid' }, { owner_accept_required: 'yes' }]) {
+    assert.equal((await send('POST', list, { ...rule, ...invalid })).status, 400);
+  }
+  assert.deepEqual((await json(await get(list))).triggers, []);
+  assert.throws(() => f.ledger.createTrigger(f.projectId, { ...rule, review_policy: 'none' }, { actor: 'router' }), /只有主人/);
+  const made = await send('POST', list, { ...rule, review_policy: 'strict', owner_accept_required: true });
+  assert.equal(made.status, 201);
+  const { trigger } = await json(made);
+  assert.deepEqual([trigger.review_policy, trigger.owner_accept_required], ['strict', true]);
+  const edit = '/api/triggers/' + trigger.id;
+  for (const invalid of [{ review_policy: 'unknown' }, { owner_accept_required: null }]) {
+    assert.equal((await send('PUT', edit, invalid)).status, 400);
+  }
+  assert.throws(() => f.ledger.updateTrigger(trigger.id, { review_policy: 'fast_diff' }, { actor: 'router' }), /只有主人/);
+  assert.throws(() => f.ledger.updateTrigger(trigger.id, { owner_accept_required: false }, { actor: 'router' }), /只有主人/);
+  const owner = await send('PUT', edit, { review_policy: 'fast_diff' });
+  assert.equal(owner.status, 200);
+  const changed = (await json(owner)).trigger;
+  assert.deepEqual([changed.review_policy, changed.owner_accept_required, changed.revision], ['fast_diff', true, trigger.revision + 1]);
+  assert.equal(f.ledger.fireDue(new Date(at)).fired, 1);
+  const { message } = f.ledger.takeNextTurn(f.projectId)!;
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 'Change', goal: 'Goal' }, { actor: 'router', messageId: message.id });
+  assert.deepEqual([task.effective_review_policy, task.owner_accept_required], ['fast_diff', 1]);
+});
+
+test('an unmarked historical trigger cannot authorize a weaker task policy', (t) => {
+  const f = fixture(t);
+  const scheduled = f.ledger.createTrigger(f.projectId, { name: '旧规则', instruction: '核对', schedule: { kind: 'once', at: SOON() } }, { actor: 'router' });
+  const sql = "UPDATE trigger_rule SET params_json = json_set(params_json, '$.task_intent', json(?)) WHERE id = ?";
+  f.force(sql, JSON.stringify({ review_policy: 'none' }), scheduled.id);
+  assert.equal(f.ledger.fireDue(new Date(scheduled.next_at!)).fired, 1);
+  const { message } = f.ledger.takeNextTurn(f.projectId)!;
+  const fields = { projectId: f.projectId, title: 'Change', goal: 'Goal' };
+  const ctx = { actor: 'router', messageId: message.id };
+  assert.equal(f.ledger.createTask(fields, ctx).effective_review_policy, 'strict');
+  assert.throws(() => f.ledger.createTask({ ...fields, reviewPolicy: 'none' }, ctx), /只有主人/);
+  assert.equal(f.ledger.createTask({ ...fields, roleId: 'analyse', reviewPolicy: 'strict' }, ctx).effective_review_policy, 'strict');
+});

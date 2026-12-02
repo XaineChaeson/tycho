@@ -578,10 +578,10 @@ test('a Task no account of its project can ever take is held with the reason, an
   // No account holds the decide tier: the Task can never be placed, and says so. A tier
   // name outside the two would never reach the queue at all (docs/design/roles-and-tiers.md §8).
   const w = world(t, (accounts) => { accounts.t1!.tiers = { execute: claudeTier('/tiers/execute.json') }; });
-  const stuck = w.queued({ roleId: 'analyse' });
+  const stuck = w.queued({ roleId: 'analyse', tierOverride: { tier: 'decide' } });
   const fine = w.queued();
   await w.dispatcher.tick();
-  assert.deepEqual([w.f.task(stuck.id).state, w.f.task(stuck.id).reason], ['held', '派发失败：没有可用的登录：项目允许的登录里没有带档位 decide 的']);
+  assert.deepEqual([w.f.task(stuck.id).state, w.f.task(stuck.id).reason], ['held', '派发失败：没有可用的登录：项目允许的登录里没有带档位 standard 的']);
   assert.equal((await w.tick(fine))?.login_id, T1);
 });
 

@@ -1,3 +1,4 @@
+import { stripWorkflowSchema } from './synthetic-migration.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -144,6 +145,7 @@ test('schema migration 43 -> 44 seeds orchestrate role without overwriting exist
   const init = openLedger(path, { copyBeforeUpgrade: false });
   init.close();
   const raw = new DatabaseSync(path);
+  stripWorkflowSchema(raw);
   raw.prepare(`DELETE FROM role WHERE id = 'orchestrate'`).run();
   raw.prepare(`UPDATE setting SET value_json = '43' WHERE key = 'schema_version'`).run();
   raw.prepare(`UPDATE role SET name = '自定义验证' WHERE id = 'verify'`).run();

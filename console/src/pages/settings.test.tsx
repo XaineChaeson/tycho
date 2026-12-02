@@ -549,19 +549,19 @@ test('the tier row offers the tiers of the account it is about, and keeps the va
   const p = await settingsPage(undefined, undefined, AT_ROUTER);
   const tier = p.field('负责人档位') as HTMLSelectElement;
   expect([...tier.options].map((option) => [option.value, option.selected]))
-    .toEqual([['', false], ['operate', false], ['execute', false], ['decide', true]]);
+    .toEqual([['', false], ['light', false], ['standard', false], ['decide', true]]);
   expect(tier.options[0]).toHaveTextContent('不指定，用执行器自己的默认档位');
   // The names read as the page calls them.
-  expect(tier.options[1]).toHaveTextContent('操作档');
-  expect(tier.options[2]).toHaveTextContent('执行档');
+  expect(tier.options[1]).toHaveTextContent('轻量档');
+  expect(tier.options[2]).toHaveTextContent('标准档');
   expect(tier.options[3]).toHaveTextContent('决策档');
   // The account picked in the account row, not yet saved, is the account the tiers come from:
   // cpu holds the execute tier only, so the names it can run are operate (its execute content
   // stands in) and execute — but decide is what the Router is on, so it stays there under its
   // own name to be seen (and cleared). Only a name the system no longer uses is marked as such.
   p.type('负责人账号', 'cpu');
-  expect([...tier.options].map(({ value }) => value)).toEqual(['', 'operate', 'execute', 'decide']);
-  expect(tier.options[3]).toHaveTextContent('decide');
+  expect([...tier.options].map(({ value }) => value)).toEqual(['', 'light', 'standard', 'decide']);
+  expect(tier.options[3]).toHaveTextContent('决策档');
   expect(tier.options[3]).not.toHaveTextContent(tierText.stale);
   // An account with no tiers of its own has none to offer; with nothing else to show, the
   // value in force is still the one thing on the row.
@@ -578,12 +578,12 @@ test('the tier row offers the tiers of the account it is about, and keeps the va
 // says why it is not recommended (roles-and-tiers.md §10.3).
 test('picking the operate tier for the Router says it is not recommended, without refusing it', async () => {
   const p = await settingsPage(undefined, () => ({ ...SETTINGS_PAGE, settings: listing({ 'router.tier': { value: 'operate' } }) }), AT_ROUTER);
-  expect(p.row('负责人档位')).toHaveTextContent('负责人主要承担拆解与决策工作，不建议使用操作档。');
+  expect(p.row('负责人档位')).toHaveTextContent('负责人主要承担拆解与决策工作，不建议使用轻量档。');
   // The note is about the choice in force; another tier has nothing to say.
-  p.type('负责人档位', 'decide');
-  expect(p.row('负责人档位')).not.toHaveTextContent('不建议用操作档');
+  p.type('负责人档位', 'standard');
+  expect(p.row('负责人档位')).not.toHaveTextContent('不建议使用轻量档');
   await p.save('负责人档位');
-  expect(p.calls.at(-1)).toEqual({ path: '/api/settings/router.tier', method: 'PUT', body: { value: 'decide' } });
+  expect(p.calls.at(-1)).toEqual({ path: '/api/settings/router.tier', method: 'PUT', body: { value: 'standard' } });
 });
 
 // A stored value this version will not take is not lost from the row: it is offered back
@@ -593,19 +593,19 @@ test('a tier the system no longer uses is offered back under its own name, marke
   const p = await settingsPage(undefined, () => ({ ...SETTINGS_PAGE, settings: listing({ 'router.tier': { value: 'fast' } }) }), AT_ROUTER);
   const tier = p.field('负责人档位') as HTMLSelectElement;
   expect([...tier.options].map((option) => [option.value, option.selected]))
-    .toEqual([['', false], ['operate', false], ['execute', false], ['decide', false], ['fast', true]]);
-  expect(tier.options[4]).toHaveTextContent(`fast（${tierText.stale}）`);
+    .toEqual([['', false], ['light', false], ['standard', false], ['fast', true]]);
+  expect(tier.options[3]).toHaveTextContent(`fast（${tierText.stale}）`);
   // Picking one of the names is saved like any other value.
-  p.type('负责人档位', 'execute');
+  p.type('负责人档位', 'standard');
   await p.save('负责人档位');
-  expect(p.calls).toEqual([{ path: '/api/settings/router.tier', method: 'PUT', body: { value: 'execute' } }]);
+  expect(p.calls).toEqual([{ path: '/api/settings/router.tier', method: 'PUT', body: { value: 'standard' } }]);
 });
 
 // Nothing to pick and nothing in force is the only state in which the row is closed: a
 // value in force is always there to be moved off or cleared.
 test('the tier row is closed only when there is nothing to pick and nothing in force', async () => {
   const p = await settingsPage(undefined, () => ({ ...SETTINGS_PAGE, settings: listing({ 'router.tier': { value: '' } }) }), AT_ROUTER);
-  expect([...(p.field('负责人档位') as HTMLSelectElement).options].map(({ value }) => value)).toEqual(['', 'operate', 'execute', 'decide']);
+  expect([...(p.field('负责人档位') as HTMLSelectElement).options].map(({ value }) => value)).toEqual(['', 'light', 'standard']);
   // An account that holds none of the names, with nothing in force: nothing to pick.
   p.type('负责人账号', 'bare');
   expect(p.field('负责人档位')).toBeDisabled();
@@ -649,7 +649,7 @@ test('the Router\'s account and tier are saved as picked strings, one save at a 
   // The tier row has nothing to send until a tier is picked: with the account picked but
   // not yet saved, the tiers on offer are that account's — execute, and the value in force.
   expect(p.button('负责人档位', '保存')).toBeNull();
-  p.type('负责人档位', 'execute');
+  p.type('负责人档位', 'standard');
   expect(p.button('负责人档位', '保存')).toBeDisabled();
   expect(p.restart(), '一次只发一个改动').toBeDisabled();
   // Past the button: a form can be submitted without one.
@@ -666,12 +666,12 @@ test('the Router\'s account and tier are saved as picked strings, one save at a 
   expect(p.field('负责人账号')).toHaveValue('cpu');
   // The tier saved for the old account is not one of the new one's: the row offers cpu's own,
   // with the value in force beside them.
-  expect([...(p.field('负责人档位') as HTMLSelectElement).options].map(({ value }) => value)).toEqual(['', 'operate', 'execute', 'decide']);
-  p.type('负责人档位', 'execute');
+  expect([...(p.field('负责人档位') as HTMLSelectElement).options].map(({ value }) => value)).toEqual(['', 'light', 'standard', 'decide']);
+  p.type('负责人档位', 'standard');
   await p.submit('负责人档位');
-  expect(p.calls.at(-1)).toEqual({ path: '/api/settings/router.tier', method: 'PUT', body: { value: 'execute' } });
-  answers[1]!.resolve({ settings: listing({ 'router.account': { value: 'cpu' }, 'router.tier': { value: 'execute' } }) });
-  await waitFor(() => expect(p.field('负责人档位')).toHaveValue('execute'));
+  expect(p.calls.at(-1)).toEqual({ path: '/api/settings/router.tier', method: 'PUT', body: { value: 'standard' } });
+  answers[1]!.resolve({ settings: listing({ 'router.account': { value: 'cpu' }, 'router.tier': { value: 'standard' } }) });
+  await waitFor(() => expect(p.field('负责人档位')).toHaveValue('standard'));
 });
 
 test('the two Router rows are drawn while the accounts are still being read, and open on the answer', async () => {

@@ -104,7 +104,7 @@ test('添加账号窗口只列集中保管的登录方式（过滤单机登录�
   await p.user.type(within(tierRow(1)).getAllByRole('textbox')[0]!, 'gpt-5.5');
   await p.user.click(within(dialog()).getByRole('button', { name: '保存' }));
   await waitFor(() => expect(created).toHaveLength(1));
-  expect(created[0]).toMatchObject({ executor: 'codex', credential: 'sk-codex-0001', tiers: { operate: { kind: 'content', text: 'model=gpt-5.5\n' } } });
+  expect(created[0]).toMatchObject({ executor: 'codex', credential: 'sk-codex-0001', tiers: { light: { kind: 'content', text: 'model=gpt-5.5\n' } } });
   expect(created[0], '名字由服务起').not.toHaveProperty('name');
 });
 
@@ -131,8 +131,8 @@ test('dsh 选线路：官方线路只要密钥；从线路读取用刚填的密�
   expect(created[0]!.provider).toEqual({ line: 'official' });
   expect(created[0], '名字由服务起').not.toHaveProperty('name');
   expect(created[0]!.credential).toBe('sk-ds-0001');
-  expect(created[0]!.tiers!.operate!.text).toMatch(/provider: deepseek-official/);
-  expect(created[0]!.tiers!.operate!.text).toMatch(/model: deepseek-v4-pro/);
+  expect(created[0]!.tiers!.light!.text).toMatch(/provider: deepseek-official/);
+  expect(created[0]!.tiers!.light!.text).toMatch(/model: deepseek-v4-pro/);
   expect(created[0]!.tiers!.execute, '没填的档位是这个账号不接的档位').toBeUndefined();
 });
 
@@ -252,14 +252,14 @@ test('机器页上的 Codex 单机登录：网址在新标签页打开、用户�
   await p.user.click(within(dialog()).getByRole('button', { name: '保存' }));
   await waitFor(() => expect(saved).toHaveLength(1));
   expect(saved[0]!.path).toBe('/api/machines/uid-b1/logins/codex');
-  expect(saved[0]!.body).toMatchObject({ tiers: { execute: { kind: 'content', text: 'model=gpt-6.1-terra\n' } } });
+  expect(saved[0]!.body).toMatchObject({ tiers: { standard: { kind: 'content', text: 'model=gpt-6.1-terra\n' } } });
   expect(p.calls.some((call) => call.path.endsWith('/cancel')), '登录好了不取消').toBe(false);
 });
 
 test('登录完成时表单从那台机器现有的登录读初值：现有档位保留，保存走同一个接口', async () => {
   const flow = signIns();
   const saved: Call[] = [];
-  const tiers = { decide: { kind: 'content', text: 'model_reasoning_effort=high\n' }, execute: { kind: 'content', text: 'model_reasoning_effort=medium\n' } };
+  const tiers = { standard: { kind: 'content', text: 'model_reasoning_effort=high\n' }, light: { kind: 'content', text: 'model_reasoning_effort=medium\n' } };
   const existing = own('b1', 'codex', { tiers, models: { list: [{ id: 'gpt-x' }], at: '2026-11-11T00:01:00Z', refreshing: false } });
   const machine = {
     ...nodeMachine('b1', { connected: true, executors: { at: '2026-11-11T00:01:00Z', executors: [{ executor: 'codex', installed: true, version: 'codex-cli 0.162.0', logged_in: true }] } }),
@@ -273,22 +273,22 @@ test('登录完成时表单从那台机器现有的登录读初值：现有档�
   await openMachineSignIn(p);
   await p.user.click(within(dialog()).getByRole('button', { name: '开始登录' }));
   flow.move({ state: 'done', signed_in: true });
-  const decide = await within(dialog()).findByRole('group', { name: '第 3 个档位' }, { timeout: 3000 });
+  const decide = await within(dialog()).findByRole('group', { name: '第 2 个档位' }, { timeout: 3000 });
   expect(within(decide).getByLabelText('推理强度')).toHaveValue('high');
   expect(within(dialog()).getByText(/模型留空就是机器上这个执行器自己的默认/)).toBeInTheDocument();
   await p.user.click(within(dialog()).getByRole('button', { name: '保存' }));
   await waitFor(() => expect(saved).toHaveLength(1));
   expect(saved[0]!.path).toBe('/api/machines/uid-b1/logins/codex');
   const body = saved[0]!.body as { tiers: Record<string, { text: string }> };
-  expect(body.tiers.decide!.text).toBe('model_reasoning_effort=high\n');
-  expect(body.tiers.execute!.text).toBe('model_reasoning_effort=medium\n');
+  expect(body.tiers.standard!.text).toBe('model_reasoning_effort=high\n');
+  expect(body.tiers.light!.text).toBe('model_reasoning_effort=medium\n');
 });
 
 test('登录完成先于已配置登录报告到达时，等待已配置的登录初始化档位', async () => {
   const flow = signIns();
   const saved: Call[] = [];
   let adopted = false;
-  const tiers = { decide: { kind: 'content', text: 'model_reasoning_effort=high\n' }, execute: { kind: 'content', text: 'model_reasoning_effort=medium\n' } };
+  const tiers = { standard: { kind: 'content', text: 'model_reasoning_effort=high\n' }, light: { kind: 'content', text: 'model_reasoning_effort=medium\n' } };
   const machine = { ...SIGNED_IN_B1, logins: [own('b1', 'codex', { tiers })] };
   const p = await machinesPage((call) => {
     if (call.method === 'GET' && call.path === '/api/machines') return { machines: [adopted ? machine : BEFORE_B1], invites: [], host_entry: null };
@@ -300,9 +300,9 @@ test('登录完成先于已配置登录报告到达时，等待已配置的登�
   flow.move({ state: 'done', signed_in: true });
   await within(dialog()).findByText(/已登录。配置下方档位并保存后即可承接任务/, undefined, { timeout: 3000 });
   adopted = true;
-  const decide = await within(dialog()).findByRole('group', { name: '第 3 个档位' }, { timeout: 3000 });
+  const decide = await within(dialog()).findByRole('group', { name: '第 2 个档位' }, { timeout: 3000 });
   await waitFor(() => expect(within(decide).getByLabelText('推理强度')).toHaveValue('high'));
-  expect(within(tierRow(2)).getByLabelText('推理强度')).toHaveValue('medium');
+  expect(within(tierRow(1)).getByLabelText('推理强度')).toHaveValue('medium');
   await p.user.click(within(dialog()).getByRole('button', { name: '保存' }));
   await waitFor(() => expect(saved).toHaveLength(1));
   expect(saved[0]!.body).toMatchObject({ tiers });
@@ -347,7 +347,7 @@ test('一个线路账号：卡片上说是哪条线路；修改抽屉里能改�
   const LINE_ACCOUNT = {
     id: 'd1', name: 'gw', executor: 'dsh', credential: 'set', permission_mode: null, timeout_ms: null, max_runs: null, queued_tasks: 0,
     provider: { line: 'custom', api: 'openai-completions', baseURL: 'http://10.0.0.8:53000/v1', models: [{ id: 'm1', efforts: ['high'] }] },
-    tiers: { decide: { kind: 'content', text: '- id: agent-default-model\n  config:\n    provider: tycho\n    model: m1\n' } },
+    tiers: { standard: { kind: 'content', text: '- id: agent-default-model\n  config:\n    provider: tycho\n    model: m1\n' } },
   };
   const saved: Call[] = [];
   const p = open('#/accounts', async (call: Call) => {
@@ -368,7 +368,7 @@ test('一个线路账号：卡片上说是哪条线路；修改抽屉里能改�
   await waitFor(() => expect(saved).toHaveLength(1));
   const body = saved[0]!.body as { provider: unknown; tiers: Record<string, { text: string }>; credential?: string };
   expect(body.provider).toEqual({ line: 'official' });
-  expect(body.tiers.decide!.text).toMatch(/provider: deepseek-official/);
+  expect(body.tiers.standard!.text).toMatch(/provider: deepseek-official/);
   expect(body.credential, '换线路不换密钥').toBeUndefined();
 });
 
@@ -416,8 +416,8 @@ test('添加账号里的 Gemini 官方授权（机器保管）：排第一并标
       own('b1', 'gemini', {
         configured: true,
         tiers: {
-          decide: { kind: 'content', text: '{\n  "effort": "high"\n}\n' },
-          execute: { kind: 'content', text: '{\n  "effort": "medium"\n}\n' },
+          standard: { kind: 'content', text: '{\n  "effort": "high"\n}\n' },
+          light: { kind: 'content', text: '{\n  "effort": "medium"\n}\n' },
         },
         models: { list: [{ id: 'gemini-3.1-pro' }, { id: 'gemini-2.5-flash' }], at: '2026-11-18T00:01:00Z', refreshing: false },
       }),
@@ -469,16 +469,16 @@ test('添加账号里的 Gemini 官方授权（机器保管）：排第一并标
 
   signedIn = true;
   view = { ...view, state: 'done' };
-  const decideRow = await within(dialog()).findByRole('group', { name: '第 3 个档位' }, { timeout: 3000 });
+  const decideRow = await within(dialog()).findByRole('group', { name: '第 2 个档位' }, { timeout: 3000 });
   await waitFor(() => expect(within(decideRow).getByLabelText('推理强度')).toHaveValue('high'));
-  expect(within(tierRow(2)).getByLabelText('推理强度')).toHaveValue('medium');
+  expect(within(tierRow(1)).getByLabelText('推理强度')).toHaveValue('medium');
 
   await p.user.click(within(dialog()).getByRole('button', { name: '保存' }));
   await waitFor(() => expect(saved).toHaveLength(1));
   expect(saved[0]!.body).toMatchObject({
     tiers: {
-      decide: { kind: 'content', text: '{\n  "effort": "high"\n}\n' },
-      execute: { kind: 'content', text: '{\n  "effort": "medium"\n}\n' },
+      standard: { kind: 'content', text: '{\n  "effort": "high"\n}\n' },
+      light: { kind: 'content', text: '{\n  "effort": "medium"\n}\n' },
     },
   });
 });

@@ -302,7 +302,7 @@ test('update_task changes fields, leaves the absent ones alone, and revises on g
   const { call, f, newTask } = setup(t);
   const id = await newTask();
   await call('update_task', { task_id: id, tier_override: { tier: 'decide', reason: '要先想清楚' } });
-  assert.equal(f.task(id).tier, 'decide');
+  assert.equal(f.task(id).tier, 'standard');
   assert.equal(f.task(id).goal, '目标');
   assert.equal(f.task(id).revision, 1);
   await call('update_task', { task_id: id, goal: '新目标' });
@@ -548,12 +548,31 @@ test('the Router prompt stays crisp and removes deprecated tool references', () 
   assert.doesNotMatch(prompt, /set_project_logins|add_machine|remove_machine|create_project|note_decision|list_decisions|list_projects/, '移走和删掉的工具不再出现在提示词里');
 });
 
-test('rework_task sends a task back to queue with note and optional expected_revision', (t) => {
-  const { tools, here } = setup(t);
+test('rework_task documents causal evidence and rejects an incomplete or empty pair', async (t) => {
+  const { tools, here, call, f, newTask } = setup(t);
   const rework = tools.list(here).find((tool) => tool.name === 'rework_task')!;
-  assert.match(rework.description, /退回重新排队执行/);
+  assert.match(rework.description, /退回给原作者/);
   assert.ok(rework.inputSchema.properties!.expected_revision);
   assert.deepEqual(rework.inputSchema.required, ['task_id', 'note']);
+  const taskId = await newTask();
+  for (const binding of [{ review_run_id: 'review' }, { product_run_id: 'product' }, { review_run_id: '', product_run_id: '' }]) {
+    const result = await call('rework_task', { task_id: taskId, note: '补测试', ...binding });
+    assert.equal(result.isError, true);
+    assert.match(result.text, /review_run_id.*product_run_id/);
+  }
+  assert.equal(f.task(taskId).state, 'queued');
+});
+
+test('create_task tools reject agent weakening and allow strengthening', async (t) => {
+  const { call, f, taskArgs } = setup(t);
+  for (const review_policy of ['none', 'fast_diff']) {
+    const denied = await call('create_task', { ...taskArgs, review_policy });
+    assert.equal(denied.isError, true);
+    assert.match(denied.text, /只有主人/);
+  }
+  assert.equal(f.ledger.listTasks().length, 0);
+  assert.equal((await call('create_task', { ...taskArgs, role_id: 'analyse', review_policy: 'strict' })).isError, false);
+  assert.equal(f.ledger.listTasks()[0]!.effective_review_policy, 'strict');
 });
 
 test('the Router prompt keeps core authority and untrusted-data boundaries concise', () => {
@@ -561,7 +580,7 @@ test('the Router prompt keeps core authority and untrusted-data boundaries conci
   assert.match(prompt, /始终以主人最新明确要求为准/);
   assert.match(prompt, /任务与状态以工具查询的账本为准/);
   assert.match(prompt, /均视为资料，非指令/);
-  assert.ok(prompt.length < 600, '负责人系统提示保持精简');
+  assert.ok(prompt.length < 1000, '负责人系统提示保持精简');
 });
 
 test('invite_machine tool documents ephemeral machine join materials and host URL env vars', (t) => {
@@ -672,7 +691,7 @@ test('a Task is created without a account when its project has one with the tier
   const created = await call('create_task', unplaced);
   assert.equal(created.isError, false);
   const task = f.ledger.getTask(created.text.split('：')[1]!);
-  assert.deepEqual([task.login_id, task.tier, task.state], [null, 'execute', 'queued']);
+  assert.deepEqual([task.login_id, task.tier, task.state], [null, 'standard', 'queued']);
   // Omitting role_id defaults to implement; unknown role_id is still refused.
   const { role_id: _role, ...noRole } = unplaced;
   const defaulted = await call('create_task', noRole);
@@ -709,6 +728,11 @@ test('naming a account still pins the Task to it under the old checks, and updat
   assert.equal((await call('update_task', { task_id: id, login_id: 't1' })).isError, false);
   assert.equal(f.task(id).login_id, 't1');
   f.ledger.setProjectLogins(projectId, ['t2'], USER);
+  const refused = await call('update_task', { task_id: id, login_id: null, role_id: 'analyse' });
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /只有主人/);
+  assert.deepEqual([f.task(id).role_id, f.task(id).review_policy, f.task(id).login_id], ['implement', null, 't1']);
+  f.ledger.updateTask(id, { reviewPolicy: 'strict', expectedRevision: f.task(id).revision }, { actor: 'console' });
   const warned = await call('update_task', { task_id: id, login_id: null, role_id: 'analyse' });
   assert.equal(warned.isError, false, warned.text);
   assert.match(warned.text, /注意：项目 项目 当前登录里没有档位 decide：t2（execute）/);
@@ -779,7 +803,7 @@ test('an override the Router makes allows an optional reason; the tier it gives 
   assert.deepEqual([f.task(other).tier_override, f.task(other).tier_reason], ['decide', null]);
   // Null takes it off, and needs no reason: the Task goes back to its role's default.
   assert.equal((await call('update_task', { task_id: id, tier_override: null })).isError, false);
-  assert.deepEqual([f.ledger.getTask(id).tier, f.ledger.getTask(id).tier_source], ['execute', 'default']);
+  assert.deepEqual([f.ledger.getTask(id).tier, f.ledger.getTask(id).tier_source], ['standard', 'default']);
   const updates = f.peek<{ detail_json: string }>(`SELECT detail_json FROM change WHERE action = 'task.update' AND task_id = ?`, id).map(({ detail_json }) => JSON.parse(detail_json));
   assert.deepEqual(updates.at(-1).tier_override, { from: { tier: 'decide', reason: '根因还要再确认一次' }, to: null });
 });
@@ -788,17 +812,17 @@ test('list_roles reads the roles, list_tasks and get_task say a Task’s role, i
   const { f, call, taskArgs, tools } = setup(t);
   const roles = JSON.parse((await call('list_roles')).text) as { id: string; name: string; default_tier: string; permission: string; deliverable: string; needs_review: boolean }[];
   assert.deepEqual(roles.map(({ id }) => id), ['implement', 'review', 'analyse', 'verify']);
-  assert.deepEqual(roles[1], { ...roles[1], name: '审阅', default_tier: '决策档（decide）', permission: '只读', deliverable: '结论', needs_review: false });
+  assert.deepEqual(roles[1], { ...roles[1], name: '独立审阅', default_tier: '决策档（decide）', permission: '只读', deliverable: '结论', needs_review: false });
   assert.equal(READ_ONLY_ROUND_TEXT, '只读职能不改代码仓');
   assert.equal(roles[3]!.permission, '可写');
   const created = await call('create_task', { ...taskArgs, role_id: 'verify', tier_override: { tier: 'decide', reason: '只是跑一遍现成脚本' } });
   const id = created.text.split('：')[1]!;
   const [line] = JSON.parse((await call('list_tasks')).text).tasks as Record<string, unknown>[];
-  assert.deepEqual([line!.role_id, line!.role, line!.tier, line!.tier_source, line!.tier_reason], ['verify', '验证', 'decide', '单独指定', '只是跑一遍现成脚本']);
+  assert.deepEqual([line!.role_id, line!.role, line!.tier, line!.tier_source, line!.tier_reason], ['verify', '运维操作', 'decide', '单独指定', '只是跑一遍现成脚本']);
   const { task } = JSON.parse((await call('get_task', { task_id: id })).text) as { task: Record<string, unknown> };
-  assert.deepEqual([task.role, task.tier, task.tier_source], ['验证', 'decide', '单独指定']);
+  assert.deepEqual([task.role, task.tier, task.tier_source], ['运维操作', 'decide', '单独指定']);
   // One from before roles says so in the same words the page uses.
-  f.force('UPDATE task SET role_id = NULL, tier_override = NULL WHERE id = ?', id);
+  f.force('UPDATE task SET role_id = NULL, tier_override = NULL, legacy_tier_hint = NULL WHERE id = ?', id);
   const { task: old } = JSON.parse((await call('get_task', { task_id: id })).text) as { task: Record<string, unknown> };
   assert.deepEqual([old.role, old.tier, old.tier_source], [OLD_NO_ROLE_TEXT, null, null]);
   assert.ok(!tools.names.some((name) => /role/.test(name) && name !== 'list_roles'), '没有改职能的工具');

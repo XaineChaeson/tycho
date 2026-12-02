@@ -262,7 +262,7 @@ test('aggregates mixed Login x Tier groups with reviews, reworks, escalations, f
       endedAt: '2026-11-10T11:11:30.000Z', // 90_000 ms
     });
     runReviewVerdict(f, escalatedTask.id, reviewerCodex, REJECT);
-    assert.equal(f.task(escalatedTask.id).tier, 'execute');
+    assert.equal(f.task(escalatedTask.id).tier, 'standard');
     assert.equal(f.task(escalatedTask.id).tier_escalated, 0);
   }
   {
@@ -308,7 +308,7 @@ test('aggregates mixed Login x Tier groups with reviews, reworks, escalations, f
     runReviewVerdict(f, task.id, reviewerClaude, REJECT);
   }
   {
-    // Manual reworkTask on round 1, followed by a round 2 on a DIFFERENT tier/login (Claude Pro decide) that passes!
+    // Manual reworkTask on round 1, followed by a round 2 on a DIFFERENT tier/login (Claude Pro light) that passes!
     // Verifies same-ms change.seq correlation attaches rework to round 1 and NOT round 2.
     const manualReworkTask = f.queuedTask();
     runWorkRound(f, manualReworkTask.id, codexFast, {
@@ -318,10 +318,10 @@ test('aggregates mixed Login x Tier groups with reviews, reworks, escalations, f
     });
     f.ledger.reworkTask(manualReworkTask.id, '补充边界测试', f.task(manualReworkTask.id).revision, USER);
 
-    // Group 4 (round 1 of 2): (Claude Pro, claude, decide)
-    f.ledger.updateTask(manualReworkTask.id, { tierOverride: { tier: 'decide', reason: '提升档位复核' } }, USER);
+    // Group 4 (round 1 of 2): (Claude Pro, claude, light)
+    f.ledger.updateTask(manualReworkTask.id, { tierOverride: { tier: 'light', reason: '改用轻量档复核' } }, USER);
     runWorkRound(f, manualReworkTask.id, claudePro, {
-      tier: 'decide',
+      tier: 'light',
       usage: [usageRow('opus', 3000, 1000, 0.75)],
       startedAt: '2026-11-10T12:30:00.000Z',
       endedAt: '2026-11-10T12:32:00.000Z', // 120_000 ms
@@ -330,12 +330,12 @@ test('aggregates mixed Login x Tier groups with reviews, reworks, escalations, f
     // and instead test Group 4 review passes on clean tasks below.
   }
 
-  // Group 4: (Claude Pro, claude, decide) -> 2 additional reviewed passes (3 rounds total, 2 reviewed < 5) -> 'insufficient'
+  // Group 4: (Claude Pro, claude, light) -> 2 additional reviewed passes (3 rounds total, 2 reviewed < 5) -> 'insufficient'
   for (let i = 0; i < 2; i += 1) {
-    const task = f.newTask({ tierOverride: { tier: 'decide', reason: '高风险改动' } });
+    const task = f.newTask({ tierOverride: { tier: 'light', reason: '低风险改动' } });
     f.ledger.queueTask(task.id, USER);
     runWorkRound(f, task.id, claudePro, {
-      tier: 'decide',
+      tier: 'light',
       usage: [usageRow('opus', 3000, 1000, 0.75)],
       startedAt: '2026-11-10T13:00:00.000Z',
       endedAt: '2026-11-10T13:02:00.000Z', // 120_000 ms
@@ -351,10 +351,10 @@ test('aggregates mixed Login x Tier groups with reviews, reworks, escalations, f
     report.rows.map((r) => [r.login_name, r.executor, r.tier, r.rounds, r.advice.kind]),
     [
       // Sorted by rounds DESC, then executor ASC, tier ASC, login_name ASC
-      ['Claude Std', 'claude', 'execute', 7, 'steady'],
-      ['Claude Pro', 'claude', 'execute', 5, 'promote'],
-      ['Codex Fast', 'codex', 'execute', 5, 'caution'],
-      ['Claude Pro', 'claude', 'decide', 3, 'insufficient'],
+      ['Claude Std', 'claude', 'standard', 7, 'steady'],
+      ['Claude Pro', 'claude', 'standard', 5, 'promote'],
+      ['Codex Fast', 'codex', 'standard', 5, 'caution'],
+      ['Claude Pro', 'claude', 'light', 3, 'insufficient'],
     ],
   );
 

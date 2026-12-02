@@ -77,21 +77,21 @@ const pagesOf = (at: Stage): [string, string, (page: Page) => Locator][] => [
   ['overview', '#/', (view) => view.getByRole('main').getByRole('region', { name: '需要你处理' })],
   ['work-list', '#/work', (view) => view.getByRole('main').getByRole('link', { name: /发布新控制台/ })],
   ['work-ended', '#/work?show=ended', (view) => view.getByRole('search', { name: '筛选已结束的工作' })],
-  ['usage', '#/usage', (view) => view.getByRole('heading', { name: '剩余额度' })],
+  ['usage', '#/usage', (view) => view.getByRole('heading', { name: '用量', level: 1 })],
   ['projects', '#/projects', (view) => view.getByRole('list', { name: '项目' }).getByRole('link', { name: '项目 试跑' })],
-  ['project', `#/projects/${at.project}`, (view) => view.getByRole('textbox', { name: '给总控发消息' })],
-  ['project-work', `#/projects/${at.project}/work`, (view) => view.getByRole('main').getByRole('link', { name: /发布新控制台/ })],
+  ['project', `#/projects/${at.project}`, (view) => view.getByRole('textbox', { name: '给负责人发消息' })],
+  ['project-work', `#/projects/${at.project}/work`, (view) => view.getByRole('main').getByRole('button', { name: /发布新控制台/ })],
   ['project-triggers', `#/projects/${at.project}/triggers`, (view) => view.getByRole('region', { name: '试跑 的触发器' }).getByRole('button', { name: '新建触发器' })],
   ['project-settings', `#/projects/${at.project}/settings`, (view) => view.getByRole('article', { name: '项目 试跑' })],
-  ['roles', '#/roles', (view) => view.getByRole('region', { name: '职能 审阅' })],
-  ['knowledge', '#/knowledge', (view) => view.getByRole('navigation', { name: '知识的哪一部分' }).getByRole('link', { name: /^待处理/ })],
-  ['knowledge-access', '#/knowledge?view=access', (view) => view.getByRole('region', { name: '知识 MCP 客户端' })],
+  ['roles', '#/roles', (view) => view.getByRole('heading', { name: '职能', level: 1 })],
+  ['knowledge', '#/knowledge', (view) => view.getByRole('navigation', { name: '知识分区' }).getByRole('link', { name: /^待处理/ })],
+  ['knowledge-access', '#/knowledge?view=access', (view) => view.getByRole('link', { name: '外部 MCP 接入' })],
   ['work', `#/work/${at.work}`, (view) => view.getByRole('heading', { name: '发布新控制台' })],
   ['task-reported', `#/task/${at.reported}`, (view) => view.getByRole('heading', { name: '汇报' })],
   ['task-running', `#/task/${at.running}`, (view) => view.getByRole('heading', { name: '修登录页的提示' })],
   ['work-long', `#/work/${at.long}`, (view) => view.getByRole('heading', { name: LONG_TITLE })],
   ['task-long', `#/task/${at.long}`, (view) => view.getByRole('heading', { name: LONG_TITLE })],
-  ['settings', '#/settings', (view) => view.getByRole('region', { name: '总控' })],
+  ['settings', '#/settings', (view) => view.getByRole('heading', { name: '设置', level: 1 })],
   ['accounts', '#/accounts', (view) => view.getByRole('heading', { level: 1, name: '账号' })],
   ['machines', '#/machines', (view) => view.getByRole('heading', { level: 1, name: '机器' })],
 ];
@@ -212,24 +212,28 @@ test('sidebar footer controls fit and work in Chinese and English on desktop and
 test("a message sent to a project's Router shows at once and gets its reply", async () => {
   await projectsNav().getByRole('link', { name: /试跑/ }).click();
   await expect(page).toHaveURL(new RegExp(`#/projects/${stage.project}$`));
-  const box = page.getByRole('textbox', { name: '给总控发消息' });
+  const box = page.getByRole('textbox', { name: '给负责人发消息' });
+  await page.getByLabel('独立审阅策略').selectOption('fast_diff');
+  await page.getByLabel('由主人验收').check();
+  const sent = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === '/api/messages');
   await box.fill('冒烟：你好');
   await box.press('Enter');
+  expect((await sent).postDataJSON().task_intent).toEqual({ review_policy: 'fast_diff', owner_accept_required: true });
   const log = page.getByRole('log', { name: '对话' });
   await expect(log.getByText('冒烟：你好', { exact: true })).toBeVisible();
   await expect(log.getByText('回复：冒烟：你好')).toBeVisible();
   await expect(box).toHaveValue('');
   await log.getByRole('button', { name: '查看经过' }).last().click();
   const trajectory = page.getByRole('dialog', { name: '这条消息的处理经过' });
-  await expect(trajectory.getByText('发给总控的本轮输入')).toBeVisible();
-  await trajectory.getByText('发给总控的本轮输入').click();
+  await expect(trajectory.getByText('发给负责人的本轮输入')).toBeVisible();
+  await trajectory.getByText('发给负责人的本轮输入').click();
   await expect(trajectory.locator('pre').first()).toContainText('冒烟：你好');
   await page.keyboard.press('Escape');
   await expect(trajectory).toHaveCount(0);
   // The question a task is waiting on stands in the conversation too.
   await expect(log.getByText('冒烟用哪个浏览器？')).toBeVisible();
   // Beside the conversation, the project's work that is not over.
-  await expect(page.getByRole('complementary', { name: '这个项目的工作' }).getByRole('link', { name: /发布新控制台/ })).toBeVisible();
+  await expect(page.getByRole('complementary', { name: '项目工作台' }).getByRole('button', { name: /发布新控制台/ })).toBeVisible();
   // The button sends too.
   await box.fill('冒烟：再来');
   await page.getByRole('button', { name: '发送' }).click();
@@ -871,9 +875,9 @@ test('at a phone width every page fits: the side column is a menu and nothing sc
   expect(box!.x + box!.width, '选项伸到了卡片外面').toBeLessThanOrEqual(card!.x + card!.width);
   expect(box!.height, '长选项没有换行').toBeGreaterThan(60);
   // The work beside the conversation has no room here: it is the project's 工作 tab.
-  await expect(page.getByRole('complementary', { name: '这个项目的工作' })).toBeHidden();
+  await expect(page.getByRole('complementary', { name: '项目工作台' })).toBeHidden();
   await page.goto('/#/');
-  await expect(page.getByRole('main').getByRole('link', { name: LONG_TITLE })).toBeVisible();
+  await expect(page.getByRole('main').getByRole('link', { name: /^feature\/console-frontend-rewrite/ })).toBeVisible();
 
   // The menu opens over the page, takes the keyboard, and Escape shuts it again.
   await expect(views()).toBeHidden();
@@ -886,8 +890,8 @@ test('at a phone width every page fits: the side column is a menu and nothing sc
   await expect(page.getByRole('button', { name: '菜单' })).toBeFocused();
   // And it leads somewhere.
   await page.getByRole('button', { name: '菜单' }).click();
-  await views().getByRole('link', { name: '工作', exact: true }).click();
-  await expect(page).toHaveURL(/#\/work$/);
+  await views().getByRole('link', { name: '用量', exact: true }).click({ timeout: 5_000 });
+  await expect(page).toHaveURL(/#\/usage$/);
   await expect(views()).toBeHidden();
   // The page come to has its own bar, and its menu button has the keyboard.
   await expect(page.getByRole('button', { name: '菜单' })).toBeFocused();

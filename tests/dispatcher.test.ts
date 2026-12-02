@@ -165,7 +165,7 @@ test('a verify Task runs on a login that filled in only the execute tier, and it
   assert.equal(run.task_id, task.id);
   assert.equal(run.login_id, 't1');
   const snapshot = snapshotOf(run);
-  assert.deepEqual([snapshot.tier, snapshot.tier_from, snapshot.tier_value], ['operate', 'execute', claudeTier('/tiers/execute.json')]);
+  assert.deepEqual([snapshot.tier, snapshot.tier_from, snapshot.tier_value], ['light', 'standard', claudeTier('/tiers/execute.json')]);
 });
 
 test('history lists every earlier Run; a skill file in the data directory is not handed over', async (t) => {
@@ -432,7 +432,7 @@ test('the machine is asked for at each dispatch, and the Run keeps the one it wa
 test('a session is continued only on the machine it ran on', async (t) => {
   const hosts = ['h1', 'h2', 'h2'];
   const { dispatcher, launched, queued, snapshotOf, finish } = setup(t, { t1: LOGIN }, {
-    findMachine: async () => atMachine(hosts.shift()),
+    findMachine: async (_login, offered) => offered.some((machine) => machine.id === hosts[0]) ? atMachine(hosts.shift()) : undefined,
   }, {}, {}, ['h1', 'h2']);
   queued();
   await dispatcher.tick();

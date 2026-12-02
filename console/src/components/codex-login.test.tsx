@@ -136,7 +136,7 @@ test('Codex 设备码授权排在第一并标推荐，完成后填档位建全�
 
   await waitFor(() => expect(state.savedBodies).toHaveLength(1));
   expect(state.savedBodies[0]).toMatchObject({
-    tiers: { operate: { kind: 'content', text: 'model=gpt-5.4\n' } },
+    tiers: { light: { kind: 'content', text: 'model=gpt-5.4\n' } },
   });
 
   // Trigger relogin on existing OAuth Codex account.
@@ -189,7 +189,7 @@ test('Gemini 支持在添加账号窗口填 GEMINI_API_KEY 建全机通用账号
     executor: 'gemini',
     credential: 'AIzaSyGeminiManagedKey',
     tiers: {
-      execute: {
+      standard: {
         kind: 'content',
         text: '{\n  "model": "gemini-2.5-pro"\n}\n',
       },

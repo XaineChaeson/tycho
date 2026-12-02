@@ -143,10 +143,10 @@ test('a Task names only skills visible to its project regardless of role, and a 
   const task = make([forImplement, forImplement]);
   assert.deepEqual(JSON.parse(task.skills_json!), [forImplement], '同一个只点一次');
   // Changing role does not reject a project-visible named skill.
-  const rerole = f.ledger.updateTask(task.id, { roleId: 'analyse' }, USER);
+  const rerole = f.ledger.updateTask(task.id, { roleId: 'analyse' }, { actor: 'console' });
   assert.equal(rerole.role_id, 'analyse');
   const renamed = f.ledger.updateTask(task.id, { skillIds: [mine] }, USER);
-  assert.deepEqual([renamed.revision, JSON.parse(renamed.skills_json!)], [2, [mine]]);
+  assert.deepEqual([renamed.revision, JSON.parse(renamed.skills_json!)], [rerole.revision + 1, [mine]]);
   assert.equal(f.ledger.updateTask(task.id, { skillIds: [] }, USER).skills_json, null);
 });
 

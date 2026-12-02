@@ -5,8 +5,9 @@ import { dirname, join } from 'node:path';
 import { ACCOUNT_LOGIN_FIX, artifactsDroppedText, missingLoginText, taskStateLabels, runStateLabels, unverifiableText } from '../shared/labels.ts';
 import type { MachineEnds } from '../shared/labels.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { isTierId, TIER_IDS, tierLabel, tierOnlyText, type TierId } from '../shared/tiers.ts';
-import { ANALYSE_ROLE_ID, codeCheckAdopted, NO_ROLE_LOST_TEXT, NO_ROLE_REASON, readOnlyMissingText, REVIEW_ROLE_ID, ROLE_REQUIRED_TEXT, VERIFY_ROLE_ID, type CodeCheck, type PermissionId, type RoleConfig, type RunAccess, type TierSource } from '../shared/roles.ts';
+import { canonicalTier, legacyTierProjection, isLegacyTierId, isTierId, isTierInput, LEGACY_TIER_IDS, resolveTaskTier, resolveTier, TIER_IDS, tierDictionaryView, tierLabel, tierOnlyText, type LegacyTierId, type TierId, type TierInput } from '../shared/tiers.ts';
+import { effectiveReviewPolicy, isReviewPolicy, reviewPolicyRank, type ReviewPolicy, type TaskCreationIntent } from '../shared/review.ts';
+import { ANALYSE_ROLE_ID, codeCheckAdopted, legacyTierForRole, NO_ROLE_LOST_TEXT, NO_ROLE_REASON, readOnlyMissingText, REVIEW_ROLE_ID, REVIEW_SHAPE, ROLE_REQUIRED_TEXT, VERIFY_ROLE_ID, type CodeCheck, type PermissionId, type RoleConfig, type RunAccess, type TierSource } from '../shared/roles.ts';
 import { ADAPTERS } from '../adapters/all.ts';
 import { ownLoginTiersOf } from '../adapters/tier.ts';
 import { createNodePools, poolAllowedForProject, verifyPoolTokenHash } from './node-pools.ts';
@@ -38,16 +39,16 @@ import {
 import type { MachineInputs } from '../shared/machine-inputs.ts';
 import { accountLabelOf, accountNameProblem, ACCOUNT_NAME_MAX_CHARS, LOGIN_ALIASES_SETTING_KEY, loginName as displayLogin, machineLoginName, NO_CREDENTIAL_TEXT, parseLoginAliases, planLabelOf, retiredTier, type RetiredTier, type ExecutorIdentity } from '../shared/logins.ts';
 import type { NodeFacts, NodeSourceHead } from '../shared/node-protocol.ts';
-import { accessOf, sameConfig, loginConfig, machineConfig, inRange, machineAllowed } from '../runner/snapshot.ts';
+import { accessOf, sameConfig, sameLoginConfig, loginConfig, machineConfig, inRange, machineAllowed } from '../runner/snapshot.ts';
 import type { Executors, ModelInfo, Provider, Tier, Usage } from '../adapters/types.ts';
 import { insertUsage, keepDroppedRuns, normalizeRunUsage, recentLoginTelemetry, usageReport, type LoginTelemetry, type UsageOwner, type UsageQuery, type UsageReport } from './usage.ts';
 import { competenceReport, type CompetenceQuery } from './competence.ts';
 import type { CompetenceReport } from '../shared/competence.ts';
 import type { Ctx, DbHooks } from './db.ts';
-import { Db, nowIso, TASK_SELECT, writeChange } from './db.ts';
+import { Db, LEAD_POLL_OUTCOMES, nowIso, TASK_SELECT, writeChange, type LeadPollOutcome } from './db.ts';
 import { readOnlyRefusal } from './readonly.ts';
 import { createDegraded } from './degraded.ts';
-import { ConfirmationRequired, DegradedError, InputError } from './errors.ts';
+import { ConfirmationRequired, DegradedError, InputError, RevisionConflict } from './errors.ts';
 import { ulid } from './ids.ts';
 import { createKnowledge, DEFAULT_KNOWLEDGE_LIMITS, parseKnowledgeTask, type Change, type Entry, type KnowledgeLimits, type KnowledgeTask, type SweptKnowledgeTask } from './knowledge.ts';
 import { exportKnowledgeJsonl, importKnowledgeJsonl } from './knowledge-portable.ts';
@@ -59,7 +60,7 @@ import { readProjectFileBytes } from './project-files.ts';
 import { ENTRY_MACHINES_SETTING_KEY, isDirectorySkillId, SKILL_REGISTRY_SETTING_KEY, TASK_TIMEOUTS_SETTING_KEY, type EffectiveContextReport, type EntryMachinesMap, type SkillDirectoryScan, type SkillRegistryBinding, type SkillRegistryMap } from '../shared/skill-catalog.ts';
 import { applicableDirectorySkills, buildEffectiveContext, isUnsafeSlug, parseEntryMachines, parseSkillRegistry, revisionForDirectorySkill, scanSkillDirectory, syncManagedSkills, validateMachineIds, validateSkillBinding } from './skill-catalog.ts';
 import { generatedSize, type HostVersionState } from './knowledge-brief.ts';
-import { DISPATCH_SLOTS_SETTING_KEY, effectiveRouteOfLogin, normalizeDispatchSlotsConfig, normalizeRouteKey, normalizeTierSlots, parseDispatchSlots, parseExecutorSlotKey, parseProjectDispatchConfig, type DispatchSlotsConfig, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
+import { DISPATCH_SLOTS_SETTING_KEY, deriveEffectiveTierSlots, effectiveRouteOfLogin, equivalentSlotKeys, mergeTierSlots, normalizeDispatchSlotsConfig, normalizeRouteKey, normalizeTierSlots, parseDispatchSlots, parseExecutorSlotKey, parseProjectDispatchConfig, slotForLogin, type DispatchSlotsConfig, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
 import { EXECUTOR_AUTO_UPDATE_SETTING_KEY, normalizeExecutorAutoUpdatePolicy, parseExecutorAutoUpdatePolicy, type ExecutorAutoUpdatePolicy } from '../shared/executor-updates.ts';
 import { knowledgeRoleRefusal } from './roles.ts';
 import { createMessages } from './messages.ts';
@@ -263,7 +264,14 @@ export interface TaskRow {
   // The role the Task is, or null for one from before roles.
   role_id: string | null;
   // The Task's own tier, when it does not run on its role's default, and why.
-  tier_override: TierId | null;
+  tier_override: TierInput | null;
+  tier_raw?: string | null;
+  legacy_tier_hint?: LegacyTierId | null;
+  tier_override_contract?: 1 | 2;
+  review_policy?: ReviewPolicy | null;
+  effective_review_policy?: ReviewPolicy;
+  review_policy_source?: 'role' | 'override';
+  owner_accept_required?: 0 | 1;
   tier_reason: string | null;
   // Derived on every read (TASK_SELECT), never stored: the override, or else the tier the
   // round this review is bound to ran on, or else the role's default; null when there is
@@ -344,7 +352,7 @@ export function threadLifecycleOf(
 }
 
 interface TierOverride {
-  tier: TierId;
+  tier: TierInput;
   reason: string | null;
 }
 
@@ -426,7 +434,7 @@ export interface ExpiringAccount {
 
 interface RoleRow {
   id: string; created_at: string; updated_at: string; name: string; description: string;
-  default_tier: TierId; permission: RoleConfig['permission']; deliverable: RoleConfig['deliverable']; needs_review: number;
+  default_tier: TierInput; default_tier_contract?: 1 | 2; permission: RoleConfig['permission']; deliverable: RoleConfig['deliverable']; needs_review: number;
 }
 const roleRecord = (row: RoleRow): RoleRecord => ({ ...row, needs_review: row.needs_review === 1 });
 // A role's content, without when it was made: what a snapshot and a change row record.
@@ -588,6 +596,7 @@ interface AccountRow {
   updated_at: string;
   executor: string;
   tiers_json: string;
+  tiers_v2_json: string | null;
   permission_mode: string | null;
   timeout_ms: number | null;
   max_runs: number | null;
@@ -607,6 +616,7 @@ interface MachineLoginRow {
   created_at: string;
   updated_at: string;
   tiers_json: string;
+  tiers_v2_json: string | null;
   permission_mode: string | null;
   timeout_ms: number | null;
   max_runs: number | null;
@@ -744,14 +754,35 @@ export function usageNow(state: LoginState | undefined, now: number): UsageWindo
 // that tier until the owner fills it in — but it is not dropped in silence either: it comes
 // out as a retired tier, with what it named and where to put it right (shared/logins.ts).
 // No prototype: a tier name comes from the Router, and "constructor" is not a tier.
-function tiersOf(json: string, loginId: string): { tiers: Record<string, Tier>; retiredTiers?: RetiredTier[] } {
+function tiersOf(json: string, loginId: string, canonicalJson: string | null): { tiers: Record<string, Tier>; tiersV2?: Record<string, Tier>; retiredTiers?: RetiredTier[] } {
   const tiers: Record<string, Tier> = Object.create(null);
   const retired: RetiredTier[] = [];
   for (const [name, value] of Object.entries(JSON.parse(json) as Record<string, { kind?: unknown; text?: unknown; value?: unknown } | null>)) {
     if (value?.kind === 'content' && typeof value.text === 'string') tiers[name] = { kind: 'content', text: value.text };
-    else retired.push(retiredTier(loginId, name, typeof value?.value === 'string' ? value.value : JSON.stringify(value), tierLabel(name)));
+    if (!isLegacyTierId(name) || value?.kind !== 'content' || typeof value.text !== 'string') {
+      retired.push(retiredTier(loginId, name, typeof value?.value === 'string' ? value.value : JSON.stringify(value), tierLabel(name)));
+    }
   }
-  return { tiers, ...(retired.length === 0 ? {} : { retiredTiers: retired }) };
+  const canonical = canonicalJson ? JSON.parse(canonicalJson) as Record<string, Tier> : {};
+  const tiersV2 = Object.fromEntries(TIER_IDS.flatMap((key) => Object.hasOwn(canonical, key) ? [[key, canonical[key]!]] : []));
+  return { tiers, ...(Object.keys(tiersV2).length === 0 ? {} : { tiersV2 }), ...(retired.length === 0 ? {} : { retiredTiers: retired }) };
+}
+
+function mergeLoginTiers(login: Pick<Login, 'tiers' | 'tiersV2'>, row?: { tiers_json: string; tiers_v2_json: string | null }, reset: readonly TierInput[] = []): { legacy: string; canonical: string | null; settings: Pick<Login, 'tiers' | 'tiersV2'> } {
+  const legacy = row ? JSON.parse(row.tiers_json) as Record<string, Tier> : {};
+  const canonical = row?.tiers_v2_json ? JSON.parse(row.tiers_v2_json) as Record<string, Tier> : {};
+  const projected = tierDictionaryView({ tiers: legacy, tiersV2: canonical }, 1);
+  for (const tier of reset) delete (isTierId(tier) ? canonical : legacy)[tier];
+  for (const [key, value] of Object.entries(login.tiers)) {
+    if (isTierId(key)) canonical[key] = value;
+    if (isLegacyTierId(key) && (Object.hasOwn(legacy, key) || !sameConfig(projected[key], value))) legacy[key] = value;
+  }
+  for (const key of TIER_IDS) {
+    if (login.tiersV2 && Object.hasOwn(login.tiersV2, key)) canonical[key] = login.tiersV2[key]!;
+  }
+  const canonicalJson = Object.keys(canonical).length === 0 ? null : JSON.stringify(canonical);
+  const legacyJson = JSON.stringify(legacy);
+  return { legacy: legacyJson, canonical: canonicalJson, settings: tiersOf(legacyJson, '', canonicalJson) };
 }
 
 function accountOf(row: AccountRow): AccountRecord {
@@ -760,7 +791,7 @@ function accountOf(row: AccountRow): AccountRecord {
     name: row.name,
     executor: row.executor,
     ...(row.permission_mode === null ? {} : { permissionMode: row.permission_mode }),
-    ...tiersOf(row.tiers_json, row.name),
+    ...tiersOf(row.tiers_json, row.name, row.tiers_v2_json),
     ...(row.timeout_ms === null ? {} : { timeoutMs: row.timeout_ms }),
     ...(row.max_runs === null ? {} : { maxRuns: row.max_runs }),
     ...(row.provider_json === null ? {} : { provider: JSON.parse(row.provider_json) as Provider }),
@@ -776,7 +807,7 @@ function machineLoginOf(row: MachineLoginRow): MachineLoginRecord {
     executor: row.executor,
     machine: row.machine_id,
     ...(row.permission_mode === null ? {} : { permissionMode: row.permission_mode }),
-    ...tiersOf(row.tiers_json, `${row.machine_id}/${row.executor}`),
+    ...tiersOf(row.tiers_json, `${row.machine_id}/${row.executor}`, row.tiers_v2_json),
     ...(row.timeout_ms === null ? {} : { timeoutMs: row.timeout_ms }),
     ...(row.max_runs === null ? {} : { maxRuns: row.max_runs }),
     created_at: row.created_at,
@@ -1229,7 +1260,7 @@ function inferPlainProseSummary(finalReply: string): string {
   return firstLine.length > 200 ? `${firstLine.slice(0, 199)}…` : firstLine;
 }
 
-function parseProjectDispatchOrder(raw: string | null | undefined): Partial<Record<TierId, string[]>> | null {
+function parseProjectDispatchOrder(raw: string | null | undefined): Partial<Record<TierInput, string[]>> | null {
   return parseProjectDispatchConfig(raw).order;
 }
 
@@ -1408,6 +1439,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     whitelisted: (actor, channel) => (readSetting<Whitelist>('whitelist', {})[channel] ?? []).includes(actor),
     newTopic: (projectId, ctx) => messages.newTopic(projectId, ctx),
     answerApproval: (id, answers, actor, via, messageId) => api.answerApproval(id, answers, actor, via, messageId),
+    currentProduct: (taskId) => api.currentProduct(taskId),
   });
   // Gate and curation Tasks are made by the knowledge module, with the same checks as any
   // other, and queued at once (docs/design/knowledge-and-skills.md §3, §5.3). Bound late: the
@@ -1714,7 +1746,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // Router's tools insist on the reason; the owner may leave it out (§3.3).
   function overrideOf(override: TierOverrideInput | null | undefined): TierOverride | null {
     if (override === undefined || override === null) return null;
-    if (typeof override.tier !== 'string' || !isTierId(override.tier)) throw new InputError(tierOnlyText(String(override.tier)));
+    if (!isTierInput(override.tier)) throw new InputError(tierOnlyText(String(override.tier)));
     const reason = typeof override.reason === 'string' && override.reason.trim() !== '' ? override.reason.trim() : null;
     return { tier: override.tier, reason };
   }
@@ -1737,6 +1769,18 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // the revision unmoved. Whoever sends a Task back — the owner, the Router, a review's
   // rejection — goes through here.
   function sendBack(task: TaskRow, note: string, ctx: Ctx, detail: Record<string, unknown> = {}): string {
+    if (task.state === 'done' && !task.owner_accept_required) {
+      const snapshot = latestEndedRun(task.id)?.snapshot_json;
+      const frozen = snapshot ? JSON.parse(snapshot) as { owner_accept_required?: boolean } : undefined;
+      if (frozen?.owner_accept_required === undefined) {
+        const prior = db.get<{ actor: string }>(
+          "SELECT actor FROM change WHERE task_id = ? AND action = 'task.accept' ORDER BY seq DESC LIMIT 1", task.id);
+        if (prior?.actor !== 'router') {
+          db.run('UPDATE task SET owner_accept_required = 1 WHERE id = ?', task.id);
+          detail = { ...detail, owner_accept_required: true, historical_acceptance: true };
+        }
+      }
+    }
     const id = ulid();
     db.run(
       `INSERT INTO input (id, created_at, task_id, text, actor, message_id, state) VALUES (?, ?, ?, ?, ?, ?, 'queued')`,
@@ -1782,12 +1826,13 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // pinned to now.
   function productOf(task: TaskRow): Product {
     const run = latestRun(task.id);
-    const role = run === undefined ? undefined : (JSON.parse(run.snapshot_json) as { role?: { needs_review?: boolean } }).role;
+    const frozen = run === undefined ? undefined : JSON.parse(run.snapshot_json) as { review_policy?: ReviewPolicy; role?: { needs_review?: boolean } };
+    const policy = effectiveReviewPolicy({ review_policy: frozen?.review_policy, needsReview: frozen?.role?.needs_review });
     const pinned = api.taskSource(task.id)?.pinned ?? null;
     const report = run && finalMessageDelivery(run) ? runReport(run.id) : undefined;
     const roundSource = run === undefined ? null : (roundSourceOf(run) ?? (pinned === null ? null : snapshotSourceOf(pinned)));
     return {
-      runId: run?.id ?? null, revision: task.revision, files: registeredFiles(run), needsReview: role?.needs_review === true,
+      runId: run?.id ?? null, revision: task.revision, files: registeredFiles(run), needsReview: policy !== 'none', review_policy: policy,
       reviewed: run === undefined ? null : roundCode(run, roundSource),
       ...(run && finalMessageDelivery(run) ? { report: report ? reportBinding(report) : null } : {}),
       pinned: pinned === null ? null : (pinned.kind === 'repo'
@@ -1816,7 +1861,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // where it lives by the service before this call (shared/sources.ts ReviewedCommit). The
   // Router names the Task and nothing else. Only a Task waiting to be accepted has a product
   // to review.
-  function bindReview(reviewed: TaskRow, registered: { runId?: string; revision?: number; registration?: string; reviewed?: ReviewedCommit | null }): ReviewOf {
+  function bindReview(reviewed: TaskRow, registered: { runId?: string; revision?: number; registration?: string; reviewed?: ReviewedCommit | null; policy?: ReviewPolicy }): ReviewOf {
     const run = db.all<RunRow>('SELECT * FROM run WHERE task_id = ? ORDER BY rowid DESC', reviewed.id).find((each) => each.state === 'ended');
     if (!['ready', 'done', 'held'].includes(reviewed.state) || !run) {
       throw new InputError(`任务 ${reviewed.id} 没有已结束的轮次，暂时没有可审的产物`);
@@ -1838,6 +1883,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     const commit = finalReport ? undefined : checkedCommit(registered.reviewed);
     const start = taskStartOf(reviewed.id);
     const tier = (JSON.parse(run.snapshot_json) as { tier?: unknown }).tier;
+    const required = effectiveReviewPolicy(productOf(reviewed));
+    const policy = registered.policy ?? (required === 'none' ? 'strict' : required);
+    if (!isReviewPolicy(policy) || policy === 'none' || reviewPolicyRank(policy) < reviewPolicyRank(required)) {
+      throw new InputError('审阅级别须达到当前产物的要求');
+    }
     return {
       task_id: reviewed.id, run_id: run.id, revision: reviewed.revision,
       title: reviewed.title, goal: reviewed.goal, scope: reviewed.scope, acceptance: reviewed.acceptance,
@@ -1845,7 +1895,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       ...(start === null ? {} : { start }),
       ...(finalReport ? { report: reportBinding(finalReport) } : {}),
       files, writers: writersOf(rounds), at: nowIso(),
-      ...(typeof tier === 'string' && isTierId(tier) ? { tier } : {}),
+      review_policy: policy,
+      ...(isTierInput(tier) ? { tier } : {}),
     };
   }
 
@@ -1904,7 +1955,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
   // The bindings of the passes a Task's reviews handed over, oldest first.
   const passesOf = (task: TaskRow): ReviewOf[] => reviewsOf(task.id)
-    .filter((review) => verdictRecord(review)?.result === 'pass')
+    .filter((review) => {
+      const verdict = verdictRecord(review);
+      return verdict?.result === 'pass' && verdict.current;
+    })
     .map((review) => parseReviewOf(review.review_of_json)!);
 
   // The pass that opens acceptance for the product the Task holds now, if any: the newest
@@ -1919,10 +1973,16 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // this Task had, and it carries `without_review` (acceptTask). The one reading of that line, so
   // the release entry and a landing ask the same question in the same words.
   function acceptedWithoutReview(taskId: string): boolean {
-    const accepted = db.get<{ detail_json: string }>(
-      `SELECT detail_json FROM change WHERE task_id = ? AND action = 'task.accept' ORDER BY seq DESC LIMIT 1`, taskId,
+    const accepted = db.get<{ detail_json: string; seq: number }>(
+      `SELECT detail_json, seq FROM change WHERE task_id = ? AND action = 'task.accept' ORDER BY seq DESC LIMIT 1`, taskId,
     );
-    return accepted !== undefined && (JSON.parse(accepted.detail_json) as { without_review?: boolean }).without_review === true;
+    if (!accepted) return false;
+    const detail = JSON.parse(accepted.detail_json) as { without_review?: boolean; product?: Product };
+    const task = loadTask(taskId);
+    if (!detail.without_review || task.state !== "done") return false;
+    if (detail.product) return sameConfig(detail.product, productOf(task));
+    return !db.get(`SELECT 1 FROM change WHERE task_id = ? AND seq > ?
+      AND action IN ('run.create', 'task.update', 'task.rework', 'task.continue')`, taskId, accepted.seq);
   }
 
   // A step its project granted the Router (shared/grants.ts). The gates in front of a step are
@@ -1932,6 +1992,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     if (task.project_id === null) throw new InputError(notGrantedText(grant));
     const effective = api.effectiveProjectGrants(task.project_id, task.lead_id ?? null);
     if (!effective.includes(grant)) throw new InputError(notGrantedText(grant));
+    if (grant === 'accept' && task.owner_accept_required === 1) throw new InputError('这项任务需要主人验收');
     if (grant === 'release') requireState(task, ['done'], GRANTS[grant].label + '（先验收）');
   }
 
@@ -2242,62 +2303,34 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // project it was in says so in the timeline.
   function scrubDispatchOrders(removedIds: ReadonlySet<string>): void {
     if (removedIds.size === 0) return;
-    // Also scrub deleted login IDs from global dispatch_slots_v1 so stale IDs never accumulate.
-    const globalRow = db.get<{ value_json: string }>('SELECT value_json FROM setting WHERE key = ?', DISPATCH_SLOTS_SETTING_KEY);
-    if (globalRow) {
-      const globalSlots = parseDispatchSlots(globalRow.value_json);
-      if (globalSlots) {
-        let globalChanged = false;
-        const nextGlobal: DispatchSlotsConfig = {};
-        for (const tier of TIER_IDS) {
-          const tierSlots = globalSlots[tier];
-          if (!tierSlots) continue;
-          const p1 = tierSlots.p1.filter((id) => !removedIds.has(id));
-          const p2 = tierSlots.p2.filter((id) => !removedIds.has(id));
-          const off = tierSlots.off.filter((id) => !removedIds.has(id));
-          if (p1.length !== tierSlots.p1.length || p2.length !== tierSlots.p2.length || off.length !== tierSlots.off.length) globalChanged = true;
-          nextGlobal[tier] = { p1, p2, off };
-        }
-        if (globalChanged) {
-          db.run('UPDATE setting SET value_json = ? WHERE key = ?', JSON.stringify(nextGlobal), DISPATCH_SLOTS_SETTING_KEY);
+    const omit = (ids: unknown) => Array.isArray(ids) ? ids.filter((id) => typeof id !== "string" || !removedIds.has(id)) : ids;
+    const scrub = (raw: Record<string, unknown>, names: readonly TierInput[]) => {
+      const next = { ...raw };
+      for (const tier of names) {
+        if (!Object.hasOwn(raw, tier)) continue;
+        const value = raw[tier];
+        if (Array.isArray(value)) {
+          next[tier] = omit(value);
+        } else if (value && typeof value === "object") {
+          const slots = { ...value } as Record<string, unknown>;
+          for (const key of ["p1", "p2", "off"]) if (Object.hasOwn(slots, key)) slots[key] = omit(slots[key]);
+          next[tier] = slots;
         }
       }
+      return next;
+    };
+    for (const [key, names] of [[DISPATCH_SLOTS_SETTING_KEY, LEGACY_TIER_IDS], ["dispatch_slots_v2", TIER_IDS], ["dispatch_order_v2", TIER_IDS]] as const) {
+      const raw = readSetting<Record<string, unknown>>(key, {});
+      const next = scrub(raw, names);
+      if (!sameConfig(raw, next)) writeSetting(key, next);
     }
-    for (const project of db.all<{ id: string; dispatch_order_json: string | null }>('SELECT id, dispatch_order_json FROM project WHERE dispatch_order_json IS NOT NULL ORDER BY rowid')) {
-      const { slots, order } = parseProjectDispatchConfig(project.dispatch_order_json);
-      if (!slots && !order) {
-        db.run('UPDATE project SET dispatch_order_json = NULL WHERE id = ?', project.id);
-        continue;
+    for (const [column, names] of [["dispatch_order_json", LEGACY_TIER_IDS], ["dispatch_order_v2_json", TIER_IDS]] as const) {
+      const rows = db.all<{ id: string; config: string }>(`SELECT id, ${column} AS config FROM project WHERE ${column} IS NOT NULL`);
+      for (const row of rows) {
+        const raw = JSON.parse(row.config) as Record<string, unknown>;
+        const next = scrub(raw, names);
+        if (!sameConfig(raw, next)) db.run(`UPDATE project SET ${column} = ? WHERE id = ?`, JSON.stringify(next), row.id);
       }
-      if (slots) {
-        let changed = false;
-        const next: DispatchSlotsConfig = {};
-        for (const tier of TIER_IDS) {
-          const tierSlots = slots[tier];
-          if (!tierSlots) continue;
-          const p1 = tierSlots.p1.filter((id) => !removedIds.has(id));
-          const p2 = tierSlots.p2.filter((id) => !removedIds.has(id));
-          const off = tierSlots.off.filter((id) => !removedIds.has(id));
-          if (p1.length !== tierSlots.p1.length || p2.length !== tierSlots.p2.length || off.length !== tierSlots.off.length) changed = true;
-          next[tier] = { p1, p2, off };
-        }
-        if (!changed) continue;
-        const nextJson = Object.keys(next).length > 0 ? JSON.stringify(next) : null;
-        db.run('UPDATE project SET dispatch_order_json = ? WHERE id = ?', nextJson, project.id);
-        continue;
-      }
-      let changed = false;
-      const next: Partial<Record<TierId, string[]>> = {};
-      for (const tier of TIER_IDS) {
-        const list = order?.[tier];
-        if (!list) continue;
-        const kept = list.filter((id) => !removedIds.has(id));
-        if (kept.length !== list.length) changed = true;
-        if (kept.length > 0) next[tier] = kept;
-      }
-      if (!changed) continue;
-      const nextJson = Object.keys(next).length > 0 ? JSON.stringify(next) : null;
-      db.run('UPDATE project SET dispatch_order_json = ? WHERE id = ?', nextJson, project.id);
     }
   }
   function forgetMachineInProjects(machine: MachineRecord, uid: string, ctx: Ctx): void {
@@ -2499,58 +2532,134 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     }
     return orderedLogins;
   }
-  function loginOrder(tier: string | null, projectId?: string | null): string[] {
-    const all = everyLogin();
-    if (tier === null || !isTierId(tier)) return all;
-    const globalListed = (tuned(dispatchOrderKey(tier)) as readonly string[]).filter(loginExists);
-    let projectListed: string[] = [];
-    if (projectId !== undefined && projectId !== null) {
-      const row = db.get<{ dispatch_order_json: string | null }>('SELECT dispatch_order_json FROM project WHERE id = ?', projectId);
-      const { slots, order } = parseProjectDispatchConfig(row?.dispatch_order_json);
-      const tierSlots = slots?.[tier];
-      if (tierSlots) {
-        projectListed = expandTierSlotsToLoginIds(tierSlots).filter(loginExists);
-      } else {
-        const tierList = order?.[tier];
-        if (tierList && tierList.length > 0) {
-          projectListed = tierList.filter(loginExists);
+  function writeProjectDispatch(projectId: string, input: unknown, ctx: Ctx, contract: 1 | 2, shape: "slots" | "order"): void {
+    const column = contract === 2 ? "dispatch_order_v2_json" : "dispatch_order_json";
+    const row = db.get<{ config: string | null }>(`SELECT ${column} AS config FROM project WHERE id = ?`, projectId);
+    if (!row) throw new InputError("没有这个项目");
+    const stored = row.config ? JSON.parse(row.config) as Record<string, unknown> : {};
+    const next = { ...stored };
+    const names: readonly TierInput[] = contract === 2 ? TIER_IDS : LEGACY_TIER_IDS;
+    const canonical = contract === 1 ? projectDispatchConfig(projectId, 2) : undefined;
+    if (input === null) {
+      for (const name of names) delete next[name];
+    } else {
+      if (!input || typeof input !== "object" || Array.isArray(input)) throw new InputError("派发策略须为对象或 null");
+      for (const [tier, value] of Object.entries(input)) {
+        if (!isTierInput(tier) || !names.includes(tier)) throw new InputError(tierOnlyText(tier));
+        if (value === null) { delete next[tier]; continue; }
+        if (shape === "slots") {
+          const normalized = normalizeTierSlots(value);
+          if (!normalized) throw new InputError("派发槽位格式不正确");
+          if (!Object.hasOwn(stored, tier) && canonical && sameConfig(canonical.slots?.[canonicalTier(tier)!], normalized)) continue;
+          next[tier] = normalized;
+        } else {
+          if (!Array.isArray(value) || value.some((id) => typeof id !== "string")) throw new InputError("派发顺序须为登录 ID 列表");
+          const order = [...new Set(value.map((id: string) => id.trim()).filter(Boolean))];
+          if (!Object.hasOwn(stored, tier) && canonical && sameConfig(canonical.order?.[canonicalTier(tier)!], order)) continue;
+          next[tier] = order;
         }
       }
     }
-    const seen = new Set<string>();
-    const merged: string[] = [];
-    for (const id of [...projectListed, ...globalListed, ...all]) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-      merged.push(id);
-    }
-    return merged;
+    if (sameConfig(stored, next)) return;
+    db.run(`UPDATE project SET ${column} = ? WHERE id = ?`, Object.keys(next).length ? JSON.stringify(next) : null, projectId);
+    writeChange(db, "project.update", ctx, {}, { project_id: projectId, dispatch_contract: contract, [`dispatch_${shape}`]: { from: stored, to: next } });
   }
-  function projectDispatchOrder(projectId: string): Partial<Record<TierId, string[]>> | null {
-    const row = db.get<{ dispatch_order_json: string | null }>('SELECT dispatch_order_json FROM project WHERE id = ?', projectId);
+
+  function projectDispatchConfig(projectId: string, contract: 1 | 2) {
+    const row = db.get<{ dispatch_order_json: string | null; dispatch_order_v2_json: string | null }>(
+      'SELECT dispatch_order_json, dispatch_order_v2_json FROM project WHERE id = ?', projectId);
     if (!row) throw new InputError(`项目不存在：${projectId}`);
-    const parsed = parseProjectDispatchOrder(row.dispatch_order_json);
-    if (!parsed) return null;
-    const out: Partial<Record<TierId, string[]>> = {};
-    for (const tier of TIER_IDS) {
-      const filtered = (parsed[tier] ?? []).filter(loginExists);
-      if (filtered.length > 0) out[tier] = filtered;
+    return contract === 2
+      ? parseProjectDispatchConfig(row.dispatch_order_v2_json, TIER_IDS)
+      : parseProjectDispatchConfig(row.dispatch_order_json, LEGACY_TIER_IDS);
+  }
+
+  function globalSlots(contract: 1 | 2): DispatchSlotsConfig | null {
+    const names = contract === 2 ? TIER_IDS : LEGACY_TIER_IDS;
+    const key = contract === 2 ? 'dispatch_slots_v2' : DISPATCH_SLOTS_SETTING_KEY;
+    const row = db.get<{ value_json: string }>('SELECT value_json FROM setting WHERE key = ?', key);
+    return parseDispatchSlots(row?.value_json, names);
+  }
+
+  type DispatchBranch = { source?: 'project' | 'global'; slots?: TierDispatchSlots; order: readonly string[]; conflicts?: Record<string, readonly [1 | 2 | 'off', 1 | 2 | 'off']> };
+  function dispatchBranch(tier: TierInput, projectId: string | null): DispatchBranch | undefined {
+    const contract = isTierId(tier) ? 2 : 1;
+    const project = projectId === null ? undefined : projectDispatchConfig(projectId, contract);
+    const globalOrder = tuned(dispatchOrderKey(tier));
+    const projectSlots = project?.slots?.[tier];
+    if (projectSlots) return { source: 'project', slots: projectSlots, order: [...expandTierSlotsToLoginIds(projectSlots), ...globalOrder] };
+    const projectOrder = project?.order?.[tier];
+    if (projectOrder) return { source: 'project', order: [...projectOrder, ...globalOrder] };
+    const slots = globalSlots(contract)?.[tier];
+    if (slots) return { source: 'global', slots, order: [...expandTierSlotsToLoginIds(slots), ...globalOrder] };
+    const savedOrder = contract === 2 ? readSetting<Partial<Record<TierInput, unknown>>>('dispatch_order_v2', {})[tier] : undefined;
+    if (globalOrder.length > 0 || (Array.isArray(savedOrder) && savedOrder.length === 0)) return { source: 'global', order: globalOrder };
+    return undefined;
+  }
+
+  function taskDispatchPolicy(tier: TierInput, projectId: string | null, reportConflicts = false): DispatchBranch {
+    const explicit = dispatchBranch(tier, projectId);
+    if (explicit) return explicit;
+    if (tier === 'light') return dispatchBranch('operate', projectId) ?? { order: [] };
+    if (tier !== 'standard') return { order: [] };
+    const execute = dispatchBranch('execute', projectId);
+    const decide = dispatchBranch('decide', projectId);
+    if (!execute || !decide) return execute ?? decide ?? { order: [] };
+    const order = [...new Set([...execute.order, ...decide.order])];
+    if (!execute.slots && !decide.slots) return { order };
+    const logins = everyLogin().map(currentLogin).filter((login): login is Login => login !== undefined);
+    const ids = logins.map(({ id }) => id);
+    const byId = new Map(logins.map((login) => [login.id, login]));
+    const ordered = [...new Set([...order.filter((id) => byId.has(id)), ...ids])];
+    const states = api.loginStates();
+    const routes = (id: string) => states.get(id)?.identity;
+    const branchSlot = (raw: LegacyTierId, branch: DispatchBranch) => {
+      const slots = branch.slots ?? deriveEffectiveTierSlots(ids, undefined, branch.order);
+      return (id: string) => {
+        const login = byId.get(id)!;
+        const route = effectiveRouteOfLogin({ routeLabel: routes(id)?.routeLabel, tiers: login.tiers }, raw);
+        return slotForLogin({ ...login, route }, slots, equivalentSlotKeys(login, logins, routes, raw), raw) ?? 2;
+      };
+    };
+    const executeSlot = branchSlot('execute', execute);
+    const decideSlot = branchSlot('decide', decide);
+    const slots = mergeTierSlots(ordered, executeSlot, decideSlot);
+    if (!reportConflicts) return { slots, order };
+    const conflicts: NonNullable<DispatchBranch['conflicts']> = Object.create(null);
+    for (const id of ordered) {
+      const left = executeSlot(id);
+      const right = decideSlot(id);
+      if (left !== right) conflicts[id] = [left, right];
     }
-    return Object.keys(out).length > 0 ? out : null;
+    return { slots, order, conflicts };
   }
-  function projectDispatchSlots(projectId: string): DispatchSlotsConfig | null {
-    const row = db.get<{ dispatch_order_json: string | null }>('SELECT dispatch_order_json FROM project WHERE id = ?', projectId);
-    if (!row) throw new InputError(`项目不存在：${projectId}`);
-    return parseProjectDispatchConfig(row.dispatch_order_json).slots;
+
+  function loginOrder(tier: string | null, projectId: string | null = null): string[] {
+    const all = everyLogin();
+    if (!isTierInput(tier)) return all;
+    const policy = taskDispatchPolicy(tier, projectId);
+    return [...new Set([...policy.order.filter(loginExists), ...all])];
   }
-  function effectiveProjectDispatchOrder(projectId: string): Record<TierId, string[]> {
+  function projectDispatchOrder(projectId: string, contract: 1 | 2 = 1): Partial<Record<TierInput, string[]>> | null {
+    const order = projectDispatchConfig(projectId, contract).order;
+    if (!order) return null;
+    const pairs = Object.entries(order).flatMap(([key, value]) => {
+      const visible = value.filter(loginExists);
+      return visible.length ? [[key, visible]] : [];
+    });
+    return pairs.length ? Object.fromEntries(pairs) : null;
+  }
+  function projectDispatchSlots(projectId: string, contract: 1 | 2 = 1): DispatchSlotsConfig | null {
+    return projectDispatchConfig(projectId, contract).slots;
+  }
+  function effectiveProjectDispatchOrder(projectId: string, contract: 1 | 2 = 1): Partial<Record<TierInput, string[]>> {
     if (!db.get('SELECT 1 FROM project WHERE id = ?', projectId)) {
       throw new InputError(`项目不存在：${projectId}`);
     }
     const allowed = new Set(loginPool({ project_id: projectId }).ids);
     return Object.fromEntries(
-      TIER_IDS.map((tier) => [tier, loginOrder(tier, projectId).filter((id) => allowed.has(id))]),
-    ) as Record<TierId, string[]>;
+      (contract === 2 ? TIER_IDS : LEGACY_TIER_IDS).map((tier) => [tier, loginOrder(tier, projectId).filter((id) => allowed.has(id))]),
+    );
   }
   // The effective pool, the one place it is derived (docs/design/project-sessions.md §5): a
   // project's every login or only those it lists, a knowledge Task's knowledge logins (knowledge
@@ -2846,7 +2955,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // holds them, so it reads them here, in the transaction that applies them, by the settings'
   // own rule of what is in force.
   function tuned<K extends SettingKey>(key: K): SettingValue<K> {
-    return inForce(readSetting<Record<string, unknown>>('tunables', {}), key);
+    return inForce(tunablesOf(), key);
   }
 
   // The ledger's one judgement of "this work ended long enough ago for what it left on disk to
@@ -2937,6 +3046,17 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         return [{ id: row.id, name: row.name, expected, credentialAt: row.credential_at, expired: now.getTime() >= Date.parse(expected) }];
       })
       .filter(({ expected }) => insideWindow(expected, now.getTime()));
+  }
+
+  function tunablesOf(): Record<string, unknown> {
+    const tunables = readSetting<Record<string, unknown>>("tunables", {});
+    const { "dispatch.order.light": _light, "dispatch.order.standard": _standard, ...result } = tunables;
+    const order = readSetting<Record<string, unknown>>("dispatch_order_v2", {});
+    for (const tier of TIER_IDS) if (Object.hasOwn(order, tier)) result[dispatchOrderKey(tier)] = order[tier];
+    const router = readSetting<unknown>("router_tier_v2", null);
+    if (router === "" || isTierId(router)) result["router.tier"] = router;
+    else if (isTierId(result["router.tier"])) delete result["router.tier"];
+    return result;
   }
 
   function writeSetting(key: string, value: unknown): void {
@@ -4116,12 +4236,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
     readyOwnerRequestedIds(): Set<string> {
       const rows = db.all<{ task_id: string }>(
-        `SELECT DISTINCT c.task_id
-         FROM change c
-         JOIN task t ON t.id = c.task_id
-         WHERE t.state = 'ready'
-           AND c.action = 'task.create'
-           AND json_extract(c.detail_json, '$.on_ready') = 'notify_owner'`,
+        `SELECT id AS task_id FROM task WHERE state = 'ready' AND owner_accept_required = 1`,
       );
       return new Set(rows.map((r) => r.task_id));
     },
@@ -4163,7 +4278,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       const ownerRequested = opts?.ownerRequested
         ? opts.ownerRequested.has(task.id)
         : Boolean(db.get(
-          `SELECT 1 FROM change WHERE task_id = ? AND action = 'task.create' AND json_extract(detail_json, '$.on_ready') = 'notify_owner' LIMIT 1`,
+          'SELECT 1 FROM task WHERE id = ? AND owner_accept_required = 1',
           task.id,
         ));
       if (ownerRequested) return false;
@@ -4519,6 +4634,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     loginOrder,
     projectDispatchOrder,
     projectDispatchSlots,
+    taskDispatchPolicy,
     effectiveProjectDispatchOrder,
     loginRefusal,
     spreadExecutorsOf,
@@ -4649,6 +4765,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         loginId?: string;
         roleId?: string;
         tierOverride?: TierOverrideInput | null;
+        reviewPolicy?: ReviewPolicy | null;
+        ownerAcceptRequired?: boolean;
+        legacyTierRequest?: boolean;
         // The logins its next rounds try first, in the Router's order, with why.
         prefer?: { loginIds: readonly string[]; reason?: string | null } | null;
         priority?: number;
@@ -4656,7 +4775,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // files over for, the registration that taking made, and the commit the round
         // reported, checked where it lives (service/accept.ts). The binding itself is made
         // here from the files that registration holds and that commit.
-        reviewOf?: { taskId: string; runId?: string; revision?: number; registration?: string; reviewed?: ReviewedCommit | null };
+        reviewOf?: { taskId: string; runId?: string; revision?: number; registration?: string; reviewed?: ReviewedCommit | null; policy?: ReviewPolicy };
         // For a knowledge gate or curation Task: what it gates or curates. Only the knowledge
         // module makes one; no tool or page passes it.
         knowledge?: KnowledgeTask;
@@ -4687,7 +4806,35 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return write(() => {
         if (isBlank(fields.title) || isBlank(fields.goal)) throw new InputError('标题和目标不能为空');
         const roleId = isBlank(fields.roleId) ? 'implement' : fields.roleId!.trim();
-        requireRole(roleId);
+        const role = requireRole(roleId);
+        const defaultPolicy = effectiveReviewPolicy({ needsReview: role.needs_review });
+        const requestedPolicy = fields.reviewPolicy;
+        if (requestedPolicy != null && !isReviewPolicy(requestedPolicy)) {
+          throw new InputError('review_policy 只能为 none、fast_diff、strict 或 null');
+        }
+        const minimum = Math.max(reviewPolicyRank(defaultPolicy), reviewPolicyRank(requestedPolicy ?? defaultPolicy));
+        const intents = ctx.actor === 'router' ? [...new Set(ctx.messageIds ?? (ctx.messageId ? [ctx.messageId] : []))]
+          .flatMap((messageId) => db.all<{ actor: string; detail_json: string }>(
+            `SELECT change.actor, change.detail_json FROM change JOIN message ON message.id = change.message_id
+             WHERE change.message_id = ? AND change.action = 'message.task_intent'
+               AND message.project_id IS ? AND message.lead_id IS ?`, messageId, fields.projectId, fields.leadId ?? null))
+          .map(({ actor, detail_json }) => {
+            const intent = JSON.parse(detail_json) as TaskCreationIntent & { review_policy_authorized?: boolean };
+            return { ...intent, authorized: actor === 'console' || (actor.startsWith('trigger:') && intent.review_policy_authorized === true) };
+          }) : [];
+        const prescribed = intents.flatMap(({ review_policy: value, authorized }) =>
+          isReviewPolicy(value) && (authorized || reviewPolicyRank(value) >= minimum) ? [value] : [])
+          .sort((a, b) => reviewPolicyRank(b) - reviewPolicyRank(a))[0];
+        const policy = roleId === REVIEW_ROLE_ID || fields.knowledge !== undefined ? requestedPolicy : prescribed ?? requestedPolicy;
+        if (roleId === REVIEW_ROLE_ID || fields.knowledge !== undefined) {
+          if (requestedPolicy && requestedPolicy !== 'none') throw new InputError('独立审阅或知识任务沿用其结构化门禁');
+        } else if (ctx.actor !== 'console' && prescribed === undefined && policy != null
+          && reviewPolicyRank(policy) < reviewPolicyRank(defaultPolicy)) {
+          throw new InputError('只有主人能放宽职能默认的审阅要求');
+        }
+        if (fields.ownerAcceptRequired !== undefined && typeof fields.ownerAcceptRequired !== 'boolean') {
+          throw new InputError('owner_accept_required 必须为布尔值');
+        }
         const timeoutOverride = parseTaskTimeoutOverride(fields.timeoutMs);
         if (fields.onReady !== undefined && fields.onReady !== 'notify_owner') {
           throw new InputError('on_ready 只能为 notify_owner');
@@ -4775,6 +4922,13 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           preferMachineId,
           effectiveLeadId,
         );
+        const rawHint = override?.tier ?? binding?.tier ?? (fields.legacyTierRequest
+          ? legacyTierForRole(roleId, roleOf(roleId)?.default_tier)
+          : undefined);
+        db.run('UPDATE task SET review_policy = ?, owner_accept_required = ?, legacy_tier_hint = ?, tier_override_contract = ? WHERE id = ?',
+          policy ?? null, Number(fields.ownerAcceptRequired === true || fields.onReady === 'notify_owner'
+            || intents.some((intent) => intent.owner_accept_required === true)),
+          isLegacyTierId(rawHint) ? rawHint : null, 2, id);
         if (timeoutOverride !== null) {
           const tt = readTaskTimeouts();
           writeSetting(TASK_TIMEOUTS_SETTING_KEY, { ...tt, [id]: timeoutOverride });
@@ -4810,6 +4964,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         roleId?: string;
         // Null takes the override off: the Task then runs on its role's default tier.
         tierOverride?: TierOverrideInput | null;
+        reviewPolicy?: ReviewPolicy | null;
+        ownerAcceptRequired?: boolean;
+        expectedRevision?: number;
+        legacyTierRequest?: boolean;
         // The logins its next rounds try first, in the Router's order; null takes it off.
         // Like the pin, it is not part of what the Task asks: no new revision.
         prefer?: { loginIds: readonly string[]; reason?: string | null } | null;
@@ -4841,6 +4999,33 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (patch.roleId !== undefined) requireRole(patch.roleId);
         if (patch.roleId !== undefined && task.knowledge_json !== null) requireKnowledgeRole(patch.roleId);
         const override = patch.tierOverride === undefined ? undefined : overrideOf(patch.tierOverride);
+        const policyInput = patch.reviewPolicy !== undefined || patch.ownerAcceptRequired !== undefined;
+        const nextPolicy = patch.reviewPolicy === undefined ? task.review_policy ?? null : patch.reviewPolicy;
+        const nextOwner = patch.ownerAcceptRequired === undefined ? task.owner_accept_required ?? 0 : Number(patch.ownerAcceptRequired);
+        const changingPolicy = nextPolicy !== (task.review_policy ?? null) || nextOwner !== (task.owner_accept_required ?? 0);
+        const roleId = patch.roleId ?? task.role_id;
+        const nextRole = roleId === null ? undefined : roleOf(roleId);
+        if (policyInput) {
+          if (nextPolicy !== null && !isReviewPolicy(nextPolicy)) throw new InputError('review_policy 只能为 none、fast_diff、strict 或 null');
+          if (patch.ownerAcceptRequired !== undefined && typeof patch.ownerAcceptRequired !== 'boolean') throw new InputError('owner_accept_required 必须为布尔值');
+          if (!Number.isSafeInteger(patch.expectedRevision)) throw new InputError('修改审阅或人工验收要求须提供 expected_revision');
+          if (patch.expectedRevision !== task.revision) throw new RevisionConflict(task.revision);
+        }
+        if (changingPolicy) {
+          requireState(task, ['draft', 'queued', 'ready', 'held', 'waiting_person', 'waiting_timer'], '修改审阅或验收要求');
+          requireNoActiveRun(task, '修改审阅或验收要求');
+          if (task.state === 'ready' && patch.requeue !== true) throw new InputError('修改待验收任务的策略须显式重新排队');
+        }
+        if ((nextRole?.id === REVIEW_ROLE_ID || task.knowledge_json !== null) && nextPolicy && nextPolicy !== 'none') {
+          throw new InputError('独立审阅或知识任务沿用其结构化门禁');
+        }
+        const effectiveNext = effectiveReviewPolicy({ review_policy: nextPolicy, needsReview: nextRole?.needs_review });
+        const previousPolicy = task.effective_review_policy ?? "none";
+        if ((policyInput || patch.roleId !== undefined) && ctx.actor !== 'console'
+          && (reviewPolicyRank(effectiveNext) < reviewPolicyRank(previousPolicy)
+            || (task.owner_accept_required === 1 && nextOwner === 0))) {
+          throw new InputError('只有主人能放宽已要求的审阅或人工验收');
+        }
         const prefer = patch.prefer === undefined ? undefined : preferOf(patch.prefer);
         // A bound review task stays in review role so its binding remains consistent.
         if (patch.roleId !== undefined && patch.roleId !== task.role_id && task.review_of_json !== null) {
@@ -4884,12 +5069,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // the one being recorded for the next one.
         const sourceMoved = sourceJson !== task.source_json;
         const machineMoved = nextMachineId !== task.machine_id || nextPoolId !== (task.pool_id ?? null);
+        const permissionChanged = patch.roleId !== undefined && task.permission !== null && nextRole?.permission !== task.permission;
         if (sourceMoved) requireNoActiveRun(task, '改派代码来源');
         if (machineMoved) requireNoActiveRun(task, '改派目标机器或算力池');
+        if (permissionChanged) requireNoActiveRun(task, '变更执行权限');
         if (isBlank(next.title) || isBlank(next.goal)) throw new InputError('标题和目标不能为空');
         const revised =
           next.goal !== task.goal || next.scope !== task.scope || next.acceptance !== task.acceptance
-          || skillsJson !== task.skills_json || sourceMoved;
+          || skillsJson !== task.skills_json || sourceMoved || changingPolicy || permissionChanged;
         // Settlement refusing the old receipt protects the ledger, but the Worker
         // would keep acting on the old brief; the stop has to come first.
         if (revised && (task.state === 'stopping' || activeRun(task))) {
@@ -4921,13 +5108,23 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           nextPreferMachineId,
           taskId,
         );
+        if (changingPolicy) {
+          db.run('UPDATE task SET review_policy = ?, owner_accept_required = ? WHERE id = ?', nextPolicy, nextOwner, taskId);
+        }
+        if (override !== undefined || patch.roleId !== undefined) {
+          const raw = override === undefined ? task.tier_override : override?.tier;
+          const hint = raw ?? parseReviewOf(task.review_of_json)?.tier
+            ?? (patch.legacyTierRequest && nextRole ? legacyTierForRole(nextRole.id, nextRole.default_tier) : undefined);
+          db.run('UPDATE task SET legacy_tier_hint = ? WHERE id = ?', isLegacyTierId(hint) ? hint : null, taskId);
+          if (override !== undefined) db.run('UPDATE task SET tier_override_contract = 2 WHERE id = ?', taskId);
+        }
         // Pending questions and finished work both answer the old revision.
         // When `requeue: true` on a `ready` task, re-queue immediately instead of parking in held.
         if (patch.requeue === true && task.state === 'ready') {
           requireNoActiveRun(task, '重新排队');
           moveTask(taskId, 'queued');
         } else if (revised && (task.state === 'waiting_person' || task.state === 'ready')) {
-          moveTask(taskId, 'held', { reason: '目标、范围、验收、点名的技能或代码来源已变更，请确认后继续', byHand: true });
+          moveTask(taskId, 'held', { reason: permissionChanged ? '执行权限已变更，请确认后继续' : '目标、范围、验收、点名的技能或代码来源已变更，请确认后继续', byHand: true });
         }
         // The role and the override are said with what they were: the timeline is where an
         // override and its reason are read back (docs/design/roles-and-tiers.md §3.3).
@@ -4945,6 +5142,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         writeChange(db, 'task.update', ctx, { taskId }, {
           fields: Object.keys(patch), revision,
+          ...(changingPolicy ? { review_policy: { from: task.review_policy ?? null, to: nextPolicy }, owner_accept_required: { from: task.owner_accept_required ?? 0, to: nextOwner } } : {}),
           ...(roleChanged ? { role: { from: task.role_id, to: patch.roleId } } : {}),
           ...(sourceMoved ? { source: { from: task.source_json === null ? null : JSON.parse(task.source_json), to: source } } : {}),
           ...(machineMoved ? { machine_id: { from: task.machine_id, to: nextMachineId } } : {}),
@@ -5149,7 +5347,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const sameExecutor = opening.length > 0 && opening.every((executor) => executor !== undefined) ? opening[0] : undefined;
         moveTask(taskId, 'done', { closed: true });
         writeChange(db, 'task.accept', ctx, { taskId }, {
-          basis: effectiveBasis, ...(options.withoutReview ? { without_review: true } : {}), ...(sameExecutor === undefined ? {} : { same_executor: sameExecutor }),
+          basis: effectiveBasis, ...(options.withoutReview ? { without_review: true, product } : {}), ...(sameExecutor === undefined ? {} : { same_executor: sameExecutor }),
         });
         const nth = db.get<{ n: number }>(`SELECT count(*) AS n FROM change WHERE task_id = ? AND action = 'task.accept'`, taskId)!.n;
         internalEvent(internalEvents.accepted(taskId, nth, effectiveBasis));
@@ -6133,8 +6331,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       const run = loadRun(runId);
       const task = loadTask(run.task_id);
       if ((JSON.parse(run.snapshot_json) as { role?: { needs_review?: boolean } }).role?.needs_review !== true) return null;
-      if (acceptedWithoutReview(task.id)) return null;
       const product = productOf(task);
+      if (product.runId === runId && acceptedWithoutReview(task.id) && product.files?.some((each) => sameFiles([each], [file]))) return null;
       const covered = passesOf(task).some((binding) =>
         binding.run_id === runId && productStale(binding, product) === null && binding.files.some((each) => sameFiles([each], [file])));
       return covered ? null : RELEASE_NEEDS_PASS_TEXT;
@@ -6156,7 +6354,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // the caller read has to be what the Task still is — a note written about a definition
     // that has changed since does not apply to it — and the Task must have no Run left, or
     // the queue could hold two of them.
-    reworkTask(taskId: string, note: string, expectedRevision: number | undefined, ctx: Ctx): string {
+    reworkTask(taskId: string, note: string, expectedRevision: number | undefined, ctx: Ctx, cause?: { reviewRunId: string; productRunId: string }): string {
       return write(() => {
         if (isBlank(note)) throw new InputError('退回说明不能为空');
         const task = loadTask(taskId);
@@ -6165,6 +6363,17 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           throw new InputError(`任务 ${taskId} 已是修订 ${task.revision}，不是 ${expectedRevision}：看一遍再退回`);
         }
         requireNoActiveRun(task, '退回返工');
+        if (cause) {
+          const run = loadRun(cause.reviewRunId);
+          const review = loadTask(run.task_id);
+          const binding = parseReviewOf(review.review_of_json);
+          const verdict = verdictRecord(review);
+          if (expectedRevision === undefined || verdict?.result !== 'reject' || !verdict.current || verdict.run_id !== run.id
+            || binding?.task_id !== taskId || binding.run_id !== cause.productRunId || productStale(binding, productOf(task)) !== null) {
+            throw new InputError('退回依据已失效，请核对当前产物与对应的打回结论');
+          }
+          return sendBack(task, note, ctx, { review_run_id: run.id, product_run_id: binding.run_id });
+        }
         return sendBack(task, note, ctx);
       });
     },
@@ -6185,9 +6394,39 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return null;
     },
 
-    dispatchSlots(): DispatchSlotsConfig | null {
-      const row = db.get<{ value_json: string }>('SELECT value_json FROM setting WHERE key = ?', DISPATCH_SLOTS_SETTING_KEY);
-      return parseDispatchSlots(row?.value_json);
+    recordLeadPoll(projectId: string, minuteMs: number, outcome: LeadPollOutcome, elapsedMs: number): void {
+      if (!Number.isSafeInteger(minuteMs) || minuteMs % 60_000 !== 0 || !Number.isSafeInteger(elapsedMs) || elapsedMs < 0
+        || !LEAD_POLL_OUTCOMES.includes(outcome) || (outcome === 'preflight_disconnected' && elapsedMs !== 0)) {
+        throw new InputError('分管状态查询采样无效');
+      }
+      write(() => {
+        if (readSetting("perf_lead_poll_since", null) === null) writeSetting("perf_lead_poll_since", nowIso());
+        db.run(`INSERT INTO perf_lead_poll (project_id, minute_ms, outcome, n, total_ms)
+          VALUES (?, ?, ?, 1, ?) ON CONFLICT (project_id, minute_ms, outcome)
+          DO UPDATE SET n = n + 1, total_ms = total_ms + excluded.total_ms`, projectId, minuteMs, outcome, elapsedMs);
+      });
+    },
+
+    setMessageTaskIntent(messageId: string, intent: TaskCreationIntent): void {
+      if (Object.keys(intent).length === 0) return;
+      write(() => writeChange(db, 'message.task_intent', { actor: 'console', messageId }, {}, intent));
+    },
+
+    dispatchSlots(contract: 1 | 2 = 1): DispatchSlotsConfig | null {
+      return globalSlots(contract);
+    },
+
+    dispatchConfigVersion(projectId: string | null): string {
+      const project = projectId === null ? undefined : db.get(
+        'SELECT dispatch_order_json, dispatch_order_v2_json, router_account, router_tier, router_tier_v2, login_mode, logins_json, machines_json FROM project WHERE id = ?', projectId);
+      const globals = db.all(`SELECT key, value_json FROM setting
+        WHERE key IN ('tunables', 'dispatch_slots_v1', 'dispatch_slots_v2', 'dispatch_order_v2', 'router_tier_v2') ORDER BY key`);
+      return hashOf(JSON.stringify([project, globals]));
+    },
+
+    loginConfigVersion(loginId: string): string | undefined {
+      const login = currentLogin(loginId);
+      return login === undefined ? undefined : hashOf(JSON.stringify([login.name, loginConfig(login), credentialRefOf(loginId)]));
     },
 
     readConfigProposalsJson(): string | null {
@@ -6261,18 +6500,28 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
-    setTierDispatchSlots(tier: TierId, slots: TierDispatchSlots): { slots: DispatchSlotsConfig; order: string[] } {
+    setTierDispatchSlots(tier: TierInput, slots: TierDispatchSlots | null): { slots: DispatchSlotsConfig; order: string[] } {
       return write(() => {
         const normalized = normalizeTierSlots(slots) ?? { p1: [], p2: [], off: [] };
-        const current = this.dispatchSlots() ?? {};
-        const next: DispatchSlotsConfig = { ...current, [tier]: normalized };
+        const contract = isTierId(tier) ? 2 : 1;
+        const key = contract === 2 ? 'dispatch_slots_v2' : DISPATCH_SLOTS_SETTING_KEY;
+        const current = readSetting<Record<string, unknown>>(key, {});
+        const next: DispatchSlotsConfig = { ...current };
+        if (contract === 1 && slots !== null && !Object.hasOwn(current, tier)) {
+          const projected = globalSlots(2)?.[canonicalTier(tier)!];
+          if (projected && JSON.stringify(projected) === JSON.stringify(normalized)) {
+            return { slots: next, order: expandTierSlotsToLoginIds(normalized) };
+          }
+        }
+        if (slots === null) delete next[tier];
+        else next[tier] = normalized;
         const now = nowIso();
         db.run(
           `INSERT INTO setting (id, created_at, key, value_json) VALUES (?, ?, ?, ?)
            ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json`,
           ulid(),
           now,
-          DISPATCH_SLOTS_SETTING_KEY,
+          key,
           JSON.stringify(next),
         );
         db.noteNews();
@@ -6473,7 +6722,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       // Set by the dispatcher on a review no login of another executor could take: the round runs
       // on an executor that wrote the product, and says so (roles-and-tiers.md §4 ②). `placedBy`
       // is which group of logins picked it (§11): prefer, spread, order, pinned, or same_executor.
-      fields: { login: Login; machine: Machine; snapshot: Record<string, unknown>; expectedRevision: number; sameExecutor?: SameExecutor; placedBy?: PlacedBy },
+      fields: { login: Login; machine: Machine; snapshot: Record<string, unknown>; expectedRevision: number; dispatchVersion?: string; sameExecutor?: SameExecutor; placedBy?: PlacedBy },
       ctx: Ctx,
     ): RunRow {
       return write(() => {
@@ -6490,6 +6739,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const machine = currentMachine(fields.machine.id);
         if (!machine || machine.uid !== fields.machine.uid || !sameConfig(machineConfig(machine), machineConfig(fields.machine))) throw new InputError('机器 ' + fields.machine.id + ' 在挑机器、准备快照的这段时间里改过或已删，不能派发');
         requireMachine(task, held, machine.id);
+        if (fields.dispatchVersion !== undefined && fields.dispatchVersion !== api.dispatchConfigVersion(task.project_id)) {
+          throw new InputError('派发配置在准备快照期间变更');
+        }
         // The source as it stands in this transaction (docs/design/code-sources.md §8.7, §8.11):
         // the dispatcher read the project's list and prepared the snapshot before this commit, and
         // the owner may have deleted the source while a machine was being asked. A source the Task
@@ -6518,7 +6770,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // read-only now, or the other way round, is not sent.
         const access = accessOf(currentLogin(loginId)!, executors, task.permission ?? 'write');
         const prepared = (fields.snapshot.access as RunAccess | undefined)?.permission;
-        if (prepared !== undefined && prepared !== access.permission) {
+        if (prepared !== undefined && (prepared !== access.permission
+          || (fields.snapshot.tier_origin_key !== undefined && !sameConfig(fields.snapshot.access, access)))) {
           throw new InputError('任务 ' + taskId + ' 的职能现在是' + (access.permission === 'read' ? '只读' : '可写') + '，这一轮却是按' + (prepared === 'read' ? '只读' : '可写') + '准备的，不能派发');
         }
         // The one place a snapshot's limit is made sure of: every reader of a Run takes it as
@@ -6536,8 +6789,29 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // A snapshot prepared for another tier than the Task has now was prepared for a role
         // or an override that changed in between, and is not sent.
         const role = task.role_id === null ? undefined : roleOf(task.role_id);
-        if (typeof fields.snapshot.tier === 'string' && fields.snapshot.tier !== task.tier) {
+        const policy = task.effective_review_policy ?? 'none';
+        if (fields.snapshot.review_policy !== undefined && fields.snapshot.review_policy !== policy) {
+          throw new InputError('审阅策略在准备快照期间变更');
+        }
+        if (typeof fields.snapshot.tier === 'string' && canonicalTier(fields.snapshot.tier) !== task.tier) {
           throw new InputError('任务 ' + taskId + ' 的档位在准备快照的这段时间里变成了 ' + (task.tier ?? '没有') + '，不能按 ' + fields.snapshot.tier + ' 派发');
+        }
+        if (fields.snapshot.tier_origin_key !== undefined) {
+          const dispatchTier = task.legacy_tier_hint ?? task.tier;
+          const current = currentLogin(loginId)!;
+          const effective = resolveTaskTier(task, current);
+          if (!effective || fields.snapshot.tier_origin_key !== effective.from || !sameConfig(fields.snapshot.tier_value, effective.value)) {
+            throw new InputError('有效档位内容在准备快照期间变更');
+          }
+          if (dispatchTier && task.login_id === null) {
+            const slots = taskDispatchPolicy(dispatchTier, task.project_id).slots;
+            const routes = (id: string) => api.loginState(id).identity;
+            const logins = everyLogin().map(currentLogin).filter((login): login is Login => login !== undefined);
+            const route = effectiveRouteOfLogin({ routeLabel: routes(loginId)?.routeLabel, tiers: { [dispatchTier]: effective.value } }, dispatchTier);
+            if (slotForLogin({ ...current, route }, slots, equivalentSlotKeys(current, logins, routes, dispatchTier), dispatchTier) === 'off') {
+              throw new InputError('该登录已退出当前档位的派发范围');
+            }
+          }
         }
         db.run(
           "INSERT INTO run (id, created_at, task_id, task_revision, login_id, login_name, host, machine_id, node_id, state, marker, snapshot_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'launching', ?, ?)",
@@ -6550,7 +6824,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
               const values=limits?JSON.parse(limits.value_json):{};
               return {version:1,source:outputSource(publisher.id,id,taskId,machine.uid!,machine.nodeId),raw_bytes:tuned('node.runOutputLimitMb')*1024*1024,result_bytes:tuned('node.resultLimitMb')*1024*1024};
             })(), access, quota_generation: quotaGeneration(loginId), ...(credentialRef === null ? {} : { credential_ref: credentialRef }), inputs, login: held, machine: machineConfig(machine), machine_uid: machine.uid,
-            ...(role ? { role: roleConfig(role) } : {}), ...(task.tier_source === null ? {} : { tier_source: task.tier_source }),
+            review_policy: policy, owner_accept_required: task.owner_accept_required === 1,
+            placement_pool_id: machine.poolId ?? null,
+            ...(typeof fields.snapshot.tier === 'string' && task.tier !== null ? { tier: task.tier } : {}),
+            ...(role ? { role: { ...roleConfig(role), ...(task.review_of_json === null ? {} : REVIEW_SHAPE), needs_review: policy !== 'none' } } : {}), ...(task.tier_source === null ? {} : { tier_source: task.tier_source }),
             ...((task.tier_source === 'override' || task.tier_source === 'escalated') && task.tier_reason !== null ? { tier_reason: task.tier_reason } : {}),
             ...(fields.sameExecutor ? { same_executor: fields.sameExecutor } : {}),
           }),
@@ -6577,7 +6854,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const held = currentConfig(run.login_id);
         const recorded = snapshot.login as LoginConfig | undefined;
         const current = currentMachine(machine.id);
-        if (!held || !recorded || !sameConfig(held, recorded) || !current || current.uid !== machine.uid || !sameConfig(machineConfig(current), machineConfig(machine))) {
+        if (!held || !recorded || !sameLoginConfig(recorded, held, snapshot.tier_origin_key === undefined) || !current || current.uid !== machine.uid || !sameConfig(machineConfig(current), machineConfig(machine))) {
           throw new InputError(loginName(run.login_id, run.login_name) + '或机器已改或已删，Run ' + runId + ' 不能换到 ' + machine.id);
         }
         const rehostTask = loadTask(run.task_id);
@@ -6590,9 +6867,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         snapshot.machine = machineConfig(current);
         snapshot.machine_uid = current.uid;
+        snapshot.placement_pool_id = current.poolId ?? null;
         if (machineInputs !== undefined) snapshot.machine_inputs = machineInputs;
         db.run('UPDATE run SET host = ?, machine_id = ?, node_id = ?, snapshot_json = ? WHERE id = ?', current.host, current.id, current.nodeId, JSON.stringify(snapshot), runId);
-        writeChange(db, 'run.rehost', RUNNER, { taskId: run.task_id, runId }, { from: run.host, to: current.host, machine_id: current.id });
+        writeChange(db, 'run.rehost', RUNNER, { taskId: run.task_id, runId }, { from: run.host, to: current.host, machine_id: current.id,
+          ...(_session === undefined ? {} : { cold_start_reason: 'machine_changed' }) });
         return loadRun(runId);
       });
     },
@@ -7918,19 +8197,20 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // A name is display, not a reference: a new account's is decided here, in this same
     // transaction, from what was written, and a name already held is numbered rather than
     // refused.
-    putAccount(account: Omit<Account, 'name'> & { name?: string }, ctx: Ctx, credentialRef?: string): { created: boolean } {
+    putAccount(account: Omit<Account, 'name'> & { name?: string }, ctx: Ctx, credentialRef?: string, resetTiers: readonly TierInput[] = []): { created: boolean } {
       return write(() => {
         const at = nowIso();
         const row = db.get<AccountRow>('SELECT * FROM account WHERE id = ?', account.id);
+        const tierColumns = mergeLoginTiers(account, row, resetTiers);
         if (!row) {
           if (credentialRef === undefined) throw new InputError(NO_CREDENTIAL_TEXT);
           const name = newAccountName(account.name, account.executor);
-          const next = loginConfig({ ...account, name, machine: undefined });
+          const next = loginConfig({ ...account, ...tierColumns.settings, name, machine: undefined });
           db.run(
-            `INSERT INTO account (id, name, created_at, updated_at, executor, tiers_json, permission_mode, timeout_ms, max_runs, credential_ref, credential_at, provider_json)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO account (id, name, created_at, updated_at, executor, tiers_json, tiers_v2_json, permission_mode, timeout_ms, max_runs, credential_ref, credential_at, provider_json)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             account.id, name, at, at, next.executor,
-            JSON.stringify(next.tiers), next.permission_mode, next.timeout_ms, next.max_runs, credentialRef, at,
+            tierColumns.legacy, tierColumns.canonical, next.permission_mode, next.timeout_ms, next.max_runs, credentialRef, at,
             next.provider === undefined ? null : JSON.stringify(next.provider),
           );
           writeChange(db, 'account.create', ctx, {}, { account_id: account.id, account: { name, ...next } });
@@ -7938,7 +8218,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         // An edit that names no name keeps the one it has; the rename's own refusal stands.
         const name = account.name ?? row.name;
-        const next = loginConfig({ ...account, name, machine: undefined });
+        const next = loginConfig({ ...account, ...tierColumns.settings, name, machine: undefined });
         const before = loginConfig(accountOf(row));
         renameAccount(account.id, name, ctx);
         if (next.executor !== before.executor && credentialRef === undefined) {
@@ -7953,9 +8233,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const token = credentialRef !== undefined && credentialRef !== row.credential_ref;
         if (Object.keys(changed).length === 0 && !token) return { created: false };
         db.run(
-          `UPDATE account SET updated_at = ?, executor = ?, tiers_json = ?,
+          `UPDATE account SET updated_at = ?, executor = ?, tiers_json = ?, tiers_v2_json = ?,
              permission_mode = ?, timeout_ms = ?, max_runs = ?, credential_ref = ?, credential_at = ?, provider_json = ? WHERE id = ?`,
-          at, next.executor, JSON.stringify(next.tiers),
+          at, next.executor, tierColumns.legacy, tierColumns.canonical,
           next.permission_mode, next.timeout_ms, next.max_runs, credentialRef ?? row.credential_ref,
           // A token stored in this same write is a token that came in now; the rest of the
           // account changing says nothing about when its token did.
@@ -7987,7 +8267,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // the ledger holds: a login of a machine that is not there is nobody's. The owner writing
     // it is also the owner accepting the login: a refusal recorded when it was removed in this
     // registration no longer stands.
-    putMachineLogin(login: Omit<Login, 'id' | 'name'> & { machine: string }, ctx: Ctx): { created: boolean } {
+    putMachineLogin(login: Omit<Login, 'id' | 'name'> & { machine: string }, ctx: Ctx, resetTiers: readonly TierInput[] = []): { created: boolean } {
       return write(() => {
         const machine = currentMachine(login.machine);
         if (!machine) throw new InputError('机器不存在：' + login.machine);
@@ -7995,25 +8275,26 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const at = nowIso();
         const row = db.get<MachineLoginRow>('SELECT * FROM machine_login WHERE machine_id = ? AND executor = ?', login.machine, login.executor);
         const id = row?.id ?? ulid();
-        const next = loginConfig({ ...login, id, name: `${login.machine}/${login.executor}` });
+        const tierColumns = mergeLoginTiers(login, row, resetTiers);
+        const next = loginConfig({ ...login, ...tierColumns.settings, id, name: `${login.machine}/${login.executor}` });
         if (!row) {
           db.run(
-            `INSERT INTO machine_login (id, machine_uid, machine_id, executor, created_at, updated_at, tiers_json, permission_mode, timeout_ms, max_runs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            id, machine.uid, login.machine, login.executor, at, at, JSON.stringify(next.tiers), next.permission_mode, next.timeout_ms, next.max_runs,
+            `INSERT INTO machine_login (id, machine_uid, machine_id, executor, created_at, updated_at, tiers_json, tiers_v2_json, permission_mode, timeout_ms, max_runs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            id, machine.uid, login.machine, login.executor, at, at, tierColumns.legacy, tierColumns.canonical, next.permission_mode, next.timeout_ms, next.max_runs,
           );
           writeChange(db, 'machine_login.create', ctx, {}, { login_id: id, login: next });
           return { created: true };
         }
         const before = loginConfig(machineLoginOf(row));
         const changed = Object.fromEntries(
-          (Object.keys(next) as (keyof typeof next)[])
+          ([...new Set([...Object.keys(before), ...Object.keys(next)])] as (keyof typeof next)[])
             .filter((field) => JSON.stringify(before[field]) !== JSON.stringify(next[field]))
             .map((field) => [field, { from: before[field], to: next[field] }]),
         );
         if (Object.keys(changed).length === 0) return { created: false };
         db.run(
-          'UPDATE machine_login SET updated_at = ?, tiers_json = ?, permission_mode = ?, timeout_ms = ?, max_runs = ? WHERE machine_id = ? AND executor = ?',
-          at, JSON.stringify(next.tiers), next.permission_mode, next.timeout_ms, next.max_runs, login.machine, login.executor,
+          'UPDATE machine_login SET updated_at = ?, tiers_json = ?, tiers_v2_json = ?, permission_mode = ?, timeout_ms = ?, max_runs = ? WHERE machine_id = ? AND executor = ?',
+          at, tierColumns.legacy, tierColumns.canonical, next.permission_mode, next.timeout_ms, next.max_runs, login.machine, login.executor,
         );
         writeChange(db, 'machine_login.update', ctx, {}, { login_id: id, changed });
         return { created: false };
@@ -8236,13 +8517,16 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const changed = before === undefined ? undefined : Object.fromEntries(
           (Object.keys(next) as (keyof RoleConfig)[]).filter((key) => before[key] !== next[key]).map((key) => [key, { from: before[key], to: next[key] }]),
         );
-        if (changed && Object.keys(changed).length === 0) return { created: false };
+        const storedContract = db.get<{ default_tier_contract: number }>("SELECT default_tier_contract FROM role WHERE id = ?", role.id)?.default_tier_contract;
+        const contract = isTierId(next.default_tier) ? 2 : 1;
+        if (changed && Object.keys(changed).length === 0 && contract === storedContract) return { created: false };
         const at = nowIso();
         db.run(
-          `INSERT INTO role (id, created_at, updated_at, name, description, default_tier, permission, deliverable, needs_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO role (id, created_at, updated_at, name, description, default_tier, permission, deliverable, needs_review, default_tier_contract) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (id) DO UPDATE SET updated_at = excluded.updated_at, name = excluded.name, description = excluded.description,
-             default_tier = excluded.default_tier, permission = excluded.permission, deliverable = excluded.deliverable, needs_review = excluded.needs_review`,
-          next.id, at, at, next.name, next.description, next.default_tier, next.permission, next.deliverable, next.needs_review ? 1 : 0,
+             default_tier = excluded.default_tier, permission = excluded.permission, deliverable = excluded.deliverable, needs_review = excluded.needs_review,
+             default_tier_contract = excluded.default_tier_contract`,
+          next.id, at, at, next.name, next.description, next.default_tier, next.permission, next.deliverable, next.needs_review ? 1 : 0, contract,
         );
         writeChange(db, before ? 'role.update' : 'role.create', ctx, {}, { role_id: next.id, ...(before ? { changed } : { role: next }) });
         return { created: !before, ...(changed ? { changed } : {}) };
@@ -9095,70 +9379,13 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
-    setProjectDispatchSlots(projectId: string, slots: DispatchSlotsConfig | null, ctx: Ctx): void {
-      write(() => {
-        const row = db.get<{ dispatch_order_json: string | null }>('SELECT dispatch_order_json FROM project WHERE id = ?', projectId);
-        if (!row) throw new InputError(`项目不存在：${projectId}`);
-        let next: DispatchSlotsConfig | null = null;
-        if (slots !== null) {
-          if (typeof slots !== 'object' || Array.isArray(slots)) {
-            throw new InputError('项目派发槽位必须是对象或 null');
-          }
-          for (const key of Object.keys(slots)) {
-            if (!isTierId(key)) {
-              throw new InputError(`未知档位：${key}（只接受 operate、execute、decide）`);
-            }
-          }
-          next = normalizeDispatchSlotsConfig(slots);
-        }
-        const nextJson = next === null ? null : JSON.stringify(next);
-        const prev = parseProjectDispatchConfig(row.dispatch_order_json).slots;
-        const prevJson = prev === null ? null : JSON.stringify(prev);
-        if (prevJson === nextJson && row.dispatch_order_json === nextJson) return;
-        db.run('UPDATE project SET dispatch_order_json = ? WHERE id = ?', nextJson, projectId);
-        writeChange(db, 'project.update', ctx, {}, {
-          project_id: projectId,
-          dispatch_slots: { from: prev, to: next },
-        });
-      });
+    setProjectDispatchSlots(projectId: string, slots: Partial<Record<TierInput, TierDispatchSlots | null>> | null, ctx: Ctx, contract: 1 | 2 = 1): void {
+      write(() => writeProjectDispatch(projectId, slots, ctx, contract, "slots"));
     },
 
-    setProjectDispatchOrder(projectId: string, order: Partial<Record<TierId, string[]>> | null, ctx: Ctx): void {
-      write(() => {
-        const row = db.get<{ dispatch_order_json: string | null }>('SELECT dispatch_order_json FROM project WHERE id = ?', projectId);
-        if (!row) throw new InputError(`项目不存在：${projectId}`);
-        let next: Partial<Record<TierId, string[]>> | null = null;
-        if (order !== null) {
-          if (typeof order !== 'object' || Array.isArray(order)) {
-            throw new InputError('项目派发顺序必须是对象或 null');
-          }
-          const normalized: Partial<Record<TierId, string[]>> = {};
-          for (const [key, value] of Object.entries(order)) {
-            if (!isTierId(key)) {
-              throw new InputError(`未知档位：${key}（只接受 operate、execute、decide）`);
-            }
-            if (value === undefined) continue;
-            if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) {
-              throw new InputError(`档位 ${key} 的派发顺序必须是登录 ID 字符串数组`);
-            }
-            const unique = [...new Set(value.map((id) => id.trim()).filter((id) => id.length > 0))];
-            if (unique.length > 0) normalized[key] = unique;
-          }
-          next = Object.keys(normalized).length > 0 ? normalized : null;
-        }
-        const nextJson = next === null ? null : JSON.stringify(next);
-        const prev = parseProjectDispatchOrder(row.dispatch_order_json);
-        const prevJson = prev === null ? null : JSON.stringify(prev);
-        if (prevJson === nextJson && row.dispatch_order_json === nextJson) return;
-        db.run('UPDATE project SET dispatch_order_json = ? WHERE id = ?', nextJson, projectId);
-        writeChange(db, 'project.update', ctx, {}, {
-          project_id: projectId,
-          dispatch_order: { from: prev, to: next },
-        });
-      });
+    setProjectDispatchOrder(projectId: string, order: Partial<Record<TierInput, string[]>> | null, ctx: Ctx, contract: 1 | 2 = 1): void {
+      write(() => writeProjectDispatch(projectId, order, ctx, contract, "order"));
     },
-
-    // What the owner did that is not a row of its own. The act is recorded; a Secret is not.
     noteAction(
       action: 'router.restart' | 'wecom.secret_set' | 'task.integrate' | 'release.launch' | 'config.proposal',
       ctx: Ctx,
@@ -9183,9 +9410,13 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const project = db.get<ProjectRow>('SELECT * FROM project WHERE id = ?', projectId);
         if (!project) throw new InputError('没有这个项目');
         if (account === null && tier !== null) throw new InputError('沿用服务默认负责人时也沿用它的档位');
-        if (tier !== null && !['operate', 'execute', 'decide'].includes(tier)) throw new InputError('负责人档位无效');
-        if (project.router_account === account && project.router_tier === tier) return;
-        db.run('UPDATE project SET router_account = ?, router_tier = ? WHERE id = ?', account, tier, projectId);
+        if (tier !== null && !isTierInput(tier)) throw new InputError('负责人档位无效');
+        if (project.router_account === account && isTierId(project.router_tier_v2) && isLegacyTierId(tier)
+          && legacyTierProjection(project.router_tier_v2) === tier) return;
+        const legacy = isTierId(tier) ? project.router_tier : tier;
+        const canonical = isTierId(tier) ? tier : null;
+        if (project.router_account === account && project.router_tier === legacy && project.router_tier_v2 === canonical) return;
+        db.run('UPDATE project SET router_account = ?, router_tier = ?, router_tier_v2 = ? WHERE id = ?', account, legacy, canonical, projectId);
         writeChange(db, 'project.update', ctx, {}, { project_id: projectId, router: { account, tier } });
       });
     },
@@ -9391,15 +9622,25 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     },
 
     // service/settings.ts decides what these mean; a key it does not know stays here.
-    getTunables: (): Record<string, unknown> => readSetting<Record<string, unknown>>('tunables', {}),
+    getTunables: tunablesOf,
 
     writeTunable(key: string, { from, to, override }: { from: unknown; to: unknown; override: boolean }, ctx: Ctx): Record<string, unknown> {
       return write(() => {
-        const { [key]: _replaced, ...others } = readSetting<Record<string, unknown>>('tunables', {});
-        const tunables = override ? { ...others, [key]: to } : others;
-        writeSetting('tunables', tunables);
+        const tier = key.slice('dispatch.order.'.length);
+        if (key.startsWith('dispatch.order.') && isTierId(tier)) {
+          const order = readSetting<Record<string, unknown>>('dispatch_order_v2', {});
+          if (override) order[tier] = to;
+          else delete order[tier];
+          writeSetting('dispatch_order_v2', order);
+        } else if (key === 'router.tier' && override && (to === '' || isTierId(to))) {
+          writeSetting('router_tier_v2', to);
+        } else {
+          const { [key]: _replaced, ...others } = readSetting<Record<string, unknown>>('tunables', {});
+          writeSetting('tunables', override ? { ...others, [key]: to } : others);
+          if (key === 'router.tier') writeSetting('router_tier_v2', null);
+        }
         writeChange(db, 'setting.update', ctx, {}, { key, from, to });
-        return tunables;
+        return tunablesOf();
       });
     },
 

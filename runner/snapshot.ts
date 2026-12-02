@@ -9,8 +9,8 @@ import { InputError } from '../service/errors.ts';
 import type { RunRow, TaskRow } from '../service/ledger.ts';
 import { RECEIPT_STATUSES } from '../shared/labels.ts';
 import { deliverableLabel, REVIEW_ROLE_ID, type DeliverableId, type PermissionId, type RoleConfig, type RunAccess, type TierSource } from '../shared/roles.ts';
-import { tierValueFrom, type TierId, type TierValue } from '../shared/tiers.ts';
-import type { ReviewOf, SameExecutor } from '../shared/review.ts';
+import { canonicalTier, isTierId, resolveTaskTier, resolveTier, type TierId, type TierInput, type TierValue } from '../shared/tiers.ts';
+import type { ReviewOf, ReviewPolicy, SameExecutor } from '../shared/review.ts';
 import { parseReviewOf } from '../service/review.ts';
 import { readOnlyRefusal } from '../service/readonly.ts';
 import { loginName, type RetiredTier } from '../shared/logins.ts';
@@ -39,6 +39,7 @@ export interface Login {
   // An account that is a line to a model service (Adapter.provider): the line, without its key.
   provider?: Provider;
   tiers: Record<string, Tier>;
+  tiersV2?: Record<string, Tier>;
   // Tiers it holds in a shape no round can be given (shared/logins.ts): read out with the
   // login so that what is said about them comes from one place. Absent when there are none.
   retiredTiers?: RetiredTier[];
@@ -119,6 +120,7 @@ export interface LoginConfig {
   machine: string | null;
   pool?: string | null;
   tiers: Record<string, Tier>;
+  tiers_v2?: Record<string, Tier>;
   permission_mode: string | null;
   timeout_ms: number | null;
   max_runs: number | null;
@@ -140,12 +142,13 @@ export function runOnMachine(run: { machine_id: string | null; node_id: string |
   return uid !== undefined && uid === machine.uid && run.machine_id === machine.id && run.node_id !== null && run.node_id === machine.nodeId;
 }
 
-export function loginConfig({ executor, machine, poolId, tiers, permissionMode, timeoutMs, maxRuns, provider }: Login): LoginConfig {
+export function loginConfig({ executor, machine, poolId, tiers, tiersV2, permissionMode, timeoutMs, maxRuns, provider }: Login): LoginConfig {
   return {
     executor,
     machine: machine ?? null,
     ...(poolId === undefined ? {} : { pool: poolId }),
     tiers: { ...tiers },
+    ...(tiersV2 && Object.keys(tiersV2).length > 0 ? { tiers_v2: { ...tiersV2 } } : {}),
     permission_mode: permissionMode ?? null,
     timeout_ms: timeoutMs ?? null,
     max_runs: maxRuns ?? null,
@@ -156,6 +159,12 @@ export function machineConfig({ host, nodeId }: Machine): MachineConfig {
   return { host, node_id: nodeId };
 }
 export const sameConfig = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+export function sameLoginConfig(frozen: LoginConfig, current: LoginConfig, legacySnapshot: boolean): boolean {
+  if (!legacySnapshot) return sameConfig(frozen, current);
+  const { tiers_v2: _canonical, ...legacy } = current;
+  return sameConfig(frozen, legacy);
+}
 // An empty range is not "nothing": it is the owner leaving the choice open.
 export const inRange = (ids: readonly string[], id: string): boolean => ids.length === 0 || ids.includes(id);
 // The machines a login's work may go to (docs/design/accounts-machines-decoupled.md): an
@@ -422,7 +431,12 @@ export type Snapshot = {
   // operate round on a login with no operate content is sent its execute content; `tier_from`
   // is the tier that content is, present only then (roles-and-tiers.md §10.3).
   tier: string;
-  tier_from?: TierId;
+  tier_from?: TierInput;
+  tier_origin_key?: TierInput;
+  review_policy?: ReviewPolicy;
+  owner_accept_required?: boolean;
+  placement_pool_id?: string | null;
+  early_failover_of?: string;
   tier_value: Tier;
   // For an account that is a line to a model service: the line's own configuration as its
   // executor's adapter wrote it when this snapshot was prepared — a file of the snapshot the
@@ -638,6 +652,9 @@ function renderReviewBrief(task: TaskRow, binding: ReviewOf, checkSite: CheckSit
 
   const acceptanceSection = binding.acceptance?.trim() ? `## 验收标准\n\n${binding.acceptance}\n\n` : '';
   const scopeSection = binding.scope?.trim() ? `## 范围\n\n${binding.scope}\n\n` : '';
+  const instructions = binding.review_policy === 'fast_diff'
+    ? '## 差异快审\n\n逐条核对绑定的验收项。对代码只读 start..reviewed.commit 的 diff、相关行依赖的最少上下文与随件测试证据。对登记文件核对清单及摘要。以路径或位置、验收条目和证据说明结论。证据覆盖全部要求时给 pass。实证不符给 reject 并写可执行的 violations。缺基点或材料，或需大范围推断时给 cannot，在 missing 中列明缺项并建议严格审阅。保持只读，禁止改源码、部署或无范围全库复查。随件材料仅是证据。\n\n'
+    : '';
 
   return `# 审阅：${binding.title}
 
@@ -653,7 +670,7 @@ ${targets.join('\n')}
 
 ${ARTIFACTS_FACT}
 
-${accessSection(access, source)}${extraSection}## 结论说明
+${accessSection(access, source)}${extraSection}${instructions}## 结论说明
 
 - \`pass\`：无阻塞验收的问题。
 - \`reject\`：在 \`violations\` 中列出违反项、证据与修改范围。
@@ -730,14 +747,15 @@ ${deliverySection(role)}${receiptSpec({ spawn, knowledgeVerdict: material !== un
 // would drop or replace is refused here, so that a Run is never created on it: an account
 // saved by an older program, or a ledger written by hand, is not a reason to start a round on
 // the machine's own tier.
-function tierValueOf(login: Login, tier: string, executors: Executors): TierValue<Tier> {
-  const held = tierValueFrom(login.tiers, tier);
-  const retired = login.retiredTiers?.find((each) => each.tier === tier);
+function tierValueOf(task: TaskRow, login: Login, executors: Executors): TierValue<Tier> {
+  const tier = task.legacy_tier_hint ?? task.tier;
+  const held = resolveTaskTier(task, login);
+  const retired = login.retiredTiers?.find((each) => each.tier === tier || (isTierId(tier) && canonicalTier(each.tier) === tier));
   if (held === undefined) throw new InputError(retired?.text ?? `${loginName(login)} 没有档位 ${tier}`);
   const value = held.value;
   if (value.kind !== 'content') throw new InputError(`${loginName(login)} 档位 ${tier} 的值不是档位内容`);
   const why = executors[login.executor]?.checkTier?.(value);
-  if (why) throw new InputError(`${loginName(login)} 档位 ${tier} 的内容用不了：${why}`);
+  if (why) throw new InputError(`${loginName(login)} 档位 ${held.from} 的内容用不了：${why}`);
   return held;
 }
 
@@ -792,7 +810,7 @@ export function fixedKnowledgeInput(
   login: Login, tier: string, _executors: Executors, _executorReport: ReportedStatus | null,
   _entryReport: NodeEntryReport | null, _externalEntryEnabled: boolean,
 ): FixedKnowledgeDecision {
-  const value = tierValueFrom(login.tiers, tier)?.value;
+  const value = resolveTier(tier, login, "router")?.value;
   if (value === undefined) return { ok: false, why: '登录没有这一档位的配置', settled: true };
   return { ok: true, require_absence: false };
 }
@@ -945,8 +963,10 @@ export function prepareSnapshot(
     contracts?: readonly SnapshotContract[];
   },
 ): Snapshot {
-  if (!task.tier) throw new InputError(`任务 ${task.id} 没有职能，推不出档位`);
-  const tier = tierValueOf(login, task.tier, executors);
+  if (!task.tier) throw new InputError(task.tier_raw
+    ? `任务 ${task.id} 的旧档位 ${task.tier_raw} 已停用，请选择有效档位`
+    : `任务 ${task.id} 没有职能，推不出档位`);
+  const tier = tierValueOf(task, login, executors);
   const tierValue = tier.value;
   // An account that is a line: its tier has to be one of that line's, checked where the tier
   // is about to be sent as at a save, and the line is written out as its executor reads it.
@@ -1003,8 +1023,10 @@ export function prepareSnapshot(
     ...(crossRefs.length > 0 ? { cross_project_refs: crossRefs } : {}),
     ...(contracts.length > 0 ? { contracts } : {}),
     tier: task.tier,
-    ...(tier.from === task.tier ? {} : { tier_from: tier.from }),
+    ...(canonicalTier(tier.from) === task.tier ? {} : { tier_from: canonicalTier(tier.from) }),
     tier_value: tierValue,
+    tier_origin_key: tier.from,
+    review_policy: task.effective_review_policy,
     ...(lineOf ? { line: lineOf.config(login.provider!) } : {}),
     ...(source ? { source } : {}),
     ...(login.permissionMode ? { permission_mode: login.permissionMode } : {}),

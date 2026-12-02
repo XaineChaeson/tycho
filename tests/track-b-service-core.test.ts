@@ -1,3 +1,4 @@
+import { stripWorkflowSchema } from './synthetic-migration.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -67,6 +68,7 @@ test('v46 -> v47 migration adds project.dispatch_order_json and verifies snapsho
   db.close();
   // Downgrade to v46 by dropping dispatch_order_json and resetting schema_version to 46.
   const raw = new DatabaseSync(path);
+  stripWorkflowSchema(raw);
   raw.exec(`
     ALTER TABLE project DROP COLUMN dispatch_order_json;
     UPDATE setting SET value_json = '46' WHERE key = 'schema_version';
@@ -112,8 +114,8 @@ test('per-project tier priority override falls back to global default and scrubs
   assert.deepEqual(f.ledger.loginOrder('execute', f.projectId).slice(0, 3), [CLAUDE_A.id, CODEX_B.id, CLAUDE_C.id]);
 
   // Validation rejects invalid tier keys and non-string arrays.
-  assert.throws(() => f.ledger.setProjectDispatchOrder(f.projectId, { bogus: [CLAUDE_A.id] } as never, USER), /未知档位/);
-  assert.throws(() => f.ledger.setProjectDispatchOrder(f.projectId, { execute: [123 as never] }, USER), /字符串数组/);
+  assert.throws(() => f.ledger.setProjectDispatchOrder(f.projectId, { bogus: [CLAUDE_A.id] } as never, USER), /不能有 bogus/);
+  assert.throws(() => f.ledger.setProjectDispatchOrder(f.projectId, { execute: [123 as never] }, USER), /须为登录 ID 列表/);
 
   // Set per-project override for execute only (with duplicates & empty decide array removed).
   f.ledger.setProjectDispatchOrder(

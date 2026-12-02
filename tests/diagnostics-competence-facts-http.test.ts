@@ -79,7 +79,7 @@ test('competence reports a settled round in range and rejects invalid bounds', a
   assert.ok(row);
   assert.equal(row.login_id, run.login_id);
   assert.equal(row.executor, 'claude');
-  assert.equal(row.tier, 'execute');
+  assert.equal(row.tier, 'standard');
   assert.equal(row.rounds, 1);
   assert.equal(row.failed_rounds, 1);
   assert.equal(row.first_pass_rate, null);

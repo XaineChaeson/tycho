@@ -1,3 +1,4 @@
+import { canonicalTier, isTierId } from '../shared/tiers.ts';
 import { collectPortableKnowledge, validatePortableKnowledge, requireKnowledgeHandoffTargetReady, KNOWLEDGE_TABLES } from './project-handoff-knowledge.ts';
 import { collectHandoffFiles, parseHandoffFiles, handoffFileWire, prepareHandoffFiles, verifyHandoffFiles, type HandoffFile } from './project-handoff-files.ts';
 import { createHash } from 'node:crypto';
@@ -16,6 +17,8 @@ import { projectOutboxScopes } from './project-home-guard.ts';
 
 const FORMAT = 'tycho-project-handoff-v2';
 const LEGACY_FORMAT = 'tycho-project-handoff-v1';
+const legacyRoleColumns = ['id', 'name', 'description', 'default_tier', 'permission', 'deliverable', 'needs_review'];
+const roleColumns = [...legacyRoleColumns.slice(0, 4), 'default_tier_contract', ...legacyRoleColumns.slice(4)];
 const LIMIT = 64 * 1024 * 1024;
 const PROJECT = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 const INSTALL_KEY = (id: string) => 'handoff-installed:' + id;
@@ -60,6 +63,8 @@ const queries = {
 } as const;
 type CoreTable = keyof typeof queries;
 type Table = CoreTable | typeof KNOWLEDGE_TABLES[number];
+// Performance observations belong to the recording Host. On import the task trigger
+// records the initial local observation. The bundle carries only business rows.
 const coreTables = Object.keys(queries) as CoreTable[];
 const tables: Table[] = [...coreTables, ...KNOWLEDGE_TABLES];
 const directProjectTables = ['task', 'router_segment', 'router_context', 'trigger_rule', 'trigger_fire', 'router_call', 'push'] satisfies Table[];
@@ -179,7 +184,8 @@ function exportBundle(db: Db, home: ProjectHome, projectId: string, installed: P
     format, schema: SCHEMA_VERSION, project_id: projectId, source: home.identity,
     generation: installed.generation + 1,
     roles: rows.task!.flatMap(row => row.role_id === null ? [] : [String(row.role_id)]).filter((id, index, all) => all.indexOf(id) === index).sort().map(id => {
-      const role = db.get<Row>('SELECT id, name, description, default_tier, permission, deliverable, needs_review FROM role WHERE id = ?', id);
+      const columns = format === LEGACY_FORMAT ? legacyRoleColumns : roleColumns;
+      const role = db.get<Row>('SELECT ' + columns.join(', ') + ' FROM role WHERE id = ?', id);
       if (!role) throw new InputError('任务引用了源服务已删除的职能：' + id);
       return role;
     }),
@@ -227,11 +233,12 @@ function parseBundle(db: Db, bytes: Buffer): Bundle {
         return value as Row;
       });
     }
-    const roleKeys = ['id', 'name', 'description', 'default_tier', 'permission', 'deliverable', 'needs_review'];
+    const legacy = raw.format === LEGACY_FORMAT;
+    const roleKeys = legacy ? legacyRoleColumns : roleColumns;
     const roles: Row[] = [];
     for (const value of raw.roles) {
-      if (!exact(value, roleKeys) || roleKeys.some(key => key === 'needs_review' ? value[key] !== 0 && value[key] !== 1 : typeof value[key] !== 'string') || roles.some(role => role.id === value.id)) throw new InputError('项目移交包的职能无效');
-      roles.push(value as Row);
+      if (!exact(value, roleKeys) || roleKeys.some(key => key === 'needs_review' ? value[key] !== 0 && value[key] !== 1 : key === 'default_tier_contract' ? value[key] !== 1 && value[key] !== 2 : typeof value[key] !== 'string') || roles.some(role => role.id === value.id)) throw new InputError('项目移交包的职能无效');
+      roles.push({ ...value, ...(legacy ? { default_tier_contract: 1 } : {}) } as Row);
     }
     if (rows.project.length !== 1 || rows.project[0]!.id !== raw.project_id || typeof rows.project[0]!.paused_at !== 'string' || rows.project[0]!.archived_at !== null) throw new InputError('项目移交包缺少暂停中的项目');
     const files = parseHandoffFiles(raw.format === FORMAT ? raw.files : [], rows.run, rows.change);
@@ -250,8 +257,11 @@ function requireTargetReady(db: Db, bundle: Bundle): void {
     throw new InputError('目标已有同编号或同名项目，请处理冲突后再准备移交');
   }
   for (const role of bundle.roles) {
-    const local = db.get<Row>('SELECT id, name, description, default_tier, permission, deliverable, needs_review FROM role WHERE id = ?', role?.id);
-    if (!local || Object.keys(local).length !== Object.keys(role).length || Object.keys(local).some((field) => local[field] !== role[field])) {
+    const local = db.get<Row>('SELECT id, name, description, default_tier, default_tier_contract, permission, deliverable, needs_review FROM role WHERE id = ?', role?.id);
+    const currentTier = (row: Row) => row.default_tier_contract === 1 && isTierId(row.default_tier) ? undefined : canonicalTier(row.default_tier);
+    const sameTier = local && (currentTier(local) !== undefined ? currentTier(local) === currentTier(role)
+      : local.default_tier === role.default_tier && local.default_tier_contract === role.default_tier_contract);
+    if (!local || !sameTier || Object.keys(local).some((field) => field !== "default_tier" && field !== "default_tier_contract" && local[field] !== role[field])) {
       throw new InputError('目标服务需配置相同的任务职能后才能接管：' + String(role?.id ?? '∅'));
     }
   }

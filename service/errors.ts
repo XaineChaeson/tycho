@@ -2,6 +2,15 @@ export class InputError extends Error {
   override name = 'InputError';
 }
 
+export class RevisionConflict extends InputError {
+  readonly revision: number;
+
+  constructor(revision: number) {
+    super(`任务已是修订 ${revision}，请重新读取后再修改`);
+    this.revision = revision;
+  }
+}
+
 export class DegradedError extends Error {
   override name = 'DegradedError';
 }
@@ -15,5 +24,11 @@ export class ConfirmationRequired extends Error {
   constructor(message: string, detail: Record<string, unknown>) {
     super(message);
     this.detail = detail;
+  }
+}
+
+export class ConfigConflict extends InputError {
+  constructor() {
+    super("配置已变更，请重新读取后再保存");
   }
 }

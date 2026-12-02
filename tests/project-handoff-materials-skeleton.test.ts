@@ -71,15 +71,24 @@ test('real physical 741 schema42 v1 bundle is rejected by the same-schema43 boun
  assert.equal(parsed.format,'tycho-project-handoff-v1');assert.equal(parsed.schema,42);assert.throws(()=>stageProjectHandoff(root,bytes,parsed.source),/身份或结构无效/);assert.equal(home.describe(parsed.project_id).phase,'unknown');
  console.log(JSON.stringify({event:'real-v1-schema42-refused',project:parsed.project_id,sha256:sha(bytes),target:home.identity.id}));
 });
-test('new default writer does not change a v1 source snapshot during freeze/import',t=>{
+test('a v1 bundle carrying a role keeps its original bytes through freeze and import',t=>{
  const root=mkdtempSync(join(tmpdir(),'tycho-v1-freeze-')),a=join(root,'office'),b=join(root,'home');
  const ah=createProjectHome(a),bh=createProjectHome(b),s=openLedger(join(a,'ledger.db'),{projectHome:ah}),target=openLedger(join(b,'ledger.db'),{projectHome:bh});
- const id=s.createProject({name:'v1 continued transaction',loginMode:'all'},USER);s.setProjectPaused(id,true,USER);s.close();target.close();
+ const role={id:'legacy-role',name:'Old role',description:'Legacy task',default_tier:'execute',permission:'write',deliverable:'report',needs_review:false} as const;
+ s.putRole(role,USER);target.putRole({...role,default_tier:'standard'},USER);
+ const id=s.createProject({name:'v1 continued transaction',loginMode:'all'},USER);
+ const task=s.createTask({projectId:id,title:'Legacy task',goal:'Keep role',roleId:role.id},USER);
+ s.setProjectPaused(id,true,USER);s.close();target.close();
  t.after(()=>{ah.close();bh.close();rmSync(root,{recursive:true,force:true});});
  const legacy=new URL('./fixtures/project-handoff/v1-writer.ts',import.meta.url).href;
  const out=join(root,'legacy.json');execFileSync(process.execPath,['--input-type=module','-e',"import {writeFileSync} from 'node:fs';const m=await import(process.argv[1]);writeFileSync(process.argv[4],m.exportProjectHandoff(process.argv[2],process.argv[3]));",legacy,a,id,out]);
- const bytes=readFileSync(out);assert.equal(JSON.parse(bytes.toString()).format,'tycho-project-handoff-v1');
+ const bytes=readFileSync(out);const bundle=JSON.parse(bytes.toString());
+ assert.equal(bundle.format,'tycho-project-handoff-v1');
+ assert.deepEqual(bundle.roles,[{...role,needs_review:0}]);
  const staged=stageProjectHandoff(b,bytes,ah.identity);const receipt=freezeProjectHandoff(a,bytes,staged.id);importProjectHandoff(b,bytes,receipt);
+ assert.equal(receipt.bundle_sha256,sha(bytes));
+ const reopened=openLedger(join(b,'ledger.db'),{projectHome:bh});
+ try {assert.equal(reopened.getTask(task.id).role_id,role.id);} finally {reopened.close();}
  console.log(JSON.stringify({event:'pristine-v1-freeze-import',project:id,sha256:sha(bytes),receipt}));
 });
 

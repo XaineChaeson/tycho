@@ -237,7 +237,7 @@ test("an account's tiers are content: the API refuses the name of a file on the 
   // A name outside them is refused by the same entrance (docs/design/roles-and-tiers.md §2).
   const stale = await put(`/api/accounts/${account.id}`, { executor: 'claude', tiers: { escalation: claudeTier('e') } });
   assert.equal(stale.status, 400);
-  assert.match((await json(stale)).error, /档位只有操作档（operate）、执行档（execute）、决策档（decide）三个，不能有 escalation/);
+  assert.match((await json(stale)).error, /档位只有轻量档（light）、标准档（standard）两个，不能有 escalation/);
   assert.deepEqual((await json(await client.get('/api/accounts'))).accounts[0].tiers, {
     execute: claudeTier('x'),
     decide: content('{"model":"m"}'),
