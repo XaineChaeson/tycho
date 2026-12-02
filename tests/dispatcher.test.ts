@@ -140,6 +140,25 @@ test('queue and settlement commits wake a started dispatcher with one login slot
   assert.equal(runs.length, 2);
 });
 
+test('the fallback scans a blocked queue after an availability change with no wake', { timeout: 2_000 }, async (t) => {
+  const blocked = Promise.withResolvers<void>();
+  const launched = Promise.withResolvers<RunRow>();
+  let available = false;
+  const { dispatcher, queued } = setup(t, undefined, {
+    findMachine: async (_login, machines) => {
+      if (available) return machines[0];
+      blocked.resolve();
+      return undefined;
+    },
+    launch: async (run) => { launched.resolve(run); },
+  }, {}, { intervalMs: 15 });
+  dispatcher.start();
+  const task = queued();
+  await blocked.promise;
+  available = true;
+  assert.equal((await launched.promise).task_id, task.id);
+});
+
 test('a revision change and a newly occupied machine slot during the probe are rechecked before create', async (t) => {
   const probe = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();

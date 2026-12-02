@@ -145,6 +145,7 @@ test('登记提交前崩溃：目录写好了、账本没提交，重启后每�
   const s = await stage(t);
   const old = s.made('old');
   s.machine.next = old;
+  s.f.force('UPDATE task SET owner_accept_required = 1 WHERE id = ?', s.task.id);
   const first = await s.passed();
   const fresh = s.made('fresh');
 

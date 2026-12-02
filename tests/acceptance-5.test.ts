@@ -55,12 +55,12 @@ test(`${SENTENCE}（暂停提交前崩溃）`, options, async (t) => {
 
 test(`${SENTENCE}（暂停提交后崩溃）`, options, async (t) => {
   const s = stage(t);
-  const first = await s.start({ dispatchIntervalMs: 60_000 });
+  const first = await s.start();
   await s.greet(first);
   const task = s.queued(first);
-  const client = await signIn(first);
   const crashed = s.crashAt('pause.set', 'after');
-  await client.post('/api/pause', { paused: true });
+  // Pause in the same turn as enqueuing so the event-driven dispatcher sees the committed flag.
+  assert.throws(() => first.ledger.setPause(true, { actor: 'console' }), /pause.set/);
   await crashed;
   await s.wreck(first);
 

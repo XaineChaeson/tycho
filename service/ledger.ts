@@ -1330,9 +1330,9 @@ export const namedSkillsOf = (task: Pick<TaskRow, 'skills_json'>): string[] => (
 
 export function openLedger(path: string, options: LedgerOptions = {}) {
   const dispatchListeners = new Set<(actions: readonly string[]) => void>();
-  const db = new Db(path, options.readOnly ?? false, {
-    ...options.testHooks,
-    afterCommit(actions, retire) {
+  // Tests may arm a crash hook after the ledger opens.
+  const hooks: DbHooks = Object.assign(Object.create(options.testHooks ?? null), {
+    afterCommit(actions: string[], retire: () => void) {
       options.testHooks?.afterCommit?.(actions, retire);
       if (actions.length > 0) {
         for (const listener of dispatchListeners) {
@@ -1340,7 +1340,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
       }
     },
-  }, options);
+  });
+  const db = new Db(path, options.readOnly ?? false, hooks, options);
   const degraded = createDegraded(db, join(dirname(path), 'degraded.log'));
   const outbox = createOutbox(db, degraded, { beforeMarkSent: () => options.testHooks?.beforeOutboxMarkSent?.(db) });
   let channels = new Set(['console', NOTICE_CHANNEL]);
@@ -2544,16 +2545,24 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     return run && mark?.revision === task.revision ? { run, mark } : undefined;
   }
 
+  function failoverIdentityKeys(loginId: string): string[] {
+    const identity = api.loginState(loginId).identity;
+    return [
+      ...(identity?.quotaOwner?.trim() ? [hashOf(`owner:${identity.quotaOwner.trim()}`)] : []),
+      ...(identity?.organizationId?.trim() ? [hashOf(`org:${identity.organizationId.trim()}`)] : []),
+    ];
+  }
+
   function failoverLogins(task: TaskRow, origin: FailoverOrigin): string[] {
     if (task.login_id !== null || !ordinaryTask(task) || sourceRefusalOf(task)) return [];
     const { run, mark } = origin;
-    const prior = JSON.parse(run.snapshot_json) as { executor?: string; login?: LoginConfig; login_quota_owner?: string | null; source?: SnapshotSource };
+    const prior = JSON.parse(run.snapshot_json) as { executor?: string; login?: LoginConfig; login_identity_keys?: string[]; source?: SnapshotSource };
     const pinned = task.source_json === null ? null : (JSON.parse(task.source_json) as TaskSource).pinned;
     if ((prior.source?.binding_key ?? null) !== (pinned === null ? null : bindingKey(pinned))) return [];
     const fromExecutor = prior.login?.executor ?? prior.executor;
     if (!fromExecutor) return [];
-    const owner = prior.login_quota_owner ?? api.loginState(mark.from_login_uid).identity?.quotaOwner;
     const oldRef = runCredentialRef(run);
+    const identity = prior.login_identity_keys ?? (oldRef === credentialRefOf(mark.from_login_uid) ? failoverIdentityKeys(mark.from_login_uid) : []);
     const allowed = new Set(loginPool(task).ids);
     const machines = api.listMachines().filter((machine) => (machine.poolId ?? null) === mark.pool_id
       && machine.drainAt === undefined && machine.evidenceAt === undefined
@@ -2567,9 +2576,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       const state = api.loginState(id);
       const managed = login.machine === undefined && login.poolId === undefined;
       if (loginRefused(state, ref) || (managed && executors[login.executor]?.credential && ref === null)) return false;
-      if ((oldRef !== null && ref === oldRef) || (login.executor === fromExecutor
-        && ((owner && state.identity?.quotaOwner === owner)
-          || (oldRef === null && ref === null && (!owner || !state.identity?.quotaOwner))))) return false;
+      if (oldRef !== null && ref === oldRef) return false;
+      if (login.executor === fromExecutor) {
+        const candidate = failoverIdentityKeys(id);
+        if (candidate.some((key) => identity.includes(key))
+          || (oldRef === null && ref === null && (identity.length === 0 || candidate.length === 0))) return false;
+      }
       if (task.permission === 'read' && readOnlyRefusal(login, executors) !== undefined) return false;
       const effective = resolveTaskTier(task, login);
       if (!effective || loginSlotOf(task, login, effective) === 'off') return false;
@@ -4234,7 +4246,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       }
       const marks: unknown = JSON.parse(run.error_json ?? '{}');
       if (!marks || typeof marks !== 'object' || Array.isArray(marks)) return { kind: 'unknown' };
-      const errors = marks as { worker_not_started?: unknown; code_check?: unknown };
+      const errors = marks as { worker_not_started?: unknown; worker_start_conflict?: unknown; code_check?: unknown };
+      if (errors.worker_start_conflict === true) return { kind: 'not_used', reason: 'worker_start_conflict' };
       if (errors.worker_not_started !== undefined) {
         if (typeof errors.worker_not_started !== 'string'
           || settlement(run.exit_code, receipt, false, {workerNotStarted: errors.worker_not_started}).exitKind !== run.exit_kind) return { kind: 'unknown' };
@@ -5373,7 +5386,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     holdQueuedTask(task: TaskRow, reason: string, ctx: Ctx): boolean {
       return write(() => {
         const current = db.get<TaskRow>(`${TASK_SELECT} WHERE task.id = ?`, task.id);
-        if (!current || current.state !== 'queued' || current.revision !== task.revision
+        if (!current || current.state !== 'queued' || !sameConfig(current, task)
           || !dispatchConditions().canDispatch || !db.mayWriteProject(current.project_id) || messages.projectStopped(current.project_id)) return false;
         api.holdTask(task.id, reason, ctx);
         return true;
@@ -6919,7 +6932,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       // Set by the dispatcher on a review no login of another executor could take: the round runs
       // on an executor that wrote the product, and says so (roles-and-tiers.md §4 ②). `placedBy`
       // is which group of logins picked it (§11): prefer, spread, order, pinned, or same_executor.
-      fields: { login: Login; machine: Machine; snapshot: Record<string, unknown>; expectedRevision: number; dispatchVersion?: string; loginVersion?: string; failoverOf?: string; sameExecutor?: SameExecutor; placedBy?: PlacedBy },
+      fields: { login: Login; machine: Machine; snapshot: Record<string, unknown>; expectedRevision: number; dispatchVersion?: string; dispatchNow?: number; loginVersion?: string; failoverOf?: string; sameExecutor?: SameExecutor; placedBy?: PlacedBy },
       ctx: Ctx,
     ): RunRow {
       return write(() => {
@@ -6950,7 +6963,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         if (fields.dispatchVersion !== undefined || failover) {
           const state = api.loginState(loginId);
-          if (loginRefused(state, credentialRefOf(loginId)) || restingUntil(state, Date.now()) !== undefined) {
+          if (loginRefused(state, credentialRefOf(loginId)) || restingUntil(state, fields.dispatchNow ?? Date.now()) !== undefined) {
             throw new InputError('登录当前不可派发');
           }
         }
@@ -7043,7 +7056,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             })(), access, quota_generation: quotaGeneration(loginId), ...(credentialRef === null ? {} : { credential_ref: credentialRef }), inputs, login: held, machine: machineConfig(machine), machine_uid: machine.uid,
             review_policy: policy, owner_accept_required: task.owner_accept_required === 1,
             placement_pool_id: machine.poolId ?? null,
-            login_quota_owner: api.loginState(loginId).identity?.quotaOwner ?? null,
+            login_identity_keys: failoverIdentityKeys(loginId),
             early_failover_of: failover?.runId,
             ...(typeof fields.snapshot.tier === 'string' && task.tier !== null ? { tier: task.tier } : {}),
             ...(role ? { role: { ...roleConfig(role), ...(task.review_of_json === null ? {} : REVIEW_SHAPE), needs_review: policy !== 'none' } } : {}), ...(task.tier_source === null ? {} : { tier_source: task.tier_source }),
@@ -7403,9 +7416,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           : undefined;
         const lostReasonText = lostDetail ? `${LOST_TEXT[basis]}（${lostDetail}）` : LOST_TEXT[basis];
         const reason = outcome.state === 'held' || outcome.state === 'retry'
-          ? (earlyFamily && !budgetSpent && !earlyFailover ? EARLY_FAILOVER_NO_BACKUP : outcome.reason)
+          ? (earlyFamily && !budgetSpent && !earlyFailover ? `${outcome.reason}。${EARLY_FAILOVER_NO_BACKUP}` : outcome.reason)
           : outcome.state === 'continue' ? lostReasonText : outcome.state === 'requeue' ? (outcome.exitKind === 'auth' ? authReason(run.login_id) : QUOTA_REASON) : undefined;
-        const never = workerNotStarted ? { worker_not_started: opts.workerNotStarted } : {};
+        const never = opts.workerNotStarted === undefined ? {}
+          : workerNotStarted ? { worker_not_started: opts.workerNotStarted }
+            : { worker_start_conflict: true };
         const checked = codeCheck === undefined ? {} : { code_check: codeCheck };
         const stood = opts.sourceHead === undefined ? {} : { source_head: opts.sourceHead };
         const fallbackMark = { ...(clearRef ? { resume_failed: true } : {}), ...(earlyFailover ? { early_failover: earlyFailover } : {}) };

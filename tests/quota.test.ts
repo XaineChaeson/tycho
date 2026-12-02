@@ -582,7 +582,7 @@ test('a Task no account of its project can ever take is held with the reason, an
   const fine = w.queued();
   await w.dispatcher.tick();
   assert.deepEqual([w.f.task(stuck.id).state, w.f.task(stuck.id).reason], ['held', '派发失败：没有可用的登录：项目允许的登录里没有带档位 standard 的']);
-  assert.equal((await w.tick(fine))?.login_id, T1);
+  assert.equal(w.runsOf(fine)[0]?.login_id, T1);
 });
 
 test('a Run out of contact on a account with a ceiling of one is still judged: it does not count against its own continuation', async (t) => {
@@ -596,7 +596,9 @@ test('a Run out of contact on a account with a ceiling of one is still judged: i
   assert.equal(w.wait(task), null, '它自己占的那一轮不算');
   // A second Run on the account would: then the continuation has nowhere to go yet.
   const other = w.queued({ title: '别的' });
+  w.f.ledger.setLoginMaxRuns(T1, 2, USER);
   w.f.ledger.markRunRunning(w.f.ledger.createRun(other.id, { ...w.f.login, machine: w.f.ledger.getMachine('h1')!, login: stripped(w.f.ledger.getMachineLogin('h1', 'claude')!) }, USER).id);
+  w.f.ledger.setLoginMaxRuns(T1, 1, USER);
   assert.deepEqual(w.wait(task), { rest: null, full: ['h1/claude'], no_machine: [] });
 });
 

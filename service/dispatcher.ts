@@ -1073,7 +1073,7 @@ export function createDispatcher(options: DispatcherOptions) {
   ): Promise<DispatchStep> {
     let run: RunRow;
     try {
-      run = ledger.createRun(task.id, { login, machine, snapshot, expectedRevision: task.revision, dispatchVersion, loginVersion,
+      run = ledger.createRun(task.id, { login, machine, snapshot, expectedRevision: task.revision, dispatchVersion, dispatchNow: now(), loginVersion,
         failoverOf, placedBy, ...(sameExecutor ? { sameExecutor } : {}) }, DISPATCHER);
     } catch (err) {
       // Pause, a new revision, a move out of queued or a change to the login arrived
@@ -1140,11 +1140,12 @@ export function createDispatcher(options: DispatcherOptions) {
     if (readers.length === 0) {
       const fix = fixOf(task, pin);
       if (failover) return hold('启动失败，同一算力池内没有可换用的合格登录');
-      return hold(task.login_id === null
+      const reason = task.login_id === null
         ? (fix.kind === 'machine'
           ? `没有能在机器 ${fix.machine.id} 上跑的可用登录：项目允许的登录里既没有带档位 ${task.tier ?? '（未选）'} 的托管账号，也没有 ${fix.machine.id} 本机登录`
           : `没有可用的登录：项目允许的登录里没有带档位 ${task.tier ?? '（未选）'} 的`)
-        : `没有可用的登录：${logins.get(task.login_id)?.name ?? '指定的登录已删除，请重新选择'}`);
+        : `没有可用的登录：${logins.get(task.login_id)?.name ?? '指定的登录已删除，请重新选择'}`;
+      return hold(`派发失败：${reason}`);
     }
     const dispatchVersion = ledger.dispatchConfigVersion(task.project_id);
     const loginVersions = new Map(readers.map((login) => [login.id, ledger.loginConfigVersion(login.id)]));
@@ -1234,14 +1235,14 @@ export function createDispatcher(options: DispatcherOptions) {
     }
   }
 
-  async function drain(first: boolean): Promise<void> {
+  async function drain(first: boolean, maintain: boolean): Promise<void> {
     const { degraded, recovering } = ledger.dispatchConditions();
     if (degraded || recovering) return;
     lastScanAt = now();
     ledger.fireDueWakes(new Date(lastScanAt));
     watchActive();
     // Not awaited: a sweep takes as long as the stops it sends.
-    sweeping ??= runner
+    if (maintain) sweeping ??= runner
       .sweep()
       .catch((err: unknown) => log(`重连清理出错：${String(err)}`))
       .finally(() => {
@@ -1273,9 +1274,7 @@ export function createDispatcher(options: DispatcherOptions) {
     },
     onError: (error) => log(`派发循环出错：${String(error)}`),
   });
-  const unlisten = ledger.onLedgerActions((actions) => {
-    if (actions.some((action) => DISPATCH_ACTIONS.has(action))) loop.wake('ledger_commit');
-  });
+  let unlisten: (() => void) | undefined;
 
   return {
     tick: loop.tick,
@@ -1332,11 +1331,17 @@ export function createDispatcher(options: DispatcherOptions) {
         rest: wait.rest ? { ...wait.rest, login: name(wait.rest.login) } : null };
     },
 
-    start: loop.start,
+    start(): void {
+      if (stopping.signal.aborted || unlisten) return;
+      unlisten = ledger.onLedgerActions((actions) => {
+        if (actions.some((action) => DISPATCH_ACTIONS.has(action))) loop.wake('ledger_commit');
+      });
+      loop.start();
+    },
 
     async stop(): Promise<void> {
       stopping.abort();
-      unlisten();
+      unlisten?.();
       await loop.stop();
       await Promise.allSettled([...watchers.values(), sweeping]);
     },

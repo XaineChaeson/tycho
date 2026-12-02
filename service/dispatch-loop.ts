@@ -1,52 +1,55 @@
 // One drain owns placement across starts, event wakes and explicit ticks.
 export function createDispatchLoop(options: {
-  drain: (first: boolean) => Promise<void>;
+  drain: (first: boolean, maintain: boolean) => Promise<void>;
   delay: () => number;
   onError: (error: unknown) => void;
 }) {
   let started = false;
   let stopped = false;
   let generation = 0;
+  let maintenancePending = false;
   let inFlight: Promise<void> | undefined;
   let timer: NodeJS.Timeout | undefined;
 
-  function tick(): Promise<void> {
+  function request(maintain: boolean): Promise<void> {
     if (stopped) return inFlight ?? Promise.resolve();
     generation += 1;
+    maintenancePending ||= maintain;
     clearTimeout(timer);
     timer = undefined;
-    inFlight ??= Promise.resolve().then(async () => {
+    if (inFlight) return inFlight;
+    inFlight = Promise.resolve().then(async () => {
       let first = true;
       let seen: number;
       do {
         seen = generation;
-        await options.drain(first);
+        const maintenance = maintenancePending;
+        maintenancePending = false;
+        await options.drain(first, maintenance);
         first = false;
       } while (!stopped && seen !== generation);
     }).finally(() => {
       inFlight = undefined;
-      if (started && !stopped) timer = setTimeout(() => wake('deadline'), options.delay());
+      if (started && !stopped) timer = setTimeout(() => { void request(true); }, options.delay());
     });
+    void inFlight.catch(options.onError);
     return inFlight;
   }
 
-  function wake(_reason: string): void {
-    if (stopped || (!started && !inFlight)) return;
-    void tick().catch(options.onError);
-  }
-
   return {
-    tick,
-    wake,
+    tick: () => request(true),
+    wake(_reason: string): void {
+      if (started || inFlight) void request(false);
+    },
     start(): void {
       if (started || stopped) return;
       started = true;
-      wake('startup');
+      void request(true);
     },
     async stop(): Promise<void> {
       stopped = true;
       clearTimeout(timer);
-      await inFlight?.catch(options.onError);
+      await inFlight?.catch(() => {});
     },
   };
 }
