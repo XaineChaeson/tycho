@@ -28,19 +28,33 @@ export const releasesDir = (dataDir: string): string => join(dataDir, RELEASES);
 const SAFE_NAME = /^[0-9A-Za-z][0-9A-Za-z._-]*$/;
 export const nameIsSafe = (name: string): boolean => SAFE_NAME.test(name) && name !== '.' && name !== '..';
 
-// What a round may call a file it leaves for the host to take: a name every host's disk
-// keeps as written — no separator, no character a disk refuses or rewrites, no trailing dot
-// (Windows drops it), no device name (Windows opens the device instead, extension or not),
-// and no longer than a file name may be. It is the artifact name's own rule, apart from
-// nameIsSafe above, which is about ledger ids used as path segments; what is said to the
-// owner and to executors (skills/tycho/release.md) is this rule as written here.
-const ARTIFACT_NAME = /^[0-9A-Za-z][0-9A-Za-z._-]*$/;
+// What a round may call a file it leaves for the host to take: any cross-platform UTF-8
+// filename (including CJK / Unicode and internal spaces) that every host's disk keeps
+// safely — no path separators, no Windows-illegal or control characters, no URL fragment
+// `#`, no leading dot or leading/trailing whitespace, no trailing dot (Windows drops it),
+// no Windows device name, and at most 255 UTF-8 bytes. Separate from `nameIsSafe` above,
+// which is strictly for ASCII ledger ids (`run_id`, `registration_id`).
+const ARTIFACT_FORBIDDEN = /[\u0000-\u001f\u007f<>:"/\\|?*#]/;
 const WINDOWS_DEVICE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 const ARTIFACT_NAME_MAX_BYTES = 255;
 export const ARTIFACT_NAME_RULE =
-  '产物名只能用字母、数字和 . _ -，以字母或数字开头，不以点结尾，不能是 Windows 的设备名（CON、PRN、AUX、NUL、COM1–9、LPT1–9，带不带扩展名都算），不超过 255 字节';
+  '产物名支持中英文、数字与常见符号，但不能包含 / \\ : * ? " < > | # 或控制字符，不能以点或空白开头、不能以点或空白结尾，不能是 Windows 设备名（CON、PRN、AUX、NUL、COM1–9、LPT1–9），且不超过 255 字节';
 export const artifactNameIsUsable = (name: string): boolean =>
-  ARTIFACT_NAME.test(name) && !name.endsWith('.') && !WINDOWS_DEVICE.test(name) && Buffer.byteLength(name) <= ARTIFACT_NAME_MAX_BYTES;
+  name.length > 0
+  && name !== '.'
+  && name !== '..'
+  && !name.startsWith('.')
+  && !name.endsWith('.')
+  && name === name.trim()
+  && !ARTIFACT_FORBIDDEN.test(name)
+  && !WINDOWS_DEVICE.test(name)
+  && Buffer.byteLength(name, 'utf8') <= ARTIFACT_NAME_MAX_BYTES;
+
+export const artifactSubpathIsUsable = (rel: string): boolean => {
+  if (rel === '' || rel.includes('\\') || /[\u0000-\u001f\u007f]/.test(rel)) return false;
+  const parts = rel.split('/');
+  return parts.length > 0 && parts.every((part) => artifactNameIsUsable(part));
+};
 
 // Where one registration's files are. A taking writes them under a name starting with
 // INCOMING first, beside every round's directory, so that the move into place is one
@@ -104,7 +118,7 @@ export function releasesOf(dataDir: string, held: readonly HeldArtifacts[]): Sto
     // nothing of it is read or offered.
     if (each.releases_dropped_at !== null) {
       if (registration === null || !nameIsSafe(each.run_id) || !nameIsSafe(registration.id)) continue;
-      const files = registration.files.filter((file) => nameIsSafe(file.name));
+      const files = registration.files.filter((file) => artifactSubpathIsUsable(file.name));
       found.push({
         run_id: each.run_id, task_id: each.task_id, at: registration.at, registration: registration.id,
         dir: registrationDir(dataDir, each.run_id, registration.id), files, packages: [],
@@ -115,7 +129,7 @@ export function releasesOf(dataDir: string, held: readonly HeldArtifacts[]): Sto
     const at = located(dataDir, each);
     if (at === null) continue;
     const { dir, registration: whole } = at;
-    const files = whole.files.filter((file) => nameIsSafe(file.name));
+    const files = whole.files.filter((file) => artifactSubpathIsUsable(file.name));
     const present = files.filter((file) => existsSync(join(dir, file.name)));
     const packages = [];
     for (const file of present) {
@@ -138,7 +152,7 @@ export const sameBytes = (body: Buffer, want: { sha256: string; bytes: number })
 // put them are no longer those.
 export function registeredFile(dataDir: string, held: HeldArtifacts | undefined, chosen: ReleaseFile): string | null {
   const at = located(dataDir, held);
-  if (at === null || !nameIsSafe(chosen.name)) return null;
+  if (at === null || !artifactSubpathIsUsable(chosen.name)) return null;
   if (!at.registration.files.some((each) => each.name === chosen.name && each.sha256 === chosen.sha256 && each.bytes === chosen.bytes)) return null;
   const file = join(at.dir, chosen.name);
   try {

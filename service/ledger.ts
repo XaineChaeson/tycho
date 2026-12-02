@@ -4168,15 +4168,18 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         ));
       if (ownerRequested) return false;
       const handoff = opts?.handoffs ? opts.handoffs.get(task.id) : undefined;
-      if (handoff !== undefined || opts?.scopeBusy === true) return true;
+      if (handoff === 'router_processing' || opts?.scopeBusy === true) return true;
       // Check for any pending/processing message in the owning scope (not only `run:%`).
       const activeScopeMsg = leadId === null
-        ? db.get(`SELECT 1 FROM message WHERE project_id = ? AND lead_id IS NULL AND direction = 'in' AND state IN ('received', 'processing') LIMIT 1`, task.project_id)
-        : db.get(`SELECT 1 FROM message WHERE project_id = ? AND lead_id = ? AND direction = 'in' AND state IN ('received', 'processing') LIMIT 1`, task.project_id, leadId);
-      if (activeScopeMsg !== undefined) return true;
+        ? db.get<{ state: string }>(`SELECT state FROM message WHERE project_id = ? AND lead_id IS NULL AND direction = 'in' AND state IN ('received', 'processing') ORDER BY CASE state WHEN 'processing' THEN 0 ELSE 1 END LIMIT 1`, task.project_id)
+        : db.get<{ state: string }>(`SELECT state FROM message WHERE project_id = ? AND lead_id = ? AND direction = 'in' AND state IN ('received', 'processing') ORDER BY CASE state WHEN 'processing' THEN 0 ELSE 1 END LIMIT 1`, task.project_id, leadId);
+      if (activeScopeMsg?.state === 'processing') return true;
+      // If no pending settlement/scope message exists and the scope is idle (for example, the
+      // coordinator already processed the turn without accepting, or a task reached `ready`
+      // without a queued coordinator handoff), attention belongs to the owner immediately.
+      if (handoff !== 'router_queued' && activeScopeMsg === undefined) return false;
       // If the coordinator already processed the latest settlement event for this task and
-      // intentionally left it in `ready`, hand attention back to the owner immediately rather
-      // than waiting out the 5-minute grace window.
+      // intentionally left it in `ready`, hand attention back to the owner immediately.
       const latestRun = db.get<{ id: string }>('SELECT id FROM run WHERE task_id = ? ORDER BY id DESC LIMIT 1', task.id);
       if (latestRun) {
         const settledMsg = db.get<{ state: string | null }>(
@@ -4185,8 +4188,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         );
         if (settledMsg?.state === 'processed') return false;
       }
-      // Within the 5-minute grace window since reaching `ready`, keep ownership with Router/Lead;
-      // past the grace window while the scope is completely idle, auto-escalate to `'owner'`.
+      // Cap how long an unclaimed queued handoff can hold attention away from the owner:
+      // within 5 minutes keep with Router/Lead; past 5 minutes while idle, escalate to owner.
       const nowMs = opts?.nowMs ?? Date.now();
       const sinceIso = opts?.readySince
         ? opts.readySince.get(task.id)

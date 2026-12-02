@@ -10,7 +10,8 @@ import { selectPrimaryQuotaWindow, quotaSeverityTone } from '../shared/logical-a
 import { isPoolLoginId, poolLoginId } from '../shared/node-pools.ts';
 import { classifyMachine, decisionAttribution, isUnreviewedAiDecision } from '../shared/task-semantics.ts';
 import { consoleApp } from './console-helpers.ts';
-import { holdMachine, testMachine, USER } from './helpers.ts';
+import { fixture, holdMachine, NODES_TUNED, testMachine, USER } from './helpers.ts';
+import { createNodes } from '../service/nodes.ts';
 
 const json = async (response: Response): Promise<any> => response.json();
 
@@ -103,4 +104,52 @@ test('GET /api/machines emits canonical machine_class, lifecycle, and accurate f
   assert.equal(body.fleet_counts.retired, 1);
   assert.ok(body.fleet_counts.permanent >= 1);
   assert.equal(body.fleet_counts.ephemeral_active, 0, 'retired ephemeral node excluded from active fleet_counts');
+});
+
+test('cross-executor pool header signed_in_members ALWAYS equals online member auth_state count for both codex (boolean) and gemini (logged_in: null)', async (t) => {
+  const f = fixture(t);
+  const reports = new Map<string, any>();
+  const connectedIds = new Set<string>(['pool-n1', 'pool-n2']);
+  const realNodes = createNodes({ ...NODES_TUNED, ledger: f.ledger, pollHoldMs: () => 50, commandTimeoutMs: () => 50, joinTtlMs: () => 1000, gapSlackMs: () => 50, log: () => {} });
+  const stubNodes = {
+    ...realNodes,
+    connected: (id: string) => connectedIds.has(id),
+    lastSeen: () => '2026-12-02T10:00:00.000Z',
+    reportedExecutors: (id: string) => reports.get(id) ?? null,
+  };
+
+  const { get } = await consoleApp(t, { f, nodes: stubNodes });
+  const { pool } = f.ledger.nodePools.createPool({
+    id: 'mixed-pool',
+    name: 'Mixed Executor Pool',
+    trust_local_executors: ['codex', 'gemini'],
+  }, USER);
+  for (const id of ['pool-n1', 'pool-n2']) {
+    const m = testMachine(id);
+    holdMachine(f.ledger, m, USER);
+    f.force('UPDATE machine SET pool_id = ? WHERE id = ?', pool.id, id);
+    reports.set(id, {
+      at: '2026-12-02T10:00:00.000Z',
+      executors: [
+        { executor: 'codex', installed: true, version: '0.170.0', logged_in: true, identity: { accountLabel: 'dev@example.test', quotaOwner: 'o1' } },
+        // Gemini has NO loginStatus CLI probe (`logged_in: null`), proving auth via identity/models.
+        { executor: 'gemini', installed: true, version: '1.5.22', logged_in: null, identity: { accountLabel: 'dev@example.test', planLabel: 'Ultra', quotaOwner: 'g1' } },
+      ],
+    });
+  }
+
+  const accounts = await json(await get('/api/accounts'));
+  const machines = await json(await get('/api/machines'));
+  const poolMachines = machines.machines.filter((m: any) => m.pool_id === pool.id && m.lifecycle !== 'retired' && m.node.connected);
+
+  for (const exec of ['codex', 'gemini']) {
+    const pl = accounts.pool_logins.find((p: any) => p.pool_id === pool.id && p.executor === exec);
+    assert.ok(pl, `pool login for ${exec} must exist`);
+    const memberSignedInCount = poolMachines.filter((m: any) => {
+      const rep = m.node.executors?.executors.find((e: any) => e.executor === exec);
+      return rep?.auth_state === 'signed_in';
+    }).length;
+    assert.equal(pl.signed_in_members, 2, `${exec} pool header signed_in_members must be 2`);
+    assert.equal(memberSignedInCount, pl.signed_in_members, `${exec} per-member auth_state count MUST match pool header signed_in_members (zero contradiction!)`);
+  }
 });

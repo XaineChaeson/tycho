@@ -15,7 +15,7 @@ import { createReadStream } from 'node:fs';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { renameWithRetry } from '../shared/fs-retry.ts';
 import { hostname } from 'node:os';
-import { join, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { prepareOwnerOnlyDirectory, writeOwnerOnly } from '../service/secrets.ts';
 import type { ServiceManagerReport } from '../shared/service-manager.ts';
@@ -1192,8 +1192,24 @@ export function createClient(options: ClientOptions) {
     if (requireLimit || command.file_limit_bytes !== undefined) {
       if (!Number.isSafeInteger(command.file_limit_bytes) || command.file_limit_bytes! < 0) throw new Error('文件大小上限不合法');
     }
-    const at = inside(command.path);
-    const found = statSync(at, { throwIfNoEntry: false });
+    let at = inside(command.path);
+    let found = statSync(at, { throwIfNoEntry: false });
+    // Cross-OS macOS (NFD) <-> Linux/Windows (NFC) Unicode filename compatibility:
+    // if an exact non-ASCII path misses on disk, match by NFC-normalized entry name in its parent dir.
+    if (!found?.isFile() && /[^\x00-\x7f]/.test(command.path)) {
+      const parent = dirname(at);
+      const targetNfc = basename(at).normalize('NFC');
+      const siblings = safeReaddir(parent);
+      const match = siblings.find((entry) => entry.normalize('NFC') === targetNfc);
+      if (match) {
+        const candidate = join(parent, match);
+        const lstat = lstatSync(candidate, { throwIfNoEntry: false });
+        if (lstat && !lstat.isSymbolicLink() && lstat.isFile()) {
+          at = candidate;
+          found = lstat;
+        }
+      }
+    }
     if (!found?.isFile()) return { base64: '', size: 0, mtime: 0 };
     if (command.file_limit_bytes !== undefined) {
       if (found.size > command.file_limit_bytes) throw new Error('报告超过文本查看上限');

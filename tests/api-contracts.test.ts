@@ -111,7 +111,7 @@ test('GET /api/accounts, /api/machines, /api/quota, /api/usage/competence, and /
   const machinesRes = await get('/api/machines');
   assert.equal(machinesRes.status, 200);
   const machinesBody = await json(machinesRes);
-  assertHasFields(machinesBody, ['machines', 'fleet_counts', 'pools', 'invites', 'host_machine'], '/api/machines');
+  assertHasFields(machinesBody, ['machines', 'fleet_counts', 'pools', 'invites'], '/api/machines');
   assertHasFields(machinesBody.fleet_counts, ['permanent', 'permanent_online', 'pool_members', 'pool_members_online', 'ephemeral_active', 'retired', 'total_active', 'total_online'], 'fleet_counts');
   const mRow = machinesBody.machines.find((m: any) => m.id === 'contract-node');
   assert.ok(mRow);

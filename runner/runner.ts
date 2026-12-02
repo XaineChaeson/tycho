@@ -312,7 +312,7 @@ function checkArtifacts(listed: readonly ArtifactOnMachine[]): { files: Artifact
   const seen = new Map<string, string>();
   for (const { name, bytes } of listed) {
     if (!artifactNameIsUsable(name)) return { files: [], problem: `产物清单里的文件名不能用：${name}。${ARTIFACT_NAME_RULE}` };
-    const key = name.toLowerCase();
+    const key = name.normalize('NFC').toLowerCase();
     const before = seen.get(key);
     if (before === name) return { files: [], problem: `产物清单损坏：${name} 列了两次` };
     if (before !== undefined) return { files: [], problem: `产物清单里 ${before} 和 ${name} 在主机上会是同一个文件（主机的磁盘可能不分大小写），整份不取` };

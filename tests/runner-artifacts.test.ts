@@ -191,20 +191,21 @@ test('产物：机器没算出哈希、名字指到目录之外或当不了文�
   const failing = runnerOn(f, fake({ 'a.bin': Buffer.from('a') }, { code: 3 }));
   assert.match((await failing.runner.fetchArtifacts(failing.run, into)).problem!, /算不出哈希/);
 
-  // Every way a name can break the rule, each refusing the whole listing and saying the rule.
-  for (const name of ['../outside.bin', `${'x'.repeat(252)}.bin`, 'my work.bundle', 'a+b.bundle', '报告.txt', '.hidden', '_x.bin', 'trailing.', 'NUL', 'nul.bundle', 'Com1.txt', 'LPT9']) {
-    await refused([{ name: 'a.bin', ...a }, { name, ...a }], new RegExp(`文件名不能用：${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}。${ARTIFACT_NAME_RULE}`));
+  // Every way a name can break the cross-OS UTF-8 rule, each refusing the whole listing and saying the rule.
+  for (const name of ['../outside.bin', `${'x'.repeat(252)}.bin`, `${'中'.repeat(86)}.md`, 'bad:name.txt', 'bad*name.txt', 'a<b.txt', 'a#frag.md', '.hidden', ' leading.txt', 'trailing ', 'trailing.', 'NUL', 'nul.bundle', 'Com1.txt', 'LPT9']) {
+    await refused([{ name: 'a.bin', ...a }, { name, ...a }], new RegExp(`文件名不能用：${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}。${ARTIFACT_NAME_RULE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
   }
   await refused([{ name: 'a.bin', ...a }, { name: 'a.bin', ...a }], /产物清单损坏：a\.bin 列了两次/);
   await refused([{ name: 'a.bin', ...a }, { name: 'A.bin', ...a }], /产物清单里 a\.bin 和 A\.bin 在主机上会是同一个文件/);
   await refused([{ name: 'a.bin', sha256: a.sha256, bytes: 2 ** 60 }], /产物清单损坏：a\.bin 的大小不对/);
 });
 
-test('产物名：字母数字开头、只有 . _ -、不以点结尾、不是设备名、不超过 255 字节的都能用', () => {
-  for (const name of ['a', 'tycho-1.2.0.tar.gz', 'my_work.bundle', 'A1-b.c', 'console.log', 'nulls.txt', 'com10', 'x'.repeat(255)]) {
+test('产物名：支持中英文与常见符号、禁止路径/非法字符/首尾空白/尾点/设备名、不超过 255 UTF-8 字节', () => {
+  for (const name of ['a', 'tycho-1.2.0.tar.gz', 'my_work.bundle', 'my work.bundle', 'a+b.bundle', '_x.bin', '初始化核对单.md', '报告.txt', 'Q4 报告 (终版).md', 'A1-b.c', 'console.log', 'nulls.txt', 'com10', 'x'.repeat(255)]) {
     assert.equal(artifactNameIsUsable(name), true, name);
   }
   assert.equal(artifactNameIsUsable('x'.repeat(256)), false);
+  assert.equal(artifactNameIsUsable(`${'中'.repeat(86)}.md`), false);
 });
 
 // The failure this guards: a machine that answered — only that its listing is damaged —

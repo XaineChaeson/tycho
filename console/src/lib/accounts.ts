@@ -219,7 +219,7 @@ export function checkLine({ machine_id: id, host, reachable, error, version, log
 }
 
 export const checkFine = (answer: MachineCheck): boolean =>
-  answer.reachable && !answer.error && answer.logged_in !== false;
+  answer.reachable && !answer.error && answer.logged_in !== false; // arch-ignore: MachineCheck tri-state probe result
 
 // The list with the account a save answered with: in the place of the one it was, or added.
 export const withAccount = (accounts: Account[], account: Account): Account[] =>

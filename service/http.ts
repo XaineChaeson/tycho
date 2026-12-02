@@ -2408,6 +2408,11 @@ export function createHttp(options: HttpOptions) {
     };
   }
 
+  const judgedExecutor = (entry: NodeExecutorStatus) => {
+    const judge = options.accounts.judgeReport;
+    return judge === undefined ? entry : judge(entry);
+  };
+
   function poolMemberStats(poolId: string, executor: string) {
     const members = options.machines.list().filter((m) => m.poolId === poolId && m.leftAt === undefined);
     const online = members.filter((m) => options.nodes.connected(m.id) && m.drainAt === undefined);
@@ -2415,7 +2420,8 @@ export function createHttp(options: HttpOptions) {
     let signedIn = 0;
     let probeMachineId: string | null = null;
     for (const member of online) {
-      const st = options.nodes.reportedExecutors(member.id)?.executors.find((each) => each.executor === executor);
+      const raw = options.nodes.reportedExecutors(member.id)?.executors.find((each) => each.executor === executor);
+      const st = raw ? judgedExecutor(raw) : undefined;
       if (st && executorAuthState(st) === 'signed_in') {
         signedIn += 1;
         if (!probeMachineId) probeMachineId = member.id;
@@ -4287,9 +4293,8 @@ export function createHttp(options: HttpOptions) {
     const reported = options.nodes.reportedExecutors(machine.id);
     // Each read by this host's own declarations: whether it offers read-only, and whether its
     // version is one this host's commands work on.
-    const judge = options.accounts.judgeReport;
     const executors = reported === null ? null : { ...reported, executors: reported.executors.map((entry) => {
-      const item = judge === undefined ? entry : judge(entry);
+      const item = judgedExecutor(entry);
       const auth_state = executorAuthState(item);
       if (!item.identity) return { ...item, auth_state };
       const { quotaOwner: _owner, ...identity } = item.identity;
@@ -5656,7 +5661,7 @@ export function createHttp(options: HttpOptions) {
           fleet_counts: computeFleetMachineCounts(mappedMachines),
           pools,
           invites: ledger.listInvites().map(inviteView),
-          host_machine: ledger.hostMachine() ?? null,
+          host_machine: ledger.hostMachine(),
           host_entry: options.globalEntry?.hostReport() ?? null,
           host_version: options.releases.version,
           public_url: options.publicUrl?.() || null,

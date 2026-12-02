@@ -549,7 +549,8 @@ test('skipReason suppresses stale held and work_ready notifications before send'
   readyRun(f, readyTask.id);
   const [readyRow] = rows('work_ready');
   assert.ok(readyRow);
-  // With default `accept` grant active, owner push is suppressed while coordinator handles acceptance.
+  // While the Router is actively taking the settlement turn with `accept` grant active, owner push is suppressed.
+  assert.ok(f.ledger.takeNextTurn(f.projectId), 'router claims settlement turn');
   assert.equal(notify.skipReason(readyRow), '负责人自动验收中');
   assert.equal(notify.render(readyRow), undefined);
   // When owner acceptance is required (no `accept` grant), push goes through until accepted.

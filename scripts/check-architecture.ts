@@ -83,18 +83,18 @@ const RULES: readonly RuleSpec[] = [
   },
   {
     id: 'no-raw-ui-logged-in-check',
-    description: 'Forbid raw `.logged_in === true|false` in UI views; use canonical `executorAuthState()` from `@shared/node-protocol.ts`.',
+    description: 'Forbid ANY raw `.logged_in` property read in UI views (breaks tri-state executors like Gemini/DSH where `logged_in` is `null`); always use canonical `executorAuthState()` from `@shared/node-protocol.ts`.',
     maxAllowed: 0,
     check(rel, lines) {
       if (!rel.startsWith('console/src/') || isTestFile(rel)) return [];
-      // `machine-sign-in.tsx` checks `reported?.logged_in === null` / `true` specifically to detect
-      // post-interactive-sign-in probe transition on a single target machine.
-      if (rel === 'console/src/components/machine-sign-in.tsx') return [];
+      // `types.ts` declares the wire interface; `machine-sign-in.tsx` detects post-interactive-sign-in
+      // probe transitions on a single target machine.
+      if (rel === 'console/src/lib/types.ts' || rel === 'console/src/components/machine-sign-in.tsx') return [];
       return scanPattern(
         this.id,
         rel,
         lines,
-        /\.logged_in\s*===\s*(?:true|false)\b/,
+        /\.logged_in\b/,
       );
     },
   },

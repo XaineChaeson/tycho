@@ -30,7 +30,7 @@ test('GET /api/tasks?top=1 lists top-level Tasks with creation time, run_spans, 
   assert.deepEqual(body.tasks.map(({ id }: { id: string }) => id), [task.id]);
   assert.deepEqual(
     Object.keys(body.tasks[0]).sort(),
-    ['accept_blocked', 'acceptance_handoff', 'active_review', 'assignment', 'closed_at', 'created_at', 'id', 'lead_id', 'lead_name', 'login_id', 'login_name', 'project_id', 'reason', 'resumable', 'review_gate', 'role_id', 'run_spans', 'source', 'source_label', 'source_state', 'state', 'summary', 'thread_archived_at', 'thread_lifecycle', 'thread_pinned', 'tier', 'tier_override', 'tier_source', 'title', 'updated_at'],
+    ['accept_blocked', 'acceptance_handoff', 'active_review', 'assignment', 'attention_owner', 'closed_at', 'created_at', 'display_bucket', 'id', 'lead_id', 'lead_name', 'login_id', 'login_name', 'project_id', 'reason', 'resumable', 'review_gate', 'role_id', 'run_spans', 'source', 'source_label', 'source_state', 'state', 'summary', 'thread_archived_at', 'thread_lifecycle', 'thread_pinned', 'tier', 'tier_override', 'tier_source', 'title', 'updated_at', 'wake_at'],
   );
   assert.equal(body.tasks[0].created_at, task.created_at);
   assert.equal(body.tasks[0].run_spans.length, 1);
@@ -46,6 +46,8 @@ test('GET /api/tasks?top=1 lists top-level Tasks with creation time, run_spans, 
 
 test('GET /api/summary counts what happened since this session last read a snapshot', async (t) => {
   const { f, get } = await consoleApp(t);
+  // Owner-actionable settlement: disable auto-accept grant so settled ready work counts as delivered for the owner.
+  f.force(`UPDATE project SET grants_json = '[]' WHERE id = ?`, f.projectId);
   const { since } = await json(await get('/api/summary'));
   f.queuedTask();
   const { run } = f.runningRun();
@@ -376,7 +378,8 @@ test('POST /api/tasks/:id/hold, POST /api/knowledge/proposals/review-all, overvi
   assert.equal(pageInReview.automation.active_review_id, rev.id);
   assert.equal(pageInReview.automation.active_review_state, 'queued');
 
-  // Verify a genuinely owner-actionable ready work counts in projectView().waiting
+  // Verify a genuinely owner-actionable ready work counts in projectView().waiting (disable auto-accept grant)
+  f.force(`UPDATE project SET grants_json = '[]' WHERE id = ?`, f.projectId);
   const verifyTask = f.ledger.createTask({ roleId: 'verify', projectId: f.projectId, title: '直接可验', goal: '验', acceptance: '交报告' }, USER);
   f.ledger.queueTask(verifyTask.id, USER);
   const verifyRun = f.ledger.createRun(verifyTask.id, { ...f.login, snapshot: { ...f.login.snapshot, tier: 'operate' } }, USER);

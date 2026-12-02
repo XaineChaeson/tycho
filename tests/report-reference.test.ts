@@ -23,9 +23,11 @@ test('the actual doubled-backslash Windows receipt and absolute native paths pro
   assert.equal(projected([REAL_REF], TASK, 'another-run')[0]?.kind, 'invalid');
 });
 
-test('relative ../artifacts/ refs from brief instructions normalize cleanly while rejecting traversal', () => {
+test('relative ../artifacts/ refs from brief instructions normalize cleanly (including Chinese/Unicode filenames) while rejecting traversal', () => {
   const valid = [
     ['../artifacts/codex-md-gateway-audit.md', 'codex-md-gateway-audit.md'],
+    ['../artifacts/初始化核对单.md', '初始化核对单.md'],
+    ['../artifacts/目录/Q4 报告 (终版).md', '目录/Q4 报告 (终版).md'],
     ['../artifacts/nested/report.md', 'nested/report.md'],
     ['..\\artifacts\\codex-md-gateway-audit.md', 'codex-md-gateway-audit.md'],
     ['./artifacts/report.md', 'report.md'],

@@ -197,7 +197,13 @@ export function createNotify({ ledger, owner, publicUrl, direct, log = (line) =>
         const task = ledger.getTask(payload.task_id);
         if (task.state !== 'ready') return '已处理';
         if (ledger.reviewGate(task.id) !== null) return '需先审阅';
-        if (!payload.summary && ledger.isReadyDelegatedToCoordinator(task)) return '负责人自动验收中';
+        if (
+          !payload.summary
+          && (task.lead_id !== null || ledger.readyAcceptanceHandoffs().get(task.id) === 'router_processing')
+          && ledger.isReadyDelegatedToCoordinator(task)
+        ) {
+          return '负责人自动验收中';
+        }
         return undefined;
       } catch (err) {
         if (err instanceof InputError) return DELETED_SKIP_REASON;

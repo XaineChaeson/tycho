@@ -2,19 +2,13 @@ import { closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { InputError } from './errors.ts';
 import type { RunRow } from './ledger.ts';
-import { artifactNameIsUsable, nameIsSafe, registrationDir } from './releases.ts';
+import { artifactSubpathIsUsable, nameIsSafe, registrationDir } from './releases.ts';
 import type { HeldArtifacts } from './review.ts';
 import { readBoundArtifact } from './artifact-file.ts';
 import { FINAL_MESSAGE_REF, REPORT_TEXT_LIMIT, type RunReport, type ReportDescriptor } from '../shared/report.ts';
 export { REPORT_TEXT_LIMIT } from '../shared/report.ts';
 
 export interface ReportFile { ref: string; name: string }
-
-function artifactSubpathIsUsable(rel: string): boolean {
-  if (rel === '' || rel.includes('\\') || /[\u0000-\u001f\u007f]/.test(rel)) return false;
-  const parts = rel.split('/');
-  return parts.length > 0 && parts.every((part) => artifactNameIsUsable(part));
-}
 
 // Resolve a relative artifact subpath inside baseDir while verifying strict containment
 // and rejecting symlinks at every path segment.
@@ -99,11 +93,20 @@ function reportFile(run: Pick<RunRow, 'id' | 'task_id'>, ref: string): ReportFil
   // Strip that exact leading prefix (including Windows backslash form) while keeping strict
   // traversal rejection on everything after it.
   const rel = /^(?:\.\.?[\\/])?artifacts[\\/]/.test(ref) ? ref.replace(/\\/g, '/') : ref;
+  const hasExplicitArtifactsPrefix = rel.startsWith(prefix)
+    || rel.startsWith('artifacts/')
+    || rel.startsWith('./artifacts/')
+    || rel.startsWith('../artifacts/');
   let name = rel.startsWith(prefix) ? rel.slice(prefix.length)
     : rel.startsWith('artifacts/') ? rel.slice('artifacts/'.length)
     : rel.startsWith('./artifacts/') ? rel.slice('./artifacts/'.length)
     : rel.startsWith('../artifacts/') ? rel.slice('../artifacts/'.length)
     : ref;
+  // Bare non-ASCII prose descriptions (e.g. "本条最终消息中的核验报告") without an explicit
+  // `artifacts/` prefix and without any file extension are LLM prose, not file references.
+  if (!hasExplicitArtifactsPrefix && /[^\x00-\x7f]/.test(name) && !/\.[^./]+$/.test(name)) {
+    return null;
+  }
   if (!artifactSubpathIsUsable(name)) {
     // An absolute receipt is only a hint naming this Run's artifact. Never open it:
     // the node still resolves the safe name within its own bound Task/Run directory.
@@ -126,6 +129,7 @@ function reportFile(run: Pick<RunRow, 'id' | 'task_id'>, ref: string): ReportFil
     if (found === null || found.length === 0) return null;
     name = found.join('/');
   }
+  if (name === FINAL_MESSAGE_REF) return null;
   return artifactSubpathIsUsable(name) ? { ref, name } : null;
 }
 

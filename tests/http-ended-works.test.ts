@@ -42,7 +42,7 @@ test('the listing carries every open work and only the most recent ended ones; t
   assert.equal(first.total, ended.length);
   assert.deepEqual(ids(first.works), ended.slice(0, 4));
   assert.equal(first.works[0].summary.ended_at, '2026-11-01T00:10:00.000Z');
-  assert.equal(first.works[0].summary.dot, 'done');
+  assert.equal(first.works[0].summary.dot, 'abandoned');
   const rest = await json(await get(`/api/tasks/ended?limit=4&after=${encodeURIComponent(first.next)}`));
   const last = await json(await get(`/api/tasks/ended?limit=4&after=${encodeURIComponent(rest.next)}`));
   assert.deepEqual([...ids(first.works), ...ids(rest.works), ...ids(last.works)], ended);
