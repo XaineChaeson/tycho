@@ -27,7 +27,6 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { spawn } from 'node:child_process';
-import { HANDOVER_ENV } from '../node/client.ts';
 import { selectProcesses } from '../node/hostprocess.ts';
 import { boxOf, runState, writeExit, writeLeft, type RunBox } from '../node/runbox.ts';
 import { beginRound, endRound, readRemoteHead, readSourceHead, writeSourceHead } from '../node/source-head.ts';
@@ -59,7 +58,7 @@ function machine(t: TestContext) {
       const child = spawn(process.execPath, [WATCH, `--data=${dataDir}`, `--run=tasks/${task}/runs/${id}`, '--round=1', '--', process.execPath, FAKE], {
         stdio: 'ignore',
         windowsHide: true,
-        env: { ...process.env, [HANDOVER_ENV]: '{}' },
+        env: { ...process.env },
       });
       return new Promise<number>((resolve, reject) => {
         child.once('error', reject);

@@ -24,6 +24,11 @@ const TOKEN = 'ghp_askpass_token_3d19';
 const shell = posixShell();
 const skip = shell === null ? '这台机器上找不到能跑 sh 脚本的 shell' : false;
 
+// A shell this machine ships can be slow to fork the first time it is used (and git forks it
+// itself when it asks the helper), so one round of nothing is paid here, where no answer is being
+// asserted: what the tests below time is a shell that has already run.
+if (shell !== null) spawnSync(shell, ['-c', 'true'], { stdio: 'ignore', windowsHide: true, timeout: 120_000 });
+
 function withAskpass(t: { after: (fn: () => void) => void }): string {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-askpass-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -35,7 +40,9 @@ function withAskpass(t: { after: (fn: () => void) => void }): string {
 
 // What git asks the helper, the way git asks it: `git credential fill` reads a request from its
 // input and fills it through the askpass, which is the same machinery an HTTP fetch uses.
-function fill(t: { after: (fn: () => void) => void }, askpass: string, fields: Record<string, string>): Record<string, string> {
+// `useHttpPath` is what puts the repository's path in the prompt, which is where a name like
+// `username-tools` would otherwise be mistaken for the question.
+function fill(t: { after: (fn: () => void) => void }, askpass: string, fields: Record<string, string>, useHttpPath = false): Record<string, string> {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-askpass-fill-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const input = join(dir, 'in.txt');
@@ -46,10 +53,10 @@ function fill(t: { after: (fn: () => void) => void }, askpass: string, fields: R
   const fdOut = openSync(out, 'w');
   const fdErr = openSync(err, 'w');
   try {
-    spawnSync('git', ['-c', 'credential.helper=', 'credential', 'fill'], {
+    spawnSync('git', ['-c', 'credential.helper=', ...(useHttpPath ? ['-c', 'credential.useHttpPath=true'] : []), 'credential', 'fill'], {
       stdio: [fdIn, fdOut, fdErr],
       windowsHide: true,
-      timeout: 60_000,
+      timeout: 120_000,
       env: { ...process.env, GIT_ASKPASS: askpass, GIT_TERMINAL_PROMPT: '0', TYCHO_GITHUB_TOKEN: TOKEN },
     });
   } finally {
@@ -66,7 +73,8 @@ function fill(t: { after: (fn: () => void) => void }, askpass: string, fields: R
 }
 
 // What the helper answers for one of the prompts git really makes, asked of the script itself (a
-// fetch's prompt carries the port when it is not the scheme's own; `git credential fill` does not).
+// fetch's prompt carries the port when it is not the scheme's own, and the path when
+// `credential.useHttpPath` is on; `git credential fill` shows neither by default).
 function answerFor(t: { after: (fn: () => void) => void }, askpass: string, prompt: string): string {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-askpass-ask-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -78,7 +86,7 @@ function answerFor(t: { after: (fn: () => void) => void }, askpass: string, prom
     spawnSync(shell!, [askpass, prompt], {
       stdio: ['ignore', fdOut, fdErr],
       windowsHide: true,
-      timeout: 60_000,
+      timeout: 120_000,
       env: { ...process.env, TYCHO_GITHUB_TOKEN: TOKEN },
     });
   } finally {
@@ -94,6 +102,12 @@ test('git 问一次凭据：只有 https + github.com 才拿到 x-access-token �
   const here = fill(t, askpass, { protocol: 'https', host: 'github.com' });
   assert.equal(here.username, 'x-access-token');
   assert.equal(here.password, TOKEN);
+  // With `useHttpPath` the prompt carries the repository's path, and a repository may be called
+  // `username-tools`: what git is asking for comes from the prompt's own prefix, not from a word in
+  // the address, so the password is still the password.
+  const withPath = fill(t, askpass, { protocol: 'https', host: 'github.com', path: 'org/username-tools.git' }, true);
+  assert.equal(withPath.username, 'x-access-token');
+  assert.equal(withPath.password, TOKEN);
   // Another scheme, another host: no answer at all, so no token is offered.
   assert.deepEqual(fill(t, askpass, { protocol: 'http', host: 'github.com' }), { protocol: 'http', host: 'github.com', username: '', password: '' });
   assert.deepEqual(fill(t, askpass, { protocol: 'https', host: 'github.com.evil.com' }), { protocol: 'https', host: 'github.com.evil.com', username: '', password: '' });
@@ -101,14 +115,19 @@ test('git 问一次凭据：只有 https + github.com 才拿到 x-access-token �
   assert.deepEqual(fill(t, askpass, { protocol: 'https', host: 'github.com.evil.com', port: '443' }), { protocol: 'https', host: 'github.com.evil.com', username: '', password: '' });
 });
 
-test('fetch 的提示里带着端口：默认端口照答，别的端口与 http 一律不答', { skip }, (t) => {
+test('fetch 的提示里带着端口与路径：默认端口照答，别的端口、别的端点、路径里的 @ 一律不答', { skip }, (t) => {
   const askpass = withAskpass(t);
   // The prompts git really makes for a fetch, including the port it shows when there is one.
   assert.equal(answerFor(t, askpass, "Username for 'https://github.com': "), 'x-access-token');
   assert.equal(answerFor(t, askpass, "Password for 'https://x-access-token@github.com': "), TOKEN);
   assert.equal(answerFor(t, askpass, "Username for 'https://github.com:443': "), 'x-access-token');
   assert.equal(answerFor(t, askpass, "Password for 'https://x-access-token@github.com:443': "), TOKEN);
-  // Everything else: nothing. A substring match would answer every one of these.
+  // A path is a path: it may hold `@`, and it may hold the words of the question. Neither decides.
+  assert.equal(answerFor(t, askpass, "Password for 'https://x-access-token@github.com/org/username-tools.git': "), TOKEN);
+  assert.equal(answerFor(t, askpass, "Username for 'https://github.com/org/username-tools.git': "), 'x-access-token');
+  assert.equal(answerFor(t, askpass, "Password for 'https://x-access-token@github.com/Password for username/repo.git': "), TOKEN);
+  assert.equal(answerFor(t, askpass, "Username for 'https://github.com/@evil.com/repo.git': "), 'x-access-token');
+  // Everything else: nothing. A substring match, or one on the path, would answer these.
   for (const prompt of [
     "Username for 'http://github.com': ",
     "Username for 'http://github.com:80': ",
@@ -118,13 +137,14 @@ test('fetch 的提示里带着端口：默认端口照答，别的端口与 http
     "Username for 'https://github.com.evil.com:443': ",
     "Username for 'https://www.github.com': ",
     "Username for 'https://user:secret@github.com:8443': ",
-    "Username for 'https://github.com': ",
+    // The address is the path's, not the authority's: an `@` after the first `/` names nothing.
+    "Username for 'https://evil.com/@github.com/org/repo.git': ",
+    "Password for 'https://evil.com/@github.com:443/repo.git': ",
+    'Password: ',
+    'Username for https://github.com: ',
   ]) {
-    const expected = prompt === "Username for 'https://github.com': " ? 'x-access-token' : '';
-    assert.equal(answerFor(t, askpass, prompt), expected, prompt);
+    assert.equal(answerFor(t, askpass, prompt), '', prompt);
   }
-  // A prompt with no address in it at all is not this helper's to answer.
-  assert.equal(answerFor(t, askpass, 'Password:'), '');
 });
 
 test('这份 helper 的文本里没有令牌，它可以放在任何人读得到的地方', (t) => {

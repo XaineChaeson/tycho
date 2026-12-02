@@ -49,7 +49,7 @@
 
 判据是**严格**的一条（`shared/github-remote.ts` 的 `strictGitHubRepo`）：主机名必须正好是 `github.com`，端口必须是该协议默认的那个——写出来和省略算同一个端点（`ssh://git@github.com:22/...`、`https://github.com:443/...` 都算），`www.github.com`、`github.com:8443`、`ssh://git@github.com:2222/...`、`git://` 和 `owner/repo` 简写都不算，既不发券也不改写地址（那是另一个端点，改写就等于把令牌花在主人没点名的地方）。发券（`service/http.ts` 的 `runNeedsGitHubToken`）和传输改写读的是同一个函数。总控的 GitHub 工具仍按它自己的宽判据收 `owner/repo` 和 `www.`——那是工具的参数，不决定凭据也不决定传输。不是 github.com 的地址、或主机没有 Token：地址和传输方式都不动，SSH host key 的校验也绝不放宽。
 
-那个一次性的 askpass 也只答这一个端点（`shared/github-askpass.ts`，两个平台共用一份 shell 脚本，git 用它自带的 sh 跑）：它把提示里的地址**解析**出来（不是找 `github.com` 子串），只有 `https`、主机正好 `github.com`、端口省略或 `443` 才回答；`http://`、`github.com.evil.com`、`www.github.com`、`github.com:8443` 什么都不答，令牌也就不会被递给不是它的主机。文件里没有令牌，令牌在它旁边那份环境（`TYCHO_GITHUB_TOKEN`）里，所以这份 helper 放在谁读得到的地方都行。
+那个一次性的 askpass 也只答这一个端点（`shared/github-askpass.ts`，两个平台共用一份 shell 脚本，git 用它自带的 sh 跑）：问的是 `Username` 还是 `Password` 只看**提示的前缀**（`Username for '…'` / `Password for '…'`），绝不到地址里找那些词——仓库可以叫 `username-tools`，而 `credential.useHttpPath` 会把路径写进提示；地址按 `scheme://authority/path` 切开，`userinfo@` 只在 authority 里认，路径里的 `@` 不参与判断。只有 `https`、主机正好 `github.com`、端口省略或 `443` 才回答；`http://`、`github.com.evil.com`、`www.github.com`、`github.com:8443`、`https://evil.com/@github.com/...` 什么都不答，令牌也就不会被递给不是它的主机。文件里没有令牌，令牌在它旁边那份环境（`TYCHO_GITHUB_TOKEN`）里，所以这份 helper 放在谁读得到的地方都行。
 
 用这份 Token 的那几条 git 命令还有两道：
 
@@ -58,14 +58,15 @@
 
 **本地命令一概不给凭据环境**：只读轮自己的检出里 `checkout --detach`、`remote remove origin`、`branch -D`，以及克隆后写 user.email/user.name，都只在这台机器自己的环境里跑——这些命令会启动 `post-checkout` 之类的 hook，而 hook 继承的正是启动它的那条命令的环境。只读轮**无论有没有指定提交**都这样：`--no-checkout` 克隆（联网那段不带出任何工作树），签出交给后面的本地命令。
 
-看管进程自己那份交接载荷（`TYCHO_NODE_HANDOVER`，里面就有令牌）在读完的那一刻就从自己的环境里删掉，之后从它启动的任何东西——代码准备的 git 命令和 Worker——都继承不到它。
+看管进程的交接载荷（里面就有令牌、材料与主机给的环境）走**一次性文件**：环境里只放那条路径（`TYCHO_NODE_HANDOVER_FILE`，0600、只有这个用户可读），看管进程读到内存后在 `try/finally` 里立刻 unlink，之后从它启动的任何东西——代码准备的 git 命令和 Worker——都碰不到它。只把它从 `process.env` 里删掉是不够的：Linux 上同用户的任何进程都能读 `/proc/<pid>/environ`，而内核保留的是进程的初始环境块。
 
 只读的一轮也领这份 Token（它的代码同样要取），但看管进程在起 Worker **之前**就把它销毁（`node/watch.ts`）：只读 Worker 的环境里既没有 Token、也没有那个 askpass 文件；`GH_TOKEN`/`GITHUB_TOKEN`/`TYCHO_GITHUB_TOKEN`/`GIT_ASKPASS` 这四个名字在合并完机器自己的环境与主机下发的 `env` **之后**按大小写不敏感地被删掉（Windows 环境里 `Gh_Token` 就是 `GH_TOKEN`），所以哪一条入口、哪一种写法都透不进来（`workerEnv`）。可写的一轮照旧，Worker 自己的 git 和 `gh` 用得到它。客户端在 poll 的 `capabilities.github_readonly_fetch` 里表明自己会这么做；没报的（更早的客户端）主机照旧不给只读轮这份 Token——宁可不给，也不交给一个会把它留在只读 Worker 环境里的进程。
 
 桥接（`tycho node bridge`）走同一条路，只是发生在远端机器上（`node/ssh-bridge.ts`）：严格判据 + `fetchTransportOf` + 远端写的一次性 helper（同一份 `shared/github-askpass.ts`）+ `-c credential.helper=` + 拿掉调试开关 + 只读轮 `--no-checkout` 后在干净环境里签出；它也因此上报 `github_readonly_fetch`。几条边界：
 
 - **取代码用的 helper 与 Worker 用的 helper 分开两个路径**。取代码的那个由启动脚本写，启动脚本自己的 `EXIT` trap 无论成功失败都删掉它（只读轮还在起 Worker 之前显式删一次——启动脚本比 Worker 先退出，那一步不能只靠 trap）。可写轮另外由 Worker 的 runner 写一个自己的、`trap ... EXIT` 删掉，给它的 `git push` 用；文件里都没有令牌。
-- **启动脚本的文本里没有凭据**：机器自己的 profile 由**启动脚本**（走 stdin、不是那台机器上的文件）source，主机下发的环境在它之后 `export`（机器配置生效、主机的话优先），Worker 的 runner 只继承、不再 source——所以 runner 那份 `.runner.*.sh` 里既没有令牌也没有任何凭据导出。
+- **启动脚本的文本里没有凭据**：机器自己的 profile 由**启动脚本**（走 stdin、不是那台机器上的文件）source，Worker 的 runner 只继承、不再 source——所以 runner 那份 `.runner.*.sh` 里既没有令牌也没有任何凭据导出。
+- **主机下发的 `command.env` 不进取源阶段**：启动脚本自己只带 git 的那几个守卫（`GIT_TERMINAL_PROMPT`/`GCM_INTERACTIVE`/`SSH_ASKPASS_REQUIRE`/`TYCHO_RUN`）；`command.env`、凭据变量、材料、可写轮的 GitHub 变量都在**克隆与检出完成之后、起 Worker 之前**才 `export`，所以 Worker 自己的 `GIT_SSH_COMMAND`、git 配置影响不到这一轮的取源（那一段是 tycho 自己的传输与凭据）。
 - **只读轮的 runner 在执行 Worker 之前，把环境里四个名字（任何大小写）清掉**：profile 或主机面板写进去的都算，`env` 列出来的名字逐个按小写比对后 `unset`。
 - 远端 git 的输出也先在 shell 变量里接住、脱掉令牌与授权头再追加到 `repo.log`。一轮结束时 runner 用同一套传输规则（禁凭据助手、helper 已不在、无调试开关）问远端分支头，并把 `source_head` 的同一份记录（`kind`/`start`/`head`/`branch`/`remote_head`/`problem`，理由用 base64 传）写在那一轮目录里，客户端 `state` 时读回来上报。
 

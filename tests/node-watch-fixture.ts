@@ -40,7 +40,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { TestContext } from 'node:test';
-import { HANDOVER_ENV } from '../node/client.ts';
+import { HANDOVER_FILE_ENV } from '../node/client.ts';
 import { selectProcesses } from '../node/hostprocess.ts';
 import { boxOf } from '../node/runbox.ts';
 import type { RunBox } from '../node/runbox.ts';
@@ -88,21 +88,29 @@ function machine(t: TestContext) {
   return {
     dataDir,
     box: (task: string, run: string) => boxOf(dataDir, `tasks/${task}/runs/${run}`),
-    // The watch as the client starts it: a process of its own, with the handover in its
-    // environment, and no pipes at all (a round's output is written where it belongs).
+    // The watch as the client starts it: a process of its own, with the handover in a file of its
+    // own (the environment carries the path, never the load), and no pipes at all (a round's output
+    // is written where it belongs).
     // `unset` removes names this machine's own environment carries from the child's: a test that
     // must control one of them (a proxy, a credential of the machine's) says so here rather than
     // mutating the test process and putting it back.
     start(task: string, run: string, round: number, options: { env?: Record<string, string>; handover?: Record<string, unknown>; args?: string[]; unset?: string[] } = {}) {
       const env: NodeJS.ProcessEnv = { ...process.env, ...(options.env ?? {}) };
       for (const name of options.unset ?? []) delete env[name];
+      const box = boxOf(dataDir, `tasks/${task}/runs/${run}`);
+      if (options.handover !== undefined) {
+        mkdirSync(box.runDir, { recursive: true });
+        const handover = join(box.runDir, 'handover.json');
+        writeFileSync(handover, JSON.stringify(options.handover), { mode: 0o600 });
+        env[HANDOVER_FILE_ENV] = handover;
+      }
       const child = spawn(process.execPath, [
         WATCH, `--data=${dataDir}`, `--run=tasks/${task}/runs/${run}`, `--round=${round}`, ...(options.args ?? []), '--',
         process.execPath, FAKE,
       ], {
         stdio: 'ignore',
         windowsHide: true,
-        env: { ...env, [HANDOVER_ENV]: JSON.stringify(options.handover ?? {}) },
+        env,
       });
       return new Promise<number>((resolve, reject) => {
         child.once('error', reject);

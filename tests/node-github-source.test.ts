@@ -27,12 +27,13 @@
 // the credential, which is where "the machine's own helper is never called" is checked.)
 import './guard.ts';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { HANDOVER_ENV } from '../node/client.ts';
+import { HANDOVER_FILE_ENV } from '../node/client.ts';
 import { scratchOf } from '../node/code-check.ts';
 import { readExit, type RunBox } from '../node/runbox.ts';
 import { readSourceHead } from '../node/source-head.ts';
@@ -41,6 +42,7 @@ import { GITHUB_CREDENTIAL_ENV } from '../node/watch.ts';
 import { githubHttpsUrl, parseGitHubRepo, strictGitHubRepo } from '../shared/github-remote.ts';
 import { git, hasGit, repoAsBundle, scratchRepo } from './git-repo.ts';
 import { everyFile, machine, noGit, run, sourceUrl, withSource } from './node-watch-fixture.ts';
+import { posixShell } from './posix-shell.ts';
 
 // A token-shaped secret: it is what every assertion below looks for where it must not be.
 const TOKEN = 'ghp_managed_token_never_on_disk_4f21';
@@ -120,6 +122,14 @@ function outsideDir(t: TestContext, name: string): string {
   const dir = mkdtempSync(join(tmpdir(), `tycho-gh-${name}-`));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
+}
+
+// A shell this machine ships can be slow to fork the first time it is used, and git forks one of
+// its own to run the `post-checkout` hook these tests read: one round of nothing, paid here, so
+// that a cold machine does not read as "the hook never ran".
+{
+  const shell = posixShell();
+  if (shell !== null) spawnSync(shell, ['-c', 'true'], { stdio: 'ignore', windowsHide: true, timeout: 120_000 });
 }
 
 test('githubHttpsUrl：github.com 上的仓库读出它的无密钥 HTTPS 地址，别的一律不认', () => {
@@ -370,7 +380,7 @@ test('只读轮：令牌只用于取代码，Worker 起来之前 askpass 已销�
     { GH_TOKEN: undefined, GITHUB_TOKEN: undefined, TYCHO_GITHUB_TOKEN: undefined, GIT_ASKPASS: undefined },
     '只读 Worker 的环境里四个键都不在',
   );
-  assert.equal(seen[HANDOVER_ENV], undefined, '交接变量不进 Worker 的环境');
+  assert.equal(seen[HANDOVER_FILE_ENV], undefined, '交接变量不进 Worker 的环境');
 
   // And the helper file is already gone when the Worker starts.
   const probe = JSON.parse(readFileSync(probeFile, 'utf8')) as { names: string[] | null };

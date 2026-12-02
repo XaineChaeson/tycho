@@ -665,7 +665,18 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
       // Whether the fetch really is the token's (strict github.com address) and therefore whether
       // there is a helper to write, use and take away.
       const tokenFetch = fetch?.env !== undefined;
-      const envEntries: Record<string, string> = {
+      // What the launch script itself runs with: the git guards, and nothing of the host's `env`.
+      // A `GIT_SSH_COMMAND`, a git configuration or anything else the Worker is meant to have must
+      // not reach the clone — the fetch is this program's (its own transport, its own credential),
+      // and the Worker's environment is injected after it (docs/design/code-sources.md §2).
+      const launchEnvEntries: Record<string, string> = {
+        GIT_TERMINAL_PROMPT: '0',
+        GCM_INTERACTIVE: 'never',
+        SSH_ASKPASS_REQUIRE: 'never',
+        TYCHO_RUN: box.runId,
+      };
+      // What the Worker is given, exported once the code is in place and before it is started.
+      const workerEnvEntries: Record<string, string> = {
         ...command.env,
         GIT_TERMINAL_PROMPT: '0',
         GCM_INTERACTIVE: 'never',
@@ -673,20 +684,20 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
         TYCHO_RUN: box.runId,
       };
       if (command.credential !== null && ctx.credential !== undefined) {
-        envEntries[command.credential.variable] = ctx.credential;
+        workerEnvEntries[command.credential.variable] = ctx.credential;
       }
       if (ctx.materials !== null) {
-        envEntries[JOIN_MATERIALS_ENV] = ctx.materials.join(' ');
-        envEntries[HOST_URL_ENV] = ctx.hostOrigin;
+        workerEnvEntries[JOIN_MATERIALS_ENV] = ctx.materials.join(' ');
+        workerEnvEntries[HOST_URL_ENV] = ctx.hostOrigin;
       }
       if (token !== null && !readOnly) {
         // A round that may write is handed the token as it always was; the helper is added when
         // there is one, so its own `git push` to the fetched (HTTPS) origin finds it.
-        envEntries.GH_TOKEN = token;
-        envEntries.GITHUB_TOKEN = token;
+        workerEnvEntries.GH_TOKEN = token;
+        workerEnvEntries.GITHUB_TOKEN = token;
         if (tokenFetch) {
-          envEntries.TYCHO_GITHUB_TOKEN = token;
-          envEntries.GIT_ASKPASS = workerAskpass;
+          workerEnvEntries.TYCHO_GITHUB_TOKEN = token;
+          workerEnvEntries.GIT_ASKPASS = workerAskpass;
         }
       }
 
@@ -745,7 +756,10 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
         cwdPrep.push('mkdir -p "$CWD"');
       }
 
-      const envExports = Object.entries(envEntries)
+      const launchEnvExports = Object.entries(launchEnvEntries)
+        .filter(([key]) => validateEnvKey(key))
+        .map(([key, val]) => `export ${key}=${shQuote(val)}`);
+      const workerEnvExports = Object.entries(workerEnvEntries)
         .filter(([key]) => validateEnvKey(key))
         .map(([key, val]) => `export ${key}=${shQuote(val)}`);
 
@@ -806,14 +820,17 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
         'if ! mkdir "$R/started" 2>/dev/null; then printf "GATE_TAKEN\\n"; exit 3; fi',
         `printf '' > "$T/rounds/${command.round}"`,
         'mkdir -p "$R/artifacts"',
-        // The machine's own shell configuration, and then the host's environment over it: the
+        // The machine's own shell configuration, and then what this script itself needs: the
         // profile is sourced here — this text arrives on stdin and is never a file of the machine —
-        // and the host's values are exported after it, so the machine's configuration applies and
-        // the host's wins where both speak. The Worker's runner inherits all of it.
+        // so the machine's configuration applies. The Worker's own environment comes after the
+        // clone, below.
         'if [ -f "$HOME/.profile" ]; then . "$HOME/.profile" >/dev/null 2>&1 || true; fi',
         'if [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc" >/dev/null 2>&1 || true; fi',
-        ...envExports,
+        ...launchEnvExports,
         ...cwdPrep,
+        // The clone and the checkout are done: what the Worker is given is exported now, so that
+        // nothing of it can reach the fetch (the host's `env`, the credential, the materials).
+        ...workerEnvExports,
         'RUNNER="$R/.runner.$$.sh"',
         'umask 077',
         `base64 -d <<'TYCHO_RUNNER_EOF' > "$RUNNER"`,

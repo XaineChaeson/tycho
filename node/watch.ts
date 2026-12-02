@@ -25,7 +25,7 @@ import { processStart } from '../service/lock.ts';
 import { parseUnifiedDiff, type TaskDiffFile } from '../service/diff.ts';
 import { removeCodexAuthFile } from '../adapters/codex-auth.ts';
 import { extractDesktopProvidersPatch } from '../adapters/dsh-routes.ts';
-import { HANDOVER_ENV } from './client.ts';
+import { HANDOVER_FILE_ENV } from './client.ts';
 import { KNOWLEDGE_MCP } from '../shared/knowledge.ts';
 import { GITHUB_ASKPASS_SCRIPT } from '../shared/github-askpass.ts';
 import { ARTIFACTS_PLACEHOLDER, ARTIFACTS_TOML_PLACEHOLDER, MATERIALS_PLACEHOLDER, tomlString, wayProblem } from '../shared/node-protocol.ts';
@@ -80,7 +80,7 @@ interface WatchOptions {
   // started: a name no system takes is a round that does not start.
   credentialVariable: string | null;
   credential?: string;
-  // Optional host-managed GitHub token handed over via HANDOVER_ENV (never CLI argv).
+  // Optional host-managed GitHub token handed over in the round's handover file (never CLI argv).
   githubToken?: string;
   // Optional ephemeral run-scoped Knowledge MCP token + host origin for zero-config Worker MCP injection.
   knowledgeToken?: string;
@@ -293,7 +293,7 @@ export function workerEnv(
   githubEnv?: Record<string, string>,
   readOnly = false,
 ): NodeJS.ProcessEnv {
-  const { [HANDOVER_ENV]: _handover, ...rest } = inherited;
+  const { [HANDOVER_FILE_ENV]: _handoverPath, ...rest } = inherited;
   const variable = options.credential === undefined ? null : options.credentialVariable;
   const merged: NodeJS.ProcessEnv = {
     ...rest,
@@ -427,7 +427,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   // The material's place is the machine's to fill in: the arguments were built where the data
   // directory is not known, and the Worker's working directory is not under it.
   const argv = fillPlaces(options.argv, { materials: join(box.runDir, 'snapshot'), artifacts: join(box.runDir, 'artifacts') });
-  const { [HANDOVER_ENV]: _handover, ...inherited } = process.env;
+  const { [HANDOVER_FILE_ENV]: _handoverPath, ...inherited } = process.env;
   if (options.credential !== undefined && options.credentialVariable !== null) {
     const adapter = Object.values(ADAPTERS).find((each) => each.prepareCredential !== undefined && each.probe?.command === options.argv[0]);
     if (adapter?.prepareCredential) {
@@ -947,18 +947,30 @@ async function endWorker(pid: number | undefined, procs: HostProcesses): Promise
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 if (startedAs(import.meta.filename)) {
-  // The handover (the Worker's environment and the credential) comes in this process's own
-  // environment; the Worker never sees either of those two entries (nodes.md §9). It is taken
-  // out of this process's environment as soon as it has been read: the credential it carries is
-  // in there, and everything started from here on — a git command of the code preparation as
-  // much as the Worker — would otherwise inherit the whole load.
+  // The handover (the Worker's environment, the credential and the host's tokens) comes in a file
+  // of its own — the environment carries its path and nothing else, because the environment of a
+  // Linux process is readable by any process of the same user and a Worker is such a process. It
+  // is read here and taken away in the same breath: nothing is started from here on — a git
+  // command of the code preparation as much as the Worker — while it is still there to be found
+  // (nodes.md §9).
   let handover: { env?: Record<string, string>; credential?: string; githubToken?: string; knowledgeToken?: string; hostOrigin?: string; lookup?: Record<string, string> } = {};
-  try {
-    handover = JSON.parse(process.env[HANDOVER_ENV] ?? '{}') as typeof handover;
-  } catch {
-    handover = {};
+  const handoverPath = process.env[HANDOVER_FILE_ENV];
+  delete process.env[HANDOVER_FILE_ENV];
+  if (handoverPath !== undefined && handoverPath !== '') {
+    try {
+      handover = JSON.parse(readFileSync(handoverPath, 'utf8')) as typeof handover;
+    } catch {
+      // A handover that cannot be read is a round without one: it starts as the machine does, and
+      // a round that needed a credential is refused by the checks below.
+      handover = {};
+    } finally {
+      try {
+        rmSync(handoverPath, { force: true });
+      } catch {
+        // The round goes on; a file the system still holds is never read again.
+      }
+    }
   }
-  delete process.env[HANDOVER_ENV];
   let options: WatchArgs;
   try {
     options = parseWatchArgs(process.argv.slice(2));

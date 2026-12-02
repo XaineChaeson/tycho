@@ -59,10 +59,11 @@ function bridgeRig(t: TestContext) {
 }
 
 // One bridged round of a repository source, as the client hands it over: the snapshot on this
-// machine, the command the host sent, and the token it delivered (if any).
+// machine, the command the host sent (its `env` is what the Worker is meant to have), and the token
+// it delivered (if any).
 async function startBridged(
   t: TestContext,
-  options: { source: Record<string, unknown>; access?: 'read' | 'write'; githubToken?: string },
+  options: { source: Record<string, unknown>; access?: 'read' | 'write'; githubToken?: string; panel?: Record<string, string> },
 ): Promise<{ code: number; launch: string; runner: string }> {
   const rig = bridgeRig(t);
   const box = boxOf(rig.dataDir, 'tasks/t9/runs/r9');
@@ -82,7 +83,7 @@ async function startBridged(
       run_id: 'r9',
       round: 1,
       argv: ['claude', '-p', MATERIALS_PLACEHOLDER, '--out', ARTIFACTS_PLACEHOLDER],
-      env: {},
+      env: options.panel ?? {},
       credential: null,
     },
     credential: undefined,
@@ -378,6 +379,30 @@ test('桥接只读轮：联网只取代码，签出与 Worker 都拿不到那四
   assert.equal(runner.includes(TOKEN), false, 'runner 脚本里没有令牌');
 });
 
+test('桥接：主机的 command.env 不进克隆阶段，Worker 阶段才注入（无令牌与非 GitHub 来源都一样）', async (t) => {
+  // What a host may put in the Worker's environment, and what must not reach the fetch: a git
+  // command of the Worker's own, or a git configuration file of its own, would be the fetch's if it
+  // were exported before the clone — and the fetch is this program's, with its own transport.
+  const panel = { GIT_SSH_COMMAND: 'ssh -i /nowhere', GIT_CONFIG_GLOBAL: '/nowhere/gitconfig' };
+  const rounds: [string, Parameters<typeof startBridged>[1]][] = [
+    ['没有令牌', { source: { kind: 'repo', url: 'git@github.com:acme/private-repo.git', binding_key: 's-gh' }, access: 'write', panel }],
+    ['非 GitHub 来源、有令牌', { source: { kind: 'repo', url: 'https://gitlab.example.com/acme/other.git', binding_key: 's-other' }, access: 'read', githubToken: TOKEN, panel }],
+    ['GitHub 来源、有令牌', { source: { kind: 'repo', url: 'git@github.com:acme/private-repo.git', binding_key: 's-gh' }, access: 'read', githubToken: TOKEN, panel }],
+  ];
+  for (const [label, options] of rounds) {
+    const { code, launch } = await startBridged(t, options);
+    assert.equal(code, 0, label);
+    const cloned = launch.indexOf('clone --quiet');
+    assert.ok(cloned > 0, `${label}：这一轮确实要取代码`);
+    for (const name of Object.keys(panel)) {
+      const exported = launch.indexOf(`export ${name}=`);
+      assert.ok(exported > 0, `${label}：${name} 要给 Worker`);
+      assert.ok(exported > cloned, `${label}：${name} 要在克隆完成之后才导出`);
+      assert.equal(launch.slice(0, cloned).includes(name), false, `${label}：克隆之前看不到 ${name}`);
+    }
+  }
+});
+
 test('桥接没有托管 Token 时：照来源地址取，不写 askpass，也不清机器的凭据助手', async (t) => {
   const { code, launch, runner } = await startBridged(t, {
     source: { kind: 'repo', url: 'git@github.com:acme/private-repo.git', binding_key: 's-gh' },
@@ -425,6 +450,15 @@ function posixShell(): string | null {
     }
   }
   return (shellCache = null);
+}
+
+// A shell this machine ships can crash on its way in (a fork the system refuses: the exit code is
+// the Windows access-violation, `0xC0000005`, which no shell script produces by itself). That is
+// the machine, not the script: one more try, and only for that.
+function shellOnce(shell: string, script: string, options: Parameters<typeof spawnSync>[2]) {
+  const first = spawnSync(shell, [script], options);
+  if (first.status !== 3221225477) return first;
+  return spawnSync(shell, [script], options);
 }
 
 // The Worker's environment as the round really gives it to it: the runner the launch script wrote is
@@ -481,7 +515,7 @@ async function runBridgedWorker(
   // Shell scripts here need the shell's own directory on PATH for `env`, `base64`, `head` and the
   // rest — git's bundle of them lives beside the shell it ships.
   const path = [dirname(shell), process.env.PATH ?? ''].join(delimiter);
-  const run = spawnSync(shell, [runnerPath], {
+  const run = shellOnce(shell, runnerPath, {
     stdio: 'ignore',
     windowsHide: true,
     timeout: 120_000,
