@@ -1155,8 +1155,7 @@ export function createDispatcher(options: DispatcherOptions) {
     // and Tasks behind it that can go elsewhere still go.
     if (!place) return 'blocked';
     const { login, machine, sameExecutor, placedBy } = place;
-    if (!options.outputReady?.(machine.id) || options.connected?.(machine.id) === false
-      || logins.get(login.id)?.credential === 'missing') return 'raced';
+    if (!options.outputReady?.(machine.id) || logins.get(login.id)?.credential === 'missing') return 'raced';
     const runs = ledger.listRuns(task.id);
     // The snapshot is made before the Run exists: a source the round cannot be told about
     // — a value the executor would drop — is a Task held with the reason, never a Round
