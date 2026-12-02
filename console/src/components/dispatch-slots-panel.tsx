@@ -4,22 +4,20 @@ import { ArrowDown, ChevronDown, Layers, SlidersHorizontal } from 'lucide-react'
 import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { t as translate } from '@shared/i18n.ts';
 import { tierDisplayLabel } from '@shared/labels.ts';
-import { TIERS, tierValueFrom, type TierId } from '@shared/tiers.ts';
+import { TIERS, type TierId } from '@shared/tiers.ts';
 import {
   deriveEffectiveTierSlots,
-  effectiveRouteOfLogin,
-  logicalAccountKey,
   quotaPressureOf,
   type DispatchSlotName,
   type DispatchSlotsConfig,
   type TierDispatchSlots,
 } from '@shared/dispatch-slots.ts';
-import { latestQuota } from '@shared/usage.ts';
-import { formatProviderName, formatSpecialQuotaLabel } from '@/components/account-quota-popover';
+import { formatSpecialQuotaLabel } from '@/components/account-quota-popover';
 import { Dot, Problem } from '@/components/bits';
 import { useI18n } from '@/lib/i18n';
+import { coveredLoginsByCentralAccount, resolveLogicalAccounts } from '@/lib/logical-accounts';
 import { isActiveMachine } from '@/lib/machines';
-import type { Account, AccountsAndMachines, Machine, MachineLogin } from '@/lib/types';
+import type { Account, AccountsAndMachines } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 export interface LogicalAccountEntry {
@@ -39,10 +37,14 @@ export interface LogicalAccountEntry {
   maxRuns: number | null;
   availableMachines: string[];
   allMachines: boolean;
-  /** True for NodePool virtual local-executor logins (`pool:<pool_id>:<executor>`). */
+  /** True for purely pool-backed logical accounts (no centralized or permanent machine login). */
   isPool?: boolean;
   /** Underlying login IDs belonging to this logical account (for legacy dispatch_order derivation). */
   loginIds: string[];
+  /** Non-pool login IDs whose per-login concurrency limit (`max_runs`) can be updated directly. */
+  concurrencyLoginIds: string[];
+  /** Absorbed legacy/alias keys (e.g. `pool:*`, covered machine IDs) scrubbed on slot save. */
+  scrubKeys: string[];
   /** Broad fallback keys (e.g. `executor:gemini`) used to inherit existing saved slot placement. */
   fallbackKeys: string[];
   /** Per-tier support map derived from underlying logins' configured tiers (true for all if none declared). */
@@ -64,294 +66,68 @@ function usageSummaryOf(usage: NonNullable<Account['status']>['usage']): { label
   return { label: translate('acct.slots.windowRemain', { prefix, remain }), remain };
 }
 
-function supportedTiersOf(tiersList: readonly (Record<string, { kind: string; text: string } | undefined> | undefined)[]): Record<TierId, boolean> {
-  const hasAny = tiersList.some((raw) => raw && Object.keys(raw).length > 0);
-  if (!hasAny) return { operate: true, execute: true, decide: true };
-  const supports = (tierId: TierId): boolean =>
-    tiersList.some((raw) => {
-      if (!raw) return false;
-      return tierValueFrom(raw, tierId) !== undefined || Boolean(raw[tierId]);
-    });
-  return {
-    operate: supports('operate'),
-    execute: supports('execute'),
-    decide: supports('decide'),
-  };
-}
-
-// Map machine-local login IDs that are provably the exact same subscription account as a
-// centralized `全机分发` account (via confirmed `login_groups` or identical non-empty
-// `(executor, account_label)` without a distinct route) -> that centralized account's id.
-export function coveredMachineLoginsByAccount(page: AccountsAndMachines): Map<string, string> {
-  const map = new Map<string, string>();
-  const accountById = new Map(page.accounts.map((a) => [a.id, a]));
-  for (const group of page.login_groups ?? []) {
-    const central = group.find((id) => accountById.has(id));
-    if (!central) continue;
-    for (const id of group) {
-      if (id !== central && !accountById.has(id)) map.set(id, central);
-    }
-  }
-  for (const machine of page.machines) {
-    for (const login of machine.logins ?? []) {
-      if (!login.configured || !login.id || map.has(login.id)) continue;
-      const label = login.account_label?.trim().toLowerCase();
-      if (!label) continue;
-      const route = effectiveRouteOfLogin({ routeLabel: login.route_label, tiers: login.tiers });
-      if (route) continue;
-      const matched = page.accounts.find((a) =>
-        a.executor === login.executor
-        && a.account_label?.trim().toLowerCase() === label
-        && !a.provider?.line,
-      );
-      if (matched) map.set(login.id, matched.id);
-    }
-  }
-  return map;
-}
+export const coveredMachineLoginsByAccount = coveredLoginsByCentralAccount;
 
 export function buildLogicalAccountEntries(
   page: AccountsAndMachines,
   usageByAccount?: ReadonlyMap<string, NonNullable<Account['status']>['usage']>,
   options?: { allowedLoginIds?: ReadonlySet<string> | null; projectId?: string | null },
 ): LogicalAccountEntry[] {
-  const allowed = options?.allowedLoginIds ?? null;
-  const projectId = options?.projectId ?? null;
-  const entries: LogicalAccountEntry[] = [];
-  const activeMachines = (page.machines ?? []).filter(isActiveMachine);
-  const onlineMachines = activeMachines.filter((m) => Boolean(m.node?.connected)).map((m) => m.id);
-  const covered = coveredMachineLoginsByAccount(page);
-  const entryByAccountId = new Map<string, LogicalAccountEntry>();
-
   const now = Date.now();
-  for (const account of page.accounts) {
-    if (allowed !== null && !allowed.has(account.id)) continue;
-    const usage = usageByAccount?.get(account.id) ?? account.status?.usage ?? [];
-    const q = usageSummaryOf(usage);
-    const pressure = quotaPressureOf(usage, now);
-    const identityHint = [account.account_label, account.plan_label].filter(Boolean).join(' · ') || null;
-    const entry: LogicalAccountEntry = {
-      key: logicalAccountKey({ id: account.id, executor: account.executor, machine: null }),
-      name: account.name,
-      identityHint,
-      executor: account.executor,
-      route: account.provider?.line ?? null,
-      scopeShort: translate('acct.scope.allMachines'),
-      quotaLabel: q.label,
-      quotaRemain: q.remain,
-      ...(pressure.peakUsage === undefined ? {} : { peakUsage: pressure.peakUsage }),
-      pressure: pressure.pressure,
-      maxRuns: account.max_runs ?? null,
-      availableMachines: onlineMachines,
-      allMachines: true,
-      loginIds: [account.id],
-      fallbackKeys: [],
-      supportedTiers: supportedTiersOf([account.tiers]),
-    };
-    entries.push(entry);
-    entryByAccountId.set(account.id, entry);
-  }
-
-  const aliases = page.login_aliases ?? {};
-  // Build confirmed login_groups index so verified multi-machine logins stay grouped while
-  // unverified or distinct-account logins (e.g. multiple agy/gemini machines) split into
-  // independently slottable rows that still inherit legacy broad `executor:<exec>` slots.
-  const groupIdxByLogin = new Map<string, number>();
-  (page.login_groups ?? []).forEach((group, idx) => {
-    for (const id of group) groupIdxByLogin.set(id, idx);
+  const resolved = resolveLogicalAccounts(page, {
+    usageByAccount,
+    allowedLoginIds: options?.allowedLoginIds ?? null,
+    projectId: options?.projectId ?? null,
   });
 
-  const collected: { machine: Machine; login: MachineLogin; route: string | null }[] = [];
-  for (const machine of page.machines) {
-    for (const login of machine.logins ?? []) {
-      if (!login.configured || !login.id) continue;
-      if (allowed !== null && !allowed.has(login.id)) continue;
-      const parentAccountId = covered.get(login.id);
-      if (parentAccountId) {
-        const parentEntry = entryByAccountId.get(parentAccountId);
-        if (parentEntry) {
-          if (!parentEntry.loginIds.includes(login.id)) parentEntry.loginIds.push(login.id);
-          continue;
-        }
-      }
-      const route = effectiveRouteOfLogin({ routeLabel: login.route_label, tiers: login.tiers });
-      collected.push({ machine, login, route });
+  return resolved.map((acct): LogicalAccountEntry => {
+    const q = usageSummaryOf(acct.usage);
+    const pressure = quotaPressureOf(acct.usage, now);
+    const identityParts: string[] = [];
+    if (acct.identityMixed) {
+      identityParts.push(translate('acct.pool.identityMixed'));
+    } else if (acct.accountLabel && acct.accountLabel !== acct.slotTitle) {
+      identityParts.push(acct.accountLabel);
     }
-  }
-
-  // Count how many route-less machine logins exist per executor so a single machine keeps its
-  // clean broad key (`executor:<exec>`), while multiple unverified/distinct accounts split cleanly.
-  const routelessCountByExec = new Map<string, number>();
-  const verifiedClusterByKey = new Map<string, string>();
-  for (const item of collected) {
-    if (!item.route) {
-      routelessCountByExec.set(item.login.executor, (routelessCountByExec.get(item.login.executor) ?? 0) + 1);
+    if (acct.planLabel) identityParts.push(acct.planLabel);
+    if (acct.route && !acct.slotTitle.includes(acct.route)) {
+      identityParts.push(translate('acct.routeLabel', { route: acct.route }));
     }
-  }
-
-  const byLogicalKey = new Map<string, { executor: string; route: string | null; fallbackKeys: string[]; members: { machine: Machine; login: MachineLogin }[] }>();
-  for (const { machine, login, route } of collected) {
-    const broadKey = logicalAccountKey({ id: login.id!, executor: login.executor, machine: machine.id, route });
-    const execKey = `executor:${login.executor}`;
-    let key = broadKey;
-    const fallbackKeys: string[] = [];
-
-    if (!route && (routelessCountByExec.get(login.executor) ?? 0) > 1) {
-      const gIdx = groupIdxByLogin.get(login.id!);
-      const acctLabel = login.account_label?.trim().toLowerCase() || '';
-      if (gIdx !== undefined) {
-        const clusterId = `grp:${login.executor}:${gIdx}`;
-        const existingKey = verifiedClusterByKey.get(clusterId);
-        if (existingKey) {
-          key = existingKey;
-        } else {
-          // If this verified cluster is the only cluster for this executor, keep broadKey; else use first login.id.
-          const othersHaveDifferentIdentity = collected.some((other) => (
-            other.login.executor === login.executor
-            && !other.route
-            && groupIdxByLogin.get(other.login.id!) !== gIdx
-          ));
-          key = othersHaveDifferentIdentity ? login.id! : broadKey;
-          verifiedClusterByKey.set(clusterId, key);
-        }
-      } else if (acctLabel) {
-        const clusterId = `lbl:${login.executor}:${acctLabel}`;
-        const existingKey = verifiedClusterByKey.get(clusterId);
-        if (existingKey) {
-          key = existingKey;
-        } else {
-          const othersDiffer = collected.some((other) => (
-            other.login.executor === login.executor
-            && !other.route
-            && (other.login.account_label?.trim().toLowerCase() || '') !== acctLabel
-          ));
-          key = othersDiffer ? login.id! : broadKey;
-          verifiedClusterByKey.set(clusterId, key);
-        }
-      } else {
-        // Unverified machine login alongside other logins of the same executor: keep independent!
-        key = login.id!;
-      }
+    if (acct.machines.length === 1 && acct.pools.length === 0 && acct.route && !acct.centralAccount) {
+      identityParts.push(acct.machines[0]!.machine.id);
+    }
+    if (acct.uiKind === 'pool' && acct.pools.length === 1) {
+      const pl = acct.pools[0]!;
+      identityParts.push(translate('acct.pool.readySummary', { signedIn: pl.signed_in_members, online: pl.online_members }));
     }
 
-    if (key !== broadKey) fallbackKeys.push(broadKey);
-    if (key !== execKey && !fallbackKeys.includes(execKey)) fallbackKeys.push(execKey);
+    const concurrencyLoginIds = [
+      ...(acct.centralAccount ? [acct.centralAccount.id] : []),
+      ...acct.machines.map((m) => m.login.id!).filter(Boolean),
+    ];
 
-    const existing = byLogicalKey.get(key);
-    if (existing) {
-      existing.members.push({ machine, login });
-      if (!existing.route && route) existing.route = route;
-      for (const fb of fallbackKeys) if (!existing.fallbackKeys.includes(fb)) existing.fallbackKeys.push(fb);
-    } else {
-      byLogicalKey.set(key, { executor: login.executor, route, fallbackKeys, members: [{ machine, login }] });
-    }
-  }
-
-  for (const [key, bucket] of byLogicalKey) {
-    const { executor, route, fallbackKeys, members } = bucket;
-    const provider = formatProviderName(executor);
-    const first = members[0]!;
-    const routes = [...new Set(members.map((m) => effectiveRouteOfLogin({ routeLabel: m.login.route_label, tiers: m.login.tiers })).filter((r): r is string => Boolean(r)))];
-    const accounts = [...new Set(members.map((m) => m.login.account_label).filter((a): a is string => Boolean(a)))];
-    const plans = [...new Set(members.map((m) => m.login.plan_label).filter((p): p is string => Boolean(p)))];
-    const idNorm = accounts.length === 1 ? accounts[0]!.trim().toLowerCase() : '';
-    const routeNorm = route ? route.toLowerCase() : '';
-    const groupSuffix = [idNorm, routeNorm].filter(Boolean).join(':');
-    const canonicalGroupKey = groupSuffix ? `/group/${executor}:${groupSuffix}` : `/group/${executor}`;
-    const routeOnlyGroupKey = routeNorm ? `/group/${executor}:${routeNorm}` : `/group/${executor}`;
-    const isIndividualSplit = members.length === 1 && key === first.login.id;
-    const groupAlias = isIndividualSplit
-      ? undefined
-      : (aliases[canonicalGroupKey]
-        ?? aliases[routeOnlyGroupKey]
-        ?? (routeNorm ? aliases[`group:${executor}:${routeNorm}`] : undefined)
-        ?? (routes.length === 0 ? (aliases[`/group/${executor}`] ?? aliases[`group:${executor}`]) : undefined));
-    const singleAlias = members.length === 1 ? (first.login.display_name || (first.login.id ? aliases[first.login.id] : undefined)) : undefined;
-    const label = singleAlias
-      ?? groupAlias
-      ?? (isIndividualSplit
-        ? `${first.machine.id} · ${provider}`
-        : members.length === 1 && first.login.account_label
-          ? first.login.account_label
-          : route
-            ? `${provider} · ${route}`
-            : routes.length === 1
-              ? `${provider} · ${routes[0]}`
-              : provider);
-    const machineNames = members.map((m) => m.machine.id);
-    const identityHint = [
-      ...(accounts.length === 1 && accounts[0] !== label ? [accounts[0]] : []),
-      ...(plans.length === 1 ? [plans[0]] : []),
-      ...(route && !label.includes(route) ? [translate('acct.routeLabel', { route })] : []),
-      ...(members.length === 1 && route ? [machineNames[0]] : []),
-    ].join(' · ') || null;
-    const online = members.filter((m) => Boolean(m.machine.node?.connected)).map((m) => m.machine.id);
-    const freshest = latestQuota(members, (m) => m.login.status?.usage ?? []).login.status?.usage ?? [];
-    const q = usageSummaryOf(freshest);
-    const pressure = quotaPressureOf(freshest, now);
-    const maxRuns = members.map((m) => m.login.max_runs).find((v): v is number => typeof v === 'number' && v > 0) ?? null;
-    entries.push({
-      key,
-      name: label,
-      identityHint,
-      executor,
-      route,
-      scopeShort: isIndividualSplit
-        ? first.machine.id
-        : translate('acct.slots.scopeMachines', { online: online.length, total: members.length }),
+    return {
+      key: acct.slotKey,
+      name: acct.slotTitle,
+      identityHint: identityParts.join(' · ') || null,
+      executor: acct.executor,
+      route: acct.route,
+      scopeShort: acct.slotScopeShort,
       quotaLabel: q.label,
       quotaRemain: q.remain,
       ...(pressure.peakUsage === undefined ? {} : { peakUsage: pressure.peakUsage }),
       pressure: pressure.pressure,
-      maxRuns,
-      availableMachines: online,
-      allMachines: false,
-      loginIds: members.map((m) => m.login.id!).filter(Boolean),
-      fallbackKeys,
-      supportedTiers: supportedTiersOf(members.map((m) => m.login.tiers)),
-    });
-  }
-
-  for (const poolLogin of page.pool_logins ?? []) {
-    if (projectId !== null && poolLogin.project_ids !== null && !poolLogin.project_ids.includes(projectId)) continue;
-    if (allowed !== null && !allowed.has(poolLogin.id)) continue;
-    const usage = usageByAccount?.get(poolLogin.id) ?? poolLogin.status?.usage ?? [];
-    const q = usageSummaryOf(usage);
-    const pressure = quotaPressureOf(usage, now);
-    const provider = formatProviderName(poolLogin.executor);
-    const alias = aliases[poolLogin.id];
-    const name = alias ?? `${poolLogin.pool_name} · ${provider}`;
-    const identityHint = [
-      poolLogin.identity_mixed ? translate('acct.pool.identityMixed') : poolLogin.account_label,
-      poolLogin.plan_label,
-      poolLogin.route_label ? translate('acct.routeLabel', { route: poolLogin.route_label }) : null,
-      translate('acct.pool.readySummary', { signedIn: poolLogin.signed_in_members, online: poolLogin.online_members }),
-    ].filter(Boolean).join(' · ') || null;
-    const poolOnlineMembers = activeMachines
-      .filter((m) => m.pool_id === poolLogin.pool_id && Boolean(m.node?.connected))
-      .map((m) => m.id);
-    entries.push({
-      key: poolLogin.id,
-      name,
-      identityHint,
-      executor: poolLogin.executor,
-      route: poolLogin.route_label ?? null,
-      scopeShort: translate('acct.pool.scopeShort', { pool: poolLogin.pool_name }),
-      quotaLabel: q.label,
-      quotaRemain: q.remain,
-      ...(pressure.peakUsage === undefined ? {} : { peakUsage: pressure.peakUsage }),
-      pressure: pressure.pressure,
-      maxRuns: poolLogin.max_runs ?? null,
-      availableMachines: poolOnlineMembers,
-      allMachines: false,
-      isPool: true,
-      loginIds: [poolLogin.id],
-      fallbackKeys: [`executor:${poolLogin.executor}`],
-      supportedTiers: supportedTiersOf([poolLogin.tiers]),
-    });
-  }
-
-  return entries;
+      maxRuns: acct.maxRuns,
+      availableMachines: acct.onlineMachines,
+      allMachines: acct.centralAccount !== null,
+      ...(acct.uiKind === 'pool' ? { isPool: true } : {}),
+      loginIds: acct.memberLoginIds,
+      concurrencyLoginIds,
+      scrubKeys: acct.scrubSlotKeys,
+      fallbackKeys: acct.fallbackSlotKeys,
+      supportedTiers: acct.supportedTiers,
+    };
+  });
 }
 
 export function effectiveSlotsByTier(
@@ -472,10 +248,14 @@ export function DispatchSlotsPanel({
 
   function moveKey(tier: TierId, accountKey: string, target: DispatchSlotName): void {
     const current = slotsByTier[tier];
+    const dropKeys = new Set<string>([accountKey]);
+    for (const entry of entries) {
+      for (const alias of entry.scrubKeys) dropKeys.add(alias);
+    }
     const next: TierDispatchSlots = {
-      p1: current.p1.filter((k) => k !== accountKey),
-      p2: current.p2.filter((k) => k !== accountKey),
-      off: current.off.filter((k) => k !== accountKey),
+      p1: current.p1.filter((k) => !dropKeys.has(k)),
+      p2: current.p2.filter((k) => !dropKeys.has(k)),
+      off: current.off.filter((k) => !dropKeys.has(k)),
     };
     next[target].push(accountKey);
     onSaveTier(tier, next);
@@ -711,7 +491,7 @@ export function DispatchSlotsPanel({
                           : t('acct.slots.simWarnDemoted', { reserve: effectiveReserve })}
                       </span>
                     ) : null}
-                    {onSetConcurrency && !entry.isPool && entry.loginIds.length > 0 ? (
+                    {onSetConcurrency && !entry.isPool && entry.concurrencyLoginIds.length > 0 ? (
                       <label className="inline-flex flex-none items-center gap-1 text-2xs text-faint">
                         <span>{t('acct.slots.concurrencyLabel')}</span>
                         <select
@@ -721,7 +501,7 @@ export function DispatchSlotsPanel({
                           onChange={(event) => {
                             const raw = event.target.value;
                             const next = raw === '' ? null : Number(raw);
-                            onSetConcurrency(entry.loginIds, next);
+                            onSetConcurrency(entry.concurrencyLoginIds, next);
                           }}
                           className="h-5 cursor-pointer rounded border border-border bg-background px-1.5 font-mono text-2xs text-foreground hover:border-border-strong disabled:opacity-50"
                         >

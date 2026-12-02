@@ -83,8 +83,55 @@ export function effectiveRouteOfLogin(
   return reported || null;
 }
 
+export interface SlotIdentityLike {
+  organizationId?: string | null;
+  quotaOwner?: string | null;
+  accountLabel?: string | null;
+  routeLabel?: string | null;
+}
+
+// Resolve every peer login id (centralized accounts first, then peer machine/pool logins)
+// that provably represents the exact same billing/subscription identity as `login`, so
+// dispatch slot priority follows Account identity regardless of machine or NodePool placement.
+export function equivalentSlotKeys(
+  login: SlotLoginLike,
+  allLogins: readonly SlotLoginLike[],
+  identityOf: (loginId: string) => SlotIdentityLike | undefined,
+  tier?: TierId | null,
+): string[] {
+  if (!login.machine && !login.poolId) return [];
+  const ownId = identityOf(login.id);
+  const ownOrg = ownId?.organizationId?.trim() || null;
+  const ownOwner = ownId?.quotaOwner?.trim() || null;
+  const ownLabel = ownId?.accountLabel?.trim().toLowerCase() || null;
+  const ownRoute = effectiveRouteOfLogin({ routeLabel: ownId?.routeLabel, tiers: login.tiers }, tier)?.toLowerCase() || null;
+  if (!ownOrg && !ownOwner && !ownLabel) return [];
+  const centralKeys: string[] = [];
+  const peerKeys: string[] = [];
+  for (const candidate of allLogins) {
+    if (candidate.id === login.id || candidate.executor !== login.executor) continue;
+    const candId = identityOf(candidate.id);
+    if (!candId) continue;
+    const sameOrg = Boolean(ownOrg && candId.organizationId?.trim() === ownOrg);
+    const sameOwner = Boolean(ownOwner && candId.quotaOwner?.trim() === ownOwner);
+    const candRoute = effectiveRouteOfLogin({ routeLabel: candId.routeLabel, tiers: candidate.tiers }, tier)?.toLowerCase() || null;
+    const sameLabel = Boolean(
+      !sameOrg && !sameOwner && ownLabel
+      && candId.accountLabel?.trim().toLowerCase() === ownLabel
+      && ownRoute === candRoute,
+    );
+    if (!sameOrg && !sameOwner && !sameLabel) continue;
+    if (!candidate.machine && !candidate.poolId) {
+      centralKeys.push(candidate.id);
+    } else {
+      peerKeys.push(candidate.id);
+    }
+  }
+  return [...centralKeys, ...peerKeys];
+}
+
 export function logicalAccountKey(login: SlotLoginLike, tier?: TierId | null): string {
-  if (!login.machine) return login.id;
+  if (!login.machine && !login.poolId) return login.id;
   const route = normalizeRouteKey(login.route !== undefined ? login.route : effectiveRouteOfLogin(login, tier));
   return route ? `executor:${login.executor}:${route}` : `executor:${login.executor}`;
 }

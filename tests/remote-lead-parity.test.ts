@@ -177,7 +177,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 
 test('node/lead-turn persists managedCodexHome by durable marker across Turn 1 -> Turn 2 resume', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'lead-turn-home-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 }));
 
   // Create a fake `codex` binary in a temp bin directory so launchOf(['codex']) finds it cleanly.
   const binDir = join(dir, 'bin');

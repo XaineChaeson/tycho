@@ -10,11 +10,11 @@ import { loginName } from '@shared/logins.ts';
 import { formatTime } from '@shared/time.ts';
 import { latestQuota } from '@shared/usage.ts';
 import { Dot, Mono } from '@/components/bits';
-import { coveredMachineLoginsByAccount } from '@/components/dispatch-slots-panel';
 import { Badge, type BadgeTone } from '@/components/ui/badge';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/menu';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
+import { resolveLogicalAccounts } from '@/lib/logical-accounts';
 import { accountsQuery } from '@/lib/queries';
 import type { Account, AccountsAndMachines, LoginTelemetry, MachineLogin, PoolLoginView } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -78,6 +78,7 @@ export interface QuotaLoginItem {
   providerLabel: string;
   machine: string | null;
   machines?: readonly string[];
+  coverageChip?: { label: string; title: string };
   pool?: {
     id: string;
     name: string;
@@ -282,47 +283,6 @@ function buildMachineLoginItem(
   };
 }
 
-function mergeTelemetry(items: readonly QuotaLoginItem[]): LoginTelemetry | null {
-  let fiveHourTokens = 0;
-  let fiveHourRuns = 0;
-  let dayTokens = 0;
-  let dayRuns = 0;
-  let weekTokens = 0;
-  let weekRuns = 0;
-  let totalTokens = 0;
-  let totalRuns = 0;
-  let lastAt: string | null = null;
-  let any = false;
-  for (const item of items) {
-    if (!item.telemetry) continue;
-    any = true;
-    fiveHourTokens += item.telemetry.five_hour_tokens;
-    fiveHourRuns += item.telemetry.five_hour_runs;
-    dayTokens += item.telemetry.day_tokens;
-    dayRuns += item.telemetry.day_runs;
-    weekTokens += item.telemetry.week_tokens ?? item.telemetry.day_tokens;
-    weekRuns += item.telemetry.week_runs ?? item.telemetry.day_runs;
-    totalTokens += item.telemetry.total_tokens ?? item.telemetry.week_tokens ?? item.telemetry.day_tokens;
-    totalRuns += item.telemetry.total_runs ?? item.telemetry.week_runs ?? item.telemetry.day_runs;
-    if (item.telemetry.last_at && (!lastAt || item.telemetry.last_at > lastAt)) {
-      lastAt = item.telemetry.last_at;
-    }
-  }
-  return any
-    ? {
-        five_hour_tokens: fiveHourTokens,
-        five_hour_runs: fiveHourRuns,
-        day_tokens: dayTokens,
-        day_runs: dayRuns,
-        week_tokens: weekTokens,
-        week_runs: weekRuns,
-        total_tokens: totalTokens,
-        total_runs: totalRuns,
-        last_at: lastAt,
-      }
-    : null;
-}
-
 function buildPoolLoginItem(
   poolLogin: PoolLoginView,
   groupedUsage: ReadonlyMap<string, readonly UsageFigure[]>,
@@ -394,83 +354,79 @@ export function collectIndividualQuotaLogins(data: AccountsAndMachines | undefin
 export function collectQuotaLogins(data: AccountsAndMachines | undefined): QuotaLoginItem[] {
   if (!data) return [];
   const groupedUsage = resolveGroupedUsage(data);
-  const telemetryMap = data.login_telemetry;
-  const items: QuotaLoginItem[] = [];
-  for (const account of data.accounts ?? []) {
-    items.push(buildAccountItem(account, groupedUsage, telemetryMap));
-  }
-  const covered = coveredMachineLoginsByAccount(data);
-  const aliases = data.login_aliases;
-  const serverGroupOf = new Map<string, string>();
-  for (let gi = 0; gi < (data.login_groups ?? []).length; gi++) {
-    for (const id of data.login_groups![gi]!) serverGroupOf.set(id, `lg:${gi}`);
-  }
-  // Only collapse multi-machine local authorizations when they share a verified same-account key
-  // (server-confirmed `login_groups` OR identical non-empty `account_label` + `route_label`).
-  // Unknown/empty identities (e.g. multiple agy machines without email) stay separate with independent balances.
-  const verifiedGroups = new Map<string, { executor: string; identityLabel: string | null; list: QuotaLoginItem[] }>();
-  for (const machine of data.machines ?? []) {
-    for (const login of machine.logins ?? []) {
-      if (!login.configured || login.id === null) continue;
-      if (covered.has(login.id)) continue;
-      const item = buildMachineLoginItem(machine.id, login, telemetryMap, aliases);
-      const serverGroup = serverGroupOf.get(login.id);
-      const idNorm = login.account_label?.trim().toLowerCase() ?? '';
-      const routeNorm = login.route_label?.trim().toLowerCase() ?? '';
-      const groupId = serverGroup
-        ? `${login.executor.toLowerCase()}::${serverGroup}`
-        : idNorm
-          ? `${login.executor.toLowerCase()}::${idNorm}::${routeNorm}`
-          : null;
-      if (!groupId) {
-        items.push(item);
-        continue;
-      }
-      const bucket = verifiedGroups.get(groupId);
-      if (bucket) {
-        bucket.list.push(item);
-        if (!bucket.identityLabel && login.account_label) bucket.identityLabel = login.account_label;
-      } else {
-        verifiedGroups.set(groupId, { executor: login.executor, identityLabel: login.account_label ?? null, list: [item] });
-      }
+  const resolved = resolveLogicalAccounts(data, { usageByAccount: groupedUsage });
+  const aliases = data.login_aliases ?? {};
+
+  return resolved.map((acct): QuotaLoginItem => {
+    const { fiveHour, sevenDay, tightestRemaining } = summarizeWindows(acct.usage);
+    const kind: QuotaLoginItem['kind'] = acct.uiKind === 'central'
+      ? 'account'
+      : acct.uiKind === 'pool'
+        ? 'pool'
+        : acct.uiKind === 'machine'
+          ? 'machine'
+          : 'group';
+
+    const singlePool = acct.uiKind === 'pool' && acct.pools.length === 1 ? acct.pools[0]! : null;
+    const singleMachine = acct.uiKind === 'machine' && acct.machines.length === 1 ? acct.machines[0]! : null;
+
+    let displayTitle = acct.name;
+    if (singlePool) {
+      const customAlias = aliases[singlePool.id];
+      const identity = singlePool.identity_mixed
+        ? translate('acct.pool.identityMixed')
+        : (singlePool.account_label?.trim() || null);
+      displayTitle = customAlias ?? (identity ? `${singlePool.pool_name} · ${identity}` : singlePool.pool_name);
+    } else if (singleMachine) {
+      const customAlias = singleMachine.login.display_name || (singleMachine.login.id ? aliases[singleMachine.login.id] : undefined);
+      const identity = singleMachine.login.account_label?.trim() || null;
+      displayTitle = customAlias ?? identity ?? singleMachine.machine.id;
     }
-  }
-  for (const [groupKey, { executor, identityLabel, list }] of verifiedGroups) {
-    if (list.length < 2) {
-      items.push(list[0]!);
-      continue;
-    }
-    const machines = list.map((m) => m.machine!).filter(Boolean);
-    const allUsage = latestQuota(list, (m) => [...m.usage]).usage;
-    const { fiveHour, sevenDay, tightestRemaining } = summarizeWindows(allUsage);
-    const needsRelogin = list.every((m) => m.needsRelogin);
-    const resting = !needsRelogin && list.every((m) => m.resting);
-    const restUntil = resting ? (list.map((m) => m.restUntil).filter(Boolean).sort()[0] ?? null) : null;
-    items.push({
-      id: list[0]!.id,
-      key: `group:${groupKey}`,
-      kind: 'group',
-      name: identityLabel || formatProviderName(executor),
-      executor,
-      providerLabel: formatProviderName(executor),
-      machine: null,
-      machines,
-      canRoute: list.some((m) => m.canRoute),
-      status: list[0]!.status,
-      usage: allUsage,
-      telemetry: mergeTelemetry(list),
-      needsRelogin,
-      resting,
-      restUntil,
-      tightestRemaining,
+
+    const machineNames = acct.machines.map((m) => m.machine.id);
+    const poolTitles = acct.pools.map((p) => `${p.pool_name} (${p.signed_in_members}/${p.online_members})`);
+    const coverageChip = !singlePool && acct.pools.length > 0
+      ? {
+          label: acct.coverageBadge,
+          title: [...machineNames, ...poolTitles].join(' · ') || acct.coverageBadge,
+        }
+      : undefined;
+
+    return {
+      id: acct.centralAccount ? acct.centralAccount.id : acct.refreshLoginId,
+      key: acct.key,
+      kind,
+      name: displayTitle,
+      executor: acct.executor,
+      providerLabel: acct.providerLabel,
+      machine: singleMachine ? singleMachine.machine.id : null,
+      ...(machineNames.length > 1 ? { machines: machineNames } : {}),
+      ...(coverageChip ? { coverageChip } : {}),
+      ...(singlePool
+        ? {
+            pool: {
+              id: singlePool.pool_id,
+              name: singlePool.pool_name,
+              memberCount: singlePool.member_count,
+              onlineMembers: singlePool.online_members,
+              signedInMembers: singlePool.signed_in_members,
+              accountLabel: singlePool.account_label,
+              identityMixed: singlePool.identity_mixed,
+            },
+          }
+        : {}),
+      canRoute: acct.canRoute,
+      status: acct.status,
+      usage: acct.usage,
+      telemetry: acct.telemetry,
+      needsRelogin: acct.needsRelogin,
+      resting: acct.resting,
+      restUntil: acct.restUntil,
+      tightestRemaining: acct.resting && tightestRemaining === null ? 0 : tightestRemaining,
       fiveHour,
       sevenDay,
-    });
-  }
-  for (const poolLogin of data.pool_logins ?? []) {
-    items.push(buildPoolLoginItem(poolLogin, groupedUsage, telemetryMap, aliases));
-  }
-  return items;
+    };
+  });
 }
 
 export function standingBadgeOf(item: QuotaLoginItem): { label: string; tone: BadgeTone } {
@@ -793,16 +749,18 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
             const restCountdown = formatResetCountdown(item.restUntil);
             const isAlert = item.needsRelogin || item.resting;
             const showProviderTag = !titleMentionsProvider(item.name, item.providerLabel, item.executor);
-            const machineChip = item.pool
-              ? {
-                  label: t('acct.pool.popoverChip', { signedIn: item.pool.signedInMembers, online: item.pool.onlineMembers }),
-                  title: t('acct.pool.readyDetail', { signedIn: item.pool.signedInMembers, online: item.pool.onlineMembers, total: item.pool.memberCount }),
-                }
-              : item.machines && item.machines.length > 1
-                ? { label: t('acct.quota.machinesChip', { count: item.machines.length }), title: item.machines.join(' · ') }
-                : item.machine && item.machine !== item.name
-                  ? { label: item.machine, title: item.machine }
-                  : null;
+            const machineChip = item.coverageChip
+              ? item.coverageChip
+              : item.pool
+                ? {
+                    label: t('acct.pool.popoverChip', { signedIn: item.pool.signedInMembers, online: item.pool.onlineMembers }),
+                    title: t('acct.pool.readyDetail', { signedIn: item.pool.signedInMembers, online: item.pool.onlineMembers, total: item.pool.memberCount }),
+                  }
+                : item.machines && item.machines.length > 1
+                  ? { label: t('acct.quota.machinesChip', { count: item.machines.length }), title: item.machines.join(' · ') }
+                  : item.machine && item.machine !== item.name
+                    ? { label: item.machine, title: item.machine }
+                    : null;
             return (
               <div key={item.key} className="grid min-w-0 gap-1.5 px-3 py-2.5">
                 <div className="flex min-w-0 items-center gap-1.5">

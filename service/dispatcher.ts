@@ -25,7 +25,7 @@ import { knowledgeTaskMaterial } from './knowledge-brief.ts';
 import { noGateKeeperText } from '../shared/knowledge.ts';
 import { parseKnowledgeTask, type KnowledgeLimits } from './knowledge.ts';
 import { isDirectorySkillId } from '../shared/skill-catalog.ts';
-import { effectiveRouteOfLogin, quotaPressureOf, slotForLogin, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
+import { effectiveRouteOfLogin, equivalentSlotKeys, quotaPressureOf, slotForLogin, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
 import { isTierId, type TierId } from '../shared/tiers.ts';
 import type { PlacedBy } from '../shared/tasks.ts';
 import type { NodeEntryReport, NodeSkillsReport } from '../shared/node-protocol.ts';
@@ -689,27 +689,6 @@ export function createDispatcher(options: DispatcherOptions) {
     return typeof ledger.dispatchSlots === 'function' ? ledger.dispatchSlots()?.[task.tier] : undefined;
   }
 
-  function coveringAccountIdsFor(
-    login: Login,
-    states?: ReadonlyMap<string, { identity?: { organizationId?: string | null; quotaOwner?: string | null; accountLabel?: string | null } }>,
-  ): string[] {
-    if ((!login.machine && !login.poolId) || !states) return [];
-    const ownId = states.get(login.id)?.identity;
-    const ownOrg = ownId?.organizationId?.trim() || null;
-    const ownOwner = ownId?.quotaOwner?.trim() || null;
-    if (!ownOrg && !ownOwner) return [];
-    const coveredBy: string[] = [];
-    for (const candidate of logins.list()) {
-      if (candidate.machine !== undefined || candidate.poolId !== undefined || candidate.executor !== login.executor) continue;
-      const acctId = states.get(candidate.id)?.identity;
-      if (!acctId) continue;
-      const sameOrg = Boolean(ownOrg && acctId.organizationId?.trim() === ownOrg);
-      const sameOwner = Boolean(ownOwner && acctId.quotaOwner?.trim() === ownOwner);
-      if (sameOrg || sameOwner) coveredBy.push(candidate.id);
-    }
-    return coveredBy;
-  }
-
   function slotOf(
     login: Login,
     tierSlots: TierDispatchSlots | undefined,
@@ -722,7 +701,9 @@ export function createDispatcher(options: DispatcherOptions) {
       ? (states?.get(login.id)?.identity?.routeLabel ?? (typeof ledger.loginState === 'function' ? ledger.loginState(login.id)?.identity?.routeLabel : null))
       : null;
     const route = isScoped ? effectiveRouteOfLogin({ routeLabel, tiers: login.tiers }, tier) : null;
-    const covering = coveringAccountIdsFor(login, states);
+    const covering = states
+      ? equivalentSlotKeys(login, logins.list(), (id) => states.get(id)?.identity, tier)
+      : [];
     return slotForLogin({ id: login.id, executor: login.executor, machine: login.machine, poolId: login.poolId, route }, tierSlots, covering, tier);
   }
 

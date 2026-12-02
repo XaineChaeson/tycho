@@ -346,9 +346,10 @@ test('AccountQuotaPopover and DispatchSlotsPanel surface pool_logins as first-cl
   await user.click(within(dialog).getByRole('button', { name: /刷新 研究集群算力池/ }));
   await waitFor(() => expect(calls.some((c) => c.path === '/api/quota/refresh' && (c.body as { login_id?: string }).login_id === 'pool:cluster:gemini')).toBe(true));
 
-  // 2. DispatchSlotsPanel includes pool_logins as slottable rows and excludes dead-1 from simulator.
+  // 2. DispatchSlotsPanel maps pool-only logins to their decoupled canonical slot key (`executor:gemini`)
+  //    while inheriting legacy `pool:cluster:gemini` slots and excluding dead-1 from the simulator.
   const entries = buildLogicalAccountEntries(BASE_ACCOUNTS_PAGE);
-  expect(entries.some((e) => e.key === 'pool:cluster:gemini' && e.isPool === true)).toBe(true);
+  expect(entries.some((e) => e.key === 'executor:gemini' && e.isPool === true && e.loginIds.includes('pool:cluster:gemini'))).toBe(true);
   const slots = effectiveSlotsByTier(BASE_ACCOUNTS_PAGE, entries);
   const saved: { tier: string; p1: string[] }[] = [];
   render(

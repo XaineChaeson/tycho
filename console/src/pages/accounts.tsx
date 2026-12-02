@@ -6,11 +6,10 @@ import { t as translate } from '@shared/i18n.ts';
 import { NEEDS_LOGIN_TEXT, credentialText, loginFull, loginStatusLine, machineLoginRefusedText, modelText, remainingPercent, tierDisplayLabel, tierText, usageReadLine } from '@shared/labels.ts';
 import { loginName, RETIRED_TIER_STANDING, takesTypedLogin } from '@shared/logins.ts';
 import { isTierId, TIERS, type TierId } from '@shared/tiers.ts';
-import { effectiveRouteOfLogin, executionPermissionSummary, logicalAccountKey, normalizeRouteKey, type DispatchSlotsConfig, type TierDispatchSlots } from '@shared/dispatch-slots.ts';
-import { latestQuota } from '@shared/usage.ts';
+import { effectiveRouteOfLogin, executionPermissionSummary, type DispatchSlotsConfig, type TierDispatchSlots } from '@shared/dispatch-slots.ts';
 import { formatTime } from '@shared/time.ts';
 import { formatCompactTokens, formatProviderName, formatSpecialQuotaLabel } from '@/components/account-quota-popover';
-import { buildLogicalAccountEntries, coveredMachineLoginsByAccount, DispatchSlotsPanel, effectiveSlotsByTier } from '@/components/dispatch-slots-panel';
+import { buildLogicalAccountEntries, DispatchSlotsPanel, effectiveSlotsByTier } from '@/components/dispatch-slots-panel';
 import { ConfigProposalsCard } from '@/components/config-proposals-card';
 import { Callout, Dot, Empty, Field, HashLink, Mono, Note, Problem, type Tone } from '@/components/bits';
 import { QuotaWindow } from '@/components/quota';
@@ -33,6 +32,7 @@ import { EARLIER_CHANGE, useChange } from '@/hooks/use-change';
 import { ApiError, del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { accountsQuery, LOGINS_CHANGE, settingsQuery } from '@/lib/queries';
+import { resolveLogicalAccounts, unsignedPoolsForExecutor, type ResolvedLogicalAccount } from '@/lib/logical-accounts';
 import { isActiveMachine, machineLoginPath, machineLoginStanding } from '@/lib/machines';
 import {
   accountBody, formOf, loginSettingsBody, modelsLine, tierEditorOf, tierRefusal, withAccount, withField, type AccountForm,
@@ -107,7 +107,6 @@ function railQuotaHint(usage: NonNullable<Account['status']>['usage']): string |
 }
 
 const ownKey = (machine: Machine, login: MachineLogin): string => `/own/${machine.id}/${login.executor}`;
-const groupKey = (executor: string): string => `/group/${executor}`;
 
 interface OwnMember {
   key: string;
@@ -243,52 +242,10 @@ function InlineAliasTitle({
 }
 
 type LoginRow =
-  | { kind: 'account'; key: string; account: Account }
-  | { kind: 'pool'; key: string; poolLogin: PoolLoginView }
-  | { kind: 'group'; key: string; executor: string; identityLabel: string | null; planLabel: string | null; members: OwnMember[] }
-  | { kind: 'machine'; key: string; machine: Machine; login: MachineLogin };
-
-function sumTelemetry(ids: readonly (string | null | undefined)[], map: Readonly<Record<string, LoginTelemetry>> | undefined): LoginTelemetry | null {
-  if (!map) return null;
-  let fiveHourTokens = 0;
-  let fiveHourRuns = 0;
-  let dayTokens = 0;
-  let dayRuns = 0;
-  let weekTokens = 0;
-  let weekRuns = 0;
-  let totalTokens = 0;
-  let totalRuns = 0;
-  let lastAt: string | null = null;
-  let found = false;
-  for (const id of ids) {
-    if (!id) continue;
-    const item = map[id];
-    if (!item) continue;
-    found = true;
-    fiveHourTokens += item.five_hour_tokens;
-    fiveHourRuns += item.five_hour_runs;
-    dayTokens += item.day_tokens;
-    dayRuns += item.day_runs;
-    weekTokens += item.week_tokens ?? item.day_tokens;
-    weekRuns += item.week_runs ?? item.day_runs;
-    totalTokens += item.total_tokens ?? item.week_tokens ?? item.day_tokens;
-    totalRuns += item.total_runs ?? item.week_runs ?? item.day_runs;
-    if (item.last_at && (!lastAt || item.last_at > lastAt)) lastAt = item.last_at;
-  }
-  return found
-    ? {
-        five_hour_tokens: fiveHourTokens,
-        five_hour_runs: fiveHourRuns,
-        day_tokens: dayTokens,
-        day_runs: dayRuns,
-        week_tokens: weekTokens,
-        week_runs: weekRuns,
-        total_tokens: totalTokens,
-        total_runs: totalRuns,
-        last_at: lastAt,
-      }
-    : null;
-}
+  | { kind: 'account'; key: string; account: Account; logical: ResolvedLogicalAccount }
+  | { kind: 'pool'; key: string; poolLogin: PoolLoginView; logical: ResolvedLogicalAccount }
+  | { kind: 'group'; key: string; executor: string; identityLabel: string | null; planLabel: string | null; members: OwnMember[]; logical: ResolvedLogicalAccount }
+  | { kind: 'machine'; key: string; machine: Machine; login: MachineLogin; logical: ResolvedLogicalAccount };
 
 function TelemetrySummaryCard({ telemetry, note }: { telemetry: LoginTelemetry | null; note?: string }) {
   const { t } = useI18n();
@@ -378,12 +335,155 @@ function SlotMiniPills({ logicalKey, slotsByTier, onOpenPolicy }: {
   );
 }
 
+function PoolCoverageSection({
+  executor,
+  pools,
+  unsignedPools,
+  page,
+  busy,
+  onSignInMember,
+  onRetryPool,
+}: {
+  executor: string;
+  pools: readonly PoolLoginView[];
+  unsignedPools: readonly PoolLoginView[];
+  page: AccountsAndMachines;
+  busy: boolean;
+  onSignInMember: (machine: Machine, executor: string) => void;
+  onRetryPool?: (poolLoginId: string) => void;
+}) {
+  const { t } = useI18n();
+  if (pools.length === 0 && unsignedPools.length === 0) return null;
+  const provider = formatProviderName(executor);
+
+  const renderPoolNodes = (poolLogin: PoolLoginView) => {
+    const members = (page.machines ?? []).filter((m) => isActiveMachine(m) && m.pool_id === poolLogin.pool_id);
+    if (members.length === 0) {
+      return <p className="px-3 py-2 text-xs text-muted-foreground">{t('mach.pool.noMembers')}</p>;
+    }
+    return (
+      <div className="divide-y divide-border/60">
+        {members.map((member) => {
+          const reported = member.node.executors?.executors.find((e) => e.executor === executor);
+          const connected = Boolean(member.node?.connected);
+          const signedIn = reported?.logged_in === true;
+          const canSignIn = connected && Boolean(reported?.installed) && reported?.unusable === undefined;
+          return (
+            <div key={member.uid} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <Dot tone={connected ? (signedIn ? 'success' : 'waiting') : 'ended'} />
+                <Mono className="font-semibold text-foreground">{member.id}</Mono>
+                <Badge tone={connected ? (signedIn ? 'success' : 'waiting') : 'plain'}>
+                  {!connected
+                    ? t('acct.coverage.nodeOffline')
+                    : signedIn
+                      ? t('acct.check.signedIn')
+                      : t('acct.coverage.nodeNotSignedIn')}
+                </Badge>
+                {reported?.version ? <Mono className="text-2xs text-muted-foreground">{reported.version}</Mono> : null}
+              </div>
+              {canSignIn ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs"
+                  disabled={busy}
+                  onClick={() => onSignInMember(member, executor)}
+                >
+                  <LogIn className="size-3.5" aria-hidden="true" />
+                  {t('mach.pool.signInBtn')}
+                </Button>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  return (
+    <div className="grid gap-3">
+      {pools.length > 0 ? (
+        <div className="grid gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold text-muted-foreground">{t('acct.coverage.poolsHeading', { count: pools.length })}</h3>
+              <p className="mt-0.5 text-2xs text-faint">{t('acct.coverage.poolsHint')}</p>
+            </div>
+            <Link to="/machines#pools" className="text-xs text-link hover:underline">{t('acct.pool.manageInMachines')}</Link>
+          </div>
+          <div className="grid gap-2">
+            {pools.map((poolLogin) => {
+              const standing = poolLoginStanding(poolLogin);
+              return (
+                <div key={poolLogin.id} className="overflow-hidden rounded-lg border border-border bg-background/70">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/35 px-3 py-2 text-xs">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <Dot tone={dotToneOf(standing.tone)} />
+                      <span className="font-semibold text-foreground">{poolLogin.pool_name}</span>
+                      <Mono className="text-2xs text-muted-foreground">{poolLogin.pool_id}</Mono>
+                      <Badge tone={standing.tone}>
+                        {t('acct.pool.readySummary', { signedIn: poolLogin.signed_in_members, online: poolLogin.online_members })}
+                      </Badge>
+                    </div>
+                    {poolLogin.status?.rest && onRetryPool ? (
+                      <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={busy} onClick={() => onRetryPool(poolLogin.id)}>
+                        {t('acct.action.tryNow')}
+                      </Button>
+                    ) : null}
+                  </div>
+                  {renderPoolNodes(poolLogin)}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      {unsignedPools.length > 0 ? (
+        <div className="grid gap-2 rounded-lg border border-dashed border-border bg-muted/25 px-3.5 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold text-muted-foreground">
+                {t('acct.coverage.unsignedPoolsHeading', { executor: provider, count: unsignedPools.length })}
+              </h3>
+              <p className="mt-0.5 text-2xs text-faint">
+                {t('acct.coverage.unsignedPoolsHint', { executor: provider })}
+              </p>
+            </div>
+            <Link to="/machines#pools" className="text-xs text-link hover:underline">{t('acct.pool.manageInMachines')}</Link>
+          </div>
+          <div className="grid gap-2">
+            {unsignedPools.map((poolLogin) => (
+              <div key={poolLogin.id} className="overflow-hidden rounded-md border border-border/70 bg-background/70">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 bg-muted/25 px-3 py-1.5 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium text-foreground">{poolLogin.pool_name}</span>
+                    <Mono className="text-2xs text-muted-foreground">{poolLogin.pool_id}</Mono>
+                    <Badge tone="waiting">
+                      {t('acct.pool.readySummary', { signedIn: poolLogin.signed_in_members, online: poolLogin.online_members })}
+                    </Badge>
+                  </div>
+                </div>
+                {renderPoolNodes(poolLogin)}
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function UnifiedGroupDetail({
+  logical,
   groupKeyId,
   executor,
   identityLabel,
   planLabel,
   members,
+  unsignedPools,
   page,
   slotsByTier,
   busy,
@@ -397,12 +497,16 @@ function UnifiedGroupDetail({
   onEditMember,
   onRetryMember,
   onDeleteMember,
+  onSignInPoolMember,
+  onRetryPool,
 }: {
+  logical: ResolvedLogicalAccount;
   groupKeyId: string;
   executor: string;
   identityLabel: string | null;
   planLabel: string | null;
   members: readonly OwnMember[];
+  unsignedPools: readonly PoolLoginView[];
   page: AccountsAndMachines;
   slotsByTier: Record<TierId, TierDispatchSlots>;
   busy: boolean;
@@ -416,27 +520,23 @@ function UnifiedGroupDetail({
   onEditMember: (member: OwnMember) => void;
   onRetryMember: (member: OwnMember) => void;
   onDeleteMember: (member: OwnMember) => void;
+  onSignInPoolMember: (machine: Machine, executor: string) => void;
+  onRetryPool: (poolLoginId: string) => void;
 }) {
   const { t, locale } = useI18n();
   const provider = formatProviderName(executor);
-  const sampleRoute = effectiveRouteOfLogin({ routeLabel: members[0]!.login.route_label, tiers: members[0]!.login.tiers });
-  const displayTitle = page.login_aliases?.[groupKeyId] || identityLabel || (sampleRoute ? `${provider} · ${sampleRoute}` : provider);
+  const sampleRoute = logical.route ?? effectiveRouteOfLogin({ routeLabel: members[0]!.login.route_label, tiers: members[0]!.login.tiers });
+  const displayTitle = logical.name;
   const verifiedIdentity = [identityLabel, planLabel, sampleRoute ? t('acct.routeLabel', { route: sampleRoute }) : null].filter(Boolean).join(' · ') || t('acct.group.localOAuthFallback');
   const onlineCount = members.filter((m) => m.machine.node.connected).length;
   const readyCount = members.filter((m) => machineLoginStanding(m.login).tone === 'success').length;
-  const telemetry = sumTelemetry(members.map((m) => m.login.id), page.login_telemetry);
-  const latestUsage = latestQuota(members, (m) => m.login.status?.usage ?? []).login.status?.usage ?? [];
+  const telemetry = logical.telemetry;
+  const latestUsage = logical.usage;
   const sample = members[0]!.login;
   const editor = tierEditorOf(page.tier_forms, executor);
   const perm = executionPermissionSummary(executor, sample.permission_mode);
-  const logicalKey = logicalAccountKey({
-    id: sample.id ?? executor,
-    executor,
-    machine: members[0]!.machine.id,
-    routeLabel: sample.route_label,
-    tiers: sample.tiers,
-  });
-  const maxRuns = members.map((m) => m.login.max_runs).find((v): v is number => typeof v === 'number' && v > 0) ?? null;
+  const logicalKey = logical.slotKey;
+  const maxRuns = logical.maxRuns;
   const latestUsageRead = usageReadLine(latestUsage);
 
   return (
@@ -448,10 +548,10 @@ function UnifiedGroupDetail({
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <Dot tone={readyCount > 0 ? 'success' : 'waiting'} />
+            <Dot tone={readyCount > 0 || logical.pools.some((p) => p.signed_in_members > 0) ? 'success' : 'waiting'} />
             <InlineAliasTitle title={displayTitle} placeholder={provider} disabled={busy} allowClear onSave={onRename} />
             <Mono title={t('acct.executorTitle')} className="rounded bg-hover px-1.5 py-0.5 text-xs text-muted-foreground">{executor}</Mono>
-            <Badge tone="running">{t('acct.group.authorizedBadge', { count: members.length })}</Badge>
+            <Badge tone="running">{logical.coverageBadge}</Badge>
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-2 py-0.5 font-mono text-[11px] text-foreground">
@@ -461,10 +561,12 @@ function UnifiedGroupDetail({
             <span>{t('acct.group.localCredHint', { count: members.length })}</span>
           </div>
         </div>
-        <Button size="sm" variant="primary" disabled={busy} onClick={onBatchEdit}>
-          <Layers className="size-3.5" aria-hidden="true" />
-          {t('acct.group.batchEditBtn', { count: members.length })}
-        </Button>
+        {members.length >= 2 ? (
+          <Button size="sm" variant="primary" disabled={busy} onClick={onBatchEdit}>
+            <Layers className="size-3.5" aria-hidden="true" />
+            {t('acct.group.batchEditBtn', { count: members.length })}
+          </Button>
+        ) : null}
       </header>
 
       <div className="grid grid-cols-1 gap-3 rounded-lg border border-border/70 bg-muted/40 px-3.5 py-3 text-xs sm:grid-cols-3">
@@ -612,6 +714,16 @@ function UnifiedGroupDetail({
           })}
         </div>
       </div>
+
+      <PoolCoverageSection
+        executor={executor}
+        pools={logical.pools}
+        unsignedPools={unsignedPools}
+        page={page}
+        busy={busy}
+        onSignInMember={onSignInPoolMember}
+        onRetryPool={onRetryPool}
+      />
 
       {failure ? <Problem role="alert">{failure}</Problem> : null}
     </section>
@@ -887,21 +999,24 @@ function ownRailLabel(machine: Machine, login: MachineLogin): string {
   return translate('acct.rail.selectOwnAria', { label: parts.join(' · ') });
 }
 
-function LoginDetail({ row, page, slotsByTier, usageOverride, linkedOwns, draft, busy, failure, refreshingQuota, quotaError, onRename, onOpenPolicy, onRefreshQuota, onCheck, onRetry, onRelogin, onEdit, onToken, onDelete, onEditLinkedOwn, onDeleteLinkedOwn }: {
+function LoginDetail({ row, page, slotsByTier, unsignedPools, draft, busy, failure, refreshingQuota, quotaError, onRename, onOpenPolicy, onRefreshQuota, onCheck, onRetry, onRelogin, onEdit, onToken, onDelete, onEditLinkedOwn, onDeleteLinkedOwn, onSignInPoolMember, onRetryPool }: {
   row: Extract<LoginRow, { kind: 'account' | 'machine' }>; page: AccountsAndMachines;
   slotsByTier: Record<TierId, TierDispatchSlots>;
-  usageOverride?: NonNullable<Account['status']>['usage'];
-  linkedOwns?: readonly OwnMember[];
+  unsignedPools: readonly PoolLoginView[];
   draft: LoginDraft; busy: boolean; failure: string | null;
   refreshingQuota: boolean; quotaError: string | null; onRename: (nextName: string | null) => Promise<void>; onOpenPolicy: () => void; onRefreshQuota: () => void;
   onCheck: () => void; onRetry: () => void; onRelogin: (way: 'page' | 'device') => void;
   onEdit: () => void; onToken: () => void; onDelete: () => void;
   onEditLinkedOwn?: (member: OwnMember) => void;
   onDeleteLinkedOwn?: (member: OwnMember) => void;
+  onSignInPoolMember: (machine: Machine, executor: string) => void;
+  onRetryPool: (poolLoginId: string) => void;
 }) {
   const { t, locale } = useI18n();
+  const { logical } = row;
   const account = row.kind === 'account' ? row.account : null;
   const own = row.kind === 'machine' ? row.login : null;
+  const linkedOwns = account ? logical.machines : undefined;
   const login = account ?? own!;
   const status = login.status;
   const name = account ? account.name : own!.account_label ?? loginName(own!.name);
@@ -915,7 +1030,7 @@ function LoginDetail({ row, page, slotsByTier, usageOverride, linkedOwns, draft,
     ? ways.find(({ way }) => way === 'page' || way === 'device') ?? null
     : null;
   const kept = account && !isSignedInAccount ? credentialText.typed : credentialText.signedIn;
-  const usage = usageOverride ?? status?.usage ?? [];
+  const usage = logical.usage;
   const read = usageReadLine(usage);
   const statusLine = account && account.credential !== 'set'
     ? `${kept.label}${kept.states[account.credential]}`
@@ -932,13 +1047,7 @@ function LoginDetail({ row, page, slotsByTier, usageOverride, linkedOwns, draft,
   const configuredCount = tierEntries.length;
 
   const perm = executionPermissionSummary(login.executor, login.permission_mode);
-  const logicalKey = logicalAccountKey({
-    id: account?.id ?? own?.id ?? login.executor,
-    executor: login.executor,
-    machine: row.kind === 'machine' ? row.machine.id : null,
-    routeLabel: own?.route_label,
-    tiers: own?.tiers,
-  });
+  const logicalKey = logical.slotKey;
 
   const facts: { label: string; value: string }[] = [
     ...(row.kind === 'machine'
@@ -992,7 +1101,7 @@ function LoginDetail({ row, page, slotsByTier, usageOverride, linkedOwns, draft,
             <Badge tone={standing.tone}>{standing.text}</Badge>
             {row.kind === 'machine'
               ? <Badge tone="plain">{t('acct.detail.singleMachineBadge', { id: row.machine.id })}</Badge>
-              : <Badge tone="running">{t('acct.scope.allMachines')}</Badge>}
+              : <Badge tone="running">{logical.coverageBadge}</Badge>}
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-2 py-0.5 font-mono text-[11px] text-foreground">
@@ -1150,7 +1259,7 @@ function LoginDetail({ row, page, slotsByTier, usageOverride, linkedOwns, draft,
         </div>
       ) : (
         <TelemetrySummaryCard
-          telemetry={(account?.id ?? own?.id) ? (page.login_telemetry?.[account?.id ?? own!.id!] ?? null) : null}
+          telemetry={logical.telemetry}
           note={login.executor === 'dsh' ? t('acct.detail.dshBalanceNote') : t('acct.detail.liveTokensNote')}
         />
       )}
@@ -1247,6 +1356,16 @@ function LoginDetail({ row, page, slotsByTier, usageOverride, linkedOwns, draft,
           </ul>
         </div>
       ) : null}
+
+      <PoolCoverageSection
+        executor={login.executor}
+        pools={logical.pools}
+        unsignedPools={unsignedPools}
+        page={page}
+        busy={busy}
+        onSignInMember={onSignInPoolMember}
+        onRetryPool={onRetryPool}
+      />
 
       {failure ? <Problem role="alert">{failure}</Problem> : null}
     </section>
@@ -1614,202 +1733,73 @@ export function AccountsPage() {
   const doomed = accountOf(deleting);
 
   const owns = useMemo<OwnMember[]>(
-    () => (data?.machines ?? []).filter(isActiveMachine).flatMap((machine) =>
+    () => (data?.machines ?? []).filter((m) => isActiveMachine(m) && !m.pool_id).flatMap((machine) =>
       (machine.logins ?? []).filter((login) => login.configured).map((login) => ({ machine, login, key: ownKey(machine, login) })),
     ),
     [data?.machines],
   );
-  const coveredByAccount = useMemo(
-    () => (data ? coveredMachineLoginsByAccount(data) : new Map<string, string>()),
-    [data],
+  const resolvedAccounts = useMemo(
+    () => resolveLogicalAccounts(data),
+    [data, locale],
   );
-  const linkedOwnsByAccount = useMemo(() => {
-    const map = new Map<string, OwnMember[]>();
-    for (const member of owns) {
-      if (!member.login.id) continue;
-      const parentId = coveredByAccount.get(member.login.id);
-      if (!parentId) continue;
-      const list = map.get(parentId);
-      if (list) list.push(member);
-      else map.set(parentId, [member]);
+  const allRows = useMemo<LoginRow[]>(() => resolvedAccounts.map((logical): LoginRow => {
+    if (logical.uiKind === 'central') {
+      return { kind: 'account', key: logical.key, account: logical.centralAccount!, logical };
     }
-    return map;
-  }, [owns, coveredByAccount]);
-  const independentOwns = useMemo(
-    () => owns.filter((member) => !member.login.id || !coveredByAccount.has(member.login.id)),
-    [owns, coveredByAccount],
+    if (logical.uiKind === 'pool') {
+      return { kind: 'pool', key: logical.key, poolLogin: logical.pools[0]!, logical };
+    }
+    if (logical.uiKind === 'machine') {
+      const m = logical.machines[0]!;
+      return { kind: 'machine', key: logical.key, machine: m.machine, login: m.login, logical };
+    }
+    return {
+      kind: 'group',
+      key: logical.key,
+      executor: logical.executor,
+      identityLabel: logical.accountLabel,
+      planLabel: logical.planLabel,
+      members: logical.machines,
+      logical,
+    };
+  }), [resolvedAccounts]);
+  const groupRows = useMemo<Extract<LoginRow, { kind: 'group' }>[]>(
+    () => allRows.filter((row): row is Extract<LoginRow, { kind: 'group' }> => row.kind === 'group'),
+    [allRows],
   );
-  const accountRows = useMemo<LoginRow[]>(
-    () => (data?.accounts ?? []).map((account): LoginRow => ({ kind: 'account', key: account.id, account })),
-    [data?.accounts],
-  );
-  const poolRows = useMemo<Extract<LoginRow, { kind: 'pool' }>[]>(
-    () => (data?.pool_logins ?? []).map((poolLogin) => ({ kind: 'pool', key: poolLogin.id, poolLogin })),
-    [data?.pool_logins],
-  );
-  const ownRows = useMemo<LoginRow[]>(
-    () => independentOwns.map(({ machine, login, key }): LoginRow => ({ kind: 'machine', key, machine, login })),
-    [independentOwns],
-  );
-  const groupRows = useMemo<Extract<LoginRow, { kind: 'group' }>[]>(() => {
-    // Only group machine-local logins when we have verified shared identity:
-    // 1. Server-confirmed `login_groups` (matching organizationId or quotaOwner), OR
-    // 2. Identical non-empty `account_label` (+ identical effective route).
-    // Never fall back to bare executor when `account_label` is empty (e.g. multiple agy machines
-    // signed into different Google accounts without email reported), otherwise distinct balances merge.
-    const serverGroupOf = new Map<string, string>();
-    for (let gi = 0; gi < (data?.login_groups ?? []).length; gi++) {
-      for (const id of data!.login_groups![gi]!) serverGroupOf.set(id, `lg:${gi}`);
-    }
-    const buckets = new Map<string, { executor: string; identityLabel: string | null; planLabel: string | null; members: OwnMember[] }>();
-    for (const member of independentOwns) {
-      const serverGroup = member.login.id ? serverGroupOf.get(member.login.id) : undefined;
-      const idNorm = member.login.account_label?.trim().toLowerCase() || '';
-      const routeNorm = normalizeRouteKey(effectiveRouteOfLogin({ routeLabel: member.login.route_label, tiers: member.login.tiers })) || '';
-      if (!serverGroup && !idNorm) continue;
-      const suffix = [serverGroup ?? idNorm, routeNorm].filter(Boolean).join(':');
-      const bucketKey = `${groupKey(member.login.executor)}:${suffix}`;
-      const existing = buckets.get(bucketKey);
-      if (existing) {
-        existing.members.push(member);
-        if (!existing.identityLabel && member.login.account_label) existing.identityLabel = member.login.account_label;
-        if (!existing.planLabel && member.login.plan_label) existing.planLabel = member.login.plan_label;
-      } else {
-        buckets.set(bucketKey, {
-          executor: member.login.executor,
-          identityLabel: member.login.account_label ?? null,
-          planLabel: member.login.plan_label ?? null,
-          members: [member],
-        });
-      }
-    }
-    const groups: Extract<LoginRow, { kind: 'group' }>[] = [];
-    for (const [key, bucket] of buckets) {
-      if (bucket.members.length >= 2) {
-        groups.push({
-          kind: 'group',
-          key,
-          executor: bucket.executor,
-          identityLabel: bucket.identityLabel,
-          planLabel: bucket.planLabel,
-          members: bucket.members,
-        });
-      }
-    }
-    return groups;
-  }, [independentOwns, data?.login_groups]);
-  const allRows = useMemo<LoginRow[]>(() => [...accountRows, ...poolRows, ...groupRows, ...ownRows], [accountRows, poolRows, groupRows, ownRows]);
-
-  // If a centralized account or pool login shares subscription quota with another login, surface the freshest
-  // quota reading directly on its card without duplicating a nested source tree.
-  const usageByAccount = useMemo(() => {
-    const map = new Map<string, NonNullable<Account['status']>['usage']>();
-    const everyIndividual: Extract<LoginRow, { kind: 'account' | 'machine' | 'pool' }>[] = [
-      ...accountRows.filter((row): row is Extract<LoginRow, { kind: 'account' }> => row.kind === 'account'),
-      ...poolRows,
-      ...owns.map(({ machine, login, key }): Extract<LoginRow, { kind: 'machine' }> => ({ kind: 'machine', key, machine, login })),
-    ];
-    for (const ids of data?.login_groups ?? []) {
-      const members = everyIndividual.filter((row) => {
-        const id = row.kind === 'account' ? row.account.id : row.kind === 'pool' ? row.poolLogin.id : row.login.id;
-        return id !== null && ids.includes(id);
-      });
-      if (members.length < 2) continue;
-      const usageOfRow = (row: Extract<LoginRow, { kind: 'account' | 'machine' | 'pool' }>) =>
-        (row.kind === 'account' ? row.account.status : row.kind === 'pool' ? row.poolLogin.status : row.login.status)?.usage ?? [];
-      const latest = latestQuota(members, usageOfRow);
-      const freshest = usageOfRow(latest);
-      for (const member of members) {
-        if (member.kind === 'account') map.set(member.account.id, freshest);
-        else if (member.kind === 'pool') map.set(member.poolLogin.id, freshest);
-      }
-    }
-    return map;
-  }, [data?.login_groups, accountRows, poolRows, owns]);
 
   const needle = search.trim().toLowerCase();
-  const visibleAccountRows = useMemo(() => {
-    if (!needle) return accountRows;
-    return accountRows.filter((row) => {
-      if (row.kind !== 'account') return false;
-      const { account } = row;
-      return account.name.toLowerCase().includes(needle)
-        || account.executor.toLowerCase().includes(needle)
-        || (account.account_label?.toLowerCase().includes(needle) ?? false)
-        || (account.plan_label?.toLowerCase().includes(needle) ?? false)
-        || (account.provider?.line?.toLowerCase().includes(needle) ?? false);
-    });
-  }, [accountRows, needle]);
-
-  const visibleOwnRows = useMemo(() => {
-    if (!needle) return ownRows;
+  const filteredRows = useMemo(() => {
+    if (!needle) return allRows;
     const aliases = data?.login_aliases ?? {};
-    return ownRows.filter((row) => {
-      if (row.kind !== 'machine') return false;
-      const { machine, login } = row;
-      const customAlias = login.display_name || (login.id ? aliases[login.id] : undefined) || '';
-      return machine.id.toLowerCase().includes(needle)
-        || login.executor.toLowerCase().includes(needle)
-        || customAlias.toLowerCase().includes(needle)
-        || (login.account_label?.toLowerCase().includes(needle) ?? false)
-        || (login.plan_label?.toLowerCase().includes(needle) ?? false)
-        || (login.route_label?.toLowerCase().includes(needle) ?? false)
-        || loginName(login.name).toLowerCase().includes(needle);
-    });
-  }, [ownRows, needle, data?.login_aliases]);
+    return allRows.filter(({ logical }) => (
+      logical.name.toLowerCase().includes(needle)
+      || logical.executor.toLowerCase().includes(needle)
+      || (logical.accountLabel?.toLowerCase().includes(needle) ?? false)
+      || (logical.planLabel?.toLowerCase().includes(needle) ?? false)
+      || (logical.route?.toLowerCase().includes(needle) ?? false)
+      || (aliases[logical.aliasTarget]?.toLowerCase().includes(needle) ?? false)
+      || logical.machines.some((m) =>
+        m.machine.id.toLowerCase().includes(needle)
+        || (m.login.display_name?.toLowerCase().includes(needle) ?? false)
+        || loginName(m.login.name).toLowerCase().includes(needle),
+      )
+      || logical.pools.some((p) =>
+        p.pool_name.toLowerCase().includes(needle)
+        || p.pool_id.toLowerCase().includes(needle),
+      )
+    ));
+  }, [allRows, needle, data?.login_aliases]);
 
-  // Collapse multi-machine identities (>= 2 machines sharing the same executor + identity) into ONE
-  // clean logical account row in the left rail; individual machines live inside the right-side matrix.
-  const visibleOwnDisplayRows = useMemo<LoginRow[]>(() => {
-    const ordered: LoginRow[] = [];
-    const emittedGroups = new Set<string>();
-    for (const row of visibleOwnRows) {
-      if (row.kind !== 'machine') continue;
-      const parentGroup = groupRows.find((g) => g.members.some((m) => m.key === row.key));
-      if (parentGroup) {
-        if (!emittedGroups.has(parentGroup.key)) {
-          emittedGroups.add(parentGroup.key);
-          ordered.push(parentGroup);
-        }
-      } else {
-        ordered.push(row);
-      }
-    }
-    return ordered;
-  }, [visibleOwnRows, groupRows]);
-
-  const visiblePoolRows = useMemo(() => {
-    if (!needle) return poolRows;
-    const aliases = data?.login_aliases ?? {};
-    return poolRows.filter(({ poolLogin }) => {
-      const alias = aliases[poolLogin.id] ?? '';
-      return poolLogin.pool_name.toLowerCase().includes(needle)
-        || poolLogin.pool_id.toLowerCase().includes(needle)
-        || poolLogin.executor.toLowerCase().includes(needle)
-        || alias.toLowerCase().includes(needle)
-        || (poolLogin.account_label?.toLowerCase().includes(needle) ?? false)
-        || (poolLogin.plan_label?.toLowerCase().includes(needle) ?? false);
-    });
-  }, [poolRows, needle, data?.login_aliases]);
-
-  // Group all visible accounts (centralized, pool, and local) by Provider / Harness in canonical order
-  // so the left rail speaks ONE consistent visual language: Provider -> Alias + Identity + Scope.
+  // Group all canonical logical accounts by Provider / Harness in canonical order:
+  // Provider -> Logical Account (with orthogonal Machine / Pool coverage badges).
   const providerSections = useMemo(() => {
     const map = new Map<string, LoginRow[]>();
-    const pushRow = (exec: string, row: LoginRow) => {
+    for (const row of filteredRows) {
+      const exec = row.logical.executor;
       const list = map.get(exec);
       if (list) list.push(row);
       else map.set(exec, [row]);
-    };
-    for (const row of visibleAccountRows) {
-      if (row.kind === 'account') pushRow(row.account.executor, row);
-    }
-    for (const row of visiblePoolRows) {
-      pushRow(row.poolLogin.executor, row);
-    }
-    for (const row of visibleOwnDisplayRows) {
-      if (row.kind === 'group') pushRow(row.executor, row);
-      else if (row.kind === 'machine') pushRow(row.login.executor, row);
     }
     return [...map.entries()]
       .sort(([a], [b]) => {
@@ -1817,7 +1807,7 @@ export function AccountsPage() {
         return diff !== 0 ? diff : a.localeCompare(b);
       })
       .map(([executor, rows]) => ({ executor, label: formatProviderName(executor), rows }));
-  }, [visibleAccountRows, visiblePoolRows, visibleOwnDisplayRows]);
+  }, [filteredRows]);
 
   const visibleRows = useMemo<LoginRow[]>(
     () => providerSections.flatMap((section) => section.rows),
@@ -1825,8 +1815,8 @@ export function AccountsPage() {
   );
 
   const logicalEntries = useMemo(
-    () => (data ? buildLogicalAccountEntries(data, usageByAccount) : []),
-    [data, usageByAccount, locale],
+    () => (data ? buildLogicalAccountEntries(data) : []),
+    [data, locale],
   );
   const slotsByTier = useMemo(
     () => (data ? effectiveSlotsByTier(data, logicalEntries) : {
@@ -1837,30 +1827,16 @@ export function AccountsPage() {
     [data, logicalEntries],
   );
 
-  // Sync deep-linked `?login=<id>` into the active selection (resolving multi-machine logins to their logical account).
+  // Sync deep-linked `?login=<id>` into the active selection (resolving central, machine, OR pool IDs).
   useEffect(() => {
     if (!data || !focus) return;
-    const matchedAccount = data.accounts.find((each) => each.id === focus);
-    if (matchedAccount) {
-      setSelectedKey(matchedAccount.id);
-      return;
-    }
-    const matchedPool = data.pool_logins?.find((each) => each.id === focus);
-    if (matchedPool) {
-      setSelectedKey(matchedPool.id);
-      return;
-    }
-    const matchedOwn = owns.find(({ login }) => login.id === focus);
-    if (matchedOwn) {
-      const parentAccountId = matchedOwn.login.id ? coveredByAccount.get(matchedOwn.login.id) : undefined;
-      if (parentAccountId) {
-        setSelectedKey(parentAccountId);
-        return;
-      }
-      const group = groupRows.find((g) => g.members.some((m) => m.key === matchedOwn.key));
-      setSelectedKey(group ? group.key : matchedOwn.key);
-    }
-  }, [data, focus, owns, groupRows, coveredByAccount]);
+    const matched = allRows.find((row) =>
+      row.key === focus
+      || row.logical.slotKey === focus
+      || row.logical.memberLoginIds.includes(focus),
+    );
+    if (matched) setSelectedKey(matched.key);
+  }, [data, focus, allRows]);
 
   const selectedRow = visibleRows.find((row) => row.key === selectedKey) ?? visibleRows[0] ?? null;
 
@@ -1907,8 +1883,9 @@ export function AccountsPage() {
   }
 
   const renderDetail = (row: LoginRow) => {
+    const unsignedPools = unsignedPoolsForExecutor(data, row.logical.executor);
     if (row.kind === 'pool') {
-      const { poolLogin } = row;
+      const { poolLogin, logical } = row;
       const draft = draftOf(poolLogin.id);
       return (
         <PoolLoginDetail
@@ -1916,13 +1893,13 @@ export function AccountsPage() {
           poolLogin={poolLogin}
           page={data!}
           slotsByTier={slotsByTier}
-          usageOverride={usageByAccount.get(poolLogin.id)}
+          usageOverride={logical.usage}
           busy={busy}
           failure={draft.error}
-          refreshingQuota={Boolean(refreshingQuota[poolLogin.id])}
-          quotaError={quotaErrors[poolLogin.id] ?? null}
-          onRename={(nextName) => renameLoginAlias(poolLogin.id, nextName)}
-          onRefreshQuota={() => void refreshQuota(poolLogin.id)}
+          refreshingQuota={Boolean(refreshingQuota[logical.refreshLoginId])}
+          quotaError={quotaErrors[logical.refreshLoginId] ?? null}
+          onRename={(nextName) => renameLoginAlias(logical.aliasTarget, nextName)}
+          onRefreshQuota={() => void refreshQuota(logical.refreshLoginId)}
           onRetry={() => void retryPoolLogin(poolLogin.id)}
           onOpenPolicy={() => setActiveTab('policy')}
           onSignInMember={(machine) => setPoolSignInTarget({ machine, executor: poolLogin.executor })}
@@ -1930,55 +1907,58 @@ export function AccountsPage() {
       );
     }
     if (row.kind === 'group') {
+      const { logical } = row;
       const draft = draftOf(row.key);
-      const refreshTarget = row.members.find((m) => m.machine.node.connected && m.login.id)?.login.id
-        ?? row.members.find((m) => m.login.id)?.login.id
-        ?? null;
+      const refreshTarget = logical.refreshLoginId;
       return (
         <UnifiedGroupDetail
           key={row.key}
+          logical={logical}
           groupKeyId={row.key}
           executor={row.executor}
           identityLabel={row.identityLabel}
           planLabel={row.planLabel}
           members={row.members}
+          unsignedPools={unsignedPools}
           page={data!}
           slotsByTier={slotsByTier}
           busy={busy}
           failure={draft.form === null ? draft.error : null}
-          refreshingQuota={refreshTarget !== null && Boolean(refreshingQuota[refreshTarget])}
-          quotaError={refreshTarget !== null ? (quotaErrors[refreshTarget] ?? null) : null}
-          onRename={(nextName) => renameLoginAlias(row.key, nextName)}
-          onRefreshQuota={() => { if (refreshTarget) void refreshQuota(refreshTarget); }}
+          refreshingQuota={Boolean(refreshingQuota[refreshTarget])}
+          quotaError={quotaErrors[refreshTarget] ?? null}
+          onRename={(nextName) => renameLoginAlias(logical.aliasTarget, nextName)}
+          onRefreshQuota={() => void refreshQuota(refreshTarget)}
           onOpenPolicy={() => setActiveTab('policy')}
           onBatchEdit={() => patch(row.key, { form: formOf(row.members[0]!.login), confirm: false, error: null, tierProblem: null })}
           onEditMember={(member) => patch(member.key, { form: formOf(member.login), confirm: false, error: null, tierProblem: null })}
           onRetryMember={(member) => void changeOwn(member.key, () => post(machineLoginPath(member.machine, member.login) + '/retry'), 'retrying')}
           onDeleteMember={(member) => { patch(member.key, { confirm: false, error: null }); setOwnRemoving(member.key); }}
+          onSignInPoolMember={(machine, executor) => setPoolSignInTarget({ machine, executor })}
+          onRetryPool={(poolLoginId) => void retryPoolLogin(poolLoginId)}
         />
       );
     }
+    const { logical } = row;
     const draft = draftOf(row.key);
     const account = row.kind === 'account' ? row.account : null;
     const own = row.kind === 'machine' ? row : null;
     const loginId = account?.id ?? own?.login.id ?? null;
-    const aliasTarget = account?.id ?? own?.login.id ?? row.key;
+    const refreshTarget = account ? account.id : logical.refreshLoginId;
     return (
       <LoginDetail
         key={row.key}
         row={row}
         page={data!}
         slotsByTier={slotsByTier}
-        usageOverride={account ? usageByAccount.get(account.id) : undefined}
-        linkedOwns={account ? linkedOwnsByAccount.get(account.id) : undefined}
+        unsignedPools={unsignedPools}
         draft={draft}
         busy={busy}
         failure={draft.form === null && (account ? deleting !== row.key : ownRemoving !== row.key) ? draft.error : null}
-        refreshingQuota={loginId !== null && Boolean(refreshingQuota[loginId])}
-        quotaError={loginId !== null ? (quotaErrors[loginId] ?? null) : null}
-        onRename={(nextName) => renameLoginAlias(aliasTarget, nextName)}
+        refreshingQuota={Boolean(refreshingQuota[refreshTarget])}
+        quotaError={quotaErrors[refreshTarget] ?? null}
+        onRename={(nextName) => renameLoginAlias(logical.aliasTarget, nextName)}
         onOpenPolicy={() => setActiveTab('policy')}
-        onRefreshQuota={() => { if (loginId) void refreshQuota(loginId); }}
+        onRefreshQuota={() => { if (loginId || refreshTarget) void refreshQuota(refreshTarget); }}
         onCheck={() => { if (account) void checkAccount(account.id); }}
         onRetry={() => { if (account) void retryAccount(account.id); else if (own) void changeOwn(row.key, () => post(machineLoginPath(own.machine, own.login) + '/retry'), 'retrying'); }}
         onRelogin={(way) => { if (account) setLoginTarget({ mode: 'relogin', account: account.id, name: account.name, way }); }}
@@ -1987,6 +1967,8 @@ export function AccountsPage() {
         onDelete={() => { patch(row.key, { confirm: false, error: null }); if (account) setDeleting(account.id); else setOwnRemoving(row.key); }}
         onEditLinkedOwn={(member) => patch(member.key, { form: formOf(member.login), confirm: false, error: null, tierProblem: null })}
         onDeleteLinkedOwn={(member) => { patch(member.key, { confirm: false, error: null }); setOwnRemoving(member.key); }}
+        onSignInPoolMember={(machine, executor) => setPoolSignInTarget({ machine, executor })}
+        onRetryPool={(poolLoginId) => void retryPoolLogin(poolLoginId)}
       />
     );
   };
@@ -2121,10 +2103,9 @@ export function AccountsPage() {
                           {section.rows.map((row) => {
                             const active = selectedRow?.key === row.key;
                             if (row.kind === 'account') {
-                              const { account } = row;
+                              const { account, logical } = row;
                               const standing = standingOf(account);
-                              const usage = usageByAccount.get(account.id) ?? account.status?.usage ?? [];
-                              const quota = railQuotaHint(usage);
+                              const quota = railQuotaHint(logical.usage);
                               const idLine = accountIdentityLine(account);
                               const subLeft = standing.tone !== 'success' ? `${idLine} · ${standing.text}` : idLine;
                               return (
@@ -2149,8 +2130,8 @@ export function AccountsPage() {
                                       <span className={cn('min-w-0 flex-1 truncate text-sm text-foreground', active ? 'font-semibold' : 'font-medium')}>
                                         {account.name}
                                       </span>
-                                      <span className="flex-none rounded-md bg-brand-soft/80 px-1.5 py-0.5 text-[10px] font-medium text-brand-foreground">
-                                        {t('acct.scope.allMachines')}
+                                      <span className="flex-none rounded-md bg-brand-soft/80 px-1.5 py-0.5 text-[10px] font-medium text-brand-foreground tabular-nums">
+                                        {logical.coverageBadge}
                                       </span>
                                     </div>
                                     <div className="flex items-center justify-between gap-2 pl-4 text-xs text-muted-foreground">
@@ -2171,16 +2152,19 @@ export function AccountsPage() {
                             }
 
                             if (row.kind === 'pool') {
-                              const { poolLogin } = row;
+                              const { poolLogin, logical } = row;
                               const standing = poolLoginStanding(poolLogin);
                               const provider = formatProviderName(poolLogin.executor);
-                              const title = data.login_aliases?.[poolLogin.id] || `${poolLogin.pool_name} · ${provider}`;
-                              const usage = usageByAccount.get(poolLogin.id) ?? poolLogin.status?.usage ?? [];
-                              const quota = railQuotaHint(usage);
-                              const pt = data.login_telemetry?.[poolLogin.id];
+                              const title = logical.pools.length === 1
+                                ? (data.login_aliases?.[poolLogin.id] || `${poolLogin.pool_name} · ${provider}`)
+                                : logical.name;
+                              const quota = railQuotaHint(logical.usage);
+                              const pt = logical.telemetry;
                               const subLeft = [
-                                poolLogin.identity_mixed ? t('acct.pool.identityMixed') : poolLogin.account_label,
-                                t('acct.pool.readySummary', { signedIn: poolLogin.signed_in_members, online: poolLogin.online_members }),
+                                poolLogin.identity_mixed ? t('acct.pool.identityMixed') : logical.accountLabel,
+                                logical.pools.length === 1
+                                  ? t('acct.pool.readySummary', { signedIn: poolLogin.signed_in_members, online: poolLogin.online_members })
+                                  : null,
                                 ...(standing.tone !== 'success' ? [standing.text] : []),
                               ].filter(Boolean).join(' · ');
                               return (
@@ -2206,7 +2190,7 @@ export function AccountsPage() {
                                         {title}
                                       </span>
                                       <span className="flex-none rounded-md bg-brand-soft/75 px-1.5 py-0.5 text-[10px] font-medium text-brand-foreground">
-                                        {t('acct.pool.railBadge')}
+                                        {logical.coverageBadge}
                                       </span>
                                     </div>
                                     <div className="flex items-center justify-between gap-2 pl-4 text-xs text-muted-foreground">
@@ -2225,20 +2209,16 @@ export function AccountsPage() {
                             }
 
                             if (row.kind === 'group') {
+                              const { logical } = row;
                               const provider = formatProviderName(row.executor);
-                              const sampleRoute = row.members
-                                .map((m) => effectiveRouteOfLogin({ routeLabel: m.login.route_label, tiers: m.login.tiers }))
-                                .find((r): r is string => Boolean(r)) ?? null;
-                              const title = data.login_aliases?.[row.key]
-                                || (row.identityLabel ? (sampleRoute ? `${row.identityLabel} · ${sampleRoute}` : row.identityLabel)
-                                  : sampleRoute ? `${provider} · ${sampleRoute}` : provider);
+                              const title = logical.name;
                               const readyCount = row.members.filter((m) => machineLoginStanding(m.login).tone === 'success').length;
-                              const gt = sumTelemetry(row.members.map((m) => m.login.id), data.login_telemetry);
-                              const freshest = latestQuota(row.members, (m) => m.login.status?.usage ?? []).login.status?.usage ?? [];
-                              const groupQuota = railQuotaHint(freshest);
+                              const gt = logical.telemetry;
+                              const groupQuota = railQuotaHint(logical.usage);
                               const subLeft = [
                                 ...(row.identityLabel && row.identityLabel !== title ? [row.identityLabel] : []),
                                 ...(row.planLabel ? [row.planLabel] : []),
+                                ...(logical.route && !title.includes(logical.route) ? [logical.route] : []),
                                 t('acct.rail.onlineCount', { ready: readyCount, total: row.members.length }),
                               ].join(' · ');
                               return (
@@ -2259,12 +2239,12 @@ export function AccountsPage() {
                                   >
                                     {active ? <span aria-hidden="true" className="absolute inset-y-2 left-0 w-[3px] rounded-r-full bg-primary" /> : null}
                                     <div className="flex items-center gap-2">
-                                      <Dot tone={readyCount > 0 ? 'success' : 'waiting'} />
+                                      <Dot tone={readyCount > 0 || logical.pools.some((p) => p.signed_in_members > 0) ? 'success' : 'waiting'} />
                                       <span className={cn('min-w-0 flex-1 truncate text-sm text-foreground', active ? 'font-semibold' : 'font-medium')}>
                                         {title}
                                       </span>
                                       <span className="flex-none rounded-md bg-hover px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground tabular-nums">
-                                        {t('acct.group.authorizedBadge', { count: row.members.length })}
+                                        {logical.coverageBadge}
                                       </span>
                                     </div>
                                     <div className="flex items-center justify-between gap-2 pl-4 text-xs text-muted-foreground">

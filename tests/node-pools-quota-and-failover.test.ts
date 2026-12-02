@@ -441,3 +441,201 @@ test('HTTP & Ledger contracts: pool_logins in /api/accounts & /api/quota, static
   await Promise.allSettled([pPool]);
   assert.ok(NODE_PROTOCOL);
 });
+
+test('Backend Account ⊥ Machine/Pool decoupling: /api/quota deduplicates across pools & routes, unsigned pools stay hidden, and pure account-level dispatch_slots govern pool runs', async (t) => {
+  const f = fixture(t);
+  const accounts = createAccounts({ ledger: f.ledger, dataDir: f.dir, executors: ADAPTERS });
+  const logins = createLogins({ accounts, ledger: f.ledger, executors: ADAPTERS });
+  const machines = createMachines({ ledger: f.ledger });
+  const nodes = createNodes({ ledger: f.ledger, ...NODES_TUNED, pollHoldMs: () => 50 });
+  const abort = new AbortController();
+  t.after(() => abort.abort());
+
+  // 1. Permanent surfaces: 1 centralized Codex + 1 permanent Gemini + 2 permanent DSH on distinct routes.
+  const codexAccId = 'acc-codex-central';
+  f.ledger.putAccount({
+    id: codexAccId,
+    name: 'codex-central',
+    executor: 'codex',
+    tiers: { decide: { kind: 'content', text: 'model = "gpt-5.4"' }, execute: { kind: 'content', text: 'model = "gpt-5.4"' } },
+  }, USER, 'oauth-codex-token');
+  const codexOwner = ownerOf('shared-codex-sub');
+  const gemOwner = ownerOf('shared-gemini-sub');
+  const future7d = new Date(Date.now() + 5 * 86_400_000).toISOString();
+  f.ledger.noteIdentity(codexAccId, { accountLabel: 'user@g***.com', planLabel: 'promax', quotaOwner: codexOwner });
+  f.ledger.noteUsage(codexAccId, [{ window: 'seven_day', used: 0.3, resetsAt: future7d }], 'oauth-codex-token');
+
+  const joinPerm = (id: string) => {
+    f.ledger.joinMachine({
+      id,
+      host: `${id}.local`,
+      nodeId: hashOf(id).slice(0, 32),
+      platform: 'linux x64',
+      tokenHash: hashOf(`tok-${id}`),
+      source: null,
+      ephemeral: false,
+    }, USER);
+    return f.ledger.getMachine(id)!;
+  };
+  const permA = joinPerm('perm-a');
+  const permB = joinPerm('perm-b');
+  f.ledger.putMachineLogin({ machine: permA.id, executor: 'gemini', tiers: { decide: { kind: 'content', text: 'model = "gemini-3-pro"' }, execute: { kind: 'content', text: 'model = "gemini-3-pro"' } } }, USER);
+  f.ledger.putMachineLogin({ machine: permA.id, executor: 'dsh', tiers: { decide: { kind: 'content', text: 'provider = "lan-gw"' }, execute: { kind: 'content', text: 'provider = "lan-gw"' } } }, USER);
+  f.ledger.putMachineLogin({ machine: permB.id, executor: 'dsh', tiers: { decide: { kind: 'content', text: 'provider = "deepseek-official"' }, execute: { kind: 'content', text: 'provider = "deepseek-official"' } } }, USER);
+  const mlGem = f.ledger.getMachineLogin(permA.id, 'gemini')!;
+  const mlDshLan = f.ledger.getMachineLogin(permA.id, 'dsh')!;
+  const mlDshOff = f.ledger.getMachineLogin(permB.id, 'dsh')!;
+  f.ledger.noteIdentity(mlGem.id, { accountLabel: 'user@g***.com', planLabel: 'Google AI Ultra', quotaOwner: gemOwner });
+  f.ledger.noteUsage(mlGem.id, [{ window: 'seven_day', used: 0.2, resetsAt: future7d }], null);
+  f.ledger.noteIdentity(mlDshLan.id, { routeLabel: 'lan-gw' });
+  f.ledger.noteIdentity(mlDshOff.id, { routeLabel: 'deepseek-official' });
+
+  // 2. Two signed-in Compute Pools running the SAME Codex, Gemini, and DSH (lan-gw), PLUS one unsigned pool.
+  const { token: tokCluster } = f.ledger.nodePools.createPool({ id: 'cluster', name: '研究集群算力池', max_nodes: null, trust_local_executors: ['codex', 'gemini', 'dsh'] }, USER);
+  const { token: tokProd } = f.ledger.nodePools.createPool({ id: 'prod', name: '生产工作空间算力池', max_nodes: null, trust_local_executors: ['codex', 'gemini', 'dsh'] }, USER);
+  const { token: tokEmpty } = f.ledger.nodePools.createPool({ id: 'empty', name: '未登录算力池', max_nodes: null, trust_local_executors: ['codex', 'gemini'] }, USER);
+
+  const podCluster = joinPoolNode(f, { poolId: 'cluster', token: tokCluster, machineId: 'cluster-dev', ephemeral: true });
+  const podProd = joinPoolNode(f, { poolId: 'prod', token: tokProd, machineId: 'prod-pod-1', ephemeral: true });
+  const podEmpty = joinPoolNode(f, { poolId: 'empty', token: tokEmpty, machineId: 'empty-pod-1', ephemeral: true });
+
+  const signedPoll = {
+    at: new Date().toISOString(),
+    executors: [
+      { executor: 'codex', installed: true, version: '0.170.0', logged_in: true, identity: { accountLabel: 'user@g***.com', planLabel: 'promax', quotaOwner: codexOwner }, quota: { at: new Date().toISOString(), windows: [{ window: 'seven_day', used: 0.3, resets_at: future7d }] } },
+      { executor: 'gemini', installed: true, version: '0.10.0', logged_in: true, identity: { accountLabel: 'user@g***.com', planLabel: 'Google AI Ultra', quotaOwner: gemOwner }, quota: { at: new Date().toISOString(), windows: [{ window: 'seven_day', used: 0.2, resets_at: future7d }] } },
+      { executor: 'dsh', installed: true, version: '1.0.0', logged_in: true, identity: { routeLabel: 'lan-gw' } },
+    ],
+  };
+  const unsignedPoll = {
+    at: new Date().toISOString(),
+    executors: [
+      { executor: 'codex', installed: true, version: '0.170.0', logged_in: false },
+      { executor: 'gemini', installed: true, version: '0.10.0', logged_in: false },
+    ],
+  };
+  const p1 = await reportFromNode(nodes, podCluster.id, signedPoll, abort.signal);
+  const p2 = await reportFromNode(nodes, podProd.id, signedPoll, abort.signal);
+  const p3 = await reportFromNode(nodes, podEmpty.id, unsignedPoll, abort.signal);
+
+  const app = await consoleApp(t, { f, nodes });
+
+  // /api/accounts login_groups must collapse ALL 3 Codex, ALL 3 Gemini, and ALL 3 DSH lan-gw logins!
+  const acctRes = await app.send('GET', '/api/accounts');
+  assert.equal(acctRes.status, 200);
+  const acctBody = await acctRes.json() as { login_groups: string[][] };
+  const hasGroup = (ids: string[]) => acctBody.login_groups.some((g) => ids.every((id) => g.includes(id)));
+  assert.equal(hasGroup([codexAccId, poolLoginId('cluster', 'codex'), poolLoginId('prod', 'codex')]), true, 'Codex central + 2 pools must group');
+  assert.equal(hasGroup([mlGem.id, poolLoginId('cluster', 'gemini'), poolLoginId('prod', 'gemini')]), true, 'Gemini machine + 2 pools must group');
+  assert.equal(hasGroup([mlDshLan.id, poolLoginId('cluster', 'dsh'), poolLoginId('prod', 'dsh')]), true, 'DSH lan-gw machine + 2 pools must group');
+  assert.equal(acctBody.login_groups.some((g) => g.includes(mlDshOff.id)), false, 'DSH deepseek-official must stay separate');
+  assert.equal(acctBody.login_groups.some((g) => g.includes(poolLoginId('empty', 'codex'))), false, 'Unsigned empty pool must not join account groups');
+
+  // /api/quota MUST collapse all 6 signed-in pool logins into our 4 logical accounts (plus fixture's pre-seeded accounts)
+  // with ZERO leaked `pool:*` duplicate rows and ZERO unsigned phantom rows!
+  const fixturePreExistingCount = f.ledger.listAccounts().filter((a) => a.id !== codexAccId).length
+    + f.ledger.listMachineLogins().filter((l) => ![mlGem.id, mlDshLan.id, mlDshOff.id].includes(l.id)).length;
+  const quotaRes = await app.send('GET', '/api/quota');
+  assert.equal(quotaRes.status, 200);
+  const quotaBody = await quotaRes.json() as { logins: { login_id: string; executor: string }[] };
+  assert.equal(quotaBody.logins.some((l) => l.login_id.startsWith('pool:')), false, 'No shared or unsigned pool:* login should duplicate as a standalone /api/quota row');
+  assert.equal(
+    quotaBody.logins.length,
+    fixturePreExistingCount + 4,
+    `Expected ${fixturePreExistingCount + 4} deduplicated quota rows, got ${quotaBody.logins.length}: ${quotaBody.logins.map((l) => l.login_id).join(', ')}`,
+  );
+
+  // 3. Dispatcher with pure account-level dispatch_slots (ZERO pool:* keys!) governs pool runs cleanly!
+  f.ledger.setTierDispatchSlots('execute', {
+    p1: ['executor:gemini'],
+    p2: [codexAccId, 'executor:dsh:lan-gw', 'executor:dsh:deepseek-official'],
+    off: [],
+  });
+  const startedLogins: string[] = [];
+  const dispatcher = createDispatcher({
+    ledger: f.ledger,
+    dataDir: f.dir,
+    logins,
+    machines,
+    executors: ADAPTERS,
+    runTimeoutMs: () => 60_000,
+    ...DISPATCH_TUNED,
+    usageWarnAt: () => 0.85,
+    connected: () => true,
+    outputReady: () => true,
+    reported: (_m: string, exec: string) => ({ executor: exec, installed: true, version: '1.0.0', logged_in: true }),
+    runner: {
+      findMachine: async (_l: unknown, offered: readonly unknown[]) => offered[0],
+      launch: async (run: { id: string; login_id?: string | null }) => {
+        startedLogins.push(run.login_id ?? f.ledger.getRun(run.id).login_id ?? '');
+      },
+      watch: async () => new Promise(() => {}),
+      inspect: async () => ({ state: 'running' }),
+      stop: async () => {},
+      clear: async () => {},
+      events: () => [],
+      interrupt: async () => 'ended',
+      abandon: async () => {},
+      sweep: async () => {},
+      lostCandidates: () => [],
+      continueLost: async () => {},
+    } as never,
+  });
+
+  const task = f.ledger.createTask({
+    projectId: f.projectId,
+    title: '纯账号级槽位调度算力池任务',
+    goal: '仅配置 executor:gemini 为 P1，不写任何 pool:* 键',
+    roleId: 'implement',
+    poolId: 'cluster',
+  }, USER);
+  f.ledger.queueTask(task.id, USER);
+  await dispatcher.tick();
+  assert.deepEqual(startedLogins, [poolLoginId('cluster', 'gemini')], 'Pool task must inherit P1 from canonical `executor:gemini` without needing any pool:* slot key');
+
+  // 4. Two distinct Gemini accounts (alice=P1 via mlGem, bob=P2 via mlBob) route their respective pools independently!
+  const bobOwner = ownerOf('bob-distinct-gemini');
+  f.ledger.putMachineLogin({ machine: permB.id, executor: 'gemini', tiers: { decide: { kind: 'content', text: 'model = "gemini-3-pro"' }, execute: { kind: 'content', text: 'model = "gemini-3-pro"' } } }, USER);
+  const mlBob = f.ledger.getMachineLogin(permB.id, 'gemini')!;
+  f.ledger.noteIdentity(mlBob.id, { accountLabel: 'bob@corp.com', quotaOwner: bobOwner });
+  const { token: tokBob } = f.ledger.nodePools.createPool({ id: 'bob-pool', name: 'Bob 算力池', max_nodes: null, trust_local_executors: ['gemini'] }, USER);
+  const podBob = joinPoolNode(f, { poolId: 'bob-pool', token: tokBob, machineId: 'bob-pod-1', ephemeral: true });
+  const p4 = await reportFromNode(nodes, podBob.id, {
+    at: new Date().toISOString(),
+    executors: [{ executor: 'gemini', installed: true, version: '0.10.0', logged_in: true, identity: { accountLabel: 'bob@corp.com', quotaOwner: bobOwner } }],
+  }, abort.signal);
+
+  // Confirm /api/quota now sees +1 row (Bob's distinct Gemini account is NOT collapsed into Alice's!)
+  const quotaRes2 = await app.send('GET', '/api/quota');
+  const quotaBody2 = await quotaRes2.json() as { logins: { login_id: string }[] };
+  assert.equal(quotaBody2.logins.length, fixturePreExistingCount + 5, 'Distinct Gemini account on bob-pool must add exactly 1 separate quota row');
+
+  // Confirm equivalentSlotKeys routes pool:cluster:gemini to P1 (via mlGem) ahead of pool:cluster:codex (P2)
+  // AND puts pool:bob-pool:gemini in P2 (via mlBob) with ZERO `pool:*` and ZERO broad `executor:gemini` keys!
+  for (const run of f.ledger.listActiveRuns()) {
+    f.ledger.settleRun(run.id, 0, { status: 'done', summary: 'ok' });
+  }
+  f.ledger.setTierDispatchSlots('execute', {
+    p1: [mlGem.id],
+    p2: [codexAccId, mlBob.id],
+    off: ['executor:dsh:lan-gw', 'executor:dsh:deepseek-official'],
+  });
+  const task2 = f.ledger.createTask({
+    projectId: f.projectId,
+    title: '双 Gemini 账号按身份继承槽位',
+    goal: '仅配 mlGem=P1、codex/mlBob=P2，pool:cluster:gemini 仍按同身份赢得 P1',
+    roleId: 'implement',
+    poolId: 'cluster',
+  }, USER);
+  f.ledger.queueTask(task2.id, USER);
+  startedLogins.length = 0;
+  await dispatcher.tick();
+  assert.deepEqual(
+    startedLogins,
+    [poolLoginId('cluster', 'gemini')],
+    'pool:cluster:gemini must inherit P1 from peer mlGem via shared quotaOwner without any pool:* or broad executor key',
+  );
+
+  abort.abort();
+  await Promise.allSettled([p1, p2, p3, p4]);
+});

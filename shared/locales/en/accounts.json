@@ -447,5 +447,15 @@
   "acct.pool.readySummary": "{signedIn}/{online} signed in",
   "acct.pool.scopeShort": "Pool · {pool}",
   "acct.pool.selectAria": "Inspect pool login {name}",
-  "acct.pool.telemetryNote": "Usage attributed to tasks dispatched via this pool login"
+  "acct.pool.telemetryNote": "Usage attributed to tasks dispatched via this pool login",
+  "acct.scope.allAndPools": "All + {pools} pool(s)",
+  "acct.scope.machinesAndPools": "{machines} mach + {pools} pool(s)",
+  "acct.scope.slotsMachinesAndPools": "{online}/{total} mach + {pools} pool(s)",
+  "acct.scope.poolsCount": "{count} pool(s)",
+  "acct.coverage.poolsHeading": "Compute Pool Coverage ({count})",
+  "acct.coverage.poolsHint": "Sign-in status of this same account across compute pools; sign in any node directly without duplicating dispatch slots.",
+  "acct.coverage.unsignedPoolsHeading": "Compute Pools Not Yet Signed In to {executor} ({count})",
+  "acct.coverage.unsignedPoolsHint": "These pools allow local {executor}, but no online node has signed in yet; once signed in, they attach automatically to the matching account.",
+  "acct.coverage.nodeNotSignedIn": "Not signed in",
+  "acct.coverage.nodeOffline": "Offline"
 }

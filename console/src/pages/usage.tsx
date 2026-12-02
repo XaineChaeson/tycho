@@ -213,30 +213,48 @@ function hasRecordedTelemetry(t: LoginTelemetry | null | undefined): boolean {
   return (t.total_tokens ?? t.week_tokens ?? t.day_tokens) > 0 || (t.total_runs ?? t.week_runs ?? t.day_runs) > 0;
 }
 
+type UnifiedQuotaLogin = QuotaLogin & { logicalMachines?: string[]; logicalPools?: string[] };
+
 // Only collapse multi-machine local authorizations when they share a verified non-empty identity
 // (account_label + route_label) or were already positively grouped by the server via `aliases`.
 // Never merge machine logins with unknown/empty identity (e.g. multiple agy accounts without email),
 // so distinct accounts ALWAYS keep independent rows and balances.
-function unifyQuotaLogins(logins: readonly QuotaLogin[]): (QuotaLogin & { logicalMachines?: string[] })[] {
-  const result: (QuotaLogin & { logicalMachines?: string[] })[] = [];
+function unifyQuotaLogins(logins: readonly QuotaLogin[]): UnifiedQuotaLogin[] {
+  const result: UnifiedQuotaLogin[] = [];
   const verifiedBuckets = new Map<string, QuotaLogin[]>();
   for (const login of logins) {
+    const poolAliases = (login.aliases ?? []).filter((a) => a.login_id.startsWith('pool:'));
+    const machineAliases = (login.aliases ?? []).filter((a) => !a.login_id.startsWith('pool:'));
     if (login.machine === null) {
-      result.push(login);
+      if (poolAliases.length > 0) {
+        const { aliases: _all, ...rest } = login;
+        result.push({
+          ...rest,
+          ...(machineAliases.length > 0 ? { aliases: machineAliases } : {}),
+          logicalPools: poolAliases.map((a) => a.name),
+        });
+      } else {
+        result.push(login);
+      }
       continue;
     }
-    // If the server already grouped verified same-identity machine logins into this row via `aliases`,
-    // surface its covered machines cleanly without repeating the alias count underneath.
-    const aliasMachines = (login.aliases ?? []).map((a) => a.machine).filter((m): m is string => Boolean(m));
-    if (aliasMachines.length > 0) {
-      const machines = [...new Set([login.machine, ...aliasMachines])];
+    // If the server already grouped verified same-identity machine/pool logins into this row via `aliases`,
+    // surface its covered permanent machines & pools cleanly without repeating raw aliases underneath.
+    const aliasMachines = machineAliases.map((a) => a.machine).filter((m): m is string => Boolean(m));
+    if (aliasMachines.length > 0 || poolAliases.length > 0) {
+      const machines = login.login_id.startsWith('pool:')
+        ? aliasMachines
+        : [...new Set([login.machine, ...aliasMachines])];
       const baseTitle = login.display_name || formatProviderName(login.executor);
       const { aliases: _mergedAliases, ...rest } = login;
       result.push({
         ...rest,
-        name: translate('acct.group.machinesTitle', { provider: baseTitle, count: machines.length }),
+        name: machines.length > 1
+          ? translate('acct.group.machinesTitle', { provider: baseTitle, count: machines.length })
+          : (login.route_label ? `${baseTitle} · ${login.route_label}` : baseTitle),
         machine: null,
-        logicalMachines: machines,
+        ...(machines.length > 0 ? { logicalMachines: machines } : {}),
+        ...(poolAliases.length > 0 ? { logicalPools: poolAliases.map((a) => a.name) } : {}),
       });
       continue;
     }
@@ -350,7 +368,7 @@ function formatTelemetryStrip(tel: LoginTelemetry | null | undefined): string | 
   return parts.length > 0 ? translate('acct.usage.ledgerUsageStrip', { parts: parts.join(' · ') }) : null;
 }
 
-function QuotaRow({ login, asking, onRefresh }: { login: QuotaLogin & { logicalMachines?: string[] }; asking: boolean; onRefresh: () => void }) {
+function QuotaRow({ login, asking, onRefresh }: { login: UnifiedQuotaLogin; asking: boolean; onRefresh: () => void }) {
   const { t } = useI18n();
   const providerLabel = formatProviderName(login.executor);
   const name = login.display_name
@@ -371,6 +389,18 @@ function QuotaRow({ login, asking, onRefresh }: { login: QuotaLogin & { logicalM
   const busy = asking || login.read.reading;
   const telemetryLine = formatTelemetryStrip(login.telemetry);
   const noQuotaText = login.read.why;
+  const machineCount = login.logicalMachines?.length ?? 0;
+  const poolCount = login.logicalPools?.length ?? 0;
+  const coverageLabel = machineCount > 0 && poolCount > 0
+    ? t('acct.scope.machinesAndPools', { machines: machineCount, pools: poolCount })
+    : machineCount > 1
+      ? t('acct.quota.machinesChip', { count: machineCount })
+      : poolCount > 0
+        ? (login.machine === null && machineCount === 0
+          ? t('acct.scope.allAndPools', { pools: poolCount })
+          : t('acct.scope.poolsCount', { count: poolCount }))
+        : null;
+  const coverageTitle = [...(login.logicalMachines ?? []), ...(login.logicalPools ?? [])].join(' · ');
   return (
     <section aria-label={name} className="grid gap-x-6 gap-y-2.5 px-4 py-3.5 shell:grid-cols-[minmax(10rem,15rem)_minmax(0,1fr)_auto] shell:items-start">
       <div className="min-w-0">
@@ -379,9 +409,9 @@ function QuotaRow({ login, asking, onRefresh }: { login: QuotaLogin & { logicalM
           {showProviderChip ? (
             <Mono className="rounded bg-hover px-1 py-px text-2xs text-muted-foreground">{providerLabel}</Mono>
           ) : null}
-          {login.logicalMachines && login.logicalMachines.length > 1 ? (
-            <span className="rounded bg-muted px-1 py-px font-mono text-2xs text-muted-foreground tabular-nums" title={login.logicalMachines.join(' · ')}>
-              {t('acct.quota.machinesChip', { count: login.logicalMachines.length })}
+          {coverageLabel ? (
+            <span className="rounded bg-muted px-1 py-px font-mono text-2xs text-muted-foreground tabular-nums" title={coverageTitle}>
+              {coverageLabel}
             </span>
           ) : null}
         </div>

@@ -447,5 +447,15 @@
   "acct.pool.readySummary": "{signedIn}/{online} 已登录",
   "acct.pool.scopeShort": "池 · {pool}",
   "acct.pool.selectAria": "查看算力池登录 {name}",
-  "acct.pool.telemetryNote": "仅统计以该算力池逻辑登录派发的任务消耗"
+  "acct.pool.telemetryNote": "仅统计以该算力池逻辑登录派发的任务消耗",
+  "acct.scope.allAndPools": "全机 + {pools} 池",
+  "acct.scope.machinesAndPools": "{machines} 机 + {pools} 池",
+  "acct.scope.slotsMachinesAndPools": "{online}/{total} 台 + {pools} 池",
+  "acct.scope.poolsCount": "{count} 个算力池",
+  "acct.coverage.poolsHeading": "算力池覆盖（{count}）",
+  "acct.coverage.poolsHint": "同一订阅在算力池节点上的登录状态；点击节点可直接触发交互登录，无需单独配置派发槽位。",
+  "acct.coverage.unsignedPoolsHeading": "未登录 {executor} 的算力池（{count}）",
+  "acct.coverage.unsignedPoolsHint": "这些算力池允许本地 {executor}，但尚无在线节点完成登录；登录后将自动并入对应订阅账号。",
+  "acct.coverage.nodeNotSignedIn": "未登录",
+  "acct.coverage.nodeOffline": "离线"
 }

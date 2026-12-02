@@ -47,7 +47,7 @@ import type { Logins } from './logins.ts';
 import type { LoginSettingsInput } from './accounts.ts';
 import { accountNameProblem, loginName, organizationIdOf, takesTypedLogin, typedLoginRefusal, type AccountLoginOffer } from '../shared/logins.ts';
 import { isTierId, TIER_IDS, tierValueFrom, type TierId } from '../shared/tiers.ts';
-import { effectiveRouteOfLogin, normalizeDispatchSlotsConfig, normalizeTierSlots, slotForLogin, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
+import { effectiveRouteOfLogin, equivalentSlotKeys, normalizeDispatchSlotsConfig, normalizeTierSlots, slotForLogin, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
 import { dispatchOrderKey } from './settings.ts';
 import { ROUTER_RECEIPT, type RouterCallTrace } from '../shared/trajectory.ts';
 import { repoUrlsOf } from '../shared/sources.ts';
@@ -2235,7 +2235,8 @@ export function createHttp(options: HttpOptions) {
       const isScoped = Boolean(matched.machine || matched.poolId);
       const routeLabel = isScoped ? (ledger.loginState(matched.id)?.identity?.routeLabel ?? null) : null;
       const route = isScoped ? effectiveRouteOfLogin({ routeLabel, tiers: matched.tiers }, task.tier) : null;
-      return slotForLogin({ id: matched.id, executor: matched.executor, machine: matched.machine, poolId: matched.poolId, route }, tierSlots, [], task.tier) !== 'off';
+      const extraKeys = equivalentSlotKeys(matched, options.logins.list(), (id) => ledger.loginState(id).identity, task.tier);
+      return slotForLogin({ id: matched.id, executor: matched.executor, machine: matched.machine, poolId: matched.poolId, route }, tierSlots, extraKeys, task.tier) !== 'off';
     }).length;
   }
 
@@ -2395,31 +2396,40 @@ export function createHttp(options: HttpOptions) {
     const plan = state.identity.planLabel?.trim().toLowerCase() || null;
     return { key: JSON.stringify([row.executor.toLowerCase(), route, anchor]), plan };
   };
-  const groupLogins = <T extends { login_id: string; executor: string; machine: string | null }>(rows: T[], now: number = (options.now ?? Date.now)()): T[][] => {
-    // Two-pass account grouping:
-    // Pass 1 (explicit verified identity — hard invariant: two distinct explicit identities NEVER merge):
+  const groupLogins = <T extends { login_id: string; executor: string; machine: string | null; isPool?: boolean; identityMixed?: boolean; route?: string | null }>(rows: T[], now: number = (options.now ?? Date.now)()): T[][] => {
+    // Two-pass account grouping (decoupling Account identity from Machine / NodePool surfaces):
+    // Pass 1A (explicit verified identity — hard invariant: two distinct explicit identities NEVER merge):
     //   1. Confirmed organizationId or quotaOwner (from machine/provider identity probe), OR
-    //   2. Identical non-empty accountLabel + identical routeLabel across machine logins.
+    //   2. Identical non-empty accountLabel + identical routeLabel across scoped logins.
+    // Pass 1B (route-only gateway grouping for keyless/route-identified executors such as dsh):
+    //   When organizationId, quotaOwner, and accountLabel are all absent on scoped (machine/pool) logins
+    //   but an explicit effective route exists (e.g. `lan-gw` vs `deepseek-official`), group by (executor, route).
     // Pass 2 (rolling quota-cycle fingerprint bridge for OSes where local credentials are OS-keyring locked,
     //   e.g. Windows agy DPAPI or offline nodes):
-    //   An unlabeled machine login whose active rolling window (`seven_day` / `five_hour`) has the exact same
+    //   An unlabeled scoped login whose active rolling window (`seven_day` / `five_hour`) has the exact same
     //   non-expired reset second + route + non-conflicting plan bridges into the uniquely matching account group.
-    //   Unlabeled logins with `resets_at: null`, wallet-only balances, or differing reset timestamps stay strictly separate.
+    //   Mixed-identity pools (`identityMixed: true`), unlabeled logins with `resets_at: null`, wallet-only balances,
+    //   or differing reset timestamps stay strictly separate.
+    const isScoped = (row: T): boolean => row.machine !== null || row.isPool === true;
     const explicitKey = (row: T): string | undefined => {
+      if (row.identityMixed) return undefined;
       const identity = ledger.loginState(row.login_id).identity;
       const organization = organizationIdOf(identity.organizationId);
       if (organization !== undefined) return JSON.stringify([row.executor, 'org', organization]);
       if (typeof identity.quotaOwner === 'string' && identity.quotaOwner !== '') {
         return JSON.stringify([row.executor, 'owner', identity.quotaOwner]);
       }
+      const route = (row.route ?? identity.routeLabel)?.trim().toLowerCase() ?? '';
       const label = identity.accountLabel?.trim().toLowerCase();
       if (label) {
-        const route = identity.routeLabel?.trim().toLowerCase() ?? '';
         return JSON.stringify([row.executor, 'label', label, route]);
+      }
+      if (isScoped(row) && route) {
+        return JSON.stringify([row.executor, 'route', route]);
       }
       return undefined;
     };
-    const personal = new Set(rows.filter((row) => row.machine !== null).map(explicitKey));
+    const personal = new Set(rows.filter(isScoped).map(explicitKey));
     const explicitGroups = new Map<string, { rows: T[]; isExplicit: boolean; plans: Set<string>; fps: Set<string> }>();
     const unlabeledMachines: T[] = [];
     const order: string[] = [];
@@ -2447,7 +2457,7 @@ export function createHttp(options: HttpOptions) {
       if (match !== undefined) {
         const key = personal.has(match) ? match : row.login_id;
         registerRow(key, row, true);
-      } else if (row.machine === null) {
+      } else if (!isScoped(row) || row.identityMixed) {
         registerRow(row.login_id, row, false);
       } else {
         unlabeledMachines.push(row);
@@ -2501,20 +2511,22 @@ export function createHttp(options: HttpOptions) {
   const quotaGroups = (now: number): QuotaLogin[][] => {
     const telemetryMap = typeof ledger.recentLoginTelemetry === 'function' ? ledger.recentLoginTelemetry(now) : {};
     const aliases = typeof ledger.loginAliases === 'function' ? ledger.loginAliases() : {};
-    const rows: QuotaLogin[] = [];
+    type QuotaGroupItem = QuotaLogin & { isPool?: boolean; identityMixed?: boolean; route?: string | null };
+    const rows: QuotaGroupItem[] = [];
     for (const account of options.accounts.list()) {
       const refusal = options.quota ? options.quota.refusal(account) : NO_QUOTA_READ;
       const telemetry = telemetryMap[account.id] ?? null;
       const identity = ledger.loginState(account.id).identity;
-        const providerLine = typeof (account.provider as { line?: unknown } | undefined)?.line === 'string'
-          ? (account.provider as { line: string }).line
-          : null;
-        rows.push({
-          login_id: account.id, name: account.name, machine: null, executor: account.executor,
-          display_name: aliases[account.id] ?? null,
-          account_label: identity.accountLabel ?? null,
-          plan_label: identity.planLabel ?? null,
-          route_label: providerLine ?? identity.routeLabel ?? null,
+      const providerLine = typeof (account.provider as { line?: unknown } | undefined)?.line === 'string'
+        ? (account.provider as { line: string }).line
+        : null;
+      rows.push({
+        login_id: account.id, name: account.name, machine: null, executor: account.executor,
+        display_name: aliases[account.id] ?? null,
+        account_label: identity.accountLabel ?? null,
+        plan_label: identity.planLabel ?? null,
+        route_label: providerLine ?? identity.routeLabel ?? null,
+        route: providerLine ?? identity.routeLabel ?? null,
         status: loginStatus(ledger, account, now),
         read: { available: refusal === undefined, ...(refusal === undefined ? {} : { why: refusal }), ...(options.quota?.state(account.id) ?? { reading: false, tried_at: null, failure: null, limited: null, retry_at: null }) },
         ...(telemetry ? { telemetry } : {}),
@@ -2525,12 +2537,14 @@ export function createHttp(options: HttpOptions) {
       const refusal = machineQuotaRefusal(login.executor, login.machine, status.rejected === true);
       const telemetry = telemetryMap[login.id] ?? null;
       const identity = ledger.loginState(login.id).identity;
+      const route = effectiveRouteOfLogin({ routeLabel: identity.routeLabel, tiers: login.tiers });
       rows.push({
         login_id: login.id, name: login.name, machine: login.machine, executor: login.executor,
         display_name: aliases[login.id] ?? null,
         account_label: identity.accountLabel ?? null,
         plan_label: identity.planLabel ?? null,
-        route_label: identity.routeLabel ?? null,
+        route_label: route ?? identity.routeLabel ?? null,
+        route,
         status: refusal === NEEDS_LOGIN_TEXT ? { ...status, rejected: true } : status,
         read: { available: refusal === undefined, ...(refusal === undefined ? {} : { why: refusal }), ...machineQuotaState(login.machine, login.executor) },
         ...(telemetry ? { telemetry } : {}),
@@ -2541,21 +2555,31 @@ export function createHttp(options: HttpOptions) {
       const poolId = login.poolId ?? parsePoolLoginId(login.id)?.poolId ?? '';
       const stats = poolId ? poolMemberStats(poolId, login.executor) : null;
       const status = loginStatus(ledger, login, now);
+      const hasAccountEvidence = (stats?.signed_in_members ?? 0) > 0
+        || status.usage.length > 0
+        || status.rest !== null
+        || status.rejected === true;
+      // Unsigned pools with no usage/rest/rejection are machine provisioning states, not billing accounts.
+      if (!hasAccountEvidence) continue;
       const probeMachine = stats?.probeMachineId ?? null;
       const refusal = probeMachine
         ? machineQuotaRefusal(login.executor, probeMachine, status.rejected === true)
         : '算力池当前没有在线节点';
       const telemetry = telemetryMap[login.id] ?? null;
       const identity = ledger.loginState(login.id).identity;
+      const route = effectiveRouteOfLogin({ routeLabel: identity.routeLabel, tiers: login.tiers });
       rows.push({
         login_id: login.id,
         name: login.name,
         machine: probeMachine,
         executor: login.executor,
+        isPool: true,
+        identityMixed: stats?.identity_mixed === true,
         display_name: aliases[login.id] ?? null,
         account_label: identity.accountLabel ?? null,
         plan_label: identity.planLabel ?? null,
-        route_label: identity.routeLabel ?? null,
+        route_label: route ?? identity.routeLabel ?? null,
+        route,
         status: refusal === NEEDS_LOGIN_TEXT ? { ...status, rejected: true } : status,
         read: {
           available: refusal === undefined,
@@ -2565,7 +2589,15 @@ export function createHttp(options: HttpOptions) {
         ...(telemetry ? { telemetry } : {}),
       });
     }
-    return groupLogins(rows, now);
+    const stripMeta = ({ isPool: _p, identityMixed: _m, route: _r, ...clean }: QuotaGroupItem): QuotaLogin => clean;
+    return groupLogins(rows, now).map((group) => {
+      // Order centralized accounts first, then permanent machine logins, then pool logins.
+      const ordered = [...group].sort((a, b) => {
+        const rank = (item: QuotaGroupItem) => (!item.isPool && item.machine === null ? 0 : !item.isPool ? 1 : 2);
+        return rank(a) - rank(b);
+      });
+      return ordered.map(stripMeta);
+    });
   };
 
   const refreshTarget = (members: QuotaLogin[]): QuotaLogin | undefined =>
@@ -2696,17 +2728,48 @@ export function createHttp(options: HttpOptions) {
   }
 
   const accountsPage = () => {
+    const now = (options.now ?? Date.now)();
     const poolLogins = typeof ledger.listPoolLocalLogins === 'function' ? ledger.listPoolLocalLogins() : [];
+    const poolViews = poolLogins.map(poolLoginView);
+    const activePoolLogins = poolLogins.filter((login, idx) => {
+      const view = poolViews[idx]!;
+      return view.signed_in_members > 0
+        || (view.status?.usage?.length ?? 0) > 0
+        || view.status?.rest !== null
+        || view.status?.rejected === true;
+    });
     return {
     accounts: options.accounts.list().map(accountView),
-    pool_logins: poolLogins.map(poolLoginView),
+    pool_logins: poolViews,
     login_aliases: typeof ledger.loginAliases === 'function' ? ledger.loginAliases() : {},
     login_telemetry: typeof ledger.recentLoginTelemetry === 'function' ? ledger.recentLoginTelemetry() : {},
     login_groups: groupLogins([
-      ...options.accounts.list().map((account) => ({ login_id: account.id, executor: account.executor, machine: null })),
-      ...options.logins.machineLogins().map((login) => ({ login_id: login.id, executor: login.executor, machine: login.machine })),
-      ...poolLogins.map((login) => ({ login_id: login.id, executor: login.executor, machine: null })),
-    ]).filter((group) => group.length > 1).map((group) => group.map((row) => row.login_id)),
+      ...options.accounts.list().map((account) => ({
+        login_id: account.id,
+        executor: account.executor,
+        machine: null,
+        route: typeof (account.provider as { line?: unknown } | undefined)?.line === 'string'
+          ? (account.provider as { line: string }).line
+          : ledger.loginState(account.id).identity.routeLabel ?? null,
+      })),
+      ...options.logins.machineLogins().map((login) => ({
+        login_id: login.id,
+        executor: login.executor,
+        machine: login.machine,
+        route: effectiveRouteOfLogin({ routeLabel: ledger.loginState(login.id).identity.routeLabel, tiers: login.tiers }),
+      })),
+      ...activePoolLogins.map((login) => {
+        const view = poolViews.find((v) => v.id === login.id);
+        return {
+          login_id: login.id,
+          executor: login.executor,
+          machine: null,
+          isPool: true,
+          identityMixed: view?.identity_mixed === true,
+          route: effectiveRouteOfLogin({ routeLabel: ledger.loginState(login.id).identity.routeLabel, tiers: login.tiers }),
+        };
+      }),
+    ], now).filter((group) => group.length > 1).map((group) => group.map((row) => row.login_id)),
     // Each tier's dispatch order as it stands now (roles-and-tiers.md §11): the logins the
     // owner listed for it first, then the rest. The accounts page's 派发顺序 section moves
     // names in this list and saves the result.
