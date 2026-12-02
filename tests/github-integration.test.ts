@@ -18,6 +18,7 @@ import { githubSecretFile, knowledgeTokenStore, readSecret, replaceSecret, wecom
 import { serviceSettings } from '../service/service-settings.ts';
 import { createTools } from '../service/tools.ts';
 import { NODE_PROTOCOL, type NodeCredentialAnswer, type NodePollAnswer } from '../shared/node-protocol.ts';
+import { snapshotSourceOf } from '../shared/sources.ts';
 import { prepareGitHubEnv, workerEnv } from '../node/watch.ts';
 import { accepting, claudeTier, CONSOLE_DIST, fixture, HTTP_TUNED, memoryLogins, NODES_TUNED, RUN_LIMIT_MS, testCredentialRef, USER } from './helpers.ts';
 
@@ -609,9 +610,9 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
   assert.equal(checkRes.status, 200);
 
   // Bind a GitHub repo source to f.projectId so writable runs on it are authorized for the GitHub token.
-  f.ledger.setProjectSources(f.projectId, [
-    { kind: 'repo', url: 'https://github.com/acme/test-repo.git' },
-  ], USER);
+  f.ledger.setProjectSources(f.projectId, [{ kind: 'repo', url: 'https://github.com/acme/test-repo.git' }], USER);
+  const ghSource = f.ledger.projectSources(f.projectId).find((source) => source.kind === 'repo')!;
+  const ghSnapshotSource = snapshotSourceOf(ghSource);
 
   // Join a remote node and create a Run on it (simulating machine-own login where roundCredential === null).
   const joined = nodes.admitLocal({ node_id: 'a'.repeat(32), name: 'worker-1', platform: 'linux', hostname: 'worker-1' }, USER);
@@ -627,18 +628,14 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
     USER,
   );
 
-  // Helper to verify poll + credential scoping for a given run.
-  async function checkRunTokenDelivery(targetTaskId: string, targetRunId: string): Promise<{ credStatus: number; credBody: NodeCredentialAnswer | null; pollGithub: boolean | undefined }> {
-    const cRes = await fetch(`${base}/api/node/runs/${encodeURIComponent(targetRunId)}/credential`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${nodeToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ protocol: NODE_PROTOCOL }),
-    });
-    const cBody = cRes.status === 200 ? (await cRes.json()) as NodeCredentialAnswer : null;
+  // Helper to verify poll + credential scoping for a given run, in the order a client works:
+  // the poll (which carries this client's capabilities and answers with the start command), then
+  // the credential request the command asks for.
+  async function checkRunTokenDelivery(targetTaskId: string, targetRunId: string, capabilities?: Record<string, unknown>): Promise<{ credStatus: number; credBody: NodeCredentialAnswer | null; pollGithub: boolean | undefined }> {
     const pPromise = fetch(`${base}/api/node/poll`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${nodeToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ protocol: NODE_PROTOCOL, cursor: null, runs: [], facts: { node_id: machine.nodeId, name: machine.id, platform: 'linux', hostname: 'worker-1' } }),
+      body: JSON.stringify({ protocol: NODE_PROTOCOL, cursor: null, runs: [], facts: { node_id: machine.nodeId, name: machine.id, platform: 'linux', hostname: 'worker-1' }, ...(capabilities === undefined ? {} : { capabilities }) }),
     });
     for (let i = 0; i < 50 && !nodes.connected(machine.id); i++) {
       await new Promise((r) => setTimeout(r, 10));
@@ -662,6 +659,12 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
       nodes.report(machine.id, pJson.command.id, true, { code: 0, confirmed: true, pid: 123, started_at: new Date().toISOString() });
     }
     await sPromise;
+    const cRes = await fetch(`${base}/api/node/runs/${encodeURIComponent(targetRunId)}/credential`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${nodeToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ protocol: NODE_PROTOCOL }),
+    });
+    const cBody = cRes.status === 200 ? (await cRes.json()) as NodeCredentialAnswer : null;
     return { credStatus: cRes.status, credBody: cBody, pollGithub };
   }
 
@@ -673,7 +676,9 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
   assert.equal(writableResult.credBody?.github_token, PAT_TOKEN);
   assert.equal(writableResult.pollGithub, true);
 
-  // Read-only run on the SAME GitHub project must NOT receive github: true or github_token.
+  // Read-only run on the SAME GitHub project: a client that says its watch destroys the token
+  // before the Worker is started gets it — the code fetch of that round's own repository source
+  // is what needs it — and one that says nothing gets none.
   const roTask = f.ledger.createTask({ projectId: f.projectId, roleId: 'analyse', title: 'Read-only analyse', goal: 'Inspect', acceptance: 'Report' }, USER);
   f.ledger.queueTask(roTask.id, USER);
   const roRun = f.ledger.createRun(
@@ -681,14 +686,73 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
     {
       login: account,
       machine,
-      snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', access: { permission: 'read', layer: 'sandbox' } },
+      snapshot: {
+        timeout_ms: RUN_LIMIT_MS,
+        brief: 'b',
+        access: { permission: 'read', layer: 'sandbox' },
+        source: ghSnapshotSource,
+      },
       expectedRevision: roTask.revision,
     },
     USER,
   );
-  const roResult = await checkRunTokenDelivery(roTask.id, roRun.id);
-  assert.equal(roResult.credStatus, 409);
-  assert.equal(roResult.pollGithub, undefined);
+  const roResult = await checkRunTokenDelivery(roTask.id, roRun.id, { github_readonly_fetch: true });
+  assert.equal(roResult.credStatus, 200);
+  assert.equal(roResult.credBody?.github_token, PAT_TOKEN);
+  assert.equal(roResult.pollGithub, true);
+
+  // The same round, on a client that does not claim it (a client from before the fix): no
+  // token at all, rather than one handed to a Worker that would keep it.
+  const roLegacyTask = f.ledger.createTask({ projectId: f.projectId, roleId: 'analyse', title: 'Read-only analyse, older client', goal: 'Inspect', acceptance: 'Report' }, USER);
+  f.ledger.queueTask(roLegacyTask.id, USER);
+  const roLegacyRun = f.ledger.createRun(
+    roLegacyTask.id,
+    {
+      login: account,
+      machine,
+      snapshot: {
+        timeout_ms: RUN_LIMIT_MS,
+        brief: 'b',
+        access: { permission: 'read', layer: 'sandbox' },
+        source: ghSnapshotSource,
+      },
+      expectedRevision: roLegacyTask.revision,
+    },
+    USER,
+  );
+  const roLegacy = await checkRunTokenDelivery(roLegacyTask.id, roLegacyRun.id);
+  assert.equal(roLegacy.credStatus, 409);
+  assert.equal(roLegacy.pollGithub, undefined);
+
+  // A read-only round whose own source is a folder on that machine: no token either, even for a
+  // client that would destroy it — the project names a GitHub repository, but this round has no
+  // fetch to use a token on.
+  const mixedProjectId = f.ledger.createProject({ name: '文件夹 + GitHub 项目', logins: ['t1'] }, USER);
+  f.ledger.setProjectSources(mixedProjectId, [
+    { kind: 'folder', machine_uid: machine.uid, path: '/srv/owner-code' },
+    { kind: 'repo', url: 'https://github.com/acme/other-repo.git' },
+  ], USER);
+  const folderSource = f.ledger.projectSources(mixedProjectId)[0]!;
+  const roFolderTask = f.ledger.createTask({ projectId: mixedProjectId, roleId: 'analyse', title: 'Read-only analyse in a folder', goal: 'Inspect', acceptance: 'Report' }, USER);
+  f.ledger.queueTask(roFolderTask.id, USER);
+  const roFolderRun = f.ledger.createRun(
+    roFolderTask.id,
+    {
+      login: account,
+      machine,
+      snapshot: {
+        timeout_ms: RUN_LIMIT_MS,
+        brief: 'b',
+        access: { permission: 'read', layer: 'sandbox' },
+        source: snapshotSourceOf(folderSource),
+      },
+      expectedRevision: roFolderTask.revision,
+    },
+    USER,
+  );
+  const roFolder = await checkRunTokenDelivery(roFolderTask.id, roFolderRun.id, { github_readonly_fetch: true });
+  assert.equal(roFolder.credStatus, 409);
+  assert.equal(roFolder.pollGithub, undefined);
 
   // Writable run on a non-GitHub project (e.g. GitLab or no repo source) must NOT receive github: true or github_token.
   const nonGhProjectId = f.ledger.createProject({ name: '非 GitHub 项目', logins: ['t1'] }, USER);
@@ -702,7 +766,7 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
     { login: account, machine, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b' }, expectedRevision: nonGhTask.revision },
     USER,
   );
-  const nonGhResult = await checkRunTokenDelivery(nonGhTask.id, nonGhRun.id);
+  const nonGhResult = await checkRunTokenDelivery(nonGhTask.id, nonGhRun.id, { github_readonly_fetch: true });
   assert.equal(nonGhResult.credStatus, 409);
   assert.equal(nonGhResult.pollGithub, undefined);
 
@@ -720,7 +784,7 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
     { login: account, machine, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b' }, expectedRevision: knowledgeTask.revision },
     USER,
   );
-  const knowledgeResult = await checkRunTokenDelivery(knowledgeTask.id, knowledgeRun.id);
+  const knowledgeResult = await checkRunTokenDelivery(knowledgeTask.id, knowledgeRun.id, { github_readonly_fetch: true });
   assert.equal(knowledgeResult.credStatus, 409);
   assert.equal(knowledgeResult.pollGithub, undefined);
 

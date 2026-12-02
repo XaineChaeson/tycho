@@ -1377,7 +1377,14 @@ export function createClient(options: ClientOptions) {
             // the retention period passed (service/retention.ts). A client from before it
             // never says so, and its machine's copies are left alone.
             drops_task_code: true,
-            capabilities: { lead_turns: options.backend === undefined },
+            capabilities: {
+              lead_turns: options.backend === undefined,
+              // A read-only round's GitHub token is destroyed before the Worker by the watch
+              // process. A bridged round is not run by one — node/ssh-bridge.ts builds its clone
+              // and its Worker's environment on the machine it reaches — so a bridged machine
+              // does not claim this, and the host keeps that token from such a round.
+              ...(options.backend === undefined ? { github_readonly_fetch: true } : {}),
+            },
             bounded_output: 1,
             output: { capacity: outputPage.capacity, references: outputPage.references, legacy: outputPage.legacy },
           } satisfies Omit<NodePollRequest, 'protocol'>,

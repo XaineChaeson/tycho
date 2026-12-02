@@ -353,7 +353,15 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   // that never ran (docs/design/code-sources.md §2). A read-only round's checkout is
   // baselined before the Worker starts (node/code-check.ts): a round whose code could not be
   // checked afterwards is not started.
-  const githubEnv = options.githubToken !== undefined && options.githubToken !== ''
+  //
+  // The host's GitHub token, when it has one, is what the code fetch of a github.com source
+  // runs over (node/source.ts), and on a writable round it is the Worker's own as well (its git
+  // and `gh` find it in their environment, as before). A read-only round is given it for its
+  // code and nothing else: it is destroyed here, before the Worker is started, and the Worker's
+  // environment never names it — nothing a read-only round starts reaches github.com as the
+  // owner (roles-and-tiers.md §5). The helper it lives in is a file of this machine's own,
+  // under the round's scratch directory, and is gone before the round ends either way.
+  let githubEnv = options.githubToken !== undefined && options.githubToken !== ''
     ? prepareGitHubEnv(scratchOf(box), options.githubToken)
     : undefined;
   let knowledgeMcp: ReturnType<typeof prepareKnowledgeMcpInjection> | undefined;
@@ -363,6 +371,10 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   if (typeof readOnly === 'string') return endUnstarted(box, note, readOnly);
   const prepared = prepareSource(box, readOnly, githubEnv?.env);
   if (typeof prepared === 'string') return endUnstarted(box, note, prepared);
+  if (readOnly) {
+    githubEnv?.cleanup();
+    githubEnv = undefined;
+  }
   let checked: { repo: string; base?: Baseline } | null = null;
   if (readOnly && prepared.check !== null) {
     try {
@@ -634,7 +646,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   // stands and, for a repository round that could push, the remote head of its branch. Skip on
   // explicit stop so slow `git ls-remote` never blows past STOP_GRACE_MS.
   if (stopReason !== 'stop') {
-    endRound(box, began, note);
+    endRound(box, began, note, githubEnv?.env);
     if (existsSync(join(prepared.cwd, '.git'))) {
       writeBoundedGitDiff(box, prepared.cwd, began?.head ?? null);
     }

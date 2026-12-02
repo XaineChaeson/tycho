@@ -564,6 +564,12 @@ export interface NodeLeadTurnCredentialAnswer {
 
 export interface NodeCapabilities {
   lead_turns?: boolean;
+  // This client's watch fetches a read-only round's code with the host's GitHub token and
+  // destroys it before the Worker is started (node/watch.ts). A client from before it never says
+  // so, and the host then keeps a read-only round's token from that machine: the round fetches
+  // its code the way it did before, rather than being handed a token it would pass on to the
+  // Worker (service/http.ts runNeedsGitHubToken).
+  github_readonly_fetch?: boolean;
 }
 
 export type NodeCommand =

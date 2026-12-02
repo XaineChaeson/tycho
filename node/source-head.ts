@@ -21,6 +21,7 @@ import type { NodeSourceHead } from '../shared/node-protocol.ts';
 import type { SnapshotSource } from '../shared/sources.ts';
 import type { RunBox } from './runbox.ts';
 import { readOnlyRound } from './code-check.ts';
+import { fetchTransportOf, type FetchTransport } from './source.ts';
 
 // A remote that does not answer in this long is not waited on: the round is over, and the host
 // says the commit could not be checked rather than holding the settlement.
@@ -59,7 +60,11 @@ function gitEnv(): NodeJS.ProcessEnv {
 
 // One git command, its standard output read from a file and its words appended to repo.log.
 // The write goes beside the round's own records, never into the folder the code is in.
-function gitInto(dir: string, args: string[], outPath: string, log: string): Said {
+//
+// `githubEnv` is the host's one-time GitHub askpass environment for this round, when it has one,
+// and only the one command that leaves the machine gets it (the remote head below): a reading of
+// the working copy is this machine's own and is never given a credential of the host's.
+function gitInto(dir: string, args: string[], outPath: string, log: string, githubEnv?: Record<string, string>): Said {
   const fdOut = openSync(outPath, 'w');
   const fdErr = openSync(log, 'a');
   try {
@@ -68,7 +73,7 @@ function gitInto(dir: string, args: string[], outPath: string, log: string): Sai
       timeout: GIT_TIMEOUT_MS,
       killSignal: 'SIGKILL',
       windowsHide: true,
-      env: gitEnv(),
+      env: { ...gitEnv(), ...(githubEnv ?? {}) },
     });
     const out = existsSync(outPath) ? readFileSync(outPath, 'utf8') : '';
     return { code: said.status ?? -1, out };
@@ -190,8 +195,11 @@ export function beginRound(box: RunBox, note?: Logger): Standing | null {
 
 // Called by the watch once the Worker is over and before the exit code is written. Writes what
 // this machine read, so that the client reports it with the round's state (node/runbox.ts).
-export function endRound(box: RunBox, start: Standing | null, note?: Logger): void {
-  const record = readAtEnd(box, start);
+// `githubEnv` is the host's one-time GitHub environment for this round, when it has one: only
+// the remote reading below uses it, and only for a round that could push (node/watch.ts holds it
+// for the whole of such a round; a read-only round's is destroyed before the Worker starts).
+export function endRound(box: RunBox, start: Standing | null, note?: Logger, githubEnv?: Record<string, string>): void {
+  const record = readAtEnd(box, start, githubEnv);
   if (record === null) return;
   try {
     writeSourceHead(box, record);
@@ -203,7 +211,7 @@ export function endRound(box: RunBox, start: Standing | null, note?: Logger): vo
 // What the machine reads once the round is over. Null: no source, or the working copy is gone,
 // which is said in the round's log; the host then reads "the machine reported nothing" and
 // binds no review.
-function readAtEnd(box: RunBox, start: Standing | null): NodeSourceHead | null {
+function readAtEnd(box: RunBox, start: Standing | null, githubEnv?: Record<string, string>): NodeSourceHead | null {
   const { source, why } = sourceOf(box);
   if (source === null) {
     // Nothing to report about, and the kind of a source that cannot be read is not something to
@@ -234,7 +242,14 @@ function readAtEnd(box: RunBox, start: Standing | null): NodeSourceHead | null {
     return { ...record, remote_head: null, problem: '工作目录不在任何一条分支上（HEAD 是分离的），问不了远端分支头' };
   }
   const url = source.url;
-  const answer = gitInto(dir, ['ls-remote', '--', url, `refs/heads/${now.branch}`], scratchPath(box), join(box.runDir, 'repo.log'));
+  // The remote is asked at the address this round fetched over: when the host held a GitHub
+  // token for it, that is the repository's keyless HTTPS address, with the host's one-time
+  // askpass in the environment — the same transport the clone used, so a round that cloned a
+  // private repository over the token is not left unable to read the branch head it just
+  // pushed to (a `git@github.com:` address has nothing to do with a token, and its host key is
+  // a check tycho never relaxes). The address the project names is still what the reason says.
+  const fetch: FetchTransport = fetchTransportOf(url, githubEnv);
+  const answer = gitInto(dir, ['ls-remote', '--', fetch.url, `refs/heads/${now.branch}`], scratchPath(box), join(box.runDir, 'repo.log'), fetch.env);
   if (answer.code !== 0) {
     return { ...record, remote_head: null, problem: `没能问远端 ${url}（见 repo.log）：机器上可能没有这个仓库的访问权限`.slice(0, SAID_MAX) };
   }

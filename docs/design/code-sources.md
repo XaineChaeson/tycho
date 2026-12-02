@@ -43,6 +43,12 @@
 - 可写的一轮要把交付目录单独开给执行器的沙箱：Claude 用 `--add-dir`，Codex 用 `sandbox_workspace_write.writable_roots`。Codex 那个开关的值是 TOML，适配器写的又是第三个占位符 `{tycho-artifacts-toml}`：机器换进去的必须是**编码成 TOML 字符串之后**的绝对路径（路径带单引号时才合法），编码要在替换之后做——先编码再替换，带单引号的路径会提前结束字符串。Codex 这一条**没有实录**（本机没有可对照的录制），按它的配置参考写的，机器上实测要补。dsh 没有等价手段：`--permission-mode` 挑的是机器 profile 里定义好的预设，命令行加不了一个可写根。
 - tycho 自己的默认（`danger-full-access`）能写交付目录；账号若自己选了 `workspace-write`，这一轮可能写不了，如实报在回执里，不悄悄放宽账号的权限模式，也不另立一条交付约定。
 
+### 主机托管的 GitHub Token 和机器取代码的路子
+
+来源是 github.com 上的仓库、主机又登记了 GitHub Token 时，机器取这份代码走**无密钥 HTTPS 地址 + 一次性 `GIT_ASKPASS`**：`git@github.com:...`、`ssh://git@github.com:...`、`https://github.com/...` 都归到 `https://github.com/<owner>/<repo>.git`（`shared/github-remote.ts` 的 `githubHttpsUrl`、`node/source.ts` 的 `fetchTransportOf`），镜像、直接克隆和一轮结束时问远端分支头的 `git ls-remote` 用的是同一个地址（`node/source-head.ts`）。Token 只在这次取用的环境里（`GH_TOKEN`/`GITHUB_TOKEN`/`TYCHO_GITHUB_TOKEN`/`GIT_ASKPASS`），不进地址、不进 `origin` remote、不进命令行、不进 git 的原话，askpass 那个文件里也不写它。不是 github.com 的地址、或主机没有 Token：地址和传输方式都不动，SSH host key 的校验也绝不放宽。
+
+只读的一轮也领这份 Token（它的代码同样要取），但看管进程在起 Worker **之前**就把它销毁（`node/watch.ts`）：只读 Worker 的环境里既没有 Token、也没有那个 askpass 文件；可写的一轮照旧，Worker 自己的 git 和 `gh` 用得到它。客户端在 poll 的 `capabilities.github_readonly_fetch` 里表明自己会这么做；没报的（旧客户端，以及 `node/ssh-bridge.ts` 跑的桥接机器）主机照旧不给只读轮这份 Token——宁可不给，也不交给一个会把它留在只读 Worker 环境里的进程。
+
 ## 3. 总控
 - get_project 列出来源（含默认项）和按来源分组的“正在跑的活”；list_tasks / get_task 带每件活用的来源。这是总控安排并发要看的全部事实。
 - create_task / update_task 多一个可选的 source（来源 id）。

@@ -20,10 +20,17 @@
 // environment denies a child process, and a file is what every platform gives it. The
 // answers go to the round's own repo.log; a clone that fails carries what git said into the
 // round's own reason, so that the host and the page can see it.
+//
+// A repository on github.com is fetched over the host's managed GitHub token when there is one
+// (FetchTransport below): its keyless HTTPS address, with the token in the environment the fetch
+// runs in. The address the owner gave it is what a `git@github.com:` source authenticates with —
+// an SSH key and a host key tycho never relaxes — so the token has nothing to say to it, and the
+// two must not be mixed.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { githubHttpsUrl } from '../shared/github-remote.ts';
 import type { SnapshotSource } from '../shared/sources.ts';
 import type { RunBox } from './runbox.ts';
 
@@ -45,6 +52,37 @@ const EXISTING_UNUSABLE = (url: string): string => `任务工作目录里的代�
 // A binding identity that is not one: the directory a checkout is kept under is named by it, and
 // a name that could point anywhere is refused rather than written to.
 const BAD_BINDING_KEY = (key: string): string => `代码来源的绑定身份不能当一个目录名用（${JSON.stringify(key).slice(0, 60)}）：这一轮没有开工`;
+
+// Where a repository is fetched from, and the environment the fetch runs in.
+//
+// A round of a project whose host holds a managed GitHub token reaches that repository over the
+// token's own transport: its canonical HTTPS address (shared/github-remote.ts), with the host's
+// one-time askpass in `env`. `git@github.com:` authenticates with an SSH key and its host key is
+// a check tycho never relaxes, so a token has nothing to say to the address the owner typed; the
+// token travels in this environment alone, never in the address, the `origin` the clone leaves
+// behind, a command line or git's own words.
+//
+// A source that is not on github.com keeps the address and the transport it had: the host hands a
+// token for GitHub repositories, and the askpass helper answers for github.com alone, so one
+// arriving for another host's address would change nothing here (and is not offered to it).
+//
+// A read-only round's `env` is the watch's to destroy once the code is in place and before the
+// Worker is started; a writable round keeps it, as it keeps the token in the Worker's own
+// environment (node/watch.ts).
+export interface FetchTransport {
+  url: string;
+  env?: Record<string, string>;
+}
+
+// The transport for one source address, given the host's GitHub environment for this round (the
+// one node/watch.ts made, or none). Nothing here reads or rewrites the environment: an address
+// that is not GitHub's is returned with no `env` at all, so the helper can never be reached from
+// it by accident.
+export function fetchTransportOf(url: string, githubEnv?: Record<string, string>): FetchTransport {
+  if (githubEnv === undefined) return { url };
+  const overHttps = githubHttpsUrl(url);
+  return overHttps === null ? { url } : { url: overHttps, env: githubEnv };
+}
 
 // One git command of the preparation, its answers appended to the round's repo.log. Nothing
 // of it is piped, and no answer of git's is read here: the exit code is the whole question,
@@ -208,6 +246,11 @@ const keptDirOf = (box: RunBox, source: Extract<SnapshotSource, { kind: 'repo' }
 
 // Shared bare mirror cache under `<dataDir>/repo-mirrors/<sha256(url).slice(0, 16)>.git`:
 // speeds up cold starts via `--reference-if-able` while keeping every task/run checkout standalone.
+// `url` is the address the round fetches over (FetchTransport), not the one the owner typed: the
+// mirror holds what that address gave, and its own `origin` is what a later round's `fetch` asks,
+// so one repository reached over two transports is two mirrors rather than one fetched the wrong
+// way (a `git@github.com:` mirror cannot be refreshed with a token, and one made with a token
+// cannot be refreshed with an SSH key).
 export const mirrorDirOf = (box: RunBox, url: string): string =>
   join(dirname(box.taskDir), '..', 'repo-mirrors', `${createHash('sha256').update(url).digest('hex').slice(0, 16)}.git`);
 
@@ -282,22 +325,24 @@ function ensureMirror(url: string, mirrorDir: string, log: string, extraEnv?: Re
 
 function cloneWithMirror(
   box: RunBox,
-  url: string,
+  fetch: FetchTransport,
   dest: string,
   noCheckout: boolean,
   log: string,
-  extraEnv?: Record<string, string>,
 ): { ok: true } | { ok: false; said: string } {
   const baseArgs = noCheckout ? ['clone', '--quiet', '--no-checkout'] : ['clone', '--quiet'];
-  const mirror = ensureMirror(url, mirrorDirOf(box, url), log, extraEnv);
+  // The mirror is a copy of the address as this round reaches it, and is cached under that
+  // address: its own `origin` is what a later round's `fetch` asks, so a mirror made over one
+  // transport is never refreshed over another one that its login does not answer for.
+  const mirror = ensureMirror(fetch.url, mirrorDirOf(box, fetch.url), log, fetch.env);
   if (mirror !== null) {
-    if (gitClone([...baseArgs, '--reference-if-able', mirror, '--dissociate', '--', url, dest], log, extraEnv)) {
+    if (gitClone([...baseArgs, '--reference-if-able', mirror, '--dissociate', '--', fetch.url, dest], log, fetch.env)) {
       return { ok: true };
     }
     rmSync(dest, { recursive: true, force: true });
   }
   const from = wordsAt(log);
-  if (gitClone([...baseArgs, '--', url, dest], log, extraEnv)) {
+  if (gitClone([...baseArgs, '--', fetch.url, dest], log, fetch.env)) {
     return { ok: true };
   }
   rmSync(dest, { recursive: true, force: true });
@@ -307,21 +352,24 @@ function cloneWithMirror(
 // The Task's kept checkout for one source, cloned on the first round of it. The origin is the
 // one the clone made: the source a Task is pinned to does not change under it (§8.11), so
 // nothing rewrites it round after round and the machine's own git configuration — push URLs,
-// refspecs, remote-tracking refs — is left to whoever works there.
-function keptRepo(box: RunBox, source: Extract<SnapshotSource, { kind: 'repo' }>, log: string, extraEnv?: Record<string, string>, workdirRoot?: string): { dir: string } | string {
+// refspecs, remote-tracking refs — is left to whoever works there. A round fetched over the
+// host's GitHub token keeps that address as its origin: it names the same repository, carries no
+// token, and is what the Worker's own `git push` asks — with the token it was given in its
+// environment, or with the machine's own login when the host had none.
+function keptRepo(box: RunBox, source: Extract<SnapshotSource, { kind: 'repo' }>, log: string, fetch: FetchTransport, workdirRoot?: string): { dir: string } | string {
   const repo = keptDirOf(box, source, workdirRoot);
   mkdirSync(dirname(repo), { recursive: true });
   if (!existsSync(repo)) {
     const incoming = `${repo}.incoming.${process.pid}`;
     rmSync(incoming, { recursive: true, force: true });
-    const cloned = cloneWithMirror(box, source.url, incoming, false, log, extraEnv);
+    const cloned = cloneWithMirror(box, fetch, incoming, false, log);
     if (!cloned.ok) {
       return CLONE_FAILED(source.url, cloned.said);
     }
     // A commit needs an identity, and the machine may have none. This clone belongs to the
     // Worker, so one is set here only where there is nothing to inherit.
-    if (!gitIn(incoming, ['config', 'user.email'], log, extraEnv)) gitIn(incoming, ['config', 'user.email', 'tycho@localhost'], log, extraEnv);
-    if (!gitIn(incoming, ['config', 'user.name'], log, extraEnv)) gitIn(incoming, ['config', 'user.name', 'tycho'], log, extraEnv);
+    if (!gitIn(incoming, ['config', 'user.email'], log, fetch.env)) gitIn(incoming, ['config', 'user.email', 'tycho@localhost'], log, fetch.env);
+    if (!gitIn(incoming, ['config', 'user.name'], log, fetch.env)) gitIn(incoming, ['config', 'user.name', 'tycho'], log, fetch.env);
     // The move is the publication: a directory that is already there is a refusal, not this
     // tree moved inside it.
     try {
@@ -340,19 +388,19 @@ function keptRepo(box: RunBox, source: Extract<SnapshotSource, { kind: 'repo' }>
 // origin: nothing of this round is pushed, and it is removed once the round is checked. Every
 // read-only repository round gets one of its own — not the Task's kept checkout — so that what
 // it finds is what the repository holds and never what an earlier round left behind.
-function ownCheckout(box: RunBox, source: Extract<SnapshotSource, { kind: 'repo' }>, log: string, extraEnv?: Record<string, string>): { dir: string } | string {
+function ownCheckout(box: RunBox, source: Extract<SnapshotSource, { kind: 'repo' }>, log: string, fetch: FetchTransport): { dir: string } | string {
   const own = join(box.runDir, 'repo');
   // Only the watch that took the gate gets here, once: anything there is a leftover.
   rmSync(own, { recursive: true, force: true });
   // A round that names a commit clones without a checkout and detaches at it; one that names
   // none gets the clone's own HEAD, as a writable round works on the branch it cloned.
-  const cloned = cloneWithMirror(box, source.url, own, source.commit !== undefined, log, extraEnv);
+  const cloned = cloneWithMirror(box, fetch, own, source.commit !== undefined, log);
   if (!cloned.ok) {
     return CLONE_FAILED(source.url, cloned.said);
   }
   if (source.commit !== undefined) {
     const checkoutFrom = wordsAt(log);
-    if (!gitIn(own, ['checkout', '--quiet', '--detach', source.commit], log, extraEnv)) {
+    if (!gitIn(own, ['checkout', '--quiet', '--detach', source.commit], log, fetch.env)) {
       const said = gitWords(log, checkoutFrom);
       rmSync(own, { recursive: true, force: true });
       return CHECKOUT_FAILED(source.commit, said);
@@ -361,8 +409,8 @@ function ownCheckout(box: RunBox, source: Extract<SnapshotSource, { kind: 'repo'
   // A read-only round is not given a remote: what it can reach with the machine's own git
   // login is not what its read-only way holds it to, so there is nothing to push to. The
   // branch the clone carried is dropped for the same reason; the clone's own HEAD is the code.
-  gitIn(own, ['remote', 'remove', 'origin'], log, extraEnv);
-  gitIn(own, ['branch', '-D', branchOf(box)], log, extraEnv);
+  gitIn(own, ['remote', 'remove', 'origin'], log, fetch.env);
+  gitIn(own, ['branch', '-D', branchOf(box)], log, fetch.env);
   return { dir: own };
 }
 
@@ -391,7 +439,11 @@ export type PreparedSource =
   | string
   | { cwd: string; check: string | null; folder: string | null };
 
-export function prepareSource(box: RunBox, readOnly: boolean, extraEnv?: Record<string, string>, workdirRoot?: string): PreparedSource {
+// `githubEnv` is the host's one-time GitHub askpass environment for this round, when it has one
+// (node/watch.ts made it from the token the host delivered). It reaches the fetch and nothing
+// else here: this function is what a read-only round's code is prepared with, and the watch
+// destroys it once this returns.
+export function prepareSource(box: RunBox, readOnly: boolean, githubEnv?: Record<string, string>, workdirRoot?: string): PreparedSource {
   const source = readSource(box);
   if (typeof source === 'string') return source;
   const log = join(box.runDir, 'repo.log');
@@ -404,7 +456,8 @@ export function prepareSource(box: RunBox, readOnly: boolean, extraEnv?: Record<
     const folder = folderDir(source.path, readOnly);
     return typeof folder === 'string' ? folder : { cwd: folder.dir, check: null, folder: folder.dir };
   }
-  const repo = readOnly ? ownCheckout(box, source, log, extraEnv) : keptRepo(box, source, log, extraEnv, workdirRoot);
+  const fetch = fetchTransportOf(source.url, githubEnv);
+  const repo = readOnly ? ownCheckout(box, source, log, fetch) : keptRepo(box, source, log, fetch, workdirRoot);
   if (typeof repo === 'string') return repo;
   return { cwd: repo.dir, check: readOnly ? repo.dir : null, folder: null };
 }
