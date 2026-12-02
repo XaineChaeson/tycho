@@ -204,7 +204,7 @@ test('a project conversation offers its skills with `/` and its context with `@`
   await box.press('Enter');
   await expect(page.getByRole('list', { name: '本条消息的引用' })).toContainText('整理设计变量');
 
-  await box.type(`@${COMPOSER_FIXTURE.globalKnowledge}`);
+  await box.type('@knowledge dpg');
   await settled();
   await context.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.globalKnowledge) }).click();
   await expect(page.getByRole('list', { name: '本条消息的引用' })).toContainText(COMPOSER_FIXTURE.globalKnowledge);
@@ -215,6 +215,8 @@ test('a project conversation offers its skills with `/` and its context with `@`
     await settled();
     await expect(context.getByRole('group', { name: 'Wiki 页面' })).toBeVisible();
     await shot('07-at-wiki-light-zh-desk');
+    await box.fill('@wiki dpg');
+    await settled();
     await context.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.wikiPage) }).click();
     await expect(page.getByRole('list', { name: '本条消息的引用' })).toContainText(COMPOSER_FIXTURE.wikiPage);
   } else {

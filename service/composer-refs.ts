@@ -1,35 +1,4 @@
-// What the chat box's `/` and `@` menus may offer for one project, and what the references a
-// posted message names are turned into. Both read the ledger and nothing else: a client picks
-// an object by identity, and the title, revision, slug and scope the Lead sees are the
-// catalogue's own copy, so nothing a browser writes can reach the Lead's context
-// (shared/composer-references.ts).
-//
-// Strictly one project: every group is built from what this project's ledger already holds —
-// global knowledge and skills plus this project's, this project's Wiki grants, its Tasks, the
-// machines its rounds may use and the pools it may use. An object of another project is not
-// there at all. A machine is offered only if a round of this project could really land on it,
-// by the same judgment `createRun` makes (`ledger.machineAllowedInRange`), so the menu cannot
-// offer a machine — or a skill only that machine has — that sending would then refuse.
-//
-// Every group is read as metadata and bounded: the answer is a menu, not the ledger. A search
-// word (`?q=`) is matched with `composerReferenceMatches` (`shared/composer-references.ts`:
-// a substring, or the word's letters in order) against the same fields the console highlights,
-// so what comes back is what gets highlighted. That cannot be spelled in SQL, so each group is
-// read as a bounded window of metadata, filtered in memory, and only then cut to its own cap.
-// `offset` skips that many entries of each group, applied to the same order every time so the
-// k-th page is stable, and the answer's `has_more` says per group whether anything is held back.
-//
-// `?scope=` asks for only the groups the caller needs: a group that is not in it is not queried
-// at all — no knowledge read, no Wiki read, no Task read, no machine scan — and comes back as an
-// empty array with `has_more` false. The skills group's two machine-derived parts (a machine's
-// own reported skills, and a host directory skill whose binding names machines) are offered only
-// when `machine` is in scope too: saying whether they may be used means reading the project's
-// machine range.
-//
-// Sending is the other direction and is deliberately not this menu with a wider cap: a posted
-// reference is proved by identity — the ledger row, the committed page, the allowed machine —
-// with no group enumerated at all, so a message may name an object the browse cap or the search
-// window would never have shown, and nothing else of the project is read on the way.
+// Authorized project reference lookup and send-time validation.
 import type { Ledger, MachineRecord } from './ledger.ts';
 import { InputError } from './errors.ts';
 import {
@@ -41,11 +10,11 @@ import { revisionForDirectorySkill } from './skill-catalog.ts';
 import { poolAllowedForProject } from './node-pools.ts';
 import { wikiPathMatchesPrefixes } from '../shared/wiki.ts';
 import type { Revision } from './knowledge.ts';
-import { normalizeRepoPath, type WikiPageMeta, type WikiPageRef } from './wiki.ts';
+import { type WikiPageRef } from './wiki.ts';
 import type { NodePoolRecord } from '../shared/node-pools.ts';
 import {
   composerReferenceKey,
-  composerReferenceMatches,
+  composerReferenceMatchesQuery,
   emptyComposerReferenceTally,
   type ComposerKnowledgeRef,
   type ComposerMachineRef,
@@ -90,10 +59,10 @@ export interface ComposerRefs {
     query?: string,
     offset?: number,
     groups?: ReadonlySet<ComposerCatalogueGroup>,
-  ): ComposerReferenceCatalogue;
+  ): Promise<ComposerReferenceCatalogue>;
   // 把浏览器请求的引用映射成服务端自己派生的引用（标签以账本为准，绝不采用客户端文案）；
   // 不在本项目范围内的抛 InputError。
-  resolve(projectId: string, requested: readonly ComposerReference[]): ComposerReference[];
+  resolve(projectId: string, requested: readonly ComposerReference[]): Promise<ComposerReference[]>;
 }
 
 // `?scope=` words and the groups each asks for. `context` is the `@` trigger's own word for
@@ -148,13 +117,6 @@ const POOL_BROWSE_LIMIT = 200;
 // body stay in the low hundreds of KiB. Filtering happens before this cap, so a match past the
 // browse cap is still found.
 const SEARCH_LIMIT = 500;
-
-// How many rows of metadata one group's reader hands back before the completion filter runs.
-// `composerReferenceMatches` cannot be expressed in SQL, so each group is read as a bounded
-// window of metadata — never a body — filtered in memory, and only then cut to the group's own
-// cap. A window this wide holds a project's or a vault's worth of names in one pass, and
-// `has_more` says so when a group has more rows than were read.
-const METADATA_SCAN_LIMIT = 1000;
 
 // A very short memory of the host's own skill directory scan. `ledger.scanSkills()` reads the
 // directory and hashes every `SKILL.md`, and the completion route runs on every keystroke-level
@@ -260,25 +222,11 @@ function knowledgeRef(fields: { id: string; revision: number; title: string; whe
 
 type WikiVaultRef = { id: string; name: string; effective_commit: string | null };
 
-// The path, title and summary the commit this project reads at holds (`ledger.wiki.pageMetaAtCommit`),
-// or the index's own when the project reads the index. A page renamed after the pin is offered
-// under the name that commit has, never the newer one stapled onto the older commit.
-function wikiRef(vault: WikiVaultRef, page: WikiPageRef, meta: WikiPageMeta | null): ComposerWikiRef {
-  const path = meta?.path ?? page.path;
-  const title = meta?.title ?? page.title;
+function wikiRef(vault: WikiVaultRef, page: WikiPageRef): ComposerWikiRef {
   return {
-    kind: 'wiki',
-    vault_id: vault.id,
-    vault: vault.name,
-    page_id: page.page_id,
-    path,
-    title: title || path,
-    detail: `${vault.name} · ${path}`,
-    // Two different commits, said apart: what this project's read resolves to (the grant's
-    // pinned commit, or the vault's published one) and what this page's indexed row came from.
-    // They differ when the project reads at a pin older than the index.
-    commit: vault.effective_commit,
-    indexed_commit: page.commit_sha,
+    kind: 'wiki', vault_id: vault.id, vault: vault.name, page_id: page.page_id,
+    path: page.path, title: page.title || page.path, summary: page.summary,
+    detail: vault.name + ' · ' + page.path, commit: vault.effective_commit, indexed_commit: page.commit_sha,
   };
 }
 
@@ -301,60 +249,11 @@ function poolRef(pool: NodePoolRecord): ComposerPoolRef {
   return { kind: 'pool', id: pool.id, name: pool.name, detail: pool.description ?? '' };
 }
 
-// The machines a project's rounds may land on, told apart the way the ledger reads the list at
-// the moment of use. An empty list is not "none": the ledger reads it as "any machine"
-// (`ledger.ts` `machineRange`, "清空就是哪台都行"), while a list whose every entry belongs to a
-// machine since deleted allows none at all. `listed` is then narrowed by the same judgment
-// `createRun` makes, so a machine another project spawned, or one whose pool does not allow this
-// project, is not a candidate here either. The menu and the send check ask this one function, so
-// a machine the menu offers is a machine a message may name.
-interface ProjectMachineScope {
-  listed: { uid: string; name: string }[];
-  ids: Set<string>;
-  unrestricted: boolean;
-  byUid: Map<string, MachineRecord>;
-}
-
-function projectMachineScope(ledger: Ledger, projectId: string): ProjectMachineScope {
-  const held = ledger.projectMachines(projectId);
-  const all = ledger.listMachines();
-  const unrestricted = held.machines.length === 0 && held.gone === 0;
-  const candidates = held.machines.length > 0
-    ? held.machines
-    : unrestricted
-      ? all
-        .filter((machine) => machine.leftAt === undefined && machine.destroyedAt === undefined)
-        .map((machine) => ({ uid: machine.uid, name: machine.id }))
-      : [];
-  const byUid = new Map(all.map((machine) => [machine.uid, machine]));
-  // One range for the whole list, not one per machine; a project whose allowed machines are all
-  // gone has a conflict, which allows none (`machineAllowedInRange` says so too).
-  const range = candidates.length === 0 ? null : ledger.machineRange({ project_id: projectId, knowledge_json: null });
-  const listed = range === null ? [] : candidates.filter(({ uid }) => {
-    const machine = byUid.get(uid);
-    return machine !== undefined && ledger.machineAllowedInRange(range, machine);
-  });
-  return { listed, ids: new Set(listed.map(({ name }) => name)), unrestricted, byUid };
-}
-
-// Whether the host's own directory skill may be offered to this project: its binding's project
-// and machine scope against the project's machine range. The binding stores machine ids
-// (`ledger.ts` `putSkillBinding` validates against `SELECT id FROM machine`), not registrations,
-// and an empty binding list stays fail-closed either way. A binding that names machines is not
-// offered when the machine range was not read at all (`scope` null: a request that asked for
-// skills alone), because without it there is no way to say the machine is one this project may
-// use — the same fail-closed reading the empty list gets.
-function directorySkillAllowed(skill: DirectorySkill, scope: ProjectMachineScope | null, projectId: string): boolean {
-  if (skill.managed_ledger_id !== null) return false;
+function directorySkillAllowed(skill: DirectorySkill, machines: ReadonlyMap<string, MachineRecord>, projectId: string): boolean {
   const binding = skill.binding;
-  if (!binding.enabled) return false;
-  if (binding.project_ids !== null && !binding.project_ids.includes(projectId)) return false;
-  if (binding.machine_ids !== null) {
-    if (binding.machine_ids.length === 0) return false;
-    if (scope === null) return false;
-    if (!scope.unrestricted && !binding.machine_ids.some((id) => scope.ids.has(id))) return false;
-  }
-  return true;
+  return skill.managed_ledger_id === null && binding.enabled
+    && (binding.project_ids === null || binding.project_ids.includes(projectId))
+    && (binding.machine_ids === null || binding.machine_ids.some((id) => machines.has(id)));
 }
 
 // The slice a group answers with and whether anything is held back. One row past the page is
@@ -373,74 +272,68 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
     return scan;
   };
 
-  // One implementation of the search word, imported from `shared/`: a plain substring, or the
-  // word's letters in order with anything between them (`dpg` names `deployment guide`). Every
-  // group filters with it before its own cap, so what the service returns and what the console
-  // highlights cannot disagree.
-  const matched = (query: string, fields: readonly (string | null | undefined)[]): boolean =>
-    query === '' || fields.some((field) => typeof field === 'string' && field !== '' && composerReferenceMatches(field, query));
+  type Vault = ReturnType<Ledger['wiki']['projectVaultGrants']>[number];
+  type WikiTrees = Map<string, WikiPageRef[]>;
+  const treeKey = (vault: Vault) => vault.id + ':' + vault.effective_commit;
 
-  // One vault's candidate pages, paged: the SQL rows (the grant's prefixes already applied)
-  // whose path exists at the commit this project reads at, with the title, summary and path that
-  // commit holds, and matching the search word. `offset + limit + 1` candidates are needed to
-  // page and to see whether anything is held back, but the pin and the search remove rows from
-  // the middle of the SQL window, so a window that came back full while yielding too few
-  // candidates is widened and read again — until either enough candidates are there or SQL has
-  // no rows left, at which point the candidates are the whole list and the page and the
-  // `has_more` answer are exact. The pinned-commit index remembers what it has read, so widening
-  // never asks git again for a path it already answered.
-  function vaultCandidates(
-    vault: WikiVaultRef & { repo_path: string; effective_path_prefixes: string[] },
-    query: string,
-    offset: number,
-    limit: number,
-  ): { items: ComposerWikiRef[]; more: boolean } {
-    const pinnedCommit = vault.effective_commit;
-    for (let window = offset + limit + 1; ; window *= 2) {
-      const rows = ledger.wiki.listPageRefs(vault.id, {
-        pathPrefixes: vault.effective_path_prefixes,
-        limit: window,
-      });
-      let metas: Map<string, WikiPageMeta> | null = null;
-      if (pinnedCommit !== null) {
-        try {
-          metas = ledger.wiki.pageMetaAtCommit(vault.id, vault.repo_path, pinnedCommit, rows.map((page) => page.path));
-        } catch {
-          // The commit cannot be read: nothing of this vault can be offered, rather than a page
-          // the project could not then read.
-          return { items: [], more: false };
-        }
-      }
-      const kept: ComposerWikiRef[] = [];
-      for (const page of rows) {
-        const meta = metas === null ? null : metas.get(normalizeRepoPath(page.path)) ?? null;
-        // A path the pinned commit does not hold is not a candidate: that is exactly what the
-        // pin exists to exclude.
-        if (metas !== null && meta === null) continue;
-        const reference = wikiRef(vault, page, meta);
-        if (!matched(query, [reference.title, reference.path, meta?.summary ?? page.summary])) continue;
-        kept.push(reference);
-      }
-      if (kept.length > offset + limit || rows.length < window) return pageOf(kept, offset, limit);
-    }
+  function pagesFor(vault: Vault, trees: WikiTrees): WikiPageRef[] {
+    return vault.effective_commit
+      ? trees.get(treeKey(vault)) ?? []
+      : ledger.wiki.listPageRefs(vault.id, { pathPrefixes: vault.effective_path_prefixes });
   }
 
-  function buildCatalogue(
+  const visiblePage = (vault: Vault, page: WikiPageRef) =>
+    page.status !== 'deprecated' && wikiPathMatchesPrefixes(page.path, vault.effective_path_prefixes);
+
+  function selectedPage(vault: Vault, wanted: ComposerWikiRef, trees: WikiTrees) {
+    if (wanted.commit != null && wanted.commit !== vault.effective_commit) {
+      throw new InputError('Wiki 授权提交已变化，请重新选择页面');
+    }
+    const page = pagesFor(vault, trees).find((p) => p.page_id === wanted.page_id && p.path === wanted.path);
+    if (!page || !visiblePage(vault, page)) throw new InputError('Wiki 页面已不可用，请重新选择页面');
+    return page;
+  }
+
+  async function prepareWiki(projectId: string, requested?: readonly ComposerWikiRef[]): Promise<WikiTrees> {
+    const trees: WikiTrees = new Map();
+    await Promise.all(ledger.wiki.projectVaultGrants(projectId).map(async (vault) => {
+      const picks = requested?.filter((ref) => ref.vault_id === vault.id);
+      const commit = vault.effective_commit;
+      if (!commit || picks?.length === 0) return;
+      try {
+        trees.set(treeKey(vault), await ledger.wiki.pagesAtCommit(vault.id, vault.repo_path, commit));
+      } catch {
+        if (picks) throw new InputError('Wiki 提交已不可读取，请重新选择页面');
+        return;
+      }
+      // Metadata can outlive a repository. Delivery additionally requires the actual blob.
+      if (picks) await Promise.all(picks.map(async (pick) => {
+        const page = selectedPage(vault, pick, trees);
+        try { await ledger.wiki.verifySnapshotBlob(vault.repo_path, commit, page.path); }
+        catch { throw new InputError('Wiki 提交已不可读取，请重新选择页面'); }
+      }));
+    }));
+    return trees;
+  }
+
+  const browseWindow = (query: string, offset: number, limit: number) =>
+    query ? undefined : Math.min(Number.MAX_SAFE_INTEGER, offset + limit + 1);
+
+  const machinesFor = (projectId: string) => new Map(ledger.composerMachines(projectId).map((m) => [m.id, m]));
+
+  async function buildCatalogue(
     projectId: string,
     query: string,
     offset: number,
     limits: CatalogueLimits,
     groups: ReadonlySet<ComposerCatalogueGroup>,
-  ): ComposerReferenceCatalogue {
+  ): Promise<ComposerReferenceCatalogue> {
     // The project has to be there first: a catalogue of nothing for a project that is not
     // there would read as an empty project.
     ledger.getProject(projectId);
-    // The project's machine range is read when the answer is about machines at all: the machines
-    // group, and the skills group — two of whose three origins depend on it (a skill bound to
-    // machines, and a machine's own skill directory), so a skills-only request reads the fleet
-    // because the *skills* need it, not because machines were asked for. What a request for
-    // skills alone never touches is knowledge, Wiki pages, Tasks and pools.
-    const machineScope = groups.has('machines') || groups.has('skills') ? projectMachineScope(ledger, projectId) : null;
+    const trees = groups.has('wiki_pages') ? await prepareWiki(projectId) : null;
+    // Read current permissions after Git yields. If the commit changed there is no matching tree.
+    const machineScope = groups.has('machines') || groups.has('skills') ? machinesFor(projectId) : new Map<string, MachineRecord>();
 
     // Skills, told apart by origin. Each entry's `id` is its own identity and is the only thing
     // deduped: a ledger entry is `ledger:<entry id>`, a host directory skill `host:<slug>`, and a
@@ -449,7 +342,6 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
     // takes is `ref_id`: the ledger entry's id, or `dir-<slug>` for a host directory skill;
     // null for a machine's own skill, which no `skill_ids` can name (shared/composer-references.ts).
     const skills: ComposerSkillRef[] = [];
-    let skillsTruncated = false;
     if (groups.has('skills')) {
       const skillIds = new Set<string>();
       const pushSkill = (reference: ComposerSkillRef): void => {
@@ -459,9 +351,8 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
         skills.push(reference);
       };
 
-      const rows = ledger.listEntryRefs({ kind: 'skill', projectId, limit: METADATA_SCAN_LIMIT + 1 });
-      skillsTruncated = rows.length > METADATA_SCAN_LIMIT;
-      for (const entry of rows.slice(0, METADATA_SCAN_LIMIT)) pushSkill(ledgerSkillRef(entry));
+      const rows = ledger.listEntryRefs({ kind: 'skill', projectId, limit: browseWindow(query, offset, limits.skills) });
+      for (const entry of rows) pushSkill(ledgerSkillRef(entry));
 
       for (const skill of scanSkills().skills) {
         if (!directorySkillAllowed(skill, machineScope, projectId)) continue;
@@ -472,54 +363,41 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
       // machine keeps its own entry even when another reports the same slug: it is that machine's
       // skill, and the host cannot name it at all (`ref_id` is null). The `/` menu is where the
       // owner reads them, so the skills group carries them.
-      if (machineScope !== null) {
-        for (const machine of machineScope.listed) {
-          const local = deps.localSkills(machine.name);
-          if (local === null) continue;
-          for (const skill of local) pushSkill(machineSkillRef(machine.name, skill));
-        }
+      for (const machine of machineScope.values()) {
+        for (const skill of deps.localSkills(machine.id) ?? []) pushSkill(machineSkillRef(machine.id, skill));
       }
     }
 
     let knowledge: ComposerKnowledgeRef[] = [];
-    let knowledgeTruncated = false;
     if (groups.has('knowledge')) {
-      // The reader narrows to this project's scope and to the window's bound in SQL; the search
-      // word is matched here, with the one implementation, before the group's own cap.
-      const rows = ledger.listEntryRefs({ kind: 'knowledge', projectId, limit: METADATA_SCAN_LIMIT + 1 });
-      knowledgeTruncated = rows.length > METADATA_SCAN_LIMIT;
+      const rows = ledger.listEntryRefs({ kind: 'knowledge', projectId, limit: browseWindow(query, offset, limits.knowledge) });
       knowledge = rows
-        .slice(0, METADATA_SCAN_LIMIT)
-        .filter((entry) => matched(query, [entry.title, entry.when_to_use, entry.id]))
-        .map(knowledgeRef);
+        .map(knowledgeRef).filter((ref) => composerReferenceMatchesQuery(ref, query));
     }
 
     const wikiPages: ComposerWikiRef[] = [];
     let wikiMore = false;
-    if (groups.has('wiki_pages')) {
-      for (const vault of ledger.wiki.listProjectVaults(projectId)) {
-        const candidates = vaultCandidates(vault, query, offset, limits.wikiPerVault);
+    if (trees) {
+      for (const vault of ledger.wiki.projectVaultGrants(projectId)) {
+        const refs = pagesFor(vault, trees).filter((page) => visiblePage(vault, page)).map((page) => wikiRef(vault, page));
+        const candidates = pageOf(refs.filter((ref) => composerReferenceMatchesQuery(ref, query)), offset, limits.wikiPerVault);
         for (const page of candidates.items) wikiPages.push(page);
         if (candidates.more) wikiMore = true;
       }
     }
 
     let tasks: ComposerTaskRef[] = [];
-    let tasksTruncated = false;
     if (groups.has('tasks')) {
-      const rows = ledger.listTaskRefs(projectId, METADATA_SCAN_LIMIT + 1);
-      tasksTruncated = rows.length > METADATA_SCAN_LIMIT;
+      const rows = ledger.listTaskRefs(projectId, browseWindow(query, offset, limits.tasks));
       tasks = rows
-        .slice(0, METADATA_SCAN_LIMIT)
-        .filter((task) => matched(query, [task.title, task.id]))
-        .map(taskRefOf);
+        .map(taskRefOf).filter((ref) => composerReferenceMatchesQuery(ref, query));
     }
 
     // The machine range may have been read for the skills group alone; the machines group is still
     // answered only when it was asked for.
-    const machines = machineScope === null || !groups.has('machines')
+    const machines = !groups.has('machines')
       ? []
-      : machineScope.listed.map(({ uid, name }) => machineRef(name, machineScope.byUid.get(uid)));
+      : Array.from(machineScope.values(), (machine) => machineRef(machine.id, machine));
 
     const pools = groups.has('pools')
       ? (ledger.nodePools?.listPools() ?? [])
@@ -527,19 +405,19 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
         .map(poolRef)
       : [];
 
-    const skillPage = pageOf(skills.filter((skill) => matched(query, [skill.title, skill.slug, skill.detail])), offset, limits.skills);
+    const skillPage = pageOf(skills.filter((skill) => composerReferenceMatchesQuery(skill, query)), offset, limits.skills);
     const knowledgePage = pageOf(knowledge, offset, limits.knowledge);
     const taskPage = pageOf(tasks, offset, limits.tasks);
-    const machinePage = pageOf(machines.filter((machine) => matched(query, [machine.name, machine.detail])), offset, limits.machines);
-    const poolPage = pageOf(pools.filter((pool) => matched(query, [pool.name, pool.detail])), offset, limits.pools);
+    const machinePage = pageOf(machines.filter((machine) => composerReferenceMatchesQuery(machine, query)), offset, limits.machines);
+    const poolPage = pageOf(pools.filter((pool) => composerReferenceMatchesQuery(pool, query)), offset, limits.pools);
 
     // A group not asked for answers empty and holds nothing back, exactly as if the project had
     // none of it; the groups that were read say whether the window or the cap left rows over.
     const has_more = emptyComposerReferenceTally();
-    has_more.skills = skillPage.more || skillsTruncated;
-    has_more.knowledge = knowledgePage.more || knowledgeTruncated;
+    has_more.skills = skillPage.more;
+    has_more.knowledge = knowledgePage.more;
     has_more.wiki_pages = wikiMore;
-    has_more.tasks = taskPage.more || tasksTruncated;
+    has_more.tasks = taskPage.more;
     has_more.machines = machinePage.more;
     has_more.pools = poolPage.more;
 
@@ -561,7 +439,7 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
     rawQuery?: string,
     offset = 0,
     groups: ReadonlySet<ComposerCatalogueGroup> = new Set(COMPOSER_CATALOGUE_GROUPS),
-  ): ComposerReferenceCatalogue {
+  ): Promise<ComposerReferenceCatalogue> {
     const query = (rawQuery ?? '').trim().toLowerCase();
     if (!Number.isSafeInteger(offset) || offset < 0) throw new InputError(`offset 要是不小于 0 的整数：${String(offset)}`);
     return buildCatalogue(projectId, query, offset, query === '' ? BROWSE : SEARCH, groups);
@@ -572,14 +450,17 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
     throw new InputError(`引用的对象不属于本项目或已不可用：${referenceText(wanted)}`);
   };
 
-  function resolve(projectId: string, requested: readonly ComposerReference[]): ComposerReference[] {
+  async function resolve(projectId: string, requested: readonly ComposerReference[]): Promise<ComposerReference[]> {
     // The project has to be there: without it there is nothing a reference could belong to.
     ledger.getProject(projectId);
 
     // The machine range and the host's own scan are read only if a reference actually needs
     // them, so a message naming one skill does not walk the Wiki or the fleet.
-    let machineScope: ProjectMachineScope | null = null;
-    const scope = (): ProjectMachineScope => (machineScope ??= projectMachineScope(ledger, projectId));
+    const wikiRefs = requested.filter((ref): ref is ComposerWikiRef => ref.kind === 'wiki');
+    const trees = wikiRefs.length ? await prepareWiki(projectId, wikiRefs) : null;
+    const grants = trees ? ledger.wiki.projectVaultGrants(projectId) : [];
+    let machineScope: Map<string, MachineRecord> | undefined;
+    const scope = () => machineScope ??= machinesFor(projectId);
 
     // By identity, uncapped and unrestricted by any menu: what the owner picked through a search
     // past the browse cap is still this project's object, and refusing it on send would make the
@@ -590,8 +471,11 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
           return resolveSkill(projectId, wanted, scope);
         case 'knowledge':
           return resolveKnowledge(projectId, wanted);
-        case 'wiki':
-          return resolveWiki(projectId, wanted);
+        case 'wiki': {
+          const vault = grants.find((v) => v.id === wanted.vault_id);
+          if (!vault || !trees) return refuse(wanted);
+          return wikiRef(vault, selectedPage(vault, wanted, trees));
+        }
         case 'task': {
           // A Task of another project, or none at all: `getTask` says so by throwing.
           let task: { id: string; title: string; state: string; project_id: string | null } | null = null;
@@ -606,10 +490,9 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
         case 'machine': {
           // The project's own machine range, with the same judgment createRun makes
           // (`machineScope` is built from `ledger.machineAllowedInRange`).
-          const machines = scope();
-          if (!machines.ids.has(wanted.id)) return refuse(wanted);
-          const listed = machines.listed.find((machine) => machine.name === wanted.id);
-          return machineRef(wanted.id, listed === undefined ? undefined : machines.byUid.get(listed.uid));
+          const machine = scope().get(wanted.id);
+          if (!machine) return refuse(wanted);
+          return machineRef(machine.id, machine);
         }
         case 'pool': {
           const pool = ledger.nodePools?.getPool(wanted.id);
@@ -627,7 +510,7 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
   function resolveSkill(
     projectId: string,
     wanted: ComposerReference & { kind: 'skill' },
-    scope: () => ProjectMachineScope,
+    scope: () => Map<string, MachineRecord>,
   ): ComposerSkillRef {
     const id = wanted.id;
     if (id.startsWith('ledger:')) {
@@ -638,7 +521,7 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
     }
     if (id.startsWith('host:')) {
       const slug = id.slice('host:'.length);
-      const skill = scanSkills().skills.find((each) => each.slug === slug);
+      const skill = ledger.scanSkills().skills.find((each) => each.slug === slug);
       if (skill === undefined || !directorySkillAllowed(skill, scope(), projectId)) return refuse(wanted);
       return directorySkillRef(skill);
     }
@@ -647,7 +530,7 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
       const at = rest.indexOf(':');
       const machineId = at <= 0 ? '' : rest.slice(0, at);
       const slug = at <= 0 ? '' : rest.slice(at + 1);
-      if (machineId === '' || !scope().ids.has(machineId)) return refuse(wanted);
+      if (machineId === '' || !scope().has(machineId)) return refuse(wanted);
       const skill = deps.localSkills(machineId)?.find((each) => each.slug === slug);
       if (skill === undefined) return refuse(wanted);
       return machineSkillRef(machineId, skill);
@@ -674,31 +557,6 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
       throw new InputError(`知识条目 ${wanted.id} 的修订 ${wanted.revision} 不在本项目范围内：${referenceText(wanted)}`);
     }
     return knowledgeRef(revision);
-  }
-
-  // A Wiki reference is this project's when its vault is granted to this project, the page is
-  // inside the granted prefixes, and the page really exists at the commit this project reads at —
-  // the same pin the menu intersects with, so a page added after the pin is refused here too.
-  // Title, summary and path are the pinned commit's, exactly as the menu offers them.
-  function resolveWiki(projectId: string, wanted: ComposerReference & { kind: 'wiki' }): ComposerWikiRef {
-    const vault = ledger.wiki.listProjectVaults(projectId).find((each) => each.id === wanted.vault_id);
-    if (vault === undefined) return refuse(wanted);
-    // One row by identity, never a listing of the vault.
-    const page = ledger.wiki.pageRef(vault.id, wanted.page_id);
-    if (page === null || page.status === 'deprecated') return refuse(wanted);
-    if (!wikiPathMatchesPrefixes(page.path, vault.effective_path_prefixes)) return refuse(wanted);
-    let meta: WikiPageMeta | null = null;
-    if (vault.effective_commit !== null) {
-      let metas: Map<string, WikiPageMeta>;
-      try {
-        metas = ledger.wiki.pageMetaAtCommit(vault.id, vault.repo_path, vault.effective_commit, [page.path]);
-      } catch {
-        return refuse(wanted);
-      }
-      meta = metas.get(normalizeRepoPath(page.path)) ?? null;
-      if (meta === null) return refuse(wanted);
-    }
-    return wikiRef(vault, page, meta);
   }
 
   return { catalogue, resolve };

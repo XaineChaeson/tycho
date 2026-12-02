@@ -41,8 +41,8 @@ const WIKI: Handler = (call) => {
   if (call.path === '/api/wiki/vaults/v2/page?page_id=w1') {
     return page('v2', 'w1', 'Another page', 'b/another.md');
   }
-  if (call.path === '/api/wiki/vaults/v2/page?page_id=p2&commit=9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c') {
-    return page('v2', 'p2', 'Second page', 'b/second.md');
+  if (call.path === '/api/wiki/vaults/v2/page?page_id=removed&commit=9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c') {
+    return page('v2', 'removed', 'Historical page', 'b/removed.md');
   }
   if (call.path === '/api/wiki/vaults/v1/page?page_id=p1') {
     return page('v1', 'p1', 'First page', 'a/first.md');
@@ -90,10 +90,10 @@ test('with no vault or page in the address the reader stays on the first of each
 
 test('an address that names a commit reads the page at that version', async () => {
   const commit = '9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c';
-  const service = mount({ vaultId: 'v2', pageId: 'p2', commit });
+  const service = mount({ vaultId: 'v2', pageId: 'removed', commit });
 
   // The page the badge named is read at the commit it named, not at whatever the index holds now.
-  expect(await screen.findByRole('heading', { level: 3, name: 'Second page' })).toBeInTheDocument();
-  expect(service.reads).toContain(`/api/wiki/vaults/v2/page?page_id=p2&commit=${commit}`);
-  expect(service.reads).not.toContain('/api/wiki/vaults/v2/page?page_id=p2');
+  expect(await screen.findByRole('heading', { level: 3, name: 'Historical page' })).toBeInTheDocument();
+  expect(service.reads).toContain(`/api/wiki/vaults/v2/page?page_id=removed&commit=${commit}`);
+  expect(service.reads).not.toContain('/api/wiki/vaults/v2/page?page_id=removed');
 });

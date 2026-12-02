@@ -173,7 +173,7 @@ test('a round prepared before a skill was published still creates cleanly with i
   assert.deepEqual(snap.knowledge, prepared);
 });
 
-test('the Router and the knowledge MCP see the skills in their catalogs, reads and searches, and can propose one', (t) => {
+test('the Router and the knowledge MCP see the skills in their catalogs, reads and searches, and can propose one', async (t) => {
   const f = fixture(t);
   f.ledger.putAccount(GATE, USER, 'ref-g1');
   const global = skill(f.ledger, { title: '全局技能' });
@@ -188,14 +188,14 @@ test('the Router and the knowledge MCP see the skills in their catalogs, reads a
 
   const tools = new Map(createLibrary(f.ledger).map((tool) => [tool.name, tool]));
   const caller = { ctx: USER, proposer: MCP };
-  const context = JSON.parse(tools.get('get_working_context')!.run({ project_id: f.projectId }, caller)) as { global: { title: string }[]; skills: { title: string; kind: string; body?: string }[] };
+  const context = JSON.parse(await tools.get('get_working_context')!.run({ project_id: f.projectId }, caller)) as { global: { title: string }[]; skills: { title: string; kind: string; body?: string }[] };
   assert.deepEqual(context.skills.map(({ title, kind, body }) => [title, kind, body ?? null]), [['全局技能', 'skill', null], ['项目技能', 'skill', null]]);
   assert.deepEqual(context.global.map(({ title }) => title), ['常驻知识']);
-  const read = JSON.parse(tools.get('read_library')!.run({ id: global }, caller)) as { kind: string; body: string };
+  const read = JSON.parse(await tools.get('read_library')!.run({ id: global }, caller)) as { kind: string; body: string };
   assert.deepEqual([read.kind, read.body], ['skill', SKILL_BODY]);
-  const found = JSON.parse(tools.get('search_library')!.run({ query: '技能', scope: 'global', kind: 'skill' }, caller)) as { items: { title: string }[] };
+  const found = JSON.parse(await tools.get('search_library')!.run({ query: '技能', scope: 'global', kind: 'skill' }, caller)) as { items: { title: string }[] };
   assert.deepEqual(found.items.map(({ title }) => title), ['全局技能']);
-  const proposed = JSON.parse(tools.get('propose_learning')!.run({ ...create({ title: '外部提的技能', body: SKILL_BODY, loading: undefined }), kind: 'skill', request_id: 'r1' }, caller)) as { state: string; proposal_id: string };
+  const proposed = JSON.parse(await tools.get('propose_learning')!.run({ ...create({ title: '外部提的技能', body: SKILL_BODY, loading: undefined }), kind: 'skill', request_id: 'r1' }, caller)) as { state: string; proposal_id: string };
   assert.equal(proposed.state, 'published');
   assert.equal(f.ledger.getProposal(proposed.proposal_id).kind, 'skill');
 });

@@ -67,7 +67,7 @@ export function seedComposerFixture(ledger: Ledger, { dataDir, projectId }: { da
   });
   publish({
     title: COMPOSER_FIXTURE.globalKnowledge,
-    when_to_use: '要动到数据库或上线流程时先看这条。',
+    when_to_use: 'deployment guide · 要动到数据库或上线流程时先看这条。',
     body: '发布窗口是每个工作日的 10:00 到 16:00；窗口之外要上线得先问主人。',
     project_ids: null,
   });
@@ -147,7 +147,7 @@ function seedWikiVault(ledger: Ledger, { dataDir, projectId }: { dataDir: string
   try {
     mkdirSync(join(repo, 'docs'), { recursive: true });
     const page = join(repo, 'docs', 'deploy.md');
-    writeFileSync(page, `---\nid: docs/deploy\ntitle: ${COMPOSER_FIXTURE.wikiPage}\nowner: owner\nscope: release\nstatus: active\n---\n# ${COMPOSER_FIXTURE.wikiPage}\n\n上线之前照着做一遍。\n`, 'utf8');
+    writeFileSync(page, `---\nid: docs/deploy\ntitle: ${COMPOSER_FIXTURE.wikiPage}\nsummary: deployment guide\nowner: owner\nscope: release\nstatus: active\n---\n# ${COMPOSER_FIXTURE.wikiPage}\n\n上线之前照着做一遍。\n`, 'utf8');
     const git = (...args: string[]): void => {
       execFileSync('git', ['-C', repo, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
     };

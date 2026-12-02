@@ -18,7 +18,7 @@ interface LibraryTool {
   grant: Grant;
   description: string;
   inputSchema: Schema;
-  run(args: Args, caller: Caller): string;
+  run(args: Args, caller: Caller): string | Promise<string>;
 }
 
 // Who is asking, as the entrance knows it.
@@ -206,7 +206,7 @@ export function createLibrary(ledger: LibraryLedger): LibraryTool[] {
       grant: 'read',
       description: '读一条知识、技能的一个修订，或一篇已授权 Git LLM Wiki 页面（id 填 wiki:<vault_id>/<page_id>[@commit]）：不填 revision 读现在的修订。返回正文、作用域、来源和证据。',
       inputSchema: object({ id: described('条目编号，或 wiki:<vault_id>/<page_id>[@commit]'), revision: { type: 'integer', description: '修订号；不填读现在的' }, project_id: described('可选：读取 Wiki 时指定当前项目以核对授权与钉死提交') }, ['id']),
-      run({ id, revision, project_id }, { proposer, scopedProjectId }) {
+      async run({ id, revision, project_id }, { proposer, scopedProjectId }) {
         const wikiRef = parseWikiCitation(id);
         if (wikiRef) {
           if (!ledger.wiki) throw new InputError('Wiki 知识库未启用');
@@ -215,7 +215,7 @@ export function createLibrary(ledger: LibraryLedger): LibraryTool[] {
             : (typeof project_id === 'string' && project_id.trim() !== ''
                 ? project_id.trim()
                 : proposer.projectId);
-          const page = ledger.wiki.readPage(wikiRef.vaultId, wikiRef.pageId, {
+          const page = await ledger.wiki.readPageForSession(wikiRef.vaultId, wikiRef.pageId, {
             ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
             ...(wikiRef.commit ? { commit: wikiRef.commit } : {}),
           });
@@ -383,7 +383,7 @@ export function createLibrary(ledger: LibraryLedger): LibraryTool[] {
 
 // One call, checked against the schema and the caller's grants. A refusal is an answer:
 // the caller reads the ledger's own words.
-export function callLibrary(tools: readonly LibraryTool[], name: unknown, args: unknown, caller: Caller, grants: readonly Grant[]): ToolResult {
+export async function callLibrary(tools: readonly LibraryTool[], name: unknown, args: unknown, caller: Caller, grants: readonly Grant[]): Promise<ToolResult> {
   const refused = (text: string): ToolResult => ({ content: [{ type: 'text', text }], isError: true });
   const tool = tools.find((each) => each.name === name);
   if (!tool) return refused(`没有这个工具：${String(name)}`);
@@ -391,7 +391,7 @@ export function callLibrary(tools: readonly LibraryTool[], name: unknown, args: 
   const invalid = problem(tool.inputSchema, args ?? {}, 'arguments');
   if (invalid) return refused(invalid);
   try {
-    return { content: [{ type: 'text', text: tool.run((args ?? {}) as Args, { ...caller, grants }) }] };
+    return { content: [{ type: 'text', text: await tool.run((args ?? {}) as Args, { ...caller, grants }) }] };
   } catch (err) {
     if (err instanceof InputError || err instanceof DegradedError) return refused(err.message);
     throw err;

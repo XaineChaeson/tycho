@@ -618,6 +618,10 @@ test('机器与算力池按派发的同一条判定可见：别的项目的专�
     f.force('UPDATE machine SET pool_id = ? WHERE id = ?', pool, machine);
   }
 
+  for (const id of ['scoped-b', 'pool-node-b']) {
+    writeSkill(f.dir, id, id, 'Directory binding');
+    f.ledger.putSkillBinding(id, { enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: [id] }, USER);
+  }
   const local = ['scoped-b', 'pool-node-b', 'pool-node-a', 'h1'];
   const localSkills = (id: string) => (local.includes(id) ? [{ slug: 'local', name: `${id} 本机技能`, description: '只在这台上' }] : []);
   const hub = createNodes({ ...NODES_TUNED, ledger: f.ledger, log: () => {} });
@@ -633,6 +637,13 @@ test('机器与算力池按派发的同一条判定可见：别的项目的专�
   assert.ok(!skillsA.some((id) => id.startsWith('machine:scoped-b:')), 'B 专属机器的本机技能漏进了 A');
   assert.ok(!skillsA.some((id) => id.startsWith('machine:pool-node-b:')), '别的池的机器本机技能漏进了 A');
 
+  for (const id of ['scoped-b', 'pool-node-b']) {
+    assert.ok(!skillsA.includes('host:' + id));
+    const allowed = (await catalogueOf(app, b)).skills.find((skill) => skill.id === 'host:' + id);
+    assert.ok(allowed);
+    assert.equal((await app.post('/api/messages', { text: id, project_id: a, references: [allowed] })).status, 400);
+  }
+
   // B sees its own spawned machine and its own pool's machine, and not A's pool machine.
   assert.deepEqual((await catalogueOf(app, b)).machines.map(({ id }) => id).sort(), ['h1', 'pool-node-b', 'scoped-b']);
 
@@ -643,10 +654,10 @@ test('机器与算力池按派发的同一条判定可见：别的项目的专�
   const machineSkillRef = (machineId: string): ComposerReference =>
     ({ kind: 'skill', id: `machine:${machineId}:local`, ref_id: null, slug: 'local', title: '客户端伪造', detail: '', origin: 'machine', revision: null, machine_id: machineId });
   for (const id of ['scoped-b', 'pool-node-b']) {
-    assert.throws(() => refs.resolve(a, [machineRef(id)]), /不属于本项目/, `resolve 应当拒收 ${id}`);
-    assert.throws(() => refs.resolve(a, [machineSkillRef(id)]), /不属于本项目/, `resolve 应当拒收 ${id} 的本机技能`);
+    await assert.rejects(() => refs.resolve(a, [machineRef(id)]), /不属于本项目/, `resolve 应当拒收 ${id}`);
+    await assert.rejects(() => refs.resolve(a, [machineSkillRef(id)]), /不属于本项目/, `resolve 应当拒收 ${id} 的本机技能`);
   }
-  const resolvedForB = refs.resolve(b, [machineRef('scoped-b')])[0]!;
+  const resolvedForB = (await refs.resolve(b, [machineRef('scoped-b')]))[0]!;
   assert.deepEqual(
     resolvedForB.kind === 'machine' ? { id: resolvedForB.id, name: resolvedForB.name, detail: resolvedForB.detail } : null,
     { id: 'scoped-b', name: 'scoped-b', detail: 'scoped-b' },

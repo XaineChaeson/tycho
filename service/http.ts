@@ -1646,7 +1646,7 @@ export function createHttp(options: HttpOptions) {
       if (projectId === undefined) throw new HttpError(400, '带引用的消息必须指定项目：project_id');
       // The labels, revisions and slugs are the catalogue's: the client names an object, the
       // server says what it is. A reference of another project is refused here.
-      resolvedReferences = composerRefs.resolve(projectId, requested);
+      resolvedReferences = await composerRefs.resolve(projectId, requested);
     }
     if (text.trim() === '' && attachmentIds.length === 0 && resolvedReferences.length === 0) throw new HttpError(400, '消息不能为空');
     if (attachmentIds.length > 0) {
@@ -6257,10 +6257,10 @@ export function createHttp(options: HttpOptions) {
     },
     {
       method: 'GET', path: '/api/wiki/vaults/:id/page', outside: true,
-      handle: ({ url, response, params: [id] }) => {
+      handle: async ({ url, response, params: [id] }) => {
         const pageId = url.searchParams.get('page_id') ?? '';
         const commit = url.searchParams.get('commit') ?? undefined;
-        sendJson(response, 200, ledger.wiki.readPage(id!, pageId, commit ? { commit } : undefined));
+        sendJson(response, 200, await ledger.wiki.readPageForSession(id!, pageId, { commit }));
       },
     },
     {
@@ -6488,7 +6488,7 @@ export function createHttp(options: HttpOptions) {
       },
     },
     {
-      method: 'GET', path: '/api/projects/:id/composer-references', outside: true, handle: ({ response, params, url }) => {
+      method: 'GET', path: '/api/projects/:id/composer-references', outside: true, handle: async ({ response, params, url }) => {
         // What the box may offer for this project. Read-only, and a project that is not there
         // is a 404 rather than an empty catalogue. `q` is an optional search: every group is
         // matched by it before its own cap, so a match past what a menu browses is still found.
@@ -6516,7 +6516,7 @@ export function createHttp(options: HttpOptions) {
         if (scope === null) {
           throw new HttpError(400, `scope 只能取 skills、knowledge、wiki、task、machine、pool，或用 context 表示除技能外的那几组：${rawScope}`);
         }
-        sendJson(response, 200, composerRefs.catalogue(params[0]!, url.searchParams.get('q') ?? undefined, offset, scope));
+        sendJson(response, 200, await composerRefs.catalogue(params[0]!, url.searchParams.get('q') ?? undefined, offset, scope));
       },
     },
     { method: 'GET', path: '/api/projects/:id/conversation', outside: true, handle: ({ response, params, url }) => sendJson(response, 200, conversationOf(params[0]!, url.searchParams.get('segment'), url.searchParams.get('lead'))) },
@@ -7231,7 +7231,7 @@ export function createHttp(options: HttpOptions) {
     }
     if (body.method !== 'tools/call') throw new InputError('只支持 tools/list 和 tools/call');
     const ctx: Ctx = { actor: (runSession ? 'worker:' : 'mcp:') + client.name };
-    sendJson(response, 200, callLibrary(library, body.name, body.arguments, {
+    sendJson(response, 200, await callLibrary(library, body.name, body.arguments, {
       ctx,
       proposer: knowledgeProposerFor(client, via, runSession),
       ...(runSession ? { scopedProjectId: runSession.projectId } : {}),
@@ -7284,7 +7284,7 @@ export function createHttp(options: HttpOptions) {
       }
       case 'tools/call': {
         const ctx: Ctx = { actor: (runSession ? 'worker:' : 'mcp:') + client.name };
-        const result = callLibrary(
+        const result = await callLibrary(
           library,
           params.name,
           params.arguments,

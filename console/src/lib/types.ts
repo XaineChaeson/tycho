@@ -1684,7 +1684,9 @@ export interface WikiVaultSummary extends WikiVault {
   grants: WikiGrant[];
 }
 
-export interface WikiPageDetail extends WikiPage {
+export interface WikiPageDetail extends Omit<WikiPage, 'mutation_version' | 'updated_at'> {
+  mutation_version: number | null;
+  updated_at: string | null;
   backlinks: string[];
   vault_name: string;
 }

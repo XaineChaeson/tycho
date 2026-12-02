@@ -22,6 +22,8 @@ import {
 import {
   composerReferenceDisplayName,
   composerReferenceKey,
+  composerReferenceMatches,
+  composerReferenceMatchesQuery,
   emptyComposerReferenceTally,
   type ComposerReference,
   type ComposerReferenceCatalogue,
@@ -132,6 +134,7 @@ function referenceTrigger(text: string, caret: number): DetectedTrigger | null {
 }
 
 export interface ComposerRankableItem {
+  reference?: ComposerReference | null;
   label: string;
   slug?: string | null;
   detail?: string;
@@ -150,15 +153,6 @@ function compareCodePoints(a: string, b: string): number {
   return left.length - right.length;
 }
 
-function isSubsequence(text: string, query: string): boolean {
-  let at = 0;
-  for (const character of text) {
-    if (character === query[at]) at += 1;
-    if (at === query.length) return true;
-  }
-  return at === query.length;
-}
-
 // Lower is better; null means the item does not match. Exact slug or title first, then a title
 // prefix, then a slug prefix, then any substring, then a fuzzy subsequence — Chinese included,
 // by substring, with no pinyin table.
@@ -166,11 +160,12 @@ function matchScore(item: ComposerRankableItem, query: string): number | null {
   const label = item.label.toLowerCase();
   const slug = (item.slug ?? '').toLowerCase();
   const detail = (item.detail ?? '').toLowerCase();
+  if (item.reference && !composerReferenceMatchesQuery(item.reference, query)) return null;
   if (label === query || (slug !== '' && slug === query)) return 0;
   if (label.startsWith(query)) return 1;
   if (slug !== '' && slug.startsWith(query)) return 2;
   if (label.includes(query) || (slug !== '' && slug.includes(query)) || detail.includes(query)) return 3;
-  if (isSubsequence(label, query) || (slug !== '' && isSubsequence(slug, query))) return 4;
+  if (item.reference || [label, slug, detail].some((field) => composerReferenceMatches(field, query))) return 4;
   return null;
 }
 
@@ -246,8 +241,7 @@ function withTally(tally: ComposerReferenceTally, group: ComposerCatalogueGroup,
 // (`loadMore`) because the service applies `offset` to every group at once: the rows the other
 // groups answer with there are not the continuation of what this menu shows, so they are dropped.
 interface LoadedCatalogue {
-  projectId: string;
-  q: string;
+  key: string;
   groups: Record<ComposerCatalogueGroup, ComposerReference[]>;
   hasMore: ComposerReferenceTally;
 }
@@ -261,7 +255,7 @@ interface CataloguePage {
   // and a bare `@` both have none — and a page opened by one of them (a "load more" of the skills
   // group, say) is not the page the other should be answered with: every group but that one would
   // come back empty at that offset and the menu would look as if the project had nothing.
-  kind: ComposerTriggerKind | null;
+  key: string;
 }
 
 // The page a changed search word starts from: the offset the last word was browsed to does not
@@ -299,18 +293,16 @@ function appendNew(shown: readonly ComposerReference[], page: readonly ComposerR
 // A later page only ever adds to the group it was asked for, and only that group's `has_more` is
 // taken from it: the service's tally for the others is about rows this menu is not showing.
 function nextCatalogue(previous: LoadedCatalogue | null, page: CataloguePage, data: ComposerReferenceCatalogue): LoadedCatalogue {
-  if (!previous || previous.projectId !== page.projectId || previous.q !== page.q || page.group === null) {
+  if (!previous || previous.key !== page.key || page.group === null) {
     return {
-      projectId: page.projectId,
-      q: page.q,
+      key: page.key,
       groups: groupsOf(data),
       hasMore: { ...emptyComposerReferenceTally(), ...data.has_more },
     };
   }
   const group = page.group;
   return {
-    projectId: page.projectId,
-    q: page.q,
+    key: page.key,
     groups: { ...previous.groups, [group]: appendNew(previous.groups[group], referencesOf(data, group)) },
     hasMore: withTally(previous.hasMore, group, tallyOf(data.has_more, group)),
   };
@@ -542,8 +534,8 @@ export function ComposerReferenceMenu({
   // The page of the catalogue the menu has asked for, and what it has gathered so far. Escape
   // and the search word are the menu's other two remembrances; all three survive a close, so
   // reopening a trigger shows what was already gathered instead of asking again from scratch.
-  const [page, setPage] = useState<CataloguePage>({ projectId: '__none__', q: '', offset: 0, group: null, kind: null });
-  const [loaded, setLoaded] = useState<LoadedCatalogue | null>(null);
+  const [page, setPage] = useState<CataloguePage>({ projectId: '__none__', q: '', offset: 0, group: null, key: '' });
+  const [stored, setLoaded] = useState<LoadedCatalogue | null>(null);
   const [debouncedText, setDebouncedText] = useState('');
 
   // While an IME is composing, a trigger is neither recognised nor a key taken.
@@ -602,9 +594,11 @@ export function ComposerReferenceMenu({
   // one. The trigger is part of the identity because a page gathered for one of them (the skills
   // group's next page, say) is not an answer for another: at that offset every other group is
   // empty, and the menu would show a project with nothing in it.
-  const request: CataloguePage = page.projectId === projectKey && page.q === debouncedText && page.kind === activeKind
-    ? page
-    : { projectId: projectKey, q: debouncedText, offset: 0, group: null, kind: activeKind };
+  const parsedCategory = activeKind === '@' ? parsed?.category ?? null : null;
+  const key = JSON.stringify([projectKey, activeKind, parsedCategory, debouncedText]);
+  const request: CataloguePage = page.key === key ? page : { projectId: projectKey, q: debouncedText, offset: 0, group: null, key };
+  if (page.key !== key) setPage(request);
+  const loaded = stored?.key === key ? stored : null;
   // A debounced word that has not gone out yet is a read still coming, exactly as one in flight is.
   const searchPending = searchText !== debouncedText;
 
@@ -613,7 +607,6 @@ export function ComposerReferenceMenu({
   // from the file read, and a catalogue page for it would only be a request nothing renders. A
   // fragment that may land on a file — a bare `@`, or a search word with no prefix, which is
   // ranked across every group — is not this fragment's answer until that file read is in.
-  const parsedCategory = activeKind === '@' ? parsed?.category ?? null : null;
   const filesOnly = activeKind === '@' && parsedCategory === 'file';
   const filesAnswer = Boolean(projectId) && activeKind === '@' && (parsedCategory === null || parsedCategory === 'file');
   // Which groups this trigger needs: `/` and `$` name skills, an `@` prefix names its one group,
@@ -655,7 +648,7 @@ export function ComposerReferenceMenu({
     const data = catalogue.data;
     if (!data) return;
     setLoaded((previous) => nextCatalogue(previous, request, data));
-  }, [catalogue.data, request.projectId, request.q, request.offset, request.group, request.kind]);
+  }, [catalogue.data, request.projectId, request.q, request.offset, request.group, request.key]);
 
   const sections = useMemo<ComposerSection[]>(() => {
     if (!activeTrigger) return [];
@@ -847,7 +840,7 @@ export function ComposerReferenceMenu({
     // The next page of a group: nothing is chosen and nothing is inserted — the trigger word
     // stays in the box, and the answer is appended to the group this row sits at the end of.
     if (option.loadMore) {
-      setPage({ projectId: projectKey, q: request.q, offset: option.loadMore.offset, group: option.loadMore.group, kind: activeKind });
+      setPage({ projectId: projectKey, q: request.q, offset: option.loadMore.offset, group: option.loadMore.group, key });
       return;
     }
     const cleared = replaceTriggerText(value, activeTrigger, '');
@@ -967,7 +960,7 @@ export function ComposerReferenceMenu({
     ) return;
     lastState.current = next;
     onStateChange(next);
-  }, [onStateChange, isOpen, activeOptionId, listboxId, options.length, loading]);
+  }, [onStateChange, isOpen, activeOptionId, listboxId, options.length, loading, settled]);
 
   if (!activeTrigger) return null;
 

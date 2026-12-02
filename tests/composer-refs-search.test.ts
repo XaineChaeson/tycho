@@ -2,6 +2,7 @@
 // caps that keep one answer a menu, and the Wiki page metadata a menu is allowed to read
 // (service/composer-refs.ts, service/wiki.ts, service/http.ts).
 import assert from 'node:assert/strict';
+import { createHook } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -281,10 +282,10 @@ test('Wiki 前缀、检索与固定提交：SQL 在截断前过滤，候选只�
   // The pin is what the project reads; the page's own row came from the newer commit.
   const page = searched.wiki_pages[0]!;
   assert.equal(page.commit, pinned);
-  assert.equal(page.indexed_commit, indexed);
+  assert.equal(page.indexed_commit, pinned);
   assert.equal(
     renderComposerReferenceSection(searched.wiki_pages)!.split('\n')[1],
-    `- Wiki 页面 季度部署（wiki:${vault.id}/docs/quarter.md, 读取提交=${pinned}, 索引提交=${indexed}）`,
+    `- Wiki 页面 季度部署（wiki:${vault.id}/docs/quarter.md, 提交=${pinned}）`,
   );
 
   // Without a pin the two are the same commit, and one number says the whole truth.
@@ -344,7 +345,7 @@ test('项目钉住的固定提交说了算：之后新增的页既不是候选�
   const received = (await accepted.json()) as { id: string };
   assert.deepEqual(parseMessageReferences(f.ledger.getMessage(received.id).attachments_json), [{
     kind: 'wiki', vault_id: vault.id, vault: '钉住库', page_id: 'docs/kept', path: 'docs/kept.md',
-    title: '钉住时就有', detail: '钉住库 · docs/kept.md', commit: pinned, indexed_commit: pinned,
+    title: '钉住时就有', summary: 'KEPT', detail: '钉住库 · docs/kept.md', commit: pinned, indexed_commit: pinned,
   }]);
 });
 
@@ -368,9 +369,9 @@ test('resolve 按身份定向校验：一条技能引用不读 Wiki，一条 Wik
     ...f.ledger,
     wiki: {
       ...f.ledger.wiki,
-      listProjectVaults: (projectId: string) => {
+      projectVaultGrants: (projectId: string) => {
         vaultListings += 1;
-        return f.ledger.wiki.listProjectVaults(projectId);
+        return f.ledger.wiki.projectVaultGrants(projectId);
       },
       listPageRefs: (vaultId: string, options?: Parameters<Ledger['wiki']['listPageRefs']>[1]) => {
         pageListings += 1;
@@ -380,7 +381,7 @@ test('resolve 按身份定向校验：一条技能引用不读 Wiki，一条 Wik
   } as unknown as Ledger;
   const refs = createComposerRefs(counted, { localSkills: () => null });
 
-  const skills = refs.resolve(project, [{
+  const skills = await refs.resolve(project, [{
     kind: 'skill', id: 'host:probe-skill', ref_id: null, slug: null, title: '客户端伪造', detail: '客户端伪造',
     origin: 'ledger', revision: null, machine_id: null,
   }]);
@@ -389,12 +390,12 @@ test('resolve 按身份定向校验：一条技能引用不读 Wiki，一条 Wik
   assert.equal(vaultListings, 0, '一条技能引用不该去读任何 Wiki 库');
   assert.equal(pageListings, 0, '一条技能引用不该列任何 Wiki 页');
 
-  const wiki = refs.resolve(project, [wikiRef(vault.id, 'docs/probe', 'docs/probe.md')]);
-  assert.equal(vaultListings, 1, '一条 Wiki 引用只找一次授权');
+  const wiki = await refs.resolve(project, [wikiRef(vault.id, 'docs/probe', 'docs/probe.md')]);
+  assert.equal(vaultListings, 2, '异步读取后重新核对授权');
   assert.equal(pageListings, 0, '一条 Wiki 引用只按身份取那一页，不列全库');
   assert.deepEqual(wiki, [{
     kind: 'wiki', vault_id: vault.id, vault: '探针库', page_id: 'docs/probe', path: 'docs/probe.md',
-    title: '探针页', detail: '探针库 · docs/probe.md', commit: repo.commit, indexed_commit: repo.commit,
+    title: '探针页', summary: 'PROBE', detail: '探针库 · docs/probe.md', commit: repo.commit, indexed_commit: repo.commit,
   }]);
 });
 
@@ -501,9 +502,9 @@ test('createComposerRefs 的 resolve 按身份解析，不受浏览上限影响'
   const project = f.ledger.createProject({ name: '身份解析', loginMode: 'all' }, USER);
   const refs = createComposerRefs(f.ledger, { localSkills: () => null });
   const task = f.ledger.createTask({ projectId: project, title: '要解析的任务', goal: 'g', acceptance: 'a' }, USER);
-  const resolved = refs.resolve(project, [{ kind: 'task', id: task.id, title: '客户端伪造', state: 'queued', detail: '' }]);
+  const resolved = await refs.resolve(project, [{ kind: 'task', id: task.id, title: '客户端伪造', state: 'queued', detail: '' }]);
   assert.deepEqual(resolved, [{ kind: 'task', id: task.id, title: '要解析的任务', state: task.state, detail: task.id }]);
-  assert.throws(
+  await assert.rejects(
     () => refs.resolve(project, [{ kind: 'task', id: 'no-such-task', title: 'x', state: 'queued', detail: '' }]),
     /不属于本项目/,
   );
@@ -529,7 +530,7 @@ test('固定提交里的标题说了算：钉住之后改名的页仍用旧提�
   const [candidate] = (await catalogueOf(app, project)).wiki_pages;
   assert.deepEqual(candidate, {
     kind: 'wiki', vault_id: vault.id, vault: '标题库', page_id: 'docs/handbook', path: 'docs/handbook.md',
-    title: '旧名字', detail: '标题库 · docs/handbook.md', commit: pinned, indexed_commit: indexed,
+    title: '旧名字', summary: '旧正文', detail: '标题库 · docs/handbook.md', commit: pinned, indexed_commit: pinned,
   }, '候选的标题/摘要/路径都应当来自钉住的那份提交');
   // The search word matches the pinned commit's title, and the newer one matches nothing: the
   // name the project reads is the only one it can be found by.
@@ -545,8 +546,15 @@ test('固定提交里的标题说了算：钉住之后改名的页仍用旧提�
   const stored = parseMessageReferences(f.ledger.getMessage(((await sent.json()) as { id: string }).id).attachments_json);
   assert.deepEqual(
     stored.map((each) => (each.kind === 'wiki' ? { title: each.title, path: each.path, commit: each.commit, indexed_commit: each.indexed_commit } : null)),
-    [{ title: '旧名字', path: 'docs/handbook.md', commit: pinned, indexed_commit: indexed }],
+    [{ title: '旧名字', path: 'docs/handbook.md', commit: pinned, indexed_commit: pinned }],
   );
+
+  f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: indexed }, OWNER);
+  const before = f.count('message');
+  const stale = await app.post('/api/messages', { text: '旧名字', project_id: project, references: [candidate] });
+  assert.equal(stale.status, 400);
+  assert.match(await stale.text(), /重新选择/);
+  assert.equal(f.count('message'), before);
 
   // The badge's preview link is that same read: `/api/wiki/vaults/:id/page` with the message's
   // `commit` returns that commit's content, and without one it returns what is indexed now.
@@ -584,7 +592,8 @@ test('固定提交索引的两级缓存：热缓存不再问 git，落盘文件�
 
   const reopened = f.open();
   const refs = createComposerRefs(reopened, { localSkills: () => null });
-  const cold = refs.catalogue(project, '', 0, parseComposerScope('wiki')!);
+  const cold = await refs.catalogue(project, '', 0, parseComposerScope('wiki')!);
+  await assert.rejects(refs.resolve(project, cold.wiki_pages), /重新选择/);
   assert.deepEqual(cold.wiki_pages.map(({ title }) => title), ['缓存页'], '新实例应当复用落盘索引');
 });
 
@@ -613,21 +622,21 @@ test('scope 只查询当前需要的类别：不在 scope 里的分组一次都�
     listEntryRefs: (filter?: Parameters<Ledger['listEntryRefs']>[0]) => { counts.entries += 1; return f.ledger.listEntryRefs(filter); },
     listTaskRefs: (projectId: string, limit?: number) => { counts.tasks += 1; return f.ledger.listTaskRefs(projectId, limit); },
     listMachines: () => { counts.machines += 1; return f.ledger.listMachines(); },
-    projectMachines: (projectId: string) => { counts.projectMachines += 1; return f.ledger.projectMachines(projectId); },
+    composerMachines: (projectId: string) => { counts.projectMachines += 1; return f.ledger.composerMachines(projectId); },
     wiki: {
       ...f.ledger.wiki,
-      listProjectVaults: (projectId: string) => { counts.vaults += 1; return f.ledger.wiki.listProjectVaults(projectId); },
+      projectVaultGrants: (projectId: string) => { counts.vaults += 1; return f.ledger.wiki.projectVaultGrants(projectId); },
       listPageRefs: (vaultId: string, options?: Parameters<Ledger['wiki']['listPageRefs']>[1]) => { counts.pages += 1; return f.ledger.wiki.listPageRefs(vaultId, options); },
-      pageMetaAtCommit: (vaultId: string, repoPath: string, commit: string, paths: readonly string[]) => {
+      pagesAtCommit: (vaultId: string, repoPath: string, commit: string) => {
         counts.meta += 1;
-        return f.ledger.wiki.pageMetaAtCommit(vaultId, repoPath, commit, paths);
+        return f.ledger.wiki.pagesAtCommit(vaultId, repoPath, commit);
       },
     },
     nodePools: { ...f.ledger.nodePools!, listPools: () => { counts.pools += 1; return f.ledger.nodePools!.listPools(); } },
   } as unknown as Ledger;
   const refs = createComposerRefs(counted, { localSkills: () => [{ slug: 'local', name: '本机技能', description: '只在这台上' }] });
 
-  const skillsOnly = refs.catalogue(project, '', 0, parseComposerScope('skills')!);
+  const skillsOnly = await refs.catalogue(project, '', 0, parseComposerScope('skills')!);
   // The skills group has three origins and two of them are read from the project's machine range:
   // a host directory skill bound to machines, and a machine's own reported skills. So a
   // skills-only request reads that range — because the *skills* need it — and never knowledge,
@@ -642,20 +651,20 @@ test('scope 只查询当前需要的类别：不在 scope 里的分组一次都�
   assert.equal(counts.skills, 1, '技能组要看本机目录，扫描必须真的发生（否则这个测试证明不了什么）');
   assert.deepEqual(
     [counts.entries, counts.vaults, counts.pages, counts.meta, counts.tasks, counts.machines, counts.projectMachines, counts.pools],
-    [1, 0, 0, 0, 0, 1, 1, 0],
+    [1, 0, 0, 0, 0, 0, 1, 0],
     'scope=skills 只读技能条目和它自己需要的机器范围：知识、Wiki、任务、池一次都不该问',
   );
 
   // The `@` trigger's own word: everything except skills, and the skill directory is not scanned.
-  const context = refs.catalogue(project, '', 0, parseComposerScope('context')!);
+  const context = await refs.catalogue(project, '', 0, parseComposerScope('context')!);
   assert.deepEqual(context.skills, [], 'scope=context 不含技能分组');
   assert.ok(context.knowledge.length > 0 && context.wiki_pages.length > 0 && context.tasks.length > 0
     && context.machines.length > 0 && context.pools.length > 0, '其余五组都在');
   assert.equal(counts.skills, 1, 'scope=context 不该再扫技能目录');
-  assert.ok(counts.tasks > 0 && counts.machines > 0 && counts.projectMachines > 0 && counts.pools > 0 && counts.meta > 0);
+  assert.ok(counts.tasks > 0 && counts.machines === 0 && counts.projectMachines > 0 && counts.pools > 0 && counts.meta > 0);
 
   // The machine group's own word: the fleet without the skills that hang off it.
-  const machinesOnly = refs.catalogue(project, '', 0, parseComposerScope('machine')!);
+  const machinesOnly = await refs.catalogue(project, '', 0, parseComposerScope('machine')!);
   assert.deepEqual(machinesOnly.skills, [], 'scope=machine 不含技能分组');
   assert.ok(machinesOnly.machines.length > 0, '机器分组在');
 });
@@ -718,3 +727,80 @@ test('服务端用同一套模糊规则：?q=dpg 命中 deployment guide 的知�
   );
 });
 
+
+test('a pinned page survives removal and an earlier selection cannot follow a changed grant', async (t) => {
+  const f = fixture(t);
+  const project = f.projectId;
+  const repo = makeWikiRepo(t, [{ path: 'docs/original.md', title: 'Original', body: 'Old text' }]);
+  const vault = f.ledger.wiki.createVault({ name: 'History', repo_path: repo.dir, branch: 'main' }, OWNER).vault;
+  const grant = (commit: string) => f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: commit }, OWNER);
+  grant(repo.commit);
+  const app = await consoleApp(t, { f });
+  git(repo.dir, 'rm', 'docs/original.md');
+  const next = commitFiles(repo.dir, [{ path: 'docs/new.md', title: 'New', body: 'New text' }]);
+  f.ledger.wiki.syncVault(vault.id, OWNER);
+  const [picked] = (await catalogueOf(app, project, 'Original')).wiki_pages;
+  assert.ok(picked);
+  const send = () => app.post('/api/messages', { text: 'Picked', project_id: project, references: [picked] });
+  assert.equal((await send()).status, 201);
+  const preview = await app.get('/api/wiki/vaults/' + vault.id + '/page?page_id=docs/original&commit=' + repo.commit);
+  assert.equal(preview.status, 200);
+  assert.match((await preview.json() as { body: string }).body, /Old text/);
+  const delivered = await f.ledger.wiki.readPageForSession(vault.id, picked.page_id, { projectId: project, commit: picked.commit! });
+  assert.match(delivered.body, /Old text/);
+  grant(next);
+  const before = f.count('message');
+  const stale = await send();
+  assert.equal(stale.status, 400);
+  assert.match(await stale.text(), /重新选择/);
+  assert.equal(f.count('message'), before);
+});
+
+test('search and final browse page reach beyond 1000 rows in every ledger group', async (t) => {
+  const f = fixture(t);
+  const project = f.projectId;
+  const titles = JSON.stringify(Array.from({ length: 1001 }, (_, i) => i === 1000 ? 'Last needle' : 'Ordinary ' + i));
+  const seed = ownerEntry(f, { project_ids: [f.ledger.createProject({ name: 'Seed' }, USER)] });
+  for (const kind of ['skill', 'knowledge']) {
+    f.force(`INSERT INTO knowledge (id, created_at, kind, revision, state)
+      SELECT ? || key, '2026-01-01', ?, 1, 'active' FROM json_each(?) ORDER BY key`, kind, kind, titles);
+    f.force(`INSERT INTO knowledge_revision
+      (knowledge_id, revision, created_at, title, when_to_use, body, projects_json, loading, roles_json, proposal_id, published_by)
+      SELECT ? || key, 1, created_at, value, 'Test', 'Body', ?, loading, roles_json, proposal_id, published_by
+      FROM json_each(?) CROSS JOIN knowledge_revision WHERE knowledge_id = ?`, kind, JSON.stringify([project]), titles, seed);
+  }
+  f.force(`INSERT INTO task (id, created_at, project_id, title, goal, state, created_by)
+    SELECT 't' || key, printf('%04d', 1000 - key), ?, value, 'g', 'queued', 'owner' FROM json_each(?)`, project, titles);
+  const app = await consoleApp(t, { f });
+  const search = await catalogueOf(app, project, 'Last needle', 0, 'skills,knowledge,task');
+  const tail = await catalogueOf(app, project, '', 1000, 'skills,knowledge,task');
+  for (const group of ['skills', 'knowledge', 'tasks'] as const) {
+    assert.deepEqual(search[group].map((row) => row.title), ['Last needle']);
+    assert.deepEqual(tail[group].map((row) => row.title), ['Last needle']);
+    assert.equal(tail.has_more[group], false);
+    assert.equal(search.has_more[group], false);
+  }
+});
+
+test('concurrent cold Wiki reads share asynchronous Git processes while the event loop advances', async (t) => {
+  const f = fixture(t);
+  const repo = makeWikiRepo(t, [{ path: 'docs/test.md', title: 'Pinned', body: 'Body' }]);
+  const vault = f.ledger.wiki.createVault({ name: 'Async', repo_path: repo.dir }, OWNER).vault;
+  let processes = 0;
+  let turns = 0;
+  const hook = createHook({ init(_id, type) { if (type === 'PROCESSWRAP') processes++; } }).enable();
+  const tick = () => { turns++; timer = setImmediate(tick); };
+  let timer = setImmediate(tick);
+  try {
+    const first = f.ledger.wiki.pagesAtCommit(vault.id, repo.dir, repo.commit);
+    const second = f.ledger.wiki.pagesAtCommit(vault.id, repo.dir, repo.commit);
+    assert.equal(first, second);
+    const [pages] = await Promise.all([first, second]);
+    assert.equal(pages[0]?.title, 'Pinned');
+    assert.equal(processes, 2, 'one tree listing and one batch blob read');
+    assert.ok(turns > 0);
+  } finally {
+    clearImmediate(timer);
+    hook.disable();
+  }
+});

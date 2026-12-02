@@ -61,6 +61,7 @@ export interface ComposerWikiRef {
   path: string;
   title: string;
   detail: string;
+  summary?: string;
   // The commit this project reads this page at: its grant's pinned commit, or the vault's
   // published one. This is what a read through the project resolves to.
   commit: string | null;
@@ -155,6 +156,21 @@ export function composerReferenceMatches(text: string, query: string): boolean {
     if (at === needle.length) return true;
   }
   return false;
+}
+
+export function composerReferenceSearchFields(ref: ComposerReference): readonly (string | null | undefined)[] {
+  switch (ref.kind) {
+    case 'wiki': return [ref.title, ref.path, ref.summary];
+    case 'skill': return [ref.title, ref.slug, ref.detail];
+    case 'knowledge':
+    case 'task': return [ref.title, ref.id, ref.detail];
+    case 'machine':
+    case 'pool': return [ref.name, ref.id, ref.detail];
+  }
+}
+
+export function composerReferenceMatchesQuery(ref: ComposerReference, query: string): boolean {
+  return composerReferenceSearchFields(ref).some((field) => typeof field === 'string' && composerReferenceMatches(field, query));
 }
 
 // One identity per reference, so the same thing picked twice is one chip and one line. A

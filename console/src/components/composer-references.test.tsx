@@ -1196,7 +1196,19 @@ test('rankComposerReferences puts exact and prefix matches first and keeps code-
   );
   expect(bySlug.map((item) => item.label)).toEqual(['Deploy notes', 'Handbook']);
   // A fuzzy subsequence still matches.
+  expect(rankComposerReferences([{ label: 'Manual', detail: 'deployment guide' }], 'dpg')).toHaveLength(1);
   expect(rankComposerReferences([{ label: 'deployment guide', slug: null }], 'dpg')).toHaveLength(1);
   // No query keeps the given order.
   expect(rankComposerReferences(items, '  ').map((item) => item.label)).toEqual(items.map((item) => item.label));
+});
+
+test('changing a paged knowledge prefix to tasks opens the first task page', async () => {
+  const { service, user } = mount({}, catalogueService(FULL, { browse: 1, search: 10 }));
+  fireEvent.change(input(), { target: { value: '@knowledge' } });
+  await user.click(await screen.findByRole('option', { name: /继续加载/ }));
+  await waitFor(() => expect(service.reads).toContain('/api/projects/p1/composer-references?offset=1&scope=knowledge'));
+  fireEvent.change(input(), { target: { value: '@task' } });
+  await screen.findByRole('option', { name: /部署到生产/ });
+  expect(service.reads).toContain('/api/projects/p1/composer-references?scope=task');
+  expect(service.reads).not.toContain('/api/projects/p1/composer-references?offset=1&scope=task');
 });
