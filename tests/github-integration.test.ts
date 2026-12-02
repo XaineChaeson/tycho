@@ -773,6 +773,25 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
   assert.equal(nonGhResult.credStatus, 409);
   assert.equal(nonGhResult.pollGithub, undefined);
 
+  // A source that looks like GitHub's but is not github.com itself — a look-alike host, or another
+  // port on the same name — is neither given the token nor rewritten to github.com's address: the
+  // repository there is another endpoint, and the owner's token is not spent on it.
+  for (const [index, url] of ['https://www.github.com/acme/look-alike.git', 'https://github.com:8443/acme/another-port.git'].entries()) {
+    const oddProjectId = f.ledger.createProject({ name: `不是 github.com 的项目 ${index + 1}`, logins: ['t1'] }, USER);
+    f.ledger.setProjectSources(oddProjectId, [{ kind: 'repo', url }], USER);
+    const oddSource = f.ledger.projectSources(oddProjectId)[0]!;
+    const oddTask = f.ledger.createTask({ projectId: oddProjectId, roleId: 'implement', title: '写的活', goal: 'Code', acceptance: 'Pass' }, USER);
+    f.ledger.queueTask(oddTask.id, USER);
+    const oddRun = f.ledger.createRun(
+      oddTask.id,
+      { login: account, machine, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', source: snapshotSourceOf(oddSource) }, expectedRevision: oddTask.revision },
+      USER,
+    );
+    const odd = await checkRunTokenDelivery(oddTask.id, oddRun.id);
+    assert.equal(odd.credStatus, 409, `${url} 不能拿到令牌`);
+    assert.equal(odd.pollGithub, undefined, `${url} 不能让客户端去取令牌`);
+  }
+
   // Knowledge task (project_id === null, e.g. curation task) must NOT receive github: true or github_token.
   const proposal = f.ledger.propose({
     outputs: [{ title: '知识条目', when_to_use: '测试', body: '正文', loading: 'on_demand', project_ids: [f.projectId] }],

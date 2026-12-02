@@ -35,8 +35,10 @@ import type { TestContext } from 'node:test';
 import { HANDOVER_ENV } from '../node/client.ts';
 import { scratchOf } from '../node/code-check.ts';
 import { readExit, type RunBox } from '../node/runbox.ts';
-import { fetchTransportOf } from '../node/source.ts';
-import { githubHttpsUrl, parseGitHubRepo } from '../shared/github-remote.ts';
+import { readSourceHead } from '../node/source-head.ts';
+import { fetchTransportOf, redactedGitSaid, tightenedGitEnv } from '../node/source.ts';
+import { GITHUB_CREDENTIAL_ENV } from '../node/watch.ts';
+import { githubHttpsUrl, parseGitHubRepo, strictGitHubRepo } from '../shared/github-remote.ts';
 import { git, hasGit, repoAsBundle, scratchRepo } from './git-repo.ts';
 import { everyFile, machine, noGit, run, sourceUrl, withSource } from './node-watch-fixture.ts';
 
@@ -84,6 +86,14 @@ function checkoutHook(t: TestContext): { config: [string, string][]; seen: () =>
 // none of them, whichever entry — the machine's own environment or the host's panel — carried one.
 const GITHUB_KEYS = ['GH_TOKEN', 'GITHUB_TOKEN', 'TYCHO_GITHUB_TOKEN', 'GIT_ASKPASS'] as const;
 
+// Every name in an environment that is one of those four, in any spelling: on a Windows machine
+// `Gh_Token` is the same variable as `GH_TOKEN`, so a read-only round's environment must hold no
+// spelling of any of them.
+const githubKeysIn = (env: Record<string, string>): string[] => {
+  const names = new Set(GITHUB_CREDENTIAL_ENV.map((name) => name.toLowerCase()));
+  return Object.keys(env).filter((name) => names.has(name.toLowerCase())).sort();
+};
+
 // Whether one line a checkout hook wrote down says this name was set: an empty value is written
 // `[]`, so what is being asked is whether anything stood between the brackets.
 const wasSet = (line: string, name: 'askpass' | 'tycho' | 'handover'): boolean =>
@@ -129,7 +139,7 @@ test('githubHttpsUrl：github.com 上的仓库读出它的无密钥 HTTPS 地址
   assert.equal(githubHttpsUrl('/tmp/some/source.bundle'), null);
 });
 
-test('fetchTransportOf：只有 github.com 的地址会换成 HTTPS，且只在有令牌环境时', () => {
+test('fetchTransportOf：只有严格是 github.com 的地址会换成 HTTPS，且只在有令牌环境时', () => {
   const githubEnv = { GIT_ASKPASS: '/tmp/tycho/git-askpass.sh', TYCHO_GITHUB_TOKEN: TOKEN };
   // The SSH form is what the fix rewrites: it authenticates with a key nothing here has.
   assert.deepEqual(fetchTransportOf('git@github.com:o/r.git', githubEnv), { url: 'https://github.com/o/r.git', env: githubEnv });
@@ -137,10 +147,81 @@ test('fetchTransportOf：只有 github.com 的地址会换成 HTTPS，且只在�
   assert.deepEqual(fetchTransportOf('https://github.com/o/r.git', githubEnv), { url: 'https://github.com/o/r.git', env: githubEnv });
   // No token: the address the owner gave is the one used, even for github.com.
   assert.deepEqual(fetchTransportOf('git@github.com:o/r.git'), { url: 'git@github.com:o/r.git' });
-  // Not github.com's: kept whole, and the helper is not attached to it either (it answers for
-  // github.com alone, and one handed to another host's address would change nothing).
-  assert.deepEqual(fetchTransportOf('git@gitlab.com:o/r.git', githubEnv), { url: 'git@gitlab.com:o/r.git' });
-  assert.deepEqual(fetchTransportOf('/tmp/some/source.bundle', githubEnv), { url: '/tmp/some/source.bundle' });
+  // Not github.com's, or not github.com itself: kept whole, and the helper is not attached to it
+  // either (it answers for github.com alone, and one handed to another host's address would change
+  // nothing).
+  for (const url of [
+    'git@gitlab.com:o/r.git',
+    'https://www.github.com/o/r.git',
+    'https://github.com:8443/o/r.git',
+    'ssh://git@github.com:2222/o/r.git',
+    '/tmp/some/source.bundle',
+  ]) {
+    assert.deepEqual(fetchTransportOf(url, githubEnv), { url }, url);
+  }
+});
+
+test('strictGitHubRepo：只有 github.com 本身、默认端口上的仓库才算，别的一律不发券也不改写', () => {
+  // What the transport may rewrite: the three forms, and the same repository on the default port
+  // written out.
+  for (const url of [
+    'git@github.com:o/r.git',
+    'git@github.com:o/r',
+    'ssh://git@github.com/o/r.git',
+    'https://github.com/o/r',
+    'https://github.com/o/r.git',
+    'https://github.com:443/o/r.git',
+  ]) {
+    assert.deepEqual(strictGitHubRepo(url), { owner: 'o', repo: 'r' }, url);
+    assert.equal(githubHttpsUrl(url), 'https://github.com/o/r.git', url);
+  }
+  // Refused: another host (a look-alike), another endpoint (a port), another scheme, and the
+  // tools' shorthand — none of which may be rewritten to github.com's default HTTPS address or be
+  // given the owner's token.
+  for (const url of [
+    'https://www.github.com/o/r',
+    'https://www.github.com/o/r.git',
+    'git@www.github.com:o/r.git',
+    'https://github.com:8443/o/r.git',
+    'ssh://git@github.com:2222/o/r.git',
+    'git://github.com/o/r.git',
+    'o/r',
+  ]) {
+    assert.equal(strictGitHubRepo(url), null, url);
+    assert.equal(githubHttpsUrl(url), null, url);
+  }
+  // The Router's tools still read the shorthand and the look-alike host: they decide no credential
+  // and no transport.
+  assert.deepEqual(parseGitHubRepo('https://www.github.com/o/r'), { owner: 'o', repo: 'r' });
+  assert.deepEqual(parseGitHubRepo('o/r'), { owner: 'o', repo: 'r' });
+});
+
+test('git 的原话落盘前脱敏，托管取源的环境里也不留调试开关', () => {
+  const basic = Buffer.from(`x-access-token:${TOKEN}`).toString('base64');
+  const trace = [
+    `=> Send header: Authorization: Basic ${basic}`,
+    `fatal: unable to access 'https://x-access-token:${TOKEN}@github.com/o/r.git/': denied`,
+    `token=${TOKEN}`,
+  ].join('\n');
+  const clean = redactedGitSaid(trace, [TOKEN]);
+  assert.equal(clean.includes(TOKEN), false, '令牌本身要隐去');
+  assert.equal(clean.includes(basic), false, 'Basic 凭据片段要隐去');
+  assert.match(clean, /Authorization: \[已隐去的凭据\]/);
+  assert.equal(clean.includes('https://github.com/o/r.git'), true, '地址留下，用户部分去掉');
+  assert.equal(clean.includes('token=[已隐去的凭据]'), true);
+
+  // The debug switches are taken out of the environment the managed fetch runs in, whatever their
+  // case, and git is told to redact what it is left to say.
+  const tightened = tightenedGitEnv({
+    PATH: 'x', GIT_TERMINAL_PROMPT: '0',
+    GIT_TRACE: '1', Git_Curl_Verbose: '1', git_trace2_event: '/tmp/trace', GIT_TRACE_PACKET: '1',
+  });
+  for (const name of ['GIT_TRACE', 'Git_Curl_Verbose', 'git_trace2_event', 'GIT_TRACE_PACKET']) {
+    assert.equal(tightened[name], undefined, name);
+  }
+  assert.equal(tightened.GIT_TRACE_REDACT, '1');
+  assert.equal(tightened.PATH, 'x', '别的照旧');
+  assert.equal(tightened.GIT_TERMINAL_PROMPT, '0');
 });
 
 test('可写轮：github.com 的 SSH 地址经无密钥 HTTPS 取代码，origin 里没有令牌，Worker 照旧拿到凭据', { skip: noGit }, async (t) => {
@@ -219,6 +300,30 @@ test('可写轮没有托管 Token 时：环境里那四个键照旧是主机给�
   );
 });
 
+test('只读轮：四个键换个大小写写进来（两条入口各两个）也照样剥掉', { skip: noGit }, async (t) => {
+  const m = machine(t);
+  const repo = scratchRepo(t);
+  const url = sourceUrl(t, repo.dir);
+  const outside = outsideDir(t, 'read-case');
+  const envFile = join(outside, 'env.json');
+  const box = withSource(t, m, 't6', run.r6, { kind: 'repo', url, binding_key: 's-case' }, 'read');
+
+  // One spelling per name, and only two of them per entry: a Windows environment cannot hold two
+  // spellings of one variable at once, so what is being proven here is that a spelling of its own
+  // is read as the variable it is — not that both spellings can stand side by side.
+  const code = await m.start('t6', run.r6, 1, {
+    env: { Gh_Token: 'inherited-mixed-gh', Git_AskPass: 'inherited-mixed-askpass', TYCHO_FAKE_ENV_FILE: envFile },
+    // The exact spellings this machine's own environment may carry are taken out first, so that the
+    // only spellings in play are the ones this test wrote (a Windows environment cannot hold two
+    // spellings of one variable at once).
+    unset: [...GITHUB_KEYS],
+    handover: { env: { GitHub_Token: 'panel-mixed-github', Tycho_GitHub_Token: 'panel-mixed-tycho' } },
+  });
+  assert.equal(code, 0, readFileSync(join(box.runDir, 'watch.log'), 'utf8'));
+  const seen = JSON.parse(readFileSync(envFile, 'utf8')) as Record<string, string>;
+  assert.deepEqual(githubKeysIn(seen), [], `只读 Worker 的环境里不该有任何一种写法：${JSON.stringify(githubKeysIn(seen))}`);
+});
+
 test('只读轮：令牌只用于取代码，Worker 起来之前 askpass 已销毁，环境里四个键一条入口都进不来', { skip: noGit }, async (t) => {
   const m = machine(t);
   const repo = scratchRepo(t);
@@ -254,8 +359,10 @@ test('只读轮：令牌只用于取代码，Worker 起来之前 askpass 已销�
   const made = git(['-C', join(box.runDir, 'repo'), 'rev-parse', 'HEAD']);
   assert.notEqual(made.code, 0, '只读轮的检出核对完就删');
 
-  // Nothing of the host's credential, and nothing either entry carried: all four are gone.
+  // Nothing of the host's credential, and nothing either entry carried, in any spelling: all four
+  // names are gone from the Worker's environment.
   const seen = JSON.parse(readFileSync(envFile, 'utf8')) as Record<string, string>;
+  assert.deepEqual(githubKeysIn(seen), [], `只读 Worker 的环境里四个名字一个都不在：${JSON.stringify(githubKeysIn(seen))}`);
   assert.deepEqual(
     Object.fromEntries(GITHUB_KEYS.map((name) => [name, seen[name]])),
     { GH_TOKEN: undefined, GITHUB_TOKEN: undefined, TYCHO_GITHUB_TOKEN: undefined, GIT_ASKPASS: undefined },
@@ -278,6 +385,42 @@ test('只读轮：令牌只用于取代码，Worker 起来之前 askpass 已销�
   assert.equal(lines.some((line) => wasSet(line, 'handover')), false, `git 不该看到交接载荷：${JSON.stringify(lines)}`);
 
   assert.equal(everyFile(m.dataDir).includes(TOKEN), false, '这一轮在盘上留下的任何文件里都没有令牌');
+  assert.equal(readFileSync(join(box.runDir, 'repo.log'), 'utf8').includes(TOKEN), false);
+});
+
+test('只读轮没指定提交（默认分支）：网络只取代码，签出在干净的本地环境里', { skip: noGit }, async (t) => {
+  const m = machine(t);
+  const repo = scratchRepo(t);
+  const head = repo.commit('second.txt', '默认分支的头');
+  const { url, bundle } = githubSource(t, repo.dir);
+  const outside = outsideDir(t, 'read-head');
+  const envFile = join(outside, 'env.json');
+  const hook = checkoutHook(t);
+  // No `commit`: this round reviews the repository's default branch, which used to be checked out
+  // *by the clone* — inside the command that carries the host's credential.
+  const box = withSource(t, m, 't5', run.r5, { kind: 'repo', url, binding_key: 's-gh-head' }, 'read');
+
+  const code = await m.start('t5', run.r5, 1, {
+    env: { ...gitConfigEnv([...rewriteOf(bundle), ...hook.config]), TYCHO_FAKE_ENV_FILE: envFile },
+    handover: { githubToken: TOKEN },
+  });
+  assert.equal(code, 0, readFileSync(join(box.runDir, 'watch.log'), 'utf8'));
+  assert.equal(readExit(box), 0);
+
+  // The code is there: the round's own checkout stood at the cloned HEAD — the commit the bundle
+  // carries — and the read-only check found it unchanged.
+  const check = JSON.parse(readFileSync(join(box.procDir, 'code-check'), 'utf8')) as { result: string };
+  assert.equal(check.result, 'same');
+  assert.equal(readSourceHead(box)?.head, head, '这一轮的检出停在克隆下来的那个提交上');
+
+  // And the one checkout it ran was the local detach, with none of the credential: the hook it
+  // started saw neither the token nor the helper (had the clone checked out, its own hook would
+  // have seen both — that is what this test is for).
+  const lines = hook.seen();
+  assert.ok(lines.length > 0, `这一轮应当跑过一次 checkout，hook 才有得记：${JSON.stringify(lines)}`);
+  const helper = helperOf(box);
+  assert.equal(lines.some((line) => line.includes(TOKEN) || line.includes(helper)), false, `签出不该拿到这次交付的凭据：${JSON.stringify(lines)}`);
+  assert.equal(lines.some((line) => wasSet(line, 'handover')), false, `git 不该看到交接载荷：${JSON.stringify(lines)}`);
   assert.equal(readFileSync(join(box.runDir, 'repo.log'), 'utf8').includes(TOKEN), false);
 });
 

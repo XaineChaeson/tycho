@@ -23,6 +23,7 @@ import { probeExecutors, shippedQuestions } from './executors.ts';
 import type { CommandAnswer, CommandRun } from './executors.ts';
 import { taskDirRelative } from './runbox.ts';
 import type { RunBox } from './runbox.ts';
+import { fetchTransportOf } from './source.ts';
 
 const DEFAULT_SSH_TIMEOUT_MS = 60_000;
 const GIT_PREP_TIMEOUT_MS = 180_000;
@@ -195,10 +196,44 @@ function readLocalSnapshotJson<T>(box: RunBox, file: string): T | null {
   }
 }
 
+// Whether this round is read-only, as the snapshot carries it (runner/snapshot.ts writes
+// `access.json` with the permission; the older spellings are what a snapshot written before it
+// may hold). A read-only round's code is a checkout of its own on the remote machine, fetched and
+// then checked, and none of the host's credential is handed to its Worker.
 function isReadOnlySnapshot(box: RunBox): boolean {
-  const access = readLocalSnapshotJson<{ mode?: unknown; read_only?: unknown }>(box, 'access.json');
-  return access?.mode === 'read-only' || access?.read_only === true;
+  const access = readLocalSnapshotJson<{ permission?: unknown; mode?: unknown; read_only?: unknown }>(box, 'access.json');
+  return access?.permission === 'read' || access?.mode === 'read-only' || access?.read_only === true;
 }
+
+// The one-time helper a bridged round's git answers with on the remote machine: the same script
+// node/watch.ts writes here, written there instead. It answers for github.com alone, and it holds
+// no secret of its own — the token is in the environment export beside it, and the file is gone
+// before a read-only round's Worker is started.
+const REMOTE_ASKPASS = 'git-askpass.sh';
+const REMOTE_ASKPASS_SCRIPT = [
+  '#!/bin/sh',
+  'case "$1" in',
+  '  *[Gg][Ii][Tt][Hh][Uu][Bb].[Cc][Oo][Mm]*)',
+  '    case "$1" in',
+  "      *[Uu]sername*) printf '%s\\n' 'x-access-token' ;;",
+  '      *) printf \'%s\\n\' "$TYCHO_GITHUB_TOKEN" ;;',
+  '    esac',
+  '    ;;',
+  '  *) exit 0 ;;',
+  'esac',
+  '',
+].join('\n');
+
+// git's own debug switches: with one of these in the environment, a fetch over the host's token
+// would echo the request's headers — the credential among them — into whatever git says, which on
+// the remote is the round's own repo.log. They are taken out of the environment the bridged fetch
+// runs in, and git is told to redact what it is left to say (node/source.ts does the same for a
+// round that fetches here).
+const GIT_DEBUG_UNSET = [
+  'GIT_TRACE', 'GIT_TRACE_PACKET', 'GIT_TRACE_CURL', 'GIT_TRACE2', 'GIT_TRACE2_EVENT',
+  'GIT_TRACE2_PERF', 'GIT_TRACE2_BRIEF', 'GIT_TRACE2_CONFIG_PARAMS', 'GIT_TRACE2_DST_DEBUG',
+  'GIT_CURL_VERBOSE',
+];
 
 function substitutePlaces(argv: readonly string[], dirs: { materials: string; artifacts: string }): string[] {
   return argv.map((arg) => arg
@@ -525,6 +560,22 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
 
       const source = readLocalSnapshotJson<SnapshotSource>(box, 'source.json');
       const readOnly = isReadOnlySnapshot(box);
+      // The host's GitHub token, when it has one for this round, reaches the remote git through a
+      // one-time helper written there and nothing else: the same keyless HTTPS transport a round
+      // that fetches here uses (node/source.ts fetchTransportOf), with the machine's credential
+      // helpers cleared for the fetch and git's debug switches taken out. A source that is not
+      // strictly that repository on github.com keeps the address the owner gave it, and is given no
+      // token at all.
+      const token = ctx.githubToken !== undefined && ctx.githubToken !== '' ? ctx.githubToken : null;
+      const remoteAskpass = `${remoteRunDir}/${REMOTE_ASKPASS}`;
+      const fetch = source?.kind !== 'repo'
+        ? null
+        : token === null
+          ? { url: source.url }
+          : fetchTransportOf(source.url, { GIT_ASKPASS: remoteAskpass, TYCHO_GITHUB_TOKEN: token });
+      // Whether the fetch really is the token's (strict github.com address) and therefore whether
+      // there is a helper to write, use and take away.
+      const tokenFetch = fetch?.env !== undefined;
       const envEntries: Record<string, string> = {
         ...command.env,
         GIT_TERMINAL_PROMPT: '0',
@@ -539,9 +590,15 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
         envEntries[JOIN_MATERIALS_ENV] = ctx.materials.join(' ');
         envEntries[HOST_URL_ENV] = ctx.hostOrigin;
       }
-      if (ctx.githubToken) {
-        envEntries.GH_TOKEN = ctx.githubToken;
-        envEntries.GITHUB_TOKEN = ctx.githubToken;
+      if (token !== null && !readOnly) {
+        // A round that may write is handed the token as it always was; the helper is added when
+        // there is one, so its own `git push` to the fetched (HTTPS) origin finds it.
+        envEntries.GH_TOKEN = token;
+        envEntries.GITHUB_TOKEN = token;
+        if (tokenFetch) {
+          envEntries.TYCHO_GITHUB_TOKEN = token;
+          envEntries.GIT_ASKPASS = remoteAskpass;
+        }
       }
 
       // Build remote CWD preparation steps from snapshot/source.json
@@ -549,21 +606,41 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
       if (source?.kind === 'folder') {
         cwdPrep.push(`CWD=${shQuote(source.path)}`);
         cwdPrep.push('if [ ! -d "$CWD" ]; then printf "NOT_STARTED 远端文件夹不存在：%s\\n" "$CWD"; exit 2; fi');
-      } else if (source?.kind === 'repo') {
-        const repoUrl = source.url;
+      } else if (source?.kind === 'repo' && fetch !== null) {
         const bindingKey = source.binding_key && /^[A-Za-z0-9._-]+$/.test(source.binding_key) ? source.binding_key : 'repo';
         const repoDir = readOnly ? `${remoteRunDir}/repo` : `${remoteTaskDir}/${bindingKey}`;
         cwdPrep.push(`CWD=${shQuote(repoDir)}`);
+        if (tokenFetch) {
+          // The helper lives on the remote machine for as long as the fetch needs it, and the
+          // token only in this script's own environment — never in the address, never in the
+          // `origin` the clone leaves behind, never in a credential helper of the machine's.
+          cwdPrep.push('umask 077');
+          cwdPrep.push(`printf '%s' ${shQuote(Buffer.from(REMOTE_ASKPASS_SCRIPT, 'utf8').toString('base64'))} | base64 -d > ${shQuote(remoteAskpass)}`);
+          cwdPrep.push(`chmod 700 ${shQuote(remoteAskpass)}`);
+          cwdPrep.push(`export GIT_ASKPASS=${shQuote(remoteAskpass)} TYCHO_GITHUB_TOKEN=${shQuote(token!)}`);
+          cwdPrep.push(`unset ${GIT_DEBUG_UNSET.join(' ')}`);
+          cwdPrep.push('export GIT_TRACE_REDACT=1');
+        }
+        // `-c credential.helper=` on the one command that carries the token: the machine's own
+        // helpers — a system or global one, or a manager that keeps what it is given — are neither
+        // asked for it nor able to store it.
+        const credentialOff = tokenFetch ? '-c credential.helper= ' : '';
         if (readOnly) {
           cwdPrep.push('rm -rf "$CWD"');
-          cwdPrep.push(`if ! git clone --quiet ${shQuote(repoUrl)} "$CWD" >>"$R/repo.log" 2>&1; then printf "NOT_STARTED 远端克隆仓库失败\\n"; exit 2; fi`);
-          if (source.commit) {
-            cwdPrep.push(`git -C "$CWD" checkout --quiet ${shQuote(source.commit)} >>"$R/repo.log" 2>&1 || { printf "NOT_STARTED 远端签出提交失败\\n"; exit 2; }`);
-          }
+          // The network fetches and nothing else: even the default branch is checked out later, by
+          // a local command with none of that credential in its environment (a `post-checkout` hook
+          // of the clone inherits only what its own command was given).
+          cwdPrep.push(`if ! git ${credentialOff}clone --quiet --no-checkout ${shQuote(fetch.url)} "$CWD" >>"$R/repo.log" 2>&1; then printf "NOT_STARTED 远端克隆仓库失败\\n"; exit 2; fi`);
+          if (tokenFetch) cwdPrep.push('unset GIT_ASKPASS TYCHO_GITHUB_TOKEN');
+          const at = source.commit === undefined ? '' : ` ${shQuote(source.commit)}`;
+          cwdPrep.push(`if ! git -C "$CWD" checkout --quiet --detach${at} >>"$R/repo.log" 2>&1; then printf "NOT_STARTED 远端签出这一轮的代码失败\\n"; exit 2; fi`);
           cwdPrep.push('git -C "$CWD" remote remove origin >/dev/null 2>&1 || true');
+          // Nothing of the host's credential is left for the Worker to find, and the helper that
+          // would have answered with it is gone before the Worker is started.
+          if (tokenFetch) cwdPrep.push(`rm -f ${shQuote(remoteAskpass)}`);
         } else {
           cwdPrep.push('if [ ! -d "$CWD/.git" ]; then');
-          cwdPrep.push(`  if ! git clone --quiet ${shQuote(repoUrl)} "$CWD" >>"$R/repo.log" 2>&1; then printf "NOT_STARTED 远端克隆仓库失败\\n"; exit 2; fi`);
+          cwdPrep.push(`  if ! git ${credentialOff}clone --quiet ${shQuote(fetch.url)} "$CWD" >>"$R/repo.log" 2>&1; then printf "NOT_STARTED 远端克隆仓库失败\\n"; exit 2; fi`);
           if (source.branch) {
             cwdPrep.push(`  git -C "$CWD" checkout --quiet ${shQuote(source.branch)} >>"$R/repo.log" 2>&1 || true`);
           }

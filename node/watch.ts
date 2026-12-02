@@ -163,9 +163,10 @@ function logger(box: RunBox): (line: string) => void {
 
 // The names a GitHub credential of the host's travels in: the three a git command and `gh` read a
 // token from, and the one that points git at the helper which would answer with it. They are what
-// `prepareGitHubEnv` hands over, and — all four together — what a read-only round's Worker is
-// stripped of (workerEnv below): a round whose whole promise is that it reads and reports is not
-// given a way to reach github.com as the owner, whoever put one in the environment.
+// `prepareGitHubEnv` hands over, and — all four together, in any spelling — what a read-only
+// round's Worker is stripped of (workerEnv below): a round whose whole promise is that it reads and
+// reports is not given a way to reach github.com as the owner, whoever put one in the environment
+// and however they spelled it.
 export const GITHUB_CREDENTIAL_ENV = ['GH_TOKEN', 'GITHUB_TOKEN', 'TYCHO_GITHUB_TOKEN', 'GIT_ASKPASS'] as const;
 
 // Ephemeral GIT_ASKPASS + GH_TOKEN environment for zero-config GitHub clone/push/gh
@@ -315,7 +316,13 @@ export function workerEnv(
     merged[variable] = options.credential!;
   }
   if (readOnly) {
-    for (const name of GITHUB_CREDENTIAL_ENV) delete merged[name];
+    // Compared case-insensitively: this environment may be a Windows one, where `Gh_Token` is the
+    // same variable as `GH_TOKEN` and a git command or `gh` would read it just the same. Both
+    // entries it was merged from are behind this point, so neither can spell its way past it.
+    const github = new Set(GITHUB_CREDENTIAL_ENV.map((name) => name.toLowerCase()));
+    for (const name of Object.keys(merged)) {
+      if (github.has(name.toLowerCase())) delete merged[name];
+    }
   }
   return merged;
 }

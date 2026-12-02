@@ -21,7 +21,7 @@ import type { NodeSourceHead } from '../shared/node-protocol.ts';
 import type { SnapshotSource } from '../shared/sources.ts';
 import type { RunBox } from './runbox.ts';
 import { readOnlyRound } from './code-check.ts';
-import { fetchTransportOf, githubCredentialArgs, type FetchTransport } from './source.ts';
+import { fetchTransportOf, githubCredentialArgs, gitSaidSecrets, redactedGitSaid, tightenedGitEnv, type FetchTransport } from './source.ts';
 
 // A remote that does not answer in this long is not waited on: the round is over, and the host
 // says the commit could not be checked rather than holding the settlement.
@@ -63,27 +63,40 @@ function gitEnv(): NodeJS.ProcessEnv {
 //
 // `githubEnv` is the host's one-time GitHub askpass environment for this round, when it has one,
 // and only the one command that leaves the machine gets it (the remote head below): a reading of
-// the working copy is this machine's own and is never given a credential of the host's.
+// the working copy is this machine's own and is never given a credential of the host's. With that
+// credential in play, git's own debug switches are taken out of the environment and what it says
+// is filtered before it reaches repo.log — a trace or a verbose request can echo the token, and
+// the log is kept with the round (node/source.ts does the same for the code preparation).
 function gitInto(dir: string, args: string[], outPath: string, log: string, githubEnv?: Record<string, string>): Said {
+  const saidPath = `${log}.said`;
+  rmSync(saidPath, { force: true });
   const fdOut = openSync(outPath, 'w');
-  const fdErr = openSync(log, 'a');
+  const fdErr = openSync(saidPath, 'a');
+  let code: number;
   try {
+    const env: NodeJS.ProcessEnv = { ...gitEnv(), ...(githubEnv ?? {}) };
     const said = spawnSync('git', ['-C', dir, ...args], {
       stdio: ['ignore', fdOut, fdErr],
       timeout: GIT_TIMEOUT_MS,
       killSignal: 'SIGKILL',
       windowsHide: true,
-      env: { ...gitEnv(), ...(githubEnv ?? {}) },
+      env: githubEnv === undefined ? env : tightenedGitEnv(env),
     });
-    const out = existsSync(outPath) ? readFileSync(outPath, 'utf8') : '';
-    return { code: said.status ?? -1, out };
+    code = said.status ?? -1;
   } catch (error) {
-    try { writeFileSync(log, `git ${args[0] ?? ''} 没能运行：${(error as Error).message}\n`, { flag: 'a' }); } catch { /* the round goes on */ }
-    return { code: -1, out: '' };
+    code = -1;
+    try { writeFileSync(saidPath, `git ${args[0] ?? ''} 没能运行：${(error as Error).message}\n`, { flag: 'a' }); } catch { /* the round goes on */ }
   } finally {
     closeSync(fdOut);
     closeSync(fdErr);
   }
+  let words = '';
+  try { words = readFileSync(saidPath, 'utf8'); } catch { words = ''; }
+  try { rmSync(saidPath, { force: true }); } catch { /* never read again */ }
+  // Written even when git said nothing: the log is a file of the round either way.
+  try { writeFileSync(log, redactedGitSaid(words, gitSaidSecrets(githubEnv)), { flag: 'a' }); } catch { /* the round goes on */ }
+  const out = existsSync(outPath) ? readFileSync(outPath, 'utf8') : '';
+  return { code, out };
 }
 
 // What `git ls-remote <url> refs/heads/<branch>` answered, read as the commit that branch

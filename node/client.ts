@@ -1379,11 +1379,12 @@ export function createClient(options: ClientOptions) {
             drops_task_code: true,
             capabilities: {
               lead_turns: options.backend === undefined,
-              // A read-only round's GitHub token is destroyed before the Worker by the watch
-              // process. A bridged round is not run by one — node/ssh-bridge.ts builds its clone
-              // and its Worker's environment on the machine it reaches — so a bridged machine
-              // does not claim this, and the host keeps that token from such a round.
-              ...(options.backend === undefined ? { github_readonly_fetch: true } : {}),
+              // A read-only round's GitHub token serves its code fetch and is destroyed before the
+              // Worker is started — by the watch process (node/watch.ts) for a round run here, and
+              // on the machine it reaches by the bridge (node/ssh-bridge.ts), which writes the
+              // helper there for the fetch, exports none of the four names to the Worker, and takes
+              // the helper away before starting it.
+              github_readonly_fetch: true,
             },
             bounded_output: 1,
             output: { capacity: outputPage.capacity, references: outputPage.references, legacy: outputPage.legacy },

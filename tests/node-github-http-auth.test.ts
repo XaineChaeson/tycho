@@ -186,6 +186,38 @@ test('一轮结束时问远端分支头：同一条 HTTPS + askpass 的路，凭
   assert.equal(everyFile(m.dataDir).includes(TOKEN), false, '这一轮在盘上留下的任何文件里都没有令牌');
 });
 
+test('进程环境带着 git 的调试开关：取代码照旧成功，repo.log 里没有令牌也没有未脱敏的认证头', { skip: noGit }, async (t) => {
+  const served = await serveGit(t);
+  const m = machine(t);
+  const box = withSource(t, m, 't4', run.r4, { kind: 'repo', url: served.url, binding_key: 's-http-trace' });
+
+  // A machine (or whoever started the client) with git's own debugging on, and its redaction off:
+  // without the tightening, a verbose request writes the `Authorization` header it spent the token
+  // in into stderr — which is the round's repo.log — and the round keeps that file.
+  const code = await m.start('t4', run.r4, 1, {
+    env: {
+      ...served.config,
+      GIT_CURL_VERBOSE: '1', GIT_TRACE: '1', GIT_TRACE_PACKET: '1', GIT_TRACE2_EVENT: '1', GIT_TRACE_REDACT: '0',
+    },
+    unset: PROXY_ENV,
+    handover: { githubToken: TOKEN },
+  });
+  assert.equal(code, 0, readFileSync(join(box.runDir, 'watch.log'), 'utf8'));
+  assert.equal(readExit(box), 0);
+  assert.equal(git(['-C', join(box.taskDir, 's-http-trace'), 'rev-parse', 'HEAD']).out.trim(), served.head, '取代码照旧成功');
+  assert.ok(served.authed() > 0, '认证照旧走这一轮的 askpass');
+
+  const log = readFileSync(join(box.runDir, 'repo.log'), 'utf8');
+  const basic = Buffer.from(`x-access-token:${TOKEN}`).toString('base64');
+  assert.equal(log.includes(TOKEN), false, 'repo.log 里没有令牌');
+  assert.equal(log.includes(basic), false, 'repo.log 里没有 Basic 凭据片段');
+  assert.equal(/authorization:\s*(?!\[已隐去的凭据\])[^\r\n]/i.test(log), false, 'repo.log 里没有未脱敏的认证头');
+  // And nothing of git's debugging got there at all: the switches were taken out of the command's
+  // environment, so there is no trace to filter in the first place.
+  assert.equal(/http\.c:\d+/.test(log), false, 'repo.log 里没有 git 的调试输出');
+  assert.equal(/Send header|Recv header|Trying 127\.0\.0\.1/.test(log), false, 'repo.log 里没有请求头');
+});
+
 test('认证失败：这一轮没有开工，错误输出里没有令牌', { skip: noGit }, async (t) => {
   const served = await serveGit(t);
   const m = machine(t);

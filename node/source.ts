@@ -48,6 +48,9 @@ const FOLDER_UNWRITABLE = (path: string): string => `这一轮的代码是这台
 // read by anything, so a DNS failure or a full disk would never be seen otherwise.
 const CLONE_FAILED = (url: string, said: string): string => `没能把仓库 ${url} 克隆到任务目录里${said === '' ? '（多半是这台机器没有访问权限）' : `：${said}`}：这一轮没有开工`;
 const CHECKOUT_FAILED = (commit: string, said: string): string => `克隆下来的仓库里签不出提交 ${commit}${said === '' ? '' : `：${said}`}：这一轮没有开工`;
+// A read-only round that named no commit gets the cloned HEAD, detached outside the fetch: when
+// that detach itself fails there is no code for the round to be checked against.
+const DETACH_FAILED = (said: string): string => `克隆下来的仓库里签不出它的 HEAD${said === '' ? '' : `：${said}`}：这一轮没有开工`;
 const EXISTING_UNUSABLE = (url: string): string => `任务工作目录里的代码副本用不了：它不是一个可以接着做的仓库（见 repo.log），项目现在的远端是 ${url}：这一轮没有开工`;
 // A binding identity that is not one: the directory a checkout is kept under is named by it, and
 // a name that could point anywhere is refused rather than written to.
@@ -97,56 +100,104 @@ export function fetchTransportOf(url: string, githubEnv?: Record<string, string>
 export const githubCredentialArgs = (fetch: Pick<FetchTransport, 'env'>): string[] =>
   fetch.env === undefined ? [] : ['-c', 'credential.helper='];
 
-// One git command of the preparation, its answers appended to the round's repo.log. Nothing
-// of it is piped, and no answer of git's is read here: the exit code is the whole question,
-// and the reason a reader wants is in the log beside the round.
-//
-// `extraEnv` is the host's one-time GitHub credential, and only a command that reaches the
-// network with it is given that: a `checkout`, a `config` or a `remote remove` is this machine's
-// own business, and a credential handed to one of those is inherited by whatever hook or helper
-// git starts for it.
-function gitIn(dir: string, args: string[], log: string, extraEnv?: Record<string, string>): boolean {
-  const out = openSync(log, 'a');
-  const err = openSync(log, 'a');
+// The debug variables git would echo a request's headers into. A trace of a fetch that carries the
+// host's token writes the credential — or the `Authorization` header it is spent in — into that
+// trace, and a trace goes to stderr, which is where the round's repo.log comes from: they are
+// taken out of the environment the managed fetch runs in, in any case (a Windows environment is
+// case-insensitive), and git is told to redact whatever it is left to say as well.
+const GIT_DEBUG_PREFIXES = ['git_trace', 'git_curl_verbose'];
+
+export function tightenedGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (GIT_DEBUG_PREFIXES.some((prefix) => name.toLowerCase().startsWith(prefix))) continue;
+    clean[name] = value;
+  }
+  clean.GIT_TRACE_REDACT = '1';
+  return clean;
+}
+
+// The secrets this round's git commands were handed: what must not be repeated into the round's
+// repo.log, which is kept with the round and read by whoever reads the round.
+export function gitSaidSecrets(env?: Record<string, string>): string[] {
+  if (env === undefined) return [];
+  const held = [env.TYCHO_GITHUB_TOKEN, env.GITHUB_TOKEN, env.GH_TOKEN]
+    .filter((value): value is string => typeof value === 'string' && value !== '');
+  return [...new Set(held)];
+}
+
+// What of git's own words may be written into the round's repo.log: the token this round was given
+// taken out, and an `Authorization:` header or a `Basic` credential fragment taken out with it (a
+// trace or a verbose request echoes both), and the user part of an address — a token is often put
+// there, and git's own redaction leaves it alone.
+export function redactedGitSaid(text: string, secrets: readonly string[]): string {
+  let clean = text;
+  for (const secret of secrets) if (secret !== '') clean = clean.split(secret).join('[已隐去的凭据]');
+  return clean
+    .replace(/(authorization:\s*)[^\r\n]*/gi, '$1[已隐去的凭据]')
+    .replace(/(\bbasic\s+)[A-Za-z0-9+/=]{6,}/gi, '$1[已隐去的凭据]')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s]*@/gi, '$1');
+}
+
+// What one git command said, filtered, appended where the round's git words belong, and the file it
+// was said into taken away: nothing git said is left unfiltered on this machine.
+function appendSaid(log: string, saidPath: string, extraEnv?: Record<string, string>): void {
+  let text = '';
   try {
-    const said = spawnSync('git', ['-C', dir, ...args], {
-      stdio: ['ignore', out, err],
-      timeout: GIT_TIMEOUT_MS,
-      killSignal: 'SIGKILL',
-      windowsHide: true,
-      env: { ...process.env, ...(extraEnv ?? {}), GIT_TERMINAL_PROMPT: '0' },
-    });
-    return said.status === 0;
+    text = readFileSync(saidPath, 'utf8');
   } catch {
-    return false;
-  } finally {
-    closeSync(out);
-    closeSync(err);
+    text = '';
+  }
+  try {
+    rmSync(saidPath, { force: true });
+  } catch {
+    // A file the system still holds stays; it is never read again.
+  }
+  // Written even when git said nothing: the log is a file of the round either way, and a reader
+  // of it is not asked to tell "nothing was said" from "nothing was made".
+  try {
+    writeFileSync(log, redactedGitSaid(text, gitSaidSecrets(extraEnv)), { flag: 'a' });
+  } catch {
+    // A round that cannot write its words is still a round that ran the command.
   }
 }
 
-// A clone with its own stdout and stderr, for the first one: there is no directory to run
-// `-C` in yet.
-function gitClone(args: string[], log: string, extraEnv?: Record<string, string>): boolean {
-  const out = openSync(log, 'a');
-  const err = openSync(log, 'a');
+// One git command of the preparation. Nothing of it is piped, and no answer of git's is read here:
+// the exit code is the whole question. What it said goes beside the round first and only then into
+// repo.log — through the filter above — so that a trace or a verbose request cannot leave the
+// credential in a file kept with the round.
+//
+// `extraEnv` is the host's one-time GitHub credential, and only a command that reaches the network
+// with it is given that: a `checkout`, a `config` or a `remote remove` is this machine's own
+// business, and a credential handed to one of those is inherited by whatever hook or helper git
+// starts for it.
+function runGit(args: string[], dir: string | null, log: string, extraEnv?: Record<string, string>): boolean {
+  const saidPath = `${log}.said`;
+  rmSync(saidPath, { force: true });
+  const out = openSync(saidPath, 'a');
+  const err = openSync(saidPath, 'a');
+  let code: number | null = null;
   try {
-    const said = spawnSync('git', args, {
+    const env: NodeJS.ProcessEnv = { ...process.env, ...(extraEnv ?? {}) };
+    const said = spawnSync('git', dir === null ? args : ['-C', dir, ...args], {
       stdio: ['ignore', out, err],
       timeout: GIT_TIMEOUT_MS,
       killSignal: 'SIGKILL',
       windowsHide: true,
-      // The machine's own git login reaches the child through its environment, as for any
-      // other git command: this is where credentials come from (docs/design/code-sources.md §2).
-      env: { ...process.env, ...extraEnv, GIT_TERMINAL_PROMPT: '0' },
+      // The machine's own git login reaches the child through its environment, as for any other
+      // git command: this is where credentials come from (docs/design/code-sources.md §2). With
+      // the host's credential in it, its debug switches are taken out first.
+      env: { ...(extraEnv === undefined ? env : tightenedGitEnv(env)), GIT_TERMINAL_PROMPT: '0' },
     });
-    return said.status === 0;
+    code = said.status;
   } catch {
-    return false;
+    code = null;
   } finally {
     closeSync(out);
     closeSync(err);
   }
+  appendSaid(log, saidPath, extraEnv);
+  return code === 0;
 }
 
 // Where one git command's words begin in the log: the log is appended to across all of a
@@ -316,7 +367,7 @@ function ensureMirror(fetch: FetchTransport, mirrorDir: string, log: string): st
     if (!existsSync(mirrorDir)) {
       const tmp = `${mirrorDir}.tmp.${process.pid}`;
       rmSync(tmp, { recursive: true, force: true });
-      if (!gitClone([...githubCredentialArgs(fetch), 'clone', '--mirror', '--quiet', '--', fetch.url, tmp], log, fetch.env)) {
+      if (!runGit([...githubCredentialArgs(fetch), 'clone', '--mirror', '--quiet', '--', fetch.url, tmp], null, log, fetch.env)) {
         rmSync(tmp, { recursive: true, force: true });
         return null;
       }
@@ -329,7 +380,7 @@ function ensureMirror(fetch: FetchTransport, mirrorDir: string, log: string): st
       return isHealthyMirror(mirrorDir) ? mirrorDir : null;
     }
     if (!isHealthyMirror(mirrorDir)) return null;
-    if (!gitIn(mirrorDir, [...githubCredentialArgs(fetch), 'fetch', '--quiet', '--prune'], log, fetch.env)) return null;
+    if (!runGit([...githubCredentialArgs(fetch), 'fetch', '--quiet', '--prune'], mirrorDir, log, fetch.env)) return null;
     return mirrorDir;
   } catch {
     return null;
@@ -357,13 +408,13 @@ function cloneWithMirror(
   // transport is never refreshed over another one that its login does not answer for.
   const mirror = ensureMirror(fetch, mirrorDirOf(box, fetch.url), log);
   if (mirror !== null) {
-    if (gitClone([...githubCredentialArgs(fetch), ...baseArgs, '--reference-if-able', mirror, '--dissociate', '--', fetch.url, dest], log, fetch.env)) {
+    if (runGit([...githubCredentialArgs(fetch), ...baseArgs, '--reference-if-able', mirror, '--dissociate', '--', fetch.url, dest], null, log, fetch.env)) {
       return { ok: true };
     }
     rmSync(dest, { recursive: true, force: true });
   }
   const from = wordsAt(log);
-  if (gitClone([...githubCredentialArgs(fetch), ...baseArgs, '--', fetch.url, dest], log, fetch.env)) {
+  if (runGit([...githubCredentialArgs(fetch), ...baseArgs, '--', fetch.url, dest], null, log, fetch.env)) {
     return { ok: true };
   }
   rmSync(dest, { recursive: true, force: true });
@@ -390,8 +441,8 @@ function keptRepo(box: RunBox, source: Extract<SnapshotSource, { kind: 'repo' }>
     // A commit needs an identity, and the machine may have none. This clone belongs to the
     // Worker, so one is set here only where there is nothing to inherit — locally, with no
     // credential of the host's anywhere near it.
-    if (!gitIn(incoming, ['config', 'user.email'], log)) gitIn(incoming, ['config', 'user.email', 'tycho@localhost'], log);
-    if (!gitIn(incoming, ['config', 'user.name'], log)) gitIn(incoming, ['config', 'user.name', 'tycho'], log);
+    if (!runGit(['config', 'user.email'], incoming, log)) runGit(['config', 'user.email', 'tycho@localhost'], incoming, log);
+    if (!runGit(['config', 'user.name'], incoming, log)) runGit(['config', 'user.name', 'tycho'], incoming, log);
     // The move is the publication: a directory that is already there is a refusal, not this
     // tree moved inside it.
     try {
@@ -414,28 +465,26 @@ function ownCheckout(box: RunBox, source: Extract<SnapshotSource, { kind: 'repo'
   const own = join(box.runDir, 'repo');
   // Only the watch that took the gate gets here, once: anything there is a leftover.
   rmSync(own, { recursive: true, force: true });
-  // A round that names a commit clones without a checkout and detaches at it; one that names
-  // none gets the clone's own HEAD, as a writable round works on the branch it cloned.
-  const cloned = cloneWithMirror(box, fetch, own, source.commit !== undefined, log);
+  // The network fetches and nothing else — even the default branch is not checked out there
+  // (`--no-checkout`): a `post-checkout` hook of the clone would otherwise run inside the command
+  // that carries the host's credential, and inherit it. What is written into the working tree is
+  // written afterwards, by a local command with none of that credential in its environment.
+  const cloned = cloneWithMirror(box, fetch, own, true, log);
   if (!cloned.ok) {
     return CLONE_FAILED(source.url, cloned.said);
   }
-  if (source.commit !== undefined) {
-    const checkoutFrom = wordsAt(log);
-    // A local detach, with no credential of the host's: whatever this clone's own configuration
-    // starts for it (a `post-checkout` hook, if the machine configures one) is not handed a way
-    // to reach github.com as the owner.
-    if (!gitIn(own, ['checkout', '--quiet', '--detach', source.commit], log)) {
-      const said = gitWords(log, checkoutFrom);
-      rmSync(own, { recursive: true, force: true });
-      return CHECKOUT_FAILED(source.commit, said);
-    }
+  const checkoutFrom = wordsAt(log);
+  const at = source.commit === undefined ? [] : [source.commit];
+  if (!runGit(['checkout', '--quiet', '--detach', ...at], own, log)) {
+    const said = gitWords(log, checkoutFrom);
+    rmSync(own, { recursive: true, force: true });
+    return source.commit === undefined ? DETACH_FAILED(said) : CHECKOUT_FAILED(source.commit, said);
   }
   // A read-only round is not given a remote: what it can reach with the machine's own git
   // login is not what its read-only way holds it to, so there is nothing to push to. The
   // branch the clone carried is dropped for the same reason; the clone's own HEAD is the code.
-  gitIn(own, ['remote', 'remove', 'origin'], log);
-  gitIn(own, ['branch', '-D', branchOf(box)], log);
+  runGit(['remote', 'remove', 'origin'], own, log);
+  runGit(['branch', '-D', branchOf(box)], own, log);
   return { dir: own };
 }
 

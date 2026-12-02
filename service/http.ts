@@ -129,7 +129,8 @@ import { runErrorView } from './run-view.ts';
 import { readRunReport, reportFilesOf } from './reports.ts';
 import type { Weixin } from './weixin.ts';
 import type { ImGroupBindingInput, ImGroupBindingPatch, ImGroupBindingView } from '../shared/im.ts';
-import { parseGitHubRepo, type GitHubService } from './github.ts';
+import { strictGitHubRepo } from '../shared/github-remote.ts';
+import type { GitHubService } from './github.ts';
 import type { ReplayConsole } from './replay-console.ts';
 import type { ClaudeLogin } from './claude-login.ts';
 import type { CodexLogin } from './codex-login.ts';
@@ -4582,16 +4583,16 @@ export function createHttp(options: HttpOptions) {
     }
     const readOnly = snapshot.access?.permission === 'read' || snapshot.role?.permission === 'read';
     if (readOnly) {
-      return stripsAfterFetch && snapshot.source?.kind === 'repo' && parseGitHubRepo(snapshot.source.url) !== null;
+      return stripsAfterFetch && snapshot.source?.kind === 'repo' && strictGitHubRepo(snapshot.source.url) !== null;
     }
     // If this run is bound to an explicit repository source, decide strictly from THAT
     // repository URL so a GitLab/non-GitHub repo in a mixed-source project never receives
     // the host GitHub token (or feeds it to non-GitHub hosts via GIT_ASKPASS).
     if (snapshot.source?.kind === 'repo') {
-      return parseGitHubRepo(snapshot.source.url) !== null;
+      return strictGitHubRepo(snapshot.source.url) !== null;
     }
     return ledger.projectSources(task.project_id).some(
-      (source) => source.kind === 'repo' && parseGitHubRepo(source.url) !== null,
+      (source) => source.kind === 'repo' && strictGitHubRepo(source.url) !== null,
     );
   }
 
