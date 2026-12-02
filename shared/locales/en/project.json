@@ -230,6 +230,7 @@
   "proj.composer.refEmpty": "No matching reference",
   "proj.composer.refResultCount": "Reference list: {count} items",
   "proj.composer.refPickedAria": "already referenced",
+  "proj.composer.refLoadMore": "Load more…",
   "proj.composer.refLoading": "Looking…",
   "proj.composer.refFailed": "The reference list cannot be read right now: {reason}",
   "proj.composer.refTooMany": "A message may reference at most {max} items; the rest were not added",

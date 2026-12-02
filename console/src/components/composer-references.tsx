@@ -5,7 +5,7 @@
 // (shared/composer-references.ts). The trigger scan and the text replacement are imported from the
 // inline menu this replaces rather than written a second time.
 import { useQuery } from '@tanstack/react-query';
-import { BookOpen, Boxes, Check, FileText, Library, ListTodo, Monitor, Sparkles, Terminal, X } from 'lucide-react';
+import { BookOpen, Boxes, Check, ChevronDown, FileText, Library, ListTodo, Monitor, Sparkles, Terminal, X } from 'lucide-react';
 import {
   Fragment,
   useEffect,
@@ -20,9 +20,13 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  composerReferenceDisplayName,
   composerReferenceKey,
-  composerReferenceName,
+  emptyComposerReferenceTally,
   type ComposerReference,
+  type ComposerReferenceCatalogue,
+  type ComposerReferenceTally,
+  type ComposerReferences,
 } from '@shared/composer-references.ts';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -166,11 +170,124 @@ export function rankComposerReferences<T extends ComposerRankableItem>(items: re
     .map((row) => row.item);
 }
 
-// How many of one group a browse shows, and how many results one search may carry. A skill
-// browse — a bare `/` or `$` — carries the search ceiling rather than the preview: the project's
-// own catalogue is what bounds it, and the owner has to be able to reach every skill it holds.
-const GROUP_PREVIEW = 6;
+// How long a search word waits after the last keystroke before it is asked of the service, and
+// how many files a browse shows. 200ms is the usual typing pause — long enough that a word is one
+// request rather than one per character, short enough that the list still feels like it is
+// answering as the owner types. A browse carries no search word, so it is asked at once: there is
+// nothing to coalesce, and the panel should not wait for a pause that will never come.
+const SEARCH_DEBOUNCE_MS = 200;
+// How many project files a browse shows. Files have no paging of their own (`projectFilesQuery`
+// answers with the whole list), so the panel keeps capping them itself. The catalogue's own
+// groups are not capped here: the service's browse limit is the one cap, and showing less than a
+// page while asking the next one at `offset = what is loaded` would skip rows unseen.
+const FILE_PREVIEW = 6;
+// How many results one search may carry. The service has already filtered by `q`; this only keeps
+// the panel's own list bounded when a broad word matches across every group at once.
 const MATCH_LIMIT = 60;
+
+// The catalogue's groups, in the menu's own category vocabulary. `wiki` is the one group whose
+// name differs between the two ("Wiki 页面" / `wiki_pages`).
+type ComposerCatalogueGroup = Exclude<ComposerRefCategory, 'file'>;
+
+// One group of the reference page the service answered.
+function referencesOf(data: ComposerReferences, group: ComposerCatalogueGroup): ComposerReference[] {
+  switch (group) {
+    case 'skill': return data.skills;
+    case 'knowledge': return data.knowledge;
+    case 'wiki': return data.wiki_pages;
+    case 'task': return data.tasks;
+    case 'machine': return data.machines;
+    case 'pool': return data.pools;
+  }
+}
+
+// Whether the service said it kept rows of one group back.
+function tallyOf(tally: ComposerReferenceTally, group: ComposerCatalogueGroup): boolean {
+  switch (group) {
+    case 'skill': return tally.skills;
+    case 'knowledge': return tally.knowledge;
+    case 'wiki': return tally.wiki_pages;
+    case 'task': return tally.tasks;
+    case 'machine': return tally.machines;
+    case 'pool': return tally.pools;
+  }
+}
+
+function withTally(tally: ComposerReferenceTally, group: ComposerCatalogueGroup, value: boolean): ComposerReferenceTally {
+  switch (group) {
+    case 'skill': return { ...tally, skills: value };
+    case 'knowledge': return { ...tally, knowledge: value };
+    case 'wiki': return { ...tally, wiki_pages: value };
+    case 'task': return { ...tally, tasks: value };
+    case 'machine': return { ...tally, machines: value };
+    case 'pool': return { ...tally, pools: value };
+  }
+}
+
+// What the menu has gathered of one project's catalogue: the pages it has seen, which search word
+// they answer, and which groups the service says have more. A page asks for one group by name
+// (`loadMore`) because the service applies `offset` to every group at once: the rows the other
+// groups answer with there are not the continuation of what this menu shows, so they are dropped.
+interface LoadedCatalogue {
+  projectId: string;
+  q: string;
+  groups: Record<ComposerCatalogueGroup, ComposerReference[]>;
+  hasMore: ComposerReferenceTally;
+}
+
+interface CataloguePage {
+  projectId: string;
+  q: string;
+  offset: number;
+  group: ComposerCatalogueGroup | null;
+  // Which trigger asked for this page. `q` alone does not tell two triggers apart — a bare `/`
+  // and a bare `@` both have none — and a page opened by one of them (a "load more" of the skills
+  // group, say) is not the page the other should be answered with: every group but that one would
+  // come back empty at that offset and the menu would look as if the project had nothing.
+  kind: ComposerTriggerKind | null;
+}
+
+function groupsOf(data: ComposerReferences): Record<ComposerCatalogueGroup, ComposerReference[]> {
+  return {
+    skill: [...data.skills],
+    knowledge: [...data.knowledge],
+    wiki: [...data.wiki_pages],
+    task: [...data.tasks],
+    machine: [...data.machines],
+    pool: [...data.pools],
+  };
+}
+
+// The page the service sent, minus anything that group already shows: reading the same page again
+// (a refetch) appends nothing, so the appended order stays the service's own and one group reads
+// as a single stable list.
+function appendNew(shown: readonly ComposerReference[], page: readonly ComposerReference[]): ComposerReference[] {
+  const seen = new Set(shown.map(composerReferenceKey));
+  const added = page.filter((reference) => !seen.has(composerReferenceKey(reference)));
+  return [...shown, ...added];
+}
+
+// One answer folded into what is shown. A first page — a browse, or the first page of a new search
+// word — replaces everything, because that answer is the whole of what this search word offers.
+// A later page only ever adds to the group it was asked for, and only that group's `has_more` is
+// taken from it: the service's tally for the others is about rows this menu is not showing.
+function nextCatalogue(previous: LoadedCatalogue | null, page: CataloguePage, data: ComposerReferenceCatalogue): LoadedCatalogue {
+  if (!previous || previous.projectId !== page.projectId || previous.q !== page.q || page.group === null) {
+    return {
+      projectId: page.projectId,
+      q: page.q,
+      groups: groupsOf(data),
+      hasMore: { ...emptyComposerReferenceTally(), ...data.has_more },
+    };
+  }
+  const group = page.group;
+  return {
+    projectId: page.projectId,
+    q: page.q,
+    groups: { ...previous.groups, [group]: appendNew(previous.groups[group], referencesOf(data, group)) },
+    hasMore: withTally(previous.hasMore, group, tallyOf(data.has_more, group)),
+  };
+}
 
 // Where the panel stands and how much of it the viewport can hold. The menu opens upward when
 // there is room above the composer and flips below it when there is not; either way the list
@@ -251,6 +368,9 @@ interface ComposerOption {
   reference: ComposerReference | null;
   file: ProjectFileSummary | null;
   command: 'usage' | 'status' | null;
+  // The next page of one group, when the service said it kept rows back: this row asks for it
+  // rather than choosing anything. `offset` is how many rows of that group the menu already shows.
+  loadMore: { group: ComposerCatalogueGroup; offset: number } | null;
 }
 
 interface ComposerSection {
@@ -264,12 +384,15 @@ function optionFromReference(reference: ComposerReference): ComposerOption {
   return {
     key: composerReferenceKey(reference),
     category: reference.kind,
-    label: composerReferenceName(reference),
+    // A skill that exists only on one machine says which machine, on the row and on the chip:
+    // two machines' skills of one name are two different things (composerReferenceDisplayName).
+    label: composerReferenceDisplayName(reference),
     slug: referenceSlug(reference),
     detail: referenceDetail(reference),
     reference,
     file: null,
     command: null,
+    loadMore: null,
   };
 }
 
@@ -283,6 +406,7 @@ function optionFromFile(file: ProjectFileSummary): ComposerOption {
     reference: null,
     file,
     command: null,
+    loadMore: null,
   };
 }
 
@@ -299,6 +423,9 @@ function commandMatches(command: ComposerOption, query: string): boolean {
 // and whether the message already carries it. Assembled here so the row's fragments are read
 // as one choice rather than a pile of text.
 function optionAriaLabel(option: ComposerOption, showsSlug: boolean, alreadyPicked: boolean, t: I18nContextValue['t']): string {
+  // The "load more" row names its group, so two groups offering it are two choices a reader can
+  // tell apart rather than two rows with one name.
+  if (option.loadMore) return `${option.label} · ${t(KIND_BADGE_KEYS[option.category])}`;
   const parts = [option.label, t(KIND_BADGE_KEYS[option.category])];
   if (showsSlug && option.slug !== null) parts.push(option.slug);
   // A ledger skill has no slug, and the row no longer prints its ULID: the exact id a Task's
@@ -325,12 +452,22 @@ export interface ComposerReferenceController {
 }
 
 /** What the caller needs to put on the textarea: whether the menu is open, what it points at,
- * and how many choices it offers. */
+ * how many choices it offers, and whether those choices are all in yet. */
 export interface ComposerReferenceMenuState {
   open: boolean;
   activeOptionId: string | null;
   listboxId: string;
   optionCount: number;
+  /** The menu is open but its candidates are not all in: the first read of this fragment has not
+   * answered, or a debounced search word has not come back. While this is true the menu takes
+   * Enter and Tab itself, so the half-typed trigger word is never sent as prose; a caller that
+   * announces state uses it to say that the list is still coming. */
+  loading: boolean;
+  /** The rows on screen are the answer to the fragment being typed: not a previous fragment's
+   * answer kept up while a search is in flight. Until this is true, Enter and Tab belong to the
+   * popup — taking a row would add what the owner did not choose. A caller announcing state says
+   * the popup is busy while it is false. */
+  settled: boolean;
 }
 
 export interface ComposerReferenceMenuProps {
@@ -375,6 +512,12 @@ export function ComposerReferenceMenu({
   const listboxId = useId();
   const [dismissKey, setDismissKey] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
+  // The page of the catalogue the menu has asked for, and what it has gathered so far. Escape
+  // and the search word are the menu's other two remembrances; all three survive a close, so
+  // reopening a trigger shows what was already gathered instead of asking again from scratch.
+  const [page, setPage] = useState<CataloguePage>({ projectId: '__none__', q: '', offset: 0, group: null, kind: null });
+  const [loaded, setLoaded] = useState<LoadedCatalogue | null>(null);
+  const [debouncedText, setDebouncedText] = useState('');
 
   // While an IME is composing, a trigger is neither recognised nor a key taken.
   const detected = useMemo(
@@ -391,20 +534,52 @@ export function ComposerReferenceMenu({
   const isDismissed = currentKey !== null && currentKey === dismissKey;
   const activeTrigger = isDismissed ? null : trigger;
   const activeKind = activeTrigger?.kind ?? null;
+  // The word the service is asked to filter by: for `@` the text behind a category prefix, for
+  // `$` and `/` the whole trigger word. A bare trigger has none, which is a browse.
+  const searchText = useMemo(
+    () => (activeTrigger ? parseReferenceQuery(activeTrigger.kind, activeTrigger.query).text : ''),
+    [activeTrigger],
+  );
 
   useEffect(() => {
     if (currentKey === null) setDismissKey(null);
     setActiveIndex(0);
   }, [currentKey, trigger?.query]);
 
-  // Only fetched while the trigger that needs them is open; never retried on a refusal.
+  // A search word waits for the typing to pause; clearing it (back to a browse) takes effect at
+  // once, so backspacing out of a search redraws the groups without a 200ms gap.
+  useEffect(() => {
+    if (searchText === '') {
+      setDebouncedText('');
+      return;
+    }
+    if (searchText === debouncedText) return;
+    const timer = setTimeout(() => setDebouncedText(searchText), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [searchText, debouncedText]);
+
+  const projectKey = projectId ?? '__none__';
+  // The page a trigger would ask for right now: the one already gathered, unless the search word,
+  // the project or the trigger itself changed under it, in which case the first page of the new
+  // one. The trigger is part of the identity because a page gathered for one of them (the skills
+  // group's next page, say) is not an answer for another: at that offset every other group is
+  // empty, and the menu would show a project with nothing in it.
+  const request: CataloguePage = page.projectId === projectKey && page.q === debouncedText && page.kind === activeKind
+    ? page
+    : { projectId: projectKey, q: debouncedText, offset: 0, group: null, kind: activeKind };
+  // A debounced word that has not gone out yet is a read still coming, exactly as one in flight is.
+  const searchPending = searchText !== debouncedText;
+
+  // Only fetched while the trigger that needs them is open; never retried on a refusal. A search
+  // word still waiting for its pause asks for nothing yet: the browse page it would ask for first
+  // is a request the word on the way makes pointless.
   const catalogue = useQuery({
-    ...composerReferencesQuery(projectId ?? '__none__'),
-    enabled: Boolean(projectId) && (activeKind === '@' || activeKind === '/' || activeKind === '$'),
+    ...composerReferencesQuery(projectKey, { q: request.q, offset: request.offset }),
+    enabled: Boolean(projectId) && (activeKind === '@' || activeKind === '/' || activeKind === '$') && !searchPending,
     retry: false,
   });
   const projectFiles = useQuery({
-    ...projectFilesQuery(projectId ?? '__none__'),
+    ...projectFilesQuery(projectKey),
     enabled: Boolean(projectId) && activeKind === '@',
     retry: false,
   });
@@ -414,34 +589,60 @@ export function ComposerReferenceMenu({
     retry: false,
   });
 
+  // Each answer is folded into what is shown: a first page replaces it, a "load more" page only
+  // adds to its own group. The previous answer stays on screen while the next is asked for, so a
+  // keystroke never blanks the list.
+  useEffect(() => {
+    const data = catalogue.data;
+    if (!data) return;
+    setLoaded((previous) => nextCatalogue(previous, request, data));
+  }, [catalogue.data, request.projectId, request.q, request.offset, request.group, request.kind]);
+
   const sections = useMemo<ComposerSection[]>(() => {
     if (!activeTrigger) return [];
-    const data = catalogue.data;
-    const referencesOf = (category: Exclude<ComposerRefCategory, 'file'>): ComposerReference[] => {
-      if (!data) return [];
-      switch (category) {
-        case 'skill': return data.skills;
-        case 'knowledge': return data.knowledge;
-        case 'wiki': return data.wiki_pages;
-        case 'task': return data.tasks;
-        case 'machine': return data.machines;
-        case 'pool': return data.pools;
-      }
-    };
+    const shown = (category: ComposerCatalogueGroup): ComposerReference[] => loaded?.groups[category] ?? [];
     const optionsOf = (category: ComposerRefCategory): ComposerOption[] =>
       category === 'file'
         ? (projectFiles.data?.files ?? []).map(optionFromFile)
-        : referencesOf(category).map(optionFromReference);
+        : shown(category).map(optionFromReference);
+    // The row that asks for the next page of one group. It is offered only where a group's own
+    // prefix is on show — a browse, not a search across groups — because `offset` counts rows of
+    // the group's own order, which a ranked search result no longer is.
+    //
+    // Two groups are never offered it. Project files answer with the whole list, so there is no
+    // page to ask for. The Wiki group is offered search instead of a next page: one project may be
+    // granted several vaults and the service skips `offset` **per vault**, while the only number
+    // this menu can count is one flat count of shown rows — with two vaults holding rows, that
+    // number is neither vault's own offset and the page asked at it would skip rows. `?q=` filters
+    // every vault before its cap, so a page the browse cap left out is still reachable by name: a
+    // way in that cannot lose a row is worth more than a button that can.
+    const moreOf = (category: ComposerRefCategory, count: number): ComposerOption[] => {
+      if (category === 'file' || category === 'wiki') return [];
+      if (searchText !== '' || loaded === null || count === 0 || !tallyOf(loaded.hasMore, category)) return [];
+      return [{
+        key: `more:${category}:${count}`,
+        category,
+        label: t('proj.composer.refLoadMore'),
+        slug: null,
+        detail: '',
+        reference: null,
+        file: null,
+        command: null,
+        loadMore: { group: category, offset: count },
+      }];
+    };
 
     const groups: ComposerSection[] = [];
     if (activeTrigger.kind === '/' || activeTrigger.kind === '$') {
       // `$` and `/` both name skills; their prefix carries no category, so `parseReferenceQuery`
-      // only strips the trigger word and hands back the search text. Every skill the service sent
-      // is offered — the catalogue is where the bound lives, and one cap in one place is what
-      // keeps the box from offering less than the service is willing to name.
-      const query = parseReferenceQuery(activeTrigger.kind, activeTrigger.query).text;
-      const skills = rankComposerReferences(optionsOf('skill'), query);
-      if (skills.length > 0) groups.push({ key: 'skills', labelKey: GROUP_KEYS.skill, entries: skills });
+      // only strips the trigger word and hands back the search text. Every skill the page the
+      // service answered with holds is offered, and when it says it kept more back, the row at the
+      // end of the group asks for them.
+      const skills = rankComposerReferences(optionsOf('skill'), searchText);
+      const more = moreOf('skill', shown('skill').length);
+      if (skills.length > 0 || more.length > 0) {
+        groups.push({ key: 'skills', labelKey: GROUP_KEYS.skill, entries: [...skills, ...more] });
+      }
       // The quick commands belong to `/` alone; `$` is the skills trigger and nothing else.
       if (activeTrigger.kind === '$') return groups;
       const commandOptions: ComposerOption[] = [
@@ -456,6 +657,7 @@ export function ComposerReferenceMenu({
           reference: null,
           file: null,
           command: 'usage',
+          loadMore: null,
         },
         {
           key: 'command:status',
@@ -466,9 +668,10 @@ export function ComposerReferenceMenu({
           reference: null,
           file: null,
           command: 'status',
+          loadMore: null,
         },
       ];
-      const commands = commandOptions.filter((command) => commandMatches(command, query));
+      const commands = commandOptions.filter((command) => commandMatches(command, searchText));
       if (commands.length > 0) groups.push({ key: 'commands', labelKey: GROUP_KEYS.command, entries: commands });
       return groups;
     }
@@ -479,18 +682,25 @@ export function ComposerReferenceMenu({
       : ['knowledge', 'wiki', 'file', 'task', 'machine', 'pool'];
     // A word to search for is ranked across every category at once, so the best match is first
     // wherever it lives; a bare prefix, or no prefix at all, browses the groups in order.
-    if (parsed.text !== '') {
-      const matches = rankComposerReferences(categories.flatMap(optionsOf), parsed.text).slice(0, MATCH_LIMIT);
+    if (searchText !== '') {
+      const matches = rankComposerReferences(categories.flatMap(optionsOf), searchText).slice(0, MATCH_LIMIT);
       return matches.length > 0
         ? [{ key: 'matches', labelKey: parsed.category ? GROUP_KEYS[parsed.category] : null, entries: matches }]
         : [];
     }
     for (const category of categories) {
-      const entries = optionsOf(category).slice(0, GROUP_PREVIEW);
-      if (entries.length > 0) groups.push({ key: category, labelKey: GROUP_KEYS[category], entries });
+      // Files are capped here because their read has no paging; the catalogue's own groups are
+      // shown as far as the page they arrived on, and a group the service kept rows back for
+      // grows by asking for the next page rather than by showing less than it holds.
+      const entries = optionsOf(category);
+      const preview = category === 'file' ? entries.slice(0, FILE_PREVIEW) : entries;
+      const more = moreOf(category, preview.length);
+      if (preview.length > 0 || more.length > 0) {
+        groups.push({ key: category, labelKey: GROUP_KEYS[category], entries: [...preview, ...more] });
+      }
     }
     return groups;
-  }, [activeTrigger, catalogue.data, projectFiles.data, accounts.data, t]);
+  }, [activeTrigger, searchText, loaded, projectFiles.data, accounts.data, t]);
 
   const options = useMemo(() => sections.flatMap((section) => section.entries), [sections]);
   const optionIndexes = useMemo(
@@ -503,8 +713,20 @@ export function ComposerReferenceMenu({
   const isOpen = activeTrigger !== null;
   const activeOptionId = isOpen && options.length > 0 ? `${listboxId}-option-${safeIndex}` : null;
   const failure = queryFailure(catalogue) ?? queryFailure(projectFiles) ?? queryFailure(accounts);
-  const loading = isOpen && options.length === 0
-    && (catalogue.isLoading || (activeKind === '@' && projectFiles.isLoading) || (activeKind === '/' && accounts.isLoading));
+  // Not "nothing to show" but "not all in": a first read that has not answered, a debounced search
+  // word that has not gone out, or one of the menu's other reads still coming. What is already on
+  // screen stays there while this is true — the previous answer is better than a blank list.
+  const catalogueRead = Boolean(projectId) && activeKind !== null;
+  const loading = isOpen && (
+    searchPending
+    || (catalogueRead && catalogue.isPending)
+    || (activeKind === '@' && projectFiles.isPending)
+    || (activeKind === '/' && accounts.isPending)
+  );
+  // The rows on screen answer the fragment being typed only once that fragment's own read has
+  // come back. While a search word is waiting for its pause, or its answer is on the way, the
+  // list holds whatever was asked before — so it is not this list that Enter may act on.
+  const settled = !searchPending && !(catalogueRead && catalogue.isPending);
 
   // The list the highlights move through, and the panel the viewport is measured around.
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -557,6 +779,12 @@ export function ComposerReferenceMenu({
 
   function confirm(option: ComposerOption): void {
     if (!activeTrigger) return;
+    // The next page of a group: nothing is chosen and nothing is inserted — the trigger word
+    // stays in the box, and the answer is appended to the group this row sits at the end of.
+    if (option.loadMore) {
+      setPage({ projectId: projectKey, q: request.q, offset: option.loadMore.offset, group: option.loadMore.group, kind: activeKind });
+      return;
+    }
     const cleared = replaceTriggerText(value, activeTrigger, '');
     if (option.command === 'usage') {
       const summary = formatAccountUsageSummary(accounts.data);
@@ -599,6 +827,19 @@ export function ComposerReferenceMenu({
         if (event.key === 'Escape') {
           event.preventDefault();
           if (currentKey) setDismissKey(currentKey);
+          return true;
+        }
+        // A list may only be chosen from when it is *this* fragment's answer. While a search word
+        // is still waiting for its pause, or while the answer to it is on its way, the rows on
+        // screen belong to whatever was asked before: taking one would add a reference the owner
+        // never chose, and letting Enter through would send the half-typed word as prose. Either
+        // way the key is the popup's, and the arrows still walk what is there.
+        if (
+          !settled
+          && (event.key === 'Enter' || event.key === 'Tab')
+          && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey
+        ) {
+          event.preventDefault();
           return true;
         }
         if (options.length === 0) return false;
@@ -646,6 +887,8 @@ export function ComposerReferenceMenu({
       activeOptionId,
       listboxId,
       optionCount: isOpen ? options.length : 0,
+      loading,
+      settled,
     };
     const previous = lastState.current;
     if (
@@ -654,10 +897,12 @@ export function ComposerReferenceMenu({
       && previous.activeOptionId === next.activeOptionId
       && previous.listboxId === next.listboxId
       && previous.optionCount === next.optionCount
+      && previous.loading === next.loading
+      && previous.settled === next.settled
     ) return;
     lastState.current = next;
     onStateChange(next);
-  }, [onStateChange, isOpen, activeOptionId, listboxId, options.length]);
+  }, [onStateChange, isOpen, activeOptionId, listboxId, options.length, loading]);
 
   if (!activeTrigger) return null;
 
@@ -666,9 +911,13 @@ export function ComposerReferenceMenu({
     const selected = index === safeIndex;
     const alreadyPicked = option.reference !== null && pickedKeys.has(option.key);
     const unavailable = alreadyPicked || (atCapacity && option.reference !== null);
-    const Icon = OPTION_ICONS[option.category];
+    const Icon = option.loadMore ? ChevronDown : OPTION_ICONS[option.category];
     const showsSlug = optionShowsSlug(option);
     const hasNote = showsSlug || option.detail !== '';
+    // A skill that lives only on one machine is marked with that machine on the row itself, not
+    // only in the name: at 375px the marker is still there, and it is what tells two machines'
+    // same-title skills apart.
+    const machineId = option.reference?.kind === 'skill' ? option.reference.machine_id : null;
     return (
       <button
         key={option.key}
@@ -689,6 +938,12 @@ export function ComposerReferenceMenu({
       >
         <Icon className="size-3.5 flex-none self-start text-muted-foreground" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate font-semibold text-foreground" title={option.label}>{option.label}</span>
+        {machineId !== null ? (
+          <Badge tone="plain" className="flex-none text-2xs" title={machineId}>
+            <Monitor className="size-3" aria-hidden="true" />
+            <span className="min-w-0 truncate">{machineId}</span>
+          </Badge>
+        ) : null}
         {showsSlug ? (
           <span className="hidden min-w-0 max-w-[35%] flex-none truncate font-mono text-2xs text-faint sm:inline">{option.slug}</span>
         ) : null}
@@ -802,7 +1057,10 @@ export function ComposerReferenceTray({
     >
       {ordered.map((reference) => {
         const Icon = OPTION_ICONS[reference.kind];
-        const name = composerReferenceName(reference);
+        // The chip names the thing the same way the menu did, machine included: what the owner
+        // picked stays distinguishable from another machine's skill of the same name after the
+        // fact, which is the only place the choice can still be checked.
+        const name = composerReferenceDisplayName(reference);
         return (
           <li
             key={composerReferenceKey(reference)}

@@ -44,6 +44,10 @@ const MAX_DESC_CHARS = 600;
 const MAX_CONTENT_BYTES = 256 * 1024;
 const COMMIT_HEX = /^[0-9a-f]{7,40}$/i;
 const BRANCH_NAME_RE = /^[A-Za-z0-9._/-]{1,120}$/;
+// How many `(repo_path, commit)` answers the Markdown-path memory keeps. A commit is immutable,
+// so an answer can never go stale; the bound is only about how many vaults and commits one
+// process is asked about over its life.
+const REMEMBERED_COMMIT_PATHS = 32;
 
 const SECRET_PATTERNS: { pattern: RegExp; what: string }[] = [
   { pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/, what: '私钥' },
@@ -142,6 +146,29 @@ function safeWikiRelativePath(raw: string): string {
     throw new InputError(`Wiki 页面路径越界：${raw}`);
   }
   return norm;
+}
+
+// The SQL spelling of `wikiPathMatchesPrefixes` (`shared/wiki.ts`): one place writes this
+// predicate, so a list of pages and a count of pages can never disagree about which paths a
+// grant covers. Returns null when no prefix is given, which is `wikiPathMatchesPrefixes`'s
+// "every path"; otherwise the caller adds it to its own `WHERE`. The prefix is a bound
+// parameter, so no path character is a wildcard.
+//
+// The page's path is normalized first — backslashes to slashes, then leading slashes away —
+// exactly as `wikiPathMatchesPrefixes` does; SQLite spells the same two steps
+// `replace(path, '\', '/')` (the literal backslash needs no escape in SQL, only in this
+// template) and `ltrim(..., '/')`. `instr(norm, prefix) = 1` is exactly `startsWith(prefix)`
+// and `norm = prefix` is exactly equality; unlike `substr(norm, 1, length(prefix))` neither
+// depends on JS and SQLite agreeing on what the length of the prefix is.
+function sqlPathPrefixClause(prefixes: readonly string[], params: (string | number)[]): string | null {
+  const normPath = `ltrim(replace(path, '\\', '/'), '/')`;
+  const clauses: string[] = [];
+  for (const prefix of prefixes) {
+    if (prefix.endsWith('/')) clauses.push(`instr(${normPath}, ?) = 1`);
+    else clauses.push(`${normPath} = ?`);
+    params.push(prefix);
+  }
+  return clauses.length === 0 ? null : `(${clauses.join(' OR ')})`;
 }
 
 interface VaultRow {
@@ -372,13 +399,41 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     return sha;
   }
 
-  function listMarkdownPathsAtCommit(repoPath: string, commit: string): string[] {
+  // The raw `git ls-tree` answer: every Markdown path at one commit, in the repository's own
+  // order. Never called directly by a reader — `listMarkdownPathsAtCommit` remembers it.
+  function readMarkdownPathsAtCommit(repoPath: string, commit: string): readonly string[] {
     const out = runGit(repoPath, ['ls-tree', '-r', '--name-only', commit]);
     if (!out) return [];
     return out
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter((line) => line !== '' && line.toLowerCase().endsWith('.md') && !line.startsWith('raw/'));
+  }
+
+  // What Markdown paths exist at one commit, remembered per `(repo_path, commit)`. A commit is
+  // an immutable object: once `git ls-tree` has answered for it that answer can never go stale,
+  // so this memory carries no time-to-live and no invalidation — only a bound, and least
+  // recently used goes first. A `Map` iterates in insertion order, so deleting and re-inserting
+  // on a hit is the whole LRU. A failed read is not remembered: a repository that is missing
+  // now may be there next time, and callers treat the failure as "cannot verify this page"
+  // rather than as an answer.
+  const commitPathsMemory = new Map<string, readonly string[]>();
+  function listMarkdownPathsAtCommit(repoPath: string, commit: string): readonly string[] {
+    const key = `${repoPath}\u0000${commit}`;
+    const remembered = commitPathsMemory.get(key);
+    if (remembered !== undefined) {
+      commitPathsMemory.delete(key);
+      commitPathsMemory.set(key, remembered);
+      return remembered;
+    }
+    const paths = readMarkdownPathsAtCommit(repoPath, commit);
+    commitPathsMemory.set(key, paths);
+    while (commitPathsMemory.size > REMEMBERED_COMMIT_PATHS) {
+      const oldest = commitPathsMemory.keys().next().value;
+      if (oldest === undefined) break;
+      commitPathsMemory.delete(oldest);
+    }
+    return paths;
   }
 
   function readBlobAtCommit(repoPath: string, commit: string, path: string): string {
@@ -458,7 +513,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     }
 
     let commit: string;
-    let paths: string[];
+    let paths: readonly string[];
     const fileContents = new Map<string, string>();
     try {
       if (!targetCommit && !syncOpts.skipFetch) {
@@ -1102,10 +1157,16 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       for (const vault of vaults) {
         const access = effectiveProjectAccess(vault, projectId);
         if (!access) continue;
-        const pageCount = access.path_prefixes.length === 0
-          ? (db.get<{ c: number }>('SELECT COUNT(*) AS c FROM wiki_page WHERE vault_id = ?', vault.id)?.c ?? 0)
-          : db.all<{ path: string }>('SELECT path FROM wiki_page WHERE vault_id = ?', vault.id)
-              .filter((row) => wikiPathMatchesPrefixes(row.path, access.path_prefixes)).length;
+        // How many pages this grant covers: one `COUNT(*)` with the same prefix predicate
+        // `listPageRefs` filters by, rather than reading every path of the vault into memory and
+        // filtering here. The count is the number of the vault's pages inside the granted
+        // prefixes, deprecated ones included, exactly as before.
+        const countParams: (string | number)[] = [];
+        const prefixClause = sqlPathPrefixClause(access.path_prefixes, countParams);
+        const pageCount = db.get<{ c: number }>(
+          `SELECT COUNT(*) AS c FROM wiki_page WHERE vault_id = ?${prefixClause === null ? '' : ` AND ${prefixClause}`}`,
+          vault.id, ...countParams,
+        )?.c ?? 0;
         out.push({
           ...vaultOf(vault),
           grant: access.grant,
@@ -1135,29 +1196,12 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       const where = ['vault_id = ?', "status != 'deprecated'"];
       const params: (string | number)[] = [vaultId];
 
-      // `wikiPathMatchesPrefixes` (shared/wiki.ts) normalizes the page's path first — backslashes
-      // to slashes, then leading slashes away — and then, per prefix: one ending in `/` matches by
-      // `startsWith(prefix)`, any other matches only by equality. SQLite spells the same two steps
-      // `replace(path, '\', '/')` (the literal backslash needs no escape in SQL, only in this
-      // template) and `ltrim(..., '/')`; `instr(norm, prefix) = 1` is exactly `startsWith(prefix)`
-      // and `norm = prefix` is exactly equality. The prefix is a bound parameter, so no path
-      // character is a wildcard. An empty list is unmatched here and the predicate is left out,
-      // which is `wikiPathMatchesPrefixes`'s "every path".
-      const normPath = `ltrim(replace(path, '\\', '/'), '/')`;
-      const prefixClauses: string[] = [];
-      for (const prefix of options.pathPrefixes ?? []) {
-        if (prefix.endsWith('/')) {
-          // `instr(norm, prefix) = 1` is `norm.startsWith(prefix)` exactly, and unlike
-          // `substr(norm, 1, length(prefix))` it does not depend on JS and SQLite agreeing on
-          // what the length of the prefix is.
-          prefixClauses.push(`instr(${normPath}, ?) = 1`);
-          params.push(prefix);
-        } else {
-          prefixClauses.push(`${normPath} = ?`);
-          params.push(prefix);
-        }
-      }
-      if (prefixClauses.length > 0) where.push(`(${prefixClauses.join(' OR ')})`);
+      // The prefix predicate and its normalization live in one place (`sqlPathPrefixClause`);
+      // `listProjectVaults`'s `page_count` builds the same clause, so a count and a list can
+      // never disagree. An empty list is unmatched there and the predicate is left out, which is
+      // `wikiPathMatchesPrefixes`'s "every path".
+      const prefixClause = sqlPathPrefixClause(options.pathPrefixes ?? [], params);
+      if (prefixClause !== null) where.push(prefixClause);
 
       // Case-insensitive substring, with `instr` rather than `LIKE` so `%` and `_` in what was
       // typed are literal. SQLite's `lower()` folds ASCII; CJK has no case to fold, which is the
@@ -1175,6 +1219,31 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       }
       return db.all<WikiPageRef>(sql, ...params);
     },
+
+    // One page's metadata by identity, for checking a posted reference without listing a vault
+    // (service/composer-refs.ts). Naming a page works the two ways `readPage` accepts: its id
+    // first, its path second. A deprecated page is still returned — the caller decides, and the
+    // menu already filters those out in SQL. Null means no such page in this vault.
+    pageRef(vaultId: string, pageId: string): WikiPageRef | null {
+      requireVault(vaultId);
+      const row = db.get<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? AND page_id = ?', vaultId, pageId)
+        ?? db.get<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? AND path = ?', vaultId, pageId);
+      return row === undefined ? null : {
+        page_id: row.page_id,
+        path: row.path,
+        title: row.title,
+        summary: row.summary,
+        status: row.status,
+        commit_sha: row.commit_sha,
+      };
+    },
+
+    // Every Markdown path that exists at one commit, remembered per `(repo_path, commit)` (see
+    // the memory above). A completion menu intersects this with the index to prove a candidate
+    // page really exists at the commit the project reads at; a repository or commit that cannot
+    // be read throws, and the caller drops the candidate rather than offering a page it cannot
+    // check. It is not for listing a vault — `listPageRefs` does that in SQL.
+    listMarkdownPathsAtCommit,
 
     readPage(vaultId: string, pageId: string, options?: { projectId?: string; commit?: string }): (WikiPage & { backlinks: string[]; vault_name: string }) {
       const vault = requireVault(vaultId);

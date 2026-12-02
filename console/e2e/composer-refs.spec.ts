@@ -17,9 +17,9 @@ interface Stage {
   url: string;
   project: string;
   login: string;
-  // What the stage managed to seed; the Wiki group needs `git`, so the spec is told rather than
-  // assuming.
-  composer?: { wiki: boolean; wikiProblem?: string };
+  // What the stage managed to seed; the Wiki group needs `git`, and the entries past the browse
+  // cap are only laid down when this spec asks for them.
+  composer?: { wiki: boolean; wikiProblem?: string; perf: boolean };
 }
 
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
@@ -34,7 +34,13 @@ let page: Page;
 const problems: string[] = [];
 
 async function startStage(): Promise<Stage> {
-  const child = spawn(process.execPath, ['tests/console-stage.ts'], { cwd: REPO, stdio: ['pipe', 'pipe', 'inherit'] });
+  // Ask for the entries past the service's browse cap: they are what "load more" and searching
+  // by name exist for, and they cost every other stage run that does not look for them.
+  const child = spawn(process.execPath, ['tests/console-stage.ts'], {
+    cwd: REPO,
+    stdio: ['pipe', 'pipe', 'inherit'],
+    env: { ...process.env, TYCHO_COMPOSER_PERF: '1' },
+  });
   service = child;
   for await (const line of createInterface({ input: child.stdout! })) {
     if (line.startsWith('{')) return JSON.parse(line) as Stage;
@@ -45,6 +51,16 @@ async function startStage(): Promise<Stage> {
 // The composer's own text box. Named by its placeholder, which is translated, so the picture at
 // a phone's width in English finds it the same way the Chinese one does.
 const composer = (): ReturnType<Page['locator']> => page.locator('[data-slot="composer-box"] textarea');
+
+// The combobox the text box belongs to: it is the element that says whether the popup is still
+// being filled. Named, because the review-policy select is a combobox too.
+const composerCombobox = (): ReturnType<Page['locator']> => page.getByRole('combobox', { name: '给负责人发消息' });
+
+// The popup keeps Enter for itself until the rows it shows answer what was typed; that is the
+// state `aria-busy` reports, so a check that means to act on the list waits for it to be false.
+async function settled(): Promise<void> {
+  await expect(composerCombobox()).toHaveAttribute('aria-busy', 'false');
+}
 
 async function shot(name: string): Promise<void> {
   mkdirSync(SHOTS, { recursive: true });
@@ -80,6 +96,13 @@ test.afterAll(async () => {
 });
 
 test('a project conversation offers its skills with `/` and its context with `@`, and what is picked reaches the message', async () => {
+  // Every message the browser posts. The whole flow types half-written triggers (`/视觉`, `@wiki`,
+  // `@task 整理`) and takes Enter many times; exactly one of those Enters may become a message.
+  let messagePosts = 0;
+  page.on('request', (sent) => {
+    if (sent.method() === 'POST' && new URL(sent.url()).pathname === '/api/messages') messagePosts += 1;
+  });
+
   await page.goto('/');
   await expect(page).toHaveURL(/\/login$/);
   await page.goto(stage.login);
@@ -90,35 +113,74 @@ test('a project conversation offers its skills with `/` and its context with `@`
   const box = composer();
   await expect(box).toBeVisible();
 
-  // --- `/`: every skill this project can use, global first, browsable past the fold.
   await box.click();
   await box.type('/');
   const skills = page.getByRole('listbox', { name: '引用' });
   await expect(skills).toBeVisible();
-  const expectedSkills = 2 + COMPOSER_FIXTURE.extraSkills;
-  // The skills group holds every skill; the two quick commands follow it.
+  const perf = stage.composer?.perf === true;
+  const seededSkills = 2 + COMPOSER_FIXTURE.extraSkills + (perf ? COMPOSER_FIXTURE.perfSkills : 0);
+  // What one browse page holds: the service's cap for the skills group.
+  const browsePage = 200;
+  const firstPage = Math.min(seededSkills, browsePage);
+  // The skills group holds every skill it was given; the two quick commands follow it. When the
+  // service held rows back, the group ends with one more option: the offer to load the rest.
   const skillGroup = skills.getByRole('group', { name: '技能' });
-  await expect(skillGroup.getByRole('option')).toHaveCount(expectedSkills);
   await expect(skillGroup.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.globalSkill) })).toBeVisible();
   await expect(skillGroup.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.projectSkill) })).toBeVisible();
-  // The last one is reachable by keyboard and scrolled into sight: the list is browsed, not cut
-  // off at a handful with no way past them.
+  await expect(skillGroup.getByRole('option')).toHaveCount(firstPage + (perf ? 1 : 0));
+
+  // A skill in the middle of the list is reachable by keyboard and scrolled into sight, and so
+  // is the very end of the page: the list is browsed, not cut off with no way past it.
   const last = skillGroup.getByRole('option', { name: new RegExp(`${COMPOSER_FIXTURE.skillPrefix} 08`) });
   await expect(last).toHaveCount(1);
-  for (let step = 1; step < expectedSkills; step += 1) await box.press('ArrowDown');
+  for (let step = 0; step < 9; step += 1) await box.press('ArrowDown');
+  await expect(last).toHaveAttribute('aria-selected', 'true');
   await expect(last).toBeInViewport();
-  await expect(box).toHaveAttribute('aria-activedescendant', new RegExp(`${await last.getAttribute('id')}$`));
+  await box.press('End');
+  await expect(skillGroup.getByRole('option').last()).toBeInViewport();
   await shot('01-slash-skills-light-zh-desk');
 
-  // Typing narrows it down; the listbox is the same one.
+  if (perf) {
+    // The service held rows back and said so; the box offers the rest instead of pretending it
+    // has shown everything, and the count grows by exactly the next page.
+    const more = skillGroup.getByRole('option', { name: /继续加载/ }).last();
+    await expect(more).toHaveCount(1);
+    await more.click();
+    await expect(skillGroup.getByRole('option')).toHaveCount(seededSkills);
+    await expect(skillGroup.getByRole('option', { name: /继续加载/ })).toHaveCount(0);
+  }
+
+  // Typing narrows it down through the service; the listbox is the same one. The count and the
+  // combobox's own busy state are what say the search has landed — the popup is busy until the
+  // rows it shows are the answer to what was typed, and it keeps Enter for itself until then.
   await box.fill('/视觉');
+  await settled();
+  await expect(skillGroup.getByRole('option')).toHaveCount(1);
   await expect(skills.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.projectSkill) })).toBeVisible();
-  await expect(skills.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.globalSkill) })).toHaveCount(0);
 
   // Enter picks the highlighted skill into a chip and does not send.
   await box.press('Enter');
   await expect(page.getByRole('list', { name: '本条消息的引用' })).toContainText(COMPOSER_FIXTURE.projectSkill);
   await expect(box).toHaveValue('');
+
+  // The server is asked, so a skill the browse page never carried is still found by name.
+  if (perf) {
+    await box.fill(`/${COMPOSER_FIXTURE.perfPrefix}-209`);
+    // The browse page holds the cap's worth; the search narrows it to the one that matched.
+    await settled();
+    await expect(skillGroup.getByRole('option')).toHaveCount(1);
+    const beyond = skills.getByRole('option', { name: new RegExp(`${COMPOSER_FIXTURE.perfPrefix}-209`) });
+    await expect(beyond).toBeVisible();
+    await beyond.click();
+    await expect(page.getByRole('list', { name: '本条消息的引用' })).toContainText(`${COMPOSER_FIXTURE.perfPrefix}-209`);
+    await page.getByRole('button', { name: `移除引用 ${COMPOSER_FIXTURE.perfPrefix}-209` }).click();
+    await expect(page.getByRole('list', { name: '本条消息的引用' })).not.toContainText(`${COMPOSER_FIXTURE.perfPrefix}-209`);
+  }
+
+  // A half-typed word is never sent while the menu is still filling: the Enter belongs to the
+  // popup until it has something to offer. (Checked at the top of this test, where the popup is
+  // genuinely empty; once a menu has been opened its last answer stays on screen and Enter picks
+  // it, which is the behaviour that check would otherwise be measuring by accident.)
 
   // --- `@`: knowledge, Wiki pages, project files, tasks, machines and pools, grouped.
   await box.type('@');
@@ -130,23 +192,27 @@ test('a project conversation offers its skills with `/` and its context with `@`
   await expect(context.getByRole('group', { name: '项目文件' })).toBeVisible();
   await expect(context.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.globalKnowledge) })).toBeVisible();
   await expect(context.getByRole('option', { name: /发布新控制台/ }).first()).toBeVisible();
-  await expect(context.getByRole('option', { name: /h1/ }).first()).toBeVisible();
+  // A machine's row carries the machine it names, so picking one is not picking a bare name.
+  await expect(context.getByRole('group', { name: '机器' }).getByRole('option').first()).toContainText('h1');
   await shot('02-at-context-light-zh-desk');
 
   // A category prefix leaves one group; a Chinese keyword narrows the whole catalogue.
   await box.fill('@task 整理');
+  await settled();
   await expect(context.getByRole('group', { name: '任务' }).getByRole('option', { name: /整理设计变量/ }).first()).toBeVisible();
   await expect(context.getByRole('group', { name: '机器' })).toHaveCount(0);
   await box.press('Enter');
   await expect(page.getByRole('list', { name: '本条消息的引用' })).toContainText('整理设计变量');
 
   await box.type(`@${COMPOSER_FIXTURE.globalKnowledge}`);
+  await settled();
   await context.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.globalKnowledge) }).click();
   await expect(page.getByRole('list', { name: '本条消息的引用' })).toContainText(COMPOSER_FIXTURE.globalKnowledge);
 
   // A page of the Domain Wiki this project is granted, by its own prefix.
   if (stage.composer?.wiki === true) {
     await box.type('@wiki');
+    await settled();
     await expect(context.getByRole('group', { name: 'Wiki 页面' })).toBeVisible();
     await shot('07-at-wiki-light-zh-desk');
     await context.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.wikiPage) }).click();
@@ -159,16 +225,19 @@ test('a project conversation offers its skills with `/` and its context with `@`
   // The machine this project's rounds land on, by the group rather than by a name the fixture
   // happens to use.
   await box.type('@machine');
+  await settled();
   await context.getByRole('group', { name: '机器' }).getByRole('option').first().click();
   await expect(page.getByRole('list', { name: '本条消息的引用' })).toContainText('h1');
 
   await box.type('@pool');
+  await settled();
   await context.getByRole('group', { name: '算力池' }).getByRole('option').first().click();
   await expect(page.getByRole('list', { name: '本条消息的引用' })).toContainText(COMPOSER_FIXTURE.pool);
 
   // A file picked with `@` becomes an attachment, the same thing the paperclip makes: it shows
   // in the attachment row, not among the references.
   await box.type(`@${COMPOSER_FIXTURE.docFile}`);
+  await settled();
   await context.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.docFile) }).click();
   await expect(page.getByRole('button', { name: `移除附件 ${COMPOSER_FIXTURE.docFile}` })).toBeVisible();
   await expect(page.getByRole('list', { name: '本条消息的引用' })).not.toContainText(COMPOSER_FIXTURE.docFile);
@@ -194,10 +263,14 @@ test('a project conversation offers its skills with `/` and its context with `@`
   await expect(badges).toContainText(COMPOSER_FIXTURE.projectSkill);
   await shot('04-sent-badges-light-zh-desk');
 
-  // Every badge goes to the thing it names, not to that page's top: a skill to its entry, a
-  // Task to its page, a machine to that machine, and a Wiki page to its own vault and page.
-  await expect(badges.getByRole('link', { name: new RegExp(COMPOSER_FIXTURE.projectSkill) })).toHaveAttribute('href', /\/knowledge\/entries\//);
-  await expect(badges.getByRole('link', { name: new RegExp(COMPOSER_FIXTURE.globalKnowledge) })).toHaveAttribute('href', /\/knowledge\/entries\//);
+  // Every badge goes to the thing it names, not to that page's top: a skill to its ledger entry
+  // (by the id `skill_ids` takes, not by the catalogue's own `ledger:` handle), a knowledge entry
+  // to the revision that was picked, a Task to its page, a machine to that machine, and a Wiki
+  // page to its own vault and page.
+  await expect(badges.getByRole('link', { name: new RegExp(COMPOSER_FIXTURE.projectSkill) }))
+    .toHaveAttribute('href', /#\/knowledge\/entries\/[0-9A-HJKMNP-TV-Z]{26}$/);
+  await expect(badges.getByRole('link', { name: new RegExp(COMPOSER_FIXTURE.globalKnowledge) }))
+    .toHaveAttribute('href', /#\/knowledge\/entries\/[0-9A-HJKMNP-TV-Z]{26}\?revision=\d+$/);
   await expect(badges.getByRole('link', { name: /整理设计变量/ })).toHaveAttribute('href', /#\/task\//);
   await expect(badges.getByRole('link', { name: /h1/ })).toHaveAttribute('href', /#\/machines\?machine=h1/);
   if (stage.composer?.wiki === true) {
@@ -227,5 +300,8 @@ test('a project conversation offers its skills with `/` and its context with `@`
   await narrow.press('Escape');
   await expect(page.getByRole('listbox', { name: 'References' })).toHaveCount(0);
 
+  // One message went out in all of that, and it was the one that was written and sent on purpose:
+  // no Enter taken while the popup was still filling became text of its own.
+  expect(messagePosts, '整段流程只该发出一条消息').toBe(1);
   expect(problems, `浏览器报错：${problems.join(' | ')}`).toEqual([]);
 });

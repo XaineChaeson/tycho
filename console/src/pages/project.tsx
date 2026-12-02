@@ -569,41 +569,54 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
                 {uploading ? <Loader2 className="size-4 animate-spin" /> : <Paperclip className="size-4" />}
               </Button>
             </Tooltip>
-            <Textarea
-              ref={input}
-              rows={1}
-              placeholder={quotes.length > 0 ? t('project.composerPlaceholderWithQuotes') : t('project.composerPlaceholder')}
+            {/* The combobox owns the popup: `aria-expanded` and `aria-haspopup` belong on it (they
+                are not roles a `textarea` may carry), while the textbox keeps the properties a
+                textbox *does* support — `aria-autocomplete` and `aria-activedescendant` — and
+                points at the same listbox by id. The textarea stays a multi-line textbox with its
+                IME behaviour; only the wrapper is the combobox. */}
+            <div
+              role="combobox"
               aria-label={t('project.composerPlaceholder')}
-              // The combobox semantics the reference menu follows: the textbox keeps its own
-              // role (the console's tests and the page's shape read it as a textbox) and points
-              // at the listbox by id, saying which option is current.
-              aria-autocomplete="list"
               aria-haspopup="listbox"
               aria-expanded={menuState?.open === true}
               aria-controls={menuState?.open === true ? menuState.listboxId : undefined}
-              aria-activedescendant={menuState?.open === true ? menuState.activeOptionId ?? undefined : undefined}
-              className="max-h-[40vh] min-h-8 flex-1 overflow-y-auto border-0 bg-transparent px-1 py-1.5 text-base shadow-none focus:outline-0 read-only:bg-transparent"
-              value={draft}
-              readOnly={sending !== null}
-              onChange={(event) => {
-                live.type(event.target.value);
-                syncCaretFromEl(event.target);
-              }}
-              onSelect={(event) => syncCaretFromEl(event.currentTarget)}
-              onClick={(event) => syncCaretFromEl(event.currentTarget)}
-              onKeyUp={(event) => syncCaretFromEl(event.currentTarget)}
-              onCompositionStart={() => {
-                composingRef.current = true;
-                setComposing(true);
-              }}
-              onCompositionEnd={(event) => {
-                composingRef.current = false;
-                setComposing(false);
-                syncCaretFromEl(event.currentTarget);
-              }}
-              onPaste={onPaste}
-              onKeyDown={onKeyDown}
-            />
+              // While the popup holds a previous fragment's answer rather than this one's, it is
+              // still being filled: that is what `aria-busy` says, and it is the same condition
+              // under which the popup keeps Enter and Tab for itself.
+              aria-busy={menuState?.settled === false}
+              className="flex min-w-0 flex-1 items-end"
+            >
+              <Textarea
+                ref={input}
+                rows={1}
+                placeholder={quotes.length > 0 ? t('project.composerPlaceholderWithQuotes') : t('project.composerPlaceholder')}
+                aria-label={t('project.composerPlaceholder')}
+                aria-autocomplete="list"
+                aria-controls={menuState?.open === true ? menuState.listboxId : undefined}
+                aria-activedescendant={menuState?.open === true ? menuState.activeOptionId ?? undefined : undefined}
+                className="max-h-[40vh] min-h-8 flex-1 overflow-y-auto border-0 bg-transparent px-1 py-1.5 text-base shadow-none focus:outline-0 read-only:bg-transparent"
+                value={draft}
+                readOnly={sending !== null}
+                onChange={(event) => {
+                  live.type(event.target.value);
+                  syncCaretFromEl(event.target);
+                }}
+                onSelect={(event) => syncCaretFromEl(event.currentTarget)}
+                onClick={(event) => syncCaretFromEl(event.currentTarget)}
+                onKeyUp={(event) => syncCaretFromEl(event.currentTarget)}
+                onCompositionStart={() => {
+                  composingRef.current = true;
+                  setComposing(true);
+                }}
+                onCompositionEnd={(event) => {
+                  composingRef.current = false;
+                  setComposing(false);
+                  syncCaretFromEl(event.currentTarget);
+                }}
+                onPaste={onPaste}
+                onKeyDown={onKeyDown}
+              />
+            </div>
             <Tooltip text={t('project.sendTooltip')}>
               <Button
                 variant="primary"

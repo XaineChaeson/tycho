@@ -113,21 +113,39 @@ export interface ComposerReferences {
 }
 
 // What `GET /api/projects/:id/composer-references` answers: everything the box may offer for one
-// project and nothing of any other.
+// project and nothing of any other, plus which groups the service held rows back from. A box that
+// is told "there is more" can offer to load it instead of pretending it has shown everything
+// (`?offset=` asks for the next slice).
+export interface ComposerReferenceTally {
+  skills: boolean;
+  knowledge: boolean;
+  wiki_pages: boolean;
+  tasks: boolean;
+  machines: boolean;
+  pools: boolean;
+}
+
 export interface ComposerReferenceCatalogue extends ComposerReferences {
   project_id: string;
   generated_at: string;
+  has_more: ComposerReferenceTally;
+}
+
+export function emptyComposerReferenceTally(): ComposerReferenceTally {
+  return { skills: false, knowledge: false, wiki_pages: false, tasks: false, machines: false, pools: false };
 }
 
 export function emptyComposerReferences(): ComposerReferences {
   return { skills: [], knowledge: [], wiki_pages: [], tasks: [], machines: [], pools: [] };
 }
 
-// One identity per reference, so the same thing picked twice is one chip and one line.
+// One identity per reference, so the same thing picked twice is one chip and one line. A
+// knowledge entry is identified by the revision the owner picked, not by "whatever is in force
+// now": two revisions of one entry are two references, and the Lead is told which one was meant.
 export function composerReferenceKey(reference: ComposerReference): string {
   switch (reference.kind) {
     case 'skill': return `skill:${reference.id}`;
-    case 'knowledge': return `knowledge:${reference.id}`;
+    case 'knowledge': return `knowledge:${reference.id}@${reference.revision}`;
     case 'wiki': return `wiki:${reference.vault_id}/${reference.page_id}`;
     case 'task': return `task:${reference.id}`;
     case 'machine': return `machine:${reference.id}`;
@@ -145,6 +163,16 @@ export function composerReferenceName(reference: ComposerReference): string {
     case 'machine': return reference.name;
     case 'pool': return reference.name;
   }
+}
+
+// What a menu row and a chip show. A skill that exists only on one machine is not the skill of
+// the same name elsewhere, so its machine travels with it everywhere the owner reads the name —
+// two machines' same-slug skills must not look like one thing before or after being picked.
+export function composerReferenceDisplayName(reference: ComposerReference): string {
+  if (reference.kind === 'skill' && reference.origin === 'machine' && reference.machine_id !== null) {
+    return `${reference.title} · ${reference.machine_id}`;
+  }
+  return composerReferenceName(reference);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

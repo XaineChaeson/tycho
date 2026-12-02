@@ -15,10 +15,10 @@ import { parseAttachmentIds } from '../service/project-files.ts';
 import { createTools } from '../service/tools.ts';
 import type { Ledger } from '../service/ledger.ts';
 import type { Fixture } from './helpers.ts';
-import type { ComposerReference, ComposerReferenceCatalogue } from '../shared/composer-references.ts';
+import { composerReferenceKey, parseMessageReferences, type ComposerReference, type ComposerReferenceCatalogue } from '../shared/composer-references.ts';
 import { consoleApp } from './console-helpers.ts';
 import { accepting, fixture, holdMachine, memoryLogins, NODES_TUNED, testMachine, USER } from './helpers.ts';
-import { create as proposal, OWNER, OWNER_SAYS, ownerEntry } from './knowledge-helpers.ts';
+import { create as proposal, EVIDENCE, OWNER, OWNER_SAYS, output, ownerEntry, WHY } from './knowledge-helpers.ts';
 
 type App = Awaited<ReturnType<typeof consoleApp>>;
 
@@ -44,8 +44,12 @@ function makeWikiRepo(t: TestContext, file: string, title: string, body: string)
   return dir;
 }
 
-const catalogueOf = async (app: App, projectId: string): Promise<ComposerReferenceCatalogue> => {
-  const response = await app.get(`/api/projects/${projectId}/composer-references`);
+const catalogueOf = async (app: App, projectId: string, params: { q?: string; offset?: number } = {}): Promise<ComposerReferenceCatalogue> => {
+  const search = new URLSearchParams();
+  if (params.q !== undefined) search.set('q', params.q);
+  if (params.offset !== undefined) search.set('offset', String(params.offset));
+  const suffix = search.size === 0 ? '' : `?${search}`;
+  const response = await app.get(`/api/projects/${projectId}/composer-references${suffix}`);
   assert.equal(response.status, 200);
   return await response.json() as ComposerReferenceCatalogue;
 };
@@ -167,6 +171,8 @@ test('补全路由严格按项目隔离，且答案里没有凭据', async (t) =
   assert.deepEqual(catA.machines.map(({ id }) => id), ['refs-a']);
   assert.deepEqual(catA.machines[0], { kind: 'machine', id: 'refs-a', name: 'refs-a', pool_id: null, ephemeral: false, detail: 'refs-a' });
   assert.deepEqual(catA.pools.map(({ id }) => id), ['refs-pool-a']);
+  // A project this small holds nothing back, and each of the six groups says so.
+  assert.deepEqual(catA.has_more, { skills: false, knowledge: false, wiki_pages: false, tasks: false, machines: false, pools: false });
 
   // And the same the other way round.
   const catB = await catalogueOf(app, b);
@@ -300,6 +306,7 @@ test('空项目的六个分组都是空数组，project_id 原样回显', async 
   assert.deepEqual(cat.tasks, []);
   assert.deepEqual(cat.machines, []);
   assert.deepEqual(cat.pools, []);
+  assert.deepEqual(cat.has_more, { skills: false, knowledge: false, wiki_pages: false, tasks: false, machines: false, pools: false });
   assert.ok(!Number.isNaN(Date.parse(cat.generated_at)));
 });
 
@@ -447,4 +454,93 @@ test('[主人引用] 段落给出可以直接填进工具参数的准确标识',
     ])!.split('\n')[1],
     '- 机器本机技能 本机技能（不在主机技能目录里，不能填 skill_ids；只在机器 refs-a 上可用，本机 slug=local-a）',
   );
+});
+
+test('offset 分页：第 2 页与第 1 页不重叠，has_more 到最后一页为 false', async (t) => {
+  const f = fixture(t);
+  const project = f.ledger.createProject({ name: '分页', loginMode: 'all' }, USER);
+  for (let index = 0; index < 100; index += 1) {
+    f.ledger.createTask({ projectId: project, title: `分页任务 ${String(index).padStart(3, '0')}`, goal: 'g', acceptance: 'a', roleId: 'implement' }, USER);
+  }
+  const app = await consoleApp(t, { f });
+
+  // The first page is the browse cap; the rest is held back and the answer says so.
+  const first = await catalogueOf(app, project);
+  assert.equal(first.tasks.length, 80, '浏览上限是 80');
+  assert.equal(first.has_more.tasks, true);
+  assert.deepEqual(Object.keys(first.has_more).sort(), ['knowledge', 'machines', 'pools', 'skills', 'tasks', 'wiki_pages']);
+
+  const second = await catalogueOf(app, project, { offset: 80 });
+  assert.equal(second.tasks.length, 20);
+  assert.equal(second.has_more.tasks, false, '取到最后一页就没有更多了');
+  const firstIds = new Set(first.tasks.map(({ id }) => id));
+  assert.deepEqual(second.tasks.filter(({ id }) => firstIds.has(id)), [], '第 2 页不该重复第 1 页');
+  assert.equal(new Set([...first.tasks, ...second.tasks].map(({ id }) => id)).size, 100, '两页合起来正好是全部任务');
+
+  // The offset walks the search's own order too, and is the same slice of the same group.
+  const searched = await catalogueOf(app, project, { q: '分页任务', offset: 90 });
+  assert.equal(searched.tasks.length, 10);
+  assert.equal(searched.has_more.tasks, false);
+
+  // Past the end: every group empty, and no group claims to hold anything back.
+  const beyond = await catalogueOf(app, project, { offset: 1_000 });
+  assert.deepEqual([beyond.skills, beyond.knowledge, beyond.wiki_pages, beyond.tasks, beyond.machines, beyond.pools], [[], [], [], [], [], []]);
+  assert.deepEqual(beyond.has_more, { skills: false, knowledge: false, wiki_pages: false, tasks: false, machines: false, pools: false });
+
+  // Blank is the first page, as if it were never sent.
+  assert.equal((await app.get(`/api/projects/${project}/composer-references?offset=`)).status, 200);
+  // Anything that is not a whole, non-negative number is refused rather than rounded.
+  for (const bad of ['-1', 'abc', '1.5']) {
+    const response = await app.get(`/api/projects/${project}/composer-references?offset=${bad}`);
+    assert.equal(response.status, 400, `offset=${bad} 应当被拒`);
+  }
+});
+
+test('知识引用带 @修订：选中的旧修订原样落库并被 [主人引用] 说出来', async (t) => {
+  const f = fixture(t);
+  const project = f.ledger.createProject({ name: '知识修订', loginMode: 'all' }, USER);
+  const entry = ownerEntry(f, { title: '发布流程', when_to_use: '要发布时', project_ids: [project] });
+  // A second revision: another title, another scope. What is in force is the newer one; a
+  // reference may still name the older, and then that is what the Lead is told about.
+  f.ledger.propose({
+    inputs: [{ knowledge_id: entry, revision: 1, disposition: 'revise' }],
+    outputs: [output({ revises: entry, title: '发布流程 v2', when_to_use: '要发布时（改过）', project_ids: null, loading: 'on_demand', body: '第二版正文' })],
+    why: WHY,
+    evidence: EVIDENCE,
+  }, OWNER_SAYS, OWNER);
+  const app = await consoleApp(t, { f });
+
+  const catalogue = await catalogueOf(app, project);
+  assert.deepEqual(catalogue.knowledge.find(({ id }) => id === entry), {
+    kind: 'knowledge', id: entry, revision: 2, title: '发布流程 v2', detail: '要发布时（改过）', scope: 'global', loading: 'on_demand',
+  });
+
+  const at = (revision: number): ComposerReference =>
+    ({ kind: 'knowledge', id: entry, revision, title: '客户端伪造', detail: '客户端伪造', scope: 'project', loading: 'resident' });
+  const sent = await app.post('/api/messages', { text: '按旧修订办', project_id: project, references: [at(1)] });
+  assert.equal(sent.status, 201);
+  const received = (await sent.json()) as { id: string };
+  const stored = parseMessageReferences(f.ledger.getMessage(received.id).attachments_json);
+  // The stored copy is the revision the owner picked: its title, its "when to use", its scope
+  // and its loading — not the ones in force now, and never the client's words.
+  assert.deepEqual(stored, [{ kind: 'knowledge', id: entry, revision: 1, title: '发布流程', detail: '要发布时', scope: 'project', loading: 'on_demand' }]);
+  assert.deepEqual(
+    renderComposerReferenceSection(stored)!.split('\n')[1],
+    `- 知识 发布流程（knowledge_id=${entry}@1, 范围=项目, 加载=按需）`,
+  );
+
+  // Two revisions of one entry are two references, so a message may carry both and the Lead is
+  // told which is which.
+  const newer = await app.post('/api/messages', { text: '按新修订办', project_id: project, references: [at(2)] });
+  assert.equal(newer.status, 201);
+  const storedNewer = parseMessageReferences(f.ledger.getMessage(((await newer.json()) as { id: string }).id).attachments_json);
+  assert.deepEqual(storedNewer, [{ kind: 'knowledge', id: entry, revision: 2, title: '发布流程 v2', detail: '要发布时（改过）', scope: 'global', loading: 'on_demand' }]);
+  assert.notEqual(composerReferenceKey(stored[0]!), composerReferenceKey(storedNewer[0]!));
+
+  // A revision that never existed is refused by name, and nothing is written.
+  const before = f.count('message');
+  const missing = await app.post('/api/messages', { text: '不存在的修订', project_id: project, references: [at(9)] });
+  assert.equal(missing.status, 400);
+  assert.match(((await missing.json()) as { error: string }).error, new RegExp(`${entry} 的修订 9 不存在`));
+  assert.equal(f.count('message'), before, '被拒的消息一条都不写进账本');
 });

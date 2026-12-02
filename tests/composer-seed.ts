@@ -26,10 +26,12 @@ const PNG = Buffer.from(
 
 // What the seed managed to lay down, so the browser spec can say so rather than quietly assert
 // nothing. The Wiki part needs `git` on PATH: a vault is indexed out of a real repository, and
-// there is no second way to make one.
+// there is no second way to make one. The perf part is opt-in (`TYCHO_COMPOSER_PERF=1`) because
+// two hundred entries cost every other stage run that does not look for them.
 export interface ComposerSeedResult {
   wiki: boolean;
   wikiProblem?: string;
+  perf: boolean;
 }
 
 export function seedComposerFixture(ledger: Ledger, { dataDir, projectId }: { dataDir: string; projectId: string }): ComposerSeedResult {
@@ -88,6 +90,27 @@ export function seedComposerFixture(ledger: Ledger, { dataDir, projectId }: { da
     });
   }
 
+  // Past the service's browse cap: the list a menu gets is truncated, and the two things that
+  // make that survivable are "load more" and searching by name. Written in batches because one
+  // change carries at most twenty outputs.
+  const perf = process.env.TYCHO_COMPOSER_PERF === '1';
+  if (perf) {
+    for (let at = 0; at < COMPOSER_FIXTURE.perfSkills; at += 20) {
+      const outputs = Array.from({ length: Math.min(20, COMPOSER_FIXTURE.perfSkills - at) }, (_unused, offset) => {
+        const index = String(at + offset).padStart(3, '0');
+        return {
+          title: `${COMPOSER_FIXTURE.perfPrefix}-${index}`,
+          when_to_use: `第 ${index} 条技能，浏览上限之外就得靠搜。`,
+          body: `## 步骤\n\n${index}。`,
+          project_ids: [projectId],
+          loading: 'on_demand' as const,
+          roles: [],
+        };
+      });
+      ledger.propose({ kind: 'skill', outputs, why: WHY, evidence: [...EVIDENCE] }, { ...OWNER_SAYS }, OWNER);
+    }
+  }
+
   const file = (name: string, mime: string, bytes: Buffer, summary: string): void => {
     const row = ledger.createProjectFile({
       projectId,
@@ -113,13 +136,13 @@ export function seedComposerFixture(ledger: Ledger, { dataDir, projectId }: { da
     max_nodes: 2,
   }, OWNER);
 
-  return seedWikiVault(ledger, { dataDir, projectId });
+  return { ...seedWikiVault(ledger, { dataDir, projectId }), perf };
 }
 
 // A Domain Wiki the project is granted: a real repository with one page, indexed through the
 // same entry point the console uses. A vault is indexed out of a repository and there is no
 // second way to make one, so a host without `git` gets no Wiki group — reported, not guessed at.
-function seedWikiVault(ledger: Ledger, { dataDir, projectId }: { dataDir: string; projectId: string }): ComposerSeedResult {
+function seedWikiVault(ledger: Ledger, { dataDir, projectId }: { dataDir: string; projectId: string }): Omit<ComposerSeedResult, 'perf'> {
   const repo = join(dataDir, 'composer-wiki');
   try {
     mkdirSync(join(repo, 'docs'), { recursive: true });

@@ -4,7 +4,7 @@
 import { AppWindow, BookOpen, Cpu, Download, FileText, Layers, ListTodo, Paperclip, Quote, Sparkles, Waypoints, Zap } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { composerReferenceName, composerReferenceKey } from '@shared/composer-references.ts';
+import { composerReferenceDisplayName, composerReferenceKey } from '@shared/composer-references.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
 import { ACTION_TEXT, taskLine } from '@shared/labels.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
@@ -289,12 +289,20 @@ function isTaskResumable(task: Task): boolean {
 
 // Where a reference badge leads: the page that holds the thing named, and inside it the thing
 // itself. A Wiki page is read in the wiki pane's reader, so its vault and page ride in the
-// address; a machine and a pool are rows of the machines page, named the same way. A skill that
-// lives only in a machine's own directory has no page of its own, so its badge stays text.
+// address; a machine and a pool are rows of the machines page, named the same way. A ledger
+// skill is a knowledge entry, so its badge leads to that entry's page — named by the `ref_id` a
+// Task's `skill_ids` takes, not by the catalogue identity (`ledger:<编号>`) the menu knows it by.
+// A skill that lives only in a machine's or the host's own directory has no entry page, so its
+// badge stays text.
 export function referencePath(reference: ComposerReference): string | null {
   switch (reference.kind) {
-    case 'skill': return reference.origin === 'ledger' ? `/knowledge/entries/${reference.id}` : null;
-    case 'knowledge': return `/knowledge/entries/${reference.id}`;
+    case 'skill':
+      return reference.origin === 'ledger' && reference.ref_id !== null
+        ? `/knowledge/entries/${encodeURIComponent(reference.ref_id)}`
+        : null;
+    // The revision rides along: the entry page selects the one the owner picked, so the badge
+    // opens the revision the Lead was told about rather than whatever is in force now.
+    case 'knowledge': return `/knowledge/entries/${encodeURIComponent(reference.id)}?revision=${reference.revision}`;
     case 'wiki': return `/knowledge?view=wiki&vault=${encodeURIComponent(reference.vault_id)}&page=${encodeURIComponent(reference.page_id)}`;
     case 'task': return `/task/${reference.id}`;
     case 'machine': return `/machines?machine=${encodeURIComponent(reference.id)}`;
@@ -306,7 +314,15 @@ export function referencePath(reference: ComposerReference): string | null {
 // check that the two agree.
 function referenceIdentifiers(reference: ComposerReference): string {
   switch (reference.kind) {
-    case 'skill': return reference.slug === null ? `skill ${reference.id}` : `skill ${reference.id} · ${reference.slug}`;
+    case 'skill': {
+      // Where the skill comes from decides what identifies it: a ledger entry is named by the
+      // `ref_id` a Task takes, a host directory skill by its `dir-<slug>`, and a machine-local one
+      // by the machine and the slug only that machine knows.
+      if (reference.machine_id !== null) {
+        return `skill ${reference.slug ?? reference.id} · machine ${reference.machine_id}`;
+      }
+      return `skill ${reference.ref_id ?? reference.id}`;
+    }
     case 'knowledge': return `${reference.id}@${reference.revision}`;
     case 'wiki': return `wiki:${reference.vault_id}/${reference.path}`;
     case 'task': return reference.id;
@@ -342,7 +358,9 @@ function MineReferences({ references }: { references: readonly ComposerReference
         const body = (
           <>
             <Icon className="size-3 flex-none" aria-hidden="true" />
-            <span className="min-w-0 truncate font-medium text-foreground">{composerReferenceName(reference)}</span>
+            {/* The badge names the thing as the menu did: a machine-local skill says which machine,
+                so the transcript separates two machines' skills of one name as the pick did. */}
+            <span className="min-w-0 truncate font-medium text-foreground">{composerReferenceDisplayName(reference)}</span>
             <span className="flex-none text-faint">{t(REFERENCE_KIND_KEY[reference.kind])}</span>
           </>
         );

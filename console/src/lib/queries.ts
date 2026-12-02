@@ -146,9 +146,21 @@ export const projectFilesQuery = (projectId: string) => ({
 // picked file becomes an attachment rather than a reference.
 export const COMPOSER_REFERENCES = [PAGE, 'composer-references'];
 
-export const composerReferencesQuery = (projectId: string) => ({
-  queryKey: [...COMPOSER_REFERENCES, projectId],
-  queryFn: () => api<ComposerReferenceCatalogue>(`/api/projects/${encodeURIComponent(projectId)}/composer-references`),
+// One read of that catalogue is one page: `q` filters every group on the service, `offset` skips
+// that many rows of each group's own order, and the answer's `has_more` says which groups kept
+// rows back. A browse — the menu opened with no search word — is the plain address, so an older
+// service that knows neither parameter still answers it.
+function composerReferenceQuery(options: { q?: string; offset?: number }): string {
+  const params = new URLSearchParams();
+  if (options.q) params.set('q', options.q);
+  if (options.offset) params.set('offset', String(options.offset));
+  const encoded = params.toString();
+  return encoded === '' ? '' : `?${encoded}`;
+}
+
+export const composerReferencesQuery = (projectId: string, options: { q?: string; offset?: number } = {}) => ({
+  queryKey: [...COMPOSER_REFERENCES, projectId, options.q ?? '', options.offset ?? 0],
+  queryFn: () => api<ComposerReferenceCatalogue>(`/api/projects/${encodeURIComponent(projectId)}/composer-references${composerReferenceQuery(options)}`),
 });
 
 // Unified IM group bindings across all projects, plus recently discovered unbound groups.

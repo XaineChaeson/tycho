@@ -6609,13 +6609,22 @@ export function createHttp(options: HttpOptions) {
         // What the box may offer for this project. Read-only, and a project that is not there
         // is a 404 rather than an empty catalogue. `q` is an optional search: every group is
         // filtered by it before its own cap, so a match past what a menu browses is still found.
+        // `offset` asks for the next slice of every group, in the same order every time; the
+        // answer's `has_more` says per group whether the service held anything back, so the box
+        // can offer to load more instead of pretending it has shown everything.
         try {
           ledger.getProject(params[0]!);
         } catch (error) {
           if (error instanceof InputError) throw new HttpError(404, error.message);
           throw error;
         }
-        sendJson(response, 200, composerRefs.catalogue(params[0]!, url.searchParams.get('q') ?? undefined));
+        const rawOffset = url.searchParams.get('offset');
+        // Absent or blank is the first page. Anything else has to be a whole, non-negative
+        // number: a value that is not is refused rather than rounded into one, because a box
+        // that silently receives the wrong slice shows the owner the wrong entries.
+        const offset = rawOffset === null || rawOffset.trim() === '' ? 0 : Number(rawOffset);
+        if (!Number.isSafeInteger(offset) || offset < 0) throw new HttpError(400, `offset 要是不小于 0 的整数：${rawOffset}`);
+        sendJson(response, 200, composerRefs.catalogue(params[0]!, url.searchParams.get('q') ?? undefined, offset));
       },
     },
     { method: 'GET', path: '/api/projects/:id/conversation', outside: true, handle: ({ response, params, url }) => sendJson(response, 200, conversationOf(params[0]!, url.searchParams.get('segment'), url.searchParams.get('lead'))) },

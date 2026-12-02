@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MutableRefObject } from 'react';
 import { expect, test, vi } from 'vitest';
 import {
   ComposerReferenceMenu,
@@ -14,10 +14,13 @@ import {
 } from '@/components/composer-references';
 import {
   composerReferenceKey,
+  emptyComposerReferenceTally,
   MAX_MESSAGE_REFERENCES,
   type ComposerReference,
+  type ComposerSkillRef,
+  type ComposerWikiRef,
 } from '@shared/composer-references.ts';
-import { serve, type Handler } from '@/test/harness';
+import { deferred, holdClock, pass, serve, type Call, type Handler } from '@/test/harness';
 import type { ProjectFileSummary } from '@/lib/types';
 
 const SKILL: ComposerReference = {
@@ -42,6 +45,14 @@ const SKILL_LEDGER_ONLY: ComposerReference = {
   kind: 'skill', id: `ledger:${SKILL_LEDGER_ULID}`, ref_id: SKILL_LEDGER_ULID, slug: null,
   title: 'Ledger only', detail: '账本里的技能', origin: 'ledger', revision: 7, machine_id: null,
 };
+// Two machines carrying one skill of the same name and note: only the machine tells them apart.
+const MACHINE_SKILL_ONE: ComposerReference = {
+  kind: 'skill', id: 'machine:m1:deploy', ref_id: null, slug: 'deploy', title: 'Deploy pipeline',
+  detail: '上线流程', origin: 'machine', revision: null, machine_id: 'm1',
+};
+const MACHINE_SKILL_TWO: ComposerReference = {
+  ...MACHINE_SKILL_ONE, id: 'machine:m2:deploy', machine_id: 'm2',
+};
 const KNOWLEDGE: ComposerReference = {  kind: 'knowledge', id: 'k1', revision: 2, title: '部署规范', detail: '上线时遵守',
   scope: 'project', loading: 'resident',
 };
@@ -53,7 +64,7 @@ const KNOWLEDGE_HANDBOOK: ComposerReference = {
   kind: 'knowledge', id: 'k3', revision: 1, title: '生产部署规范', detail: '',
   scope: 'project', loading: 'resident',
 };
-const WIKI: ComposerReference = {
+const WIKI: ComposerWikiRef = {
   kind: 'wiki', vault_id: 'v1', vault: '工程 Wiki', page_id: 'w1', path: 'ops/deploy.md',
   title: '部署手册', detail: 'deploy runbook', commit: 'abc', indexed_commit: 'abc',
 };
@@ -62,9 +73,19 @@ const TASK_TWO: ComposerReference = { kind: 'task', id: 't2', title: 'Refactor d
 const MACHINE: ComposerReference = { kind: 'machine', id: 'm1', name: 'gpu-01', pool_id: 'pool-1', ephemeral: false, detail: '常驻' };
 const POOL: ComposerReference = { kind: 'pool', id: 'pool-1', name: '弹性池', detail: '按需' };
 
-const CATALOGUE = {
-  project_id: 'p1',
-  generated_at: '2026-11-05T00:00:00Z',
+// The catalogue one project holds, as the service's six groups of one page.
+interface CatalogueGroups {
+  skills: ComposerReference[];
+  knowledge: ComposerReference[];
+  // Typed by its own kind, unlike the others: the Wiki group is paged per vault, so the service
+  // mock below reads one page's `vault_id`.
+  wiki_pages: ComposerWikiRef[];
+  tasks: ComposerReference[];
+  machines: ComposerReference[];
+  pools: ComposerReference[];
+}
+
+const FULL: CatalogueGroups = {
   skills: [SKILL, SKILL_ZH, ...FILLER_SKILLS, SKILL_LEDGER_ONLY],
   knowledge: [KNOWLEDGE, KNOWLEDGE_NOTE, KNOWLEDGE_HANDBOOK],
   wiki_pages: [WIKI],
@@ -79,6 +100,7 @@ const OTHER_CATALOGUE = {
   generated_at: '2026-11-05T00:00:00Z',
   skills: [{ ...SKILL, id: 'other-skill', title: '别的项目技能' }],
   knowledge: [], wiki_pages: [], tasks: [], machines: [], pools: [],
+  has_more: emptyComposerReferenceTally(),
 };
 
 const FILE: ProjectFileSummary = {
@@ -87,29 +109,96 @@ const FILE: ProjectFileSummary = {
   created_at: '', updated_at: '', previewable: false, is_image: false,
 };
 
-const respond: Handler = (call) => {
-  if (call.path === '/api/projects/p1/composer-references') return CATALOGUE;
-  if (call.path === '/api/projects/p2/composer-references') return OTHER_CATALOGUE;
-  if (call.path === '/api/projects/p1/files') return { files: [FILE] };
-  if (call.path === '/api/accounts') {
-    return {
-      accounts: [{
-        id: 'a1',
-        name: 'claude-main',
-        executor: 'claude',
-        queued_tasks: 0,
-        status: {
-          active_runs: 1,
-          max_runs: 3,
-          rest: null,
-          usage: [{ window: 'five_hour', used: 0.25, resets_at: null, at: '2026-11-05T00:00:00Z' }],
-        },
-      }],
-    };
-  }
-  if (call.path === '/api/machines') return { machines: [], pools: [], invites: [] };
-  return undefined;
+const ACCOUNTS = {
+  accounts: [{
+    id: 'a1',
+    name: 'claude-main',
+    executor: 'claude',
+    queued_tasks: 0,
+    status: {
+      active_runs: 1,
+      max_runs: 3,
+      rest: null,
+      usage: [{ window: 'five_hour', used: 0.25, resets_at: null, at: '2026-11-05T00:00:00Z' }],
+    },
+  }],
 };
+
+// The text one group's row is matched on, standing in for whatever the service really searches.
+function searchable(reference: ComposerReference): string {
+  switch (reference.kind) {
+    case 'skill': return `${reference.title} ${reference.slug ?? ''} ${reference.detail}`;
+    case 'knowledge': return `${reference.title} ${reference.detail} ${reference.id}`;
+    case 'wiki': return `${reference.title} ${reference.path} ${reference.detail}`;
+    case 'task': return `${reference.title} ${reference.state} ${reference.detail}`;
+    case 'machine': return `${reference.name} ${reference.detail}`;
+    case 'pool': return `${reference.name} ${reference.detail}`;
+  }
+}
+
+// The service's side of the read as the brief writes it: `q` filters every group before the cap
+// is applied (`offset` skips that many rows of each group's own order, after the filter), and
+// `has_more` says per group whether the cap left something out. The browse cap stands for the
+// service's own page size; the search cap is the wider net one search word is drawn with.
+function catalogueService(groups: CatalogueGroups, caps: { browse: number; search: number } = { browse: 60, search: 60 }): Handler {
+  const one = (rows: ComposerReference[], needle: string, offset: number, cap: number) => {
+    const matched = needle === '' ? rows : rows.filter((row) => searchable(row).toLowerCase().includes(needle));
+    return { rows: matched.slice(offset, offset + cap), more: matched.length > offset + cap };
+  };
+  return (call: Call) => {
+    const [path, search] = splitPath(call.path);
+    if (path === '/api/projects/p1/composer-references') {
+      const params = new URLSearchParams(search);
+      const needle = (params.get('q') ?? '').trim().toLowerCase();
+      const offset = Number(params.get('offset') ?? '0');
+      const cap = needle === '' ? caps.browse : caps.search;
+      const skills = one(groups.skills, needle, offset, cap);
+      const knowledge = one(groups.knowledge, needle, offset, cap);
+      const tasks = one(groups.tasks, needle, offset, cap);
+      const machines = one(groups.machines, needle, offset, cap);
+      const pools = one(groups.pools, needle, offset, cap);
+      // A Wiki group is paged per vault on the service: a project may be granted several, and each
+      // one skips `offset` of its own rows. This is why the menu asks this group for no next page.
+      const wiki = { rows: [] as ComposerReference[], more: false };
+      for (const vault of [...new Set(groups.wiki_pages.map((page) => page.vault_id))]) {
+        const rows = groups.wiki_pages.filter((page) => page.vault_id === vault);
+        const page = one(rows, needle, offset, cap);
+        wiki.rows.push(...page.rows);
+        if (page.more) wiki.more = true;
+      }
+      return {
+        project_id: 'p1',
+        generated_at: '2026-11-05T00:00:00Z',
+        skills: skills.rows,
+        knowledge: knowledge.rows,
+        wiki_pages: wiki.rows,
+        tasks: tasks.rows,
+        machines: machines.rows,
+        pools: pools.rows,
+        has_more: {
+          skills: skills.more,
+          knowledge: knowledge.more,
+          wiki_pages: wiki.more,
+          tasks: tasks.more,
+          machines: machines.more,
+          pools: pools.more,
+        },
+      };
+    }
+    if (path === '/api/projects/p2/composer-references') return OTHER_CATALOGUE;
+    if (path === '/api/projects/p1/files') return { files: [FILE] };
+    if (path === '/api/accounts') return ACCOUNTS;
+    if (path === '/api/machines') return { machines: [], pools: [], invites: [] };
+    return undefined;
+  };
+}
+
+function splitPath(path: string): [string, string] {
+  const at = path.indexOf('?');
+  return at === -1 ? [path, ''] : [path.slice(0, at), path.slice(at + 1)];
+}
+
+const respond: Handler = catalogueService(FULL);
 
 interface Spy {
   picks: ComposerReference[];
@@ -128,6 +217,7 @@ interface HarnessProps {
   seedPicked?: readonly ComposerReference[];
   withUsageAction?: boolean;
   withTray?: boolean;
+  controllerOut?: MutableRefObject<ComposerReferenceController>;
   spies: Spy;
 }
 
@@ -139,6 +229,7 @@ function Harness({
   seedPicked = [],
   withUsageAction = true,
   withTray = false,
+  controllerOut,
   spies,
 }: HarnessProps) {
   const [value, setValue] = useState(initial);
@@ -146,7 +237,8 @@ function Harness({
   const [composing, setComposing] = useState(composingFirst);
   const [picked, setPicked] = useState<readonly ComposerReference[]>(seedPicked);
   const [submitted, setSubmitted] = useState<string[]>([]);
-  const controller = useRef<ComposerReferenceController>({ open: false, activeOptionId: null, handleKeyDown: () => false });
+  const ownController = useRef<ComposerReferenceController>({ open: false, activeOptionId: null, handleKeyDown: () => false });
+  const controller = controllerOut ?? ownController;
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   // A controlled textarea starts with the caret at 0 in jsdom; the trigger tests type at the end.
   useLayoutEffect(() => {
@@ -209,9 +301,9 @@ function Harness({
   );
 }
 
-function mount(options: Omit<HarnessProps, 'spies'> = {}) {
+function mount(options: Omit<HarnessProps, 'spies'> = {}, handler: Handler = respond) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  serve(respond);
+  const service = serve(handler);
   const user = userEvent.setup();
   const spies: Spy = { picks: [], files: [], removals: [], usage: [], states: [], applied: [] };
   const view = render(
@@ -219,7 +311,7 @@ function mount(options: Omit<HarnessProps, 'spies'> = {}) {
       <Harness {...options} spies={spies} />
     </QueryClientProvider>,
   );
-  return { user, spies, ...view };
+  return { user, spies, service, ...view };
 }
 
 function input(): HTMLTextAreaElement {
@@ -234,6 +326,22 @@ function optionLabels(): string[] {
 
 function groupNames(): string[] {
   return screen.getAllByRole('group').map((group) => group.getAttribute('aria-label') ?? '');
+}
+
+// The menu has stopped waiting: the search word it was given has gone to the service and come
+// back. A test that presses Enter or Tab right after a search word must wait for this, because an
+// open menu that is still loading keeps those two keys for itself (task 4).
+async function settled(spies: Spy): Promise<void> {
+  await waitFor(() => expect(spies.states.at(-1)).toMatchObject({ open: true, loading: false }));
+}
+
+// What a keydown looks like to the controller, for the assertions that call it directly.
+function keyEvent(key: string): KeyboardEvent<HTMLTextAreaElement> {
+  return {
+    key, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, keyCode: 0,
+    nativeEvent: { isComposing: false },
+    preventDefault: vi.fn(),
+  } as unknown as KeyboardEvent<HTMLTextAreaElement>;
 }
 
 test('@ opens every group in order, scoped to this project, and honours each category prefix', async () => {
@@ -336,6 +444,9 @@ test('Tab picks in place, leaving the surrounding text and adding no send', asyn
   const box = input();
   await user.type(box, 'wiki');
   await screen.findByRole('option', { name: /部署手册/ });
+  // The search word has to have been asked of the service and answered: a menu still loading is
+  // the one thing that takes Tab for itself.
+  await settled(spies);
 
   await user.keyboard('{Tab}');
   expect(spies.picks).toEqual([WIKI]);
@@ -383,6 +494,109 @@ test('an Enter that is confirming an IME candidate neither picks nor sends', asy
   expect(spies.picks).toHaveLength(0);
   expect(screen.getByTestId('submitted')).toHaveTextContent('');
   expect(screen.getByRole('listbox', { name: '引用' })).toBeInTheDocument();
+});
+
+test('an Enter while the menu is still waiting for its candidates is taken by the menu, never sent', async () => {
+  // A read that is held back by hand: the menu is open, its list is empty, and nothing may be
+  // sent as prose in the meantime — the owner's `@task` is a half-typed reference, not a message.
+  const held = deferred<unknown>();
+  const holding: Handler = (call) => (
+    call.path.startsWith('/api/projects/p1/composer-references') ? held.promise : respond(call)
+  );
+  const controller: MutableRefObject<ComposerReferenceController> = {
+    current: { open: false, activeOptionId: null, handleKeyDown: () => false },
+  };
+  const { user, spies } = mount({ controllerOut: controller }, holding);
+  const box = input();
+  await user.type(box, '@task');
+  await screen.findByRole('listbox', { name: '引用' });
+  expect(screen.queryAllByRole('option')).toHaveLength(0);
+  expect(spies.states.at(-1)).toMatchObject({ open: true, loading: true });
+
+  // The controller itself says so: Enter (and Tab, as its peer) is consumed, not passed on.
+  const enter = keyEvent('Enter');
+  expect(controller.current.handleKeyDown(enter)).toBe(true);
+  expect(enter.preventDefault).toHaveBeenCalled();
+  const tab = keyEvent('Tab');
+  expect(controller.current.handleKeyDown(tab)).toBe(true);
+  expect(tab.preventDefault).toHaveBeenCalled();
+
+  // Through the box, the same thing: no send, no pick, no insertion.
+  await user.keyboard('{Enter}');
+  expect(screen.getByTestId('submitted')).toHaveTextContent('');
+  expect(spies.applied).toEqual([]);
+  expect(spies.picks).toEqual([]);
+  expect(box).toHaveValue('@task');
+
+  // Once the answer is in, the menu shows its candidates and the loading state is over.
+  await act(async () => {
+    held.resolve({
+      project_id: 'p1',
+      generated_at: '2026-11-05T00:00:00Z',
+      skills: FULL.skills,
+      knowledge: FULL.knowledge,
+      wiki_pages: FULL.wiki_pages,
+      tasks: FULL.tasks,
+      machines: FULL.machines,
+      pools: FULL.pools,
+      has_more: emptyComposerReferenceTally(),
+    });
+  });
+  await screen.findByRole('group', { name: '任务' });
+  await waitFor(() => expect(spies.states.at(-1)).toMatchObject({ open: true, loading: false }));
+  await user.keyboard('{Enter}');
+  expect(spies.picks).toEqual([TASK]);
+});
+
+test('an Enter while a search word is still on its way is the menu\'s, not the stale rows\'', async () => {
+  // The browsed rows are on screen when a search word is typed, and they stay there while its
+  // answer is on the way. Enter must not take one of them then: that would add a reference the
+  // owner never chose — and letting the key through would send the half-typed word as prose.
+  holdClock();
+  try {
+    const { spies } = mount();
+    const box = input();
+    fireEvent.change(box, { target: { value: '@' } });
+    await act(async () => { await pass(0); });
+    const browsed = screen.getAllByRole('option').length;
+    expect(browsed).toBeGreaterThan(0);
+
+    fireEvent.change(box, { target: { value: '@部署' } });
+    expect(spies.states.at(-1)).toMatchObject({ open: true, settled: false });
+    // Rows are still on screen — the previous page, narrowed by the word — so what keeps Enter
+    // from taking one is that this list is not the answer to what was typed, not that it is empty.
+    expect(screen.getAllByRole('option').length).toBeGreaterThan(0);
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(spies.picks).toEqual([]);
+    expect(screen.getByTestId('submitted')).toHaveTextContent('');
+    expect(box).toHaveValue('@部署');
+
+    // Once the word's answer is in, the same Enter takes what the search found.
+    await act(async () => { await pass(250); });
+    await waitFor(() => expect(spies.states.at(-1)).toMatchObject({ settled: true }));
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(spies.picks).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('an Enter on a settled list is the list\'s, even while another read is still coming', async () => {
+  // `/` also reads the accounts for its two quick commands, and that read can outlast the
+  // catalogue's. The rows on screen already answer this fragment, so Enter must take them: only a
+  // list that does *not* answer what was typed may swallow the key.
+  const heldAccounts = deferred<unknown>();
+  const holding: Handler = (call) => (call.path === '/api/accounts' ? heldAccounts.promise : respond(call));
+  const { user, spies } = mount({}, holding);
+  const box = input();
+  await user.type(box, '/');
+  await screen.findByRole('group', { name: '技能' });
+  await waitFor(() => expect(spies.states.at(-1)).toMatchObject({ open: true, loading: true, settled: true }));
+
+  await user.keyboard('{Enter}');
+  expect(spies.picks).toEqual([SKILL]);
+  expect(spies.applied).toHaveLength(1);
+  expect(screen.getByTestId('submitted')).toHaveTextContent('');
 });
 
 test('at the reference ceiling the menu says so and still hands the pick to the caller', async () => {
@@ -449,6 +663,7 @@ test('/ lists skills and the two commands; /usage removes itself and reports thr
   await user.clear(box);
   await user.type(box, '/usage');
   await screen.findByRole('option', { name: /\/usage/ });
+  await settled(spies);
   await user.keyboard('{Enter}');
   expect(spies.usage).toHaveLength(1);
   expect(spies.usage[0]).toContain('claude-main');
@@ -459,6 +674,7 @@ test('/ lists skills and the two commands; /usage removes itself and reports thr
   await user.clear(box);
   await user.type(box, '/status');
   await screen.findByRole('option', { name: /\/status/ });
+  await settled(spies);
   await user.keyboard('{Enter}');
   expect((box as HTMLTextAreaElement).value).toContain('请汇总当前项目进行中与待处理的工作状态');
   expect(spies.usage).toHaveLength(1);
@@ -469,22 +685,26 @@ test('/usage without a callback writes the summary into the body instead', async
   const box = input();
   await user.type(box, '/usage');
   await screen.findByRole('option', { name: /\/usage/ });
+  await settled(spies);
   await user.keyboard('{Enter}');
   expect((box as HTMLTextAreaElement).value).toContain('claude-main');
   expect(spies.usage).toHaveLength(0);
 });
 
-test('/ browses every skill of the project, past the six the preview used to stop at', async () => {
+test('/ browses every skill of the page the service answered with, past the six a preview stopped at', async () => {
   const { user } = mount();
   const box = input();
   await user.type(box, '/');
 
   const group = await screen.findByRole('group', { name: '技能' });
   const skills = within(group).getAllByRole('option');
-  // Every skill the project holds, the seventh and beyond included.
-  expect(skills).toHaveLength(CATALOGUE.skills.length);
+  // Every skill of that page, the seventh and beyond included: the panel does not cap what the
+  // service sent, because doing so would make the offset it asks the next page at skip rows.
+  expect(skills).toHaveLength(FULL.skills.length);
   expect(skills.length).toBeGreaterThan(6);
   expect(within(group).getByRole('option', { name: /Extra skill 8/ })).toBeInTheDocument();
+  // The service kept nothing back here, so there is no next page to offer.
+  expect(screen.queryByRole('option', { name: /继续加载/ })).toBeNull();
 
   // The arrows walk past the sixth onto the seventh, and the highlight is the row they name.
   await user.click(box);
@@ -528,6 +748,176 @@ test('a ledger skill keeps its ULID off the row and in the name a screen reader 
   expect(row.querySelector<HTMLElement>('[data-option-note]')?.textContent).toContain('账本里的技能');
   // It is not lost either: the id `skill_ids` takes is in the accessible name.
   expect(row).toHaveAccessibleName(`Ledger only · 技能 · skill_id=${SKILL_LEDGER_ULID} · 账本里的技能`);
+});
+
+test('two machines\' same-named skills are two rows and two chips, each marked with its machine', async () => {
+  const oneMachine = { ...FULL, skills: [MACHINE_SKILL_ONE, MACHINE_SKILL_TWO] };
+  const { user, spies } = mount({ withTray: true }, catalogueService(oneMachine));
+
+  await user.type(input(), '$');
+  const group = await screen.findByRole('group', { name: '技能' });
+  const rows = within(group).getAllByRole('option');
+  expect(rows).toHaveLength(2);
+  // The visible name carries the machine, and the machine is also a marker of its own on the row,
+  // so two skills of one name and one note are never the same row to look at.
+  expect(rows[0]).toHaveTextContent('Deploy pipeline · m1');
+  expect(rows[1]).toHaveTextContent('Deploy pipeline · m2');
+  expect(within(rows[0]!).getByText('m1')).toBeInTheDocument();
+  expect(within(rows[1]!).getByText('m2')).toBeInTheDocument();
+  // A screen reader hears which machine, not just the title both rows share.
+  expect(rows[0]).toHaveAccessibleName('Deploy pipeline · m1 · 技能 · deploy · 上线流程');
+  expect(rows[1]).toHaveAccessibleName('Deploy pipeline · m2 · 技能 · deploy · 上线流程');
+
+  // Pick the first, then the second: the tray keeps them apart the same way.
+  await user.keyboard('{Enter}');
+  expect(spies.picks).toEqual([MACHINE_SKILL_ONE]);
+  await user.type(input(), '$');
+  await screen.findByRole('option', { name: /Deploy pipeline · m2/ });
+  await user.keyboard('{ArrowDown}{Enter}');
+  expect(spies.picks).toEqual([MACHINE_SKILL_ONE, MACHINE_SKILL_TWO]);
+
+  const chips = within(screen.getByRole('list', { name: '本条消息的引用' })).getAllByRole('listitem');
+  expect(chips).toHaveLength(2);
+  expect(chips[0]).toHaveTextContent('Deploy pipeline · m1');
+  expect(chips[1]).toHaveTextContent('Deploy pipeline · m2');
+  expect(within(chips[0]!).getByRole('button', { name: '移除引用 Deploy pipeline · m1' })).toBeInTheDocument();
+  expect(within(chips[1]!).getByRole('button', { name: '移除引用 Deploy pipeline · m2' })).toBeInTheDocument();
+});
+
+test('a search word goes to the service as q=, once, after the typing pauses', async () => {
+  holdClock();
+  try {
+    const { service } = mount();
+    const asked = (): string[] =>
+      service.reads.filter((path) => path.startsWith('/api/projects/p1/composer-references'));
+
+    // One whole word arrives at once, as a paste does; the trigger is recognised at its end.
+    fireEvent.change(input(), { target: { value: '/deploy' } });
+    expect(screen.getByRole('listbox', { name: '引用' })).toBeInTheDocument();
+    // Nothing has been asked of the service yet — not even the browse page the word makes
+    // pointless: the menu waits for the typing to pause.
+    expect(asked()).toEqual([]);
+
+    await pass(100);
+    expect(asked()).toEqual([]);
+    await pass(150);
+    expect(asked()).toEqual(['/api/projects/p1/composer-references?q=deploy']);
+
+    // And it is asked once: going on does not send the same word again.
+    await pass(500);
+    expect(asked()).toEqual(['/api/projects/p1/composer-references?q=deploy']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+const MANY_SKILLS: ComposerSkillRef[] = Array.from({ length: 10 }, (_, index) => ({
+  kind: 'skill', id: `many-${index}`, ref_id: `many-${index}`, slug: `many-${index}`,
+  title: `Many skill ${index}`, detail: '', origin: 'ledger', revision: 1, machine_id: null,
+}));
+// The service's page is six rows here, as a real browse cap would be: ten skills are two pages,
+// and the seventh only ever arrives because the menu asked for it.
+const PAGED = catalogueService(
+  { skills: MANY_SKILLS, knowledge: [], wiki_pages: [], tasks: [], machines: [], pools: [] },
+  { browse: 6, search: 6 },
+);
+
+test('a group the service kept rows back for offers 继续加载, and the page it asks for is appended', async () => {
+  const { user, service } = mount({}, PAGED);
+  await user.type(input(), '/');
+  const group = await screen.findByRole('group', { name: '技能' });
+  // The page the service sent, then the row that asks for the next one.
+  expect(within(group).getAllByRole('option').map((option) => option.querySelector('span')?.textContent))
+    .toEqual([...MANY_SKILLS.slice(0, 6).map((skill) => skill.title), '继续加载…']);
+
+  const more = within(group).getByRole('option', { name: '继续加载… · 技能' });
+  await user.click(more);
+
+  // The next page is asked for at the offset the menu has already shown, and appended after it.
+  await waitFor(() => expect(service.reads).toContain('/api/projects/p1/composer-references?offset=6'));
+  await waitFor(() => expect(within(screen.getByRole('group', { name: '技能' })).getAllByRole('option')).toHaveLength(10));
+  const rows = within(screen.getByRole('group', { name: '技能' })).getAllByRole('option');
+  expect(rows.map((option) => option.querySelector('span')?.textContent))
+    .toEqual(MANY_SKILLS.map((skill) => skill.title));
+  // The service kept nothing more back after that page, so the row is gone.
+  expect(screen.queryByRole('option', { name: /继续加载/ })).toBeNull();
+});
+
+const BULK_SKILLS: ComposerSkillRef[] = Array.from({ length: 300 }, (_, index) => ({
+  kind: 'skill', id: `bulk-${index}`, ref_id: `bulk-${index}`,
+  slug: index === 200 ? 'perf-299' : `bulk-${index}`,
+  title: index === 200 ? 'perf-299' : `Bulk skill ${index}`,
+  detail: '', origin: 'ledger', revision: 1, machine_id: null,
+}));
+// A browse page of 200, so the 201st skill is one the menu never sees until it is searched for.
+const BULK = catalogueService(
+  { skills: BULK_SKILLS, knowledge: [], wiki_pages: [], tasks: [], machines: [], pools: [] },
+  { browse: 200, search: 60 },
+);
+
+test('a skill past the browse cap is still found by searching for it, and can be picked', async () => {
+  const { user, spies } = mount({}, BULK);
+  const box = input();
+  await user.type(box, '/');
+  const group = await screen.findByRole('group', { name: '技能' });
+  expect(within(group).getAllByRole('option')).toHaveLength(201);
+  expect(screen.queryByRole('option', { name: /perf-299/ })).toBeNull();
+
+  await user.clear(box);
+  await user.type(box, '/perf-299');
+  const found = await screen.findByRole('option', { name: /perf-299/ });
+  await settled(spies);
+  await user.keyboard('{Enter}');
+  expect(found).toHaveAccessibleName(/perf-299/);
+  expect(spies.picks).toEqual([BULK_SKILLS[200]]);
+  expect(spies.applied.some((call) => call.value.includes('perf-299'))).toBe(false);
+});
+
+function wikiPage(vault: string, name: string): ComposerWikiRef {
+  return {
+    kind: 'wiki', vault_id: vault, vault: `${vault} 库`, page_id: `${vault}-${name}`,
+    path: `ops/${name}.md`, title: name, detail: '', commit: 'abc', indexed_commit: 'abc',
+  };
+}
+const WIKI_ZETA = wikiPage('v2', 'zeta');
+// A project granted two Wiki vaults, each with rows past a browse page of two — and knowledge past
+// its own page, so one browse shows both a group that grows and one that does not.
+const TWO_VAULTS = catalogueService(
+  {
+    ...FULL,
+    wiki_pages: [
+      wikiPage('v1', 'alpha'), wikiPage('v1', 'beta'), wikiPage('v1', 'gamma'),
+      WIKI_ZETA, wikiPage('v2', 'delta'), wikiPage('v2', 'epsilon'),
+    ],
+  },
+  { browse: 2, search: 60 },
+);
+
+test('the Wiki group is reached by name, not by a next page one flat offset cannot ask for', async () => {
+  const { user, spies } = mount({}, TWO_VAULTS);
+  const box = input();
+  await user.type(box, '@');
+
+  // Knowledge: its own page plus the row that asks for the next one.
+  const knowledge = within(await screen.findByRole('group', { name: '知识' }));
+  expect(knowledge.getAllByRole('option')).toHaveLength(3);
+  expect(knowledge.getByRole('option', { name: '继续加载… · 知识' })).toBeInTheDocument();
+
+  // Wiki: the service pages each vault on its own offset, so what this menu can count (one flat
+  // number of shown rows) is no vault's offset — two rows from each vault on show, and no row
+  // offering a page that would skip the rest of either.
+  const wiki = within(screen.getByRole('group', { name: 'Wiki 页面' }));
+  expect(wiki.getAllByRole('option')).toHaveLength(4);
+  expect(wiki.queryByRole('option', { name: /继续加载/ })).toBeNull();
+
+  // What the page left out is still reachable: a search word filters every vault before its cap.
+  await user.clear(box);
+  await user.type(box, '@wiki zeta');
+  await screen.findByRole('option', { name: /zeta/ });
+  await settled(spies);
+  await user.keyboard('{Enter}');
+  expect(spies.picks).toEqual([WIKI_ZETA]);
+  expect(box).toHaveValue('');
 });
 
 test('the arrows scroll the highlighted choice into the menu\'s own view', async () => {
@@ -591,11 +981,12 @@ test('the menu is announced as one single-choice list, each option as one readab
   expect(picked).toHaveAttribute('aria-disabled', 'true');
   expect(picked).toHaveAccessibleName('部署规范 · 知识 · 上线时遵守 · 已引用');
 
-  // A menu with nothing to show still speaks its state.
+  // A menu with nothing to show still speaks its state. Empty is not the same as settled: the
+  // live region may still be saying the search is going, so this waits for "no match".
   await user.clear(box);
   await user.type(box, '@knowledge 不存在的条目');
-  await waitFor(() => expect(screen.queryAllByRole('option')).toHaveLength(0));
-  expect(screen.getByRole('status')).toHaveTextContent('没有匹配的引用');
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('没有匹配的引用'));
+  expect(screen.queryAllByRole('option')).toHaveLength(0);
 });
 
 test('ComposerReferenceTray lists chips in group order and removes the one clicked', () => {
