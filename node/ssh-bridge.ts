@@ -267,13 +267,23 @@ function remoteHeadFacts(runDir: string, fetch: FetchTransport, mayPush: boolean
       '  case "$__branch" in',
       '    "") __problem=$(printf \'%s\' \'工作目录不在任何一条分支上（HEAD 是分离的），问不了远端分支头\' | base64 | tr -d "\\r\\n") ;;',
       '    *)',
-      `      if __said=$(git -C "$__cwd" ${fetch.env === undefined ? '' : '-c credential.helper= '}ls-remote -- ${shQuote(fetch.url)} "refs/heads/$__branch" 2>&1); then`,
+      // A sub-environment of its own: by this point the Worker's environment has been exported into
+      // this script, and its git switches are not this program's transport.
+      '      __said=$(',
+      '        for __name in $(env | cut -d= -f1); do',
+      '          case "${__name,,}" in',
+      '            git_trace*|git_curl_verbose|git_ssh*|git_config*|git_askpass|gh_token|github_token|tycho_github_token) unset "$__name" ;;',
+      '          esac',
+      '        done',
+      '        export GIT_TRACE_REDACT=1',
+      `        git -C "$__cwd" -c credential.helper= -c credential.interactive=auto ls-remote -- ${shQuote(fetch.url)} "refs/heads/$__branch" 2>&1`,
+      '      )',
+      '      case "$?" in 0) ;; *) __problem=$(printf \'%s\' \'没能问远端（见 repo.log）：机器上可能没有这个仓库的访问权限\' | base64 | tr -d "\\r\\n") ;; esac',
+      '      if [ -z "$__problem" ]; then',
       '        __remote=$(printf \'%s\\n\' "$__said" | awk -F\'\\t\' -v b="refs/heads/$__branch" \'$2==b {print $1}\' | head -n 1)',
       '        case "$__remote" in',
       '          \'\') __problem=$(printf \'远端对 `%s` 的回答里没有这一条\' "$__branch" | base64 | tr -d "\\r\\n") ;;',
       '        esac',
-      '      else',
-      '        __problem=$(printf \'%s\' \'没能问远端（见 repo.log）：机器上可能没有这个仓库的访问权限\' | base64 | tr -d "\\r\\n")',
       '      fi',
       '      ;;',
       '  esac',
@@ -726,7 +736,7 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
         // `-c credential.helper=` on the one command that carries the token: the machine's own
         // helpers — a system or global one, or a manager that keeps what it is given — are neither
         // asked for it nor able to store it.
-        const credentialOff = tokenFetch ? '-c credential.helper= ' : '';
+        const credentialOff = tokenFetch ? '-c credential.helper= -c credential.interactive=auto ' : '';
         if (readOnly) {
           cwdPrep.push('rm -rf "$CWD"');
           // The network fetches and nothing else: even the default branch is checked out later, by
@@ -782,8 +792,10 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
               '# Nothing of the host\'s GitHub credential reaches the Worker: whatever the machine\'s',
               '# own profile or the host\'s panel spelled, the four names are gone before it starts — in',
               '# any case, because an environment that is not case-sensitive reads Gh_Token as GH_TOKEN.',
-              'for __tycho_name in $(env | cut -d= -f1); do',
-              '  case "$(printf \'%s\' "$__tycho_name" | tr \'[:upper:]\' \'[:lower:]\')" in',
+              '# Bash\'s own name expansion and its list of exported names: no process is started for',
+              '# a question this script can answer itself.',
+              'for __tycho_name in $(compgen -e); do',
+              '  case "${__tycho_name,,}" in',
               '    gh_token|github_token|tycho_github_token|git_askpass) unset "$__tycho_name" ;;',
               '  esac',
               'done',

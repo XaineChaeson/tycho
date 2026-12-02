@@ -91,17 +91,23 @@ export function fetchTransportOf(url: string, githubEnv?: Record<string, string>
 }
 
 // The arguments one git command that reaches the network with the host's GitHub credential of
-// this round is run with, ahead of its own: the machine's own credential helpers are emptied out
-// first (`credential.helper=`), so nothing configured below — a system, global or URL-specific
-// helper, or a manager that would *keep* what it is given — is asked for the owner's token or
-// able to store it (GitHub's own credential manager does exactly that), and the credential comes
-// from the one-time askpass of this round and from nowhere else.
+// this round is run with, ahead of its own:
+//
+//   - `credential.helper=` empties the machine's own helpers, so nothing configured below — a
+//     system, global or URL-specific helper, or a manager that would *keep* what it is given — is
+//     asked for the owner's token or able to store it (GitHub's own credential manager does exactly
+//     that), and the credential is this round's one-time askpass and nothing else;
+//   - `credential.interactive=auto` puts the interactive question back to its default. A machine
+//     whose configuration says `never` (or `false`) otherwise makes git refuse to ask at all — it
+//     never reaches `GIT_ASKPASS`, and the fetch fails as if no credential had been handed over.
+//     What this program wants is exactly what the default means: ask through the helper, never
+//     through a terminal (`GIT_TERMINAL_PROMPT=0` is in the environment either way).
 //
 // A command that is not given that credential gets none of this either: clearing a helper of the
 // machine's for a local command would be a change with nothing behind it, and the machine's own
 // git configuration is the machine's.
 export const githubCredentialArgs = (fetch: Pick<FetchTransport, 'env'>): string[] =>
-  fetch.env === undefined ? [] : ['-c', 'credential.helper='];
+  fetch.env === undefined ? [] : ['-c', 'credential.helper=', '-c', 'credential.interactive=auto'];
 
 // The debug variables git would echo a request's headers into. A trace of a fetch that carries the
 // host's token writes the credential — or the `Authorization` header it is spent in — into that

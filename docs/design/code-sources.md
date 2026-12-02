@@ -51,14 +51,15 @@
 
 那个一次性的 askpass 也只答这一个端点（`shared/github-askpass.ts`，两个平台共用一份 shell 脚本，git 用它自带的 sh 跑）：问的是 `Username` 还是 `Password` 只看**提示的前缀**（`Username for '…'` / `Password for '…'`），绝不到地址里找那些词——仓库可以叫 `username-tools`，而 `credential.useHttpPath` 会把路径写进提示；地址按 `scheme://authority/path` 切开，`userinfo@` 只在 authority 里认，路径里的 `@` 不参与判断。只有 `https`、主机正好 `github.com`、端口省略或 `443` 才回答；`http://`、`github.com.evil.com`、`www.github.com`、`github.com:8443`、`https://evil.com/@github.com/...` 什么都不答，令牌也就不会被递给不是它的主机。文件里没有令牌，令牌在它旁边那份环境（`TYCHO_GITHUB_TOKEN`）里，所以这份 helper 放在谁读得到的地方都行。
 
-用这份 Token 的那几条 git 命令还有两道：
+用这份 Token 的那几条 git 命令还有三道：
 
 - 命令行上先清空凭据助手（`-c credential.helper=`），机器上配的 system、global、URL 级 helper —— 包括 GitHub 自己的凭据管理器 —— 既不会被问到令牌，也就没法把它写进任何凭据库（`node/source.ts` 的 `githubCredentialArgs`；`-c` 优先级最高，空值把已经攒起来的 helper 列表清空，所以这条盖得住系统级和全局级的配置）。
+- 再把交互提问放回默认（`-c credential.interactive=auto`）：机器配了 `credential.interactive = never`（或 `false`）时，git 会**根本不去问**，连 `GIT_ASKPASS` 都不碰，取代码就会像没拿到凭据一样失败。这条命令要的正是默认的含义——经 helper 问、不经终端问（`GIT_TERMINAL_PROMPT=0` 无论如何都在环境里）。本机、轮末的 `ls-remote` 和桥接的取源/核对都是同一条。
 - git 自己的调试开关（`GIT_TRACE*`、`GIT_CURL_VERBOSE`，任何大小写）从这条命令的环境里拿掉，并设 `GIT_TRACE_REDACT=1`；git 说的话在内存里接住，落进 `repo.log` **之前**先脱敏（令牌本身、`Authorization:` 头、`Basic` 凭据片段、地址里的用户部分）——verbose 的请求会把花掉令牌的那个头原样打出来，而 `repo.log` 是跟着这一轮留下的文件。**没有任何未脱敏的 git 输出落盘**：没有 `.said` 之类的临时文件，远端也一样（`node/source.ts` 的 `tightenedGitEnv`/`redactedGitSaid`/`runGit`，`node/source-head.ts` 的 `gitInto`，`node/ssh-bridge.ts` 的 `say`）。
 
 **本地命令一概不给凭据环境**：只读轮自己的检出里 `checkout --detach`、`remote remove origin`、`branch -D`，以及克隆后写 user.email/user.name，都只在这台机器自己的环境里跑——这些命令会启动 `post-checkout` 之类的 hook，而 hook 继承的正是启动它的那条命令的环境。只读轮**无论有没有指定提交**都这样：`--no-checkout` 克隆（联网那段不带出任何工作树），签出交给后面的本地命令。
 
-看管进程的交接载荷（里面就有令牌、材料与主机给的环境）走**一次性文件**：环境里只放那条路径（`TYCHO_NODE_HANDOVER_FILE`，0600、只有这个用户可读），看管进程读到内存后在 `try/finally` 里立刻 unlink，之后从它启动的任何东西——代码准备的 git 命令和 Worker——都碰不到它。只把它从 `process.env` 里删掉是不够的：Linux 上同用户的任何进程都能读 `/proc/<pid>/environ`，而内核保留的是进程的初始环境块。
+看管进程的交接载荷（里面就有令牌、材料与主机给的环境）走**一次性文件**：环境里只放那条路径（`TYCHO_NODE_HANDOVER_FILE`，0600、只有这个用户可读），看管进程读到内存后**立刻销毁它**——删得掉就删，删不掉就清空（清空也做不到、文件可能还带着令牌时就**不开工**，`handoverDestroyed`），之后从它启动的任何东西——代码准备的 git 命令和 Worker——都碰不到它。只把它从 `process.env` 里删掉是不够的：Linux 上同用户的任何进程都能读 `/proc/<pid>/environ`，而内核保留的是进程的初始环境块。
 
 只读的一轮也领这份 Token（它的代码同样要取），但看管进程在起 Worker **之前**就把它销毁（`node/watch.ts`）：只读 Worker 的环境里既没有 Token、也没有那个 askpass 文件；`GH_TOKEN`/`GITHUB_TOKEN`/`TYCHO_GITHUB_TOKEN`/`GIT_ASKPASS` 这四个名字在合并完机器自己的环境与主机下发的 `env` **之后**按大小写不敏感地被删掉（Windows 环境里 `Gh_Token` 就是 `GH_TOKEN`），所以哪一条入口、哪一种写法都透不进来（`workerEnv`）。可写的一轮照旧，Worker 自己的 git 和 `gh` 用得到它。客户端在 poll 的 `capabilities.github_readonly_fetch` 里表明自己会这么做；没报的（更早的客户端）主机照旧不给只读轮这份 Token——宁可不给，也不交给一个会把它留在只读 Worker 环境里的进程。
 
@@ -67,8 +68,8 @@
 - **取代码用的 helper 与 Worker 用的 helper 分开两个路径**。取代码的那个由启动脚本写，启动脚本自己的 `EXIT` trap 无论成功失败都删掉它（只读轮还在起 Worker 之前显式删一次——启动脚本比 Worker 先退出，那一步不能只靠 trap）。可写轮另外由 Worker 的 runner 写一个自己的、`trap ... EXIT` 删掉，给它的 `git push` 用；文件里都没有令牌。
 - **启动脚本的文本里没有凭据**：机器自己的 profile 由**启动脚本**（走 stdin、不是那台机器上的文件）source，Worker 的 runner 只继承、不再 source——所以 runner 那份 `.runner.*.sh` 里既没有令牌也没有任何凭据导出。
 - **主机下发的 `command.env` 不进取源阶段**：启动脚本自己只带 git 的那几个守卫（`GIT_TERMINAL_PROMPT`/`GCM_INTERACTIVE`/`SSH_ASKPASS_REQUIRE`/`TYCHO_RUN`）；`command.env`、凭据变量、材料、可写轮的 GitHub 变量都在**克隆与检出完成之后、起 Worker 之前**才 `export`，所以 Worker 自己的 `GIT_SSH_COMMAND`、git 配置影响不到这一轮的取源（那一段是 tycho 自己的传输与凭据）。
-- **只读轮的 runner 在执行 Worker 之前，把环境里四个名字（任何大小写）清掉**：profile 或主机面板写进去的都算，`env` 列出来的名字逐个按小写比对后 `unset`。
-- 远端 git 的输出也先在 shell 变量里接住、脱掉令牌与授权头再追加到 `repo.log`。一轮结束时 runner 用同一套传输规则（禁凭据助手、helper 已不在、无调试开关）问远端分支头，并把 `source_head` 的同一份记录（`kind`/`start`/`head`/`branch`/`remote_head`/`problem`，理由用 base64 传）写在那一轮目录里，客户端 `state` 时读回来上报。
+- **只读轮的 runner 在执行 Worker 之前，把环境里四个名字（任何写法）清掉**：profile 或主机面板写进去的都算，用 bash 自己的名字展开（`${名字,,}`）和它导出的名字表（`compgen -e`）逐个比对后 `unset`——一个变量都不为这件事起进程（桥接的机器上一次几十个 fork 正是抖动之源）。
+- 远端 git 的输出也先在 shell 变量里接住、脱掉令牌与授权头再追加到 `repo.log`。一轮结束时 runner 用同一套传输规则（禁凭据助手、把交互提问放回默认、helper 已不在、无调试开关）问远端分支头，并且是在**自己的子环境**里问：那时 Worker 的环境已经导出，它的 `GIT_TRACE*`/`GIT_CURL_VERBOSE` 会把授权头写进日志，它的 `GIT_SSH_COMMAND`/`GIT_CONFIG_*` 会变成这一轮的传输（`url.<某处>.insteadOf` 甚至能把主人的令牌指到别的主机）。读到的 `source_head` 同一份记录（`kind`/`start`/`head`/`branch`/`remote_head`/`problem`，理由用 base64 传）写在那一轮目录里，客户端 `state` 时读回来上报。
 
 ## 3. 总控
 - get_project 列出来源（含默认项）和按来源分组的“正在跑的活”；list_tasks / get_task 带每件活用的来源。这是总控安排并发要看的全部事实。

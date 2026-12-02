@@ -37,7 +37,7 @@ import { HANDOVER_FILE_ENV } from '../node/client.ts';
 import { scratchOf } from '../node/code-check.ts';
 import { readExit, type RunBox } from '../node/runbox.ts';
 import { readSourceHead } from '../node/source-head.ts';
-import { fetchTransportOf, redactedGitSaid, tightenedGitEnv } from '../node/source.ts';
+import { fetchTransportOf, githubCredentialArgs, redactedGitSaid, tightenedGitEnv } from '../node/source.ts';
 import { GITHUB_CREDENTIAL_ENV } from '../node/watch.ts';
 import { githubHttpsUrl, parseGitHubRepo, strictGitHubRepo } from '../shared/github-remote.ts';
 import { git, hasGit, repoAsBundle, scratchRepo } from './git-repo.ts';
@@ -206,6 +206,22 @@ test('strictGitHubRepo：只有 github.com 本身、默认端口上的仓库才�
   // and no transport.
   assert.deepEqual(parseGitHubRepo('https://www.github.com/o/r'), { owner: 'o', repo: 'r' });
   assert.deepEqual(parseGitHubRepo('o/r'), { owner: 'o', repo: 'r' });
+});
+
+test('githubCredentialArgs：托管的那条命令清空机器的凭据助手，并把交互提问放回默认', () => {
+  // Both, and in this order: the helper is emptied so nothing of the machine's is asked or kept,
+  // and the interactive question is put back to its default — a machine configured
+  // `credential.interactive = never` otherwise makes git refuse to ask at all, and the one-time
+  // askpass is never reached (tests/node-github-http-auth.test.ts runs that machine for real).
+  assert.deepEqual(githubCredentialArgs({ env: { GIT_ASKPASS: '/tmp/askpass' } }), [
+    '-c',
+    'credential.helper=',
+    '-c',
+    'credential.interactive=auto',
+  ]);
+  // A command that was not given the credential is not given either of these: the machine's own
+  // configuration is the machine's.
+  assert.deepEqual(githubCredentialArgs({}), []);
 });
 
 test('git 的原话落盘前脱敏，托管取源的环境里也不留调试开关', () => {

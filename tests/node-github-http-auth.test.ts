@@ -105,9 +105,18 @@ async function serveGit(t: TestContext): Promise<Served | null> {
 
   const stored = join(root, 'helper-would-store-this');
   const systemConfig = join(root, 'system.gitconfig');
-  // A helper at the system level, the way a machine has one whether the round knows it or not:
-  // `store` keeps what it is given, which is exactly what must not happen to the host's token.
-  writeFileSync(systemConfig, `[credential]\n\thelper = store --file=${stored.replace(/\\/g, '/')}\n`);
+  // The machine's own configuration, and a machine like this is what the transport has to work on:
+  //   - a helper at the system level, the way a machine has one whether the round knows it or not:
+  //     `store` keeps what it is given, which is exactly what must not happen to the host's token;
+  //   - `credential.interactive = never`, which makes git refuse to ask at all — it never reaches
+  //     `GIT_ASKPASS`, and the fetch fails as if no credential had been handed over. Every command
+  //     that spends the token therefore puts the interactive question back to its default first
+  //     (`-c credential.interactive=auto`), and this is the file that catches it if that is ever
+  //     dropped.
+  writeFileSync(
+    systemConfig,
+    `[credential]\n\thelper = store --file=${stored.replace(/\\/g, '/')}\n\tinteractive = never\n`,
+  );
 
   const expected = `Basic ${Buffer.from(`x-access-token:${TOKEN}`).toString('base64')}`;
   let authed = 0;

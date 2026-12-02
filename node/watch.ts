@@ -946,6 +946,25 @@ async function endWorker(pid: number | undefined, procs: HostProcesses): Promise
 // after it. The command-line entry ends with process.exit, so nothing waits on it longer.
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+// The handover file gone, or emptied: true when nothing of what it held can be read from it again.
+// Removal is the way out; a file that will not be removed is emptied instead, and one that can be
+// neither is reported as still there — the caller refuses the round rather than start anything on
+// top of a file that may still hold the host's credential.
+function handoverDestroyed(path: string): boolean {
+  try {
+    rmSync(path, { force: true });
+  } catch {
+    // It may still be there: emptied next, and checked with a read.
+  }
+  if (!existsSync(path)) return true;
+  try {
+    writeFileSync(path, '', { mode: 0o600 });
+    return readFileSync(path, 'utf8') === '';
+  } catch {
+    return false;
+  }
+}
+
 if (startedAs(import.meta.filename)) {
   // The handover (the Worker's environment, the credential and the host's tokens) comes in a file
   // of its own — the environment carries its path and nothing else, because the environment of a
@@ -953,6 +972,14 @@ if (startedAs(import.meta.filename)) {
   // is read here and taken away in the same breath: nothing is started from here on — a git
   // command of the code preparation as much as the Worker — while it is still there to be found
   // (nodes.md §9).
+  let options: WatchArgs;
+  try {
+    options = parseWatchArgs(process.argv.slice(2));
+  } catch (error) {
+    console.error(String(error));
+    process.exit(2);
+  }
+  const box = boxOf(options.dataDir, options.runDir);
   let handover: { env?: Record<string, string>; credential?: string; githubToken?: string; knowledgeToken?: string; hostOrigin?: string; lookup?: Record<string, string> } = {};
   const handoverPath = process.env[HANDOVER_FILE_ENV];
   delete process.env[HANDOVER_FILE_ENV];
@@ -963,20 +990,15 @@ if (startedAs(import.meta.filename)) {
       // A handover that cannot be read is a round without one: it starts as the machine does, and
       // a round that needed a credential is refused by the checks below.
       handover = {};
-    } finally {
-      try {
-        rmSync(handoverPath, { force: true });
-      } catch {
-        // The round goes on; a file the system still holds is never read again.
-      }
     }
-  }
-  let options: WatchArgs;
-  try {
-    options = parseWatchArgs(process.argv.slice(2));
-  } catch (error) {
-    console.error(String(error));
-    process.exit(2);
+    // And it is gone before this process starts anything at all. A file that will not go away is
+    // nothing this round may run on top of: it holds the credential the host handed over (and its
+    // tokens), so a round that cannot destroy it does not start — not even to the point of
+    // preparing code (nodes.md §9). Emptying it is the second way out, and a file that can be
+    // neither removed nor emptied is one the round is refused for, in the round's own words.
+    if (!handoverDestroyed(handoverPath)) {
+      process.exit(endUnstarted(box, (line) => console.error(line), '这一轮的交接文件删不掉，也清不空：这一轮没有开工'));
+    }
   }
   runWatch({
     ...options,

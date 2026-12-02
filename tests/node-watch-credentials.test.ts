@@ -1,7 +1,7 @@
 // Guards credential delivery and rejection of incomplete or invalid handovers (docs/design/nodes.md §4.2).
 import './guard.ts';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -65,11 +65,12 @@ test('交接走一次性文件：Worker 拿到凭据，看管进程自己的环�
   assert.equal(seen[HANDOVER_FILE_ENV], undefined, '那条路径也不进 Worker 的环境');
 
   // What the watch process itself was carrying, as this machine lets it be read: on Linux the
-  // Worker reads `/proc/<ppid>/environ`, and the credential must not be there.
+  // Worker reads `/proc/<ppid>/environ`, and neither the credential nor the handover it came in may
+  // be there. The old environment-inline name is not the new one: only `…​_FILE=` would match it.
   const parent = JSON.parse(readFileSync(procFile, 'utf8')) as { read: boolean; text: string | null };
   if (parent.read) {
     assert.equal((parent.text ?? '').includes(secret), false, '看管进程自己的环境里没有令牌');
-    assert.equal(/TYCHO_NODE_HANDOVER/.test(parent.text ?? ''), false, '也没有交接载荷');
+    assert.equal(/TYCHO_NODE_HANDOVER=/.test(parent.text ?? ''), false, '也没有交接载荷');
   }
 
   // And the file it came in was already gone when the Worker ran.
@@ -96,6 +97,30 @@ test('老的内联交接变量不再起作用：那一轮没有开工，Worker �
   assert.equal(readExit(box), 2);
   assert.match(readFileSync(join(box.runDir, 'stderr.log'), 'utf8'), /看管进程却没有拿到它：不开工/);
   assert.equal(existsSync(envFile), false, 'Worker 没有被起来');
+});
+
+// The handover file holds the credential the host handed over, so a round that cannot take it away
+// does not run at all — not a git command of the code preparation, not the Worker. A path that is
+// not a file is exactly that state: nothing reads it as a handover, nothing removes it as one, and
+// nothing empties it either.
+test('交接文件既删不掉也清不空：这一轮没有开工，Worker 没有被起来', async (t) => {
+  const m = machine(t);
+  const box = m.box('t1', run.r11);
+  const outside = mkdtempSync(join(tmpdir(), 'tycho-watch-stuck-'));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  const envFile = join(outside, 'env.json');
+  const stuck = join(box.runDir, 'handover.json');
+  mkdirSync(stuck, { recursive: true });
+  const code = await m.start('t1', run.r11, 1, {
+    env: { TYCHO_FAKE_ENV_FILE: envFile, [HANDOVER_FILE_ENV]: stuck },
+    args: ['--credential=TYCHO_TEST_KEY'],
+  });
+  assert.equal(code, 2, '“什么都没起”的退出码');
+  assert.equal(readExit(box), 2);
+  assert.match(readFileSync(join(box.runDir, 'stderr.log'), 'utf8'), /交接文件删不掉，也清不空：这一轮没有开工/);
+  assert.equal(existsSync(envFile), false, 'Worker 没有被起来');
+  assert.equal(existsSync(join(box.runDir, 'stdout.ndjson')), false, '这一轮什么都没跑');
+  assert.equal(existsSync(stuck), true, '交接还在那儿，这正是这一轮不开工的原因');
 });
 
 test('主机给的变量名不能用：这一轮没有开工，看管进程不崩', async (t) => {

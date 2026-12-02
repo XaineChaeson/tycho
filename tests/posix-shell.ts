@@ -17,6 +17,20 @@ export function posixShell(): string | null {
   return (shell = found);
 }
 
+let bash: string | null | undefined;
+
+// A bash for the scripts this program writes: the bridged Worker's runner is a bash script (its
+// launch script starts it with `bash`, and it uses bash's own expansions), so running it with a
+// `sh` that is not bash — dash on Linux — is a different program asking a different question.
+export function posixBash(): string | null {
+  if (bash !== undefined) return bash;
+  for (const candidate of ['bash', 'sh']) {
+    const said = spawnSync(candidate, ['-c', '[[ -n "${BASH_VERSION}" ]]'], { stdio: 'ignore', windowsHide: true, timeout: 10_000 });
+    if (said.status === 0) return (bash = candidate);
+  }
+  return (bash = gitTool('bash'));
+}
+
 // A tool of git's own installation (sh, openssl, base64 and the rest of its coreutils), found from
 // where git keeps its programs: null when this machine's git does not ship one.
 export function gitTool(name: string): string | null {
