@@ -10,7 +10,7 @@ import type { InboundKind, InboundReach } from '@shared/triggers.ts';
 import type { InternalEventKind } from '@shared/internal-events.ts';
 import type { MachineInputs } from '@shared/machine-inputs.ts';
 // What the service's /api answers hold, as far as the pages read them.
-import type { Lost, RouterState, Summary, LoginStatus, Wait, CredentialState, MachineEnds, MachineSourceView } from '@shared/labels.ts';
+import type { Lost, RemoteLeadNotice, RouterState, Summary, LoginStatus, Wait, CredentialState, MachineEnds, MachineSourceView } from '@shared/labels.ts';
 import type { Disposition, EntryState, EvidenceSource, Grant, KnowledgeKind, Loading, OwnerReason, ProposalSource, ProposalState } from '@shared/knowledge.ts';
 import type { DirectorySkill, EntryMachinesMap, IgnoredSkillEntry } from '@shared/skill-catalog.ts';
 import type { ReviewGateInfo, ReviewOf, SameExecutor, VerdictRecord } from '@shared/review.ts';
@@ -163,6 +163,7 @@ export interface ProjectLead {
   effective_grants?: string[];
   online_machines?: string[];
   offline_reason?: string | null;
+  remote_notice?: RemoteLeadNotice | null;
   remote_status_unknown?: boolean;
   error?: string | null;
 }
@@ -970,7 +971,11 @@ export interface NodePool {
 
 // A machine joined by its own client and comes back by itself (docs/design/nodes.md §1.1).
 // Its name and hostname are what that client said; the note is the owner's.
+export type ManagedRoute = 'available' | 'missing' | 'rejected' | 'not_installed' | 'unreported';
+
 export interface Machine {
+  managed_routes?: Record<string, ManagedRoute>;
+  pool_version?: import('@shared/node-pools.ts').PoolVersionState;
   id: string;
   // This registration of the machine, never used again: what a project's choice of machines
   // names (the name can come to mean another machine).

@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { codexAdapter } from '../adapters/codex.ts';
+import { reportedAuthState } from '../service/executor-status.ts';
 import { tooOld } from '../adapters/version.ts';
 
 const DIR = join(import.meta.dirname, 'fixtures', 'codex', '0.167.1');
@@ -36,6 +37,8 @@ test('the catalog signed in is the vendor\'s, and the one signed out is what thi
   assert.ok(signedIn.every(({ efforts }) => (efforts?.length ?? 0) > 0), '每个模型自己说接受哪些强度');
   assert.ok(signedIn.some(({ hidden }) => hidden === true), '隐藏的照样报，由控制台决定');
   assert.ok(signedOut.length > 0);
+  assert.equal(reportedAuthState({ executor: 'codex', installed: true, version: '0.167.1',
+    logged_in: null, models: { list: signedOut } }), 'unverified');
   assert.equal(exit('models/signed-in.exit'), 0);
   assert.equal(exit('models/signed-out.exit'), 0);
 });

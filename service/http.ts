@@ -84,9 +84,8 @@ import {
 } from './project-files.ts';
 import { loginRefused, machineEnds, namedSkillsOf, materialEnd, NotFoundError, restingUntil, loginMissing, threadLifecycleOf, unconfirmedSince, unknownFrom, unreachableSince, unverifiableReason, usageNow } from './ledger.ts';
 import { readTaskDiff } from './diff.ts';
-import { ownLoginHere } from './executor-status.ts';
-import { parsePoolLoginId, poolVersionCounts } from '../shared/node-pools.ts';
-import { executorAuthState } from '../shared/node-protocol.ts';
+import { ownLoginHere, reportedAuthState } from './executor-status.ts';
+import { parsePoolLoginId, poolMemberVersion, poolVersionCounts } from '../shared/node-pools.ts';
 import { classifyMachine, isUnreviewedAiDecision, taskBucketOf, type AttentionOwner, type TaskBucket } from '../shared/task-semantics.ts';
 import { buildLogicalLoginAliasMap, computeFleetMachineCounts, resolveBackendLogicalAccounts, type BackendMachineInput } from './logical-accounts.ts';
 import type { Wait } from './pick.ts';
@@ -480,7 +479,7 @@ export interface HttpOptions {
   ledger: Ledger;
   tools: Pick<Tools, 'names' | 'list' | 'call'>;
   auth: Auth;
-  session: Pick<SessionHost, 'admitTool' | 'toolTokens' | 'projectOfToken' | 'kick' | 'interrupt' | 'restart'> & Partial<Pick<SessionHost, 'releaseProject' | 'scopeOfToken'>> & {
+  session: Pick<SessionHost, 'admitTool' | 'toolTokens' | 'projectOfToken' | 'kick' | 'interrupt' | 'restart' | 'retryLead'> & Partial<Pick<SessionHost, 'releaseProject' | 'scopeOfToken'>> & {
     status(): Omit<ReturnType<SessionHost['status']>, 'resting_until' | 'projects'> & {
       resting_until?: string | null;
       projects: (Omit<ReturnType<SessionHost['status']>['projects'][number], 'resting_until' | 'lead_id' | 'offline_reason' | 'turn_started_at' | 'remote_status_unknown'> & { resting_until?: string | null; lead_id?: string | null; offline_reason?: string | null; turn_started_at?: string | null; remote_status_unknown?: boolean })[];
@@ -2147,7 +2146,7 @@ export function createHttp(options: HttpOptions) {
     const { all, works: listed, attentionCtx } = listWorks();
     const activeListed = listed.filter(({ project_id }) => visible(project_id));
     const tasks = new Map(all.filter(({ parent_id }) => parent_id === null).map((task) => [task.id, task]));
-    const poolVersions = memberVersions(options.machines.list().filter(m => m.poolId !== undefined && m.leftAt === undefined));
+    const poolVersions = poolVersionCounts(options.machines.list().filter(m => m.poolId !== undefined).map(memberVersion));
     const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
     const today = new Date();
     const localDayKey = (d: Date): string =>
@@ -2607,7 +2606,7 @@ export function createHttp(options: HttpOptions) {
     for (const member of online) {
       const raw = options.nodes.reportedExecutors(member.id)?.executors.find((each) => each.executor === executor);
       const st = raw ? judgedExecutor(raw) : undefined;
-      if (st && executorAuthState(st) === 'signed_in') {
+      if (st && reportedAuthState(st) === 'signed_in') {
         signedIn += 1;
         if (!probeMachineId) probeMachineId = member.id;
         const owner = st.identity?.quotaOwner?.trim() || st.identity?.organizationId?.trim() || st.identity?.accountLabel?.trim();
@@ -3389,7 +3388,8 @@ export function createHttp(options: HttpOptions) {
       // How many of the old global record's messages are linked to this project (§6).
       legacy: leadId === null ? ledger.countMessages({ legacy: true, projectId, direction: 'in' }) : 0,
       busy: status?.turn ?? null,
-      router_error: router.host_error ?? status?.error ?? (effectiveAccount === null ? router.error : null),
+      router_error: router.host_error ?? (status ? status.error
+        : effectiveAccount === null && lead?.placement_mode !== 'machine' ? router.error : null),
       ...(status?.offline_reason ? { offline_reason: status.offline_reason } : {}),
       remote_status_unknown: status?.remote_status_unknown === true,
     };
@@ -3425,7 +3425,7 @@ export function createHttp(options: HttpOptions) {
     const router = session.status();
     const status = router.projects.find((each) => each.project_id === projectId && each.lead_id === lead.id);
     const onlineMachines: string[] = [];
-    let offlineReason: string | null = status?.offline_reason ?? null;
+    let offlineReason: string | null = null;
     if (lead.placement_mode === 'machine') {
       const allMachines = ledger.listMachines();
       const pool = lead.placement_machines
@@ -3434,17 +3434,18 @@ export function createHttp(options: HttpOptions) {
       for (const m of pool) {
         if (options.nodes.connected(m.id)) onlineMachines.push(m.id);
       }
-      if (!offlineReason && !status?.turn && lead.state === 'active' && lead.offline_policy !== 'fallback_host') {
-        const capable = pool.filter((m) => options.nodes.connected(m.id) && (options.nodes.supportsLeadTurns?.(m.id) ?? false));
-        if (capable.length === 0) {
-          offlineReason = onlineMachines.length > 0
-            ? `节点客户端待升级（${onlineMachines.join('、')}）`
-            : pool.length > 0
-              ? `托管机器离线（${pool.map((m) => m.id).join('、')}）`
-              : '未配置候选托管机器';
-        }
+      if (!status?.turn && lead.state === 'active' && lead.offline_policy === 'queue'
+        && !onlineMachines.some((id) => options.nodes.supportsLeadTurns?.(id))) {
+        offlineReason = onlineMachines.length > 0
+          ? `节点客户端待升级（${onlineMachines.join('、')}）`
+          : pool.length > 0
+            ? `托管机器离线（${pool.map((m) => m.id).join('、')}）`
+            : '未配置候选托管机器';
       }
     }
+    const notice = lead.placement_mode === 'machine' ? status?.remote_notice : null;
+    const remoteNotice = notice && notice.kind !== 'offline' ? notice
+      : offlineReason ? { kind: 'offline', message: offlineReason } : null;
     const normalized = opts?.allTasks && opts?.attentionCtx
       ? scopeOwnerReadyAndWaiting(projectId, lead.id, opts.allTasks, opts.attentionCtx)
       : null;
@@ -3459,6 +3460,7 @@ export function createHttp(options: HttpOptions) {
       effective_grants: ledger.effectiveProjectGrants(projectId, lead.id),
       online_machines: onlineMachines,
       offline_reason: offlineReason,
+      remote_notice: remoteNotice,
       remote_status_unknown: status?.remote_status_unknown === true,
       error: status?.error ?? null,
     };
@@ -3543,6 +3545,16 @@ export function createHttp(options: HttpOptions) {
     const lead = ledger.activateLead(leadId, { actor: CONSOLE_ACTOR });
     stream.publish('changed', {});
     session.kick();
+    sendJson(response, 200, { lead: leadRuntimeView(projectId, lead) });
+  }
+
+  function retryProjectLead(response: ServerResponse, projectId: string, leadId: string): void {
+    requireSteady('重试分管负责人');
+    const lead = requireProjectLead(projectId, leadId);
+    if (lead.placement_mode !== 'machine' || lead.state !== 'active') {
+      throw new HttpError(409, '只有正在使用的远程托管分管可以重试');
+    }
+    session.retryLead(projectId, leadId);
     sendJson(response, 200, { lead: leadRuntimeView(projectId, lead) });
   }
 
@@ -4466,7 +4478,18 @@ export function createHttp(options: HttpOptions) {
     return { list: [], at: null, refreshing: false, reason };
   }
 
+  function managedCredentials() {
+    const result = new Map<string, 'set' | 'missing' | 'rejected'>();
+    for (const account of options.accounts.list()) {
+      const state = account.credential ?? 'set';
+      const previous = result.get(account.executor);
+      if (!previous || state === 'set' || (previous === 'missing' && state === 'rejected')) result.set(account.executor, state);
+    }
+    return result;
+  }
+
   interface MachineFleetBatch {
+    managedCredentials: ReturnType<typeof managedCredentials>;
     roundsByMachine?: ReadonlyMap<string, { active: number; unread: number }>;
     lastActivityByMachine?: ReadonlyMap<string, string | null>;
     unfinishedTasksByMachine?: ReadonlyMap<string, { task_id: string; title: string; state: string }[]>;
@@ -4478,6 +4501,7 @@ export function createHttp(options: HttpOptions) {
 
   function batchMachineFleet(): MachineFleetBatch {
     return {
+      managedCredentials: managedCredentials(),
       roundsByMachine: typeof ledger.roundsByMachine === 'function' ? ledger.roundsByMachine() : undefined,
       lastActivityByMachine: typeof ledger.nodePools?.lastActivityByMachine === 'function' ? ledger.nodePools.lastActivityByMachine() : undefined,
       unfinishedTasksByMachine: typeof ledger.nodePools?.unfinishedTasksByMachine === 'function' ? ledger.nodePools.unfinishedTasksByMachine() : undefined,
@@ -4534,14 +4558,18 @@ export function createHttp(options: HttpOptions) {
     };
   }
 
-  function memberVersions(members: readonly MachineRecord[]) {
-    return poolVersionCounts(members.map(m => options.nodes.reportedRelease(m.id)?.version), options.releases.version);
+  function memberVersion(machine: MachineRecord) {
+    return poolMemberVersion({
+      connected: options.nodes.connected(machine.id), left_at: machine.leftAt, drain_at: machine.drainAt,
+      release: options.nodes.reportedRelease(machine.id), auto_update: options.nodes.reportedAutoUpdate?.(machine.id),
+    }, options.releases.version);
   }
 
   const buildPoolView = (
     pool: ReturnType<NonNullable<Ledger['nodePools']>['listPools']>[number],
     allMachines: readonly MachineRecord[] = options.machines.list(),
     roundsByMachine?: ReadonlyMap<string, { active: number; unread: number }>,
+    versionOfMember = memberVersion,
   ) => {
     const members = allMachines.filter((m) => m.poolId === pool.id && m.leftAt === undefined);
     const online = members.filter((m) => options.nodes.connected(m.id) && m.drainAt === undefined);
@@ -4559,7 +4587,7 @@ export function createHttp(options: HttpOptions) {
       has_token: pool.hasToken,
       created_at: pool.createdAt,
       updated_at: pool.updatedAt,
-      ...memberVersions(members),
+      ...poolVersionCounts(members.map(versionOfMember)),
       total_nodes: members.length,
       online_nodes: online.length,
       idle_nodes: online.length - busy.length,
@@ -4579,7 +4607,7 @@ export function createHttp(options: HttpOptions) {
     // version is one this host's commands work on.
     const executors = reported === null ? null : { ...reported, executors: reported.executors.map((entry) => {
       const item = judgedExecutor(entry);
-      const auth_state = executorAuthState(item);
+      const auth_state = reportedAuthState(item);
       if (!item.identity) return { ...item, auth_state };
       const { quotaOwner: _owner, ...identity } = item.identity;
       return { ...item, identity, auth_state };
@@ -4587,8 +4615,14 @@ export function createHttp(options: HttpOptions) {
     // Its own logins: every executor it says it is signed in to, and every one the owner has
     // set up here, signed in now or not (docs/design/accounts-machines-decoupled.md).
     const said = new Map((reported?.executors ?? []).map((each) => [each.executor, each]));
+    const managedRoutes = Object.fromEntries(Array.from(batch?.managedCredentials ?? managedCredentials(), ([executor, credential]) => {
+      const entry = said.get(executor);
+      const route = !entry ? 'unreported' : !entry.installed ? 'not_installed'
+        : credential !== 'set' ? credential : 'available';
+      return [executor, route];
+    }));
     const set = (batch?.allMachineLogins ?? options.logins.machineLogins()).filter((login) => login.machine === machine.id).map(({ executor }) => executor);
-    const own = [...new Set([...[...said.values()].filter((each) => each.installed && each.logged_in !== false).map(({ executor }) => executor), ...set])];
+    const own = [...new Set([...[...said.values()].filter((each) => ownLoginHere(each)).map(({ executor }) => executor), ...set])];
     const rounds = batch?.roundsByMachine !== undefined
       ? (batch.roundsByMachine.get(machine.id) ?? { active: 0, unread: 0 })
       : ledger.roundsOn(machine.id);
@@ -4608,6 +4642,7 @@ export function createHttp(options: HttpOptions) {
       id: machine.id, uid: machine.uid, host: machine.host, note: machine.note ?? null,
       created_at: machine.created_at, updated_at: machine.updated_at,
       pool_id: machine.poolId ?? null,
+      pool_version: machine.poolId ? memberVersion(machine) : null,
       machine_class,
       lifecycle,
       labels: machine.labels ?? [],
@@ -4617,6 +4652,7 @@ export function createHttp(options: HttpOptions) {
       active_runs: rounds.active,
       idle_since: rounds.active > 0 ? null : (lastActivity ?? machine.joinedAt ?? null),
       unfinished_tasks: unfinishedTasks,
+      managed_routes: managedRoutes,
       logins: own.map((executor) => machineLoginView(machine, executor, said.get(executor) ?? null, reported?.at ?? null, batch)),
       // Which client it is, and whether it is here now. Nothing here is a secret; the token's
       // hash never leaves the ledger.
@@ -5269,7 +5305,7 @@ export function createHttp(options: HttpOptions) {
   // The record first: a restart the ledger cannot record does not happen.
   function restartRouter(response: ServerResponse): void {
     requireSteady('重启负责人');
-    const waitingFor = session.status().turn;
+    const waitingFor = session.status().projects.find((scope) => scope.pid !== null && scope.turn)?.turn ?? null;
     ledger.noteAction('router.restart', { actor: CONSOLE_ACTOR });
     void session.restart();
     sendJson(response, 202, { restarting: true, waiting_for_turn: waitingFor });
@@ -5835,6 +5871,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/messages', outside: true, handle: ({ request, response }) => postMessage(request, response) },
     { method: 'GET', path: '/api/stream', outside: true, handle: attachStream },
     { method: 'GET', path: '/api/state', outside: true, handle: ({ response }) => sendJson(response, 200, stateOf()) },
+    { method: 'GET', path: '/api/status', outside: true, handle: ({ response }) => sendJson(response, 200, stateOf()) },
     { method: 'GET', path: '/api/tasks', outside: true, handle: listTasks },
     { method: 'GET', path: '/api/tasks/ended', outside: true, handle: listEndedWorks },
     { method: 'GET', path: '/api/summary', outside: true, handle: ({ response, visitor }) => sendJson(response, 200, summary(visitor)) },
@@ -5971,8 +6008,10 @@ export function createHttp(options: HttpOptions) {
         const allMachines = options.machines.list();
         const fleetBatch = batchMachineFleet();
 
-        const pools = (ledger.nodePools?.listPools() ?? []).map((pool) => buildPoolView(pool, allMachines, fleetBatch.roundsByMachine));
         const mappedMachines = allMachines.map((machine) => machineView(machine, fleetBatch));
+        const versions = new Map(mappedMachines.map(m => [m.id, m.pool_version]));
+        const pools = (ledger.nodePools?.listPools() ?? []).map(pool =>
+          buildPoolView(pool, allMachines, fleetBatch.roundsByMachine, m => versions.get(m.id) ?? null));
         sendJson(response, 200, {
           machines: mappedMachines,
           fleet_counts: computeFleetMachineCounts(mappedMachines),
@@ -6720,6 +6759,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'GET', path: '/api/projects/:id/leads', outside: true, handle: ({ request, response, params, url }) => listProjectLeads(response, params[0]!, url.searchParams.get('include_retired') === '1') },
     { method: 'POST', path: '/api/projects/:id/leads', outside: true, handle: ({ request, response, params }) => createProjectLead(request, response, params[0]!) },
     { method: 'PUT', path: '/api/projects/:id/leads/:leadId', outside: true, handle: ({ request, response, params }) => updateProjectLead(request, response, params[0]!, params[1]!) },
+    { method: 'POST', path: '/api/projects/:id/leads/:leadId/retry', outside: true, handle: ({ response, params }) => retryProjectLead(response, params[0]!, params[1]!) },
     { method: 'POST', path: '/api/projects/:id/leads/:leadId/activate', outside: true, handle: ({ response, params }) => activateProjectLead(response, params[0]!, params[1]!) },
     { method: 'POST', path: '/api/projects/:id/leads/:leadId/retire', outside: true, handle: ({ request, response, params }) => retireProjectLead(request, response, params[0]!, params[1]!) },
     { method: 'POST', path: '/api/projects/:id/leads/:leadId/revoke-merge', outside: true, handle: ({ response, params }) => revokeMergeProjectLead(response, params[0]!, params[1]!) },

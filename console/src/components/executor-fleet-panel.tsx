@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowUpCircle, CheckCircle2, Clock, RefreshCw, ShieldCheck, SlidersHorizontal, Terminal, TriangleAlert } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   DEFAULT_EXECUTOR_AUTO_UPDATE_POLICY,
-  highestSemver,
+  cliReference,
   isLikelyManualUpdate,
   isVersionBehind,
   jobKey,
@@ -18,7 +18,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { messageOf, post, put } from '@/lib/api';
 import { useI18n, type I18nContextValue } from '@/lib/i18n';
-import { isActiveMachine } from '@/lib/machines';
+import { isPermanentActiveMachine } from '@/lib/machines';
 import { accountsQuery, executorUpdatesQuery } from '@/lib/queries';
 import type { Machine } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -76,33 +76,41 @@ function stateBadge(job: ExecutorUpdateJobView, t: I18nContextValue['t']) {
   }
 }
 
-export function countOutdatedCliCells(rawMachines: Machine[], fleet: ExecutorFleetStatus | undefined): number {
-  const machines = rawMachines.filter(isActiveMachine);
-  const executors = new Set<string>();
+export function cliFleetMatrix(rawMachines: Machine[], fleet: ExecutorFleetStatus | undefined) {
+  const machines = rawMachines.filter(isPermanentActiveMachine);
+  const found = new Set<string>();
   for (const m of machines) {
     for (const e of m.node.executors?.executors ?? []) {
-      if (e.installed) executors.add(e.executor);
+      if (e.installed || canRemoteInstall(e.executor)) found.add(e.executor);
     }
   }
-  let count = 0;
-  for (const exec of executors) {
-    const installedVersions = machines
-      .map((m) => m.node.executors?.executors.find((e) => e.executor === exec))
-      .filter((s) => s?.installed)
-      .map((s) => s?.version);
-    const ref = fleet?.upstream[exec]?.latest ?? highestSemver(installedVersions);
-    if (!ref) continue;
-    for (const m of machines) {
-      if (!m.node.connected) continue;
-      const status = m.node.executors?.executors.find((e) => e.executor === exec);
-      if (status?.installed && isVersionBehind(status.version, ref)) count += 1;
+  const list = [...found];
+  list.sort((a, b) => {
+    const ia = EXECUTOR_ORDER.indexOf(a);
+    const ib = EXECUTOR_ORDER.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b);
+  });
+  const refByExecutor: Record<string, ReturnType<typeof cliReference>> = {};
+  const outdated = new Set<string>();
+  for (const exec of list) {
+    const installed = machines.flatMap(machine => {
+      const status = machine.node.executors?.executors.find(entry => entry.executor === exec);
+      return status?.installed ? [{ machine, version: status.version }] : [];
+    });
+    const reference = cliReference(fleet?.upstream[exec]?.latest, installed.map(cell => cell.version));
+    refByExecutor[exec] = reference;
+    for (const { machine, version } of installed) {
+      if (machine.node.connected && isVersionBehind(version, reference.ref)) outdated.add(jobKey(machine.id, exec));
     }
   }
-  return count;
+  return { machines, executors: list, refByExecutor, outdated };
 }
 
-export function ExecutorFleetPanel({ machines: rawMachines }: { machines: Machine[] }) {
-  const machines = useMemo(() => rawMachines.filter(isActiveMachine), [rawMachines]);
+export function ExecutorFleetPanel({ matrix }: { matrix: ReturnType<typeof cliFleetMatrix> }) {
+  const { machines, executors, refByExecutor, outdated } = matrix;
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const { data: fleet, isPending, error } = useQuery(executorUpdatesQuery);
@@ -128,46 +136,6 @@ export function ExecutorFleetPanel({ machines: rawMachines }: { machines: Machin
     }
     prevSucceededRef.current = key;
   }, [fleet, queryClient]);
-
-  const executors = useMemo(() => {
-    const found = new Set<string>();
-    for (const m of machines) {
-      for (const e of m.node.executors?.executors ?? []) {
-        if (e.installed || canRemoteInstall(e.executor)) found.add(e.executor);
-      }
-    }
-    const list = [...found];
-    list.sort((a, b) => {
-      const ia = EXECUTOR_ORDER.indexOf(a);
-      const ib = EXECUTOR_ORDER.indexOf(b);
-      if (ia !== -1 && ib !== -1) return ia - ib;
-      if (ia !== -1) return -1;
-      if (ib !== -1) return 1;
-      return a.localeCompare(b);
-    });
-    return list;
-  }, [machines]);
-
-  const refByExecutor = useMemo(() => {
-    const map: Record<string, { ref: string | null; source: 'upstream' | 'fleet' | null }> = {};
-    for (const exec of executors) {
-      const upstreamLatest = fleet?.upstream[exec]?.latest ?? null;
-      const fleetMax = highestSemver(
-        machines
-          .map((m) => m.node.executors?.executors.find((e) => e.executor === exec))
-          .filter((s) => s?.installed)
-          .map((s) => s?.version),
-      );
-      if (upstreamLatest && (!fleetMax || isVersionBehind(fleetMax, upstreamLatest) || versionOf(fleetMax) === versionOf(upstreamLatest))) {
-        map[exec] = { ref: upstreamLatest, source: 'upstream' };
-      } else if (fleetMax) {
-        map[exec] = { ref: fleetMax, source: 'fleet' };
-      } else {
-        map[exec] = { ref: null, source: null };
-      }
-    }
-    return map;
-  }, [executors, fleet, machines]);
 
   const policy: ExecutorAutoUpdatePolicy = fleet?.policy ?? DEFAULT_EXECUTOR_AUTO_UPDATE_POLICY;
 
@@ -433,8 +401,7 @@ export function ExecutorFleetPanel({ machines: rawMachines }: { machines: Machin
                     {executors.map((exec) => {
                       const status = machine.node.executors?.executors.find((e) => e.executor === exec);
                       const installed = status?.installed === true;
-                      const ref = refByExecutor[exec]?.ref ?? null;
-                      const behind = installed && isVersionBehind(status?.version, ref);
+                      const behind = outdated.has(jobKey(machine.id, exec));
                       const job = fleet?.active_by_key[jobKey(machine.id, exec)];
                       const busyCell = triggeringKey === jobKey(machine.id, exec)
                         || job?.state === 'waiting_idle'

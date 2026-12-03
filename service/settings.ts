@@ -151,7 +151,7 @@ export const SETTINGS = {
   },
   'node.commandTimeoutMs': {
     group: MACHINES, title: '节点命令超时', type: 'duration', unit: 'seconds',
-    help: '发给机器的一条命令（取快照、启动、问状态、读输出）最多等多久。超时不是“没执行”，而是“问不出来”：这一轮按判不出来的规则走，不会重发启动。调大容得下慢机器，调小更快发现机器出问题。',
+    help: '主机等待节点命令答复的时限。分管启动命令最多等 60 秒。命令仍在主机队列时超时，消息会保留并自动重试；命令可能已送达时，主机继续核实原回合。',
     default: 2 * MINUTE_MS, min: 10 * SECOND_MS, max: 30 * MINUTE_MS,
   },
   'node.joinTtlMs': {

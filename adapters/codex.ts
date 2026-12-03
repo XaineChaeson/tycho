@@ -433,7 +433,7 @@ export const codexAdapter: Adapter = {
   installs: INSTALL_PLACES,
   // Recorded (tests/fixtures/login-status): `codex login status` answers on its exit code —
   // 0 signed in — and prints its wording on stderr, where nothing reads it. The expired-token
-  // case is not recorded.
+  // case is not recorded. A failed probe gives no login verdict; model/list can work offline.
   loginStatus: ['login', 'status'],
   identityTalk: {
     argv: ['codex', 'app-server', '--listen', 'stdio://'],

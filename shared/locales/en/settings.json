@@ -437,7 +437,7 @@
   "set.item.node.pollHoldMs.title": "Machine command long-poll hold duration",
   "set.item.node.pollHoldMs.help": "Maximum time the server holds a machine's command poll open waiting for work. Default leaves margin below typical 60s proxy/LB idle timeouts.",
   "set.item.node.commandTimeoutMs.title": "Machine command timeout",
-  "set.item.node.commandTimeoutMs.help": "Maximum time to wait for a machine command (snapshot, launch, status, output read) before treating the response as unknown without re-launching.",
+  "set.item.node.commandTimeoutMs.help": "How long the host waits for a node command. A hosted lead start waits up to 60 seconds. If the start times out in the host queue, its message stays queued for retry. If it may have reached the node, the host checks the original turn.",
   "set.item.node.joinTtlMs.title": "Machine admission request TTL",
   "set.item.node.joinTtlMs.help": "How long a machine's 6-digit join code remains valid for approval and token pickup before requiring a new join command.",
   "set.item.node.endedJoinKeepMs.title": "Completed join request memory duration",

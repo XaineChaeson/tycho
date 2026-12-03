@@ -4,7 +4,7 @@
 
 ## 原则
 
-- **任务与派发**（[派发档位与跨模型独立复核](docs/design/roles-and-tiers.md)，账本 v60）。任务默认 standard，可选 light；按目标选机、选池和挂载 Skill。单机流程交给原生 Harness。独立复核默认关闭，开启时按绑定产物排除作者执行器；项目 grants 和主人拍板决定验收与外部副作用。
+- **任务与派发**（[派发档位与跨模型独立复核](docs/design/roles-and-tiers.md)，账本 v60）。任务默认 standard，可选 light；按目标选机、选池和挂载 Skill。常规修复由原 Worker 核实边界与接口。可逆决策自主推进，独立复核默认关闭，开启时按绑定产物排除作者执行器；项目 grants 和主人拍板决定验收与外部副作用。
 - **跨执行器通用能力一律收口到 `ADAPTERS` 契约，核心编排层禁止写死执行器名称。** 负责人回合内实时插入能力（`routerSteer: RouterSteerCapability`，类型定义在 `shared/adapter-types.ts`，`Adapter` 必填）在 `adapters/` 为全部 4 个执行器显式声明：`codex`（`app-server` `turn/steer`）与 `gemini`（`agy acp --stdio` `>= 1.5.0` 并发 `session/prompt`）声明 `supported: true`；`claude`（`stream-json` 拒绝 `control_request` `steer`）与 `dsh`（未开启 `canRoute`，headless 单次退出且 ACP 拒绝并发 `session/prompt`）声明 `supported: false` 并附上游协议原因。`service/session-host.ts`、`node/lead-turn.ts`、`service/remote-lead-turns.ts` 统一经 `routerSteerCapability()` / `supportsRouterSteer()` 判定；`scripts/check-architecture.ts`（`no-hardcoded-steer-executor`、`require-adapter-router-steer`、`no-new-orchestration-executor-branch`）与 `tests/router-steer-conformance.test.ts` 对此执行机械门禁。新增任何跨执行器通用能力均须按此模式在 `Adapter` 显式表态，严禁只适配单个执行器或在编排层写 `executor === '...'` 门禁。
 
 - **不确定性如实报告；预期内的事自己处理，不找人。** 任何崩溃后，账本、进程、外部现场三者的关系要么被核实，要么标为未知并如实显示。机器被销毁、失联是预期内的事：按规则判定旧执行已不在，自动接续，只在时间线上留记录。账号的额度用完也是：让账号歇一阵、任务换账号或等着，不打扰主人（`auth` 不是：它不会自己恢复，停下来找主人）。只有规则处理不了的才找主人。不承诺恰好一次：接续的一轮先核对现场。
@@ -52,7 +52,7 @@
 
 ## 怎么改
 
-远程分管回合状态暂未知时，Host 保留原回合和令牌，退避续查并维持单活；结算规则见 [domain-leads.md §5.2](docs/design/domain-leads.md#52-内网机器托管placement--machine节点协议-node_protocol--7-能力协商扩展)。Node 在 poll 直接读最后完成的输出容量与引用快照，状态查询只读分管回合内存。
+远程分管确认未送达时，保留上下文，消息回队，仅该分管退避重试。可能已送达时保留原回合及令牌，退避续查。瞬态写 `remote_notice`，停摆写 `error`。见 [domain-leads.md §5.2](docs/design/domain-leads.md#52-内网机器托管placement--machine节点协议-node_protocol--7-能力协商扩展)。Node 在 poll 直接读最后完成的输出容量与引用快照，状态查询只读分管回合内存。
 
 - 产物名由 `service/releases.ts` 的跨平台规则校验，允许合法 Unicode，拒绝控制字符及不可见的格式字符，单个文件名最多 255 个 UTF-8 字节。任务页从轮次当前登记下载文件并核对摘要，取回失败在交付产物区展示。任务上线结果以安装器写回的轮次和尝试编号为依据，宿主机升级记录在设置页查看。
 

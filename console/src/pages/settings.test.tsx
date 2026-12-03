@@ -708,6 +708,7 @@ test('the page and its Router rows stay usable when the accounts cannot be read'
 test('the Router reads as running, as stopped with its reason, or as restarting, and never as running when it is not', async () => {
   const cases: [object, RegExp, boolean][] = [
     [{}, /负责人在运行/, false],
+    [{ projects: [{ project_id: 'p1', lead_id: 'l1', error: null, remote_notice: { kind: 'failed', message: '远程回合失败' } }] }, /负责人在运行/, false],
     [{ alive: false, pid: null }, /没有在运行，有消息来时会自动启动/, false],
     [{ alive: false, pid: null, error: '在 PATH 里没有找到 claude。到“设置 › 负责人”改好后点“重启负责人”' }, /负责人已停摆：在 PATH 里没有找到 claude/, false],
     [{ restarting: true }, /负责人正在重启/, true],

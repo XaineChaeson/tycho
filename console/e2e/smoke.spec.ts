@@ -1028,19 +1028,53 @@ test('pool member versions and warnings reflect the node polls', async ({}, test
   }
   await page.goto(`/#/machines?pool=${poolId}`);
   const members = page.getByRole('region', { name: '活跃成员（3）' });
-  await expect(members.getByText(`tycho ${hostVersion}`, { exact: true })).toBeVisible();
-  await expect(members.getByText(`tycho 0.1.60，主机 ${hostVersion}`, { exact: true })).toBeVisible();
-  await expect(members.getByText('未上报版本', { exact: true })).toBeVisible();
+  await expect(members.getByText('已同步', { exact: true })).toBeVisible();
+  await expect(members.getByText('需处理 · 更新节点启动版本', { exact: true })).toBeVisible();
+  await expect(members.getByText('版本待确认', { exact: true })).toBeVisible();
   await expect(members.getByText('自动跟版', { exact: true })).toBeVisible();
   await expect(members.getByText('短命节点（--ephemeral）', { exact: true })).toBeVisible();
   await expect(members.getByText(/托管 GitHub HTTPS 取源/)).toBeVisible();
   const rail = page.getByRole('button', { name: '选择算力池 构建算力池' });
-  await expect(rail).toContainText('1 台版本与主机不同');
+  await expect(rail).toContainText('需处理 1 台');
   await expect(rail).toContainText('1 台未上报版本');
-  await expect(setup().getByRole('link', { name: /机器.*算力池中 1 台版本与主机不同，1 台未上报版本/ })).toBeVisible();
+  await expect(setup().getByRole('link', { name: '需处理 1 台' })).toBeVisible();
   await page.getByText('如何平滑升级池节点', { exact: true }).click();
   await expect(page.getByRole('button', { name: /复制升级步骤/ })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('pool-node-versions.png') });
+});
+
+// A real disconnected node keeps the lead's message queued and exposes only a scoped retry.
+test('a hosted lead waiting for its machine can retry without restarting the project router', async ({}, testInfo) => {
+  await page.setViewportSize(DESK);
+  const headers = { Origin: stage.url };
+  const created = await page.request.post('/api/projects', { headers, data: { name: '服务运维' } });
+  expect(created.status()).toBe(201);
+  const { project } = await created.json();
+  const leads = `/api/projects/${project.id}/leads`;
+  const added = await page.request.post(leads, { headers, data: {
+    name: '告警值守', charter: '查看内网告警并跟进处理进度', placement_mode: 'machine', placement_machines: ['h2'],
+  } });
+  expect(added.status()).toBe(201);
+  const { lead } = await added.json();
+  await page.goto(`/#/projects/${project.id}?lead=${lead.id}`);
+  const box = page.locator('[data-slot="composer-box"] textarea');
+  await box.fill('请检查内网服务的最新告警');
+  await box.press('Enter');
+  await expect(page.getByRole('log').getByText('请检查内网服务的最新告警', { exact: true })).toBeVisible();
+  await expect.poll(async () => {
+    const { router } = await (await page.request.get('/api/state')).json();
+    return router.projects.find((row: { lead_id: string | null }) => row.lead_id === lead.id)?.remote_notice?.kind;
+  }).toBe('offline');
+  const retry = page.getByRole('button', { name: '立即重试本分管' });
+  await expect(retry).toBeVisible();
+  await expect(page.getByRole('link', { name: '前往机器页检查' })).toHaveAttribute('href', '#/machines');
+  await expect(page.getByText(/负责人已停摆/)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '重启负责人' })).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath('remote-lead-notice-ui.png') });
+  const response = page.waitForResponse((reply) =>
+    reply.request().method() === 'POST' && new URL(reply.url()).pathname === `${leads}/${lead.id}/retry`);
+  await retry.click();
+  expect((await response).ok()).toBe(true);
 });
 
 test('logging out ends the session', async () => {

@@ -89,6 +89,12 @@ export type JoinDecision =
 
 export class NodeAway extends Error {
   override name = 'NodeAway';
+  readonly phase: CommandDeliveryPhase;
+
+  constructor(message: string, phase: CommandDeliveryPhase = 'queued') {
+    super(message);
+    this.phase = phase;
+  }
 }
 
 // The machine took the command and answered that it could not do it. Told apart from
@@ -995,7 +1001,7 @@ export function createNodes(options: NodeOptions) {
       clearTimeout(delivery.timer);
       rememberExpired(delivery);
       traceDelivery(delivery, 'dropped');
-      delivery.reject(new NodeAway('服务处于降级模式，现在不能向机器发命令'));
+      delivery.reject(new NodeAway('服务处于降级模式，现在不能向机器发命令', commandDeliveryPhase(delivery)));
     }
   }
 

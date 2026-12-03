@@ -6,7 +6,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ellipsis, KeyRound, Layers, LogIn, Plus, RefreshCw, Search, ShieldAlert } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { nodeReleaseText, remainingPercent } from '@shared/labels.ts';
+import { poolVersionNeedsAction } from '@shared/node-pools.ts';
+import { remainingPercent } from '@shared/labels.ts';
 import { executorAuthState } from '@shared/node-protocol.ts';
 import { formatTime } from '@shared/time.ts';
 import { formatProviderName, formatSpecialQuotaLabel } from '@/components/account-quota-popover';
@@ -99,31 +100,38 @@ function PoolJoinCommands({ origin, poolId, token }: { origin: string; poolId: s
   );
 }
 
-function PoolVersionWarnings({ pool }: { pool: NodePool }) {
+type VersionFilter = 'all' | 'action' | NonNullable<Machine['pool_version']>;
+
+function PoolVersionWarnings({ pool, onFilter }: { pool: NodePool; onFilter?: (filter: VersionFilter) => void }) {
   const { t } = useI18n();
-  return (
-    <>
-      {pool.outdated_nodes > 0 && <Badge tone="waiting">{t('mach.pool.outdatedCount', { count: pool.outdated_nodes })}</Badge>}
-      {pool.unreported_nodes > 0 && <Badge tone="waiting">{t('mach.pool.unreportedCount', { count: pool.unreported_nodes })}</Badge>}
-    </>
-  );
+  function count(label: string, filter: VersionFilter, tone: 'waiting' | 'plain') {
+    const badge = <Badge tone={tone}>{label}</Badge>;
+    return onFilter ? <button type="button" onClick={() => onFilter(filter)}>{badge}</button> : badge;
+  }
+  return <>
+    {pool.outdated_nodes > 0 && count(t('mach.pool.versionWarnings', { count: pool.outdated_nodes }), 'action', 'waiting')}
+    {pool.unreported_nodes > 0 && count(t('mach.pool.unreportedCount', { count: pool.unreported_nodes }), 'unreported', 'plain')}
+  </>;
 }
 
-function PoolMemberRelease({ node, hostVersion }: { node: Machine['node']; hostVersion: string | null | undefined }) {
+function PoolMemberRelease({ member, hostVersion }: { member: Machine; hostVersion: string | null | undefined }) {
   const { t } = useI18n();
+  const { node, pool_version: state } = member;
   const capabilities = node.capabilities;
   const supported = [
     capabilities?.github_https_fetch && t('mach.pool.githubFetch'),
     capabilities?.lead_turns && t('mach.pool.leadTurns'),
     capabilities?.independent_review && t('mach.pool.independentReview'),
   ].filter(Boolean);
-  const warning = !node.release || (hostVersion != null && node.release.version !== hostVersion);
   const mode = node.auto_update === true ? 'mach.pool.autoUpdate'
     : node.ephemeral ? 'mach.pool.ephemeralMode'
     : node.auto_update === false ? 'mach.pool.manualUpdate' : 'mach.pool.updateUnknown';
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-4 text-xs text-muted-foreground">
-      <Badge tone={warning ? 'waiting' : 'plain'} className="whitespace-normal wrap-anywhere">{nodeReleaseText(node.release, hostVersion)}</Badge>
+      {state && <Badge tone={poolVersionNeedsAction(state) ? 'waiting' : 'plain'} className="whitespace-normal wrap-anywhere">{t(`mach.pool.state.${state}`)}</Badge>}
+      {node.release && <Mono>{node.release.version}{hostVersion && hostVersion !== node.release.version ? ` / Host ${hostVersion}` : ''}</Mono>}
+      {state === 'failed' && node.release?.upgrade?.detail && <span>{node.release.upgrade.detail}</span>}
+      {state === 'launcher' && <span>{t('mach.pool.updateLauncher')}</span>}
       <span>{t(mode)}</span>
       <span>{t('mach.pool.capabilities', { list: supported.join(' · ') || t('mach.pool.noKnownCapabilities') })}</span>
     </div>
@@ -154,6 +162,7 @@ export function NodePoolsPanel({
   hostVersion,
   isWide,
   focusPoolId = null,
+  focusMemberId = null,
 }: {
   pools: NodePool[];
   machines: Machine[];
@@ -163,6 +172,7 @@ export function NodePoolsPanel({
   isWide: boolean;
   /** The pool a message's reference badge named, or the one holding the machine it named. */
   focusPoolId?: string | null;
+  focusMemberId?: string | null;
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
@@ -170,6 +180,7 @@ export function NodePoolsPanel({
   const { data: accountsData } = useQuery(accountsQuery);
 
   const [query, setQuery] = useState('');
+  const [memberFilter, setMemberFilter] = useState<{ poolId: string; value: VersionFilter } | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editing, setEditing] = useState<PoolDraft | null>(null);
   const [saving, setSaving] = useState(false);
@@ -216,6 +227,12 @@ export function NodePoolsPanel({
     setSelectedId(focusPoolId);
     rowRefs.current.get(focusPoolId)?.scrollIntoView({ block: 'nearest' });
   }, [focusPoolId, pools]);
+
+  useEffect(() => {
+    if (!focusMemberId || activePool?.id !== focusPoolId) return;
+    setMemberFilter(null);
+    document.getElementById(`pool-member-${focusMemberId}`)?.scrollIntoView({ block: 'center' });
+  }, [focusMemberId, focusPoolId, activePool?.id]);
 
   async function refresh(): Promise<void> {
     await client.invalidateQueries({ queryKey: accountsQuery.queryKey });
@@ -371,6 +388,17 @@ export function NodePoolsPanel({
   function renderPoolDetail(pool: NodePool, inSheet = false): ReactNode {
     const members = machines.filter((m) => m.pool_id === pool.id);
     const activeMembers = members.filter((m) => !m.node.ends?.left_at);
+    const versionCounts = new Map<VersionFilter, number>();
+    for (const { pool_version } of activeMembers) {
+      if (pool_version) versionCounts.set(pool_version, (versionCounts.get(pool_version) ?? 0) + 1);
+    }
+    const filter = memberFilter?.poolId === pool.id ? memberFilter.value : 'all';
+    const shownMembers = activeMembers.filter(m => filter === 'all' || (filter === 'action'
+      ? poolVersionNeedsAction(m.pool_version ?? null) : m.pool_version === filter));
+    const showMembers = (value: VersionFilter) => {
+      setMemberFilter({ poolId: pool.id, value });
+      document.getElementById(`pool-members-${pool.id}`)?.scrollIntoView({ block: 'nearest' });
+    };
     const archivedMembers = members.filter((m) => Boolean(m.node.ends?.left_at));
     const unconfirmedDestroyed = archivedMembers.filter((m) => !m.node.ends?.destroyed_at).length;
     const maxText = pool.max_nodes === null ? t('mach.pool.unlimited') : String(pool.max_nodes);
@@ -389,7 +417,7 @@ export function NodePoolsPanel({
               <Badge tone={pool.online_nodes > 0 ? 'success' : 'plain'} className="tabular-nums">
                 {t('mach.pool.capacityRatio', { online: pool.online_nodes, max: maxText })}
               </Badge>
-              <PoolVersionWarnings pool={pool} />
+              <PoolVersionWarnings pool={pool} onFilter={showMembers} />
               {pool.queued_tasks > 0 ? (
                 <Badge tone="waiting" className="tabular-nums">
                   {t('mach.exec.queued', { count: pool.queued_tasks })}
@@ -552,7 +580,7 @@ export function NodePoolsPanel({
           </details>
         )}
 
-        {(pool.outdated_nodes > 0 || pool.unreported_nodes > 0) && (
+        {(pool.outdated_nodes > 0) && (
           <details className="text-xs">
             <summary className="cursor-pointer font-medium text-waiting-foreground">{t('mach.pool.upgradeTitle')}</summary>
             <div className="mt-1 flex items-start gap-2 text-muted-foreground">
@@ -562,22 +590,28 @@ export function NodePoolsPanel({
           </details>
         )}
 
-        <section aria-label={t('mach.pool.activeMembersTitle', { count: activeMembers.length })} className="border-t border-border/80 pt-3">
+        <section id={`pool-members-${pool.id}`} aria-label={t('mach.pool.activeMembersTitle', { count: activeMembers.length })} className="border-t border-border/80 pt-3">
           <h3 className="mb-2 text-xs font-semibold text-muted-foreground">
             {t('mach.pool.activeMembersTitle', { count: activeMembers.length })}
           </h3>
-          {activeMembers.length === 0 ? (
+          {versionCounts.size > 0 && <select className="mb-2 rounded border border-border bg-surface px-2 py-1 text-xs"
+            aria-label={t('mach.pool.versionFilter')} value={filter} onChange={e => showMembers(e.target.value as VersionFilter)}>
+            <option value="all">{t('mach.pool.allVersions', { count: activeMembers.length })}</option>
+            {pool.outdated_nodes > 0 && <option value="action">{t('mach.pool.versionWarnings', { count: pool.outdated_nodes })}</option>}
+            {[...versionCounts].map(([state, count]) => <option key={state} value={state}>{t(`mach.pool.state.${state}`)} · {count}</option>)}
+          </select>}
+          {shownMembers.length === 0 ? (
             <Note className="text-xs">{t('mach.pool.activeMembersEmpty')}</Note>
           ) : (
             <ul className="divide-y divide-border/70 rounded-lg border border-border/70 bg-surface/40">
-              {activeMembers.map((member) => {
+              {shownMembers.map((member) => {
                 const draining = Boolean(member.node.ends?.drain_at);
                 const activeRuns = member.active_runs ?? member.node.reported_runs;
                 const unfinishedCount = member.unfinished_tasks?.length ?? 0;
                 const isBridge = member.transport === 'ssh_bridge';
                 const retiringThis = busyKey === `retire:${member.id}`;
                 return (
-                  <li key={member.uid} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5">
+                  <li key={member.uid} id={`pool-member-${member.id}`} className={cn("flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5", focusMemberId === member.id && "bg-brand-soft")}>
                     <div className="min-w-0 flex-1 grid gap-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Dot tone={member.node.connected ? 'success' : 'waiting'} />
@@ -590,7 +624,7 @@ export function NodePoolsPanel({
                           <Badge key={label} tone="plain" className="font-mono text-[10px]">{label}</Badge>
                         ))}
                       </div>
-                      <PoolMemberRelease node={member.node} hostVersion={hostVersion} />
+                      <PoolMemberRelease member={member} hostVersion={hostVersion} />
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-4 text-xs text-muted-foreground tabular-nums">
                         <span>
                           {activeRuns > 0

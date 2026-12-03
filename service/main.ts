@@ -787,8 +787,7 @@ export async function startService(options: ServiceOptions) {
         if (run.state === 'ended' || run.machine_id !== machineId || run.task_id !== claimed.task_id) continue;
         void runner.verify(run).catch((err: unknown) => log(`机器 ${machineId} 连回来后核实 Run ${run.id} 出错：${String(err)}`));
       }
-      // Wake any machine-hosted Domain Leads waiting under `offline_policy = 'queue'`.
-      kickRouterAfterProposal?.();
+      if (nodes.supportsLeadTurns(machineId)) session.machineBack(machineId);
     });
     // Accepting a Task is where a Run's artifacts come back, for the page and for the
     // Router's own tool alike.
@@ -1535,6 +1534,7 @@ export async function startService(options: ServiceOptions) {
       leadTurnAuth,
       toolNamesFor: (projectId, leadId) => tools.namesFor({ projectId, leadId }),
       resolveLaunch: remoteLeadLaunch,
+      commandTimeoutMs: () => settings.get('node.commandTimeoutMs'),
       disconnectGraceMs: lostGraceMs,
       log,
     });

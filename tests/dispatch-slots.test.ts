@@ -189,9 +189,11 @@ test('adoptMachineLogin skips redundant machine login when a centralized account
     );
     assert.equal(ledger.getMachineLogin('m1', 'codex'), undefined);
 
-    // Different identity -> adopted normally
+    assert.deepEqual(ledger.adoptMachineLogin('m1', 'codex', {}, ctx), { created: false });
+    assert.deepEqual(ledger.adoptMachineLogin('m1', 'codex', {}, ctx, { accountLabel: 'other' }), { created: false });
+    // Confirmed different owner takes precedence even when the masked labels collide.
     assert.deepEqual(
-      ledger.adoptMachineLogin('m1', 'codex', {}, ctx, { quotaOwner: 'v1:other-owner', accountLabel: 'other@g***.com' }),
+      ledger.adoptMachineLogin('m1', 'codex', {}, ctx, { quotaOwner: 'v1:other-owner', accountLabel: 'me@g***.com' }),
       { created: true },
     );
     assert.ok(ledger.getMachineLogin('m1', 'codex'));

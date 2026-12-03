@@ -57,7 +57,7 @@ import { IM_CHANNELS, type ImChannel } from '../shared/im.ts';
 import { AGENT_TUNABLE_SETTINGS, type ConfigProposalChange, type ConfigProposals } from './config-proposals.ts';
 import { quotaPressureOf } from '../shared/dispatch-slots.ts';
 import { usageNow } from './ledger.ts';
-import { poolVersionCounts } from '../shared/node-pools.ts';
+import { poolMemberVersion, poolVersionCounts } from '../shared/node-pools.ts';
 import { poolAllowedForProject } from './node-pools.ts';
 
 export type { ToolResult } from './tool-schema.ts';
@@ -909,6 +909,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
               id: m.id,
               host: m.host,
               tycho: nodeReleaseText(nodeRelease?.reported(m.id), nodeRelease?.host),
+              pool_version: poolMemberVersion({ connected, left_at: m.leftAt, drain_at: m.drainAt,
+                release: nodeRelease?.reported(m.id), auto_update: nodes?.reportedAutoUpdate?.(m.id) }, nodeRelease?.host),
               capabilities: nodes?.reportedCapabilities?.(m.id) ?? null,
               auto_update: nodes?.reportedAutoUpdate?.(m.id) ?? null,
               connected,
@@ -931,7 +933,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             description: pool.description,
             max_nodes: pool.maxNodes,
             trust_local_executors: pool.trustLocalExecutors,
-            ...poolVersionCounts(members.map(m => nodeRelease?.reported(m.id)?.version), nodeRelease?.host),
+            ...poolVersionCounts(details.map(member => member.pool_version)),
             has_enrollment_token: pool.hasToken,
             queued_tasks: ledger.nodePools.queuedTasksForPool(pool.id),
             online_nodes: online.length,

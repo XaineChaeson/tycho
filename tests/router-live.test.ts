@@ -106,6 +106,7 @@ test('the real Router reads and writes the ledger, stops when interrupted, and r
       kick: () => host.kick(),
       interrupt: (projectId) => host.interrupt(projectId),
       status: () => host.status(),
+      retryLead: (projectId, leadId) => host.retryLead(projectId, leadId),
       restart: () => host.restart(),
     },
     stream,

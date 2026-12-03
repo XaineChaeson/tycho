@@ -708,6 +708,30 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     const toNow = nowDate.toISOString();
     const tzOffset = nowDate.getTimezoneOffset();
 
+    // Feed the same account and executor projections as a live Console. The demo key is synthetic.
+    service.accounts.put({ name: 'Demo Codex', executor: 'codex', credential: 'demo-only',
+      tiers: { standard: codexTier('demo') } }, USER);
+    for (const machine of [gpuMachine, macMachine, winMachine]) {
+      const id = machine.id;
+      const execs = id === 'linux-gpu-01'
+        ? [
+            { executor: 'codex', installed: true, version: '0.167.1', logged_in: false },
+            { executor: 'claude', installed: true, version: '2.1.309', logged_in: true },
+            { executor: 'gemini', installed: true, version: '1.107.0', logged_in: true },
+          ]
+        : id === 'macbook-pro'
+          ? [
+              { executor: 'claude', installed: true, version: '2.1.309', logged_in: true },
+              { executor: 'codex', installed: true, version: '0.167.1', logged_in: true },
+            ]
+          : [
+              { executor: 'codex', installed: true, version: '0.167.1', logged_in: true },
+              { executor: 'dsh', installed: true, version: '0.2.2', logged_in: true },
+            ];
+      await service.nodes.poll(id, { runs: [], facts: { name: id, hostname: id, platform: 'demo',
+        node_id: machine.nodeId!, tycho_version: RELEASE_VERSION, auto_update: true },
+        executors: { at: new Date().toISOString(), executors: execs }, output_survey_pending: true });
+    }
     const seedMap: Record<string, unknown> = {};
     // Use the Console's three supported windows against the isolated ledger. Keep the
     // service timestamps so the offline panel displays when the sample was captured.
@@ -873,23 +897,8 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     const machPage = seedMap['/api/machines'] as { machines?: Record<string, unknown>[] } | undefined;
     if (machPage?.machines) {
       machPage.machines = machPage.machines.map((m) => {
-        const id = String(m.id ?? '');
+        const id = String(m.id);
         const node = (m.node as Record<string, unknown> | null) ?? {};
-        const execs = id === 'linux-gpu-01'
-          ? [
-              { executor: 'codex', installed: true, version: '0.167.1', logged_in: true },
-              { executor: 'claude', installed: true, version: '2.1.309', logged_in: true },
-              { executor: 'gemini', installed: true, version: '1.107.0', logged_in: true },
-            ]
-          : id === 'macbook-pro'
-            ? [
-                { executor: 'claude', installed: true, version: '2.1.309', logged_in: true },
-                { executor: 'codex', installed: true, version: '0.167.1', logged_in: true },
-              ]
-            : [
-                { executor: 'codex', installed: true, version: '0.167.1', logged_in: true },
-                { executor: 'dsh', installed: true, version: '0.2.2', logged_in: true },
-              ];
         return {
           ...m,
           online: true,
@@ -902,7 +911,6 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
             auto_update: true,
             capabilities: { lead_turns: true, independent_review: true, github_https_fetch: true },
             service: { manager: id === 'linux-gpu-01' ? 'systemd' : id === 'macbook-pro' ? 'launchd' : 'windows-task', state: 'running' },
-            executors: { at: now, executors: execs },
           },
         };
       });
