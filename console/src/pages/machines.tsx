@@ -1026,10 +1026,8 @@ export function MachinesPage() {
                 className={tabClass(activeTab === 'cli-updates')}
               >
                 <RefreshCw aria-hidden="true" className={cn('size-3.5', activeCliUpdates > 0 && 'animate-spin motion-reduce:animate-none')} />
-                <span>{t('machines.tabCli')}</span>
-                {cliMatrix.outdated.size > 0 ? (
-                  <Badge tone="waiting" className="ml-0.5 px-1.5 py-0 text-[10px]">{t('machines.behindBadge', { count: cliMatrix.outdated.size })}</Badge>
-                ) : activeCliUpdates > 0 ? (
+                <span className="tabular-nums">{t('machines.behindBadge', { count: cliMatrix.outdated.size })}</span>
+                {activeCliUpdates > 0 ? (
                   <Badge tone="plain" className="ml-0.5 px-1.5 py-0 text-[10px]">{t('mach.cli.tabRunning', { count: activeCliUpdates })}</Badge>
                 ) : null}
               </button>

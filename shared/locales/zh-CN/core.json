@@ -207,7 +207,6 @@
   "machines.joinMachine": "接入一台机器",
   "machines.tabList": "常驻机器",
   "machines.tabPools": "算力池",
-  "machines.tabCli": "CLI 更新",
   "machines.behindBadge": "CLI 可更新 {count} 项",
   "cli.matrixTitle": "CLI 版本矩阵",
   "cli.matrixBadge": "空闲防打断 · 临时缓存自动清理",

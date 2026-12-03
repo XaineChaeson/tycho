@@ -207,7 +207,6 @@
   "machines.joinMachine": "Connect a machine",
   "machines.tabList": "Machines",
   "machines.tabPools": "Node pools",
-  "machines.tabCli": "CLI updates",
   "machines.behindBadge": "{count} CLI updates available",
   "cli.matrixTitle": "CLI Version Matrix",
   "cli.matrixBadge": "Idle-safe · Zero cache buildup",

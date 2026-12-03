@@ -53,7 +53,7 @@
   "mach.exec.installedVersion": "已安装 · {version}",
   "mach.exec.pathAt": "在 {path}",
   "mach.exec.signedIn": "已登录",
-  "mach.exec.signedOut": "没登录",
+  "mach.exec.signedOut": "未登录",
   "mach.exec.loginUnknown": "无法判定",
   "mach.exec.loginUnknownReason": "无法判定（{reason}）",
   "mach.exec.noReason": "未提供原因",

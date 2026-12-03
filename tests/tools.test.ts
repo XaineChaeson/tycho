@@ -570,7 +570,7 @@ test('create_task records requested review and focus; default work needs no revi
 test('both leads delegate repair verification to the original Worker and escalate only owner decisions', () => {
   for (const role of ['router', 'lead']) {
     const prompt = readFileSync(new URL(`../service/${role}-prompt.md`, import.meta.url), 'utf8');
-    for (const rule of ['independent_review: false', '同一 Worker', '禁止自行另建 review_of', 'schema', 'advisory', '不可逆', '凭据']) {
+    for (const rule of ['independent_review: false', '同一 Worker', '禁止自行另建 review_of', 'schema', '只用 advisory', '不发 blocking/default_timeout', '不可逆', '凭据']) {
       assert.ok(prompt.includes(rule), `${role}: ${rule}`);
     }
   }

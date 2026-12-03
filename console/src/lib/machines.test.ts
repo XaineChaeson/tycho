@@ -112,7 +112,7 @@ test('what the machine said of being signed in: signed in, not signed in, or wha
   const said = (over: Partial<MachineExecutor>, login: MachineLogin | null = null): string =>
     executorLoginText({ executor: 'x', reported: { executor: 'x', installed: true, version: '1.0', logged_in: null, ...over }, login });
   assert.equal(said({ logged_in: true }), '已登录');
-  assert.equal(said({ logged_in: false }), '没登录');
+  assert.equal(said({ logged_in: false }), '未登录');
   // ...with the executor's own reason when it gave one, and without it when there is none.
   assert.equal(said({ logged_in: null, error: '命令没有回答' }), '无法判定（命令没有回答）');
   assert.equal(said({ logged_in: null }), '无法判定');
@@ -152,7 +152,7 @@ test('when the machine read its executors is always said, and a machine that nev
 
 test('a machine that never reported and one that reported nothing are not the same fact', () => {
   assert.equal(executorsEmptyText(null), '还没读到机器上有哪些执行器');
-  assert.doesNotMatch(executorsEmptyText(null), /没装|一个也没有|没登录/);
+  assert.doesNotMatch(executorsEmptyText(null), /没装|一个也没有|未登录/);
   assert.equal(executorsEmptyText(report({ executors: [] })), '机器上一个执行器也没有');
 });
 

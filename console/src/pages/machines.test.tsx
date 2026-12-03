@@ -57,7 +57,8 @@ test('Host coverage answers the login question and leaves the local sign-in opti
   const p = await machinesApp(undefined, () => ACCOUNTS_PAGE, () => [{ ...machine, managed_routes: { codex: 'available' } }]);
   const row = execRow(p, 'kr', 'codex');
   expect(row).toHaveTextContent('已由 Host 托管账号覆盖，无需本机登录');
-  expect(row).toHaveTextContent('本机 CLI');
+  expect(row).toHaveTextContent('本机 CLI未登录');
+  expect(screen.getByRole('tab', { name: 'CLI 可更新 0 项' })).toBeInTheDocument();
   expect(p.target('机器 kr')).not.toHaveTextContent('需处理');
 });
 
@@ -322,7 +323,7 @@ test('a machine that came back by itself shows what it read on itself, row by ro
   // named by its id, which is what the rest of the console shows.
   expect(execRow(p, 'mac-mini-01', 'claude')).toHaveTextContent('已安装 · 2.1.0 (Claude Code)');
   expect(execRow(p, 'mac-mini-01', 'claude')).toHaveTextContent('已登录');
-  expect(execRow(p, 'mac-mini-01', 'codex')).toHaveTextContent('没登录');
+  expect(execRow(p, 'mac-mini-01', 'codex')).toHaveTextContent('未登录');
   // An executor that offers no read-only way says so rather than nothing; one that could not
   // answer keeps its own words; a strength or a login it never read is not invented.
   expect(execRow(p, 'mac-mini-01', 'dsh')).toHaveTextContent('无法判定');
@@ -330,13 +331,13 @@ test('a machine that came back by itself shows what it read on itself, row by ro
   // Not there at all: nothing else of that entry is said about it.
   const gone = execRow(p, 'mac-mini-01', 'gone');
   expect(gone).toHaveTextContent('未安装');
-  expect(gone).not.toHaveTextContent(/已登录|没登录/);
+  expect(gone).not.toHaveTextContent(/已登录|未登录/);
   // A version the service cannot run is said where the version is, and nothing is guessed
   // about a login or a read-only way it never had the chance to have.
   const old = execRow(p, 'mac-mini-01', 'old');
   expect(old).toHaveTextContent('已安装 · 0.2.1-rc.5');
   expect(old).toHaveTextContent('这一版用不了：不认 --permission-mode，升到 0.2.2-rc.1 以上');
-  expect(old).not.toHaveTextContent(/已登录|没登录|可用/);
+  expect(old).not.toHaveTextContent(/已登录|未登录|可用/);
   // A machine that has not said says so, never that nothing is installed there.
   const quiet = p.target('机器 quiet')!;
   expect(quiet).toHaveTextContent('还没读到机器上有哪些执行器');
@@ -367,7 +368,7 @@ test('a machine\'s reported executors and its own logins are one table, and neit
   expect(claude).toHaveTextContent('已登录');
   // codex: reported, signed out, nobody set it up — a row with nothing to edit.
   const codex = execRow(p, 'mac-mini-01', 'codex');
-  expect(codex).toHaveTextContent('没登录');
+  expect(codex).toHaveTextContent('未登录');
   expect(within(codex).queryByRole('button', { name: /修改|填档位|删除/ })).toBeNull();
   // dsh: set up here and no longer reported — a row all the same, with what tycho holds.
   const dsh = ownRow(p, 'mac-mini-01', 'dsh');
