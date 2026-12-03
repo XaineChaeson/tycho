@@ -279,9 +279,18 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     steered.push(text);
     const ackDelay = mode === 'multi_queued' ? 45 : 10;
     setTimeout(() => {
-      // Lease.Superseded: older prompt resolves with stopReason: 'end_turn' and NO usage.
+      // Lease.Superseded: older prompt resolves with stopReason: 'end_turn' and NO usage,
+      // then the steered prompt begins execution (signalled by thought/content progress).
       write({ jsonrpc: '2.0', id: prevId, result: { stopReason: 'end_turn' } });
       if (cancelled) return;
+      write({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 'gem-conf-1',
+          update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'executing steer' } },
+        },
+      });
       if (mode === 'single' || mode === 'startup_buffered') {
         emitChunk('|STEER:' + steered.join('+'));
         completeActive('end_turn', true);
@@ -744,6 +753,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     activeId = m.id;
     parts.push(text);
     write({ jsonrpc: '2.0', id: prev, result: { stopReason: 'end_turn' } });
+    write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'gem-host-1', update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'processing steered input' } } } });
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       const id = activeId;
@@ -2056,4 +2066,207 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   const secondCount = prompts.filter((p) => p.text.includes('SECOND_REMOTE')).length;
   assert.equal(secondCount, 1, `SECOND_REMOTE must be delivered to node ACP exactly once, saw ${secondCount}: ${JSON.stringify(prompts)}`);
   assert.equal(prompts.length, 2, `expected exactly 2 session/prompt calls on node ACP, saw ${prompts.length}`);
+});
+
+test('router-gemini does not falsely confirm steer after no-usage end_turn followed by -32602 rejection, and still confirms silent direct-success steer', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-gem-no-usage-rej-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const mock = join(dir, 'no-usage-race-acp.mjs');
+  writeFileSync(mock, `
+import { createInterface } from 'node:readline';
+const mode = process.env.RACE_MODE;
+const write = (v) => process.stdout.write(JSON.stringify(v) + '\\n');
+let p1 = null;
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') {
+    write({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.22' } } });
+    return;
+  }
+  if (m.method === 'session/new') {
+    write({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'gem-no-usage' } });
+    return;
+  }
+  if (m.method === 'session/prompt') {
+    if (p1 === null) {
+      p1 = m.id;
+      write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'gem-no-usage', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'P1_NO_USAGE_ANSWER' } } } });
+      return;
+    }
+    // Older prompt returns end_turn WITHOUT usage!
+    write({ jsonrpc: '2.0', id: p1, result: { stopReason: 'end_turn' } });
+    if (mode === 'reject_32602') {
+      // Followed immediately by explicit -32602 rejection on the steer prompt.
+      setTimeout(() => {
+        write({ jsonrpc: '2.0', id: m.id, error: { code: -32602, message: 'a prompt is already in flight for this session' } });
+      }, 15);
+      return;
+    }
+    if (mode === 'silent_direct_success') {
+      // Steer executes without emitting any content/tool chunks and resolves directly with end_turn.
+      setTimeout(() => {
+        write({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn', usage: { inputTokens: 50, outputTokens: 5, cachedReadTokens: 0, cachedWriteTokens: 0 } } });
+      }, 15);
+      return;
+    }
+  }
+});
+`);
+
+  const cfgPath = join(dir, 'cfg.json');
+  writeFileSync(cfgPath, JSON.stringify({
+    argv: [process.execPath, mock],
+    prompt: 'no-usage-race',
+    tools: ['list_tasks'],
+    mcp: { command: process.execPath, args: ['-e', ''], env: {} },
+  }));
+
+  const spawnRace = (raceMode: string) => {
+    const child = spawn(process.execPath, [GEMINI_BRIDGE, '--marker', `race-${raceMode}`, '--config', cfgPath], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, RACE_MODE: raceMode },
+    });
+    t.after(() => { try { child.kill(); } catch { /* ignore */ } });
+    return attachBridge(child);
+  };
+
+  // Subcase A: p1 resolves with no-usage end_turn, then p2 rejects with -32602 -> error:'unsupported', p1 answer preserved!
+  {
+    const b = spawnRace('reject_32602');
+    await b.waitFor((e) => e.type === 'system' && e.subtype === 'init');
+    b.send({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'first' }] } });
+    await sleep(30);
+    b.send({ type: 'control_request', request_id: 'no-usage-rej', request: { subtype: 'steer', text: 'second' } });
+
+    const resp = await b.waitFor((e) => e.type === 'control_response' && e.response?.request_id === 'no-usage-rej');
+    assert.equal(resp.response.subtype, 'error', 'no-usage end_turn alone must never confirm a -32602 rejected steer');
+    assert.equal(resp.response.error, 'unsupported');
+
+    const res = await b.waitFor((e) => e.type === 'result');
+    await sleep(60);
+    assert.equal(b.events.filter((e) => e.type === 'result').length, 1);
+    assert.equal(res.is_error, false, 'p1 valid answer must not become is_error: true');
+    assert.equal(res.result, 'P1_NO_USAGE_ANSWER');
+  }
+
+  // Subcase B: p1 resolves with no-usage end_turn, then p2 resolves directly with end_turn and no chunks -> confirmed!
+  {
+    const b = spawnRace('silent_direct_success');
+    await b.waitFor((e) => e.type === 'system' && e.subtype === 'init');
+    b.send({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'first' }] } });
+    await sleep(30);
+    b.send({ type: 'control_request', request_id: 'silent-ok', request: { subtype: 'steer', text: 'second' } });
+
+    const resp = await b.waitFor((e) => e.type === 'control_response' && e.response?.request_id === 'silent-ok');
+    assert.equal(resp.response.subtype, 'success');
+
+    const res = await b.waitFor((e) => e.type === 'result');
+    await sleep(60);
+    assert.equal(b.events.filter((e) => e.type === 'result').length, 1);
+    assert.equal(res.is_error, false);
+    assert.equal(res.result, 'P1_NO_USAGE_ANSWER');
+    assert.deepEqual(res.usage, {
+      input_tokens: 50,
+      output_tokens: 5,
+      cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+    });
+  }
+});
+
+test('local session-host end-to-end: no-usage end_turn + -32602 steer rejection preserves Turn 1 answer and delivers queued message exactly once in Turn 2', async (t) => {
+  let hostStop: (() => Promise<void>) | undefined;
+  t.after(async () => { await hostStop?.(); });
+  const f = fixture(t);
+  const pid = f.projectId;
+  const promptLog = join(f.dir, 'e2e-no-usage-rej.log');
+  const mockAgy = join(f.dir, 'e2e-no-usage-rej-agy.mjs');
+  writeFileSync(mockAgy, `
+import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const logFile = ${JSON.stringify(promptLog)};
+const write = (v) => process.stdout.write(JSON.stringify(v) + '\\n');
+let activeId = null;
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') {
+    write({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.22' } } });
+    return;
+  }
+  if (m.method === 'session/new') { write({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'gem-e2e-nurej' } }); return; }
+  if (m.method === 'session/prompt') {
+    const text = (m.params?.prompt || []).map((b) => b.text || '').join('');
+    if (activeId === null && !text.includes('FIRST_NU') && !text.includes('SECOND_NU')) {
+      write({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 2, cachedReadTokens: 0, cachedWriteTokens: 0 } } });
+      return;
+    }
+    const concurrent = activeId !== null;
+    appendFileSync(logFile, JSON.stringify({ id: m.id, concurrent, text }) + '\\n');
+    if (concurrent) {
+      // Exact reviewer repro: older prompt returns no-usage end_turn, then steer prompt rejects with -32602.
+      const prev = activeId;
+      activeId = null;
+      write({ jsonrpc: '2.0', id: prev, result: { stopReason: 'end_turn' } });
+      setTimeout(() => {
+        write({ jsonrpc: '2.0', id: m.id, error: { code: -32602, message: 'a prompt is already in flight for this session' } });
+      }, 15);
+      return;
+    }
+    activeId = m.id;
+    if (text.includes('FIRST_NU')) {
+      write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'gem-e2e-nurej', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'VALID_T1_NO_USAGE' } } } });
+      return;
+    }
+    setTimeout(() => {
+      activeId = null;
+      write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'gem-e2e-nurej', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'TURN2_OK:' + text.slice(-9) } } } });
+      write({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn', usage: { inputTokens: 40, outputTokens: 12, cachedReadTokens: 0, cachedWriteTokens: 0 } } });
+    }, 30);
+  }
+});
+`);
+
+  const host = createSessionHost({
+    ...ROUTER_TUNED,
+    ledger: f.ledger,
+    dataDir: f.dir,
+    launchWith: async () => ({ claude: [process.execPath, mockAgy], executor: 'gemini' }),
+    toolNames: ['list_tasks'],
+    pollMs: 25,
+    turnTimeoutMs: () => 30_000,
+  });
+  hostStop = () => host.stop();
+  await host.start(1);
+
+  const m1 = f.ledger.receiveMessage({ channel: 'console', externalId: 'nu-m1', actor: USER.actor, text: 'FIRST_NU', projectId: pid })!;
+  host.kick(m1.id);
+  const sDeadline = Date.now() + 5000;
+  while (f.ledger.getMessage(m1.id).state !== 'processing' && Date.now() < sDeadline) await sleep(15);
+
+  const m2 = f.ledger.receiveMessage({ channel: 'console', externalId: 'nu-m2', actor: USER.actor, text: 'SECOND_NU', projectId: pid })!;
+  host.kick(m2.id);
+
+  const doneDeadline = Date.now() + 6000;
+  while (
+    (f.ledger.getMessage(m1.id).state !== 'processed' || f.ledger.getMessage(m2.id).state !== 'processed')
+    && Date.now() < doneDeadline
+  ) {
+    await sleep(20);
+  }
+  await sleep(200);
+
+  assert.equal(f.ledger.getMessage(m1.id).state, 'processed', 'Turn 1 must settle processed with preserved answer');
+  assert.equal(f.ledger.getMessage(m2.id).state, 'processed', 'Rejected steer must run cleanly in Turn 2');
+
+  const replies = f.ledger.listMessages({ limit: 20, projectId: pid }).filter((row) => row.direction === 'out');
+  assert.ok(replies.some((r) => r.external_id === `reply:${m1.id}` && r.text === 'VALID_T1_NO_USAGE'), `expected Turn 1 reply preserved: ${JSON.stringify(replies)}`);
+  assert.ok(replies.some((r) => r.external_id === `reply:${m2.id}` && /TURN2_OK:.*SECOND_NU/.test(r.text)), `expected Turn 2 reply for SECOND_NU: ${JSON.stringify(replies)}`);
+
+  const { readFileSync } = await import('node:fs');
+  const calls = readFileSync(promptLog, 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l) as { concurrent: boolean; text: string });
+  const rejectedSteerCalls = calls.filter((c) => c.concurrent && c.text.includes('SECOND_NU'));
+  const followUpTurnCalls = calls.filter((c) => !c.concurrent && c.text.includes('SECOND_NU'));
+  assert.equal(rejectedSteerCalls.length, 1, `expected 1 rejected steer attempt: ${JSON.stringify(calls)}`);
+  assert.equal(followUpTurnCalls.length, 1, `expected SECOND_NU to be re-delivered in Turn 2 exactly once: ${JSON.stringify(calls)}`);
 });

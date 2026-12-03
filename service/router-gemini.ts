@@ -208,10 +208,12 @@ interface AwaitingSteer {
   requestId: string;
   steerPromptId: number;
   previousPromptId: number;
-  // True when previousPromptId settled with explicit usage (possible natural completion race),
-  // so we wait for genuine execution progress (content/tool delta) or steerPromptId resolution
-  // before ACKing — never session-level metadata notifications such as available_commands_update.
-  previousFinishedWithUsage: boolean;
+  // True once `previousPromptId` settled cleanly (with or without usage). We still wait for
+  // genuine execution progress (non-empty content/thought chunk, fresh tool call/update, or
+  // permission request) or a non-error resolution of `steerPromptId` before ACKing so a rejected
+  // steer (e.g. `-32602 already in flight` right after a no-usage `end_turn` from `p1`) can
+  // never be misclassified as accepted or drop `p1`'s valid answer.
+  previousFinished: boolean;
 }
 
 type PromptOutcome =
@@ -401,16 +403,28 @@ async function main(): Promise<void> {
   const write = (value: unknown): void => {
     if (!closed && child.stdin.writable) child.stdin.write(JSON.stringify(value) + '\n');
   };
-  const callWithId = (method: string, params: unknown): { id: number; promise: Promise<any> } => {
+  const sendRequest = (
+    method: string,
+    params: unknown,
+    onResult: (value: any) => void,
+    onError: (err: Error & { code?: number; rawMessage?: string }) => void,
+  ): number => {
     const id = ++next;
-    const promise = new Promise<any>((resolve, reject) => {
+    if (closed) {
+      queueMicrotask(() => onError(new Error('acp server closed')));
+      return id;
+    }
+    pending.set(id, { method, resolve: onResult, reject: onError });
+    write({ jsonrpc: '2.0', id, method, params });
+    return id;
+  };
+  const call = (method: string, params: unknown): Promise<any> =>
+    new Promise<any>((resolve, reject) => {
       if (closed) { reject(new Error('acp server closed')); return; }
+      const id = ++next;
       pending.set(id, { method, resolve, reject });
       write({ jsonrpc: '2.0', id, method, params });
     });
-    return { id, promise };
-  };
-  const call = (method: string, params: unknown): Promise<any> => callWithId(method, params).promise;
   const emit = (value: unknown): void => {
     if (process.stdout.writable) process.stdout.write(JSON.stringify(value) + '\n');
   };
@@ -472,26 +486,14 @@ async function main(): Promise<void> {
 
   const sendPrompt = (turn: ActiveTurn, promptBlocks: Json[], steerReqId?: string): void => {
     const previousPromptId = turn.latestPromptId;
-    const { id: promptId, promise } = callWithId('session/prompt', { sessionId, prompt: promptBlocks });
-    const record: PromptRecord = {
-      id: promptId,
-      isSteer: steerReqId !== undefined,
-      ...(steerReqId !== undefined ? { steerReqId } : {}),
-      accepted: steerReqId === undefined,
-    };
-    turn.inFlightPrompts.add(promptId);
-    turn.prompts.push(record);
-    turn.promptById.set(promptId, record);
-    turn.latestPromptId = promptId;
-    if (steerReqId !== undefined) {
-      turn.awaitingSteer = {
-        requestId: steerReqId,
-        steerPromptId: promptId,
-        previousPromptId,
-        previousFinishedWithUsage: false,
-      };
-    }
-    void promise.then(
+    let promptId = 0;
+    let record!: PromptRecord;
+    // Process JSON-RPC responses synchronously in strict stdout FIFO order so a
+    // `session/update` arriving in the same pipe chunk never overtakes `previousPromptId`
+    // settling on the preceding line.
+    promptId = sendRequest(
+      'session/prompt',
+      { sessionId, prompt: promptBlocks },
       (res) => {
         if (activeTurn !== turn) return;
         turn.inFlightPrompts.delete(promptId);
@@ -503,16 +505,10 @@ async function main(): Promise<void> {
         const awaiting = turn.awaitingSteer;
         if (awaiting && awaiting.previousPromptId === promptId) {
           if (isCleanStop && !turn.cancelled) {
-            if (stepUsage === undefined) {
-              // Wire-confirmed Lease.Superseded handoff: older session/prompt settled without
-              // usage while the steer session/prompt now holds the active turn lease.
-              confirmAwaitingSteer(turn);
-            } else {
-              // Older prompt settled with explicit usage right as steer was written; wait for
-              // actual execution progress (content/tool delta) or steerPromptId resolution before
-              // ACKing so a rejected steer can never be silently attached.
-              awaiting.previousFinishedWithUsage = true;
-            }
+            // Do not confirm solely on `previousPromptId` settling (even without usage): an ACP
+            // server can finish `p1` without usage and still reject `steerPromptId` with `-32602`.
+            // Wait for genuine execution progress or a non-error resolution of `steerPromptId`.
+            awaiting.previousFinished = true;
           }
         } else if (awaiting && awaiting.steerPromptId === promptId) {
           if (isCleanStop && !turn.cancelled) {
@@ -532,7 +528,7 @@ async function main(): Promise<void> {
         if (turn.inFlightPrompts.size > 0) return;
         finalizeTurn(turn);
       },
-      (err: Error & { code?: number; rawMessage?: string }) => {
+      (err) => {
         if (activeTurn !== turn) return;
         turn.inFlightPrompts.delete(promptId);
         const awaiting = turn.awaitingSteer;
@@ -554,6 +550,24 @@ async function main(): Promise<void> {
         finalizeTurn(turn);
       },
     );
+    record = {
+      id: promptId,
+      isSteer: steerReqId !== undefined,
+      ...(steerReqId !== undefined ? { steerReqId } : {}),
+      accepted: steerReqId === undefined,
+    };
+    turn.inFlightPrompts.add(promptId);
+    turn.prompts.push(record);
+    turn.promptById.set(promptId, record);
+    turn.latestPromptId = promptId;
+    if (steerReqId !== undefined) {
+      turn.awaitingSteer = {
+        requestId: steerReqId,
+        steerPromptId: promptId,
+        previousPromptId,
+        previousFinished: false,
+      };
+    }
   };
 
   const flushNextSteer = (turn: ActiveTurn): void => {
@@ -576,7 +590,7 @@ async function main(): Promise<void> {
   };
 
   const confirmIfExecutionProgress = (turn: ActiveTurn): void => {
-    if (turn.awaitingSteer?.previousFinishedWithUsage && !turn.cancelled) {
+    if (turn.awaitingSteer?.previousFinished && !turn.cancelled) {
       confirmAwaitingSteer(turn);
     }
   };
@@ -651,6 +665,7 @@ async function main(): Promise<void> {
     try { msg = JSON.parse(line); } catch { return; }
     if (msg.method && msg.id !== undefined) {
       if (msg.method === 'session/request_permission') {
+        if (activeTurn) confirmIfExecutionProgress(activeTurn);
         const allow = shouldAllowPermission(msg.params, tychoTools, workspace);
         const optionId = pickPermissionOption(msg.params?.options, allow);
         write({
