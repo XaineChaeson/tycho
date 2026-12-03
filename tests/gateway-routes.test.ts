@@ -359,7 +359,9 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     // unification (kept so a machine that has not followed the rename still reaches it).
     'POST /api/node/wiki/mcp/stream',
     'POST /api/node/knowledge/mcp/stream',
-    // Built-in generic Git-backed Host Skill Sources management.
+    // Built-in generic Git-backed Host Skill Sources management, and the host's own skills
+    // directory as the skills page reads it.
+    'GET /api/skills',
     'GET /api/skill-sources',
     'POST /api/skill-sources',
     'POST /api/skill-sources/sync-all',

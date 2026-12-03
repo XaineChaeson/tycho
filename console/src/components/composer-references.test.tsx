@@ -22,30 +22,27 @@ import {
   type ComposerWikiRef,
 } from '@shared/composer-references.ts';
 import { deferred, holdClock, pass, serve, type Call, type Handler } from '@/test/harness';
+import { WIKI_LOADING_LABELS } from '@shared/wiki.ts';
 import type { ProjectFileSummary } from '@/lib/types';
 
+// The shared union still carries the retired `knowledge` member so a message written before the
+// cutover parses; nothing the console itself offers is one any more.
+type LiveRef = Exclude<ComposerReference, { kind: 'knowledge' }>;
+
 const SKILL: ComposerReference = {
-  kind: 'skill', id: 's1', ref_id: 's1', slug: 'deploy-pipeline', title: 'Deploy pipeline', detail: '上线流程',
-  origin: 'ledger', revision: 3, machine_id: null,
+  kind: 'skill', id: 'host:deploy-pipeline', ref_id: 'dir-deploy-pipeline', slug: 'deploy-pipeline',
+  title: 'Deploy pipeline', detail: '上线流程', origin: 'directory', revision: 3, machine_id: null,
 };
 const SKILL_ZH: ComposerReference = {
-  kind: 'skill', id: 'dir-release', ref_id: 'dir-release-checklist', slug: 'release-checklist', title: '发布检查清单',
+  kind: 'skill', id: 'host:release-checklist', ref_id: 'dir-release-checklist', slug: 'release-checklist', title: '发布检查清单',
   detail: '上线前核对', origin: 'directory', revision: null, machine_id: null,
 };
 // Plenty of skills, so a bare `/` has a seventh and beyond: the browse used to stop at six.
-const FILLER_SKILLS: ComposerReference[] = ['build', 'lint', 'docs', 'migrate', 'package', 'scan', 'triage', 'verify']
+const FILLER_SKILLS: LiveRef[] = ['build', 'lint', 'docs', 'migrate', 'package', 'scan', 'triage', 'verify']
   .map((slug, index) => ({
-    kind: 'skill', id: `s-${slug}`, ref_id: `s-${slug}`, slug, title: `Extra skill ${index + 1}`,
-    detail: `第 ${index + 1} 个技能`, origin: 'ledger', revision: 1, machine_id: null,
+    kind: 'skill', id: `host:${slug}`, ref_id: `dir-${slug}`, slug, title: `Extra skill ${index + 1}`,
+    detail: `第 ${index + 1} 个技能`, origin: 'directory', revision: 1, machine_id: null,
   }));
-// A ledger entry as the service really sends one: no slug, because a ULID is not a name. Its
-// exact id is what a Task's `skill_ids` takes, and it is said in the option's accessible name
-// rather than printed on a row that has to stay readable at 375px.
-const SKILL_LEDGER_ULID = '01M8W66W1CBF6JN24XFHWRFZ5Q';
-const SKILL_LEDGER_ONLY: ComposerReference = {
-  kind: 'skill', id: `ledger:${SKILL_LEDGER_ULID}`, ref_id: SKILL_LEDGER_ULID, slug: null,
-  title: 'Ledger only', detail: '账本里的技能', origin: 'ledger', revision: 7, machine_id: null,
-};
 // Two machines carrying one skill of the same name and note: only the machine tells them apart.
 const MACHINE_SKILL_ONE: ComposerReference = {
   kind: 'skill', id: 'machine:m1:deploy', ref_id: null, slug: 'deploy', title: 'Deploy pipeline',
@@ -54,42 +51,43 @@ const MACHINE_SKILL_ONE: ComposerReference = {
 const MACHINE_SKILL_TWO: ComposerReference = {
   ...MACHINE_SKILL_ONE, id: 'machine:m2:deploy', machine_id: 'm2',
 };
-const KNOWLEDGE: ComposerReference = {  kind: 'knowledge', id: 'k1', revision: 2, title: '部署规范', detail: '上线时遵守',
-  scope: 'project', loading: 'resident',
-};
-const KNOWLEDGE_NOTE: ComposerReference = {
-  kind: 'knowledge', id: 'k2', revision: 1, title: 'Deploy notes', detail: 'deploy 备忘',
-  scope: 'global', loading: 'on_demand',
-};
-const KNOWLEDGE_HANDBOOK: ComposerReference = {
-  kind: 'knowledge', id: 'k3', revision: 1, title: '生产部署规范', detail: '',
-  scope: 'project', loading: 'resident',
-};
+// The Wiki group's pages, as the service sends them: the loading says whether the whole text
+// rides in every round that sees the page or only its title and when-to-use.
 const WIKI: ComposerWikiRef = {
   kind: 'wiki', vault_id: 'v1', vault: '工程 Wiki', page_id: 'w1', path: 'ops/deploy.md',
-  title: '部署手册', detail: 'deploy runbook', commit: 'abc', indexed_commit: 'abc',
+  title: '部署手册', detail: 'deploy runbook', loading: 'on_demand', commit: 'abc', indexed_commit: 'abc',
+};
+const WIKI_GUIDE: ComposerWikiRef = {
+  kind: 'wiki', vault_id: 'v1', vault: '工程 Wiki', page_id: 'w-guide', path: 'ops/deploy-guide.md',
+  title: '部署规范', detail: '上线时遵守', loading: 'resident', commit: 'abc', indexed_commit: 'abc',
+};
+const WIKI_NOTE: ComposerWikiRef = {
+  kind: 'wiki', vault_id: 'v1', vault: '工程 Wiki', page_id: 'w-note', path: 'ops/deploy-notes.md',
+  title: 'Deploy notes', detail: 'deploy 备忘', loading: 'on_demand', commit: 'abc', indexed_commit: 'abc',
+};
+const WIKI_HANDBOOK: ComposerWikiRef = {
+  kind: 'wiki', vault_id: 'v1', vault: '工程 Wiki', page_id: 'w-handbook', path: 'ops/handbook.md',
+  title: '生产部署规范', detail: '', loading: 'resident', commit: 'abc', indexed_commit: 'abc',
 };
 const TASK: ComposerReference = { kind: 'task', id: 't1', title: '部署到生产', state: 'running', detail: 't1' };
 const TASK_TWO: ComposerReference = { kind: 'task', id: 't2', title: 'Refactor deploy script', state: 'waiting', detail: 't2' };
 const MACHINE: ComposerReference = { kind: 'machine', id: 'm1', name: 'gpu-01', pool_id: 'pool-1', ephemeral: false, detail: '常驻' };
 const POOL: ComposerReference = { kind: 'pool', id: 'pool-1', name: '弹性池', detail: '按需' };
 
-// The catalogue one project holds, as the service's six groups of one page.
+// The catalogue one project holds, as the service's five groups of one page. Wiki pages keep
+// their own type because the service pages that group per vault, and the mock below reads each
+// page's `vault_id`.
 interface CatalogueGroups {
-  skills: ComposerReference[];
-  knowledge: ComposerReference[];
-  // Typed by its own kind, unlike the others: the Wiki group is paged per vault, so the service
-  // mock below reads one page's `vault_id`.
+  skills: LiveRef[];
   wiki_pages: ComposerWikiRef[];
-  tasks: ComposerReference[];
-  machines: ComposerReference[];
-  pools: ComposerReference[];
+  tasks: LiveRef[];
+  machines: LiveRef[];
+  pools: LiveRef[];
 }
 
 const FULL: CatalogueGroups = {
-  skills: [SKILL, SKILL_ZH, ...FILLER_SKILLS, SKILL_LEDGER_ONLY],
-  knowledge: [KNOWLEDGE, KNOWLEDGE_NOTE, KNOWLEDGE_HANDBOOK],
-  wiki_pages: [WIKI],
+  skills: [SKILL, SKILL_ZH, ...FILLER_SKILLS],
+  wiki_pages: [WIKI, WIKI_GUIDE, WIKI_NOTE, WIKI_HANDBOOK],
   tasks: [TASK, TASK_TWO],
   machines: [MACHINE],
   pools: [POOL],
@@ -126,10 +124,9 @@ const ACCOUNTS = {
 };
 
 // The text one group's row is matched on, standing in for whatever the service really searches.
-function searchable(reference: ComposerReference): string {
+function searchable(reference: LiveRef): string {
   switch (reference.kind) {
     case 'skill': return `${reference.title} ${reference.slug ?? ''} ${reference.detail}`;
-    case 'knowledge': return `${reference.title} ${reference.detail} ${reference.id}`;
     case 'wiki': return `${reference.title} ${reference.path} ${reference.detail}`;
     case 'task': return `${reference.title} ${reference.state} ${reference.detail}`;
     case 'machine': return `${reference.name} ${reference.detail}`;
@@ -138,16 +135,16 @@ function searchable(reference: ComposerReference): string {
 }
 
 // The group a `scope` token names, in the mock's own vocabulary. `context` is the alias for the
-// five `@` groups that are not skills; no scope at all means every group, which is what an older
-// caller gets and what the client asked for before it learned to narrow.
+// four `@` groups that are not skills (files are not a catalogue group); no scope at all means
+// every group, which is what an older caller gets and what the client asked for before it learned
+// to narrow.
 const SCOPE_GROUPS: Record<string, (keyof CatalogueGroups)[]> = {
   skills: ['skills'],
-  knowledge: ['knowledge'],
   wiki: ['wiki_pages'],
   task: ['tasks'],
   machine: ['machines'],
   pool: ['pools'],
-  context: ['knowledge', 'wiki_pages', 'tasks', 'machines', 'pools'],
+  context: ['wiki_pages', 'tasks', 'machines', 'pools'],
 };
 
 function askedGroups(params: URLSearchParams): Set<keyof CatalogueGroups> | null {
@@ -163,7 +160,7 @@ function askedGroups(params: URLSearchParams): Set<keyof CatalogueGroups> | null
 // `has_more` says per group whether the cap left something out, and `scope` leaves out the groups
 // the caller did not ask for — with none of the groups it left out in the answer at all.
 function catalogueService(groups: CatalogueGroups, caps: { browse: number; search: number } = { browse: 60, search: 60 }): Handler {
-  const one = (rows: ComposerReference[], needle: string, offset: number, cap: number) => {
+  const one = (rows: LiveRef[], needle: string, offset: number, cap: number) => {
     const matched = needle === '' ? rows : rows.filter((row) => searchable(row).toLowerCase().includes(needle));
     return { rows: matched.slice(offset, offset + cap), more: matched.length > offset + cap };
   };
@@ -175,16 +172,15 @@ function catalogueService(groups: CatalogueGroups, caps: { browse: number; searc
       const offset = Number(params.get('offset') ?? '0');
       const cap = needle === '' ? caps.browse : caps.search;
       const wanted = askedGroups(params);
-      const of = (group: keyof CatalogueGroups, rows: ComposerReference[]) =>
-        (wanted === null || wanted.has(group) ? one(rows, needle, offset, cap) : { rows: [] as ComposerReference[], more: false });
+      const of = (group: keyof CatalogueGroups, rows: LiveRef[]) =>
+        (wanted === null || wanted.has(group) ? one(rows, needle, offset, cap) : { rows: [] as LiveRef[], more: false });
       const skills = of('skills', groups.skills);
-      const knowledge = of('knowledge', groups.knowledge);
       const tasks = of('tasks', groups.tasks);
       const machines = of('machines', groups.machines);
       const pools = of('pools', groups.pools);
       // A Wiki group is paged per vault on the service: a project may be granted several, and each
       // one skips `offset` of its own rows. This is why the menu asks this group for no next page.
-      const wiki = { rows: [] as ComposerReference[], more: false };
+      const wiki: { rows: LiveRef[]; more: boolean } = { rows: [], more: false };
       if (wanted === null || wanted.has('wiki_pages')) {
         for (const vault of [...new Set(groups.wiki_pages.map((page) => page.vault_id))]) {
           const rows = groups.wiki_pages.filter((page) => page.vault_id === vault);
@@ -197,14 +193,16 @@ function catalogueService(groups: CatalogueGroups, caps: { browse: number; searc
         project_id: 'p1',
         generated_at: '2026-11-05T00:00:00Z',
         skills: skills.rows,
-        knowledge: knowledge.rows,
+        // The catalogue still carries the group so an older message keeps its shape; the Wiki is
+        // the only knowledge store, so it is always empty.
+        knowledge: [],
         wiki_pages: wiki.rows,
         tasks: tasks.rows,
         machines: machines.rows,
         pools: pools.rows,
         has_more: {
           skills: skills.more,
-          knowledge: knowledge.more,
+          knowledge: false,
           wiki_pages: wiki.more,
           tasks: tasks.more,
           machines: machines.more,
@@ -371,26 +369,25 @@ function keyEvent(key: string): KeyboardEvent<HTMLTextAreaElement> {
   } as unknown as KeyboardEvent<HTMLTextAreaElement>;
 }
 
-test('@ opens every group in order, scoped to this project, and honours each category prefix', async () => {
+test('@ opens the five groups in order, scoped to this project, and honours each category prefix', async () => {
   const { user } = mount();
   const box = input();
   await user.type(box, '@');
 
   await screen.findByRole('group', { name: '项目文件' });
-  await screen.findByRole('group', { name: '知识' });
+  await screen.findByRole('group', { name: '知识 / Wiki' });
   expect(screen.getByRole('listbox', { name: '引用' })).toBeInTheDocument();
-  expect(groupNames()).toEqual(['知识', 'Wiki 页面', '项目文件', '任务', '机器', '算力池']);
+  expect(groupNames()).toEqual(['知识 / Wiki', '项目文件', '任务', '机器', '算力池']);
   expect(screen.queryByRole('group', { name: '技能' })).toBeNull();
   expect(screen.getByRole('listbox')).toHaveTextContent('design-spec.md');
   expect(screen.getByRole('listbox')).not.toHaveTextContent('别的项目技能');
 
   const prefixes: [string, string][] = [
-    ['@wiki', 'Wiki 页面'],
+    ['@wiki', '知识 / Wiki'],
     ['@task', '任务'],
     ['@file', '项目文件'],
     ['@machine', '机器'],
     ['@pool', '算力池'],
-    ['@knowledge', '知识'],
   ];
   for (const [typed, group] of prefixes) {
     await user.clear(box);
@@ -398,6 +395,16 @@ test('@ opens every group in order, scoped to this project, and honours each cat
     await screen.findByRole('group', { name: group });
     expect(groupNames()).toEqual([group]);
   }
+
+  // Every word that used to name the ledger's knowledge group opens the one Wiki group now.
+  for (const typed of ['@知识', '@knowledge', '@知识库', '@wiki']) {
+    await user.clear(box);
+    await user.type(box, typed);
+    await screen.findByRole('group', { name: '知识 / Wiki' });
+    expect(groupNames()).toEqual(['知识 / Wiki']);
+  }
+  // There is no separate knowledge group left for any of them to open.
+  expect(screen.queryByRole('group', { name: /^知识$/ })).toBeNull();
 
   // `@skill` is the one prefix the plain `@` view does not show, because `$` and `/` own skills.
   await user.clear(box);
@@ -460,7 +467,7 @@ test('ArrowDown + Enter picks the highlighted reference, clears the fragment and
   await screen.findByRole('option', { name: /^部署规范/ });
 
   await user.keyboard('{ArrowDown}{Enter}');
-  expect(spies.picks).toEqual([KNOWLEDGE_NOTE]);
+  expect(spies.picks).toEqual([WIKI_GUIDE]);
   expect(box).toHaveValue('');
   expect(screen.getByTestId('submitted')).toHaveTextContent('');
   expect(screen.queryByRole('listbox')).toBeNull();
@@ -561,7 +568,7 @@ test('an Enter while the menu is still waiting for its candidates is taken by th
       project_id: 'p1',
       generated_at: '2026-11-05T00:00:00Z',
       skills: FULL.skills,
-      knowledge: FULL.knowledge,
+      knowledge: [],
       wiki_pages: FULL.wiki_pages,
       tasks: FULL.tasks,
       machines: FULL.machines,
@@ -659,31 +666,31 @@ test('an Enter while the file list is still coming waits for it, and takes the f
 
 test('at the reference ceiling the menu says so and still hands the pick to the caller', async () => {
   const seeds: ComposerReference[] = Array.from({ length: MAX_MESSAGE_REFERENCES }, (_, index) => ({
-    kind: 'knowledge', id: `seed-${index}`, revision: 1, title: `Seed ${index}`,
-    detail: '', scope: 'global', loading: 'on_demand',
+    kind: 'wiki', vault_id: 'v1', vault: '工程 Wiki', page_id: `seed-${index}`, path: `seeds/${index}.md`,
+    title: `Seed ${index}`, detail: '', loading: 'on_demand', commit: null, indexed_commit: null,
   }));
   const { user, spies } = mount({ seedPicked: seeds, max: MAX_MESSAGE_REFERENCES });
   const box = input();
   await user.type(box, '@');
-  await screen.findByRole('option', { name: /^部署规范/ });
+  await screen.findByRole('option', { name: /^部署手册/ });
 
   expect(screen.getByText(/最多引用 16 项/)).toBeInTheDocument();
   await user.keyboard('{Enter}');
   // The ceiling belongs to the caller, which owns the message's references; the menu marks and
   // warns, then reports the pick so the caller can refuse it and say why.
-  expect(spies.picks).toHaveLength(1);
+  expect(spies.picks).toEqual([WIKI]);
   expect(box).toHaveValue('');
 });
 
 test('an already-picked reference is marked, and the caller keeps one chip', async () => {
-  const { user, spies } = mount({ seedPicked: [KNOWLEDGE], withTray: true });
+  const { user, spies } = mount({ seedPicked: [WIKI], withTray: true });
   const box = input();
-  await user.type(box, '@knowledge');
-  const picked = await screen.findByRole('option', { name: /^部署规范/ });
+  await user.type(box, '@wiki');
+  const picked = await screen.findByRole('option', { name: /^部署手册/ });
   expect(picked).toHaveAttribute('aria-disabled', 'true');
 
   await user.keyboard('{Enter}');
-  expect(spies.picks).toEqual([KNOWLEDGE]);
+  expect(spies.picks).toEqual([WIKI]);
   expect(within(screen.getByRole('list', { name: '本条消息的引用' })).getAllByRole('listitem')).toHaveLength(1);
 });
 
@@ -796,16 +803,18 @@ test('a skill row keeps its slug and its note readable on a narrow screen', asyn
   expect(row).toHaveAccessibleName('发布检查清单 · 技能 · release-checklist · 上线前核对');
 });
 
-test('a ledger skill keeps its ULID off the row and in the name a screen reader reads', async () => {
+test('a wiki row says whether the page rides in every round or is read on demand', async () => {
   const { user } = mount();
-  await user.type(input(), '/');
-  const row = await screen.findByRole('option', { name: /Ledger only/ });
+  await user.type(input(), '@wiki');
 
-  // The identifier is not printed: a 375px row spends its width on the note instead.
-  expect(row.textContent).not.toContain(SKILL_LEDGER_ULID);
-  expect(row.querySelector<HTMLElement>('[data-option-note]')?.textContent).toContain('账本里的技能');
-  // It is not lost either: the id `skill_ids` takes is in the accessible name.
-  expect(row).toHaveAccessibleName(`Ledger only · 技能 · skill_id=${SKILL_LEDGER_ULID} · 账本里的技能`);
+  // The Wiki is the one knowledge store, and a page's loading decides what picking it costs:
+  // a resident page's whole text rides in every round, an on-demand one only its title.
+  const resident = await screen.findByRole('option', { name: /^部署规范/ });
+  expect(within(resident).getByText(WIKI_LOADING_LABELS.resident)).toBeInTheDocument();
+  // The badge sits beside the kind's own badge, not in place of it.
+  expect(within(resident).getByText('Wiki')).toBeInTheDocument();
+  const onDemand = screen.getByRole('option', { name: /^部署手册/ });
+  expect(within(onDemand).getByText(WIKI_LOADING_LABELS.on_demand)).toBeInTheDocument();
 });
 
 test('two machines\' same-named skills are two rows and two chips, each marked with its machine', async () => {
@@ -873,7 +882,8 @@ test('each trigger asks the catalogue for the one scope it browses, and @file as
   // The service answers only the groups `scope` names, so a caller that asked for the wrong ones
   // would be handed rows it cannot show — and a caller that asked for `@file` anything at all
   // would pay for a read nothing renders. The scopes: skills for `/` and `$`, the one category an
-  // `@` prefix names, and the `context` alias for the five groups a bare `@` browses.
+  // `@` prefix names (knowledge words included, because they name the Wiki), and the `context`
+  // alias for the four catalogue groups a bare `@` browses.
   const answers: ComposerReferenceCatalogue[] = [];
   const record: Handler = (call) => {
     const answer = respond(call);
@@ -888,7 +898,7 @@ test('each trigger asks the catalogue for the one scope it browses, and @file as
   await user.type(box, '/');
   await screen.findByRole('group', { name: '技能' });
   await waitFor(() => expect(lastScope()).toBe('skills'));
-  // Skills alone: no knowledge, Wiki, task, machine or pool group came back at all.
+  // Skills alone: no Wiki, task, machine or pool group came back at all.
   const forSlash = answers.at(-1)!;
   expect(forSlash.skills.length).toBeGreaterThan(0);
   expect([forSlash.knowledge, forSlash.wiki_pages, forSlash.tasks, forSlash.machines, forSlash.pools])
@@ -896,8 +906,13 @@ test('each trigger asks the catalogue for the one scope it browses, and @file as
 
   await user.clear(box);
   await user.type(box, '@');
-  await screen.findByRole('group', { name: '知识' });
+  await screen.findByRole('group', { name: '知识 / Wiki' });
   await waitFor(() => expect(lastScope()).toBe('context'));
+
+  // A knowledge word is a Wiki prefix now, and asks for the Wiki group's own scope.
+  await user.clear(box);
+  await user.type(box, '@knowledge');
+  await waitFor(() => expect(lastScope()).toBe('wiki'));
 
   await user.clear(box);
   await user.type(box, '@task 整理');
@@ -914,13 +929,13 @@ test('each trigger asks the catalogue for the one scope it browses, and @file as
 });
 
 const MANY_SKILLS: ComposerSkillRef[] = Array.from({ length: 10 }, (_, index) => ({
-  kind: 'skill', id: `many-${index}`, ref_id: `many-${index}`, slug: `many-${index}`,
-  title: `Many skill ${index}`, detail: '', origin: 'ledger', revision: 1, machine_id: null,
+  kind: 'skill', id: `host:many-${index}`, ref_id: `dir-many-${index}`, slug: `many-${index}`,
+  title: `Many skill ${index}`, detail: '', origin: 'directory', revision: 1, machine_id: null,
 }));
 // The service's page is six rows here, as a real browse cap would be: ten skills are two pages,
 // and the seventh only ever arrives because the menu asked for it.
 const PAGED = catalogueService(
-  { skills: MANY_SKILLS, knowledge: [], wiki_pages: [], tasks: [], machines: [], pools: [] },
+  { skills: MANY_SKILLS, wiki_pages: [], tasks: [], machines: [], pools: [] },
   { browse: 6, search: 6 },
 );
 
@@ -946,14 +961,14 @@ test('a group the service kept rows back for offers 继续加载, and the page i
 });
 
 const BULK_SKILLS: ComposerSkillRef[] = Array.from({ length: 300 }, (_, index) => ({
-  kind: 'skill', id: `bulk-${index}`, ref_id: `bulk-${index}`,
+  kind: 'skill', id: `host:bulk-${index}`, ref_id: `dir-bulk-${index}`,
   slug: index === 200 ? 'perf-299' : `bulk-${index}`,
   title: index === 200 ? 'perf-299' : `Bulk skill ${index}`,
-  detail: '', origin: 'ledger', revision: 1, machine_id: null,
+  detail: '', origin: 'directory', revision: 1, machine_id: null,
 }));
 // A browse page of 200, so the 201st skill is one the menu never sees until it is searched for.
 const BULK = catalogueService(
-  { skills: BULK_SKILLS, knowledge: [], wiki_pages: [], tasks: [], machines: [], pools: [] },
+  { skills: BULK_SKILLS, wiki_pages: [], tasks: [], machines: [], pools: [] },
   { browse: 200, search: 60 },
 );
 
@@ -1019,12 +1034,11 @@ test('a search word that clears gives up the page the last browse stopped at', a
 function wikiPage(vault: string, name: string): ComposerWikiRef {
   return {
     kind: 'wiki', vault_id: vault, vault: `${vault} 库`, page_id: `${vault}-${name}`,
-    path: `ops/${name}.md`, title: name, detail: '', commit: 'abc', indexed_commit: 'abc',
+    path: `ops/${name}.md`, title: name, detail: '', loading: 'on_demand', commit: 'abc', indexed_commit: 'abc',
   };
 }
 const WIKI_ZETA = wikiPage('v2', 'zeta');
-// A project granted two Wiki vaults, each with rows past a browse page of two — and knowledge past
-// its own page, so one browse shows both a group that grows and one that does not.
+// A project granted two Wiki vaults, each with rows past a browse page of two.
 const TWO_VAULTS = catalogueService(
   {
     ...FULL,
@@ -1041,15 +1055,10 @@ test('the Wiki group is reached by name, not by a next page one flat offset cann
   const box = input();
   await user.type(box, '@');
 
-  // Knowledge: its own page plus the row that asks for the next one.
-  const knowledge = within(await screen.findByRole('group', { name: '知识' }));
-  expect(knowledge.getAllByRole('option')).toHaveLength(3);
-  expect(knowledge.getByRole('option', { name: '继续加载… · 知识' })).toBeInTheDocument();
-
   // Wiki: the service pages each vault on its own offset, so what this menu can count (one flat
   // number of shown rows) is no vault's offset — two rows from each vault on show, and no row
   // offering a page that would skip the rest of either.
-  const wiki = within(screen.getByRole('group', { name: 'Wiki 页面' }));
+  const wiki = within(await screen.findByRole('group', { name: '知识 / Wiki' }));
   expect(wiki.getAllByRole('option')).toHaveLength(4);
   expect(wiki.queryByRole('option', { name: /继续加载/ })).toBeNull();
 
@@ -1110,24 +1119,26 @@ test('a composer near the top opens the menu below itself, and back above when t
 });
 
 test('the menu is announced as one single-choice list, each option as one readable name', async () => {
-  const { user } = mount({ seedPicked: [KNOWLEDGE] });
+  const { user } = mount({ seedPicked: [WIKI] });
   const box = input();
-  await user.type(box, '@knowledge');
+  await user.type(box, '@wiki');
 
   const listbox = await screen.findByRole('listbox', { name: '引用' });
   expect(listbox).toHaveAttribute('aria-multiselectable', 'false');
-  expect(screen.getAllByRole('group').map((group) => group.getAttribute('aria-label'))).toEqual(['知识']);
+  expect(screen.getAllByRole('group').map((group) => group.getAttribute('aria-label'))).toEqual(['知识 / Wiki']);
 
-  const picked = screen.getByRole('option', { name: /^部署规范/ });
+  const picked = screen.getByRole('option', { name: /^部署手册/ });
   expect(picked.id).not.toBe('');
   expect(picked).toHaveAttribute('aria-selected', 'true');
   expect(picked).toHaveAttribute('aria-disabled', 'true');
-  expect(picked).toHaveAccessibleName('部署规范 · 知识 · 上线时遵守 · 已引用');
+  // One name, the page's loading included: the badge is drawn on the row, and a reader hears the
+  // button by this name rather than by its fragments.
+  expect(picked).toHaveAccessibleName(`部署手册 · Wiki · deploy runbook · ${WIKI_LOADING_LABELS.on_demand} · 已引用`);
 
   // A menu with nothing to show still speaks its state. Empty is not the same as settled: the
   // live region may still be saying the search is going, so this waits for "no match".
   await user.clear(box);
-  await user.type(box, '@knowledge 不存在的条目');
+  await user.type(box, '@wiki 不存在的条目');
   await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('没有匹配的引用'));
   expect(screen.queryAllByRole('option')).toHaveLength(0);
 });
@@ -1162,7 +1173,12 @@ test('parseReferenceQuery reads the category prefixes and their Chinese aliases'
   expect(parseReferenceQuery('@', 'file')).toEqual({ category: 'file', text: '' });
   expect(parseReferenceQuery('@', 'wiki')).toEqual({ category: 'wiki', text: '' });
   expect(parseReferenceQuery('@', '知识库')).toEqual({ category: 'wiki', text: '' });
-  expect(parseReferenceQuery('@', '知识')).toEqual({ category: 'knowledge', text: '' });
+  // Every word that used to name the ledger's knowledge group names the Wiki group now.
+  expect(parseReferenceQuery('@', '知识')).toEqual({ category: 'wiki', text: '' });
+  expect(parseReferenceQuery('@', 'knowledge')).toEqual({ category: 'wiki', text: '' });
+  expect(parseReferenceQuery('@', 'wikis')).toEqual({ category: 'wiki', text: '' });
+  expect(parseReferenceQuery('@', 'wiki页面')).toEqual({ category: 'wiki', text: '' });
+  expect(parseReferenceQuery('@', 'wiki页')).toEqual({ category: 'wiki', text: '' });
   expect(parseReferenceQuery('@', 'task:部署')).toEqual({ category: 'task', text: '部署' });
   expect(parseReferenceQuery('@', '节点')).toEqual({ category: 'machine', text: '' });
   expect(parseReferenceQuery('@', '弹性池')).toEqual({ category: 'pool', text: '' });
@@ -1202,13 +1218,13 @@ test('rankComposerReferences puts exact and prefix matches first and keeps code-
   expect(rankComposerReferences(items, '  ').map((item) => item.label)).toEqual(items.map((item) => item.label));
 });
 
-test('changing a paged knowledge prefix to tasks opens the first task page', async () => {
+test('changing a paged task prefix to machines opens the first machine page', async () => {
   const { service, user } = mount({}, catalogueService(FULL, { browse: 1, search: 10 }));
-  fireEvent.change(input(), { target: { value: '@knowledge' } });
-  await user.click(await screen.findByRole('option', { name: /继续加载/ }));
-  await waitFor(() => expect(service.reads).toContain('/api/projects/p1/composer-references?offset=1&scope=knowledge'));
   fireEvent.change(input(), { target: { value: '@task' } });
-  await screen.findByRole('option', { name: /部署到生产/ });
-  expect(service.reads).toContain('/api/projects/p1/composer-references?scope=task');
-  expect(service.reads).not.toContain('/api/projects/p1/composer-references?offset=1&scope=task');
+  await user.click(await screen.findByRole('option', { name: /继续加载/ }));
+  await waitFor(() => expect(service.reads).toContain('/api/projects/p1/composer-references?offset=1&scope=task'));
+  fireEvent.change(input(), { target: { value: '@machine' } });
+  await screen.findByRole('option', { name: /gpu-01/ });
+  expect(service.reads).toContain('/api/projects/p1/composer-references?scope=machine');
+  expect(service.reads).not.toContain('/api/projects/p1/composer-references?offset=1&scope=machine');
 });

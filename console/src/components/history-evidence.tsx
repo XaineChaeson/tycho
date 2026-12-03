@@ -101,9 +101,11 @@ export function HistoryEvidence({ projectId }: { projectId: string }) {
                     ) : null}
                     {item.knowledge && item.knowledge.length > 0 ? (
                       <ul aria-label={t('tsk.history.knowledgeRevisionsLabel')} className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                        {/* The knowledge store these revisions named is gone: what was delivered
+                            is kept as text, with the revision it was delivered at. */}
                         {item.knowledge.map(({ id, revision, title }) => (
                           <li key={`${id}:${revision}`}>
-                            <Link to={`/knowledge/entries/${encodeURIComponent(id)}?revision=${revision}`}><span className="wrap-anywhere">{title}</span> <Mono>@{revision}</Mono></Link>
+                            <span className="wrap-anywhere">{title}</span> <Mono>@{revision}</Mono>
                           </li>
                         ))}
                       </ul>

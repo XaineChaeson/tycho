@@ -1,7 +1,7 @@
 // Built-in Git-backed Host Skill Sources UI (`skill_source`, schema v57).
 // Provides:
-// - `SkillSourcesPanel`: full CRUD + one-click sync + conflict/error diagnostics in Knowledge -> Access.
-// - `SkillSourcesQuickBar`: compact 1-line sync bar at the top of Knowledge -> Entries when sources exist.
+// - `SkillSourcesPanel`: full CRUD + one-click sync + conflict/error diagnostics for the skills page.
+// - `SkillSourcesQuickBar`: compact 1-line sync bar for the top of a skills list when sources exist.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { GitBranch, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useState } from 'react';
@@ -20,7 +20,7 @@ import { Input } from '@/components/ui/input';
 import { Option, Select } from '@/components/ui/select';
 import { del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { KNOWLEDGE, SKILL_SOURCES, skillSourcesQuery } from '@/lib/queries';
+import { SKILLS, SKILL_SOURCES, skillSourcesQuery } from '@/lib/queries';
 import type { SkillSource, SkillSourceSyncResult } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -235,7 +235,7 @@ export function SkillSourcesPanel() {
   const refreshAll = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: SKILL_SOURCES }),
-      queryClient.invalidateQueries({ queryKey: KNOWLEDGE }),
+      queryClient.invalidateQueries({ queryKey: SKILLS }),
     ]);
   };
 
@@ -485,7 +485,7 @@ export function SkillSourcesQuickBar() {
       const res = await post<{ results: SkillSourceSyncResult[]; sources: SkillSource[] }>('/api/skill-sources/sync-all');
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: SKILL_SOURCES }),
-        queryClient.invalidateQueries({ queryKey: KNOWLEDGE }),
+        queryClient.invalidateQueries({ queryKey: SKILLS }),
       ]);
       const changed = res.results.filter((r) => r.changed).length;
       const failed = res.results.filter((r) => Boolean(r.error)).length;
@@ -525,7 +525,7 @@ export function SkillSourcesQuickBar() {
           {busy ? t('know.skillSources.syncing') : t('know.skillSources.syncAllBtn')}
         </Button>
         <Button type="button" size="sm" variant="ghost" asChild>
-          <Link to="/knowledge?view=access">{t('know.skillSources.manageLink')}</Link>
+          <Link to="/skills">{t('know.skillSources.manageLink')}</Link>
         </Button>
       </div>
     </div>

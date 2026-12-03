@@ -119,7 +119,7 @@ test('机器详情的重新登录固定这台机器，关闭窗口取消设备�
 // service's own — or, with none, at this page's own address, said to work only where that
 // address opens.
 test('bringing a machine in is a set of steps with the join command, not a form', async () => {
-  const p = await machinesApp(undefined, () => ACCOUNTS_PAGE, () => MACHINES, undefined, undefined, undefined, 'https://tycho.example.test/');
+  const p = await machinesApp(undefined, () => ACCOUNTS_PAGE, () => MACHINES, undefined, undefined, 'https://tycho.example.test/');
   expect(screen.queryByRole('button', { name: '添加机器' })).toBeNull();
   await p.user.click(screen.getByRole('button', { name: '接入一台机器' }));
   const steps = screen.getByRole('dialog', { name: '接入一台机器' });
@@ -254,49 +254,6 @@ test('a machine that came back by itself reads as here or away, with its platfor
 // else, what it could not read dropping its reason, a report from ten minutes ago reading as
 // one just read, and a machine that has not reported yet reading as one with nothing
 // installed — or as one that reported nothing.
-// The global entry (knowledge-and-skills.md §4.3), in each machine's executor table and, for
-// the host itself, at the top of the page. Guards against: a file written but kept out by the
-// executor's own rules reading as in use, one whose loading cannot be confirmed reading as read,
-// a file that is not tycho's (and was left alone) reading as written, the reason dropped, a
-// machine that has not said anything reading as one with nothing written, and the moment of the
-// entry lost beside the moment of the executor report.
-test('each machine shows what became of the global entry, executor by executor, and the host its own at the top', async () => {
-  vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-06T10:40:00.000Z'));
-  const executors = {
-    at: '2026-11-06T10:30:00.000Z',
-    executors: [
-      { executor: 'claude', installed: true, version: '2.1.303 (Claude Code)', logged_in: true },
-      { executor: 'codex', installed: true, version: 'codex-cli 0.162.0', logged_in: true },
-      { executor: 'dsh', installed: true, version: '0.2.2-rc.1', logged_in: null },
-    ],
-  };
-  const p = await machinesApp(undefined, () => ACCOUNTS_PAGE, () => [
-    nodeMachine('mac-mini-01', {
-      connected: true,
-      executors,
-      entry: {
-        digest: 'abcd', at: '2026-11-06T10:38:00.000Z',
-        executors: [
-          { executor: 'claude', path: '/home/o/.claude/rules/tycho-knowledge.md', state: 'written' },
-          { executor: 'codex', path: '/home/o/.codex/AGENTS.md', state: 'occupied', note: '这里已有不是 tycho 生成的内容，没动它' },
-          { executor: 'dsh', path: '/home/o/.dsh/AGENTS.md', state: 'unconfirmed', note: 'dsh 读不读取决于机器上的 profile' },
-        ],
-      },
-    }),
-    nodeMachine('quiet', { connected: true, executors }),
-  ], undefined, undefined, () => ({ digest: 'abcd', at: '2026-11-06T10:39:30.000Z', executors: [{ executor: 'claude', path: 'C:/Users/o/.claude/rules/tycho-knowledge.md', state: 'covered', note: '旁边有 X' }] }));
-  const card = p.target('机器 mac-mini-01')!;
-  expect(execRow(p, 'mac-mini-01', 'claude')).not.toHaveTextContent('已写入 /home/o/.claude/rules/tycho-knowledge.md');
-  expect(execRow(p, 'mac-mini-01', 'codex')).toHaveTextContent('没写：/home/o/.codex/AGENTS.md 这里已有不是 tycho 生成的内容，没动它');
-  expect(execRow(p, 'mac-mini-01', 'dsh')).toHaveTextContent('已写入 /home/o/.dsh/AGENTS.md，读不读确认不了：dsh 读不读取决于机器上的 profile');
-  // A machine that has said nothing about the entry: nothing written is not what it says.
-  expect(execRow(p, 'quiet', 'claude')).not.toHaveTextContent('没有写');
-  // The host's own abnormal entry state appears ahead of the cards.
-  const host = await screen.findByText(/^主机本机执行器的全局知识入口/);
-  expect(host).toHaveTextContent('主机本机执行器的全局知识入口（刚刚写）：claude 已写入 C:/Users/o/.claude/rules/tycho-knowledge.md，但执行器不会读到：旁边有 X');
-  expect(card.contains(host)).toBe(false);
-});
-
 test('a machine that came back by itself shows what it read on itself, row by row, and when it read it', async () => {
   vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-06T10:40:00.000Z'));
   const p = await machinesApp(undefined, () => ACCOUNTS_PAGE, () => [
@@ -1022,11 +979,11 @@ test('master-detail fleet rail filters by status and search, switches machines b
   const offlineBox = nodeMachine('offline-box', { connected: false, last_seen_at: '2026-11-21T06:00:00Z' });
   const p = await machinesApp(undefined, () => ACCOUNTS_PAGE, () => [kr, offlineBox]);
 
-  // Desktop Master-Detail shows first machine detail immediately and links local skills to knowledge page
+  // Desktop Master-Detail shows first machine detail immediately and links local skills to skills page
   expect(screen.getByRole('region', { name: '机器 kr' })).toBeInTheDocument();
   expect(screen.queryByRole('region', { name: '机器 offline-box' })).toBeNull();
   expect(execRow(p, 'kr', 'codex')).toBeInTheDocument();
-  expect(within(p.target('机器 kr')!).getByRole('link', { name: '本机私有技能（1）· 在知识页查看' })).toHaveAttribute('href', '#/knowledge?view=access#machine-knowledge');
+  expect(within(p.target('机器 kr')!).getByRole('link', { name: '本机私有技能（1）· 在知识页查看' })).toHaveAttribute('href', '#/skills');
 
   // ArrowDown on window does not hijack scrolling when focus is outside the left rail
   fireEvent.keyDown(window, { key: 'ArrowDown' });

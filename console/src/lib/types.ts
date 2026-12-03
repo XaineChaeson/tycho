@@ -11,8 +11,7 @@ import type { InternalEventKind } from '@shared/internal-events.ts';
 import type { MachineInputs } from '@shared/machine-inputs.ts';
 // What the service's /api answers hold, as far as the pages read them.
 import type { Lost, RemoteLeadNotice, RouterState, Summary, LoginStatus, Wait, CredentialState, MachineEnds, MachineSourceView } from '@shared/labels.ts';
-import type { Disposition, EntryState, EvidenceSource, Grant, KnowledgeKind, Loading, OwnerReason, ProposalSource, ProposalState } from '@shared/knowledge.ts';
-import type { DirectorySkill, EntryMachinesMap, IgnoredSkillEntry } from '@shared/skill-catalog.ts';
+import type { DirectorySkill, IgnoredSkillEntry, SkillRegistryMap } from '@shared/skill-catalog.ts';
 import type { ReviewGateInfo, ReviewOf, SameExecutor, VerdictRecord } from '@shared/review.ts';
 import type { DispatchSlotsConfig } from '@shared/dispatch-slots.ts';
 import type { AccountLoginOffer, ExecutorIdentity } from '@shared/logins.ts';
@@ -24,7 +23,7 @@ import type { DiagnosticLevel, FileChange, ModelInfo, NormalizedEvent, Tier, Too
 import type { RetiredTier } from '@shared/logins.ts';
 import type { SourceView, SnapshotSource, TaskSourceView } from '@shared/sources.ts';
 import type { WikiGrant, WikiPage, WikiPageStatus, WikiProposal, WikiVault } from '@shared/wiki.ts';
-import type { CrossProjectRef, TaskContract } from '@shared/collaboration.ts';
+import type { TaskContract } from '@shared/collaboration.ts';
 
 export type { DiagnosticLevel, FileChange, Lost, ModelInfo, NormalizedEvent, ReviewGateInfo, RouterState, Tier, ToolCall, ToolCategory, ToolOutput };
 
@@ -140,7 +139,7 @@ export interface ProjectLead {
   router_account: string | null;
   router_tier: string | null;
   grants_override: string[] | null;
-  knowledge_prefixes: string[];
+  wiki_prefixes: string[];
   sort_order: number;
   last_active_at: string;
   dormant_at: string | null;
@@ -333,7 +332,6 @@ export interface Task extends TaskSourceView {
   tier?: string | null;
   review_of_json?: string | null;
   landing_json?: string | null;
-  knowledge_json?: string | null;
   independent_review?: boolean | 0 | 1;
   review_focus?: string | null;
   owner_accept_required?: 0 | 1;
@@ -564,20 +562,10 @@ export interface TaskPage {
     latest_machine: string | null;
     failover_note: string | null;
   };
-  // A gate or curation Task's work, source and projects (knowledge §3); null for any other.
-  knowledge?: KnowledgeTaskView | null;
   // The skills the Task names (knowledge §4.1), as they are now. Absent from an older service.
   skills?: { id: string; title: string | null; revision: number | null; state: 'active' | 'retired' | null }[];
   // Visual/document deliverables automatically ingested from Worker runs into project files.
   deliverables?: ProjectFileSummary[];
-}
-
-export interface KnowledgeTaskView {
-  kind: 'gate' | 'curation';
-  proposal_id?: string;
-  entries?: string[];
-  source_project_id: string | null;
-  projects: string[];
 }
 
 export interface TaskReview {
@@ -737,7 +725,6 @@ export interface Overview {
     scheduled?: number;
     ended_7d?: number;
     ended_total?: number;
-    knowledge_awaiting?: number;
     pending_joins?: number;
     pool_outdated_nodes?: number;
     pool_unreported_nodes?: number;
@@ -873,9 +860,6 @@ export interface MachineNode {
   ends: MachineEnds | null;
   // What the machine said about its own executors. Null: it has not reported yet.
   executors: MachineExecutors | null;
-  // What it did with the global entry (knowledge-and-skills.md §4.3). Null: it has not said —
-  // a client from before the entry, or one that has not polled since the service started.
-  entry?: EntryReport | null;
   // Read-only metadata summary of non-mirror local skills on this node (zero body/scripts).
   local_skills?: { slug: string; name: string; description: string }[];
   // What version its client runs and what it is doing about being behind the host
@@ -888,20 +872,6 @@ export interface NodeRelease {
   version: string;
   at: string;
   upgrade: null | { state: 'waiting' | 'failed'; target: string; detail: string };
-}
-
-// The global entry of one executor on a machine (shared/node-protocol.ts NodeEntryStatus).
-export interface EntryStatus {
-  executor: string;
-  path: string;
-  state: 'written' | 'covered' | 'unconfirmed' | 'occupied' | 'failed' | 'cleared';
-  note?: string;
-}
-
-export interface EntryReport {
-  digest: string | null;
-  at: string;
-  executors: EntryStatus[];
 }
 
 // A machine's own login of one executor (docs/design/accounts-machines-decoupled.md): one
@@ -1202,8 +1172,6 @@ export interface AccountsAndMachines {
   // listed first, then the rest. Absent from an answer from a service before this step.
   dispatch_order?: Record<string, string[]>;
   dispatch_slots?: DispatchSlotsConfig | null;
-  // What the service did with the global entry for its own machine's executors. Null: not yet.
-  host_entry?: EntryReport | null;
   host_machine?: string | null;
   // The version this service runs, for what each machine says it runs (nodes.md §1.4).
   host_version?: string | null;
@@ -1238,208 +1206,14 @@ export interface MachineCheck {
 
 }
 
-// Knowledge (docs/design/knowledge-and-skills.md). The service's own shapes are in
-// service/knowledge.ts; these are what the knowledge pages read of them.
-export interface KnowledgeRevision {
-  id: string;
-  revision: number;
-  kind: KnowledgeKind;
-  title: string;
-  when_to_use: string;
-  body: string;
-  // Null is 全局; otherwise one or more project ids, sorted.
-  project_ids: string[] | null;
-  loading: Loading;
-  roles: string[];
-  search_phrases?: string[];
-  proposal_id: string;
-  published_by: string;
-  published_at: string;
-  // Null while it is in force unreviewed.
-  reviewed_at: string | null;
-}
-
-export interface KnowledgeEntry extends KnowledgeRevision {
-  created_at: string;
-  state: EntryState;
-  retired_at: string | null;
-  retired_by: string | null;
-  retired_reason: string | null;
-  replaced_by: string | null;
-}
-
-export interface KnowledgeEvidence {
-  id: string;
-  proposal_id: string;
-  seq: number;
-  source: EvidenceSource;
-  ref: string | null;
-  location: string;
-  excerpt: string;
-  captured_at: string;
-  sha256: string;
-  submitted_by: string;
-  verified: boolean;
-}
-
-export interface KnowledgeWhy {
-  when: string;
-  changes: string;
-  generalizes: string;
-}
-
-// An existing entry a change touches, pinned to the revision it read, and where it goes.
-export interface ChangeInput {
-  knowledge_id: string;
-  revision: number;
-  active: boolean;
-  disposition: Disposition;
-  // An output's key, or an existing entry's id.
-  replaced_by: string | null;
-  note: string;
-}
-
-// What a change puts out: a new entry, or a revision of the input it `revises`.
-export interface ChangeOutput {
-  key: string;
-  revises: string | null;
-  title: string;
-  when_to_use: string;
-  body: string;
-  project_ids: string[] | null;
-  loading: Loading;
-  roles: string[];
-  search_phrases?: string[];
-  // The entry it became, once the change is published.
-  knowledge_id?: string;
-}
-
-export interface KnowledgeChange {
-  kind: KnowledgeKind;
-  inputs: ChangeInput[];
-  outputs: ChangeOutput[];
-}
-
-interface KnowledgeGate {
-  result: 'pass' | 'reject';
-  reason: string;
-  modified: boolean;
-  task_id: string;
-  run_id: string;
-}
-
-export interface KnowledgeProposal {
-  id: string;
-  created_at: string;
-  kind: KnowledgeKind;
-  // As sent; what takes (or took) effect is `final`, which the gate may have changed.
-  change: KnowledgeChange;
-  final: KnowledgeChange | null;
-  why: KnowledgeWhy;
-  source: ProposalSource;
-  proposed_by: string;
-  request_id: string | null;
-  task_id: string | null;
-  run_id: string | null;
-  amended_from: string | null;
-  next_id: string | null;
-  digest: string;
-  final_digest: string | null;
-  prior_rejection: { id: string; reason: string | null; rejected_at: string | null } | null;
-  gate_task_id: string | null;
-  gate: KnowledgeGate | null;
-  owner_reasons: OwnerReason[];
-  state: ProposalState;
-  state_reason: string | null;
-  decided_at: string | null;
-  decided_by: string | null;
-  decided_via: string | null;
-  decision_note: string | null;
-  published_at: string | null;
-  reviewed_at: string | null;
-  reviewed_by: string | null;
-  evidence: KnowledgeEvidence[];
-}
-
-export type KnowledgeProposalRow = Omit<KnowledgeProposal, 'evidence'> & { evidence_count: number; verified_count: number };
-
-export interface KnowledgeClient {
-  id: string;
-  created_at: string;
-  name: string;
-  executor: string;
-  grants: Grant[];
-  revoked_at: string | null;
-  last_used_at?: string | null;
-  request_count?: number;
-}
-
-// An old long-term ruling the upgrade to project sessions could not turn into a knowledge
-// proposal (docs/design/project-sessions.md §6): kept, with why, until the owner deals with it.
-export interface LegacyDecision {
-  id: string;
-  created_at: string;
-  task_id: string | null;
-  project_id: string | null;
-  text: string;
-  // Null: not tried yet (it is on the next start).
-  problem: string | null;
-}
-
-export interface KnowledgePage {
-  legacy: LegacyDecision[];
-  awaiting: KnowledgeProposalRow[];
-  to_review: KnowledgeProposalRow[];
-  proposals: KnowledgeProposalRow[];
-  entries: KnowledgeEntry[];
-  directory_skills?: DirectorySkill[];
-  ignored_skills?: IgnoredSkillEntry[];
-  skills_dir?: string;
-  entry_machines?: EntryMachinesMap;
-  machines?: { id: string; host: string }[];
-  clients: KnowledgeClient[];
-  projects: { id: string; name: string }[];
-  executors: string[];
-  public_url?: string | null;
-  // Where the old skill files were kept by default: what an import reads unless told otherwise.
-  skill_folder?: string;
-}
-
-// What the import of the old skill files found or did with each file (knowledge §6).
-export interface SkillImportItem {
-  path: string;
-  project_id: string | null;
-  title: string | null;
-  state: 'new' | 'proposed' | 'imported' | 'refused' | 'skipped' | 'failed';
-  proposal_id?: string;
-  reason?: string;
-}
-export interface SkillImport {
+// The host's own skills directory and every binding in it (`GET /api/skills`,
+// shared/skill-catalog.ts). A skill's body and frontmatter are read from the file; the binding
+// is the ledger row `PUT /api/skills/registry/:slug` writes.
+export interface SkillsPage {
   dir: string;
-  items: SkillImportItem[];
-}
-
-interface KnowledgeSize {
-  brief: number;
-  files: number;
-}
-
-export interface KnowledgeProposalPage {
-  proposal: KnowledgeProposal;
-  // For `final ?? change`: each input as pinned and as it is now.
-  inputs: (ChangeInput & { pinned: KnowledgeRevision | null; now: KnowledgeEntry | null })[];
-  impact: {
-    // actual: what a change in force did, read back from history; forecast: weighed on today's entries.
-    kind: 'actual' | 'forecast';
-    dropped: { knowledge_id: string; title: string; disposition: Disposition; lines: string[] }[];
-    combos: { project_id: string; project: string; before: KnowledgeSize; after: KnowledgeSize }[];
-  };
-  gate_task?: { id: string; state: string; reason: string | null };
-}
-
-export interface KnowledgeEntryPage {
-  entry: KnowledgeEntry;
-  revisions: (KnowledgeRevision & { proposed_by: string; source: ProposalSource; evidence: KnowledgeEvidence[] })[];
+  skills: DirectorySkill[];
+  ignored: IgnoredSkillEntry[];
+  registry: SkillRegistryMap;
 }
 
 // A project's conversation as the page reads it (docs/design/project-sessions.md §1): its
@@ -1657,38 +1431,6 @@ export interface BroadcastGroupChoice {
   notify_events: boolean;
 }
 
-export interface KnowledgeImportItemReport {
-  line: number;
-  source_id: string;
-  title: string;
-  action: 'create' | 'skip_duplicate' | 'invalid';
-  reason?: string;
-  created_id?: string;
-}
-
-export interface KnowledgeImportReport {
-  dry_run: boolean;
-  total: number;
-  created: number;
-  skipped: number;
-  invalid: number;
-  items: KnowledgeImportItemReport[];
-}
-
-export interface DotfilesBoundaryItem {
-  executor: string;
-  path: string;
-  ownership: 'external_dotfiles' | 'tycho_managed' | 'coexist_block' | 'collision_risk' | 'absent';
-  detail: string;
-  symlink_target?: string;
-}
-
-export interface DotfilesBoundaryReport {
-  home_dir: string;
-  chezmoi_detected: boolean;
-  items: DotfilesBoundaryItem[];
-}
-
 export interface WikiVaultSummary extends WikiVault {
   page_count: number;
   pending_proposals: number;
@@ -1738,8 +1480,8 @@ export interface ProjectWikiVault extends WikiVault {
 export type { SkillSource, SkillSourceSyncResult, SkippedSkillItem } from '@shared/skill-sources.ts';
 
 export interface ProjectCollaborationPage {
-  incoming_refs: CrossProjectRef[];
-  outgoing_refs: CrossProjectRef[];
+  // The task contracts inside one project. Cross-project references are gone with the
+  // ledger table that held them, so a page that reads this gets contracts and nothing else.
   contracts: TaskContract[];
   task_titles?: Record<string, string>;
   wiki_vaults: ProjectWikiVault[];

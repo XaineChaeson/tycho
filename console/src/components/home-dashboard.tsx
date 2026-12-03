@@ -1,6 +1,6 @@
 // Mission-control widgets for the Overview page: Project Pulse cards, 7-day rhythm & spend
 // summary, compact account-level Fleet & Quota meter, and governance attention rows.
-import { BookOpen, Cpu, FolderKanban, MessageSquare, Pin, Server, Sparkles } from 'lucide-react';
+import { Cpu, FolderKanban, MessageSquare, Pin, Server, Sparkles } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { WORK_GROUPS, workGroup } from '@shared/labels.ts';
@@ -44,29 +44,16 @@ function taskStampIso(task: Task): string | null {
 }
 
 export function GovernanceAttentionRows({
-  knowledgeAwaiting,
   pendingJoins,
   pendingConfigProposals,
 }: {
-  knowledgeAwaiting: number;
   pendingJoins: number;
   pendingConfigProposals: number;
 }) {
   const { t } = useI18n();
-  if (knowledgeAwaiting <= 0 && pendingJoins <= 0 && pendingConfigProposals <= 0) return null;
+  if (pendingJoins <= 0 && pendingConfigProposals <= 0) return null;
   return (
     <>
-      {knowledgeAwaiting > 0 ? (
-        <Link to="/knowledge" className="flex items-center gap-2.5 px-3 py-2.5 text-sm no-underline hover:bg-muted">
-          <BookOpen className="size-4 flex-none text-waiting-foreground" aria-hidden="true" />
-          <span className="min-w-0 flex-1">
-            <strong className="block font-medium">{t('core.home.govKnowledgeTitle', { count: knowledgeAwaiting })}</strong>
-            <span className="block text-xs text-muted-foreground">{t('core.home.govKnowledgeNote')}</span>
-          </span>
-          <Badge tone="waiting">{knowledgeAwaiting}</Badge>
-          <Chevron />
-        </Link>
-      ) : null}
       {pendingJoins > 0 ? (
         <Link to="/machines" className="flex items-center gap-2.5 px-3 py-2.5 text-sm no-underline hover:bg-muted">
           <Server className="size-4 flex-none text-waiting-foreground" aria-hidden="true" />

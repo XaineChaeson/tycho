@@ -68,7 +68,7 @@ const setup = () => page.getByRole('navigation', { name: '配置' });
 const overviewLink = () => views().getByRole('link', { name: /^总览/ });
 
 const settingsOf = (name: string) => page.getByRole('article', { name: `项目 ${name}` });
-const logins = (card: Locator) => card.getByRole('list', { name: '允许的登录' });
+const logins = (card: Locator) => card.getByRole('list', { name: '允许的账号' });
 const save = (card: Locator) => card.getByRole('button', { name: '保存', exact: true });
 
 // Every page of the console: a name for its picture, its address, and something that is
@@ -83,8 +83,9 @@ const pagesOf = (at: Stage): [string, string, (page: Page) => Locator][] => [
   ['project-work', `#/projects/${at.project}/work`, (view) => view.getByRole('main').getByRole('button', { name: /发布新控制台/ })],
   ['project-triggers', `#/projects/${at.project}/triggers`, (view) => view.getByRole('region', { name: '试跑 的触发器' }).getByRole('button', { name: '新建触发器' })],
   ['project-settings', `#/projects/${at.project}/settings`, (view) => view.getByRole('article', { name: '项目 试跑' })],
-  ['knowledge', '#/knowledge', (view) => view.getByRole('navigation', { name: '知识分区' }).getByRole('link', { name: /^待处理/ })],
-  ['knowledge-access', '#/knowledge?view=access', (view) => view.getByRole('link', { name: '外部 MCP 接入' })],
+  ['wiki', '#/wiki', (view) => view.getByRole('navigation', { name: '知识库工作区视图' }).getByRole('button', { name: /文档阅读/ })],
+  ['wiki-policy', '#/wiki', (view) => view.getByRole('button', { name: '写策略' })],
+  ['skills', '#/skills', (view) => view.getByRole('heading', { name: '目录技能（host:）' })],
   ['work', `#/work/${at.work}`, (view) => view.getByRole('heading', { name: '发布新控制台' })],
   ['task-reported', `#/task/${at.reported}`, (view) => view.getByRole('heading', { name: '汇报' })],
   ['task-running', `#/task/${at.running}`, (view) => view.getByRole('heading', { name: '修登录页的提示' })],
@@ -260,7 +261,7 @@ test('the side column leads to every view', async () => {
   await page.setViewportSize(DESK);
   const routes: [Locator, string][] = [
     [views(), '/decisions'], [views(), '/usage'], [projectsNav(), '/projects'],
-    [setup(), '/knowledge'], [setup(), '/accounts'], [setup(), '/machines'],
+    [setup(), '/wiki'], [setup(), '/skills'], [setup(), '/accounts'], [setup(), '/machines'],
     [setup(), '/inbound'], [setup(), '/settings'],
   ];
   for (const [nav, path] of routes) {
@@ -294,44 +295,56 @@ test('the standard tier dispatch policy persists across reloads', async () => {
 test('a project goes to every login and back to the chosen ones, and the list holds across a reload', async () => {
   await page.goto(`/#/projects/${stage.project}/settings`);
   const card = settingsOf('试跑');
-  await card.getByRole('radio', { name: '全部登录' }).check();
+  // Which accounts this project may use is a tab of its own (登录与机器): the page opens on
+  // 基础与代码, so the tab that holds the choice is opened first.
+  await card.getByRole('tab', { name: /登录与机器/ }).click();
+  await card.getByRole('radio', { name: '全部账号' }).check();
   await save(card).click();
   await expect(save(card)).toHaveCount(0);
   await page.reload();
-  await expect(card).toContainText('全部登录：派发时按每个档位的全局顺序挑');
+  await card.getByRole('tab', { name: /登录与机器/ }).click();
+  await expect(card).toContainText('全部账号：派发时按各档位的全局派发策略选择');
   await expect(logins(card)).toHaveCount(0);
   await card.getByRole('radio', { name: '只用所选' }).check();
   await save(card).click();
   await expect(save(card)).toHaveCount(0);
   await page.reload();
-  await expect(logins(card).getByRole('checkbox', { name: '机器 h2 上的 claude 登录' })).toBeChecked();
+  await card.getByRole('tab', { name: /登录与机器/ }).click();
+  await expect(logins(card).getByRole('checkbox', { name: '机器 h2 上的 claude 账号' })).toBeChecked();
 });
 
 test('a project controller and its tier can be saved and reset independently', async () => {
   await page.goto(`/#/projects/${stage.project}/settings`);
   const card = settingsOf('试跑');
-  const controller = card.getByRole('combobox', { name: '项目总控账号' });
+  // The controller and its tier are on 负责人与权限; the page opens on 基础与代码.
+  const routerTab = card.getByRole('tab', { name: /负责人与权限/ });
+  await routerTab.click();
+  const controller = card.getByRole('combobox', { name: '项目负责人账号' });
   await expect(controller).toHaveValue('');
   const local = controller.locator('option').filter({ hasText: 'h1' });
   await expect(local).toHaveCount(1);
   await controller.selectOption(await local.getAttribute('value') ?? '');
-  const tier = card.getByRole('combobox', { name: '项目总控档位' });
+  const tier = card.getByRole('combobox', { name: '项目负责人档位' });
   await tier.selectOption('standard');
   await save(card).click();
   await expect(save(card)).toHaveCount(0);
   await page.reload();
+  await routerTab.click();
   await expect(controller).not.toHaveValue('');
   await expect(tier).toHaveValue('standard');
   await controller.selectOption('');
   await save(card).click();
   await expect(save(card)).toHaveCount(0);
   await page.reload();
+  await routerTab.click();
   await expect(controller).toHaveValue('');
   await expect(tier).toHaveCount(0);
 });
 
 test('project history finds a reported result and opens the exact round', async () => {
   await page.goto(`/#/projects/${stage.project}/work`);
+  // The search is inside a collapsed section: it is opened before anything in it is reached.
+  await page.getByText('按关键词、提交号或知识版本查历史证据').click();
   const search = page.getByRole('search', { name: '搜索历史证据' });
   await search.getByRole('searchbox', { name: '关键词' }).fill('圆角');
   await search.getByRole('button', { name: '搜索' }).click();
@@ -698,6 +711,9 @@ test('deleted machine restrictions survive another save and clearing them requir
 
   await page.goto(`/#/projects/${id}/settings`);
   const card = settingsOf('机器限制回归');
+  // The machine range lives on 登录与机器; the page opens on 基础与代码.
+  const machineTab = card.getByRole('tab', { name: /登录与机器/ });
+  await machineTab.click();
   await expect(card).toContainText('现在哪台机器都不会接它的活');
   // Nothing changed yet: there is nothing to send.
   await expect(save(card)).toHaveCount(0);
@@ -706,6 +722,7 @@ test('deleted machine restrictions survive another save and clearing them requir
   await expect(save(card)).toHaveCount(0);
   expect(await read()).toMatchObject({ machines: [], machines_gone: 1, spawn_machines: true });
   await page.reload();
+  await machineTab.click();
   await expect(card).toContainText('现在哪台机器都不会接它的活');
 
   await page.setViewportSize(PHONE);

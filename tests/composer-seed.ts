@@ -113,13 +113,15 @@ export function seedComposerFixture(ledger: Ledger, { dataDir, projectId }: { da
 // a host without `git` gets no Wiki group — reported, not guessed at.
 function seedWikiVault(ledger: Ledger, { dataDir, projectId }: { dataDir: string; projectId: string }): Omit<ComposerSeedResult, 'perf'> {
   const repo = join(dataDir, 'composer-wiki');
-  const page = (path: string, title: string, summary: string, body: string): void => {
+  const page = (path: string, title: string, summary: string, body: string, loading: 'resident' | 'on_demand' = 'on_demand'): void => {
     const full = join(repo, path);
     mkdirSync(dirname(full), { recursive: true });
-    writeFileSync(full, `---\nid: ${path.replace(/\.md$/, '')}\ntitle: ${title}\nsummary: ${summary}\nowner: owner\nscope: release\nstatus: active\n---\n# ${title}\n\n${body}\n`, 'utf8');
+    writeFileSync(full, `---\nid: ${path.replace(/\.md$/, '')}\ntitle: ${title}\nsummary: ${summary}\nowner: owner\nscope: release\nstatus: active\nloading: ${loading}\n---\n# ${title}\n\n${body}\n`, 'utf8');
   };
   try {
-    page('docs/deploy.md', COMPOSER_FIXTURE.wikiPage, 'deployment guide', '上线之前照着做一遍。');
+    // One page of each loading: the menu says which pages ride whole and which are read on
+    // demand, and a fixture with only one of the two could not show that it tells them apart.
+    page('docs/deploy.md', COMPOSER_FIXTURE.wikiPage, 'deployment guide', '上线之前照着做一遍。', 'resident');
     page('global/release-window.md', COMPOSER_FIXTURE.globalKnowledge, '每次上线都适用', '发布窗口是每个工作日的 10:00 到 16:00。');
     page(`projects/${projectId}/console-api.md`, COMPOSER_FIXTURE.projectKnowledge, '这个项目的接口约定', '控制台只读服务端的投影。');
     const git = (...args: string[]): void => {

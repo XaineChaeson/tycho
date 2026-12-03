@@ -3,10 +3,9 @@
 // machines of their own, and what its Router may do without asking. Nothing of those is saved
 // until "保存": what was changed waits in a bar under them, with the way to drop it. Things not
 // part of that draft act at once: the pause, the archive, and the delete of an empty or archived
-// project once its name is typed again. The project's standing rules are knowledge entries,
-// edited directly in place.
+// project once its name is typed again.
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, BookOpen, FolderGit2, Layers, MessageSquare, RotateCcw, Server, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, FolderGit2, Layers, MessageSquare, RotateCcw, Server, ShieldCheck } from 'lucide-react';
 import { useEffect, useId, useState, type ComponentType, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { loginName } from '@shared/logins.ts';
@@ -19,7 +18,6 @@ import { DeleteProjectDialog } from '@/components/delete-project-dialog';
 import { buildLogicalAccountEntries, DispatchSlotsPanel, effectiveSlotsByTier, type LogicalAccountEntry } from '@/components/dispatch-slots-panel';
 import { ProjectGroupsPanel } from '@/components/project-groups-panel';
 import { ProjectLeadsPanel } from '@/components/project-leads-panel';
-import { ProjectRules } from '@/components/project-rules';
 import { CODE_SOURCE_HINT, SourceEditor } from '@/components/source-list';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -41,7 +39,7 @@ import { cn } from '@/lib/utils';
 
 const CHANGE = ['project-change'];
 
-type SettingsTabId = 'basic' | 'router' | 'compute' | 'channels' | 'rules' | 'lifecycle';
+type SettingsTabId = 'basic' | 'router' | 'compute' | 'channels' | 'lifecycle';
 
 function sourcesChanged(baseline: ProjectDraft['sources'], next: ProjectDraft['sources']): boolean {
   if (next.length !== baseline.length) return true;
@@ -130,7 +128,7 @@ function dirtyTabsOf(
   dispatchOrderDirty: boolean,
 ): Record<SettingsTabId, boolean> {
   if (draft === null) {
-    return { basic: false, router: false, compute: dispatchOrderDirty, channels: false, rules: false, lifecycle: false };
+    return { basic: false, router: false, compute: dispatchOrderDirty, channels: false, lifecycle: false };
   }
   const baseline = draftOf(project);
   return {
@@ -147,7 +145,6 @@ function dirtyTabsOf(
       || draft.spawnMachines !== baseline.spawnMachines
       || dispatchOrderDirty,
     channels: false,
-    rules: false,
     lifecycle: false,
   };
 }
@@ -354,7 +351,6 @@ export function ProjectSettings({ project }: { project: Project }) {
     ...(hasRouterGroup ? [{ id: 'router' as const, label: t('proj.settings.tabRouter'), icon: ShieldCheck }] : []),
     { id: 'compute', label: t('proj.settings.tabCompute'), icon: Server },
     { id: 'channels', label: t('proj.settings.tabChannels'), icon: MessageSquare },
-    { id: 'rules', label: t('proj.settings.tabRules'), icon: BookOpen },
     { id: 'lifecycle', label: t('proj.settings.tabLifecycle'), icon: AlertTriangle },
   ];
 
@@ -827,22 +823,6 @@ export function ProjectSettings({ project }: { project: Project }) {
           <div className="pt-4">
             <ProjectGroupsPanel project={project} />
           </div>
-        </SettingsGroup>
-      ) : null}
-
-      {currentTab === 'rules' ? (
-        <SettingsGroup
-          tabId="rules"
-          title={t('proj.settings.tabRules')}
-          caption={t('proj.settings.rulesCaption')}
-        >
-          <Setting
-            label={t('proj.rules.listAria', { name: project.name })}
-            title={t('proj.settings.rulesTitle')}
-            hint={t('proj.settings.rulesHint')}
-          >
-            <ProjectRules project={project} />
-          </Setting>
         </SettingsGroup>
       ) : null}
 

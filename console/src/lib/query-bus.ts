@@ -6,11 +6,11 @@ import {
   accountsOnlyQuery,
   accountsQuery,
   approvalsQuery,
-  KNOWLEDGE,
   overviewQuery,
   PAGE,
   projectsQuery,
   settingsQuery,
+  SKILLS,
   stateQuery,
   taskQuery,
   tasksQuery,
@@ -71,7 +71,7 @@ function keysForDomain(domain: QueryDomain, scope: InvalidateScope): QueryKey[] 
     case 'triggers':
       return scope.projectId ? [triggersQuery(scope.projectId).queryKey] : [[PAGE, 'triggers']];
     case 'knowledge':
-      return [KNOWLEDGE, WIKI];
+      return [WIKI, SKILLS];
     case 'settings':
       return [settingsQuery.queryKey];
     case 'state':

@@ -981,33 +981,6 @@ test('the projects page shows archived projects directly with inline restore and
   await waitFor(() => expect(calls).toEqual([{ path: '/api/projects/p2', method: 'DELETE', body: {} }]));
 });
 
-// The project's standing rules are its knowledge entries: listed here, written through the
-// knowledge page's own form as the owner's change, with the scope and loading already set.
-test('a project\'s standing rules are its resident entries for any role, and a new one is proposed for this project, resident', async () => {
-  const entry = (id: string, over: object) => ({ id, revision: 1, kind: 'knowledge', title: id, when_to_use: `用 ${id}`, body: '正文', project_ids: ['p1'], loading: 'resident', roles: [], proposal_id: 'x', published_by: 'owner', published_at: '2030-01-01T00:00:00Z', reviewed_at: null, created_at: '2030-01-01T00:00:00Z', state: 'active', retired_at: null, retired_by: null, retired_reason: null, replaced_by: null, ...over });
-  const calls: Call[] = [];
-  const { user } = open(SETTINGS, (call) => {
-    if (call.method === 'GET' && call.path === '/api/knowledge') return {
-      legacy: [], awaiting: [], to_review: [], proposals: [], clients: [], executors: ['claude'],
-      projects: [{ id: 'p1', name: '试跑' }], roles: [{ id: 'implement', name: '实现' }],
-      entries: [entry('本项目规则', {}), entry('按需的', { loading: 'on_demand' }), entry('旧项目规则', { roles: ['implement'] }), entry('别的项目的', { project_ids: ['p2'] }), entry('全局的', { project_ids: null }), entry('退役的', { state: 'retired' })],
-    };
-    if (call.method === 'POST' && call.path === '/api/knowledge/proposals') { calls.push(call); return { id: 'kp1' }; }
-    return listed([project()])(call);
-  });
-  const one = await card();
-  await user.click(tab(one, '常驻规则'));
-  const rules = part(one, '的常驻规则');
-  const list = await within(rules).findByRole('list', { name: '试跑 的常驻规则' });
-  expect(within(list).getAllByRole('listitem').map((row) => row.querySelector('a span')!.textContent)).toEqual(['本项目规则', '旧项目规则']);
-  expect(within(list).getByRole('link', { name: /本项目规则/ })).toHaveAttribute('href', '#/knowledge/entries/%E6%9C%AC%E9%A1%B9%E7%9B%AE%E8%A7%84%E5%88%99');
-  expect(rules).toHaveTextContent('另有 1 条全局常驻的也适用');
-  await user.click(within(rules).getByRole('button', { name: '新建规则' }));
-  const form = await screen.findByRole('dialog', { name: '新建这个项目的规则' });
-  expect(form).toBeInTheDocument();
-  noSave(one);
-});
-
 test('editing across horizontal settings sub-tabs keeps all unsaved changes and saves them together', async () => {
   const calls: Call[] = [];
   let current = project();
@@ -1026,7 +999,6 @@ test('editing across horizontal settings sub-tabs keeps all unsaved changes and 
   const one = await card();
   const basicTab = tab(one, '基础与代码');
   const computeTab = tab(one, '登录与机器');
-  const rulesTab = tab(one, '常驻规则');
   expect(basicTab).toHaveAttribute('aria-selected', 'true');
   expect(within(one).queryByRole('region', { name: '试跑 允许的机器' })).toBeNull();
   noSave(one);
@@ -1054,9 +1026,10 @@ test('editing across horizontal settings sub-tabs keeps all unsaved changes and 
   expect(computeTab).toHaveAttribute('data-dirty', 'true');
   expect(basicTab).toHaveAttribute('data-dirty', 'true');
 
-  // Peek at another tab (常驻规则): the unsaved bar remains visible and clickable.
-  await user.click(rulesTab);
-  expect(rulesTab).toHaveAttribute('aria-selected', 'true');
+  // Peek at another tab (状态与删除): the unsaved bar remains visible and clickable.
+  const lifecycleTab = tab(one, '状态与删除');
+  await user.click(lifecycleTab);
+  expect(lifecycleTab).toHaveAttribute('aria-selected', 'true');
   expect(within(one).getByText('有改动还没保存')).toBeInTheDocument();
 
   // Save once from any tab: sends both 基础与代码 and 登录与机器 edits together.

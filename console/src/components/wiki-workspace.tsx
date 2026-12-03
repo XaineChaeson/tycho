@@ -34,6 +34,8 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'rea
 import { Link } from 'react-router';
 import {
   WIKI_DEFAULT_ACCESS_LABELS,
+  WIKI_FORK_CONFLICT_MARK,
+  WIKI_LOADING_LABELS,
   WIKI_PAGE_STATUS_LABELS,
   WIKI_PROPOSAL_STATUS_LABELS,
   extractWikiHeadings,
@@ -47,6 +49,7 @@ import {
 } from '@shared/wiki.ts';
 import { Empty, Field, Mono, Note, PRE, Problem, Rows, Time } from '@/components/bits';
 import { Markdown } from '@/components/markdown';
+import { VaultPolicyPanel } from '@/components/wiki-policy-panel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox, Choice } from '@/components/ui/checkbox';
@@ -59,7 +62,7 @@ import { PAGE, WIKI, wikiQuery } from '@/lib/queries';
 import type { WikiPageDetail, WikiSearchHit, WikiVaultSummary } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
-type WorkspaceTab = 'docs' | 'access' | 'proposals' | 'patrol';
+type WorkspaceTab = 'docs' | 'policy' | 'access' | 'proposals' | 'patrol';
 
 const STATUS_TONE: Record<string, 'success' | 'waiting' | 'failed' | 'plain' | 'ended'> = {
   active: 'success',
@@ -811,7 +814,92 @@ function WikiProposalRow({
   );
 }
 
-export function KnowledgeWikiPanel({ vaultId = null, pageId = null, commit = null }: { vaultId?: string | null; pageId?: string | null; commit?: string | null } = {}) {
+// Binding a remote to a vault that already has local history, and what to do when the two
+// histories have diverged: the service refuses a fast-forward it cannot make, so the owner is
+// told the two ways out instead of being left with a red line and no next step.
+function RemoteBinding({
+  vault,
+  onChanged,
+  onNotice,
+}: {
+  vault: WikiVaultSummary;
+  onChanged: () => void;
+  onNotice: (message: string) => void;
+}) {
+  const { t } = useI18n();
+  const inputId = useId();
+  const [remoteUrl, setRemoteUrl] = useState(vault.remote_url ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setRemoteUrl(vault.remote_url ?? '');
+    setError(null);
+  }, [vault.id, vault.remote_url]);
+
+  const diverged = (vault.sync_error ?? '').includes(WIKI_FORK_CONFLICT_MARK);
+
+  async function bind(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    const url = remoteUrl.trim();
+    if (!url) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await patch(`/api/wiki/vaults/${encodeURIComponent(vault.id)}`, { remote_url: url });
+      onNotice(t('know.wiki.remoteBoundNotice'));
+      onChanged();
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section aria-label={t('know.wiki.remoteTitle')} className="grid gap-3">
+      <div>
+        <h3 className="text-sm font-semibold text-foreground">{t('know.wiki.remoteTitle')}</h3>
+        <Note className="mt-0.5 text-xs">{t('know.wiki.remoteDesc')}</Note>
+      </div>
+
+      <form onSubmit={(e) => void bind(e)} className="grid gap-2.5 rounded-lg border border-border bg-raised/35 p-4">
+        <Field label={t('know.wiki.remoteField')} htmlFor={inputId} hint={t('know.wiki.remoteFieldHint')}>
+          <Input
+            id={inputId}
+            placeholder={t('know.wiki.remotePlaceholder')}
+            value={remoteUrl}
+            disabled={busy}
+            onChange={(event) => { setRemoteUrl(event.target.value); setError(null); }}
+          />
+        </Field>
+        <div className="flex items-center justify-end">
+          <Button type="submit" size="sm" variant="primary" disabled={busy || remoteUrl.trim() === '' || remoteUrl.trim() === (vault.remote_url ?? '')}>
+            {busy ? t('know.wiki.remoteBinding') : vault.remote_url ? t('know.wiki.remoteRebindBtn') : t('know.wiki.remoteBindBtn')}
+          </Button>
+        </div>
+        {error ? <Problem role="alert" className="text-xs">{error}</Problem> : null}
+      </form>
+
+      <div className="grid gap-2 rounded-lg border border-border bg-background p-4 text-xs">
+        <p className="font-medium text-foreground">{t('know.wiki.upgradeTitle')}</p>
+        <p className="text-muted-foreground">{t('know.wiki.upgradeDesc')}</p>
+        {diverged ? (
+          <div role="status" className="grid gap-1.5 rounded-lg border border-waiting-border bg-waiting-soft/50 px-3 py-2.5 text-waiting-foreground">
+            <p className="font-semibold">{t('know.wiki.forkConflictTitle')}</p>
+            <p>{t('know.wiki.forkConflictBody')}</p>
+            <ul className="ml-4 list-disc">
+              <li>{t('know.wiki.forkConflictStepMerge')}</li>
+              <li>{t('know.wiki.forkConflictStepRebind')}</li>
+            </ul>
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: { vaultId?: string | null; pageId?: string | null; commit?: string | null } = {}) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const headingPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, '');
@@ -1315,6 +1403,7 @@ export function KnowledgeWikiPanel({ vaultId = null, pageId = null, commit = nul
             <nav aria-label={t('know.wiki.subnavAria')} className="-mb-px flex gap-1 overflow-x-auto border-t border-border/60 pt-1">
               {([
                 { id: 'docs', label: t('know.wiki.tabDocs'), count: pages.length, tone: 'plain' as const },
+                { id: 'policy', label: t('know.wiki.tabPolicy'), count: (activeVault.writeRules ?? []).length, tone: 'plain' as const },
                 { id: 'access', label: t('know.wiki.tabAccess'), count: activeVault.grants.length, tone: 'plain' as const },
                 { id: 'proposals', label: t('know.wiki.tabProposals'), count: pendingProposalCount, tone: 'waiting' as const },
                 { id: 'patrol', label: t('know.wiki.tabPatrol'), count: activeIssueCount, tone: 'waiting' as const },
@@ -1473,6 +1562,16 @@ export function KnowledgeWikiPanel({ vaultId = null, pageId = null, commit = nul
                                           {WIKI_PAGE_STATUS_LABELS[page.status] ?? page.status}
                                         </span>
                                       ) : null}
+                                      {page.loading === 'resident' ? (
+                                        <span className="flex-none rounded bg-brand-soft px-1 text-[10px] text-brand-foreground">
+                                          {WIKI_LOADING_LABELS.resident}
+                                        </span>
+                                      ) : null}
+                                      {page.machines && page.machines.length > 0 ? (
+                                        <span className="flex-none rounded bg-waiting-soft px-1 text-[10px] text-waiting-foreground">
+                                          {t('know.wiki.machinesBadge', { count: page.machines.length })}
+                                        </span>
+                                      ) : null}
                                       {overdue ? (
                                         <span className="flex-none rounded bg-waiting-soft px-1 text-[10px] text-waiting-foreground">
                                           {t('know.wiki.overdueBadge')}
@@ -1532,6 +1631,10 @@ export function KnowledgeWikiPanel({ vaultId = null, pageId = null, commit = nul
                             {t('know.wiki.lockedBadge', { count: detail.locked_sections.length })}
                           </Badge>
                         ) : null}
+                        {/* Whether this page's whole text rides in every round it reaches. */}
+                        <Badge tone={detail.loading === 'resident' ? 'running' : 'plain'}>
+                          {WIKI_LOADING_LABELS[detail.loading ?? 'on_demand']}
+                        </Badge>
                       </div>
 
                       {/* Quiet structured Frontmatter Property Strip */}
@@ -1566,6 +1669,18 @@ export function KnowledgeWikiPanel({ vaultId = null, pageId = null, commit = nul
                           <div className="inline-flex items-center gap-1">
                             <dt className="text-faint">{`${t('know.wiki.metaSupersededBy')}:`}</dt>
                             <dd className="font-mono text-[11px] text-foreground">{detail.superseded_by}</dd>
+                          </div>
+                        ) : null}
+                        {/* A page bound to machines reaches only rounds on those machines. */}
+                        {detail.machines && detail.machines.length > 0 ? (
+                          <div className="inline-flex flex-wrap items-center gap-1">
+                            <dt className="text-faint">{`${t('know.wiki.metaMachines')}:`}</dt>
+                            <dd className="flex flex-wrap items-center gap-1">
+                              {detail.machines.map((machine) => (
+                                <Mono key={machine} className="text-[11px] text-foreground">{machine}</Mono>
+                              ))}
+                              <span className="text-waiting-foreground">{t('know.wiki.machinesRestricted')}</span>
+                            </dd>
                           </div>
                         ) : null}
                         {detail.mutation_version !== null ? (
@@ -1682,6 +1797,16 @@ export function KnowledgeWikiPanel({ vaultId = null, pageId = null, commit = nul
             </div>
           ) : null}
 
+          {/* Sub-View: Directory write policy and the changes it committed */}
+          {subTab === 'policy' ? (
+            <VaultPolicyPanel
+              vault={activeVault}
+              proposals={vaultProposals}
+              onChanged={refreshAll}
+              onNotice={setNotice}
+            />
+          ) : null}
+
           {/* Sub-View 2: Access Policy & Project Grants */}
           {subTab === 'access' ? (
             <VaultAccessPanel
@@ -1768,6 +1893,8 @@ export function KnowledgeWikiPanel({ vaultId = null, pageId = null, commit = nul
                   </span>
                 </div>
               </section>
+
+              <RemoteBinding vault={activeVault} onChanged={refreshAll} onNotice={setNotice} />
 
               <section aria-label={t('know.wiki.repoSectionTitle')} className="grid gap-3">
                 <h3 className="text-sm font-semibold text-foreground">{t('know.wiki.repoSectionTitle')}</h3>

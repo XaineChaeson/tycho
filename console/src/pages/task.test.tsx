@@ -40,9 +40,8 @@
 // needs review offering an acceptance the service will refuse, with no word why and no way
 // for the owner past it, or that way not saying it is on the record; a review page not
 // saying what it is bound to, who may not review it, or what it concluded; a task not
-// listing its reviews or the times a rejection moved it up a tier. And a knowledge gate or
-// curation task, which belongs to no project, placed under a project in the crumbs, or not
-// saying what it works on, where it came from and which projects decide where it may run.
+// listing its reviews or the times a rejection moved it up a tier. And a task that belongs
+// to no project, placed in the crumbs under a project it does not belong to.
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
 import { ESCALATED_REASON, NEEDS_PASS_TEXT, noReviewerText } from '@shared/review.ts';
@@ -82,11 +81,8 @@ interface Site {
   automation?: object | null;
   // Visual/document deliverables attached to this Task.
   deliverables?: object[];
-  // A gate or curation Task's work, source and projects.
-  knowledge?: object;
   // The skills the Task names, as they are now.
-  skills?: object[];
-  // Anything else, and every change: undefined falls through to the above.
+  skills?: object[];  // Anything else, and every change: undefined falls through to the above.
   on?: Handler;
 }
 
@@ -111,7 +107,6 @@ function site(options: Site = {}): Handler {
         ...(options.landable === undefined ? {} : { landable: options.landable }),
         ...(options.automation === undefined ? {} : { automation: options.automation }),
         ...(options.deliverables === undefined ? {} : { deliverables: options.deliverables }),
-        ...(options.knowledge === undefined ? {} : { knowledge: options.knowledge }),
         ...(options.skills === undefined ? {} : { skills: options.skills }),
       };
     }
@@ -1650,36 +1645,26 @@ test('a failed call with no reason apart says why by the first line it printed',
   expect(within(tool('node_repl · js')).getByText("EPERM: operation not permitted, open 'mcp.txt'")).toHaveClass('text-destructive');
 });
 
-const PROJECTS = [{ id: 'p', name: '试跑', sources: [], logins: [], machines: [], moving: 0, waiting: 0 }, { id: 'q', name: '乙', sources: [], logins: [], machines: [], moving: 0, waiting: 0 }];
-const projectsToo: Handler = (call) => (call.path === '/api/projects' ? { projects: PROJECTS } : undefined);
-
-test('a knowledge task sits under 知识, not a project, and says what it works on, where it came from and which projects decide its machines', async () => {
-  const gate = aTask({ project_id: null, role_id: 'analyse', title: '工作' });
-  open('#/task/task', site({ task: gate, runs: [], knowledge: { kind: 'gate', proposal_id: 'kp1', source_project_id: 'p', projects: ['p', 'q'] }, on: projectsToo }));
+// A Task that belongs to no project (a system, review or merge task) sits under the overview,
+// not under a project it does not belong to.
+test('a task of no project sits under 总览 in the crumbs', async () => {
+  open('#/task/task', site({ task: aTask({ project_id: null, role_id: 'analyse', title: '工作' }), runs: [] }));
   await loaded();
   const crumbs = screen.getByRole('navigation', { name: '所在位置' });
-  expect(within(crumbs).getByRole('link', { name: '知识' })).toHaveAttribute('href', '#/knowledge');
-  expect(screen.getByRole('link', { name: '复核一份知识提案' })).toHaveAttribute('href', '#/knowledge/proposals/kp1');
-  expect(await screen.findByText('不属于任何项目。来自项目 试跑；材料涉及项目 试跑、乙，只派到它们都允许的机器')).toBeInTheDocument();
+  expect(within(crumbs).getByRole('link', { name: '总览' })).toHaveAttribute('href', '#/');
 });
 
-test('a curation task from no project, whose entries name no project, says so', async () => {
-  const curation = aTask({ project_id: null, role_id: 'analyse', title: '工作' });
-  open('#/task/task', site({ task: curation, runs: [], knowledge: { kind: 'curation', entries: ['k1', 'k2'], source_project_id: null, projects: [] }, on: projectsToo }));
-  await loaded();
-  expect(screen.getByText('整理 2 条知识')).toBeInTheDocument();
-  expect(screen.getByText('不属于任何项目。不是从哪个项目来的；材料不涉及任何项目，机器不受项目限制')).toBeInTheDocument();
-});
-
-test('the skills a Task names are listed with their entries, and one retired since says the next round will not open', async () => {
+test('the skills a Task names are listed: a directory skill opens on the skills page, a retired one says the next round will not open', async () => {
   open('#/task/task', site({ skills: [
-    { id: 's1', title: '部署到机器', revision: 2, state: 'active' },
+    { id: 'dir-deploy', title: '部署到机器', revision: 2, state: 'active' },
     { id: 's2', title: '旧的发布步骤', revision: 1, state: 'retired' },
   ] }));
   await loaded();
   expect(screen.getByText('点名的技能')).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: '部署到机器' })).toHaveAttribute('href', '#/knowledge/entries/s1');
-  expect(screen.getByRole('link', { name: '旧的发布步骤' }).parentElement).toHaveTextContent('已退役：下一轮不会开，要改掉这个点名');
+  expect(screen.getByRole('link', { name: '部署到机器' })).toHaveAttribute('href', '#/skills?skill=deploy');
+  // A skill with no page of its own is text, and still says what its state means.
+  expect(screen.queryByRole('link', { name: '旧的发布步骤' })).toBeNull();
+  expect(screen.getByText('旧的发布步骤').parentElement).toHaveTextContent('已退役：下一轮不会开，要改掉这个点名');
 });
 
 test('the page shows the Router’s preference, its reason, and which group placed each round', async () => {
@@ -2016,7 +2001,7 @@ test('LandCard offers 并入主线 for landable tasks and links to active landin
   app.unmount();
 });
 
-test('TaskComposer is hidden on waiting_person, abandoned, and ended review/knowledge tasks, and uses auto-continue placeholder on running and queued', async () => {
+test('TaskComposer is hidden on waiting_person, abandoned, and ended review/system tasks, and uses auto-continue placeholder on running and queued', async () => {
   for (const state of ['waiting_person', 'abandoned'] as const) {
     const app = open('#/task/task', site({ task: aTask({ state }), runs: [ended()] }));
     await loaded();
@@ -2024,15 +2009,14 @@ test('TaskComposer is hidden on waiting_person, abandoned, and ended review/know
     expect(screen.queryByRole('textbox', { name: '继续发送指令' })).toBeNull();
     app.unmount();
   }
-  const endedKnowledge = open('#/task/task', site({
+  const endedSystem = open('#/task/task', site({
     task: aTask({ state: 'done', project_id: null }),
     runs: [ended()],
-    knowledge: { kind: 'curation', entries: ['k1'], source_project_id: null, projects: [] },
   }));
   await loaded();
   expect(screen.queryByRole('textbox', { name: '追加指令' })).toBeNull();
   expect(screen.queryByRole('textbox', { name: '继续发送指令' })).toBeNull();
-  endedKnowledge.unmount();
+  endedSystem.unmount();
 
   const endedReview = open('#/task/task', site({
     task: aTask({ state: 'done', role_id: 'review', project_id: 'p' }),

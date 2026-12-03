@@ -4,7 +4,8 @@
 //   - a swallowed write or Git failure that would have deleted the tables anyway;
 //   - a rewritten run.snapshot_json (history must stay byte-identical);
 //   - a project locked out of its own `projects/<id>/` room, or let into another's;
-//   - a hand-made skill binding overwritten by the migration's own registry patch.
+//   - a hand-made skill binding overwritten by the migration's own registry patch;
+//   - a finished knowledge task left looking resumable after its column is dropped.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -173,6 +174,18 @@ test('v60 becomes v61: the library is exported, the columns arrive, and the tabl
   const leads = conn.prepare('SELECT id, wiki_prefixes_json FROM project_lead ORDER BY id').all();
   assert.deepEqual(JSON.parse(String(leads[0]!.wiki_prefixes_json)), ['global/E1.md'], '活跃分管的前缀换成了它读到的页面路径');
   assert.deepEqual(JSON.parse(String(leads[1]!.wiki_prefixes_json)), []);
+});
+
+test('a done task that carried knowledge_json is archived before its column is dropped', (t) => {
+  const f = oldLedger(t);
+  const seed = new DatabaseSync(f.path);
+  seed.prepare(`INSERT INTO task(id,created_at,project_id,title,goal,state,created_by,knowledge_json,closed_at)
+    VALUES ('done-knowledge',?,'p','T','G','done','console','{"kind":"curation"}',?)`).run(AT, AT);
+  seed.close();
+  new Db(f.path, false).close();
+
+  using conn = new DatabaseSync(f.path, { readOnly: true });
+  assert.notEqual(conn.prepare("SELECT thread_archived_at FROM task WHERE id = 'done-knowledge'").get()!.thread_archived_at, null);
 });
 
 test('entries the offline export never took are written before the tables go, and Git holds them', (t) => {

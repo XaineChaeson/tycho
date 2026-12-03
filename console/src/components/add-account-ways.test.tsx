@@ -59,7 +59,7 @@ async function page(handler: (call: Call) => unknown = () => undefined) {
       };
     }
     // A test may say what the machine reports, as it changes.
-    if (call.method === 'GET' && call.path === '/api/machines') return (await handler(call)) ?? { machines: [...MACHINES.filter(({ id }) => id !== 'b1'), CODEX_ON_B1], invites: [], host_entry: null };
+    if (call.method === 'GET' && call.path === '/api/machines') return (await handler(call)) ?? { machines: [...MACHINES.filter(({ id }) => id !== 'b1'), CODEX_ON_B1], invites: [] };
     if (call.method === 'GET' && call.path === '/api/node/joins') return { protocol: 1, joins: [] };
     return handler(call);
   });
@@ -202,7 +202,7 @@ async function machinesPage(handler: (call: Call) => unknown = () => undefined) 
         provider_forms: { dsh: DSH_FORM },
       };
     }
-    if (call.method === 'GET' && call.path === '/api/machines') return (await handler(call)) ?? { machines: [...MACHINES.filter(({ id }) => id !== 'b1'), CODEX_ON_B1], invites: [], host_entry: null };
+    if (call.method === 'GET' && call.path === '/api/machines') return (await handler(call)) ?? { machines: [...MACHINES.filter(({ id }) => id !== 'b1'), CODEX_ON_B1], invites: [] };
     if (call.method === 'GET' && call.path === '/api/node/joins') return { protocol: 1, joins: [] };
     return handler(call);
   });
@@ -222,7 +222,7 @@ test('机器页上的 Codex 单机登录：网址在新标签页打开、用户�
   const saved: Call[] = [];
   let reported = false;
   const p = await machinesPage((call) => {
-    if (call.method === 'GET' && call.path === '/api/machines') return { machines: [...MACHINES.filter(({ id }) => id !== 'b1'), reported ? SIGNED_IN_B1 : BEFORE_B1], invites: [], host_entry: null };
+    if (call.method === 'GET' && call.path === '/api/machines') return { machines: [...MACHINES.filter(({ id }) => id !== 'b1'), reported ? SIGNED_IN_B1 : BEFORE_B1], invites: [] };
     if (call.method === 'PUT' && call.path.startsWith('/api/machines/')) { saved.push(call); return { machine: SIGNED_IN_B1 }; }
     return flow.handle(call);
   });
@@ -266,7 +266,7 @@ test('登录完成时表单从那台机器现有的登录读初值：现有档�
     logins: [existing],
   };
   const p = await machinesPage((call) => {
-    if (call.method === 'GET' && call.path === '/api/machines') return { machines: [machine], invites: [], host_entry: null };
+    if (call.method === 'GET' && call.path === '/api/machines') return { machines: [machine], invites: [] };
     if (call.method === 'PUT' && (call.path.startsWith('/api/machines/') || call.path.startsWith('/api/logins/'))) { saved.push(call); return { machine }; }
     return flow.handle(call);
   });
@@ -291,7 +291,7 @@ test('登录完成先于已配置登录报告到达时，等待已配置的登�
   const tiers = { standard: { kind: 'content', text: 'model_reasoning_effort=high\n' }, light: { kind: 'content', text: 'model_reasoning_effort=medium\n' } };
   const machine = { ...SIGNED_IN_B1, logins: [own('b1', 'codex', { tiers })] };
   const p = await machinesPage((call) => {
-    if (call.method === 'GET' && call.path === '/api/machines') return { machines: [adopted ? machine : BEFORE_B1], invites: [], host_entry: null };
+    if (call.method === 'GET' && call.path === '/api/machines') return { machines: [adopted ? machine : BEFORE_B1], invites: [] };
     if (call.method === 'PUT' && call.path.startsWith('/api/machines/')) { saved.push(call); return { machine }; }
     return flow.handle(call);
   });
@@ -334,7 +334,7 @@ test('离线机器上的执行器不开启单机重登流程', async () => {
     executors: { at: '2026-11-11T00:00:00Z', executors: [{ executor: 'codex', installed: true, version: 'codex-cli 0.162.0', logged_in: false }] },
   });
   const p = await machinesPage((call) => {
-    if (call.method === 'GET' && call.path === '/api/machines') return { machines: [offlineB1], invites: [], host_entry: null };
+    if (call.method === 'GET' && call.path === '/api/machines') return { machines: [offlineB1], invites: [] };
     return undefined;
   });
   const b1 = await screen.findByRole('region', { name: '机器 b1' });
@@ -352,7 +352,7 @@ test('一个线路账号：卡片上说是哪条线路；修改抽屉里能改�
   const saved: Call[] = [];
   const p = open('#/accounts', async (call: Call) => {
     if (call.method === 'GET' && call.path === LIST) return { ...ACCOUNTS_PAGE, accounts: [...ACCOUNTS_PAGE.accounts, LINE_ACCOUNT], provider_forms: { dsh: DSH_FORM } };
-    if (call.method === 'GET' && call.path === '/api/machines') return { machines: MACHINES, invites: [], host_entry: null };
+    if (call.method === 'GET' && call.path === '/api/machines') return { machines: MACHINES, invites: [] };
     if (call.method === 'GET' && call.path === '/api/node/joins') return { protocol: 1, joins: [] };
     if (call.method === 'PUT' && call.path === '/api/accounts/d1') { saved.push(call); return { account: LINE_ACCOUNT, created: false }; }
     return undefined;
@@ -426,7 +426,7 @@ test('添加账号里的 Gemini 官方授权（机器保管）：排第一并标
 
   const p = await page((call) => {
     if (call.method === 'GET' && call.path === '/api/machines') {
-      return { machines: [...MACHINES.filter(({ id }) => id !== 'b1'), signedIn ? geminiAfter : geminiBefore], invites: [], host_entry: null };
+      return { machines: [...MACHINES.filter(({ id }) => id !== 'b1'), signedIn ? geminiAfter : geminiBefore], invites: [] };
     }
     if (call.method === 'POST' && call.path === '/api/sign-ins') return { sign_in: view };
     if (call.method === 'GET' && call.path === '/api/sign-ins/G1') return { sign_in: view };

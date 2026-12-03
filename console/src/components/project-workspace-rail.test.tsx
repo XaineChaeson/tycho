@@ -37,7 +37,6 @@ function railHandler(getTasks: () => object[]): Handler {
   return (call) => {
     if (call.path === '/api/tasks?top=1') return { tasks: getTasks(), children: [] };
     if (call.path === '/api/projects/p1/files') return { files: [] };
-    if (call.path === '/api/knowledge') return { entries: [], entry_machines: {} };
     return undefined;
   };
 }
@@ -86,7 +85,6 @@ test('shows all warm/pinned resumable threads without arbitrary 8-item cap and s
   const handler: Handler = (call) => {
     if (call.path === '/api/tasks?top=1') return { tasks, children: [] };
     if (call.path === '/api/projects/p1/files') return { files: [] };
-    if (call.path === '/api/knowledge') return { entries: [], entry_machines: {} };
     if (call.path.endsWith('/thread') && call.method === 'POST') {
       calls.push({ path: call.path, method: call.method, body: call.body });
       return { task: tasks[0] };

@@ -576,6 +576,14 @@ function retireKnowledgeTasks(conn: DatabaseSync): void {
   }
 }
 
+// A finished knowledge Task still looks like an ordinary resumable thread once the pipeline it
+// belonged to is gone. Archive it here, before the column that identifies it is dropped, so it
+// leaves the recent-thread rail instead of mixing into it.
+function archiveFinishedKnowledgeTasks(conn: DatabaseSync): void {
+  conn.prepare(`UPDATE task SET thread_archived_at = COALESCE(thread_archived_at, ?)
+    WHERE knowledge_json IS NOT NULL AND state = 'done'`).run(new Date().toISOString());
+}
+
 function dropKnowledge(conn: DatabaseSync): void {
   const present = new Set((conn.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as { name: string }[]).map((row) => row.name));
   for (const table of RETIRED_TABLES) {
@@ -685,6 +693,7 @@ export function migrateTo61(conn: DatabaseSync, env: CutoverEnv = { dataDir: nul
   openOwnRooms(conn, migratedVaults);
   mapLeadPrefixes(conn);
   retireKnowledgeTasks(conn);
+  archiveFinishedKnowledgeTasks(conn);
   recordUncarried(conn);
   dropKnowledge(conn);
   dropTaskKnowledge(conn);

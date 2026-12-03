@@ -6178,6 +6178,22 @@ export function createHttp(options: HttpOptions) {
     { method: 'GET', path: `${NODE_SKILLS_PACKAGE_PREFIX}/:slug`, node: true, outside: true, handle: nodeSkillPackage },
     // What the owner does about them from the console.
     { method: 'GET', path: '/api/node/joins', outside: true, handle: listJoins },
+    // The host's own skills/ directory as the console reads it (knowledge §4.1): every
+    // `<slug>/SKILL.md` with its binding, so a skill that is switched off or bound to no
+    // project is still the owner's to switch back on. `PUT /api/skills/registry/:slug` is the
+    // only writer; a machine's own skills are reported per machine by `/api/machines`.
+    {
+      method: 'GET', path: '/api/skills', outside: true,
+      handle: ({ response }) => {
+        const scan = ledger.scanSkills();
+        sendJson(response, 200, {
+          dir: scan.dir,
+          skills: scan.skills,
+          ignored: scan.ignored,
+          registry: ledger.skillRegistry(),
+        });
+      },
+    },
     // Which projects and machines may use one skill in the directory (knowledge §4.1).
     {
       method: 'PUT', path: '/api/skills/registry/:slug', outside: true,

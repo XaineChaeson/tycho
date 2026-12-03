@@ -148,7 +148,6 @@ describe('Wave 3 Entity Projection Parity', () => {
         scope: null,
         ends: null,
         executors: { at: new Date(NOW).toISOString(), executors: [{ executor: 'codex', installed: true, version: '0.120.0', logged_in: true }] },
-        entry: null,
         release: null,
       },
     };
@@ -280,7 +279,7 @@ describe('Wave 3 Entity Projection Parity', () => {
       router_account: null,
       router_tier: null,
       grants_override: null,
-      knowledge_prefixes: [],
+      wiki_prefixes: [],
       sort_order: 0,
       last_active_at: new Date(NOW).toISOString(),
       dormant_at: null,

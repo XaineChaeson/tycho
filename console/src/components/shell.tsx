@@ -625,7 +625,6 @@ export function Shell() {
       && taskNeedsOwnerAttention(task)
       && (task.project_id == null || !archived.has(task.project_id)),
   ).length + openProjectDecisions;
-  const knowledgeAwaiting = overview?.counts.knowledge_awaiting ?? 0;
   const poolOutdated = overview?.counts.pool_outdated_nodes ?? 0;
   const pendingJoins = overview?.counts.pending_joins ?? 0;
   const notes: BannerNote[] = [
@@ -938,11 +937,9 @@ export function Shell() {
                 key={place.to}
                 place={place}
                 onNavigate={shut}
-                {...(place.to === '/knowledge' && knowledgeAwaiting > 0
-                  ? { count: knowledgeAwaiting, countLabel: t('nav.knowledgeAwaiting', { count: knowledgeAwaiting }), subtle: true }
-                  : place.to === '/machines' && poolOutdated > 0
-                    ? { count: poolOutdated, countLabel: t('mach.pool.versionWarnings', { count: poolOutdated }), countTo: '/machines?versions=action', subtle: true }
-                    : {})}
+                {...(place.to === '/machines' && poolOutdated > 0
+                  ? { count: poolOutdated, countLabel: t('mach.pool.versionWarnings', { count: poolOutdated }), countTo: '/machines?versions=action', subtle: true }
+                  : {})}
               />
             ))}
           </nav>

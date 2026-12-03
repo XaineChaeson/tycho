@@ -32,7 +32,7 @@ test('the side column leads to every place, and the one in view is marked', asyn
   await home();
   const links = (name: string) => within(screen.getByRole('navigation', { name })).getAllByRole('link').map((link) => [link.textContent, link.getAttribute('href'), link.getAttribute('aria-current')]);
   expect(links('视图')).toEqual([['总览', '#/', 'page'], ['决策看板', '#/decisions', null], ['用量', '#/usage', null]]);
-  expect(links('配置')).toEqual([['知识', '#/knowledge', null], ['账号', '#/accounts', null], ['机器', '#/machines', null], ['入站来源', '#/inbound', null], ['设置', '#/settings', null]]);
+  expect(links('配置')).toEqual([['知识库', '#/wiki', null], ['技能', '#/skills', null], ['账号', '#/accounts', null], ['机器', '#/machines', null], ['入站来源', '#/inbound', null], ['设置', '#/settings', null]]);
   await user.click(within(screen.getByRole('navigation', { name: '视图' })).getByRole('link', { name: '用量' }));
   expect(await screen.findByRole('heading', { level: 1, name: '用量' })).toBeInTheDocument();
   expect(links('视图')).toEqual([['总览', '#/', null], ['决策看板', '#/decisions', null], ['用量', '#/usage', 'page']]);
@@ -65,11 +65,11 @@ test('ready tasks currently in automatic independent review are excluded from th
   expect(await screen.findByLabelText('2 件等你')).toHaveTextContent('2');
 });
 
-test('the side column shows subtle waiting badges on 知识 and 放行 when overview reports pending items', async () => {
+test('the side column shows a subtle waiting badge on 机器 when overview reports pending joins', async () => {
   open('#/', (call) => {
     if (call.path === '/api/overview') {
       return {
-        counts: { waiting: 0, moving: 0, ready: 0, knowledge_awaiting: 3, pending_joins: 2 },
+        counts: { waiting: 0, moving: 0, ready: 0, pending_joins: 2 },
         approvals: [],
         moving: [],
         recent: [],
@@ -79,7 +79,6 @@ test('the side column shows subtle waiting badges on 知识 and 放行 when over
     return undefined;
   });
   await home();
-  expect(await screen.findByLabelText('3 条知识待定')).toHaveTextContent('3');
   expect(await screen.findByLabelText('2 台机器待放行')).toHaveTextContent('2');
 });
 
@@ -125,7 +124,7 @@ test('Ctrl K opens one box that goes to any page, project or work', async () => 
   fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
   const palette = await screen.findByRole('dialog', { name: '搜索或跳转' });
   const options = () => within(palette).getAllByRole('option').map((option) => option.textContent);
-  await waitFor(() => expect(options()).toEqual(expect.arrayContaining(['总览', '历史工作档案', '用量', '知识', '账号', '机器', '入站来源', '设置', '新建项目'])));
+  await waitFor(() => expect(options()).toEqual(expect.arrayContaining(['总览', '历史工作档案', '用量', '知识库', '技能', '账号', '机器', '入站来源', '设置', '新建项目'])));
   expect(options().some((text) => text?.startsWith('试跑'))).toBe(true);
   expect(options().some((text) => text?.startsWith('工作 w1'))).toBe(true);
   await user.type(within(palette).getByRole('combobox', { name: '搜索或跳转' }), '机器');

@@ -1,5 +1,5 @@
 // Guards against eager diagnostic reads, missing execution evidence, a competence report
-// for the wrong window, and a proposal that loses the owner's edits or its evidence.
+// for the wrong window, and a facts card that fetches or renders when it should stay quiet.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -8,8 +8,7 @@ import { MemoryRouter } from 'react-router';
 import { expect, test, vi } from 'vitest';
 import type { CompetenceReport } from '@shared/competence.ts';
 import type { RunDiagnosticsBundle } from '@shared/run-diagnostics.ts';
-import type { KnowledgeProposalDraft, KnowledgeProposalDraftOutput, TaskRunFacts } from '@shared/run-facts.ts';
-import { WHY_QUESTIONS } from '@shared/knowledge.ts';
+import type { TaskRunFacts } from '@shared/run-facts.ts';
 import { holdClock, pass, serve, type Handler } from '@/test/harness';
 import { CompetencePanel } from './competence-panel';
 import { RunDiagnosticsButton } from './run-diagnostics';
@@ -18,7 +17,6 @@ import { RunFactsCard } from './run-facts-card';
 const AT = '2026-11-18T08:00:00.000Z';
 const DIAGNOSTICS_PATH = '/api/runs/run-1/diagnostics';
 const FACTS_PATH = '/api/tasks/task-1/facts';
-const PROPOSALS_PATH = '/api/knowledge/proposals';
 
 function mount(component: ReactElement, handler: Handler) {
   const service = serve(handler);
@@ -100,7 +98,6 @@ test('competence reads the seven-day window and shows the login, executor, tier,
 const CLEAN_FACTS: TaskRunFacts = {
   task_id: 'task-1', project_id: 'proj-1', analyzed_runs: 1, failed_rounds: 0, escalations: 0,
   noteworthy: false, noteworthy_reasons: [], ping_pong: [], tool_repeats: [], error_facts: [],
-  proposal_draft: null,
 };
 
 test('a clean task still renders nothing after its facts are loaded', async () => {
@@ -113,94 +110,4 @@ test('a clean task still renders nothing after its facts are loaded', async () =
   expect(app.reads).toEqual([FACTS_PATH]);
   expect(app.waiting(FACTS_PATH)).toBe(0);
   expect(app.container).toBeEmptyDOMElement();
-});
-
-test('a noteworthy task prefills an editable proposal and submits the edited draft with its evidence', async () => {
-  const output: KnowledgeProposalDraftOutput = {
-    title: '迁移前检查索引', when_to_use: '执行数据库迁移前', body: '先确认目标索引存在。',
-    project_ids: ['proj-1'], loading: 'on_demand', roles: ['implement'],
-  };
-  const draft: KnowledgeProposalDraft = {
-    kind: 'knowledge', inputs: [],
-    outputs: [output],
-    why: { when: '两轮迁移均缺少索引', changes: '在迁移前检查索引', generalizes: '同类迁移适用' },
-    evidence: [{ source: 'run', ref: 'run-1', location: 'summary', excerpt: '缺少目标索引' }],
-    request_id: 'facts-task-1',
-  };
-  const facts: TaskRunFacts = {
-    ...CLEAN_FACTS, analyzed_runs: 2, failed_rounds: 2, noteworthy: true,
-    noteworthy_reasons: ['累计 2 轮执行失败'], proposal_draft: draft,
-  };
-  const app = mount(<RunFactsCard taskId="task-1" projectId="proj-1" />, ({ path, method }) => {
-    if (method === 'GET' && path === FACTS_PATH) return facts;
-    if (method === 'POST' && path === PROPOSALS_PATH) return { id: 'proposal-1', duplicate: false, state: 'published' };
-  });
-  expect(await screen.findByRole('heading', { name: '执行诊断' })).toBeInTheDocument();
-  expect(screen.getByText('累计 2 轮执行失败')).toBeInTheDocument();
-  expect(app.calls).toEqual([]);
-
-  await app.user.click(screen.getByRole('button', { name: '基于本次诊断发起提案' }));
-  const title = screen.getByRole('textbox', { name: '提案标题' });
-  expect(title).toHaveValue(output.title);
-  expect(screen.getByRole('textbox', { name: '适用场景' })).toHaveValue(output.when_to_use);
-  expect(screen.getByRole('textbox', { name: '提案正文' })).toHaveValue(output.body);
-  expect(screen.getByRole('textbox', { name: WHY_QUESTIONS.when })).toHaveValue(draft.why.when);
-  expect(screen.getByRole('textbox', { name: WHY_QUESTIONS.changes })).toHaveValue(draft.why.changes);
-  expect(screen.getByRole('textbox', { name: WHY_QUESTIONS.generalizes })).toHaveValue(draft.why.generalizes);
-  expect(app.calls).toEqual([]);
-
-  await app.user.clear(title);
-  await app.user.type(title, '检查目标索引');
-  expect(screen.getByText('缺少目标索引')).toBeInTheDocument();
-  await app.user.click(screen.getByRole('button', { name: '发布到知识库' }));
-
-  const link = await screen.findByRole('link', { name: '前往查看' });
-  expect(link).toHaveAttribute('href', '/knowledge');
-  expect(screen.getByRole('status')).toHaveTextContent('已提交至知识库并生效');
-  expect(app.calls).toEqual([{
-    path: PROPOSALS_PATH, method: 'POST',
-    body: { ...draft, outputs: [{ ...output, title: '检查目标索引', roles: [] }] },
-  }]);
-});
-
-test('a noteworthy task proposal can be submitted with just title and body after clearing optional why and when_to_use fields', async () => {
-  const output: KnowledgeProposalDraftOutput = {
-    title: '迁移前检查索引', when_to_use: '执行数据库迁移前', body: '先确认目标索引存在。',
-    project_ids: ['proj-1'], loading: 'on_demand', roles: ['implement'],
-  };
-  const draft: KnowledgeProposalDraft = {
-    kind: 'knowledge', inputs: [],
-    outputs: [output],
-    why: { when: '两轮迁移均缺少索引', changes: '在迁移前检查索引', generalizes: '同类迁移适用' },
-    evidence: [],
-    request_id: 'facts-task-2',
-  };
-  const facts: TaskRunFacts = {
-    ...CLEAN_FACTS, analyzed_runs: 2, failed_rounds: 2, noteworthy: true,
-    noteworthy_reasons: ['累计 2 轮执行失败'], proposal_draft: draft,
-  };
-  const app = mount(<RunFactsCard taskId="task-2" projectId="proj-1" />, ({ path, method }) => {
-    if (method === 'GET' && path === '/api/tasks/task-2/facts') return facts;
-    if (method === 'POST' && path === PROPOSALS_PATH) return { id: 'proposal-2', duplicate: false, state: 'published' };
-  });
-  await app.user.click(await screen.findByRole('button', { name: '基于本次诊断发起提案' }));
-  await app.user.clear(screen.getByRole('textbox', { name: '适用场景' }));
-  await app.user.clear(screen.getByRole('textbox', { name: WHY_QUESTIONS.when }));
-  await app.user.clear(screen.getByRole('textbox', { name: WHY_QUESTIONS.changes }));
-  await app.user.clear(screen.getByRole('textbox', { name: WHY_QUESTIONS.generalizes }));
-
-  const submit = screen.getByRole('button', { name: '发布到知识库' });
-  expect(submit).toBeEnabled();
-  await app.user.click(submit);
-
-  expect(await screen.findByRole('status')).toHaveTextContent('已提交至知识库并生效');
-  expect(app.calls).toEqual([{
-    path: PROPOSALS_PATH, method: 'POST',
-    body: {
-      ...draft,
-      outputs: [{ ...output, when_to_use: '', roles: [] }],
-      why: { when: '', changes: '', generalizes: '' },
-      evidence: [],
-    },
-  }]);
 });

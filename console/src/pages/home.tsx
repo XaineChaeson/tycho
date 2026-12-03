@@ -606,9 +606,8 @@ function HomeBody({ overview, doctor, tasks, children, endedCounts, projects, un
   const movingCount = overview.counts.moving + extraMoving.length;
   const ended7dCount = overview.counts.ended_7d ?? recent.length;
   const endedTotal = overview.counts.ended_total;
-  const knowledgeAwaiting = overview.counts.knowledge_awaiting ?? 0;
   const pendingJoins = overview.counts.pending_joins ?? 0;
-  const governanceTodo = (knowledgeAwaiting > 0 ? 1 : 0) + (pendingJoins > 0 ? 1 : 0) + (pendingConfigProposals > 0 ? 1 : 0);
+  const governanceTodo = (pendingJoins > 0 ? 1 : 0) + (pendingConfigProposals > 0 ? 1 : 0);
   const todo = approvals.length + parkedWaiting.length + ready.length + held.length + noMachine.length + unassigned.length;
   const attentionTotal = todo + governanceTodo;
   const idle = !attentionTotal && !movingList.length && !scheduledList.length && !recent.length && recentDecisions.length === 0;
@@ -682,7 +681,6 @@ function HomeBody({ overview, doctor, tasks, children, endedCounts, projects, un
                           </div>
                         ))}
                         <GovernanceAttentionRows
-                          knowledgeAwaiting={knowledgeAwaiting}
                           pendingJoins={pendingJoins}
                           pendingConfigProposals={pendingConfigProposals}
                         />

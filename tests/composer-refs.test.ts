@@ -331,6 +331,7 @@ function wikiRefOf(f: Fixture, page: WikiPage): ComposerWikiRef {
   return {
     kind: 'wiki', vault_id: page.vault_id, vault: '客户端伪造的库名', page_id: page.page_id, path: page.path,
     title: '客户端伪造的页名', detail: '客户端伪造', summary: '客户端伪造',
+    loading: null,
     commit: f.ledger.wiki.getVault(page.vault_id).published_commit, indexed_commit: null,
   };
 }
@@ -430,8 +431,8 @@ test('[主人引用] 段落给出可以直接填进工具参数的准确标识',
     { kind: 'skill', id: 'ledger:01ABC', ref_id: '01ABC', slug: null, title: '账本技能', detail: 'x', origin: 'ledger', revision: 3, machine_id: null },
     { kind: 'knowledge', id: '01ABC', revision: 7, title: '发布流程', detail: 'x', scope: 'project', loading: 'on_demand' },
     { kind: 'knowledge', id: '01GLOB', revision: 2, title: '全局规范', detail: 'x', scope: 'global', loading: 'resident' },
-    { kind: 'wiki', vault_id: 'v1', vault: '核心库', page_id: 'docs/deploy', path: 'docs/deploy.md', title: '部署说明', detail: 'x', commit: '7333b698', indexed_commit: '7333b698' },
-    { kind: 'wiki', vault_id: 'v2', vault: '旧库', page_id: 'docs/legacy', path: 'docs/legacy.md', title: '旧部署说明', detail: 'x', commit: 'aaaa1111', indexed_commit: 'bbbb2222' },
+    { kind: 'wiki', vault_id: 'v1', vault: '核心库', page_id: 'docs/deploy', path: 'docs/deploy.md', title: '部署说明', detail: 'x', loading: 'on_demand', commit: '7333b698', indexed_commit: '7333b698' },
+    { kind: 'wiki', vault_id: 'v2', vault: '旧库', page_id: 'docs/legacy', path: 'docs/legacy.md', title: '旧部署说明', detail: 'x', loading: 'resident', commit: 'aaaa1111', indexed_commit: 'bbbb2222' },
     { kind: 'task', id: '01XYZ', title: '修登录页的提示', state: 'running', detail: '01XYZ' },
     { kind: 'machine', id: 'gpu-01', name: 'gpu-01', pool_id: null, ephemeral: false, detail: 'host' },
     { kind: 'pool', id: 'kr', name: 'kr', detail: '' },

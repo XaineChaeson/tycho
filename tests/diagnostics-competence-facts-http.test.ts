@@ -1,5 +1,5 @@
 // Guards the signed-in console routes against missing diagnostic evidence or download headers,
-// invalid competence windows being accepted, and execution facts producing an unusable draft.
+// invalid competence windows being accepted, and unreadable execution facts.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -90,7 +90,7 @@ test('competence reports a settled round in range and rejects invalid bounds', a
   assert.equal((await app.get(path(to, from))).status, 400);
 });
 
-test('a clean task has no draft and repeated failures yield a draft scoped to the project and citing the failing round', async (t) => {
+test('a clean task is quiet and repeated failures are noteworthy and cite the failing round', async (t) => {
   const app = await consoleApp(t);
   const { f } = app;
   const clean = f.runningRun();
@@ -99,7 +99,7 @@ test('a clean task has no draft and repeated failures yield a draft scoped to th
   assert.equal(cleanResponse.status, 200);
   assert.deepEqual(await cleanResponse.json(), {
     task_id: clean.task.id, project_id: f.projectId, analyzed_runs: 1, failed_rounds: 0, escalations: 0,
-    noteworthy: false, noteworthy_reasons: [], ping_pong: [], tool_repeats: [], error_facts: [], proposal_draft: null,
+    noteworthy: false, noteworthy_reasons: [], ping_pong: [], tool_repeats: [], error_facts: [],
     coverage: { loaded_runs: 1, incomplete_runs: 0, reasons: [] },
   } satisfies TaskRunFacts);
 
@@ -121,11 +121,6 @@ test('a clean task has no draft and repeated failures yield a draft scoped to th
   assert.equal(facts.failed_rounds, 2);
   assert.equal(facts.noteworthy, true);
   assert.ok(facts.noteworthy_reasons.length > 0);
-  const draft = facts.proposal_draft;
-  assert.ok(draft);
-  assert.deepEqual(draft.outputs[0]?.project_ids, [f.projectId]);
-  // The retired knowledge-proposal entrance took this draft over HTTP and verified its run
-  // evidence against the ledger. That store is gone, so the draft is asserted at its source
-  // here: it stays tied to the round that failed rather than floating free of the ledger.
-  assert.ok(draft.evidence.some((item) => item.source === 'run' && item.ref === run.id), 'draft cites the failing round as evidence');
+  // The facts stay tied to the round that failed rather than floating free of the ledger.
+  assert.ok(facts.error_facts.some((item) => item.first_run_id === run.id), 'the failing round is cited by an error fact');
 });

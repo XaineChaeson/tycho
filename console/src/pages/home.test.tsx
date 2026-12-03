@@ -855,7 +855,7 @@ test('overview renders Mission Control panels: active project pulse, 7-day rhyth
     }
     return overviewOf({
       ...EMPTY,
-      counts: { waiting: 0, moving: 1, ready: 0, ended_7d: 6, ended_total: 17, knowledge_awaiting: 2, pending_joins: 1 },
+      counts: { waiting: 0, moving: 1, ready: 0, ended_7d: 6, ended_total: 17, pending_joins: 1 },
       moving: [{ id: 'w-run', project_id: 'p1', title: '重构调度器', state: 'running' }],
       recent: [{ id: 'w-done', project_id: 'p2', title: '回填历史行情', state: 'done', finished_at: '2026-11-30T01:00:00Z' }],
       daily_ended_7d: [
@@ -872,7 +872,6 @@ test('overview renders Mission Control panels: active project pulse, 7-day rhyth
 
   // Governance attention items surface inside 需要你处理
   const todoRegion = await screen.findByRole('region', { name: '需要你处理' });
-  expect(within(todoRegion).getByRole('link', { name: /有 2 条知识提案待你审批/ })).toHaveAttribute('href', '#/knowledge');
   expect(within(todoRegion).getByRole('link', { name: /有 1 台新机器等待批准接入/ })).toHaveAttribute('href', '#/machines');
   expect(within(todoRegion).getByRole('link', { name: /有 1 条自动调优提案待审批/ })).toHaveAttribute('href', '#/accounts');
 

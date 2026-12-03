@@ -200,7 +200,7 @@ export interface LoginsApp {
 
 // Opens one of the two pages. `title` is the page's own heading, which is what a test waits
 // for before it looks at anything.
-export async function loginsApp({ hash, title, answer = (call) => (call.method === 'PUT' || call.method === 'POST' ? saved(call) : {}), read = () => ACCOUNTS_PAGE, readMachines = () => MACHINES, readJoins = () => [], readInvites = () => [], readHostEntry = () => null, publicUrl = null }: {
+export async function loginsApp({ hash, title, answer = (call) => (call.method === 'PUT' || call.method === 'POST' ? saved(call) : {}), read = () => ACCOUNTS_PAGE, readMachines = () => MACHINES, readJoins = () => [], readInvites = () => [], publicUrl = null }: {
   hash: string;
   title: string;
   answer?: (call: Call) => unknown;
@@ -208,8 +208,6 @@ export async function loginsApp({ hash, title, answer = (call) => (call.method =
   readMachines?: () => unknown[];
   readJoins?: () => unknown[];
   readInvites?: () => unknown[];
-  // What the service did with the global entry for its own executors (knowledge §4.3).
-  readHostEntry?: () => unknown;
   publicUrl?: string | null;
 }): Promise<LoginsApp> {
   // Opening the page reads the list twice: on arriving, and again once the console is
@@ -218,7 +216,7 @@ export async function loginsApp({ hash, title, answer = (call) => (call.method =
   let opening: () => unknown = read;
   const app = open(hash, (call) => {
     if (call.method !== 'GET') return answer(call);
-    if (call.path === '/api/machines') return { machines: readMachines(), invites: readInvites(), host_entry: readHostEntry(), public_url: publicUrl };
+    if (call.path === '/api/machines') return { machines: readMachines(), invites: readInvites(), public_url: publicUrl };
     if (call.path === JOINS) return { protocol: 1, joins: readJoins() };
     if (call.path !== LIST) return undefined;
     asked += 1;
@@ -400,7 +398,6 @@ export const machinesApp = (
   readMachines?: () => unknown[],
   readJoins?: () => unknown[],
   readInvites?: () => unknown[],
-  readHostEntry?: () => unknown,
   publicUrl?: string | null,
 ): Promise<LoginsApp> => {
   vi.stubGlobal('matchMedia', (query: string) => ({
@@ -416,7 +413,6 @@ export const machinesApp = (
     ...(readMachines === undefined ? {} : { readMachines }),
     ...(readJoins === undefined ? {} : { readJoins }),
     ...(readInvites === undefined ? {} : { readInvites }),
-    ...(readHostEntry === undefined ? {} : { readHostEntry }),
     ...(publicUrl === undefined ? {} : { publicUrl }),
   });
 };

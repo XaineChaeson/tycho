@@ -185,6 +185,7 @@ function wikiRef(vault: WikiVaultRef, page: WikiPageRef): ComposerWikiRef {
   return {
     kind: 'wiki', vault_id: vault.id, vault: vault.name, page_id: page.page_id,
     path: page.path, title: page.title || page.path, summary: page.summary,
+    loading: page.loading === 'resident' ? 'resident' : 'on_demand',
     detail: vault.name + ' · ' + page.path, commit: vault.effective_commit, indexed_commit: page.commit_sha,
   };
 }

@@ -34,7 +34,7 @@ interface LeadDraft {
   offlinePolicy: LeadOfflinePolicy;
   dormantAfterDays: string;
   pinned: boolean;
-  knowledgePrefixes: string;
+  wikiPrefixes: string;
   defaultPoolId: string;
   routerAccount: string;
   routerTier: string;
@@ -57,7 +57,7 @@ function emptyDraft(projectGrants: readonly GrantId[]): LeadDraft {
     offlinePolicy: 'queue',
     dormantAfterDays: '',
     pinned: false,
-    knowledgePrefixes: '',
+    wikiPrefixes: '',
     defaultPoolId: '',
     routerAccount: '',
     routerTier: '',
@@ -77,7 +77,7 @@ function draftFromLead(lead: ProjectLead, projectGrants: readonly GrantId[]): Le
     offlinePolicy: lead.offline_policy,
     dormantAfterDays: lead.dormant_after_days === null ? '' : String(lead.dormant_after_days),
     pinned: lead.pinned,
-    knowledgePrefixes: lead.knowledge_prefixes.join(', '),
+    wikiPrefixes: lead.wiki_prefixes.join(', '),
     defaultPoolId: lead.default_pool_id ?? '',
     routerAccount: lead.router_account ?? '',
     routerTier: lead.router_tier ?? '',
@@ -143,7 +143,7 @@ export function ProjectLeadsPanel({
     if (!editing || saving) return;
     setSaving(true);
     setFormError(null);
-    const prefixes = editing.knowledgePrefixes
+    const prefixes = editing.wikiPrefixes
       .split(/[,\n，]+/)
       .map((s) => s.trim())
       .filter(Boolean);
@@ -156,7 +156,7 @@ export function ProjectLeadsPanel({
       offline_policy: editing.offlinePolicy,
       dormant_after_days: editing.dormantAfterDays.trim() === '' ? null : Number(editing.dormantAfterDays.trim()),
       pinned: editing.pinned,
-      knowledge_prefixes: prefixes,
+      wiki_prefixes: prefixes,
       default_pool_id: editing.defaultPoolId || null,
       router_account: editing.routerAccount || null,
       router_tier: editing.routerAccount ? (editing.routerTier || null) : null,
@@ -601,10 +601,10 @@ export function ProjectLeadsPanel({
               </div>
               <Field label={t('proj.leads.fieldPrefixes')}>
                 <Input
-                  value={editing.knowledgePrefixes}
+                  value={editing.wikiPrefixes}
                   placeholder={t('proj.leads.fieldPrefixesPlaceholder')}
                   disabled={saving}
-                  onChange={(event) => setEditing({ ...editing, knowledgePrefixes: event.target.value })}
+                  onChange={(event) => setEditing({ ...editing, wikiPrefixes: event.target.value })}
                 />
               </Field>
               {pools.length > 0 || editing.defaultPoolId ? (

@@ -1,14 +1,12 @@
 // Tests for deterministic task execution facts ("执行病历") extraction, from the runs, their
-// events and the ledger's own change rows to the one Wiki-shaped proposal draft the console card
-// offers.
+// events and the ledger's own change rows to the facts the console card shows.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { NormalizedEvent } from '../adapters/types.ts';
 import { extractTaskFacts, normalizeToolTitle, scrubSecrets } from '../service/run-facts.ts';
 import { DONE, fixture, USER } from './helpers.ts';
-import { ownerPageIn } from './wiki-seed.ts';
 
-test('smooth single-run task is not noteworthy and produces no proposal draft', () => {
+test('smooth single-run task is not noteworthy', () => {
   const events: NormalizedEvent[] = [
     { kind: 'tool.start', id: 't1', category: 'read', name: 'read_file', title: 'src/app.ts' },
     { kind: 'tool.end', id: 't1', isError: false },
@@ -45,7 +43,6 @@ test('smooth single-run task is not noteworthy and produces no proposal draft', 
   assert.deepEqual(facts.ping_pong, []);
   assert.deepEqual(facts.tool_repeats, []);
   assert.deepEqual(facts.error_facts, []);
-  assert.equal(facts.proposal_draft, null);
 });
 
 test('detects repeated tool calls (>= 3 after normalization) and consecutive tool errors (>= 2)', () => {
@@ -93,8 +90,6 @@ test('detects repeated tool calls (>= 3 after normalization) and consecutive too
 
   assert.equal(facts.tool_repeats.some((item) => item.name === 'read_file'), false);
   assert.ok(facts.noteworthy_reasons.some((r) => r.includes('apply_patch') || r.includes('bash')));
-  assert.ok(facts.proposal_draft !== null);
-  assert.deepEqual(facts.proposal_draft.outputs[0]!.project_ids, ['proj-tools']);
 });
 
 test('detects ping-pong rejections, reworks, and tier escalations from real ledger change actions', () => {
@@ -152,7 +147,6 @@ test('detects ping-pong rejections, reworks, and tier escalations from real ledg
   );
   assert.ok(facts.noteworthy_reasons.some((r) => r.includes('打回/返工')));
   assert.ok(facts.noteworthy_reasons.some((r) => r.includes('升档')));
-  assert.ok(facts.proposal_draft !== null);
 });
 
 test('deduplicates errors, filters retry chatter, and scrubs all secrets', () => {
@@ -225,21 +219,12 @@ test('deduplicates errors, filters retry chatter, and scrubs all secrets', () =>
 
   // No chatter entries leaked into error_facts.
   assert.equal(facts.error_facts.some((item) => /reconnecting|retrying/i.test(item.sample)), false);
-
-  // Proposal draft for a project-less task uses project_ids: null and contains no secrets.
-  assert.ok(facts.proposal_draft !== null);
-  assert.equal(facts.proposal_draft.outputs[0]!.project_ids, null);
-  const serialized = JSON.stringify(facts.proposal_draft);
-  assert.ok(!serialized.includes(fakeSk));
-  assert.ok(!serialized.includes(fakeHex64));
-  assert.ok(!serialized.includes('TYCHO_KNOWLEDGE_TOKEN'));
-  assert.ok(!serialized.includes('BEGIN RSA PRIVATE KEY'));
 });
 
-test('end-to-end: a real ledger\u2019s failed rounds yield a project-scoped draft whose output is a valid Wiki page', (t) => {
+test('end-to-end: a real ledger\u2019s failed rounds never leak an issued token into the facts', (t) => {
   const f = fixture(t);
   // A token-shaped secret that rides in the second round's error summary and in a diagnostic
-  // line: it must never reach the draft the owner is offered.
+  // line: it must never reach the facts the console shows.
   const issuedToken = 'a1'.repeat(32);
 
   // Round 1: fails with a real error recorded on the run.
@@ -286,26 +271,10 @@ test('end-to-end: a real ledger\u2019s failed rounds yield a project-scoped draf
   assert.equal(facts.noteworthy, true);
   assert.equal(facts.failed_rounds, 2);
   assert.equal(facts.tool_repeats.length, 1);
-  assert.ok(facts.proposal_draft !== null);
-  assert.deepEqual(facts.proposal_draft.outputs[0]!.project_ids, [f.projectId]);
-  assert.equal(JSON.stringify(facts).includes(issuedToken), false, '签发的令牌不得随事实或草稿外泄');
-
-  // The draft's output is exactly a page's shape: written as the owner it commits and reads back.
-  // (The console does this conversion; here the same fields prove the two sides line up.)
-  const output = facts.proposal_draft.outputs[0]!;
-  const page = ownerPageIn(f, {
-    title: output.title,
-    when_to_use: output.when_to_use,
-    body: output.body,
-    project_ids: output.project_ids,
-    loading: output.loading,
-  });
-  assert.equal(page.title, output.title);
-  assert.equal(page.loading, output.loading);
-  assert.match(page.path, new RegExp(`^projects/${f.projectId}/`));
+  assert.equal(JSON.stringify(facts).includes(issuedToken), false, '签发的令牌不得随事实上泄');
 });
 
-test('deduplicates single review rejection + escalation and scrubs JSON-quoted secrets across proposal_draft', () => {
+test('deduplicates single review rejection + escalation and scrubs JSON-quoted secrets across the facts', () => {
   const facts = extractTaskFacts({
     task: { id: 'T_DUP', project_id: 'P1', title: '审阅打回升档测试' },
     runs: [

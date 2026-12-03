@@ -621,17 +621,27 @@ test('the Router account selector displays names and saves the selected id', asy
   expect(p.calls).toEqual([{ path: '/api/settings/router.account', method: 'PUT', body: { value: second.id } }]);
 });
 
-test('knowledge login names are read from ids and resolve back to ids on save', async () => {
-  const first = { ...ACCOUNTS.accounts[0]!, id: '01K00000000000000000000041', name: '知识账号' };
-  const second = { ...ACCOUNTS.accounts[2]!, id: '01K00000000000000000000042', name: '整理账号' };
-  const item = { ...unset, key: 'knowledge.logins', group: '知识', title: '知识任务用哪些登录', help: '', type: 'logins', default: [], value: [first.id] };
-  const p = await settingsPage(() => ({ settings: [item] }), () => ({ ...SETTINGS_PAGE, settings: [item] }), groupHash('知识'),
-    () => ({ accounts: [first, second] }));
-  await waitFor(() => expect(p.field(item.title)).toHaveValue('知识账号'));
-  expect(p.row(item.title)).toHaveTextContent('现在：账号 知识账号');
-  p.type(item.title, '整理账号, 知识账号');
+test('a wiki numeric setting is read and saved as a number', async () => {
+  const item = { ...unset, key: 'wiki.briefLimitKb', group: '知识', title: '每轮说明里的 Wiki 上限', help: '', type: 'integer', default: 24, value: 24 };
+  const p = await settingsPage(() => ({ settings: [item] }), () => ({ ...SETTINGS_PAGE, settings: [item] }), groupHash('知识'));
+  await waitFor(() => expect(p.field(item.title)).toHaveValue('24'));
+  expect(p.row(item.title)).toHaveTextContent('现在：24');
+  p.type(item.title, '48');
   await p.save(item.title);
-  expect(p.calls).toEqual([{ path: '/api/settings/knowledge.logins', method: 'PUT', body: { value: [second.id, first.id] } }]);
+  expect(p.calls).toEqual([{ path: '/api/settings/wiki.briefLimitKb', method: 'PUT', body: { value: 48 } }]);
+});
+
+test('login names are read from ids and resolve back to ids on save, in the order typed', async () => {
+  const first = { ...ACCOUNTS.accounts[0]!, id: '01K00000000000000000000041', name: '首选账号' };
+  const second = { ...ACCOUNTS.accounts[2]!, id: '01K00000000000000000000042', name: '备用账号' };
+  const item = { ...unset, key: 'dispatch.order.standard', group: '执行', title: '标准档账号优先级', help: '', type: 'logins', default: [], value: [first.id] };
+  const p = await settingsPage(() => ({ settings: [item] }), () => ({ ...SETTINGS_PAGE, settings: [item] }), groupHash('执行'),
+    () => ({ accounts: [first, second] }));
+  await waitFor(() => expect(p.field(item.title)).toHaveValue('首选账号'));
+  expect(p.row(item.title)).toHaveTextContent('现在：账号 首选账号');
+  p.type(item.title, '备用账号, 首选账号');
+  await p.save(item.title);
+  expect(p.calls).toEqual([{ path: '/api/settings/dispatch.order.standard', method: 'PUT', body: { value: [second.id, first.id] } }]);
 });
 
 test('the Router\'s account and tier are saved as picked strings, one save at a time', async () => {

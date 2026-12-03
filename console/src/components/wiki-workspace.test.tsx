@@ -1,12 +1,12 @@
-// Guards the Domain Wiki reader's address: a message badge names the vault, the page and the
-// commit it reads it at, so opening `#/knowledge?view=wiki&vault=…&page=…&commit=…` — and
-// refreshing on it — has to land on that vault, that page, and that version of it rather than on
-// the first of each and whatever the index holds now.
+// Guards the knowledge base reader's address: a message badge names the vault, the page and the
+// commit it reads it at, so opening `#/wiki?vault=…&page=…&commit=…` — and refreshing on it — has
+// to land on that vault, that page, and that version of it rather than on the first of each and
+// whatever the index holds now.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { expect, test } from 'vitest';
-import { KnowledgeWikiPanel } from '@/components/knowledge-wiki';
+import { WikiWorkspace } from '@/components/wiki-workspace';
 import { serve, type Handler } from '@/test/harness';
 import type { WikiPageDetail, WikiVaultSummary } from '@/lib/types';
 
@@ -15,14 +15,15 @@ const vault = (id: string, name: string): WikiVaultSummary => ({
   repo_path: `/w/${id}`, remote_url: null, branch: 'main', auto_push: false, default_access: 'granted_only',
   default_path_prefixes: [], published_commit: null, last_synced_at: null, sync_error: null,
   last_pushed_commit: null, push_error: null, last_patrol_at: null, last_patrol_issues: 0,
-  last_patrol_summary: null, page_count: 2, pending_proposals: 0, grants: [],
+  last_patrol_summary: null, is_default: false, defaultWritePolicy: 'propose', writeRules: [],
+  page_count: 2, pending_proposals: 0, grants: [],
 });
 
 const page = (vaultId: string, pageId: string, title: string, path: string): WikiPageDetail => ({
   vault_id: vaultId, page_id: pageId, path, title, summary: '', body: `# ${title}\n\n正文`, owner: 'owner',
   scope: 'team', status: 'active', review_after: null, superseded_by: null, search_phrases: [], sources: [],
   links: [], locked_sections: [], content_sha256: 'sha', commit_sha: 'abcdef1234567890', mutation_version: 1,
-  dirty: false, updated_at: '2026-11-05T00:00:00Z', backlinks: [], vault_name: '工程 Wiki',
+  dirty: false, updated_at: '2026-11-05T00:00:00Z', loading: 'on_demand', backlinks: [], vault_name: '工程 Wiki',
 });
 
 const WIKI: Handler = (call) => {
@@ -56,7 +57,7 @@ function mount(props: { vaultId?: string | null; pageId?: string | null; commit?
   render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <KnowledgeWikiPanel {...props} />
+        <WikiWorkspace {...props} />
       </QueryClientProvider>
     </MemoryRouter>,
   );

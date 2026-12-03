@@ -64,7 +64,7 @@ test('Codex 设备码授权排在第一并标推荐，完成后填档位建全�
         },
       };
     }
-    if (call.method === 'GET' && call.path === '/api/machines') return { machines: MACHINES, invites: [], host_entry: null };
+    if (call.method === 'GET' && call.path === '/api/machines') return { machines: MACHINES, invites: [] };
     if (call.method === 'GET' && call.path === '/api/node/joins') return { protocol: 1, joins: [] };
     if (call.method === 'POST' && call.path === LOGINS) {
       const body = call.body as { account?: string; mode: 'new' | 'relogin' };
@@ -166,7 +166,7 @@ test('Gemini 支持在添加账号窗口填 GEMINI_API_KEY 建全机通用账号
         },
       };
     }
-    if (call.method === 'GET' && call.path === '/api/machines') return { machines: MACHINES, invites: [], host_entry: null };
+    if (call.method === 'GET' && call.path === '/api/machines') return { machines: MACHINES, invites: [] };
     if (call.method === 'GET' && call.path === '/api/node/joins') return { protocol: 1, joins: [] };
     if (call.method === 'POST' && call.path === LIST) {
       created.push(call.body);
@@ -221,7 +221,7 @@ test('桌面端进入 Codex 等待授权时自动调用 window.open 打开验证
           },
         };
       }
-      if (call.method === 'GET' && call.path === '/api/machines') return { machines: MACHINES, invites: [], host_entry: null };
+      if (call.method === 'GET' && call.path === '/api/machines') return { machines: MACHINES, invites: [] };
       if (call.method === 'GET' && call.path === '/api/node/joins') return { protocol: 1, joins: [] };
       if (call.method === 'POST' && call.path === LOGINS) return { login };
       if (call.method === 'GET' && call.path.startsWith(`${LOGINS}/`)) return { login };

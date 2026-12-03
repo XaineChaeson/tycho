@@ -3,6 +3,43 @@ import { expect, test } from 'vitest';
 import { open, shellStream } from '@/test/harness';
 
 const leaf = (dot: string) => ({ dot, text: '', counts: {}, leaf: true });
+const binding = (over: object = {}) => ({ enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: null, ...over });
+const skill = (over: object = {}) => ({
+  id: 'dir-deploy', slug: 'deploy', name: '部署到机器', description: '上线时用',
+  body: '', bytes: 10, sha256: 'a'.repeat(64), rel_path: 'deploy/SKILL.md',
+  binding: binding(), managed_ledger_id: null, ...over,
+});
+
+// The knowledge entries of the old palette are a skills group now: it offers the host's own
+// skills directory, leaves out a skill whose entry is still mirrored from the ledger, and
+// leaves out one the owner switched off.
+test('the palette offers the host skills directory and opens one on the skills page', async () => {
+  const { user } = open('#/', (call) => {
+    if (call.path === '/api/skills') {
+      return {
+        dir: '/data/skills',
+        skills: [
+          skill(),
+          skill({ id: 'dir-imported', slug: 'imported', name: '从库里带来的', managed_ledger_id: 'k1' }),
+          skill({ id: 'dir-off', slug: 'off', name: '关掉的', binding: binding({ enabled: false }) }),
+        ],
+        ignored: [],
+      };
+    }
+    return undefined;
+  });
+
+  await screen.findByRole('heading', { level: 1, name: '总览' });
+  fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+  const palette = await screen.findByRole('dialog', { name: '搜索或跳转' });
+  expect(within(palette).getByText('技能')).toBeInTheDocument();
+
+  const option = await within(palette).findByRole('option', { name: /部署到机器/ });
+  expect(within(palette).queryByRole('option', { name: /从库里带来的/ })).toBeNull();
+  expect(within(palette).queryByRole('option', { name: /关掉的/ })).toBeNull();
+  await user.click(option);
+  await waitFor(() => expect(window.location.hash).toBe('#/skills?skill=deploy'));
+});
 
 test('Ctrl+K palette indexes child sub-tasks and review tasks and navigates to /task/:id', async () => {
   const { user } = open('#/', (call) => {

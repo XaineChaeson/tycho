@@ -28,6 +28,11 @@ export const WIKI_DEFAULT_ACCESS_LABELS: Readonly<Record<WikiDefaultAccess, stri
 });
 
 export type WikiWritePolicy = 'propose' | 'auto_commit';
+// What a directory's policy means to the owner: a change waits for review, or lands at once.
+export const WIKI_WRITE_POLICY_LABELS: Readonly<Record<WikiWritePolicy, string>> = localeMap({
+  propose: 'sh.wiki.writePolicy.propose',
+  auto_commit: 'sh.wiki.writePolicy.auto_commit',
+});
 export interface WikiWriteGovernance {
   defaultWritePolicy: WikiWritePolicy;
   writeRules: { prefix: string; policy: WikiWritePolicy }[];
@@ -175,6 +180,12 @@ export interface WikiLintReport {
 }
 
 export const WIKI_REF_PREFIX = 'wiki:';
+
+// The word the service puts in a vault's `sync_error` when the local and the remote history
+// diverged and no fast-forward is possible (service/wiki.ts). The console shows its own
+// fork-conflict remedy for exactly that case, so the two say it the same way once. It is a
+// marker, not copy.
+export const WIKI_FORK_CONFLICT_MARK = '分叉'; // i18n-ignore
 
 // The name the Wiki MCP is installed under on a machine (docs/deploy.md), by which a round
 // tycho sends turns it off.

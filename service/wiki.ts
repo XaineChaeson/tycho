@@ -24,6 +24,7 @@ import {
   isGitHubHttpsUrl,
   isGlobalWikiPage,
   wikiProjectMatches,
+  WIKI_FORK_CONFLICT_MARK,
   type WikiFrontmatter,
   type WikiWriteGovernance,
   type WikiWritePolicy,
@@ -745,7 +746,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         runGit(vault.repo_path, ['merge', '--ff-only', `origin/${vault.branch}`], env, token);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        throw new InputError(`远端分支 origin/${vault.branch} 与主机本地提交分叉，无法 fast-forward 同步：${msg}`);
+        throw new InputError(`远端分支 origin/${vault.branch} 与主机本地提交${WIKI_FORK_CONFLICT_MARK}，无法 fast-forward 同步：${msg}`);
       }
     });
   }
@@ -767,7 +768,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           git('merge-base', '--is-ancestor', remote, local);
         } catch {
           try { git('merge-base', '--is-ancestor', local, remote); }
-          catch { throw new InputError('Wiki 本地与远端历史分叉。请手动合并并同步，或改绑空仓库。'); }
+          catch { throw new InputError(`Wiki 本地与远端历史${WIKI_FORK_CONFLICT_MARK}。请手动合并并同步，或改绑空仓库。`); }
           git('merge', '--ff-only', remote);
         }
       } else {

@@ -448,7 +448,7 @@ describe('ProjectDispatchGraph', () => {
         router_account: null,
         router_tier: null,
         grants_override: null,
-        knowledge_prefixes: [],
+        wiki_prefixes: [],
         sort_order: 0,
         last_active_at: isoAgo(2),
         dormant_at: null,

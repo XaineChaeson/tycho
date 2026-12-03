@@ -326,7 +326,7 @@ test('Wiki 前缀、检索与固定提交：SQL 在截断前过滤，候选只�
 // A wiki reference as the console posts one: the identity the owner picked, with labels the
 // service must not trust.
 const wikiRef = (vaultId: string, pageId: string, path: string): ComposerReference =>
-  ({ kind: 'wiki', vault_id: vaultId, vault: '客户端伪造的库名', page_id: pageId, path, title: '客户端伪造的页名', detail: '客户端伪造', commit: null, indexed_commit: null });
+  ({ kind: 'wiki', vault_id: vaultId, vault: '客户端伪造的库名', page_id: pageId, path, title: '客户端伪造的页名', detail: '客户端伪造', loading: null, commit: null, indexed_commit: null });
 
 test('项目钉住的固定提交说了算：之后新增的页既不是候选，也不被 resolve 接受', async (t) => {
   const f = fixture(t);
@@ -369,7 +369,7 @@ test('项目钉住的固定提交说了算：之后新增的页既不是候选�
   const received = (await accepted.json()) as { id: string };
   assert.deepEqual(parseMessageReferences(f.ledger.getMessage(received.id).attachments_json), [{
     kind: 'wiki', vault_id: vault.id, vault: '钉住库', page_id: 'docs/kept', path: 'docs/kept.md',
-    title: '钉住时就有', summary: 'KEPT', detail: '钉住库 · docs/kept.md', commit: pinned, indexed_commit: pinned,
+    title: '钉住时就有', summary: 'KEPT', detail: '钉住库 · docs/kept.md', loading: 'on_demand', commit: pinned, indexed_commit: pinned,
   }]);
 });
 
@@ -419,7 +419,7 @@ test('resolve 按身份定向校验：一条技能引用不读 Wiki，一条 Wik
   assert.equal(pageListings, 0, '一条 Wiki 引用只按身份取那一页，不列全库');
   assert.deepEqual(wiki, [{
     kind: 'wiki', vault_id: vault.id, vault: '探针库', page_id: 'docs/probe', path: 'docs/probe.md',
-    title: '探针页', summary: 'PROBE', detail: '探针库 · docs/probe.md', commit: repo.commit, indexed_commit: repo.commit,
+    title: '探针页', summary: 'PROBE', detail: '探针库 · docs/probe.md', loading: 'on_demand', commit: repo.commit, indexed_commit: repo.commit,
   }]);
 });
 
@@ -531,7 +531,7 @@ test('固定提交里的标题说了算：钉住之后改名的页仍用旧提�
   const [candidate] = (await catalogueOf(app, project)).wiki_pages;
   assert.deepEqual(candidate, {
     kind: 'wiki', vault_id: vault.id, vault: '标题库', page_id: 'docs/handbook', path: 'docs/handbook.md',
-    title: '旧名字', summary: '旧正文', detail: '标题库 · docs/handbook.md', commit: pinned, indexed_commit: pinned,
+    title: '旧名字', summary: '旧正文', detail: '标题库 · docs/handbook.md', loading: 'on_demand', commit: pinned, indexed_commit: pinned,
   }, '候选的标题/摘要/路径都应当来自钉住的那份提交');
   // The search word matches the pinned commit's title, and the newer one matches nothing: the
   // name the project reads is the only one it can be found by.

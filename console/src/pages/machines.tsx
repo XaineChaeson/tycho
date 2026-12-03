@@ -30,7 +30,7 @@ import { useI18n, type I18nContextValue } from '@/lib/i18n';
 import { accountsQuery, executorUpdatesQuery, LOGINS_CHANGE, nodeJoinsQuery } from '@/lib/queries';
 import { formOf, loginSettingsBody, loginTierPatch, tierEditorOf, tierRefusal, type TierEditor } from '@/lib/accounts';
 import {
-  entryLine, executorEntryText, executorsCaption, executorsEmptyText, executorInstalledText, executorLoginText, executorWhereText, inviteExecutorsText, inviteMaterialText,
+  executorsCaption, executorsEmptyText, executorInstalledText, executorLoginText, executorWhereText, inviteExecutorsText, inviteMaterialText,
   inviteRevocable, inviteUsedText, inviteValidText, isPermanentActiveMachine, isActiveMachine, joinExpiryText, joinGuide, machineExecutorRows, machineLoginPath, machineLoginStanding, machineRemoval, nodeRunsText, nodeStateLine,
   type JoinGuide,
   type MachineExecutorRow,
@@ -96,9 +96,6 @@ function machineAttentionReasons({ node }: Machine, t: I18nContextValue['t']): s
   }
   for (const service of node.service_manager?.services ?? []) {
     if (service.problem || (service.installed && !service.running)) reasons.push(serviceObservationText(service));
-  }
-  for (const entry of node.entry?.executors ?? []) {
-    if (!['written', 'cleared'].includes(entry.state)) reasons.push(`${entry.executor} · ${executorEntryText(entry, node.entry)}`);
   }
   return reasons;
 }
@@ -305,14 +302,9 @@ function ExecutorBlock({ machine, row, login, editor, draft, busy, failure, canS
   const { t } = useI18n();
   const managed = machine.managed_routes?.[row.executor];
   const where = executorWhereText(row);
-  const entryStatus = machine.node.entry?.executors.find((each) => each.executor === row.executor);
-  const entryAbnormal = entryStatus !== undefined && !['written', 'cleared'].includes(entryStatus.state);
   const standing = login && (!managed || login.configured) ? machineLoginStanding(login) : null;
   const status = login?.status;
-  const facts: [string, string][] = [
-    [t('mach.exec.localCli'), executorLoginText(row)],
-    ...(entryAbnormal ? [[t('mach.exec.globalEntry'), executorEntryText(row, machine.node.entry)] as [string, string]] : []),
-  ];
+  const facts: [string, string][] = [[t('mach.exec.localCli'), executorLoginText(row)]];
   return (
     <div
       role="group"
@@ -776,7 +768,7 @@ export function MachinesPage() {
         <EndLines ends={node.ends} />
 
         <section aria-label={t('mach.exec.sectionLabel', { id: machine.id })} className="border-t border-border/80 pt-3">
-          <h3 className="mb-2.5 text-xs font-semibold text-muted-foreground">{executorsCaption(report, undefined, node.entry)}</h3>
+          <h3 className="mb-2.5 text-xs font-semibold text-muted-foreground">{executorsCaption(report)}</h3>
           {rows.length === 0 ? <Note>{executorsEmptyText(report)}</Note> : (
             <>
               {activeRows.length > 0 ? (
@@ -837,7 +829,7 @@ export function MachinesPage() {
             ) : null}
             {node.local_skills && node.local_skills.length > 0 ? (
               <Link
-                to="/knowledge?view=access#machine-knowledge"
+                to="/skills"
                 className="text-xs text-muted-foreground hover:text-foreground"
               >
                 {t('mach.localSkillsLink', { count: node.local_skills.length })}
@@ -1041,9 +1033,6 @@ export function MachinesPage() {
 
           {earlier ? <Callout tone="plain" role="status" className="mb-3">{EARLIER_CHANGE}</Callout> : null}
           {data.host_machine === null ? <Callout tone="waiting" className="mb-3">{HOST_MACHINE_UNKNOWN_TEXT}</Callout> : null}
-          {data.host_entry && data.host_entry.executors.some((each) => !['written', 'cleared'].includes(each.state)) ? (
-            <p className="mb-3 text-xs text-muted-foreground wrap-anywhere">{entryLine(data.host_entry, undefined, t('mach.entry.hostWhere'))}</p>
-          ) : null}
 
           {activeTab === 'cli-updates' ? (
             <div role="tabpanel" aria-labelledby={`${tabBaseId}-cli-updates`}>

@@ -7,7 +7,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { api } from './api.ts';
 import type { ComposerReferenceCatalogue } from '@shared/composer-references.ts';
 import type { ExecutorFleetStatus } from '@shared/executor-updates.ts';
-import type { AccountsAndMachines, Approval, ConfigProposalsPage, DoctorCheck, DotfilesBoundaryReport, HostUpdateStatus, ImGroupsPage, InboundPage, KnowledgeEntryPage, KnowledgePage, KnowledgeProposalPage, Overview, PendingJoin, Project, ProjectCollaborationPage, ProjectFileSummary, ProjectGroupsPage, ProjectLead, ProjectRootRuntime, ServiceState, SettingsPage, SkillSource, Task, TaskPage, TriggersPage, WikiConsolePage } from './types.ts';
+import type { AccountsAndMachines, Approval, ConfigProposalsPage, DoctorCheck, HostUpdateStatus, ImGroupsPage, InboundPage, Overview, PendingJoin, Project, ProjectCollaborationPage, ProjectFileSummary, ProjectGroupsPage, ProjectLead, ProjectRootRuntime, ServiceState, SettingsPage, SkillSource, SkillsPage, Task, TaskPage, TriggersPage, WikiConsolePage } from './types.ts';
 
 // How often a read of what no event tells of is made again.
 export const POLL_MS = 15_000;
@@ -53,7 +53,7 @@ export const settingsQuery = {
 };
 
 type RawAccountsPayload = Omit<AccountsAndMachines, 'machines' | 'pools' | 'invites'>;
-type RawMachinesPayload = Pick<AccountsAndMachines, 'machines' | 'pools' | 'invites' | 'fleet_counts' | 'host_version' | 'host_entry' | 'host_machine' | 'public_url'>;
+type RawMachinesPayload = Pick<AccountsAndMachines, 'machines' | 'pools' | 'invites' | 'fleet_counts' | 'host_version' | 'host_machine' | 'public_url'>;
 
 // Coalesce concurrent requests initiated in the same synchronous JS tick (e.g. Shell's
 // `accountsOnlyQuery` + page's `accountsQuery` mounting or invalidating together), while
@@ -134,24 +134,14 @@ export const taskQuery = (id: string) => ({
   refetchInterval: POLL_MS,
 });
 
-// The knowledge page and its two detail pages are under one key: a decision, a retirement
-// or a new proposal reads all three again.
-export const KNOWLEDGE = [PAGE, 'knowledge'];
+// The host's own skills directory and the binding of every skill in it: read by the skills page,
+// written only through `PUT /api/skills/registry/:slug`.
+export const SKILLS = [PAGE, 'skills'];
 
-export const knowledgeQuery = {
-  queryKey: KNOWLEDGE,
-  queryFn: () => api<KnowledgePage>('/api/knowledge'),
+export const skillsQuery = {
+  queryKey: SKILLS,
+  queryFn: () => api<SkillsPage>('/api/skills'),
 };
-
-export const proposalQuery = (id: string) => ({
-  queryKey: [...KNOWLEDGE, 'proposal', id],
-  queryFn: () => api<KnowledgeProposalPage>(`/api/knowledge/proposals/${encodeURIComponent(id)}`),
-});
-
-export const entryQuery = (id: string) => ({
-  queryKey: [...KNOWLEDGE, 'entry', id],
-  queryFn: () => api<KnowledgeEntryPage>(`/api/knowledge/entries/${encodeURIComponent(id)}`),
-});
 
 // A project's triggers and their recent occurrences (docs/design/triggers.md §7).
 export const triggersQuery = (projectId: string) => ({
@@ -227,11 +217,6 @@ export const SKILL_SOURCES = [PAGE, 'skill-sources'];
 export const skillSourcesQuery = {
   queryKey: SKILL_SOURCES,
   queryFn: async (): Promise<SkillSource[]> => (await api<{ sources: SkillSource[] }>('/api/skill-sources')).sources,
-};
-
-export const dotfilesBoundaryQuery = {
-  queryKey: [PAGE, 'dotfiles-boundary'],
-  queryFn: () => api<DotfilesBoundaryReport>('/api/knowledge/dotfiles-boundary'),
 };
 
 export const projectCollaborationQuery = (projectId: string) => ({

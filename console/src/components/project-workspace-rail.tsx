@@ -1,26 +1,23 @@
 // Right-hand Claude-Projects-style workspace rail for a project: segmented tabs for
-// execution threads (waiting / running / recent resumable + snoozed), compact project files,
-// and active project knowledge & skills.
+// execution threads (waiting / running / recent resumable + snoozed) and compact project files.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Archive, BellOff, BellRing, BookOpen, ChevronDown, CornerDownRight, FolderOpen, Layers, Pin, PinOff } from 'lucide-react';
+import { Archive, BellOff, BellRing, ChevronDown, CornerDownRight, FolderOpen, Layers, Pin, PinOff } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Link } from 'react-router';
-import { GLOBAL_LABEL, KIND_LABELS } from '@shared/knowledge.ts';
 import { taskLine, WORK_GROUPS, workGroup } from '@shared/labels.ts';
 import { isTaskDelegatedReady, isTaskInReview, isTaskReadyForOwner, isTaskReviewHeld, taskRecencyMs } from '@shared/task-semantics.ts';
 import { Dot, Note, Problem, StatusDot, Time, type Tone } from '@/components/bits';
 import { isProjectLibraryFile, ProjectFilesPanel } from '@/components/project-files';
 import { TaskIdentityStrip } from '@/components/task-identity-strip';
 import { Progress } from '@/components/work-row';
-import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { knowledgeQuery, PAGE, projectFilesQuery, tasksQuery } from '@/lib/queries';
-import type { KnowledgeEntry, ProjectFileSummary, Task } from '@/lib/types';
+import { PAGE, projectFilesQuery, tasksQuery } from '@/lib/queries';
+import type { ProjectFileSummary, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
-export type RailTab = 'threads' | 'files' | 'knowledge';
+export type RailTab = 'threads' | 'files';
 
 export interface ProjectWorkspaceRailProps {
   projectId: string;
@@ -35,10 +32,8 @@ export interface ProjectWorkspaceRailProps {
 const RAIL_TABS: readonly { id: RailTab; labelKey: string; icon: typeof Layers }[] = [
   { id: 'threads', labelKey: 'proj.rail.tabThreads', icon: Layers },
   { id: 'files', labelKey: 'proj.rail.tabFiles', icon: FolderOpen },
-  { id: 'knowledge', labelKey: 'nav.knowledge', icon: BookOpen },
 ];
 
-const KNOWLEDGE_PREVIEW_LIMIT = 420;
 export const SNOOZED_STORAGE_KEY = 'tycho.snoozedTasks';
 
 function isWarmOrPinnedThread(task: ResumableTask): boolean {
@@ -58,7 +53,6 @@ export interface SnoozeEntry {
 export type SnoozeMap = Record<string, SnoozeEntry>;
 
 type ResumableTask = Task & { resumable?: boolean };
-type MachineScopedEntry = KnowledgeEntry & { machine_ids?: string[] | null };
 
 function readSnoozed(): SnoozeMap {
   try {
@@ -179,14 +173,6 @@ function taskTimestamp(task: Task): string | null | undefined {
 
 function taskSortMs(task: Task): number {
   return taskRecencyMs(task);
-}
-
-function formatMachineBadge(machineIds: readonly string[], format: (machines: string) => string): { label: string; title: string } {
-  const full = machineIds.join(', ');
-  const short = machineIds.length <= 2
-    ? full
-    : `${machineIds.slice(0, 2).join(', ')} +${machineIds.length - 2}`;
-  return { label: format(short), title: format(full) };
 }
 
 function GroupHeader({
@@ -595,204 +581,6 @@ function ThreadsPane({
   );
 }
 
-function KnowledgeEntryCard({
-  entry,
-  machineIds,
-  expanded,
-  onToggle,
-}: {
-  entry: KnowledgeEntry;
-  machineIds: readonly string[] | null;
-  expanded: boolean;
-  onToggle: () => void;
-}) {
-  const { t } = useI18n();
-  const isGlobal = entry.project_ids === null;
-  const machineBadge = machineIds && machineIds.length > 0
-    ? formatMachineBadge(machineIds, (machines) => t('proj.rail.machineBadge', { machines }))
-    : null;
-  const trimmedBody = entry.body.trim();
-  const bodyPreview = trimmedBody.length > KNOWLEDGE_PREVIEW_LIMIT
-    ? `${trimmedBody.slice(0, KNOWLEDGE_PREVIEW_LIMIT).trimEnd()}…`
-    : trimmedBody;
-
-  return (
-    <div className="overflow-hidden rounded-lg border border-border bg-raised">
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={onToggle}
-        className="flex w-full items-start gap-2 px-2.5 py-2 text-left transition-colors hover:bg-muted/70 focus-visible:-outline-offset-2"
-      >
-        <span className="min-w-0 flex-1">
-          <span className="block text-xs font-medium text-foreground wrap-anywhere">
-            {entry.title}
-          </span>
-          <span className="mt-1 flex flex-wrap items-center gap-1">
-            <Badge
-              tone={isGlobal ? 'plain' : 'running'}
-              className="min-h-4 px-1.5 py-0 text-2xs leading-3.5"
-            >
-              {isGlobal ? GLOBAL_LABEL : t('proj.rail.scopeThisProject')}
-            </Badge>
-            {entry.kind === 'skill' ? (
-              <Badge tone="waiting" className="min-h-4 px-1.5 py-0 text-2xs leading-3.5">
-                {KIND_LABELS.skill}
-              </Badge>
-            ) : null}
-            {machineBadge ? (
-              <Badge
-                tone="plain"
-                title={machineBadge.title}
-                className="min-h-4 px-1.5 py-0 text-2xs leading-3.5"
-              >
-                {machineBadge.label}
-              </Badge>
-            ) : null}
-          </span>
-        </span>
-        <ChevronDown
-          aria-hidden="true"
-          className={cn(
-            'mt-0.5 size-3.5 flex-none text-faint transition-transform duration-150',
-            expanded && 'rotate-180',
-          )}
-        />
-      </button>
-
-      {expanded ? (
-        <div className="grid gap-2 border-t border-border/80 bg-muted/35 px-2.5 py-2 text-xs">
-          {entry.when_to_use.trim() ? (
-            <div className="rounded-md border border-border/70 bg-background/70 px-2 py-1.5">
-              <span className="block text-2xs font-medium text-faint">{t('proj.rail.whenToUse')}</span>
-              <p className="mt-0.5 text-xs leading-relaxed text-foreground wrap-anywhere">
-                {entry.when_to_use.trim()}
-              </p>
-            </div>
-          ) : null}
-
-          {bodyPreview ? (
-            <p className="max-h-48 overflow-y-auto text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground wrap-anywhere">
-              {bodyPreview}
-            </p>
-          ) : null}
-
-          <div className="flex justify-end pt-0.5">
-            <Link
-              to={`/knowledge/entries/${encodeURIComponent(entry.id)}`}
-              className="text-2xs font-medium text-link no-underline hover:underline"
-            >
-              {t('proj.rail.editInKnowledge')}
-            </Link>
-          </div>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function KnowledgePane({
-  projectId,
-  residentEntries,
-  onDemandEntries,
-  entryMachines,
-  loading,
-  error,
-}: {
-  projectId: string;
-  residentEntries: readonly MachineScopedEntry[];
-  onDemandEntries: readonly MachineScopedEntry[];
-  entryMachines: Readonly<Record<string, string[] | null>> | undefined;
-  loading: boolean;
-  error: string | undefined;
-}) {
-  const { t } = useI18n();
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
-  const toggleEntry = (id: string) => {
-    setExpandedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
-  const hasAny = residentEntries.length > 0 || onDemandEntries.length > 0;
-  const resolveMachines = (entry: MachineScopedEntry): readonly string[] | null =>
-    entry.machine_ids ?? entryMachines?.[entry.id] ?? null;
-
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-3">
-        {error ? <Problem role="alert" className="mb-2 px-1 text-xs">{error}</Problem> : null}
-        {loading ? (
-          <div className="flex flex-col gap-2 px-1" aria-hidden="true">
-            <Skeleton className="h-14 w-full" />
-            <Skeleton className="h-14 w-full" />
-          </div>
-        ) : hasAny ? (
-          <div className="flex flex-col gap-4">
-            {residentEntries.length > 0 ? (
-              <section aria-label={t('proj.rail.groupResident')}>
-                <GroupHeader tone="running" pulse={false} title={t('proj.rail.groupResident')} count={residentEntries.length} />
-                <div className="flex flex-col gap-1.5">
-                  {residentEntries.map((entry) => (
-                    <KnowledgeEntryCard
-                      key={entry.id}
-                      entry={entry}
-                      machineIds={resolveMachines(entry)}
-                      expanded={expandedIds.has(entry.id)}
-                      onToggle={() => toggleEntry(entry.id)}
-                    />
-                  ))}
-                </div>
-              </section>
-            ) : null}
-
-            {onDemandEntries.length > 0 ? (
-              <section aria-label={t('proj.rail.groupOnDemand')}>
-                <GroupHeader tone="ended" title={t('proj.rail.groupOnDemand')} count={onDemandEntries.length} />
-                <div className="flex flex-col gap-1.5">
-                  {onDemandEntries.map((entry) => (
-                    <KnowledgeEntryCard
-                      key={entry.id}
-                      entry={entry}
-                      machineIds={resolveMachines(entry)}
-                      expanded={expandedIds.has(entry.id)}
-                      onToggle={() => toggleEntry(entry.id)}
-                    />
-                  ))}
-                </div>
-              </section>
-            ) : null}
-          </div>
-        ) : (
-          <div className="rounded-lg border border-dashed border-border-strong bg-muted/35 px-3 py-5 text-center">
-            <Note className="text-xs leading-relaxed">
-              {t('proj.rail.noKnowledge')}
-            </Note>
-          </div>
-        )}
-      </div>
-
-      <footer className="flex flex-none flex-wrap items-center justify-between gap-2 border-t border-border bg-background/80 px-3 py-2 text-xs">
-        <Link
-          to="/knowledge"
-          className="text-muted-foreground no-underline transition-colors hover:text-foreground"
-        >
-          {t('proj.rail.manageKnowledgeLink')}
-        </Link>
-        <Link
-          to={`/projects/${encodeURIComponent(projectId)}/settings`}
-          className="text-muted-foreground no-underline transition-colors hover:text-foreground"
-        >
-          {t('proj.rail.projectRulesLink')}
-        </Link>
-      </footer>
-    </div>
-  );
-}
-
 export function ProjectWorkspaceRail({
   projectId,
   leadId = null,
@@ -807,7 +595,6 @@ export function ProjectWorkspaceRail({
   const idPrefix = useId();
   const tasksRes = useQuery(tasksQuery);
   const filesRes = useQuery(projectFilesQuery(projectId));
-  const knowledgeRes = useQuery(knowledgeQuery);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [snoozed, setSnoozed] = useState<SnoozeMap>(readSnoozed);
   const [threadActionError, setThreadActionError] = useState<string | null>(null);
@@ -908,32 +695,12 @@ export function ProjectWorkspaceRail({
     };
   }, [tasksRes.data, projectId, leadId, snoozed]);
 
-  const { residentEntries, onDemandEntries, knowledgeCount } = useMemo(() => {
-    const active = (knowledgeRes.data?.entries ?? []).filter(
-      (entry) => entry.state === 'active' && (entry.project_ids === null || entry.project_ids.includes(projectId)),
-    ) as MachineScopedEntry[];
-
-    const resident: MachineScopedEntry[] = [];
-    const onDemand: MachineScopedEntry[] = [];
-    for (const entry of active) {
-      if (entry.loading === 'resident') resident.push(entry);
-      else onDemand.push(entry);
-    }
-
-    return {
-      residentEntries: resident,
-      onDemandEntries: onDemand,
-      knowledgeCount: active.length,
-    };
-  }, [knowledgeRes.data, projectId]);
-
   const openThreadCount = waitingThreads.length + runningThreads.length;
   const fileCount = (filesRes.data?.files ?? []).filter(isProjectLibraryFile).length;
 
   const counts: Record<RailTab, number> = {
     threads: openThreadCount,
     files: fileCount,
-    knowledge: knowledgeCount,
   };
 
   function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number): void {
@@ -956,7 +723,7 @@ export function ProjectWorkspaceRail({
         <div
           role="tablist"
           aria-label={t('project.workspaceRail')}
-          className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1"
+          className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1"
         >
           {RAIL_TABS.map((tab, index) => {
             const selected = activeTab === tab.id;
@@ -1028,7 +795,7 @@ export function ProjectWorkspaceRail({
             onTogglePin={(task) => void updateThreadLifecycle(task, { pinned: !task.thread_pinned })}
             onArchiveThread={(task) => void updateThreadLifecycle(task, { archived: true })}
           />
-        ) : activeTab === 'files' ? (
+        ) : (
           <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
             <ProjectFilesPanel
               projectId={projectId}
@@ -1036,15 +803,6 @@ export function ProjectWorkspaceRail({
               compact
             />
           </div>
-        ) : (
-          <KnowledgePane
-            projectId={projectId}
-            residentEntries={residentEntries}
-            onDemandEntries={onDemandEntries}
-            entryMachines={knowledgeRes.data?.entry_machines}
-            loading={knowledgeRes.isPending}
-            error={knowledgeRes.error?.message}
-          />
         )}
       </div>
     </div>

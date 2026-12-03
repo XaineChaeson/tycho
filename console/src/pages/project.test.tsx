@@ -86,7 +86,7 @@ test('the conversation shows what was said, the reply under it, what the turn cr
   expect([...log().children].map((node) => node.textContent!.replace(/^负责人/, '').slice(0, 4))).toEqual(['上次打开', '建个探针', '建好了，', '探针排队', '任务“探']);
 });
 
-test('the project workspace rail shows active and recent resumable threads, files, and knowledge for this project only', async () => {
+test('the project workspace rail shows active and recent resumable threads and files for this project only', async () => {
   const work = (id: string, title: string, state: string, project: string, resumable = true) => ({
     id,
     title,
@@ -105,28 +105,6 @@ test('the project workspace rail shows active and recent resumable threads, file
           work('w3', '别的项目的工作', 'running', 'p2'),
         ],
         children: [],
-      };
-    }
-    if (call.path === '/api/knowledge') {
-      return {
-        entries: [
-          {
-            id: 'k1',
-            kind: 'knowledge',
-            title: '本机控制器约束',
-            body: '只做调度，不跑重计算。',
-            when_to_use: '派发集群任务时',
-            loading: 'resident',
-            state: 'active',
-            project_ids: ['p1'],
-            roles: [],
-            revision: 1,
-          },
-        ],
-        entry_machines: { k1: ['DEV-WORKSTATION'] },
-        proposals: [],
-        clients: [],
-        directory_skills: [],
       };
     }
     if (call.path === '/api/tasks/w2') {
@@ -151,14 +129,7 @@ test('the project workspace rail shows active and recent resumable threads, file
   expect(within(rail).queryByText('别的项目的工作')).toBeNull();
   expect(within(rail).getByRole('link', { name: /全部工作/ })).toHaveAttribute('href', '#/projects/p1/work');
 
-  // Switching to Knowledge tab shows applicable active entries + machine badge.
-  await user.click(within(rail).getByRole('tab', { name: /知识/ }));
-  expect(await within(rail).findByText('本机控制器约束')).toBeInTheDocument();
-  expect(within(rail).getByText(/DEV-WORKSTATION/)).toBeInTheDocument();
-
   // Clicking a resumable thread opens it in the Split Thread Pane without leaving /projects/p1.
-  await user.click(within(rail).getByRole('tab', { name: /线程/ }));
-  await user.click(within(rail).getByRole('button', { name: /近期可续接/ }));
   await user.click(within(rail).getByRole('button', { name: /做完的工作/ }));
   expect(window.location.hash).toContain('thread=w2');
   expect(await screen.findByRole('textbox', { name: '继续发送指令' })).toBeInTheDocument();

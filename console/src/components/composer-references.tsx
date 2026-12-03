@@ -1,11 +1,11 @@
 // What the console's chat box offers while the owner types `/` or `@`: the project's skills and
-// quick commands, and the knowledge, wiki pages, files, tasks, machines and pools an `@` names.
+// quick commands, and the Wiki pages, files, tasks, machines and pools an `@` names.
 // A pick turns into a chip (the caller renders it) or, for a project file, an attachment, so the
 // body keeps no text for it — a reference travels in the message's attachments payload
 // (shared/composer-references.ts). The trigger scan and the text replacement are imported from the
 // inline menu this replaces rather than written a second time.
 import { useQuery } from '@tanstack/react-query';
-import { BookOpen, Boxes, Check, ChevronDown, FileText, Library, ListTodo, Monitor, Sparkles, Terminal, X } from 'lucide-react';
+import { Boxes, Check, ChevronDown, FileText, Library, ListTodo, Monitor, Sparkles, Terminal, X } from 'lucide-react';
 import {
   Fragment,
   useEffect,
@@ -30,6 +30,7 @@ import {
   type ComposerReferenceTally,
   type ComposerReferences,
 } from '@shared/composer-references.ts';
+import { WIKI_LOADING_LABELS } from '@shared/wiki.ts';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { formatFileSize } from '@/components/project-files';
@@ -45,9 +46,18 @@ import { accountsQuery, composerReferencesQuery, projectFilesQuery } from '@/lib
 import type { ProjectFileSummary } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
-// The vocabulary an `@` prefix is written in: the six reference kinds plus project files, which
-// are a category of their own in the menu but never a `ComposerReference`.
-export type ComposerRefCategory = 'skill' | 'knowledge' | 'wiki' | 'file' | 'task' | 'machine' | 'pool';
+// The vocabulary an `@` prefix is written in: the reference kinds the console still has, plus
+// project files, which are a category of their own in the menu but never a `ComposerReference`.
+// There is no `knowledge` here: the Wiki is the one knowledge store, and the shared union keeps
+// that member only so a message written before the cutover still parses.
+export type ComposerRefCategory = 'skill' | 'wiki' | 'file' | 'task' | 'machine' | 'pool';
+
+// A reference the menu and the tray draw: everything but the retired knowledge kind.
+type LiveComposerReference = Exclude<ComposerReference, { kind: 'knowledge' }>;
+
+function isLiveComposerReference(reference: ComposerReference): reference is LiveComposerReference {
+  return reference.kind !== 'knowledge';
+}
 
 export interface ParsedReferenceQuery {
   category: ComposerRefCategory | null;
@@ -57,14 +67,14 @@ export interface ParsedReferenceQuery {
 // `@file`, `@files` and `@文件` all mean the file group; the same for every other group. A prefix
 // is only honoured when the word before the separator is one of these, so `@src/app.ts` searches
 // for that path instead of reading `src` as a category. The Chinese words are matcher vocabulary,
-// not copy: nothing here is shown.
+// not copy: nothing here is shown. Every word that used to name the ledger's knowledge group names
+// the Wiki group now.
 const CATEGORY_ALIASES: Record<string, ComposerRefCategory> = {
   file: 'file', files: 'file', '文件': 'file', // i18n-ignore
-  wiki: 'wiki', wikis: 'wiki', 'wiki页面': 'wiki', 'wiki页': 'wiki', '知识库': 'wiki', // i18n-ignore
+  knowledge: 'wiki', '知识': 'wiki', '知识库': 'wiki', 'wiki': 'wiki', 'wikis': 'wiki', 'wiki页面': 'wiki', 'wiki页': 'wiki', // i18n-ignore
   task: 'task', tasks: 'task', '任务': 'task', // i18n-ignore
   machine: 'machine', machines: 'machine', '机器': 'machine', '节点': 'machine', // i18n-ignore
   pool: 'pool', pools: 'pool', '池': 'pool', '算力池': 'pool', '弹性池': 'pool', // i18n-ignore
-  knowledge: 'knowledge', '知识': 'knowledge', // i18n-ignore
   skill: 'skill', skills: 'skill', '技能': 'skill', // i18n-ignore
 };
 
@@ -73,7 +83,6 @@ const CATEGORY_ALIASES: Record<string, ComposerRefCategory> = {
 // from `projectFilesQuery`), so a fragment that names only files asks the catalogue nothing.
 const CATEGORY_SCOPE: Record<ComposerRefCategory, string | null> = {
   skill: 'skills',
-  knowledge: 'knowledge',
   wiki: 'wiki',
   task: 'task',
   machine: 'machine',
@@ -82,7 +91,8 @@ const CATEGORY_SCOPE: Record<ComposerRefCategory, string | null> = {
 };
 
 // What a bare `@` browses — and an `@` search word with no prefix, which is ranked across every
-// group at once: the service's alias for all five `@` groups that are not skills.
+// group at once: the service's alias for the four catalogue groups a bare `@` browses. Files are
+// not one of them (they come from the project's own file read).
 const CONTEXT_SCOPE = 'context';
 
 // `file:报告`, `file/报告` and a bare `file` all name the file group. A bare `@file` lists every
@@ -202,10 +212,9 @@ const MATCH_LIMIT = 60;
 type ComposerCatalogueGroup = Exclude<ComposerRefCategory, 'file'>;
 
 // One group of the reference page the service answered.
-function referencesOf(data: ComposerReferences, group: ComposerCatalogueGroup): ComposerReference[] {
+function referencesOf(data: ComposerReferences, group: ComposerCatalogueGroup): LiveComposerReference[] {
   switch (group) {
     case 'skill': return data.skills;
-    case 'knowledge': return data.knowledge;
     case 'wiki': return data.wiki_pages;
     case 'task': return data.tasks;
     case 'machine': return data.machines;
@@ -217,7 +226,6 @@ function referencesOf(data: ComposerReferences, group: ComposerCatalogueGroup): 
 function tallyOf(tally: ComposerReferenceTally, group: ComposerCatalogueGroup): boolean {
   switch (group) {
     case 'skill': return tally.skills;
-    case 'knowledge': return tally.knowledge;
     case 'wiki': return tally.wiki_pages;
     case 'task': return tally.tasks;
     case 'machine': return tally.machines;
@@ -228,7 +236,6 @@ function tallyOf(tally: ComposerReferenceTally, group: ComposerCatalogueGroup): 
 function withTally(tally: ComposerReferenceTally, group: ComposerCatalogueGroup, value: boolean): ComposerReferenceTally {
   switch (group) {
     case 'skill': return { ...tally, skills: value };
-    case 'knowledge': return { ...tally, knowledge: value };
     case 'wiki': return { ...tally, wiki_pages: value };
     case 'task': return { ...tally, tasks: value };
     case 'machine': return { ...tally, machines: value };
@@ -242,7 +249,7 @@ function withTally(tally: ComposerReferenceTally, group: ComposerCatalogueGroup,
 // groups answer with there are not the continuation of what this menu shows, so they are dropped.
 interface LoadedCatalogue {
   key: string;
-  groups: Record<ComposerCatalogueGroup, ComposerReference[]>;
+  groups: Record<ComposerCatalogueGroup, LiveComposerReference[]>;
   hasMore: ComposerReferenceTally;
 }
 
@@ -268,10 +275,9 @@ function firstCataloguePage(previous: CataloguePage): CataloguePage {
     : { ...previous, offset: 0, group: null };
 }
 
-function groupsOf(data: ComposerReferences): Record<ComposerCatalogueGroup, ComposerReference[]> {
+function groupsOf(data: ComposerReferences): Record<ComposerCatalogueGroup, LiveComposerReference[]> {
   return {
     skill: [...data.skills],
-    knowledge: [...data.knowledge],
     wiki: [...data.wiki_pages],
     task: [...data.tasks],
     machine: [...data.machines],
@@ -282,7 +288,7 @@ function groupsOf(data: ComposerReferences): Record<ComposerCatalogueGroup, Comp
 // The page the service sent, minus anything that group already shows: reading the same page again
 // (a refetch) appends nothing, so the appended order stays the service's own and one group reads
 // as a single stable list.
-function appendNew(shown: readonly ComposerReference[], page: readonly ComposerReference[]): ComposerReference[] {
+function appendNew(shown: readonly LiveComposerReference[], page: readonly LiveComposerReference[]): LiveComposerReference[] {
   const seen = new Set(shown.map(composerReferenceKey));
   const added = page.filter((reference) => !seen.has(composerReferenceKey(reference)));
   return [...shown, ...added];
@@ -320,7 +326,6 @@ export type ComposerOptionKind = ComposerRefCategory | 'command';
 
 const OPTION_ICONS = {
   skill: Sparkles,
-  knowledge: BookOpen,
   wiki: Library,
   file: FileText,
   task: ListTodo,
@@ -331,7 +336,6 @@ const OPTION_ICONS = {
 
 const KIND_BADGE_KEYS: Record<ComposerOptionKind, string> = {
   skill: 'proj.composer.kindSkill',
-  knowledge: 'proj.composer.kindKnowledge',
   wiki: 'proj.composer.kindWiki',
   file: 'proj.composer.kindFile',
   task: 'proj.composer.kindTask',
@@ -342,7 +346,6 @@ const KIND_BADGE_KEYS: Record<ComposerOptionKind, string> = {
 
 const GROUP_KEYS: Record<ComposerOptionKind, string> = {
   skill: 'proj.composer.groupSkills',
-  knowledge: 'proj.composer.groupKnowledge',
   wiki: 'proj.composer.groupWiki',
   file: 'proj.composer.groupFiles',
   task: 'proj.composer.groupTasks',
@@ -352,8 +355,8 @@ const GROUP_KEYS: Record<ComposerOptionKind, string> = {
 };
 
 // The chips of one message, in the order the groups appear.
-const REFERENCE_ORDER: Record<ComposerReference['kind'], number> = {
-  skill: 0, knowledge: 1, wiki: 2, task: 3, machine: 4, pool: 5,
+const REFERENCE_ORDER: Record<LiveComposerReference['kind'], number> = {
+  skill: 0, wiki: 1, task: 2, machine: 3, pool: 4,
 };
 
 function referenceDetail(reference: ComposerReference): string {
@@ -363,14 +366,11 @@ function referenceDetail(reference: ComposerReference): string {
   return reference.detail;
 }
 
-// What a row shows beside its title. A skill has a slug only when it lives in a directory that
-// names it — the host's own, or a machine's. A ledger entry's identity is a ULID, which is exact
-// but unreadable: showing it would push the one-line note out of a 375px row and tell the owner
-// nothing they can use, so it stays in the accessible name and the chip's tooltip instead.
-function referenceSlug(reference: ComposerReference): string | null {
+// What a row shows beside its title. Only a skill has a slug of its own, and every skill the
+// service offers now lives in a directory that names it — the host's own, or a machine's.
+function referenceSlug(reference: LiveComposerReference): string | null {
   switch (reference.kind) {
     case 'skill': return reference.slug;
-    case 'knowledge': return reference.id;
     case 'wiki': return reference.path;
     case 'task': return reference.id;
     case 'machine': return reference.id;
@@ -399,7 +399,7 @@ interface ComposerSection {
   entries: ComposerOption[];
 }
 
-function optionFromReference(reference: ComposerReference): ComposerOption {
+function optionFromReference(reference: LiveComposerReference): ComposerOption {
   return {
     key: composerReferenceKey(reference),
     category: reference.kind,
@@ -447,14 +447,23 @@ function optionAriaLabel(option: ComposerOption, showsSlug: boolean, alreadyPick
   if (option.loadMore) return `${option.label} · ${t(KIND_BADGE_KEYS[option.category])}`;
   const parts = [option.label, t(KIND_BADGE_KEYS[option.category])];
   if (showsSlug && option.slug !== null) parts.push(option.slug);
-  // A ledger skill has no slug, and the row no longer prints its ULID: the exact id a Task's
-  // `skill_ids` takes is said here instead, where it costs the row no width.
-  if (option.reference?.kind === 'skill' && option.slug === null && option.reference.ref_id !== null) {
-    parts.push(`skill_id=${option.reference.ref_id}`);
-  }
   if (option.detail !== '') parts.push(option.detail);
+  // A Wiki page's loading is drawn as its own badge, and said here too: a screen reader hears a
+  // button by this name, not by its fragments, so the badge would otherwise go unheard.
+  const loading = wikiLoadingLabel(option);
+  if (loading !== null) parts.push(loading);
   if (alreadyPicked) parts.push(t('proj.composer.refPickedAria'));
   return parts.join(' · ');
+}
+
+// Whether a page rides in every round that sees it (`resident`) or only as its title and
+// when-to-use (`on_demand`), so the owner sees the cost before picking. Null for every other kind
+// and for a shape written before the field existed.
+function wikiLoadingLabel(option: ComposerOption): string | null {
+  const reference = option.reference;
+  return reference?.kind === 'wiki' && reference.loading !== null
+    ? WIKI_LOADING_LABELS[reference.loading]
+    : null;
 }
 
 // Whether a row shows the slug beside its title. Only a skill is named by one: for the other
@@ -652,7 +661,7 @@ export function ComposerReferenceMenu({
 
   const sections = useMemo<ComposerSection[]>(() => {
     if (!activeTrigger) return [];
-    const shown = (category: ComposerCatalogueGroup): ComposerReference[] => loaded?.groups[category] ?? [];
+    const shown = (category: ComposerCatalogueGroup): LiveComposerReference[] => loaded?.groups[category] ?? [];
     const optionsOf = (category: ComposerRefCategory): ComposerOption[] =>
       category === 'file'
         ? (projectFiles.data?.files ?? []).map(optionFromFile)
@@ -731,7 +740,7 @@ export function ComposerReferenceMenu({
     const prefix = parsed?.category ?? null;
     const categories: ComposerRefCategory[] = prefix
       ? [prefix]
-      : ['knowledge', 'wiki', 'file', 'task', 'machine', 'pool'];
+      : ['wiki', 'file', 'task', 'machine', 'pool'];
     // A word to search for is ranked across every category at once, so the best match is first
     // wherever it lives; a bare prefix, or no prefix at all, browses the groups in order.
     if (searchText !== '') {
@@ -972,6 +981,7 @@ export function ComposerReferenceMenu({
     const Icon = option.loadMore ? ChevronDown : OPTION_ICONS[option.category];
     const showsSlug = optionShowsSlug(option);
     const hasNote = showsSlug || option.detail !== '';
+    const loading = wikiLoadingLabel(option);
     // A skill that lives only on one machine is marked with that machine on the row itself, not
     // only in the name: at 375px the marker is still there, and it is what tells two machines'
     // same-title skills apart.
@@ -1009,6 +1019,7 @@ export function ComposerReferenceMenu({
           <span title={option.detail} className="hidden min-w-0 max-w-[45%] flex-none truncate text-2xs text-faint sm:inline">{option.detail}</span>
         ) : null}
         {alreadyPicked ? <Check className="size-3.5 flex-none text-success-foreground" aria-hidden="true" /> : null}
+        {loading !== null ? <Badge tone="plain" className="flex-none text-2xs">{loading}</Badge> : null}
         <Badge tone="plain" className="flex-none text-2xs">{t(KIND_BADGE_KEYS[option.category])}</Badge>
         {hasNote ? (
           // Narrow rows hold the slug and the note on their own line under the title, truncated
@@ -1098,16 +1109,20 @@ export function ComposerReferenceTray({
   onRemove,
 }: ComposerReferenceTrayProps): ReactElement | null {
   const { t } = useI18n();
+  // The tray draws what the menu can still offer. A message written before the cutover may carry a
+  // knowledge reference — the shared union keeps that shape so it parses — but it names a store the
+  // console no longer has, so it is not drawn as one of ours.
+  const shown = useMemo(() => references.filter(isLiveComposerReference), [references]);
   const ordered = useMemo(
-    () => references
+    () => shown
       .map((reference, index) => ({ reference, index }))
       .sort((left, right) =>
         REFERENCE_ORDER[left.reference.kind] - REFERENCE_ORDER[right.reference.kind]
         || left.index - right.index)
       .map((row) => row.reference),
-    [references],
+    [shown],
   );
-  if (references.length === 0) return null;
+  if (ordered.length === 0) return null;
   return (
     <ul
       aria-label={t('proj.composer.refChipsLabel')}

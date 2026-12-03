@@ -62,6 +62,10 @@ export interface ComposerWikiRef {
   title: string;
   detail: string;
   summary?: string;
+  // Whether the page's whole text rides in every round that sees it (`resident`) or only its
+  // title and when-to-use (`on_demand`). Picking a resident page costs every round, so the menu
+  // says which one it is before the owner picks. Null for a shape written before it existed.
+  loading: 'resident' | 'on_demand' | null;
   // The commit this project reads this page at: its grant's pinned commit, or the vault's
   // published one. This is what a read through the project resolves to.
   commit: string | null;
@@ -254,7 +258,7 @@ function normalizeReference(reference: ComposerReference): ComposerReference {
         machine_id: reference.machine_id ?? null,
       };
     case 'wiki':
-      return { ...reference, commit: reference.commit ?? null, indexed_commit: reference.indexed_commit ?? null };
+      return { ...reference, loading: reference.loading ?? null, commit: reference.commit ?? null, indexed_commit: reference.indexed_commit ?? null };
     default:
       return reference;
   }
