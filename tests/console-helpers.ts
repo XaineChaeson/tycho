@@ -66,6 +66,7 @@ export async function consoleApp(
     // The machines that come back by themselves, and the snapshot a machine fetches and the
     // token one round may ask for. Absent means a hub that has seen no machine.
     nodes?: HttpOptions['nodes'];
+    session?: Partial<HttpOptions['session']>;
     roundSnapshot?: HttpOptions['roundSnapshot'];
     roundCredential?: HttpOptions['roundCredential'];
     // Where the built console is. The stand-in under fixtures unless a test says otherwise.
@@ -239,11 +240,13 @@ export async function consoleApp(
       status: () => ({
         alive: true, pid: 7, turn: state.current ?? null, turns: state.current ? [state.current] : [], error: null, restarting: false, waiting: null, launched: null,
         host_error: null,
-        projects: [{ project_id: f.projectId, alive: true, pid: 7, turn: state.current ?? null, context_id: null, error: null }],
+        projects: [{ project_id: f.projectId, alive: true, pid: 7, turn: state.current ?? null, context_id: null, error: null, remote_notice: null }],
       }),
+      retryLead: () => {},
       restart: async () => {
         state.restarts += 1;
       },
+      ...options.session,
     },
     stream,
     runner,

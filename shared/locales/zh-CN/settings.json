@@ -437,7 +437,7 @@
   "set.item.node.pollHoldMs.title": "节点长轮询挂起时长",
   "set.item.node.pollHoldMs.help": "执行节点轮询待派发任务时，服务端最长挂起等待时间。常见中间层（Nginx、云负载均衡）空闲超时为 60 秒，默认已预留余量。调大可降低请求频次但更易被代理掐断。",
   "set.item.node.commandTimeoutMs.title": "节点命令超时",
-  "set.item.node.commandTimeoutMs.help": "发给机器的一条命令（取快照、启动、问状态、读输出）最多等多久。超时不是“没执行”，而是“问不出来”：这一轮按判不出来的规则走，不会重发启动。调大容得下慢机器，调小更快发现机器出问题。",
+  "set.item.node.commandTimeoutMs.help": "主机等待节点命令答复的时限。分管启动命令最多等 60 秒。命令仍在主机队列时超时，消息会保留并自动重试；命令可能已送达时，主机继续核实原回合。",
   "set.item.node.joinTtlMs.title": "接入申请有效期",
   "set.item.node.joinTtlMs.help": "在那台机器上运行加入命令后，屏幕上那个六位数和它对应的请求多久内有效。过了这个时间要重新运行加入命令。放行之后，机器还要在这段时间内把令牌取走，否则要重新放行。",
   "set.item.node.endedJoinKeepMs.title": "已处理接入申请保留时长",

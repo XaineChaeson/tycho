@@ -1,3 +1,4 @@
+// A hosted lead can wait for delivery while the rest of the project continues.
 import { screen, waitFor, within } from '@testing-library/react';
 import { expect, test } from 'vitest';
 import type { Approval, ProjectLead } from '@/lib/types';
@@ -130,6 +131,37 @@ test('an active hosted turn under verification gets a waiting notice', async () 
   const verifying = await screen.findByText('托管回合状态核实中');
   expect(verifying.closest('[aria-live="polite"]')).toHaveTextContent('正在重查同一个回合');
   expect(screen.queryByText('托管机器离线')).not.toBeInTheDocument();
+});
+
+test('an undelivered remote turn offers only its own retry and clears on recovery', async () => {
+  const lead = makeLead({ placement_mode: 'machine', placement_machines: ['win-box'] });
+  const next = '2026-12-03T03:52:30.000Z';
+  const pending = { kind: 'retrying', message: '消息尚未送达 win-box', next_retry_at: next, attempts: 2 };
+  let notice: typeof pending | null = pending;
+  const base = projectBaseHandler([lead]);
+  const { user, calls } = open('#/projects/p1?lead=lead-ops', (call) => {
+    if (call.path === '/api/projects/p1/leads') return { leads: [{ ...lead, remote_notice: notice }] };
+    if (call.path === '/api/state') return {
+      ...IDLE_STATE,
+      router: { ...IDLE_STATE.router, projects: [{ project_id: 'p1', lead_id: lead.id, error: null, remote_notice: notice }] },
+    };
+    if (call.path === '/api/projects/p1/leads/lead-ops/retry' && call.method === 'POST') {
+      notice = null;
+      return { lead };
+    }
+    return base(call);
+  });
+
+  const retry = await screen.findByRole('button', { name: '立即重试本分管' });
+  const card = retry.closest('[data-tone="waiting"]')!;
+  expect(card).toHaveTextContent(pending.message);
+  expect(card.querySelector('time')).toHaveAttribute('datetime', next);
+  expect(within(card as HTMLElement).getByRole('link', { name: '前往机器页检查' })).toHaveAttribute('href', '#/machines');
+  expect(screen.queryByText(/负责人已停摆/)).toBeNull();
+  expect(screen.queryByRole('button', { name: '重启负责人' })).toBeNull();
+  await user.click(retry);
+  await waitFor(() => expect(screen.queryByText(pending.message)).toBeNull());
+  expect(calls).toEqual([{ path: '/api/projects/p1/leads/lead-ops/retry', method: 'POST', body: {} }]);
 });
 
 test('N-lead project switches channels and wakes dormant lead', async () => {

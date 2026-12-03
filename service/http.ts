@@ -480,7 +480,7 @@ export interface HttpOptions {
   ledger: Ledger;
   tools: Pick<Tools, 'names' | 'list' | 'call'>;
   auth: Auth;
-  session: Pick<SessionHost, 'admitTool' | 'toolTokens' | 'projectOfToken' | 'kick' | 'interrupt' | 'restart'> & Partial<Pick<SessionHost, 'releaseProject' | 'scopeOfToken'>> & {
+  session: Pick<SessionHost, 'admitTool' | 'toolTokens' | 'projectOfToken' | 'kick' | 'interrupt' | 'restart' | 'retryLead'> & Partial<Pick<SessionHost, 'releaseProject' | 'scopeOfToken'>> & {
     status(): Omit<ReturnType<SessionHost['status']>, 'resting_until' | 'projects'> & {
       resting_until?: string | null;
       projects: (Omit<ReturnType<SessionHost['status']>['projects'][number], 'resting_until' | 'lead_id' | 'offline_reason' | 'turn_started_at' | 'remote_status_unknown'> & { resting_until?: string | null; lead_id?: string | null; offline_reason?: string | null; turn_started_at?: string | null; remote_status_unknown?: boolean })[];
@@ -3389,7 +3389,8 @@ export function createHttp(options: HttpOptions) {
       // How many of the old global record's messages are linked to this project (§6).
       legacy: leadId === null ? ledger.countMessages({ legacy: true, projectId, direction: 'in' }) : 0,
       busy: status?.turn ?? null,
-      router_error: router.host_error ?? status?.error ?? (effectiveAccount === null ? router.error : null),
+      router_error: router.host_error ?? (status ? status.error
+        : effectiveAccount === null && lead?.placement_mode !== 'machine' ? router.error : null),
       ...(status?.offline_reason ? { offline_reason: status.offline_reason } : {}),
       remote_status_unknown: status?.remote_status_unknown === true,
     };
@@ -3425,7 +3426,7 @@ export function createHttp(options: HttpOptions) {
     const router = session.status();
     const status = router.projects.find((each) => each.project_id === projectId && each.lead_id === lead.id);
     const onlineMachines: string[] = [];
-    let offlineReason: string | null = status?.offline_reason ?? null;
+    let offlineReason: string | null = null;
     if (lead.placement_mode === 'machine') {
       const allMachines = ledger.listMachines();
       const pool = lead.placement_machines
@@ -3434,17 +3435,18 @@ export function createHttp(options: HttpOptions) {
       for (const m of pool) {
         if (options.nodes.connected(m.id)) onlineMachines.push(m.id);
       }
-      if (!offlineReason && !status?.turn && lead.state === 'active' && lead.offline_policy !== 'fallback_host') {
-        const capable = pool.filter((m) => options.nodes.connected(m.id) && (options.nodes.supportsLeadTurns?.(m.id) ?? false));
-        if (capable.length === 0) {
-          offlineReason = onlineMachines.length > 0
-            ? `节点客户端待升级（${onlineMachines.join('、')}）`
-            : pool.length > 0
-              ? `托管机器离线（${pool.map((m) => m.id).join('、')}）`
-              : '未配置候选托管机器';
-        }
+      if (!status?.turn && lead.state === 'active' && lead.offline_policy === 'queue'
+        && !onlineMachines.some((id) => options.nodes.supportsLeadTurns?.(id))) {
+        offlineReason = onlineMachines.length > 0
+          ? `节点客户端待升级（${onlineMachines.join('、')}）`
+          : pool.length > 0
+            ? `托管机器离线（${pool.map((m) => m.id).join('、')}）`
+            : '未配置候选托管机器';
       }
     }
+    const notice = lead.placement_mode === 'machine' ? status?.remote_notice : null;
+    const remoteNotice = notice && notice.kind !== 'offline' ? notice
+      : offlineReason ? { kind: 'offline', message: offlineReason } : null;
     const normalized = opts?.allTasks && opts?.attentionCtx
       ? scopeOwnerReadyAndWaiting(projectId, lead.id, opts.allTasks, opts.attentionCtx)
       : null;
@@ -3459,6 +3461,7 @@ export function createHttp(options: HttpOptions) {
       effective_grants: ledger.effectiveProjectGrants(projectId, lead.id),
       online_machines: onlineMachines,
       offline_reason: offlineReason,
+      remote_notice: remoteNotice,
       remote_status_unknown: status?.remote_status_unknown === true,
       error: status?.error ?? null,
     };
@@ -3543,6 +3546,16 @@ export function createHttp(options: HttpOptions) {
     const lead = ledger.activateLead(leadId, { actor: CONSOLE_ACTOR });
     stream.publish('changed', {});
     session.kick();
+    sendJson(response, 200, { lead: leadRuntimeView(projectId, lead) });
+  }
+
+  function retryProjectLead(response: ServerResponse, projectId: string, leadId: string): void {
+    requireSteady('重试分管负责人');
+    const lead = requireProjectLead(projectId, leadId);
+    if (lead.placement_mode !== 'machine' || lead.state !== 'active') {
+      throw new HttpError(409, '只有正在使用的远程托管分管可以重试');
+    }
+    session.retryLead(projectId, leadId);
     sendJson(response, 200, { lead: leadRuntimeView(projectId, lead) });
   }
 
@@ -5269,7 +5282,7 @@ export function createHttp(options: HttpOptions) {
   // The record first: a restart the ledger cannot record does not happen.
   function restartRouter(response: ServerResponse): void {
     requireSteady('重启负责人');
-    const waitingFor = session.status().turn;
+    const waitingFor = session.status().projects.find((scope) => scope.pid !== null && scope.turn)?.turn ?? null;
     ledger.noteAction('router.restart', { actor: CONSOLE_ACTOR });
     void session.restart();
     sendJson(response, 202, { restarting: true, waiting_for_turn: waitingFor });
@@ -5835,6 +5848,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/messages', outside: true, handle: ({ request, response }) => postMessage(request, response) },
     { method: 'GET', path: '/api/stream', outside: true, handle: attachStream },
     { method: 'GET', path: '/api/state', outside: true, handle: ({ response }) => sendJson(response, 200, stateOf()) },
+    { method: 'GET', path: '/api/status', outside: true, handle: ({ response }) => sendJson(response, 200, stateOf()) },
     { method: 'GET', path: '/api/tasks', outside: true, handle: listTasks },
     { method: 'GET', path: '/api/tasks/ended', outside: true, handle: listEndedWorks },
     { method: 'GET', path: '/api/summary', outside: true, handle: ({ response, visitor }) => sendJson(response, 200, summary(visitor)) },
@@ -6720,6 +6734,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'GET', path: '/api/projects/:id/leads', outside: true, handle: ({ request, response, params, url }) => listProjectLeads(response, params[0]!, url.searchParams.get('include_retired') === '1') },
     { method: 'POST', path: '/api/projects/:id/leads', outside: true, handle: ({ request, response, params }) => createProjectLead(request, response, params[0]!) },
     { method: 'PUT', path: '/api/projects/:id/leads/:leadId', outside: true, handle: ({ request, response, params }) => updateProjectLead(request, response, params[0]!, params[1]!) },
+    { method: 'POST', path: '/api/projects/:id/leads/:leadId/retry', outside: true, handle: ({ response, params }) => retryProjectLead(response, params[0]!, params[1]!) },
     { method: 'POST', path: '/api/projects/:id/leads/:leadId/activate', outside: true, handle: ({ response, params }) => activateProjectLead(response, params[0]!, params[1]!) },
     { method: 'POST', path: '/api/projects/:id/leads/:leadId/retire', outside: true, handle: ({ request, response, params }) => retireProjectLead(request, response, params[0]!, params[1]!) },
     { method: 'POST', path: '/api/projects/:id/leads/:leadId/revoke-merge', outside: true, handle: ({ response, params }) => revokeMergeProjectLead(response, params[0]!, params[1]!) },

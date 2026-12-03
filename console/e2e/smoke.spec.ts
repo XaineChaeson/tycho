@@ -1043,6 +1043,40 @@ test('pool member versions and warnings reflect the node polls', async ({}, test
   await page.screenshot({ path: testInfo.outputPath('pool-node-versions.png') });
 });
 
+// A real disconnected node keeps the lead's message queued and exposes only a scoped retry.
+test('a hosted lead waiting for its machine can retry without restarting the project router', async ({}, testInfo) => {
+  await page.setViewportSize(DESK);
+  const headers = { Origin: stage.url };
+  const created = await page.request.post('/api/projects', { headers, data: { name: '服务运维' } });
+  expect(created.status()).toBe(201);
+  const { project } = await created.json();
+  const leads = `/api/projects/${project.id}/leads`;
+  const added = await page.request.post(leads, { headers, data: {
+    name: '告警值守', charter: '查看内网告警并跟进处理进度', placement_mode: 'machine', placement_machines: ['h2'],
+  } });
+  expect(added.status()).toBe(201);
+  const { lead } = await added.json();
+  await page.goto(`/#/projects/${project.id}?lead=${lead.id}`);
+  const box = page.locator('[data-slot="composer-box"] textarea');
+  await box.fill('请检查内网服务的最新告警');
+  await box.press('Enter');
+  await expect(page.getByRole('log').getByText('请检查内网服务的最新告警', { exact: true })).toBeVisible();
+  await expect.poll(async () => {
+    const { router } = await (await page.request.get('/api/state')).json();
+    return router.projects.find((row: { lead_id: string | null }) => row.lead_id === lead.id)?.remote_notice?.kind;
+  }).toBe('offline');
+  const retry = page.getByRole('button', { name: '立即重试本分管' });
+  await expect(retry).toBeVisible();
+  await expect(page.getByRole('link', { name: '前往机器页检查' })).toHaveAttribute('href', '#/machines');
+  await expect(page.getByText(/负责人已停摆/)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '重启负责人' })).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath('remote-lead-notice-ui.png') });
+  const response = page.waitForResponse((reply) =>
+    reply.request().method() === 'POST' && new URL(reply.url()).pathname === `${leads}/${lead.id}/retry`);
+  await retry.click();
+  expect((await response).ok()).toBe(true);
+});
+
 test('logging out ends the session', async () => {
   await page.setViewportSize(DESK);
   await page.goto('/#/');

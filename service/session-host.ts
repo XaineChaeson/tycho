@@ -18,6 +18,7 @@ import { codexRouterEnv } from './codex-router-safety.ts';
 import type { Tier, Usage } from '../adapters/types.ts';
 import type { SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
 import type { LeadTurnSteerOutcome, NodeLeadTurnSteerSettlement } from '../shared/node-protocol.ts';
+import type { RemoteLeadNotice } from '../shared/labels.ts';
 import type { RouterKnowledge } from './knowledge-brief.ts';
 import type { Ledger } from './ledger.ts';
 import type { ContextRow, MessageRow } from './messages.ts';
@@ -107,6 +108,7 @@ const routerLoginFix = (executor?: string): string => {
 const accountLoginFix = (account: string): string =>
   `到账号页给账号 ${account} 点“重新登录”，或在“设置 › 负责人”里换一个账号，然后点“重启负责人”`;
 const REASON_CHARS = 200;
+const REMOTE_START_RETRY_MS = [5000, 10000, 20000, 30000, 60000] as const;
 
 // An account's token is in the Router's environment (the CLI on Windows takes none on a
 // descriptor). CLAUDE_CODE_SUBPROCESS_ENV_SCRUB scrubs auth/API-key variables from every
@@ -221,6 +223,7 @@ export interface RemoteLeadTurnRunner {
     toolsAdmitted?: number;
     error?: string;
     interrupted?: boolean;
+    notDelivered?: boolean;
     outcomeUnknown?: boolean;
   }>;
   stopTurn?(projectId: string, leadId: string): Promise<void>;
@@ -321,8 +324,8 @@ interface Driver {
   leadId: string | null;
   binding?: string | null;
   error?: string;
-  lastRemoteError?: string | null;
-  offlineNotice?: string | null;
+  remoteNotice?: RemoteLeadNotice;
+  retryTimer?: NodeJS.Timeout;
   remoteActive?: boolean;
   remoteTurn?: RemoteTurnState;
   steering?: boolean;
@@ -712,7 +715,7 @@ export function createSessionHost(options: SessionHostOptions) {
 
   function bindingUnavailable(reason: string, driver?: Driver): void {
     if (driver && (driver.binding != null || driver.leadId !== null)) {
-      if (!driver.error) quietly('发送停摆通知', () => options.onHalt?.(reason));
+      if (!driver.error && driver.leadId === null) quietly('发送停摆通知', () => options.onHalt?.(reason));
       driver.error ??= reason;
       driver.acceptingTools = false;
     } else {
@@ -1824,6 +1827,7 @@ export function createSessionHost(options: SessionHostOptions) {
       if (outcome.kind === 'result' && !outcome.isError && !current.interrupted) {
         current.settledAs = 'processed';
         replied = finishProcessed(current, outcome.text);
+        d.remoteNotice = undefined;
         finished = true;
       }
     } catch (err) {
@@ -1941,19 +1945,25 @@ export function createSessionHost(options: SessionHostOptions) {
       if (d.leadId !== null && options.remoteLeadTurn !== undefined) {
         const placement = options.remoteLeadTurn.shouldHandle(d.projectId, d.leadId);
         if (placement.mode === 'queue') {
-          if (d.offlineNotice !== placement.reason) {
-            d.offlineNotice = placement.reason;
+          if (d.remoteNotice?.kind !== 'offline' || d.remoteNotice.message !== placement.reason) {
+            d.remoteNotice = { kind: 'offline', message: placement.reason };
             publish('changed', {});
           }
           return;
         }
-        if (d.offlineNotice) {
-          d.offlineNotice = null;
+        if (d.remoteNotice?.kind === 'offline') {
+          d.remoteNotice = undefined;
           publish('changed', {});
         }
         if (placement.mode === 'machine') {
           if (!mayStart() || d.error) return;
-          if (!ledger.hasReceivedMessage(d.projectId, d.leadId)) return;
+          if (!ledger.hasReceivedMessage(d.projectId, d.leadId)) {
+            if (d.remoteNotice?.kind === 'retrying') {
+              clearRemoteNotice(d);
+              publish('changed', {});
+            }
+            return;
+          }
           if (d.proc) {
             d.acceptingTools = false;
             await reap(d.proc);
@@ -2079,6 +2089,7 @@ export function createSessionHost(options: SessionHostOptions) {
           let replied = false;
           let shouldRetryResume = false;
           let shouldYieldRest = false;
+          let undelivered: string | undefined;
           try {
             const res = await options.remoteLeadTurn.runTurn({
               projectId: d.projectId,
@@ -2141,11 +2152,11 @@ export function createSessionHost(options: SessionHostOptions) {
             if (!wasResumed && !contextOpening.has(context.id) && res.ok) {
               contextOpening.set(context.id, res.contextTokens ?? null);
             }
-            ledger.touchContext(context.id, res.contextTokens);
+            if (!res.notDelivered) ledger.touchContext(context.id, res.contextTokens);
             const finalBody = (res.finalText ?? draftText).trim();
             if (res.ok) {
               d.sentCatalog = catalog;
-              d.lastRemoteError = null;
+              d.remoteNotice = undefined;
               remoteResumeRetried.delete(taken.message.id);
               remoteQuotaRetried.delete(taken.message.id);
               remoteTurn.settledAs = 'processed';
@@ -2171,13 +2182,14 @@ export function createSessionHost(options: SessionHostOptions) {
               publish('changed', {});
             } else {
               const safeErr = hide(res.error ?? '分管托管回合执行失败');
-              const isQuotaFailure = !res.interrupted && !res.outcomeUnknown && REMOTE_QUOTA_RE.test(safeErr);
+              const isQuotaFailure = !res.notDelivered && !res.interrupted && !res.outcomeUnknown && REMOTE_QUOTA_RE.test(safeErr);
               if (isQuotaFailure && spec.account) {
                 quietly('记录远程分管登录额度用完', () => ledger.restRouterLogin(
                   spec.account!, { message: safeErr.slice(0, REASON_CHARS) }, spec.credentialRef ?? null, spec.loginGeneration ?? null,
                 ));
               }
               const canRetryResume = !res.interrupted
+                && res.notDelivered !== true
                 && !res.outcomeUnknown
                 && wasResumed
                 && res.initSeen === false
@@ -2187,13 +2199,15 @@ export function createSessionHost(options: SessionHostOptions) {
                 && (res.toolsAdmitted ?? 0) === 0
                 && taken.message.channel === 'internal'
                 && !remoteQuotaRetried.has(taken.message.id);
-              log(`机器 ${placement.machineId} 托管分管 ${d.leadId} 回合未完成（${res.interrupted ? '已中断' : canRetryResume ? '续接被拒，将自动重建上下文重试' : canRequeueQuota ? '额度受限，将放回队列切换执行器或等额度恢复' : '失败'}）：${safeErr}`);
+              log(`机器 ${placement.machineId} 托管分管 ${d.leadId} 回合未完成（${res.notDelivered ? '未送达，将稍后重试' : res.interrupted ? '已中断' : canRetryResume ? '续接被拒，将自动重建上下文重试' : canRequeueQuota ? '额度受限，将放回队列切换执行器或等额度恢复' : '失败'}）：${safeErr}`);
               quietly('记录远程分管回合结果', () => ledger.finishRouterExchange(
                 exchangeId,
                 res.interrupted ? 'interrupted' : 'failed',
                 routerTurnText(safeErr, hide),
               ));
-              if (canRetryResume) {
+              if (res.notDelivered) {
+                undelivered = safeErr;
+              } else if (canRetryResume) {
                 shouldRetryResume = true;
                 remoteResumeRetried.add(taken.message.id);
                 closeContext(context, '续接失败');
@@ -2206,7 +2220,7 @@ export function createSessionHost(options: SessionHostOptions) {
               } else if (canRequeueQuota) {
                 remoteQuotaRetried.add(taken.message.id);
                 closeContext(context, '额度用完，等待恢复或切换执行器');
-                d.lastRemoteError = safeErr;
+                d.remoteNotice = { kind: 'failed', message: safeErr };
                 const allMsgs = [taken.message, ...remoteTurn.attached];
                 quietly('把远程分管额度受限的内部消息放回队列', () => ledger.transaction(() => {
                   for (const msg of allMsgs) ledger.requeueMessage(msg.id, `远程分管额度受限且未提交任何操作，放回队列等切换或恢复：${safeErr.slice(0, 160)}`);
@@ -2232,7 +2246,7 @@ export function createSessionHost(options: SessionHostOptions) {
                 if (!res.interrupted) {
                   // Close broken context so subsequent messages rebuild cleanly instead of looping on a dead session_ref.
                   closeContext(context, `托管回合失败：${safeErr.slice(0, 120)}`);
-                  d.lastRemoteError = safeErr;
+                  d.remoteNotice = { kind: 'failed', message: safeErr };
                 }
                 for (const msg of allMsgs) {
                   publish('message', ledger.getMessage(msg.id));
@@ -2255,12 +2269,12 @@ export function createSessionHost(options: SessionHostOptions) {
               observe((o) => o.onTurnEnd(msg.id, 'unverified', false));
             }
             closeContext(context, `托管回合异常：${safeErr.slice(0, 120)}`);
-            d.lastRemoteError = safeErr;
+            d.remoteNotice = { kind: 'failed', message: safeErr };
             publish('changed', {});
           } finally {
             remoteTurn.ending = true;
             if (d.steeringPromise) await d.steeringPromise;
-            if (remoteTurn.unknownSteers.size > 0) {
+            if (undelivered === undefined && remoteTurn.unknownSteers.size > 0) {
               const unresolvedIds = [...remoteTurn.unknownSteers.values()].flatMap((each) => each.ids);
               remoteTurn.unknownSteers.clear();
               settleUnknownSteers(d, taken.message.id, remoteTurn.segmentId, unresolvedIds);
@@ -2269,12 +2283,26 @@ export function createSessionHost(options: SessionHostOptions) {
             d.remoteTurn = undefined;
             publish('changed', {});
           }
+          if (undelivered !== undefined) {
+            const messages = [taken.message, ...remoteTurn.attached];
+            ledger.transaction(() => {
+              for (const msg of messages) ledger.requeueMessage(msg.id, `分管启动命令未送达：${undelivered}`);
+            });
+            scheduleRemoteRetry(d, undelivered);
+            for (const msg of messages) publish('message', ledger.getMessage(msg.id));
+            publish('changed', {});
+            return;
+          }
           if (shouldYieldRest) return;
           if (shouldRetryResume) continue;
           continue;
         }
       }
-      if (binding === null ? defaultError : d.error) return;
+      if (d.remoteNotice?.kind === 'retrying') {
+        clearRemoteNotice(d);
+        publish('changed', {});
+      }
+      if (d.error || (binding === null && defaultError)) return;
       // §3: what a process cannot go on with is settled before the next message — a new topic
       // or knowledge that no longer holds — never in the middle of a turn.
       if (d.proc) {
@@ -2516,6 +2544,7 @@ export function createSessionHost(options: SessionHostOptions) {
 
   function kickScope(projectId: string, leadId: string | null = null): void {
     const d = driverOf(projectId, leadId);
+    if (d.retryTimer) return;
     if (d.draining) {
       void trySteerActiveTurn(d);
       return;
@@ -2525,6 +2554,56 @@ export function createSessionHost(options: SessionHostOptions) {
       .finally(() => {
         d.draining = undefined;
       });
+  }
+
+  function scheduleRemoteRetry(d: Driver, message: string): void {
+    const attempts = (d.remoteNotice?.attempts ?? 0) + 1;
+    const delay = REMOTE_START_RETRY_MS[Math.min(attempts, REMOTE_START_RETRY_MS.length) - 1]!;
+    d.remoteNotice = { kind: 'retrying', message, attempts, next_retry_at: new Date(Date.now() + delay).toISOString() };
+    if (stopped) return;
+    d.retryTimer = setTimeout(() => {
+      d.retryTimer = undefined;
+      if (d.remoteNotice?.kind === 'retrying') delete d.remoteNotice.next_retry_at;
+      kickScope(d.projectId, d.leadId);
+    }, delay);
+    d.retryTimer.unref();
+  }
+
+  function clearRemoteNotice(d: Driver): void {
+    clearTimeout(d.retryTimer);
+    d.retryTimer = undefined;
+    d.remoteNotice = undefined;
+  }
+
+  function retryLead(projectId: string, leadId: string): void {
+    const d = driverOf(projectId, leadId);
+    clearRemoteNotice(d);
+    publish('changed', {});
+    if (d.remoteActive) return;
+    const wake = (): void => {
+      if (timer && !heldBack()) kickScope(projectId, leadId);
+    };
+    if (d.draining) void d.draining.then(wake);
+    else wake();
+  }
+
+  function machineBack(machineId: string): void {
+    const machine = ledger.getMachine(machineId);
+    if (!machine) return;
+    for (const d of everyDriver()) {
+      if (!d.leadId || (d.remoteNotice?.kind !== 'offline' && d.remoteNotice?.kind !== 'retrying')) continue;
+      const lead = ledger.findLead(d.leadId);
+      if (lead?.placement_mode === 'machine' && lead.placement_machines.some(ref => ref === machineId || ref === machine.uid)) {
+        retryLead(d.projectId, d.leadId);
+      }
+    }
+  }
+
+  function scopeError(d: Driver): string | null {
+    if (d.error) return d.error;
+    if (!defaultError || d.binding != null) return null;
+    const placement = d.leadId ? options.remoteLeadTurn?.shouldHandle(d.projectId, d.leadId) : undefined;
+    return !placement || placement.mode === 'host' ? defaultError : null;
   }
 
   // `arrived`: the message this kick is for, to say so if it has to wait.
@@ -2672,7 +2751,8 @@ export function createSessionHost(options: SessionHostOptions) {
     restarting ??= (async () => {
       try {
         await started.promise;
-        await Promise.all(everyDriver().map(({ draining }) => draining));
+        // Remote processes stay with their nodes and keep verifying the original turn.
+        await Promise.all(everyDriver().filter(d => !d.remoteActive).map(({ draining }) => draining));
         await Promise.all(everyDriver().map(({ reaping }) => reaping));
         halted = undefined;
         defaultError = undefined;
@@ -2680,7 +2760,7 @@ export function createSessionHost(options: SessionHostOptions) {
         for (const each of everyDriver()) {
           each.unusableDir = undefined;
           each.error = undefined;
-          each.lastRemoteError = null;
+          clearRemoteNotice(each);
         }
         await Promise.all(procs().map(reap));
         await barrierOver();
@@ -2706,6 +2786,7 @@ export function createSessionHost(options: SessionHostOptions) {
     for (const d of matched) {
       clearTimeout(d.idleTimer);
       clearTimeout(d.restTimer);
+      clearRemoteNotice(d);
       if (opts.interrupt && d.turn) {
         interruptDriver(d);
         if (d.draining) await Promise.race([d.draining, sleep(stopGraceMs())]);
@@ -2734,6 +2815,8 @@ export function createSessionHost(options: SessionHostOptions) {
 
   return {
     kick,
+    retryLead,
+    machineBack,
     interrupt,
     admitTool,
     restart,
@@ -2761,7 +2844,7 @@ export function createSessionHost(options: SessionHostOptions) {
         const id = d.turn?.message.id ?? d.remoteTurn?.message.id;
         return id ? [id] : [];
       });
-      const turn = turns.at(0);
+      const turn = restarting ? everyDriver().find((d) => d.turn)?.turn?.message.id : turns.at(0);
       const projects = everyDriver().map((d) => ({
         project_id: d.projectId,
         lead_id: d.leadId,
@@ -2770,8 +2853,9 @@ export function createSessionHost(options: SessionHostOptions) {
         turn: d.turn?.message.id ?? d.remoteTurn?.message.id ?? null,
         turn_started_at: d.turn?.startedAt ?? d.remoteTurn?.startedAt ?? null,
         context_id: d.proc?.context.id ?? d.remoteTurn?.contextId ?? null,
-        error: d.error ?? (d.remoteActive ? null : d.lastRemoteError) ?? (d.binding == null ? defaultError ?? null : null),
-        offline_reason: d.offlineNotice ?? null,
+        error: scopeError(d),
+        remote_notice: d.remoteNotice ?? null,
+        offline_reason: d.remoteNotice?.kind === 'offline' ? d.remoteNotice.message : null,
         remote_status_unknown: d.remoteTurn?.statusUnknown === true,
         resting_until: restingIso(d.proc ? d.proc.loginId : d.lastLoginId),
       }));
@@ -2855,6 +2939,7 @@ export function createSessionHost(options: SessionHostOptions) {
       for (const d of everyDriver()) {
         clearTimeout(d.idleTimer);
         clearTimeout(d.restTimer);
+        clearRemoteNotice(d);
       }
       interrupt();
       const pending = everyDriver().map(({ draining }) => draining).filter((each) => each !== undefined);

@@ -1,6 +1,8 @@
+// Prevent replay after ambiguous delivery and loss of healthy sessions or queued work before delivery.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { createLeadTurnAuth } from '../service/lead-turn-auth.ts';
 import { createNodes, NodeCommandTimeout } from '../service/nodes.ts';
 import { createRemoteLeadTurns } from '../service/remote-lead-turns.ts';
@@ -8,11 +10,15 @@ import { createSessionHost } from '../service/session-host.ts';
 import { fixture, NODES_TUNED, ROUTER_TUNED, USER } from './helpers.ts';
 
 const FACTS = { node_id: 'a1b2c3d4e5f60708', name: 'remote-lead', hostname: 'remote-lead', platform: 'test' };
+const remoteOnly = { find: async () => [], kill: async () => assert.fail('unexpected local process') };
 
-function hostedLead(t: TestContext, graceMs = 4000) {
+function hostedLead(t: TestContext, graceMs = 4000, degraded = () => false) {
   const f = fixture(t);
   const logs: string[] = [];
-  const nodes = createNodes({ ...NODES_TUNED, ledger: f.ledger, pollHoldMs: () => 1000, log: (line) => logs.push(line) });
+  const nodes = createNodes({
+    ...NODES_TUNED, ledger: f.ledger, pollHoldMs: () => 1000, log: (line) => logs.push(line),
+    barriers: () => ({ degraded: degraded(), recovering: false }),
+  });
   const registration = nodes.register(FACTS);
   const machine = nodes.approve(registration.code, USER)!;
   const lead = f.ledger.createLead(f.projectId, {
@@ -170,6 +176,171 @@ test('node command timeout reports the furthest observed delivery stage', { time
   assert.equal(h.report(received.id, {}), false);
   assert.equal(await idle, null);
 });
+
+test('a disconnected node rejects a new start before delivery', async (t) => {
+  const h = hostedLead(t);
+  const result = await h.run();
+  assert.equal(result.notDelivered, true);
+  assert.equal(result.toolsAdmitted, 0);
+  assert.deepEqual(h.changed, []);
+  assert.equal(h.auth.activeCount(), 0);
+});
+
+test('dropping a handed-out start behind a ledger barrier preserves the original turn', async (t) => {
+  let degraded = false;
+  const h = hostedLead(t, 4000, () => degraded);
+  const listening = h.poll();
+  const finished = h.run();
+  const start = await listening;
+  assert.equal(start?.kind, 'lead_turn_start');
+  degraded = true;
+  assert.equal(await h.poll(start.id), null);
+  await h.unknown;
+  degraded = false;
+  const status = await h.poll(start.id);
+  assert.equal(status?.kind, 'lead_turn_status');
+  assert.equal(status.turn_id, start.turn_id);
+  h.report(status.id, { turn_id: start.turn_id, state: 'completed', final_text: 'original completed' });
+  assert.equal((await finished).finalText, 'original completed');
+});
+
+test('a domain lead launch failure on its inherited binding only halts that lead', async (t) => {
+  const h = hostedLead(t);
+  const notices: string[] = [];
+  const host = createSessionHost({
+    ...ROUTER_TUNED, ledger: h.ledger, dataDir: h.dir, processes: remoteOnly, toolNames: [], turnTimeoutMs: () => 4000,
+    launchWith: async () => h.defaults.spec, log: () => {}, onHalt: (reason) => notices.push(reason),
+    remoteLeadTurn: {
+      ...h.remote.runner,
+      shouldHandle: () => ({ mode: 'machine', machineId: h.machine.id, machineUid: h.machine.uid, localAccess: 'readonly' }),
+      resolveLaunch: async () => { throw new Error('account unavailable'); },
+    },
+  });
+  try {
+    await host.start(1);
+    await nextTurn();
+    assert.match(host.status().projects.find((row) => row.lead_id === h.defaults.leadId)?.error ?? '', /account unavailable/);
+    assert.equal(host.status().error, null);
+    assert.deepEqual(notices, []);
+    assert.equal(h.ledger.getMessage(h.defaults.message.id).state, 'received');
+  } finally {
+    await host.stop();
+  }
+});
+
+test('restart and lead retry leave a remote verification in flight until the node answers', async (t) => {
+  const h = hostedLead(t);
+  const { leadId, message } = h.defaults;
+  const inFlight = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let starts = 0;
+  let stops = 0;
+  const host = createSessionHost({
+    ...ROUTER_TUNED, ledger: h.ledger, dataDir: h.dir, processes: remoteOnly, toolNames: [], turnTimeoutMs: () => 600000,
+    launchWith: async () => h.defaults.spec, log: () => {},
+    remoteLeadTurn: {
+      shouldHandle: () => ({ mode: 'machine', machineId: h.machine.id, machineUid: h.machine.uid, localAccess: 'readonly' }),
+      async runTurn(args) {
+        starts++;
+        args.onStatusUnknown?.(true);
+        inFlight.resolve();
+        await release.promise;
+        return { ok: true, replied: false };
+      },
+      async stopTurn() { stops++; },
+    },
+  });
+  try {
+    await host.start(1);
+    await inFlight.promise;
+    host.retryLead(h.projectId, leadId);
+    const restarted = host.restart();
+    await nextTurn();
+    assert.equal(host.status().restarting, false);
+    await restarted;
+    assert.deepEqual([starts, stops], [1, 0]);
+    assert.equal(host.status().projects.find((p) => p.lead_id === leadId)?.remote_status_unknown, true);
+    assert.equal(h.ledger.getMessage(message.id).state, 'processing');
+    release.resolve();
+    await nextTurn();
+    assert.equal(h.ledger.getMessage(message.id).state, 'processed');
+  } finally {
+    release.resolve();
+    await host.stop();
+  }
+});
+
+for (const wake of ['timer', 'reclaim']) {
+  test(`a start that timed out in the host queue resumes intact after ${wake}`, async (t) => {
+    const h = hostedLead(t);
+    const { context, message, leadId } = h.defaults;
+    h.ledger.setContextRef(context.id, context.session_ref!);
+    const second = h.ledger.receiveMessage({
+      projectId: h.projectId, leadId, channel: 'console', externalId: 'next', actor: 'user', text: 'second',
+    });
+    const taken: string[] = [];
+    const host = createSessionHost({
+      ...ROUTER_TUNED, ledger: h.ledger, dataDir: h.dir, processes: remoteOnly, toolNames: [],
+      launchWith: async () => h.defaults.spec, log: (line) => h.logs.push(line),
+      turnTimeoutMs: () => 4000,
+      remoteLeadTurn: { ...h.remote.runner, resolveLaunch: async () => h.defaults.spec },
+      observer: {
+        onQueued() {}, onTurnStart(id) { taken.push(id); }, onDraft() {}, onTool() {}, onTurnEnd() {},
+      },
+    });
+    try {
+      const initial = h.poll();
+      const ready = h.nodes.send(h.machine.id, { kind: 'lead_turn_status', turn_id: 'ready' });
+      h.report((await initial)!.id, {});
+      await ready;
+      h.nodes.onReclaim((id) => host.machineBack(id));
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+      await host.start(1);
+      await nextTurn();
+      for (const [i, delay] of (wake === 'timer' ? [5000, 10000, 20000, 30000, 60000, 60000] : [5000]).entries()) {
+        t.mock.timers.tick(120);
+        await nextTurn();
+        assert.equal(h.ledger.getContext(context.id)?.state, 'open', h.ledger.getContext(context.id)?.closed_reason ?? '');
+        assert.equal(h.ledger.currentContext(h.projectId, leadId)?.session_ref, 'previous-session');
+        assert.deepEqual([message.id, second.id].map((id) => h.ledger.getMessage(id).state), ['received', 'received']);
+        const scope = host.status().projects.find((p) => p.lead_id === leadId)!;
+        assert.equal(scope.error, null);
+        assert.equal(scope.remote_notice?.kind, 'retrying');
+        assert.equal(scope.remote_notice.attempts, i + 1);
+        assert.equal(scope.remote_notice.next_retry_at, new Date(Date.now() + delay).toISOString());
+        host.kick();
+        await nextTurn();
+        assert.deepEqual(taken, Array(i + 1).fill(message.id));
+        if (wake === 'timer') {
+          t.mock.timers.tick(delay);
+          await nextTurn();
+        }
+      }
+      if (wake === 'reclaim') h.nodes.leave(h.machine.id);
+      const start = await h.poll();
+      assert.equal(start?.kind, 'lead_turn_start');
+      assert.equal(start.session_ref, 'previous-session');
+      h.report(start.id, { turn_id: start.turn_id, started: true, pid: null });
+      const status = await h.poll(start.id);
+      assert.equal(status?.kind, 'lead_turn_status');
+      h.report(status.id, { turn_id: start.turn_id, state: 'completed', final_text: 'first reply' });
+      const next = await h.poll(status.id);
+      assert.equal(next?.kind, 'lead_turn_start');
+      h.report(next.id, { turn_id: next.turn_id, started: true, pid: null });
+      const nextStatus = await h.poll(next.id);
+      assert.equal(nextStatus?.kind, 'lead_turn_status');
+      h.report(nextStatus.id, { turn_id: next.turn_id, state: 'completed', final_text: 'second reply' });
+      await nextTurn();
+      assert.deepEqual([message.id, second.id].map((id) => h.ledger.getMessage(id).state), ['processed', 'processed']);
+      assert.equal(host.status().projects.find((p) => p.lead_id === leadId)?.remote_notice, null);
+    } finally {
+      const stopping = host.stop();
+      t.mock.timers.tick(60000);
+      t.mock.timers.reset();
+      await stopping;
+    }
+  });
+}
 
 test('session host keeps the resumed message processing and settles it once when verification expires', { timeout: 8000 }, async (t) => {
   const h = hostedLead(t);

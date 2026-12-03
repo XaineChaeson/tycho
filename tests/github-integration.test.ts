@@ -525,6 +525,7 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
       kick: () => {},
       interrupt: () => false,
       status: () => ({ alive: false, pid: null, turn: null, turns: [], error: null, host_error: null, restarting: false, waiting: null, launched: null, projects: [] }),
+      retryLead: () => {},
       restart: async () => {},
     },
     stream,

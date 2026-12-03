@@ -49,7 +49,7 @@ export interface CreateRemoteLeadTurnsOptions {
   toolNamesFor: (projectId: string, leadId: string) => string[];
   resolveLaunch?: (projectId: string, leadId: string, machineId: string) => Promise<RouterLaunch>;
   pollIntervalMs?: number;
-  commandTimeoutMs?: number;
+  commandTimeoutMs?: number | (() => number);
   disconnectGraceMs?: () => number;
   log?: (line: string) => void;
 }
@@ -108,6 +108,8 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
   const { ledger, nodes, leadTurnAuth } = options;
   const log = options.log ?? ((line: string) => console.error(`${new Date().toISOString()} ${line}`));
   const pollIntervalMs = Math.max(50, options.pollIntervalMs ?? 1000);
+  const commandTimeout = (limitMs: number): number => Math.min(limitMs,
+    typeof options.commandTimeoutMs === 'function' ? options.commandTimeoutMs() : options.commandTimeoutMs ?? limitMs);
   const pendingCredentials = new Map<string, PendingTurnCredential>();
   const activeTurns = new Map<string, ActiveRemoteTurn>();
 
@@ -195,7 +197,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     pendingCredentials.delete(active.turnId);
     if (!sameMachine(active)) return;
     await (active.stopping ??= nodes.send(
-      active.machineId, { kind: 'lead_turn_stop', turn_id: active.turnId }, options.commandTimeoutMs ?? 10_000,
+      active.machineId, { kind: 'lead_turn_stop', turn_id: active.turnId }, commandTimeout(10_000),
     ).then(() => {}, () => {
       log(`lead_turn turn_id=${active.turnId} phase=stop_unconfirmed`);
     }));
@@ -225,7 +227,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       const res = await nodes.send(
         active.machineId,
         { kind: 'lead_turn_steer', turn_id: active.turnId, text, request_id: requestId },
-        Math.min(options.commandTimeoutMs ?? 10_000, 8_000),
+        commandTimeout(8_000),
       ) as NodeLeadTurnSteerResult;
       const resolvedId = typeof res?.request_id === 'string' && res.request_id !== '' ? res.request_id : requestId;
       if (resolvedId !== requestId) {
@@ -398,6 +400,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       try {
         const cwd = resolveCwdForMachine(args.projectId, args.leadId, args.machineUid);
         const startAskedAt = performance.now();
+        let undelivered: string | undefined;
         const startResult = await nodes.send(
           args.machineId,
           {
@@ -418,16 +421,20 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
             tools_names: options.toolNamesFor(args.projectId, args.leadId),
             timeout_ms: args.turnTimeoutMs,
           },
-          Math.max(1, Math.min(options.commandTimeoutMs ?? 30_000, deadline - startAskedAt)),
+          Math.max(1, Math.min(commandTimeout(60_000), deadline - startAskedAt)),
         ).then((answer) => answer as NodeLeadTurnStartResult, (error: unknown) => {
-          if (error instanceof NodeCommandTimeout && error.phase === 'queued') {
-            return { started: false, turn_id: turnId, pid: null, error: error.message } satisfies NodeLeadTurnStartResult;
+          if ((error instanceof NodeAway || error instanceof NodeCommandTimeout) && error.phase === 'queued') {
+            undelivered = error.message;
+            return undefined;
           }
           // The original start may already be running. Query its ID and do not resend it.
           if (!active.cancel.signal.aborted) unknown(startAskedAt);
           return undefined;
         });
 
+        if (undelivered !== undefined) {
+          return { ok: false, replied: false, notDelivered: true, toolsAdmitted: 0, error: undelivered };
+        }
         if (!active.cancel.signal.aborted && startResult?.turn_id === turnId && startResult.started === false) {
           return {
             ok: false,
@@ -453,7 +460,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         while (!active.cancel.signal.aborted && performance.now() < bounds()) {
           const askedAt = performance.now();
           const status = await pollStatus(active, args.projectId,
-            Math.max(1, Math.min(options.commandTimeoutMs ?? 15_000, bounds() - askedAt)));
+            Math.max(1, Math.min(commandTimeout(15_000), bounds() - askedAt)));
           if (active.cancel.signal.aborted) break;
           // A missing turn can follow a restart or an as-yet unprocessed start.
           if (!status || status.state === 'missing') {

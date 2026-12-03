@@ -27,7 +27,7 @@ export interface ComposerTargetChipProps {
   projectId?: string | null;
   currentLogin?: string | null;
   currentMachine?: string | null;
-  routerError?: string | null;
+  fatalRouterError?: string | null;
   compact?: boolean;
 }
 
@@ -43,7 +43,7 @@ export function ComposerTargetChip({
   projectId,
   currentLogin,
   currentMachine,
-  routerError = null,
+  fatalRouterError = null,
   compact = false,
 }: ComposerTargetChipProps) {
   const { t } = useI18n();
@@ -92,8 +92,8 @@ export function ComposerTargetChip({
     const baseLabel = activeRouterId === null
       ? t('proj.chip.routerDefault')
       : t('proj.chip.routerAccount', { name: activeLogin?.name ?? activeRouterId, remaining: remainingSuffix });
-    const chipLabel = routerError ? t('proj.chip.routerStopped', { label: baseLabel }) : baseLabel;
-    const dotTone = routerError ? 'failed' : activeLogin ? chipToneOf(activeLogin) : 'ended';
+    const chipLabel = fatalRouterError ? t('proj.chip.routerStopped', { label: baseLabel }) : baseLabel;
+    const dotTone = fatalRouterError ? 'failed' : activeLogin ? chipToneOf(activeLogin) : 'ended';
     const canSwitch = Boolean(project);
 
     async function switchRouter(nextAccountId: string | null): Promise<void> {
