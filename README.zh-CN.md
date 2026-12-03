@@ -156,6 +156,7 @@ console.log(JSON.stringify({
 <details>
 <summary>四层知识、GitHub 领域 Wiki、跨机技能、零配置 MCP 与安全边界</summary>
 
+- **本地 Wiki 与恢复**。主机可在数据目录初始化 Git Wiki。不同页面可独立提交，同一页出现并发修改时需重新核对。每日备份为每个托管仓库保存 Git bundle。见[生产运维手册](docs/guide/operations.md)。
 - **GitHub 领域 LLM Wiki**：Host 统一拉取、按冻结提交索引（自动排除 `raw/`）、强制两级可见性与目录前缀隔离，内置每 6 小时零 Token 巡检（`review_after` 过期、断链、规则冲突对账），硬保护人类锁定区（`## My Notes` / `<!-- tycho:human-locked -->`），审批后自动提交并推送远端。
 - **零配置每轮 MCP 与 Streamable HTTP**：派发给 Claude Code 与 Codex 的轮次自动注入本轮专属 `tycho-knowledge` MCP（`0o600` 令牌文件，轮次结束自动吊销）；外部 CLI 可经 Streamable HTTP（`/api/knowledge/mcp/stream`）或 Stdio（`tycho knowledge-mcp --node`）接入。
 - **L1 规则、原生 FTS5 与跨机 `SKILL.md`**：内置中英混合 SQLite FTS5 + 别名检索与便携 JSONL 导入导出；主机以变更驱动方式维护 `<TYCHO_DATA>/skills/<slug>/SKILL.md` 增量镜像到授权节点（兜底异步刷新由 `node.skillsManifestRefreshMs` 控制），节点全局知识入口在稳态轮询时零 I/O 短路。
