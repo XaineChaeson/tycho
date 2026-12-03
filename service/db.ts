@@ -11,10 +11,11 @@ import { PENDING_MACHINE_UID, type Source } from '../shared/sources.ts';
 import { machineRemote } from '../shared/remote.ts';
 import { ulid } from './ids.ts';
 import { migrateTo60 } from './migrate-v60.ts';
+import { migrateTo61, type CutoverEnv } from './migrate-v61.ts';
 import { bindProjectHomeGuard } from './project-home-guard.ts';
 import { PROJECT_HOME_KEY_PREFIX, type ProjectHome, type ProjectOwnership } from './project-home.ts';
 
-export const SCHEMA_VERSION = 60;
+export const SCHEMA_VERSION = 61;
 // 42 adds admitted Router calls and links their committed business changes.
 // 41 is code sources (docs/design/code-sources.md; shared/sources.ts SOURCES_LEDGER_VERSION):
 // a project's repo/code_dir columns become an ordered sources list, and a Task is pinned to the
@@ -230,7 +231,6 @@ CREATE TABLE IF NOT EXISTS task (
   tier_reason TEXT,
   review_of_json TEXT,
   verdict_json TEXT,
-  knowledge_json TEXT,
   trigger_fire_id TEXT,
   -- The skills the Task names, which its rounds are given in full (docs/design/knowledge-and-skills.md §4.1).
   skills_json TEXT,
@@ -713,99 +713,6 @@ CREATE TABLE IF NOT EXISTS login_state (
   identity_json TEXT NOT NULL DEFAULT '{}'
 );
 
-CREATE TABLE IF NOT EXISTS knowledge (
-  id TEXT PRIMARY KEY,
-  created_at TEXT NOT NULL,
-  kind TEXT NOT NULL,
-  revision INTEGER NOT NULL,
-  state TEXT NOT NULL,
-  retired_at TEXT,
-  retired_by TEXT,
-  retired_reason TEXT,
-  replaced_by TEXT,
-  retired_proposal_id TEXT
-);
-
-CREATE TABLE IF NOT EXISTS knowledge_proposal (
-  id TEXT PRIMARY KEY,
-  created_at TEXT NOT NULL,
-  kind TEXT NOT NULL,
-  change_json TEXT NOT NULL,
-  final_json TEXT,
-  why_json TEXT NOT NULL,
-  source TEXT NOT NULL,
-  proposed_by TEXT NOT NULL,
-  client_id TEXT NOT NULL,
-  request_id TEXT,
-  task_id TEXT REFERENCES task(id),
-  run_id TEXT REFERENCES run(id),
-  amended_from TEXT REFERENCES knowledge_proposal(id),
-  next_id TEXT,
-  digest TEXT NOT NULL,
-  content_digest TEXT NOT NULL,
-  final_digest TEXT,
-  prior_rejection_id TEXT REFERENCES knowledge_proposal(id),
-  gate_task_id TEXT REFERENCES task(id),
-  gate_json TEXT,
-  owner_reasons_json TEXT,
-  state TEXT NOT NULL,
-  state_reason TEXT,
-  decided_at TEXT,
-  decided_by TEXT,
-  decided_via TEXT,
-  decision_note TEXT,
-  published_at TEXT,
-  reviewed_at TEXT,
-  reviewed_by TEXT
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS knowledge_proposal_request ON knowledge_proposal(client_id, request_id) WHERE request_id IS NOT NULL;
-
-CREATE TABLE IF NOT EXISTS knowledge_revision (
-  knowledge_id TEXT NOT NULL REFERENCES knowledge(id),
-  revision INTEGER NOT NULL,
-  created_at TEXT NOT NULL,
-  title TEXT NOT NULL,
-  when_to_use TEXT NOT NULL,
-  body TEXT NOT NULL,
-  projects_json TEXT,
-  loading TEXT NOT NULL,
-  roles_json TEXT NOT NULL,
-  proposal_id TEXT NOT NULL REFERENCES knowledge_proposal(id),
-  published_by TEXT NOT NULL,
-  search_phrases_json TEXT NOT NULL DEFAULT '[]',
-  PRIMARY KEY (knowledge_id, revision)
-);
-
-CREATE TABLE IF NOT EXISTS knowledge_evidence (
-  id TEXT PRIMARY KEY,
-  created_at TEXT NOT NULL,
-  proposal_id TEXT NOT NULL REFERENCES knowledge_proposal(id),
-  seq INTEGER NOT NULL,
-  source TEXT NOT NULL,
-  ref TEXT,
-  location TEXT NOT NULL,
-  excerpt TEXT NOT NULL,
-  captured_at TEXT NOT NULL,
-  sha256 TEXT NOT NULL,
-  submitted_by TEXT NOT NULL,
-  verified INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS knowledge_evidence_by_proposal ON knowledge_evidence(proposal_id);
-
-CREATE TABLE IF NOT EXISTS knowledge_client (
-  id TEXT PRIMARY KEY,
-  created_at TEXT NOT NULL,
-  name TEXT NOT NULL,
-  executor TEXT NOT NULL,
-  grants_json TEXT NOT NULL,
-  token_hash TEXT NOT NULL UNIQUE,
-  revoked_at TEXT,
-  last_used_at TEXT,
-  request_count INTEGER NOT NULL DEFAULT 0
-);
-
 -- What an executor reported as used: one row per model of a Worker round, a Router turn or
 -- a quota read (docs/design/usage.md). Exactly one of run_id, context_id and login_id says
 -- whose use it was: a round's or a context's login is the one it ran as. The figures are the
@@ -958,7 +865,11 @@ CREATE TABLE IF NOT EXISTS wiki_vault (
   default_path_prefixes_json TEXT NOT NULL DEFAULT '[]',
   last_patrol_at TEXT,
   last_patrol_issues INTEGER NOT NULL DEFAULT 0,
-  last_patrol_summary TEXT
+  last_patrol_summary TEXT,
+  -- The vault a write that names none goes to, and the write policy its directories follow.
+  is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+  default_write_policy TEXT NOT NULL DEFAULT 'propose' CHECK (default_write_policy IN ('propose', 'auto_commit')),
+  write_rules_json TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE TABLE IF NOT EXISTS wiki_grant (
@@ -994,6 +905,11 @@ CREATE TABLE IF NOT EXISTS wiki_page (
   updated_at TEXT NOT NULL,
   review_after TEXT,
   superseded_by TEXT,
+  -- Frontmatter the page carries, indexed: what a round carries whole, and which projects and
+  -- machines may see or run it. A NULL projects_json is "the frontmatter said nothing".
+  loading TEXT NOT NULL DEFAULT 'on_demand' CHECK (loading IN ('on_demand', 'resident')),
+  projects_json TEXT,
+  machines_json TEXT,
   PRIMARY KEY (vault_id, page_id)
 );
 CREATE INDEX IF NOT EXISTS wiki_page_by_path ON wiki_page(vault_id, path);
@@ -1021,28 +937,6 @@ CREATE TABLE IF NOT EXISTS wiki_proposal (
   applied_commit TEXT
 );
 CREATE INDEX IF NOT EXISTS wiki_proposal_by_vault ON wiki_proposal(vault_id, status);
-
--- Explicit cross-project pinned read-only references (freezes exact version + sha256;
--- revoking blocks future dispatches while keeping historical snapshots auditable).
-CREATE TABLE IF NOT EXISTS cross_project_ref (
-  id TEXT PRIMARY KEY,
-  created_at TEXT NOT NULL,
-  source_project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
-  target_project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
-  ref_kind TEXT NOT NULL CHECK (ref_kind IN ('project_file', 'knowledge', 'wiki_page', 'artifact')),
-  source_ref_id TEXT NOT NULL,
-  pinned_version TEXT NOT NULL,
-  title TEXT NOT NULL,
-  summary TEXT NOT NULL DEFAULT '',
-  content_sha256 TEXT NOT NULL,
-  frozen_bytes INTEGER NOT NULL DEFAULT 0,
-  granted_by TEXT NOT NULL,
-  revoked_at TEXT,
-  revoked_by TEXT,
-  revoke_reason TEXT
-);
-CREATE INDEX IF NOT EXISTS cross_project_ref_by_target ON cross_project_ref(target_project_id, revoked_at);
-CREATE INDEX IF NOT EXISTS cross_project_ref_by_source ON cross_project_ref(source_project_id, revoked_at);
 
 -- Intra-project producer -> consumer artifact contract dependencies with structured
 -- clarifications and coalesced notification versions (prevents wakeup fan-out avalanches).
@@ -1154,7 +1048,7 @@ const staleTierReason = (name: string): string => `旧档位名 ${name} 系统�
 // `rebuilds`: the step makes again a table other tables refer to (SQLite's own way to change a
 // column), which dropping the old one would refuse with foreign keys on; it runs with them off
 // and checks itself that no reference broke. Every other step keeps them on.
-type Migration = ((conn: DatabaseSync) => void) & { rebuilds?: true };
+type Migration = ((conn: DatabaseSync, env: CutoverEnv) => void) & { rebuilds?: true };
 
 // A project's old code directory as its `origin` names it, when the machine may be handed that
 // address: read from git, and null for a directory that is not a repository, has no origin, or
@@ -3302,6 +3196,7 @@ DELETE FROM trigger_rule WHERE source = 'webhook';`);
     beginPerfStateCoverage(conn, nowIso());
   },
   59: migrateTo60,
+  60: migrateTo61,
 };
 
 // The tables a ledger of each version cannot be without: what tells one from a file that
@@ -3458,6 +3353,10 @@ const LEDGER_TABLES: Record<number, readonly string[]> = {
     'knowledge', 'knowledge_proposal', 'knowledge_revision', 'knowledge_evidence', 'knowledge_client', 'router_segment', 'router_context', 'front_desk', 'push',
     'trigger_rule', 'trigger_fire', 'trigger_cursor', 'inbound_source', 'inbound_key', 'usage', 'work_cleanup', 'machine_login_refusal', 'router_call', 'router_exchange', 'router_template', 'inbound_receipt_reply', 'project_file', 'project_files_cleanup', 'im_group_binding', 'im_group_context',
     'wiki_vault', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'cross_project_ref', 'task_contract', 'project_lead', 'skill_source', 'node_pool', 'perf_task_state', 'perf_lead_poll'],
+  61: [...V4_TABLES.filter((table) => table !== 'router_session' && table !== 'decision'), 'account', 'machine', 'machine_login', 'login_state', 'machine_invite', 'machine_material',
+    'router_segment', 'router_context', 'front_desk', 'push',
+    'trigger_rule', 'trigger_fire', 'trigger_cursor', 'inbound_source', 'inbound_key', 'usage', 'work_cleanup', 'machine_login_refusal', 'router_call', 'router_exchange', 'router_template', 'inbound_receipt_reply', 'project_file', 'project_files_cleanup', 'im_group_binding', 'im_group_context',
+    'wiki_vault', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'task_contract', 'project_lead', 'skill_source', 'node_pool', 'perf_task_state', 'perf_lead_poll'],
 };
 
 interface MigrationHooks {
@@ -3708,7 +3607,7 @@ function connect(path: string, readOnly: boolean, hooks: MigrationHooks = {}, op
     if (!readOnly) applyDurability(conn);
     if (version === undefined) applySchema(conn);
     else {
-      migrate(conn, version, SCHEMA_VERSION, MIGRATIONS, hooks);
+      migrate(conn, version, SCHEMA_VERSION, MIGRATIONS, hooks, cutoverEnv(path));
       if (!readOnly) ensureHotPathIndexes(conn);
     }
     return conn;
@@ -3769,6 +3668,14 @@ function copyBeforeUpgrade(conn: DatabaseSync, path: string, version: number): s
   return copy;
 }
 
+// Where a migration may write beside the ledger: the same two directories the running service
+// uses, derived the one way (service/ledger.ts derives its skills directory identically).
+function cutoverEnv(path: string): CutoverEnv {
+  if (path === ':memory:' || path.startsWith('file:')) return { dataDir: null, skillsDir: null };
+  const dataDir = dirname(path);
+  return { dataDir, skillsDir: join(dataDir, 'skills') };
+}
+
 // Step by step, each in its own transaction together with the version it leaves behind:
 // a crash leaves the ledger at a version some step ended at, and the next open goes on
 // from there. Nothing is written when there is nothing to do.
@@ -3778,6 +3685,7 @@ export function migrate(
   to: number,
   steps: Record<number, Migration>,
   hooks: MigrationHooks = {},
+  env: CutoverEnv = { dataDir: null, skillsDir: null },
 ): void {
   for (let version = from; version < to; version += 1) {
     const step = steps[version];
@@ -3787,7 +3695,7 @@ export function migrate(
     try {
       conn.exec('BEGIN IMMEDIATE');
       try {
-        step(conn);
+        step(conn, env);
         conn.prepare(`UPDATE setting SET value_json = ? WHERE key = 'schema_version'`).run(JSON.stringify(version + 1));
         hooks.beforeMigrationCommit?.(version);
         conn.exec('COMMIT');

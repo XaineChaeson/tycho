@@ -1,15 +1,14 @@
 // Shared contract for Tycho's native skills/ directory catalog, top-level Registry Map bindings,
 // and project and machine effective context preview. Zero runtime dependencies.
-import type { Loading } from './knowledge.ts';
+import type { WikiLoading } from './wiki.ts';
 
 export const SKILL_REGISTRY_SETTING_KEY = 'skill_registry';
-export const ENTRY_MACHINES_SETTING_KEY = 'knowledge_entry_machines';
 export const TASK_TIMEOUTS_SETTING_KEY = 'task_timeouts';
 
 // Non-invasive top-level binding for a <slug>/SKILL.md discovered in Tycho's skills/ directory.
 export interface SkillRegistryBinding {
   enabled: boolean;
-  loading: Loading;
+  loading: WikiLoading;
   // null = global (applies to every project); string[] = explicit project IDs.
   project_ids: string[] | null;
   // Read-only metadata from older registries.
@@ -66,9 +65,9 @@ export interface EffectiveContextItem {
   id: string;
   title: string;
   when_to_use: string;
-  loading: Loading;
-  origin: 'directory' | 'ledger';
-  kind: 'knowledge' | 'skill';
+  loading: WikiLoading;
+  origin: 'directory';
+  kind: 'skill';
   project_ids: string[] | null;
   roles: string[];
   machine_ids: string[] | null;

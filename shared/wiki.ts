@@ -33,8 +33,17 @@ export interface WikiWriteGovernance {
   writeRules: { prefix: string; policy: WikiWritePolicy }[];
 }
 
+// How a page reaches a round (§1): resident is its whole text wherever the page applies,
+// on_demand only its title and when to use it, with the text read or sent as a file.
+export const WIKI_LOADINGS = ['on_demand', 'resident'] as const;
+export type WikiLoading = (typeof WIKI_LOADINGS)[number];
+export const WIKI_LOADING_LABELS: Readonly<Record<WikiLoading, string>> = localeMap({
+  resident: 'sh.wiki.loading.resident',
+  on_demand: 'sh.wiki.loading.on_demand',
+});
+
 export interface WikiFrontmatter {
-  loading?: 'on_demand' | 'resident';
+  loading?: WikiLoading;
   projects?: string[];
   machines?: string[];
   migrated_from?: string;
@@ -72,6 +81,7 @@ export interface WikiVault extends Partial<WikiWriteGovernance> {
   last_patrol_at: string | null;
   last_patrol_issues: number;
   last_patrol_summary: string | null;
+  is_default: boolean;
 }
 
 export interface WikiGrant {
@@ -165,6 +175,28 @@ export interface WikiLintReport {
 }
 
 export const WIKI_REF_PREFIX = 'wiki:';
+
+// The name the Wiki MCP is installed under on a machine (docs/deploy.md), by which a round
+// tycho sends turns it off.
+export const WIKI_MCP = 'tycho-wiki';
+
+// What a Wiki MCP token may do. Reading and writing are two grants (§4.3); a review round is
+// given `read` alone.
+export const WIKI_GRANTS = ['read', 'write'] as const;
+export type WikiTokenGrant = (typeof WIKI_GRANTS)[number];
+
+// The four tools, whatever is speaking them: the Router, a project's Lead, or the Worker's MCP.
+export const WIKI_TOOL_NAMES = ['list_wiki', 'search_wiki', 'read_wiki', 'write_wiki'] as const;
+export type WikiToolName = (typeof WIKI_TOOL_NAMES)[number];
+export const wikiGrantOf = (name: WikiToolName): WikiTokenGrant => name === 'write_wiki' ? 'write' : 'read';
+
+export const wikiMcpInstructions = (): string => t('sh.wiki.mcp.instructions');
+
+// What the tools say when there is nothing, so that "nothing here" is never mistaken for
+// "the service did not answer" (§4.3).
+export const notFoundInScope = (): string => t('sh.wiki.notFoundInScope');
+export const serviceUnavailable = (): string => t('sh.wiki.serviceUnavailable');
+
 
 export function wikiCitation(vaultId: string, pageId: string, commit?: string | null): string {
   const short = commit ? `@${commit.slice(0, 8)}` : '';

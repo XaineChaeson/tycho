@@ -26,10 +26,10 @@
     "node": ">=24.3.0"
   },
   "tycho": {
-    "ledger": 60,
+    "ledger": 61,
     "project_home": 1,
     "node_run_pool_args": 1,
-    "basis": "账本 59 → 60 将任务档位、独立复核意愿与派发配置固化为单一表示，删除职能表；历史轮次快照保留原文。回退须恢复升级前留存的旧账本。"
+    "basis": "账本 60 → 61 把结构化知识库并成单一 Git Wiki：删掉 knowledge 系表、cross_project_ref 与 task.knowledge_json，Wiki 仓的写法与页面作用域由列承载；未导出的活跃条目在迁移里兜底落盘后才删表。历史轮次快照保留原文。回退须恢复升级前留存的旧账本。"
   },
   "scripts": {
     "start": "node service/main.ts",

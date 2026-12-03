@@ -5,7 +5,7 @@
 // - Strictly isolates reads and proposals to that Run's `projectId` (plus global rules) and
 //   revokes automatically the instant the Run settles or reaches its expiry TTL.
 import { createHash, randomBytes } from 'node:crypto';
-import type { Grant } from '../shared/knowledge.ts';
+import type { WikiTokenGrant } from '../shared/wiki.ts';
 
 export interface RunKnowledgeSession {
   readonly id: string;
@@ -14,7 +14,7 @@ export interface RunKnowledgeSession {
   readonly runId: string;
   readonly taskId: string;
   readonly projectId: string;
-  readonly grants: readonly Grant[];
+  readonly grants: readonly WikiTokenGrant[];
   readonly expiresAt: number;
 }
 
@@ -57,7 +57,7 @@ export function createRunKnowledgeAuth(options: {
       projectId: string;
       executor: string;
       ttlMs?: number;
-      grants?: readonly Grant[];
+      grants?: readonly WikiTokenGrant[];
     }): string {
       sweepExpired();
       const existing = byRunId.get(input.runId);
@@ -76,7 +76,7 @@ export function createRunKnowledgeAuth(options: {
         runId: input.runId,
         taskId: input.taskId,
         projectId: input.projectId,
-        grants: input.grants ?? ['read', 'propose'],
+        grants: input.grants ?? ['read'],
         expiresAt: now() + ttl,
         token,
         hash,

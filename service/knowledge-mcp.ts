@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
-import { KNOWLEDGE_MCP, NOT_FOUND_IN_SCOPE, SERVICE_UNAVAILABLE } from '../shared/knowledge.ts';
+import { WIKI_MCP, notFoundInScope, serviceUnavailable, wikiMcpInstructions } from '../shared/wiki.ts';
 import { dataDirFromEnv, localUrl, serviceFile } from './config.ts';
 import { existingIdentity, readToken } from '../node/client.ts';
 import { readOrigin } from '../node/cli.ts';
@@ -48,14 +48,14 @@ function endpointFor(options: { node: boolean; url?: string; token?: string; tok
       }
     }
     if (token === '') throw new Unavailable('没有设 TYCHO_KNOWLEDGE_TOKEN：到控制台的知识页签发一个令牌，填进这个 MCP 的环境变量');
-    if (options.url && !options.node) return { url: `${options.url.replace(/\/$/, '')}/api/knowledge/mcp`, headers: { Authorization: `Bearer ${token}` } };
+    if (options.url && !options.node) return { url: `${options.url.replace(/\/$/, '')}/api/wiki/mcp`, headers: { Authorization: `Bearer ${token}` } };
     const dataDir = (options.dataDir ?? dataDirFromEnv)();
     if (options.node) {
       const identity = existingIdentity(dataDir);
       const nodeToken = identity && readToken(identity);
       const origin = identity && (options.url ?? readOrigin(identity));
       if (!identity || !nodeToken || !origin) throw new Unavailable(`这台机器还没有接入主机（${dataDir} 下没有机器身份）：先运行 tycho node join`);
-      return { url: `${origin}/api/node/knowledge/mcp`, headers: { Authorization: `Bearer ${nodeToken}`, 'X-Tycho-Knowledge-Token': token } };
+      return { url: `${origin}/api/node/wiki/mcp`, headers: { Authorization: `Bearer ${nodeToken}`, 'X-Tycho-Wiki-Token': token } };
     }
     let port: number | undefined;
     try {
@@ -64,7 +64,7 @@ function endpointFor(options: { node: boolean; url?: string; token?: string; tok
       port = undefined;
     }
     if (typeof port !== 'number') throw new Unavailable(`这台电脑上的 tycho 服务没有在运行（${serviceFile(dataDir)} 不在）`);
-    return { url: localUrl(port, '/api/knowledge/mcp'), headers: { Authorization: `Bearer ${token}` } };
+    return { url: localUrl(port, '/api/wiki/mcp'), headers: { Authorization: `Bearer ${token}` } };
   };
 }
 
@@ -94,7 +94,7 @@ async function forward(endpoint: () => Endpoint, body: unknown): Promise<unknown
 }
 
 const failed = (err: unknown) => ({
-  content: [{ type: 'text', text: `${SERVICE_UNAVAILABLE}：${(err as Error).message}。这不是“${NOT_FOUND_IN_SCOPE}”：知识这次没读到，不要改去读本地的旧记忆文件` }],
+  content: [{ type: 'text', text: `${serviceUnavailable()}：${(err as Error).message}。这不是“${notFoundInScope()}”：知识这次没读到，不要改去读本地的旧记忆文件` }],
   isError: true,
 });
 
@@ -104,8 +104,8 @@ async function answer(endpoint: () => Endpoint, { method, params }: Request, sch
       return {
         protocolVersion: params?.protocolVersion,
         capabilities: { tools: {} },
-        serverInfo: { name: KNOWLEDGE_MCP, version: '0' },
-        instructions: 'tycho 的知识与域 Wiki 服务：读取已生效的工作规则、按需检索授权 Git LLM Wiki 页面（search_library / read_library）并提交修订提议（propose_learning / propose_wiki_update）。工具说“知识服务不可用”时就是没读到，不要改读本地的旧记忆文件。',
+        serverInfo: { name: WIKI_MCP, version: '0' },
+        instructions: wikiMcpInstructions(),
       };
     case 'ping':
       return {};
@@ -146,8 +146,8 @@ function serveKnowledgeMcp(endpoint: () => Endpoint, input: Readable = process.s
   return new Promise((resolve) => lines.on('close', () => void Promise.allSettled([...pending]).then(() => resolve())));
 }
 
-// `tycho knowledge-mcp [--node] [--url <地址>]`, or this file run by node directly.
-export function knowledgeMcpMain(args: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<void> {
+// `tycho wiki-mcp [--node] [--url <地址>]`, or this file run by node directly.
+export function wikiMcpMain(args: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const node = args.includes('--node');
   const at = args.indexOf('--url');
   const url = at >= 0 ? args[at + 1] : env.TYCHO_KNOWLEDGE_URL || undefined;
@@ -165,4 +165,9 @@ export function knowledgeMcpMain(args: readonly string[], env: NodeJS.ProcessEnv
   );
 }
 
-if (import.meta.main) await knowledgeMcpMain(process.argv.slice(2));
+// The name the entry was installed under before the Wiki unification. Kept for one version so a
+// machine that has not followed the host's version yet still starts a working server
+// (docs/design/nodes.md §1.4).
+export const knowledgeMcpMain = wikiMcpMain;
+
+if (import.meta.main) await wikiMcpMain(process.argv.slice(2));
