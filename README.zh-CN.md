@@ -34,6 +34,8 @@ Tycho 直接编排你本机与服务器上已有的原生 CLI —— **Claude Co
 | 推进队列 | 事件提交后唤醒调度器，跨项目批量派发。同一修订若有可信未开工证据，符合早失败条件时可在原池另选合格登录一次。 |
 | 查明耗时 | 打开**用量 → 耗时诊断**（`/usage?view=performance`），对照排队、执行、复核与等待时间，查看任务拆分和可归因的返工。刷新只读账本快照。 |
 
+在独立 Git worktree 开 PR 时，把该 PR 的提交号写进回执，复核就会核对这个版本。`artifacts/` 下的文件按相对路径登记，子目录也会保留。
+
 [文档站](https://xainechaeson.github.io/tycho/docs/) · [退役 Role 的架构反思](docs/notes/2026-12-03-role-retirement.md)
 
 - **100% 透传原生 CLI 与官方订阅** — 直接驱动真实的 `claude`、`codex`、`agy`、`dsh`，完整保留原厂工具链、MCP、技能与订阅额度，不重造套壳循环；负责人回合内实时插入（`steer`，已支持 Codex `turn/steer` 与 Gemini `agy acp` 并发 `session/prompt`）等跨执行器能力均收口在统一 `ADAPTERS` 能力契约，四家执行器均显式声明，核心编排层不写死执行器名称。

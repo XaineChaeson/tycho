@@ -34,6 +34,8 @@ Tycho orchestrates the CLI agents you already use and pay for — **Claude Code*
 | Keep a queue moving | Committed events wake batch dispatch across eligible projects and logins. A proven pre-start failure can switch to another eligible login in the same pool once per revision. |
 | Find a delay | In **Usage → Performance** (`/usage?view=performance`), inspect queue, execution, review and wait times alongside task splitting and attributable rework. Refresh reads a ledger snapshot. |
 
+For a PR developed in a linked Git worktree, include its commit in the receipt so the reviewer checks that revision. Files under `artifacts/` keep their relative paths when registered, including subdirectories.
+
 [Documentation site](https://xainechaeson.github.io/tycho/docs/) · [Why Tycho retired Role (中文)](docs/notes/2026-12-03-role-retirement.md)
 
 - **Bring your own CLIs & subscriptions** — Drives native `claude`, `codex`, `agy`, and `dsh` directly with their real tools, MCP servers, Git credentials, and subscriptions intact. Zero reimplemented agent loop; cross-executor capabilities (including mid-turn router steering on Codex `turn/steer` and Gemini `agy acp`, with explicit protocol declarations across all four adapters) are driven by the unified `ADAPTERS` contract rather than hardcoded executor checks.
