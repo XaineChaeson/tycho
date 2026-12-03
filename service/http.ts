@@ -11,7 +11,7 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { extname, isAbsolute, join, relative, sep } from 'node:path';
 import { importSkills } from './skill-import.ts';
-import { buildMachineSkillsManifest, packAuthorizedSkillBundle } from './skill-bundles.ts';
+import { createSkillsManifestCache, packAuthorizedSkillBundle, type SkillsManifestCacheOps } from './skill-bundles.ts';
 import { deleteDirectoryTheme, listDirectoryThemes, saveDirectoryTheme, themesDirOf } from './themes.ts';
 import { deleteDirectoryLocale, localesDirOf, saveDirectoryLocale, syncDirectoryLocales } from './locales.ts';
 import {
@@ -470,6 +470,7 @@ type EffectiveProjectDispatchOrder = Partial<Record<TierId, string[]>>;
 
 export interface HttpOptions {
   dataDir?: string;
+  skillsManifestOps?: SkillsManifestCacheOps;
   weixin?: Weixin;
   github?: GitHubService;
   runKnowledgeAuth?: RunKnowledgeAuth;
@@ -734,8 +735,11 @@ export function createHttp(options: HttpOptions) {
   const loginLimit = createLoginLimit(options.loginLimit, options.now);
   const taskStates = new Map<string, string>();
   const runSubscriptions = new Map<string, { count: number; stop: () => void }>();
-  const SKILLS_MANIFEST_CACHE_TTL_MS = 5_000;
-  const skillsManifestCache = new Map<string, { key: string; at: number; manifest: NodeSkillsManifest }>();
+  const skillsManifestCache = createSkillsManifestCache({
+    ...(options.now ? { now: options.now } : {}),
+    refreshMs: () => options.settings.get('node.skillsManifestRefreshMs'),
+    ...(options.skillsManifestOps ? { ops: options.skillsManifestOps } : {}),
+  });
   let baselined = false;
 
   const imLoginChannels = (): { wecom: boolean; weixin: boolean } => {
@@ -3834,7 +3838,7 @@ export function createHttp(options: HttpOptions) {
           if (typeof fullName === 'string' && fullName.trim() !== '') {
             const synced = ledger.skillSources.syncMatchingGithubPush(fullName, typeof payload.ref === 'string' ? payload.ref : null, { actor: 'inbound' });
             if (synced.length > 0) {
-              skillsManifestCache.clear();
+              skillsManifestCache.invalidate();
               stream.publish('changed', {});
               sendJson(response, 200, {
                 accepted: true,
@@ -3857,7 +3861,7 @@ export function createHttp(options: HttpOptions) {
         if (typeof fullName === 'string' && fullName.trim() !== '') {
           const synced = ledger.skillSources.syncMatchingGithubPush(fullName, typeof payload.ref === 'string' ? payload.ref : null, { actor: 'inbound' });
           if (synced.some((r) => r.changed)) {
-            skillsManifestCache.clear();
+            skillsManifestCache.invalidate();
             stream.publish('changed', {});
           }
         }
@@ -4648,8 +4652,8 @@ export function createHttp(options: HttpOptions) {
             try {
               const runId = ref.run_dir.split('/')[3];
               if (!runId) return true;
-              const run = ledger.getRun(runId);
-              return JSON.parse(run.snapshot_json).output_capture?.source !== ref.source || run.node_id !== machine.nodeId || run.machine_id !== machine.id;
+              const run = ledger.runOutputCaptureMeta(runId);
+              return !run || run.source !== ref.source || run.node_id !== machine.nodeId || run.machine_id !== machine.id;
             } catch {
               return true;
             }
@@ -4777,23 +4781,19 @@ export function createHttp(options: HttpOptions) {
       try {
         const registry = ledger.skillRegistry();
         const entryMachines = ledger.entryMachines();
-        const activeIds = ledger.listEntries().filter((each) => each.kind === 'skill').map((each) => each.id).sort();
+        const activeSkillEntries = ledger.listEntries().filter((each) => each.kind === 'skill');
+        const activeLedgerIds = new Set(activeSkillEntries.map((each) => each.id));
+        const activeSkillRevisions = activeSkillEntries.map((each) => `${each.id}@${each.revision}`).sort();
         const skillsDir = ledger.skillsDirPath();
-        const cacheKey = JSON.stringify([skillsDir, registry, entryMachines, activeIds]);
-        const nowMs = options.now?.() ?? Date.now();
-        const cached = skillsManifestCache.get(node.id);
-        if (cached !== undefined && cached.key === cacheKey && nowMs - cached.at < SKILLS_MANIFEST_CACHE_TTL_MS) {
-          skillsManifest = cached.manifest;
-        } else {
-          skillsManifest = buildMachineSkillsManifest({
-            skillsDir,
-            registry,
-            entryMachines,
-            activeLedgerIds: new Set(activeIds),
-            machineId: node.id,
-          });
-          skillsManifestCache.set(node.id, { key: cacheKey, at: nowMs, manifest: skillsManifest });
-        }
+        skillsManifest = skillsManifestCache.getForMachine({
+          skillsDir,
+          registry,
+          entryMachines,
+          activeLedgerIds,
+          activeSkillRevisions,
+          skillsDiskRevision: ledger.skillsDiskRevision(),
+          machineId: node.id,
+        });
       } catch {
         skillsManifest = undefined;
       }
@@ -6308,7 +6308,7 @@ export function createHttp(options: HttpOptions) {
           enabled: body.enabled,
           auto_sync: body.auto_sync !== false,
         }, { actor: CONSOLE_ACTOR });
-        skillsManifestCache.clear();
+        skillsManifestCache.invalidate();
         stream.publish('changed', {});
         sendJson(response, 201, created);
       },
@@ -6317,7 +6317,7 @@ export function createHttp(options: HttpOptions) {
       method: 'POST', path: '/api/skill-sources/sync-all', outside: true,
       handle: ({ response }) => {
         const results = ledger.skillSources.syncAll({ actor: CONSOLE_ACTOR }, { force: true });
-        skillsManifestCache.clear();
+        skillsManifestCache.invalidate();
         stream.publish('changed', {});
         sendJson(response, 200, { results, sources: ledger.skillSources.listSources() });
       },
@@ -6338,7 +6338,7 @@ export function createHttp(options: HttpOptions) {
         const sync = body.sync === true && source.enabled
           ? ledger.skillSources.syncSource(id!, { actor: CONSOLE_ACTOR }, { force: true })
           : undefined;
-        skillsManifestCache.clear();
+        skillsManifestCache.invalidate();
         stream.publish('changed', {});
         sendJson(response, 200, sync ? { source: sync.source, sync } : { source });
       },
@@ -6347,7 +6347,7 @@ export function createHttp(options: HttpOptions) {
       method: 'POST', path: '/api/skill-sources/:id/sync', outside: true,
       handle: ({ response, params: [id] }) => {
         const result = ledger.skillSources.syncSource(id!, { actor: CONSOLE_ACTOR }, { force: true });
-        skillsManifestCache.clear();
+        skillsManifestCache.invalidate();
         stream.publish('changed', {});
         sendJson(response, 200, result);
       },
@@ -6356,7 +6356,7 @@ export function createHttp(options: HttpOptions) {
       method: 'DELETE', path: '/api/skill-sources/:id', outside: true,
       handle: ({ response, params: [id] }) => {
         ledger.skillSources.deleteSource(id!, { actor: CONSOLE_ACTOR });
-        skillsManifestCache.clear();
+        skillsManifestCache.invalidate();
         stream.publish('changed', {});
         sendJson(response, 200, { deleted: true });
       },
@@ -7595,6 +7595,7 @@ export function createHttp(options: HttpOptions) {
     async close(): Promise<void> {
       clearInterval(poll);
       stopChanged();
+      skillsManifestCache.close();
       for (const subscription of runSubscriptions.values()) subscription.stop();
       runSubscriptions.clear();
       stream.close();

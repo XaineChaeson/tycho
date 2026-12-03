@@ -212,6 +212,11 @@ export const SETTINGS = {
     help: '机器上的客户端隔这么久问一次主机：主机跑的是哪一版、有没有这个版本的发布包。发现自己不是那一版时，它会在机器空闲、没有正在跑的轮次和登录时把自己换成那一版，再重新连回来。除这个间隔之外，客户端在启动、被主机以版本不符拒绝、断线重连之后也会马上问一次。调小更快跟上主机的版本，调大少打扰机器。',
     default: 10 * MINUTE_MS, min: MINUTE_MS, max: DAY_MS,
   },
+  'node.skillsManifestRefreshMs': {
+    group: MACHINES, title: '技能清单兜底刷新间隔', type: 'duration', unit: 'minutes',
+    help: '正常情况下技能目录通过文件系统监听与账本版本变更自动失效，节点稳态轮询不做全盘扫盘；该项仅作为兜底刷新间隔（防止网络盘或深层软链漏事件），到期后异步重建清单、不阻塞轮询应答。设为 0 则完全依赖变更触发。',
+    default: 5 * MINUTE_MS, min: 0, max: DAY_MS,
+  },
   'machine.cooldownMs': {
     group: MACHINES, title: '离线节点重试间隔', type: 'duration', unit: 'seconds',
     help: '派发任务时若某节点无响应，在该时长内暂不再向其派发新轮次，已结束执行的清理也按此间隔重试。',
@@ -369,7 +374,7 @@ export const SETTINGS = {
   },
   'knowledge.globalEntryCheckMs': {
     group: KNOWLEDGE, title: '本机执行器入口核验间隔', type: 'duration', unit: 'seconds',
-    help: '主机隔这么久看一遍本机执行器的全局知识入口：新装的执行器补写，被挪走的写回来，旁边多了覆盖文件就如实改报告。内容没变时不重写文件。机器客户端在每次正常询问前核实入口，不看这一项，也不因此重新查询账号或模型。改完下一次核实起生效。',
+    help: '主机隔这么久看一遍本机执行器的全局知识入口：新装的执行器补写，被挪走的写回来，旁边多了覆盖文件就如实改报告。内容没变时不重写文件。机器客户端在启动、入口内容或执行器变化、故障重试及手动修复时核实入口，稳态轮询不再重复加锁核验，也不看这一项。改完下一次核实起生效。',
     default: 60 * SECOND_MS, min: 1 * SECOND_MS, max: 60 * MINUTE_MS,
   },
   'knowledge.curateAtPercent': {

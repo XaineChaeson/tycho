@@ -402,6 +402,17 @@ export interface RunRow {
 
 export type RunMetaRow = Omit<RunRow, 'snapshot_json'>;
 
+export interface RunResumeFields {
+  machine_uid: string | undefined;
+  executor: string | undefined;
+  source: SnapshotSource | undefined;
+  tier: string | undefined;
+  tier_value: { text?: string } | undefined;
+  line_text: string | undefined;
+  permission_mode: unknown;
+  credential_ref: string | null | undefined;
+}
+
 export interface RunAssignmentRow {
   id: string;
   task_id: string;
@@ -1531,6 +1542,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       replaced_by: null,
     };
   }
+  let skillsDiskRevision = 0;
   function materializePublished(): void {
     if (skillsDir === null || (options.readOnly ?? false)) return;
     // Only materialize ledger `skill` entries into `<dataDir>/skills/`; plain `knowledge`
@@ -1540,6 +1552,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     syncManagedSkills(skillsDir, skillEntries, (entryId, err) => {
       (options.log ?? console.error)(`将条目 ${entryId} 物化到 skills 目录失败：${err instanceof Error ? err.message : String(err)}`);
     });
+    skillsDiskRevision += 1;
   }
   const knowledge = createKnowledge(db, write, {
     limits: knowledgeLimits,
@@ -1560,6 +1573,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     skillsDir,
     ...(options.githubToken ? { githubToken: options.githubToken } : {}),
     readOnly: options.readOnly ?? false,
+    onChanged: () => {
+      skillsDiskRevision += 1;
+    },
   });
   const nodePools = createNodePools(db, write, {
     knownExecutors: () => Object.keys(ADAPTERS),
@@ -1779,8 +1795,19 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
   const RESUMABLE_THREAD_EXITS = new Set(['completed', 'interrupted', 'auth', 'quota', 'failed']);
 
-  function latestRun(taskId: string): RunRow | undefined {
-    return db.get<RunRow>('SELECT * FROM run WHERE task_id = ? ORDER BY rowid DESC LIMIT 1', taskId);
+  function latestRunMeta(taskId: string): RunMetaRow | undefined {
+    return db.get<RunMetaRow>(`SELECT ${RUN_META_COLUMNS} FROM run WHERE task_id = ? ORDER BY rowid DESC LIMIT 1`, taskId);
+  }
+
+  function roundSourceOfRun(runId: string): SnapshotSource | null {
+    const row = db.get<{ source_json: string | null }>(
+      `SELECT CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object'
+        THEN json_extract(snapshot_json, '$.source') END AS source_json
+       FROM run WHERE id = ?`,
+      runId,
+    );
+    if (!row?.source_json) return null;
+    return roundSourceOf({ snapshot_json: `{"source":${row.source_json}}` });
   }
 
   function latestEndedRun(taskId: string): RunRow | undefined {
@@ -1797,11 +1824,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     const registered = Array.isArray(parsed?.registered) ? parsed.registered.filter((id): id is string => typeof id === 'string') : [];
     return { registration: whole ? registration : null, registered, problem: parsed?.problem ?? null };
   }
-  const heldOf = (run: RunRow): HeldArtifacts => ({ run_id: run.id, task_id: run.task_id, ...roundArtifacts(run), releases_dropped_at: run.releases_dropped_at });
+  const heldOf = (run: Pick<RunMetaRow, 'id' | 'task_id' | 'artifacts_json' | 'releases_dropped_at'>): HeldArtifacts => ({ run_id: run.id, task_id: run.task_id, ...roundArtifacts(run), releases_dropped_at: run.releases_dropped_at });
   // A round's registration: what one whole taking-over of its artifacts found, under an id
   // of its own, so that a binding can tell it from a later one of the same round.
-  const registrationOf = (run: RunRow | undefined): Registration | null => (run === undefined ? null : roundArtifacts(run).registration);
-  const registeredFiles = (run: RunRow | undefined): BoundFile[] | null => registrationOf(run)?.files ?? null;
+  const registrationOf = (run: Pick<RunMetaRow, 'artifacts_json'> | undefined): Registration | null => (run === undefined ? null : roundArtifacts(run).registration);
+  const registeredFiles = (run: Pick<RunMetaRow, 'artifacts_json'> | undefined): BoundFile[] | null => registrationOf(run)?.files ?? null;
 
   // The product a Task holds now, in the one shape every comparison takes (productStale):
   // its latest round, its revision, the files registered for that round, the code that round
@@ -1809,10 +1836,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // round's role — as its snapshot recorded it — asks for review, and the source the Task is
   // pinned to now.
   function productOf(task: TaskRow): Product {
-    const run = latestRun(task.id);
+    const run = latestRunMeta(task.id);
     const pinned = api.taskSource(task.id)?.pinned ?? null;
     const report = run && finalMessageDelivery(run) ? runReport(run.id) : undefined;
-    const roundSource = run === undefined ? null : (roundSourceOf(run) ?? (pinned === null ? null : snapshotSourceOf(pinned)));
+    const roundSource = run === undefined ? null : (roundSourceOfRun(run.id) ?? (pinned === null ? null : snapshotSourceOf(pinned)));
     return {
       runId: run?.id ?? null, revision: task.revision, files: registeredFiles(run), needsReview: Boolean(task.independent_review),
       reviewed: run === undefined ? null : roundCode(run, roundSource),
@@ -1993,9 +2020,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // product. When a non-closed review for the current product exists, report its live state so the
   // UI and errors say "审阅中" or "审阅已停住" instead of asking for another review.
   function reviewGateInfoOf(task: TaskRow): ReviewGateInfo | null {
+    const reviews = reviewsOf(task.id);
+    if (!task.independent_review && reviews.length === 0) return null;
     const product = productOf(task);
     // A manual request gates the product it bound, without changing later revisions' default.
-    if (!product.needsReview && !reviewsOf(task.id).some((review) => {
+    if (!product.needsReview && !reviews.some((review) => {
       const binding = parseReviewOf(review.review_of_json);
       return binding !== null && productStale(binding, product) === null;
     })) return null;
@@ -4168,7 +4197,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
   // The original settlement owns receipt use. A missing proof of adoption is not
   // proof of rejection: callers must keep unknown history separate from both.
-  function receiptUseOf(run: RunRow): { kind: 'used'; receipt: Receipt } | { kind: 'not_used'; reason: string } | { kind: 'unknown' } {
+  function receiptUseOf(run: Pick<RunMetaRow, 'id' | 'task_id' | 'state' | 'exit_code' | 'exit_kind' | 'receipt_json' | 'error_json'>): { kind: 'used'; receipt: Receipt } | { kind: 'not_used'; reason: string } | { kind: 'unknown' } {
     if (run.state !== 'ended') return { kind: 'unknown' };
     try {
       const original = db.get<{task_id: string | null; action: string; detail_json: string | null}>(
@@ -4220,7 +4249,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   }
 
   function runReport(runId: string, projectId?: string): RunReport | undefined {
-    const run = loadRun(runId);
+    const run = db.get<{ id: string; task_id: string }>('SELECT id, task_id FROM run WHERE id = ?', runId);
+    if (!run) throw new InputError(`Run 不存在：${runId}`);
     if (projectId !== undefined && loadTask(run.task_id).project_id !== projectId) throw new InputError('报告不属于这个项目');
     return readRecordedReport(db, run);
   }
@@ -4630,6 +4660,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       from !== undefined ? knowledge.applicable(projectId, from) : applicableAll(projectId, machineId),
     getDirectorySkillEntry: directorySkillEntry,
     skillsDirPath: (): string | null => skillsDir,
+    skillsDiskRevision: (): number => skillsDiskRevision,
     scanSkills: (): SkillDirectoryScan =>
       skillsDir === null
         ? { dir: '', skills: [], ignored: [] }
@@ -4855,6 +4886,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return result;
     },
 
+    listRunsMeta(taskId: string): RunMetaRow[] {
+      return db.all<RunMetaRow>(`SELECT ${RUN_META_COLUMNS} FROM run WHERE task_id = ? ORDER BY rowid`, taskId);
+    },
+
     latestRunsMeta(taskIds: readonly string[]): Map<string, RunMetaRow> {
       const result = new Map<string, RunMetaRow>();
       if (taskIds.length === 0) return result;
@@ -4871,6 +4906,119 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         for (const row of rows) result.set(row.task_id, row);
       }
       return result;
+    },
+
+    runResumeFields(runId: string): RunResumeFields | null {
+      const row = db.get<{
+        valid: number;
+        machine_uid: unknown;
+        executor: unknown;
+        source_json: string | null;
+        tier: unknown;
+        tier_value_json: string | null;
+        line_json: string | null;
+        permission_mode: unknown;
+        permission_mode_type: string | null;
+        credential_ref: unknown;
+      }>(
+        `SELECT
+          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object' THEN 1 ELSE 0 END AS valid,
+          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object' THEN json_extract(snapshot_json, '$.machine_uid') END AS machine_uid,
+          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object' THEN json_extract(snapshot_json, '$.executor') END AS executor,
+          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object' THEN json_extract(snapshot_json, '$.source') END AS source_json,
+          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object' THEN json_extract(snapshot_json, '$.tier') END AS tier,
+          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object' THEN json_extract(snapshot_json, '$.tier_value') END AS tier_value_json,
+          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object' THEN json_extract(snapshot_json, '$.line') END AS line_json,
+          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object' THEN json_extract(snapshot_json, '$.permission_mode') END AS permission_mode,
+          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object' THEN json_type(snapshot_json, '$.permission_mode') END AS permission_mode_type,
+          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object' THEN json_extract(snapshot_json, '$.credential_ref') END AS credential_ref
+         FROM run WHERE id = ?`,
+        runId,
+      );
+      if (!row || row.valid !== 1) return null;
+      const parseObj = <T>(raw: string | null): T | undefined => {
+        if (raw === null) return undefined;
+        try {
+          const parsed: unknown = JSON.parse(raw);
+          return parsed && typeof parsed === 'object' ? (parsed as T) : undefined;
+        } catch {
+          return undefined;
+        }
+      };
+      const line = parseObj<{ text?: unknown }>(row.line_json);
+      return {
+        machine_uid: typeof row.machine_uid === 'string' && row.machine_uid !== '' ? row.machine_uid : undefined,
+        executor: typeof row.executor === 'string' ? row.executor : undefined,
+        source: parseObj<SnapshotSource>(row.source_json),
+        tier: typeof row.tier === 'string' ? row.tier : undefined,
+        tier_value: parseObj<{ text?: string }>(row.tier_value_json),
+        line_text: typeof line?.text === 'string' ? line.text : undefined,
+        permission_mode: row.permission_mode_type === null ? undefined : row.permission_mode,
+        credential_ref: typeof row.credential_ref === 'string' ? row.credential_ref : null,
+      };
+    },
+
+    runSnapshotSessionRefs(runIds: readonly string[]): Map<string, string> {
+      const result = new Map<string, string>();
+      if (runIds.length === 0) return result;
+      const unique = [...new Set(runIds)];
+      for (let i = 0; i < unique.length; i += SQL_IN_CHUNK) {
+        const chunk = unique.slice(i, i + SQL_IN_CHUNK);
+        const rows = db.all<{ id: string; session_ref: unknown }>(
+          `SELECT id,
+            CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object'
+              THEN json_extract(snapshot_json, '$.session_ref') END AS session_ref
+           FROM run WHERE id IN (${sqlMarks(chunk)})`,
+          ...chunk,
+        );
+        for (const row of rows) {
+          if (typeof row.session_ref === 'string' && row.session_ref.trim() !== '') {
+            result.set(row.id, row.session_ref.trim());
+          }
+        }
+      }
+      return result;
+    },
+
+    runSourceBindings(runIds: readonly string[]): Map<string, { binding_key: string | undefined; machine_uid: string | undefined }> {
+      const result = new Map<string, { binding_key: string | undefined; machine_uid: string | undefined }>();
+      if (runIds.length === 0) return result;
+      const unique = [...new Set(runIds)];
+      for (let i = 0; i < unique.length; i += SQL_IN_CHUNK) {
+        const chunk = unique.slice(i, i + SQL_IN_CHUNK);
+        const rows = db.all<{ id: string; binding_key: unknown; machine_uid: unknown }>(
+          `SELECT id,
+            CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object'
+              THEN json_extract(snapshot_json, '$.source.binding_key') END AS binding_key,
+            CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object'
+              THEN json_extract(snapshot_json, '$.machine_uid') END AS machine_uid
+           FROM run WHERE id IN (${sqlMarks(chunk)})`,
+          ...chunk,
+        );
+        for (const row of rows) {
+          result.set(row.id, {
+            binding_key: typeof row.binding_key === 'string' ? row.binding_key : undefined,
+            machine_uid: typeof row.machine_uid === 'string' && row.machine_uid !== '' ? row.machine_uid : undefined,
+          });
+        }
+      }
+      return result;
+    },
+
+    runOutputCaptureMeta(runId: string): { machine_id: string | null; node_id: string | null; source: string | null } | undefined {
+      const row = db.get<{ machine_id: string | null; node_id: string | null; source: unknown }>(
+        `SELECT machine_id, node_id,
+          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object'
+            THEN json_extract(snapshot_json, '$.output_capture.source') END AS source
+         FROM run WHERE id = ?`,
+        runId,
+      );
+      if (!row) return undefined;
+      return {
+        machine_id: row.machine_id,
+        node_id: row.node_id,
+        source: typeof row.source === 'string' ? row.source : null,
+      };
     },
 
     runExecutorOf(runId: string): string | null {
@@ -4943,6 +5091,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
     listActiveRuns(): RunRow[] {
       return db.all<RunRow>(`SELECT * FROM run WHERE state != 'ended' ORDER BY rowid`);
+    },
+
+    listActiveRunsMeta(): RunMetaRow[] {
+      return db.all<RunMetaRow>(`SELECT ${RUN_META_COLUMNS} FROM run WHERE state != 'ended' ORDER BY rowid`);
     },
 
     activeRunsOnLogin(loginId: string): number {
@@ -5440,14 +5592,21 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       if (barriers.degraded || barriers.recovering) return;
       const parts = /^tasks\/([A-Za-z0-9_-]+)\/runs\/([A-Za-z0-9_-]+)$/.exec(runDir);
       if (!parts) return;
-      const run = db.get<RunRow>('SELECT * FROM run WHERE id = ?', parts[2]!);
       const registration = currentMachine(machineId);
+      if (!registration || registration.nodeId !== nodeId || !registration.uid) return;
+      const run = db.get<RunMetaRow>(`SELECT ${RUN_META_COLUMNS} FROM run WHERE id = ?`, parts[2]!);
       if (!run || run.task_id !== parts[1] || run.state !== 'ended' || run.capture_result_json !== null
-        || run.machine_id !== machineId || run.node_id !== nodeId || registration?.nodeId !== nodeId) return;
-      try {
-        const snapshot = JSON.parse(run.snapshot_json) as {machine_uid?: string} | null;
-        if (!registration.uid || snapshot?.machine_uid !== registration.uid || captureOf(run)) return;
-      } catch (error) { if (error instanceof SyntaxError || error instanceof InputError) return; throw error; }
+        || run.machine_id !== machineId || run.node_id !== nodeId) return;
+      const snap = db.get<{ machine_uid: unknown; output_capture_type: string | null }>(
+        `SELECT
+          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object'
+            THEN json_extract(snapshot_json, '$.machine_uid') END AS machine_uid,
+          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object'
+            THEN json_type(snapshot_json, '$.output_capture') END AS output_capture_type
+         FROM run WHERE id = ?`,
+        run.id,
+      );
+      if (typeof snap?.machine_uid !== 'string' || snap.machine_uid !== registration.uid || snap.output_capture_type !== null) return;
       const task = loadTask(run.task_id);
       // A portable project never imports machine registrations. Matching this registration's
       // UID therefore admits local rounds after handoff, without granting imported history.
@@ -5515,16 +5674,58 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       }
     },
 
-    outputRelease(runId:string, source:string|undefined, machineId:string,nodeId:string,runDir?:string):boolean {
-      const run=db.get<RunRow>('SELECT * FROM run WHERE id = ?',runId);const registration=currentMachine(machineId);if(!registration||registration.nodeId!==nodeId)return false;
-      if(!run){for(const row of db.all<{task_id:string;output_release_json:string}>("SELECT task_id,output_release_json FROM work_cleanup WHERE run_id=? AND output_release_json IS NOT NULL",runId)){if(source===undefined&&runDir!==undefined&&runDir!==`tasks/${row.task_id}/runs/${runId}`)continue;const proofs=JSON.parse(row.output_release_json) as Array<{source?:string;legacy?:true;machine_id:string;node_id:string;machine_uid:string;reason:string}>;if(proofs.some(proof=>proof.machine_id===machineId&&proof.node_id===nodeId&&proof.machine_uid===registration.uid&&typeof proof.reason==='string'&&(source===undefined?proof.legacy===true:proof.source===source)))return true;}return false;}
-      if(source===undefined&&runDir!==undefined&&runDir!==`tasks/${run.task_id}/runs/${runId}`)return false;
-      if(source){
-        const old=db.get<{detail_json:string}>("SELECT detail_json FROM change WHERE run_id=? AND action='run.capture_release' AND json_extract(detail_json,'$.source')=? AND json_extract(detail_json,'$.machine_id')=? AND json_extract(detail_json,'$.node_id')=? AND json_extract(detail_json,'$.machine_uid')=? LIMIT 1",runId,source,machineId,nodeId,registration.uid);
-        if(old)return true;
+    outputRelease(runId: string, source: string | undefined, machineId: string, nodeId: string, runDir?: string): boolean {
+      const registration = currentMachine(machineId);
+      if (!registration || registration.nodeId !== nodeId) return false;
+      const run = db.get<{
+        task_id: string;
+        machine_id: string | null;
+        node_id: string | null;
+        capture_result_json: string | null;
+      }>('SELECT task_id, machine_id, node_id, capture_result_json FROM run WHERE id = ?', runId);
+      if (!run) {
+        for (const row of db.all<{ task_id: string; output_release_json: string }>(
+          'SELECT task_id, output_release_json FROM work_cleanup WHERE run_id = ? AND output_release_json IS NOT NULL',
+          runId,
+        )) {
+          if (source === undefined && runDir !== undefined && runDir !== `tasks/${row.task_id}/runs/${runId}`) continue;
+          const proofs = JSON.parse(row.output_release_json) as Array<{ source?: string; legacy?: true; machine_id: string; node_id: string; machine_uid: string; reason: string }>;
+          if (proofs.some((proof) =>
+            proof.machine_id === machineId
+            && proof.node_id === nodeId
+            && proof.machine_uid === registration.uid
+            && typeof proof.reason === 'string'
+            && (source === undefined ? proof.legacy === true : proof.source === source)
+          )) return true;
+        }
+        return false;
       }
-      if(run.machine_id!==machineId||run.node_id!==nodeId||(JSON.parse(run.snapshot_json) as {machine_uid?:string}).machine_uid!==registration.uid||!run.capture_result_json)return false;
-      try{const proof=JSON.parse(run.capture_result_json) as CaptureDisposition;return proof.version===1&&['adopted','not_adopted'].includes(proof.disposition)&&(source===undefined?proof.legacy===true:proof.source===source);}catch{return false;}
+      if (source === undefined && runDir !== undefined && runDir !== `tasks/${run.task_id}/runs/${runId}`) return false;
+      if (source) {
+        const old = db.get<{ detail_json: string }>(
+          "SELECT detail_json FROM change WHERE run_id = ? AND action = 'run.capture_release' AND json_extract(detail_json, '$.source') = ? AND json_extract(detail_json, '$.machine_id') = ? AND json_extract(detail_json, '$.node_id') = ? AND json_extract(detail_json, '$.machine_uid') = ? LIMIT 1",
+          runId, source, machineId, nodeId, registration.uid,
+        );
+        if (old) return true;
+      }
+      if (run.machine_id !== machineId || run.node_id !== nodeId || !run.capture_result_json) return false;
+      let proofMatches = false;
+      try {
+        const proof = JSON.parse(run.capture_result_json) as CaptureDisposition;
+        proofMatches = proof.version === 1
+          && ['adopted', 'not_adopted'].includes(proof.disposition)
+          && (source === undefined ? proof.legacy === true : proof.source === source);
+      } catch {
+        return false;
+      }
+      if (!proofMatches) return false;
+      const uidRow = db.get<{ machine_uid: unknown }>(
+        `SELECT CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object'
+          THEN json_extract(snapshot_json, '$.machine_uid') END AS machine_uid
+         FROM run WHERE id = ?`,
+        runId,
+      );
+      return typeof uidRow?.machine_uid === 'string' && uidRow.machine_uid === registration.uid;
     },
 
     // The acceptance gate (§4): a product whose round's role asks for review needs a current
@@ -5588,13 +5789,19 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
     // What the ledger holds of a round's artifacts; undefined for a Run it does not hold.
     artifactsOfRun(runId: string): HeldArtifacts | undefined {
-      const run = db.get<RunRow>('SELECT * FROM run WHERE id = ?', runId);
+      const run = db.get<Pick<RunMetaRow, 'id' | 'task_id' | 'artifacts_json' | 'releases_dropped_at'>>(
+        'SELECT id, task_id, artifacts_json, releases_dropped_at FROM run WHERE id = ?',
+        runId,
+      );
       return run === undefined ? undefined : heldOf(run);
     },
 
     // The rounds of a Task the host took anything over from, or tried to, newest first.
     artifactsOf(taskId: string): HeldArtifacts[] {
-      return db.all<RunRow>('SELECT * FROM run WHERE task_id = ? AND artifacts_json IS NOT NULL ORDER BY rowid DESC', taskId).map(heldOf);
+      return db.all<Pick<RunMetaRow, 'id' | 'task_id' | 'artifacts_json' | 'releases_dropped_at'>>(
+        'SELECT id, task_id, artifacts_json, releases_dropped_at FROM run WHERE task_id = ? AND artifacts_json IS NOT NULL ORDER BY rowid DESC',
+        taskId,
+      ).map(heldOf);
     },
 
     // The rounds of work that ended at least the retention period ago, with the work's end and
@@ -6834,14 +7041,25 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       );
       const result: ResumableTaskSummary[] = [];
       for (const task of candidates) {
-        const run = latestEndedRun(task.id);
+        const run = db.get<{
+          id: string;
+          session_ref: string | null;
+          exit_kind: string | null;
+          receipt_json: string | null;
+          machine_id: string | null;
+        }>(
+          `SELECT id, session_ref, exit_kind, receipt_json, machine_id
+           FROM run WHERE task_id = ? AND state = 'ended' ORDER BY rowid DESC LIMIT 1`,
+          task.id,
+        );
         if (!run || !run.session_ref || !RESUMABLE_THREAD_EXITS.has(run.exit_kind ?? '')) continue;
-        let executor: string | null = null;
-        try {
-          executor = executorOf(run.snapshot_json) ?? null;
-        } catch {
-          executor = null;
-        }
+        const execRow = db.get<{ executor: unknown }>(
+          `SELECT CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object'
+            THEN COALESCE(json_extract(snapshot_json, '$.executor'), json_extract(snapshot_json, '$.login.executor'))
+           END AS executor FROM run WHERE id = ?`,
+          run.id,
+        );
+        const executor = typeof execRow?.executor === 'string' ? execRow.executor : null;
         let lastSummary: string | null = null;
         if (run.receipt_json !== null) {
           try {

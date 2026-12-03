@@ -466,6 +466,8 @@
   "set.item.node.quotaReadTimeoutMs.help": "Timeout for background quota checks on a machine's own local logins (e.g. Claude Code /usage can take ~55s). Runs in background without blocking executor reports.",
   "set.item.node.releaseCheckMs.title": "Machine agent release check interval",
   "set.item.node.releaseCheckMs.help": "How often machines check the host's running version and auto-upgrade themselves when idle with no active runs or logins.",
+  "set.item.node.skillsManifestRefreshMs.title": "Skills manifest fallback refresh interval",
+  "set.item.node.skillsManifestRefreshMs.help": "Skills directories normally invalidate via filesystem watching and ledger revisions so steady-state node polls do zero disk scanning. This interval serves only as a safety-net fallback (for network filesystems or missed watch events) and refreshes asynchronously off the poll response path. Set to 0 to rely solely on change events.",
   "set.item.machine.cooldownMs.title": "Unreachable machine retry cooldown",
   "set.item.machine.cooldownMs.help": "How long to skip dispatching new rounds (and pause cleanup sweeps) to a machine that failed to respond.",
   "set.item.machine.probeFreshMs.title": "Recent machine response cache window",

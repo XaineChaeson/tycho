@@ -15,7 +15,7 @@ export interface RunReport {
   source: 'settlement' | 'recovered';
 }
 
-export function finalMessageDelivery(run: { snapshot_json: string; receipt_json: string | null }): boolean {
+export function finalMessageDelivery(run: { receipt_json: string | null }): boolean {
   return hasFinalMessageReport(JSON.parse(run.receipt_json ?? 'null'));
 }
 

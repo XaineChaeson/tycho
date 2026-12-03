@@ -22,10 +22,12 @@ import {
   collectSkillBundleFiles,
   computeManifestDigest,
   computeSkillBundleDigest,
+  createSkillsManifestCache,
   decodeTarGz,
   encodeTarGz,
   packAuthorizedSkillBundle,
 } from '../service/skill-bundles.ts';
+import { scanSkillDirectory } from '../service/skill-catalog.ts';
 import { defaultExecutorSkillDirs, scanLocalNonMirrorSkills, syncNodeSkills } from '../node/skill-sync.ts';
 
 function makeTempDir(t: TestContext, prefix = 'tycho-skill-sync-'): string {
@@ -781,4 +783,68 @@ test('syncNodeSkills reports explicit empty local_skills array when linkDirs are
     fetchBundle: async () => { throw new Error('unexpected fetch'); },
   });
   assert.equal('local_skills' in unscannedReport, false);
+});
+
+test('createSkillsManifestCache refreshes asynchronously off poll path after refreshMs and watches external symlinks', async (t) => {
+  const root = makeTempDir(t);
+  const skillsDir = join(root, 'skills');
+  const extSkill = join(root, 'external-skill');
+  mkdirSync(skillsDir, { recursive: true });
+  mkdirSync(extSkill, { recursive: true });
+  writeFileSync(join(extSkill, 'SKILL.md'), '---\nname: Ext\ndescription: External\n---\nv1\n', 'utf8');
+  symlinkSync(extSkill, join(skillsDir, 'ext'), dirLinkType());
+
+  let clock = 10_000;
+  let scans = 0;
+  let hashes = 0;
+  const cache = createSkillsManifestCache({
+    now: () => clock,
+    refreshMs: () => 300_000,
+    ops: {
+      scan: (...args) => { scans += 1; return scanSkillDirectory(...args); },
+      collect: (...args) => { hashes += 1; return collectSkillBundleFiles(...args); },
+    },
+  });
+  t.after(() => cache.close());
+
+  const query = {
+    skillsDir,
+    registry: { ext: { enabled: true, loading: 'on_demand' as const, project_ids: null, roles: [], machine_ids: null } },
+    entryMachines: {},
+    activeLedgerIds: new Set<string>(),
+    activeSkillRevisions: [] as string[],
+    skillsDiskRevision: 0,
+    machineId: 'm1',
+  };
+
+  const m1 = cache.getForMachine(query);
+  assert.equal(m1.items.length, 1);
+  assert.equal(scans, 1);
+  assert.equal(hashes, 1);
+
+  // Within refreshMs: 0 scans & 0 hashes.
+  clock += 299_000;
+  assert.equal(cache.getForMachine(query).digest, m1.digest);
+  assert.equal(scans, 1);
+  assert.equal(hashes, 1);
+
+  // Past refreshMs: serves cached manifest immediately (0 sync scans during call), refreshes on next tick.
+  clock += 2_000;
+  const nonBlocking = cache.getForMachine(query);
+  assert.equal(nonBlocking.digest, m1.digest);
+  assert.equal(scans, 1, 'fallback refresh must not block synchronous getForMachine call');
+
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(scans, 2, 'single-flight background refresh completes asynchronously');
+
+  // External symlink target modification invalidates via symlink watcher.
+  writeFileSync(join(extSkill, 'SKILL.md'), '---\nname: Ext\ndescription: External\n---\nv2\n', 'utf8');
+  const deadline = Date.now() + 5_000;
+  let m2 = m1;
+  while (Date.now() < deadline) {
+    m2 = cache.getForMachine(query);
+    if (m2.digest !== m1.digest) break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.notEqual(m2.digest, m1.digest, 'editing an external symlinked skill must invalidate the cache');
 });

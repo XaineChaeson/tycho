@@ -263,7 +263,7 @@ interface ClientOptions {
   lookupEnv?: () => Promise<LookupEnv>;
   // Where the executors' own directories are, for the global entry: this process's environment
   // and home unless a test points them elsewhere (node/global-entry.ts).
-  entry?: Pick<EntryOptions, 'env' | 'home'>;
+  entry?: Pick<EntryOptions, 'env' | 'home' | 'withMutex'>;
   // Zero-side-effect mode for ephemeral / shared-HOME nodes: 'none' never writes ~/.claude,
   // ~/.codex, ~/.gemini global instruction entries or local skill mirrors.
   homeProjection?: 'manage' | 'none';
@@ -621,26 +621,46 @@ export function createClient(options: ClientOptions) {
     report.executors[at] = { ...current, quota: answer };
   }
 
-  // The global entry: apply new content and newly found executors immediately, then recheck
-  // before each normal poll. Another publisher may have changed the file without our content
-  // changing; this lightweight check never probes executors, logins or models.
-  // Name the content even when applying it fails, so the host need not resend the same content
-  // to retry: the next poll reports a fresh attempt and the actual projection.
+  // The global entry: apply on startup, content change (`takeEntry`), newly discovered
+  // executors (`look`), explicit `repair_entry` commands, and retry on the next poll only
+  // when a previous attempt ended in a retryable fault/conflict (`failed` / `occupied`).
+  // Steady-state polls short-circuit before `withEntryMutex` with 0 I/O when `(publisher,
+  // digest, installed executors)` matches the last cleanly applied snapshot.
   let entryContent: NodeEntryContent | null = null;
   let entryReport: NodeEntryReport = { digest: null, at: new Date().toISOString(), executors: [] };
-  function writeEntry(): void {
+  let appliedEntryKey: string | null = null;
+  function installedEntryExecutors(): string[] {
+    if (executors === null) return [];
+    return executors.executors.filter(({ installed }) => installed).map(({ executor }) => executor).sort();
+  }
+  function entryNeedsRetry(): boolean {
+    return entryReport.executors.some((each) => each.state === 'failed' || each.state === 'occupied');
+  }
+  function desiredEntryKey(content: NodeEntryContent, installed: readonly string[]): string {
+    const publisherKey = 'id' in content.publisher
+      ? `id:${content.publisher.id}`
+      : `problem:${content.publisher.problem}`;
+    return JSON.stringify([publisherKey, content.digest, content.text === null ? 0 : 1, installed]);
+  }
+  function writeEntry(opts: { force?: boolean } = {}): void {
     if (homeProjection === 'none') {
-      if (entryContent !== null) {
+      if (entryContent !== null && entryReport.digest !== entryContent.digest) {
         entryReport = { digest: entryContent.digest, at: new Date().toISOString(), executors: [] };
       }
       return;
     }
     if (entryContent === null || executors === null) return;
-    const installed = executors.executors.filter(({ installed }) => installed).map(({ executor }) => executor);
+    const installed = installedEntryExecutors();
+    const nextKey = desiredEntryKey(entryContent, installed);
+    if (!opts.force && appliedEntryKey === nextKey && !entryNeedsRetry()) return;
     try {
       const statuses = applyEntry(entryContent, entryTargets(installed), options.entry ?? {});
       entryReport = { digest: entryContent.digest, at: new Date().toISOString(), executors: statuses };
+      appliedEntryKey = statuses.some((each) => each.state === 'failed' || each.state === 'occupied')
+        ? null
+        : nextKey;
     } catch (error) {
+      appliedEntryKey = null;
       log(`写执行器的全局指令入口没做成：${(error as Error).message}`);
     }
   }
@@ -1098,7 +1118,7 @@ export function createClient(options: ClientOptions) {
         };
         const { status, backup_path } = repairEntry(command.action, nextContent, target, options.entry ?? {});
         entryContent = nextContent;
-        writeEntry();
+        writeEntry({ force: true });
         if (executors === null || !entryReport.executors.some((each) => each.executor === status.executor)) {
           const rest = entryReport.executors.filter((each) => each.executor !== status.executor);
           entryReport = {
@@ -1407,7 +1427,9 @@ export function createClient(options: ClientOptions) {
           follower.swapNow();
           return;
         }
-        writeEntry();
+        if (homeProjection !== 'none' && entryContent !== null && executors !== null && appliedEntryKey === null) {
+          writeEntry();
+        }
         refreshLocalSkills();
         const outputPage = output.report();
         answer = await post<NodePollAnswer>(

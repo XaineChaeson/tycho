@@ -140,6 +140,7 @@ export interface EntryOptions {
   env?: NodeJS.ProcessEnv;
   home?: string;
   now?: string;
+  withMutex?: typeof withEntryMutex;
 }
 
 function inspectEntry(entry: GlobalEntry, env: NodeJS.ProcessEnv, home: string): EntryProjection {
@@ -182,22 +183,30 @@ export function applyEntry(content: NodeEntryContent, targets: readonly EntryTar
   const env = options.env ?? process.env;
   const home = options.home ?? envHome(options.env);
   const now = options.now ?? new Date().toISOString();
+  const runMutex = options.withMutex ?? withEntryMutex;
   return targets.map((target) => {
     try {
-      return { ...applyOne(content, target, env, home, now), projection: inspectEntry(target.entry, env, home) };
+      return { ...applyOne(content, target, env, home, now, runMutex), projection: inspectEntry(target.entry, env, home) };
     } catch (error) {
       return { executor: target.executor, path: join(home, target.entry.home.dir, ...target.entry.file.split('/')), state: 'failed', note: (error as Error).message };
     }
   });
 }
 
-function applyOne(content: NodeEntryContent, { executor, entry }: EntryTarget, env: NodeJS.ProcessEnv, home: string, now: string): NodeEntryStatus {
+function applyOne(
+  content: NodeEntryContent,
+  { executor, entry }: EntryTarget,
+  env: NodeJS.ProcessEnv,
+  home: string,
+  now: string,
+  runMutex: typeof withEntryMutex = withEntryMutex,
+): NodeEntryStatus {
   const dir = executorDirOf(env, home, entry.home.env, entry.home.dir);
   const path = join(dir, ...entry.file.split('/'));
   const status = (state: NodeEntryStatus['state'], note?: string): NodeEntryStatus => ({ executor, path, state, ...(note === undefined ? {} : { note }) });
   if (!('id' in content.publisher) || !isEntryPublisherId(content.publisher.id)) return status('failed', 'problem' in content.publisher ? content.publisher.problem : '全局知识发布方无法核实');
   if (content.text === null && lstatSync(path, { throwIfNoEntry: false }) === undefined) return status('cleared', content.problem ?? '没有要写的全局常驻知识');
-  const result = withEntryMutex(dir, () => applyLocked(content, executor, entry, dir, path, now));
+  const result = runMutex(dir, () => applyLocked(content, executor, entry, dir, path, now));
   return result.state === 'done' ? result.value : status('failed', result.problem);
 }
 
@@ -312,7 +321,9 @@ export function repairEntry(
   const dir = executorDirOf(env, home, target.entry.home.env, target.entry.home.dir);
   const path = join(dir, ...target.entry.file.split('/'));
 
-  const result = withEntryMutex(dir, (): { status: NodeEntryStatus; backup_path?: string } => {
+  const runMutex = options.withMutex ?? withEntryMutex;
+
+  const result = runMutex(dir, (): { status: NodeEntryStatus; backup_path?: string } => {
     const finish = (backupPath?: string): { status: NodeEntryStatus; backup_path?: string } => {
       const applied = applyLocked(content, target.executor, target.entry, dir, path, now);
       return {
