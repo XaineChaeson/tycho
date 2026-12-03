@@ -3211,6 +3211,20 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     return lost;
   }
 
+  // The first missed upload may immediately move to another node. Repeated misses of
+  // the same revision use the existing durable task timer, capped at four cooldowns.
+  function uploadRetryDelay(task: TaskRow): number {
+    const recent = db.all<Pick<RunRow, 'exit_kind' | 'error_json' | 'task_revision'>>(
+      'SELECT exit_kind, error_json, task_revision FROM run WHERE task_id = ? ORDER BY rowid DESC LIMIT 4', task.id,
+    );
+    let misses = 0;
+    for (const round of recent) {
+      if (round.task_revision !== task.revision || !neverStarted(round)) break;
+      misses++;
+    }
+    return misses < 2 ? 0 : tuned('machine.cooldownMs') * 2 ** (misses - 2);
+  }
+
   const lostLimit = (): number => tuned('run.maxLostContinuations');
 
   // §5.5: a lost Run sends its Task back to the queue in the transaction that ends it.
@@ -3228,8 +3242,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         return { state: 'held', reason: `${JSON.parse(origin.error_json!).reason}。跨机重试时，备选机器没有接下这一轮` };
       }
     }
-    const lost = lostInARow(task.id);
-    if (basis !== 'not_started' && lost >= lostLimit()) return { state: 'held', reason: `连续 ${lost} 次执行都丢失` };
+    const lost = basis === 'not_started' ? 0 : lostInARow(task.id);
+    if (lost >= lostLimit()) return { state: 'held', reason: `连续 ${lost} 次执行都丢失` };
     writeChange(db, 'task.continue', RUNNER, { taskId: task.id, ...(run ? { runId: run.id } : {}) }, {
       reason: LOST_TEXT[basis], basis, ...(run ? { run_id: run.id, host: run.host } : {}),
     });
@@ -6770,6 +6784,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return write(() => {
         const task = loadTask(taskId);
         requireState(task, ['queued'], '派发');
+        if (task.wake_at && Date.parse(task.wake_at) > (fields.dispatchNow ?? Date.now())) throw new InputError('节点未接下上一轮，尚未到自动重试时间');
         if (isPaused()) throw new InputError('已全局暂停，不能派发');
         if (!dispatchConditions().canDispatch || readSetting<RestoreMark | null>('restore', null) || !db.mayWriteProject(task.project_id)) {
           throw new InputError('派发暂停或当前账本不可派发');
@@ -7384,7 +7399,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
               db.run(`UPDATE input SET state = 'queued', run_id = NULL WHERE run_id = ? AND state = 'attached'`, runId);
             }
             const next = afterLoss(task, basis, run);
-            moveTask(task.id, next.state, next.state === 'held' ? { reason: next.reason } : {});
+            const delay = next.state === 'queued' && basis === 'not_started' ? uploadRetryDelay(task) : 0;
+            if (delay > 0) {
+              moveTask(task.id, 'queued', { wakeAt: new Date(Date.parse(endedAt) + delay).toISOString(), reason: '节点连续未接下任务，稍后自动重试' });
+            } else {
+              moveTask(task.id, next.state, next.state === 'held' ? { reason: next.reason } : {});
+            }
             break;
           }
           case 'requeue': {
@@ -8109,7 +8129,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       const at = new Date(after).toISOString();
       const wake = db.get<{ at: string | null }>(`SELECT MIN(t.wake_at) AS at FROM task t
         LEFT JOIN project p ON p.id = t.project_id
-        WHERE t.state = 'waiting_timer' AND t.wake_at > ? AND p.paused_at IS NULL AND p.archived_at IS NULL`, at)?.at;
+        WHERE t.state IN ('waiting_timer', 'queued') AND t.wake_at > ? AND p.paused_at IS NULL AND p.archived_at IS NULL`, at)?.at;
       const rest = db.get<{ at: string | null }>('SELECT MIN(rest_until) AS at FROM login_state WHERE rest_until > ?', at)?.at;
       const lost = api.listActiveRuns().flatMap((run) => {
         const since = unreachableSince(run);
@@ -8124,7 +8144,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           `SELECT t.id, t.project_id
            FROM task t
            LEFT JOIN project p ON p.id = t.project_id
-           WHERE t.state = 'waiting_timer'
+           WHERE t.state IN ('waiting_timer', 'queued')
              AND t.wake_at <= ?
              AND (t.project_id IS NULL OR (p.paused_at IS NULL AND p.archived_at IS NULL))
            ORDER BY t.wake_at, t.rowid`,

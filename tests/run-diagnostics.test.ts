@@ -572,3 +572,19 @@ test('sanitizes secrets in trace inputs/messages and prefers error diagnostic ov
   assert.equal(bundle.first_error?.source, 'diagnostic');
   assert.equal(bundle.first_error?.message, 'actual fatal failure');
 });
+
+test('only a plain predicate with exit 1 is routine', () => {
+  for (const [input, exitCode, isError, failures] of [
+    ['rg needle src', 1, false, 0], ['grep needle file', 1, true, 1], ['diff a b', 1, false, 0],
+    ['test -f a', 1, false, 0], ['Select-String foo file', 1, false, 0], ['git diff --quiet', 1, false, 0],
+    ['rg foo && npm test', 1, false, 1], ['npm test', 1, false, 1], ['tsc', 1, false, 1],
+    ['rg foo', 127, false, 1], ['rg foo', 2, false, 1], ['git diff --quietly', 1, false, 1],
+    ['git diff -- --quiet', 1, false, 1],
+  ] as const) {
+    const events: NormalizedEvent[] = [
+      { kind: 'tool.start', id: 'a', name: 'Bash', category: 'run', input, title: 'rg descriptive title' },
+      { kind: 'tool.end', id: 'a', exitCode, isError },
+    ];
+    assert.equal(buildRunDiagnostics({ run: makeRun(), events, firstIndex: 0 }).tools.error_count, failures, input);
+  }
+});

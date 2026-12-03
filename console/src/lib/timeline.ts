@@ -1,3 +1,4 @@
+import { expectedExitOne, toolOutcome } from '@shared/tool-outcome.ts';
 import { t } from '@shared/i18n.ts';
 import type { DiagnosticLevel, FileChange, NormalizedEvent, ToolCall, ToolOutput } from './types.ts';
 
@@ -6,7 +7,7 @@ const MAX_RETAINED_EVENTS = 2500;
 const FIRST_RETRY_MS = 1000;
 const MAX_RETRY_MS = 30_000;
 
-export type ToolStatus = 'running' | 'completed' | 'failed' | 'incomplete';
+export type ToolStatus = 'running' | 'completed' | 'negative' | 'failed' | 'incomplete';
 
 export interface ToolRow {
   kind: 'tool';
@@ -56,7 +57,7 @@ const later: Schedule = (fn, delay) => setTimeout(fn, delay);
 const forget: Cancel = (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>);
 
 function endTool(row: ToolRow, event: Extract<NormalizedEvent, { kind: 'tool.end' }>): void {
-  row.status = event.isError ? 'failed' : 'completed';
+  row.status = toolOutcome(event.isError, event.exitCode, event.exitCode === 1 && expectedExitOne(event.call ?? row.call));
   if (event.output) row.output = event.output;
   if (event.exitCode !== undefined) row.exitCode = event.exitCode;
   if (event.reason !== undefined) row.reason = event.reason;

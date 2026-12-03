@@ -17,9 +17,9 @@
 //   - The executor's directory comes through the one guarded exit (service/home-paths.ts), so a
 //     test that names none never writes where the owner's own sessions read.
 import { randomBytes } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { ADAPTERS } from '../adapters/all.ts';
 import type { GlobalEntry } from '../adapters/types.ts';
 import { executorDirOf } from '../service/home-paths.ts';
@@ -267,6 +267,16 @@ function applyLocked(content: NodeEntryContent, executor: string, entry: GlobalE
     const why = content.problem ?? '没有要写的全局常驻知识';
     if (!ours) return status('cleared', why);
     try {
+      const prefix = basename(path) + '.pre-tycho-';
+      const backups = readdirSync(dirname(path), { withFileTypes: true })
+        .filter((file) => file.name.startsWith(prefix) && file.name.endsWith('.bak'))
+        .sort((a, b) => b.name.slice(prefix.length, -4).localeCompare(a.name.slice(prefix.length, -4)));
+      const latest = backups[0];
+      if (latest) {
+        if (!latest.isFile() && !latest.isSymbolicLink()) return status('failed', '最近的入口备份不是文件或链接，已保留现状');
+        renameSync(join(dirname(path), latest.name), path);
+        return status('cleared', `${why}；已从 ${latest.name} 恢复原入口`);
+      }
       unlinkSync(path);
     } catch (error) {
       return status('failed', `撤不下 tycho 之前写的那份：${(error as Error).message}`);

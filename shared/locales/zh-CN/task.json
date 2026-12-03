@@ -81,6 +81,7 @@
   "tsk.history.loadEarlier": "查更早的轮次",
   "tsk.site.toolStatus.running": "进行中",
   "tsk.site.toolStatus.completed": "完成",
+  "tsk.site.toolStatus.negative": "条件未满足（退出码 1）",
   "tsk.site.toolStatus.failed": "失败",
   "tsk.site.toolStatus.incomplete": "未完成",
   "tsk.site.diagLevel.warning": "告警",

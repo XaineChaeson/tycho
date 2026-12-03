@@ -169,8 +169,12 @@ for (const scenario of ['no capability', 'all offline', 'no executor report', 's
     assert.equal(second.machine_id, 'backup');
     assert.throws(() => restored.rehostRun(second.id, preferred), /排除/);
     if (scenario === 'lost upload') {
-      f.ledger.settleRun(second.id, null, null, { kind: 'lost', lost: { basis: 'not_started' } });
+      restored.settleRun(second.id, null, null, { kind: 'lost', lost: { basis: 'not_started' } });
       assert.match(f.task(task.id).reason!, /跨机重试/);
+      assert.equal(f.task(task.id).wake_at, null);
+      assert.deepEqual(restored.fireDueWakes(new Date('2100-01-01')), []);
+      await dispatcher.tick();
+      assert.equal(launched.length, 2, 'the last cross-machine attempt takes precedence over upload backoff after restart');
     } else {
       f.ledger.settleRun(second.id, 2, null, { workerNotStarted: error, workerNotStartedPhase: 'source' });
     }
