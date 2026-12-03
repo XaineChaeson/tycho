@@ -32,7 +32,7 @@ Before deploying Tycho on shared or internet-reachable infrastructure, understan
 
 1. **OS User & Machine Isolation Is the Primary Sandbox**
    - Tycho orchestrates native executors with their full native capabilities so they can run tests, builds, and git workflows unattended.
-   - **Project Routers and Review/Analysis roles do not guarantee a hard filesystem sandbox.** Advisory checks and prompts guide behavior, while actual blast-radius containment relies on the OS user account, filesystem permissions, container/VM boundary, or dedicated worker machine where the node runs.
+   - **Workers inherit their native harness permissions.** Bound products, fresh sessions and author exclusion give independent reviews their evidentiary value. Enforce filesystem isolation with OS accounts, permissions, containers, VMs or dedicated machines.
    - Never run `tycho` or `tycho node` as `root` or Windows Administrator.
 
 2. **Authentication & Network Exposure**

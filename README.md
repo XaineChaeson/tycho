@@ -23,6 +23,8 @@ Tycho orchestrates the CLI agents you already use and pay for — **Claude Code*
 
 ## Why Tycho
 
+In v0.2.62 (ledger 60), use `/` to select a skill and `@` to attach project context. A native harness can run a complete local workflow, including subagents. Request a fresh cross-executor review when an independent verdict matters. [Read the architecture retrospective (中文)](docs/notes/2026-12-03-role-retirement.md).
+
 - **Bring your own CLIs & subscriptions** — Drives native `claude`, `codex`, `agy`, and `dsh` directly with their real tools, MCP servers, Git credentials, and subscriptions intact. Zero reimplemented agent loop.
 - **One durable SQLite ledger** — Zero backend runtime dependencies (Node 24 + `node:sqlite`). Intent is persisted before execution, one active Run per task is enforced by unique index, and restarts reconcile reality instead of guessing.
 - **Multi-machine fleet without inbound SSH** — Worker machines join outbound via `tycho node join` over HTTP/HTTPS. Works across Localhost, a 24×7 Public Cloud VPS, Tailscale, or NAT-traversal reverse tunnels (including SSH-over-WebSocket `:443`).

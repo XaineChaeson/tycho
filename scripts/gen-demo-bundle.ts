@@ -11,6 +11,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { NODE_PROTOCOL } from '../shared/node-protocol.ts';
 import { openLedger } from '../service/ledger.ts';
 import { startService } from '../service/main.ts';
 import { createTools } from '../service/tools.ts';
@@ -32,7 +33,7 @@ function detectReleaseVersion(): string {
     const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version?: string };
     if (pkg.version) return pkg.version;
   } catch { /* fallback below */ }
-  return '0.2.23';
+  throw new Error('Cannot determine the demo release version');
 }
 
 const RELEASE_VERSION = detectReleaseVersion();
@@ -183,11 +184,11 @@ review_after: 2027-06-01
 
 # 跨模型独立审阅标准流程
 
-当写入类任务产出代码改动并进入 \`ready\` 状态后，按本手册执行跨厂商独立复核（参考 [[index]]）。
+当主人要求跨模型独立复核时，按本手册检查已绑定的产物（参考 [[index]]）。
 
 ## 触发与账号回避
 
-- 实现任务若由 Codex 完成，独立审阅优先调度至 Claude 或 Gemini 账号池，避免同模型盲区。
+- 实现任务若由 Codex 完成，独立复核排除参与制作的执行器，从项目允许的异源执行器中派发。
 - 独立复核使用异源执行器的新会话，按复核重点核查 Diff、单测或报告，留下结论与证据。
 
 ## 必查清单
@@ -294,7 +295,10 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     const launched = (taskId: string) => until(() => {
       const run = ledger.listRuns(taskId).at(-1);
       return run && remote.called('start.sh', run.id) > 0 && ledger.getRun(run.id).state === 'running' && run;
-    }, `task ${taskId} launched`);
+    }, `task ${taskId} launched`).catch(error => {
+      const task = ledger.getTask(taskId);
+      throw new Error(`Demo task "${task.title}" did not launch (state=${task.state}, reason=${task.reason})`, { cause: error });
+    });
 
     const work = ledger.createTask({
       projectId: p1,
@@ -326,7 +330,9 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
         title: '修复 webhooks/retry.ts 指数退避抖动上限',
         goal: '1. 定位指数退避抖动计算溢出点\n2. 限制最大退避窗口 300s 并加随机抖动\n3. 补充 18 组边界回归单测',
         acceptance: 'node --test tests/retry-backoff.test.ts 全绿',
-        loginId: primaryLogin.id, }, rctx);
+        loginId: primaryLogin.id,
+        reviewFocus: '核对退避上限、边界测试与向后兼容性。',
+      }, rctx);
       ledger.queueTask(t.id, rctx);
       return t;
     });
@@ -374,6 +380,13 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     ledger.acceptTask(doneTask.id, '压测指标达标', USER);
 
     // Child 3: RUNNING (cross-model independent review)
+    // Review admission reads the capability from the node's latest poll.
+    // The fake transport handles commands but does not poll the Host itself.
+    void service.nodes.poll(macMachine.id, {
+      facts: { node_id: macMachine.nodeId!, name: macMachine.id, hostname: macMachine.host, platform: 'darwin 24.3 arm64' },
+      runs: [],
+      capabilities: { independent_review: true },
+    });
     const runTask = ledger.createTask({
       projectId: p1, parentId: work.id,
       title: '跨模型独立审阅 retry.ts 与向后兼容性',
@@ -565,7 +578,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
         title: '跨模型审阅前必须附带可复现测试命令与退出码',
         when_to_use: '提交写入类任务 ready 回执前',
         body: '所有写入类任务提交回执前，必须附带精确测试命令、通过数及 commit SHA，以便独立审阅轮次直接核对。',
-        project_ids: null, loading: 'resident', roles: [],
+        project_ids: null, loading: 'resident',
       }],
       why: { when: '提交代码改动等待验收前', changes: '统一附带可复现测试命令与 commit SHA', generalizes: '全团队所有研发项目通用' },
       evidence: [{ source: 'run', ref: run1.id, location: '交付报告', excerpt: '18 / 18 边界单测通过，commit e4a91bc' }],
@@ -576,7 +589,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
         title: 'atlas-payments 入站幂等键必须按 (source_id, event_id) 联合唯一',
         when_to_use: '新增支付回调或 Webhook 接入点时',
         body: '外部支付回调与入站 Webhook 统一使用复合唯一键防重放，严禁仅依赖时间戳去重。',
-        project_ids: [p1], loading: 'resident', roles: [],
+        project_ids: [p1], loading: 'resident',
       }],
       why: { when: '接入新的外部支付或 Webhook 回调时', changes: '强制按 (source_id, event_id) 建联合唯一键', generalizes: '适用于 atlas-payments 全部外部入站入口' },
       evidence: [{ source: 'run', ref: runDone.id, location: 'tests/retry-backoff.test.ts', excerpt: '10k 并发压测通过（P99 42ms），重复回调 0 穿透' }],
@@ -588,7 +601,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
         title: '公网 HTTPS 反代 SSE 必配排查清单',
         when_to_use: '部署或排查公网 Nginx / Caddy 反代 Tycho 主机时',
         body: '## 在哪里做\n公网 VPS 的 Nginx / Caddy 反向代理配置。\n\n## 按什么顺序\n1. 设置 `proxy_buffering off` 与 `proxy_http_version 1.1`\n2. 设置 `proxy_read_timeout 3600s` 防止 SSE 长连静默断流\n3. 运行 `tycho doctor` 核验公网入口与实时事件流',
-        project_ids: null, loading: 'on_demand', roles: [],
+        project_ids: null, loading: 'on_demand',
       }],
       why: { when: '配置或排障公网反代时', changes: '按三步标准清单核对 SSE 缓冲与超时参数', generalizes: '所有公网 VPS 托管场景适用' },
       evidence: [{ source: 'conversation', ref: reqMsg.id, location: '部署排障记录', excerpt: '关闭 proxy_buffering 后 SSE 断流问题彻底消除' }],
@@ -600,7 +613,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
         title: 'Webhook 重试必须加 300s 退避上限与随机抖动',
         when_to_use: '编写或修改外部 Webhook / HTTP 重试退避逻辑时',
         body: '从 `atlas-payments` #e4a91bc 事故提炼：指数退避在 `attempt > 12` 时禁止无上限增长，必须截断至 `300_000ms` 并叠加随机抖动，防止下游恢复瞬间被重试洪峰击穿。',
-        project_ids: null, loading: 'resident', roles: [],
+        project_ids: null, loading: 'resident',
       }],
       why: {
         when: '任何 Webhook 或外部 HTTP 重试逻辑',
@@ -618,7 +631,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
         title: '无头远程节点密钥落盘必须收紧仅当前用户可读写权限',
         when_to_use: '新增或修改节点令牌、OAuth 凭据或通道密钥落盘逻辑时',
         body: '所有落盘凭据必须统一复用属主 ACL 工具（POSIX `0600` / Windows `icacls`），严禁将凭据明文暴露给同机其他用户或写入工作区目录。',
-        project_ids: null, loading: 'resident', roles: [],
+        project_ids: null, loading: 'resident',
       }],
       why: {
         when: '新增或改动凭据落盘与安全边界代码时',
@@ -694,6 +707,16 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     const tzOffset = nowDate.getTimezoneOffset();
 
     const seedMap: Record<string, unknown> = {};
+    // Use the Console's three supported windows against the isolated ledger. Keep the
+    // service timestamps so the offline panel displays when the sample was captured.
+    for (const days of [7, 30, 90]) {
+      for (const project of ['', p1, p2]) {
+        const from = new Date(nowDate.getTime() - days * 86400_000).toISOString();
+        const params = new URLSearchParams({ from, to: toNow });
+        if (project) params.set('project_id', project);
+        seedMap[`/api/usage/performance/${days}/${project}`] = await apiGet(`/api/usage/performance?${params}`, true);
+      }
+    }
     const paths: [string, boolean][] = [
       ['/api/state', true],
       ['/api/summary', true],
@@ -729,6 +752,8 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       ['/api/weixin', false],
       ['/api/replay/cases', false],
       ['/api/messages/unassigned', false],
+      [`/api/projects/${p1}/composer-references`, true],
+      [`/api/projects/${p2}/composer-references`, true],
       [`/api/projects/${p1}/conversation`, true],
       [`/api/projects/${p2}/conversation`, false],
       [`/api/projects/${p1}/collaboration`, true],
@@ -850,18 +875,18 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
         const node = (m.node as Record<string, unknown> | null) ?? {};
         const execs = id === 'linux-gpu-01'
           ? [
-              { executor: 'codex', installed: true, version: '0.167.1', logged_in: true, read_only: { available: true, layer: 'filesystem' } },
-              { executor: 'claude', installed: true, version: '2.1.309', logged_in: true, read_only: { available: true, layer: 'filesystem' } },
-              { executor: 'gemini', installed: true, version: '1.107.0', logged_in: true, read_only: { available: true, layer: 'filesystem' } },
+              { executor: 'codex', installed: true, version: '0.167.1', logged_in: true },
+              { executor: 'claude', installed: true, version: '2.1.309', logged_in: true },
+              { executor: 'gemini', installed: true, version: '1.107.0', logged_in: true },
             ]
           : id === 'macbook-pro'
             ? [
-                { executor: 'claude', installed: true, version: '2.1.309', logged_in: true, read_only: { available: true, layer: 'filesystem' } },
-                { executor: 'codex', installed: true, version: '0.167.1', logged_in: true, read_only: { available: true, layer: 'filesystem' } },
+                { executor: 'claude', installed: true, version: '2.1.309', logged_in: true },
+                { executor: 'codex', installed: true, version: '0.167.1', logged_in: true },
               ]
             : [
-                { executor: 'codex', installed: true, version: '0.167.1', logged_in: true, read_only: { available: true, layer: 'filesystem' } },
-                { executor: 'dsh', installed: true, version: '0.2.2', logged_in: true, read_only: { available: true, layer: 'filesystem' } },
+                { executor: 'codex', installed: true, version: '0.167.1', logged_in: true },
+                { executor: 'dsh', installed: true, version: '0.2.2', logged_in: true },
               ];
         return {
           ...m,
@@ -870,7 +895,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
             ...node,
             connected: true,
             last_seen_at: now,
-            protocol: 8,
+            protocol: NODE_PROTOCOL,
             release: { version: RELEASE_VERSION, at: now, upgrade: null },
             service: { manager: id === 'linux-gpu-01' ? 'systemd' : id === 'macbook-pro' ? 'launchd' : 'windows-task', state: 'running' },
             executors: { at: now, executors: execs },
@@ -1075,7 +1100,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     const inId = uid('msg_in');
     const inMsg = {
       id: inId, created_at: now, direction: 'in', channel: 'console',
-      external_id: 'demo:' + inId, actor: 'owner', text, state: 'processing', final: 1,
+      external_id: 'demo:' + inId, actor: 'owner', text, references: body.references || [], state: 'processing', final: 1,
       project_id: projectId, segment_id: segId,
     };
     appendMessage(projectId, inMsg);
@@ -1167,7 +1192,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
               title: '从「' + shortTitle + '」提炼的新工程经验',
               when_to_use: '后续执行类似任务或跨模型审阅时',
               body: '本次交互演示自动沉淀：已通过独立把关核验，点击「同意」即可正式晋升为项目生效知识并同步至全网节点。',
-              project_ids: [projectId], loading: 'resident', roles: [],
+              project_ids: [projectId], loading: 'resident',
             }],
           },
         };
@@ -1431,6 +1456,12 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
           }
         }
         return jsonRes({ hits });
+      }
+      if (parsed.pathname === '/api/usage/performance') {
+        const params = parsed.searchParams;
+        const days = (Date.parse(params.get('to')) - Date.parse(params.get('from'))) / 86400000;
+        const report = db[parsed.pathname + '/' + days + '/' + (params.get('project_id') || '')];
+        return report ? jsonRes(report) : jsonRes({ error: 'No demo sample for this window' }, 404);
       }
       if (pathWithQuery in db) return jsonRes(deepClone(db[pathWithQuery]));
       if (parsed.pathname in db) return jsonRes(deepClone(db[parsed.pathname]));

@@ -5,6 +5,13 @@ All notable changes to Tycho are documented in this file.
 > **Versioning note**:
 > - **Unified Mainline Releases** use a single `v<major>.<minor>.<patch>` tag stream (e.g., `v0.2.29`), bundling both the Host/Node Server archive (`tycho.tar.gz`) and all cross-platform Desktop Thin-Shell installers. When `desktop/` is unchanged, CI verifies and carries forward the existing Desktop binaries transparently without triggering unnecessary desktop reinstall prompts.
 
+## [0.2.62] - 2026-12-03
+
+- **Dispatch and acceptance (ledger 60).** Tasks default to `standard`; use `light` for lower-cost work. A Skill and the native harness can carry a local workflow through implementation and testing. Request independent review when a second executor should check a frozen product, and set `review_focus` to name the evidence to inspect.
+- **Scheduling and diagnostics.** Committed events wake the dispatcher to place batches. Eligible failures before work starts can switch logins once per revision. Settlement checks project grants, the review verdict when required, and owner acceptance. The Usage page exposes a read-only performance report.
+- **Inputs and source access.** Use `/` for skills and `@` for project context in Console chat. For managed GitHub access, nodes fetch over HTTPS with askpass. Review workers start after the managed credential has been removed.
+- **Upgrade from v59.** Back up the ledger before migration. Historical run snapshots retain the inputs actually used. See the [upgrade guide](docs/guide/operations.md) and the [design retrospective (中文)](docs/notes/2026-12-03-role-retirement.md).
+
 ## [0.2.31] - 2026-11-30
 
 ### Highlights (Usage Page White-Screen Fix, Full Page Audit & Account-Level Quota Grouping)
