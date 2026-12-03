@@ -355,7 +355,7 @@ Runner 在一个事务里：按 §3 的结算校验；写 `exit_code`、`receipt
 | `quota` | 任意 | `queued`（自动接续），账号歇着；恢复自备份待确认时 `held` |
 | `unknown`（未结束） | 无 | `needs_verification`，等判定 |
 
-同一任务修订连续两次上传均未开工（`not_started`）时，结算事务写入 `waiting_timer` 和到期时间。第二次等一个 `machine.cooldownMs`，第三次等两倍，此后上限四倍。到期自动回队，选机与建轮前均核对节点在线。首次未开工仍可直接换机器。
+同一任务修订连续两次上传均未开工（`not_started`）时，结算事务保留 `queued` 状态并写入最早重试时间 `wake_at`。第二次等一个 `machine.cooldownMs`，第三次等两倍，此后上限四倍。到期自动恢复派发，选机与建轮前均核对节点在线。首次未开工仍可直接换机器。
 
 ### 5.6 服务重启
 

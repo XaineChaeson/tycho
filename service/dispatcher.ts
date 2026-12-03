@@ -1073,6 +1073,7 @@ export function createDispatcher(options: DispatcherOptions) {
   }
 
   async function dispatchOne(task: TaskRow): Promise<DispatchStep> {
+    if (task.wake_at && Date.parse(task.wake_at) > now()) return 'blocked';
     const failover = ledger.earlyFailoverPlacement(task);
     const without = new Set<string>();
     const candidates = candidatesOf(task);

@@ -3577,8 +3577,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         : `任务“${task.title}”的 Run 已结算，任务转为 ${taskStateLabels[task.state]}`;
     const note = result.residue ? '。Worker 结束后仍有后台进程，已清理' : '';
     // Automatic requeues need only a timeline record.
-    const quiet = (result.lost?.basis === 'not_started' && task.state === 'waiting_timer')
-      || (result.accepted_work === true && !result.work_became_ready)
+    const quiet = (result.accepted_work === true && !result.work_became_ready)
       || (task.state === 'queued' && (result.exit_kind === 'quota' || result.exit_kind === 'lost'
         || result.early_failover === true));
     const compressedReceipt = compressReceiptForWakeup(result.receipt, run.id, tuned('context.receiptSummaryMaxChars'));
@@ -6753,6 +6752,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return write(() => {
         const task = loadTask(taskId);
         requireState(task, ['queued'], '派发');
+        if (task.wake_at && Date.parse(task.wake_at) > (fields.dispatchNow ?? Date.now())) throw new InputError('节点未接下上一轮，尚未到自动重试时间');
         if (isPaused()) throw new InputError('已全局暂停，不能派发');
         if (!dispatchConditions().canDispatch || readSetting<RestoreMark | null>('restore', null) || !db.mayWriteProject(task.project_id)) {
           throw new InputError('派发暂停或当前账本不可派发');
@@ -7361,7 +7361,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             const next = afterLoss(task, basis, run);
             const delay = next.state === 'queued' && basis === 'not_started' ? uploadRetryDelay(task) : 0;
             if (delay > 0) {
-              moveTask(task.id, 'waiting_timer', { wakeAt: new Date(Date.parse(endedAt) + delay).toISOString(), reason: '节点连续未接下任务，稍后自动重试' });
+              moveTask(task.id, 'queued', { wakeAt: new Date(Date.parse(endedAt) + delay).toISOString(), reason: '节点连续未接下任务，稍后自动重试' });
             } else {
               moveTask(task.id, next.state, next.state === 'held' ? { reason: next.reason } : {});
             }
@@ -8089,7 +8089,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       const at = new Date(after).toISOString();
       const wake = db.get<{ at: string | null }>(`SELECT MIN(t.wake_at) AS at FROM task t
         LEFT JOIN project p ON p.id = t.project_id
-        WHERE t.state = 'waiting_timer' AND t.wake_at > ? AND p.paused_at IS NULL AND p.archived_at IS NULL`, at)?.at;
+        WHERE t.state IN ('waiting_timer', 'queued') AND t.wake_at > ? AND p.paused_at IS NULL AND p.archived_at IS NULL`, at)?.at;
       const rest = db.get<{ at: string | null }>('SELECT MIN(rest_until) AS at FROM login_state WHERE rest_until > ?', at)?.at;
       const lost = api.listActiveRuns().flatMap((run) => {
         const since = unreachableSince(run);
@@ -8104,7 +8104,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           `SELECT t.id, t.project_id
            FROM task t
            LEFT JOIN project p ON p.id = t.project_id
-           WHERE t.state = 'waiting_timer'
+           WHERE t.state IN ('waiting_timer', 'queued')
              AND t.wake_at <= ?
              AND (t.project_id IS NULL OR (p.paused_at IS NULL AND p.archived_at IS NULL))
            ORDER BY t.wake_at, t.rowid`,
