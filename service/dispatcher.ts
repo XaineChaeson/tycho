@@ -620,10 +620,9 @@ export function createDispatcher(options: DispatcherOptions) {
   // A machine for the login that answers now, or nothing, in which case the Task stays
   // where it is and later rounds ask again. A machine's own login goes only where that
   // machine still reports itself signed in; an account's token goes with the round.
-  function fittingMachines(login: Login, task: TaskRow, requireOutput = true): Machine[] {
+  function fittingMachines(login: Login, task: TaskRow, requireOutput = true, managedFetch = needsManagedFetch(task)): Machine[] {
     const declarations = executors[login.executor];
     const localLogin = login.machine !== undefined || login.poolId !== undefined;
-    const managedFetch = needsManagedFetch(task);
     return offeredMachines(login, task, requireOutput)
       .filter(machine => !managedFetch || options.supportsGitHubHttpsFetch?.(machine.id))
       .filter((machine) => fitsHere(reportOf(machine, login.executor), {
@@ -1126,8 +1125,12 @@ export function createDispatcher(options: DispatcherOptions) {
         : `没有可用的登录：${logins.get(task.login_id)?.name ?? '指定的登录已删除，请重新选择'}`;
       return hold(`派发失败：${reason}`);
     }
-    if (needsManagedFetch(task) && !readers.some(login => fittingMachines(login, task, false).length > 0)) {
-      return hold([failover?.failureReason, GITHUB_FETCH_UPGRADE_REQUIRED].filter(Boolean).join('。'));
+    if (needsManagedFetch(task)) {
+      const online = readers.flatMap(login => fittingMachines(login, task, false, false))
+        .filter(machine => options.connected?.(machine.id) === true);
+      if (online.length && online.every(machine => !options.supportsGitHubHttpsFetch?.(machine.id))) {
+        return hold([failover?.failureReason, GITHUB_FETCH_UPGRADE_REQUIRED].filter(Boolean).join('。'));
+      }
     }
     const dispatchVersion = ledger.dispatchConfigVersion(task.project_id);
     const loginVersions = new Map(readers.map((login) => [login.id, ledger.loginConfigVersion(login.id)]));

@@ -1212,13 +1212,17 @@ const INVALID_SESSION_RE = /(?:session|thread|conversation).{0,120}(?:not found|
 const EARLY_FAILOVER_NO_BACKUP = '启动失败，同一算力池内没有可换用的合格登录';
 const NO_BACKUP_MACHINE = '同一算力池内没有可用原登录重试的其他合格机器';
 // Old nodes only reported the canonical message from prepareSource / the SSH bridge.
-const LEGACY_SOURCE_FAILURE = /没能把仓库 .* 克隆到任务目录里|远端克隆仓库失败|克隆下来的仓库里签不出|这一轮的代码(?:来源读不出来|是这台机器上的文件夹)|代码来源的绑定身份不能|任务工作目录里的代码副本用不了/s;
-const SOURCE_CONFIG_FAILURE = /permission denied|access denied|authentication failed|repository .*not found|host key verification failed|could not read username|transport .*not allowed|(?:error: |HTTP\s+)(?:401|403|404)\b|EACCES|EPERM|没有访问权限|没有权限|托管 GitHub Token|签不出提交|代码来源读不出来|代码来源的绑定身份不能/i;
+const LEGACY_SOURCE_FAILURE = /没能把仓库 .* 克隆到任务目录里|远端(?:克隆仓库失败|签出这一轮的代码失败|文件夹不存在)|克隆下来的仓库里签不出|这一轮的代码(?:来源读不出来|是这台机器上的文件夹)|代码来源的绑定身份不能|任务工作目录里的代码副本用不了/s;
+const SOURCE_CONFIG_FAILURE = /permission denied|access denied|authentication failed|repository .*not found|host key verification failed|could not read username|transport .*not allowed|(?:error: |HTTP\s+)(?:401|403|404)\b|EACCES|EPERM|没有访问权限|没有权限|托管 GitHub Token|签不出提交|远端(?:签出这一轮的代码失败|文件夹不存在)|代码来源读不出来|代码来源的绑定身份不能/i;
 
 function notStartedPhaseOf(opts: SettleOptions): NotStartedPhase | undefined {
   if (opts.workerNotStartedPhase) return opts.workerNotStartedPhase;
-  if (LEGACY_SOURCE_FAILURE.test(opts.workerNotStarted ?? '')) return 'source';
-  if (opts.workerNotStarted?.includes('开不出这一轮交东西的 artifacts/ 目录')) return 'workspace';
+  const reason = opts.workerNotStarted ?? '';
+  if (LEGACY_SOURCE_FAILURE.test(reason)) return 'source';
+  if (/开不出这一轮交东西的 artifacts\/ 目录|这一轮的快照还没有落盘|输出预留不存在|缺输出元数据/.test(reason)) return 'workspace';
+  if (/取不到这一轮的凭据|这一轮要用账号的登录，看管进程却没有拿到它|看管进程拿到了令牌，却不知道放进哪个变量/.test(reason)) return 'credential';
+  const executorReason = reason.replace(/^Worker 没能启动：/, '');
+  if (/^PATH 里找不到 |^(?:executor )?spawn\b|^找不到 .+：查过 |^(?:\S+ 未安装|本机正在更新执行器|启动命令为空)/i.test(executorReason)) return 'executor';
   return undefined;
 }
 
@@ -7194,9 +7198,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const failureReasonText = opts.reason ?? opts.workerNotStarted ?? '';
         const phase = notStartedPhaseOf(opts);
         const machineFailure = phase === 'source' || phase === 'workspace';
+        const loginFailure = phase === 'credential' || phase === 'executor' || phase === 'launch';
         const deterministicConfigFailure = /does not support reasoning effort|unknown model|invalid model|model\b[^.\n]*\bnot found|unsupported (?:model|parameter|effort|provider)/i.test(failureReasonText);
         const invalidRef = usedSessionRef !== null && INVALID_SESSION_RE.test(failureReasonText);
-        const earlyFamily = failedWithoutWork && ordinaryTask(task) && workerNotStarted
+        const earlyFamily = failedWithoutWork && ordinaryTask(task) && workerNotStarted && (machineFailure || loginFailure)
           && elapsed >= 0 && elapsed < 60_000 && !deterministicConfigFailure
           && !(machineFailure && SOURCE_CONFIG_FAILURE.test(opts.workerNotStarted ?? ''));
         const placement = JSON.parse(run.snapshot_json) as { placement_pool_id?: string | null; machine_uid?: string };

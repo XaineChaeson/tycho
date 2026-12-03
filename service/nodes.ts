@@ -598,7 +598,9 @@ export function createNodes(options: NodeOptions) {
   const refused = new Map<string, { version: number | null; at: number }>();
   // What each machine last said about the version it runs and what it is doing about being
   // behind this host (§1.4). Memory only: the host asks again after a restart.
-  const releases = new Map<string, NodeReleaseHeld>();
+  // Legacy followers can report just before their first poll. Once consumed, their
+  // report is evidence only for that connection; every modern client reports in-band.
+  const releases = new Map<string, { report: NodeReleaseHeld; legacy: 'pending' | 'connected' | null }>();
   // Set once, after the Runner exists: what to do when a machine that was away comes back.
   let reclaimed: ((machineId: string, runs: NodeRunSummary[]) => void) | undefined;
   // Optional hooks called when a machine drops its poll connection or explicitly leaves
@@ -1035,7 +1037,7 @@ export function createNodes(options: NodeOptions) {
 
   function reportedCapabilities(machineId: string): Required<NodeCapabilities> {
     const client = online.get(machineId);
-    const version = releases.get(machineId)?.version;
+    const version = releases.get(machineId)?.report.version;
     return {
       lead_turns: client?.leadTurns === true,
       independent_review: client?.independentReview === true,
@@ -1375,13 +1377,18 @@ export function createNodes(options: NodeOptions) {
       const leadTurns = capabilities.lead_turns === true;
       const independentReview = capabilities.independent_review === true;
       const version = asked.facts?.tycho_version;
+      const previousRelease = releases.get(machineId);
       if (version !== undefined) {
         const report = asReleaseReport({ version });
-        const previous = releases.get(machineId);
-        // A heartbeat must not erase (or re-date) a follower's explanation of an outstanding upgrade.
-        if (previous?.version !== report.version || !previous.upgrade || asked.facts.auto_update === false) {
-          releases.set(machineId, { ...report, at: iso(at) });
-        }
+        const previous = previousRelease?.report;
+        // Keep the follower's explanation and the time it actually reported the issue.
+        const keepUpgrade = previous?.version === report.version && previous.upgrade && asked.facts.auto_update !== false;
+        releases.set(machineId, { report: keepUpgrade ? previous : { ...report, at: iso(at) }, legacy: null });
+      } else if (previousRelease?.legacy === 'pending' ||
+          (previousRelease?.legacy === 'connected' && !wasAway && online.get(machineId)?.facts?.node_id === asked.facts?.node_id)) {
+        previousRelease.legacy = 'connected';
+      } else {
+        releases.delete(machineId);
       }
       const githubHttpsFetch = typeof capabilities.github_https_fetch === 'boolean' ? capabilities.github_https_fetch : undefined;
       online.set(machineId, { githubHttpsFetch, boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(entry === undefined ? {} : { entry }), ...(skills === undefined ? {} : { skills }) });
@@ -1556,11 +1563,13 @@ export function createNodes(options: NodeOptions) {
     noteRelease(machineId: string, value: unknown): NodeReleaseHeld {
       const report = asReleaseReport(value);
       const held: NodeReleaseHeld = { ...report, at: iso(now()) };
-      releases.set(machineId, held);
+      const facts = connected(machineId) ? online.get(machineId)?.facts : undefined;
+      const legacy = facts?.tycho_version === report.version ? null : facts && !facts.tycho_version ? 'connected' : 'pending';
+      releases.set(machineId, { report: held, legacy });
       return held;
     },
 
-    reportedRelease: (machineId: string): NodeReleaseHeld | null => releases.get(machineId) ?? null,
+    reportedRelease: (machineId: string): NodeReleaseHeld | null => releases.get(machineId)?.report ?? null,
 
     // Whether the client that is here now said it can drop a Task's code copy. False for a
     // client from before that command, and for a machine that is not here: its copies stay.

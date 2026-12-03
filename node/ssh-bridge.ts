@@ -761,7 +761,7 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
         }
       } else {
         cwdPrep.push(`CWD=${shQuote(remoteTaskDir)}`);
-        cwdPrep.push('mkdir -p "$CWD"');
+        cwdPrep.push('mkdir -p "$CWD" || workspace_failed "建立远端工作目录失败"');
       }
 
       const launchEnvExports = Object.entries(launchEnvEntries)
@@ -826,10 +826,14 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
         SAY_FUNCTION,
         `R=${shQuote(remoteRunDir)}`,
         `T=${shQuote(remoteTaskDir)}`,
-        'mkdir -p "$R" "$T/rounds"',
-        'if ! mkdir "$R/started" 2>/dev/null; then printf "GATE_TAKEN\\n"; exit 3; fi',
-        `printf '' > "$T/rounds/${command.round}"`,
-        'mkdir -p "$R/artifacts" || { printf "WORKSPACE_FAILED\\n"; exit 2; }',
+        'workspace_failed() { printf "WORKSPACE_FAILED %s\\n" "$1"; exit 2; }',
+        'mkdir -p "$R" "$T/rounds" || workspace_failed "建立远端轮次目录失败"',
+        'if ! mkdir "$R/started" 2>/dev/null; then',
+        '  if [ -d "$R/started" ]; then printf "GATE_TAKEN\\n"; exit 3; fi',
+        '  workspace_failed "建立远端启动闸门失败"',
+        'fi',
+        `printf '' > "$T/rounds/${command.round}" || workspace_failed "写入远端轮次标记失败"`,
+        'mkdir -p "$R/artifacts" || workspace_failed "建立远端 artifacts/ 目录失败"',
         // The machine's own shell configuration, and then what this script itself needs: the
         // profile is sourced here — this text arrives on stdin and is never a file of the machine —
         // so the machine's configuration applies. The Worker's own environment comes after the
@@ -845,10 +849,10 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
         ...workerEnvExports,
         'RUNNER="$R/.runner.$$.sh"',
         'umask 077',
-        `base64 -d <<'TYCHO_RUNNER_EOF' > "$RUNNER"`,
+        `base64 -d <<'TYCHO_RUNNER_EOF' > "$RUNNER" || workspace_failed "写入远端启动脚本失败"`,
         runnerB64,
         'TYCHO_RUNNER_EOF',
-        'chmod 700 "$RUNNER"',
+        'chmod 700 "$RUNNER" || workspace_failed "设置远端启动脚本权限失败"',
         'export TYCHO_BRIDGE_CWD="$CWD"',
         'if command -v setsid >/dev/null 2>&1; then',
         '  nohup setsid bash "$RUNNER" </dev/null >/dev/null 2>&1 &',
@@ -876,9 +880,12 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
         await capture?.finish(null, '该轮次已启动');
         return { code: 3, confirmed: false, pid: null, started_at: null };
       }
-      if (out === 'WORKSPACE_FAILED') {
-        await capture?.finish(null, '远端 artifacts/ 目录创建失败');
-        return { code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'workspace', error: '远端 artifacts/ 目录创建失败' };
+      if (out.startsWith('WORKSPACE_FAILED ')) {
+        const reason = redactedGitSaid(out.slice('WORKSPACE_FAILED '.length), secrets);
+        const detail = shownGitWords(redactedGitSaid(res.stderr.toString('utf8'), secrets));
+        const error = detail ? reason + '：' + detail : reason;
+        await capture?.finish(null, error);
+        return { code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'workspace', error };
       }
       if (out.startsWith('NOT_STARTED ')) {
         const [message, ...gitOutput] = out.slice('NOT_STARTED '.length).split('\n');

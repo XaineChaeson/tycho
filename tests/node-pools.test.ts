@@ -278,6 +278,14 @@ test('pool nodes NEVER auto-drain in dispatcher even when idle, and tools expose
   assert.equal(nodes.supportsGitHubHttpsFetch(joined.machine_id), false, 'explicit capability wins');
   await poll('0.2.61');
   assert.equal(nodes.supportsGitHubHttpsFetch(joined.machine_id), true);
+  nodes.noteRelease(joined.machine_id, { version: '0.2.61', upgrade: null });
+  await nodes.poll(joined.machine_id, { facts, runs: [], output_ready: true });
+  assert.equal(nodes.reportedRelease(joined.machine_id), null, 'a downgraded unversioned client cannot inherit the previous process version');
+  assert.equal(nodes.supportsGitHubHttpsFetch(joined.machine_id), false);
+  nodes.noteRelease(joined.machine_id, { version: '0.2.62', upgrade: null });
+  await nodes.poll(joined.machine_id, { facts, runs: [], output_ready: true });
+  assert.equal(nodes.supportsGitHubHttpsFetch(joined.machine_id), true, 'legacy followers can report only via /release');
+  await poll('0.2.61');
   // Tools integration: list_pools, create_task with pool_id + target_labels, ensure_lead with default_pool_id, retire_pool_node, confirm_machine_destroyed
   const tools = createTools({
     ledger: f.ledger,

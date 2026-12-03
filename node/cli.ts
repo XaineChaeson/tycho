@@ -16,9 +16,9 @@ import { randomBytes } from 'node:crypto';
 import { hostname } from 'node:os';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { appVersion, prefixOf, readCurrent } from '../cli/paths.ts';
+import { appVersion, prefixOf, readCurrent, supportsPoolRunArgs } from '../cli/paths.ts';
 import { joinLocally } from '../cli/service-client.ts';
 import { InputError } from '../service/errors.ts';
 import { claimLock, holderAlive, lockElsewhere, machineName, readHolder } from '../service/lock.ts';
@@ -403,11 +403,12 @@ function clientEntry(cli: NodeCli): string {
 // The original --to/--name/--log invocation remains valid across generations. A pool
 // enrollment also forwards its resident options; the enrollment token is consumed only by join.
 async function supervise(cli: NodeCli, origin: string, name: string | undefined, flags: Record<string, string | true | undefined>): Promise<number> {
-  const residentArgs: string[] = [];
-  for (const flag of ['data-dir', 'workdir-root', 'home-projection', 'pool', 'labels', 'external-id']) {
-    const value = flags[flag];
-    if (typeof value === 'string') residentArgs.push('--' + flag, value);
-  }
+  const values = (names: string[]) => names.flatMap(name => {
+    const value = flags[name];
+    return typeof value === 'string' ? ['--' + name, value] : [];
+  });
+  const residentArgs = values(['data-dir', 'workdir-root', 'home-projection']);
+  const poolArgs = values(['pool', 'labels', 'external-id']);
   let child: ReturnType<typeof spawn> | null = null;
   const keep = (): void => {};
   // Ctrl+C reaches the client in the same console (stdio is inherited): the supervisor waits for
@@ -429,6 +430,7 @@ async function supervise(cli: NodeCli, origin: string, name: string | undefined,
       ...(name === undefined ? [] : ['--name', name]),
       ...(cli.logFile === undefined ? [] : ['--log', cli.logFile]),
       ...residentArgs,
+      ...(poolArgs.length > 0 && supportsPoolRunArgs(dirname(dirname(entry))) ? poolArgs : []),
     ];
     const running = spawn(process.execPath, args, {
       stdio: 'inherit',

@@ -90,7 +90,14 @@ test('a persisted early retry uses the physical pool even when another pool can 
   assert.equal(JSON.parse(next.snapshot_json).placement_pool_id, 'pool-a');
 });
 
-for (const scenario of ['no capability', 'skip old', 'no token', 'source', 'workspace', 'permissions', 'offline backup', 'incapable backup', 'legacy source', 'folder', 'lost upload'] as const) {
+const legacyErrors = {
+  'legacy source': '没能把仓库 git@github.com:example/repo.git 克隆到任务目录里：connection reset：这一轮没有开工',
+  'bridge checkout': '远端签出这一轮的代码失败',
+  'bridge folder': '远端文件夹不存在：/workspace',
+  'unknown phase': 'remote operation failed',
+};
+for (const scenario of ['no capability', 'all offline', 'no executor report', 'skip old', 'no token', 'source', 'workspace', 'permissions',
+  'offline backup', 'incapable backup', 'folder', 'lost upload', ...Object.keys(legacyErrors)]) {
   test(`pool dispatch with a preferred machine: ${scenario}`, async (t) => {
     let available: LedgerOptions['sourceFailoverAvailable'];
     const f = fixture(t, { sourceFailoverAvailable: (...args) => available!(...args) });
@@ -102,19 +109,20 @@ for (const scenario of ['no capability', 'skip old', 'no token', 'source', 'work
       : { kind: 'repo', url: 'git@github.com:example/repo.git' }], USER);
     const accounts = createAccounts({ ledger: f.ledger, dataDir: f.dir, executors: ADAPTERS });
     const launched: RunRow[] = [];
+    const connected = (id: string) => scenario !== 'all offline' && (scenario !== 'offline backup' || id !== 'backup');
     const dispatcher = createDispatcher({
       ledger: f.ledger, machines: createMachines({ ledger: f.ledger }), executors: ADAPTERS,
       logins: createLogins({ ledger: f.ledger, accounts, executors: ADAPTERS }),
       runTimeoutMs: () => RUN_LIMIT_MS, ...DISPATCH_TUNED,
-      connected: id => scenario !== 'offline backup' || id !== 'backup',
+      connected, reported: scenario === 'no executor report' ? () => null : DISPATCH_TUNED.reported,
       hasGitHubToken: () => scenario !== 'no token',
       supportsGitHubHttpsFetch: id => {
-        if (scenario === 'no capability' || scenario === 'no token') return false;
+        if (['no capability', 'no token', 'all offline'].includes(scenario)) return false;
         if (scenario === 'skip old') return id === 'backup';
         return scenario !== 'incapable backup' || id !== 'backup';
       },
       runner: {
-        findMachine: async (_login, offered) => offered[0],
+        findMachine: async (_login, offered) => offered.find(machine => connected(machine.id)),
         launch: async run => { launched.push(run); }, watch: async () => {}, lostCandidates: () => [],
         presume: async () => 'unknown', sweep: async () => {},
       },
@@ -125,6 +133,11 @@ for (const scenario of ['no capability', 'skip old', 'no token', 'source', 'work
       ...(scenario === 'source' ? { loginId: poolLoginId('workers', 'codex') } : {}) }, USER);
     f.ledger.queueTask(task.id, USER);
     await dispatcher.tick();
+    if (scenario === 'all offline' || scenario === 'no executor report') {
+      assert.deepEqual(launched, []);
+      assert.equal(f.task(task.id).state, 'queued');
+      return;
+    }
     if (scenario === 'no capability') {
       assert.deepEqual(launched, []);
       assert.equal(f.task(task.id).state, 'held');
@@ -134,12 +147,12 @@ for (const scenario of ['no capability', 'skip old', 'no token', 'source', 'work
     const first = launched[0]!;
     assert.equal(first.machine_id, scenario === 'skip old' ? 'backup' : preferred.id);
     if (scenario === 'skip old' || scenario === 'no token') return;
-    const error = scenario === 'permissions' ? 'Permission denied (publickey)'
-      : scenario === 'legacy source' ? '没能把仓库 git@github.com:example/repo.git 克隆到任务目录里：connection reset：这一轮没有开工'
-      : 'connection reset';
+    const legacy = Object.hasOwn(legacyErrors, scenario);
+    const error = legacy ? legacyErrors[scenario as keyof typeof legacyErrors]
+      : scenario === 'permissions' ? 'Permission denied (publickey)' : 'connection reset';
     f.ledger.settleRun(first.id, 2, null, { workerNotStarted: error,
-      ...(scenario === 'legacy source' ? {} : { workerNotStartedPhase: scenario === 'workspace' ? 'workspace' : 'source' }) });
-    if (['permissions', 'offline backup', 'incapable backup', 'folder'].includes(scenario)) {
+      ...(legacy ? {} : { workerNotStartedPhase: scenario === 'workspace' ? 'workspace' : 'source' }) });
+    if (['permissions', 'offline backup', 'incapable backup', 'folder', 'unknown phase', 'bridge checkout', 'bridge folder'].includes(scenario)) {
       assert.equal(f.task(task.id).state, 'held');
       assert.ok(f.task(task.id).reason!.includes(error));
       assert.equal(f.ledger.earlyFailoverPlacement(f.task(task.id)), undefined);

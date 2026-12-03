@@ -75,7 +75,7 @@ async function startBridged(
     panel?: Record<string, string>;
     launchOnRemote?: (script: string, remoteDir: string) => SshExecResult;
   },
-): Promise<{ code: number; launch: string; runner: string; error: string | undefined; reasons: string[] }> {
+): Promise<{ code: number; launch: string; runner: string; error: string | undefined; phase: string | undefined; reasons: string[] }> {
   const rig = bridgeRig(t, options.launchOnRemote);
   const reasons: string[] = [];
   const box = boxOf(rig.dataDir, 'tasks/t9/runs/r9');
@@ -112,7 +112,7 @@ async function startBridged(
     },
   });
   const launch = rig.launch();
-  return { code: result.code, launch, runner: runnerScriptOf(launch), error: result.error, reasons };
+  return { code: result.code, launch, runner: runnerScriptOf(launch), error: result.error, phase: result.not_started_phase, reasons };
 }
 
 // A machine whose start did not come up says so in its own words, and those words can carry what
@@ -196,6 +196,35 @@ test('桥接启动失败：真实执行开启 shell 跟踪的 profile，失败�
   assert.equal(code, 2);
   assert.match(error ?? '', /远端克隆仓库失败/);
   assert.deepEqual(reasons, [error]);
+});
+
+test('桥接端建立轮次目录、闸门、写入标记或建立产物目录失败时报告 workspace', async t => {
+  const bash = posixBash();
+  if (bash === null) return t.skip('没有可用的 bash');
+  const cases = [
+    ['runs', '轮次目录'], ['rounds', '轮次目录'], ['runs/r9/started', '启动闸门'],
+    ['rounds/1', '轮次标记'], ['runs/r9/artifacts', 'artifacts/'],
+  ] as const;
+  for (const [conflict, expected] of cases) {
+    const result = await startBridged(t, {
+      source: { kind: 'folder', path: '/tmp' },
+      launchOnRemote(script, remoteDir) {
+        const path = join(remoteDir, 'tasks/t9', conflict);
+        mkdirSync(dirname(path), { recursive: true });
+        if (conflict === 'rounds/1') mkdirSync(path);
+        else writeFileSync(path, '');
+        const run = spawnSync(bash, ['-s'], {
+          input: script, windowsHide: true, timeout: 30_000,
+          env: { ...process.env, PATH: [dirname(bash), process.env.PATH ?? ''].join(delimiter) },
+        });
+        assert.ifError(run.error);
+        return { code: run.status, stdout: run.stdout, stderr: run.stderr };
+      },
+    });
+    assert.equal(result.code, 2, result.error ?? expected);
+    assert.equal(result.phase, 'workspace', result.error ?? expected);
+    assert.ok(result.error?.includes(expected), result.error ?? expected);
+  }
 });
 
 test('parseSshTarget parses valid targets and rejects option injection or bad syntax', () => {
