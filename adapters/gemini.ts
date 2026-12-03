@@ -344,7 +344,9 @@ function toolCallOf(name: string, paramsRaw: unknown): ToolCall {
 
 function exitCodeOfOutput(name: string, output: string | undefined): number | undefined {
   if (name !== 'run_command' || !output) return undefined;
-  const match = /^(?:Created At: [^\r\n]+\r?\n)?(?:Completed At: [^\r\n]+\r?\n)?Command exited with code (-?\d+)\.(?=\r?\n(?:\r?\n)?Command output:|$)/.exec(output);
+  const preview = /^The tool's output was truncated due to being too long\.[^\r\n]*(?:\r?\n){1,2}Here is a preview with the middle of the output truncated:(?:\r?\n){1,2}/;
+  const header = output.replace(preview, '');
+  const match = /^(?:Created At: [^\r\n]+\r?\n)?(?:Completed At: [^\r\n]+\r?\n)?Command exited with code (-?\d+)\.(?=\s*$|(?:\r?\n){1,2}(?:Command output:|No output from the command\.\s*$))/.exec(header);
   return match ? Number(match[1]) : undefined;
 }
 
