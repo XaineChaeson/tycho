@@ -86,7 +86,7 @@ export function createLibrary(ledger: LibraryLedger): WikiTool[] {
           project_id: caller.projectId,
           vaults: vaults.map(vaultSummary),
           resident: vaults.flatMap((vault: VaultView) => ledger.wiki
-            .listPageRefs(vault.id, { pathPrefixes: vault.effective_path_prefixes, loading: 'resident' })
+            .listPageRefs(vault.id, { pathPrefixes: vault.effective_path_prefixes, projectId: caller.projectId, loading: 'resident' })
             .map((page: WikiPageRef) => pageLine(page, vault.id))),
         });
       },

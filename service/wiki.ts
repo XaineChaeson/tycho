@@ -33,6 +33,7 @@ import {
   normalizeWikiRemoteUrl,
   parseWikiMarkdown,
   wikiPathMatchesPrefixes,
+  wikiProjectReachesPath,
   type WikiDefaultAccess,
   type WikiGrant,
   type WikiLintIssue,
@@ -246,6 +247,22 @@ function sqlPathPrefixClause(prefixes: readonly string[], params: (string | numb
     params.push(prefix);
   }
   return clauses.length === 0 ? null : `(${clauses.join(' OR ')})`;
+}
+
+// The SQL spelling of the room half of `wikiProjectReachesPath` (`shared/wiki.ts`), beside the
+// prefix clause because a page listed and a page read must be decided by the same rule: a path
+// under `projects/<room>/` is that room's project's own, and no grant reaches past it. The three
+// conditions are `wikiPathRoom`'s — the path is normalized, a path that does not start with
+// `projects/` has no room, and one whose room segment is not followed by a `/` is a file beside
+// the rooms, not inside one — and `instr` keeps a `%` or `_` in a project id from being a wildcard.
+const PROJECTS_PREFIX = 'projects/';
+
+function sqlProjectRoomClause(projectId: string, params: (string | number)[]): string {
+  const normPath = `ltrim(replace(path, '\\', '/'), '/')`;
+  params.push(`${PROJECTS_PREFIX}${projectId}/`);
+  return `(instr(${normPath}, '${PROJECTS_PREFIX}') != 1`
+    + ` OR instr(substr(${normPath}, ${PROJECTS_PREFIX.length + 1}), '/') = 0`
+    + ` OR instr(${normPath}, ?) = 1)`;
 }
 
 interface VaultRow {
@@ -1261,10 +1278,11 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     const access = effectiveProjectAccess(vault, project);
     if (!access) throw new InputError('项目没有向 Wiki 知识库提交修订提议的权限');
     if (access.can_propose) {
-      if (!wikiPathMatchesPrefixes(path, access.path_prefixes)) throw new InputError('项目的目录授权未覆盖路径：' + path);
+      // A whole-vault write grant reaches every path that is shared, and no other project's room.
+      if (!wikiProjectReachesPath(path, project, access.path_prefixes)) throw new InputError('项目的目录授权未覆盖路径：' + path);
       return;
     }
-    if (access.own_room_prefix === null || !wikiPathMatchesPrefixes(path, [access.own_room_prefix])) {
+    if (access.own_room_prefix === null || !wikiProjectReachesPath(path, project, [access.own_room_prefix])) {
       throw new InputError('项目没有向 Wiki 知识库提交修订提议的权限');
     }
   }
@@ -1716,7 +1734,8 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           `SELECT vault_id, page_id, path, commit_sha, content_sha256, loading, projects_json, machines_json
            FROM wiki_page WHERE vault_id = ?${prefix === null ? '' : ` AND ${prefix}`}`,
           vault.id, ...params);
-        const page_count = rows.filter(row => wikiProjectMatches(metadata(row).projects, projectId)).length;
+        const page_count = rows.filter(row => wikiProjectReachesPath(row.path, projectId, vault.effective_path_prefixes)
+          && wikiProjectMatches(metadata(row).projects, projectId)).length;
         return { ...vault, page_count };
       });
     },
@@ -1735,7 +1754,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     // the title the pinned commit holds rather than the index's newer one.
     listPageRefs(
       vaultId: string,
-      options: { pathPrefixes?: readonly string[]; limit?: number; loading?: WikiLoading; includeDeprecated?: boolean } = {},
+      options: { pathPrefixes?: readonly string[]; projectId?: string; limit?: number; loading?: WikiLoading; includeDeprecated?: boolean } = {},
     ): WikiPageDigestRef[] {
       requireVault(vaultId);
       const where = ['vault_id = ?'];
@@ -1749,6 +1768,9 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       // `wikiPathMatchesPrefixes`'s "every path".
       const prefixClause = sqlPathPrefixClause(options.pathPrefixes ?? [], params);
       if (prefixClause !== null) where.push(prefixClause);
+      // A reader that is one project also carries the room invariant (`wikiProjectReachesPath`),
+      // in SQL so that a `limit` counts pages it may actually see.
+      if (options.projectId !== undefined) where.push(sqlProjectRoomClause(options.projectId, params));
 
       let sql = `SELECT vault_id, page_id, path, title, summary, status, review_after, content_sha256, commit_sha,
         loading, projects_json, machines_json FROM wiki_page WHERE ${where.join(' AND ')} ORDER BY path`;
@@ -1829,10 +1851,10 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       const current = grantForCommit();
       const meta = pages.find((page) => page.page_id === pageId) ?? pages.find((page) => page.path === pageId);
       if (!meta) throw new InputError('Wiki 固定提交中不存在该页面');
-      if (current && !wikiPathMatchesPrefixes(meta.path, current.path_prefixes)) throw denied();
+      if (current && !wikiProjectReachesPath(meta.path, projectId!, current.path_prefixes)) throw denied();
       const raw = (await snapshotGit(vault.repo_path, ['cat-file', 'blob', commit + '^{commit}:' + meta.path])).toString('utf8');
       const finalGrant = grantForCommit();
-      if (finalGrant && !wikiPathMatchesPrefixes(meta.path, finalGrant.path_prefixes)) throw denied();
+      if (finalGrant && !wikiProjectReachesPath(meta.path, projectId!, finalGrant.path_prefixes)) throw denied();
       const { has_frontmatter: _, ...parsed } = parseWikiMarkdown(meta.path, raw);
       if (projectId && !wikiProjectMatches(parsed.projects, projectId)) throw denied();
       // A historical blob has no live edit version. Preserve current metadata only when
@@ -1861,7 +1883,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       const row = db.get<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? AND page_id = ?', vault.id, pageId)
         ?? db.get<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? AND path = ?', vault.id, pageId);
       if (!row) throw new InputError(`Wiki 知识库 ${vault.name} 中不存在页面：${pageId}`);
-      if (access && !wikiPathMatchesPrefixes(row.path, access.path_prefixes)) {
+      if (access && !wikiProjectReachesPath(row.path, options!.projectId!, access.path_prefixes)) {
         throw new InputError(`项目 ${options!.projectId} 在 Wiki 知识库 ${vault.name} 中的目录授权未覆盖路径：${row.path}`);
       }
 
@@ -1878,7 +1900,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           const resolved = resolveCommit(vault.repo_path, effectiveCommit);
           const raw = readBlobAtCommit(vault.repo_path, resolved, row.path);
           const parsed = parseWikiMarkdown(row.path, raw);
-          if (options?.projectId && (!wikiPathMatchesPrefixes(row.path, access!.path_prefixes)
+          if (options?.projectId && (!wikiProjectReachesPath(row.path, options.projectId, access!.path_prefixes)
             || !wikiProjectMatches(parsed.projects, options.projectId))) throw new InputError('项目授权未覆盖该 Wiki 页面或提交');
           return {
             ...page, ...parsed,
@@ -1904,15 +1926,16 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
 
       // Reading one page by its id is authorized the same two ways listing is: the directory the
       // grant opens, and the projects the page names. A project that knows another project's page
-      // id still may not read it (P0-1: another project's room is strictly unreadable).
+      // id still may not read it (P0-1: another project's room is strictly unreadable, whether or
+      // not the page names a project at all).
       if (options?.projectId) {
-        if (!wikiPathMatchesPrefixes(page.path, access!.path_prefixes)) throw new InputError('项目授权未覆盖该 Wiki 页面');
+        if (!wikiProjectReachesPath(page.path, options.projectId, access!.path_prefixes)) throw new InputError('项目授权未覆盖该 Wiki 页面');
         if (!wikiProjectMatches(page.projects, options.projectId)) throw new InputError('项目授权未覆盖该 Wiki 页面');
       }
       const backlinks = db
         .all<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? AND page_id != ?', vault.id, page.page_id)
         .filter((other) => {
-          if (options?.projectId && (!wikiPathMatchesPrefixes(other.path, access!.path_prefixes) || !wikiProjectMatches(metadata(other).projects, options.projectId))) return false;
+          if (options?.projectId && (!wikiProjectReachesPath(other.path, options.projectId, access!.path_prefixes) || !wikiProjectMatches(metadata(other).projects, options.projectId))) return false;
           const links = JSON.parse(other.links_json) as string[];
           const stem = page.path.replace(/\.md$/i, '');
           const base = stem.split('/').pop() ?? page.page_id;
@@ -1952,7 +1975,9 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         if (prefixes === undefined) continue;
         if (!fields.includeDeprecated && row.status === 'deprecated') continue;
         if (fields.loading !== undefined && row.loading !== fields.loading) continue;
-        if (!wikiPathMatchesPrefixes(row.path, prefixes)) continue;
+        if (fields.projectId) {
+          if (!wikiProjectReachesPath(row.path, fields.projectId, prefixes)) continue;
+        } else if (!wikiPathMatchesPrefixes(row.path, prefixes)) continue;
         if (fields.pathPrefixes && !wikiPathMatchesPrefixes(row.path, fields.pathPrefixes)) continue;
         if (fields.projectId && !wikiProjectMatches(metadata(row).projects, fields.projectId)) continue;
         allowedIds.add(key);

@@ -92,13 +92,16 @@ function git(repo: string, args: readonly string[]): string {
 
 // One `git cat-file --batch` answers a whole vault: the frontmatter v61 makes queryable lives
 // only in the Git blob. Bytes, not text — the protocol states each answer's size in bytes,
-// which a JavaScript string's length does not give for anything but ASCII.
+// which a JavaScript string's length does not give for anything but ASCII. No `encoding` is asked
+// for: the answer is wanted as bytes, and Node encodes a string `input` by the same option — with
+// `encoding: 'buffer'` it refuses the request outright (`ERR_UNKNOWN_ENCODING`) instead of handing
+// the batch over, which is how a v60 ledger failed to reach v61 at all.
 function eachBlob(repo: string, specs: readonly string[], visit: (spec: string, raw: string | null) => void): void {
   if (specs.length === 0) return;
   const out = execFileSync('git', ['-C', repo, '--literal-pathspecs', 'cat-file', '--batch'], {
-    input: specs.map((spec) => spec + '\n').join(''), encoding: 'buffer',
+    input: Buffer.from(specs.map((spec) => spec + '\n').join(''), 'utf8'),
     maxBuffer: 256 * 1024 * 1024, windowsHide: true, env: gitEnv(),
-  }) as unknown as Buffer;
+  });
   let at = 0;
   for (const spec of specs) {
     const newline = out.indexOf(0x0a, at);
@@ -166,11 +169,13 @@ function widenPage(conn: DatabaseSync): void {
 
 // The frontmatter of every indexed page, made columns: `loading` decides what a round carries
 // resident, `projects_json` decides who may see the page at all, `machines_json` who may run it.
-// Returns every `migrated_from` marker found, which is how the offline export proves coverage,
-// and the vaults that carry one — those are the vaults v61 must open a project's own room in.
-function backfillPageScope(conn: DatabaseSync): { covered: Set<string>; migratedVaults: Set<string> } {
+// Returns every `migrated_from` marker found — how the offline export proves coverage, and the
+// entry-to-path map a pre-exported vault's leads are scoped by — and the vaults that carry one:
+// those are the vaults v61 must open a project's own room in.
+function backfillPageScope(conn: DatabaseSync): { covered: Set<string>; migratedVaults: Set<string>; migratedPaths: Map<string, string[]> } {
   const covered = new Set<string>();
   const migratedVaults = new Set<string>();
+  const migratedPaths = new Map<string, string[]>();
   const unreadable: string[] = [];
   const vaults = conn.prepare('SELECT id, repo_path, branch, published_commit, is_default FROM wiki_vault').all() as unknown as Vault[];
   const update = conn.prepare('UPDATE wiki_page SET loading = ?, projects_json = ?, machines_json = ? WHERE vault_id = ? AND page_id = ?');
@@ -211,13 +216,21 @@ function backfillPageScope(conn: DatabaseSync): { covered: Set<string>; migrated
       if (parsed.migrated_from) {
         covered.add(parsed.migrated_from);
         migratedVaults.add(vault.id);
+        // `<entry_id>@<revision>`, the marker the offline export writes; the entry id is what a
+        // lead's old scope names (the same first-`@` split `scripts/migrate-knowledge-to-wiki.ts`
+        // reads it back with).
+        const at = parsed.migrated_from.indexOf('@');
+        if (at > 0) {
+          const entryId = parsed.migrated_from.slice(0, at);
+          migratedPaths.set(entryId, [...(migratedPaths.get(entryId) ?? []), row.path]);
+        }
       }
     });
   }
   if (unreadable.length > 0) {
     audit(conn, 'migration.wiki_page_scope_unverified', { pages: unreadable.slice(0, 200), total: unreadable.length });
   }
-  return { covered, migratedVaults };
+  return { covered, migratedVaults, migratedPaths };
 }
 
 function parseJsonList(raw: string | null | undefined): string[] {
@@ -522,12 +535,18 @@ function mergeRegistry(conn: DatabaseSync, promoted: SkillRegistryMap): SkillReg
 }
 
 // A domain lead's read scope was a list of knowledge titles or ids; v61 records the page paths
-// those entries became. A prefix nothing maps to is kept as it is: it then matches no path,
-// which narrows the lead's reading rather than widening it. A lead that is no longer active
-// reads without a scope of its own, so its list is emptied rather than mapped.
-function mapLeadPrefixes(conn: DatabaseSync): void {
+// those entries became. The mapping has two sources, because a page says where it came from:
+// the `migrated_from` frontmatter of every page the vault already holds (what an offline export
+// before the upgrade left, and what an earlier attempt of this migration wrote) and the audit of
+// the fallback export this run wrote. Reading only the audit leaves a pre-exported vault's leads
+// scoped by titles no path matches — the same ledger would then read differently depending on
+// which of the two upgrade paths the operator took. A prefix nothing maps to is kept as it is: it
+// then matches no path, which narrows the lead's reading rather than widening it. A lead that is
+// no longer active reads without a scope of its own, so its list is emptied rather than mapped.
+function mapLeadPrefixes(conn: DatabaseSync, migratedPaths: ReadonlyMap<string, readonly string[]>): void {
   const leads = conn.prepare('SELECT id, knowledge_prefixes_json, state FROM project_lead').all() as unknown as Lead[];
   const pageOfEntry = new Map<string, string[]>();
+  for (const [entryId, paths] of migratedPaths) pageOfEntry.set(entryId, [...paths]);
   for (const row of conn.prepare(`SELECT detail_json FROM change WHERE action = 'migration.wiki_export' ORDER BY seq`).all() as unknown as { detail_json: string }[]) {
     const detail = JSON.parse(row.detail_json) as { pages?: Record<string, string> };
     for (const [entryId, path] of Object.entries(detail.pages ?? {})) pageOfEntry.set(entryId, [...(pageOfEntry.get(entryId) ?? []), path]);
@@ -687,11 +706,11 @@ function assertHealthy(conn: DatabaseSync): void {
 export function migrateTo61(conn: DatabaseSync, env: CutoverEnv = { dataDir: null, skillsDir: null }): void {
   widenVault(conn);
   widenPage(conn);
-  const { covered, migratedVaults } = backfillPageScope(conn);
+  const { covered, migratedVaults, migratedPaths } = backfillPageScope(conn);
   moveGovernance(conn);
   exportUndelivered(conn, env, covered);
   openOwnRooms(conn, migratedVaults);
-  mapLeadPrefixes(conn);
+  mapLeadPrefixes(conn, migratedPaths);
   retireKnowledgeTasks(conn);
   archiveFinishedKnowledgeTasks(conn);
   recordUncarried(conn);

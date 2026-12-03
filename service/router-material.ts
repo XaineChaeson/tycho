@@ -6,7 +6,7 @@
 // material says which tool reads the rest.
 import { GRANTS } from '../shared/grants.ts';
 import type { VerdictRecord } from '../shared/review.ts';
-import { wikiCitation, wikiPathMatchesPrefixes } from '../shared/wiki.ts';
+import { wikiCitation, wikiPathMatchesPrefixes, wikiProjectReachesPath } from '../shared/wiki.ts';
 import type { Ledger } from './ledger.ts';
 import type { MessageRow } from './messages.ts';
 import { parseReviewOf } from './review.ts';
@@ -93,7 +93,7 @@ function* scopedPages(wiki: MaterialWiki, projectId: string, options: WikiMateri
   for (const vault of wiki.projectVaultGrants(projectId)) {
     for (const ref of wiki.listPageRefs(vault.id)) {
       if (ref.status === 'deprecated') continue;
-      if (!wikiPathMatchesPrefixes(ref.path, vault.effective_path_prefixes)) continue;
+      if (!wikiProjectReachesPath(ref.path, projectId, vault.effective_path_prefixes)) continue;
       if (options.machineId !== undefined && ref.machines !== undefined && ref.machines.length > 0
         && !ref.machines.includes(options.machineId)) continue;
       const cite = wikiCitation(vault.id, ref.page_id, ref.content_sha256);

@@ -73,7 +73,7 @@ superseded_by: ""               # 当 status 为 deprecated 时指向新页面 i
 | **仓库默认可见性** | Wiki 库设置（`default_access` + `default_path_prefixes`） | 选择 **「仅显式授权项目（`granted_only`）」** 或 **「对所有项目开放（`all_projects`）」**；开放给所有项目时可限定默认可见目录前缀（例如只开放 `env/` 与 `playbooks/`） |
 | **项目级显式授权** | 单个项目的 Wiki 授权（`wiki_grant`） | 为指定项目追加额外的目录前缀（如 `domains/payments/`）、锁定特定 Git Commit（`pinned_commit`）或开启修订提议权（`can_propose`） |
 
-前缀 `projects/{project_slug}/` 按项目的固定 ID 展开，项目改名仍指向同一目录；默认库把它给每个项目当自己的房间，项目在这里写入不必先手工授权。
+前缀 `projects/{project_slug}/` 按项目的固定 ID 展开，项目改名仍指向同一目录；默认库把它给每个项目当自己的房间，项目在这里写入不必先手工授权。房间是路径本身的归属，不是授权能开的：别的项目的 `projects/<对方>/` 无论拿的是整库授权（空前缀表=每条共用路径）还是点名到这条路径的授权，都读不到、列不出、检索不到、也提议不进去。
 
 当某项目同时命中仓库默认范围与项目显式授权时，Tycho 自动取目录前缀的**并集**；未授权的领域目录在检索与阅读阶段均严格隔离、零泄露。
 

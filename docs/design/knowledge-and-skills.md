@@ -50,7 +50,7 @@
 
 - **会出问题的是每一轮带了多少，不是库里有多少。** 同时生效的指令越多越容易被漏掉，和目标主题相近的干扰内容最伤（附录）。所以要管住的是"常驻"那部分；"一组项目"让只适用于两三个项目的页面不必升成全局；"按需"让参考类的内容不占常驻。
 - **页面就是路径，深度不表达语义。** `global/`、`projects/<项目>/`、`env/`、`playbooks/` 只是前缀，可见与可写由库的 `default_path_prefixes` 加上项目授权的 `path_prefixes` 决定。真要跨页面归纳，可以另加一个能随时重建的摘要索引，不改正本的组织。
-- **项目在自己的房间里写。** `all_projects` 的库给每个项目开 `projects/{project_slug}/`：读走默认访问，写按这个前缀自己的规则（`effectiveProjectAccess`、`createVault` 的 P0-1）。别的项目报得出这条路径也读不到（`readPage` 同时核对前缀和 `projects`）。
+- **项目在自己的房间里写。** `all_projects` 的库给每个项目开 `projects/{project_slug}/`：读走默认访问，写按这个前缀自己的规则（`effectiveProjectAccess`、`createVault` 的 P0-1）。房间归属是路径本身的不变量，不是授权发的：`shared/wiki.ts` 的 `wikiProjectReachesPath` 在每一条按项目的读、列、检索、写与提议路径上先问「这条路径在谁的房间里」，`projects/<别的项目>/` 一律硬拒绝——**包括 `path_prefixes = []` 的整库授权**（空前缀表的意思是共用区的每一条路径，不是别人的房间）；`global/`、`env/`、`playbooks/`、`domains/`、`index.md`、`SCHEMA.md` 与项目自己的房间不受影响。读还要同时满足页面自己 `projects` 的可见范围。
 - **库级的默认访问是"frontmatter 没写时"的答案。** 页面没写 `projects` 时，它算不算全局由库的 `default_access` 和 `default_path_prefixes` 决定（`isGlobalWikiPage`）；写了就按页面自己的来。
 
 ### 1.2 外部维护的知识和技能
@@ -98,7 +98,7 @@
 
 写入依序过四道门禁（`service/wiki.ts` 的 `checkUpdate`）：
 
-1. **目录写权限。** 项目的授权要么 `can_propose` 且 `path_prefixes` 覆盖这条路径，要么写它自己的房间 `projects/<项目>/`（`writeAccess`、`effectiveProjectAccess`）。
+1. **目录写权限。** 项目的授权要么 `can_propose` 且 `path_prefixes` 覆盖这条路径，要么写它自己的房间 `projects/<项目>/`（`writeAccess`、`effectiveProjectAccess`）。两条路都要先过房间归属：`projects/<别的项目>/` 是别人的房间，整库授权也写不进去（`wikiProjectReachesPath`，§4.1）。
 2. **凭据扫描与大小。** `assertNoWikiSecrets` 查正文和说明；正文不能为空，最大 256 KiB。
 3. **人类锁定区。** 原来有的 `## My Notes` 或 `<!-- tycho:human-locked -->` 区块被改掉或删掉就拒收（`findViolatedHumanLockedSection`）。
 4. **页级 CAS。** `base_content_sha256` / `base_mutation_version` 要和现在这一页对得上，基准提交（`base_commit`，默认当前 `published_commit`）里的这一页也要和现在这份 blob 相同；对不上就报 `stale_snapshot`，要求用 `read_wiki` 重读后再提交。
@@ -167,11 +167,11 @@
 账本升到 v61 时，`service/migrate-v61.ts` 的 `migrateTo61` 在一个迁移事务里跑完，顺序固定：
 
 1. **库和页面加列**（`widenVault` / `widenPage`）：`wiki_vault` 加 `is_default`、`default_write_policy`、`write_rules_json`；`wiki_page` 加 `loading`、`projects_json`、`machines_json`。v60 用"最早的一个"回答默认库，v61 写下来。
-2. **页面作用域回填**（`backfillPageScope`）：用一次 `git cat-file --batch` 按 `commit:path` 读出每个索引页的 frontmatter，把 `loading` / `projects` / `machines` 写成列；读不出来的页面（blob 没了、仓库不在）按"没有项目可见"写（`projects_json = '[]'`），审计进 `migration.wiki_page_scope_unverified`——只能收窄，不会放宽。
+2. **页面作用域回填**（`backfillPageScope`）：用一次 `git cat-file --batch` 按 `commit:path` 读出每个索引页的 frontmatter，把 `loading` / `projects` / `machines` 写成列；读不出来的页面（blob 没了、仓库不在）按"没有项目可见"写（`projects_json = '[]'`），审计进 `migration.wiki_page_scope_unverified`——只能收窄，不会放宽。顺手收下每个页面 `migrated_from` 里的条目编号与它的路径，第 6 步按它映射分管的读范围。
 3. **写策略搬进库列**（`moveGovernance`）：v60 的 `wiki.writePolicy.<库编号>` 设置项搬进库的 `default_write_policy` / `write_rules_json` 后删掉。
 4. **内嵌兜底导出**（`exportUndelivered`）：离线脚本没带走的活跃条目在这里导出——知识进默认库的页面，技能进技能目录；写失败就抛错，整个迁移回滚，表不动。
 5. **给共享库开项目房间**（`openOwnRooms`）："所有项目可读"或"已有迁入页面"的库，补上 `projects/{project_slug}/` 目录前缀和它自己的写规则。
-6. **分管的读范围改名**（`mapLeadPrefixes`）：`project_lead.knowledge_prefixes_json` 改名 `wiki_prefixes_json`，按内容映射到页面路径前缀；映射不出来就保留原值——只收窄，不放宽。
+6. **分管的读范围改名**（`mapLeadPrefixes`）：`project_lead.knowledge_prefixes_json` 改名 `wiki_prefixes_json`，按内容映射到页面路径前缀；条目到路径的映射合并两个来源——页面上验证过的 `migrated_from`（第 2 步收下的，离线导出提前填过库的账本靠它）和本次兜底导出的审计 `migration.wiki_export`——所以先离线导出再升级（路径 A）与直接升级（路径 B）产出的前缀完全一致；映射不出来就保留原值——只收窄，不放宽。
 7. **退役系统任务**（`retireKnowledgeTasks` / `archiveFinishedKnowledgeTasks`）：v60 知识任务没结束的，有在跑轮次的记 `held`，其余 `abandoned`；已 `done` 的写 `thread_archived_at`。
 8. **如实记下没结转的**（`recordUncarried`）：旧裁定和还在等主人的旧提议，原貌留在升级前的 `ledger.before-v61.db`，这里写审计（`migration.legacy_decisions_uncarried`、`migration.knowledge_proposals_uncarried`）。
 9. **删表和删列**（`dropKnowledge` / `dropTaskKnowledge`）：v60 的知识表整体删掉，任务上的知识列连同它的索引删掉。

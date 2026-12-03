@@ -340,6 +340,25 @@ export function wikiPathMatchesPrefixes(path: string, prefixes: readonly string[
   return prefixes.some((prefix) => (prefix.endsWith('/') ? normPath.startsWith(prefix) : normPath === prefix));
 }
 
+// The room a path belongs to: `projects/<project>/...` is one project's own room inside a shared
+// vault (the vault's write rules name `projects/{project_slug}/`). Everything else — `global/`,
+// `env/`, `playbooks/`, `domains/`, `index.md`, `SCHEMA.md`, and a file sitting directly under
+// `projects/` — is shared and belongs to no room.
+export function wikiPathRoom(path: string): string | null {
+  const normPath = path.replace(/\\/g, '/').replace(/^\/+/, '');
+  const match = /^projects\/([^/]+)\//.exec(normPath);
+  return match ? match[1]! : null;
+}
+
+// Whether one project's grant reaches a path: the grant's own directory prefixes, minus the one
+// invariant no grant can widen. An empty prefix list means every path of the vault — and never
+// another project's room, which is unreadable and unwritable whatever a grant says (P0-1). A grant
+// therefore needs no special case to keep the rooms apart, and handing one out cannot open one.
+export function wikiProjectReachesPath(path: string, projectId: string, prefixes: readonly string[]): boolean {
+  const room = wikiPathRoom(path);
+  return (room === null || room === projectId) && wikiPathMatchesPrefixes(path, prefixes);
+}
+
 // Strips a leading Markdown `# H1` heading when it duplicates the page's canonical title so
 // editorial readers render a single clean document header without double-stacked titles.
 export function stripDuplicateLeadingH1(title: string, body: string): string {

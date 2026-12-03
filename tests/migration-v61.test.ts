@@ -5,17 +5,22 @@
 //   - a rewritten run.snapshot_json (history must stay byte-identical);
 //   - a project locked out of its own `projects/<id>/` room, or let into another's;
 //   - a hand-made skill binding overwritten by the migration's own registry patch;
-//   - a finished knowledge task left looking resumable after its column is dropped.
+//   - a finished knowledge task left looking resumable after its column is dropped;
+//   - a vault whose pages the offline export already wrote upgrading without reading their scope
+//     back out of Git (the `git cat-file --batch` bytes), and its leads left scoped by the titles
+//     they were written with, which match no page path.
 import './guard.ts';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { Db, SCHEMA_VERSION, verifySnapshot } from '../service/db.ts';
 import { openLedger } from '../service/ledger.ts';
+import { routerWikiMaterial } from '../service/router-material.ts';
 import { restoreBackup } from '../service/restore.ts';
 import { SKILL_REGISTRY_SETTING_KEY } from '../shared/skill-catalog.ts';
 
@@ -31,7 +36,7 @@ interface Fixture {
 
 // A v60 ledger as the program that wrote it left it: the knowledge library, its gate Tasks, the
 // transitional Wiki write policy in `setting`, and one shared vault that predates the cutover.
-function oldLedger(t: TestContext, options: { blockRepo?: boolean; withWikiPages?: boolean } = {}): Fixture {
+function oldLedger(t: TestContext, options: { blockRepo?: boolean; withWikiPages?: boolean; defaultPathPrefixes?: readonly string[] } = {}): Fixture {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-v61-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'ledger.db');
@@ -74,8 +79,8 @@ function oldLedger(t: TestContext, options: { blockRepo?: boolean; withWikiPages
   db.prepare(`INSERT INTO wiki_vault(id,created_at,updated_at,name,description,repo_path,branch,published_commit,
       last_synced_at,sync_error,remote_url,auto_push,last_pushed_commit,push_error,default_access,default_path_prefixes_json,
       last_patrol_at,last_patrol_issues,last_patrol_summary)
-    VALUES ('v',?,?,'Domain','',?,'main',NULL,NULL,NULL,NULL,0,NULL,NULL,'all_projects','["env/","playbooks/"]',NULL,0,NULL)`)
-    .run(AT, AT, repo);
+    VALUES ('v',?,?,'Domain','',?,'main',NULL,NULL,NULL,NULL,0,NULL,NULL,'all_projects',?,NULL,0,NULL)`)
+    .run(AT, AT, repo, JSON.stringify(options.defaultPathPrefixes ?? ['env/', 'playbooks/']));
   db.prepare("INSERT INTO setting VALUES ('w', ?, 'wiki.writePolicy.v', ?)").run(AT,
     JSON.stringify({ defaultWritePolicy: 'auto_commit', writeRules: [{ prefix: 'playbooks/', policy: 'propose' }] }));
   db.prepare("INSERT INTO setting VALUES ('t', ?, 'tunables', ?)").run(AT, JSON.stringify({
@@ -116,6 +121,48 @@ function oldLedger(t: TestContext, options: { blockRepo?: boolean; withWikiPages
 
 function gitOut(repo: string, args: readonly string[]): string {
   return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true });
+}
+
+interface SeededPage {
+  path: string;
+  pageId: string;
+  title: string;
+  loading: 'resident' | 'on_demand';
+  body: string;
+  projects?: string[];
+  machines?: string[];
+  // `migrated_from: <entry>@<revision>`, as the offline export writes it: the only proof that an
+  // entry already has a page.
+  migratedFrom?: string;
+}
+
+// Pages a vault already holds before the upgrade, the way `scripts/migrate-knowledge-to-wiki.ts`
+// leaves them: committed Markdown in the repository and indexed in `wiki_page`. The scope columns
+// are deliberately left empty: v61 must read them back out of the Git blobs.
+function seedPages(f: Fixture, pages: readonly SeededPage[]): void {
+  const db = new DatabaseSync(f.path);
+  try {
+    const insert = db.prepare(`INSERT INTO wiki_page(vault_id,page_id,path,title,summary,body,owner,scope,status,
+        search_phrases_json,sources_json,links_json,locked_sections_json,content_sha256,commit_sha,mutation_version,dirty,updated_at)
+      VALUES ('v',?,?,?,?,?,'owner','','active','[]','[]','[]','[]',?,?,1,0,?)`);
+    for (const page of pages) {
+      mkdirSync(dirname(join(f.repo, page.path)), { recursive: true });
+      const text = ['---', `id: ${page.pageId}`, `title: ${JSON.stringify(page.title)}`, `loading: ${page.loading}`,
+        ...(page.projects === undefined ? [] : [`projects: ${JSON.stringify(page.projects)}`]),
+        ...(page.machines === undefined ? [] : [`machines: ${JSON.stringify(page.machines)}`]),
+        ...(page.migratedFrom === undefined ? [] : [`migrated_from: ${page.migratedFrom}`]),
+        '---', '', `# ${page.title}`, '', page.body, ''].join('\n');
+      writeFileSync(join(f.repo, page.path), text);
+      insert.run(page.pageId, page.path, page.title, page.body, page.body,
+        createHash('sha256').update(text, 'utf8').digest('hex'), 'pending', AT);
+    }
+    gitOut(f.repo, ['add', '-A']);
+    gitOut(f.repo, ['-c', 'user.name=T', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'pre-export']);
+    const commit = gitOut(f.repo, ['rev-parse', 'HEAD']).trim();
+    db.prepare("UPDATE wiki_page SET commit_sha = ? WHERE commit_sha = 'pending'").run(commit);
+  } finally {
+    db.close();
+  }
 }
 
 const tableNames = (path: string): string[] => {
@@ -174,6 +221,51 @@ test('v60 becomes v61: the library is exported, the columns arrive, and the tabl
   const leads = conn.prepare('SELECT id, wiki_prefixes_json FROM project_lead ORDER BY id').all();
   assert.deepEqual(JSON.parse(String(leads[0]!.wiki_prefixes_json)), ['global/E1.md'], '活跃分管的前缀换成了它读到的页面路径');
   assert.deepEqual(JSON.parse(String(leads[1]!.wiki_prefixes_json)), []);
+});
+
+test('a vault the offline export already filled upgrades by reading the pages\u2019 scope out of Git, and its leads read them', (t) => {
+  // The path A upgrade: the operator ran the offline export first, so nothing is left for the
+  // fallback export to write and there is no audit to map entries to pages with. The pages carry
+  // where they came from, and the migration must use that.
+  const f = oldLedger(t, { defaultPathPrefixes: ['env/', 'playbooks/', 'global/'] });
+  seedPages(f, [
+    { path: 'global/E1.md', pageId: 'global/E1', title: '全局红线', loading: 'resident', body: '# 全局红线\n\n不得绕过审批。', projects: ['*'], machines: ['m1'], migratedFrom: 'E1@1' },
+    { path: 'projects/p/E2.md', pageId: 'projects/p/E2', title: '项目手册', loading: 'on_demand', body: '# 项目手册\n\n先读 README。', projects: ['p'], migratedFrom: 'E2@1' },
+    // Pages that came from somewhere else, so the leads' scope has something to order against.
+    { path: 'env/oncall.md', pageId: 'env/oncall', title: '值班', loading: 'resident', body: '# 值班\n\n看告警。', projects: ['*'] },
+    { path: 'playbooks/release.md', pageId: 'playbooks/release', title: '发版', loading: 'on_demand', body: '# 发版\n\n先打包。', projects: ['*'] },
+  ]);
+  new Db(f.path, false).close();
+
+  using conn = new DatabaseSync(f.path, { readOnly: true });
+  // The scope columns are the frontmatter, read from the blobs of the pinned commit.
+  const scopeOf = (pageId: string) => conn.prepare('SELECT loading, projects_json, machines_json FROM wiki_page WHERE page_id = ?').get(pageId)!;
+  assert.deepEqual({ ...scopeOf('global/E1') }, { loading: 'resident', projects_json: '["*"]', machines_json: '["m1"]' });
+  assert.deepEqual({ ...scopeOf('projects/p/E2') }, { loading: 'on_demand', projects_json: '["p"]', machines_json: null });
+  // Every page was already exported: the fallback export has no page to write, so its audit maps
+  // no entry to a page, and the leads below can only be scoped out of the pages themselves.
+  const exportAudits = conn.prepare("SELECT detail_json FROM change WHERE action = 'migration.wiki_export'").all()
+    .map((row) => JSON.parse(String(row.detail_json)) as { pages?: Record<string, string> });
+  assert.deepEqual(exportAudits.flatMap((detail) => Object.keys(detail.pages ?? {})), []);
+  assert.equal(gitOut(f.repo, ['log', '-1', '--format=%s']).trim(), 'pre-export', '兜底导出没有写任何页面');
+
+  // The active lead's scope is the page path its entry became — the same value the fallback
+  // export maps to in the test above — and not the title it was written with, which matches no
+  // path and would have left the lead reading nothing.
+  const leads = conn.prepare('SELECT id, wiki_prefixes_json FROM project_lead ORDER BY id').all();
+  assert.deepEqual(JSON.parse(String(leads[0]!.wiki_prefixes_json)), ['global/E1.md']);
+  assert.deepEqual(JSON.parse(String(leads[1]!.wiki_prefixes_json)), []);
+
+  // And the material a lead is handed puts that page first: the mapped prefix is a path the
+  // material boosts, which is what "命中" means here.
+  const ledger = openLedger(f.path);
+  try {
+    const material = routerWikiMaterial(ledger.wiki, 'p', { pathPrefixes: ['global/E1.md'] });
+    assert.equal(material.resident.length, 2);
+    assert.match(material.resident[0]!, /^wiki:v\/global\/E1@[0-9a-f]{8}$/, '命中的页面排在前部');
+    assert.match(material.resident[1]!, /^wiki:v\/env\/oncall@/, '没被命中的常驻页排在它后面');
+    assert.match(material.residentText, /不得绕过审批/);
+  } finally { ledger.close(); }
 });
 
 test('a done task that carried knowledge_json is archived before its column is dropped', (t) => {

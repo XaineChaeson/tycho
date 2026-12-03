@@ -1,6 +1,6 @@
 // Build one round's Wiki input from immutable Git objects. Authorization can change while Git is reading.
 import { createHash } from 'node:crypto';
-import { isGlobalWikiPage, normalizeWikiPathPrefixes, wikiCitation, wikiPathMatchesPrefixes, wikiProjectMatches } from '../shared/wiki.ts';
+import { isGlobalWikiPage, normalizeWikiPathPrefixes, wikiCitation, wikiPathMatchesPrefixes, wikiProjectMatches, wikiProjectReachesPath } from '../shared/wiki.ts';
 import type { WikiLimits } from './wiki-limits.ts';
 import type { WikiPageRef, WikiService } from './wiki.ts';
 
@@ -69,10 +69,11 @@ export function fittedText(text: string, bytes: number): string {
 }
 
 // Who may read a page at all. A lead's own prefixes are deliberately absent: they order the
-// reading, they do not decide it.
+// reading, they do not decide it. The room invariant is part of it: another project's
+// `projects/<room>/` is out whatever the grant says (`wikiProjectReachesPath`).
 function scoped(ref: WikiPageRef, vault: Grant, scope: WikiScope) {
   return ref.status !== 'deprecated'
-    && wikiPathMatchesPrefixes(ref.path, vault.effective_path_prefixes)
+    && wikiProjectReachesPath(ref.path, scope.projectId, vault.effective_path_prefixes)
     && wikiProjectMatches(ref.projects, scope.projectId)
     // A round that runs on one machine sees only what that machine may run. The host's own
     // Router and Leads have no machine of their own: they see every page, and the machines a
