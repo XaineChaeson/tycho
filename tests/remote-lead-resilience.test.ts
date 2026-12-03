@@ -270,7 +270,7 @@ test('restart and lead retry leave a remote verification in flight until the nod
   }
 });
 
-for (const wake of ['timer', 'reclaim']) {
+for (const wake of ['timer', 'reclaim', 'offline recovery']) {
   test(`a start that timed out in the host queue resumes intact after ${wake}`, async (t) => {
     const h = hostedLead(t);
     const { context, message, leadId } = h.defaults;
@@ -316,7 +316,14 @@ for (const wake of ['timer', 'reclaim']) {
           await nextTurn();
         }
       }
-      if (wake === 'reclaim') h.nodes.leave(h.machine.id);
+      if (wake !== 'timer') h.nodes.leave(h.machine.id);
+      if (wake === 'offline recovery') {
+        t.mock.timers.tick(5000);
+        await nextTurn();
+        const offline = host.status().projects.find((p) => p.lead_id === leadId)?.remote_notice;
+        assert.equal(offline?.kind, 'offline');
+        assert.equal(offline.next_retry_at, undefined);
+      }
       const start = await h.poll();
       assert.equal(start?.kind, 'lead_turn_start');
       assert.equal(start.session_ref, 'previous-session');

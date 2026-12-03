@@ -2563,7 +2563,10 @@ export function createSessionHost(options: SessionHostOptions) {
     if (stopped) return;
     d.retryTimer = setTimeout(() => {
       d.retryTimer = undefined;
-      if (d.remoteNotice?.kind === 'retrying') delete d.remoteNotice.next_retry_at;
+      if (d.remoteNotice?.kind === 'retrying') {
+        d.remoteNotice = { ...d.remoteNotice, next_retry_at: null };
+        publish('changed', {});
+      }
       kickScope(d.projectId, d.leadId);
     }, delay);
     d.retryTimer.unref();
