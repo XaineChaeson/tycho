@@ -154,7 +154,7 @@ console.log(JSON.stringify({
 
 - **GitHub 领域 LLM Wiki**：Host 统一拉取、按冻结提交索引（自动排除 `raw/`）、强制两级可见性与目录前缀隔离，内置每 6 小时零 Token 巡检（`review_after` 过期、断链、规则冲突对账），硬保护人类锁定区（`## My Notes` / `<!-- tycho:human-locked -->`），审批后自动提交并推送远端。
 - **零配置每轮 MCP 与 Streamable HTTP**：派发给 Claude Code 与 Codex 的轮次自动注入本轮专属 `tycho-knowledge` MCP（`0o600` 令牌文件，轮次结束自动吊销）；外部 CLI 可经 Streamable HTTP（`/api/knowledge/mcp/stream`）或 Stdio（`tycho knowledge-mcp --node`）接入。
-- **L1 规则、原生 FTS5 与跨机 `SKILL.md`**：内置中英混合 SQLite FTS5 + 别名检索与便携 JSONL 导入导出；主机维护 `<TYCHO_DATA>/skills/<slug>/SKILL.md` 自动增量镜像到授权节点。
+- **L1 规则、原生 FTS5 与跨机 `SKILL.md`**：内置中英混合 SQLite FTS5 + 别名检索与便携 JSONL 导入导出；主机以变更驱动方式维护 `<TYCHO_DATA>/skills/<slug>/SKILL.md` 增量镜像到授权节点（兜底异步刷新由 `node.skillsManifestRefreshMs` 控制），节点全局知识入口在稳态轮询时零 I/O 短路。
 - **跨项目协作**：支持跨项目单跳定版 SHA-256 只读引用与项目内生产者→消费者任务交付契约（带合并唤醒防雪崩保护）。
 - **控制台**：侧栏的总览、决策看板和用量分别处理待办、跨项目决策与耗时；进入项目后可直接对话或跟进工作，点开任务查看证据。宽屏并排显示相关详情，窄屏按需展开。运行边界见[安全说明](SECURITY.md)。
 
