@@ -93,7 +93,7 @@ test('a machine that never joined goes with its own logins; the one that joined 
 
   // A list that named only the removed machine allows none, not any.
   assert.deepEqual(machineNamesOf(ledger, 'p-only'), { names: [], gone: 1 });
-  const only = ledger.machineRange({ project_id: 'p-only', knowledge_json: null });
+  const only = ledger.machineRange({ project_id: 'p-only' });
   assert.ok('conflict' in only && /允许的机器都已经删掉了/.test(only.conflict), JSON.stringify(only));
   assert.deepEqual(machineNamesOf(ledger, 'p-both'), { names: ['DEV-WORKSTATION'], gone: 1 });
   assert.deepEqual(machineNamesOf(ledger, 'p-any'), { names: [], gone: 0 });

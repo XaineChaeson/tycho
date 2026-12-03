@@ -90,7 +90,7 @@ test('competence reports a settled round in range and rejects invalid bounds', a
   assert.equal((await app.get(path(to, from))).status, 400);
 });
 
-test('a clean task has no draft and repeated failures yield a draft accepted by the proposal route', async (t) => {
+test('a clean task has no draft and repeated failures yield a draft scoped to the project and citing the failing round', async (t) => {
   const app = await consoleApp(t);
   const { f } = app;
   const clean = f.runningRun();
@@ -124,11 +124,8 @@ test('a clean task has no draft and repeated failures yield a draft accepted by 
   const draft = facts.proposal_draft;
   assert.ok(draft);
   assert.deepEqual(draft.outputs[0]?.project_ids, [f.projectId]);
-
-  const submitted = await app.post('/api/knowledge/proposals', draft);
-  assert.equal(submitted.status, 201);
-  const proposal = await submitted.json() as { id: string; duplicate: boolean };
-  assert.ok(proposal.id);
-  assert.equal(proposal.duplicate, false);
-  assert.ok(f.ledger.getProposal(proposal.id).evidence.some((item) => item.source === 'run' && item.ref === run.id && item.verified));
+  // The retired knowledge-proposal entrance took this draft over HTTP and verified its run
+  // evidence against the ledger. That store is gone, so the draft is asserted at its source
+  // here: it stays tied to the round that failed rather than floating free of the ledger.
+  assert.ok(draft.evidence.some((item) => item.source === 'run' && item.ref === run.id), 'draft cites the failing round as evidence');
 });

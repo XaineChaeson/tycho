@@ -61,7 +61,6 @@ function makeTask(overrides: Partial<TaskRow> = {}): TaskRow {
     tier: 'standard',
     review_of_json: null,
     verdict_json: null,
-    knowledge_json: null,
     trigger_fire_id: null,
     skills_json: null,
     landing_json: null,

@@ -254,6 +254,11 @@ export interface SessionHostOptions {
   // What a scope's Router/Lead is given of the Wiki in force (§3): read before each message, to
   // tell a context whose resident pages no longer hold and the catalog a turn carries.
   knowledge?: (projectId: string, leadId?: string | null) => RouterMaterial;
+  // The resident page citations in force for a scope, and nothing else, for the rotation check
+  // that runs before every message. Absent means the one read `knowledge` answers is asked both
+  // questions; supplied, the check costs a page index scan rather than the Wiki's text
+  // (service/router-material.ts `routerWikiCitations`).
+  residentCitations?: (projectId: string, leadId?: string | null) => string[];
   // What a new context starts from (§3), built when it is about to be sent.
   material?: (projectId: string, leadId?: string | null) => Material;
   // Optional Phase 2 remote node runner for `placement_mode = 'machine'` domain leads.
@@ -1308,6 +1313,18 @@ export function createSessionHost(options: SessionHostOptions) {
     }
   }
 
+  // The resident citation set alone, for the question asked before every message. A read that
+  // fails is "cannot tell": the context goes on rather than being rebuilt for no reason.
+  function residentCitationsOf(projectId: string, leadId: string | null = null): string[] | { failed: string } {
+    try {
+      if (options.residentCitations) return options.residentCitations(projectId, leadId);
+      const knowledge = knowledgeOf(projectId, leadId);
+      return 'failed' in knowledge ? knowledge : knowledge.resident;
+    } catch (err) {
+      return { failed: String(err) };
+    }
+  }
+
   // Why the context a process runs in can take no further message (§3): a new topic closed it,
   // or the resident knowledge it was given no longer holds. Undefined while it can.
   function staleContext(current: Proc): string | undefined {
@@ -1317,10 +1334,10 @@ export function createSessionHost(options: SessionHostOptions) {
     if (now.host_machine_uid !== null && now.host_machine_uid !== undefined) return '上下文所属运行位置变更';
     if (tooLong(now) && !startsLarge(now, current.opening)) return TOO_LONG;
     if (codeDirChanged(now, current.driver.projectId)) return WORKDIR_CHANGED;
-    const knowledge = knowledgeOf(current.driver.projectId, current.driver.leadId);
-    if ('failed' in knowledge) return undefined;
+    const resident = residentCitationsOf(current.driver.projectId, current.driver.leadId);
+    if ('failed' in resident) return undefined;
     const held = JSON.parse(current.context.knowledge_json ?? '[]') as string[];
-    return sameSet(held, knowledge.resident) ? undefined : '适用知识的正文变了';
+    return sameSet(held, resident) ? undefined : '适用知识的正文变了';
   }
 
   // A context this process opened that was at the setting after its opening turn alone starts

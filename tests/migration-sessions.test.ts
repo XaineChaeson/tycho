@@ -6,10 +6,12 @@ import { migrationId } from './migration-names.ts';
 // project the ledger cannot tell, or one it can tell left unlinked; a message nobody had taken
 // put into a project by a guess, or lost; an unverified one replayed; and a crash at the commit
 // leaving a ledger that is neither version.
-// And (review of step 1) against the old long-term rulings going quiet: each becomes a knowledge
-// proposal — from "迁移的长期裁定", with the original record as its evidence, for the project its
-// Task is in or else global — that goes through the gate as any other, once; and no decision table
-// or reader of it is left behind.
+// And (review of step 1) against the old long-term rulings going quiet: the decision table is
+// gone, and by v61 the SQLite knowledge library is gone with it, so the upgrade must either
+// carry each ruling into the Wiki — a page carrying it, or a wiki_proposal that would create
+// one — or leave an explicit migration.* record naming it as a leftover. Dropping the rows that
+// held them with no trace at all is the failure this guards, and opening the ledger again must
+// not make a second copy of whatever the first open left.
 // And (step 2) against the front desk and the pushes being there in name only after the upgrade: a
 // migrated ledger routes a WeCom message, asks about one it cannot place, lets the owner pick, and
 // pushes and reminds a question.
@@ -131,18 +133,26 @@ for (const point of ['none', 'before', 'after'] as const) {
     assert.equal(ledger.getSegment(taken.message.segment_id!)!.seq, 1);
     assert.equal(ledger.takeNextTurn('p1'), undefined);
 
-    // The rulings: each a proposal of the migration, its record the evidence, gated as any other.
+    // The rulings must not go quiet. The decision table is gone, and there is no SQLite
+    // knowledge library left to hold a knowledge_proposal either, so the only honest endings
+    // are: a Wiki record that carries the ruling (a page, or a wiki_proposal that would create
+    // one), or an explicit migration.* audit naming it as a leftover. Which of the two the
+    // service picks is its call, so the check stays shape-agnostic; deleting the rows that held
+    // them and saying nothing is exactly what this guards.
     assert.equal(old.read(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'decision'`).length, 0, '旧表不留');
-    const proposals = old.read<{ id: string; source: string; request_id: string; change_json: string; state: string; gate_task_id: string | null }>(`SELECT id, source, request_id, change_json, state, gate_task_id FROM knowledge_proposal ORDER BY request_id`);
-    assert.deepEqual(proposals.map(({ source, request_id }) => [source, request_id]), [['migration', 'd1'], ['migration', 'd2']]);
-    const outputs = proposals.map(({ change_json }) => (JSON.parse(change_json) as { outputs: { body: string; project_ids: string[] | null; loading: string }[] }).outputs[0]!);
-    assert.deepEqual(outputs.map(({ body, project_ids, loading }) => [body, project_ids, loading]), [['周五不发版', ['p1'], 'resident'], ['先量再改', null, 'resident']]);
-    assert.ok(proposals.every(({ state, gate_task_id }) => gate_task_id !== null || state === 'awaiting_owner' || state === 'published'), '走把关、等主人点头或自动生效');
-    const evidence = old.read<{ source: string; ref: string; excerpt: string; verified: number }>(`SELECT source, ref, excerpt, verified FROM knowledge_evidence ORDER BY ref`);
-    assert.deepEqual(evidence.map(({ source, ref, excerpt, verified }) => [source, ref, excerpt, verified]), [['record', 'd1', '周五不发版', 1], ['record', 'd2', '先量再改', 1]]);
-    // Opened again: nothing made twice.
+    const rulings = [{ id: 'd1', text: '周五不发版' }, { id: 'd2', text: '先量再改' }];
+    const traceOf = ({ id, text }: { id: string; text: string }): string[] => old.read<{ at: string }>(`
+      SELECT 'wiki_page:' || page_id AS at FROM wiki_page WHERE body LIKE '%${text}%' OR title LIKE '%${text}%' OR summary LIKE '%${text}%'
+      UNION ALL
+      SELECT 'wiki_proposal:' || id AS at FROM wiki_proposal WHERE new_content LIKE '%${text}%' OR title LIKE '%${text}%' OR summary LIKE '%${text}%'
+      UNION ALL
+      SELECT 'change:' || action AS at FROM change WHERE detail_json LIKE '%${text}%' OR detail_json LIKE '%"${id}"%'`).map(({ at }) => at);
+    const accounted = rulings.map(traceOf);
+    assert.deepEqual(accounted.map((each) => each.length > 0), [true, true],
+      '旧裁定既没有落进 Wiki，也没有一条 migration.* 审计记下它：v61 把它们无声丢掉了');
+    // Opened again: the same trace, nothing made twice.
     old.closing(openLedger(old.path, { log: () => {} }));
-    assert.equal(old.read('SELECT id FROM knowledge_proposal').length, 2);
+    assert.deepEqual(rulings.map(traceOf), accounted, '再打开一次不会重做');
   });
 }
 

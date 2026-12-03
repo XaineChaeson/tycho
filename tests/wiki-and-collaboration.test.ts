@@ -1,23 +1,29 @@
 // End-to-end verification of the end-state knowledge & collaboration architecture:
-// 1. Git-backed LLM Wiki vaults: commit pinning, FTS5 + backlink search, incremental lint,
-//    Guardrail reconciliation, CAS stale_snapshot rejection, human-locked section preservation,
-//    and owner approval writing a real Git commit.
-// 2. Cross-project pinned read-only references (non-recursive read, integrity check, revocation).
-// 3. Intra-project task artifact contracts (same-project enforcement, coalesced delivery guard,
-//    bounded clarifications, and snapshot freezing).
-// 4. Streamable HTTP MCP, token rotation, client telemetry, and dotfiles boundary audit.
+// 1. Git-backed LLM Wiki vaults: commit pinning, FTS5 search, incremental lint, CAS
+//    stale_snapshot rejection, human-locked section preservation, and owner approval writing a
+//    real Git commit.
+// 2. Intra-project task artifact contracts: same-project enforcement, the
+//    create/deliver/block/clarify/wake/delete lifecycle, the coalescing guard, bounded
+//    clarifications, and the `superseded` vocabulary it declares. The two failures this guards
+//    against: a contract losing its state part-way through the lifecycle, and the removal of the
+//    old cross-project reference store taking the contract store with it (the dropped
+//    `cross_project_ref` table must be gone while `task_contract` stays whole).
+// 3. Host-managed remote Wiki: URL normalization, auto-clone, remote pull and auto-push.
+// 4. The per-Run Wiki MCP: ephemeral token project scoping, revocation, and Claude/Codex CLI
+//    injection.
+// 5. Two-level Wiki visibility (all_projects + path_prefixes), patrol persistence, and the
+//    Markdown editorial helpers.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { until } from './cli-helpers.ts';
 import { consoleApp } from './console-helpers.ts';
-import { DONE, fixture, USER } from './helpers.ts';
-import { OWNER, ownerEntry } from './knowledge-helpers.ts';
-import { inspectDotfilesBoundary } from '../service/doctor.ts';
+import { fixture, USER } from './helpers.ts';
+import { OWNER } from './wiki-seed.ts';
 import { createRunKnowledgeAuth } from '../service/run-knowledge-auth.ts';
 import { prepareKnowledgeMcpInjection } from '../node/watch.ts';
 import {
@@ -25,9 +31,12 @@ import {
   isGitHubHttpsUrl,
   normalizeWikiPathPrefixes,
   normalizeWikiRemoteUrl,
+  notFoundInScope,
   stripDuplicateLeadingH1,
+  WIKI_MCP,
   wikiCitation,
 } from '../shared/wiki.ts';
+import { MAX_CONTRACT_CLARIFICATIONS, TASK_CONTRACT_STATUSES } from '../shared/collaboration.ts';
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -95,13 +104,6 @@ test('Git LLM Wiki: pinned commit sync, project grants, FTS5 search, lint, CAS &
   const pB = f.ledger.createProject({ name: '未授权项目 B', loginMode: 'all' }, USER);
   const repoDir = makeTempWikiRepo(t);
 
-  // Add a SQLite Guardrail referencing the disputed ClickHouse page to test ADR-042 reconciliation
-  ownerEntry(f, {
-    title: 'ClickHouse 写入护栏',
-    body: '写入必须对齐 entities/clickhouse 拓扑规范。',
-    project_ids: [pA],
-  });
-
   const { vault, sync } = f.ledger.wiki.createVault({
     name: '核心域知识库',
     repo_path: repoDir,
@@ -113,11 +115,10 @@ test('Git LLM Wiki: pinned commit sync, project grants, FTS5 search, lint, CAS &
   assert.equal(sync.indexed, 3, 'raw/ is excluded; index + 2 pages indexed');
   assert.ok(vault.published_commit && vault.published_commit.length === 40);
 
-  // Lint catches broken link, disputed page, and guardrail reconciliation warning
+  // Lint catches broken link and disputed page.
   const codes = new Set(sync.lint.issues.map((i) => i.code));
   assert.ok(codes.has('broken_link'), 'detects broken [[topics/missing-doc]]');
   assert.ok(codes.has('disputed_page'), 'flags status: disputed page');
-  assert.ok(codes.has('guardrail_reconcile'), 'flags active Guardrail referencing disputed wiki page');
 
   // Grant project A (with propose right); project B has NO grant
   f.ledger.wiki.grantProject(vault.id, { project_id: pA, can_propose: true }, OWNER);
@@ -209,40 +210,30 @@ search_phrases:
   assert.equal(wikiCitation(vault.id, 'topics/dmob-10', pageV2.commit_sha), `wiki:${vault.id}/topics/dmob-10@${pageV2.commit_sha.slice(0, 8)}`);
 });
 
-test('Cross-project pinned read-only refs & intra-project task artifact contracts with coalescing guard', (t) => {
+// The whole task-contract chain in one real ledger: create -> block with a bounded question ->
+// the owner answers -> deliver -> the Router takes the wake notice -> delete. Each hop asserts its
+// own state and invariant, including the create-idempotence rule and the clarification cap. The
+// failure this guards is a contract losing its state part-way through, or the cutover that removed
+// the cross-project reference store taking the contract store with it.
+test('Task artifact contracts keep their whole lifecycle while the retired cross-project ref store is gone', (t) => {
   const f = fixture(t);
-  const pSource = f.projectId;
-  const pTarget = f.ledger.createProject({ name: '消费方项目', loginMode: 'all' }, USER);
+  const p = f.projectId;
 
-  // Create source knowledge entry at rev 1, grant pinned ref to pTarget, then revise source to rev 2
-  const kId = ownerEntry(f, { title: '网关协议契约', body: '协议 v1：字段 A 为 int64。', project_ids: [pSource] });
-  const ref = f.ledger.collaboration.grantCrossProjectRef({
-    source_project_id: pSource,
-    target_project_id: pTarget,
-    ref_kind: 'knowledge',
-    source_ref_id: kId,
-    pinned_version: '1',
-  }, OWNER);
-  assert.equal(ref.pinned_version, '1');
-  assert.ok(ref.frozen_bytes > 0);
+  // The retired store is gone from the schema; the contract table that replaced its wake path is
+  // not.
+  const tableNames = new Set(f.peek<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table'`).map(({ name }) => name));
+  assert.equal(tableNames.has('cross_project_ref'), false, '跨项目只读引用表已删');
+  assert.equal(tableNames.has('task_contract'), true, '任务交付契约表仍在');
 
-  // Target project reads frozen rev 1 with intact SHA-256
-  const read = f.ledger.collaboration.readCrossProjectRef(pTarget, ref.id);
-  assert.equal(read.integrity_ok, true);
-  assert.match(read.text, /协议 v1/);
+  const prod = f.ledger.createTask({ projectId: p, title: '后端接口开发', goal: '输出 OpenAPI', acceptance: '单测通过' }, USER);
+  const cons = f.ledger.createTask({ projectId: p, title: '前端页面对接', goal: '对接接口', acceptance: '联调通过' }, USER);
+  const otherProject = f.ledger.createProject({ name: '外部项目', loginMode: 'all' }, USER);
+  const foreign = f.ledger.createTask({ projectId: otherProject, title: '外部项目任务', goal: '其他', acceptance: '通过' }, USER);
 
-  // Revocation blocks subsequent reads while preserving audit record
-  f.ledger.collaboration.revokeCrossProjectRef(ref.id, '切换到新协议', OWNER);
-  assert.throws(() => f.ledger.collaboration.readCrossProjectRef(pTarget, ref.id), /已被撤权/);
-
-  // Intra-project task contracts: cross-project task pair must be rejected
-  const prod = f.ledger.createTask({ projectId: pSource, title: '后端接口开发', goal: '输出 OpenAPI', acceptance: '单测通过' }, USER);
-  const cons = f.ledger.createTask({ projectId: pSource, title: '前端页面对接', goal: '对接接口', acceptance: '联调通过' }, USER);
-  const foreign = f.ledger.createTask({ projectId: pTarget, title: '外部项目任务', goal: '其他', acceptance: '通过' }, USER);
-
+  // A contract binds two tasks of ONE project.
   assert.throws(
     () => f.ledger.collaboration.createTaskContract({
-      project_id: pSource,
+      project_id: p,
       producer_task_id: prod.id,
       consumer_task_id: foreign.id,
       contract_name: 'illegal-cross',
@@ -251,105 +242,92 @@ test('Cross-project pinned read-only refs & intra-project task artifact contract
   );
 
   const contract = f.ledger.collaboration.createTaskContract({
-    project_id: pSource,
+    project_id: p,
     producer_task_id: prod.id,
     consumer_task_id: cons.id,
     contract_name: 'openapi-v2',
     artifact_path: 'docs/openapi.json',
   }, USER);
   assert.equal(contract.status, 'pending');
+  assert.equal(contract.registered_version, 0);
+  assert.equal(contract.notified_version, 0);
 
-  // Consumer blocks with structured clarification pinned to producer revision
+  // The same (project, producer, consumer, contract_name) is one contract, not two.
+  assert.throws(
+    () => f.ledger.collaboration.createTaskContract({
+      project_id: p, producer_task_id: prod.id, consumer_task_id: cons.id, contract_name: 'openapi-v2',
+    }, USER),
+    /已存在同名的任务交付契约/,
+  );
+
+  // The consumer blocks with a structured question pinned to the producer's revision.
   const blocked = f.ledger.collaboration.blockTaskContract(contract.id, {
     question: 'quota 字段返回的是已用百分比还是剩余百分比？',
-    expected_project_id: pSource,
+    expected_project_id: p,
   }, USER);
   assert.equal(blocked.status, 'blocked');
   assert.equal(blocked.clarifications.length, 1);
   assert.equal(blocked.clarifications[0]!.producer_revision, prod.revision);
+  assert.equal(blocked.clarifications[0]!.contract_version, 0);
+  assert.equal(blocked.clarifications[0]!.answer, undefined);
 
-  // Producer clarifies -> status moves to clarified
+  // The producer answers: the contract moves to clarified and the answer is kept.
   const clarified = f.ledger.collaboration.clarifyTaskContract(contract.id, {
     answer: '统一返回 remainingPercent（0-100 整数剩余量）。',
-    expected_project_id: pSource,
+    expected_project_id: p,
   }, USER);
   assert.equal(clarified.status, 'clarified');
   assert.match(clarified.clarifications[0]!.answer ?? '', /remainingPercent/);
+  assert.equal(clarified.clarifications[0]!.answered_by, USER.actor);
 
-  // Producer delivers v1 -> notified
-  const d1 = f.ledger.collaboration.deliverTaskContract(contract.id, {
+  // Another project cannot touch it, however the id was learnt.
+  assert.throws(
+    () => f.ledger.collaboration.blockTaskContract(contract.id, { question: '越权', expected_project_id: otherProject }, USER),
+    /不属于当前项目/,
+  );
+
+  // The producer delivers version 1. The wake entry is `registered_version > notified_version`;
+  // the Router is told in the same transaction.
+  const delivered = f.ledger.collaboration.deliverTaskContract(contract.id, {
     delivery_summary: '交付 OpenAPI v1',
-    expected_project_id: pSource,
+    expected_project_id: p,
   }, USER);
-  assert.equal(d1.contract.registered_version, 1);
-  assert.equal(d1.coalesced, false);
-});
+  assert.equal(delivered.contract.registered_version, 1);
+  assert.equal(delivered.contract.status, 'delivered');
+  assert.equal(delivered.coalesced, false);
+  assert.deepEqual(f.ledger.collaboration.pendingTaskContracts(p).map(({ id }) => id), [contract.id]);
+  const wake = f.ledger.listMessages({ projectId: p, limit: 50 })
+    .find((message) => message.external_id === `contract:${contract.id}:after:0`)!;
+  assert.ok(wake, '交付后应当有一条待认领的内部唤醒消息');
+  assert.ok(f.ledger.listChanges({ messageId: wake.id }).some(({ action }) => action === 'collab.contract_wake'));
 
-test('Streamable HTTP MCP, token rotation, client telemetry, and dotfiles boundary audit', async (t) => {
-  const app = await consoleApp(t);
-  const issuedRes = await app.post('/api/knowledge/clients', { name: '本机 Codex HTTP', executor: 'codex', grants: ['read', 'propose'] });
-  assert.equal(issuedRes.status, 201);
-  const { client, token } = (await issuedRes.json()) as { client: { id: string }; token: string };
+  // The Router takes it: the notice is claimed, the version advances, and nothing is pending.
+  const claimed = f.ledger.attachSteeredMessages(p, null, 'turn-contract', null, [wake.id]);
+  assert.equal(claimed.length, 1);
+  assert.match(claimed[0]!.text, /上游任务已登记契约交付/);
+  assert.equal(f.ledger.collaboration.listTaskContracts({ projectId: p })[0]!.notified_version, 1);
+  assert.deepEqual(f.ledger.collaboration.pendingTaskContracts(p), []);
 
-  // Streamable HTTP JSON-RPC 2.0 initialize + tools/list
-  const initRes = await fetch(`${app.url}/api/knowledge/mcp/stream`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }),
-  });
-  assert.equal(initRes.status, 200);
-  const initJson = (await initRes.json()) as { result: { serverInfo: { name: string } } };
-  assert.equal(initJson.result.serverInfo.name, 'tycho-knowledge');
+  // The coalescing guard: a second version after a claimed notice wakes once; a third version
+  // while that one is still unclaimed is merged into it instead of fanning out.
+  assert.equal(f.ledger.collaboration.deliverTaskContract(contract.id, { delivery_summary: 'v2', expected_project_id: p }, USER).coalesced, false);
+  assert.equal(f.ledger.collaboration.deliverTaskContract(contract.id, { delivery_summary: 'v3', expected_project_id: p }, USER).coalesced, true, '未认领的版本合并进同一次通知');
+  assert.equal(f.ledger.collaboration.listTaskContracts({ projectId: p })[0]!.registered_version, 3);
 
-  const listRes = await fetch(`${app.url}/api/knowledge/mcp/stream`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
-  });
-  const listJson = (await listRes.json()) as { result: { tools: { name: string }[] } };
-  assert.ok(listJson.result.tools.some((tool) => tool.name === 'propose_wiki_update'));
+  // Clarifications are bounded.
+  while (f.ledger.collaboration.listTaskContracts({ projectId: p })[0]!.clarifications.length < MAX_CONTRACT_CLARIFICATIONS) {
+    f.ledger.collaboration.blockTaskContract(contract.id, { question: '再确认一处边界', expected_project_id: p }, USER);
+  }
+  assert.throws(
+    () => f.ledger.collaboration.blockTaskContract(contract.id, { question: '再来一条', expected_project_id: p }, USER),
+    new RegExp(`最多保留 ${MAX_CONTRACT_CLARIFICATIONS} 条澄清`),
+  );
 
-  // Client telemetry recorded last_used_at and request_count >= 2
-  const updatedClient = app.f.ledger.listClients().find((c) => c.id === client.id)!;
-  assert.ok(updatedClient.last_used_at !== null);
-  assert.equal(updatedClient.request_count, 2);
-
-  // Rotate token: old token rejected immediately, new token works
-  const rotRes = await app.post(`/api/knowledge/clients/${client.id}/rotate`, {});
-  assert.equal(rotRes.status, 200);
-  const { token: newToken } = (await rotRes.json()) as { token: string };
-  assert.notEqual(newToken, token);
-
-  const oldPing = await fetch(`${app.url}/api/knowledge/mcp/stream`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'ping' }),
-  });
-  assert.equal(oldPing.status, 401);
-
-  const newPing = await fetch(`${app.url}/api/knowledge/mcp/stream`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${newToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'ping' }),
-  });
-  assert.equal(newPing.status, 200);
-
-  // Dotfiles boundary inspection on isolated synthetic home directory
-  const fakeHome = mkdtempSync(join(tmpdir(), 'tycho-home-'));
-  t.after(() => rmSync(fakeHome, { recursive: true, force: true }));
-  mkdirSync(join(fakeHome, '.config', 'chezmoi'), { recursive: true });
-  mkdirSync(join(fakeHome, '.gemini'), { recursive: true });
-  writeFileSync(join(fakeHome, '.gemini', 'AGENTS.md'), '<!-- tycho:generated:v2 publisher:example -->');
-  mkdirSync(join(fakeHome, '.claude', 'rules'), { recursive: true });
-  mkdirSync(join(fakeHome, '.codex'), { recursive: true });
-  writeFileSync(join(fakeHome, '.claude', 'rules', 'tycho-knowledge.md'), '# Personal\n<!-- tycho:managed:v2:start publisher:example -->\nrule\n<!-- tycho:managed:v2:end publisher:example -->\n', 'utf8');
-  writeFileSync(join(fakeHome, '.codex', 'AGENTS.md'), '# Pure Personal Dotfiles\n', 'utf8');
-
-  const boundary = inspectDotfilesBoundary(fakeHome, {});
-  assert.equal(boundary.chezmoi_detected, true);
-  assert.equal(boundary.items.find((i) => i.executor === 'claude')?.ownership, 'coexist_block');
-  assert.equal(boundary.items.find((i) => i.executor === 'codex')?.ownership, 'external_dotfiles');
-  assert.equal(boundary.items.find((i) => i.executor === 'gemini')?.ownership, 'tycho_managed');
+  // `superseded` stays one of the lifecycle's declared states; deletion is how a contract leaves.
+  assert.ok(TASK_CONTRACT_STATUSES.includes('superseded'));
+  f.ledger.collaboration.deleteTaskContract(contract.id, p, USER);
+  assert.deepEqual(f.ledger.collaboration.listTaskContracts({ projectId: p }), []);
+  assert.throws(() => f.ledger.collaboration.blockTaskContract(contract.id, { question: '已经没了' }, USER), /交付契约不存在/);
 });
 
 test('Host-managed remote Wiki: normalize URL, auto-clone, remote pull, auto-push on approve, and staleness/deprecated lint', async (t) => {
@@ -468,15 +446,21 @@ LEGACY_DEPRECATED_TOKEN_XYZ
   assert.equal(remoteHead, decision.proposal.applied_commit);
 });
 
-test('Zero-config per-Run Knowledge MCP: ephemeral token scoping, revocation, and Claude/Codex CLI injection', async (t) => {
+test('Zero-config per-Run Wiki MCP: ephemeral token scoping, revocation, and Claude/Codex CLI injection', async (t) => {
   const f = fixture(t);
   const pA = f.projectId;
   const pB = f.ledger.createProject({ name: '隔离项目 B', loginMode: 'all' }, USER);
-  const entryA = ownerEntry(f, { title: '项目 A 规则', body: 'PROJECT_A_RULE_SECRET', project_ids: [pA] });
-  const entryB = ownerEntry(f, { title: '项目 B 规则', body: 'PROJECT_B_RULE_SECRET', project_ids: [pB] });
-  const repoDir = makeTempWikiRepo(t);
-  const { vault } = f.ledger.wiki.createVault({ name: '项目A专属Wiki', repo_path: repoDir, branch: 'main' }, OWNER);
-  f.ledger.wiki.grantProject(vault.id, { project_id: pA, can_propose: true }, OWNER);
+  const repoA = makeTempWikiRepo(t);
+  const { vault: vaultA } = f.ledger.wiki.createVault({ name: '项目A专属Wiki', repo_path: repoA, branch: 'main' }, OWNER);
+  f.ledger.wiki.grantProject(vaultA.id, { project_id: pA, can_propose: true }, OWNER);
+  const pageA = f.ledger.wiki.readPage(vaultA.id, 'topics/dmob-10', { projectId: pA });
+  const citeA = wikiCitation(vaultA.id, pageA.page_id, pageA.commit_sha);
+
+  const repoB = makeTempWikiRepo(t);
+  const { vault: vaultB } = f.ledger.wiki.createVault({ name: '项目B专属Wiki', repo_path: repoB, branch: 'main' }, OWNER);
+  f.ledger.wiki.grantProject(vaultB.id, { project_id: pB, can_propose: false }, OWNER);
+  const pageB = f.ledger.wiki.readPage(vaultB.id, 'topics/dmob-10', { projectId: pB });
+  const citeB = wikiCitation(vaultB.id, pageB.page_id, pageB.commit_sha);
 
   let active = true;
   const runKnowledgeAuth = createRunKnowledgeAuth({ isRunActive: () => active });
@@ -487,60 +471,67 @@ test('Zero-config per-Run Knowledge MCP: ephemeral token scoping, revocation, an
     taskId: 'task-1',
     projectId: pA,
     executor: 'claude',
-    grants: ['read', 'propose'],
+    grants: ['read', 'write'],
   });
 
-  // 1) Project A run token can read Project A's working context & Wiki
-  const okCtx = await fetch(`${app.url}/api/knowledge/mcp`, {
+  const call = async (name: string, args: unknown) => {
+    const response = await fetch(`${app.url}/api/wiki/mcp`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${runToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ method: 'tools/call', name, arguments: args }),
+    });
+    assert.equal(response.status, 200);
+    return await response.json() as { isError?: boolean; content: { text: string }[] };
+  };
+
+  // 1) Project A's run token lists project A's Wiki and reads its own page.
+  const listed = await call('list_wiki', {});
+  assert.notEqual(listed.isError, true);
+  assert.match(listed.content[0]!.text, /项目A专属Wiki/);
+  assert.doesNotMatch(listed.content[0]!.text, /项目B专属Wiki/);
+
+  const readA = await call('read_wiki', { cite: citeA });
+  assert.notEqual(readA.isError, true);
+  assert.match(readA.content[0]!.text, /51 列价量交替 Schema/);
+
+  // 2) It cannot reach project B's vault: the project comes from the token, never an argument.
+  // A scope refusal is this service's own answer, spoken as content, not a tool error.
+  const readB = await call('read_wiki', { cite: citeB });
+  assert.ok(readB.content[0]!.text.includes(notFoundInScope()), `跨项目读取应当按“不在授权范围”回答：${readB.content[0]!.text}`);
+  assert.equal(readB.isError, undefined);
+
+  // 3) The token's grants are the whole menu: a read-only round cannot write.
+  const readOnlyToken = runKnowledgeAuth.issue({ runId: 'run-ephemeral-readonly', taskId: 'task-2', projectId: pA, executor: 'claude', grants: ['read'] });
+  const write = await fetch(`${app.url}/api/wiki/mcp`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${readOnlyToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ method: 'tools/call', name: 'write_wiki', arguments: { path: 'note.md', rationale: 'x', content: '# x' } }),
+  });
+  const writeJson = (await write.json()) as { isError?: boolean; content: { text: string }[] };
+  assert.equal(writeJson.isError, true);
+  assert.match(writeJson.content[0]!.text, /没有写入的授权/);
+
+  // 4) The Streamable HTTP endpoint speaks the MCP tool list.
+  const listRes = await fetch(`${app.url}/api/wiki/mcp/stream`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${runToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ method: 'tools/call', name: 'get_working_context', arguments: { project_id: pA } }),
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
   });
-  assert.equal(okCtx.status, 200);
-  const okCtxJson = (await okCtx.json()) as { isError?: boolean; content: { text: string }[] };
-  assert.notEqual(okCtxJson.isError, true);
-  assert.match(okCtxJson.content[0]!.text, /项目 A 规则/);
+  const listJson = (await listRes.json()) as { result: { tools: { name: string }[] } };
+  assert.ok(listJson.result.tools.some((tool) => tool.name === 'read_wiki'));
+  assert.ok(listJson.result.tools.some((tool) => tool.name === 'write_wiki'));
 
-  // 2) Project A run token CANNOT read Project B's working context, search Project B, or read Project B's entry
-  const crossCtx = await fetch(`${app.url}/api/knowledge/mcp`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${runToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ method: 'tools/call', name: 'get_working_context', arguments: { project_id: pB } }),
-  });
-  const crossCtxJson = (await crossCtx.json()) as { isError?: boolean; content: { text: string }[] };
-  assert.equal(crossCtxJson.isError, true);
-  assert.match(crossCtxJson.content[0]!.text, /仅限读取所属项目/);
-
-  const crossRead = await fetch(`${app.url}/api/knowledge/mcp`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${runToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ method: 'tools/call', name: 'read_library', arguments: { id: entryB } }),
-  });
-  const crossReadJson = (await crossRead.json()) as { isError?: boolean; content: { text: string }[] };
-  assert.equal(crossReadJson.isError, true);
-  assert.match(crossReadJson.content[0]!.text, /没有这个条目/);
-
-  // 3) Project A run token CAN read Project A's entry & Wiki page
-  const readA = await fetch(`${app.url}/api/knowledge/mcp`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${runToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ method: 'tools/call', name: 'read_library', arguments: { id: entryA } }),
-  });
-  const readAJson = (await readA.json()) as { isError?: boolean; content: { text: string }[] };
-  assert.notEqual(readAJson.isError, true);
-  assert.match(readAJson.content[0]!.text, /PROJECT_A_RULE_SECRET/);
-
-  // 4) Revoking (or run ending) invalidates the ephemeral token immediately
+  // 5) Revoking (or the run ending) invalidates the ephemeral token immediately.
   active = false;
   runKnowledgeAuth.revoke('run-ephemeral-1');
-  const afterRevoke = await fetch(`${app.url}/api/knowledge/mcp`, {
+  const afterRevoke = await fetch(`${app.url}/api/wiki/mcp`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${runToken}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ method: 'tools/list' }),
   });
   assert.equal(afterRevoke.status, 401);
 
-  // 5) Zero-config CLI injection for Claude, Codex, and clean no-op for Gemini/DSH
+  // 6) Zero-config CLI injection for Claude and Codex, and a clean no-op for Gemini/DSH.
   const scratch = mkdtempSync(join(tmpdir(), 'tycho-mcp-inject-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -558,9 +549,9 @@ test('Zero-config per-Run Knowledge MCP: ephemeral token scoping, revocation, an
   assert.ok(cfgIdx >= 0);
   const cfgPath = claudeArgv[cfgIdx + 1]!;
   const cfgJson = JSON.parse(readFileSync(cfgPath, 'utf8')) as { mcpServers: Record<string, { command: string; args: string[]; env: Record<string, string> }> };
-  assert.ok(cfgJson.mcpServers['tycho-knowledge']);
-  assert.ok(cfgJson.mcpServers['tycho-knowledge']!.args.includes('--node'));
-  const tokenFile = cfgJson.mcpServers['tycho-knowledge']!.env.TYCHO_KNOWLEDGE_TOKEN_FILE!;
+  assert.ok(cfgJson.mcpServers[WIKI_MCP]);
+  assert.ok(cfgJson.mcpServers[WIKI_MCP]!.args.includes('--node'));
+  const tokenFile = cfgJson.mcpServers[WIKI_MCP]!.env.TYCHO_KNOWLEDGE_TOKEN_FILE!;
   assert.equal(readFileSync(tokenFile, 'utf8').trim(), 'ephemeral-secret-token-xyz');
   claudeInjected.cleanup();
   assert.equal(existsSync(cfgPath), false);
@@ -578,7 +569,7 @@ test('Zero-config per-Run Knowledge MCP: ephemeral token scoping, revocation, an
   assert.equal(codexInjected.executor, 'codex');
   // Plaintext token MUST NEVER appear in Codex CLI argv!
   assert.equal(codexArgv.join(' ').includes('ephemeral-codex-secret-999'), false);
-  assert.ok(codexArgv.some((arg) => arg.startsWith('mcp_servers.tycho_knowledge.command=')));
+  assert.ok(codexArgv.some((arg) => arg.startsWith(`mcp_servers.${WIKI_MCP.replace(/-/g, '_')}.command=`)));
   assert.ok(codexArgv.some((arg) => arg.includes('TYCHO_KNOWLEDGE_TOKEN_FILE=')));
   codexInjected.cleanup();
 
@@ -660,7 +651,7 @@ test('Wiki two-level visibility (all_projects + path_prefixes), Host patrol pers
   assert.equal(lifeVaults.length, 1);
   assert.equal(lifeVaults[0]!.access_source, 'default_all');
   assert.equal(lifeVaults[0]!.grant.can_propose, false);
-  assert.deepEqual(lifeVaults[0]!.effective_path_prefixes, ['env/']);
+  assert.deepEqual(lifeVaults[0]!.effective_path_prefixes, ['env/', `projects/${pLifestyle}/`]);
   assert.equal(lifeVaults[0]!.page_count, 1);
 
   assert.equal(f.ledger.wiki.searchPages({ query: 'SHARED_WORKSTATION_KEYWORD', projectId: pLifestyle }).length, 1);
@@ -680,7 +671,7 @@ test('Wiki two-level visibility (all_projects + path_prefixes), Host patrol pers
   const clusterVaults = f.ledger.wiki.listProjectVaults(pCluster);
   assert.equal(clusterVaults.length, 1);
   assert.equal(clusterVaults[0]!.access_source, 'grant');
-  assert.deepEqual(clusterVaults[0]!.effective_path_prefixes, ['domains/cluster/', 'env/']);
+  assert.deepEqual(clusterVaults[0]!.effective_path_prefixes, ['domains/cluster/', 'env/', `projects/${pCluster}/`]);
   assert.equal(clusterVaults[0]!.page_count, 2);
   assert.equal(f.ledger.wiki.searchPages({ query: 'CLUSTER_ONLY_KEYWORD', projectId: pCluster }).length, 1);
   assert.equal(f.ledger.wiki.searchPages({ query: 'SHARED_WORKSTATION_KEYWORD', projectId: pCluster }).length, 1);

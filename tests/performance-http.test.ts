@@ -25,9 +25,11 @@ test('performance is an owner-only GET and its empty window keeps null ratios', 
   svc.nodes.approve(registration.code, { actor: 'test' });
   const claim = svc.nodes.claim(registration.secret);
   assert.equal(claim.state, 'approved');
-  const knowledge = svc.ledger.addClient({ name: 'Test MCP', executor: 'claude', grants: ['read'] }, ['claude'], { actor: 'test' });
+  // A node credential is a real one outside the console session, and the page still refuses it:
+  // the boundary is the owner's login, not what kind of token it is (the MCP clients are
+  // per-Run now, so none is handed out here to be refused).
   for (const headers of [{}, { Authorization: 'Bearer wrong-token' }, { Cookie: 'tycho=wrong-token' },
-    { Authorization: 'Bearer ' + claim.token }, { Authorization: 'Bearer ' + knowledge.token }]) {
+    { Authorization: 'Bearer ' + claim.token }]) {
     assert.equal((await fetch(browser.base + url, { headers })).status, 401);
   }
   assert.equal((await browser.get(url + '&from=' + from)).status, 400);

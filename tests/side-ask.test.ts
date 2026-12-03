@@ -127,7 +127,6 @@ test('ui.locale setting switches /api/state locale, bilingual login HTML, and En
     [],
     undefined,
     '',
-    undefined,
     false,
   );
   assert.match(briefEn, /## Language/);

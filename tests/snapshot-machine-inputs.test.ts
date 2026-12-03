@@ -1,15 +1,13 @@
 // Guards what a round's snapshot says about the input its machine still gives it, and that the
-// round is started the way the snapshot says (docs/design/knowledge-and-skills.md §1.2, §4.1, §1.3):
-//   - a round that keeps off tycho's global knowledge entry has to actually carry the exclusion
-//     in the settings file it is started with, beside the tier's own settings,
-//   - a round that cannot keep off it says it still reads it, rather than leaving it unsaid,
-//   - the executor's memory across tasks passes through, and is turned off only in a round that
-//     needs a view of its own (a knowledge gate here), by the declared way and only on a version
-//     that way was measured on: below it Codex would refuse the switch, so it is not given,
-//   - the knowledge MCP is turned off by name; for Codex only when the machine listed it, since
-//     the switch stops Codex where no such server is configured,
-//   - the machine's own configuration is recorded as it reported it, and what it did not report
-//     is unknown, never "none",
+// round is started the way the snapshot says (docs/design/knowledge-and-skills.md §1.2, §1.3):
+//   - the executor's own configuration is recorded as the machine reported it, and what it did
+//     not report is unknown, never "none",
+//   - a round runs under the executor's native configuration: no hidden MCP-off or memory-off
+//     overlay is injected, and the snapshot says so,
+//   - the fixed-knowledge gate never blocks a round whose login holds the tier, and refuses a
+//     login that does not,
+//   - a review round (the independent view the retired knowledge gate used to open) gets the same
+//     native permissions and memory,
 //   - the tier's own text in the snapshot stays as the ledger held it.
 import './guard.ts';
 import assert from 'node:assert/strict';
@@ -17,12 +15,10 @@ import { test } from 'node:test';
 import { claudeAdapter } from '../adapters/claude.ts';
 import { codexAdapter } from '../adapters/codex.ts';
 import { dshAdapter } from '../adapters/dsh.ts';
-import { externalEntryOf, fixedKnowledgeInput, machineInputsHere, prepareSnapshot, roundTurn, snapshotFiles } from '../runner/snapshot.ts';
+import { fixedKnowledgeInput, machineInputsHere, prepareSnapshot, roundTurn, snapshotFiles } from '../runner/snapshot.ts';
 import type { Account } from '../runner/snapshot.ts';
-import type { KnowledgeTaskMaterial } from '../service/knowledge-brief.ts';
 import { machineInputsText } from '../shared/machine-inputs.ts';
 import type { ReportedStatus } from '../shared/node-protocol.ts';
-import type { NodeEntryReport } from '../shared/node-protocol.ts';
 import { MATERIALS_PLACEHOLDER } from '../shared/node-protocol.ts';
 import { formatTime } from '../shared/time.ts';
 import { DONE, fixture, RUN_LIMIT_MS, USER } from './helpers.ts';
@@ -32,35 +28,39 @@ const TIER = '{\n  "model": "m",\n  "claudeMdExcludes": ["/owner/own.md"]\n}';
 const CLAUDE: Account = { id: 'a', name: 'a', executor: 'claude', tiers: { standard: { kind: 'content', text: TIER } } };
 const CODEX: Account = { id: 'a', name: 'a', executor: 'codex', tiers: { standard: { kind: 'content', text: 'model=m' } } };
 const DSH: Account = { id: 'a', name: 'a', executor: 'dsh', tiers: { standard: { kind: 'content', text: '- id: agent-default-model\n  config:\n    model: m\n' } } };
-const GATE = { kind: 'gate', files: [], listing: '' } as unknown as KnowledgeTaskMaterial;
 
 const reportOf = (executor: string, version: string | null, config?: ReportedStatus['config']): ReportedStatus =>
   ({ executor, installed: true, version, logged_in: true, asked_at: '2026-11-11T09:00:00.000Z', ...(config ? { config } : {}) });
 
-const projected = (projection?: NodeEntryReport['executors'][number]['projection']): NodeEntryReport => ({
-  digest: 'abcd', at: '2026-11-11T09:00:00.000Z',
-  executors: [{ executor: 'codex', path: '/.codex/AGENTS.md', state: projection?.state === 'present' ? 'written' : 'cleared', ...(projection ? { projection } : {}) }],
-});
-
-test('fixed knowledge never blocks dispatch on external entry projection while externalEntryOf reports projection accurately', () => {
-  const cli = reportOf('codex', 'codex-cli 0.167.1', [{ kind: 'mcp', names: [] }]);
-  const decide = (report: NodeEntryReport | null, enabled = false) =>
-    fixedKnowledgeInput(CODEX, 'standard', EXECUTORS, cli, report, enabled);
-  assert.equal(externalEntryOf('codex', projected({ state: 'present', revisions: ['k@2'] })).state, 'present');
-  for (const report of [null, projected(), projected({ state: 'present', revisions: ['k@2'] }), projected({ state: 'unknown', why: 'permission' }), projected({ state: 'absent' })]) {
-    assert.deepEqual(decide(report, true), { ok: true, require_absence: false });
-    assert.deepEqual(decide(report, false), { ok: true, require_absence: false });
-  }
-  const claude = reportOf('claude', '2.1.303 (Claude Code)');
-  assert.deepEqual(fixedKnowledgeInput(CLAUDE, 'standard', EXECUTORS, claude, null, true), { ok: true, require_absence: false });
-});
-
 // `report`: what the machine the round goes to reported of the executor, null when it said nothing.
-function snapshotOf(t: Parameters<typeof fixture>[0], login: Account, report: ReportedStatus | null = null, independent = false) {
+function snapshotOf(t: Parameters<typeof fixture>[0], login: Account, report: ReportedStatus | null = null) {
   const f = fixture(t);
   const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g' }, USER);
-  return prepareSnapshot(task, login, EXECUTORS, { timeoutMs: RUN_LIMIT_MS, executorReport: report, ...(independent ? { knowledgeTask: GATE } : {}) });
+  return prepareSnapshot(task, login, EXECUTORS, { timeoutMs: RUN_LIMIT_MS, executorReport: report });
 }
+
+// A review round: `review_of` on the Task is what makes a round an independent view now
+// (runner/snapshot.ts `independent`). The knowledge gate that used to open one is retired.
+function reviewSnapshotOf(t: Parameters<typeof fixture>[0], login: Account, report: ReportedStatus | null = null) {
+  const f = fixture(t);
+  const { task, run } = f.runningRun();
+  f.ledger.settleRun(run.id, 0, DONE as never);
+  const registration = f.ledger.registerArtifacts(run.id, []);
+  const review = f.ledger.createTask({
+    projectId: f.projectId, title: '审', goal: '审', acceptance: '结论',
+    reviewOf: { taskId: task.id, runId: run.id, revision: f.task(task.id).revision, registration },
+  }, USER);
+  return prepareSnapshot(review, login, EXECUTORS, { timeoutMs: RUN_LIMIT_MS, executorReport: report });
+}
+
+// The global-entry projection the gate used to consult is retired, so there is nothing external
+// to require absence of: the gate is now only "does this login hold the tier".
+test('fixed knowledge never blocks a round whose login holds the tier, and refuses a login that does not', () => {
+  assert.deepEqual(fixedKnowledgeInput(CODEX, 'standard', EXECUTORS, reportOf('codex', 'codex-cli 0.167.1')), { ok: true, require_absence: false });
+  assert.deepEqual(fixedKnowledgeInput(CLAUDE, 'standard', EXECUTORS, reportOf('claude', '2.1.303 (Claude Code)')), { ok: true, require_absence: false });
+  assert.deepEqual(fixedKnowledgeInput({ ...CODEX, tiers: {} }, 'standard', EXECUTORS, null),
+    { ok: false, why: '登录没有这一档位的配置', settled: true });
+});
 
 test('Claude 档位内容：按原生配置运行，不注入隐藏 claudeMdExcludes 覆盖；快照与落盘档位原文一致', (t) => {
   const snapshot = snapshotOf(t, CLAUDE, reportOf('claude', '2.1.303 (Claude Code)'));
@@ -94,25 +94,25 @@ test('一般的一轮：执行器自己的记忆照常读写，启动时不带�
   }
 });
 
-test('独立视角的一轮（知识把关/审阅）：按执行器原生配置运行，不注入隐藏记忆关闭开关', (t) => {
-  const claude = snapshotOf(t, CLAUDE, reportOf('claude', '2.1.303 (Claude Code)'), true);
+test('独立视角的一轮（审阅）：按执行器原生配置运行，不注入隐藏记忆关闭开关', (t) => {
+  const claude = reviewSnapshotOf(t, CLAUDE, reportOf('claude', '2.1.303 (Claude Code)'));
   assert.deepEqual(claude.machine_inputs!.memory, { scope: 'shared' });
   assert.equal(claudeAdapter.launch(roundTurn(claude, 'r1')).env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, undefined);
-  const codex = snapshotOf(t, CODEX, reportOf('codex', 'codex-cli 0.167.1'), true);
+  const codex = reviewSnapshotOf(t, CODEX, reportOf('codex', 'codex-cli 0.167.1'));
   assert.deepEqual(codex.machine_inputs!.memory, { scope: 'shared' });
   assert.ok(!codexAdapter.launch(roundTurn(codex, 'r1')).argv.includes('--disable'));
 });
 
 test('Codex 任意版本：独立视角的一轮不带 --disable memories，照实记录记忆作用域', (t) => {
   for (const report of [reportOf('codex', 'codex-cli 0.150.0'), null]) {
-    const snapshot = snapshotOf(t, CODEX, report, true);
+    const snapshot = reviewSnapshotOf(t, CODEX, report);
     assert.deepEqual(snapshot.machine_inputs!.memory, { scope: 'shared' });
     assert.ok(!codexAdapter.launch(roundTurn(snapshot, 'r1')).argv.includes('--disable'));
   }
 });
 
-test('dsh：全局知识入口、跨任务的记忆、知识 MCP 均按原生配置如实标出', (t) => {
-  const snapshot = snapshotOf(t, DSH, null, true);
+test('dsh：本机配置、跨任务的记忆、知识 MCP 均按原生配置如实标出', (t) => {
+  const snapshot = snapshotOf(t, DSH, null);
   const lines = machineInputsText(snapshot.machine_inputs!).join('\n');
   assert.match(lines, /按执行器原生配置运行/);
   assert.match(lines, /无法判定执行器是否包含跨任务本地记忆/);

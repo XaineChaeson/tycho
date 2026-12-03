@@ -6,6 +6,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fitWikiForRound, routerWiki } from '../service/wiki-brief.ts';
+import { routerWikiCitations, routerWikiMaterial } from '../service/router-material.ts';
 import { fixture, USER } from './helpers.ts';
 
 const limits = { entryBytes: 4096, briefBytes: 32768, snapshotBytes: 16384 };
@@ -166,5 +167,49 @@ test('a full snapshot stops reading fallback blobs and a revoked grant cannot ap
     },
   }, scope, limits);
   assert.deepEqual(revoked, { sections: '', files: [], pins: [] });
+});
+
+// The rotation check runs before every message (session-host §3): "does the context still hold
+// the pages it was handed?" used to be answered by reading the whole Wiki's text on every wake-up.
+// This guards the two halves of the fix: the cheap question is answered from the page index alone,
+// and it agrees exactly with the material a real turn is handed — a cheap answer that disagreed
+// would rotate contexts for no reason.
+test('the resident citation set is answered from the page index alone and agrees with the full material', (t) => {
+  const { wiki, projectId, page, publish } = setup(t);
+  page('global/r.md', 'RESIDENT_BODY', ['loading: resident', 'projects: ["*"]']);
+  page('domains/d.md', 'ON_DEMAND_BODY');
+  publish();
+
+  const citations = routerWikiCitations(wiki, projectId, {});
+  const material = routerWikiMaterial(wiki, projectId, {});
+  assert.equal(citations.length, 1);
+  assert.deepEqual(citations, material.resident);
+  assert.match(material.residentText, /RESIDENT_BODY/);
+  assert.doesNotMatch(material.residentText, /ON_DEMAND_BODY/);
+  assert.match(material.catalog, /domains\/d\.md/);
+  assert.doesNotMatch(material.catalog, /RESIDENT_BODY/);
+
+  // Both a whole-vault page list and a page-body read are what the cheap question must not touch:
+  // an index that cannot answer either still answers it, identically.
+  const forbidden = () => { throw new Error('the rotation check read the Wiki instead of its page index'); };
+  const indexOnly = {
+    projectVaultGrants: (id: string) => wiki.projectVaultGrants(id),
+    listPageRefs: (id: string, options?: Parameters<typeof wiki.listPageRefs>[1]) => wiki.listPageRefs(id, options),
+    listResidentBodies: forbidden,
+    listPages: forbidden,
+  };
+  assert.deepEqual(routerWikiCitations(indexOnly, projectId, {}), citations);
+
+  // The full material reads bodies for the vaults that hold resident pages — once each, and never
+  // for a vault that has none to hand over.
+  const asked: string[] = [];
+  const counting = {
+    projectVaultGrants: (id: string) => wiki.projectVaultGrants(id),
+    listPageRefs: (id: string, options?: Parameters<typeof wiki.listPageRefs>[1]) => wiki.listPageRefs(id, options),
+    listResidentBodies: (id: string) => { asked.push(id); return wiki.listResidentBodies(id); },
+    listPages: forbidden,
+  };
+  assert.deepEqual(routerWikiMaterial(counting, projectId, {}), material);
+  assert.deepEqual(asked, [wiki.projectVaultGrants(projectId)[0]!.id]);
 });
 

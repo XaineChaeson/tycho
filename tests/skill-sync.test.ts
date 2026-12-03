@@ -1,3 +1,11 @@
+// What this file guards: how one machine's executor skill directories come to hold the host's
+// skills, and whether it reports them at all (docs/design/nodes.md §6, knowledge-and-skills.md §4.1).
+// A tar+gzip bundle codec that lets a path escape, a symlink through, or a bomb through; a manifest
+// that hands a machine a skill its binding excludes, or one whose only bound machine is gone; a
+// mirror that overwrites the user's own directory or an external link, refetches an unchanged
+// skill, prunes a live one, or swaps in a bundle whose digest does not match; a local-skill scan
+// that leaks a body or a path; a manifest cache that misses an edit; and a client whose
+// `--home-projection`/`skills.enabled` decision is wrong, so it reports or writes where it must not.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import {
@@ -15,9 +23,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import { gzipSync } from 'node:zlib';
-import type { EntryMachinesMap, SkillRegistryMap } from '../shared/skill-catalog.ts';
-import type { NodeSkillsManifest } from '../shared/node-protocol.ts';
-import {
+import type { SkillRegistryMap } from '../shared/skill-catalog.ts';
+import { NODE_PROTOCOL, type NodeSkillsManifest, type NodePollRequest } from '../shared/node-protocol.ts';import {
   buildMachineSkillsManifest,
   collectSkillBundleFiles,
   computeManifestDigest,
@@ -29,6 +36,8 @@ import {
 } from '../service/skill-bundles.ts';
 import { scanSkillDirectory } from '../service/skill-catalog.ts';
 import { defaultExecutorSkillDirs, scanLocalNonMirrorSkills, syncNodeSkills } from '../node/skill-sync.ts';
+import { createClient, factsOf, identityOf } from '../node/client.ts';
+import { nodeCommand } from '../node/cli.ts';
 
 function makeTempDir(t: TestContext, prefix = 'tycho-skill-sync-'): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -158,7 +167,7 @@ describe('USTAR/PAX tar+gzip codec', () => {
 });
 
 describe('buildMachineSkillsManifest & packAuthorizedSkillBundle', () => {
-  test('enforces per-machine authorization for directory skills, global skills, managed ledger skills, and retired entries', (t) => {
+  test('enforces per-machine authorization for directory skills', (t) => {
     const root = makeTempDir(t);
     const skillsDir = join(root, 'skills');
     const externalGlobal = join(root, 'external-global-skill');
@@ -206,24 +215,6 @@ describe('buildMachineSkillsManifest & packAuthorizedSkillBundle', () => {
     // 5. Fail-closed skill (machine_ids: [])
     writeSkill('orphan-machine-skill', '---\nname: Orphan\ndescription: Bound to deleted machine\n---\nBody\n');
 
-    // 6. Managed ledger skill: active + restricted to work-pc
-    writeSkill(
-      'ledger-corp-only',
-      '---\nname: Ledger Corp\ndescription: Corp policy\n---\n<!-- tycho-ledger: k_corp@2 -->\n\nCorp rule\n',
-    );
-
-    // 7. Managed ledger skill: active + global (not listed in entryMachines -> null -> all machines)
-    writeSkill(
-      'ledger-global',
-      '---\nname: Ledger Global\ndescription: Global policy\n---\n<!-- tycho-ledger: k_global@1 -->\n\nGlobal rule\n',
-    );
-
-    // 8. Managed ledger skill: retired (NOT in activeLedgerIds)
-    writeSkill(
-      'ledger-retired',
-      '---\nname: Ledger Retired\ndescription: Old policy\n---\n<!-- tycho-ledger: k_retired@5 -->\n\nOld rule\n',
-    );
-
     const registry: SkillRegistryMap = {
       'company-deploy': { enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: ['work-pc'] },
       'home-homelab': { enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: ['home-linux'] },
@@ -231,17 +222,11 @@ describe('buildMachineSkillsManifest & packAuthorizedSkillBundle', () => {
       'disabled-skill': { enabled: false, loading: 'on_demand', project_ids: null, roles: [], machine_ids: null },
       'orphan-machine-skill': { enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: [] },
     };
-    const entryMachines: EntryMachinesMap = {
-      k_corp: ['work-pc'],
-    };
-    const activeLedgerIds = new Set(['k_corp', 'k_global']);
 
     // Empty/null skillsDir yields stable empty manifest
     const emptyManifest = buildMachineSkillsManifest({
       skillsDir: null,
       registry,
-      entryMachines,
-      activeLedgerIds,
       machineId: 'work-pc',
     });
     assert.deepEqual(emptyManifest.items, []);
@@ -251,26 +236,22 @@ describe('buildMachineSkillsManifest & packAuthorizedSkillBundle', () => {
     const workManifest = buildMachineSkillsManifest({
       skillsDir,
       registry,
-      entryMachines,
-      activeLedgerIds,
       machineId: 'work-pc',
     });
     assert.deepEqual(
       workManifest.items.map((i) => i.slug),
-      ['company-deploy', 'global-web', 'ledger-corp-only', 'ledger-global'],
+      ['company-deploy', 'global-web'],
     );
 
-    // Home machine manifest (strictly isolated from company skills & retired ledger entries)
+    // Home machine manifest (strictly isolated from company skills, disabled and fail-closed ones)
     const homeManifest = buildMachineSkillsManifest({
       skillsDir,
       registry,
-      entryMachines,
-      activeLedgerIds,
       machineId: 'home-linux',
     });
     assert.deepEqual(
       homeManifest.items.map((i) => i.slug),
-      ['global-web', 'home-homelab', 'ledger-global'],
+      ['global-web', 'home-homelab'],
     );
 
     // Pack authorization checks
@@ -278,8 +259,6 @@ describe('buildMachineSkillsManifest & packAuthorizedSkillBundle', () => {
       packAuthorizedSkillBundle({
         skillsDir,
         registry,
-        entryMachines,
-        activeLedgerIds,
         machineId: 'home-linux',
         slug: 'company-deploy',
       }),
@@ -289,19 +268,6 @@ describe('buildMachineSkillsManifest & packAuthorizedSkillBundle', () => {
       packAuthorizedSkillBundle({
         skillsDir,
         registry,
-        entryMachines,
-        activeLedgerIds,
-        machineId: 'home-linux',
-        slug: 'ledger-corp-only',
-      }),
-      null,
-    );
-    assert.equal(
-      packAuthorizedSkillBundle({
-        skillsDir,
-        registry,
-        entryMachines,
-        activeLedgerIds,
         machineId: 'work-pc',
         slug: 'home-homelab',
       }),
@@ -311,10 +277,8 @@ describe('buildMachineSkillsManifest & packAuthorizedSkillBundle', () => {
       packAuthorizedSkillBundle({
         skillsDir,
         registry,
-        entryMachines,
-        activeLedgerIds,
         machineId: 'work-pc',
-        slug: 'ledger-retired',
+        slug: 'disabled-skill',
       }),
       null,
     );
@@ -322,8 +286,16 @@ describe('buildMachineSkillsManifest & packAuthorizedSkillBundle', () => {
       packAuthorizedSkillBundle({
         skillsDir,
         registry,
-        entryMachines,
-        activeLedgerIds,
+        machineId: 'work-pc',
+        slug: 'orphan-machine-skill',
+      }),
+      null,
+      'an empty machine list is fail-closed, never "every machine"',
+    );
+    assert.equal(
+      packAuthorizedSkillBundle({
+        skillsDir,
+        registry,
         machineId: 'work-pc',
         slug: '../escape',
       }),
@@ -334,8 +306,6 @@ describe('buildMachineSkillsManifest & packAuthorizedSkillBundle', () => {
     const packedCompany = packAuthorizedSkillBundle({
       skillsDir,
       registry,
-      entryMachines,
-      activeLedgerIds,
       machineId: 'work-pc',
       slug: 'company-deploy',
     });
@@ -354,8 +324,6 @@ describe('buildMachineSkillsManifest & packAuthorizedSkillBundle', () => {
     const packedGlobal = packAuthorizedSkillBundle({
       skillsDir,
       registry,
-      entryMachines,
-      activeLedgerIds,
       machineId: 'home-linux',
       slug: 'global-web',
     });
@@ -438,16 +406,12 @@ describe('defaultExecutorSkillDirs & syncNodeSkills', () => {
     symlinkSync(externalUserTarget, join(execClaudeDir, 'ext-link-collision'), dirLinkType());
 
     const registry: SkillRegistryMap = {};
-    const entryMachines: EntryMachinesMap = {};
-    const activeLedgerIds = new Set<string>();
     const machineId = 'node-1';
 
     const buildManifest = () =>
       buildMachineSkillsManifest({
         skillsDir: hostSkillsDir,
         registry,
-        entryMachines,
-        activeLedgerIds,
         machineId,
       });
 
@@ -457,8 +421,6 @@ describe('defaultExecutorSkillDirs & syncNodeSkills', () => {
       const packed = packAuthorizedSkillBundle({
         skillsDir: hostSkillsDir,
         registry,
-        entryMachines,
-        activeLedgerIds,
         machineId,
         slug,
       });
@@ -810,9 +772,6 @@ test('createSkillsManifestCache refreshes asynchronously off poll path after ref
   const query = {
     skillsDir,
     registry: { ext: { enabled: true, loading: 'on_demand' as const, project_ids: null, roles: [], machine_ids: null } },
-    entryMachines: {},
-    activeLedgerIds: new Set<string>(),
-    activeSkillRevisions: [] as string[],
     skillsDiskRevision: 0,
     machineId: 'm1',
   };
@@ -847,4 +806,106 @@ test('createSkillsManifestCache refreshes asynchronously off poll path after ref
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   assert.notEqual(m2.digest, m1.digest, 'editing an external symlinked skill must invalidate the cache');
+});
+
+// --- whether this machine reports and projects skills at all (node/cli.ts --home-projection) --
+//
+// `node/client.ts` decides it once: skills are reported to the host and mirrored into the
+// executor skill directories only when `skills.enabled !== false`, the home projection is not
+// 'none', and no SSH bridge backend is in play. The CLI resolves 'none' from `--ephemeral` and
+// passes `--home-projection` straight through, so a change to either spelling silently stops a
+// machine from reporting, or starts it writing skill mirrors into a home it was told not to touch.
+
+async function waitFor(ready: () => boolean, what: string): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (!ready()) {
+    if (Date.now() >= deadline) throw new Error(`等不到：${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+describe('node client home projection decides skill reporting and projection', () => {
+  // One client run against a stand-in host: the answer carries one skill bundle, and the poll
+  // bodies are what the machine said about its own skills.
+  async function probe(t: TestContext, options: { homeProjection?: 'manage' | 'none'; enabled?: boolean }) {
+    const root = makeTempDir(t, 'tycho-home-projection-');
+    const hostSkillsDir = join(root, 'host-skills');
+    const dataDir = join(root, 'data');
+    const linkDir = join(root, 'executor-skills');
+    mkdirSync(join(hostSkillsDir, 'deploy'), { recursive: true });
+    writeFileSync(join(hostSkillsDir, 'deploy', 'SKILL.md'), '---\nname: Deploy\ndescription: 要部署时\n---\n\n部署的步骤\n');
+    mkdirSync(dataDir, { recursive: true });
+    const registry: SkillRegistryMap = {
+      deploy: { enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: null },
+    };
+    const manifest = buildMachineSkillsManifest({ skillsDir: hostSkillsDir, registry, machineId: 'm1' });
+    const polls: NodePollRequest[] = [];
+    const stop = new AbortController();
+    const client = createClient({
+      dataDir,
+      origin: 'http://127.0.0.1:9',
+      token: 'a'.repeat(64),
+      facts: factsOf(identityOf(dataDir), 'probe'),
+      ...(options.homeProjection === undefined ? {} : { homeProjection: options.homeProjection }),
+      skills: { linkDirs: [linkDir], ...(options.enabled === undefined ? {} : { enabled: options.enabled }) },
+      executors: { questions: [] },
+      log: () => {},
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/api/node/skills/')) {
+          const packed = packAuthorizedSkillBundle({ skillsDir: hostSkillsDir, registry, machineId: 'm1', slug: 'deploy' });
+          assert.ok(packed);
+          return new Response(packed.tarGz, { status: 200 });
+        }
+        if (url.endsWith('/api/node/poll')) {
+          polls.push(JSON.parse(String(init?.body)) as NodePollRequest);
+          if (polls.length >= 3) stop.abort();
+          return Response.json({ protocol: NODE_PROTOCOL, command: null, skills: manifest });
+        }
+        return new Response('{}', { status: 200 });
+      }) as typeof globalThis.fetch,
+    });
+    await client.run(stop.signal);
+    return { polls, projected: join(linkDir, 'deploy', 'SKILL.md') };
+  }
+
+  test('with home projection on, every poll reports skills and the mirror reaches the executor skill dirs', async (t) => {
+    const { polls, projected } = await probe(t, { homeProjection: 'manage' });
+    assert.ok(polls.length > 0, '至少发出一次 poll');
+    assert.ok(polls.every((poll) => poll.skills !== undefined), 'manage 时每次 poll 都上报技能');
+    await waitFor(() => existsSync(projected), '技能包被投影到执行器技能目录');
+    assert.match(readFileSync(projected, 'utf8'), /部署的步骤/);
+  });
+
+  test('with --home-projection=none nothing is reported and nothing is projected', async (t) => {
+    const { polls, projected } = await probe(t, { homeProjection: 'none' });
+    assert.ok(polls.length > 0, '至少发出一次 poll');
+    assert.ok(polls.every((poll) => !('skills' in poll)), 'none 时技能不上报');
+    assert.equal(existsSync(projected), false, 'none 时不投影');
+  });
+
+  test('with skills.enabled=false no report and no projection even under home projection on', async (t) => {
+    const { polls, projected } = await probe(t, { homeProjection: 'manage', enabled: false });
+    assert.ok(polls.length > 0, '至少发出一次 poll');
+    assert.ok(polls.every((poll) => !('skills' in poll)), '关掉技能时不上报');
+    assert.equal(existsSync(projected), false, '关掉技能时不投影');
+  });
+});
+
+// The CLI entry: the spellings `--home-projection` accepts. The value it resolves is handed to
+// `createClient` (node/cli.ts `resident()`), whose decision the tests above cover with a stand-in
+// `fetch`; driving the CLI's own client would run this machine's real executor probes, which a
+// test must not do. What is asserted here is that nothing but manage/none gets through, and that
+// `--ephemeral` does not relax that.
+test('the CLI entry accepts only manage or none for --home-projection, --ephemeral included', async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'tycho-cli-home-projection-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const run = (args: string[]) => nodeCommand(
+    { out: () => {}, err: () => {}, dataDir, signal: new AbortController().signal },
+    ['join', '--to', 'http://127.0.0.1:1', ...args],
+  );
+  await assert.rejects(() => run(['--home-projection', 'always']), /--home-projection 只能是 manage 或 none/);
+  await assert.rejects(() => run(['--ephemeral', '--home-projection', 'always']), /--home-projection 只能是 manage 或 none/);
+  // A bare flag is not a mode either.
+  await assert.rejects(() => run(['--home-projection']), /--home-projection 后面要跟一个值/);
 });

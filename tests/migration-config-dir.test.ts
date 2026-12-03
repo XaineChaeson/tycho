@@ -53,6 +53,12 @@ test('31 → 32 drops the configuration directory, keeps what was filled in in t
     assert.ok(!columns('account').includes('config_dir'));
     assert.ok(!columns('router_context').includes('config_dir'));
     const audit = (after.prepare(`SELECT action, actor, detail_json FROM change ORDER BY rowid`).all() as { action: string; actor: string; detail_json: string }[])
+      // The v61 cutover books its own work under `migration.` — here the retirement of the
+      // `knowledge.externalEntry` default that v41 had filled in. That is the ledger's own
+      // bookkeeping, not an account or a Router context the owner filled in, so it is not read
+      // by this assertion. What it still guards: one row for each filled-in config directory,
+      // and nothing for the empty one.
+      .filter(({ action }) => !action.startsWith('migration.'))
       .map(({ action, actor, detail_json }) => ({ action, actor, ...JSON.parse(detail_json) as { config_dir_removed?: string } }));
     assert.deepEqual(audit.map(({ action, actor, config_dir_removed }) => [action, actor, config_dir_removed]), [
       ['account.update', 'migration', '/home/a'],

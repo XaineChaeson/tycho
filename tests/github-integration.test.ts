@@ -14,7 +14,7 @@ import { createInbounds } from '../service/inbound.ts';
 import { createLogins } from '../service/logins.ts';
 import { createMachines } from '../service/machines.ts';
 import { createNodes } from '../service/nodes.ts';
-import { githubSecretFile, knowledgeTokenStore, readSecret, replaceSecret, wecomSecretFile } from '../service/secrets.ts';
+import { githubSecretFile, readSecret, replaceSecret, wecomSecretFile } from '../service/secrets.ts';
 import { serviceSettings } from '../service/service-settings.ts';
 import { createTools } from '../service/tools.ts';
 import { NODE_PROTOCOL, type NodeCredentialAnswer, type NodePollAnswer } from '../shared/node-protocol.ts';
@@ -537,7 +537,6 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
     roundCredential: () => null, // Simulate a machine-own login with no account credential!
     roundInvite: () => null,
     wecomSecret: { isSet: () => readSecret(wecomSecretFile(f.dir)) !== '', set: (s, ctx) => replaceSecret(wecomSecretFile(f.dir), s, () => f.ledger.noteAction('wecom.secret_set', ctx)) },
-    knowledgeTokens: knowledgeTokenStore(f.dir),
     inbounds: createInbounds({ ledger: f.ledger, dataDir: f.dir, skewMs: () => 300_000 }),
     skillFolder: join(f.dir, 'skills'),
     doctor: async () => [],
@@ -810,23 +809,15 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
     assert.equal(odd.pollGithub, undefined, `${url} 不能让客户端去取令牌`);
   }
 
-  // Knowledge task (project_id === null, e.g. curation task) must NOT receive github: true or github_token.
-  const proposal = f.ledger.propose({
-    outputs: [{ title: '知识条目', when_to_use: '测试', body: '正文', loading: 'on_demand', project_ids: [f.projectId] }],
-  }, { source: 'mcp', by: '外部会话', client: 'mcp:c1', writers: ['codex'] }, USER);
-  assert.equal(proposal.state, 'published');
-  const entryId = f.ledger.getProposal(proposal.id).final!.outputs[0]!.knowledge_id!;
-  const knowledgeTaskId = f.ledger.curate({ entries: [entryId], reason: '测试整理' }, USER);
-  const knowledgeTask = f.ledger.getTask(knowledgeTaskId);
-  assert.equal(knowledgeTask.project_id, null);
-  const knowledgeRun = f.ledger.createRun(
-    knowledgeTask.id,
-    { login: account, machine, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b' }, expectedRevision: knowledgeTask.revision },
-    USER,
+  // A Task of no project (project_id === null) must NOT receive github: true or github_token:
+  // there is no repository it could be pointed at. Schema v61 retired the no-project knowledge
+  // gate and curation Tasks, so the ledger now refuses to create such a Task at all; the token
+  // refusal for every project shape that remains is covered above (a non-GitHub repo, a folder
+  // source, and a repo on a host that is not github.com).
+  assert.throws(
+    () => f.ledger.createTask({ projectId: null, title: '知识整理', goal: '整理知识', acceptance: '整理完' }, USER),
+    /任务要属于一个项目/,
   );
-  const knowledgeResult = await checkRunTokenDelivery(knowledgeTask.id, knowledgeRun.id, { independent_review: true });
-  assert.equal(knowledgeResult.credStatus, 409);
-  assert.equal(knowledgeResult.pollGithub, undefined);
 
   // Device flow via HTTP routes.
   const devStartRes = await fetch(`${base}/api/github/device/start`, {

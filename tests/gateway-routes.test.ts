@@ -305,23 +305,11 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'POST /api/sign-ins/:id/code',
     'POST /api/sign-ins/:id/cancel',
     'PUT /api/tasks/:id/dispatch',
-    // Knowledge (knowledge-and-skills.md §3): reading, proposing and deciding are the owner's
-    // own console, wherever it is opened. The knowledge MCP is not here: on this machine it is
-    // the inside listener's, and a machine elsewhere reaches it through its node channel.
-    'GET /api/knowledge',
-    'GET /api/knowledge/effective',
-    'POST /api/knowledge/entry/repair',
-    'PUT /api/knowledge/registry/:slug',
-    'PUT /api/knowledge/entries/:id/machines',
-    'POST /api/knowledge/proposals/review-all',
-    'GET /api/knowledge/proposals/:id',
-    'POST /api/knowledge/proposals',
-    'POST /api/knowledge/proposals/:id/:action(decide|amend|review)',
-    'GET /api/knowledge/entries/:id',
-    'POST /api/knowledge/entries/:id/retire',
-    'POST /api/knowledge/clients',
-    'GET /api/knowledge/clients/:id/token',
-    'POST /api/knowledge/clients/:id/revoke',
+    // Knowledge (knowledge-and-skills.md §3): reading and deciding are the owner's own console,
+    // wherever it is opened. The Wiki routes themselves are listed below; a directory skill's
+    // binding registry is here, and the Wiki MCP is not: on this machine it is the inside
+    // listener's, and a machine elsewhere reaches it through its node channel.
+    'PUT /api/skills/registry/:slug',
     // The machines that come back by themselves (nodes.md §5.3, §8.2): reachable from the
     // internet, because that is the point — a machine has no way in of its own.
     'POST /api/node/join',
@@ -334,6 +322,7 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'POST /api/node/lead-tools/list',
     'POST /api/node/lead-tools/call',
     'POST /api/node/leave',
+    'POST /api/node/wiki/mcp',
     'POST /api/node/knowledge/mcp',
     // The two frozen routes a client uses to follow the host's version (nodes.md §1.4.1):
     // they must be reachable before the client's protocol matches, so they are node-token
@@ -366,11 +355,9 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'GET /api/host/update',
     'POST /api/host/update/check',
     'POST /api/host/update/apply',
-    // Knowledge portability, dotfiles boundary audit, token rotation, and Streamable HTTP node MCP.
-    'GET /api/knowledge/dotfiles-boundary',
-    'GET /api/knowledge/export.jsonl',
-    'POST /api/knowledge/import.jsonl',
-    'POST /api/knowledge/clients/:id/rotate',
+    // The Wiki MCP's Streamable HTTP form, and the name it was installed under before the Wiki
+    // unification (kept so a machine that has not followed the rename still reaches it).
+    'POST /api/node/wiki/mcp/stream',
     'POST /api/node/knowledge/mcp/stream',
     // Built-in generic Git-backed Host Skill Sources management.
     'GET /api/skill-sources',
@@ -405,10 +392,8 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'DELETE /api/wiki/vaults/:id/grants/:projectId',
     'POST /api/wiki/proposals',
     'POST /api/wiki/proposals/:id/decide',
-    // Cross-project read-only refs and intra-project task delivery contracts.
+    // Intra-project task delivery contracts.
     'GET /api/projects/:id/collaboration',
-    'POST /api/projects/:id/refs',
-    'POST /api/collaboration/refs/:refId/revoke',
     'POST /api/projects/:id/contracts',
     'POST /api/projects/:id/contracts/:contractId/deliver',
     'POST /api/projects/:id/contracts/:contractId/block',

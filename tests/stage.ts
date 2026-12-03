@@ -249,11 +249,17 @@ export function stage(t: TestContext, logins: Record<string, Login> = { own: { .
     }
   };
 
-  // The texts the fake CLI was handed as turns; a redelivered message would show here.
+  // The messages the fake CLI was handed as turns; a redelivered message would show here. A turn
+  // body may carry framing before the owner's own words (service/session-host.ts joins the Wiki
+  // page catalog, or an event's material, with `\n---\n\n`); what this answers is whether the
+  // message itself arrived, so it is the last section that is read as the turn.
+  const SPOKEN = '\n---\n\n';
   const turnsSeen = (): string[] =>
     fakeLogLines().flatMap((line) => {
       const { user } = JSON.parse(line) as { user?: string };
-      return user === undefined ? [] : [user];
+      if (user === undefined) return [];
+      const cut = user.lastIndexOf(SPOKEN);
+      return [cut < 0 ? user : user.slice(cut + SPOKEN.length)];
     });
 
   // How many Router processes the fake CLI saw start.

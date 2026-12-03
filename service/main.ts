@@ -86,7 +86,7 @@ import { nameIsSafe, readReleaseIntent, readReleaseResult, registeredPackage, wr
 import { createInbounds } from './inbound.ts';
 import { discardSecret, passphraseSecretFile, readSecret, replaceSecret, wecomSecretFile, writeOwnerOnly } from './secrets.ts';
 import { serviceSettings, wikiLimits } from './service-settings.ts';
-import { routerMaterial, routerWikiMaterial } from './router-material.ts';
+import { routerMaterial, routerWikiCitations, routerWikiMaterial } from './router-material.ts';
 import type { Processes, RouterLaunch, TurnObserver } from './session-host.ts';
 import { createSessionHost, routerEnv, RouterUnavailable } from './session-host.ts';
 import { backupConfig, SETTINGS } from './settings.ts';
@@ -1499,6 +1499,11 @@ export async function startService(options: ServiceOptions) {
           pathPrefixes: lead?.wiki_prefixes ?? [],
           catalogTriggerMaxChars: settings.get('wiki.catalogTriggerMaxChars'),
         });
+      },
+      // The same question, answered from the page index alone: this one runs before every message.
+      residentCitations: (projectId, leadId) => {
+        const lead = leadId ? ledger.findLead(leadId) : undefined;
+        return routerWikiCitations(ledger.wiki, projectId, { pathPrefixes: lead?.wiki_prefixes ?? [] });
       },
       material: (projectId, leadId) => routerMaterial(ledger, projectId, settings.get('router.materialKb') * 1024, {
         leadId,

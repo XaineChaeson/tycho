@@ -11,7 +11,6 @@ import { openLedger } from '../service/ledger.ts';
 import { createSettings } from '../service/settings.ts';
 import { consoleApp } from './console-helpers.ts';
 import { fixture } from './helpers.ts';
-import { ownerEntry } from './knowledge-helpers.ts';
 
 const OWNER = { actor: 'console:owner' };
 const ROUTER = { actor: 'router' };
@@ -127,13 +126,15 @@ test('owner and router can accept, abandon, and retire without typing a reason; 
   assert.equal(f.task(tAbandon.id).state, 'abandoned');
   assert.equal(f.task(tAbandon.id).reason, '主人放弃');
 
-  // 6. Owner retire knowledge entry with empty reason succeeds (defaults to '主人退役').
-  const entryId = ownerEntry(f, { title: '测试方法' });
-  const entry = f.ledger.getEntry(entryId)!;
-  const resRetire = await app.send('POST', `/api/knowledge/entries/${entryId}/retire`, { reason: '', revision: entry.revision });
-  assert.equal(resRetire.status, 200);
-  assert.equal(f.ledger.getEntry(entryId)!.state, 'retired');
-  assert.equal(f.ledger.getEntry(entryId)!.retired_reason, '主人退役');
+  // 6. Owner rejects a Wiki proposal with an empty reason succeeds (defaults to '主人驳回').
+  const vault = f.ledger.wiki.ensureDefaultVault();
+  const pending = f.ledger.wiki.proposeUpdate({ vault_id: vault.id, path: 'global/测试方法.md',
+    new_content: '---\ntitle: 测试方法\n---\n\n正文\n', rationale: '记一条', proposed_by: 'user', source: 'console' }, OWNER);
+  const resReject = await app.send('POST', `/api/wiki/proposals/${pending.id}/decide`, { action: 'reject', reason: '' });
+  assert.equal(resReject.status, 200);
+  const [rejected] = f.ledger.wiki.listProposals({ vaultId: vault.id });
+  assert.equal(rejected!.status, 'rejected');
+  assert.equal(rejected!.status_reason, '主人驳回');
 });
 
 test('schema migration 43 -> 44 seeds orchestrate role without overwriting existing roles', (t) => {

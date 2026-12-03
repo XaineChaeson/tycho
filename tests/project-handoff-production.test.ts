@@ -1,3 +1,10 @@
+// What the public handoff's own edges protect: the wire boundary refuses malformed shapes, rows
+// and file identities before anything is staged; registered bytes are exact and historical
+// manifests are authoritative; links and unknown members are never followed; a dropped
+// registration is not resurrected; an import resumes the same receipt after a failure at every
+// commit point; the encoded JSON budget counts base64; and immutable source changes after
+// staging prevent freezing. The knowledge graph that used to travel here is a Wiki now, so only
+// the ledger's own rows and the registered files are asserted.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createAcceptor } from '../service/accept.ts';
@@ -11,10 +18,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { materialProject } from './project-handoff-helpers.ts';
 import { exportProjectHandoff, stageProjectHandoff, freezeProjectHandoff, importProjectHandoff } from '../service/project-home-transfer.ts';
 import { openLedger } from '../service/ledger.ts';
-import { ulid } from '../service/ids.ts';
 import { registrationDir } from '../service/releases.ts';
-import { create, output, WHY, EVIDENCE, OWNER, OWNER_SAYS, MCP } from './knowledge-helpers.ts';
-import { LOGIN, USER } from './helpers.ts';
 
 const wire = (bytes:Buffer) => JSON.parse(bytes.toString());
 const encoded = (value:unknown) => Buffer.from(JSON.stringify(value));
@@ -25,9 +29,7 @@ test('wire boundary rejects malformed shapes, rows, JSON references and file ide
   ['unknown format',v=>v.format='future'],['extra envelope member',v=>v.secret='no'],['extra table',v=>v.rows.account=[]],
   ['missing column',v=>delete v.rows.task[0].goal],['extra column',v=>v.rows.task[0].secret='no'],['column type',v=>v.rows.task[0].revision='1'],
   ['invalid JSON',v=>v.rows.run[0].snapshot_json='{'],['duplicate record',v=>v.rows.task.push(v.rows.task[0])],
-  ['unknown current head',v=>v.rows.knowledge_revision.at(-1).projects_json='null'],['Q historical revision',v=>v.rows.knowledge_revision[0].projects_json='["Q"]'],
-  ['missing old revision',v=>v.rows.knowledge_revision.shift()],['external gate',v=>v.rows.knowledge_proposal[0].gate_task_id='external'],
-  ['missing proposal',v=>v.rows.knowledge_proposal.pop()],['extra file path',v=>v.files[0].path='../outside'],['duplicate file',v=>v.files.push(v.files[0])],
+  ['extra file path',v=>v.files[0].path='../outside'],['duplicate file',v=>v.files.push(v.files[0])],
   ['wrong file size',v=>v.files[0].bytes++],['wrong file hash',v=>v.files[0].sha256='0'.repeat(64)],['noncanonical base64',v=>v.files[0].base64+='!'],
   ['missing file',v=>v.files=[]],['unsafe file name',v=>v.files[0].name='../outside'],['device name',v=>v.files[0].name='CON'],
   ['unregistered run',v=>v.files[0].run_id='other'],['stale live run',v=>v.rows.run[0].state='running'],
@@ -36,6 +38,19 @@ test('wire boundary rejects malformed shapes, rows, JSON references and file ide
  assert.throws(()=>stageProjectHandoff(f.b,Buffer.alloc(64*1024*1024+1),f.ah.identity),/大小/);
  assert.throws(()=>stageProjectHandoff(f.b,Buffer.from([0xff]),f.ah.identity),/JSON/);
  assert.equal(stageProjectHandoff(f.b,bytes,f.ah.identity).id,f.bh.identity.id);
+});
+
+test('source node output custody and release audits never travel, and a bundle claiming either is refused',async t=>{
+ const f=await materialProject(t);
+ assert.ok(f.custody,'源账本里这一轮持有节点输出处置权');
+ f.ready();const bytes=exportProjectHandoff(f.a,f.p),value=wire(bytes);
+ assert.ok(value.rows.run.every((row:any)=>row.capture_result_json===null),'每一轮都丢掉源节点的输出处置权');
+ assert.ok(value.rows.change.every((row:any)=>row.action!=='run.capture_release'),'源服务的释放审计不随包走');
+ const custody=structuredClone(value);custody.rows.run[0].capture_result_json=f.custody;
+ assert.throws(()=>stageProjectHandoff(f.b,encoded(custody),f.ah.identity),/释放权/);
+ const released=structuredClone(value);released.rows.change[0].action='run.capture_release';
+ assert.throws(()=>stageProjectHandoff(f.b,encoded(released),f.ah.identity),/释放权/);
+ assert.equal(f.bh.describe(f.p).phase,'unknown');
 });
 
 test('registered bytes are exact, historical manifests authoritative, links and unknown members never followed',async t=>{
@@ -68,21 +83,6 @@ test('drop is preserved without resurrecting bytes, even when the old source dir
  const ledger=openLedger(join(f.b,'ledger.db'),{projectHome:f.bh});try{assert.ok(ledger.getRun(f.run.id).releases_dropped_at);assert.equal(lstatSync(registrationDir(f.b,f.run.id,f.registered.registration),{throwIfNoEntry:false}),undefined);}finally{ledger.close();}
 });
 
-test('Console multi-input and retired/replaced history is carried as one graph without changing scopes',async t=>{
- const f=await materialProject(t,true);const p2=f.s.propose(create({title:'另一个方法',body:'另一个方法正文',project_ids:[f.p]}),OWNER_SAYS,OWNER);const other=f.s.listEntries().find(e=>e.proposal_id===p2.id)!;
- f.s.propose({inputs:[{knowledge_id:f.kid,revision:2,disposition:'revise'},{knowledge_id:other.id,revision:1,disposition:'keep',note:'相关'}],outputs:[output({revises:f.kid,title:'项目方法',body:'第三版',project_ids:[f.p]})],why:WHY,evidence:[{source:'run',ref:f.run.id,location:'formal',excerpt:'按方法@1完成的正式报告'}]},OWNER_SAYS,OWNER);
- f.s.retireEntry(other.id,{reason:'合并经验',revision:1,replacedBy:f.kid},OWNER);const history=f.s.revisionsOf(f.kid);f.ready();
- const bytes=exportProjectHandoff(f.a,f.p),target=stageProjectHandoff(f.b,bytes,f.ah.identity);importProjectHandoff(f.b,bytes,freezeProjectHandoff(f.a,bytes,target.id));
- const ledger=openLedger(join(f.b,'ledger.db'),{projectHome:f.bh});try{assert.deepEqual(ledger.revisionsOf(f.kid),history);assert.equal(ledger.getEntry(other.id)?.state,'retired');assert.equal(ledger.getEntry(other.id)?.replaced_by,f.kid);}finally{ledger.close();}
-});
-
-test('Console amendments cannot hide service-global Worker gate ancestry; related unpublished proposals also block',async t=>{
- const f=await materialProject(t);
- const prior=f.s.propose({inputs:[],outputs:[output({title:'待把关',project_ids:[f.p]}),output({key:'out-2',title:'全局常驻规则',project_ids:null,loading:'resident'})],why:WHY,evidence:EVIDENCE},MCP,USER);
- const amended=f.s.amendProposal(prior.id,{outputs:[output({title:'主人修订',project_ids:[f.p]})]},OWNER);assert.ok(amended);
- f.ready();assert.throws(()=>exportProjectHandoff(f.a,f.p),new RegExp('把关来源.*'+prior.id));
-});
-
 for(const point of ['preparation-write','preparation-publish','registration-publish','ledger-before','ledger-after','authority-before','authority-after'] as const){
  test(`public import resumes the same receipt after failure at ${point}`,async t=>{
   const f=await materialProject(t);await f.acceptor.refetch(f.task.id);f.ready();const bytes=exportProjectHandoff(f.a,f.p),target=stageProjectHandoff(f.b,bytes,f.ah.identity),claim=freezeProjectHandoff(f.a,bytes,target.id);
@@ -106,35 +106,6 @@ for(const point of ['preparation-write','preparation-publish','registration-publ
   assert.deepEqual(importProjectHandoff(f.b,bytes,claim),adopted);assert.equal(readFileSync(join(registrationDir(f.b,f.run.id,f.registered.registration),f.file.name)).equals(f.binary),true);
  });
 }
-
-
-test('a related pending proposal cannot disappear merely because it has no published revision',async t=>{
- const f=await materialProject(t);
- const pending=f.s.propose({inputs:[],outputs:[output({title:'尚未发布的提议',project_ids:[f.p]}),output({key:'out-2',title:'全局常驻规则',project_ids:null,loading:'resident'})],why:WHY,evidence:EVIDENCE},MCP,USER);f.ready();
- assert.throws(()=>exportProjectHandoff(f.a,f.p),new RegExp('项目关联提议.*'+pending.id));
-});
-
-test('a Console publication with a rejected Worker predecessor exposes that gate dependency',async t=>{
- const f=await materialProject(t);
- const change={inputs:[],outputs:[output({title:'重提的内容',body:'同一内容',project_ids:[f.p]}),output({key:'out-2',title:'全局常驻规则',body:'规则正文',project_ids:null,loading:'resident'})],why:WHY,evidence:EVIDENCE};
- const previous=f.s.propose(change,MCP,USER);
- const gateId=ulid(),at=new Date().toISOString();
- const db=new DatabaseSync(join(f.a,'ledger.db'));
- try{
-  db.prepare(`INSERT INTO task (id, project_id, title, goal, acceptance, state, knowledge_json, revision, created_at, created_by) VALUES (?, NULL, ?, ?, ?, 'queued', ?, 1, ?, 'service')`).run(gateId,'把关','把关','给出 verdict',JSON.stringify({kind:'gate',proposal_id:previous.id,writers:[]}),at);
-  db.prepare(`UPDATE knowledge_proposal SET state = 'gating', gate_task_id = ?, final_json = NULL, final_digest = NULL, owner_reasons_json = NULL WHERE id = ?`).run(gateId,previous.id);
- }finally{db.close();}
- const gate=f.s.getTask(gateId);
- const login=f.s.getAccount('account')!;
- const run=f.s.createRun(gate.id,{...LOGIN,login,machine:f.s.getMachine('h1')!,snapshot:{...LOGIN.snapshot,knowledge:f.s.applicable(null).map(e=>({id:e.id,revision:e.revision,title:e.title,loading:e.loading,scope:e.project_ids===null?'global':'project',roles:e.roles}))}},USER);
- f.s.markRunRunning(run.id);f.s.settleRun(run.id,0,{status:'done',summary:'拒绝',artifacts:[{kind:'report',ref:'最后一条消息'}],knowledge_verdict:{result:'reject',reason:'已有足够反例'}},{finalReply:'把关拒绝'});
- assert.equal(f.s.getProposal(previous.id).state,'rejected');
- const pub=f.s.propose(create({title:'重提的内容',body:'同一内容',project_ids:[f.p]}),OWNER_SAYS,OWNER);
- const linkDb=new DatabaseSync(join(f.a,'ledger.db'));
- try{linkDb.prepare(`UPDATE knowledge_proposal SET prior_rejection_id = ? WHERE id = ?`).run(previous.id,pub.id);}finally{linkDb.close();}
- f.ready();
- assert.throws(()=>exportProjectHandoff(f.a,f.p),new RegExp('把关来源.*'+previous.id));
-});
 
 test('encoded JSON budget includes base64, without making the preview limit a file limit',async t=>{
  const f=await materialProject(t);const body=Buffer.alloc(49*1024*1024,0x61),file={name:'large.bin',bytes:body.length,sha256:createHash('sha256').update(body).digest('hex')};

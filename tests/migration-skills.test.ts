@@ -1,12 +1,12 @@
 // Guards the step from ledger version 22 to 23 (docs/design/knowledge-and-skills.md §8 step 3)
 // against: an existing Task left without the column that says which skills it names, or given
-// some; a Task of the new version unable to name one once the step is done; a crash on either
-// side of the step's commit leaving a ledger between the two versions; and a backup of the new
-// version not verifying as a ledger.
+// some; a Task of the new version unable to name a directory skill once the step is done; a crash
+// on either side of the step's commit leaving a ledger between the two versions; and a backup of
+// the new version not verifying as a ledger.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -45,18 +45,17 @@ const version = (path: string): string => {
   }
 };
 
-test('a version 22 ledger\'s Tasks name no skills, and a Task after the step can name one', (t) => {
+test('a version 22 ledger\'s Tasks name no skills, and a Task after the step can name a directory skill', (t) => {
   const path = version22(t);
+  // A skill is a file of the data directory's skills folder now, not a ledger entry.
+  const skillsDir = join(dirname(path), 'skills', 'release');
+  mkdirSync(skillsDir, { recursive: true });
+  writeFileSync(join(skillsDir, 'SKILL.md'), '---\nname: 发布\ndescription: 要上线时\n---\n\n步骤\n');
   const ledger = openLedger(path, { copyBeforeUpgrade: false });
   t.after(() => ledger.close());
   assert.equal(ledger.getTask('k1').skills_json, null);
-  ledger.propose({
-    kind: 'skill', outputs: [{ title: '发布', when_to_use: '要上线时', body: '步骤', project_ids: null }],
-    why: { when: '何时', changes: '改什么', generalizes: '边界' }, evidence: [{ source: 'file', location: 'a.md', excerpt: '摘录' }],
-  }, { source: 'console', by: 'console', client: 'console', writers: [] }, USER);
-  const skill = ledger.listEntries().at(-1)!.id;
-  const task = ledger.createTask({ projectId: 'p1', title: '新任务', goal: '目标', acceptance: '验收', skillIds: [skill] }, USER);
-  assert.deepEqual(JSON.parse(ledger.getTask(task.id).skills_json!), [skill]);
+  const task = ledger.createTask({ projectId: 'p1', title: '新任务', goal: '目标', acceptance: '验收', skillIds: ['dir-release'] }, USER);
+  assert.deepEqual(JSON.parse(ledger.getTask(task.id).skills_json!), ['dir-release']);
   ledger.close();
   assert.equal(verifySnapshot(path).get('schema_version'), String(SCHEMA_VERSION));
 });

@@ -2,7 +2,8 @@
 // upgrade that changes what tycho reads out of the command without a test noticing — its version
 // line, the exit codes of its login status, its model catalog signed in and signed out, the
 // device sign-in's screen, a refused key, the switches a round is started with, the read-only
-// probe, the memories switch every round passes, and where it reads the global entry.
+// probe, the memories switch every round passes, and the instruction file it reads under the
+// home its adapter declares.
 // Recorded on the controller workstation without spending quota (tests/fixtures/codex/0.167.1).
 import './guard.ts';
 import assert from 'node:assert/strict';
@@ -67,8 +68,11 @@ test('the read-only probe starts, and the memories switch every round passes is 
   assert.equal(exit('global-entry/unknown-feature.exit'), 1);
 });
 
-test('the global entry is read from its home, and an override beside it is read instead', () => {
-  assert.equal(codexAdapter.globalEntry!.file, 'AGENTS.md');
+test('the instruction file is read from the executor home the adapter declares, and an override beside it is read instead', () => {
+  // `home` is the directory a machine gives this executor of its own (node/watch.ts prepares
+  // the round inside it through service/home-paths.ts); the recording says which file in that
+  // directory reaches the prompt input.
+  assert.deepEqual(codexAdapter.home, { env: 'CODEX_HOME', dir: '.codex' });
   assert.match(read('global-entry/prompt-input-global.txt'), /tycho-global-entry-marker-167/);
   const overridden = read('global-entry/prompt-input-override.txt');
   assert.match(overridden, /override-marker-167/);

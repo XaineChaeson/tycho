@@ -1,11 +1,12 @@
-// Tests for deterministic task execution facts ("执行病历") extraction and end-to-end
-// compatibility with `service/knowledge.ts`'s real `ledger.propose(...)` pipeline.
+// Tests for deterministic task execution facts ("执行病历") extraction, from the runs, their
+// events and the ledger's own change rows to the one Wiki-shaped proposal draft the console card
+// offers.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { NormalizedEvent } from '../adapters/types.ts';
 import { extractTaskFacts, normalizeToolTitle, scrubSecrets } from '../service/run-facts.ts';
 import { DONE, fixture, USER } from './helpers.ts';
-import { GATE, MCP, OWNER, OWNER_SAYS } from './knowledge-helpers.ts';
+import { ownerPageIn } from './wiki-seed.ts';
 
 test('smooth single-run task is not noteworthy and produces no proposal draft', () => {
   const events: NormalizedEvent[] = [
@@ -235,16 +236,11 @@ test('deduplicates errors, filters retry chatter, and scrubs all secrets', () =>
   assert.ok(!serialized.includes('BEGIN RSA PRIVATE KEY'));
 });
 
-test('end-to-end: generated proposal_draft passes real ledger.propose() validation (gate & owner paths)', (t) => {
+test('end-to-end: a real ledger\u2019s failed rounds yield a project-scoped draft whose output is a valid Wiki page', (t) => {
   const f = fixture(t);
-  f.ledger.putAccount(GATE, USER, 'ref-g1');
-
-  // Issue a real Tycho knowledge client token to prove our scrubber prevents issued-token rejection.
-  const { token: issuedToken } = f.ledger.addClient(
-    { name: '测试客户端', executor: 'codex', grants: ['read', 'propose'] },
-    ['claude', 'codex'],
-    OWNER,
-  );
+  // A token-shaped secret that rides in the second round's error summary and in a diagnostic
+  // line: it must never reach the draft the owner is offered.
+  const issuedToken = 'a1'.repeat(32);
 
   // Round 1: fails with a real error recorded on the run.
   const { task, run: run1 } = f.runningRun();
@@ -253,7 +249,7 @@ test('end-to-end: generated proposal_draft passes real ledger.propose() validati
     summary: '迁移脚本执行失败：缺少目标索引 users_email_idx',
   });
 
-  // Resume and run round 2: completes, then gets reworked twice (or fails again).
+  // Resume and run round 2: fails again.
   f.ledger.resumeTask(task.id, USER);
   const login = f.ledger.getMachineLogin(f.login.login.machine, f.login.login.executor)!;
   const run2 = f.ledger.createRun(
@@ -292,29 +288,21 @@ test('end-to-end: generated proposal_draft passes real ledger.propose() validati
   assert.equal(facts.tool_repeats.length, 1);
   assert.ok(facts.proposal_draft !== null);
   assert.deepEqual(facts.proposal_draft.outputs[0]!.project_ids, [f.projectId]);
+  assert.equal(JSON.stringify(facts).includes(issuedToken), false, '签发的令牌不得随事实或草稿外泄');
 
-  // Path 1: Non-owner proposer (e.g., MCP/router) for project-scoped draft -> publishes directly (unreviewed) with verified evidence!
-  const direct = f.ledger.propose({ ...facts.proposal_draft, request_id: 'e2e-gate-1' }, MCP, USER);
-  assert.equal(direct.duplicate, false);
-  assert.equal(direct.state, 'published');
-
-  const storedProposal = f.ledger.getProposal(direct.id);
-  assert.equal(storedProposal.gate_task_id, null);
-  // The clean run1 receipt excerpt is verified directly against the ledger's run row!
-  assert.ok(
-    storedProposal.evidence.some((item) => item.source === 'run' && item.ref === run1.id && item.verified),
-    'expected at least one verified run evidence item',
-  );
-  assert.equal(f.ledger.listEntries().length, 1);
-  assert.equal(f.ledger.listEntries()[0]!.reviewed_at, null);
-
-  // Path 2: Owner console proposer (exact pathway of `POST /api/knowledge/proposals`) -> publishes as reviewed!
-  const published = f.ledger.propose({ ...facts.proposal_draft, request_id: 'e2e-console-1' }, OWNER_SAYS, OWNER);
-  assert.equal(published.duplicate, false);
-  assert.equal(published.state, 'published');
-  assert.equal(f.ledger.listEntries().length, 2);
-  assert.deepEqual(f.ledger.listEntries()[1]!.project_ids, [f.projectId]);
-  assert.ok(f.ledger.listEntries()[1]!.reviewed_at !== null);
+  // The draft's output is exactly a page's shape: written as the owner it commits and reads back.
+  // (The console does this conversion; here the same fields prove the two sides line up.)
+  const output = facts.proposal_draft.outputs[0]!;
+  const page = ownerPageIn(f, {
+    title: output.title,
+    when_to_use: output.when_to_use,
+    body: output.body,
+    project_ids: output.project_ids,
+    loading: output.loading,
+  });
+  assert.equal(page.title, output.title);
+  assert.equal(page.loading, output.loading);
+  assert.match(page.path, new RegExp(`^projects/${f.projectId}/`));
 });
 
 test('deduplicates single review rejection + escalation and scrubs JSON-quoted secrets across proposal_draft', () => {

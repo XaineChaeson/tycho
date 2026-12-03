@@ -17,7 +17,7 @@ import { createInbounds } from '../service/inbound.ts';
 import { createLogins } from '../service/logins.ts';
 import { createMachines } from '../service/machines.ts';
 import { createNodes } from '../service/nodes.ts';
-import { knowledgeTokenStore, passphraseSecretFile } from '../service/secrets.ts';
+import { passphraseSecretFile } from '../service/secrets.ts';
 import { serviceSettings } from '../service/service-settings.ts';
 import { SETTINGS } from '../service/settings.ts';
 import { createTools } from '../service/tools.ts';
@@ -394,7 +394,6 @@ async function passphraseHttpApp(t: TestContext, now: () => number) {
     roundCredential: () => null,
     roundInvite: () => null,
     wecomSecret: { isSet: () => false, set: () => {} },
-    knowledgeTokens: knowledgeTokenStore(f.dir),
     inbounds: createInbounds({ ledger: f.ledger, dataDir: f.dir, skewMs: () => SETTINGS['triggers.inboundSkewMs'].default, log: () => {} }),
     skillFolder: join(f.dir, 'skills'),
     doctor: async () => [],

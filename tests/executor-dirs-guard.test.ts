@@ -7,6 +7,8 @@
 //     "the test isolated this" because it is set at all,
 //   - the same directory spelled another way: other letter case, `..` segments, a junction or
 //     symbolic link that leads into it,
+//   - an adapter's `home.dir` ignored (or its `home.env` variable read as the only way): the two
+//     halves of the declaration are what node/watch.ts hands this exit for that executor,
 //   - a test run whose processes start with no temporary executor directories of their own,
 //   - the compiled helper's default cache (service/home-paths.ts cachePathOf) landing in the
 //     owner's own tycho directory because a test called the shared process helper directly.
@@ -38,6 +40,22 @@ test('继承来的变量指着主人真实的执行器目录：照样拒绝，�
   }
   const synthetic = join(tmpdir(), 'elsewhere');
   assert.equal(executorDirOf({}, synthetic, undefined, '.gemini'), join(synthetic, '.gemini'));
+});
+
+// The two halves of every adapter's declared home, resolved through this one exit — which is
+// what node/watch.ts hands it for the executor a round is for (its `home.env` and `home.dir`):
+// the variable, when the adapter declares one, names the directory; with no variable the place
+// under the home is the adapter's own `dir`. A declaration with a dir of its own that this exit
+// ignored would put every such round in the same directory.
+test('每个适配器声明的 home：变量指向哪里就用哪里，没设变量就落到 home.dir 下', () => {
+  const synthetic = join(tmpdir(), 'tycho-dirs-guard-homes');
+  for (const { env, dir } of homes) {
+    assert.notEqual(dir, '', '每个适配器都声明自己的目录名');
+    if (env !== undefined) {
+      assert.equal(executorDirOf({ [env]: join(synthetic, 'from-variable') }, synthetic, env, dir), join(synthetic, 'from-variable'), env);
+    }
+    assert.equal(executorDirOf({}, synthetic, env, dir), join(synthetic, dir), `${env ?? '（没有变量）'}/${dir}`);
+  }
 });
 
 test('换一种写法指到同一个目录：大小写、.. 段都认得出来', () => {

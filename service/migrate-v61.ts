@@ -583,6 +583,63 @@ function dropKnowledge(conn: DatabaseSync): void {
   }
 }
 
+// The two queues the one store that is left has no place for: the old long-term rulings
+// (`legacy_decisions`, each of which the retired pipeline handed to the knowledge gate as a
+// proposal) and the proposals that were still waiting for the owner. A Wiki page is written and
+// live, or proposed by whoever writes it next; there is no queue of half-decided knowledge to move
+// them into. They are therefore written down here, with their own words, so that the cutover can be
+// audited afterwards — dropping them without a trace is the failure this guards.
+function recordUncarried(conn: DatabaseSync): void {
+  const setting = conn.prepare(`SELECT value_json FROM setting WHERE key = 'legacy_decisions'`).get() as { value_json: string } | undefined;
+  const rulings = ((): { id: string; text: string; project_id: string | null }[] => {
+    if (!setting) return [];
+    try {
+      const parsed = JSON.parse(String(setting.value_json)) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return parsed.flatMap((raw) => {
+        const item = raw as { id?: unknown; text?: unknown; project_id?: unknown };
+        return typeof item?.id === 'string'
+          ? [{
+            id: item.id,
+            text: typeof item.text === 'string' ? item.text.slice(0, 500) : '',
+            project_id: typeof item.project_id === 'string' ? item.project_id : null,
+          }]
+          : [];
+      });
+    } catch {
+      return [];
+    }
+  })();
+  if (rulings.length > 0) {
+    audit(conn, 'migration.legacy_decisions_uncarried', { total: rulings.length, items: rulings.slice(0, 200) });
+  }
+
+  if (!conn.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'knowledge_proposal'`).get()) return;
+  // `gating`, `awaiting_owner` and `stale` are the states a proposal never landed in: a
+  // `published` one became an active entry, which `exportUndelivered` carries into the Wiki.
+  const waiting = conn.prepare(`SELECT id, kind, state, request_id, change_json FROM knowledge_proposal
+    WHERE state IN ('gating', 'awaiting_owner', 'stale') ORDER BY created_at`).all() as unknown as
+    { id: string; kind: string; state: string; request_id: string | null; change_json: string }[];
+  if (waiting.length === 0) return;
+  audit(conn, 'migration.knowledge_proposals_uncarried', {
+    total: waiting.length,
+    items: waiting.slice(0, 200).map((row) => ({
+      id: row.id, kind: row.kind, state: row.state, request_id: row.request_id, title: firstOutputTitle(row.change_json),
+    })),
+  });
+}
+
+// The title of a proposal's first output, as the owner would have read it.
+function firstOutputTitle(changeJson: string): string {
+  try {
+    const change = JSON.parse(changeJson) as { outputs?: { title?: unknown }[] };
+    const title = change.outputs?.[0]?.title;
+    return typeof title === 'string' ? title.slice(0, 200) : '';
+  } catch {
+    return '';
+  }
+}
+
 function dropTaskKnowledge(conn: DatabaseSync): void {
   if (!hasColumn(conn, 'task', 'knowledge_json')) return;
   for (const row of conn.prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND sql LIKE '%knowledge_json%'`).all() as unknown as { name: string }[]) {
@@ -628,6 +685,7 @@ export function migrateTo61(conn: DatabaseSync, env: CutoverEnv = { dataDir: nul
   openOwnRooms(conn, migratedVaults);
   mapLeadPrefixes(conn);
   retireKnowledgeTasks(conn);
+  recordUncarried(conn);
   dropKnowledge(conn);
   dropTaskKnowledge(conn);
   cleanSettings(conn);

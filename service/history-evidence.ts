@@ -24,14 +24,6 @@ export const historyEvidenceInputSchema = object({
   limit: { type: 'integer', description: '每页条数，1 至 50，默认 20' },
 });
 
-// The retired SQLite entry store. A historical round is shown from the bytes its own snapshot
-// left behind, so nothing here is ever read: it stays in the signature because the ledger and the
-// search tests still hand one in (v61 dropped the tables it read, so no reader could use it).
-interface EntryStore {
-  getEntry(id: string): unknown;
-  readRevision(id: string, revision: number): unknown;
-}
-
 interface RunEvidenceRow {
   position: number;
   id: string;
@@ -149,7 +141,7 @@ function evidenceExcerpt(text: string | null, words: string[], limit = 420): str
   return (from > 0 ? '…' : '') + text.slice(from, from + limit) + (from + limit < text.length ? '…' : '');
 }
 
-export function createHistoryEvidence(db: Pick<Db, 'all'>, _knowledge: EntryStore, readReport?: (runId: string) => RunReport | undefined) {
+export function createHistoryEvidence(db: Pick<Db, 'all'>, readReport?: (runId: string) => RunReport | undefined) {
   return (projectId: string, input: unknown): HistoryEvidencePage => {
     const { query, words, queryTokens, since, asOf, commit, excludeErrors, excludeRunId, after, limit } = parseInput(input);
     const fingerprint = createHash('sha256').update(JSON.stringify([projectId, words, since, asOf, commit, excludeErrors, excludeRunId])).digest('base64url');

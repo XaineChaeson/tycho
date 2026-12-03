@@ -107,15 +107,10 @@ test('the tools listed are the asking process\'s project\'s, and a token of no p
   void f;
 });
 
-// §6 (step 2 follow-up): an old ruling the knowledge entrance refused at the upgrade stays where the
-// owner sees it — the knowledge page lists it with its project and the reason — not unseen.
-test('the knowledge page lists the old rulings the upgrade could not carry over, with why', async (t) => {
-  const { f, get } = await consoleApp(t);
-  f.force(`INSERT INTO setting (id, created_at, key, value_json) VALUES ('legacy', '2026-11-01T00:00:00.000Z', 'legacy_decisions', ?)`,
-    JSON.stringify([{ id: 'd1', created_at: '2026-10-01T00:00:00.000Z', task_id: null, scope: '全局', text: '周五不发版', project_id: f.projectId, problem: '证据摘录里有令牌' }]));
-  const page = await json(await get('/api/knowledge'));
-  assert.deepEqual(page.legacy, [{ id: 'd1', created_at: '2026-10-01T00:00:00.000Z', task_id: null, project_id: f.projectId, text: '周五不发版', problem: '证据摘录里有令牌' }]);
-});
+// §6 (step 2 follow-up): the "old rulings the upgrade could not carry over" page is retired with
+// the SQLite knowledge library. Schema v61 drops the `legacy_decisions` setting and `service/http.ts`
+// has no `/api/knowledge` route (asserted in tests/migration-v61.test.ts), so there is no page left
+// to list them and no test here that pretends otherwise.
 
 // The owner's pause (§5) is its own action, in effect at once, apart from the page's draft: a body
 // that does not say which way is refused, and the project's view says since when it is paused.

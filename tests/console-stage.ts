@@ -79,9 +79,6 @@ const service = await startService({
   watchIntervalMs: 20,
   outboxIntervalMs: 20,
   stopWaitMs: 2000,
-  // This process runs outside the test guard: the host's own global entry is written under
-  // the scratch directory, never where the owner's executors read (knowledge §4.3).
-  globalEntry: { home: join(dataDir, 'home'), env: { CLAUDE_CONFIG_DIR: join(dataDir, 'home', '.claude'), CODEX_HOME: join(dataDir, 'home', '.codex'), DSH_HOME: join(dataDir, 'home', '.dsh'), DSH_AGENTS_HOME: join(dataDir, 'home', '.agents') } },
 });
 
 let stopping = false;

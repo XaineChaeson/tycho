@@ -141,7 +141,7 @@ test('overview counts top-level work but includes open child Approvals and the l
   f.ledger.settleRun(run.id, 0, { status: 'done', summary: '完成', artifacts: [{ kind: 'commit', ref: 'c0ffee' }, { kind: 'report', ref: 'report.md' }] });
   for (let i = 0; i < 12; i++) f.ledger.abandonTask(f.queuedTask().id, '关闭', USER);
   const body = await json(await get('/api/overview'));
-  assert.deepEqual(body.counts, { waiting: 1, moving: 1, ready: 1, scheduled: 0, ended_7d: 12, ended_total: 12, knowledge_awaiting: 0, pending_joins: 0, pool_outdated_nodes: 0, pool_unreported_nodes: 0, ai_decisions_7d: 0, ai_unreviewed: 0 });
+  assert.deepEqual(body.counts, { waiting: 1, moving: 1, ready: 1, scheduled: 0, ended_7d: 12, ended_total: 12, pending_joins: 0, pool_outdated_nodes: 0, pool_unreported_nodes: 0, ai_decisions_7d: 0, ai_unreviewed: 0 });
   assert.equal(body.approvals[0].task_id, child.id);
   assert.deepEqual(body.moving.map((row: any) => row.id), [work.id]);
   assert.equal(body.recent.length, RECENT_ENDED);

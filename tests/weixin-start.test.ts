@@ -26,8 +26,7 @@ test('ordinary service restart retains a pending private reply while loading the
       else init?.signal?.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
     });
   });
-  const running = await startService({ dataDir: root, port: 0, claude: [process.execPath, join(import.meta.dirname, 'fake-claude.mjs')], stopWaitMs: 2000, consoleDir: CONSOLE_DIST,
-    globalEntry: { home: join(root, 'entry'), env: { HOME: join(root, 'entry'), USERPROFILE: join(root, 'entry'), CODEX_HOME: join(root, 'entry', '.codex') } } });
+  const running = await startService({ dataDir: root, port: 0, claude: [process.execPath, join(import.meta.dirname, 'fake-claude.mjs')], stopWaitMs: 2000, consoleDir: CONSOLE_DIST });
   t.after(async () => { await running.stop(); rmSync(root, { recursive: true, force: true }); });
   assert.equal(running.ledger.outbox.takeDue(new Date('2999-01-01')).find(p => p.id === row.id)?.state, 'pending');
   assert.equal(running.ledger.outbox.listGivenUp().some(p => p.id === row.id), false);

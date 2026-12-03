@@ -1,6 +1,8 @@
 // The chat box's `/` and `@` backend (service/composer-refs.ts, service/http.ts), end to end
-// over HTTP: what one project's catalogue may offer, that another project's objects are not in
-// it, and what a posted message's references are stored and read back as.
+// over HTTP: what one project's catalogue may offer across the five groups it has left (skills,
+// Wiki pages, tasks, machines, pools), that another project's objects are not in it, and what a
+// posted message's references are stored and read back as. The knowledge group is gone with the
+// SQLite library; a Wiki page is the one knowledge object a message can name.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -14,11 +16,11 @@ import { createNodes } from '../service/nodes.ts';
 import { parseAttachmentIds } from '../service/project-files.ts';
 import { createTools } from '../service/tools.ts';
 import type { Ledger } from '../service/ledger.ts';
-import type { Fixture } from './helpers.ts';
-import { composerReferenceKey, parseMessageReferences, type ComposerReference, type ComposerReferenceCatalogue } from '../shared/composer-references.ts';
+import { parseMessageReferences, type ComposerReference, type ComposerReferenceCatalogue, type ComposerWikiRef } from '../shared/composer-references.ts';
+import type { WikiPage } from '../shared/wiki.ts';
 import { consoleApp } from './console-helpers.ts';
-import { accepting, fixture, holdMachine, memoryLogins, NODES_TUNED, testMachine, USER } from './helpers.ts';
-import { create as proposal, EVIDENCE, OWNER, OWNER_SAYS, output, ownerEntry, WHY } from './knowledge-helpers.ts';
+import { accepting, fixture, holdMachine, memoryLogins, NODES_TUNED, testMachine, USER, type Fixture } from './helpers.ts';
+import { OWNER, ownerPageIn } from './wiki-seed.ts';
 
 type App = Awaited<ReturnType<typeof consoleApp>>;
 
@@ -89,13 +91,6 @@ async function isolationSetup(t: TestContext) {
   f.ledger.putSkillBinding('refs-b-skill', binding([b], null), USER);
   f.ledger.putSkillBinding('refs-machine-a', binding(null, ['refs-a']), USER);
 
-  // A ledger skill entry of B's: another project's entry is not in A's answer either.
-  f.ledger.propose(proposal({ title: 'B only ledger skill', when_to_use: '只在 B', project_ids: [b] }, { kind: 'skill' }), OWNER_SAYS, OWNER);
-
-  const knowledgeGlobal = ownerEntry(f, { title: '全局知识', project_ids: null });
-  const knowledgeA = ownerEntry(f, { title: 'A 知识', project_ids: [a] });
-  const knowledgeB = ownerEntry(f, { title: 'B 知识', project_ids: [b] });
-
   const repoA = makeWikiRepo(t, 'a-doc.md', 'A 的部署说明', 'A_WIKI_ONLY');
   const repoB = makeWikiRepo(t, 'b-doc.md', 'B 的部署说明', 'B_WIKI_ONLY');
   const vaultA = f.ledger.wiki.createVault({ name: 'A 知识库', repo_path: repoA, branch: 'main' }, OWNER).vault;
@@ -119,11 +114,11 @@ async function isolationSetup(t: TestContext) {
     f,
     nodes: { ...hub, reportedSkills: (id: string) => ({ digest: `digest-${id}`, synced: [], local_skills: local[id] ?? [] }) },
   });
-  return { f, app, a, b, machineA, machineB, knowledgeGlobal, knowledgeA, knowledgeB, vaultA, vaultB };
+  return { f, app, a, b, machineA, machineB, vaultA, vaultB };
 }
 
 test('补全路由严格按项目隔离，且答案里没有凭据', async (t) => {
-  const { app, a, b, machineA, knowledgeA } = await isolationSetup(t);
+  const { app, a, b } = await isolationSetup(t);
 
   const catA = await catalogueOf(app, a);
   assert.equal(catA.project_id, a);
@@ -135,7 +130,6 @@ test('补全路由严格按项目隔离，且答案里没有凭据', async (t) =
   assert.ok(skillsA.includes('绑给 A 机器的技能'), `A 机器绑定的技能缺失：${skillsA.join('、')}`);
   assert.ok(skillsA.includes('A 机器本机技能'), `A 机器上报的本机技能缺失：${skillsA.join('、')}`);
   assert.ok(!skillsA.includes('B 专属技能'), 'B 的项目级目录技能漏进了 A');
-  assert.ok(!skillsA.includes('B only ledger skill'), 'B 的账本技能条目漏进了 A');
   assert.ok(!skillsA.includes('B 机器本机技能'), 'B 机器的本机技能漏进了 A');
   assert.deepEqual(
     catA.skills.find(({ title }) => title === 'A 机器本机技能'),
@@ -148,17 +142,6 @@ test('补全路由严格按项目隔离，且答案里没有凭据', async (t) =
   );
   assert.equal(typeof directorySkillA.revision, 'number');
 
-  // Knowledge: the global entry and A's; B's project entry is not there.
-  const knowledgeTitlesA = catA.knowledge.map(({ title }) => title);
-  assert.ok(knowledgeTitlesA.includes('全局知识'));
-  assert.ok(knowledgeTitlesA.includes('A 知识'));
-  assert.ok(!knowledgeTitlesA.includes('B 知识'), 'B 的项目级知识条目漏进了 A');
-  assert.deepEqual(
-    catA.knowledge.find(({ id }) => id === knowledgeA),
-    { kind: 'knowledge', id: knowledgeA, revision: 1, title: 'A 知识', detail: '要放弃一条路时', scope: 'project', loading: 'on_demand' },
-  );
-  assert.equal(catA.knowledge.find(({ title }) => title === '全局知识')!.scope, 'global');
-
   // Wiki: only the vault A was granted. The pin and the index agree here, so the two commits
   // are one number.
   assert.deepEqual(catA.wiki_pages.map(({ title }) => title), ['A 的部署说明']);
@@ -166,24 +149,24 @@ test('补全路由严格按项目隔离，且答案里没有凭据', async (t) =
   assert.match(catA.wiki_pages[0]!.commit ?? '', /^[0-9a-f]{40}$/);
   assert.equal(catA.wiki_pages[0]!.indexed_commit, catA.wiki_pages[0]!.commit);
 
-  // Tasks, machines and pools: A's own only.
+  // Tasks, machines and pools: A's own only. The knowledge group is empty by construction.
   assert.deepEqual(catA.tasks.map(({ title }) => title), ['A 任务']);
   assert.deepEqual(catA.machines.map(({ id }) => id), ['refs-a']);
   assert.deepEqual(catA.machines[0], { kind: 'machine', id: 'refs-a', name: 'refs-a', pool_id: null, ephemeral: false, detail: 'refs-a' });
   assert.deepEqual(catA.pools.map(({ id }) => id), ['refs-pool-a']);
-  // A project this small holds nothing back, and each of the six groups says so.
+  assert.deepEqual(catA.knowledge, []);
+  // A project this small holds nothing back, and each group says so.
   assert.deepEqual(catA.has_more, { skills: false, knowledge: false, wiki_pages: false, tasks: false, machines: false, pools: false });
 
   // And the same the other way round.
   const catB = await catalogueOf(app, b);
   const skillsB = catB.skills.map(({ title }) => title);
   assert.ok(skillsB.includes('B 专属技能'));
-  assert.ok(skillsB.includes('B only ledger skill'));
   assert.ok(skillsB.includes('B 机器本机技能'));
   assert.ok(!skillsB.includes('A 专属技能'));
   assert.ok(!skillsB.includes('绑给 A 机器的技能'), '绑到 A 机器的技能漏进了 B');
   assert.ok(!skillsB.includes('A 机器本机技能'));
-  assert.deepEqual(catB.knowledge.map(({ title }) => title).sort(), ['B 知识', '全局知识']);
+  assert.deepEqual(catB.knowledge, []);
   assert.deepEqual(catB.wiki_pages.map(({ title }) => title), ['B 的部署说明']);
   assert.deepEqual(catB.tasks.map(({ title }) => title), ['B 任务']);
   assert.deepEqual(catB.machines.map(({ id }) => id), ['refs-b']);
@@ -201,11 +184,9 @@ test('技能按来源各自成条：两台机器的同 slug 不合并，机器�
   holdMachine(f.ledger, testMachine('ids-y'));
   f.ledger.setProjectMachines(project, [f.ledger.getMachine('ids-x')!.uid, f.ledger.getMachine('ids-y')!.uid], USER);
 
-  // A host directory skill and a ledger entry that carry the same slug as the machines' own.
+  // A host directory skill carrying the same slug as the machines' own.
   writeSkill(f.dir, 'deploy', '主机部署技能', '主机目录里的');
   f.ledger.putSkillBinding('deploy', { enabled: true, loading: 'on_demand', project_ids: [project], roles: [], machine_ids: null }, USER);
-  f.ledger.propose(proposal({ title: '账本部署技能', when_to_use: '账本里的', project_ids: [project] }, { kind: 'skill' }), OWNER_SAYS, OWNER);
-  const ledgerSkillId = f.ledger.listEntries({ includeRetired: true }).at(-1)!.id;
 
   const local: Record<string, { slug: string; name: string; description: string }[]> = {
     'ids-x': [{ slug: 'deploy', name: 'X 的 deploy', description: 'X 机器上的部署技能' }],
@@ -219,21 +200,20 @@ test('技能按来源各自成条：两台机器的同 slug 不合并，机器�
 
   const cat = await catalogueOf(app, project);
   const ids = cat.skills.map(({ id }) => id);
-  // Three origins, four entries: the same slug on two machines is two entries, and neither
-  // shadows the host's own directory skill nor the ledger entry.
-  for (const wanted of ['host:deploy', `ledger:${ledgerSkillId}`, 'machine:ids-x:deploy', 'machine:ids-y:deploy']) {
+  // Two origins, three entries: the same slug on two machines is two entries, and neither shadows
+  // the host's own directory skill.
+  for (const wanted of ['host:deploy', 'machine:ids-x:deploy', 'machine:ids-y:deploy']) {
     assert.deepEqual(ids.filter((id) => id === wanted), [wanted], `缺少 ${wanted}：${ids.join('、')}`);
   }
   assert.equal(ids.filter((id) => id.startsWith('machine:') && id.endsWith(':deploy')).length, 2, '两台机器的同 slug 技能被合并了');
 
-  // What a Task's `skill_ids` takes: the ledger entry's own id, and `dir-<slug>` for the host's.
+  // What a Task's `skill_ids` takes for the host's own directory skill is `dir-<slug>`.
   const host = cat.skills.find(({ id }) => id === 'host:deploy')!;
   assert.equal(host.ref_id, 'dir-deploy');
   assert.equal(host.machine_id, null);
-  const ledgerSkill = cat.skills.find(({ id }) => id === `ledger:${ledgerSkillId}`)!;
-  assert.equal(ledgerSkill.ref_id, ledgerSkillId);
-  assert.equal(ledgerSkill.slug, null);
-  assert.equal(ledgerSkill.revision, 1);
+  assert.equal(host.origin, 'directory');
+  assert.equal(host.slug, 'deploy');
+  assert.equal(typeof host.revision, 'number');
 
   // A machine's own skill has no id the host can name, and says which machine it is on.
   for (const machineId of ['ids-x', 'ids-y']) {
@@ -321,16 +301,16 @@ test('未登录的补全请求被拒，不存在的项目是 404', async (t) => 
   assert.equal(missing.status, 404);
 });
 
-// One project with a directory skill and a knowledge entry, another whose knowledge entry must
-// be refused here, and a real project file to prove files and references stay apart.
+// One project with a directory skill and a Wiki page of its own, another whose Wiki page must be
+// refused here, and a real project file to prove files and references stay apart.
 async function messageSetup(t: TestContext) {
   const f = fixture(t);
   const a = f.ledger.createProject({ name: '消息引用 A', loginMode: 'all' }, USER);
   const b = f.ledger.createProject({ name: '消息引用 B', loginMode: 'all' }, USER);
   writeSkill(f.dir, 'msg-skill', '消息技能', '用在消息里');
   f.ledger.putSkillBinding('msg-skill', { enabled: true, loading: 'on_demand', project_ids: [a], roles: [], machine_ids: null }, USER);
-  const knowledgeA = ownerEntry(f, { title: 'A 的知识', project_ids: [a] });
-  const knowledgeB = ownerEntry(f, { title: 'B 的知识', project_ids: [b] });
+  const pageA = ownerPageIn(f, { title: 'A 的知识', project_ids: [a] });
+  const pageB = ownerPageIn(f, { title: 'B 的知识', project_ids: [b] });
   const app = await consoleApp(t, { f });
   const upload = await fetch(`${app.url}/api/projects/${a}/files`, {
     method: 'POST',
@@ -339,20 +319,29 @@ async function messageSetup(t: TestContext) {
   });
   assert.equal(upload.status, 201);
   const file = ((await upload.json()) as { file: { id: string } }).file;
-  return { f, app, a, b, file, knowledgeA, knowledgeB };
+  return { f, app, a, b, file, pageA, pageB };
 }
 
 const skillRef = (over: Record<string, unknown> = {}): ComposerReference =>
   ({ kind: 'skill', id: 'host:msg-skill', ref_id: 'dir-msg-skill', slug: 'msg-skill', title: '客户端伪造的技能名', detail: '客户端伪造', origin: 'directory', revision: null, machine_id: null, ...over } as ComposerReference);
 
+// A Wiki reference as the console posts one: the page the owner picked, with labels the service
+// must not trust.
+function wikiRefOf(f: Fixture, page: WikiPage): ComposerWikiRef {
+  return {
+    kind: 'wiki', vault_id: page.vault_id, vault: '客户端伪造的库名', page_id: page.page_id, path: page.path,
+    title: '客户端伪造的页名', detail: '客户端伪造', summary: '客户端伪造',
+    commit: f.ledger.wiki.getVault(page.vault_id).published_commit, indexed_commit: null,
+  };
+}
+
 test('POST /api/messages 落库结构化引用，文件与引用互不混淆', async (t) => {
-  const { f, app, a, file, knowledgeA } = await messageSetup(t);
-  const knowledgeRef: ComposerReference = { kind: 'knowledge', id: knowledgeA, revision: 1, title: '客户端伪造的知识名', detail: '客户端伪造', scope: 'project', loading: 'on_demand' };
+  const { f, app, a, file, pageA } = await messageSetup(t);
   const sent = await app.post('/api/messages', {
     text: '看这些',
     project_id: a,
     attachment_ids: [file.id],
-    references: [skillRef(), knowledgeRef],
+    references: [skillRef(), wikiRefOf(f, pageA)],
   });
   assert.equal(sent.status, 201);
   const received = (await sent.json()) as { id: string };
@@ -363,17 +352,20 @@ test('POST /api/messages 落库结构化引用，文件与引用互不混淆', a
 
   // Conversation and list projections carry the grouped references.
   for (const path of [`/api/projects/${a}/conversation`, `/api/messages?project=${a}`]) {
-    const body = (await (await app.get(path)).json()) as { messages: { id: string; attachments?: { id: string }[]; references?: { skills: { title: string }[]; knowledge: { title: string }[] } }[] };
+    const body = (await (await app.get(path)).json()) as { messages: { id: string; attachments?: { id: string }[]; references?: { skills: { title: string }[]; wiki_pages: { title: string }[] } }[] };
     const message = body.messages.find(({ id }) => id === received.id)!;
     assert.deepEqual(message.attachments?.map(({ id }) => id), [file.id], `附件里只应有文件：${path}`);
     assert.deepEqual(message.references?.skills.map(({ title }) => title), ['消息技能']);
-    assert.deepEqual(message.references?.knowledge.map(({ title }) => title), ['A 的知识']);
+    assert.deepEqual(message.references?.wiki_pages.map(({ title }) => title), ['A 的知识']);
   }
 
   // The SSE projection hydrates both, and the references are the ledger's words.
   const event = hydrateMessageEvent(f.ledger, f.ledger.getMessage(received.id)) as {
     attachments?: { id: string }[];
-    references?: { skills: { id: string; ref_id: string | null; slug: string | null; title: string; detail: string; origin: string; revision: number | null; machine_id: string | null }[] };
+    references?: {
+      skills: { id: string; ref_id: string | null; slug: string | null; title: string; detail: string; origin: string; revision: number | null; machine_id: string | null }[];
+      wiki_pages: { vault_id: string; vault: string; page_id: string; path: string; title: string; commit: string | null }[];
+    };
   };
   assert.deepEqual(event.attachments?.map(({ id }) => id), [file.id]);
   const streamedSkill = event.references!.skills[0]!;
@@ -382,6 +374,11 @@ test('POST /api/messages 落库结构化引用，文件与引用互不混淆', a
     { id: 'host:msg-skill', ref_id: 'dir-msg-skill', slug: 'msg-skill', title: '消息技能', detail: '用在消息里', origin: 'directory', machine_id: null },
   );
   assert.equal(typeof streamedSkill.revision, 'number');
+  // The Wiki chip's labels are the service's own, never the posted ones.
+  const streamedWiki = event.references!.wiki_pages[0]!;
+  assert.equal(streamedWiki.title, 'A 的知识');
+  assert.equal(streamedWiki.page_id, pageA.page_id);
+  assert.equal(streamedWiki.commit, f.ledger.wiki.getVault(pageA.vault_id).published_commit);
 
   // A message that names only a reference is not empty, and a message that names neither is.
   assert.equal((await app.post('/api/messages', { text: '  ', project_id: a, references: [skillRef()] })).status, 201);
@@ -389,10 +386,10 @@ test('POST /api/messages 落库结构化引用，文件与引用互不混淆', a
 });
 
 test('POST /api/messages 拒绝跨项目引用、伪造形状与超量，且不写账本', async (t) => {
-  const { f, app, a, knowledgeB } = await messageSetup(t);
+  const { f, app, a, b, pageB } = await messageSetup(t);
   const before = f.count('message');
   const refusals: [string, unknown][] = [
-    ['别的项目的知识条目', [{ kind: 'knowledge', id: knowledgeB, revision: 1, title: 'B 的知识', detail: '', scope: 'project', loading: 'on_demand' }]],
+    ['别的项目的 Wiki 页面', [wikiRefOf(f, pageB)]],
     ['别的项目的任务', [{ kind: 'task', id: 'no-such-task', title: '不属于本项目', state: 'running', detail: '' }]],
     ['文件不是一个引用种类', [{ kind: 'file', id: 'f1', title: '装作文件' }]],
     ['形状不对', [{ kind: 'skill', title: '没有 id' }]],
@@ -402,23 +399,28 @@ test('POST /api/messages 拒绝跨项目引用、伪造形状与超量，且不�
     const response = await app.post('/api/messages', { text: `引用：${what}`, project_id: a, references });
     assert.equal(response.status, 400, `${what} 应当被拒`);
   }
+  // The other project's own page is not refused for B, so the refusal above is about the project,
+  // not about the page being unreadable at all.
+  assert.equal((await app.post('/api/messages', { text: '引用自己的页', project_id: b, references: [wikiRefOf(f, pageB)] })).status, 201);
   // With no project named at all, a reference has nowhere to belong.
   assert.equal((await app.post('/api/messages', { text: '无项目', references: [skillRef()] })).status, 400);
-  assert.equal(f.count('message'), before, '被拒的消息一条都不写进账本');
+  assert.equal(f.count('message'), before + 1, '被拒的消息一条都不写进账本；B 的那条写了');
 });
 
 test('客户端伪造的标题不会落库，服务端用账本派生的文案', async (t) => {
-  const { f, app, a } = await messageSetup(t);
+  const { f, app, a, pageA } = await messageSetup(t);
   const sent = await app.post('/api/messages', {
     text: '看这条引用',
     project_id: a,
-    references: [skillRef({ title: '伪造文案不要落库', detail: '伪造文案不要落库' })],
+    references: [skillRef({ title: '伪造文案不要落库', detail: '伪造文案不要落库' }), wikiRefOf(f, pageA)],
   });
   assert.equal(sent.status, 201);
   const received = (await sent.json()) as { id: string };
   const raw = f.ledger.getMessage(received.id).attachments_json!;
   assert.ok(!raw.includes('伪造文案不要落库'), `落库内容里不该有客户端文案：${raw}`);
   assert.ok(raw.includes('消息技能'), `落库内容应当带上账本里的标题：${raw}`);
+  assert.ok(!raw.includes('客户端伪造的页名'), `落库内容里不该有客户端伪造的页名：${raw}`);
+  assert.ok(raw.includes('A 的知识'), `落库内容应当带上账本里的页名：${raw}`);
 });
 
 test('[主人引用] 段落给出可以直接填进工具参数的准确标识', () => {
@@ -494,105 +496,6 @@ test('offset 分页：第 2 页与第 1 页不重叠，has_more 到最后一页�
     const response = await app.get(`/api/projects/${project}/composer-references?offset=${bad}`);
     assert.equal(response.status, 400, `offset=${bad} 应当被拒`);
   }
-});
-
-test('知识引用带 @修订：选中的旧修订原样落库并被 [主人引用] 说出来', async (t) => {
-  const f = fixture(t);
-  const project = f.ledger.createProject({ name: '知识修订', loginMode: 'all' }, USER);
-  const entry = ownerEntry(f, { title: '发布流程', when_to_use: '要发布时', project_ids: [project] });
-  // A second revision: another title, another scope. What is in force is the newer one; a
-  // reference may still name the older, and then that is what the Lead is told about.
-  f.ledger.propose({
-    inputs: [{ knowledge_id: entry, revision: 1, disposition: 'revise' }],
-    outputs: [output({ revises: entry, title: '发布流程 v2', when_to_use: '要发布时（改过）', project_ids: null, loading: 'on_demand', body: '第二版正文' })],
-    why: WHY,
-    evidence: EVIDENCE,
-  }, OWNER_SAYS, OWNER);
-  const app = await consoleApp(t, { f });
-
-  const catalogue = await catalogueOf(app, project);
-  assert.deepEqual(catalogue.knowledge.find(({ id }) => id === entry), {
-    kind: 'knowledge', id: entry, revision: 2, title: '发布流程 v2', detail: '要发布时（改过）', scope: 'global', loading: 'on_demand',
-  });
-
-  const at = (revision: number): ComposerReference =>
-    ({ kind: 'knowledge', id: entry, revision, title: '客户端伪造', detail: '客户端伪造', scope: 'project', loading: 'resident' });
-  const sent = await app.post('/api/messages', { text: '按旧修订办', project_id: project, references: [at(1)] });
-  assert.equal(sent.status, 201);
-  const received = (await sent.json()) as { id: string };
-  const stored = parseMessageReferences(f.ledger.getMessage(received.id).attachments_json);
-  // The stored copy is the revision the owner picked: its title, its "when to use", its scope
-  // and its loading — not the ones in force now, and never the client's words.
-  assert.deepEqual(stored, [{ kind: 'knowledge', id: entry, revision: 1, title: '发布流程', detail: '要发布时', scope: 'project', loading: 'on_demand' }]);
-  assert.deepEqual(
-    renderComposerReferenceSection(stored)!.split('\n')[1],
-    `- 知识 发布流程（knowledge_id=${entry}@1, 范围=项目, 加载=按需）`,
-  );
-
-  // Two revisions of one entry are two references, so a message may carry both and the Lead is
-  // told which is which.
-  const newer = await app.post('/api/messages', { text: '按新修订办', project_id: project, references: [at(2)] });
-  assert.equal(newer.status, 201);
-  const storedNewer = parseMessageReferences(f.ledger.getMessage(((await newer.json()) as { id: string }).id).attachments_json);
-  assert.deepEqual(storedNewer, [{ kind: 'knowledge', id: entry, revision: 2, title: '发布流程 v2', detail: '要发布时（改过）', scope: 'global', loading: 'on_demand' }]);
-  assert.notEqual(composerReferenceKey(stored[0]!), composerReferenceKey(storedNewer[0]!));
-
-  // A revision that never existed is refused by name, and nothing is written.
-  const before = f.count('message');
-  const missing = await app.post('/api/messages', { text: '不存在的修订', project_id: project, references: [at(9)] });
-  assert.equal(missing.status, 400);
-  assert.match(((await missing.json()) as { error: string }).error, new RegExp(`${entry} 的修订 9 不存在`));
-  assert.equal(f.count('message'), before, '被拒的消息一条都不写进账本');
-});
-
-// A revision carries its own scope, not the entry's scope now. An entry that was one project's
-// private knowledge when a revision was written must not hand that revision to another project
-// merely because the entry has since been made global: the revision's title and note are that
-// project's own words (`revision.project_ids`), and only a revision whose scope covers this
-// project — global, or listing it — may be named here.
-test('知识修订自身的项目范围同样要校验：全局化之前的私有修订不被别的项目引用', async (t) => {
-  const f = fixture(t);
-  const a = f.ledger.createProject({ name: '修订 A', loginMode: 'all' }, USER);
-  const b = f.ledger.createProject({ name: '修订 B', loginMode: 'all' }, USER);
-  const entry = ownerEntry(f, { title: 'A 私有知识', when_to_use: '只在 A', project_ids: [a] });
-  // The owner makes it global; revision 1 stays A's own.
-  f.ledger.propose({
-    inputs: [{ knowledge_id: entry, revision: 1, disposition: 'revise' }],
-    outputs: [output({ revises: entry, title: 'A 私有知识', when_to_use: '现在全局', project_ids: null, body: '第二版' })],
-    why: WHY,
-    evidence: EVIDENCE,
-  }, OWNER_SAYS, OWNER);
-  const app = await consoleApp(t, { f });
-
-  // B may use the entry now, and the catalogue offers the revision in force.
-  assert.equal((await catalogueOf(app, b)).knowledge.find(({ id }) => id === entry)?.revision, 2);
-
-  const before = f.count('message');
-  const privateRevision = await app.post('/api/messages', {
-    text: '引用旧修订', project_id: b,
-    references: [{ kind: 'knowledge', id: entry, revision: 1, title: '客户端伪造', detail: '', scope: 'global', loading: 'on_demand' }],
-  });
-  assert.equal(privateRevision.status, 400, '别的项目不该能引用这条私有的旧修订');
-  assert.match(
-    ((await privateRevision.json()) as { error: string }).error,
-    new RegExp(`${entry} 的修订 1 不在本项目范围内`),
-    '被拒的原因要说清是哪个条目的哪个修订不在本项目范围内',
-  );
-  assert.equal(f.count('message'), before, '被拒的消息一条都不写进账本');
-
-  // The revision that covers both projects goes through, and A keeps its own revision 1.
-  const globalRevision = await app.post('/api/messages', {
-    text: '引用新修订', project_id: b,
-    references: [{ kind: 'knowledge', id: entry, revision: 2, title: '客户端伪造', detail: '', scope: 'global', loading: 'on_demand' }],
-  });
-  assert.equal(globalRevision.status, 201);
-  const stored = parseMessageReferences(f.ledger.getMessage(((await globalRevision.json()) as { id: string }).id).attachments_json);
-  assert.equal(stored[0]!.kind === 'knowledge' ? stored[0]!.revision : 0, 2);
-  const ownRevision = await app.post('/api/messages', {
-    text: 'A 引用自己的旧修订', project_id: a,
-    references: [{ kind: 'knowledge', id: entry, revision: 1, title: '客户端伪造', detail: '', scope: 'project', loading: 'on_demand' }],
-  });
-  assert.equal(ownRevision.status, 201, 'A 自己的修订仍然可用');
 });
 
 // A machine is offered only if a round of this project could really land on it, by the one
@@ -698,33 +601,33 @@ test('a resident whitelist and project-authorized pools both contribute composer
   }
 });
 
-test('global ledger skills and knowledge require a visible bound machine on browse and send', async (t) => {
-  const { f, a, app } = await machineAccessFixture(t);
-  f.ledger.propose(proposal({ title: 'Bound skill' }, { kind: 'skill' }), OWNER_SAYS, OWNER);
-  const knowledgeId = ownerEntry(f, { title: 'Bound knowledge' });
-  const initial = await catalogueOf(app, a);
-  const skill = initial.skills.find((ref) => ref.title === 'Bound skill')!;
-  const knowledge = initial.knowledge.find((ref) => ref.id === knowledgeId)!;
-  const ids = [skill.ref_id!, knowledge.id];
-  const assertAccess = async (visible: boolean) => {
-    const cat = await catalogueOf(app, a, { q: 'Bound' });
-    assert.equal(cat.skills.some((ref) => ref.id === skill.id), visible);
-    assert.equal(cat.knowledge.some((ref) => ref.id === knowledge.id), visible);
-    const before = f.count('message');
-    for (const ref of [skill, knowledge]) {
-      assert.equal((await app.post('/api/messages', { text: 'Picked', project_id: a, references: [ref] })).status, visible ? 201 : 400);
-    }
-    assert.equal(f.count('message'), before + (visible ? 2 : 0));
-  };
-  for (const machine of ['scoped-b', 'pool-node-b']) {
-    for (const id of ids) f.ledger.putEntryMachines(id, [machine], USER);
-    await assertAccess(false);
-  }
+// A directory skill bound to a machine is offered only where that machine is in the project's own
+// range, on browse and on send alike; the machine list is re-read at send, so a machine deleted
+// after the menu was built takes the skill with it. (The skill directory scan is cached for two
+// seconds, so both bindings are in place before the first menu read.)
+test('a machine-bound directory skill is offered only where that machine is usable', async (t) => {
+  const { f, a, b, app } = await machineAccessFixture(t);
   holdMachine(f.ledger, testMachine('temporary'));
-  for (const id of ids) f.ledger.putEntryMachines(id, ['pool-node-b', 'temporary'], USER);
-  await assertAccess(true);
-  for (const id of ids) f.ledger.putEntryMachines(id, ['temporary'], USER);
+  writeSkill(f.dir, 'bound-to-b', '绑给 B 机器的技能', '只在 B 专属机器上');
+  writeSkill(f.dir, 'bound-to-temp', '绑给临时机器的技能', '只在临时机器上');
+  const bind = (slug: string, machineIds: string[]) =>
+    f.ledger.putSkillBinding(slug, { enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: machineIds }, USER);
+  bind('bound-to-b', ['scoped-b']);
+  bind('bound-to-temp', ['temporary']);
+
+  const catA = await catalogueOf(app, a);
+  assert.equal(catA.skills.some(({ id }) => id === 'host:bound-to-b'), false, '别的项目专属机器上的技能不该出现在 A');
+  const forA = catA.skills.find(({ id }) => id === 'host:bound-to-temp')!;
+  assert.ok(forA, 'A 可用机器绑定的技能应当出现');
+  const allowedForB = (await catalogueOf(app, b)).skills.find(({ id }) => id === 'host:bound-to-b')!;
+  assert.ok(allowedForB);
+  assert.equal((await app.post('/api/messages', { text: 'Picked', project_id: a, references: [allowedForB] })).status, 400);
+  assert.equal((await app.post('/api/messages', { text: 'Picked', project_id: a, references: [forA] })).status, 201);
+
+  // The machine is gone: the binding matches no live machine, so the skill is offered nowhere.
+  const before = f.count('message');
   f.ledger.deleteMachine('temporary', USER, { confirmed: true });
-  for (const id of ids) assert.deepEqual(f.ledger.entryMachines()[id], []);
-  await assertAccess(false);
+  assert.equal((await catalogueOf(app, a)).skills.some(({ id }) => id === 'host:bound-to-temp'), false, '机器删掉后技能无处可用');
+  assert.equal((await app.post('/api/messages', { text: 'Picked', project_id: a, references: [forA] })).status, 400);
+  assert.equal(f.count('message'), before, '被拒的消息一条都不写进账本');
 });

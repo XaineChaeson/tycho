@@ -287,7 +287,7 @@ test('a clone that was never built says how to build the console, and its interf
   }
 });
 
-test('POST /api/tasks/:id/hold, POST /api/knowledge/proposals/review-all, overview parked_waiting/counts, taskPage landable/automation, summary and projectView waiting', async (t) => {
+test('POST /api/tasks/:id/hold, overview parked_waiting/counts, taskPage landable/automation, summary and projectView waiting', async (t) => {
   const { f, get, post } = await consoleApp(t);
   // 1. POST /api/tasks/:id/hold
   const q = f.queuedTask();
@@ -301,45 +301,13 @@ test('POST /api/tasks/:id/hold, POST /api/knowledge/proposals/review-all, overvi
   assert.equal(holdDefaultRes.status, 200);
   assert.equal(f.task(q.id).reason, '主人暂停');
 
-  // 2. POST /api/knowledge/proposals/review-all
-  const { id: p1 } = f.ledger.propose(
-    {
-      kind: 'knowledge',
-      inputs: [],
-      outputs: [{ key: 'k1', title: '经验一', when_to_use: '测试用', body: '正文一', project_ids: [f.projectId], loading: 'on_demand', roles: [] }],
-      why: { when: '下次', changes: '改动作', generalizes: '有证据' },
-      evidence: [{ source: 'owner', ref: 'm1', location: 'msg1', excerpt: '原话' }],
-    },
-    { source: 'mcp', by: 'external', client: 'mcp:1', writers: [] },
-    USER,
-  );
-  // Force proposal to published & unreviewed to test batch review-all
-  f.force(`UPDATE knowledge_proposal SET state = 'published', published_at = ?, reviewed_at = NULL WHERE id = ?`, new Date().toISOString(), p1);
-  const reviewAllRes = await post('/api/knowledge/proposals/review-all', {});
-  assert.equal(reviewAllRes.status, 200);
-  assert.deepEqual(await json(reviewAllRes), { count: 1 });
-  assert.deepEqual(await json(await post('/api/knowledge/proposals/review-all', {})), { count: 0 });
-
-  // 3. overview parked_waiting + counts.knowledge_awaiting + counts.pending_joins + outbox.failures[].task_title
+  // 2. overview parked_waiting + counts.pending_joins + outbox.failures[].task_title
   const parked = f.queuedTask();
   f.force(`UPDATE task SET state = 'waiting_person', reason = '等待主人确认项目范围' WHERE id = ?`, parked.id);
-  const { id: awaitingProp } = f.ledger.propose(
-    {
-      kind: 'knowledge',
-      inputs: [],
-      outputs: [{ key: 'k2', title: '待批全局', when_to_use: '全局用', body: '正文二', project_ids: null, loading: 'resident', roles: [] }],
-      why: { when: '下次', changes: '改动作', generalizes: '有证据' },
-      evidence: [{ source: 'owner', ref: 'm2', location: 'msg2', excerpt: '原话' }],
-    },
-    { source: 'mcp', by: 'external', client: 'mcp:2', writers: [] },
-    USER,
-  );
-  f.force(`UPDATE knowledge_proposal SET state = 'awaiting_owner' WHERE id = ?`, awaitingProp);
   const failedRow = f.ledger.outbox.enqueue('wecom', 'held', { task_id: q.id, reason: '失败通知' });
   f.force(`UPDATE outbox SET state = 'given_up', error = '网络超时' WHERE id = ?`, failedRow.id);
 
   const ov = await json(await get('/api/overview'));
-  assert.equal(ov.counts.knowledge_awaiting, 1);
   assert.equal(ov.counts.pending_joins, 0);
   assert.equal(ov.counts.waiting, 1);
   assert.equal(ov.parked_waiting.length, 1);
@@ -347,7 +315,7 @@ test('POST /api/tasks/:id/hold, POST /api/knowledge/proposals/review-all, overvi
   const enrichedFailure = ov.outbox.failures.find((row: { id: string }) => row.id === failedRow.id);
   assert.equal(enrichedFailure?.task_title, q.title);
 
-  // 4. taskPage review.gate, landable, automation + summary & projectView.waiting
+  // 3. taskPage review.gate, landable, automation + summary & projectView.waiting
   const implTask = f.newTask({ independentReview: true });
   f.ledger.queueTask(implTask.id, USER);
   const implRun = f.ledger.createRun(implTask.id, f.login, USER);

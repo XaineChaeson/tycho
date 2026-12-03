@@ -4761,7 +4761,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // A settled round's historical knowledge titles used to be read back from the ledger's own
     // entry store. That store is gone with the SQLite library, and a Wiki page is not addressed
     // by an entry id, so each reference now resolves to nothing and the search says so.
-    searchHistoryEvidence: createHistoryEvidence(db, { getEntry: () => undefined, readRevision: () => undefined }, runReport),
+    searchHistoryEvidence: createHistoryEvidence(db, runReport),
     ...createTaskFeedback(db, write),
     projectHome(projectId: string) {
       const installed = readSetting<ProjectOwnership | undefined>(PROJECT_HOME_KEY_PREFIX + projectId, undefined);

@@ -24,7 +24,20 @@ test('v41 task history survives without a fabricated tool cause', (t) => {
   assert.equal(migrated.getTask('old-task').title, '旧任务');
   assert.equal(migrated.getProject('old-project').router_account, null);
   assert.equal(migrated.getProject('old-project').router_tier, null);
-  assert.equal(migrated.getTunables()['knowledge.externalEntry'], true);
+  // v41 seeded `knowledge.externalEntry` by default; v61 retires it with the Knowledge pipeline
+  // it belonged to, so the upgraded ledger holds no tunable at all. The retirement must still be
+  // on record — a key that a reader may have set must not disappear without a trace.
+  assert.deepEqual(migrated.getTunables(), {});
+  const audit = new DatabaseSync(path, { readOnly: true });
+  try {
+    assert.deepEqual(
+      (audit.prepare(`SELECT actor, detail_json FROM change WHERE action = 'migration.tunables_retired'`).all() as { actor: string; detail_json: string }[])
+        .map(({ actor, detail_json }) => ({ actor, ...JSON.parse(detail_json) as { keys: string[] } })),
+      [{ actor: 'migration', keys: ['knowledge.externalEntry'] }],
+    );
+  } finally {
+    audit.close();
+  }
   const [change] = migrated.listChanges({ taskId: 'old-task' });
   assert.equal(change?.action, 'task.queue');
   assert.equal(change?.tool_call_id, null);

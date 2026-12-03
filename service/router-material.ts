@@ -57,7 +57,7 @@ export interface WikiMaterialOptions {
   catalogTriggerMaxChars?: number;
 }
 
-type MaterialWiki = Pick<WikiService, 'projectVaultGrants' | 'listPages'>;
+type MaterialWiki = Pick<WikiService, 'projectVaultGrants' | 'listPageRefs' | 'listResidentBodies'>;
 
 const singleLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
@@ -69,39 +69,75 @@ function compactTrigger(raw: string, maxChars: number): string {
   return `${single.slice(0, Math.max(1, limit - CATALOG_CUT.length)).trimEnd()}${CATALOG_CUT}`;
 }
 
+// One page of the scope as the material reads it: its citation, the label both the resident
+// section and the catalog line are written from, and whether the lead's own prefixes name it.
+interface ScopedPage {
+  vault_id: string;
+  page_id: string;
+  cite: string;
+  label: string;
+  summary: string;
+  resident: boolean;
+  boosted: boolean;
+}
+
 // Every page of the scope, in the order the vaults and their paths give, with the lead's own
 // prefixes first. The deprecated pages are left out, and the vault's grant decides what is
-// readable at all.
-export function routerWikiMaterial(wiki: MaterialWiki, projectId: string, options: WikiMaterialOptions = {}): RouterMaterial {
-  const triggerChars = options.catalogTriggerMaxChars ?? DEFAULT_CATALOG_TRIGGER_CHARS;
+// readable at all. Every page here comes from the ledger's own page index: no page body is read,
+// so asking whether a resident set still holds costs one index scan, not the whole Wiki.
+function* scopedPages(wiki: MaterialWiki, projectId: string, options: WikiMaterialOptions): Generator<ScopedPage> {
   const pathPrefixes = options.pathPrefixes ?? [];
   const today = new Date().toISOString().slice(0, 10);
   const seen = new Set<string>();
-  const resident: { cite: string; text: string; boosted: boolean }[] = [];
-  const catalog: { line: string; boosted: boolean }[] = [];
   for (const vault of wiki.projectVaultGrants(projectId)) {
-    for (const page of wiki.listPages(vault.id)) {
-      if (page.status === 'deprecated') continue;
-      if (!wikiPathMatchesPrefixes(page.path, vault.effective_path_prefixes)) continue;
-      if (options.machineId !== undefined && page.machines !== undefined && page.machines.length > 0
-        && !page.machines.includes(options.machineId)) continue;
-      const cite = wikiCitation(vault.id, page.page_id, page.content_sha256);
+    for (const ref of wiki.listPageRefs(vault.id)) {
+      if (ref.status === 'deprecated') continue;
+      if (!wikiPathMatchesPrefixes(ref.path, vault.effective_path_prefixes)) continue;
+      if (options.machineId !== undefined && ref.machines !== undefined && ref.machines.length > 0
+        && !ref.machines.includes(options.machineId)) continue;
+      const cite = wikiCitation(vault.id, ref.page_id, ref.content_sha256);
       if (seen.has(cite)) continue;
       seen.add(cite);
-      const boosted = pathPrefixes.length > 0 && wikiPathMatchesPrefixes(page.path, pathPrefixes);
-      const label = `${singleLine(page.title)}（${singleLine(cite)}）`
-        + (page.review_after !== undefined && page.review_after !== null && page.review_after < today ? ' [待复核]' : '')
-        + wikiMachineNote(page.machines, options.machineId);
-      if (page.loading === 'resident') resident.push({ cite, text: `### ${label}\n\n${page.body.trim()}\n`, boosted });
-      else catalog.push({ line: `- ${label} ${compactTrigger(page.summary, triggerChars)}`, boosted });
+      yield {
+        vault_id: vault.id,
+        page_id: ref.page_id,
+        cite,
+        label: `${singleLine(ref.title)}（${singleLine(cite)}）`
+          + (ref.review_after !== undefined && ref.review_after !== null && ref.review_after < today ? ' [待复核]' : '')
+          + wikiMachineNote(ref.machines, options.machineId),
+        summary: ref.summary,
+        resident: ref.loading === 'resident',
+        boosted: pathPrefixes.length > 0 && wikiPathMatchesPrefixes(ref.path, pathPrefixes),
+      };
     }
   }
-  const byPriority = <T extends { boosted: boolean }>(items: T[]): T[] => items.sort((a, b) => Number(b.boosted) - Number(a.boosted));
-  const residents = byPriority(resident);
-  const lines = byPriority(catalog).map((row) => row.line);
+}
+
+const boostedFirst = (items: ScopedPage[]): ScopedPage[] => items.sort((a, b) => Number(b.boosted) - Number(a.boosted));
+
+// The resident citations in force for a scope, and nothing else: identity and content digest
+// straight from the page index. A context is asked whether what it was handed still holds before
+// every message (service/session-host.ts §3), so this path reads no page body at all.
+export function routerWikiCitations(wiki: MaterialWiki, projectId: string, options: WikiMaterialOptions = {}): string[] {
+  return boostedFirst([...scopedPages(wiki, projectId, options)].filter((page) => page.resident)).map((page) => page.cite);
+}
+
+// Every page of the scope as this context carries it: the resident pages in full, and every other
+// page as one catalog line. The only bodies read are the resident pages' own.
+export function routerWikiMaterial(wiki: MaterialWiki, projectId: string, options: WikiMaterialOptions = {}): RouterMaterial {
+  const triggerChars = options.catalogTriggerMaxChars ?? DEFAULT_CATALOG_TRIGGER_CHARS;
+  const ordered = boostedFirst([...scopedPages(wiki, projectId, options)]);
+  const residents = ordered.filter((page) => page.resident);
+  const bodies = new Map<string, string>();
+  for (const vaultId of new Set(residents.map((page) => page.vault_id))) {
+    for (const { page_id, body } of wiki.listResidentBodies(vaultId)) bodies.set(`${vaultId}\u0000${page_id}`, body);
+  }
+  const texts = residents.map((page) => `### ${page.label}\n\n${(bodies.get(`${page.vault_id}\u0000${page.page_id}`) ?? '').trim()}\n`);
+  const lines = ordered.filter((page) => !page.resident)
+    .map((page) => `- ${page.label} ${compactTrigger(page.summary, triggerChars)}`);
   return {
-    resident: residents.map((row) => row.cite),
-    residentText: residents.length === 0 ? '' : `[tycho Wiki] 常驻页面\n\n${residents.map((row) => row.text).join('\n')}`,
+    resident: residents.map((page) => page.cite),
+    residentText: texts.length === 0 ? '' : `[tycho Wiki] 常驻页面\n\n${texts.join('\n')}`,
     catalog: lines.length === 0 ? '' : `[tycho Wiki] 目录（正文用 read_wiki 读，检索用 search_wiki）：\n${lines.join('\n')}`,
   };
 }

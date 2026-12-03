@@ -1,65 +1,61 @@
+// Protects review expiry in the Wiki: a page whose `review_after` has passed is said to await
+// review in the Router's material and in a frozen round's brief, a page still inside its window is
+// not, and the ledger's own host-version record still notices when the version moves. Without this,
+// an overdue page would be handed out as if it were current, and nobody could tell from the round.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { routerKnowledge, workaroundRevalidationHint } from '../service/knowledge-brief.ts';
-import type { Entry } from '../service/knowledge.ts';
+import { routerWikiCitations, routerWikiMaterial } from '../service/router-material.ts';
+import { routerWiki } from '../service/wiki-brief.ts';
 import { openLedger } from '../service/ledger.ts';
+import { wikiCitation, type WikiPage } from '../shared/wiki.ts';
+import { fixture, USER, type Fixture } from './helpers.ts';
 
-function makeEntry(over: Partial<Entry>): Entry {
-  return {
-    id: '01TESTENTRY000000000000001',
-    kind: 'knowledge',
-    revision: 1,
-    state: 'active',
-    title: '普通架构说明',
-    when_to_use: '查看系统架构时',
-    body: '生产目录没有 git 仓库。',
-    project_ids: ['p1'],
-    roles: [],
-    loading: 'on_demand',
-    published_at: '2026-11-25T08:25:00.000Z',
-    reviewed_at: null,
-    ...over,
-  } as Entry;
+// One page written straight into the default vault with frontmatter seedPage does not carry
+// (`review_after`), approved in the same call so it is in force.
+function seed(f: Fixture, path: string, fields: Record<string, string>, body: string): WikiPage {
+  const vault = f.ledger.wiki.ensureDefaultVault();
+  const content = '---\n' + Object.entries(fields).map(([key, value]) => `${key}: ${JSON.stringify(value)}`).join('\n') + '\n---\n\n' + body + '\n';
+  const proposed = f.ledger.wiki.proposeUpdate({
+    vault_id: vault.id, path, new_content: content, proposed_by: 'user', source: 'console',
+    rationale: '种一页复核期不同的页面', base_commit: vault.published_commit,
+  }, USER);
+  const applied = proposed.status === 'pending' ? f.ledger.wiki.decideProposal(proposed.id, { action: 'approve' }, USER).proposal : proposed;
+  return f.ledger.wiki.readPage(applied.vault_id, applied.page_id);
 }
 
-test('workaroundRevalidationHint flags stale workaround entries after platform upgrade or 7 days, never normal domain knowledge', () => {
-  const hostVersion = { current: '0.1.860', previous: '0.1.859', upgraded_at: '2026-11-25T17:00:00.000Z' };
+test('an expired review_after is said to await review in the Router material, and only that page is', (t) => {
+  const f = fixture(t);
+  const overdue = seed(f, 'global/overdue.md', { title: '过期巡检', review_after: '2020-01-01', summary: '早就该复核' }, '# 过期巡检');
+  seed(f, 'global/fresh.md', { title: '新规矩', review_after: '2099-01-01', summary: '还早' }, '# 新规矩');
+  seed(f, 'global/evergreen.md', { title: '常青', summary: '不设复核期' }, '# 常青');
+  const overdueResident = seed(f, 'global/resident-overdue.md',
+    { title: '常驻过期', review_after: '2020-01-01', loading: 'resident', summary: '常驻' }, '# 常驻过期');
 
-  // Ordinary domain knowledge is never flagged
-  const domain = makeEntry({});
-  assert.equal(workaroundRevalidationHint(domain, { hostVersion }), null);
+  const material = routerWikiMaterial(f.ledger.wiki, f.projectId);
+  assert.match(material.catalog, /过期巡检（[^）]+） \[待复核\]/);
+  assert.doesNotMatch(material.catalog, /新规矩[^\n]*待复核/, '复核期还在未来的页面不标');
+  assert.doesNotMatch(material.catalog, /常青[^\n]*待复核/, '没有复核期的页面不标');
+  assert.match(material.residentText, /常驻过期（[^）]+） \[待复核\]/);
+  // The citation set is identity and content digest alone: expiry does not change who is resident.
+  assert.deepEqual(material.resident, [wikiCitation(overdueResident.vault_id, overdueResident.page_id, overdueResident.content_sha256)]);
+  assert.deepEqual(routerWikiCitations(f.ledger.wiki, f.projectId), material.resident);
+  assert.ok(!material.resident.includes(wikiCitation(overdue.vault_id, overdue.page_id, overdue.content_sha256)), '过期的按需页进目录，不进常驻');
+});
 
-  // Workaround published before platform upgrade is flagged with self-retire hint
-  const workaround = makeEntry({
-    title: '规避 Windows cmd 换行导致 continue_task 启动失败',
-    when_to_use: '跟进 DEV-WORKSTATION/dsh 任务时',
-    body: '规避方式：先用 create_task，直至平台修复该问题。',
-    published_at: '2026-11-25T08:25:00.000Z',
-  });
-  const hint = workaroundRevalidationHint(workaround, { hostVersion });
-  assert.ok(hint);
-  assert.match(hint, /待复核/);
-  assert.match(hint, /0\.1\.860/);
-  assert.match(hint, /propose_learning/);
-
-  const rendered = routerKnowledge([domain, workaround], { hostVersion });
-  assert.match(rendered.catalog, /\[待复核：tycho 已升级至 0\.1\.860/);
-  assert.doesNotMatch(rendered.catalog, /普通架构说明.*待复核/);
-
-  // Workaround published AFTER the upgrade is not flagged until 7 days pass
-  const fresh = makeEntry({
-    title: '临时规避某接口限流',
-    body: '规避方式：先降频。',
-    published_at: '2026-11-25T18:00:00.000Z',
-  });
-  assert.equal(workaroundRevalidationHint(fresh, { hostVersion, nowMs: Date.parse('2026-11-26T00:00:00.000Z') }), null);
-  assert.match(
-    workaroundRevalidationHint(fresh, { hostVersion, nowMs: Date.parse('2026-12-03T19:00:00.000Z') }) ?? '',
-    /超过 7 天/,
-  );
+test('a frozen round marks the overdue page and keeps a page inside its window unmarked', async (t) => {
+  const f = fixture(t);
+  seed(f, 'global/overdue.md', { title: '过期巡检', review_after: '2020-01-01', summary: '早就该复核' }, '# 过期巡检');
+  seed(f, 'global/fresh.md', { title: '新规矩', review_after: '2099-01-01', summary: '还早' }, '# 新规矩');
+  const limits = { entryBytes: 4096, briefBytes: 32768, snapshotBytes: 16384 };
+  const round = await routerWiki(f.ledger.wiki, { projectId: f.projectId, today: '2027-01-01' }, limits);
+  assert.match(round.sections, /过期巡检[^\n]*\[待复核\]/);
+  assert.doesNotMatch(round.sections, /新规矩[^\n]*\[待复核\]/);
+  // The page inside its window and the evergreen page are still handed over, just unmarked.
+  assert.match(round.sections, /新规矩/);
 });
 
 test('ledger.recordHostVersion persists into setting table and detects upgrades', () => {

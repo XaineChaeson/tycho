@@ -442,6 +442,13 @@ export interface WikiPageRef extends WikiFrontmatter {
   commit_sha: string;
 }
 
+// A page reference out of the live page index, which also holds the content digest of the bytes
+// it was indexed from: a caller that only fingerprints a page — a context asking whether the
+// resident set it holds still holds — never reads a body either.
+export interface WikiPageDigestRef extends WikiPageRef {
+  content_sha256: string;
+}
+
 export interface WikiOptions {
   dataDir?: string;
   githubToken?: () => string | null;
@@ -1728,7 +1735,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     listPageRefs(
       vaultId: string,
       options: { pathPrefixes?: readonly string[]; limit?: number; loading?: WikiLoading; includeDeprecated?: boolean } = {},
-    ): WikiPageRef[] {
+    ): WikiPageDigestRef[] {
       requireVault(vaultId);
       const where = ['vault_id = ?'];
       const params: (string | number)[] = [vaultId];
@@ -1748,18 +1755,29 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         sql += ' LIMIT ?';
         params.push(options.limit);
       }
-      const rows = db.all<WikiPageRef & PageIdentity>(sql, ...params);
+      const rows = db.all<WikiPageDigestRef & PageIdentity>(sql, ...params);
+      // The two JSON columns travel as the parsed frontmatter `metadata` gives; the raw strings
+      // and the vault id (which the caller named) are not part of a page reference.
       return rows.map(row => {
-        const { vault_id: _, content_sha256: __, ...ref } = row;
+        const { vault_id: _, projects_json: _rawProjects, machines_json: _rawMachines, ...ref } = row;
         return { ...ref, ...metadata(row) };
       });
+    },
+
+    // The bodies of this vault's resident pages, and only those: a material hands those pages over
+    // in full, and reads everything else as one catalog line. One query, so a vault of thousands
+    // of on-demand pages costs its index rows rather than its text.
+    listResidentBodies(vaultId: string): { page_id: string; body: string }[] {
+      requireVault(vaultId);
+      return db.all<{ page_id: string; body: string }>(
+        "SELECT page_id, body FROM wiki_page WHERE vault_id = ? AND loading = 'resident'", vaultId);
     },
 
     // One page's metadata by identity, for checking a posted reference without listing a vault
     // (service/composer-refs.ts). Naming a page works the two ways `readPage` accepts: its id
     // first, its path second. A deprecated page is still returned — the caller decides, and the
     // menu already filters those out in SQL. Null means no such page in this vault.
-    pageRef(vaultId: string, pageId: string): WikiPageRef | null {
+    pageRef(vaultId: string, pageId: string): WikiPageDigestRef | null {
       requireVault(vaultId);
       const row = db.get<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? AND page_id = ?', vaultId, pageId)
         ?? db.get<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? AND path = ?', vaultId, pageId);
@@ -1771,6 +1789,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         summary: row.summary,
         status: row.status,
         commit_sha: row.commit_sha,
+        content_sha256: row.content_sha256,
       };
     },
 
