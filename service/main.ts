@@ -647,7 +647,7 @@ export async function startService(options: ServiceOptions) {
     const outputReady=(machineId:string):boolean=>{const held=options.reportedOutput?.(machineId);return held?held.bounded_output===1&&!held.capacity.issue&&held.capacity.available_runs>0:nodes.outputReady(machineId);};
     const nodeChannel = createNodeChannel({ nodes });
     // A machine is reached through its own client, over the node channel (nodes.md §5.2).
-    const connect = (target: Machine): RemoteHost => nodeChannel.for(target.id);
+    const connect = options.connect ?? ((target: Machine): RemoteHost => nodeChannel.for(target.id));
     // §1.3: the one-time join materials a round of a task with an open quota is handed,
     // minted when its machine fetches them and good for the setting's span from then. The
     // address the machines it spawns join at is the one that machine reaches this host at.
@@ -741,7 +741,7 @@ export async function startService(options: ServiceOptions) {
       onRunEnded: (runId) => runKnowledgeAuth.revoke(runId),
       invite,
       ...(options.monotonic ? { monotonic: options.monotonic } : {}),
-      connect: options.connect ?? connect,
+      connect,
       // §5.3: a machine whose client speaks another protocol is not a machine out of contact.
       refusesProtocol: (machineId) => nodes.refusesProtocol(machineId),
       // §1.2: a machine that came back by itself is asked about the executors on it through
@@ -1613,7 +1613,10 @@ export async function startService(options: ServiceOptions) {
       log,
       // A folder source waits for its one machine, and a client of another protocol takes no
       // work: both are said on the Task page (docs/design/code-sources.md §2).
-      connected: (machineId) => nodes.connected(machineId),
+      connected: (machineId) => {
+        const machine = machines.get(machineId);
+        return machine !== undefined && connect(machine).connected();
+      },
       refusedProtocol: (machineId) => nodes.refusesProtocol(machineId),
       lostGraceMs,
       frontLead: () => settings.get('dispatch.frontLead'),

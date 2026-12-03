@@ -97,7 +97,7 @@ function compactCatalogTrigger(raw: string, maxChars = DEFAULT_CATALOG_TRIGGER_C
 const catalogLine = (entry: Entry, omitted = false, maxTriggerChars = DEFAULT_CATALOG_TRIGGER_CHARS): string => {
   const trigger = compactCatalogTrigger(entry.when_to_use, maxTriggerChars);
   return omitted
-    ? `- ${entry.title}（${citation(entry.id, entry.revision)}）：${trigger}（快照体积受限，正文未附带）`
+    ? `- ${entry.title}（${citation(entry.id, entry.revision)}）：${trigger}（快照体积受限，Tycho 未附带正文）`
     : `- ${entry.title}（${citation(entry.id, entry.revision)}）：${trigger}。正文：本文件同目录的 \`${knowledgeFile(entry)}\``;
 };
 
@@ -169,8 +169,8 @@ export function fitKnowledgeForRound(
       return entry;
     }
     if (bytes(entry.body) <= limits.entryBytes) return entry;
-    warnings.push(`${citation(entry.id, entry.revision)} 正文超出单条上限，已截断`);
-    return { ...entry, body: truncateUtf8(entry.body, limits.entryBytes, '\n\n…（已截断）') };
+    warnings.push(`${citation(entry.id, entry.revision)} 正文超出单条上限，已由 Tycho 截断`);
+    return { ...entry, body: truncateUtf8(entry.body, limits.entryBytes, '\n\n…（已由 Tycho 截断）') };
   });
 
   let sections = briefSections(working, projectName, named, undefined, nativeSyncedIds);
@@ -214,14 +214,14 @@ export function fitKnowledgeForRound(
         omittedIds.add(item.id);
         filesBytes -= size;
       } else {
-        const nextText = truncateUtf8(item.text!, size - excess, '\n\n…（已截断）');
+        const nextText = truncateUtf8(item.text!, size - excess, '\n\n…（已由 Tycho 截断）');
         filesBytes -= size - bytes(nextText);
         item.text = nextText;
       }
       trimmed.push(citation(item.id, item.revision));
     }
     if (trimmed.length > 0) {
-      warnings.push(`快照知识文件超出上限，已截断或省略 ${trimmed.join('、')}`);
+      warnings.push(`快照知识文件超出上限，已由 Tycho 截断或省略 ${trimmed.join('、')}`);
     }
   }
   // Re-render after snapshot fitting so omitted entries never leave dangling file paths in brief.md.
@@ -234,7 +234,7 @@ export function fitKnowledgeForRound(
     sections = `> 注意：${warning}。\n\n${sections}`;
   }
   if (bytes(sections) > limits.briefBytes) {
-    sections = truncateUtf8(sections, limits.briefBytes, '\n\n…（知识说明超出上限，已截断）\n\n');
+    sections = truncateUtf8(sections, limits.briefBytes, '\n\n…（知识说明超出上限，已由 Tycho 截断）\n\n');
   }
   return { sections, given, ...(warning === undefined ? {} : { warning }) };
 }
@@ -268,10 +268,6 @@ export function knowledgeOverLimit(
   const heaviest = [...entries].sort((a, b) => bytes(b.body) - bytes(a.body)).slice(0, NAMED)
     .map((entry) => `${citation(entry.id, entry.revision)}“${entry.title}”${kib(bytes(entry.body))}（${entry.project_ids === null ? GLOBAL_LABEL : '项目'}·${entry.kind === 'skill' ? KIND_LABELS.skill : LOADING_LABELS[entry.loading]}）`);
   return `知识体积超过建议上限（派发时将自动降级为按需目录或截断）：${problems.join('；')}。最大的几条：${heaviest.join('、')}`;
-}
-
-export function requireWithinLimits(...args: Parameters<typeof knowledgeOverLimit>): string | undefined {
-  return knowledgeOverLimit(...args);
 }
 
 // The ledger selects global entries and this project's entries for the Router (knowledge §4.2).

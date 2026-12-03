@@ -14,6 +14,7 @@ import { cn } from '@/lib/utils';
 const TOOL_TEXT_KEYS: Record<ToolStatus, string> = {
   running: 'tsk.site.toolStatus.running',
   completed: 'tsk.site.toolStatus.completed',
+  negative: 'tsk.site.toolStatus.negative',
   failed: 'tsk.site.toolStatus.failed',
   incomplete: 'tsk.site.toolStatus.incomplete',
 };

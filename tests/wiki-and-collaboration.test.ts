@@ -337,16 +337,18 @@ test('Streamable HTTP MCP, token rotation, client telemetry, and dotfiles bounda
   const fakeHome = mkdtempSync(join(tmpdir(), 'tycho-home-'));
   t.after(() => rmSync(fakeHome, { recursive: true, force: true }));
   mkdirSync(join(fakeHome, '.config', 'chezmoi'), { recursive: true });
-  mkdirSync(join(fakeHome, '.claude'), { recursive: true });
+  mkdirSync(join(fakeHome, '.gemini'), { recursive: true });
+  writeFileSync(join(fakeHome, '.gemini', 'AGENTS.md'), '<!-- tycho:generated:v2 publisher:example -->');
+  mkdirSync(join(fakeHome, '.claude', 'rules'), { recursive: true });
   mkdirSync(join(fakeHome, '.codex'), { recursive: true });
-  writeFileSync(join(fakeHome, '.claude', 'CLAUDE.md'), '# Personal\n<!-- tycho:global-entry:start -->\nrule\n<!-- tycho:global-entry:end -->\n', 'utf8');
+  writeFileSync(join(fakeHome, '.claude', 'rules', 'tycho-knowledge.md'), '# Personal\n<!-- tycho:managed:v2:start publisher:example -->\nrule\n<!-- tycho:managed:v2:end publisher:example -->\n', 'utf8');
   writeFileSync(join(fakeHome, '.codex', 'AGENTS.md'), '# Pure Personal Dotfiles\n', 'utf8');
 
-  const boundary = inspectDotfilesBoundary(fakeHome);
+  const boundary = inspectDotfilesBoundary(fakeHome, {});
   assert.equal(boundary.chezmoi_detected, true);
   assert.equal(boundary.items.find((i) => i.executor === 'claude')?.ownership, 'coexist_block');
   assert.equal(boundary.items.find((i) => i.executor === 'codex')?.ownership, 'external_dotfiles');
-  assert.equal(boundary.items.find((i) => i.executor === 'gemini')?.ownership, 'absent');
+  assert.equal(boundary.items.find((i) => i.executor === 'gemini')?.ownership, 'tycho_managed');
 });
 
 test('Host-managed remote Wiki: normalize URL, auto-clone, remote pull, auto-push on approve, and staleness/deprecated lint', (t) => {

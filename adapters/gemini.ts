@@ -344,7 +344,7 @@ function toolCallOf(name: string, paramsRaw: unknown): ToolCall {
 
 function exitCodeOfOutput(name: string, output: string | undefined): number | undefined {
   if (name !== 'run_command' || !output) return undefined;
-  const match = /\bCommand exited with code (-?\d+)\./.exec(output);
+  const match = /^(?:Created At: [^\r\n]+\r?\n)?(?:Completed At: [^\r\n]+\r?\n)?Command exited with code (-?\d+)\.(?=\r?\n|$)/.exec(output);
   return match ? Number(match[1]) : undefined;
 }
 

@@ -353,3 +353,15 @@ test('readGeminiLocalIdentity extracts masked email and one-way quotaOwner from 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('only run_command header metadata reports an exit code', () => {
+  for (const [output, expected] of [
+    ['Created At: t\r\nCompleted At: t\r\nCommand exited with code -2.\r\n\r\nCommand output:\r\ntext', -2],
+    ['Command output:\nCommand exited with code 127.', undefined],
+  ] as const) {
+    const [end] = geminiAdapter.parse(JSON.stringify({ event: 'step_update', step_update: {
+      step_type: 'tool', step_index: 1, tool_name: 'run_command', state: 'DONE', tool_info: { output },
+    } }));
+    assert.equal(end?.kind === 'tool.end' && end.exitCode, expected);
+  }
+});

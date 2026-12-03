@@ -147,8 +147,8 @@ test('over a limit, the round still opens by downgrading resident entries or tru
   await dispatcher.tick();
   assert.equal(launched.length, 2);
   const secondSnap = snapshotOf(launched[1]!);
-  assert.match(secondSnap.brief, /正文超出单条上限，已截断/);
-  assert.match(secondSnap.brief, /…（已截断）/);
+  assert.match(secondSnap.brief, /正文超出单条上限，已由 Tycho 截断/);
+  assert.match(secondSnap.brief, /…（已由 Tycho 截断）/);
 
   // Back within the limits, the round carries the whole entry unmodified.
   finish(launched[1]!, 's2');
@@ -355,7 +355,7 @@ test('an on-demand body counts towards the snapshot limit and trims gracefully i
   await dispatcher.tick();
   assert.equal(launched.length, 1);
   const firstSnap = snapshotOf(launched[0]!);
-  assert.match(firstSnap.brief, /快照知识文件超出上限，已截断或省略/);
+  assert.match(firstSnap.brief, /快照知识文件超出上限，已由 Tycho 截断或省略/);
   const trimmedFile = snapshotFiles(firstSnap).find(({ path }) => path === `knowledge/${big.id}@1.md`);
   assert.ok(trimmedFile === undefined || Buffer.byteLength(trimmedFile.text, 'utf8') <= 1000);
   // Advisory diagnostic still accurately reports snapshot over-limit without complaining about brief.

@@ -17,6 +17,8 @@ import type { GatewayStatus } from './gateway.ts';
 import type { RouterLaunch } from './session-host.ts';
 import { LOOPBACK, WILDCARD } from './settings.ts';
 import type { Settings } from './settings.ts';
+import { entryTargets } from '../node/global-entry.ts';
+import { executorDirOf } from './home-paths.ts';
 import { keyAccess } from './ssh-key.ts';
 
 export type Level = 'ok' | 'warn' | 'fail';
@@ -474,21 +476,18 @@ export interface DotfilesBoundaryReport {
   items: DotfilesBoundaryItem[];
 }
 
-const TYCHO_MANAGED_MARKER = /tycho:global-entry|由 tycho 生成/;
+const TYCHO_MANAGED_MARKER = /<!--\s*tycho:(?:generated(?::v2)?\b|managed:v2:start\b|global-entry\b)|由 tycho 生成/;
 
 // Read-only audit of external dotfiles (e.g. chezmoi / symlinks) vs Tycho's managed global
 // instruction blocks so each path has a clear single write owner.
-export function inspectDotfilesBoundary(home = homedir()): DotfilesBoundaryReport {
+export function inspectDotfilesBoundary(home = homedir(), env: NodeJS.ProcessEnv = process.env): DotfilesBoundaryReport {
   const chezmoiDetected = existsSync(join(home, '.local', 'share', 'chezmoi'))
     || existsSync(join(home, '.config', 'chezmoi'))
     || existsSync(join(home, '.chezmoi.toml'))
     || existsSync(join(home, '.chezmoi.yaml'));
-  const targets: { executor: string; path: string }[] = [
-    { executor: 'claude', path: join(home, '.claude', 'CLAUDE.md') },
-    { executor: 'codex', path: join(home, '.codex', 'AGENTS.md') },
-    { executor: 'gemini', path: join(home, '.gemini', 'GEMINI.md') },
-    { executor: 'dsh', path: join(home, '.dsh', 'AGENTS.md') },
-  ];
+  const targets = entryTargets().map(({ executor, entry }) => ({
+    executor, path: join(executorDirOf(env, home, entry.home.env, entry.home.dir), entry.file),
+  }));
   const items: DotfilesBoundaryItem[] = targets.map(({ executor, path }) => {
     try {
       const st = lstatSync(path);
@@ -501,7 +500,7 @@ export function inspectDotfilesBoundary(home = homedir()): DotfilesBoundaryRepor
         content = '';
       }
       const hasTychoMarker = TYCHO_MANAGED_MARKER.test(content);
-      const hasManagedBlock = /<!--\s*tycho:global-entry:start/.test(content);
+      const hasManagedBlock = /<!--\s*tycho:(?:global-entry:start|managed:v2:start)\b/.test(content);
       if (isSymlink && hasTychoMarker) {
         return {
           executor,

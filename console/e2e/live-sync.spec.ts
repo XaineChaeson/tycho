@@ -112,5 +112,22 @@ test('real browser sign-in, core route navigation, and live SSE cross-view sync 
 
   await expect(page.locator('main')).toContainText('E2E Live Sync Trigger', { timeout: 10_000 });
 
+  // Freeze the display events to exercise both meanings of exit 1 on the real task page.
+  await page.route('**/api/runs/*/events*', route => route.fulfill({ json: {
+    loaded: true, first_index: 0, events: ['rg legacyFlag src', 'npm test'].flatMap((command, i) => [
+      { kind: 'tool.start', id: String(i), category: 'run', name: 'Bash', title: command, input: command },
+      { kind: 'tool.end', id: String(i), exitCode: 1, isError: false },
+    ]),
+  } }));
+  await page.goto(`${stage.url}/#/task/${stage.running}`);
+  const negative = page.locator('[data-tool][data-status="negative"]');
+  const failed = page.locator('[data-tool][data-status="failed"]');
+  await expect(negative).toContainText(/退出码 1|exit 1/);
+  await expect(failed).toContainText('npm test');
+  await expect(negative.locator('.text-destructive')).toHaveCount(0);
+  await expect(failed.locator('summary .text-destructive')).toBeVisible();
+  await negative.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: test.info().outputPath('timeline.png') });
+
   expect(problems, `unexpected browser console/page errors: ${problems.join('; ')}`).toEqual([]);
 });

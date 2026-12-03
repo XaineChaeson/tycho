@@ -188,11 +188,14 @@ function callOf(tool: string, value: unknown): ToolCall {
 function endOf(line: Json): NormalizedEvent {
   const isError = line.status === 'error';
   const output = string(line.result);
+  const trailer = output && line.truncated !== true && (line.tool === undefined || CATEGORIES[String(line.tool)] === 'run')
+    ? /\[exit code:\s*(-?\d+)\]\s*$/.exec(output) : null;
   const reason = string(object(line.error)?.message) ?? string(line.error);
   return {
     kind: 'tool.end',
     id: line.callId as string,
     isError,
+    ...(trailer ? { exitCode: Number(trailer[1]) } : {}),
     ...(output ? { output: { text: output, ...(line.truncated === true ? { executorTruncated: true as const } : {}) } } : {}),
     ...(reason ? { reason } : {}),
   };

@@ -223,7 +223,7 @@ This raw draft file sits inside \`raw/\` and is intentionally excluded by Tycho'
 const ndjson = (v: unknown): string => `${JSON.stringify(v)}\n`;
 const said = (text: string): string => ndjson({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } });
 const toolCall = (id: string, name: string, input: object = {}): string => ndjson({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } });
-const toolDone = (id: string, failed = false): string => ndjson({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'ok', is_error: failed }] } });
+const toolDone = (id: string, failed = false): string => ndjson({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: failed ? 'AssertionError: retry delay exceeded the limit' : 'ok', is_error: failed }] } });
 
 async function collectSeed(): Promise<{ projectId: string; workId: string; seedMap: Record<string, unknown> }> {
   const dataDir = mkdtempSync(join(tmpdir(), 'tycho-demo-seed-'));
@@ -352,6 +352,8 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     };
     Object.assign(remote.runOf(run1.id), {
       stdout: said('读取 `src/webhooks/retry.ts` 并复现 attempt > 12 时的指数退避溢出。')
+        + toolCall('baseline', 'Bash', { command: 'node --test tests/retry-backoff.test.ts' }) + toolDone('baseline', true)
+        + said('基线测试已复现失败，修复后重跑同一用例。')
         + toolCall('t1', 'Read', { file: 'src/webhooks/retry.ts' }) + toolDone('t1')
         + toolCall('t2', 'Edit', { file: 'src/webhooks/retry.ts' }) + toolDone('t2')
         + toolCall('t3', 'Bash', { command: 'node --test tests/retry-backoff.test.ts' }) + toolDone('t3')

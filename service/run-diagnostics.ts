@@ -1,3 +1,4 @@
+import { expectedExitOne, toolOutcome } from '../shared/tool-outcome.ts';
 // Offline self-explaining Run diagnostics bundle builder.
 // Pure aggregation over ledger rows, trace, normalized display events and stderr slices:
 // never mutates state, never leaks secrets, and honestly reports incomplete coverage.
@@ -585,7 +586,7 @@ function summarizeEvents(
 ): { firstErrorDiagnostic: DiagnosticFirstError; firstWarningDiagnostic: DiagnosticFirstError; tools: ToolSummary; models: ModelEvidence } {
   let firstErrorDiagnostic: DiagnosticFirstError = null;
   let firstWarningDiagnostic: DiagnosticFirstError = null;
-  const openTools = new Map<string, UnfinishedTool>();
+  const openTools = new Map<string, UnfinishedTool & { routineExitOne: boolean }>();
   const failedTools: FailedTool[] = [];
   const byCategory: Record<string, number> = {};
   const reportedModels = new Set<string>();
@@ -627,6 +628,7 @@ function summarizeEvents(
       total += 1;
       byCategory[category] = (byCategory[category] ?? 0) + 1;
       openTools.set(id, {
+        routineExitOne: expectedExitOne(event),
         id,
         name,
         category,
@@ -648,7 +650,8 @@ function summarizeEvents(
         byCategory[category] = (byCategory[category] ?? 0) + 1;
       }
 
-      const failed = event.isError === true || (typeof event.exitCode === 'number' && event.exitCode !== 0);
+      const routine = event.call ? expectedExitOne(event.call) : started?.routineExitOne === true;
+      const failed = toolOutcome(event.isError, event.exitCode, routine) === 'failed';
       if (failed) {
         errorCount += 1;
         if (failedTools.length < MAX_FAILED_TOOLS) {
@@ -683,7 +686,7 @@ function summarizeEvents(
     }
   }
 
-  const unfinishedAll = [...openTools.values()];
+  const unfinishedAll = [...openTools.values()].map(({ routineExitOne: _, ...tool }) => tool);
   return {
     firstErrorDiagnostic,
     firstWarningDiagnostic,

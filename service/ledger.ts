@@ -3188,6 +3188,20 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     return lost;
   }
 
+  // The first missed upload may immediately move to another node. Repeated misses of
+  // the same revision use the existing durable task timer, capped at four cooldowns.
+  function uploadRetryDelay(task: TaskRow): number {
+    const recent = db.all<Pick<RunRow, 'exit_kind' | 'error_json' | 'task_revision'>>(
+      'SELECT exit_kind, error_json, task_revision FROM run WHERE task_id = ? ORDER BY rowid DESC LIMIT 4', task.id,
+    );
+    let misses = 0;
+    for (const round of recent) {
+      if (round.task_revision !== task.revision || !neverStarted(round)) break;
+      misses++;
+    }
+    return misses < 2 ? 0 : tuned('machine.cooldownMs') * 2 ** (misses - 2);
+  }
+
   const lostLimit = (): number => tuned('run.maxLostContinuations');
 
   // §5.5: a lost Run sends its Task back to the queue in the transaction that ends it.
@@ -3198,8 +3212,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   function afterLoss(task: TaskRow, basis: LostBasis, run?: RunRow): { state: 'queued' } | { state: 'held'; reason: string } {
     if (basis === 'superseded') return { state: 'held', reason: SUPERSEDED_REASON };
     if (readSetting<RestoreMark | null>('restore', null)) return { state: 'held', reason: RESTORE_HOLD_REASON };
-    const lost = lostInARow(task.id);
-    if (basis !== 'not_started' && lost >= lostLimit()) return { state: 'held', reason: `连续 ${lost} 次执行都丢失` };
+    const lost = basis === 'not_started' ? 0 : lostInARow(task.id);
+    if (lost >= lostLimit()) return { state: 'held', reason: `连续 ${lost} 次执行都丢失` };
     writeChange(db, 'task.continue', RUNNER, { taskId: task.id, ...(run ? { runId: run.id } : {}) }, {
       reason: LOST_TEXT[basis], basis, ...(run ? { run_id: run.id, host: run.host } : {}),
     });
@@ -3563,7 +3577,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         : `任务“${task.title}”的 Run 已结算，任务转为 ${taskStateLabels[task.state]}`;
     const note = result.residue ? '。Worker 结束后仍有后台进程，已清理' : '';
     // Automatic requeues need only a timeline record.
-    const quiet = (result.accepted_work === true && !result.work_became_ready)
+    const quiet = (result.lost?.basis === 'not_started' && task.state === 'waiting_timer')
+      || (result.accepted_work === true && !result.work_became_ready)
       || (task.state === 'queued' && (result.exit_kind === 'quota' || result.exit_kind === 'lost'
         || result.early_failover === true));
     const compressedReceipt = compressReceiptForWakeup(result.receipt, run.id, tuned('context.receiptSummaryMaxChars'));
@@ -7344,7 +7359,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
               db.run(`UPDATE input SET state = 'queued', run_id = NULL WHERE run_id = ? AND state = 'attached'`, runId);
             }
             const next = afterLoss(task, basis, run);
-            moveTask(task.id, next.state, next.state === 'held' ? { reason: next.reason } : {});
+            const delay = next.state === 'queued' && basis === 'not_started' ? uploadRetryDelay(task) : 0;
+            if (delay > 0) {
+              moveTask(task.id, 'waiting_timer', { wakeAt: new Date(Date.parse(endedAt) + delay).toISOString(), reason: '节点连续未接下任务，稍后自动重试' });
+            } else {
+              moveTask(task.id, next.state, next.state === 'held' ? { reason: next.reason } : {});
+            }
             break;
           }
           case 'requeue': {
