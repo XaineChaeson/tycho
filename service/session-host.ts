@@ -11,13 +11,13 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { ADAPTERS, routerSteerCapability, supportsRouterSteer } from '../adapters/all.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
 import { codexSettings } from '../adapters/tier.ts';
-import { codexAdapter } from '../adapters/codex.ts';
-import { geminiAdapter } from '../adapters/gemini.ts';
 import { codexRouterEnv } from './codex-router-safety.ts';
 import type { Tier, Usage } from '../adapters/types.ts';
 import type { SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
+import type { LeadTurnSteerOutcome, NodeLeadTurnSteerSettlement } from '../shared/node-protocol.ts';
 import type { RouterKnowledge } from './knowledge-brief.ts';
 import type { Ledger } from './ledger.ts';
 import type { ContextRow, MessageRow } from './messages.ts';
@@ -130,6 +130,8 @@ export interface RouterLaunch {
   // The CLI, plus any leading arguments.
   claude: string[];
   executor?: 'claude' | 'codex' | 'gemini';
+  // Probed CLI/ACP version on the executing machine, when already known before launch.
+  executorVersion?: string | null;
   // The file the owner knows that CLI by, where it is not what gets started: npm's shim
   // and not the script behind it. Shown, never run.
   path?: string;
@@ -161,8 +163,8 @@ export interface RouterLaunch {
 const routerSettingsText = (tier: Tier | undefined): string => tier?.text ?? '{}';
 
 function routerInputs(tier: Tier | undefined, executor?: string): MachineInputs {
-  const exec = executor === 'codex' || executor === 'gemini' ? executor : 'claude';
-  const adapter = exec === 'codex' ? codexAdapter : exec === 'gemini' ? geminiAdapter : claudeAdapter;
+  const exec = routerExecutorOf(executor);
+  const adapter = ADAPTERS[exec]!;
   return {
     instructions: instructionsOf(exec, adapter.globalEntry, routerSettingsText(tier), null),
     memory: { scope: adapter.memory?.scope ?? 'unknown', ...(adapter.memory?.why ? { why: adapter.memory.why } : {}) },
@@ -205,6 +207,8 @@ export interface RemoteLeadTurnRunner {
     turnTimeoutMs: number;
     onDraft: (text: string) => void;
     onStatusUnknown?: (unknown: boolean) => void;
+    onSteerOutcomes?: (outcomes: readonly NodeLeadTurnSteerSettlement[]) => void;
+    onSteerReady?: () => void;
   }): Promise<{
     ok: boolean;
     replied: boolean;
@@ -225,7 +229,7 @@ export interface RemoteLeadTurnRunner {
     leadId: string,
     text: string,
     messageIds: readonly string[],
-  ): Promise<{ steered: boolean; reason?: string }>;
+  ): Promise<{ steered: boolean; outcome?: LeadTurnSteerOutcome; requestId?: string; reason?: string }>;
 }
 
 export interface SessionHostOptions {
@@ -300,7 +304,12 @@ interface RemoteTurnState {
   contextId: string;
   startedAt: string;
   steeredIds: Set<string>;
+  // Timed-out or ambiguous remote steers awaiting settlement via `lead_turn_status.steer_outcomes`.
+  unknownSteers: Map<string, { ids: readonly string[]; segmentId: string | null }>;
+  // Late/early settlement records observed on status polls before or after `steerTurn()` returns.
+  steerOutcomesSeen: Map<string, NodeLeadTurnSteerSettlement>;
   steerUnsupported: boolean;
+  ending?: boolean;
   statusUnknown?: boolean;
   settledAs?: 'processed' | 'unverified';
 }
@@ -317,6 +326,7 @@ interface Driver {
   remoteActive?: boolean;
   remoteTurn?: RemoteTurnState;
   steering?: boolean;
+  steeringPromise?: Promise<void>;
   proc?: Proc;
   exchanging?: Exchange;
   turn?: Turn;
@@ -335,11 +345,31 @@ interface Driver {
   unusableDir?: string;
 }
 
+interface LocalSteerResult {
+  steered: boolean;
+  outcome: LeadTurnSteerOutcome;
+  requestId?: string;
+  reason?: string;
+}
+
+interface LocalSteerEntry {
+  requestId: string;
+  turn: Turn;
+  segmentId: string | null;
+  messageIds: readonly string[];
+  timer?: NodeJS.Timeout;
+  timedOut: boolean;
+  finalStatus: 'pending' | 'accepted' | 'rejected' | 'unknown';
+  resolveWait?: (res: LocalSteerResult) => void;
+}
+
 interface Proc {
   driver: Driver;
   child: ChildProcessWithoutNullStreams;
   context: ContextRow;
   launch: RouterLaunch;
+  // Actual runtime version known for this process (from host probe or `system:init` `executor_version`).
+  executorVersion: string | null;
   loginId: string | null;
   quotaGeneration: string | null;
   // The account's token this process was started with. Kept apart from `launch`, which
@@ -355,7 +385,7 @@ interface Proc {
   // It can no longer be driven, whether or not it is still running.
   broken: boolean;
   control?: Control;
-  steers: Map<string, { timer: NodeJS.Timeout; resolve(res: { steered: boolean; reason?: string }): void }>;
+  steers: Map<string, LocalSteerEntry>;
   reaped?: Promise<void>;
   stderr: string;
   // When the CLI last said its quota comes back, for the rest a used-up quota begins.
@@ -403,8 +433,13 @@ interface Turn {
   startedAt: string;
   // Message IDs already eagerly steered into this turn (prevents duplicate steering).
   steeredIds: Set<string>;
+  // Steered message IDs whose delivery outcome timed out or became ambiguous (never auto-resent).
+  unknownSteerIds: Set<string>;
+  // Local steer requests still tracked on `proc.steers` for this turn (including timed-out ones awaiting late ACK).
+  pendingSteers: Set<LocalSteerEntry>;
   // Set true if the underlying process confirmed it does not support mid-turn steering.
   steerUnsupported: boolean;
+  settledAs?: 'processed' | 'unverified';
   // The process the message went to: a tool call is admitted only from it.
   proc?: Proc;
   // Tools only act on behalf of a message whose text has been sent.
@@ -863,6 +898,7 @@ export function createSessionHost(options: SessionHostOptions) {
     current.broken = true;
     d.acceptingTools = false;
     closeControl(current);
+    closeSteers(current, 'broken');
     if (d.exchanging?.proc === current) endExchange(d, { kind: 'broken' });
     // Inside a turn, the turn's own ending takes care of it.
     else if (!d.turn) void reap(current);
@@ -881,6 +917,9 @@ export function createSessionHost(options: SessionHostOptions) {
   function onInit(current: Proc, event: Record<string, any>): void {
     const d = current.driver;
     current.initSeen = true;
+    if (typeof event.executor_version === 'string' && event.executor_version.trim() !== '') {
+      current.executorVersion = event.executor_version.trim();
+    }
     if (!hasTychoTools(event.tools, tychoToolsOf(d))) {
       bindingUnavailable('负责人工具列表不符，已停止：' + JSON.stringify(event.tools), d);
       // Now, not after the turn unwinds: this one is already on its way to the model.
@@ -896,12 +935,74 @@ export function createSessionHost(options: SessionHostOptions) {
       current.context.session_ref = event.session_id;
       quietly('写入会话引用', () => ledger.setContextRef(current.context.id, event.session_id));
     }
+    if (d.turn && !d.steering) {
+      void trySteerActiveTurn(d);
+    }
+  }
+
+  function attachSteeredRows(
+    d: Driver,
+    target: { kind: 'local'; turn: Turn } | { kind: 'remote'; turn: RemoteTurnState },
+    segmentId: string | null,
+    ids: readonly string[],
+  ): number {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return 0;
+    const stillSame = target.kind === 'remote' ? d.remoteTurn === target.turn : d.turn === target.turn;
+    const turnMessageId = target.turn.message.id;
+    const attachedRows = ledger.attachSteeredMessages(d.projectId, d.leadId, turnMessageId, segmentId, unique);
+    for (const row of attachedRows) {
+      target.turn.steeredIds.add(row.id);
+      if (stillSame) {
+        target.turn.attached.push(row);
+        publish('message', row);
+        observe((o) => o.onTurnStart(row.id));
+      } else {
+        const finalState = target.turn.settledAs ?? 'processed';
+        quietly('同步收尾刚热插的消息', () => ledger.finishMessage(row.id, finalState));
+        publish('message', ledger.getMessage(row.id));
+        observe((o) => o.onTurnEnd(row.id, finalState, false));
+      }
+    }
+    if (attachedRows.length > 0) publish('changed', {});
+    return attachedRows.length;
+  }
+
+  function settleUnknownSteers(
+    d: Driver,
+    turnMessageId: string,
+    segmentId: string | null,
+    ids: readonly string[],
+  ): void {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return;
+    let settled: MessageRow[] = [];
+    quietly('标记送达状态未知的热插消息为待核实', () => {
+      settled = ledger.transaction(() => {
+        const rows = ledger.attachSteeredMessages(d.projectId, d.leadId, turnMessageId, segmentId, unique);
+        for (const row of rows) {
+          ledger.finishMessage(row.id, 'unverified');
+          options.notify?.unverified(row, { committedBy: turnMessageId });
+        }
+        return rows;
+      });
+    });
+    for (const row of settled) {
+      publish('message', ledger.getMessage(row.id));
+      observe((observer) => observer.onTurnEnd(row.id, 'unverified', false));
+    }
+    if (settled.length > 0) publish('changed', {});
   }
 
   function closeSteers(current: Proc, reason = 'ended'): void {
     for (const entry of current.steers.values()) {
       clearTimeout(entry.timer);
-      entry.resolve({ steered: false, reason });
+      entry.timer = undefined;
+      if (entry.finalStatus === 'pending') entry.finalStatus = 'unknown';
+      entry.turn.pendingSteers.delete(entry);
+      const resolveWait = entry.resolveWait;
+      entry.resolveWait = undefined;
+      resolveWait?.({ steered: false, outcome: 'unknown', requestId: entry.requestId, reason });
     }
     current.steers.clear();
   }
@@ -911,12 +1012,38 @@ export function createSessionHost(options: SessionHostOptions) {
     if (reqId && current.steers.has(reqId)) {
       const entry = current.steers.get(reqId)!;
       clearTimeout(entry.timer);
+      entry.timer = undefined;
       current.steers.delete(reqId);
+      entry.turn.pendingSteers.delete(entry);
       const ok = response?.subtype === 'success';
-      entry.resolve({
-        steered: ok,
-        ...(ok ? {} : { reason: typeof response?.error === 'string' ? response.error : 'rejected' }),
-      });
+      const reason = typeof response?.error === 'string' ? response.error : 'rejected';
+      entry.finalStatus = ok ? 'accepted' : 'rejected';
+      for (const id of entry.messageIds) entry.turn.unknownSteerIds.delete(id);
+      if (!entry.timedOut && entry.resolveWait) {
+        const resolveWait = entry.resolveWait;
+        entry.resolveWait = undefined;
+        resolveWait({
+          steered: ok,
+          outcome: ok ? 'accepted' : 'rejected',
+          requestId: reqId,
+          ...(ok ? {} : { reason }),
+        });
+        return;
+      }
+      // Late control response after host wait timeout: reconcile without re-sending.
+      if (ok) {
+        const attachedCount = attachSteeredRows(
+          current.driver,
+          { kind: 'local', turn: entry.turn },
+          entry.segmentId,
+          entry.messageIds,
+        );
+        if (attachedCount > 0 && current.driver.turn === entry.turn && !current.driver.steering) {
+          void trySteerActiveTurn(current.driver);
+        }
+      } else if (reason === 'unsupported') {
+        entry.turn.steerUnsupported = true;
+      }
       return;
     }
     if (!current.control || reqId !== current.control.id) return;
@@ -1106,6 +1233,9 @@ export function createSessionHost(options: SessionHostOptions) {
         child,
         context,
         launch: heldLaunch(spec),
+        executorVersion: typeof spec.executorVersion === 'string' && spec.executorVersion.trim() !== ''
+          ? spec.executorVersion.trim()
+          : null,
         loginId, quotaGeneration,
         ...(loginToken === undefined || loginToken === '' ? {} : { secret: loginToken }),
         token,
@@ -1616,6 +1746,8 @@ export function createSessionHost(options: SessionHostOptions) {
       attached,
       startedAt: new Date().toISOString(),
       steeredIds: new Set(),
+      unknownSteerIds: new Set(),
+      pendingSteers: new Set(),
       steerUnsupported: false,
       sent: false,
       interrupted: false,
@@ -1688,14 +1820,23 @@ export function createSessionHost(options: SessionHostOptions) {
       }
       if (running) await afterExchange(outcome, current, running);
       await settleCalls(current);
+      if (d.steeringPromise) await d.steeringPromise;
       if (outcome.kind === 'result' && !outcome.isError && !current.interrupted) {
+        current.settledAs = 'processed';
         replied = finishProcessed(current, outcome.text);
         finished = true;
       }
     } catch (err) {
       log(`回合失败：${String(err)}`);
     } finally {
+      if (!current.settledAs) current.settledAs = 'unverified';
       d.turn = undefined;
+      for (const entry of current.pendingSteers) {
+        clearTimeout(entry.timer);
+        entry.timer = undefined;
+        running?.steers.delete(entry.requestId);
+      }
+      current.pendingSteers.clear();
       if (running) {
         if (!running.resumed && running.opening === undefined) {
           running.opening = running.contextTokens ?? null;
@@ -1703,6 +1844,10 @@ export function createSessionHost(options: SessionHostOptions) {
         }
         quietly('写入回合时间', () => ledger.touchContext(running.context.id, running.contextTokens));
       }
+    }
+    if (current.unknownSteerIds.size > 0) {
+      settleUnknownSteers(d, message.id, current.message.segment_id ?? null, [...current.unknownSteerIds]);
+      current.unknownSteerIds.clear();
     }
     // A resume the CLI refused by itself (§3 "续接失败"): no init was seen and no tool was
     // admitted, so nothing of the turn was carried out. The message goes back to the queue, in its
@@ -1903,6 +2048,8 @@ export function createSessionHost(options: SessionHostOptions) {
             contextId: context.id,
             startedAt: new Date().toISOString(),
             steeredIds: new Set(),
+            unknownSteers: new Map(),
+            steerOutcomesSeen: new Map(),
             steerUnsupported: false,
           };
           d.remoteActive = true;
@@ -1952,6 +2099,24 @@ export function createSessionHost(options: SessionHostOptions) {
                 remoteTurn.statusUnknown = unknown;
                 publish('changed', {});
               },
+              onSteerReady: () => {
+                if (d.remoteTurn === remoteTurn && !remoteTurn.ending && !d.steering) {
+                  void trySteerActiveTurn(d);
+                }
+              },
+              onSteerOutcomes: (outcomes) => {
+                for (const item of outcomes) {
+                  remoteTurn.steerOutcomesSeen.set(item.request_id, item);
+                  const pending = remoteTurn.unknownSteers.get(item.request_id);
+                  if (!pending) continue;
+                  remoteTurn.unknownSteers.delete(item.request_id);
+                  if (item.status === 'accepted') {
+                    attachSteeredRows(d, { kind: 'remote', turn: remoteTurn }, pending.segmentId, pending.ids);
+                  } else if (item.reason === 'unsupported') {
+                    remoteTurn.steerUnsupported = true;
+                  }
+                }
+              },
               onDraft: (chunk) => {
                 draftText = chunk;
                 if (draftText.trim() !== '') {
@@ -1968,6 +2133,8 @@ export function createSessionHost(options: SessionHostOptions) {
                 }
               },
             });
+            remoteTurn.ending = true;
+            if (d.steeringPromise) await d.steeringPromise;
             if (res.sessionRef && res.sessionRef !== context.session_ref) {
               ledger.setContextRef(context.id, res.sessionRef);
             }
@@ -2091,6 +2258,13 @@ export function createSessionHost(options: SessionHostOptions) {
             d.lastRemoteError = safeErr;
             publish('changed', {});
           } finally {
+            remoteTurn.ending = true;
+            if (d.steeringPromise) await d.steeringPromise;
+            if (remoteTurn.unknownSteers.size > 0) {
+              const unresolvedIds = [...remoteTurn.unknownSteers.values()].flatMap((each) => each.ids);
+              remoteTurn.unknownSteers.clear();
+              settleUnknownSteers(d, taken.message.id, remoteTurn.segmentId, unresolvedIds);
+            }
             d.remoteActive = false;
             d.remoteTurn = undefined;
             publish('changed', {});
@@ -2159,27 +2333,82 @@ export function createSessionHost(options: SessionHostOptions) {
     }
   }
 
-  function steerLocalCodex(proc: Proc, text: string): Promise<{ steered: boolean; reason?: string }> {
-    if (proc.gone || proc.broken || proc.launch.executor !== 'codex') {
-      return Promise.resolve({ steered: false, reason: 'unsupported' });
+  function steerLocalTurn(
+    proc: Proc,
+    turn: Turn,
+    segmentId: string | null,
+    text: string,
+    messageIds: readonly string[],
+  ): { promise: Promise<LocalSteerResult>; entry?: LocalSteerEntry } {
+    const executor = proc.launch.executor;
+    const adapter = executor ? ADAPTERS[executor] : undefined;
+    if (!proc.initSeen && proc.executorVersion === null && adapter?.routerSteer.supported && adapter.routerSteer.minVersion) {
+      return { promise: Promise.resolve({ steered: false, outcome: 'rejected', reason: 'not_ready' }) };
+    }
+    const capability = routerSteerCapability(executor, proc.executorVersion);
+    if (!capability.supported) {
+      return { promise: Promise.resolve({ steered: false, outcome: 'rejected', reason: 'unsupported' }) };
+    }
+    if (proc.gone || proc.broken) {
+      return { promise: Promise.resolve({ steered: false, outcome: 'rejected', reason: 'not_running' }) };
     }
     const id = `steer-${randomUUID()}`;
-    return new Promise<{ steered: boolean; reason?: string }>((resolve) => {
+    let entry!: LocalSteerEntry;
+    const promise = new Promise<LocalSteerResult>((resolve) => {
+      entry = {
+        requestId: id,
+        turn,
+        segmentId,
+        messageIds: [...messageIds],
+        timedOut: false,
+        finalStatus: 'pending',
+        resolveWait: resolve,
+      };
       const timer = setTimeout(() => {
-        if (!proc.steers.delete(id)) return;
-        resolve({ steered: false, reason: 'timeout' });
+        if (entry.finalStatus !== 'pending' || entry.timedOut) return;
+        entry.timedOut = true;
+        entry.timer = undefined;
+        // Keep `entry` in `proc.steers` and `turn.pendingSteers` so a late `control_response`
+        // reconciles without ever re-sending the same message.
+        const resolveWait = entry.resolveWait;
+        entry.resolveWait = undefined;
+        resolveWait?.({ steered: false, outcome: 'unknown', requestId: id, reason: 'timeout' });
       }, Math.min(controlTimeoutMs(), 5_000));
       timer.unref?.();
-      proc.steers.set(id, { timer, resolve });
-      writeLine(proc, steerLine(id, text));
+      entry.timer = timer;
+      proc.steers.set(id, entry);
+      turn.pendingSteers.add(entry);
+      try {
+        writeLine(proc, steerLine(id, text));
+      } catch (err) {
+        clearTimeout(entry.timer);
+        entry.timer = undefined;
+        proc.steers.delete(id);
+        turn.pendingSteers.delete(entry);
+        entry.finalStatus = 'rejected';
+        entry.resolveWait = undefined;
+        resolve({ steered: false, outcome: 'rejected', requestId: id, reason: String(err) });
+      }
     });
+    return { promise, entry };
   }
 
-  async function trySteerActiveTurn(d: Driver): Promise<void> {
-    if (d.steering || stopped || halted || restarting || ledger.dispatchConditions().degraded) return;
-    const isRemote = Boolean(d.remoteActive && d.remoteTurn && d.leadId && options.remoteLeadTurn?.steerTurn);
+  function trySteerActiveTurn(d: Driver): Promise<void> {
+    if (d.steering || stopped || halted || restarting || ledger.dispatchConditions().degraded) {
+      return d.steeringPromise ?? Promise.resolve();
+    }
+    const isRemote = Boolean(d.remoteActive && d.remoteTurn && !d.remoteTurn.ending && d.leadId && options.remoteLeadTurn?.steerTurn);
     const localTurn = d.turn;
-    const isLocalCodex = Boolean(
+    const localExecutor = d.proc?.launch.executor;
+    const localAdapter = localExecutor ? ADAPTERS[localExecutor] : undefined;
+    const localWaitingVersion = Boolean(
+      d.proc
+      && !d.proc.initSeen
+      && d.proc.executorVersion === null
+      && localAdapter?.routerSteer.supported
+      && localAdapter.routerSteer.minVersion,
+    );
+    const isLocalSteerable = Boolean(
       !isRemote
       && localTurn?.sent
       && !localTurn.interrupted
@@ -2188,11 +2417,12 @@ export function createSessionHost(options: SessionHostOptions) {
       && d.proc
       && !d.proc.gone
       && !d.proc.broken
-      && d.proc.launch.executor === 'codex',
+      && !localWaitingVersion
+      && supportsRouterSteer(localExecutor, d.proc.executorVersion),
     );
-    if (!isRemote && !isLocalCodex) return;
+    if (!isRemote && !isLocalSteerable) return Promise.resolve();
     const activeRemote = isRemote ? d.remoteTurn! : undefined;
-    if (activeRemote?.steerUnsupported) return;
+    if (activeRemote?.steerUnsupported) return Promise.resolve();
 
     const segmentId = activeRemote ? activeRemote.segmentId : (d.proc?.context.segment_id ?? null);
     const steeredIds = activeRemote ? activeRemote.steeredIds : localTurn!.steeredIds;
@@ -2201,46 +2431,87 @@ export function createSessionHost(options: SessionHostOptions) {
       excludeIds: [...steeredIds],
       limit: 4,
     });
-    if (candidates.length === 0) return;
+    if (candidates.length === 0) return Promise.resolve();
 
-    d.steering = true;
-    try {
-      const steerText = renderSteeredBatch(candidates);
-      const ids = candidates.map((m) => m.id);
-      const outcome = activeRemote
-        ? await options.remoteLeadTurn!.steerTurn!(d.projectId, d.leadId!, steerText, ids)
-        : await steerLocalCodex(d.proc!, steerText);
-      if (!outcome.steered) {
-        if (outcome.reason === 'unsupported') {
-          if (activeRemote) activeRemote.steerUnsupported = true;
-          else if (localTurn) localTurn.steerUnsupported = true;
-        }
-        return;
-      }
-      // Verify the same turn is still active; if it settled while steer ack was in flight,
-      // settle the newly attached rows identically so none can ever stay stuck in `processing`.
-      const stillSame = activeRemote ? d.remoteTurn === activeRemote : d.turn === localTurn;
-      const turnMessageId = activeRemote ? activeRemote.message.id : localTurn!.message.id;
-      const attachedRows = ledger.attachSteeredMessages(d.projectId, d.leadId, turnMessageId, segmentId, ids);
-      for (const row of attachedRows) {
-        steeredIds.add(row.id);
-        if (stillSame) {
-          if (activeRemote) activeRemote.attached.push(row);
-          else localTurn!.attached.push(row);
-          publish('message', row);
-          observe((o) => o.onTurnStart(row.id));
+    let run!: Promise<void>;
+    run = (async () => {
+      d.steering = true;
+      let shouldCheckMore = false;
+      try {
+        const steerText = renderSteeredBatch(candidates);
+        const ids = candidates.map((m) => m.id);
+        let outcome: { steered: boolean; outcome?: LeadTurnSteerOutcome; requestId?: string; reason?: string };
+        let localEntry: LocalSteerEntry | undefined;
+        if (activeRemote) {
+          outcome = await options.remoteLeadTurn!.steerTurn!(d.projectId, d.leadId!, steerText, ids);
         } else {
-          const finalState = activeRemote?.settledAs ?? 'processed';
-          quietly('同步收尾刚热插的消息', () => ledger.finishMessage(row.id, finalState));
-          publish('message', ledger.getMessage(row.id));
+          const startedSteer = steerLocalTurn(d.proc!, localTurn!, segmentId, steerText, ids);
+          localEntry = startedSteer.entry;
+          outcome = await startedSteer.promise;
         }
+        if (!outcome.steered) {
+          const classified: LeadTurnSteerOutcome =
+            outcome.outcome ?? (outcome.reason === 'timeout' || outcome.reason === 'in_flight' ? 'unknown' : 'rejected');
+          if (classified === 'unknown') {
+            if (activeRemote) {
+              const reqId = outcome.requestId ?? `unknown-${ulid()}`;
+              const seen = activeRemote.steerOutcomesSeen.get(reqId);
+              if (seen?.status === 'accepted') {
+                const count = attachSteeredRows(d, { kind: 'remote', turn: activeRemote }, segmentId, ids);
+                shouldCheckMore = count > 0 && d.remoteTurn === activeRemote && !activeRemote.ending;
+              } else if (seen?.status === 'rejected') {
+                for (const id of ids) steeredIds.add(id);
+                if (seen.reason === 'unsupported') activeRemote.steerUnsupported = true;
+              } else {
+                // Delivery status is unknown: never auto-resend; reconcile on late outcome or mark unverified at turn end.
+                for (const id of ids) steeredIds.add(id);
+                activeRemote.unknownSteers.set(reqId, { ids, segmentId });
+              }
+            } else if (localTurn) {
+              if (localEntry?.finalStatus === 'accepted') {
+                shouldCheckMore = d.turn === localTurn;
+              } else if (localEntry?.finalStatus === 'rejected') {
+                for (const id of ids) steeredIds.add(id);
+              } else {
+                for (const id of ids) {
+                  steeredIds.add(id);
+                  localTurn.unknownSteerIds.add(id);
+                }
+              }
+            }
+            return;
+          }
+          if (outcome.reason === 'unsupported') {
+            if (activeRemote) activeRemote.steerUnsupported = true;
+            else if (localTurn) localTurn.steerUnsupported = true;
+          } else if (outcome.reason !== 'not_ready' && outcome.reason !== 'not_running') {
+            // Explicitly rejected by the active turn: leave in `received` for next turn, avoid re-trying in this turn.
+            for (const id of ids) steeredIds.add(id);
+          }
+          return;
+        }
+        const stillSame = activeRemote ? (d.remoteTurn === activeRemote && !activeRemote.ending) : d.turn === localTurn;
+        const attachedCount = attachSteeredRows(
+          d,
+          activeRemote ? { kind: 'remote', turn: activeRemote } : { kind: 'local', turn: localTurn! },
+          segmentId,
+          ids,
+        );
+        if (attachedCount > 0) {
+          shouldCheckMore = stillSame;
+        }
+      } catch (err) {
+        log(`实时插入活跃回合失败（已留在队列等待下一轮）：${String(err)}`);
+      } finally {
+        d.steering = false;
+        if (d.steeringPromise === run) d.steeringPromise = undefined;
       }
-      if (attachedRows.length > 0) publish('changed', {});
-    } catch (err) {
-      log(`实时插入活跃回合失败（已留在队列等待下一轮）：${String(err)}`);
-    } finally {
-      d.steering = false;
-    }
+      if (shouldCheckMore) {
+        await trySteerActiveTurn(d);
+      }
+    })();
+    d.steeringPromise = run;
+    return run;
   }
 
   function kickScope(projectId: string, leadId: string | null = null): void {

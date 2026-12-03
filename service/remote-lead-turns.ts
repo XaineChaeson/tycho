@@ -5,12 +5,15 @@
 // - Secrets (ephemeral turn MCP bearer token + optional account token) are delivered strictly
 //   over `POST /api/node/lead-turns/:turnId/credential`, never inside `NodeCommand`.
 import { setTimeout as sleep } from 'node:timers/promises';
+import { ADAPTERS, supportsRouterSteer } from '../adapters/all.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
 import type {
+  LeadTurnSteerOutcome,
   NodeLeadTurnCredentialAnswer,
   NodeLeadTurnStartResult,
   NodeLeadTurnStatusResult,
   NodeLeadTurnSteerResult,
+  NodeLeadTurnSteerSettlement,
 } from '../shared/node-protocol.ts';
 import { LEAD_POLL_REPLIES } from '../shared/performance.ts';
 import type { LeadPollOutcome } from './db.ts';
@@ -29,10 +32,14 @@ interface PendingTurnCredential {
 
 interface ActiveRemoteTurn {
   turnId: string;
+  executor: string;
+  executorVersion: string | null;
+  initSeen: boolean;
   machineId: string;
   machineUid: string;
   cancel: AbortController;
   stopping?: Promise<void>;
+  steers: Map<string, { messageIds: readonly string[]; settled: boolean }>;
 }
 
 export interface CreateRemoteLeadTurnsOptions {
@@ -199,27 +206,80 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     leadId: string,
     text: string,
     messageIds: readonly string[],
-  ): Promise<{ steered: boolean; reason?: string }> {
+  ): Promise<{ steered: boolean; outcome?: LeadTurnSteerOutcome; requestId?: string; reason?: string }> {
     const key = scopeKey(projectId, leadId);
     const active = activeTurns.get(key);
     if (!active || active.cancel.signal.aborted || !nodes.connected(active.machineId) || !sameMachine(active)) {
-      return { steered: false, reason: 'not_running' };
+      return { steered: false, outcome: 'rejected', reason: 'not_running' };
     }
+    const adapter = ADAPTERS[active.executor];
+    if (!active.initSeen && active.executorVersion === null && adapter?.routerSteer.supported && adapter.routerSteer.minVersion) {
+      return { steered: false, outcome: 'rejected', reason: 'not_ready' };
+    }
+    if (!supportsRouterSteer(active.executor, active.executorVersion)) {
+      return { steered: false, outcome: 'rejected', reason: 'unsupported' };
+    }
+    const requestId = `steer-${ulid()}`;
+    active.steers.set(requestId, { messageIds: [...messageIds], settled: false });
     try {
       const res = await nodes.send(
         active.machineId,
-        { kind: 'lead_turn_steer', turn_id: active.turnId, text },
+        { kind: 'lead_turn_steer', turn_id: active.turnId, text, request_id: requestId },
         Math.min(options.commandTimeoutMs ?? 10_000, 8_000),
       ) as NodeLeadTurnSteerResult;
-      if (res?.steered === true) {
-        leadTurnAuth.attachMessages(active.turnId, messageIds);
-        return { steered: true };
+      const resolvedId = typeof res?.request_id === 'string' && res.request_id !== '' ? res.request_id : requestId;
+      if (resolvedId !== requestId) {
+        const entry = active.steers.get(requestId);
+        if (entry) {
+          active.steers.delete(requestId);
+          active.steers.set(resolvedId, entry);
+        }
       }
-      return { steered: false, ...(res?.reason ? { reason: res.reason } : {}) };
+      if (res?.steered === true) {
+        const entry = active.steers.get(resolvedId);
+        if (entry) entry.settled = true;
+        leadTurnAuth.attachMessages(active.turnId, messageIds);
+        return { steered: true, outcome: 'accepted', requestId: resolvedId };
+      }
+      const outcome: LeadTurnSteerOutcome =
+        res?.outcome ?? (res?.reason === 'timeout' || res?.reason === 'in_flight' ? 'unknown' : 'rejected');
+      if (outcome === 'rejected') {
+        active.steers.delete(resolvedId);
+      }
+      return {
+        steered: false,
+        outcome,
+        requestId: resolvedId,
+        ...(res?.reason ? { reason: res.reason } : {}),
+      };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      return { steered: false, reason: /不认识的命令/.test(msg) ? 'unsupported' : msg };
+      const definitelyNotDelivered =
+        (err instanceof NodeCommandTimeout && err.phase === 'queued')
+        || err instanceof NodeRefused
+        || /不认识的命令/.test(msg);
+      if (definitelyNotDelivered) {
+        active.steers.delete(requestId);
+        return {
+          steered: false,
+          outcome: 'rejected',
+          requestId,
+          reason: /不认识的命令/.test(msg) ? 'unsupported' : msg,
+        };
+      }
+      // Command was dispatched to the node before timeout/disconnect: delivery is unknown;
+      // retain correlation so a subsequent `lead_turn_status` poll can settle it cleanly.
+      return { steered: false, outcome: 'unknown', requestId, reason: msg };
     }
+  }
+
+  function isValidSteerOutcomes(value: unknown): value is NodeLeadTurnSteerSettlement[] {
+    return Array.isArray(value) && value.every((item) =>
+      item !== null
+      && typeof item === 'object'
+      && typeof (item as NodeLeadTurnSteerSettlement).request_id === 'string'
+      && ((item as NodeLeadTurnSteerSettlement).status === 'accepted' || (item as NodeLeadTurnSteerSettlement).status === 'rejected')
+      && ((item as NodeLeadTurnSteerSettlement).reason === undefined || typeof (item as NodeLeadTurnSteerSettlement).reason === 'string'));
   }
 
   async function pollStatus(active: ActiveRemoteTurn, projectId: string, timeout: number) {
@@ -236,12 +296,14 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           && (candidate.draft === undefined || typeof candidate.draft === 'string')
           && (candidate.error === undefined || typeof candidate.error === 'string')
           && (candidate.session_ref == null || typeof candidate.session_ref === 'string')
+          && (candidate.executor_version == null || typeof candidate.executor_version === 'string')
           && (candidate.context_tokens == null || Number.isFinite(candidate.context_tokens))
           && (candidate.exit_code == null || Number.isInteger(candidate.exit_code))
           && (candidate.init_seen === undefined || typeof candidate.init_seen === 'boolean')
           && (candidate.resumed === undefined || typeof candidate.resumed === 'boolean')
           && (candidate.confirmed_receipts === undefined || Array.isArray(candidate.confirmed_receipts)
-            && candidate.confirmed_receipts.every((id) => typeof id === 'string'))) {
+            && candidate.confirmed_receipts.every((id) => typeof id === 'string'))
+          && (candidate.steer_outcomes === undefined || isValidSteerOutcomes(candidate.steer_outcomes))) {
           status = candidate;
           outcome = candidate.state;
         } else {
@@ -302,7 +364,21 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       };
       pendingCredentials.set(turnId, { machineId: args.machineId, machineUid: args.machineUid, answer: credAnswer });
 
-      const active: ActiveRemoteTurn = { turnId, machineId: args.machineId, machineUid: args.machineUid, cancel: new AbortController() };
+      const reportedExecVersion = args.spec.executorVersion
+        ?? nodes.reportedExecutors?.(args.machineId)?.executors.find((each) => each.executor === executor)?.version
+        ?? null;
+      const active: ActiveRemoteTurn = {
+        turnId,
+        executor,
+        executorVersion: typeof reportedExecVersion === 'string' && reportedExecVersion.trim() !== ''
+          ? reportedExecVersion.trim()
+          : null,
+        initSeen: false,
+        machineId: args.machineId,
+        machineUid: args.machineUid,
+        cancel: new AbortController(),
+        steers: new Map(),
+      };
       activeTurns.set(key, active);
       const trace = (phase: string) => log(`lead_turn turn_id=${turnId} phase=${phase}`);
       let unknownSince: number | undefined;
@@ -330,6 +406,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
             project_id: args.projectId,
             lead_id: args.leadId,
             executor,
+            ...(active.executorVersion ? { executor_version: active.executorVersion } : {}),
             local_access: 'readonly',
             system_prompt: args.prompt,
             input_text: args.inputText,
@@ -394,8 +471,31 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
             args.onStatusUnknown?.(false);
           }
 
-          if (status.init_seen === true) lastInitSeen = true;
+          const prevInitSeen = active.initSeen;
+          const prevVersion = active.executorVersion;
+          if (status.init_seen === true) {
+            lastInitSeen = true;
+            active.initSeen = true;
+          }
+          if (typeof status.executor_version === 'string' && status.executor_version.trim() !== '') {
+            active.executorVersion = status.executor_version.trim();
+          }
+          if ((!prevInitSeen && active.initSeen) || (prevVersion === null && active.executorVersion !== null)) {
+            args.onSteerReady?.();
+          }
           confirmNewReceipts(status.confirmed_receipts);
+          if (status.steer_outcomes && status.steer_outcomes.length > 0) {
+            for (const settled of status.steer_outcomes) {
+              const entry = active.steers.get(settled.request_id);
+              if (entry && !entry.settled) {
+                entry.settled = true;
+                if (settled.status === 'accepted') {
+                  leadTurnAuth.attachMessages(active.turnId, entry.messageIds);
+                }
+              }
+            }
+            args.onSteerOutcomes?.(status.steer_outcomes);
+          }
 
           if (typeof status.draft === 'string' && status.draft !== lastDraft && status.draft.length >= lastDraft.length) {
             lastDraft = status.draft;

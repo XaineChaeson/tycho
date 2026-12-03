@@ -84,6 +84,7 @@ Run `npm run docs:check` for terminology, source contracts and generated referen
 - **Keep the server zero-dependency**: do not add runtime `dependencies` to root `package.json`.
 - **Single Source of Truth**:
   - Settings live in `service/settings.ts` — run `npm run docs:gen` after adding/changing settings or CLI help.
+  - Generic executor capabilities (such as `canRoute` and `routerSteer`) live on `Adapter` in `adapters/types.ts` and must be declared explicitly by every adapter in `adapters/all.ts` (including a concrete upstream protocol reason when unsupported). Do not hardcode executor names in core orchestration (`service/` / `node/`); `npm run check:arch` and `tests/router-steer-conformance.test.ts` enforce this mechanically.
   - Shared UI/server labels live in `shared/`.
   - Console design tokens live in `console/src/index.css`.
 - **No personal or proprietary data in tests/fixtures**: use synthetic paths (`/home/dev/...`, `C:\Users\dev\...`), synthetic emails (`alice@example.com`), and synthetic hostnames (`workstation-01`).

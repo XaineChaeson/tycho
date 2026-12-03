@@ -1283,6 +1283,8 @@ export async function startService(options: ServiceOptions) {
         ? '在项目设置中换一个负责人账号，或到账号页恢复登录'
         : ROUTER_FIX;
       if (problem) throw new RouterUnavailable(problem + '。' + fix);
+      const hostId = ledger.hostMachine();
+      const hostExecVersion = hostId ? reported(hostId, executor)?.version ?? null : null;
       if (executor === 'codex') {
         const found = codexRouterCommand();
         let leasedToken = token;
@@ -1296,7 +1298,9 @@ export async function startService(options: ServiceOptions) {
           const parsedLease = decodeCodexOAuthLease(leasedToken);
           if (parsedLease) leaseExpiresAt = codexAccessExpiryMs(parsedLease.access_token);
         }
-        return { claude: [found.command, ...found.args], path: found.found, executor: 'codex', account, accountName: logins.get(account)?.name,
+        return { claude: [found.command, ...found.args], path: found.found, executor: 'codex',
+          ...(hostExecVersion ? { executorVersion: hostExecVersion } : {}),
+          account, accountName: logins.get(account)?.name,
           ...identity, ...(leasedToken ? { token: leasedToken } : {}), ...(credentialRef === null ? {} : { credentialRef }),
           ...(leaseExpiresAt === undefined ? {} : { leaseExpiresAt }), ...(tier === null ? {} : { tier }) };
       }
@@ -1307,6 +1311,7 @@ export async function startService(options: ServiceOptions) {
           claude: [found.command, ...found.args],
           path: found.found,
           executor: 'gemini',
+          ...(hostExecVersion ? { executorVersion: hostExecVersion } : {}),
           account,
           accountName: logins.get(account)?.name,
           ...identity,
@@ -1325,6 +1330,8 @@ export async function startService(options: ServiceOptions) {
       }
       return {
         claude: found.command,
+        executor: 'claude',
+        ...(hostExecVersion ? { executorVersion: hostExecVersion } : {}),
         ...identity,
         ...(found.path ? { path: found.path } : {}),
         ...(account ? { account, accountName: accounts.get(account)?.name } : {}),
@@ -1430,11 +1437,13 @@ export async function startService(options: ServiceOptions) {
           const exec: RemoteRouterExecutor = held.executor === 'codex' || held.executor === 'gemini' ? held.executor : 'claude';
           inheritedExecutor = exec;
           const loginGen = ledger.quotaGeneration(held.id);
+          const nodeExecVersion = reported(machineId, exec)?.version ?? null;
           // Machine-own login on the target node: no token transferred, node runs as its local login.
           if (held.machine === machineId) {
             return {
               claude: [exec],
               executor: exec,
+              ...(nodeExecVersion ? { executorVersion: nodeExecVersion } : {}),
               account: held.id,
               accountName: held.name,
               ...(loginGen ? { loginGeneration: loginGen } : {}),
@@ -1457,6 +1466,7 @@ export async function startService(options: ServiceOptions) {
               return {
                 claude: [exec],
                 executor: exec,
+                ...(nodeExecVersion ? { executorVersion: nodeExecVersion } : {}),
                 account: held.id,
                 accountName: held.name,
                 token: cred.value,
@@ -1503,12 +1513,14 @@ export async function startService(options: ServiceOptions) {
         };
       });
       const preferred = pickRemoteFallbackExecutor(candidates, inheritedExecutor);
+      const preferredVersion = reported(machineId, preferred)?.version ?? null;
       const localLogin = ledger.getMachineLogin(machineId, preferred);
       const localGen = localLogin ? ledger.quotaGeneration(localLogin.id) : null;
       const localTier = (localLogin && inheritedTierName !== '' ? resolveTier(inheritedTierName, localLogin)?.value : undefined) ?? undefined;
       return {
         claude: [preferred],
         executor: preferred,
+        ...(preferredVersion ? { executorVersion: preferredVersion } : {}),
         ...(localLogin ? { account: localLogin.id, accountName: localLogin.name } : { accountName: `${machineId}/${preferred}` }),
         ...(localGen ? { loginGeneration: localGen } : {}),
         ...(localTier ? { tier: localTier } : {}),

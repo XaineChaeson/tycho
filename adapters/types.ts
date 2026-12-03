@@ -7,6 +7,7 @@ import type {
   NormalizedEvent,
   QuotaWindow,
   ReadingError,
+  RouterSteerCapability,
   ToolCall,
   ToolCategory,
   ToolOutput,
@@ -25,6 +26,7 @@ export type {
   NormalizedEvent,
   QuotaWindow,
   ReadingError,
+  RouterSteerCapability,
   Tier,
   ToolCall,
   ToolCategory,
@@ -317,6 +319,10 @@ export interface Adapter {
   // Declared by the executor that can drive the Router itself: it has to run with no
   // built-in tools and answer each turn, which not every CLI here does.
   canRoute?: boolean;
+  // Required explicit declaration of whether this executor's headless Router/Lead transport
+  // supports safe, wire-acknowledged mid-turn steering (`control_request` subtype `steer`).
+  // Core orchestration reads this capability directly instead of branching on executor names.
+  routerSteer: RouterSteerCapability;
   // How this executor's own command is asked what it is, on a machine that may run it: the
   // command itself, and the arguments that make it print its version. Declared because the
   // command name and its own switch are the executor's facts, not the caller's. Absent when
@@ -416,5 +422,5 @@ export interface Adapter {
 // which permission modes an account may name and which tier values its command can be
 // given, the model catalog how an account's models are asked for, and the console how a
 // tier of it is written. The adapters themselves are the authority.
-export type ExecutorDeclarations = Pick<Adapter, 'accountLogin' | 'resumable' | 'resumeWithTierChange' | 'permissionModes' | 'checkTier' | 'tierForm' | 'listModels' | 'minVersion' | 'globalEntry' | 'memory' | 'config' | 'mcpOff' | 'machineQuota' | 'credential' | 'credentialCheck' | 'provider' | 'signIn' | 'credentialLifetimeDays'>;
+export type ExecutorDeclarations = Pick<Adapter, 'accountLogin' | 'canRoute' | 'routerSteer' | 'resumable' | 'resumeWithTierChange' | 'permissionModes' | 'checkTier' | 'tierForm' | 'listModels' | 'minVersion' | 'globalEntry' | 'memory' | 'config' | 'mcpOff' | 'machineQuota' | 'credential' | 'credentialCheck' | 'provider' | 'signIn' | 'credentialLifetimeDays'>;
 export type Executors = Readonly<Record<string, ExecutorDeclarations>>;

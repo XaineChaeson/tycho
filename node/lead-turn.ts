@@ -10,6 +10,7 @@ import { lstat, opendir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { ADAPTERS, routerSteerCapability } from '../adapters/all.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
 import { geminiAdapter } from '../adapters/gemini.ts';
 import { codexSettings } from '../adapters/tier.ts';
@@ -17,11 +18,13 @@ import { codexRouterEnv } from '../service/codex-router-safety.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
 import { hider } from '../runner/redact.ts';
 import type {
+  LeadTurnSteerOutcome,
   NodeLeadTurnCredentialAnswer,
   NodeLeadTurnStart,
   NodeLeadTurnStartResult,
   NodeLeadTurnStatusResult,
   NodeLeadTurnSteerResult,
+  NodeLeadTurnSteerSettlement,
 } from '../shared/node-protocol.ts';
 import { NODE_LEAD_TOOLS_PREFIX } from '../shared/node-protocol.ts';
 import { launchOf } from './launch.ts';
@@ -70,10 +73,18 @@ interface PendingSteerWait {
   timer: ReturnType<typeof setTimeout>;
 }
 
+interface NodeSteerRecord {
+  requestId: string;
+  status: 'pending' | 'accepted' | 'rejected';
+  reason?: string;
+  wait?: PendingSteerWait;
+}
+
 interface ManagedTurn {
   turnId: string;
   marker: string;
-  executor: 'claude' | 'codex' | 'gemini';
+  executor: string;
+  executorVersion: string | null;
   state: 'running' | 'completed' | 'failed' | 'interrupted';
   draft: string;
   finalText: string;
@@ -92,7 +103,7 @@ interface ManagedTurn {
   child?: ChildProcessWithoutNullStreams;
   timeout?: ReturnType<typeof setTimeout>;
   cleanupPaths: string[];
-  pendingSteers: Map<string, PendingSteerWait>;
+  steerRecords: Map<string, NodeSteerRecord>;
   customSteer?: (text: string) => Promise<boolean> | boolean;
 }
 
@@ -134,6 +145,7 @@ export interface LeadTurnManagerOptions {
   exclude?: readonly string[];
   log?: (line: string) => void;
   customRunner?: CustomLeadTurnRunner;
+  steerTimeoutMs?: number;
 }
 
 export function createLeadTurnManager(options: LeadTurnManagerOptions) {
@@ -197,11 +209,20 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       clearTimeout(turn.timeout);
       turn.timeout = undefined;
     }
-    for (const wait of turn.pendingSteers.values()) {
-      clearTimeout(wait.timer);
-      wait.resolve({ steered: false, turn_id: turn.turnId, reason: 'ended' });
+    for (const record of turn.steerRecords.values()) {
+      if (record.wait) {
+        const wait = record.wait;
+        record.wait = undefined;
+        clearTimeout(wait.timer);
+        wait.resolve({
+          steered: false,
+          turn_id: turn.turnId,
+          request_id: record.requestId,
+          outcome: record.status === 'rejected' ? 'rejected' : 'unknown',
+          reason: record.reason ?? 'ended',
+        });
+      }
     }
-    turn.pendingSteers.clear();
     turn.customSteer = undefined;
     for (const path of turn.cleanupPaths) {
       void rm(path, { force: true }).catch(() => {});
@@ -245,12 +266,15 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       return { started: true, turn_id: command.turn_id, pid: existing.pid };
     }
     const abort = new AbortController();
-    const executor: 'claude' | 'codex' | 'gemini' = command.executor === 'codex' || command.executor === 'gemini' ? command.executor : 'claude';
+    const executor = command.executor;
     const redact = hider([secrets.credential_value, secrets.tools_token], '[REDACTED]');
     const turn: ManagedTurn = {
       turnId: command.turn_id,
       marker: command.marker,
       executor,
+      executorVersion: typeof command.executor_version === 'string' && command.executor_version.trim() !== ''
+        ? command.executor_version.trim()
+        : null,
       state: 'running',
       draft: '',
       finalText: '',
@@ -265,7 +289,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       pid: null,
       abort,
       cleanupPaths: [],
-      pendingSteers: new Map(),
+      steerRecords: new Map(),
     };
     turns.set(command.turn_id, turn);
 
@@ -460,6 +484,9 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
           if (typeof event.session_id === 'string' && event.session_id !== '') {
             turn.sessionRef = event.session_id;
           }
+          if (typeof event.executor_version === 'string' && event.executor_version.trim() !== '') {
+            turn.executorVersion = event.executor_version.trim();
+          }
         } else if (event.type === 'stream_event') {
           const delta = event.event?.type === 'content_block_delta' ? event.event.delta : undefined;
           if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
@@ -484,16 +511,26 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
           }
         } else if (event.type === 'control_response') {
           const reqId = typeof event.response?.request_id === 'string' ? event.response.request_id : '';
-          const wait = reqId ? turn.pendingSteers.get(reqId) : undefined;
-          if (wait) {
-            clearTimeout(wait.timer);
-            turn.pendingSteers.delete(reqId);
+          const record = reqId ? turn.steerRecords.get(reqId) : undefined;
+          if (record && record.status === 'pending') {
             const ok = event.response?.subtype === 'success';
-            wait.resolve({
-              steered: ok,
-              turn_id: turn.turnId,
-              ...(ok ? {} : { reason: typeof event.response?.error === 'string' ? event.response.error : 'rejected' }),
-            });
+            const reason = ok
+              ? undefined
+              : (typeof event.response?.error === 'string' ? event.response.error : 'rejected');
+            record.status = ok ? 'accepted' : 'rejected';
+            if (reason !== undefined) record.reason = reason;
+            if (record.wait) {
+              const wait = record.wait;
+              record.wait = undefined;
+              clearTimeout(wait.timer);
+              wait.resolve({
+                steered: ok,
+                turn_id: turn.turnId,
+                request_id: reqId,
+                outcome: ok ? 'accepted' : 'rejected',
+                ...(reason !== undefined ? { reason } : {}),
+              });
+            }
           }
         } else if (event.type === 'result') {
           const size = contextSizeOf(event.usage);
@@ -545,17 +582,28 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
   function status(turnId: string): NodeLeadTurnStatusResult {
     const turn = turns.get(turnId);
     if (!turn) return { turn_id: turnId, state: 'missing' };
+    const steerOutcomes: NodeLeadTurnSteerSettlement[] = [];
+    for (const record of turn.steerRecords.values()) {
+      if (record.status === 'pending') continue;
+      steerOutcomes.push({
+        request_id: record.requestId,
+        status: record.status,
+        ...(record.reason ? { reason: record.reason } : {}),
+      });
+    }
     return {
       turn_id: turn.turnId,
       state: turn.state,
       ...(turn.draft ? { draft: turn.draft } : {}),
       ...(turn.finalText ? { final_text: turn.finalText } : {}),
       session_ref: turn.sessionRef,
+      ...(turn.executorVersion ? { executor_version: turn.executorVersion } : {}),
       context_tokens: turn.contextTokens,
       init_seen: turn.initSeen,
       resumed: turn.resumed,
       exit_code: turn.exitCode,
       ...(turn.confirmedReceipts.size > 0 ? { confirmed_receipts: [...turn.confirmedReceipts] } : {}),
+      ...(steerOutcomes.length > 0 ? { steer_outcomes: steerOutcomes } : {}),
       ...(turn.error ? { error: turn.error } : {}),
     };
   }
@@ -572,40 +620,92 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
     return { stopped: true, state: 'interrupted' };
   }
 
-  async function steer(turnId: string, text: string): Promise<NodeLeadTurnSteerResult> {
+  async function steer(turnId: string, text: string, requestedId?: string): Promise<NodeLeadTurnSteerResult> {
     const turn = turns.get(turnId);
     if (!turn || turn.state !== 'running') {
-      return { steered: false, turn_id: turnId, reason: 'not_running' };
+      return { steered: false, turn_id: turnId, outcome: 'rejected', reason: 'not_running' };
     }
     const clean = text.trim();
-    if (!clean) return { steered: false, turn_id: turnId, reason: 'empty' };
+    if (!clean) return { steered: false, turn_id: turnId, outcome: 'rejected', reason: 'empty' };
+    if (requestedId) {
+      const existing = turn.steerRecords.get(requestedId);
+      if (existing) {
+        const outcome: LeadTurnSteerOutcome = existing.status === 'pending' ? 'unknown' : existing.status;
+        return {
+          steered: existing.status === 'accepted',
+          turn_id: turnId,
+          request_id: requestedId,
+          outcome,
+          ...(existing.status === 'pending'
+            ? { reason: 'in_flight' }
+            : existing.reason
+              ? { reason: existing.reason }
+              : {}),
+        };
+      }
+    }
     if (turn.customSteer) {
       try {
         const ok = Boolean(await turn.customSteer(clean));
-        return { steered: ok, turn_id: turnId, ...(ok ? {} : { reason: 'rejected' }) };
+        const reqId = requestedId ?? `steer-${randomBytes(8).toString('hex')}`;
+        turn.steerRecords.set(reqId, { requestId: reqId, status: ok ? 'accepted' : 'rejected', ...(ok ? {} : { reason: 'rejected' }) });
+        return {
+          steered: ok,
+          turn_id: turnId,
+          request_id: reqId,
+          outcome: ok ? 'accepted' : 'rejected',
+          ...(ok ? {} : { reason: 'rejected' }),
+        };
       } catch (err) {
-        return { steered: false, turn_id: turnId, reason: err instanceof Error ? err.message : String(err) };
+        return {
+          steered: false,
+          turn_id: turnId,
+          ...(requestedId ? { request_id: requestedId } : {}),
+          outcome: 'rejected',
+          reason: err instanceof Error ? err.message : String(err),
+        };
       }
     }
-    if (turn.executor !== 'codex' || !turn.child?.stdin.writable) {
-      return { steered: false, turn_id: turnId, reason: 'unsupported' };
+    const adapter = ADAPTERS[turn.executor];
+    if (!turn.initSeen && turn.executorVersion === null && adapter?.routerSteer.supported && adapter.routerSteer.minVersion) {
+      return { steered: false, turn_id: turnId, outcome: 'rejected', reason: 'not_ready' };
     }
-    const requestId = `steer-${randomBytes(8).toString('hex')}`;
+    const capability = routerSteerCapability(turn.executor, turn.executorVersion);
+    if (!capability.supported) {
+      return { steered: false, turn_id: turnId, outcome: 'rejected', reason: 'unsupported' };
+    }
+    if (!turn.child?.stdin.writable) {
+      return { steered: false, turn_id: turnId, outcome: 'rejected', reason: 'not_running' };
+    }
+    const requestId = requestedId && requestedId.trim() !== '' ? requestedId.trim() : `steer-${randomBytes(8).toString('hex')}`;
+    const steerTimeoutMs = Math.max(20, options.steerTimeoutMs ?? 5_000);
     return new Promise<NodeLeadTurnSteerResult>((resolveWait) => {
+      const record: NodeSteerRecord = { requestId, status: 'pending' };
       const timer = setTimeout(() => {
-        if (!turn.pendingSteers.delete(requestId)) return;
-        resolveWait({ steered: false, turn_id: turnId, reason: 'timeout' });
-      }, 5_000);
+        if (!record.wait) return;
+        record.wait = undefined;
+        // Keep `record` in `turn.steerRecords` so a late control_response is recorded and surfaced
+        // via `status().steer_outcomes` rather than dropped (prevents duplicate delivery on timeout).
+        resolveWait({ steered: false, turn_id: turnId, request_id: requestId, outcome: 'unknown', reason: 'timeout' });
+      }, steerTimeoutMs);
       timer.unref?.();
-      turn.pendingSteers.set(requestId, { resolve: resolveWait, timer });
+      record.wait = { resolve: resolveWait, timer };
+      turn.steerRecords.set(requestId, record);
       try {
         turn.child!.stdin.write(
           `${JSON.stringify({ type: 'control_request', request_id: requestId, request: { subtype: 'steer', text: clean } })}\n`,
         );
       } catch (err) {
         clearTimeout(timer);
-        turn.pendingSteers.delete(requestId);
-        resolveWait({ steered: false, turn_id: turnId, reason: err instanceof Error ? err.message : String(err) });
+        record.wait = undefined;
+        turn.steerRecords.delete(requestId);
+        resolveWait({
+          steered: false,
+          turn_id: turnId,
+          request_id: requestId,
+          outcome: 'rejected',
+          reason: err instanceof Error ? err.message : String(err),
+        });
       }
     });
   }

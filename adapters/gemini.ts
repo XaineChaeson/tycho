@@ -615,6 +615,15 @@ export const geminiAdapter: Adapter = {
   installs: INSTALL_PLACES,
   resumable: true,
   canRoute: true,
+  // Measured on `agy 1.5.22` (`agy acp --stdio`, available since 1.5.0): a concurrent
+  // `session/prompt` acquires the active turn lease (`Lease.Steer`), immediately settling the
+  // superseded `session/prompt` (`Lease.Superseded`) with `{ stopReason: "end_turn" }` and no
+  // `usage`, while streaming continues and only the latest prompt settles at turn end with usage.
+  routerSteer: {
+    supported: true,
+    protocol: 'agy acp --stdio concurrent session/prompt (Lease.Steer / Lease.Superseded)',
+    minVersion: '1.5.0',
+  },
   permissionModes: PERMISSION_MODES,
   globalEntry: {
     home: { dir: '.gemini' },

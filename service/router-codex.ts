@@ -67,7 +67,7 @@ async function main(): Promise<void> {
     const id = ++next; pending.set(id, { method, resolve, reject }); write({ id, method, params });
   });
   const emit = (value: unknown): void => { process.stdout.write(JSON.stringify(value) + '\n'); };
-  let threadId = '', turnId: string | undefined, starting = false, finalText = '', model = config.model;
+  let threadId = '', turnId: string | undefined, starting = false, interrupting = false, finalText = '', model = config.model;
   let total: Json | undefined, baseline: Json | undefined, last: Json | undefined;
   const queued: Json[] = [];
   const interrupts: string[] = [];
@@ -105,6 +105,10 @@ async function main(): Promise<void> {
       emit({ type: 'control_response', response: { request_id: id, subtype: 'error', error: 'no active turn' } });
       return;
     }
+    if (interrupting) {
+      emit({ type: 'control_response', response: { request_id: id, subtype: 'error', error: 'turn cancelled' } });
+      return;
+    }
     void call('turn/steer', {
       threadId,
       expectedTurnId: turnId,
@@ -116,6 +120,10 @@ async function main(): Promise<void> {
   };
   const flushSteers = (): void => {
     if (!turnId) return;
+    if (interrupting) {
+      for (const item of pendingSteers.splice(0)) emit({ type: 'control_response', response: { request_id: item.id, subtype: 'error', error: 'turn cancelled' } });
+      return;
+    }
     for (const item of pendingSteers.splice(0)) sendSteer(item.id, item.text);
   };
   const note = (msg: Json): void => {
@@ -158,7 +166,7 @@ async function main(): Promise<void> {
       const counts = total && baseline ? Object.fromEntries(['inputTokens', 'cachedInputTokens', 'cacheWriteInputTokens', 'outputTokens'].map(k => [k, Math.max(0, (total![k] ?? 0) - (baseline![k] ?? 0))])) : (!config.resume ? total : undefined);
       const usage = counts ? { input_tokens: Math.max(0, counts.inputTokens - counts.cachedInputTokens), output_tokens: counts.outputTokens, cache_read_input_tokens: counts.cachedInputTokens, cache_creation_input_tokens: counts.cacheWriteInputTokens } : undefined;
       emit({ type: 'result', is_error: p.turn.status !== 'completed', result: p.turn.status === 'completed' ? finalText : errorText(p.turn.error?.codexErrorInfo), ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}) });
-      baseline = total; last = undefined; turnId = undefined; starting = false; finalText = '';
+      baseline = total; last = undefined; turnId = undefined; starting = false; interrupting = false; finalText = '';
       for (const id of interrupts.splice(0)) emit({ type: 'control_response', response: { request_id: id, subtype: 'error' } });
       for (const item of pendingSteers.splice(0)) emit({ type: 'control_response', response: { request_id: item.id, subtype: 'error', error: 'turn completed' } });
     }
@@ -170,8 +178,8 @@ async function main(): Promise<void> {
     const entry = pending.get(msg.id); if (!entry) return; pending.delete(msg.id);
     if (msg.error) entry.reject(new Error(`app-server request rejected: ${entry.method}${typeof msg.error.code === 'number' && Number.isFinite(msg.error.code) ? ` (${msg.error.code})` : ''}`)); else entry.resolve(msg.result);
   });
-  child.on('error', () => { cleanupTurnTempFiles(); closed = true; for (const p of pending.values()) p.reject(new Error('app-server failed to start')); pending.clear(); });
-  child.on('close', () => { cleanupTurnTempFiles(); closed = true; for (const p of pending.values()) p.reject(new Error('app-server closed')); pending.clear(); if (initialized) process.exitCode = 1; process.stdin.destroy(); });
+  child.on('error', () => { cleanupTurnTempFiles(); closed = true; for (const item of pendingSteers.splice(0)) emit({ type: 'control_response', response: { request_id: item.id, subtype: 'error', error: 'app-server failed to start' } }); for (const p of pending.values()) p.reject(new Error('app-server failed to start')); pending.clear(); });
+  child.on('close', () => { cleanupTurnTempFiles(); closed = true; for (const item of pendingSteers.splice(0)) emit({ type: 'control_response', response: { request_id: item.id, subtype: 'error', error: 'app-server closed' } }); for (const p of pending.values()) p.reject(new Error('app-server closed')); pending.clear(); if (initialized) process.exitCode = 1; process.stdin.destroy(); });
   const input = createInterface({ input: process.stdin });
   const buffered: string[] = [];
   let handleInput: ((line: string) => void) | undefined;
@@ -208,11 +216,23 @@ async function main(): Promise<void> {
     emit({ type: 'system', subtype: 'init', tools: config.tools.map(name => `mcp__tycho__${name}`), session_id: threadId });
     handleInput = line => {
       let msg: Json; try { msg = JSON.parse(line); } catch { return; }
-      if (msg.type === 'control_request' && msg.request?.subtype === 'interrupt') { if (!starting && !turnId) emit({ type: 'control_response', response: { request_id: msg.request_id, subtype: 'error' } }); else { interrupts.push(msg.request_id); flushInterrupts(); } return; }
+      if (msg.type === 'control_request' && msg.request?.subtype === 'interrupt') {
+        if (!starting && !turnId) {
+          emit({ type: 'control_response', response: { request_id: msg.request_id, subtype: 'error' } });
+        } else {
+          interrupting = true;
+          for (const item of pendingSteers.splice(0)) emit({ type: 'control_response', response: { request_id: item.id, subtype: 'error', error: 'turn cancelled' } });
+          interrupts.push(msg.request_id);
+          flushInterrupts();
+        }
+        return;
+      }
       if (msg.type === 'control_request' && msg.request?.subtype === 'steer') {
         const text = typeof msg.request?.text === 'string' ? msg.request.text : '';
         if ((!starting && !turnId) || text === '') {
           emit({ type: 'control_response', response: { request_id: msg.request_id, subtype: 'error', error: 'no active turn' } });
+        } else if (interrupting) {
+          emit({ type: 'control_response', response: { request_id: msg.request_id, subtype: 'error', error: 'turn cancelled' } });
         } else if (turnId) {
           sendSteer(msg.request_id, text);
         } else {
@@ -258,8 +278,8 @@ async function main(): Promise<void> {
       if (turnInput.length === 0) {
         turnInput.push({ type: 'text', text: '', text_elements: [] });
       }
-      starting = true; baseline = total; last = undefined; finalText = '';
-      void call('turn/start', { threadId, input: turnInput }).then(result => { if (!starting) return; turnId = result.turn?.id; if (!turnId) throw new Error('missing turn id'); flushInterrupts(); flushSteers(); for (const event of queued.splice(0)) note(event); }).catch(() => { cleanupTurnTempFiles(); starting = false; queued.length = 0; emit({ type: 'result', is_error: true, result: 'Codex turn could not start' }); for (const id of interrupts.splice(0)) emit({ type: 'control_response', response: { request_id: id, subtype: 'error' } }); for (const item of pendingSteers.splice(0)) emit({ type: 'control_response', response: { request_id: item.id, subtype: 'error', error: 'turn start failed' } }); });
+      starting = true; interrupting = false; baseline = total; last = undefined; finalText = '';
+      void call('turn/start', { threadId, input: turnInput }).then(result => { if (!starting) return; turnId = result.turn?.id; if (!turnId) throw new Error('missing turn id'); flushInterrupts(); flushSteers(); for (const event of queued.splice(0)) note(event); }).catch(() => { cleanupTurnTempFiles(); starting = false; interrupting = false; queued.length = 0; emit({ type: 'result', is_error: true, result: 'Codex turn could not start' }); for (const id of interrupts.splice(0)) emit({ type: 'control_response', response: { request_id: id, subtype: 'error' } }); for (const item of pendingSteers.splice(0)) emit({ type: 'control_response', response: { request_id: item.id, subtype: 'error', error: 'turn start failed' } }); });
     };
     for (const line of buffered.splice(0)) handleInput(line);
   } catch (error) {

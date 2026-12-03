@@ -2292,8 +2292,10 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           }
           blocks.push({ type: 'text', text: hints.join('\n') });
         }
-        // Surface real inbox backlog as a separate MCP text block (never mutating content[0] JSON)
-        // so orchestrators that do not support mid-turn steer know immediately to yield the turn.
+        // Surface real inbox backlog (`state = 'received'`) as a separate MCP text block (never
+        // mutating content[0] JSON). Steered messages on `routerSteer.supported === true` executors
+        // are already moved to `processing`; anything still in `received` (unsupported executor,
+        // attachment-bearing message, or rejected steer) signals the turn to yield promptly.
         const activeMessageIds = [
           ...(ctx.messageIds ?? []),
           ...(ctx.messageId ? [ctx.messageId] : []),

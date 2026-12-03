@@ -442,6 +442,14 @@ function createDshResultReader(limits?: ResultLimits): ResultReader {
 }
 
 export const dshAdapter: Adapter = {
+  // Worker-only today (`canRoute` not enabled): `dsh --profile headless` runs a single task and
+  // exits. Inspected on `0.2.2-rc.5`: even `dsh --profile acp` (`deepseek-harness-acp 0.0.1`) has
+  // no steering RPC and explicitly rejects concurrent `session/prompt` with invalidParams
+  // ("a prompt is already in flight for this session").
+  routerSteer: {
+    supported: false,
+    reason: 'dsh 尚未启用负责人模式（canRoute 未开启，--profile headless 为单次执行后退出）；实测 0.2.2-rc.5 的 --profile acp 亦无 steer 方法且显式拒绝并发 session/prompt（"a prompt is already in flight for this session"）',
+  },
   // An account of dsh is a line and its key, which the round reads from its environment.
   credential: dshCredential,
   provider: dshProvider,
