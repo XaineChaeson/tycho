@@ -524,6 +524,7 @@ function RouterPanel({ current, page, draft, busy, save }: {
   const { locale, pack, t } = useI18n();
   const hasOverride = Boolean(pack?.hasOverride);
   const { router: state } = page;
+  const halted = Boolean(state.error || projectRouterErrors(state).length);
   // The answer is the Router's new state: restarting, and the turn it waits for if any.
   const restart = (): Promise<void> => save(
     RESTART,
@@ -535,11 +536,11 @@ function RouterPanel({ current, page, draft, busy, save }: {
       id={`setting-${RESTART}`}
       current={current}
       label={t('set.router.processLabel')}
-      summary={(state.error || projectRouterErrors(state).length > 0) && !state.restarting ? <span className="text-destructive">{routerLine(state)}</span> : <>{routerLine(state)}</>}
+      summary={halted && !state.restarting ? <span className="text-destructive">{routerLine(state)}</span> : <>{routerLine(state)}</>}
       help={routerHelp(page, locale, hasOverride, t)}
       failure={draft.error}
       control={<></>}
-      actions={<Button type="submit" disabled={busy || state.restarting}>{t('project.routerRestart')}</Button>}
+      actions={<Button type="submit" variant={halted ? 'primary' : 'secondary'} disabled={busy || state.restarting}>{t('project.routerRestart')}</Button>}
       onSubmit={() => { if (!busy && !state.restarting) void restart(); }}
     />
   );

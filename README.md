@@ -29,6 +29,7 @@ Tycho orchestrates the CLI agents you already use and pay for — **Claude Code*
 | --- | --- |
 | Set a budget | Tasks default to `standard`. Choose `light` for routine work. Each login supplies the model and effort for its tiers. |
 | Give a Worker context | In project chat, type `/` for skills or `@` for authorized knowledge, Wiki pages, files, tasks, machines and pools. |
+| Retry a machine-hosted lead | If its machine never received the turn, the lead keeps the message and retries automatically. Open that lead in project chat to retry now. Other leads keep working. |
 | Check an independent result | Cross-executor review is off by default. Enable it for a pinned code change, file or non-code report, and use `review_focus` to name the risk or evidence to check. A fresh session excludes executors that helped make the product. |
 | Hand off a delivery | The ledger checks the bound revision, required verdict and acceptance grant. An owner-only decision stays pending. Contract delivery wakes the consumer; merging or releasing requires its own grant. |
 | Keep a queue moving | Committed events wake batch dispatch across eligible projects and logins. A proven pre-start failure can switch to another eligible login in the same pool once per revision. |

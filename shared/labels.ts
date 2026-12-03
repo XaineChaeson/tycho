@@ -720,12 +720,20 @@ export function quotaEndLine(quota: { login_id?: string | null; login_name?: str
     : t('sh.labels.quotaEnd.withoutRest', { login });
 }
 
+export interface RemoteLeadNotice {
+  kind: 'offline' | 'retrying' | 'failed';
+  message: string;
+  next_retry_at?: string | null;
+  attempts?: number;
+}
+
 export interface ProjectRouterState {
   project_id: string;
   lead_id?: string | null;
   alive: boolean;
   error: string | null;
   offline_reason?: string | null;
+  remote_notice?: RemoteLeadNotice | null;
   remote_status_unknown?: boolean;
   resting_until?: string | null;
   turn?: string | null;

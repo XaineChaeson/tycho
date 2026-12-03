@@ -286,6 +286,7 @@ test('GET /api/tasks/:id, POST /api/tasks/:id/deliverables, get_task MCP tool, a
       kick: () => {},
       interrupt: () => false,
       status: () => ({ alive: true, pid: 1, turn: null, turns: [], error: null, restarting: false, waiting: null, launched: null, host_error: null, projects: [] }),
+      retryLead: () => {},
       restart: async () => {},
     },
     stream,

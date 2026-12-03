@@ -1,6 +1,6 @@
 // Guards Remote Domain Lead parity with Host Router, Codex/Gemini single-call context_tokens
 // accounting, durable managedHome across multi-turn resume, quota-aware fallback executor
-// selection, remote quota failover / requeue / poison-context recovery, and the one turn body a
+// selection, scoped HTTP recovery, live machine availability, remote quota failover / requeue / poison-context recovery, and the one turn body a
 // Local Lead and a Remote Lead are both handed (project files by id plus the owner's `/` and `@`
 // references, images only where the bytes are).
 import './guard.ts';
@@ -19,8 +19,10 @@ import { pickRemoteFallbackExecutor } from '../service/remote-lead-turns.ts';
 import { writeProjectFileBytes } from '../service/project-files.ts';
 import { createSessionHost, type RemoteLeadTurnRunner, type RouterLaunch } from '../service/session-host.ts';
 import type { ComposerReference } from '../shared/composer-references.ts';
+import { createNodes } from '../service/nodes.ts';
+import { bannerNotes, type RouterState } from '../shared/labels.ts';
 import { consoleApp } from './console-helpers.ts';
-import { claudeTier, fixture, ROUTER_TUNED, USER, type Fixture } from './helpers.ts';
+import { claudeTier, fixture, NODES_TUNED, ROUTER_TUNED, USER, type Fixture } from './helpers.ts';
 
 const GEMINI_BRIDGE = fileURLToPath(new URL('../service/router-gemini.ts', import.meta.url));
 
@@ -509,7 +511,7 @@ test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once
     turnTimeoutMs: () => 15_000,
     initTimeoutMs: () => 15_000,
     interruptGraceMs: () => 5_000,
-    pollMs: 25,
+    pollMs: 60_000,
     contextTokens: () => 200_000,
     notify: {
       finalReply: () => {},
@@ -592,7 +594,17 @@ test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once
   await waitUntil(() => f.ledger.getMessage(m4.id).state === 'unverified');
   assert.equal(f.ledger.currentContext(f.projectId, lead.id), undefined, 'failed remote turn must close broken context');
   assert.ok(unverifiedNotices.includes(m4.id), 'failed remote turn must trigger notify.unverified');
-  assert.match(session.status().projects.find((p) => p.lead_id === lead.id)?.error ?? '', /fatal model error/);
+  const app = await consoleApp(t, { f, session });
+  const status = await (await app.get('/api/state')).json() as { router: RouterState };
+  const scoped = status.router.projects!.find((p) => p.lead_id === lead.id)!;
+  assert.equal(scoped.error, null);
+  assert.equal(scoped.remote_notice?.kind, 'failed');
+  assert.match(scoped.remote_notice.message, /fatal model error/);
+  assert.equal(status.router.error, null);
+  const apiStatus = await app.get('/api/status');
+  assert.equal(apiStatus.status, 200);
+  assert.deepEqual((await apiStatus.json() as { router: RouterState }).router, status.router);
+  assert.deepEqual(bannerNotes({ router: status.router, dispatch: { degraded: false, recovering: false, paused: false } }), []);
   assert.equal(session.status().error, null, 'remote lead error must NOT poison root/global error');
   assert.ok(logs.some((line) => line.includes('fatal model error')), 'remote lead failure must be logged');
 
@@ -607,8 +619,16 @@ test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once
     projectId: f.projectId,
     leadId: lead.id,
   });
-  session.kick();
+  const other = f.ledger.createProject({ name: '另一个项目' }, USER);
+  const untouched = f.ledger.receiveMessage({
+    projectId: other, channel: 'console', actor: 'console', externalId: 'not-retried', text: '等自己的唤醒',
+  });
+  assert.equal((await app.post(`/api/projects/${other}/leads/${lead.id}/retry`)).status, 404);
+  assert.equal((await app.post(`/api/projects/${f.projectId}/leads/${lead.id}/retry`)).status, 200);
   await waitUntil(() => f.ledger.getMessage(m5.id).state === 'processed');
+  assert.equal(f.ledger.getMessage(untouched.id).state, 'received', 'retry must only kick its own scope');
+  assert.equal(f.ledger.getMessage(m4.id).state, 'unverified', 'a scoped retry must not replay an uncertain turn');
+  assert.equal(session.status().projects.find((p) => p.lead_id === lead.id)?.remote_notice, null);
   const lastCall = calls.at(-1)!;
   assert.equal(lastCall.executor, 'gemini', 'quota-exhausted codex must immediately fail over to healthy gemini');
   assert.equal(session.status().projects.find((p) => p.lead_id === lead.id)?.error, null, 'error clears after successful failover');
@@ -641,7 +661,16 @@ test('GET /api/projects/:id/leads: fallback_host lead is NOT marked offline when
     offline_policy: 'queue',
   }, USER);
 
-  const app = await consoleApp(t, { f });
+  const facts = { node_id: '0123456789abcdef0123456789abcdef', name: 'remote-box', hostname: 'remote-box.local', platform: 'linux x64' };
+  const nodes = createNodes({ ...NODES_TUNED, ledger: f.ledger });
+  const offline = '上一次离线';
+  const app = await consoleApp(t, { f, nodes, session: {
+    status: () => ({
+      alive: false, pid: null, turn: null, turns: [], error: null, host_error: null, restarting: false, waiting: null, launched: null,
+      projects: [{ project_id: f.projectId, lead_id: queueLead.id, alive: false, pid: null, turn: null,
+        context_id: null, error: null, offline_reason: offline, remote_notice: { kind: 'offline', message: offline } }],
+    }),
+  } });
   const res = await app.send('GET', `/api/projects/${f.projectId}/leads`);
   assert.equal(res.status, 200);
   const body = await res.json() as {
@@ -653,6 +682,37 @@ test('GET /api/projects/:id/leads: fallback_host lead is NOT marked offline when
   assert.equal(fb.offline_reason, null, 'fallback_host lead must not be stamped offline when candidate machine disconnects');
   assert.match(qu.offline_reason ?? '', /离线/, 'queue lead should still report offline reason');
   assert.equal(body.root.error, null, 'root payload must explicitly include nullable error field');
+  const ac = new AbortController();
+  const poll = nodes.poll('remote-box', { facts, runs: [], capabilities: { lead_turns: true } }, ac.signal);
+  try {
+    const restored = await (await app.get(`/api/projects/${f.projectId}/leads`)).json() as {
+      leads: { id: string; offline_reason: string | null; remote_notice: unknown; pending_messages: number }[];
+    };
+    const online = restored.leads.find((row) => row.id === queueLead.id)!;
+    assert.equal(online.pending_messages, 0);
+    assert.equal(online.offline_reason, null, 'an empty queue can leave a stale Driver notice after the machine returns');
+    assert.equal(online.remote_notice, null);
+  } finally {
+    ac.abort();
+    await poll;
+  }
+});
+
+test('a global restart only reports waiting for locally hosted turns', async (t) => {
+  const running = { alive: true, context_id: null, error: null, remote_notice: null };
+  const app = await consoleApp(t, { session: {
+    status: () => ({
+      alive: true, pid: 42, turn: 'remote-turn', turns: ['remote-turn', 'local-turn'], error: null,
+      host_error: null, restarting: false, waiting: null, launched: null,
+      projects: [
+        { ...running, project_id: 'remote', lead_id: 'lead', pid: null, turn: 'remote-turn' },
+        { ...running, project_id: 'local', lead_id: null, pid: 42, turn: 'local-turn' },
+      ],
+    }),
+  } });
+  const response = await app.post('/api/router/restart');
+  assert.equal(response.status, 202);
+  assert.equal((await response.json() as { waiting_for_turn: string | null }).waiting_for_turn, 'local-turn');
 });
 
 test('Remote Lead turn: input_text carries the owner’s [项目附件] and [主人引用] sections, and the audit input does too', async (t) => {

@@ -10,7 +10,7 @@ import type { InboundKind, InboundReach } from '@shared/triggers.ts';
 import type { InternalEventKind } from '@shared/internal-events.ts';
 import type { MachineInputs } from '@shared/machine-inputs.ts';
 // What the service's /api answers hold, as far as the pages read them.
-import type { Lost, RouterState, Summary, LoginStatus, Wait, CredentialState, MachineEnds, MachineSourceView } from '@shared/labels.ts';
+import type { Lost, RemoteLeadNotice, RouterState, Summary, LoginStatus, Wait, CredentialState, MachineEnds, MachineSourceView } from '@shared/labels.ts';
 import type { Disposition, EntryState, EvidenceSource, Grant, KnowledgeKind, Loading, OwnerReason, ProposalSource, ProposalState } from '@shared/knowledge.ts';
 import type { DirectorySkill, EntryMachinesMap, IgnoredSkillEntry } from '@shared/skill-catalog.ts';
 import type { ReviewGateInfo, ReviewOf, SameExecutor, VerdictRecord } from '@shared/review.ts';
@@ -163,6 +163,7 @@ export interface ProjectLead {
   effective_grants?: string[];
   online_machines?: string[];
   offline_reason?: string | null;
+  remote_notice?: RemoteLeadNotice | null;
   remote_status_unknown?: boolean;
   error?: string | null;
 }

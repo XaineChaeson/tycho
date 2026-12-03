@@ -374,6 +374,7 @@ async function passphraseHttpApp(t: TestContext, now: () => number) {
       kick: () => {},
       interrupt: () => false,
       status: () => ({ alive: true, pid: 1, turn: null, turns: [], error: null, restarting: false, waiting: null, launched: null, host_error: null, projects: [] }),
+      retryLead: () => {},
       restart: async () => {},
     },
     stream,

@@ -9,6 +9,8 @@ import { Activity, AppWindow, ArrowUp, CircleHelp, Cpu, Ellipsis, FolderOpen, Hi
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { PROJECT_ARCHIVED_LABEL, PROJECT_ARCHIVED_NOTE, PROJECT_ARCHIVED_TEXT, PROJECT_PAUSED_NOTE, PROJECT_PAUSED_TEXT, WORK_GROUP_ORDER, WORK_GROUPS, workGroup } from '@shared/labels.ts';
+import { fullTime } from '@shared/time.ts';
+import type { RemoteLeadNotice } from '@shared/labels.ts';
 import { formatAutoProceedRemaining } from '@/components/approval-card';
 import { Callout, Chevron, Details, Dot, Empty, Note, Problem, Rows, SectionTitle, Time } from '@/components/bits';
 import { ComposerTargetChip } from '@/components/composer-target-chip';
@@ -112,6 +114,48 @@ function PausedNotice({ project }: { project: Pick<Project, 'id' | 'paused_at'> 
         {pause.error ? <Problem role="alert" className="mt-1.5">{pause.error}</Problem> : null}
       </Callout>
     </div>
+  );
+}
+
+function HostedLeadNotice({ projectId, leadId, notice }: { projectId: string; leadId: string; notice: RemoteLeadNotice }) {
+  const { t, locale } = useI18n();
+  const client = useQueryClient();
+  const [retrying, setRetrying] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  async function retry(): Promise<void> {
+    setRetrying(true);
+    setProblem(null);
+    try {
+      await post(`/api/projects/${encodeURIComponent(projectId)}/leads/${encodeURIComponent(leadId)}/retry`);
+      await Promise.all([
+        client.invalidateQueries({ queryKey: stateQuery.queryKey }),
+        client.invalidateQueries({ queryKey: projectTeamQuery(projectId).queryKey }),
+      ]);
+    } catch (error) {
+      setProblem(messageOf(error));
+    } finally {
+      setRetrying(false);
+    }
+  }
+  const title = {
+    offline: 'proj.leads.offlineBannerTitle',
+    retrying: 'proj.leads.deliveryRetryTitle',
+    failed: 'proj.leads.turnFailedTitle',
+  }[notice.kind];
+  return (
+    <Callout tone="waiting" title={t(title)} className="mx-auto w-full max-w-[760px]">
+      <p className="mt-1 wrap-anywhere">{notice.message}</p>
+      {notice.next_retry_at ? (
+        <p className="mt-1 text-xs text-muted-foreground">
+          {t('proj.leads.nextRetry')} <time dateTime={notice.next_retry_at} className="tabular-nums">{fullTime(notice.next_retry_at, locale)}</time>
+        </p>
+      ) : null}
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+        <Button size="sm" disabled={retrying} onClick={() => void retry()}>{t('proj.leads.retryNow')}</Button>
+        <Link to="/machines" className="text-xs font-medium text-link no-underline hover:underline">{t('proj.leads.inspectMachine')}</Link>
+      </div>
+      {problem ? <Problem role="alert" className="mt-1.5">{problem}</Problem> : null}
+    </Callout>
   );
 }
 
@@ -221,7 +265,7 @@ function normalizeUploadFile(file: File): File {
 // The box holds what the console keeps as the draft, not a text of its own: the owner
 // can go and look something up on another page and find it as they left it, and a text
 // the service refused while they were away is back in it, with the reason.
-function Composer({ busy, project, leadId = null, leadName = null, dimmed = false, routerError = null, focusSignal = 0 }: { busy: boolean; project: string; leadId?: string | null; leadName?: string | null; dimmed?: boolean; routerError?: string | null; focusSignal?: number }) {
+function Composer({ busy, project, leadId = null, leadName = null, dimmed = false, fatalRouterError = null, focusSignal = 0 }: { busy: boolean; project: string; leadId?: string | null; leadName?: string | null; dimmed?: boolean; fatalRouterError?: string | null; focusSignal?: number }) {
   const { t } = useI18n();
   const live = useLive();
   const client = useQueryClient();
@@ -633,7 +677,7 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 px-3 py-1 text-2xs text-faint">
             <span>{leadName ? t('proj.leads.composerRecipient', { name: leadName }) : t('project.composerRecipient')}</span>
-            <ComposerTargetChip mode="project" projectId={project} routerError={routerError} compact />
+            <ComposerTargetChip mode="project" projectId={project} fatalRouterError={fatalRouterError} compact />
           </div>
         </div>
         <div className="mt-2 px-1">
@@ -970,13 +1014,13 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
   const [restartingRouter, setRestartingRouter] = useState(false);
   const [restartProblem, setRestartProblem] = useState<string | null>(null);
   const projectRouter = serviceState?.router.projects?.find((each) => each.project_id === id && (each.lead_id ?? null) === activeLeadId);
-  const offlineReason = meta.data?.offline_reason ?? projectRouter?.offline_reason ?? activeLead?.offline_reason ?? null;
+  const machineLead = activeLead?.placement_mode === 'machine' && activeLead.state === 'active' ? activeLead : null;
+  const remoteNotice = machineLead?.remote_notice;
   const remoteStatusUnknown = projectRouter?.remote_status_unknown ?? meta.data?.remote_status_unknown ?? activeLead?.remote_status_unknown ?? false;
-  const routerError = serviceState
+  const fatalRouterError = serviceState
     ? (serviceState.router.host_error
-      ?? projectRouter?.error
-      ?? activeLead?.error
-      ?? ((activeLead?.router_account ?? project?.router?.account ?? null) === null ? serviceState.router.error : null))
+      ?? (machineLead ? machineLead.error : (projectRouter?.error ?? activeLead?.error))
+      ?? (!machineLead && (activeLead?.router_account ?? project?.router?.account ?? null) === null ? serviceState.router.error : null))
     : (meta.data?.router_error ?? activeLead?.error ?? null);
 
   async function wakeActiveLead(): Promise<void> {
@@ -1223,7 +1267,7 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
             </div>
           ) : writable ? (
             <>
-              {routerError ? (
+              {fatalRouterError ? (
                 <div className="flex-none px-4 pt-2">
                   <Callout
                     tone="failed"
@@ -1249,22 +1293,22 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
                       </div>
                     )}
                   >
-                    <p className="wrap-anywhere">{routerError}</p>
+                    <p className="wrap-anywhere">{fatalRouterError}</p>
                     <p className="mt-1 text-2xs text-muted-foreground">{t('project.routerRestartScope')}</p>
                     {restartProblem ? <Problem role="alert" className="mt-1.5">{restartProblem}</Problem> : null}
                   </Callout>
                 </div>
               ) : null}
               <div className="flex-none" aria-live="polite" aria-atomic="true">
-                {remoteStatusUnknown || offlineReason ? (
+                {remoteStatusUnknown ? (
                   <div className="px-4 pt-2">
-                    <Callout
-                      tone="waiting"
-                      title={t(remoteStatusUnknown ? 'proj.leads.verifyingTurn' : 'proj.leads.offlineBannerTitle')}
-                      className="mx-auto w-full max-w-[760px]"
-                    >
-                      <p className="wrap-anywhere">{remoteStatusUnknown ? t('proj.leads.verifyingTurnDetail') : offlineReason}</p>
+                    <Callout tone="waiting" title={t('proj.leads.verifyingTurn')} className="mx-auto w-full max-w-[760px]">
+                      {t('proj.leads.verifyingTurnDetail')}
                     </Callout>
+                  </div>
+                ) : machineLead && remoteNotice ? (
+                  <div className="px-4 pt-2">
+                    <HostedLeadNotice key={machineLead.id} projectId={id} leadId={machineLead.id} notice={remoteNotice} />
                   </div>
                 ) : null}
               </div>
@@ -1273,7 +1317,7 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
                 project={id}
                 leadId={activeLeadId}
                 leadName={activeLead?.name ?? null}
-                routerError={routerError}
+                fatalRouterError={fatalRouterError}
                 focusSignal={composerFocusSignal}
                 dimmed={Boolean(selectedThreadId && wide && !threadFocused && activePane === 'thread')}
               />

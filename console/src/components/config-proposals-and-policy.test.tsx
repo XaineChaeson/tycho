@@ -97,6 +97,7 @@ test('DispatchSlotsPanel splits unverified multi-machine logins, renders live ba
   const onSetConcurrency = vi.fn();
   const onSaveTier = vi.fn();
   const nowIso = '2026-11-29T10:00:00Z';
+  vi.spyOn(Date, 'now').mockReturnValue(Date.parse(nowIso));
 
   const page = {
     ...accountsPage({

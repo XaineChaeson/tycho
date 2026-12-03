@@ -52,7 +52,7 @@
 
 ## 怎么改
 
-远程分管回合状态暂未知时，Host 保留原回合和令牌，退避续查并维持单活；结算规则见 [domain-leads.md §5.2](docs/design/domain-leads.md#52-内网机器托管placement--machine节点协议-node_protocol--7-能力协商扩展)。Node 在 poll 直接读最后完成的输出容量与引用快照，状态查询只读分管回合内存。
+远程分管确认未送达时，保留上下文，消息回队，仅该分管退避重试。可能已送达时保留原回合及令牌，退避续查。瞬态写 `remote_notice`，停摆写 `error`。见 [domain-leads.md §5.2](docs/design/domain-leads.md#52-内网机器托管placement--machine节点协议-node_protocol--7-能力协商扩展)。Node 在 poll 直接读最后完成的输出容量与引用快照，状态查询只读分管回合内存。
 
 - 产物名由 `service/releases.ts` 的跨平台规则校验，允许合法 Unicode，拒绝控制字符及不可见的格式字符，单个文件名最多 255 个 UTF-8 字节。任务页从轮次当前登记下载文件并核对摘要，取回失败在交付产物区展示。任务上线结果以安装器写回的轮次和尝试编号为依据，宿主机升级记录在设置页查看。
 
