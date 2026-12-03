@@ -65,6 +65,78 @@ function scanPattern(
   return hits;
 }
 
+const EXECUTOR_LITERAL_RE = /['"](?:codex|gemini|claude|dsh)['"]/;
+const EXECUTOR_STEER_SYMBOL_RE = /\b(?:steer(?:Local)?|isLocal)(?:Codex|Gemini|Claude|Dsh)\b/;
+const EXECUTOR_BRANCH_RE = /[!=]==\s*['"](?:codex|gemini|claude|dsh)['"]|['"](?:codex|gemini|claude|dsh)['"]\s*[!=]==|\b(?:new\s+Set|includes)\s*\([^)]*['"](?:codex|gemini|claude|dsh)['"]/;
+const STEER_FN_DECL_RE = /\b(?:async\s+)?(?:function\s+[A-Za-z_$]*steer[A-Za-z0-9_$]*|[A-Za-z_$]*steer[A-Za-z0-9_$]*\s*=\s*(?:async\s*)?\()/i;
+const CORE_ORCHESTRATION_FILES = new Set([
+  'service/session-host.ts',
+  'node/lead-turn.ts',
+  'service/remote-lead-turns.ts',
+  'service/tools.ts',
+]);
+
+function stripInlineStringsAndComments(line: string): string {
+  return line
+    .replace(/\/\/.*$/, '')
+    .replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g, '');
+}
+
+function braceDelta(line: string): number {
+  const clean = stripInlineStringsAndComments(line);
+  let delta = 0;
+  for (const ch of clean) {
+    if (ch === '{') delta += 1;
+    else if (ch === '}') delta -= 1;
+  }
+  return delta;
+}
+
+export function checkSteerExecutorHardcoding(relPath: string, lines: readonly string[]): Hit[] {
+  const rule = 'no-hardcoded-steer-executor';
+  const hits: Hit[] = [];
+  let inSteerFn = false;
+  let awaitingBodyBrace = false;
+  let depth = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    const trimmed = line.trim();
+    const isComment = trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*');
+    const delta = isComment ? 0 : braceDelta(line);
+
+    if (!isComment && !inSteerFn && !awaitingBodyBrace && STEER_FN_DECL_RE.test(trimmed)) {
+      if (delta > 0 || stripInlineStringsAndComments(line).includes('{')) {
+        inSteerFn = delta > 0;
+        depth = delta;
+      } else {
+        awaitingBodyBrace = true;
+      }
+    } else if (!isComment && awaitingBodyBrace) {
+      if (stripInlineStringsAndComments(line).includes('{')) {
+        awaitingBodyBrace = false;
+        inSteerFn = delta > 0;
+        depth = delta;
+      }
+    } else if (inSteerFn) {
+      depth += delta;
+      if (depth <= 0) {
+        inSteerFn = false;
+        depth = 0;
+      }
+    }
+
+    if (isComment || trimmed.includes('arch-ignore')) continue;
+    const codeOnly = line.replace(/\/\/.*$/, '');
+    const flagged = EXECUTOR_STEER_SYMBOL_RE.test(codeOnly)
+      || (inSteerFn && EXECUTOR_LITERAL_RE.test(codeOnly))
+      || (/steer/i.test(codeOnly) && EXECUTOR_LITERAL_RE.test(codeOnly));
+    if (flagged) {
+      hits.push({ rule, file: relPath, line: i + 1, snippet: trimmed.slice(0, 120) });
+    }
+  }
+  return hits;
+}
+
 const RULES: readonly RuleSpec[] = [
   // ---- Zero-tolerance rules (maxAllowed = 0) ----
   {
@@ -164,44 +236,83 @@ const RULES: readonly RuleSpec[] = [
       return scanPattern(this.id, rel, lines, /\.startsWith\(\s*['"]pool:['"]\s*\)/);
     },
   },
+  {
+    id: 'no-hardcoded-steer-executor',
+    description: 'Forbid hardcoding executor names (`codex`/`gemini`/`claude`/`dsh`) or executor-named steer helpers in steer paths; read `ADAPTERS[executor].routerSteer` via `routerSteerCapability()` / `supportsRouterSteer()`.',
+    maxAllowed: 0,
+    check(rel, lines) {
+      if (isTestFile(rel)) return [];
+      if (!rel.startsWith('service/') && !rel.startsWith('node/') && !rel.startsWith('shared/') && !rel.startsWith('console/src/')) {
+        return [];
+      }
+      return checkSteerExecutorHardcoding(rel, lines);
+    },
+  },
+  {
+    id: 'require-adapter-router-steer',
+    description: 'Every exported `Adapter` in `adapters/*.ts` must explicitly declare `routerSteer` (either `{ supported: true, protocol }` or `{ supported: false, reason }`).',
+    maxAllowed: 0,
+    check(rel, lines) {
+      if (!rel.startsWith('adapters/') || isTestFile(rel)) return [];
+      const declLine = lines.findIndex((line) => /^\s*export\s+const\s+\w+Adapter\s*:\s*Adapter\s*=/.test(line));
+      if (declLine === -1) return [];
+      const hasRouterSteer = lines.slice(declLine).some((line) => /^\s*routerSteer\s*:/.test(line));
+      if (hasRouterSteer) return [];
+      return [{ rule: this.id, file: rel, line: declLine + 1, snippet: lines[declLine]!.trim().slice(0, 120) }];
+    },
+  },
+  // ---- Monotonic ratchet rules (zero new violations permitted) ----
+  {
+    id: 'no-new-orchestration-executor-branch',
+    description: 'Forbid introducing new hardcoded executor-name comparisons in core orchestration files (`service/session-host.ts`, `node/lead-turn.ts`, `service/remote-lead-turns.ts`, `service/tools.ts`); declare new generic capabilities on `Adapter` in `adapters/`.',
+    maxAllowed: 12,
+    check(rel, lines) {
+      if (!CORE_ORCHESTRATION_FILES.has(rel)) return [];
+      return scanPattern(this.id, rel, lines, EXECUTOR_BRANCH_RE);
+    },
+  },
 ];
 
-const files = [
-  ...walkSources(join(ROOT, 'shared')),
-  ...walkSources(join(ROOT, 'service')),
-  ...walkSources(join(ROOT, 'console', 'src')),
-];
+if (import.meta.main) {
+  const files = [
+    ...walkSources(join(ROOT, 'adapters')),
+    ...walkSources(join(ROOT, 'shared')),
+    ...walkSources(join(ROOT, 'service')),
+    ...walkSources(join(ROOT, 'node')),
+    ...walkSources(join(ROOT, 'console', 'src')),
+  ];
 
-const hitsByRule = new Map<string, Hit[]>();
-for (const rule of RULES) hitsByRule.set(rule.id, []);
+  const hitsByRule = new Map<string, Hit[]>();
+  for (const rule of RULES) hitsByRule.set(rule.id, []);
 
-for (const fullPath of files) {
-  const rel = relative(ROOT, fullPath).replace(/\\/g, '/');
-  const lines = readFileSync(fullPath, 'utf8').split(/\r?\n/);
-  for (const rule of RULES) {
-    const found = rule.check(rel, lines);
-    if (found.length > 0) hitsByRule.get(rule.id)!.push(...found);
-  }
-}
-
-let failed = false;
-const summary: string[] = [];
-for (const rule of RULES) {
-  const hits = hitsByRule.get(rule.id)!;
-  summary.push(`${rule.id}=${hits.length}/${rule.maxAllowed}`);
-  if (hits.length > rule.maxAllowed) {
-    failed = true;
-    console.error(`\n[ARCH FAIL] ${rule.id}: found ${hits.length} violation(s) (max allowed: ${rule.maxAllowed})`);
-    console.error(`  ${rule.description}`);
-    for (const hit of hits) {
-      console.error(`  - ${hit.file}:${hit.line}  ${hit.snippet}`);
+  for (const fullPath of files) {
+    const rel = relative(ROOT, fullPath).replace(/\\/g, '/');
+    const lines = readFileSync(fullPath, 'utf8').split(/\r?\n/);
+    for (const rule of RULES) {
+      const found = rule.check(rel, lines);
+      if (found.length > 0) hitsByRule.get(rule.id)!.push(...found);
     }
-  } else if (hits.length < rule.maxAllowed) {
-    console.log(`[ARCH TIP] ${rule.id}: ${hits.length} < ratchet ceiling ${rule.maxAllowed} — tighten maxAllowed in scripts/check-architecture.ts!`);
   }
-}
 
-if (failed) {
-  process.exit(1);
+  let failed = false;
+  const summary: string[] = [];
+  for (const rule of RULES) {
+    const hits = hitsByRule.get(rule.id)!;
+    summary.push(`${rule.id}=${hits.length}/${rule.maxAllowed}`);
+    if (hits.length > rule.maxAllowed) {
+      failed = true;
+      console.error(`\n[ARCH FAIL] ${rule.id}: found ${hits.length} violation(s) (max allowed: ${rule.maxAllowed})`);
+      console.error(`  ${rule.description}`);
+      for (const hit of hits) {
+        console.error(`  - ${hit.file}:${hit.line}  ${hit.snippet}`);
+      }
+    } else if (hits.length < rule.maxAllowed) {
+      console.log(`[ARCH TIP] ${rule.id}: ${hits.length} < ratchet ceiling ${rule.maxAllowed} — tighten maxAllowed in scripts/check-architecture.ts!`);
+    }
+  }
+
+  if (failed) {
+    process.exit(1);
+  }
+  console.log(`Architecture check PASSED (${files.length} files scanned): ${summary.join(', ')}`);
 }
-console.log(`Architecture check PASSED (${files.length} files scanned): ${summary.join(', ')}`);

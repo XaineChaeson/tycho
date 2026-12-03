@@ -163,7 +163,14 @@ function pickPermissionOption(options: unknown, allow: boolean): string | undefi
   return undefined;
 }
 
-function readUsage(raw: unknown): Record<string, number> | undefined {
+type UsageCounts = {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_input_tokens: number;
+  cache_creation_input_tokens: number;
+};
+
+function readUsage(raw: unknown): UsageCounts | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const u = raw as Json;
   const inputTokens = num(u.inputTokens ?? u.input_tokens);
@@ -177,6 +184,47 @@ function readUsage(raw: unknown): Record<string, number> | undefined {
     cache_read_input_tokens: cachedRead,
     cache_creation_input_tokens: cachedWrite,
   };
+}
+
+function mergeUsage(prev: UsageCounts | undefined, next: UsageCounts | undefined): UsageCounts | undefined {
+  if (!next) return prev;
+  if (!prev) return { ...next };
+  return {
+    input_tokens: prev.input_tokens + next.input_tokens,
+    output_tokens: prev.output_tokens + next.output_tokens,
+    cache_read_input_tokens: prev.cache_read_input_tokens + next.cache_read_input_tokens,
+    cache_creation_input_tokens: prev.cache_creation_input_tokens + next.cache_creation_input_tokens,
+  };
+}
+
+function isUnsupportedSteerError(err: { code?: number; rawMessage?: string; message?: string }): boolean {
+  const text = err.rawMessage ?? err.message ?? '';
+  return err.code === -32601 || /already in flight|unsupported|not supported|concurrent prompt/i.test(text);
+}
+
+interface AwaitingSteer {
+  requestId: string;
+  steerPromptId: number;
+  previousPromptId: number;
+  // True when previousPromptId settled with explicit usage (possible natural completion race),
+  // so we wait for a subsequent session/update or steerPromptId resolution before ACKing.
+  previousFinishedWithUsage: boolean;
+}
+
+interface ActiveTurn {
+  gen: number;
+  inFlightPrompts: Set<number>;
+  latestPromptId: number;
+  awaitingSteer: AwaitingSteer | null;
+  pendingSteers: Array<{ id: string; text: string }>;
+  cancelled: boolean;
+  cancelledObserved: boolean;
+  finalText: string;
+  lastContextUsed?: number;
+  usage?: UsageCounts;
+  naturalCompletion?: { stopReason: unknown };
+  startedTools: Set<string>;
+  completedTools: Set<string>;
 }
 
 function configOptionValues(session: Json, configId: string): string[] {
@@ -244,13 +292,10 @@ async function main(): Promise<void> {
   let closed = false;
   let initialized = false;
   let sessionId = '';
-  let inTurn = false;
-  let finalText = '';
-  let lastContextUsed: number | undefined;
+  let turnGen = 0;
+  let activeTurn: ActiveTurn | null = null;
   let model = config.model;
   const tychoTools = new Set(config.tools);
-  const startedTools = new Set<string>();
-  const completedTools = new Set<string>();
   const pending = new Map<number, { method: string; resolve(value: any): void; reject(reason: Error): void }>();
 
   const killChild = (): void => {
@@ -273,38 +318,205 @@ async function main(): Promise<void> {
   const write = (value: unknown): void => {
     if (!closed && child.stdin.writable) child.stdin.write(JSON.stringify(value) + '\n');
   };
-  const call = (method: string, params: unknown): Promise<any> => new Promise((resolve, reject) => {
-    if (closed) { reject(new Error('acp server closed')); return; }
+  const callWithId = (method: string, params: unknown): { id: number; promise: Promise<any> } => {
     const id = ++next;
-    pending.set(id, { method, resolve, reject });
-    write({ jsonrpc: '2.0', id, method, params });
-  });
+    const promise = new Promise<any>((resolve, reject) => {
+      if (closed) { reject(new Error('acp server closed')); return; }
+      pending.set(id, { method, resolve, reject });
+      write({ jsonrpc: '2.0', id, method, params });
+    });
+    return { id, promise };
+  };
+  const call = (method: string, params: unknown): Promise<any> => callWithId(method, params).promise;
   const emit = (value: unknown): void => {
-    process.stdout.write(JSON.stringify(value) + '\n');
+    if (process.stdout.writable) process.stdout.write(JSON.stringify(value) + '\n');
+  };
+
+  const ackSteer = (requestId: string, ok: boolean, error?: string): void => {
+    emit({
+      type: 'control_response',
+      response: ok
+        ? { request_id: requestId, subtype: 'success' }
+        : { request_id: requestId, subtype: 'error', error: error ?? 'steer rejected' },
+    });
+  };
+
+  const rejectPendingSteers = (turn: ActiveTurn, reason: string): void => {
+    for (const item of turn.pendingSteers.splice(0)) {
+      ackSteer(item.id, false, reason);
+    }
+  };
+
+  const rejectAwaitingSteer = (turn: ActiveTurn, reason: string): void => {
+    const awaiting = turn.awaitingSteer;
+    if (!awaiting) return;
+    turn.awaitingSteer = null;
+    ackSteer(awaiting.requestId, false, reason);
+  };
+
+  const finalizeTurn = (
+    turn: ActiveTurn,
+    outcome:
+      | { kind: 'resolved'; stopReason: unknown }
+      | { kind: 'rejected'; error: Error & { code?: number; rawMessage?: string } },
+  ): void => {
+    if (activeTurn !== turn) return;
+    activeTurn = null;
+    const stopReasonLabel = turn.cancelled ? 'turn cancelled' : 'turn completed';
+    rejectPendingSteers(turn, stopReasonLabel);
+    rejectAwaitingSteer(turn, stopReasonLabel);
+    if (turn.lastContextUsed !== undefined && turn.lastContextUsed > 0) {
+      emit({
+        type: 'assistant',
+        message: { usage: { input_tokens: turn.lastContextUsed }, content: [] },
+      });
+    }
+    if (outcome.kind === 'resolved') {
+      const classified = classifyStopReason(outcome.stopReason, turn.finalText);
+      emit({
+        type: 'result',
+        is_error: classified.isError,
+        result: classified.result,
+        ...(classified.stopReason ? { stop_reason: classified.stopReason } : {}),
+        ...(classified.partialResult ? { partial_result: classified.partialResult } : {}),
+        ...(turn.usage ? { usage: turn.usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}),
+      });
+    } else {
+      emit({
+        type: 'result',
+        is_error: true,
+        result: errorText({ code: outcome.error.code, message: outcome.error.rawMessage ?? outcome.error.message }),
+        ...(turn.usage ? { usage: turn.usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}),
+      });
+    }
+  };
+
+  const sendPrompt = (turn: ActiveTurn, promptBlocks: Json[], steerReqId?: string): void => {
+    const previousPromptId = turn.latestPromptId;
+    const { id: promptId, promise } = callWithId('session/prompt', { sessionId, prompt: promptBlocks });
+    turn.inFlightPrompts.add(promptId);
+    turn.latestPromptId = promptId;
+    if (steerReqId !== undefined) {
+      turn.awaitingSteer = {
+        requestId: steerReqId,
+        steerPromptId: promptId,
+        previousPromptId,
+        previousFinishedWithUsage: false,
+      };
+    }
+    void promise.then(
+      (res) => {
+        if (activeTurn !== turn) return;
+        turn.inFlightPrompts.delete(promptId);
+        const stepUsage = readUsage(res?.usage);
+        turn.usage = mergeUsage(turn.usage, stepUsage);
+        const stopReason = res?.stopReason;
+        const isCleanStop = stopReason === 'end_turn' || stopReason === undefined || stopReason === null;
+        if (stopReason === 'cancelled') turn.cancelledObserved = true;
+
+        const awaiting = turn.awaitingSteer;
+        if (awaiting && awaiting.previousPromptId === promptId) {
+          if (isCleanStop && !turn.cancelled) {
+            if (stepUsage === undefined) {
+              // Wire-confirmed Lease.Superseded handoff: older session/prompt settled without
+              // usage while the steer session/prompt now holds the active turn lease.
+              confirmAwaitingSteer(turn);
+            } else {
+              // Older prompt settled with explicit usage right as steer was written; wait for
+              // a session/update or steerPromptId resolution before ACKing so a rejected steer
+              // can never be silently attached.
+              awaiting.previousFinishedWithUsage = true;
+              turn.naturalCompletion = { stopReason };
+            }
+          }
+        } else if (awaiting && awaiting.steerPromptId === promptId) {
+          if (isCleanStop && !turn.cancelled) {
+            confirmAwaitingSteer(turn);
+          } else {
+            rejectAwaitingSteer(
+              turn,
+              stopReason === 'cancelled' || turn.cancelled ? 'turn cancelled' : 'steer rejected',
+            );
+          }
+        }
+
+        if (turn.inFlightPrompts.size > 0) return;
+        const effectiveStopReason =
+          turn.cancelledObserved && isCleanStop && stepUsage === undefined ? 'cancelled' : stopReason;
+        finalizeTurn(turn, { kind: 'resolved', stopReason: effectiveStopReason });
+      },
+      (err: Error & { code?: number; rawMessage?: string }) => {
+        if (activeTurn !== turn) return;
+        turn.inFlightPrompts.delete(promptId);
+        const awaiting = turn.awaitingSteer;
+        if (awaiting && awaiting.steerPromptId === promptId) {
+          const reason = isUnsupportedSteerError(err) ? 'unsupported' : 'steer rejected';
+          const prevNatural = awaiting.previousFinishedWithUsage ? turn.naturalCompletion : undefined;
+          rejectAwaitingSteer(turn, reason);
+          if (turn.latestPromptId === promptId && turn.inFlightPrompts.size > 0) {
+            turn.latestPromptId = [...turn.inFlightPrompts].at(-1)!;
+          }
+          if (reason === 'unsupported') {
+            rejectPendingSteers(turn, 'unsupported');
+          } else if (turn.inFlightPrompts.size > 0 && !turn.cancelled) {
+            flushNextSteer(turn);
+          }
+          if (turn.inFlightPrompts.size > 0) return;
+          if (prevNatural !== undefined) {
+            finalizeTurn(turn, { kind: 'resolved', stopReason: prevNatural.stopReason });
+            return;
+          }
+        }
+        if (turn.inFlightPrompts.size > 0) return;
+        finalizeTurn(turn, { kind: 'rejected', error: err });
+      },
+    );
+  };
+
+  const flushNextSteer = (turn: ActiveTurn): void => {
+    if (activeTurn !== turn || turn.cancelled || closed || turn.awaitingSteer || turn.inFlightPrompts.size === 0) {
+      return;
+    }
+    const nextSteer = turn.pendingSteers.shift();
+    if (!nextSteer) return;
+    sendPrompt(turn, [{ type: 'text', text: nextSteer.text }], nextSteer.id);
+  };
+
+  const confirmAwaitingSteer = (turn: ActiveTurn): void => {
+    const awaiting = turn.awaitingSteer;
+    if (!awaiting) return;
+    turn.awaitingSteer = null;
+    ackSteer(awaiting.requestId, true);
+    flushNextSteer(turn);
   };
 
   const handleUpdate = (msg: Json): void => {
     if (msg.method !== 'session/update') return;
     const p = msg.params ?? {};
-    if (!sessionId || (p.sessionId && p.sessionId !== sessionId) || !inTurn) return;
+    const turn = activeTurn;
+    if (!sessionId || (p.sessionId && p.sessionId !== sessionId) || !turn) return;
     const update = p.update;
     if (!update || typeof update !== 'object') return;
+    if (turn.awaitingSteer?.previousFinishedWithUsage && !turn.cancelled) {
+      turn.naturalCompletion = undefined;
+      confirmAwaitingSteer(turn);
+    }
     if (update.sessionUpdate === 'usage_update' && typeof update.used === 'number' && Number.isFinite(update.used) && update.used >= 0) {
-      lastContextUsed = update.used;
+      turn.lastContextUsed = update.used;
       return;
     }
     if (update.sessionUpdate === 'agent_message_chunk') {
       const text = update.content?.type === 'text' && typeof update.content.text === 'string' ? update.content.text : '';
       if (text !== '') {
-        finalText += text;
+        turn.finalText += text;
         emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } });
       }
       return;
     }
     if (update.sessionUpdate === 'tool_call') {
       const toolId = typeof update.toolCallId === 'string' ? update.toolCallId : '';
-      if (toolId && !startedTools.has(toolId)) {
-        startedTools.add(toolId);
+      if (toolId && !turn.startedTools.has(toolId)) {
+        turn.startedTools.add(toolId);
         emit({
           type: 'assistant',
           message: {
@@ -322,8 +534,8 @@ async function main(): Promise<void> {
     if (update.sessionUpdate === 'tool_call_update') {
       const toolId = typeof update.toolCallId === 'string' ? update.toolCallId : '';
       const status = typeof update.status === 'string' ? update.status : '';
-      if (toolId && (status === 'completed' || status === 'failed') && !completedTools.has(toolId)) {
-        completedTools.add(toolId);
+      if (toolId && (status === 'completed' || status === 'failed') && !turn.completedTools.has(toolId)) {
+        turn.completedTools.add(toolId);
         emit({
           type: 'user',
           message: {
@@ -375,13 +587,29 @@ async function main(): Promise<void> {
     }
   });
 
+  const buffered: string[] = [];
+  let handleInput: ((line: string) => void) | undefined;
+  const rejectBufferedControls = (reason: string): void => {
+    for (const line of buffered.splice(0)) {
+      let msg: Json;
+      try { msg = JSON.parse(line); } catch { continue; }
+      if (msg.type === 'control_request' && typeof msg.request_id === 'string') {
+        ackSteer(msg.request_id, false, reason);
+      }
+    }
+  };
+
   child.on('error', () => {
     closed = true;
+    rejectBufferedControls('acp server failed to start');
+    if (activeTurn) rejectPendingSteers(activeTurn, 'acp server failed to start');
     for (const p of pending.values()) p.reject(new Error('acp server failed to start'));
     pending.clear();
   });
   child.on('close', () => {
     closed = true;
+    rejectBufferedControls('acp server closed');
+    if (activeTurn) rejectPendingSteers(activeTurn, 'acp server closed');
     for (const p of pending.values()) p.reject(new Error('acp server closed'));
     pending.clear();
     if (initialized) process.exitCode = 1;
@@ -389,8 +617,6 @@ async function main(): Promise<void> {
   });
 
   const input = createInterface({ input: process.stdin });
-  const buffered: string[] = [];
-  let handleInput: ((line: string) => void) | undefined;
   input.on('line', (line) => {
     if (handleInput) handleInput(line);
     else buffered.push(line);
@@ -469,15 +695,30 @@ async function main(): Promise<void> {
       let msg: Json;
       try { msg = JSON.parse(line); } catch { return; }
       if (msg.type === 'control_request' && msg.request?.subtype === 'interrupt') {
-        if (!inTurn) {
+        if (!activeTurn) {
           emit({ type: 'control_response', response: { request_id: msg.request_id, subtype: 'error' } });
         } else {
+          activeTurn.cancelled = true;
+          rejectPendingSteers(activeTurn, 'turn cancelled');
           write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } });
           emit({ type: 'control_response', response: { request_id: msg.request_id, subtype: 'success' } });
         }
         return;
       }
-      if (msg.type !== 'user' || inTurn) return;
+      if (msg.type === 'control_request' && msg.request?.subtype === 'steer') {
+        const text = typeof msg.request?.text === 'string' ? msg.request.text : '';
+        if (!activeTurn || text === '' || closed) {
+          ackSteer(msg.request_id, false, 'no active turn');
+        } else if (activeTurn.cancelled) {
+          ackSteer(msg.request_id, false, 'turn cancelled');
+        } else if (activeTurn.awaitingSteer) {
+          activeTurn.pendingSteers.push({ id: msg.request_id, text });
+        } else {
+          sendPrompt(activeTurn, [{ type: 'text', text }], msg.request_id);
+        }
+        return;
+      }
+      if (msg.type !== 'user' || activeTurn) return;
       const parts = Array.isArray(msg.message?.content) ? msg.message.content : [];
       const promptBlocks: Json[] = [];
       for (const part of parts) {
@@ -502,46 +743,24 @@ async function main(): Promise<void> {
       if (!promptBlocks.some((block) => block.type === 'text')) {
         promptBlocks.unshift({ type: 'text', text: '' });
       }
-      inTurn = true;
-      finalText = '';
-      lastContextUsed = undefined;
-      startedTools.clear();
-      completedTools.clear();
-      void call('session/prompt', { sessionId, prompt: promptBlocks }).then(
-        (res) => {
-          inTurn = false;
-          const usage = readUsage(res?.usage);
-          const classified = classifyStopReason(res?.stopReason, finalText);
-          if (lastContextUsed !== undefined && lastContextUsed > 0) {
-            emit({
-              type: 'assistant',
-              message: { usage: { input_tokens: lastContextUsed }, content: [] },
-            });
-          }
-          emit({
-            type: 'result',
-            is_error: classified.isError,
-            result: classified.result,
-            ...(classified.stopReason ? { stop_reason: classified.stopReason } : {}),
-            ...(classified.partialResult ? { partial_result: classified.partialResult } : {}),
-            ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}),
-          });
-          finalText = '';
-          lastContextUsed = undefined;
-        },
-        (err: Error & { code?: number; rawMessage?: string }) => {
-          inTurn = false;
-          finalText = '';
-          emit({
-            type: 'result',
-            is_error: true,
-            result: errorText({ code: err.code, message: err.rawMessage ?? err.message }),
-          });
-        },
-      );
+      const turn: ActiveTurn = {
+        gen: ++turnGen,
+        inFlightPrompts: new Set(),
+        latestPromptId: 0,
+        awaitingSteer: null,
+        pendingSteers: [],
+        cancelled: false,
+        cancelledObserved: false,
+        finalText: '',
+        startedTools: new Set(),
+        completedTools: new Set(),
+      };
+      activeTurn = turn;
+      sendPrompt(turn, promptBlocks);
     };
     for (const line of buffered.splice(0)) handleInput(line);
   } catch (error) {
+    rejectBufferedControls('initialization failed');
     child.stdin.end();
     child.kill();
     input.close();

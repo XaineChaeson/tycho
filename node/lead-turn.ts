@@ -10,6 +10,7 @@ import { lstat, opendir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { routerSteerCapability } from '../adapters/all.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
 import { geminiAdapter } from '../adapters/gemini.ts';
 import { codexSettings } from '../adapters/tier.ts';
@@ -587,8 +588,12 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         return { steered: false, turn_id: turnId, reason: err instanceof Error ? err.message : String(err) };
       }
     }
-    if (turn.executor !== 'codex' || !turn.child?.stdin.writable) {
+    const capability = routerSteerCapability(turn.executor);
+    if (!capability.supported) {
       return { steered: false, turn_id: turnId, reason: 'unsupported' };
+    }
+    if (!turn.child?.stdin.writable) {
+      return { steered: false, turn_id: turnId, reason: 'not_running' };
     }
     const requestId = `steer-${randomBytes(8).toString('hex')}`;
     return new Promise<NodeLeadTurnSteerResult>((resolveWait) => {

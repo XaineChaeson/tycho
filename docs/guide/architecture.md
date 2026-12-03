@@ -15,6 +15,17 @@
 3. **执行节点（Worker Node）**：任何运行 `tycho node` 的机器（可以是主机自己，也可以是远程 Linux / Mac / Windows）。节点**主动外连**主机长轮询领活，主机绝不 SSH 反向连入节点。
 4. **原生执行器（Executors）**：安装在执行节点上的 `Claude Code`、`Codex`、`Gemini (agy)`、`dsh`。Tycho 通过轻量适配器启动它们、采集结构化事件流并沉淀结果，**不重造 Agent 循环**。
 
+### 原生执行器能力契约（`ADAPTERS`）
+
+所有跨执行器通用能力（例如是否可作负责人 `canRoute`、是否支持负责人回合内实时插入 `routerSteer`）都必须在 `adapters/` 的 `Adapter` 契约中为全部 4 个执行器显式声明，由核心编排层（`service/`、`node/`）统一读取，禁止硬编码执行器名称；`npm run check:arch` 与共享一致性测试在 CI 中对此做机械门禁。
+
+| 执行器 | 负责人模式（`canRoute`） | 回合内实时插入（`routerSteer`） | 协议依据 / 不支持原因 |
+| --- | --- | --- | --- |
+| `codex` | 支持 | 支持 | `codex app-server` 原生 `turn/steer`（绑定 `expectedTurnId`） |
+| `gemini`（`agy`） | 支持 | 支持（`>= 1.5.0`） | `agy acp --stdio` 并发 `session/prompt`（`Lease.Steer` / `Lease.Superseded` 接管活跃回合） |
+| `claude` | 支持 | 不支持（显式声明） | `claude -p --input-format stream-json` 拒绝 `control_request` `steer`（返回 `unsupported_request`），回合内 `user` 帧仅入串行队列或触发 `interrupt` 抢占；未消费消息自动保留在收件箱并通过 `[收件箱排队]` 提示尽快结束本轮 |
+| `dsh` | 未开启 | 不支持（显式声明） | 当前仅用于 Worker（`--profile headless` 单次退出）；实测 `--profile acp` 亦无 steer 方法且显式拒绝并发 `session/prompt` |
+
 ## 一项任务怎样通过验收
 
 一次同机改动可以在同一个原生会话中完成定位、修改、测试与修正。Skill 提供做法，Harness 按本机配置调用工具和内部 subagent。需要另一种操作系统或独立证据时，总控才有理由另派任务。

@@ -11,10 +11,9 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { ADAPTERS, routerSteerCapability, supportsRouterSteer } from '../adapters/all.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
 import { codexSettings } from '../adapters/tier.ts';
-import { codexAdapter } from '../adapters/codex.ts';
-import { geminiAdapter } from '../adapters/gemini.ts';
 import { codexRouterEnv } from './codex-router-safety.ts';
 import type { Tier, Usage } from '../adapters/types.ts';
 import type { SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
@@ -161,8 +160,8 @@ export interface RouterLaunch {
 const routerSettingsText = (tier: Tier | undefined): string => tier?.text ?? '{}';
 
 function routerInputs(tier: Tier | undefined, executor?: string): MachineInputs {
-  const exec = executor === 'codex' || executor === 'gemini' ? executor : 'claude';
-  const adapter = exec === 'codex' ? codexAdapter : exec === 'gemini' ? geminiAdapter : claudeAdapter;
+  const exec = routerExecutorOf(executor);
+  const adapter = ADAPTERS[exec]!;
   return {
     instructions: instructionsOf(exec, adapter.globalEntry, routerSettingsText(tier), null),
     memory: { scope: adapter.memory?.scope ?? 'unknown', ...(adapter.memory?.why ? { why: adapter.memory.why } : {}) },
@@ -863,6 +862,7 @@ export function createSessionHost(options: SessionHostOptions) {
     current.broken = true;
     d.acceptingTools = false;
     closeControl(current);
+    closeSteers(current, 'broken');
     if (d.exchanging?.proc === current) endExchange(d, { kind: 'broken' });
     // Inside a turn, the turn's own ending takes care of it.
     else if (!d.turn) void reap(current);
@@ -2159,9 +2159,13 @@ export function createSessionHost(options: SessionHostOptions) {
     }
   }
 
-  function steerLocalCodex(proc: Proc, text: string): Promise<{ steered: boolean; reason?: string }> {
-    if (proc.gone || proc.broken || proc.launch.executor !== 'codex') {
+  function steerLocalTurn(proc: Proc, text: string): Promise<{ steered: boolean; reason?: string }> {
+    const capability = routerSteerCapability(routerExecutorOf(proc.launch.executor));
+    if (!capability.supported) {
       return Promise.resolve({ steered: false, reason: 'unsupported' });
+    }
+    if (proc.gone || proc.broken) {
+      return Promise.resolve({ steered: false, reason: 'not_running' });
     }
     const id = `steer-${randomUUID()}`;
     return new Promise<{ steered: boolean; reason?: string }>((resolve) => {
@@ -2179,7 +2183,8 @@ export function createSessionHost(options: SessionHostOptions) {
     if (d.steering || stopped || halted || restarting || ledger.dispatchConditions().degraded) return;
     const isRemote = Boolean(d.remoteActive && d.remoteTurn && d.leadId && options.remoteLeadTurn?.steerTurn);
     const localTurn = d.turn;
-    const isLocalCodex = Boolean(
+    const localExecutor = d.proc ? routerExecutorOf(d.proc.launch.executor) : undefined;
+    const isLocalSteerable = Boolean(
       !isRemote
       && localTurn?.sent
       && !localTurn.interrupted
@@ -2188,9 +2193,9 @@ export function createSessionHost(options: SessionHostOptions) {
       && d.proc
       && !d.proc.gone
       && !d.proc.broken
-      && d.proc.launch.executor === 'codex',
+      && supportsRouterSteer(localExecutor),
     );
-    if (!isRemote && !isLocalCodex) return;
+    if (!isRemote && !isLocalSteerable) return;
     const activeRemote = isRemote ? d.remoteTurn! : undefined;
     if (activeRemote?.steerUnsupported) return;
 
@@ -2204,12 +2209,13 @@ export function createSessionHost(options: SessionHostOptions) {
     if (candidates.length === 0) return;
 
     d.steering = true;
+    let shouldCheckMore = false;
     try {
       const steerText = renderSteeredBatch(candidates);
       const ids = candidates.map((m) => m.id);
       const outcome = activeRemote
         ? await options.remoteLeadTurn!.steerTurn!(d.projectId, d.leadId!, steerText, ids)
-        : await steerLocalCodex(d.proc!, steerText);
+        : await steerLocalTurn(d.proc!, steerText);
       if (!outcome.steered) {
         if (outcome.reason === 'unsupported') {
           if (activeRemote) activeRemote.steerUnsupported = true;
@@ -2235,11 +2241,17 @@ export function createSessionHost(options: SessionHostOptions) {
           publish('message', ledger.getMessage(row.id));
         }
       }
-      if (attachedRows.length > 0) publish('changed', {});
+      if (attachedRows.length > 0) {
+        publish('changed', {});
+        shouldCheckMore = stillSame;
+      }
     } catch (err) {
       log(`实时插入活跃回合失败（已留在队列等待下一轮）：${String(err)}`);
     } finally {
       d.steering = false;
+    }
+    if (shouldCheckMore) {
+      void trySteerActiveTurn(d);
     }
   }
 

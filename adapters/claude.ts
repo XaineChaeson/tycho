@@ -596,6 +596,15 @@ export const claudeAdapter: Adapter = {
   // (docs/design/native-login.md). That is the one way in: a token is never typed into a page.
   accountLogin: ['page'],
   canRoute: true,
+  // Measured on `claude 2.1.332` (`claude -p --input-format stream-json --output-format stream-json`):
+  // sending `control_request` `{ subtype: "steer" }` is explicitly rejected with
+  // `error_code: "unsupported_request"` ("Unsupported control request subtype: steer").
+  // Mid-turn `type: "user"` frames enter the serial command queue (starting a separate turn/result)
+  // or preempt/abort the active turn via interrupt, with no synchronous in-turn merge ack.
+  routerSteer: {
+    supported: false,
+    reason: 'claude -p --input-format stream-json 拒绝 control_request subtype "steer"（实测 2.1.332 返回 unsupported_request）；回合内写入 user 帧仅排入串行队列或触发 interrupt 抢占，缺少同步回合内合并确认契约',
+  },
   // From a recording of the CLI itself (tests/fixtures/login-status): `claude --version`
   // prints its version on stdout, and exits 0 when there is one.
   probe: { command: 'claude', version: ['--version'] },

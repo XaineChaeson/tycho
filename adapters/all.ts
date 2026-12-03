@@ -6,6 +6,17 @@ import { claudeAdapter } from './claude.ts';
 import { codexAdapter } from './codex.ts';
 import { dshAdapter } from './dsh.ts';
 import { geminiAdapter } from './gemini.ts';
-import type { Adapter } from './types.ts';
+import type { Adapter, RouterSteerCapability } from './types.ts';
 
 export const ADAPTERS: Record<string, Adapter> = { claude: claudeAdapter, codex: codexAdapter, dsh: dshAdapter, gemini: geminiAdapter };
+
+export function routerSteerCapability(executor: string | undefined): RouterSteerCapability {
+  if (!executor) return { supported: false, reason: '未指定执行器' };
+  const adapter = ADAPTERS[executor];
+  if (!adapter) return { supported: false, reason: `未知执行器：${executor}` };
+  return adapter.routerSteer;
+}
+
+export function supportsRouterSteer(executor: string | undefined): boolean {
+  return routerSteerCapability(executor).supported;
+}

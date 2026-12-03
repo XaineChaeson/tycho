@@ -5,6 +5,7 @@
 // - Secrets (ephemeral turn MCP bearer token + optional account token) are delivered strictly
 //   over `POST /api/node/lead-turns/:turnId/credential`, never inside `NodeCommand`.
 import { setTimeout as sleep } from 'node:timers/promises';
+import { supportsRouterSteer } from '../adapters/all.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
 import type {
   NodeLeadTurnCredentialAnswer,
@@ -29,6 +30,7 @@ interface PendingTurnCredential {
 
 interface ActiveRemoteTurn {
   turnId: string;
+  executor: RemoteRouterExecutor;
   machineId: string;
   machineUid: string;
   cancel: AbortController;
@@ -205,6 +207,9 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     if (!active || active.cancel.signal.aborted || !nodes.connected(active.machineId) || !sameMachine(active)) {
       return { steered: false, reason: 'not_running' };
     }
+    if (!supportsRouterSteer(active.executor)) {
+      return { steered: false, reason: 'unsupported' };
+    }
     try {
       const res = await nodes.send(
         active.machineId,
@@ -302,7 +307,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       };
       pendingCredentials.set(turnId, { machineId: args.machineId, machineUid: args.machineUid, answer: credAnswer });
 
-      const active: ActiveRemoteTurn = { turnId, machineId: args.machineId, machineUid: args.machineUid, cancel: new AbortController() };
+      const active: ActiveRemoteTurn = { turnId, executor, machineId: args.machineId, machineUid: args.machineUid, cancel: new AbortController() };
       activeTurns.set(key, active);
       const trace = (phase: string) => log(`lead_turn turn_id=${turnId} phase=${phase}`);
       let unknownSince: number | undefined;

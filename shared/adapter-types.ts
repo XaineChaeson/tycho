@@ -108,6 +108,13 @@ export type NormalizedEvent =
   // Never from an adapter: the Runner's mark for what its bounded log has dropped.
   | { kind: 'truncated'; dropped: number };
 
+// Whether an executor's headless Router/Lead transport supports safe, acknowledged
+// mid-turn message steering (`control_request` subtype `steer`) within an active turn.
+// Every adapter declares this explicitly so orchestration code never hardcodes executor names.
+export type RouterSteerCapability =
+  | { supported: true; protocol: string; minVersion?: string }
+  | { supported: false; reason: string };
+
 // One model an executor reports for an account: `id` is what a tier names it by, `name`
 // what the executor shows it as. `efforts` are the strengths this model takes, in its own
 // order, and `defaultEffort` the one the executor uses when a tier names none. `hidden`

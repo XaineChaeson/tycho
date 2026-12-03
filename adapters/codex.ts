@@ -400,6 +400,12 @@ const INSTALL_PLACES: readonly InstallPlace[] = [
 
 export const codexAdapter: Adapter = {
   canRoute: true,
+  // Measured on codex app-server: `turn/steer` accepts mid-turn text pinned to `expectedTurnId`
+  // and replies with an explicit JSON-RPC ack/error without issuing a second `turn/completed`.
+  routerSteer: {
+    supported: true,
+    protocol: 'codex app-server turn/steer (expectedTurnId)',
+  },
   // An API key is a login tycho can keep: `codex exec` takes it from this variable of its
   // launching environment, over whatever login the machine has of its own (recorded,
   // tests/fixtures/codex/0.162.0/api-key). A ChatGPT login is not one — the vendor rotates
