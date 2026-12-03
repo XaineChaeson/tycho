@@ -2,7 +2,7 @@ import {captureOf} from '../service/capture-result.ts';
 import {readCaptureResult} from './capture-result.ts';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { executorCheckTimeoutMs, MODEL_LIST_TIMEOUT_MS } from '../node/executors.ts';
 import type { Adapter, Launch, NormalizedEvent, Reading, Turn } from '../adapters/types.ts';
@@ -11,7 +11,7 @@ import { revisionSet } from '../service/knowledge.ts';
 import type { Ctx, Ledger, Receipt, RunRow, SettleOptions, UnknownCause } from '../service/ledger.ts';
 import { loginRefused, neverStarted, unconfirmedSince, unknownFrom, unreachableSince, workerNeverRan } from '../service/ledger.ts';
 import type { ReleaseFile } from '../service/releases.ts';
-import { ARTIFACT_NAME_RULE, artifactNameIsUsable, sameBytes } from '../service/releases.ts';
+import { ARTIFACT_NAME_RULE, artifactSubpathIsUsable, containedArtifactPath, sameBytes } from '../service/releases.ts';
 import type { ArtifactOnMachine, ExecutorsAnswer, RemoteHost, RemoteState } from './host.ts';
 import { bounded } from './display.ts';
 import { ListingFailed, Unreachable, Unverifiable, runDirOf } from './host.ts';
@@ -21,7 +21,7 @@ import { sameConfig, loginConfig, machineConfig, eligibleMachines, machineInputs
 import type { Reported } from '../service/executor-status.ts';
 import { loginName } from '../shared/logins.ts';
 import type { SnapshotSource } from '../shared/sources.ts';
-import type { NodeEntryReport } from '../shared/node-protocol.ts';
+import { NODE_ARTIFACT_MAX_DEPTH, NODE_ARTIFACT_MAX_ENTRIES, type NodeEntryReport } from '../shared/node-protocol.ts';
 import { prepareOwnerOnlyDirectory } from '../service/secrets.ts';
 import { redactWorkerDiagnosticText } from '../service/router-call-text.ts';
 const REPORT_RECOVERY_BYTES = 8 * 1024 * 1024;
@@ -309,17 +309,31 @@ export function parseReceipt(text: string | undefined): Receipt | null {
 function checkArtifacts(listed: readonly ArtifactOnMachine[]): { files: ArtifactOnMachine[]; problem: string | null } {
   const seen = new Map<string, string>();
   for (const { name, bytes } of listed) {
-    if (!artifactNameIsUsable(name)) {
+    if (!artifactSubpathIsUsable(name)) {
       // Keep format characters from reordering the diagnostic itself.
       const shown = name.replace(/\p{Cf}/gu, (ch) => `\\u{${ch.codePointAt(0)!.toString(16).toUpperCase()}}`);
       return { files: [], problem: `产物清单里的文件名不能用：${shown}。${ARTIFACT_NAME_RULE}` };
     }
-    const key = name.normalize('NFC').toLowerCase();
-    const before = seen.get(key);
-    if (before === name) return { files: [], problem: `产物清单损坏：${name} 列了两次` };
-    if (before !== undefined) return { files: [], problem: `产物清单里 ${before} 和 ${name} 在主机上会是同一个文件（主机的磁盘可能不分大小写），整份不取` };
     if (!Number.isSafeInteger(bytes) || bytes < 0) return { files: [], problem: `产物清单损坏：${name} 的大小不对：${bytes}` };
-    seen.set(key, name);
+    const parts = name.split('/');
+    if (parts.length > NODE_ARTIFACT_MAX_DEPTH) return { files: [], problem: `产物清单超过目录深度上限：${name}` };
+    let prefix = '';
+    for (const part of parts) {
+      const path = prefix + part;
+      prefix = path + '/';
+      const spelling = path === name ? path : prefix;
+      const key = path.normalize('NFC').toLowerCase();
+      const before = seen.get(key);
+      if (before === name) return { files: [], problem: `产物清单损坏：${name} 列了两次` };
+      if (before !== undefined && before !== spelling) {
+        const problem = before.endsWith('/') || spelling.endsWith('/')
+          ? `产物清单里的目录或文件冲突：${before} 和 ${spelling}`
+          : `产物清单里 ${before} 和 ${name} 在主机上会是同一个文件（主机的磁盘可能不分大小写），整份不取`;
+        return { files: [], problem };
+      }
+      seen.set(key, spelling);
+      if (seen.size > NODE_ARTIFACT_MAX_ENTRIES) return { files: [], problem: '产物清单超过条目上限' };
+    }
   }
   return { files: listed.map(({ name, sha256, bytes }) => ({ name, sha256, bytes })), problem: null };
 }
@@ -1909,7 +1923,10 @@ export function createRunner(options: RunnerOptions) {
             refused.push(`${name} 取回来和机器上的对不上，没有留下`);
             continue;
           }
-          writeFileSync(join(into, name), body);
+          const target = containedArtifactPath(into, name, 'create');
+          if (target === null) throw new Error(`产物目录不安全：${name}`);
+          mkdirSync(dirname(target), { recursive: true });
+          writeFileSync(target, body, { flag: 'wx' });
           total += body.length;
           kept.push({ name, sha256, bytes: body.length });
         }

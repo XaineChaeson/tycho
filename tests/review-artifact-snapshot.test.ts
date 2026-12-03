@@ -2,8 +2,8 @@
 // reading changed output from an earlier Worker, or importing unbounded output.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { reviewArtifactSnapshot } from '../service/accept.ts';
 import { registrationDir } from '../service/releases.ts';
@@ -19,12 +19,13 @@ test('a remote review snapshot carries verified registered report text and expla
   const dir = registrationDir(f.dir, run.id, registration);
   mkdirSync(dir, { recursive: true });
   const bodies = new Map([
-    ['report.md', Buffer.from('\uFEFF报告正文\n')],
+    ['说明/report.md', Buffer.from('\uFEFF报告正文\n')],
     ['binary.dat', Buffer.from([0xff, 0x00])],
     ['large.txt', Buffer.alloc(1024 * 1024, 0x41)],
     ['changed.md', Buffer.from('expected\n')],
   ]);
   const files = [...bodies].map(([name, body]) => {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
     writeFileSync(join(dir, name), name === 'changed.md' ? 'not-the-original' : body);
     return { name, bytes: body.length, sha256: createHash('sha256').update(body).digest('hex') };
   });
@@ -43,13 +44,20 @@ test('a remote review snapshot carries verified registered report text and expla
   assert.match(snapshot.brief, /review-files\/manifest\.md/);
   const copy = reviewArtifactSnapshot(f.dir, held, binding);
   const wire = snapshotFiles(snapshot, copy);
-  assert.deepEqual(wire.find((file) => file.path === 'review-files/files/report.md'), { path: 'review-files/files/report.md', text: '\uFEFF报告正文\n' });
+  assert.deepEqual(wire.find((file) => file.path === 'review-files/files/说明/report.md'), { path: 'review-files/files/说明/report.md', text: '\uFEFF报告正文\n' });
   const manifest = wire.find((file) => file.path === 'review-files/manifest.md')!.text;
   assert.match(manifest, /binary\.dat.+UTF-8/u);
   assert.match(manifest, /large\.txt.+上限/u);
   assert.match(manifest, /changed\.md.+登记/u);
   assert.ok(!JSON.stringify(wire).includes('not-the-original'));
   assert.ok(!JSON.stringify(snapshot).includes('报告正文'));
+
+  const moved = join(f.dir, 'moved');
+  renameSync(join(dir, '说明'), moved);
+  symlinkSync(moved, join(dir, '说明'), 'junction');
+  const linked = reviewArtifactSnapshot(f.dir, held, binding);
+  assert.ok(!linked.some(file => file.path === 'review-files/files/说明/report.md'));
+  assert.match(linked[0]!.text, /说明\/report\.md.+无法/u);
 
   const expired = reviewArtifactSnapshot(f.dir, { ...held, releases_dropped_at: run.created_at }, binding);
   assert.deepEqual(expired.map((file) => file.path), ['review-files/manifest.md']);

@@ -186,12 +186,13 @@ test('when a pass no longer matches the latest registration, landing falls back 
   });
   const registration = f.ledger.registerArtifacts(run.id, [PACKAGE]);
   const review = f.ledger.createTask({
-    projectId: f.projectId, title: '审', goal: '审', acceptance: '结论', reviewOf: { taskId: task.id, runId: run.id, revision: 1, registration, reviewed: { source_kind: 'folder', commit: HEAD, path: FOLDER.path } },
+    projectId: f.projectId, title: '审', goal: '审', acceptance: '结论', reviewOf: { taskId: task.id, runId: run.id, revision: 1, registration, reviewed: { source_kind: 'folder', commit: REPORTED, path: FOLDER.path } },
   }, USER);
   passReview(f, review.id);
   assert.equal(f.task(task.id).state, 'done');
   // Taken over again with other bytes: currentPass is null, so land.ts falls back to delivery.commit (REPORTED).
   f.ledger.registerArtifacts(run.id, [{ ...PACKAGE, sha256: 'f'.repeat(64) }]);
+  assert.equal(f.ledger.currentPass(task.id), null);
   const said = await call('integrate_task', { task_id: task.id });
   assert.equal(said.isError, false, said.text);
   const child = f.ledger.listTasks({ projectId: f.projectId }).find((each) => each.parent_id === task.id)!;

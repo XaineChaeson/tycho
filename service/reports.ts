@@ -1,36 +1,13 @@
 import { closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
 import { InputError } from './errors.ts';
 import type { RunRow } from './ledger.ts';
-import { artifactSubpathIsUsable, nameIsSafe, registrationDir } from './releases.ts';
+import { artifactSubpathIsUsable, containedArtifactPath, nameIsSafe, registrationDir } from './releases.ts';
 import type { HeldArtifacts } from './review.ts';
 import { readBoundArtifact } from './artifact-file.ts';
 import { FINAL_MESSAGE_REF, REPORT_TEXT_LIMIT, type RunReport, type ReportDescriptor } from '../shared/report.ts';
 export { REPORT_TEXT_LIMIT } from '../shared/report.ts';
 
 export interface ReportFile { ref: string; name: string }
-
-// Resolve a relative artifact subpath inside baseDir while verifying strict containment
-// and rejecting symlinks at every path segment.
-function resolveContainedFile(baseDir: string, relPath: string): string | null {
-  if (!artifactSubpathIsUsable(relPath)) return null;
-  const base = resolve(baseDir);
-  let current = base;
-  const parts = relPath.split('/');
-  for (let i = 0; i < parts.length; i += 1) {
-    current = join(current, parts[i]!);
-    const resolved = resolve(current);
-    if (!resolved.startsWith(base + sep)) return null;
-    try {
-      const st = lstatSync(resolved);
-      if (st.isSymbolicLink()) return null;
-      if (i < parts.length - 1 ? !st.isDirectory() : !st.isFile()) return null;
-    } catch {
-      return null;
-    }
-  }
-  return current;
-}
 
 function readFileSlice(path: string, expectedSize: number, offset: number, limit: number): Buffer | null {
   let fd: number | undefined;
@@ -92,19 +69,11 @@ function reportFile(run: Pick<RunRow, 'id' | 'task_id'>, ref: string): ReportFil
   // Briefs tell Workers to place deliverables under `../artifacts/` (relative to snapshot/).
   // Strip that exact leading prefix (including Windows backslash form) while keeping strict
   // traversal rejection on everything after it.
-  const rel = /^(?:\.\.?[\\/])?artifacts[\\/]/.test(ref) ? ref.replace(/\\/g, '/') : ref;
-  const hasExplicitArtifactsPrefix = rel.startsWith(prefix)
-    || rel.startsWith('artifacts/')
-    || rel.startsWith('./artifacts/')
-    || rel.startsWith('../artifacts/');
-  let name = rel.startsWith(prefix) ? rel.slice(prefix.length)
-    : rel.startsWith('artifacts/') ? rel.slice('artifacts/'.length)
-    : rel.startsWith('./artifacts/') ? rel.slice('./artifacts/'.length)
-    : rel.startsWith('../artifacts/') ? rel.slice('../artifacts/'.length)
-    : ref;
+  const artifactPrefix = ref.startsWith(prefix) ? prefix : /^(?:\.\.?[\\/])?artifacts[\\/]/.exec(ref)?.[0];
+  let name = ref.slice(artifactPrefix?.length ?? 0);
   // Bare non-ASCII prose descriptions (e.g. "本条最终消息中的核验报告") without an explicit
   // `artifacts/` prefix and without any file extension are LLM prose, not file references.
-  if (!hasExplicitArtifactsPrefix && /[^\x00-\x7f]/.test(name) && !/\.[^./]+$/.test(name)) {
+  if (!artifactPrefix && /[^\x00-\x7f]/.test(name) && !/\.[^./]+$/.test(name)) {
     return null;
   }
   if (!artifactSubpathIsUsable(name)) {
@@ -229,7 +198,7 @@ export async function readRunReport(options: {
     const registered = held.registration.files.find((entry) => entry.name === file.name);
     if (!registered) throw new InputError('已登记产物中没有这份文件，无法查看');
     const dir = registrationDir(options.dataDir, run.id, held.registration.id);
-    const fullPath = resolveContainedFile(dir, file.name);
+    const fullPath = containedArtifactPath(dir, file.name);
     if (fullPath === null) throw new InputError('已登记文件不可读取或路径不安全，无法查看');
     originalBytes = registered.bytes;
     sha256 = registered.sha256;

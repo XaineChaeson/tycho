@@ -5,8 +5,8 @@
 // not thrown: the acceptance of the Task goes on without its files.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { createClient } from '../node/client.ts';
 import { createRunner } from '../runner/runner.ts';
@@ -17,6 +17,7 @@ import { ListingFailed, Unreachable } from '../runner/host.ts';
 import { createNodeChannel } from '../runner/node-channel.ts';
 import type { NodeChannelOptions } from '../runner/node-channel.ts';
 import { NodeRefused } from '../service/nodes.ts';
+import { NODE_ARTIFACT_MAX_DEPTH, NODE_ARTIFACT_MAX_ENTRIES } from '../shared/node-protocol.ts';
 import { ARTIFACT_NAME_RULE, artifactNameIsUsable, registrationDir } from '../service/releases.ts';
 import { tempDir } from './cli-helpers.ts';
 import { consoleApp } from './console-helpers.ts';
@@ -86,7 +87,7 @@ function fake(files: Record<string, Buffer>, options: { tamper?: string; chunk?:
       async readRange(path, offset) {
         state.reads.push([path, offset]);
         if (state.down) throw new Unreachable('连不上 h1');
-        const body = files[basename(path)];
+        const body = files[path.split('/artifacts/')[1]!];
         if (!body) return { bytes: Buffer.alloc(0), size: 0, mtime: 0 };
         return { bytes: body.subarray(offset, offset + state.chunk), size: body.length, mtime: 1 };
       },
@@ -228,6 +229,42 @@ test('中文产物从节点取回并登记，报告预览和 HTTP 下载保留�
   assert.equal((await get(`/api/runs/${run.id}/artifact?name=unregistered.md`)).status, 404);
   writeFileSync(join(registrationDir(f.dir, run.id, registration!.id), name), text.replace('库存', '篡改'));
   assert.equal((await get(downloadUrl)).status, 404);
+
+  mkdirSync(join(dir, '图注'));
+  writeFileSync(join(dir, '图注', name), '附图说明');
+  const refetched = await post(`/api/tasks/${run.task_id}/artifacts`, {});
+  assert.equal(refetched.status, 200);
+  const nestedUrl = `/api/runs/${run.id}/report?ref=${encodeURIComponent('图注/' + name)}`;
+  const nested = await (await get(nestedUrl)).json() as { source: string; text: string };
+  assert.deepEqual([nested.source, nested.text], ['registered', '附图说明']);
+});
+
+test('嵌套产物按完整路径取回并登记，同名文件保留各自的内容', async (t) => {
+  const f = fixture(t);
+  const files = { '图一/figure.txt': Buffer.from('甲'), '图二/figure.txt': Buffer.from('乙') };
+  const { run, runner } = runnerOn(f, fake(files));
+  f.ledger.settleRun(run.id, 0, { status: 'done', summary: '交付两份图注' });
+  const { post } = await consoleApp(t, { f, runner: { fetchArtifacts: runner.fetchArtifacts } });
+  const accepted = await post(`/api/tasks/${run.task_id}/accept`, { basis: '核对图注', without_review: true });
+  assert.equal(accepted.status, 200);
+  assert.deepEqual((await accepted.json() as { artifacts: unknown }).artifacts, { stored: Object.keys(files), problem: null });
+  const registration = f.ledger.artifactsOfRun(run.id)!.registration!;
+  assert.deepEqual(registration.files, Object.entries(files).map(([name, body]) => ({ name, bytes: body.length, sha256: sum(body) })));
+  for (const [name, body] of Object.entries(files)) {
+    assert.deepEqual(readFileSync(join(registrationDir(f.dir, run.id, registration.id), name)), body);
+  }
+});
+
+test('主机取回拒绝经已有目录链接落盘', async (t) => {
+  const f = fixture(t);
+  const { run, runner } = runnerOn(f, fake({ '图注/figure.txt': Buffer.from('图注') }));
+  const into = tempDir(t);
+  const other = tempDir(t);
+  symlinkSync(other, join(into, '图注'), 'junction');
+  const fetched = await runner.fetchArtifacts(run, into);
+  assert.deepEqual(fetched.files, []);
+  assert.match(fetched.problem!, /链接|目录不安全/);
+  assert.deepEqual(readdirSync(other), []);
 });
 
 test('产物：取回来的字节和机器上的哈希对不上，不留下它，并说清是哪一个', async (t) => {
@@ -256,11 +293,16 @@ test('产物：机器没算出哈希、名字指到目录之外或当不了文�
   assert.match((await failing.runner.fetchArtifacts(failing.run, into)).problem!, /算不出哈希/);
 
   // Every way a name can break the cross-OS UTF-8 rule, each refusing the whole listing and saying the rule.
-  for (const name of ['..', '../outside.bin', 'sub\\报告.md', '报告..md', `${'x'.repeat(252)}.bin`, `${'中'.repeat(85)}.md`, 'bad:name.txt', 'bad*name.txt', 'a<b.txt', 'a#frag.md', 'bad\u0085name.txt', '.hidden', ' leading.txt', 'trailing ', 'trailing.', 'NUL', 'nul.bundle', 'Com1.txt', 'COM¹.md', 'LPT9', 'PRN .md']) {
+  for (const name of ['..', '../outside.bin', '/absolute.txt', 'C:/outside.txt', 'sub/../other.txt', 'sub//other.txt', 'sub\\报告.md', '报告..md', `${'x'.repeat(252)}.bin`, `${'中'.repeat(85)}.md`, 'bad:name.txt', 'bad*name.txt', 'a<b.txt', 'a#frag.md', 'bad\u0085name.txt', '.hidden', ' leading.txt', 'trailing ', 'trailing.', 'NUL', 'nul.bundle', 'Com1.txt', 'COM¹.md', 'LPT9', 'PRN .md']) {
     await refused([{ name: 'a.bin', ...a }, { name, ...a }], new RegExp(`文件名不能用：${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}。${ARTIFACT_NAME_RULE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
   }
   await refused([{ name: 'a.bin', ...a }, { name: 'a.bin', ...a }], /产物清单损坏：a\.bin 列了两次/);
   await refused([{ name: 'a.bin', ...a }, { name: 'A.bin', ...a }], /产物清单里 a\.bin 和 A\.bin 在主机上会是同一个文件/);
+  for (const names of [['A/a.txt', 'a/b.txt'], ['A', 'a/b.txt'], ['a/b.txt', 'A']]) {
+    await refused(names.map(name => ({ name, ...a })), /产物清单.+冲突/);
+  }
+  await refused([{ name: 'sub/'.repeat(NODE_ARTIFACT_MAX_DEPTH) + 'file.txt', ...a }], /深度上限/);
+  await refused(Array.from({ length: NODE_ARTIFACT_MAX_ENTRIES }, (_, i) => ({ name: `sub/${i}.txt`, ...a })), /条目上限/);
   await refused([{ name: '核对\u202E.md', ...a }], /产物清单里的文件名不能用：核对\\u\{202E\}\.md/);
   await refused([{ name: 'a.bin', sha256: a.sha256, bytes: 2 ** 60 }], /产物清单损坏：a\.bin 的大小不对/);
 });

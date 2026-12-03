@@ -279,10 +279,8 @@ export function sourceAgrees(round: SnapshotSource, pinned: Source): boolean {
 // where the machine read the code to stand — in the one shape the review binding, the product
 // identity and the landing use (shared/sources.ts ReviewedCommit). `source` is the round's own
 // (roundSourceOf), never the Task's current pin: this is what the product *is*, and it must not
-// change when the Task is re-pinned. Null when the round names no source, and when its facts do
-// not name one commit at all; a repository needs the branch and commit its receipt reported, a
-// folder needs the HEAD its machine read (§8 第 4 条). Whether those facts agree with each other
-// is the binding's question (service/accept.ts), not this one.
+// change when the Task is re-pinned. A linked worktree's delivery can differ from the main
+// checkout. Machine observations supply missing receipt metadata for the corresponding source.
 export function roundCode(
   run: { receipt_json: string | null; error_json: string | null },
   source: SnapshotSource | null,
@@ -296,28 +294,14 @@ export function roundCode(
   }
   const delivery = deliveryOf(receipt);
   const head = sourceHeadOf(run);
-  if (source.kind === 'repo') {
-    const factCommit = head?.kind === 'repo' && head.remote_head ? head.remote_head : undefined;
-    const factBranch = head?.kind === 'repo' ? head.branch : undefined;
-    const commit = delivery.commit ?? factCommit;
-    const branch = delivery.branch ?? factBranch ?? source.branch;
-    if (commit === undefined) return null;
-    return {
-      source_kind: 'repo',
-      commit,
-      ...(branch === undefined ? {} : { branch }),
-      url: source.url,
-    };
-  }
-  const factCommit = head?.kind === 'folder' && head.head ? head.head : undefined;
-  const factBranch = head?.kind === 'folder' ? head.branch : undefined;
-  const commit = factCommit ?? delivery.commit;
-  const branch = factBranch ?? delivery.branch;
-  if (commit === undefined) return null;
+  const standing = head?.kind === source.kind ? head : null;
+  const factCommit = standing?.kind === 'repo' ? standing.remote_head : standing?.head;
+  const commit = delivery.commit ?? factCommit;
+  if (!commit) return null;
+  const branch = delivery.branch ?? standing?.branch ?? (source.kind === 'repo' ? source.branch : undefined);
   return {
-    source_kind: 'folder',
+    ...(source.kind === 'repo' ? { source_kind: 'repo', url: source.url } : { source_kind: 'folder', path: source.path }),
     commit,
-    path: source.path,
     ...(branch === undefined ? {} : { branch }),
   };
 }

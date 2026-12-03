@@ -20,6 +20,7 @@
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -27,7 +28,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { NodeCommand, NodeExecutorReport, NodeFacts, NodePollRequest, NodeRange, NodeStartResult, NodeState } from '../shared/node-protocol.ts';
-import { NODE_HOLD_HEADER, NODE_POLL_MARGIN_MS, NODE_PROTOCOL } from '../shared/node-protocol.ts';
+import { NODE_ARTIFACT_MAX_DEPTH, NODE_ARTIFACT_MAX_ENTRIES, NODE_HOLD_HEADER, NODE_POLL_MARGIN_MS, NODE_PROTOCOL } from '../shared/node-protocol.ts';
 import { appVersion } from '../cli/paths.ts';
 import { createClient } from '../node/client.ts';
 import type { HostProcesses } from '../node/hostprocess.ts';
@@ -256,13 +257,48 @@ test('产物：列出这一轮自己留下的文件，附上真算出来的哈�
   const artifacts = join(box.runDir, 'artifacts');
   mkdirSync(artifacts, { recursive: true });
   writeFileSync(join(artifacts, 'bundle.tar.gz'), '发布包');
-  mkdirSync(join(artifacts, 'sub'), { recursive: true });
+  mkdirSync(join(artifacts, '图 片', 'nested'), { recursive: true });
+  writeFileSync(join(artifacts, '图 片', 'nested', 'figure.png'), '图片');
   writeFileSync(join(box.runDir, 'elsewhere.txt'), '不在 artifacts 里');
 
   const listed = (await client.execute({ id: 'c1', kind: 'artifacts', run_dir: relative })) as { name: string; sha256: string; bytes: number }[];
-  assert.deepEqual(listed.map((file) => file.name), ['bundle.tar.gz'], '只列 artifacts/ 下的文件');
-  assert.equal(listed[0]!.bytes, Buffer.byteLength('发布包'));
-  assert.match(listed[0]!.sha256, /^[0-9a-f]{64}$/);
+  const expected = [['bundle.tar.gz', '发布包'], ['图 片/nested/figure.png', '图片']] as const;
+  assert.deepEqual(listed.map(file => file.name).sort(), expected.map(([name]) => name));
+  for (const [name, body] of expected) {
+    assert.deepEqual(listed.find(file => file.name === name), {
+      name, bytes: Buffer.byteLength(body), sha256: createHash('sha256').update(body).digest('hex'),
+    });
+    const range = await client.execute({ id: 'read', kind: 'read_output', path: `${relative}/artifacts/${name}`, offset: 0, bytes: 128 }) as NodeRange;
+    assert.equal(Buffer.from(range.base64, 'base64').toString(), body);
+  }
+});
+
+test('产物：嵌套目录内的链接使整份清单拒收', async (t) => {
+  const { dataDir, client } = bench(t);
+  const dir = join(dataDir, relative, 'artifacts', 'screenshots');
+  mkdirSync(dir, { recursive: true });
+  symlinkSync(dataDir, join(dir, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(client.execute({ id: 'list', kind: 'artifacts', run_dir: relative }), /路径.*链接/);
+});
+
+test('产物：读取命令拒绝绝对路径、反斜杠和其他不合法的相对路径', async (t) => {
+  const { client } = bench(t);
+  for (const name of ['../report.md', '/report.md', 'C:/file', '图 片\\figure.png', '.hidden/result']) {
+    await assert.rejects(client.execute({
+      id: 'bad-read', kind: 'read_file', path: `${relative}/artifacts/${name}`, offset: 0, bytes: 16, file_limit_bytes: 16,
+    }), /路径/);
+  }
+});
+
+test('产物：树过深或条目过多时整份拒收，空目录也占用枚举预算', async (t) => {
+  for (const deep of [true, false]) {
+    const { dataDir, client } = bench(t);
+    const root = join(dataDir, relative, 'artifacts');
+    mkdirSync(root, { recursive: true });
+    if (deep) mkdirSync(join(root, ...Array<string>(NODE_ARTIFACT_MAX_DEPTH + 1).fill('d')), { recursive: true });
+    else for (let i = 0; i <= NODE_ARTIFACT_MAX_ENTRIES; i++) mkdirSync(join(root, String(i)));
+    await assert.rejects(client.execute({ id: 'list', kind: 'artifacts', run_dir: relative }), /上限/);
+  }
 });
 
 // The failure this guards: a file whose name holds a line break skipped without a word, so
@@ -274,7 +310,7 @@ test('产物：有文件名里带换行的文件，整份不列，说清单损�
   mkdirSync(artifacts, { recursive: true });
   writeFileSync(join(artifacts, 'report.txt'), '报告');
   writeFileSync(join(artifacts, 'two\nlines.txt'), '名字断成两行');
-  await assert.rejects(() => client.execute({ id: 'c1', kind: 'artifacts', run_dir: relative }), /产物清单损坏：文件名里有换行/);
+  await assert.rejects(() => client.execute({ id: 'c1', kind: 'artifacts', run_dir: relative }), /产物清单损坏/);
 });
 
 test('清掉暂存：还有进程时拒绝，没有进程时只删暂存', async (t) => {

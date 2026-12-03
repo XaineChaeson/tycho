@@ -39,7 +39,7 @@ import { InputError } from './errors.ts';
 import { ulid } from './ids.ts';
 import type { Ctx, Ledger, RunRow } from './ledger.ts';
 import type { DeletedRound, ReleaseFile } from './releases.ts';
-import { artifactSubpathIsUsable, INCOMING, nameIsSafe, registrationDir, releasesDir, sweepReleases } from './releases.ts';
+import { artifactSubpathIsUsable, containedArtifactPath, INCOMING, nameIsSafe, registrationDir, releasesDir, sweepReleases } from './releases.ts';
 import { roundCode, roundSourceOf, type HeldArtifacts } from './review.ts';
 import type { ReviewArtifactBinding, SnapshotFile } from '../runner/snapshot.ts';
 import { REPORT_TEXT_LIMIT } from './reports.ts';
@@ -87,7 +87,8 @@ export function reviewArtifactSnapshot(
       manifest.push(item + '超过自动随轮交付的大小上限。');
       continue;
     }
-    const body = readBoundArtifact(join(dir, file.name), file);
+    const source = containedArtifactPath(dir, file.name);
+    const body = source === null ? null : readBoundArtifact(source, file);
     if (body === null) {
       manifest.push(item + '主机读取的内容无法和登记摘要核对。');
       continue;

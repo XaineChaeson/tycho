@@ -292,12 +292,15 @@ test('the reviewed product is the source and the commit as well as the files: an
   assert.match(f.ledger.reviewGate(taskId)!, /代码来源或提交/);
   sourced(f, taskId);
   assert.equal(f.ledger.reviewGate(taskId), null, '回到审过的那个来源就又对得上');
-  // The machine read another commit for the same round: what was reviewed is not what is there.
+  // The main checkout can move independently of the worktree that delivered the reviewed commit.
   const runId = f.ledger.listRuns(taskId).at(-1)!.id;
   f.force('UPDATE run SET error_json = ? WHERE id = ?', JSON.stringify({ source_head: { ...FOLDER_HEAD, head: 'd00d' } }), runId);
+  assert.equal(f.ledger.reviewGate(taskId), null);
+  // Without the receipt commit the product uses the observed HEAD, so the old pass is stale.
+  f.force('UPDATE run SET receipt_json = ? WHERE id = ?', JSON.stringify({ ...WROTE, artifacts: [] }), runId);
   assert.match(f.ledger.reviewGate(taskId)!, /代码来源或提交/);
   // And the same commit packed again into other bytes is a different product too.
-  f.force('UPDATE run SET error_json = ? WHERE id = ?', JSON.stringify({ source_head: FOLDER_HEAD }), runId);
+  f.force('UPDATE run SET receipt_json = ? WHERE id = ?', JSON.stringify(WROTE), runId);
   f.ledger.registerArtifacts(runId, [{ ...FILES[0]!, sha256: 'e'.repeat(64) }, FILES[1]!]);
   assert.match(f.ledger.reviewGate(taskId)!, /产物文件/);
 });

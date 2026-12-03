@@ -1,16 +1,19 @@
+// Guards the scripts run on the bridged machine, including recursive artifact listing and reads.
+import './guard.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { createSshBridgeBackend, parseSshTarget, readRemoteSourceHead, shQuote, type SshExecResult, type SshTransport } from '../node/ssh-bridge.ts';
 import { boxOf } from '../node/runbox.ts';
-import { ARTIFACTS_PLACEHOLDER, MATERIALS_PLACEHOLDER } from '../shared/node-protocol.ts';
+import { ARTIFACTS_PLACEHOLDER, MATERIALS_PLACEHOLDER, NODE_ARTIFACT_MAX_DEPTH } from '../shared/node-protocol.ts';
 import { git, scratchRepo } from './git-repo.ts';
 import { PROXY_ENV, serveGitHttp, serveGitTls } from './git-https-server.ts';
-import { posixBash, posixShell } from './posix-shell.ts';
+import { gitTool, posixBash, posixShell } from './posix-shell.ts';
 
 const TOKEN = 'ghp_bridge_managed_token_5b17';
 const GITHUB_KEYS = ['GH_TOKEN', 'GITHUB_TOKEN', 'TYCHO_GITHUB_TOKEN', 'GIT_ASKPASS'];
@@ -257,6 +260,45 @@ test('shQuote safely escapes single quotes and rejects NUL bytes', () => {
   assert.equal(shQuote("hello 'world'"), "'hello '\\''world'\\'''");
   assert.equal(shQuote('/tmp/a b/$HOME'), "'/tmp/a b/$HOME'");
   assert.throws(() => shQuote('bad\0arg'), /NUL/);
+});
+
+test('SSH 的真实脚本列出嵌套产物，取回时重新拒绝目录链接', async (t) => {
+  const bash = process.platform === 'win32' ? gitTool('bash') : posixBash();
+  if (bash === null) return t.skip('没有可用的 bash');
+  const root = mkdtempSync(join(tmpdir(), 'tycho-bridge-artifacts-')).replaceAll('\\', '/');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const relative = 'tasks/t1/runs/r1';
+  const box = boxOf(root, relative);
+  const backend = createSshBridgeBackend({
+    target: parseSshTarget('worker@test'), remoteDir: root,
+    transport: { async exec(script) {
+      const run = spawnSync(bash, ['-s'], {
+        input: script, windowsHide: true, env: { ...process.env, PATH: [dirname(bash), process.env.PATH ?? ''].join(delimiter) },
+      });
+      assert.ifError(run.error);
+      return { code: run.status, stdout: run.stdout, stderr: run.stderr };
+    } },
+  });
+  const dir = join(box.runDir, 'artifacts', '图 片');
+  const name = "图 片/figure'1.png";
+  mkdirSync(dir, { recursive: true });
+  const body = Buffer.from([0, 3, 255]);
+  writeFileSync(join(box.runDir, 'artifacts', name), body);
+  assert.deepEqual(await backend.artifacts(box), [{ name, sha256: createHash('sha256').update(body).digest('hex'), bytes: body.length }]);
+  const read = () => backend.readOutput({ path: `${relative}/artifacts/${name}`, offset: 0, bytes: 128 });
+  assert.deepEqual(Buffer.from((await read()).base64, 'base64'), body);
+  for (const invalid of ['/report', '../report', 'D:/file', '图 片\\figure.png', 'a/.hidden']) {
+    await assert.rejects(backend.readOutput({ path: `${relative}/artifacts/${invalid}`, offset: 0, bytes: 16 }), /路径/);
+  }
+  mkdirSync(join(dir, ...Array<string>(NODE_ARTIFACT_MAX_DEPTH).fill('d')), { recursive: true });
+  await assert.rejects(backend.artifacts(box), /上限/);
+  rmSync(dir, { recursive: true });
+  const outside = join(root, 'elsewhere');
+  mkdirSync(outside);
+  writeFileSync(join(outside, "figure'1.png"), 'outside');
+  symlinkSync(outside, dir, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(backend.artifacts(box), /链接/);
+  await assert.rejects(read(), /链接/);
 });
 
 test('createSshBridgeBackend runs deterministic SSH scripts for probe, prepare, start, state, artifacts, output, stop, and cleanup', async () => {

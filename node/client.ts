@@ -13,18 +13,19 @@ import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { lstat } from 'node:fs/promises';
+import { lstat, opendir } from 'node:fs/promises';
 import { renameWithRetry } from '../shared/fs-retry.ts';
 import { hostname } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { prepareOwnerOnlyDirectory, writeOwnerOnly } from '../service/secrets.ts';
+import { artifactSubpathIsUsable } from '../service/releases.ts';
 import type { ServiceManagerReport } from '../shared/service-manager.ts';
 import type {
   NodeArtifact, NodeCommand, NodeCredentialAnswer, NodeEntryContent, NodeEntryReport, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeFileHash, NodeJoinAnswer, NodeJoinRequest,
   NodeLeadTurnCredentialAnswer, NodePollAnswer, NodePollRequest, NodePoolJoin, NodeQuotaStatus, NodeRange, NodeRepairEntryResult, NodeReportRequest, NodeSkillsManifest, NodeSkillsReport, NodeSnapshot, NodeStart, NodeStartResult, NodeState, NodeStopResult, NodeUpdateExecutorResult, OutputRelease,
 } from '../shared/node-protocol.ts';
-import { HOST_URL_ENV, JOIN_MATERIALS_ENV, NODE_CHUNK_BYTES, NODE_HOLD_HEADER, NODE_POLL_MARGIN_MS, NODE_PROTOCOL, NODE_SKILLS_PACKAGE_PREFIX, signInEnded, wayProblem } from '../shared/node-protocol.ts';
+import { HOST_URL_ENV, JOIN_MATERIALS_ENV, NODE_ARTIFACT_MAX_DEPTH, NODE_ARTIFACT_MAX_ENTRIES, NODE_CHUNK_BYTES, NODE_HOLD_HEADER, NODE_POLL_MARGIN_MS, NODE_PROTOCOL, NODE_SKILLS_PACKAGE_PREFIX, signInEnded, wayProblem } from '../shared/node-protocol.ts';
 import { createLeadTurnManager, type CustomLeadTurnRunner } from './lead-turn.ts';
 import { defaultExecutorSkillDirs, scanLocalNonMirrorSkills, syncNodeSkills } from './skill-sync.ts';
 import type { CommandRun, ExecutorQuestion, TalkRun } from './executors.ts';
@@ -46,7 +47,7 @@ import { createReleaseFollow, releaseIdle } from './follow.ts';
 import type { ReleaseBusy, ReleaseFollowOptions } from './follow.ts';
 import type { HostProcesses } from './hostprocess.ts';
 import { aliveOf, boxOf, dropRun, dropTaskCode, listRuns, scanRuns, lookAtRound, readWatchEvidence, requestStop, runState, takeGate, Unreadable } from './runbox.ts';
-import { machineScope } from './runbox.ts';
+import { machineScope, runOutputPath } from './runbox.ts';
 import type { ProcessEvidence, RunBox } from './runbox.ts';
 
 // How long a request may take to be answered. Not a setting: the client runs on another
@@ -751,9 +752,7 @@ export function createClient(options: ClientOptions) {
   // A path the host sent is relative to this machine's data directory, and stays inside
   // it: nothing here takes an absolute path or a way out of the tree.
   function inside(relative: string): string {
-    const clean = relative.replace(/^\.tycho\//, '').replace(/\\/g, '/');
-    if (clean.split('/').includes('..')) throw new Error(`路径不能用：${relative}`);
-    const full = resolve(dataDir, ...clean.split('/'));
+    const full = resolve(dataDir, ...relative.split('/'));
     const root = resolve(dataDir);
     if (full !== root && !full.startsWith(root + sep)) throw new Error(`路径不在数据目录里：${relative}`);
     // A lexical child can be a junction into another Run (or outside this data root).
@@ -1253,7 +1252,7 @@ export function createClient(options: ClientOptions) {
     if (requireLimit || command.file_limit_bytes !== undefined) {
       if (!Number.isSafeInteger(command.file_limit_bytes) || command.file_limit_bytes! < 0) throw new Error('文件大小上限不合法');
     }
-    let at = inside(command.path);
+    let at = inside(runOutputPath(command.path));
     let found = statSync(at, { throwIfNoEntry: false });
     // Cross-OS macOS (NFD) <-> Linux/Windows (NFC) Unicode filename compatibility:
     // if an exact non-ASCII path misses on disk, match by NFC-normalized entry name in its parent dir.
@@ -1292,21 +1291,28 @@ export function createClient(options: ClientOptions) {
     };
   }
 
-  function artifacts(box: RunBox): NodeArtifact[] {
-    const dir = inside(box.relative + '/artifacts');
-    const names = safeReaddir(dir);
-    // The host takes what is listed as everything the round left: a name it could not
-    // take whole (artifacts.sh lists one file a line) is not skipped, it refuses the lot.
-    if (names.some((name) => /[\r\n]/.test(name))) throw new Error('产物清单损坏：文件名里有换行');
+  async function artifacts(box: RunBox): Promise<NodeArtifact[]> {
+    const root = box.relative + '/artifacts';
+    const dir = inside(root);
+    if (!lstatSync(dir, { throwIfNoEntry: false })) return [];
     const found: NodeArtifact[] = [];
-    for (const name of names) {
-      // A POSIX filename can contain a backslash, which inside() treats as a separator.
-      if (name.includes('\\')) throw new Error(`产物文件名包含反斜杠：${name}`);
-      const at = inside(box.relative + '/artifacts/' + name);
-      const stat = statSync(at, { throwIfNoEntry: false });
-      if (!stat?.isFile()) continue;
-      found.push({ name, sha256: createHash('sha256').update(readFileSync(at)).digest('hex'), bytes: stat.size });
+    let entries = 0;
+    async function visit(directory: string, prefix: string, depth: number): Promise<void> {
+      for await (const entry of await opendir(directory)) {
+        if (++entries > NODE_ARTIFACT_MAX_ENTRIES || depth > NODE_ARTIFACT_MAX_DEPTH) throw new Error('产物目录的深度或条目数超过上限');
+        const name = prefix + entry.name;
+        if (!artifactSubpathIsUsable(name)) throw new Error(`产物清单损坏：文件路径不能用 ${JSON.stringify(name)}`);
+        const at = inside(root + '/' + name);
+        const stat = await lstat(at);
+        if (stat.isDirectory()) await visit(at, name + '/', depth + 1);
+        else if (stat.isFile()) {
+          const hash = createHash('sha256');
+          for await (const chunk of createReadStream(at)) hash.update(chunk);
+          found.push({ name, sha256: hash.digest('hex'), bytes: stat.size });
+        }
+      }
     }
+    await visit(dir, '', 1);
     return found;
   }
 
