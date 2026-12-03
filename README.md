@@ -23,6 +23,19 @@ Tycho orchestrates the CLI agents you already use and pay for — **Claude Code*
 
 ## Why Tycho
 
+**Tycho v0.2.62 (ledger v60) schedules work asynchronously across machines and logins, and records what was delivered.** A Worker can investigate, edit, run CI and revise in one native harness session. Its tools, subagents and Skill pipeline share the working context.
+
+| When you need to… | What happens |
+| --- | --- |
+| Set a budget | Tasks default to `standard`. Choose `light` for routine work. Each login supplies the model and effort for its tiers. |
+| Give a Worker context | In project chat, type `/` for skills or `@` for authorized knowledge, Wiki pages, files, tasks, machines and pools. |
+| Check an independent result | Cross-executor review is off by default. Enable it for a pinned code change, file or non-code report, and use `review_focus` to name the risk or evidence to check. A fresh session excludes executors that helped make the product. |
+| Hand off a delivery | The ledger checks the bound revision, required verdict and acceptance grant. An owner-only decision stays pending. Contract delivery wakes the consumer; merging or releasing requires its own grant. |
+| Keep a queue moving | Committed events wake batch dispatch across eligible projects and logins. A proven pre-start failure can switch to another eligible login in the same pool once per revision. |
+| Find a delay | In **Usage → Performance** (`/usage?view=performance`), inspect queue, execution, review and wait times alongside task splitting and attributable rework. Refresh reads a ledger snapshot. |
+
+[Documentation site](https://xainechaeson.github.io/tycho/docs/) · [Why Tycho retired Role (中文)](docs/notes/2026-12-03-role-retirement.md)
+
 - **Bring your own CLIs & subscriptions** — Drives native `claude`, `codex`, `agy`, and `dsh` directly with their real tools, MCP servers, Git credentials, and subscriptions intact. Zero reimplemented agent loop.
 - **One durable SQLite ledger** — Zero backend runtime dependencies (Node 24 + `node:sqlite`). Intent is persisted before execution, one active Run per task is enforced by unique index, and restarts reconcile reality instead of guessing.
 - **Multi-machine fleet without inbound SSH** — Worker machines join outbound via `tycho node join` over HTTP/HTTPS. Works across Localhost, a 24×7 Public Cloud VPS, Tailscale, or NAT-traversal reverse tunnels (including SSH-over-WebSocket `:443`).
@@ -140,7 +153,7 @@ Full spec: [docs/quota-plugins.md](docs/quota-plugins.md) · [docs/guide/account
 - **Zero-Config Per-Run &amp; Streamable HTTP MCP**: Dispatched Claude Code &amp; Codex runs automatically receive an ephemeral project-scoped `tycho-knowledge` MCP (`0o600` token file, revoked on run end). External sessions can connect over Streamable HTTP (`/api/knowledge/mcp/stream`) or stdio (`tycho knowledge-mcp --node`).
 - **L1 Guardrails, Native FTS5 &amp; Cross-Machine `SKILL.md`**: Hybrid CJK/Latin SQLite FTS5 + `search_phrases`, portable JSONL export/import, and Host-to-node `<dataDir>/skills/<slug>/SKILL.md` incremental mirroring.
 - **Cross-Project Refs &amp; Task Contracts**: Single-hop SHA-256 pinned cross-project read-only refs and versioned intra-project producer→consumer contracts with coalesced wakeup guards.
-- **Drop-in Theme Packs &amp; Security**: Place valid JSON theme files in `<dataDir>/themes/*.json` for live hot-reload. Tycho runs native executors for unattended workflows and relies on OS user / machine isolation as the primary boundary; never run Host or Node as `root`/Administrator. See [SECURITY.md](SECURITY.md).
+- **Operator console** — Overview, Decisions and Usage share a compact sidebar. Open a project to chat or track work; expand a task to inspect its evidence. The wide layout shows related details beside the list, and the narrow layout keeps actions within reach. See the [security model](SECURITY.md) for the OS user and machine boundary.
 
 </details>
 

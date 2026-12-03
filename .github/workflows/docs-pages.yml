@@ -15,6 +15,7 @@ on:
       - 'scripts/build-docs-site.ts'
       - 'scripts/gen-demo-bundle.ts'
       - 'scripts/gen-docs-reference.ts'
+      - 'scripts/check-docs-sync.ts'
       - 'assets/tycho-logo*'
       - 'README.md'
       - 'README.zh-CN.md'
@@ -56,7 +57,7 @@ jobs:
           TYCHO_RELEASE_VERSION="$VER" npm --prefix console run build
 
       - name: Verify generated docs have zero drift
-        run: node scripts/gen-docs-reference.ts --check
+        run: npm run docs:check
 
       - name: Build static website, interactive demo, and docs
         run: node scripts/build-docs-site.ts

@@ -3,6 +3,8 @@
 - 想在自己电脑 90 秒跑通 → [5 分钟快速上手](guide/quickstart.md)
 - 想部署在公网云服务器 24×7 串联多台电脑与手机 → [部署拓扑与公网云服务器](guide/remote-access.md)
 
+[在线文档站](https://xainechaeson.github.io/tycho/docs/) 对应 v0.2.62（账本 v60）。任务默认 `standard`，例行工作可选 `light`；用 `/` 选技能，`@` 引用上下文。对代码或报告开启独立复核时，用 `review_focus` 指定重点。[退役 Role 的架构反思](notes/2026-12-03-role-retirement.md)记录了单机工作交回原生 Harness 的依据，以及哪些决定仍须由控制面核实。
+
 ## 使用指南
 
 | 文档 | 内容 |
@@ -31,3 +33,5 @@
 
 - [贡献指南](../CONTRIBUTING.md) · [安全政策](../SECURITY.md) · [变更日志](../CHANGELOG.md)
 - [维护者架构设计档案 (`docs/design/`)](design/terminal-architecture.md)
+
+文档维护者可查阅[代码改动与必同步页面](../CONTRIBUTING.md#keep-the-website-and-readme-in-sync)，在本地复现 PR 的检查。

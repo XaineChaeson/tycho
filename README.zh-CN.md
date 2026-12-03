@@ -23,6 +23,19 @@ Tycho 直接编排你本机与服务器上已有的原生 CLI —— **Claude Co
 
 ## 核心设计
 
+**Tycho v0.2.62（账本 v60）在多台机器、多份登录之间异步派活，并记录可验收的交付。** 同机的调查、修改、测试与返工可以留在一个原生 Harness 会话，继续使用本机工具、内部 subagent 和 Skill 流程。
+
+| 你要做什么 | 在 Tycho 中怎样完成 |
+| --- | --- |
+| 选择预算 | 任务默认 `standard`，例行工作可选 `light`。各登录分别配置对应的模型和推理强度。 |
+| 指定上下文 | 在项目聊天框输入 `/` 选技能，用 `@` 引用项目可见的知识、Wiki、文件、任务、机器或算力池。 |
+| 取得独立结论 | 跨模型独立复核默认关闭。代码、文件或非代码报告均可绑定复核；用 `review_focus` 写明要查的风险或证据，新会话会回避参与制作的执行器。 |
+| 交接产物 | 账本核对产物修订、所需裁决和验收授权，要求主人验收时保留待办。契约交付后唤醒消费方；合入与发布分别按项目授权处理。 |
+| 推进队列 | 事件提交后唤醒调度器，跨项目批量派发。同一修订若有可信未开工证据，符合早失败条件时可在原池另选合格登录一次。 |
+| 查明耗时 | 打开**用量 → 耗时诊断**（`/usage?view=performance`），对照排队、执行、复核与等待时间，查看任务拆分和可归因的返工。刷新只读账本快照。 |
+
+[文档站](https://xainechaeson.github.io/tycho/docs/) · [退役 Role 的架构反思](docs/notes/2026-12-03-role-retirement.md)
+
 - **100% 透传原生 CLI 与官方订阅** — 直接驱动真实的 `claude`、`codex`、`agy`、`dsh`，完整保留原厂工具链、MCP、技能与订阅额度，不重造套壳循环。
 - **单 SQLite 持久化账本** — 服务端零运行时依赖（Node 24 + `node:sqlite`）。先落意图再执行，数据库唯一索引保证单任务至多一个活跃轮次，断电重启如实核对现场。
 - **零入站 SSH 的多机算力池** — 执行节点通过 `tycho node join` 主动外连主机，支持本机、24×7 公网云服务器、Tailscale 私有组网以及穿透公司代理的 NAT 反向隧道（含 SSH-over-WebSocket `:443`）。
@@ -140,7 +153,7 @@ console.log(JSON.stringify({
 - **零配置每轮 MCP 与 Streamable HTTP**：派发给 Claude Code 与 Codex 的轮次自动注入本轮专属 `tycho-knowledge` MCP（`0o600` 令牌文件，轮次结束自动吊销）；外部 CLI 可经 Streamable HTTP（`/api/knowledge/mcp/stream`）或 Stdio（`tycho knowledge-mcp --node`）接入。
 - **L1 规则、原生 FTS5 与跨机 `SKILL.md`**：内置中英混合 SQLite FTS5 + 别名检索与便携 JSONL 导入导出；主机维护 `<TYCHO_DATA>/skills/<slug>/SKILL.md` 自动增量镜像到授权节点。
 - **跨项目协作**：支持跨项目单跳定版 SHA-256 只读引用与项目内生产者→消费者任务交付契约（带合并唤醒防雪崩保护）。
-- **热插拔主题包与安全边界**：将 JSON 主题文件放入 `<TYCHO_DATA>/themes/*.json` 免重启生效。Tycho 以 OS 用户与机器隔离为主要边界，切勿以 `root`/管理员运行；详见 [SECURITY.md](SECURITY.md)。
+- **控制台**：侧栏的总览、决策看板和用量分别处理待办、跨项目决策与耗时；进入项目后可直接对话或跟进工作，点开任务查看证据。宽屏并排显示相关详情，窄屏按需展开。运行边界见[安全说明](SECURITY.md)。
 
 </details>
 

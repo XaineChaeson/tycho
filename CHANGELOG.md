@@ -5,6 +5,13 @@ All notable changes to Tycho are documented in this file.
 > **Versioning note**:
 > - **Unified Mainline Releases** use a single `v<major>.<minor>.<patch>` tag stream (e.g., `v0.2.29`), bundling both the Host/Node Server archive (`tycho.tar.gz`) and all cross-platform Desktop Thin-Shell installers. When `desktop/` is unchanged, CI verifies and carries forward the existing Desktop binaries transparently without triggering unnecessary desktop reinstall prompts.
 
+## [0.2.62] - 2026-12-03
+
+- **Dispatch and acceptance (ledger 60).** Tasks default to `standard`; use `light` for lower-cost work. A Skill and the native harness can carry a local workflow through implementation and testing. Request independent review when a second executor should check a frozen product, and set `review_focus` to name the evidence to inspect.
+- **Scheduling and diagnostics.** Committed events wake the dispatcher to place batches. Eligible failures before work starts can switch logins once per revision. Settlement checks project grants, the review verdict when required, and owner acceptance. The Usage page exposes a read-only performance report.
+- **Inputs and source access.** Use `/` for skills and `@` for project context in Console chat. For managed GitHub access, nodes fetch over HTTPS with askpass. Review workers start after the managed credential has been removed.
+- **Upgrade from v59.** Back up the ledger before migration. Historical run snapshots retain the inputs actually used. See the [upgrade guide](docs/guide/operations.md) and the [design retrospective (中文)](docs/notes/2026-12-03-role-retirement.md).
+
 ## [0.2.31] - 2026-11-30
 
 ### Highlights (Usage Page White-Screen Fix, Full Page Audit & Account-Level Quota Grouping)
@@ -112,6 +119,8 @@ All notable changes to Tycho are documented in this file.
   - Built-in dual-source update checker (self-hosted `/api/desktop/latest` first with same-origin & SHA-256 verification, GitHub Releases `app-v*` paginated fallback) with one-click in-place Windows Portable / Linux AppImage replacement and NSIS / macOS DMG support.
   - Hardened update security: strict filename/semver validation, same-origin + no-HTTPS-downgrade checks, 512 MiB download cap, trusted-origin navigation guard, and allowlisted stream error handling on `/api/desktop/download/:name`.
 
+<!-- historical -->
+
 ## [0.2.1] - 2026-11-26
 
 ### Highlights (Initial Public Release)
@@ -127,3 +136,5 @@ All notable changes to Tycho are documented in this file.
   - MIT `LICENSE`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, Issue/PR templates, and `THIRD_PARTY_NOTICES.txt` bundled into release archives.
   - PR CI (`.github/workflows/ci.yml`), automated Server Release (`server-release.yml`), Desktop Release (`desktop-release.yml` with `make_latest: "false"`), and static Product Website + 17-page Docs Reader (`docs-pages.yml`).
   - Anonymous public HTTPS `tycho update` with `gh` fallback, SHA256 verification on one-line installers, Windows node token ACL tightening, and masked HTTP 500 error responses with `request_id`.
+
+<!-- /historical -->

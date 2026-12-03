@@ -191,7 +191,7 @@ v4 相对 v3 的取舍原则：前两轮把很多“必须如实报告的不确�
 | 表 | 关键列 | 说明 |
 |---|---|---|
 | `project` | `name`, `repo`, `code_dir`, `logins_json`, `machines_json` | 配置容器；允许的登录（账号或机器自己的登录，有顺序，顺序就是偏好；空数组表示派不出去）和允许的机器（空数组表示不限）；`code_dir` 是这台电脑上这个项目的 git 仓库（填的必须是仓库本身，不能是它里面的一个子目录：git 会一路往上找到仓库，收下子目录就等于把旁边的项目一起发出去），填了之后每一轮按**任务第一轮定下的那个基准提交**把它打成一条引用的 git bundle 随快照送到执行机器（不是打包那一刻的 HEAD，机器上没有代码托管凭据也能开工），空表示不送 |
-| `task` | `project_id`, `parent_id`, `title`, `goal`, `scope`, `acceptance`, `revision`, `login_id`, `role_id`, `tier_override`, `tier_reason`, `priority`, `state`, `reason`, `wake_at`, `created_by`, `closed_at` | `parent_id` 供工作页分组；`login_id` 为空表示“项目允许的登录里谁有这个档位、谁现在能用就给谁”，有值表示钉死在这份登录上，Run 固定当时选中的那个；任务不存档位：实际档位是覆盖（`tier_override`）或职能的默认档位，只由账本读任务时推出（`TASK_SELECT`，[roles-and-tiers.md](roles-and-tiers.md)）；`revision` 在目标、范围、验收变更时递增；`wake_at` 是唯一的预约 |
+| `task` | `project_id`, `parent_id`, `title`, `goal`, `scope`, `acceptance`, `revision`, `login_id`, `tier`, `independent_review`, `review_focus`, `owner_accept_required`, `state`, `reason`, `wake_at` | 父任务供工作页分组。登录可由服务挑选或显式固定；任务存实际档位，每轮冻结派发输入。预约使用 `wake_at`。 |
 | `run` | `task_id`, `task_revision`, `login_id`（这一轮用的登录：任务钉的那份，或派发挑的那份，Run 固定它当时的值）, `machine_id`, `host`, `session_ref`, `state`, `marker`, `exit_code`, `receipt_json`, `snapshot_json`, `error_json`, `started_at`, `ended_at`, `last_progress_at` | 一次执行；`machine_id` 是这一轮实际用的那台机器，`host` 是当时那个地址；`last_progress_at` 是远端输出文件的 mtime，只作展示，不写 `change`；`snapshot_json` 是实际发出的 brief、权限设置、技能内容，以及创建时账本里的账号配置（`account`）和机器配置（`machine`） |
 | `message` | `channel`, `external_id`, `thread`, `direction`, `actor`, `text`, `state`, `final`, `at` | 入站与出站对话；`(channel, external_id)` 唯一做去重；`state` 只对入站有意义 |
 | `input` | `task_id`, `text`, `actor`, `message_id`, `state`, `run_id` | 插话、答案与退回返工的说明；绑定 Run 后不自动重送 |
@@ -411,8 +411,8 @@ Runner 在一个事务里：按 §3 的结算校验；写 `exit_code`、`receipt
 | `remove_machine` | 删一台机器 | 机器上还有未结束的执行时返回会受影响的执行数，总控带 `confirmed: true` 再调一次；写 `change`（`machine.delete`） |
 | `list_machines` | 只读：所有机器和它们的连接信息 | |
 | `list_logins` | 只读：所有登录（账号和机器自己的登录）、种类、所在机器、执行器、档位、机器报没报已登录、现在能不能接活 | 不带任何凭据 |
-| `create_task` | 建任务并排队：目标、验收标准、范围、职能、登录、档位覆盖（要写理由）、优先级 | 验收标准非空、职能必填；档位由职能推出（[roles-and-tiers.md](roles-and-tiers.md)）；点名登录时它在项目允许范围内并且有这一档 |
-| `update_task` | 改目标、范围、验收标准、优先级、登录、职能、档位覆盖 | 改目标、范围、验收递增 `revision`，任务正在执行时拒绝，先 `interrupt_task`；优先级、登录、职能、档位覆盖随时可改，下一次 Run 起生效，同样校验允许范围和档位；把登录传成空表示改回“由服务挑” |
+| `create_task` | 按目标、验收标准、范围、登录、档位与技能建任务，可请求独立复核 | 账本核对登录与机器范围，并保存复核意愿和重点。 |
+| `update_task` | 更改任务定义、派发参数和复核设置 | 按修订校验；已有运行时遵守任务状态约束。 |
 | `interrupt_task` | 中断任务当前的 Run（§5.4） | 任务要有未结束的 Run；结算后 Task 进 `held`，总控收到内部事件 |
 | `list_tasks` | 只读：本项目的任务列表。不传 `states` 只列没结束的（`done`、`abandoned` 不算）；`limit`（1–200，默认 50，超过按 200）和 `after` 翻页，结果里的 `next` 是下一页的 `after` | 全局暂停时第一行是“派发已暂停” |
 | `get_task` | 只读：一个任务的 Run、补充输入、问题、最近一次结算 | |
@@ -475,7 +475,7 @@ interface Adapter {
 | 适配器 | 驱动方式（唯一） | 续接 | 中断 | 失败判定 |
 |---|---|---|---|---|
 | Claude | `claude -p --output-format stream-json --verbose --include-partial-messages` | `--resume` | 进程组 SIGINT | `result.is_error` 加退出码；`subtype` 在失败时仍可能是 `success`；额度用完单独认（结果行里 `api_error_status: 429` 加 `api_error: "usage_limit_reached"`，文字是“hit your session limit”），归 `quota` |
-| Codex | `codex exec --json -c 键=值 … --skip-git-repo-check -C <工作目录>`（档位每行展开成一个 `-c`；档位里不能写沙箱和审批项，只读那一轮加 `--sandbox read-only` 与 `approval_policy="never"`，可写那一轮加原生 `--approve-for-me`，详见 [codex-native-policy.md](codex-native-policy.md)；Windows 上靠机器自己配的 Windows 沙箱，没配时会退成只读，目前没有探测，见 [roles-and-tiers.md](roles-and-tiers.md)） | 不用原生续接 | 进程组 SIGINT | `turn.failed` 或非 0 退出码；`item.completed` 内的 `type: "error"` 和顶层 `{"type":"error"}` 单独出现时只是警告（实测重连、fallback 提示都走这两种形态，回合照样成功） |
+| Codex | 以执行器原生策略启动，参数依据及平台实测见 [Codex 原生权限策略](codex-native-policy.md)。 | 不用原生续接 | 进程组 SIGINT | `turn.failed` 或非 0 退出码；`item.completed` 内的 `type: "error"` 和顶层 `{"type":"error"}` 单独出现时只是警告（实测重连、fallback 提示都走这两种形态，回合照样成功） |
 
 - 适配器只做启动、事件解析、结果解析、续接四件事，另外只声明执行器自己的事实：`probe`（它是哪一版：命令名和版本开关，机器上的客户端就用这一条问本机的执行器，见 [nodes.md](nodes.md) §1.2、§11 第 5 步）、`loginStatus`（接在执行器命令后面的参数，Claude 是 `auth status`，Codex 是 `login status`，按退出码判断，0 为已登录；没有这种命令就不声明）、`resumable`（下一轮能不能接着用同一个会话）、`permissionModes`（账号能填哪些权限模式，没有就不声明也不许填）、`checkTier`（一份档位值它的命令能不能用：档位文本是什么形状，哪些键管权限沙箱审批而要拒收）、`tierForm`（档位表单长什么样：编辑哪些字段、接受哪些强度、怎么把模型和强度写成文本、怎么读回来）、`listModels`（账号能用哪些模型：怎么问、怎么解析；谁去问由服务决定）。怎么问版本、怎么问登录、档位长什么样、模型怎么报告，都是执行器才知道的事，所以放在适配器里，不写在 Runner 里。`loginStatus` 只用于测试连接的显示（§7），不影响派发：不认识这条命令的旧版本 CLI 会被显示成没有登录。
 - 解析、结算、读日志一律按 Run 快照里记的执行器选适配器，不按账号当前的配置：账号改过执行器后，旧 Run 仍按它当时的执行器读。
@@ -574,7 +574,7 @@ Console：
 - 门牌受信任，负责 HTTPS 和覆盖转发来源。它能看到登录 Cookie，也能伪造来源；本项目不为“门牌被攻破”加机制。对外会话、Secure Cookie 和来源校验按 §9 执行。
 - 总控：只读的内置工具加编排工具（project-sessions.md“总控能读、不能写”）；可以在设置里给它绑一个账号（只换令牌）。
 - 密钥不进账本、备份、接口答复、`change` 和日志，文件只有运行服务的用户可读（§2）。
-- Worker 只跑在集群机器，隔离边界是机器本身，两种执行器都不靠执行器自己的沙箱。Claude 默认 `--permission-mode bypassPermissions` 加 `--add-dir`：实测（集群机器，CLI 2.1.312）`acceptEdits` 下无头的 Worker 会被拦下所有改东西的命令（`git init`、`python3`），没法干活；账号可以用 `permission_mode` 另指定。Codex 可写那一轮用 `--sandbox workspace-write`，只读那一轮用 `--sandbox read-only`（[roles-and-tiers.md](roles-and-tiers.md)）。范围与限制写在 brief 里，是要求不是沙箱。
+- Worker 在项目允许的机器上使用执行器原生权限。独立复核通过冻结证据、新会话和作者回避取得异源结论；机器和系统用户决定操作系统层面的访问边界。
 - 推 main 和改生产由 GitLab 保护分支和生产系统权限挡住；Worker 的 Git 身份没有合入 main 的权限。
 - 控制类操作必须来自已认证通道；发起者记在 `change.actor`。
 

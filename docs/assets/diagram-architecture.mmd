@@ -1,0 +1,19 @@
+flowchart LR
+    owner["Owner<br/>Console · PWA · IM"]
+    subgraph host["Tycho host"]
+        direction TB
+        lead["Project lead<br/>goals · skills · references"]
+        ledger["SQLite ledger &amp; scheduler<br/>tasks · logins · machine pools<br/>standard or light"]
+        lead --> ledger
+    end
+    subgraph machine["Worker machine"]
+        direction TB
+        node["Node client<br/>outbound connection"]
+        harness["Native CLI harness<br/>tools · subagents · skills"]
+        node --> harness
+    end
+    owner -->|goals &amp; decisions| lead
+    ledger -->|assigned run| node
+    harness -->|artifacts &amp; receipt| ledger
+    classDef primary fill:#eaf2ff,stroke:#356eb4,color:#153459;
+    class ledger primary;

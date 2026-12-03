@@ -89,6 +89,6 @@ related: docs/design/console.md, docs/guide/architecture.md
 ## 参考文献与调研来源
 
 1. Ben Shneiderman (1996). *The Eyes Have It: A Task by Data Type Taxonomy for Information Visualizations*. Proceedings of the IEEE Symposium on Visual Languages (VL '96), pp. 336–343. DOI: [10.1109/VL.1996.545307](https://doi.org/10.1109/vl.1996.545307)
-2. Google Material Design 3. *Canonical Layouts — List-detail*. [https://m3.material.io/foundations/layout/canonical-layouts/list-detail](https://m3.material.io/foundations/layout/canonical-layouts/list-detail)
+2. Android Developers. [Canonical layouts — List-detail](https://developer.android.com/develop/adaptive-apps/guides/canonical-layouts#list-detail).
 3. Jakob Nielsen (2006). *Progressive Disclosure*. Nielsen Norman Group. [https://www.nngroup.com/articles/progressive-disclosure/](https://www.nngroup.com/articles/progressive-disclosure/)
 4. Anthropic Engineering (2024). *Building Effective Agents*. [https://www.anthropic.com/engineering/building-effective-agents](https://www.anthropic.com/engineering/building-effective-agents)
