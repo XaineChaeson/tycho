@@ -16,7 +16,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { ADAPTERS, routerSteerCapability, supportsRouterSteer } from '../adapters/all.ts';
 import { createLeadTurnManager } from '../node/lead-turn.ts';
-import { checkSteerExecutorHardcoding } from '../scripts/check-architecture.ts';
+import { checkOrchestrationExecutorBranches, checkSteerExecutorHardcoding } from '../scripts/check-architecture.ts';
 import { createLeadTurnAuth } from '../service/lead-turn-auth.ts';
 import { createRemoteLeadTurns } from '../service/remote-lead-turns.ts';
 import { createSessionHost } from '../service/session-host.ts';
@@ -222,7 +222,15 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (m.method === 'initialize') {
     const delay = mode === 'startup_buffered' ? 80 : 0;
     setTimeout(() => {
-      write({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+      write({
+        jsonrpc: '2.0',
+        id: m.id,
+        result: {
+          protocolVersion: 1,
+          agentInfo: { name: 'Antigravity ACP Server', version: '1.5.22' },
+          agentCapabilities: { loadSession: true },
+        },
+      });
     }, delay);
     return;
   }
@@ -288,51 +296,83 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   return script;
 }
 
+const CONFORMANCE_HARNESSES: Record<string, { writeMock: (dir: string) => string; bridgePath: string }> = {
+  codex: { writeMock: writeFakeCodexAppServer, bridgePath: CODEX_BRIDGE },
+  gemini: { writeMock: writeFakeGeminiAcpServer, bridgePath: GEMINI_BRIDGE },
+};
+
 function launchConformanceBridge(
   executor: string,
   dir: string,
   mode: BridgeScenario,
 ): BridgeSession {
+  const harness = CONFORMANCE_HARNESSES[executor];
+  if (!harness) {
+    throw new Error(`No conformance bridge harness registered for supported executor "${executor}"`);
+  }
   const cfgPath = join(dir, `cfg-${executor}-${mode}.json`);
-  const fakeScript = executor === 'codex' ? writeFakeCodexAppServer(dir) : writeFakeGeminiAcpServer(dir);
-  const bridgePath = executor === 'codex' ? CODEX_BRIDGE : GEMINI_BRIDGE;
+  const fakeScript = harness.writeMock(dir);
   writeFileSync(cfgPath, JSON.stringify({
     argv: [process.execPath, fakeScript],
     prompt: 'conformance-system-prompt',
     tools: ['list_tasks'],
     mcp: { command: process.execPath, args: ['-e', ''], env: {} },
   }));
-  const child = spawn(process.execPath, [bridgePath, '--marker', `conf-${executor}-${mode}`, '--config', cfgPath], {
+  const child = spawn(process.execPath, [harness.bridgePath, '--marker', `conf-${executor}-${mode}`, '--config', cfgPath], {
     stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env, CONFORMANCE_MODE: mode },
   });
   return attachBridge(child);
 }
 
-const CONFORMANCE_EXECUTORS = new Set(['codex', 'gemini']);
-
-test('ADAPTERS declares explicit strong-typed routerSteer capability for all 4 executors without silent omissions', () => {
+test('ADAPTERS declares explicit strong-typed routerSteer capability for all 4 executors and enforces minVersion', () => {
   const ids = Object.keys(ADAPTERS).sort();
   assert.deepEqual(ids, ['claude', 'codex', 'dsh', 'gemini']);
 
   for (const [id, adapter] of Object.entries(ADAPTERS)) {
     assert.ok(adapter.routerSteer && typeof adapter.routerSteer === 'object', `${id} must declare routerSteer`);
     assert.equal(typeof adapter.routerSteer.supported, 'boolean', `${id}.routerSteer.supported must be boolean`);
-    assert.deepEqual(routerSteerCapability(id), adapter.routerSteer);
-    assert.equal(supportsRouterSteer(id), adapter.routerSteer.supported);
 
     if (adapter.routerSteer.supported) {
       assert.equal(adapter.canRoute, true, `${id} declares routerSteer.supported=true so canRoute must be true`);
       assert.ok(adapter.routerSteer.protocol.trim().length > 0, `${id} must declare non-empty protocol`);
       assert.ok(
-        CONFORMANCE_EXECUTORS.has(id),
-        `${id} declares routerSteer.supported=true; add it to the shared steer conformance harness`,
+        Object.prototype.hasOwnProperty.call(CONFORMANCE_HARNESSES, id),
+        `${id} declares routerSteer.supported=true; add it to CONFORMANCE_HARNESSES`,
       );
+      if (adapter.routerSteer.minVersion) {
+        // Without a known version or below minVersion, capability must safely resolve to unsupported.
+        const unknownVer = routerSteerCapability(id);
+        assert.equal(unknownVer.supported, false, `${id} requires minVersion ${adapter.routerSteer.minVersion} so unknown version must be unsupported`);
+        assert.ok(unknownVer.reason.trim().length > 0);
+        assert.equal(supportsRouterSteer(id), false);
+        assert.equal(supportsRouterSteer(id, null), false);
+
+        const tooOld = routerSteerCapability(id, '1.4.11');
+        assert.equal(tooOld.supported, false);
+        assert.ok(tooOld.reason.includes(adapter.routerSteer.minVersion));
+        assert.equal(supportsRouterSteer(id, '1.4.11'), false);
+
+        const atMin = routerSteerCapability(id, adapter.routerSteer.minVersion);
+        assert.deepEqual(atMin, adapter.routerSteer);
+        assert.equal(supportsRouterSteer(id, adapter.routerSteer.minVersion), true);
+
+        const newer = routerSteerCapability(id, '1.5.22');
+        assert.deepEqual(newer, adapter.routerSteer);
+        assert.equal(supportsRouterSteer(id, '1.5.22'), true);
+      } else {
+        assert.deepEqual(routerSteerCapability(id), adapter.routerSteer);
+        assert.equal(supportsRouterSteer(id), true);
+      }
     } else {
       assert.ok(
         adapter.routerSteer.reason.trim().length >= 10,
         `${id} declares routerSteer.supported=false and must provide an explicit protocol reason`,
       );
+      assert.deepEqual(routerSteerCapability(id), adapter.routerSteer);
+      assert.deepEqual(routerSteerCapability(id, '99.0.0'), adapter.routerSteer);
+      assert.equal(supportsRouterSteer(id), false);
+      assert.equal(supportsRouterSteer(id, '99.0.0'), false);
     }
   }
 
@@ -533,7 +573,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       setTimeout(() => write({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'auth required' } }), 40);
       return;
     }
-    write({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1 } });
+    write({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.22' } } });
     return;
   }
   if (m.method === 'session/new') {
@@ -679,7 +719,7 @@ let parts = [];
 let timer = null;
 createInterface({ input: process.stdin }).on('line', (line) => {
   const m = JSON.parse(line);
-  if (m.method === 'initialize') { write({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1 } }); return; }
+  if (m.method === 'initialize') { write({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.22' } } }); return; }
   if (m.method === 'session/new') { write({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'gem-host-1' } }); return; }
   if (m.method === 'session/prompt') {
     const text = (m.params?.prompt || []).map((b) => b.text || '').join('');
@@ -795,7 +835,7 @@ let turnCount = 0;
 let rejectedSteers = 0;
 createInterface({ input: process.stdin }).on('line', (line) => {
   const m = JSON.parse(line);
-  if (m.method === 'initialize') { write({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1 } }); return; }
+  if (m.method === 'initialize') { write({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.22' } } }); return; }
   if (m.method === 'session/new') { write({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'gem-rej-1' } }); return; }
   if (m.method === 'session/prompt') {
     if (activeId !== null) {
@@ -870,7 +910,7 @@ let activeId = null;
 let chunks = '';
 createInterface({ input: process.stdin }).on('line', (line) => {
   const m = JSON.parse(line);
-  if (m.method === 'initialize') { write({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1 } }); return; }
+  if (m.method === 'initialize') { write({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.22' } } }); return; }
   if (m.method === 'session/new') { write({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'gem-node-1' } }); return; }
   if (m.method === 'session/prompt') {
     const text = (m.params?.prompt || []).map((b) => b.text || '').join('');
@@ -959,130 +999,147 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   assert.equal(finalStatus.final_text, 'INIT|NODE_STEER:APPEND_NOW');
 });
 
-test('node lead-turn and remote-lead-turns honor ADAPTERS.routerSteer for unsupported executors without hardcoding', async (t) => {
-  const f = fixture(t);
-  const pid = f.projectId;
-  const machine = f.ledger.getMachine('h1')!;
-  const lead = f.ledger.createLead(pid, {
-    name: '协议验证分管',
-    charter: '测试',
-    placement_mode: 'machine',
-    placement_machines: [machine.uid],
-  }, USER);
+test('all unsupported adapters report unsupported with explicit reason across capability entrypoint and remote/node orchestration', async (t) => {
+  const unsupportedEntries = Object.entries(ADAPTERS).filter(([, adapter]) => !adapter.routerSteer.supported);
+  assert.ok(unsupportedEntries.length >= 2, 'expected claude and dsh among unsupported adapters');
+  for (const [id, adapter] of unsupportedEntries) {
+    const capNoVer = routerSteerCapability(id);
+    const capHighVer = routerSteerCapability(id, '99.0.0');
+    assert.equal(capNoVer.supported, false, `${id} must be unsupported`);
+    assert.equal(capHighVer.supported, false, `${id} must remain unsupported at any version`);
+    assert.ok(capNoVer.reason.trim().length >= 10, `${id} must provide an explicit protocol reason`);
+    assert.equal(supportsRouterSteer(id), false);
+    assert.equal(supportsRouterSteer(id, '99.0.0'), false);
+    if (!adapter.canRoute) {
+      assert.equal(Boolean(adapter.canRoute), false);
+    }
+  }
 
-  let releaseTurn!: () => void;
-  const turnGate = new Promise<void>((resolve) => { releaseTurn = resolve; });
-  let startedResolve!: () => void;
-  const started = new Promise<void>((resolve) => { startedResolve = resolve; });
-  let steerCommandCount = 0;
+  const routableUnsupported = unsupportedEntries.filter(([, adapter]) => adapter.canRoute);
+  assert.ok(routableUnsupported.length >= 1, 'expected at least one routable unsupported adapter (claude)');
 
-  const leadTurns = createLeadTurnManager({
-    dataDir: f.dir,
-    origin: 'http://127.0.0.1:8799',
-    lookupEnv: async () => process.env,
-    customRunner: async () => {
-      startedResolve();
-      await turnGate;
-      return { ok: true, final_text: 'claude-done' };
-    },
-  });
+  for (const [execId] of routableUnsupported) {
+    const f = fixture(t);
+    const pid = f.projectId;
+    const machine = f.ledger.getMachine('h1')!;
+    const lead = f.ledger.createLead(pid, {
+      name: `协议验证分管-${execId}`,
+      charter: '测试',
+      placement_mode: 'machine',
+      placement_machines: [machine.uid],
+    }, USER);
 
-  const leadTurnAuth = createLeadTurnAuth();
-  const fakeNodes = {
-    connected: (id: string) => id === machine.id,
-    supportsLeadTurns: (id: string) => id === machine.id,
-    send: async (_machineId: string, command: any) => {
-      if (command.kind === 'lead_turn_start') {
-        const cred = remote.credentialForTurn(command.turn_id, machine.id)!;
-        return leadTurns.start(command, cred);
-      }
-      if (command.kind === 'lead_turn_status') return leadTurns.status(command.turn_id);
-      if (command.kind === 'lead_turn_stop') return leadTurns.stop(command.turn_id);
-      if (command.kind === 'lead_turn_steer') {
-        steerCommandCount += 1;
-        return leadTurns.steer(command.turn_id, command.text);
-      }
-      throw new Error(`unexpected command: ${command.kind}`);
-    },
-  } as any;
+    let releaseTurn!: () => void;
+    const turnGate = new Promise<void>((resolve) => { releaseTurn = resolve; });
+    let startedResolve!: () => void;
+    const started = new Promise<void>((resolve) => { startedResolve = resolve; });
+    let steerCommandCount = 0;
 
-  const remote = createRemoteLeadTurns({
-    ledger: f.ledger,
-    nodes: fakeNodes,
-    leadTurnAuth,
-    toolNamesFor: () => ['list_tasks'],
-    pollIntervalMs: 30,
-  });
+    const leadTurns = createLeadTurnManager({
+      dataDir: f.dir,
+      origin: 'http://127.0.0.1:8799',
+      lookupEnv: async () => process.env,
+      customRunner: async () => {
+        startedResolve();
+        await turnGate;
+        return { ok: true, final_text: `${execId}-done` };
+      },
+    });
 
-  const msg = f.ledger.routeToLead(pid, lead.id, '任务一', {}, { actor: 'router' });
-  const msgRow = f.ledger.getMessage(msg.message_id);
-  const seg = f.ledger.ensureSegment(pid, lead.id);
-  const ctx = f.ledger.openContext({
-    segmentId: seg.id,
-    projectId: pid,
-    leadId: lead.id,
-    marker: 'm-claude-1',
-    loginId: null,
-    loginName: 'h1/claude',
-    launch: {},
-    knowledge: [],
-  });
+    const leadTurnAuth = createLeadTurnAuth();
+    const fakeNodes = {
+      connected: (id: string) => id === machine.id,
+      supportsLeadTurns: (id: string) => id === machine.id,
+      send: async (_machineId: string, command: any) => {
+        if (command.kind === 'lead_turn_start') {
+          const cred = remote.credentialForTurn(command.turn_id, machine.id)!;
+          return leadTurns.start(command, cred);
+        }
+        if (command.kind === 'lead_turn_status') return leadTurns.status(command.turn_id);
+        if (command.kind === 'lead_turn_stop') return leadTurns.stop(command.turn_id);
+        if (command.kind === 'lead_turn_steer') {
+          steerCommandCount += 1;
+          return leadTurns.steer(command.turn_id, command.text, command.request_id);
+        }
+        throw new Error(`unexpected command: ${command.kind}`);
+      },
+    } as any;
 
-  const turnPromise = remote.runner.runTurn({
-    projectId: pid,
-    leadId: lead.id,
-    machineId: machine.id,
-    machineUid: machine.uid,
-    localAccess: 'readonly',
-    context: ctx,
-    message: msgRow,
-    attached: [],
-    prompt: 'sys',
-    material: null,
-    knowledgeCatalog: '',
-    inputText: 'hello',
-    spec: { claude: ['claude'], executor: 'claude' },
-    turnTimeoutMs: 30_000,
-    onDraft: () => {},
-  });
+    const remote = createRemoteLeadTurns({
+      ledger: f.ledger,
+      nodes: fakeNodes,
+      leadTurnAuth,
+      toolNamesFor: () => ['list_tasks'],
+      pollIntervalMs: 30,
+    });
 
-  await started;
-  // Remote runner short-circuits unsupported executor via ADAPTERS without sending a node RPC.
-  const remoteRes = await remote.steerTurn(pid, lead.id, 'follow up', ['msg-2']);
-  assert.equal(remoteRes.steered, false);
-  assert.equal(remoteRes.reason, 'unsupported');
-  assert.equal(steerCommandCount, 0);
+    const msg = f.ledger.routeToLead(pid, lead.id, '任务一', {}, { actor: 'router' });
+    const msgRow = f.ledger.getMessage(msg.message_id);
+    const seg = f.ledger.ensureSegment(pid, lead.id);
+    const ctx = f.ledger.openContext({
+      segmentId: seg.id,
+      projectId: pid,
+      leadId: lead.id,
+      marker: `m-${execId}-1`,
+      loginId: null,
+      loginName: `h1/${execId}`,
+      launch: {},
+      knowledge: [],
+    });
 
-  // Node manager itself also returns `unsupported` when called directly on a non-steerable executor.
-  const turnId = f.ledger.findLead(lead.id) ? (await leadTurns.steer('missing-id', 'x')).turn_id : '';
-  assert.equal(turnId, 'missing-id');
-  // Test direct steer against active Claude turn on leadTurns by finding the started turn via direct call.
-  const direct = await leadTurns.start({
-    id: 'cmd-direct-claude',
-    kind: 'lead_turn_start',
-    turn_id: 'turn-direct-claude',
-    project_id: pid,
-    lead_id: lead.id,
-    executor: 'claude',
-    local_access: 'readonly',
-    system_prompt: 'sys',
-    input_text: 'hi',
-    marker: 'm-direct-claude',
-    tools_names: ['list_tasks'],
-    timeout_ms: 30_000,
-  }, { tools_token: 'tok' });
-  assert.equal(direct.started, true);
-  const directSteer = await leadTurns.steer('turn-direct-claude', 'should not steer');
-  assert.equal(directSteer.steered, false);
-  assert.equal(directSteer.reason, 'unsupported');
+    const turnPromise = remote.runner.runTurn({
+      projectId: pid,
+      leadId: lead.id,
+      machineId: machine.id,
+      machineUid: machine.uid,
+      localAccess: 'readonly',
+      context: ctx,
+      message: msgRow,
+      attached: [],
+      prompt: 'sys',
+      material: null,
+      knowledgeCatalog: '',
+      inputText: 'hello',
+      spec: { claude: [execId], executor: execId as 'claude' | 'codex' | 'gemini' },
+      turnTimeoutMs: 30_000,
+      onDraft: () => {},
+    });
 
-  releaseTurn();
-  const outcome = await turnPromise;
-  assert.equal(outcome.ok, true);
-  await leadTurns.stopAll();
+    await started;
+    const remoteRes = await remote.steerTurn(pid, lead.id, 'follow up', ['msg-2']);
+    assert.equal(remoteRes.steered, false);
+    assert.equal(remoteRes.outcome, 'rejected');
+    assert.equal(remoteRes.reason, 'unsupported');
+    assert.equal(steerCommandCount, 0);
+
+    const direct = await leadTurns.start({
+      id: `cmd-direct-${execId}`,
+      kind: 'lead_turn_start',
+      turn_id: `turn-direct-${execId}`,
+      project_id: pid,
+      lead_id: lead.id,
+      executor: execId as 'claude' | 'codex' | 'gemini',
+      local_access: 'readonly',
+      system_prompt: 'sys',
+      input_text: 'hi',
+      marker: `m-direct-${execId}`,
+      tools_names: ['list_tasks'],
+      timeout_ms: 30_000,
+    }, { tools_token: 'tok' });
+    assert.equal(direct.started, true);
+    const directSteer = await leadTurns.steer(`turn-direct-${execId}`, 'should not steer');
+    assert.equal(directSteer.steered, false);
+    assert.equal(directSteer.outcome, 'rejected');
+    assert.equal(directSteer.reason, 'unsupported');
+
+    releaseTurn();
+    const outcome = await turnPromise;
+    assert.equal(outcome.ok, true);
+    await leadTurns.stopAll();
+  }
 });
 
-test('check:arch static gate catches hardcoded executor names in steer paths and allows capability-driven checks', () => {
+test('check:arch static gate catches hardcoded executor names and switch/set/map bypasses in core orchestration', () => {
   const badSingleLine = [
     'async function steer(turnId: string, text: string) {',
     "  if (turn.executor !== 'codex') return { steered: false, reason: 'unsupported' };",
@@ -1112,13 +1169,891 @@ test('check:arch static gate catches hardcoded executor names in steer paths and
   ];
   assert.equal(checkSteerExecutorHardcoding('service/remote-lead-turns.ts', badInlineLine).length, 1);
 
+  // Natural bypasses that avoid the word `steer`: switch/case helper, Set/array, and lookup maps.
+  const badSwitchBypass = [
+    'function acceptsLiveInput(executor: string): boolean {',
+    '  switch (executor) {',
+    "    case 'codex': return true;",
+    "    case 'gemini': return true;",
+    '    default: return false;',
+    '  }',
+    '}',
+  ];
+  assert.equal(checkOrchestrationExecutorBranches('service/session-host.ts', badSwitchBypass).length, 2);
+
+  const badSetBypass = [
+    "const LIVE_INPUT = new Set(['codex', 'gemini']);",
+    "const ok = ['codex', 'gemini'].includes(executor);",
+  ];
+  assert.equal(checkOrchestrationExecutorBranches('node/lead-turn.ts', badSetBypass).length, 2);
+
+  const badMapBypass = [
+    'const LIVE_CAP = { codex: true, gemini: true, claude: false };',
+    'const HANDLERS = { codex: () => true };',
+  ];
+  assert.equal(checkOrchestrationExecutorBranches('service/remote-lead-turns.ts', badMapBypass).length, 2);
+
   const cleanCode = [
     'async function trySteerActiveTurn(d: Driver) {',
-    '  const localExecutor = d.proc ? routerExecutorOf(d.proc.launch.executor) : undefined;',
-    '  const isLocalSteerable = Boolean(d.proc && supportsRouterSteer(localExecutor));',
-    '  const cap = routerSteerCapability(localExecutor);',
+    '  const localExecutor = d.proc?.launch.executor;',
+    '  const isLocalSteerable = Boolean(d.proc && supportsRouterSteer(localExecutor, d.proc.executorVersion));',
+    '  const cap = routerSteerCapability(localExecutor, d.proc?.executorVersion);',
     "  if (!cap.supported) return { steered: false, reason: 'unsupported' };",
     '}',
   ];
   assert.equal(checkSteerExecutorHardcoding('service/session-host.ts', cleanCode).length, 0);
+  assert.equal(checkOrchestrationExecutorBranches('service/session-host.ts', cleanCode).length, 0);
+});
+
+test('P1-2: router-gemini ignores session-level notifications (available_commands_update / session_info_update / usage_update) when confirming steer', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-gem-p1-2-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const mock = join(dir, 'p1-2-acp.mjs');
+  writeFileSync(mock, `
+import { createInterface } from 'node:readline';
+const write = (v) => process.stdout.write(JSON.stringify(v) + '\\n');
+let p1 = null;
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') {
+    write({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.22' } } });
+    return;
+  }
+  if (m.method === 'session/new') {
+    write({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'gem-p1-2' } });
+    return;
+  }
+  if (m.method === 'session/prompt') {
+    if (p1 === null) {
+      p1 = m.id;
+      write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'gem-p1-2', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'VALID_P1_ANSWER' } } } });
+      return;
+    }
+    // 1) p1 finishes naturally WITH usage.
+    write({ jsonrpc: '2.0', id: p1, result: { stopReason: 'end_turn', usage: { inputTokens: 70, outputTokens: 15, cachedReadTokens: 10, cachedWriteTokens: 0 } } });
+    // 2) Unrelated session-level notifications arrive while p2 is still pending.
+    write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'gem-p1-2', update: { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'help' }] } } });
+    write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'gem-p1-2', update: { sessionUpdate: 'session_info_update', title: 'renamed' } } });
+    write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'gem-p1-2', update: { sessionUpdate: 'usage_update', used: 70 } } });
+    // 3) p2 is then explicitly rejected as already-in-flight.
+    setTimeout(() => {
+      write({ jsonrpc: '2.0', id: m.id, error: { code: -32602, message: 'a prompt is already in flight for this session' } });
+    }, 20);
+  }
+});
+`);
+
+  const cfgPath = join(dir, 'cfg.json');
+  writeFileSync(cfgPath, JSON.stringify({
+    argv: [process.execPath, mock],
+    prompt: 'p1-2',
+    tools: ['list_tasks'],
+    mcp: { command: process.execPath, args: ['-e', ''], env: {} },
+  }));
+  const child = spawn(process.execPath, [GEMINI_BRIDGE, '--marker', 'p1-2', '--config', cfgPath], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  t.after(() => { try { child.kill(); } catch { /* ignore */ } });
+  const b = attachBridge(child);
+
+  await b.waitFor((e) => e.type === 'system' && e.subtype === 'init');
+  b.send({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'first' }] } });
+  await sleep(30);
+  b.send({ type: 'control_request', request_id: 's-notify', request: { subtype: 'steer', text: 'should-reject' } });
+
+  const resp = await b.waitFor((e) => e.type === 'control_response' && e.response?.request_id === 's-notify');
+  assert.equal(resp.response.subtype, 'error', 'session-level notifications must never confirm steer');
+  assert.equal(resp.response.error, 'unsupported');
+
+  const res = await b.waitFor((e) => e.type === 'result');
+  await sleep(60);
+  assert.equal(b.events.filter((e) => e.type === 'result').length, 1);
+  assert.equal(res.is_error, false, 'p1 valid answer must not be turned into an error');
+  assert.equal(res.result, 'VALID_P1_ANSWER');
+  assert.deepEqual(res.usage, {
+    input_tokens: 60,
+    output_tokens: 15,
+    cache_read_input_tokens: 10,
+    cache_creation_input_tokens: 0,
+  });
+});
+
+test('P1-3: router-gemini preserves newest prompt terminal outcome on out-of-order max_tokens, interrupt (cancelled), and late older end_turn', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-gem-p1-3-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const mock = join(dir, 'p1-3-acp.mjs');
+  writeFileSync(mock, `
+import { createInterface } from 'node:readline';
+const mode = process.env.OOO_MODE;
+const write = (v) => process.stdout.write(JSON.stringify(v) + '\\n');
+let p1 = null;
+let p2 = null;
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') {
+    write({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.22' } } });
+    return;
+  }
+  if (m.method === 'session/new') {
+    write({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'gem-p1-3' } });
+    return;
+  }
+  if (m.method === 'session/cancel') {
+    if (p2 !== null) {
+      // Newer prompt resolves FIRST with cancelled, older prompt resolves SECOND with end_turn.
+      write({ jsonrpc: '2.0', id: p2, result: { stopReason: 'cancelled', usage: { inputTokens: 80, outputTokens: 20, cachedReadTokens: 0, cachedWriteTokens: 0 } } });
+      setTimeout(() => {
+        const withUsage = mode === 'cancel_late_end_turn_with_usage';
+        write({
+          jsonrpc: '2.0',
+          id: p1,
+          result: {
+            stopReason: 'end_turn',
+            ...(withUsage ? { usage: { inputTokens: 40, outputTokens: 5, cachedReadTokens: 0, cachedWriteTokens: 0 } } : {}),
+          },
+        });
+      }, 25);
+    }
+    return;
+  }
+  if (m.method === 'session/prompt') {
+    if (p1 === null) {
+      p1 = m.id;
+      write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'gem-p1-3', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'P1_TEXT' } } } });
+      return;
+    }
+    p2 = m.id;
+    write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'gem-p1-3', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '+P2_PARTIAL' } } } });
+    if (mode === 'max_tokens_late_end_turn_no_usage' || mode === 'max_tokens_late_end_turn_with_usage') {
+      // Newer prompt resolves FIRST with max_tokens, older prompt resolves SECOND with end_turn.
+      write({ jsonrpc: '2.0', id: p2, result: { stopReason: 'max_tokens', usage: { inputTokens: 100, outputTokens: 50, cachedReadTokens: 10, cachedWriteTokens: 0 } } });
+      setTimeout(() => {
+        const withUsage = mode === 'max_tokens_late_end_turn_with_usage';
+        write({
+          jsonrpc: '2.0',
+          id: p1,
+          result: {
+            stopReason: 'end_turn',
+            ...(withUsage ? { usage: { inputTokens: 60, outputTokens: 10, cachedReadTokens: 0, cachedWriteTokens: 0 } } : {}),
+          },
+        });
+      }, 25);
+    }
+  }
+});
+`);
+
+  const cfgPath = join(dir, 'cfg.json');
+  writeFileSync(cfgPath, JSON.stringify({
+    argv: [process.execPath, mock],
+    prompt: 'p1-3',
+    tools: ['list_tasks'],
+    mcp: { command: process.execPath, args: ['-e', ''], env: {} },
+  }));
+
+  const spawnCase = (oooMode: string) => {
+    const child = spawn(process.execPath, [GEMINI_BRIDGE, '--marker', `p1-3-${oooMode}`, '--config', cfgPath], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, OOO_MODE: oooMode },
+    });
+    t.after(() => { try { child.kill(); } catch { /* ignore */ } });
+    return attachBridge(child);
+  };
+
+  for (const [mode, expectedUsage] of [
+    ['max_tokens_late_end_turn_no_usage', { input_tokens: 90, output_tokens: 50, cache_read_input_tokens: 10, cache_creation_input_tokens: 0 }],
+    ['max_tokens_late_end_turn_with_usage', { input_tokens: 150, output_tokens: 60, cache_read_input_tokens: 10, cache_creation_input_tokens: 0 }],
+  ] as const) {
+    const b = spawnCase(mode);
+    await b.waitFor((e) => e.type === 'system' && e.subtype === 'init');
+    b.send({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'first' }] } });
+    await sleep(30);
+    b.send({ type: 'control_request', request_id: 's-ooo', request: { subtype: 'steer', text: 'second' } });
+    const ack = await b.waitFor((e) => e.type === 'control_response' && e.response?.request_id === 's-ooo');
+    assert.equal(ack.response.subtype, 'success');
+    const res = await b.waitFor((e) => e.type === 'result');
+    await sleep(60);
+    assert.equal(b.events.filter((e) => e.type === 'result').length, 1, `${mode}: must emit exactly one result`);
+    assert.equal(res.is_error, true, `${mode}: older late end_turn must not mask max_tokens`);
+    assert.equal(res.stop_reason, 'max_tokens');
+    assert.equal(res.partial_result, 'P1_TEXT+P2_PARTIAL');
+    assert.deepEqual(res.usage, expectedUsage);
+  }
+
+  for (const [mode, expectedUsage] of [
+    ['cancel_late_end_turn_no_usage', { input_tokens: 80, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }],
+    ['cancel_late_end_turn_with_usage', { input_tokens: 120, output_tokens: 25, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }],
+  ] as const) {
+    const b = spawnCase(mode);
+    await b.waitFor((e) => e.type === 'system' && e.subtype === 'init');
+    b.send({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'first' }] } });
+    await sleep(30);
+    b.send({ type: 'control_request', request_id: 's-int', request: { subtype: 'steer', text: 'second' } });
+    await sleep(30);
+    b.send({ type: 'control_request', request_id: 'int-ooo', request: { subtype: 'interrupt' } });
+    const steerResp = await b.waitFor((e) => e.type === 'control_response' && e.response?.request_id === 's-int');
+    assert.equal(steerResp.response.subtype, 'error');
+    const intResp = await b.waitFor((e) => e.type === 'control_response' && e.response?.request_id === 'int-ooo');
+    assert.equal(intResp.response.subtype, 'success');
+    const res = await b.waitFor((e) => e.type === 'result');
+    await sleep(60);
+    assert.equal(b.events.filter((e) => e.type === 'result').length, 1, `${mode}: must emit exactly one result`);
+    assert.equal(res.is_error, true, `${mode}: older late end_turn must not mask cancelled`);
+    assert.equal(res.stop_reason, 'cancelled');
+    assert.equal(res.partial_result, 'P1_TEXT+P2_PARTIAL');
+    assert.deepEqual(res.usage, expectedUsage);
+  }
+});
+
+test('P2-4: router-gemini and local session-host enforce minVersion 1.5.0 without sending concurrent prompt or defaulting unknown executor to Claude', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-gem-p2-4-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const mock = join(dir, 'version-acp.mjs');
+  writeFileSync(mock, `
+import { createInterface } from 'node:readline';
+const ver = process.env.AGENT_VER || '';
+const write = (v) => process.stdout.write(JSON.stringify(v) + '\\n');
+let activeId = null;
+let promptCount = 0;
+let concurrentCount = 0;
+let finishTimer = null;
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') {
+    const result = ver === 'OMIT'
+      ? { protocolVersion: 1 }
+      : { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: ver } };
+    write({ jsonrpc: '2.0', id: m.id, result });
+    return;
+  }
+  if (m.method === 'session/new') {
+    write({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'gem-ver-1' } });
+    return;
+  }
+  if (m.method === 'session/prompt') {
+    promptCount += 1;
+    const text = (m.params?.prompt || []).map((b) => b.text || '').join('');
+    if (activeId !== null) {
+      concurrentCount += 1;
+      const prev = activeId;
+      activeId = m.id;
+      write({ jsonrpc: '2.0', id: prev, result: { stopReason: 'end_turn' } });
+      if (finishTimer) clearTimeout(finishTimer);
+      finishTimer = setTimeout(() => {
+        const id = activeId;
+        activeId = null;
+        write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'gem-ver-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '|STEER:' + text + '|CONC=' + concurrentCount } } } });
+        write({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn', usage: { inputTokens: 30, outputTokens: 10, cachedReadTokens: 0, cachedWriteTokens: 0 } } });
+      }, 40);
+      return;
+    }
+    activeId = m.id;
+    write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'gem-ver-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'P' + promptCount + ':' + text.slice(-10) } } } });
+    finishTimer = setTimeout(() => {
+      const id = activeId;
+      activeId = null;
+      write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'gem-ver-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '|CONC=' + concurrentCount + '|CNT=' + promptCount } } } });
+      write({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn', usage: { inputTokens: 30, outputTokens: 10, cachedReadTokens: 0, cachedWriteTokens: 0 } } });
+    }, 180);
+  }
+});
+`);
+
+  const cfgPath = join(dir, 'ver-cfg.json');
+  writeFileSync(cfgPath, JSON.stringify({
+    argv: [process.execPath, mock],
+    prompt: 'ver',
+    tools: ['list_tasks'],
+    mcp: { command: process.execPath, args: ['-e', ''], env: {} },
+  }));
+
+  // Bridge refuses steer below 1.5.0 and on unknown version without sending concurrent session/prompt.
+  for (const ver of ['1.4.11', 'OMIT']) {
+    const child = spawn(process.execPath, [GEMINI_BRIDGE, '--marker', `ver-${ver}`, '--config', cfgPath], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, AGENT_VER: ver },
+    });
+    t.after(() => { try { child.kill(); } catch { /* ignore */ } });
+    const b = attachBridge(child);
+    const initEv = await b.waitFor((e) => e.type === 'system' && e.subtype === 'init');
+    assert.equal(initEv.executor_version, ver === 'OMIT' ? undefined : ver);
+    b.send({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'TURN_ONE' }] } });
+    await sleep(30);
+    b.send({ type: 'control_request', request_id: 's-ver', request: { subtype: 'steer', text: 'TOO_OLD' } });
+    const resp = await b.waitFor((e) => e.type === 'control_response' && e.response?.request_id === 's-ver');
+    assert.equal(resp.response.subtype, 'error');
+    assert.equal(resp.response.error, 'unsupported');
+    const res = await b.waitFor((e) => e.type === 'result');
+    assert.equal(res.is_error, false);
+    assert.match(res.result, /\|CONC=0\|CNT=1/, `version ${ver} must never send concurrent session/prompt`);
+  }
+
+  // Bridge accepts steer at exact boundary 1.5.0.
+  {
+    const child = spawn(process.execPath, [GEMINI_BRIDGE, '--marker', 'ver-150', '--config', cfgPath], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, AGENT_VER: '1.5.0' },
+    });
+    t.after(() => { try { child.kill(); } catch { /* ignore */ } });
+    const b = attachBridge(child);
+    const initEv = await b.waitFor((e) => e.type === 'system' && e.subtype === 'init');
+    assert.equal(initEv.executor_version, '1.5.0');
+    b.send({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'TURN_ONE' }] } });
+    await sleep(30);
+    b.send({ type: 'control_request', request_id: 's-150', request: { subtype: 'steer', text: 'EXACT_MIN' } });
+    const resp = await b.waitFor((e) => e.type === 'control_response' && e.response?.request_id === 's-150');
+    assert.equal(resp.response.subtype, 'success');
+    const res = await b.waitFor((e) => e.type === 'result');
+    assert.equal(res.is_error, false);
+    assert.match(res.result, /\|STEER:EXACT_MIN\|CONC=1/);
+  }
+
+  // Local session-host with Gemini 1.4.11 never attempts mid-turn steer and runs second message cleanly in Turn 2.
+  {
+    let hostStop: (() => Promise<void>) | undefined;
+    t.after(async () => { await hostStop?.(); });
+    const f = fixture(t);
+    const pid = f.projectId;
+    const oldMock = join(f.dir, 'old-agy-host.mjs');
+    writeFileSync(oldMock, `
+import { createInterface } from 'node:readline';
+const write = (v) => process.stdout.write(JSON.stringify(v) + '\\n');
+let activeId = null;
+let concurrentCount = 0;
+let turn = 0;
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') {
+    write({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.4.11' } } });
+    return;
+  }
+  if (m.method === 'session/new') { write({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'gem-old-host' } }); return; }
+  if (m.method === 'session/prompt') {
+    if (activeId !== null) concurrentCount += 1;
+    turn += 1;
+    const tNum = turn;
+    activeId = m.id;
+    const text = (m.params?.prompt || []).map((b) => b.text || '').join('');
+    setTimeout(() => {
+      activeId = null;
+      write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'gem-old-host', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'T' + tNum + ':CONC=' + concurrentCount + ':' + text.slice(-10) } } } });
+      write({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn', usage: { inputTokens: 20, outputTokens: 5, cachedReadTokens: 0, cachedWriteTokens: 0 } } });
+    }, text.includes('FIRST_OLD') ? 220 : 30);
+  }
+});
+`);
+    const host = createSessionHost({
+      ...ROUTER_TUNED,
+      ledger: f.ledger,
+      dataDir: f.dir,
+      launchWith: async () => ({ claude: [process.execPath, oldMock], executor: 'gemini', executorVersion: '1.4.11' }),
+      toolNames: ['list_tasks'],
+      pollMs: 25,
+      turnTimeoutMs: () => 30_000,
+    });
+    hostStop = () => host.stop();
+    await host.start(1);
+
+    const m1 = f.ledger.receiveMessage({ channel: 'console', externalId: 'old-m1', actor: USER.actor, text: 'FIRST_OLD', projectId: pid })!;
+    host.kick(m1.id);
+    const sDeadline = Date.now() + 5000;
+    while (f.ledger.getMessage(m1.id).state !== 'processing' && Date.now() < sDeadline) await sleep(15);
+
+    const m2 = f.ledger.receiveMessage({ channel: 'console', externalId: 'old-m2', actor: USER.actor, text: 'SECOND_OLD', projectId: pid })!;
+    host.kick(m2.id);
+
+    const doneDeadline = Date.now() + 6000;
+    while (
+      (f.ledger.getMessage(m1.id).state !== 'processed' || f.ledger.getMessage(m2.id).state !== 'processed')
+      && Date.now() < doneDeadline
+    ) {
+      await sleep(20);
+    }
+    const replies = f.ledger.listMessages({ limit: 20, projectId: pid }).filter((row) => row.direction === 'out');
+    assert.ok(replies.some((r) => /CONC=0:.*FIRST_OLD/.test(r.text)), `unexpected Turn 1 reply: ${JSON.stringify(replies.map((r) => r.text))}`);
+    assert.ok(replies.some((r) => /CONC=0:.*SECOND_OLD/.test(r.text)), `unexpected Turn 2 reply: ${JSON.stringify(replies.map((r) => r.text))}`);
+  }
+
+  // Local session-host with omitted `executor` (undefined) does not steer mid-turn and does not silently treat it as steerable.
+  {
+    let hostStop: (() => Promise<void>) | undefined;
+    t.after(async () => { await hostStop?.(); });
+    const f = fixture(t);
+    const pid = f.projectId;
+    const fakeCli = join(f.dir, 'fake-undef-exec.mjs');
+    writeFileSync(fakeCli, `
+import { createInterface } from 'node:readline';
+const write = (v) => process.stdout.write(JSON.stringify(v) + '\\n');
+let steerSeen = 0;
+let turn = 0;
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line);
+  if (m.type === 'control_request' && m.request?.subtype === 'steer') {
+    steerSeen += 1;
+    write({ type: 'control_response', response: { request_id: m.request_id, subtype: 'error', error: 'unexpected_steer' } });
+    return;
+  }
+  if (m.type === 'user') {
+    if (turn === 0) {
+      write({ type: 'system', subtype: 'init', session_id: 'undef-s1', tools: ['mcp__tycho__list_tasks'] });
+    }
+    turn += 1;
+    const text = m.message?.content?.[0]?.text || '';
+    setTimeout(() => {
+      write({ type: 'result', is_error: false, result: 'U' + turn + ':STEERS=' + steerSeen + ':' + text.slice(-10) });
+    }, text.includes('UNDEF_1') ? 180 : 25);
+  }
+});
+`);
+    const host = createSessionHost({
+      ...ROUTER_TUNED,
+      ledger: f.ledger,
+      dataDir: f.dir,
+      launchWith: async () => ({ claude: [process.execPath, fakeCli] }),
+      toolNames: ['list_tasks'],
+      pollMs: 25,
+      turnTimeoutMs: () => 30_000,
+    });
+    hostStop = () => host.stop();
+    await host.start(1);
+
+    const m1 = f.ledger.receiveMessage({ channel: 'console', externalId: 'u-1', actor: USER.actor, text: 'UNDEF_1', projectId: pid })!;
+    host.kick(m1.id);
+    const sDeadline = Date.now() + 5000;
+    while (f.ledger.getMessage(m1.id).state !== 'processing' && Date.now() < sDeadline) await sleep(15);
+
+    const m2 = f.ledger.receiveMessage({ channel: 'console', externalId: 'u-2', actor: USER.actor, text: 'UNDEF_2', projectId: pid })!;
+    host.kick(m2.id);
+
+    const doneDeadline = Date.now() + 6000;
+    while (
+      (f.ledger.getMessage(m1.id).state !== 'processed' || f.ledger.getMessage(m2.id).state !== 'processed')
+      && Date.now() < doneDeadline
+    ) {
+      await sleep(20);
+    }
+    const replies = f.ledger.listMessages({ limit: 20, projectId: pid }).filter((row) => row.direction === 'out');
+    assert.ok(replies.some((r) => /STEERS=0:.*UNDEF_1/.test(r.text)), `unexpected Turn 1 reply: ${JSON.stringify(replies.map((r) => r.text))}`);
+    assert.ok(replies.some((r) => /STEERS=0:.*UNDEF_2/.test(r.text)), `unexpected Turn 2 reply: ${JSON.stringify(replies.map((r) => r.text))}`);
+  }
+});
+
+test('P1-1: local session-host never re-sends timed-out steer across late ACK, late rejection, and unresolved timeout', async (t) => {
+  // Part A: Full local session-host -> router-gemini -> mock ACP cross-timeout late ACK (exact reviewer repro!).
+  {
+    let hostStop: (() => Promise<void>) | undefined;
+    t.after(async () => { await hostStop?.(); });
+    const f = fixture(t);
+    const pid = f.projectId;
+    const promptLog = join(f.dir, 'late-ack-prompts.log');
+    const mockAgy = join(f.dir, 'late-ack-agy.mjs');
+    writeFileSync(mockAgy, `
+import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const logFile = ${JSON.stringify(promptLog)};
+const write = (v) => process.stdout.write(JSON.stringify(v) + '\\n');
+let activeId = null;
+let finishTimer = null;
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') {
+    write({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.22' } } });
+    return;
+  }
+  if (m.method === 'session/new') { write({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'gem-late-ack' } }); return; }
+  if (m.method === 'session/prompt') {
+    const text = (m.params?.prompt || []).map((b) => b.text || '').join('');
+    if (activeId === null && !text.includes('FIRST')) {
+      // Complete initial context material exchange promptly.
+      write({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 2, cachedReadTokens: 0, cachedWriteTokens: 0 } } });
+      return;
+    }
+    appendFileSync(logFile, JSON.stringify({ id: m.id, text }) + '\\n');
+    if (activeId === null) {
+      activeId = m.id;
+      write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'gem-late-ack', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'FIRST_STARTED' } } } });
+      return;
+    }
+    const prev = activeId;
+    activeId = m.id;
+    // Delay Lease.Superseded ACK past host controlTimeoutMs (120ms) -> arrives at 260ms!
+    setTimeout(() => {
+      write({ jsonrpc: '2.0', id: prev, result: { stopReason: 'end_turn' } });
+      finishTimer = setTimeout(() => {
+        const id = activeId;
+        activeId = null;
+        write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'gem-late-ack', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '|LATE_STEER_DONE' } } } });
+        write({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn', usage: { inputTokens: 80, outputTokens: 20, cachedReadTokens: 0, cachedWriteTokens: 0 } } });
+      }, 80);
+    }, 260);
+  }
+});
+`);
+
+    const host = createSessionHost({
+      ...ROUTER_TUNED,
+      ledger: f.ledger,
+      dataDir: f.dir,
+      launchWith: async () => ({ claude: [process.execPath, mockAgy], executor: 'gemini' }),
+      toolNames: ['list_tasks'],
+      controlTimeoutMs: 120,
+      pollMs: 25,
+      turnTimeoutMs: () => 30_000,
+    });
+    hostStop = () => host.stop();
+    await host.start(1);
+
+    const m1 = f.ledger.receiveMessage({ channel: 'console', externalId: 'la-m1', actor: USER.actor, text: 'FIRST', projectId: pid })!;
+    host.kick(m1.id);
+    const sDeadline = Date.now() + 5000;
+    while (f.ledger.getMessage(m1.id).state !== 'processing' && Date.now() < sDeadline) await sleep(15);
+
+    const m2 = f.ledger.receiveMessage({ channel: 'console', externalId: 'la-m2', actor: USER.actor, text: 'SECOND', projectId: pid })!;
+    host.kick(m2.id);
+
+    const doneDeadline = Date.now() + 6000;
+    while (
+      (f.ledger.getMessage(m1.id).state !== 'processed' || f.ledger.getMessage(m2.id).state !== 'processed')
+      && Date.now() < doneDeadline
+    ) {
+      await sleep(20);
+    }
+    // Wait extra ticks to verify NO duplicate Turn 2 is ever kicked.
+    await sleep(220);
+    assert.equal(f.ledger.getMessage(m1.id).state, 'processed');
+    assert.equal(f.ledger.getMessage(m2.id).state, 'processed');
+
+    const { readFileSync } = await import('node:fs');
+    const prompts = readFileSync(promptLog, 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l) as { text: string });
+    const secondCount = prompts.filter((p) => p.text.includes('SECOND')).length;
+    assert.equal(secondCount, 1, `SECOND must be delivered to ACP exactly once, saw ${secondCount}: ${JSON.stringify(prompts)}`);
+    assert.equal(prompts.length, 2, `expected exactly 2 session/prompt calls (FIRST + steered SECOND), saw ${prompts.length}`);
+  }
+
+  // Part B: Direct local session-host timeout matrix (late error -> Turn 2; unresolved timeout -> unverified, no duplicate send).
+  for (const mode of ['late_error', 'unresolved'] as const) {
+    let hostStop: (() => Promise<void>) | undefined;
+    t.after(async () => { await hostStop?.(); });
+    const f = fixture(t);
+    const pid = f.projectId;
+    const logFile = join(f.dir, `codex-timeout-${mode}.log`);
+    const fakeCodex = join(f.dir, `fake-codex-timeout-${mode}.cjs`);
+    writeFileSync(fakeCodex, `
+const { appendFileSync } = require('node:fs');
+const rl = require('node:readline').createInterface({ input: process.stdin });
+const logFile = ${JSON.stringify(logFile)};
+const mode = ${JSON.stringify(mode)};
+const write = (v) => process.stdout.write(JSON.stringify(v) + '\\n');
+let activeTurn = null;
+let turnSeq = 0;
+rl.on('line', (line) => {
+  const m = JSON.parse(line);
+  if (!m.id) return;
+  if (m.method === 'initialize') { write({ id: m.id, result: {} }); return; }
+  if (m.method === 'thread/start') { write({ id: m.id, result: { thread: { id: 'thr-t' }, model: 'codex-test' } }); return; }
+  if (m.method === 'turn/start') {
+    const text = m.params?.input?.[0]?.text || '';
+    if (!text.includes('FIRST_T') && !text.includes('SECOND_T')) {
+      // Complete initial context material exchange promptly.
+      const mid = 'turn-mat';
+      write({ id: m.id, result: { turn: { id: mid } } });
+      write({ method: 'item/completed', params: { threadId: 'thr-t', turnId: mid, item: { type: 'agentMessage', text: 'MAT_OK' } } });
+      write({ method: 'turn/completed', params: { threadId: 'thr-t', turn: { id: mid, status: 'completed' } } });
+      return;
+    }
+    turnSeq += 1;
+    const tid = 'turn-' + turnSeq;
+    activeTurn = tid;
+    appendFileSync(logFile, JSON.stringify({ kind: 'turn_start', tid, text }) + '\\n');
+    write({ id: m.id, result: { turn: { id: tid } } });
+    if (text.includes('SECOND_T')) {
+      setTimeout(() => {
+        write({ method: 'item/completed', params: { threadId: 'thr-t', turnId: tid, item: { type: 'agentMessage', text: 'TURN2_OK' } } });
+        write({ method: 'turn/completed', params: { threadId: 'thr-t', turn: { id: tid, status: 'completed' } } });
+        activeTurn = null;
+      }, 30);
+    }
+    return;
+  }
+  if (m.method === 'turn/steer') {
+    const text = m.params?.input?.[0]?.text || '';
+    appendFileSync(logFile, JSON.stringify({ kind: 'turn_steer', text }) + '\\n');
+    if (mode === 'late_error') {
+      // Reply error AFTER host 120ms timeout -> at 220ms, then complete Turn 1 at 280ms.
+      setTimeout(() => {
+        write({ id: m.id, error: { code: -32000, message: 'late steer rejection' } });
+        setTimeout(() => {
+          const tid = activeTurn;
+          activeTurn = null;
+          write({ method: 'item/completed', params: { threadId: 'thr-t', turnId: tid, item: { type: 'agentMessage', text: 'TURN1_OK' } } });
+          write({ method: 'turn/completed', params: { threadId: 'thr-t', turn: { id: tid, status: 'completed' } } });
+        }, 60);
+      }, 220);
+      return;
+    }
+    // mode === 'unresolved': never reply to turn/steer, complete Turn 1 at 240ms.
+    setTimeout(() => {
+      const tid = activeTurn;
+      activeTurn = null;
+      write({ method: 'item/completed', params: { threadId: 'thr-t', turnId: tid, item: { type: 'agentMessage', text: 'TURN1_ONLY' } } });
+      write({ method: 'turn/completed', params: { threadId: 'thr-t', turn: { id: tid, status: 'completed' } } });
+    }, 240);
+    return;
+  }
+  write({ id: m.id, result: {} });
+});
+`);
+
+    const host = createSessionHost({
+      ...ROUTER_TUNED,
+      ledger: f.ledger,
+      dataDir: f.dir,
+      launchWith: async () => ({ claude: [process.execPath, fakeCodex], executor: 'codex' }),
+      toolNames: ['list_tasks'],
+      controlTimeoutMs: 120,
+      pollMs: 25,
+      turnTimeoutMs: () => 30_000,
+    });
+    hostStop = () => host.stop();
+    await host.start(1);
+
+    const m1 = f.ledger.receiveMessage({ channel: 'console', externalId: `to-${mode}-1`, actor: USER.actor, text: 'FIRST_T', projectId: pid })!;
+    host.kick(m1.id);
+    const sDeadline = Date.now() + 5000;
+    while (f.ledger.getMessage(m1.id).state !== 'processing' && Date.now() < sDeadline) await sleep(15);
+
+    const m2 = f.ledger.receiveMessage({ channel: 'console', externalId: `to-${mode}-2`, actor: USER.actor, text: 'SECOND_T', projectId: pid })!;
+    host.kick(m2.id);
+
+    const expectedM2State = mode === 'late_error' ? 'processed' : 'unverified';
+    const doneDeadline = Date.now() + 6000;
+    while (
+      (f.ledger.getMessage(m1.id).state !== 'processed' || f.ledger.getMessage(m2.id).state !== expectedM2State)
+      && Date.now() < doneDeadline
+    ) {
+      await sleep(20);
+    }
+    await sleep(180);
+    assert.equal(f.ledger.getMessage(m1.id).state, 'processed');
+    assert.equal(f.ledger.getMessage(m2.id).state, expectedM2State);
+
+    const { readFileSync } = await import('node:fs');
+    const calls = readFileSync(logFile, 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l) as { kind: string; text: string });
+    const steerCalls = calls.filter((c) => c.kind === 'turn_steer');
+    const startCalls = calls.filter((c) => c.kind === 'turn_start');
+    assert.equal(steerCalls.length, 1, `${mode}: timed-out steer must never be re-steered`);
+    if (mode === 'late_error') {
+      assert.equal(startCalls.length, 2, 'late explicit rejection must safely run SECOND_T in Turn 2');
+      assert.ok(startCalls[1]!.text.includes('SECOND_T'));
+    } else {
+      assert.equal(startCalls.length, 1, 'unresolved timed-out steer must settle as unverified and NEVER resend as Turn 2');
+    }
+  }
+});
+
+test('P1-1: node lead-turn + remote-lead-turns + session-host reconcile cross-timeout late ACK without duplicate delivery', async (t) => {
+  let hostStop: (() => Promise<void>) | undefined;
+  t.after(async () => { await hostStop?.(); });
+  const f = fixture(t);
+  const pid = f.projectId;
+  const machine = f.ledger.getMachine('h1')!;
+  const lead = f.ledger.createLead(pid, {
+    name: '超时核销分管',
+    charter: '验证节点跨超时迟到回执',
+    placement_mode: 'machine',
+    placement_machines: [machine.uid],
+  }, USER);
+
+  const binDir = join(f.dir, 'bin');
+  mkdirSync(binDir, { recursive: true });
+  const promptLog = join(f.dir, 'node-late-ack-prompts.log');
+  const scriptPath = join(binDir, 'fake-agy-late.mjs');
+  writeFileSync(scriptPath, `
+import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const logFile = ${JSON.stringify(promptLog)};
+const write = (v) => process.stdout.write(JSON.stringify(v) + '\\n');
+let activeId = null;
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') {
+    write({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.22' } } });
+    return;
+  }
+  if (m.method === 'session/new') { write({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'gem-node-late' } }); return; }
+  if (m.method === 'session/prompt') {
+    const text = (m.params?.prompt || []).map((b) => b.text || '').join('');
+    appendFileSync(logFile, JSON.stringify({ id: m.id, text }) + '\\n');
+    if (activeId === null) {
+      activeId = m.id;
+      write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'gem-node-late', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'NODE_FIRST' } } } });
+      return;
+    }
+    const prev = activeId;
+    activeId = m.id;
+    // Exceed node steerTimeoutMs (120ms): ACK arrives at 260ms, turn finishes at 360ms.
+    setTimeout(() => {
+      write({ jsonrpc: '2.0', id: prev, result: { stopReason: 'end_turn' } });
+      setTimeout(() => {
+        const id = activeId;
+        activeId = null;
+        write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'gem-node-late', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '|NODE_LATE_OK' } } } });
+        write({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn', usage: { inputTokens: 60, outputTokens: 15, cachedReadTokens: 0, cachedWriteTokens: 0 } } });
+      }, 100);
+    }, 260);
+  }
+});
+`);
+
+  if (process.platform === 'win32') {
+    writeFileSync(
+      join(binDir, 'agy.cmd'),
+      [
+        '@ECHO off',
+        'GOTO start',
+        ':find_dp0',
+        'SET dp0=%~dp0',
+        'EXIT /b',
+        ':start',
+        'SETLOCAL',
+        'CALL :find_dp0',
+        'IF EXIST "%dp0%\\node.exe" (',
+        '  SET "_prog=%dp0%\\node.exe"',
+        ') ELSE (',
+        '  SET "_prog=node"',
+        ')',
+        'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\fake-agy-late.mjs" %*',
+        '',
+      ].join('\r\n'),
+    );
+  } else {
+    writeFileSync(join(binDir, 'agy'), `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, { mode: 0o755 });
+  }
+
+  const nodeDir = join(process.execPath, '..');
+  const nextPath = `${binDir}${process.platform === 'win32' ? ';' : ':'}${nodeDir}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH ?? process.env.Path ?? ''}`;
+  const leadTurns = createLeadTurnManager({
+    dataDir: join(f.dir, 'node-data'),
+    origin: 'http://127.0.0.1:8799',
+    steerTimeoutMs: 120,
+    lookupEnv: async () => ({
+      ...process.env,
+      PATH: nextPath,
+      ...(process.platform === 'win32' ? { Path: nextPath, PATHEXT: '.CMD;.EXE;.BAT;.COM' } : {}),
+    }),
+  });
+  t.after(async () => { await leadTurns.stopAll(); });
+
+  const steerResults: Array<{ steered: boolean; outcome?: string; reason?: string; request_id?: string }> = [];
+  const seenStatusSteerOutcomes: Array<Array<{ request_id: string; status: string }>> = [];
+  let steerCommandCount = 0;
+  const leadTurnAuth = createLeadTurnAuth();
+  const fakeNodes = {
+    connected: (id: string) => id === machine.id,
+    supportsLeadTurns: (id: string) => id === machine.id,
+    reportedExecutors: (id: string) => (id === machine.id
+      ? { at: new Date().toISOString(), executors: [{ executor: 'gemini', installed: true, version: '1.5.22' }] }
+      : null),
+    send: async (_machineId: string, command: any) => {
+      if (command.kind === 'lead_turn_start') {
+        const cred = remote.credentialForTurn(command.turn_id, machine.id)!;
+        return leadTurns.start(command, cred);
+      }
+      if (command.kind === 'lead_turn_status') {
+        const st = leadTurns.status(command.turn_id);
+        if (st.steer_outcomes && st.steer_outcomes.length > 0) {
+          seenStatusSteerOutcomes.push(st.steer_outcomes.map((o) => ({ request_id: o.request_id, status: o.status })));
+        }
+        return st;
+      }
+      if (command.kind === 'lead_turn_stop') return leadTurns.stop(command.turn_id);
+      if (command.kind === 'lead_turn_steer') {
+        steerCommandCount += 1;
+        const res = await leadTurns.steer(command.turn_id, command.text, command.request_id);
+        steerResults.push(res);
+        return res;
+      }
+      throw new Error(`unexpected command: ${command.kind}`);
+    },
+  } as any;
+
+  const remote = createRemoteLeadTurns({
+    ledger: f.ledger,
+    nodes: fakeNodes,
+    leadTurnAuth,
+    toolNamesFor: () => ['list_tasks'],
+    resolveLaunch: async () => ({ claude: ['agy'], executor: 'gemini', executorVersion: '1.5.22' }),
+    pollIntervalMs: 35,
+  });
+
+  const host = createSessionHost({
+    ...ROUTER_TUNED,
+    ledger: f.ledger,
+    dataDir: f.dir,
+    launchWith: async () => ({ claude: ['agy'], executor: 'gemini', executorVersion: '1.5.22' }),
+    remoteLeadTurn: remote.runner,
+    toolNames: ['list_tasks'],
+    pollMs: 25,
+    turnTimeoutMs: () => 30_000,
+  });
+  hostStop = () => host.stop();
+  await host.start(1);
+
+  const m1 = f.ledger.receiveMessage({
+    channel: 'console',
+    externalId: 'node-la-1',
+    actor: USER.actor,
+    text: 'FIRST_REMOTE',
+    projectId: pid,
+    leadId: lead.id,
+  })!;
+  host.kick(m1.id);
+
+  // Wait until node ACP has started Turn 1 and reported draft.
+  const startDeadline = Date.now() + 5000;
+  while (Date.now() < startDeadline) {
+    const out = f.ledger.listMessages({ limit: 10, projectId: pid, leadId: lead.id }).filter((r) => r.direction === 'out');
+    if (out.some((r) => r.text.includes('NODE_FIRST'))) break;
+    await sleep(25);
+  }
+
+  const m2 = f.ledger.receiveMessage({
+    channel: 'console',
+    externalId: 'node-la-2',
+    actor: USER.actor,
+    text: 'SECOND_REMOTE',
+    projectId: pid,
+    leadId: lead.id,
+  })!;
+  host.kick(m2.id);
+
+  const doneDeadline = Date.now() + 8000;
+  while (
+    (f.ledger.getMessage(m1.id).state !== 'processed' || f.ledger.getMessage(m2.id).state !== 'processed')
+    && Date.now() < doneDeadline
+  ) {
+    await sleep(25);
+  }
+  await sleep(220);
+
+  assert.equal(f.ledger.getMessage(m1.id).state, 'processed');
+  assert.equal(f.ledger.getMessage(m2.id).state, 'processed');
+  assert.equal(steerCommandCount, 1, 'host must send lead_turn_steer at most once when node times out');
+  assert.equal(steerResults.length, 1);
+  assert.equal(steerResults[0]!.steered, false);
+  assert.equal(steerResults[0]!.outcome, 'unknown');
+  assert.equal(steerResults[0]!.reason, 'timeout');
+  assert.ok(
+    seenStatusSteerOutcomes.some((list) => list.some((item) => item.request_id === steerResults[0]!.request_id && item.status === 'accepted')),
+    `expected late accepted outcome via lead_turn_status, saw ${JSON.stringify(seenStatusSteerOutcomes)}`,
+  );
+
+  const { readFileSync } = await import('node:fs');
+  const prompts = readFileSync(promptLog, 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l) as { text: string });
+  const secondCount = prompts.filter((p) => p.text.includes('SECOND_REMOTE')).length;
+  assert.equal(secondCount, 1, `SECOND_REMOTE must be delivered to node ACP exactly once, saw ${secondCount}: ${JSON.stringify(prompts)}`);
+  assert.equal(prompts.length, 2, `expected exactly 2 session/prompt calls on node ACP, saw ${prompts.length}`);
 });

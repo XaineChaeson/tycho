@@ -1209,7 +1209,7 @@ export function createClient(options: ClientOptions) {
         startingLeads.get(command.turn_id)?.abort();
         return leadTurns.stop(command.turn_id);
       case 'lead_turn_steer':
-        return leadTurns.steer(command.turn_id, command.text);
+        return leadTurns.steer(command.turn_id, command.text, command.request_id);
       default: {
         const never: never = command;
         throw new Error(`主机发来一条不认识的命令：${JSON.stringify(never)}`);

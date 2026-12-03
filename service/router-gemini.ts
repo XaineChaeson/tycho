@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { routerSteerForAdapter } from '../adapters/all.ts';
+import { geminiAdapter } from '../adapters/gemini.ts';
 
 type Config = {
   argv: string[];
@@ -207,24 +209,105 @@ interface AwaitingSteer {
   steerPromptId: number;
   previousPromptId: number;
   // True when previousPromptId settled with explicit usage (possible natural completion race),
-  // so we wait for a subsequent session/update or steerPromptId resolution before ACKing.
+  // so we wait for genuine execution progress (content/tool delta) or steerPromptId resolution
+  // before ACKing — never session-level metadata notifications such as available_commands_update.
   previousFinishedWithUsage: boolean;
+}
+
+type PromptOutcome =
+  | { kind: 'resolved'; stopReason: unknown; usage?: UsageCounts }
+  | { kind: 'rejected'; error: Error & { code?: number; rawMessage?: string }; rejectedSteer?: boolean };
+
+interface PromptRecord {
+  id: number;
+  isSteer: boolean;
+  steerReqId?: string;
+  accepted: boolean;
+  outcome?: PromptOutcome;
 }
 
 interface ActiveTurn {
   gen: number;
   inFlightPrompts: Set<number>;
+  prompts: PromptRecord[];
+  promptById: Map<number, PromptRecord>;
   latestPromptId: number;
   awaitingSteer: AwaitingSteer | null;
   pendingSteers: Array<{ id: string; text: string }>;
   cancelled: boolean;
-  cancelledObserved: boolean;
   finalText: string;
   lastContextUsed?: number;
-  usage?: UsageCounts;
-  naturalCompletion?: { stopReason: unknown };
   startedTools: Set<string>;
   completedTools: Set<string>;
+}
+
+function isCleanStopReason(stopReason: unknown): boolean {
+  return stopReason === 'end_turn' || stopReason === undefined || stopReason === null;
+}
+
+function isErrorOutcome(outcome: PromptOutcome): boolean {
+  return outcome.kind === 'rejected' || !isCleanStopReason(outcome.stopReason);
+}
+
+// Select the authoritative terminal outcome & aggregated usage for a completed turn by prompt
+// identity (newest non-rejected prompt takes precedence over late responses from superseded
+// prompts) so out-of-order responses or interrupt races can never mask truncation/cancellation.
+function selectTurnOutcome(turn: ActiveTurn): {
+  outcome:
+    | { kind: 'resolved'; stopReason: unknown }
+    | { kind: 'rejected'; error: Error & { code?: number; rawMessage?: string } };
+  usage?: UsageCounts;
+} {
+  const effective = turn.prompts.filter(
+    (record) => record.outcome !== undefined && !(record.outcome.kind === 'rejected' && record.outcome.rejectedSteer),
+  );
+  let usage: UsageCounts | undefined;
+  for (const record of effective) {
+    if (record.outcome?.kind === 'resolved') {
+      usage = mergeUsage(usage, record.outcome.usage);
+    }
+  }
+  const primary = effective.at(-1);
+  if (!primary?.outcome) {
+    return {
+      outcome: { kind: 'resolved', stopReason: turn.cancelled ? 'cancelled' : 'end_turn' },
+      usage,
+    };
+  }
+  if (primary.outcome.kind === 'rejected') {
+    return {
+      outcome: { kind: 'rejected', error: primary.outcome.error },
+      usage,
+    };
+  }
+  if (isErrorOutcome(primary.outcome)) {
+    return {
+      outcome: { kind: 'resolved', stopReason: primary.outcome.stopReason },
+      usage,
+    };
+  }
+  // Primary (newest) prompt settled cleanly. If it carried no usage (e.g. a bare reverse-order
+  // steer ACK while the original prompt kept running) or a cancel was observed on an earlier
+  // effective prompt, prefer that earlier terminal error/cancellation over a bare ACK.
+  const primaryBareAck = primary.outcome.kind === 'resolved' && primary.outcome.usage === undefined;
+  for (let i = effective.length - 2; i >= 0; i -= 1) {
+    const earlier = effective[i]!.outcome!;
+    if (turn.cancelled && earlier.kind === 'resolved' && earlier.stopReason === 'cancelled') {
+      return { outcome: { kind: 'resolved', stopReason: 'cancelled' }, usage };
+    }
+    if (primaryBareAck && isErrorOutcome(earlier)) {
+      return {
+        outcome: earlier.kind === 'rejected'
+          ? { kind: 'rejected', error: earlier.error }
+          : { kind: 'resolved', stopReason: earlier.stopReason },
+        usage,
+      };
+    }
+  }
+  return {
+    outcome: { kind: 'resolved', stopReason: primary.outcome.stopReason },
+    usage,
+  };
 }
 
 function configOptionValues(session: Json, configId: string): string[] {
@@ -354,17 +437,13 @@ async function main(): Promise<void> {
     ackSteer(awaiting.requestId, false, reason);
   };
 
-  const finalizeTurn = (
-    turn: ActiveTurn,
-    outcome:
-      | { kind: 'resolved'; stopReason: unknown }
-      | { kind: 'rejected'; error: Error & { code?: number; rawMessage?: string } },
-  ): void => {
+  const finalizeTurn = (turn: ActiveTurn): void => {
     if (activeTurn !== turn) return;
     activeTurn = null;
     const stopReasonLabel = turn.cancelled ? 'turn cancelled' : 'turn completed';
     rejectPendingSteers(turn, stopReasonLabel);
     rejectAwaitingSteer(turn, stopReasonLabel);
+    const { outcome, usage } = selectTurnOutcome(turn);
     if (turn.lastContextUsed !== undefined && turn.lastContextUsed > 0) {
       emit({
         type: 'assistant',
@@ -379,14 +458,14 @@ async function main(): Promise<void> {
         result: classified.result,
         ...(classified.stopReason ? { stop_reason: classified.stopReason } : {}),
         ...(classified.partialResult ? { partial_result: classified.partialResult } : {}),
-        ...(turn.usage ? { usage: turn.usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}),
+        ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}),
       });
     } else {
       emit({
         type: 'result',
         is_error: true,
         result: errorText({ code: outcome.error.code, message: outcome.error.rawMessage ?? outcome.error.message }),
-        ...(turn.usage ? { usage: turn.usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}),
+        ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}),
       });
     }
   };
@@ -394,7 +473,15 @@ async function main(): Promise<void> {
   const sendPrompt = (turn: ActiveTurn, promptBlocks: Json[], steerReqId?: string): void => {
     const previousPromptId = turn.latestPromptId;
     const { id: promptId, promise } = callWithId('session/prompt', { sessionId, prompt: promptBlocks });
+    const record: PromptRecord = {
+      id: promptId,
+      isSteer: steerReqId !== undefined,
+      ...(steerReqId !== undefined ? { steerReqId } : {}),
+      accepted: steerReqId === undefined,
+    };
     turn.inFlightPrompts.add(promptId);
+    turn.prompts.push(record);
+    turn.promptById.set(promptId, record);
     turn.latestPromptId = promptId;
     if (steerReqId !== undefined) {
       turn.awaitingSteer = {
@@ -409,10 +496,9 @@ async function main(): Promise<void> {
         if (activeTurn !== turn) return;
         turn.inFlightPrompts.delete(promptId);
         const stepUsage = readUsage(res?.usage);
-        turn.usage = mergeUsage(turn.usage, stepUsage);
         const stopReason = res?.stopReason;
-        const isCleanStop = stopReason === 'end_turn' || stopReason === undefined || stopReason === null;
-        if (stopReason === 'cancelled') turn.cancelledObserved = true;
+        const isCleanStop = isCleanStopReason(stopReason);
+        record.outcome = { kind: 'resolved', stopReason, ...(stepUsage ? { usage: stepUsage } : {}) };
 
         const awaiting = turn.awaitingSteer;
         if (awaiting && awaiting.previousPromptId === promptId) {
@@ -423,14 +509,17 @@ async function main(): Promise<void> {
               confirmAwaitingSteer(turn);
             } else {
               // Older prompt settled with explicit usage right as steer was written; wait for
-              // a session/update or steerPromptId resolution before ACKing so a rejected steer
-              // can never be silently attached.
+              // actual execution progress (content/tool delta) or steerPromptId resolution before
+              // ACKing so a rejected steer can never be silently attached.
               awaiting.previousFinishedWithUsage = true;
-              turn.naturalCompletion = { stopReason };
             }
           }
         } else if (awaiting && awaiting.steerPromptId === promptId) {
           if (isCleanStop && !turn.cancelled) {
+            confirmAwaitingSteer(turn);
+          } else if ((stopReason === 'max_tokens' || stopReason === 'max_turn_requests') && !turn.cancelled) {
+            // The steered prompt actually executed and hit a model limit; confirm it so the
+            // host does not silently resend an already-executed prompt.
             confirmAwaitingSteer(turn);
           } else {
             rejectAwaitingSteer(
@@ -441,17 +530,16 @@ async function main(): Promise<void> {
         }
 
         if (turn.inFlightPrompts.size > 0) return;
-        const effectiveStopReason =
-          turn.cancelledObserved && isCleanStop && stepUsage === undefined ? 'cancelled' : stopReason;
-        finalizeTurn(turn, { kind: 'resolved', stopReason: effectiveStopReason });
+        finalizeTurn(turn);
       },
       (err: Error & { code?: number; rawMessage?: string }) => {
         if (activeTurn !== turn) return;
         turn.inFlightPrompts.delete(promptId);
         const awaiting = turn.awaitingSteer;
-        if (awaiting && awaiting.steerPromptId === promptId) {
+        const isUnconfirmedSteer = Boolean(awaiting && awaiting.steerPromptId === promptId);
+        record.outcome = { kind: 'rejected', error: err, ...(isUnconfirmedSteer ? { rejectedSteer: true } : {}) };
+        if (isUnconfirmedSteer) {
           const reason = isUnsupportedSteerError(err) ? 'unsupported' : 'steer rejected';
-          const prevNatural = awaiting.previousFinishedWithUsage ? turn.naturalCompletion : undefined;
           rejectAwaitingSteer(turn, reason);
           if (turn.latestPromptId === promptId && turn.inFlightPrompts.size > 0) {
             turn.latestPromptId = [...turn.inFlightPrompts].at(-1)!;
@@ -461,14 +549,9 @@ async function main(): Promise<void> {
           } else if (turn.inFlightPrompts.size > 0 && !turn.cancelled) {
             flushNextSteer(turn);
           }
-          if (turn.inFlightPrompts.size > 0) return;
-          if (prevNatural !== undefined) {
-            finalizeTurn(turn, { kind: 'resolved', stopReason: prevNatural.stopReason });
-            return;
-          }
         }
         if (turn.inFlightPrompts.size > 0) return;
-        finalizeTurn(turn, { kind: 'rejected', error: err });
+        finalizeTurn(turn);
       },
     );
   };
@@ -486,8 +569,16 @@ async function main(): Promise<void> {
     const awaiting = turn.awaitingSteer;
     if (!awaiting) return;
     turn.awaitingSteer = null;
+    const rec = turn.promptById.get(awaiting.steerPromptId);
+    if (rec) rec.accepted = true;
     ackSteer(awaiting.requestId, true);
     flushNextSteer(turn);
+  };
+
+  const confirmIfExecutionProgress = (turn: ActiveTurn): void => {
+    if (turn.awaitingSteer?.previousFinishedWithUsage && !turn.cancelled) {
+      confirmAwaitingSteer(turn);
+    }
   };
 
   const handleUpdate = (msg: Json): void => {
@@ -497,17 +588,19 @@ async function main(): Promise<void> {
     if (!sessionId || (p.sessionId && p.sessionId !== sessionId) || !turn) return;
     const update = p.update;
     if (!update || typeof update !== 'object') return;
-    if (turn.awaitingSteer?.previousFinishedWithUsage && !turn.cancelled) {
-      turn.naturalCompletion = undefined;
-      confirmAwaitingSteer(turn);
-    }
     if (update.sessionUpdate === 'usage_update' && typeof update.used === 'number' && Number.isFinite(update.used) && update.used >= 0) {
       turn.lastContextUsed = update.used;
+      return;
+    }
+    if (update.sessionUpdate === 'agent_thought_chunk') {
+      const text = update.content?.type === 'text' && typeof update.content.text === 'string' ? update.content.text : '';
+      if (text !== '') confirmIfExecutionProgress(turn);
       return;
     }
     if (update.sessionUpdate === 'agent_message_chunk') {
       const text = update.content?.type === 'text' && typeof update.content.text === 'string' ? update.content.text : '';
       if (text !== '') {
+        confirmIfExecutionProgress(turn);
         turn.finalText += text;
         emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } });
       }
@@ -516,6 +609,7 @@ async function main(): Promise<void> {
     if (update.sessionUpdate === 'tool_call') {
       const toolId = typeof update.toolCallId === 'string' ? update.toolCallId : '';
       if (toolId && !turn.startedTools.has(toolId)) {
+        confirmIfExecutionProgress(turn);
         turn.startedTools.add(toolId);
         emit({
           type: 'assistant',
@@ -535,6 +629,7 @@ async function main(): Promise<void> {
       const toolId = typeof update.toolCallId === 'string' ? update.toolCallId : '';
       const status = typeof update.status === 'string' ? update.status : '';
       if (toolId && (status === 'completed' || status === 'failed') && !turn.completedTools.has(toolId)) {
+        confirmIfExecutionProgress(turn);
         turn.completedTools.add(toolId);
         emit({
           type: 'user',
@@ -682,6 +777,10 @@ async function main(): Promise<void> {
     model = config.model ?? session?.models?.currentModelId ?? model;
 
     const reported = extractReportedTools(initRes, session, config.tools);
+    const acpVersion = typeof initRes?.agentInfo?.version === 'string' && initRes.agentInfo.version.trim() !== ''
+      ? initRes.agentInfo.version.trim()
+      : undefined;
+    const steerCapability = routerSteerForAdapter(geminiAdapter, acpVersion, 'agy');
     initialized = true;
     emit({
       type: 'system',
@@ -689,6 +788,7 @@ async function main(): Promise<void> {
       tools: reported.tools,
       tools_verified: reported.verified,
       session_id: sessionId,
+      ...(acpVersion ? { executor_version: acpVersion } : {}),
     });
 
     handleInput = (line) => {
@@ -706,6 +806,10 @@ async function main(): Promise<void> {
         return;
       }
       if (msg.type === 'control_request' && msg.request?.subtype === 'steer') {
+        if (!steerCapability.supported) {
+          ackSteer(msg.request_id, false, 'unsupported');
+          return;
+        }
         const text = typeof msg.request?.text === 'string' ? msg.request.text : '';
         if (!activeTurn || text === '' || closed) {
           ackSteer(msg.request_id, false, 'no active turn');
@@ -746,11 +850,12 @@ async function main(): Promise<void> {
       const turn: ActiveTurn = {
         gen: ++turnGen,
         inFlightPrompts: new Set(),
+        prompts: [],
+        promptById: new Map(),
         latestPromptId: 0,
         awaitingSteer: null,
         pendingSteers: [],
         cancelled: false,
-        cancelledObserved: false,
         finalText: '',
         startedTools: new Set(),
         completedTools: new Set(),

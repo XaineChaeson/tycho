@@ -496,6 +496,7 @@ export interface NodeLeadTurnStart {
   project_id: string;
   lead_id: string;
   executor: 'claude' | 'codex' | 'gemini';
+  executor_version?: string | null;
   local_access: 'readonly' | 'controller';
   system_prompt: string;
   input_text: string;
@@ -525,11 +526,22 @@ export interface NodeLeadTurnSteer {
   kind: 'lead_turn_steer';
   turn_id: string;
   text: string;
+  request_id?: string;
 }
+
+export type LeadTurnSteerOutcome = 'accepted' | 'rejected' | 'unknown';
 
 export interface NodeLeadTurnSteerResult {
   steered: boolean;
   turn_id: string;
+  request_id?: string;
+  outcome?: LeadTurnSteerOutcome;
+  reason?: string;
+}
+
+export interface NodeLeadTurnSteerSettlement {
+  request_id: string;
+  status: 'accepted' | 'rejected';
   reason?: string;
 }
 
@@ -546,11 +558,13 @@ export interface NodeLeadTurnStatusResult {
   draft?: string;
   final_text?: string;
   session_ref?: string | null;
+  executor_version?: string | null;
   context_tokens?: number | null;
   init_seen?: boolean;
   resumed?: boolean;
   exit_code?: number | null;
   confirmed_receipts?: string[];
+  steer_outcomes?: NodeLeadTurnSteerSettlement[];
   error?: string;
 }
 

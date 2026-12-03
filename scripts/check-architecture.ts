@@ -67,7 +67,7 @@ function scanPattern(
 
 const EXECUTOR_LITERAL_RE = /['"](?:codex|gemini|claude|dsh)['"]/;
 const EXECUTOR_STEER_SYMBOL_RE = /\b(?:steer(?:Local)?|isLocal)(?:Codex|Gemini|Claude|Dsh)\b/;
-const EXECUTOR_BRANCH_RE = /[!=]==\s*['"](?:codex|gemini|claude|dsh)['"]|['"](?:codex|gemini|claude|dsh)['"]\s*[!=]==|\b(?:new\s+Set|includes)\s*\([^)]*['"](?:codex|gemini|claude|dsh)['"]/;
+const EXECUTOR_BRANCH_RE = /[!=]==\s*['"](?:codex|gemini|claude|dsh)['"]|['"](?:codex|gemini|claude|dsh)['"]\s*[!=]==|\bcase\s+['"](?:codex|gemini|claude|dsh)['"]\s*:|(?:\b(?:new\s+Set|includes)\s*\(|\[)[^\]\)]*['"](?:codex|gemini|claude|dsh)['"]|(?:^|[{,\s])['"]?(?:codex|gemini|claude|dsh)['"]?\s*:\s*(?:true|false|1|0|\(|async\b|function\b)/;
 const STEER_FN_DECL_RE = /\b(?:async\s+)?(?:function\s+[A-Za-z_$]*steer[A-Za-z0-9_$]*|[A-Za-z_$]*steer[A-Za-z0-9_$]*\s*=\s*(?:async\s*)?\()/i;
 const CORE_ORCHESTRATION_FILES = new Set([
   'service/session-host.ts',
@@ -75,6 +75,11 @@ const CORE_ORCHESTRATION_FILES = new Set([
   'service/remote-lead-turns.ts',
   'service/tools.ts',
 ]);
+
+export function checkOrchestrationExecutorBranches(relPath: string, lines: readonly string[]): Hit[] {
+  if (!CORE_ORCHESTRATION_FILES.has(relPath)) return [];
+  return scanPattern('no-new-orchestration-executor-branch', relPath, lines, EXECUTOR_BRANCH_RE);
+}
 
 function stripInlineStringsAndComments(line: string): string {
   return line
@@ -264,11 +269,10 @@ const RULES: readonly RuleSpec[] = [
   // ---- Monotonic ratchet rules (zero new violations permitted) ----
   {
     id: 'no-new-orchestration-executor-branch',
-    description: 'Forbid introducing new hardcoded executor-name comparisons in core orchestration files (`service/session-host.ts`, `node/lead-turn.ts`, `service/remote-lead-turns.ts`, `service/tools.ts`); declare new generic capabilities on `Adapter` in `adapters/`.',
-    maxAllowed: 12,
+    description: 'Forbid introducing new hardcoded executor-name comparisons, switch cases, sets/arrays, or boolean lookup maps in core orchestration files (`service/session-host.ts`, `node/lead-turn.ts`, `service/remote-lead-turns.ts`, `service/tools.ts`); declare new generic capabilities on `Adapter` in `adapters/`.',
+    maxAllowed: 15,
     check(rel, lines) {
-      if (!CORE_ORCHESTRATION_FILES.has(rel)) return [];
-      return scanPattern(this.id, rel, lines, EXECUTOR_BRANCH_RE);
+      return checkOrchestrationExecutorBranches(rel, lines);
     },
   },
 ];
