@@ -1,5 +1,5 @@
-// Guards the publication-set identity file and the Run sources derived from it
-// (docs/design/knowledge-publisher-ownership.md): `service/host-instance-id.ts` keeps the
+// Guards the publication-set identity file and the Run sources derived from it:
+// `service/host-instance-id.ts` keeps the
 // identity a data directory already has, at the name `global-entry-publisher`, in the 32-hex
 // format it has always been in. Every Run's `snapshot.output_capture.source` is a digest of
 // this id together with the Run, the Task and the machine, so it is the only way to recompute,

@@ -37,11 +37,11 @@ const DOC_PAGES: DocSpec[] = [
 
   { slug: 'architecture', group: '架构与调度', title: '核心架构与安全边界', summary: '原生 Harness 与控制面的分工、绑定产物的独立复核、验收授权与 OS 边界。', source: 'docs/guide/architecture.md' },
   { slug: 'accounts-and-nodes', group: '架构与调度', title: '账号池、算力档位与机器', summary: '统一账号池、轻量和标准档路由、统一剩余额度口径与 P1/P2 自动切号。', source: 'docs/guide/accounts-and-nodes.md' },
-  { slug: 'operations', group: '架构与调度', title: '生产运维手册', summary: '自启、v59 到 v60 的备份与回退、多实例隔离与只读耗时诊断。', source: 'docs/guide/operations.md' },
+  { slug: 'operations', group: '架构与调度', title: '生产运维手册', summary: '自启、v60 到 v61 的备份与回退、多实例隔离与只读耗时诊断。', source: 'docs/guide/operations.md' },
 
   { slug: 'extensibility', group: '扩展与自动化', title: '扩展与插件开发', summary: '开放 tycho-v1 双向签名 IM 协议、消息收发与扩展契约。', source: 'docs/guide/extensibility.md' },
   { slug: 'channels-and-triggers', group: '扩展与自动化', title: 'IM 通道与事件触发器', summary: '企微长连接、个人微信、飞书桥接，以及 Cron / 内部事件 / Webhook。', source: 'docs/guide/channels-and-triggers.md' },
-  { slug: 'knowledge-and-skills', group: '扩展与自动化', title: '知识库、领域 Wiki、技能与 MCP', summary: 'L0–L3 四层模型、GitHub 领域 Wiki 与 6h 巡检、FTS5、跨项目协作与零配置 MCP。', source: 'docs/guide/knowledge-and-skills.md' },
+  { slug: 'knowledge-and-skills', group: '扩展与自动化', title: 'Git Wiki 知识库、技能与 MCP', summary: '知识是一台零配置的 Git Markdown Wiki（<dataDir>/wiki/）加远端绑定、目录写策略、页级 CAS 与一键 Revert、四个统一工具；技能是正交的目录技能与 Git 技能源。', source: 'docs/guide/knowledge-and-skills.md' },
   { slug: 'quota-plugins', group: '扩展与自动化', title: '本机额度探针插件', summary: '通过 ~/.tycho/quota-probes/ 无缝对接私有网关或企业计费接口。', source: 'docs/quota-plugins.md' },
   { slug: 'executor-updaters', group: '扩展与自动化', title: '多机执行器自动升级', summary: '跨机空闲探测并安全升级 Claude Code、Codex、agy 与 dsh。', source: 'docs/executor-updaters.md' },
 
@@ -1110,7 +1110,7 @@ footer {
     </a>
     <nav class="nav-mid">
       <a href="demo/index.html" data-i18n="nav_demo">在线 Demo</a>
-      <a href="#evolution" data-i18n="nav_evo">知识与领域 Wiki</a>
+      <a href="#evolution" data-i18n="nav_evo">知识库（Git Wiki）</a>
       <a href="#accounts" data-i18n="nav_acc">调度与额度</a>
       <a href="#fleet" data-i18n="nav_flt">多机与部署</a>
       <a href="#deep-specs" data-i18n="nav_deep">12 项核心设计</a>
@@ -1154,7 +1154,7 @@ footer {
         <span data-i18n="live_badge">交互演示 · 真实控制台，浏览器内的示例数据</span>
       </div>
       <div class="stage-chrome-r">
-        <span class="mono" style="font-size:11px;color:var(--faint)">atlas-payments · Domain Wiki · 3 nodes · 0 backend</span>
+        <span class="mono" style="font-size:11px;color:var(--faint)">atlas-payments · Wiki · 3 nodes · 0 backend</span>
         <a href="demo/index.html" target="_blank" rel="noreferrer" data-i18n="live_full">全屏体验 ↗</a>
       </div>
     </div>
@@ -1170,28 +1170,27 @@ footer {
       <button data-view="decisions" type="button" aria-pressed="false" data-i18n="v_decisions">决策看板</button>
       <button data-view="performance" type="button" aria-pressed="false" data-i18n="v_performance">耗时诊断</button>
       <button data-view="project" type="button" aria-pressed="false" data-i18n="v_con">项目对话</button>
-      <button data-view="wiki" type="button" aria-pressed="false" data-i18n="v_wk">领域 Wiki</button>
-      <button data-view="knowledge" type="button" aria-pressed="false" data-i18n="v_kn">知识与技能</button>
+      <button data-view="wiki" type="button" aria-pressed="false" data-i18n="v_wk">知识库（Wiki）</button>
       <button data-view="machines" type="button" aria-pressed="false" data-i18n="v_mc">机器</button>
       <button data-view="triggers" type="button" aria-pressed="false" data-i18n="v_tr2">触发器</button>
     </div>
   </div>
 </section>
 
-<!-- ACT 2: 4-LAYER KNOWLEDGE, GITHUB DOMAIN LLM WIKI & ZERO-CONFIG MCP -->
+<!-- ACT 2: ONE GIT MARKDOWN WIKI, FOUR UNIFIED TOOLS & ORTHOGONAL SKILLS -->
 <section class="act reveal" id="evolution">
   <div class="act-narrow">
-    <span class="act-kicker" data-i18n="ev_k">四层知识体系 · GITHUB 领域 WIKI · 零配置 MCP</span>
-    <h2 class="act-h" data-i18n="ev_h">分层沉淀知识，而非一锅全局记忆。</h2>
-    <p class="act-p" data-i18n="ev_p">个人 Dotfiles 留在外部、短规则进账本 FTS5、长生命周期架构放进 Host 托管的私有 GitHub 领域 Wiki、跨项目共享走定版只读契约 —— 每轮执行自动挂载零配置 MCP，且内置 6h 零 Token 巡检与人类锁定保护。</p>
+    <span class="act-kicker" data-i18n="ev_k">单轨 GIT MARKDOWN WIKI · 四个统一工具 · 零配置每轮 MCP</span>
+    <h2 class="act-h" data-i18n="ev_h">知识只有一处：主机数据目录里的 Git Wiki。</h2>
+    <p class="act-p" data-i18n="ev_p">默认零配置建在 &lt;dataDir&gt;/wiki/，可绑定远端仓库；页面按目录写策略与页级 CAS 提交，命中自动提交可一键 Revert，否则入审批队列。Claude 与 Codex 每一轮自动挂载零配置 Wiki MCP，技能只是与它正交的目录。</p>
   </div>
 
   <div class="arch-card">
     <div class="arch-meta mono">
-      <span>[fig. 01 — 4-layer knowledge &amp; domain wiki architecture]</span>
-      <span style="color:var(--green)">● Host Single Source of Truth · Zero-Token 6h Patrol</span>
+      <span>[fig. 01 — one Git Markdown Wiki, reached by every run]</span>
+      <span style="color:var(--green)">● Host Single Source of Truth · &lt;dataDir&gt;/wiki/ · Zero-Config</span>
     </div>
-    <svg class="arch-svg" viewBox="0 0 1080 318" role="img" aria-label="Tycho 4-layer knowledge and Domain LLM Wiki architecture">
+    <svg class="arch-svg" viewBox="0 0 1080 318" role="img" aria-label="Tycho single Git Markdown Wiki architecture">
       <defs>
         <marker id="arr-acc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
           <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)"/>
@@ -1201,41 +1200,27 @@ footer {
         </marker>
       </defs>
 
-      <!-- Left 4-Layer Knowledge Stack -->
+      <!-- Left: the one knowledge store and the orthogonal skills directory -->
       <g>
-        <!-- L0 External Dotfiles -->
-        <rect x="14" y="14" width="406" height="58" rx="12" fill="var(--surface-elev)" stroke="var(--border-strong)" stroke-dasharray="5 4"/>
-        <rect x="26" y="26" width="36" height="22" rx="6" fill="var(--surface-2)"/>
-        <text x="44" y="41" text-anchor="middle" fill="var(--muted)" font-size="11" font-weight="700" font-family="SF Mono, JetBrains Mono, monospace">L0</text>
-        <text x="74" y="37" fill="var(--ink)" font-size="13.5" font-weight="700">Dotfiles &amp; Shell Boundary (External)</text>
-        <text x="74" y="56" fill="var(--muted)" font-size="11.5">chezmoi / symlinks stay outside Tycho · read-only audit</text>
+        <rect x="14" y="24" width="406" height="106" rx="12" fill="var(--surface-elev)" stroke="var(--accent)" stroke-width="1.6"/>
+        <rect x="26" y="40" width="36" height="22" rx="6" fill="var(--green-soft)"/>
+        <text x="44" y="55" text-anchor="middle" fill="var(--green)" font-size="11" font-weight="700" font-family="SF Mono, JetBrains Mono, monospace">W</text>
+        <text x="74" y="52" fill="var(--ink)" font-size="13.5" font-weight="700">Git Markdown Wiki</text>
+        <text x="74" y="74" fill="var(--muted)" font-size="11.5">&lt;dataDir&gt;/wiki/ · zero-config · Markdown pages</text>
+        <text x="74" y="94" fill="var(--muted)" font-size="11.5">remote binding · Git history · commit-pinned reads</text>
+        <text x="74" y="116" fill="var(--accent)" font-size="10.5" font-family="SF Mono, JetBrains Mono, monospace">global/ · projects/&lt;project_slug&gt;/ · index.md</text>
 
-        <!-- L1 Guardrails & Skills -->
-        <rect x="14" y="88" width="406" height="62" rx="12" fill="var(--surface-elev)" stroke="var(--border-strong)"/>
-        <rect x="26" y="100" width="36" height="22" rx="6" fill="var(--accent-soft)"/>
-        <text x="44" y="115" text-anchor="middle" fill="var(--accent)" font-size="11" font-weight="700" font-family="SF Mono, JetBrains Mono, monospace">L1</text>
-        <text x="74" y="112" fill="var(--ink)" font-size="13.5" font-weight="700">Ledger Guardrails · FTS5 · SKILL.md Mirror</text>
-        <text x="74" y="132" fill="var(--muted)" font-size="11.5">SQLite rules · CJK/Latin FTS5 + aliases · JSONL portable</text>
-
-        <!-- L2 Domain LLM Wiki (Flagship highlighted) -->
-        <rect x="14" y="166" width="406" height="66" rx="12" fill="var(--surface-elev)" stroke="var(--accent)" stroke-width="1.6"/>
-        <rect x="26" y="179" width="36" height="22" rx="6" fill="var(--green-soft)"/>
-        <text x="44" y="194" text-anchor="middle" fill="var(--green)" font-size="11" font-weight="700" font-family="SF Mono, JetBrains Mono, monospace">L2</text>
-        <text x="74" y="191" fill="var(--ink)" font-size="13.5" font-weight="700">GitHub Domain LLM Wiki (Commit-Pinned)</text>
-        <text x="74" y="211" fill="var(--muted)" font-size="11.5">env/ · playbooks/ · domains/* · ## My Notes locked</text>
-
-        <!-- L3 Cross-Project Collaboration -->
-        <rect x="14" y="248" width="406" height="58" rx="12" fill="var(--surface-elev)" stroke="var(--border-strong)"/>
-        <rect x="26" y="260" width="36" height="22" rx="6" fill="var(--amber-soft)"/>
-        <text x="44" y="275" text-anchor="middle" fill="var(--amber)" font-size="11" font-weight="700" font-family="SF Mono, JetBrains Mono, monospace">L3</text>
-        <text x="74" y="271" fill="var(--ink)" font-size="13.5" font-weight="700">Cross-Project Refs &amp; Task Contracts</text>
-        <text x="74" y="290" fill="var(--muted)" font-size="11.5">Single-hop SHA-256 refs · versioned producer→consumer</text>
+        <rect x="14" y="160" width="406" height="86" rx="12" fill="var(--surface-elev)" stroke="var(--border-strong)"/>
+        <rect x="26" y="176" width="36" height="22" rx="6" fill="var(--surface-2)"/>
+        <text x="44" y="191" text-anchor="middle" fill="var(--muted)" font-size="11" font-weight="700" font-family="SF Mono, JetBrains Mono, monospace">S</text>
+        <text x="74" y="188" fill="var(--ink)" font-size="13.5" font-weight="700">Skills Directory (orthogonal)</text>
+        <text x="74" y="210" fill="var(--muted)" font-size="11.5">&lt;dataDir&gt;/skills/&lt;slug&gt;/SKILL.md · ledger binding</text>
+        <text x="74" y="230" fill="var(--muted)" font-size="11.5">Git skill sources sync in on an interval</text>
       </g>
 
       <!-- Connectors Left -> Center Host -->
-      <path d="M422 119 C454 119, 456 136, 486 136" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#arr-acc)"/>
-      <path d="M422 199 L486 176" fill="none" stroke="var(--green)" stroke-width="2" marker-end="url(#arr-grn)"/>
-      <path d="M422 277 C454 277, 456 212, 486 212" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#arr-acc)"/>
+      <path d="M422 77 C454 77, 456 140, 486 140" fill="none" stroke="var(--green)" stroke-width="2" marker-end="url(#arr-grn)"/>
+      <path d="M422 203 C454 203, 456 200, 486 200" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#arr-acc)"/>
 
       <!-- Center: Tycho Host Governance Hub -->
       <rect x="492" y="72" width="242" height="196" rx="16" fill="var(--surface-elev)" stroke="var(--accent)" stroke-width="1.6"/>
@@ -1243,13 +1228,13 @@ footer {
       <text x="613" y="123" text-anchor="middle" fill="var(--accent)" font-size="11" font-weight="600" font-family="SF Mono, JetBrains Mono, monospace">SINGLE WRITER &amp; INDEXER</text>
 
       <rect x="508" y="138" width="210" height="32" rx="8" fill="var(--surface)" stroke="var(--border)"/>
-      <text x="613" y="158" text-anchor="middle" fill="var(--ink-2)" font-size="11.5">Two-Level Visibility + Prefix Union</text>
+      <text x="613" y="158" text-anchor="middle" fill="var(--ink-2)" font-size="11.5">Directory write rules · Page CAS</text>
 
       <rect x="508" y="178" width="210" height="32" rx="8" fill="var(--surface)" stroke="var(--border)"/>
-      <text x="613" y="198" text-anchor="middle" fill="var(--ink-2)" font-size="11.5">Built-in 6h Patrol (Zero-Token)</text>
+      <text x="613" y="198" text-anchor="middle" fill="var(--ink-2)" font-size="11.5">Approval queue · One-click Revert</text>
 
       <rect x="508" y="218" width="210" height="32" rx="8" fill="var(--surface)" stroke="var(--border)"/>
-      <text x="613" y="238" text-anchor="middle" fill="var(--ink-2)" font-size="11.5">CAS + Human-Locked Auto-Push</text>
+      <text x="613" y="238" text-anchor="middle" fill="var(--ink-2)" font-size="11.5">Secret scan · Human-locked blocks</text>
 
       <!-- Connectors Center -> Right Delivery -->
       <path d="M736 128 C766 128, 770 86, 798 86" fill="none" stroke="var(--green)" stroke-width="1.8" marker-end="url(#arr-grn)"/>
@@ -1265,8 +1250,8 @@ footer {
 
         <rect x="802" y="136" width="262" height="68" rx="12" fill="var(--surface-elev)" stroke="var(--border-strong)"/>
         <text x="818" y="160" fill="var(--ink)" font-size="13" font-weight="700">Streamable HTTP &amp; Stdio MCP</text>
-        <text x="818" y="179" fill="var(--muted)" font-size="11">/api/knowledge/mcp/stream</text>
-        <text x="818" y="195" fill="var(--accent)" font-size="10.5" font-family="SF Mono, JetBrains Mono, monospace">5 scoped tools · zero-downtime rotate</text>
+        <text x="818" y="179" fill="var(--muted)" font-size="11">/api/wiki/mcp/stream</text>
+        <text x="818" y="195" fill="var(--accent)" font-size="10.5" font-family="SF Mono, JetBrains Mono, monospace">4 unified tools · zero-downtime rotate</text>
 
         <rect x="802" y="220" width="262" height="68" rx="12" fill="var(--surface-elev)" stroke="var(--border-strong)"/>
         <text x="818" y="244" fill="var(--ink)" font-size="13" font-weight="700">Immutable Run Snapshot</text>
@@ -1278,31 +1263,31 @@ footer {
 
   <div class="ev-flow">
     <div class="ev-step">
-      <span class="mono">01 / L1 GUARDRAILS &amp; FTS5</span>
-      <strong data-i18n="ev1_t">账本规则 · 独立把关与 FTS5</strong>
-      <p data-i18n="ev1_p">规则前置过滤拒绝噪声错误，跨执行器独立把关绝不自审；内置中英混合 SQLite FTS5 + 检索别名与便携 JSONL 导入导出。</p>
+      <span class="mono">01 / ONE GIT MARKDOWN WIKI</span>
+      <strong data-i18n="ev1_t">一台 Git Markdown Wiki</strong>
+      <p data-i18n="ev1_p">知识只有一个存放处：主机数据目录里的 &lt;dataDir&gt;/wiki/。没有库就自动建库并提交 SCHEMA.md 与 index.md 骨架，可绑定远端仓库，提交后按 auto_push 推送。</p>
     </div>
     <div class="ev-step">
-      <span class="mono">02 / L2 GITHUB DOMAIN WIKI</span>
-      <strong data-i18n="ev2_t">GitHub 领域 Wiki · 前缀隔离</strong>
-      <p data-i18n="ev2_p">Host 唯一事实源拉取并按冻结提交索引（排除 raw/）；两级可见性 + 目录前缀并集隔离，硬保护 ## My Notes 人类锁定区。</p>
+      <span class="mono">02 / WRITE GATES &amp; PAGE CAS</span>
+      <strong data-i18n="ev2_t">目录写策略 · 页级 CAS 与一键 Revert</strong>
+      <p data-i18n="ev2_p">写入依序过目录写策略、凭据扫描、## My Notes 与人类锁定区保护、页级 CAS 四道门禁；命中 auto_commit 即时提交并可一键 Revert，否则进审批队列。</p>
     </div>
     <div class="ev-step">
-      <span class="mono">03 / ZERO-CONFIG MCP &amp; PATROL</span>
-      <strong data-i18n="ev3_t">零配置每轮 MCP · 6h 定期巡检</strong>
-      <p data-i18n="ev3_p">Claude / Codex 轮次自动挂载本轮专属 MCP（完结即回收）；Host 每 6 小时零 Token 巡检断链、过期复核与规则冲突，外部支持 Streamable HTTP。</p>
+      <span class="mono">03 / FOUR TOOLS &amp; PER-RUN MCP</span>
+      <strong data-i18n="ev3_t">四个统一工具 · 零配置每轮 MCP</strong>
+      <p data-i18n="ev3_p">list_wiki / search_wiki / read_wiki / write_wiki 覆盖列库、检索、读正文与提交页面；Claude 与 Codex 轮次自动挂载本轮专属 Wiki MCP，外部支持 Streamable HTTP。</p>
     </div>
     <div class="ev-step">
-      <span class="mono">04 / L3 COLLAB &amp; SKILLS</span>
-      <strong data-i18n="ev4_t">跨项目契约 · SKILL.md 镜像</strong>
-      <p data-i18n="ev4_p">跨项目单跳冻结 SHA-256 只读引用、任务上下游交付契约（带合并唤醒防雪崩），并全网增量镜像标准 SKILL.md 目录。</p>
+      <span class="mono">04 / SKILLS &amp; CONTRACTS</span>
+      <strong data-i18n="ev4_t">目录技能 · Git 技能源 · 交付契约</strong>
+      <p data-i18n="ev4_p">技能正本是主机目录 &lt;dataDir&gt;/skills/&lt;slug&gt;/SKILL.md，账本里只存绑定；Git 技能源按间隔同步进本机目录；项目内上下游交付契约仍在，交付后唤醒消费方。</p>
     </div>
   </div>
 
   <div class="ev-links">
-    <a class="link-arrow" href="demo/index.html?go=wiki" data-i18n="ev_try_wiki">在交互式工作台浏览领域 Wiki 阅读器 ›</a>
-    <a class="link-arrow" href="demo/index.html?go=knowledge" data-i18n="ev_try">体验「等你点头」知识提案审批 ›</a>
-    <a class="link-arrow" href="docs/knowledge-and-skills.html" data-i18n="ev_doc">阅读四层知识与 Wiki 完整指南 ›</a>
+    <a class="link-arrow" href="demo/index.html?go=wiki" data-i18n="ev_try_wiki">在交互式工作台浏览 Wiki 阅读器 ›</a>
+    <a class="link-arrow" href="demo/index.html?go=wiki" data-i18n="ev_try">体验「修订提议 + 提交变动流 + 一键 Revert」 ›</a>
+    <a class="link-arrow" href="docs/knowledge-and-skills.html" data-i18n="ev_doc">阅读 Git Wiki 知识库与技能完整指南 ›</a>
   </div>
 </section>
 
@@ -1529,9 +1514,9 @@ footer {
     <div class="deep-card"><span class="dk mono">02 / ORDER · PIN · DISPATCH</span><h3 data-i18n="dc2_t">项目排序与任务派发</h3><p data-i18n="dc2_p">在项目对话中用 / 选技能、@ 引用文件或任务，按机器和算力池派发。请求独立复核时可指定复核重点。</p></div>
     <div class="deep-card"><span class="dk mono">03 / DELTA RESUME &amp; INTERJECT</span><h3 data-i18n="dc3_t">原生线程增量续跑与插话</h3><p data-i18n="dc3_p">向任务追加指令，或在执行中插话。执行器和冻结输入支持续接时，下一轮沿用原生会话。</p></div>
     <div class="deep-card"><span class="dk mono">04 / REPORT · DIFF · CONTRACTS</span><h3 data-i18n="dc4_t">报告、复核与验收</h3><p data-i18n="dc4_p">打开任务查看交付报告、变更与复核意见。仓库改动经 PR 合入，验收与外部动作遵循项目授权。</p></div>
-    <div class="deep-card"><span class="dk mono">05 / DOMAIN WIKI &amp; PATROL</span><h3 data-i18n="dc5_t">GitHub 领域 Wiki、定期巡检与人类锁定</h3><p data-i18n="dc5_p">Host 单一事实源拉取并按冻结提交索引私有 Wiki，支持两级目录前缀隔离、每 6 小时零 Token 巡检、CAS 乐观锁与 ## My Notes 硬保护。</p></div>
+    <div class="deep-card"><span class="dk mono">05 / GIT WIKI &amp; PAGE CAS</span><h3 data-i18n="dc5_t">Git Markdown Wiki、页级 CAS 与一键 Revert</h3><p data-i18n="dc5_p">知识只有一台 Git Wiki：目录写策略、凭据扫描、## My Notes 人类锁定保护与页级 CAS；命中自动提交即可一键 Revert，巡检按 wiki.patrolIntervalMs 周期运行。</p></div>
     <div class="deep-card"><span class="dk mono">06 / DURABLE SQLITE + WATCHDOG</span><h3 data-i18n="dc6_t">零依赖单账本 + Watchdog 崩溃对账</h3><p data-i18n="dc6_p">纯 Node 24 + node:sqlite 零外部依赖；先记意图再派发，唯一约束锁死单活跃轮次；内置跨平台进程实查（procinfo）与重启对账回放。</p></div>
-    <div class="deep-card"><span class="dk mono">07 / ZERO-CONFIG &amp; STREAM MCP</span><h3 data-i18n="dc7_t">每轮零配置 MCP 与无头设备码登录</h3><p data-i18n="dc7_p">Claude / Codex 轮次自动挂载本轮专属 Knowledge MCP（完结即吊销），外部支持 Streamable HTTP；远端无桌面 GPU 机可网页设备码直接登录。</p></div>
+    <div class="deep-card"><span class="dk mono">07 / ZERO-CONFIG &amp; STREAM MCP</span><h3 data-i18n="dc7_t">每轮零配置 MCP 与无头设备码登录</h3><p data-i18n="dc7_p">Claude / Codex 轮次自动挂载本轮专属 Wiki MCP（完结即吊销），外部支持 Streamable HTTP；远端无桌面 GPU 机可网页设备码直接登录。</p></div>
     <div class="deep-card"><span class="dk mono">08 / HOST · NODE · CLI UPDATERS</span><h3 data-i18n="dc8_t">主机一键升级 + 节点与 CLI 自升级</h3><p data-i18n="dc8_p">主机定期检查 GitHub 稳定版，控制台支持安全一键备份升级与健康回滚；远程 Node 自动 SHA256 追随升级，CLI 空闲窗口自动升级。</p></div>
     <div class="deep-card"><span class="dk mono">09 / IM GROUP RING BUFFER</span><h3 data-i18n="dc9_t">群上下文环形缓冲与播报群组</h3><p data-i18n="dc9_p">企微/微信/飞书群绑定内置最近消息环形缓冲与图片附件拉取，触发器与 Webhook 执行结果可自动播报回指定研发群，同时严禁泄露控制台会话。</p></div>
     <div class="deep-card"><span class="dk mono">10 / REMAINING QUOTA &amp; LEDGER</span><h3 data-i18n="dc10_t">统一剩余额度口径与全局用量账本</h3><p data-i18n="dc10_p">按账号查看剩余额度；在只读耗时诊断中查看每个需求的任务数、执行与复核用时，以及可归因的返工。</p></div>
@@ -1544,7 +1529,7 @@ footer {
   <h3 id="appx-h" style="font-size:13px;font-weight:600;color:var(--muted);margin-bottom:14px;letter-spacing:0.04em" data-i18n="appx_t">技术契约速览</h3>
   <details class="d">
     <summary data-i18n="q1_t">为什么不做云端 SaaS，而是零依赖单账本自托管？</summary>
-    <div class="db"><p data-i18n="q1_p">代码库、CLI 登录凭据与项目知识留在你自己的机器与 OS 用户隔离边界内。先记意图再派发，单活跃轮次由 SQLite 唯一索引约束，崩溃重启后如实核对机器现场。</p><a class="link-arrow" href="docs/architecture.html" data-i18n="q1_a">阅读核心架构与安全边界 ›</a> <a class="link-arrow" href="notes/role-retirement.html" data-i18n="role_note">退役 Role 的架构反思 ›</a></div>
+    <div class="db"><p data-i18n="q1_p">代码库、CLI 登录凭据与项目知识留在你自己的机器与 OS 用户隔离边界内。先记意图再派发，单活跃轮次由 SQLite 唯一索引约束，崩溃重启后如实核对机器现场。</p><a class="link-arrow" href="docs/architecture.html" data-i18n="q1_a">阅读核心架构与安全边界 ›</a> <a class="link-arrow" href="notes/role-retirement.html" data-i18n="role_note">退役 Role 的架构反思 ›</a> <a class="link-arrow" href="notes/wiki-unification.html" data-i18n="wiki_note">知识单轨化演进思考 ›</a></div>
   </details>
   <details class="d">
     <summary data-i18n="q2_t">如何把我们团队私有的计费网关或内部 IM 接进来？</summary>
@@ -1591,8 +1576,7 @@ const VIEWS = {
     decisions: { title: '决策看板', desc: '按项目查看待处理事项，在详情中核对请求与材料。', href: 'docs/quickstart.html' },
     performance: { title: '只读耗时诊断', desc: '按项目和时间范围查看等待、执行、复核用时，以及样本覆盖情况。', href: 'docs/operations.html' },
     project: { title: '项目对话', desc: '在输入框选择技能、设置档位或发送指令，观察浏览器内的模拟任务。', href: 'docs/quickstart.html' },
-    wiki: { title: '领域 Wiki', desc: '浏览文档树并阅读项目共享的领域知识。', href: 'docs/knowledge-and-skills.html' },
-    knowledge: { title: '知识与技能', desc: '查看生效条目，打开提议并核对证据。', href: 'docs/knowledge-and-skills.html' },
+    wiki: { title: '知识库', desc: '浏览 Git Wiki 文档树，审批页级修订提议并一键 Revert 提交。', href: 'docs/knowledge-and-skills.html' },
     machines: { title: '机器', desc: '选择一台机器，查看连接状态、可用执行器和版本。', href: 'docs/accounts-and-nodes.html' },
     triggers: { title: '触发器', desc: '查看项目的定时触发器和任务事件触发器。', href: 'docs/channels-and-triggers.html' },
   },
@@ -1601,8 +1585,7 @@ const VIEWS = {
     decisions: { title: 'Decisions across projects', desc: 'Filter by project and inspect the request behind each decision.', href: 'docs/quickstart.html' },
     performance: { title: 'Timing diagnostics', desc: 'Inspect waiting, execution and review times by project and date range, with sample coverage.', href: 'docs/operations.html' },
     project: { title: 'Project conversation', desc: 'Choose skills and a tier or send a message to create a sample task in this browser.', href: 'docs/quickstart.html' },
-    wiki: { title: 'Domain Wiki', desc: 'Browse the document tree and read shared domain knowledge.', href: 'docs/knowledge-and-skills.html' },
-    knowledge: { title: 'Knowledge and skills', desc: 'Browse active entries and inspect evidence attached to a proposal.', href: 'docs/knowledge-and-skills.html' },
+    wiki: { title: 'Knowledge Wiki', desc: 'Browse the Git Wiki tree, approve page-level revision proposals and revert a commit in one click.', href: 'docs/knowledge-and-skills.html' },
     machines: { title: 'Machines', desc: 'Select a machine to inspect connectivity, installed executors and versions.', href: 'docs/accounts-and-nodes.html' },
     triggers: { title: 'Triggers', desc: 'Inspect scheduled triggers and triggers tied to task events.', href: 'docs/channels-and-triggers.html' },
   },
@@ -1634,8 +1617,8 @@ const SIM_DATA = {
   ],
 };
 const TXT = {
-  zh: { role_note:'退役 Role 的架构反思 ›', nav_demo:'在线 Demo', nav_evo:'知识与领域 Wiki', nav_acc:'调度与额度', nav_flt:'多机与部署', nav_deep:'12 项核心设计', nav_docs:'文档中心', nav_notes:'演进思考', nav_search:'搜索', h1:'把你手头的原生 AI CLI，编排成一支工程团队。', lead:'同机工作由 Skill 和原生 Harness 连续完成。Tycho 用轻量、标准两档跨机器派活，记录交付，并在需要时安排异源执行器独立复核。', cta_start:'5 分钟开始使用', cta_demo:'全屏体验真实工作台 ↗', cta_docs:'探索文档中心 ›', live_badge:'交互演示 · 真实控制台，浏览器内的示例数据', live_full:'全屏 ↗', v_overview:'总览', v_decisions:'决策看板', v_performance:'耗时诊断', v_con:'项目对话', v_wk:'领域 Wiki', v_kn:'知识与技能', v_mc:'机器', v_tr2:'触发器', ev_k:'四层知识体系 · GITHUB 领域 WIKI · 零配置 MCP', ev_h:'分层沉淀知识，而非一锅全局记忆。', ev_p:'个人 Dotfiles 留在外部、短规则进账本 FTS5、长生命周期架构放进 Host 托管的私有 GitHub 领域 Wiki、跨项目共享走定版只读契约 —— 每轮执行自动挂载零配置 MCP，且内置 6h 零 Token 巡检与人类锁定保护。', ev1_t:'账本规则 · 独立把关与 FTS5', ev1_p:'规则前置过滤拒绝噪声错误，跨执行器独立把关绝不自审；内置中英混合 SQLite FTS5 + 检索别名与便携 JSONL 导入导出。', ev2_t:'GitHub 领域 Wiki · 前缀隔离', ev2_p:'Host 唯一事实源拉取并按冻结提交索引（排除 raw/）；两级可见性 + 目录前缀并集隔离，硬保护 ## My Notes 人类锁定区。', ev3_t:'零配置每轮 MCP · 6h 定期巡检', ev3_p:'Claude / Codex 轮次自动挂载本轮专属 MCP（完结即回收）；Host 每 6 小时零 Token 巡检断链、过期复核与规则冲突，外部支持 Streamable HTTP。', ev4_t:'跨项目契约 · SKILL.md 镜像', ev4_p:'跨项目单跳冻结 SHA-256 只读引用、任务上下游交付契约（带合并唤醒防雪崩），并全网增量镜像标准 SKILL.md 目录。', ev_try_wiki:'在交互式工作台浏览领域 Wiki 阅读器 ›', ev_try:'体验「等你点头」知识提案审批 ›', ev_doc:'阅读四层知识与 Wiki 完整指南 ›', a2_k:'原生执行器 · 统一账号池', a2_h:'你的订阅，全功率释放。', a2_p:'无需改换按量 API Key，不丢原有的 MCP、钩子与 Git 凭据。全站统一剩余百分比口径，把不同厂商与多份订阅按轻量和标准档派发，额度耗尽前自动优雅切号。', a2_l1:'原生 CLI 透传', a2_l2:'统一剩余额度遥测', a2_r2:'5h / 7d 统一剩余口径 · P1→P2 路由切号', a2_l3:'私有计费探针插件', a2_more:'深入了解账号池与档位派发 ›', sim_exe:'标准档', sim_ope:'轻量档', a3_k:'零入站 SSH · 4 种部署拓扑', a3_h:'一台主机，调度每一台机器。', a3_p:'无论算力在公司内网工作站、家里 Windows 主机还是 MacBook，节点通过出站连接接入主机。机器页分别显示托管账号和本机登录，算力池直接列出需要处理的节点。', t_vps:'公网云服务器 VPS', t_loc:'本机 90 秒试用', t_mesh:'Tailscale / 局域网', t_tun:'NAT 反向隧道 WSS :443', d_more:'查看完整 4 种拓扑部署指南 ›', a4_k:'多端原生体验 · 开放协作生态', a4_h:'不在电脑前，依然尽在掌控。', a4_p:'3.6 MB 桌面壳与手机独立 PWA 让你随时一键审批交付；内置企微、微信、飞书与开放签名协议，让团队在熟悉的聊天群里直接驱动项目闭环。', im_tab_wecom:'企业微信群', im_tab_wechat:'个人微信', im_tab_feishu:'飞书研发群', im_sim_badge:'● 交互模拟联动 · 切换通道或点击下方场景', im_ctrl_title:'Tycho Host 控制面实时联动', im_h:'随意接入任何 IM 平台', im_p:'开箱内置企微长连接与个人微信 iLink，附飞书桥接参考实现；任何平台均可通过 tycho-v1 双向 HMAC 协议在 10 分钟内接入，支持群快慢分流且绝不泄露私有控制台。', im_a:'阅读开放 IM 双向协议 ›', tr_h:'3 类插件级事件触发器', tr_p:'不止被动响应指令：用显式 IANA 时区 Cron 定时巡检，用 SQLite 事务内生命周期事件自动串联审阅与发布，或接入 GitHub / 自定义签名 Webhook 并自动播报绑定群聊。', tr_a:'阅读 IM 与触发器指南 ›', a5_k:'不止一句口号 · 12 项硬核工程设计', a5_h:'深入细节，每一处都经得起 24×7 托付。', a5_p:'从一轮的执行记录到跨机器的接续，查看 Tycho 如何派发任务、核对交付，并集中呈现需要你决定的事项。', dc1_t:'决策看板', dc1_p:'按项目筛选待处理事项，打开详情查看交付或授权请求，在同一处处理需要你拍板的决定。', dc2_t:'项目排序与任务派发', dc2_p:'在项目对话中用 / 选技能、@ 引用文件或任务，按机器和算力池派发。请求独立复核时可指定复核重点。', dc3_t:'原生线程增量续跑与插话', dc3_p:'向任务追加指令，或在执行中插话。执行器和冻结输入支持续接时，下一轮沿用原生会话。', dc4_t:'报告、复核与验收', dc4_p:'打开任务查看交付报告、变更与复核意见。仓库改动经 PR 合入，验收与外部动作遵循项目授权。', dc5_t:'GitHub 领域 Wiki、定期巡检与人类锁定', dc5_p:'Host 单一事实源拉取并按冻结提交索引私有 Wiki，支持两级目录前缀隔离、每 6 小时零 Token 巡检、CAS 乐观锁与 ## My Notes 硬保护。', dc6_t:'零依赖单账本 + Watchdog 崩溃对账', dc6_p:'纯 Node 24 + node:sqlite 零外部依赖；先记意图再派发，唯一约束锁死单活跃轮次；内置跨平台进程实查（procinfo）与重启对账回放。', dc7_t:'每轮零配置 MCP 与无头设备码登录', dc7_p:'Claude / Codex 轮次自动挂载本轮专属 Knowledge MCP（完结即吊销），外部支持 Streamable HTTP；远端无桌面 GPU 机可网页设备码直接登录。', dc8_t:'主机一键升级 + 节点与 CLI 自升级', dc8_p:'主机定期检查 GitHub 稳定版，控制台支持安全一键备份升级与健康回滚；远程 Node 自动 SHA256 追随升级，CLI 空闲窗口自动升级。', dc9_t:'群上下文环形缓冲与播报群组', dc9_p:'企微/微信/飞书群绑定内置最近消息环形缓冲与图片附件拉取，触发器与 Webhook 执行结果可自动播报回指定研发群，同时严禁泄露控制台会话。', dc10_t:'统一剩余额度口径与全局用量账本', dc10_p:'按账号查看剩余额度；在只读耗时诊断中查看每个需求的任务数、执行与复核用时，以及可归因的返工。', dc11_t:'派发与交接', dc11_p:'任务事件唤醒调度器，按批跨项目派发。可信的未开工证据可触发一次同池换登录；契约交付后唤醒消费方。', dc12_t:'属主 ACL 密钥、自动备份与一键体检', dc12_p:'凭据落盘自动收紧 POSIX 0600 / Windows icacls；内置定时备份与保留策略、HTTP 500 脱敏追踪码与 tycho doctor 全链路自检。', appx_t:'技术契约速览', q1_t:'为什么不做云端 SaaS，而是零依赖单账本自托管？', q1_p:'代码库、CLI 登录凭据与项目知识留在你自己的机器与 OS 用户隔离边界内。先记意图再派发，单活跃轮次由 SQLite 唯一索引约束，崩溃重启后如实核对机器现场。', q1_a:'阅读核心架构与安全边界 ›', q2_t:'如何把我们团队私有的计费网关或内部 IM 接进来？', q2_p:'无需 Fork 主仓库：私有计费把脚本放进 ~/.tycho/quota-probes/ 按 stdin/stdout JSON 契约输出额度；内部 IM 实现 2 个 HMAC-SHA256 接口即可双向闭环。', q2_a:'查看插件开发规范 ›', q3_t:'需要预装 Node.js 24、root 权限或 Docker 吗？', q3_p:'都不需要。一键安装脚本仅以日常普通用户运行；若本机缺少 Node >= 24.3.0，会自动隔离准备一份仅归 Tycho 使用的私有运行时。', q3_a:'查看 5 分钟快速上手 ›', cl_h:'带上你的原生 CLI，立即开始。', cl_p:'90 秒本机跑通，5 分钟部署公网 24×7 控制面。${DOC_PAGES.length} 篇工程文档与全量 ${SETTINGS_COUNT} 项配置参考已就绪。', cl_b1:'进入文档中心', cl_b2:'下载桌面端 (v${DESKTOP_VERSION})', cl_b3:'全部 Releases ›' },
-  en: { role_note:'Why Tycho retired Role (中文) ›', nav_demo:'Live Demo', nav_evo:'Knowledge & Wiki', nav_acc:'Accounts', nav_flt:'Fleet & Deploy', nav_deep:'12 Engineering Designs', nav_docs:'Docs', nav_notes:'Design Notes', nav_search:'Search', h1:'Turn your native AI CLIs into one engineering team.', lead:'Skills and native harnesses carry local work through testing. Tycho places tasks across machines at light or standard cost, tracks delivery, and requests independent review when needed.', cta_start:'Get Started in 5 Min', cta_demo:'Open Full-Screen Live Demo ↗', cta_docs:'Explore Docs Portal ›', live_badge:'Interactive demo · real Console with in-browser sample data', live_full:'Fullscreen ↗', v_overview:'Overview', v_decisions:'Decisions', v_performance:'Timing diagnostics', v_con:'Project chat', v_wk:'Domain Wiki', v_kn:'Knowledge & Skills', v_mc:'Machines', v_tr2:'Triggers', ev_k:'4-LAYER KNOWLEDGE · GITHUB DOMAIN WIKI · ZERO-CONFIG MCP', ev_h:'Layered institutional memory, never global prompt soup.', ev_p:'Keep personal dotfiles external, govern short rules via native SQLite FTS5, sync long-lived architecture in a Host-managed GitHub Domain Wiki, and pin cross-project contracts — delivered via zero-config per-run MCP with 6h zero-token patrols and human-locked protection.', ev1_t:'L1 Guardrails, Gates & FTS5', ev1_p:'Rule-first pre-filters drop synthetic error noise and enforce cross-executor review gates; native CJK/Latin SQLite FTS5 + aliases + portable JSONL.', ev2_t:'L2 GitHub Domain Wiki & Prefixes', ev2_p:'Host pulls, indexes commit-pinned snapshots (excluding raw/), enforces two-level visibility + path_prefixes union, and protects ## My Notes locks.', ev3_t:'Zero-Config MCP & 6h Host Patrol', ev3_p:'Claude & Codex runs auto-mount an ephemeral project-scoped MCP (revoked on finish); Host runs zero-token 6h health patrols and Streamable HTTP MCP.', ev4_t:'L3 Contracts & SKILL.md Mirror', ev4_p:'Single-hop SHA-256 cross-project refs, versioned producer→consumer task contracts with coalesced wakeups, plus incremental fleet SKILL.md mirroring.', ev_try_wiki:'Explore the Editorial Domain Wiki Reader in Live Demo ›', ev_try:'Approve a live Knowledge Proposal in Live Demo ›', ev_doc:'Read the 4-Layer Knowledge & Wiki Guide ›', a2_k:'BYOS NATIVE CLIS · UNIFIED ACCOUNTS', a2_h:'Every subscription, at full power.', a2_p:'No forced API-key migration, no lost MCPs or Git hooks. Unified remaining-percentage telemetry across every tier and provider with route-aware automatic failover.', a2_l1:'100% Native CLI Passthrough', a2_l2:'Unified Remaining Telemetry', a2_r2:'5h / 7d remaining quota · route-aware P1→P2', a2_l3:'Private Billing Plugins', a2_more:'Read the Accounts & Compute Tiers Guide ›', sim_exe:'Standard', sim_ope:'Light', a3_k:'ZERO INBOUND SSH · 4 TOPOLOGIES', a3_h:'One control plane, every machine.', a3_p:'Keep workstations behind corporate or home NAT with zero open ports. Nodes dial out to your Host. See managed and local sign-in separately, and open pool alerts to find the members that need action.', t_vps:'Public Cloud VPS', t_loc:'Localhost (90s)', t_mesh:'Tailscale / LAN', t_tun:'NAT Tunnel WSS :443', d_more:'Read Full 4-Topology Guide ›', a4_k:'EVERYWHERE CLIENTS · OPEN INTEGRATIONS', a4_h:'Stay in command, away from your desk.', a4_p:'Approve work from a 3.6 MB desktop shell or standalone mobile PWA — or drive projects straight from WeCom, WeChat, Feishu, or any custom IM.', im_tab_wecom:'WeCom Group', im_tab_wechat:'Personal WeChat', im_tab_feishu:'Feishu Group', im_sim_badge:'● Interactive Bridge · Switch channels or trigger scenarios', im_ctrl_title:'Tycho Host Control Plane Bridge', im_h:'Plug in any IM platform', im_p:'Built-in WeCom WS, Personal WeChat iLink, and Feishu bridge; connect Slack, Discord, or internal chat in 10 minutes via signed tycho-v1 HMAC with zero console leaks.', im_a:'Read Open IM Protocol ›', tr_h:'Three plugin-grade trigger families', tr_p:'Schedule IANA-timezone Cron jobs, chain atomic SQLite lifecycle events (ready / accepted / merged), or verify GitHub & custom webhooks with group broadcast.', tr_a:'Read Channels & Triggers Guide ›', a5_k:'BEYOND THE PUNCHLINE · 12 ENGINEERING DESIGNS', a5_h:'Built with depth you can trust 24×7.', a5_p:'Follow a run from dispatch through recovery and delivery. The Console brings owner decisions together across projects.', dc1_t:'Decision board', dc1_p:'Filter pending decisions by project, open the evidence or permission request, and act from the board.', dc2_t:'Project Order, Pinning & Dispatch', dc2_p:'Select a skill with / or attach a file or task with @ in project chat. Place work by machine and pool, and specify what an independent reviewer should check.', dc3_t:'Native Thread Delta Resume & Interject', dc3_p:'Add instructions to a task or interject during a run. Compatible executors can reuse the native session when the frozen inputs still match.', dc4_t:'Reports, review and acceptance', dc4_p:'Inspect delivery reports, changes and review findings on the task. Repository changes land through a PR, with acceptance and external actions governed by project grants.', dc5_t:'GitHub Domain Wiki, Patrol & Human Locks', dc5_p:'Host-managed single source of truth with commit-pinned snapshots, prefix visibility isolation, 6h zero-token patrols, CAS checks, and ## My Notes locks.', dc6_t:'Zero-Dep SQLite Ledger + Watchdog', dc6_p:'Pure Node 24 + node:sqlite; persist intent first, lock one active round per task, and reconcile real OS processes (procinfo) after restarts.', dc7_t:'Zero-Config Per-Run MCP & Remote OAuth', dc7_p:'Auto-injects ephemeral project-scoped Knowledge MCP into Claude & Codex runs, exposes Streamable HTTP MCP, and supports headless device-code login.', dc8_t:'Host One-Click, Node & CLI Updaters', dc8_p:'Host checks GitHub stable releases for safe backup-and-upgrade from Console; remote Nodes auto-follow with SHA256 verification and CLIs upgrade when idle.', dc9_t:'IM Group Context Ring Buffer & Broadcast', dc9_p:'Bound WeCom/WeChat/Feishu groups retain recent context and media attachments, broadcast trigger outcomes, and keep private console sessions isolated.', dc10_t:'Remaining-Quota & Global Usage Ledger', dc10_p:'See remaining quota by account. Read-only performance diagnostics show task fragmentation, time in execution and review, and attributable rework.', dc11_t:'Dispatch and handoff', dc11_p:'Task events wake the scheduler for cross-project batch dispatch. Evidence that a run never started can trigger one login switch within its pool. Contract delivery wakes its consumer.', dc12_t:'Owner-Only ACLs, Backups & Doctor', dc12_p:'Strict POSIX 0600 / Windows icacls secret files, scheduled ledger backups & retention policies, masked HTTP 500 IDs, and tycho doctor diagnostics.', appx_t:'ENGINEERING FAQ', q1_t:'Why a self-hosted SQLite ledger instead of a cloud wrapper?', q1_p:'Your repos, CLI logins, and project knowledge stay inside your own OS user boundary. Intent is persisted first, one active round per task is enforced by SQLite uniqueness, and restarts reconcile reality.', q1_a:'Read Architecture & Security ›', q2_t:'How do I plug in our private billing gateway or custom IM?', q2_p:'No fork needed: drop a script into ~/.tycho/quota-probes/ emitting standard JSON windows, or implement two HMAC-SHA256 endpoints for any chat platform.', q2_a:'Read Plugin Contracts ›', q3_t:'Do I need Node.js 24, root access, or Docker?', q3_p:'None of them. The installer runs as your normal user and provisions an isolated Node 24 runtime for Tycho automatically if needed.', q3_a:'Read 5-Minute Quickstart ›', cl_h:'Bring your CLIs. Own your control plane.', cl_p:'90 seconds locally, 5 minutes on your public VPS. ${DOC_PAGES.length} engineering guides and ${SETTINGS_COUNT} auto-generated settings await.', cl_b1:'Open Docs Portal', cl_b2:'Download Desktop (v${DESKTOP_VERSION})', cl_b3:'All Releases ›' },
+  zh: { role_note:'退役 Role 的架构反思 ›', wiki_note:'知识单轨化演进思考 ›', nav_demo:'在线 Demo', nav_evo:'知识库（Git Wiki）', nav_acc:'调度与额度', nav_flt:'多机与部署', nav_deep:'12 项核心设计', nav_docs:'文档中心', nav_notes:'演进思考', nav_search:'搜索', h1:'把你手头的原生 AI CLI，编排成一支工程团队。', lead:'同机工作由 Skill 和原生 Harness 连续完成。Tycho 用轻量、标准两档跨机器派活，记录交付，并在需要时安排异源执行器独立复核。', cta_start:'5 分钟开始使用', cta_demo:'全屏体验真实工作台 ↗', cta_docs:'探索文档中心 ›', live_badge:'交互演示 · 真实控制台，浏览器内的示例数据', live_full:'全屏 ↗', v_overview:'总览', v_decisions:'决策看板', v_performance:'耗时诊断', v_con:'项目对话', v_wk:'知识库（Wiki）', v_mc:'机器', v_tr2:'触发器', ev_k:'单轨 GIT MARKDOWN WIKI · 四个统一工具 · 零配置每轮 MCP', ev_h:'知识只有一处：主机数据目录里的 Git Wiki。', ev_p:'默认零配置建在 <dataDir>/wiki/，可绑定远端仓库；页面按目录写策略与页级 CAS 提交，命中自动提交可一键 Revert，否则入审批队列。Claude 与 Codex 每一轮自动挂载零配置 Wiki MCP，技能只是与它正交的目录。', ev1_t:'一台 Git Markdown Wiki', ev1_p:'知识只有一个存放处：主机数据目录里的 <dataDir>/wiki/。没有库就自动建库并提交 SCHEMA.md 与 index.md 骨架，可绑定远端仓库，提交后按 auto_push 推送。', ev2_t:'目录写策略 · 页级 CAS 与一键 Revert', ev2_p:'写入依序过目录写策略、凭据扫描、## My Notes 与人类锁定区保护、页级 CAS 四道门禁；命中 auto_commit 即时提交并可一键 Revert，否则进审批队列。', ev3_t:'四个统一工具 · 零配置每轮 MCP', ev3_p:'list_wiki / search_wiki / read_wiki / write_wiki 覆盖列库、检索、读正文与提交页面；Claude 与 Codex 轮次自动挂载本轮专属 Wiki MCP，外部支持 Streamable HTTP。', ev4_t:'目录技能 · Git 技能源 · 交付契约', ev4_p:'技能正本是主机目录 <dataDir>/skills/<slug>/SKILL.md，账本里只存绑定；Git 技能源按间隔同步进本机目录；项目内上下游交付契约仍在，交付后唤醒消费方。', ev_try_wiki:'在交互式工作台浏览 Wiki 阅读器 ›', ev_try:'体验「修订提议 + 提交变动流 + 一键 Revert」 ›', ev_doc:'阅读 Git Wiki 知识库与技能完整指南 ›', a2_k:'原生执行器 · 统一账号池', a2_h:'你的订阅，全功率释放。', a2_p:'无需改换按量 API Key，不丢原有的 MCP、钩子与 Git 凭据。全站统一剩余百分比口径，把不同厂商与多份订阅按轻量和标准档派发，额度耗尽前自动优雅切号。', a2_l1:'原生 CLI 透传', a2_l2:'统一剩余额度遥测', a2_r2:'5h / 7d 统一剩余口径 · P1→P2 路由切号', a2_l3:'私有计费探针插件', a2_more:'深入了解账号池与档位派发 ›', sim_exe:'标准档', sim_ope:'轻量档', a3_k:'零入站 SSH · 4 种部署拓扑', a3_h:'一台主机，调度每一台机器。', a3_p:'无论算力在公司内网工作站、家里 Windows 主机还是 MacBook，节点通过出站连接接入主机。机器页分别显示托管账号和本机登录，算力池直接列出需要处理的节点。', t_vps:'公网云服务器 VPS', t_loc:'本机 90 秒试用', t_mesh:'Tailscale / 局域网', t_tun:'NAT 反向隧道 WSS :443', d_more:'查看完整 4 种拓扑部署指南 ›', a4_k:'多端原生体验 · 开放协作生态', a4_h:'不在电脑前，依然尽在掌控。', a4_p:'3.6 MB 桌面壳与手机独立 PWA 让你随时一键审批交付；内置企微、微信、飞书与开放签名协议，让团队在熟悉的聊天群里直接驱动项目闭环。', im_tab_wecom:'企业微信群', im_tab_wechat:'个人微信', im_tab_feishu:'飞书研发群', im_sim_badge:'● 交互模拟联动 · 切换通道或点击下方场景', im_ctrl_title:'Tycho Host 控制面实时联动', im_h:'随意接入任何 IM 平台', im_p:'开箱内置企微长连接与个人微信 iLink，附飞书桥接参考实现；任何平台均可通过 tycho-v1 双向 HMAC 协议在 10 分钟内接入，支持群快慢分流且绝不泄露私有控制台。', im_a:'阅读开放 IM 双向协议 ›', tr_h:'3 类插件级事件触发器', tr_p:'不止被动响应指令：用显式 IANA 时区 Cron 定时巡检，用 SQLite 事务内生命周期事件自动串联审阅与发布，或接入 GitHub / 自定义签名 Webhook 并自动播报绑定群聊。', tr_a:'阅读 IM 与触发器指南 ›', a5_k:'不止一句口号 · 12 项硬核工程设计', a5_h:'深入细节，每一处都经得起 24×7 托付。', a5_p:'从一轮的执行记录到跨机器的接续，查看 Tycho 如何派发任务、核对交付，并集中呈现需要你决定的事项。', dc1_t:'决策看板', dc1_p:'按项目筛选待处理事项，打开详情查看交付或授权请求，在同一处处理需要你拍板的决定。', dc2_t:'项目排序与任务派发', dc2_p:'在项目对话中用 / 选技能、@ 引用文件或任务，按机器和算力池派发。请求独立复核时可指定复核重点。', dc3_t:'原生线程增量续跑与插话', dc3_p:'向任务追加指令，或在执行中插话。执行器和冻结输入支持续接时，下一轮沿用原生会话。', dc4_t:'报告、复核与验收', dc4_p:'打开任务查看交付报告、变更与复核意见。仓库改动经 PR 合入，验收与外部动作遵循项目授权。', dc5_t:'Git Markdown Wiki、页级 CAS 与一键 Revert', dc5_p:'知识只有一台 Git Wiki：目录写策略、凭据扫描、## My Notes 人类锁定保护与页级 CAS；命中自动提交即可一键 Revert，巡检按 wiki.patrolIntervalMs 周期运行。', dc6_t:'零依赖单账本 + Watchdog 崩溃对账', dc6_p:'纯 Node 24 + node:sqlite 零外部依赖；先记意图再派发，唯一约束锁死单活跃轮次；内置跨平台进程实查（procinfo）与重启对账回放。', dc7_t:'每轮零配置 MCP 与无头设备码登录', dc7_p:'Claude / Codex 轮次自动挂载本轮专属 Wiki MCP（完结即吊销），外部支持 Streamable HTTP；远端无桌面 GPU 机可网页设备码直接登录。', dc8_t:'主机一键升级 + 节点与 CLI 自升级', dc8_p:'主机定期检查 GitHub 稳定版，控制台支持安全一键备份升级与健康回滚；远程 Node 自动 SHA256 追随升级，CLI 空闲窗口自动升级。', dc9_t:'群上下文环形缓冲与播报群组', dc9_p:'企微/微信/飞书群绑定内置最近消息环形缓冲与图片附件拉取，触发器与 Webhook 执行结果可自动播报回指定研发群，同时严禁泄露控制台会话。', dc10_t:'统一剩余额度口径与全局用量账本', dc10_p:'按账号查看剩余额度；在只读耗时诊断中查看每个需求的任务数、执行与复核用时，以及可归因的返工。', dc11_t:'派发与交接', dc11_p:'任务事件唤醒调度器，按批跨项目派发。可信的未开工证据可触发一次同池换登录；契约交付后唤醒消费方。', dc12_t:'属主 ACL 密钥、自动备份与一键体检', dc12_p:'凭据落盘自动收紧 POSIX 0600 / Windows icacls；内置定时备份与保留策略、HTTP 500 脱敏追踪码与 tycho doctor 全链路自检。', appx_t:'技术契约速览', q1_t:'为什么不做云端 SaaS，而是零依赖单账本自托管？', q1_p:'代码库、CLI 登录凭据与项目知识留在你自己的机器与 OS 用户隔离边界内。先记意图再派发，单活跃轮次由 SQLite 唯一索引约束，崩溃重启后如实核对机器现场。', q1_a:'阅读核心架构与安全边界 ›', q2_t:'如何把我们团队私有的计费网关或内部 IM 接进来？', q2_p:'无需 Fork 主仓库：私有计费把脚本放进 ~/.tycho/quota-probes/ 按 stdin/stdout JSON 契约输出额度；内部 IM 实现 2 个 HMAC-SHA256 接口即可双向闭环。', q2_a:'查看插件开发规范 ›', q3_t:'需要预装 Node.js 24、root 权限或 Docker 吗？', q3_p:'都不需要。一键安装脚本仅以日常普通用户运行；若本机缺少 Node >= 24.3.0，会自动隔离准备一份仅归 Tycho 使用的私有运行时。', q3_a:'查看 5 分钟快速上手 ›', cl_h:'带上你的原生 CLI，立即开始。', cl_p:'90 秒本机跑通，5 分钟部署公网 24×7 控制面。${DOC_PAGES.length} 篇工程文档与全量 ${SETTINGS_COUNT} 项配置参考已就绪。', cl_b1:'进入文档中心', cl_b2:'下载桌面端 (v${DESKTOP_VERSION})', cl_b3:'全部 Releases ›' },
+  en: { role_note:'Why Tycho retired Role (中文) ›', wiki_note:'One Git Wiki instead of four layers (中文) ›', nav_demo:'Live Demo', nav_evo:'Knowledge Wiki', nav_acc:'Accounts', nav_flt:'Fleet & Deploy', nav_deep:'12 Engineering Designs', nav_docs:'Docs', nav_notes:'Design Notes', nav_search:'Search', h1:'Turn your native AI CLIs into one engineering team.', lead:'Skills and native harnesses carry local work through testing. Tycho places tasks across machines at light or standard cost, tracks delivery, and requests independent review when needed.', cta_start:'Get Started in 5 Min', cta_demo:'Open Full-Screen Live Demo ↗', cta_docs:'Explore Docs Portal ›', live_badge:'Interactive demo · real Console with in-browser sample data', live_full:'Fullscreen ↗', v_overview:'Overview', v_decisions:'Decisions', v_performance:'Timing diagnostics', v_con:'Project chat', v_wk:'Knowledge Wiki', v_mc:'Machines', v_tr2:'Triggers', ev_k:'ONE GIT MARKDOWN WIKI · FOUR UNIFIED TOOLS · ZERO-CONFIG PER-RUN MCP', ev_h:'One store of knowledge: the Git Wiki in the Host data directory.', ev_p:'Zero-config at <dataDir>/wiki/ and optionally remote-bound; pages go through directory write rules and page-level CAS — auto-commit lands at once and reverts in one click, otherwise the change waits in the proposal queue. Claude and Codex runs mount a zero-config Wiki MCP; skills stay a separate directory.', ev1_t:'One Git Markdown Wiki', ev1_p:'Knowledge has a single home: <dataDir>/wiki/ under the Host data directory. With no vault yet it creates one and commits a SCHEMA.md and index.md skeleton, binds a remote repository, and pushes after each commit when auto_push is on.', ev2_t:'Write rules, page CAS & one-click Revert', ev2_p:'A write passes directory write rules, secret scanning, ## My Notes and human-locked section protection, then page-level CAS; an auto_commit hit lands immediately and reverts in one click, otherwise it enters the approval queue.', ev3_t:'Four unified tools & zero-config per-run MCP', ev3_p:'list_wiki / search_wiki / read_wiki / write_wiki list vaults, search, read a page and submit one. Claude and Codex runs auto-mount a per-run Wiki MCP; Streamable HTTP MCP stays available externally.', ev4_t:'Directory skills, Git skill sources & delivery contracts', ev4_p:'The source of a skill is <dataDir>/skills/<slug>/SKILL.md and the ledger stores only the binding; Git skill sources sync into that directory on an interval, and in-project producer→consumer delivery contracts still wake the consumer.', ev_try_wiki:'Explore the Wiki reader in Live Demo ›', ev_try:'Try revision proposals, the commit stream and one-click Revert in Live Demo ›', ev_doc:'Read the Git Wiki & Skills Guide ›', a2_k:'BYOS NATIVE CLIS · UNIFIED ACCOUNTS', a2_h:'Every subscription, at full power.', a2_p:'No forced API-key migration, no lost MCPs or Git hooks. Unified remaining-percentage telemetry across every tier and provider with route-aware automatic failover.', a2_l1:'100% Native CLI Passthrough', a2_l2:'Unified Remaining Telemetry', a2_r2:'5h / 7d remaining quota · route-aware P1→P2', a2_l3:'Private Billing Plugins', a2_more:'Read the Accounts & Compute Tiers Guide ›', sim_exe:'Standard', sim_ope:'Light', a3_k:'ZERO INBOUND SSH · 4 TOPOLOGIES', a3_h:'One control plane, every machine.', a3_p:'Keep workstations behind corporate or home NAT with zero open ports. Nodes dial out to your Host. See managed and local sign-in separately, and open pool alerts to find the members that need action.', t_vps:'Public Cloud VPS', t_loc:'Localhost (90s)', t_mesh:'Tailscale / LAN', t_tun:'NAT Tunnel WSS :443', d_more:'Read Full 4-Topology Guide ›', a4_k:'EVERYWHERE CLIENTS · OPEN INTEGRATIONS', a4_h:'Stay in command, away from your desk.', a4_p:'Approve work from a 3.6 MB desktop shell or standalone mobile PWA — or drive projects straight from WeCom, WeChat, Feishu, or any custom IM.', im_tab_wecom:'WeCom Group', im_tab_wechat:'Personal WeChat', im_tab_feishu:'Feishu Group', im_sim_badge:'● Interactive Bridge · Switch channels or trigger scenarios', im_ctrl_title:'Tycho Host Control Plane Bridge', im_h:'Plug in any IM platform', im_p:'Built-in WeCom WS, Personal WeChat iLink, and Feishu bridge; connect Slack, Discord, or internal chat in 10 minutes via signed tycho-v1 HMAC with zero console leaks.', im_a:'Read Open IM Protocol ›', tr_h:'Three plugin-grade trigger families', tr_p:'Schedule IANA-timezone Cron jobs, chain atomic SQLite lifecycle events (ready / accepted / merged), or verify GitHub & custom webhooks with group broadcast.', tr_a:'Read Channels & Triggers Guide ›', a5_k:'BEYOND THE PUNCHLINE · 12 ENGINEERING DESIGNS', a5_h:'Built with depth you can trust 24×7.', a5_p:'Follow a run from dispatch through recovery and delivery. The Console brings owner decisions together across projects.', dc1_t:'Decision board', dc1_p:'Filter pending decisions by project, open the evidence or permission request, and act from the board.', dc2_t:'Project Order, Pinning & Dispatch', dc2_p:'Select a skill with / or attach a file or task with @ in project chat. Place work by machine and pool, and specify what an independent reviewer should check.', dc3_t:'Native Thread Delta Resume & Interject', dc3_p:'Add instructions to a task or interject during a run. Compatible executors can reuse the native session when the frozen inputs still match.', dc4_t:'Reports, review and acceptance', dc4_p:'Inspect delivery reports, changes and review findings on the task. Repository changes land through a PR, with acceptance and external actions governed by project grants.', dc5_t:'Git Markdown Wiki, page CAS & One-Click Revert', dc5_p:'One Git Wiki holds knowledge: directory write rules, secret scanning, ## My Notes human locks and page-level CAS; an auto-commit hit reverts in one click, and patrols run on wiki.patrolIntervalMs.', dc6_t:'Zero-Dep SQLite Ledger + Watchdog', dc6_p:'Pure Node 24 + node:sqlite; persist intent first, lock one active round per task, and reconcile real OS processes (procinfo) after restarts.', dc7_t:'Zero-Config Per-Run MCP & Remote OAuth', dc7_p:'Auto-injects an ephemeral per-run Wiki MCP into Claude & Codex runs (revoked on finish), exposes Streamable HTTP MCP, and supports headless device-code login.', dc8_t:'Host One-Click, Node & CLI Updaters', dc8_p:'Host checks GitHub stable releases for safe backup-and-upgrade from Console; remote Nodes auto-follow with SHA256 verification and CLIs upgrade when idle.', dc9_t:'IM Group Context Ring Buffer & Broadcast', dc9_p:'Bound WeCom/WeChat/Feishu groups retain recent context and media attachments, broadcast trigger outcomes, and keep private console sessions isolated.', dc10_t:'Remaining-Quota & Global Usage Ledger', dc10_p:'See remaining quota by account. Read-only performance diagnostics show task fragmentation, time in execution and review, and attributable rework.', dc11_t:'Dispatch and handoff', dc11_p:'Task events wake the scheduler for cross-project batch dispatch. Evidence that a run never started can trigger one login switch within its pool. Contract delivery wakes its consumer.', dc12_t:'Owner-Only ACLs, Backups & Doctor', dc12_p:'Strict POSIX 0600 / Windows icacls secret files, scheduled ledger backups & retention policies, masked HTTP 500 IDs, and tycho doctor diagnostics.', appx_t:'ENGINEERING FAQ', q1_t:'Why a self-hosted SQLite ledger instead of a cloud wrapper?', q1_p:'Your repos, CLI logins, and project knowledge stay inside your own OS user boundary. Intent is persisted first, one active round per task is enforced by SQLite uniqueness, and restarts reconcile reality.', q1_a:'Read Architecture & Security ›', q2_t:'How do I plug in our private billing gateway or custom IM?', q2_p:'No fork needed: drop a script into ~/.tycho/quota-probes/ emitting standard JSON windows, or implement two HMAC-SHA256 endpoints for any chat platform.', q2_a:'Read Plugin Contracts ›', q3_t:'Do I need Node.js 24, root access, or Docker?', q3_p:'None of them. The installer runs as your normal user and provisions an isolated Node 24 runtime for Tycho automatically if needed.', q3_a:'Read 5-Minute Quickstart ›', cl_h:'Bring your CLIs. Own your control plane.', cl_p:'90 seconds locally, 5 minutes on your public VPS. ${DOC_PAGES.length} engineering guides and ${SETTINGS_COUNT} auto-generated settings await.', cl_b1:'Open Docs Portal', cl_b2:'Download Desktop (v${DESKTOP_VERSION})', cl_b3:'All Releases ›' },
 };
 
 const IM_SIM = {
@@ -1730,7 +1713,7 @@ const IM_SIM = {
           ],
         },
         {
-          label: '回复“同意”审批知识提案',
+          label: '回复“同意”审批修订提议',
           kvs: [
             { k: 'Transport', v: 'WeChat iLink DM' },
             { k: 'Target', v: 'Wiki Proposal #42' },
@@ -1738,14 +1721,14 @@ const IM_SIM = {
             { k: 'Git Sync', v: 'Auto-Push → main' },
           ],
           messages: [
-            { dir: 'out', who: 'Tycho · 知识提案待点头', text: '【领域 Wiki 提案 #42】新增 domains/cluster/oom-checklist.md（已通过跨执行器把关，未触碰任何人类锁定块）。回复“同意 #42”即可发布并推送至 GitHub。' },
+            { dir: 'out', who: 'Tycho · Wiki 修订提议待点头', text: '【Wiki 修订提议 #42】新增 projects/atlas-payments/oom-checklist.md（未触碰任何人类锁定区块）。回复“同意 #42”即可提交并推送远端。' },
             { dir: 'in', who: '我 · 手机微信', text: '同意 #42' },
-            { dir: 'out', who: 'Tycho · Domain Wiki', text: '提案 #42 已落盘、通过 CAS 校验并推送至 GitHub（提交 9f2a4c1），全部授权项目即刻通过 MCP 可检索。', pill: '✓ 已发布并推送 GitHub' },
+            { dir: 'out', who: 'Tycho · Wiki', text: '提议 #42 已通过页级 CAS 提交（提交 9f2a4c1）并推送远端；全部授权项目即刻可检索，控制台提交变动流里可一键 Revert。', pill: '✓ 已提交并推送远端' },
           ],
           steps: [
-            { tone: 'ok', t: '1. 识别主人口令审批', d: '匹配待定知识提案 #42 并确认来自唯一绑定的主人微信会话。' },
-            { tone: 'ok', t: '2. 人类锁定区块保护校验', d: '确认修订 diff 未改动 ## My Notes 锁定区且符合 CAS 基线提交。' },
-            { tone: 'ok', t: '3. Host 单一事实源推送', d: '由 Host 提交并推送私有 GitHub Wiki，同步刷新 SQLite FTS5 索引。' },
+            { tone: 'ok', t: '1. 识别主人口令审批', d: '匹配待定的 Wiki 修订提议 #42 并确认来自唯一绑定的主人微信会话。' },
+            { tone: 'ok', t: '2. 人类锁定与页级 CAS 校验', d: '确认修订 diff 未改动 ## My Notes 锁定区，且基线内容摘要与变更版本未漂移。' },
+            { tone: 'ok', t: '3. Git 提交并推送远端', d: '在主机数据目录的 Wiki 仓库提交该页面；配了远端绑定与 auto_push 就一并推送。' },
           ],
         },
         {
@@ -1922,7 +1905,7 @@ const IM_SIM = {
           ],
         },
         {
-          label: 'Reply "Approve" for Wiki PR',
+          label: 'Reply "Approve" for a Wiki revision proposal',
           kvs: [
             { k: 'Transport', v: 'WeChat iLink DM' },
             { k: 'Target', v: 'Wiki Proposal #42' },
@@ -1930,14 +1913,14 @@ const IM_SIM = {
             { k: 'Git Sync', v: 'Auto-Push → main' },
           ],
           messages: [
-            { dir: 'out', who: 'Tycho · Wiki Proposal Pending', text: '[Domain Wiki #42] Add domains/cluster/oom-checklist.md (cross-checked, 0 locked sections touched). Reply "Approve #42" to commit & push.' },
+            { dir: 'out', who: 'Tycho · Wiki Proposal Pending', text: '[Wiki proposal #42] Add projects/atlas-payments/oom-checklist.md (no human-locked section touched). Reply "Approve #42" to commit and push.' },
             { dir: 'in', who: 'Me · WeChat Mobile', text: 'Approve #42' },
-            { dir: 'out', who: 'Tycho · Domain Wiki', text: 'Proposal #42 passed CAS verification and pushed to GitHub (commit 9f2a4c1). Immediately searchable via per-run MCP.', pill: '✓ Published & Pushed' },
+            { dir: 'out', who: 'Tycho · Wiki', text: 'Proposal #42 committed through page-level CAS (commit 9f2a4c1) and pushed to the remote; every granted project can search it now, and the commit stream in Console reverts it in one click.', pill: '✓ Committed & Pushed' },
           ],
           steps: [
-            { tone: 'ok', t: '1. Owner DM Approval Match', d: 'Matched open Wiki proposal #42 from verified single-owner WeChat thread.' },
-            { tone: 'ok', t: '2. Human-Lock & CAS Guard', d: 'Verified ## My Notes regions are untouched and base commit has not drifted.' },
-            { tone: 'ok', t: '3. Single-Source GitHub Sync', d: 'Host committed, pushed to GitHub, and updated SQLite FTS5 index atomically.' },
+            { tone: 'ok', t: '1. Owner DM Approval Match', d: 'Matched pending Wiki revision proposal #42 from the verified single-owner WeChat thread.' },
+            { tone: 'ok', t: '2. Human-Lock & Page CAS Guard', d: 'Verified ## My Notes regions are untouched and the base content hash and mutation version had not drifted.' },
+            { tone: 'ok', t: '3. Git Commit & Remote Push', d: 'Committed the page in the Wiki repository under the data directory; pushed when a remote binding and auto_push are configured.' },
           ],
         },
         {
@@ -2321,11 +2304,11 @@ ${THEME_HEAD_SNIPPET}
 
 <section class="dh-hero">
   <h1>Tycho 文档中心</h1>
-  <p>v${RELEASE_VERSION} 的安装、派发与验收指南。阅读<a href="../notes/role-retirement.html">控制面演进思考</a>，了解何时让原生会话继续、何时值得另开一轮复核。</p>
+  <p>v${RELEASE_VERSION} 的安装、派发与验收指南。阅读<a href="../notes/role-retirement.html">控制面演进思考</a>与<a href="../notes/wiki-unification.html">知识单轨化思考</a>，了解何时让原生会话继续、何时值得另开一轮复核。</p>
   <button class="dh-search" data-open-search type="button">
     <span style="display:flex;align-items:center;gap:10px">
       <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="7" cy="7" r="4.8"/><path d="M11 11l3 3" stroke-linecap="round"/></svg>
-      搜索快速上手、领域 Wiki、公网 VPS、CLI 或 ${SETTINGS_COUNT} 项配置...
+      搜索快速上手、Git Wiki、公网 VPS、CLI 或 ${SETTINGS_COUNT} 项配置...
     </span>
     <span class="kbd">Ctrl K</span>
   </button>
@@ -2346,10 +2329,10 @@ ${THEME_HEAD_SNIPPET}
       <span class="jtbd-go">4 种部署拓扑手册 ›</span>
     </a>
     <a class="jtbd" href="knowledge-and-skills.html">
-      <span class="jtbd-tag mono">KNOWLEDGE · 4 LAYERS</span>
-      <h2>接入 GitHub 领域 Wiki 与 MCP</h2>
-      <p>搭建 Host 唯一事实源领域 Wiki、配置目录前缀隔离与 6h 零 Token 巡检，并按需接入零配置每轮与外部 MCP。</p>
-      <span class="jtbd-go">四层知识与 Wiki 指南 ›</span>
+      <span class="jtbd-tag mono">KNOWLEDGE · ONE GIT WIKI</span>
+      <h2>接入 Git Wiki 知识库与技能</h2>
+      <p>零配置建在主机数据目录的 Git Markdown Wiki，配目录写策略、页级 CAS 与一键 Revert，再挂目录技能与 Git 技能源。</p>
+      <span class="jtbd-go">Git Wiki 与技能指南 ›</span>
     </a>
     <a class="jtbd" href="settings.html">
       <span class="jtbd-tag mono">REFERENCE · AUTO-SYNCED</span>

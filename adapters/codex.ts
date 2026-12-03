@@ -43,10 +43,10 @@ function writableRoots(turn: Turn): string[] {
   return dirs;
 }
 
-// Where the CLI keeps its own configuration and reads its instructions
-// (docs/spike/global-entry.md): `$CODEX_HOME/AGENTS.md`, unless `AGENTS.override.md` is beside
-// it. Tycho no longer writes that file; the directory is still where the login and the round's
-// own configuration live.
+// Where the CLI keeps its own configuration and reads its instructions, from the recording in
+// tests/fixtures/executor-native-entry/: `$CODEX_HOME/AGENTS.md`, unless `AGENTS.override.md` is
+// beside it. Tycho does not write that file; the directory is still where the login and the
+// round's own configuration live.
 const EXECUTOR_HOME = { env: 'CODEX_HOME', dir: '.codex' };
 // Codex's native memories pass through; tycho does not disable memories or native MCPs.
 const MEMORY = { scope: 'shared' as const };

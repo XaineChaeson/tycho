@@ -23,12 +23,12 @@ Tycho orchestrates the CLI agents you already use and pay for — **Claude Code*
 
 ## Why Tycho
 
-**Tycho v0.2.62 (ledger v60) schedules work asynchronously across machines and logins, and records what was delivered.** A Worker can investigate, edit, run CI and revise in one native harness session. Its tools, subagents and Skill pipeline share the working context.
+**Tycho v0.2.62 (ledger v61) schedules work asynchronously across machines and logins, and records what was delivered.** A Worker can investigate, edit, run CI and revise in one native harness session. Its tools, subagents and Skill pipeline share the working context.
 
 | When you need to… | What happens |
 | --- | --- |
 | Set a budget | Tasks default to `standard`. Choose `light` for routine work. Each login supplies the model and effort for its tiers. |
-| Give a Worker context | In project chat, type `/` for skills or `@` for authorized knowledge, Wiki pages, files, tasks, machines and pools. |
+| Give a Worker context | In project chat, type `/` for skills or `@` for authorized Wiki pages, files, tasks, machines and pools. |
 | Retry a machine-hosted lead | If its machine never received the turn, the lead keeps the message and retries automatically. Open that lead in project chat to retry now. Other leads keep working. |
 | Check a machine | Open Machines to see Host-managed coverage and local CLI sign-in separately. The pool action count links to online members that need intervention. CLI update counts use the permanent-machine matrix. |
 | Check an independent result | Cross-executor review is off by default. Enable it for a pinned code change, file or non-code report, and use `review_focus` to name the risk or evidence to check. A fresh session excludes executors that helped make the product. |
@@ -38,7 +38,7 @@ Tycho orchestrates the CLI agents you already use and pay for — **Claude Code*
 
 For a PR developed in a linked Git worktree, include its commit in the receipt so the reviewer checks that revision. Files under `artifacts/` keep their relative paths when registered, including subdirectories.
 
-[Documentation site](https://xainechaeson.github.io/tycho/docs/) · [Why Tycho retired Role (中文)](docs/notes/2026-12-03-role-retirement.md)
+[Documentation site](https://xainechaeson.github.io/tycho/docs/) · [Why Tycho retired Role (中文)](docs/notes/2026-12-03-role-retirement.md) · [Why knowledge became one Git Wiki (中文)](docs/notes/2026-12-03-wiki-unification.md)
 
 - **Bring your own CLIs & subscriptions** — Drives native `claude`, `codex`, `agy`, and `dsh` directly with their real tools, MCP servers, Git credentials, and subscriptions intact. Zero reimplemented agent loop; cross-executor capabilities (including mid-turn router steering on Codex `turn/steer` and Gemini `agy acp`, with explicit protocol declarations across all four adapters) are driven by the unified `ADAPTERS` contract rather than hardcoded executor checks.
 - **One durable SQLite ledger** — Zero backend runtime dependencies (Node 24 + `node:sqlite`). Intent is persisted before execution, one active Run per task is enforced by unique index, and restarts reconcile reality instead of guessing.
@@ -46,7 +46,7 @@ For a PR developed in a linked Git worktree, include its commit in the receipt s
 - **Multi-machine fleet without inbound SSH** — Worker machines join outbound via `tycho node join` over HTTP/HTTPS. Works across Localhost, a 24×7 Public Cloud VPS, Tailscale, or NAT-traversal reverse tunnels (including SSH-over-WebSocket `:443`).
 - **Unified accounts pool & remaining-quota failover** — Group centralized managed accounts and per-machine local logins across the `light` and `standard` compute tiers with unified remaining-percentage 5h/7d telemetry, route-aware `P1 → P2` cooldown failover, project-level overrides, drop-in local quota plugins, and idle-safe fleet CLI upgrades.
 - **Pluggable IMs & event triggers** — Chat from built-in WeCom (WebSocket), Personal WeChat (QR), Feishu bridge, or any custom IM via signed `tycho-v1` + thread readback; automate routers with IANA-TZ Cron, transactional ledger events (`ready` / `accepted` / `merged` / `released`), and signed webhooks.
-- **4-layer knowledge, GitHub Domain LLM Wiki & collaboration** — Keep personal dotfiles cleanly external (`L0`), govern short ledger rules + native SQLite FTS5 + cross-machine `SKILL.md` mirroring (`L1`), host-sync private GitHub Domain Wikis with directory-prefix visibility, zero-token 6h Host patrol, human-locked CAS protection, and zero-config per-run & Streamable HTTP Knowledge MCP (`L2`), and pin cross-project read-only refs & producer→consumer task contracts (`L3`).
+- **One Git Markdown Wiki for knowledge, directory skills beside it** — Knowledge lives in a Git Markdown Wiki under the data directory (created with zero configuration; bind a private GitHub/Git remote when you want one), read at a commit each project is granted, written through a directory-level write policy with page-scoped CAS, `## My Notes` / human-locked protection and one-click `Revert`. Skills stay orthogonal: a `<dataDir>/skills/<slug>/SKILL.md` directory with a ledger binding, plus Git-backed skill sources. Four tools — `list_wiki` / `search_wiki` / `read_wiki` / `write_wiki` — serve the Router, each project's Lead and a zero-config per-run `tycho-wiki` MCP.
 - **Lightweight multi-platform clients** — Organize projects by category & pinning in the Web Console, a **3.6 MB Tauri Desktop app** (Win / macOS / Linux), or **iOS / Android full-screen PWA**.
 
 When consecutive uploads fail before a Worker starts, Tycho schedules progressively later retries and resumes on a connected node. The task timeline shows a neutral exit 1 for recognized searches and comparisons. Test failures and explicit tool errors remain visible in diagnostics.
@@ -154,13 +154,13 @@ Full spec: [docs/quota-plugins.md](docs/quota-plugins.md) · [docs/guide/account
 </details>
 
 <details>
-<summary>4-layer Knowledge, GitHub Domain LLM Wiki, Skills Sync, Zero-Config MCP &amp; security model</summary>
+<summary>Git Markdown Wiki, Directory Skills, Zero-Config MCP &amp; security model</summary>
 
-- **Local Wiki and recovery**. The host can initialize a Git Wiki in its data directory. Page-level conflict checks let edits to different pages proceed independently. The daily backup includes Git bundles for managed repositories. See the [operations guide](docs/guide/operations.md).
-- **GitHub Domain LLM Wiki**: Host clones, indexes commit-pinned snapshots (`raw/` excluded), enforces two-level visibility + directory `path_prefixes` scoping, runs built-in zero-token 6h health patrols (`review_after`, broken `[[wikilinks]]`, guardrail reconciliation), protects human-locked sections (`## My Notes` / `<!-- tycho:human-locked -->`), and auto-pushes owner-approved revisions.
-- **Zero-Config Per-Run &amp; Streamable HTTP MCP**: Dispatched Claude Code &amp; Codex runs automatically receive an ephemeral project-scoped `tycho-knowledge` MCP (`0o600` token file, revoked on run end). External sessions can connect over Streamable HTTP (`/api/knowledge/mcp/stream`) or stdio (`tycho knowledge-mcp --node`).
-- **L1 Guardrails, Native FTS5 &amp; Cross-Machine `SKILL.md`**: Hybrid CJK/Latin SQLite FTS5 + `search_phrases`, portable JSONL export/import, and change-driven Host-to-node `<dataDir>/skills/<slug>/SKILL.md` incremental mirroring (with async fallback refresh via `node.skillsManifestRefreshMs`) plus zero-I/O steady-state node global-entry projection.
-- **Cross-Project Refs &amp; Task Contracts**: Single-hop SHA-256 pinned cross-project read-only refs and versioned intra-project producer→consumer contracts with coalesced wakeup guards.
+- **Local Wiki and recovery**. The host initializes a Git Wiki in its data directory with zero configuration; bind a remote and it is cloned and pushed. Page-scoped conflict checks let edits to different pages proceed independently. The daily backup includes Git bundles for managed repositories. See the [operations guide](docs/guide/operations.md).
+- **Read it at a commit, write it through a policy**: pages are indexed from commit-pinned snapshots (`raw/` excluded), visibility follows the grant's directory prefixes, zero-token patrols flag `review_after` dates, broken `[[wikilinks]]` and guardrail conflicts, human-locked sections (`## My Notes` / `<!-- tycho:human-locked -->`) are protected, and owner-approved revisions are committed and optionally pushed. Roll back a committed revision with one click.
+- **Zero-Config Per-Run &amp; Streamable HTTP MCP**: Dispatched Claude Code &amp; Codex runs automatically receive an ephemeral project-scoped `tycho-wiki` MCP (`0o600` token file, revoked on run end). External sessions can connect over Streamable HTTP (`/api/wiki/mcp/stream`) or stdio (`tycho wiki-mcp --node`).
+- **Directory skills &amp; Git skill sources**: every `<dataDir>/skills/<slug>/SKILL.md` carries a ledger binding — whether it is injected at all, whether it loads resident or on demand, and which projects and machines may use it. A Git-backed skill source syncs a repository's subpath into that directory on its own interval, and a skill that exists only on one machine is listed as that machine's own.
+- **Intra-Project Task Contracts**: versioned producer→consumer contracts with coalesced wakeup guards.
 - **Operator console** — Overview, Decisions and Usage share a compact sidebar. Open a project to chat or track work; expand a task to inspect its evidence. The wide layout shows related details beside the list, and the narrow layout keeps actions within reach. See the [security model](SECURITY.md) for the OS user and machine boundary.
 
 </details>
@@ -179,5 +179,5 @@ Build and preview the full static website & searchable docs locally with `npm ru
 | [Accounts Pool, Tiers & Fleet](docs/guide/accounts-and-nodes.md) | [Quota Probe Plugins](docs/quota-plugins.md) |
 | [Extensibility, IM Bridges & Plugins](docs/guide/extensibility.md) | [Executor Fleet Updaters](docs/executor-updaters.md) |
 | [IM Channels & Event Triggers](docs/guide/channels-and-triggers.md) | [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) |
-| [Knowledge, Domain Wiki, Skills & MCP](docs/guide/knowledge-and-skills.md) | [Changelog](CHANGELOG.md) |
+| [Knowledge Wiki, Skills & MCP](docs/guide/knowledge-and-skills.md) | [Changelog](CHANGELOG.md) |
 | [Desktop (3.6 MB) & Mobile PWA](docs/clients.md) · [Operations](docs/guide/operations.md) | [MIT License](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.txt) |

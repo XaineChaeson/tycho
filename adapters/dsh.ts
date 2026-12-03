@@ -30,7 +30,7 @@ const PERMISSION_MODES = ['read-only', 'workspace-write', 'danger-full-access'];
 const TIER_EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 // Where dsh reads instructions for every session, from its own package documentation
-// (@deepseek-ai/dsh-agent-instructions, kept in tests/fixtures/global-entry/dsh-0.2.2-rc.1): the
+// (@deepseek-ai/dsh-agent-instructions, kept in tests/fixtures/executor-native-entry/dsh-0.2.2-rc.1): the
 // user-global chain is `$DSH_HOME/AGENTS.md` and then `$DSH_AGENTS_HOME/AGENTS.md` (or
 // `~/.agents/AGENTS.md`), under a byte budget that dsh-base's default profile sets at 65 536 for
 // the rendered chain — the harness-home file dropped first, duplicates rendered once — and that a

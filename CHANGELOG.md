@@ -5,6 +5,17 @@ All notable changes to Tycho are documented in this file.
 > **Versioning note**:
 > - **Unified Mainline Releases** use a single `v<major>.<minor>.<patch>` tag stream (e.g., `v0.2.29`), bundling both the Host/Node Server archive (`tycho.tar.gz`) and all cross-platform Desktop Thin-Shell installers. When `desktop/` is unchanged, CI verifies and carries forward the existing Desktop binaries transparently without triggering unnecessary desktop reinstall prompts.
 
+## [Unreleased]
+
+### Highlights (Single-Track Git Markdown Wiki, Four Unified Wiki Tools — Ledger 60 → 61)
+
+- **One store of knowledge (ledger 61).** Knowledge is a Git Markdown Wiki under `<dataDir>/wiki/`: created with zero configuration on first use, optionally bound to a remote, read at a commit the project is granted, written through a directory-level `write_policy` (longest matching prefix wins) and page-scoped CAS, with `## My Notes` and human-locked sections protected, a lint/patrol pass, one-click `Revert` of a committed revision, and `git bundle` backups. Skills stay orthogonal: `<dataDir>/skills/<slug>/SKILL.md` plus a ledger binding, and Git-backed skill sources of their own.
+<!-- historical -->
+  The SQLite library is gone: `knowledge`, `knowledge_revision`, `knowledge_proposal`, `knowledge_evidence` and `knowledge_client` are dropped, together with `cross_project_ref` and `task.knowledge_json`; the retired MCP/KB tool names were `get_working_context`, `search_library`, `read_library`, `propose_learning`, `propose_wiki_update`, `list_project_refs`, `read_project_ref` and `curate_knowledge`.
+<!-- /historical -->
+- **Four tools replace nine.** `list_wiki`, `search_wiki`, `read_wiki` and `write_wiki` (`service/library.ts`, grants `read` / `write`) serve the Router, a project's Lead and the per-round `tycho-knowledge` MCP. The Console splits the old page into a knowledge base at `/wiki` (vaults, write policy, page reader, pending revisions, change stream with `Revert`) and a skills page at `/skills` (host directory bindings plus Git skill sources).
+- **Upgrade from v60.** `Db` keeps `<dataDir>/ledger.before-v61.db` and runs the in-ledger step: page scope and write policy become vault/page columns, entries the offline export left behind are written into the Wiki and committed, each project's own room `projects/<project>/` is opened, lead prefixes are mapped to page paths, retired knowledge Tasks close, and the old rulings and non-terminal proposals the one store cannot carry are audited as `migration.legacy_decisions_uncarried` / `migration.knowledge_proposals_uncarried`. Run `node scripts/migrate-knowledge-to-wiki.ts` offline first (`--dry-run`, `--map`, optional `--merge <id>=<path>`); a write failure there or in the in-ledger step fails closed and rolls the step back, and rollback means restoring the pre-upgrade ledger (v60 cannot open a v61 one). See the [upgrade guide](docs/guide/operations.md) and the [design retrospective (中文)](docs/notes/2026-12-03-wiki-unification.md).
+
 ## [0.2.62] - 2026-12-03
 
 - **Dispatch and acceptance (ledger 60).** Tasks default to `standard`; use `light` for lower-cost work. A Skill and the native harness can carry a local workflow through implementation and testing. Request independent review when a second executor should check a frozen product, and set `review_focus` to name the evidence to inspect.
@@ -88,7 +99,9 @@ All notable changes to Tycho are documented in this file.
   - Host acts as single writer & single source of truth (`~/.tycho/host/wikis/<id>`): clones private GitHub/Git repositories with ephemeral `GIT_ASKPASS`, reads immutable commit-pinned Git objects (`git ls-tree` / `git show`, excluding `raw/`), and auto-pushes owner-approved revisions upstream.
   - Added two-level visibility & directory `path_prefixes` scoping (`granted_only` vs `all_projects` + `default_path_prefixes`, unioned with per-project `wiki_grant` prefixes, `pinned_commit`, and `can_propose`).
   - Added built-in Host-level zero-token periodic patrol (`wiki.patrolIntervalMs` default `6h`, `wiki.patrolSyncRemote` default `true`, plus manual `POST /api/wiki/patrol`) auditing remote sync, broken `[[wikilinks]]`, expired `review_after`, `disputed` / `deprecated` (`superseded_by`) pages, and L1 Guardrail conflicts.
+<!-- historical -->
   - Enforced CAS optimistic locking (`base_commit` + `base_mutation_version`), secret-pattern rejection, and hard protection for `## My Notes` and `<!-- tycho:human-locked -->` blocks on all automated `propose_wiki_update` proposals.
+<!-- /historical -->
   - Redesigned the Console **Knowledge › Domain Wiki** page with an editorial layered folder tree, single-H1 reading canvas, sticky H2/H3 table of contents, patrol status strip, and dedicated management sub-views.
 - **Zero-Config Per-Run Knowledge MCP & Streamable HTTP MCP (`v0.2.21` – `v0.2.22`)**:
   - Automatically injects an ephemeral project-scoped `tycho-knowledge` MCP into dispatched Claude Code (`--mcp-config`) and Codex (`-c mcp_servers.tycho_knowledge...`) runs via a `0o600` `TYCHO_KNOWLEDGE_TOKEN_FILE` (revoked automatically when the run finishes, zero machine setup).
@@ -96,8 +109,10 @@ All notable changes to Tycho are documented in this file.
 - **L1 Native SQLite FTS5, Rule-First Governance, JSONL & Dotfiles Boundary (`v0.2.21`)**:
   - Added ephemeral `:memory:` SQLite FTS5 hybrid CJK/Latin retrieval with `search_phrases` aliases, RRF fusion, and snapshot deduplication without altering `ledger.db` tables.
   - Added zero-token rule-first pre-filtering (rejects synthetic error-only runs, merges near-duplicates without leaking write-only oracle state), versioned JSONL export/import with dry-run previews, and read-only L0 Dotfiles boundary auditing (`inspectDotfilesBoundary()`).
+<!-- historical -->
 - **L3 Cross-Project Collaboration (`v0.2.21`)**:
   - Added single-hop frozen SHA-256 cross-project read-only refs (`cross_project_ref`) and versioned intra-project producer→consumer task artifact contracts (`task_contract`) with bounded clarifications and coalesced wakeup guards.
+<!-- /historical -->
 - **Unified Remaining-Quota Telemetry & Console Ergonomics (`v0.2.18` – `v0.2.20`)**:
   - Unified all quota progress bars, Usage windows, Overview widgets, and account rail hints to **remaining percentage** (`剩余额度` / `剩 X%`) to eliminate mixed used-vs-remaining ambiguity (`v0.2.20`).
   - Removed the redundant top-level `Work` sidebar route in favor of Overview + per-project Work views, and added single-category project grouping (`category`) and pinning (`pinned`) (`v0.2.19`).

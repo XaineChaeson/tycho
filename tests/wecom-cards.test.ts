@@ -15,7 +15,6 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import {
   assignCard,
-  knowledgeCard,
   parseAssignKey,
   answeredCard,
   closedCard,
@@ -246,26 +245,6 @@ test('an assign card has a button per candidate up to five, each pressing back t
   assert.equal(parseAssignKey(card.button_list[5]!.key), undefined, '到控制台的那个按钮不是选择');
   assert.match(card.sub_title_text, /归 MTM0/);
   assert.match(card.sub_title_text, /7\. 项目7/);
-});
-
-test('knowledgeCard includes IM approve/reject command hint when publicUrl is absent', () => {
-  const id = '01M709JK793VZTEKGEP7Q0ABCD';
-  const ask = {
-    id,
-    title: '全局规范',
-    action: '新建“全局规范”',
-    scope: '全局 · 常驻',
-    reasons: ['全局而且常驻'],
-    proposedBy: '负责人',
-    evidence: 1,
-    verified: 1,
-    whenToUse: '每轮生效',
-  };
-  const bare = knowledgeCard(ask);
-  assert.match(bare.sub_title_text, /同意知识 ABCD/);
-  assert.match(bare.sub_title_text, /驳回知识 ABCD/);
-  const linked = knowledgeCard(ask, 'https://tycho.example');
-  assert.doesNotMatch(linked.sub_title_text, /同意知识 ABCD/);
 });
 
 test('a card replaced after a press keeps the project\'s mark and the way to its page', async (t) => {

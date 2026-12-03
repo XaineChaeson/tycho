@@ -63,9 +63,9 @@ test('every switch a round is started with is taken, and a refused key is a logi
 test('the read-only probe starts, and the memories switch every round passes is still known', () => {
   assert.equal(exit('readonly/sandbox.exit'), 0);
   assert.match(read('readonly/sandbox.stdout.txt'), /^codex-cli /);
-  assert.match(read('global-entry/features-memories.txt'), /^memories\s/m);
+  assert.match(read('executor-native-entry/features-memories.txt'), /^memories\s/m);
   // An unknown feature fails the whole command: the switch is not dropped silently.
-  assert.equal(exit('global-entry/unknown-feature.exit'), 1);
+  assert.equal(exit('executor-native-entry/unknown-feature.exit'), 1);
 });
 
 test('the instruction file is read from the executor home the adapter declares, and an override beside it is read instead', () => {
@@ -73,8 +73,8 @@ test('the instruction file is read from the executor home the adapter declares, 
   // the round inside it through service/home-paths.ts); the recording says which file in that
   // directory reaches the prompt input.
   assert.deepEqual(codexAdapter.home, { env: 'CODEX_HOME', dir: '.codex' });
-  assert.match(read('global-entry/prompt-input-global.txt'), /tycho-global-entry-marker-167/);
-  const overridden = read('global-entry/prompt-input-override.txt');
+  assert.match(read('executor-native-entry/prompt-input-global.txt'), /tycho-global-entry-marker-167/);
+  const overridden = read('executor-native-entry/prompt-input-override.txt');
   assert.match(overridden, /override-marker-167/);
   assert.doesNotMatch(overridden, /tycho-global-entry-marker-167/);
 });

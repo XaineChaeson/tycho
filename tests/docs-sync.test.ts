@@ -14,17 +14,23 @@ test('all current reader entry points, nested READMEs and Pages templates are ch
 test('retired terms fail with a location, legitimate current terms and ordinary English pass', () => {
   for (const text of ['45° PCB 派发蓝图', 'dispatch blueprint', '9 套皮肤', '职能管理页', '四个工种',
     '`operate`', 'execute → decide', 'operate, execute and decide', 'dispatch.order.operate',
-    '`/roles`', '`/api/roles`', '只读探针', 'read-only worker sandbox']) {
+    '`/roles`', '`/api/roles`', '只读探针', 'read-only worker sandbox',
+    '`curate_knowledge`', '`propose_learning`', '`propose_wiki_update`', '`list_project_refs`',
+    '`read_project_ref`', '`get_working_context`', '`search_library`', '`read_library`',
+    '`knowledge_client`', 'knowledge.externalEntry', '机器上的 global-entry 投影', '`cross_project_ref`']) {
     assert.match(checkTerms('README.md', 'Title\n' + text).join('\n'), /README\.md:2:/, text);
   }
-  assert.deepEqual(checkTerms('README.md', 'Execute the command to decide. `standard` / `light`, read-only diagnostics, ARIA role.'), []);
+  assert.deepEqual(checkTerms('README.md', 'Execute the command to decide. `standard` / `light`, read-only diagnostics, ARIA role. `list_wiki` / `search_wiki` / `read_wiki` / `write_wiki`, `task_contract`.'), []);
 });
 
 test('history is exempt only at its declared location, with balanced markers', () => {
   const note = 'docs/notes/2026-12-03-role-retirement.md';
   const front = '---\nhistorical: true\n---\n';
   assert.deepEqual(checkTerms(note, front + '职能管理页'), []);
-  for (const [file, content] of [['docs/notes/new.md', front + '职能管理页'], [note, '职能管理页'], [note, '---\nhistorical: true\n职能管理页']]) {
+  assert.deepEqual(checkTerms('docs/notes/2026-12-03-wiki-unification.md', front + '`curate_knowledge`'), []);
+  for (const [file, content] of [['docs/design/console.md', front + '职能管理页'],
+    ['docs/notes/2026-12-03-wiki-unification.md', '`curate_knowledge`'],
+    [note, '职能管理页'], [note, '---\nhistorical: true\n职能管理页']]) {
     assert.ok(checkTerms(file!, content!).length);
   }
   const history = '<!-- historical -->\nold `decide` tier\n<!-- /historical -->';

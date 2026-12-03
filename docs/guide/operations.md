@@ -49,17 +49,37 @@ tycho node service install
 
 > 备份包含 `ledger.db`、`backup.json` 与 `.tycho-backup` 标识；**不包含** `secrets/` 中的凭据与通道密钥。迁移到新机器后需在控制台重新填入托管凭据与企微 Secret。
 
-托管在数据目录的默认 Wiki（`wiki/`）和克隆仓库（`wikis/<编号>/`）各有一份 `wikis/<编号>.bundle`，清单在 `backup.json`。bundle 保存 Git 已提交内容、分支与标签。工作区未提交的改动和另行登记的外部仓库，由仓库主人单独备份。
+知识只剩主机数据目录里的一台 Git Markdown Wiki。默认那一台就是 `<dataDir>/wiki/`：`ensureDefaultVault` 在第一次需要时零配置建库（分支 `main`、对所有项目可读，目录前缀 `global/` 与 `projects/<项目编号>/`），这个目录里已经有别的东西就报错，不覆盖；项目自己的库登记在 `wikis/<编号>/`。库可以绑定远端（GitHub `owner/repo` 或主机上的 Git 地址）；绑定一个已有内容的远端时，远端领先就本地快进，本地领先就保留待推送的历史，两边各有独立提交会报分叉、要人工合并。`auto_push` 决定此后提交是否推送。
+
+每台托管的库各有一份 `git bundle`（备份目录里的 `wikis/<编号>.bundle`），清单在 `backup.json` 的 `wiki_bundles`。备份前会核对账本钉住的提交都在 bundle 里（已发布提交、授权锁定的提交、待审批提议的基准提交），缺一个就报错、不产出这份备份。bundle 保存 Git 已提交内容、分支与标签；工作区未提交的改动由仓库主人单独备份。
 
 ### 从 v60 账本离线导出知识与技能
 
-在安装了 Node 和 Git 的机器上，从 Tycho 源码检出目录运行脚本，使用已备份的 v60 账本、干净的 Wiki 克隆和单独的技能目录运行。先预览覆盖数与路径，再在同一组输入上去掉 `--dry-run` 重跑。
+这一步是可选的。升级到 v61 时，迁移自己会把离线导出没带走的活跃条目兜底落盘（见「三、安全升级与回退」）；先离线导出的用处是在升级前逐页核对去向，把技能登记和分管前缀映射先落定在迁移分支上。
+
+在**装了 Git** 的机器上，以**运行 Tycho 的用户**身份，从 Tycho 源码检出目录运行脚本。输入是 v60 账本（源连接只读）、一个**工作区干净的 Wiki 仓库副本**（有未提交文件会被拒绝）和一个单独的技能目录。
+
+- **先停服，或改用一致性快照**：运行离线迁移脚本前须先停服；服务在跑时账本仍被写入，脚本读到的就不是同一时刻的账本，这时要改用一份 SQLite 一致性快照（控制台自动备份产出的 `ledger.db`，或 `VACUUM INTO` 出来的独立文件）当 `--db`。
+- **系统 `/usr/bin/node` 低于 24 时，须显式使用 Tycho 托管 Node**：脚本是原生执行的 `.ts`，旧 Node 读不了它。托管的那一份默认在 `~/.tycho/app/node/bin/node`（Node >= 24.3.0；装了别的 `TYCHO_PREFIX` 就是 `<prefix>/node/bin/node`）。
 
 ```sh
-node scripts/migrate-knowledge-to-wiki.ts --db ledger.db --wiki-repo ./wiki --skills-dir ./skills --dry-run
+# 预览：只演练并在临时仓库上跑 lint，不写仓库和技能目录
+~/.tycho/app/node/bin/node scripts/migrate-knowledge-to-wiki.ts \
+  --db /path/to/v60-ledger.db --wiki-repo /path/to/wiki-copy --skills-dir /path/to/skills --dry-run
 ```
 
-默认目标分支为 `migrate/v61-wiki-unification`。已有对应页可用 `--map map.json` 指定，映射键为旧知识 ID，值为仓库内的 Markdown 相对路径。迁移清单同时保存在迁移分支的 `.tycho-wiki-migration.json`。检查命令输出的技能登记补丁、分管前缀映射，以及“导出或合并的 Wiki 条数 + 提升为技能的条数 = 全部生效条数”。核对后再决定是否采用该分支。原账本以只读方式打开。
+默认是**无损独立导出**：每条生效知识各得一张自己的页（只属于一个项目的落在 `projects/<项目编号>/<条目编号>.md`，全局或跨多个项目的落在 `global/<条目编号>.md`），每条技能各得一个目录。只有两个显式开关会改动去向：`--map map.json` 用 JSON 把旧条目编号映射到一个既有页面，只更新那页的 `loading` / `projects` / `machines` / `migrated_from`；`--merge <条目编号>=<页面路径>`（可重复）再额外把该条目的正文写进那个既有页面。两者都拒绝扩大既有页面的项目或机器范围，也拒绝改动 `## My Notes` 锁定区。
+
+目标是单独一条迁移分支，默认 `migrate/v61-wiki-unification`（`--branch` 可改，不能用 `main` / `master` / `HEAD`）。lint 有 error 就中止；`--dry-run` 与真正执行校验的是同一棵树，确认预览无误后去掉它重跑：
+
+```sh
+~/.tycho/app/node/bin/node scripts/migrate-knowledge-to-wiki.ts \
+  --db /path/to/v60-ledger.db --wiki-repo /path/to/wiki-copy --skills-dir /path/to/skills
+```
+
+**成功标志**：命令以 0 退出并打印一份 JSON 报告，`lint_errors` 为 0，且 `exported_or_merged_wiki_count + promoted_skill_count` 等于 `sqlite_active_total`（脚本自己会校验这个等式，不等就报错）。报告里的 `skill_registry` 是要写进技能登记的绑定，`project_lead` 是各分管按条目映射出的页面前缀（映射不出来时给出 `requires_review` 与 `candidate_paths`，要人工核对）；同一份清单留在迁移分支的 `.tycho-wiki-migration.json`。
+
+核对后由仓库主人把这条迁移分支并进主机这台库跟踪的那条分支（库设置里的 `branch`），并在控制台对该库同步一次：页面上由迁移写下的 `migrated_from` 就是 v61 迁移认定「这条已经导出过」的凭据。既没并进库、也没同步的话，v61 迁移认不到这些页面，会在默认库里再兜底导出一遍。
 
 ### 从备份恢复
 
@@ -69,7 +89,7 @@ tycho restore --from <备份文件或某一天的备份目录>
 tycho service start   # 或 tycho run --open
 ```
 
-恢复托管 Wiki 时，将当天整个备份目录交给恢复命令。程序在目标机器校验 Git 对象和提交，按新的数据目录登记仓库路径。已存在的仓库原样保存在其旁边的 `wiki.before-restore-*/repo`。旧版仅含账本的备份沿用原恢复步骤。
+恢复托管 Wiki 时，把当天整个备份目录交给恢复命令（`ledger.db`、`backup.json` 和 `wikis/*.bundle` 要一起在）。程序对每份 bundle 先 `git bundle verify`、取回、`git fsck --full`，再核对 HEAD 与清单一致，并确认账本锁定的已发布提交确实在仓库里；任何一项不过就整体不替换。全部通过后才按新的数据目录登记仓库路径并安装；已存在的仓库原样保存在其旁边的 `wiki.before-restore-*/repo`，安装中途出错会放回。bundle 文件与 `backup.json` 的 `wiki_bundles` 数量或编号对不上会直接拒绝。恢复命令就是 `tycho restore --from`（即 `npm run restore -- --from`）；旧版仅含账本的备份沿用原恢复步骤。
 
 恢复后 Tycho 会进入保守清点模式（暂停派发、留存旧账本副本、列出备份时仍在排队的任务），防止重复执行有副作用的任务。在控制台逐项点击 **「继续」** 或 **「放弃」**，确认清点完成后点击 **「恢复派发」** 即可。
 
@@ -80,6 +100,18 @@ tycho service start   # 或 tycho run --open
 ### v59 升到 v60
 
 升级前保留并验证 v59 账本备份。迁移将旧档位和复核意愿归并到现行任务及派发配置，历史 Run 快照保留原文。在账号和池中核对 `light`、`standard` 的有效值，在变更记录中查 `migration.tier_entries_discarded` 可定位未采用的旧键。损坏的复核绑定会让未结束任务停下来核对。回退 v59 须配套恢复升级前账本。节点跟随主机更新，升级期间只向已上报复核能力的节点派独立复核。
+
+### v60 升到 v61
+
+<!-- historical -->
+v61 把结构化知识库并成单一 Git Wiki：删掉 `knowledge` 系表、`cross_project_ref` 与 `task.knowledge_json`。
+<!-- /historical -->
+
+升级前保留并验证 v60 账本备份；`Db` 在第一次触碰账本之前还会自己留一份 `<dataDir>/ledger.before-v61.db`（`VACUUM INTO` 出来的独立文件，只有校验成旧版本、落到磁盘之后才开始迁移；同名文件是上一次升级留下的同一版本账本，会被这次替换）。旧 `legacy_decisions` 和还没有终态的旧提议（`gating` / `awaiting_owner` / `stale`）不会被静默丢掉：要点写进账本审计 `migration.legacy_decisions_uncarried` 与 `migration.knowledge_proposals_uncarried`（各留前 200 条），**完整原貌保留在升级前的 `ledger.before-v61.db`**。
+
+迁移把默认库、写策略和页面作用域（`loading`、`projects`、`machines`）落到 `wiki_vault` / `wiki_page` 的列上，页面作用域按各库 Git blob 里的 frontmatter 回填；读不出的页面按「没有项目可见」写，不按「所有项目」（fail-closed），审计 `migration.wiki_page_scope_unverified` 列出是哪几页。离线导出没带走的活跃条目在这里兜底落盘：页面进默认库（没有库就零配置建 `<dataDir>/wiki/`），技能进 `<dataDir>/skills/`，都落定之后才删表；任何一步写失败就抛错、整个迁移事务回滚、表原样不动，缺少数据目录或技能目录时迁移直接停下。`knowledge_json` 非空且没有结束的系统任务，有在跑轮次的记为 `held` 等主人处置，其余 `abandoned`；已 `done` 的从最近会话里归档。
+
+四个预算改名到 `wiki.*`（`briefLimitKb`、`snapshotLimitKb`、`entryLimitKb`、`catalogTriggerMaxChars`），退役的 `knowledge.*` 键清掉，审计 `migration.tunables_retired` 记下清掉的是哪些。**回退 v60 必须恢复升级前留存的旧账本**：v60 程序打不开 v61 账本，升级过的账本不是回退路径。先 `tycho stop`，把 `<dataDir>/ledger.before-v61.db`（或升级前另留的 v60 备份）放回 `<dataDir>/ledger.db` 并删掉旁边的 `ledger.db-wal` / `ledger.db-shm`，再用 `tycho update --from <旧版发布包>` 装回旧版。历史 Run 快照保留原文。
 
 ### 控制台自动检测与安全一键升级（推荐）
 

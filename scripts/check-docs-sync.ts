@@ -10,7 +10,9 @@ import { TIER_IDS } from '../shared/tiers.ts';
 const root = resolve(import.meta.dirname, '..');
 const read = (file: string) => readFileSync(resolve(root, file), 'utf8');
 const git = (args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
-const note = 'docs/notes/2026-12-03-role-retirement.md';
+// The evolution column is where a retired idea is still allowed to be quoted. A file there
+// declares itself historical in its frontmatter; nothing else may opt out of the scan.
+const evolutionNote = /^docs\/notes\/[^/]+\.md$/;
 const siteTemplates = ['scripts/build-docs-site.ts', 'scripts/gen-demo-bundle.ts'];
 
 export function isUserDoc(file: string): boolean {
@@ -24,11 +26,14 @@ const retired: [string, RegExp][] = [
   ['retired task role', /(?:四|4)\s*(?:个)?(?:工种|职能)|职能(?:管理|配置|页|必填)|按职能|选职能|由职能|(?:manage|configure) (?:task )?roles|role management|task roles page|\b(?:role_id|list_roles|PRESET_ROLES|ReadOnlyLayer)\b|\/(?:api\/)?roles(?=$|[/?#`\s"'）)，。、])/i],
   ['retired compute tier', /(?:[`'"](?:operate|execute|decide)[`'"]|\b(?:operate|execute|decide)\s*(?:\/|→|,\s*(?:and\s+)?|、|和|and\s+)\s*(?:operate|execute|decide)\b|(?:dispatch\.order\.|tier\s*[=:]\s*|(?:the\s+)?(?:compute\s+)?tier\s+)(?:operate|execute|decide)\b|\b(?:operate|execute|decide)\s+(?:compute\s+)?tier\b|三档(?:算力|派发)|three (?:fixed |compute )?tiers)/i],
   ['retired Host access policy', /只读探针|只读(?:轮次|那一轮|工种)|只读\s*Worker|(?:Host|主机|Tycho).{0,12}(?:强制只读沙箱|只读沙箱约束)|read.only (?:worker sandbox|role sandbox|probe)/i],
+  // The one store of knowledge is the Git Wiki and skills are its own directory. These are the
+  // tools, tables, settings and projections the cutover removed (docs/notes/2026-12-03-wiki-unification.md).
+  ['retired knowledge track', /\b(?:curate_knowledge|propose_learning|propose_wiki_update|list_project_refs|read_project_ref|get_working_context|search_library|read_library|knowledge_client)\b|\bknowledge\.externalEntry\b|\bglobal-entry\b|\bcross_project_ref\b/i],
 ];
 
 export function visibleDoc(file: string, source: string, errors: string[]): string {
   const metadata = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(source)?.[1];
-  if (file === note && /^historical: true\r?$/m.test(metadata ?? '')) return '';
+  if (evolutionNote.test(file) && /^historical: true\r?$/m.test(metadata ?? '')) return '';
   let start = 0;
   const lines = source.split(/\r?\n/).map((line, index) => {
     const marker = line.trim();
@@ -105,7 +110,7 @@ export function checkRoutes(file: string, source: string, routes: string[], tabs
 }
 
 export function checkLibraryGuide(guide: string, tools: string[]): string[] {
-  const rows = [...guide.matchAll(/^\| `(\w+)` \|[^|\n]+\|[^|\n]*`(read|propose)`[^|\n]*\|$/gm)];
+  const rows = [...guide.matchAll(/^\| `(\w+)` \|[^|\n]+\|[^|\n]*`(read|write|propose)`[^|\n]*\|$/gm)];
   return sameSet('docs/guide/knowledge-and-skills.md MCP names/grants', rows.map(m => `${m[1]}:${m[2]}`), tools);
 }
 

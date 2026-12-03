@@ -96,13 +96,13 @@ CREATE TABLE IF NOT EXISTS project_lead (
   offline_policy TEXT NOT NULL DEFAULT 'queue' CHECK (offline_policy IN ('queue', 'fallback_host')),
   -- 本地命令权限策略：readonly（默认，仅本机只读探测，写操作派 Worker）| controller（显式开放受控本机编排）
   local_access TEXT NOT NULL DEFAULT 'readonly' CHECK (local_access IN ('readonly', 'controller')),
-  -- 可选默认资源与知识收窄（NULL 表示继承所属项目）
+  -- 可选默认资源与 Wiki 页面前缀（NULL 表示继承所属项目）
   default_source_id TEXT,
   default_machine_id TEXT,
   router_account TEXT,
   router_tier TEXT CHECK (router_tier IN ('light', 'standard')),
   grants_override_json TEXT,
-  knowledge_prefixes_json TEXT NOT NULL DEFAULT '[]',
+  wiki_prefixes_json TEXT NOT NULL DEFAULT '[]',
   sort_order INTEGER NOT NULL DEFAULT 0,
   last_active_at TEXT NOT NULL,
   dormant_at TEXT,
@@ -163,10 +163,9 @@ stateDiagram-v2
   - 项目页频道栏折叠进“休眠分管”次级下拉，不占主栏位；
   - 身份、配置、历史对话与知识范围完整保留：一旦总负责人查表（`list_leads(include_dormant=true)`）发现同类需求再临并路由过来，或主人手动发消息，立即原地唤醒回 `active`，零重复建设。
 
-### 4.3 退役与知识收口（`retired`）
+### 4.3 退役（`retired`）
 
 - 退役前置校验：名下不得存在运行中或未结案任务（需先结案、放弃或显式迁回总负责人/其他分管）。
-- 退役时支持勾选「生成知识收口提议」：派发一次只读整理任务，将该分管沉淀的关键架构结论与规避经验提议入项目知识库（沿用既有 `propose_learning` 审核流）。
 - 退役后关闭开放上下文、解绑关联触发器（明确告警提醒主人确认），历史消息、任务、决策与轨迹永久只读可查。
 
 ---
@@ -229,7 +228,7 @@ sequenceDiagram
 | 派发与管理叶子任务 (`create_task` / `continue_task` / `conclude_thread` 等) | ✅（本项目全范围） | ✅（仅限自身 `lead_id` 名下） | 写操作自动打 `lead_id`，不可越界改其他分管任务 |
 | 独立决策自治 (`ask_user` 三档 + `answer_approval`) | ✅ | ✅（本方向 Worker 提问） | 统一进决策看板；审阅二次打回升级仍硬锁仅限主人 |
 | 项目动作授权 (`accept` / `integrate` / `release`) | 按项目 `grants` | 继承项目 `grants`，支持分管级覆写收窄 | 例如 `告警值守` 可关闭 `release` |
-| 知识与文件读写 | 全项目范围 | 共享项目库，常驻/按需优先按 `knowledge_prefixes_json` 收窄 | 避免无关条线知识撑爆上下文 |
+| Wiki 与文件读写 (`list_wiki` / `search_wiki` / `read_wiki` / `write_wiki`) | 全项目范围 | 与本项目同一个 Wiki 授权；`wiki_prefixes_json` 的路径前缀只把这些页面排在前面，不缩小可读范围 | 让本方向的页面先排、先占预算，避免无关条线撑爆上下文 |
 | 跨分管直接互发消息 | ❌（由总控统筹） | ❌（严格禁止） | 防止无中心化网状互调引发 `17.2×` 错误放大；跨线依赖经总控 + `task_contract` |
 
 ### 6.2 全链路回执压缩协议（根治 Context Rot）
@@ -275,7 +274,8 @@ sequenceDiagram
 | [router-material.ts](../../service/router-material.ts#L17-L95) | `OPEN_REQUESTS_PAGE = 50`, `POINTER_ROOM = 1200`, `recentResumable = 8` | `router.openRequestsPage`, `router.materialRecentResumableLimit` | `internal` |
 | [messages.ts](../../service/messages.ts#L238) | `INTERNAL_PER_TURN_MAX = 10` | `router.internalEventsPerTurnMax` | `internal` |
 | [session-host.ts](../../service/session-host.ts#L66-L75) | `CONTROL_TIMEOUT_MS = 10s`, `TOOL_DRAIN_MS = 10s`, `STOP_GRACE_MS = 3s` | `router.controlTimeoutMs`, `router.toolDrainMs`, `router.stopGraceMs` | `internal` |
-| [knowledge-brief.ts](../../service/knowledge-brief.ts#L288) | `WORKAROUND_STALE_MS = 7d`, `MAX_CATALOG_TRIGGER_CHARS = 120` | `knowledge.workaroundStaleDays`, `knowledge.catalogTriggerMaxChars` | `internal` |
+| [wiki-brief.ts](../../service/wiki-brief.ts)（[wiki-limits.ts](../../service/wiki-limits.ts#L13-L19) 从设置项换算字节） | 每轮 brief / 快照 / 单页正文预算 | `wiki.briefLimitKb`、`wiki.snapshotLimitKb`、`wiki.entryLimitKb` | `advanced` |
+| [router-material.ts](../../service/router-material.ts#L23) | `DEFAULT_CATALOG_TRIGGER_CHARS = 120` | `wiki.catalogTriggerMaxChars` (默认 `120`) | `internal` |
 | [accept.ts](../../service/accept.ts#L50-L54) | `EPHEMERAL_PROJECT_FILE_TTL_MS = 7d`, `REVIEW_TOTAL_LIMIT = 512KiB`, `REVIEW_FILE_COUNT = 64` | `retention.ephemeralFileDays`, `review.maxTotalKb`, `review.maxFiles` | `internal` |
 | [dispatcher.ts](../../service/dispatcher.ts#L35-L42) | `TASK_PROJECT_FILES_LIMIT = 20`, `TASK_PROJECT_FILES_BYTES_LIMIT = 10MiB`, `RETIRE_AGAIN_MS = 60s` | `dispatch.maxProjectFiles`, `dispatch.maxProjectFilesMb`, `node.retireRetryMs` | `internal` |
 | [ledger.ts](../../service/ledger.ts#L184) | `IM_GROUP_CONTEXT_RING_MAX = 200` | `im.groupContextRingMax` | `internal` |
@@ -320,7 +320,7 @@ sequenceDiagram
 - **交付**：
   1. 账本迁移 `v55 → v56`（`project_lead` 表 + 现有表 nullable `lead_id` 扩展与索引升级）；
   2. 推广 `session-host.ts`、`router-material.ts`、`tools.ts` 至 `ScopeKey = (projectId, leadId)`，实现并行回合、硬锁 2 级工具作用域、`route_to_lead`、`ensure_lead`（常规 `advisory` 自主涌现 + 扩权/超限 `blocking` 拍板 + 看板一键撤回归并）、`propose_lead_retire`、分管自治决策与精确唤醒；
-  3. 落地 14 天自动休眠（`lead.dormantAfterDays`）与退役（含知识收口）状态机；
+  3. 落地 14 天自动休眠（`lead.dormantAfterDays`）与退役状态机；
   4. 触发器与入站 Webhook 支持确定性绑定 `lead_id`；
   5. 控制台项目页分管频道条、项目设置分管管理、决策看板分管归因。
 - **验收**：0 分管项目行为与 UI 零变化；多条线并行回合互不阻塞；Webhook 告警直达 `告警值守` 零污染总控；分管自主 `advisory` 决策进入看板并可一键复核/改选精确唤醒；超时未活动自动转 `dormant` 且新路由自动唤醒。

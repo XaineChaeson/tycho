@@ -1,6 +1,6 @@
 # 开工前实测结果（2026-11-04）
 
-对应 [phase1-design.md](../design/phase1-design.md) §12。每项写结论、证据位置和对设计的影响。这是开工前那一次实测的记录，表里“未测”的项后来多半测过了：之后的实测在 [nodes.md](../design/nodes.md) §12、[readonly.md](readonly.md)、[global-entry.md](global-entry.md) 和 `tests/fixtures/` 的实录里。
+对应 [phase1-design.md](../design/phase1-design.md) §12。每项写结论、证据位置和对设计的影响。这是开工前那一次实测的记录，表里“未测”的项后来多半测过了：之后的实测在 [nodes.md](../design/nodes.md) §12、[readonly.md](readonly.md) 和 `tests/fixtures/` 的实录里。
 
 | 实测 | 结论 | 证据 |
 |---|---|---|

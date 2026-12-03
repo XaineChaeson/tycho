@@ -71,22 +71,22 @@ test('router uses frozen pages, intersects both prefix grants and filters projec
 
 test('a host round keeps machine-scoped pages and says which machine each is for (P0-4)', async (t) => {
   const { wiki, projectId, page, publish, scope } = setup(t);
-  page('domains/host.md', 'HOST_BODY', ['machines: [' + 'DP-DM-XUEWZ' + ']']);
+  page('domains/host.md', 'HOST_BODY', ['machines: [' + 'gpu-01' + ']']);
   page('domains/office.md', 'OFFICE_BODY', ['machines: [office]']);
   page('domains/any.md', 'ANY_BODY');
   publish(['domains/']);
 
   // The host's own Router and Leads have no machine: they see every page, annotated.
   const host = await routerWiki(wiki, { projectId, today: scope.today }, limits);
-  assert.match(host.sections, /DP-DM-XUEWZ/);
-  assert.match(host.sections, /\[仅限机器: DP-DM-XUEWZ\]/);
+  assert.match(host.sections, /gpu-01/);
+  assert.match(host.sections, /\[仅限机器: gpu-01\]/);
   assert.match(host.sections, /domains\/any\.md/);
   assert.ok(!/\[仅限机器[^\]]*\]\s*\n[^\n]*domains\/any/.test(host.sections), '没有机器约束的页面不加标注');
 
   // A round on one machine sees only what that machine may run, with no annotation.
   const onOffice = await routerWiki(wiki, scope, limits);
   assert.match(onOffice.sections, /domains\/office\.md/);
-  assert.doesNotMatch(onOffice.sections, /domains\/host\.md|DP-DM-XUEWZ|HOST_BODY/);
+  assert.doesNotMatch(onOffice.sections, /domains\/host\.md|gpu-01|HOST_BODY/);
   assert.doesNotMatch(onOffice.sections, /\[仅限机器/);
 });
 

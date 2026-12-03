@@ -23,12 +23,12 @@ Tycho 直接编排你本机与服务器上已有的原生 CLI —— **Claude Co
 
 ## 核心设计
 
-**Tycho v0.2.62（账本 v60）在多台机器、多份登录之间异步派活，并记录可验收的交付。** 同机的调查、修改、测试与返工可以留在一个原生 Harness 会话，继续使用本机工具、内部 subagent 和 Skill 流程。
+**Tycho v0.2.62（账本 v61）在多台机器、多份登录之间异步派活，并记录可验收的交付。** 同机的调查、修改、测试与返工可以留在一个原生 Harness 会话，继续使用本机工具、内部 subagent 和 Skill 流程。
 
 | 你要做什么 | 在 Tycho 中怎样完成 |
 | --- | --- |
 | 选择预算 | 任务默认 `standard`，例行工作可选 `light`。各登录分别配置对应的模型和推理强度。 |
-| 指定上下文 | 在项目聊天框输入 `/` 选技能，用 `@` 引用项目可见的知识、Wiki、文件、任务、机器或算力池。 |
+| 指定上下文 | 在项目聊天框输入 `/` 选技能，用 `@` 引用项目可见的 Wiki 页面、文件、任务、机器或算力池。 |
 | 重试机器托管的分管 | 托管机器未收到回合时，分管保留消息并自动重试。也可在项目对话中选中该分管，点「立即重试本分管」。其他负责人继续工作。 |
 | 检查机器 | 机器页分别列出 Host 托管途径与本机 CLI 登录。点击算力池「需处理」可定位在线成员，CLI 可更新项与常驻机版本矩阵逐项对应。 |
 | 取得独立结论 | 跨模型独立复核默认关闭。代码、文件或非代码报告均可绑定复核；用 `review_focus` 写明要查的风险或证据，新会话会回避参与制作的执行器。 |
@@ -38,7 +38,7 @@ Tycho 直接编排你本机与服务器上已有的原生 CLI —— **Claude Co
 
 在独立 Git worktree 开 PR 时，把该 PR 的提交号写进回执，复核就会核对这个版本。`artifacts/` 下的文件按相对路径登记，子目录也会保留。
 
-[文档站](https://xainechaeson.github.io/tycho/docs/) · [退役 Role 的架构反思](docs/notes/2026-12-03-role-retirement.md)
+[文档站](https://xainechaeson.github.io/tycho/docs/) · [退役 Role 的架构反思](docs/notes/2026-12-03-role-retirement.md) · [知识为什么只剩一台 Git Wiki](docs/notes/2026-12-03-wiki-unification.md)
 
 - **100% 透传原生 CLI 与官方订阅** — 直接驱动真实的 `claude`、`codex`、`agy`、`dsh`，完整保留原厂工具链、MCP、技能与订阅额度，不重造套壳循环；负责人回合内实时插入（`steer`，已支持 Codex `turn/steer` 与 Gemini `agy acp` 并发 `session/prompt`）等跨执行器能力均收口在统一 `ADAPTERS` 能力契约，四家执行器均显式声明，核心编排层不写死执行器名称。
 - **单 SQLite 持久化账本** — 服务端零运行时依赖（Node 24 + `node:sqlite`）。先落意图再执行，数据库唯一索引保证单任务至多一个活跃轮次，断电重启如实核对现场。
@@ -46,7 +46,7 @@ Tycho 直接编排你本机与服务器上已有的原生 CLI —— **Claude Co
 - **零入站 SSH 的多机算力池** — 执行节点通过 `tycho node join` 主动外连主机，支持本机、24×7 公网云服务器、Tailscale 私有组网以及穿透公司代理的 NAT 反向隧道（含 SSH-over-WebSocket `:443`）。
 - **统一账号池与剩余额度容错** — 集中托管账号与单机本地登录按 `提供商 × 脱敏身份 × 机器` 统一编排，提供轻量档 `light` 与标准档 `standard`，全站统一剩余百分比口径，支持路由感知 `P1 → P2` 切号、项目级覆盖、本机额度插件与多机空闲自动升级 CLI。
 - **可插拔 IM 与插件级事件触发器** — 内置企业微信长连接、个人微信扫码（iLink）与飞书桥接，开放 `tycho-v1` 双向签名协议与群聊快慢分流接入任意 IM；支持 IANA 时区 Cron、账本事务内生命周期事件（`ready` / `accepted` / `merged` / `released`）与签名 Webhook。
-- **四层知识体系、GitHub 领域 Wiki 与跨项目协作** — 个人 dotfiles 边界清晰分离（L0）；账本短规则 + 原生 SQLite FTS5 检索 + 跨机 `SKILL.md` 镜像（L1）；Host 统一托管私有 GitHub 领域 Wiki，支持两级可见性与目录前缀隔离、内置零 Token 定期巡检、人类锁定区 CAS 保护与每轮零配置 / Streamable HTTP MCP（L2）；跨项目定版只读引用与任务交付契约（L3）。
+- **知识只剩一台 Git Markdown Wiki，技能与它正交** — 知识是数据目录下的一台 Git Markdown Wiki（零配置建库；需要时绑定私有 GitHub / Git 远端），按各项目被授权的提交读取，经目录级写策略与页级 CAS 写入，`## My Notes` 与人类锁定区受保护、已提交修订可一键 `Revert`。技能是另一回事：`<dataDir>/skills/<slug>/SKILL.md` 目录加账本绑定，另有 Git 技能源。四个工具（`list_wiki` / `search_wiki` / `read_wiki` / `write_wiki`）同时服务总控、各项目负责人与每轮零配置的 `tycho-wiki` MCP。
 - **分组项目管理与轻量全端客户端** — 控制台支持项目单分类分组与置顶，提供 Web 控制台、**3.6 MB Tauri 桌面薄壳**（Win / macOS / Linux）与 **iOS / Android 全屏 PWA**。
 
 连续上传失败、Worker 尚未开工时，Tycho 会延长重试间隔，节点恢复后自动接续。任务现场用灰色标出可识别的检索或比较命令返回的退出码 1，测试失败和执行器明确报告的错误仍列入诊断。
@@ -154,13 +154,13 @@ console.log(JSON.stringify({
 </details>
 
 <details>
-<summary>四层知识、GitHub 领域 Wiki、跨机技能、零配置 MCP 与安全边界</summary>
+<summary>Git Markdown Wiki、目录技能、零配置 MCP 与安全边界</summary>
 
-- **本地 Wiki 与恢复**。主机可在数据目录初始化 Git Wiki。不同页面可独立提交，同一页出现并发修改时需重新核对。每日备份为每个托管仓库保存 Git bundle。见[生产运维手册](docs/guide/operations.md)。
-- **GitHub 领域 LLM Wiki**：Host 统一拉取、按冻结提交索引（自动排除 `raw/`）、强制两级可见性与目录前缀隔离，内置每 6 小时零 Token 巡检（`review_after` 过期、断链、规则冲突对账），硬保护人类锁定区（`## My Notes` / `<!-- tycho:human-locked -->`），审批后自动提交并推送远端。
-- **零配置每轮 MCP 与 Streamable HTTP**：派发给 Claude Code 与 Codex 的轮次自动注入本轮专属 `tycho-knowledge` MCP（`0o600` 令牌文件，轮次结束自动吊销）；外部 CLI 可经 Streamable HTTP（`/api/knowledge/mcp/stream`）或 Stdio（`tycho knowledge-mcp --node`）接入。
-- **L1 规则、原生 FTS5 与跨机 `SKILL.md`**：内置中英混合 SQLite FTS5 + 别名检索与便携 JSONL 导入导出；主机以变更驱动方式维护 `<TYCHO_DATA>/skills/<slug>/SKILL.md` 增量镜像到授权节点（兜底异步刷新由 `node.skillsManifestRefreshMs` 控制），节点全局知识入口在稳态轮询时零 I/O 短路。
-- **跨项目协作**：支持跨项目单跳定版 SHA-256 只读引用与项目内生产者→消费者任务交付契约（带合并唤醒防雪崩保护）。
+- **本地 Wiki 与恢复**。主机会在数据目录里零配置初始化一台 Git Wiki；绑定远端后即被克隆与推送。不同页面可独立提交，同一页出现并发修改时需重新核对。每日备份为每个托管仓库保存 Git bundle。见[生产运维手册](docs/guide/operations.md)。
+- **按提交读取，按策略写入**：页面按冻结提交索引（自动排除 `raw/`），可见范围由授权的目录前缀决定；零 Token 巡检标出 `review_after` 过期、断链与规则冲突，人类锁定区（`## My Notes` / `<!-- tycho:human-locked -->`）受保护，主人同意的修订提交并可选推送；已提交的修订可一键回退。
+- **零配置每轮 MCP 与 Streamable HTTP**：派发给 Claude Code 与 Codex 的轮次自动注入本轮专属 `tycho-wiki` MCP（`0o600` 令牌文件，轮次结束自动吊销）；外部 CLI 可经 Streamable HTTP（`/api/wiki/mcp/stream`）或 Stdio（`tycho wiki-mcp --node`）接入。
+- **目录技能与 Git 技能源**：`<dataDir>/skills/<slug>/SKILL.md` 每一份都带账本绑定——是否参与派发注入、常驻还是按需加载、哪些项目与机器可以用；Git 技能源按自己的间隔把仓库里的子目录同步进这个目录；只存在于某台机器上的技能按那台机器单列。
+- **项目内任务交付契约**：生产者→消费者契约带合并唤醒防雪崩保护，跨项目只读引用已随单轨知识退役。
 - **控制台**：侧栏的总览、决策看板和用量分别处理待办、跨项目决策与耗时；进入项目后可直接对话或跟进工作，点开任务查看证据。宽屏并排显示相关详情，窄屏按需展开。运行边界见[安全说明](SECURITY.md)。
 
 </details>

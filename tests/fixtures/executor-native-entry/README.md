@@ -1,6 +1,6 @@
-# 执行器的全局指令入口与自带记忆：实录
+# 执行器的原生指令入口与自带记忆：实录
 
-2026-11-10 在这台 Windows 工作站上录的，依据和结论见 [docs/spike/global-entry.md](../../../docs/spike/global-entry.md)。
+2026-11-10 在这台 Windows 工作站上录的，为的是弄清每个执行器自己从哪个文件读全局指令。
 路径里的用户名换成了 `owner`，录制目录换成了 `C:\work\probe`、`C:\work\codex-home`。没有一条调过模型、花过额度。
 
 ## claude-2.1.303-win
