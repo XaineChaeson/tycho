@@ -39,7 +39,7 @@ import {
 } from '../shared/task-semantics.ts';
 import type { MachineInputs } from '../shared/machine-inputs.ts';
 import { accountLabelOf, accountNameProblem, ACCOUNT_NAME_MAX_CHARS, LOGIN_ALIASES_SETTING_KEY, loginName as displayLogin, machineLoginName, NO_CREDENTIAL_TEXT, parseLoginAliases, planLabelOf, retiredTier, type RetiredTier, type ExecutorIdentity } from '../shared/logins.ts';
-import type { NodeFacts, NodeSourceHead } from '../shared/node-protocol.ts';
+import type { NodeFacts, NodeSourceHead, NotStartedPhase } from '../shared/node-protocol.ts';
 import { sameConfig, loginConfig, machineConfig, inRange, machineAllowed } from '../runner/snapshot.ts';
 import type { Executors, ModelInfo, Provider, Tier, Usage } from '../adapters/types.ts';
 import { insertUsage, keepDroppedRuns, normalizeRunUsage, recentLoginTelemetry, usageReport, type LoginTelemetry, type UsageOwner, type UsageQuery, type UsageReport } from './usage.ts';
@@ -962,6 +962,7 @@ export interface SettleOptions {
   // The machine's evidence that no Worker of this round ever ran, with why: the round did
   // not start, though its gate was taken. Nothing it was bound to was delivered.
   workerNotStarted?: string;
+  workerNotStartedPhase?: NotStartedPhase;
   // Where the round's code stood when it was over, as its machine read it (docs/design/
   // code-sources.md §8 第 4、6 条). Kept in the Run's error_json: a
   // review is bound to it, and the first round's `start` is the Task's start.
@@ -1038,6 +1039,7 @@ export interface LedgerOptions {
   onOAuthLeaseAuthFailure?: (loginId: string, ref: string) => void;
   // Optional Host-managed GitHub token reader used by Git LLM Wiki clone/pull/push operations.
   githubToken?: () => string | null;
+  sourceFailoverAvailable?: (task: TaskRow, loginId: string, poolId: string, failedMachineUid: string) => boolean;
   onContractMessage?: (messageId: string) => void;
 }
 
@@ -1208,12 +1210,25 @@ export function neverStarted(run: Pick<RunRow, 'exit_kind' | 'error_json'>): boo
 
 const INVALID_SESSION_RE = /(?:session|thread|conversation).{0,120}(?:not found|does not exist|expired|invalid)|(?:invalid|unknown) (?:session|thread|conversation)/i;
 const EARLY_FAILOVER_NO_BACKUP = '启动失败，同一算力池内没有可换用的合格登录';
+const NO_BACKUP_MACHINE = '同一算力池内没有可用原登录重试的其他合格机器';
+// Old nodes only reported the canonical message from prepareSource / the SSH bridge.
+const LEGACY_SOURCE_FAILURE = /没能把仓库 .* 克隆到任务目录里|远端克隆仓库失败|克隆下来的仓库里签不出|这一轮的代码(?:来源读不出来|是这台机器上的文件夹)|代码来源的绑定身份不能|任务工作目录里的代码副本用不了/s;
+const SOURCE_CONFIG_FAILURE = /permission denied|access denied|authentication failed|repository .*not found|host key verification failed|could not read username|transport .*not allowed|(?:error: |HTTP\s+)(?:401|403|404)\b|EACCES|EPERM|没有访问权限|没有权限|托管 GitHub Token|签不出提交|代码来源读不出来|代码来源的绑定身份不能/i;
+
+function notStartedPhaseOf(opts: SettleOptions): NotStartedPhase | undefined {
+  if (opts.workerNotStartedPhase) return opts.workerNotStartedPhase;
+  if (LEGACY_SOURCE_FAILURE.test(opts.workerNotStarted ?? '')) return 'source';
+  if (opts.workerNotStarted?.includes('开不出这一轮交东西的 artifacts/ 目录')) return 'workspace';
+  return undefined;
+}
+
 interface EarlyFailover {
   v: 1;
   revision: number;
   attempt: 1;
   from_login_uid: string;
   pool_id: string | null;
+  exclude_machine_uids?: string[];
   proof: 'worker_not_started';
   elapsed_ms: number;
 }
@@ -2457,11 +2472,15 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   }
 
   function failoverLogins(task: TaskRow, origin: FailoverOrigin): string[] {
-    if (task.login_id !== null || !ordinaryTask(task) || sourceRefusalOf(task)) return [];
+    if (!ordinaryTask(task) || sourceRefusalOf(task)) return [];
     const { run, mark } = origin;
     const prior = JSON.parse(run.snapshot_json) as { executor?: string; login?: LoginConfig; login_identity_keys?: string[]; source?: SnapshotSource };
     const pinned = task.source_json === null ? null : (JSON.parse(task.source_json) as TaskSource).pinned;
     if ((prior.source?.binding_key ?? null) !== (pinned === null ? null : bindingKey(pinned))) return [];
+    if (mark.exclude_machine_uids) {
+      return pinned?.kind !== 'folder' && !api.loginRefusal(task, mark.from_login_uid) ? [mark.from_login_uid] : [];
+    }
+    if (task.login_id !== null) return [];
     const fromExecutor = prior.login?.executor ?? prior.executor;
     if (!fromExecutor) return [];
     const oldRef = runCredentialRef(run);
@@ -3198,6 +3217,13 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   function afterLoss(task: TaskRow, basis: LostBasis, run?: RunRow): { state: 'queued' } | { state: 'held'; reason: string } {
     if (basis === 'superseded') return { state: 'held', reason: SUPERSEDED_REASON };
     if (readSetting<RestoreMark | null>('restore', null)) return { state: 'held', reason: RESTORE_HOLD_REASON };
+    if (basis === 'not_started' && run) {
+      const originId = (JSON.parse(run.snapshot_json) as { early_failover_of?: string }).early_failover_of;
+      const origin = originId ? loadRun(originId) : undefined;
+      if (origin && retryHistory(origin).early_failover?.exclude_machine_uids) {
+        return { state: 'held', reason: `${JSON.parse(origin.error_json!).reason}。跨机重试时，备选机器没有接下这一轮` };
+      }
+    }
     const lost = lostInARow(task.id);
     if (basis !== 'not_started' && lost >= lostLimit()) return { state: 'held', reason: `连续 ${lost} 次执行都丢失` };
     writeChange(db, 'task.continue', RUNNER, { taskId: task.id, ...(run ? { runId: run.id } : {}) }, {
@@ -6722,9 +6748,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
-    earlyFailoverPlacement(task: TaskRow): { runId: string; poolId: string | null; loginIds: string[] } | undefined {
+    earlyFailoverPlacement(task: TaskRow): { runId: string; poolId: string | null; loginIds: string[]; excludeMachineUids?: string[]; failureReason?: string } | undefined {
       const origin = pendingEarlyFailover(task);
-      return origin && { runId: origin.run.id, poolId: origin.mark.pool_id, loginIds: failoverLogins(task, origin) };
+      return origin && { runId: origin.run.id, poolId: origin.mark.pool_id, loginIds: failoverLogins(task, origin),
+        ...(origin.mark.exclude_machine_uids ? { excludeMachineUids: origin.mark.exclude_machine_uids,
+          failureReason: JSON.parse(origin.run.error_json!).reason as string } : {}) };
     },
 
     createRun(
@@ -6758,8 +6786,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         const failover = api.earlyFailoverPlacement(task);
         if (fields.failoverOf !== failover?.runId || (failover &&
-          (!failover.loginIds.includes(loginId) || failover.poolId !== (machine.poolId ?? null) || fields.snapshot.session_ref !== undefined))) {
-          throw new InputError('启动失败后的换号意图、算力池或候选登录已变更');
+          (!failover.loginIds.includes(loginId) || failover.poolId !== (machine.poolId ?? null) || failover.excludeMachineUids?.includes(machine.uid!) || fields.snapshot.session_ref !== undefined))) {
+          throw new InputError('启动失败后的重试意图、算力池、机器或候选登录已变更');
         }
         if (fields.dispatchVersion !== undefined || failover) {
           const state = api.loginState(loginId);
@@ -6877,8 +6905,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         const rehostTask = loadTask(run.task_id);
         requireMachine(rehostTask, held, machine.id);
-        if (snapshot.early_failover_of !== undefined && (current.poolId ?? null) !== snapshot.placement_pool_id) {
-          throw new InputError('换号重试不能跨算力池');
+        if (typeof snapshot.early_failover_of === 'string') {
+          const mark = retryHistory(loadRun(snapshot.early_failover_of)).early_failover;
+          if ((current.poolId ?? null) !== snapshot.placement_pool_id || mark?.exclude_machine_uids?.includes(current.uid!)) {
+            throw new InputError('启动重试只能使用原算力池内未排除的机器');
+          }
         }
         const previousCapture=captureOf(run);
         if(previousCapture){
@@ -7161,15 +7192,19 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           return Boolean(history.early_failover || history.startup_network_retry || history.resume_failed);
         });
         const failureReasonText = opts.reason ?? opts.workerNotStarted ?? '';
+        const phase = notStartedPhaseOf(opts);
+        const machineFailure = phase === 'source' || phase === 'workspace';
         const deterministicConfigFailure = /does not support reasoning effort|unknown model|invalid model|model\b[^.\n]*\bnot found|unsupported (?:model|parameter|effort|provider)/i.test(failureReasonText);
         const invalidRef = usedSessionRef !== null && INVALID_SESSION_RE.test(failureReasonText);
         const earlyFamily = failedWithoutWork && ordinaryTask(task) && workerNotStarted
-          && elapsed >= 0 && elapsed < 60_000 && !deterministicConfigFailure;
+          && elapsed >= 0 && elapsed < 60_000 && !deterministicConfigFailure
+          && !(machineFailure && SOURCE_CONFIG_FAILURE.test(opts.workerNotStarted ?? ''));
         const placement = JSON.parse(run.snapshot_json) as { placement_pool_id?: string | null; machine_uid?: string };
         const attempt: EarlyFailover | undefined = earlyFamily && !budgetSpent && run.login_id && placement.machine_uid
-          && (typeof placement.placement_pool_id === 'string' || placement.placement_pool_id === null)
+          && (typeof placement.placement_pool_id === 'string' || (!machineFailure && placement.placement_pool_id === null))
+          && (!machineFailure || options.sourceFailoverAvailable?.(task, run.login_id, placement.placement_pool_id!, placement.machine_uid))
           ? { v: 1, revision: task.revision, attempt: 1, from_login_uid: run.login_id, pool_id: placement.placement_pool_id,
-              proof: 'worker_not_started', elapsed_ms: elapsed }
+              proof: 'worker_not_started', elapsed_ms: elapsed, ...(machineFailure ? { exclude_machine_uids: [placement.machine_uid] } : {}) }
           : undefined;
         const earlyFailover = attempt && failoverLogins(task, { run, mark: attempt }).length > 0 ? attempt : undefined;
         const resumeAutoFallback = failedWithoutWork && opts.workerNotStarted === undefined && !budgetSpent && !deterministicConfigFailure && invalidRef
@@ -7181,10 +7216,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           : undefined;
         const lostReasonText = lostDetail ? `${LOST_TEXT[basis]}（${lostDetail}）` : LOST_TEXT[basis];
         const reason = outcome.state === 'held'
-          ? (earlyFamily && !budgetSpent && !earlyFailover ? `${outcome.reason}。${EARLY_FAILOVER_NO_BACKUP}` : outcome.reason)
+          ? (earlyFamily && !budgetSpent && !earlyFailover ? `${outcome.reason}。${machineFailure ? NO_BACKUP_MACHINE : EARLY_FAILOVER_NO_BACKUP}` : outcome.reason)
           : outcome.state === 'continue' ? lostReasonText : outcome.state === 'requeue' ? (outcome.exitKind === 'auth' ? authReason(run.login_id) : QUOTA_REASON) : undefined;
         const never = opts.workerNotStarted === undefined ? {}
-          : workerNotStarted ? { worker_not_started: opts.workerNotStarted }
+          : workerNotStarted ? { worker_not_started: opts.workerNotStarted, ...(phase ? { not_started_phase: phase } : {}) }
             : { worker_start_conflict: true };
         const stood = opts.sourceHead === undefined ? {} : { source_head: opts.sourceHead };
         const fallbackMark = { ...(clearRef ? { resume_failed: true } : {}), ...(earlyFailover ? { early_failover: earlyFailover } : {}) };

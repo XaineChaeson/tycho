@@ -150,6 +150,7 @@ function PlaceLink({ place: { to, titleKey, icon: Icon }, count, countLabel, sub
       <span className="min-w-0 flex-1 truncate">{t(titleKey)}</span>
       {count ? (
         <span
+          title={countLabel}
           aria-label={countLabel ?? t('nav.waitingCount', { count })}
           className={cn(
             'rounded-full px-1.5 text-xs leading-[18px] font-semibold tabular-nums',
@@ -616,6 +617,8 @@ export function Shell() {
       && (task.project_id == null || !archived.has(task.project_id)),
   ).length + openProjectDecisions;
   const knowledgeAwaiting = overview?.counts.knowledge_awaiting ?? 0;
+  const poolOutdated = overview?.counts.pool_outdated_nodes ?? 0;
+  const poolUnreported = overview?.counts.pool_unreported_nodes ?? 0;
   const pendingJoins = overview?.counts.pending_joins ?? 0;
   const notes: BannerNote[] = [
     ...(!connected && lastUpdate ? [{ text: t('nav.disconnected', { at: formatTime(lastUpdate) }) }] : []),
@@ -929,7 +932,9 @@ export function Shell() {
                 onNavigate={shut}
                 {...(place.to === '/knowledge' && knowledgeAwaiting > 0
                   ? { count: knowledgeAwaiting, countLabel: t('nav.knowledgeAwaiting', { count: knowledgeAwaiting }), subtle: true }
-                  : {})}
+                  : place.to === '/machines' && poolOutdated + poolUnreported > 0
+                    ? { count: poolOutdated + poolUnreported, countLabel: t('mach.pool.sidebarVersions', { outdated: poolOutdated, unreported: poolUnreported }), subtle: true }
+                    : {})}
               />
             ))}
           </nav>

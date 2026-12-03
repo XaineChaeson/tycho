@@ -421,7 +421,7 @@ test('桥接可写轮：托管 Token 走无密钥 HTTPS + 远端一次性 askpas
   // The clone goes to the keyless HTTPS address, through the helper, with the machine's own
   // credential helpers emptied and the interactive question put back to its default for this one
   // command (a machine configured `credential.interactive=never` would otherwise skip the askpass).
-  assert.match(launch, /git -c credential\.helper= -c credential\.interactive=auto clone --quiet 'https:\/\/github\.com\/acme\/private-repo\.git' "\$CWD"/);
+  assert.match(launch, /git -c credential\.helper= -c credential\.interactive=auto -c protocol\.ssh\.allow=never clone --quiet 'https:\/\/github\.com\/acme\/private-repo\.git' "\$CWD"/);
   assert.equal(launch.includes("'git@github.com:acme/private-repo.git'"), false, '不再用 SSH 地址取');
   assert.equal(launch.includes('--no-checkout'), false, '可写轮照旧由克隆签出');
   // The fetch's helper is written on the remote machine, holds no secret, and this script's own
@@ -462,7 +462,7 @@ test('桥接只读轮：联网只取代码，签出与 Worker 都拿不到那四
 
   // The network fetches without checking anything out: the commit is signed out afterwards, by a
   // local command with none of that credential in its environment.
-  assert.match(launch, /git -c credential\.helper= -c credential\.interactive=auto clone --quiet --no-checkout 'https:\/\/github\.com\/acme\/private-repo\.git' "\$CWD"/);
+  assert.match(launch, /git -c credential\.helper= -c credential\.interactive=auto -c protocol\.ssh\.allow=never clone --quiet --no-checkout 'https:\/\/github\.com\/acme\/private-repo\.git' "\$CWD"/);
   assert.match(launch, /unset GIT_ASKPASS TYCHO_GITHUB_TOKEN/);
   assert.match(launch, new RegExp(`checkout --quiet --detach '${head}'`));
   assert.match(launch, /remote remove origin/);

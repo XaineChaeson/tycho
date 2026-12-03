@@ -627,7 +627,7 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
   // Helper to verify poll + credential scoping for a given run, in the order a client works:
   // the poll (which carries this client's capabilities and answers with the start command), then
   // the credential request the command asks for.
-  async function checkRunTokenDelivery(targetTaskId: string, targetRunId: string, capabilities?: Record<string, unknown>, refused = false): Promise<{ credStatus: number; credBody: NodeCredentialAnswer | null; pollGithub: boolean | undefined }> {
+  async function checkRunTokenDelivery(targetTaskId: string, targetRunId: string, capabilities?: Record<string, unknown>, refused: boolean | 'source' = false): Promise<{ credStatus: number; credBody: NodeCredentialAnswer | null; pollGithub: boolean | undefined }> {
     const pPromise = fetch(`${base}/api/node/poll`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${nodeToken}`, 'Content-Type': 'application/json' },
@@ -646,7 +646,7 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
       env: {},
       credential: null,
     });
-    const delivery = refused ? assert.rejects(sPromise, /需要升级/) : sPromise;
+    const delivery = refused === true ? assert.rejects(sPromise, /需要升级/) : sPromise;
     const pRes = await pPromise;
     assert.equal(pRes.status, 200);
     const pJson = (await pRes.json()) as NodePollAnswer;
@@ -655,7 +655,11 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
     if (pJson.command?.kind === 'start') {
       nodes.report(machine.id, pJson.command.id, true, { code: 0, confirmed: true, pid: 123, started_at: new Date().toISOString() });
     }
-    await delivery;
+    const ack = await delivery as { not_started_phase?: string; error?: string } | undefined;
+    if (refused === 'source') {
+      assert.equal(ack?.not_started_phase, 'source');
+      assert.match(ack?.error ?? '', /0\.2\.61/);
+    }
     const cRes = await fetch(`${base}/api/node/runs/${encodeURIComponent(targetRunId)}/credential`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${nodeToken}`, 'Content-Type': 'application/json' },
@@ -754,6 +758,21 @@ test('HTTP routes /api/github* and /api/node/runs/:id/credential + /api/node/pol
   const roFolder = await checkRunTokenDelivery(roFolderTask.id, roFolderRun.id, { independent_review: true });
   assert.equal(roFolder.credStatus, 409);
   assert.equal(roFolder.pollGithub, undefined);
+
+  const sshProject = f.ledger.createProject({ name: 'SSH GitHub', logins: ['t1'] }, USER);
+  f.ledger.setProjectSources(sshProject, [{ kind: 'repo', url: 'git@github.com:acme/test-repo.git' }], USER);
+  const sshTask = f.ledger.createTask({ projectId: sshProject, title: 'SSH checkout', goal: 'fetch', acceptance: 'checkout' }, USER);
+  f.ledger.queueTask(sshTask.id, USER);
+  const sshRun = f.ledger.createRun(sshTask.id, { login: account, machine, expectedRevision: sshTask.revision,
+    snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'fetch', source: snapshotSourceOf(f.ledger.projectSources(sshProject)[0]!) } }, USER);
+  const unsupported = await checkRunTokenDelivery(sshTask.id, sshRun.id, {}, 'source');
+  assert.equal(unsupported.credStatus, 409);
+  const deniedSnapshot = await fetch(`${base}/api/node/runs/${sshRun.id}/snapshot`, { headers: { Authorization: `Bearer ${nodeToken}` } });
+  assert.equal(deniedSnapshot.status, 409);
+  assert.match(await deniedSnapshot.text(), /0\.2\.61/);
+  const upgraded = await checkRunTokenDelivery(sshTask.id, sshRun.id, { github_https_fetch: true });
+  assert.equal(upgraded.pollGithub, true);
+  assert.equal(upgraded.credStatus, 200);
 
   // Writable run on a non-GitHub project (e.g. GitLab or no repo source) must NOT receive github: true or github_token.
   const nonGhProjectId = f.ledger.createProject({ name: '非 GitHub 项目', logins: ['t1'] }, USER);

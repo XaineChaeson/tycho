@@ -45,7 +45,7 @@ const FOLDER_MISSING = (path: string): string => `这一轮的代码是这台机
 const FOLDER_UNWRITABLE = (path: string): string => `这一轮的代码是这台机器上的文件夹 ${path}，它不可写（只读，或者没有权限）：这一轮没有开工`;
 // What git said goes into the reason itself, cut and stripped: the log beside the round is not
 // read by anything, so a DNS failure or a full disk would never be seen otherwise.
-const CLONE_FAILED = (url: string, said: string): string => `没能把仓库 ${url} 克隆到任务目录里${said === '' ? '（多半是这台机器没有访问权限）' : `：${said}`}：这一轮没有开工`;
+const CLONE_FAILED = (url: string, transport: string, said: string): string => `没能把仓库 ${url} 克隆到任务目录里（${transport}）${said === '' ? '（多半是这台机器没有访问权限）' : `：${said}`}：这一轮没有开工`;
 const CHECKOUT_FAILED = (commit: string, said: string): string => `克隆下来的仓库里签不出提交 ${commit}${said === '' ? '' : `：${said}`}：这一轮没有开工`;
 // A read-only round that named no commit gets the cloned HEAD, detached outside the fetch: when
 // that detach itself fails there is no code for the round to be checked against.
@@ -86,6 +86,12 @@ export function fetchTransportOf(url: string, githubEnv?: Record<string, string>
   return overHttps === null ? { url } : { url: overHttps, env: githubEnv };
 }
 
+export function fetchTransportName(fetch: FetchTransport): string {
+  if (fetch.env !== undefined) return 'https+askpass';
+  if (/^(?:ssh:\/\/|[^/:]+@[^/:]+:)/i.test(fetch.url)) return 'ssh';
+  return fetch.url.match(/^([a-z]+):\/\//i)?.[1] ?? 'local';
+}
+
 // The arguments one git command that reaches the network with the host's GitHub credential of
 // this round is run with, ahead of its own:
 //
@@ -99,11 +105,14 @@ export function fetchTransportOf(url: string, githubEnv?: Record<string, string>
 //     What this program wants is exactly what the default means: ask through the helper, never
 //     through a terminal (`GIT_TERMINAL_PROMPT=0` is in the environment either way).
 //
+//   - protocol.ssh.allow=never refuses a global url.*.insteadOf that rewrites the managed
+//     HTTPS URL to SSH, including a mirror fetch that uses its configured origin.
+//
 // A command that is not given that credential gets none of this either: clearing a helper of the
 // machine's for a local command would be a change with nothing behind it, and the machine's own
 // git configuration is the machine's.
 export const githubCredentialArgs = (fetch: Pick<FetchTransport, 'env'>): string[] =>
-  fetch.env === undefined ? [] : ['-c', 'credential.helper=', '-c', 'credential.interactive=auto'];
+  fetch.env === undefined ? [] : ['-c', 'credential.helper=', '-c', 'credential.interactive=auto', '-c', 'protocol.ssh.allow=never'];
 
 // The debug variables git would echo a request's headers into. A trace of a fetch that carries the
 // host's token writes the credential — or the `Authorization` header it is spent in — into that
@@ -394,6 +403,7 @@ function cloneWithMirror(
   noCheckout: boolean,
   log: string,
 ): { ok: true } | { ok: false; said: string } {
+  appendSaid(log, `取源传输：${fetchTransportName(fetch)}\n`);
   const baseArgs = noCheckout ? ['clone', '--quiet', '--no-checkout'] : ['clone', '--quiet'];
   // The mirror is a copy of the address as this round reaches it, and is cached under that
   // address: its own `origin` is what a later round's `fetch` asks, so a mirror made over one
@@ -428,7 +438,7 @@ function keptRepo(box: RunBox, source: Extract<SnapshotSource, { kind: 'repo' }>
     rmSync(incoming, { recursive: true, force: true });
     const cloned = cloneWithMirror(box, fetch, incoming, false, log);
     if (!cloned.ok) {
-      return CLONE_FAILED(source.url, cloned.said);
+      return CLONE_FAILED(source.url, fetchTransportName(fetch), cloned.said);
     }
     // A commit needs an identity, and the machine may have none. This clone belongs to the
     // Worker, so one is set here only where there is nothing to inherit — locally, with no
@@ -463,7 +473,7 @@ function ownCheckout(box: RunBox, source: Extract<SnapshotSource, { kind: 'repo'
   // written afterwards, by a local command with none of that credential in its environment.
   const cloned = cloneWithMirror(box, fetch, own, true, log);
   if (!cloned.ok) {
-    return CLONE_FAILED(source.url, cloned.said);
+    return CLONE_FAILED(source.url, fetchTransportName(fetch), cloned.said);
   }
   const checkoutFrom = wordsAt(log);
   const at = source.commit === undefined ? [] : [source.commit];

@@ -902,7 +902,7 @@ test('list_machines 说清机器跑的版本和换版状态，三种说法都在
     const result = await tools.call('list_machines', {}, { actor: 'router' }, { projectId: f.projectId });
     return (JSON.parse(result.content[0]!.text) as { id: string; tycho: string }[]).find(({ id }) => id === 'h1')!.tycho;
   };
-  assert.equal(await listed(), '没报版本（客户端太旧，重启一次它就会跟上）');
+  assert.equal(await listed(), '未上报版本');
   reported = { version: '0.1.500', at: new Date().toISOString(), upgrade: null };
   assert.equal(await listed(), 'tycho 0.1.500');
   reported = { version: '0.1.400', at: new Date(Date.now() - 90_000).toISOString(), upgrade: { state: 'failed', target: '0.1.500', detail: '磁盘满了' } };

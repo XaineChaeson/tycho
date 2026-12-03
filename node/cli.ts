@@ -47,7 +47,7 @@ const NODE_HELP = `tycho node：让这台机器自己连回主机
                              （0 是标准输入），不用六位数、不用放行，然后常驻。材料不要写在
                              命令行上。任务结束、这台机器空闲后，它自己注销并退出
   tycho node join --to <主机地址> --pool <池名> --token-fd <n>
-                             [--ephemeral] [--one-shot] [--labels <a,b>] [--external-id <id>]
+                             [--ephemeral] [--one-shot] [--no-auto-update] [--labels <a,b>] [--external-id <id>]
                              [--data-dir <目录>] [--workdir-root <目录>] [--home-projection manage|none]
                              加入算力池：从文件描述符 n 读池令牌（不要写在命令行上），免放行。
                              --ephemeral 默认 --home-projection=none（不改写 ~/.claude 等全局配置）
@@ -55,7 +55,7 @@ const NODE_HELP = `tycho node：让这台机器自己连回主机
                              [--ssh-key <私钥>] [--remote-dir <远端目录>] [--labels <a,b>] [--ephemeral]
                              从跳板机以确定性 SSH 桥接无公网机器到算力池（零 LLM 消耗、主机不存私钥）
   tycho node run [--to <主机地址>] [--name <名字>] [--data-dir <目录>] [--workdir-root <目录>]
-                             [--home-projection manage|none] [--one-shot]
+                             [--home-projection manage|none] [--no-auto-update] [--one-shot]
                              用这台机器已经加入过的身份常驻
   tycho node status [--data-dir <目录>]
                              这台机器是谁、加入过没有、客户端在不在跑、主机答不答
@@ -400,10 +400,14 @@ function clientEntry(cli: NodeCli): string {
 // the supervisor leaves with it. It takes no client lock and writes no client.json: those belong
 // to the client it starts.
 //
-// FROZEN command line: `node run --to <地址> [--name <名字>] [--log <文件>]`. This code keeps
-// running the old program's version until something restarts the supervisor itself, so it may
-// carry nothing else, and the flags it passes may not change shape.
-async function supervise(cli: NodeCli, origin: string, name: string | undefined): Promise<number> {
+// The original --to/--name/--log invocation remains valid across generations. A pool
+// enrollment also forwards its resident options; the enrollment token is consumed only by join.
+async function supervise(cli: NodeCli, origin: string, name: string | undefined, flags: Record<string, string | true | undefined>): Promise<number> {
+  const residentArgs: string[] = [];
+  for (const flag of ['data-dir', 'workdir-root', 'home-projection', 'pool', 'labels', 'external-id']) {
+    const value = flags[flag];
+    if (typeof value === 'string') residentArgs.push('--' + flag, value);
+  }
   let child: ReturnType<typeof spawn> | null = null;
   const keep = (): void => {};
   // Ctrl+C reaches the client in the same console (stdio is inherited): the supervisor waits for
@@ -424,6 +428,7 @@ async function supervise(cli: NodeCli, origin: string, name: string | undefined)
       '--to', origin,
       ...(name === undefined ? [] : ['--name', name]),
       ...(cli.logFile === undefined ? [] : ['--log', cli.logFile]),
+      ...residentArgs,
     ];
     const running = spawn(process.execPath, args, {
       stdio: 'inherit',
@@ -591,21 +596,13 @@ export async function nodeCommand(cli: NodeCli, args: string[]): Promise<number>
     throw new UsageError('tycho node 后面要跟 join、run、bridge、status、leave 之一');
   }
 
+  const residentFlags = {
+    to: true, name: true, 'one-shot': false, 'no-auto-update': false, 'home-projection': true,
+    'data-dir': true, 'workdir-root': true, pool: true, labels: true, 'external-id': true,
+  };
+
   if (action === 'join') {
-    const flags = parse(rest, {
-      to: true,
-      name: true,
-      'material-fd': true,
-      pool: true,
-      'token-fd': true,
-      ephemeral: false,
-      'one-shot': false,
-      labels: true,
-      'external-id': true,
-      'home-projection': true,
-      'data-dir': true,
-      'workdir-root': true,
-    });
+    const flags = parse(rest, { ...residentFlags, 'material-fd': true, 'token-fd': true, ephemeral: false });
     const effectiveDataDir = typeof flags['data-dir'] === 'string' ? resolve(flags['data-dir']) : cli.dataDir;
     mkdirSync(effectiveDataDir, { recursive: true });
     const identity = identityOf(effectiveDataDir);
@@ -669,16 +666,16 @@ export async function nodeCommand(cli: NodeCli, args: string[]): Promise<number>
     clearPendingJoin(identity);
     // Joining again is the owner asking this machine to take work again.
     clearLeave(identity);
-    const customResident = ephemeral || oneShot || homeProjection === 'none' || workdirRoot !== undefined || typeof flags['data-dir'] === 'string';
-    if (isSupervised() || customResident) {
+    const skipReleaseFollow = ephemeral || oneShot || flags['no-auto-update'] === true;
+    if (isSupervised() || skipReleaseFollow) {
       return resident(cli, identity, token, origin, name, {
         homeProjection,
         ...(workdirRoot === undefined ? {} : { workdirRoot }),
         oneShot,
-        skipReleaseFollow: ephemeral || oneShot,
+        skipReleaseFollow,
       });
     }
-    return supervise(cli, origin, name);
+    return supervise(cli, origin, name, flags);
   }
 
   if (action === 'bridge') {
@@ -766,14 +763,7 @@ export async function nodeCommand(cli: NodeCli, args: string[]): Promise<number>
   }
 
   if (action === 'run') {
-    const flags = parse(rest, {
-      to: true,
-      name: true,
-      'one-shot': false,
-      'home-projection': true,
-      'data-dir': true,
-      'workdir-root': true,
-    });
+    const flags = parse(rest, residentFlags);
     const effectiveDataDir = typeof flags['data-dir'] === 'string' ? resolve(flags['data-dir']) : cli.dataDir;
     const identity = identityOf(effectiveDataDir);
     const known = readOrigin(identity);
@@ -785,18 +775,18 @@ export async function nodeCommand(cli: NodeCli, args: string[]): Promise<number>
     const oneShot = flags['one-shot'] === true;
     const homeProjection = parseHomeProjection(flags['home-projection'], 'manage');
     const workdirRoot = typeof flags['workdir-root'] === 'string' ? resolve(flags['workdir-root']) : undefined;
-    const customResident = oneShot || homeProjection === 'none' || workdirRoot !== undefined || typeof flags['data-dir'] === 'string';
+    const skipReleaseFollow = oneShot || flags['no-auto-update'] === true;
     // The supervisor stays while the client changes versions under it; a client it started
     // directly is the one that takes the lock and polls (docs/design/nodes.md §1.4).
-    if (isSupervised() || customResident) {
+    if (isSupervised() || skipReleaseFollow) {
       return resident(cli, identity, token, origin, name, {
         homeProjection,
         ...(workdirRoot === undefined ? {} : { workdirRoot }),
         oneShot,
-        skipReleaseFollow: oneShot,
+        skipReleaseFollow,
       });
     }
-    return supervise(cli, origin, name);
+    return supervise(cli, origin, name, flags);
   }
 
   if (action === 'status') {

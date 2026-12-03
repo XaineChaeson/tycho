@@ -269,6 +269,15 @@ test('pool nodes NEVER auto-drain in dispatcher even when idle, and tools expose
   await dispatcher.tick();
   assert.equal(machines.list().find((m) => m.id === joined.machine_id)?.drainAt, undefined, 'idle pool node must NOT be auto-drained by host');
 
+  const facts = { node_id: 'a'.repeat(32), name: 'gpu-1', hostname: 'gpu-1.local', platform: 'linux' };
+  const poll = (tycho_version: string, capabilities?: { github_https_fetch: boolean }) =>
+    nodes.poll(joined.machine_id, { facts: { ...facts, tycho_version, auto_update: false }, capabilities, runs: [], output_ready: true });
+  await poll('0.2.60');
+  assert.equal(nodes.supportsGitHubHttpsFetch(joined.machine_id), false);
+  await poll('0.2.61', { github_https_fetch: false });
+  assert.equal(nodes.supportsGitHubHttpsFetch(joined.machine_id), false, 'explicit capability wins');
+  await poll('0.2.61');
+  assert.equal(nodes.supportsGitHubHttpsFetch(joined.machine_id), true);
   // Tools integration: list_pools, create_task with pool_id + target_labels, ensure_lead with default_pool_id, retire_pool_node, confirm_machine_destroyed
   const tools = createTools({
     ledger: f.ledger,
@@ -276,16 +285,22 @@ test('pool nodes NEVER auto-drain in dispatcher even when idle, and tools expose
     logins,
     machines,
     nodes,
+    nodeRelease: { host: '0.2.62', reported: nodes.reportedRelease },
     accept: { async accept() { return { task: f.ledger.getTask('x')! }; } } as never,
   });
   const here = { projectId: f.projectId };
 
   const poolsRes = await tools.call('list_pools', {}, USER, here);
   assert.equal(poolsRes.isError, undefined);
-  const poolsJson = JSON.parse(poolsRes.content[0]!.text) as { id: string; max_nodes: number | null; nodes: { id: string; labels: string[]; external_id: string }[] }[];
+  const poolsJson = JSON.parse(poolsRes.content[0]!.text) as { id: string; max_nodes: number | null; outdated_nodes: number; unreported_nodes: number; nodes: { id: string; labels: string[]; external_id: string; tycho: string; capabilities: { github_https_fetch: boolean }; auto_update: boolean }[] }[];
   assert.equal(poolsJson.length, 1);
   assert.equal(poolsJson[0]!.id, 'gpu-east');
   assert.equal(poolsJson[0]!.max_nodes, null);
+  assert.equal(poolsJson[0]!.outdated_nodes, 1);
+  assert.equal(poolsJson[0]!.unreported_nodes, 0);
+  assert.match(poolsJson[0]!.nodes[0]!.tycho, /0\.2\.61.*0\.2\.62/);
+  assert.equal(poolsJson[0]!.nodes[0]!.capabilities.github_https_fetch, true);
+  assert.equal(poolsJson[0]!.nodes[0]!.auto_update, false);
   assert.deepEqual(poolsJson[0]!.nodes[0]!.labels, ['gpu', 'a100']);
   assert.equal(poolsJson[0]!.nodes[0]!.external_id, 'pod-77');
 
@@ -314,6 +329,7 @@ test('pool nodes NEVER auto-drain in dispatcher even when idle, and tools expose
   const createdLead = f.ledger.listLeads(f.projectId).find((l) => l.name === '训练分管')!;
   assert.equal(createdLead.default_pool_id, 'gpu-east');
 
+  nodes.leave(joined.machine_id);
   // Retire idle node (no runs on it yet) -> succeeds cleanly and returns external_id
   const retireRes = await tools.call('retire_pool_node', { machine_id: joined.machine_id, reason: '缩容' }, USER, here);
   assert.equal(retireRes.isError, undefined);
@@ -347,7 +363,7 @@ test('HTTP pool endpoints support CRUD, token rotate/revoke, pool_join, 409 safe
     body: JSON.stringify({
       protocol: NODE_PROTOCOL,
       facts: { node_id: 'f'.repeat(32), name: 'ci-pod-1', hostname: 'ci-pod-1', platform: 'linux' },
-      pool_join: { pool_id: 'ci-pool', token: created.token, secret: 'd'.repeat(64), ephemeral: true, labels: ['linux'], external_id: 'ci-1' },
+      pool_join: { pool_id: 'ci-pool', token: created.token, secret: 'd'.repeat(64), ephemeral: false, labels: ['linux'], external_id: 'ci-1' },
     }),
   });
   assert.equal(joinRes.status, 200);
@@ -365,6 +381,27 @@ test('HTTP pool endpoints support CRUD, token rotate/revoke, pool_join, 409 safe
   assert.equal(pod.pool_id, 'ci-pool');
   assert.equal(pod.external_id, 'ci-1');
 
+  const counts = async () => (await (await app.get('/api/overview')).json() as { counts: { pool_unreported_nodes: number; pool_outdated_nodes: number } }).counts;
+  assert.equal((await counts()).pool_unreported_nodes, 1);
+  const headers = { Authorization: `Bearer ${joined.token}`, 'Content-Type': 'application/json' };
+  const poll = await fetch(`${app.url}/api/node/poll`, {
+    method: 'POST', headers,
+    body: JSON.stringify({ protocol: NODE_PROTOCOL, runs: [], facts: { tycho_version: '0.2.62', auto_update: true }, output_survey_pending: true }),
+  });
+  await poll.arrayBuffer();
+  assert.equal(poll.status, 200);
+  assert.equal((await counts()).pool_outdated_nodes, 1);
+  const page = await (await app.get('/api/machines')).json() as {
+    pools: { outdated_nodes: number; unreported_nodes: number }[];
+    machines: { id: string; node: { capabilities: { github_https_fetch: boolean }; auto_update: boolean; release: { version: string } } }[];
+  };
+  assert.equal(page.pools[0]!.unreported_nodes, 0);
+  assert.equal(page.pools[0]!.outdated_nodes, 1);
+  const client = page.machines.find(m => m.id === joined.machine_id)!.node;
+  assert.equal(client.release.version, '0.2.62');
+  assert.equal(client.capabilities.github_https_fetch, true);
+  assert.equal(client.auto_update, true);
+
   // Rotate & revoke token
   const rotRes = await app.send('POST', '/api/pools/ci-pool/token/rotate', {});
   assert.equal(rotRes.status, 200);
@@ -372,8 +409,18 @@ test('HTTP pool endpoints support CRUD, token rotate/revoke, pool_join, 409 safe
   assert.equal(revRes.status, 200);
 
   // Retire & confirm destroyed
-  const retireRes = await app.send('POST', '/api/machines/ci-pod-1/retire', {});
+  const nextPoll = fetch(`${app.url}/api/node/poll`, { method: 'POST', headers,
+    body: JSON.stringify({ protocol: NODE_PROTOCOL, runs: [], facts: { tycho_version: '0.2.62' } }) });
+  const retiring = app.send('POST', '/api/machines/ci-pod-1/retire', {});
+  const { command } = await (await nextPoll).json() as { command: { id: string; kind: string } };
+  assert.equal(command.kind, 'retire');
+  await fetch(`${app.url}/api/node/report`, { method: 'POST', headers,
+    body: JSON.stringify({ protocol: NODE_PROTOCOL, command_id: command.id, ok: true, result: {} }) });
+  const retireRes = await retiring;
   assert.equal(retireRes.status, 200);
+  const left = await fetch(`${app.url}/api/node/leave`, { method: 'POST', headers, body: JSON.stringify({ protocol: NODE_PROTOCOL }) });
+  assert.equal(left.status, 200);
+  assert.equal((await counts()).pool_outdated_nodes, 0, 'a retired resident releases the slot when it leaves');
   const destRes = await app.send('POST', '/api/machines/ci-pod-1/destroyed', {});
   assert.equal(destRes.status, 200);
 });

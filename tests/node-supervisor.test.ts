@@ -42,6 +42,7 @@ function versionEntry(t: TestContext, prefix: string, version: string): void {
     `const prefix = join(root, '..', '..');`,
     `if (process.env.TYCHO_NODE_SUPERVISED === '1') {`,
     `  appendFileSync(process.env.TEST_MARKER, version + '\\n');`,
+    `  if (process.env.TEST_ARGS_FILE) appendFileSync(process.env.TEST_ARGS_FILE, JSON.stringify(process.argv.slice(2)) + '\\n');`,
     `  if (version === ${JSON.stringify(A)} && process.env.TEST_KEEP_CURRENT !== '1') {`,
     `    writeFileSync(join(prefix, 'current'), ${JSON.stringify(B)});`,
     `    process.exit(75);`,
@@ -50,7 +51,7 @@ function versionEntry(t: TestContext, prefix: string, version: string): void {
     `  else process.exit(Number(process.env.TEST_CHILD_EXIT ?? '0'));`,
     `} else {`,
     `  const { nodeCommand } = await import(${JSON.stringify(cli)});`,
-    `  const code = await nodeCommand({ out: (line) => console.log(line), err: (line) => console.error(line), dataDir: process.env.TYCHO_DATA, signal: new AbortController().signal, appRoot: root }, ['run', '--to', 'http://127.0.0.1:1']);`,
+    `  const code = await nodeCommand({ out: (line) => console.log(line), err: (line) => console.error(line), dataDir: process.env.TYCHO_DATA, signal: new AbortController().signal, appRoot: root }, ['run', '--to', 'http://127.0.0.1:1', ...JSON.parse(process.env.TEST_RESIDENT_ARGS ?? '[]')]);`,
     `  process.exit(code);`,
     `}`,
     '',
@@ -109,6 +110,19 @@ test('子进程退 75：看守重新读 current，从新版再起一次', async 
   assert.deepEqual(started(b.marker), [A, B], '先起 A，换版后起 B');
   // The supervisor itself never took the client lock: the client it starts does.
   assert.equal(existsSync(join(identityOf(join(b.prefix, '..', 'data')).dir, CLIENT_LOCK)), false);
+});
+
+test('池节点换版前后沿用数据目录、工作目录和登记参数', async (t) => {
+  const b = bench(t);
+  const data = join(b.prefix, '..', 'data');
+  const work = join(data, 'work trees');
+  const args = ['--data-dir', data, '--workdir-root', work, '--home-projection', 'none',
+    '--pool', 'compute', '--labels', 'gpu,linux', '--external-id', 'pod-1'];
+  const argsFile = join(data, 'args.jsonl');
+  assert.equal(await exited(b.start({ TEST_RESIDENT_ARGS: JSON.stringify(args), TEST_ARGS_FILE: argsFile })), 0);
+  assert.deepEqual(started(b.marker), [A, B]);
+  const expected = ['node', 'run', '--to', 'http://127.0.0.1:1', ...args];
+  assert.deepEqual(started(argsFile).map((line) => JSON.parse(line)), [expected, expected]);
 });
 
 test('子进程退 1：看守用同一个码退出，不再起下一代', async (t) => {

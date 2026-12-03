@@ -5,7 +5,7 @@
 - **首次安装与 5 分钟跑通首条任务** → [快速上手指南](guide/quickstart.md)
 - **公网云服务器（VPS + HTTPS）、Tailscale 与反向隧道门牌** → [部署拓扑与远程访问](guide/remote-access.md)
 - **理解主机、节点、账本与安全边界** → [核心架构与安全边界](guide/architecture.md)
-- **多机接入、账号池与轻量档、标准档派发** → [账号池、档位与执行机器](guide/accounts-and-nodes.md)
+- **常驻算力池接入、短命节点更新与版本告警** → [账号池、档位与执行机器](guide/accounts-and-nodes.md)
 - **多端桌面客户端与手机全屏 PWA** → [客户端分发与使用指南](clients.md)
 - **企微、个人微信、飞书、Cron、内部事件与 Webhook 触发器** → [IM 通道与事件触发器](guide/channels-and-triggers.md)
 - **自定义 IM 桥接、HMAC Webhook、本机额度插件与热插拔主题包** → [扩展与插件开发指南](guide/extensibility.md)

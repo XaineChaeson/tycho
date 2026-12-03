@@ -403,9 +403,11 @@ export async function startService(options: ServiceOptions) {
     let weixinLoaded = false;
     let github: GitHubService | undefined;
     let publishContractMessage: ((id: string) => void) | undefined;
+    let sourceFailoverAvailable: LedgerOptions['sourceFailoverAvailable'];
     let wakeDispatch: (reason: string) => void = () => {};
     let onOAuthLeaseAuthFailure: ((loginId: string, ref: string) => void) | undefined;
     const ledger = openLedger(join(dataDir, 'ledger.db'), {
+      sourceFailoverAvailable: (...args) => sourceFailoverAvailable?.(...args) ?? false,
       noticeTargets: () => (weixinLoaded && imPermissions('weixin').notify ? weixin?.noticeTargets() ?? [] : []),
       onOAuthLeaseAuthFailure: (loginId, ref) => onOAuthLeaseAuthFailure?.(loginId, ref),
       onContractMessage: (id) => publishContractMessage?.(id),
@@ -1608,6 +1610,8 @@ export async function startService(options: ServiceOptions) {
       reportedEntry: nodes.reportedEntry,
       reportedSkills: nodes.reportedSkills,
       supportsIndependentReview: nodes.supportsIndependentReview,
+      supportsGitHubHttpsFetch: nodes.supportsGitHubHttpsFetch,
+      hasGitHubToken: () => github?.hasToken() ?? false,
       outputReady,
       externalEntryEnabled,
       log,
@@ -1640,6 +1644,7 @@ export async function startService(options: ServiceOptions) {
       ...(options.dispatchIntervalMs === undefined ? {} : { intervalMs: options.dispatchIntervalMs }),
       ...(options.watchIntervalMs === undefined ? {} : { watchIntervalMs: options.watchIntervalMs }),
     });
+    sourceFailoverAvailable = dispatcher.sourceFailoverAvailable;
     wakeDispatch = dispatcher.wake;
     kickAfterAuthRefresh = () => {
       stream.publish('changed', {});

@@ -109,6 +109,8 @@ const POOL_CLUSTER: NodePool = {
   has_token: true,
   created_at: '2026-11-25T00:00:00Z',
   updated_at: '2026-12-01T00:00:00Z',
+  outdated_nodes: 0,
+  unreported_nodes: 1,
   total_nodes: 2,
   online_nodes: 1,
   idle_nodes: 1,
@@ -381,6 +383,7 @@ test('NodePoolsPanel blocks empty project_ids, displays pool login readiness/quo
   const { user, calls } = renderWithProviders(
     <NodePoolsPanel
       pools={[POOL_CLUSTER]}
+      hostVersion="0.2.62"
       machines={BASE_ACCOUNTS_PAGE.machines}
       executors={BASE_ACCOUNTS_PAGE.executors}
       isWide

@@ -57,6 +57,7 @@ import { IM_CHANNELS, type ImChannel } from '../shared/im.ts';
 import { AGENT_TUNABLE_SETTINGS, type ConfigProposalChange, type ConfigProposals } from './config-proposals.ts';
 import { quotaPressureOf } from '../shared/dispatch-slots.ts';
 import { usageNow } from './ledger.ts';
+import { poolVersionCounts } from '../shared/node-pools.ts';
 import { poolAllowedForProject } from './node-pools.ts';
 
 export type { ToolResult } from './tool-schema.ts';
@@ -127,7 +128,7 @@ interface ToolOptions {
   // what its project grants.
   release?: (runId: string, chosen: ReleaseFile, ctx: Ctx) => { started: boolean; version: string };
   // Whether a machine is connected now (and optional command delivery for retire_pool_node).
-  nodes?: Pick<Nodes, 'connected'> & { send?: Nodes['send'] };
+  nodes?: Pick<Nodes, 'connected'> & Partial<Pick<Nodes, 'send' | 'reportedCapabilities' | 'reportedAutoUpdate'>>;
   // What a machine last said about the version it runs, and this host's own version, for
   // list_machines (docs/design/nodes.md §1.4). Absent in a test that does not ask about it.
   nodeRelease?: { host: string; reported: (machineId: string) => NodeReleaseHeld | null };
@@ -871,6 +872,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             service_manager: serviceManager?.(machine.id) ?? null,
             ...(nodeRelease === undefined ? {} : { tycho: nodeReleaseText(nodeRelease.reported(machine.id), nodeRelease.host) }),
             ...(nodeLocalSkills != null ? { local_skills: nodeLocalSkills } : {}),
+            capabilities: nodes?.reportedCapabilities?.(machine.id) ?? null,
+            auto_update: nodes?.reportedAutoUpdate?.(machine.id) ?? null,
             source: machineSourceText(machine.source),
             ephemeral: machine.ephemeral === true,
             ...(ends === undefined ? {} : {
@@ -898,6 +901,9 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             return {
               id: m.id,
               host: m.host,
+              tycho: nodeReleaseText(nodeRelease?.reported(m.id), nodeRelease?.host),
+              capabilities: nodes?.reportedCapabilities?.(m.id) ?? null,
+              auto_update: nodes?.reportedAutoUpdate?.(m.id) ?? null,
               connected,
               ephemeral: m.ephemeral === true,
               transport: m.transport ?? 'direct',
@@ -918,6 +924,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             description: pool.description,
             max_nodes: pool.maxNodes,
             trust_local_executors: pool.trustLocalExecutors,
+            ...poolVersionCounts(members.map(m => nodeRelease?.reported(m.id)?.version), nodeRelease?.host),
             has_enrollment_token: pool.hasToken,
             queued_tasks: ledger.nodePools.queuedTasksForPool(pool.id),
             online_nodes: online.length,

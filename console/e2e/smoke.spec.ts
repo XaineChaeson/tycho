@@ -996,6 +996,53 @@ for (const size of [DESK, PHONE]) {
   });
 }
 
+test('pool member versions and warnings reflect the node polls', async ({}, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const host = await page.request.get('/api/machines');
+  const { host_version: hostVersion } = await host.json();
+  const poolId = 'release-check';
+  const created = await page.request.post('/api/pools', {
+    headers: { Origin: stage.url }, data: { id: poolId, name: '构建算力池' },
+  });
+  expect(created.status()).toBe(201);
+  const pool = await created.json();
+  // These clients exist only on this scratch service. One runs the host release, one is
+  // behind it, and one predates version reporting. All three take the regular poll path.
+  for (const [index, version] of [hostVersion, '0.1.60', undefined].entries()) {
+    const name = ['build-01', 'build-02', 'build-03'][index]!;
+    const facts = { node_id: String(index + 1).repeat(32), hostname: name, name, platform: 'linux' };
+    const joined = await fetch(stage.url + '/api/node/join', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ protocol: NODE_PROTOCOL, facts,
+        pool_join: { pool_id: poolId, token: pool.token, secret: String(index + 1).repeat(64), ephemeral: index === 1 } }),
+    });
+    expect(joined.status).toBe(200);
+    const node = await joined.json();
+    const poll = await fetch(stage.url + '/api/node/poll', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${node.token}` },
+      body: JSON.stringify({ protocol: NODE_PROTOCOL, cursor: null, runs: [], output_survey_pending: true,
+        facts: { ...facts, tycho_version: version, auto_update: version === undefined ? undefined : index === 0 },
+        capabilities: index === 0 ? { github_https_fetch: true, independent_review: true, lead_turns: true } : {} }),
+    });
+    expect(poll.status).toBe(200);
+  }
+  await page.goto(`/#/machines?pool=${poolId}`);
+  const members = page.getByRole('region', { name: '活跃成员（3）' });
+  await expect(members.getByText(`tycho ${hostVersion}`, { exact: true })).toBeVisible();
+  await expect(members.getByText(`tycho 0.1.60，主机 ${hostVersion}`, { exact: true })).toBeVisible();
+  await expect(members.getByText('未上报版本', { exact: true })).toBeVisible();
+  await expect(members.getByText('自动跟版', { exact: true })).toBeVisible();
+  await expect(members.getByText('短命节点（--ephemeral）', { exact: true })).toBeVisible();
+  await expect(members.getByText(/托管 GitHub HTTPS 取源/)).toBeVisible();
+  const rail = page.getByRole('button', { name: '选择算力池 构建算力池' });
+  await expect(rail).toContainText('1 台版本与主机不同');
+  await expect(rail).toContainText('1 台未上报版本');
+  await expect(setup().getByRole('link', { name: /机器.*算力池中 1 台版本与主机不同，1 台未上报版本/ })).toBeVisible();
+  await page.getByText('如何平滑升级池节点', { exact: true }).click();
+  await expect(page.getByRole('button', { name: /复制升级步骤/ })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('pool-node-versions.png') });
+});
+
 test('logging out ends the session', async () => {
   await page.setViewportSize(DESK);
   await page.goto('/#/');

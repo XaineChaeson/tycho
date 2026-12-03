@@ -24,7 +24,7 @@ import { probeExecutors, shippedQuestions } from './executors.ts';
 import type { CommandAnswer, CommandRun } from './executors.ts';
 import { taskDirRelative } from './runbox.ts';
 import type { RunBox } from './runbox.ts';
-import { fetchTransportOf, githubCredentialArgs, redactedGitSaid, type FetchTransport } from './source.ts';
+import { fetchTransportOf, fetchTransportName, githubCredentialArgs, redactedGitSaid, shownGitWords, type FetchTransport } from './source.ts';
 import { GITHUB_ASKPASS_SCRIPT } from '../shared/github-askpass.ts';
 
 const DEFAULT_SSH_TIMEOUT_MS = 60_000;
@@ -229,11 +229,12 @@ const GIT_DEBUG_UNSET = [
 const SAY_FUNCTION = [
   '# What git said, with the credential taken out and an authorisation header dropped, appended to',
   '# the round\'s log: nothing of it is written to this machine unfiltered.',
-  'say() {',
+  'git_words() {',
   '  __t="${1-}"; __k="${TYCHO_GITHUB_TOKEN-}"',
   '  if [ -n "$__k" ]; then __t="${__t//$__k/[已隐去的凭据]}"; fi',
-  '  printf \'%s\\n\' "$__t" | grep -v -i \'authorization:\' >> "$R/repo.log" || true',
+  '  printf \'%s\\n\' "$__t" | grep -v -i \'authorization:\' || true',
   '}',
+  'say() { git_words "$1" >> "$R/repo.log"; }',
 ].join('\n');
 
 // What one repository round leaves behind on the remote machine about where its code stood
@@ -638,7 +639,7 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
       const { box, command } = ctx;
       const wrongWay = wayProblem(command.credential);
       if (wrongWay !== undefined) {
-        return { code: 2, confirmed: false, pid: null, started_at: null, error: wrongWay };
+        return { code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'credential', error: wrongWay };
       }
       const root = await remoteRoot();
       const remoteTaskDir = `${root}/tasks/${box.taskId}`;
@@ -650,7 +651,7 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
       const argv = substitutePlaces(command.argv, { materials: remoteSnapshotDir, artifacts: remoteArtifactsDir });
       if (argv.length === 0) {
         await capture?.finish(null, '空启动命令');
-        return { code: 2, confirmed: false, pid: null, started_at: null, error: '启动命令为空' };
+        return { code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'executor', error: '启动命令为空' };
       }
 
       const source = readLocalSnapshotJson<SnapshotSource>(box, 'source.json');
@@ -739,7 +740,7 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
           // The network fetches and nothing else: even the default branch is checked out later, by
           // a local command with none of that credential in its environment (a `post-checkout` hook
           // of the clone inherits only what its own command was given).
-          cwdPrep.push(`__out=$(git ${credentialOff}clone --quiet --no-checkout ${shQuote(fetch.url)} "$CWD" 2>&1) || { say "$__out"; printf "NOT_STARTED 远端克隆仓库失败\\n"; exit 2; }; say "$__out"`);
+          cwdPrep.push(`__out=$(git ${credentialOff}clone --quiet --no-checkout ${shQuote(fetch.url)} "$CWD" 2>&1) || { say "$__out"; printf "NOT_STARTED 远端克隆仓库失败（${fetchTransportName(fetch)}）\\n"; git_words "$__out" | tail -c 2400; exit 2; }; say "$__out"`);
           if (tokenFetch) cwdPrep.push('unset GIT_ASKPASS TYCHO_GITHUB_TOKEN');
           const at = source.commit === undefined ? '' : ` ${shQuote(source.commit)}`;
           cwdPrep.push(`__out=$(git -C "$CWD" checkout --quiet --detach${at} 2>&1) || { say "$__out"; printf "NOT_STARTED 远端签出这一轮的代码失败\\n"; exit 2; }; say "$__out"`);
@@ -749,7 +750,7 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
           if (tokenFetch) cwdPrep.push(`rm -f ${shQuote(fetchAskpass)}`);
         } else {
           cwdPrep.push('if [ ! -d "$CWD/.git" ]; then');
-          cwdPrep.push(`  __out=$(git ${credentialOff}clone --quiet ${shQuote(fetch.url)} "$CWD" 2>&1) || { say "$__out"; printf "NOT_STARTED 远端克隆仓库失败\\n"; exit 2; }; say "$__out"`);
+          cwdPrep.push(`  __out=$(git ${credentialOff}clone --quiet ${shQuote(fetch.url)} "$CWD" 2>&1) || { say "$__out"; printf "NOT_STARTED 远端克隆仓库失败（${fetchTransportName(fetch)}）\\n"; git_words "$__out" | tail -c 2400; exit 2; }; say "$__out"`);
           if (source.branch) {
             cwdPrep.push(`  __out=$(git -C "$CWD" checkout --quiet ${shQuote(source.branch)} 2>&1); say "$__out"`);
           }
@@ -828,7 +829,7 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
         'mkdir -p "$R" "$T/rounds"',
         'if ! mkdir "$R/started" 2>/dev/null; then printf "GATE_TAKEN\\n"; exit 3; fi',
         `printf '' > "$T/rounds/${command.round}"`,
-        'mkdir -p "$R/artifacts"',
+        'mkdir -p "$R/artifacts" || { printf "WORKSPACE_FAILED\\n"; exit 2; }',
         // The machine's own shell configuration, and then what this script itself needs: the
         // profile is sourced here — this text arrives on stdin and is never a file of the machine —
         // so the machine's configuration applies. The Worker's own environment comes after the
@@ -867,7 +868,7 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
       } catch (error) {
         const said = redactedGitSaid((error as Error).message, secrets);
         await capture?.finish(null, `远端启动失败：${said}`);
-        return { code: 2, confirmed: false, pid: null, started_at: null, error: said };
+        return { code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'launch', error: said };
       }
 
       const out = res.stdout.toString('utf8').trim();
@@ -875,16 +876,22 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
         await capture?.finish(null, '该轮次已启动');
         return { code: 3, confirmed: false, pid: null, started_at: null };
       }
+      if (out === 'WORKSPACE_FAILED') {
+        await capture?.finish(null, '远端 artifacts/ 目录创建失败');
+        return { code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'workspace', error: '远端 artifacts/ 目录创建失败' };
+      }
       if (out.startsWith('NOT_STARTED ')) {
-        const reason = redactedGitSaid(out.slice('NOT_STARTED '.length).trim(), secrets);
+        const [message, ...gitOutput] = out.slice('NOT_STARTED '.length).split('\n');
+        const said = shownGitWords(redactedGitSaid(gitOutput.join('\n'), secrets));
+        const reason = redactedGitSaid(message!, secrets) + (said ? '：' + said : '');
         await capture?.finish(null, reason);
-        return { code: 2, confirmed: false, pid: null, started_at: null, error: reason };
+        return { code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'source', error: reason };
       }
       const match = /^STARTED (\d+)(?: (\S+))?$/.exec(out.split('\n').pop()?.trim() ?? '');
       if (res.code !== 0 || !match) {
         const detail = redactedGitSaid(res.stderr.toString('utf8').trim() || out || `exit ${res.code}`, secrets);
         await capture?.finish(null, `远端启动失败：${detail}`);
-        return { code: 2, confirmed: false, pid: null, started_at: null, error: detail };
+        return { code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'launch', error: detail };
       }
       const pid = Number(match[1]);
       const startedAt = match[2] ?? new Date().toISOString();

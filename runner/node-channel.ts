@@ -161,6 +161,7 @@ export function createNodeChannel(options: NodeChannelOptions): NodeChannel {
             // A start the machine refused before it began: nothing is running there, and
             // the Runner's own answer to that is to look again, not to start again.
             ...(result.error === undefined ? {} : { stderr: result.error }),
+            ...(result.not_started_phase === undefined ? {} : { not_started_phase: result.not_started_phase }),
           };
         },
 
@@ -179,7 +180,7 @@ export function createNodeChannel(options: NodeChannelOptions): NodeChannel {
             started: answer.started, launcher_alive: answer.launcher_alive, pid_alive: answer.pid_alive,
             marked: answer.marked, exit: answer.exit, unknown: answer.unknown,
             // A pre-v60 watch with an end-of-run check cannot prove the worker never ran.
-            ...(!('code_check' in answer) && typeof answer.not_started === 'string' && answer.not_started !== '' ? { not_started: answer.not_started } : {}),
+            ...(!('code_check' in answer) && typeof answer.not_started === 'string' && answer.not_started !== '' ? { not_started: answer.not_started, ...(answer.not_started_phase && { not_started_phase: answer.not_started_phase }) } : {}),
             ...(head === undefined ? {} : { source_head: head }),
           };
         },

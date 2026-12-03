@@ -28,7 +28,7 @@ import { extractDesktopProvidersPatch } from '../adapters/dsh-routes.ts';
 import { HANDOVER_FILE_ENV } from './client.ts';
 import { KNOWLEDGE_MCP } from '../shared/knowledge.ts';
 import { GITHUB_ASKPASS_SCRIPT } from '../shared/github-askpass.ts';
-import { ARTIFACTS_PLACEHOLDER, ARTIFACTS_TOML_PLACEHOLDER, MATERIALS_PLACEHOLDER, tomlString, wayProblem } from '../shared/node-protocol.ts';
+import { ARTIFACTS_PLACEHOLDER, ARTIFACTS_TOML_PLACEHOLDER, MATERIALS_PLACEHOLDER, tomlString, wayProblem, type NotStartedPhase } from '../shared/node-protocol.ts';
 import { selectProcesses } from './hostprocess.ts';
 import type { HostProcesses } from './hostprocess.ts';
 import type { LeftBehind, RunBox } from './runbox.ts';
@@ -72,6 +72,7 @@ interface WatchOptions {
   round: number;
   argv: string[];
   env: Record<string, string>;
+  handoverIssue?: string;
   // How the Worker reads its credential (the executor's declaration, as the host sent it): the
   // name of the variable it goes in, and the token itself, which the client hands over in this
   // process's environment, never on a command line. The name is checked here before anything is
@@ -357,15 +358,16 @@ export async function runWatch(options: WatchOptions): Promise<number> {
     return START_SUPERSEDED;
   }
 
+  if (options.handoverIssue) return endUnstarted(box, note, 'workspace', options.handoverIssue);
   const wrongWay = options.credentialVariable === null ? undefined : wayProblem({ via: 'env', variable: options.credentialVariable });
-  if (wrongWay !== undefined) return notStarted(box, note, wrongWay);
+  if (wrongWay !== undefined) return notStarted(box, note, 'credential', wrongWay);
   // A variable named and no credential handed over: started, the round would run as the machine.
   if (options.credentialVariable !== null && (options.credential === undefined || options.credential === '')) {
-    return notStarted(box, note, '这一轮要用账号的登录，看管进程却没有拿到它：不开工');
+    return notStarted(box, note, 'credential', '这一轮要用账号的登录，看管进程却没有拿到它：不开工');
   }
   // And a token with nowhere to put it would be dropped in silence, which is the same mistake.
   if (options.credentialVariable === null && options.credential !== undefined) {
-    return notStarted(box, note, '看管进程拿到了令牌，却不知道放进哪个变量：不开工');
+    return notStarted(box, note, 'credential', '看管进程拿到了令牌，却不知道放进哪个变量：不开工');
   }
 
   // Where this round's code is, prepared here and now: after the gate and the round marker,
@@ -378,15 +380,24 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   // code and nothing else: it is destroyed here, before the Worker is started, and the Worker's
   // environment never names it — the review Worker cannot use that managed token (roles-and-tiers.md). The helper it lives in is a file of this machine's own,
   // under the round's scratch directory, and is gone before the round ends either way.
-  let githubEnv = options.githubToken !== undefined && options.githubToken !== ''
-    ? prepareGitHubEnv(scratchOf(box), options.githubToken)
-    : undefined;
+  let githubEnv: ReturnType<typeof prepareGitHubEnv> | undefined;
   let knowledgeMcp: ReturnType<typeof prepareKnowledgeMcpInjection> | undefined;
   let preparedCredential: Record<string, string | undefined> | undefined;
   try {
-  const review = reviewRound(box);
-  const prepared = prepareSource(box, review, githubEnv?.env);
-  if (typeof prepared === 'string') return endUnstarted(box, note, prepared);
+  let review: boolean;
+  try {
+    review = reviewRound(box);
+    if (options.githubToken) githubEnv = prepareGitHubEnv(scratchOf(box), options.githubToken);
+  } catch (error) {
+    return endUnstarted(box, note, 'workspace', (error as Error).message);
+  }
+  let prepared: ReturnType<typeof prepareSource>;
+  try {
+    prepared = prepareSource(box, review, githubEnv?.env);
+  } catch (error) {
+    return endUnstarted(box, note, 'source', (error as Error).message);
+  }
+  if (typeof prepared === 'string') return endUnstarted(box, note, 'source', prepared);
   if (review) {
     githubEnv?.cleanup();
     githubEnv = undefined;
@@ -394,7 +405,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   try {
     mkdirSync(join(box.runDir, 'artifacts'), { recursive: true });
   } catch (error) {
-    return endUnstarted(box, note, `开不出这一轮交东西的 artifacts/ 目录：${(error as Error).message}：这一轮没有开工`);
+    return endUnstarted(box, note, 'workspace', `开不出这一轮交东西的 artifacts/ 目录：${(error as Error).message}：这一轮没有开工`);
   }
   // Where the code stood when this round began: the Task's start is its first round's, and a
   // review's range is measured from it (docs/design/code-sources.md §8 第 6 条).
@@ -427,7 +438,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
           ...(baseExecutorDir === undefined ? {} : { baseExecutorDir }),
         });
       } catch (error) {
-        return notStarted(box, note, (error as Error).message);
+        return notStarted(box, note, 'credential', (error as Error).message);
       }
     }
   }
@@ -471,12 +482,21 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   try {
     launch = launchOf(argv, lookup, process.platform, { cwd: prepared.cwd, exclude });
   } catch (error) {
-    return notStarted(box, note, (error as Error).message);
+    return notStarted(box, note, 'executor', (error as Error).message);
   }
-  let capture:Awaited<ReturnType<typeof openCapture>>;
-  try{capture=await openCapture(options.dataDir,options.nodeId??'',options.runDir,options.source);}catch(error){return notStarted(box,note,(error as Error).message);}
-  const out=capture?undefined:openSync(join(box.runDir,'stdout.ndjson'),'a');
-  const err=capture?undefined:openSync(join(box.runDir,'stderr.log'),'a');
+  let capture: Awaited<ReturnType<typeof openCapture>>;
+  let out: number | undefined;
+  let err: number | undefined;
+  try {
+    capture = await openCapture(options.dataDir, options.nodeId ?? '', options.runDir, options.source);
+    if (!capture) {
+      out = openSync(join(box.runDir, 'stdout.ndjson'), 'a');
+      err = openSync(join(box.runDir, 'stderr.log'), 'a');
+    }
+  } catch (error) {
+    if (out !== undefined) closeSync(out);
+    return notStarted(box, note, 'workspace', (error as Error).message);
+  }
   const stdio: Parameters<typeof spawn>[2]['stdio'] = capture?['ignore','pipe','pipe']:['ignore',out!,err!];
   let child: ChildProcess;
   try {
@@ -496,7 +516,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   } catch (error) {
     if(out!==undefined)closeSync(out);if(err!==undefined)closeSync(err);
     await capture?.finish(null,'Worker未启动');
-    return notStarted(box, note, (error as Error).message);
+    return notStarted(box, note, 'executor', (error as Error).message);
   }
   if(out!==undefined)closeSync(out);if(err!==undefined)closeSync(err);
   let ending: 'done' | 'stop' | 'superseded' | 'limit' | 'turn_hang' | 'idle' = 'done';
@@ -546,7 +566,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
     watchdog?.dispose();
     const refused = await new Promise<Error>((resolve) => child.once('error', resolve));
     await outputClosed;await capture?.finish(null,'Worker未启动：'+refused.message);
-    return notStarted(box, note, refused.message);
+    return notStarted(box, note, 'executor', refused.message);
   }
   // The Worker's own pid and moment, before anything can go wrong: the watch process can be
   // killed while the Worker runs on, and this is what still proves whose it is (nodes.md §4.3).
@@ -849,15 +869,15 @@ function recordedExit(box: RunBox): number | null {
 
 // A round whose Worker could not be run at all: the ending for a round that did
 // not start, with the system's words in stderr.log, where the host reads why a round ended.
-const notStarted = (box: RunBox, note: (line: string) => void, said: string): number => endUnstarted(box, note, `Worker 没能启动：${said}`);
+const notStarted = (box: RunBox, note: (line: string) => void, phase: NotStartedPhase, said: string): number => endUnstarted(box, note, phase, `Worker 没能启动：${said}`);
 
 // The ending of a round no Worker ran in: why, where the host reads it (stderr.log) and as
 // the machine's evidence that nothing ran, then nothing left, then the code.
-function endUnstarted(box: RunBox, note: (line: string) => void, reason: string): number {
+function endUnstarted(box: RunBox, note: (line: string) => void, phase: NotStartedPhase, reason: string): number {
   note(reason);
   dropOwn(box);
   noteNotStarted(box, reason);
-  writeNotStarted(box, reason);
+  writeNotStarted(box, reason, phase);
   writeLeft(box, 'none');
   writeExit(box, NOTHING_STARTED);
   return NOTHING_STARTED;
@@ -938,17 +958,17 @@ if (startedAs(import.meta.filename)) {
     console.error(String(error));
     process.exit(2);
   }
-  const box = boxOf(options.dataDir, options.runDir);
   let handover: { env?: Record<string, string>; credential?: string; githubToken?: string; knowledgeToken?: string; hostOrigin?: string; lookup?: Record<string, string> } = {};
+  let handoverIssue: string | undefined;
   const handoverPath = process.env[HANDOVER_FILE_ENV];
   delete process.env[HANDOVER_FILE_ENV];
   if (handoverPath !== undefined && handoverPath !== '') {
     try {
-      handover = JSON.parse(readFileSync(handoverPath, 'utf8')) as typeof handover;
+      const value = JSON.parse(readFileSync(handoverPath, 'utf8'));
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid handover');
+      handover = value;
     } catch {
-      // A handover that cannot be read is a round without one: it starts as the machine does, and
-      // a round that needed a credential is refused by the checks below.
-      handover = {};
+      handoverIssue = '这一轮的交接文件读不出来，无法核实取源凭据：这一轮没有开工';
     }
     // And it is gone before this process starts anything at all. A file that will not go away is
     // nothing this round may run on top of: it holds the credential the host handed over (and its
@@ -956,11 +976,12 @@ if (startedAs(import.meta.filename)) {
     // preparing code (nodes.md §9). Emptying it is the second way out, and a file that can be
     // neither removed nor emptied is one the round is refused for, in the round's own words.
     if (!handoverDestroyed(handoverPath)) {
-      process.exit(endUnstarted(box, (line) => console.error(line), '这一轮的交接文件删不掉，也清不空：这一轮没有开工'));
+      handoverIssue = '这一轮的交接文件删不掉，也清不空：这一轮没有开工';
     }
   }
   runWatch({
     ...options,
+    ...(handoverIssue && { handoverIssue }),
     env: handover.env ?? {},
     ...(handover.credential === undefined ? {} : { credential: handover.credential }),
     ...(handover.githubToken === undefined ? {} : { githubToken: handover.githubToken }),

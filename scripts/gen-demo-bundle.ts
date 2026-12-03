@@ -897,6 +897,8 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
             last_seen_at: now,
             protocol: NODE_PROTOCOL,
             release: { version: RELEASE_VERSION, at: now, upgrade: null },
+            auto_update: true,
+            capabilities: { lead_turns: true, independent_review: true, github_https_fetch: true },
             service: { manager: id === 'linux-gpu-01' ? 'systemd' : id === 'macbook-pro' ? 'launchd' : 'windows-task', state: 'running' },
             executors: { at: now, executors: execs },
           },

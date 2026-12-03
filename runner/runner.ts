@@ -1231,7 +1231,7 @@ export function createRunner(options: RunnerOptions) {
         const superseded = state.exit === SUPERSEDED_EXIT && !stopIntent;
         await settleLocked(ledger.getRun(run.id), state.exit, {
           ...(stopIntent ? { kind: 'interrupted' as const } : {}),
-          ...(state.not_started === undefined || superseded ? {} : { workerNotStarted: state.not_started }),
+          ...(state.not_started === undefined || superseded ? {} : { workerNotStarted: state.not_started, ...(state.not_started_phase && { workerNotStartedPhase: state.not_started_phase }) }),
           // Where the round's code stood when it was over: a review is bound to it, and the
           // Task's start is the first round's (docs/design/code-sources.md §8 第 4、6 条).
           ...(state.source_head === undefined ? {} : { sourceHead: state.source_head }),
@@ -1664,7 +1664,7 @@ export function createRunner(options: RunnerOptions) {
         if (code === NOT_STARTED && started.stderr !== '') {
           await serial(run.id, async () => {
             const now = ledger.getRun(run.id);
-            if (now.state === 'launching') await settleLocked(now, null, { workerNotStarted: started.stderr });
+            if (now.state === 'launching') await settleLocked(now, null, { workerNotStarted: started.stderr, ...(started.not_started_phase && { workerNotStartedPhase: started.not_started_phase }) });
           });
           return;
         }
