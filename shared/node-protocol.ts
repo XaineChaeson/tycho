@@ -709,6 +709,10 @@ export interface NodeSnapshot {
 
 // One file this round left, as artifacts.sh listed it: the host checks the hash it is
 // given against the bytes it reads back.
+// Traversal budgets include directories; an incomplete list must never become a registration.
+export const NODE_ARTIFACT_MAX_DEPTH = 16;
+export const NODE_ARTIFACT_MAX_ENTRIES = 1024;
+
 export interface NodeArtifact {
   name: string;
   sha256: string;

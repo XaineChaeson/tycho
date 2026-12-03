@@ -11,18 +11,19 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { InputError } from '../service/errors.ts';
+import { artifactSubpathIsUsable } from '../service/releases.ts';
 import type {
   NodeArtifact, NodeExecutorReport, NodeFileHash, NodeRange, NodeSourceHead, NodeStartResult, NodeState, NodeStopResult,
 } from '../shared/node-protocol.ts';
 import {
   ARTIFACTS_PLACEHOLDER, ARTIFACTS_TOML_PLACEHOLDER, HOST_URL_ENV, JOIN_MATERIALS_ENV,
-  MATERIALS_PLACEHOLDER, NODE_CHUNK_BYTES, tomlString, wayProblem,
+  MATERIALS_PLACEHOLDER, NODE_ARTIFACT_MAX_DEPTH, NODE_ARTIFACT_MAX_ENTRIES, NODE_CHUNK_BYTES, tomlString, wayProblem,
 } from '../shared/node-protocol.ts';
 import type { SnapshotSource } from '../shared/sources.ts';
 import type { NodeBridgeBackend, NodeBridgeStartContext } from './client.ts';
 import { probeExecutors, shippedQuestions } from './executors.ts';
 import type { CommandAnswer, CommandRun } from './executors.ts';
-import { taskDirRelative } from './runbox.ts';
+import { runOutputPath, taskDirRelative } from './runbox.ts';
 import type { RunBox } from './runbox.ts';
 import { fetchTransportOf, fetchTransportName, githubCredentialArgs, redactedGitSaid, shownGitWords, type FetchTransport } from './source.ts';
 import { GITHUB_ASKPASS_SCRIPT } from '../shared/github-askpass.ts';
@@ -344,6 +345,19 @@ function validateEnvKey(key: string): boolean {
   return /^[A-Za-z_][A-Za-z0-9_]*$/.test(key);
 }
 
+// The configured root may itself be a link. Every component below it belongs to this machine's data tree.
+function remoteLinkGuard(root: string): string {
+  return [
+    'check_path() {',
+    '  local p="$1"',
+    `  while [ "$p" != ${shQuote(root)} ]; do`,
+    '    if [ -L "$p" ]; then echo "路径包含链接，不能读取这一轮的文件" >&2; return 1; fi',
+    '    p=${p%/*}',
+    '  done',
+    '}',
+  ].join('\n');
+}
+
 interface ActiveTailer {
   drainAndFinish(exitCode: number | null, problem?: string): Promise<void>;
   stop(): void;
@@ -431,7 +445,7 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
   const bridgeQuestions = shippedQuestions().map(({ localIdentity: _l, identityTalk: _i, quota: _q, ...rest }) => rest);
 
   async function readRemoteRange(relativePath: string, offset: number, bytes: number, fileLimitBytes?: number): Promise<NodeRange> {
-    const clean = validateSafeRelative(relativePath);
+    const clean = runOutputPath(relativePath);
     const root = await remoteRoot();
     const target = `${root}/${clean}`;
     const start = Math.max(0, Math.floor(offset));
@@ -440,7 +454,9 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
     const script = [
       'set -eu',
       `F=${shQuote(target)}`,
-      'if [ ! -f "$F" ] || [ -L "$F" ]; then printf "MISSING\\n"; exit 0; fi',
+      remoteLinkGuard(root),
+      'check_path "$F"',
+      'if [ ! -f "$F" ]; then printf "MISSING\\n"; exit 0; fi',
       'SZ=$(wc -c < "$F" | tr -d " ")',
       'MT=$(stat -c %Y "$F" 2>/dev/null || stat -f %m "$F" 2>/dev/null || printf 0)',
       limitCheck,
@@ -1012,14 +1028,25 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
       const root = await remoteRoot();
       const dir = `${root}/${box.relative}/artifacts`;
       const script = [
-        'set -u',
+        'set -eu -o pipefail',
         `D=${shQuote(dir)}`,
-        '[ -d "$D" ] || exit 0',
-        'for F in "$D"/* "$D"/.[!.]* "$D"/..?*; do',
-        '  [ -f "$F" ] && [ ! -L "$F" ] || continue',
+        remoteLinkGuard(root),
+        'check_path "$D"',
+        '[ -e "$D" ] || exit 0',
+        '[ -d "$D" ] || { echo "产物路径不是目录" >&2; exit 1; }',
+        'COUNT=0',
+        `find "$D" -mindepth 1 -maxdepth ${NODE_ARTIFACT_MAX_DEPTH + 1} -print0 | while IFS= read -r -d "" F; do`,
+        '  NAME=${F#"$D"/}',
+        '  COUNT=$((COUNT + 1))',
+        `  if [[ "$COUNT" -gt ${NODE_ARTIFACT_MAX_ENTRIES} || "$NAME" == ${'*/'.repeat(NODE_ARTIFACT_MAX_DEPTH)}* ]]; then`,
+        '    echo "产物目录的深度或条目数超过上限" >&2; exit 1',
+        '  fi',
+        '  check_path "$F"',
+        '  [ -e "$F" ] || { echo "产物清单在读取期间发生变化" >&2; exit 1; }',
+        '  if [ ! -f "$F" ]; then printf "%s\\000-\\0000\\000" "$NAME"; continue; fi',
         '  BYTES=$(wc -c < "$F") || exit 1',
         '  SUM=$(sha256sum < "$F" 2>/dev/null || shasum -a 256 < "$F") || exit 1',
-        '  printf "%s\\000%s\\000%s\\000" "${F##*/}" "${SUM%% *}" "$BYTES"',
+        '  printf "%s\\000%s\\000%s\\000" "$NAME" "${SUM%% *}" "$BYTES"',
         'done',
         '',
       ].join('\n');
@@ -1032,7 +1059,9 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
       const found: NodeArtifact[] = [];
       for (let i = 0; i < fields.length; i += 3) {
         const [name, sha256, bytes] = fields.slice(i, i + 3);
-        if (!name || !sha256 || !/^[a-f0-9]{64}$/i.test(sha256) || !bytes || !/^\d+$/.test(bytes.trim())) throw new Error('远端产物清单损坏');
+        if (!name || !artifactSubpathIsUsable(name)) throw new Error(`远端产物清单损坏：文件路径不能用 ${JSON.stringify(name)}`);
+        if (sha256 === '-' && bytes === '0') continue;
+        if (!sha256 || !/^[a-f0-9]{64}$/i.test(sha256) || !bytes || !/^\d+$/.test(bytes.trim())) throw new Error('远端产物清单损坏');
         found.push({ name, sha256, bytes: Number(bytes) });
       }
       return found;

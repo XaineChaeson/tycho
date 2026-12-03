@@ -1,7 +1,8 @@
+// Only this round's registered ordinary files or declared node reports may be read.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { consoleApp, TOOL_TOKEN } from './console-helpers.ts';
 import { DONE, USER } from './helpers.ts';
@@ -37,7 +38,7 @@ test('only this ended Run receipt can authorize safe report paths; only the cano
   const app = await consoleApp(t, { runner: { readReportFile: async () => { reads++; return Buffer.from('ok'); } } });
   const { run } = app.f.runningRun();
   assert.equal((await app.get('/api/runs/' + run.id + '/report?ref=report.md')).status, 400);
-  const refs = ['report.md', 'artifacts/report.md', 'runs/' + run.id + '/artifacts/report.md', 'artifacts/sub/report.md', '../secret', '/tmp/tasks/' + run.task_id + '/runs/other/artifacts/report.md', '最后一条消息', 'C:\\report.md', '/report.md', 'artifacts/../secret', 'artifacts/CON.md', 'artifacts/report.md.'];
+  const refs = ['report.md', 'artifacts/report.md', 'runs/' + run.id + '/artifacts/report.md', 'artifacts/sub/report.md', '../secret', '/tmp/tasks/' + run.task_id + '/runs/other/artifacts/report.md', '最后一条消息', 'C:\\report.md', '/report.md', 'artifacts/../secret', 'artifacts/CON.md', 'artifacts/report.md.', 'artifacts/sub\\report.md'];
   app.f.ledger.settleRun(run.id, 0, { ...DONE, artifacts: refs.map(ref => ({ kind: 'report', ref })) });
   const ended = app.f.ledger.getRun(run.id);
   const reports = reportFilesOf(ended);
@@ -59,27 +60,35 @@ test('a registered report stays readable from history after acceptance without r
   const { task, run } = app.f.runningRun();
   app.f.ledger.settleRun(run.id, 0, DONE);
   const body = Buffer.from('已登记报告\n');
-  const files = [{ name: 'report.md', bytes: body.length, sha256: createHash('sha256').update(body).digest('hex') }];
+  const name = 'notes/report.md';
+  const files = [{ name, bytes: body.length, sha256: createHash('sha256').update(body).digest('hex') }];
   const dir = registrationDir(app.f.dir, run.id, 'report-registration');
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'report.md'), body);
+  mkdirSync(join(dir, 'notes'), { recursive: true });
+  writeFileSync(join(dir, name), body);
   app.f.ledger.registerArtifacts(run.id, files, 'report-registration');
   const review = app.f.ledger.createTask({ projectId: app.f.projectId, title: '独立审阅', goal: '核对报告', reviewOf: { taskId: task.id, runId: run.id, revision: task.revision, registration: 'report-registration' } }, USER);
   const before = app.f.ledger.getTask(review.id).review_of_json;
   const registration = app.f.ledger.artifactsOfRun(run.id);
-  const path = '/api/runs/' + run.id + '/report?ref=report.md';
+  const path = '/api/runs/' + run.id + '/report?ref=' + encodeURIComponent(name);
   assert.deepEqual(await (await app.get(path)).json(), {
-    run_id: run.id, ref: 'report.md', name: 'report.md', text: body.toString(), source: 'registered',
+    run_id: run.id, ref: name, name, text: body.toString(), source: 'registered',
     complete: true, bytes: body.length, original_bytes: body.length, sha256: files[0]!.sha256,
   });
   assert.equal(app.f.ledger.getTask(review.id).review_of_json, before);
   assert.deepEqual(app.f.ledger.artifactsOfRun(run.id), registration);
   app.f.ledger.acceptTask(task.id, '主人读过报告', USER, { withoutReview: true });
   assert.equal((await app.get(path)).status, 200);
-  writeFileSync(join(dir, 'report.md'), '变动后的内容');
+  writeFileSync(join(dir, name), '变动后的内容');
   const changed = await app.get(path);
   assert.equal(changed.status, 400);
   assert.match((await changed.json() as { error: string }).error, /登记摘要/);
+  writeFileSync(join(dir, name), body);
+  const moved = join(app.f.dir, 'moved-notes');
+  renameSync(join(dir, 'notes'), moved);
+  symlinkSync(moved, join(dir, 'notes'), 'junction');
+  const linked = await app.get(path);
+  assert.equal(linked.status, 400);
+  assert.match((await linked.json() as { error: string }).error, /路径不安全/);
 });
 
 test('unavailable, oversized, binary and expired reports say why instead of offering acceptance', async (t) => {

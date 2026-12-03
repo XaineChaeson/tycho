@@ -1,10 +1,9 @@
 // Guards review from the Router's tool to the round on a machine (docs/design/roles-and-
 // tiers.md §4, §6), and what a review is bound to now that code is not carried as a bundle
-// (docs/design/code-sources.md §2, §8): the commit the reviewed round reported, checked against
-// what the round's own machine read of where the code stands — a repository's remote branch head
-// with `git ls-remote` on that machine, a folder's HEAD — and never what the Router says. Against:
-// a review bound to a commit no machine reported, or to one that is not the head of the branch
-// the receipt named; a review brief that hands the reviewer its author's receipt, summary,
+// (docs/design/code-sources.md §2, §8). Guards against reviewing or merging the main worktree's
+// unchanged HEAD when the author delivered a different commit from a linked worktree, losing
+// the machine's fallback HEAD when the receipt omits a commit, or letting the Router choose
+// the reviewed commit; a review brief that hands the reviewer its author's receipt, summary,
 // report instead of the reviewed Task's bound goal, criteria and commit; or a review's own
 // supplemental requirements silently dropped from its next Run;
 // a review with no eligible reviewer jamming the queue or waiting without saying who wrote the
@@ -223,15 +222,38 @@ test('best-effort review binding succeeds when machine code facts differ or are 
   assert.deepEqual(bindingOf(s2.f, quietReview).reviewed, { source_kind: 'repo', commit: HEAD, branch: 'main', url: REMOTE });
 });
 
-test('a folder source binds the HEAD its machine read, and names the folder', async (t) => {
+test('a folder review and its PR landing bind the receipt from the worktree while the main checkout stays put', async (t) => {
   const s = setUp(t);
-  const { taskId } = await implemented(s, { artifacts: [{ kind: 'commit', ref: 'f'.repeat(40) }, { kind: 'report', ref: AUTHOR_SAYS }] }, folderHead({ head: 'f'.repeat(40) }));
-  pin(s, taskId, { id: 's1', kind: 'folder', machine_uid: 'm1', path: '/work/repo' });
+  s.f.ledger.setProjectGrants(s.f.projectId, ['accept', 'integrate'], USER);
+  const branch = 'fix/worktree';
+  const { taskId } = await implemented(s, { artifacts: [
+    { kind: 'branch', ref: branch }, { kind: 'commit', ref: COMMIT },
+    { kind: 'pr', ref: 'https://github.com/example/repo/pull/1' }, { kind: 'report', ref: AUTHOR_SAYS },
+  ] }, folderHead({ head: START, branch: 'main' }));
+  pin(s, taskId, { id: 's1', kind: 'folder', machine_uid: s.f.ledger.getMachine('h1')!.uid, path: '/work/repo' });
   const reviewId = await review(s, taskId);
-  assert.deepEqual(bindingOf(s.f, reviewId).reviewed, { source_kind: 'folder', commit: 'f'.repeat(40), path: '/work/repo' });
+  assert.deepEqual(bindingOf(s.f, reviewId).reviewed, { source_kind: 'folder', commit: COMMIT, branch, path: '/work/repo' });
+  await s.dispatcher.tick();
+  const round = s.launched.at(-1)!.run;
+  assert.equal(round.task_id, reviewId);
+  s.f.ledger.markRunRunning(round.id);
+  s.f.ledger.settleRun(round.id, 0, PASS as never);
+  assert.equal(s.f.task(taskId).state, 'done');
+  const result = await s.call('integrate_task', { task_id: taskId });
+  assert.equal(result.isError, false, result.text);
+  const landing = s.f.ledger.listTasks({ projectId: s.f.projectId }).find((task) => task.parent_id === taskId && task.landing_json);
+  assert.match(landing!.goal, new RegExp(`--match-head-commit ${COMMIT}`));
 });
 
-test('a folder whose machine reported no HEAD falls back to the receipt commit best-effort', async (t) => {
+test('a folder receipt without a commit binds the HEAD its machine read', async (t) => {
+  const s = setUp(t);
+  const { taskId } = await implemented(s, { artifacts: [{ kind: 'report', ref: AUTHOR_SAYS }] }, folderHead({ head: HEAD, branch: 'main' }));
+  pin(s, taskId, { id: 's1', kind: 'folder', machine_uid: 'm1', path: '/work/repo' });
+  const reviewId = await review(s, taskId);
+  assert.deepEqual(bindingOf(s.f, reviewId).reviewed, { source_kind: 'folder', commit: HEAD, branch: 'main', path: '/work/repo' });
+});
+
+test('a folder whose machine reported no HEAD binds the receipt commit', async (t) => {
   const s = setUp(t);
   const { taskId } = await implemented(s, { artifacts: [{ kind: 'commit', ref: 'f'.repeat(40) }, { kind: 'report', ref: AUTHOR_SAYS }] });
   pin(s, taskId, { id: 's1', kind: 'folder', machine_uid: 'm1', path: '/work/repo' });

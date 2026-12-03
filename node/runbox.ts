@@ -20,6 +20,7 @@ import { opendir } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import type { NodeState, NotStartedPhase } from '../shared/node-protocol.ts';
 import { machineId } from '../service/lock.ts';
+import { artifactSubpathIsUsable } from '../service/releases.ts';
 import { subtree, type HostProcesses } from './hostprocess.ts';
 import { readSourceHead } from './source-head.ts';
 
@@ -44,6 +45,16 @@ export interface RunBox {
 export function machineScope(dataDir: string): string {
   const name = (machineId() ?? 'unnamed').replace(/[^\w.@-]/g, '_');
   return join(dataDir, 'nodes', name);
+}
+
+export function runOutputPath(relative: string): string {
+  const path = relative.replace(/^\.tycho\//, '');
+  const parts = path.split('/');
+  if (/[\\\0\r\n]/.test(path) || /^[A-Za-z]:/.test(path) || parts.some(part => part === '' || part === '.' || part === '..')
+      || (parts[4] === 'artifacts' && !artifactSubpathIsUsable(parts.slice(5).join('/')))) {
+    throw new Error(`路径不能用：${JSON.stringify(relative)}`);
+  }
+  return path;
 }
 
 export function boxOf(dataDir: string, relative: string, machine: string = machineScope(dataDir)): RunBox {

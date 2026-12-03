@@ -16,7 +16,7 @@
 // and served like any other registered file, and nothing makes a new one (code-sources.md §6).
 // Loose files of the older layout straight under releases/<run>/ are not this layout's and stay.
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HeldArtifacts, Registration } from './review.ts';
 
@@ -38,7 +38,7 @@ const ARTIFACT_FORBIDDEN = /[\p{Cc}\p{Cf}<>:"/\\|?*#]/u;
 const WINDOWS_DEVICE = /^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/i;
 const ARTIFACT_NAME_MAX_BYTES = 255;
 export const ARTIFACT_NAME_RULE =
-  '产物名支持中英文、数字与常见符号，但不能包含 / \\ : * ? " < > | #、连续两点、控制字符或不可见的格式字符，不能以点或空白开头、不能以点或空白结尾，不能是 Windows 设备名（如 CON、PRN、AUX、NUL、COM1–9、LPT1–9），且不超过 255 个 UTF-8 字节';
+  '产物子目录用 / 分隔，各段支持中英文、数字与常见符号，但不能包含 \\ : * ? " < > | #、连续两点、控制字符或不可见的格式字符，不能以点或空白开头、不能以点或空白结尾，不能是 Windows 设备名（如 CON、PRN、AUX、NUL、COM1–9、LPT1–9），且每段不超过 255 个 UTF-8 字节';
 export const artifactNameIsUsable = (name: string): boolean =>
   name.length > 0
   && name.isWellFormed()
@@ -53,6 +53,26 @@ export const artifactNameIsUsable = (name: string): boolean =>
 export const artifactSubpathIsUsable = (rel: string): boolean => {
   return rel.split('/').every(artifactNameIsUsable);
 };
+
+// A registration may outlive the files that were first placed in it. Check each
+// directory on disk as well as the name; a junction can otherwise redirect the read.
+export function containedArtifactPath(dir: string, name: string, mode: 'read' | 'create' = 'read'): string | null {
+  if (!artifactSubpathIsUsable(name)) return null;
+  const parts = name.split('/');
+  let path = dir;
+  try {
+    if (!lstatSync(dir).isDirectory()) return null;
+    for (const [index, part] of parts.entries()) {
+      path = join(path, part);
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (!stat) return mode === 'create' ? join(dir, name) : null;
+      if (index < parts.length - 1 ? !stat.isDirectory() : !stat.isFile()) return null;
+    }
+    return path;
+  } catch {
+    return null;
+  }
+}
 
 // Where one registration's files are. A taking writes them under a name starting with
 // INCOMING first, beside every round's directory, so that the move into place is one
@@ -152,7 +172,8 @@ export function registeredFile(dataDir: string, held: HeldArtifacts | undefined,
   const at = located(dataDir, held);
   if (at === null || !artifactSubpathIsUsable(chosen.name)) return null;
   if (!at.registration.files.some((each) => each.name === chosen.name && each.sha256 === chosen.sha256 && each.bytes === chosen.bytes)) return null;
-  const file = join(at.dir, chosen.name);
+  const file = containedArtifactPath(at.dir, chosen.name);
+  if (!file) return null;
   try {
     return sameBytes(readFileSync(file), chosen) ? file : null;
   } catch {
