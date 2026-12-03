@@ -22,19 +22,15 @@ import type { Candidate, Wait } from './pick.ts';
 import { candidateLogins, excludedExecutors, outReason, pickLogin, placementGroups, sameExecutorReviewers, usable } from './pick.ts';
 import type { PlacementGroup } from './pick.ts';
 import { fitsHere, ownLoginHere, type Reported } from './executor-status.ts';
-import { knowledgeTaskMaterial } from './knowledge-brief.ts';
-import { noGateKeeperText } from '../shared/knowledge.ts';
-import { parseKnowledgeTask, type KnowledgeLimits } from './knowledge.ts';
-import { isDirectorySkillId } from '../shared/skill-catalog.ts';
+import { fitWikiForRound } from './wiki-brief.ts';
+import type { WikiLimits } from './wiki-limits.ts';
 import { effectiveRouteOfLogin, equivalentSlotKeys, quotaPressureOf, slotForLogin, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
 import { resolveTier, type TierId } from '../shared/tiers.ts';
 import type { PlacedBy } from '../shared/tasks.ts';
-import type { NodeEntryReport, NodeSkillsReport } from '../shared/node-protocol.ts';
+import type { NodeSkillsReport } from '../shared/node-protocol.ts';
 import { matchesLabels } from '../shared/node-pools.ts';
 import { poolAllowedForProject } from './node-pools.ts';
 import { GITHUB_FETCH_UPGRADE_REQUIRED, requiresGitHubHttpsFetch } from '../shared/github-remote.ts';
-
-const NATIVE_SKILL_EXECUTORS = new Set(['codex', 'claude', 'gemini']);
 
 const DEFAULT_TASK_PROJECT_FILES_LIMIT = 20;
 const DEFAULT_TASK_PROJECT_FILES_MB_LIMIT = 10;
@@ -69,9 +65,9 @@ export interface DispatcherOptions {
   // a session. Read at each dispatch: an executor that cannot take one back is started
   // fresh, whatever the previous round left.
   executors: Executors;
-  // How much knowledge a round may carry (docs/design/knowledge-and-skills.md §4.1). Read at
-  // each dispatch.
-  knowledgeLimits: () => KnowledgeLimits;
+  // How much Wiki a round may carry (docs/design/knowledge-and-skills.md §4.1). Read at each
+  // dispatch; the ledger holds the same three budgets for its own readers.
+  wikiLimits: () => WikiLimits;
   // Each Run keeps the limit it started with, so it goes into the snapshot.
   runTimeoutMs: () => number;
   modelIdleTimeoutMs?: () => number;
@@ -105,9 +101,7 @@ export interface DispatcherOptions {
   supportsIndependentReview?: (machineId: string) => boolean;
   hasGitHubToken?: () => boolean;
   supportsGitHubHttpsFetch?: (machineId: string) => boolean;
-  reportedEntry?: (machineId: string) => NodeEntryReport | null;
   reportedSkills?: (machineId: string) => NodeSkillsReport | null;
-  externalEntryEnabled?: () => boolean;
   // Whether a machine's own login of this executor is being made on it right now (service/
   // sign-ins.ts): that login takes no new work until the sign-in is over. Not a refusal of the
   // login and not a failure: the Task waits as for any machine. Absent: none ever is.
@@ -292,27 +286,15 @@ export function createDispatcher(options: DispatcherOptions) {
   // chooses the session and the snapshot's access here, and is never read again in between —
   // the role may change while a machine is being asked. createRun checks it still holds and
   // refuses the round otherwise; the Task stays queued and the next round places it afresh.
-  function prepare(task: TaskRow, login: Login, machine: Machine, runs: RunRow[], source: SnapshotSource | undefined): Snapshot {
+  async function prepare(task: TaskRow, login: Login, machine: Machine, runs: RunRow[], source: SnapshotSource | undefined): Promise<Snapshot> {
     // What the previous round left is what the last round that ran left.
     const rounds = runs.filter((run) => !neverStarted(run) && !workerNeverRan(run));
-    const knowledge = [...ledger.applicable(task.project_id, undefined, machine.id)];
-    const named = namedSkillsOf(task);
-    for (const id of named) {
-      if (knowledge.some((entry) => entry.id === id)) continue;
-      const entry = isDirectorySkillId(id) ? ledger.getDirectorySkillEntry(id) : ledger.getEntry(id);
-      if (entry && entry.kind === 'skill' && entry.state === 'active'
-        && (entry.project_ids === null || (task.project_id !== null && entry.project_ids.includes(task.project_id)))) {
-        knowledge.push(entry);
-      }
-    }
-    const independent = task.review_of_json !== null || task.knowledge_json !== null;
+    const independent = task.review_of_json !== null;
     const tier = task.tier;
     const executorReport = reportOf(machine, login.executor);
     const sessionRef = independent || ledger.earlyFailoverPlacement(task) !== undefined || slotOf(login, tierSlotsFor(task), undefined, tier) === 'off'
       ? undefined
       : resumableSession(rounds, login, machine, executors, task, source, runs, ledger.accountCredentialRef(login.id), executorReport);
-    const project = task.project_id === null ? null : ledger.getProject(task.project_id);
-    const job = parseKnowledgeTask(task.knowledge_json);
     const last = rounds.at(-1);
     const resumedDefinitionChanged = sessionRef !== undefined && last !== undefined && last.task_revision !== task.revision;
     const left = last?.exit_kind;
@@ -359,18 +341,6 @@ export function createDispatcher(options: DispatcherOptions) {
         }
       }
     }
-    const nativeSyncedSkillIds = new Set<string>();
-    if (NATIVE_SKILL_EXECUTORS.has(login.executor)) {
-      const synced = options.reportedSkills?.(machine.id)?.synced;
-      if (synced && synced.length > 0) {
-        const syncedSlugs = new Set(synced.map((slug) => (typeof slug === 'string' ? slug : '')));
-        for (const entry of knowledge) {
-          if (entry.kind === 'skill' && entry.loading === 'on_demand' && isDirectorySkillId(entry.id) && syncedSlugs.has(entry.id.slice(4))) {
-            nativeSyncedSkillIds.add(entry.id);
-          }
-        }
-      }
-    }
     const wikiVaults = task.project_id === null || independent
       ? []
       : ledger.wiki.listProjectVaults(task.project_id)
@@ -380,17 +350,6 @@ export function createDispatcher(options: DispatcherOptions) {
             name: v.name,
             commit: v.effective_commit!,
             ...(v.effective_path_prefixes.length > 0 ? { path_prefixes: v.effective_path_prefixes } : {}),
-          }));
-    const crossProjectRefs = task.project_id === null || independent
-      ? []
-      : ledger.collaboration.listCrossProjectRefs({ projectId: task.project_id, direction: 'incoming' })
-          .map((r) => ({
-            id: r.id,
-            source_project_id: r.source_project_id,
-            ref_kind: r.ref_kind,
-            pinned_version: r.pinned_version,
-            title: r.title,
-            content_sha256: r.content_sha256,
           }));
     const contracts = task.project_id === null || independent
       ? []
@@ -406,8 +365,25 @@ export function createDispatcher(options: DispatcherOptions) {
             delivered_sha256: c.delivered_sha256,
             delivery_summary: c.delivery_summary,
           }));
+    const lead = task.lead_id ? ledger.findLead(task.lead_id) : undefined;
+    // The Wiki input this round is fitted to, frozen at the commits the project's grants name
+    // (service/wiki-brief.ts). A Task with no project reads no Wiki of its own, and a review round
+    // reads the file it was bound to instead.
+    const wiki = task.project_id === null || independent
+      ? undefined
+      : await fitWikiForRound(ledger.wiki, {
+          projectId: task.project_id,
+          machineId: machine.id,
+          // The lead's own path prefixes order the reading; the vault's grant decides what is read.
+          pathPrefixes: lead?.wiki_prefixes ?? [],
+        }, options.wikiLimits(),
+        // The Runner mounts the Wiki MCP on a project's round (runner/runner.ts, `wantsKnowledgeMcp`),
+        // so a page can be read there and the brief carries the resident bodies and the catalog.
+        true);
     return prepareSnapshot(task, login, executors, {
       history: runs.map(historyEntry),
+      ...(wiki ? { wiki } : {}),
+      namedSkills: namedSkillsOf(task),
       ...(sessionRef ? { sessionRef } : {}),
       ...(resumedDefinitionChanged ? { resumedDefinitionChanged: true } : {}),
       timeoutMs: ledger.taskTimeoutMs(task.id) ?? login.timeoutMs ?? options.runTimeoutMs(),
@@ -417,21 +393,10 @@ export function createDispatcher(options: DispatcherOptions) {
       // What the machine said of the executor: its version, which what a round is promised turns
       // on, and its own configuration there, which the snapshot records.
       executorReport,
-      entryReport: options.reportedEntry?.(machine.id),
-      knowledge: {
-        entries: knowledge,
-        projectName: project?.name ?? '',
-        limits: options.knowledgeLimits(),
-        named: namedSkillsOf(task),
-        ...(nativeSyncedSkillIds.size > 0 ? { nativeSyncedSkillIds } : {}),
-      },
       // The platform's way of spawning a machine, to a Task that has had a quota for one.
       spawn: ledger.hadInvite(task.id),
-      // A gate or curation round is handed its material as files of its snapshot (§3, §5.3).
-      ...(job === null ? {} : { knowledgeTask: knowledgeTaskMaterial(ledger, job) }),
       ...(projectFiles.length > 0 ? { projectFiles } : {}),
       ...(wikiVaults.length > 0 ? { wikiVaults } : {}),
-      ...(crossProjectRefs.length > 0 ? { crossProjectRefs } : {}),
       ...(contracts.length > 0 ? { contracts } : {}),
     });
   }
@@ -506,12 +471,15 @@ export function createDispatcher(options: DispatcherOptions) {
     let scoped = candidates.filter((machine) => machineFitsTaskPool(machine, task)
       && (!failover || (failover.poolId === (machine.poolId ?? null) && !failover.excludeMachineUids?.includes(machine.uid!))));
     if (named.length > 0 && scoped.length > 0) {
-      const hasNamedOn = (machineId: string): boolean => {
-        const available = ledger.applicable(task.project_id, undefined, machineId);
-        return named.every((id) => available.some((entry) => entry.id === id && entry.kind === 'skill'));
-      };
+      // A named skill is a directory skill now: which machines may run it is its own binding's
+      // `machine_ids` (null = every machine), read from the skills directory rather than from a
+      // ledger entry the cutover took away.
+      const hasNamedOn = (machineId: string): boolean => named.every((id) => {
+        const skill = ledger.getDirectorySkillEntry(id);
+        return skill !== undefined && (skill.binding.machine_ids === null || skill.binding.machine_ids.includes(machineId));
+      });
       // Only narrow by machine scope when at least one registered machine can satisfy the named
-      // skills; if a named skill is retired or out of project/role scope everywhere, leave
+      // skills; if a named skill is retired or out of project scope everywhere, leave
       // candidates intact so prepare() raises a clear hold reason instead of stalling in queue.
       if (machines.list().some((machine) => hasNamedOn(machine.id))) {
         scoped = scoped.filter((machine) => hasNamedOn(machine.id));
@@ -913,7 +881,7 @@ export function createDispatcher(options: DispatcherOptions) {
   }
 
   function resumableAffinity(task: TaskRow, candidates: readonly Login[]): { login: Login; machine: Machine } | undefined {
-    if (task.review_of_json !== null || task.knowledge_json !== null || ledger.earlyFailoverPlacement(task)) return undefined;
+    if (task.review_of_json !== null || ledger.earlyFailoverPlacement(task)) return undefined;
     const runs = ledger.listRunsMeta(task.id);
     if (runs.length === 0) return undefined;
     const rounds = runs.filter((run) => !neverStarted(run) && !workerNeverRan(run));
@@ -1140,7 +1108,6 @@ export function createDispatcher(options: DispatcherOptions) {
     // Waiting will not fix a Task that cannot be prepared, and left queued it would
     // block the queue.
     const hold = (reason: string): DispatchStep => ledger.holdQueuedTask(task, reason, DISPATCHER) ? 'held' : 'raced';
-    // Knowledge tasks must run within every source project’s machine scope.
     const range = ledger.machineRange(task);
     const unpinned = task.login_id === null ? undefined : ledger.loginRefusal(task, task.login_id);
     // The source the Task is pinned to, as the project holds it now: a source taken out of
@@ -1149,17 +1116,10 @@ export function createDispatcher(options: DispatcherOptions) {
     const stuck = ('conflict' in range ? range.conflict : undefined) ?? (unpinned === undefined ? undefined : `${unpinned}：改钉别的登录，或者取消钉住`) ?? sourceStop(task, pin, range);
     if (stuck !== undefined) return hold(stuck);
     const binding = parseReviewOf(task.review_of_json);
-    // Only knowledge proposals permit a fresh session on a contributing executor.
     const fallback = fallbackOf(task);
     const reviewers = candidates;
     if (reviewers.length === 0 && binding !== null && fallback.length === 0) {
       return hold(noReviewerText(binding.writers, task.tier));
-    }
-    // A knowledge gate prefers another executor, and falls back to a fresh independent session
-    // on the writer's executor when no other eligible executor exists.
-    const gateWriters = binding === null ? excludedExecutors(task) : [];
-    if (reviewers.length === 0 && gateWriters.length > 0 && fallback.length === 0) {
-      return hold(noGateKeeperText(gateWriters));
     }
     const readers = [...candidates, ...fallback];
     if (readers.length === 0) {
@@ -1200,7 +1160,7 @@ export function createDispatcher(options: DispatcherOptions) {
     // that starts without the code it was promised.
     let snapshot: Snapshot;
     try {
-      snapshot = prepare(task, login, machine, runs, snapshotSourceFor(task, pin));
+      snapshot = await prepare(task, login, machine, runs, snapshotSourceFor(task, pin));
     } catch (err) {
       return hold(`派发失败：${(err as Error).message}`);
     }

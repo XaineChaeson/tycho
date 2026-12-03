@@ -262,19 +262,6 @@ function linkOrCopyDir(sourceDir: string, targetDir: string): void {
   }
 }
 
-function stripTychoGlobalEntry(text: string): string | null {
-  const normalized = text.replace(/^\uFEFF/, '');
-  const first = normalized.split(/\r?\n/, 1)[0]?.trim() ?? '';
-  if (/^<!--\s*tycho:generated(?::v2\s+publisher:[^ ]+)?\s*-->$/i.test(first)) {
-    return null;
-  }
-  const stripped = normalized
-    .replace(/\r?\n?<!-- tycho:managed:v2:start publisher:[^ ]+ -->[\s\S]*?<!-- tycho:managed:v2:end publisher:[^ ]+ -->\r?\n?/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-  return stripped === '' ? null : `${stripped}\n`;
-}
-
 export function removeCodexAuthFile(targetHome: string): void {
   try {
     rmSync(join(targetHome, 'auth.json'), { force: true });
@@ -302,9 +289,7 @@ export function materializeCodexWorkerHome(
       const dst = join(targetHome, file);
       if (existsSync(src)) {
         try {
-          const sanitized = stripTychoGlobalEntry(readFileSync(src, 'utf8'));
-          if (sanitized !== null) writeFileSync(dst, sanitized, 'utf8');
-          else rmSync(dst, { force: true });
+          writeFileSync(dst, readFileSync(src, 'utf8'), 'utf8');
         } catch { /* ignore */ }
       }
     }

@@ -21,7 +21,7 @@ import { Db, TASK_SELECT } from '../service/db.ts';
 import { ulid } from '../service/ids.ts';
 import type { Ctx, Ledger, LedgerOptions, RunRow, TaskRow } from '../service/ledger.ts';
 import { openLedger } from '../service/ledger.ts';
-import { DEFAULT_KNOWLEDGE_LIMITS } from '../service/knowledge.ts';
+import { DEFAULT_WIKI_LIMITS } from '../service/wiki-limits.ts';
 import { putSecret, wecomSecretFile } from '../service/secrets.ts';
 import { serviceSettings } from '../service/service-settings.ts';
 import type { SettingKey, SettingValue } from '../service/settings.ts';
@@ -206,7 +206,7 @@ export const DISPATCH_TUNED = {
   lostGraceMs: tuned('run.lostGraceMs'),
   frontLead: tuned('dispatch.frontLead'),
   usageWarnAt: () => tuned('quota.warnPercent')() / 100,
-  knowledgeLimits: () => DEFAULT_KNOWLEDGE_LIMITS,
+  wikiLimits: () => DEFAULT_WIKI_LIMITS,
   // What the test machines' clients said: every executor installed and signed in, nothing said
   // about read-only, and the token question answered "adopted" so that an account's work is not
   // held for it. A test about what machines report brings its own.

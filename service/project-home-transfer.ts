@@ -1,4 +1,3 @@
-import { collectPortableKnowledge, validatePortableKnowledge, requireKnowledgeHandoffTargetReady, KNOWLEDGE_TABLES } from './project-handoff-knowledge.ts';
 import { collectHandoffFiles, parseHandoffFiles, handoffFileWire, prepareHandoffFiles, verifyHandoffFiles, type HandoffFile } from './project-handoff-files.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, rmSync } from 'node:fs';
@@ -58,12 +57,11 @@ const queries = {
   change: `${auditProject} WHERE ${audit}`,
 } as const;
 type CoreTable = keyof typeof queries;
-type Table = CoreTable | typeof KNOWLEDGE_TABLES[number];
 // Performance observations belong to the recording Host. On import the task trigger
 // records the initial local observation. The bundle carries only business rows.
 const coreTables = Object.keys(queries) as CoreTable[];
-const tables: Table[] = [...coreTables, ...KNOWLEDGE_TABLES];
-const directProjectTables = ['task', 'router_segment', 'router_context', 'trigger_rule', 'trigger_fire', 'router_call', 'push'] satisfies Table[];
+const tables: CoreTable[] = [...coreTables];
+const directProjectTables = ['task', 'router_segment', 'router_context', 'trigger_rule', 'trigger_fire', 'router_call', 'push'] satisfies CoreTable[];
 
 interface Bundle {
   format: typeof FORMAT | typeof LEGACY_FORMAT;
@@ -72,7 +70,7 @@ interface Bundle {
   project_id: string;
   source: ProjectHomeIdentity;
   generation: number;
-  rows: Record<Table, Row[]>;
+  rows: Record<CoreTable, Row[]>;
 }
 
 function offline<T>(dataDir: string, action: (db: Db, home: ProjectHome) => T): T {
@@ -126,11 +124,6 @@ function requirePortable(db: Db, projectId: string, materials = false): void {
        OR COALESCE(json_array_length(snapshot_json, '$.knowledge'), 0) > 0
        OR COALESCE(json_array_length(snapshot_json, '$.skills'), 0) > 0
        OR EXISTS(SELECT 1 FROM json_each(receipt_json, '$.artifacts') receipt WHERE json_extract(receipt.value, '$.kind') = 'file'))`, true],
-    ['项目范围知识', 'SELECT 1 FROM knowledge_revision, json_each(projects_json) scope WHERE scope.value = ?1', true],
-    ['跨范围知识提议或证据', `SELECT 1 FROM knowledge_proposal proposal WHERE task_id IN (${taskIds}) OR run_id IN (${runIds})
-       OR EXISTS (SELECT 1 FROM json_each(proposal.change_json, '$.outputs') output, json_each(output.value, '$.project_ids') scope WHERE scope.value = ?1)
-       OR EXISTS (SELECT 1 FROM knowledge_evidence evidence WHERE proposal.id = evidence.proposal_id AND
-         ((evidence.source = 'task' AND evidence.ref IN (${taskIds})) OR (evidence.source = 'run' AND evidence.ref IN (${runIds}))))`, true],
     ['外部入站授权或历史，需在环境间另行核对', `SELECT 1 FROM inbound_source, json_each(projects_json) project WHERE project.value = ?1
        UNION SELECT 1 FROM trigger_fire WHERE project_id = ?1 AND source_id IS NOT NULL`],
     ['项目文件与交互产物', 'SELECT 1 FROM project_file WHERE project_id = ?1'],
@@ -146,38 +139,16 @@ function exportBundle(db: Db, home: ProjectHome, projectId: string, installed: P
   const rows = Object.fromEntries(coreTables.map((table) => [table, db.all<Row>(`SELECT "${table}".* FROM "${table}" ${queries[table]} ORDER BY "${table}".rowid`, projectId)]));
   let files: HandoffFile[] = [];
   if(format === FORMAT){
-    const closure = collectPortableKnowledge(db,projectId,rows.task!,rows.run!,rows.message!);
-    const knowledge = closure.rows; Object.assign(rows,knowledge);
-    const append = (table: CoreTable, found: Row[]): void => { const ids = new Set(rows[table]!.map(row => row.id)); for (const row of found) if (!ids.has(row.id)) { rows[table]!.push(row); ids.add(row.id); } };
-    for (const gate of closure.gateIds) {
-      append('task', db.all<Row>('SELECT * FROM task WHERE id = ?', gate));
-      append('run', db.all<Row>('SELECT * FROM run WHERE task_id = ? ORDER BY rowid', gate));
-      for (const table of ['input', 'approval', 'message'] as const) append(table, db.all<Row>(`SELECT * FROM "${table}" WHERE task_id = ? ORDER BY rowid`, gate));
-      append('usage', db.all<Row>('SELECT * FROM usage WHERE run_id IN (SELECT id FROM run WHERE task_id = ?) ORDER BY rowid', gate));
-      const pendingEffect = db.get(`WITH items AS (
-        SELECT payload_json AS value FROM outbox WHERE state != 'sent'
-        UNION ALL SELECT item.value FROM outbox queued, json_each(queued.payload_json, '$.items') item WHERE queued.state != 'sent'
-      ) SELECT 1 FROM items WHERE
-        COALESCE(json_extract(value, '$.task_id'), json_extract(value, '$.payload.task_id')) = ?1
-        OR COALESCE(json_extract(value, '$.run_id'), json_extract(value, '$.payload.run_id')) IN (SELECT id FROM run WHERE task_id = ?1)
-        OR COALESCE(json_extract(value, '$.approval_id'), json_extract(value, '$.payload.approval_id')) IN (SELECT id FROM approval WHERE task_id = ?1)`, gate);
-      if (pendingEffect) throw new InputError('把关任务仍有待发送通知：' + gate);
-
-      append('change', db.all<Row>('SELECT * FROM change WHERE task_id = ? OR run_id IN (SELECT id FROM run WHERE task_id = ?) OR message_id IN (SELECT id FROM message WHERE task_id = ?) ORDER BY seq', gate, gate, gate));
-    }
-    const proposals=new Set(knowledge.knowledge_proposal.map(r=>r.id)),entries=new Set(knowledge.knowledge.map(r=>r.id));
-    const prior=new Set(rows.change!.map(r=>r.id));
-    for(const row of db.all<Row>("SELECT * FROM change WHERE action LIKE 'knowledge.%' ORDER BY rowid")){const detail=JSON.parse(String(row.detail_json));if((proposals.has(detail.proposal_id)||entries.has(detail.knowledge_id))&&!prior.has(row.id))rows.change!.push(row);}
-    rows.change!.sort((a,b)=>Number(a.seq)-Number(b.seq));files=collectHandoffFiles(dataDir,rows.run!,rows.change!);
+    rows.change!.sort((a,b)=>Number(a.seq)-Number(b.seq));
+    files=collectHandoffFiles(dataDir,rows.run!,rows.change!);
   }
   for(const row of rows.run??[]) row.capture_result_json=null;
   // Output disposal and rehost release audits belong to the source service, never to the recipient.
   rows.change=(rows.change??[]).filter(row=>row.action!=='run.capture_release');
-  const wireRows=Object.fromEntries(Object.entries(rows).filter(([name])=>format===FORMAT||!KNOWLEDGE_TABLES.includes(name as any)));
   const bytes = Buffer.from(JSON.stringify({
     format, schema: SCHEMA_VERSION, project_id: projectId, source: home.identity,
     generation: installed.generation + 1,
-    rows: wireRows, ...(format===FORMAT?{files: handoffFileWire(files)}:{}),
+    rows, ...(format===FORMAT?{files: handoffFileWire(files)}:{}),
   }), 'utf8');
   if (bytes.length > LIMIT) throw new InputError('项目移交包超过 64 MiB');
   parseBundle(db, bytes);
@@ -196,9 +167,11 @@ function parseBundle(db: Db, bytes: Buffer): Bundle {
     if (!exact(raw, keys) || raw.schema !== SCHEMA_VERSION || typeof raw.project_id !== 'string' || !PROJECT.test(raw.project_id)
       || !Number.isSafeInteger(raw.generation) || Number(raw.generation) < 2 || !exact(raw.source, ['id', 'public_key'])
       || typeof raw.source.id !== 'string' || typeof raw.source.public_key !== 'string') throw new InputError('项目移交包的身份或结构无效');
-    const included: readonly Table[] = raw.format === FORMAT ? tables : coreTables;
+    // Both formats carry the same table set: the knowledge half of v2 lives in the Git Wiki
+    // now, so the only thing `files` still distinguishes is the registered handoff files.
+    const included: readonly CoreTable[] = coreTables;
     if (!exact(raw.rows, included)) throw new InputError('项目移交包的表集合无效');
-    const rows = {} as Record<Table, Row[]>;
+    const rows = {} as Record<CoreTable, Row[]>;
     for (const table of tables) {
       if (!included.includes(table)) { rows[table] = []; continue; }
       const supplied = raw.rows[table];
@@ -224,8 +197,7 @@ function parseBundle(db: Db, bytes: Buffer): Bundle {
     if (rows.project.length !== 1 || rows.project[0]!.id !== raw.project_id || typeof rows.project[0]!.paused_at !== 'string' || rows.project[0]!.archived_at !== null) throw new InputError('项目移交包缺少暂停中的项目');
     const files = parseHandoffFiles(raw.format === FORMAT ? raw.files : [], rows.run, rows.change);
     const bundle: Bundle = { format: raw.format, schema: raw.schema as number, project_id: raw.project_id, source: raw.source as unknown as ProjectHomeIdentity, generation: raw.generation as number, rows, files };
-    const gates = validatePortableKnowledge(rows, bundle.project_id, rows.task, rows.run, rows.message, rows.change, rows.router_call);
-    validateBundleScope(db, bundle, gates);
+    validateBundleScope(db, bundle);
     return bundle;
   } catch (error) {
     if (error instanceof InputError) throw error;
@@ -246,10 +218,9 @@ function requireTargetReady(db: Db, bundle: Bundle): void {
       }
     }
   }
-  requireKnowledgeHandoffTargetReady(db, bundle.rows);
 }
 
-function validateBundleScope(db: Db, bundle: Bundle, gates: ReadonlySet<string>): void {
+function validateBundleScope(db: Db, bundle: Bundle): void {
   const { project_id: projectId, rows } = bundle;
   const project = rows.project[0]!;
   if (project.router_account !== null || project.login_mode !== 'all' || project.logins_json !== '[]' || project.machines_json !== '[]' || project.spawn_machines !== 0) throw new InputError('项目移交包依赖源服务的登录或机器绑定');
@@ -263,7 +234,7 @@ function validateBundleScope(db: Db, bundle: Bundle, gates: ReadonlySet<string>)
     if (value !== null && !ids[target]?.has(value as string)) throw new InputError(`项目移交包引用了包外的账本对象（${table}.${field}）`);
   };
   for (const table of directProjectTables) {
-    if (rows[table].some((row) => row?.project_id !== projectId && !(table === 'task' && row.project_id === null && gates.has(String(row.id))))) throw new InputError('项目移交包的账本记录缺少本项目归属：' + table);
+    if (rows[table].some((row) => row?.project_id !== projectId)) throw new InputError('项目移交包的账本记录缺少本项目归属：' + table);
   }
   for (const table of tables) {
     const refs = db.all<{ table: string; from: string }>(`PRAGMA foreign_key_list("${table}")`);
@@ -297,11 +268,10 @@ function validateBundleScope(db: Db, bundle: Bundle, gates: ReadonlySet<string>)
       if (typeof routerContext !== 'string') throw new InputError('项目移交包的负责人审计缺少上下文');
       contained('change', 'router_context_id', routerContext, 'router_context');
     }
-    if (row.task_id === null && row.run_id === null && row.message_id === null && row.tool_call_id === null && detail?.project_id !== projectId && routerContext === undefined && !(String(row.action).startsWith('knowledge.') && (ids.knowledge_proposal!.has(detail?.proposal_id) || ids.knowledge!.has(detail?.knowledge_id)))) {
+    if (row.task_id === null && row.run_id === null && row.message_id === null && row.tool_call_id === null && detail?.project_id !== projectId && routerContext === undefined) {
       throw new InputError('项目移交包的审计记录缺少项目归属');
     }
   }
-  if (rows.approval.some(row => gates.has(String(row.task_id)) && row.state === 'open')) throw new InputError('把关任务仍有开放授权');
   for (const { review_task_id } of rows.approval) contained('approval', 'review_task_id', review_task_id, 'task');
   for (const row of rows.task) {
     contained('task', 'trigger_fire_id', row.trigger_fire_id, 'trigger_fire');

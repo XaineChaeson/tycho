@@ -1,6 +1,5 @@
 import {captureController,openCapture,outputMetadata} from './capture.ts';
 import {normalizeCaptureSpec} from '../shared/node-output.ts';
-import { entryPublisherOf, isEntryRepairAction } from '../shared/node-protocol.ts';
 import { WORKDIR_ROOT_ENV } from './source.ts';
 // The machine's client (docs/design/nodes.md §4, §8): join once, then hold a long poll
 // open and do what comes back. Everything it can be asked is in shared/node-protocol.ts;
@@ -22,8 +21,8 @@ import { prepareOwnerOnlyDirectory, writeOwnerOnly } from '../service/secrets.ts
 import { artifactSubpathIsUsable } from '../service/releases.ts';
 import type { ServiceManagerReport } from '../shared/service-manager.ts';
 import type {
-  NodeArtifact, NodeCommand, NodeCredentialAnswer, NodeEntryContent, NodeEntryReport, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeFileHash, NodeJoinAnswer, NodeJoinRequest,
-  NodeLeadTurnCredentialAnswer, NodePollAnswer, NodePollRequest, NodePoolJoin, NodeQuotaStatus, NodeRange, NodeRepairEntryResult, NodeReportRequest, NodeSkillsManifest, NodeSkillsReport, NodeSnapshot, NodeStart, NodeStartResult, NodeState, NodeStopResult, NodeUpdateExecutorResult, OutputRelease,
+  NodeArtifact, NodeCommand, NodeCredentialAnswer, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeFileHash, NodeJoinAnswer, NodeJoinRequest,
+  NodeLeadTurnCredentialAnswer, NodePollAnswer, NodePollRequest, NodePoolJoin, NodeQuotaStatus, NodeRange, NodeReportRequest, NodeSkillsManifest, NodeSkillsReport, NodeSnapshot, NodeStart, NodeStartResult, NodeState, NodeStopResult, NodeUpdateExecutorResult, OutputRelease,
 } from '../shared/node-protocol.ts';
 import { HOST_URL_ENV, JOIN_MATERIALS_ENV, NODE_ARTIFACT_MAX_DEPTH, NODE_ARTIFACT_MAX_ENTRIES, NODE_CHUNK_BYTES, NODE_HOLD_HEADER, NODE_POLL_MARGIN_MS, NODE_PROTOCOL, NODE_SKILLS_PACKAGE_PREFIX, signInEnded, wayProblem } from '../shared/node-protocol.ts';
 import { createLeadTurnManager, type CustomLeadTurnRunner } from './lead-turn.ts';
@@ -40,8 +39,6 @@ import { ADAPTERS } from '../adapters/all.ts';
 import { readLookupEnv } from './lookup-env.ts';
 import type { LookupEnv } from './lookup-env.ts';
 import { appVersion, prefixOf } from '../cli/paths.ts';
-import { applyEntry, entryTargets, repairEntry } from './global-entry.ts';
-import type { EntryOptions } from './global-entry.ts';
 import { selectProcesses, stopProbeTree } from './hostprocess.ts';
 import { createReleaseFollow, releaseIdle } from './follow.ts';
 import type { ReleaseBusy, ReleaseFollowOptions } from './follow.ts';
@@ -262,11 +259,8 @@ interface ClientOptions {
   version?: string;
   // How this machine's lookup environment is read (node/lookup-env.ts); a test gives its own.
   lookupEnv?: () => Promise<LookupEnv>;
-  // Where the executors' own directories are, for the global entry: this process's environment
-  // and home unless a test points them elsewhere (node/global-entry.ts).
-  entry?: Pick<EntryOptions, 'env' | 'home' | 'withMutex'>;
   // Zero-side-effect mode for ephemeral / shared-HOME nodes: 'none' never writes ~/.claude,
-  // ~/.codex, ~/.gemini global instruction entries or local skill mirrors.
+  // ~/.codex, ~/.gemini local skill mirrors.
   homeProjection?: 'manage' | 'none';
   // Optional isolated root directory for cloned repositories (e.g. local NVMe /tmp/workdirs)
   // so shared-HOME nodes never collide on task working copies.
@@ -526,8 +520,6 @@ export function createClient(options: ClientOptions) {
       // Beside the report, never in front of it: what a read of a login's own quota learns
       // rides a later report (startQuotaReads).
       startQuotaReads(report, read.env);
-      // An executor found since the entry was last written gets it now.
-      writeEntry();
       return report;
     })).catch((error: unknown) => {
       // Nothing here is a reason to stop working: the machine keeps its rounds, and the page
@@ -622,58 +614,6 @@ export function createClient(options: ClientOptions) {
     report.executors[at] = { ...current, quota: answer };
   }
 
-  // The global entry: apply on startup, content change (`takeEntry`), newly discovered
-  // executors (`look`), explicit `repair_entry` commands, and retry on the next poll only
-  // when a previous attempt ended in a retryable fault/conflict (`failed` / `occupied`).
-  // Steady-state polls short-circuit before `withEntryMutex` with 0 I/O when `(publisher,
-  // digest, installed executors)` matches the last cleanly applied snapshot.
-  let entryContent: NodeEntryContent | null = null;
-  let entryReport: NodeEntryReport = { digest: null, at: new Date().toISOString(), executors: [] };
-  let appliedEntryKey: string | null = null;
-  function installedEntryExecutors(): string[] {
-    if (executors === null) return [];
-    return executors.executors.filter(({ installed }) => installed).map(({ executor }) => executor).sort();
-  }
-  function entryNeedsRetry(): boolean {
-    return entryReport.executors.some((each) => each.state === 'failed' || each.state === 'occupied');
-  }
-  function desiredEntryKey(content: NodeEntryContent, installed: readonly string[]): string {
-    const publisherKey = 'id' in content.publisher
-      ? `id:${content.publisher.id}`
-      : `problem:${content.publisher.problem}`;
-    return JSON.stringify([publisherKey, content.digest, content.text === null ? 0 : 1, installed]);
-  }
-  function writeEntry(opts: { force?: boolean } = {}): void {
-    if (homeProjection === 'none') {
-      if (entryContent !== null && entryReport.digest !== entryContent.digest) {
-        entryReport = { digest: entryContent.digest, at: new Date().toISOString(), executors: [] };
-      }
-      return;
-    }
-    if (entryContent === null || executors === null) return;
-    const installed = installedEntryExecutors();
-    const nextKey = desiredEntryKey(entryContent, installed);
-    if (!opts.force && appliedEntryKey === nextKey && !entryNeedsRetry()) return;
-    try {
-      const statuses = applyEntry(entryContent, entryTargets(installed), options.entry ?? {});
-      entryReport = { digest: entryContent.digest, at: new Date().toISOString(), executors: statuses };
-      appliedEntryKey = statuses.some((each) => each.state === 'failed' || each.state === 'occupied')
-        ? null
-        : nextKey;
-    } catch (error) {
-      appliedEntryKey = null;
-      log(`写执行器的全局指令入口没做成：${(error as Error).message}`);
-    }
-  }
-  function takeEntry(value: unknown): void {
-    const given = value as Partial<NodeEntryContent> | undefined;
-    if (given === null || typeof given !== 'object' || typeof given.digest !== 'string' || !Array.isArray(given.revisions)
-      || !given.revisions.every((each) => typeof each === 'string') || (given.text !== null && typeof given.text !== 'string')) return;
-    const publisher = entryPublisherOf(given.publisher);
-    entryContent = { publisher, digest: given.digest, revisions: given.revisions, text: given.text, ...(typeof given.problem === 'string' ? { problem: given.problem } : {}) };
-    writeEntry();
-  }
-
   const LOCAL_SKILLS_REFRESH_MS = 60_000;
   let skillsReport: NodeSkillsReport = { digest: '', synced: [] };
   let localSkillsAt = 0;
@@ -682,7 +622,7 @@ export function createClient(options: ClientOptions) {
   function resolvedSkillDirs(): { mirrorDir: string; linkDirs: readonly string[]; skipLinkDirs: readonly string[] } {
     return {
       mirrorDir: join(machineScope(dataDir), 'skills-mirror'),
-      linkDirs: options.skills?.linkDirs ?? defaultExecutorSkillDirs(options.entry?.env, options.entry?.home),
+      linkDirs: options.skills?.linkDirs ?? defaultExecutorSkillDirs(),
       skipLinkDirs: [join(dataDir, 'skills'), ...(options.skills?.skipLinkDirs ?? [])],
     };
   }
@@ -1095,43 +1035,6 @@ export function createClient(options: ClientOptions) {
         return createDir({ parent: command.parent, name: command.name });
       case 'rename_dir':
         return renameDir({ path: command.path, name: command.name });
-      case 'repair_entry': {
-        if (homeProjection === 'none') throw new Error('本节点以 --home-projection=none 运行，不改写本机全局入口');
-        if (typeof command.executor !== 'string' || command.executor.trim() === '') throw new Error('缺少要修复的执行器名称');
-        if (!isEntryRepairAction(command.action)) throw new Error(`不支持的入口修复方式：${String(command.action)}`);
-        const given = command.content as Partial<NodeEntryContent> | undefined;
-        if (given === null || typeof given !== 'object' || typeof given.digest !== 'string' || !Array.isArray(given.revisions)
-          || !given.revisions.every((each) => typeof each === 'string') || (given.text !== null && typeof given.text !== 'string')) {
-          throw new Error('主机没有提供合法的全局知识入口内容');
-        }
-        const publisher = entryPublisherOf(given.publisher);
-        if (!('id' in publisher)) throw new Error(publisher.problem);
-        const target = entryTargets([command.executor])[0];
-        if (target === undefined) throw new Error('不支持该执行器的全局入口修复');
-        const nextContent: NodeEntryContent = {
-          publisher,
-          digest: given.digest,
-          revisions: given.revisions,
-          text: given.text,
-          ...(typeof given.problem === 'string' ? { problem: given.problem } : {}),
-        };
-        const { status, backup_path } = repairEntry(command.action, nextContent, target, options.entry ?? {});
-        entryContent = nextContent;
-        writeEntry({ force: true });
-        if (executors === null || !entryReport.executors.some((each) => each.executor === status.executor)) {
-          const rest = entryReport.executors.filter((each) => each.executor !== status.executor);
-          entryReport = {
-            digest: nextContent.digest,
-            at: new Date().toISOString(),
-            executors: [...rest, status],
-          };
-        }
-        return {
-          status,
-          ...(backup_path === undefined ? {} : { backup_path }),
-          report: entryReport,
-        } satisfies NodeRepairEntryResult;
-      }
       case 'update_executor': {
         const executor = typeof command.executor === 'string' ? command.executor.trim() : '';
         if (!executor) throw new Error('缺少要更新的执行器名称');
@@ -1433,9 +1336,6 @@ export function createClient(options: ClientOptions) {
           follower.swapNow();
           return;
         }
-        if (homeProjection !== 'none' && entryContent !== null && executors !== null && appliedEntryKey === null) {
-          writeEntry();
-        }
         refreshLocalSkills();
         const outputPage = output.report();
         answer = await post<NodePollAnswer>(
@@ -1448,7 +1348,6 @@ export function createClient(options: ClientOptions) {
             // What this machine read from its own executors travels with the poll, like what
             // it says is running: the host keeps the last one for the pages (nodes.md §1.2).
             ...(executors === null ? {} : { executors }),
-            entry: entryReport,
             ...(!skillsEnabled ? {} : { skills: skillsReport }),
             sign_ins: signIns.report(),
             // This client can be told to drop a Task's code copy once its work has ended and
@@ -1513,7 +1412,6 @@ export function createClient(options: ClientOptions) {
         continue;
       }
       void refresh();
-      if (answer.entry !== undefined) takeEntry(answer.entry);
       if (answer.skills !== undefined) takeSkills(answer.skills);
       releaseOutputs(answer.output_releases ?? []);
       // Before the command it carries: a sign-in this answer starts is not in its list yet.

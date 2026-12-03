@@ -6,11 +6,12 @@
 // material says which tool reads the rest.
 import { GRANTS } from '../shared/grants.ts';
 import type { VerdictRecord } from '../shared/review.ts';
+import { wikiCitation, wikiPathMatchesPrefixes } from '../shared/wiki.ts';
 import type { Ledger } from './ledger.ts';
 import type { MessageRow } from './messages.ts';
-import { routerKnowledge } from './knowledge-brief.ts';
-import { entryText } from './knowledge-brief.ts';
 import { parseReviewOf } from './review.ts';
+import { wikiMachineNote } from './wiki-brief.ts';
+import type { WikiService } from './wiki.ts';
 
 const MATERIAL_PREFIX = '[tycho 内部事件]';
 const ENDED = new Set(['done', 'abandoned']);
@@ -18,17 +19,91 @@ const ENDED = new Set(['done', 'abandoned']);
 export const OPEN_REQUESTS_PAGE = 50;
 // What is kept back for the lines that say where to read what did not fit.
 const POINTER_ROOM = 1200;
+// How much of an on-demand page's summary one catalog line keeps when the setting is absent.
+const DEFAULT_CATALOG_TRIGGER_CHARS = 120;
+// The cut a compacted catalog line ends with, in the runs' own words (runner/display.ts).
+const CATALOG_CUT = '…（tycho 截断）';
 
 type MaterialLedger = Pick<Ledger, 'getProject' | 'listTasks' | 'listRunsMeta' | 'listInputs' | 'listApprovals' | 'artifactsOfRun' | 'listChanges'
-  | 'openRequests' | 'taskOwnerRequests' | 'unverifiedRequests' | 'applicable' | 'currentSegment' | 'getAccount' | 'listMachineLogins'
-  | 'reviewGate' | 'activeReview'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'hostVersionState' | 'listProjectOpenDecisions' | 'listProjectDecisions' | 'directWorkSummary' | 'listLeads' | 'getLead' | 'effectiveProjectGrants'>>;
+  | 'openRequests' | 'taskOwnerRequests' | 'unverifiedRequests' | 'currentSegment' | 'getAccount' | 'listMachineLogins'
+  | 'reviewGate' | 'activeReview' | 'wiki'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'listProjectOpenDecisions' | 'listProjectDecisions' | 'directWorkSummary' | 'listLeads' | 'getLead' | 'effectiveProjectGrants'>>;
 
 export interface Material {
   text: string;
-  // The resident knowledge revisions in force for the context (what a change of means a new one).
+  // The resident Wiki page citations in force for the context (a change of the set means a new one).
   knowledge: string[];
   // Whether anything did not fit, and the material says where to read it.
   more_requests: boolean;
+}
+
+// What a Router or a Domain Lead carries of the Wiki in force (§4.2): the resident pages it was
+// handed, their text, and every other page it may read as a catalog line. Read before each
+// message; the citation set is the cheap, synchronous rotation fingerprint — it never waits on
+// Git, so it lives on the ledger's own page index rather than on the round's frozen brief.
+export interface RouterMaterial {
+  resident: string[];
+  residentText: string;
+  catalog: string;
+}
+
+export interface WikiMaterialOptions {
+  // A lead's own path prefixes order the reading; they never decide it — a page the prefix does
+  // not name keeps its place after the ones it does (P0-2).
+  pathPrefixes?: readonly string[];
+  // The round runs on this one machine. Absent for the host's own Router and Leads, which read
+  // every page and see the machines a page is meant for written on its line (P0-4).
+  machineId?: string;
+  // How many characters of a page's summary one catalog line keeps.
+  catalogTriggerMaxChars?: number;
+}
+
+type MaterialWiki = Pick<WikiService, 'projectVaultGrants' | 'listPages'>;
+
+const singleLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
+
+// One catalog line's summary, cut to the setting and marked as tycho's cut.
+function compactTrigger(raw: string, maxChars: number): string {
+  const limit = Math.max(16, Math.floor(maxChars));
+  const single = singleLine(raw);
+  if (single.length <= limit) return single;
+  return `${single.slice(0, Math.max(1, limit - CATALOG_CUT.length)).trimEnd()}${CATALOG_CUT}`;
+}
+
+// Every page of the scope, in the order the vaults and their paths give, with the lead's own
+// prefixes first. The deprecated pages are left out, and the vault's grant decides what is
+// readable at all.
+export function routerWikiMaterial(wiki: MaterialWiki, projectId: string, options: WikiMaterialOptions = {}): RouterMaterial {
+  const triggerChars = options.catalogTriggerMaxChars ?? DEFAULT_CATALOG_TRIGGER_CHARS;
+  const pathPrefixes = options.pathPrefixes ?? [];
+  const today = new Date().toISOString().slice(0, 10);
+  const seen = new Set<string>();
+  const resident: { cite: string; text: string; boosted: boolean }[] = [];
+  const catalog: { line: string; boosted: boolean }[] = [];
+  for (const vault of wiki.projectVaultGrants(projectId)) {
+    for (const page of wiki.listPages(vault.id)) {
+      if (page.status === 'deprecated') continue;
+      if (!wikiPathMatchesPrefixes(page.path, vault.effective_path_prefixes)) continue;
+      if (options.machineId !== undefined && page.machines !== undefined && page.machines.length > 0
+        && !page.machines.includes(options.machineId)) continue;
+      const cite = wikiCitation(vault.id, page.page_id, page.content_sha256);
+      if (seen.has(cite)) continue;
+      seen.add(cite);
+      const boosted = pathPrefixes.length > 0 && wikiPathMatchesPrefixes(page.path, pathPrefixes);
+      const label = `${singleLine(page.title)}（${singleLine(cite)}）`
+        + (page.review_after !== undefined && page.review_after !== null && page.review_after < today ? ' [待复核]' : '')
+        + wikiMachineNote(page.machines, options.machineId);
+      if (page.loading === 'resident') resident.push({ cite, text: `### ${label}\n\n${page.body.trim()}\n`, boosted });
+      else catalog.push({ line: `- ${label} ${compactTrigger(page.summary, triggerChars)}`, boosted });
+    }
+  }
+  const byPriority = <T extends { boosted: boolean }>(items: T[]): T[] => items.sort((a, b) => Number(b.boosted) - Number(a.boosted));
+  const residents = byPriority(resident);
+  const lines = byPriority(catalog).map((row) => row.line);
+  return {
+    resident: residents.map((row) => row.cite),
+    residentText: residents.length === 0 ? '' : `[tycho Wiki] 常驻页面\n\n${residents.map((row) => row.text).join('\n')}`,
+    catalog: lines.length === 0 ? '' : `[tycho Wiki] 目录（正文用 read_wiki 读，检索用 search_wiki）：\n${lines.join('\n')}`,
+  };
 }
 
 const bytes = (text: string): number => Buffer.byteLength(text, 'utf8');
@@ -46,7 +121,6 @@ export interface RouterMaterialOptions {
   leadId?: string | null;
   openRequestsPage?: number;
   recentResumableLimit?: number;
-  workaroundStaleDays?: number;
   catalogTriggerMaxChars?: number;
 }
 
@@ -61,17 +135,8 @@ export function routerMaterial(
   const recentResumableLimit = Math.max(0, Math.floor(options.recentResumableLimit ?? 8));
   const project = ledger.getProject(projectId);
   const lead = leadId !== null ? ledger.getLead?.(leadId) ?? null : null;
-  const rawEntries = ledger.applicable(projectId);
-  const entries = lead && lead.knowledge_prefixes.length > 0
-    ? rawEntries.filter((entry) => {
-      if (entry.project_ids === null) return true;
-      return lead.knowledge_prefixes.some((prefix) => entry.title.startsWith(prefix) || entry.id.startsWith(prefix));
-    })
-    : rawEntries;
-  const hostVersion = ledger.hostVersionState?.() ?? null;
-  const knowledge = routerKnowledge(entries, {
-    hostVersion,
-    ...(options.workaroundStaleDays === undefined ? {} : { staleDays: options.workaroundStaleDays }),
+  const wiki = routerWikiMaterial(ledger.wiki, projectId, {
+    pathPrefixes: lead?.wiki_prefixes ?? [],
     ...(options.catalogTriggerMaxChars === undefined ? {} : { catalogTriggerMaxChars: options.catalogTriggerMaxChars }),
   });
   const segment = ledger.currentSegment(projectId, leadId);
@@ -125,8 +190,6 @@ export function routerMaterial(
     ...requestView(row),
     committed: ledger.listChanges({ messageId: row.id }).filter(({ action }) => !action.startsWith('message.')).map(({ action, task_id, at }) => ({ action, task_id, at })),
   });
-  const resident = entries.filter(({ state, roles, loading }) => state === 'active' && roles.length === 0 && loading === 'resident');
-
   const broadcastGroups = ledger.listProjectBroadcastGroups?.(projectId) ?? [];
   const scopeLeadFilter: string | null | undefined = leadId !== null ? leadId : (hasLeads ? null : undefined);
   const openDecisions = ledger.listProjectOpenDecisions?.(projectId, scopeLeadFilter) ?? [];
@@ -209,7 +272,7 @@ export function routerMaterial(
         rest: '其余待拍板决策见控制台决策看板',
       }]
       : []),
-    { heading: '## 常驻知识', items: resident.map((entry) => entryText(entry)), rest: '其余常驻条目用 get_working_context 或 read_library 读' },
+    { heading: '## 常驻 Wiki', items: wiki.residentText === '' ? [] : [wiki.residentText], rest: '其余 Wiki 页面用 list_wiki 查、read_wiki 读' },
     { heading: lead !== null ? '## 本分管未结束任务' : hasLeads ? '## 总负责人直管未结束任务' : '## 未结束任务', items: tasks(), rest: '其余未结束任务用 list_tasks（next 填 after）或 get_task 读' },
     ...(recentResumable.length > 0
       ? [{
@@ -228,7 +291,7 @@ export function routerMaterial(
       items: paged((after) => ledger.openRequests(projectId, { ...(after === undefined ? {} : { after }), limit: openRequestsPage, ...(scopeLeadFilter === undefined ? {} : { leadId: scopeLeadFilter }) }), requestView),
       rest: '其余未闭合要求用 list_open_requests 续读',
     },
-    { heading: '', items: knowledge.catalog === '' ? [] : [knowledge.catalog], rest: '按需条目目录用 get_working_context 读' },
+    { heading: '', items: wiki.catalog === '' ? [] : [wiki.catalog], rest: '按需页面目录用 list_wiki 续读' },
   ];
 
   const chunks: string[] = [head];
@@ -258,5 +321,5 @@ export function routerMaterial(
   let text = `${chunks.join('')}${tail}`;
   // The pointers are short, but the room kept for them is a guess: never past the limit.
   if (bytes(text) > limitBytes) text = Buffer.from(text, 'utf8').subarray(0, limitBytes).toString('utf8').replace(/�+$/, '');
-  return { text, knowledge: knowledge.resident, more_requests: pointers.length > 0 };
+  return { text, knowledge: wiki.resident, more_requests: pointers.length > 0 };
 }

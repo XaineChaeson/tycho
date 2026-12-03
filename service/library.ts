@@ -9,6 +9,7 @@ import {
 import type { Ctx } from './db.ts';
 import { DegradedError, InputError } from './errors.ts';
 import type { Ledger } from './ledger.ts';
+import type { WikiPageRef, WikiSearchHit } from './wiki.ts';
 import { described, json, object, problem, STRING, type Args, type Schema, type ToolResult } from './tool-schema.ts';
 
 interface WikiTool {
@@ -49,7 +50,7 @@ function vaultSummary(vault: VaultView) {
     commit: vault.effective_commit,
     page_count: vault.page_count,
     write_policy: vault.defaultWritePolicy,
-    ...(vault.writeRules.length === 0 ? {} : { write_rules: vault.writeRules }),
+    ...((vault.writeRules ?? []).length === 0 ? {} : { write_rules: vault.writeRules }),
     ...(vault.effective_path_prefixes.length === 0 ? {} : { path_prefixes: vault.effective_path_prefixes }),
     ...(vault.remote_url === null ? {} : { remote_url: vault.remote_url }),
   };
@@ -86,7 +87,7 @@ export function createLibrary(ledger: LibraryLedger): WikiTool[] {
           vaults: vaults.map(vaultSummary),
           resident: vaults.flatMap((vault: VaultView) => ledger.wiki
             .listPageRefs(vault.id, { pathPrefixes: vault.effective_path_prefixes, loading: 'resident' })
-            .map((page) => pageLine(page, vault.id))),
+            .map((page: WikiPageRef) => pageLine(page, vault.id))),
         });
       },
     },
@@ -119,7 +120,7 @@ export function createLibrary(ledger: LibraryLedger): WikiTool[] {
         if (hits.length === 0) return `${notFoundInScope()}：本项目授权的 Wiki 里没有和“${text}”相关的页面`;
         return json({
           total: hits.length,
-          items: hits.map((hit) => ({
+          items: hits.map((hit: WikiSearchHit) => ({
             ...pageLine({ page_id: hit.page_id, path: hit.path, title: hit.title, summary: hit.summary,
               status: hit.status, commit_sha: hit.commit_sha }, hit.vault_id),
             vault_id: hit.vault_id,
@@ -184,14 +185,14 @@ export function createLibrary(ledger: LibraryLedger): WikiTool[] {
         base_mutation_version: { type: 'integer', description: '可选：read_wiki 给的 mutation_version，用于页级 CAS' },
         superseded_by: described('可选：deprecate 时替代它的页面编号或路径'),
       }, ['path', 'rationale']),
-      run(args, caller) {
+      async run(args, caller) {
         const action = args.action === undefined ? 'upsert' : args.action;
         if (action !== 'upsert' && action !== 'deprecate') throw new InputError('write_wiki 的 action 只能是 upsert 或 deprecate');
         const vault = args.vault_id === undefined
           ? ledger.wiki.writableVaultFor(caller.projectId)
           : (() => {
               const found = vaultsFor(caller.projectId).find((each: VaultView) => each.id === args.vault_id);
-              if (!found?.grant.can_propose) throw new InputError('本项目对这份 Wiki 知识库没有写入授权');
+              if (!found?.grant.can_propose && !found?.own_room_writable) throw new InputError('本项目对这份 Wiki 知识库没有写入授权');
               return found;
             })();
         const common = {
@@ -202,8 +203,8 @@ export function createLibrary(ledger: LibraryLedger): WikiTool[] {
           proposed_by: caller.proposedBy, source: caller.source,
         };
         const written = action === 'deprecate'
-          ? ledger.wiki.deprecatePage({ ...common, superseded_by: args.superseded_by }, caller.ctx)
-          : ledger.wiki.submitUpdate({ ...common, new_content: args.content ?? '' }, caller.ctx);
+          ? await ledger.wiki.deprecatePage({ ...common, superseded_by: args.superseded_by }, caller.ctx)
+          : await ledger.wiki.submitUpdate({ ...common, new_content: args.content ?? '' }, caller.ctx);
         return json(written.status === 'applied'
           ? { mode: 'committed', proposal_id: written.id, commit: written.applied_commit, path: written.path, revertable: true }
           : { mode: 'proposed', proposal_id: written.id, status: written.status, path: written.path, base_content_sha256: written.base_commit });

@@ -84,31 +84,6 @@ export type InstallPlace =
   // its display name) records as `InstallLocation`.
   | { kind: 'uninstall'; displayName: string; path: readonly string[] };
 
-// Where this executor reads instructions for every session it starts, as its own rules say
-// (docs/design/knowledge-and-skills.md §4.3; measured in docs/spike/global-entry.md). A
-// machine's client writes the owner's global resident knowledge there, and a round tycho sends
-// keeps off it where `offInRound` says how (§4.1).
-export interface GlobalEntry {
-  // The executor's own directory: the variable that moves it (when the CLI accepts one),
-  // and where it is otherwise, relative to the home directory.
-  home: Adapter['home'];
-  // The file tycho writes, relative to that directory.
-  file: string;
-  // Files beside it that the executor reads instead of this one, and when: 'not-blank' is a
-  // file with anything but white space in it (an empty one is passed over).
-  coveredBy?: readonly { file: string; when: 'not-blank' }[];
-  // What its loading also turns on that a machine cannot check from the files alone (a profile
-  // that sets a budget or turns the loader off), in the owner's words. Present: a file written
-  // there is reported written with its loading unconfirmed, never as read.
-  unconfirmed?: string;
-  // How a round is kept from loading it: settings its one settings file carries, which only a
-  // tier the snapshot writes can be given. `since` is the version it was measured on, and why it
-  // is not promised below that: an older command, or one whose version is not known, is still
-  // given the settings, and the round's snapshot says it may read the file. Absent: nothing keeps
-  // it out, and the snapshot says the round still reads it.
-  offInRound?: { settings: Readonly<Record<string, readonly string[]>>; how: string; since: { version: string; why: string } };
-}
-
 // The executor's own notes that outlast a session (§1.3). `scope` is how far they are shared:
 // 'none' it keeps none; 'task' only within the directory a task runs in; 'shared' across
 // tasks (by user, machine or repository); 'unknown' cannot be told. They pass through like the
@@ -360,9 +335,6 @@ export interface Adapter {
   permissionModes?: readonly string[];
   // Absent when any version of its command will do.
   minVersion?: MinVersion;
-  // Where it reads instructions for every session, and how a round is kept off them. Absent:
-  // no such place is known, and nothing is written for it.
-  globalEntry?: GlobalEntry;
   home: { env?: string; dir: string };
   // Its own notes across sessions. Absent is the same as 'unknown'.
   memory?: ExecutorMemory;
@@ -423,5 +395,5 @@ export interface Adapter {
 // which permission modes an account may name and which tier values its command can be
 // given, the model catalog how an account's models are asked for, and the console how a
 // tier of it is written. The adapters themselves are the authority.
-export type ExecutorDeclarations = Pick<Adapter, 'accountLogin' | 'canRoute' | 'routerSteer' | 'resumable' | 'resumeWithTierChange' | 'permissionModes' | 'checkTier' | 'tierForm' | 'listModels' | 'minVersion' | 'globalEntry' | 'memory' | 'config' | 'mcpOff' | 'machineQuota' | 'credential' | 'credentialCheck' | 'provider' | 'signIn' | 'credentialLifetimeDays'>;
+export type ExecutorDeclarations = Pick<Adapter, 'accountLogin' | 'canRoute' | 'routerSteer' | 'resumable' | 'resumeWithTierChange' | 'permissionModes' | 'checkTier' | 'tierForm' | 'listModels' | 'minVersion' | 'memory' | 'config' | 'mcpOff' | 'machineQuota' | 'credential' | 'credentialCheck' | 'provider' | 'signIn' | 'credentialLifetimeDays'>;
 export type Executors = Readonly<Record<string, ExecutorDeclarations>>;

@@ -67,8 +67,8 @@ export interface StartRequest {
   // machine fetches the one-time join materials itself when it starts the round, so the
   // material's clock starts when it is in hand; nothing is minted here.
   invite?: boolean;
-  // Whether this round should fetch an ephemeral run-scoped Knowledge MCP token for zero-config
-  // Worker access to project knowledge & authorized Git LLM Wikis.
+  // Whether this round should fetch an ephemeral run-scoped Wiki MCP token for zero-config
+  // Worker access to the authorized Git LLM Wikis.
   knowledgeMcp?: boolean;
   // How long this round may run. The Runner's own clock ends it too; a transport whose
   // machine has a process of its own can hand this over as a local backstop (nodes.md §4.2).

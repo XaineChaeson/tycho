@@ -17,7 +17,7 @@ import type { Ctx, Db } from './db.ts';
 import { nowIso, writeChange } from './db.ts';
 import { InputError } from './errors.ts';
 import { ulid } from './ids.ts';
-import { WIKI_LOADINGS, type WikiLoading, type WikiFrontmatter, type WikiWriteGovernance, type WikiDefaultAccess, type WikiPage, type WikiPageRef, type WikiPageStatus, type WikiProposal, type WikiProposalStatus, type WikiSearchHit, type WikiVault, type WikiGrant, type WikiPatrolReport, type WikiPatrolVaultResult, type WikiLintIssue, type WikiLintReport } from '../shared/wiki.ts';
+import type { WikiLoading } from '../shared/wiki.ts';
 import { FtsIndex, defaultMinCoverage, rrfFuse, tokenizeQueryTerms } from './search-index.ts';
 import {
   findViolatedHumanLockedSection,
@@ -1090,6 +1090,12 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     pinned_commit: string | null;
     can_propose: boolean;
     path_prefixes: string[];
+    // A project's own room inside an all_projects vault: `projects/<its id>/`. The vault's write
+    // rules name that prefix, which is what makes the room the project's own without a hand-made
+    // grant (v61 adds the rule to the vaults that carry migrated pages). Writing there is a right
+    // of its own, so it is never folded into `can_propose`: a whole-vault read grant has an empty
+    // prefix list, and folding would turn it into a whole-vault write grant.
+    own_room_prefix: string | null;
   }
 
   function effectiveProjectAccess(vault: VaultRow, projectId: string): EffectiveAccess | null {
@@ -1097,6 +1103,13 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     const defaultAccess: WikiDefaultAccess = vault.default_access === 'all_projects' ? 'all_projects' : 'granted_only';
     const expand = (prefixes: string[]) => prefixes.map(prefix => prefix.replaceAll('{project_slug}', projectId));
     const defaultPrefixes = expand(parsePrefixJson(vault.default_path_prefixes_json));
+    const ownRoom = defaultAccess === 'all_projects' && governance(vault).writeRules.some((rule) => rule.prefix === `projects/{project_slug}/`)
+      ? `projects/${projectId}/`
+      : null;
+    // An empty prefix list means every path (`wikiPathMatchesPrefixes`), so naming a room there
+    // would narrow the grant instead of widening it.
+    const withOwnRoom = (prefixes: string[]): string[] =>
+      ownRoom === null || prefixes.length === 0 || prefixes.includes(ownRoom) ? prefixes : [...prefixes, ownRoom].sort();
     const grantRow = db.get<GrantRow>('SELECT * FROM wiki_grant WHERE vault_id = ? AND project_id = ?', vault.id, projectId);
     if (grantRow) {
       const grant = grantOf(grantRow);
@@ -1116,10 +1129,12 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         grant,
         pinned_commit: grant.pinned_commit,
         can_propose: grant.can_propose,
-        path_prefixes: effectivePrefixes,
+        path_prefixes: withOwnRoom(effectivePrefixes),
+        own_room_prefix: ownRoom,
       };
     }
     if (defaultAccess === 'all_projects') {
+      const prefixes = withOwnRoom(defaultPrefixes);
       return {
         source: 'default_all',
         grant: {
@@ -1128,12 +1143,13 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           created_at: vault.created_at,
           pinned_commit: null,
           can_propose: false,
-          path_prefixes: defaultPrefixes,
+          path_prefixes: prefixes,
           granted_by: 'default_all',
         },
         pinned_commit: null,
         can_propose: false,
-        path_prefixes: defaultPrefixes,
+        path_prefixes: prefixes,
+        own_room_prefix: ownRoom,
       };
     }
     return null;
@@ -1212,6 +1228,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       return access ? [{
         ...vaultOf(vault), grant: access.grant, access_source: access.source,
         effective_path_prefixes: access.path_prefixes, effective_commit: access.pinned_commit ?? vault.published_commit,
+        own_room_writable: access.own_room_prefix !== null,
       }] : [];
     });
   }
@@ -1234,8 +1251,14 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
   function writeAccess(vault: VaultRow, project: string | null | undefined, path: string) {
     if (!project) return;
     const access = effectiveProjectAccess(vault, project);
-    if (!access?.can_propose) throw new InputError('项目没有向 Wiki 知识库提交修订提议的权限');
-    if (!wikiPathMatchesPrefixes(path, access.path_prefixes)) throw new InputError('项目的目录授权未覆盖路径：' + path);
+    if (!access) throw new InputError('项目没有向 Wiki 知识库提交修订提议的权限');
+    if (access.can_propose) {
+      if (!wikiPathMatchesPrefixes(path, access.path_prefixes)) throw new InputError('项目的目录授权未覆盖路径：' + path);
+      return;
+    }
+    if (access.own_room_prefix === null || !wikiPathMatchesPrefixes(path, [access.own_room_prefix])) {
+      throw new InputError('项目没有向 Wiki 知识库提交修订提议的权限');
+    }
   }
 
   function pathPolicy(vault: VaultRow, path: string, project: string | null | undefined): WikiWritePolicy {
@@ -1422,6 +1445,15 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       if (db.get('SELECT 1 FROM wiki_vault WHERE name = ?', name)) {
         throw new InputError(`已存在同名 Wiki 知识库：${name}`);
       }
+      // A vault every project may read also opens each project's own room to write: without the
+      // rule, a project could read `projects/<its id>/` and never add to it, which is the friction
+      // v61 removes from the vaults it carries over (P0-1). The room follows the vault's own
+      // default policy, and an explicit rule from the caller wins.
+      const defaultWriteRules = fields.default_access === 'all_projects'
+        && !policy.writeRules.some((rule) => rule.prefix === 'projects/{project_slug}/')
+        ? [...policy.writeRules, { prefix: 'projects/{project_slug}/', policy: policy.defaultWritePolicy }]
+        : policy.writeRules;
+      policy.writeRules = defaultWriteRules;
 
       const rawRemote = typeof fields.remote_url === 'string' ? fields.remote_url.trim() : '';
       let remoteUrl: string | null = null;
@@ -1826,7 +1858,8 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           const resolved = resolveCommit(vault.repo_path, effectiveCommit);
           const raw = readBlobAtCommit(vault.repo_path, resolved, row.path);
           const parsed = parseWikiMarkdown(row.path, raw);
-          if (options?.projectId && !wikiProjectMatches(parsed.projects, options.projectId)) throw new InputError('项目授权未覆盖该 Wiki 页面');
+          if (options?.projectId && (!wikiPathMatchesPrefixes(row.path, access!.path_prefixes)
+            || !wikiProjectMatches(parsed.projects, options.projectId))) throw new InputError('项目授权未覆盖该 Wiki 页面或提交');
           return {
             ...page, ...parsed,
             title: parsed.title,
@@ -1849,7 +1882,13 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         }
       }
 
-      if (options?.projectId && !wikiProjectMatches(page.projects, options.projectId)) throw new InputError('项目授权未覆盖该 Wiki 页面');
+      // Reading one page by its id is authorized the same two ways listing is: the directory the
+      // grant opens, and the projects the page names. A project that knows another project's page
+      // id still may not read it (P0-1: another project's room is strictly unreadable).
+      if (options?.projectId) {
+        if (!wikiPathMatchesPrefixes(page.path, access!.path_prefixes)) throw new InputError('项目授权未覆盖该 Wiki 页面');
+        if (!wikiProjectMatches(page.projects, options.projectId)) throw new InputError('项目授权未覆盖该 Wiki 页面');
+      }
       const backlinks = db
         .all<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? AND page_id != ?', vault.id, page.page_id)
         .filter((other) => {
@@ -1945,7 +1984,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     // The vault a write that names none goes to: the default one when this project may write it,
     // otherwise the only one it may. Two writable vaults and no default is the caller's to settle.
     writableVaultFor(projectId: string): WikiVault {
-      const writable = projectVaultGrants(projectId).filter((vault) => vault.grant.can_propose);
+      const writable = projectVaultGrants(projectId).filter((vault) => vault.grant.can_propose || vault.own_room_writable);
       const chosen = writable.find((vault) => vault.is_default) ?? (writable.length === 1 ? writable[0] : undefined);
       if (!chosen) {
         throw new InputError(writable.length === 0
@@ -1963,7 +2002,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     // Retire a page in place: `status: deprecated` (and the replacement, when one is named) is
     // merged into the existing frontmatter and the rest of the document is left alone, so an
     // upsert's four gates apply unchanged.
-    deprecatePage(fields: UpdateInput & { superseded_by?: unknown }, ctx: Ctx) {
+    deprecatePage(fields: Omit<UpdateInput, 'new_content'> & { superseded_by?: unknown }, ctx: Ctx) {
       const vault = requireVault(String(fields.vault_id).trim());
       const path = safeWikiRelativePath(typeof fields.path === 'string' ? fields.path : '');
       const head = resolveCommit(vault.repo_path, vault.branch);

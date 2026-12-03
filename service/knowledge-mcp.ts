@@ -139,7 +139,7 @@ function serveKnowledgeMcp(endpoint: () => Endpoint, input: Readable = process.s
     const { id } = request;
     const done = answer(endpoint, request, schemaDialect).then(
       (result) => send({ jsonrpc: '2.0', id, result }),
-      (err: Error & { code?: number }) => send({ jsonrpc: '2.0', id, error: { code: err.code ?? INTERNAL_ERROR, message: err instanceof Unavailable ? `${SERVICE_UNAVAILABLE}：${err.message}` : err.message } }),
+      (err: Error & { code?: number }) => send({ jsonrpc: '2.0', id, error: { code: err.code ?? INTERNAL_ERROR, message: err instanceof Unavailable ? `${serviceUnavailable()}：${err.message}` : err.message } }),
     ).finally(() => pending.delete(done));
     pending.add(done);
   });

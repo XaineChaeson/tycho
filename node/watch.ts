@@ -26,7 +26,7 @@ import { parseUnifiedDiff, type TaskDiffFile } from '../service/diff.ts';
 import { removeCodexAuthFile } from '../adapters/codex-auth.ts';
 import { extractDesktopProvidersPatch } from '../adapters/dsh-routes.ts';
 import { HANDOVER_FILE_ENV } from './client.ts';
-import { KNOWLEDGE_MCP } from '../shared/knowledge.ts';
+import { WIKI_MCP } from '../shared/wiki.ts';
 import { GITHUB_ASKPASS_SCRIPT } from '../shared/github-askpass.ts';
 import { ARTIFACTS_PLACEHOLDER, ARTIFACTS_TOML_PLACEHOLDER, MATERIALS_PLACEHOLDER, tomlString, wayProblem, type NotStartedPhase } from '../shared/node-protocol.ts';
 import { selectProcesses } from './hostprocess.ts';
@@ -225,10 +225,10 @@ export function prepareKnowledgeMcpInjection(input: {
   };
 
   if (bin === 'claude') {
-    const configPath = join(scratchDir, 'knowledge-mcp.json');
+    const configPath = join(scratchDir, 'wiki-mcp.json');
     const payload = {
       mcpServers: {
-        [KNOWLEDGE_MCP]: {
+        [WIKI_MCP]: {
           command,
           args: mcpArgs,
           env: mcpEnv,
@@ -250,10 +250,10 @@ export function prepareKnowledgeMcpInjection(input: {
     };
   }
 
-  // Codex: inject `-c mcp_servers.tycho_knowledge...` overrides right after `exec` (or index 1)
+  // Codex: inject `-c mcp_servers.tycho_wiki...` overrides right after `exec` (or index 1)
   // using a 0o600 token file path so the ephemeral token never appears on the command line or in
   // `~/.codex/config.toml`.
-  const codexServerKey = KNOWLEDGE_MCP.replace(/-/g, '_');
+  const codexServerKey = WIKI_MCP.replace(/-/g, '_');
   const codexOverrides = [
     '-c', `mcp_servers.${codexServerKey}.command=${tomlString(command)}`,
     '-c', `mcp_servers.${codexServerKey}.args=[${mcpArgs.map(tomlString).join(',')}]`,
@@ -457,8 +457,8 @@ export async function runWatch(options: WatchOptions): Promise<number> {
       } catch { /* non-fatal: proceed with headless profile as-is */ }
     }
   }
-  // Zero-config per-run Knowledge MCP auto-injection (Claude Code `--mcp-config`, Codex `-c mcp_servers...`):
-  // mounts `tycho-knowledge` scoped to this Run without mutating any machine dotfiles or global config.
+  // Zero-config per-run Wiki MCP auto-injection (Claude Code `--mcp-config`, Codex `-c mcp_servers...`):
+  // mounts `tycho-wiki` scoped to this Run without mutating any machine dotfiles or global config.
   if (options.knowledgeToken !== undefined && options.knowledgeToken !== '') {
     try {
       knowledgeMcp = prepareKnowledgeMcpInjection({
@@ -469,10 +469,10 @@ export async function runWatch(options: WatchOptions): Promise<number> {
         ...(options.hostOrigin ? { hostOrigin: options.hostOrigin } : {}),
       });
       if (knowledgeMcp.injected) {
-        note(`已为本轮自动挂载内置 ${KNOWLEDGE_MCP} MCP（${knowledgeMcp.executor}，零配置只读/提议隔离）`);
+        note(`已为本轮自动挂载内置 ${WIKI_MCP} MCP（${knowledgeMcp.executor}，零配置只读/提议隔离）`);
       }
     } catch (error) {
-      note(`自动挂载 ${KNOWLEDGE_MCP} MCP 跳过（不影响开工）：${(error as Error).message}`);
+      note(`自动挂载 ${WIKI_MCP} MCP 跳过（不影响开工）：${(error as Error).message}`);
     }
   }
   const exclude = roundDirs(box.dataDir, box.taskDir);

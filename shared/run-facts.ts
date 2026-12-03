@@ -1,6 +1,16 @@
-// Deterministic task execution facts ("执行病历") and the knowledge proposal draft synthesized
-// from them. Shared by the service extractor and the console card.
-import type { EvidenceSource, KnowledgeKind, Loading } from './knowledge.ts';
+// Deterministic task execution facts ("执行病历") and the Wiki proposal draft synthesized from
+// them. Shared by the service extractor and the console card.
+import type { WikiLoading } from './wiki.ts';
+
+// What a drafted proposal is about. Only Wiki pages are proposed now: a skill is a directory
+// entry (shared/skill-catalog.ts), never a ledger proposal, so the old `knowledge | skill` split
+// has one value left.
+export type KnowledgeKind = 'knowledge';
+
+// Where one piece of the draft's evidence came from. The old shared/knowledge.ts union went with
+// the SQLite knowledge library; this is the narrowest union the field still holds, kept so the
+// console card can go on naming an evidence source per excerpt.
+export type EvidenceSource = 'run' | 'task' | 'commit' | 'conversation' | 'file' | 'command' | 'owner';
 
 export interface PingPongFact {
   kind: 'rejection' | 'rework' | 'escalation';
@@ -31,7 +41,7 @@ export interface KnowledgeProposalDraftOutput {
   when_to_use: string;
   body: string;
   project_ids: string[] | null;
-  loading: Loading;
+  loading: WikiLoading;
   roles: string[];
 }
 

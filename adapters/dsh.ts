@@ -38,11 +38,6 @@ const TIER_EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 // written there is reported with its loading unconfirmed. The home is also where the profile a
 // round boots lives, and no setting turns off only the user-global chain, so a round still reads it.
 const EXECUTOR_HOME = { env: 'DSH_HOME', dir: '.dsh' };
-const GLOBAL_ENTRY = {
-  home: EXECUTOR_HOME,
-  file: 'AGENTS.md',
-  unconfirmed: 'dsh 读不读取决于机器上的 profile：默认 profile 下它和 ~/.agents/AGENTS.md 共用 65 536 字节的渲染预算（超了先丢这一份，相同内容只算一次），profile 也能改这个上限或关掉指令插件',
-};
 
 // The tool names dsh's own packages register: fs (read/write/edit/apply_patch/read_image),
 // fs-search (glob/grep), pwsh (pwsh, and shell/terminal on other profiles), web
@@ -470,7 +465,6 @@ export const dshAdapter: Adapter = {
   resumable: true,
   permissionModes: PERMISSION_MODES,
   home: EXECUTOR_HOME,
-  globalEntry: GLOBAL_ENTRY,
   // Its own packages keep no notes they write and read back across sessions; its session
   // search is opt-in and limited to the same working directory. But a tier, and the machine's
   // own profile, can insert any plugin: what a round has cannot be told from here.

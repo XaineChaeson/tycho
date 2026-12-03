@@ -1,6 +1,5 @@
 import type { WecomBody, WecomTarget } from '../channels/wecom.ts';
-import { assignCard, knowledgeCard, questionCard, type TemplateCard } from '../channels/wecom-cards.ts';
-import { knowledgeAskOf } from './knowledge-brief.ts';
+import { assignCard, questionCard, type TemplateCard } from '../channels/wecom-cards.ts';
 import { ACCOUNT_LOGIN_FIX, ACTION_TEXT, machineLoginRefusedText, modelsAddedText, modelsGoneText } from '../shared/labels.ts';
 import { fullTime } from '../shared/time.ts';
 import type { ModelInfo } from '../adapters/types.ts';
@@ -136,14 +135,6 @@ export function createNotify({ ledger, owner, publicUrl, direct, log = (line) =>
           throw err;
         }
       }
-      if (payload.kind === 'knowledge_proposal') {
-        try {
-          return ledger.getProposal(payload.payload?.proposal_id).state === 'awaiting_owner' ? undefined : '已处理';
-        } catch (err) {
-          if (err instanceof InputError) return DELETED_SKIP_REASON;
-          throw err;
-        }
-      }
       if (payload.kind === 'held') {
         try {
           ledger.getTask(payload.payload?.task_id);
@@ -175,14 +166,7 @@ export function createNotify({ ledger, owner, publicUrl, direct, log = (line) =>
       if (!approval) return DELETED_SKIP_REASON;
       return approval.state === 'open' ? undefined : '已处理';
     }
-    if (row.kind === 'knowledge_proposal') {
-      try {
-        return ledger.getProposal(payload.proposal_id).state === 'awaiting_owner' ? undefined : '已处理';
-      } catch (err) {
-        if (err instanceof InputError) return DELETED_SKIP_REASON;
-        throw err;
-      }
-    }
+    if (row.kind === 'knowledge_proposal') return DELETED_SKIP_REASON;
     if (row.kind === 'held') {
       try {
         const task = ledger.getTask(payload.task_id);
@@ -280,8 +264,6 @@ export function createNotify({ ledger, owner, publicUrl, direct, log = (line) =>
       }
       case 'held':
         return { text: `任务还停着，要你处理：${taskTitle(payload.task_id)}${payload.reason ? `（${payload.reason}）` : ''}`, path: `/task/${payload.task_id}` };
-      case 'knowledge_proposal':
-        return { text: `知识变更还在等你点头：${knowledgeAskOf(ledger, payload.proposal_id).action}`, path: `/knowledge/proposals/${payload.proposal_id}` };
       case 'account_credential_rejected':
         return { text: `账号 ${loginDisplay(payload.account_id, payload.account_name)} 的登录还没换上新的：${ACCOUNT_LOGIN_FIX}`, path: '/accounts' };
       case 'machine_login_refused':
@@ -579,12 +561,6 @@ export function createNotify({ ledger, owner, publicUrl, direct, log = (line) =>
           return toOwner(markdown(payload.project_id, triggerProblemText(payload, false), triggerProblemPath(payload)));
         case 'held':
           return toOwner(markdown(taskProject(payload.task_id), `任务停住了，要你处理：${taskTitle(payload.task_id)}${payload.reason ? `（${payload.reason}）` : ''}`, `/task/${payload.task_id}`));
-        // Only the two kinds that wait for the owner's say are pushed (knowledge-and-skills.md §3):
-        // a summary and the way to the page, where it is decided. One decided meanwhile needs none.
-        case 'knowledge_proposal': {
-          if (ledger.getProposal(payload.proposal_id).state !== 'awaiting_owner') return undefined;
-          return toOwner(card(present.proposalProject(payload.proposal_id), knowledgeCard(knowledgeAskOf(ledger, payload.proposal_id), base() || undefined), `/knowledge/proposals/${payload.proposal_id}`));
-        }
         case 'work_ready':
         case 'merged':
         case 'integrated':

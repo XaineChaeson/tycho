@@ -1,7 +1,7 @@
 // Offline self-explaining diagnostics bundle for a single Run.
 // Pure shared types: imported by both the service builder and the console UI,
 // with zero runtime dependencies and no backend-only imports.
-import type { Loading } from './knowledge.ts';
+import type { WikiLoading } from './wiki.ts';
 import type { MachineInputs } from './machine-inputs.ts';
 import type { HistoricalRole, HistoricalAccess, TierSource } from './historical-run.ts';
 import type { SnapshotSource } from './sources.ts';
@@ -68,11 +68,14 @@ export interface SafeLoginProjection {
   max_runs?: number | null;
 }
 
+// One entry of a historical `run.snapshot_json`'s `knowledge` field, as it was saved. This is a
+// read-only projection of bytes already on disk: the SQLite entry it came from is gone, so the
+// shape stays as the snapshot wrote it.
 export interface SafeKnowledgeProjection {
   id: string;
   revision: number;
   title: string;
-  loading: Loading;
+  loading: WikiLoading;
   scope: 'global' | 'project';
   roles: string[];
   kind?: 'skill';

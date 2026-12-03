@@ -47,7 +47,7 @@ test('router uses frozen pages, intersects both prefix grants and filters projec
   page('domains/other.md', 'OTHER_PROJECT', ['projects: [another]']);
   page('domains/node.md', 'OTHER_MACHINE', ['machines: [laptop]']);
   page('excluded-by-vault/file.md', 'DENIED_VAULT');
-  page('excluded-by-lead/file.md', 'DENIED_LEAD');
+  page('excluded-by-lead/file.md', 'LEAD_PAGE');
   const { vault, sha } = publish(['global/', 'domains/', 'excluded-by-lead/']);
   page('domains/a.md', 'NEW_HEAD', ['loading: resident']);
   page('domains/new.md', 'NEW_PAGE');
@@ -58,9 +58,35 @@ test('router uses frozen pages, intersects both prefix grants and filters projec
   assert.ok(got.sections.includes('GLOBAL_BODY') && got.sections.indexOf('GLOBAL_BODY') < got.sections.indexOf('PROJECT_BODY'));
   assert.match(got.sections, /late\.md[^\n]*待复核/);
   assert.doesNotMatch(got.sections, /today\.md[^\n]*待复核/);
-  assert.doesNotMatch(got.sections, /excluded-by|RETIRED|domains\/(retired|other|node|new)\.|NEW_HEAD|LATE_BODY|TODAY_BODY/);
+  // The vault's grant decides what may be read: a page outside it never appears.
+  assert.doesNotMatch(got.sections, /DENIED_VAULT|RETIRED|domains\/(retired|other|node|new)\.|NEW_HEAD|LATE_BODY|TODAY_BODY/);
+  // A lead's own prefixes order the reading, they do not decide it (P0-2): the page outside
+  // the lead's list is still shown, and the ones it named come first.
+  assert.match(got.sections, /excluded-by-lead\/file\.md/);
+  assert.ok(got.sections.indexOf('domains/today.md') < got.sections.indexOf('excluded-by-lead/file.md'));
   assert.match(got.sections, new RegExp(sha));
   assert.deepEqual(got.files, []);
+});
+
+test('a host round keeps machine-scoped pages and says which machine each is for (P0-4)', async (t) => {
+  const { wiki, projectId, page, publish, scope } = setup(t);
+  page('domains/host.md', 'HOST_BODY', ['machines: [' + 'DP-DM-XUEWZ' + ']']);
+  page('domains/office.md', 'OFFICE_BODY', ['machines: [office]']);
+  page('domains/any.md', 'ANY_BODY');
+  publish(['domains/']);
+
+  // The host's own Router and Leads have no machine: they see every page, annotated.
+  const host = await routerWiki(wiki, { projectId, today: scope.today }, limits);
+  assert.match(host.sections, /DP-DM-XUEWZ/);
+  assert.match(host.sections, /\[仅限机器: DP-DM-XUEWZ\]/);
+  assert.match(host.sections, /domains\/any\.md/);
+  assert.ok(!/\[仅限机器[^\]]*\]\s*\n[^\n]*domains\/any/.test(host.sections), '没有机器约束的页面不加标注');
+
+  // A round on one machine sees only what that machine may run, with no annotation.
+  const onOffice = await routerWiki(wiki, scope, limits);
+  assert.match(onOffice.sections, /domains\/office\.md/);
+  assert.doesNotMatch(onOffice.sections, /domains\/host\.md|DP-DM-XUEWZ|HOST_BODY/);
+  assert.doesNotMatch(onOffice.sections, /\[仅限机器/);
 });
 
 test('fallback materializes only project-specific on-demand pages and observes entry and snapshot byte limits', async (t) => {

@@ -443,27 +443,6 @@ export interface NodeRenameDirResult {
   name: string;
 }
 
-export type EntryRepairAction = 'coexist' | 'backup_takeover' | 'resync';
-export const ENTRY_REPAIR_ACTIONS: readonly EntryRepairAction[] = ['coexist', 'backup_takeover', 'resync'];
-export const isEntryRepairAction = (value: unknown): value is EntryRepairAction =>
-  typeof value === 'string' && (ENTRY_REPAIR_ACTIONS as readonly string[]).includes(value);
-
-// Repair one executor's global instruction entry on this machine (coexist via managed block,
-// back up and take over, or resync).
-interface NodeRepairEntry {
-  id: string;
-  kind: 'repair_entry';
-  executor: string;
-  action: EntryRepairAction;
-  content: NodeEntryContent;
-}
-
-export interface NodeRepairEntryResult {
-  status: NodeEntryStatus;
-  backup_path?: string;
-  report: NodeEntryReport;
-}
-
 // Ask this machine to upgrade one installed executor CLI (idle-safe: refused with `busy: true`
 // if the machine currently has any active run) and immediately re-probe its executors.
 export interface NodeUpdateExecutor {
@@ -605,7 +584,6 @@ export type NodeCommand =
   | NodeBrowseDirs
   | NodeCreateDir
   | NodeRenameDir
-  | NodeRepairEntry
   | NodeUpdateExecutor
   | NodeLeadTurnStart
   | NodeLeadTurnStop
@@ -893,47 +871,6 @@ export function entryPublisherOf(value: unknown): EntryPublisher {
 }
 
 
-export interface NodeEntryContent {
-  publisher: EntryPublisher;
-  digest: string;
-  // The entries it carries, each as `id@revision`, for the file's header.
-  revisions: string[];
-  // What goes below the header, or null when there is nothing to write: no entry applies, or
-  // what applies is over the limit (`problem` then says so). Null takes down only a file owned by this publisher.
-  text: string | null;
-  problem?: string;
-}
-
-// What became of the entry of one executor on a machine:
-//   written  — the file holds this content, and nothing the executor's own rules say keeps it out;
-//   covered  — written, but the executor will not read it (`note` says what is in the way);
-//   unconfirmed — written, but whether the executor reads it turns on what could not be checked
-//              here (`note` says what);
-//   occupied — a file tycho did not write is there, and was left as it is;
-//   failed   — it could not be written or taken down;
-//   cleared  — there was nothing to write, and no file of tycho's is left there.
-type NodeEntryState = 'written' | 'covered' | 'unconfirmed' | 'occupied' | 'failed' | 'cleared';
-
-export type EntryProjection = { state: 'absent' } | { state: 'present'; revisions: string[] } | { state: 'unknown'; why: string };
-
-export interface NodeEntryStatus {
-  executor: string;
-  // Where the file is, as this machine names it.
-  path: string;
-  state: NodeEntryState;
-  note?: string;
-  // Observed in the effective instruction slot, independent of what the writer tried to do.
-  projection?: EntryProjection;
-}
-
-// What a machine last did with the entry content, for the machine's page. `digest` is the
-// content these statuses are for, null before any was given.
-export interface NodeEntryReport {
-  digest: string | null;
-  at: string;
-  executors: NodeEntryStatus[];
-}
-
 // What a client tells the host about itself. `node_id` is the client's own random
 // identity, made once and kept: it is not the hostname and not the operating system's
 // machine id, which cloned images share (nodes.md §7).
@@ -1004,9 +941,6 @@ export interface NodePollRequest {
   // (nodes.md §1.2). Sent with every poll, like what it says is running: the host keeps the
   // last one for the pages. Absent until the first look is done.
   executors?: NodeExecutorReport;
-  // What it did with the global entry content it was last given. Absent until checked;
-  // protocol 7 requires a current reader before any projection fact can authorize work.
-  entry?: NodeEntryReport;
   // Every sign-in this machine knows of, as it stands now. One that has ended is said until an
   // answer's `sign_ins` leaves it out: that is how the host says it has seen it.
   sign_ins?: NodeSignIn[];
@@ -1020,8 +954,6 @@ export interface NodePollRequest {
   capabilities?: NodeCapabilities;
 }
 
-// `entry` comes with an answer when the content the poll says it applied is not the host's
-// current one. In protocol 7 any supplied entry includes its publisher; old readers are refused.
 // `look_every_ms`
 // is how often the machine looks at its own executors again (the host's setting
 // node.executorRefreshMs): the host owns the policy, the client takes it from each answer.
@@ -1041,7 +973,6 @@ export type NodePollAnswer = {
   skills?: NodeSkillsManifest;
   protocol: number;
   command: NodeCommand | null;
-  entry?: NodeEntryContent;
   look_every_ms: number;
   models_timeout_ms: number;
   quota_timeout_ms: number;

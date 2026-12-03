@@ -2,7 +2,9 @@
 export const MAX_LATENCY_GROUPS = 256;
 
 const scope = (a: string) => `(:p IS NULL OR ${a}.project_id = :p)`;
-const ordinary = (a: string) => `${a}.review_of_json IS NULL AND ${a}.knowledge_json IS NULL AND ${a}.landing_json IS NULL`;
+// A Task that is neither a review nor a merge round. Knowledge system Tasks used to be excluded
+// here too; v61 dropped `task.knowledge_json` and the pipeline it named.
+const ordinary = (a: string) => `${a}.review_of_json IS NULL AND ${a}.landing_json IS NULL`;
 const timestamp = (col: string) => `(strftime('%Y-%m-%dT%H:%M:%fZ', ${col}, '+0 seconds') IS ${col} AND ${col} IS NOT NULL)`;
 const window = (col: string) => `${col} >= :f AND ${col} < :e AND ${timestamp(col)}`;
 const json = (col: string) => `CASE WHEN json_valid(${col}) THEN ${col} END`;

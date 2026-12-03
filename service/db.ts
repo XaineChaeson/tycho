@@ -197,7 +197,7 @@ CREATE TABLE IF NOT EXISTS project_lead (
   default_machine_id TEXT,
   router_account TEXT,
   grants_override_json TEXT,
-  knowledge_prefixes_json TEXT NOT NULL DEFAULT '[]',
+  wiki_prefixes_json TEXT NOT NULL DEFAULT '[]',
   sort_order INTEGER NOT NULL DEFAULT 0,
   last_active_at TEXT NOT NULL,
   dormant_at TEXT,

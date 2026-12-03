@@ -7,7 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { executorCheckTimeoutMs, MODEL_LIST_TIMEOUT_MS } from '../node/executors.ts';
 import type { Adapter, Launch, NormalizedEvent, Reading, Turn } from '../adapters/types.ts';
 import { DegradedError, InputError } from '../service/errors.ts';
-import { revisionSet } from '../service/knowledge.ts';
+import { applicableDirectorySkills, revisionForDirectorySkill } from '../service/skill-catalog.ts';
 import type { Ctx, Ledger, Receipt, RunRow, SettleOptions, UnknownCause } from '../service/ledger.ts';
 import { loginRefused, neverStarted, unconfirmedSince, unknownFrom, unreachableSince, workerNeverRan } from '../service/ledger.ts';
 import type { ReleaseFile } from '../service/releases.ts';
@@ -21,7 +21,7 @@ import { sameConfig, loginConfig, machineConfig, eligibleMachines, machineInputs
 import type { Reported } from '../service/executor-status.ts';
 import { loginName } from '../shared/logins.ts';
 import type { SnapshotSource } from '../shared/sources.ts';
-import { NODE_ARTIFACT_MAX_DEPTH, NODE_ARTIFACT_MAX_ENTRIES, type NodeEntryReport } from '../shared/node-protocol.ts';
+import { NODE_ARTIFACT_MAX_DEPTH, NODE_ARTIFACT_MAX_ENTRIES } from '../shared/node-protocol.ts';
 import { prepareOwnerOnlyDirectory } from '../service/secrets.ts';
 import { redactWorkerDiagnosticText } from '../service/router-call-text.ts';
 const REPORT_RECOVERY_BYTES = 8 * 1024 * 1024;
@@ -168,8 +168,6 @@ export interface RunnerOptions {
   // What a machine last reported of one of its executors, or null: a round moved there before it
   // started is recorded and started with what it may read on that machine.
   reported?: Reported;
-  reportedEntry?: (machineId: string) => NodeEntryReport | null;
-  externalEntryEnabled?: () => boolean;
   // Optional per-machine total concurrent active Run cap (`dispatch.maxRunsPerMachine`). 0 = unlimited.
   maxRunsPerMachine?: () => number;
   // Invoked asynchronously after a Run settles cleanly (receipt present or exitCode === 0)
@@ -1597,13 +1595,23 @@ export function createRunner(options: RunnerOptions) {
             const rehostTask = ledger.getTask(placed.task_id);
             const movable = snapshot.source?.kind !== 'folder' && rehostTask?.machine_id === null && sourceRound(placed) === undefined;
             const inputsHere = (machine: Machine) => machineInputsHere(snapshot, adapters,
-              snapshot.executor === undefined ? null : options.reported?.(machine.id, snapshot.executor) ?? null,
-              options.reportedEntry?.(machine.id), options.externalEntryEnabled?.() ?? false);
-            const preparedKnowledge = revisionSet(snapshot.knowledge ?? []);
+              snapshot.executor === undefined ? null : options.reported?.(machine.id, snapshot.executor) ?? null);
+            // The skills one machine would give this round, as `id@revision`: a round moves only
+            // to a machine whose applicable skills are the ones it was prepared under. Wiki pages
+            // are pinned by commit and travel with the frozen snapshot, so they are not compared.
+            const skillRevisions = (machineId: string | undefined): string => {
+              const dir = ledger.skillsDirPath();
+              if (dir === null || machineId === undefined) return '';
+              return applicableDirectorySkills(dir, ledger.skillRegistry(), rehostTask.project_id, machineId)
+                .map((skill) => `${skill.id}@${revisionForDirectorySkill(skill.sha256, skill.binding.loading)}`)
+                .sort()
+                .join(',');
+            };
+            const preparedKnowledge = skillRevisions(placed.machine_id ?? undefined);
             const fitting = movable && target && rehostTask && availableTo(target, placed)
               .filter((each) => (options.outputReady?.(each.id) ?? true)
                 && (options.fits?.(each.id, target.executor, target.machine === undefined) ?? true)
-                && revisionSet(ledger.applicable(rehostTask.project_id, undefined, each.id)) === preparedKnowledge);
+                && skillRevisions(each.id) === preparedKnowledge);
             const next = target && fitting && (await findMachine(target, fitting, false, tried));
             const moved = await serial(run.id, async () => {
               if (!mayStart(run.id)) return undefined;
@@ -1653,7 +1661,7 @@ export function createRunner(options: RunnerOptions) {
         // Which round of its Task this is: the machine lets no earlier one start after it.
         const round = ledger.listRuns(run.task_id).findIndex(({ id }) => id === run.id) + 1;
         const launchTask = ledger.getTask(run.task_id);
-        const wantsKnowledgeMcp = launchTask.project_id !== null && !snapshot.knowledge_task;
+        const wantsKnowledgeMcp = launchTask.project_id !== null;
         const started = await hostOf(placed).start({
           runDir: dir,
           ...(snapshot.output_capture?{source:snapshot.output_capture.source}:{}),

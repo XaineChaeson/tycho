@@ -23,7 +23,7 @@ import type { ModelInfo, QuotaWindow, Tier } from '../adapters/types.ts';
 import { accountLabelOf, organizationIdOf, planLabelOf, type ExecutorIdentity } from '../shared/logins.ts';
 import type { Ctx, Ledger, MachineRecord } from './ledger.ts';
 import type { MachineSource } from '../runner/snapshot.ts';
-import type { NodeCommand, NodeEntryReport, NodeEntryStatus, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeJoinAnswer, NodeLocalSkillSummary, NodeReleaseHeld, NodeReleaseReport, NodeRunSummary, NodeSignIn, NodeSkillsReport } from '../shared/node-protocol.ts';
+import type { NodeCommand, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeJoinAnswer, NodeLocalSkillSummary, NodeReleaseHeld, NodeReleaseReport, NodeRunSummary, NodeSignIn, NodeSkillsReport } from '../shared/node-protocol.ts';
 export type { NodeFacts } from '../shared/node-protocol.ts';
 import { CONFIG_KINDS, isConfigKind } from '../shared/machine-inputs.ts';
 import { NODE_CONFIG_NAMES_MAX, NODE_LOCAL_SKILL_DESC_MAX, NODE_LOCAL_SKILLS_MAX, NODE_MODEL_EFFORTS_MAX, NODE_MODELS_MAX, NODE_PROTOCOL, NODE_QUOTA_WINDOWS_MAX, SIGN_IN_REASONS, SIGN_IN_STATES } from '../shared/node-protocol.ts';
@@ -165,9 +165,6 @@ interface Online {
   // What this machine last read from its own executors (nodes.md §1.2). A fact about that
   // machine, for the pages; it is never evidence for a judgment about a Run.
   executors?: NodeExecutorReport;
-  // What it did with the global entry content it was last given (knowledge-and-skills.md
-  // §4.3), for the pages and for whether it is to be given the current one.
-  entry?: NodeEntryReport;
   // What it last reported about skill mirroring and non-mirror local skills on that machine.
   skills?: NodeSkillsReport;
   // Whether this client said it can be told to drop a Task's code copy (service/retention.ts).
@@ -323,44 +320,6 @@ function asExecutorReport(value: unknown, log: (line: string) => void): NodeExec
     };
   });
   return { at: report.at.slice(0, MAX_FACTS_CHARS), executors };
-}
-
-const ENTRY_STATES: readonly NodeEntryStatus['state'][] = ['written', 'covered', 'unconfirmed', 'occupied', 'failed', 'cleared'];
-
-// What a machine reports about the global entry, as this host will keep and show it: only the
-// shape the protocol defines, like the executor report.
-function asEntryReport(value: unknown): NodeEntryReport {
-  const report = value as Partial<NodeEntryReport> | undefined;
-  if (report === null || typeof report !== 'object') throw new InputError('机器上报的入口状态不是一份记录');
-  if (report.digest !== null && (typeof report.digest !== 'string' || !/^[0-9a-f]{1,64}$/.test(report.digest))) throw new InputError('机器上报的入口摘要不对');
-  if (typeof report.at !== 'string' || !Number.isFinite(Date.parse(report.at))) throw new InputError('机器上报的入口状态没有说是什么时候写的');
-  if (!Array.isArray(report.executors) || report.executors.length > MAX_EXECUTORS) throw new InputError('机器上报的入口状态不是一张清单');
-  const line = (text: unknown, what: string): string => {
-    if (typeof text !== 'string' || /[\u0000-\u001f\u007f]/.test(text)) throw new InputError(`入口状态的 ${what} 不是一行文字`);
-    return text.slice(0, MAX_EXECUTOR_CHARS);
-  };
-  return {
-    digest: report.digest,
-    at: report.at.slice(0, MAX_FACTS_CHARS),
-    executors: report.executors.map((each) => {
-      const held = each as Partial<NodeEntryStatus>;
-      if (!ENTRY_STATES.includes(held?.state as NodeEntryStatus['state'])) throw new InputError('入口状态不是认得的一种');
-      const projection = held.projection;
-      if (projection !== undefined && (projection === null || typeof projection !== 'object'
-        || !['absent', 'present', 'unknown'].includes(projection.state))) throw new InputError('入口投影状态不认识');
-      if (projection?.state === 'present' && (!Array.isArray(projection.revisions) || projection.revisions.length > 1024
-        || !projection.revisions.every((value) => typeof value === 'string' && /^[\w-]{1,80}@\d{1,15}$/.test(value)))) {
-        throw new InputError('入口投影的知识修订清单不正确');
-      }
-      return {
-        executor: line(held.executor, '执行器'), path: line(held.path, '路径'), state: held.state!,
-        ...(held.note == null ? {} : { note: line(held.note, '说明') }),
-        ...(projection === undefined ? {} : { projection: projection.state === 'unknown'
-          ? { state: 'unknown' as const, why: line(projection.why, '投影说明') }
-          : projection.state === 'present' ? { state: 'present' as const, revisions: projection.revisions } : { state: 'absent' as const } }),
-      };
-    }),
-  };
 }
 
 // The read-only part of one executor's report: whether its way started, how far that way
@@ -1397,7 +1356,7 @@ export function createNodes(options: NodeOptions) {
     // begins, so the machine can be told how long to wait.
     poll(
       machineId: string,
-      asked: { runs: NodeRunSummary[]; facts: JoinFacts; cursor?: string | null; executors?: unknown; entry?: unknown; skills?: unknown; sign_ins?: unknown; drops_task_code?: unknown; capabilities?: unknown; bounded_output?:unknown; output?:unknown; output_ready?:boolean; output_survey_pending?: boolean; service_manager?:unknown },
+      asked: { runs: NodeRunSummary[]; facts: JoinFacts; cursor?: string | null; executors?: unknown; skills?: unknown; sign_ins?: unknown; drops_task_code?: unknown; capabilities?: unknown; bounded_output?:unknown; output?:unknown; output_ready?:boolean; output_survey_pending?: boolean; service_manager?:unknown },
       signal?: AbortSignal,
       onHold?: (holdMs: number) => void,
     ): Promise<NodeCommand | null> {
@@ -1410,7 +1369,6 @@ export function createNodes(options: NodeOptions) {
       // has none: the last report stands until it is replaced by a newer one.
       const fresh = asked.executors === undefined ? undefined : asExecutorReport(asked.executors, (line) => log(`机器 ${machineId} ${line}`));
       const executors = online.get(machineId)?.executors;
-      const entry = asked.entry === undefined ? undefined : asEntryReport(asked.entry);
       const skills = asked.skills === undefined ? online.get(machineId)?.skills : asSkillsReport(asked.skills, (line) => log(`机器 ${machineId} ${line}`));
       const output=outputReport(asked.output);
       const serviceManager = serviceManagerReport(asked.service_manager);
@@ -1440,7 +1398,7 @@ export function createNodes(options: NodeOptions) {
         releases.delete(machineId);
       }
       const githubHttpsFetch = typeof capabilities.github_https_fetch === 'boolean' ? capabilities.github_https_fetch : undefined;
-      online.set(machineId, { githubHttpsFetch, boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(entry === undefined ? {} : { entry }), ...(skills === undefined ? {} : { skills }) });
+      online.set(machineId, { githubHttpsFetch, boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(skills === undefined ? {} : { skills }) });
       noteSeen(machineId, at);
       if (fresh !== undefined) remember(machineId, fresh);
       // What it says about the sign-ins it runs: an entry out of shape is dropped and said, and
@@ -1582,8 +1540,8 @@ export function createNodes(options: NodeOptions) {
     // cannot ask it now. Null is "it has not said", never "nothing is installed there".
     reportedExecutors: (machineId: string): NodeExecutorReport | null => online.get(machineId)?.executors ?? null,
 
-    // What the machine last said it did with the global entry. Null: a client from before the
-    // entry, or one that has not polled since this host started.
+    // What the machine last reported about its own service manager, for the pages. Null: it has
+    // not said, or the registration it was reported under is now a different machine.
     reportedServiceManager(machineId: string): ServiceManagerReport | null {
       const held = serviceManagers.get(machineId);
       if (!held) return null;
@@ -1596,14 +1554,6 @@ export function createNodes(options: NodeOptions) {
     reportedOutput: (machineId:string) => online.get(machineId)?.output ?? null,
     boundedOutput: (machineId:string) => online.get(machineId)?.boundedOutput === true,
     outputReady: (machineId:string) => { const held=online.get(machineId);return held?.boundedOutput===true && !!held.output && !held.output.capacity.issue && held.output.capacity.available_runs>0; },
-    reportedEntry: (machineId: string): NodeEntryReport | null => online.get(machineId)?.entry ?? null,
-    setEntryReport(machineId: string, value: NodeEntryReport): void {
-      const held = online.get(machineId);
-      if (!held) return;
-      const report = asEntryReport(value);
-      if (held.entry && Date.parse(held.entry.at) > Date.parse(report.at)) return;
-      held.entry = report;
-    },
     reportedSkills: (machineId: string): NodeSkillsReport | null => online.get(machineId)?.skills ?? null,
 
     // What the machine last said about the version it runs (§1.4): kept in memory, per

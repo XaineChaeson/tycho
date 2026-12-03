@@ -91,7 +91,7 @@ export function exportReadyNoticeDraft(path: string, runId: string, split: Repla
       SELECT run.id, run.ended_at, run.task_revision, run.exit_kind, run.receipt_json, run.artifacts_json,
              CASE WHEN json_valid(creation.detail_json) THEN json_extract(creation.detail_json, '$.on_ready') END AS on_ready,
              CASE WHEN json_valid(settled.detail_json) THEN json_extract(settled.detail_json, '$.task_state') END AS settled_state,
-             task.review_of_json IS NULL AND task.knowledge_json IS NULL AND task.landing_json IS NULL AS ordinary
+             task.review_of_json IS NULL AND task.landing_json IS NULL AS ordinary
       FROM run JOIN task ON task.id = run.task_id
       LEFT JOIN change creation ON creation.task_id = task.id AND creation.action = 'task.create'
       LEFT JOIN change settled ON settled.run_id = run.id AND settled.action = 'run.settle'

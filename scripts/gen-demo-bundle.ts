@@ -276,15 +276,6 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     watchIntervalMs: 20,
     outboxIntervalMs: 20,
     stopWaitMs: 2000,
-    globalEntry: {
-      home: join(dataDir, 'home'),
-      env: {
-        CLAUDE_CONFIG_DIR: join(dataDir, 'home', '.claude'),
-        CODEX_HOME: join(dataDir, 'home', '.codex'),
-        DSH_HOME: join(dataDir, 'home', '.dsh'),
-        DSH_AGENTS_HOME: join(dataDir, 'home', '.agents'),
-      },
-    },
   });
 
   try {
@@ -569,81 +560,8 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     const takenTurn = ledger.takeNextTurn(p1);
     if (takenTurn) ledger.finishMessage(takenTurn.message.id, 'processed');
 
-    // 4. Seed REAL Knowledge Entries & Self-Evolution Proposals via REAL ledger.propose()!
-    // Zero hand-crafted JSON: sha256, digest, impact forecast, effective brief & overview badge are 100% real!
-    const OWNER_CTX = { actor: 'console' };
-    const OWNER_PROPOSER = { source: 'console' as const, by: 'console', client: 'console', writers: [] };
-    const WORKER_PROPOSER = { source: 'mcp' as const, by: 'codex @ linux-gpu-01', client: 'mcp:codex', writers: ['codex'] };
-
-    ledger.propose({
-      outputs: [{
-        title: '跨模型审阅前必须附带可复现测试命令与退出码',
-        when_to_use: '提交写入类任务 ready 回执前',
-        body: '所有写入类任务提交回执前，必须附带精确测试命令、通过数及 commit SHA，以便独立审阅轮次直接核对。',
-        project_ids: null, loading: 'resident',
-      }],
-      why: { when: '提交代码改动等待验收前', changes: '统一附带可复现测试命令与 commit SHA', generalizes: '全团队所有研发项目通用' },
-      evidence: [{ source: 'run', ref: run1.id, location: '交付报告', excerpt: '18 / 18 边界单测通过，commit e4a91bc' }],
-    }, OWNER_PROPOSER, OWNER_CTX);
-
-    ledger.propose({
-      outputs: [{
-        title: 'atlas-payments 入站幂等键必须按 (source_id, event_id) 联合唯一',
-        when_to_use: '新增支付回调或 Webhook 接入点时',
-        body: '外部支付回调与入站 Webhook 统一使用复合唯一键防重放，严禁仅依赖时间戳去重。',
-        project_ids: [p1], loading: 'resident',
-      }],
-      why: { when: '接入新的外部支付或 Webhook 回调时', changes: '强制按 (source_id, event_id) 建联合唯一键', generalizes: '适用于 atlas-payments 全部外部入站入口' },
-      evidence: [{ source: 'run', ref: runDone.id, location: 'tests/retry-backoff.test.ts', excerpt: '10k 并发压测通过（P99 42ms），重复回调 0 穿透' }],
-    }, OWNER_PROPOSER, OWNER_CTX);
-
-    ledger.propose({
-      kind: 'skill',
-      outputs: [{
-        title: '公网 HTTPS 反代 SSE 必配排查清单',
-        when_to_use: '部署或排查公网 Nginx / Caddy 反代 Tycho 主机时',
-        body: '## 在哪里做\n公网 VPS 的 Nginx / Caddy 反向代理配置。\n\n## 按什么顺序\n1. 设置 `proxy_buffering off` 与 `proxy_http_version 1.1`\n2. 设置 `proxy_read_timeout 3600s` 防止 SSE 长连静默断流\n3. 运行 `tycho doctor` 核验公网入口与实时事件流',
-        project_ids: null, loading: 'on_demand',
-      }],
-      why: { when: '配置或排障公网反代时', changes: '按三步标准清单核对 SSE 缓冲与超时参数', generalizes: '所有公网 VPS 托管场景适用' },
-      evidence: [{ source: 'conversation', ref: reqMsg.id, location: '部署排障记录', excerpt: '关闭 proxy_buffering 后 SSE 断流问题彻底消除' }],
-    }, OWNER_PROPOSER, OWNER_CTX);
-
-    // Real `awaiting_owner` proposals (global + resident automatically waits for owner approval!)
-    ledger.propose({
-      outputs: [{
-        title: 'Webhook 重试必须加 300s 退避上限与随机抖动',
-        when_to_use: '编写或修改外部 Webhook / HTTP 重试退避逻辑时',
-        body: '从 `atlas-payments` #e4a91bc 事故提炼：指数退避在 `attempt > 12` 时禁止无上限增长，必须截断至 `300_000ms` 并叠加随机抖动，防止下游恢复瞬间被重试洪峰击穿。',
-        project_ids: null, loading: 'resident',
-      }],
-      why: {
-        when: '任何 Webhook 或外部 HTTP 重试逻辑',
-        changes: '强制添加 300s 退避上限与 0.85~1.15 随机抖动',
-        generalizes: '适用于全部跨机微服务项目，避免重试雪崩',
-      },
-      evidence: [
-        { source: 'run', ref: run1.id, location: 'src/webhooks/retry.ts:84', excerpt: 'const raw = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** Math.min(attempt, 16));' },
-        { source: 'run', ref: runDone.id, location: '压测交付报告', excerpt: '18 / 18 边界单测通过，10k 并发 P99 延迟恢复至 42ms。' },
-      ],
-    }, WORKER_PROPOSER, USER);
-
-    ledger.propose({
-      outputs: [{
-        title: '无头远程节点密钥落盘必须收紧仅当前用户可读写权限',
-        when_to_use: '新增或修改节点令牌、OAuth 凭据或通道密钥落盘逻辑时',
-        body: '所有落盘凭据必须统一复用属主 ACL 工具（POSIX `0600` / Windows `icacls`），严禁将凭据明文暴露给同机其他用户或写入工作区目录。',
-        project_ids: null, loading: 'resident',
-      }],
-      why: {
-        when: '新增或改动凭据落盘与安全边界代码时',
-        changes: '统一通过 secrets 封装写入并校验属主 ACL',
-        generalizes: '覆盖 Linux / macOS / Windows 全平台主机与节点',
-      },
-      evidence: [
-        { source: 'run', ref: run1.id, location: 'service/secrets.ts', excerpt: 'putSecret 落盘自动执行 POSIX 0600 / Windows icacls 收紧权限' },
-      ],
-    }, WORKER_PROPOSER, USER);
+    // 4. The knowledge demo is the Git Wiki vault below. There is one store now, so nothing is
+    // seeded into a SQLite library: the entry the vault page holds IS the knowledge.
 
     // 5. Seed REAL Git-backed Domain LLM Wiki Vault + Two-Level Visibility + Proposal + Patrol!
     const demoWikiDir = join(dataDir, 'demo-wiki-repo');
@@ -681,15 +599,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     }, USER);
     ledger.wiki.patrolAll(USER, { syncRemote: false });
 
-    // 6. Seed REAL L3 Cross-Project Ref & Intra-Project Task Artifact Contract!
-    ledger.collaboration.grantCrossProjectRef({
-      source_project_id: p1,
-      target_project_id: p2,
-      ref_kind: 'wiki_page',
-      source_ref_id: `wiki:${demoVault.id}/domains/payments/webhook-backoff`,
-      title: 'Webhook 退避上限与幂等键规范（冻结定版）',
-      summary: '供 tycho-core 入站 Webhook 签名与重试模块单跳只读参考',
-    }, USER);
+    // 6. Seed REAL Intra-Project Task Artifact Contract!
     const demoContract = ledger.collaboration.createTaskContract({
       project_id: p1,
       producer_task_id: readyTask.id,
@@ -759,9 +669,6 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       ['/api/machines', true],
       ['/api/node/joins', false],
       ['/api/executors/updates', false],
-      ['/api/knowledge', true],
-      ['/api/knowledge/effective', false],
-      ['/api/knowledge/dotfiles-boundary', false],
       ['/api/wiki', true],
       [`/api/wiki/vaults/${encodeURIComponent(demoVault.id)}/pages`, true],
       [`/api/wiki/vaults/${encodeURIComponent(demoVault.id)}/lint`, true],
@@ -851,25 +758,6 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       seedMap[`/api/messages?segment=${conv1.segment}&limit=50`] = await apiGet(`/api/messages?segment=${conv1.segment}&limit=50`);
     }
     seedMap[`/api/messages/${reqMsg.id}/changes`] = await apiGet(`/api/messages/${reqMsg.id}/changes`);
-
-    // Dynamically snapshot EVERY Knowledge Proposal & Entry from the REAL GET /api/knowledge response!
-    const knPage = seedMap['/api/knowledge'] as {
-      awaiting?: { id: string }[];
-      proposals?: { id: string }[];
-      entries?: { id: string }[];
-    } | undefined;
-    const allPropIds = new Set<string>([
-      ...(knPage?.awaiting ?? []).map((p) => p.id),
-      ...(knPage?.proposals ?? []).map((p) => p.id),
-    ]);
-    for (const pid of allPropIds) {
-      const detail = await apiGet(`/api/knowledge/proposals/${pid}`, false);
-      if (detail !== null) seedMap[`/api/knowledge/proposals/${pid}`] = detail;
-    }
-    for (const entry of knPage?.entries ?? []) {
-      const detail = await apiGet(`/api/knowledge/entries/${entry.id}`, false);
-      if (detail !== null) seedMap[`/api/knowledge/entries/${entry.id}`] = detail;
-    }
 
     // Dynamically snapshot every Wiki page body for our seeded Domain LLM Wiki vault!
     const wikiPagesBox = seedMap[`/api/wiki/vaults/${encodeURIComponent(demoVault.id)}/pages`] as { pages?: { page_id: string }[] } | undefined;

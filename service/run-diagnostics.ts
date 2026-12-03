@@ -6,7 +6,7 @@ import { ADAPTERS } from '../adapters/all.ts';
 import type { NormalizedEvent, Tier } from '../adapters/types.ts';
 import { HIDDEN_TEXT } from '../runner/redact.ts';
 import { redactWorkerDiagnosticText } from './router-call-text.ts';
-import type { Loading } from '../shared/knowledge.ts';
+import type { WikiLoading } from '../shared/wiki.ts';
 import { isConfigKind, type MachineInputs } from '../shared/machine-inputs.ts';
 import {
   codeCheckText,
@@ -317,27 +317,6 @@ function projectMachineInputs(value: unknown): MachineInputs | undefined {
     out.fixed_knowledge = { require_absence: value.fixed_knowledge.require_absence };
   }
 
-  if (isRecord(value.external_entry)) {
-    const entry = value.external_entry;
-    const base = {
-      ...(typeof entry.reported_at === 'string' ? { reported_at: entry.reported_at } : {}),
-      ...(typeof entry.conflicting === 'boolean' ? { conflicting: entry.conflicting } : {}),
-    };
-    if (entry.state === 'absent') {
-      out.external_entry = { state: 'absent', ...base };
-    } else if (entry.state === 'present' && Array.isArray(entry.revisions)) {
-      out.external_entry = {
-        state: 'present',
-        revisions: entry.revisions.filter((r): r is string => typeof r === 'string'),
-        ...(typeof entry.digest === 'string' ? { digest: entry.digest } : {}),
-        ...(typeof entry.publication_set === 'string' ? { publication_set: entry.publication_set } : {}),
-        ...base,
-      };
-    } else if (entry.state === 'unknown' && typeof entry.why === 'string') {
-      out.external_entry = { state: 'unknown', why: scrubSecrets(entry.why), ...base };
-    }
-  }
-
   if (isRecord(value.config) && Array.isArray(value.config.kinds)) {
     const kinds: NonNullable<MachineInputs['config']>['kinds'] = [];
     for (const item of value.config.kinds) {
@@ -368,7 +347,7 @@ function projectKnowledge(value: unknown): SafeKnowledgeProjection[] | undefined
     const id = nonEmptyString(item.id);
     const title = nonEmptyString(item.title);
     const revision = typeof item.revision === 'number' && Number.isFinite(item.revision) ? item.revision : undefined;
-    const loading: Loading | undefined = item.loading === 'resident' || item.loading === 'on_demand'
+    const loading: WikiLoading | undefined = item.loading === 'resident' || item.loading === 'on_demand'
       ? item.loading
       : undefined;
     const scope = item.scope === 'global' || item.scope === 'project' ? item.scope : undefined;

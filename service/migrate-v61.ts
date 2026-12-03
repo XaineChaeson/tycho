@@ -72,6 +72,7 @@ interface Vault {
 interface Lead {
   id: string;
   knowledge_prefixes_json: string;
+  state: string;
 }
 
 const gitEnv = (): NodeJS.ProcessEnv => ({
@@ -165,9 +166,11 @@ function widenPage(conn: DatabaseSync): void {
 
 // The frontmatter of every indexed page, made columns: `loading` decides what a round carries
 // resident, `projects_json` decides who may see the page at all, `machines_json` who may run it.
-// Returns every `migrated_from` marker found, which is how the offline export proves coverage.
-function backfillPageScope(conn: DatabaseSync): Set<string> {
+// Returns every `migrated_from` marker found, which is how the offline export proves coverage,
+// and the vaults that carry one — those are the vaults v61 must open a project's own room in.
+function backfillPageScope(conn: DatabaseSync): { covered: Set<string>; migratedVaults: Set<string> } {
   const covered = new Set<string>();
+  const migratedVaults = new Set<string>();
   const unreadable: string[] = [];
   const vaults = conn.prepare('SELECT id, repo_path, branch, published_commit, is_default FROM wiki_vault').all() as unknown as Vault[];
   const update = conn.prepare('UPDATE wiki_page SET loading = ?, projects_json = ?, machines_json = ? WHERE vault_id = ? AND page_id = ?');
@@ -205,13 +208,71 @@ function backfillPageScope(conn: DatabaseSync): Set<string> {
         parsed.machines === undefined ? null : JSON.stringify(parsed.machines),
         vault.id, row.page_id,
       );
-      if (parsed.migrated_from) covered.add(parsed.migrated_from);
+      if (parsed.migrated_from) {
+        covered.add(parsed.migrated_from);
+        migratedVaults.add(vault.id);
+      }
     });
   }
   if (unreadable.length > 0) {
     audit(conn, 'migration.wiki_page_scope_unverified', { pages: unreadable.slice(0, 200), total: unreadable.length });
   }
-  return covered;
+  return { covered, migratedVaults };
+}
+
+function parseJsonList(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+interface WriteRule { prefix: string; policy: string }
+
+function parseJsonRules(raw: string | null | undefined): WriteRule[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((rule) => {
+      const each = rule as { prefix?: unknown; policy?: unknown };
+      return typeof each?.prefix === 'string' && each.prefix
+        ? [{ prefix: each.prefix, policy: each.policy === 'auto_commit' ? 'auto_commit' : 'propose' }]
+        : [];
+    });
+  } catch {
+    return [];
+  }
+}
+
+// P0-1: a project's own room inside a shared vault. A vault every project may read, or one that
+// already carries migrated pages, opens `projects/<project_slug>/` to the project it names — read
+// through the default access, written under the vault's own rule. Another project's room is never
+// named by the expansion, so it stays shut.
+//
+// The path prefix is only added to a *non-empty* list: an empty list already means every path, and
+// naming a room there would narrow the vault instead of opening it.
+function openOwnRooms(conn: DatabaseSync, migratedVaults: ReadonlySet<string>): void {
+  const ownRoom = 'projects/{project_slug}/';
+  const vaults = conn.prepare(`SELECT id, default_access, default_path_prefixes_json, write_rules_json FROM wiki_vault`).all() as unknown as
+    { id: string; default_access: string | null; default_path_prefixes_json: string | null; write_rules_json: string | null }[];
+  const update = conn.prepare('UPDATE wiki_vault SET default_path_prefixes_json = ?, write_rules_json = ? WHERE id = ?');
+  const touched: string[] = [];
+  for (const vault of vaults) {
+    if (vault.default_access !== 'all_projects' && !migratedVaults.has(vault.id)) continue;
+    const prefixes = parseJsonList(vault.default_path_prefixes_json);
+    const rules = parseJsonRules(vault.write_rules_json);
+    const nextPrefixes = prefixes.length === 0 || prefixes.includes(ownRoom) ? prefixes : [...prefixes, ownRoom].sort();
+    const nextRules = rules.some((rule) => rule.prefix === ownRoom)
+      ? rules : [...rules, { prefix: ownRoom, policy: 'auto_commit' }];
+    if (JSON.stringify(nextPrefixes) === JSON.stringify(prefixes) && JSON.stringify(nextRules) === JSON.stringify(rules)) continue;
+    update.run(JSON.stringify(nextPrefixes), JSON.stringify(nextRules), vault.id);
+    touched.push(vault.id);
+  }
+  if (touched.length > 0) audit(conn, 'migration.wiki_own_room_opened', { vaults: touched });
 }
 
 // v60 kept the write policy in `setting`, one key per vault. v61 gives the vault the column.
@@ -294,11 +355,16 @@ function gitRepository(path: string): boolean {
   }
 }
 
-// `migrated/<id>.md`: the export of last resort, never overwriting a page the offline export
-// already placed. The frontmatter is the same shape `scripts/migrate-knowledge-to-wiki.ts` writes.
+// `projects/<project>/<id>.md` for an entry exactly one project owns, `global/<id>.md` for one that
+// is global or names several. Never a shared `migrated/` folder: an imported page belongs where the
+// project it came from reads, and an entry keeps its full text as its own page (P0-3). The offline
+// script places pages the same way, so a second run finds them where the first left them.
 function exportPath(entry: Entry): string {
   if (isUnsafeSlug(entry.id)) throw new Error(`知识编号不能用作文件名，无法导出：${entry.id}`);
-  return `migrated/${entry.id}.md`;
+  const named = entry.projects_json === null
+    ? []
+    : stringList(entry.projects_json, '项目').filter((id) => id !== '*' && !isUnsafeSlug(id));
+  return named.length === 1 ? `projects/${named[0]!}/${entry.id}.md` : `global/${entry.id}.md`;
 }
 
 function yamlLines(fields: Record<string, string | string[] | null>): string[] {
@@ -411,13 +477,22 @@ function exportUndelivered(conn: DatabaseSync, env: CutoverEnv, covered: Readonl
   }
   if (plan.pages.size > 0) {
     git(vault.repo_path, ['add', '--', ...[...plan.pages.values()].map(repoPath)]);
-    git(vault.repo_path, ['-c', 'user.name=Tycho Wiki', '-c', 'user.email=tycho@local', 'commit', '-q',
-      '-m', `wiki: 承接 v60 账本里未导出的 ${plan.pages.size} 条知识`]);
+    // A retry after a crash between the write and the commit finds the pages already committed
+    // and the index clean; committing then would fail on an empty change.
+    let staged = false;
+    try {
+      git(vault.repo_path, ['diff', '--cached', '--quiet']);
+    } catch {
+      staged = true;
+    }
+    if (staged) {
+      git(vault.repo_path, ['-c', 'user.name=Tycho Wiki', '-c', 'user.email=tycho@local', 'commit', '-q',
+        '-m', `wiki: 承接 v60 账本里未导出的 ${plan.pages.size} 条知识`]);
+    }
   }
   const commit = git(vault.repo_path, ['rev-parse', 'HEAD']).trim();
   const at = new Date().toISOString();
-  const insert = conn.prepare(`INSERT INTO wiki_page (vault_id, page_id, path, title, summary, body, owner, scope, status,
-      review_after, superseded_by, search_phrases_json, sources_json, links_json, locked_sections_json,
+  const insert = conn.prepare(`INSERT INTO wiki_page (vault_id, page_id, path, title, summary, body, owner, scope, status,      review_after, superseded_by, search_phrases_json, sources_json, links_json, locked_sections_json,
       content_sha256, commit_sha, mutation_version, dirty, updated_at, loading, projects_json, machines_json)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?)`);
   for (const [path, text] of markdown) {
@@ -426,7 +501,8 @@ function exportUndelivered(conn: DatabaseSync, env: CutoverEnv, covered: Readonl
     insert.run(vault.id, parsed.page_id, path, parsed.title, parsed.summary, parsed.body, parsed.owner, parsed.scope,
       parsed.status, parsed.review_after, parsed.superseded_by, JSON.stringify(parsed.search_phrases),
       JSON.stringify(parsed.sources), JSON.stringify(parsed.links), JSON.stringify(parsed.locked_sections),
-      createHash('sha256').update(text, 'utf8').digest('hex'), commit, at, parsed.loading,
+      createHash('sha256').update(text, 'utf8').digest('hex'), commit, at,
+      parsed.loading === 'resident' ? 'resident' : 'on_demand',
       parsed.projects === undefined ? null : JSON.stringify(parsed.projects),
       parsed.machines === undefined ? null : JSON.stringify(parsed.machines));
   }
@@ -435,15 +511,22 @@ function exportUndelivered(conn: DatabaseSync, env: CutoverEnv, covered: Readonl
       .run(commit, at, at, vault.id);
   }
   conn.prepare('INSERT INTO setting (id, created_at, key, value_json) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json')
-    .run(ulid(), at, SKILL_REGISTRY_SETTING_KEY, JSON.stringify(plan.registry));
+    .run(ulid(), at, SKILL_REGISTRY_SETTING_KEY, JSON.stringify(mergeRegistry(conn, plan.registry)));
   audit(conn, 'migration.wiki_export', { vault_id: vault.id, pages: Object.fromEntries(plan.pages), skills: Object.fromEntries(plan.skills), commit });
+}
+
+// P1: the registry is merged by slug, key by key. A binding the owner set by hand before the
+// upgrade is never dropped because the migration happened to know the same slug.
+function mergeRegistry(conn: DatabaseSync, promoted: SkillRegistryMap): SkillRegistryMap {
+  return { ...(setting<SkillRegistryMap>(conn, SKILL_REGISTRY_SETTING_KEY) ?? {}), ...promoted };
 }
 
 // A domain lead's read scope was a list of knowledge titles or ids; v61 records the page paths
 // those entries became. A prefix nothing maps to is kept as it is: it then matches no path,
-// which narrows the lead's reading rather than widening it.
+// which narrows the lead's reading rather than widening it. A lead that is no longer active
+// reads without a scope of its own, so its list is emptied rather than mapped.
 function mapLeadPrefixes(conn: DatabaseSync): void {
-  const leads = conn.prepare('SELECT id, knowledge_prefixes_json FROM project_lead').all() as unknown as Lead[];
+  const leads = conn.prepare('SELECT id, knowledge_prefixes_json, state FROM project_lead').all() as unknown as Lead[];
   const pageOfEntry = new Map<string, string[]>();
   for (const row of conn.prepare(`SELECT detail_json FROM change WHERE action = 'migration.wiki_export' ORDER BY seq`).all() as unknown as { detail_json: string }[]) {
     const detail = JSON.parse(row.detail_json) as { pages?: Record<string, string> };
@@ -451,10 +534,15 @@ function mapLeadPrefixes(conn: DatabaseSync): void {
   }
   const entries = conn.prepare(`SELECT k.id, r.title FROM knowledge k JOIN knowledge_revision r
     ON r.knowledge_id = k.id AND r.revision = k.revision WHERE k.state = 'active'`).all() as unknown as { id: string; title: string }[];
-  const update = conn.prepare('UPDATE project_lead SET wiki_prefixes_json = ? WHERE id = ?');
   conn.exec('ALTER TABLE project_lead RENAME COLUMN knowledge_prefixes_json TO wiki_prefixes_json');
   if (leads.length === 0) return;
+  // Prepared after the rename: SQLite resolves the column when the statement is compiled.
+  const update = conn.prepare('UPDATE project_lead SET wiki_prefixes_json = ? WHERE id = ?');
   for (const lead of leads) {
+    if (lead.state !== 'active') {
+      update.run('[]', lead.id);
+      continue;
+    }
     const old = stringList(lead.knowledge_prefixes_json, '分管知识前缀');
     if (old.length === 0) {
       update.run('[]', lead.id);
@@ -509,16 +597,18 @@ function cleanSettings(conn: DatabaseSync): void {
   if (!row) return;
   const tunables = JSON.parse(String(row.value_json)) as Record<string, unknown>;
   const dropped: string[] = [];
+  // The budgets that outlive the cutover take the Wiki vocabulary first; only then is anything
+  // still saying `knowledge.` the retired pipeline's, including the seven named here.
+  for (const [from, to] of RENAMED_TUNABLES) {
+    if (!(from in tunables)) continue;
+    if (!(to in tunables)) tunables[to] = tunables[from];
+    delete tunables[from];
+  }
   for (const key of RETIRED_TUNABLES) if (key in tunables) { delete tunables[key]; dropped.push(key); }
   for (const key of Object.keys(tunables)) {
     if (!key.startsWith('knowledge.')) continue;
     delete tunables[key];
     dropped.push(key);
-  }
-  for (const [from, to] of RENAMED_TUNABLES) {
-    if (!(from in tunables)) continue;
-    if (!(to in tunables)) tunables[to] = tunables[from];
-    delete tunables[from];
   }
   conn.prepare(`UPDATE setting SET value_json = ? WHERE key = 'tunables'`).run(JSON.stringify(tunables));
   if (dropped.length > 0) audit(conn, 'migration.tunables_retired', { keys: dropped.sort() });
@@ -532,9 +622,10 @@ function assertHealthy(conn: DatabaseSync): void {
 export function migrateTo61(conn: DatabaseSync, env: CutoverEnv = { dataDir: null, skillsDir: null }): void {
   widenVault(conn);
   widenPage(conn);
-  const covered = backfillPageScope(conn);
+  const { covered, migratedVaults } = backfillPageScope(conn);
   moveGovernance(conn);
   exportUndelivered(conn, env, covered);
+  openOwnRooms(conn, migratedVaults);
   mapLeadPrefixes(conn);
   retireKnowledgeTasks(conn);
   dropKnowledge(conn);
