@@ -85,7 +85,7 @@ import {
 import { loginRefused, machineEnds, namedSkillsOf, materialEnd, NotFoundError, restingUntil, loginMissing, threadLifecycleOf, unconfirmedSince, unknownFrom, unreachableSince, unverifiableReason, usageNow } from './ledger.ts';
 import { readTaskDiff } from './diff.ts';
 import { ownLoginHere } from './executor-status.ts';
-import { parsePoolLoginId } from '../shared/node-pools.ts';
+import { parsePoolLoginId, poolVersionCounts } from '../shared/node-pools.ts';
 import { executorAuthState } from '../shared/node-protocol.ts';
 import { classifyMachine, isUnreviewedAiDecision, taskBucketOf, type AttentionOwner, type TaskBucket } from '../shared/task-semantics.ts';
 import { buildLogicalLoginAliasMap, computeFleetMachineCounts, resolveBackendLogicalAccounts } from './logical-accounts.ts';
@@ -112,7 +112,7 @@ import { createLandingTask, landableOf } from './land.ts';
 import type { VerdictRecord } from '../shared/review.ts';
 import { NodeAway, NodeCommandTimeout, NodeRefused, type Nodes } from './nodes.ts';
 import { isEntryRepairAction, protocolMismatchText, NODE_HOLD_HEADER, NODE_LEAD_TOOLS_PREFIX, NODE_PROTOCOL, NODE_RELEASE_PATH, NODE_RELEASE_PACKAGE_PATH, NODE_RELEASE_SHA256_HEADER, NODE_RELEASE_VERSION_HEADER, NODE_SKILLS_PACKAGE_PREFIX } from '../shared/node-protocol.ts';
-import type { EntryRepairAction, NodeCredentialAnswer, NodeEntryContent, NodeEntryReport, NodeExecutorStatus, NodeFacts, NodePollAnswer, NodeReleaseAnswer, NodeRepairEntryResult, NodeRunSummary, NodeSkillsManifest } from '../shared/node-protocol.ts';
+import type { EntryRepairAction, NodeCredentialAnswer, NodeEntryContent, NodeEntryReport, NodeExecutorStatus, NodeFacts, NodePollAnswer, NodeReleaseAnswer, NodeRepairEntryResult, NodeStartResult, NodeRunSummary, NodeSkillsManifest } from '../shared/node-protocol.ts';
 import type { LeadTurnAuth } from './lead-turn-auth.ts';
 import type { RemoteLeadTurns } from './remote-lead-turns.ts';
 import type { Models } from './models.ts';
@@ -132,7 +132,7 @@ import { runErrorView } from './run-view.ts';
 import { readRunReport, reportFilesOf } from './reports.ts';
 import type { Weixin } from './weixin.ts';
 import type { ImGroupBindingInput, ImGroupBindingPatch, ImGroupBindingView } from '../shared/im.ts';
-import { strictGitHubRepo } from '../shared/github-remote.ts';
+import { GITHUB_FETCH_UPGRADE_REQUIRED, requiresGitHubHttpsFetch, strictGitHubRepo } from '../shared/github-remote.ts';
 import type { GitHubService } from './github.ts';
 import type { ReplayConsole } from './replay-console.ts';
 import type { ClaudeLogin } from './claude-login.ts';
@@ -484,7 +484,7 @@ export interface HttpOptions {
   machines: Pick<Machines, 'list' | 'get' | 'setNote' | 'remove'>;
   // The machines that came back by themselves: who is asking to be let in, who is
   // connected right now, and the one command each of them carries (nodes.md §5.3).
-  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'reportedEntry' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'reportedSkills' | 'send' | 'setEntryReport' | 'supportsLeadTurns' | 'supportsIndependentReview' | 'redeemPool'>>;
+  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'reportedEntry' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'reportedSkills' | 'send' | 'setEntryReport' | 'supportsLeadTurns' | 'supportsIndependentReview' | 'reportedCapabilities' | 'reportedAutoUpdate' | 'supportsGitHubHttpsFetch' | 'redeemPool'>>;
   // The host's own release, as a machine's client fetches it (docs/design/nodes.md §1.4).
   // Absent in a service that has none to hand out: the routes answer with why.
   nodeRelease?: Pick<NodeReleases, 'answer' | 'package'>;
@@ -2074,6 +2074,7 @@ export function createHttp(options: HttpOptions) {
     const { all, works: listed, attentionCtx } = listWorks();
     const activeListed = listed.filter(({ project_id }) => visible(project_id));
     const tasks = new Map(all.filter(({ parent_id }) => parent_id === null).map((task) => [task.id, task]));
+    const poolVersions = memberVersions(options.machines.list().filter(m => m.poolId !== undefined && m.leftAt === undefined));
     const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
     const today = new Date();
     const localDayKey = (d: Date): string =>
@@ -2156,6 +2157,8 @@ export function createHttp(options: HttpOptions) {
         ended_total: endedTotal,
         knowledge_awaiting: knowledgeAwaiting,
         pending_joins: pendingJoins,
+        pool_outdated_nodes: poolVersions.outdated_nodes,
+        pool_unreported_nodes: poolVersions.unreported_nodes,
         ai_decisions_7d: aiDecisions7d,
         ai_unreviewed: aiUnreviewed,
       },
@@ -4366,6 +4369,10 @@ export function createHttp(options: HttpOptions) {
     };
   }
 
+  function memberVersions(members: readonly MachineRecord[]) {
+    return poolVersionCounts(members.map(m => options.nodes.reportedRelease(m.id)?.version), options.releases.version);
+  }
+
   const buildPoolView = (
     pool: ReturnType<NonNullable<Ledger['nodePools']>['listPools']>[number],
     allMachines: readonly MachineRecord[] = options.machines.list(),
@@ -4386,6 +4393,7 @@ export function createHttp(options: HttpOptions) {
       has_token: pool.hasToken,
       created_at: pool.createdAt,
       updated_at: pool.updatedAt,
+      ...memberVersions(members),
       total_nodes: members.length,
       online_nodes: online.length,
       idle_nodes: online.length - busy.length,
@@ -4461,6 +4469,8 @@ export function createHttp(options: HttpOptions) {
         // What version it runs and what it is doing about being behind this host (§1.4).
         // Null: a client too old to report it.
         release: options.nodes.reportedRelease(machine.id),
+        capabilities: options.nodes.reportedCapabilities?.(machine.id) ?? null,
+        auto_update: options.nodes.reportedAutoUpdate?.(machine.id) ?? null,
         service_manager: options.nodes.reportedServiceManager(machine.id),
         bounded_output:options.nodes.boundedOutput(machine.id)?1:null,
         output: (() => {
@@ -4624,10 +4634,14 @@ export function createHttp(options: HttpOptions) {
       ? ledger.getRun(command.run_id)
       : undefined;
     // Recheck the current poll as a client may downgrade after placement or staging.
-    const incompatible = command?.kind === 'start' && startRun !== undefined &&
-      ledger.getTask(startRun.task_id).review_of_json !== null && !supportsIndependentReview(node.id);
-    if (incompatible) options.nodes.report(node.id, command.id, false, null, reviewUpgradeRequired);
-    const outgoingCommand = incompatible ? null : command?.kind === 'start' && runNeedsGitHubToken(startRun, supportsIndependentReview(node.id)) && options.github?.readToken()
+    const issue = startRun ? nodeFetchIssue(startRun, node.id) : null;
+    if (issue && command) {
+      if (issue === reviewUpgradeRequired) options.nodes.report(node.id, command.id, false, null, issue);
+      else options.nodes.report(node.id, command.id, true, {
+        code: 2, confirmed: false, pid: null, started_at: null, error: issue, not_started_phase: 'source',
+      } satisfies NodeStartResult);
+    }
+    const outgoingCommand = issue ? null : command?.kind === 'start' && runNeedsGitHubToken(startRun, supportsIndependentReview(node.id)) && options.github?.hasToken()
       ? { ...command, github: true as const }
       : command ?? null;
     const answer: NodePollAnswer = {
@@ -4668,9 +4682,8 @@ export function createHttp(options: HttpOptions) {
     const held = ledger.getRun(runId);
     if (!held) throw new InputError(`没有这一轮：${runId}`);
     if (!isThisMachine(held, node)) throw new HttpError(403, '这一轮不在这台机器上');
-    if (ledger.getTask(held.task_id).review_of_json !== null && !supportsIndependentReview(node.id)) {
-      throw new HttpError(409, reviewUpgradeRequired);
-    }
+    const issue = nodeFetchIssue(held, node.id);
+    if (issue) throw new HttpError(409, issue);
     const snapshot = options.roundSnapshot(runId);
     if (!snapshot) throw new InputError(`这一轮 ${runId} 没有可下的快照`);
     sendJson(response, 200, { protocol: NODE_PROTOCOL, ...snapshot });
@@ -4704,6 +4717,15 @@ export function createHttp(options: HttpOptions) {
     return ledger.projectSources(task.project_id).some(
       (source) => source.kind === 'repo' && strictGitHubRepo(source.url) !== null,
     );
+  }
+
+  function nodeFetchIssue(run: RunRow, machineId: string): string | null {
+    const task = ledger.getTask(run.task_id);
+    if (task.review_of_json !== null && !supportsIndependentReview(machineId)) return reviewUpgradeRequired;
+    if (!task.project_id || !options.github?.hasToken()) return null;
+    const snapshot = JSON.parse(run.snapshot_json) as Snapshot;
+    return requiresGitHubHttpsFetch(snapshot.source) && !options.nodes.supportsGitHubHttpsFetch?.(machineId)
+      ? GITHUB_FETCH_UPGRADE_REQUIRED : null;
   }
 
   const reviewUpgradeRequired = '此节点客户端需要升级后才能执行独立复核';
@@ -4743,9 +4765,8 @@ export function createHttp(options: HttpOptions) {
     const run = ledger.getRun(runId);
     if (!run) throw new InputError(`没有这一轮：${runId}`);
     if (!isThisMachine(run, node)) throw new HttpError(403, '这一轮不在这台机器上');
-    if (ledger.getTask(run.task_id).review_of_json !== null && !supportsIndependentReview(node.id)) {
-      throw new HttpError(409, reviewUpgradeRequired);
-    }
+    const issue = nodeFetchIssue(run, node.id);
+    if (issue) throw new HttpError(409, issue);
     const held = await options.roundCredential(runId);
     // If this round explicitly pinned an account credential_ref, fail closed before minting any
     // auxiliary tokens (GitHub / ephemeral Knowledge MCP / join materials) when the credential
@@ -4937,7 +4958,7 @@ export function createHttp(options: HttpOptions) {
   // it); one a task spawned ends its registration here — its token dies with this write,
   // and the row keeps the fact (nodes.md §1.3).
   function nodeLeave({ response, node }: Asked & { node: MachineRecord }): void {
-    if (node.ephemeral) ledger.leaveMachine(node.id, 'leave', { actor: 'service' });
+    if (node.ephemeral || (node.poolId !== undefined && node.drainAt !== undefined)) ledger.leaveMachine(node.id, 'leave', { actor: 'service' });
     options.nodes.leave(node.id);
     sendJson(response, 200, { left: true });
   }

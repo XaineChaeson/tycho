@@ -963,7 +963,7 @@ test('each machine says the version its client runs and what it is doing about t
   const p = await machinesApp(undefined, () => ({ ...ACCOUNTS_PAGE, host_version: '0.1.500' }), () => machines);
   expect(p.target('机器 a1')).toHaveTextContent('tycho 0.1.500');
   expect(p.target('机器 a2')).toHaveTextContent('tycho 0.1.400，主机 0.1.500，等 2 轮跑完后换到 0.1.500');
-  expect(p.target('机器 a3')).toHaveTextContent('没报版本（客户端太旧，重启一次它就会跟上）');
+  expect(p.target('机器 a3')).toHaveTextContent('未上报版本');
 });
 
 test('bounded output capacity is local accounting and an issue waits without pretending the machine is offline',async()=>{
@@ -1045,6 +1045,9 @@ test('node pools tab separates pool nodes from permanent machines, issues one-ti
     ...nodeMachine('gpu-pod-1', {
       connected: true,
       ephemeral: true,
+      auto_update: false,
+      release: { version: '0.2.61', at: '2026-12-01T10:00:00Z', upgrade: null },
+      capabilities: { github_https_fetch: true, independent_review: true, lead_turns: true },
       ends: {
         material: { live: 0, live_until: null, ended_at: null, ended_why: null },
         drain_at: null,
@@ -1098,6 +1101,8 @@ test('node pools tab separates pool nodes from permanent machines, issues one-ti
     has_token: true,
     created_at: '2026-12-01T00:00:00Z',
     updated_at: '2026-12-01T00:00:00Z',
+    outdated_nodes: 1,
+    unreported_nodes: 0,
     total_nodes: 1,
     online_nodes: 1,
     idle_nodes: 1,
@@ -1114,10 +1119,10 @@ test('node pools tab separates pool nodes from permanent machines, issues one-ti
     if (call.path === '/api/accounts') return ACCOUNTS_PAGE;
     if (call.path === '/api/projects') return { projects: [] };
     if (call.path === '/api/machines') {
-      return { machines: machinesList, pools: poolsList, invites: [], host_machine: 'kr', public_url: 'https://tycho.example.test' };
+      return { machines: machinesList, pools: poolsList, invites: [], host_machine: 'kr', host_version: '0.2.62', public_url: 'https://tycho.example.test' };
     }
     if (call.method === 'POST' && call.path === '/api/pools') {
-      const next = { ...pool, id: 'cpu-pool', name: 'CPU 池', total_nodes: 0, online_nodes: 0, idle_nodes: 0, queued_tasks: 0 };
+      const next = { ...pool, id: 'cpu-pool', name: 'CPU 池', outdated_nodes: 0, total_nodes: 0, online_nodes: 0, idle_nodes: 0, queued_tasks: 0 };
       poolsList = [...poolsList, next];
       return { pool: next, token: 'tycho_pool_secret_once' };
     }
@@ -1143,8 +1148,13 @@ test('node pools tab separates pool nodes from permanent machines, issues one-ti
   // Switch to Node Pools tab and open GPU 算力池 detail (narrow default viewport opens sheet; wide shows right pane)
   await user.click(screen.getByRole('tab', { name: /算力池/ }));
   const poolBtn = await screen.findByRole('button', { name: '选择算力池 GPU 算力池' });
+  expect(poolBtn).toHaveTextContent('1 台版本与主机不同');
   await user.click(poolBtn);
   expect(await screen.findByText('gpu-pod-1')).toBeInTheDocument();
+  const members = screen.getByRole('region', { name: '活跃成员（1）' });
+  expect(members).toHaveTextContent('tycho 0.2.61，主机 0.2.62');
+  expect(members).toHaveTextContent('短命节点（--ephemeral）');
+  expect(members).toHaveTextContent('能力：托管 GitHub HTTPS 取源 · 托管负责人 · 独立复核');
   expect(screen.getByText('SSH 桥接')).toBeInTheDocument();
   expect(screen.getByText('1 个未收口任务')).toBeInTheDocument();
   expect(screen.getByText('job-42')).toBeInTheDocument();
@@ -1173,8 +1183,14 @@ test('node pools tab separates pool nodes from permanent machines, issues one-ti
   fireEvent.change(within(sheet).getByLabelText('显示名称'), { target: { value: 'CPU 池' } });
   await user.click(within(sheet).getByRole('button', { name: '保存' }));
   expect(await screen.findByText(/池令牌仅展示这一次/)).toBeInTheDocument();
-  expect(screen.getByText(/tycho node join --to https:\/\/tycho\.example\.test --pool cpu-pool/)).toBeInTheDocument();
-  expect(screen.getByText(/tycho node bridge --to https:\/\/tycho\.example\.test --pool cpu-pool/)).toBeInTheDocument();
+  const direct = screen.getByText(/tycho node join --to https:\/\/tycho\.example\.test --pool cpu-pool/);
+  const bridge = screen.getByText(/tycho node bridge --to https:\/\/tycho\.example\.test --pool cpu-pool/);
+  expect(direct).toHaveTextContent('--home-projection none');
+  expect(direct).not.toHaveTextContent('--ephemeral');
+  expect(bridge).not.toHaveTextContent('--ephemeral');
+  await user.click(screen.getByRole('checkbox', { name: '短命节点（--ephemeral，不自动跟版）' }));
+  expect(direct).toHaveTextContent('--ephemeral');
+  expect(bridge).toHaveTextContent('--ephemeral');
 });
 
 // The address a message's reference badge carries names one machine or one pool, and the page

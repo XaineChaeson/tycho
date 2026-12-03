@@ -38,7 +38,7 @@ import { browseDirs, createDir, renameDir } from './fs-browse.ts';
 import { ADAPTERS } from '../adapters/all.ts';
 import { readLookupEnv } from './lookup-env.ts';
 import type { LookupEnv } from './lookup-env.ts';
-import { appVersion } from '../cli/paths.ts';
+import { appVersion, prefixOf } from '../cli/paths.ts';
 import { applyEntry, entryTargets, repairEntry } from './global-entry.ts';
 import type { EntryOptions } from './global-entry.ts';
 import { selectProcesses, stopProbeTree } from './hostprocess.ts';
@@ -481,8 +481,9 @@ export function createClient(options: ClientOptions) {
     };
   }
 
+  const releaseRoot = options.release?.appRoot ?? join(import.meta.dirname, '..');
   const follower = options.release === undefined ? null : createReleaseFollow({
-    appRoot: options.release.appRoot ?? join(import.meta.dirname, '..'),
+    appRoot: releaseRoot,
     identityDir: options.release.identityDir,
     origin: base,
     token: options.token,
@@ -559,11 +560,13 @@ export function createClient(options: ClientOptions) {
   // The program's own version, read where the program says it is.
   const version = options.version ?? ((): string => {
     try {
-      return appVersion(join(import.meta.dirname, '..'));
+      return appVersion(releaseRoot);
     } catch {
       return 'unknown';
     }
   })();
+
+  const pollFacts: NodeFacts = { ...options.facts, tycho_version: version, auto_update: follower !== null && prefixOf(releaseRoot) !== null };
 
   // Only an executor that is here, is not a version this program cannot work with, and either
   // reported itself signed in or said nothing about it: a login the machine says it is not
@@ -828,11 +831,13 @@ export function createClient(options: ClientOptions) {
     child.unref();
     // Either the watch registers itself (pid and the moment it began), or it leaves with
     // one of the codes the client reports. Nothing else is a reason to start anything.
+    let launchError: string | undefined;
     const exited = new Promise<number | null>((resolve) => {
       child.once('error', (error) => {
         // A watch that never started never read the file: it is not left behind.
         rmSync(handoverPath, { force: true });
-        log(`第 ${command.round} 轮的看管进程没能启动：${error.message}`);
+        launchError = `第 ${command.round} 轮的看管进程没能启动：${error.message}`;
+        log(launchError);
         resolve(null);
       });
       child.once('exit', (code) => resolve(code));
@@ -857,6 +862,7 @@ export function createClient(options: ClientOptions) {
       if (evidence.pid === child.pid && evidence.pid !== undefined) {
         return { code: 0, confirmed: true, pid: evidence.pid, started_at: evidence.at ?? null };
       }
+      if (launchError) return { code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'launch', error: launchError };
       if (exitCode !== undefined && exitCode !== null) {
         // A code of its own is the watch's answer; anything else is "nothing was started".
         const codes = [3, 4, 6];
@@ -881,16 +887,16 @@ export function createClient(options: ClientOptions) {
         confirmed: false,
         pid: null,
         started_at: null,
-        error: `本机正在更新执行器（${[...updatingExecutors].join(', ')}），暂不启动新轮次`,
+        not_started_phase: 'executor', error: `本机正在更新执行器（${[...updatingExecutors].join(', ')}），暂不启动新轮次`,
       };
     }
     const box = boxOf(dataDir, command.run_dir);
     if (!existsSync(join(box.runDir, 'snapshot', 'brief.md'))) {
-      return { code: 2, confirmed: false, pid: null, started_at: null, error: '这一轮的快照还没有落盘，不启动' };
+      return { code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'workspace', error: '这一轮的快照还没有落盘，不启动' };
     }
     // The host names the variable; one no system takes is a round that does not start here.
     const wrongWay = wayProblem(command.credential);
-    if (wrongWay !== undefined) return { code: 2, confirmed: false, pid: null, started_at: null, error: wrongWay };
+    if (wrongWay !== undefined) return { code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'credential', error: wrongWay };
     let credential: string | undefined;
     let materials: string[] | null = null;
     let githubToken: string | undefined;
@@ -907,15 +913,21 @@ export function createClient(options: ClientOptions) {
         materials = command.invite === true && answer.materials !== null && answer.materials.length > 0 ? answer.materials : null;
         if (typeof answer.github_token === 'string' && answer.github_token !== '') {
           githubToken = answer.github_token;
+        } else if (command.github === true) {
+          return { code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'source',
+            error: '主机没有提供本轮托管 GitHub Token，已停止取源' };
         }
         if (typeof answer.knowledge_token === 'string' && answer.knowledge_token !== '') {
           knowledgeToken = answer.knowledge_token;
         }
       } catch (error) {
-        // If only optional host tokens (GitHub / Knowledge MCP) were requested and unavailable (409),
-        // continue starting the round without them.
+        if (command.github === true && error instanceof NodeHttpError && error.status === 409) {
+          return { code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'source',
+            error: `无法取得本轮托管 GitHub Token，已停止取源：${(error as Error).message}` };
+        }
+        // A knowledge-only conflict can still start without its optional MCP.
         if (!(command.credential === null && command.invite !== true && error instanceof NodeHttpError && error.status === 409)) {
-          return { code: 2, confirmed: false, pid: null, started_at: null, error: `取不到这一轮的凭据：${(error as Error).message}` };
+          return { code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'credential', error: `取不到这一轮的凭据：${(error as Error).message}` };
         }
       }
     }
@@ -923,10 +935,10 @@ export function createClient(options: ClientOptions) {
       const meta = outputMetadata(dataDir, command.run_dir);
       if (meta) {
         if (command.source !== meta.capture.source || !(await output.pool.lease(meta.capture.source, box.relative))) {
-          return { code: 2, pid: null, started_at: null, confirmed: false, error: '输出预留不存在或绑定不符，未启动' };
+          return { code: 2, pid: null, started_at: null, confirmed: false, not_started_phase: 'workspace', error: '输出预留不存在或绑定不符，未启动' };
         }
       } else if (command.source !== undefined) {
-        return { code: 2, pid: null, started_at: null, confirmed: false, error: '缺输出元数据，未启动' };
+        return { code: 2, pid: null, started_at: null, confirmed: false, not_started_phase: 'workspace', error: '缺输出元数据，未启动' };
       }
       return options.backend.start({
         box,
@@ -1185,7 +1197,7 @@ export function createClient(options: ClientOptions) {
             started: false,
             turn_id: command.turn_id,
             pid: null,
-            error: `本机正在更新执行器（${[...updatingExecutors].join(', ')}），暂不启动分管回合`,
+            not_started_phase: 'executor', error: `本机正在更新执行器（${[...updatingExecutors].join(', ')}），暂不启动分管回合`,
           };
         }
         const starting = new AbortController();
@@ -1403,7 +1415,7 @@ export function createClient(options: ClientOptions) {
           {
             cursor,
             runs,
-            facts: options.facts,
+            facts: pollFacts,
             ...(options.serviceManager === undefined ? {} : { service_manager: options.serviceManager() }),
             // What this machine read from its own executors travels with the poll, like what
             // it says is running: the host keeps the last one for the pages (nodes.md §1.2).
@@ -1423,6 +1435,7 @@ export function createClient(options: ClientOptions) {
               // helper there for the fetch, exports none of the four names to the Worker, and takes
               // the helper away before starting it.
               independent_review: true,
+              github_https_fetch: true,
             },
             bounded_output: 1,
             output: { capacity: outputPage.capacity, references: outputPage.references, legacy: outputPage.legacy },

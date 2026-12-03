@@ -65,6 +65,7 @@ Tycho 既服务长期在线的固定机器（工作站、笔记本、常驻服�
 对 `tycho node join` / `tycho node run` 补充通用、正交的标准参数：
 - `--pool <pool-id>`：加入指定算力池。
 - `--token-fd <n>`：从文件描述符读取池接入凭据（如 `0` 表示 stdin，严禁明文出现在命令行参数和进程列表）。
+- 正式安装的常驻直连池节点由看守进程跟随主机换版，保留数据目录、工作区、投影和池参数。`--no-auto-update` 可显式关闭。
 - `--ephemeral`：声明为临时池节点（退出后归档不占常驻列表，且默认 `--home-projection=none`）。
 - `--one-shot`：完全可选、默认关闭的客户端开关——跑完 1 轮后客户端主动 `leave` 并以 0 退出（供 CI/按次计费场景自行选用）。
 - `--labels <a,b,c>`：逗号分隔的能力标签。
@@ -96,6 +97,7 @@ tycho node bridge --to <主机地址> --pool <pool-id> --ssh <user@host[:port]> 
 
 1. **客观事实暴露（`list_pools` 工具 + 增强 `list_machines` + 控制台）**：
    - 池汇总：`online_nodes`、`idle_nodes`、`busy_nodes`、`max_nodes`、`trust_local_executors`、当前排队等待该池的任务数；
+   - 仍在池内的成员按与主机版本不一致、未上报两种情况分别计数（`outdated_nodes`、`unreported_nodes`）。成员的 `tycho`、`auto_update` 和 `capabilities` 说明版本、实际跟版模式和托管 HTTPS 取源等能力。
    - 节点明细：`id`、`pool_id`、`labels`、`external_id`、`transport`、`connected`、`active_runs`、`idle_since`（最近一次空闲开始时间）、`unfinished_tasks`（最后运行在该节点上且仍处于 `waiting_person`/`paused`/`stopped`/`held` 的未收口任务列表）。
 2. **受保护的显式退池（`retire_pool_node(machine_id, reason?, force?)` + 控制台退役按钮）**：
    - **安全闸门**：若节点存在 `active_runs > 0` 或 `unfinished_tasks.length > 0`，默认拒绝退池并返回具体任务清单，防止误删未验收/待拍板的开发进度；仅在 `force: true`（或主人二次确认）时强制排空退池；

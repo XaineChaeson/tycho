@@ -16,7 +16,7 @@ import type { DirectorySkill, EntryMachinesMap, IgnoredSkillEntry } from '@share
 import type { ReviewGateInfo, ReviewOf, SameExecutor, VerdictRecord } from '@shared/review.ts';
 import type { DispatchSlotsConfig } from '@shared/dispatch-slots.ts';
 import type { AccountLoginOffer, ExecutorIdentity } from '@shared/logins.ts';
-import type { ExecutorAuthState } from '@shared/node-protocol.ts';
+import type { ExecutorAuthState, NodeCapabilities } from '@shared/node-protocol.ts';
 import type { TierFormSpec } from '@shared/tier-form.ts';
 import type { ProviderDraft, ProviderForm } from '@shared/provider-form.ts';
 import type { TierId } from '@shared/tiers.ts';
@@ -738,6 +738,8 @@ export interface Overview {
     ended_total?: number;
     knowledge_awaiting?: number;
     pending_joins?: number;
+    pool_outdated_nodes?: number;
+    pool_unreported_nodes?: number;
     ai_decisions_7d?: number;
     ai_unreviewed?: number;
   };
@@ -852,6 +854,8 @@ export interface MachineExecutors {
 // itself last said was alive on it, and `reported_unknown` the rounds it holds whose
 // processes it could not read.
 export interface MachineNode {
+  auto_update?: boolean | null;
+  capabilities?: NodeCapabilities | null;
   service_manager?: import('@shared/service-manager.ts').ServiceManagerReport | null;
   bounded_output?:1|null;
   output?:{capacity:OutputCapacity;unknown_sources?:number}|null;
@@ -955,6 +959,8 @@ export interface NodePool {
   has_token: boolean;
   created_at: string;
   updated_at: string;
+  outdated_nodes: number;
+  unreported_nodes: number;
   total_nodes: number;
   online_nodes: number;
   idle_nodes: number;

@@ -424,6 +424,7 @@ test('“Worker 没起来”是机器自己的证据：节点状态把它报给�
   const state = await runState(box, selectProcesses());
   assert.equal(state.exit, 2);
   assert.match(state.not_started ?? '', /^Worker 没能启动：/);
+  assert.equal(state.not_started_phase, 'executor');
 });
 
 test('找命令按磁盘上的真实位置比：指向 repo/ 的别名目录、指向它里面的文件、查不到真实位置的目录都不认', () => {

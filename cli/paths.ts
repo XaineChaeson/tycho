@@ -45,9 +45,15 @@ interface Package {
   name?: unknown;
   version?: unknown;
   engines?: { node?: unknown };
+  tycho?: { node_run_pool_args?: unknown };
 }
 
 const packageOf = (appRoot: string): Package => JSON.parse(readFileSync(join(appRoot, 'package.json'), 'utf8')) as Package;
+
+// An older run entry accepts the data/work/home options but rejects the pool enrollment flags.
+export function supportsPoolRunArgs(appRoot: string): boolean {
+  return packageOf(appRoot).tycho?.node_run_pool_args === 1;
+}
 
 export function appVersion(appRoot: string): string {
   const { version } = packageOf(appRoot);

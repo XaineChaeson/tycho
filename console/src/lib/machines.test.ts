@@ -273,7 +273,7 @@ test('the global entry says, executor by executor, where it went and why not', (
 // failed or when that was.
 test('what version a machine runs is said with the host version, and a failed move says when', () => {
   const host = '0.1.500';
-  assert.equal(nodeReleaseText(null, host, NOW), '没报版本（客户端太旧，重启一次它就会跟上）');
+  assert.equal(nodeReleaseText(null, host, NOW), '未上报版本');
   assert.equal(nodeReleaseText({ version: host, at: at(-1), upgrade: null }, host, NOW), 'tycho 0.1.500');
   assert.equal(
     nodeReleaseText({ version: '0.1.400', at: at(-1), upgrade: { state: 'waiting', target: host, detail: '等 2 轮跑完后换到 0.1.500' } }, host, NOW),

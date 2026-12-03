@@ -18,7 +18,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { opendir } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import type { NodeState } from '../shared/node-protocol.ts';
+import type { NodeState, NotStartedPhase } from '../shared/node-protocol.ts';
 import { machineId } from '../service/lock.ts';
 import { subtree, type HostProcesses } from './hostprocess.ts';
 import { readSourceHead } from './source-head.ts';
@@ -171,10 +171,23 @@ const NOTHING_STARTED_EXIT = 2;
 // the same system user as the Worker, so this guards against misreading, not against a
 // Worker set on lying: the machine itself is the boundary (nodes.md §4.2).
 const NOT_STARTED_CHARS = 2_000;
-export const writeNotStarted = (box: RunBox, reason: string): void => writeAtomic(join(box.procDir, 'not-started'), `${reason.slice(0, NOT_STARTED_CHARS)}\n`);
-export function readNotStarted(box: RunBox): string | null {
+export function writeNotStarted(box: RunBox, reason: string, phase?: NotStartedPhase): void {
+  const not_started = reason.slice(0, NOT_STARTED_CHARS);
+  writeAtomic(join(box.procDir, 'not-started'), JSON.stringify({ not_started, not_started_phase: phase }));
+}
+
+export function readNotStarted(box: RunBox): Pick<NodeState, 'not_started' | 'not_started_phase'> | null {
   const text = readText(join(box.procDir, 'not-started'));
-  return text === null || text === '' ? null : text;
+  if (!text) return null;
+  if (text.startsWith('{')) {
+    try {
+      const evidence = JSON.parse(text);
+      if (typeof evidence?.not_started === 'string' && evidence.not_started !== '') {
+        return { not_started: evidence.not_started, ...(evidence.not_started_phase && { not_started_phase: evidence.not_started_phase }) };
+      }
+    } catch { /* Older clients wrote plain text. */ }
+  }
+  return { not_started: text };
 }
 
 export const stopRequested = (box: RunBox): boolean => existsSync(join(box.procDir, 'stop'));
@@ -406,7 +419,7 @@ async function stateOf(box: RunBox, procs: HostProcesses): Promise<NodeState> {
     const head = readSourceHead(box);
     return {
       started: true, launcher_alive: false, pid_alive: false, marked: false, exit, unknown: null,
-      ...(never === null ? {} : { not_started: never }),
+      ...never,
       ...(head === null ? {} : { source_head: head }),
     };
   };

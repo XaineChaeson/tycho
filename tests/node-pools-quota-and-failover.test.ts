@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import { ADAPTERS } from '../adapters/all.ts';
 import { createAccounts } from '../service/accounts.ts';
 import { createDispatcher } from '../service/dispatcher.ts';
+import type { LedgerOptions, RunRow } from '../service/ledger.ts';
 import { createExecutorUpdates } from '../service/executor-updates.ts';
 import { createLogins } from '../service/logins.ts';
 import { createMachines } from '../service/machines.ts';
@@ -88,6 +89,98 @@ test('a persisted early retry uses the physical pool even when another pool can 
   assert.equal(JSON.parse(next.snapshot_json).early_failover_of, first.id);
   assert.equal(JSON.parse(next.snapshot_json).placement_pool_id, 'pool-a');
 });
+
+const legacyErrors = {
+  'legacy source': '没能把仓库 git@github.com:example/repo.git 克隆到任务目录里：connection reset：这一轮没有开工',
+  'bridge checkout': '远端签出这一轮的代码失败',
+  'bridge folder': '远端文件夹不存在：/workspace',
+  'unknown phase': 'remote operation failed',
+};
+for (const scenario of ['no capability', 'all offline', 'no executor report', 'skip old', 'no token', 'source', 'workspace', 'permissions',
+  'offline backup', 'incapable backup', 'folder', 'lost upload', ...Object.keys(legacyErrors)]) {
+  test(`pool dispatch with a preferred machine: ${scenario}`, async (t) => {
+    let available: LedgerOptions['sourceFailoverAvailable'];
+    const f = fixture(t, { sourceFailoverAvailable: (...args) => available!(...args) });
+    const { token } = f.ledger.nodePools.createPool({ id: 'workers', name: 'Workers', trust_local_executors: ['codex', 'gemini'] }, USER);
+    for (const id of ['preferred', 'backup']) joinPoolNode(f, { poolId: 'workers', token, machineId: id });
+    const preferred = f.ledger.getMachine(scenario === 'folder' ? f.login.machine.id : 'preferred')!;
+    f.ledger.setProjectSources(f.projectId, [scenario === 'folder'
+      ? { kind: 'folder', machine_uid: preferred.uid, path: '/workspace' }
+      : { kind: 'repo', url: 'git@github.com:example/repo.git' }], USER);
+    const accounts = createAccounts({ ledger: f.ledger, dataDir: f.dir, executors: ADAPTERS });
+    const launched: RunRow[] = [];
+    const connected = (id: string) => scenario !== 'all offline' && (scenario !== 'offline backup' || id !== 'backup');
+    const dispatcher = createDispatcher({
+      ledger: f.ledger, machines: createMachines({ ledger: f.ledger }), executors: ADAPTERS,
+      logins: createLogins({ ledger: f.ledger, accounts, executors: ADAPTERS }),
+      runTimeoutMs: () => RUN_LIMIT_MS, ...DISPATCH_TUNED,
+      connected, reported: scenario === 'no executor report' ? () => null : DISPATCH_TUNED.reported,
+      hasGitHubToken: () => scenario !== 'no token',
+      supportsGitHubHttpsFetch: id => {
+        if (['no capability', 'no token', 'all offline'].includes(scenario)) return false;
+        if (scenario === 'skip old') return id === 'backup';
+        return scenario !== 'incapable backup' || id !== 'backup';
+      },
+      runner: {
+        findMachine: async (_login, offered) => offered.find(machine => connected(machine.id)),
+        launch: async run => { launched.push(run); }, watch: async () => {}, lostCandidates: () => [],
+        presume: async () => 'unknown', sweep: async () => {},
+      },
+    });
+    available = dispatcher.sourceFailoverAvailable;
+    const task = f.ledger.createTask({ projectId: f.projectId, title: 'work', goal: 'work',
+      ...(scenario === 'folder' ? { loginId: f.login.login.id } : { poolId: 'workers', preferMachineId: preferred.id }),
+      ...(scenario === 'source' ? { loginId: poolLoginId('workers', 'codex') } : {}) }, USER);
+    f.ledger.queueTask(task.id, USER);
+    await dispatcher.tick();
+    if (scenario === 'all offline' || scenario === 'no executor report') {
+      assert.deepEqual(launched, []);
+      assert.equal(f.task(task.id).state, 'queued');
+      return;
+    }
+    if (scenario === 'no capability') {
+      assert.deepEqual(launched, []);
+      assert.equal(f.task(task.id).state, 'held');
+      assert.match(f.task(task.id).reason!, /0\.2\.61/);
+      return;
+    }
+    const first = launched[0]!;
+    assert.equal(first.machine_id, scenario === 'skip old' ? 'backup' : preferred.id);
+    if (scenario === 'skip old' || scenario === 'no token') return;
+    const legacy = Object.hasOwn(legacyErrors, scenario);
+    const error = legacy ? legacyErrors[scenario as keyof typeof legacyErrors]
+      : scenario === 'permissions' ? 'Permission denied (publickey)' : 'connection reset';
+    f.ledger.settleRun(first.id, 2, null, { workerNotStarted: error,
+      ...(legacy ? {} : { workerNotStartedPhase: scenario === 'workspace' ? 'workspace' : 'source' }) });
+    if (['permissions', 'offline backup', 'incapable backup', 'folder', 'unknown phase', 'bridge checkout', 'bridge folder'].includes(scenario)) {
+      assert.equal(f.task(task.id).state, 'held');
+      assert.ok(f.task(task.id).reason!.includes(error));
+      assert.equal(f.ledger.earlyFailoverPlacement(f.task(task.id)), undefined);
+      return;
+    }
+    const restored = f.open();
+    const placement = restored.earlyFailoverPlacement(restored.getTask(task.id))!;
+    assert.deepEqual(placement.excludeMachineUids, [preferred.uid]);
+    assert.deepEqual(placement.loginIds, [first.login_id]);
+    await dispatcher.tick();
+    assert.equal(launched.length, 2);
+    const second = launched[1]!;
+    assert.equal(second.login_id, first.login_id);
+    assert.equal(second.machine_id, 'backup');
+    assert.throws(() => restored.rehostRun(second.id, preferred), /排除/);
+    if (scenario === 'lost upload') {
+      restored.settleRun(second.id, null, null, { kind: 'lost', lost: { basis: 'not_started' } });
+      assert.match(f.task(task.id).reason!, /跨机重试/);
+      assert.equal(f.task(task.id).wake_at, null);
+      assert.deepEqual(restored.fireDueWakes(new Date('2100-01-01')), []);
+      await dispatcher.tick();
+      assert.equal(launched.length, 2, 'the last cross-machine attempt takes precedence over upload backoff after restart');
+    } else {
+      f.ledger.settleRun(second.id, 2, null, { workerNotStarted: error, workerNotStartedPhase: 'source' });
+    }
+    assert.equal(f.task(task.id).state, 'held');
+  });
+}
 
 test('Nodes poll aggregates pool member identity & quota into pool:<id>:<exec> without quotaGeneration churn or machine_login sprawl', async (t) => {
   const f = fixture(t);

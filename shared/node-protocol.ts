@@ -576,6 +576,7 @@ export interface NodeLeadTurnCredentialAnswer {
 }
 
 export interface NodeCapabilities {
+  github_https_fetch?: boolean;
   lead_turns?: boolean;
   // Recognizes task-kind.json, isolates review checkouts and strips hosted GitHub credentials
   // before starting the reviewer. A client must advertise this to take review work.
@@ -641,6 +642,8 @@ export const signInEnded = (state: NodeSignInState): boolean => state === 'done'
 // §4's table, as a machine answers it. `unknown` non-null says this answer cannot be
 // trusted about processes (the scan was refused, or there was nothing to read it with):
 // the Run is then unknown, never ended.
+export type NotStartedPhase = 'source' | 'workspace' | 'credential' | 'executor' | 'launch';
+
 export interface NodeState {
   started: boolean;
   launcher_alive: boolean;
@@ -651,6 +654,7 @@ export interface NodeState {
   // Set only on a round that is over and whose Worker the watch never ran, with why: the
   // round did not start, whatever its gate says. A client from before this says nothing.
   not_started?: string;
+  not_started_phase?: NotStartedPhase;
   // What the watch read of this round's code source once the round was over (docs/design/
   // code-sources.md §8 第 4、6 条). Absent when the round has no source, nothing ran, or a
   // client that does not read these. The host binds a review to it and takes the Task's start
@@ -720,6 +724,7 @@ export interface NodeRange {
 }
 
 export interface NodeStartResult {
+  not_started_phase?: NotStartedPhase;
   // 0 started, 3 the gate was already taken, 4 a stop overtook the start, 6 a later round
   // of the Task holds the instance, 2 nothing was started.
   code: number;
@@ -928,6 +933,8 @@ export interface NodeEntryReport {
 // identity, made once and kept: it is not the hostname and not the operating system's
 // machine id, which cloned images share (nodes.md §7).
 export interface NodeFacts {
+  tycho_version?: string;
+  auto_update?: boolean;
   node_id: string;
   name: string;
   platform: string;

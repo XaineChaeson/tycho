@@ -15,6 +15,9 @@ import {outputReport} from './node-output.ts';
 //     queue for the next connection — except a start, which is never handed over twice, so
 //     its caller is told at once and what became of the round is a state question (§8.2,
 //     and the first of §6's lines).
+import { compareVersions, versionOf } from '../shared/version.ts';
+import { GITHUB_FETCH_MIN_VERSION } from '../shared/github-remote.ts';
+import type { NodeCapabilities } from '../shared/node-protocol.ts';
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type { ModelInfo, QuotaWindow, Tier } from '../adapters/types.ts';
 import { accountLabelOf, organizationIdOf, planLabelOf, type ExecutorIdentity } from '../shared/logins.ts';
@@ -167,6 +170,7 @@ interface Online {
   dropsTaskCode: boolean;
   // Additive Phase 2 capability: whether this client supports node-hosted Domain Lead turns.
   leadTurns: boolean;
+  githubHttpsFetch?: boolean;
   // Whether this client said its watch destroys a read-only round's host GitHub token before
   // starting the Worker (node/watch.ts). A client from before it never says so, and no
   // read-only round of that machine is handed one.
@@ -594,7 +598,9 @@ export function createNodes(options: NodeOptions) {
   const refused = new Map<string, { version: number | null; at: number }>();
   // What each machine last said about the version it runs and what it is doing about being
   // behind this host (§1.4). Memory only: the host asks again after a restart.
-  const releases = new Map<string, NodeReleaseHeld>();
+  // Legacy followers can report just before their first poll. Once consumed, their
+  // report is evidence only for that connection; every modern client reports in-band.
+  const releases = new Map<string, { report: NodeReleaseHeld; legacy: 'pending' | 'connected' | null }>();
   // Set once, after the Runner exists: what to do when a machine that was away comes back.
   let reclaimed: ((machineId: string, runs: NodeRunSummary[]) => void) | undefined;
   // Optional hooks called when a machine drops its poll connection or explicitly leaves
@@ -1029,6 +1035,16 @@ export function createNodes(options: NodeOptions) {
     throw new InputError(`机器名 ${base} 用得太多，换一个名字`);
   }
 
+  function reportedCapabilities(machineId: string): Required<NodeCapabilities> {
+    const client = online.get(machineId);
+    const version = releases.get(machineId)?.report.version;
+    return {
+      lead_turns: client?.leadTurns === true,
+      independent_review: client?.independentReview === true,
+      github_https_fetch: client?.githubHttpsFetch ?? (version !== undefined && versionOf(version) === version && compareVersions(version, GITHUB_FETCH_MIN_VERSION) >= 0),
+    };
+  }
+
   function noteSeen(machineId: string, at: number): void {
     const last = seenWritten.get(machineId) ?? 0;
     if (at - last < SEEN_WRITE_EVERY_MS) return;
@@ -1356,11 +1372,26 @@ export function createNodes(options: NodeOptions) {
       }
       const poll = Symbol('poll');
       const capabilities = typeof asked.capabilities === 'object' && asked.capabilities !== null
-        ? asked.capabilities as { lead_turns?: unknown; independent_review?: unknown }
+        ? asked.capabilities as Partial<Record<keyof NodeCapabilities, unknown>>
         : {};
       const leadTurns = capabilities.lead_turns === true;
       const independentReview = capabilities.independent_review === true;
-      online.set(machineId, { boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(entry === undefined ? {} : { entry }), ...(skills === undefined ? {} : { skills }) });
+      const version = asked.facts?.tycho_version;
+      const previousRelease = releases.get(machineId);
+      if (version !== undefined) {
+        const report = asReleaseReport({ version });
+        const previous = previousRelease?.report;
+        // Keep the follower's explanation and the time it actually reported the issue.
+        const keepUpgrade = previous?.version === report.version && previous.upgrade && asked.facts.auto_update !== false;
+        releases.set(machineId, { report: keepUpgrade ? previous : { ...report, at: iso(at) }, legacy: null });
+      } else if (previousRelease?.legacy === 'pending' ||
+          (previousRelease?.legacy === 'connected' && !wasAway && online.get(machineId)?.facts?.node_id === asked.facts?.node_id)) {
+        previousRelease.legacy = 'connected';
+      } else {
+        releases.delete(machineId);
+      }
+      const githubHttpsFetch = typeof capabilities.github_https_fetch === 'boolean' ? capabilities.github_https_fetch : undefined;
+      online.set(machineId, { githubHttpsFetch, boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(entry === undefined ? {} : { entry }), ...(skills === undefined ? {} : { skills }) });
       noteSeen(machineId, at);
       if (fresh !== undefined) remember(machineId, fresh);
       // What it says about the sign-ins it runs: an entry out of shape is dropped and said, and
@@ -1532,16 +1563,24 @@ export function createNodes(options: NodeOptions) {
     noteRelease(machineId: string, value: unknown): NodeReleaseHeld {
       const report = asReleaseReport(value);
       const held: NodeReleaseHeld = { ...report, at: iso(now()) };
-      releases.set(machineId, held);
+      const facts = connected(machineId) ? online.get(machineId)?.facts : undefined;
+      const legacy = facts?.tycho_version === report.version ? null : facts && !facts.tycho_version ? 'connected' : 'pending';
+      releases.set(machineId, { report: held, legacy });
       return held;
     },
 
-    reportedRelease: (machineId: string): NodeReleaseHeld | null => releases.get(machineId) ?? null,
+    reportedRelease: (machineId: string): NodeReleaseHeld | null => releases.get(machineId)?.report ?? null,
 
     // Whether the client that is here now said it can drop a Task's code copy. False for a
     // client from before that command, and for a machine that is not here: its copies stay.
     reportedDropTaskCode: (machineId: string): boolean => online.get(machineId)?.dropsTaskCode === true,
     // Whether the connected client advertised Phase 2 node-hosted Domain Lead turn support.
+    reportedCapabilities,
+    reportedAutoUpdate: (machineId: string): boolean | null => {
+      const mode = online.get(machineId)?.facts?.auto_update;
+      return typeof mode === 'boolean' ? mode : null;
+    },
+    supportsGitHubHttpsFetch: (machineId: string): boolean => reportedCapabilities(machineId).github_https_fetch,
     supportsLeadTurns: (machineId: string): boolean => connected(machineId) && online.get(machineId)?.leadTurns === true,
     // Whether the client that last polled here said its watch destroys a read-only round's host
     // GitHub token before starting the Worker (node/watch.ts). Read while answering that client:

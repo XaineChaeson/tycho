@@ -32,6 +32,7 @@ import type { PlacedBy } from '../shared/tasks.ts';
 import type { NodeEntryReport, NodeSkillsReport } from '../shared/node-protocol.ts';
 import { matchesLabels } from '../shared/node-pools.ts';
 import { poolAllowedForProject } from './node-pools.ts';
+import { GITHUB_FETCH_UPGRADE_REQUIRED, requiresGitHubHttpsFetch } from '../shared/github-remote.ts';
 
 const NATIVE_SKILL_EXECUTORS = new Set(['codex', 'claude', 'gemini']);
 
@@ -102,6 +103,8 @@ export interface DispatcherOptions {
   // Last executor status from the machine, if one has arrived.
   reported?: Reported;
   supportsIndependentReview?: (machineId: string) => boolean;
+  hasGitHubToken?: () => boolean;
+  supportsGitHubHttpsFetch?: (machineId: string) => boolean;
   reportedEntry?: (machineId: string) => NodeEntryReport | null;
   reportedSkills?: (machineId: string) => NodeSkillsReport | null;
   externalEntryEnabled?: () => boolean;
@@ -435,8 +438,6 @@ export function createDispatcher(options: DispatcherOptions) {
   }
 
   function machineFitsTaskPool(machine: Machine, task: TaskRow): boolean {
-    const failover = ledger.earlyFailoverPlacement(task);
-    if (failover && failover.poolId !== (machine.poolId ?? null)) return false;
     if (machine.poolId !== undefined) {
       const pool = ledger.nodePools?.getPool(machine.poolId);
       if (!pool || !poolAllowedForProject(pool, task.project_id)) return false;
@@ -473,7 +474,9 @@ export function createDispatcher(options: DispatcherOptions) {
       return all;
     })();
     const named = namedSkillsOf(task);
-    let scoped = candidates.filter((machine) => machineFitsTaskPool(machine, task));
+    const failover = ledger.earlyFailoverPlacement(task);
+    let scoped = candidates.filter((machine) => machineFitsTaskPool(machine, task)
+      && (!failover || (failover.poolId === (machine.poolId ?? null) && !failover.excludeMachineUids?.includes(machine.uid!))));
     if (named.length > 0 && scoped.length > 0) {
       const hasNamedOn = (machineId: string): boolean => {
         const available = ledger.applicable(task.project_id, undefined, machineId);
@@ -617,21 +620,33 @@ export function createDispatcher(options: DispatcherOptions) {
   // A machine for the login that answers now, or nothing, in which case the Task stays
   // where it is and later rounds ask again. A machine's own login goes only where that
   // machine still reports itself signed in; an account's token goes with the round.
-  function fittingMachines(login: Login, task: TaskRow, requireOutput = true): Machine[] {
+  function fittingMachines(login: Login, task: TaskRow, requireOutput = true, managedFetch = needsManagedFetch(task)): Machine[] {
     const declarations = executors[login.executor];
     const localLogin = login.machine !== undefined || login.poolId !== undefined;
     return offeredMachines(login, task, requireOutput)
       .filter((machine) => options.connected?.(machine.id) !== false)
+      .filter(machine => !managedFetch || options.supportsGitHubHttpsFetch?.(machine.id))
       .filter((machine) => fitsHere(reportOf(machine, login.executor), {
         ...(!localLogin ? { account: true } : {}),
       }, declarations))
       .filter((machine) => !localLogin || (ownLoginHere(reportOf(machine, login.executor)) && !options.signingIn?.(machine.id, login.executor)));
   }
 
+  function needsManagedFetch(task: TaskRow): boolean {
+    return requiresGitHubHttpsFetch(pinOf(task)?.pinned) && options.hasGitHubToken?.() === true;
+  }
+
+  function sourceFailoverAvailable(task: TaskRow, loginId: string, poolId: string, failedMachineUid: string): boolean {
+    const login = candidatesOf(task).find(candidate => candidate.id === loginId);
+    return login !== undefined && fittingMachines(login, task).some(machine =>
+      machine.poolId === poolId && machine.uid !== failedMachineUid && options.connected?.(machine.id) === true
+      && options.refusedProtocol?.(machine.id) !== true);
+  }
+
   async function machineFor(login: Login, task: TaskRow, forContinuation = false): Promise<Machine | undefined> {
     const offered = fittingMachines(login, task);
     const fix = fixOf(task, pinOf(task));
-    const machine = fix.kind === 'prefer'
+    const machine = fix.kind === 'prefer' && offered[0]?.uid === fix.machine.uid
       ? await runner.findMachine(login, offered, forContinuation, undefined, undefined, true)
       : await runner.findMachine(login, offered, forContinuation);
     // A Task fixed to one machine (a folder source, or a repository's later rounds) waits for
@@ -1104,13 +1119,20 @@ export function createDispatcher(options: DispatcherOptions) {
     const readers = [...candidates, ...fallback];
     if (readers.length === 0) {
       const fix = fixOf(task, pin);
-      if (failover) return hold('启动失败，同一算力池内没有可换用的合格登录');
+      if (failover) return hold(failover.failureReason ?? '启动失败，同一算力池内没有可换用的合格登录');
       const reason = task.login_id === null
         ? (fix.kind === 'machine'
           ? `没有能在机器 ${fix.machine.id} 上跑的可用登录：项目允许的登录里既没有带档位 ${task.tier ?? '（未选）'} 的托管账号，也没有 ${fix.machine.id} 本机登录`
           : `没有可用的登录：项目允许的登录里没有带档位 ${task.tier ?? '（未选）'} 的`)
         : `没有可用的登录：${logins.get(task.login_id)?.name ?? '指定的登录已删除，请重新选择'}`;
       return hold(`派发失败：${reason}`);
+    }
+    if (needsManagedFetch(task)) {
+      const online = readers.flatMap(login => fittingMachines(login, task, false, false))
+        .filter(machine => options.connected?.(machine.id) === true);
+      if (online.length && online.every(machine => !options.supportsGitHubHttpsFetch?.(machine.id))) {
+        return hold([failover?.failureReason, GITHUB_FETCH_UPGRADE_REQUIRED].filter(Boolean).join('。'));
+      }
     }
     const dispatchVersion = ledger.dispatchConfigVersion(task.project_id);
     const loginVersions = new Map(readers.map((login) => [login.id, ledger.loginConfigVersion(login.id)]));
@@ -1119,6 +1141,10 @@ export function createDispatcher(options: DispatcherOptions) {
     if (!sending()) return 'raced';
     // Its logins rest, are at their ceiling or have no machine: it waits in the queue,
     // and Tasks behind it that can go elsewhere still go.
+    if (!place && failover?.excludeMachineUids && !readers.some(login =>
+      fittingMachines(login, task).some(machine => options.connected?.(machine.id) === true && !options.refusedProtocol?.(machine.id)))) {
+      return hold(`${failover.failureReason}。同池其他合格机器已不可用`);
+    }
     if (!place) return 'blocked';
     const { login, machine, sameExecutor, placedBy } = place;
     if (options.connected?.(machine.id) === false) return 'blocked';
@@ -1244,6 +1270,7 @@ export function createDispatcher(options: DispatcherOptions) {
 
   return {
     tick: loop.tick,
+    sourceFailoverAvailable,
     wake: loop.wake,
     watchActive,
 

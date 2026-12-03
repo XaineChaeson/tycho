@@ -26,8 +26,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import type { NodeCommand, NodeExecutorReport, NodeFacts, NodeRange, NodeStartResult, NodeState } from '../shared/node-protocol.ts';
+import type { NodeCommand, NodeExecutorReport, NodeFacts, NodePollRequest, NodeRange, NodeStartResult, NodeState } from '../shared/node-protocol.ts';
 import { NODE_HOLD_HEADER, NODE_POLL_MARGIN_MS, NODE_PROTOCOL } from '../shared/node-protocol.ts';
+import { appVersion } from '../cli/paths.ts';
 import { createClient } from '../node/client.ts';
 import type { HostProcesses } from '../node/hostprocess.ts';
 import { boxOf, writeExit, writeLeft, writeWatchEvidence, writeWorkerEvidence } from '../node/runbox.ts';
@@ -424,7 +425,29 @@ test('快照取不到就不启动：机器上连闸门都没占', async (t) => {
   })) as NodeStartResult;
   assert.equal(started.code, 2);
   assert.match(String(started.error), /快照/);
+  assert.equal(started.not_started_phase, 'workspace');
   assert.equal(existsSync(join(boxOf(dataDir, relative).runDir, 'started')), false);
+});
+
+test('托管 GitHub 取源遇到 409 或缺少 Token 时在启动看管进程前拒绝', async (t) => {
+  const { dataDir } = bench(t);
+  const box = boxOf(dataDir, relative);
+  mkdirSync(join(box.runDir, 'snapshot'), { recursive: true });
+  writeFileSync(join(box.runDir, 'snapshot', 'brief.md'), 'x');
+  for (const status of [409, 200]) {
+    const client = createClient({
+      dataDir, origin: 'http://127.0.0.1:1', token: 'test', facts: FACTS,
+      fetch: async () => Response.json({ materials: null, error: '托管配置已变化' }, { status }),
+    });
+    const result = await client.execute({
+      id: 'c1', kind: 'start', run_dir: relative, task_id: 't1', run_id: 'r1', round: 1,
+      argv: [], env: {}, credential: null, github: true,
+    }) as NodeStartResult;
+    assert.equal(result.code, 2);
+    assert.equal(result.not_started_phase, 'source');
+    assert.match(result.error ?? '', /托管 GitHub Token/);
+    assert.equal(existsSync(join(box.runDir, 'started')), false);
+  }
 });
 
 // The snapshot is whole or it is not there (node/client.ts, prepare): what it writes is exactly
@@ -475,6 +498,7 @@ test('主机给的凭据变量名不合法：这一轮没有开工，也不去�
       argv: [process.execPath, '-e', ''], env: {}, credential,
     } as unknown as NodeCommand)) as NodeStartResult;
     assert.equal(started.code, 2, JSON.stringify(credential));
+    assert.equal(started.not_started_phase, 'credential');
     assert.match(String(started.error), /凭据(变量名不能用|交付方式不认识)|文件描述符/);
   }
   assert.equal(existsSync(join(box.runDir, 'started')), false, '闸门没被占');
@@ -847,23 +871,29 @@ test('新客户端遇到上一版协议的主机：当场得到版本不符并�
 // it says nothing, and the host never sends that command to it (service/retention.ts). What
 // this catches: the ability being implied by the protocol version, so an older machine would
 // be asked for something it cannot do and its copies left looking cleared.
-test('每次 poll 都说明能收 drop_task_code', async (t) => {
+test('每次 poll 都报告实际版本和能力，即使没有启用自动跟版', async (t) => {
   const dataDir = mkdtempSync(join(tmpdir(), 'tycho-node-client-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
-  const polls: Record<string, unknown>[] = [];
+  const polls: NodePollRequest[] = [];
   const stop = new AbortController();
   const client = createClient({
     dataDir, origin: 'http://127.0.0.1:1', token: 'f'.repeat(64), facts: FACTS, procs: processes({ tree: [], tagged: [] }), log: () => {},
     executors: { questions: [] },
     fetch: (async (url: string | URL, init?: RequestInit) => {
       if (!String(url).endsWith('/api/node/poll')) return new Response('{}', { status: 200 });
-      polls.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-      stop.abort();
+      polls.push(JSON.parse(String(init?.body)) as NodePollRequest);
+      if (polls.length === 2) stop.abort();
       return new Response(JSON.stringify({ protocol: NODE_PROTOCOL, command: null }), { status: 200 });
     }) as typeof globalThis.fetch,
   });
   await client.run(stop.signal);
-  assert.equal(polls[0]?.drops_task_code, true);
+  assert.equal(polls.length, 2);
+  for (const poll of polls) {
+    assert.equal(poll.drops_task_code, true);
+    assert.equal(poll.facts.tycho_version, appVersion(join(import.meta.dirname, '..')));
+    assert.equal(poll.facts.auto_update, false);
+    assert.equal(poll.capabilities?.github_https_fetch, true);
+  }
 });
 
 // The client answered the host for the commands it took out of the queue, so `run()`

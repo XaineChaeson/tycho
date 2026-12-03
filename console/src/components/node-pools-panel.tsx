@@ -6,11 +6,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ellipsis, KeyRound, Layers, LogIn, Plus, RefreshCw, Search, ShieldAlert } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { remainingPercent } from '@shared/labels.ts';
+import { nodeReleaseText, remainingPercent } from '@shared/labels.ts';
 import { executorAuthState } from '@shared/node-protocol.ts';
 import { formatTime } from '@shared/time.ts';
 import { formatProviderName, formatSpecialQuotaLabel } from '@/components/account-quota-popover';
-import { Callout, Card, CommandLine, Dot, Empty, Field, Mono, Note, Problem } from '@/components/bits';
+import { Callout, Card, CommandLine, CopyButton, Dot, Empty, Field, Mono, Note, Problem } from '@/components/bits';
 import { MachineSignInSteps } from '@/components/machine-sign-in';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -74,13 +74,60 @@ function draftFromPool(pool: NodePool): PoolDraft {
   };
 }
 
-function buildJoinCommands(origin: string, poolId: string, tokenPlaceholder: string): { direct: string; bridge: string } {
-  const cleanOrigin = origin.replace(/\/+$/, '');
-  const quotedToken = tokenPlaceholder.replaceAll("'", "'\\''");
-  return {
-    direct: `printf '%s\\n' '${quotedToken}' | tycho node join --to ${cleanOrigin} --pool ${poolId} --token-fd 0 --ephemeral`,
-    bridge: `printf '%s\\n' '${quotedToken}' | tycho node bridge --to ${cleanOrigin} --pool ${poolId} --token-fd 0 --ssh user@host --ephemeral`,
-  };
+function PoolJoinCommands({ origin, poolId, token }: { origin: string; poolId: string; token?: string }) {
+  const { t } = useI18n();
+  const [ephemeral, setEphemeral] = useState(false);
+  const quotedToken = (token ?? '<POOL_TOKEN>').replaceAll("'", "'\\''");
+  const pipe = `printf '%s\\n' '${quotedToken}' | tycho node`;
+  const args = `--to ${origin} --pool ${poolId} --token-fd 0`;
+  const mode = ephemeral ? ' --ephemeral' : '';
+  return (
+    <div className="grid gap-2">
+      <Choice>
+        <Checkbox checked={ephemeral} onChange={(event) => setEphemeral(event.target.checked)} />
+        {t('mach.pool.joinEphemeral')}
+      </Choice>
+      <div>
+        <p className="mb-1 text-xs text-muted-foreground">{t('mach.pool.cmdDirectLabel')}</p>
+        <CommandLine value={`${pipe} join ${args} --home-projection none${mode}`} />
+      </div>
+      <div>
+        <p className="mb-1 text-xs text-muted-foreground">{t('mach.pool.cmdBridgeLabel')}</p>
+        <CommandLine value={`${pipe} bridge ${args} --ssh user@host${mode}`} />
+      </div>
+    </div>
+  );
+}
+
+function PoolVersionWarnings({ pool }: { pool: NodePool }) {
+  const { t } = useI18n();
+  return (
+    <>
+      {pool.outdated_nodes > 0 && <Badge tone="waiting">{t('mach.pool.outdatedCount', { count: pool.outdated_nodes })}</Badge>}
+      {pool.unreported_nodes > 0 && <Badge tone="waiting">{t('mach.pool.unreportedCount', { count: pool.unreported_nodes })}</Badge>}
+    </>
+  );
+}
+
+function PoolMemberRelease({ node, hostVersion }: { node: Machine['node']; hostVersion: string | null | undefined }) {
+  const { t } = useI18n();
+  const capabilities = node.capabilities;
+  const supported = [
+    capabilities?.github_https_fetch && t('mach.pool.githubFetch'),
+    capabilities?.lead_turns && t('mach.pool.leadTurns'),
+    capabilities?.independent_review && t('mach.pool.independentReview'),
+  ].filter(Boolean);
+  const warning = !node.release || (hostVersion != null && node.release.version !== hostVersion);
+  const mode = node.auto_update === true ? 'mach.pool.autoUpdate'
+    : node.ephemeral ? 'mach.pool.ephemeralMode'
+    : node.auto_update === false ? 'mach.pool.manualUpdate' : 'mach.pool.updateUnknown';
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-4 text-xs text-muted-foreground">
+      <Badge tone={warning ? 'waiting' : 'plain'} className="whitespace-normal wrap-anywhere">{nodeReleaseText(node.release, hostVersion)}</Badge>
+      <span>{t(mode)}</span>
+      <span>{t('mach.pool.capabilities', { list: supported.join(' · ') || t('mach.pool.noKnownCapabilities') })}</span>
+    </div>
+  );
 }
 
 function poolQuotaBrief(pl: PoolLoginView): string | null {
@@ -104,6 +151,7 @@ export function NodePoolsPanel({
   machines,
   executors,
   publicUrl,
+  hostVersion,
   isWide,
   focusPoolId = null,
 }: {
@@ -111,6 +159,7 @@ export function NodePoolsPanel({
   machines: Machine[];
   executors: string[];
   publicUrl?: string | null;
+  hostVersion: string | null | undefined;
   isWide: boolean;
   /** The pool a message's reference badge named, or the one holding the machine it named. */
   focusPoolId?: string | null;
@@ -326,7 +375,7 @@ export function NodePoolsPanel({
     const unconfirmedDestroyed = archivedMembers.filter((m) => !m.node.ends?.destroyed_at).length;
     const maxText = pool.max_nodes === null ? t('mach.pool.unlimited') : String(pool.max_nodes);
     const activeIssued = issuedToken?.poolId === pool.id ? issuedToken : null;
-    const cmds = buildJoinCommands(origin, pool.id, activeIssued ? activeIssued.token : '<POOL_TOKEN>');
+    const commands = <PoolJoinCommands key={pool.id} origin={origin} poolId={pool.id} token={activeIssued?.token} />;
     const poolLogins = (accountsData?.pool_logins ?? []).filter((pl) => pl.pool_id === pool.id);
 
     const body = (
@@ -340,6 +389,7 @@ export function NodePoolsPanel({
               <Badge tone={pool.online_nodes > 0 ? 'success' : 'plain'} className="tabular-nums">
                 {t('mach.pool.capacityRatio', { online: pool.online_nodes, max: maxText })}
               </Badge>
+              <PoolVersionWarnings pool={pool} />
               {pool.queued_tasks > 0 ? (
                 <Badge tone="waiting" className="tabular-nums">
                   {t('mach.exec.queued', { count: pool.queued_tasks })}
@@ -491,31 +541,23 @@ export function NodePoolsPanel({
               </Button>
             </div>
             <Note className="text-xs">{t('mach.pool.issuedHint')}</Note>
-            <div className="grid gap-2">
-              <div>
-                <p className="mb-1 text-[11px] font-medium text-muted-foreground">{t('mach.pool.cmdDirectLabel')}</p>
-                <CommandLine value={cmds.direct} />
-              </div>
-              <div>
-                <p className="mb-1 text-[11px] font-medium text-muted-foreground">{t('mach.pool.cmdBridgeLabel')}</p>
-                <CommandLine value={cmds.bridge} />
-              </div>
-            </div>
+            {commands}
           </Callout>
         ) : (
           <details className="rounded-lg border border-border/70 bg-surface/40 px-3 py-2 text-xs">
             <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
               {t('mach.pool.joinCommandsTitle')}
             </summary>
-            <div className="mt-2.5 grid gap-2.5">
-              <div>
-                <p className="mb-1 text-[11px] text-muted-foreground">{t('mach.pool.cmdDirectLabel')}</p>
-                <CommandLine value={cmds.direct} />
-              </div>
-              <div>
-                <p className="mb-1 text-[11px] text-muted-foreground">{t('mach.pool.cmdBridgeLabel')}</p>
-                <CommandLine value={cmds.bridge} />
-              </div>
+            {commands}
+          </details>
+        )}
+
+        {(pool.outdated_nodes > 0 || pool.unreported_nodes > 0) && (
+          <details className="text-xs">
+            <summary className="cursor-pointer font-medium text-waiting-foreground">{t('mach.pool.upgradeTitle')}</summary>
+            <div className="mt-1 flex items-start gap-2 text-muted-foreground">
+              <p>{t('mach.pool.upgradeSteps')}</p>
+              <CopyButton label={t('mach.pool.copyUpgradeSteps')} value={t('mach.pool.upgradeSteps')} />
             </div>
           </details>
         )}
@@ -548,6 +590,7 @@ export function NodePoolsPanel({
                           <Badge key={label} tone="plain" className="font-mono text-[10px]">{label}</Badge>
                         ))}
                       </div>
+                      <PoolMemberRelease node={member.node} hostVersion={hostVersion} />
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-4 text-xs text-muted-foreground tabular-nums">
                         <span>
                           {activeRuns > 0
@@ -777,8 +820,9 @@ export function NodePoolsPanel({
                       {t('mach.pool.capacityRatio', { online: pool.online_nodes, max: maxText })}
                     </Badge>
                   </div>
-                  <div className="flex items-center gap-1.5 pl-4 text-xs text-muted-foreground">
+                  <div className="flex flex-wrap items-center gap-1.5 pl-4 text-xs text-muted-foreground">
                     <span className="truncate font-mono text-[11px]">{pool.id}</span>
+                    <PoolVersionWarnings pool={pool} />
                     {pool.queued_tasks > 0 ? (
                       <>
                         <span aria-hidden="true" className="text-faint">·</span>

@@ -685,6 +685,7 @@ export function createGitHubService(options: GitHubServiceOptions) {
     disconnect,
     startDeviceFlow,
     pollDeviceFlow,
+    hasToken: () => existsSync(secretFile),
     readToken,
     parseGitHubRepo,
     listPullRequests,

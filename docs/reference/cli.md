@@ -81,7 +81,7 @@ tycho node：让这台机器自己连回主机
                              （0 是标准输入），不用六位数、不用放行，然后常驻。材料不要写在
                              命令行上。任务结束、这台机器空闲后，它自己注销并退出
   tycho node join --to <主机地址> --pool <池名> --token-fd <n>
-                             [--ephemeral] [--one-shot] [--labels <a,b>] [--external-id <id>]
+                             [--ephemeral] [--one-shot] [--no-auto-update] [--labels <a,b>] [--external-id <id>]
                              [--data-dir <目录>] [--workdir-root <目录>] [--home-projection manage|none]
                              加入算力池：从文件描述符 n 读池令牌（不要写在命令行上），免放行。
                              --ephemeral 默认 --home-projection=none（不改写 ~/.claude 等全局配置）
@@ -89,7 +89,7 @@ tycho node：让这台机器自己连回主机
                              [--ssh-key <私钥>] [--remote-dir <远端目录>] [--labels <a,b>] [--ephemeral]
                              从跳板机以确定性 SSH 桥接无公网机器到算力池（零 LLM 消耗、主机不存私钥）
   tycho node run [--to <主机地址>] [--name <名字>] [--data-dir <目录>] [--workdir-root <目录>]
-                             [--home-projection manage|none] [--one-shot]
+                             [--home-projection manage|none] [--no-auto-update] [--one-shot]
                              用这台机器已经加入过的身份常驻
   tycho node status [--data-dir <目录>]
                              这台机器是谁、加入过没有、客户端在不在跑、主机答不答

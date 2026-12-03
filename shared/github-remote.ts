@@ -19,6 +19,16 @@
 // non-GitHub address for GitHub's would send the owner's token to another host, and one that took
 // GitHub's for another's would leave the token unused and fail on an SSH host key.
 
+import { t } from './i18n.ts';
+
+export const GITHUB_FETCH_MIN_VERSION = '0.2.61';
+export const GITHUB_FETCH_UPGRADE_REQUIRED = t('sh.github.fetchUpgrade', { version: GITHUB_FETCH_MIN_VERSION });
+
+export function requiresGitHubHttpsFetch(source: { kind: string; url?: string } | null | undefined): boolean {
+  const url = source?.url?.trim();
+  return source?.kind === 'repo' && !!url && /^(?:git@|ssh:\/\/)/i.test(url) && strictGitHubRepo(url) !== null;
+}
+
 const REPO_SEGMENT = /^[A-Za-z0-9_.-]+$/;
 
 function validRepoSegment(segment: string): boolean {

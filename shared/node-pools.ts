@@ -84,6 +84,15 @@ export interface NodePoolRecord {
   updatedAt: string;
 }
 
+// Count the same unretired members shown in the pool. A known mismatch and an
+// unknown version require different operator actions.
+export function poolVersionCounts(versions: (string | undefined)[], hostVersion: string | undefined) {
+  return {
+    outdated_nodes: versions.filter(v => v !== undefined && hostVersion !== undefined && v !== hostVersion).length,
+    unreported_nodes: versions.filter(v => v === undefined).length,
+  };
+}
+
 export interface UnfinishedTaskRef {
   task_id: string;
   title: string;

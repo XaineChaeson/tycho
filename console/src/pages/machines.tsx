@@ -575,6 +575,7 @@ export function MachinesPage() {
   const machines = useMemo(() => allMachines.filter((m) => !m.pool_id), [allMachines]);
   const activeStandaloneMachines = useMemo(() => machines.filter(isActiveMachine), [machines]);
   const poolOnlineTotal = useMemo(() => pools.reduce((sum, p) => sum + p.online_nodes, 0), [pools]);
+  const poolVersionIssues = pools.reduce((sum, pool) => sum + (pool.outdated_nodes ?? 0) + (pool.unreported_nodes ?? 0), 0);
   const fleetCounts = useMemo(() => ({
     all: activeStandaloneMachines.length,
     online: activeStandaloneMachines.filter((m) => m.node.connected).length,
@@ -984,7 +985,9 @@ export function MachinesPage() {
               >
                 <Layers aria-hidden="true" className="size-3.5" />
                 <span className="tabular-nums">{t('machines.tabPools')} · {pools.length}</span>
-                {poolOnlineTotal > 0 ? (
+                {poolVersionIssues > 0 ? (
+                  <Badge tone="waiting">{t('mach.pool.versionWarnings', { count: poolVersionIssues })}</Badge>
+                ) : poolOnlineTotal > 0 ? (
                   <Badge tone="success" className="ml-0.5 px-1.5 py-0 text-[10px] tabular-nums">{poolOnlineTotal}</Badge>
                 ) : null}
               </button>
@@ -1031,6 +1034,7 @@ export function MachinesPage() {
                 machines={allMachines}
                 executors={data.executors}
                 publicUrl={data.public_url}
+                hostVersion={data.host_version}
                 isWide={isWide}
                 focusPoolId={poolInAddress}
               />

@@ -35,7 +35,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { HANDOVER_FILE_ENV } from '../node/client.ts';
 import { scratchOf } from '../node/run-workspace.ts';
-import { readExit, type RunBox } from '../node/runbox.ts';
+import { readExit, readNotStarted, type RunBox } from '../node/runbox.ts';
 import { readSourceHead } from '../node/source-head.ts';
 import { fetchTransportOf, githubCredentialArgs, redactedGitSaid, tightenedGitEnv } from '../node/source.ts';
 import { GITHUB_CREDENTIAL_ENV } from '../node/watch.ts';
@@ -218,6 +218,8 @@ test('githubCredentialArgs：托管的那条命令清空机器的凭据助手，
     'credential.helper=',
     '-c',
     'credential.interactive=auto',
+    '-c',
+    'protocol.ssh.allow=never',
   ]);
   // A command that was not given the credential is not given either of these: the machine's own
   // configuration is the machine's.
@@ -250,6 +252,22 @@ test('git 的原话落盘前脱敏，托管取源的环境里也不留调试开�
   assert.equal(tightened.GIT_TRACE_REDACT, '1');
   assert.equal(tightened.PATH, 'x', '别的照旧');
   assert.equal(tightened.GIT_TERMINAL_PROMPT, '0');
+});
+
+test('托管克隆被 insteadOf 改为 SSH 时带传输方式拒绝，不向 SSH 交凭据', { skip: noGit }, async (t) => {
+  const m = machine(t);
+  const box = withSource(t, m, 'rewrite', run.r24, { kind: 'repo', url: 'git@github.com:o/r.git', binding_key: 'bound' });
+  const code = await m.start('rewrite', run.r24, 1, {
+    env: { ...gitConfigEnv([['url.ssh://git@localhost/.insteadOf', 'https://github.com/']]), LC_ALL: 'C' },
+    handover: { githubToken: TOKEN },
+  });
+  assert.equal(code, 2);
+  const evidence = readNotStarted(box);
+  assert.equal(evidence?.not_started_phase, 'source');
+  assert.match(evidence?.not_started ?? '', /https\+askpass.*transport 'ssh' not allowed/);
+  const log = readFileSync(join(box.runDir, 'repo.log'), 'utf8');
+  assert.match(log, /https\+askpass/);
+  assert.ok(!log.includes(TOKEN));
 });
 
 test('可写轮：github.com 的 SSH 地址经无密钥 HTTPS 取代码，origin 里没有令牌，Worker 照旧拿到凭据', { skip: noGit }, async (t) => {
