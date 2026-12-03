@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { geminiAdapter, readGeminiLocalIdentity, readGeminiSignIn } from '../adapters/gemini.ts';
 import type { NormalizedEvent, Turn } from '../adapters/types.ts';
+import { expectedExitOne, toolOutcome } from '../shared/tool-outcome.ts';
 
 const DIR = join(import.meta.dirname, 'fixtures', 'gemini', '1.5.9-win');
 
@@ -353,3 +354,39 @@ test('readGeminiLocalIdentity extracts masked email and one-way quotaOwner from 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+const timestamps = 'Created At: t\nCompleted At: t\n';
+const noOutput = '\n\nNo output from the command.';
+const truncated = "The tool's output was truncated due to being too long.";
+const preview = '\n\nHere is a preview with the middle of the output truncated:\n';
+
+for (const [command, output, exitCode, outcome] of [
+  ['exit 1', timestamps + 'Command exited with code 1.' + noOutput, 1, 'failed'],
+  ['exit 2', timestamps + 'Command exited with code 2.' + noOutput, 2, 'failed'],
+  ...['rg missing file', 'grep missing file', 'test -f missing', 'git diff --quiet'].map(command =>
+    [command, timestamps + 'Command exited with code 1.' + noOutput, 1, 'negative'] as const),
+  ['npm test', truncated + preview + '\n' + timestamps + 'Command exited with code 1.\n\nCommand output:\nFAIL', 1, 'failed'],
+  ['npm test', truncated + ' You can find the full output in a file at /tmp/log.' + preview
+    + 'Completed At: t\nCommand exited with code 2.\nCommand output:\nFAIL', 2, 'failed'],
+  ['exit 2', 'Command exited with code 2.\n', 2, 'failed'],
+  ['exit 0', 'Created At: t\r\nCommand exited with code 0. \r\n\t', 0, 'completed'],
+  ['exit 0', 'Command exited with code 0.', 0, 'completed'],
+  ['npm test', 'Created At: t\r\nCompleted At: t\r\nCommand exited with code -2.\r\n\r\nCommand output:\r\ntext', -2, 'failed'],
+  ['echo "Command exited with code 1."', 'Command exited with code 0.\n\nCommand output:\nCommand exited with code 1.', 0, 'completed'],
+  ['echo "Command exited with code 1."', 'Command output:\nCommand exited with code 1.', undefined, 'completed'],
+  ['echo message', 'Command output:\n' + truncated + preview + timestamps + 'Command exited with code 127.', undefined, 'completed'],
+  ['echo message', 'Command exited with code 127.\nordinary output continues', undefined, 'completed'],
+] as const) {
+  test('run_command reports ' + exitCode + ' / ' + outcome + ' for ' + command + ' with ' + JSON.stringify(output), () => {
+    const step = { step_type: 'tool', step_index: 1, tool_name: 'run_command' };
+    const [start] = geminiAdapter.parse(JSON.stringify({ event: 'step_update', step_update: {
+      ...step, state: 'ACTIVE', tool_info: { parameters: { CommandLine: command } },
+    } }));
+    const [end] = geminiAdapter.parse(JSON.stringify({ event: 'step_update', step_update: {
+      ...step, state: 'DONE', tool_info: { output },
+    } }));
+    assert.ok(start?.kind === 'tool.start' && end?.kind === 'tool.end' && start.id === end.id);
+    assert.equal(end.exitCode, exitCode);
+    assert.equal(toolOutcome(end.isError, end.exitCode, expectedExitOne(start)), outcome);
+  });
+}

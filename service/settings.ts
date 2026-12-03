@@ -344,17 +344,17 @@ export const SETTINGS = {
   },
   'knowledge.briefLimitKb': {
     group: KNOWLEDGE, title: '每轮说明里的知识上限', type: 'integer',
-    help: '派出的每一轮，派发说明中写入的知识正文与技能目录合计上限（按 UTF-8 字节计算）。超限时将暂停该轮并列出超限条目，不会静默截断。下次派发起生效。',
+    help: '每轮说明中知识和技能的 UTF-8 字节预算。超限时 Tycho 先将较大的常驻条目转为按需目录，仍超限就截断说明，继续派发。',
     default: 24, min: 1, max: 1024,
   },
   'knowledge.snapshotLimitKb': {
     group: KNOWLEDGE, title: '每轮快照里的知识与技能上限', type: 'integer',
-    help: '派出的每一轮，快照里随附的知识和技能文件合计最多多少 KiB。超了这一轮就不开，任务停住并说清。下一次派发起生效。',
+    help: '每轮快照中知识和技能文件的总预算（KiB）。预留把关或整理材料所占空间后，Tycho 截断或省略放不下的正文，保留修订编号并继续派发。',
     default: 512, min: 1, max: 65_536,
   },
   'knowledge.entryLimitKb': {
     group: KNOWLEDGE, title: '单条正文上限', type: 'integer',
-    help: '单条知识正文的最大体积（KiB）。提交提案时超限会被拒绝；调小后，已发布条目超限将在引用它的轮次中阻断并提示。',
+    help: '单条正文上限（KiB）。超限的新提议会被拒绝。已发布正文超过当前预算时，Tycho 在本轮副本中标明截断并继续派发。',
     default: 32, min: 1, max: 1024,
   },
   'knowledge.externalEntry': {

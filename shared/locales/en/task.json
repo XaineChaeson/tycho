@@ -81,6 +81,7 @@
   "tsk.history.loadEarlier": "Search earlier rounds",
   "tsk.site.toolStatus.running": "Running",
   "tsk.site.toolStatus.completed": "Done",
+  "tsk.site.toolStatus.negative": "Condition not met (exit 1)",
   "tsk.site.toolStatus.failed": "Failed",
   "tsk.site.toolStatus.incomplete": "Incomplete",
   "tsk.site.diagLevel.warning": "Warning",

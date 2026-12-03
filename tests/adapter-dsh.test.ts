@@ -331,3 +331,10 @@ test('a failed result keeps its text and dsh\'s truncation mark; a structured er
   assert.deepEqual(line({ error: { message: '命令退出码 2' } }), [{ kind: 'tool.end', id: 't', isError: true, output: { text: 'error details', executorTruncated: true }, reason: '命令退出码 2' }]);
   assert.deepEqual(line({}), [{ kind: 'tool.end', id: 't', isError: true, output: { text: 'error details', executorTruncated: true } }]);
 });
+
+test('shell result trailers carry signed exit codes, body text does not', () => {
+  for (const [result, expected] of [['body\n[exit code: -2]\n', -2], ['[exit code: 1]\nbody', undefined]] as const) {
+    const [end] = dshAdapter.parse(JSON.stringify({ type: 'tool_result', callId: 'p', status: 'completed', result }));
+    assert.equal(end?.kind === 'tool.end' && end.exitCode, expected);
+  }
+});
