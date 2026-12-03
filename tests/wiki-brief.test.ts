@@ -178,6 +178,10 @@ test('the resident citation set is answered from the page index alone and agrees
   const { wiki, projectId, page, publish } = setup(t);
   page('global/r.md', 'RESIDENT_BODY', ['loading: resident', 'projects: ["*"]']);
   page('domains/d.md', 'ON_DEMAND_BODY');
+  // A shared path, but the page names another project: this project's readers leave it out —
+  // the cheap citation set and the full material alike (a context handed it would be a context
+  // keeping another project's page).
+  page('domains/theirs.md', 'OTHER_PROJECT_BODY', ['loading: resident', 'projects: [another]']);
   publish();
 
   const citations = routerWikiCitations(wiki, projectId, {});
@@ -186,7 +190,9 @@ test('the resident citation set is answered from the page index alone and agrees
   assert.deepEqual(citations, material.resident);
   assert.match(material.residentText, /RESIDENT_BODY/);
   assert.doesNotMatch(material.residentText, /ON_DEMAND_BODY/);
+  assert.doesNotMatch(material.residentText, /OTHER_PROJECT_BODY/);
   assert.match(material.catalog, /domains\/d\.md/);
+  assert.doesNotMatch(material.catalog, /domains\/theirs\.md/);
   assert.doesNotMatch(material.catalog, /RESIDENT_BODY/);
 
   // Both a whole-vault page list and a page-body read are what the cheap question must not touch:

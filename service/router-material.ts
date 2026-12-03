@@ -6,7 +6,7 @@
 // material says which tool reads the rest.
 import { GRANTS } from '../shared/grants.ts';
 import type { VerdictRecord } from '../shared/review.ts';
-import { wikiCitation, wikiPathMatchesPrefixes, wikiProjectReachesPath } from '../shared/wiki.ts';
+import { wikiCitation, wikiPathMatchesPrefixes, wikiProjectMatches, wikiProjectReachesPath } from '../shared/wiki.ts';
 import type { Ledger } from './ledger.ts';
 import type { MessageRow } from './messages.ts';
 import { parseReviewOf } from './review.ts';
@@ -93,7 +93,11 @@ function* scopedPages(wiki: MaterialWiki, projectId: string, options: WikiMateri
   for (const vault of wiki.projectVaultGrants(projectId)) {
     for (const ref of wiki.listPageRefs(vault.id)) {
       if (ref.status === 'deprecated') continue;
+      // Who may read this page at all: the vault's grant (with the room invariant) and the
+      // projects the page names — the same two the round's own brief asks (wiki-brief.ts's
+      // `scoped`). A page that names other projects is not this project's to read.
       if (!wikiProjectReachesPath(ref.path, projectId, vault.effective_path_prefixes)) continue;
+      if (!wikiProjectMatches(ref.projects, projectId)) continue;
       if (options.machineId !== undefined && ref.machines !== undefined && ref.machines.length > 0
         && !ref.machines.includes(options.machineId)) continue;
       const cite = wikiCitation(vault.id, ref.page_id, ref.content_sha256);

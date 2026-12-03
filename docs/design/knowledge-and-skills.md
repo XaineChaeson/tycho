@@ -143,7 +143,7 @@
 
 ### 4.2 总控
 
-- **带着什么。** 每个项目有自己的总控（[project-sessions.md](project-sessions.md) §3）。它每开一个新执行器上下文，从 `service/router-material.ts` 的 `routerMaterial` 拿恢复材料：`routerWikiMaterial` 把常驻页全文写进 `[tycho Wiki] 常驻页面`，其余每一页写一行 `[tycho Wiki] 目录（正文用 read_wiki 读，检索用 search_wiki）`；同一份材料（`routerKnowledgeMaterial`，也供每回合的目录前缀用）再附一段 `[tycho 技能] 技能目录`——本项目可用的目录技能各一行，带 `编号@修订号`、常驻还是按需、绑定的机器，让总控知道 `create_task` 能点名哪些技能。总控只读目录，不读技能正文：正文随它派出的那一轮发给 Worker。分管自己的 `wiki_prefixes` 只把页面排到前面，不决定它读不读得到（`boosted`）。
+- **带着什么。** 每个项目有自己的总控（[project-sessions.md](project-sessions.md) §3）。它每开一个新执行器上下文，从 `service/router-material.ts` 的 `routerMaterial` 拿恢复材料：`routerWikiMaterial` 把常驻页全文写进 `[tycho Wiki] 常驻页面`，其余每一页写一行 `[tycho Wiki] 目录（正文用 read_wiki 读，检索用 search_wiki）`；同一份材料（`routerKnowledgeMaterial`，也供每回合的目录前缀用）再附一段 `[tycho 技能] 技能目录`——本项目可用的目录技能各一行，带 `编号@修订号`、常驻还是按需、绑定的机器，让总控知道 `create_task` 能点名哪些技能。总控只读目录，不读技能正文：正文随它派出的那一轮发给 Worker。这份材料按「谁读得到这一页」挑页面：库的授权加房间归属（`wikiProjectReachesPath`），再加页面自己 `projects` 的可见范围（`wikiProjectMatches`）——与本项目那一轮的 brief 同一套判定，另一个项目的房间和点名了别的项目的共用页都不进这份材料。分管自己的 `wiki_prefixes` 只把页面排到前面，不决定它读不读得到（`boosted`）。
 - **集合变了就换。** 每次发消息前核对常驻引用集合（`routerWikiCitations`，只读账本的页面索引，不读页面正文、不等 Git）；集合变了就换上下文或重发材料。目录行的摘要按 `wiki.catalogTriggerMaxChars` 截断，切口写 `…（tycho 截断）`。
 - **按需读取。** 用 `read_wiki` / `search_wiki` 读正文与检索；总控手里就是 `service/library.ts` 那一份实现（`service/tools.ts` 的 `wikiTools`），读和写两种授权都有。写要走同一个 `write_wiki`，按写策略即时提交或入审批队列。
 

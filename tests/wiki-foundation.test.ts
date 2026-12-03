@@ -258,18 +258,24 @@ test('a whole-vault grant reaches every shared path and no other project\u2019s 
   const other = f.ledger.createProject({ name: '另一个项目' }, USER);
   const mine = `projects/${f.projectId}/note.md`;
   const theirs = `projects/${other}/secret.md`;
-  const pages: { path: string; body: string; loading?: 'resident' }[] = [
+  const pages: { path: string; body: string; loading?: 'resident'; projects?: string[] }[] = [
     { path: 'env/oncall.md', body: '值班时看告警。' },
+    { path: 'env/shared.md', body: '共用的常驻页。', loading: 'resident' },
     { path: 'playbooks/release.md', body: '发版前先打包。' },
     // Both rooms' pages are resident: a listing that asked only for resident pages must hand over
     // the grantee's own room and not the other project's, which is what the SQL room clause is for.
     { path: mine, body: '自己的房间。', loading: 'resident' },
     { path: theirs, body: '别人的房间。', loading: 'resident' },
+    // A shared path, but the page names the other project: resident as well, so the listing has to
+    // leave it out by the page's own scope and not only by the room it sits in.
+    { path: 'env/theirs.md', body: '只给别人的共用页。', loading: 'resident', projects: [other] },
   ];
   for (const page of pages) {
     mkdirSync(dirname(join(repo, page.path)), { recursive: true });
     writeFileSync(join(repo, page.path), ['---', `id: ${page.path.replace(/\.md$/, '')}`, 'title: 页面',
-      ...(page.loading === undefined ? [] : [`loading: ${page.loading}`]), '---', '', '# 页面', '', page.body, ''].join('\n'));
+      ...(page.loading === undefined ? [] : [`loading: ${page.loading}`]),
+      ...(page.projects === undefined ? [] : [`projects: ${JSON.stringify(page.projects)}`]),
+      '---', '', '# 页面', '', page.body, ''].join('\n'));
   }
   git(repo, 'add', '.');
   git(repo, 'commit', '-q', '-m', 'init');
@@ -307,7 +313,11 @@ test('a whole-vault grant reaches every shared path and no other project\u2019s 
   // Nor does the room show up in a listing or a search — while the project's own room does.
   const listed = text(await callLibrary(tools, 'list_wiki', { vault_id: vault.id }, caller, ['read']));
   assert.doesNotMatch(listed, new RegExp(`projects/${other}/`));
+  assert.doesNotMatch(listed, /env\/theirs\.md/, '共用路径上点名别人的常驻页也不列给本项目');
   assert.match(listed, new RegExp(`projects/${f.projectId}/note`));
+  assert.match(listed, /env\/shared\.md/, '共用路径上本项目该看的常驻页照列');
   const searched = text(await callLibrary(tools, 'search_wiki', { query: '别人的房间' }, caller, ['read']));
   assert.doesNotMatch(searched, new RegExp(`projects/${other}/`));
+  const sharedSearch = text(await callLibrary(tools, 'search_wiki', { query: '只给别人的共用页' }, caller, ['read']));
+  assert.doesNotMatch(sharedSearch, /env\/theirs\.md/);
 });

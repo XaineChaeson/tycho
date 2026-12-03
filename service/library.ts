@@ -4,7 +4,7 @@
 // file or fetches a link a caller names. The project every call is authorized against comes from
 // the caller, never from an argument, so no argument can widen it.
 import {
-  notFoundInScope, parseWikiCitation, wikiCitation, WIKI_LOADINGS, type WikiLoading, type WikiTokenGrant, type WikiToolName,
+  notFoundInScope, parseWikiCitation, wikiCitation, wikiProjectMatches, WIKI_LOADINGS, type WikiLoading, type WikiTokenGrant, type WikiToolName,
 } from '../shared/wiki.ts';
 import type { Ctx } from './db.ts';
 import { DegradedError, InputError } from './errors.ts';
@@ -87,6 +87,7 @@ export function createLibrary(ledger: LibraryLedger): WikiTool[] {
           vaults: vaults.map(vaultSummary),
           resident: vaults.flatMap((vault: VaultView) => ledger.wiki
             .listPageRefs(vault.id, { pathPrefixes: vault.effective_path_prefixes, projectId: caller.projectId, loading: 'resident' })
+            .filter((page: WikiPageRef) => wikiProjectMatches(page.projects, caller.projectId))
             .map((page: WikiPageRef) => pageLine(page, vault.id))),
         });
       },
