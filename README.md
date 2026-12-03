@@ -44,6 +44,8 @@ Tycho orchestrates the CLI agents you already use and pay for — **Claude Code*
 - **4-layer knowledge, GitHub Domain LLM Wiki & collaboration** — Keep personal dotfiles cleanly external (`L0`), govern short ledger rules + native SQLite FTS5 + cross-machine `SKILL.md` mirroring (`L1`), host-sync private GitHub Domain Wikis with directory-prefix visibility, zero-token 6h Host patrol, human-locked CAS protection, and zero-config per-run & Streamable HTTP Knowledge MCP (`L2`), and pin cross-project read-only refs & producer→consumer task contracts (`L3`).
 - **Lightweight multi-platform clients** — Organize projects by category & pinning in the Web Console, a **3.6 MB Tauri Desktop app** (Win / macOS / Linux), or **iOS / Android full-screen PWA**.
 
+When consecutive uploads fail before a Worker starts, Tycho schedules progressively later retries and resumes on a connected node. The task timeline shows a neutral exit 1 for recognized searches and comparisons. Test failures and explicit tool errors remain visible in diagnostics.
+
 ---
 
 ## Quickstart

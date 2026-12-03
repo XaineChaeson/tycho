@@ -44,6 +44,8 @@ Tycho 直接编排你本机与服务器上已有的原生 CLI —— **Claude Co
 - **四层知识体系、GitHub 领域 Wiki 与跨项目协作** — 个人 dotfiles 边界清晰分离（L0）；账本短规则 + 原生 SQLite FTS5 检索 + 跨机 `SKILL.md` 镜像（L1）；Host 统一托管私有 GitHub 领域 Wiki，支持两级可见性与目录前缀隔离、内置零 Token 定期巡检、人类锁定区 CAS 保护与每轮零配置 / Streamable HTTP MCP（L2）；跨项目定版只读引用与任务交付契约（L3）。
 - **分组项目管理与轻量全端客户端** — 控制台支持项目单分类分组与置顶，提供 Web 控制台、**3.6 MB Tauri 桌面薄壳**（Win / macOS / Linux）与 **iOS / Android 全屏 PWA**。
 
+连续上传失败、Worker 尚未开工时，Tycho 会延长重试间隔，节点恢复后自动接续。任务现场用灰色标出可识别的检索或比较命令返回的退出码 1，测试失败和执行器明确报告的错误仍列入诊断。
+
 ---
 
 ## 快速上手

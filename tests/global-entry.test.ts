@@ -419,6 +419,12 @@ test('修复入口 backup_takeover：将已有普通文件或符号链接改名�
   assert.equal(readFileSync(taken.backup_path, 'utf8'), original, '备份文件内容逐字节完整');
   assert.equal(readFileSync(path, 'utf8'), renderEntryFile(CONTENT, AT));
 
+  writeFileSync(path + '.pre-tycho-19990101T000000Z.bak', 'older');
+  const cleared = repairEntry('resync', { ...CONTENT, text: null }, codex, { env });
+  assert.equal(cleared.status.state, 'cleared');
+  assert.equal(readFileSync(path, 'utf8'), original);
+  assert.equal(readFileSync(path + '.pre-tycho-19990101T000000Z.bak', 'utf8'), 'older');
+
   // Also test backup_takeover on a symlink: moves symlink aside without touching target.
   const dsh = entryTargets(['dsh'])[0]!;
   mkdirSync(env.DSH_HOME, { recursive: true });
@@ -435,6 +441,9 @@ test('修复入口 backup_takeover：将已有普通文件或符号链接改名�
   assert.ok(takenLink.backup_path && lstatSync(takenLink.backup_path).isSymbolicLink(), '原符号链接被完整挪到备份路径');
   assert.equal(readFileSync(linkedTarget, 'utf8'), '# 外部链接原文\n', '符号链接指向的原文件未被修改');
   assert.equal(readFileSync(dshPath, 'utf8'), renderEntryFile(CONTENT, AT));
+  assert.equal(repairEntry('resync', { ...CONTENT, text: null }, dsh, { env }).status.state, 'cleared');
+  assert.ok(lstatSync(dshPath).isSymbolicLink());
+  assert.equal(readFileSync(linkedTarget, 'utf8'), '# 外部链接原文\n');
 });
 
 test('修复入口 resync：重新应用入口并返回最新状态；损坏的托管区块报 unknown/occupied', (t) => {

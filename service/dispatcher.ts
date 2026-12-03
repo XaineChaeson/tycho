@@ -621,6 +621,7 @@ export function createDispatcher(options: DispatcherOptions) {
     const declarations = executors[login.executor];
     const localLogin = login.machine !== undefined || login.poolId !== undefined;
     return offeredMachines(login, task, requireOutput)
+      .filter((machine) => options.connected?.(machine.id) !== false)
       .filter((machine) => fitsHere(reportOf(machine, login.executor), {
         ...(!localLogin ? { account: true } : {}),
       }, declarations))
@@ -1072,6 +1073,7 @@ export function createDispatcher(options: DispatcherOptions) {
   }
 
   async function dispatchOne(task: TaskRow): Promise<DispatchStep> {
+    if (task.wake_at && Date.parse(task.wake_at) > now()) return 'blocked';
     const failover = ledger.earlyFailoverPlacement(task);
     const without = new Set<string>();
     const candidates = candidatesOf(task);
@@ -1119,6 +1121,7 @@ export function createDispatcher(options: DispatcherOptions) {
     // and Tasks behind it that can go elsewhere still go.
     if (!place) return 'blocked';
     const { login, machine, sameExecutor, placedBy } = place;
+    if (options.connected?.(machine.id) === false) return 'blocked';
     if (!options.outputReady?.(machine.id) || logins.get(login.id)?.credential === 'missing') return 'raced';
     const runs = ledger.listRuns(task.id);
     // The snapshot is made before the Run exists: a source the round cannot be told about

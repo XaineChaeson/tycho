@@ -340,3 +340,46 @@ test('a round is told the material by the machine\'s own path, and Claude is giv
   assert.ok(readDirs.includes(MATERIALS_PLACEHOLDER));
   assert.equal(readDirs.includes(ARTIFACTS_PLACEHOLDER), true, '只读的一轮也带交付目录，用于写报告或产物');
 });
+
+test('consecutive uploads that never started back off across ticks and resume only on a connected node', async (t) => {
+  let now = Date.now();
+  let online = true;
+  const { f, dispatcher, queued, launched } = setup(t, ['h1'], { now: () => now, connected: () => online });
+  const task = queued();
+  const failUpload = () => {
+    const run = launched.at(-1)!;
+    f.ledger.settleRun(run.id, null, null, { kind: 'lost', lost: { basis: 'not_started' } });
+    return Date.parse(f.run(run.id).ended_at!);
+  };
+  await dispatcher.tick();
+  failUpload();
+  await dispatcher.tick();
+  const second = failUpload();
+  const firstDelay = tuned('machine.cooldownMs')();
+  now = second + firstDelay - 1;
+  await dispatcher.tick();
+  assert.equal(launched.length, 2);
+  now++;
+  await dispatcher.tick();
+  assert.equal(launched.length, 3);
+  const third = failUpload();
+  now = third + 2 * firstDelay - 1;
+  await dispatcher.tick();
+  assert.equal(launched.length, 3);
+  online = false;
+  now++;
+  await dispatcher.tick();
+  assert.equal(launched.length, 3);
+  online = true;
+  await dispatcher.tick();
+  assert.equal(launched[3]?.task_id, task.id);
+  for (const size of [4, 5]) {
+    const last = failUpload();
+    now = last + 4 * firstDelay - 1;
+    await dispatcher.tick();
+    assert.equal(launched.length, size);
+    now++;
+    await dispatcher.tick();
+    assert.equal(launched.length, size + 1);
+  }
+});

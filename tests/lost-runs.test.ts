@@ -1299,6 +1299,11 @@ function rounds(t: TestContext, limit: number) {
   tune(f.ledger, 'run.maxLostContinuations', limit);
   const task = f.queuedTask();
   const round = (settle: (runId: string) => void, started = true): string => {
+    const wake = f.task(task.id).wake_at;
+    if (wake) {
+      assert.throws(() => f.ledger.createRun(task.id, f.login, USER), /尚未到自动重试时间/);
+      f.ledger.fireDueWakes(new Date(wake));
+    }
     const run = f.ledger.createRun(task.id, f.login, USER);
     if (started) f.ledger.markRunRunning(run.id);
     settle(run.id);
