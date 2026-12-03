@@ -752,9 +752,7 @@ export function createClient(options: ClientOptions) {
   // A path the host sent is relative to this machine's data directory, and stays inside
   // it: nothing here takes an absolute path or a way out of the tree.
   function inside(relative: string): string {
-    const clean = relative.replace(/^\.tycho\//, '').replace(/\\/g, '/');
-    if (clean.split('/').includes('..')) throw new Error(`路径不能用：${relative}`);
-    const full = resolve(dataDir, ...clean.split('/'));
+    const full = resolve(dataDir, ...relative.split('/'));
     const root = resolve(dataDir);
     if (full !== root && !full.startsWith(root + sep)) throw new Error(`路径不在数据目录里：${relative}`);
     // A lexical child can be a junction into another Run (or outside this data root).

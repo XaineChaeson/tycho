@@ -49,9 +49,9 @@ export function machineScope(dataDir: string): string {
 
 export function runOutputPath(relative: string): string {
   const path = relative.replace(/^\.tycho\//, '');
-  const parts = path.split('/');
-  if (/[\\\0\r\n]/.test(path) || /^[A-Za-z]:/.test(path) || parts.some(part => part === '' || part === '.' || part === '..')
-      || (parts[4] === 'artifacts' && !artifactSubpathIsUsable(parts.slice(5).join('/')))) {
+  const artifact = /^tasks\/[^/]+\/runs\/[^/]+\/artifacts\/(.*)$/su.exec(path)?.[1];
+  if (/[\\\0\r\n]/.test(path) || /^[A-Za-z]:/.test(path) || path.split('/').some(part => part === '' || part === '.' || part === '..')
+      || (artifact !== undefined && !artifactSubpathIsUsable(artifact))) {
     throw new Error(`路径不能用：${JSON.stringify(relative)}`);
   }
   return path;

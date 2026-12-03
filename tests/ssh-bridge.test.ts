@@ -10,10 +10,10 @@ import { delimiter, dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { createSshBridgeBackend, parseSshTarget, readRemoteSourceHead, shQuote, type SshExecResult, type SshTransport } from '../node/ssh-bridge.ts';
 import { boxOf } from '../node/runbox.ts';
-import { ARTIFACTS_PLACEHOLDER, MATERIALS_PLACEHOLDER } from '../shared/node-protocol.ts';
+import { ARTIFACTS_PLACEHOLDER, MATERIALS_PLACEHOLDER, NODE_ARTIFACT_MAX_DEPTH } from '../shared/node-protocol.ts';
 import { git, scratchRepo } from './git-repo.ts';
 import { PROXY_ENV, serveGitHttp, serveGitTls } from './git-https-server.ts';
-import { posixBash, posixShell } from './posix-shell.ts';
+import { gitTool, posixBash, posixShell } from './posix-shell.ts';
 
 const TOKEN = 'ghp_bridge_managed_token_5b17';
 const GITHUB_KEYS = ['GH_TOKEN', 'GITHUB_TOKEN', 'TYCHO_GITHUB_TOKEN', 'GIT_ASKPASS'];
@@ -263,7 +263,7 @@ test('shQuote safely escapes single quotes and rejects NUL bytes', () => {
 });
 
 test('SSH 的真实脚本列出嵌套产物，取回时重新拒绝目录链接', async (t) => {
-  const bash = posixBash();
+  const bash = process.platform === 'win32' ? gitTool('bash') : posixBash();
   if (bash === null) return t.skip('没有可用的 bash');
   const root = mkdtempSync(join(tmpdir(), 'tycho-bridge-artifacts-')).replaceAll('\\', '/');
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -290,18 +290,15 @@ test('SSH 的真实脚本列出嵌套产物，取回时重新拒绝目录链接'
   for (const invalid of ['/report', '../report', 'D:/file', '图 片\\figure.png', 'a/.hidden']) {
     await assert.rejects(backend.readOutput({ path: `${relative}/artifacts/${invalid}`, offset: 0, bytes: 16 }), /路径/);
   }
-  mkdirSync(join(dir, ...Array<string>(32).fill('d')), { recursive: true });
+  mkdirSync(join(dir, ...Array<string>(NODE_ARTIFACT_MAX_DEPTH).fill('d')), { recursive: true });
   await assert.rejects(backend.artifacts(box), /上限/);
-  // MSYS represents Windows junctions differently from a POSIX filesystem.
-  if (process.platform !== 'win32') {
-    rmSync(dir, { recursive: true });
-    const outside = join(root, 'elsewhere');
-    mkdirSync(outside);
-    writeFileSync(join(outside, "figure'1.png"), 'outside');
-    symlinkSync(outside, dir, 'dir');
-    await assert.rejects(backend.artifacts(box), /链接/);
-    await assert.rejects(read(), /链接/);
-  }
+  rmSync(dir, { recursive: true });
+  const outside = join(root, 'elsewhere');
+  mkdirSync(outside);
+  writeFileSync(join(outside, "figure'1.png"), 'outside');
+  symlinkSync(outside, dir, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(backend.artifacts(box), /链接/);
+  await assert.rejects(read(), /链接/);
 });
 
 test('createSshBridgeBackend runs deterministic SSH scripts for probe, prepare, start, state, artifacts, output, stop, and cleanup', async () => {

@@ -28,7 +28,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { NodeCommand, NodeExecutorReport, NodeFacts, NodePollRequest, NodeRange, NodeStartResult, NodeState } from '../shared/node-protocol.ts';
-import { NODE_HOLD_HEADER, NODE_POLL_MARGIN_MS, NODE_PROTOCOL } from '../shared/node-protocol.ts';
+import { NODE_ARTIFACT_MAX_DEPTH, NODE_ARTIFACT_MAX_ENTRIES, NODE_HOLD_HEADER, NODE_POLL_MARGIN_MS, NODE_PROTOCOL } from '../shared/node-protocol.ts';
 import { appVersion } from '../cli/paths.ts';
 import { createClient } from '../node/client.ts';
 import type { HostProcesses } from '../node/hostprocess.ts';
@@ -295,8 +295,8 @@ test('产物：树过深或条目过多时整份拒收，空目录也占用枚�
     const { dataDir, client } = bench(t);
     const root = join(dataDir, relative, 'artifacts');
     mkdirSync(root, { recursive: true });
-    if (deep) mkdirSync(join(root, ...Array<string>(32).fill('d')), { recursive: true });
-    else for (let i = 0; i < 1025; i++) mkdirSync(join(root, String(i)));
+    if (deep) mkdirSync(join(root, ...Array<string>(NODE_ARTIFACT_MAX_DEPTH + 1).fill('d')), { recursive: true });
+    else for (let i = 0; i <= NODE_ARTIFACT_MAX_ENTRIES; i++) mkdirSync(join(root, String(i)));
     await assert.rejects(client.execute({ id: 'list', kind: 'artifacts', run_dir: relative }), /上限/);
   }
 });
