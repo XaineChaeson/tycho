@@ -1,4 +1,5 @@
 import type {OutputCapacity} from '../shared/node-output.ts';
+import { envHome } from '../shared/env-home.ts';
 import { globalEntryPublisher } from './global-entry-publisher.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
@@ -89,7 +90,7 @@ import { discardSecret, knowledgeTokenStore, passphraseSecretFile, readSecret, r
 import { knowledgeLimits, serviceSettings } from './service-settings.ts';
 import { globalEntryContent, routerKnowledge } from './knowledge-brief.ts';
 import { executorDirOf } from './home-paths.ts';
-import { applyEntry, entryTargets, envHome, repairEntry } from '../node/global-entry.ts';
+import { applyEntry, entryTargets, repairEntry } from '../node/global-entry.ts';
 import type { EntryRepairAction, NodeEntryContent, NodeEntryReport, NodeRepairEntryResult } from '../shared/node-protocol.ts';
 import { routerMaterial } from './router-material.ts';
 import type { Processes, RouterLaunch, TurnObserver } from './session-host.ts';

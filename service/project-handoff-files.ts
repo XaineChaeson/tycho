@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { InputError } from './errors.ts';
 import { readBoundArtifact } from './artifact-file.ts';
 import { artifactNameIsUsable, nameIsSafe, registrationDir, sameBytes, type ReleaseFile } from './releases.ts';
-import type { HandoffRow } from './project-handoff-knowledge.ts';
+export type HandoffRow = Record<string, string | number | null>;
 
 export const HANDOFF_LIMIT = 64 * 1024 * 1024;
 export interface HandoffFile extends ReleaseFile { run_id: string; registration_id: string; body: Buffer }

@@ -135,8 +135,9 @@ function command(turn: Turn, extra: string[] = []): Launch {
 // in the rules directory of its configuration directory is a user memory file of its own,
 // beside CLAUDE.md, so tycho has a file of its own there and never touches the owner's CLAUDE.md.
 const ENTRY_FILE = 'rules/tycho-knowledge.md';
+const EXECUTOR_HOME = { env: 'CLAUDE_CONFIG_DIR', dir: '.claude' };
 const GLOBAL_ENTRY = {
-  home: { env: 'CLAUDE_CONFIG_DIR', dir: '.claude' },
+  home: EXECUTOR_HOME,
   file: ENTRY_FILE,
 };
 // Auto memory passes through natively; tycho does not disable Claude's own memory.
@@ -623,6 +624,7 @@ export const claudeAdapter: Adapter = {
   loginIdentity,
   resumable: true,
   permissionModes: PERMISSION_MODES,
+  home: EXECUTOR_HOME,
   globalEntry: GLOBAL_ENTRY,
   memory: MEMORY,
   config: CONFIG,

@@ -36,7 +36,7 @@ import { launchOf, roundDirs } from './launch.ts';
 import type { Launch } from './launch.ts';
 import { noteNotStarted, prepareSource } from './source.ts';
 import { beginRound, endRound } from './source-head.ts';
-import { envHome } from './global-entry.ts';
+import { envHome } from '../shared/env-home.ts';
 import { ADAPTERS } from '../adapters/all.ts';
 import { dropOwn, reviewRound, scratchOf } from './run-workspace.ts';
 import {
@@ -422,12 +422,10 @@ export async function runWatch(options: WatchOptions): Promise<number> {
     const adapter = Object.values(ADAPTERS).find((each) => each.prepareCredential !== undefined && each.probe?.command === options.argv[0]);
     if (adapter?.prepareCredential) {
       let baseExecutorDir: string | undefined;
-      if (adapter.globalEntry) {
-        try {
-          baseExecutorDir = executorDirOf(inherited, envHome(inherited), adapter.globalEntry.home.env, adapter.globalEntry.home.dir);
-        } catch {
-          baseExecutorDir = undefined;
-        }
+      try {
+        baseExecutorDir = executorDirOf(inherited, envHome(inherited), adapter.home.env, adapter.home.dir);
+      } catch {
+        baseExecutorDir = undefined;
       }
       try {
         preparedCredential = adapter.prepareCredential({

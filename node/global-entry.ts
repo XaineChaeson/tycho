@@ -18,7 +18,7 @@
 //     test that names none never writes where the owner's own sessions read.
 import { randomBytes } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { envHome } from '../shared/env-home.ts';
 import { basename, dirname, join } from 'node:path';
 import { ADAPTERS } from '../adapters/all.ts';
 import type { GlobalEntry } from '../adapters/types.ts';
@@ -167,9 +167,6 @@ function inspectEntry(entry: GlobalEntry, env: NodeJS.ProcessEnv, home: string):
     return { state: 'unknown', why: '机器无法核实全局指令入口是否带有 Tycho 知识' };
   }
 }
-
-export const envHome = (env?: NodeJS.ProcessEnv): string =>
-  (process.platform === 'win32' ? env?.USERPROFILE : env?.HOME) || homedir();
 
 export function checkExternalEntry(executor: string, options: EntryOptions = {}): EntryProjection {
   const entry = entryTargets([executor])[0]?.entry;

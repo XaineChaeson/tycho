@@ -53,7 +53,7 @@ const within = (path: string, root: string): boolean => {
 // The owner's own executor directories: each executor's default place in the owner's home, and
 // whatever the owner's shell had pointed their variables at (tests/guard.ts passes those down).
 function ownersExecutorDirs(): string[] {
-  const defaults = Object.values(ADAPTERS).flatMap(({ globalEntry }) => (globalEntry === undefined ? [] : [join(ownerHome, globalEntry.home.dir)]));
+  const defaults = Object.values(ADAPTERS).map(({ home }) => join(ownerHome, home.dir));
   const inherited = JSON.parse(process.env.TYCHO_TEST_OWNER_EXECUTOR_DIRS || '[]') as string[];
   return [...defaults, ...inherited].map(finalPath);
 }

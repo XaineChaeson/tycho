@@ -25,7 +25,7 @@ import { EXECUTOR_HOME_VARIABLES, HELPER_CACHE_VARIABLE } from './guard.ts';
 
 const OWNER = homedir();
 const REFUSED = /测试碰不到主人真实的执行器目录/;
-const homes = Object.values(ADAPTERS).flatMap(({ globalEntry }) => (globalEntry === undefined ? [] : [globalEntry.home]));
+const homes = Object.values(ADAPTERS).map(adapter => adapter.home);
 
 test('继承来的变量指着主人真实的执行器目录：照样拒绝，不因为“变量设了”就放行', () => {
   for (const { env, dir } of homes) {
