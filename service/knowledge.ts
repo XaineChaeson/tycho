@@ -1614,7 +1614,7 @@ export function createKnowledge(db: Db, write: <T>(fn: () => T) => T, options: K
     // (`projects_json IS NULL`) and those whose list holds it — instead of reading every entry
     // and filtering in memory; `limit` bounds the window (ordered, so it is stable) because the
     // search word is matched with `composerReferenceMatches` afterwards, which SQL cannot spell.
-    listEntryRefs(filter: { kind?: KnowledgeKind; projectId?: string; limit?: number } = {}): EntryRef[] {
+    listEntryRefs(filter: { kind?: KnowledgeKind; projectId?: string; limit?: number; excludedIds?: readonly string[] } = {}): EntryRef[] {
       const where: string[] = [`knowledge.state = 'active'`];
       const params: (string | number)[] = [];
       if (filter.kind !== undefined) {
@@ -1625,6 +1625,10 @@ export function createKnowledge(db: Db, write: <T>(fn: () => T) => T, options: K
         where.push(`(knowledge_revision.projects_json IS NULL
           OR EXISTS (SELECT 1 FROM json_each(knowledge_revision.projects_json) WHERE json_each.value = ?))`);
         params.push(filter.projectId);
+      }
+      if (filter.excludedIds?.length) {
+        where.push('knowledge.id NOT IN (SELECT value FROM json_each(?))');
+        params.push(JSON.stringify(filter.excludedIds));
       }
       let sql = `SELECT knowledge.id, knowledge.revision, knowledge.kind, knowledge.state,
             knowledge_revision.title, knowledge_revision.when_to_use, knowledge_revision.projects_json,

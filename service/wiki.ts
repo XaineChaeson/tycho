@@ -51,6 +51,8 @@ const BRANCH_NAME_RE = /^[A-Za-z0-9._/-]{1,120}$/;
 const REMEMBERED_COMMIT_PATHS = 32;
 // How many `(vault, commit)` pinned page-metadata indexes one process keeps. A commit is
 // immutable, so a remembered answer can never go stale either; least recently used goes first.
+// Earlier cache files could have been built from an untyped tree object.
+const PINNED_INDEX_VERSION = 3;
 const REMEMBERED_PINNED_INDEXES = 32;
 // How many page paths one `git cat-file --batch` call may ask for. Each answer carries a whole
 // blob and a Wiki page may be up to `MAX_CONTENT_BYTES`, so a cold batch is chunked rather than
@@ -509,14 +511,14 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     if (file) {
       try {
         const cached = JSON.parse(await readFile(file, 'utf8'));
-        if (cached.version === 2 && cached.commit === commit && Array.isArray(cached.pages)
+        if (cached.version === PINNED_INDEX_VERSION && cached.commit === commit && Array.isArray(cached.pages)
             && cached.pages.every((p: WikiPageRef) => p?.commit_sha === commit && typeof p.path === 'string'
               && typeof p.page_id === 'string' && typeof p.title === 'string' && typeof p.summary === 'string'
               && typeof p.status === 'string')) return cached.pages;
       } catch { /* Missing, old or incomplete cache: rebuild from immutable Git objects. */ }
     }
 
-    const tree = await snapshotGit(repo, ['ls-tree', '-rz', commit]);
+    const tree = await snapshotGit(repo, ['ls-tree', '-rz', commit + '^{commit}']);
     const entries = tree.toString('utf8').split('\0').flatMap((line) => {
       const match = /^\d+ blob ([a-f0-9]+)\t([\s\S]+)$/.exec(line);
       if (!match || !match[2]!.toLowerCase().endsWith('.md') || match[2]!.startsWith('raw/')) return [];
@@ -538,7 +540,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       const temporary = file + '.' + randomUUID() + '.tmp';
       try {
         await mkdir(dirname(file), { recursive: true });
-        await writeFile(temporary, JSON.stringify({ version: 2, commit, pages }), { flag: 'wx' });
+        await writeFile(temporary, JSON.stringify({ version: PINNED_INDEX_VERSION, commit, pages }), { flag: 'wx' });
         await rename(temporary, file);
       } catch {
         await rm(temporary, { force: true }).catch(() => {});
@@ -1347,7 +1349,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
 
     async verifySnapshotBlob(repo: string, commit: string, path: string) {
       if (!COMMIT_HEX.test(commit)) throw new InputError('Wiki 提交号不合法');
-      await snapshotGit(repo, ['cat-file', '-e', commit + ':' + path]);
+      await snapshotGit(repo, ['cat-file', '-e', commit + '^{commit}:' + path]);
     },
 
     async readPageForSession(vaultId: string, pageId: string, options?: { projectId?: string; commit?: string }) {
@@ -1361,21 +1363,25 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       };
       const grant = checkGrant();
       const ref = options?.commit ?? grant?.pinned_commit;
-      if (!ref) return this.readPage(vaultId, pageId, options);
+      if (ref == null) return this.readPage(vaultId, pageId, options);
       if (!COMMIT_HEX.test(ref)) throw new InputError('Wiki 提交号不合法');
-      const commit = ref.length === 40 ? ref.toLowerCase()
-        : (await snapshotGit(vault.repo_path, ['rev-parse', '--verify', ref + '^{commit}'])).toString().trim();
+      const denied = () => new InputError('项目授权未覆盖该 Wiki 页面或提交');
+      if (grant?.pinned_commit && !grant.pinned_commit.startsWith(ref.toLowerCase())) throw denied();
+      const commit = (await snapshotGit(vault.repo_path, ['rev-parse', '--verify', ref + '^{commit}'])).toString().trim();
+      const grantForCommit = () => {
+        const current = checkGrant();
+        if (current?.pinned_commit && current.pinned_commit !== commit) throw denied();
+        return current;
+      };
+      grantForCommit();
       const pages = await pagesAtCommit(vault.id, vault.repo_path, commit);
+      const current = grantForCommit();
       const meta = pages.find((page) => page.page_id === pageId) ?? pages.find((page) => page.path === pageId);
       if (!meta) throw new InputError('Wiki 固定提交中不存在该页面');
-      const checkPage = () => {
-        const current = checkGrant();
-        if (current && ((current.pinned_commit && current.pinned_commit !== commit)
-            || !wikiPathMatchesPrefixes(meta.path, current.path_prefixes))) throw new InputError('项目授权未覆盖该 Wiki 页面或提交');
-      };
-      checkPage();
-      const raw = (await snapshotGit(vault.repo_path, ['cat-file', 'blob', commit + ':' + meta.path])).toString('utf8');
-      checkPage();
+      if (current && !wikiPathMatchesPrefixes(meta.path, current.path_prefixes)) throw denied();
+      const raw = (await snapshotGit(vault.repo_path, ['cat-file', 'blob', commit + '^{commit}:' + meta.path])).toString('utf8');
+      const finalGrant = grantForCommit();
+      if (finalGrant && !wikiPathMatchesPrefixes(meta.path, finalGrant.path_prefixes)) throw denied();
       const { has_frontmatter: _, ...parsed } = parseWikiMarkdown(meta.path, raw);
       // A historical blob has no live edit version. Preserve current metadata only when
       // the indexed row names precisely this commit, page and path.

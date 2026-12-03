@@ -780,6 +780,21 @@ test('search and final browse page reach beyond 1000 rows in every ledger group'
     assert.equal(tail.has_more[group], false);
     assert.equal(search.has_more[group], false);
   }
+
+  holdMachine(f.ledger, testMachine('outside'));
+  f.ledger.setProjectMachines(project, [f.ledger.getMachine('h1')!.uid], USER);
+  for (const id of ['skill0', 'skill1', 'knowledge0', 'knowledge1']) {
+    f.ledger.putEntryMachines(id, ['outside'], USER);
+  }
+  const browse = await catalogueOf(app, project, '', 0, 'skills,knowledge');
+  const last = await catalogueOf(app, project, '', 998, 'skills,knowledge');
+  for (const group of ['skills', 'knowledge'] as const) {
+    assert.equal(browse[group].length, 200);
+    assert.equal(browse[group][0]?.title, 'Ordinary 2');
+    assert.equal(browse.has_more[group], true);
+    assert.deepEqual(last[group].map((row) => row.title), ['Last needle']);
+    assert.equal(last.has_more[group], false);
+  }
 });
 
 test('concurrent cold Wiki reads share asynchronous Git processes while the event loop advances', async (t) => {
@@ -803,4 +818,42 @@ test('concurrent cold Wiki reads share asynchronous Git processes while the even
     clearImmediate(timer);
     hook.disable();
   }
+});
+
+test('Wiki snapshot readers accept commit objects and reject other Git object types', async (t) => {
+  const f = fixture(t);
+  const repo = makeWikiRepo(t, [{ path: 'manual.md', title: 'Manual', body: 'Example' }]);
+  const vault = f.ledger.wiki.createVault({ name: 'Object types', repo_path: repo.dir }, OWNER).vault;
+  const tree = git(repo.dir, 'rev-parse', 'HEAD^{tree}');
+  assert.equal(tree.length, 40);
+  await assert.rejects(f.ledger.wiki.readPageForSession(vault.id, 'manual', { commit: tree }));
+  await assert.rejects(f.ledger.wiki.pagesAtCommit(vault.id, repo.dir, tree));
+  await assert.rejects(f.ledger.wiki.verifySnapshotBlob(repo.dir, tree, 'manual.md'));
+  assert.equal(existsSync(join(f.dir, 'wiki-pinned', vault.id + '-' + tree + '.json')), false);
+  const actual = await f.ledger.wiki.readPageForSession(vault.id, 'manual', { commit: repo.commit });
+  assert.equal(actual.commit_sha, repo.commit);
+});
+
+test('a mismatched Wiki pin rejects the request before Git or the metadata cache sees it', async (t) => {
+  const f = fixture(t);
+  const repo = makeWikiRepo(t, [{ path: 'manual.md', title: 'Manual', body: 'Example' }]);
+  const vault = f.ledger.wiki.createVault({ name: 'Pins', repo_path: repo.dir }, OWNER).vault;
+  const next = commitFiles(repo.dir, [{ path: 'added.md', title: 'Later', body: 'Example' }]);
+  f.ledger.wiki.grantProject(vault.id, { project_id: f.projectId, pinned_commit: repo.commit }, OWNER);
+  let children = 0;
+  const hook = createHook({ init(_id, type) { if (type === 'PROCESSWRAP') children++; } }).enable();
+  try {
+    for (const page of ['manual', 'missing']) {
+      await assert.rejects(f.ledger.wiki.readPageForSession(vault.id, page, { projectId: f.projectId, commit: next }),
+        /授权未覆盖/);
+    }
+    assert.equal(children, 0);
+    assert.equal(existsSync(join(f.dir, 'wiki-pinned')), false);
+  } finally {
+    hook.disable();
+  }
+  const accepted = await f.ledger.wiki.readPageForSession(vault.id, 'manual', {
+    projectId: f.projectId, commit: repo.commit.slice(0, 12),
+  });
+  assert.equal(accepted.commit_sha, repo.commit);
 });

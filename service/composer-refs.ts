@@ -285,10 +285,14 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
   const visiblePage = (vault: Vault, page: WikiPageRef) =>
     page.status !== 'deprecated' && wikiPathMatchesPrefixes(page.path, vault.effective_path_prefixes);
 
-  function selectedPage(vault: Vault, wanted: ComposerWikiRef, trees: WikiTrees) {
+  function checkSelectedCommit(vault: Vault, wanted: ComposerWikiRef) {
     if (wanted.commit != null && wanted.commit !== vault.effective_commit) {
       throw new InputError('Wiki 授权提交已变化，请重新选择页面');
     }
+  }
+
+  function selectedPage(vault: Vault, wanted: ComposerWikiRef, trees: WikiTrees) {
+    checkSelectedCommit(vault, wanted);
     const page = pagesFor(vault, trees).find((p) => p.page_id === wanted.page_id && p.path === wanted.path);
     if (!page || !visiblePage(vault, page)) throw new InputError('Wiki 页面已不可用，请重新选择页面');
     return page;
@@ -298,6 +302,7 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
     const trees: WikiTrees = new Map();
     await Promise.all(ledger.wiki.projectVaultGrants(projectId).map(async (vault) => {
       const picks = requested?.filter((ref) => ref.vault_id === vault.id);
+      for (const pick of picks ?? []) checkSelectedCommit(vault, pick);
       const commit = vault.effective_commit;
       if (!commit || picks?.length === 0) return;
       try {
@@ -319,7 +324,18 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
   const browseWindow = (query: string, offset: number, limit: number) =>
     query ? undefined : Math.min(Number.MAX_SAFE_INTEGER, offset + limit + 1);
 
-  const machinesFor = (projectId: string) => new Map(ledger.composerMachines(projectId).map((m) => [m.id, m]));
+  function projectAccess(projectId: string) {
+    let visible: Map<string, MachineRecord> | undefined;
+    let bindings: ReturnType<Ledger['entryMachines']> | undefined;
+    const machines = () => visible ??= new Map(ledger.composerMachines(projectId).map((m) => [m.id, m]));
+    const entryBindings = () => bindings ??= ledger.entryMachines();
+    const allowsEntry = (id: string) => {
+      const map = entryBindings();
+      const bound = Object.hasOwn(map, id) ? map[id] : null;
+      return bound == null || bound.some((machine) => machines().has(machine));
+    };
+    return { machines, allowsEntry, excludedEntries: () => Object.keys(entryBindings()).filter((id) => !allowsEntry(id)) };
+  }
 
   async function buildCatalogue(
     projectId: string,
@@ -333,7 +349,9 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
     ledger.getProject(projectId);
     const trees = groups.has('wiki_pages') ? await prepareWiki(projectId) : null;
     // Read current permissions after Git yields. If the commit changed there is no matching tree.
-    const machineScope = groups.has('machines') || groups.has('skills') ? machinesFor(projectId) : new Map<string, MachineRecord>();
+    const access = projectAccess(projectId);
+    // Drop invisible entries at the source so they cannot consume a browse page or its lookahead.
+    const excludedIds = groups.has('skills') || groups.has('knowledge') ? access.excludedEntries() : [];
 
     // Skills, told apart by origin. Each entry's `id` is its own identity and is the only thing
     // deduped: a ledger entry is `ledger:<entry id>`, a host directory skill `host:<slug>`, and a
@@ -351,11 +369,11 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
         skills.push(reference);
       };
 
-      const rows = ledger.listEntryRefs({ kind: 'skill', projectId, limit: browseWindow(query, offset, limits.skills) });
+      const rows = ledger.listEntryRefs({ kind: 'skill', projectId, excludedIds, limit: browseWindow(query, offset, limits.skills) });
       for (const entry of rows) pushSkill(ledgerSkillRef(entry));
 
       for (const skill of scanSkills().skills) {
-        if (!directorySkillAllowed(skill, machineScope, projectId)) continue;
+        if (!directorySkillAllowed(skill, access.machines(), projectId)) continue;
         pushSkill(directorySkillRef(skill));
       }
 
@@ -363,14 +381,14 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
       // machine keeps its own entry even when another reports the same slug: it is that machine's
       // skill, and the host cannot name it at all (`ref_id` is null). The `/` menu is where the
       // owner reads them, so the skills group carries them.
-      for (const machine of machineScope.values()) {
+      for (const machine of access.machines().values()) {
         for (const skill of deps.localSkills(machine.id) ?? []) pushSkill(machineSkillRef(machine.id, skill));
       }
     }
 
     let knowledge: ComposerKnowledgeRef[] = [];
     if (groups.has('knowledge')) {
-      const rows = ledger.listEntryRefs({ kind: 'knowledge', projectId, limit: browseWindow(query, offset, limits.knowledge) });
+      const rows = ledger.listEntryRefs({ kind: 'knowledge', projectId, excludedIds, limit: browseWindow(query, offset, limits.knowledge) });
       knowledge = rows
         .map(knowledgeRef).filter((ref) => composerReferenceMatchesQuery(ref, query));
     }
@@ -397,7 +415,7 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
     // answered only when it was asked for.
     const machines = !groups.has('machines')
       ? []
-      : Array.from(machineScope.values(), (machine) => machineRef(machine.id, machine));
+      : Array.from(access.machines().values(), (machine) => machineRef(machine.id, machine));
 
     const pools = groups.has('pools')
       ? (ledger.nodePools?.listPools() ?? [])
@@ -459,8 +477,7 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
     const wikiRefs = requested.filter((ref): ref is ComposerWikiRef => ref.kind === 'wiki');
     const trees = wikiRefs.length ? await prepareWiki(projectId, wikiRefs) : null;
     const grants = trees ? ledger.wiki.projectVaultGrants(projectId) : [];
-    let machineScope: Map<string, MachineRecord> | undefined;
-    const scope = () => machineScope ??= machinesFor(projectId);
+    const access = projectAccess(projectId);
 
     // By identity, uncapped and unrestricted by any menu: what the owner picked through a search
     // past the browse cap is still this project's object, and refusing it on send would make the
@@ -468,9 +485,9 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
     const one = (wanted: ComposerReference): ComposerReference => {
       switch (wanted.kind) {
         case 'skill':
-          return resolveSkill(projectId, wanted, scope);
+          return resolveSkill(projectId, wanted, access);
         case 'knowledge':
-          return resolveKnowledge(projectId, wanted);
+          return resolveKnowledge(projectId, wanted, access);
         case 'wiki': {
           const vault = grants.find((v) => v.id === wanted.vault_id);
           if (!vault || !trees) return refuse(wanted);
@@ -488,9 +505,7 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
           return taskRefOf(task);
         }
         case 'machine': {
-          // The project's own machine range, with the same judgment createRun makes
-          // (`machineScope` is built from `ledger.machineAllowedInRange`).
-          const machine = scope().get(wanted.id);
+          const machine = access.machines().get(wanted.id);
           if (!machine) return refuse(wanted);
           return machineRef(machine.id, machine);
         }
@@ -510,19 +525,19 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
   function resolveSkill(
     projectId: string,
     wanted: ComposerReference & { kind: 'skill' },
-    scope: () => Map<string, MachineRecord>,
+    access: ReturnType<typeof projectAccess>,
   ): ComposerSkillRef {
     const id = wanted.id;
     if (id.startsWith('ledger:')) {
       const entry = ledger.getEntry(id.slice('ledger:'.length));
       if (entry === undefined || entry.kind !== 'skill' || entry.state !== 'active') return refuse(wanted);
-      if (entry.project_ids !== null && !entry.project_ids.includes(projectId)) return refuse(wanted);
+      if (!access.allowsEntry(entry.id) || (entry.project_ids !== null && !entry.project_ids.includes(projectId))) return refuse(wanted);
       return ledgerSkillRef(entry);
     }
     if (id.startsWith('host:')) {
       const slug = id.slice('host:'.length);
       const skill = ledger.scanSkills().skills.find((each) => each.slug === slug);
-      if (skill === undefined || !directorySkillAllowed(skill, scope(), projectId)) return refuse(wanted);
+      if (skill === undefined || !directorySkillAllowed(skill, access.machines(), projectId)) return refuse(wanted);
       return directorySkillRef(skill);
     }
     if (id.startsWith('machine:')) {
@@ -530,7 +545,7 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
       const at = rest.indexOf(':');
       const machineId = at <= 0 ? '' : rest.slice(0, at);
       const slug = at <= 0 ? '' : rest.slice(at + 1);
-      if (machineId === '' || !scope().has(machineId)) return refuse(wanted);
+      if (machineId === '' || !access.machines().has(machineId)) return refuse(wanted);
       const skill = deps.localSkills(machineId)?.find((each) => each.slug === slug);
       if (skill === undefined) return refuse(wanted);
       return machineSkillRef(machineId, skill);
@@ -545,10 +560,14 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
   // is what the Lead is told about — title, detail, scope and loading all come from that revision,
   // not from the one in force now — so picking an older revision is a different reference, not a
   // silent upgrade (shared/composer-references.ts `composerReferenceKey`).
-  function resolveKnowledge(projectId: string, wanted: ComposerReference & { kind: 'knowledge' }): ComposerKnowledgeRef {
+  function resolveKnowledge(
+    projectId: string,
+    wanted: ComposerReference & { kind: 'knowledge' },
+    access: ReturnType<typeof projectAccess>,
+  ): ComposerKnowledgeRef {
     const entry = ledger.getEntry(wanted.id);
     if (entry === undefined || entry.kind !== 'knowledge' || entry.state !== 'active') return refuse(wanted);
-    if (entry.project_ids !== null && !entry.project_ids.includes(projectId)) return refuse(wanted);
+    if (!access.allowsEntry(entry.id) || (entry.project_ids !== null && !entry.project_ids.includes(projectId))) return refuse(wanted);
     const revision = ledger.readRevision(wanted.id, wanted.revision);
     if (revision === undefined) {
       throw new InputError(`知识条目 ${wanted.id} 的修订 ${wanted.revision} 不存在：${referenceText(wanted)}`);

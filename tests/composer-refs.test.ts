@@ -599,7 +599,7 @@ test('知识修订自身的项目范围同样要校验：全局化之前的私�
 // judgment createRun makes (`ledger.machineAllowedInRange`): a machine another project spawned,
 // and one whose pool does not name this project, are not candidates — and resolve and the
 // message route refuse them too, so the menu cannot offer what sending would then reject.
-test('机器与算力池按派发的同一条判定可见：别的项目的专属机器与别的池的机器都不出现', async (t) => {
+async function machineAccessFixture(t: TestContext) {
   const f = fixture(t);
   const a = f.ledger.createProject({ name: '可见 A', loginMode: 'all' }, USER);
   const b = f.ledger.createProject({ name: '可见 B', loginMode: 'all', spawnMachines: true }, USER);
@@ -618,7 +618,7 @@ test('机器与算力池按派发的同一条判定可见：别的项目的专�
     f.force('UPDATE machine SET pool_id = ? WHERE id = ?', pool, machine);
   }
 
-  for (const id of ['scoped-b', 'pool-node-b']) {
+  for (const id of ['scoped-b', 'pool-node-b', 'pool-node-a']) {
     writeSkill(f.dir, id, id, 'Directory binding');
     f.ledger.putSkillBinding(id, { enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: [id] }, USER);
   }
@@ -630,6 +630,11 @@ test('机器与算力池按派发的同一条判定可见：别的项目的专�
     nodes: { ...hub, reportedSkills: (id: string) => ({ digest: `digest-${id}`, synced: [], local_skills: localSkills(id) }) },
   });
 
+  return { f, a, b, app, local };
+}
+
+test('机器与算力池按派发的同一条判定可见：别的项目的专属机器与别的池的机器都不出现', async (t) => {
+  const { f, a, b, app, local } = await machineAccessFixture(t);
   const catA = await catalogueOf(app, a);
   assert.deepEqual(catA.machines.map(({ id }) => id).sort(), ['h1', 'pool-node-a'], '别的项目的专属机器与别的池的机器都不该出现');
   const skillsA = catA.skills.map(({ id }) => id);
@@ -672,3 +677,54 @@ test('机器与算力池按派发的同一条判定可见：别的项目的专�
   assert.equal(f.count('message'), before + 1, '被拒的消息一条都不写进账本；B 的那条写了');
 });
 
+
+test('a resident whitelist and project-authorized pools both contribute composer machines and skills', async (t) => {
+  const { f, a, b, app } = await machineAccessFixture(t);
+  f.ledger.setProjectMachines(a, [f.ledger.getMachine('h1')!.uid], USER);
+  const allowed = await catalogueOf(app, a);
+  assert.deepEqual(allowed.machines.map((ref) => ref.id).sort(), ['h1', 'pool-node-a']);
+  const poolRefs = (catalogue: ComposerReferenceCatalogue, id: string) => [
+    ...catalogue.machines.filter((ref) => ref.id === id),
+    ...catalogue.skills.filter((ref) => ref.id === 'machine:' + id + ':local' || ref.id === 'host:' + id),
+  ];
+  const accepted = poolRefs(allowed, 'pool-node-a');
+  assert.equal(accepted.length, 3);
+  assert.equal((await app.post('/api/messages', { text: 'Picked', project_id: a, references: accepted })).status, 201);
+  assert.deepEqual(poolRefs(allowed, 'pool-node-b'), []);
+  const outside = poolRefs(await catalogueOf(app, b), 'pool-node-b');
+  assert.equal(outside.length, 3);
+  for (const ref of outside) {
+    assert.equal((await app.post('/api/messages', { text: 'Picked', project_id: a, references: [ref] })).status, 400);
+  }
+});
+
+test('global ledger skills and knowledge require a visible bound machine on browse and send', async (t) => {
+  const { f, a, app } = await machineAccessFixture(t);
+  f.ledger.propose(proposal({ title: 'Bound skill' }, { kind: 'skill' }), OWNER_SAYS, OWNER);
+  const knowledgeId = ownerEntry(f, { title: 'Bound knowledge' });
+  const initial = await catalogueOf(app, a);
+  const skill = initial.skills.find((ref) => ref.title === 'Bound skill')!;
+  const knowledge = initial.knowledge.find((ref) => ref.id === knowledgeId)!;
+  const ids = [skill.ref_id!, knowledge.id];
+  const assertAccess = async (visible: boolean) => {
+    const cat = await catalogueOf(app, a, { q: 'Bound' });
+    assert.equal(cat.skills.some((ref) => ref.id === skill.id), visible);
+    assert.equal(cat.knowledge.some((ref) => ref.id === knowledge.id), visible);
+    const before = f.count('message');
+    for (const ref of [skill, knowledge]) {
+      assert.equal((await app.post('/api/messages', { text: 'Picked', project_id: a, references: [ref] })).status, visible ? 201 : 400);
+    }
+    assert.equal(f.count('message'), before + (visible ? 2 : 0));
+  };
+  for (const machine of ['scoped-b', 'pool-node-b']) {
+    for (const id of ids) f.ledger.putEntryMachines(id, [machine], USER);
+    await assertAccess(false);
+  }
+  holdMachine(f.ledger, testMachine('temporary'));
+  for (const id of ids) f.ledger.putEntryMachines(id, ['pool-node-b', 'temporary'], USER);
+  await assertAccess(true);
+  for (const id of ids) f.ledger.putEntryMachines(id, ['temporary'], USER);
+  f.ledger.deleteMachine('temporary', USER, { confirmed: true });
+  for (const id of ids) assert.deepEqual(f.ledger.entryMachines()[id], []);
+  await assertAccess(false);
+});

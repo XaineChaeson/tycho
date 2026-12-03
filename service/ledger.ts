@@ -8505,14 +8505,15 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     composerMachines(projectId: string): MachineRecord[] {
       const range = machineRange({ project_id: projectId, knowledge_json: null });
       if ('conflict' in range) return [];
-      const where = range.allowed.length > 0
+      const resident = range.allowed.length > 0
         ? 'machine.id IN (SELECT value FROM json_each(?))'
-        : `((machine.pool_id IS NULL AND (machine_invite.project_id IS NULL OR machine_invite.project_id = ?))
-          OR machine.pool_id IN (SELECT id FROM node_pool WHERE project_ids_json IS NULL
-            OR EXISTS (SELECT 1 FROM json_each(project_ids_json) WHERE value = ?)))`;
-      const params = range.allowed.length > 0 ? [JSON.stringify(range.allowed)] : [projectId, projectId];
+        : '(machine_invite.project_id IS NULL OR machine_invite.project_id = ?)';
+      const residentParam = range.allowed.length > 0 ? JSON.stringify(range.allowed) : projectId;
       return db.all<MachineRow>(`${MACHINE_SELECT} WHERE machine.left_at IS NULL AND machine.destroyed_at IS NULL
-        AND ${where} ORDER BY machine.rowid`, ...params).map(machineOf)
+        AND ((machine.pool_id IS NULL AND ${resident})
+          OR machine.pool_id IN (SELECT id FROM node_pool WHERE project_ids_json IS NULL
+            OR EXISTS (SELECT 1 FROM json_each(project_ids_json) WHERE value = ?)))
+        ORDER BY machine.rowid`, residentParam, projectId).map(machineOf)
         .filter((machine) => machineAllowedInRange(range, machine));
     },
     listMachines: (): MachineRecord[] => db.all<MachineRow>(`${MACHINE_SELECT} ORDER BY machine.rowid`).map(machineOf),
