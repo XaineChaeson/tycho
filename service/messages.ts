@@ -1026,16 +1026,21 @@ export function createMessages(
     listRunSpans(taskIds: readonly string[]): Map<string, TaskRunSpan[]> {
       const grouped = new Map<string, TaskRunSpan[]>();
       if (taskIds.length === 0) return grouped;
-      const marks = taskIds.map(() => '?').join(', ');
-      const rows = db.all<TaskRunSpan & { task_id: string }>(
-        `SELECT id, task_id, created_at, started_at, ended_at, state, exit_kind, login_name, host
-         FROM run WHERE task_id IN (${marks}) ORDER BY rowid`,
-        ...taskIds,
-      );
-      for (const { task_id, ...span } of rows) {
-        const list = grouped.get(task_id);
-        if (list) list.push(span);
-        else grouped.set(task_id, [span]);
+      const unique = [...new Set(taskIds)];
+      for (let i = 0; i < unique.length; i += 400) {
+        const chunk = unique.slice(i, i + 400);
+        const marks = chunk.map(() => '?').join(', ');
+        // Served 100% from covering index `run_by_task_summary` — zero `snapshot_json` reads.
+        const rows = db.all<TaskRunSpan & { task_id: string }>(
+          `SELECT id, task_id, created_at, started_at, ended_at, state, exit_kind, login_name, host
+           FROM run WHERE task_id IN (${marks}) ORDER BY rowid`,
+          ...chunk,
+        );
+        for (const { task_id, ...span } of rows) {
+          const list = grouped.get(task_id);
+          if (list) list.push(span);
+          else grouped.set(task_id, [span]);
+        }
       }
       return grouped;
     },

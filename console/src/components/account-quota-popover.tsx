@@ -6,7 +6,7 @@ import { useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { t as translate } from '@shared/i18n.ts';
 import { quotaUsedUp, remainingPercent, type LoginStatus } from '@shared/labels.ts';
-import { QUOTA_CRITICAL_PCT, QUOTA_LOW_PCT, quotaSeverityTone } from '@shared/logical-accounts.ts';
+import { QUOTA_CRITICAL_PCT, QUOTA_LOW_PCT, quotaSeverityTone, type LogicalAccountSummary } from '@shared/logical-accounts.ts';
 import { loginName } from '@shared/logins.ts';
 import { formatTime } from '@shared/time.ts';
 import { latestQuota } from '@shared/usage.ts';
@@ -16,7 +16,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/menu';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { resolveLogicalAccounts } from '@/lib/logical-accounts';
-import { accountsQuery } from '@/lib/queries';
+import { accountsOnlyQuery, accountsQuery } from '@/lib/queries';
 import type { Account, AccountsAndMachines, LoginTelemetry, MachineLogin, PoolLoginView } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -352,8 +352,103 @@ export function collectIndividualQuotaLogins(data: AccountsAndMachines | undefin
   return items;
 }
 
+function collectQuotaLoginsFromBackendSummary(
+  data: AccountsAndMachines,
+  summaries: readonly LogicalAccountSummary[],
+): QuotaLoginItem[] {
+  const aliases = data.login_aliases ?? {};
+  const accountsById = new Map((data.accounts ?? []).map((acc) => [acc.id, acc]));
+  const poolLogins = data.pool_logins ?? [];
+
+  return summaries.map((acct): QuotaLoginItem => {
+    const { fiveHour, sevenDay, tightestRemaining } = summarizeWindows(acct.usage);
+    const matchedPools = acct.covered_pools
+      .map((poolId) => poolLogins.find((pl) => pl.pool_id === poolId && pl.executor === acct.executor))
+      .filter((pl): pl is PoolLoginView => pl !== undefined);
+    const machineCount = acct.covered_machines.length;
+    const poolCount = acct.covered_pools.length;
+
+    const kind: QuotaLoginItem['kind'] = acct.has_central_account
+      ? 'account'
+      : machineCount === 0 && poolCount === 1
+        ? 'pool'
+        : machineCount === 1 && poolCount === 0
+          ? 'machine'
+          : 'group';
+
+    const singlePool = kind === 'pool' && matchedPools.length === 1 ? matchedPools[0]! : null;
+    const singleMachine = kind === 'machine' && machineCount === 1 ? acct.covered_machines[0]! : null;
+
+    let displayTitle = acct.name;
+    if (singlePool) {
+      const customAlias = aliases[singlePool.id];
+      const identity = singlePool.identity_mixed
+        ? translate('acct.pool.identityMixed')
+        : (singlePool.account_label?.trim() || null);
+      displayTitle = customAlias ?? (identity ? `${singlePool.pool_name} · ${identity}` : singlePool.pool_name);
+    }
+
+    const poolTitles = matchedPools.map((p) => `${p.pool_name} (${p.signed_in_members}/${p.online_members})`);
+    const coverageBadge = acct.has_central_account
+      ? translate('acct.scope.allAndPools', { pools: poolCount })
+      : machineCount > 0
+        ? translate('acct.scope.machinesAndPools', { machines: machineCount, pools: poolCount })
+        : translate('acct.scope.poolsCount', { count: poolCount });
+    const coverageChip = !singlePool && poolCount > 0
+      ? {
+          label: coverageBadge,
+          title: [...acct.covered_machines, ...poolTitles].join(' · ') || coverageBadge,
+        }
+      : undefined;
+
+    const needsRelogin = acct.needs_relogin;
+    const resting = !needsRelogin && (acct.resting || quotaUsedUp(acct.usage));
+    const centralAccount = acct.has_central_account ? accountsById.get(acct.key) : undefined;
+
+    return {
+      id: acct.has_central_account ? acct.key : acct.refresh_login_id,
+      key: acct.key,
+      kind,
+      name: displayTitle,
+      executor: acct.executor,
+      providerLabel: formatProviderName(acct.executor),
+      machine: singleMachine,
+      ...(machineCount > 1 ? { machines: acct.covered_machines } : {}),
+      ...(coverageChip ? { coverageChip } : {}),
+      ...(singlePool
+        ? {
+            pool: {
+              id: singlePool.pool_id,
+              name: singlePool.pool_name,
+              memberCount: singlePool.member_count,
+              onlineMembers: singlePool.online_members,
+              signedInMembers: singlePool.signed_in_members,
+              accountLabel: singlePool.account_label,
+              identityMixed: singlePool.identity_mixed,
+            },
+          }
+        : {}),
+      canRoute: acct.can_route,
+      status: centralAccount?.status ?? singlePool?.status,
+      usage: acct.usage,
+      telemetry: acct.telemetry,
+      needsRelogin,
+      resting,
+      restUntil: acct.rest_until,
+      tightestRemaining: resting && tightestRemaining === null ? 0 : tightestRemaining,
+      fiveHour,
+      sevenDay,
+    };
+  });
+}
+
 export function collectQuotaLogins(data: AccountsAndMachines | undefined): QuotaLoginItem[] {
   if (!data) return [];
+  // When loaded via lightweight `/api/accounts` without `/api/machines`, project directly from
+  // the backend SSOT `logical_accounts` so permanent machines and pools stay 100% accurate.
+  if (Array.isArray(data.logical_accounts) && (!data.machines || data.machines.length === 0)) {
+    return collectQuotaLoginsFromBackendSummary(data, data.logical_accounts);
+  }
   const groupedUsage = resolveGroupedUsage(data);
   const resolved = resolveLogicalAccounts(data, { usageByAccount: groupedUsage });
   const aliases = data.login_aliases ?? {};
@@ -619,11 +714,12 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
   // Keep this observer active even while the popover is closed so SSE `changed` invalidations
-  // always refresh sidebar quota/resting status across every route (never `enabled: !hasCached`).
+  // always refresh sidebar quota/resting status across every route — using lightweight
+  // `accountsOnlyQuery` so chrome never polls `/api/machines` when backend SSOT is present.
   const { data, isError } = useQuery({
-    ...accountsQuery,
+    ...accountsOnlyQuery,
     retry: false,
-    refetchInterval: open ? accountsQuery.refetchInterval : false,
+    refetchInterval: open ? accountsOnlyQuery.refetchInterval : false,
   });
   const [refreshing, setRefreshing] = useState<Record<string, boolean>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -691,7 +787,10 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
       // Every logical account kind (centralized account, permanent machine, group, or pool)
       // refreshes its quota via the single canonical `/api/quota/refresh` endpoint.
       await post('/api/quota/refresh', { login_id: item.id });
-      await client.invalidateQueries({ queryKey: accountsQuery.queryKey });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: accountsOnlyQuery.queryKey }),
+        client.invalidateQueries({ queryKey: accountsQuery.queryKey }),
+      ]);
     } catch (failure) {
       setErrors((prev) => ({ ...prev, [item.key]: messageOf(failure) }));
     } finally {

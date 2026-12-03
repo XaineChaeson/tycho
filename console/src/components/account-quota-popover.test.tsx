@@ -399,3 +399,95 @@ test('closed popover stays active for SSE invalidateQueries so sidebar quota upd
   // Closed popover observer MUST refetch and update the sidebar pill immediately!
   expect(await screen.findByRole('button', { name: /Codex 7d 0%/ })).toBeInTheDocument();
 });
+
+test('uses backend SSOT logical_accounts from /api/accounts without polling /api/machines', async () => {
+  let machineGets = 0;
+  const { user, calls } = renderPopover((call) => {
+    if (call.method === 'GET' && call.path === '/api/machines') {
+      machineGets += 1;
+      return { machines: [], invites: [] };
+    }
+    if (call.method === 'GET' && call.path === '/api/accounts') {
+      return {
+        accounts: [],
+        pool_logins: [{
+          id: 'pool:cluster:gemini',
+          name: '研究集群算力池 · Gemini',
+          pool_id: 'cluster',
+          pool_name: '研究集群算力池',
+          executor: 'gemini',
+          project_ids: null,
+          tiers: {},
+          permission_mode: null,
+          timeout_ms: null,
+          max_runs: null,
+          can_route: false,
+          account_label: 'xaine@example.com',
+          plan_label: 'Google AI Ultra',
+          route_label: null,
+          identity_mixed: false,
+          member_count: 2,
+          online_members: 2,
+          signed_in_members: 2,
+          status: {
+            active_runs: 0,
+            max_runs: null,
+            rest: null,
+            usage: [{ window: 'seven_day', used: 0.25, resets_at: FUTURE_3D, at: new Date().toISOString() }],
+          },
+          queued_tasks: 0,
+        }],
+        logical_accounts: [
+          {
+            key: 'ml-gemini-kr',
+            slot_key: 'executor:gemini',
+            fallback_slot_keys: [],
+            member_login_ids: ['ml-gemini-kr', 'ml-gemini-dev', 'pool:cluster:gemini'],
+            executor: 'gemini',
+            name: 'xaine@example.com',
+            account_label: 'xaine@example.com',
+            plan_label: 'Google AI Ultra',
+            route: null,
+            identity_mixed: false,
+            has_central_account: false,
+            covered_machines: ['kr', 'dev-1'],
+            covered_pools: ['cluster'],
+            standing: 'usable',
+            can_route: true,
+            needs_relogin: false,
+            resting: false,
+            rest_until: null,
+            primary_quota_window: { window: 'seven_day', used: 0.25, remaining_pct: 75, resets_at: FUTURE_3D, at: new Date().toISOString() },
+            usage: [{ window: 'seven_day', used: 0.25, resets_at: FUTURE_3D, at: new Date().toISOString() }],
+            telemetry: { five_hour_tokens: 1000, five_hour_runs: 1, day_tokens: 5000, day_runs: 3, week_tokens: 10000, week_runs: 5, total_tokens: 20000, total_runs: 10, last_at: new Date().toISOString() },
+            refresh_login_id: 'ml-gemini-kr',
+          },
+        ],
+        login_groups: [['ml-gemini-kr', 'ml-gemini-dev', 'pool:cluster:gemini']],
+        login_aliases: {},
+        login_telemetry: {},
+        executors: ['gemini'],
+        permission_modes: {},
+        tier_forms: {},
+        credential_executors: [],
+      };
+    }
+    if (call.method === 'POST' && call.path === '/api/quota/refresh') {
+      return { stale_ms: 600_000, logins: [] };
+    }
+    return undefined;
+  });
+
+  const trigger = await screen.findByRole('button', { name: /Gemini 7d 75%/ });
+  expect(trigger).toHaveTextContent('Gemini 7d 75%');
+  expect(machineGets).toBe(0);
+
+  await user.click(trigger);
+  const dialog = await screen.findByRole('dialog', { name: '账号与额度' });
+  expect(within(dialog).getByText('xaine@example.com')).toBeInTheDocument();
+  expect(within(dialog).getByText('剩 75%')).toBeInTheDocument();
+
+  await user.click(within(dialog).getByRole('button', { name: '刷新 xaine@example.com 额度' }));
+  await waitFor(() => expect(calls).toEqual([{ path: '/api/quota/refresh', method: 'POST', body: { login_id: 'ml-gemini-kr' } }]));
+  expect(machineGets).toBe(0);
+});

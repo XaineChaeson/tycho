@@ -666,6 +666,8 @@ export function createDispatcher(options: DispatcherOptions) {
   function retireEphemeral(): void {
     const registered = ledger.ephemeralMachines();
     for (const id of told.keys()) if (!registered.some(({ machine }) => machine.id === id)) told.delete(id);
+    if (registered.length === 0) return;
+    const roundsMap = typeof ledger.roundsByMachine === 'function' ? ledger.roundsByMachine() : undefined;
     for (const { machine, invite } of registered) {
       // Pool nodes are never auto-drained by Host on a timer or single-task completion;
       // they drain only on explicit retirement (`drainAt`) or destruction confirmation.
@@ -678,7 +680,7 @@ export function createDispatcher(options: DispatcherOptions) {
         if (!over) continue;
         ledger.drainMachine(machine.id, DISPATCHER);
       }
-      const rounds = ledger.roundsOn(machine.id);
+      const rounds = roundsMap ? (roundsMap.get(machine.id) ?? { active: 0, unread: 0 }) : ledger.roundsOn(machine.id);
       if (rounds.active > 0) continue;
       if (rounds.unread === 0 && machine.evidenceAt === undefined) ledger.confirmMachineEvidence(machine.id, DISPATCHER);
       // A registration that already ended (revoked, or left) had only its evidence to come.

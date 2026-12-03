@@ -3,6 +3,7 @@
 // `client.invalidateQueries(...)` lists that forget Overview, Sidebar, Decisions, or Accounts.
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import {
+  accountsOnlyQuery,
   accountsQuery,
   approvalsQuery,
   KNOWLEDGE,
@@ -58,11 +59,11 @@ function keysForDomain(domain: QueryDomain, scope: InvalidateScope): QueryKey[] 
     case 'approvals':
       return [approvalsQuery.queryKey];
     case 'accounts':
-      return [accountsQuery.queryKey, QUOTA_QUERY_KEY];
+      return [accountsQuery.queryKey, accountsOnlyQuery.queryKey, QUOTA_QUERY_KEY];
     case 'machines':
-      return [accountsQuery.queryKey, [PAGE, 'node-joins'], [PAGE, 'executor-updates'], [PAGE, 'update-center-machines']];
+      return [accountsQuery.queryKey, accountsOnlyQuery.queryKey, [PAGE, 'node-joins'], [PAGE, 'executor-updates'], [PAGE, 'update-center-machines']];
     case 'quota':
-      return [QUOTA_QUERY_KEY, accountsQuery.queryKey, overviewQuery.queryKey];
+      return [QUOTA_QUERY_KEY, accountsQuery.queryKey, accountsOnlyQuery.queryKey, overviewQuery.queryKey];
     case 'leads':
       return scope.projectId
         ? [[PAGE, 'project-leads', scope.projectId], [PAGE, 'conversation', scope.projectId]]

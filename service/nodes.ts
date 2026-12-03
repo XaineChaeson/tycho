@@ -244,6 +244,10 @@ export interface NodeOptions {
   // gives the host this: the rounds it names are asked about again, and what the ledger
   // ended while it was away is cleared on it (nodes.md §4.4, runner/runner.ts).
   reclaimed?: (machineId: string, runs: NodeRunSummary[]) => void;
+  // Optional override for measured host event-loop stall compensation (ms). When omitted and
+  // using real wall clock (`now === undefined`), an internal `.unref()` monitor tracks stalls
+  // so transient Host CPU/IO pauses never trigger false-positive mass node disconnects.
+  eventLoopLagMs?: () => number;
   now?: () => number;
   log?: (line: string) => void;
 }
@@ -625,11 +629,50 @@ export function createNodes(options: NodeOptions) {
     for (const [key, held] of ended) if (held.at < cutoff || ended.size > most) ended.delete(key);
   }
 
+  // Event-loop lag guard: if the Host's own JS event loop stalls (e.g. heavy synchronous
+  // DB work or GC), polls from healthy nodes queue behind the stall on the Host socket.
+  // Extend `gapSlackMs` smoothly by the measured stall (capped at 60s, decaying over 30s) so
+  // healthy nodes are never mass-disconnected by Host-side pressure.
+  const LAG_SAMPLE_MS = 1_000;
+  const LAG_THRESHOLD_MS = 500;
+  const LAG_DECAY_WINDOW_MS = 30_000;
+  const LAG_MAX_BONUS_MS = 60_000;
+  let peakLagMs = 0;
+  let peakLagAt = 0;
+
+  const lagBonus = (): number => {
+    if (options.eventLoopLagMs !== undefined) {
+      return Math.min(LAG_MAX_BONUS_MS, Math.max(0, options.eventLoopLagMs()));
+    }
+    if (peakLagMs <= 0) return 0;
+    const age = Math.max(0, now() - peakLagAt);
+    if (age >= LAG_DECAY_WINDOW_MS) {
+      peakLagMs = 0;
+      return 0;
+    }
+    return peakLagMs * (1 - age / LAG_DECAY_WINDOW_MS);
+  };
+
+  if (options.now === undefined && options.eventLoopLagMs === undefined) {
+    let lastTick = performance.now();
+    const lagMonitor = setInterval(() => {
+      const current = performance.now();
+      const stall = current - lastTick - LAG_SAMPLE_MS;
+      lastTick = current;
+      if (stall > LAG_THRESHOLD_MS) {
+        peakLagMs = Math.min(LAG_MAX_BONUS_MS, Math.max(lagBonus(), stall));
+        peakLagAt = now();
+        log(`host_event_loop_lag_ms=${Math.round(stall)} gap_slack_bonus_ms=${Math.round(peakLagMs)}`);
+      }
+    }, LAG_SAMPLE_MS);
+    lagMonitor.unref?.();
+  }
+
   // Here: a poll of its is open, or one was answered a moment ago and the next is on its way.
   const connected = (machineId: string): boolean => {
     if (waiting.has(machineId)) return true;
     const held = online.get(machineId);
-    return held !== undefined && now() - held.endedAt < options.gapSlackMs();
+    return held !== undefined && now() - held.endedAt < options.gapSlackMs() + lagBonus();
   };
 
   // §6: while the ledger cannot take a write, no node is given anything to do, and what was

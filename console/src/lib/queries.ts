@@ -3,6 +3,7 @@
 // the page in view. Whatever is on screen is read again when the service says the ledger
 // changed (live.ts); only what the ledger does not keep (whether a machine is connected,
 // the self-check, the service's own state, what a Run is doing now) is also read on a clock.
+import type { QueryClient } from '@tanstack/react-query';
 import { api } from './api.ts';
 import type { ComposerReferenceCatalogue } from '@shared/composer-references.ts';
 import type { ExecutorFleetStatus } from '@shared/executor-updates.ts';
@@ -51,12 +52,50 @@ export const settingsQuery = {
   refetchInterval: POLL_MS,
 };
 
+type RawAccountsPayload = Omit<AccountsAndMachines, 'machines' | 'pools' | 'invites'>;
+type RawMachinesPayload = Pick<AccountsAndMachines, 'machines' | 'pools' | 'invites' | 'host_entry' | 'host_machine' | 'public_url'>;
+
+// Coalesce concurrent requests initiated in the same synchronous JS tick (e.g. Shell's
+// `accountsOnlyQuery` + page's `accountsQuery` mounting or invalidating together), while
+// never coalescing a fresh post-mutation refetch onto an older still-in-flight read.
+function coalesceSameTick<T>(fn: () => Promise<T>): () => Promise<T> {
+  let pending: Promise<T> | null = null;
+  return () => {
+    if (pending === null) {
+      pending = fn();
+      queueMicrotask(() => { pending = null; });
+    }
+    return pending;
+  };
+}
+
+const fetchRawAccounts = coalesceSameTick(() => api<RawAccountsPayload>('/api/accounts'));
+const fetchRawMachines = coalesceSameTick(() => api<RawMachinesPayload>('/api/machines'));
+
 // The console's two pages of logins and machines (账号 and 机器) read the same service
 // answer: one query, so a page come to from the other one is already answered.
 export const accountsQuery = {
   queryKey: [PAGE, 'accounts-and-machines'],
+  queryFn: async ({ client }: { client: QueryClient }): Promise<AccountsAndMachines> => {
+    const [accounts, machines] = await Promise.all([fetchRawAccounts(), fetchRawMachines()]);
+    const merged: AccountsAndMachines = { ...accounts, ...machines };
+    client.setQueryData(accountsOnlyQuery.queryKey, merged);
+    return merged;
+  },
+  refetchInterval: POLL_MS,
+};
+
+// Lightweight accounts/quota query for chrome widgets (e.g. Shell `AccountQuotaPopover`):
+// reads backend SSOT `logical_accounts` from `/api/accounts` alone without polling `/api/machines`.
+// Falls back to `/api/machines` only for legacy payloads lacking `logical_accounts`.
+export const accountsOnlyQuery = {
+  queryKey: [PAGE, 'accounts-only'],
   queryFn: async (): Promise<AccountsAndMachines> => {
-    const [accounts, machines] = await Promise.all([api<Omit<AccountsAndMachines, 'machines' | 'pools' | 'invites'>>('/api/accounts'), api<Pick<AccountsAndMachines, 'machines' | 'pools' | 'invites' | 'host_entry' | 'host_machine' | 'public_url'>>('/api/machines')]);
+    const accounts = await fetchRawAccounts();
+    if (Array.isArray(accounts.logical_accounts)) {
+      return { ...accounts, machines: [], pools: [], invites: [] };
+    }
+    const machines = await fetchRawMachines();
     return { ...accounts, ...machines };
   },
   refetchInterval: POLL_MS,

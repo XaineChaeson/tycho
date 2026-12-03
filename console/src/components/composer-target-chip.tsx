@@ -48,9 +48,13 @@ export function ComposerTargetChip({
 }: ComposerTargetChipProps) {
   const { t } = useI18n();
   const client = useQueryClient();
-  const { data: accountsData, isError: accountsError } = useQuery({ ...accountsQuery, retry: false });
-  const { data: projects } = useQuery({ ...projectsQuery, retry: false });
   const [open, setOpen] = useState(false);
+  const { data: accountsData, isError: accountsError } = useQuery({
+    ...accountsQuery,
+    retry: false,
+    refetchInterval: open ? accountsQuery.refetchInterval : false,
+  });
+  const { data: projects } = useQuery({ ...projectsQuery, retry: false });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

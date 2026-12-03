@@ -55,13 +55,13 @@ import { effectiveRouteOfLogin, equivalentSlotKeys, normalizeDispatchSlotsConfig
 import { dispatchOrderKey } from './settings.ts';
 import { ROUTER_RECEIPT, type RouterCallTrace } from '../shared/trajectory.ts';
 import { repoUrlsOf } from '../shared/sources.ts';
-import { parseTaskPrefer } from '../shared/tasks.ts';
+import { parseTaskPrefer, type PlacedBy } from '../shared/tasks.ts';
 import { NO_PAGE_LOGIN_TEXT, UNSUPPORTED_TEXT } from '../shared/claude-login.ts';
 import { NO_DEVICE_LOGIN_TEXT } from '../shared/codex-login.ts';
 import { NO_MACHINE_SIGN_IN_TEXT } from '../shared/sign-in.ts';
 import { isCodexOAuthLease, isCodexOAuthSecret } from '../adapters/codex-auth.ts';
 import type { Login, Snapshot } from '../runner/snapshot.ts';
-import type { ConsoleSession, Ctx, InviteRow, Ledger, AccountRecord, MachineRecord, RunRow, TaskRow } from './ledger.ts';
+import type { ConsoleSession, Ctx, InviteRow, Ledger, AccountRecord, MachineRecord, RunAssignmentRow, RunMetaRow, RunRow, TaskRow } from './ledger.ts';
 import { performanceQuery, readPerformance } from './performance.ts';
 import type { LoginMode, MessageRow, ProjectRow } from './messages.ts';
 import {
@@ -88,7 +88,7 @@ import { ownLoginHere } from './executor-status.ts';
 import { parsePoolLoginId, poolVersionCounts } from '../shared/node-pools.ts';
 import { executorAuthState } from '../shared/node-protocol.ts';
 import { classifyMachine, isUnreviewedAiDecision, taskBucketOf, type AttentionOwner, type TaskBucket } from '../shared/task-semantics.ts';
-import { buildLogicalLoginAliasMap, computeFleetMachineCounts, resolveBackendLogicalAccounts } from './logical-accounts.ts';
+import { buildLogicalLoginAliasMap, computeFleetMachineCounts, resolveBackendLogicalAccounts, type BackendMachineInput } from './logical-accounts.ts';
 import type { Wait } from './pick.ts';
 import { candidateLogins } from './pick.ts';
 import { createLoginLimit } from './login-limit.ts';
@@ -363,8 +363,14 @@ export function hydrateMessageEvent(
   return { ...record, ...(attachments.length > 0 ? { attachments } : {}), ...(hasReferences ? { references } : {}) };
 }
 
-export function createStream({ keepaliveMs = KEEPALIVE_MS }: { keepaliveMs?: number } = {}): Stream {
+const CHANGED_COALESCE_MS = 200;
+
+export function createStream({
+  keepaliveMs = KEEPALIVE_MS,
+  changedCoalesceMs = CHANGED_COALESCE_MS,
+}: { keepaliveMs?: number; changedCoalesceMs?: number } = {}): Stream {
   const clients = new Map<ServerResponse, { owner: string | undefined; runs: Set<string>; valid?: () => boolean }>();
+  let changedTimer: ReturnType<typeof setTimeout> | undefined;
 
   // Whatever a slow reader has not taken stays in this process. Cut off, it reads the
   // snapshot again when it reconnects, which is the same as having missed an event.
@@ -373,6 +379,19 @@ export function createStream({ keepaliveMs = KEEPALIVE_MS }: { keepaliveMs?: num
     if (client.writableLength <= MAX_STREAM_BUFFER_BYTES) return;
     clients.delete(client);
     client.destroy();
+  }
+
+  function broadcast(frame: string, runId?: string): void {
+    for (const [client, subscription] of clients) {
+      if (runId !== undefined && !subscription.runs.has(runId)) continue;
+      send(client, frame);
+    }
+  }
+
+  function flushChanged(): void {
+    changedTimer = undefined;
+    if (clients.size === 0) return;
+    broadcast('event: changed\ndata: {}\n\n');
   }
 
   function heartbeat(): void {
@@ -391,11 +410,19 @@ export function createStream({ keepaliveMs = KEEPALIVE_MS }: { keepaliveMs?: num
       return clients.size;
     },
     publish(event, data) {
-      const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-      for (const [client, subscription] of clients) {
-        if (event === 'run_event' && !subscription.runs.has((data as { run_id: string }).run_id)) continue;
-        send(client, frame);
+      // Fixed-window coalescing for invalidation-only `changed` signals: a rapid burst of
+      // ledger writes collapses into one `event: changed\ndata: {}\n\n` frame per window
+      // without delaying live `message`, `delta`, `task`, or `run_event` frames.
+      if (event === 'changed' && changedCoalesceMs > 0) {
+        if (clients.size === 0) return;
+        if (changedTimer === undefined) {
+          changedTimer = setTimeout(flushChanged, changedCoalesceMs);
+          changedTimer.unref?.();
+        }
+        return;
       }
+      const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+      broadcast(frame, event === 'run_event' ? (data as { run_id: string }).run_id : undefined);
     },
     attach(response, owner, runs = [], valid) {
       response.writeHead(200, {
@@ -419,6 +446,10 @@ export function createStream({ keepaliveMs = KEEPALIVE_MS }: { keepaliveMs?: num
     },
     close() {
       clearInterval(keepalive);
+      if (changedTimer !== undefined) {
+        clearTimeout(changedTimer);
+        changedTimer = undefined;
+      }
       for (const client of clients.keys()) client.end();
       clients.clear();
     },
@@ -902,16 +933,38 @@ export function createHttp(options: HttpOptions) {
     return ledger.activeReview(taskId);
   }
 
-  function assignmentOf(task: {
-    id: string;
-    state: string;
-    tier?: string | null;
-    login_id?: string | null;
-    machine_id?: string | null;
-  }): TaskAssignment {
+  interface PresentBatch {
+    latestAssignments?: ReadonlyMap<string, RunAssignmentRow>;
+    placements?: ReadonlyMap<string, PlacedBy>;
+    resumableIds?: ReadonlySet<string>;
+  }
+
+  function batchPresentContext(taskIds: readonly string[]): PresentBatch {
+    if (taskIds.length === 0) {
+      return { latestAssignments: new Map(), placements: new Map(), resumableIds: new Set() };
+    }
+    const latestAssignments = ledger.latestRunAssignments(taskIds);
+    const runIds = [...latestAssignments.values()].map((run) => run.id);
+    const placements = ledger.placementsOf(runIds);
+    const resumableIds = ledger.resumableTaskIds(taskIds);
+    return { latestAssignments, placements, resumableIds };
+  }
+
+  function assignmentOf(
+    task: {
+      id: string;
+      state: string;
+      tier?: string | null;
+      login_id?: string | null;
+      machine_id?: string | null;
+    },
+    batch?: PresentBatch,
+  ): TaskAssignment {
     const tier = task.tier ?? null;
     const pinnedLoginId = task.login_id ?? null;
-    const latestRun = ledger.listRuns(task.id).at(-1);
+    const latestRun = batch?.latestAssignments !== undefined
+      ? batch.latestAssignments.get(task.id)
+      : ledger.latestRunAssignments([task.id]).get(task.id);
 
     let loginName: string | null = null;
     let executor: string | null = null;
@@ -921,17 +974,13 @@ export function createHttp(options: HttpOptions) {
     if (latestRun) {
       const runLogin = latestRun.login_id ? options.logins.get(latestRun.login_id) : undefined;
       loginName = runLogin?.name ?? latestRun.login_name ?? latestRun.login_id ?? null;
-      let runExecutor: string | null = null;
-      try {
-        const snapshot = JSON.parse(latestRun.snapshot_json) as { executor?: unknown };
-        if (typeof snapshot.executor === 'string' && snapshot.executor !== '') runExecutor = snapshot.executor;
-      } catch {
-        // ignore malformed snapshot
-      }
-      executor = runExecutor ?? runLogin?.executor ?? null;
+      // Login executor is immutable; only fall back to PK json_extract when the login was deleted.
+      executor = runLogin?.executor ?? ledger.runExecutorOf(latestRun.id) ?? null;
       const machine = latestRun.machine_id ? options.machines.get(latestRun.machine_id) : undefined;
       machineName = machine?.id ?? latestRun.machine_id ?? (latestRun.host || null);
-      placedBy = ledger.placementOf(latestRun.id) ?? null;
+      placedBy = batch?.placements !== undefined
+        ? (batch.placements.get(latestRun.id) ?? null)
+        : (ledger.placementOf(latestRun.id) ?? null);
     } else {
       if (pinnedLoginId !== null) {
         const pinnedLogin = options.logins.get(pinnedLoginId);
@@ -968,11 +1017,12 @@ export function createHttp(options: HttpOptions) {
     thread_archived_at?: string | null; created_at?: string; summary?: WorkSummary;
   }>(
     task: T,
-    { prefer: withPrefer = true, leadNames, handoffs, attentionCtx }: {
+    { prefer: withPrefer = true, leadNames, handoffs, attentionCtx, batch }: {
       prefer?: boolean;
       leadNames?: ReadonlyMap<string, string>;
       handoffs?: ReadonlyMap<string, 'router_processing' | 'router_queued'>;
       attentionCtx?: AttentionContext;
+      batch?: PresentBatch;
     } = {},
   ) {
     const loginId = (task as { login_id?: string | null }).login_id;
@@ -994,7 +1044,9 @@ export function createHttp(options: HttpOptions) {
         if (Array.isArray(parsedLabels)) targetLabels = parsedLabels.filter((x): x is string => typeof x === 'string');
       } catch { /* ignore malformed legacy json */ }
     }
-    const resumable = ledger.isTaskResumable(task.id);
+    const resumable = batch?.resumableIds !== undefined
+      ? batch.resumableIds.has(task.id)
+      : ledger.isTaskResumable(task.id);
     const threadPinned = Boolean(rawPinned);
     const threadArchivedAt = rawArchivedAt ?? null;
     const threadLifecycle = threadLifecycleOf(
@@ -1047,7 +1099,7 @@ export function createHttp(options: HttpOptions) {
       lead_name: leadName,
       ...ledger.taskSourceView(task),
       ...(targetLabels === undefined ? {} : { target_labels: targetLabels }),
-      assignment: assignmentOf(task),
+      assignment: assignmentOf(task, batch),
       resumable,
       thread_pinned: threadPinned,
       thread_archived_at: threadArchivedAt,
@@ -1909,6 +1961,18 @@ export function createHttp(options: HttpOptions) {
     };
   }
 
+  function runMetaView(run: RunMetaRow, placements?: ReadonlyMap<string, PlacedBy>) {
+    const runLogin = run.login_id ? options.logins.get(run.login_id) : undefined;
+    return {
+      ...run,
+      executor: runLogin?.executor ?? ledger.runExecutorOf(run.id) ?? null,
+      placed_by: placements !== undefined ? (placements.get(run.id) ?? null) : (options.ledger.placementOf(run.id) ?? null),
+      receipt: run.receipt_json === null ? null : JSON.parse(run.receipt_json),
+      report_files: reportFilesOf(run, ledger.runReport(run.id)),
+      error: runErrorView(run, (id) => options.logins.get(id)?.name),
+    };
+  }
+
   // Review on a Task's page (roles-and-tiers.md): for a review, what it is bound to
   // and what it concluded; for any Task, the reviews of it, why it cannot be accepted yet,
   // and the times a rejection moved it up a tier. All as the ledger holds it.
@@ -2021,6 +2085,10 @@ export function createHttp(options: HttpOptions) {
     const activeRev = task.state === 'ready' ? ledger.activeReview(task.id) : null;
     const taskSum = workSummary(task.id, attentionCtx);
     const workSum = workSummary(work.id, attentionCtx);
+    const childrenRows = ledger.listTasks().filter(({ parent_id }) => parent_id === taskId);
+    const childIds = childrenRows.map((child) => child.id);
+    const childBatch = batchPresentContext(childIds);
+    const childLatestMeta = ledger.latestRunsMeta(childIds);
     return {
       task: { ...present({ ...task, summary: taskSum }, { leadNames, handoffs, attentionCtx }), summary: taskSum },
       review: reviewView(task),
@@ -2042,12 +2110,13 @@ export function createHttp(options: HttpOptions) {
       }),
       summary: taskSum,
       work: { ...present({ ...work, summary: workSum }, { leadNames, handoffs, attentionCtx }), summary: workSum },
-      children: ledger.listTasks().filter(({ parent_id }) => parent_id === taskId).map((child) => {
+      children: childrenRows.map((child) => {
         const childSum = workSummary(child.id, attentionCtx);
+        const latestMeta = childLatestMeta.get(child.id);
         return {
-          ...present({ ...child, summary: childSum }, { leadNames, handoffs, attentionCtx }),
+          ...present({ ...child, summary: childSum }, { leadNames, handoffs, attentionCtx, batch: childBatch }),
           summary: childSum,
-          latest_run: ledger.listRuns(child.id).map(runView).at(-1) ?? null,
+          latest_run: latestMeta ? runMetaView(latestMeta, childBatch.placements) : null,
         };
       }),
       runs: runs.map(runView),
@@ -2101,11 +2170,18 @@ export function createHttp(options: HttpOptions) {
     const dailyEnded7d = dailyKeys.map((day) => ({ day, count: dailyCounts.get(day) ?? 0 }));
     const leadNames = ledger.leadNamesById();
     const { handoffs } = attentionCtx;
-    const works = currentWorks(activeListed).map((work) => ({
-      ...tasks.get(work.id)!,
-      ...present(work, { leadNames, handoffs, attentionCtx }),
-      latest_run: ledger.listRuns(work.id).map(runView).at(-1) ?? null,
-    }));
+    const shownWorks = currentWorks(activeListed);
+    const shownWorkIds = shownWorks.map((work) => work.id);
+    const workBatch = batchPresentContext(shownWorkIds);
+    const latestWorkRuns = ledger.latestRunsMeta(shownWorkIds);
+    const works = shownWorks.map((work) => {
+      const latestMeta = latestWorkRuns.get(work.id);
+      return {
+        ...tasks.get(work.id)!,
+        ...present(work, { leadNames, handoffs, attentionCtx, batch: workBatch }),
+        latest_run: latestMeta ? runMetaView(latestMeta, workBatch.placements) : null,
+      };
+    });
     const moving = works.filter(({ summary }) => [...MOVING].some((state) => summary.counts[state]) || Boolean(summary.counts.in_review) || Boolean(summary.counts.router_ready));
     const scheduled = works.filter(({ summary }) => summary.dot === 'waiting_timer');
     const reviewTaskIds = new Set(all.filter((t) => t.review_of_json !== null).map((t) => t.id));
@@ -2450,8 +2526,10 @@ export function createHttp(options: HttpOptions) {
 
   // The queued Tasks a login may be given: those pinned to it and those that name no
   // login and could run as it (respecting project overrides and disabled priority slots).
-  function queuedFor(loginId: string): number {
-    return ledger.listTasks({ states: ['queued'] }).filter((task) => {
+  function queuedFor(loginId: string, queuedTasks?: readonly TaskRow[]): number {
+    const tasks = queuedTasks ?? ledger.listTasks({ states: ['queued'] });
+    if (tasks.length === 0) return 0;
+    return tasks.filter((task) => {
       if (task.login_id !== null && ledger.loginRefusal(task, task.login_id) !== undefined) return false;
       const candidates = candidateLogins(task, ledger.loginPool(task).ids, options.logins, ledger.loginOrder(task.tier, task.project_id));
       const matched = candidates.find(({ id }) => id === loginId);
@@ -2467,7 +2545,10 @@ export function createHttp(options: HttpOptions) {
   // Every tier goes out as the value the ledger holds, kind and all: a page that cannot
   // tell content from a place on the machine would write one back as the other. A bare
   // string is still taken on the way in as the place it always was.
-  function accountView(account: AccountRecord) {
+  function accountView(
+    account: AccountRecord,
+    batch?: { activeRunsByLogin?: ReadonlyMap<string, number>; queuedTasks?: readonly TaskRow[] },
+  ) {
     const now = (options.now ?? Date.now)();
     // When the token this account holds came in, and when it is expected to run out: the
     // derivation the scan and the self-check use is the ledger's (docs/design/native-login.md
@@ -2501,10 +2582,10 @@ export function createHttp(options: HttpOptions) {
       // is what the owner set.
       models: options.models?.state(account.id) ?? { list: [], at: null, refreshing: false },
       // What the service has learned by using it; none of it is the owner's to set.
-      status: loginStatus(ledger, account, now),
+      status: loginStatus(ledger, account, now, batch?.activeRunsByLogin),
       created_at: account.created_at,
       updated_at: account.updated_at,
-      queued_tasks: queuedFor(account.id),
+      queued_tasks: queuedFor(account.id, batch?.queuedTasks),
     };
   }
 
@@ -2513,8 +2594,8 @@ export function createHttp(options: HttpOptions) {
     return judge === undefined ? entry : judge(entry);
   };
 
-  function poolMemberStats(poolId: string, executor: string) {
-    const members = options.machines.list().filter((m) => m.poolId === poolId && m.leftAt === undefined);
+  function poolMemberStats(poolId: string, executor: string, allMachines?: readonly MachineRecord[]) {
+    const members = (allMachines ?? options.machines.list()).filter((m) => m.poolId === poolId && m.leftAt === undefined);
     const online = members.filter((m) => options.nodes.connected(m.id) && m.drainAt === undefined);
     const ownerKeys = new Set<string>();
     let signedIn = 0;
@@ -2539,12 +2620,15 @@ export function createHttp(options: HttpOptions) {
     };
   }
 
-  function poolLoginView(login: Login) {
+  function poolLoginView(
+    login: Login,
+    batch?: { allMachines?: readonly MachineRecord[]; activeRunsByLogin?: ReadonlyMap<string, number>; queuedTasks?: readonly TaskRow[] },
+  ) {
     const now = (options.now ?? Date.now)();
     const poolId = login.poolId ?? parsePoolLoginId(login.id)?.poolId ?? '';
     const pool = poolId ? ledger.nodePools?.getPool(poolId) : undefined;
     const identity = ledger.loginState(login.id).identity;
-    const stats = poolId ? poolMemberStats(poolId, login.executor) : { member_count: 0, online_members: 0, signed_in_members: 0, identity_mixed: false, probeMachineId: null };
+    const stats = poolId ? poolMemberStats(poolId, login.executor, batch?.allMachines) : { member_count: 0, online_members: 0, signed_in_members: 0, identity_mixed: false, probeMachineId: null };
     return {
       id: login.id,
       name: login.name,
@@ -2564,8 +2648,8 @@ export function createHttp(options: HttpOptions) {
       member_count: stats.member_count,
       online_members: stats.online_members,
       signed_in_members: stats.signed_in_members,
-      status: loginStatus(ledger, login, now),
-      queued_tasks: queuedFor(login.id),
+      status: loginStatus(ledger, login, now, batch?.activeRunsByLogin),
+      queued_tasks: queuedFor(login.id, batch?.queuedTasks),
     };
   }
 
@@ -2993,8 +3077,14 @@ export function createHttp(options: HttpOptions) {
 
   const accountsPage = () => {
     const now = (options.now ?? Date.now)();
+    const allMachines = options.machines.list();
+    const allAccounts = options.accounts.list();
+    const allMachineLogins = options.logins.machineLogins();
+    const activeRunsByLogin = typeof ledger.activeRunsByLogin === 'function' ? ledger.activeRunsByLogin() : undefined;
+    const queuedTasks = ledger.listTasks({ states: ['queued'] });
+    const viewBatch = { allMachines, activeRunsByLogin, queuedTasks };
     const poolLogins = typeof ledger.listPoolLocalLogins === 'function' ? ledger.listPoolLocalLogins() : [];
-    const poolViews = poolLogins.map(poolLoginView);
+    const poolViews = poolLogins.map((login) => poolLoginView(login, viewBatch));
     const activePoolLogins = poolLogins.filter((login, idx) => {
       const view = poolViews[idx]!;
       return view.signed_in_members > 0
@@ -3002,11 +3092,11 @@ export function createHttp(options: HttpOptions) {
         || view.status?.rest !== null
         || view.status?.rejected === true;
     });
-    const accounts = options.accounts.list().map((account) => accountView(account));
+    const accounts = allAccounts.map((account) => accountView(account, viewBatch));
     const loginAliases = typeof ledger.loginAliases === 'function' ? ledger.loginAliases() : {};
     const loginTelemetry = typeof ledger.recentLoginTelemetry === 'function' ? ledger.recentLoginTelemetry() : {};
     const loginGroups = groupLogins([
-      ...options.accounts.list().map((account) => ({
+      ...allAccounts.map((account) => ({
         login_id: account.id,
         executor: account.executor,
         machine: null,
@@ -3014,7 +3104,7 @@ export function createHttp(options: HttpOptions) {
           ? (account.provider as { line: string }).line
           : ledger.loginState(account.id).identity.routeLabel ?? null,
       })),
-      ...options.logins.machineLogins().map((login) => ({
+      ...allMachineLogins.map((login) => ({
         login_id: login.id,
         executor: login.executor,
         machine: login.machine,
@@ -3032,9 +3122,52 @@ export function createHttp(options: HttpOptions) {
         };
       }),
     ], now).filter((group) => group.length > 1).map((group) => group.map((row) => row.login_id));
+    // Decoupled from `machineView()`: logical-account resolution only needs machine lifecycle,
+    // connection status, and configured machine-login status — zero per-machine `run` scans.
+    const machineLoginsByMachine = new Map<string, Login[]>();
+    for (const login of allMachineLogins) {
+      if (!login.machine) continue;
+      const list = machineLoginsByMachine.get(login.machine);
+      if (list) list.push(login);
+      else machineLoginsByMachine.set(login.machine, [login]);
+    }
+    const lightMachines: BackendMachineInput[] = allMachines.map((machine) => {
+      const reported = options.nodes.reportedExecutors(machine.id);
+      const said = new Map((reported?.executors ?? []).map((each) => [each.executor, each]));
+      const configured = machineLoginsByMachine.get(machine.id) ?? [];
+      return {
+        id: machine.id,
+        pool_id: machine.poolId ?? null,
+        node: {
+          connected: options.nodes.connected(machine.id),
+          ephemeral: machine.ephemeral === true,
+          ends: machine.ephemeral === true || machine.poolId !== undefined
+            ? { left_at: machine.leftAt ?? null, drain_at: machine.drainAt ?? null }
+            : null,
+        },
+        logins: configured.map((held) => {
+          const reportedStatus = said.get(held.executor) ?? null;
+          const signedIn = reportedStatus?.installed ? reportedStatus.logged_in : null;
+          const state = ledger.loginState(held.id);
+          const identity = reportedStatus?.installed === false || signedIn === false ? undefined : state.identity;
+          return {
+            id: held.id,
+            executor: held.executor,
+            configured: true,
+            account_label: identity?.accountLabel ?? null,
+            plan_label: identity?.planLabel ?? null,
+            route_label: identity?.routeLabel ?? null,
+            tiers: held.tiers ?? {},
+            status: loginStatus(ledger, held, now, activeRunsByLogin),
+            refused: loginRefused(state, null),
+            usable_here: ownLoginHere(reportedStatus),
+          };
+        }),
+      };
+    });
     const logicalAccounts = resolveBackendLogicalAccounts({
       accounts,
-      machines: options.machines.list().map((machine) => machineView(machine)),
+      machines: lightMachines,
       pool_logins: poolViews,
       login_groups: loginGroups,
       login_aliases: loginAliases,
@@ -4329,20 +4462,48 @@ export function createHttp(options: HttpOptions) {
     return { list: [], at: null, refreshing: false, reason };
   }
 
+  interface MachineFleetBatch {
+    roundsByMachine?: ReadonlyMap<string, { active: number; unread: number }>;
+    lastActivityByMachine?: ReadonlyMap<string, string | null>;
+    unfinishedTasksByMachine?: ReadonlyMap<string, { task_id: string; title: string; state: string }[]>;
+    activeRunsByLogin?: ReadonlyMap<string, number>;
+    queuedTasks?: readonly TaskRow[];
+    allMachineLogins?: readonly Login[];
+    loginAliases?: Readonly<Record<string, string>>;
+  }
+
+  function batchMachineFleet(): MachineFleetBatch {
+    return {
+      roundsByMachine: typeof ledger.roundsByMachine === 'function' ? ledger.roundsByMachine() : undefined,
+      lastActivityByMachine: typeof ledger.nodePools?.lastActivityByMachine === 'function' ? ledger.nodePools.lastActivityByMachine() : undefined,
+      unfinishedTasksByMachine: typeof ledger.nodePools?.unfinishedTasksByMachine === 'function' ? ledger.nodePools.unfinishedTasksByMachine() : undefined,
+      activeRunsByLogin: typeof ledger.activeRunsByLogin === 'function' ? ledger.activeRunsByLogin() : undefined,
+      queuedTasks: ledger.listTasks({ states: ['queued'] }),
+      allMachineLogins: options.logins.machineLogins(),
+      loginAliases: typeof ledger.loginAliases === 'function' ? ledger.loginAliases() : {},
+    };
+  }
+
   // A machine's own login of one executor as the machines page shows it: what the machine
   // last said about being signed in and about its models, the owner's settings for it when
   // there are any, and what the service has learned using it.
   // `reported` is what the machine said of this executor, null when it said nothing of it;
   // `at` is when it said so.
-  function machineLoginView(machine: MachineRecord, executor: string, reported: NodeExecutorStatus | null, at: string | null) {
+  function machineLoginView(
+    machine: MachineRecord,
+    executor: string,
+    reported: NodeExecutorStatus | null,
+    at: string | null,
+    batch?: MachineFleetBatch,
+  ) {
     const signedIn = reported?.installed ? reported.logged_in : null;
-    const held = options.logins.machineLogins().find((login) => login.machine === machine.id && login.executor === executor);
+    const held = (batch?.allMachineLogins ?? options.logins.machineLogins()).find((login) => login.machine === machine.id && login.executor === executor);
     const id = held?.id ?? null;
     const now = (options.now ?? Date.now)();
     const state = id === null ? undefined : ledger.loginState(id);
     const identity = reported?.installed === false || signedIn === false ? undefined
       : id === null ? reported?.identity : state?.identity;
-    const aliases = typeof ledger.loginAliases === 'function' ? ledger.loginAliases() : {};
+    const aliases = batch?.loginAliases ?? (typeof ledger.loginAliases === 'function' ? ledger.loginAliases() : {});
     return {
       id, name: `${machine.id}/${executor}`, kind: 'machine' as const, machine: machine.id, executor, signed_in: signedIn,
       display_name: id ? aliases[id] ?? null : null,
@@ -4359,9 +4520,9 @@ export function createHttp(options: HttpOptions) {
       permission_mode: held?.permissionMode ?? null,
       timeout_ms: held?.timeoutMs ?? null,
       max_runs: held?.maxRuns ?? null,
-      status: held === undefined ? { active_runs: 0, max_runs: null, rest: null, usage: [] } : loginStatus(ledger, held, now),
+      status: held === undefined ? { active_runs: 0, max_runs: null, rest: null, usage: [] } : loginStatus(ledger, held, now, batch?.activeRunsByLogin),
       models: machineModels(machine, reported, at),
-      queued_tasks: held === undefined ? 0 : queuedFor(held.id),
+      queued_tasks: held === undefined ? 0 : queuedFor(held.id, batch?.queuedTasks),
       // The two facts dispatch goes by, from the one place each is judged: whether its
       // executor refused it under a round, and whether its machine's word lets it work there.
       refused: loginRefused(state, null),
@@ -4376,10 +4537,11 @@ export function createHttp(options: HttpOptions) {
   const buildPoolView = (
     pool: ReturnType<NonNullable<Ledger['nodePools']>['listPools']>[number],
     allMachines: readonly MachineRecord[] = options.machines.list(),
+    roundsByMachine?: ReadonlyMap<string, { active: number; unread: number }>,
   ) => {
     const members = allMachines.filter((m) => m.poolId === pool.id && m.leftAt === undefined);
     const online = members.filter((m) => options.nodes.connected(m.id) && m.drainAt === undefined);
-    const busy = online.filter((m) => ledger.roundsOn(m.id).active > 0);
+    const busy = online.filter((m) => (roundsByMachine ? (roundsByMachine.get(m.id)?.active ?? 0) : ledger.roundsOn(m.id).active) > 0);
     return {
       id: pool.id,
       name: pool.name,
@@ -4402,7 +4564,7 @@ export function createHttp(options: HttpOptions) {
     };
   };
 
-  const machineView = (machine: MachineRecord) => {
+  const machineView = (machine: MachineRecord, batch?: MachineFleetBatch) => {
     // What the machine last said was running on it, counted as what it is: the rounds with a
     // process, and the ones it could not read. The rounds it merely holds are neither (§4.3).
     const runs = options.nodes.reportedRuns(machine.id);
@@ -4421,11 +4583,17 @@ export function createHttp(options: HttpOptions) {
     // Its own logins: every executor it says it is signed in to, and every one the owner has
     // set up here, signed in now or not (docs/design/accounts-machines-decoupled.md).
     const said = new Map((reported?.executors ?? []).map((each) => [each.executor, each]));
-    const set = options.logins.machineLogins().filter((login) => login.machine === machine.id).map(({ executor }) => executor);
+    const set = (batch?.allMachineLogins ?? options.logins.machineLogins()).filter((login) => login.machine === machine.id).map(({ executor }) => executor);
     const own = [...new Set([...[...said.values()].filter((each) => each.installed && each.logged_in !== false).map(({ executor }) => executor), ...set])];
-    const rounds = ledger.roundsOn(machine.id);
-    const unfinishedTasks = ledger.nodePools?.unfinishedTasksOnMachine(machine.id) ?? [];
-    const lastActivity = ledger.nodePools?.lastActivityOnMachine(machine.id) ?? null;
+    const rounds = batch?.roundsByMachine !== undefined
+      ? (batch.roundsByMachine.get(machine.id) ?? { active: 0, unread: 0 })
+      : ledger.roundsOn(machine.id);
+    const unfinishedTasks = batch?.unfinishedTasksByMachine !== undefined
+      ? (batch.unfinishedTasksByMachine.get(machine.id) ?? [])
+      : (ledger.nodePools?.unfinishedTasksOnMachine(machine.id) ?? []);
+    const lastActivity = batch?.lastActivityByMachine !== undefined
+      ? (batch.lastActivityByMachine.get(machine.id) ?? null)
+      : (ledger.nodePools?.lastActivityOnMachine(machine.id) ?? null);
     const { machine_class, lifecycle } = classifyMachine({
       poolId: machine.poolId ?? null,
       ephemeral: machine.ephemeral === true,
@@ -4445,7 +4613,7 @@ export function createHttp(options: HttpOptions) {
       active_runs: rounds.active,
       idle_since: rounds.active > 0 ? null : (lastActivity ?? machine.joinedAt ?? null),
       unfinished_tasks: unfinishedTasks,
-      logins: own.map((executor) => machineLoginView(machine, executor, said.get(executor) ?? null, reported?.at ?? null)),
+      logins: own.map((executor) => machineLoginView(machine, executor, said.get(executor) ?? null, reported?.at ?? null, batch)),
       // Which client it is, and whether it is here now. Nothing here is a secret; the token's
       // hash never leaves the ledger.
       node: {
@@ -5263,10 +5431,12 @@ export function createHttp(options: HttpOptions) {
       const all = ledger.listTasks();
       const attentionCtx = buildAttentionContext(all);
       const summarize = workSummaries(all, ledger.listApprovalCards(), { isDelegatedReady: attentionCtx.isDelegatedReadyById });
+      const summaries = ledger.listTaskSummaries();
+      const batch = batchPresentContext(summaries.map((task) => task.id));
       sendJson(response, 200, {
-        tasks: ledger.listTaskSummaries().map((task) => {
+        tasks: summaries.map((task) => {
           const sum = summarize(task.id);
-          return { ...present({ ...task, summary: sum }, { leadNames, handoffs: attentionCtx.handoffs, attentionCtx }), summary: sum };
+          return { ...present({ ...task, summary: sum }, { leadNames, handoffs: attentionCtx.handoffs, attentionCtx, batch }), summary: sum };
         }),
       });
       return;
@@ -5277,10 +5447,12 @@ export function createHttp(options: HttpOptions) {
     const { all, works, attentionCtx } = listWorks();
     const shown = currentWorksPerProject(works);
     const kids = descendants(all, shown);
-    const spansByTask = ledger.listRunSpans([...shown.map((t) => t.id), ...kids.map((t) => t.id)]);
+    const taskIds = [...shown.map((t) => t.id), ...kids.map((t) => t.id)];
+    const spansByTask = ledger.listRunSpans(taskIds);
+    const batch = batchPresentContext(taskIds);
     sendJson(response, 200, {
-      tasks: shown.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx }), run_spans: spansByTask.get(task.id) ?? [] })),
-      children: kids.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx }), run_spans: spansByTask.get(task.id) ?? [] })),
+      tasks: shown.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx, batch }), run_spans: spansByTask.get(task.id) ?? [] })),
+      children: kids.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx, batch }), run_spans: spansByTask.get(task.id) ?? [] })),
       ended_counts: endedCountsByProject(works),
     });
   }
@@ -5316,11 +5488,13 @@ export function createHttp(options: HttpOptions) {
       .sort(byEnding);
     const rest = mark ? matched.filter((work) => byEnding(mark, work) < 0) : matched;
     const page = rest.slice(0, limit);
+    const kids = descendants(all, page);
+    const batch = batchPresentContext([...page.map((w) => w.id), ...kids.map((c) => c.id)]);
     const last = page.at(-1);
     sendJson(response, 200, {
       total: matched.length,
-      works: page.map((work) => present(work, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx })),
-      children: descendants(all, page).map((child) => present(child, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx })),
+      works: page.map((work) => present(work, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx, batch })),
+      children: kids.map((child) => present(child, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx, batch })),
       next: last && rest.length > limit ? `${last.summary.ended_at ?? ''}|${last.id}` : null,
     });
   }
@@ -5795,9 +5969,10 @@ export function createHttp(options: HttpOptions) {
       method: 'GET', path: '/api/machines', outside: true,
       handle: ({ request, response }) => {
         const allMachines = options.machines.list();
+        const fleetBatch = batchMachineFleet();
 
-        const pools = (ledger.nodePools?.listPools() ?? []).map((pool) => buildPoolView(pool, allMachines));
-        const mappedMachines = allMachines.map((machine) => machineView(machine));
+        const pools = (ledger.nodePools?.listPools() ?? []).map((pool) => buildPoolView(pool, allMachines, fleetBatch.roundsByMachine));
+        const mappedMachines = allMachines.map((machine) => machineView(machine, fleetBatch));
         sendJson(response, 200, {
           machines: mappedMachines,
           fleet_counts: computeFleetMachineCounts(mappedMachines),
@@ -5814,8 +5989,9 @@ export function createHttp(options: HttpOptions) {
       method: 'GET', path: '/api/pools', outside: true,
       handle: ({ request, response }) => {
         const allMachines = options.machines.list();
+        const roundsByMachine = typeof ledger.roundsByMachine === 'function' ? ledger.roundsByMachine() : undefined;
 
-        const pools = ledger.nodePools.listPools().map((pool) => buildPoolView(pool, allMachines));
+        const pools = ledger.nodePools.listPools().map((pool) => buildPoolView(pool, allMachines, roundsByMachine));
         sendJson(response, 200, { pools });
       },
     },

@@ -226,7 +226,7 @@ export async function bench(
   };
   // Written into the ledger before the service opens it: how long a command to a machine
   // may wait is the owner's setting, and this is the one the tests are about.
-  seed(dataDir, { settings: { 'node.commandTimeoutMs': 10_000, 'node.pollHoldMs': 5000 } });
+  seed(dataDir, { settings: { 'node.commandTimeoutMs': 10_000, 'node.pollHoldMs': 5000, 'node.gapSlackMs': 5000 } });
   host = await start();
 
   // Letting the machines in, as the console does: a request with six digits, the owner's

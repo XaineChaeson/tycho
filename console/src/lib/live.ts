@@ -19,7 +19,7 @@ const SNAPSHOT_SIZE = 50;
 const BACKOFF_START_MS = 1000;
 const BACKOFF_MAX_MS = 30_000;
 // Changes come in bursts (a Run settles in several commits): one read again for all of them.
-const GATHER_MS = 100;
+const GATHER_MS = 250;
 const MAX_ATTACHMENTS = 8;
 const MAX_KEPT_CONVERSATIONS = 16;
 const MAX_BACKLOG_EVENTS = 250;

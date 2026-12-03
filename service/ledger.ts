@@ -400,6 +400,21 @@ export interface RunRow {
   code_dropped_at: string | null;
 }
 
+export type RunMetaRow = Omit<RunRow, 'snapshot_json'>;
+
+export interface RunAssignmentRow {
+  id: string;
+  task_id: string;
+  login_id: string | null;
+  login_name: string | null;
+  machine_id: string | null;
+  host: string;
+}
+
+const RUN_META_COLUMNS = `id, created_at, task_id, task_revision, login_id, login_name, host, session_ref, state, marker, exit_code, exit_kind, receipt_json, error_json, started_at, ended_at, last_progress_at, machine_id, node_id, artifacts_json, releases_dropped_at, code_dropped_at, settlement_digest, capture_result_json`;
+const SQL_IN_CHUNK = 400;
+const sqlMarks = (items: readonly unknown[]): string => items.map(() => '?').join(', ');
+
 // A account as the ledger keeps it: the owner's object, with when it was made and changed.
 export interface AccountRecord extends Account {
   created_at: string;
@@ -1775,7 +1790,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // What the ledger holds of a round's artifacts. A value in any other shape (one written
   // before registrations named their directories) holds nothing: the round is taken over
   // again when it is needed.
-  function roundArtifacts(run: RunRow): RoundArtifacts {
+  function roundArtifacts(run: Pick<RunRow, 'artifacts_json'>): RoundArtifacts {
     const parsed = run.artifacts_json == null ? null : (JSON.parse(run.artifacts_json) as Partial<RoundArtifacts> | null);
     const registration = parsed?.registration;
     const whole = registration != null && typeof registration.id === 'string' && typeof registration.at === 'string' && Array.isArray(registration.files);
@@ -3040,7 +3055,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // Task is under, that work's summary says when all of it ended, and the period is the
   // setting in force now. Both kinds of cleanup start from this list and add what only they
   // know — a registration on the host, a machine a code copy is on.
-  function dueRunsOf(now: Date): { run: RunRow; ended_at: string; days: number }[] {
+  type DueRunRow = Pick<RunRow, 'id' | 'task_id' | 'machine_id' | 'node_id' | 'artifacts_json' | 'releases_dropped_at' | 'code_dropped_at'>;
+
+  function dueRunsOf(now: Date): { run: DueRunRow; ended_at: string; days: number }[] {
     const days = tuned('retention.endedDays');
     const cutoff = now.getTime() - days * DAY_MS;
     const tasks = db.all<Pick<TaskRow, 'id' | 'parent_id' | 'state' | 'closed_at' | 'project_id'>>('SELECT id, parent_id, state, closed_at, project_id FROM task');
@@ -3065,13 +3082,29 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         at = parent;
       }
     };
-    const due: { run: RunRow; ended_at: string; days: number }[] = [];
-    const projectOf = new Map(tasks.map(({ id, project_id }) => [id, project_id]));
-    for (const run of db.all<RunRow>('SELECT * FROM run')) {
-      if (!db.mayWriteProject(projectOf.get(run.task_id) ?? null)) continue;
-      const ended = summaries(rootOf(run.task_id)).ended_at;
+    // Filter due tasks FIRST from the tiny `task` table so `run` is only queried for due tasks
+    // and never full-scanned (and never loads `snapshot_json`).
+    const endedByDueTask = new Map<string, string>();
+    for (const task of tasks) {
+      if (!db.mayWriteProject(task.project_id ?? null)) continue;
+      const ended = summaries(rootOf(task.id)).ended_at;
       if (ended === null || Date.parse(ended) > cutoff) continue;
-      due.push({ run, ended_at: ended, days });
+      endedByDueTask.set(task.id, ended);
+    }
+    if (endedByDueTask.size === 0) return [];
+    const dueTaskIds = [...endedByDueTask.keys()];
+    const due: { run: DueRunRow; ended_at: string; days: number }[] = [];
+    for (let i = 0; i < dueTaskIds.length; i += SQL_IN_CHUNK) {
+      const chunk = dueTaskIds.slice(i, i + SQL_IN_CHUNK);
+      const runs = db.all<DueRunRow>(
+        `SELECT id, task_id, machine_id, node_id, artifacts_json, releases_dropped_at, code_dropped_at
+         FROM run WHERE task_id IN (${sqlMarks(chunk)}) ORDER BY rowid`,
+        ...chunk,
+      );
+      for (const run of runs) {
+        const ended = endedByDueTask.get(run.task_id);
+        if (ended !== undefined) due.push({ run, ended_at: ended, days });
+      }
     }
     return due;
   }
@@ -4775,6 +4808,79 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return typeof placed === 'string' ? placed as PlacedBy : undefined;
     },
 
+    placementsOf(runIds: readonly string[]): Map<string, PlacedBy> {
+      const result = new Map<string, PlacedBy>();
+      if (runIds.length === 0) return result;
+      const unique = [...new Set(runIds)];
+      for (let i = 0; i < unique.length; i += SQL_IN_CHUNK) {
+        const chunk = unique.slice(i, i + SQL_IN_CHUNK);
+        const rows = db.all<{ run_id: string; detail_json: string | null }>(
+          `SELECT run_id, detail_json FROM change
+           WHERE run_id IN (${sqlMarks(chunk)}) AND action = 'run.create'
+           ORDER BY seq ASC`,
+          ...chunk,
+        );
+        for (const row of rows) {
+          if (!row.detail_json) continue;
+          try {
+            const placed = (JSON.parse(row.detail_json) as { placed_by?: unknown }).placed_by;
+            if (typeof placed === 'string') result.set(row.run_id, placed as PlacedBy);
+          } catch { /* ignore malformed detail */ }
+        }
+      }
+      return result;
+    },
+
+    latestRunAssignments(taskIds: readonly string[]): Map<string, RunAssignmentRow> {
+      const result = new Map<string, RunAssignmentRow>();
+      if (taskIds.length === 0) return result;
+      const unique = [...new Set(taskIds)];
+      const bestRowid = new Map<string, number>();
+      for (let i = 0; i < unique.length; i += SQL_IN_CHUNK) {
+        const chunk = unique.slice(i, i + SQL_IN_CHUNK);
+        // Served 100% from covering index `run_by_task_summary` — zero `snapshot_json` reads.
+        const rows = db.all<RunAssignmentRow & { rid: number }>(
+          `SELECT task_id, id, login_id, login_name, machine_id, host, rowid AS rid
+           FROM run WHERE task_id IN (${sqlMarks(chunk)})`,
+          ...chunk,
+        );
+        for (const { rid, ...entry } of rows) {
+          const prev = bestRowid.get(entry.task_id);
+          if (prev === undefined || rid > prev) {
+            bestRowid.set(entry.task_id, rid);
+            result.set(entry.task_id, entry);
+          }
+        }
+      }
+      return result;
+    },
+
+    latestRunsMeta(taskIds: readonly string[]): Map<string, RunMetaRow> {
+      const result = new Map<string, RunMetaRow>();
+      if (taskIds.length === 0) return result;
+      const unique = [...new Set(taskIds)];
+      for (let i = 0; i < unique.length; i += SQL_IN_CHUNK) {
+        const chunk = unique.slice(i, i + SQL_IN_CHUNK);
+        const rows = db.all<RunMetaRow>(
+          `SELECT ${RUN_META_COLUMNS} FROM run
+           WHERE rowid IN (
+             SELECT MAX(rowid) FROM run WHERE task_id IN (${sqlMarks(chunk)}) GROUP BY task_id
+           )`,
+          ...chunk,
+        );
+        for (const row of rows) result.set(row.task_id, row);
+      }
+      return result;
+    },
+
+    runExecutorOf(runId: string): string | null {
+      const row = db.get<{ executor: string | null }>(
+        `SELECT json_extract(snapshot_json, '$.executor') AS executor FROM run WHERE id = ?`,
+        runId,
+      );
+      return typeof row?.executor === 'string' && row.executor !== '' ? row.executor : null;
+    },
+
     // The projects whose effective pool is empty, with why: the one derivation dispatch uses
     // (loginPool), so what the overview lists and what the dispatcher would refuse cannot
     // disagree (docs/design/project-sessions.md §5). A project swimming in logins is not here.
@@ -4837,6 +4943,25 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
     listActiveRuns(): RunRow[] {
       return db.all<RunRow>(`SELECT * FROM run WHERE state != 'ended' ORDER BY rowid`);
+    },
+
+    activeRunsOnLogin(loginId: string): number {
+      return db.get<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM run WHERE state != 'ended' AND login_id = ?`,
+        loginId,
+      )!.n;
+    },
+
+    activeRunsByLogin(): Map<string, number> {
+      const counts = new Map<string, number>();
+      const rows = db.all<{ login_id: string; n: number }>(
+        `SELECT login_id, COUNT(*) AS n
+         FROM run
+         WHERE state != 'ended' AND login_id IS NOT NULL
+         GROUP BY login_id`,
+      );
+      for (const row of rows) counts.set(row.login_id, row.n);
+      return counts;
     },
 
     // Progress is display data, so it writes no change row.
@@ -6657,8 +6782,37 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     },
 
     isTaskResumable(taskId: string): boolean {
-      const run = latestEndedRun(taskId);
+      // Served from covering index `run_by_task_resumable` — zero `snapshot_json` reads.
+      const run = db.get<{ session_ref: string | null; exit_kind: string | null }>(
+        `SELECT session_ref, exit_kind FROM run WHERE task_id = ? AND state = 'ended' ORDER BY rowid DESC LIMIT 1`,
+        taskId,
+      );
       return Boolean(run?.session_ref && RESUMABLE_THREAD_EXITS.has(run.exit_kind ?? ''));
+    },
+
+    resumableTaskIds(taskIds: readonly string[]): Set<string> {
+      const resumable = new Set<string>();
+      if (taskIds.length === 0) return resumable;
+      const unique = [...new Set(taskIds)];
+      const latestByTask = new Map<string, { rid: number; session_ref: string | null; exit_kind: string | null }>();
+      for (let i = 0; i < unique.length; i += SQL_IN_CHUNK) {
+        const chunk = unique.slice(i, i + SQL_IN_CHUNK);
+        const rows = db.all<{ task_id: string; session_ref: string | null; exit_kind: string | null; rid: number }>(
+          `SELECT task_id, session_ref, exit_kind, rowid AS rid
+           FROM run WHERE task_id IN (${sqlMarks(chunk)}) AND state = 'ended'`,
+          ...chunk,
+        );
+        for (const row of rows) {
+          const prev = latestByTask.get(row.task_id);
+          if (prev === undefined || row.rid > prev.rid) {
+            latestByTask.set(row.task_id, { rid: row.rid, session_ref: row.session_ref, exit_kind: row.exit_kind });
+          }
+        }
+      }
+      for (const [taskId, row] of latestByTask) {
+        if (row.session_ref && RESUMABLE_THREAD_EXITS.has(row.exit_kind ?? '')) resumable.add(taskId);
+      }
+      return resumable;
     },
 
     listRecentResumableTasks(projectId: string, limit = 20, nowMs: number = Date.now(), leadId?: string | null): ResumableTaskSummary[] {
@@ -8955,6 +9109,23 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       `SELECT coalesce(sum(state != 'ended'), 0) AS active, coalesce(sum(state = 'ended' AND exit_kind = 'lost'), 0) AS unread FROM run WHERE machine_id = ?`,
       machineId,
     )!,
+
+    // Batch version of `roundsOn`: single covering-index aggregation over `run_by_machine_state`.
+    roundsByMachine(): Map<string, { active: number; unread: number }> {
+      const rows = db.all<{ machine_id: string; active: number; unread: number }>(
+        `SELECT machine_id,
+                coalesce(sum(state != 'ended'), 0) AS active,
+                coalesce(sum(state = 'ended' AND exit_kind = 'lost'), 0) AS unread
+         FROM run
+         WHERE machine_id IS NOT NULL
+         GROUP BY machine_id`,
+      );
+      const map = new Map<string, { active: number; unread: number }>();
+      for (const row of rows) {
+        map.set(row.machine_id, { active: row.active, unread: row.unread });
+      }
+      return map;
+    },
 
     // When this machine was last heard from. Learned state, like touchRun: no change row,
     // and only written when the moment is one worth keeping. It goes through the same write

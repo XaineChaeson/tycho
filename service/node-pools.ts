@@ -415,12 +415,51 @@ export function createNodePools(
     );
   }
 
+  // Batch version of `unfinishedTasksOnMachine`: one scan over non-ended tasks using
+  // `run_by_task_machine` instead of N per-machine queries.
+  function unfinishedTasksByMachine(): Map<string, UnfinishedTaskRef[]> {
+    const rows = db.all<UnfinishedTaskRef & { machine_id: string | null }>(
+      `SELECT t.id AS task_id, t.title, t.state, t.project_id,
+              (
+                SELECT r.machine_id FROM run r
+                WHERE r.task_id = t.id AND r.machine_id IS NOT NULL
+                ORDER BY r.rowid DESC LIMIT 1
+              ) AS machine_id
+       FROM task t
+       WHERE t.state NOT IN ('done', 'abandoned')
+       ORDER BY t.rowid DESC`,
+    );
+    const byMachine = new Map<string, UnfinishedTaskRef[]>();
+    for (const { machine_id, ...ref } of rows) {
+      if (!machine_id) continue;
+      const list = byMachine.get(machine_id);
+      if (list) list.push(ref);
+      else byMachine.set(machine_id, [ref]);
+    }
+    return byMachine;
+  }
+
   function lastActivityOnMachine(machineId: string): string | null {
     const row = db.get<{ at: string | null }>(
       `SELECT MAX(COALESCE(ended_at, started_at, created_at)) AS at FROM run WHERE machine_id = ?`,
       machineId,
     );
     return row?.at ?? null;
+  }
+
+  // Batch version of `lastActivityOnMachine`: one covering index scan over `run_by_machine_activity`.
+  function lastActivityByMachine(): Map<string, string> {
+    const rows = db.all<{ machine_id: string; at: string | null }>(
+      `SELECT machine_id, MAX(COALESCE(ended_at, started_at, created_at)) AS at
+       FROM run
+       WHERE machine_id IS NOT NULL
+       GROUP BY machine_id`,
+    );
+    const map = new Map<string, string>();
+    for (const row of rows) {
+      if (row.at !== null) map.set(row.machine_id, row.at);
+    }
+    return map;
   }
 
   function queuedTasksForPool(poolId: string): number {
@@ -443,7 +482,9 @@ export function createNodePools(
     activePoolNodeCount,
     poolLocalLogins,
     unfinishedTasksOnMachine,
+    unfinishedTasksByMachine,
     lastActivityOnMachine,
+    lastActivityByMachine,
     queuedTasksForPool,
     generateMachineUid,
   };

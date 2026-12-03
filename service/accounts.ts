@@ -222,9 +222,10 @@ interface AccountsOptions {
 // set. The console shows it and the Router is told it; whoever needs it asks here, so the
 // two cannot come to say different things.
 export function loginStatus(
-  ledger: Pick<Ledger, 'loginState' | 'listActiveRuns' | 'accountCredentialRef'>,
+  ledger: Pick<Ledger, 'loginState' | 'listActiveRuns' | 'accountCredentialRef'> & Partial<Pick<Ledger, 'activeRunsOnLogin'>>,
   login: Pick<Login, 'id' | 'maxRuns'>,
   now: number = Date.now(),
+  activeRunsByLogin?: ReadonlyMap<string, number>,
 ): LoginStatus {
   const learned = ledger.loginState(login.id);
   const rest = restingUntil(learned, now);
@@ -232,8 +233,13 @@ export function loginStatus(
   // refused, and a replaced token is not that one any more. A machine's own login has no
   // number; its refusal is the moment its machine reported it.
   const ref = ledger.accountCredentialRef(login.id);
+  const activeRuns = activeRunsByLogin !== undefined
+    ? (activeRunsByLogin.get(login.id) ?? 0)
+    : typeof ledger.activeRunsOnLogin === 'function'
+      ? ledger.activeRunsOnLogin(login.id)
+      : ledger.listActiveRuns().filter((run) => run.login_id === login.id).length;
   return {
-    active_runs: ledger.listActiveRuns().filter((run) => run.login_id === login.id).length,
+    active_runs: activeRuns,
     max_runs: login.maxRuns ?? null,
     rest: rest === undefined ? null : { until: new Date(rest).toISOString(), reason: learned.rest_reason },
     usage: usageNow(learned, now).map(({ window, used, resets_at, at }) => ({ window, used, resets_at, at })),

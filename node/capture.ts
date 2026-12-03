@@ -13,6 +13,7 @@ export const DEFAULT_OUTPUT_POLICY:OutputPolicy={store_bytes:1024*1024*1024,raw_
 import type { NodeStartResult, OutputRelease } from '../shared/node-protocol.ts';
 
 const SURVEY_INTERVAL_MS = 5_000;
+const IDLE_SURVEY_INTERVAL_MS = 30_000;
 const SURVEY_MAX_AGE_MS = 120_000;
 const PAGE_SIZE = 32;
 
@@ -127,6 +128,18 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
    };
    surveyFailed = false;
    ok = true;
+   // When the node holds no active/legacy output references and no capacity issues, relax
+   // periodic disk surveys from 5s to 30s (still well under SURVEY_MAX_AGE_MS=120s); any
+   // prepare/release/policy/legacy start resets nextSurveyAt immediately via changed().
+   if (
+    latest.legacy.length === 0
+    && latest.references.items.length === 0
+    && latest.usage.issue === undefined
+    && latest.capacity.issue === undefined
+    && startedWithoutOutput.size === 0
+   ) {
+    nextSurveyAt = performance.now() + IDLE_SURVEY_INTERVAL_MS;
+   }
   })().catch(() => {
    surveyFailed = true;
   }).finally(() => {
@@ -183,8 +196,10 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
    }
   },
   async prepare(run_dir: string, spec: CaptureSpec) {
-   return pool.reserve({ run_dir, spec }, policy, () => fresh()
+   const reserved = await pool.reserve({ run_dir, spec }, policy, () => fresh()
     ? latest!.usage : { bytes: latest?.usage.bytes ?? 0, issue: capacityUnknown().issue });
+   changed();
+   return reserved;
   },
   report() {
    const snapshot = latest;
@@ -207,7 +222,7 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
    };
   },
   async release(release:OutputRelease){
-   if(release.kind==='capture'){if(!/^[a-f0-9]{64}$/.test(release.source))throw new Error('输出释放来源无效');await pool.release(release.source);return;}
+   if(release.kind==='capture'){if(!/^[a-f0-9]{64}$/.test(release.source))throw new Error('输出释放来源无效');await pool.release(release.source);changed();return;}
    const box=boxOf(dataDir,release.run_dir);
    if(outputMetadata(dataDir,box.relative))throw new Error('有界输出不能当旧文件释放');
    const ownership=lstatSync(box.procDir,{throwIfNoEntry:false});
@@ -221,6 +236,7 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
     if(!state.started||watch.pid===undefined||!watch.at)throw new Error('旧输出缺本轮启动归属证据，未删除');
    }
    for(const name of ['stdout.ndjson','stderr.log']){const file=join(box.runDir,name),st=lstatSync(file,{throwIfNoEntry:false});if(!st)continue;if(!st.isFile()||st.isSymbolicLink())throw new Error('旧输出不是普通文件');rmSync(file);}
+   changed();
   },
  };
 }

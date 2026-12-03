@@ -187,7 +187,7 @@ export const SETTINGS = {
   'node.gapSlackMs': {
     group: MACHINES, title: '两次询问之间的在线宽限', type: 'duration', unit: 'seconds',
     help: '执行节点两次轮询之间的最大容忍间隔。超过该时长仍未收到下一次轮询即判定节点离线，其上的执行轮次进入失联流程。网络延迟较高或经代理连接时可适当调大。',
-    default: 10 * SECOND_MS, min: SECOND_MS, max: 5 * MINUTE_MS,
+    default: 30 * SECOND_MS, min: SECOND_MS, max: 5 * MINUTE_MS,
   },
   'node.outputStoreLimitMb': { group: MACHINES, title: '本机待传输出总预算（MiB）', type: 'integer', help: '只计算机器输出保留根与旧原始输出，不是整机磁盘或内存。下调后保留未处置结果，暂停新预留直到达标。', default: 1024, min: 64, max: 1048576 },
   'node.runOutputLimitMb': { group: MACHINES, title: '每轮原始输出保留量（MiB）', type: 'integer', help: '新轮次冻结的两路原始输出保留预算；超出时保留有界尾段和缺口，不停止执行者。', default: 32, min: 1, max: 1024 },

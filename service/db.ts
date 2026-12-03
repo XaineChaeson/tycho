@@ -95,6 +95,37 @@ CREATE INDEX perf_run_by_ended_task ON run(ended_at, task_id);
 CREATE INDEX perf_change_by_action_at ON change(action, at, run_id);
 CREATE INDEX perf_task_by_parent ON task(parent_id);
 `;
+
+// Covering indexes ensured on every read-write open (fresh or existing v60 ledger) so hot
+// read paths (machine fleet views, task lists, overview, conversation audit trails, and
+// router call lookups) never scan `run.snapshot_json` overflow pages or full-scan
+// `change`/`router_call`. Purely physical access paths — zero table/column changes,
+// preserving Console one-click upgrade, rollback, and v60 project handoff compatibility.
+const HOT_PATH_INDEX_NAMES = [
+  'run_by_machine_state',
+  'run_by_machine_activity',
+  'run_by_task_machine',
+  'run_by_task_resumable',
+  'run_by_task_summary',
+  'run_active_by_login',
+  'change_by_task_seq',
+  'change_by_message_seq',
+  'change_by_run_action_seq',
+  'router_call_by_project',
+] as const;
+
+const HOT_PATH_INDEXES = `
+CREATE INDEX IF NOT EXISTS run_by_machine_state ON run(machine_id, state, exit_kind);
+CREATE INDEX IF NOT EXISTS run_by_machine_activity ON run(machine_id, ended_at, started_at, created_at);
+CREATE INDEX IF NOT EXISTS run_by_task_machine ON run(task_id, machine_id) WHERE machine_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS run_by_task_resumable ON run(task_id, state, session_ref, exit_kind);
+CREATE INDEX IF NOT EXISTS run_by_task_summary ON run(task_id, id, created_at, started_at, ended_at, state, exit_kind, login_id, login_name, machine_id, host);
+CREATE INDEX IF NOT EXISTS run_active_by_login ON run(login_id, state) WHERE state != 'ended';
+CREATE INDEX IF NOT EXISTS change_by_task_seq ON change(task_id, seq, at) WHERE task_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS change_by_message_seq ON change(message_id, seq) WHERE message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS change_by_run_action_seq ON change(run_id, action, seq) WHERE run_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS router_call_by_project ON router_call(project_id, id);
+`;
 const PERF_STATE_TRIGGERS = `
 CREATE TRIGGER perf_task_state_insert AFTER INSERT ON task
 BEGIN
@@ -3676,7 +3707,10 @@ function connect(path: string, readOnly: boolean, hooks: MigrationHooks = {}, op
     // connection (no -wal beside the file) answers journal_mode as delete.
     if (!readOnly) applyDurability(conn);
     if (version === undefined) applySchema(conn);
-    else migrate(conn, version, SCHEMA_VERSION, MIGRATIONS, hooks);
+    else {
+      migrate(conn, version, SCHEMA_VERSION, MIGRATIONS, hooks);
+      if (!readOnly) ensureHotPathIndexes(conn);
+    }
     return conn;
   } catch (err) {
     conn.close();
@@ -3812,11 +3846,27 @@ function applyDurability(conn: DatabaseSync): void {
   if (synchronous !== 2) throw new Error(`synchronous 应为 FULL(2)，实际是 ${synchronous}`);
 }
 
+function ensureHotPathIndexes(conn: DatabaseSync): void {
+  const existing = new Set(
+    (conn.prepare(`SELECT name FROM sqlite_master WHERE type = 'index'`).all() as { name: string }[]).map((row) => row.name),
+  );
+  if (HOT_PATH_INDEX_NAMES.every((name) => existing.has(name))) return;
+  conn.exec('BEGIN IMMEDIATE');
+  try {
+    conn.exec(HOT_PATH_INDEXES);
+    conn.exec('COMMIT');
+  } catch (err) {
+    if (conn.isTransaction) conn.exec('ROLLBACK');
+    throw err;
+  }
+}
+
 function applySchema(conn: DatabaseSync): void {
   conn.exec('BEGIN IMMEDIATE');
   try {
     conn.exec(SCHEMA);
     conn.exec(PERF_SCHEMA);
+    conn.exec(HOT_PATH_INDEXES);
     beginPerfStateCoverage(conn, nowIso());
     conn
       .prepare('INSERT INTO setting (id, created_at, key, value_json) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO NOTHING')

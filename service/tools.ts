@@ -852,12 +852,16 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         '列出本项目可用的机器，含在线状态、主机名、环境备注、节点本地技能摘要及临时机器状态。',
       inputSchema: object({}),
       run: (_args, _ctx, here) => {
-        return json(allowedMachinesOf(here).map((machine) => {
-          const ends = machine.ephemeral === true ? machineEnds(machine, machine.inviteId === undefined ? undefined : ledger.getInvite(machine.inviteId), ledger.roundsOn(machine.id).unread) : undefined;
+        const allowed = allowedMachinesOf(here);
+        const roundsMap = typeof ledger.roundsByMachine === 'function' ? ledger.roundsByMachine() : undefined;
+        const unfinishedMap = typeof ledger.nodePools?.unfinishedTasksByMachine === 'function' ? ledger.nodePools.unfinishedTasksByMachine() : undefined;
+        const lastActivityMap = typeof ledger.nodePools?.lastActivityByMachine === 'function' ? ledger.nodePools.lastActivityByMachine() : undefined;
+        return json(allowed.map((machine) => {
+          const rounds = roundsMap ? (roundsMap.get(machine.id) ?? { active: 0, unread: 0 }) : ledger.roundsOn(machine.id);
+          const ends = machine.ephemeral === true ? machineEnds(machine, machine.inviteId === undefined ? undefined : ledger.getInvite(machine.inviteId), rounds.unread) : undefined;
           const nodeLocalSkills = localSkills?.(machine.id);
-          const rounds = ledger.roundsOn(machine.id);
-          const unfinished = ledger.nodePools?.unfinishedTasksOnMachine(machine.id) ?? [];
-          const lastActivity = ledger.nodePools?.lastActivityOnMachine(machine.id) ?? null;
+          const unfinished = unfinishedMap ? (unfinishedMap.get(machine.id) ?? []) : (ledger.nodePools?.unfinishedTasksOnMachine(machine.id) ?? []);
+          const lastActivity = lastActivityMap ? (lastActivityMap.get(machine.id) ?? null) : (ledger.nodePools?.lastActivityOnMachine(machine.id) ?? null);
           return {
             id: machine.id, host: machine.host,
             ...(machine.note ? { note: machine.note } : {}),
@@ -891,13 +895,16 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       run: (_args, _ctx, here) => {
         const pools = (ledger.nodePools?.listPools() ?? []).filter((pool) => poolAllowedForProject(pool, here.projectId));
         const allMachines = machines.list();
+        const roundsMap = typeof ledger.roundsByMachine === 'function' ? ledger.roundsByMachine() : undefined;
+        const unfinishedMap = typeof ledger.nodePools?.unfinishedTasksByMachine === 'function' ? ledger.nodePools.unfinishedTasksByMachine() : undefined;
+        const lastActivityMap = typeof ledger.nodePools?.lastActivityByMachine === 'function' ? ledger.nodePools.lastActivityByMachine() : undefined;
         return json(pools.map((pool) => {
           const members = allMachines.filter((m) => m.poolId === pool.id && m.leftAt === undefined);
           const details = members.map((m) => {
             const connected = nodes?.connected(m.id) ?? false;
-            const rounds = ledger.roundsOn(m.id);
-            const unfinished = ledger.nodePools.unfinishedTasksOnMachine(m.id);
-            const lastActivity = ledger.nodePools.lastActivityOnMachine(m.id);
+            const rounds = roundsMap ? (roundsMap.get(m.id) ?? { active: 0, unread: 0 }) : ledger.roundsOn(m.id);
+            const unfinished = unfinishedMap ? (unfinishedMap.get(m.id) ?? []) : ledger.nodePools.unfinishedTasksOnMachine(m.id);
+            const lastActivity = lastActivityMap ? (lastActivityMap.get(m.id) ?? null) : ledger.nodePools.lastActivityOnMachine(m.id);
             return {
               id: m.id,
               host: m.host,
