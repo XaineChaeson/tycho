@@ -12,8 +12,10 @@
 // And a copy that carries a ledger's version without its tables being published as a
 // backup, and the cleanup taking the copy an upgrade kept beside the ledger.
 // The last tests go through a whole service.
+import './guard.ts';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -143,6 +145,53 @@ test('what a backup makes goes straight into the restore command, commits in the
   const ledger = f.open({}, join(dataDir, 'ledger.db'));
   assert.equal(ledger.getTask(task.id).title, task.title);
   assert.equal(ledger.getMessage(messageId).text, '备份里的消息');
+});
+
+test('managed wiki bundles restore every ref and relocate vaults; damaged input preserves the current installation', async (t) => {
+  const { f, dir, backups } = setup(t);
+  const git = (repo: string, ...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const repo = join(f.dir, 'wiki');
+  mkdirSync(repo);
+  git(repo, 'init', '-b', 'main');
+  writeFileSync(join(repo, 'index.md'), '# 初版');
+  git(repo, 'add', '.');
+  git(repo, '-c', 'user.name=test', '-c', 'user.email=test@example.org', 'commit', '-m', 'page');
+  git(repo, 'branch', 'other');
+  git(repo, 'tag', 'first');
+  const head = git(repo, 'rev-parse', 'HEAD');
+  const { vault } = f.ledger.wiki.createVault({ name: 'local', repo_path: repo }, USER);
+  const { vault: second } = f.ledger.wiki.createVault({ name: 'clone', repo_path: repo }, USER);
+  const legacy = join(f.dir, 'wikis', second.id);
+  mkdirSync(join(f.dir, 'wikis'));
+  cpSync(repo, legacy, { recursive: true });
+  git(legacy, 'branch', 'local-only');
+  f.force('UPDATE wiki_vault SET repo_path = ? WHERE id = ?', legacy, second.id);
+  const external = join(f.dir, 'external');
+  cpSync(repo, external, { recursive: true });
+  f.ledger.wiki.createVault({ name: 'external', repo_path: external }, USER);
+  const formal = join(dir, TODAY);
+  ok(await backups.trigger());
+  assert.deepEqual(readdirSync(join(formal, 'wikis')).sort(), [vault.id, second.id].sort().map(id => id + '.bundle'));
+  const bundle = join(formal, 'wikis', vault.id + '.bundle');
+  assert.ok(existsSync(bundle));
+  f.force('UPDATE wiki_vault SET published_commit = ? WHERE id = ?', 'f'.repeat(40), vault.id);
+  assert.equal((await backups.trigger()).ok, false, 'a missing published revision cannot replace the last usable backup');
+  const restored = join(f.dir, 'restored');
+  restoreBackup(restored, formal);
+  const copy = join(restored, 'wiki');
+  assert.equal(git(copy, 'rev-parse', 'HEAD'), head);
+  assert.equal(git(copy, 'rev-parse', 'other'), head);
+  assert.equal(git(join(restored, 'wikis', second.id), 'rev-parse', 'local-only'), head);
+  assert.equal(git(copy, 'rev-parse', 'first'), head);
+  assert.equal(readFileSync(join(copy, 'index.md'), 'utf8'), '# 初版');
+  const db = new DatabaseSync(join(restored, 'ledger.db'), { readOnly: true });
+  try {
+    assert.equal(db.prepare('SELECT repo_path FROM wiki_vault WHERE id = ?').get(vault.id)?.repo_path, copy);
+  } finally { db.close(); }
+  writeFileSync(join(copy, 'index.md'), '保留现有修改');
+  truncateSync(bundle, 20);
+  assert.throws(() => restoreBackup(restored, formal));
+  assert.equal(readFileSync(join(copy, 'index.md'), 'utf8'), '保留现有修改');
 });
 
 test('restored accounts report missing credentials until replaced', async (t) => {

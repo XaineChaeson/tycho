@@ -49,6 +49,18 @@ tycho node service install
 
 > 备份包含 `ledger.db`、`backup.json` 与 `.tycho-backup` 标识；**不包含** `secrets/` 中的凭据与通道密钥。迁移到新机器后需在控制台重新填入托管凭据与企微 Secret。
 
+托管在数据目录的默认 Wiki（`wiki/`）和克隆仓库（`wikis/<编号>/`）各有一份 `wikis/<编号>.bundle`，清单在 `backup.json`。bundle 保存 Git 已提交内容、分支与标签。工作区未提交的改动和另行登记的外部仓库，由仓库主人单独备份。
+
+### 从 v60 账本离线导出知识与技能
+
+在安装了 Node 和 Git 的机器上，从 Tycho 源码检出目录运行脚本，使用已备份的 v60 账本、干净的 Wiki 克隆和单独的技能目录运行。先预览覆盖数与路径，再在同一组输入上去掉 `--dry-run` 重跑。
+
+```sh
+node scripts/migrate-knowledge-to-wiki.ts --db ledger.db --wiki-repo ./wiki --skills-dir ./skills --dry-run
+```
+
+默认目标分支为 `migrate/v61-wiki-unification`。已有对应页可用 `--map map.json` 指定，映射键为旧知识 ID，值为仓库内的 Markdown 相对路径。迁移清单同时保存在迁移分支的 `.tycho-wiki-migration.json`。检查命令输出的技能登记补丁、分管前缀映射，以及“导出或合并的 Wiki 条数 + 提升为技能的条数 = 全部生效条数”。核对后再决定是否采用该分支。原账本以只读方式打开。
+
 ### 从备份恢复
 
 ```bash
@@ -56,6 +68,8 @@ tycho stop
 tycho restore --from <备份文件或某一天的备份目录>
 tycho service start   # 或 tycho run --open
 ```
+
+恢复托管 Wiki 时，将当天整个备份目录交给恢复命令。程序在目标机器校验 Git 对象和提交，按新的数据目录登记仓库路径。已存在的仓库原样保存在其旁边的 `wiki.before-restore-*/repo`。旧版仅含账本的备份沿用原恢复步骤。
 
 恢复后 Tycho 会进入保守清点模式（暂停派发、留存旧账本副本、列出备份时仍在排队的任务），防止重复执行有副作用的任务。在控制台逐项点击 **「继续」** 或 **「放弃」**，确认清点完成后点击 **「恢复派发」** 即可。
 

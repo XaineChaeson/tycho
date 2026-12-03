@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
+import { until } from './cli-helpers.ts';
 import { consoleApp } from './console-helpers.ts';
 import { DONE, fixture, USER } from './helpers.ts';
 import { OWNER, ownerEntry } from './knowledge-helpers.ts';
@@ -351,7 +352,7 @@ test('Streamable HTTP MCP, token rotation, client telemetry, and dotfiles bounda
   assert.equal(boundary.items.find((i) => i.executor === 'gemini')?.ownership, 'tycho_managed');
 });
 
-test('Host-managed remote Wiki: normalize URL, auto-clone, remote pull, auto-push on approve, and staleness/deprecated lint', (t) => {
+test('Host-managed remote Wiki: normalize URL, auto-clone, remote pull, auto-push on approve, and staleness/deprecated lint', async (t) => {
   assert.equal(normalizeWikiRemoteUrl('XaineChaeson/team-wiki'), 'https://github.com/XaineChaeson/team-wiki.git');
   assert.equal(normalizeWikiRemoteUrl('https://github.com/XaineChaeson/team-wiki'), 'https://github.com/XaineChaeson/team-wiki.git');
   assert.equal(isGitHubHttpsUrl('https://github.com/XaineChaeson/team-wiki.git'), true);
@@ -458,9 +459,9 @@ LEGACY_DEPRECATED_TOKEN_XYZ
     source: 'mcp',
   }, USER);
   const decision = f.ledger.wiki.decideProposal(prop.id, { action: 'approve' }, OWNER);
-  assert.equal(decision.pushed, true);
-  assert.equal(decision.sync?.vault.last_pushed_commit, decision.proposal.applied_commit);
-  assert.equal(decision.sync?.vault.push_error, null);
+  assert.equal(decision.pushed, false);
+  await until('等待 Wiki 推送到远端', () => f.ledger.wiki.getVault(vault.id).last_pushed_commit === decision.proposal.applied_commit);
+  assert.equal(f.ledger.wiki.getVault(vault.id).push_error, null);
 
   // Bare remote HEAD now equals the approved commit!
   const remoteHead = git(bareDir, 'rev-parse', 'refs/heads/main');

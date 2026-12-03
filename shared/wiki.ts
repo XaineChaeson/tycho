@@ -27,7 +27,32 @@ export const WIKI_DEFAULT_ACCESS_LABELS: Readonly<Record<WikiDefaultAccess, stri
   all_projects: 'sh.wiki.defaultAccess.all_projects',
 });
 
-export interface WikiVault {
+export type WikiWritePolicy = 'propose' | 'auto_commit';
+export interface WikiWriteGovernance {
+  defaultWritePolicy: WikiWritePolicy;
+  writeRules: { prefix: string; policy: WikiWritePolicy }[];
+}
+
+export interface WikiFrontmatter {
+  loading?: 'on_demand' | 'resident';
+  projects?: string[];
+  machines?: string[];
+  migrated_from?: string;
+}
+
+export function wikiProjectMatches(projects: readonly string[] | undefined, projectId: string): boolean {
+  return projects === undefined || projects.includes('*') || projects.includes(projectId);
+}
+
+export function isGlobalWikiPage(path: string, page: Pick<WikiFrontmatter, 'projects'>,
+  vault: Pick<WikiVault, 'default_access' | 'default_path_prefixes'>): boolean {
+  if (path.startsWith('global/') || page.projects?.includes('*')) return true;
+  if (page.projects || vault.default_access !== 'all_projects') return false;
+  return !vault.default_path_prefixes.length || vault.default_path_prefixes.some(prefix =>
+    !prefix.includes('{project_slug}') && wikiPathMatchesPrefixes(path, [prefix]));
+}
+
+export interface WikiVault extends Partial<WikiWriteGovernance> {
   id: string;
   created_at: string;
   updated_at: string;
@@ -77,7 +102,7 @@ export interface WikiPatrolReport {
   vaults: WikiPatrolVaultResult[];
 }
 
-export interface WikiPage {
+export interface WikiPage extends WikiFrontmatter {
   vault_id: string;
   page_id: string;
   path: string;
@@ -164,7 +189,7 @@ export function parseWikiCitation(raw: string): { vaultId: string; pageId: strin
   return { vaultId, pageId: tail };
 }
 
-export interface ParsedWikiMarkdown {
+export interface ParsedWikiMarkdown extends WikiFrontmatter {
   page_id: string;
   title: string;
   summary: string;
@@ -326,8 +351,8 @@ export function extractWikiHeadings(body: string): WikiHeadingItem[] {
   return items;
 }
 
-const HUMAN_LOCKED_BLOCK_RE = /<!--\s*tycho:human-locked(?::([a-zA-Z0-9_.-]+))?\s*-->([\s\S]*?)<!--\s*\/tycho:human-locked\s*-->/g;
-const MY_NOTES_HEADING_RE = /^##\s+My Notes\s*$/im;
+const HUMAN_LOCKED_BLOCK_RE = /<!--\s*tycho:human-locked(?::[a-zA-Z0-9_.-]+)?\s*-->[\s\S]*?(?:<!--\s*\/tycho:human-locked\s*-->|$)/g;
+const MY_NOTES_HEADING_RE = /^##[ \t]+My Notes[ \t]*$/gim;
 const WIKILINK_RE = /\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]/g;
 
 function normalizeLineEndings(text: string): string {
@@ -345,8 +370,7 @@ export function extractHumanLockedSections(markdown: string): string[] {
     sections.push(match[0].trim());
   }
 
-  const notesMatch = MY_NOTES_HEADING_RE.exec(text);
-  if (notesMatch && notesMatch.index !== undefined) {
+  for (const notesMatch of text.matchAll(MY_NOTES_HEADING_RE)) {
     const start = notesMatch.index;
     const afterHeading = text.slice(start + notesMatch[0].length);
     const nextH2 = /\n##\s+/.exec(afterHeading);
@@ -361,23 +385,37 @@ export function extractHumanLockedSections(markdown: string): string[] {
 export function findViolatedHumanLockedSection(originalMarkdown: string, proposedMarkdown: string): string | null {
   const original = extractHumanLockedSections(originalMarkdown);
   if (original.length === 0) return null;
-  const proposed = new Set(extractHumanLockedSections(proposedMarkdown));
+  const proposed = extractHumanLockedSections(proposedMarkdown);
   for (const block of original) {
-    if (!proposed.has(block)) return block;
+    const at = proposed.indexOf(block);
+    if (at === -1) return block;
+    proposed.splice(at, 1);
   }
   return null;
+}
+
+function yamlScalar(raw: string): string {
+  const text = raw.trim();
+  if (text.startsWith('"') && text.endsWith('"')) {
+    try { return JSON.parse(text) as string; } catch { /* Legacy YAML also accepts non-JSON escapes. */ }
+  }
+  return text.replace(/^['"]|['"]$/g, '');
 }
 
 function parseSimpleYamlList(raw: string): string[] {
   const trimmed = raw.trim();
   if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    try {
+      const list: unknown = JSON.parse(trimmed);
+      if (Array.isArray(list) && list.every(item => typeof item === 'string')) return list;
+    } catch { /* Unquoted YAML list items are allowed. */ }
     return trimmed
       .slice(1, -1)
       .split(',')
-      .map((item) => item.trim().replace(/^['"]|['"]$/g, ''))
+      .map(yamlScalar)
       .filter(Boolean);
   }
-  return trimmed ? [trimmed.replace(/^['"]|['"]$/g, '')] : [];
+  return trimmed ? [yamlScalar(trimmed)] : [];
 }
 
 function parseFrontmatter(text: string): { meta: Record<string, string | string[]>; body: string; hasFrontmatter: boolean } {
@@ -396,7 +434,7 @@ function parseFrontmatter(text: string): { meta: Record<string, string | string[
   for (const line of header.split('\n')) {
     const listItem = /^\s*-\s+(.+)$/.exec(line);
     if (listItem && currentListKey) {
-      const val = listItem[1]!.trim().replace(/^['"]|['"]$/g, '');
+      const val = yamlScalar(listItem[1]!);
       const existing = meta[currentListKey];
       if (Array.isArray(existing)) existing.push(val);
       else meta[currentListKey] = [val];
@@ -416,7 +454,7 @@ function parseFrontmatter(text: string): { meta: Record<string, string | string[
       meta[key] = parseSimpleYamlList(rawVal);
       currentListKey = null;
     } else {
-      meta[key] = rawVal.replace(/^['"]|['"]$/g, '');
+      meta[key] = yamlScalar(rawVal);
       currentListKey = null;
     }
   }
@@ -466,7 +504,7 @@ export function parseWikiMarkdown(path: string, rawContent: string): ParsedWikiM
   const fallbackId = defaultPageIdFromPath(path);
   const pageId = strOf('id') || fallbackId;
   const title = strOf('title') || extractTitle(body, pageId);
-  const summary = strOf('summary') || extractSummary(body);
+  const summary = strOf('summary') || strOf('when_to_use') || extractSummary(body);
   const rawStatus = strOf('status').toLowerCase();
   const status: WikiPageStatus = (WIKI_PAGE_STATUSES as readonly string[]).includes(rawStatus)
     ? (rawStatus as WikiPageStatus)
@@ -490,6 +528,10 @@ export function parseWikiMarkdown(path: string, rawContent: string): ParsedWikiM
     sources: listOf('sources'),
     links: extractWikiLinks(body),
     locked_sections: extractHumanLockedSections(rawContent),
+    loading: strOf('loading') === 'resident' ? 'resident' : 'on_demand',
+    ...(meta.projects !== undefined ? { projects: [...new Set(listOf('projects'))] } : {}),
+    ...(meta.machines !== undefined ? { machines: [...new Set(listOf('machines'))] } : {}),
+    ...(strOf('migrated_from') ? { migrated_from: strOf('migrated_from') } : {}),
     has_frontmatter: hasFrontmatter,
   };
 }

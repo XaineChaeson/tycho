@@ -10,6 +10,7 @@ import { isEntry } from './entry.ts';
 import { verifySnapshot } from './db.ts';
 import type { RestoreCounts } from './ledger.ts';
 import { openLedger } from './ledger.ts';
+import { withRestoredWikis } from './wiki-backup.ts';
 import { acquireLock } from './lock.ts';
 
 const SIDE_FILES = ['-wal', '-shm'];
@@ -112,7 +113,7 @@ export function restoreBackup(dataDir: string, from: string, hooks: RestoreHooks
     prepare(source, prepared);
     const counts = seal(prepared, from);
     hooks.beforeReplace?.();
-    const kept = replace(current, prepared);
+    const kept = withRestoredWikis(dataDir, source, prepared, () => replace(current, prepared));
     hooks.afterReplace?.();
     return { ...counts, kept };
   } finally {

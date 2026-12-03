@@ -37,7 +37,7 @@ function completeWindowsHome(env: NodeJS.ProcessEnv): void {
     // A home that cannot be made is already the failure it is; the guard never fails a spawn.
   }
 }
-// The variables that move the executors' own directories (the adapters' globalEntry.home.env,
+// The variables that move the executors' own directories (the adapters' home.env,
 // and dsh's shared root beside its home; tests/executor-dirs-guard.test.ts checks the list covers
 // the adapters). A test run never inherits the owner's: the first test process points each at a
 // directory of its own, and passes down what the owner's shell had set, for

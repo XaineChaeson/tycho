@@ -49,7 +49,8 @@ function writableRoots(turn: Turn): string[] {
 // An empty or white-space-only override is passed over (recorded too). 60 000 bytes went in
 // whole: no cap of its own on this file was found. Nothing keeps a round off it but another
 // CODEX_HOME, which is also where the login is, so a round still reads it.
-const GLOBAL_ENTRY = { home: { env: 'CODEX_HOME', dir: '.codex' }, file: 'AGENTS.md', coveredBy: [{ file: 'AGENTS.override.md', when: 'not-blank' as const }] };
+const EXECUTOR_HOME = { env: 'CODEX_HOME', dir: '.codex' };
+const GLOBAL_ENTRY = { home: EXECUTOR_HOME, file: 'AGENTS.md', coveredBy: [{ file: 'AGENTS.override.md', when: 'not-blank' as const }] };
 // Codex's native memories pass through; tycho does not disable memories or native MCPs.
 const MEMORY = { scope: 'shared' as const };
 // What a machine lists of the CLI's own configuration, spending nothing (the same recordings):
@@ -455,6 +456,7 @@ export const codexAdapter: Adapter = {
   // Native Codex session resume via `codex exec ... resume --all <sessionRef> <prompt>`.
   resumable: true,
   permissionModes: PERMISSION_MODES,
+  home: EXECUTOR_HOME,
   globalEntry: GLOBAL_ENTRY,
   memory: MEMORY,
   config: CONFIG,

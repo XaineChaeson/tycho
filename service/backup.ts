@@ -7,6 +7,7 @@ import { copyFile, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promise
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { backupWikis, type WikiBundle } from './wiki-backup.ts';
 import { verifySnapshot } from './db.ts';
 import { InputError } from './errors.ts';
 import type { Ledger } from './ledger.ts';
@@ -42,6 +43,7 @@ export interface BackupReport {
   runs_files: number;
   runs_incomplete: string[];
   tool: 'backup' | 'vacuum';
+  wiki_bundles?: WikiBundle[];
 }
 
 export type BackupResult = ({ ok: true } & BackupReport) | { ok: false; at: string; error: string };
@@ -312,7 +314,9 @@ export function createBackups({ dataDir, config, ledger, recovering, onFailure, 
     const tally = { files: 0, failed: [] as string[] };
     await copyTree(join(dataDir, 'runs'), join(partial, 'runs'), '', tally);
     if (tally.failed.length > 0) log(`备份的日志副本不完整：${tally.failed.length} 个文件没复制下来`);
+    const bundles = await backupWikis(dataDir, partial);
     const report: BackupReport = {
+      ...(bundles.length ? { wiki_bundles: bundles } : {}),
       at,
       ledger_bytes: statSync(file).size,
       runs_files: tally.files,

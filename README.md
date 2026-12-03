@@ -156,6 +156,7 @@ Full spec: [docs/quota-plugins.md](docs/quota-plugins.md) · [docs/guide/account
 <details>
 <summary>4-layer Knowledge, GitHub Domain LLM Wiki, Skills Sync, Zero-Config MCP &amp; security model</summary>
 
+- **Local Wiki and recovery**. The host can initialize a Git Wiki in its data directory. Page-level conflict checks let edits to different pages proceed independently. The daily backup includes Git bundles for managed repositories. See the [operations guide](docs/guide/operations.md).
 - **GitHub Domain LLM Wiki**: Host clones, indexes commit-pinned snapshots (`raw/` excluded), enforces two-level visibility + directory `path_prefixes` scoping, runs built-in zero-token 6h health patrols (`review_after`, broken `[[wikilinks]]`, guardrail reconciliation), protects human-locked sections (`## My Notes` / `<!-- tycho:human-locked -->`), and auto-pushes owner-approved revisions.
 - **Zero-Config Per-Run &amp; Streamable HTTP MCP**: Dispatched Claude Code &amp; Codex runs automatically receive an ephemeral project-scoped `tycho-knowledge` MCP (`0o600` token file, revoked on run end). External sessions can connect over Streamable HTTP (`/api/knowledge/mcp/stream`) or stdio (`tycho knowledge-mcp --node`).
 - **L1 Guardrails, Native FTS5 &amp; Cross-Machine `SKILL.md`**: Hybrid CJK/Latin SQLite FTS5 + `search_phrases`, portable JSONL export/import, and change-driven Host-to-node `<dataDir>/skills/<slug>/SKILL.md` incremental mirroring (with async fallback refresh via `node.skillsManifestRefreshMs`) plus zero-I/O steady-state node global-entry projection.

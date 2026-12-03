@@ -11,7 +11,7 @@
 - **企微、个人微信、飞书、Cron、内部事件与 Webhook 触发器** → [IM 通道与事件触发器](guide/channels-and-triggers.md)
 - **自定义 IM 桥接、HMAC Webhook、本机额度插件与热插拔主题包** → [扩展与插件开发指南](guide/extensibility.md)
 - **知识库、节点技能镜像与 Knowledge MCP** → [知识库、技能分发与 MCP](guide/knowledge-and-skills.md)
-- **开机自启、自动备份与恢复、安全升级回退、双实例隔离** → [生产运维手册](guide/operations.md)
+- **开机自启、账本与 Wiki bundle 恢复、旧知识离线导出、安全升级回退、双实例隔离** → [生产运维手册](guide/operations.md)
 - **全量命令与配置项速查** → [CLI 命令参考](reference/cli.md) · [全量配置项参考](reference/settings.md)
 - **按症状排错与 `tycho doctor`** → [故障排查手册](reference/troubleshooting.md)
 

@@ -41,7 +41,7 @@ Tycho 的知识与协作体系遵循一条核心不变量：**知识按生命周
 
 执行节点和 Worker **永远不直接 clone 或 push Wiki 仓库**。由 Tycho Host 统一负责：
 
-1. 将私有 GitHub / Git 仓库克隆到 `~/.tycho/host/wikis/<vault-id>`（GitHub HTTPS 凭据通过一次性临时 `GIT_ASKPASS` 注入，不写入 `.git/config` 也不进备份）。
+1. 空环境可直接使用数据目录的 `wiki/`（默认分支 `main`）。也可将私有 GitHub / Git 仓库克隆到 `~/.tycho/host/wikis/<vault-id>`（GitHub HTTPS 凭据通过一次性临时 `GIT_ASKPASS` 注入，不写入 `.git/config` 也不进备份）。
 2. 直接从已发布提交的对象库（`git ls-tree` / `git show <commit>:<path>`）读取与建立 FTS5 索引，永远跳过未提交工作区与 `raw/` 草稿目录。
 3. 审批通过 Worker 或负责人提交的修订提议后，由 Host 在本地提交并按仓库开关自动推送至远端 GitHub，版本变迁在 GitHub 历史中一目了然。
 
@@ -78,6 +78,8 @@ superseded_by: ""               # 当 status 为 deprecated 时指向新页面 i
 ---
 ```
 
+页面的 `loading` 可取 `resident` 或默认的 `on_demand`。`projects` 缺省时继承目录授权，`["*"]` 表示面向所有获准项目。`machines` 可进一步限定注入机器。`when_to_use` 是 `summary` 的别名，`migrated_from` 记录迁移来源的条目 ID 和修订号。现有 Worker 快照和总控上下文继续走原有知识派发流程。
+
 ### 3. 两级可见性与目录前缀隔离
 
 每个 Wiki 仓库支持清晰的两级访问控制，兼顾通用常识共享与领域隔离：
@@ -86,6 +88,8 @@ superseded_by: ""               # 当 status 为 deprecated 时指向新页面 i
 | --- | --- | --- |
 | **仓库默认可见性** | Wiki 仓库设置（`default_access` + `default_path_prefixes`） | 选择 **「仅显式授权项目（`granted_only`）」** 或 **「对所有项目开放（`all_projects`）」**；开放给所有项目时可限定默认可见目录前缀（例如只开放 `env/` 与 `playbooks/`） |
 | **项目级显式授权** | 单个项目的 Wiki 授权（`wiki_grant`） | 为指定项目追加额外的目录前缀（如 `domains/payments/`）、锁定特定 Git Commit（`pinned_commit`）或开启修订提议权（`can_propose`） |
+
+前缀 `projects/{project_slug}/` 按项目的固定 ID 展开，项目改名仍指向同一目录。
 
 当某项目同时命中仓库默认范围与项目显式授权时，Tycho 自动取目录前缀的**并集**；未授权的领域目录在检索与阅读阶段均严格隔离、零泄露。
 
@@ -99,9 +103,17 @@ Host 内置后台周期巡检，**不绑定具体项目、也不消耗任何模�
 
 ### 5. 安全修订提议与人类锁定保护
 
-Worker 或项目负责人只能通过 `propose_wiki_update` 提交修订提议，无法直接改写分支：
+默认修订策略 `propose` 要求主人审批。仓库治理设置支持 `defaultWritePolicy` 和按最长目录前缀匹配的 `writeRules`。获准写入的目录可设为 `auto_commit`，全局常驻页仍须审批。
 
-- **乐观锁（CAS）**：校验 `base_commit` 与 `base_mutation_version`，基线漂移时自动拒绝（`stale_snapshot`），防止覆盖最新提交。
+主人在已登录的控制台会话中，通过 `PATCH /api/wiki/vaults/:id` 更新写策略。例如，以下配置仅允许 `playbooks/drafts/` 自动提交。需要撤销时，向同一仓库的 `POST /api/wiki/vaults/:id/revert` 提交 `{"commit":"完整提交号"}`，Git 历史会追加一条反向提交。
+
+```json
+{"defaultWritePolicy":"propose","writeRules":[{"prefix":"playbooks/drafts/","policy":"auto_commit"}]}
+```
+
+绑定远端时，空仓库接收本地分支。远端领先时本地快进，本地领先时绑定会保留待推送的提交。如果两边各有独立提交，绑定会报告分叉。请在保留两边历史的情况下手动合并，或选择空仓库后重试。
+
+- **乐观锁（CAS）**：校验目标页的内容摘要及修订号。新建时检查路径空闲。另一页先提交不影响当前页，同页已更新时需要重读。修改已有页时，未提供读取时的提交号、内容摘要或修订号会转为待审批。
 - **人类锁定区硬保护**：任何位于 `## My Notes` 章节或 `<!-- tycho:human-locked --> ... <!-- /tycho:human-locked -->` 标记内的手写内容禁止被自动化提案修改或删除。
 - **凭据拦截**：自动拦截私钥头、Bearer/API Token 等疑似敏感字符串，拒绝写入 Wiki。
 
@@ -154,7 +166,7 @@ Tycho 原生支持标准的 **`<技能名>/SKILL.md`** 目录格式（完整携�
 | `search_library` | 使用原生 FTS5 混合检索 L1 规则与当前项目可见的 Wiki 页面 | 只读（`read`） |
 | `read_library` | 按条目 ID 或 `wiki:<vault_id>/<path>` 读取冻结版本正文 | 只读（`read`） |
 | `propose_learning` | 提交一条新的 L1 规则或技能修订提议（经规则过滤与把关后生效） | 提议（`propose`） |
-| `propose_wiki_update` | 提交携带 `base_commit` 乐观锁的 Wiki 页面修订提议（待主人审批提交） | 提议（`propose`） |
+| `propose_wiki_update` | 以页面的读取版本提交修订，按仓库策略返回待审批或已提交 | 提议（`propose`） |
 
 ### 3. 为 Tycho 之外的 CLI 会话接入（Streamable HTTP / Stdio）
 

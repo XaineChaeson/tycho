@@ -237,6 +237,10 @@ export function createLibrary(ledger: LibraryLedger): LibraryTool[] {
             backlinks: page.backlinks,
             locked_sections: page.locked_sections.length,
             commit: page.commit_sha,
+            content_sha256: page.content_sha256,
+            loading: page.loading,
+            projects: page.projects,
+            machines: page.machines,
             mutation_version: page.mutation_version,
           });
         }
@@ -341,7 +345,7 @@ export function createLibrary(ledger: LibraryLedger): LibraryTool[] {
     ...(ledger?.wiki ? [{
       name: 'propose_wiki_update',
       grant: 'propose' as const,
-      description: '向已授权的 Git LLM Wiki 提交页面修订提议（不直接改写已发布分支）。强制校验 base_commit / base_mutation_version（防并发覆盖）并硬性保护人类锁定区块（## My Notes / <!-- tycho:human-locked -->）。',
+      description: '向已授权的 Git LLM Wiki 提交页面修订。目录写策略决定自动提交或交主人审批。校验目标页面的摘要与版本（防并发覆盖）并硬性保护人类锁定区块（## My Notes / <!-- tycho:human-locked -->）。',
       inputSchema: object({
         vault_id: described('Wiki 知识库编号'),
         project_id: described('提交所属项目编号（核对提议授权）'),
@@ -349,15 +353,17 @@ export function createLibrary(ledger: LibraryLedger): LibraryTool[] {
         new_content: described('完整的修订后 Markdown 正文（含 frontmatter 与所有人类锁定区块原文）'),
         rationale: described('修订理由与引用证据'),
         base_commit: described('可选：读取页面时的提交号（用于 CAS 校验）'),
+        base_content_sha256: described('可选：读取页面时的内容摘要'),
         base_mutation_version: { type: 'integer', description: '可选：读取页面时的 mutation_version（用于 CAS 校验）' },
       }, ['vault_id', 'path', 'new_content']),
-      run(args: Args, { ctx, proposer, scopedProjectId }: Caller) {
+      async run(args: Args, { ctx, proposer, scopedProjectId }: Caller) {
         const projectId = scopedProjectId
           ? scopedProjectId
           : (typeof args.project_id === 'string' && args.project_id.trim() !== ''
               ? args.project_id.trim()
               : (proposer.projectId ?? null));
-        const proposal = ledger.wiki!.proposeUpdate({
+        const proposal = await ledger.wiki!.submitUpdate({
+          base_content_sha256: args.base_content_sha256,
           vault_id: args.vault_id,
           project_id: projectId,
           path: args.path,
@@ -374,7 +380,7 @@ export function createLibrary(ledger: LibraryLedger): LibraryTool[] {
           branch_name: proposal.branch_name,
           base_commit: proposal.base_commit,
           base_mutation_version: proposal.base_mutation_version,
-          note: 'Wiki 修订提议已入账，等待主人在控制台审核并合入发布分支',
+          note: proposal.status === 'applied' ? 'Wiki 修订已自动提交' : 'Wiki 修订提议已入账，等待主人在控制台审核并合入发布分支',
         });
       },
     }] : []),

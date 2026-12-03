@@ -8,7 +8,7 @@ import {
 } from '../shared/skill-catalog.ts';
 import { revisionForDirectorySkill } from './skill-catalog.ts';
 import { poolAllowedForProject } from './node-pools.ts';
-import { wikiPathMatchesPrefixes } from '../shared/wiki.ts';
+import { wikiPathMatchesPrefixes, wikiProjectMatches } from '../shared/wiki.ts';
 import type { Revision } from './knowledge.ts';
 import { type WikiPageRef } from './wiki.ts';
 import type { NodePoolRecord } from '../shared/node-pools.ts';
@@ -283,7 +283,8 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
   }
 
   const visiblePage = (vault: Vault, page: WikiPageRef) =>
-    page.status !== 'deprecated' && wikiPathMatchesPrefixes(page.path, vault.effective_path_prefixes);
+    page.status !== 'deprecated' && wikiPathMatchesPrefixes(page.path, vault.effective_path_prefixes)
+      && wikiProjectMatches(page.projects, vault.grant.project_id);
 
   function checkSelectedCommit(vault: Vault, wanted: ComposerWikiRef) {
     if (wanted.commit != null && wanted.commit !== vault.effective_commit) {

@@ -1,4 +1,4 @@
-import {globalEntryPublisher} from './global-entry-publisher.ts';
+import { hostInstanceId } from './host-instance-id.ts';
 import {captureOf,captureEvidence,outputSource,type CaptureEvidence,type CaptureDisposition} from './capture-result.ts';
 import { claudeQuotaWindow } from '../shared/claude-quota.ts';
 import { dirname, join } from 'node:path';
@@ -7252,7 +7252,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           id, nowIso(), taskId, task.revision, loginId, currentLogin(loginId)!.name, machine.host, machine.id, machine.nodeId, 'tycho-run:' + id,
           JSON.stringify({
             ...fields.snapshot, review_of: review?.task_id ?? null, output_capture: (() => {
-              const publisher=globalEntryPublisher(dirname(path));
+              const publisher=hostInstanceId(dirname(path));
               if (!('id' in publisher)) throw new InputError(publisher.problem);
               const limits=db.get<{value_json:string}>("SELECT value_json FROM setting WHERE key='tunables'");
               const values=limits?JSON.parse(limits.value_json):{};
@@ -7304,7 +7304,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         const previousCapture=captureOf(run);
         if(previousCapture){
-          const publisher=globalEntryPublisher(dirname(path));if(!('id' in publisher))throw new InputError(publisher.problem);
+          const publisher=hostInstanceId(dirname(path));if(!('id' in publisher))throw new InputError(publisher.problem);
           snapshot.output_capture={...previousCapture,source:outputSource(publisher.id,run.id,run.task_id,current.uid!,current.nodeId)};
           writeChange(db,'run.capture_release',RUNNER,{taskId:run.task_id,runId:run.id},{source:previousCapture.source,machine_id:run.machine_id,node_id:run.node_id,machine_uid:(JSON.parse(run.snapshot_json) as {machine_uid?:string}).machine_uid,reason:'rehosted_before_start'});
         }

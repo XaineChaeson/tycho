@@ -25,7 +25,7 @@ import type { NodeLocalSkillSummary, NodeSkillsManifest, NodeSkillsReport } from
 import { NODE_LOCAL_SKILL_DESC_MAX, NODE_LOCAL_SKILLS_MAX } from '../shared/node-protocol.ts';
 import { computeManifestDigest, computeSkillBundleDigest, decodeTarGz } from '../service/skill-bundles.ts';
 import { isUnsafeSlug } from '../service/skill-catalog.ts';
-import { envHome } from './global-entry.ts';
+import { envHome } from '../shared/env-home.ts';
 
 interface LocalMirrorState {
   manifest_digest: string;

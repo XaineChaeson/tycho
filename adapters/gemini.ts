@@ -586,6 +586,7 @@ export function parseGeminiAcpIdentity(line: string): ExecutorIdentity {
   return geminiEmailIdentity(rawEmail, planLabel);
 }
 
+const EXECUTOR_HOME = { dir: '.gemini' };
 export const geminiAdapter: Adapter = {
   credential: () => ({ variable: 'GEMINI_API_KEY' }),
   accountLogin: ['machine', 'key', 'provider'],
@@ -625,8 +626,9 @@ export const geminiAdapter: Adapter = {
     minVersion: '1.5.0',
   },
   permissionModes: PERMISSION_MODES,
+  home: EXECUTOR_HOME,
   globalEntry: {
-    home: { dir: '.gemini' },
+    home: EXECUTOR_HOME,
     file: 'AGENTS.md',
     unconfirmed: 'agy 按文件 24 KB 截断、全部全局规则共用 20 000 token 上限，写进去也不代表整份都进了会话',
   },

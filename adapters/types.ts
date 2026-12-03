@@ -91,7 +91,7 @@ export type InstallPlace =
 export interface GlobalEntry {
   // The executor's own directory: the variable that moves it (when the CLI accepts one),
   // and where it is otherwise, relative to the home directory.
-  home: { env?: string; dir: string };
+  home: Adapter['home'];
   // The file tycho writes, relative to that directory.
   file: string;
   // Files beside it that the executor reads instead of this one, and when: 'not-blank' is a
@@ -363,6 +363,7 @@ export interface Adapter {
   // Where it reads instructions for every session, and how a round is kept off them. Absent:
   // no such place is known, and nothing is written for it.
   globalEntry?: GlobalEntry;
+  home: { env?: string; dir: string };
   // Its own notes across sessions. Absent is the same as 'unknown'.
   memory?: ExecutorMemory;
   // How each kind of its own configuration on a machine is listed. Absent: none can be.

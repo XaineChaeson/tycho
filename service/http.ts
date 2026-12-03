@@ -6403,15 +6403,18 @@ export function createHttp(options: HttpOptions) {
     // Git-backed LLM Wiki endpoints
     {
       method: 'GET', path: '/api/wiki', outside: true,
-      handle: ({ response }) => sendJson(response, 200, {
-        vaults: ledger.wiki.listVaults(),
-        proposals: ledger.wiki.listProposals(),
-        projects: ledger.listProjects().map(({ id, name }) => ({ id, name })),
-        patrol: {
-          interval_ms: options.settings.get('wiki.patrolIntervalMs'),
-          sync_remote: options.settings.get('wiki.patrolSyncRemote'),
-        },
-      }),
+      handle: ({ response }) => {
+        ledger.wiki.ensureDefaultVault();
+        sendJson(response, 200, {
+          vaults: ledger.wiki.listVaults(),
+          proposals: ledger.wiki.listProposals(),
+          projects: ledger.listProjects().map(({ id, name }) => ({ id, name })),
+          patrol: {
+            interval_ms: options.settings.get('wiki.patrolIntervalMs'),
+            sync_remote: options.settings.get('wiki.patrolSyncRemote'),
+          },
+        });
+      },
     },
     {
       method: 'POST', path: '/api/wiki/patrol', outside: true,
@@ -6442,6 +6445,7 @@ export function createHttp(options: HttpOptions) {
           auto_push: body.auto_push,
           default_access: body.default_access,
           default_path_prefixes: body.default_path_prefixes,
+          defaultWritePolicy: body.defaultWritePolicy, writeRules: body.writeRules,
           autoSync: body.auto_sync !== false,
         }, { actor: CONSOLE_ACTOR }));
       },
@@ -6452,6 +6456,7 @@ export function createHttp(options: HttpOptions) {
         const body = await readJson(request);
         sendJson(response, 200, {
           vault: ledger.wiki.updateVault(id!, {
+            defaultWritePolicy: body.defaultWritePolicy, writeRules: body.writeRules,
             ...(Object.hasOwn(body, 'auto_push') ? { auto_push: body.auto_push } : {}),
             ...(Object.hasOwn(body, 'branch') ? { branch: body.branch } : {}),
             ...(Object.hasOwn(body, 'description') ? { description: body.description } : {}),
@@ -6463,9 +6468,16 @@ export function createHttp(options: HttpOptions) {
       },
     },
     {
+      method: 'POST', path: '/api/wiki/vaults/:id/revert', outside: true,
+      handle: async ({ request, response, params: [id] }) => {
+        const body = await readJson(request);
+        sendJson(response, 200, await ledger.wiki.revertCommit(id!, String(body.commit ?? ''), { actor: CONSOLE_ACTOR }));
+      },
+    },
+    {
       method: 'POST', path: '/api/wiki/vaults/:id/push', outside: true,
-      handle: ({ response, params: [id] }) => {
-        sendJson(response, 200, ledger.wiki.pushVault(id!, { actor: CONSOLE_ACTOR }));
+      handle: async ({ response, params: [id] }) => {
+        sendJson(response, 200, await ledger.wiki.pushVault(id!, { actor: CONSOLE_ACTOR }));
       },
     },
     {
@@ -6534,7 +6546,8 @@ export function createHttp(options: HttpOptions) {
       handle: async ({ request, response }) => {
         const body = await readJson(request);
         sendJson(response, 201, {
-          proposal: ledger.wiki.proposeUpdate({
+          proposal: await ledger.wiki.submitUpdate({
+            base_content_sha256: body.base_content_sha256,
             vault_id: body.vault_id,
             project_id: typeof body.project_id === 'string' && body.project_id ? body.project_id : null,
             path: body.path,
@@ -6554,7 +6567,7 @@ export function createHttp(options: HttpOptions) {
         const body = await readJson(request);
         const action = body.action === 'approve' || body.action === 'reject' ? body.action : null;
         if (!action) throw new InputError('action 只能是 approve 或 reject');
-        sendJson(response, 200, ledger.wiki.decideProposal(id!, { action, ...(typeof body.reason === 'string' ? { reason: body.reason } : {}) }, { actor: CONSOLE_ACTOR }));
+        sendJson(response, 200, await ledger.wiki.reviewProposal(id!, { action, ...(typeof body.reason === 'string' ? { reason: body.reason } : {}) }, { actor: CONSOLE_ACTOR }));
       },
     },
     // Cross-project pinned refs & intra-project task artifact contracts

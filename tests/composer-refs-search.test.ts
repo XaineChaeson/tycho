@@ -29,13 +29,14 @@ function writeSkill(dir: string, slug: string, name: string, description: string
   writeFileSync(file, `---\nname: ${name}\ndescription: ${description}\n---\n\n## 步骤\n\n照做。\n`);
 }
 
-interface RepoFile { path: string; title: string; body: string }
+interface RepoFile { path: string; title: string; body: string; projects?: string[] }
 
 function writeRepoFiles(dir: string, files: readonly RepoFile[]): void {
   for (const file of files) {
     const full = join(dir, file.path);
     mkdirSync(dirname(full), { recursive: true });
-    writeFileSync(full, `---\nid: ${file.path.replace(/\.md$/, '')}\ntitle: ${file.title}\nowner: refs\nscope: refs\nstatus: active\n---\n# ${file.title}\n\n${file.body}\n`, 'utf8');
+    const projects = file.projects ? 'projects: ' + JSON.stringify(file.projects) + '\n' : '';
+    writeFileSync(full, `---\nid: ${file.path.replace(/\.md$/, '')}\ntitle: ${file.title}\nowner: refs\nscope: refs\nstatus: active\n${projects}---\n# ${file.title}\n\n${file.body}\n`, 'utf8');
   }
 }
 
@@ -196,6 +197,35 @@ test('任务超过浏览上限时 q 仍能命中，且浏览答案被上限约�
   assert.deepEqual(found.tasks.map(({ title }) => title), ['任务编号 000']);
   const all = await catalogueOf(app, project, '任务编号');
   assert.equal(all.tasks.length, 100, '检索的宽上限让整组一次看完');
+});
+
+test('Wiki 引用的浏览、搜索和发送以固定提交的项目范围与目录授权交集为准', async (t) => {
+  const { ledger, projectId, force } = fixture(t);
+  const other = ledger.createProject({ name: '另一个项目', loginMode: 'all' }, USER);
+  const page = (path: string, projects: string[]) => ({ path, title: path, body: 'searchable', projects });
+  const repo = makeWikiRepo(t, [
+    page('docs/old.md', [projectId]), page('docs/other.md', [other]), page('outside/public.md', ['*']),
+  ]);
+  commitFiles(repo.dir, [page('docs/old.md', [other]), page('docs/other.md', [projectId])]);
+  const { vault } = ledger.wiki.createVault({ name: '项目可见性', repo_path: repo.dir }, OWNER);
+  ledger.wiki.grantProject(vault.id, { project_id: projectId, pinned_commit: repo.commit, path_prefixes: ['docs/'] }, OWNER);
+  const refs = createComposerRefs(ledger, { localSkills: () => null });
+  const scope = parseComposerScope('wiki')!;
+  for (const query of ['', 'searchable']) {
+    const { wiki_pages } = await refs.catalogue(projectId, query, 0, scope);
+    assert.deepEqual(wiki_pages.map(({ path }) => path), ['docs/old.md']);
+  }
+  const pick = (id: string) => refs.resolve(projectId, [wikiRef(vault.id, id, id + '.md')]);
+  assert.equal((await pick('docs/old')).length, 1);
+  await assert.rejects(pick('docs/other'), /Wiki 页面已不可用/);
+  await assert.rejects(pick('outside/public'), /Wiki 页面已不可用/);
+
+  // Old indexes without a publication commit serve menu metadata from SQL.
+  ledger.wiki.grantProject(vault.id, { project_id: projectId, path_prefixes: ['docs/'] }, OWNER);
+  force('UPDATE wiki_vault SET published_commit = NULL WHERE id = ?', vault.id);
+  const live = await refs.catalogue(projectId, '', 0, scope);
+  assert.deepEqual(live.wiki_pages.map(({ path }) => path), ['docs/other.md']);
+  await assert.rejects(pick('docs/old'), /Wiki 页面已不可用/);
 });
 
 test('Wiki 前缀、检索与固定提交：SQL 在截断前过滤，候选只取固定提交里真实存在的页', async (t) => {

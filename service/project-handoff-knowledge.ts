@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { EVIDENCE_SOURCES } from '../shared/knowledge.ts';
 import type { Db } from './db.ts';
 import { InputError } from './errors.ts';
-export type HandoffRow = Record<string, string | number | null>;
+import type { HandoffRow } from './project-handoff-files.ts';
+export type { HandoffRow } from './project-handoff-files.ts';
 export const KNOWLEDGE_TABLES = ['knowledge', 'knowledge_proposal', 'knowledge_revision', 'knowledge_evidence'] as const;
 export type KnowledgeRows = Record<typeof KNOWLEDGE_TABLES[number], HandoffRow[]>;
 
