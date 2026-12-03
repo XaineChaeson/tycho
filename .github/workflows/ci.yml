@@ -64,6 +64,10 @@ jobs:
             node scripts/gen-third-party-notices.ts --check
           fi
 
+      - name: Build Pages site and exercise the interactive demo seed
+        if: github.event_name == 'pull_request'
+        run: npm run docs:site
+
       - name: Install Playwright Chromium for E2E live-sync gate
         working-directory: console
         run: npx playwright install chromium
