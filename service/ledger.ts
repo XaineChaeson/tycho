@@ -305,6 +305,15 @@ export interface TaskRow {
   lead_id?: string | null;
 }
 
+// A Task as the chat box's `@` menu needs it: what names it and where it stands, none of the
+// goal, acceptance, snapshot or binding columns (service/composer-refs.ts).
+export interface TaskRef {
+  id: string;
+  title: string;
+  state: TaskState;
+  created_at: string;
+}
+
 export type ThreadLifecycle = 'active' | 'pinned' | 'warm' | 'archived';
 
 // A completed thread stays warm (hot prompt/session cache, worth continuing) for `thread.warmTtlHours`
@@ -2752,6 +2761,35 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     const named = narrowing.map(({ id, allowed }) => `${projectName(id)}（${allowed.join('、')}）`).join('、');
     return { conflict: `没有能跑这个知识任务的机器：项目 ${named}允许的机器没有交集` };
   }
+
+  // The one implementation of "this machine is inside this range", shared by what createRun
+  // accepts (`validatePlacement`) and by the chat box's machine candidates and its send check
+  // (service/composer-refs.ts). A machine that belongs to a pool is allowed by that pool's own
+  // project list and by nothing else — a project's machine list can never name one
+  // (`heldUids` refuses it), and an empty list's "any machine" must not smuggle another
+  // project's pool in; this is the reading the dispatcher's own candidate filter makes
+  // (`machineFitsTaskPool` in service/dispatcher.ts) and `requireMachine` already refuses.
+  // Any other machine must be inside the range's machine list (an empty list is every machine)
+  // and, when it entered on a Task's spawn quota, be the range's own project. A registration
+  // whose life has ended is nobody's. `range` is taken as given rather than derived per machine
+  // so a caller that already read it (createRun, a project's menu) pays for it once.
+  function machineAllowedInRange(range: MachineRange, machine: MachineRecord): boolean {
+    if ('conflict' in range) return false;
+    if (machine.leftAt !== undefined) return false;
+    if (machine.poolId !== undefined) {
+      const pool = nodePools.getPool(machine.poolId);
+      return pool !== undefined && poolAllowedForProject(pool, range.projectId);
+    }
+    return inRange(range.allowed, machine.id)
+      && (machine.scope === undefined || machine.scope.project_id === range.projectId);
+  }
+
+  // The same judgment for one project, by its own machine range: what the completion menu asks
+  // about a machine it is about to offer, and what a posted machine reference is checked with.
+  function machineAllowedFor(projectId: string, machine: MachineRecord): boolean {
+    return machineAllowedInRange(machineRange({ project_id: projectId, knowledge_json: null }), machine);
+  }
+
   const projectName = (id: string): string => db.get<{ name: string }>('SELECT name FROM project WHERE id = ?', id)?.name ?? id;
 
   // --- a project's code sources (docs/design/code-sources.md; shared/sources.ts) ------------
@@ -2909,11 +2947,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       if (!(source?.pinned.kind === 'folder' && folderMachine?.uid === target.uid)) {
         const range = machineRange(taskScope);
         if ('conflict' in range) throw new InputError(range.conflict);
-        const poolAllowed = target.poolId !== undefined && (() => {
-          const pool = nodePools.getPool(target.poolId!);
-          return pool !== undefined && poolAllowedForProject(pool, range.projectId);
-        })();
-        if (!poolAllowed && (!inRange(range.allowed, target.id) || (target.scope !== undefined && target.scope.project_id !== range.projectId))) {
+        // The same answer the completion menu gives, through the one implementation
+        // (`machineAllowedInRange`): a machine the menu offers is a machine a message may name,
+        // and one it does not is refused here too.
+        if (!machineAllowedInRange(range, target)) {
           throw new InputError(`机器 ${target.id} 不在项目允许的机器范围内`);
         }
       }
@@ -4673,6 +4710,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         .map(({ id, created_at, task_id, project_id, text, problem }) => ({ id, created_at, task_id, project_id, text, problem: problem ?? null }));
     },
     machineRange,
+    machineAllowedFor,
+    machineAllowedInRange,
     loginPool,
     loginOrder,
     projectDispatchOrder,
@@ -8463,6 +8502,20 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
+    composerMachines(projectId: string): MachineRecord[] {
+      const range = machineRange({ project_id: projectId, knowledge_json: null });
+      if ('conflict' in range) return [];
+      const resident = range.allowed.length > 0
+        ? 'machine.id IN (SELECT value FROM json_each(?))'
+        : '(machine_invite.project_id IS NULL OR machine_invite.project_id = ?)';
+      const residentParam = range.allowed.length > 0 ? JSON.stringify(range.allowed) : projectId;
+      return db.all<MachineRow>(`${MACHINE_SELECT} WHERE machine.left_at IS NULL AND machine.destroyed_at IS NULL
+        AND ((machine.pool_id IS NULL AND ${resident})
+          OR machine.pool_id IN (SELECT id FROM node_pool WHERE project_ids_json IS NULL
+            OR EXISTS (SELECT 1 FROM json_each(project_ids_json) WHERE value = ?)))
+        ORDER BY machine.rowid`, residentParam, projectId).map(machineOf)
+        .filter((machine) => machineAllowedInRange(range, machine));
+    },
     listMachines: (): MachineRecord[] => db.all<MachineRow>(`${MACHINE_SELECT} ORDER BY machine.rowid`).map(machineOf),
     getMachine: (id: string): MachineRecord | undefined => currentMachine(id),
 
@@ -9418,6 +9471,23 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         ...sweptTaskIds,
       );
       return [...projectRuns, ...sweptRuns];
+    },
+
+    // What the chat box's `@` menu offers of a project's Tasks, most recently created first:
+    // ordering and the cap both in SQL, reading four columns instead of the whole row
+    // (`listTasks` reads every column and sorts in memory). No `query` here: the search word is
+    // matched with `composerReferenceMatches` (substring or subsequence), which SQL cannot spell
+    // (service/composer-refs.ts), so the reader hands back a bounded window of metadata and the
+    // completion layer filters it. No `limit` reads them all: resolving a posted reference asks
+    // by identity, not for a menu.
+    listTaskRefs(projectId: string, limit?: number): TaskRef[] {
+      let sql = 'SELECT id, title, state, created_at FROM task WHERE project_id = ? ORDER BY created_at DESC, id DESC';
+      const params: (string | number)[] = [projectId];
+      if (limit !== undefined) {
+        sql += ' LIMIT ?';
+        params.push(limit);
+      }
+      return db.all<TaskRef>(sql, ...params);
     },
 
     // Force-ends any lingering non-ended runs (e.g. stuck after network outages on offline nodes),

@@ -4,6 +4,7 @@
 // changed (live.ts); only what the ledger does not keep (whether a machine is connected,
 // the self-check, the service's own state, what a Run is doing now) is also read on a clock.
 import { api } from './api.ts';
+import type { ComposerReferenceCatalogue } from '@shared/composer-references.ts';
 import type { ExecutorFleetStatus } from '@shared/executor-updates.ts';
 import type { AccountsAndMachines, Approval, ConfigProposalsPage, DoctorCheck, DotfilesBoundaryReport, HostUpdateStatus, ImGroupsPage, InboundPage, KnowledgeEntryPage, KnowledgePage, KnowledgeProposalPage, Overview, PendingJoin, Project, ProjectCollaborationPage, ProjectFileSummary, ProjectGroupsPage, ProjectLead, ProjectRootRuntime, ServiceState, SettingsPage, SkillSource, Task, TaskPage, TriggersPage, WikiConsolePage } from './types.ts';
 
@@ -132,6 +133,33 @@ export const inboundQuery = {
 export const projectFilesQuery = (projectId: string) => ({
   queryKey: [PAGE, 'project-files', projectId],
   queryFn: () => api<{ files: ProjectFileSummary[] }>(`/api/projects/${encodeURIComponent(projectId)}/files`),
+});
+
+// What the composer's `/` and `@` menus may offer for one project: its skills, knowledge, wiki
+// pages, tasks, machines and pools (shared/composer-references.ts). Read on demand, only while
+// one of those triggers is open; project files come from `projectFilesQuery` instead, because a
+// picked file becomes an attachment rather than a reference.
+export const COMPOSER_REFERENCES = [PAGE, 'composer-references'];
+
+// One read of that catalogue is one page: `q` filters every group on the service, `offset` skips
+// that many rows of each group's own order, and the answer's `has_more` says which groups kept
+// rows back. `scope` is the comma-separated list of groups this read needs (`skills`, `knowledge`,
+// `wiki`, `task`, `machine`, `pool`, or the alias `context` for the five `@` groups); left out, the
+// service answers all six, which is what an older service knows anyway. A browse — the menu opened
+// with no search word — is the plain address, so an older service that knows none of these
+// parameters still answers it.
+function composerReferenceQuery(options: { q?: string; offset?: number; scope?: string }): string {
+  const params = new URLSearchParams();
+  if (options.q) params.set('q', options.q);
+  if (options.offset) params.set('offset', String(options.offset));
+  if (options.scope) params.set('scope', options.scope);
+  const encoded = params.toString();
+  return encoded === '' ? '' : `?${encoded}`;
+}
+
+export const composerReferencesQuery = (projectId: string, options: { q?: string; offset?: number; scope?: string } = {}) => ({
+  queryKey: [...COMPOSER_REFERENCES, projectId, options.q ?? '', options.offset ?? 0, options.scope ?? ''],
+  queryFn: () => api<ComposerReferenceCatalogue>(`/api/projects/${encodeURIComponent(projectId)}/composer-references${composerReferenceQuery(options)}`),
 });
 
 // Unified IM group bindings across all projects, plus recently discovered unbound groups.

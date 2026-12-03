@@ -1176,3 +1176,82 @@ test('node pools tab separates pool nodes from permanent machines, issues one-ti
   expect(screen.getByText(/tycho node join --to https:\/\/tycho\.example\.test --pool cpu-pool/)).toBeInTheDocument();
   expect(screen.getByText(/tycho node bridge --to https:\/\/tycho\.example\.test --pool cpu-pool/)).toBeInTheDocument();
 });
+
+// The address a message's reference badge carries names one machine or one pool, and the page
+// opens on it: the right side of the tab strip, the right row current, and that row in view.
+test('an address naming a machine opens the fleet on it, marked and scrolled to', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.includes('1024px'), media: query, addEventListener() {}, removeEventListener() {},
+  }));
+  const scroll = vi.mocked(Element.prototype.scrollIntoView);
+  scroll.mockClear();
+  open('#/machines?machine=a3', (call) => {
+    if (call.path === '/api/accounts') return ACCOUNTS_PAGE;
+    if (call.path === '/api/machines') return { machines: MACHINES, pools: [], invites: [], host_machine: null };
+    return undefined;
+  });
+
+  const row = await screen.findByRole('button', { name: '选择机器 a3' });
+  expect(row).toHaveAttribute('aria-current', 'true');
+  expect(row).toHaveClass('shadow-[inset_0_0_0_2px_var(--primary)]');
+  expect(scroll.mock.contexts).toContain(row);
+  // The rail is on the machines side, and the machine's own detail is beside it.
+  expect(screen.getByRole('tab', { name: /机器/ })).toHaveAttribute('aria-selected', 'true');
+  expect(screen.getByRole('heading', { level: 2, name: 'a3' })).toBeInTheDocument();
+  // The row the rail would have opened on by itself is no longer the current one.
+  expect(screen.getByRole('button', { name: '选择机器 a1' })).not.toHaveAttribute('aria-current');
+});
+
+test('an address naming a pool opens the pools side on that pool', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.includes('1024px'), media: query, addEventListener() {}, removeEventListener() {},
+  }));
+  const scroll = vi.mocked(Element.prototype.scrollIntoView);
+  scroll.mockClear();
+  const pool = (id: string, name: string) => ({
+    id, name, description: null, project_ids: null, max_nodes: null, trust_local_executors: [],
+    tier_defaults: null, token_prefix: null, token_expires_at: null, has_token: false,
+    created_at: '2026-11-06T00:00:00Z', updated_at: '2026-11-06T00:00:00Z', total_nodes: 0,
+    online_nodes: 0, idle_nodes: 0, busy_nodes: 0, queued_tasks: 0,
+  });
+  open('#/machines?pool=pool-2', (call) => {
+    if (call.path === '/api/accounts') return ACCOUNTS_PAGE;
+    if (call.path === '/api/machines') {
+      return { machines: [], pools: [pool('pool-1', '池一'), pool('pool-2', '池二')], invites: [], host_machine: null };
+    }
+    return undefined;
+  });
+
+  expect(await screen.findByRole('tab', { name: /算力池/ })).toHaveAttribute('aria-selected', 'true');
+  const row = await screen.findByRole('button', { name: '选择算力池 池二' });
+  expect(row).toHaveAttribute('aria-current', 'true');
+  expect(row).toHaveClass('shadow-[inset_0_0_0_2px_var(--primary)]');
+  expect(scroll.mock.contexts).toContain(row);
+  expect(screen.getByRole('button', { name: '选择算力池 池一' })).not.toHaveAttribute('aria-current');
+});
+
+test('an address naming a machine a pool holds opens the pool that holds it', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.includes('1024px'), media: query, addEventListener() {}, removeEventListener() {},
+  }));
+  const member = { ...nodeMachine('gpu-pod-1', { connected: true, ephemeral: true }), pool_id: 'gpu-pool' };
+  open('#/machines?machine=gpu-pod-1', (call) => {
+    if (call.path === '/api/accounts') return ACCOUNTS_PAGE;
+    if (call.path === '/api/machines') {
+      return {
+        machines: [member],
+        pools: [{
+          id: 'gpu-pool', name: 'GPU 算力池', description: null, project_ids: null, max_nodes: null,
+          trust_local_executors: [], tier_defaults: null, token_prefix: null, token_expires_at: null,
+          has_token: false, created_at: '2026-11-06T00:00:00Z', updated_at: '2026-11-06T00:00:00Z',
+          total_nodes: 1, online_nodes: 1, idle_nodes: 1, busy_nodes: 0, queued_tasks: 0,
+        }],
+        invites: [], host_machine: null,
+      };
+    }
+    return undefined;
+  });
+
+  expect(await screen.findByRole('tab', { name: /算力池/ })).toHaveAttribute('aria-selected', 'true');
+  expect(await screen.findByRole('button', { name: '选择算力池 GPU 算力池' })).toHaveAttribute('aria-current', 'true');
+});

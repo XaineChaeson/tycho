@@ -1,9 +1,11 @@
 // A conversation with a Router as the rows it is drawn from (lib/conversation.ts): the
 // owner's messages on the right, the Router's replies as written text on the left, what
 // happened in between as one gray line, the tasks a turn made, and the questions asked.
-import { AppWindow, Download, FileText, Paperclip, Quote, Sparkles, Zap } from 'lucide-react';
+import { AppWindow, BookOpen, Cpu, Download, FileText, Layers, ListTodo, Paperclip, Quote, Sparkles, Waypoints, Zap } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
+import { composerReferenceDisplayName, composerReferenceKey } from '@shared/composer-references.ts';
+import type { ComposerReference } from '@shared/composer-references.ts';
 import { ACTION_TEXT, taskLine } from '@shared/labels.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { ApprovalCard } from '@/components/approval-card';
@@ -285,6 +287,95 @@ function isTaskResumable(task: Task): boolean {
   return task.resumable === true;
 }
 
+// Where a reference badge leads: the page that holds the thing named, and inside it the thing
+// itself. A Wiki page is read in the wiki pane's reader, so its vault, its page and the commit
+// this project reads it at ride in the address; a machine and a pool are rows of the machines
+// page, named the same way. A ledger skill is a knowledge entry, so its badge leads to that
+// entry's page — named by the `ref_id` a Task's `skill_ids` takes, not by the catalogue identity
+// (`ledger:<编号>`) the menu knows it by. A skill that lives only in a machine's or the host's own
+// directory has no entry page, so its badge stays text.
+export function referencePath(reference: ComposerReference): string | null {
+  switch (reference.kind) {
+    case 'skill':
+      return reference.origin === 'ledger' && reference.ref_id !== null
+        ? `/knowledge/entries/${encodeURIComponent(reference.ref_id)}`
+        : null;
+    // The revision rides along: the entry page selects the one the owner picked, so the badge
+    // opens the revision the Lead was told about rather than whatever is in force now.
+    case 'knowledge': return `/knowledge/entries/${encodeURIComponent(reference.id)}?revision=${reference.revision}`;
+    // The vault, the page and the commit this project reads it at all ride along: the reader opens
+    // the page the badge names, and reads the version the Lead was given rather than the current
+    // index. A page with no fixed commit (nothing pinned, nothing published) leaves it out.
+    case 'wiki': return `/knowledge?view=wiki&vault=${encodeURIComponent(reference.vault_id)}&page=${encodeURIComponent(reference.page_id)}${reference.commit ? `&commit=${encodeURIComponent(reference.commit)}` : ''}`;
+    case 'task': return `/task/${reference.id}`;
+    case 'machine': return `/machines?machine=${encodeURIComponent(reference.id)}`;
+    case 'pool': return `/machines?pool=${encodeURIComponent(reference.id)}`;
+  }
+}
+
+// The precise identifier, for the badge's tooltip: what the Lead was given, so a reader can
+// check that the two agree.
+function referenceIdentifiers(reference: ComposerReference): string {
+  switch (reference.kind) {
+    case 'skill': {
+      // Where the skill comes from decides what identifies it: a ledger entry is named by the
+      // `ref_id` a Task takes, a host directory skill by its `dir-<slug>`, and a machine-local one
+      // by the machine and the slug only that machine knows.
+      if (reference.machine_id !== null) {
+        return `skill ${reference.slug ?? reference.id} · machine ${reference.machine_id}`;
+      }
+      return `skill ${reference.ref_id ?? reference.id}`;
+    }
+    case 'knowledge': return `${reference.id}@${reference.revision}`;
+    case 'wiki': return `wiki:${reference.vault_id}/${reference.path}`;
+    case 'task': return reference.id;
+    case 'machine': return reference.id;
+    case 'pool': return reference.id;
+  }
+}
+
+const REFERENCE_KIND_KEY: Record<ComposerReference['kind'], string> = {
+  skill: 'proj.composer.kindSkill',
+  knowledge: 'proj.composer.kindKnowledge',
+  wiki: 'proj.composer.kindWiki',
+  task: 'proj.composer.kindTask',
+  machine: 'proj.composer.kindMachine',
+  pool: 'proj.composer.kindPool',
+};
+
+// What a message references, as badges under it: the owner picked these, the service derived
+// their identifiers from the ledger, and the Lead was told the same ones.
+function MineReferences({ references }: { references: readonly ComposerReference[] }) {
+  const { t } = useI18n();
+  if (references.length === 0) return null;
+  return (
+    <div role="list" aria-label={t('proj.composer.refBadgesLabel')} className="flex max-w-[82%] flex-wrap items-center justify-end gap-1">
+      {references.map((reference) => {
+        const Icon = reference.kind === 'skill' ? Sparkles
+          : reference.kind === 'knowledge' ? BookOpen
+            : reference.kind === 'wiki' ? Waypoints
+              : reference.kind === 'task' ? ListTodo
+                : reference.kind === 'pool' ? Layers
+                  : Cpu;
+        const className = 'inline-flex max-w-[220px] items-center gap-1 rounded-lg border border-border bg-muted/60 px-1.5 py-0.5 text-2xs text-muted-foreground';
+        const body = (
+          <>
+            <Icon className="size-3 flex-none" aria-hidden="true" />
+            {/* The badge names the thing as the menu did: a machine-local skill says which machine,
+                so the transcript separates two machines' skills of one name as the pick did. */}
+            <span className="min-w-0 truncate font-medium text-foreground">{composerReferenceDisplayName(reference)}</span>
+            <span className="flex-none text-faint">{t(REFERENCE_KIND_KEY[reference.kind])}</span>
+          </>
+        );
+        const path = referencePath(reference);
+        return path === null
+          ? <span key={composerReferenceKey(reference)} title={referenceIdentifiers(reference)} className={className}>{body}</span>
+          : <Link key={composerReferenceKey(reference)} to={path} title={referenceIdentifiers(reference)} className={cn(className, 'hover:bg-hover hover:text-foreground')}>{body}</Link>;
+      })}
+    </div>
+  );
+}
+
 export function ItemView({ item, empty, projectId, onSelectTask, liveTasks, onQuote }: {
   item: Item;
   empty?: ReactNode;
@@ -300,6 +391,7 @@ export function ItemView({ item, empty, projectId, onSelectTask, liveTasks, onQu
     case 'mine':
       return (
         <div className="group flex flex-col items-end gap-0.5">
+          {item.references?.length ? <MineReferences references={item.references} /> : null}
           {item.attachments?.length ? (
             <div className="flex max-w-[82%] flex-col items-end gap-1.5">
               <MineAttachments attachments={item.attachments} projectId={projectId} />

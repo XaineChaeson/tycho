@@ -271,6 +271,21 @@ export interface Entry extends Revision {
   replaced_by: string | null;
 }
 
+// An entry as a completion menu needs it: what names it and how it loads, never the body.
+// `listEntries` reads every entry's full text, which is what the chat box's `/` and `@` menus
+// must not do (service/composer-refs.ts); this is a copy of the same row, one kind at a time.
+export interface EntryRef {
+  id: string;
+  revision: number;
+  kind: KnowledgeKind;
+  title: string;
+  when_to_use: string;
+  project_ids: string[] | null;
+  loading: Loading;
+  roles: string[];
+  state: EntryState;
+}
+
 export interface Evidenced extends Omit<EvidenceRow, 'verified'> {
   verified: boolean;
 }
@@ -1589,6 +1604,55 @@ export function createKnowledge(db: Db, write: <T>(fn: () => T) => T, options: K
 
     listEntries(filter: { includeRetired?: boolean } = {}): Entry[] {
       return db.all<Joined>(`${ENTRY_SELECT}${filter.includeRetired ? '' : ` WHERE knowledge.state = 'active'`} ORDER BY knowledge.rowid`).map(joinedEntry);
+    },
+
+    // The metadata the chat box's `/` and `@` menus need (service/composer-refs.ts): the same
+    // rows as `listEntries`, one kind at a time, reading no body at all. Only entries in force
+    // are read (`state = 'active'`): a completion menu offers nothing else, and filtering here
+    // rather than in the caller keeps the reader's window full of entries it may actually show.
+    // `projectId` narrows in SQL to the entries that apply to that project — global ones
+    // (`projects_json IS NULL`) and those whose list holds it — instead of reading every entry
+    // and filtering in memory; `limit` bounds the window (ordered, so it is stable) because the
+    // search word is matched with `composerReferenceMatches` afterwards, which SQL cannot spell.
+    listEntryRefs(filter: { kind?: KnowledgeKind; projectId?: string; limit?: number; excludedIds?: readonly string[] } = {}): EntryRef[] {
+      const where: string[] = [`knowledge.state = 'active'`];
+      const params: (string | number)[] = [];
+      if (filter.kind !== undefined) {
+        where.push('knowledge.kind = ?');
+        params.push(filter.kind);
+      }
+      if (filter.projectId !== undefined) {
+        where.push(`(knowledge_revision.projects_json IS NULL
+          OR EXISTS (SELECT 1 FROM json_each(knowledge_revision.projects_json) WHERE json_each.value = ?))`);
+        params.push(filter.projectId);
+      }
+      if (filter.excludedIds?.length) {
+        where.push('knowledge.id NOT IN (SELECT value FROM json_each(?))');
+        params.push(JSON.stringify(filter.excludedIds));
+      }
+      let sql = `SELECT knowledge.id, knowledge.revision, knowledge.kind, knowledge.state,
+            knowledge_revision.title, knowledge_revision.when_to_use, knowledge_revision.projects_json,
+            knowledge_revision.loading, knowledge_revision.roles_json
+          FROM knowledge JOIN knowledge_revision
+            ON knowledge_revision.knowledge_id = knowledge.id AND knowledge_revision.revision = knowledge.revision
+          WHERE ${where.join(' AND ')} ORDER BY knowledge.rowid`;
+      if (filter.limit !== undefined) {
+        sql += ' LIMIT ?';
+        params.push(filter.limit);
+      }
+      const rows = db.all<Pick<EntryRow, 'id' | 'revision' | 'kind' | 'state'>
+        & Pick<RevisionRow, 'title' | 'when_to_use' | 'projects_json' | 'loading' | 'roles_json'>>(sql, ...params);
+      return rows.map((row) => ({
+        id: row.id,
+        revision: row.revision,
+        kind: row.kind,
+        title: row.title,
+        when_to_use: row.when_to_use,
+        project_ids: parseList(row.projects_json),
+        loading: row.loading,
+        roles: JSON.parse(row.roles_json) as string[],
+        state: row.state,
+      }));
     },
 
     // Every revision an entry has had, the one in force last.

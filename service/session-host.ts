@@ -25,6 +25,8 @@ import type { Notify } from './notify.ts';
 import type { Processes } from './processes.ts';
 import { hostProcesses, MARKER_ENV, rootSpawnOptions } from './processes.ts';
 import type { Material } from './router-material.ts';
+import { renderComposerReferenceSection } from './composer-refs.ts';
+import { parseMessageReferences } from '../shared/composer-references.ts';
 import { instructionsOf } from '../runner/snapshot.ts';
 import type { MachineInputs } from '../shared/machine-inputs.ts';
 import { restingUntil, scopeKey } from './ledger.ts';
@@ -1456,69 +1458,89 @@ export function createSessionHost(options: SessionHostOptions) {
     return result;
   }
 
-  function buildTurnInput(current: Pick<Turn, 'message' | 'attached'>, prefix: string): string | UserContentBlock[] {
+  // What the Lead is handed for one message: what the owner wrote, then the project files the
+  // message carries, then what the owner picked from the chat box's `/` and `@` menus. The
+  // reference section is the point of the menus: the Lead is given the identifiers the tools
+  // take, so it does not have to search for what the owner already named. Sections are separated
+  // by one blank line, an empty message body leaves none behind, and the prefix the caller passes
+  // (restored material, the knowledge catalogue) keeps its place ahead of the body.
+  //
+  // This is the one constructor the Host's Local Lead and a machine-run Remote Lead both use, so
+  // a Lead that runs elsewhere is told exactly what one that runs here is. `images` is the one
+  // thing they may not share: image bytes live on the host, so a Remote Lead is built with
+  // `images: false` and never gets a visual input — but its attachment section still names every
+  // file with its id, mime and size, one line each, so the remote process is never left guessing
+  // which files the message carried.
+  function renderTurnBody(
+    current: Pick<Turn, 'message' | 'attached'>,
+    { prefix, images }: { prefix: string; images: boolean },
+  ): { text: string; imageBlocks: UserContentBlock[] } {
     const baseText = renderTurn(current);
     const attachmentIds = parseAttachmentIds(current.message.attachments_json);
     const projectId = current.message.project_id;
-    if (attachmentIds.length === 0 || !projectId) {
-      return prefix === '' ? baseText : `${prefix}\n---\n\n${baseText}`;
-    }
-    const rowsById = new Map(
-      ledger.listProjectFilesByIds(projectId, attachmentIds).map((row) => [row.id, row]),
-    );
-    const lines: string[] = [];
+    const referenceSection = renderComposerReferenceSection(parseMessageReferences(current.message.attachments_json));
+    const withAttachments = attachmentIds.length > 0 && Boolean(projectId);
+    const sections: string[] = [];
     const imageBlocks: UserContentBlock[] = [];
-    let attachedImageBytes = 0;
-    for (const fileId of attachmentIds) {
-      const file = rowsById.get(fileId);
-      if (!file) {
-        lines.push(`- (id=${fileId}，文件已删除或不可用)`);
-        continue;
-      }
-      const summaryPart = file.summary ? `, summary=${file.summary}` : '';
-      let note = '';
-      if (isRasterImageMime(file.mime)) {
-        if (file.size > MAX_IMAGE_FILE_BYTES) {
-          note = ' [超过图片大小上限，未直接附带视觉输入]';
-        } else if (imageBlocks.length >= MAX_TURN_IMAGES) {
-          note = ` [单回合最多附带 ${MAX_TURN_IMAGES} 张图片，未继续附带视觉输入]`;
-        } else if (!options.dataDir) {
-          note = ' [文件目录未配置，磁盘文件暂不可用]';
-        } else {
-          let bytes: Buffer | null = null;
-          try {
-            bytes = readProjectFileBytes(options.dataDir, projectId, file.id);
-          } catch {
-            bytes = null;
-          }
-          if (bytes === null) {
-            note = ' [磁盘文件缺失，暂不可读]';
-          } else if (bytes.length > MAX_IMAGE_FILE_BYTES) {
+    if (withAttachments) {
+      const rowsById = new Map(
+        ledger.listProjectFilesByIds(projectId!, attachmentIds).map((row) => [row.id, row]),
+      );
+      const lines: string[] = [];
+      let attachedImageBytes = 0;
+      for (const fileId of attachmentIds) {
+        const file = rowsById.get(fileId);
+        if (!file) {
+          lines.push(`- (id=${fileId}，文件已删除或不可用)`);
+          continue;
+        }
+        const summaryPart = file.summary ? `, summary=${file.summary}` : '';
+        let note = '';
+        // Only a Lead that can actually receive the bytes is asked whether this file is one:
+        // with `images: false` the file is still named below, and no visual-input note is written.
+        if (images && isRasterImageMime(file.mime)) {
+          if (file.size > MAX_IMAGE_FILE_BYTES) {
             note = ' [超过图片大小上限，未直接附带视觉输入]';
-          } else if (!matchesRasterImageMagic(bytes, file.mime)) {
-            note = ' [文件内容与图片格式不符，未作为视觉输入发送]';
-          } else if (attachedImageBytes + bytes.length > MAX_TURN_IMAGE_TOTAL_BYTES) {
-            note = ` [超过单回合图片总大小上限（${Math.floor(MAX_TURN_IMAGE_TOTAL_BYTES / (1024 * 1024))} MiB），未继续附带视觉输入]`;
+          } else if (imageBlocks.length >= MAX_TURN_IMAGES) {
+            note = ` [单回合最多附带 ${MAX_TURN_IMAGES} 张图片，未继续附带视觉输入]`;
+          } else if (!options.dataDir) {
+            note = ' [文件目录未配置，磁盘文件暂不可用]';
           } else {
-            attachedImageBytes += bytes.length;
-            imageBlocks.push({
-              type: 'image',
-              source: { type: 'base64', media_type: file.mime, data: bytes.toString('base64') },
-            });
+            let bytes: Buffer | null = null;
+            try {
+              bytes = readProjectFileBytes(options.dataDir, projectId!, file.id);
+            } catch {
+              bytes = null;
+            }
+            if (bytes === null) {
+              note = ' [磁盘文件缺失，暂不可读]';
+            } else if (bytes.length > MAX_IMAGE_FILE_BYTES) {
+              note = ' [超过图片大小上限，未直接附带视觉输入]';
+            } else if (!matchesRasterImageMagic(bytes, file.mime)) {
+              note = ' [文件内容与图片格式不符，未作为视觉输入发送]';
+            } else if (attachedImageBytes + bytes.length > MAX_TURN_IMAGE_TOTAL_BYTES) {
+              note = ` [超过单回合图片总大小上限（${Math.floor(MAX_TURN_IMAGE_TOTAL_BYTES / (1024 * 1024))} MiB），未继续附带视觉输入]`;
+            } else {
+              attachedImageBytes += bytes.length;
+              imageBlocks.push({
+                type: 'image',
+                source: { type: 'base64', media_type: file.mime, data: bytes.toString('base64') },
+              });
+            }
           }
         }
+        lines.push(`- ${file.name} (id=${file.id}, mime=${file.mime}, size=${file.size} bytes${summaryPart})${note}`);
       }
-      lines.push(`- ${file.name} (id=${file.id}, mime=${file.mime}, size=${file.size} bytes${summaryPart})${note}`);
+      sections.push([
+        '[项目附件]',
+        ...lines,
+        '说明：文本类文件可用 read_project_file 读取，或通过 create_task 的 file_ids 传给执行者。',
+      ].join('\n'));
     }
-    const attachmentSection = [
-      '[项目附件]',
-      ...lines,
-      '说明：文本类文件可用 read_project_file 读取，或通过 create_task 的 file_ids 传给执行者。',
-    ].join('\n');
-    const body = baseText === '' ? attachmentSection : `${baseText}\n\n${attachmentSection}`;
+    if (referenceSection !== null) sections.push(referenceSection);
+    const body = [baseText, ...sections].filter((part) => part !== '').join('\n\n');
     const text = prefix === '' ? body : `${prefix}\n---\n\n${body}`;
-    if (imageBlocks.length === 0) return text;
-    return [{ type: 'text', text }, ...imageBlocks];
+    return { text, imageBlocks };
   }
 
   async function converse(d: Driver, current: Turn): Promise<Outcome> {
@@ -1550,7 +1572,11 @@ export function createSessionHost(options: SessionHostOptions) {
       prefix = `${knowledge.catalog}\n`;
       d.sentCatalog = knowledge.catalog;
     }
-    const turnInput = buildTurnInput(current, prefix);
+    // The Local Lead runs beside the host's files, so it is the one that may get image bytes.
+    const { text: turnText, imageBlocks } = renderTurnBody(current, { prefix, images: true });
+    const turnInput: string | UserContentBlock[] = imageBlocks.length === 0
+      ? turnText
+      : [{ type: 'text', text: turnText }, ...imageBlocks];
     return recordedExchange(d, current, 'request', turnInput, {
       onDelta: (each) => onDelta(current, each),
       onBlock: (block) => onBlock(current, block),
@@ -1863,8 +1889,11 @@ export function createSessionHost(options: SessionHostOptions) {
             ? `${INTERNAL_PREFIX} 知识目录没有读出来（${knowledge.failed}），这一轮按没有知识库继续，别把没读到的当成不存在。`
             : knowledge.catalog;
           const catalogPrefix = catalog !== '' && catalog !== d.sentCatalog ? catalog : '';
-          const turnBody = renderTurn(taken);
-          const inputText = catalogPrefix ? `${catalogPrefix}\n---\n\n${turnBody}` : turnBody;
+          // The same body a Local Lead is handed: the owner's message, the files the message
+          // carries by id, mime and size, and the owner's `/` and `@` references by their exact
+          // identifiers. `images: false`: the bytes are here, not on the machine running this
+          // Lead, so no visual input is built — the file lines still name every one of them.
+          const { text: inputText } = renderTurnBody(taken, { prefix: catalogPrefix, images: false });
           const wasResumed = Boolean(context.session_ref);
           const outboundChannel = replyChannel(taken.message);
           const remoteTurn: RemoteTurnState = {

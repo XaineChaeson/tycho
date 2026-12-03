@@ -2,6 +2,8 @@ import { reportAuditView } from './run-report.ts';
 import type { Ctx, Db } from './db.ts';
 import { nowIso, TASK_SELECT, writeChange } from './db.ts';
 import { InputError } from './errors.ts';
+import { serializeMessagePayload } from '../shared/composer-references.ts';
+import type { ComposerReference } from '../shared/composer-references.ts';
 import type { TierId } from '../shared/tiers.ts';
 import { fromOwner } from '../shared/triggers.ts';
 import { ulid } from './ids.ts';
@@ -394,7 +396,11 @@ export function createMessages(
     // `projectId`: where the message was written (a project's page), or where the ledger says an
     // event belongs. Without one, a message the owner sent waits to be given a project and is
     // never taken until then (§2).
-    receiveMessage(fields: { channel: string; externalId: string; actor: string; text: string; thread?: string; projectId?: string; leadId?: string | null; attachmentIds?: readonly string[]; replyToExternalId?: string | null }) {
+    // `references`: what the owner picked from the chat box's `/` and `@` menus. They share the
+    // attachments column with the file ids — a string is a file, an object is one of these — so
+    // that the ledger needs no new field and every reader that only wants files keeps working
+    // (shared/composer-references.ts).
+    receiveMessage(fields: { channel: string; externalId: string; actor: string; text: string; thread?: string; projectId?: string; leadId?: string | null; attachmentIds?: readonly string[]; references?: readonly ComposerReference[]; replyToExternalId?: string | null }) {
       return write(() => {
         const known = db.get<{ id: string; state: MessageState; fresh?: boolean }>(
           'SELECT id, state FROM message WHERE channel = ? AND external_id = ?',
@@ -411,7 +417,7 @@ export function createMessages(
         const allowed = fields.channel === 'internal' || (whitelist()[fields.channel] ?? []).includes(fields.actor);
         const state: MessageState = !allowed ? 'ignored' : fields.projectId === undefined ? 'unassigned' : 'received';
         const basis: MessageBasis | null = !allowed || fields.projectId === undefined ? null : fields.channel === 'console' ? 'console' : 'object';
-        const attachmentsJson = allowed && fields.attachmentIds && fields.attachmentIds.length > 0 ? JSON.stringify(fields.attachmentIds) : null;
+        const attachmentsJson = allowed ? serializeMessagePayload(fields.attachmentIds ?? [], fields.references ?? []) : null;
         const id = ulid();
         const at = nowIso();
         db.run(

@@ -86,24 +86,30 @@ test('event trigger form lets users pick existing project tasks from a dropdown 
 
 test('master-detail workbench syncs selection with the 24h schedule timeline and supports filtering', async () => {
   const now = new Date();
-  const futureA = new Date(now.getTime() + 60 * 60_000);
-  const futureB = new Date(now.getTime() + 2 * 60 * 60_000);
+  // Two nodes at fixed UTC clock times on today's date. Building them as "now + 1h / now + 2h"
+  // made this test depend on the wall clock: after 22:00 UTC the second one falls on tomorrow,
+  // and the timeline draws the day that holds nodes — it drew today's single one and the second
+  // had no button to click.
+  const atToday = (hours: number, minutes: number): Date =>
+    new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hours, minutes));
+  const slotA = atToday(9, 30);
+  const slotB = atToday(15, 0);
   const fmtLocal = (d: Date) => `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
   const triggers = [
     {
       id: 't1', project_id: 'p1', name: '早盘核对', enabled: true, source: 'schedule',
-      schedule: { kind: 'once', at: futureA.toISOString() }, schedule_text: '一次性', event: null,
+      schedule: { kind: 'once', at: slotA.toISOString() }, schedule_text: '一次性', event: null,
       instruction: '检查 `md-merge` 启动状态', missed: 'latest', expires_at: null, push_final: true,
       revision: 1, created_by: 'console', created_at: now.toISOString(), updated_at: now.toISOString(),
-      zone: 'UTC', next_at: futureA.toISOString(), next_local: fmtLocal(futureA), ended: null,
+      zone: 'UTC', next_at: slotA.toISOString(), next_local: fmtLocal(slotA), ended: null,
       next_error: null, rejected: null, problem: null,
     },
     {
       id: 't2', project_id: 'p1', name: '盘后封日', enabled: true, source: 'schedule',
-      schedule: { kind: 'once', at: futureB.toISOString() }, schedule_text: '一次性', event: null,
+      schedule: { kind: 'once', at: slotB.toISOString() }, schedule_text: '一次性', event: null,
       instruction: '核验 `state-merger.json` 封日', missed: 'latest', expires_at: null, push_final: false,
       revision: 1, created_by: 'console', created_at: now.toISOString(), updated_at: now.toISOString(),
-      zone: 'UTC', next_at: futureB.toISOString(), next_local: fmtLocal(futureB), ended: null,
+      zone: 'UTC', next_at: slotB.toISOString(), next_local: fmtLocal(slotB), ended: null,
       next_error: null, rejected: null, problem: null,
     },
     {

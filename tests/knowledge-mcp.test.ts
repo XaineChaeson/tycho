@@ -422,7 +422,7 @@ test('MCP proposal acknowledgements do not grant a raw-report verification oracl
   const gateMaterial=app.f.ledger.describeKnowledgeTask({kind:'gate',proposal_id:proposals[0]!,writers:['codex']});
   assert.ok(gateMaterial.projects.includes(app.f.projectId));
   const tool=createLibrary(app.f.ledger).find(tool=>tool.name==='propose_learning')!;
-  const routerAck=JSON.parse(tool.run(request('PRIVATE_RUN_REPORT_CANARY'),{ctx:USER,proposer:{source:'router',by:'router',client:'router',writers:[],projectId:app.f.projectId}})) as {evidence:{verified:boolean}[]};
+  const routerAck=JSON.parse(await tool.run(request('PRIVATE_RUN_REPORT_CANARY'),{ctx:USER,proposer:{source:'router',by:'router',client:'router',writers:[],projectId:app.f.projectId}})) as {evidence:{verified:boolean}[]};
   assert.equal(routerAck.evidence[0]!.verified,true,'a Router with the original project read authority keeps its verification facts');
 });
 

@@ -216,6 +216,8 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'POST /api/projects',
     'POST /api/projects/reorder',
     'POST /api/projects/categories/rename',
+    // What the chat box's `/` and `@` menus may offer one project (docs/design/console.md).
+    'GET /api/projects/:id/composer-references',
     'GET /api/projects/:id/conversation',
     'GET /api/projects/:id/leads',
     'POST /api/projects/:id/leads',

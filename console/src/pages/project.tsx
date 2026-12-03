@@ -1,3 +1,5 @@
+import { composerReferenceKey, MAX_MESSAGE_REFERENCES } from '@shared/composer-references.ts';
+import type { ComposerReference } from '@shared/composer-references.ts';
 import { IndependentReviewFields } from '@/components/independent-review-fields';
 // A project is one place with four sides (docs/design/project-sessions.md §1): the
 // conversation with its Router, the work that came of it, what sets it off by itself, and
@@ -10,7 +12,8 @@ import { PROJECT_ARCHIVED_LABEL, PROJECT_ARCHIVED_NOTE, PROJECT_ARCHIVED_TEXT, P
 import { formatAutoProceedRemaining } from '@/components/approval-card';
 import { Callout, Chevron, Details, Dot, Empty, Note, Problem, Rows, SectionTitle, Time } from '@/components/bits';
 import { ComposerTargetChip } from '@/components/composer-target-chip';
-import { ComposerTriggerMenu, LARGE_PASTE_THRESHOLD, createPastedLogFile, type ComposerTriggerController } from '@/components/composer-triggers';
+import { ComposerReferenceMenu, ComposerReferenceTray, type ComposerReferenceController, type ComposerReferenceMenuState } from '@/components/composer-references';
+import { LARGE_PASTE_THRESHOLD, createPastedLogFile } from '@/components/composer-triggers';
 import { ItemView } from '@/components/conversation';
 import { DeleteProjectDialog } from '@/components/delete-project-dialog';
 import { HistoryEvidence } from '@/components/history-evidence';
@@ -222,18 +225,27 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
   const { t } = useI18n();
   const live = useLive();
   const client = useQueryClient();
-  const { sending, draft, attachments, quotes, refused } = useLiveState();
+  const { sending, draft, attachments, references, quotes, refused } = useLiveState();
   const location = useLocation();
   // "在对话里谈这项工作" arrives here with the sentence begun, and the caret goes into it.
   const begun = (location.state as { compose?: boolean } | null)?.compose === true;
   const input = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
-  const triggerController = useRef<ComposerTriggerController>({ open: false, handleKeyDown: () => false });
+  const triggerController = useRef<ComposerReferenceController>({ open: false, activeOptionId: null, handleKeyDown: () => false });
+  // The menu reports its own state so the box can carry the combobox semantics: expanded, which
+  // option is current, and which listbox to point at. A ref alone would not re-render.
+  const [menuState, setMenuState] = useState<ComposerReferenceMenuState | null>(null);
   const [caret, setCaret] = useState(0);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [pasteNotice, setPasteNotice] = useState<string | null>(null);
+  const [referenceNotice, setReferenceNotice] = useState<string | null>(null);
+  // Set while an IME is composing. No trigger is recognised and no key is taken then: an Enter
+  // that confirms a candidate is the user's, not the console's. The ref is the handler's copy:
+  // a keystroke can land before React has re-rendered the state.
+  const composingRef = useRef(false);
+  const [composing, setComposing] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [review, setReview] = useState(false);
   const [focus, setFocus] = useState('');
@@ -256,6 +268,12 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
     const timer = window.setTimeout(() => setPasteNotice(null), 4000);
     return () => window.clearTimeout(timer);
   }, [pasteNotice]);
+
+  useEffect(() => {
+    if (!referenceNotice) return undefined;
+    const timer = window.setTimeout(() => setReferenceNotice(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [referenceNotice]);
 
   async function handleUploadFiles(files: File[], convertedPasteText?: string): Promise<void> {
     if (files.length === 0 || sending !== null || uploading) return;
@@ -360,9 +378,27 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
+    // An IME owns the keyboard while it is composing. React state lags a keystroke, so the ref
+    // is what the handlers ask; `isComposing`/229 catch a browser that does not fire the events
+    // in the order we expect. Neither the menu, nor Enter-to-send, nor Backspace-to-remove takes
+    // the key then: the candidate the owner is choosing is theirs.
+    if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (triggerController.current.handleKeyDown(event)) return;
-    // Enter that confirms an IME candidate is not a send.
-    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Enter' && event.shiftKey) return;
+    // Backspace at the very start of an empty box takes back the last reference, the way it
+    // takes back a character: a chip is something the owner put in and can put out again.
+    if (
+      event.key === 'Backspace'
+      && draft === ''
+      && references.length > 0
+      && (event.currentTarget.selectionStart ?? 0) === 0
+      && (event.currentTarget.selectionEnd ?? 0) === 0
+    ) {
+      event.preventDefault();
+      live.removeReference(references[references.length - 1]!);
+      return;
+    }
+    if (event.key !== 'Enter') return;
     event.preventDefault();
     if (!uploading) void send();
   }
@@ -383,7 +419,22 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
     });
   }
 
-  const canSend = (draft.trim() !== '' || attachments.length > 0 || quotes.length > 0) && !uploading && sending === null;
+  function handlePickReference(reference: ComposerReference): void {
+    // The menu marks what is already on the message and says when the message is full; this is
+    // the message itself refusing, so the owner is told rather than left wondering.
+    if (references.some((existing) => composerReferenceKey(existing) === composerReferenceKey(reference))) return;
+    if (!live.addReference(reference)) {
+      setReferenceNotice(t('proj.composer.refTooMany', { max: MAX_MESSAGE_REFERENCES }));
+    }
+  }
+
+  // A picked project file *is* an attachment, the same thing the paperclip produces: one
+  // representation, with the previews, the image input and `read_project_file` that come with it.
+  function handlePickFile(file: ProjectFileSummary): void {
+    live.addAttachment(file);
+  }
+
+  const canSend = (draft.trim() !== '' || attachments.length > 0 || references.length > 0 || quotes.length > 0) && !uploading && sending === null;
 
   return (
     <form
@@ -400,19 +451,32 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
         {refused ? <Problem role="alert" className="mb-1.5">{t('project.sendFailed', { reason: refused })}</Problem> : null}
         {uploadError ? <Problem role="alert" className="mb-1.5">{t('project.uploadFailed', { reason: uploadError })}</Problem> : null}
         {pasteNotice ? <p className="mb-1.5 text-xs text-muted-foreground">{pasteNotice}</p> : null}
+        {referenceNotice ? <p role="status" className="mb-1.5 text-xs text-muted-foreground">{referenceNotice}</p> : null}
         {busy ? (
           <div className="mb-1.5 flex items-center justify-between gap-2">
             <span role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Dot tone="running" />{t('project.routerProcessing')}</span>
             <Button size="sm" onClick={() => { post('/api/interrupt', { project_id: project, ...(leadId ? { lead_id: leadId } : {}) }).catch((error: unknown) => live.showError(messageOf(error))); }}><Square className="size-3 fill-current" />{t('project.interrupt')}</Button>
           </div>
         ) : null}
-        <ComposerTriggerMenu
+        <ComposerReferenceMenu
           projectId={project}
           value={draft}
           caret={caret}
           disabled={sending !== null}
+          composing={composing}
           controllerRef={triggerController}
+          picked={references}
+          max={MAX_MESSAGE_REFERENCES}
           onApply={handleApplyTrigger}
+          onPick={handlePickReference}
+          onPickFile={handlePickFile}
+          // `/usage` removes its own token through `onApply` and hands the summary here; the
+          // summary belongs in the draft, beside whatever the owner had already written.
+          onUsageAction={(summary: string) => {
+            const current = live.getState().draft.trimEnd();
+            live.type(current ? `${current}\n${summary}` : summary);
+          }}
+          onStateChange={setMenuState}
         />
         {/* One box: quotes, attachments, text, and the buttons to attach/send. The ring is the box's, so it reads as one control. */}
         <div
@@ -477,6 +541,13 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
               ) : null}
             </div>
           ) : null}
+          {/* What the owner picked with `/` and `@`: chips, not text, so a mention can be taken
+              back with one click or one backspace without editing the sentence around it. */}
+          <ComposerReferenceTray
+            references={references}
+            disabled={sending !== null}
+            onRemove={(reference) => live.removeReference(reference)}
+          />
           <div className="relative flex items-end gap-1.5 py-1.5 pr-1.5 pl-2">
             <input
               ref={fileInput}
@@ -498,24 +569,54 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
                 {uploading ? <Loader2 className="size-4 animate-spin" /> : <Paperclip className="size-4" />}
               </Button>
             </Tooltip>
-            <Textarea
-              ref={input}
-              rows={1}
-              placeholder={quotes.length > 0 ? t('project.composerPlaceholderWithQuotes') : t('project.composerPlaceholder')}
+            {/* The combobox owns the popup: `aria-expanded` and `aria-haspopup` belong on it (they
+                are not roles a `textarea` may carry), while the textbox keeps the properties a
+                textbox *does* support — `aria-autocomplete` and `aria-activedescendant` — and
+                points at the same listbox by id. The textarea stays a multi-line textbox with its
+                IME behaviour; only the wrapper is the combobox. */}
+            <div
+              role="combobox"
               aria-label={t('project.composerPlaceholder')}
-              className="max-h-[40vh] min-h-8 flex-1 overflow-y-auto border-0 bg-transparent px-1 py-1.5 text-base shadow-none focus:outline-0 read-only:bg-transparent"
-              value={draft}
-              readOnly={sending !== null}
-              onChange={(event) => {
-                live.type(event.target.value);
-                syncCaretFromEl(event.target);
-              }}
-              onSelect={(event) => syncCaretFromEl(event.currentTarget)}
-              onClick={(event) => syncCaretFromEl(event.currentTarget)}
-              onKeyUp={(event) => syncCaretFromEl(event.currentTarget)}
-              onPaste={onPaste}
-              onKeyDown={onKeyDown}
-            />
+              aria-haspopup="listbox"
+              aria-expanded={menuState?.open === true}
+              aria-controls={menuState?.open === true ? menuState.listboxId : undefined}
+              // While the popup holds a previous fragment's answer rather than this one's, it is
+              // still being filled: that is what `aria-busy` says, and it is the same condition
+              // under which the popup keeps Enter and Tab for itself.
+              aria-busy={menuState?.settled === false}
+              className="flex min-w-0 flex-1 items-end"
+            >
+              <Textarea
+                ref={input}
+                rows={1}
+                placeholder={quotes.length > 0 ? t('project.composerPlaceholderWithQuotes') : t('project.composerPlaceholder')}
+                aria-label={t('project.composerPlaceholder')}
+                aria-autocomplete="list"
+                aria-controls={menuState?.open === true ? menuState.listboxId : undefined}
+                aria-activedescendant={menuState?.open === true ? menuState.activeOptionId ?? undefined : undefined}
+                className="max-h-[40vh] min-h-8 flex-1 overflow-y-auto border-0 bg-transparent px-1 py-1.5 text-base shadow-none focus:outline-0 read-only:bg-transparent"
+                value={draft}
+                readOnly={sending !== null}
+                onChange={(event) => {
+                  live.type(event.target.value);
+                  syncCaretFromEl(event.target);
+                }}
+                onSelect={(event) => syncCaretFromEl(event.currentTarget)}
+                onClick={(event) => syncCaretFromEl(event.currentTarget)}
+                onKeyUp={(event) => syncCaretFromEl(event.currentTarget)}
+                onCompositionStart={() => {
+                  composingRef.current = true;
+                  setComposing(true);
+                }}
+                onCompositionEnd={(event) => {
+                  composingRef.current = false;
+                  setComposing(false);
+                  syncCaretFromEl(event.currentTarget);
+                }}
+                onPaste={onPaste}
+                onKeyDown={onKeyDown}
+              />
+            </div>
             <Tooltip text={t('project.sendTooltip')}>
               <Button
                 variant="primary"
@@ -830,7 +931,7 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
     ? (file: ProjectFileSummary) => { live.addAttachment(file); }
     : undefined;
 
-  const { messages, changes, sending, sendingAttachments, summary, loaded, focus } = useLiveState();
+  const { messages, changes, sending, sendingAttachments, sendingReferences, summary, loaded, focus } = useLiveState();
   // Read for this very conversation, not for the one in view a moment ago.
   const ready = loaded && meta.data !== undefined && focus?.project === id && (focus.lead ?? null) === activeLeadId && focus.segment === shown;
   const { data: approvals } = useQuery(approvalsQuery);
@@ -857,8 +958,9 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
       approvals: projectApprovals,
       sending: writable ? sending : null,
       sendingAttachments: writable ? sendingAttachments : [],
+      sendingReferences: writable ? sendingReferences : [],
     }),
-    [rows, changes, projectApprovals, sending, sendingAttachments, writable, t],
+    [rows, changes, projectApprovals, sending, sendingAttachments, sendingReferences, writable, t],
   );
   // Waiting for the turn under way is the same question the composer asks.
   const busy = useMemo(() => rows.some((row) => row.state === 'processing'), [rows]);

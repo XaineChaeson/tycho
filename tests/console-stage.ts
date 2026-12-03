@@ -12,6 +12,7 @@ import { startService } from '../service/main.ts';
 import { windowsCommandLine } from '../service/ptybridge.ts';
 import { createTools } from '../service/tools.ts';
 import { fakeRemote } from './fake-remote.ts';
+import { seedComposerFixture } from './composer-seed.ts';
 import { machineLogin, memoryLogins, noAccept, OUTPUT_AVAILABLE, seed, signedInEverywhere, testMachine } from './helpers.ts';
 import { LOGIN, MACHINE, until } from './stage.ts';
 
@@ -163,6 +164,10 @@ try {
   const command = 'npm --prefix console run test -- --reporter=verbose src/pages/login.test.tsx src/pages/device-login.test.tsx';
   remote.runOf(second.id).stdout = said(`在看登录页。${table}`) + toolCall('d', 'Bash', { command }) + toolDone('d', true) + toolCall('c', 'Grep');
 
+  // What the chat box's `/` and `@` menus offer this project: skills, knowledge, Wiki pages,
+  // files and a pool. Additive, and written as the owner's own changes.
+  const composer = seedComposerFixture(ledger, { dataDir, projectId });
+
   console.log(JSON.stringify({
     url: `http://127.0.0.1:${service.port}`,
     project: projectId,
@@ -171,8 +176,8 @@ try {
     reported: reported.id,
     running: running.id,
     long: long.id,
-  }));
-} catch (error) {
+    composer,
+  }));} catch (error) {
   console.error(error);
   await service.stop();
   rmSync(dataDir, { recursive: true, force: true });

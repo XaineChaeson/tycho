@@ -7,9 +7,10 @@
 // - Incremental lint over changed pages + 1-hop backlinks + Guardrail authority reconciliation.
 // - Safe Worker/Router proposals (`wiki_proposal`) enforcing CAS (`base_commit` + `base_mutation_version`)
 //   and hard preservation of human-locked sections (`## My Notes` / `<!-- tycho:human-locked -->`).
-import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { execFile, execFileSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, normalize, relative } from 'node:path';
 import type { Ctx, Db } from './db.ts';
@@ -44,6 +45,20 @@ const MAX_DESC_CHARS = 600;
 const MAX_CONTENT_BYTES = 256 * 1024;
 const COMMIT_HEX = /^[0-9a-f]{7,40}$/i;
 const BRANCH_NAME_RE = /^[A-Za-z0-9._/-]{1,120}$/;
+// How many `(repo_path, commit)` answers the Markdown-path memory keeps. A commit is immutable,
+// so an answer can never go stale; the bound is only about how many vaults and commits one
+// process is asked about over its life.
+const REMEMBERED_COMMIT_PATHS = 32;
+// How many `(vault, commit)` pinned page-metadata indexes one process keeps. A commit is
+// immutable, so a remembered answer can never go stale either; least recently used goes first.
+// Earlier cache files could have been built from an untyped tree object.
+const PINNED_INDEX_VERSION = 3;
+const REMEMBERED_PINNED_INDEXES = 32;
+// How many page paths one `git cat-file --batch` call may ask for. Each answer carries a whole
+// blob and a Wiki page may be up to `MAX_CONTENT_BYTES`, so a cold batch is chunked rather than
+// trusting that every page is small; `PINNED_BATCH_BUFFER_BYTES` is what one chunk may hold.
+const PINNED_BATCH_PATHS = 128;
+const PINNED_BATCH_BUFFER_BYTES = 64 * 1024 * 1024;
 
 const SECRET_PATTERNS: { pattern: RegExp; what: string }[] = [
   { pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/, what: '私钥' },
@@ -61,6 +76,12 @@ function assertNoWikiSecrets(text: string, where: string): void {
 function sha256(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
+
+// `git` names a path with `/` separators; the index says the same path with `\` when it was
+// written on Windows. One normalization, used by the SQL prefix predicate (`sqlPathPrefixClause`
+// spells the same two steps), by the pinned-commit page index and by the completion menu, so the
+// three agree on which path is which (`shared/wiki.ts` `wikiPathMatchesPrefixes` does the same).
+export const normalizeRepoPath = (path: string): string => path.replace(/\\/g, '/').replace(/^\/+/, '');
 
 function redactToken(text: string, token: string | null | undefined): string {
   if (!token) return text;
@@ -124,6 +145,51 @@ function runGit(repoPath: string | null, args: readonly string[], env?: NodeJS.P
   }
 }
 
+// One `git cat-file --batch` process answers a whole batch of `<commit>:<path>` blobs. `runGit`
+// above cannot feed stdin, so this is the one place a git call is written to. It reads bytes, not
+// text: the protocol states each answer's size in bytes, which a JS string's `length` does not
+// give for anything but ASCII.
+function snapshotGit(repo: string, args: string[], input?: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const child = execFile('git', ['-C', repo, ...args], {
+      encoding: 'buffer', maxBuffer: PINNED_BATCH_BUFFER_BYTES, windowsHide: true,
+    }, (error, stdout) => {
+      if (error) reject(new InputError('无法读取 Wiki 固定提交，请检查知识库是否可用'));
+      else resolve(stdout);
+    });
+    child.stdin?.on('error', reject);
+    child.stdin?.end(input);
+  });
+}
+
+// One answer per spec, in the order they were asked: a hit is `<sha> <type> <size>\n<blob>\n`
+// and a miss is `<spec> missing\n`. A hit does not echo the spec, so position is what pairs an
+// answer with its request; parsing by position is also what keeps a path with spaces in it
+// working.
+function parseBatchAnswers(out: Buffer, specs: readonly string[]): (string | null)[] {
+  const answers: (string | null)[] = [];
+  let at = 0;
+  for (let index = 0; index < specs.length; index += 1) {
+    const newline = out.indexOf(0x0a, at);
+    if (newline < 0) throw new InputError('git cat-file --batch 的回答不完整：少了第 ' + String(index + 1) + ' 条');
+    const header = out.toString('utf8', at, newline);
+    if (header.endsWith(' missing')) {
+      answers.push(null);
+      at = newline + 1;
+      continue;
+    }
+    const [, , sizeText] = header.split(' ');
+    const size = Number(sizeText);
+    if (!Number.isSafeInteger(size) || size < 0) throw new InputError(`git cat-file --batch 的回答认不出来：${header}`);
+    const start = newline + 1;
+    const end = start + size;
+    if (end > out.length) throw new InputError('git cat-file --batch 的回答不完整：内容被截断');
+    answers.push(out.toString('utf8', start, end));
+    at = end + 1;
+  }
+  return answers;
+}
+
 function normalizeBranch(raw: unknown, fallback = 'main'): string {
   const b = typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : fallback;
   if (!BRANCH_NAME_RE.test(b) || b.includes('..') || b.startsWith('-') || b.startsWith('/') || b.endsWith('/')) {
@@ -142,6 +208,29 @@ function safeWikiRelativePath(raw: string): string {
     throw new InputError(`Wiki 页面路径越界：${raw}`);
   }
   return norm;
+}
+
+// The SQL spelling of `wikiPathMatchesPrefixes` (`shared/wiki.ts`): one place writes this
+// predicate, so a list of pages and a count of pages can never disagree about which paths a
+// grant covers. Returns null when no prefix is given, which is `wikiPathMatchesPrefixes`'s
+// "every path"; otherwise the caller adds it to its own `WHERE`. The prefix is a bound
+// parameter, so no path character is a wildcard.
+//
+// The page's path is normalized first — backslashes to slashes, then leading slashes away —
+// exactly as `wikiPathMatchesPrefixes` does; SQLite spells the same two steps
+// `replace(path, '\', '/')` (the literal backslash needs no escape in SQL, only in this
+// template) and `ltrim(..., '/')`. `instr(norm, prefix) = 1` is exactly `startsWith(prefix)`
+// and `norm = prefix` is exactly equality; unlike `substr(norm, 1, length(prefix))` neither
+// depends on JS and SQLite agreeing on what the length of the prefix is.
+function sqlPathPrefixClause(prefixes: readonly string[], params: (string | number)[]): string | null {
+  const normPath = `ltrim(replace(path, '\\', '/'), '/')`;
+  const clauses: string[] = [];
+  for (const prefix of prefixes) {
+    if (prefix.endsWith('/')) clauses.push(`instr(${normPath}, ?) = 1`);
+    else clauses.push(`${normPath} = ?`);
+    params.push(prefix);
+  }
+  return clauses.length === 0 ? null : `(${clauses.join(' OR ')})`;
 }
 
 interface VaultRow {
@@ -304,6 +393,17 @@ export interface WikiSearchHit {
   coverage: number;
 }
 
+// One page as a completion menu needs it: what names it and where it is read, never the body.
+// `listPages` reads every page's full text; a menu that only lists pages must not.
+export interface WikiPageRef {
+  page_id: string;
+  path: string;
+  title: string;
+  summary: string;
+  status: WikiPageStatus;
+  commit_sha: string;
+}
+
 export interface WikiOptions {
   dataDir?: string;
   githubToken?: () => string | null;
@@ -361,7 +461,9 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     return sha;
   }
 
-  function listMarkdownPathsAtCommit(repoPath: string, commit: string): string[] {
+  // The raw `git ls-tree` answer: every Markdown path at one commit, in the repository's own
+  // order. Never called directly by a reader — `listMarkdownPathsAtCommit` remembers it.
+  function readMarkdownPathsAtCommit(repoPath: string, commit: string): readonly string[] {
     const out = runGit(repoPath, ['ls-tree', '-r', '--name-only', commit]);
     if (!out) return [];
     return out
@@ -370,8 +472,101 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       .filter((line) => line !== '' && line.toLowerCase().endsWith('.md') && !line.startsWith('raw/'));
   }
 
+  // What Markdown paths exist at one commit, remembered per `(repo_path, commit)`. A commit is
+  // an immutable object: once `git ls-tree` has answered for it that answer can never go stale,
+  // so this memory carries no time-to-live and no invalidation — only a bound, and least
+  // recently used goes first. A `Map` iterates in insertion order, so deleting and re-inserting
+  // on a hit is the whole LRU. A failed read is not remembered: a repository that is missing
+  // now may be there next time, and callers treat the failure as "cannot verify this page"
+  // rather than as an answer.
+  const commitPathsMemory = new Map<string, readonly string[]>();
+  function listMarkdownPathsAtCommit(repoPath: string, commit: string): readonly string[] {
+    const key = `${repoPath}\u0000${commit}`;
+    const remembered = commitPathsMemory.get(key);
+    if (remembered !== undefined) {
+      commitPathsMemory.delete(key);
+      commitPathsMemory.set(key, remembered);
+      return remembered;
+    }
+    const paths = readMarkdownPathsAtCommit(repoPath, commit);
+    commitPathsMemory.set(key, paths);
+    while (commitPathsMemory.size > REMEMBERED_COMMIT_PATHS) {
+      const oldest = commitPathsMemory.keys().next().value;
+      if (oldest === undefined) break;
+      commitPathsMemory.delete(oldest);
+    }
+    return paths;
+  }
+
   function readBlobAtCommit(repoPath: string, commit: string, path: string): string {
     return runGit(repoPath, ['show', `${commit}:${path}`]);
+  }
+
+  // A complete immutable tree, including pages which have disappeared from the live SQL index.
+  const cachedTrees = new Map<string, WikiPageRef[]>();
+  const pendingTrees = new Map<string, Promise<WikiPageRef[]>>();
+
+  async function loadTree(vaultId: string, repo: string, commit: string): Promise<WikiPageRef[]> {
+    const file = options.dataDir && join(options.dataDir, 'wiki-pinned', vaultId + '-' + commit + '.json');
+    if (file) {
+      try {
+        const cached = JSON.parse(await readFile(file, 'utf8'));
+        if (cached.version === PINNED_INDEX_VERSION && cached.commit === commit && Array.isArray(cached.pages)
+            && cached.pages.every((p: WikiPageRef) => p?.commit_sha === commit && typeof p.path === 'string'
+              && typeof p.page_id === 'string' && typeof p.title === 'string' && typeof p.summary === 'string'
+              && typeof p.status === 'string')) return cached.pages;
+      } catch { /* Missing, old or incomplete cache: rebuild from immutable Git objects. */ }
+    }
+
+    const tree = await snapshotGit(repo, ['ls-tree', '-rz', commit + '^{commit}']);
+    const entries = tree.toString('utf8').split('\0').flatMap((line) => {
+      const match = /^\d+ blob ([a-f0-9]+)\t([\s\S]+)$/.exec(line);
+      if (!match || !match[2]!.toLowerCase().endsWith('.md') || match[2]!.startsWith('raw/')) return [];
+      return [{ oid: match[1]!, path: match[2]! }];
+    });
+    const pages: WikiPageRef[] = [];
+    for (let i = 0; i < entries.length; i += PINNED_BATCH_PATHS) {
+      const batch = entries.slice(i, i + PINNED_BATCH_PATHS);
+      const ids = batch.map((item) => item.oid);
+      const blobs = parseBatchAnswers(await snapshotGit(repo, ['cat-file', '--batch'], ids.join('\n') + '\n'), ids);
+      for (const [index, entry] of batch.entries()) {
+        const raw = blobs[index];
+        if (raw == null) throw new InputError('Wiki 固定提交缺少页面内容');
+        const { page_id, title, summary, status } = parseWikiMarkdown(entry.path, raw);
+        pages.push({ page_id, title, summary, status, path: entry.path, commit_sha: commit });
+      }
+    }
+    if (file) {
+      const temporary = file + '.' + randomUUID() + '.tmp';
+      try {
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(temporary, JSON.stringify({ version: PINNED_INDEX_VERSION, commit, pages }), { flag: 'wx' });
+        await rename(temporary, file);
+      } catch {
+        await rm(temporary, { force: true }).catch(() => {});
+      }
+    }
+    return pages;
+  }
+
+  function pagesAtCommit(vaultId: string, repo: string, commit: string): Promise<WikiPageRef[]> {
+    if (!/^[a-f0-9]{40}$/i.test(commit)) throw new InputError('Wiki 提交号不合法');
+    const key = vaultId + ':' + commit;
+    const cached = cachedTrees.get(key);
+    if (cached) {
+      cachedTrees.delete(key);
+      cachedTrees.set(key, cached);
+      return Promise.resolve(cached);
+    }
+    const pending = pendingTrees.get(key);
+    if (pending) return pending;
+    const loading = loadTree(vaultId, repo, commit).then((pages) => {
+      cachedTrees.set(key, pages);
+      if (cachedTrees.size > REMEMBERED_PINNED_INDEXES) cachedTrees.delete(cachedTrees.keys().next().value!);
+      return pages;
+    }).finally(() => pendingTrees.delete(key));
+    pendingTrees.set(key, loading);
+    return loading;
   }
 
   function isWorkingTreeRepo(repoPath: string): boolean {
@@ -447,7 +642,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     }
 
     let commit: string;
-    let paths: string[];
+    let paths: readonly string[];
     const fileContents = new Map<string, string>();
     try {
       if (!targetCommit && !syncOpts.skipFetch) {
@@ -831,6 +1026,16 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     return { patrolled_at: patrolledAt, total_issues: totalIssues, vaults: results };
   }
 
+  function projectVaultGrants(projectId: string) {
+    return db.all<VaultRow>('SELECT * FROM wiki_vault ORDER BY created_at DESC').flatMap((vault) => {
+      const access = effectiveProjectAccess(vault, projectId);
+      return access ? [{
+        ...vaultOf(vault), grant: access.grant, access_source: access.source,
+        effective_path_prefixes: access.path_prefixes, effective_commit: access.pinned_commit ?? vault.published_commit,
+      }] : [];
+    });
+  }
+
   return {
     createVault(fields: { name: unknown; repo_path?: unknown; remote_url?: unknown; branch?: unknown; description?: unknown; auto_push?: unknown; default_access?: unknown; default_path_prefixes?: unknown; autoSync?: boolean }, ctx: Ctx): { vault: WikiVault; sync?: ReturnType<typeof syncVault> } {
       const name = typeof fields.name === 'string' ? fields.name.trim() : '';
@@ -1073,38 +1278,17 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       });
     },
 
-    listProjectVaults(projectId: string): (WikiVault & {
-      grant: WikiGrant;
-      access_source: 'grant' | 'default_all';
-      effective_path_prefixes: string[];
-      effective_commit: string | null;
-      page_count: number;
-    })[] {
-      const vaults = db.all<VaultRow>('SELECT * FROM wiki_vault ORDER BY created_at DESC');
-      const out: (WikiVault & {
-        grant: WikiGrant;
-        access_source: 'grant' | 'default_all';
-        effective_path_prefixes: string[];
-        effective_commit: string | null;
-        page_count: number;
-      })[] = [];
-      for (const vault of vaults) {
-        const access = effectiveProjectAccess(vault, projectId);
-        if (!access) continue;
-        const pageCount = access.path_prefixes.length === 0
-          ? (db.get<{ c: number }>('SELECT COUNT(*) AS c FROM wiki_page WHERE vault_id = ?', vault.id)?.c ?? 0)
-          : db.all<{ path: string }>('SELECT path FROM wiki_page WHERE vault_id = ?', vault.id)
-              .filter((row) => wikiPathMatchesPrefixes(row.path, access.path_prefixes)).length;
-        out.push({
-          ...vaultOf(vault),
-          grant: access.grant,
-          access_source: access.source,
-          effective_path_prefixes: access.path_prefixes,
-          effective_commit: access.pinned_commit ?? vault.published_commit,
-          page_count: pageCount,
-        });
-      }
-      return out;
+    projectVaultGrants,
+    listProjectVaults(projectId: string) {
+      return projectVaultGrants(projectId).map((vault) => {
+        const params: (string | number)[] = [];
+        const prefix = sqlPathPrefixClause(vault.effective_path_prefixes, params);
+        const page_count = db.get<{ c: number }>(
+          `SELECT COUNT(*) AS c FROM wiki_page WHERE vault_id = ?${prefix === null ? '' : ` AND ${prefix}`}`,
+          vault.id, ...params,
+        )?.c ?? 0;
+        return { ...vault, page_count };
+      });
     },
 
     listPages(vaultId: string): WikiPage[] {
@@ -1112,15 +1296,113 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       return db.all<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? ORDER BY path', vaultId).map(pageOf);
     },
 
+    // Page metadata for a completion menu: only the columns that name a page and say where it is
+    // read (service/composer-refs.ts). The prefix predicate, the ordering and the cap all happen
+    // in SQL, before the `LIMIT`, so a vault of thousands of pages costs one index scan instead
+    // of reading every body. No `query` here: the search word is matched afterwards with
+    // `composerReferenceMatches` (substring or subsequence), which SQL cannot spell, and against
+    // the title the pinned commit holds rather than the index's newer one.
+    listPageRefs(
+      vaultId: string,
+      options: { pathPrefixes?: readonly string[]; limit?: number } = {},
+    ): WikiPageRef[] {
+      requireVault(vaultId);
+      const where = ['vault_id = ?', "status != 'deprecated'"];
+      const params: (string | number)[] = [vaultId];
+
+      // The prefix predicate and its normalization live in one place (`sqlPathPrefixClause`);
+      // `listProjectVaults`'s `page_count` builds the same clause, so a count and a list can
+      // never disagree. An empty list is unmatched there and the predicate is left out, which is
+      // `wikiPathMatchesPrefixes`'s "every path".
+      const prefixClause = sqlPathPrefixClause(options.pathPrefixes ?? [], params);
+      if (prefixClause !== null) where.push(prefixClause);
+
+      let sql = `SELECT page_id, path, title, summary, status, commit_sha FROM wiki_page WHERE ${where.join(' AND ')} ORDER BY path`;
+      if (options.limit !== undefined) {
+        sql += ' LIMIT ?';
+        params.push(options.limit);
+      }
+      return db.all<WikiPageRef>(sql, ...params);
+    },
+
+    // One page's metadata by identity, for checking a posted reference without listing a vault
+    // (service/composer-refs.ts). Naming a page works the two ways `readPage` accepts: its id
+    // first, its path second. A deprecated page is still returned — the caller decides, and the
+    // menu already filters those out in SQL. Null means no such page in this vault.
+    pageRef(vaultId: string, pageId: string): WikiPageRef | null {
+      requireVault(vaultId);
+      const row = db.get<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? AND page_id = ?', vaultId, pageId)
+        ?? db.get<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? AND path = ?', vaultId, pageId);
+      return row === undefined ? null : {
+        page_id: row.page_id,
+        path: row.path,
+        title: row.title,
+        summary: row.summary,
+        status: row.status,
+        commit_sha: row.commit_sha,
+      };
+    },
+
+    listMarkdownPathsAtCommit,
+
+    pagesAtCommit,
+
+    async verifySnapshotBlob(repo: string, commit: string, path: string) {
+      if (!COMMIT_HEX.test(commit)) throw new InputError('Wiki 提交号不合法');
+      await snapshotGit(repo, ['cat-file', '-e', commit + '^{commit}:' + path]);
+    },
+
+    async readPageForSession(vaultId: string, pageId: string, options?: { projectId?: string; commit?: string }) {
+      const vault = requireVault(vaultId);
+      const projectId = options?.projectId;
+      const checkGrant = () => {
+        if (!projectId) return null;
+        const grant = effectiveProjectAccess(requireVault(vaultId), projectId);
+        if (!grant) throw new InputError('项目未获授权读取该 Wiki 知识库');
+        return grant;
+      };
+      const grant = checkGrant();
+      const ref = options?.commit ?? grant?.pinned_commit;
+      if (ref == null) return this.readPage(vaultId, pageId, options);
+      if (!COMMIT_HEX.test(ref)) throw new InputError('Wiki 提交号不合法');
+      const denied = () => new InputError('项目授权未覆盖该 Wiki 页面或提交');
+      if (grant?.pinned_commit && !grant.pinned_commit.startsWith(ref.toLowerCase())) throw denied();
+      const commit = (await snapshotGit(vault.repo_path, ['rev-parse', '--verify', ref + '^{commit}'])).toString().trim();
+      const grantForCommit = () => {
+        const current = checkGrant();
+        if (current?.pinned_commit && current.pinned_commit !== commit) throw denied();
+        return current;
+      };
+      grantForCommit();
+      const pages = await pagesAtCommit(vault.id, vault.repo_path, commit);
+      const current = grantForCommit();
+      const meta = pages.find((page) => page.page_id === pageId) ?? pages.find((page) => page.path === pageId);
+      if (!meta) throw new InputError('Wiki 固定提交中不存在该页面');
+      if (current && !wikiPathMatchesPrefixes(meta.path, current.path_prefixes)) throw denied();
+      const raw = (await snapshotGit(vault.repo_path, ['cat-file', 'blob', commit + '^{commit}:' + meta.path])).toString('utf8');
+      const finalGrant = grantForCommit();
+      if (finalGrant && !wikiPathMatchesPrefixes(meta.path, finalGrant.path_prefixes)) throw denied();
+      const { has_frontmatter: _, ...parsed } = parseWikiMarkdown(meta.path, raw);
+      // A historical blob has no live edit version. Preserve current metadata only when
+      // the indexed row names precisely this commit, page and path.
+      const indexed = db.get<{ dirty: number; mutation_version: number; updated_at: string }>(
+        'SELECT dirty, mutation_version, updated_at FROM wiki_page WHERE vault_id = ? AND page_id = ? AND path = ? AND commit_sha = ?',
+        vault.id, meta.page_id, meta.path, commit);
+      return { ...parsed, path: meta.path, vault_id: vault.id, vault_name: vault.name, commit_sha: commit,
+        content_sha256: sha256(raw), dirty: indexed?.dirty === 1, mutation_version: indexed?.mutation_version ?? null,
+        updated_at: indexed?.updated_at ?? null, backlinks: [] };
+    },
+
     readPage(vaultId: string, pageId: string, options?: { projectId?: string; commit?: string }): (WikiPage & { backlinks: string[]; vault_name: string }) {
       const vault = requireVault(vaultId);
-      let effectiveCommit = options?.commit ?? vault.published_commit;
+      let requestedCommit = options?.commit ?? null;
       let access: EffectiveAccess | null = null;
       if (options?.projectId) {
         access = effectiveProjectAccess(vault, options.projectId);
         if (!access) throw new InputError(`项目 ${options.projectId} 未获授权读取 Wiki 知识库 ${vault.name}`);
-        if (access.pinned_commit && !options.commit) effectiveCommit = access.pinned_commit;
+        if (access.pinned_commit && !options.commit) requestedCommit = access.pinned_commit;
       }
+      const effectiveCommit = requestedCommit ?? vault.published_commit;
       const row = db.get<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? AND page_id = ?', vault.id, pageId)
         ?? db.get<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? AND path = ?', vault.id, pageId);
       if (!row) throw new InputError(`Wiki 知识库 ${vault.name} 中不存在页面：${pageId}`);
@@ -1129,30 +1411,38 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       }
 
       const page = pageOf(row);
-      // If caller requested a pinned commit different from the latest indexed commit, read directly from Git blob!
-      if (effectiveCommit && effectiveCommit !== row.commit_sha && existsSync(vault.repo_path)) {
-        const resolved = resolveCommit(vault.repo_path, effectiveCommit);
-        const raw = readBlobAtCommit(vault.repo_path, resolved, row.path);
-        const parsed = parseWikiMarkdown(row.path, raw);
-        return {
-          ...page,
-          title: parsed.title,
-          summary: parsed.summary,
-          body: parsed.body,
-          owner: parsed.owner,
-          scope: parsed.scope,
-          status: parsed.status,
-          review_after: parsed.review_after,
-          superseded_by: parsed.superseded_by,
-          search_phrases: parsed.search_phrases,
-          sources: parsed.sources,
-          links: parsed.links,
-          locked_sections: parsed.locked_sections,
-          content_sha256: sha256(raw),
-          commit_sha: resolved,
-          backlinks: [],
-          vault_name: vault.name,
-        };
+      // If a commit other than the one this row was indexed from is what is read, read directly
+      // from the Git blob — that commit's content is the answer, whatever the index has moved on
+      // to. When a commit was asked for (in the URL, or this project's pin) and the repository is
+      // not on this host, say so: answering with the index's newer content would be a different
+      // commit than the one requested.
+      if (effectiveCommit && effectiveCommit !== row.commit_sha) {
+        if (!existsSync(vault.repo_path)) {
+          if (requestedCommit !== null) throw new InputError(`Wiki 仓库不在主机上，读不到提交 ${effectiveCommit} 的内容：${vault.repo_path}`);
+        } else {
+          const resolved = resolveCommit(vault.repo_path, effectiveCommit);
+          const raw = readBlobAtCommit(vault.repo_path, resolved, row.path);
+          const parsed = parseWikiMarkdown(row.path, raw);
+          return {
+            ...page,
+            title: parsed.title,
+            summary: parsed.summary,
+            body: parsed.body,
+            owner: parsed.owner,
+            scope: parsed.scope,
+            status: parsed.status,
+            review_after: parsed.review_after,
+            superseded_by: parsed.superseded_by,
+            search_phrases: parsed.search_phrases,
+            sources: parsed.sources,
+            links: parsed.links,
+            locked_sections: parsed.locked_sections,
+            content_sha256: sha256(raw),
+            commit_sha: resolved,
+            backlinks: [],
+            vault_name: vault.name,
+          };
+        }
       }
 
       const backlinks = db

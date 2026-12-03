@@ -1,4 +1,5 @@
 import type { AttentionOwner, DecisionMode as CanonicalDecisionMode, LeadState as CanonicalLeadState, MachineClass, MachineLifecycle, SummaryDot, TaskBucket, TaskState } from '@shared/task-semantics.ts';
+import type { ComposerReferences } from '@shared/composer-references.ts';
 import type { FleetMachineCounts, LogicalAccountSummary } from '@shared/logical-accounts.ts';
 import type { Locale } from '@shared/i18n.ts';
 import type {OutputCapacity} from '@shared/node-output.ts';
@@ -80,6 +81,9 @@ export interface Message {
   segment_id?: string | null;
   basis?: string | null;
   attachments?: ProjectFileSummary[];
+  // What the owner picked from the chat box's `/` and `@` menus (docs/design/console.md): the
+  // service derives these from the ledger, so the labels here are the service's, not a client's.
+  references?: ComposerReferences;
 }
 
 export interface Change {
@@ -1680,7 +1684,9 @@ export interface WikiVaultSummary extends WikiVault {
   grants: WikiGrant[];
 }
 
-export interface WikiPageDetail extends WikiPage {
+export interface WikiPageDetail extends Omit<WikiPage, 'mutation_version' | 'updated_at'> {
+  mutation_version: number | null;
+  updated_at: string | null;
   backlinks: string[];
   vault_name: string;
 }

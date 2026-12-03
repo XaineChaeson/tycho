@@ -37,6 +37,8 @@ import { toJsonSchemaToolsList } from './tool-schema.ts';
 import { KNOWLEDGE_MCP } from '../shared/knowledge.ts';
 import { assertSteady } from './degraded.ts';
 import { ConfigConflict, ConfirmationRequired, DegradedError, InputError, RevisionConflict } from './errors.ts';
+import { createComposerRefs, parseComposerScope } from './composer-refs.ts';
+import { composerRequestReferences, countComposerReferences, groupComposerReferences, parseMessageReferences, type ComposerReference, type ComposerReferences } from '../shared/composer-references.ts';
 import { hostZone } from './schedule.ts';
 import type { Inbounds } from './inbound.ts';
 import type { createProjectDirectory } from './project-directory.ts';
@@ -344,16 +346,21 @@ export function hydrateMessageEvent(
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return payload;
   const record = payload as Record<string, unknown>;
   if (Array.isArray(record.attachments)) return payload;
-  if (typeof record.project_id !== 'string' || typeof record.attachments_json !== 'string') return payload;
-  const ids = parseAttachmentIds(record.attachments_json);
-  if (ids.length === 0) return payload;
+  const raw = typeof record.attachments_json === 'string' ? record.attachments_json : null;
+  const references = groupComposerReferences(parseMessageReferences(raw));
+  const hasReferences = countComposerReferences(references) > 0;
+  const withReferences = (): Record<string, unknown> => ({ ...record, references });
+  if (typeof record.project_id !== 'string' || raw === null) return hasReferences ? withReferences() : payload;
+  const ids = parseAttachmentIds(raw);
+  if (ids.length === 0) return hasReferences ? withReferences() : payload;
   const byId = new Map(
     ledger.listProjectFilesByIds(record.project_id, ids).map((row) => [row.id, toProjectFileSummary(row)]),
   );
   const attachments = ids
     .map((id) => byId.get(id))
     .filter((file): file is ProjectFileSummary => file !== undefined);
-  return attachments.length > 0 ? { ...record, attachments } : payload;
+  if (attachments.length === 0 && !hasReferences) return payload;
+  return { ...record, ...(attachments.length > 0 ? { attachments } : {}), ...(hasReferences ? { references } : {}) };
 }
 
 export function createStream({ keepaliveMs = KEEPALIVE_MS }: { keepaliveMs?: number } = {}): Stream {
@@ -685,6 +692,12 @@ async function readJsonOrNone(request: IncomingMessage): Promise<Record<string, 
 
 export function createHttp(options: HttpOptions) {
   const library = createLibrary(options.ledger);
+  // What the chat box may offer for a project, and the server's own reading of a posted
+  // reference (service/composer-refs.ts). A machine-local skill comes from what that machine
+  // last reported, keyed the way the hub keys it: the machine's own id.
+  const composerRefs = createComposerRefs(options.ledger, {
+    localSkills: (machineId) => options.nodes.reportedSkills?.(machineId)?.local_skills ?? null,
+  });
   const { ledger, tools, auth, session, stream, loginToken, shutdownToken, onShutdown } = options;
   const log = options.log ?? ((line: string) => console.error(line));
   const loginLimit = createLoginLimit(options.loginLimit, options.now);
@@ -1369,7 +1382,7 @@ export function createHttp(options: HttpOptions) {
     }
   }
 
-  function hydrateMessages(messages: readonly MessageRow[]): (MessageRow & { attachments?: ProjectFileSummary[] })[] {
+  function hydrateMessages(messages: readonly MessageRow[]): (MessageRow & { attachments?: ProjectFileSummary[]; references?: ComposerReferences })[] {
     const byProject = new Map<string, Set<string>>();
     const parsed = messages.map((msg) => {
       const ids = parseAttachmentIds(msg.attachments_json);
@@ -1381,21 +1394,24 @@ export function createHttp(options: HttpOptions) {
         }
         for (const id of ids) set.add(id);
       }
-      return { msg, ids };
+      return { msg, ids, references: groupComposerReferences(parseMessageReferences(msg.attachments_json)) };
     });
-    if (byProject.size === 0) return [...messages];
     const filesByProject = new Map<string, Map<string, ProjectFileSummary>>();
     for (const [projectId, idSet] of byProject) {
       const rows = ledger.listProjectFilesByIds(projectId, [...idSet]);
       filesByProject.set(projectId, new Map(rows.map((row) => [row.id, toProjectFileSummary(row)])));
     }
-    return parsed.map(({ msg, ids }) => {
-      if (ids.length === 0 || msg.project_id === null) return msg;
-      const lookup = filesByProject.get(msg.project_id);
-      const attachments = ids
-        .map((id) => lookup?.get(id))
-        .filter((file): file is ProjectFileSummary => file !== undefined);
-      return attachments.length > 0 ? { ...msg, attachments } : msg;
+    return parsed.map(({ msg, ids, references }) => {
+      const attachments = ids.length === 0 || msg.project_id === null
+        ? []
+        : ids.map((id) => filesByProject.get(msg.project_id!)?.get(id)).filter((file): file is ProjectFileSummary => file !== undefined);
+      const hasReferences = countComposerReferences(references) > 0;
+      if (attachments.length === 0 && !hasReferences) return msg;
+      return {
+        ...msg,
+        ...(attachments.length > 0 ? { attachments } : {}),
+        ...(hasReferences ? { references } : {}),
+      };
     });
   }
 
@@ -1621,7 +1637,18 @@ export function createHttp(options: HttpOptions) {
         throw new HttpError(400, `单条消息最多附带 ${MAX_MESSAGE_ATTACHMENTS} 个附件`);
       }
     }
-    if (text.trim() === '' && attachmentIds.length === 0) throw new HttpError(400, '消息不能为空');
+    const requested = composerRequestReferences(body.references);
+    if (requested === null) {
+      throw new HttpError(400, 'references 应为形状正确的引用数组（/ 技能与 @ 上下文引用，条数不超过上限）');
+    }
+    let resolvedReferences: ComposerReference[] = [];
+    if (requested.length > 0) {
+      if (projectId === undefined) throw new HttpError(400, '带引用的消息必须指定项目：project_id');
+      // The labels, revisions and slugs are the catalogue's: the client names an object, the
+      // server says what it is. A reference of another project is refused here.
+      resolvedReferences = await composerRefs.resolve(projectId, requested);
+    }
+    if (text.trim() === '' && attachmentIds.length === 0 && resolvedReferences.length === 0) throw new HttpError(400, '消息不能为空');
     if (attachmentIds.length > 0) {
       if (projectId === undefined) throw new HttpError(400, '带附件的消息必须指定项目：project_id');
       ledger.getProject(projectId);
@@ -1645,6 +1672,7 @@ export function createHttp(options: HttpOptions) {
         ...(projectId === undefined ? {} : { projectId }),
         ...(leadId === null ? {} : { leadId }),
         ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+        ...(resolvedReferences.length > 0 ? { references: resolvedReferences } : {}),
       });
       ledger.setMessageTaskIntent(result.id, taskIntent);
       if (projectId !== undefined && attachmentIds.length > 0) {
@@ -6229,10 +6257,10 @@ export function createHttp(options: HttpOptions) {
     },
     {
       method: 'GET', path: '/api/wiki/vaults/:id/page', outside: true,
-      handle: ({ url, response, params: [id] }) => {
+      handle: async ({ url, response, params: [id] }) => {
         const pageId = url.searchParams.get('page_id') ?? '';
         const commit = url.searchParams.get('commit') ?? undefined;
-        sendJson(response, 200, ledger.wiki.readPage(id!, pageId, commit ? { commit } : undefined));
+        sendJson(response, 200, await ledger.wiki.readPageForSession(id!, pageId, { commit }));
       },
     },
     {
@@ -6457,6 +6485,38 @@ export function createHttp(options: HttpOptions) {
       method: 'GET', path: '/api/projects/:id/history-evidence', outside: true, handle: ({ response, params: [id], url }) => {
         ledger.getProject(id!);
         sendJson(response, 200, ledger.searchHistoryEvidence(id!, Object.fromEntries(url.searchParams)));
+      },
+    },
+    {
+      method: 'GET', path: '/api/projects/:id/composer-references', outside: true, handle: async ({ response, params, url }) => {
+        // What the box may offer for this project. Read-only, and a project that is not there
+        // is a 404 rather than an empty catalogue. `q` is an optional search: every group is
+        // matched by it before its own cap, so a match past what a menu browses is still found.
+        // `offset` asks for the next slice of every group, in the same order every time; the
+        // answer's `has_more` says per group whether the service held anything back, so the box
+        // can offer to load more instead of pretending it has shown everything.
+        // `scope` asks for only the groups the caller needs (`skills`, `knowledge`, `wiki`,
+        // `task`, `machine`, `pool`, or `context` for everything but skills): a group that is
+        // not in it is not queried at all and answers empty (`service/composer-refs.ts`). A
+        // word the service does not know is refused rather than quietly dropped.
+        try {
+          ledger.getProject(params[0]!);
+        } catch (error) {
+          if (error instanceof InputError) throw new HttpError(404, error.message);
+          throw error;
+        }
+        const rawOffset = url.searchParams.get('offset');
+        // Absent or blank is the first page. Anything else has to be a whole, non-negative
+        // number: a value that is not is refused rather than rounded into one, because a box
+        // that silently receives the wrong slice shows the owner the wrong entries.
+        const offset = rawOffset === null || rawOffset.trim() === '' ? 0 : Number(rawOffset);
+        if (!Number.isSafeInteger(offset) || offset < 0) throw new HttpError(400, `offset 要是不小于 0 的整数：${rawOffset}`);
+        const rawScope = url.searchParams.get('scope');
+        const scope = parseComposerScope(rawScope);
+        if (scope === null) {
+          throw new HttpError(400, `scope 只能取 skills、knowledge、wiki、task、machine、pool，或用 context 表示除技能外的那几组：${rawScope}`);
+        }
+        sendJson(response, 200, await composerRefs.catalogue(params[0]!, url.searchParams.get('q') ?? undefined, offset, scope));
       },
     },
     { method: 'GET', path: '/api/projects/:id/conversation', outside: true, handle: ({ response, params, url }) => sendJson(response, 200, conversationOf(params[0]!, url.searchParams.get('segment'), url.searchParams.get('lead'))) },
@@ -7171,7 +7231,7 @@ export function createHttp(options: HttpOptions) {
     }
     if (body.method !== 'tools/call') throw new InputError('只支持 tools/list 和 tools/call');
     const ctx: Ctx = { actor: (runSession ? 'worker:' : 'mcp:') + client.name };
-    sendJson(response, 200, callLibrary(library, body.name, body.arguments, {
+    sendJson(response, 200, await callLibrary(library, body.name, body.arguments, {
       ctx,
       proposer: knowledgeProposerFor(client, via, runSession),
       ...(runSession ? { scopedProjectId: runSession.projectId } : {}),
@@ -7224,7 +7284,7 @@ export function createHttp(options: HttpOptions) {
       }
       case 'tools/call': {
         const ctx: Ctx = { actor: (runSession ? 'worker:' : 'mcp:') + client.name };
-        const result = callLibrary(
+        const result = await callLibrary(
           library,
           params.name,
           params.arguments,

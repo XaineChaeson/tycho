@@ -176,7 +176,7 @@ test('createRun freezes the applicable directory revision and read_library resol
   assert.equal(revisionSet(snapshot.knowledge), revisionSet(applicable));
   assert.deepEqual(snapshot.knowledge, applicable.map(givenOf));
 
-  const result = callLibrary(createLibrary(ledger), 'read_library', { id: ALPHA_ID }, { ctx: USER, proposer: MCP }, ['read']);
+  const result = await callLibrary(createLibrary(ledger), 'read_library', { id: ALPHA_ID }, { ctx: USER, proposer: MCP }, ['read']);
   assert.equal(result.isError, undefined);
   assert.equal(result.content[0]?.type, 'text');
   const skill = JSON.parse(result.content[0]!.text);
