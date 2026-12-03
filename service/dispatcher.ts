@@ -12,11 +12,11 @@ import {
   eligibleMachines,
   extractProjectFileIds,
   machineAllowed,
-  runOnMachine,
+  runMachineUid,
 } from '../runner/snapshot.ts';
 import { isTextFileMime, readProjectFileBytes } from './project-files.ts';
 import { InputError } from './errors.ts';
-import type { Ctx, Ledger, RunRow, TaskRow } from './ledger.ts';
+import type { Ctx, Ledger, RunMetaRow, RunResumeFields, RunRow, TaskRow } from './ledger.ts';
 import { loginRefused, namedSkillsOf, neverStarted, restingUntil, usageNow, workerNeverRan } from './ledger.ts';
 import type { Candidate, Wait } from './pick.ts';
 import { candidateLogins, excludedExecutors, outReason, pickLogin, placementGroups, sameExecutorReviewers, usable } from './pick.ts';
@@ -128,9 +128,20 @@ export interface WaitingLogin {
   overdue: boolean;
 }
 
+function isFailedResumeRun(run: Pick<RunMetaRow, 'error_json' | 'exit_kind' | 'receipt_json'>): boolean {
+  let err: { resume_failed?: unknown } | null = null;
+  try {
+    err = run.error_json ? (JSON.parse(run.error_json) as { resume_failed?: unknown } | null) : null;
+  } catch {
+    err = null;
+  }
+  return err?.resume_failed === true || (run.exit_kind === 'failed' && run.receipt_json === null);
+}
+
 function failedResumeRefsOf(runs: readonly RunRow[]): Set<string> {
   const failed = new Set<string>();
   for (const run of runs) {
+    if (!isFailedResumeRun(run)) continue;
     let snap: { session_ref?: unknown } | null = null;
     try {
       snap = JSON.parse(run.snapshot_json) as { session_ref?: unknown } | null;
@@ -138,22 +149,52 @@ function failedResumeRefsOf(runs: readonly RunRow[]): Set<string> {
       snap = null;
     }
     const triedRef = typeof snap?.session_ref === 'string' && snap.session_ref.trim() !== '' ? snap.session_ref.trim() : null;
-    if (!triedRef) continue;
-    let err: { resume_failed?: unknown } | null = null;
-    try {
-      err = run.error_json ? (JSON.parse(run.error_json) as { resume_failed?: unknown } | null) : null;
-    } catch {
-      err = null;
-    }
-    if (err?.resume_failed === true || (run.exit_kind === 'failed' && run.receipt_json === null)) {
-      failed.add(triedRef);
-    }
+    if (triedRef) failed.add(triedRef);
   }
   return failed;
 }
 
 // §8: same login, same machine, same executor, same source binding, and a previous Run that left
 // a session worth continuing (skipping any session_ref whose resume just failed immediately).
+function matchResumableFields(
+  last: RunMetaRow | undefined,
+  fields: RunResumeFields | null,
+  failedRefs: ReadonlySet<string>,
+  login: Login,
+  machine: Machine,
+  executors: Executors,
+  task: TaskRow,
+  source: SnapshotSource | undefined,
+  credentialRef: string | null,
+): string | undefined {
+  if (!last?.session_ref?.trim() || last.state !== 'ended' || !RESUMABLE_EXIT.includes(last.exit_kind ?? '')) return undefined;
+  if (last.login_id !== login.id) return undefined;
+  if (!fields || fields.machine_uid === undefined || fields.machine_uid !== machine.uid
+    || last.machine_id !== machine.id || last.node_id === null || last.node_id !== machine.nodeId) return undefined;
+  if (failedRefs.has(last.session_ref)) return undefined;
+  const { executor } = fields;
+  if (executor !== login.executor) return undefined;
+  const adapter = executors[executor];
+  if (adapter?.resumable !== true) return undefined;
+  if (fields.source?.binding_key !== source?.binding_key || fields.source?.kind !== source?.kind) return undefined;
+  if (source?.kind === 'folder' && (fields.source?.kind !== 'folder' || fields.source.path !== source.path)) return undefined;
+  if (source?.kind === 'repo' && (fields.source?.kind !== 'repo' || fields.source.url !== source.url)) return undefined;
+  if (task.review_of_json != null) return undefined;
+  const tier = task.tier;
+  if (!tier || fields.tier !== tier) return undefined;
+  const value = resolveTier(tier, login)?.value;
+  if (!value || (fields.tier_value?.text !== value.text && adapter.resumeWithTierChange !== true)) return undefined;
+  // And to the line it ran on: a session continued on another endpoint would send the whole of
+  // its history there.
+  const line = login.provider === undefined ? undefined : adapter.provider?.config(login.provider).text;
+  if (fields.line_text !== line || fields.permission_mode !== login.permissionMode
+    || (fields.credential_ref ?? null) !== (credentialRef ?? null)) return undefined;
+  const previousRoute = effectiveRouteOfLogin({ tiers: { value: fields.tier_value } });
+  const currentRoute = effectiveRouteOfLogin({ tiers: { value } });
+  if (previousRoute !== currentRoute) return undefined;
+  return last.session_ref;
+}
+
 function resumableSession(
   rounds: RunRow[],
   login: Login,
@@ -163,37 +204,24 @@ function resumableSession(
   source: SnapshotSource | undefined,
   allRuns: readonly RunRow[],
   credentialRef: string | null,
-  report: ReturnType<Reported>,
+  _report: ReturnType<Reported>,
 ): string | undefined {
   const last = rounds.at(-1);
   if (!last?.session_ref?.trim() || last.state !== 'ended' || !RESUMABLE_EXIT.includes(last.exit_kind ?? '')) return undefined;
-  if (last.login_id !== login.id || !runOnMachine(last, machine)) return undefined;
-  const failedRefs = failedResumeRefsOf(allRuns);
-  if (failedRefs.has(last.session_ref)) return undefined;
   let previous: Snapshot;
   try { previous = JSON.parse(last.snapshot_json) as Snapshot; } catch { return undefined; }
   if (!previous) return undefined;
-  const { executor } = previous;
-  if (executor !== login.executor) return undefined;
-  const adapter = executors[executor];
-  if (adapter?.resumable !== true) return undefined;
-  if (previous.source?.binding_key !== source?.binding_key || previous.source?.kind !== source?.kind) return undefined;
-  if (source?.kind === 'folder' && (previous.source?.kind !== 'folder' || previous.source.path !== source.path)) return undefined;
-  if (source?.kind === 'repo' && (previous.source?.kind !== 'repo' || previous.source.url !== source.url)) return undefined;
-  if (task.review_of_json != null) return undefined;
-  const tier = task.tier;
-  if (!tier || previous.tier !== tier) return undefined;
-  const value = resolveTier(tier, login)?.value;
-  if (!value || (previous.tier_value?.text !== value.text && adapter.resumeWithTierChange !== true)) return undefined;
-  // And to the line it ran on: a session continued on another endpoint would send the whole of
-  // its history there.
-  const line = login.provider === undefined ? undefined : adapter.provider?.config(login.provider).text;
-  if (previous.line?.text !== line || previous.permission_mode !== login.permissionMode
-    || (previous.credential_ref ?? null) !== (credentialRef ?? null)) return undefined;
-  const previousRoute = effectiveRouteOfLogin({ tiers: { value: previous.tier_value } });
-  const currentRoute = effectiveRouteOfLogin({ tiers: { value } });
-  if (previousRoute !== currentRoute) return undefined;
-  return last.session_ref;
+  const fields: RunResumeFields = {
+    machine_uid: runMachineUid(last),
+    executor: previous.executor,
+    source: previous.source,
+    tier: previous.tier,
+    tier_value: previous.tier_value,
+    line_text: previous.line?.text,
+    permission_mode: previous.permission_mode,
+    credential_ref: previous.credential_ref ?? null,
+  };
+  return matchResumableFields(last, fields, failedResumeRefsOf(allRuns), login, machine, executors, task, source, credentialRef);
 }
 
 // §5.4: someone let this Task go on after a Run, and may have touched things since. Sending
@@ -508,23 +536,6 @@ export function createDispatcher(options: DispatcherOptions) {
   const machineOfUid = (uid: string): Machine | undefined => machines.list().find((each) => each.uid === uid);
   // A source as the owner reads it, for a stop reason.
   const pinText = (pin: TaskSource): string => sourceLabel(pin.pinned, pin.pinned.kind === 'folder' ? machineOfUid(pin.pinned.machine_uid)?.id : undefined);
-  // The source one round's snapshot was told to use (docs/design/code-sources.md §8.11).
-  const sourceOfRun = (run: RunRow): SnapshotSource | undefined => {
-    try {
-      return (JSON.parse(run.snapshot_json) as { source?: SnapshotSource }).source;
-    } catch {
-      return undefined;
-    }
-  };
-  // Whether a round worked on the very source binding the Task is pinned to now (shared/sources.ts
-  // bindingKey): the id plus what it held when the Task was pinned. The commit a review round
-  // names is not part of that. A round of another binding — the Task was repinned since, or the
-  // source of that id was re-pointed elsewhere — is another binding's work, and holds nothing for
-  // this one.
-  const onPinnedSource = (run: RunRow, pin: TaskSource): boolean => {
-    const held = sourceOfRun(run);
-    return held !== undefined && held.binding_key === bindingKey(pin.pinned);
-  };
   // Where a Task's rounds are fixed or preferred: a folder source or task.machine_id requires
   // its own machine; a repository source prefers the machine its first round ran on and falls
   // back cleanly to any eligible machine if the original machine is gone.
@@ -561,9 +572,21 @@ export function createDispatcher(options: DispatcherOptions) {
       if (preferred !== undefined) return { kind: 'prefer', machine: preferred };
     }
     if (pin === null) return { kind: 'none' };
-    const first = ledger.listRuns(task.id).find((run) => run.machine_id !== null && !neverStarted(run) && !workerNeverRan(run) && onPinnedSource(run, pin));
+    // Whether a round worked on the very source binding the Task is pinned to now (shared/sources.ts
+    // bindingKey): read only lightweight run metadata plus targeted JSON extracts — never `snapshot_json`.
+    const candidateRuns = ledger.listRunsMeta(task.id).filter((run) =>
+      run.machine_id !== null && !neverStarted(run) && !workerNeverRan(run),
+    );
+    if (candidateRuns.length === 0) return { kind: 'none' };
+    const bindings = ledger.runSourceBindings(candidateRuns.map((run) => run.id));
+    const expectedBindingKey = bindingKey(pin.pinned);
+    const first = candidateRuns.find((run) => bindings.get(run.id)?.binding_key === expectedBindingKey);
     if (first === undefined) return { kind: 'none' };
-    const machine = machines.list().find((each) => runOnMachine(first, each));
+    const firstUid = bindings.get(first.id)?.machine_uid;
+    if (firstUid === undefined) return { kind: 'none' };
+    const machine = machines.list().find((each) =>
+      each.uid === firstUid && first.machine_id === each.id && first.node_id !== null && first.node_id === each.nodeId,
+    );
     return machine === undefined || machine.leftAt !== undefined
       ? { kind: 'none' }
       : { kind: 'prefer', machine };
@@ -796,7 +819,7 @@ export function createDispatcher(options: DispatcherOptions) {
   // `except` is a Run not to count, for the Task that waits to go on in its place.
   function standing(candidates: readonly Login[], without: ReadonlySet<string>, except?: string, tierSlots?: TierDispatchSlots, tier?: TierId | null): Candidate[] {
     const at = now();
-    const active = ledger.listActiveRuns().filter((run) => run.id !== except);
+    const active = ledger.listActiveRunsMeta().filter((run) => run.id !== except);
     const states = ledger.loginStates();
     // Propagate verified subscription-level rest/usage across logins sharing the same
     // `(executor, quotaOwner|organizationId)` so exhausting a centralized or machine login
@@ -891,16 +914,36 @@ export function createDispatcher(options: DispatcherOptions) {
 
   function resumableAffinity(task: TaskRow, candidates: readonly Login[]): { login: Login; machine: Machine } | undefined {
     if (task.review_of_json !== null || task.knowledge_json !== null || ledger.earlyFailoverPlacement(task)) return undefined;
-    const runs = ledger.listRuns(task.id);
+    const runs = ledger.listRunsMeta(task.id);
     if (runs.length === 0) return undefined;
     const rounds = runs.filter((run) => !neverStarted(run) && !workerNeverRan(run));
     const last = rounds.at(-1);
-    if (!last?.login_id) return undefined;
+    if (!last?.login_id || !last.session_ref?.trim() || last.state !== 'ended' || !RESUMABLE_EXIT.includes(last.exit_kind ?? '')) return undefined;
     const login = candidates.find((candidate) => candidate.id === last.login_id);
-    if (!login) return undefined;
-    const machine = machines.list().find((each) => runOnMachine(last, each));
+    if (!login || executors[login.executor]?.resumable !== true) return undefined;
+    const matchingMachines = machines.list().filter((each) =>
+      last.machine_id === each.id && last.node_id !== null && last.node_id === each.nodeId,
+    );
+    if (matchingMachines.length === 0) return undefined;
+    const fields = ledger.runResumeFields(last.id);
+    if (!fields?.machine_uid) return undefined;
+    const machine = matchingMachines.find((each) => each.uid === fields.machine_uid);
     if (!machine) return undefined;
-    const ref = resumableSession(rounds, login, machine, executors, task, snapshotSourceFor(task, pinOf(task)), runs, ledger.accountCredentialRef(login.id), reportOf(machine, login.executor));
+    const failedIds = runs.filter(isFailedResumeRun).map((run) => run.id);
+    const failedRefs = failedIds.length === 0
+      ? new Set<string>()
+      : new Set(ledger.runSnapshotSessionRefs(failedIds).values());
+    const ref = matchResumableFields(
+      last,
+      fields,
+      failedRefs,
+      login,
+      machine,
+      executors,
+      task,
+      snapshotSourceFor(task, pinOf(task)),
+      ledger.accountCredentialRef(login.id),
+    );
     return ref ? { login, machine } : undefined;
   }
 
@@ -1167,7 +1210,10 @@ export function createDispatcher(options: DispatcherOptions) {
   // Also repairs a watcher that died on a failed write. A Run whose login was removed
   // is followed too: its watcher is what settles it as lost.
   function watchActive(): void {
-    for (const run of ledger.listActiveRuns()) follow(run);
+    for (const run of ledger.listActiveRunsMeta()) {
+      if (watchers.has(run.id)) continue;
+      follow(ledger.getRun(run.id));
+    }
   }
 
   function fairQueue(queue: TaskRow[]): TaskRow[] {
@@ -1290,7 +1336,7 @@ export function createDispatcher(options: DispatcherOptions) {
       if (task.state !== 'queued' && task.state !== 'needs_verification') return null;
       // A paused project's Task waits for the resume, not for a login: no login's state is its reason.
       if (ledger.projectPaused(task.project_id)) return null;
-      const held = task.state === 'queued' ? undefined : ledger.listActiveRuns().find((run) => run.task_id === task.id)?.id;
+      const held = task.state === 'queued' ? undefined : ledger.listActiveRunsMeta().find((run) => run.task_id === task.id)?.id;
       const without = starvedFor(task);
       const pool = poolOf(task, without, held);
       if (pool.length === 0) return { rest: null, full: [], no_machine: [], no_candidate: true };

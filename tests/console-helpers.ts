@@ -89,6 +89,7 @@ export async function consoleApp(
     remoteLeadTurns?: HttpOptions['remoteLeadTurns'];
     hostUpdate?: HttpOptions['hostUpdate'];
     executorUpdates?: HttpOptions['executorUpdates'];
+    skillsManifestOps?: HttpOptions['skillsManifestOps'];
   } = {},
 ) {
   const f = options.f ?? fixture(t);
@@ -185,6 +186,8 @@ export async function consoleApp(
     ...(options.replay ? { replay: options.replay } : {}),
     ...(options.signIns ? { signIns: options.signIns } : {}),
     ...(options.log ? { log: options.log } : {}),
+    ...(options.now ? { now: options.now } : {}),
+    ...(options.skillsManifestOps ? { skillsManifestOps: options.skillsManifestOps } : {}),
     machines,
     logins,
     // The machines that come back by themselves: a console test that does not ask about

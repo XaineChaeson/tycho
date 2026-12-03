@@ -19,7 +19,7 @@ export const OPEN_REQUESTS_PAGE = 50;
 // What is kept back for the lines that say where to read what did not fit.
 const POINTER_ROOM = 1200;
 
-type MaterialLedger = Pick<Ledger, 'getProject' | 'listTasks' | 'listRuns' | 'listInputs' | 'listApprovals' | 'artifactsOfRun' | 'listChanges'
+type MaterialLedger = Pick<Ledger, 'getProject' | 'listTasks' | 'listRunsMeta' | 'listInputs' | 'listApprovals' | 'artifactsOfRun' | 'listChanges'
   | 'openRequests' | 'taskOwnerRequests' | 'unverifiedRequests' | 'applicable' | 'currentSegment' | 'getAccount' | 'listMachineLogins'
   | 'reviewGate' | 'activeReview'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'hostVersionState' | 'listProjectOpenDecisions' | 'listProjectDecisions' | 'directWorkSummary' | 'listLeads' | 'getLead' | 'effectiveProjectGrants'>>;
 
@@ -87,7 +87,7 @@ export function routerMaterial(
 
   const tasks = function* () {
     for (const task of ledger.listTasks({ projectId, ...(taskLeadFilter === undefined ? {} : { leadId: taskLeadFilter }) }).filter(({ state }) => !ENDED.has(state))) {
-      const runs = ledger.listRuns(task.id);
+      const runs = ledger.listRunsMeta(task.id);
       const last = runs.at(-1);
       const held = last === undefined ? undefined : ledger.artifactsOfRun(last.id);
       const reviewOf = parseReviewOf(task.review_of_json);

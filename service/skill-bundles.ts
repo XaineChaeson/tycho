@@ -2,12 +2,12 @@
 // and per-machine authorization manifest builder (End-State 2).
 // Zero runtime dependencies (Node 24 built-ins only).
 import { createHash } from 'node:crypto';
-import { lstatSync, readdirSync, readFileSync, realpathSync, statSync, type Dirent } from 'node:fs';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, watch as fsWatch, type Dirent, type FSWatcher } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import type { NodeSkillBundleItem, NodeSkillsManifest } from '../shared/node-protocol.ts';
 import type { DirectorySkill, EntryMachinesMap, SkillRegistryMap } from '../shared/skill-catalog.ts';
-import { isUnsafeSlug, scanSkillDirectory } from './skill-catalog.ts';
+import { isUnsafeSlug, normalizeBinding, scanSkillDirectory } from './skill-catalog.ts';
 
 export const MAX_SKILL_BUNDLE_BYTES = 50 * 1024 * 1024;
 export const MAX_SKILL_BUNDLE_FILES = 2000;
@@ -543,7 +543,7 @@ export function collectSkillBundleFiles(skillRootDir: string): CollectedSkillBun
 }
 
 export function isSkillAuthorizedForMachine(
-  skill: DirectorySkill,
+  skill: Pick<DirectorySkill, 'managed_ledger_id' | 'binding'>,
   activeLedgerIds: ReadonlySet<string>,
   entryMachines: EntryMachinesMap,
   machineId: string,
@@ -622,4 +622,347 @@ export function packAuthorizedSkillBundle(input: {
   } catch {
     return null;
   }
+}
+
+export interface SkillsManifestCacheOps {
+  scan?: typeof scanSkillDirectory;
+  collect?: typeof collectSkillBundleFiles;
+}
+
+export interface SkillsManifestCacheOptions {
+  now?: () => number;
+  refreshMs?: () => number;
+  ops?: SkillsManifestCacheOps;
+}
+
+export interface SkillsManifestQuery {
+  skillsDir: string | null;
+  registry: SkillRegistryMap;
+  entryMachines: EntryMachinesMap;
+  activeLedgerIds: ReadonlySet<string>;
+  // Sorted `id@revision` markers of active ledger skills: changes imply managed skill files on disk changed.
+  activeSkillRevisions: readonly string[];
+  // Monotonic ledger counter bumped by `materializePublished()` and `skillSources` mutations.
+  skillsDiskRevision: number;
+  machineId: string;
+}
+
+export interface SkillsManifestCache {
+  getForMachine(query: SkillsManifestQuery): NodeSkillsManifest;
+  invalidate(): void;
+  close(): void;
+}
+
+interface DiskCatalogSnapshot {
+  skillsDir: string;
+  diskKey: string;
+  fsGeneration: number;
+  scannedAt: number;
+  skills: readonly Pick<DirectorySkill, 'slug' | 'managed_ledger_id'>[];
+  // Lazily hashed per-slug bundles shared across all machines within one disk generation.
+  bundlesBySlug: Map<string, { digest: string; bytes: number } | null>;
+}
+
+const EMPTY_MANIFEST: NodeSkillsManifest = {
+  digest: computeManifestDigest([]),
+  items: [],
+};
+
+// Change-driven, cross-machine skills manifest cache.
+// Watches `skillsDir` (plus any top-level symlinked skill directories) and binds to ledger skill
+// revisions so steady-state node polls do zero disk scans and zero file hashing. When an optional
+// safety-net `refreshMs` expires (e.g. for unwatched network shares), serves the cached manifest
+// immediately and refreshes asynchronously off the poll response path.
+export function createSkillsManifestCache(options: SkillsManifestCacheOptions = {}): SkillsManifestCache {
+  const now = options.now ?? Date.now;
+  const scanDir = options.ops?.scan ?? scanSkillDirectory;
+  const collectBundle = options.ops?.collect ?? collectSkillBundleFiles;
+  const getRefreshMs = options.refreshMs ?? (() => 0);
+
+  let closed = false;
+  let fsGeneration = 0;
+  let watchedDir: string | null = null;
+  let rootWatcher: FSWatcher | null = null;
+  let parentWatcher: FSWatcher | null = null;
+  let symlinkWatchers = new Map<string, FSWatcher>();
+  let snapshot: DiskCatalogSnapshot | null = null;
+  let pendingRefresh: NodeJS.Immediate | null = null;
+  let lastDiskKey: string | null = null;
+  const machineCache = new Map<string, { generation: number; authKey: string; manifest: NodeSkillsManifest }>();
+
+  function closeWatchers(): void {
+    if (rootWatcher !== null) {
+      try { rootWatcher.close(); } catch { /* ignore */ }
+      rootWatcher = null;
+    }
+    if (parentWatcher !== null) {
+      try { parentWatcher.close(); } catch { /* ignore */ }
+      parentWatcher = null;
+    }
+    for (const watcher of symlinkWatchers.values()) {
+      try { watcher.close(); } catch { /* ignore */ }
+    }
+    symlinkWatchers.clear();
+    watchedDir = null;
+  }
+
+  function markDiskDirty(): void {
+    fsGeneration += 1;
+    snapshot = null;
+    machineCache.clear();
+  }
+
+  function ensureRootWatch(skillsDir: string): void {
+    if (closed) return;
+    if (watchedDir !== skillsDir) {
+      closeWatchers();
+      watchedDir = skillsDir;
+    }
+    if (rootWatcher !== null) return;
+
+    if (existsSync(skillsDir)) {
+      if (parentWatcher !== null) {
+        try { parentWatcher.close(); } catch { /* ignore */ }
+        parentWatcher = null;
+      }
+      try {
+        const watcher = fsWatch(skillsDir, { recursive: true }, () => {
+          markDiskDirty();
+        });
+        watcher.on('error', () => {
+          if (rootWatcher === watcher) {
+            try { watcher.close(); } catch { /* ignore */ }
+            rootWatcher = null;
+          }
+          markDiskDirty();
+        });
+        watcher.unref();
+        rootWatcher = watcher;
+      } catch {
+        // Platform/filesystem does not support recursive watch; safety-net refreshMs handles drift.
+        rootWatcher = null;
+      }
+      return;
+    }
+
+    if (parentWatcher !== null) return;
+    const parentDir = dirname(skillsDir);
+    const targetName = basename(skillsDir);
+    if (!existsSync(parentDir)) return;
+    try {
+      // Watch parent directory non-recursively ONLY for creation of `skillsDir` itself so
+      // unrelated writes in dataDir (like `ledger.db-wal`) never invalidate the cache.
+      const watcher = fsWatch(parentDir, (_eventType, filename) => {
+        if (filename !== null && filename !== undefined) {
+          const name = String(filename);
+          if (process.platform === 'win32'
+            ? name.toLowerCase() !== targetName.toLowerCase()
+            : name !== targetName) {
+            return;
+          }
+        }
+        markDiskDirty();
+        if (existsSync(skillsDir)) {
+          ensureRootWatch(skillsDir);
+        }
+      });
+      watcher.on('error', () => {
+        if (parentWatcher === watcher) {
+          try { watcher.close(); } catch { /* ignore */ }
+          parentWatcher = null;
+        }
+      });
+      watcher.unref();
+      parentWatcher = watcher;
+    } catch {
+      parentWatcher = null;
+    }
+  }
+
+  function syncSymlinkWatchers(skillsDir: string, skills: readonly Pick<DirectorySkill, 'slug'>[]): void {
+    if (closed || !existsSync(skillsDir)) {
+      for (const watcher of symlinkWatchers.values()) {
+        try { watcher.close(); } catch { /* ignore */ }
+      }
+      symlinkWatchers.clear();
+      return;
+    }
+
+    let realRoot: string;
+    try {
+      realRoot = realpathSync(skillsDir);
+    } catch {
+      return;
+    }
+
+    const desiredTargets = new Set<string>();
+    for (const skill of skills) {
+      const childPath = join(skillsDir, skill.slug);
+      try {
+        if (!lstatSync(childPath).isSymbolicLink()) continue;
+        const resolved = realpathSync(childPath);
+        if (!isWithinRoot(resolved, realRoot) && statSync(resolved).isDirectory()) {
+          desiredTargets.add(resolved);
+        }
+      } catch {
+        // Ignore broken or unreadable symlinks.
+      }
+    }
+
+    for (const [target, watcher] of symlinkWatchers) {
+      if (!desiredTargets.has(target)) {
+        try { watcher.close(); } catch { /* ignore */ }
+        symlinkWatchers.delete(target);
+      }
+    }
+
+    for (const target of desiredTargets) {
+      if (symlinkWatchers.has(target)) continue;
+      try {
+        const watcher = fsWatch(target, { recursive: true }, () => {
+          markDiskDirty();
+        });
+        watcher.on('error', () => {
+          if (symlinkWatchers.get(target) === watcher) {
+            try { watcher.close(); } catch { /* ignore */ }
+            symlinkWatchers.delete(target);
+          }
+          markDiskDirty();
+        });
+        watcher.unref();
+        symlinkWatchers.set(target, watcher);
+      } catch {
+        // Ignore unwatcheable external symlink targets; safety-net refreshMs handles them.
+      }
+    }
+  }
+
+  function scanDiskSnapshot(skillsDir: string, diskKey: string, attachWatch = true): DiskCatalogSnapshot {
+    const generationAtStart = fsGeneration;
+    const scan = scanDir(skillsDir, {});
+    const skills = scan.skills.map(({ slug, managed_ledger_id }) => ({ slug, managed_ledger_id }));
+    const built: DiskCatalogSnapshot = {
+      skillsDir,
+      diskKey,
+      fsGeneration: generationAtStart,
+      scannedAt: now(),
+      skills,
+      bundlesBySlug: new Map(),
+    };
+    // Only commit the snapshot if no filesystem mutation raced with the scan.
+    if (fsGeneration === generationAtStart) {
+      snapshot = built;
+      lastDiskKey = diskKey;
+      machineCache.clear();
+    }
+    if (attachWatch) {
+      ensureRootWatch(skillsDir);
+      syncSymlinkWatchers(skillsDir, skills);
+    }
+    return built;
+  }
+
+  function scheduleBackgroundRefresh(skillsDir: string, diskKey: string): void {
+    if (closed || pendingRefresh !== null) return;
+    pendingRefresh = setImmediate(() => {
+      pendingRefresh = null;
+      if (closed) return;
+      if (lastDiskKey !== null && lastDiskKey !== diskKey) return;
+      try {
+        scanDiskSnapshot(skillsDir, diskKey);
+      } catch {
+        // Never crash background refresh; next poll retries cleanly.
+      }
+    });
+    pendingRefresh.unref();
+  }
+
+  function buildManifestFromSnapshot(current: DiskCatalogSnapshot, query: SkillsManifestQuery): NodeSkillsManifest {
+    const items: NodeSkillBundleItem[] = [];
+    for (const skill of current.skills) {
+      const binding = normalizeBinding(Object.hasOwn(query.registry, skill.slug) ? query.registry[skill.slug] : undefined);
+      if (!isSkillAuthorizedForMachine({ managed_ledger_id: skill.managed_ledger_id, binding }, query.activeLedgerIds, query.entryMachines, query.machineId)) {
+        continue;
+      }
+
+      let bundle = current.bundlesBySlug.get(skill.slug);
+      if (bundle === undefined) {
+        try {
+          const collected = collectBundle(join(current.skillsDir, skill.slug));
+          bundle = { digest: collected.digest, bytes: collected.bytes };
+        } catch {
+          bundle = null;
+        }
+        current.bundlesBySlug.set(skill.slug, bundle);
+      }
+      if (bundle !== null) {
+        items.push({ slug: skill.slug, digest: bundle.digest, bytes: bundle.bytes });
+      }
+    }
+    items.sort((a, b) => compareCodePoint(a.slug, b.slug));
+    return {
+      digest: computeManifestDigest(items),
+      items,
+    };
+  }
+
+  return {
+    getForMachine(query: SkillsManifestQuery): NodeSkillsManifest {
+      if (query.skillsDir === null || query.skillsDir.trim() === '') {
+        return EMPTY_MANIFEST;
+      }
+      const skillsDir = query.skillsDir;
+      const diskKey = JSON.stringify([skillsDir, query.skillsDiskRevision, query.activeSkillRevisions]);
+      if (lastDiskKey !== null && lastDiskKey !== diskKey) {
+        markDiskDirty();
+      }
+
+      let current = snapshot;
+      let freshlyScanned = false;
+      if (current === null || current.skillsDir !== skillsDir || current.diskKey !== diskKey || current.fsGeneration !== fsGeneration) {
+        // Attach filesystem watchers after the first cold scan + initial bundle reads so Windows
+        // NTFS delayed metadata flushes from earlier writes do not fire a spurious invalidation.
+        current = scanDiskSnapshot(skillsDir, diskKey, false);
+        freshlyScanned = true;
+      } else {
+        const refreshMs = getRefreshMs();
+        if (refreshMs > 0 && now() - current.scannedAt >= refreshMs) {
+          // Non-blocking safety-net refresh: serve the cached manifest immediately and
+          // refresh off the poll response path.
+          scheduleBackgroundRefresh(skillsDir, diskKey);
+        }
+      }
+
+      const authKey = JSON.stringify([current.diskKey, query.registry, query.entryMachines]);
+      const cached = machineCache.get(query.machineId);
+      if (cached !== undefined && cached.generation === current.fsGeneration && cached.authKey === authKey) {
+        return cached.manifest;
+      }
+
+      const manifest = buildManifestFromSnapshot(current, query);
+      if (freshlyScanned) {
+        ensureRootWatch(skillsDir);
+        syncSymlinkWatchers(skillsDir, current.skills);
+      }
+      if (snapshot === current && fsGeneration === current.fsGeneration) {
+        machineCache.set(query.machineId, { generation: current.fsGeneration, authKey, manifest });
+      }
+      return manifest;
+    },
+
+    invalidate(): void {
+      markDiskDirty();
+    },
+
+    close(): void {
+      closed = true;
+      if (pendingRefresh !== null) {
+        clearImmediate(pendingRefresh);
+        pendingRefresh = null;
+      }
+      closeWatchers();
+      snapshot = null;
+      machineCache.clear();
+    },
+  };
 }
