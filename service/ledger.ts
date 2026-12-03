@@ -8813,30 +8813,19 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (!machine) return { created: false };
         if (db.get('SELECT 1 FROM machine_login WHERE machine_id = ? AND executor = ?', machineId, executor)) return { created: false };
         if (db.get('SELECT 1 FROM machine_login_refusal WHERE machine_uid = ? AND executor = ?', machine.uid, executor)) return { created: false };
-        // Do not auto-adopt a redundant machine-local login when a centralized account for the
-        // same executor already covers the exact same subscription identity (prevents duplicate
-        // Codex/Claude rows whenever a new machine joins with the owner's same CLI sign-in).
-        if (identity) {
-          const reportedOrg = identity.organizationId?.trim() || null;
-          const reportedOwner = identity.quotaOwner?.trim() || null;
-          const reportedLabel = identity.accountLabel?.trim().toLowerCase() || null;
-          if (reportedOrg || reportedOwner || reportedLabel) {
-            const acctRows = db.all<{ id: string; identity_json: string | null }>(
-              `SELECT a.id, s.identity_json FROM account a LEFT JOIN login_state s ON s.id = a.id WHERE a.executor = ?`,
-              executor,
-            );
-            for (const row of acctRows) {
-              if (!row.identity_json) continue;
-              try {
-                const parsed = JSON.parse(row.identity_json) as ExecutorIdentity | null;
-                if (!parsed) continue;
-                const sameOrg = Boolean(reportedOrg && parsed.organizationId?.trim() === reportedOrg);
-                const sameOwner = Boolean(reportedOwner && parsed.quotaOwner?.trim() === reportedOwner);
-                const sameLabel = Boolean(reportedLabel && parsed.accountLabel?.trim().toLowerCase() === reportedLabel);
-                if (sameOrg || sameOwner || sameLabel) return { created: false };
-              } catch { /* ignore malformed identity_json */ }
-            }
-          }
+        // Adopt only a demonstrably separate subscription. Display labels can collide.
+        const accounts = db.all<{ identity_json: string | null }>(
+          'SELECT s.identity_json FROM account a LEFT JOIN login_state s ON s.id = a.id WHERE a.executor = ?',
+          executor,
+        );
+        for (const account of accounts) {
+          const managed = account.identity_json ? identityOf(account.identity_json) : {};
+          const distinct = (['quotaOwner', 'organizationId'] as const).some((key) => {
+            const local = identity?.[key]?.trim();
+            const host = managed[key]?.trim();
+            return local && host && local !== host;
+          });
+          if (!distinct) return { created: false };
         }
         const at = nowIso();
         const id = ulid();

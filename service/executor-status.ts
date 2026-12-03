@@ -1,4 +1,6 @@
 // Dispatch uses the machine’s reported executor installation and credential state.
+import { ADAPTERS } from '../adapters/all.ts';
+import { executorAuthState } from '../shared/node-protocol.ts';
 import type { CredentialCheck, ExecutorDeclarations, MinVersion } from '../adapters/types.ts';
 import type { NodeExecutorStatus, ReportedStatus } from '../shared/node-protocol.ts';
 
@@ -32,8 +34,13 @@ export function accountHere(
   return { ok: true };
 }
 
+const hasExplicitLoginProbe = (status: NodeExecutorStatus) => ADAPTERS[status.executor]?.loginStatus !== undefined;
+
+export const reportedAuthState = (status: NodeExecutorStatus) =>
+  executorAuthState(status, { explicitLoginProbe: hasExplicitLoginProbe(status) });
+
 export const ownLoginHere = (status: NodeExecutorStatus | null): boolean =>
-  status !== null && unusableHere(status) === undefined && status.logged_in !== false;
+  status !== null && unusableHere(status) === undefined && (status.logged_in ?? !hasExplicitLoginProbe(status));
 
 export interface RoundNeed {
   account?: boolean;

@@ -147,6 +147,13 @@ export function highestSemver(versions: readonly (string | null | undefined)[]):
   return best;
 }
 
+export function cliReference(upstream: string | null | undefined, installed: readonly (string | null | undefined)[]) {
+  const latest = upstream && versionOf(upstream);
+  const best = highestSemver(installed);
+  if (latest && (!best || compareVersions(latest, best) >= 0)) return { ref: latest, source: 'upstream' as const };
+  return { ref: best, source: best ? 'fleet' as const : null };
+}
+
 export function jobKey(machineId: string, executor: string): string {
   return `${machineId}/${executor}`;
 }

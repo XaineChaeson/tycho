@@ -156,9 +156,19 @@ test('a valid reading with no windows is said neutrally and keeps the last figur
 
 test('positively matched account and machine login are one row, named by the account', async (t) => {
   const p = await page(t, { report: said({ at: AT, windows: [{ window: WEEKLY.window, used: 0.78, resets_at: null }] }) });
+  p.app.accounts.setCredential('t1', 'fixture-only', USER);
   p.f.ledger.noteIdentity('t1', { organizationId: ORG });
   p.f.ledger.noteIdentity(p.claudeLogin, { organizationId: ORG });
   p.f.ledger.noteQuota(p.claudeLogin, [WEEKLY], AT);
+  const machineView = async () => {
+    const page = await (await p.app.get('/api/machines')).json() as { machines: {
+      id: string; managed_routes: Record<string, string>; logins: { id: string; configured: boolean }[];
+    }[] };
+    return page.machines.find(m => m.id === 'h1')!;
+  };
+  const both = await machineView();
+  assert.equal(both.managed_routes.claude, 'available');
+  assert.ok(both.logins.some(login => login.id === p.claudeLogin && login.configured));
   const groups = await (await p.app.get('/api/accounts')).json() as { login_groups: string[][] };
   assert.deepEqual(groups.login_groups, [['t1', p.claudeLogin]]);
   const claude = (await p.quota()).filter((row) => row.executor === 'claude');
@@ -168,7 +178,8 @@ test('positively matched account and machine login are one row, named by the acc
   assert.deepEqual(claude[0]!.aliases?.map((alias) => alias.login_id), [p.claudeLogin]);
   assert.deepEqual(claude[0]!.status.usage.map(({ window, used }) => [window, used]), [[WEEKLY.window, 0.78]]);
   // The account's own credential is refused; the group is still readable through the machine.
-  p.f.ledger.rejectCredential('t1', 'test-t1');
+  p.f.ledger.rejectCredential('t1', p.f.ledger.accountCredentialRef('t1')!);
+  assert.equal((await machineView()).managed_routes.claude, 'rejected');
   const after = (await p.quota()).find((row) => row.executor === 'claude')!;
   assert.equal(after.status.rejected, false, '一份被拒不代表整组');
   assert.equal(after.read.available, true, '机器上的登录还能读');
