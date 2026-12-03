@@ -1,13 +1,15 @@
 # Tycho Desktop
 
-轻量级 **Tauri v2** 桌面薄壳应用，复用系统自带 WebView（Windows WebView2 / macOS WKWebView / Linux WebKitGTK），与 Tycho 服务端发布包完全隔离。
+轻量级 **Tauri v2** 桌面薄壳应用，复用系统自带 WebView（Windows WebView2 / macOS WKWebView / Linux WebKitGTK），控制台页面和路由来自所连接的 Host。桌面二进制可独立复用，随主线发行版分发。
 
 > 完整的多平台客户端分发（Windows Portable / Installer、macOS Universal DMG、Linux AppImage / deb、iOS & Android PWA）以及自动发版流程见 [docs/clients.md](../docs/clients.md)。
+
+在 v0.2.62 控制台可从侧栏打开决策看板或用量诊断，进入项目后用 `/`、`@` 选择技能和材料。[文档站](https://xainechaeson.github.io/tycho/docs/) · [控制面演进](../docs/notes/2026-12-03-role-retirement.md)
 
 ## 特性
 
 - **零摩擦启动**：首次配置 Tycho 服务器地址后自动持久化至 `~/.tycho/desktop.json`，后续打开直接进入控制台。
-- **本机一键连接**：内置「连接本机 (`http://127.0.0.1:8799`)」快捷入口与最近连接历史。
+- **本机连接**：在启动器选择「连接本机」，通过本机 Tycho 取得登录入口；也可选择已保存的远端地址。
 - **系统托盘 & 关闭最小化**：点击关闭按钮自动隐藏到托盘以保持后台 SSE 连接不断开；托盘左键一键切换显隐，右键支持：
   - `打开 Tycho`
   - `切换服务器地址…`
@@ -28,7 +30,7 @@
 ### 1. 运行单元测试与类型检查
 
 ```powershell
-cd D:\code\tycho\desktop\src-tauri
+cd desktop/src-tauri
 cargo test
 cargo check
 ```
@@ -36,14 +38,14 @@ cargo check
 ### 2. 开发模式运行
 
 ```powershell
-cd D:\code\tycho\desktop\src-tauri
+cd desktop/src-tauri
 cargo run
 ```
 
 ### 3. 构建独立 Release 可执行文件（`.exe`）
 
 ```powershell
-cd D:\code\tycho\desktop\src-tauri
+cd desktop/src-tauri
 cargo build --release
 ```
 

@@ -101,9 +101,7 @@ tycho node bridge --to <主机地址> --pool <pool-id> --ssh <user@host[:port]> 
    - **安全闸门**：若节点存在 `active_runs > 0` 或 `unfinished_tasks.length > 0`，默认拒绝退池并返回具体任务清单，防止误删未验收/待拍板的开发进度；仅在 `force: true`（或主人二次确认）时强制排空退池；
    - 放行后标记 `drain_at` 并向客户端下发 `retire` 指令，客户端答复后执行 `POST /api/node/leave`、清空临时令牌并退出 0；
    - 返回 `{ machine_id, pool_id, external_id, retired: true }`，便于主人或负责人按自身规范知识继续清理外部资源，并在完成后调用 `confirm_machine_destroyed(machine_id)` 关闭“销毁未确认”提示。
-3. **退场 `orchestrate` 默认角色**：
-   - 为保持旧账本与历史任务 100% 兼容，不删除已有数据库中的 `orchestrate` 行及常量定义；
-   - 从新账本预置 `PRESET_ROLES` 中移出 `orchestrate`（设为历史兼容角色），并更新总控/分管提示词：研发、调研、审阅、验证一律直接按对应标准角色（`implement` / `analyse` / `review` / `verify`）投递到目标机器或算力池，不再通过代理协调者包壳执行。
+3. **池化任务直接派到目标。** 总控或分管按任务目标、档位、机器和标签选择派发范围，独立复核按绑定产物选择执行器。
 
 ---
 
@@ -118,7 +116,7 @@ tycho node bridge --to <主机地址> --pool <pool-id> --ssh <user@host[:port]> 
   - 节点 CLI `--pool` / `--token-fd` / `--ephemeral` / `--one-shot` / `--labels` / `--external-id` / `--data-dir` / `--workdir-root` / `--home-projection`。
 - **Milestone 2（节点侧确定性 SSH Bridge）**：
   - `node/ssh-bridge.ts` 与 `tycho node bridge` 子命令 + 全流程单测（mock SSH 传输）。
-- **Milestone 3（控制台 UI + 退场 `orchestrate` 默认预设 + 验收发版）**：
+- **Milestone 3（控制台 UI 与验收发版）**：
   - 机器页 Pets / Node Pools 分层视图、池创建/编辑/凭据轮换/一键复制接入命令、活跃成员观测与一键退役、历史折叠；
-  - 移出 `orchestrate` 默认预置与提示词清理；
+  - 总控通过工具选择目标机器或池；
   - 后端单测 + 前端 Vitest + `check:i18n` + `check:hygiene` + `typecheck` + `build:console` 全绿。

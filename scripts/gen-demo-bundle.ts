@@ -3,7 +3,7 @@
 //    schema-exact JSON responses across every real Console API route.
 // 2. Generates `docs-site/demo/demo-engine.js` with embedded seed state + interactive in-browser
 //    fetch & EventSource('/api/stream') handlers (live task dispatch, approvals, acceptance,
-//    knowledge self-evolution promotion, priority slots, and swimlane/blueprint switching).
+//    knowledge self-evolution promotion, priority slots, and Console navigation).
 // 3. Copies the built real Console SPA (`console/dist`, built with TYCHO_CONSOLE_BASE=./) into
 //    `docs-site/demo/` and injects `demo-engine.js` ahead of the React bundle.
 import { execFileSync } from 'node:child_process';
@@ -917,7 +917,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       statePage.router = { ...router, alive: true };
     }
 
-    // Seed a crisp initial Router reply in p1 conversation so visitors see a real dialogue immediately
+    // Replace the test router’s prompt echoes with the demo conversation in each API projection.
     const replyMsg = {
       id: '01J9RM0001REPLY00000000001',
       created_at: now,
@@ -925,18 +925,23 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       channel: 'console',
       external_id: `reply:${reqMsg.id}`,
       actor: 'router',
-      text: '已核对 `atlas-payments` 生效知识简报（2 条规则）并将问题拆分为 4 个并行子任务：\n\n1. **修复退避上限**（`linux-gpu-01`）—— 18/18 单测通过，提交 `e4a91bc`，等待你验收；\n2. **10k 并发压测基线**（`linux-gpu-01`）—— 已验收完成，P99 = 42ms；\n3. **跨模型独立审阅**（`macbook-pro`）—— 正在独立复核边界与向后兼容性；\n4. **灰度上线与群播报** —— 待你确认是否自动播报 `#eng-ops` 群。\n\n> 💡 试试在下方输入框发一条新指令，实时观察总控拆活、进入泳道图，并自动生成新的「知识自进化」待审提案！',
+      text: '退避修复的报告和测试结果已就绪，压测任务已完成。独立复核正在核对边界条件与兼容性。你可以打开任务查看交付，也可以去决策看板处理等待确认的事项。',
       state: 'processed',
       final: 1,
       project_id: p1,
       segment_id: conv1?.segment ?? null,
     };
-    for (const k of [`/api/messages?project=${p1}&limit=50`, '/api/messages?limit=50', ...(conv1?.segment ? [`/api/messages?segment=${conv1.segment}&limit=50`] : [])]) {
-      const box = seedMap[k] as { messages?: Record<string, unknown>[] } | undefined;
+    const requestRow = ledger.getMessage(reqMsg.id);
+    for (const k of [`/api/projects/${p1}/conversation`, `/api/messages?project=${p1}&limit=50`, '/api/messages?limit=50', ...(conv1?.segment ? [`/api/messages?segment=${conv1.segment}&limit=50`] : [])]) {
+      const box = seedMap[k] as { messages?: Record<string, unknown>[]; messages_total?: number } | undefined;
       if (box?.messages) {
-        const reqRow = box.messages.find((m) => m.id === reqMsg.id);
-        if (reqRow) reqRow.state = 'processed';
+        const originalCount = box.messages.length;
+        box.messages = box.messages.filter((m) => m.direction !== 'out' || !String(m.text).startsWith('回复：'));
+        if (!box.messages.some((m) => m.id === reqMsg.id)) {
+          box.messages.unshift({ ...requestRow, state: 'processed', segment_id: conv1?.segment ?? null });
+        }
         box.messages.push(replyMsg);
+        if (box.messages_total !== undefined) box.messages_total += box.messages.length - originalCount;
       }
     }
 
@@ -964,59 +969,32 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     }
   } catch {}
 
-  // Default Work view to Swimlane ('trace') on first visit so visitors immediately see the signature swimlane DAG!
-  try {
-    if (!localStorage.getItem('tycho.projectWorkView')) {
-      localStorage.setItem('tycho.projectWorkView', 'trace');
-    }
-  } catch {}
-
-  // Rewrite default /#/ or empty hash to the virtual project's Work Swimlane or requested view
-  if (!window.location.hash || window.location.hash === '#' || window.location.hash === '#/') {
-    const params = new URLSearchParams(window.location.search);
-    const go = params.get('go');
-    if (go === 'project') window.location.hash = '#/projects/' + DEFAULT_PROJECT;
-    else if (go === 'knowledge') window.location.hash = '#/knowledge';
-    else if (go === 'wiki') window.location.hash = '#/knowledge?view=wiki';
-    else if (go === 'collab') window.location.hash = '#/projects/' + DEFAULT_PROJECT + '/collaboration';
-    else if (go === 'accounts') window.location.hash = '#/accounts';
-    else if (go === 'machines') window.location.hash = '#/machines';
-    else if (go === 'triggers') window.location.hash = '#/projects/' + DEFAULT_PROJECT + '/triggers';
-    else if (go === 'inbound') window.location.hash = '#/inbound';
-    else if (go === 'hud') {
-      try { localStorage.setItem('tycho.projectWorkView', 'hud'); } catch {}
-      window.location.hash = '#/projects/' + DEFAULT_PROJECT + '/work';
-    } else {
-      window.location.hash = '#/projects/' + DEFAULT_PROJECT + '/work';
-    }
+  const routes = {
+    overview: '#/',
+    decisions: '#/decisions',
+    performance: '#/usage?view=performance',
+    project: '#/projects/' + DEFAULT_PROJECT,
+    work: '#/projects/' + DEFAULT_PROJECT + '/work',
+    collab: '#/projects/' + DEFAULT_PROJECT + '/collaboration',
+    triggers: '#/projects/' + DEFAULT_PROJECT + '/triggers',
+    knowledge: '#/knowledge',
+    wiki: '#/knowledge?view=wiki',
+    accounts: '#/accounts',
+    machines: '#/machines',
+    inbound: '#/inbound',
+  };
+  function navigate(route) {
+    if (Object.hasOwn(routes, route)) window.location.hash = routes[route];
   }
-
-  // Allow parent product website to smoothly switch views inside the embedded iframe without reload
+  if (!window.location.hash || window.location.hash === '#' || window.location.hash === '#/') {
+    navigate(new URLSearchParams(window.location.search).get('go') || 'overview');
+  }
   window.addEventListener('message', (ev) => {
+    if (ev.origin !== window.location.origin || ev.source !== window.parent) return;
     const d = ev.data;
     if (!d || typeof d !== 'object') return;
     if (d.type === 'tycho-demo-nav') {
-      if (d.workMode) {
-        try { localStorage.setItem('tycho.projectWorkView', d.workMode); } catch {}
-      }
-      const target = d.route === 'work' ? '#/projects/' + DEFAULT_PROJECT + '/work'
-        : d.route === 'project' ? '#/projects/' + DEFAULT_PROJECT
-        : d.route === 'knowledge' ? '#/knowledge'
-        : d.route === 'wiki' ? '#/knowledge?view=wiki'
-        : d.route === 'collab' ? '#/projects/' + DEFAULT_PROJECT + '/collaboration'
-        : d.route === 'accounts' ? '#/accounts'
-        : d.route === 'machines' ? '#/machines'
-        : d.route === 'triggers' ? '#/projects/' + DEFAULT_PROJECT + '/triggers'
-        : d.route === 'inbound' ? '#/inbound'
-        : '#/';
-      const prev = window.location.hash;
-      window.location.hash = target;
-      if (prev === target && d.workMode) {
-        // Click the corresponding view tab button directly if already on Work tab
-        const label = d.workMode === 'hud' ? '蓝图' : d.workMode === 'trace' ? '泳道' : '列表';
-        const tab = [...document.querySelectorAll('[role="tab"]')].find(el => el.textContent && el.textContent.includes(label));
-        if (tab) tab.click();
-      }
+      navigate(d.route);
     } else if (d.type === 'tycho-demo-theme') {
       if (d.theme === 'dark' || d.theme === 'light') {
         document.documentElement.setAttribute('data-theme', d.theme);
@@ -1109,8 +1087,8 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     const newTaskId = uid('task_demo');
     const shortTitle = text.length > 26 ? text.slice(0, 26) + '…' : text;
     const replySteps = [
-      '已读取项目生效知识简报（2 条规则），正在拆解「' + shortTitle + '」…',
-      '已读取项目生效知识简报（2 条规则），正在拆解「' + shortTitle + '」并匹配最优账号与机器：\\n\\n1. 已在 **linux-gpu-01** 上派发执行任务（Work Claude Pro），已同步加入**工作泳道图与 45° 蓝图**；\\n2. 可在任务就绪后请求独立复核，或将新经验提交至**知识自进化**待审队列。',
+      '正在为「' + shortTitle + '」创建示例任务…',
+      '已创建示例任务「' + shortTitle + '」。在项目任务列表查看进展和交付。需要独立复核时，可在任务中指定关注点。',
     ];
 
     setTimeout(() => {
@@ -1304,7 +1282,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
             const newEntry = {
               id: eid, created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
               title: o.title, when_to_use: o.when_to_use, kind: prop.kind,
-              project_ids: o.project_ids, loading: o.loading, roles: o.roles || [],
+              project_ids: o.project_ids, loading: o.loading, roles: [],
               revision: 1, state: 'active', reviewed: true, body: o.body,
             };
             kn.entries = [newEntry, ...(kn.entries || [])];

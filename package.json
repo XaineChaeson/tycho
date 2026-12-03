@@ -45,7 +45,7 @@
     "check:i18n": "node scripts/check-i18n.ts",
     "check:arch": "node scripts/check-architecture.ts",
     "docs:gen": "node scripts/gen-docs-reference.ts",
-    "docs:check": "node scripts/gen-docs-reference.ts --check",
+    "docs:check": "node scripts/gen-docs-reference.ts --check && node scripts/check-docs-sync.ts",
     "docs:site": "node scripts/build-docs-site.ts"
   },
   "devDependencies": {

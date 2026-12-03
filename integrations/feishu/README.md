@@ -2,6 +2,8 @@
 
 桥接让指定飞书群的文本 @ 消息进入指定 Tycho 项目。完全匹配预设问题时，桥接直接回固定答案。其余请求通过 Tycho 入站来源交给项目总控。总控调用 `reply_to_inbound_source` 明确发布可公开答复后，桥接才把它发回原消息所在的话题。
 
+群聊沿用主机的目标、档位、产物验收与项目授权。主人可在控制台项目对话选择技能、引用材料或指定独立复核重点。[文档站](https://xainechaeson.github.io/tycho/docs/) · [控制面演进](../../docs/notes/2026-12-03-role-retirement.md)
+
 ## 配置
 
 1. 在飞书开放平台创建并发布企业自建应用，启用机器人，申请接收群聊中 @ 机器人消息和以应用身份回复消息所需的权限。把机器人加进要使用的群，确认它可以在话题里回消息。在事件与回调中启用 Encrypt Key，选择「将事件发送至开发者服务器」，订阅 `im.message.receive_v1`。回调地址为你自己的 HTTPS 地址加 `/feishu/events`。查看 [接收消息](https://open.feishu.cn/document/server-docs/im-v1/message/events/receive)、[接收事件](https://open.feishu.cn/document/server-docs/event-subscription-guide/event-subscription-configure-/encrypt-key-encryption-configuration-case) 和 [回复消息](https://open.feishu.cn/document/server-docs/im-v1/message/reply)。

@@ -37,7 +37,7 @@ npm run login-link
 | `adapters/` | Native executor adapters (`claude`, `codex`, `gemini`, `dsh`) — CLI launch, event stream parsing, quota/model probes |
 | `runner/` | Run snapshots, display truncation, secret redaction, prompt assembly |
 | `cli/` | `tycho` CLI entrypoint, installer/updater, autostart service managers, `tycho doctor` |
-| `shared/` | Pure TypeScript types, labels, tiers, roles, and helpers shared between `service/` and `console/` |
+| `shared/` | Pure TypeScript types, labels, compute tiers, grants, and helpers shared between `service/` and `console/` |
 | `console/` | React + TypeScript + Vite + Tailwind + Radix UI web console |
 | `desktop/` | Lightweight Tauri v2 desktop thin shell (Windows / macOS / Linux) |
 | `channels/` | IM channel integrations (WeCom, WeChat) |
@@ -66,6 +66,18 @@ npm run check:hygiene
 # 4. If you touched desktop/, run Rust tests
 cd desktop/src-tauri && cargo test
 ```
+
+## Keep the website and README in sync
+
+Update **both root READMEs** and the affected Pages source in the same PR as a change to a user-facing contract. Use the same names and defaults in English and Chinese. The table names the reader entry points checked in PR CI.
+
+| Code change | Pages sources to update |
+| --- | --- |
+| Console navigation, screens, components, theme selection or visual tokens | Update the affected architecture, operations, quickstart or accounts guide, the clients page, or the homepage in `scripts/build-docs-site.ts`. Update `docs/design/console.md` when routes or navigation change. Refresh screenshots that show the old interface. |
+| Dispatch, ledger, review, executor models, grants, settings or MCP tools | Update the affected `docs/guide/` page or generated settings/CLI reference. Document changed defaults in the README budget or review row. Update the Knowledge MCP tool/grant table when its contract changes. |
+| Installer, CLI entry point, release, upgrade or autostart | Update quickstart, remote access, operations or the CLI reference. Update `docs/deploy.md` when the deployment entry instructions change. |
+
+Run `npm run docs:check` for terminology, source contracts and generated references. PR CI also checks the changed files against the base commit and runs `npm run docs:site`, which starts the demo seed against a temporary ledger. To reproduce the file check locally, set `DOCS_PR_BASE` to the base commit SHA before running `npm run docs:check`. Add dated historical evidence inside paired, standalone HTML comments spelled `<!-- historical -->` and `<!-- /historical -->`. Only the named Role retrospective with its historical front matter is exempt as a whole.
 
 ## Guidelines
 

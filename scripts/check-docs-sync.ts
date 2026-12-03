@@ -1,0 +1,201 @@
+// Check the user-facing sources of Pages, including its embedded demo. No frontend install required.
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { openLedger } from '../service/ledger.ts';
+import { createLibrary } from '../service/library.ts';
+import { TIER_IDS } from '../shared/tiers.ts';
+
+const root = resolve(import.meta.dirname, '..');
+const read = (file: string) => readFileSync(resolve(root, file), 'utf8');
+const git = (args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
+const note = 'docs/notes/2026-12-03-role-retirement.md';
+const siteTemplates = ['scripts/build-docs-site.ts', 'scripts/gen-demo-bundle.ts'];
+
+export function isUserDoc(file: string): boolean {
+  return /(?:^|\/)README[^/]*\.md$/i.test(file) || siteTemplates.includes(file)
+    || /^docs\/(?:[^/]+|(?:design|guide|reference|notes)\/.+)\.md$/.test(file)
+    || ['CONTRIBUTING.md', 'SECURITY.md', 'CHANGELOG.md'].includes(file);
+}
+
+const retired: [string, RegExp][] = [
+  ['retired console visual', /\bPCB\b|45\s*[°度]\s*(?:走线|派发|蓝图|布线|(?:dispatch )?blueprint)|(?:派发|调度)蓝图|dispatch blueprint|(?:6|9|六|九)\s*(?:套(?:内置)?(?:皮肤|主题)|(?:built.in )?(?:skins|themes))|测控星盘|工业合成器/i],
+  ['retired task role', /(?:四|4)\s*(?:个)?(?:工种|职能)|职能(?:管理|配置|页|必填)|按职能|选职能|由职能|(?:manage|configure) (?:task )?roles|role management|task roles page|\b(?:role_id|list_roles|PRESET_ROLES|ReadOnlyLayer)\b|\/(?:api\/)?roles(?=$|[/?#`\s"'）)，。、])/i],
+  ['retired compute tier', /(?:[`'"](?:operate|execute|decide)[`'"]|\b(?:operate|execute|decide)\s*(?:\/|→|,\s*(?:and\s+)?|、|和|and\s+)\s*(?:operate|execute|decide)\b|(?:dispatch\.order\.|tier\s*[=:]\s*|(?:the\s+)?(?:compute\s+)?tier\s+)(?:operate|execute|decide)\b|\b(?:operate|execute|decide)\s+(?:compute\s+)?tier\b|三档(?:算力|派发)|three (?:fixed |compute )?tiers)/i],
+  ['retired Host access policy', /只读探针|只读(?:轮次|那一轮|工种)|只读\s*Worker|(?:Host|主机|Tycho).{0,12}(?:强制只读沙箱|只读沙箱约束)|read.only (?:worker sandbox|role sandbox|probe)/i],
+];
+
+export function visibleDoc(file: string, source: string, errors: string[]): string {
+  const metadata = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(source)?.[1];
+  if (file === note && /^historical: true\r?$/m.test(metadata ?? '')) return '';
+  let start = 0;
+  const lines = source.split(/\r?\n/).map((line, index) => {
+    const marker = line.trim();
+    if (marker === '<!-- historical -->') {
+      if (start) errors.push(`${file}:${index + 1}: nested historical block`);
+      start = index + 1;
+      return '';
+    }
+    if (marker === '<!-- /historical -->') {
+      if (!start) errors.push(`${file}:${index + 1}: unexpected end of historical block`);
+      start = 0;
+      return '';
+    }
+    return start ? '' : line;
+  });
+  if (start) errors.push(`${file}:${start}: unterminated historical block`);
+  return lines.join('\n');
+}
+
+export function checkTerms(file: string, source: string): string[] {
+  const errors: string[] = [];
+  visibleDoc(file, source, errors).split('\n').forEach((line, i) => {
+    for (const [label, pattern] of retired) {
+      const hit = pattern.exec(line);
+      if (hit) errors.push(`${file}:${i + 1}: ${label}: ${hit[0]}`);
+    }
+  });
+  return errors;
+}
+
+function sameSet(label: string, actual: string[], expected: readonly string[]): string[] {
+  const missing = expected.filter(item => !actual.includes(item));
+  const extra = actual.filter(item => !expected.includes(item));
+  return missing.length || extra.length ? [`${label}: missing [${missing}], unexpected [${extra}]`] : [];
+}
+
+// React Router uses the wildcard for Home. A Navigate redirect is a bookmark alias, not a page.
+function consoleRoutes(): string[] {
+  const routes = [...read('console/src/app.tsx').matchAll(/<Route\s+path="([^"]+)"\s+element=\{<(\w+)/g)]
+    .filter(match => match[2] !== 'Navigate').map(match => match[1] === '*' ? '/' : match[1]!);
+  if (!routes.includes('/')) throw new Error('Cannot read the Console route declarations');
+  return routes;
+}
+
+function pathMatches(route: string, target: string): boolean {
+  const segments = route.split('/');
+  const parts = target.split('/');
+  return parts.length <= segments.length && segments.every((segment, i) =>
+    segment.startsWith(':') ? Boolean(parts[i]) || segment.endsWith('?') : segment === parts[i]);
+}
+
+// Bare Unix paths are also used as CLI/OS examples. Only these technical namespaces
+// are ignored in inline code; a hash route or a navigation-table entry is always a Console URL.
+const technicalPath = /^\/(?:api|home|feishu\/events|v1\/messages|etc|var|tmp|usr|opt|proc|dev|bin|End|Run|login|models|tools|integrate|merge|sw\.js|index\.html)(?:[/?#]|$)/;
+
+export function checkRoutes(file: string, source: string, routes: string[], tabs: string[]): string[] {
+  const errors: string[] = [];
+  source.split('\n').forEach((line, i) => {
+    // The demo constructs links such as '#/projects/' + DEFAULT_PROJECT + '/settings'.
+    const links = file === 'scripts/gen-demo-bundle.ts'
+      ? line.replace(/(['"])\s*\+\s*DEFAULT_PROJECT(?:\s*\+\s*\1)?/g, ':id')
+      : line;
+    for (const match of links.matchAll(/#(\/[a-zA-Z][\w/:?=.&%~-]*)|`(\/[a-zA-Z][\w/:?<>=.&%~-]*)`/g)) {
+      const raw = (match[1] ?? match[2])!;
+      if (!match[1] && technicalPath.test(raw)) continue;
+      const path = raw.split(/[?#]/)[0]!;
+      const tab = /^\/projects\/[^/]+\/([^/]+)$/.exec(path)?.[1];
+      if (!routes.some(route => pathMatches(route, path)) || (tab && !tab.startsWith(':') && !tabs.includes(tab))) {
+        errors.push(`${file}:${i + 1}: unknown Console route ${raw}`);
+      }
+    }
+  });
+  return errors;
+}
+
+export function checkLibraryGuide(guide: string, tools: string[]): string[] {
+  const rows = [...guide.matchAll(/^\| `(\w+)` \|[^|\n]+\|[^|\n]*`(read|propose)`[^|\n]*\|$/gm)];
+  return sameSet('docs/guide/knowledge-and-skills.md MCP names/grants', rows.map(m => `${m[1]}:${m[2]}`), tools);
+}
+
+export function checkReadmeDefaults(file: string, doc: string, tier: string, review: boolean): string[] {
+  const errors: string[] = [];
+  const budget = doc.split('\n').find(line => /^\| (?:Set a budget|选择预算) \|/.test(line)) ?? '';
+  errors.push(...sameSet(file + ' budget tiers', [...budget.matchAll(/`(\w+)`/g)].map(m => m[1]!), TIER_IDS));
+  const defaultTier = /(?:tasks default to|任务默认)\s*`(\w+)`/i.exec(doc)?.[1];
+  if (defaultTier !== tier) errors.push(`${file}: default tier must match createTask (${tier})`);
+  const defaultReview = /(?:review is (on|off) by default|独立复核默认(开启|关闭))/.exec(doc);
+  const value = defaultReview?.[1] ?? defaultReview?.[2];
+  if (!value || ['on', '开启'].includes(value) !== review) errors.push(`${file}: independent review default differs from createTask`);
+  return errors;
+}
+
+export function checkContracts(): string[] {
+  const files = git(['ls-files', '-z', '--cached', '--others', '--exclude-standard']).filter(file => isUserDoc(file) && existsSync(resolve(root, file)));
+  const routes = consoleRoutes();
+  const tabs = [...read('console/src/pages/project.tsx').matchAll(/to:\s*projectPath\(id, '([^']+)'\)/g)].map(m => m[1]!);
+  const errors: string[] = [];
+  for (const file of files) {
+    const source = read(file);
+    errors.push(...checkTerms(file, source), ...checkRoutes(file, visibleDoc(file, source, []), routes, tabs));
+  }
+
+  // Require coverage as well as valid mentions, so removing an entire table row fails.
+  const table = visibleDoc('docs/design/console.md', read('docs/design/console.md'), []).split('## 页面与地址')[1]?.split('\n\n服务端')[0] ?? '';
+  const documented = [...table.matchAll(/`(\/[^`]*)`/g)].map(match => match[1]!);
+  for (const route of routes) {
+    const pattern = route.replace('/:tab?', '');
+    if (!documented.includes(pattern)) errors.push(`docs/design/console.md: missing page ${route}`);
+  }
+  errors.push(...sameSet('docs/design/console.md project tabs', [...table.matchAll(/`…\/([\w-]+)`/g)].map(m => m[1]!), tabs));
+
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-docs-check-'));
+  let db: ReturnType<typeof openLedger> | undefined;
+  try {
+    db = openLedger(join(dir, 'ledger.db'));
+    const owner = { actor: 'owner' };
+    const id = db.createProject({ name: 'docs-check' }, owner);
+    const task = db.createTask({ projectId: id, title: 'sample', goal: 'sample' }, owner);
+    const tools = createLibrary(db).map(tool => `${tool.name}:${tool.grant}`);
+    const guide = visibleDoc('docs/guide/knowledge-and-skills.md', read('docs/guide/knowledge-and-skills.md'), []);
+    errors.push(...checkLibraryGuide(guide, tools));
+    for (const file of ['README.md', 'README.zh-CN.md']) {
+      const doc = visibleDoc(file, read(file), []);
+      errors.push(...checkReadmeDefaults(file, doc, task.tier, Boolean(task.independent_review)));
+    }
+  } finally {
+    db?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+  return errors;
+}
+
+// The same path categories and required reader entry points are published in CONTRIBUTING.md.
+const surfaces = [
+  { name: 'Console UI', code: /^console\/src\/(?:app\.tsx|index\.css|lib\/theme\.ts|(?:pages|components|themes)\/)/,
+    docs: /^docs\/(?:guide\/(?:architecture|operations|quickstart|accounts-and-nodes)|clients)\.md$|^scripts\/build-docs-site\.ts$/ },
+  { name: 'control plane', code: /^(?:adapters\/|shared\/(?:tiers?|review|grants|logins)\.ts$|service\/(?:ledger|dispatcher|dispatch-loop|accept|review|library|tools|settings|http)\.ts$)/,
+    docs: /^docs\/(?:guide\/[^/]+|reference\/(?:settings|cli))\.md$/ },
+  { name: 'installation and deployment', code: /^(?:install\/|cli\/(?:install|main|upgrade|autostart|release|launcher)\.ts$|\.github\/workflows\/server-release\.yml$)/,
+    docs: /^docs\/(?:guide\/(?:quickstart|remote-access|operations)|reference\/cli)\.md$/ },
+];
+
+export function checkChangedSurfaces(changed: string[], present = changed): string[] {
+  const errors: string[] = [];
+  for (const surface of surfaces) {
+    if (!changed.some(file => !/\.(?:test|spec)\.[tj]sx?$/.test(file) && surface.code.test(file))) continue;
+    const missing = ['README.md', 'README.zh-CN.md'].filter(file => !present.includes(file));
+    if (!present.some(file => surface.docs.test(file))) missing.push('a corresponding Pages source (see CONTRIBUTING.md)');
+    if (missing.length) errors.push(surface.name + ' changed; update ' + missing.join(', ') + ' in this PR');
+  }
+  return errors;
+}
+
+function checkDiff(base: string): string[] {
+  if (!/^[0-9a-f]{7,64}$/i.test(base)) throw new Error('docs:check requires a base commit SHA');
+  const changed = git(['diff', '--name-only', '-z', '--no-renames', base + '...HEAD']);
+  return checkChangedSurfaces(changed, changed.filter(file => existsSync(resolve(root, file))));
+}
+
+if (import.meta.main) {
+  const errors = checkContracts();
+  const base = process.env.DOCS_PR_BASE;
+  if (base) errors.push(...checkDiff(base));
+  if (errors.length) {
+    console.error(errors.join('\n'));
+    process.exitCode = 1;
+  } else {
+    console.log('Documentation sync passed (terminology, Console routes, dispatch defaults and Knowledge MCP grants).');
+  }
+}

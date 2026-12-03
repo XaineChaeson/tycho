@@ -25,6 +25,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -51,15 +53,15 @@ jobs:
 
       - name: Verify architecture, i18n, OSS hygiene & generated references
         shell: bash
+        env:
+          DOCS_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           npm run check:arch
           npm run check:i18n
           if [ -f scripts/check-oss-hygiene.ts ]; then
             node scripts/check-oss-hygiene.ts
           fi
-          if [ -f scripts/gen-docs-reference.ts ]; then
-            node scripts/gen-docs-reference.ts --check
-          fi
+          npm run docs:check
           if [ -f scripts/gen-third-party-notices.ts ]; then
             node scripts/gen-third-party-notices.ts --check
           fi

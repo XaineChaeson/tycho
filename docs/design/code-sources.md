@@ -99,7 +99,7 @@
 以下为首次落地代码来源时的设计记录。v60 的复核工作区、取源凭据及产物采用规则见上文 §2 和[派发档位与独立复核](roles-and-tiers.md)。其中的历史代码路径与只读检查描述仅用于定位旧版本。
 
 1. **工作目录里 tycho 只读。** 一轮结束时的核对对工作目录来源只读（`git rev-parse HEAD` 和 `git status --porcelain`，开始、结束各一次），不改 `.gitignore`、`.git/info/exclude` 或任何文件；改写规则文件的做法只留给任务目录里 tycho 自己的 `repo/`。读的时候不带可选锁（`GIT_OPTIONAL_LOCKS=0`），主人目录的 index 不被这次读取刷新；读不出来（不是 git 仓库、git 失败）就如实说读不出来，不说“没变化”。
-2. **工作目录里的变化只作信息。** 一轮期间文件夹有变化，记一条“这一轮期间目录有变化”，随结束报告上报（`code_check.folder_change`），不据此拒收回执：那个文件夹不归 tycho，别的活和主人也在动它；只读轮次“改了代码就拒收”的保证只对仓库来源（任务目录里独占的 `repo/`）成立。
+2. **文件夹来源在原地工作。** 主人和其他任务也能修改这个目录，目录差异本身不能证明是谁动过文件。独立复核以冻结的来源和产物证据为准。
 3. **审阅读被审的提交。** 审阅说明让执行器读那个提交（`git show`、`git diff 起点..提交`）；要跑测试由执行器自己开 worktree。HEAD 不等于被审提交或有未提交改动时，审阅如实写“测试没有在被审的提交上核实”。tycho 不替它 checkout。
 4. **远端分支头由干活的机器核实。** 有仓库访问身份的是干活的机器：一轮结束时它查远端分支头（`git ls-remote`）并随回执上报，主机照这份报告绑定。合入时 `gh pr merge --match-head-commit <被审提交>` 是唯一真正的把关，主机不做第二道。
 5. **审阅身份 = 来源 + 提交 + 非代码产物的文件摘要集合。** “当前产物”只由这一处判定，`releaseGate`、验收关、审阅结算都读它；同一提交重新打出的不同包不复用旧审阅。
@@ -114,6 +114,8 @@
 - 工作目录来源里，几件活和主人自己同时动同一个文件夹时，tycho 分不清谁改了什么（第 2 条），也不保证审阅跑测试的现场就是被审的提交（第 3 条）；起点之后可能混进别的活的提交，审阅范围会包含它们（第 6 条）。理由：并发和现场归总控与执行器安排（主人 2026-11-12），tycho 不在共享目录里假装能隔离。要隔离，总控派活时让执行器自己开 worktree，或改用仓库来源。
 
 ---
+
+<!-- historical -->
 
 ## 附录：实现清单（2026-11-12 盘点，契约提交 b58cbee 之前的代码）
 
@@ -138,9 +140,9 @@
 | `service/ledger.ts:2177` `createProject` | 接受 `repo`、`codeDir`，分别写旧列。 | 只接受统一 sources，通过同一个入口解析并保存顺序。 |
 | `service/ledger.ts:4162` `setProjectCodeDir` | 裁空白、更新目录、记 `project.update`。 | 替换为完整来源列表更新；维护稳定 id、顺序、变更审计和删除事实。 |
 | `service/ledger.ts:2201` `createTask` | 建任务时没有来源选择；审阅只绑定被审任务登记。 | 可选 source id；普通任务省略时选默认并钉住内容；审阅从被审轮次继承来源，不能另选代码。 |
-| `service/ledger.ts:2289` `updateTask` | 修改目标、职能、登录、档位、技能等；定义变化递增修订并禁止执行中修改。 | 增加改派 source；作为定义变化处理，递增修订，执行中先中断；明确旧 repo 现场和机器绑定如何处理。 |
+| `service/ledger.ts:2289` `updateTask` | 修改目标、登录、档位、技能等；定义变化递增修订并禁止执行中修改。 | 增加改派 source；作为定义变化处理，递增修订，执行中先中断；明确旧 repo 现场和机器绑定如何处理。 |
 | `service/ledger.ts:1509` `requireMachine`、`:1562` `machineRange` | 普通任务一律按项目允许机器及登录范围判定；知识任务按材料项目交集判定。 | folder 直接限定到所指机器，不受项目机器列表限制；repo 首轮按项目范围、以后固定现场机器。保留登录、执行器只读能力和知识任务交集约束。 |
-| `service/ledger.ts:2644` `createRun` | 在事务内核对修订、登录、机器、职能、知识等。 | 同一事务再核对任务来源、准备快照中的来源和固定机器仍一致；已删来源不能开新轮；旧 Run 使用其原快照。 |
+| `service/ledger.ts:2644` `createRun` | 在事务内核对修订、登录、机器、档位、知识等。 | 同一事务再核对任务来源、准备快照中的来源和固定机器仍一致；已删来源不能开新轮；旧 Run 使用其原快照。 |
 | `service/ledger.ts:2730` `rehostRun` | 未启动 Run 可以改到另一台允许机器。 | 使用同一个来源机器范围判断；folder 不换机器，已有 repo 现场的任务不能任意 rehost。 |
 | `service/ledger.ts:3935` `hostMachine` | 返回本机有效机器的名字，底层依据登记 uid。 | 给迁移和 Router cwd 提供可核对的本机登记身份；比较 source 的 `machine_uid`，不能直接比较显示名字。 |
 | `service/http.ts:1306` `projectView` | 返回 `repo`、`code_dir`。 | 返回有序来源、默认标记、机器名称及待确认事实。 |
@@ -204,7 +206,7 @@
 | `node/unpack.ts:32` 错误说明、`:100` `handed` | 从 `repo.commit/repo.bundle` 判断代码是否齐全。 | 删除 bundle/base 协议；按 source 准备代码，无来源正常执行。 |
 | `node/unpack.ts:46` `gitIn` | 执行解包相关 Git，处理超时和原话。 | 若复用，改为网络 clone/检出提交；使用机器自己的 Git 登录，失败如实报告。 |
 | `node/unpack.ts:67` `remoteOf`、`:84` `setOrigin` | 每轮删除或重设 origin。 | 删除；repo 首次 clone 自然产生 origin，folder 的 origin 不动。 |
-| `node/unpack.ts:120` `unpackOwn` | 从 bundle 为只读轮次解出独占副本。 | repo 审阅 clone 并检出绑定提交；folder 原地审阅，不 checkout 改动主人目录。 |
+| `node/unpack.ts:120` `unpackOwn` | 早期实现从 bundle 解出独占副本。 | repo 审阅 clone 并检出绑定提交；folder 原地审阅，不 checkout 改动主人目录。 |
 | `node/unpack.ts:143` `unpackRepo` | bundle clone，建立固定任务分支、默认 Git 身份；后续查 base 后复用。 | repo 首轮 `clone <url> repo/`、默认分支开工，后续复用现场；删除固定分支、代设身份、base 校验、每轮 origin 修复。folder 仅核实并返回目录。 |
 | `node/unpack.ts:192` `noteNotStarted` | 记录未开工原因。 | 保留并移到合适出口；clone/目录准备失败仍是没有开工。 |
 | `node/watch.ts:195` 代码准备 | 根据只读与否调用 unpack。 | 根据 source 准备 cwd，代码准备和权限分别判定。 |
@@ -541,3 +543,5 @@
 历史实现（v60 之前）：`node/code-check.ts:149`、`:166` 写死 `.git` 为目录；设计允许执行器自行建 worktree，实际 `.git` 可以是文件，核对还涉及共享 Git 元数据。
 
 此外，`shared/sources.ts:52` 的注释说来源快照“不用于执行”，`:73` 又说来源被修改后“按钉住内容继续”；两处指向不同执行依据。必须先统一哪个对象决定下一轮来源，再接派发，避免各块实现出不同答案。
+
+<!-- /historical -->
