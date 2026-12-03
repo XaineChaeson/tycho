@@ -225,6 +225,13 @@ test('the four tools read and write by project authorization, and a review round
   // The index does not leak it either: a search is scoped by the same grant.
   const search = await callLibrary(tools, 'search_wiki', { query: '便签' }, stranger, ['read']);
   assert.doesNotMatch(text(search), new RegExp(`projects/${f.projectId}/note`));
+  // And the stranger asking for a prefix outside its own scope is refused, not answered with the
+  // whole list it may read: `env/` is not in this vault's default prefixes for that project.
+  const refusedPrefix = await callLibrary(tools, 'list_wiki', { path_prefix: 'env/' }, stranger, ['read']);
+  assert.equal(refusedPrefix.isError, true);
+  assert.match(text(refusedPrefix), /项目授权未覆盖该 Wiki 目录：env\//);
+  assert.notEqual((await callLibrary(tools, 'list_wiki', { path_prefix: `projects/${other}/` }, stranger, ['read'])).isError, true,
+    '自己房间的前缀照旧给');
 });
 
 // The failures this guards: a path read as a room when it only sits beside the rooms, and a grant
@@ -311,11 +318,28 @@ test('a whole-vault grant reaches every shared path and no other project\u2019s 
     ['env/oncall.md', `projects/${f.projectId}/note.md`], '跨项目写提议连提议都没有生成');
 
   // Nor does the room show up in a listing or a search — while the project's own room does.
-  const listed = text(await callLibrary(tools, 'list_wiki', { vault_id: vault.id }, caller, ['read']));
-  assert.doesNotMatch(listed, new RegExp(`projects/${other}/`));
-  assert.doesNotMatch(listed, /env\/theirs\.md/, '共用路径上点名别人的常驻页也不列给本项目');
-  assert.match(listed, new RegExp(`projects/${f.projectId}/note`));
-  assert.match(listed, /env\/shared\.md/, '共用路径上本项目该看的常驻页照列');
+  const list = (args: Record<string, unknown>) => callLibrary(tools, 'list_wiki', args, caller, ['read']);
+  const unfilteredText = text(await list({ vault_id: vault.id }));
+  const unfiltered = JSON.parse(unfilteredText) as { vaults: { page_count: number }[]; resident: { path: string }[] };
+  assert.doesNotMatch(unfilteredText, new RegExp(`projects/${other}/`));
+  assert.doesNotMatch(unfilteredText, /env\/theirs\.md/, '共用路径上点名别人的常驻页也不列给本项目');
+  assert.ok(unfiltered.resident.some(({ path }) => path === `projects/${f.projectId}/note.md`));
+  assert.ok(unfiltered.resident.some(({ path }) => path === 'env/shared.md'), '共用路径上本项目该看的常驻页照列');
+
+  // `path_prefix` is asked for and answered: it narrows the resident index and the count, and a
+  // prefix in another project's room is refused outright — a whole-vault grant included.
+  const refusedPrefix = await list({ vault_id: vault.id, path_prefix: `projects/${other}/` });
+  assert.equal(refusedPrefix.isError, true);
+  assert.match(text(refusedPrefix), /项目授权未覆盖该 Wiki 目录/);
+  const scopedList = JSON.parse(text(await list({ vault_id: vault.id, path_prefix: 'env/' }))) as
+    { vaults: { page_count: number }[]; resident: { path: string }[] };
+  assert.deepEqual(scopedList.resident.map(({ path }) => path), ['env/shared.md'], '只给这个前缀下的常驻页');
+  assert.ok(scopedList.vaults[0]!.page_count < unfiltered.vaults[0]!.page_count, '页数也按前缀收窄');
+  assert.equal(scopedList.vaults[0]!.page_count, 2, 'env/ 下本项目该看的页面：oncall 与 shared');
+  const noMatch = JSON.parse(text(await list({ vault_id: vault.id, path_prefix: 'global/' }))) as
+    { vaults: { page_count: number }[]; resident: unknown[] };
+  assert.deepEqual([noMatch.resident, noMatch.vaults[0]!.page_count], [[], 0], '没有对应页就是空列表与 0');
+
   const searched = text(await callLibrary(tools, 'search_wiki', { query: '别人的房间' }, caller, ['read']));
   assert.doesNotMatch(searched, new RegExp(`projects/${other}/`));
   const sharedSearch = text(await callLibrary(tools, 'search_wiki', { query: '只给别人的共用页' }, caller, ['read']));

@@ -4,7 +4,8 @@
 // file or fetches a link a caller names. The project every call is authorized against comes from
 // the caller, never from an argument, so no argument can widen it.
 import {
-  notFoundInScope, parseWikiCitation, wikiCitation, wikiProjectMatches, WIKI_LOADINGS, type WikiLoading, type WikiTokenGrant, type WikiToolName,
+  normalizeWikiPathPrefixes, notFoundInScope, parseWikiCitation, wikiCitation, wikiProjectMatches, wikiProjectReachesPath,
+  WIKI_LOADINGS, type WikiLoading, type WikiTokenGrant, type WikiToolName,
 } from '../shared/wiki.ts';
 import type { Ctx } from './db.ts';
 import { DegradedError, InputError } from './errors.ts';
@@ -67,6 +68,22 @@ const pageLine = (ref: { page_id: string; path: string; title: string; summary: 
   ...(ref.review_after === undefined || ref.review_after === null ? {} : { review_after: ref.review_after }),
 });
 
+// The `path_prefix` a read tool was asked for, normalized the way a grant's directories are (one
+// normalizer, so a prefix means the same wherever it is written). Null when none was asked for —
+// `*` included, which is "every path", the same as omitting it. A prefix the normalizer refuses (a
+// `..` segment, a control character) is the caller's own input problem, so it comes back as a
+// refusal rather than a failed call.
+function askedPrefix(raw: unknown): string[] | null {
+  if (typeof raw !== 'string' || raw.trim() === '') return null;
+  let prefixes: string[];
+  try {
+    prefixes = normalizeWikiPathPrefixes(raw);
+  } catch (err) {
+    throw new InputError(err instanceof Error ? err.message : String(err));
+  }
+  return prefixes.length === 0 ? null : prefixes;
+}
+
 export function createLibrary(ledger: LibraryLedger): WikiTool[] {
   const vaultsFor = (projectId: string): VaultView[] => {
     ledger.getProject(projectId);
@@ -78,16 +95,45 @@ export function createLibrary(ledger: LibraryLedger): WikiTool[] {
       name: 'list_wiki',
       grant: 'read',
       description: '列出本项目可读的 Wiki 知识库（含固定提交、页数、目录前缀与写策略），以及各库中常驻页面（loading=resident）的索引。常驻页面的正文随每一轮送达；其余页面按需用 search_wiki 找、read_wiki 读。',
-      inputSchema: object({ ...PATH_FILTER }, []),
-      run({ vault_id }, caller) {
+      inputSchema: object({
+        ...PATH_FILTER,
+        path_prefix: described('可选：只看这个目录前缀下的常驻页面（页数同样按它收窄）；超出本项目授权、或指向别的项目房间的前缀会被拒绝'),
+      }, []),
+      run({ vault_id, path_prefix }, caller) {
         const vaults = vaultsFor(caller.projectId).filter((vault: VaultView) => vault_id === undefined || vault.id === vault_id);
         if (vaults.length === 0) return `${notFoundInScope()}：本项目没有你指定范围内的 Wiki 知识库`;
+        // The pages of one vault this project may see. The room clause and the page's own
+        // `projects` scope are asked exactly as every other read asks them; the prefixes only
+        // narrow what the grant already covers.
+        const pagesOf = (vault: VaultView, prefixes: readonly string[], residentOnly: boolean): WikiPageRef[] =>
+          ledger.wiki.listPageRefs(vault.id, {
+            pathPrefixes: prefixes,
+            projectId: caller.projectId,
+            ...(residentOnly ? { loading: 'resident' as const } : { includeDeprecated: true }),
+          }).filter((page: WikiPageRef) => wikiProjectMatches(page.projects, caller.projectId));
+
+        // A `path_prefix` is asked for the way a grant's directories are, and answered only where
+        // this project's own scope covers it: one that lands in another project's room, or outside
+        // every vault this project may read, is refused outright. Answered with the whole list it
+        // would be a silent widening. `*` asks for everything, which is what omitting it does.
+        const asked = askedPrefix(path_prefix);
+        if (asked === null) {
+          return json({
+            project_id: caller.projectId,
+            vaults: vaults.map(vaultSummary),
+            resident: vaults.flatMap((vault: VaultView) => pagesOf(vault, vault.effective_path_prefixes, true)
+              .map((page: WikiPageRef) => pageLine(page, vault.id))),
+          });
+        }
+        const scoped = vaults.filter((vault: VaultView) =>
+          asked.some((prefix) => wikiProjectReachesPath(prefix, caller.projectId, vault.effective_path_prefixes)));
+        if (scoped.length === 0) throw new InputError(`项目授权未覆盖该 Wiki 目录：${String(path_prefix)}`);
+        const pages = new Map(scoped.map((vault: VaultView) => [vault.id, pagesOf(vault, asked, false)]));
         return json({
           project_id: caller.projectId,
-          vaults: vaults.map(vaultSummary),
-          resident: vaults.flatMap((vault: VaultView) => ledger.wiki
-            .listPageRefs(vault.id, { pathPrefixes: vault.effective_path_prefixes, projectId: caller.projectId, loading: 'resident' })
-            .filter((page: WikiPageRef) => wikiProjectMatches(page.projects, caller.projectId))
+          vaults: scoped.map((vault: VaultView) => vaultSummary({ ...vault, page_count: pages.get(vault.id)!.length })),
+          resident: scoped.flatMap((vault: VaultView) => pages.get(vault.id)!
+            .filter((page: WikiPageRef) => page.loading === 'resident')
             .map((page: WikiPageRef) => pageLine(page, vault.id))),
         });
       },
