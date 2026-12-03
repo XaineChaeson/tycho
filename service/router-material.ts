@@ -11,6 +11,7 @@ import type { Ledger } from './ledger.ts';
 import type { MessageRow } from './messages.ts';
 import { parseReviewOf } from './review.ts';
 import { wikiMachineNote } from './wiki-brief.ts';
+import { routerSkillsCatalog } from './skill-catalog.ts';
 import type { WikiService } from './wiki.ts';
 
 const MATERIAL_PREFIX = '[tycho 内部事件]';
@@ -26,7 +27,7 @@ const CATALOG_CUT = '…（tycho 截断）';
 
 type MaterialLedger = Pick<Ledger, 'getProject' | 'listTasks' | 'listRunsMeta' | 'listInputs' | 'listApprovals' | 'artifactsOfRun' | 'listChanges'
   | 'openRequests' | 'taskOwnerRequests' | 'unverifiedRequests' | 'currentSegment' | 'getAccount' | 'listMachineLogins'
-  | 'reviewGate' | 'activeReview' | 'wiki'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'listProjectOpenDecisions' | 'listProjectDecisions' | 'directWorkSummary' | 'listLeads' | 'getLead' | 'effectiveProjectGrants'>>;
+  | 'reviewGate' | 'activeReview' | 'wiki'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'listProjectOpenDecisions' | 'listProjectDecisions' | 'directWorkSummary' | 'listLeads' | 'getLead' | 'effectiveProjectGrants' | 'applicableSkills'>>;
 
 export interface Material {
   text: string;
@@ -142,6 +143,25 @@ export function routerWikiMaterial(wiki: MaterialWiki, projectId: string, option
   };
 }
 
+// What a project's Router or a Domain Lead carries of the Wiki and of the directory skills it may
+// name in a Task (§4.2). One composition, so the catalog a turn carries and the one the restored
+// material holds agree. A skill bound to machines is not filtered out here — the host's own Router
+// has no machine, and the line says which machines it is for — while the resident Wiki citations
+// that decide a new context stay the page index's own (routerWikiCitations), which reads no skill
+// directory and no page body.
+export function routerKnowledgeMaterial(
+  ledger: Pick<MaterialLedger, 'wiki'> & Partial<Pick<Ledger, 'applicableSkills'>>,
+  projectId: string,
+  options: WikiMaterialOptions = {},
+): RouterMaterial {
+  const wiki = routerWikiMaterial(ledger.wiki, projectId, options);
+  const skills = routerSkillsCatalog(ledger.applicableSkills?.(projectId, null) ?? [], {
+    ...(options.catalogTriggerMaxChars === undefined ? {} : { catalogTriggerMaxChars: options.catalogTriggerMaxChars }),
+  });
+  if (skills === '') return wiki;
+  return { ...wiki, catalog: wiki.catalog === '' ? skills : `${wiki.catalog}\n\n${skills}` };
+}
+
 const bytes = (text: string): number => Buffer.byteLength(text, 'utf8');
 
 export const requestView = ({ id, at, channel, actor, state, text }: MessageRow) => ({ id, at, channel, actor, state, text });
@@ -171,7 +191,7 @@ export function routerMaterial(
   const recentResumableLimit = Math.max(0, Math.floor(options.recentResumableLimit ?? 8));
   const project = ledger.getProject(projectId);
   const lead = leadId !== null ? ledger.getLead?.(leadId) ?? null : null;
-  const wiki = routerWikiMaterial(ledger.wiki, projectId, {
+  const wiki = routerKnowledgeMaterial(ledger, projectId, {
     pathPrefixes: lead?.wiki_prefixes ?? [],
     ...(options.catalogTriggerMaxChars === undefined ? {} : { catalogTriggerMaxChars: options.catalogTriggerMaxChars }),
   });
@@ -327,7 +347,7 @@ export function routerMaterial(
       items: paged((after) => ledger.openRequests(projectId, { ...(after === undefined ? {} : { after }), limit: openRequestsPage, ...(scopeLeadFilter === undefined ? {} : { leadId: scopeLeadFilter }) }), requestView),
       rest: '其余未闭合要求用 list_open_requests 续读',
     },
-    { heading: '', items: wiki.catalog === '' ? [] : [wiki.catalog], rest: '按需页面目录用 list_wiki 续读' },
+    { heading: '', items: wiki.catalog === '' ? [] : [wiki.catalog], rest: '按需页面目录用 list_wiki 续读；技能见控制台「技能」页' },
   ];
 
   const chunks: string[] = [head];

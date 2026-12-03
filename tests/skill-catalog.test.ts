@@ -4,8 +4,11 @@
 // writes skills from ledger entries any more); a registry binding normalized or validated to the
 // wrong scope; a directory skill offered to a project or machine its binding excludes, or withheld
 // from one it includes; a revision that does not move when the content or the loading mode does;
-// and the effective-context preview disagreeing with the brief sections over the same skills or
-// reporting a budget it did not measure.
+// the effective-context preview disagreeing with the brief sections over the same skills or
+// reporting a budget it did not measure; and one round's skills handed over differently from the
+// way this file renders them — a second copy of a skill the machine already mirrors, a Task-named
+// skill dropped without being said to be missing, a catalog line pointing at a file the snapshot
+// did not write, or a budget that shortened the material without saying so.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -18,16 +21,20 @@ import { DEFAULT_WIKI_LIMITS, type WikiLimits } from '../service/wiki-limits.ts'
 import {
   applicableDirectorySkills,
   buildEffectiveContext,
+  fitSkillsForRound,
   MAX_SKILL_FILE_BYTES,
   parseSkillMarkdown,
   parseSkillRegistry,
   revisionForDirectorySkill,
   revisionFromHash,
+  routerSkillsCatalog,
   scanSkillDirectory,
   skillSections,
   slugForLedgerEntry,
   validateSkillBinding,
 } from '../service/skill-catalog.ts';
+
+const utf8 = (text: string): number => Buffer.byteLength(text, 'utf8');
 
 function makeTempDir(t: TestContext, prefix = 'tycho-skill-catalog-'): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -477,5 +484,100 @@ describe('buildEffectiveContext', () => {
     assert.equal(report.machine_host, 'work.local');
     assert.deepEqual(report.on_demand[0]!.machine_ids, ['work-pc']);
     assert.equal(report.budget.over_limit, null);
+  });
+});
+
+describe('one round\u2019s skills', () => {
+  const limits = DEFAULT_WIKI_LIMITS;
+  const resident = (overrides: Partial<DirectorySkill> & Pick<DirectorySkill, 'slug'>): DirectorySkill =>
+    directorySkill({ ...overrides, binding: { ...DEFAULT_SKILL_BINDING, loading: 'resident', ...overrides.binding, project_ids: overrides.binding?.project_ids ?? null } });
+
+  test('names an on-demand skill the machine already mirrors in one line, and still gives a resident one its text', () => {
+    const held: DirectorySkill = directorySkill({ slug: 'deploy', name: '部署' });
+    const rule = resident({ slug: 'core-rules', name: '全局规范', body: '所有改动必须附带测试。' });
+    const sections = skillSections([rule, held], 'Tycho', ['dir-deploy'], { nativeSyncedIds: new Set(['dir-core-rules', 'dir-deploy']) });
+
+    assert.match(sections, /## 全局技能/);
+    assert.match(sections, /所有改动必须附带测试。/, '常驻技能的正文每轮都要在说明里');
+    assert.match(sections, /## 指定技能/);
+    assert.match(sections, /本技能已同步至本机执行器技能目录，请直接按原生技能调用并遵循。/);
+    assert.doesNotMatch(sections, /### 部署/, '点名且本机已有：不再贴一遍正文');
+    assert.doesNotMatch(sections, /## 技能/, '本机已有的按需技能不再重复列目录');
+
+    // Folded by budget: it keeps its own binding's citation, and becomes a catalog line.
+    const folded = skillSections([rule], 'Tycho', [], { foldedIds: new Set(['dir-core-rules']) });
+    assert.match(folded, /## 技能/);
+    assert.doesNotMatch(folded, /## 全局技能/);
+    assert.match(folded, new RegExp(`dir-core-rules@${revisionForDirectorySkill(rule.sha256, 'resident')}）`));
+  });
+
+  test('reports a Task-named skill the scope does not hold, and carries the ones it does', () => {
+    const deploy = directorySkill({ slug: 'deploy', name: '部署' });
+    const migrate = directorySkill({ slug: 'migrate', name: '迁移' });
+    const fitted = fitSkillsForRound({ entries: [deploy, migrate], projectName: 'Tycho', named: ['dir-deploy', 'dir-gone'], limits });
+    assert.deepEqual(fitted.missing, ['dir-gone']);
+    // The named one comes as its text; the one nobody named as a catalog line the snapshot backs.
+    assert.match(fitted.sections, /## 指定技能/);
+    assert.match(fitted.sections, /dir-deploy@\d+/);
+    assert.match(fitted.sections, /正文：本文件同目录的 `skills\/migrate\/SKILL\.md`/);
+    assert.deepEqual(fitted.files.map(({ path }) => path), ['skills/migrate/SKILL.md']);
+
+    // A scope that holds nothing says the named ones are missing, and carries nothing else.
+    const empty = fitSkillsForRound({ entries: [], projectName: 'Tycho', named: ['dir-gone'], limits });
+    assert.deepEqual(empty, { sections: '', files: [], missing: ['dir-gone'] });
+  });
+
+  test('does not copy a skill the target machine holds natively', () => {
+    const deploy = directorySkill({ slug: 'deploy', name: '部署' });
+    const synced = new Set(['dir-deploy']);
+    const listed = fitSkillsForRound({ entries: [deploy], projectName: 'Tycho', limits, nativeSyncedIds: synced });
+    assert.deepEqual(listed.files, []);
+    assert.doesNotMatch(listed.sections, /## 技能/);
+
+    const named = fitSkillsForRound({ entries: [deploy], projectName: 'Tycho', named: ['dir-deploy'], limits, nativeSyncedIds: synced });
+    assert.match(named.sections, /请直接按原生技能调用并遵循/);
+    assert.deepEqual(named.files, [], '机器上已有，就不重复拷贝全文到快照');
+  });
+
+  test('cuts a single body over the per-body cap and says who cut it', () => {
+    const big = directorySkill({ slug: 'big', name: '很大的技能', body: '甲'.repeat(400) });
+    const fitted = fitSkillsForRound({ entries: [big], projectName: 'Tycho', limits: { ...limits, entryBytes: 100 } });
+    assert.match(fitted.sections, /dir-big@\d+ 正文超出单条上限，已由 Tycho 截断/);
+    assert.match(fitted.files[0]!.text, /…（Tycho 已截断）/);
+    assert.ok(utf8(fitted.files[0]!.text) < 400, '落成快照的正文也按单条上限裁');
+  });
+
+  test('folds the longest resident body when the brief does not fit, and still carries it as a file', () => {
+    const long = resident({ slug: 'long', name: '长技能', sha256: 'aaaaaaa123456', body: `# 长技能\n\n${'LONG_STEPS'.repeat(400)}\n` });
+    const short = resident({ slug: 'short', name: '短技能', sha256: 'bbbbbbb123456', body: '# 短技能\n\nSHORT_STEPS\n' });
+    const fitted = fitSkillsForRound({ entries: [long, short], projectName: 'Tycho', limits: { ...limits, briefBytes: 600 } });
+
+    assert.match(fitted.sections, /常驻技能超出说明上限，已将 dir-long@\d+ 转为按需目录/);
+    assert.match(fitted.sections, /SHORT_STEPS/, '还放得下的常驻技能照旧给全文');
+    assert.ok(utf8(fitted.sections) <= 600, '说明不超过一个预算');
+    assert.deepEqual(fitted.files.map(({ path }) => path), ['skills/long/SKILL.md']);
+    assert.match(fitted.files[0]!.text, /LONG_STEPS/);
+    assert.deepEqual(fitted.missing, []);
+  });
+
+  test('leaves out a text the snapshot budget cannot hold, and its catalog line says so', () => {
+    const skill = directorySkill({ slug: 'on-demand', name: '按需技能' });
+    const fitted = fitSkillsForRound({ entries: [skill], projectName: 'Tycho', limits: { ...limits, snapshotBytes: 1 } });
+    assert.deepEqual(fitted.files, []);
+    assert.match(fitted.sections, /快照体积受限，正文未附带/);
+    assert.doesNotMatch(fitted.sections, /正文：本文件同目录/, '不留指不到文件的目录行');
+  });
+
+  test('renders the Router\u2019s catalog of what a project may name', () => {
+    const global = directorySkill({ slug: 'core-rules', name: '全局规范', description: '每轮遵守' });
+    const mine = directorySkill({
+      slug: 'db-migrate', name: '数据库迁移', description: '改 schema 时',
+      binding: { ...DEFAULT_SKILL_BINDING, loading: 'resident', project_ids: ['p1'], machine_ids: ['work-pc'] },
+    });
+    const catalog = routerSkillsCatalog([mine, global]);
+    assert.match(catalog, /^\[tycho 技能\] 技能目录（建任务用 skill_ids 点名；正文随这一轮发给执行器）：/);
+    assert.match(catalog, /\n- 数据库迁移（dir-db-migrate@\d+，常驻，每轮全文进说明）：改 schema 时 \[仅限机器: work-pc\]$/m);
+    assert.match(catalog, /\n- 全局规范（dir-core-rules@\d+，按需，点名后进说明）：每轮遵守$/m);
+    assert.equal(routerSkillsCatalog([]), '');
   });
 });

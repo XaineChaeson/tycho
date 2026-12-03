@@ -349,17 +349,17 @@ export const SETTINGS = {
   },
   'wiki.briefLimitKb': {
     group: KNOWLEDGE, title: '每轮说明里的 Wiki 上限', type: 'integer',
-    help: '每轮说明中 Wiki 页面的 UTF-8 字节预算。超限时 Tycho 先把较长的常驻页面收进按需目录或折叠目录，仍超限就截断说明，继续派发。',
+    help: '每轮说明中 Wiki 页面与目录技能共用的 UTF-8 字节预算：Wiki 先拟到整个预算，技能段用剩下的。超限时 Tycho 先把较长的常驻页或常驻技能收进目录，再截断说明，继续派发。',
     default: 24, min: 1, max: 1024,
   },
   'wiki.snapshotLimitKb': {
     group: KNOWLEDGE, title: '每轮快照里的 Wiki 上限', type: 'integer',
-    help: '每轮快照中 Wiki 页面文件的总预算（KiB）。超限时 Tycho 截断或省略放不下的正文，保留引用与提交号并继续派发。',
+    help: '每轮快照中 Wiki 页面文件与目录技能正文文件共用的总预算（KiB）。超限时 Tycho 截断或省略放不下的正文，保留引用与提交号并继续派发。',
     default: 512, min: 1, max: 65_536,
   },
   'wiki.entryLimitKb': {
     group: KNOWLEDGE, title: '单个 Wiki 页面正文上限', type: 'integer',
-    help: '单个 Wiki 页面正文的上限（KiB）。超限的写入会被拒绝。已发布正文超过当前预算时，Tycho 在本轮副本中标明截断并继续派发。',
+    help: '单个 Wiki 页面或单份目录技能正文的上限（KiB）。超限的写入会被拒绝。已发布正文超过当前预算时，Tycho 在本轮副本中标明截断并继续派发。',
     default: 32, min: 1, max: 1024,
   },
   'wiki.patrolIntervalMs': {

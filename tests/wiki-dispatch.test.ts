@@ -4,7 +4,11 @@
 // or a deprecation while a round is running must not rewrite that round's snapshot, while the next
 // round carries the new state and keeps the warm session; the brief that does not fit must fold,
 // shorten or say so, never be cut silently or point at a page file that does not exist; and a
-// round's open task contracts must travel with it so a consumer is told what it waits on.
+// round's open task contracts must travel with it so a consumer is told what it waits on. Of the
+// directory skills it also guards that the same round is handed the right ones: what the target
+// machine already mirrors into its own executor skill directories is one line and no second copy,
+// the rest is the text, a skill scoped to one project reaches no other project's rounds, and the
+// Wiki and the skills share one brief budget and say so when they are shortened.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -16,7 +20,7 @@ import type { Account, Snapshot } from '../runner/snapshot.ts';
 import { createDispatcher } from '../service/dispatcher.ts';
 import type { RunRow } from '../service/ledger.ts';
 import type { WikiLimits } from '../service/wiki-limits.ts';
-import { claudeTier, DISPATCH_TUNED, DONE, fixture, memoryLogins, readOnlyEverywhere, tuned, USER, type Fixture } from './helpers.ts';
+import { claudeTier, DISPATCH_TUNED, DONE, fixture, memoryLogins, readOnlyEverywhere, tuned, USER, writeSkill, type Fixture } from './helpers.ts';
 
 const ACCOUNT: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } };
 
@@ -62,7 +66,7 @@ function grantVault(f: Fixture, repo: string, options: { projectId?: string; sha
   return vault;
 }
 
-function setup(t: TestContext, limits?: () => WikiLimits) {
+function setup(t: TestContext, limits?: () => WikiLimits, mirror?: { synced: readonly string[] }) {
   const f = fixture(t);
   const launched: RunRow[] = [];
   const dispatcher = createDispatcher({ ...DISPATCH_TUNED,
@@ -87,13 +91,18 @@ function setup(t: TestContext, limits?: () => WikiLimits) {
     ...readOnlyEverywhere({ get: (id) => f.ledger.getMachine(id), list: () => f.ledger.listMachines() }),
     executors: { claude: claudeAdapter },
     ...(limits ? { wikiLimits: limits } : {}),
+    // What a machine's client reports of its own skill mirror: the slugs it holds natively.
+    ...(mirror === undefined ? {} : { reportedSkills: () => ({ digest: 'mirror', synced: [...mirror.synced] }) }),
     intervalMs: 10,
     watchIntervalMs: 7,
     log: () => {},
   });
   t.after(() => dispatcher.stop());
-  const queued = () => {
-    const task = f.ledger.createTask({ projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', loginId: 't1' }, USER);
+  const queued = (fields: { skillIds?: string[]; projectId?: string } = {}) => {
+    const task = f.ledger.createTask({
+      projectId: fields.projectId ?? f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', loginId: 't1',
+      ...(fields.skillIds === undefined ? {} : { skillIds: fields.skillIds }),
+    }, USER);
     f.ledger.queueTask(task.id, USER);
     return f.task(task.id);
   };
@@ -224,4 +233,99 @@ test('a round carries its task\u2019s contracts so a consumer is told what it wa
   // The brief tells the round what the contract is, so it does not have to ask.
   assert.match(snapshot.brief, /openapi-v2/);
   assert.match(snapshot.brief, /交付 OpenAPI v1/);
+});
+
+test('a skill the target machine already mirrors is one line in the brief and no second copy', async (t) => {
+  const { f, dispatcher, launched, queued, snapshotOf } = setup(t, undefined, { synced: ['deploy', 'often'] });
+  const deploy = writeSkill(f, 'deploy', { name: '部署', body: '# 部署\n\nDEPLOY_STEPS' });
+  // Nobody named this one, and the machine holds it natively: it is neither listed nor copied.
+  writeSkill(f, 'often', { name: '常用', body: 'OFTEN_STEPS' });
+  queued({ skillIds: [deploy] });
+  await dispatcher.tick();
+  assert.equal(launched.length, 1);
+  const snapshot = snapshotOf(launched[0]!);
+
+  assert.match(snapshot.brief, /## 指定技能/);
+  assert.match(snapshot.brief, /本技能已同步至本机执行器技能目录，请直接按原生技能调用并遵循/);
+  assert.match(snapshot.brief, /dir-deploy@\d+/);
+  assert.doesNotMatch(snapshot.brief, /DEPLOY_STEPS/, '机器上已有正文，就不再贴一遍');
+  assert.doesNotMatch(snapshot.brief, /OFTEN_STEPS/, '没人点名又已在机器上的，不重复列目录');
+  assert.deepEqual(snapshot.round_skills?.files, [], '不重复拷贝全文到 snapshot/skills/');
+  assert.deepEqual(snapshot.round_skills?.missing, []);
+});
+
+test('a named skill the machine does not hold comes as its text, and an unnamed one as a snapshot file', async (t) => {
+  const { f, dispatcher, launched, queued, snapshotOf } = setup(t);
+  const deploy = writeSkill(f, 'deploy', { name: '部署', body: '# 部署\n\nDEPLOY_STEPS' });
+  const migrate = writeSkill(f, 'migrate', { name: '迁移', body: 'MIGRATE_STEPS' });
+  queued({ skillIds: [deploy] });
+  await dispatcher.tick();
+  assert.equal(launched.length, 1);
+  const snapshot = snapshotOf(launched[0]!);
+
+  // The Task named it: its text is injected into the brief.
+  assert.match(snapshot.brief, /## 指定技能/);
+  assert.match(snapshot.brief, /DEPLOY_STEPS/);
+  // Nobody named it and the machine has no copy: a catalog line whose text the snapshot carries.
+  assert.match(snapshot.round_skills!.sections, /## 技能/);
+  assert.match(snapshot.round_skills!.sections, /正文：本文件同目录的 `skills\/migrate\/SKILL\.md`/);
+  assert.deepEqual(snapshot.round_skills!.files.map(({ path }) => path), ['skills/migrate/SKILL.md']);
+  assert.match(snapshot.round_skills!.files[0]!.text, /MIGRATE_STEPS/);
+  assert.doesNotMatch(snapshot.brief, /MIGRATE_STEPS/, '按需技能的正文只落成快照文件，不内联');
+});
+
+test('a skill scoped to one project reaches no other project\u2019s rounds', async (t) => {
+  const { f, dispatcher, launched, queued, snapshotOf } = setup(t);
+  const other = f.ledger.createProject({ name: '别的项目', loginMode: 'all' }, USER);
+  const health = writeSkill(f, 'health-assistant', { name: '养生助手', body: 'HEALTH_STEPS' });
+  f.ledger.putSkillBinding('health-assistant', {
+    enabled: true, loading: 'resident', project_ids: [f.projectId], roles: [], machine_ids: null,
+  }, USER);
+  const triage = writeSkill(f, 'webhook-triage', { name: '工单分诊', body: 'TRIAGE_STEPS' });
+  f.ledger.putSkillBinding('webhook-triage', {
+    enabled: true, loading: 'on_demand', project_ids: [f.projectId], roles: [], machine_ids: null,
+  }, USER);
+
+  queued();
+  await dispatcher.tick();
+  assert.equal(launched.length, 1);
+  const mine = snapshotOf(launched[0]!);
+  assert.match(mine.brief, /## 项目技能（试跑）/);
+  assert.match(mine.brief, /HEALTH_STEPS/);
+  assert.match(mine.brief, new RegExp(health + '@\\d+'));
+  // 常驻与按需各一份：按需的那份只给目录行，正文落成这一轮的快照文件。
+  assert.match(mine.round_skills!.sections, new RegExp(triage + '@\\d+'));
+  assert.deepEqual(mine.round_skills!.files.map(({ path }) => path), ['skills/webhook-triage/SKILL.md']);
+
+  queued({ projectId: other });
+  await dispatcher.tick();
+  assert.equal(launched.length, 2);
+  const theirs = snapshotOf(launched[1]!);
+  assert.equal(theirs.round_skills, undefined, '别的项目这一轮没有可用技能');
+  assert.doesNotMatch(theirs.brief, /HEALTH_STEPS/);
+  assert.doesNotMatch(theirs.brief, /TRIAGE_STEPS|webhook-triage/);
+});
+
+test('the Wiki and the skills are held to one brief budget, and each says when it was shortened', async (t) => {
+  const limits: WikiLimits = { briefBytes: 900, snapshotBytes: 4096, entryBytes: 4096 };
+  const { f, dispatcher, launched, queued, snapshotOf } = setup(t, () => limits);
+  const repo = writeRepo(t, [{ path: 'global/z.md', title: '规则页', body: 'RULE_BODY'.repeat(40), fields: ['loading: resident', 'projects: ["*"]'] }]);
+  grantVault(f, repo.dir, { prefixes: ['global/'] });
+  // A resident skill far larger than what the Wiki's page left of the budget.
+  writeSkill(f, 'long-skill', { name: '长技能', description: '每次都要看', body: `# 长技能\n\n${'LONG_STEPS'.repeat(200)}\n` });
+  f.ledger.putSkillBinding('long-skill', { enabled: true, loading: 'resident', project_ids: null, roles: [], machine_ids: null }, USER);
+  queued();
+  await dispatcher.tick();
+  assert.equal(launched.length, 1, '说明放不下也不许不派发');
+  const snapshot = snapshotOf(launched[0]!);
+
+  // One budget governs both stretches: what the Wiki took, the skills were fitted into the rest.
+  const brief = (snapshot.wiki?.sections ?? '') + (snapshot.round_skills?.sections ?? '');
+  assert.ok(Buffer.byteLength(brief, 'utf8') <= limits.briefBytes, `Wiki 段 + 技能段超出一个预算：${Buffer.byteLength(brief, 'utf8')}`);
+  // The resident skill no longer fits as a body: it is folded to a catalog line, said so, and its
+  // text is still readable where the line points.
+  assert.match(snapshot.round_skills!.sections, /> 注意：常驻技能超出说明上限，已将 .* 转为按需目录/);
+  assert.match(snapshot.round_skills!.sections, /LONG_STEPS|长技能/);
+  assert.deepEqual(snapshot.round_skills!.files.map(({ path }) => path), ['skills/long-skill/SKILL.md']);
+  assert.match(snapshot.round_skills!.files[0]!.text, /LONG_STEPS/);
 });

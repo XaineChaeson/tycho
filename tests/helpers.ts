@@ -2,7 +2,7 @@ import './guard.ts';
 import { randomUUID } from 'node:crypto';
 import { createServer as createNetServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -366,6 +366,26 @@ export const DONE = { status: 'done', summary: '完成', artifacts: [{ kind: 'co
 
 // A machine as a test has one: joined, under a client identity of its own name unless given.
 export const testMachine = (id: string, host = id, nodeId = `node-${id}`): Machine => ({ id, host, nodeId });
+
+// One skill of a fixture's data directory, written the one way the ledger's scan reads it: a real
+// `<dataDir>/skills/<slug>/SKILL.md`. Returns the id a Task names.
+export function writeSkill(
+  f: Pick<Fixture, 'dir'>,
+  slug: string,
+  fields: { name?: string; description?: string; body?: string } = {},
+): string {
+  const dir = join(f.dir, 'skills', slug);
+  mkdirSync(dir, { recursive: true });
+  const name = fields.name ?? slug;
+  const frontmatter = [
+    '---',
+    `name: ${JSON.stringify(name)}`,
+    `description: ${JSON.stringify(fields.description ?? '要用它时')}`,
+    '---',
+  ].join('\n');
+  writeFileSync(join(dir, 'SKILL.md'), `${frontmatter}\n\n${fields.body ?? `# ${name}\n\n1. 先核对，再动手\n`}`);
+  return `dir-${slug}`;
+}
 
 // Puts a machine into the ledger the one way a machine gets there, by joining. One whose
 // identity or hostname moved is another machine: the old one is removed first (its own

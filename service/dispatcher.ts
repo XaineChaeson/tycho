@@ -23,6 +23,7 @@ import { candidateLogins, excludedExecutors, outReason, pickLogin, placementGrou
 import type { PlacementGroup } from './pick.ts';
 import { fitsHere, ownLoginHere, type Reported } from './executor-status.ts';
 import { fitWikiForRound } from './wiki-brief.ts';
+import { fitSkillsForRound } from './skill-catalog.ts';
 import type { WikiLimits } from './wiki-limits.ts';
 import { effectiveRouteOfLogin, equivalentSlotKeys, quotaPressureOf, slotForLogin, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
 import { resolveTier, type TierId } from '../shared/tiers.ts';
@@ -34,6 +35,10 @@ import { GITHUB_FETCH_UPGRADE_REQUIRED, requiresGitHubHttpsFetch } from '../shar
 
 const DEFAULT_TASK_PROJECT_FILES_LIMIT = 20;
 const DEFAULT_TASK_PROJECT_FILES_MB_LIMIT = 10;
+
+// What a stretch of a brief costs against the budget it is fitted to, counted the one way
+// (service/wiki-brief.ts, service/skill-catalog.ts).
+const bytesOf = (text: string): number => Buffer.byteLength(text, 'utf8');
 
 const DISPATCHER: Ctx = { actor: 'dispatcher' };
 // How long before an ephemeral machine that was told to leave, and is still here, is told
@@ -291,6 +296,9 @@ export function createDispatcher(options: DispatcherOptions) {
     const rounds = runs.filter((run) => !neverStarted(run) && !workerNeverRan(run));
     const independent = task.review_of_json !== null;
     const tier = task.tier;
+    // The name a round's skill sections say the project by (§4.1). A Task of no project is given
+    // only the global skills.
+    const project = task.project_id === null ? null : ledger.getProject(task.project_id);
     const executorReport = reportOf(machine, login.executor);
     const sessionRef = independent || ledger.earlyFailoverPlacement(task) !== undefined || slotOf(login, tierSlotsFor(task), undefined, tier) === 'off'
       ? undefined
@@ -366,6 +374,8 @@ export function createDispatcher(options: DispatcherOptions) {
             delivery_summary: c.delivery_summary,
           }));
     const lead = task.lead_id ? ledger.findLead(task.lead_id) : undefined;
+    const named = namedSkillsOf(task);
+    const limits = options.wikiLimits();
     // The Wiki input this round is fitted to, frozen at the commits the project's grants name
     // (service/wiki-brief.ts). A Task with no project reads no Wiki of its own, and a review round
     // reads the file it was bound to instead.
@@ -376,14 +386,28 @@ export function createDispatcher(options: DispatcherOptions) {
           machineId: machine.id,
           // The lead's own path prefixes order the reading; the vault's grant decides what is read.
           pathPrefixes: lead?.wiki_prefixes ?? [],
-        }, options.wikiLimits(),
+        }, limits,
         // The Runner mounts the Wiki MCP on a project's round (runner/runner.ts, `wantsKnowledgeMcp`),
         // so a page can be read there and the brief carries the resident bodies and the catalog.
         true);
+    // The skills this project x this machine may use, fitted into what the Wiki left of the same
+    // budgets (docs/design/knowledge-and-skills.md §4.1). What the machine's client reports as
+    // mirrored into its own executor skill directories is named there instead of carried again.
+    const skills = fitSkillsForRound({
+      entries: ledger.applicableSkills(task.project_id, machine.id),
+      projectName: project?.name ?? '',
+      named,
+      nativeSyncedIds: new Set((options.reportedSkills?.(machine.id)?.synced ?? []).map((slug) => `dir-${slug}`)),
+      limits,
+      taken: {
+        briefBytes: bytesOf(wiki?.sections ?? ''),
+        snapshotBytes: (wiki?.files ?? []).reduce((sum, file) => sum + bytesOf(file.text), 0),
+      },
+    });
     return prepareSnapshot(task, login, executors, {
       history: runs.map(historyEntry),
       ...(wiki ? { wiki } : {}),
-      namedSkills: namedSkillsOf(task),
+      ...(skills.sections === '' && skills.files.length === 0 && skills.missing.length === 0 ? {} : { skills }),
       ...(sessionRef ? { sessionRef } : {}),
       ...(resumedDefinitionChanged ? { resumedDefinitionChanged: true } : {}),
       timeoutMs: ledger.taskTimeoutMs(task.id) ?? login.timeoutMs ?? options.runTimeoutMs(),

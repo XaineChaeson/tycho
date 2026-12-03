@@ -4375,6 +4375,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
     getDirectorySkillEntry: directorySkillEntry,
+    // The directory skills one project x one machine may use, as one answer: a reader that has to
+    // fold the registry's bindings itself would be a second way of reading them.
+    applicableSkills: applicableAll,
     skillsDirPath: (): string | null => skillsDir,
     skillsDiskRevision: (): number => skillsDiskRevision,
     scanSkills: (): SkillDirectoryScan =>

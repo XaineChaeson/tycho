@@ -371,6 +371,16 @@ export interface RoundWiki {
   pins: { vault_id: string; effective_commit: string }[];
 }
 
+// One round's frozen skill input, as `fitSkillsForRound` produced it (service/skill-catalog.ts):
+// the sections that go into the brief, the skill texts this snapshot carries for a skill the
+// machine has no native copy of, and the Task-named skills the round does not carry at all
+// (docs/design/knowledge-and-skills.md §4.1). What was delivered, not what was read.
+export interface RoundSkills {
+  sections: string;
+  files: { path: string; text: string }[];
+  missing: string[];
+}
+
 function collaborationContextSection(
   wikiVaults: readonly SnapshotWikiVault[] = [],
   crossRefs: readonly SnapshotCrossProjectRef[] = [],
@@ -428,6 +438,9 @@ export type Snapshot = {
   // files of this snapshot, and the commits it was pinned to (docs/design/knowledge-and-skills.md
   // §4.1). What was delivered, not what was read. Absent in a round from before the Wiki cutover.
   wiki?: RoundWiki;
+  // The skills this round was given, as files of this snapshot (docs/design/knowledge-and-skills.md
+  // §4.1). Absent when the round carried none, and in every round from before the cutover.
+  round_skills?: RoundSkills;
   project_files?: SnapshotProjectFile[];
   wiki_vaults?: SnapshotWikiVault[];
   cross_project_refs?: SnapshotCrossProjectRef[];
@@ -850,11 +863,13 @@ export function prepareSnapshot(
   executors: Executors,
   options: { history?: unknown[]; sessionRef?: string; resumedDefinitionChanged?: boolean; timeoutMs: number; modelIdleTimeoutMs?: number; checkSite?: CheckSite; source?: SnapshotSource;
     // The Wiki input the dispatcher fitted for this machine (service/wiki-brief.ts): the brief
-    // sections (skills among them) and the page files. The snapshot records the result, not the
-    // budget it was fitted to.
+    // sections and the page files. The snapshot records the result, not the budget it was fitted to.
     wiki?: RoundWiki;
-    // The skills the Task named, as entry ids, for the note that one no longer applies.
-    namedSkills?: readonly string[];
+    // The skills the dispatcher fitted for this machine (service/skill-catalog.ts): the brief
+    // sections, the skill texts this snapshot carries, and the Task-named skills the round does
+    // not carry at all — the dispatcher holds the Task's names and the applicable set together,
+    // so what is missing is decided there and only said here.
+    skills?: RoundSkills;
     spawn?: boolean;
     executorReport?: ReportedStatus | null;
     fixedKnowledge?: Extract<FixedKnowledgeDecision, { ok: true }>;
@@ -875,18 +890,15 @@ export function prepareSnapshot(
   const history = options.history ?? [];
   const binding = parseReviewOf(task.review_of_json ?? null);
   const source = options.source;
-  const sections = options.wiki?.sections ?? '';
-  // A skill the Task named and the fitted sections do not carry (retired, or out of scope on
-  // this machine): said in the brief rather than silently dropped. The sections carry a skill
-  // as `id@revision`; when they carry no skill at all the question does not arise, and nothing
-  // is claimed about the named ones.
-  const missingNamed = sections.includes('dir-')
-    ? (options.namedSkills ?? []).filter((id) => !sections.includes(`${id}@`))
-    : [];
-  const missingSkillsNote = missingNamed.length === 0
+  // A skill the Task named and the fitted sections do not carry (retired, switched off, or out of
+  // this project's or this machine's range): said in the brief rather than silently dropped
+  // (service/skill-catalog.ts decides it, where the Task's names and the applicable set meet).
+  const missing = options.skills?.missing ?? [];
+  const missingSkillsNote = missing.length === 0
     ? ''
-    : `> 注意：任务原指定的技能 \`${missingNamed.join('`、`')}\` 已退役或当前不适用，已跳过。\n\n`;
-  const knowledge = `${missingSkillsNote}${sections}`;
+    : `> 注意：任务原指定的技能 \`${missing.join('`、`')}\` 已退役或当前不适用，已跳过。\n\n`;
+  // The order the brief reads in: the Wiki's material first, then the skills' (§4.1).
+  const knowledge = `${missingSkillsNote}${options.wiki?.sections ?? ''}${options.skills?.sections ?? ''}`;
   const projectFiles = materializeSnapshotProjectFiles(options.projectFiles);
   const wikiVaults = options.wikiVaults ? [...options.wikiVaults] : [];
   const crossRefs = options.crossProjectRefs ? [...options.crossProjectRefs] : [];
@@ -900,6 +912,7 @@ export function prepareSnapshot(
     history,
     ...(binding && (binding.files.length || binding.report) ? { review_artifacts: { task_id: binding.task_id, run_id: binding.run_id, files: binding.files, ...(binding.report ? { report: binding.report } : {}) } } : {}),
     ...(options.wiki ? { wiki: options.wiki } : {}),
+    ...(options.skills === undefined ? {} : { round_skills: options.skills }),
     ...(projectFiles.length > 0 ? { project_files: projectFiles } : {}),
     ...(wikiVaults.length > 0 ? { wiki_vaults: wikiVaults } : {}),
     ...(crossRefs.length > 0 ? { cross_project_refs: crossRefs } : {}),
@@ -967,6 +980,8 @@ export function snapshotFiles(snapshot: Snapshot, reviewFiles: readonly Snapshot
   if (snapshot.line) files.push({ path: snapshot.line.file, text: snapshot.line.text });
   // A round from before skills were entries, still being handed its files.
   for (const skill of snapshot.skills ?? []) files.push({ path: `skills/${skill.name}.md`, text: skill.content });
+  // A skill text this round was handed because the machine holds no native copy (§4.1).
+  for (const { path, text } of snapshot.round_skills?.files ?? []) files.push({ path, text });
   // A page this round was pinned to and could not read through a Wiki MCP (§4.1).
   for (const { path, text } of snapshot.wiki?.files ?? []) files.push({ path, text });
   // Project files (text or binary) attached to the Task for reference.

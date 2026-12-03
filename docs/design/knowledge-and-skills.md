@@ -126,24 +126,24 @@
 
 - **怎么选。** 派发前 `service/dispatcher.ts` 调 `fitWikiForRound`（`service/wiki-brief.ts`），按任务的项目、机器和分管的 `wiki_prefixes` 挑页面：非 `deprecated`、路径在库的生效前缀内、`projects` 匹配项目、机器的轮次只看 `machines` 不限或含自己的页面（`scoped`）。结果冻结进快照：`sections`、`files`、每份库的 `pins`（`runner/snapshot.ts` 的 `RoundWiki`）。项目为空的任务不拟合 Wiki；复核轮走它自己的绑定，也不夹带作者的报告。
 - **常驻与按需。** 常驻页正文进 brief 的 `## Wiki` 段；其余页只给一行目录（标题、引用、摘要），页面多到放不下时折成目录计数。这一轮有 Wiki MCP 时正文由工具按需读；没有 MCP 时，按需页正文另存成快照文件 `wiki/<哈希>.md`，目录行注明文件路径（`fitWikiForRound` 的 `hasWikiMcp` 分支）。
-- **技能。** 本项目×这台机器可用的目录技能由 `applicableDirectorySkills` 按 `skill_registry` 的绑定选出（`service/skill-catalog.ts`）；`skillSections` 渲染出这份材料的样子（常驻与点名的给全文，其余给目录行，目录行指向机器技能目录里的 `SKILL.md`），控制台的生效上下文预览（`buildEffectiveContext`）按它报字节。技能到机器走的是节点侧镜像：主机按机器范围发清单（`service/skill-bundles.ts` 的 `buildMachineSkillsManifest`，随节点 poll 的 `skills` 字段下发），机器的客户端写进执行器自己的技能目录（`node/skill-sync.ts`），执行器按自己的规则加载。本轮快照的 `sections` 只由 Wiki 那一路生成（`fitWikiForRound`），里而没有技能段：项目范围只体现在镜像清单与 `applicableDirectorySkills` 上。
-- **任务点名。** 总控的 `create_task` / `update_task` 带 `skill_ids`；账本的 `namedSkills` 只收本项目技能目录里存在、且项目范围允许的编号；派发只挑这台机器适用的技能集合与准备时一致的机器（`runner/runner.ts`）。点名的技能在 `sections` 里没带上时 brief 会明说「已跳过」（`runner/snapshot.ts` 的 `missingSkillsNote`，认的是 `dir-<编号>@` 这个形状）；`sections` 里一条技能都没有时说不了什么，所以这句只在技能进了快照的轮次上出现。
+- **技能。** 本项目×这台机器可用的目录技能由 `applicableDirectorySkills` 按 `skill_registry` 的绑定选出（`service/skill-catalog.ts`），`fitSkillsForRound` 把它拟进这一轮：常驻技能与任务点名的技能给全文，其余给一行目录行（指向快照里同名的 `skills/<slug>/SKILL.md`）；点名而机器已原生持有的按需技能只给一行「按原生调用」的提示，不重复贴正文。结果与 Wiki 那一路一起冻结进快照的 `sections` 与 `round_skills`。技能到机器走的是节点侧镜像：主机按机器范围发清单（`service/skill-bundles.ts` 的 `buildMachineSkillsManifest`，随节点 poll 的 `skills` 字段下发），机器的客户端写进执行器自己的技能目录（`node/skill-sync.ts`），执行器按自己的规则加载；节点上报的 `synced` 就是「这台机器已原生持有」的依据，未上报（机器刚接入、上报失败或客户端较旧）按未持有处理，正文照旧随轮送达。**机器镜像按机器过滤、不按项目**：项目范围只在这一轮的技能段里生效，别的项目的技能不会出现在这一轮的 `sections` 里。
+- **任务点名。** 总控的 `create_task` / `update_task` 带 `skill_ids`；账本的 `namedSkills` 只收本项目技能目录里存在、且项目范围允许的编号；派发只挑这台机器适用的技能集合与准备时一致的机器（`runner/runner.ts`）。点名后不再适用（退役、停用、被删，或已不在这台机器/这个项目的范围里）的技能由 `fitSkillsForRound` 从「任务点名的编号」与「这一轮真正可用的技能」两个集合里判定，交给 `runner/snapshot.ts` 在 brief 里明说「已跳过」；`round_skills.missing` 同一份决定也随快照留下，不从渲染出来的文字里反推。
 - **四个预算。** 都登记成设置项，按 UTF-8 字节或字符算最终生成的输入（`service/wiki-limits.ts` 把三个 KiB 项换成字节）：
 
   | 设置项 | 默认值 | 管什么 |
   |---|---|---|
-  | `wiki.briefLimitKb` | 24 | brief 里的常驻正文、目录和点名的技能全文 |
-  | `wiki.snapshotLimitKb` | 512 | 快照里的页面文件合计 |
-  | `wiki.entryLimitKb` | 32 | 单篇页面在这一轮副本里的正文；写入的硬上限是 256 KiB |
+  | `wiki.briefLimitKb` | 24 | brief 里的 Wiki 常驻正文与目录，以及技能段（常驻与点名的技能全文）；两段合起来算一个预算 |
+  | `wiki.snapshotLimitKb` | 512 | 快照里的 Wiki 页面文件与技能正文文件合计 |
+  | `wiki.entryLimitKb` | 32 | 单篇页面或单份技能在这一轮副本里的正文；写入的硬上限是 256 KiB |
   | `wiki.catalogTriggerMaxChars` | 120 | 目录行里摘要保留的字符数 |
 
-  超限的次序：先把较长的常驻页收进目录或折成目录计数，再截断说明（切口写 `…（Tycho 已截断）`）；仍超就丢掉放不下的目录行，保留引用与提交号继续派发，不整轮撤下（`fitWikiForRound` 的 `render`）。
+  两段共用一个 `wiki.briefLimitKb`：`service/dispatcher.ts` 先把 Wiki 拟到整个预算，`fitSkillsForRound` 拿到剩下的一段（`taken`），所以两段之和不会超过这个数。超限的次序：Wiki 先把较长的常驻页收进目录或折成目录计数，再截断说明；技能先把较长的常驻技能折成目录行，再把放不下的快照文件省掉（目录行改写「快照体积受限，正文未附带」，绝不指向没写下来的文件）；仍超就截断说明，切口写 `…（Tycho 已截断）`，仍保留引用与提交号继续派发，不整轮撤下（`fitWikiForRound` 的 `render`、`fitSkillsForRound`）。每一步都在 brief 里以 `> 注意：…` 或 Wiki 的 `> Wiki 超出预算…` 说明，降级从不悄悄发生。
 - **brief 的顺序**（`runner/snapshot.ts` 的 `renderBrief`）：目标、验收标准、范围、Wiki 与技能材料、协作区（本项目的 `wiki_vaults` 和本项目的上下游交付契约 `task_contract`，`shared/collaboration.ts`）、平台的派生机器约定、来源、项目参考文件、语言、资料、回执。先后不代表后面的覆盖前面的：知识不能悄悄改验收要求，要改就改任务修订。
-- **重开会话。** 一轮适用的页面修订集合或加载方式变了，下一轮就重开执行器会话（工作目录保留），这样已经退役的规则不会在旧会话里继续生效。
+- **重开会话。** 一轮适用的页面修订集合或加载方式变了，下一轮就重开执行器会话（工作目录保留），这样已经退役的规则不会在旧会话里继续生效。技能到机器走节点侧镜像，执行器自己的技能目录随时更新，不参与这件事。
 
 ### 4.2 总控
 
-- **带着什么。** 每个项目有自己的总控（[project-sessions.md](project-sessions.md) §3）。它每开一个新执行器上下文，从 `service/router-material.ts` 的 `routerMaterial` 拿恢复材料：`routerWikiMaterial` 把常驻页全文写进 `[tycho Wiki] 常驻页面`，其余每一页写一行 `[tycho Wiki] 目录（正文用 read_wiki 读，检索用 search_wiki）`。分管自己的 `wiki_prefixes` 只把页面排到前面，不决定它读不读得到（`boosted`）。
+- **带着什么。** 每个项目有自己的总控（[project-sessions.md](project-sessions.md) §3）。它每开一个新执行器上下文，从 `service/router-material.ts` 的 `routerMaterial` 拿恢复材料：`routerWikiMaterial` 把常驻页全文写进 `[tycho Wiki] 常驻页面`，其余每一页写一行 `[tycho Wiki] 目录（正文用 read_wiki 读，检索用 search_wiki）`；同一份材料（`routerKnowledgeMaterial`，也供每回合的目录前缀用）再附一段 `[tycho 技能] 技能目录`——本项目可用的目录技能各一行，带 `编号@修订号`、常驻还是按需、绑定的机器，让总控知道 `create_task` 能点名哪些技能。总控只读目录，不读技能正文：正文随它派出的那一轮发给 Worker。分管自己的 `wiki_prefixes` 只把页面排到前面，不决定它读不读得到（`boosted`）。
 - **集合变了就换。** 每次发消息前核对常驻引用集合（`routerWikiCitations`，只读账本的页面索引，不读页面正文、不等 Git）；集合变了就换上下文或重发材料。目录行的摘要按 `wiki.catalogTriggerMaxChars` 截断，切口写 `…（tycho 截断）`。
 - **按需读取。** 用 `read_wiki` / `search_wiki` 读正文与检索；总控手里就是 `service/library.ts` 那一份实现（`service/tools.ts` 的 `wikiTools`），读和写两种授权都有。写要走同一个 `write_wiki`，按写策略即时提交或入审批队列。
 

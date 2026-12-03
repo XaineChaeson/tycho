@@ -1,43 +1,26 @@
 // What this file guards: the directory-skill model (docs/design/knowledge-and-skills.md §3, §4.1).
 // A Task naming a skill that is not a skill of its project — an old ledger entry id, a name no
-// directory holds, a disabled one, or one bound to another project; a named skill left off its
-// brief silently instead of being said to be skipped; and a Task placed on a machine whose binding
-// for one of its named skills excludes it (including the fail-closed empty machine list), or held
-// nowhere at all. What each machine is handed instead is the node-side mirror, guarded by
-// tests/skill-sync.test.ts; what one file or binding means is guarded by tests/skill-catalog.test.ts.
+// directory holds, a disabled one, or one bound to another project; a Task placed on a machine
+// whose binding for one of its named skills excludes it (including the fail-closed empty machine
+// list), or held nowhere at all; and a named skill the dispatched round does not carry being said
+// to be skipped in the brief instead of dropped silently. What one round is handed of the skills
+// it may use — including the machine's own copy — is guarded by tests/wiki-dispatch.test.ts and
+// tests/skill-catalog.test.ts; what each machine is handed as a node-side mirror by
+// tests/skill-sync.test.ts.
 import './guard.ts';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { claudeAdapter } from '../adapters/claude.ts';
 import type { Account } from '../runner/snapshot.ts';
-import { prepareSnapshot } from '../runner/snapshot.ts';
 import { createDispatcher } from '../service/dispatcher.ts';
 import type { RunRow } from '../service/ledger.ts';
 import {
   claudeTier, DISPATCH_TUNED, fixture, holdMachine, memoryLogins, readOnlyEverywhere, testMachine, tuned, USER,
-  type Fixture,
+  writeSkill,
 } from './helpers.ts';
 
 const ACCOUNT: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } };
-
-// One skill of the data directory's skills folder: a real <slug>/SKILL.md the ledger's own scan
-// reads. Returns the id a Task names.
-function writeSkill(f: Fixture, slug: string, fields: { name?: string; description?: string; body?: string } = {}): string {
-  const dir = join(f.dir, 'skills', slug);
-  mkdirSync(dir, { recursive: true });
-  const name = fields.name ?? slug;
-  const frontmatter = [
-    '---',
-    `name: ${JSON.stringify(name)}`,
-    `description: ${JSON.stringify(fields.description ?? '要用它时')}`,
-    '---',
-  ].join('\n');
-  writeFileSync(join(dir, 'SKILL.md'), `${frontmatter}\n\n${fields.body ?? `# ${name}\n\n1. 先核对，再动手\n`}`);
-  return `dir-${slug}`;
-}
 
 function setup(t: TestContext) {
   const f = fixture(t);
@@ -130,28 +113,17 @@ test('a Task whose named skill no machine may run is not left stalled in the que
   assert.notEqual(f.task(task.id).state, 'queued', '不许永远排队');
 });
 
-test('a Task naming a skill the round no longer carries is told it was skipped, not silently dropped', (t) => {
-  const f = fixture(t);
-  const login = f.login;
-  const task = f.queuedTask();
-  const prepared = (wiki?: { sections: string }) => prepareSnapshot(task, login.login, { claude: claudeAdapter }, {
-    timeoutMs: 60_000,
-    ...(wiki === undefined ? {} : { wiki: { pins: [], sections: wiki.sections, files: [] } }),
-    namedSkills: ['dir-gone'],
-  });
-
-  // The round carries some skill, but not the one the Task named: said in the brief.
-  assert.match(
-    prepared({ sections: '## 技能\n\n- 别的技能（dir-other@7）：要用它时。正文：本文件同目录的 `skills/other/SKILL.md`' }).brief,
-    /任务原指定的技能 `dir-gone` 已退役或当前不适用，已跳过/,
-  );
-
-  // The round carries the named one: nothing is skipped.
-  assert.doesNotMatch(
-    prepared({ sections: '## 指定技能\n\n### 部署（dir-gone@7）\n\n要做的事' }).brief,
-    /已退役或当前不适用/,
-  );
-
-  // The round carries no skill at all: nothing is claimed about the named one.
-  assert.doesNotMatch(prepared().brief, /已退役或当前不适用/);
+test('a Task naming a skill the round no longer carries is told it was skipped, not silently dropped', async (t) => {
+  const { f, dispatcher, launched, queue } = setup(t);
+  const deploy = writeSkill(f, 'deploy', { name: '部署', body: '# 部署\n\n先核对发布记录' });
+  const task = queue({ skillIds: [deploy] });
+  // The skill is switched off after the Task named it: no machine can run it now, and the Task
+  // still moves — the round carries no such skill and says so, rather than going out as if it had.
+  f.ledger.putSkillBinding('deploy', { enabled: false, loading: 'on_demand', project_ids: null, roles: [], machine_ids: null }, USER);
+  await dispatcher.tick();
+  assert.equal(launched.length, 1, '技能没了也要派出去，不能悄悄少给');
+  assert.deepEqual(launched[0]!.task_id, task.id);
+  const snapshot = JSON.parse(f.run(launched[0]!.id).snapshot_json) as { brief: string; round_skills?: { missing: string[] } };
+  assert.match(snapshot.brief, /任务原指定的技能 `dir-deploy` 已退役或当前不适用，已跳过/);
+  assert.deepEqual(snapshot.round_skills?.missing, [deploy]);
 });

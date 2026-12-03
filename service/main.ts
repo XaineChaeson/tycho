@@ -86,7 +86,7 @@ import { nameIsSafe, readReleaseIntent, readReleaseResult, registeredPackage, wr
 import { createInbounds } from './inbound.ts';
 import { discardSecret, passphraseSecretFile, readSecret, replaceSecret, wecomSecretFile, writeOwnerOnly } from './secrets.ts';
 import { serviceSettings, wikiLimits } from './service-settings.ts';
-import { routerMaterial, routerWikiCitations, routerWikiMaterial } from './router-material.ts';
+import { routerKnowledgeMaterial, routerMaterial, routerWikiCitations } from './router-material.ts';
 import type { Processes, RouterLaunch, TurnObserver } from './session-host.ts';
 import { createSessionHost, routerEnv, RouterUnavailable } from './session-host.ts';
 import { backupConfig, SETTINGS } from './settings.ts';
@@ -1492,10 +1492,11 @@ export async function startService(options: ServiceOptions) {
       toolNamesFor: (projectId, leadId) => tools.namesFor({ projectId, leadId }),
       toolDefinitions: (projectId, leadId) => tools.list({ projectId, leadId }),
       // A project's Router or Domain Lead: the Wiki pages its grants and the lead's own
-      // prefixes read. The prefixes order the reading; the vault's grant decides it.
+      // prefixes read, and the directory skills it may name in a Task. The prefixes order the
+      // reading; the vault's grant decides it.
       knowledge: (projectId, leadId) => {
         const lead = leadId ? ledger.findLead(leadId) : undefined;
-        return routerWikiMaterial(ledger.wiki, projectId, {
+        return routerKnowledgeMaterial(ledger, projectId, {
           pathPrefixes: lead?.wiki_prefixes ?? [],
           catalogTriggerMaxChars: settings.get('wiki.catalogTriggerMaxChars'),
         });

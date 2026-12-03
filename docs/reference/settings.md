@@ -142,9 +142,9 @@ Tycho 的全部运行配置均保存在主机账本中，通过控制台 **「�
 
 | 配置键 | 名称 | 类型 | 默认值 | 生效 | 说明 |
 | --- | --- | --- | --- | --- | --- |
-| `wiki.briefLimitKb` | 每轮说明里的 Wiki 上限 | integer | `24` | 即时 / 下次生效 | 每轮说明中 Wiki 页面的 UTF-8 字节预算。超限时 Tycho 先把较长的常驻页面收进按需目录或折叠目录，仍超限就截断说明，继续派发。 |
-| `wiki.snapshotLimitKb` | 每轮快照里的 Wiki 上限 | integer | `512` | 即时 / 下次生效 | 每轮快照中 Wiki 页面文件的总预算（KiB）。超限时 Tycho 截断或省略放不下的正文，保留引用与提交号并继续派发。 |
-| `wiki.entryLimitKb` | 单个 Wiki 页面正文上限 | integer | `32` | 即时 / 下次生效 | 单个 Wiki 页面正文的上限（KiB）。超限的写入会被拒绝。已发布正文超过当前预算时，Tycho 在本轮副本中标明截断并继续派发。 |
+| `wiki.briefLimitKb` | 每轮说明里的 Wiki 上限 | integer | `24` | 即时 / 下次生效 | 每轮说明中 Wiki 页面与目录技能共用的 UTF-8 字节预算：Wiki 先拟到整个预算，技能段用剩下的。超限时 Tycho 先把较长的常驻页或常驻技能收进目录，再截断说明，继续派发。 |
+| `wiki.snapshotLimitKb` | 每轮快照里的 Wiki 上限 | integer | `512` | 即时 / 下次生效 | 每轮快照中 Wiki 页面文件与目录技能正文文件共用的总预算（KiB）。超限时 Tycho 截断或省略放不下的正文，保留引用与提交号并继续派发。 |
+| `wiki.entryLimitKb` | 单个 Wiki 页面正文上限 | integer | `32` | 即时 / 下次生效 | 单个 Wiki 页面或单份目录技能正文的上限（KiB）。超限的写入会被拒绝。已发布正文超过当前预算时，Tycho 在本轮副本中标明截断并继续派发。 |
 | `wiki.patrolIntervalMs` | 领域 Wiki 自动巡检周期 | duration (hours) | `6h` (21600000 ms) | 即时 / 下次生效 | Host 后台隔多久对全部已接入的领域 Wiki 做一次全局体检（拉取远端最新提交并检查断链、过期复核期限、冲突页与规则对账），不绑定具体项目、不消耗模型额度。填 0 关闭自动巡检。改完下一分钟生效。 |
 | `wiki.patrolSyncRemote` | Wiki 自动巡检时同步远端仓库 | boolean | `true` | 即时 / 下次生效 | 开启后，Host 定期巡检前会自动对配置了 GitHub / 远端地址的 Wiki 执行拉取与增量索引；关闭则仅对本地已有快照运行健康检查。 |
 | `wiki.catalogTriggerMaxChars` | Wiki 目录说明截断长度 | integer | `120` | 即时 / 下次生效 | 按需 Wiki 页面目录行中说明文字的最大字符数。 |

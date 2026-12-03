@@ -60,7 +60,9 @@ function prefix(text: string, bytes: number): string {
   return data.subarray(0, end).toString('utf8');
 }
 
-function fitBody(text: string, bytes: number): string {
+// Cut a text to a UTF-8 byte budget on a character boundary, saying Tycho did it. One cut mark
+// for everything a round's brief carries, whether the material is a page or a skill (§4.1).
+export function fittedText(text: string, bytes: number): string {
   if (size(text) <= bytes) return text;
   if (bytes <= size(cutoff)) return prefix(cutoff, bytes);
   return prefix(text, bytes - size(cutoff)) + cutoff;
@@ -124,7 +126,7 @@ export async function fitWikiForRound(wiki: WikiReader, scope: WikiScope, limits
     const blob = await wiki.readPageForSession(vault.id, ref.page_id, { projectId: scope.projectId, commit: ref.commit_sha });
     if (blob.path !== ref.path || blob.commit_sha !== ref.commit_sha) throw new Error('Wiki 页面与冻结的提交或路径不一致');
     const budget = ref.loading === 'resident' ? limits.entryBytes : Math.min(limits.entryBytes, snapshotBytes);
-    page.body = fitBody(blob.body, budget);
+    page.body = fittedText(blob.body, budget);
     page.clipped = page.body !== blob.body;
     if (ref.loading !== 'resident') snapshotBytes -= page.clipped ? budget : size(page.body);
   }
@@ -198,7 +200,7 @@ function render(pages: FrozenPage[], limits: Limits, hasWikiMcp: boolean): Omit<
       adjusted = true;
       continue;
     }
-    const text = fitBody(row.page.body, Math.min(available, limits.entryBytes));
+    const text = fittedText(row.page.body, Math.min(available, limits.entryBytes));
     if (text !== row.page.body) adjusted = true;
     available -= size(text);
     // Page identifiers and Git paths are user-controlled; never use either as a local filename.

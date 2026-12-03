@@ -86,19 +86,32 @@ test('a task without usable standard content is refused before any run exists', 
   assert.equal(f.ledger.listRuns(task.id).length, 0);
 });
 
-test('a skill the Task names that the fitted sections do not carry is skipped with a note in the brief', (t) => {
+test('a Task-named skill the round does not carry is skipped with a note, and a round with no skills claims nothing', (t) => {
   const f = fixture(t);
   const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g' }, USER);
+  // What the dispatcher fitted for this round (service/skill-catalog.ts): the sections that go
+  // into the brief, the skill files the snapshot carries, and the Task-named skills the applicable
+  // set does not hold at all. The note is said from that decision, not read back out of the text.
   const snapshot = prepareSnapshot(task, LOGIN, EXECUTORS, {
     timeoutMs: RUN_LIMIT_MS,
-    // What `fitWikiForRound` fitted for this round: skills arrive as their `dir-<slug>@<rev>`
-    // lines, and a Task-named skill they do not carry is said to be skipped rather than dropped.
-    wiki: { sections: '- 目录技能 dir-kept@2（skill）', files: [], pins: [] },
-    namedSkills: ['dir-kept', 'gone'],
+    skills: {
+      sections: '- 目录技能（dir-kept@2）：要用它时。',
+      files: [{ path: 'skills/kept/SKILL.md', text: '# 目录技能（dir-kept@2）\n\n要做的事\n' }],
+      missing: ['gone'],
+    },
   });
   assert.match(snapshot.brief, /任务原指定的技能 `gone` 已退役或当前不适用，已跳过/);
   assert.match(snapshot.brief, /dir-kept@2/);
-  assert.doesNotMatch(snapshot.brief, /`dir-kept`[^，]*已退役/);
+  assert.deepEqual(snapshot.round_skills, {
+    sections: '- 目录技能（dir-kept@2）：要用它时。',
+    files: [{ path: 'skills/kept/SKILL.md', text: '# 目录技能（dir-kept@2）\n\n要做的事\n' }],
+    missing: ['gone'],
+  });
+
+  // A round the dispatcher fitted no skills for says nothing about the ones the Task named.
+  const bare = prepareSnapshot(task, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS });
+  assert.doesNotMatch(bare.brief, /已退役或当前不适用/);
+  assert.equal(bare.round_skills, undefined);
 });
 
 test('files split pending inputs from history, and a round from before skills were entries still gets its skill files', (t) => {
@@ -276,7 +289,7 @@ test('roundTurn emits single-line brief/followup prompts and snapshotFiles write
 // brief, and the on-demand page files land beside it for an executor with no Wiki MCP. The
 // rendering itself (which pages fold, which bodies clip) is `fitWikiForRound`'s, tested in
 // tests/wiki-brief.test.ts; here only "recorded as delivered, landed as delivered" is checked.
-test('prepareSnapshot records the round\'s frozen Wiki and writeSnapshot lands its page files', (t) => {
+test('prepareSnapshot records the round\'s frozen Wiki and skills, and writeSnapshot lands their files', (t) => {
   const f = fixture(t);
   const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g' }, USER);
   const commit = 'a'.repeat(40);
@@ -285,13 +298,22 @@ test('prepareSnapshot records the round\'s frozen Wiki and writeSnapshot lands i
     files: [{ path: 'wiki/abc123.md', text: 'ON_DEMAND_BODY', vault_id: 'v', page_id: 'global/E2', commit_sha: commit }],
     pins: [{ vault_id: 'v', effective_commit: commit }],
   };
-  const snapshot = prepareSnapshot(task, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS, wiki });
+  const skills = {
+    sections: '## 技能\n\n需要时读取本文件同目录下对应技能文件：\n\n- 目录技能（dir-kept@2）：要用它时。正文：本文件同目录的 `skills/kept/SKILL.md`',
+    files: [{ path: 'skills/kept/SKILL.md', text: '# 目录技能（dir-kept@2）\n\nSKILL_BODY\n' }],
+    missing: [],
+  };
+  const snapshot = prepareSnapshot(task, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS, wiki, skills });
   assert.deepEqual(snapshot.wiki, wiki, '快照如实记下这一轮的 Wiki 输入');
+  assert.deepEqual(snapshot.round_skills, skills, '快照如实记下这一轮的技能输入');
   assert.match(snapshot.brief, /全局红线/);
   assert.doesNotMatch(snapshot.brief, /ON_DEMAND_BODY/, '按需页正文不内联进简报，只落成快照文件');
+  assert.match(snapshot.brief, /dir-kept@2/);
+  assert.doesNotMatch(snapshot.brief, /SKILL_BODY/, '未同步到机器的技能正文只落成快照文件，不内联');
 
   const dir = mkdtempSync(join(tmpdir(), 'tycho-wiki-snapshot-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeSnapshot(snapshot, dir);
   assert.equal(readFileSync(join(dir, 'wiki', 'abc123.md'), 'utf8'), 'ON_DEMAND_BODY');
+  assert.equal(readFileSync(join(dir, 'skills', 'kept', 'SKILL.md'), 'utf8'), '# 目录技能（dir-kept@2）\n\nSKILL_BODY\n');
 });
