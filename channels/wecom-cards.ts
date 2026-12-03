@@ -167,62 +167,6 @@ export function joinCard(join: JoinAsk): TemplateCard {
 export const joinResultCard = (joinId: string, text: string, status: string): TemplateCard =>
   settledCard({ id: joinTaskId(joinId), title: JOIN_TITLE, text, status, key: `join:${joinId}:done` });
 
-// --- a knowledge proposal (docs/design/knowledge-and-skills.md §3) -----------------------
-
-const KNOWLEDGE_KEY = /^knowledge:([0-9A-Z]{26}):open$/;
-const KNOWLEDGE_TITLE = '知识变更等你点头';
-
-// What a card for a proposal says: a summary, and the way to the page where it is read in
-// full and decided. Nothing on the card decides it: a global entry in particular is approved
-// only after its full text, differences and evidence have been read.
-export interface KnowledgeAsk {
-  id: string;
-  title: string;
-  action: string;
-  scope: string;
-  // Why it waits for the owner (docs/design/knowledge-and-skills.md §3): the only cards there are.
-  reasons: string[];
-  proposedBy: string;
-  evidence: number;
-  verified: number;
-  whenToUse: string;
-}
-
-export function parseKnowledgeKey(key: unknown): string | undefined {
-  const match = typeof key === 'string' ? KNOWLEDGE_KEY.exec(key) : null;
-  return match?.[1];
-}
-
-const knowledgeTaskId = (id: string): string => `knowledge_${id}`;
-
-export function knowledgeCard(ask: KnowledgeAsk, publicUrl?: string): TemplateCard {
-  const code = ask.id.slice(-4).toUpperCase();
-  const lines = [
-    ask.action,
-    `${ask.scope} · 来自 ${ask.proposedBy} · 证据 ${ask.evidence} 条（已核实 ${ask.verified}）`,
-    ask.whenToUse,
-    ...ask.reasons.map((reason) => `要你点头：${reason}`),
-    publicUrl ? '全文、差异和证据在控制台看' : `全文、差异和证据在控制台看，也可回复“同意知识 ${code}”或“驳回知识 ${code} <理由>”`,
-  ];
-  return {
-    card_type: 'button_interaction',
-    task_id: knowledgeTaskId(ask.id),
-    main_title: { title: KNOWLEDGE_TITLE },
-    sub_title_text: clip(lines.join('\n'), BODY_CHARS, '…（全文到控制台看）'),
-    button_list: [{
-      text: publicUrl ? '打开' : '到控制台的知识页看',
-      style: STYLE_RECOMMENDED,
-      key: `knowledge:${ask.id}:open`,
-      ...(publicUrl ? { type: 1 as const, url: `${publicUrl.replace(/\/$/, '')}/#/knowledge/proposals/${ask.id}` } : {}),
-    }],
-  };
-}
-
-// The card once the proposal is no longer waiting: where it stands, and a key that parses to
-// nothing.
-export const knowledgeResultCard = (id: string, text: string, status: string): TemplateCard =>
-  settledCard({ id: knowledgeTaskId(id), title: KNOWLEDGE_TITLE, text, status, key: `knowledge:${id}:done` });
-
 // --- a message the front desk could not place (docs/design/project-sessions.md §2) ------
 
 const ASSIGN_KEY = /^assign:([0-9A-Z]{26}):([0-9A-Z]{26})$/;

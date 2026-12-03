@@ -8,7 +8,6 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { knowledgeTokenStore } from '../service/secrets.ts';
 import { createInbounds } from '../service/inbound.ts';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -116,7 +115,6 @@ test('the real Router reads and writes the ledger, stops when interrupted, and r
     logins: createLogins({ ledger, accounts: createAccounts({ ledger, executors: { claude: claudeAdapter } }), executors: { claude: claudeAdapter } }),
     machines: createMachines({ledger}),
     wecomSecret: { isSet: () => false, set() {} },
-    knowledgeTokens: knowledgeTokenStore(dir),
     inbounds: createInbounds({ ledger, dataDir: dir, skewMs: () => 5 * 60_000, log: () => {} }),
     skillFolder: join(dir, 'skills'),
     doctor: async () => [],

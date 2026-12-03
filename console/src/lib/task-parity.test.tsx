@@ -109,7 +109,6 @@ describe('Wave 2 Cross-View Task Semantics Parity', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     qc.setQueryData(['tasks'], { tasks: [delegated, scheduled, verifying, ownerReady], children: [] });
     qc.setQueryData(['project-files', PROJECT.id], { files: [] });
-    qc.setQueryData(['knowledge'], { entries: [] });
 
     render(
       <QueryClientProvider client={qc}>
@@ -159,7 +158,7 @@ describe('Wave 2 Cross-View Task Semantics Parity', () => {
       router_account: null,
       router_tier: null,
       grants_override: null,
-      knowledge_prefixes: [],
+      wiki_prefixes: [],
       sort_order: 0,
       last_active_at: isoOffset(-5),
       dormant_at: null,
@@ -228,7 +227,7 @@ describe('Wave 2 Cross-View Task Semantics Parity', () => {
         router_account: null,
         router_tier: null,
         grants_override: null,
-        knowledge_prefixes: [],
+        wiki_prefixes: [],
         sort_order: 0,
         last_active_at: isoOffset(-5),
         dormant_at: null,
@@ -265,7 +264,7 @@ describe('Wave 2 Cross-View Task Semantics Parity', () => {
         router_account: null,
         router_tier: null,
         grants_override: null,
-        knowledge_prefixes: [],
+        wiki_prefixes: [],
         sort_order: 1,
         last_active_at: isoOffset(-5),
         dormant_at: null,

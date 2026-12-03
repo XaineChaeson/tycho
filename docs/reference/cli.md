@@ -51,9 +51,10 @@ tycho：个人工作流编排服务
   tycho node <join|run|bridge|status|leave|service>
                              把这台机器接到主机上（机器主动连回来）；子命令的说明见 tycho node help
                              装了之后 tycho node service install 让它开机登录后自动连回来
-  tycho knowledge-mcp [--node] [--url <地址>]
-                             知识 MCP（stdio），给 Claude Code、Codex、dsh、Gemini（agy）挂上；令牌放环境变量
+  tycho wiki-mcp [--node] [--url <地址>]
+                              Wiki MCP（stdio），给 Claude Code、Codex、dsh、Gemini（agy）挂上；令牌放环境变量
                              TYCHO_KNOWLEDGE_TOKEN。--node 经这台机器接入主机的通道去连
+                             （tycho knowledge-mcp 是它改名前的同一条命令）
   tycho project-home help    查看环境身份与离线项目移交命令
   tycho project-directory help  管理可直接访问的其他 Tycho 环境
   tycho config help          查看、覆写与重置配置表（含 internal 参数）

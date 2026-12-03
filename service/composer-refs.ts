@@ -8,31 +8,28 @@ import {
 } from '../shared/skill-catalog.ts';
 import { revisionForDirectorySkill } from './skill-catalog.ts';
 import { poolAllowedForProject } from './node-pools.ts';
-import { wikiPathMatchesPrefixes, wikiProjectMatches } from '../shared/wiki.ts';
-import type { Revision } from './knowledge.ts';
+import { wikiProjectMatches, wikiProjectReachesPath } from '../shared/wiki.ts';
 import { type WikiPageRef } from './wiki.ts';
 import type { NodePoolRecord } from '../shared/node-pools.ts';
 import {
   composerReferenceKey,
   composerReferenceMatchesQuery,
   emptyComposerReferenceTally,
-  type ComposerKnowledgeRef,
+  emptyComposerReferences,
   type ComposerMachineRef,
   type ComposerPoolRef,
   type ComposerReference,
   type ComposerReferenceCatalogue,
-  type ComposerReferences,
   type ComposerSkillOrigin,
   type ComposerSkillRef,
   type ComposerTaskRef,
   type ComposerWikiRef,
 } from '../shared/composer-references.ts';
 
-// The six groups an answer carries, in the order it carries them. What `?scope=` selects among
-// (`ComposerReferences` in shared/composer-references.ts is the same list, group by group).
-export type ComposerCatalogueGroup = keyof ComposerReferences;
-export const COMPOSER_CATALOGUE_GROUPS: readonly ComposerCatalogueGroup[] =
-  ['skills', 'knowledge', 'wiki_pages', 'tasks', 'machines', 'pools'];
+// The five groups an answer carries, in the order it carries them. What `?scope=` selects among.
+// The knowledge group is gone with the SQLite library: the Wiki is the one knowledge store now.
+export const COMPOSER_CATALOGUE_GROUPS = ['skills', 'wiki_pages', 'tasks', 'machines', 'pools'] as const;
+export type ComposerCatalogueGroup = (typeof COMPOSER_CATALOGUE_GROUPS)[number];
 
 // One machine's own skill, as the machine last reported it.
 interface MachineLocalSkill {
@@ -52,7 +49,7 @@ export interface ComposerRefs {
   // `query` narrows every group before its cap; absent or blank is the browse menu. `offset`
   // skips that many entries of every group in the order the group is always returned in, so the
   // same offset always names the same slice. A negative or fractional offset is refused.
-  // `groups` is which of the six the caller asked for (`?scope=`); a group that is not in it is
+  // `groups` is which of the five the caller asked for (`?scope=`); a group that is not in it is
   // not queried at all, and comes back empty with `has_more` false.
   catalogue(
     projectId: string,
@@ -66,15 +63,16 @@ export interface ComposerRefs {
 }
 
 // `?scope=` words and the groups each asks for. `context` is the `@` trigger's own word for
-// everything it offers, so the console does not have to spell five groups out.
+// everything it offers, so the console does not have to spell the groups out. The knowledge group
+// has no word of its own any more: the Wiki group absorbed it, and `@知识` / `@knowledge` reach it
+// as `wiki`.
 const COMPOSER_SCOPE_WORDS: Record<string, readonly ComposerCatalogueGroup[]> = {
   skills: ['skills'],
-  knowledge: ['knowledge'],
   wiki: ['wiki_pages'],
   task: ['tasks'],
   machine: ['machines'],
   pool: ['pools'],
-  context: ['knowledge', 'wiki_pages', 'tasks', 'machines', 'pools'],
+  context: ['wiki_pages', 'tasks', 'machines', 'pools'],
 };
 
 // The `?scope=` parameter as the groups to query. Absent, blank, or a list whose every word is
@@ -97,7 +95,6 @@ export function parseComposerScope(raw: string | null | undefined): Set<Composer
 // How many entries a group offers before anyone types, per group. Small on purpose: a menu
 // scrolled by hand is useful for a few dozen entries, and the answer stays cheap to read.
 const SKILL_BROWSE_LIMIT = 200;
-const KNOWLEDGE_BROWSE_LIMIT = 200;
 // A Wiki vault can hold thousands of pages; the box offers the first few hundred so a read
 // stays cheap. The cap is per vault, applied after the deprecation, prefix and pinned-commit
 // filters — in SQL for the first two, so filtering happens before the cap.
@@ -129,7 +126,6 @@ const SKILL_SCAN_TTL_MS = 2_000;
 // The caps one catalogue build works under.
 interface CatalogueLimits {
   skills: number;
-  knowledge: number;
   wikiPerVault: number;
   tasks: number;
   machines: number;
@@ -138,7 +134,6 @@ interface CatalogueLimits {
 
 const BROWSE: CatalogueLimits = {
   skills: SKILL_BROWSE_LIMIT,
-  knowledge: KNOWLEDGE_BROWSE_LIMIT,
   wikiPerVault: WIKI_PAGES_PER_VAULT,
   tasks: TASK_BROWSE_LIMIT,
   machines: MACHINE_BROWSE_LIMIT,
@@ -146,7 +141,6 @@ const BROWSE: CatalogueLimits = {
 };
 const SEARCH: CatalogueLimits = {
   skills: SEARCH_LIMIT,
-  knowledge: SEARCH_LIMIT,
   wikiPerVault: SEARCH_LIMIT,
   tasks: SEARCH_LIMIT,
   machines: SEARCH_LIMIT,
@@ -155,26 +149,7 @@ const SEARCH: CatalogueLimits = {
 
 // One place per kind says where a reference's fields come from. The menu and the send check both
 // call these, so what the owner picked is spelled exactly like what the Lead receives, and a
-// field that moves (a title, a revision, an origin) moves in one place only.
-
-// A ledger skill's one-line note is what it is for. A legacy revision may still carry role ids,
-// but since v60 a role no longer narrows what a project may use (`knowledge.applicable` reads the
-// project scope alone), so saying "限 N 个职能" here would name a restriction that is not in force.
-const skillDetail = (entry: { when_to_use: string }): string => entry.when_to_use;
-
-function ledgerSkillRef(entry: { id: string; revision: number; title: string; when_to_use: string }): ComposerSkillRef {
-  return {
-    kind: 'skill',
-    id: `ledger:${entry.id}`,
-    ref_id: entry.id,
-    slug: null,
-    title: entry.title,
-    detail: skillDetail(entry),
-    origin: 'ledger',
-    revision: entry.revision,
-    machine_id: null,
-  };
-}
+// field that moves (a title, an origin) moves in one place only.
 
 function directorySkillRef(skill: DirectorySkill): ComposerSkillRef {
   return {
@@ -204,28 +179,13 @@ function machineSkillRef(machineId: string, skill: MachineLocalSkill): ComposerS
   };
 }
 
-// The one place a knowledge reference's fields are decided. `loading` and `project_ids` come
-// from the revision the owner picked, not from whatever is in force now: an older revision may
-// have been resident or project-scoped when the current one is not, and the Lead is told which
-// revision was meant (shared/composer-references.ts).
-function knowledgeRef(fields: { id: string; revision: number; title: string; when_to_use: string; project_ids: string[] | null; loading: Revision['loading'] }): ComposerKnowledgeRef {
-  return {
-    kind: 'knowledge',
-    id: fields.id,
-    revision: fields.revision,
-    title: fields.title,
-    detail: fields.when_to_use,
-    scope: fields.project_ids === null ? 'global' : 'project',
-    loading: fields.loading,
-  };
-}
-
 type WikiVaultRef = { id: string; name: string; effective_commit: string | null };
 
 function wikiRef(vault: WikiVaultRef, page: WikiPageRef): ComposerWikiRef {
   return {
     kind: 'wiki', vault_id: vault.id, vault: vault.name, page_id: page.page_id,
     path: page.path, title: page.title || page.path, summary: page.summary,
+    loading: page.loading === 'resident' ? 'resident' : 'on_demand',
     detail: vault.name + ' · ' + page.path, commit: vault.effective_commit, indexed_commit: page.commit_sha,
   };
 }
@@ -279,11 +239,11 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
   function pagesFor(vault: Vault, trees: WikiTrees): WikiPageRef[] {
     return vault.effective_commit
       ? trees.get(treeKey(vault)) ?? []
-      : ledger.wiki.listPageRefs(vault.id, { pathPrefixes: vault.effective_path_prefixes });
+      : ledger.wiki.listPageRefs(vault.id, { pathPrefixes: vault.effective_path_prefixes, projectId: vault.grant.project_id });
   }
 
   const visiblePage = (vault: Vault, page: WikiPageRef) =>
-    page.status !== 'deprecated' && wikiPathMatchesPrefixes(page.path, vault.effective_path_prefixes)
+    page.status !== 'deprecated' && wikiProjectReachesPath(page.path, vault.grant.project_id, vault.effective_path_prefixes)
       && wikiProjectMatches(page.projects, vault.grant.project_id);
 
   function checkSelectedCommit(vault: Vault, wanted: ComposerWikiRef) {
@@ -327,15 +287,8 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
 
   function projectAccess(projectId: string) {
     let visible: Map<string, MachineRecord> | undefined;
-    let bindings: ReturnType<Ledger['entryMachines']> | undefined;
     const machines = () => visible ??= new Map(ledger.composerMachines(projectId).map((m) => [m.id, m]));
-    const entryBindings = () => bindings ??= ledger.entryMachines();
-    const allowsEntry = (id: string) => {
-      const map = entryBindings();
-      const bound = Object.hasOwn(map, id) ? map[id] : null;
-      return bound == null || bound.some((machine) => machines().has(machine));
-    };
-    return { machines, allowsEntry, excludedEntries: () => Object.keys(entryBindings()).filter((id) => !allowsEntry(id)) };
+    return { machines };
   }
 
   async function buildCatalogue(
@@ -351,15 +304,13 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
     const trees = groups.has('wiki_pages') ? await prepareWiki(projectId) : null;
     // Read current permissions after Git yields. If the commit changed there is no matching tree.
     const access = projectAccess(projectId);
-    // Drop invisible entries at the source so they cannot consume a browse page or its lookahead.
-    const excludedIds = groups.has('skills') || groups.has('knowledge') ? access.excludedEntries() : [];
 
     // Skills, told apart by origin. Each entry's `id` is its own identity and is the only thing
-    // deduped: a ledger entry is `ledger:<entry id>`, a host directory skill `host:<slug>`, and a
-    // skill a machine reported `machine:<machine id>:<slug>` — two machines carrying the same
-    // slug stay two entries, and none of the three shadows another. What a Task's `skill_ids`
-    // takes is `ref_id`: the ledger entry's id, or `dir-<slug>` for a host directory skill;
-    // null for a machine's own skill, which no `skill_ids` can name (shared/composer-references.ts).
+    // deduped: a host directory skill is `host:<slug>`, and a skill a machine reported is
+    // `machine:<machine id>:<slug>` — two machines carrying the same slug stay two entries, and
+    // neither shadows the other. What a Task's `skill_ids` takes is `ref_id`: `dir-<slug>` for a
+    // host directory skill; null for a machine's own skill, which no `skill_ids` can name
+    // (shared/composer-references.ts).
     const skills: ComposerSkillRef[] = [];
     if (groups.has('skills')) {
       const skillIds = new Set<string>();
@@ -369,9 +320,6 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
         skillIds.add(key);
         skills.push(reference);
       };
-
-      const rows = ledger.listEntryRefs({ kind: 'skill', projectId, excludedIds, limit: browseWindow(query, offset, limits.skills) });
-      for (const entry of rows) pushSkill(ledgerSkillRef(entry));
 
       for (const skill of scanSkills().skills) {
         if (!directorySkillAllowed(skill, access.machines(), projectId)) continue;
@@ -385,13 +333,6 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
       for (const machine of access.machines().values()) {
         for (const skill of deps.localSkills(machine.id) ?? []) pushSkill(machineSkillRef(machine.id, skill));
       }
-    }
-
-    let knowledge: ComposerKnowledgeRef[] = [];
-    if (groups.has('knowledge')) {
-      const rows = ledger.listEntryRefs({ kind: 'knowledge', projectId, excludedIds, limit: browseWindow(query, offset, limits.knowledge) });
-      knowledge = rows
-        .map(knowledgeRef).filter((ref) => composerReferenceMatchesQuery(ref, query));
     }
 
     const wikiPages: ComposerWikiRef[] = [];
@@ -425,7 +366,6 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
       : [];
 
     const skillPage = pageOf(skills.filter((skill) => composerReferenceMatchesQuery(skill, query)), offset, limits.skills);
-    const knowledgePage = pageOf(knowledge, offset, limits.knowledge);
     const taskPage = pageOf(tasks, offset, limits.tasks);
     const machinePage = pageOf(machines.filter((machine) => composerReferenceMatchesQuery(machine, query)), offset, limits.machines);
     const poolPage = pageOf(pools.filter((pool) => composerReferenceMatchesQuery(pool, query)), offset, limits.pools);
@@ -434,17 +374,18 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
     // none of it; the groups that were read say whether the window or the cap left rows over.
     const has_more = emptyComposerReferenceTally();
     has_more.skills = skillPage.more;
-    has_more.knowledge = knowledgePage.more;
     has_more.wiki_pages = wikiMore;
     has_more.tasks = taskPage.more;
     has_more.machines = machinePage.more;
     has_more.pools = poolPage.more;
 
+    // The groups this service has nothing to offer under come from the shared shape, empty: the
+    // knowledge group is one of them now that the Wiki is the only knowledge store.
     return {
+      ...emptyComposerReferences(),
       project_id: projectId,
       generated_at: new Date().toISOString(),
       skills: skillPage.items,
-      knowledge: knowledgePage.items,
       wiki_pages: wikiPages,
       tasks: taskPage.items,
       machines: machinePage.items,
@@ -488,7 +429,9 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
         case 'skill':
           return resolveSkill(projectId, wanted, access);
         case 'knowledge':
-          return resolveKnowledge(projectId, wanted, access);
+          // A reference persisted while the ledger held knowledge: there is no store to read it
+          // from any more, so it is refused rather than answered from a different one.
+          return refuse(wanted);
         case 'wiki': {
           const vault = grants.find((v) => v.id === wanted.vault_id);
           if (!vault || !trees) return refuse(wanted);
@@ -521,20 +464,14 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
     return requested.map(one);
   }
 
-  // A skill's identity says which of the three origins it is; the client's own `origin`, `slug`
-  // and `ref_id` are not read at all. Each origin is checked the way the menu checks it.
+  // A skill's identity says which origin it is; the client's own `origin`, `slug` and `ref_id`
+  // are not read at all. Each origin is checked the way the menu checks it.
   function resolveSkill(
     projectId: string,
     wanted: ComposerReference & { kind: 'skill' },
     access: ReturnType<typeof projectAccess>,
   ): ComposerSkillRef {
     const id = wanted.id;
-    if (id.startsWith('ledger:')) {
-      const entry = ledger.getEntry(id.slice('ledger:'.length));
-      if (entry === undefined || entry.kind !== 'skill' || entry.state !== 'active') return refuse(wanted);
-      if (!access.allowsEntry(entry.id) || (entry.project_ids !== null && !entry.project_ids.includes(projectId))) return refuse(wanted);
-      return ledgerSkillRef(entry);
-    }
     if (id.startsWith('host:')) {
       const slug = id.slice('host:'.length);
       const skill = ledger.scanSkills().skills.find((each) => each.slug === slug);
@@ -552,31 +489,6 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
       return machineSkillRef(machineId, skill);
     }
     return refuse(wanted);
-  }
-
-  // The entry has to be one this project may use at all (active, and global or scoped to it), the
-  // revision has to really exist, and that revision's own scope has to cover this project too: an
-  // entry that was project-scoped when the revision was written and global now (or the other way
-  // round) must not hand one project's private revision to another. The revision the owner picked
-  // is what the Lead is told about — title, detail, scope and loading all come from that revision,
-  // not from the one in force now — so picking an older revision is a different reference, not a
-  // silent upgrade (shared/composer-references.ts `composerReferenceKey`).
-  function resolveKnowledge(
-    projectId: string,
-    wanted: ComposerReference & { kind: 'knowledge' },
-    access: ReturnType<typeof projectAccess>,
-  ): ComposerKnowledgeRef {
-    const entry = ledger.getEntry(wanted.id);
-    if (entry === undefined || entry.kind !== 'knowledge' || entry.state !== 'active') return refuse(wanted);
-    if (!access.allowsEntry(entry.id) || (entry.project_ids !== null && !entry.project_ids.includes(projectId))) return refuse(wanted);
-    const revision = ledger.readRevision(wanted.id, wanted.revision);
-    if (revision === undefined) {
-      throw new InputError(`知识条目 ${wanted.id} 的修订 ${wanted.revision} 不存在：${referenceText(wanted)}`);
-    }
-    if (revision.project_ids !== null && !revision.project_ids.includes(projectId)) {
-      throw new InputError(`知识条目 ${wanted.id} 的修订 ${wanted.revision} 不在本项目范围内：${referenceText(wanted)}`);
-    }
-    return knowledgeRef(revision);
   }
 
   return { catalogue, resolve };

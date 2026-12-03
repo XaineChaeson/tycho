@@ -131,15 +131,8 @@ function command(turn: Turn, extra: string[] = []): Launch {
   };
 }
 
-// Where the CLI reads instructions for every session (docs/spike/global-entry.md): every file
-// in the rules directory of its configuration directory is a user memory file of its own,
-// beside CLAUDE.md, so tycho has a file of its own there and never touches the owner's CLAUDE.md.
-const ENTRY_FILE = 'rules/tycho-knowledge.md';
+// Where the CLI keeps its own configuration directory.
 const EXECUTOR_HOME = { env: 'CLAUDE_CONFIG_DIR', dir: '.claude' };
-const GLOBAL_ENTRY = {
-  home: EXECUTOR_HOME,
-  file: ENTRY_FILE,
-};
 // Auto memory passes through natively; tycho does not disable Claude's own memory.
 const MEMORY = { scope: 'shared' as const };
 // What a machine lists of the CLI's own configuration, spending nothing (the same recordings):
@@ -625,7 +618,6 @@ export const claudeAdapter: Adapter = {
   resumable: true,
   permissionModes: PERMISSION_MODES,
   home: EXECUTOR_HOME,
-  globalEntry: GLOBAL_ENTRY,
   memory: MEMORY,
   config: CONFIG,
   // Measured with setup-token on 2026-11-12: /api/oauth/usage needs user:profile;

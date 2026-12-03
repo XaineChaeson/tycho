@@ -1,4 +1,4 @@
-// Guards the list of logins a setting holds (the knowledge logins) against: its order lost
+// Guards the list of logins a setting holds (a tier's dispatch order) against: its order lost
 // between what the owner types and what is sent, an empty box sent as one empty name instead of
 // "none named", the names shown as raw ids or as one run-together string, and an untouched
 // list read as changed because two equal lists are two objects.
@@ -7,7 +7,7 @@ import { sameSetting, settingField, settingShown, settingValue } from './setting
 import type { Setting } from './types.ts';
 
 const item: Setting = {
-  key: 'knowledge.logins', group: '知识', title: '知识任务用哪些登录', help: '', type: 'logins', empty: '你所有的登录都能用',
+  key: 'dispatch.order.standard', group: '执行', title: '标准档先用哪些登录', help: '', type: 'logins', empty: '你所有的登录都能用',
   default: [], value: ['g2', 'h1/claude'], restart: false, stored: true, overridden: true, updated_at: null, updated_by: null,
 };
 const logins = [

@@ -1,14 +1,12 @@
-// Native <dataDir>/skills/ directory catalog, top-level Registry Map validation,
-// safe atomic ledger-to-SKILL.md materializer, and Project x Role effective context calculator.
-// Zero runtime dependencies (Node 24 built-ins only).
-import { createHash, randomBytes } from 'node:crypto';
-import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type Dirent } from 'node:fs';
+// Native <dataDir>/skills/ directory catalog, top-level Registry Map validation, and
+// Project x Machine effective context calculator. Zero runtime dependencies (Node 24 built-ins only).
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync, statSync, type Dirent } from 'node:fs';
 import { join } from 'node:path';
-import { LOADINGS, type Loading } from '../shared/knowledge.ts';
+import { WIKI_LOADINGS, type WikiLoading } from '../shared/wiki.ts';
 import {
   DEFAULT_SKILL_BINDING,
   directorySkillId,
-  isDirectorySkillId,
   type DirectorySkill,
   type EffectiveContextItem,
   type EffectiveContextReport,
@@ -19,26 +17,25 @@ import {
   type SkillRegistryMap,
 } from '../shared/skill-catalog.ts';
 import { InputError } from './errors.ts';
-import { bytes, type Entry, type KnowledgeLimits } from './knowledge.ts';
-import { briefSections, givenAll, knowledgeOverLimit } from './knowledge-brief.ts';
+import { fittedText, wikiMachineNote } from './wiki-brief.ts';
+import type { WikiLimits } from './wiki-limits.ts';
 
 export const MAX_SKILL_FILE_BYTES = 256 * 1024;
 const MAX_FALLBACK_DESC_CHARS = 300;
 const RESERVED_WINDOWS_NAMES = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/;
-const LEDGER_MARKER_RE = /<!--\s*tycho-ledger:\s*([^\s@>]+)@(\d+)\s*-->/;
-const LEADING_MARKER_LINE_RE = /^[ \t]*<!--\s*tycho-ledger:\s*([^\s@>]+)@(\d+)\s*-->[ \t]*(?:\r?\n|$)/;
 const BLOCK_SCALAR_HEADER_RE = /^([|>])(?:([+-])(\d*)|(\d*)([+-]?))(?:[ \t]+#.*)?$/;
 
 export interface ParsedSkillMarkdown {
   name: string;
   description: string;
   body: string;
-  managedLedgerId: string | null;
 }
 
 const compareCodePoint = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 const clip = (value: string, max: number): string => (value.length > max ? `${value.slice(0, max - 1)}…` : value);
+
+const utf8Bytes = (text: string): number => Buffer.byteLength(text, 'utf8');
 
 const WINDOWS_ILLEGAL_SLUG_RE = /[<>:"|?*\x00-\x1f]/;
 
@@ -196,19 +193,6 @@ function parseFrontmatterFields(frontmatter: string): Record<string, string> {
   return fields;
 }
 
-function stripLeadingMarker(text: string): { id: string | null; rest: string } {
-  let rest = text;
-  let id: string | null = null;
-  while (true) {
-    const trimmedStart = rest.replace(/^(?:[ \t]*\r?\n)+/, '');
-    const match = LEADING_MARKER_LINE_RE.exec(trimmedStart);
-    if (!match) break;
-    if (id === null) id = match[1]!;
-    rest = trimmedStart.slice(match[0].length);
-  }
-  return { id, rest };
-}
-
 function fallbackDescription(body: string, fallbackName: string): string {
   const lines = body.split(/\r?\n/).map((line) => line.trim());
   const prose = lines.find(
@@ -224,10 +208,8 @@ function fallbackDescription(body: string, fallbackName: string): string {
 }
 
 export function parseSkillMarkdown(raw: string, fallbackName: string): ParsedSkillMarkdown {
-  const withoutBom = raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
-  const beforeFm = stripLeadingMarker(withoutBom);
-  let managedLedgerId = beforeFm.id;
-  const text = beforeFm.rest;
+  // A file may carry a BOM or leading blank lines; the frontmatter is only read from the top.
+  const text = (raw.startsWith('\uFEFF') ? raw.slice(1) : raw).replace(/^(?:[ \t]*\r?\n)+/, '');
 
   let fields: Record<string, string> = {};
   let bodyRaw = text;
@@ -239,16 +221,11 @@ export function parseSkillMarkdown(raw: string, fallbackName: string): ParsedSki
     bodyRaw = text.slice(fmMatch[0].length);
   }
 
-  const afterFm = stripLeadingMarker(bodyRaw);
-  if (managedLedgerId === null && afterFm.id !== null) {
-    managedLedgerId = afterFm.id;
-  }
-
-  const body = afterFm.rest.trim();
+  const body = bodyRaw.trim();
   const name = fields.name?.trim() || fallbackName;
   const description = fields.description?.trim() || fallbackDescription(body, fallbackName);
 
-  return { name, description, body, managedLedgerId };
+  return { name, description, body };
 }
 
 // ---- Registry Map normalization & validation ----
@@ -265,8 +242,8 @@ export function normalizeBinding(raw: unknown): SkillRegistryBinding {
   }
   const obj = raw as Record<string, unknown>;
   const enabled = typeof obj.enabled === 'boolean' ? obj.enabled : DEFAULT_SKILL_BINDING.enabled;
-  const loading: Loading = (LOADINGS as readonly unknown[]).includes(obj.loading)
-    ? (obj.loading as Loading)
+  const loading: WikiLoading = (WIKI_LOADINGS as readonly unknown[]).includes(obj.loading)
+    ? (obj.loading as WikiLoading)
     : DEFAULT_SKILL_BINDING.loading;
 
   let projectIds: string[] | null = null;
@@ -349,10 +326,10 @@ export function validateSkillBinding(
     throw new InputError('enabled 必须是布尔值');
   }
 
-  if (!(LOADINGS as readonly unknown[]).includes(obj.loading)) {
-    throw new InputError(`加载方式只能是 ${LOADINGS.join('、')}`);
+  if (!(WIKI_LOADINGS as readonly unknown[]).includes(obj.loading)) {
+    throw new InputError(`加载方式只能是 ${WIKI_LOADINGS.join('、')}`);
   }
-  const loading = obj.loading as Loading;
+  const loading = obj.loading as WikiLoading;
 
   const projectSet = new Set(knownProjects);
   let projectIds: string[] | null;
@@ -449,7 +426,7 @@ export function scanSkillDirectory(skillsDir: string, registry: SkillRegistryMap
       continue;
     }
 
-    if (bytes(raw) > MAX_SKILL_FILE_BYTES) {
+    if (utf8Bytes(raw) > MAX_SKILL_FILE_BYTES) {
       ignored.push({ name: slug, reason: 'SKILL.md 超过 256 KiB 上限（已忽略）' });
       continue;
     }
@@ -465,18 +442,19 @@ export function scanSkillDirectory(skillsDir: string, registry: SkillRegistryMap
       name: parsed.name,
       description: parsed.description,
       body: parsed.body,
-      bytes: bytes(parsed.body),
+      bytes: utf8Bytes(parsed.body),
       sha256,
       rel_path: `skills/${slug}/SKILL.md`,
       binding,
-      managed_ledger_id: parsed.managedLedgerId,
+      // No SKILL.md is written by tycho any more; kept for the shared shape only.
+      managed_ledger_id: null,
     });
   }
 
   return { dir: skillsDir, skills, ignored };
 }
 
-// ---- Directory skills -> Entry[] adapter for dispatch & unified applicable ----
+// ---- Directory skills: revisions, applicability and the effective context over them ----
 
 // Deterministic positive integer derived from the first 7 hex chars of sha256 (max 0x0fffffff).
 export function revisionFromHash(sha256: string): number {
@@ -486,20 +464,22 @@ export function revisionFromHash(sha256: string): number {
 
 // Effective revision for a directory skill: combines content sha256 AND active loading mode so
 // toggling on_demand <-> resident invalidates in-flight snapshots and cached executor sessions.
-export function revisionForDirectorySkill(sha256: string, loading: Loading): number {
+export function revisionForDirectorySkill(sha256: string, loading: WikiLoading): number {
   const combined = createHash('sha256').update(`${sha256}\0${loading}`, 'utf8').digest('hex');
   return revisionFromHash(combined);
 }
 
+// The directory skills this project and machine may use, global ones first and each group by
+// slug. A skill bound to machines is only offered on one of them; an empty machine list is
+// fail-closed.
 export function applicableDirectorySkills(
   skillsDir: string,
   registry: SkillRegistryMap,
   projectId: string | null,
   machineId: string | null = null,
-): Entry[] {
+): DirectorySkill[] {
   const { skills } = scanSkillDirectory(skillsDir, registry);
   const matched = skills.filter((skill) => {
-    if (skill.managed_ledger_id !== null) return false;
     const { enabled, project_ids: projects, machine_ids: machines } = skill.binding;
     if (!enabled) return false;
     if (projects !== null && (projectId === null || !projects.includes(projectId))) return false;
@@ -514,41 +494,12 @@ export function applicableDirectorySkills(
     binding.project_ids === null ? 0 : 1;
 
   matched.sort((a, b) => rank(a) - rank(b) || compareCodePoint(a.slug, b.slug));
-
-  return matched.map((skill): Entry => ({
-    id: skill.id,
-    revision: revisionForDirectorySkill(skill.sha256, skill.binding.loading),
-    kind: 'skill',
-    title: skill.name,
-    when_to_use: skill.description,
-    body: skill.body,
-    project_ids: skill.binding.project_ids === null ? null : [...skill.binding.project_ids],
-    loading: skill.binding.loading,
-    roles: [],
-    proposal_id: '',
-    published_by: 'directory',
-    published_at: '',
-    reviewed_at: null,
-    created_at: '',
-    state: 'active',
-    retired_at: null,
-    retired_by: null,
-    retired_reason: null,
-    replaced_by: null,
-  }));
+  return matched;
 }
 
-// ---- Safe atomic ledger-to-SKILL.md materializer & retire cleaner ----
-
-export type MaterializableEntry = Pick<Entry, 'id' | 'revision' | 'title' | 'when_to_use' | 'body' | 'state'>;
-
-const shortIdSuffix = (id: string): string => {
-  const cleaned = id.toLowerCase().replace(/[^a-z0-9]/g, '');
-  return cleaned.slice(-6) || 'ledger';
-};
-
+// Deterministic, filesystem-safe directory name a migration gives a skill it places on disk.
 export function slugForLedgerEntry(title: string, id: string): string {
-  const suffix = shortIdSuffix(id);
+  const suffix = id.toLowerCase().replace(/[^a-z0-9]/g, '').slice(-6) || 'ledger';
   const ascii = title
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
@@ -561,220 +512,241 @@ export function slugForLedgerEntry(title: string, id: string): string {
   return ascii;
 }
 
-function readManagedLedgerIdNoFollow(dirPath: string): string | null {
-  try {
-    const dirStat = lstatSync(dirPath);
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
-    const skillFile = join(dirPath, 'SKILL.md');
-    const fileStat = lstatSync(skillFile);
-    if (fileStat.isSymbolicLink() || !fileStat.isFile() || fileStat.size > MAX_SKILL_FILE_BYTES) return null;
-    const raw = readFileSync(skillFile, 'utf8');
-    return parseSkillMarkdown(raw, '').managedLedgerId;
-  } catch {
-    return null;
-  }
-}
-
-function findManagedDir(skillsDir: string, entryId: string): string | null {
-  let entries: Dirent[];
-  try {
-    const dirStat = statSync(skillsDir);
-    if (!dirStat.isDirectory()) return null;
-    entries = readdirSync(skillsDir, { withFileTypes: true }).sort((a, b) => compareCodePoint(a.name, b.name));
-  } catch {
-    return null;
-  }
-  for (const entry of entries) {
-    if (entry.name.startsWith('.') || isUnsafeSlug(entry.name)) continue;
-    const childPath = join(skillsDir, entry.name);
-    if (readManagedLedgerIdNoFollow(childPath) === entryId) {
-      return childPath;
-    }
-  }
-  return null;
-}
-
-function pathExistsNoFollow(target: string): boolean {
-  try {
-    lstatSync(target);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code !== 'ENOENT';
-  }
-}
-
-function renderManagedSkillMarkdown(entry: MaterializableEntry): string {
-  const name = JSON.stringify(entry.title);
-  const description = JSON.stringify(entry.when_to_use);
-  const body = entry.body.trim();
-  return `---\nname: ${name}\ndescription: ${description}\n---\n<!-- tycho-ledger: ${entry.id}@${entry.revision} -->\n\n${body}\n`;
-}
-
-export function materializeLedgerEntry(
-  skillsDir: string,
-  entry: MaterializableEntry,
-): { path: string; skippedReason?: string } {
-  const existingManaged = findManagedDir(skillsDir, entry.id);
-
-  if (entry.state === 'retired') {
-    if (existingManaged === null) {
-      return { path: '', skippedReason: '未找到对应的托管技能目录' };
-    }
-    const st = lstatSync(existingManaged);
-    if (st.isSymbolicLink() || !st.isDirectory()) {
-      return { path: join(existingManaged, 'SKILL.md'), skippedReason: '目标是符号链接或非目录，拒绝删除' };
-    }
-    rmSync(existingManaged, { recursive: true, force: true });
-    return { path: join(existingManaged, 'SKILL.md') };
-  }
-
-  mkdirSync(skillsDir, { recursive: true });
-
-  let targetDir = existingManaged;
-  if (targetDir === null) {
-    const baseSlug = slugForLedgerEntry(entry.title, entry.id);
-    const suffix = shortIdSuffix(entry.id);
-    const baseCandidate = join(skillsDir, baseSlug);
-    if (!pathExistsNoFollow(baseCandidate)) {
-      targetDir = baseCandidate;
-    } else {
-      const suffixedSlug = baseSlug.endsWith(`-${suffix}`) ? baseSlug : `${baseSlug}-${suffix}`;
-      let candidate = join(skillsDir, suffixedSlug);
-      let attempt = 2;
-      while (pathExistsNoFollow(candidate)) {
-        if (attempt > 100) {
-          return { path: candidate, skippedReason: '目标目录已被占用且无法分配安全目录名' };
-        }
-        candidate = join(skillsDir, `${suffixedSlug}-${attempt}`);
-        attempt += 1;
-      }
-      targetDir = candidate;
-    }
-  }
-
-  mkdirSync(targetDir, { recursive: true });
-  const targetStat = lstatSync(targetDir);
-  if (targetStat.isSymbolicLink() || !targetStat.isDirectory()) {
-    return { path: join(targetDir, 'SKILL.md'), skippedReason: '目标目录是链接或非常规目录，已跳过写入' };
-  }
-
-  const finalPath = join(targetDir, 'SKILL.md');
-  if (pathExistsNoFollow(finalPath)) {
-    const existingFileStat = lstatSync(finalPath);
-    if (existingFileStat.isSymbolicLink() || !existingFileStat.isFile()) {
-      return { path: finalPath, skippedReason: '目标 SKILL.md 是链接或非常规文件，已跳过写入' };
-    }
-  }
-
-  const content = renderManagedSkillMarkdown(entry);
-  const tmpPath = join(targetDir, `.SKILL.md.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
-  try {
-    writeFileSync(tmpPath, content, 'utf8');
-    renameSync(tmpPath, finalPath);
-  } catch (err) {
-    try {
-      rmSync(tmpPath, { force: true });
-    } catch {
-      // Ignore cleanup failure for temp file.
-    }
-    throw err;
-  }
-
-  return { path: finalPath };
-}
-
-export function syncManagedSkills(
-  skillsDir: string,
-  entries: readonly MaterializableEntry[],
-  onError?: (entryId: string, err: unknown) => void,
-): void {
-  const activeIds = new Set<string>();
-  for (const entry of entries) {
-    if (entry.state === 'active') activeIds.add(entry.id);
-    try {
-      materializeLedgerEntry(skillsDir, entry);
-    } catch (err) {
-      if (onError) onError(entry.id, err);
-    }
-  }
-
-  // Prune any orphaned managed directories (e.g. entries physically deleted when a project was deleted).
-  let dirEntries: Dirent[];
-  try {
-    const dirStat = statSync(skillsDir);
-    if (!dirStat.isDirectory()) return;
-    dirEntries = readdirSync(skillsDir, { withFileTypes: true }).sort((a, b) => compareCodePoint(a.name, b.name));
-  } catch {
-    return;
-  }
-  for (const dirEntry of dirEntries) {
-    if (dirEntry.name.startsWith('.') || isUnsafeSlug(dirEntry.name)) continue;
-    const childPath = join(skillsDir, dirEntry.name);
-    const managedId = readManagedLedgerIdNoFollow(childPath);
-    if (managedId === null || activeIds.has(managedId)) continue;
-    try {
-      const st = lstatSync(childPath);
-      if (st.isSymbolicLink() || !st.isDirectory()) continue;
-      rmSync(childPath, { recursive: true, force: true });
-    } catch (err) {
-      if (onError) onError(managedId, err);
-    }
-  }
-}
-
 // ---- Effective Context Calculator ----
 
+const SKILL_RULE = '以下为本任务适用的技能（引用写 `编号@修订号`）；与任务目标或验收标准冲突时以验收标准为准。';
+const SKILL_CATALOG_RULE = '需要时读取本文件同目录下对应技能文件：';
+const CATALOG_TRIGGER_CHARS = 120;
+
+// Keep catalog lines compact so verbose skill descriptions never bloat every round's brief.
+function compactTrigger(raw: string, maxChars = CATALOG_TRIGGER_CHARS): string {
+  const limit = Math.max(16, Math.floor(maxChars));
+  const single = raw.replace(/\s+/g, ' ').trim();
+  if (single.length <= limit) return single;
+  return `${single.slice(0, limit - 1).trimEnd()}…`;
+}
+
+const citationOf = (skill: DirectorySkill): string =>
+  `${skill.id}@${revisionForDirectorySkill(skill.sha256, skill.binding.loading)}`;
+
+function skillText(skill: DirectorySkill, level = '###'): string {
+  return `${level} ${skill.name}（${citationOf(skill)}）\n\n什么时候用：${skill.description}\n\n${skill.body.trim()}\n`;
+}
+
+// Where a round's snapshot carries a skill's text: the path its catalog line names. One path, so a
+// line never points at a file the snapshot did not write.
+export const skillFile = (skill: Pick<DirectorySkill, 'slug'>): string => `skills/${skill.slug}/SKILL.md`;
+
+const catalogLine = (skill: DirectorySkill, omitted = false): string =>
+  omitted
+    ? `- ${skill.name}（${citationOf(skill)}）：${compactTrigger(skill.description)}（快照体积受限，正文未附带）`
+    : `- ${skill.name}（${citationOf(skill)}）：${compactTrigger(skill.description)}。正文：本文件同目录的 \`${skillFile(skill)}\``;
+
+// How one round's brief and snapshot carry the skills of its scope. `nativeSyncedIds` are already
+// in the executor's own skill directories on the target machine, so an on-demand one is named
+// rather than copied. `foldedIds` are rendered as catalog lines although their binding says
+// resident: the round had to shorten them to fit. `omittedIds` have no text in the snapshot, and
+// their catalog line says so.
+export interface SkillShaping {
+  nativeSyncedIds?: ReadonlySet<string>;
+  foldedIds?: ReadonlySet<string>;
+  omittedIds?: ReadonlySet<string>;
+}
+
+// A resident skill's text goes into every brief by definition, so only an on-demand one can be
+// left to the machine's own copy (docs/design/knowledge-and-skills.md §4.1).
+const heldNatively = (skill: DirectorySkill, shaping: SkillShaping): boolean =>
+  skill.binding.loading === 'on_demand' && (shaping.nativeSyncedIds?.has(skill.id) ?? false);
+
+const fullText = (skill: DirectorySkill, shaping: SkillShaping): boolean =>
+  skill.binding.loading === 'resident' && !(shaping.foldedIds?.has(skill.id) ?? false);
+
+// The skill sections of a round's brief: the resident skills in full, the ones the Task named in
+// full (or as a one-line native call when the machine already holds them), then the catalog of the
+// rest, whose text the snapshot carries. The rendering of one skill is the same wherever it lands.
+export function skillSections(
+  entries: readonly DirectorySkill[],
+  projectName: string,
+  named: readonly string[] = [],
+  shaping: SkillShaping = {},
+): string {
+  if (entries.length === 0) return '';
+  const namedSet = new Set(named);
+  const resident = entries.filter((skill) => fullText(skill, shaping));
+  const catalog = entries.filter((skill) => !fullText(skill, shaping));
+  const chosen = catalog.filter(({ id }) => namedSet.has(id));
+  const listed = catalog.filter((skill) => !namedSet.has(skill.id) && !heldNatively(skill, shaping));
+  const part = (heading: string, list: readonly DirectorySkill[]): string =>
+    list.length === 0 ? '' : `## ${heading}\n\n${list.map((skill) => skillText(skill)).join('\n')}\n`;
+  const global = resident.filter(({ binding }) => binding.project_ids === null);
+  const project = resident.filter(({ binding }) => binding.project_ids !== null);
+  const catalogSection = listed.length === 0
+    ? ''
+    : `## 技能\n\n${SKILL_CATALOG_RULE}\n\n${listed.map((skill) => catalogLine(skill, shaping.omittedIds?.has(skill.id) ?? false)).join('\n')}\n\n`;
+  const namedLine = (skill: DirectorySkill): string => heldNatively(skill, shaping)
+    ? `- ${skill.name}（${citationOf(skill)}）：本技能已同步至本机执行器技能目录，请直接按原生技能调用并遵循。\n`
+    : skillText(skill);
+  const namedSection = chosen.length === 0 ? '' : `## 指定技能\n\n${chosen.map(namedLine).join('\n')}\n`;
+  const body = `${part('全局技能', global)}${part(`项目技能（${projectName}）`, project)}${catalogSection}${namedSection}`;
+  return body === '' ? '' : `${SKILL_RULE}\n\n${body}`;
+}
+
+export interface FittedSkills {
+  // The brief's skill material, fitted to what the round's Wiki left of the budget.
+  sections: string;
+  // The skill texts this snapshot carries, for a skill the target machine has no native copy of.
+  files: { path: string; text: string }[];
+  // The Task-named skills the scope does not hold at all: retired, switched off, or out of this
+  // project's or this machine's range. Said in the brief, never dropped silently.
+  missing: string[];
+}
+
+export interface FitSkillsInput {
+  // The skills this project x this machine may use (applicableDirectorySkills).
+  entries: readonly DirectorySkill[];
+  projectName: string;
+  named?: readonly string[];
+  nativeSyncedIds?: ReadonlySet<string>;
+  limits: WikiLimits;
+  // What the round's Wiki took of the same budgets, so one setting governs both (§4.1).
+  taken?: { briefBytes?: number; snapshotBytes?: number };
+}
+
+// Fits one round's skills within the budgets the Wiki already took its share of (§4.1). A single
+// body over the per-body cap is cut, the longest resident bodies become catalog lines, and what
+// still does not fit is cut — each step saying so in the brief. Fitting never blocks a dispatch,
+// and a Task-named skill the scope does not hold is reported in `missing`.
+export function fitSkillsForRound(input: FitSkillsInput): FittedSkills {
+  const named = [...(input.named ?? [])];
+  const namedSet = new Set(named);
+  const known = new Set(input.entries.map(({ id }) => id));
+  const missing = named.filter((id) => !known.has(id));
+  if (input.entries.length === 0) return { sections: '', files: [], missing };
+
+  const briefBytes = Math.max(0, input.limits.briefBytes - (input.taken?.briefBytes ?? 0));
+  const snapshotBytes = Math.max(0, input.limits.snapshotBytes - (input.taken?.snapshotBytes ?? 0));
+  const warnings: string[] = [];
+  const entries = input.entries.map((skill) => {
+    if (utf8Bytes(skill.body) <= input.limits.entryBytes) return skill;
+    warnings.push(`${citationOf(skill)} 正文超出单条上限，已由 Tycho 截断`);
+    return { ...skill, body: fittedText(skill.body, input.limits.entryBytes) };
+  });
+
+  const folded = new Set<string>();
+  const shaping: SkillShaping = {
+    ...(input.nativeSyncedIds === undefined ? {} : { nativeSyncedIds: input.nativeSyncedIds }),
+    foldedIds: folded,
+  };
+  const sectionsOf = (omittedIds?: ReadonlySet<string>): string =>
+    skillSections(entries, input.projectName, named, omittedIds === undefined ? shaping : { ...shaping, omittedIds });
+  let sections = sectionsOf();
+  if (utf8Bytes(sections) > briefBytes) {
+    // The longest resident bodies go to catalog lines first, the way the Wiki's own fitting works.
+    // A resident skill the Task named keeps its text: the hard cut below is what says otherwise.
+    const residents = entries
+      .filter((skill) => skill.binding.loading === 'resident' && !namedSet.has(skill.id))
+      .sort((a, b) => utf8Bytes(b.body) - utf8Bytes(a.body));
+    const foldedNames: string[] = [];
+    for (const skill of residents) {
+      if (utf8Bytes(sections) <= briefBytes) break;
+      folded.add(skill.id);
+      foldedNames.push(citationOf(skill));
+      sections = sectionsOf();
+    }
+    if (foldedNames.length > 0) warnings.push(`常驻技能超出说明上限，已将 ${foldedNames.join('、')} 转为按需目录`);
+  }
+
+  // Texts nobody will read natively: the on-demand skills the Task did not name and the machine
+  // does not hold. What does not fit is left out, and its catalog line says so rather than
+  // pointing at a file that is not there.
+  const carried = entries.filter((skill) => !fullText(skill, shaping)
+    && !namedSet.has(skill.id) && !heldNatively(skill, shaping));
+  const files: { path: string; text: string }[] = [];
+  const omitted: string[] = [];
+  let used = 0;
+  for (const skill of carried) {
+    const text = skillText(skill, '#');
+    if (used + utf8Bytes(text) > snapshotBytes) {
+      omitted.push(skill.id);
+      continue;
+    }
+    used += utf8Bytes(text);
+    files.push({ path: skillFile(skill), text });
+  }
+  if (omitted.length > 0) {
+    const names = omitted.map((id) => citationOf(entries.find((skill) => skill.id === id)!));
+    warnings.push(`快照技能文件超出上限，已省略 ${names.join('、')} 的正文`);
+    sections = sectionsOf(new Set(omitted));
+  }
+
+  if (utf8Bytes(sections) > briefBytes) warnings.push('技能说明超出上限，已由 Tycho 截断');
+  const warning = warnings.length > 0 ? warnings.join('；') : undefined;
+  if (warning !== undefined) sections = `> 注意：${warning}。\n\n${sections}`;
+  if (utf8Bytes(sections) > briefBytes) sections = fittedText(sections, briefBytes);
+  return { sections, files, missing };
+}
+
+// What a project's Router or a Domain Lead carries of the directory skills (§4.2): one line per
+// skill it may name in a Task, with the same citation a round's brief renders. The Router reads no
+// skill body — the text travels to the Worker that runs it.
+export function routerSkillsCatalog(
+  entries: readonly DirectorySkill[],
+  options: { catalogTriggerMaxChars?: number } = {},
+): string {
+  if (entries.length === 0) return '';
+  const maxChars = options.catalogTriggerMaxChars ?? CATALOG_TRIGGER_CHARS;
+  const lines = entries.map((skill) => `- ${skill.name}（${citationOf(skill)}，${skill.binding.loading === 'resident' ? '常驻，每轮全文进说明' : '按需，点名后进说明'}）：`
+    + `${compactTrigger(skill.description, maxChars)}${wikiMachineNote(skill.binding.machine_ids ?? undefined, undefined)}`);
+  return `[tycho 技能] 技能目录（建任务用 skill_ids 点名；正文随这一轮发给执行器）：\n${lines.join('\n')}`;
+}
+
 export function buildEffectiveContext(input: {
-  entries: readonly Entry[];
+  entries: readonly DirectorySkill[];
   project: { id: string; name: string } | null;
   machine?: { id: string; host: string } | null;
   registry?: SkillRegistryMap;
-  entryMachines?: EntryMachinesMap;
-  limits: KnowledgeLimits;
+  limits: WikiLimits;
   named?: readonly string[];
 }): EffectiveContextReport {
   const namedList = input.named ?? [];
   const namedSet = new Set(namedList);
   const registry = input.registry ?? {};
-  const entryMachines = input.entryMachines ?? {};
 
   const resident: EffectiveContextItem[] = [];
   const onDemand: EffectiveContextItem[] = [];
+  let snapshotBytes = 0;
 
-  for (const entry of input.entries) {
-    const isDir = isDirectorySkillId(entry.id);
-    const slug = isDir ? entry.id.slice(4) : null;
-    const machineIds = isDir
-      ? (slug !== null && Object.hasOwn(registry, slug) ? registry[slug]!.machine_ids : null)
-      : (Object.hasOwn(entryMachines, entry.id) ? entryMachines[entry.id]! : null);
+  for (const skill of input.entries) {
+    const machineIds = Object.hasOwn(registry, skill.slug) ? registry[skill.slug]!.machine_ids : null;
     const item: EffectiveContextItem = {
-      id: entry.id,
-      title: entry.title,
-      when_to_use: entry.when_to_use,
-      loading: entry.loading,
-      origin: isDir ? 'directory' : 'ledger',
-      kind: entry.kind,
-      project_ids: entry.project_ids === null ? null : [...entry.project_ids],
-      roles: [...entry.roles],
+      id: skill.id,
+      title: skill.name,
+      when_to_use: skill.description,
+      loading: skill.binding.loading,
+      origin: 'directory',
+      kind: 'skill',
+      project_ids: skill.binding.project_ids === null ? null : [...skill.binding.project_ids],
+      roles: [...skill.binding.roles],
       machine_ids: machineIds === null ? null : [...machineIds],
-      revision: isDir ? null : entry.revision,
-      slug,
-      bytes: bytes(entry.body),
+      revision: null,
+      slug: skill.slug,
+      bytes: utf8Bytes(skill.body),
     };
-    const isResident = entry.loading === 'resident' || (entry.kind === 'skill' && namedSet.has(entry.id));
+    const isResident = skill.binding.loading === 'resident' || namedSet.has(skill.id);
     if (isResident) {
       resident.push(item);
     } else {
       onDemand.push(item);
+      snapshotBytes += utf8Bytes(skillText(skill, '#'));
     }
   }
 
   const projectName = input.project?.name ?? '';
-  const sections = briefSections(input.entries, projectName, namedList);
-  const given = givenAll(input.entries, namedList);
-  const briefBytes = bytes(sections);
-  const snapshotBytes = given.reduce((sum, each) => sum + (each.text === undefined ? 0 : bytes(each.text)), 0);
-  const overLimit = knowledgeOverLimit(input.entries, sections, input.limits, undefined, namedList) ?? null;
+  const sections = skillSections(input.entries, projectName, namedList);
+  const briefBytes = utf8Bytes(sections);
+  const overLimit = briefBytes > input.limits.briefBytes || snapshotBytes > input.limits.snapshotBytes
+    ? `技能上下文超出预算：brief ${briefBytes}/${input.limits.briefBytes} 字节，snapshot ${snapshotBytes}/${input.limits.snapshotBytes} 字节`
+    : null;
 
   return {
     project_id: input.project?.id ?? null,

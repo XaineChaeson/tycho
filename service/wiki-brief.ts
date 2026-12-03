@@ -1,16 +1,19 @@
 // Build one round's Wiki input from immutable Git objects. Authorization can change while Git is reading.
 import { createHash } from 'node:crypto';
-import { isGlobalWikiPage, normalizeWikiPathPrefixes, wikiCitation, wikiPathMatchesPrefixes, wikiProjectMatches } from '../shared/wiki.ts';
-import type { KnowledgeLimits } from './knowledge.ts';
+import { isGlobalWikiPage, normalizeWikiPathPrefixes, wikiCitation, wikiPathMatchesPrefixes, wikiProjectMatches, wikiProjectReachesPath } from '../shared/wiki.ts';
+import type { WikiLimits } from './wiki-limits.ts';
 import type { WikiPageRef, WikiService } from './wiki.ts';
 
 type WikiReader = Pick<WikiService, 'ensureDefaultVault' | 'projectVaultGrants' | 'pagesAtCommit' | 'readPageForSession'>;
 type Grant = ReturnType<WikiReader['projectVaultGrants']>[number];
-type Limits = Pick<KnowledgeLimits, 'entryBytes' | 'briefBytes' | 'snapshotBytes'>;
+type Limits = WikiLimits;
 
 interface WikiScope {
   projectId: string;
   machineId?: string;
+  // A domain lead's own read scope. It is a priority boost, never a filter: a page the lead
+  // named sorts first and survives a tight budget first, and a project's resident pages and the
+  // shared `env/`/`playbooks/` pages stay visible whatever the lead asked for (P0-2).
   pathPrefixes?: readonly string[];
   today?: string;
 }
@@ -21,6 +24,10 @@ interface FrozenPage {
   global: boolean;
   projectOnly: boolean;
   overdue: boolean;
+  // The lead's scope names this page: it goes to the front of its section.
+  boosted: boolean;
+  // A host round that filters by no machine still reads which machines a page is meant for.
+  machineNote: string;
   body?: string;
   clipped?: boolean;
 }
@@ -53,18 +60,37 @@ function prefix(text: string, bytes: number): string {
   return data.subarray(0, end).toString('utf8');
 }
 
-function fitBody(text: string, bytes: number): string {
+// Cut a text to a UTF-8 byte budget on a character boundary, saying Tycho did it. One cut mark
+// for everything a round's brief carries, whether the material is a page or a skill (§4.1).
+export function fittedText(text: string, bytes: number): string {
   if (size(text) <= bytes) return text;
   if (bytes <= size(cutoff)) return prefix(cutoff, bytes);
   return prefix(text, bytes - size(cutoff)) + cutoff;
 }
 
-function scoped(ref: WikiPageRef, vault: Grant, scope: WikiScope, leadPrefixes: readonly string[]) {
+// Who may read a page at all. A lead's own prefixes are deliberately absent: they order the
+// reading, they do not decide it. The room invariant is part of it: another project's
+// `projects/<room>/` is out whatever the grant says (`wikiProjectReachesPath`).
+function scoped(ref: WikiPageRef, vault: Grant, scope: WikiScope) {
   return ref.status !== 'deprecated'
-    && wikiPathMatchesPrefixes(ref.path, vault.effective_path_prefixes)
-    && wikiPathMatchesPrefixes(ref.path, leadPrefixes)
+    && wikiProjectReachesPath(ref.path, scope.projectId, vault.effective_path_prefixes)
     && wikiProjectMatches(ref.projects, scope.projectId)
-    && (ref.machines === undefined || (scope.machineId !== undefined && ref.machines.includes(scope.machineId)));
+    // A round that runs on one machine sees only what that machine may run. The host's own
+    // Router and Leads have no machine of their own: they see every page, and the machines a
+    // page is meant for are written on its line so the boundary is not lost (P0-4).
+    && (scope.machineId === undefined || ref.machines === undefined || ref.machines.includes(scope.machineId));
+}
+
+// The machines a page is meant for, said on the page's own line when the reader has no machine of
+// its own — the host's Router and Leads (P0-4). A reader that is a machine gets nothing: the filter
+// has already decided for it. One vocabulary, so the brief and the Router's material agree.
+export function wikiMachineNote(machines: readonly string[] | undefined, machineId: string | undefined): string {
+  if (machineId !== undefined || machines === undefined || machines.length === 0) return '';
+  return ' [仅限机器: ' + machines.map(singleLine).join('、') + ']';
+}
+
+function machineNoteOf(ref: WikiPageRef, scope: WikiScope): string {
+  return wikiMachineNote(ref.machines, scope.machineId);
 }
 
 export async function fitWikiForRound(wiki: WikiReader, scope: WikiScope, limits: Limits, hasWikiMcp: boolean): Promise<FittedWiki> {
@@ -78,16 +104,22 @@ export async function fitWikiForRound(wiki: WikiReader, scope: WikiScope, limits
     const commit = vault.effective_commit;
     if (!commit) continue;
     for (const ref of await wiki.pagesAtCommit(vault.id, vault.repo_path, commit)) {
-      if (!scoped(ref, vault, scope, leadPrefixes)) continue;
+      if (!scoped(ref, vault, scope)) continue;
       const global = isGlobalWikiPage(ref.path, ref, vault);
       const projectOnly = !global && (ref.projects === undefined
         ? ref.path.startsWith('projects/' + scope.projectId + '/')
         : ref.projects.length === 1 && ref.projects[0] === scope.projectId);
-      pages.push({ vault, ref, global, projectOnly, overdue: !!ref.review_after && ref.review_after < today });
+      pages.push({
+        vault, ref, global, projectOnly, overdue: !!ref.review_after && ref.review_after < today,
+        boosted: leadPrefixes.length > 0 && wikiPathMatchesPrefixes(ref.path, leadPrefixes),
+        machineNote: machineNoteOf(ref, scope),
+      });
     }
   }
 
-  pages.sort((a, b) => Number(b.global) - Number(a.global) || a.vault.id.localeCompare(b.vault.id) || a.ref.path.localeCompare(b.ref.path));
+  pages.sort((a, b) => Number(b.boosted) - Number(a.boosted)
+    || Number(b.global) - Number(a.global)
+    || a.vault.id.localeCompare(b.vault.id) || a.ref.path.localeCompare(b.ref.path));
   let snapshotBytes = limits.snapshotBytes;
   for (const page of pages) {
     const { ref, vault } = page;
@@ -95,7 +127,7 @@ export async function fitWikiForRound(wiki: WikiReader, scope: WikiScope, limits
     const blob = await wiki.readPageForSession(vault.id, ref.page_id, { projectId: scope.projectId, commit: ref.commit_sha });
     if (blob.path !== ref.path || blob.commit_sha !== ref.commit_sha) throw new Error('Wiki 页面与冻结的提交或路径不一致');
     const budget = ref.loading === 'resident' ? limits.entryBytes : Math.min(limits.entryBytes, snapshotBytes);
-    page.body = fitBody(blob.body, budget);
+    page.body = fittedText(blob.body, budget);
     page.clipped = page.body !== blob.body;
     if (ref.loading !== 'resident') snapshotBytes -= page.clipped ? budget : size(page.body);
   }
@@ -109,7 +141,7 @@ export async function fitWikiForRound(wiki: WikiReader, scope: WikiScope, limits
     pins.push({ vault_id: vault.id, effective_commit: vault.effective_commit });
   }
   const allowed = new Set(pins.map((pin) => pin.vault_id));
-  const ready = pages.filter(({ ref, vault }) => allowed.has(vault.id) && scoped(ref, current.get(vault.id)!, scope, leadPrefixes));
+  const ready = pages.filter(({ ref, vault }) => allowed.has(vault.id) && scoped(ref, current.get(vault.id)!, scope));
   return { pins, ...render(ready, limits, hasWikiMcp) };
 }
 
@@ -119,7 +151,7 @@ function render(pages: FrozenPage[], limits: Limits, hasWikiMcp: boolean): Omit<
   const rows = pages.map((page) => {
     const { vault, ref } = page;
     const cite = wikiCitation(vault.id, ref.page_id, ref.commit_sha);
-    const label = singleLine(ref.title) + '（' + singleLine(cite) + '）' + (page.overdue ? ' [待复核]' : '');
+    const label = singleLine(ref.title) + '（' + singleLine(cite) + '）' + (page.overdue ? ' [待复核]' : '') + page.machineNote;
     if (page.clipped) adjusted = true;
     return { page, label, body: page.body ?? '', resident: ref.loading === 'resident', line: '- ' + label + ' ' + singleLine(ref.summary) };
   });
@@ -169,7 +201,7 @@ function render(pages: FrozenPage[], limits: Limits, hasWikiMcp: boolean): Omit<
       adjusted = true;
       continue;
     }
-    const text = fitBody(row.page.body, Math.min(available, limits.entryBytes));
+    const text = fittedText(row.page.body, Math.min(available, limits.entryBytes));
     if (text !== row.page.body) adjusted = true;
     available -= size(text);
     // Page identifiers and Git paths are user-controlled; never use either as a local filename.

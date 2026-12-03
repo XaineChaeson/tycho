@@ -14,9 +14,12 @@ import { Db, SCHEMA_VERSION, verifySnapshot } from '../service/db.ts';
 import type { Fixture } from './helpers.ts';
 import { fixture, USER } from './helpers.ts';
 
+// v61: the SQLite knowledge store and the frozen cross-project reference table are gone; the
+// Wiki tables (wiki_vault/wiki_grant/wiki_page/wiki_proposal) are what carries knowledge now.
+// A new schema version whose tables nobody listed here would verify again — that is what the
+// exact list guards.
 const TABLES = [
-  'account', 'approval', 'change', 'cross_project_ref', 'front_desk', 'im_group_binding', 'im_group_context', 'inbound_key', 'inbound_receipt_reply', 'inbound_source', 'input', 'knowledge', 'knowledge_client', 'knowledge_evidence', 'knowledge_proposal',
-  'knowledge_revision', 'login_state', 'machine', 'machine_invite', 'machine_login', 'machine_login_refusal', 'machine_material', 'message', 'node_pool', 'outbox', 'perf_lead_poll', 'perf_task_state',
+  'account', 'approval', 'change', 'front_desk', 'im_group_binding', 'im_group_context', 'inbound_key', 'inbound_receipt_reply', 'inbound_source', 'input', 'login_state', 'machine', 'machine_invite', 'machine_login', 'machine_login_refusal', 'machine_material', 'message', 'node_pool', 'outbox', 'perf_lead_poll', 'perf_task_state',
   'project', 'project_file', 'project_files_cleanup', 'project_lead', 'push', 'router_call', 'router_context', 'router_exchange', 'router_segment', 'router_template', 'run', 'setting', 'skill_source', 'task', 'task_contract', 'trigger_cursor', 'trigger_fire',
   'trigger_rule', 'usage', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'wiki_vault', 'work_cleanup',
 ];

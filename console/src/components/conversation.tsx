@@ -288,25 +288,24 @@ function isTaskResumable(task: Task): boolean {
 }
 
 // Where a reference badge leads: the page that holds the thing named, and inside it the thing
-// itself. A Wiki page is read in the wiki pane's reader, so its vault, its page and the commit
-// this project reads it at ride in the address; a machine and a pool are rows of the machines
-// page, named the same way. A ledger skill is a knowledge entry, so its badge leads to that
-// entry's page — named by the `ref_id` a Task's `skill_ids` takes, not by the catalogue identity
-// (`ledger:<编号>`) the menu knows it by. A skill that lives only in a machine's or the host's own
-// directory has no entry page, so its badge stays text.
+// itself. A Wiki page is read in the knowledge base's reader, so its vault, its page and the
+// commit this project reads it at ride in the address; a machine and a pool are rows of the
+// machines page, named the same way. A host directory skill is managed on the skills page, which
+// the address asks for it by slug. There is no ledger entry page any more, and a skill that lives
+// only in one machine's own directory has no page of its own: those badges stay text.
 export function referencePath(reference: ComposerReference): string | null {
   switch (reference.kind) {
     case 'skill':
-      return reference.origin === 'ledger' && reference.ref_id !== null
-        ? `/knowledge/entries/${encodeURIComponent(reference.ref_id)}`
+      return reference.origin === 'directory' && reference.slug !== null
+        ? `/skills?skill=${encodeURIComponent(reference.slug)}`
         : null;
-    // The revision rides along: the entry page selects the one the owner picked, so the badge
-    // opens the revision the Lead was told about rather than whatever is in force now.
-    case 'knowledge': return `/knowledge/entries/${encodeURIComponent(reference.id)}?revision=${reference.revision}`;
+    // A reference persisted while the ledger held knowledge: the store it named is gone, so
+    // there is nothing to open. The badge is shown as text rather than sent nowhere.
+    case 'knowledge': return null;
     // The vault, the page and the commit this project reads it at all ride along: the reader opens
     // the page the badge names, and reads the version the Lead was given rather than the current
     // index. A page with no fixed commit (nothing pinned, nothing published) leaves it out.
-    case 'wiki': return `/knowledge?view=wiki&vault=${encodeURIComponent(reference.vault_id)}&page=${encodeURIComponent(reference.page_id)}${reference.commit ? `&commit=${encodeURIComponent(reference.commit)}` : ''}`;
+    case 'wiki': return `/wiki?vault=${encodeURIComponent(reference.vault_id)}&page=${encodeURIComponent(reference.page_id)}${reference.commit ? `&commit=${encodeURIComponent(reference.commit)}` : ''}`;
     case 'task': return `/task/${reference.id}`;
     case 'machine': return `/machines?machine=${encodeURIComponent(reference.id)}`;
     case 'pool': return `/machines?pool=${encodeURIComponent(reference.id)}`;

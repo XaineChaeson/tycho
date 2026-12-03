@@ -4,9 +4,10 @@
 
 ## 原则
 
-- **任务与派发**（[派发档位与跨模型独立复核](docs/design/roles-and-tiers.md)，账本 v60）。任务默认 standard，可选 light；按目标选机、选池和挂载 Skill。常规修复由原 Worker 核实边界与接口。可逆决策自主推进，独立复核默认关闭，开启时按绑定产物排除作者执行器；项目 grants 和主人拍板决定验收与外部副作用。
+- **任务与派发**（[派发档位与跨模型独立复核](docs/design/roles-and-tiers.md)，账本 v61）。任务默认 standard，可选 light；按目标选机、选池和挂载 Skill。常规修复由原 Worker 核实边界与接口。可逆决策自主推进，独立复核默认关闭，开启时按绑定产物排除作者执行器；项目 grants 和主人拍板决定验收与外部副作用。
 - **跨执行器通用能力一律收口到 `ADAPTERS` 契约，核心编排层禁止写死执行器名称。** 负责人回合内实时插入能力（`routerSteer: RouterSteerCapability`，类型定义在 `shared/adapter-types.ts`，`Adapter` 必填）在 `adapters/` 为全部 4 个执行器显式声明：`codex`（`app-server` `turn/steer`）与 `gemini`（`agy acp --stdio` `>= 1.5.0` 并发 `session/prompt`）声明 `supported: true`；`claude`（`stream-json` 拒绝 `control_request` `steer`）与 `dsh`（未开启 `canRoute`，headless 单次退出且 ACP 拒绝并发 `session/prompt`）声明 `supported: false` 并附上游协议原因。`service/session-host.ts`、`node/lead-turn.ts`、`service/remote-lead-turns.ts` 统一经 `routerSteerCapability()` / `supportsRouterSteer()` 判定；`scripts/check-architecture.ts`（`no-hardcoded-steer-executor`、`require-adapter-router-steer`、`no-new-orchestration-executor-branch`）与 `tests/router-steer-conformance.test.ts` 对此执行机械门禁。新增任何跨执行器通用能力均须按此模式在 `Adapter` 显式表态，严禁只适配单个执行器或在编排层写 `executor === '...'` 门禁。
 
+- **知识只有一处：Git Wiki。** 账本 v61 起知识和技能都不是账本条目。知识是 `<dataDir>/wiki/` 下的 Git Markdown 库，对外只有 `list_wiki`／`search_wiki`／`read_wiki`／`write_wiki`（`service/library.ts`），写入过目录写策略、凭据扫描、人类锁定区与页级 CAS 四道门。控制台上知识库在 `/wiki`，技能在 `/skills`。
 - **不确定性如实报告；预期内的事自己处理，不找人。** 任何崩溃后，账本、进程、外部现场三者的关系要么被核实，要么标为未知并如实显示。机器被销毁、失联是预期内的事：按规则判定旧执行已不在，自动接续，只在时间线上留记录。账号的额度用完也是：让账号歇一阵、任务换账号或等着，不打扰主人（`auth` 不是：它不会自己恢复，停下来找主人）。只有规则处理不了的才找主人。不承诺恰好一次：接续的一轮先核对现场。
 - **节点与执行器。** 节点发布协议与既有看守入口保持兼容，各模式每次 poll 报版；常驻池节点保留接入参数并在空闲时跟版。执行器定位、能力、原生权限与只读约束各由其声明或已有入口管理；探针和 Worker 共用启动规则。 [完整约束](docs/design/maintenance-contracts.md#节点与执行器)
 - **待传输出有界**（docs/design/nodes.md §1.5，账本 schema43、节点协议7的 `bounded_output:1`）。新 Run 必须冻结格式1并先预留；适配器 reader 和物理 spool 各守自己的边界，超限仍排空、held待核实，不用尾段恢复正式报告。结果处置和原结算同事务；改派/删除后的释放仍须持久原身份依据，未知材料不自动清。旧无字段 Run 才走 legacy，不添加测试专用 fallback；不得改供应商原生权限。schema43 不由只换回789程序回退。
@@ -21,7 +22,7 @@
 - 规则、brief、代码只写执行器和档位，不写模型名，不传 `-m`/`--model`。
 - **派发只用两个算力档。** `light`（轻量档）与 `standard`（标准档）在 `shared/tiers.ts` 中定义，任务默认使用标准档。每份登录分别配置各档的模型和推理强度。轻量档未配置时，`resolveTier` 取同一登录的标准档内容。
 - **独立复核**以冻结产物、任务修订和异源执行器为依据。对复核任务，取源后销毁托管 GitHub Token，复核回执须含 verdict。原生 Harness 负责单机执行。
-- **来源与知识。** 任务按 bindingKey 钉来源，复核按冻结产物。知识与技能同一账本，提议冻结、按范围把关、事务发布。派发固定修订，超预算降级或截断。Wiki 按页 CAS，全局常驻页须审批。机器的全局投影以发布集合区分归属。 [完整约束](docs/design/maintenance-contracts.md#来源与知识)
+- **来源与知识。** 任务按 bindingKey 钉来源，复核按冻结产物。知识只有一处：主机数据目录里的 Git Markdown Wiki（默认 `<dataDir>/wiki/`，零配置建库，历史页面按授权的提交读取），派发把常驻页正文和其余页目录随快照送达，超预算降级或截断。技能与它正交：`<dataDir>/skills/<slug>/SKILL.md` 加账本绑定，另有 Git 技能源。 [完整约束](docs/design/maintenance-contracts.md#来源与知识)
 
 - **配置与登录。** 设置只在控制台改，秘密保存在 secrets。登录与机器到派发才组合，本机登录仅在原机使用。用量在产生处记一次，额度和身份代次绑定。 [完整约束](docs/design/maintenance-contracts.md#配置与登录)
 
@@ -45,7 +46,7 @@
 | 改动面 | 文档站和维护入口 |
 | --- | --- |
 | 控制台 UI、视觉、导航 | 改对应的架构、运维、快速上手、账号指南、客户端页或站点首页；路由和导航同步 `docs/design/console.md`，界面图随真实页面更新。 |
-| 控制面、执行器模型、档位、复核、MCP | 改相关 `docs/guide/` 指南或配置与 CLI 参考；默认值同步双语 README，知识工具名和 grants 同步知识指南的表。 |
+| 控制面、执行器模型、档位、复核、MCP | 改相关 `docs/guide/` 指南或配置与 CLI 参考；默认值同步双语 README，四个 Wiki 工具名和 grants 同步知识指南的表。 |
 | 安装、部署、升级、自启 | 改快速上手、远程接入、运维或 CLI 参考；部署入口变化同步 `docs/deploy.md`。 |
 
 路径门禁和本地复现方法见 [站点维护说明](CONTRIBUTING.md)。历史证据标明版本并限在明确的历史段落，当前操作说明须可用。
@@ -55,8 +56,6 @@
 远程分管确认未送达时，保留上下文，消息回队，仅该分管退避重试。可能已送达时保留原回合及令牌，退避续查。瞬态写 `remote_notice`，停摆写 `error`。见 [domain-leads.md §5.2](docs/design/domain-leads.md#52-内网机器托管placement--machine节点协议-node_protocol--7-能力协商扩展)。Node 在 poll 直接读最后完成的输出容量与引用快照，状态查询只读分管回合内存。
 
 - 产物名由 `service/releases.ts` 的跨平台规则校验，允许合法 Unicode，拒绝控制字符及不可见的格式字符，单个文件名最多 255 个 UTF-8 字节。任务页从轮次当前登记下载文件并核对摘要，取回失败在交付产物区展示。任务上线结果以安装器写回的轮次和尝试编号为依据，宿主机升级记录在设置页查看。
-
-- 原生知识入口的多发布方修复按 [knowledge-publisher-ownership.md](docs/design/knowledge-publisher-ownership.md) 实施。发布集合身份与项目归属服务身份不同；不为投影启用 ProjectHome，不按摘要接管旧格式，也不把新格式能挡旧写方说成旧检查器兼容。主机和它的节点使用同一持久发布集合编号；来源主机和端口仅作展示。固定知识检查识别所有发布方的新旧投影，未知格式不能当作不存在。SQLite侧文件仅作互斥，不存第二份知识；完成线包含独立复审和受控共享原生目录的真实链路验收。
 
 - 额度页只合并已确认属于同一个人订阅的登录。登录凭据和派发状态仍按各自的登录记账。额度读取的 401 绑定发出请求的凭据引用，429 按响应是否带有效窗口呈现。详见 [usage.md](docs/design/usage.md)。
 
@@ -79,7 +78,7 @@
 
 Worker 诊断正文保留按 `site.diagnosticEvents`、`site.diagnosticLimitKb` 和 `retention.endedDays` 控制。Runner 的 `diagnosticsPolicy` 是数量及字节预算的唯一来源，硬解析安全界独立保留。裁剪留下缺口和持久游标，任务回执、摘要和状态仍由账本保存。发送结果未确认经 `DeliveryUncertainError` 立即停止自动重试；主人确认收到只记通知审计，不重发、不验收任务。
 
-回执里无法识别的报告引用保留为带问题的报告元数据，读取前拒绝；独立复核绑定登记的文件和正式报告。回执声明「最后一条消息」的报告属于正式交付，随被采用的首次结算写入同一事务的 `run.report`，不依赖诊断保留期。正文、摘要与来源只有一份，列表投影不带正文，文件和最后回复共用既有报告读取入口。历史恢复、报告审阅与知识引用的边界只在 [派发档位与跨模型独立复核](docs/design/roles-and-tiers.md) 定义；不可从诊断尾巴补成完整报告，也不可重新结算或采用旧修订的迟到结果。知识 MCP 提议结果按 [knowledge-and-skills.md §4.3](docs/design/knowledge-and-skills.md) 的授权投影，不作为原始报告的读取入口。
+回执里无法识别的报告引用保留为带问题的报告元数据，读取前拒绝；独立复核绑定登记的文件和正式报告。回执声明「最后一条消息」的报告属于正式交付，随被采用的首次结算写入同一事务的 `run.report`，不依赖诊断保留期。正文、摘要与来源只有一份，列表投影不带正文，文件和最后回复共用既有报告读取入口。历史恢复、报告审阅与知识引用的边界只在 [派发档位与跨模型独立复核](docs/design/roles-and-tiers.md) 定义；不可从诊断尾巴补成完整报告，也不可重新结算或采用旧修订的迟到结果。Wiki 的读取与写入按 [knowledge-and-skills.md §4](docs/design/knowledge-and-skills.md) 的项目授权，不作为原始报告的读取入口。
 
 审阅任务当前修订的 `goal`、`scope`、`acceptance` 随下一轮送达，作为额外核验要求与补充材料；冻结的 `review_of` 基准不变，旧 Run 快照不改，不自动附作者轨迹。引用的内容只作证据，不能代替审阅结论；细则见 [独立复核与验收](docs/design/roles-and-tiers.md#独立复核与验收)。
 
@@ -87,14 +86,14 @@ Worker 诊断正文保留按 `site.diagnosticEvents`、`site.diagnosticLimitKb` 
 
 | 目录 | 放什么 |
 |---|---|
-| `service/` | 账本（含按版本逐步迁移）、状态机、派发、结算、Outbox、触发器（`triggers.ts`）与时间规则（`schedule.ts`）、企微前台（`front-desk.ts`）、主动推送的分级与提醒（`pushes.ts`）、企微消息的标记与页面链接（`present.ts`）、降级模式、HTTP 接口（对内、对外两个监听）、到门牌的连接、配置项登记处、账号、机器和机器自己的登录（含凭据保管、Codex 主机单点续期与无刷新租约 `codex-auth.ts`、设备码登录会话 `codex-login.ts`、挑选 `pick.ts`）、知识与技能（账本对象 `knowledge.ts`、四个知识工具 `library.ts`、brief 与总控里的渲染 `knowledge-brief.ts`、知识 MCP `knowledge-mcp.ts`、旧技能文件的显式导入 `skill-import.ts`）、自检 |
+| `service/` | 账本（含按版本逐步迁移与 v60 → v61 的知识库并轨）、状态机、派发、结算、Outbox、触发器（`triggers.ts`）与时间规则（`schedule.ts`）、企微前台（`front-desk.ts`）、主动推送的分级与提醒（`pushes.ts`）、企微消息的标记与页面链接（`present.ts`）、降级模式、HTTP 接口（对内、对外两个监听）、到门牌的连接、配置项登记处、账号、机器和机器自己的登录（含凭据保管、Codex 主机单点续期与无刷新租约 `codex-auth.ts`、设备码登录会话 `codex-login.ts`、挑选 `pick.ts`）、知识与技能（Git Wiki 库 `wiki.ts`、四个 Wiki 工具 `library.ts`、快照与总控里的渲染 `wiki-brief.ts`、Wiki MCP `knowledge-mcp.ts`、目录技能 `skill-catalog.ts` 与 Git 技能源 `skill-sources.ts`）、自检 |
 | `adapters/` | Claude、Codex（含 OAuth 租约编解码与隔离目录装配 `codex-auth.ts`）、dsh、Gemini（`agy`）适配器 |
 | `runner/` | 判定表、输出读取、进程核实、节点通道（`node-channel.ts`，机器自己连回来时走它）、快照与 brief（`snapshot.ts`）和平台的交付约定（`conventions.ts`） |
 | `node/` | 机器上的客户端（`tycho node`）：加入、长轮询、跟着主机换版本（`follow.ts`）、外面的看守进程（`node/cli.ts`，退 75 就从 `current` 重起）、每轮一个看管进程（`watch.ts`，起 Worker 之前按 `source.json` 准备代码：仓库的可写轮 clone 到任务目录的 `tasks/<任务>/<绑定身份>/`、只读轮单独克隆到这一轮自己的目录，工作目录来源核一下就用）、本机进程归属与停止（`hostprocess.ts`）、这一轮的目录与记录（`runbox.ts`） |
 | `channels/` | 企业微信长连接（WebSocket 客户端、流式回复、卡片）、Console 对话通道 |
 | `console/` | 控制台的前端工程（源码在 `src/`，基础组件在 `src/components/ui/`，浏览器冒烟在 `e2e/`，构建产物在 `dist/`，不进仓库） |
 | `shared/` | 服务端和控制台共用的纯数据与纯函数 |
-| `skills/` | tycho 这个项目自己的做法（怎么用到达机器上的代码、跑测试、打包、把产物放哪），随代码到达（仓库 clone 或发布包）；不是账本里的技能条目，不进发布包 |
+| `skills/` | tycho 这个项目自己的做法（怎么用到达机器上的代码、跑测试、打包、把产物放哪），随代码到达（仓库 clone 或发布包）；不是主机那份技能目录（`<dataDir>/skills/`），也不进发布包 |
 | `cli/` | `tycho` 命令：运行、停止、开机自启、自检、升级、卸载；`npm run stop`、`npm run login-link` 是它的两个入口 |
 | `install/` | 一行安装脚本（Linux/macOS 的 `install.sh`、Windows 的 `install.ps1`） |
 | `scripts/` | 打发布包、全量测试排队（`test.ts`）、复现时序失败的加压脚本（`load.ts`） |
@@ -105,5 +104,5 @@ Worker 诊断正文保留按 `site.diagnosticEvents`、`site.diagnosticLimitKb` 
 - **主机集中账号与无刷新租约：** Codex ChatGPT 订阅账号在主机经 `codex login --device-auth` 取得授权后，唯有主机持有并单飞续期 `refresh_token`（原位原子更新密文文件、保持 `credential_ref` 不变，避免在途 Run 失配）；下发给 Worker 与总控的租约一律剥离 `refresh_token`，并在轮次独立 `CODEX_HOME` 中写成 `cli_auth_credentials_store="file"` 的 `auth.json`，不触碰系统 Keyring。Gemini（`agy`）托管账号通过 `GEMINI_API_KEY` 加快照 `tier.json` 自动注入 `"modelProvider": "gemini"` 分发到所有机器（禁止档位自写 `modelProvider` 以防静默回退本机 Keyring）；Antigravity 个人订阅受限于系统原生 Keyring，仍作为机器自己的登录使用。
 
 - **项目归属与目录。** 新环境可使用 project-home 初始化服务签名身份。移交持离线锁，源冻结写权后才签发绑定目标和代次的凭证，目标安装账本后才取得写权。源拒绝冻结过期包时，目标可以显式换用同源、同代次的新包。归属数据库留在普通备份边界之外。目录读授权只服务导航。企微聊天选择是渠道本地状态，项目冻结后原机器人可重新绑定其他项目。迁移与回退演练覆盖旧端恢复、第三服务、目标重复导入和目录滞后。
-- **项目知识和文件交接。** v2 包由知识模块收集项目知识的获准修订闭包（Console 提议不带 gate；Worker／总控提议仅携带来源可核实的已终结 gate 历史）、产物模块按原登记读取普通文件，交接核心在入口归一后依次准备文件、安装账本、切换归属；仍读真实 v1 并按输入格式冻结。不搬其他项目历史、全局／共享当前头、凭据或在途副作用。规则见 [project-handoff-materials.md](docs/design/project-handoff-materials.md)。
+- **项目知识和文件交接。** v2 包搬账本里归这个项目的行和按原登记读取的普通文件；知识点页面留在主机的 Git Wiki 里，库、页面与授权都是服务级对象，不随包复制——随行的是各轮快照里已经冻结的 Wiki 输入。交接核心在入口归一后依次准备文件、安装账本、切换归属；仍读真实 v1 并按输入格式冻结。不搬其他项目历史、凭据或在途副作用。规则见 [project-handoff-materials.md](docs/design/project-handoff-materials.md)。
 - **签名来源回程。** 回读只承认来源当时受理的火次与现行授权。回读正文需源配置允许且随原受理固定，由总控另交给来源。控制台正文和 Worker 产物使用其原权限。回程签名和投递签名的域分开。

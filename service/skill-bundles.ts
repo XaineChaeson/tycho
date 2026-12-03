@@ -6,7 +6,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSyn
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import type { NodeSkillBundleItem, NodeSkillsManifest } from '../shared/node-protocol.ts';
-import type { DirectorySkill, EntryMachinesMap, SkillRegistryMap } from '../shared/skill-catalog.ts';
+import type { DirectorySkill, SkillRegistryMap } from '../shared/skill-catalog.ts';
 import { isUnsafeSlug, normalizeBinding, scanSkillDirectory } from './skill-catalog.ts';
 
 export const MAX_SKILL_BUNDLE_BYTES = 50 * 1024 * 1024;
@@ -542,19 +542,12 @@ export function collectSkillBundleFiles(skillRootDir: string): CollectedSkillBun
   return { files, digest, bytes: totalBytes };
 }
 
+// Whether one directory skill is meant for this machine: enabled, and its own machine list
+// either absent (every machine) or naming this one. An empty list is fail-closed.
 export function isSkillAuthorizedForMachine(
-  skill: Pick<DirectorySkill, 'managed_ledger_id' | 'binding'>,
-  activeLedgerIds: ReadonlySet<string>,
-  entryMachines: EntryMachinesMap,
+  skill: Pick<DirectorySkill, 'binding'>,
   machineId: string,
 ): boolean {
-  if (skill.managed_ledger_id !== null) {
-    if (!activeLedgerIds.has(skill.managed_ledger_id)) return false;
-    const allowed = Object.hasOwn(entryMachines, skill.managed_ledger_id)
-      ? entryMachines[skill.managed_ledger_id]
-      : null;
-    return allowed === null || allowed === undefined || allowed.includes(machineId);
-  }
   if (!skill.binding.enabled) return false;
   return skill.binding.machine_ids === null || skill.binding.machine_ids.includes(machineId);
 }
@@ -562,8 +555,6 @@ export function isSkillAuthorizedForMachine(
 export function buildMachineSkillsManifest(input: {
   skillsDir: string | null;
   registry: SkillRegistryMap;
-  entryMachines: EntryMachinesMap;
-  activeLedgerIds: ReadonlySet<string>;
   machineId: string;
 }): NodeSkillsManifest {
   if (input.skillsDir === null || input.skillsDir.trim() === '') {
@@ -574,7 +565,7 @@ export function buildMachineSkillsManifest(input: {
   const items: NodeSkillBundleItem[] = [];
 
   for (const skill of scan.skills) {
-    if (!isSkillAuthorizedForMachine(skill, input.activeLedgerIds, input.entryMachines, input.machineId)) {
+    if (!isSkillAuthorizedForMachine(skill, input.machineId)) {
       continue;
     }
     try {
@@ -599,8 +590,6 @@ export function buildMachineSkillsManifest(input: {
 export function packAuthorizedSkillBundle(input: {
   skillsDir: string | null;
   registry: SkillRegistryMap;
-  entryMachines: EntryMachinesMap;
-  activeLedgerIds: ReadonlySet<string>;
   machineId: string;
   slug: string;
 }): { tarGz: Buffer; digest: string; bytes: number } | null {
@@ -611,7 +600,7 @@ export function packAuthorizedSkillBundle(input: {
   const skill = scan.skills.find((s) => s.slug === input.slug);
   if (!skill) return null;
 
-  if (!isSkillAuthorizedForMachine(skill, input.activeLedgerIds, input.entryMachines, input.machineId)) {
+  if (!isSkillAuthorizedForMachine(skill, input.machineId)) {
     return null;
   }
 
@@ -638,11 +627,7 @@ export interface SkillsManifestCacheOptions {
 export interface SkillsManifestQuery {
   skillsDir: string | null;
   registry: SkillRegistryMap;
-  entryMachines: EntryMachinesMap;
-  activeLedgerIds: ReadonlySet<string>;
-  // Sorted `id@revision` markers of active ledger skills: changes imply managed skill files on disk changed.
-  activeSkillRevisions: readonly string[];
-  // Monotonic ledger counter bumped by `materializePublished()` and `skillSources` mutations.
+  // Monotonic ledger counter bumped by `skillSources` mutations.
   skillsDiskRevision: number;
   machineId: string;
 }
@@ -658,7 +643,7 @@ interface DiskCatalogSnapshot {
   diskKey: string;
   fsGeneration: number;
   scannedAt: number;
-  skills: readonly Pick<DirectorySkill, 'slug' | 'managed_ledger_id'>[];
+  skills: readonly Pick<DirectorySkill, 'slug'>[];
   // Lazily hashed per-slug bundles shared across all machines within one disk generation.
   bundlesBySlug: Map<string, { digest: string; bytes: number } | null>;
 }
@@ -840,7 +825,7 @@ export function createSkillsManifestCache(options: SkillsManifestCacheOptions = 
   function scanDiskSnapshot(skillsDir: string, diskKey: string, attachWatch = true): DiskCatalogSnapshot {
     const generationAtStart = fsGeneration;
     const scan = scanDir(skillsDir, {});
-    const skills = scan.skills.map(({ slug, managed_ledger_id }) => ({ slug, managed_ledger_id }));
+    const skills = scan.skills.map(({ slug }) => ({ slug }));
     const built: DiskCatalogSnapshot = {
       skillsDir,
       diskKey,
@@ -881,7 +866,7 @@ export function createSkillsManifestCache(options: SkillsManifestCacheOptions = 
     const items: NodeSkillBundleItem[] = [];
     for (const skill of current.skills) {
       const binding = normalizeBinding(Object.hasOwn(query.registry, skill.slug) ? query.registry[skill.slug] : undefined);
-      if (!isSkillAuthorizedForMachine({ managed_ledger_id: skill.managed_ledger_id, binding }, query.activeLedgerIds, query.entryMachines, query.machineId)) {
+      if (!isSkillAuthorizedForMachine({ binding }, query.machineId)) {
         continue;
       }
 
@@ -912,7 +897,7 @@ export function createSkillsManifestCache(options: SkillsManifestCacheOptions = 
         return EMPTY_MANIFEST;
       }
       const skillsDir = query.skillsDir;
-      const diskKey = JSON.stringify([skillsDir, query.skillsDiskRevision, query.activeSkillRevisions]);
+      const diskKey = JSON.stringify([skillsDir, query.skillsDiskRevision]);
       if (lastDiskKey !== null && lastDiskKey !== diskKey) {
         markDiskDirty();
       }
@@ -933,7 +918,7 @@ export function createSkillsManifestCache(options: SkillsManifestCacheOptions = 
         }
       }
 
-      const authKey = JSON.stringify([current.diskKey, query.registry, query.entryMachines]);
+      const authKey = JSON.stringify([current.diskKey, query.registry]);
       const cached = machineCache.get(query.machineId);
       if (cached !== undefined && cached.generation === current.fsGeneration && cached.authKey === authKey) {
         return cached.manifest;

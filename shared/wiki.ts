@@ -28,13 +28,27 @@ export const WIKI_DEFAULT_ACCESS_LABELS: Readonly<Record<WikiDefaultAccess, stri
 });
 
 export type WikiWritePolicy = 'propose' | 'auto_commit';
+// What a directory's policy means to the owner: a change waits for review, or lands at once.
+export const WIKI_WRITE_POLICY_LABELS: Readonly<Record<WikiWritePolicy, string>> = localeMap({
+  propose: 'sh.wiki.writePolicy.propose',
+  auto_commit: 'sh.wiki.writePolicy.auto_commit',
+});
 export interface WikiWriteGovernance {
   defaultWritePolicy: WikiWritePolicy;
   writeRules: { prefix: string; policy: WikiWritePolicy }[];
 }
 
+// How a page reaches a round (§1): resident is its whole text wherever the page applies,
+// on_demand only its title and when to use it, with the text read or sent as a file.
+export const WIKI_LOADINGS = ['on_demand', 'resident'] as const;
+export type WikiLoading = (typeof WIKI_LOADINGS)[number];
+export const WIKI_LOADING_LABELS: Readonly<Record<WikiLoading, string>> = localeMap({
+  resident: 'sh.wiki.loading.resident',
+  on_demand: 'sh.wiki.loading.on_demand',
+});
+
 export interface WikiFrontmatter {
-  loading?: 'on_demand' | 'resident';
+  loading?: WikiLoading;
   projects?: string[];
   machines?: string[];
   migrated_from?: string;
@@ -72,6 +86,7 @@ export interface WikiVault extends Partial<WikiWriteGovernance> {
   last_patrol_at: string | null;
   last_patrol_issues: number;
   last_patrol_summary: string | null;
+  is_default: boolean;
 }
 
 export interface WikiGrant {
@@ -165,6 +180,34 @@ export interface WikiLintReport {
 }
 
 export const WIKI_REF_PREFIX = 'wiki:';
+
+// The word the service puts in a vault's `sync_error` when the local and the remote history
+// diverged and no fast-forward is possible (service/wiki.ts). The console shows its own
+// fork-conflict remedy for exactly that case, so the two say it the same way once. It is a
+// marker, not copy.
+export const WIKI_FORK_CONFLICT_MARK = '分叉'; // i18n-ignore
+
+// The name the Wiki MCP is installed under on a machine (docs/deploy.md), by which a round
+// tycho sends turns it off.
+export const WIKI_MCP = 'tycho-wiki';
+
+// What a Wiki MCP token may do. Reading and writing are two grants (§4.3); a review round is
+// given `read` alone.
+export const WIKI_GRANTS = ['read', 'write'] as const;
+export type WikiTokenGrant = (typeof WIKI_GRANTS)[number];
+
+// The four tools, whatever is speaking them: the Router, a project's Lead, or the Worker's MCP.
+export const WIKI_TOOL_NAMES = ['list_wiki', 'search_wiki', 'read_wiki', 'write_wiki'] as const;
+export type WikiToolName = (typeof WIKI_TOOL_NAMES)[number];
+export const wikiGrantOf = (name: WikiToolName): WikiTokenGrant => name === 'write_wiki' ? 'write' : 'read';
+
+export const wikiMcpInstructions = (): string => t('sh.wiki.mcp.instructions');
+
+// What the tools say when there is nothing, so that "nothing here" is never mistaken for
+// "the service did not answer" (§4.3).
+export const notFoundInScope = (): string => t('sh.wiki.notFoundInScope');
+export const serviceUnavailable = (): string => t('sh.wiki.serviceUnavailable');
+
 
 export function wikiCitation(vaultId: string, pageId: string, commit?: string | null): string {
   const short = commit ? `@${commit.slice(0, 8)}` : '';
@@ -295,6 +338,25 @@ export function wikiPathMatchesPrefixes(path: string, prefixes: readonly string[
   if (prefixes.length === 0) return true;
   const normPath = path.replace(/\\/g, '/').replace(/^\/+/, '');
   return prefixes.some((prefix) => (prefix.endsWith('/') ? normPath.startsWith(prefix) : normPath === prefix));
+}
+
+// The room a path belongs to: `projects/<project>/...` is one project's own room inside a shared
+// vault (the vault's write rules name `projects/{project_slug}/`). Everything else — `global/`,
+// `env/`, `playbooks/`, `domains/`, `index.md`, `SCHEMA.md`, and a file sitting directly under
+// `projects/` — is shared and belongs to no room.
+export function wikiPathRoom(path: string): string | null {
+  const normPath = path.replace(/\\/g, '/').replace(/^\/+/, '');
+  const match = /^projects\/([^/]+)\//.exec(normPath);
+  return match ? match[1]! : null;
+}
+
+// Whether one project's grant reaches a path: the grant's own directory prefixes, minus the one
+// invariant no grant can widen. An empty prefix list means every path of the vault — and never
+// another project's room, which is unreadable and unwritable whatever a grant says (P0-1). A grant
+// therefore needs no special case to keep the rooms apart, and handing one out cannot open one.
+export function wikiProjectReachesPath(path: string, projectId: string, prefixes: readonly string[]): boolean {
+  const room = wikiPathRoom(path);
+  return (room === null || room === projectId) && wikiPathMatchesPrefixes(path, prefixes);
 }
 
 // Strips a leading Markdown `# H1` heading when it duplicates the page's canonical title so

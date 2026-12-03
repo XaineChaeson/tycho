@@ -11,15 +11,14 @@ import { AccountsPage } from '@/pages/accounts';
 import { DecisionsPage } from '@/pages/decisions';
 import { HomePage } from '@/pages/home';
 import { InboundPage } from '@/pages/inbound';
-import { KnowledgePage } from '@/pages/knowledge';
-import { EntryPage } from '@/pages/knowledge-entry';
-import { ProposalPage } from '@/pages/knowledge-proposal';
 import { MachinesPage } from '@/pages/machines';
 import { LegacyPage, ProjectPage } from '@/pages/project';
 import { ProjectsPage } from '@/pages/projects';
 import { SettingsPage } from '@/pages/settings';
+import { SkillsPage } from '@/pages/skills';
 import { TaskPage } from '@/pages/task';
 import { UsagePage } from '@/pages/usage';
+import { WikiPage } from '@/pages/wiki';
 import { WorkPage } from '@/pages/work';
 import { WorkListPage } from '@/pages/work-list';
 
@@ -105,9 +104,8 @@ export function App() {
                   <Route path="/legacy" element={<LegacyPage />} />
                   <Route path="/roles" element={<Navigate replace to="/settings/dispatch" />} />
                   <Route path="/inbound" element={<InboundPage />} />
-                  <Route path="/knowledge" element={<KnowledgePage />} />
-                  <Route path="/knowledge/proposals/:id" element={<Keyed page={ProposalPage} />} />
-                  <Route path="/knowledge/entries/:id" element={<Keyed page={EntryPage} />} />
+                  <Route path="/wiki" element={<WikiPage />} />
+                  <Route path="/skills" element={<SkillsPage />} />
                   <Route path="/settings/:place?" element={<SettingsPage />} />
                   <Route path="/accounts" element={<AccountsPage />} />
                   <Route path="/machines" element={<MachinesPage />} />

@@ -13,7 +13,7 @@ afterEach(() => {
 
 test('ErrorBoundary renders Chinese recovery panel instead of blank screen and recovers to overview', () => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  window.location.hash = '#/knowledge';
+  window.location.hash = '#/wiki';
 
   const { rerender } = render(
     <ErrorBoundary>

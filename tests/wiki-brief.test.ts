@@ -6,6 +6,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fitWikiForRound, routerWiki } from '../service/wiki-brief.ts';
+import { routerWikiCitations, routerWikiMaterial } from '../service/router-material.ts';
 import { fixture, USER } from './helpers.ts';
 
 const limits = { entryBytes: 4096, briefBytes: 32768, snapshotBytes: 16384 };
@@ -47,7 +48,7 @@ test('router uses frozen pages, intersects both prefix grants and filters projec
   page('domains/other.md', 'OTHER_PROJECT', ['projects: [another]']);
   page('domains/node.md', 'OTHER_MACHINE', ['machines: [laptop]']);
   page('excluded-by-vault/file.md', 'DENIED_VAULT');
-  page('excluded-by-lead/file.md', 'DENIED_LEAD');
+  page('excluded-by-lead/file.md', 'LEAD_PAGE');
   const { vault, sha } = publish(['global/', 'domains/', 'excluded-by-lead/']);
   page('domains/a.md', 'NEW_HEAD', ['loading: resident']);
   page('domains/new.md', 'NEW_PAGE');
@@ -58,9 +59,35 @@ test('router uses frozen pages, intersects both prefix grants and filters projec
   assert.ok(got.sections.includes('GLOBAL_BODY') && got.sections.indexOf('GLOBAL_BODY') < got.sections.indexOf('PROJECT_BODY'));
   assert.match(got.sections, /late\.md[^\n]*待复核/);
   assert.doesNotMatch(got.sections, /today\.md[^\n]*待复核/);
-  assert.doesNotMatch(got.sections, /excluded-by|RETIRED|domains\/(retired|other|node|new)\.|NEW_HEAD|LATE_BODY|TODAY_BODY/);
+  // The vault's grant decides what may be read: a page outside it never appears.
+  assert.doesNotMatch(got.sections, /DENIED_VAULT|RETIRED|domains\/(retired|other|node|new)\.|NEW_HEAD|LATE_BODY|TODAY_BODY/);
+  // A lead's own prefixes order the reading, they do not decide it (P0-2): the page outside
+  // the lead's list is still shown, and the ones it named come first.
+  assert.match(got.sections, /excluded-by-lead\/file\.md/);
+  assert.ok(got.sections.indexOf('domains/today.md') < got.sections.indexOf('excluded-by-lead/file.md'));
   assert.match(got.sections, new RegExp(sha));
   assert.deepEqual(got.files, []);
+});
+
+test('a host round keeps machine-scoped pages and says which machine each is for (P0-4)', async (t) => {
+  const { wiki, projectId, page, publish, scope } = setup(t);
+  page('domains/host.md', 'HOST_BODY', ['machines: [' + 'gpu-01' + ']']);
+  page('domains/office.md', 'OFFICE_BODY', ['machines: [office]']);
+  page('domains/any.md', 'ANY_BODY');
+  publish(['domains/']);
+
+  // The host's own Router and Leads have no machine: they see every page, annotated.
+  const host = await routerWiki(wiki, { projectId, today: scope.today }, limits);
+  assert.match(host.sections, /gpu-01/);
+  assert.match(host.sections, /\[仅限机器: gpu-01\]/);
+  assert.match(host.sections, /domains\/any\.md/);
+  assert.ok(!/\[仅限机器[^\]]*\]\s*\n[^\n]*domains\/any/.test(host.sections), '没有机器约束的页面不加标注');
+
+  // A round on one machine sees only what that machine may run, with no annotation.
+  const onOffice = await routerWiki(wiki, scope, limits);
+  assert.match(onOffice.sections, /domains\/office\.md/);
+  assert.doesNotMatch(onOffice.sections, /domains\/host\.md|gpu-01|HOST_BODY/);
+  assert.doesNotMatch(onOffice.sections, /\[仅限机器/);
 });
 
 test('fallback materializes only project-specific on-demand pages and observes entry and snapshot byte limits', async (t) => {
@@ -140,5 +167,55 @@ test('a full snapshot stops reading fallback blobs and a revoked grant cannot ap
     },
   }, scope, limits);
   assert.deepEqual(revoked, { sections: '', files: [], pins: [] });
+});
+
+// The rotation check runs before every message (session-host §3): "does the context still hold
+// the pages it was handed?" used to be answered by reading the whole Wiki's text on every wake-up.
+// This guards the two halves of the fix: the cheap question is answered from the page index alone,
+// and it agrees exactly with the material a real turn is handed — a cheap answer that disagreed
+// would rotate contexts for no reason.
+test('the resident citation set is answered from the page index alone and agrees with the full material', (t) => {
+  const { wiki, projectId, page, publish } = setup(t);
+  page('global/r.md', 'RESIDENT_BODY', ['loading: resident', 'projects: ["*"]']);
+  page('domains/d.md', 'ON_DEMAND_BODY');
+  // A shared path, but the page names another project: this project's readers leave it out —
+  // the cheap citation set and the full material alike (a context handed it would be a context
+  // keeping another project's page).
+  page('domains/theirs.md', 'OTHER_PROJECT_BODY', ['loading: resident', 'projects: [another]']);
+  publish();
+
+  const citations = routerWikiCitations(wiki, projectId, {});
+  const material = routerWikiMaterial(wiki, projectId, {});
+  assert.equal(citations.length, 1);
+  assert.deepEqual(citations, material.resident);
+  assert.match(material.residentText, /RESIDENT_BODY/);
+  assert.doesNotMatch(material.residentText, /ON_DEMAND_BODY/);
+  assert.doesNotMatch(material.residentText, /OTHER_PROJECT_BODY/);
+  assert.match(material.catalog, /domains\/d\.md/);
+  assert.doesNotMatch(material.catalog, /domains\/theirs\.md/);
+  assert.doesNotMatch(material.catalog, /RESIDENT_BODY/);
+
+  // Both a whole-vault page list and a page-body read are what the cheap question must not touch:
+  // an index that cannot answer either still answers it, identically.
+  const forbidden = () => { throw new Error('the rotation check read the Wiki instead of its page index'); };
+  const indexOnly = {
+    projectVaultGrants: (id: string) => wiki.projectVaultGrants(id),
+    listPageRefs: (id: string, options?: Parameters<typeof wiki.listPageRefs>[1]) => wiki.listPageRefs(id, options),
+    listResidentBodies: forbidden,
+    listPages: forbidden,
+  };
+  assert.deepEqual(routerWikiCitations(indexOnly, projectId, {}), citations);
+
+  // The full material reads bodies for the vaults that hold resident pages — once each, and never
+  // for a vault that has none to hand over.
+  const asked: string[] = [];
+  const counting = {
+    projectVaultGrants: (id: string) => wiki.projectVaultGrants(id),
+    listPageRefs: (id: string, options?: Parameters<typeof wiki.listPageRefs>[1]) => wiki.listPageRefs(id, options),
+    listResidentBodies: (id: string) => { asked.push(id); return wiki.listResidentBodies(id); },
+    listPages: forbidden,
+  };
+  assert.deepEqual(routerWikiMaterial(counting, projectId, {}), material);
+  assert.deepEqual(asked, [wiki.projectVaultGrants(projectId)[0]!.id]);
 });
 

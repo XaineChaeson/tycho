@@ -627,11 +627,6 @@ export const geminiAdapter: Adapter = {
   },
   permissionModes: PERMISSION_MODES,
   home: EXECUTOR_HOME,
-  globalEntry: {
-    home: EXECUTOR_HOME,
-    file: 'AGENTS.md',
-    unconfirmed: 'agy 按文件 24 KB 截断、全部全局规则共用 20 000 token 上限，写进去也不代表整份都进了会话',
-  },
   memory: {
     scope: 'shared',
     why: 'agy 在 ~/.gemini 下保存跨会话轨迹与记忆，命令行没有单轮关闭开关',

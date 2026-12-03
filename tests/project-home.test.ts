@@ -165,7 +165,7 @@ test('真实 Tycho 账本事务守住直接与关联写入，恢复旧备份也�
   assert.throws(() => stale.transaction(() => stale.run("INSERT INTO input (id, created_at, task_id, text, actor, state) VALUES ('input', ?, ?, '迟到插话', 'console', 'queued')", created, task)), /冻结/);
   assert.throws(() => stale.transaction(() => stale.run("INSERT INTO outbox (id, created_at, channel, kind, payload_json, state, next_at) VALUES ('out', ?, 'wecom', 'result', ?, 'pending', ?)", created, JSON.stringify({ items: [{ payload: { task_id: task } }] }), created)), /冻结/);
   assert.throws(() => stale.transaction(() => stale.run("INSERT INTO inbound_source (id, created_at, updated_at, name, kind, projects_json, push_final, enabled, created_by) VALUES ('inbound', ?, ?, '来源', 'tycho-v1', ?, 1, 1, 'console')", created, created, JSON.stringify([PROJECT]))), /冻结/);
-  assert.throws(() => stale.transaction(() => stale.run("INSERT INTO knowledge_proposal (id, created_at, kind, change_json, why_json, source, proposed_by, client_id, digest, content_digest, state) VALUES ('k', ?, 'knowledge', ?, '{}', 'owner', 'console', 'console', 'a', 'b', 'awaiting_owner')", created, JSON.stringify({ outputs: [{ project_ids: [PROJECT] }] }))), /冻结/);
+  assert.throws(() => stale.transaction(() => stale.run("INSERT INTO wiki_proposal (id, created_at, vault_id, project_id, page_id, path, proposed_by, source, base_commit, base_mutation_version, title, new_content) VALUES ('k', ?, 'v', ?, 'p', 'p.md', 'console', 'owner', 'a', 0, '标题', '正文')", created, PROJECT)), /冻结/);
   assert.equal(stale.get<{ name: string }>('SELECT name FROM project WHERE id = ?', PROJECT)?.name, '原始名称');
   const online = openLedger(sourcePath, { projectHome: office.reopen() });
   opened.push(online);

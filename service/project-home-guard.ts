@@ -26,13 +26,6 @@ const scopes: Record<string, (row: string) => readonly string[]> = {
   outbox: projectOutboxScopes,
   inbound_source: (r) => [`SELECT value FROM json_each(${r}.projects_json)`, `SELECT ${r}.streak_project_id`],
   inbound_key: (r) => [`SELECT allowed.value FROM inbound_source, json_each(inbound_source.projects_json) AS allowed WHERE inbound_source.id = ${r}.source_id`],
-  knowledge: (r) => [`SELECT scope.value FROM knowledge_revision current, json_each(current.projects_json) AS scope WHERE current.knowledge_id = ${r}.id AND current.revision = ${r}.revision`],
-  knowledge_revision: (r) => [`SELECT value FROM json_each(${r}.projects_json)`, ...proposalScopes(`${r}.proposal_id`)],
-  knowledge_proposal: (r) => knowledgeProposal(r),
-  knowledge_evidence: (r) => [
-    ...proposalScopes(`${r}.proposal_id`),
-    `SELECT project_id FROM task WHERE (${r}.source = 'task' AND id = ${r}.ref) OR (${r}.source = 'run' AND id = (SELECT task_id FROM run WHERE id = ${r}.ref))`,
-  ],
   usage: (r) => [run(r, 'run_id'), `SELECT project_id FROM router_context WHERE id = ${r}.context_id`],
   project_file: (r) => [`SELECT ${r}.project_id`, message(r, 'message_id')],
   project_files_cleanup: direct,
@@ -43,7 +36,6 @@ const scopes: Record<string, (row: string) => readonly string[]> = {
   im_group_binding: direct,
   wiki_grant: direct,
   wiki_proposal: direct,
-  cross_project_ref: (r) => [`SELECT ${r}.source_project_id`, `SELECT ${r}.target_project_id`],
   task_contract: (r) => [`SELECT ${r}.project_id`, task(r, 'producer_task_id'), task(r, 'consumer_task_id')],
   change: (r) => [
     task(r, 'task_id'), run(r, 'run_id'), message(r, 'message_id'),
@@ -52,7 +44,7 @@ const scopes: Record<string, (row: string) => readonly string[]> = {
   ],
   setting: () => [],
 };
-const serviceTables = new Set(['account', 'machine_login', 'machine_login_refusal', 'login_state', 'node_pool', 'router_template', 'knowledge_client', 'front_desk', 'im_group_context', 'wiki_vault', 'wiki_page', 'skill_source']);
+const serviceTables = new Set(['account', 'machine_login', 'machine_login_refusal', 'login_state', 'node_pool', 'router_template', 'front_desk', 'im_group_context', 'wiki_vault', 'wiki_page', 'skill_source']);
 
 function direct(row: string): readonly string[] {
   return [`SELECT ${row}.project_id`];
@@ -68,30 +60,6 @@ function run(row: string, id: string): string {
 
 function message(row: string, id: string): string {
   return `SELECT project_id FROM message WHERE id = ${row}.${id}`;
-}
-
-function knowledgeProposal(row: string, where = ''): readonly string[] {
-  const from = where === '' ? '' : `knowledge_proposal ${row}, `;
-  const condition = where === '' ? '' : ` AND ${where}`;
-  const changes = ['change_json', 'final_json'].flatMap((column) => [
-    `SELECT project.value FROM ${from}json_each(${row}.${column}, '$.outputs') AS output,
-      json_each(output.value, '$.project_ids') AS project WHERE project.value IS NOT NULL${condition}`,
-    `SELECT project.value FROM ${from}json_each(${row}.${column}, '$.inputs') AS input
-      JOIN knowledge_revision revision ON revision.knowledge_id = json_extract(input.value, '$.knowledge_id')
-      AND (revision.revision = json_extract(input.value, '$.revision')
-        OR revision.revision = (SELECT revision FROM knowledge WHERE id = revision.knowledge_id)),
-      json_each(revision.projects_json) AS project WHERE project.value IS NOT NULL${condition}`,
-  ]);
-  if (where === '') return [task(row, 'task_id'), run(row, 'run_id'), ...changes];
-  return [
-    `SELECT task.project_id FROM knowledge_proposal ${row} JOIN task
-       ON task.id = ${row}.task_id OR task.id = (SELECT task_id FROM run WHERE id = ${row}.run_id) WHERE ${where}`,
-    ...changes,
-  ];
-}
-
-function proposalScopes(id: string): readonly string[] {
-  return knowledgeProposal('owner_proposal', `owner_proposal.id = ${id}`);
 }
 
 export function projectOutboxScopes(row: string): readonly string[] {

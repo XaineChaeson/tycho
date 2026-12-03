@@ -22,7 +22,7 @@ import { readRecord, slotOf } from './record.ts';
 import type { Running, ServiceState } from './service-client.ts';
 import { consoleUrl, loginLink, requestStop, serviceState, stopService, waitRunning } from './service-client.ts';
 import type { Cli } from './system.ts';
-import { knowledgeMcpMain } from '../service/knowledge-mcp.ts';
+import { wikiMcpMain } from '../service/knowledge-mcp.ts';
 import { projectHomeCommand } from './project-home.ts';
 import { projectDirectoryCommand } from './project-directory.ts';
 import { configCommand } from './config.ts';
@@ -55,9 +55,10 @@ const HELP = `tycho：个人工作流编排服务
   tycho node <join|run|bridge|status|leave|service>
                              把这台机器接到主机上（机器主动连回来）；子命令的说明见 tycho node help
                              装了之后 tycho node service install 让它开机登录后自动连回来
-  tycho knowledge-mcp [--node] [--url <地址>]
-                             知识 MCP（stdio），给 Claude Code、Codex、dsh、Gemini（agy）挂上；令牌放环境变量
+  tycho wiki-mcp [--node] [--url <地址>]
+                              Wiki MCP（stdio），给 Claude Code、Codex、dsh、Gemini（agy）挂上；令牌放环境变量
                              TYCHO_KNOWLEDGE_TOKEN。--node 经这台机器接入主机的通道去连
+                             （tycho knowledge-mcp 是它改名前的同一条命令）
   tycho project-home help    查看环境身份与离线项目移交命令
   tycho project-directory help  管理可直接访问的其他 Tycho 环境
   tycho config help          查看、覆写与重置配置表（含 internal 参数）
@@ -712,9 +713,12 @@ async function dispatch(argv: string[], cli: Cli): Promise<number> {
     case 'node':
       return node(cli, args);
     // A stdio server for as long as its session lives: nothing else may write to stdout.
+    // `knowledge-mcp` is the name it was installed under before the Wiki unification, kept for
+    // one version so a machine that has not followed the host still starts a working server.
+    case 'wiki-mcp':
     case 'knowledge-mcp': {
       const { node: viaNode, url } = parse(args, { node: false, url: true });
-      await knowledgeMcpMain([...(viaNode === true ? ['--node'] : []), ...(typeof url === 'string' ? ['--url', url] : [])], cli.system.env);
+      await wikiMcpMain([...(viaNode === true ? ['--node'] : []), ...(typeof url === 'string' ? ['--url', url] : [])], cli.system.env);
       return 0;
     }
     case 'uninstall':

@@ -1,7 +1,5 @@
-// Deterministic task execution facts ("执行病历") and the knowledge proposal draft synthesized
-// from them. Shared by the service extractor and the console card.
-import type { EvidenceSource, KnowledgeKind, Loading } from './knowledge.ts';
-
+// Deterministic task execution facts ("执行病历"). Shared by the service extractor and the
+// console card.
 export interface PingPongFact {
   kind: 'rejection' | 'rework' | 'escalation';
   timestamp: string;
@@ -26,39 +24,6 @@ export interface ErrorFact {
   first_at: string;
 }
 
-export interface KnowledgeProposalDraftOutput {
-  title: string;
-  when_to_use: string;
-  body: string;
-  project_ids: string[] | null;
-  loading: Loading;
-  roles: string[];
-}
-
-export interface KnowledgeProposalDraftWhy {
-  when: string;
-  changes: string;
-  generalizes: string;
-}
-
-export interface KnowledgeProposalDraftEvidence {
-  source: Exclude<EvidenceSource, 'record'>;
-  ref: string | null;
-  location: string;
-  excerpt: string;
-  captured_at?: string | null;
-}
-
-// Matches `ProposalInput` in `service/knowledge.ts` and `POST /api/knowledge/proposals` directly.
-export interface KnowledgeProposalDraft {
-  kind: KnowledgeKind;
-  inputs: [];
-  outputs: KnowledgeProposalDraftOutput[];
-  why: KnowledgeProposalDraftWhy;
-  evidence: KnowledgeProposalDraftEvidence[];
-  request_id?: string;
-}
-
 export interface TaskRunFactsCoverage {
   loaded_runs: number;
   incomplete_runs: number;
@@ -76,6 +41,5 @@ export interface TaskRunFacts {
   ping_pong: PingPongFact[];
   tool_repeats: ToolRepeatFact[];
   error_facts: ErrorFact[];
-  proposal_draft: KnowledgeProposalDraft | null;
   coverage?: TaskRunFactsCoverage;
 }

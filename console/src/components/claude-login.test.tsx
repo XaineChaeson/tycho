@@ -37,7 +37,7 @@ async function page({ supported = true, gate }: { supported?: boolean; gate?: Pr
     if (call.method === 'GET' && call.path === LIST) {
       return { ...ACCOUNTS_PAGE, account_logins: { ...ACCOUNTS_PAGE.account_logins, claude: [supported ? { way: 'page', available: true } : { way: 'page', available: false, why: UNSUPPORTED_TEXT }] } };
     }
-    if (call.method === 'GET' && call.path === '/api/machines') return { machines: MACHINES, invites: [], host_entry: null };
+    if (call.method === 'GET' && call.path === '/api/machines') return { machines: MACHINES, invites: [] };
     if (call.method === 'GET' && call.path === '/api/node/joins') return { protocol: 1, joins: [] };
     if (call.path === LOGINS) {
       started += 1;

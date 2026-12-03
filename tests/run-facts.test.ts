@@ -1,13 +1,12 @@
-// Tests for deterministic task execution facts ("执行病历") extraction and end-to-end
-// compatibility with `service/knowledge.ts`'s real `ledger.propose(...)` pipeline.
+// Tests for deterministic task execution facts ("执行病历") extraction, from the runs, their
+// events and the ledger's own change rows to the facts the console card shows.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { NormalizedEvent } from '../adapters/types.ts';
 import { extractTaskFacts, normalizeToolTitle, scrubSecrets } from '../service/run-facts.ts';
 import { DONE, fixture, USER } from './helpers.ts';
-import { GATE, MCP, OWNER, OWNER_SAYS } from './knowledge-helpers.ts';
 
-test('smooth single-run task is not noteworthy and produces no proposal draft', () => {
+test('smooth single-run task is not noteworthy', () => {
   const events: NormalizedEvent[] = [
     { kind: 'tool.start', id: 't1', category: 'read', name: 'read_file', title: 'src/app.ts' },
     { kind: 'tool.end', id: 't1', isError: false },
@@ -44,7 +43,6 @@ test('smooth single-run task is not noteworthy and produces no proposal draft', 
   assert.deepEqual(facts.ping_pong, []);
   assert.deepEqual(facts.tool_repeats, []);
   assert.deepEqual(facts.error_facts, []);
-  assert.equal(facts.proposal_draft, null);
 });
 
 test('detects repeated tool calls (>= 3 after normalization) and consecutive tool errors (>= 2)', () => {
@@ -92,8 +90,6 @@ test('detects repeated tool calls (>= 3 after normalization) and consecutive too
 
   assert.equal(facts.tool_repeats.some((item) => item.name === 'read_file'), false);
   assert.ok(facts.noteworthy_reasons.some((r) => r.includes('apply_patch') || r.includes('bash')));
-  assert.ok(facts.proposal_draft !== null);
-  assert.deepEqual(facts.proposal_draft.outputs[0]!.project_ids, ['proj-tools']);
 });
 
 test('detects ping-pong rejections, reworks, and tier escalations from real ledger change actions', () => {
@@ -151,7 +147,6 @@ test('detects ping-pong rejections, reworks, and tier escalations from real ledg
   );
   assert.ok(facts.noteworthy_reasons.some((r) => r.includes('打回/返工')));
   assert.ok(facts.noteworthy_reasons.some((r) => r.includes('升档')));
-  assert.ok(facts.proposal_draft !== null);
 });
 
 test('deduplicates errors, filters retry chatter, and scrubs all secrets', () => {
@@ -224,27 +219,13 @@ test('deduplicates errors, filters retry chatter, and scrubs all secrets', () =>
 
   // No chatter entries leaked into error_facts.
   assert.equal(facts.error_facts.some((item) => /reconnecting|retrying/i.test(item.sample)), false);
-
-  // Proposal draft for a project-less task uses project_ids: null and contains no secrets.
-  assert.ok(facts.proposal_draft !== null);
-  assert.equal(facts.proposal_draft.outputs[0]!.project_ids, null);
-  const serialized = JSON.stringify(facts.proposal_draft);
-  assert.ok(!serialized.includes(fakeSk));
-  assert.ok(!serialized.includes(fakeHex64));
-  assert.ok(!serialized.includes('TYCHO_KNOWLEDGE_TOKEN'));
-  assert.ok(!serialized.includes('BEGIN RSA PRIVATE KEY'));
 });
 
-test('end-to-end: generated proposal_draft passes real ledger.propose() validation (gate & owner paths)', (t) => {
+test('end-to-end: a real ledger\u2019s failed rounds never leak an issued token into the facts', (t) => {
   const f = fixture(t);
-  f.ledger.putAccount(GATE, USER, 'ref-g1');
-
-  // Issue a real Tycho knowledge client token to prove our scrubber prevents issued-token rejection.
-  const { token: issuedToken } = f.ledger.addClient(
-    { name: '测试客户端', executor: 'codex', grants: ['read', 'propose'] },
-    ['claude', 'codex'],
-    OWNER,
-  );
+  // A token-shaped secret that rides in the second round's error summary and in a diagnostic
+  // line: it must never reach the facts the console shows.
+  const issuedToken = 'a1'.repeat(32);
 
   // Round 1: fails with a real error recorded on the run.
   const { task, run: run1 } = f.runningRun();
@@ -253,7 +234,7 @@ test('end-to-end: generated proposal_draft passes real ledger.propose() validati
     summary: '迁移脚本执行失败：缺少目标索引 users_email_idx',
   });
 
-  // Resume and run round 2: completes, then gets reworked twice (or fails again).
+  // Resume and run round 2: fails again.
   f.ledger.resumeTask(task.id, USER);
   const login = f.ledger.getMachineLogin(f.login.login.machine, f.login.login.executor)!;
   const run2 = f.ledger.createRun(
@@ -290,34 +271,10 @@ test('end-to-end: generated proposal_draft passes real ledger.propose() validati
   assert.equal(facts.noteworthy, true);
   assert.equal(facts.failed_rounds, 2);
   assert.equal(facts.tool_repeats.length, 1);
-  assert.ok(facts.proposal_draft !== null);
-  assert.deepEqual(facts.proposal_draft.outputs[0]!.project_ids, [f.projectId]);
-
-  // Path 1: Non-owner proposer (e.g., MCP/router) for project-scoped draft -> publishes directly (unreviewed) with verified evidence!
-  const direct = f.ledger.propose({ ...facts.proposal_draft, request_id: 'e2e-gate-1' }, MCP, USER);
-  assert.equal(direct.duplicate, false);
-  assert.equal(direct.state, 'published');
-
-  const storedProposal = f.ledger.getProposal(direct.id);
-  assert.equal(storedProposal.gate_task_id, null);
-  // The clean run1 receipt excerpt is verified directly against the ledger's run row!
-  assert.ok(
-    storedProposal.evidence.some((item) => item.source === 'run' && item.ref === run1.id && item.verified),
-    'expected at least one verified run evidence item',
-  );
-  assert.equal(f.ledger.listEntries().length, 1);
-  assert.equal(f.ledger.listEntries()[0]!.reviewed_at, null);
-
-  // Path 2: Owner console proposer (exact pathway of `POST /api/knowledge/proposals`) -> publishes as reviewed!
-  const published = f.ledger.propose({ ...facts.proposal_draft, request_id: 'e2e-console-1' }, OWNER_SAYS, OWNER);
-  assert.equal(published.duplicate, false);
-  assert.equal(published.state, 'published');
-  assert.equal(f.ledger.listEntries().length, 2);
-  assert.deepEqual(f.ledger.listEntries()[1]!.project_ids, [f.projectId]);
-  assert.ok(f.ledger.listEntries()[1]!.reviewed_at !== null);
+  assert.equal(JSON.stringify(facts).includes(issuedToken), false, '签发的令牌不得随事实上泄');
 });
 
-test('deduplicates single review rejection + escalation and scrubs JSON-quoted secrets across proposal_draft', () => {
+test('deduplicates single review rejection + escalation and scrubs JSON-quoted secrets across the facts', () => {
   const facts = extractTaskFacts({
     task: { id: 'T_DUP', project_id: 'P1', title: '审阅打回升档测试' },
     runs: [

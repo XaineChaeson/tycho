@@ -81,7 +81,7 @@ test('a deleted machine leaves what projects allow: one joining later under its 
   store.remove('h1', USER, { confirmed: true });
   // The project that named only h1 allows no machine now — not any machine.
   assert.deepEqual(machineNamesOf(f.ledger, only), { names: [], gone: 1 });
-  const range = f.ledger.machineRange({ project_id: only, knowledge_json: null });
+  const range = f.ledger.machineRange({ project_id: only });
   assert.ok('conflict' in range && /允许的机器都已经删掉了/.test(range.conflict), JSON.stringify(range));
   assert.deepEqual(machineNamesOf(f.ledger, both), { names: ['h2'], gone: 1 });
   // The machine's own logins are out of every project's list.

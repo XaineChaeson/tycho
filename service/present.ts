@@ -12,7 +12,7 @@ const TOO_LONG = '\n\n……内容太长，全文到 Console 看';
 const TOO_LONG_PRIVATE = '\n\n……内容太长，已截断';
 export const NO_ADDRESS = '控制台：还没有配置对外地址，手机上打不开';
 
-type PresentLedger = Pick<Ledger, 'getProject' | 'getTask' | 'getProposal'>;
+type PresentLedger = Pick<Ledger, 'getProject' | 'getTask' | 'wiki'>;
 
 function fit(text: string, limit: number, suffix = TOO_LONG): string {
   if (Buffer.byteLength(text) <= limit) return text;
@@ -58,14 +58,9 @@ export function createPresenter({ ledger, publicUrl }: { ledger: PresentLedger; 
     taskProject: (taskId: string | null | undefined): string | null =>
       taskId ? quietly(() => ledger.getTask(taskId).project_id, null) : null,
 
-    // The project a knowledge change is about: the one project all its entries are scoped to.
+    // The project a Wiki change is about: the proposal itself names it, when it names one.
     proposalProject(id: string): string | null {
-      return quietly(() => {
-        const proposal = ledger.getProposal(id);
-        const scopes = new Set((proposal.final ?? proposal.change).outputs.map(({ project_ids }) => (project_ids?.length === 1 ? project_ids[0]! : '')));
-        const [only] = scopes;
-        return scopes.size === 1 && only ? only : null;
-      }, null);
+      return quietly(() => ledger.wiki.listProposals().find((proposal) => proposal.id === id)?.project_id ?? null, null);
     },
 
     // Markdown: cut in its body when too long, so the mark and the way to the page stay.

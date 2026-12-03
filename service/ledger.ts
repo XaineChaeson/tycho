@@ -51,17 +51,15 @@ import { Db, LEAD_POLL_OUTCOMES, nowIso, TASK_SELECT, writeChange, type LeadPoll
 import { createDegraded } from './degraded.ts';
 import { ConfirmationRequired, DegradedError, InputError, RevisionConflict } from './errors.ts';
 import { ulid } from './ids.ts';
-import { createKnowledge, DEFAULT_KNOWLEDGE_LIMITS, parseKnowledgeTask, type Change, type Entry, type KnowledgeLimits, type KnowledgeTask, type SweptKnowledgeTask } from './knowledge.ts';
-import { exportKnowledgeJsonl, importKnowledgeJsonl } from './knowledge-portable.ts';
 import { createSkillSources } from './skill-sources.ts';
 import { createWiki } from './wiki.ts';
 import type { TaskContract } from '../shared/collaboration.ts';
 import { createCollaboration, type FrozenRefPayload } from './collaboration.ts';
-import { parseWikiCitation } from '../shared/wiki.ts';
 import { readProjectFileBytes } from './project-files.ts';
-import { ENTRY_MACHINES_SETTING_KEY, isDirectorySkillId, SKILL_REGISTRY_SETTING_KEY, TASK_TIMEOUTS_SETTING_KEY, type EffectiveContextReport, type EntryMachinesMap, type SkillDirectoryScan, type SkillRegistryBinding, type SkillRegistryMap } from '../shared/skill-catalog.ts';
-import { applicableDirectorySkills, buildEffectiveContext, isUnsafeSlug, parseEntryMachines, parseSkillRegistry, revisionForDirectorySkill, scanSkillDirectory, syncManagedSkills, validateMachineIds, validateSkillBinding } from './skill-catalog.ts';
-import { generatedSize, type HostVersionState } from './knowledge-brief.ts';
+import { parseWikiCitation } from '../shared/wiki.ts';
+import { isDirectorySkillId, SKILL_REGISTRY_SETTING_KEY, TASK_TIMEOUTS_SETTING_KEY, type DirectorySkill, type EffectiveContextReport, type SkillDirectoryScan, type SkillRegistryBinding, type SkillRegistryMap } from '../shared/skill-catalog.ts';
+import { applicableDirectorySkills, buildEffectiveContext, isUnsafeSlug, parseSkillRegistry, scanSkillDirectory, validateSkillBinding } from './skill-catalog.ts';
+import { DEFAULT_WIKI_LIMITS, type WikiLimits } from './wiki-limits.ts';
 import { DISPATCH_SLOTS_SETTING_KEY, effectiveRouteOfLogin, equivalentSlotKeys, normalizeDispatchSlotsConfig, normalizeRouteKey, normalizeTierSlots, parseDispatchSlots, parseExecutorSlotKey, parseProjectDispatchConfig, slotForLogin, type DispatchSlotsConfig, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
 import { EXECUTOR_AUTO_UPDATE_SETTING_KEY, normalizeExecutorAutoUpdatePolicy, parseExecutorAutoUpdatePolicy, type ExecutorAutoUpdatePolicy } from '../shared/executor-updates.ts';
 
@@ -254,7 +252,6 @@ export interface ProjectMachines { machines: { uid: string; name: string }[]; go
 export interface TaskRow {
   id: string;
   created_at: string;
-  // Null for a knowledge gate or curation Task, which belongs to no project (knowledge §3).
   project_id: string | null;
   parent_id: string | null;
   title: string;
@@ -272,8 +269,6 @@ export interface TaskRow {
   // as JSON; null for any other Task, and for a review that has handed over none yet.
   review_of_json: string | null;
   verdict_json: string | null;
-  // A knowledge gate or curation Task: what it gates or curates (service/knowledge.ts).
-  knowledge_json: string | null;
   // The trigger occurrence whose turn started this work, or its parent's (docs/design/triggers.md
   // §4): the events of the work carry it, and none of them sets a trigger off.
   trigger_fire_id: string | null;
@@ -1046,9 +1041,9 @@ export interface LedgerOptions {
   // What each executor declares — here, whether it has a read-only way at all. The program's
   // own adapters unless a test stands in others.
   executors?: Executors;
-  // The size limits on knowledge (docs/design/knowledge-and-skills.md §4.1), read at each use.
-  // Absent means the defaults.
-  knowledgeLimits?: () => KnowledgeLimits;
+  // The byte budgets one round's Wiki input is fitted to (docs/design/knowledge-and-skills.md
+  // §4.1), read at each use. Absent means the defaults.
+  wikiLimits?: () => WikiLimits;
   // The logins a knowledge Task may run as; empty is every login (knowledge §3). Only which
   // logins may be used: the tier's global order decides which is tried first.
   knowledgeLogins?: () => readonly string[];
@@ -1099,7 +1094,6 @@ type Settlement =
 
 const RUNNER: Ctx = { actor: 'runner' };
 const SERVICE: Ctx = { actor: 'service' };
-const MIGRATION: Ctx = { actor: 'migration' };
 const TIMER: Ctx = { actor: 'timer' };
 const NOTICE_CHANNEL = 'wecom';
 const NEEDS_VERIFICATION_REASON = '执行机器失联，核实中';
@@ -1150,11 +1144,9 @@ function projectCategoryOf(raw: string | null | undefined): string | null {
 }
 
 // What deleting a project would take, as the ledger reads it (project-sessions, "项目的生命周期"):
-// the rows that go, the shared rows that stay with this project taken out of their scope, and
-// the no-project knowledge tasks it leaves pointless — those given up, those whose material
-// shrinks while they stay queued, and those already over whose record only loses what points at
-// the rows that go. Every list comes from the one deletion set, so the page and the audit cannot
-// say one thing and the transaction do another.
+// the rows that go and the shared rows that stay with this project taken out of their scope. Every
+// list comes from the one deletion set, so the page and the audit cannot say one thing and the
+// transaction do another.
 export interface DeletionCount {
   label: string;
   count: number;
@@ -1167,15 +1159,22 @@ export interface ProjectDeletion {
   can_force?: boolean;
   active_runs?: number;
   live_routers?: number;
-  running_knowledge_tasks?: number;
   counts: DeletionCount[];
   scope_removed: DeletionCount[];
-  // Given up: unfinished knowledge tasks that lose everything they work on.
+  // Kept for the shape a page reads; nothing is given up here any more.
   canceled: DeletionCount[];
-  // Kept and still queued, with what the project's deletion took out of their material.
+  // Kept for the shape a page reads; nothing shrinks here any more.
   reduced: DeletionCount[];
-  // Already over: nothing about them changes but the reference to a row that goes.
+  // Kept for the shape a page reads; nothing is finished here any more.
   finished: DeletionCount[];
+}
+
+// The program version the host reported last, and the one it replaced (docs/design/upgrade):
+// read and written by the ledger, and handed to whoever renders a run's brief.
+export interface HostVersionState {
+  current: string;
+  previous: string | null;
+  upgraded_at: string;
 }
 
 export function unknownFrom(run: RunRow): RunState | undefined {
@@ -1470,19 +1469,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     answerApproval: (id, answers, actor, via, messageId) => api.answerApproval(id, answers, actor, via, messageId),
     acceptTask: (taskId, basis, ctx) => acceptInTransaction(loadTask(taskId), basis, ctx, {}),
   });
-  // Gate and curation Tasks are made by the knowledge module, with the same checks as any
-  // other, and queued at once (docs/design/knowledge-and-skills.md §3, §5.3). Bound late: the
-  // ledger's own task creation is defined below.
-  let knowledgeTask: (fields: { title: string; goal: string; acceptance: string; knowledge: KnowledgeTask }, ctx: Ctx) => string = () => {
-    throw new Error('知识任务的创建还没接上');
-  };
-  let endKnowledgeTask: (taskId: string, reason: string, ctx: Ctx) => void = () => {
-    throw new Error('知识任务的结束还没接上');
-  };
-  const knowledgeLimits = options.knowledgeLimits ?? (() => DEFAULT_KNOWLEDGE_LIMITS);
+  const wikiLimits = options.wikiLimits ?? (() => DEFAULT_WIKI_LIMITS);
   const skillsDir = path !== ':memory:' && !path.startsWith('file:') ? join(dirname(path), 'skills') : null;
   const readSkillRegistry = (): SkillRegistryMap => parseSkillRegistry(readSetting<unknown>(SKILL_REGISTRY_SETTING_KEY, {}));
-  const readEntryMachines = (): EntryMachinesMap => parseEntryMachines(readSetting<unknown>(ENTRY_MACHINES_SETTING_KEY, {}));
   const readTaskTimeouts = (): Record<string, number> => {
     const raw = readSetting<unknown>(TASK_TIMEOUTS_SETTING_KEY, {});
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {};
@@ -1499,74 +1488,25 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     }
     return value;
   }
-  function filterLedgerEntriesByMachine(entries: Entry[], machineId: string | null): Entry[] {
-    const entryMachines = readEntryMachines();
-    return entries.filter((entry) => {
-      if (!Object.hasOwn(entryMachines, entry.id)) return true;
-      const allowed = entryMachines[entry.id];
-      if (allowed === null || allowed === undefined) return true;
-      if (allowed.length === 0) return false;
-      return machineId === null || allowed.includes(machineId);
-    });
+  // The directory skills this project and machine may use. The ledger's own entries are gone with
+  // the SQLite library: a skill now lives either in the skills directory or in a `skill_source`.
+  function applicableAll(projectId: string | null, machineId: string | null = null): DirectorySkill[] {
+    if (skillsDir === null) return [];
+    return applicableDirectorySkills(skillsDir, readSkillRegistry(), projectId, machineId);
   }
-  function applicableAll(projectId: string | null, machineId: string | null = null): Entry[] {
-    const ledgerEntries = filterLedgerEntriesByMachine(knowledge.applicable(projectId), machineId);
-    if (skillsDir === null) return ledgerEntries;
-    return [...ledgerEntries, ...applicableDirectorySkills(skillsDir, readSkillRegistry(), projectId, machineId)];
-  }
-  function directorySkillEntry(id: string): Entry | undefined {
+  function directorySkillEntry(id: string) {
     if (skillsDir === null || !isDirectorySkillId(id)) return undefined;
     const skill = scanSkillDirectory(skillsDir, readSkillRegistry()).skills.find(
-      (each) => each.id === id && each.managed_ledger_id === null && each.binding.enabled,
+      (each) => each.id === id && each.binding.enabled,
     );
-    if (!skill) return undefined;
-    return {
-      id: skill.id,
-      revision: revisionForDirectorySkill(skill.sha256, skill.binding.loading),
-      kind: 'skill',
-      title: skill.name,
-      when_to_use: skill.description,
-      body: skill.body,
-      project_ids: skill.binding.project_ids === null ? null : [...skill.binding.project_ids],
-      loading: skill.binding.loading,
-      roles: [...skill.binding.roles],
-      proposal_id: '',
-      published_by: 'directory',
-      published_at: '',
-      reviewed_at: null,
-      created_at: '',
-      state: 'active',
-      retired_at: null,
-      retired_by: null,
-      retired_reason: null,
-      replaced_by: null,
-    };
+    return skill;
   }
+  // Bumped whenever the skills directory may have changed under a reader's feet, so a page that
+  // cached a scan knows to read it again.
   let skillsDiskRevision = 0;
-  function materializePublished(): void {
-    if (skillsDir === null || (options.readOnly ?? false)) return;
-    // Only materialize ledger `skill` entries into `<dataDir>/skills/`; plain `knowledge`
-    // entries belong in brief/knowledge snapshots and global entry projections, not native
-    // executor skill directories.
-    const skillEntries = knowledge.listEntries({ includeRetired: true }).filter((entry) => entry.kind === 'skill');
-    syncManagedSkills(skillsDir, skillEntries, (entryId, err) => {
-      (options.log ?? console.error)(`将条目 ${entryId} 物化到 skills 目录失败：${err instanceof Error ? err.message : String(err)}`);
-    });
-    skillsDiskRevision += 1;
-  }
-  const knowledge = createKnowledge(db, write, {
-    limits: knowledgeLimits,
-    enqueue: enqueueNotification,
-    createTask: (fields, ctx) => knowledgeTask(fields, ctx),
-    endTask: (taskId, reason, ctx) => endKnowledgeTask(taskId, reason, ctx),
-    afterPublish: () => {
-      onCommit(materializePublished);
-    },
-  });
   const wiki = createWiki(db, write, {
     dataDir: dirname(path),
     ...(options.githubToken ? { githubToken: options.githubToken } : {}),
-    listActiveKnowledge: () => knowledge.listEntries({ includeRetired: false }),
   });
   const skillSources = createSkillSources(db, write, {
     dataDir: dirname(path),
@@ -1597,22 +1537,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     onContractCoalescedNotice: (contract) => enqueueContractNotice(contract),
     resolveRefContent: (sourceProjectId, refKind, sourceRefId, pinnedVersion): FrozenRefPayload => {
       const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
-      if (refKind === 'knowledge') {
-        const revNum = pinnedVersion ? Number(pinnedVersion) : undefined;
-        const rev = knowledge.readRevision(sourceRefId, Number.isInteger(revNum) ? revNum : undefined);
-        if (!rev || (rev.project_ids !== null && !rev.project_ids.includes(sourceProjectId))) {
-          throw new InputError(`源项目中不存在可引用的知识修订：${sourceRefId}`);
-        }
-        const text = `# ${rev.title}\n\n${rev.body}`;
-        return {
-          title: rev.title,
-          summary: rev.when_to_use.slice(0, 240),
-          pinned_version: String(rev.revision),
-          content_sha256: sha(text),
-          frozen_bytes: Buffer.byteLength(text, 'utf8'),
-          text,
-        };
-      }
       if (refKind === 'wiki_page') {
         const parsed = parseWikiCitation(sourceRefId);
         if (!parsed) throw new InputError(`Wiki 页面引用须形如 wiki:<vault_id>/<page_id>：${sourceRefId}`);
@@ -1661,7 +1585,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       };
     },
   });
-  materializePublished();
 
   function loadTask(id: string): TaskRow {
     const task = db.get<TaskRow>(`${TASK_SELECT} WHERE task.id = ?`, id);
@@ -1724,19 +1647,18 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     const model = executors[executor]?.tierForm?.parse(snapshot.tier_value.text)?.model.trim();
     return model === undefined || model === '' ? undefined : model;
   }
-  // The skills a Task names: any active skill visible to this project (global or scoped to
-  // projectId), regardless of role filter and without an artificial count cap.
+  // The skills a Task names: a skill of this project's skills directory, whether global or bound
+  // to this project, without an artificial count cap. A named id that is not a skill of this
+  // project is refused here.
   function namedSkills(ids: readonly unknown[] | undefined, projectId: string | null): string[] {
     if (ids === undefined) return [];
     if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string' || id === '')) throw new InputError('skill_ids 要是技能编号的列表');
     const unique = [...new Set(ids as string[])];
     for (const id of unique) {
-      const entry = isDirectorySkillId(id) ? directorySkillEntry(id) : knowledge.getEntry(id);
-      if (!entry) throw new InputError(`没有这个技能：${id}`);
-      if (entry.kind !== 'skill') throw new InputError(`${id} 是知识，不是技能：只能点名技能`);
-      if (entry.state !== 'active') continue;
-      if (entry.project_ids !== null && (projectId === null || !entry.project_ids.includes(projectId))) {
-        throw new InputError(`技能 ${id}“${entry.title}”不属于这个项目`);
+      const skill = directorySkillEntry(id);
+      if (!skill) throw new InputError(`没有这个技能：${id}`);
+      if (skill.binding.project_ids !== null && (projectId === null || !skill.binding.project_ids.includes(projectId))) {
+        throw new InputError(`技能 ${id}“${skill.name}”不属于这个项目`);
       }
     }
     return unique;
@@ -2126,7 +2048,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   }
 
   function ordinaryTask(task: TaskRow): boolean {
-    return task.review_of_json === null && task.knowledge_json === null && task.landing_json === null;
+    return task.review_of_json === null && task.landing_json === null;
   }
 
   // A review's verdict, settled in the review's own settlement: records verdict_json and the
@@ -2799,11 +2721,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     if (refused !== undefined) throw new InputError(refused);
   }
 
-  // Where a Task's rounds may go: its project's range (empty is any machine). A knowledge Task
-  // belongs to no project (knowledge §3): its material carries the content of the projects
-  // describeKnowledgeTask names, so it goes only to a machine every one of them allows, and
-  // never to one spawned for a project. `conflict` says which projects have none in common.
-  function machineRange(task: Pick<TaskRow, 'project_id' | 'knowledge_json'>): MachineRange {
+  // Where a Task's rounds may go: its project's range (empty is any machine). `conflict` says a
+  // project whose list names only machines since deleted.
+  function machineRange(task: Pick<TaskRow, 'project_id'>): MachineRange {
     const held = (id: string): ProjectMachines =>
       projectMachinesOf(db.get<{ machines_json: string }>('SELECT machines_json FROM project WHERE id = ?', id)!.machines_json);
     // A list that names only machines since deleted allows none: it is not the empty list.
@@ -2813,20 +2733,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       const names = namesOf(range);
       return names.length === 0 && range.gone > 0 ? { conflict: deleted(id) } : names;
     };
-    const job = parseKnowledgeTask(task.knowledge_json);
-    if (job === null) {
-      const allowed = rangeOf(task.project_id!);
-      return Array.isArray(allowed) ? { allowed, projectId: task.project_id! } : allowed;
-    }
-    const ranges = knowledge.describeKnowledgeTask(job).projects.map((id) => ({ id, allowed: rangeOf(id) }));
-    const none = ranges.find(({ allowed }) => !Array.isArray(allowed));
-    if (none !== undefined) return none.allowed as { conflict: string };
-    const narrowing = (ranges as { id: string; allowed: string[] }[]).filter(({ allowed }) => allowed.length > 0);
-    if (narrowing.length === 0) return { allowed: [], projectId: null };
-    const common = narrowing.reduce<string[]>((acc, { allowed }) => acc.filter((id) => allowed.includes(id)), narrowing[0]!.allowed);
-    if (common.length > 0) return { allowed: common, projectId: null };
-    const named = narrowing.map(({ id, allowed }) => `${projectName(id)}（${allowed.join('、')}）`).join('、');
-    return { conflict: `没有能跑这个知识任务的机器：项目 ${named}允许的机器没有交集` };
+    const allowed = rangeOf(task.project_id!);
+    return Array.isArray(allowed) ? { allowed, projectId: task.project_id! } : allowed;
   }
 
   // The one implementation of "this machine is inside this range", shared by what createRun
@@ -2854,7 +2762,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // The same judgment for one project, by its own machine range: what the completion menu asks
   // about a machine it is about to offer, and what a posted machine reference is checked with.
   function machineAllowedFor(projectId: string, machine: MachineRecord): boolean {
-    return machineAllowedInRange(machineRange({ project_id: projectId, knowledge_json: null }), machine);
+    return machineAllowedInRange(machineRange({ project_id: projectId }), machine);
   }
 
   const projectName = (id: string): string => db.get<{ name: string }>('SELECT name FROM project WHERE id = ?', id)?.name ?? id;
@@ -2974,7 +2882,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   }
 
   function validatePlacement(
-    taskScope: Pick<TaskRow, 'project_id' | 'knowledge_json'>,
+    taskScope: Pick<TaskRow, 'project_id'>,
     loginId: string | null,
     machineId: string | null,
     source: TaskSource | null,
@@ -3699,16 +3607,16 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   //     router_call cascades with the project or message; kept change rows lose its reference.
   //   task — run, approval, input, machine_invite (its project_id is the Task's own), and the
   //     naming columns of task.parent_id, approval.review_task_id, message.task_id, change.task_id,
-  //     input.task_id, knowledge_proposal.task_id / gate_task_id, knowledge_evidence.ref and a
-  //     Task's review binding: deleted or unpinned, never left naming a gone row.
+  //     input.task_id and a Task's review binding: deleted or unpinned, never left naming a gone
+  //     row.
   //   run — usage (the row of use stays, with its unit and its duration: keepDroppedRuns),
-  //     approval, change, input, knowledge_proposal, knowledge_evidence: unpinned.
+  //     approval, change, input: unpinned.
   //   message — input, change, trigger_fire: unpinned, its segment too.
   // Columns naming a row by value are on that walk as well: a Task's parent (task.parent_id),
   // its review binding (review_of_json), its role, its reviewed tier and its prefer list — the
   // last names logins, which no project deletion takes. A JSON list is read where the object that
-  // owns it is known: a kept knowledge entry's scope in deletionKnowledge, an inbound source's in
-  // deletionPlan. Both keep the row and take the project off the list.
+  // owns it is known: an inbound source's scope in deletionPlan. It keeps the row and takes the
+  // project off the list.
   //
   // Walked again for version 39, with the steps origin/main spent on versions 37 and 38 in place:
   // 37 is the operate tier, which moves the preset verify role's default tier and adds nothing
@@ -3742,72 +3650,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     files: { label: '文件', unit: '个' },
   };
 
-  // A knowledge entry whose current scope is only this project goes with it. One that also
-  // belongs elsewhere stays, and every revision loses this project from its list: an array that
-  // becomes empty applies nowhere, which is not a dangling id. A proposal whose every output is
-  // scoped to this project alone is this project's; one that only retires or replaces is this
-  // project's when every entry it pins is one this deletion takes. One a surviving entry's
-  // revision was published by is kept: deleting it would break that entry's history, and history
-  // is not this deletion's to take.
-  function deletionKnowledge(projectId: string): {
-    deletedEntries: Set<string>;
-    keptEntries: Set<string>;
-    deletedProposals: Set<string>;
-    keptProposals: Set<string>;
-  } {
-    const scoped = db.all<{ id: string; projects_json: string }>(
-      `SELECT knowledge.id, knowledge_revision.projects_json
-         FROM knowledge JOIN knowledge_revision ON knowledge_revision.knowledge_id = knowledge.id AND knowledge_revision.revision = knowledge.revision
-        WHERE knowledge_revision.projects_json IS NOT NULL`,
-    );
-    const deletedEntries = new Set<string>();
-    const keptEntries = new Set<string>();
-    for (const { id, projects_json: projects } of scoped) {
-      const list = JSON.parse(projects) as string[];
-      if (!list.includes(projectId)) continue;
-      if (list.every((each) => each === projectId)) deletedEntries.add(id);
-      else keptEntries.add(id);
-    }
-    const surviving = db.all<{ id: string }>('SELECT id FROM knowledge').map(({ id }) => id).filter((id) => !deletedEntries.has(id));
-    const referencedBySurviving = new Set<string>();
-    if (surviving.length > 0) {
-      const marks = surviving.map(() => '?').join(', ');
-      for (const { proposal_id: id } of db.all<{ proposal_id: string }>(
-        `SELECT DISTINCT proposal_id FROM knowledge_revision WHERE knowledge_id IN (${marks})`, ...surviving,
-      )) referencedBySurviving.add(id);
-    }
-    const namesProject = (json: string | null): boolean => {
-      if (json === null) return false;
-      const outputs = (JSON.parse(json) as { outputs?: { project_ids: string[] | null }[] }).outputs ?? [];
-      return outputs.some(({ project_ids }) => (project_ids ?? []).includes(projectId));
-    };
-    const deletedProposals = new Set<string>();
-    const keptProposals = new Set<string>();
-    for (const row of db.all<{ id: string; change_json: string; final_json: string | null }>(
-      'SELECT id, change_json, final_json FROM knowledge_proposal',
-    )) {
-      if (namesProject(row.change_json) || namesProject(row.final_json)) keptProposals.add(row.id);
-      if (referencedBySurviving.has(row.id)) continue;
-      const change = JSON.parse(row.final_json ?? row.change_json) as {
-        inputs?: { knowledge_id: string }[];
-        outputs?: { project_ids: string[] | null }[];
-      };
-      const outputs = change.outputs ?? [];
-      if (outputs.length === 0) {
-        const inputs = change.inputs ?? [];
-        if (inputs.length > 0 && inputs.every(({ knowledge_id: id }) => deletedEntries.has(id))) deletedProposals.add(row.id);
-        continue;
-      }
-      if (outputs.some(({ project_ids }) => project_ids === null)) continue;
-      const named = new Set(outputs.flatMap(({ project_ids }) => project_ids ?? []));
-      if (named.size === 0 || [...named].some((each) => each !== projectId)) continue;
-      deletedProposals.add(row.id);
-    }
-    // A proposal that goes is not a scope this project is merely taken out of.
-    for (const id of deletedProposals) keptProposals.delete(id);
-    return { deletedEntries, keptEntries, deletedProposals, keptProposals };
-  }
-
   // What deleting a project takes, keeps with a narrower scope, and gives up: one set behind the
   // confirmation, the audit and the transaction. Read once per question and again inside the
   // deletion's own transaction, so a deletion decided on a stale answer is refused, not applied.
@@ -3815,74 +3657,52 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     const project = db.get<{ id: string; name: string; archived_at: string | null }>('SELECT id, name, archived_at FROM project WHERE id = ?', projectId);
     if (!project) throw new InputError(`项目不存在：${projectId}`);
     const queries = DELETION_QUERIES;
-    const sets = deletionKnowledge(projectId);
     // A tycho-wide inbound source is not a project's: it belongs to whoever calls, its keys live
     // on, and a deleted project is not its to lose. One that lets this project through keeps its
-    // row and loses the project from its list, as a kept knowledge entry loses it from its scope.
-    // A list this empties lets nothing through and stays as it is, shown as it is.
+    // row and loses the project from its list. A list this empties lets nothing through and stays
+    // as it is, shown as it is.
     const sources = db.all<{ id: string; projects_json: string }>('SELECT id, projects_json FROM inbound_source')
       .map(({ id, projects_json: projects }) => ({ id, project_ids: JSON.parse(projects) as string[] }))
       .filter(({ project_ids: projects }) => projects.includes(projectId));
-    return {
-      project,
-      queries,
-      sets,
-      sources,
-      swept: knowledge.knowledgeTasksSweptBy([...sets.deletedEntries], [...sets.deletedProposals]),
-    };
+    return { project, queries, sources };
   }
 
   // Whether a project may be deleted, why not when it may not, and what would go with it: the
   // one answer the ledger, the console's view and the confirmation all read (project-sessions,
   // "项目的生命周期"). A project with no record can go at any time; one with history has to be
-  // archived and have no round still running, no Router process that may still be alive, and no
-  // knowledge task of its own under way — a gate or curation it would leave pointless is waited
-  // for, since ending it mid-round would lose the round's own records.
+  // archived and have no round still running and no Router process that may still be alive.
   function deletionOf(plan: ReturnType<typeof deletionPlan>): ProjectDeletion {
     const counts: DeletionCount[] = [];
     for (const key of Object.keys(DELETION_UNITS) as (keyof typeof DELETION_UNITS)[]) {
       const n = db.get<{ n: number }>(`SELECT count(*) AS n FROM (${plan.queries[key]})`, plan.project.id)!.n;
       if (n > 0) counts.push({ ...DELETION_UNITS[key], count: n });
     }
-    if (plan.sets.deletedEntries.size > 0) counts.push({ label: '知识', count: plan.sets.deletedEntries.size, unit: '条' });
-    if (plan.sets.deletedProposals.size > 0) counts.push({ label: '知识提议', count: plan.sets.deletedProposals.size, unit: '份' });
     const scope_removed: DeletionCount[] = [];
-    if (plan.sets.keptEntries.size > 0) scope_removed.push({ label: '知识', count: plan.sets.keptEntries.size, unit: '条' });
-    if (plan.sets.keptProposals.size > 0) scope_removed.push({ label: '知识提议', count: plan.sets.keptProposals.size, unit: '份' });
     if (plan.sources.length > 0) scope_removed.push({ label: '入站来源', count: plan.sources.length, unit: '个' });
-    // The knowledge tasks the deletion leaves pointless, said as the three different things that
-    // happen to them: the unfinished ones that lose everything they work on are given up, the
-    // ones that keep something shrink and stay queued, and the ones already over only lose the
-    // reference to a row that goes. One plan, three answers (project-sessions, "项目的生命周期").
-    const gone = (task: { entries: string[] | null }): boolean => task.entries === null || task.entries.length === 0;
-    const tasks = (only: (task: SweptKnowledgeTask) => boolean): DeletionCount[] => {
-      const count = plan.swept.filter(only).length;
-      return count === 0 ? [] : [{ label: '知识把关/整理任务', count, unit: '个' }];
-    };
-    const canceled = tasks((task) => !task.ended && gone(task));
-    const reduced = tasks((task) => !task.ended && !gone(task));
-    const finished = tasks((task) => task.ended);
+    // The knowledge gate and curation tasks the deletion used to leave pointless are gone with the
+    // SQLite library, so nothing is given up, shrunk or finished; the three lists stay in the
+    // answer a page reads.
+    const canceled: DeletionCount[] = [];
+    const reduced: DeletionCount[] = [];
+    const finished: DeletionCount[] = [];
     const active = db.get<{ n: number }>(
       `SELECT count(*) AS n FROM run JOIN task ON task.id = run.task_id WHERE task.project_id = ? AND run.state != 'ended'`,
       plan.project.id,
     )!.n;
     const live = db.get<{ n: number }>('SELECT count(*) AS n FROM router_context WHERE project_id = ? AND live_at IS NOT NULL', plan.project.id)!.n;
-    const running = plan.swept.filter(({ running: busy }) => busy).length;
-    const blockers = { can_force: true, active_runs: active, live_routers: live, running_knowledge_tasks: running };
-    if (counts.length === 0 && scope_removed.length === 0 && canceled.length === 0 && reduced.length === 0 && finished.length === 0) {
+    const blockers = { can_force: true, active_runs: active, live_routers: live };
+    if (counts.length === 0 && scope_removed.length === 0) {
       return { allowed: true, reason: null, counts, scope_removed, canceled, reduced, finished };
     }
     if (plan.project.archived_at === null) return { allowed: false, reason: '先归档才能删除', ...blockers, counts, scope_removed, canceled, reduced, finished };
     if (active > 0) return { allowed: false, reason: `还有 ${active} 轮在跑，等它们结束`, ...blockers, counts, scope_removed, canceled, reduced, finished };
     if (live > 0) return { allowed: false, reason: '负责人还在处理，等它空闲退出后再删', ...blockers, counts, scope_removed, canceled, reduced, finished };
-    if (running > 0) return { allowed: false, reason: `还有 ${running} 个知识把关或整理任务在跑，等它们结束`, ...blockers, counts, scope_removed, canceled, reduced, finished };
     return { allowed: true, reason: null, counts, scope_removed, canceled, reduced, finished };
   }
 
   // Deletes an archived project that left history, and everything that belongs only to it
   // (project-sessions, "项目的生命周期"). The rows that point at it from other projects are
-  // unpinned, never deleted; global knowledge keeps its evidence, with the deleted project's
-  // Task or Run named in words. What the project left on disk is kept as work_cleanup rows:
+  // unpinned, never deleted. What the project left on disk is kept as work_cleanup rows:
   // their Run rows are gone, so they name the round and machine by value, and the acceptor
   // and the retention pass can still finish the removal afterwards.
   function deleteProjectRows(projectId: string, confirmName: string | undefined, ctx: Ctx): void {
@@ -3907,8 +3727,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       const triggerIds = idsOf(plan.queries.triggers);
       const fireIds = idsOf(plan.queries.fires);
       const inviteIds = idsOf(plan.queries.invites);
-      const deletedKnowledge = plan.sets.deletedEntries;
-      const deletedProposals = plan.sets.deletedProposals;
 
       // What the deleted rows leave on disk, written before the rows go: a round's registered
       // directories on the host, and the Task's code copy on the machine it ran on. A part
@@ -3939,9 +3757,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         db.run(`UPDATE approval SET review_task_id = NULL WHERE review_task_id IN (${marks(taskIds)})`, ...taskIds);
         db.run(`UPDATE message SET task_id = NULL WHERE task_id IN (${marks(taskIds)})`, ...taskIds);
         db.run(`UPDATE change SET task_id = NULL WHERE task_id IN (${marks(taskIds)})`, ...taskIds);
-        db.run(`UPDATE knowledge_proposal SET task_id = NULL WHERE task_id IN (${marks(taskIds)})`, ...taskIds);
-        db.run(`UPDATE knowledge_proposal SET gate_task_id = NULL WHERE gate_task_id IN (${marks(taskIds)})`, ...taskIds);
-        db.run(`UPDATE knowledge_evidence SET ref = ? WHERE source = 'task' AND ref IN (${marks(taskIds)})`, `来自已删除的项目 ${project.name}`, ...taskIds);
       }
       // `input` is not in that list: its task_id is NOT NULL, so an input of a Task that goes is
       // deleted with it (below), and an input of a kept Task only loses the round or message it
@@ -3952,8 +3767,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         db.run(`UPDATE approval SET run_id = NULL WHERE run_id IN (${marks(runIds)})`, ...runIds);
         db.run(`UPDATE change SET run_id = NULL WHERE run_id IN (${marks(runIds)})`, ...runIds);
         db.run(`UPDATE input SET run_id = NULL WHERE run_id IN (${marks(runIds)})`, ...runIds);
-        db.run(`UPDATE knowledge_proposal SET run_id = NULL WHERE run_id IN (${marks(runIds)})`, ...runIds);
-        db.run(`UPDATE knowledge_evidence SET ref = ? WHERE source = 'run' AND ref IN (${marks(runIds)})`, `来自已删除的项目 ${project.name}`, ...runIds);
         // The row of use keeps its figures, its unit, its duration, the login it ran as and
         // whether it ever reported a figure: the page counts the same rounds and the same time
         // as before the deletion, and shows them as a deleted project's use rather than as a
@@ -4001,87 +3814,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         db.run('UPDATE inbound_source SET projects_json = ? WHERE id = ?',
           JSON.stringify(projects.filter((each) => each !== projectId)), id);
       }
-      // The other projects' and no-project Tasks that reference what goes: a binding already
-      // gone above; here the proposals and entries that keep a reference column.
-      if (deletedProposals.size > 0) {
-        const ids = [...deletedProposals];
-        db.run(`UPDATE knowledge SET retired_proposal_id = NULL WHERE retired_proposal_id IN (${marks(ids)})`, ...ids);
-        db.run(`UPDATE knowledge_proposal SET amended_from = NULL WHERE amended_from IN (${marks(ids)})`, ...ids);
-        db.run(`UPDATE knowledge_proposal SET prior_rejection_id = NULL WHERE prior_rejection_id IN (${marks(ids)})`, ...ids);
-        db.run(`UPDATE knowledge_proposal SET next_id = NULL WHERE next_id IN (${marks(ids)})`, ...ids);
-      }
-      if (deletedKnowledge.size > 0) {
-        const ids = [...deletedKnowledge];
-        db.run(`UPDATE knowledge SET replaced_by = NULL WHERE replaced_by IN (${marks(ids)})`, ...ids);
-      }
-
-      // A kept entry or proposal loses this project from its scope lists; every revision is
-      // rewritten, so no array still names the project that is about to be gone.
-      const withoutProject = (value: unknown): unknown => {
-        if (Array.isArray(value)) return value.map(withoutProject);
-        if (value === null || typeof value !== 'object') return value;
-        return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, field]) => [
-          key,
-          key === 'project_ids' && Array.isArray(field) ? field.filter((each) => each !== projectId) : withoutProject(field),
-        ]));
-      };
-      for (const row of db.all<{ knowledge_id: string; revision: number; projects_json: string }>(
-        'SELECT knowledge_id, revision, projects_json FROM knowledge_revision WHERE projects_json IS NOT NULL',
-      )) {
-        if (deletedKnowledge.has(row.knowledge_id)) continue;
-        const projects = JSON.parse(row.projects_json) as string[];
-        if (!projects.includes(projectId)) continue;
-        db.run('UPDATE knowledge_revision SET projects_json = ? WHERE knowledge_id = ? AND revision = ?',
-          JSON.stringify(projects.filter((each) => each !== projectId)), row.knowledge_id, row.revision);
-      }
-      // A published proposal's `final_json` names, per output, the entry it became
-      // (`knowledge_id`). One this deletion takes loses that name: an id that resolves to
-      // nothing is not material, and the entry is gone. The submitted change's own fields are
-      // not rewritten — a proposal is frozen as it was handed in — so this touches only the
-      // ledger's own record of what took effect.
-      const withoutGoneEntries = (change: unknown): unknown => {
-        if (change === null || typeof change !== 'object' || Array.isArray(change)) return change;
-        const record = change as Record<string, unknown>;
-        if (!Array.isArray(record.outputs)) return change;
-        return {
-          ...record,
-          outputs: (record.outputs as unknown[]).map((output) => {
-            if (output === null || typeof output !== 'object') return output;
-            const { knowledge_id: id, ...rest } = output as Record<string, unknown>;
-            return typeof id === 'string' && deletedKnowledge.has(id) ? rest : output;
-          }),
-        };
-      };
-      for (const row of db.all<{ id: string; change_json: string; final_json: string | null }>(
-        'SELECT id, change_json, final_json FROM knowledge_proposal',
-      )) {
-        if (deletedProposals.has(row.id)) continue;
-        const change = withoutProject(JSON.parse(row.change_json));
-        const final = row.final_json === null ? null : withoutGoneEntries(withoutProject(JSON.parse(row.final_json)));
-        db.run('UPDATE knowledge_proposal SET change_json = ?, final_json = ? WHERE id = ?',
-          JSON.stringify(change), final === null ? null : JSON.stringify(final), row.id);
-      }
-
-      // What the deletion leaves pointless among the no-project knowledge tasks: a waiting
-      // proposal that pinned one of these entries is stale and its gate ends with it, and a
-      // curation loses the entries that go — the same invalidation a published change brings
-      // (§3). The tasks themselves are kept, never deleted: they belong to no project, and their
-      // records are not this deletion's to take. Run before the proposals go, since it reads them.
-      knowledge.sweepKnowledgeTasks([...deletedKnowledge], [...deletedProposals],
-        `所依据或所把关的知识已随项目“${project.name}”删除`, ctx);
 
       // Rows that only this project owns. Children first: what another row points at goes
       // before the row it names.
-      if (deletedKnowledge.size > 0) {
-        const ids = [...deletedKnowledge];
-        db.run(`DELETE FROM knowledge_revision WHERE knowledge_id IN (${marks(ids)})`, ...ids);
-        db.run(`DELETE FROM knowledge WHERE id IN (${marks(ids)})`, ...ids);
-      }
-      if (deletedProposals.size > 0) {
-        const ids = [...deletedProposals];
-        db.run(`DELETE FROM knowledge_evidence WHERE proposal_id IN (${marks(ids)})`, ...ids);
-        db.run(`DELETE FROM knowledge_proposal WHERE id IN (${marks(ids)})`, ...ids);
-      }
       const approvalIds = idsOf(plan.queries.approvals);
       db.run('DELETE FROM approval WHERE project_id = ?', projectId);
       if (taskIds.length > 0) {
@@ -4122,7 +3857,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (typeof payload.run_id === 'string' && runSet.has(payload.run_id)) return true;
         if (typeof payload.message_id === 'string' && messageSet.has(payload.message_id)) return true;
         if (typeof payload.approval_id === 'string' && approvalSet.has(payload.approval_id)) return true;
-        if (typeof payload.proposal_id === 'string' && deletedProposals.has(payload.proposal_id)) return true;
         if (payload.payload && typeof payload.payload === 'object' && referencesDeleted(payload.payload as Record<string, unknown>)) return true;
         return false;
       };
@@ -4139,7 +3873,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       db.run('DELETE FROM im_group_binding WHERE project_id = ?', projectId);
       db.run('DELETE FROM wiki_grant WHERE project_id = ?', projectId);
       db.run('UPDATE wiki_proposal SET project_id = NULL WHERE project_id = ?', projectId);
-      db.run('DELETE FROM cross_project_ref WHERE source_project_id = ? OR target_project_id = ?', projectId, projectId);
       db.run('DELETE FROM task_contract WHERE project_id = ?', projectId);
       if (taskIds.length > 0) db.run(`DELETE FROM task WHERE id IN (${marks(taskIds)})`, ...taskIds);
       db.run('DELETE FROM project_lead WHERE project_id = ?', projectId);
@@ -4159,16 +3892,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
       }
       if (registryChanged) writeSetting(SKILL_REGISTRY_SETTING_KEY, nextRegistry);
-      if (deletedKnowledge.size > 0) {
-        const em = readEntryMachines();
-        let emChanged = false;
-        const nextEm: EntryMachinesMap = {};
-        for (const [eid, mids] of Object.entries(em)) {
-          if (deletedKnowledge.has(eid)) { emChanged = true; continue; }
-          nextEm[eid] = mids;
-        }
-        if (emChanged) writeSetting(ENTRY_MACHINES_SETTING_KEY, nextEm);
-      }
       if (taskIds.length > 0) {
         const deletedTaskSet = new Set(taskIds);
         const tt = readTaskTimeouts();
@@ -4190,7 +3913,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         reduced: listed(deletion.reduced),
         finished: listed(deletion.finished),
       });
-      if (deletedKnowledge.size > 0) onCommit(materializePublished);
     });
   }
 
@@ -4277,7 +3999,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     },
     ...messages,
     ...leads,
-    ...knowledge,
     wiki,
     skillSources,
     nodePools,
@@ -4653,12 +4374,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         return { message_id: msgId, truncated: compressed.truncated, original_chars: compressed.original_chars };
       });
     },
-    exportKnowledgeJsonl: (opts?: { includeRetired?: boolean }) => exportKnowledgeJsonl(knowledge, opts),
-    importKnowledgeJsonl: (jsonl: string, opts: { dryRun?: boolean; targetProjectIds?: string[] | null; ctx: Ctx }) =>
-      importKnowledgeJsonl(knowledge, jsonl, opts),
-    applicable: (projectId: string | null, from?: readonly Entry[], machineId: string | null = null): Entry[] =>
-      from !== undefined ? knowledge.applicable(projectId, from) : applicableAll(projectId, machineId),
     getDirectorySkillEntry: directorySkillEntry,
+    // The directory skills one project x one machine may use, as one answer: a reader that has to
+    // fold the registry's bindings itself would be a second way of reading them.
+    applicableSkills: applicableAll,
     skillsDirPath: (): string | null => skillsDir,
     skillsDiskRevision: (): number => skillsDiskRevision,
     scanSkills: (): SkillDirectoryScan =>
@@ -4666,7 +4385,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         ? { dir: '', skills: [], ignored: [] }
         : scanSkillDirectory(skillsDir, readSkillRegistry()),
     skillRegistry: (): SkillRegistryMap => readSkillRegistry(),
-    entryMachines: (): EntryMachinesMap => readEntryMachines(),
     taskTimeoutMs: (taskId: string): number | null => {
       const map = readTaskTimeouts();
       return Object.hasOwn(map, taskId) ? map[taskId]! : null;
@@ -4688,31 +4406,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         return binding;
       });
     },
-    putEntryMachines(entryId: string, input: unknown, ctx: Ctx): string[] | null {
-      const entry = knowledge.getEntry(entryId);
-      if (!entry) throw new InputError(`没有这个条目：${entryId}`);
-      const raw = input !== null && typeof input === 'object' && !Array.isArray(input) && Object.hasOwn(input, 'machine_ids')
-        ? (input as { machine_ids: unknown }).machine_ids
-        : input;
-      const knownMachines = db.all<{ id: string }>('SELECT id FROM machine WHERE left_at IS NULL').map(({ id }) => id);
-      const machineIds = validateMachineIds(raw, knownMachines);
-      return write(() => {
-        const current = readEntryMachines();
-        const prev = Object.hasOwn(current, entryId) ? current[entryId]! : null;
-        const next: EntryMachinesMap = { ...current };
-        if (machineIds === null) {
-          delete next[entryId];
-        } else {
-          next[entryId] = machineIds;
-        }
-        writeSetting(ENTRY_MACHINES_SETTING_KEY, next);
-        writeChange(db, 'knowledge_entry_machines.update', ctx, {}, { entry_id: entryId, from: prev, to: machineIds });
-        return machineIds;
-      });
-    },
     effectiveContext(
       projectId: string | null,
-      limits: KnowledgeLimits = knowledgeLimits(),
+      limits: WikiLimits = wikiLimits(),
       machineId: string | null = null,
     ): EffectiveContextReport {
       const project = projectId === null ? null : (() => {
@@ -4725,13 +4421,13 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (!row) throw new InputError(`机器不存在：${machineId}`);
         return { id: row.id, host: row.host };
       })();
+      // Skills only: the ledger's own entries are gone, and a Wiki page is not context input.
       const entries = applicableAll(project?.id ?? null, machine?.id ?? null);
       return buildEffectiveContext({
         entries,
         project,
         machine,
         registry: readSkillRegistry(),
-        entryMachines: readEntryMachines(),
         limits,
       });
     },
@@ -4811,12 +4507,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
-    // The old rulings the migration could not turn into proposals, with why: the knowledge page
-    // lists them so none sits there unseen (project-sessions §6).
-    legacyDecisions(): { id: string; created_at: string; task_id: string | null; project_id: string | null; text: string; problem: string | null }[] {
-      return readSetting<{ id: string; created_at: string; task_id: string | null; project_id: string | null; text: string; problem?: string }[]>('legacy_decisions', [])
-        .map(({ id, created_at, task_id, project_id, text, problem }) => ({ id, created_at, task_id, project_id, text, problem: problem ?? null }));
-    },
     machineRange,
     machineAllowedFor,
     machineAllowedInRange,
@@ -5039,12 +4729,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
-    // A gate or curation Task's work, its source and the projects its material carries (knowledge
-    // §3); null for any other Task.
-    knowledgeTaskView(taskId: string) {
-      const job = parseKnowledgeTask(loadTask(taskId).knowledge_json);
-      return job === null ? null : knowledge.describeKnowledgeTask(job);
-    },
     outbox,
     enqueueNotification,
 
@@ -5064,7 +4748,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     },
     recover: degraded.recover,
     close: () => {
-      knowledge.closeSearchIndex();
       wiki.closeSearchIndex();
       db.close();
     },
@@ -5078,7 +4761,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     transaction: write,
     resultDelivery: pushes.resultDelivery,
     ...createRouterCalls(db, write),
-    searchHistoryEvidence: createHistoryEvidence(db, knowledge, runReport),
+    // A settled round's historical knowledge titles used to be read back from the ledger's own
+    // entry store. That store is gone with the SQLite library, and a Wiki page is not addressed
+    // by an entry id, so each reference now resolves to nothing and the search says so.
+    searchHistoryEvidence: createHistoryEvidence(db, runReport),
     ...createTaskFeedback(db, write),
     projectHome(projectId: string) {
       const installed = readSetting<ProjectOwnership | undefined>(PROJECT_HOME_KEY_PREFIX + projectId, undefined);
@@ -5162,7 +4848,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
     createTask(
       fields: {
-        // Every Task's but a knowledge Task's, which has none.
         projectId: string | null;
         parentId?: string;
         title: string;
@@ -5183,9 +4868,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // reported, checked where it lives (service/accept.ts). The binding itself is made
         // here from the files that registration holds and that commit.
         reviewOf?: { taskId: string; runId?: string; revision?: number; registration?: string; reviewed?: ReviewedCommit | null };
-        // For a knowledge gate or curation Task: what it gates or curates. Only the knowledge
-        // module makes one; no tool or page passes it.
-        knowledge?: KnowledgeTask;
         // The skills its rounds are to follow, given to them in full.
         skillIds?: readonly string[];
         // The project source its rounds work on (docs/design/code-sources.md §1). Absent: the
@@ -5219,7 +4901,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
                AND message.project_id IS ? AND message.lead_id IS ?`, messageId, fields.projectId, fields.leadId ?? null))
           .map(({ detail_json }) => taskCreationIntent(JSON.parse(detail_json))) : [];
         const intent = taskCreationIntent({ independent_review: fields.independentReview, review_focus: fields.reviewFocus });
-        const internal = fields.reviewOf !== undefined || fields.knowledge !== undefined || fields.landing !== undefined;
+        const internal = fields.reviewOf !== undefined || fields.landing !== undefined;
         const review = !internal && (intent.independent_review || intents.some(each => each.independent_review));
         const focus = (intent.review_focus ?? intents.map(each => each.review_focus).filter(Boolean).join('\n')) || null;
         if (fields.ownerAcceptRequired !== undefined && typeof fields.ownerAcceptRequired !== 'boolean') {
@@ -5234,9 +4916,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (fields.reviewOf !== undefined && fields.sourceId !== undefined) throw new InputError('审阅任务的代码来源跟着被审的任务，不能另选');
         const binding = fields.reviewOf === undefined ? null : bindReview(loadTask(fields.reviewOf.taskId), fields.reviewOf);
         if (binding !== null && loadTask(binding.task_id).project_id !== fields.projectId) throw new InputError('审阅任务要和被审的任务在同一个项目');
-        if ((fields.knowledge === undefined) !== (fields.projectId !== null)) {
-          throw new InputError(fields.knowledge === undefined ? '任务要属于一个项目' : '知识任务不属于任何项目');
-        }
+        // A Task belongs to a project: the no-project knowledge gate and curation Tasks are gone.
+        if (fields.projectId === null) throw new InputError('任务要属于一个项目');
         if (fields.projectId !== null && !db.get('SELECT 1 FROM project WHERE id = ?', fields.projectId)) {
           throw new InputError(`项目不存在：${fields.projectId}`);
         }
@@ -5253,7 +4934,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ? null
           : rawSource;
         validatePlacement(
-          { project_id: fields.projectId, knowledge_json: fields.knowledge === undefined ? null : JSON.stringify(fields.knowledge) },
+          { project_id: fields.projectId },
           fields.loginId ?? null,
           machineId,
           source,
@@ -5270,7 +4951,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ? fields.leadId
           : (parentTask?.lead_id ?? null);
         if (effectiveLeadId !== null) {
-          if (fields.projectId === null) throw new InputError('知识任务不能归属分管负责人');
           const lead = leads.findLead(effectiveLeadId);
           if (!lead || lead.project_id !== fields.projectId) throw new InputError(`项目下没有这个分管负责人：${effectiveLeadId}`);
           if (lead.state === 'retired') throw new InputError(`分管负责人“${lead.name}”已退役，不能再创建任务`);
@@ -5280,8 +4960,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const id = ulid();
         const origin = originOf(ctx, parentTask ? parentTask.trigger_fire_id : null);
         db.run(
-          `INSERT INTO task (id, created_at, project_id, parent_id, title, goal, scope, acceptance, login_id, tier, tier_reason, priority, state, created_by, review_of_json, knowledge_json, trigger_fire_id, skills_json, landing_json, prefer_json, source_json, machine_id, pool_id, target_labels_json, prefer_machine_id, lead_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO task (id, created_at, project_id, parent_id, title, goal, scope, acceptance, login_id, tier, tier_reason, priority, state, created_by, review_of_json, trigger_fire_id, skills_json, landing_json, prefer_json, source_json, machine_id, pool_id, target_labels_json, prefer_machine_id, lead_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           id,
           nowIso(),
           fields.projectId,
@@ -5296,7 +4976,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           fields.priority ?? 0,
           ctx.actor,
           binding === null ? null : JSON.stringify(binding),
-          fields.knowledge === undefined ? null : JSON.stringify(fields.knowledge),
           origin,
           skills.length === 0 ? null : JSON.stringify(skills),
           fields.landing === undefined ? null : landingJson(fields.landing),
@@ -5326,7 +5005,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ...(poolId === null ? {} : { pool_id: poolId }),
           ...(targetLabels.length === 0 ? {} : { target_labels: targetLabels }),
           ...(preferMachineId === null ? {} : { prefer_machine_id: preferMachineId }),
-          ...(fields.knowledge ? { knowledge: fields.knowledge.kind } : {}),
           ...(prefer === null ? {} : { prefer }),
           ...(binding ? { review_of: { task_id: binding.task_id, run_id: binding.run_id, revision: binding.revision, writers: binding.writers } } : {}),
         });
@@ -5394,7 +5072,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           requireNoActiveRun(task, '修改审阅或验收要求');
           if (task.state === 'ready' && patch.requeue !== true) throw new InputError('修改待验收任务的策略须显式重新排队');
         }
-        if ((task.review_of_json || task.knowledge_json || task.landing_json) && nextReview) throw new InputError('系统任务不能递归复核');
+        if ((task.review_of_json || task.landing_json) && nextReview) throw new InputError('系统任务不能递归复核');
         if (ctx.actor !== 'console' && ((task.independent_review && !nextReview) || (task.owner_accept_required && !nextOwner))) {
           throw new InputError('只有主人能放宽已要求的复核或人工验收');
         }
@@ -5581,7 +5259,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         moveTask(taskId, 'abandoned', { reason: effectiveReason, closed: true });
         writeChange(db, 'task.abandon', ctx, { taskId }, { reason: effectiveReason });
-        if (task.knowledge_json !== null) knowledge.abandonGateTask(taskId, effectiveReason, ctx);
       });
     },
 
@@ -7030,7 +6707,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       const leadParams = typeof leadId === 'string' ? [leadId] : [];
       const candidates = db.all<TaskRow>(
         `${TASK_SELECT} WHERE task.project_id = ? ${leadClause} AND task.state = 'done'
-           AND task.review_of_json IS NULL AND task.knowledge_json IS NULL
+           AND task.review_of_json IS NULL
            AND task.thread_archived_at IS NULL
            AND (task.thread_pinned = 1 OR COALESCE(task.closed_at, task.created_at) >= ?)
          ORDER BY task.thread_pinned DESC, COALESCE(task.closed_at, task.created_at) DESC, task.rowid DESC LIMIT ?`,
@@ -7480,8 +7157,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           && opts.workerNotStarted === undefined
           && typeof opts.finalReply === 'string'
           && opts.finalReply.trim() !== ''
-          && task.review_of_json === null
-          && task.knowledge_json === null;
+          && task.review_of_json === null;
         const effectiveReceipt: Receipt | null = plainProse
           ? { status: 'done', summary: inferPlainProseSummary(opts.finalReply!), artifacts: [{ kind: 'report', ref: FINAL_MESSAGE_REF }] }
           : receipt;
@@ -7661,15 +7337,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           const normalized = normalizeRunUsage(db, run, opts.usage, tierModel);
           insertUsage(db, { run_id: runId }, endedAt, normalized, tierModel);
         }
-        // Only adopted receipts may apply destroyed_machines or propose knowledge —
-        // stale, interrupted, or rejected runs must not mutate ephemeral machine state.
+        // Only adopted receipts may apply destroyed_machines — stale, interrupted, or rejected
+        // runs must not mutate ephemeral machine state.
         if (receiptUsed) {
           const ownProject = loadTask(run.task_id).project_id;
           for (const name of destroyedIn(effectiveReceipt)) {
             const named = currentMachine(name);
             if (named?.ephemeral && named.scope?.project_id === ownProject) noteDestroyed(name, runId, RUNNER);
           }
-          knowledge.proposeFromReceipt(run, executorOf(run.snapshot_json), effectiveReceipt?.learned);
         }
         const result = { exit_code: exitCode, exit_kind: outcome.exitKind, receipt: effectiveReceipt, ...residue, ...lost, ...quota };
         if (late) {
@@ -7690,16 +7365,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         let reviewAcceptedWork = false;
         switch (outcome.state) {
           case 'ready': {
-            // A knowledge gate's or curation's verdict acts in this transaction too
-            // (docs/design/knowledge-and-skills.md §3, §5.3): applied, the Task is done — the
-            // service has taken its judgment, so there is nothing left to accept; one that does
-            // not hold is a short delivery, and the proposal waits on.
-            if (task.knowledge_json !== null) {
-              const short = knowledge.settleKnowledgeTask(task, run.id, effectiveReceipt?.knowledge_verdict, RUNNER);
-              if (short === null) moveTask(task.id, 'done', { closed: true });
-              else moveTask(task.id, 'held', { reason: `交付不齐：${short}` });
-              break;
-            }
             // A review's verdict acts in this transaction: the review and what it does to
             // the reviewed Task stand or fall together (§6). "审不了" is not a rejection: the
             // review stops for the material to be supplied. Once pass/reject is applied, the
@@ -7747,7 +7412,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
               moveTask(task.id, 'queued');
               break;
             }
-            const isOrdinary = task.review_of_json === null && task.knowledge_json === null && notRestoring;
+            const isOrdinary = task.review_of_json === null && notRestoring;
             const hasQueuedInput = outcome.exitKind === 'interrupted' && isOrdinary
               && db.get('SELECT 1 FROM input WHERE task_id = ? AND state = ? LIMIT 1', task.id, 'queued') !== undefined;
             if (hasQueuedInput) {
@@ -7821,29 +7486,25 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ...(outcome.exitKind === 'lost' ? { basis } : {}),
           ...(opts.quota ? { login_id: run.login_id, rest_until: restUntil ?? null } : {}),
         });
-        // A knowledge gate or curation whose verdict the service applied leaves nothing for the
-        // Router to do; one that came back short is reported like any other round.
-        if (task.knowledge_json === null || taskState !== 'done') {
-          // Into ready in this settlement; ready again after rework is a new round and a new time.
-          const selfBecameReady = reviewWorkReady === null && !readyBefore && workReady(task);
-          const readyWork = reviewWorkReady ?? (selfBecameReady ? { work: topWorkOf(task.id), from: task.id } : null);
-          const becameReady = readyWork !== null;
-          const direct = selfBecameReady && taskState === 'ready' && !opts.residue && !opts.quota && !opts.lost
-            && mayNotifyReadyDirectly(task, effectiveReceipt);
-          const told = reportSettlement(`run:${runId}`, run, { ...result, work_became_ready: becameReady, accepted_work: reviewAcceptedWork, early_failover: earlyFailover !== undefined });
-          // A result is the settlement's, in the service's words, whatever becomes of the
-          // Router: the Router's sentence may only take their place later (project-sessions §2.1).
-          if (readyWork !== null) {
-            const event = internalEvents.workReady(readyWork.work.id, runId);
-            // A matching subscription still rides on the settlement. Keep the Router turn
-            // if there is any subscription or if the owner's notice has no direct work link yet.
-            const subscribed = internalEvent(event, { from: readyWork.from, attachTo: told });
-            if (direct && !subscribed && pushes.resultDelivery(event.id) === 'pending') {
-              db.run("UPDATE message SET state = 'ignored' WHERE id = ?", told);
-              writeChange(db, 'run.ready_notice', { ...RUNNER, messageId: told }, refs, {
-                rule: 'ready-report-v1', reason: 'owner_acceptance_requested', notice_key: event.id,
-              });
-            }
+        // Into ready in this settlement; ready again after rework is a new round and a new time.
+        const selfBecameReady = reviewWorkReady === null && !readyBefore && workReady(task);
+        const readyWork = reviewWorkReady ?? (selfBecameReady ? { work: topWorkOf(task.id), from: task.id } : null);
+        const becameReady = readyWork !== null;
+        const direct = selfBecameReady && taskState === 'ready' && !opts.residue && !opts.quota && !opts.lost
+          && mayNotifyReadyDirectly(task, effectiveReceipt);
+        const told = reportSettlement(`run:${runId}`, run, { ...result, work_became_ready: becameReady, accepted_work: reviewAcceptedWork, early_failover: earlyFailover !== undefined });
+        // A result is the settlement's, in the service's words, whatever becomes of the
+        // Router: the Router's sentence may only take their place later (project-sessions §2.1).
+        if (readyWork !== null) {
+          const event = internalEvents.workReady(readyWork.work.id, runId);
+          // A matching subscription still rides on the settlement. Keep the Router turn
+          // if there is any subscription or if the owner's notice has no direct work link yet.
+          const subscribed = internalEvent(event, { from: readyWork.from, attachTo: told });
+          if (direct && !subscribed && pushes.resultDelivery(event.id) === 'pending') {
+            db.run("UPDATE message SET state = 'ignored' WHERE id = ?", told);
+            writeChange(db, 'run.ready_notice', { ...RUNNER, messageId: told }, refs, {
+              rule: 'ready-report-v1', reason: 'owner_acceptance_requested', notice_key: event.id,
+            });
           }
         }
         return { late: false, task_state: taskState };
@@ -8924,7 +8585,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     },
 
     composerMachines(projectId: string): MachineRecord[] {
-      const range = machineRange({ project_id: projectId, knowledge_json: null });
+      const range = machineRange({ project_id: projectId });
       if ('conflict' in range) return [];
       const resident = range.allowed.length > 0
         ? 'machine.id IN (SELECT value FROM json_each(?))'
@@ -9384,18 +9045,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             }
           }
           if (registryChanged) writeSetting(SKILL_REGISTRY_SETTING_KEY, nextRegistry);
-          const em = readEntryMachines();
-          let emChanged = false;
-          const nextEm: EntryMachinesMap = {};
-          for (const [eid, mids] of Object.entries(em)) {
-            if (mids !== null && mids.includes(machineId)) {
-              emChanged = true;
-              nextEm[eid] = mids.filter((each) => each !== machineId);
-            } else {
-              nextEm[eid] = mids;
-            }
-          }
-          if (emChanged) writeSetting(ENTRY_MACHINES_SETTING_KEY, nextEm);
         };
         if (machine.ephemeral && machine.leftAt === undefined) {
           pruneMachineBindings(id);
@@ -9892,23 +9541,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // the same question before it offers the delete (project-sessions, "项目的生命周期").
     projectDeletable: (projectId: string): ProjectDeletion => deletionOf(deletionPlan(projectId)),
 
-    // Lists all non-ended runs belonging to this project (and any swept project-only knowledge tasks)
-    // so force-delete can issue best-effort interrupt/abandon signals before force-settling them.
+    // Lists all non-ended runs belonging to this project, so force-delete can issue best-effort
+    // interrupt/abandon signals before force-settling them.
     listProjectActiveRuns(projectId: string): RunRow[] {
-      const plan = deletionPlan(projectId);
-      const projectRuns = db.all<RunRow>(
+      return db.all<RunRow>(
         `SELECT run.* FROM run JOIN task ON task.id = run.task_id
           WHERE task.project_id = ? AND run.state != 'ended'`,
         projectId,
       );
-      const sweptTaskIds = plan.swept.filter((t) => t.running).map((t) => t.task_id);
-      if (sweptTaskIds.length === 0) return projectRuns;
-      const marks = sweptTaskIds.map(() => '?').join(', ');
-      const sweptRuns = db.all<RunRow>(
-        `SELECT * FROM run WHERE task_id IN (${marks}) AND state != 'ended'`,
-        ...sweptTaskIds,
-      );
-      return [...projectRuns, ...sweptRuns];
     },
 
     // What the chat box's `@` menu offers of a project's Tasks, most recently created first:
@@ -9933,12 +9573,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // inside one atomic transaction right before force-deleting a project.
     forceEndProjectRuns(projectId: string, reason: string, ctx: Ctx): number {
       return write(() => {
-        const plan = deletionPlan(projectId);
+        // A project with no record is refused here, as the deletion that follows would refuse it.
+        deletionPlan(projectId);
         const at = nowIso();
         const errJson = JSON.stringify({ kind: 'other', message: reason });
-        const sweptTaskIds = plan.swept.filter((t) => t.running).map((t) => t.task_id);
         const projectTaskIds = db.all<{ id: string }>('SELECT id FROM task WHERE project_id = ?', projectId).map((r) => r.id);
-        const allTaskIds = [...new Set([...projectTaskIds, ...sweptTaskIds])];
+        const allTaskIds = [...new Set(projectTaskIds)];
         let endedCount = 0;
         if (allTaskIds.length > 0) {
           const marks = allTaskIds.map(() => '?').join(', ');
@@ -10120,94 +9760,23 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // read until recover(), and "not paused" would be a guess.
     dispatchConditions,
     changeImpact,
-    // What a proposal costs (§5.2): for one in force, what its publication really did, read back
-    // from the revisions in force just before and just after it; for one still waiting, a
-    // forecast on today's entries, which says it is one.
+    // What a proposal costs (§5.2). A Wiki proposal changes Git-tracked pages, not entries with a
+    // generated brief and per-project files, so nothing here can be measured; only whether it is
+    // already in force is read, and the two lists come back empty.
     proposalImpact(proposalId: string) {
-      const proposal = knowledge.getProposal(proposalId);
-      const change = proposal.final ?? proposal.change;
-      if (proposal.state === 'published' && proposal.published_at !== null) {
-        const at = proposal.published_at;
-        return { kind: 'actual' as const, ...changeImpact(change, { before: knowledge.entriesAt(at, false), after: knowledge.entriesAt(at, true) }) };
-      }
-      return { kind: 'forecast' as const, ...changeImpact(change) };
+      const row = db.get<{ status: string }>('SELECT status FROM wiki_proposal WHERE id = ?', proposalId);
+      return { kind: row?.status === 'applied' ? 'actual' as const : 'forecast' as const, ...changeImpact() };
     },
   };
   // What a change costs, shown before it is decided (docs/design/knowledge-and-skills.md §5.2):
-  // the lines of what it revises, replaces or retires that no output carries any more, and for
-  // every project and role whose generated input it moves, that input before and after —
-  // measured as a round's would be (§4.1). Length alone is not the point; what goes is.
-  function changeImpact(change: Change, sets?: { before: Entry[]; after: Entry[] }) {
-    const kept = new Set(change.outputs.flatMap(({ body }) => body.split('\n').map((line) => line.trim()).filter(Boolean)));
-    const dropped = change.inputs.filter(({ disposition }) => disposition !== 'keep').flatMap((input) => {
-      const pinned = knowledge.readRevision(input.knowledge_id, input.revision);
-      if (!pinned) return [];
-      const lines = pinned.body.split('\n').map((line) => line.trim()).filter((line) => line !== '' && !kept.has(line));
-      return lines.length === 0 ? [] : [{ knowledge_id: input.knowledge_id, title: pinned.title, disposition: input.disposition, lines }];
-    });
-    const before = sets?.before ?? knowledge.listEntries();
-    const after = sets?.after ?? knowledge.entriesAfter(change);
-    const combos = db.all<{ id: string; name: string }>('SELECT id, name FROM project ORDER BY rowid').flatMap(project => {
-      const was = generatedSize(knowledge.applicable(project.id, before), project.name);
-      const will = generatedSize(knowledge.applicable(project.id, after), project.name);
-      return was.brief === will.brief && was.files === will.files ? [] : [{ project_id: project.id, project: project.name, before: was, after: will }];
-    });
-    return { dropped, combos };
-  }
-  // The old long-term rulings the step to ledger 20 kept (knowledge §4.2): each becomes a proposal
-  // of its own, from "迁移的长期裁定", with its record as the evidence, for the project of its
-  // Task or else global, and goes through the gate as any other proposal — a decision inside one
-  // task is turned down there, a lasting rule takes effect, a global resident one waits for the
-  // owner. Taken off the list in the transaction that proposes it; one the ledger refuses stays
-  // with the reason, and is said in the log.
-  function carryLegacyDecisions(): void {
-    type Kept = { id: string; created_at: string; task_id: string | null; scope: unknown; text: string; project_id: string | null; problem?: string };
-    const keptList = (): Kept[] => readSetting<Kept[]>('legacy_decisions', []);
-    for (const item of keptList().filter(({ problem }) => problem === undefined)) {
-      const scope = typeof item.scope === 'string' ? item.scope : JSON.stringify(item.scope);
-      const firstLine = item.text.trim().split('\n')[0]!;
-      try {
-        write(() => {
-          knowledge.propose({
-            outputs: [{
-              title: firstLine.length > 40 ? `${firstLine.slice(0, 40)}…` : firstLine,
-              when_to_use: `旧负责人记下的长期裁定，适用范围：${scope}`,
-              body: item.text,
-              project_ids: item.project_id === null ? null : [item.project_id],
-              loading: 'resident',
-            }],
-            why: {
-              when: `旧负责人记下这条裁定时写的适用范围：${scope}`,
-              changes: '升级前它是负责人每次开会话都会读到的长期裁定；不经知识提议，升级后它就不再进任何负责人的输入',
-              generalizes: '证据只有这条原始记录；它是长期规则还是某个任务里的一次决定，由把关判断',
-            },
-            evidence: [{
-              source: 'record', ref: item.id, excerpt: item.text,
-              location: `旧账本的长期裁定 ${item.id}（${item.created_at}${item.task_id === null ? '' : `，任务 ${item.task_id}`}）`,
-            }],
-            request_id: item.id,
-          }, { source: 'migration', by: '迁移的长期裁定', client: 'migration', writers: [] }, MIGRATION);
-          writeSetting('legacy_decisions', keptList().filter(({ id }) => id !== item.id));
-        });
-      } catch (err) {
-        if (!(err instanceof InputError)) throw err;
-        write(() => writeSetting('legacy_decisions', keptList().map((each) => (each.id === item.id ? { ...each, problem: err.message } : each))));
-        (options.log ?? console.error)(`旧的长期裁定 ${item.id} 没能转成知识提议：${err.message}`);
-      }
-    }
-    if (keptList().length === 0) write(() => db.run(`DELETE FROM setting WHERE key = 'legacy_decisions'`));
+  // the lines of what it revises, replaces or retires that no output carries any more, and how
+  // each project's generated input moves. The entries those measurements were taken over are gone
+  // with the SQLite library and a Wiki page is a Git commit, not counted here, so both lists are
+  // empty; the shape stays for the page that reads it.
+  function changeImpact(): { dropped: unknown[]; combos: unknown[] } {
+    return { dropped: [], combos: [] };
   }
 
-  knowledgeTask = (fields, ctx) => {
-    const task = api.createTask({ projectId: null, title: fields.title, goal: fields.goal, acceptance: fields.acceptance, knowledge: fields.knowledge }, ctx);
-    api.queueTask(task.id, ctx);
-    return task.id;
-  };
-  endKnowledgeTask = (taskId, reason, ctx) => {
-    const task = loadTask(taskId);
-    if (task.state === 'done' || task.state === 'abandoned' || activeRun(task)) return;
-    api.abandonTask(taskId, reason, ctx);
-  };
   if (!(options.readOnly ?? false)) {
     // Only the current admission followed by this placement proves a legacy snapshot belongs
     // to the current registration. Sequence numbers, unlike timestamps, order replacement.
@@ -10227,8 +9796,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         db.run('UPDATE run SET snapshot_json = ? WHERE id = ?', JSON.stringify(snapshot), row.id);
       }
     });
-    if (readSetting<unknown[]>('legacy_decisions', []).length > 0) carryLegacyDecisions();
-    materializePublished();
   }
   return api;
 }

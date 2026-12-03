@@ -1,4 +1,4 @@
-// Mechanical performance & query-plan regression gate (schema v60+).
+// Mechanical performance & query-plan regression gate (schema v61).
 // Enforces:
 //   1. Every hot read path uses covering/narrow indexes (`EXPLAIN QUERY PLAN` forbids full table
 //      scans on `run`, `change`, and `router_call`, preventing `run.snapshot_json` overflow I/O).
@@ -11,25 +11,19 @@
 //   5. Remaining hot paths (`routerMaterial`, `dispatcher.resumableAffinity`/`fixOf`, `outputRelease`,
 //      `confirmLegacyOutput`) never read full `run.snapshot_json` (`SELECT * FROM run`).
 //   6. Steady-state consecutive `POST /api/node/poll` requests do 0 `scanSkillDirectory` / disk-hash
-//      work when skills are unchanged and accurately invalidate & rebuild on disk or ledger changes.
-//   7. `node/client` steady-state consecutive polls call `withEntryMutex` 0 times when entry digest
-//      and installed executors are unchanged, and execute accurately on change, discovery, or `repair_entry`.
+//      work when skills are unchanged and accurately invalidate & rebuild on disk changes and on
+//      the ledger's skill bindings.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import { claudeAdapter } from '../adapters/claude.ts';
-import { codexAdapter } from '../adapters/codex.ts';
-import { createClient } from '../node/client.ts';
-import { questionsFrom } from '../node/executors.ts';
-import { withEntryMutex } from '../node/global-entry-mutex.ts';
 import type { Account } from '../runner/snapshot.ts';
 import { Db, SCHEMA_VERSION } from '../service/db.ts';
 import { createDispatcher } from '../service/dispatcher.ts';
@@ -38,10 +32,9 @@ import { createNodes } from '../service/nodes.ts';
 import { routerMaterial } from '../service/router-material.ts';
 import { collectSkillBundleFiles } from '../service/skill-bundles.ts';
 import { scanSkillDirectory } from '../service/skill-catalog.ts';
-import { NODE_PROTOCOL, type NodeEntryContent, type NodePollAnswer, type NodePollRequest } from '../shared/node-protocol.ts';
+import { NODE_PROTOCOL, type NodePollAnswer } from '../shared/node-protocol.ts';
 import { consoleApp } from './console-helpers.ts';
 import { claudeTier, DISPATCH_TUNED, fixture, memoryLogins, memoryMachines, NODES_TUNED, testMachine, tuned, USER } from './helpers.ts';
-import { create as createKnowledgeEntry, OWNER, OWNER_SAYS } from './knowledge-helpers.ts';
 
 function explainDetails(peek: <T>(sql: string, ...params: string[]) => T[], sql: string, ...params: string[]): string[] {
   const rows = peek<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...params);
@@ -419,7 +412,7 @@ test('nodes Event-Loop Lag Guard extends gapSlackMs during host stalls and remai
   assert.equal(nodes.connected(machine.id), false);
 });
 
-test('opening an existing v60 ledger without hot-path indexes installs all 10 covering indexes idempotently', (t) => {
+test('opening an existing ledger without hot-path indexes installs all 10 covering indexes idempotently', (t) => {
   const f = fixture(t);
   const dbPath = join(f.dir, 'ledger.db');
   f.ledger.close();
@@ -437,7 +430,7 @@ test('opening an existing v60 ledger without hot-path indexes installs all 10 co
     'router_call_by_project',
   ];
 
-  // Simulate a pre-fix v60 database by dropping all 10 indexes.
+  // Simulate a database from before the fix by dropping all 10 indexes.
   {
     using raw = new DatabaseSync(dbPath);
     for (const name of expectedIndexes) raw.exec(`DROP INDEX IF EXISTS ${name}`);
@@ -447,7 +440,7 @@ test('opening an existing v60 ledger without hot-path indexes installs all 10 co
     for (const name of expectedIndexes) assert.equal(remaining.has(name), false);
   }
 
-  // Reopening read-write automatically installs all 10 indexes while keeping schema_version at 60.
+  // Reopening read-write automatically installs all 10 indexes while keeping the current schema version.
   const reopened = new Db(dbPath, false);
   try {
     const present = new Set(
@@ -834,129 +827,6 @@ test('steady-state consecutive nodePoll performs 0 skill directory scans or hash
   assert.equal((await doPoll(nodeA, digestV2)).skills, undefined);
   assert.equal(scanCalls, scansAfterEdit);
   assert.equal(hashCalls, hashesAfterEdit);
-
-  // 6. Publishing a managed ledger skill bumps skillsDiskRevision and immediately invalidates without waiting.
-  f.ledger.propose(createKnowledgeEntry({ title: 'Ledger Skill Beta', loading: 'on_demand' }, { kind: 'skill' }), OWNER_SAYS, OWNER);
-  const afterLedgerSkill = await doPoll(nodeA, digestV2);
-  assert.ok(afterLedgerSkill.skills && afterLedgerSkill.skills.digest !== digestV2);
-  assert.equal(afterLedgerSkill.skills.items.length, 2);
 });
 
-test('node/client steady-state consecutive polls call withEntryMutex 0 times and execute on change, discovery, and repair_entry', { timeout: 15_000 }, async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'tycho-entry-gate-'));
-  const codexHome = join(root, 'codex-home');
-  const claudeHome = join(root, 'claude-home');
-  mkdirSync(codexHome, { recursive: true });
-  mkdirSync(claudeHome, { recursive: true });
-  t.after(() => rmSync(root, { recursive: true, force: true }));
 
-  const env = { CODEX_HOME: codexHome, CLAUDE_CONFIG_DIR: claudeHome };
-  const pub = 'e'.repeat(32);
-  const makeEntry = (text: string): NodeEntryContent => ({
-    publisher: { id: pub },
-    digest: `${pub}:${text}`,
-    revisions: ['k@1'],
-    text,
-  });
-
-  let hostEntry = makeEntry('rules v1');
-  let claudeInstalled = false;
-  let mutexCalls = 0;
-  let polls = 0;
-  let repairDone: Promise<void> | undefined;
-  let resolveRepair: (() => void) | undefined;
-  const mutexCountsAtPoll: number[] = [];
-  const stop = new AbortController();
-
-  const client = createClient({
-    dataDir: join(root, 'data'),
-    origin: 'http://127.0.0.1:1',
-    token: 'gate-token',
-    facts: { node_id: 'gate-entry-node', name: 'gate-entry-node', platform: 'test', hostname: 'gate-host' },
-    log: () => {},
-    entry: {
-      env,
-      home: root,
-      withMutex: (dir, work) => {
-        mutexCalls += 1;
-        return withEntryMutex(dir, work);
-      },
-    },
-    executors: {
-      questions: questionsFrom({ codex: codexAdapter, claude: claudeAdapter }),
-      run: async (argv) => {
-        if (argv.length === 2 && argv[1] === '--version') {
-          if (argv[0] === 'codex') return { stdout: 'codex-cli 0.162.0\n', stderr: '', code: 0 };
-          if (argv[0] === 'claude') {
-            return claudeInstalled
-              ? { stdout: '2.1.303 (Claude Code)\n', stderr: '', code: 0 }
-              : { stdout: '', stderr: '', code: null, missing: true };
-          }
-        }
-        return { stdout: '', stderr: '', code: 1 };
-      },
-    },
-    fetch: (async (url: string | URL, init?: RequestInit) => {
-      if (String(url).endsWith('/api/node/report')) {
-        resolveRepair?.();
-        return new Response(JSON.stringify({ accepted: true }), { status: 202 });
-      }
-      if (!String(url).endsWith('/api/node/poll')) throw new Error(`unexpected url: ${String(url)}`);
-      if (polls === 0) await client.look();
-      if (repairDone) {
-        await repairDone;
-        repairDone = undefined;
-      }
-      const body = JSON.parse(String(init?.body)) as NodePollRequest;
-      polls += 1;
-      mutexCountsAtPoll.push(mutexCalls);
-
-      let command: unknown = null;
-      // Polls 2..6: 5 consecutive steady-state polls with unchanged digest & executors.
-      if (polls === 7) {
-        hostEntry = makeEntry('rules v2');
-      }
-      if (polls === 9) {
-        // Externally remove AGENTS.md, then send explicit repair_entry with the SAME digest.
-        unlinkSync(join(codexHome, 'AGENTS.md'));
-        repairDone = new Promise<void>((resolve) => { resolveRepair = resolve; });
-        command = { id: 'cmd-gate-repair', kind: 'repair_entry', executor: 'codex', action: 'resync', content: hostEntry };
-      }
-      if (polls === 11) {
-        // Newly installed executor discovered by look() must trigger apply for claude.
-        claudeInstalled = true;
-        await client.look();
-      }
-      if (polls === 12) stop.abort();
-
-      const entry = body.entry?.digest !== hostEntry.digest ? hostEntry : undefined;
-      return new Response(JSON.stringify({ protocol: NODE_PROTOCOL, command, look_every_ms: 600_000, ...(entry ? { entry } : {}) }), { status: 200 });
-    }) as typeof fetch,
-  });
-
-  await client.run(stop.signal);
-
-  // Poll 1: initial empty report before receiving hostEntry -> 0 mutex calls.
-  // After Poll 1 response -> takeEntry applies v1 -> mutexCalls becomes 1.
-  // Polls 2..7 (5 steady-state poll loops after v1): mutexCalls MUST stay strictly constant (0 new calls).
-  const afterV1 = mutexCountsAtPoll[1]!; // Poll 2
-  assert.equal(afterV1, 1, 'initial entry apply should invoke withEntryMutex once for codex');
-  for (let p = 2; p <= 6; p += 1) {
-    assert.equal(mutexCountsAtPoll[p], afterV1, `steady-state poll ${p + 1} must call withEntryMutex 0 times`);
-  }
-  // Poll 8 (after Poll 7 delivered v2): mutexCalls increased by 1 and file has v2.
-  const afterV2 = mutexCountsAtPoll[7]!;
-  assert.equal(afterV2, afterV1 + 1, 'content digest change must invoke withEntryMutex once');
-  // Poll 9 (steady state after v2): 0 new mutex calls.
-  assert.equal(mutexCountsAtPoll[8], afterV2, 'steady-state poll after v2 must call withEntryMutex 0 times');
-  // Poll 10 (after repair_entry resync on Poll 9): mutexCalls increased and AGENTS.md was restored!
-  const afterRepair = mutexCountsAtPoll[9]!;
-  assert.ok(afterRepair > afterV2, 'repair_entry must force recomputation through withEntryMutex');
-  assert.ok(readFileSync(join(codexHome, 'AGENTS.md'), 'utf8').endsWith('rules v2'));
-  // Poll 11 (steady state after repair): 0 new mutex calls.
-  assert.equal(mutexCountsAtPoll[10], afterRepair, 'steady-state poll after repair_entry must call withEntryMutex 0 times');
-  // Poll 12 (after look() discovered claude): mutexCalls increased and claude entry file written!
-  const afterDiscovery = mutexCountsAtPoll[11]!;
-  assert.ok(afterDiscovery > afterRepair, 'discovering a new executor via look() must invoke withEntryMutex');
-  assert.ok(readFileSync(join(claudeHome, 'rules', 'tycho-knowledge.md'), 'utf8').endsWith('rules v2'));
-});

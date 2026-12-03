@@ -19,7 +19,7 @@ import type { Tier, Usage } from '../adapters/types.ts';
 import type { SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
 import type { LeadTurnSteerOutcome, NodeLeadTurnSteerSettlement } from '../shared/node-protocol.ts';
 import type { RemoteLeadNotice } from '../shared/labels.ts';
-import type { RouterKnowledge } from './knowledge-brief.ts';
+import type { RouterMaterial } from './router-material.ts';
 import type { Ledger } from './ledger.ts';
 import type { ContextRow, MessageRow } from './messages.ts';
 import type { Notify } from './notify.ts';
@@ -168,7 +168,7 @@ function routerInputs(tier: Tier | undefined, executor?: string): MachineInputs 
   const exec = routerExecutorOf(executor);
   const adapter = ADAPTERS[exec]!;
   return {
-    instructions: instructionsOf(exec, adapter.globalEntry, routerSettingsText(tier), null),
+    instructions: instructionsOf(exec, routerSettingsText(tier), null),
     memory: { scope: adapter.memory?.scope ?? 'unknown', ...(adapter.memory?.why ? { why: adapter.memory.why } : {}) },
     knowledge_mcp: { may_use: '负责人保留原生 MCP 能力' },
   };
@@ -251,9 +251,14 @@ export interface SessionHostOptions {
   // The same scope-filtered definitions the service can return from MCP tools/list.
   // Observed at exchange start; availability is not an executor receipt.
   toolDefinitions?: (projectId: string, leadId?: string | null) => ReturnType<Tools['list']>;
-  // What a scope's Router/Lead is given of the knowledge in force (§3): read before each message,
-  // to tell a context whose resident text no longer holds and the catalog a turn carries.
-  knowledge?: (projectId: string, leadId?: string | null) => RouterKnowledge;
+  // What a scope's Router/Lead is given of the Wiki in force (§3): read before each message, to
+  // tell a context whose resident pages no longer hold and the catalog a turn carries.
+  knowledge?: (projectId: string, leadId?: string | null) => RouterMaterial;
+  // The resident page citations in force for a scope, and nothing else, for the rotation check
+  // that runs before every message. Absent means the one read `knowledge` answers is asked both
+  // questions; supplied, the check costs a page index scan rather than the Wiki's text
+  // (service/router-material.ts `routerWikiCitations`).
+  residentCitations?: (projectId: string, leadId?: string | null) => string[];
   // What a new context starts from (§3), built when it is about to be sent.
   material?: (projectId: string, leadId?: string | null) => Material;
   // Optional Phase 2 remote node runner for `placement_mode = 'machine'` domain leads.
@@ -1145,11 +1150,9 @@ export function createSessionHost(options: SessionHostOptions) {
       mkdirSync(routerDir, { recursive: true });
       mkdirSync(emptyDir, { recursive: true });
       // The tier is written here, the way a Worker's round gets it in its snapshot: the CLI
-      // reads a file, and the text stays out of the command line and the process table.
-      // The Router is handed the global resident knowledge with its material (knowledge §4.2),
-      // so the copy this host's own entry holds for interactive sessions is kept out of the
-      // settings file written here — the tier's, or one of nothing else when there is no
-      // tier — the way a Worker's round keeps off it (§4.1).
+      // reads a file, and the text stays out of the command line and the process table. Only the
+      // tier's own text goes in — nothing of the Wiki: the Router is handed that with its
+      // material and each turn's catalog (§4.1, §4.2).
       const settings = tierFile(context.marker);
       const codex = spec.executor === 'codex';
       const gemini = spec.executor === 'gemini';
@@ -1302,9 +1305,21 @@ export function createSessionHost(options: SessionHostOptions) {
       || (heldDir(context).login_generation ?? null) !== spec.loginGeneration
     ));
 
-  function knowledgeOf(projectId: string, leadId: string | null = null): RouterKnowledge | { failed: string } {
+  function knowledgeOf(projectId: string, leadId: string | null = null): RouterMaterial | { failed: string } {
     try {
       return options.knowledge?.(projectId, leadId) ?? { resident: [], residentText: '', catalog: '' };
+    } catch (err) {
+      return { failed: String(err) };
+    }
+  }
+
+  // The resident citation set alone, for the question asked before every message. A read that
+  // fails is "cannot tell": the context goes on rather than being rebuilt for no reason.
+  function residentCitationsOf(projectId: string, leadId: string | null = null): string[] | { failed: string } {
+    try {
+      if (options.residentCitations) return options.residentCitations(projectId, leadId);
+      const knowledge = knowledgeOf(projectId, leadId);
+      return 'failed' in knowledge ? knowledge : knowledge.resident;
     } catch (err) {
       return { failed: String(err) };
     }
@@ -1319,10 +1334,10 @@ export function createSessionHost(options: SessionHostOptions) {
     if (now.host_machine_uid !== null && now.host_machine_uid !== undefined) return '上下文所属运行位置变更';
     if (tooLong(now) && !startsLarge(now, current.opening)) return TOO_LONG;
     if (codeDirChanged(now, current.driver.projectId)) return WORKDIR_CHANGED;
-    const knowledge = knowledgeOf(current.driver.projectId, current.driver.leadId);
-    if ('failed' in knowledge) return undefined;
+    const resident = residentCitationsOf(current.driver.projectId, current.driver.leadId);
+    if ('failed' in resident) return undefined;
     const held = JSON.parse(current.context.knowledge_json ?? '[]') as string[];
-    return sameSet(held, knowledge.resident) ? undefined : '适用知识的正文变了';
+    return sameSet(held, resident) ? undefined : '适用知识的正文变了';
   }
 
   // A context this process opened that was at the setting after its opening turn alone starts

@@ -202,7 +202,9 @@ test('a round still out there counts against its login; historical names and eve
 test('the Router folded-account audit survives; the later uid migration clears its dangling binding', (t) => {
   const old = version17(t);
   const { ledger } = migrated(old);
-  assert.deepEqual(ledger.getTunables(), { 'router.account': '', 'router.tier': 'standard', 'run.timeoutMs': 1000, 'knowledge.externalEntry': true });
+  // The `knowledge.externalEntry` default v41 had filled in is retired by v61 with the rest of
+  // the Knowledge pipeline; the Router's binding and the pinned round's timeout stay as they were.
+  assert.deepEqual(ledger.getTunables(), { 'router.account': '', 'router.tier': 'standard', 'run.timeoutMs': 1000 });
   assert.equal(ledger.accountFolded('anywhere'), true);
   const [noted] = old.read<{ detail_json: string }>(`SELECT detail_json FROM change WHERE action = 'login.migrate' AND json_extract(detail_json, '$.router_account') IS NOT NULL`);
   assert.deepEqual(JSON.parse(noted!.detail_json), {
@@ -233,7 +235,7 @@ test('the owner\'s shape: the Claude account stays, each Codex one becomes its m
     const logins = createLogins({ ledger, accounts: { get: ledger.getAccount, list: ledger.listAccounts }, executors: EXECUTORS });
     assert.deepEqual(logins.list().map(({ name, machine }) => [name, machine ?? null]), [['claude', null], ['DEV-WORKSTATION/codex', 'DEV-WORKSTATION'], ['cluster-gpu/codex', 'cluster-gpu']]);
     assert.deepEqual(migrationNames(ledger, ledger.getProject('p').logins_json), ['claude','DEV-WORKSTATION/codex','cluster-gpu/codex']);
-    assert.deepEqual(ledger.getTunables(), { 'router.account': migrationId(ledger, 'claude'), 'router.tier': 'standard', 'knowledge.externalEntry': true }, '负责人绑的是带令牌的账号：不动');
+    assert.deepEqual(ledger.getTunables(), { 'router.account': migrationId(ledger, 'claude'), 'router.tier': 'standard' }, '负责人绑的是带令牌的账号：不动（v61 已退役 knowledge.externalEntry 这个默认项）');
   } finally { ledger.close(); }
 });
 
@@ -284,7 +286,7 @@ for (const point of ['before', 'after'] as const) {
   });
 }
 
-test('a ledger with no account to merge comes through with its accounts as they were, and writes no audit row', (t) => {
+test('a ledger with no account to merge comes through with its accounts as they were, and writes no audit row of its own', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-migrate17-none-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'ledger.db');
@@ -297,7 +299,10 @@ test('a ledger with no account to merge comes through with its accounts as they 
   const read = new DatabaseSync(path);
   try {
     assert.deepEqual(read.prepare('SELECT name AS id, credential_ref FROM account').all().map((row) => ({ ...row })), [{ id: 'claude', credential_ref: 'ref-1' }]);
-    assert.deepEqual(read.prepare(`SELECT * FROM change`).all(), []);
+    // The v61 cutover leaves one bookkeeping row of its own — `migration.tunables_retired`, for
+    // the `knowledge.externalEntry` default that v41 had seeded. The step to version 18 writes no
+    // audit row here, so the filter reads only the rows that are not the ledger migrating itself.
+    assert.deepEqual(read.prepare(`SELECT * FROM change WHERE action NOT LIKE 'migration.%'`).all(), []);
     assert.equal(read.prepare(`SELECT name FROM pragma_table_info('account') WHERE name = 'machines_json'`).all().length, 0);
   } finally { read.close(); }
 });

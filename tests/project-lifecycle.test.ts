@@ -3,7 +3,8 @@
 // the Router and triggers without touching a task or a record, and a restore that gives it all
 // back; a pause that survives an archive and its restore; a delete that takes an empty project
 // at any time and one with history only once archived, with its name typed again; what it
-// deletes, what it keeps, and what is left on disk — a cleanup a restart picks up and finishes;
+// deletes, what it keeps — including the Wiki grant it owned and the proposal that loses only
+// its project reference — and what is left on disk, a cleanup a restart picks up and finishes;
 // and a version 37 ledger that opens with every project in sight.
 import './guard.ts';
 import assert from 'node:assert/strict';
@@ -19,8 +20,7 @@ import { openLedger } from '../service/ledger.ts';
 import { registrationDir } from '../service/releases.ts';
 import { createRetention } from '../service/retention.ts';
 import { DONE, fixture, USER } from './helpers.ts';
-import { create as knowledgeChange, GATE, MCP, output, ownerEntry, settleGate } from './knowledge-helpers.ts';
-import { givenOf } from '../service/knowledge-brief.ts';
+import { seedPage } from './wiki-seed.ts';
 
 test('a project is renamed with the rules it was made by, and nothing refers to the old name', (t) => {
   const f = fixture(t);
@@ -197,13 +197,11 @@ test('deleting an archived project clears what it owns, keeps what it shares, an
     VALUES ('fire-other', 'now', ?, ?, 'ev2', 'd2', 1, 0, '{}', 'accepted', 'fire1', 1, 0, ?)`, otherTrigger.id, other, '2030-01-01T00:00:00.000Z');
   f.force(`UPDATE task SET trigger_fire_id = 'fire1' WHERE id = ?`, otherTask.id);
 
-  const projectEntry = ownerEntry(f, { project_ids: [f.projectId], title: '只属于这个项目' });
-  const multiEntry = ownerEntry(f, { project_ids: [f.projectId, other], title: '两个项目共用' });
-  const globalProposal = f.ledger.propose(knowledgeChange(
-    { title: '全局规则', body: '适用于所有项目。', project_ids: null },
-    { evidence: [{ source: 'task', ref: task.id, location: '任务', excerpt: '目标' }] },
-  ), MCP, { actor: 'user' });
-  assert.equal(globalProposal.state, 'published');
+  // A project-owned Wiki grant and a proposal for the project's own room: the deletion takes the
+  // grant and leaves the proposal's row, only unpinning the project.
+  const vault = f.ledger.wiki.ensureDefaultVault();
+  f.ledger.wiki.grantProject(vault.id, { project_id: f.projectId, path_prefixes: ['projects/' + f.projectId + '/'], can_propose: true }, USER);
+  const wikiProposal = seedPage(f, { project_ids: [f.projectId], title: '只属于这个项目的方法' });
   // The invite points the machine at this project.
   f.force(`UPDATE machine SET invite_id = ? WHERE id = 'h1'`, 'inv1');
 
@@ -217,10 +215,9 @@ test('deleting an archived project clears what it owns, keeps what it shares, an
   assert.ok(info.counts.some(({ label, count }) => label === '工作' && count === 2));
   assert.ok(info.counts.some(({ label, count }) => label === '轮次' && count === 1));
   assert.ok(info.counts.some(({ label, count }) => label === '触发器' && count === 1));
-  // What is only really changed, not deleted, is said separately: the shared entry keeps its row
-  // and loses this project from its scope, and so does the inbound source that let it through.
-  assert.ok(info.scope_removed.some(({ label, count }) => label === '知识' && count === 1));
-  assert.ok(info.scope_removed.some(({ label, count }) => label === '入站来源' && count === 1));
+  // What is only really changed, not deleted, is said separately: the inbound source that let
+  // this project through keeps its row and loses the project from its list.
+  assert.deepEqual(info.scope_removed, [{ label: '入站来源', count: 1, unit: '个' }]);
   assert.deepEqual(info.canceled, []);
   f.ledger.deleteProject(f.projectId, '试跑', USER);
 
@@ -271,17 +268,12 @@ test('deleting an archived project clears what it owns, keeps what it shares, an
   const crossTask = f.peek<{ trigger_fire_id: string | null }>('SELECT trigger_fire_id FROM task WHERE id = ?', otherTask.id)[0]!;
   assert.equal(crossTask.trigger_fire_id, null);
 
-  // Project-scoped knowledge goes; shared knowledge loses this project; global entry and its
-  // evidence stay, with the deleted Task named in words instead of a dead id.
-  assert.equal(n('SELECT 1 FROM knowledge WHERE id = ?', projectEntry), 0);
-  assert.equal(n('SELECT 1 FROM knowledge WHERE id = ?', multiEntry), 1);
-  const shared = f.peek<{ projects_json: string }>(
-    `SELECT projects_json FROM knowledge_revision WHERE knowledge_id = ? AND revision = (SELECT revision FROM knowledge WHERE id = ?)`, multiEntry, multiEntry,
-  )[0]!;
-  assert.deepEqual(JSON.parse(shared.projects_json), [other]);
-  const globalEvidence = f.peek<{ ref: string }>(`SELECT ref FROM knowledge_evidence WHERE proposal_id = ? AND source = 'task'`, globalProposal.id)[0]!;
-  assert.equal(globalEvidence.ref, '来自已删除的项目 试跑');
-  assert.equal(n(`SELECT 1 FROM knowledge_proposal WHERE id = ?`, globalProposal.id), 1);
+  // The Wiki grant this project owned goes; the proposal for its own room keeps its row and only
+  // loses the project reference, so the page's history survives the project.
+  assert.equal(n('SELECT 1 FROM wiki_grant WHERE project_id = ?', f.projectId), 0);
+  assert.equal(n('SELECT 1 FROM wiki_proposal WHERE id = ?', wikiProposal.id), 1);
+  const unpinned = f.peek<{ project_id: string | null }>('SELECT project_id FROM wiki_proposal WHERE id = ?', wikiProposal.id)[0]!;
+  assert.equal(unpinned.project_id, null);
 
   // The figures stay, and the row says what it was and which unit it stood for; only the link to
   // the round goes, so the usage page can still count it (docs/design/usage.md §4).
@@ -322,8 +314,8 @@ test('deleting an archived project clears what it owns, keeps what it shares, an
   assert.equal(audit[0]!.name, '试跑');
   assert.equal(audit[0]!.counts['工作'], 2);
   assert.equal(audit[0]!.counts['轮次'], 1);
-  assert.deepEqual(audit[0]!.scope_removed, { 知识: 1, 知识提议: 1, 入站来源: 1 });
-  // The three fates of a knowledge task a deletion leaves pointless are three answers here too.
+  assert.deepEqual(audit[0]!.scope_removed, { 入站来源: 1 });
+  // Nothing is given up, shrunk or finished any more: those lists stay in the answer a page reads.
   assert.deepEqual(audit[0]!.canceled, {});
   assert.deepEqual(audit[0]!.reduced, {});
   assert.deepEqual(audit[0]!.finished, {});
@@ -435,141 +427,6 @@ test('an archived project waits for its Router to go idle before it can be delet
   assert.equal(f.ledger.projectDeletable(f.projectId).allowed, true);
   f.ledger.deleteProject(f.projectId, '试跑', USER);
   assert.equal(f.peek('SELECT 1 FROM router_context WHERE project_id = ?', f.projectId).length, 0);
-});
-
-test('a no-project knowledge curation task with nothing left is given up, never deleted, and is not counted as one of the project’s works', (t) => {
-  const f = fixture(t);
-  f.queuedTask();
-  const entry = ownerEntry(f, { project_ids: [f.projectId], title: '只属于这个项目' });
-  const curationTask = f.ledger.curate({ entries: [entry], reason: '需要整理' }, USER);
-  f.ledger.setProjectArchived(f.projectId, true, USER);
-  const info = f.ledger.projectDeletable(f.projectId);
-  assert.equal(info.allowed, true);
-  assert.deepEqual(info.counts.filter(({ label }) => label === '工作'), [{ label: '工作', count: 1, unit: '项' }], '整理任务不算这个项目的工作');
-  assert.deepEqual(info.canceled, [{ label: '知识把关/整理任务', count: 1, unit: '个' }]);
-  assert.deepEqual(info.reduced, [], '没有剩余材料可缩减');
-  assert.deepEqual(info.finished, [], '这个整理还没结束');
-  f.ledger.deleteProject(f.projectId, '试跑', USER);
-  const kept = f.peek<{ project_id: string | null; state: string; knowledge_json: string | null }>('SELECT project_id, state, knowledge_json FROM task WHERE id = ?', curationTask)[0]!;
-  assert.deepEqual({ ...kept }, { project_id: null, state: 'abandoned', knowledge_json: null }, '整理任务留着，只断了指向被删条目的引用');
-  assert.equal(f.peek('SELECT 1 FROM knowledge WHERE id = ?', entry).length, 0);
-});
-
-test('a project waits for a running knowledge curation before it may go, and clears its reference once it ends', (t) => {
-  const f = fixture(t);
-  f.ledger.putAccount(GATE, USER, 'ref-g1');
-  f.queuedTask();
-  const entry = ownerEntry(f, { project_ids: [f.projectId], title: '只属于这个项目' });
-  const curationTask = f.task(f.ledger.curate({ entries: [entry], reason: '需要整理' }, USER));
-  const run = f.ledger.createRun(curationTask.id, {
-    login: GATE, machine: f.ledger.getMachine('h1')!, expectedRevision: curationTask.revision,
-    snapshot: { brief: 'b', timeout_ms: 60_000, knowledge: f.ledger.applicable(curationTask.project_id).map(givenOf) },
-  }, USER);
-  f.ledger.markRunRunning(run.id);
-  f.ledger.setProjectArchived(f.projectId, true, USER);
-  const busy = f.ledger.projectDeletable(f.projectId);
-  assert.deepEqual([busy.allowed, busy.reason], [false, '还有 1 个知识把关或整理任务在跑，等它们结束']);
-  assert.throws(() => f.ledger.deleteProject(f.projectId, '试跑', USER), /知识把关或整理任务在跑/);
-  assert.equal(f.peek('SELECT 1 FROM task WHERE id = ?', run.task_id).length, 1, '正在跑的整理任务和它那一轮都还在');
-  assert.equal(f.peek('SELECT 1 FROM run WHERE id = ?', run.id).length, 1);
-  settleGate(f, run, { result: 'reject', reason: '无需改动' });
-  const after = f.ledger.projectDeletable(f.projectId);
-  assert.equal(after.allowed, true);
-  // It is over: the deletion gives nothing up, it only stops naming what goes. Said apart from
-  // what would really be abandoned (project-sessions, "项目的生命周期").
-  assert.deepEqual(after.canceled, []);
-  assert.deepEqual(after.reduced, []);
-  assert.deepEqual(after.finished, [{ label: '知识把关/整理任务', count: 1, unit: '个' }]);
-  f.ledger.deleteProject(f.projectId, '试跑', USER);
-  const kept = f.peek<{ state: string; knowledge_json: string | null }>('SELECT state, knowledge_json FROM task WHERE id = ?', run.task_id)[0]!;
-  assert.deepEqual({ ...kept }, { state: 'done', knowledge_json: null }, '已经完成的整理任务留着，只断了引用');
-});
-
-test('a curation with something left to do is not given up: it stays queued with less material', (t) => {
-  const f = fixture(t);
-  const other = f.ledger.createProject({ name: '别的项目' }, USER);
-  f.queuedTask();
-  const mine = ownerEntry(f, { project_ids: [f.projectId], title: '只属于这个项目' });
-  const theirs = ownerEntry(f, { project_ids: [other], title: '别的项目的条目' });
-  const curation = f.ledger.curate({ entries: [mine, theirs], reason: '太大了' }, USER);
-  f.ledger.setProjectArchived(f.projectId, true, USER);
-  const info = f.ledger.projectDeletable(f.projectId);
-  assert.equal(info.allowed, true);
-  assert.deepEqual(info.canceled, [], '还有东西可整理，不放弃它');
-  assert.deepEqual(info.reduced, [{ label: '知识把关/整理任务', count: 1, unit: '个' }]);
-  assert.deepEqual(info.finished, []);
-  f.ledger.deleteProject(f.projectId, '试跑', USER);
-  // The Task keeps its place and its record; only the entry that went is gone from its material.
-  const task = f.peek<{ state: string; knowledge_json: string }>('SELECT state, knowledge_json FROM task WHERE id = ?', curation)[0]!;
-  assert.equal(task.state, 'queued');
-  assert.deepEqual(JSON.parse(task.knowledge_json), { kind: 'curation', entries: [theirs], reasons: ['太大了'] });
-  assert.equal(f.peek('SELECT 1 FROM knowledge WHERE id = ?', mine).length, 0);
-  // The audit says the same three things the confirmation did.
-  const audit = f.peek<{ detail_json: string }>(`SELECT detail_json FROM change WHERE action = 'project.delete'`)
-    .map((row) => JSON.parse(row.detail_json) as { canceled: object; reduced: object; finished: object })[0]!;
-  assert.deepEqual([audit.canceled, audit.reduced, audit.finished], [{}, { '知识把关/整理任务': 1 }, {}]);
-});
-
-test("a kept waiting proposal left pinning a deleted project's knowledge goes stale, and a curation loses the entry", (t) => {
-  const f = fixture(t);
-  const other = f.ledger.createProject({ name: '别的项目' }, USER);
-  f.queuedTask();
-  const entry = ownerEntry(f, { project_ids: [f.projectId], title: '只属于这个项目' });
-  const shared = ownerEntry(f, { project_ids: [f.projectId, other], title: '两个项目共用' });
-  const pinned = f.ledger.propose(knowledgeChange({ project_ids: null, loading: 'resident', title: '全局常驻规则' }, {
-    inputs: [{ knowledge_id: entry, revision: 1, disposition: 'keep', note: '相关' }],
-  }), MCP, { actor: 'user' });
-  assert.equal(pinned.state, 'awaiting_owner');
-  const curation = f.ledger.curate({ entries: [entry], reason: '太大了' }, USER);
-  f.ledger.setProjectArchived(f.projectId, true, USER);
-  const info = f.ledger.projectDeletable(f.projectId);
-  assert.equal(info.allowed, true);
-  assert.ok(info.scope_removed.some(({ label, count }) => label === '知识' && count === 1), '共用的条目只是去掉本项目');
-  f.ledger.deleteProject(f.projectId, '试跑', USER);
-
-  // The waiting proposal that pinned the gone entry is stale by the same rule a moved pin takes.
-  const stale = f.ledger.getProposal(pinned.id);
-  assert.equal(stale.state, 'stale');
-  assert.match(stale.state_reason!, /已随项目“试跑”删除/);
-  // The curation had only the gone entry left: it is given up, and nothing names the dead id.
-  const curationTask = f.peek<{ state: string; knowledge_json: string | null }>('SELECT state, knowledge_json FROM task WHERE id = ?', curation)[0]!;
-  assert.deepEqual({ ...curationTask }, { state: 'abandoned', knowledge_json: null });
-  // What was only this project's is gone; the shared entry keeps its row, without it.
-  assert.equal(f.peek('SELECT 1 FROM knowledge WHERE id = ?', entry).length, 0);
-  assert.equal(f.peek('SELECT 1 FROM knowledge WHERE id = ?', shared).length, 1);
-  const scopes = f.peek<{ projects_json: string }>(
-    `SELECT projects_json FROM knowledge_revision WHERE knowledge_id = ? AND revision = (SELECT revision FROM knowledge WHERE id = ?)`, shared, shared,
-  )[0]!;
-  assert.deepEqual(JSON.parse(scopes.projects_json), [other]);
-});
-
-test('a published proposal keeps its row when one of its two entries goes, and does not name the dead entry', (t) => {
-  const f = fixture(t);
-  const other = f.ledger.createProject({ name: '别的项目' }, USER);
-  f.queuedTask();
-  // One proposal publishing two entries: one only this project's, one another project's. The
-  // second keeps its revision's proposal alive, so the proposal survives its project.
-  const proposal = f.ledger.propose(knowledgeChange({}, {
-    outputs: [
-      output({ title: '只属于这个项目', project_ids: [f.projectId] }),
-      output({ title: '别的项目的条目', project_ids: [other] }),
-    ],
-  }), MCP, { actor: 'user' });
-  const published = f.ledger.getProposal(proposal.id);
-  assert.equal(published.state, 'published');
-  const made = published.final!.outputs.map(({ knowledge_id: id }) => id!);
-  assert.equal(made.length, 2);
-  f.ledger.setProjectArchived(f.projectId, true, USER);
-  f.ledger.deleteProject(f.projectId, '试跑', USER);
-  // The proposal survived (one of its entries did), and the entry that went is no longer named
-  // by an id out of its published result.
-  assert.equal(f.peek('SELECT 1 FROM knowledge_proposal WHERE id = ?', proposal.id).length, 1);
-  assert.equal(f.peek('SELECT 1 FROM knowledge WHERE id = ?', made[0]!).length, 0);
-  assert.equal(f.peek('SELECT 1 FROM knowledge WHERE id = ?', made[1]!).length, 1);
-  const after = f.ledger.getProposal(proposal.id);
-  assert.deepEqual(after.final!.outputs.map(({ knowledge_id: id }) => id ?? null), [null, made[1]!]);
-  // The frozen change itself is untouched: still the two outputs as submitted.
-  assert.deepEqual(after.change.outputs.map(({ title }) => title), ['只属于这个项目', '别的项目的条目']);
 });
 
 test("a deleted project's disk cleanup is picked up again after a restart, and only what is really gone is confirmed", async (t) => {

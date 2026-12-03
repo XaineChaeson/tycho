@@ -1,10 +1,11 @@
-// Ctrl K: one box that goes to any page, any project, any active work, and any active knowledge or skill.
+// Ctrl K: one box that goes to any page, any project, any active work, and any skill the host
+// may dispatch.
 import { useQuery } from '@tanstack/react-query';
-import { BookOpen, FolderPlus, Gauge, GitBranch } from 'lucide-react';
+import { FolderPlus, Gauge, GitBranch, Sparkles } from 'lucide-react';
 import { Dialog as DialogPrimitive } from 'radix-ui';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { LOADING_LABELS } from '@shared/knowledge.ts';
+import { WIKI_LOADING_LABELS } from '@shared/wiki.ts';
 import { taskLine, WORK_GROUPS, workGroup } from '@shared/labels.ts';
 import { isTaskInReview, isTaskResumable, taskRecencyMs } from '@shared/task-semantics.ts';
 import { StatusDot } from '@/components/bits';
@@ -12,7 +13,7 @@ import { PLACES } from '@/components/nav';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
 import { useI18n } from '@/lib/i18n';
 import { activeProjects } from '@/lib/projects';
-import { knowledgeQuery, projectsQuery, tasksQuery } from '@/lib/queries';
+import { projectsQuery, skillsQuery, tasksQuery } from '@/lib/queries';
 import type { Task } from '@/lib/types';
 
 const MAX_QUICK_JUMP = 6;
@@ -75,7 +76,7 @@ export function Palette({ open, onOpenChange, onNewProject }: { open: boolean; o
   const { data: projects } = useQuery(projectsQuery);
   const shown = activeProjects(projects ?? []);
   const { data: listing } = useQuery(tasksQuery);
-  const { data: knowledge } = useQuery({ ...knowledgeQuery, enabled: open, retry: false });
+  const { data: skills } = useQuery({ ...skillsQuery, enabled: open, retry: false });
   const [search, setSearch] = useState('');
   const [frozenTaskIds, setFrozenTaskIds] = useState<string[] | null>(null);
   const [frozenChildIds, setFrozenChildIds] = useState<string[] | null>(null);
@@ -153,30 +154,20 @@ export function Palette({ open, onOpenChange, onNewProject }: { open: boolean; o
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, search, quickJumpTasks, onOpenChange, navigate]);
 
-  const knowledgeItems = useMemo(() => {
-    if (!knowledge) return [];
-    const kwKnowledge = t('core.palette.kwKnowledge');
-    const skillLabel = t('core.palette.skillLabel');
-    const fromLedger = knowledge.entries
-      .filter((entry) => entry.state === 'active')
-      .map((entry) => ({
-        id: entry.id,
-        title: entry.title,
-        hint: entry.when_to_use,
-        meta: `${entry.kind === 'skill' ? skillLabel : LOADING_LABELS[entry.loading]} · ${entry.id}`,
-        search: `${kwKnowledge} ${entry.title} ${entry.when_to_use} ${entry.id}`,
-      }));
-    const fromDir = (knowledge.directory_skills ?? [])
+  const skillItems = useMemo(() => {
+    if (!skills) return [];
+    const kwSkill = t('core.palette.kwSkill');
+    return skills.skills
       .filter((skill) => skill.binding.enabled && skill.managed_ledger_id === null)
       .map((skill) => ({
         id: skill.id,
+        slug: skill.slug,
         title: skill.name,
         hint: skill.description,
-        meta: `${LOADING_LABELS[skill.binding.loading]} · ${skill.slug}`,
-        search: `${kwKnowledge} ${skill.name} ${skill.description} ${skill.slug} ${skill.id}`,
+        meta: `${WIKI_LOADING_LABELS[skill.binding.loading]} · host:${skill.slug}`,
+        search: `${kwSkill} ${skill.name} ${skill.description} ${skill.slug} ${skill.id}`,
       }));
-    return [...fromLedger, ...fromDir];
-  }, [knowledge, t]);
+  }, [skills, t]);
 
   const leadItems = useMemo(() => {
     const kwLead = t('core.palette.kwLead');
@@ -288,15 +279,15 @@ export function Palette({ open, onOpenChange, onNewProject }: { open: boolean; o
                   );
                 })}
               </CommandGroup>
-              {knowledgeItems.length ? (
-                <CommandGroup heading={t('core.palette.knowledgeGroup')}>
-                  {knowledgeItems.map((item) => (
+              {skillItems.length ? (
+                <CommandGroup heading={t('core.palette.skillsGroup')}>
+                  {skillItems.map((item) => (
                     <CommandItem
                       key={item.id}
                       value={item.search}
-                      onSelect={go(`/knowledge?view=entries&select=${encodeURIComponent(item.id)}`)}
+                      onSelect={go(`/skills?skill=${encodeURIComponent(item.slug)}`)}
                     >
-                      <BookOpen aria-hidden="true" />
+                      <Sparkles aria-hidden="true" />
                       <span className="min-w-0 flex-1 truncate">{item.title}</span>
                       <span className="max-w-[42%] flex-none truncate text-xs text-faint">{item.meta}</span>
                     </CommandItem>

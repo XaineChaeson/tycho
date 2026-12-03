@@ -3,7 +3,7 @@
 //    schema-exact JSON responses across every real Console API route.
 // 2. Generates `docs-site/demo/demo-engine.js` with embedded seed state + interactive in-browser
 //    fetch & EventSource('/api/stream') handlers (live task dispatch, approvals, acceptance,
-//    knowledge self-evolution promotion, priority slots, and Console navigation).
+//    Wiki page reads and writes, priority slots, and Console navigation).
 // 3. Copies the built real Console SPA (`console/dist`, built with TYCHO_CONSOLE_BASE=./) into
 //    `docs-site/demo/` and injects `demo-engine.js` ahead of the React bundle.
 import { execFileSync } from 'node:child_process';
@@ -73,7 +73,7 @@ review_after: 2027-06-01
 
 ## 使用方式
 
-派发给 Claude Code 或 Codex 的每一轮执行都会自动挂载只读/提议受限的内置 \`tycho-knowledge\` MCP：先用 \`search_library\` 按语义或别名定位页面，再按需 \`read_library\`，发现过时或遗漏时通过 \`propose_wiki_update\` 提交修订提议。
+派发给 Claude Code 或 Codex 的每一轮执行都会自动挂载只读/提议受限的内置 \`tycho-wiki\` MCP：先用 \`list_wiki\` 看有哪些库与常驻页面，再用 \`search_wiki\` 按文字找、\`read_wiki\` 按引用读全文，发现过时或遗漏时通过 \`write_wiki\` 提交修订。
 `,
     'SCHEMA.md': `---
 id: SCHEMA
@@ -107,7 +107,7 @@ review_after: 2027-06-01
 
 ## My Notes
 
-这里属于主人手写锁定区（\`## My Notes\`）：Tycho 引擎在审校任何自动化 \`propose_wiki_update\` 提议时，都会强制拒绝修改或删除本区块，确保核心架构判断永远不被模型误改。
+这里属于主人手写锁定区（\`## My Notes\`）：Tycho 引擎在审校任何自动化 \`write_wiki\` 提议时，都会强制拒绝修改或删除本区块，确保核心架构判断永远不被模型误改。
 `,
     'env/workstation-topology.md': `---
 id: env/workstation-topology
@@ -195,7 +195,7 @@ review_after: 2027-06-01
 
 1. **可复现证据**：交付报告必须附带完整测试命令、退出码与 Commit SHA。
 2. **边界与回滚**：核对异常路径、并发幂等性与向后兼容性。
-3. **知识沉淀**：确认通用经验已通过 \`propose_learning\` 或 \`propose_wiki_update\` 提交待审。
+3. **知识沉淀**：确认通用经验已通过 \`write_wiki\` 提交待审，而不是留在本轮对话里。
 `,
     'raw/scratch-notes.md': `# Scratchpad (auto-excluded)
 
@@ -227,6 +227,19 @@ const toolDone = (id: string, failed = false): string => ndjson({ type: 'user', 
 
 async function collectSeed(): Promise<{ projectId: string; workId: string; seedMap: Record<string, unknown> }> {
   const dataDir = mkdtempSync(join(tmpdir(), 'tycho-demo-seed-'));
+  // The host's own skills directory (`<dataDir>/skills/<slug>/SKILL.md`). One skill is global and
+  // one is bound to the demo project, so the skills page shows both a project scope and a switch.
+  const demoSkills = [
+    { slug: 'release-hygiene', name: '发布卫生检查', description: '发版前核对变更说明、迁移步骤与回滚路径。',
+      body: '## 在哪里做\n在项目的发布任务里，改动发出之前。\n\n## 按什么顺序\n1. 读 `CHANGELOG.md` 的 Unreleased 段。\n2. 核对迁移与回滚两条路径都写了。\n3. 只报告缺口，不替主人改写正文。\n' },
+    { slug: 'webhook-triage', name: 'Webhook 抖动排查', description: '回调队列积压或重试异常时，按固定顺序定位。',
+      body: '## 在哪里做\nEU 集群的支付回调与出站 Webhook 链路。\n\n## 按什么顺序\n1. 看退避上限与随机抖动系数。\n2. 看联合幂等键是否唯一。\n3. 留下原始日志再改代码。\n' },
+  ];
+  for (const skill of demoSkills) {
+    mkdirSync(join(dataDir, 'skills', skill.slug), { recursive: true });
+    writeFileSync(join(dataDir, 'skills', skill.slug, 'SKILL.md'),
+      `---\nname: ${JSON.stringify(skill.name)}\ndescription: ${JSON.stringify(skill.description)}\n---\n\n${skill.body}`, 'utf8');
+  }
   const remote = fakeRemote();
   const tools = createTools({
     ledger: undefined as never,
@@ -276,21 +289,15 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     watchIntervalMs: 20,
     outboxIntervalMs: 20,
     stopWaitMs: 2000,
-    globalEntry: {
-      home: join(dataDir, 'home'),
-      env: {
-        CLAUDE_CONFIG_DIR: join(dataDir, 'home', '.claude'),
-        CODEX_HOME: join(dataDir, 'home', '.codex'),
-        DSH_HOME: join(dataDir, 'home', '.dsh'),
-        DSH_AGENTS_HOME: join(dataDir, 'home', '.agents'),
-      },
-    },
   });
 
   try {
     const { ledger } = service;
     const p1 = ledger.createProject({ name: 'atlas-payments', logins: [primaryLogin.id, secondaryLogin.id], category: '核心业务', pinned: true }, USER);
     const p2 = ledger.createProject({ name: 'tycho-core', logins: [primaryLogin.id], category: '基础设施', pinned: false }, USER);
+    // One directory skill is bound to the demo project, the other stays global. The binding is the
+    // same ledger row `PUT /api/skills/registry/:slug` writes for the console.
+    ledger.putSkillBinding('webhook-triage', { enabled: true, loading: 'resident', project_ids: [p1], roles: [], machine_ids: null }, USER);
 
     const launched = (taskId: string) => until(() => {
       const run = ledger.listRuns(taskId).at(-1);
@@ -422,7 +429,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       options: ['自动合入并播报 #eng-ops 群（推荐）', '仅合入代码，暂不外发群播报'],
     }], USER);
 
-    // Log in via real HTTP signIn() — ALL Demo entities (triggers, inbound, IM groups, knowledge)
+    // Log in via real HTTP signIn() — ALL Demo entities (triggers, inbound, IM groups, Wiki)
     // are created via REAL ledger & HTTP APIs so the Demo can NEVER drift from source schemas!
     const client = await signIn(service);
     const apiGet = async (path: string, required = false): Promise<unknown> => {
@@ -569,81 +576,8 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     const takenTurn = ledger.takeNextTurn(p1);
     if (takenTurn) ledger.finishMessage(takenTurn.message.id, 'processed');
 
-    // 4. Seed REAL Knowledge Entries & Self-Evolution Proposals via REAL ledger.propose()!
-    // Zero hand-crafted JSON: sha256, digest, impact forecast, effective brief & overview badge are 100% real!
-    const OWNER_CTX = { actor: 'console' };
-    const OWNER_PROPOSER = { source: 'console' as const, by: 'console', client: 'console', writers: [] };
-    const WORKER_PROPOSER = { source: 'mcp' as const, by: 'codex @ linux-gpu-01', client: 'mcp:codex', writers: ['codex'] };
-
-    ledger.propose({
-      outputs: [{
-        title: '跨模型审阅前必须附带可复现测试命令与退出码',
-        when_to_use: '提交写入类任务 ready 回执前',
-        body: '所有写入类任务提交回执前，必须附带精确测试命令、通过数及 commit SHA，以便独立审阅轮次直接核对。',
-        project_ids: null, loading: 'resident',
-      }],
-      why: { when: '提交代码改动等待验收前', changes: '统一附带可复现测试命令与 commit SHA', generalizes: '全团队所有研发项目通用' },
-      evidence: [{ source: 'run', ref: run1.id, location: '交付报告', excerpt: '18 / 18 边界单测通过，commit e4a91bc' }],
-    }, OWNER_PROPOSER, OWNER_CTX);
-
-    ledger.propose({
-      outputs: [{
-        title: 'atlas-payments 入站幂等键必须按 (source_id, event_id) 联合唯一',
-        when_to_use: '新增支付回调或 Webhook 接入点时',
-        body: '外部支付回调与入站 Webhook 统一使用复合唯一键防重放，严禁仅依赖时间戳去重。',
-        project_ids: [p1], loading: 'resident',
-      }],
-      why: { when: '接入新的外部支付或 Webhook 回调时', changes: '强制按 (source_id, event_id) 建联合唯一键', generalizes: '适用于 atlas-payments 全部外部入站入口' },
-      evidence: [{ source: 'run', ref: runDone.id, location: 'tests/retry-backoff.test.ts', excerpt: '10k 并发压测通过（P99 42ms），重复回调 0 穿透' }],
-    }, OWNER_PROPOSER, OWNER_CTX);
-
-    ledger.propose({
-      kind: 'skill',
-      outputs: [{
-        title: '公网 HTTPS 反代 SSE 必配排查清单',
-        when_to_use: '部署或排查公网 Nginx / Caddy 反代 Tycho 主机时',
-        body: '## 在哪里做\n公网 VPS 的 Nginx / Caddy 反向代理配置。\n\n## 按什么顺序\n1. 设置 `proxy_buffering off` 与 `proxy_http_version 1.1`\n2. 设置 `proxy_read_timeout 3600s` 防止 SSE 长连静默断流\n3. 运行 `tycho doctor` 核验公网入口与实时事件流',
-        project_ids: null, loading: 'on_demand',
-      }],
-      why: { when: '配置或排障公网反代时', changes: '按三步标准清单核对 SSE 缓冲与超时参数', generalizes: '所有公网 VPS 托管场景适用' },
-      evidence: [{ source: 'conversation', ref: reqMsg.id, location: '部署排障记录', excerpt: '关闭 proxy_buffering 后 SSE 断流问题彻底消除' }],
-    }, OWNER_PROPOSER, OWNER_CTX);
-
-    // Real `awaiting_owner` proposals (global + resident automatically waits for owner approval!)
-    ledger.propose({
-      outputs: [{
-        title: 'Webhook 重试必须加 300s 退避上限与随机抖动',
-        when_to_use: '编写或修改外部 Webhook / HTTP 重试退避逻辑时',
-        body: '从 `atlas-payments` #e4a91bc 事故提炼：指数退避在 `attempt > 12` 时禁止无上限增长，必须截断至 `300_000ms` 并叠加随机抖动，防止下游恢复瞬间被重试洪峰击穿。',
-        project_ids: null, loading: 'resident',
-      }],
-      why: {
-        when: '任何 Webhook 或外部 HTTP 重试逻辑',
-        changes: '强制添加 300s 退避上限与 0.85~1.15 随机抖动',
-        generalizes: '适用于全部跨机微服务项目，避免重试雪崩',
-      },
-      evidence: [
-        { source: 'run', ref: run1.id, location: 'src/webhooks/retry.ts:84', excerpt: 'const raw = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** Math.min(attempt, 16));' },
-        { source: 'run', ref: runDone.id, location: '压测交付报告', excerpt: '18 / 18 边界单测通过，10k 并发 P99 延迟恢复至 42ms。' },
-      ],
-    }, WORKER_PROPOSER, USER);
-
-    ledger.propose({
-      outputs: [{
-        title: '无头远程节点密钥落盘必须收紧仅当前用户可读写权限',
-        when_to_use: '新增或修改节点令牌、OAuth 凭据或通道密钥落盘逻辑时',
-        body: '所有落盘凭据必须统一复用属主 ACL 工具（POSIX `0600` / Windows `icacls`），严禁将凭据明文暴露给同机其他用户或写入工作区目录。',
-        project_ids: null, loading: 'resident',
-      }],
-      why: {
-        when: '新增或改动凭据落盘与安全边界代码时',
-        changes: '统一通过 secrets 封装写入并校验属主 ACL',
-        generalizes: '覆盖 Linux / macOS / Windows 全平台主机与节点',
-      },
-      evidence: [
-        { source: 'run', ref: run1.id, location: 'service/secrets.ts', excerpt: 'putSecret 落盘自动执行 POSIX 0600 / Windows icacls 收紧权限' },
-      ],
-    }, WORKER_PROPOSER, USER);
+    // 4. The knowledge demo is the Git Wiki vault below. There is one store now, so nothing is
+    // seeded into a SQLite library: the entry the vault page holds IS the knowledge.
 
     // 5. Seed REAL Git-backed Domain LLM Wiki Vault + Two-Level Visibility + Proposal + Patrol!
     const demoWikiDir = join(dataDir, 'demo-wiki-repo');
@@ -681,15 +615,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     }, USER);
     ledger.wiki.patrolAll(USER, { syncRemote: false });
 
-    // 6. Seed REAL L3 Cross-Project Ref & Intra-Project Task Artifact Contract!
-    ledger.collaboration.grantCrossProjectRef({
-      source_project_id: p1,
-      target_project_id: p2,
-      ref_kind: 'wiki_page',
-      source_ref_id: `wiki:${demoVault.id}/domains/payments/webhook-backoff`,
-      title: 'Webhook 退避上限与幂等键规范（冻结定版）',
-      summary: '供 tycho-core 入站 Webhook 签名与重试模块单跳只读参考',
-    }, USER);
+    // 6. Seed REAL Intra-Project Task Artifact Contract!
     const demoContract = ledger.collaboration.createTaskContract({
       project_id: p1,
       producer_task_id: readyTask.id,
@@ -730,7 +656,11 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
             ];
       await service.nodes.poll(id, { runs: [], facts: { name: id, hostname: id, platform: 'demo',
         node_id: machine.nodeId!, tycho_version: RELEASE_VERSION, auto_update: true },
-        executors: { at: new Date().toISOString(), executors: execs }, output_survey_pending: true });
+        executors: { at: new Date().toISOString(), executors: execs },
+        skills: { digest: 'demo-skills', synced: [], local_skills: id === 'linux-gpu-01'
+          ? [{ slug: 'internal-ops', name: '内部运维', description: '只在内网机器上有的一页操作手册' }]
+          : [] },
+        output_survey_pending: true });
     }
     const seedMap: Record<string, unknown> = {};
     // Use the Console's three supported windows against the isolated ledger. Keep the
@@ -759,12 +689,11 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       ['/api/machines', true],
       ['/api/node/joins', false],
       ['/api/executors/updates', false],
-      ['/api/knowledge', true],
-      ['/api/knowledge/effective', false],
-      ['/api/knowledge/dotfiles-boundary', false],
       ['/api/wiki', true],
       [`/api/wiki/vaults/${encodeURIComponent(demoVault.id)}/pages`, true],
       [`/api/wiki/vaults/${encodeURIComponent(demoVault.id)}/lint`, true],
+      ['/api/skills', true],
+      ['/api/skill-sources', false],
       ['/api/inbound', true],
       ['/api/im/groups', false],
       ['/api/settings', true],
@@ -851,25 +780,6 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       seedMap[`/api/messages?segment=${conv1.segment}&limit=50`] = await apiGet(`/api/messages?segment=${conv1.segment}&limit=50`);
     }
     seedMap[`/api/messages/${reqMsg.id}/changes`] = await apiGet(`/api/messages/${reqMsg.id}/changes`);
-
-    // Dynamically snapshot EVERY Knowledge Proposal & Entry from the REAL GET /api/knowledge response!
-    const knPage = seedMap['/api/knowledge'] as {
-      awaiting?: { id: string }[];
-      proposals?: { id: string }[];
-      entries?: { id: string }[];
-    } | undefined;
-    const allPropIds = new Set<string>([
-      ...(knPage?.awaiting ?? []).map((p) => p.id),
-      ...(knPage?.proposals ?? []).map((p) => p.id),
-    ]);
-    for (const pid of allPropIds) {
-      const detail = await apiGet(`/api/knowledge/proposals/${pid}`, false);
-      if (detail !== null) seedMap[`/api/knowledge/proposals/${pid}`] = detail;
-    }
-    for (const entry of knPage?.entries ?? []) {
-      const detail = await apiGet(`/api/knowledge/entries/${entry.id}`, false);
-      if (detail !== null) seedMap[`/api/knowledge/entries/${entry.id}`] = detail;
-    }
 
     // Dynamically snapshot every Wiki page body for our seeded Domain LLM Wiki vault!
     const wikiPagesBox = seedMap[`/api/wiki/vaults/${encodeURIComponent(demoVault.id)}/pages`] as { pages?: { page_id: string }[] } | undefined;
@@ -989,8 +899,8 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     work: '#/projects/' + DEFAULT_PROJECT + '/work',
     collab: '#/projects/' + DEFAULT_PROJECT + '/collaboration',
     triggers: '#/projects/' + DEFAULT_PROJECT + '/triggers',
-    knowledge: '#/knowledge',
-    wiki: '#/knowledge?view=wiki',
+    wiki: '#/wiki',
+    skills: '#/skills',
     accounts: '#/accounts',
     machines: '#/machines',
     inbound: '#/inbound',
@@ -1156,7 +1066,8 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       emitSSE('changed', { at: Date.now() });
     }, 900);
 
-    // Complete task & auto-propose a new Knowledge Evolution Proposal after 3.2s!
+    // Settle the task after 3.2s. Knowledge lives in the Git Wiki served by the /api/wiki
+    // snapshots, so nothing is proposed into a ledger library here.
     setTimeout(() => {
       const t = findTaskListing(newTaskId);
       if (t) {
@@ -1165,43 +1076,6 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       }
       if (db['/api/tasks/' + newTaskId]?.task) {
         db['/api/tasks/' + newTaskId].task.state = 'ready';
-      }
-      const kn = db['/api/knowledge'];
-      if (kn && Array.isArray(kn.awaiting)) {
-        const pid = uid('01J9KP');
-        const prop = {
-          ...deepClone(kn.awaiting[0]),
-          id: pid,
-          created_at: new Date().toISOString(),
-          proposed_by: 'codex @ linux-gpu-01',
-          change: {
-            kind: 'knowledge',
-            inputs: [],
-            outputs: [{
-              key: 'out-live', revises: null,
-              title: '从「' + shortTitle + '」提炼的新工程经验',
-              when_to_use: '后续执行类似任务或跨模型审阅时',
-              body: '本次交互演示自动沉淀：已通过独立把关核验，点击「同意」即可正式晋升为项目生效知识并同步至全网节点。',
-              project_ids: [projectId], loading: 'resident',
-            }],
-          },
-        };
-        kn.awaiting.unshift(prop);
-        kn.proposals.unshift(prop);
-        if (db['/api/overview']?.counts) db['/api/overview'].counts.knowledge_awaiting = kn.awaiting.length;
-        db['/api/knowledge/proposals/' + pid] = {
-          proposal: {
-            ...prop,
-            evidence: [{
-              id: pid + '-ev-1', seq: 1, source: 'task_run', ref: newTaskId,
-              location: 'live-demo', excerpt: text, captured_at: new Date().toISOString(),
-              sha256: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
-              submitted_by: 'codex @ linux-gpu-01', verified: true,
-            }],
-          },
-          inputs: [],
-          impact: { kind: 'forecast', dropped: [], combos: [] },
-        };
       }
       emitSSE('task', { id: newTaskId, state: 'ready' });
       emitSSE('changed', { at: Date.now() });
@@ -1279,43 +1153,6 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       }
       return jsonRes({ ok: true });
     }
-    const decMatch = method === 'POST' && /^\\/api\\/knowledge\\/proposals\\/([^/]+)\\/decide$/.exec(parsed.pathname);
-    if (decMatch) {
-      const pid = decodeURIComponent(decMatch[1]);
-      const kn = db['/api/knowledge'];
-      if (kn) {
-        const idx = (kn.awaiting || []).findIndex(p => p.id === pid);
-        const prop = idx >= 0 ? kn.awaiting.splice(idx, 1)[0] : null;
-        if (prop) {
-          prop.state = body.decision === 'approve' ? 'published' : 'rejected';
-          if (body.decision === 'approve' && prop.change?.outputs?.[0]) {
-            const o = prop.change.outputs[0];
-            const eid = uid('01J9KE');
-            const newEntry = {
-              id: eid, created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
-              title: o.title, when_to_use: o.when_to_use, kind: prop.kind,
-              project_ids: o.project_ids, loading: o.loading, roles: [],
-              revision: 1, state: 'active', reviewed: true, body: o.body,
-            };
-            kn.entries = [newEntry, ...(kn.entries || [])];
-            db['/api/knowledge/entries/' + eid] = { entry: newEntry, revisions: [{ ...newEntry, proposed_by: prop.proposed_by, source: prop.source, evidence: [] }] };
-          }
-          if (db['/api/knowledge/proposals/' + pid]?.proposal) {
-            const dp = db['/api/knowledge/proposals/' + pid].proposal;
-            dp.state = prop.state;
-            dp.decided_at = new Date().toISOString();
-            dp.decided_by = 'owner';
-            dp.decided_via = 'console';
-            dp.decision_note = body.note || null;
-            if (prop.state === 'published') dp.published_at = dp.decided_at;
-          }
-          if (db['/api/overview']?.counts) db['/api/overview'].counts.knowledge_awaiting = (kn.awaiting || []).length;
-        }
-      }
-      emitSSE('changed', { at: Date.now() });
-      return jsonRes({ ok: true });
-    }
-
     // Interactive Domain LLM Wiki handlers
     if (method === 'POST' && parsed.pathname === '/api/wiki/patrol') {
       const wikiBox = db['/api/wiki'];
@@ -1456,14 +1293,14 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       if (pathWithQuery in db) return jsonRes(deepClone(db[pathWithQuery]));
       if (parsed.pathname in db) return jsonRes(deepClone(db[parsed.pathname]));
       if (parsed.pathname === '/api/wiki') return jsonRes(deepClone(db['/api/wiki'] || { vaults: [], proposals: [], projects: [], patrol: { interval_ms: 21600000, sync_remote: true } }));
-      if (parsed.pathname === '/api/knowledge/dotfiles-boundary') return jsonRes(deepClone(db['/api/knowledge/dotfiles-boundary'] || { checked_at: new Date().toISOString(), status: 'clean', notes: [], entries: [] }));
+      if (parsed.pathname === '/api/skills') return jsonRes(deepClone(db['/api/skills'] || { dir: '', skills: [], ignored: [], registry: {} }));
+      if (parsed.pathname === '/api/skill-sources') return jsonRes(deepClone(db['/api/skill-sources'] || { sources: [] }));
       if (parsed.pathname.endsWith('/collaboration')) return jsonRes({ incoming_refs: [], outgoing_refs: [], contracts: [], wiki_vaults: [] });
       if (parsed.pathname === '/api/project-directory') return jsonRes({ peers: [] });
       if (parsed.pathname === '/api/quota') return jsonRes({ logins: [], refreshed_at: new Date().toISOString() });
       if (parsed.pathname === '/api/usage') return jsonRes(deepClone(db['/api/usage'] || { total: { tokens: 0, cost_usd: 0, rounds: 0 }, days: [], by_project: [], by_login: [], by_machine: [], tasks: [] }));
       if (parsed.pathname === '/api/usage/competence') return jsonRes(deepClone(db['/api/usage/competence'] || { rows: [], totals: { rounds: 0, total_tokens: 0, list_cost_usd: 0 } }));
       if (parsed.pathname === '/api/tasks/ended') return jsonRes(deepClone(db['/api/tasks/ended'] || { total: 0, tasks: [], children: [] }));
-      if (parsed.pathname === '/api/knowledge/effective') return jsonRes(deepClone(db['/api/knowledge/effective'] || { brief: '', brief_bytes: 0, files: [], entries: [] }));
       if (parsed.pathname === '/api/console-sessions') return jsonRes(deepClone(db['/api/console-sessions'] || { sessions: [], durations: [] }));
       if (parsed.pathname === '/api/auth/passphrase') return jsonRes(deepClone(db['/api/auth/passphrase'] || { configured: false }));
       if (parsed.pathname === '/api/github') return jsonRes(deepClone(db['/api/github'] || { connected: false, connection: null }));

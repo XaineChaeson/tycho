@@ -9,11 +9,10 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { Processes, RouterLaunch, SessionHost, SessionHostOptions, TurnObserver } from '../service/session-host.ts';
-import type { RouterKnowledge } from '../service/knowledge-brief.ts';
 import type { LedgerOptions } from '../service/ledger.ts';
 import { hostProcesses } from '../service/processes.ts';
 import { createSessionHost, RouterUnavailable } from '../service/session-host.ts';
-import { routerMaterial } from '../service/router-material.ts';
+import { routerMaterial, type RouterMaterial } from '../service/router-material.ts';
 import { claudeTier, fixture, ROUTER_TUNED, tuned, USER } from './helpers.ts';
 
 import { hostLogin, openContext, TOKEN, FAKE, NO_STDIN, POSIX_ONLY, TOOLS, MCP_TOOLS, options, until, type LogEntry, childPids, type Barriers, setup, admitted, existingSession, closedStdin, steady } from './session-host-fixture.ts';
@@ -36,7 +35,7 @@ test('the Host says what the process that runs was started with, and nothing whi
 // before the next message, never kept in the old one (docs/design/project-sessions.md §3). A
 // read that fails sends the turn without the catalog and says so.
 test('resident knowledge goes in with a new context, a changed catalog with the next turn, and changed resident text means a new context', options, async (t) => {
-  let knowledge: RouterKnowledge | (() => never) = { resident: ['k1@1'], residentText: '[tycho 知识] 常驻：先分解差距', catalog: '[tycho 知识] 目录：甲' };
+  let knowledge: RouterMaterial | (() => never) = { resident: ['k1@1'], residentText: '[tycho 知识] 常驻：先分解差距', catalog: '[tycho 知识] 目录：甲' };
   const { f, host, send, settled, users, starts } = setup(t, {}, {
     knowledge: () => (typeof knowledge === 'function' ? knowledge() : knowledge),
     material: () => ({ text: `[tycho 内部事件] 材料 ${typeof knowledge === 'function' ? '' : knowledge.residentText}`, knowledge: [], more_requests: false }),

@@ -51,8 +51,12 @@ if (!process.env[EXECUTOR_MARK]) {
   process.env[EXECUTOR_MARK] = root;
   process.env[OWNER_DIRS_MARK] = JSON.stringify([...(JSON.parse(process.env[OWNER_DIRS_MARK] || '[]') as string[]), ...owners]);
   for (const variable of EXECUTOR_HOME_VARIABLES) process.env[variable] = join(root, variable.toLowerCase());
-  // Only the process that made them takes them away; its children were handed them.
-  process.on('exit', () => rmSync(root, { recursive: true, force: true }));
+  // Only the process that made them takes them away; its children were handed them. On Windows a
+  // test of this very directory's family — the program's uninstall hands the last delete to a
+  // background helper, by design — can still hold a handle when this process exits, and then
+  // `rm` answers ENOTEMPTY/EBUSY. That is a disposable temporary directory, so the removal is
+  // retried briefly rather than turned into a failed test file; nothing else here is retried.
+  process.on('exit', () => rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }));
 }
 // Where this run's compiled helpers go (service/home-paths.ts cachePathOf): the shared process
 // helper would otherwise compile into the owner's own tycho directory, because a test
@@ -63,7 +67,7 @@ export const HELPER_CACHE_VARIABLE = CACHE_MARK;
 if (!process.env[CACHE_MARK]) {
   const root = mkdtempSync(join(tmpdir(), 'tycho-test-cache-'));
   process.env[CACHE_MARK] = root;
-  process.on('exit', () => rmSync(root, { recursive: true, force: true }));
+  process.on('exit', () => rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }));
 }
 const guardedEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
   const options = env.NODE_OPTIONS ?? '';

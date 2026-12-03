@@ -1,8 +1,12 @@
 // UI tests for built-in Git Skill Sources (`SkillSourcesPanel` and `SkillSourcesQuickBar`).
-import { screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
 import { expect, test } from 'vitest';
-import { open, type Call, type Handler } from '@/test/harness';
+import { open, serve, type Call, type Handler } from '@/test/harness';
 import type { SkillSource } from '@/lib/types';
+import { SkillSourcesQuickBar } from './skill-sources-panel';
 
 const AT = '2026-12-01T08:00:00Z';
 
@@ -29,24 +33,13 @@ function makeSource(over: Partial<SkillSource> = {}): SkillSource {
   };
 }
 
-function makeKnowledgeHandler(initialSources: SkillSource[]): { handler: Handler; calls: Call[] } {
+function makeSkillsHandler(initialSources: SkillSource[]): { handler: Handler; calls: Call[] } {
   let sources = structuredClone(initialSources);
   const calls: Call[] = [];
   const handler: Handler = (call) => {
     if (call.method !== 'GET') calls.push(call);
-    if (call.method === 'GET' && call.path === '/api/knowledge') {
-      return {
-        awaiting: [],
-        to_review: [],
-        proposals: [],
-        entries: [],
-        clients: [],
-        projects: [],
-        roles: [],
-        executors: ['codex'],
-        legacy: [],
-        skill_folder: '/data/skills',
-      };
+    if (call.method === 'GET' && call.path === '/api/skills') {
+      return { dir: '/data/skills', skills: [], ignored: [] };
     }
     if (call.method === 'GET' && call.path === '/api/skill-sources') {
       return { sources };
@@ -91,8 +84,8 @@ function makeKnowledgeHandler(initialSources: SkillSource[]): { handler: Handler
 }
 
 test('SkillSourcesPanel creates, syncs, shows skipped/error metadata, and confirms delete', async () => {
-  const { handler, calls } = makeKnowledgeHandler([]);
-  const { user } = open('#/knowledge?view=access', handler);
+  const { handler, calls } = makeSkillsHandler([]);
+  const { user } = open('#/skills', handler);
 
   const section = await screen.findByRole('region', { name: 'Git 技能源列表' });
   expect(await within(section).findByText('尚未配置 Git 技能源')).toBeInTheDocument();
@@ -126,14 +119,23 @@ test('SkillSourcesPanel creates, syncs, shows skipped/error metadata, and confir
   });
 });
 
-test('SkillSourcesQuickBar renders on Entries view when sources exist and syncs all', async () => {
-  const { handler, calls } = makeKnowledgeHandler([
+test('SkillSourcesQuickBar renders when sources exist and syncs all', async () => {
+  const { handler, calls } = makeSkillsHandler([
     makeSource({
       skipped_slugs: [{ slug: 'local-x', reason: '本地已存在同名非软链目录' }],
       sync_error: 'network timeout',
     }),
   ]);
-  const { user } = open('#/knowledge?view=entries', handler);
+  serve(handler);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const user = userEvent.setup();
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <SkillSourcesQuickBar />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
 
   const bar = await waitFor(() => {
     const el = document.querySelector('[data-slot="skill-sources-quickbar"]');

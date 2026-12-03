@@ -36,9 +36,9 @@ function WorkWithTasks({ id }: { id: string }) {
   const attentionCount = childApprovals.length + readyChildren.length + heldChildren.length;
   const projectId = task.project_id ?? data.work.project_id ?? null;
   const project = projects?.find((each) => each.id === projectId);
-  // A knowledge Task belongs to no project: it sits under the knowledge page.
-  const home: Crumb = task.project_id === null ? { label: t('nav.knowledge'), to: '/knowledge' }
-    : { label: project?.name ?? t('project.defaultTitle'), to: projectId ? `/projects/${encodeURIComponent(projectId)}/work` : '/projects' };
+  // A Task of no project (a system, review or merge task) sits under the overview.
+  const home: Crumb = projectId === null ? { label: t('nav.overview'), to: '/' }
+    : { label: project?.name ?? t('project.defaultTitle'), to: `/projects/${encodeURIComponent(projectId)}/work` };
   const leadCrumb: Crumb[] = projectId && task.lead_id && task.lead_name
     ? [{ label: task.lead_name, to: `/projects/${encodeURIComponent(projectId)}?lead=${encodeURIComponent(task.lead_id)}` }]
     : [];

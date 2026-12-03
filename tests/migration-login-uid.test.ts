@@ -62,11 +62,22 @@ test('25 → 26 migrates every reference, keeps historical names and audits dang
   assert.deepEqual(db.all<Record<string, unknown>>('SELECT login_id, login_name FROM router_context ORDER BY id').map((r) => ({ ...r })), [{ login_id: account.id, login_name: 'alice' }, { login_id: null, login_name: 'deleted' }]);
   assert.deepEqual(db.all<{ id: string }>('SELECT id FROM login_state').map(({ id }) => id).sort(), [account.id, own.id].sort());
   assert.equal(db.get<{ identity_json: string }>('SELECT identity_json FROM login_state WHERE id = ?', account.id)!.identity_json, '{"organizationId":"org"}');
-  assert.deepEqual(JSON.parse(db.get<{ value_json: string }>("SELECT value_json FROM setting WHERE key = 'tunables'")!.value_json), { 'router.account': account.id, 'knowledge.logins': [own.id, account.id], 'http.port': 12345, 'knowledge.externalEntry': true });
+  // `knowledge.logins` and `knowledge.externalEntry` were tunables of the v60 Knowledge pipeline,
+  // which v61 retires; the settings left after the whole upgrade are the Router binding and the
+  // port. What the 25 → 26 step did to the login list is read from its own audit below instead.
+  assert.deepEqual(JSON.parse(db.get<{ value_json: string }>("SELECT value_json FROM setting WHERE key = 'tunables'")!.value_json), { 'router.account': account.id, 'http.port': 12345 });
   const changes = db.all<{ action: string; detail_json: string }>("SELECT action, detail_json FROM change WHERE actor = 'migration'");
   for (const action of ['project.update', 'task.update', 'run.update', 'router.context.update', 'login.state.delete', 'machine_login.delete', 'setting.update']) {
     assert.ok(changes.some((change) => change.action === action && /deleted|missing-machine/.test(change.detail_json)), `missing audit: ${action}`);
   }
+  // The step rewrote the login names inside `knowledge.logins` to ids before v61 retired the key;
+  // the audit is where that rewrite survives, so it is asserted there and not in the setting table.
+  const rewritten = changes
+    .filter((change) => change.action === 'setting.update')
+    .map((change) => JSON.parse(change.detail_json) as { key?: string; from?: unknown; to?: unknown; logins_removed?: unknown })
+    .find((detail) => detail.key === 'knowledge.logins')!;
+  assert.deepEqual([rewritten.from, rewritten.to, rewritten.logins_removed],
+    [['workstation/codex', 'deleted', 'alice'], [own.id, account.id], ['deleted']]);
   assert.deepEqual(db.all('PRAGMA foreign_key_check'), []);
   const before = inspect(db); db.close();
   assert.equal(verifySnapshot(path).get('schema_version'), String(SCHEMA_VERSION));

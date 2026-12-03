@@ -1,10 +1,8 @@
 import type {OutputCapacity} from '../shared/node-output.ts';
-import { envHome } from '../shared/env-home.ts';
-import { globalEntryPublisher } from './global-entry-publisher.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { homedir, hostname, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ADAPTERS } from '../adapters/all.ts';
 import { compareVersions, versionOf } from '../adapters/version.ts';
@@ -86,13 +84,9 @@ import type { OutboxSender } from './outbox-sender.ts';
 import { createOutboxSender } from './outbox-sender.ts';
 import { nameIsSafe, readReleaseIntent, readReleaseResult, registeredPackage, writeReleaseIntent, type ReleaseFile } from './releases.ts';
 import { createInbounds } from './inbound.ts';
-import { discardSecret, knowledgeTokenStore, passphraseSecretFile, readSecret, replaceSecret, wecomSecretFile, writeOwnerOnly } from './secrets.ts';
-import { knowledgeLimits, serviceSettings } from './service-settings.ts';
-import { globalEntryContent, routerKnowledge } from './knowledge-brief.ts';
-import { executorDirOf } from './home-paths.ts';
-import { applyEntry, entryTargets, repairEntry } from '../node/global-entry.ts';
-import type { EntryRepairAction, NodeEntryContent, NodeEntryReport, NodeRepairEntryResult } from '../shared/node-protocol.ts';
-import { routerMaterial } from './router-material.ts';
+import { discardSecret, passphraseSecretFile, readSecret, replaceSecret, wecomSecretFile, writeOwnerOnly } from './secrets.ts';
+import { serviceSettings, wikiLimits } from './service-settings.ts';
+import { routerKnowledgeMaterial, routerMaterial, routerWikiCitations } from './router-material.ts';
 import type { Processes, RouterLaunch, TurnObserver } from './session-host.ts';
 import { createSessionHost, routerEnv, RouterUnavailable } from './session-host.ts';
 import { backupConfig, SETTINGS } from './settings.ts';
@@ -116,9 +110,6 @@ import { isTierId, resolveTier, tierOnlyText } from '../shared/tiers.ts';
 import { foldedRouterText } from '../shared/logins.ts';
 
 const SERVICE: Ctx = { actor: 'service' };
-// How finely the host's look at its own global entry follows its setting (knowledge §4.3): the
-// setting's shortest interval.
-const ENTRY_TICK_MS = 1_000;
 const NO_REPLY = '处理完了，没有要回复的内容';
 // Asking the CLI who is signed in starts a process; the pages ask every few seconds.
 const CLI_FACTS_FRESH_MS = 60_000;
@@ -197,17 +188,12 @@ export interface ServiceOptions {
   // In place of starting the command that puts a release in place, which outlives this
   // service: a test watches what would be started instead of starting it.
   launch?: UpgradeStarter;
-  // Where this host's own executors keep their directories: a test points them at a directory of
-  // its own.
-  globalEntry?: { env?: NodeJS.ProcessEnv; home?: string };
   // In place of the real `claude setup-token` and the environment it starts from: a test
   // signs in with a stand-in CLI.
   claudeLogin?: Pick<ClaudeLoginOptions, 'commandLine' | 'env' | 'bridge'>;
   codexLogin?: Pick<CodexLoginOptions, 'resolveLaunch' | 'spawn' | 'readCatalog' | 'env' | 'platform'>;
 }
 
-
-const isDirectory = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
 
 const snapshotOf = (run: { snapshot_json: string }): Snapshot => JSON.parse(run.snapshot_json) as Snapshot;
 
@@ -355,7 +341,6 @@ export async function startService(options: ServiceOptions) {
   const stopping = (): boolean => stopRequest.signal.aborted;
   let recoveryTimer: NodeJS.Timeout | undefined;
   let pushTimer: NodeJS.Timeout | undefined;
-  let entryTimer: NodeJS.Timeout | undefined;
   let dueTimer: NodeJS.Timeout | undefined;
   let retentionTimer: NodeJS.Timeout | undefined;
   let wikiPatrolTimer: NodeJS.Timeout | undefined;
@@ -372,7 +357,6 @@ export async function startService(options: ServiceOptions) {
       stopRequest.abort();
       clearInterval(recoveryTimer);
       clearInterval(pushTimer);
-      clearInterval(entryTimer);
       clearInterval(dueTimer);
       clearInterval(retentionTimer);
       clearInterval(wikiPatrolTimer);
@@ -416,9 +400,8 @@ export async function startService(options: ServiceOptions) {
       ...(ownership ? { projectHome: ownership } : {}),
       recovery: { recovering: () => recovering },
 
-      knowledgeLimits: () => knowledgeLimits(settings),
+      wikiLimits: () => wikiLimits(settings),
 
-      knowledgeLogins: () => settings.get('knowledge.logins'),
       pushPolicy: () => ({
         remindMs: settings.get('push.remindMs'),
         remindMax: settings.get('push.remindMax'),
@@ -466,58 +449,6 @@ export async function startService(options: ServiceOptions) {
       ...(options.now ? { now: options.now } : {}),
     });
     const projectDirectory = createProjectDirectory({ dataDir, local: () => projectDirectoryFeed(ledger, ownership?.identity.id) });
-    // The global entry (knowledge-and-skills.md §4.3): what is in force now, which a machine
-    // whose copy is behind is given with its next poll, and this host's own copy, written for
-    // each executor whose own directory is here (a machine's client goes by what it found
-    // installed; this host asks no executor anything, so the directory is what it has). The
-    // place is looked at again every time — an executor installed since, a file moved away, an
-    // override added — and the writer itself leaves a file that already holds this content alone.
-    const externalEntryEnabled = (): boolean => settings.get('knowledge.externalEntry');
-    const entryContent = (): NodeEntryContent => {
-      const publisher = globalEntryPublisher(dataDir);
-      return globalEntryContent(
-        ledger.applicable(null),
-        settings.get('knowledge.globalEntryLimitKb') * 1024,
-        'id' in publisher ? { ...publisher, source: { hostname: hostname(), port } } : publisher,
-        externalEntryEnabled(),
-      );
-    };
-    let hostEntry: NodeEntryReport | null = null;
-    const writeHostEntry = (): void => {
-      try {
-        const content = entryContent();
-        const env = options.globalEntry?.env ?? process.env;
-        const home = options.globalEntry?.home ?? envHome(options.globalEntry?.env);
-        const here = entryTargets().filter(({ entry }) => {
-          try {
-            return isDirectory(executorDirOf(env, home, entry.home.env, entry.home.dir));
-          } catch {
-            return false;
-          }
-        });
-        hostEntry = { digest: content.digest, at: new Date().toISOString(), executors: applyEntry(content, here, { env, home }) };
-      } catch (err) {
-        log(`写主机本机执行器的全局指令入口没做成：${String(err)}`);
-      }
-    };
-    const repairHostEntry = (executor: string, action: EntryRepairAction): NodeRepairEntryResult => {
-      const target = entryTargets([executor])[0];
-      if (target === undefined) throw new InputError(`不支持该执行器的全局入口修复：${executor}`);
-      const content = entryContent();
-      const env = options.globalEntry?.env ?? process.env;
-      const home = options.globalEntry?.home ?? envHome(options.globalEntry?.env);
-      const { status, backup_path } = repairEntry(action, content, target, { env, home });
-      writeHostEntry();
-      const report: NodeEntryReport = hostEntry ?? { digest: content.digest, at: new Date().toISOString(), executors: [status] };
-      if (!report.executors.some((each) => each.executor === status.executor)) {
-        hostEntry = { ...report, at: new Date().toISOString(), executors: [...report.executors, status] };
-      }
-      return {
-        status,
-        ...(backup_path === undefined ? {} : { backup_path }),
-        report: hostEntry ?? report,
-      };
-    };
     const machines = createMachines({ ledger });
     const accounts = createAccounts({ ledger, executors: adapters,
       credentialExecutors: Object.entries(adapters).filter(([, adapter]) => adapter.credential).map(([id]) => id),
@@ -736,8 +667,6 @@ export async function startService(options: ServiceOptions) {
         ...(account ? { account: true } : {}),
       }, adapters[executor]),
       reported,
-      reportedEntry: nodes.reportedEntry,
-      externalEntryEnabled,
       credential: (id) => accounts.credentialOf(id),
       githubToken: () => github?.readToken() ?? null,
       knowledgeTokenOf: (runId) => runKnowledgeAuth.tokenOf(runId),
@@ -809,7 +738,7 @@ export async function startService(options: ServiceOptions) {
         return;
       }
       if (task.state !== 'ready' || task.project_id === null) return;
-      if (task.review_of_json !== null || task.landing_json !== null || task.knowledge_json !== null) return;
+      if (task.review_of_json !== null || task.landing_json !== null) return;
       if (ledger.projectStopped(task.project_id) !== null) return;
       const gate = ledger.reviewGateInfo(taskId);
       if (gate === null || (gate.kind !== 'no_review' && gate.kind !== 'stale_pass')) return;
@@ -1562,25 +1491,26 @@ export async function startService(options: ServiceOptions) {
       toolNames: tools.names,
       toolNamesFor: (projectId, leadId) => tools.namesFor({ projectId, leadId }),
       toolDefinitions: (projectId, leadId) => tools.list({ projectId, leadId }),
-      // A project's Router or Domain Lead: global + project entries (optionally narrowed by lead prefix).
+      // A project's Router or Domain Lead: the Wiki pages its grants and the lead's own
+      // prefixes read, and the directory skills it may name in a Task. The prefixes order the
+      // reading; the vault's grant decides it.
       knowledge: (projectId, leadId) => {
-        const raw = ledger.applicable(projectId);
         const lead = leadId ? ledger.findLead(leadId) : undefined;
-        const filtered = lead && lead.knowledge_prefixes.length > 0
-          ? raw.filter((e) => e.project_ids === null || lead.knowledge_prefixes.some((p) => e.title.startsWith(p) || e.id.startsWith(p)))
-          : raw;
-        return routerKnowledge(filtered, {
-          hostVersion: ledger.hostVersionState(),
-          staleDays: settings.get('knowledge.workaroundStaleDays'),
-          catalogTriggerMaxChars: settings.get('knowledge.catalogTriggerMaxChars'),
+        return routerKnowledgeMaterial(ledger, projectId, {
+          pathPrefixes: lead?.wiki_prefixes ?? [],
+          catalogTriggerMaxChars: settings.get('wiki.catalogTriggerMaxChars'),
         });
+      },
+      // The same question, answered from the page index alone: this one runs before every message.
+      residentCitations: (projectId, leadId) => {
+        const lead = leadId ? ledger.findLead(leadId) : undefined;
+        return routerWikiCitations(ledger.wiki, projectId, { pathPrefixes: lead?.wiki_prefixes ?? [] });
       },
       material: (projectId, leadId) => routerMaterial(ledger, projectId, settings.get('router.materialKb') * 1024, {
         leadId,
         openRequestsPage: settings.get('router.openRequestsPage'),
         recentResumableLimit: settings.get('router.materialRecentResumableLimit'),
-        workaroundStaleDays: settings.get('knowledge.workaroundStaleDays'),
-        catalogTriggerMaxChars: settings.get('knowledge.catalogTriggerMaxChars'),
+        catalogTriggerMaxChars: settings.get('wiki.catalogTriggerMaxChars'),
       }),
       idleMs: () => options.routerIdleMs ?? settings.get('router.idleMs'),
       contextTokens: () => settings.get('router.contextTokens'),
@@ -1619,14 +1549,12 @@ export async function startService(options: ServiceOptions) {
       executors: adapters,
       runTimeoutMs,
       modelIdleTimeoutMs: () => settings.get('run.modelIdleTimeoutMs'),
-      knowledgeLimits: () => knowledgeLimits(settings),
-      reportedEntry: nodes.reportedEntry,
+      wikiLimits: () => wikiLimits(settings),
       reportedSkills: nodes.reportedSkills,
       supportsIndependentReview: nodes.supportsIndependentReview,
       supportsGitHubHttpsFetch: nodes.supportsGitHubHttpsFetch,
       hasGitHubToken: () => github?.hasToken() ?? false,
       outputReady,
-      externalEntryEnabled,
       log,
       // A folder source waits for its one machine, and a client of another protocol takes no
       // work: both are said on the Task page (docs/design/code-sources.md §2).
@@ -1828,7 +1756,6 @@ export async function startService(options: ServiceOptions) {
     settings.subscribe((key) => {
       if (key.startsWith('backup.')) backups?.reconfigure();
       if (key.startsWith('router.')) inspection = undefined;
-      if (key === 'knowledge.externalEntry') writeHostEntry();
       if (key === 'models.refreshMs') models.reschedule();
       if (key === 'host.updateCheckIntervalMs') hostUpdate.reschedule();
       // Before the port is known there is no connection yet to make again.
@@ -2055,7 +1982,6 @@ export async function startService(options: ServiceOptions) {
       // What a machine fetches when it is told to prepare a round, and the one token it
       // may ask for while starting it. Both read the Run as the ledger holds it now, and
       // neither is ever written down.
-      globalEntry: { content: entryContent, hostReport: () => hostEntry, repairHost: repairHostEntry },
       roundSnapshot(runId) {
         const run = ledger.getRun(runId);
         if (!run) return null;
@@ -2090,7 +2016,6 @@ export async function startService(options: ServiceOptions) {
         stream.publish('changed', {});
         return channelStatus();
       },
-      knowledgeTokens: knowledgeTokenStore(dataDir),
       inbounds,
       skillFolder: join(dataDir, 'skills'),
       doctor: selfCheck,
@@ -2178,7 +2103,7 @@ export async function startService(options: ServiceOptions) {
     }
     // A stop that arrives during a start has taken the service down already: the start
     // adds nothing more and hands back what is stopping, not an error.
-    const handle = () => ({ ledger, session, auth, settings, accounts, claudeLogin, codexLogin, codexAuth, machines, nodes, runner, tools, gateway, dataDir, port, stop, stopped: stopped.promise, globalEntryReport: () => hostEntry });
+    const handle = () => ({ ledger, session, auth, settings, accounts, claudeLogin, codexLogin, codexAuth, machines, nodes, runner, tools, gateway, dataDir, port, stop, stopped: stopped.promise });
 
     // §11: a Router that cannot be cleared stops the Router. The service stays up to
     // say so; only what would start a second driver is refused.
@@ -2357,17 +2282,15 @@ export async function startService(options: ServiceOptions) {
     phase('启动循环');
     retentionTimer = setInterval(retentionPass, options.retentionIntervalMs ?? settings.get('service.retentionTickMs'));
     retentionTimer.unref();
-    // Looked at once now, then whenever the interval the setting names has passed since the last
-    // look — read on every tick, so a changed interval holds from the next second, not after the
-    // old one runs out.
-    let entryCheckedAt = Date.now();
-    writeHostEntry();
-    entryTimer = setInterval(() => {
-      if (stopping() || Date.now() - entryCheckedAt < settings.get('knowledge.globalEntryCheckMs')) return;
-      entryCheckedAt = Date.now();
-      writeHostEntry();
-    }, ENTRY_TICK_MS);
-    entryTimer.unref();
+    // A fresh installation gets the one local Wiki here, so a Router round has somewhere to read
+    // from before anyone opens the console. An installation that already has vaults keeps them as
+    // they are: only the empty case is filled in. A vault that cannot be made does not stop the
+    // service — it is said in the log, and the console's Wiki page shows what is wrong.
+    try {
+      if (ledger.wiki.listVaults().length === 0) ledger.wiki.ensureDefaultVault();
+    } catch (err) {
+      log(`默认 Wiki 初始化失败：${String(err)}`);
+    }
     // Built-in Host-level Domain Wiki patrol: zero-token periodic sync + lint across all
     // vaults, decoupled from business projects and immediately responsive to setting changes.
     let wikiPatrolledAt = Date.now();

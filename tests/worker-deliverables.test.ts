@@ -23,7 +23,7 @@ import {
   readProjectFileBytes,
 } from '../service/project-files.ts';
 import { readReleaseResult, type ReleaseFile } from '../service/releases.ts';
-import { knowledgeTokenStore, readSecret, replaceSecret, wecomSecretFile } from '../service/secrets.ts';
+import { readSecret, replaceSecret, wecomSecretFile } from '../service/secrets.ts';
 import { serviceSettings } from '../service/service-settings.ts';
 import { SETTINGS } from '../service/settings.ts';
 import { createTools } from '../service/tools.ts';
@@ -305,7 +305,6 @@ test('GET /api/tasks/:id, POST /api/tasks/:id/deliverables, get_task MCP tool, a
     roundSnapshot: () => null,
     roundCredential: () => null,
     roundInvite: () => null,
-    knowledgeTokens: knowledgeTokenStore(f.dir),
     inbounds,
     skillFolder: join(f.dir, 'skills'),
     wecomSecret: {

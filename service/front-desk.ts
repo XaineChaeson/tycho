@@ -9,7 +9,6 @@ import { InputError } from './errors.ts';
 import { ulid } from './ids.ts';
 import { projectStoppedIn, type MessageRow } from './messages.ts';
 import { ACTION_TEXT, ALL_PROJECTS_ARCHIVED_TEXT, PROJECT_ARCHIVED_TEXT, PROJECT_PAUSED_LABEL, PROJECT_PAUSED_TEXT } from '../shared/labels.ts';
-import { createKnowledge, DEFAULT_KNOWLEDGE_LIMITS } from './knowledge.ts';
 
 // What a choice or an answer is typed with: the end of the id, its random part.
 const CODE_CHARS = 4;
@@ -33,7 +32,6 @@ type Said =
   | { kind: 'answer'; code: string; text: string }
   | { kind: 'accept'; code: string; basis: string }
   | { kind: 'resume'; code: string }
-  | { kind: 'knowledge'; decision: 'approve' | 'reject'; code: string; note: string }
   | { kind: 'message'; prefix?: string };
 
 // Match complete requests, so discussing project switching still reaches the project.
@@ -58,10 +56,6 @@ function readSaid(text: string): Said {
   if (accept) return { kind: 'accept', code: accept[1]!, basis: accept[2]?.trim() ?? '' };
   const resume = new RegExp(`^继\\s+(${CODE})$`).exec(line);
   if (resume) return { kind: 'resume', code: resume[1]! };
-  const approveKnowledge = new RegExp(`^同意知识\\s+(${CODE})$`).exec(line);
-  if (approveKnowledge) return { kind: 'knowledge', decision: 'approve', code: approveKnowledge[1]!, note: '' };
-  const rejectKnowledge = new RegExp(`^驳回知识\\s+(${CODE})(?:\\s+(\\S[\\s\\S]*))?$`).exec(line);
-  if (rejectKnowledge) return { kind: 'knowledge', decision: 'reject', code: rejectKnowledge[1]!, note: rejectKnowledge[2]?.trim() ?? '' };
   // The whole name before the colon, however long: a project's name has no limit of its own.
   const prefix = /^([^\n：:]+)[：:]/.exec(line);
   return prefix ? { kind: 'message', prefix: prefix[1]!.trim() } : { kind: 'message' };
@@ -108,7 +102,6 @@ interface Deps {
   answerApproval(id: string, answers: string[], actor: string, via: string, messageId?: string): { status: string };
   acceptTask(taskId: string, basis: string, ctx: Ctx): void;
   resumeTask?: (taskId: string, ctx: Ctx) => void;
-  decideProposal?: (proposalId: string, decision: { decision: 'approve' | 'reject'; digest: string; note?: string; via: string }, ctx: Ctx) => { state: string };
 }
 
 interface ProjectLine {
@@ -206,14 +199,6 @@ export function createFrontDesk(db: Db, write: <T>(fn: () => T) => T, deps: Deps
     title: string;
     state: string;
   }
-
-  const knowledgeDesk = createKnowledge(db, (fn) => fn(), {
-    limits: () => DEFAULT_KNOWLEDGE_LIMITS,
-    enqueue: (ch, kind, payload) => deps.enqueue(kind, payload as object, ch === 'weixin' ? 'weixin' : 'wecom'),
-    createTask: () => { throw new InputError('前台不支持创建知识任务'); },
-    endTask: () => {},
-    afterPublish: () => {},
-  });
 
   // Inside a write. All of them or none: one already taken stays where it was taken.
   function choose(bot: string, messageId: string, projectId: string, all: boolean, ctx: Ctx, channel: FrontChannel): string[] {
@@ -637,43 +622,6 @@ export function createFrontDesk(db: Db, write: <T>(fn: () => T) => T, deps: Deps
             } catch (err) {
               if (!(err instanceof InputError)) throw err;
               reply(id, input, err.message, { projectId: task.project_id, path: `/task/${task.id}` });
-            }
-            return done;
-          }
-
-          case 'knowledge': {
-            const code = said.code.toUpperCase();
-            const waiting = db.all<{ id: string; digest: string; final_digest: string | null }>(
-              `SELECT id, digest, final_digest FROM knowledge_proposal WHERE state = 'awaiting_owner' ORDER BY rowid`,
-            ).filter((row) => row.id.endsWith(code));
-            const done = command();
-            if (waiting.length !== 1) {
-              reply(
-                id,
-                input,
-                waiting.length === 0
-                  ? `找不到编号 ${code} 的待审批知识提议：它可能已经处理过了`
-                  : `编号 ${code} 对上不止一条待审批知识提议：请用更长的编号或到控制台处理`,
-                { path: '/knowledge' },
-              );
-              return done;
-            }
-            const [proposal] = waiting as [{ id: string; digest: string; final_digest: string | null }];
-            const digest = proposal.final_digest ?? proposal.digest;
-            try {
-              const result = db.savepoint(() => {
-                const payload = { decision: said.decision, digest, ...(said.note ? { note: said.note } : {}), via: channel };
-                return deps.decideProposal
-                  ? deps.decideProposal(proposal.id, payload, ctx)
-                  : knowledgeDesk.decideProposal(proposal.id, payload, ctx);
-              });
-              const text = said.decision === 'approve'
-                ? (result.state === 'published' ? `已同意并生效知识提议（${shortCode(proposal.id)}）` : `已处理知识提议（${shortCode(proposal.id)}），当前状态：${result.state}`)
-                : `已驳回知识提议（${shortCode(proposal.id)}）${said.note ? `：${said.note}` : ''}`;
-              reply(id, input, text, { path: `/knowledge/proposals/${proposal.id}` });
-            } catch (err) {
-              if (!(err instanceof InputError)) throw err;
-              reply(id, input, err.message, { path: `/knowledge/proposals/${proposal.id}` });
             }
             return done;
           }

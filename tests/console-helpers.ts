@@ -12,7 +12,7 @@ import { InputError } from '../service/errors.ts';
 import type { HttpOptions } from '../service/http.ts';
 import { createHttp, createStream } from '../service/http.ts';
 import type { ReleaseFile } from '../service/releases.ts';
-import { knowledgeTokenStore, readSecret, replaceSecret, wecomSecretFile } from '../service/secrets.ts';
+import { readSecret, replaceSecret, wecomSecretFile } from '../service/secrets.ts';
 import { createInbounds } from '../service/inbound.ts';
 import { serviceSettings } from '../service/service-settings.ts';
 import { createAccounts } from '../service/accounts.ts';
@@ -259,7 +259,6 @@ export async function consoleApp(
     ...(options.remoteLeadTurns ? { remoteLeadTurns: options.remoteLeadTurns } : {}),
     ...(options.hostUpdate ? { hostUpdate: options.hostUpdate } : {}),
     ...(options.executorUpdates ? { executorUpdates: options.executorUpdates } : {}),
-    knowledgeTokens: knowledgeTokenStore(f.dir),
     inbounds,
     skillFolder: join(f.dir, 'skills'),
     wecomSecret: {

@@ -12,7 +12,7 @@ import { test } from 'node:test';
 import { ADAPTERS } from '../adapters/all.ts';
 import { Db, SCHEMA_VERSION, verifySnapshot } from '../service/db.ts';
 import { createDispatcher } from '../service/dispatcher.ts';
-import { DEFAULT_KNOWLEDGE_LIMITS } from '../service/knowledge.ts';
+import { DEFAULT_WIKI_LIMITS } from '../service/wiki-limits.ts';
 import { openLedger, type Ledger } from '../service/ledger.ts';
 import { createTools } from '../service/tools.ts';
 import type { Login, LoginStore, Machine, MachineStore } from '../runner/snapshot.ts';
@@ -64,7 +64,7 @@ function runTools(f: ReturnType<typeof fixture>, overrides: Partial<Parameters<t
 }
 
 const DISPATCHER_DEFAULTS = {
-  knowledgeLimits: () => DEFAULT_KNOWLEDGE_LIMITS,
+  wikiLimits: () => DEFAULT_WIKI_LIMITS,
   runTimeoutMs: () => 60_000,
   lostGraceMs: () => 60_000,
   frontLead: () => 5 * 60_000,

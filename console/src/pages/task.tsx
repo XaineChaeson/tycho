@@ -18,7 +18,6 @@ import { pullRequestReading, type PullRequestReading } from '@shared/pull-reques
 import { machineInputsText } from '@shared/machine-inputs.ts';
 import { ROUTER_CALL_RESULT_TEXT } from '@shared/trajectory.ts';
 import { TIERS, tierLabel, tierSubstituteText } from '@shared/tiers.ts';
-import { knowledgeTaskPlaceText } from '@shared/knowledge.ts';
 import { isDirectorySkillId } from '@shared/skill-catalog.ts';
 import { listText, SAME_EXECUTOR_LABEL, VERDICT_LABELS, type VerdictRecord } from '@shared/review.ts';
 import { canContinueTaskState, isTaskDelegatedReady, isTaskInReview } from '@shared/task-semantics.ts';
@@ -55,7 +54,7 @@ import { ReportArtifact } from '@/components/report-artifact';
 import { TrajectoryReplay } from '@/components/trajectory-replay';
 import { PAGE, projectFilesQuery, projectsQuery, taskQuery, tasksQuery } from '@/lib/queries';
 import { dispatchSummary, goalPreview, hasVisibleNarrative, projectSite, trailingReceiptTextIndex } from '@/lib/timeline';
-import type { Artifact, DroppedRelease, KnowledgeTaskView, LandableInfo, ProjectFileSummary, Receipt, ReleaseFetch, ReleaseResult, ReportDescriptor, Run, RunSnapshot, TaskAutomation, TaskInput, TaskPage as TaskPageData, TaskReleases, TaskReview, Trace } from '@/lib/types';
+import type { Artifact, DroppedRelease, LandableInfo, ProjectFileSummary, Receipt, ReleaseFetch, ReleaseResult, ReportDescriptor, Run, RunSnapshot, TaskAutomation, TaskInput, TaskPage as TaskPageData, TaskReleases, TaskReview, Trace } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 const STATUS_TEXT: Record<string, string> = RECEIPT_STATUS_LABELS;
@@ -1385,40 +1384,28 @@ function ReviewFacts({ review }: { review: TaskReview }) {
   );
 }
 
-// A gate or curation Task belongs to no project (knowledge §3): what it works on, where it came
-// from, and the projects whose content its material carries, which decide where it may run.
-function KnowledgeFacts({ knowledge }: { knowledge: KnowledgeTaskView }) {
-  const { t } = useI18n();
-  const { data: projects } = useQuery(projectsQuery);
-  const name = (id: string): string => projects?.find((each) => each.id === id)?.name ?? id;
-  return (
-    <>
-      <p className={LABEL}>{t('tsk.knowledge.label')}</p>
-      <p className="wrap-anywhere">
-        {knowledge.kind === 'gate' && knowledge.proposal_id
-          ? <Link to={`/knowledge/proposals/${encodeURIComponent(knowledge.proposal_id)}`}>{t('tsk.knowledge.gateProposal')}</Link>
-          : t('tsk.knowledge.curateEntries', { count: knowledge.entries?.length ?? 0 })}
-      </p>
-      <p className="mt-1 text-muted-foreground wrap-anywhere">{knowledgeTaskPlaceText(knowledge.source_project_id === null ? null : name(knowledge.source_project_id), knowledge.projects.map(name))}</p>
-    </>
-  );
-}
-
-// The skills the Task names (knowledge §4.1): its rounds are given them in full. One retired
-// since stops its next round, so it is said here.
+// The skills the Task names (docs/design/knowledge-and-skills.md §4.1): its rounds are given them
+// in full. One retired since stops its next round, so it is said here. A skill of the host's
+// directory is managed on the skills page, which the address asks for it by slug; one with no
+// page of its own (a machine-local skill) is shown as text rather than sent nowhere.
 function NamedSkills({ skills }: { skills: NonNullable<TaskPageData['skills']> }) {
   const { t } = useI18n();
   return (
     <>
       <p className={LABEL}>{t('tsk.skills.label')}</p>
       <ul className="grid gap-1">
-        {skills.map((skill) => (
-          <li key={skill.id} className="wrap-anywhere">
-            <Link to={isDirectorySkillId(skill.id) ? `/knowledge?view=entries&select=${encodeURIComponent(skill.id)}` : `/knowledge/entries/${encodeURIComponent(skill.id)}`}>{skill.title ?? skill.id}</Link>
-            {skill.state === 'retired' ? <span className="text-waiting-foreground">{t('tsk.skills.retired')}</span> : null}
-            {skill.state === null ? <span className="text-waiting-foreground">{t('tsk.skills.missing')}</span> : null}
-          </li>
-        ))}
+        {skills.map((skill) => {
+          const name = skill.title ?? skill.id;
+          return (
+            <li key={skill.id} className="wrap-anywhere">
+              {isDirectorySkillId(skill.id)
+                ? <Link to={`/skills?skill=${encodeURIComponent(skill.id.slice('dir-'.length))}`}>{name}</Link>
+                : <span>{name}</span>}
+              {skill.state === 'retired' ? <span className="text-waiting-foreground">{t('tsk.skills.retired')}</span> : null}
+              {skill.state === null ? <span className="text-waiting-foreground">{t('tsk.skills.missing')}</span> : null}
+            </li>
+          );
+        })}
       </ul>
     </>
   );
@@ -1524,7 +1511,6 @@ function TaskDetails({ data, run, wide, embedded = false, selected, snapshot, so
             <Link to={`/work/${encodeURIComponent(work.id)}`} className="wrap-anywhere">{work.title}</Link>
           </>
         )}
-        {data.knowledge ? <KnowledgeFacts knowledge={data.knowledge} /> : null}
         {data.skills?.length ? <NamedSkills skills={data.skills} /> : null}
 
         {/* (1) 审阅状态 */}
@@ -1594,7 +1580,7 @@ function TaskDetails({ data, run, wide, embedded = false, selected, snapshot, so
               <Note className="mt-1 text-xs">{t('tsk.details.reasonLine', { reason: task.prefer.reason })}</Note>
             </>
           ) : null}
-          {/* What the round may still read on its machine beyond its snapshot (knowledge §4.1, §1.3). */}
+          {/* What the round may still read on its machine beyond its snapshot (docs/design/knowledge-and-skills.md §4.1、§1.3). */}
           {snapshot?.machine_inputs ? machineInputsText(snapshot.machine_inputs).map((line) => <p key={line} className="mt-1.5 text-xs text-muted-foreground wrap-anywhere">{line}</p>) : null}
           {task.source ? (
             <SourceFacts source={task.source} state={task.source_state ?? 'current'} label={task.source_label} now={sources} />
@@ -1614,7 +1600,7 @@ function TaskDetails({ data, run, wide, embedded = false, selected, snapshot, so
             title={t('tsk.dispatch.title')}
             className="mt-4 border-t border-border pt-2"
           >
-            <DispatchForm key={task.revision} task={task} systemTask={Boolean(task.review_of_json || task.landing_json || task.knowledge_json || data.review?.of)} />
+            <DispatchForm key={task.revision} task={task} systemTask={Boolean(task.review_of_json || task.landing_json || data.review?.of)} />
           </Details>
         ) : null}
 
@@ -1811,7 +1797,7 @@ function useTaskWorkspace(
   const current = shown.at(-1);
   const active = runs.some((run) => run.state !== 'ended');
   const over = data ? ['done', 'abandoned'].includes(data.task.state) : false;
-  const isSystemTask = data ? Boolean(data.knowledge || data.review?.of || data.task.landing_json || data.task.review_of_json || data.task.knowledge_json) || data.task.project_id === null : false;
+  const isSystemTask = data ? Boolean(data.review?.of || data.task.landing_json || data.task.review_of_json) || data.task.project_id === null : false;
   const hideComposer = !data
     || data.task.state === 'abandoned'
     || data.task.state === 'waiting_person'
@@ -2553,9 +2539,9 @@ export function TaskPage({ id }: { id: string }) {
     }, { replace: true });
   });
 
-  // A knowledge Task belongs to no project: it sits under the knowledge page.
-  const home: Crumb = data?.knowledge ? { label: t('nav.knowledge'), to: '/knowledge' }
-    : { label: project?.name ?? t('project.defaultTitle'), to: projectId ? `/projects/${encodeURIComponent(projectId)}/work` : '/projects' };
+  // A Task of no project (a system, review or merge task) sits under the overview.
+  const home: Crumb = projectId === null ? { label: t('nav.overview'), to: '/' }
+    : { label: project?.name ?? t('project.defaultTitle'), to: `/projects/${encodeURIComponent(projectId)}/work` };
   const leadCrumb: Crumb[] = data && projectId && data.task.lead_id && data.task.lead_name
     ? [{ label: data.task.lead_name, to: `/projects/${encodeURIComponent(projectId)}?lead=${encodeURIComponent(data.task.lead_id)}` }]
     : [];
@@ -2632,7 +2618,7 @@ export function TaskPage({ id }: { id: string }) {
     <>
       <PageBar
         crumbs={crumbs}
-        // A Task of no project (a knowledge gate) has no Router to talk to about it.
+        // A Task of no project (a system, review or merge task) has no Router to talk to about it.
         actions={data && projectId !== null ? (
           <Button
             variant="ghost"

@@ -37,15 +37,13 @@ import type { TriggerView } from './triggers.ts';
 import { INTERNAL_EVENT_KINDS, INTERNAL_EVENT_LABELS, INTERNAL_EVENT_WHEN } from '../shared/internal-events.ts';
 import { TRIGGER_SOURCES } from '../shared/triggers.ts';
 import { machineEnds } from './ledger.ts';
-import { isDirectorySkillId } from '../shared/skill-catalog.ts';
 import type { Machines } from './machines.ts';
 import type { Nodes } from './nodes.ts';
 import { candidateLogins } from './pick.ts';
 import type { Reported } from './executor-status.ts';
-import { KNOWLEDGE_KINDS } from '../shared/knowledge.ts';
-import { parseWikiCitation } from '../shared/wiki.ts';
+import { WIKI_TOOL_NAMES, type WikiTokenGrant, type WikiToolName } from '../shared/wiki.ts';
 import { parseTaskPrefer } from '../shared/tasks.ts';
-import { createLibrary, PROPOSE_DESCRIPTION } from './library.ts';
+import { callLibrary, createLibrary, type Caller } from './library.ts';
 import { historyEvidenceInputSchema } from './history-evidence.ts';
 import { OPEN_REQUESTS_PAGE, requestView } from './router-material.ts';
 import { readRunReport, reportFilesOf } from './reports.ts';
@@ -400,20 +398,6 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     }
     return run;
   }
-  // A knowledge entry this project's Router may read: a global one or one of this project's.
-  // One of another project reads as one that is not there.
-  function ownEntry(scope: Scope, id: string, allowDirectory = false): void {
-    if (isDirectorySkillId(id)) {
-      if (!allowDirectory) throw new InputError(`目录技能 ${id} 由技能目录维护，不能通过账本提议修改或退役`);
-      const dirEntry = ledger.getDirectorySkillEntry(id);
-      if (!dirEntry || (dirEntry.project_ids !== null && !dirEntry.project_ids.includes(scope.projectId))) {
-        throw new InputError(`没有这个条目：${id}`);
-      }
-      return;
-    }
-    const entry = ledger.getEntry(id);
-    if (!entry || (entry.project_ids !== null && !entry.project_ids.includes(scope.projectId))) throw new InputError(`没有这个条目：${id}`);
-  }
   // A trigger of this project (docs/design/triggers.md §7); another project's reads as one that is not there.
   function ownTrigger(scope: Scope, id: string): TriggerView {
     const trigger = ledger.getTrigger(id);
@@ -531,11 +515,31 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
   };
   const SKILL_IDS: Schema = { type: 'array', items: STRING, description: '可选：点名本任务必须遵循的技能编号列表（已同步至目标机的技能只附轻量调用提示，不重复贴全文；空数组清空）' };
 
-  // The knowledge tools the knowledge MCP offers, held to this project for its Router: what it
-  // reads is global or this project's, and what it proposes is for one of the two (§4).
-  const library = new Map(createLibrary(ledger).map((tool) => [tool.name, tool]));
-  const caller = (ctx: Ctx, here: Scope) => ({ ctx, proposer: { source: 'router' as const, by: 'router', client: 'router', writers: routerExecutorsFor ? routerExecutorsFor(here.projectId) : routerExecutors, projectId: here.projectId } });
-  const libraryTool = (name: string) => library.get(name)!;
+  // The four Wiki tools, spoken through the one implementation the Worker's MCP also uses
+  // (service/library.ts, docs/design/knowledge-and-skills.md §4). The Router and a project's Lead
+  // hold both grants. A round that must not write — a review — is given `read` alone where the
+  // round is known, at the token the Worker's MCP speaks with (service/http.ts). The project
+  // comes from the round itself, never from an argument, so no argument can widen the scope.
+  const wikiTools = createLibrary(ledger);
+  const wikiToolByName = new Map(wikiTools.map((tool) => [tool.name, tool]));
+  const ROUTER_WIKI_GRANTS: readonly WikiTokenGrant[] = ['read', 'write'];
+  const wikiCaller = (ctx: Ctx, here: Scope): Caller => ({ ctx, projectId: here.projectId, source: 'router', proposedBy: 'router' });
+  const wikiRow = (name: WikiToolName): RouterTool => {
+    const tool = wikiToolByName.get(name);
+    if (tool === undefined) throw new Error(`Wiki 工具 ${name} 没有实现：service/library.ts`);
+    return {
+      name,
+      description: tool.description,
+      inputSchema: tool.inputSchema,
+      async run(args, ctx, here) {
+        const answer = await callLibrary(wikiTools, name, args, wikiCaller(ctx, here), ROUTER_WIKI_GRANTS);
+        const text = answer.content.map((block) => block.text).join('\n');
+        // A refusal is the service's own answer, said as one rather than as a result.
+        if (answer.isError) throw new InputError(text);
+        return text;
+      },
+    };
+  };
 
   const tools: RouterTool[] = [
     {
@@ -1498,9 +1502,6 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       },
     },
 
-    // Reading and proposing knowledge: the same tools the knowledge MCP offers, held to the global
-    // entries and this project's (§4). The Router proposes as itself; publishing is the owner's
-    // (docs/design/knowledge-and-skills.md §4.2).
     {
       name: 'reply_to_inbound_source',
       description: '仅当本轮入站消息明确说主人已允许回读时，提交一条适合来源读者的结果。只写本次请求可公开的结果状态，正文最多 2000 字节，不发送给其他来源，也不代替给主人的答复。',
@@ -1519,101 +1520,10 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       inputSchema: historyEvidenceInputSchema,
       run: (args, _ctx, here) => json(ledger.searchHistoryEvidence(here.projectId, args)),
     },
-    {
-      name: 'get_working_context',
-      description: '读这个项目现在适用的知识和技能：全局的和这个项目的。常驻知识给全文，按需知识和技能只给标题和什么时候用，用到时用 read_library 读正文；建任务时可以用 skill_ids 点名技能，执行者就照它做。每条带修订号（编号@修订号），引用时照写。',
-      inputSchema: object({}),
-      run: (_, ctx, here) => libraryTool('get_working_context').run({ project_id: here.projectId }, caller(ctx, here)),
-    },
-    {
-      name: 'search_library',
-      description: '按文字查知识和技能：scope 填 global（全局）或 project（这个项目）；kind 填 knowledge 或 skill 只查一种。只返回标题和“什么时候用”，全文用 read_library 读。结果分页：next_cursor 不是 null 时还有下一页，把它填进 cursor 再查。',
-      inputSchema: object({
-        query: described('要找的文字'),
-        scope: { type: 'string', enum: ['global', 'project'], description: 'global 全局，project 这个项目' },
-        kind: { type: 'string', enum: [...KNOWLEDGE_KINDS], description: 'knowledge 只查知识，skill 只查技能；不填两种都查' },
-        include_retired: { type: 'boolean', description: '连已退役的一起查' },
-        cursor: described('上一页给的 next_cursor'),
-        limit: { type: 'integer', description: '每页几条，默认 20，最多 100' },
-      }, ['query', 'scope']),
-      run: ({ scope, ...rest }, ctx, here) => libraryTool('search_library').run({ ...rest, scope: scope === 'project' ? here.projectId : 'global' }, caller(ctx, here)),
-    },
-    {
-      name: 'read_library',
-      description: '读一条全局或这个项目的知识或技能的一个修订，或读已授权 Git LLM Wiki 页面（id 填 wiki:<vault_id>/<page_id>[@commit]）：不填 revision 读现在的修订。返回正文、作用域、来源和证据。',
-      inputSchema: libraryTool('read_library').inputSchema,
-      run(args, ctx, here) {
-        if (!parseWikiCitation(args.id)) ownEntry(here, args.id, true);
-        return libraryTool('read_library').run({ ...args, project_id: here.projectId }, caller(ctx, here));
-      },
-    },
-    {
-      name: 'propose_learning',
-      description: `${PROPOSE_DESCRIPTION}作用域限本项目（默认）或全局（project_ids 填 null）。`,
-      inputSchema: libraryTool('propose_learning').inputSchema,
-      run(args, ctx, here) {
-        for (const output of (args.outputs ?? []) as { project_ids?: unknown }[]) {
-          const ids = output.project_ids;
-          if (ids !== null && ids !== undefined && (!Array.isArray(ids) || ids.some((id) => id !== here.projectId))) {
-            throw new InputError(`作用域只能是全局（null）或这个项目（["${here.projectId}"]）`);
-          }
-        }
-        for (const input of (args.inputs ?? []) as { knowledge_id?: unknown }[]) if (typeof input.knowledge_id === 'string') ownEntry(here, input.knowledge_id);
-        return libraryTool('propose_learning').run(args, caller(ctx, here));
-      },
-    },
-    {
-      name: 'list_wiki_vaults',
-      description: '列出本项目已获授权的 Git LLM Wiki 知识库（名称、固定发布提交号、页数及是否允许提交修订提议）。',
-      inputSchema: object({}),
-      run(_args, _ctx, here) {
-        const vaults = ledger.wiki.listProjectVaults(here.projectId);
-        return json({
-          vaults: vaults.map((v) => ({
-            id: v.id,
-            name: v.name,
-            description: v.description,
-            commit: v.effective_commit,
-            page_count: v.page_count,
-            can_propose: v.grant.can_propose,
-            access_source: v.access_source,
-            ...(v.effective_path_prefixes.length > 0 ? { path_prefixes: v.effective_path_prefixes } : {}),
-          })),
-        });
-      },
-    },
-    {
-      name: 'propose_wiki_update',
-      description: '向本项目有提议权限的 Git LLM Wiki 提交页面修订提议（CAS 防覆盖，且硬性保护人类锁定区块）。',
-      inputSchema: object({
-        vault_id: described('Wiki 知识库编号'),
-        path: described('仓库内相对 Markdown 路径，例如 topics/dmob-10.md'),
-        new_content: described('完整的修订后 Markdown 正文'),
-        rationale: described('修订理由与依据'),
-        base_commit: described('可选：读取页面时的提交号'),
-        base_mutation_version: { type: 'integer', description: '可选：读取页面时的 mutation_version' },
-      }, ['vault_id', 'path', 'new_content']),
-      run(args, ctx, here) {
-        return libraryTool('propose_wiki_update').run({ ...args, project_id: here.projectId }, caller(ctx, here));
-      },
-    },
-    {
-      name: 'list_project_refs',
-      description: '列出其他项目显式授权给本项目的固定版本跨项目只读引用（不含未授权项目的对话与仓库）。',
-      inputSchema: object({}),
-      run(_args, _ctx, here) {
-        const refs = ledger.collaboration.listCrossProjectRefs({ projectId: here.projectId, direction: 'incoming' });
-        return json({ refs });
-      },
-    },
-    {
-      name: 'read_project_ref',
-      description: '读取一条显式授权给本项目的跨项目只读引用（冻结版本，不递归展开）。',
-      inputSchema: object({ ref_id: described('跨项目引用编号') }, ['ref_id']),
-      run({ ref_id }, _ctx, here) {
-        return json(ledger.collaboration.readCrossProjectRef(here.projectId, ref_id));
-      },
-    },
+    // The four Wiki tools (shared/wiki.ts), in the order the MCP offers them: the same
+    // descriptions and schemas, the one implementation in service/library.ts, this round's
+    // project and this round's grants.
+    ...WIKI_TOOL_NAMES.map((name) => wikiRow(name)),
     {
       name: 'create_task_contract',
       description: '在本项目内两个任务之间登记一条交付契约（生产方 → 消费方 + 产物路径），用于结构化交接与阻塞澄清（不允许跨项目）。',
@@ -1842,19 +1752,6 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         const targetRepo = resolveGitHubRepo(here, repo);
         const detail = await github.getPullRequest(targetRepo, number);
         return json(detail);
-      },
-    },
-    {
-      name: 'curate_knowledge',
-      description: '为一组全局或这个项目的知识或技能条目建一个整理任务（docs §5.3）：执行者或审阅指出某条修订不成立、两条互相冲突时用。整理任务是只读的分析，候选变更经回执交回，由服务按规则发布；同一组条目已有没结束的整理任务就并进去，不另建。只提要整理的条目和原因，不写怎么改。',
-      inputSchema: object({
-        knowledge_ids: { type: 'array', items: STRING, description: '要整理的条目编号：出问题的那条和同主题的' },
-        reason: described('为什么整理：哪条修订在哪里不成立，或者哪两条冲突'),
-      }, ['knowledge_ids', 'reason']),
-      run({ knowledge_ids, reason }, ctx, here) {
-        for (const id of knowledge_ids as string[]) ownEntry(here, id);
-        const id = ledger.curate({ entries: knowledge_ids, reason }, ctx);
-        return `整理任务：${id}`;
       },
     },
     {
@@ -2094,7 +1991,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         default_source_id: described('可选：该分管派发任务时的默认代码来源 ID'),
         default_machine_id: described('可选：该分管派发任务时的默认目标机器 ID'),
         default_pool_id: described('可选：该分管派发任务时的默认目标算力池 ID'),
-        knowledge_prefixes: { type: 'array', items: STRING, description: '可选：优先加载的项目知识标题/编号前缀' },
+        wiki_prefixes: { type: 'array', items: STRING, description: '可选：优先加载的页面路径前缀' },
         owner_explicit: { type: 'boolean', description: '仅当主人在本轮对话中明确要求创建该分管时设为 true' },
       }, ['name', 'charter']),
       run(args: Args, ctx: Ctx, here: Scope) {
@@ -2110,7 +2007,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             ...(typeof args.default_source_id === 'string' ? { default_source_id: args.default_source_id } : {}),
             ...(typeof args.default_machine_id === 'string' ? { default_machine_id: args.default_machine_id } : {}),
             ...(typeof args.default_pool_id === 'string' ? { default_pool_id: args.default_pool_id } : {}),
-            ...(Array.isArray(args.knowledge_prefixes) ? { knowledge_prefixes: args.knowledge_prefixes as string[] } : {}),
+            ...(Array.isArray(args.wiki_prefixes) ? { wiki_prefixes: args.wiki_prefixes as string[] } : {}),
             ownerExplicit: args.owner_explicit === true,
           },
           ctx,
@@ -2125,7 +2022,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         lead_id: described('目标分管负责人 ID（从 list_leads 获取）'),
         name: described('可选：新名称'),
         charter: described('可选：新的职责边界说明（管什么、不管什么）'),
-        knowledge_prefixes: { type: 'array', items: STRING, description: '可选：优先加载的项目知识标题/编号前缀列表' },
+        wiki_prefixes: { type: 'array', items: STRING, description: '可选：优先加载的页面路径前缀列表' },
         default_source_id: described('可选：默认代码来源 ID（传空字符串清空）'),
         default_machine_id: described('可选：默认目标机器 ID（传空字符串清空）'),
         default_pool_id: described('可选：默认目标算力池 ID（传空字符串清空）'),
@@ -2139,7 +2036,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         const patch: Record<string, unknown> = {};
         if (typeof args.name === 'string') patch.name = args.name;
         if (typeof args.charter === 'string') patch.charter = args.charter;
-        if (Array.isArray(args.knowledge_prefixes)) patch.knowledge_prefixes = args.knowledge_prefixes as string[];
+        if (Array.isArray(args.wiki_prefixes)) patch.wiki_prefixes = args.wiki_prefixes as string[];
         if (typeof args.default_source_id === 'string') patch.default_source_id = args.default_source_id;
         if (typeof args.default_machine_id === 'string') patch.default_machine_id = args.default_machine_id;
         if (typeof args.default_pool_id === 'string') patch.default_pool_id = args.default_pool_id;

@@ -1,43 +1,21 @@
-// Cross-project pinned read-only references & intra-project task artifact contracts.
-// Enforces the end-state collaboration invariants:
-// 1. Cross-project references freeze exact `(pinned_version, content_sha256, frozen_bytes)`,
-//    never recursively expand, and never expose source project chats/repos/other artifacts.
-// 2. Intra-project artifact contracts strictly bind two tasks in the SAME project, pin bounded
-//    clarifications to `(producer_revision, contract_version)`, and coalesce delivery notices so
-//    rapid producer updates never cause wakeup fan-out avalanches.
+// Intra-project task artifact contracts. Enforces the end-state collaboration invariants:
+// contracts strictly bind two tasks in the SAME project, pin bounded clarifications to
+// `(producer_revision, contract_version)`, and coalesce delivery notices so rapid producer
+// updates never cause wakeup fan-out avalanches. What remains beside them is the frozen-payload
+// resolver the Wiki citation path still uses.
 import { createHash } from 'node:crypto';
 import type { Ctx, Db } from './db.ts';
 import { nowIso, writeChange } from './db.ts';
 import { InputError } from './errors.ts';
 import { ulid } from './ids.ts';
 import {
-  CROSS_PROJECT_REF_KINDS,
   MAX_CONTRACT_CLARIFICATIONS,
   MAX_CONTRACT_CLARIFICATION_CHARS,
   type ContractClarification,
-  type CrossProjectRef,
-  type CrossProjectRefKind,
   type TaskContract,
   type TaskContractStatus,
+  type WikiRefKind,
 } from '../shared/collaboration.ts';
-
-interface RefRow {
-  id: string;
-  created_at: string;
-  source_project_id: string;
-  target_project_id: string;
-  ref_kind: CrossProjectRefKind;
-  source_ref_id: string;
-  pinned_version: string;
-  title: string;
-  summary: string;
-  content_sha256: string;
-  frozen_bytes: number;
-  granted_by: string;
-  revoked_at: string | null;
-  revoked_by: string | null;
-  revoke_reason: string | null;
-}
 
 interface ContractRow {
   id: string;
@@ -88,7 +66,7 @@ export interface FrozenRefPayload {
 
 export interface CollaborationOptions {
   // Resolves a concrete source item inside `sourceProjectId` into a non-recursive frozen payload.
-  resolveRefContent: (sourceProjectId: string, refKind: CrossProjectRefKind, sourceRefId: string, pinnedVersion?: string) => FrozenRefPayload;
+  resolveRefContent: (sourceProjectId: string, refKind: WikiRefKind, sourceRefId: string, pinnedVersion?: string) => FrozenRefPayload;
   // Optional coalesced internal notification hook when a contract advances to a new unnotified version.
   onContractCoalescedNotice?: (contract: TaskContract, ctx: Ctx) => void;
 }
@@ -110,118 +88,6 @@ export function createCollaboration(db: Db, write: <T>(fn: () => T) => T, option
   }
 
   return {
-    // ---- Cross-Project Pinned Read-Only References ----
-
-    grantCrossProjectRef(fields: {
-      source_project_id: unknown;
-      target_project_id: unknown;
-      ref_kind: unknown;
-      source_ref_id: unknown;
-      pinned_version?: unknown;
-      title?: unknown;
-      summary?: unknown;
-    }, ctx: Ctx): CrossProjectRef {
-      const sourceProjectId = typeof fields.source_project_id === 'string' ? fields.source_project_id.trim() : '';
-      const targetProjectId = typeof fields.target_project_id === 'string' ? fields.target_project_id.trim() : '';
-      if (!sourceProjectId || !targetProjectId) throw new InputError('需要同时指定源项目和目标项目编号');
-      if (sourceProjectId === targetProjectId) throw new InputError('跨项目引用的源项目和目标项目不能相同');
-      requireProject(sourceProjectId, '源项目');
-      requireProject(targetProjectId, '目标项目');
-
-      const refKind = fields.ref_kind as CrossProjectRefKind;
-      if (!(CROSS_PROJECT_REF_KINDS as readonly unknown[]).includes(refKind)) {
-        throw new InputError(`引用类型只能是 ${CROSS_PROJECT_REF_KINDS.join('、')}`);
-      }
-      const sourceRefId = typeof fields.source_ref_id === 'string' ? fields.source_ref_id.trim() : '';
-      if (!sourceRefId) throw new InputError('需要填写被引用对象编号（source_ref_id）');
-      const requestedVersion = typeof fields.pinned_version === 'string' && fields.pinned_version.trim() !== ''
-        ? fields.pinned_version.trim()
-        : undefined;
-
-      const resolved = options.resolveRefContent(sourceProjectId, refKind, sourceRefId, requestedVersion);
-      const title = typeof fields.title === 'string' && fields.title.trim() !== '' ? fields.title.trim().slice(0, 200) : resolved.title;
-      const summary = typeof fields.summary === 'string' && fields.summary.trim() !== '' ? fields.summary.trim().slice(0, 600) : resolved.summary;
-
-      const id = ulid();
-      const at = nowIso();
-      write(() => {
-        db.run(
-          `INSERT INTO cross_project_ref (
-             id, created_at, source_project_id, target_project_id, ref_kind, source_ref_id,
-             pinned_version, title, summary, content_sha256, frozen_bytes, granted_by
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          id, at, sourceProjectId, targetProjectId, refKind, sourceRefId,
-          resolved.pinned_version, title, summary, resolved.content_sha256, resolved.frozen_bytes, ctx.actor,
-        );
-        writeChange(db, 'collab.ref_grant', ctx, {}, {
-          ref_id: id,
-          source_project_id: sourceProjectId,
-          target_project_id: targetProjectId,
-          ref_kind: refKind,
-          source_ref_id: sourceRefId,
-          pinned_version: resolved.pinned_version,
-          content_sha256: resolved.content_sha256,
-        });
-      });
-
-      return db.get<RefRow>('SELECT * FROM cross_project_ref WHERE id = ?', id)!;
-    },
-
-    revokeCrossProjectRef(refId: string, reason: string | undefined, ctx: Ctx): CrossProjectRef {
-      return write(() => {
-        const row = db.get<RefRow>('SELECT * FROM cross_project_ref WHERE id = ?', refId);
-        if (!row) throw new InputError(`跨项目引用不存在：${refId}`);
-        if (row.revoked_at !== null) return row;
-        const at = nowIso();
-        const trimmedReason = reason?.trim() || '已撤权（阻断后续派发，不回收历史快照副本）';
-        db.run(
-          'UPDATE cross_project_ref SET revoked_at = ?, revoked_by = ?, revoke_reason = ? WHERE id = ?',
-          at, ctx.actor, trimmedReason, row.id,
-        );
-        writeChange(db, 'collab.ref_revoke', ctx, {}, { ref_id: row.id, reason: trimmedReason });
-        return db.get<RefRow>('SELECT * FROM cross_project_ref WHERE id = ?', row.id)!;
-      });
-    },
-
-    listCrossProjectRefs(filter: { projectId?: string; direction?: 'incoming' | 'outgoing' | 'all'; includeRevoked?: boolean } = {}): CrossProjectRef[] {
-      const clauses: string[] = [];
-      const params: string[] = [];
-      if (filter.projectId) {
-        if (filter.direction === 'incoming') {
-          clauses.push('target_project_id = ?');
-          params.push(filter.projectId);
-        } else if (filter.direction === 'outgoing') {
-          clauses.push('source_project_id = ?');
-          params.push(filter.projectId);
-        } else {
-          clauses.push('(source_project_id = ? OR target_project_id = ?)');
-          params.push(filter.projectId, filter.projectId);
-        }
-      }
-      if (!filter.includeRevoked) {
-        clauses.push('revoked_at IS NULL');
-      }
-      const where = clauses.length > 0 ? ` WHERE ${clauses.join(' AND ')}` : '';
-      return db.all<RefRow>(`SELECT * FROM cross_project_ref${where} ORDER BY created_at DESC`, ...params);
-    },
-
-    // Non-recursive read of a granted cross-project reference by target project.
-    readCrossProjectRef(targetProjectId: string, refId: string): { ref: CrossProjectRef; text: string; integrity_ok: boolean } {
-      const row = db.get<RefRow>('SELECT * FROM cross_project_ref WHERE id = ?', refId);
-      if (!row || row.target_project_id !== targetProjectId) {
-        throw new InputError(`当前项目没有这条跨项目只读引用：${refId}`);
-      }
-      if (row.revoked_at !== null) {
-        throw new InputError(`跨项目引用 ${refId} 已被撤权（${row.revoke_reason ?? '已撤权'}），无法继续读取`);
-      }
-      const resolved = options.resolveRefContent(row.source_project_id, row.ref_kind, row.source_ref_id, row.pinned_version);
-      return {
-        ref: row,
-        text: resolved.text,
-        integrity_ok: resolved.content_sha256 === row.content_sha256,
-      };
-    },
-
     // ---- Intra-Project Task Artifact Contracts ----
 
     createTaskContract(fields: {

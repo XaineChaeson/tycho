@@ -125,14 +125,21 @@ test('a project conversation offers its skills with `/` and its context with `@`
   // The skills group holds every skill it was given; the two quick commands follow it. When the
   // service held rows back, the group ends with one more option: the offer to load the rest.
   const skillGroup = skills.getByRole('group', { name: '技能' });
+  // One browse page holds the service's cap, and the seeded set is larger than that: the two
+  // named skills cannot both be inside it, so each is looked for the way the box really reaches
+  // a skill the page left out — by name, which the service filters before its cap.
+  await box.fill(`/${COMPOSER_FIXTURE.globalSkill}`);
+  await settled();
   await expect(skillGroup.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.globalSkill) })).toBeVisible();
+  await expect(skillGroup.getByRole('option')).toHaveCount(1);
+  await box.fill('/');
+  await settled();
   await expect(skillGroup.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.projectSkill) })).toBeVisible();
   await expect(skillGroup.getByRole('option')).toHaveCount(firstPage + (perf ? 1 : 0));
 
   // A skill in the middle of the list is reachable by keyboard and scrolled into sight, and so
   // is the very end of the page: the list is browsed, not cut off with no way past it.
-  const last = skillGroup.getByRole('option', { name: new RegExp(`${COMPOSER_FIXTURE.skillPrefix} 08`) });
-  await expect(last).toHaveCount(1);
+  const last = skillGroup.getByRole('option').nth(9);
   for (let step = 0; step < 9; step += 1) await box.press('ArrowDown');
   await expect(last).toHaveAttribute('aria-selected', 'true');
   await expect(last).toBeInViewport();
@@ -182,15 +189,25 @@ test('a project conversation offers its skills with `/` and its context with `@`
   // genuinely empty; once a menu has been opened its last answer stays on screen and Enter picks
   // it, which is the behaviour that check would otherwise be measuring by accident.)
 
-  // --- `@`: knowledge, Wiki pages, project files, tasks, machines and pools, grouped.
+  // --- `@`: Wiki pages, project files, tasks, machines and pools, grouped.
+  const hasWiki = stage.composer?.wiki === true;
   await box.type('@');
   const context = page.getByRole('listbox', { name: '引用' });
-  await expect(context.getByRole('group', { name: '知识' })).toBeVisible();
   await expect(context.getByRole('group', { name: '任务' })).toBeVisible();
   await expect(context.getByRole('group', { name: '机器' })).toBeVisible();
   await expect(context.getByRole('group', { name: '算力池' })).toBeVisible();
   await expect(context.getByRole('group', { name: '项目文件' })).toBeVisible();
-  await expect(context.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.globalKnowledge) })).toBeVisible();
+  // The ledger's knowledge group is gone: 知识 names the one Wiki group, and no other group
+  // answers to the bare word.
+  await expect(context.getByRole('group', { name: '知识', exact: true })).toHaveCount(0);
+  if (hasWiki) {
+    // The Wiki group is visible and holds the seeded pages: the shared release window, this
+    // project's own interface note and the release manual the fixture's names point at.
+    await expect(context.getByRole('group', { name: '知识 / Wiki' })).toBeVisible();
+    await expect(context.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.globalKnowledge) })).toBeVisible();
+    await expect(context.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.projectKnowledge) })).toBeVisible();
+    await expect(context.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.wikiPage) })).toBeVisible();
+  }
   await expect(context.getByRole('option', { name: /发布新控制台/ }).first()).toBeVisible();
   // A machine's row carries the machine it names, so picking one is not picking a bare name.
   await expect(context.getByRole('group', { name: '机器' }).getByRole('option').first()).toContainText('h1');
@@ -204,21 +221,24 @@ test('a project conversation offers its skills with `/` and its context with `@`
   await box.press('Enter');
   await expect(page.getByRole('list', { name: '本条消息的引用' })).toContainText('整理设计变量');
 
-  await box.type('@knowledge dpg');
-  await settled();
-  await context.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.globalKnowledge) }).click();
-  await expect(page.getByRole('list', { name: '本条消息的引用' })).toContainText(COMPOSER_FIXTURE.globalKnowledge);
-
-  // A page of the Domain Wiki this project is granted, by its own prefix.
-  if (stage.composer?.wiki === true) {
-    await box.type('@wiki');
+  // The group's own word and the Chinese alias the ledger used to answer for both open the one
+  // Wiki group. The deploy page is found by a word of its own summary ("deployment guide"), and
+  // picking it puts one chip in the box.
+  if (hasWiki) {
+    await box.type('@wiki dpg');
     await settled();
-    await expect(context.getByRole('group', { name: 'Wiki 页面' })).toBeVisible();
-    await shot('07-at-wiki-light-zh-desk');
-    await box.fill('@wiki dpg');
-    await settled();
+    await expect(context.getByRole('group', { name: '知识 / Wiki' })).toBeVisible();
     await context.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.wikiPage) }).click();
     await expect(page.getByRole('list', { name: '本条消息的引用' })).toContainText(COMPOSER_FIXTURE.wikiPage);
+    await shot('07-at-wiki-light-zh-desk');
+    // `@knowledge` reaches the same group and the same page; the page already on the message is
+    // offered as picked, not added a second time.
+    await box.fill('@knowledge dpg');
+    await settled();
+    await expect(context.getByRole('group', { name: '知识 / Wiki' })).toBeVisible();
+    await expect(context.getByRole('option', { name: new RegExp(COMPOSER_FIXTURE.wikiPage) }))
+      .toHaveAttribute('aria-disabled', 'true');
+    await box.fill('');
   } else {
     // Said, not swallowed: no `git` on the host means no vault could be indexed.
     test.info().annotations.push({ type: 'composer-fixture', description: `no wiki: ${stage.composer?.wikiProblem ?? 'unknown'}` });
@@ -250,14 +270,16 @@ test('a project conversation offers its skills with `/` and its context with `@`
   await expect(page.getByRole('list', { name: '本条消息的引用' })).not.toContainText(COMPOSER_FIXTURE.pool);
 
   // --- Send: what was picked rides with the message, and the bubble shows it as badges.
-  await box.type('冒烟：这条消息引用了技能、知识、任务、机器与文件。');
+  await box.type('冒烟：这条消息引用了技能、Wiki、任务、机器与文件。');
   await expect(page.getByRole('list', { name: '本条消息的引用' })).toContainText(COMPOSER_FIXTURE.projectSkill);
   await shot('03-chips-light-zh-desk');
   const posted = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/messages');
   await box.press('Enter');
   const body = (await posted).postDataJSON() as { references?: { kind: string }[]; attachment_ids?: string[] };
+  // The file became an attachment, the pool chip was taken back, and the rest — skill, task, the
+  // Wiki page and the machine — ride as references. Nothing else: no ledger knowledge kind.
   expect(body.references?.map((each) => each.kind).sort())
-    .toEqual(stage.composer?.wiki === true ? ['knowledge', 'machine', 'skill', 'task', 'wiki'] : ['knowledge', 'machine', 'skill', 'task']);
+    .toEqual(hasWiki ? ['machine', 'skill', 'task', 'wiki'] : ['machine', 'skill', 'task']);
   expect(body.attachment_ids).toHaveLength(1);
   const log = page.getByRole('log', { name: '对话' });
   const badges = log.getByRole('list', { name: '本条消息引用的东西' }).first();
@@ -265,19 +287,16 @@ test('a project conversation offers its skills with `/` and its context with `@`
   await expect(badges).toContainText(COMPOSER_FIXTURE.projectSkill);
   await shot('04-sent-badges-light-zh-desk');
 
-  // Every badge goes to the thing it names, not to that page's top: a skill to its ledger entry
-  // (by the id `skill_ids` takes, not by the catalogue's own `ledger:` handle), a knowledge entry
-  // to the revision that was picked, a Task to its page, a machine to that machine, and a Wiki
-  // page to its own vault and page.
+  // Every badge goes to the thing it names, not to that page's top: a skill to the skills page
+  // with the skill named, a Task to its page, a machine to that machine, and a Wiki page to its
+  // own vault and page.
   await expect(badges.getByRole('link', { name: new RegExp(COMPOSER_FIXTURE.projectSkill) }))
-    .toHaveAttribute('href', /#\/knowledge\/entries\/[0-9A-HJKMNP-TV-Z]{26}$/);
-  await expect(badges.getByRole('link', { name: new RegExp(COMPOSER_FIXTURE.globalKnowledge) }))
-    .toHaveAttribute('href', /#\/knowledge\/entries\/[0-9A-HJKMNP-TV-Z]{26}\?revision=\d+$/);
+    .toHaveAttribute('href', /#\/skills\?skill=console-visual-regression/);
   await expect(badges.getByRole('link', { name: /整理设计变量/ })).toHaveAttribute('href', /#\/task\//);
   await expect(badges.getByRole('link', { name: /h1/ })).toHaveAttribute('href', /#\/machines\?machine=h1/);
-  if (stage.composer?.wiki === true) {
+  if (hasWiki) {
     await expect(badges.getByRole('link', { name: new RegExp(COMPOSER_FIXTURE.wikiPage) }))
-      .toHaveAttribute('href', /#\/knowledge\?view=wiki&vault=[^&]+&page=docs%2Fdeploy/);
+      .toHaveAttribute('href', /#\/wiki\?vault=[^&]+&page=docs%2Fdeploy/);
   }
 
   // --- The same menus at a phone's width, in English and in the dark.

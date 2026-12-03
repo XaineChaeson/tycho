@@ -1,399 +1,273 @@
-// The four tools that read and propose knowledge (docs/design/knowledge-and-skills.md §4.2,
-// §4.3): one implementation for the Router and for the knowledge MCP. Reading and proposing
-// are separate grants; nothing here publishes, and nothing reads a file or fetches a link a
-// caller names — evidence is the excerpt it hands over.
-import { citation, DISPOSITIONS, EVIDENCE_SOURCES, KNOWLEDGE_KINDS, LOADINGS, NOT_FOUND_IN_SCOPE, type Grant, type KnowledgeKind } from '../shared/knowledge.ts';
-import { parseWikiCitation, wikiCitation } from '../shared/wiki.ts';
-import { isDirectorySkillId } from '../shared/skill-catalog.ts';
+// The four tools that read and write the Git Wiki (docs/design/knowledge-and-skills.md §4.2,
+// §4.3): one implementation for the Router, a project's Lead and the Worker's MCP. Reading and
+// writing are separate grants, a review round is given `read` alone, and nothing here reads a
+// file or fetches a link a caller names. The project every call is authorized against comes from
+// the caller, never from an argument, so no argument can widen it.
+import {
+  normalizeWikiPathPrefixes, notFoundInScope, parseWikiCitation, wikiCitation, wikiProjectMatches, wikiProjectReachesPath,
+  WIKI_LOADINGS, type WikiLoading, type WikiTokenGrant, type WikiToolName,
+} from '../shared/wiki.ts';
 import type { Ctx } from './db.ts';
 import { DegradedError, InputError } from './errors.ts';
-import type { Entry, Proposer } from './knowledge.ts';
-import { revisionSet } from './knowledge.ts';
-import { workaroundRevalidationHint, type HostVersionState } from './knowledge-brief.ts';
 import type { Ledger } from './ledger.ts';
+import type { WikiPageRef, WikiSearchHit } from './wiki.ts';
 import { described, json, object, problem, STRING, type Args, type Schema, type ToolResult } from './tool-schema.ts';
 
-interface LibraryTool {
-  name: string;
-  grant: Grant;
+interface WikiTool {
+  name: WikiToolName;
+  grant: WikiTokenGrant;
   description: string;
   inputSchema: Schema;
   run(args: Args, caller: Caller): string | Promise<string>;
 }
 
-// Who is asking, as the entrance knows it.
-interface Caller {
+// Who is asking, as the entrance knows it: the project it is bound to, and what to write in the
+// page's audit trailer.
+export interface Caller {
   ctx: Ctx;
-  proposer: Proposer;
-  // Supplied by callLibrary after token authorization, never by proposal arguments.
-  grants?: readonly Grant[];
-  // Optional project boundary enforced for ephemeral per-Run Worker MCP tokens: restricts
-  // reads and proposals to this project (plus global rules) without cross-project leakage.
-  scopedProjectId?: string;
+  projectId: string;
+  source: string;
+  proposedBy: string;
+  // Supplied by callLibrary after token authorization, never by tool arguments.
+  grants?: readonly WikiTokenGrant[];
 }
 
-type LibraryLedger = Pick<Ledger, 'applicable' | 'getProject' | 'searchLibrary' | 'readRevision' | 'getEntry' | 'getDirectorySkillEntry' | 'revisionsOf' | 'getProposal' | 'propose'> & Partial<Pick<Ledger, 'hostVersionState' | 'wiki' | 'collaboration'>>;
+type LibraryLedger = Pick<Ledger, 'getProject' | 'wiki'>;
+type VaultView = ReturnType<LibraryLedger['wiki']['listProjectVaults']>[number];
 
-type Viewed = Pick<Entry, 'id' | 'kind' | 'revision' | 'title' | 'when_to_use' | 'body' | 'roles' | 'project_ids' | 'loading' | 'published_at'>;
+// The two filters every read tool shares. `vault_id` names one vault; nothing here can widen the
+// project the caller is bound to.
+const PATH_FILTER = {
+  vault_id: described('可选：只看这一份 Wiki 知识库'),
+  path_prefix: described('可选：只看这个目录前缀下的页面，例如 topics/'),
+} satisfies Record<string, unknown>;
 
-// An entry as a catalog line: what it is and when it applies, never its text.
-const listed = (entry: Viewed, hostVersion?: HostVersionState | null) => {
-  const hint = workaroundRevalidationHint(entry, { hostVersion });
+function vaultSummary(vault: VaultView) {
   return {
-    cite: citation(entry.id, entry.revision), id: entry.id, kind: entry.kind, revision: entry.revision, title: entry.title,
-    when_to_use: entry.when_to_use, ...(entry.kind === 'skill' && entry.loading === 'on_demand' ? {} : { loading: entry.loading }), scope: entry.project_ids ?? 'global', roles: entry.roles,
-    ...(hint ? { recheck_hint: hint } : {}),
+    id: vault.id,
+    name: vault.name,
+    description: vault.description,
+    is_default: vault.is_default,
+    commit: vault.effective_commit,
+    page_count: vault.page_count,
+    write_policy: vault.defaultWritePolicy,
+    ...((vault.writeRules ?? []).length === 0 ? {} : { write_rules: vault.writeRules }),
+    ...(vault.effective_path_prefixes.length === 0 ? {} : { path_prefixes: vault.effective_path_prefixes }),
+    ...(vault.remote_url === null ? {} : { remote_url: vault.remote_url }),
   };
-};
-// And in full, with its text.
-const view = (entry: Viewed, hostVersion?: HostVersionState | null) => ({ ...listed(entry, hostVersion), body: entry.body });
-// What a working context gives of an entry (§4.3): resident entries in full; on-demand
-// knowledge and on-demand skills as a catalog line, whose text read_library hands over.
-const contextOf = (entry: Viewed, hostVersion?: HostVersionState | null) => (entry.loading === 'resident' ? view(entry, hostVersion) : listed(entry, hostVersion));
+}
 
-const INPUT: Schema = object({
-  knowledge_id: described('现有条目的编号'),
-  revision: { type: 'integer', description: '可选：依据的修订号' },
-  disposition: { type: 'string', enum: [...DISPOSITIONS], description: '可选：keep 保留、revise 修订、replaced 被取代、retire 退役' },
-  replaced_by: described('可选：replaced 时取代它的输出 key 或现有条目编号'),
-  note: described('可选备注'),
-}, ['knowledge_id']);
-
-const OUTPUT: Schema = object({
-  key: described('可选：输出标识，默认 o1、o2'),
-  revises: described('修订现有条目时填其编号；新建不填'),
-  title: described('标题'),
-  when_to_use: described('可选：触发情境'),
-  body: described('正文'),
-  project_ids: { type: 'array', items: STRING, nullable: true, description: '可选：项目编号列表，null 为全局；不填默认当前项目' },
-  loading: { type: 'string', enum: [...LOADINGS], description: '可选：on_demand（默认，按需）或 resident（常驻；技能固定按需）' },
-
-  search_phrases: { type: 'array', items: STRING, description: '可选：最多 3 条近义检索短语，仅用于 FTS5 词法索引，不改变正文' },
-}, ['title', 'body']);
-
-const WHY: Schema = object({
-  when: described('何时使用'),
-  changes: described('改变什么判断或动作'),
-  generalizes: described('适用范围与边界'),
+const pageLine = (ref: { page_id: string; path: string; title: string; summary: string; status: string; review_after?: string | null; commit_sha: string; loading?: WikiLoading }, vaultId: string) => ({
+  cite: wikiCitation(vaultId, ref.page_id, ref.commit_sha),
+  page_id: ref.page_id,
+  path: ref.path,
+  title: ref.title,
+  summary: ref.summary,
+  status: ref.status,
+  ...(ref.loading === undefined ? {} : { loading: ref.loading }),
+  ...(ref.review_after === undefined || ref.review_after === null ? {} : { review_after: ref.review_after }),
 });
 
-const EVIDENCE: Schema = object({
-  source: { type: 'string', enum: [...EVIDENCE_SOURCES], description: '可选：run、task、commit、conversation、file、command、owner' },
-  ref: described('可选：来源编号'),
-  location: described('可选：位置说明'),
-  excerpt: described('原文摘录（不含凭据）'),
-  captured_at: described('可选：采集时间，带时区'),
-});
-
-export const PROPOSE_DESCRIPTION = '创建、修订或退役知识（knowledge，默认）或技能（skill）条目：填 outputs（新建或用 revises 修订现有条目）和/或 inputs（退役或关联现有条目），project_ids 默认当前项目（null 为全局），loading 默认 on_demand。一般条目提交即生效（标记未审阅供主人事后查看或退役），仅全局常驻（global + resident）条目需主人确认。';
-
-export function createLibrary(ledger: LibraryLedger): LibraryTool[] {
-  function requireScope(scope: string): 'global' | { projectId: string } {
-    if (scope === 'global') return 'global';
-    ledger.getProject(scope);
-    return { projectId: scope };
+// The `path_prefix` a read tool was asked for, normalized the way a grant's directories are (one
+// normalizer, so a prefix means the same wherever it is written). Null when none was asked for —
+// `*` included, which is "every path", the same as omitting it. A prefix the normalizer refuses (a
+// `..` segment, a control character) is the caller's own input problem, so it comes back as a
+// refusal rather than a failed call.
+function askedPrefix(raw: unknown): string[] | null {
+  if (typeof raw !== 'string' || raw.trim() === '') return null;
+  let prefixes: string[];
+  try {
+    prefixes = normalizeWikiPathPrefixes(raw);
+  } catch (err) {
+    throw new InputError(err instanceof Error ? err.message : String(err));
   }
+  return prefixes.length === 0 ? null : prefixes;
+}
 
-  return [
+export function createLibrary(ledger: LibraryLedger): WikiTool[] {
+  const vaultsFor = (projectId: string): VaultView[] => {
+    ledger.getProject(projectId);
+    return ledger.wiki.listProjectVaults(projectId);
+  };
+
+  const tools: WikiTool[] = [
     {
-      name: 'get_working_context',
+      name: 'list_wiki',
       grant: 'read',
-      description: '读一个项目现在适用的知识和技能：全局的和这个项目的。常驻知识给全文，按需知识和技能只给标题和什么时候用，用到时用 read_library 读正文。每条带修订号（编号@修订号），引用时照写。',
-      inputSchema: object({ project_id: described('项目编号') }, ['project_id']),
-      run({ project_id }, { scopedProjectId }) {
-        if (scopedProjectId && project_id !== scopedProjectId) {
-          throw new InputError(`当前运行轮次的知识令牌仅限读取所属项目 ${scopedProjectId}`);
-        }
-        const project = ledger.getProject(project_id);
-        const entries = ledger.applicable(project.id);
-        const hostVersion = ledger.hostVersionState?.() ?? null;
-        const knowledge = entries.filter(({ kind }) => kind === 'knowledge');
-        const wikiVaults = ledger.wiki?.listProjectVaults(project.id) ?? [];
-        const crossRefs = ledger.collaboration?.listCrossProjectRefs({ projectId: project.id, direction: 'incoming' }) ?? [];
-        return json({
-          project: { id: project.id, name: project.name },
+      description: '列出本项目可读的 Wiki 知识库（含固定提交、页数、目录前缀与写策略），以及各库中常驻页面（loading=resident）的索引。常驻页面的正文随每一轮送达；其余页面按需用 search_wiki 找、read_wiki 读。',
+      inputSchema: object({
+        ...PATH_FILTER,
+        path_prefix: described('可选：只看这个目录前缀下的常驻页面（页数同样按它收窄）；超出本项目授权、或指向别的项目房间的前缀会被拒绝'),
+      }, []),
+      run({ vault_id, path_prefix }, caller) {
+        const vaults = vaultsFor(caller.projectId).filter((vault: VaultView) => vault_id === undefined || vault.id === vault_id);
+        if (vaults.length === 0) return `${notFoundInScope()}：本项目没有你指定范围内的 Wiki 知识库`;
+        // The pages of one vault this project may see. The room clause and the page's own
+        // `projects` scope are asked exactly as every other read asks them; the prefixes only
+        // narrow what the grant already covers.
+        const pagesOf = (vault: VaultView, prefixes: readonly string[], residentOnly: boolean): WikiPageRef[] =>
+          ledger.wiki.listPageRefs(vault.id, {
+            pathPrefixes: prefixes,
+            projectId: caller.projectId,
+            ...(residentOnly ? { loading: 'resident' as const } : { includeDeprecated: true }),
+          }).filter((page: WikiPageRef) => wikiProjectMatches(page.projects, caller.projectId));
 
-          ...(hostVersion ? { host_version: hostVersion.current } : {}),
-          revision_set: revisionSet(entries),
-          global: knowledge.filter(({ project_ids: of }) => of === null).map((e) => contextOf(e, hostVersion)),
-          project_knowledge: knowledge.filter(({ project_ids: of }) => of !== null).map((e) => contextOf(e, hostVersion)),
-          skills: entries.filter(({ kind }) => kind === 'skill').map((e) => contextOf(e, hostVersion)),
-          ...(wikiVaults.length > 0 ? {
-            wiki_vaults: wikiVaults.map((v) => ({
-              id: v.id,
-              name: v.name,
-              description: v.description,
-              commit: v.effective_commit,
-              page_count: v.page_count,
-              can_propose: v.grant.can_propose,
-              access_source: v.access_source,
-              ...(v.effective_path_prefixes.length > 0 ? { path_prefixes: v.effective_path_prefixes } : {}),
-            })),
-          } : {}),
-          ...(crossRefs.length > 0 ? {
-            cross_project_refs: crossRefs.map((ref) => ({
-              id: ref.id,
-              source_project_id: ref.source_project_id,
-              ref_kind: ref.ref_kind,
-              pinned_version: ref.pinned_version,
-              title: ref.title,
-              summary: ref.summary,
-              content_sha256: ref.content_sha256,
-            })),
-          } : {}),
-          ...(entries.length === 0 && wikiVaults.length === 0 ? { note: `${NOT_FOUND_IN_SCOPE}：这个项目现在没有适用的知识和技能` } : {}),
+        // A `path_prefix` is asked for the way a grant's directories are, and answered only where
+        // this project's own scope covers it: one that lands in another project's room, or outside
+        // every vault this project may read, is refused outright. Answered with the whole list it
+        // would be a silent widening. `*` asks for everything, which is what omitting it does.
+        const asked = askedPrefix(path_prefix);
+        if (asked === null) {
+          return json({
+            project_id: caller.projectId,
+            vaults: vaults.map(vaultSummary),
+            resident: vaults.flatMap((vault: VaultView) => pagesOf(vault, vault.effective_path_prefixes, true)
+              .map((page: WikiPageRef) => pageLine(page, vault.id))),
+          });
+        }
+        const scoped = vaults.filter((vault: VaultView) =>
+          asked.some((prefix) => wikiProjectReachesPath(prefix, caller.projectId, vault.effective_path_prefixes)));
+        if (scoped.length === 0) throw new InputError(`项目授权未覆盖该 Wiki 目录：${String(path_prefix)}`);
+        const pages = new Map(scoped.map((vault: VaultView) => [vault.id, pagesOf(vault, asked, false)]));
+        return json({
+          project_id: caller.projectId,
+          vaults: scoped.map((vault: VaultView) => vaultSummary({ ...vault, page_count: pages.get(vault.id)!.length })),
+          resident: scoped.flatMap((vault: VaultView) => pages.get(vault.id)!
+            .filter((page: WikiPageRef) => page.loading === 'resident')
+            .map((page: WikiPageRef) => pageLine(page, vault.id))),
         });
       },
     },
     {
-      name: 'search_library',
+      name: 'search_wiki',
       grant: 'read',
-      description: '在明确的范围里按文字查知识和技能：scope 填 global（全局）或一个项目编号，不能不填；kind 填 knowledge 或 skill 只查一种。只返回标题和“什么时候用”，全文用 read_library 读。结果分页：next_cursor 不是 null 时还有下一页，把它填进 cursor 再查。',
+      description: '在本项目已授权的 Wiki 范围内按文字检索页面（FTS5 词法检索与直接命中融合排序）。只返回摘要、引用、状态与过期提示，不返回正文；正文用 read_wiki 读。',
       inputSchema: object({
         query: described('要找的文字'),
-        scope: described('global，或者一个项目编号'),
-
-        kind: { type: 'string', enum: [...KNOWLEDGE_KINDS], description: 'knowledge 只查知识，skill 只查技能；不填两种都查' },
-        include_retired: { type: 'boolean', description: '连已退役的一起查' },
-        include_wiki: { type: 'boolean', description: '是否同时检索本项目已授权的 Git LLM Wiki（默认 true）' },
-        exclude_ids: { type: 'array', items: STRING, description: '可选：当前会话快照已包含的条目编号（去重抑制）' },
-        cursor: described('上一页给的 next_cursor'),
-        limit: { type: 'integer', description: '每页几条，默认 20，最多 100' },
-      }, ['query', 'scope']),
-      run({ query, scope, kind, include_retired, include_wiki, exclude_ids, cursor, limit }, { scopedProjectId }) {
-        if (scopedProjectId && scope !== 'global' && scope !== scopedProjectId) {
-          throw new InputError(`当前运行轮次的知识令牌仅限检索 global 或所属项目 ${scopedProjectId}`);
-        }
-        const resolvedScope = requireScope(scope);
-        const page = ledger.searchLibrary({
-          query,
-          scope: resolvedScope,
-
-          kind: (kind as KnowledgeKind | undefined) ?? null,
-          includeRetired: include_retired === true,
-          cursor: cursor ?? null,
-          ...(Array.isArray(exclude_ids) ? { excludeIds: exclude_ids as string[] } : {}),
-          ...(limit === undefined ? {} : { limit }),
+        ...PATH_FILTER,
+        loading: { type: 'string', enum: [...WIKI_LOADINGS], description: '可选：只看常驻（resident）或按需（on_demand）页面' },
+        include_deprecated: { type: 'boolean', description: '连已废弃（deprecated）的页面一起查' },
+        limit: { type: 'integer', description: '最多几条，默认 12，最多 50' },
+      }, ['query']),
+      run({ query, vault_id, path_prefix, loading, include_deprecated, limit }, caller) {
+        const text = typeof query === 'string' ? query.trim() : '';
+        if (!text) throw new InputError('search_wiki 要一句要找的文字');
+        const vaults = vaultsFor(caller.projectId).filter((vault: VaultView) => vault_id === undefined || vault.id === vault_id);
+        if (vaults.length === 0) return `${notFoundInScope()}：本项目没有你指定范围内的 Wiki 知识库`;
+        const named = vaults.length === 1 ? vaults[0] : undefined;
+        const hits = ledger.wiki.searchPages({
+          query: text,
+          projectId: caller.projectId,
+          ...(named === undefined ? {} : { vaultId: named.id }),
+          ...(typeof path_prefix === 'string' && path_prefix.trim() !== '' ? { pathPrefixes: [path_prefix.trim()] } : {}),
+          ...(loading === undefined ? {} : { loading: loading as WikiLoading }),
+          ...(include_deprecated === true ? { includeDeprecated: true } : {}),
+          ...(limit === undefined ? {} : { limit: Number(limit) }),
         });
-        const wikiHits = (resolvedScope !== 'global' && include_wiki !== false && (!kind || kind === 'knowledge') && !cursor)
-          ? (ledger.wiki?.searchPages({ query, projectId: resolvedScope.projectId, limit: Math.min(limit ?? 10, 15) }) ?? [])
-          : [];
-        if (page.total === 0 && wikiHits.length === 0) return `${NOT_FOUND_IN_SCOPE}：在 ${scope === 'global' ? '全局' : `项目 ${scope}`} 里没有和“${query}”相关的条目`;
+        if (hits.length === 0) return `${notFoundInScope()}：本项目授权的 Wiki 里没有和“${text}”相关的页面`;
         return json({
-          total: page.total,
-          items: page.items.map((entry) => ({ ...listed(entry), state: entry.state })),
-          ...(wikiHits.length > 0 ? {
-            wiki_items: wikiHits.map((hit) => ({
-              cite: wikiCitation(hit.vault_id, hit.page_id, hit.commit_sha),
-              vault_id: hit.vault_id,
-              vault_name: hit.vault_name,
-              page_id: hit.page_id,
-              path: hit.path,
-              title: hit.title,
-              summary: hit.summary,
-              owner: hit.owner,
-              scope: hit.scope,
-              status: hit.status,
-              commit: hit.commit_sha,
-            })),
-          } : {}),
-          next_cursor: page.next,
+          total: hits.length,
+          items: hits.map((hit: WikiSearchHit) => ({
+            ...pageLine({ page_id: hit.page_id, path: hit.path, title: hit.title, summary: hit.summary,
+              status: hit.status, commit_sha: hit.commit_sha }, hit.vault_id),
+            vault_id: hit.vault_id,
+            vault_name: hit.vault_name,
+            coverage: hit.coverage,
+          })),
         });
       },
     },
     {
-      name: 'read_library',
+      name: 'read_wiki',
       grant: 'read',
-      description: '读一条知识、技能的一个修订，或一篇已授权 Git LLM Wiki 页面（id 填 wiki:<vault_id>/<page_id>[@commit]）：不填 revision 读现在的修订。返回正文、作用域、来源和证据。',
-      inputSchema: object({ id: described('条目编号，或 wiki:<vault_id>/<page_id>[@commit]'), revision: { type: 'integer', description: '修订号；不填读现在的' }, project_id: described('可选：读取 Wiki 时指定当前项目以核对授权与钉死提交') }, ['id']),
-      async run({ id, revision, project_id }, { proposer, scopedProjectId }) {
-        const wikiRef = parseWikiCitation(id);
-        if (wikiRef) {
-          if (!ledger.wiki) throw new InputError('Wiki 知识库未启用');
-          const effectiveProjectId = scopedProjectId
-            ? scopedProjectId
-            : (typeof project_id === 'string' && project_id.trim() !== ''
-                ? project_id.trim()
-                : proposer.projectId);
-          const page = await ledger.wiki.readPageForSession(wikiRef.vaultId, wikiRef.pageId, {
-            ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
-            ...(wikiRef.commit ? { commit: wikiRef.commit } : {}),
-          });
-          return json({
-            cite: wikiCitation(page.vault_id, page.page_id, page.commit_sha),
-            origin: 'wiki',
-            vault_id: page.vault_id,
-            vault_name: page.vault_name,
-            page_id: page.page_id,
-            path: page.path,
-            title: page.title,
-            summary: page.summary,
-            body: page.body,
-            owner: page.owner,
-            scope: page.scope,
-            status: page.status,
-            sources: page.sources,
-            links: page.links,
-            backlinks: page.backlinks,
-            locked_sections: page.locked_sections.length,
-            commit: page.commit_sha,
-            content_sha256: page.content_sha256,
-            loading: page.loading,
-            projects: page.projects,
-            machines: page.machines,
-            mutation_version: page.mutation_version,
-          });
-        }
-        if (isDirectorySkillId(id)) {
-          const dirEntry = ledger.getDirectorySkillEntry(id);
-          if (!dirEntry) throw new InputError(`没有这个条目：${String(id)}`);
-          if (revision !== undefined && revision !== dirEntry.revision) {
-            throw new InputError(`条目 ${String(id)} 没有修订 ${String(revision)}：现在是修订 ${dirEntry.revision}`);
-          }
-          return json({
-            ...view(dirEntry),
-            state: 'active',
-            origin: 'directory',
-            current_revision: dirEntry.revision,
-            revisions: [{ revision: dirEntry.revision, published_at: dirEntry.published_at }],
-            proposed_by: 'skills 目录',
-            published_by: 'skills 目录',
-            published_at: dirEntry.published_at,
-            reviewed: true,
-            evidence: [],
-          });
-        }
-        const entry = ledger.getEntry(id);
-        if (!entry) throw new InputError(`没有这个条目：${String(id)}`);
-        if (scopedProjectId && entry.project_ids !== null && !entry.project_ids.includes(scopedProjectId)) {
-          throw new InputError(`没有这个条目：${String(id)}`);
-        }
-        const read = ledger.readRevision(id, revision);
-        if (!read) throw new InputError(`条目 ${String(id)} 没有修订 ${String(revision)}：现在是修订 ${entry.revision}`);
-        const proposal = ledger.getProposal(read.proposal_id);
+      description: '按引用 wiki:<vault_id>/<页面编号或路径>[@commit] 读一篇页面：核对本项目的目录授权与钉死提交后，返回正文、加载方式、提交、内容摘要、变更版本、人类锁定区块、链接与反向链接，以及这次写入将遵循的写策略（effective_write_policy）。',
+      inputSchema: object({
+        cite: described('页面引用，形如 wiki:<vault_id>/<页面编号或路径>[@commit]'),
+      }, ['cite']),
+      async run({ cite }, caller) {
+        const parsed = parseWikiCitation(typeof cite === 'string' ? cite : '');
+        if (!parsed) throw new InputError('read_wiki 的 cite 要形如 wiki:<vault_id>/<页面编号或路径>[@commit]');
+        const vaults = vaultsFor(caller.projectId);
+        const granted = vaults.find((vault: VaultView) => vault.id === parsed.vaultId);
+        if (!granted) return `${notFoundInScope()}：本项目没有读到 ${parsed.vaultId} 的授权`;
+        const page = await ledger.wiki.readPageForSession(parsed.vaultId, parsed.pageId, {
+          projectId: caller.projectId, ...(parsed.commit ? { commit: parsed.commit } : {}),
+        });
         return json({
-          ...view(read),
-          state: entry.state,
-          current_revision: entry.revision,
-          ...(entry.state === 'retired' ? { retired: { at: entry.retired_at, reason: entry.retired_reason, replaced_by: entry.replaced_by } } : {}),
-          revisions: ledger.revisionsOf(id).map(({ revision: each, published_at }) => ({ revision: each, published_at })),
-          proposed_by: proposal.proposed_by,
-          published_by: read.published_by,
-          published_at: read.published_at,
-          reviewed: read.reviewed_at !== null,
-          evidence: proposal.evidence.map(({ source, ref, location, excerpt, captured_at, verified }) => ({ source, ref, location, excerpt, captured_at, verified })),
+          cite: wikiCitation(page.vault_id, page.page_id, page.commit_sha),
+          vault_id: page.vault_id,
+          vault_name: page.vault_name,
+          page_id: page.page_id,
+          path: page.path,
+          title: page.title,
+          summary: page.summary,
+          body: page.body,
+          owner: page.owner,
+          scope: page.scope,
+          status: page.status,
+          loading: page.loading,
+          commit: page.commit_sha,
+          content_sha256: page.content_sha256,
+          mutation_version: page.mutation_version,
+          locked_sections: page.locked_sections,
+          links: page.links,
+          backlinks: page.backlinks,
+          sources: page.sources,
+          effective_write_policy: ledger.wiki.effectiveWritePolicy(page.vault_id, page.path, caller.projectId),
+          base_content_sha256: page.content_sha256,
         });
       },
     },
     {
-      name: 'propose_learning',
-      grant: 'propose',
-      description: PROPOSE_DESCRIPTION,
+      name: 'write_wiki',
+      grant: 'write',
+      description: '向本项目可写的 Wiki 提交页面（action=upsert，默认）或把页面标记为废弃（action=deprecate，可用 superseded_by 指向替代页）。不填 vault_id 时用默认或唯一可写的那份。写入依序过四道门禁：目录写权限、凭据扫描、## My Notes 与人类锁定区块保护、页级 CAS（base_content_sha256 / base_mutation_version）。命中 auto_commit 且不是全局常驻页就即时提交并返回 mode=committed（可用控制台一键 revert），否则入审批队列返回 mode=proposed。',
       inputSchema: object({
-        kind: { type: 'string', enum: [...KNOWLEDGE_KINDS], description: 'knowledge 知识（默认）或 skill 技能' },
-        inputs: { type: 'array', items: INPUT, description: '可选：涉及的现有条目与去向' },
-        outputs: { type: 'array', items: OUTPUT, description: '可选：要新建或修订的条目' },
-        why: WHY,
-        evidence: { type: 'array', items: EVIDENCE, description: '可选：支撑证据列表' },
-        request_id: described('可选：幂等请求编号'),
-      }),
-      run(args, { ctx, proposer, scopedProjectId }) {
-        const effectiveArgs = scopedProjectId ? (() => {
-          const outputs = Array.isArray(args.outputs)
-            ? (args.outputs as Record<string, unknown>[]).map((out) => {
-                if (!out || typeof out !== 'object') return out;
-                const pids = out.project_ids;
-                if (pids === undefined) return { ...out, project_ids: [scopedProjectId] };
-                if (pids === null) return out;
-                if (Array.isArray(pids) && pids.some((p) => p !== scopedProjectId)) {
-                  throw new InputError(`当前运行轮次的知识令牌不能提议影响其他项目的条目（仅限 ${scopedProjectId} 或 global）`);
-                }
-                return out;
-              })
-            : args.outputs;
-          if (Array.isArray(args.inputs)) {
-            for (const inp of args.inputs as { knowledge_id?: unknown }[]) {
-              if (typeof inp?.knowledge_id === 'string') {
-                const target = ledger.getEntry(inp.knowledge_id);
-                if (target && target.project_ids !== null && !target.project_ids.includes(scopedProjectId)) {
-                  throw new InputError(`当前运行轮次的知识令牌不能提议修改其他项目的条目：${inp.knowledge_id}`);
-                }
-              }
-            }
-          }
-          return { ...args, ...(outputs === undefined ? {} : { outputs }) };
-        })() : args;
-        const { id, duplicate } = ledger.propose(effectiveArgs, proposer, ctx);
-        const proposal = ledger.getProposal(id);
-        const note = duplicate
-          ? '这个 request_id 已经交过，返回的是第一次建的那份'
-          : proposal.state === 'awaiting_owner'
-            ? '全局常驻条目，等待主人确认后生效'
-            : proposal.state === 'published'
-              ? '已生效（未审阅，主人可在控制台查看或退役）'
-              : '';
-        return json({
-          proposal_id: id,
-          state: proposal.state,
-          duplicate,
-          // A knowledge token can submit evidence; it cannot query facts about raw tasks.
-          ...(proposer.source === 'mcp' ? {} : { evidence: proposal.evidence.map(({ seq, verified }) => ({ seq, verified })) }),
-          ...(note === '' ? {} : { note }),
-        });
+        vault_id: described('可选：Wiki 知识库编号；不填用默认或唯一可写的那份'),
+        path: described('仓库内相对 Markdown 路径，例如 topics/dmob-10.md'),
+        content: described('upsert 时的完整 Markdown 正文（含 frontmatter 与所有人类锁定区块原文）；deprecate 时不填'),
+        action: { type: 'string', enum: ['upsert', 'deprecate'], description: '可选：upsert（默认）或 deprecate' },
+        rationale: described('这次写入的理由与引用证据'),
+        base_content_sha256: described('可选：read_wiki 给的内容摘要，用于页级 CAS'),
+        base_mutation_version: { type: 'integer', description: '可选：read_wiki 给的 mutation_version，用于页级 CAS' },
+        superseded_by: described('可选：deprecate 时替代它的页面编号或路径'),
+      }, ['path', 'rationale']),
+      async run(args, caller) {
+        const action = args.action === undefined ? 'upsert' : args.action;
+        if (action !== 'upsert' && action !== 'deprecate') throw new InputError('write_wiki 的 action 只能是 upsert 或 deprecate');
+        const vault = args.vault_id === undefined
+          ? ledger.wiki.writableVaultFor(caller.projectId)
+          : (() => {
+              const found = vaultsFor(caller.projectId).find((each: VaultView) => each.id === args.vault_id);
+              if (!found?.grant.can_propose && !found?.own_room_writable) throw new InputError('本项目对这份 Wiki 知识库没有写入授权');
+              return found;
+            })();
+        const common = {
+          vault_id: vault.id, project_id: caller.projectId, path: args.path,
+          rationale: typeof args.rationale === 'string' ? args.rationale : '',
+          base_content_sha256: args.base_content_sha256,
+          base_mutation_version: args.base_mutation_version,
+          proposed_by: caller.proposedBy, source: caller.source,
+        };
+        const written = action === 'deprecate'
+          ? await ledger.wiki.deprecatePage({ ...common, superseded_by: args.superseded_by }, caller.ctx)
+          : await ledger.wiki.submitUpdate({ ...common, new_content: args.content ?? '' }, caller.ctx);
+        return json(written.status === 'applied'
+          ? { mode: 'committed', proposal_id: written.id, commit: written.applied_commit, path: written.path, revertable: true }
+          : { mode: 'proposed', proposal_id: written.id, status: written.status, path: written.path, base_content_sha256: written.base_commit });
       },
     },
-    ...(ledger?.wiki ? [{
-      name: 'propose_wiki_update',
-      grant: 'propose' as const,
-      description: '向已授权的 Git LLM Wiki 提交页面修订。目录写策略决定自动提交或交主人审批。校验目标页面的摘要与版本（防并发覆盖）并硬性保护人类锁定区块（## My Notes / <!-- tycho:human-locked -->）。',
-      inputSchema: object({
-        vault_id: described('Wiki 知识库编号'),
-        project_id: described('提交所属项目编号（核对提议授权）'),
-        path: described('仓库内相对 Markdown 路径，例如 topics/dmob-10.md'),
-        new_content: described('完整的修订后 Markdown 正文（含 frontmatter 与所有人类锁定区块原文）'),
-        rationale: described('修订理由与引用证据'),
-        base_commit: described('可选：读取页面时的提交号（用于 CAS 校验）'),
-        base_content_sha256: described('可选：读取页面时的内容摘要'),
-        base_mutation_version: { type: 'integer', description: '可选：读取页面时的 mutation_version（用于 CAS 校验）' },
-      }, ['vault_id', 'path', 'new_content']),
-      async run(args: Args, { ctx, proposer, scopedProjectId }: Caller) {
-        const projectId = scopedProjectId
-          ? scopedProjectId
-          : (typeof args.project_id === 'string' && args.project_id.trim() !== ''
-              ? args.project_id.trim()
-              : (proposer.projectId ?? null));
-        const proposal = await ledger.wiki!.submitUpdate({
-          base_content_sha256: args.base_content_sha256,
-          vault_id: args.vault_id,
-          project_id: projectId,
-          path: args.path,
-          new_content: args.new_content,
-          rationale: args.rationale,
-          base_commit: args.base_commit,
-          base_mutation_version: args.base_mutation_version,
-          proposed_by: proposer.by,
-          source: proposer.source,
-        }, ctx);
-        return json({
-          proposal_id: proposal.id,
-          status: proposal.status,
-          branch_name: proposal.branch_name,
-          base_commit: proposal.base_commit,
-          base_mutation_version: proposal.base_mutation_version,
-          note: proposal.status === 'applied' ? 'Wiki 修订已自动提交' : 'Wiki 修订提议已入账，等待主人在控制台审核并合入发布分支',
-        });
-      },
-    }] : []),
   ];
+  return tools;
 }
 
-// One call, checked against the schema and the caller's grants. A refusal is an answer:
-// the caller reads the ledger's own words.
-export async function callLibrary(tools: readonly LibraryTool[], name: unknown, args: unknown, caller: Caller, grants: readonly Grant[]): Promise<ToolResult> {
+// One call, checked against the schema and the caller's grants. A refusal is an answer: the
+// caller reads this service's own words.
+export async function callLibrary(tools: readonly WikiTool[], name: unknown, args: unknown, caller: Caller, grants: readonly WikiTokenGrant[]): Promise<ToolResult> {
   const refused = (text: string): ToolResult => ({ content: [{ type: 'text', text }], isError: true });
   const tool = tools.find((each) => each.name === name);
   if (!tool) return refused(`没有这个工具：${String(name)}`);
-  if (!grants.includes(tool.grant)) return refused(`这个令牌没有${tool.grant === 'read' ? '读取' : '提议'}的授权`);
+  if (!grants.includes(tool.grant)) return refused(`这个令牌没有${tool.grant === 'read' ? '读取' : '写入'}的授权`);
   const invalid = problem(tool.inputSchema, args ?? {}, 'arguments');
   if (invalid) return refused(invalid);
   try {

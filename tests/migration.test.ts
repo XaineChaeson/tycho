@@ -162,12 +162,10 @@ function atV17(path: string, options: { log?: (line: string) => void } = {}) {
 // renames and the columns later versions add. Newly introduced columns are asserted
 // independently in the tests of the step that adds them, v7 and v13 below.
 // Migration-specific tests verify the audits for retired configuration directories and tiers.
-const ownChanges = (rows: unknown[]): unknown[] => rows.filter((row) => {
-  const each = row as { action?: unknown; actor?: unknown; detail_json?: unknown };
-  if (each.actor === 'migration' && each.action === 'migration.tier_entries_discarded') return false;
-  const audit = each.actor === 'migration' && (each.action === 'account.update' || each.action === 'router_context.update');
-  return !(audit && String(each.detail_json).includes('config_dir_removed'));
-});
+// A migration's own bookkeeping (`actor: 'migration'`) is never the owner's action; the
+// historical dumps drop it for the same reason.
+const ownChanges = (rows: unknown[]): unknown[] =>
+  rows.filter((row) => (row as { actor?: unknown }).actor !== 'migration');
 
 function legacyRows(rows: unknown[], names = new Map<string, string>()): object[] {
   return rows.filter((value) => (value as { key?: string })?.key !== "perf_state_since").map((value) => {
@@ -376,8 +374,6 @@ function clearedV4(rows: ReturnType<ReturnType<typeof version4>['dump']>) {
     project: rows.project!.map((row) => ({ ...row, allowed_targets_json: '[]' })),
     task: rows.task!.map((row) => ({ ...row, target_id: null })),
     run: rows.run!.map((row) => ({ ...row, target_id: null })),
-    setting: (rows.setting as { key: string; value_json: string }[]).map((row) => row.key === 'tunables'
-      ? { ...row, value_json: JSON.stringify({ ...JSON.parse(row.value_json), 'knowledge.externalEntry': true }) } : row),
   };
 }
 function commitInWal(old: ReturnType<typeof version4>): void {
@@ -493,7 +489,9 @@ test('a ledger of the previous version opens upgraded, with its Tasks, Runs and 
   assert.equal(ledger.getTask('k1').prefer_json, null, '旧任务没有优先名单');
   assert.equal(ledger.getRun('r1').state, 'running');
   assert.equal(ledger.getRun('r1').machine_id, null, '旧目标已经不在时不虚构机器');
-  assert.deepEqual(ledger.getTunables(), { 'run.lostGraceMs': 120_000, 'knowledge.externalEntry': true });
+  // v41 filled in `knowledge.externalEntry` by default; v61 retires it with the rest of the
+  // old knowledge pipeline, so the tunables come out as the v4 ledger's alone.
+  assert.deepEqual(ledger.getTunables(), { 'run.lostGraceMs': 120_000 });
   assert.equal(ledger.dispatchConditions().paused, true);
   assert.deepEqual(ledger.listAccounts(), [], '账号从导入来，升级不凭空造');
 });
@@ -1239,7 +1237,7 @@ for (const point of ['none', 'before', 'after'] as const) {
       ['2026-11-01T06:00:00.000Z', 2, '额度用完', 'ref-1', ['five_hour']],
       '学到的别的状态一个字段不动',
     );
-    assert.deepEqual(ledger.getTunables(), { 'run.timeoutMs': 1000, 'knowledge.externalEntry': true });
+    assert.deepEqual(ledger.getTunables(), { 'run.timeoutMs': 1000 });
     ledger.close();
     // The configuration directory it named is gone at version 32, and the audit keeps it.
     assert.ok(old.read<{ detail_json: string }>(`SELECT detail_json FROM change WHERE action = 'account.update'`).some(({ detail_json }) => JSON.parse(detail_json).config_dir_removed === '/cfg'));
@@ -1337,7 +1335,7 @@ for (const point of ['none', 'before', 'after'] as const) {
       '项目的别的字段一个不动',
     );
     assert.equal(ledger.getTask('k1').title, '旧任务');
-    assert.deepEqual(ledger.getTunables(), { 'run.timeoutMs': 1000, 'knowledge.externalEntry': true });
+    assert.deepEqual(ledger.getTunables(), { 'run.timeoutMs': 1000 });
     assert.deepEqual(ownChanges(old.read('SELECT * FROM change')), [], '升级不生成用户操作记录');
     // Written the way the console writes it now, on a ledger that came from before the column:
     // an existing item keeps its id, and what is not in the list is not accepted.
@@ -2145,29 +2143,34 @@ for (const point of ['none', 'before', 'after'] as const) {
     assert.equal(old.version(), '19');
     assert.deepEqual(old.read('SELECT * FROM role ORDER BY rowid'), rolesBefore, 'v19 不改动旧职能');
     assert.deepEqual(rows(), before, 'v19 不改动旧任务、轮次、审批、项目和账号');
+    // The v19 column is new and empty while the ledger stands at 19.
+    assert.deepEqual(old.read<{ knowledge_json: string | null }>('SELECT knowledge_json FROM task').map(({ knowledge_json }) => knowledge_json), [null]);
+
+    // On to this version: the cutover exports the (empty) library into the Wiki and only then
+    // drops the library's tables and the Task column that named a gate.
     const ledger = old.closing(openLedger(old.path, { log: () => {} }));
     assert.equal(old.version(), String(SCHEMA_VERSION));
-    assert.deepEqual(old.tables(), knowledgeTables);
-
-    assertNoOutputDisposition(old.path);
-    assert.deepEqual(old.read<{ knowledge_json: string | null }>('SELECT knowledge_json FROM task').map(({ knowledge_json }) => knowledge_json), [null]);
-    // v36 adds a Task's preference for logins; an older Task has none.
+    assert.deepEqual(old.tables(), [], 'v61 把知识库表全部删掉');
+    assert.equal(old.read(`SELECT name FROM pragma_table_info('task') WHERE name = 'knowledge_json'`).length, 0, 'v61 删掉 task.knowledge_json');
+    assert.equal(old.read<{ n: number }>(`SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('wiki_vault','wiki_page','wiki_proposal')`)[0]!.n, 3);
+    // v36 adds a Task's preference for logins; an older Task has none, and the cutover keeps it.
     assert.deepEqual(old.read<{ prefer_json: string | null }>('SELECT prefer_json FROM task').map(({ prefer_json }) => prefer_json), [null]);
-    // A knowledge task belongs to no project: the column takes none now, and still names a
-    // project when it holds one; references to the Task from other tables still hold.
+    // A knowledge task belongs to no project: the column takes none, and references to the Task
+    // from other tables still hold.
     assert.deepEqual(old.read<{ notnull: number }>(`SELECT "notnull" FROM pragma_table_info('task') WHERE name = 'project_id'`).map(({ notnull }) => notnull), [0]);
     assert.deepEqual(old.read<{ table: string }>(`SELECT "table" FROM pragma_foreign_key_list('task') ORDER BY "table"`).map(({ table }) => table), ['node_pool', 'project', 'project_lead', 'task']);
     assert.equal(old.read(`SELECT * FROM pragma_foreign_key_check`).length, 0);
-    assert.deepEqual([ledger.listEntries({ includeRetired: true }), ledger.listProposals(), ledger.listClients()], [[], [], []]);
-    // An old round's snapshot has no knowledge, and the set it was given reads as empty.
-    assert.equal((JSON.parse(ledger.getRun('r1').snapshot_json) as Snapshot).knowledge, undefined);
-    const gate = ledger.propose({ outputs: [{ title: '标题', when_to_use: '何时', body: '正文', project_ids: null, loading: 'on_demand' }], why: { when: '何时', changes: '改什么', generalizes: '边界' }, evidence: [{ source: 'file', location: 'a.md', excerpt: '摘录' }] }, { source: 'mcp', by: '外部会话', client: 'mcp:c1', writers: ['codex'] }, { actor: 'user' });
-    const createdProposal = ledger.getProposal(gate.id);
-    if (createdProposal.gate_task_id !== null) {
-      assert.equal(ledger.getTask(createdProposal.gate_task_id).project_id, null);
-    } else {
-      assert.ok(createdProposal.state === 'published' || createdProposal.state === 'awaiting_owner');
-    }
+    assertNoOutputDisposition(old.path);
+    // An old round's snapshot has no Wiki input, and nothing claims it had one.
+    const oldSnapshot = JSON.parse(ledger.getRun('r1').snapshot_json) as Snapshot;
+    assert.equal(oldSnapshot.wiki, undefined);
+    assert.equal('knowledge' in oldSnapshot, false);
+    // The owner's Wiki write needs no project of its own, and creates no gate Task.
+    const vault = ledger.wiki.ensureDefaultVault();
+    const proposal = ledger.wiki.proposeUpdate({ vault_id: vault.id, path: 'global/t.md', new_content: '# 标题\n', proposed_by: 'owner', source: 'console', rationale: '迁移测试' }, { actor: 'user' });
+    assert.equal(proposal.project_id, null);
+    assert.equal(proposal.status, 'pending');
+    assert.deepEqual(ledger.wiki.listProposals({ status: 'pending' }).map(({ id }) => id), [proposal.id]);
     assert.throws(() => ledger.createTask({ projectId: 'nope', title: 't', goal: 'g' }, { actor: 'user' }), /FOREIGN KEY|项目不存在/);
     ledger.close();
     // Closed, so that the commits are in the file and not only in its -wal.

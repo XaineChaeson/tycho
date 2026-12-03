@@ -8,11 +8,10 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { Processes, RouterLaunch, SessionHost, SessionHostOptions, TurnObserver } from '../service/session-host.ts';
-import type { RouterKnowledge } from '../service/knowledge-brief.ts';
 import type { LedgerOptions } from '../service/ledger.ts';
 import { hostProcesses } from '../service/processes.ts';
 import { createSessionHost, RouterUnavailable } from '../service/session-host.ts';
-import { routerMaterial } from '../service/router-material.ts';
+import { routerMaterial, type RouterMaterial } from '../service/router-material.ts';
 import { claudeTier, fixture, ROUTER_TUNED, tuned, USER } from './helpers.ts';
 
 import { hostLogin, openContext, TOKEN, FAKE, NO_STDIN, POSIX_ONLY, TOOLS, MCP_TOOLS, options, until, type LogEntry, childPids, type Barriers, setup, admitted, existingSession, closedStdin, steady } from './session-host-fixture.ts';

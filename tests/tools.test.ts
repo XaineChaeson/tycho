@@ -19,7 +19,7 @@
 // And against the Router being handed a code source the project does not have, or losing the
 // one a Task was pinned to (docs/design/code-sources.md §1, §3).
 // And against a project's Router reaching past its project (docs/design/project-sessions.md
-// §4): a Task, Run or knowledge entry of another project read, changed or taken over — the
+// §4): a Task, Run or Wiki page of another project read, changed or taken over — the
 // project checked only after the external work was done — a project parameter the model sends
 // being believed, a login offered or accepted outside the project's pool, and the removed
 // tools (projects, machines, decisions) still being there.
@@ -50,7 +50,8 @@ import type { Fixture } from './helpers.ts';
 import { DONE, fixture, USER } from './helpers.ts';
 import { memoryLogins } from './helpers.ts';
 import { ADAPTERS } from '../adapters/all.ts';
-import { create, OWNER, OWNER_SAYS } from './knowledge-helpers.ts';
+import { ownerPageIn } from './wiki-seed.ts';
+import { notFoundInScope, wikiCitation, type WikiPage } from '../shared/wiki.ts';
 import { createLogins } from '../service/logins.ts';
 import type { Ledger } from '../service/ledger.ts';
 import type { NodeExecutorStatus, NodeReleaseHeld } from '../shared/node-protocol.ts';
@@ -195,7 +196,6 @@ test('the list is the orchestration tools and nothing that controls the service'
       'create_task',
       'create_task_contract',
       'create_trigger',
-      'curate_knowledge',
       'deliver_task_contract',
       'ensure_lead',
       'get_dispatch_policy',
@@ -203,7 +203,6 @@ test('the list is the orchestration tools and nothing that controls the service'
       'get_run_log',
       'get_run_report',
       'get_task',
-      'get_working_context',
       'github_get_pr',
       'github_list_prs',
       'hold_task',
@@ -218,21 +217,17 @@ test('the list is the orchestration tools and nothing that controls the service'
       'list_open_requests',
       'list_pools',
       'list_project_files',
-      'list_project_refs',
       'list_task_contracts',
       'list_tasks',
       'list_triggers',
       'list_unverified_requests',
-      'list_wiki_vaults',
+      'list_wiki',
       'post_group_update',
       'propose_config_change',
       'propose_lead_retire',
-      'propose_learning',
-      'propose_wiki_update',
       'read_group_context',
-      'read_library',
       'read_project_file',
-      'read_project_ref',
+      'read_wiki',
       'release_task',
       'reply_to_inbound_source',
       'report_to_project_router',
@@ -242,12 +237,13 @@ test('the list is the orchestration tools and nothing that controls the service'
       'route_to_lead',
       'schedule_wake',
       'search_history_evidence',
-      'search_library',
+      'search_wiki',
       'set_trigger_enabled',
       'update_lead',
       'update_task',
       'update_trigger',
       'write_project_file',
+      'write_wiki',
     ],
   );
   for (const { inputSchema, description } of tools.list({ projectId: f.projectId })) {
@@ -842,33 +838,31 @@ test("a review of another project's Task is refused before anything of it is tak
   assert.deepEqual(registered, [], '先判定归属，再取回产物');
 });
 
-test("knowledge reads stop at the global entries and this project's, and a proposal is for one of the two", async (t) => {
+test("Wiki reads and writes stop at this project's authorization", async (t) => {
   const { f, call, projectId } = setup(t);
   const other = f.ledger.createProject({ name: '别的项目' }, USER);
-  const put = (fields: Record<string, unknown>): string => {
-    f.ledger.propose(create(fields), OWNER_SAYS, OWNER);
-    return f.ledger.listEntries({ includeRetired: true }).at(-1)!.id;
-  };
-  const global = put({ title: '全局的' });
-  const mine = put({ title: '本项目的', project_ids: [projectId] });
-  const theirs = put({ title: '别人的', project_ids: [other] });
-  assert.equal((await call('read_library', { id: global })).isError, false);
-  assert.equal((await call('read_library', { id: mine })).isError, false);
-  assert.equal((await call('read_library', { id: theirs })).text, `没有这个条目：${theirs}`, '知道编号也读不到');
-  const context = JSON.parse((await call('get_working_context')).text) as { project: { id: string }; global: { id: string }[]; project_knowledge: { id: string }[] };
-  assert.deepEqual([context.project.id, context.global.map(({ id }) => id), context.project_knowledge.map(({ id }) => id)], [projectId, [global], [mine]]);
-  assert.match((await call('get_working_context', { project_id: other })).text, /未知参数 arguments\.project_id/);
-  assert.match((await call('search_library', { query: '别人', scope: other })).text, /只能是 global、project/);
-  assert.match((await call('search_library', { query: '的', scope: 'project' })).text, new RegExp(mine));
-  const proposals = f.count('knowledge_proposal');
-  const elsewhere = await call('propose_learning', { ...create({ project_ids: [other] }), request_id: 'r1' });
-  assert.equal(elsewhere.isError, true);
-  assert.match(elsewhere.text, /作用域只能是全局/);
-  const touching = await call('propose_learning', { ...create(), inputs: [{ knowledge_id: theirs, revision: 1, disposition: 'keep', note: '重复' }], request_id: 'r2' });
-  assert.equal(touching.text, `没有这个条目：${theirs}`);
-  assert.equal((await call('curate_knowledge', { knowledge_ids: [theirs], reason: '冲突' })).text, `没有这个条目：${theirs}`);
-  assert.equal(f.count('knowledge_proposal'), proposals, '被拒的什么都没建');
-  assert.equal((await call('propose_learning', { ...create({ project_ids: [projectId] }), request_id: 'r3' })).isError, false);
+  const global = ownerPageIn(f, { title: '全局的', project_ids: null });
+  const mine = ownerPageIn(f, { title: '本项目的', project_ids: [projectId] });
+  const theirs = ownerPageIn(f, { title: '别人的', project_ids: [other] });
+  const cite = (page: WikiPage): string => wikiCitation(page.vault_id, page.page_id, page.commit_sha);
+  assert.equal((await call('read_wiki', { cite: cite(global) })).isError, false);
+  assert.equal((await call('read_wiki', { cite: cite(mine) })).isError, false);
+  const denied = await call('read_wiki', { cite: cite(theirs) });
+  assert.equal(denied.isError, true, '知道编号也读不到别的项目房间里的页面');
+  const listed = JSON.parse((await call('list_wiki')).text) as { project_id: string; vaults: { id: string }[] };
+  assert.equal(listed.project_id, projectId);
+  assert.ok(listed.vaults.some((vault) => vault.id === mine.vault_id));
+  // The model's own word for a project is not an argument at all.
+  assert.match((await call('list_wiki', { project_id: other })).text, /未知参数 arguments\.project_id/);
+  // A search is scoped by the same authorization: another project's page is not offered.
+  assert.ok((await call('search_wiki', { query: '别人' })).text.startsWith(notFoundInScope()));
+  // A write into another project's room is refused; this project's own room takes one.
+  assert.equal((await call('write_wiki', { path: `projects/${other}/x.md`, content: '# x', rationale: 'r' })).isError, true);
+  const wrote = await call('write_wiki', { path: `projects/${projectId}/note.md`, content: '---\ntitle: 便签\n---\n\n# 便签\n', rationale: '记一条' });
+  assert.equal(wrote.isError, false, wrote.text);
+  assert.ok(f.ledger.wiki.listProposals().some((proposal) => proposal.path === `projects/${projectId}/note.md`));
+  // The retired proposal tool is gone, not silently accepted under its old name.
+  assert.match((await call('propose_learning', { outputs: [] })).text, /没有这个工具/);
 });
 
 test('get_project and list_machines read this project only, and list_open_requests pages through every open request', async (t) => {
@@ -919,31 +913,12 @@ test('list_machines 说清机器跑的版本和换版状态，三种说法都在
 });
 
 
-test('project knowledge proposals refuse foreign run/task evidence before any excerpt verification or proposal write', async t => {
-  const {f,call,projectId}=setup(t),{run,task}=f.runningRun();
-  f.ledger.settleRun(run.id,0,{...DONE,artifacts:[{kind:'report',ref:'最后一条消息'}]},{finalReply:'FOREIGN_REPORT_CANARY'});
-  const before=f.count('knowledge_proposal');
-  for(const [source,ref] of [['run',run.id],['task',task.id]]) {
-    const answers=[];
-    for(const excerpt of ['FOREIGN_REPORT_CANARY','does-not-exist']) {
-      const answer=await call('propose_learning',create({project_ids:[projectId]},{evidence:[{source,ref,location:'正式报告',excerpt}]}));
-      assert.equal(answer.isError,true);assert.match(answer.text,/不存在/);answers.push(answer.text);
-    }
-    assert.equal(answers[0],answers[1]);
-  }
-  assert.equal(f.count('knowledge_proposal'),before);
-});
-
-
-test('foreign and unknown Run ids return the same scoped report/evidence refusal without revealing a task id',async t=>{
-  const {f,call,projectId}=setup(t),{run,task}=f.runningRun();
+test('foreign and unknown Run ids return the same scoped report refusal without revealing a task id',async t=>{
+  const {f,call}=setup(t),{run,task}=f.runningRun();
   f.ledger.settleRun(run.id,0,DONE);
   const reportResponses=await Promise.all([run.id,'unknown-run'].map(run_id=>call('get_run_report',{run_id,ref:'最后一条消息'})));
   assert.equal(reportResponses[0]!.text,reportResponses[1]!.text);assert.equal(reportResponses[0]!.isError,true);
   assert.ok(!reportResponses[0]!.text.includes(task.id));
-  const evidenceResponses=await Promise.all([run.id,'unknown-run'].map(ref=>call('propose_learning',create({project_ids:[projectId]},{evidence:[{source:'run',ref,location:'正文',excerpt:'猜测内容'}]}))));
-  assert.equal(evidenceResponses[0]!.text,evidenceResponses[1]!.text);assert.equal(evidenceResponses[0]!.isError,true);
-  assert.equal(f.count('knowledge_proposal'),0);
 });
 
 
@@ -966,42 +941,6 @@ test('list_machines exposes the same last service observation without requiring 
   ] };
   assert.deepEqual((await listed()).service_manager, reported);
   assert.equal((await listed()).connected, false);
-});
-
-test('propose_learning publishes project-scoped entries immediately without a gate task and holds global resident for owner', async t => {
-  const f = fixture(t);
-  const queriedProjects: string[] = [];
-  const tools = createTools({
-    ledger: f.ledger,
-    runner: { interrupt: async () => 'ended', events: () => [], abandon: async () => {} },
-    logins: memoryLogins({}, f.ledger), machines: createMachines({ ledger: f.ledger }), accept: accepting(f.ledger),
-    routerExecutorsFor: (projectId) => {
-      queriedProjects.push(projectId);
-      return [projectId === f.projectId ? 'gemini' : 'codex'];
-    },
-  });
-  const res = await tools.call(
-    'propose_learning',
-    create({ project_ids: [f.projectId] }, { evidence: [{ source: 'file', location: 'README.md', excerpt: '摘录' }] }),
-    { actor: 'router' },
-    { projectId: f.projectId },
-  );
-  assert.equal(res.isError, undefined, res.content[0]!.text);
-  assert.deepEqual(queriedProjects, [f.projectId]);
-  const proposal = f.ledger.listProposals()[0]!;
-  assert.equal(proposal.state, 'published');
-  assert.equal(proposal.gate_task_id, null);
-
-  const globalResident = await tools.call(
-    'propose_learning',
-    create({ project_ids: null, loading: 'resident', title: '全局常驻' }, { evidence: [{ source: 'file', location: 'README.md', excerpt: '全局摘录' }] }),
-    { actor: 'router' },
-    { projectId: f.projectId },
-  );
-  assert.equal(globalResident.isError, undefined, globalResident.content[0]!.text);
-  const held = f.ledger.listProposals().find((item) => item.id !== proposal.id)!;
-  assert.equal(held.state, 'awaiting_owner');
-  assert.equal(held.gate_task_id, null);
 });
 
 test('toJsonSchema and tools-proxy emit standard JSON Schema 2020-12 by default and preserve OpenAPI dialect for Gemini', async (t) => {

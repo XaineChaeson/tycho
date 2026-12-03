@@ -2,7 +2,7 @@ import './guard.ts';
 import { randomUUID } from 'node:crypto';
 import { createServer as createNetServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -21,7 +21,7 @@ import { Db, TASK_SELECT } from '../service/db.ts';
 import { ulid } from '../service/ids.ts';
 import type { Ctx, Ledger, LedgerOptions, RunRow, TaskRow } from '../service/ledger.ts';
 import { openLedger } from '../service/ledger.ts';
-import { DEFAULT_KNOWLEDGE_LIMITS } from '../service/knowledge.ts';
+import { DEFAULT_WIKI_LIMITS } from '../service/wiki-limits.ts';
 import { putSecret, wecomSecretFile } from '../service/secrets.ts';
 import { serviceSettings } from '../service/service-settings.ts';
 import type { SettingKey, SettingValue } from '../service/settings.ts';
@@ -206,7 +206,7 @@ export const DISPATCH_TUNED = {
   lostGraceMs: tuned('run.lostGraceMs'),
   frontLead: tuned('dispatch.frontLead'),
   usageWarnAt: () => tuned('quota.warnPercent')() / 100,
-  knowledgeLimits: () => DEFAULT_KNOWLEDGE_LIMITS,
+  wikiLimits: () => DEFAULT_WIKI_LIMITS,
   // What the test machines' clients said: every executor installed and signed in, nothing said
   // about read-only, and the token question answered "adopted" so that an account's work is not
   // held for it. A test about what machines report brings its own.
@@ -366,6 +366,26 @@ export const DONE = { status: 'done', summary: '完成', artifacts: [{ kind: 'co
 
 // A machine as a test has one: joined, under a client identity of its own name unless given.
 export const testMachine = (id: string, host = id, nodeId = `node-${id}`): Machine => ({ id, host, nodeId });
+
+// One skill of a fixture's data directory, written the one way the ledger's scan reads it: a real
+// `<dataDir>/skills/<slug>/SKILL.md`. Returns the id a Task names.
+export function writeSkill(
+  f: Pick<Fixture, 'dir'>,
+  slug: string,
+  fields: { name?: string; description?: string; body?: string } = {},
+): string {
+  const dir = join(f.dir, 'skills', slug);
+  mkdirSync(dir, { recursive: true });
+  const name = fields.name ?? slug;
+  const frontmatter = [
+    '---',
+    `name: ${JSON.stringify(name)}`,
+    `description: ${JSON.stringify(fields.description ?? '要用它时')}`,
+    '---',
+  ].join('\n');
+  writeFileSync(join(dir, 'SKILL.md'), `${frontmatter}\n\n${fields.body ?? `# ${name}\n\n1. 先核对，再动手\n`}`);
+  return `dir-${slug}`;
+}
 
 // Puts a machine into the ledger the one way a machine gets there, by joining. One whose
 // identity or hostname moved is another machine: the old one is removed first (its own

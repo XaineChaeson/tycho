@@ -43,7 +43,7 @@ function makeLead(over: Partial<ProjectLead> = {}): ProjectLead {
     router_account: null,
     router_tier: null,
     grants_override: null,
-    knowledge_prefixes: [],
+    wiki_prefixes: [],
     sort_order: 0,
     last_active_at: '2026-11-30T00:00:00.000Z',
     dormant_at: null,

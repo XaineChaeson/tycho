@@ -347,50 +347,20 @@ export const SETTINGS = {
     help: '一轮的产物加起来最多取回这么多 MB。按顺序取，哪个文件放进来会超过总量就跳过它、在任务页上写明，后面更小、还放得下的照取。比单个文件的上限还小时，它也就是单个文件的上限。下一次取回起生效。',
     default: 256, min: 1, max: 16_384,
   },
-  'knowledge.briefLimitKb': {
-    group: KNOWLEDGE, title: '每轮说明里的知识上限', type: 'integer',
-    help: '每轮说明中知识和技能的 UTF-8 字节预算。超限时 Tycho 先将较大的常驻条目转为按需目录，仍超限就截断说明，继续派发。',
+  'wiki.briefLimitKb': {
+    group: KNOWLEDGE, title: '每轮说明里的 Wiki 上限', type: 'integer',
+    help: '每轮说明中 Wiki 页面与目录技能共用的 UTF-8 字节预算：Wiki 先拟到整个预算，技能段用剩下的。超限时 Tycho 先把较长的常驻页或常驻技能收进目录，再截断说明，继续派发。',
     default: 24, min: 1, max: 1024,
   },
-  'knowledge.snapshotLimitKb': {
-    group: KNOWLEDGE, title: '每轮快照里的知识与技能上限', type: 'integer',
-    help: '每轮快照中知识和技能文件的总预算（KiB）。预留把关或整理材料所占空间后，Tycho 截断或省略放不下的正文，保留修订编号并继续派发。',
+  'wiki.snapshotLimitKb': {
+    group: KNOWLEDGE, title: '每轮快照里的 Wiki 上限', type: 'integer',
+    help: '每轮快照中 Wiki 页面文件与目录技能正文文件共用的总预算（KiB）。超限时 Tycho 截断或省略放不下的正文，保留引用与提交号并继续派发。',
     default: 512, min: 1, max: 65_536,
   },
-  'knowledge.entryLimitKb': {
-    group: KNOWLEDGE, title: '单条正文上限', type: 'integer',
-    help: '单条正文上限（KiB）。超限的新提议会被拒绝。已发布正文超过当前预算时，Tycho 在本轮副本中标明截断并继续派发。',
+  'wiki.entryLimitKb': {
+    group: KNOWLEDGE, title: '单个 Wiki 页面正文上限', type: 'integer',
+    help: '单个 Wiki 页面或单份目录技能正文的上限（KiB）。超限的写入会被拒绝。已发布正文超过当前预算时，Tycho 在本轮副本中标明截断并继续派发。',
     default: 32, min: 1, max: 1024,
-  },
-  'knowledge.externalEntry': {
-    group: KNOWLEDGE, title: '将全局常驻知识写给 Tycho 之外的会话', type: 'boolean',
-    help: '开启后，机器把全局常驻知识写进 Claude、Codex、dsh、Gemini（agy）的原生入口。关闭时只撤下本知识发布集合的入口；其他发布方、旧版归属不明的投影和自己的文件会保留，并报告占用。由 Tycho 派发的轮次照常从快照读取；没有隔离能力的机器可能无法承担固定知识版本的审阅。',
-    default: false,
-  },
-  'knowledge.globalEntryLimitKb': {
-    group: KNOWLEDGE, title: '执行器入口里的知识上限', type: 'integer',
-    help: '机器上的 Claude、Codex、dsh、Gemini（agy）每次启动都会读一份全局指令；tycho 把全局常驻知识写进那里（每台机器的客户端写，主机本机也写），这是那份文件正文的上限（KiB）。超了就不写、把旧的撤下，机器页写明超了多少，不会只写一部分。派出的每一轮不读这份文件（读不了的会在任务页上标出），它们的知识照常随说明送达。改完下一次写入口时生效。',
-    default: 24, min: 1, max: 1024,
-  },
-  'knowledge.globalEntryCheckMs': {
-    group: KNOWLEDGE, title: '本机执行器入口核验间隔', type: 'duration', unit: 'seconds',
-    help: '主机隔这么久看一遍本机执行器的全局知识入口：新装的执行器补写，被挪走的写回来，旁边多了覆盖文件就如实改报告。内容没变时不重写文件。机器客户端在启动、入口内容或执行器变化、故障重试及手动修复时核实入口，稳态轮询不再重复加锁核验，也不看这一项。改完下一次核实起生效。',
-    default: 60 * SECOND_MS, min: 1 * SECOND_MS, max: 60 * MINUTE_MS,
-  },
-  'knowledge.curateAtPercent': {
-    group: KNOWLEDGE, title: '知识自动整理阈值', type: 'integer',
-    help: '某个项目每一轮实际带上的知识，到了上面两个上限的这么多百分比，服务就为进入它的那些条目建一个整理任务（已经有没结束的整理任务就并进去），赶在超限不开之前把重复的、放错作用域或加载方式的理一理。调低更早整理，调高更少打扰执行器。',
-    default: 75, min: 1, max: 100,
-  },
-  'knowledge.logins': {
-    group: KNOWLEDGE, title: '知识任务可用账号', type: 'logins', empty: '你所有的登录都能用',
-    help: '知识复核与整理任务仅可使用此处选中的账号（不受具体项目账号限制）；留空表示全部可用账号均可参与，并自动排除撰写该提案的执行器。下次派发起生效。',
-    default: [] as readonly string[],
-  },
-  'knowledge.evidenceLimitKb': {
-    group: KNOWLEDGE, title: '单份提案证据摘录上限', type: 'integer',
-    help: '单份提案附带的证据摘录体积上限（KiB），仅需摘录与结论直接相关的关键片段。',
-    default: 256, min: 1, max: 16_384,
   },
   'wiki.patrolIntervalMs': {
     group: KNOWLEDGE, title: '领域 Wiki 自动巡检周期', type: 'duration', unit: 'hours',
@@ -720,14 +690,9 @@ export const SETTINGS = {
     help: '服务停止时等待各负责人驱动进程清理退出的宽限时长。',
     default: 3 * SECOND_MS, min: SECOND_MS, max: MINUTE_MS,
   },
-  'knowledge.workaroundStaleDays': {
-    group: KNOWLEDGE, title: '临时规避知识复核周期（天）', type: 'integer', visibility: 'internal',
-    help: '临时规避类知识发布满这么多天未复核时，在目录中自动标注待复核提醒。',
-    default: 7, min: 1, max: 365,
-  },
-  'knowledge.catalogTriggerMaxChars': {
-    group: KNOWLEDGE, title: '知识目录触发语截断长度', type: 'integer', visibility: 'internal',
-    help: '按需知识与技能目录行中触发条件说明的最大字符数。',
+  'wiki.catalogTriggerMaxChars': {
+    group: KNOWLEDGE, title: 'Wiki 目录说明截断长度', type: 'integer', visibility: 'internal',
+    help: '按需 Wiki 页面目录行中说明文字的最大字符数。',
     default: 120, min: 40, max: 1000,
   },
   'retention.ephemeralFileDays': {
@@ -858,7 +823,7 @@ const ESSENTIAL_SETTING_KEYS: ReadonlySet<SettingKey> = new Set<SettingKey>([
   // MACHINES
   'node.executorRefreshMs', 'node.releaseCheckMs',
   // KNOWLEDGE
-  'wiki.patrolIntervalMs', 'wiki.patrolSyncRemote', 'knowledge.externalEntry', 'knowledge.logins',
+  'wiki.patrolIntervalMs', 'wiki.patrolSyncRemote',
   // IM (all managed inside ImChannelsPanel)
   'wecom.botId', 'wecom.owner', 'wecom.url',
   'im.wecom.chat', 'im.wecom.notify', 'im.wecom.approveLogin',

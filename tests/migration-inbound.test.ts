@@ -123,9 +123,11 @@ test('a version 39 ledger turns each Webhook trigger into a tycho-v1 source of i
       { id: 'f-h2', trigger_id: null, source_id: 'h2', revision: null, outcome: 'expired' },
       { id: 'f-r1', trigger_id: 'r1', source_id: null, revision: 1, outcome: 'delivered' },
     ]);
-    // The settings that governed a webhook govern a source now, at the same values.
+    // The settings that governed a webhook govern a source now, at the same values, and nothing
+    // else is left: v41 had filled in `knowledge.externalEntry`, and v61 retires that tunable
+    // with the Knowledge pipeline it belonged to (its retirement is booked by the migration).
     assert.deepEqual(JSON.parse((raw.prepare(`SELECT value_json FROM setting WHERE key = 'tunables'`).get() as { value_json: string }).value_json), {
-      'triggers.inboundSkewMs': 60_000, 'triggers.inboundRotateMs': 3_600_000, 'triggers.queueMax': 9, 'knowledge.externalEntry': true,
+      'triggers.inboundSkewMs': 60_000, 'triggers.inboundRotateMs': 3_600_000, 'triggers.queueMax': 9,
     });
     // What waits for the owner about the source names it as a source, so asking again finds it.
     for (const table of ['outbox', 'push']) {

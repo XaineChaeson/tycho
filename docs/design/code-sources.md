@@ -443,7 +443,7 @@
 | `tests/runner-artifacts.test.ts:123`、`:147`、`:156` | `.bundle` 多用于通用文件名/摘要测试；通用测试保留，可改普通后缀避免混淆。 |
 | `tests/cli-release-live.test.ts:578`、`:591`、`:592` | 发布包 registration，保留。 |
 | `console/src/lib/machines.ts:188`、`machines.test.ts:259`；机器、登录、doctor、ephemeral、UID 迁移测试中的 registration | 机器登记身份，保留。 |
-| `tests/fixtures/codex/0.162.0/site-windows.ndjson`；`0.167.1/global-entry/prompt-input-global.txt`、`prompt-input-override.txt` | 原始执行器实录，保留原文。 |
+| `tests/fixtures/codex/0.162.0/site-windows.ndjson`；`0.167.1/executor-native-entry/prompt-input-global.txt`、`prompt-input-override.txt` | 原始执行器实录，保留原文：记的是执行器自己的原生指令入口读哪个文件，与 tycho 已退役的知识投影不是一回事。 |
 | `docs/spike/readonly.md:19`；`cluster-spike-report.md:27`、`:90` | 当时实验的 cwd/目录事实，不改写历史。 |
 | `docs/spike/acp-evaluation.md:57`、`:423`、`:507`、`:530`、`:555` | 上游 `packages/bundle` 和 ACP 实验 cwd，保留。 |
 | `docs/design/self-iteration.md:236` | 浏览器前端 bundle，保留。 |

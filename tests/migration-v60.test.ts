@@ -11,6 +11,43 @@ const AT = '2026-10-01T00:00:00.000Z';
 const LEGACY_SNAPSHOT = '{"tier":"decide","role":{"needs_review":true}}';
 const LEGACY_TIERS = '{"operate":{"kind":"content","text":""},"execute":{"kind":"content","text":"{}"},"decide":{"kind":"content","text":"{\\"model\\":\\"different\\"}"},"standard":{"kind":"content","text":"retired"}}';
 
+// SQLite stores each CREATE statement exactly as the schema's author wrote it, comments and all.
+// The upgrade path reaches some of the same columns through `ALTER TABLE ... ADD COLUMN`, which
+// SQLite appends as a bare definition without the inline `--` comments the fresh schema carries,
+// so the stored texts differ by comments alone while the columns, defaults, CHECKs, keys and
+// indexes are identical. Comparing the SQL with its comments removed keeps every one of those
+// compared (the columns are also compared field by field through `pragma_table_xinfo` below);
+// what it stops comparing is prose. Comments are stripped before whitespace is collapsed, or a
+// comment turned into one line would swallow the rest of the statement.
+function withoutSqlComments(sql: string): string {
+  let out = '';
+  let quote: string | null = null;
+  for (let i = 0; i < sql.length; i += 1) {
+    const ch = sql[i]!;
+    if (quote !== null) {
+      out += ch;
+      if (ch === quote) {
+        if (sql[i + 1] === quote) { out += sql[i + 1]; i += 1; } else quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`' || ch === '[') { quote = ch === '[' ? ']' : ch; out += ch; continue; }
+    if (ch === '-' && sql[i + 1] === '-') {
+      while (i < sql.length && sql[i] !== '\n') i += 1;
+      out += '\n';
+      continue;
+    }
+    if (ch === '/' && sql[i + 1] === '*') {
+      const end = sql.indexOf('*/', i + 2);
+      i = end < 0 ? sql.length : end + 1;
+      out += '\n';
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
 function oldLedger(t: TestContext, version: 58 | 59 = 58): { path: string; dir: string } {
   const dir = mkdtempSync(join(tmpdir(), `tycho-v${version}-`));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -49,7 +86,7 @@ for (const version of [58, 59] as const) test(`v${version} upgrade and fresh v60
     const columns = conn.prepare(`SELECT s.name, c.cid, c.name AS field, c.type, c.[notnull], c.dflt_value, c.pk, c.hidden
       FROM sqlite_schema s JOIN pragma_table_xinfo(s.name) c WHERE s.type='table' ORDER BY s.name,c.cid`).all();
     return { columns, objects: objects.map(({ sql, ...object }) => ({ ...object,
-      sql: typeof sql === 'string' ? sql.replaceAll('"', '').replace(/\s+/g, ' ').replace(/\s*([,()=])\s*/g, '$1').trim() : sql,
+      sql: typeof sql === 'string' ? withoutSqlComments(sql).replaceAll('"', '').replace(/\s+/g, ' ').replace(/\s*([,()=])\s*/g, '$1').trim() : sql,
     })) };
   }
   assert.deepEqual(schema(path), schema(freshPath));
@@ -77,10 +114,10 @@ test('v58 migration preserves running and ended history and existing owner appro
     assert.throws(() => db.run("UPDATE task SET independent_review=2 WHERE id='ready'"), /CHECK/);
     assert.throws(() => db.run("UPDATE task SET tier='decide' WHERE id='ready'"), /CHECK/);
   } finally { db.close(); }
-  assert.equal(SCHEMA_VERSION, 60);
+  assert.equal(SCHEMA_VERSION, 61);
   assert.ok(existsSync(join(dir, 'ledger.before-v59.db')));
   assert.equal(verifySnapshot(join(dir, 'ledger.before-v59.db')).get('schema_version'), '58');
-  assert.equal(verifySnapshot(path).get('schema_version'), '60');
+  assert.equal(verifySnapshot(path).get('schema_version'), String(SCHEMA_VERSION));
 });
 
 for (const stage of ['beforeMigrationCommit', 'afterMigrationCommit'] as const) {
@@ -90,7 +127,7 @@ for (const stage of ['beforeMigrationCommit', 'afterMigrationCommit'] as const) 
       assert.throws(() => new Db(path, false, { [stage](from: number) { if (from === version) throw Error('injected crash'); } }), /injected crash/);
       assert.equal(verifySnapshot(path).get('schema_version'), String(stage === 'beforeMigrationCommit' ? version : version + 1));
       new Db(path, false).close();
-      assert.equal(verifySnapshot(path).get('schema_version'), '60');
+      assert.equal(verifySnapshot(path).get('schema_version'), String(SCHEMA_VERSION));
     });
   }
 }

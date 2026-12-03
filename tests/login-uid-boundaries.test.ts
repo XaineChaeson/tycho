@@ -86,7 +86,7 @@ test('HTTP login settings write, store and return ids while the login list suppl
   const own = f.ledger.getMachineLogin('h1', 'codex')!;
   for (const [key, value, wrong] of [
     ['router.account', 't1', '设置里的账号'],
-    ['knowledge.logins', [own.id, 't1'], [own.name, '设置里的账号']],
+    ['dispatch.order.standard', [own.id, 't1'], [own.name, '设置里的账号']],
   ] as const) {
     assert.equal((await send('PUT', `/api/settings/${key}`, { value: wrong })).status, 400, `${key} rejects display names`);
     const response = await send('PUT', `/api/settings/${key}`, { value });
@@ -102,7 +102,7 @@ test('HTTP login settings write, store and return ids while the login list suppl
   assert.equal(machines.machines.flatMap(({ logins }) => logins).find(({ id }) => id === own.id)!.name, 'h1/codex');
   const settings = await (await get('/api/settings')).json() as { settings: { key: string; value: unknown }[] };
   assert.equal(settings.settings.find(({ key }) => key === 'router.account')!.value, 't1');
-  assert.deepEqual(settings.settings.find(({ key }) => key === 'knowledge.logins')!.value, [own.id, 't1']);
+  assert.deepEqual(settings.settings.find(({ key }) => key === 'dispatch.order.standard')!.value, [own.id, 't1']);
 });
 
 test('machine HTTP distinguishes a fresh host from an unresolved migrated local registration', async (t) => {

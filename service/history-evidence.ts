@@ -3,7 +3,6 @@ import { createHash } from 'node:crypto';
 import type { HistoricalCommit, HistoricalKnowledge, HistoryEvidence, HistoryEvidencePage } from '../shared/history-evidence.ts';
 import type { Db } from './db.ts';
 import { InputError } from './errors.ts';
-import type { Entry, Revision } from './knowledge.ts';
 import { routerTurnText } from './router-call-text.ts';
 import { parseInstant } from './schedule.ts';
 import { defaultMinCoverage, tokenCoverage, tokenizeForSearch } from './search-index.ts';
@@ -24,11 +23,6 @@ export const historyEvidenceInputSchema = object({
   after: described('上一页的 next_cursor，沿用原有检索条件'),
   limit: { type: 'integer', description: '每页条数，1 至 50，默认 20' },
 });
-
-interface Store {
-  getEntry(id: string): Entry | undefined;
-  readRevision(id: string, revision: number): Revision | undefined;
-}
 
 interface RunEvidenceRow {
   position: number;
@@ -147,7 +141,7 @@ function evidenceExcerpt(text: string | null, words: string[], limit = 420): str
   return (from > 0 ? '…' : '') + text.slice(from, from + limit) + (from + limit < text.length ? '…' : '');
 }
 
-export function createHistoryEvidence(db: Pick<Db, 'all'>, knowledge: Store, readReport?: (runId: string) => RunReport | undefined) {
+export function createHistoryEvidence(db: Pick<Db, 'all'>, readReport?: (runId: string) => RunReport | undefined) {
   return (projectId: string, input: unknown): HistoryEvidencePage => {
     const { query, words, queryTokens, since, asOf, commit, excludeErrors, excludeRunId, after, limit } = parseInput(input);
     const fingerprint = createHash('sha256').update(JSON.stringify([projectId, words, since, asOf, commit, excludeErrors, excludeRunId])).digest('base64url');
@@ -163,22 +157,16 @@ export function createHistoryEvidence(db: Pick<Db, 'all'>, knowledge: Store, rea
     `, projectId, since ?? null, since ?? null, asOf ?? null, asOf ?? null,
     cursor?.[0] ?? null, cursor?.[0] ?? null, cursor?.[1] ?? null, SCAN_LIMIT + 1);
 
-    const inScope = (entry: { project_ids: string[] | null } | undefined) => entry !== undefined
-      && (entry.project_ids === null || entry.project_ids.includes(projectId));
-    const permitted = new Map<string, boolean>();
-    const historical = new Map<string, Revision | undefined>();
+    // What the round was handed, read from the snapshot bytes alone: the title it was delivered
+    // with is in them. The entry it names lives in the Git Wiki now, and this reader never goes
+    // looking for it — a historical round is shown as it was, not as the store stands today.
     function readKnowledge(value: unknown): HistoricalKnowledge | undefined {
       const entry = record(value);
       const id = entry?.id;
       const revision = entry?.revision;
       if (typeof id !== 'string' || typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) return undefined;
-      if (!permitted.has(id)) permitted.set(id, inScope(knowledge.getEntry(id)));
-      if (!permitted.get(id)) return undefined;
-      const key = JSON.stringify([id, revision]);
-      if (!historical.has(key)) historical.set(key, knowledge.readRevision(id, revision));
-      const version = historical.get(key);
-      if (version === undefined || !inScope(version)) return undefined;
-      return { id, revision, title: evidenceExcerpt(safeText(version.title), [], 160) ?? '' };
+      const title = safeText(entry?.title);
+      return title === null ? undefined : { id, revision, title: evidenceExcerpt(title, [], 160) ?? '' };
     }
 
     const items: HistoryEvidence[] = [];

@@ -1,6 +1,7 @@
 // Guards against: an Input delivered to two Runs, an Input marked attached but
 // missing from what was actually sent, an Input's receipt left for the Router to take
-// instead of a record only, and a timer firing twice or waking a Task that was already closed.
+// instead of a record only, a timer firing twice or waking a Task that was already closed,
+// and a finished thread no session can resume — or a review Task — offered as resumable.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { InputError } from '../service/errors.ts';
@@ -137,7 +138,7 @@ test('continueTask on running task queues input and settleRun auto-continues int
   assert.deepEqual(JSON.parse(nextRun.snapshot_json).inputs, [{ id: res.id, text: '把边界用例也补上' }]);
 });
 
-test('listRecentResumableTasks returns recent done tasks with session_ref and excludes review/knowledge/non-session tasks', (t) => {
+test('listRecentResumableTasks returns recent done tasks with session_ref and excludes review and non-session tasks', (t) => {
   const f = fixture(t);
 
   // 1. Eligible done task with session_ref
@@ -156,13 +157,7 @@ test('listRecentResumableTasks returns recent done tasks with session_ref and ex
   f.ledger.settleRun(tReview.run.id, 0, { status: 'done', summary: '审阅通过', verdict: 'pass' }, { sessionRef: 'sess-rev' });
   f.force(`UPDATE task SET state = 'done', closed_at = '2030-01-01T00:00:00.000Z' WHERE id = ?`, tReview.task.id);
 
-  // 4. Knowledge task (done, with session_ref) -> excluded
-  const tKnow = f.runningRun();
-  f.force('UPDATE task SET knowledge_json = ? WHERE id = ?', JSON.stringify({ kind: 'gate', proposal_id: 'p1' }), tKnow.task.id);
-  f.force(`UPDATE run SET state = 'ended', exit_kind = 'completed', session_ref = 'sess-know' WHERE id = ?`, tKnow.run.id);
-  f.force(`UPDATE task SET state = 'done', closed_at = '2030-01-02T00:00:00.000Z' WHERE id = ?`, tKnow.task.id);
-
-  // 5. Ready (not done) task with session_ref -> excluded from listRecentResumableTasks, but isTaskResumable is true
+  // 4. Ready (not done) task with session_ref -> excluded from listRecentResumableTasks, but isTaskResumable is true
   const tReady = f.runningRun();
   f.ledger.settleRun(tReady.run.id, 0, { status: 'done', summary: '待验收' }, { sessionRef: 'sess-ready' });
   assert.equal(f.ledger.isTaskResumable(tReady.task.id), true);

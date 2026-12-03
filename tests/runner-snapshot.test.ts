@@ -12,14 +12,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { claudeAdapter } from '../adapters/claude.ts';
-import { codexAdapter } from '../adapters/codex.ts';
 import { InputError } from '../service/errors.ts';
-import { snapshotSourceOf } from '../shared/sources.ts';
 import { prepareSnapshot, roundTurn, writeSnapshot } from '../runner/snapshot.ts';
 import type { Snapshot, Account } from '../runner/snapshot.ts';
 import { ARTIFACTS_PLACEHOLDER, MATERIALS_PLACEHOLDER } from '../shared/node-protocol.ts';
-import { DEFAULT_KNOWLEDGE_LIMITS } from '../service/knowledge.ts';
-import { claudeTier, codexTier, DONE, fixture, RUN_LIMIT_MS, USER } from './helpers.ts';
+import { claudeTier, DONE, fixture, RUN_LIMIT_MS, USER } from './helpers.ts';
 
 // What a Run's value is checked against: the executor that will run it.
 const EXECUTORS = { claude: claudeAdapter };
@@ -89,14 +86,32 @@ test('a task without usable standard content is refused before any run exists', 
   assert.equal(f.ledger.listRuns(task.id).length, 0);
 });
 
-test('a skill the Task names that is not among the round\'s entries is skipped with a note in the brief', (t) => {
+test('a Task-named skill the round does not carry is skipped with a note, and a round with no skills claims nothing', (t) => {
   const f = fixture(t);
   const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g' }, USER);
+  // What the dispatcher fitted for this round (service/skill-catalog.ts): the sections that go
+  // into the brief, the skill files the snapshot carries, and the Task-named skills the applicable
+  // set does not hold at all. The note is said from that decision, not read back out of the text.
   const snapshot = prepareSnapshot(task, LOGIN, EXECUTORS, {
     timeoutMs: RUN_LIMIT_MS,
-    knowledge: { entries: [], projectName: '试跑', limits: DEFAULT_KNOWLEDGE_LIMITS, named: ['gone'] },
+    skills: {
+      sections: '- 目录技能（dir-kept@2）：要用它时。',
+      files: [{ path: 'skills/kept/SKILL.md', text: '# 目录技能（dir-kept@2）\n\n要做的事\n' }],
+      missing: ['gone'],
+    },
   });
   assert.match(snapshot.brief, /任务原指定的技能 `gone` 已退役或当前不适用，已跳过/);
+  assert.match(snapshot.brief, /dir-kept@2/);
+  assert.deepEqual(snapshot.round_skills, {
+    sections: '- 目录技能（dir-kept@2）：要用它时。',
+    files: [{ path: 'skills/kept/SKILL.md', text: '# 目录技能（dir-kept@2）\n\n要做的事\n' }],
+    missing: ['gone'],
+  });
+
+  // A round the dispatcher fitted no skills for says nothing about the ones the Task named.
+  const bare = prepareSnapshot(task, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS });
+  assert.doesNotMatch(bare.brief, /已退役或当前不适用/);
+  assert.equal(bare.round_skills, undefined);
 });
 
 test('files split pending inputs from history, and a round from before skills were entries still gets its skill files', (t) => {
@@ -148,13 +163,20 @@ test('the brief says where the code is for each kind of source, and that there i
 });
 
 // The receipt example every brief carries is what an executor copies: it has to be JSON, in a
-// plain round's brief, a review's and a knowledge gate's alike.
+// plain round's brief and a review's alike.
 test('the receipt example in every kind of brief parses as JSON', (t) => {
   const f = fixture(t);
   const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g' }, USER);
   const plain = prepareSnapshot(task, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS }).brief;
-  const gate = prepareSnapshot(task, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS, knowledgeTask: { kind: 'gate', files: [], listing: '- 材料' } }).brief;
-  for (const brief of [plain, gate]) {
+  const { task: reviewed, run } = f.runningRun();
+  f.ledger.settleRun(run.id, 0, DONE as never);
+  const registration = f.ledger.registerArtifacts(run.id, []);
+  const review = f.ledger.createTask({
+    projectId: f.projectId, title: '审', goal: '审', acceptance: '结论',
+    reviewOf: { taskId: reviewed.id, runId: run.id, revision: f.task(reviewed.id).revision, registration },
+  }, USER);
+  const reviewBrief = prepareSnapshot(review, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS }).brief;
+  for (const brief of [plain, reviewBrief]) {
     const example = /```receipt\n([\s\S]*?)\n```/.exec(brief)?.[1];
     assert.ok(example, '有回执示例');
     const parsed = JSON.parse(example!) as Record<string, unknown>;
@@ -263,75 +285,35 @@ test('roundTurn emits single-line brief/followup prompts and snapshotFiles write
   assert.equal(readdirSync(dir3).includes('followup.md'), false);
 });
 
-test('prepareSnapshot deduplicates native-synced skills from brief.md and snapshot/skills while keeping audit revisions', (t) => {
+// The round's frozen Wiki is what the snapshot promises it was given: the sections go into the
+// brief, and the on-demand page files land beside it for an executor with no Wiki MCP. The
+// rendering itself (which pages fold, which bodies clip) is `fitWikiForRound`'s, tested in
+// tests/wiki-brief.test.ts; here only "recorded as delivered, landed as delivered" is checked.
+test('prepareSnapshot records the round\'s frozen Wiki and skills, and writeSnapshot lands their files', (t) => {
   const f = fixture(t);
-  const task = f.ledger.createTask({ projectId: f.projectId, title: 'dedup', goal: 'g' }, USER);
-  const syncedNamed = {
-    id: 'dir-engineering-architect',
-    revision: 101,
-    kind: 'skill' as const,
-    title: 'engineering-architect',
-    when_to_use: 'architecture planning',
-    body: '# FULL ARCH BODY SHOULD NOT BE INLINED WHEN NATIVE SYNCED\n'.repeat(20),
-    project_ids: null,
-    loading: 'on_demand' as const,
-    roles: [],
-    proposal_id: '',
-    published_by: 'directory',
-    published_at: '',
-    reviewed_at: null,
-    created_at: '',
-    state: 'active' as const,
-    retired_at: null,
-    retired_by: null,
-    retired_reason: null,
-    replaced_by: null,
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g' }, USER);
+  const commit = 'a'.repeat(40);
+  const wiki = {
+    sections: '## Wiki\n\n### 全局红线（wiki:v/global/E1@' + commit.slice(0, 8) + '）\nRESIDENT_BODY',
+    files: [{ path: 'wiki/abc123.md', text: 'ON_DEMAND_BODY', vault_id: 'v', page_id: 'global/E2', commit_sha: commit }],
+    pins: [{ vault_id: 'v', effective_commit: commit }],
   };
-  const syncedCatalog = {
-    ...syncedNamed,
-    id: 'dir-playwright',
-    revision: 202,
-    title: 'playwright',
-    body: '# PLAYWRIGHT BODY SHOULD NOT BE IN SNAPSHOT\n',
+  const skills = {
+    sections: '## 技能\n\n需要时读取本文件同目录下对应技能文件：\n\n- 目录技能（dir-kept@2）：要用它时。正文：本文件同目录的 `skills/kept/SKILL.md`',
+    files: [{ path: 'skills/kept/SKILL.md', text: '# 目录技能（dir-kept@2）\n\nSKILL_BODY\n' }],
+    missing: [],
   };
-  const unsyncedSkill = {
-    ...syncedNamed,
-    id: 'dir-fallback-only',
-    revision: 303,
-    title: 'fallback-only',
-    body: '# FALLBACK BODY MUST BE PRESENT\n',
-  };
-  const limits = { entryBytes: 16_384, briefBytes: 32_768, snapshotBytes: 65_536, evidenceBytes: 16_384 };
-  const snap = prepareSnapshot(task, LOGIN, EXECUTORS, {
-    timeoutMs: RUN_LIMIT_MS,
-    knowledge: {
-      entries: [syncedNamed, syncedCatalog, unsyncedSkill],
-      projectName: 'demo',
-      limits,
-      named: ['dir-engineering-architect'],
-      nativeSyncedSkillIds: new Set(['dir-engineering-architect', 'dir-playwright']),
-    },
-  });
+  const snapshot = prepareSnapshot(task, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS, wiki, skills });
+  assert.deepEqual(snapshot.wiki, wiki, '快照如实记下这一轮的 Wiki 输入');
+  assert.deepEqual(snapshot.round_skills, skills, '快照如实记下这一轮的技能输入');
+  assert.match(snapshot.brief, /全局红线/);
+  assert.doesNotMatch(snapshot.brief, /ON_DEMAND_BODY/, '按需页正文不内联进简报，只落成快照文件');
+  assert.match(snapshot.brief, /dir-kept@2/);
+  assert.doesNotMatch(snapshot.brief, /SKILL_BODY/, '未同步到机器的技能正文只落成快照文件，不内联');
 
-  // Named native-synced skill renders concise pointer instead of full body.
-  assert.match(snap.brief, /## 指定技能/);
-  assert.match(snap.brief, /engineering-architect（dir-engineering-architect@101）：本技能已同步至本机执行器技能目录/);
-  assert.doesNotMatch(snap.brief, /FULL ARCH BODY SHOULD NOT BE INLINED/);
-
-  // Un-named native-synced skill is omitted from brief catalog and snapshot files, while unsynced falls back.
-  assert.doesNotMatch(snap.brief, /dir-playwright@202/);
-  assert.match(snap.brief, /dir-fallback-only@303/);
-
-  // Audit metadata preserves all revisions, but only unsynced skill carries snapshot file payload.
-  const given = snap.knowledge ?? [];
-  assert.deepEqual(given.map((g) => [g.id, g.revision, g.native_synced ?? false, g.path !== undefined]), [
-    ['dir-engineering-architect', 101, true, false],
-    ['dir-playwright', 202, true, false],
-    ['dir-fallback-only', 303, false, true],
-  ]);
-
-  const dir = mkdtempSync(join(tmpdir(), 'tycho-native-skills-'));
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-wiki-snapshot-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  writeSnapshot(snap, dir);
-  assert.deepEqual(readdirSync(join(dir, 'skills')), ['dir-fallback-only@303.md']);
+  writeSnapshot(snapshot, dir);
+  assert.equal(readFileSync(join(dir, 'wiki', 'abc123.md'), 'utf8'), 'ON_DEMAND_BODY');
+  assert.equal(readFileSync(join(dir, 'skills', 'kept', 'SKILL.md'), 'utf8'), '# 目录技能（dir-kept@2）\n\nSKILL_BODY\n');
 });

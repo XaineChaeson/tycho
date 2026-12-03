@@ -43,14 +43,11 @@ function writableRoots(turn: Turn): string[] {
   return dirs;
 }
 
-// Where the CLI reads instructions for every session (docs/spike/global-entry.md), recorded
-// with `codex debug prompt-input` on 0.162.0 (tests/fixtures/global-entry/codex-0.162.0-win):
-// `$CODEX_HOME/AGENTS.md`, unless `AGENTS.override.md` is beside it, which is then read instead.
-// An empty or white-space-only override is passed over (recorded too). 60 000 bytes went in
-// whole: no cap of its own on this file was found. Nothing keeps a round off it but another
-// CODEX_HOME, which is also where the login is, so a round still reads it.
+// Where the CLI keeps its own configuration and reads its instructions, from the recording in
+// tests/fixtures/executor-native-entry/: `$CODEX_HOME/AGENTS.md`, unless `AGENTS.override.md` is
+// beside it. Tycho does not write that file; the directory is still where the login and the
+// round's own configuration live.
 const EXECUTOR_HOME = { env: 'CODEX_HOME', dir: '.codex' };
-const GLOBAL_ENTRY = { home: EXECUTOR_HOME, file: 'AGENTS.md', coveredBy: [{ file: 'AGENTS.override.md', when: 'not-blank' as const }] };
 // Codex's native memories pass through; tycho does not disable memories or native MCPs.
 const MEMORY = { scope: 'shared' as const };
 // What a machine lists of the CLI's own configuration, spending nothing (the same recordings):
@@ -457,7 +454,6 @@ export const codexAdapter: Adapter = {
   resumable: true,
   permissionModes: PERMISSION_MODES,
   home: EXECUTOR_HOME,
-  globalEntry: GLOBAL_ENTRY,
   memory: MEMORY,
   config: CONFIG,
   // A tier is one `键=值` per line; the form edits the model and the reasoning effort and

@@ -15,14 +15,13 @@ type PushLevel = 'wait' | 'result';
 // follow-ups of an item already pushed, and what the service says about itself.
 export const PUSH_LEVELS: Readonly<Record<string, PushLevel>> = {
   // A question, a Task the rules stopped, a refused login, no machine for a login, residue only
-  // the owner can clear, a knowledge change waiting for the owner's nod.
+  // the owner can clear.
   approval: 'wait',
   held: 'wait',
   account_credential_rejected: 'wait',
   machine_login_refused: 'wait',
   no_machine: 'wait',
   verify: 'wait',
-  knowledge_proposal: 'wait',
   // A trigger that keeps failing by itself (docs/design/triggers.md §8).
   trigger_problem: 'wait',
   // A login's token expected to run out soon, or already (docs/design/native-login.md §2).
@@ -107,7 +106,10 @@ export function createPushes(db: Db, deps: { enqueue(kind: string, payload: obje
         return task?.state === 'held' && task.reason === payload.reason;
       }
       case 'knowledge_proposal':
-        return db.get<{ state: string }>('SELECT state FROM knowledge_proposal WHERE id = ?', payload.proposal_id)?.state === 'awaiting_owner';
+        // A v60 knowledge proposal has no store left to be waiting in: the v61 migration settles
+        // it, and outbox delivery already skips the kind (service/notify.ts). A row that survives
+        // the upgrade is therefore not a reason to remind the owner.
+        return false;
       case 'account_credential_rejected':
         return payload.ref !== undefined
           && db.get<{ credential_rejected_ref: string | null }>('SELECT credential_rejected_ref FROM login_state WHERE id = ?', payload.account_id)?.credential_rejected_ref === payload.ref;

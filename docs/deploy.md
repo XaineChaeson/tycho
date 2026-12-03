@@ -10,8 +10,9 @@
 - **多端桌面客户端与手机全屏 PWA** → [客户端分发与使用指南](clients.md)
 - **企微、个人微信、飞书、Cron、内部事件与 Webhook 触发器** → [IM 通道与事件触发器](guide/channels-and-triggers.md)
 - **自定义 IM 桥接、HMAC Webhook、本机额度插件与热插拔主题包** → [扩展与插件开发指南](guide/extensibility.md)
-- **知识库、节点技能镜像与 Knowledge MCP** → [知识库、技能分发与 MCP](guide/knowledge-and-skills.md)
-- **开机自启、账本与 Wiki bundle 恢复、旧知识离线导出、安全升级回退、双实例隔离** → [生产运维手册](guide/operations.md)
+- **知识只剩一台 Git Markdown Wiki（默认 `<dataDir>/wiki/`，零配置；可绑定远端）、节点技能分发与 Knowledge MCP** → [知识库、技能分发与 MCP](guide/knowledge-and-skills.md)
+- **开机自启、账本与 Wiki `git bundle` 备份恢复、v60 知识离线导出、`v60 → v61` 升级回退、双实例隔离** → [生产运维手册](guide/operations.md)
+- **v60 知识离线迁移与 v61 升级的两条硬约束**：运行离线迁移脚本前先 `tycho stop`，或改用 SQLite 一致性快照当输入；系统 `/usr/bin/node` 低于 24 时，显式使用 Tycho 托管的 `~/.tycho/app/node/bin/node`（Node >= 24.3.0）。
 - **全量命令与配置项速查** → [CLI 命令参考](reference/cli.md) · [全量配置项参考](reference/settings.md)
 - **按症状排错与 `tycho doctor`** → [故障排查手册](reference/troubleshooting.md)
 

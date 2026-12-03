@@ -536,7 +536,6 @@ test('新主机遇到上一版协议的客户端：当场答版本不符，不�
   assert.equal(answer.headers.get(NODE_HOLD_HEADER), null);
   assert.match(((await answer.json()) as { error: string }).error, new RegExp(`协议版本不符.*第 ${NODE_PROTOCOL - 1} 版`));
   assert.equal(b.host.nodes.refusesProtocol(b.machine.id), true);
-  assert.equal(b.host.nodes.reportedEntry(b.machine.id), null, '旧读方的 absent 不能进入新事实');
 });
 
 // What this catches: the routes a client that has just been refused for its protocol uses to

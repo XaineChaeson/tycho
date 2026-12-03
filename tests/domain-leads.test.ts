@@ -278,13 +278,13 @@ test('triggers and inbound lead_routes deliver directly to target lead without p
   assert.equal(rootMsgs.length, 0, '告警直达分管，零污染项目总负责人上下文');
 });
 
-test('routerMaterial aggregates leads for Project Router and scopes tasks + knowledge_prefixes for Domain Leads', (t) => {
+test('routerMaterial aggregates leads for Project Router and scopes tasks + wiki_prefixes for Domain Leads', (t) => {
   const f = fixture(t);
   const pid = f.projectId;
   const leadOps = f.ledger.createLead(pid, {
     name: '告警值守',
     charter: '专注线上告警处置',
-    knowledge_prefixes: ['ops/'],
+    wiki_prefixes: ['ops/'],
   }, USER);
   const leadDev = f.ledger.createLead(pid, { name: '门户开发', charter: '开发控制台' }, USER);
 
@@ -319,7 +319,7 @@ test('update_lead applies metadata in place, forbids grant/local_access mutation
     {
       lead_id: lead.id,
       charter: '负责整个研究集群底层基础设施与运维保障',
-      knowledge_prefixes: ['cluster/', 'ops/'],
+      wiki_prefixes: ['cluster/', 'ops/'],
       dormant_after_days: 21,
       pinned: true,
     },
@@ -327,10 +327,10 @@ test('update_lead applies metadata in place, forbids grant/local_access mutation
     { projectId: pid, leadId: null },
   );
   assert.equal(directRes.isError, undefined);
-  const directBody = JSON.parse(directRes.content[0]!.text) as { outcome: string; lead: { charter: string; knowledge_prefixes: string[]; dormant_after_days: number; pinned: boolean } };
+  const directBody = JSON.parse(directRes.content[0]!.text) as { outcome: string; lead: { charter: string; wiki_prefixes: string[]; dormant_after_days: number; pinned: boolean } };
   assert.equal(directBody.outcome, 'updated');
   assert.equal(directBody.lead.charter, '负责整个研究集群底层基础设施与运维保障');
-  assert.deepEqual(directBody.lead.knowledge_prefixes, ['cluster/', 'ops/']);
+  assert.deepEqual(directBody.lead.wiki_prefixes, ['cluster/', 'ops/']);
   assert.equal(directBody.lead.dormant_after_days, 21);
   assert.equal(directBody.lead.pinned, true);
 

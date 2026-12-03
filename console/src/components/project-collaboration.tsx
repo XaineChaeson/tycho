@@ -1,20 +1,12 @@
 // Project Collaboration tab (Project › Collaboration):
 // - Authorized Domain Wiki vaults linked to this project
-// - Cross-project pinned read-only refs (incoming & outgoing) with explicit copy-delivery notice & revocation
 // - Intra-project task artifact contracts (producer -> consumer) with delivery, blocking, and bounded clarification
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeftRight, BookOpen, FileCheck2, MessageSquareWarning, Plus, ShieldAlert, Trash2, X } from 'lucide-react';
+import { ArrowLeftRight, BookOpen, FileCheck2, MessageSquareWarning, Plus, Trash2 } from 'lucide-react';
 import { useId, useMemo, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
-import {
-  CROSS_PROJECT_REF_KINDS,
-  CROSS_PROJECT_REF_KIND_LABELS,
-  TASK_CONTRACT_STATUS_LABELS,
-  type CrossProjectRef,
-  type CrossProjectRefKind,
-  type TaskContract,
-} from '@shared/collaboration.ts';
-import { Callout, Card, Empty, Field, Mono, Note, Problem, Rows, SectionTitle, Time } from '@/components/bits';
+import { TASK_CONTRACT_STATUS_LABELS, type TaskContract } from '@shared/collaboration.ts';
+import { Empty, Field, Mono, Note, Problem, Rows, SectionTitle } from '@/components/bits';
 import { PageLead } from '@/components/page';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -23,8 +15,8 @@ import { Input, Textarea } from '@/components/ui/input';
 import { Option, Select } from '@/components/ui/select';
 import { del, messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { knowledgeQuery, projectCollaborationQuery, projectFilesQuery, projectsQuery, tasksQuery } from '@/lib/queries';
-import type { Project, Task } from '@/lib/types';
+import { projectCollaborationQuery, tasksQuery } from '@/lib/queries';
+import type { Task } from '@/lib/types';
 
 const CONTRACT_TONE: Record<string, 'plain' | 'success' | 'waiting' | 'failed' | 'ended'> = {
   pending: 'plain',
@@ -33,209 +25,6 @@ const CONTRACT_TONE: Record<string, 'plain' | 'success' | 'waiting' | 'failed' |
   clarified: 'success',
   superseded: 'ended',
 };
-
-function GrantRefSheet({
-  projectId,
-  otherProjects,
-  onGranted,
-  onClose,
-}: {
-  projectId: string;
-  otherProjects: readonly Project[];
-  onGranted: () => void;
-  onClose: () => void;
-}) {
-  const { t } = useI18n();
-  const { data: filesData } = useQuery(projectFilesQuery(projectId));
-  const { data: knowledgeData } = useQuery(knowledgeQuery);
-  const targetId = useId();
-  const kindId = useId();
-  const pickId = useId();
-  const sourceIdInput = useId();
-  const versionId = useId();
-  const titleId = useId();
-  const summaryId = useId();
-
-  const [targetProjectId, setTargetProjectId] = useState(otherProjects[0]?.id ?? '');
-  const [refKind, setRefKind] = useState<CrossProjectRefKind>('project_file');
-  const [sourceRefId, setSourceRefId] = useState('');
-  const [pinnedVersion, setPinnedVersion] = useState('');
-  const [title, setTitle] = useState('');
-  const [summary, setSummary] = useState('');
-  const [submitted, setSubmitted] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const projectKnowledge = useMemo(
-    () => (knowledgeData?.entries ?? []).filter((e) => e.state === 'active' && (e.project_ids === null || e.project_ids.includes(projectId))),
-    [knowledgeData, projectId],
-  );
-  const projectFiles = filesData?.files ?? [];
-
-  async function handleSubmit(event: FormEvent): Promise<void> {
-    event.preventDefault();
-    setSubmitted(true);
-    if (!targetProjectId || !sourceRefId.trim()) {
-      setError(t('know.bits.missingFields', {
-        fields: [
-          ...(!targetProjectId ? [t('proj.collab.grantTargetProject')] : []),
-          ...(!sourceRefId.trim() ? [t('proj.collab.grantSourceManual')] : []),
-        ].join(t('know.listSep')),
-      }));
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    try {
-      await post(`/api/projects/${encodeURIComponent(projectId)}/refs`, {
-        target_project_id: targetProjectId,
-        ref_kind: refKind,
-        source_ref_id: sourceRefId.trim(),
-        ...(pinnedVersion.trim() ? { pinned_version: pinnedVersion.trim() } : {}),
-        ...(title.trim() ? { title: title.trim() } : {}),
-        ...(summary.trim() ? { summary: summary.trim() } : {}),
-      });
-      onGranted();
-    } catch (err) {
-      setError(messageOf(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Sheet open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
-      <SheetContent
-        title={t('proj.collab.grantTitle')}
-        footer={(
-          <>
-            <Button type="submit" form="grant-ref-form" variant="primary" disabled={busy}>
-              {busy ? t('proj.collab.granting') : t('proj.collab.grantSubmit')}
-            </Button>
-            <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>
-              {t('common.cancel')}
-            </Button>
-          </>
-        )}
-      >
-        <form id="grant-ref-form" noValidate onSubmit={(e) => void handleSubmit(e)} className="grid grid-cols-1 gap-4">
-          <Callout tone="waiting" role="note">
-            <div className="flex items-start gap-2 text-xs">
-              <ShieldAlert className="mt-0.5 size-4 flex-none" aria-hidden="true" />
-              <span>{t('proj.collab.grantCopyWarning')}</span>
-            </div>
-          </Callout>
-
-          <Field label={t('proj.collab.grantTargetProject')} htmlFor={targetId}>
-            <Select
-              id={targetId}
-              wrapperClassName="flex"
-              value={targetProjectId}
-              disabled={busy}
-              aria-invalid={submitted && !targetProjectId ? 'true' : 'false'}
-              onChange={(e) => setTargetProjectId(e.target.value)}
-            >
-              <Option value="">{t('proj.collab.grantTargetPlaceholder')}</Option>
-              {otherProjects.map((p) => <Option key={p.id} value={p.id}>{p.name}</Option>)}
-            </Select>
-          </Field>
-
-          <Field label={t('proj.collab.grantKind')} htmlFor={kindId}>
-            <Select
-              id={kindId}
-              wrapperClassName="flex"
-              value={refKind}
-              disabled={busy}
-              onChange={(e) => {
-                setRefKind(e.target.value as CrossProjectRefKind);
-                setSourceRefId('');
-              }}
-            >
-              {CROSS_PROJECT_REF_KINDS.map((kind) => (
-                <Option key={kind} value={kind}>{CROSS_PROJECT_REF_KIND_LABELS[kind]}</Option>
-              ))}
-            </Select>
-          </Field>
-
-          {refKind === 'project_file' && projectFiles.length > 0 ? (
-            <Field label={t('proj.collab.grantSourceItem')} htmlFor={pickId}>
-              <Select
-                id={pickId}
-                wrapperClassName="flex"
-                value={sourceRefId}
-                disabled={busy}
-                onChange={(e) => {
-                  const id = e.target.value;
-                  setSourceRefId(id);
-                  const chosen = projectFiles.find((f) => f.id === id);
-                  if (chosen && !title.trim()) setTitle(chosen.name);
-                }}
-              >
-                <Option value="">{t('proj.collab.grantSourcePlaceholder')}</Option>
-                {projectFiles.map((f) => <Option key={f.id} value={f.id}>{f.name}</Option>)}
-              </Select>
-            </Field>
-          ) : null}
-
-          {refKind === 'knowledge' && projectKnowledge.length > 0 ? (
-            <Field label={t('proj.collab.grantSourceItem')} htmlFor={pickId}>
-              <Select
-                id={pickId}
-                wrapperClassName="flex"
-                value={sourceRefId}
-                disabled={busy}
-                onChange={(e) => {
-                  const id = e.target.value;
-                  setSourceRefId(id);
-                  const chosen = projectKnowledge.find((k) => k.id === id);
-                  if (chosen) {
-                    if (!title.trim()) setTitle(chosen.title);
-                    if (!pinnedVersion.trim()) setPinnedVersion(`rev:${chosen.revision}`);
-                  }
-                }}
-              >
-                <Option value="">{t('proj.collab.grantSourcePlaceholder')}</Option>
-                {projectKnowledge.map((k) => <Option key={k.id} value={k.id}>{`${k.title} (v${k.revision})`}</Option>)}
-              </Select>
-            </Field>
-          ) : null}
-
-          <Field label={t('proj.collab.grantSourceManual')} htmlFor={sourceIdInput}>
-            <Input
-              id={sourceIdInput}
-              required
-              aria-invalid={submitted && !sourceRefId.trim() ? 'true' : 'false'}
-              placeholder={t('proj.collab.grantSourcePlaceholder')}
-              value={sourceRefId}
-              disabled={busy}
-              onChange={(e) => setSourceRefId(e.target.value)}
-            />
-          </Field>
-
-          <Field label={t('proj.collab.grantVersion')} htmlFor={versionId}>
-            <Input
-              id={versionId}
-              placeholder={t('proj.collab.grantVersionPlaceholder')}
-              value={pinnedVersion}
-              disabled={busy}
-              onChange={(e) => setPinnedVersion(e.target.value)}
-            />
-          </Field>
-
-          <Field label={t('proj.collab.grantTitleField')} htmlFor={titleId}>
-            <Input id={titleId} value={title} disabled={busy} onChange={(e) => setTitle(e.target.value)} />
-          </Field>
-
-          <Field label={t('proj.collab.grantSummaryField')} htmlFor={summaryId}>
-            <Textarea id={summaryId} rows={2} value={summary} disabled={busy} onChange={(e) => setSummary(e.target.value)} />
-          </Field>
-
-          {error ? <Problem role="alert">{error}</Problem> : null}
-        </form>
-      </SheetContent>
-    </Sheet>
-  );
-}
 
 function CreateContractSheet({
   projectId,
@@ -358,24 +147,15 @@ export function ProjectCollaboration({ projectId }: { projectId: string }) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const { data, isPending, error } = useQuery(projectCollaborationQuery(projectId));
-  const { data: allProjects } = useQuery(projectsQuery);
   const { data: tasksData } = useQuery(tasksQuery);
 
-  const [grantOpen, setGrantOpen] = useState(false);
   const [createContractOpen, setCreateContractOpen] = useState(false);
-  const [revokeTarget, setRevokeTarget] = useState<CrossProjectRef | null>(null);
   const [deleteContractTarget, setDeleteContractTarget] = useState<TaskContract | null>(null);
   const [modal, setModal] = useState<ContractModal>(null);
   const [modalText, setModalText] = useState('');
   const [modalBusy, setModalBusy] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
 
-  const projectName = (id: string) => (allProjects ?? []).find((p) => p.id === id)?.name ?? id;
-  const otherProjects = useMemo(
-    () => (allProjects ?? []).filter((p) => p.id !== projectId && p.archived_at == null),
-    [allProjects, projectId],
-  );
   const projectTasks = useMemo(() => {
     const top = (tasksData?.tasks ?? []).filter((task) => task.project_id === projectId);
     const children = (tasksData?.children ?? []).filter((task) => task.project_id === projectId);
@@ -386,20 +166,6 @@ export function ProjectCollaboration({ projectId }: { projectId: string }) {
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: projectCollaborationQuery(projectId).queryKey });
   };
-
-  async function handleRevokeRef(ref: CrossProjectRef): Promise<void> {
-    setModalBusy(true);
-    setModalError(null);
-    try {
-      await post(`/api/collaboration/refs/${encodeURIComponent(ref.id)}/revoke`, {});
-      setRevokeTarget(null);
-      refresh();
-    } catch (err) {
-      setModalError(messageOf(err));
-    } finally {
-      setModalBusy(false);
-    }
-  }
 
   async function handleDeleteContract(contract: TaskContract): Promise<void> {
     setModalBusy(true);
@@ -443,27 +209,16 @@ export function ProjectCollaboration({ projectId }: { projectId: string }) {
   if (error) return <Problem role="alert">{error.message}</Problem>;
 
   const wikiVaults = data?.wiki_vaults ?? [];
-  const incomingRefs = data?.incoming_refs ?? [];
-  const outgoingRefs = data?.outgoing_refs ?? [];
   const contracts = data?.contracts ?? [];
 
   return (
     <div className="grid grid-cols-1 gap-8">
       <PageLead className="mb-0">{t('proj.collab.lead')}</PageLead>
 
-      {notice ? (
-        <div role="status" aria-live="polite" className="flex items-start justify-between gap-2 rounded-lg border border-success-border bg-success-soft px-3.5 py-2.5 text-xs text-success-foreground">
-          <span>{notice}</span>
-          <Button type="button" size="icon-sm" variant="ghost" aria-label={t('know.dismissNotice')} onClick={() => setNotice(null)}>
-            <X className="size-3.5" />
-          </Button>
-        </div>
-      ) : null}
-
       <section aria-label={t('proj.collab.wikiTitle')} className="grid gap-2.5">
         <SectionTitle
           count={wikiVaults.length}
-          action={<Link to="/knowledge?view=wiki" className="text-xs text-link no-underline hover:underline">{t('proj.collab.wikiManageLink')}</Link>}
+          action={<Link to="/wiki" className="text-xs text-link no-underline hover:underline">{t('proj.collab.wikiManageLink')}</Link>}
         >
           {t('proj.collab.wikiTitle')}
         </SectionTitle>
@@ -494,88 +249,6 @@ export function ProjectCollaboration({ projectId }: { projectId: string }) {
         ) : (
           <Note className="text-xs">{t('proj.collab.wikiEmpty')}</Note>
         )}
-      </section>
-
-      <section aria-label={t('proj.collab.refsTitle')} className="grid gap-3">
-        <SectionTitle
-          count={incomingRefs.length + outgoingRefs.length}
-          action={(
-            <Button type="button" size="sm" variant="primary" disabled={otherProjects.length === 0} onClick={() => setGrantOpen(true)}>
-              <Plus className="size-3.5" aria-hidden="true" />
-              {t('proj.collab.grantRefBtn')}
-            </Button>
-          )}
-        >
-          {t('proj.collab.refsTitle')}
-        </SectionTitle>
-        <Note className="-mt-1 text-xs">{t('proj.collab.refsHint')}</Note>
-
-        <div className="grid grid-cols-1 gap-4 wide:grid-cols-2">
-          <Card className="grid gap-2.5 p-4">
-            <h3 className="text-xs font-semibold text-foreground">{t('proj.collab.incomingTitle')}</h3>
-            {incomingRefs.length > 0 ? (
-              <ul className="divide-y divide-border/70 text-xs">
-                {incomingRefs.map((ref) => (
-                  <li key={ref.id} className="grid gap-1 py-2.5 first:pt-0 last:pb-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge tone="plain">{CROSS_PROJECT_REF_KIND_LABELS[ref.ref_kind] ?? ref.ref_kind}</Badge>
-                      <span className="font-semibold text-foreground wrap-anywhere">{ref.title}</span>
-                      {ref.revoked_at ? <Badge tone="ended">{t('proj.collab.refRevoked')}</Badge> : null}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-x-2 text-muted-foreground">
-                      <span>{t('proj.collab.refFrom', { project: projectName(ref.source_project_id) })}</span>
-                      <span>·</span>
-                      <Mono className="text-[11px]">{t('proj.collab.refVersion', { version: ref.pinned_version })}</Mono>
-                      <span>·</span>
-                      <Mono className="text-[11px]">{ref.content_sha256.slice(0, 10)}</Mono>
-                    </div>
-                    {ref.summary ? <p className="text-muted-foreground wrap-anywhere">{ref.summary}</p> : null}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <Note className="text-xs">{t('proj.collab.noIncomingRefs')}</Note>
-            )}
-          </Card>
-
-          <Card className="grid gap-2.5 p-4">
-            <h3 className="text-xs font-semibold text-foreground">{t('proj.collab.outgoingTitle')}</h3>
-            {outgoingRefs.length > 0 ? (
-              <ul className="divide-y divide-border/70 text-xs">
-                {outgoingRefs.map((ref) => (
-                  <li key={ref.id} className="grid gap-1 py-2.5 first:pt-0 last:pb-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge tone="plain">{CROSS_PROJECT_REF_KIND_LABELS[ref.ref_kind] ?? ref.ref_kind}</Badge>
-                      <span className="font-semibold text-foreground wrap-anywhere">{ref.title}</span>
-                      {ref.revoked_at ? (
-                        <Badge tone="ended">{t('proj.collab.refRevoked')}</Badge>
-                      ) : (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="danger"
-                          className="ml-auto h-6 px-2 text-xs"
-                          onClick={() => setRevokeTarget(ref)}
-                        >
-                          {t('proj.collab.refRevokeBtn')}
-                        </Button>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-x-2 text-muted-foreground">
-                      <span>{t('proj.collab.refTo', { project: projectName(ref.target_project_id) })}</span>
-                      <span>·</span>
-                      <Mono className="text-[11px]">{t('proj.collab.refVersion', { version: ref.pinned_version })}</Mono>
-                      <span>·</span>
-                      <Time at={ref.created_at} />
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <Note className="text-xs">{t('proj.collab.noOutgoingRefs')}</Note>
-            )}
-          </Card>
-        </div>
       </section>
 
       <section aria-label={t('proj.collab.contractsTitle')} className="grid gap-3">
@@ -692,19 +365,6 @@ export function ProjectCollaboration({ projectId }: { projectId: string }) {
         )}
       </section>
 
-      {grantOpen ? (
-        <GrantRefSheet
-          projectId={projectId}
-          otherProjects={otherProjects}
-          onGranted={() => {
-            setGrantOpen(false);
-            setNotice(t('proj.collab.grantCreatedNotice'));
-            refresh();
-          }}
-          onClose={() => setGrantOpen(false)}
-        />
-      ) : null}
-
       {createContractOpen ? (
         <CreateContractSheet
           projectId={projectId}
@@ -760,18 +420,6 @@ export function ProjectCollaboration({ projectId }: { projectId: string }) {
           </form>
         </DialogContent>
       </Dialog>
-
-      <Confirm
-        open={revokeTarget !== null}
-        title={revokeTarget ? t('proj.collab.refRevokeConfirmTitle', { title: revokeTarget.title }) : ''}
-        description={t('proj.collab.refRevokeConfirmDesc')}
-        confirm={t('proj.collab.refRevokeConfirmBtn')}
-        danger
-        busy={modalBusy}
-        error={revokeTarget ? modalError : null}
-        onConfirm={() => { if (revokeTarget) void handleRevokeRef(revokeTarget); }}
-        onCancel={() => { setRevokeTarget(null); setModalError(null); }}
-      />
 
       <Confirm
         open={deleteContractTarget !== null}

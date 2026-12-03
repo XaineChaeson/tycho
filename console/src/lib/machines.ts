@@ -9,7 +9,7 @@ import { loginFull, materialText } from '@shared/labels.ts';
 import { RETIRED_TIER_STANDING } from '@shared/logins.ts';
 import { executorAuthState } from '@shared/node-protocol.ts';
 import { formatTime } from '@shared/time.ts';
-import type { EntryReport, EntryStatus, Invite, Machine, MachineExecutor, MachineExecutors, MachineLogin, MachineNode } from './types.ts';
+import type { Invite, Machine, MachineExecutor, MachineExecutors, MachineLogin, MachineNode } from './types.ts';
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -116,42 +116,8 @@ export function executorLoginText({ reported, login }: MachineExecutorRow): stri
 
 // What the machine's own report is headed by: the moment it asked its executors, so a
 // report that is hours old never reads as one just read.
-// The global entry's own moment rides beside it when the machine has said what it wrote: the
-// two are asked at different times.
-export const executorsCaption = (report: MachineExecutors | null, now: number = Date.now(), _entry?: EntryReport | null): string =>
-  report ? t('mach.exec.captionAt', { when: readMomentText(report.at, now) }) : t('mach.exec.caption');
-
-// What became of the global entry (knowledge-and-skills.md §4.3) for one executor of a machine:
-// where it is and — when it is not read, or not known to be — why, in the machine's words.
-// Nothing said by the machine is "没有报告", never "nothing written"; a report that has no line
-// for this executor wrote nothing for it.
-export function executorEntryText({ executor }: Pick<MachineExecutorRow, 'executor'>, entry: EntryReport | null | undefined): string {
-  if (!entry) return t('mach.exec.notReported');
-  const status = entry.executors.find((each) => each.executor === executor);
-  return status === undefined ? NOT_ASKED : entryStateText(status);
-}
-
-// The same for the host's own executors, as one line at the head of the machines page.
-export function entryLine(report: EntryReport | null | undefined, now: number = Date.now(), where: string = t('mach.entry.defaultWhere')): string {
-  if (!report) return t('mach.entry.notReported', { where });
-  const each = report.executors.map((one) => `${one.executor} ${entryStateText(one)}`);
-  return t('mach.entry.line', {
-    where,
-    when: momentText(report.at, now, 'written'),
-    items: each.length > 0 ? each.join(' · ') : t('mach.entry.noneToWrite'),
-  });
-}
-
-function entryStateText({ path, state, note }: EntryStatus): string {
-  switch (state) {
-    case 'written': return t('mach.entry.written', { path });
-    case 'covered': return t('mach.entry.covered', { path, note: note ?? t('mach.exec.noReason') });
-    case 'unconfirmed': return t('mach.entry.unconfirmed', { path, note: note ?? t('mach.exec.noReason') });
-    case 'occupied': return t('mach.entry.occupied', { path, note: note ?? t('mach.entry.occupiedDefault') });
-    case 'failed': return t('mach.entry.failed', { note: note ?? t('mach.exec.noReason') });
-    case 'cleared': return t('mach.entry.cleared', { note: note ?? t('mach.entry.clearedDefault') });
-  }
-}
+export const executorsCaption = (report: MachineExecutors | null, now: number = Date.now()): string =>
+  report ? t('mach.exec.captionAt', { when: momentText(report.at, now) }) : t('mach.exec.caption');
 
 // Why a machine's table has no row at all: it never reported, or it reported and there is
 // nothing on it. Never the same fact.
@@ -161,15 +127,14 @@ export const executorsEmptyText = (report: MachineExecutors | null): string =>
 // How long ago the machine asked its executors, in the owner's words. A moment that cannot
 // be measured — an unreadable time, or one ahead of this host's clock — is said as such
 // rather than counted as just now.
-function momentText(at: string, now: number, kind: 'read' | 'written'): string {
+function momentText(at: string, now: number): string {
   const ago = now - Date.parse(at);
-  if (!Number.isFinite(ago) || ago < 0) return t(kind === 'read' ? 'mach.moment.readUnknown' : 'mach.moment.writtenUnknown');
-  if (ago < MINUTE_MS) return t(kind === 'read' ? 'mach.moment.readJustNow' : 'mach.moment.writtenJustNow');
-  if (ago < HOUR_MS) return t(kind === 'read' ? 'mach.moment.readMinAgo' : 'mach.moment.writtenMinAgo', { count: Math.floor(ago / MINUTE_MS) });
-  if (ago < DAY_MS) return t(kind === 'read' ? 'mach.moment.readHourAgo' : 'mach.moment.writtenHourAgo', { count: Math.floor(ago / HOUR_MS) });
-  return t(kind === 'read' ? 'mach.moment.readDayAgo' : 'mach.moment.writtenDayAgo', { count: Math.floor(ago / DAY_MS) });
+  if (!Number.isFinite(ago) || ago < 0) return t('mach.moment.readUnknown');
+  if (ago < MINUTE_MS) return t('mach.moment.readJustNow');
+  if (ago < HOUR_MS) return t('mach.moment.readMinAgo', { count: Math.floor(ago / MINUTE_MS) });
+  if (ago < DAY_MS) return t('mach.moment.readHourAgo', { count: Math.floor(ago / HOUR_MS) });
+  return t('mach.moment.readDayAgo', { count: Math.floor(ago / DAY_MS) });
 }
-const readMomentText = (at: string, now: number): string => momentText(at, now, 'read');
 
 // How long a request to join has left. The service's list holds no expired request, but one
 // can run out while it is on the page.

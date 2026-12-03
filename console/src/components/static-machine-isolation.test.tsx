@@ -214,7 +214,7 @@ const SAMPLE_LEAD: ProjectLead = {
   router_account: null,
   router_tier: null,
   grants_override: null,
-  knowledge_prefixes: [],
+  wiki_prefixes: [],
   sort_order: 0,
   last_active_at: '2026-12-01T12:00:00Z',
   dormant_at: null,

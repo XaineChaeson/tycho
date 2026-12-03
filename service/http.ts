@@ -9,8 +9,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { extname, isAbsolute, join, relative, sep } from 'node:path';
-import { importSkills } from './skill-import.ts';
+import { extname, join, relative, sep } from 'node:path';
 import { createSkillsManifestCache, packAuthorizedSkillBundle, type SkillsManifestCacheOps } from './skill-bundles.ts';
 import { deleteDirectoryTheme, listDirectoryThemes, saveDirectoryTheme, themesDirOf } from './themes.ts';
 import { deleteDirectoryLocale, localesDirOf, saveDirectoryLocale, syncDirectoryLocales } from './locales.ts';
@@ -23,8 +22,6 @@ import {
   normalizeLocale,
   setActiveLocale,
 } from '../shared/i18n.ts';
-import { isDirectorySkillId } from '../shared/skill-catalog.ts';
-import { knowledgeLimits } from './service-settings.ts';
 import { routerCallText } from './router-call-text.ts';
 import type { OrphanReport, Runner } from '../runner/runner.ts';
 import type { Auth } from './auth.ts';
@@ -32,9 +29,9 @@ import type { Backups } from './backup.ts';
 import type { HostUpdateService } from './host-update.ts';
 import type { ConfigProposals } from './config-proposals.ts';
 import { deadLinkPage, deviceLoginFullPage, endedDeviceLoginPage, enterPage, notBuiltPage, tooManyPage, waitDeviceLoginPage } from './auth.ts';
-import { inspectDotfilesBoundary, type DoctorCheck } from './doctor.ts';
+import type { DoctorCheck } from './doctor.ts';
 import { toJsonSchemaToolsList } from './tool-schema.ts';
-import { KNOWLEDGE_MCP } from '../shared/knowledge.ts';
+import { WIKI_MCP, wikiMcpInstructions } from '../shared/wiki.ts';
 import { assertSteady } from './degraded.ts';
 import { ConfigConflict, ConfirmationRequired, DegradedError, InputError, RevisionConflict } from './errors.ts';
 import { createComposerRefs, parseComposerScope } from './composer-refs.ts';
@@ -82,7 +79,7 @@ import {
   type ProjectFileKind,
   type ProjectFileSummary,
 } from './project-files.ts';
-import { loginRefused, machineEnds, namedSkillsOf, materialEnd, NotFoundError, restingUntil, loginMissing, threadLifecycleOf, unconfirmedSince, unknownFrom, unreachableSince, unverifiableReason, usageNow } from './ledger.ts';
+import { loginRefused, machineEnds, materialEnd, NotFoundError, restingUntil, loginMissing, threadLifecycleOf, unconfirmedSince, unknownFrom, unreachableSince, unverifiableReason, usageNow } from './ledger.ts';
 import { readTaskDiff } from './diff.ts';
 import { ownLoginHere, reportedAuthState } from './executor-status.ts';
 import { parsePoolLoginId, poolMemberVersion, poolVersionCounts } from '../shared/node-pools.ts';
@@ -110,18 +107,16 @@ import { executorOf, parseReviewOf, taskCreationIntent } from './review.ts';
 import { createLandingTask, landableOf } from './land.ts';
 import type { VerdictRecord } from '../shared/review.ts';
 import { NodeAway, NodeCommandTimeout, NodeRefused, type Nodes } from './nodes.ts';
-import { isEntryRepairAction, protocolMismatchText, NODE_HOLD_HEADER, NODE_LEAD_TOOLS_PREFIX, NODE_PROTOCOL, NODE_RELEASE_PATH, NODE_RELEASE_PACKAGE_PATH, NODE_RELEASE_SHA256_HEADER, NODE_RELEASE_VERSION_HEADER, NODE_SKILLS_PACKAGE_PREFIX } from '../shared/node-protocol.ts';
-import type { EntryRepairAction, NodeCredentialAnswer, NodeEntryContent, NodeEntryReport, NodeExecutorStatus, NodeFacts, NodePollAnswer, NodeReleaseAnswer, NodeRepairEntryResult, NodeStartResult, NodeRunSummary, NodeSkillsManifest } from '../shared/node-protocol.ts';
+import { protocolMismatchText, NODE_HOLD_HEADER, NODE_LEAD_TOOLS_PREFIX, NODE_PROTOCOL, NODE_RELEASE_PATH, NODE_RELEASE_PACKAGE_PATH, NODE_RELEASE_SHA256_HEADER, NODE_RELEASE_VERSION_HEADER, NODE_SKILLS_PACKAGE_PREFIX } from '../shared/node-protocol.ts';
+import type { NodeCredentialAnswer, NodeExecutorStatus, NodeFacts, NodePollAnswer, NodeReleaseAnswer, NodeStartResult, NodeRunSummary, NodeSkillsManifest } from '../shared/node-protocol.ts';
 import type { LeadTurnAuth } from './lead-turn-auth.ts';
 import type { RemoteLeadTurns } from './remote-lead-turns.ts';
 import type { Models } from './models.ts';
 import type { ExecutorUpdates } from './executor-updates.ts';
 import { eligibleMachines, runOnMachine } from '../runner/snapshot.ts';
 import type { Tools } from './tools.ts';
-import type { KnowledgeClient, Proposer } from './knowledge.ts';
 import type { RunKnowledgeAuth, RunKnowledgeSession } from './run-knowledge-auth.ts';
-import { callLibrary, createLibrary } from './library.ts';
-import { GRANTS, type Grant } from '../shared/knowledge.ts';
+import { callLibrary, createLibrary, type Caller } from './library.ts';
 import { summarizeWork, workSummaries, type WorkSummary } from './work-summary.ts';
 import { traceRun } from './trace.ts';
 import { buildRunDiagnostics } from './run-diagnostics.ts';
@@ -243,23 +238,23 @@ interface Asked {
 export type Route = { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string } & (
   // `ifShown`: taken only by a request that shows a token. One without is left to the
   // row for browsers further down.
-  | { token: () => string | readonly string[] | undefined; ifShown?: true; anonymous?: never; node?: never; knowledge?: never; inbound?: never; outside?: never; handle(asked: Asked): unknown }
-  | { anonymous: true; token?: never; node?: never; knowledge?: never; inbound?: never; outside?: true; handle(asked: Asked): unknown }
-  // A knowledge MCP client on this machine (docs/design/knowledge-and-skills.md §4.3): its own
-  // token, from the loopback only, on the inside listener only — the type cannot mark it
-  // outside. It opens the knowledge tools and nothing else; a machine elsewhere reaches the
+  | { token: () => string | readonly string[] | undefined; ifShown?: true; anonymous?: never; node?: never; wiki?: never; inbound?: never; outside?: never; handle(asked: Asked): unknown }
+  | { anonymous: true; token?: never; node?: never; wiki?: never; inbound?: never; outside?: true; handle(asked: Asked): unknown }
+  // A Wiki MCP client on this machine (docs/design/knowledge-and-skills.md §4.3): the Wiki token a
+  // Run was given, from the loopback only, on the inside listener only — the type cannot mark it
+  // outside. It opens the four Wiki tools and nothing else; a machine elsewhere reaches the
   // same tools through its node channel.
-  | { knowledge: true; token?: never; anonymous?: never; node?: never; inbound?: never; outside?: never; handle(asked: Asked & { client: KnowledgeClient; runSession?: RunKnowledgeSession }): unknown }
+  | { wiki: true; token?: never; anonymous?: never; node?: never; inbound?: never; outside?: never; handle(asked: Asked & { runSession: RunKnowledgeSession }): unknown }
   // A machine's own client. Reachable from the internet, which is the point, and open to
   // no other kind of caller: neither a console cookie nor this machine's own token is
   // looked at here (nodes.md §5.3).
-  | { node: true; outside: true; token?: never; anonymous?: never; knowledge?: never; inbound?: never; handle(asked: Asked & { node: MachineRecord }): unknown }
+  | { node: true; outside: true; token?: never; anonymous?: never; wiki?: never; inbound?: never; handle(asked: Asked & { node: MachineRecord }): unknown }
   // An inbound source's entrance (docs/design/triggers.md §2.2): its signature is its one
   // authentication, checked by the handler. Nothing else a request shows is looked at here — no
   // console cookie, no token of this machine or of the Router — and it opens nothing else.
-  | { inbound: true; outside: true; token?: never; anonymous?: never; node?: never; knowledge?: never; handle(asked: Asked): unknown }
+  | { inbound: true; outside: true; token?: never; anonymous?: never; node?: never; wiki?: never; handle(asked: Asked): unknown }
   // The rest are for a browser that is signed in.
-  | { anonymous?: never; token?: never; node?: never; knowledge?: never; inbound?: never; outside?: true; handle(asked: Asked & { visitor: Visitor }): unknown }
+  | { anonymous?: never; token?: never; node?: never; wiki?: never; inbound?: never; outside?: true; handle(asked: Asked & { visitor: Visitor }): unknown }
 );
 
 // `:name` stands for one segment of the path, `:name(...)` for what the pattern in the
@@ -272,14 +267,14 @@ function pathPattern(path: string): RegExp {
 // check and the handler both know what they have.
 type NodeRoute = Extract<Route, { node: true }>;
 const isNodeRoute = (route: Route): route is NodeRoute => (route as { node?: true }).node === true;
-type KnowledgeRoute = Extract<Route, { knowledge: true }>;
-const isKnowledgeRoute = (route: Route): route is KnowledgeRoute => (route as { knowledge?: true }).knowledge === true;
+type WikiRoute = Extract<Route, { wiki: true }>;
+const isWikiRoute = (route: Route): route is WikiRoute => (route as { wiki?: true }).wiki === true;
 type InboundRoute = Extract<Route, { inbound: true }>;
 const isInboundRoute = (route: Route): route is InboundRoute => (route as { inbound?: true }).inbound === true;
 
 // How a route tells who may call it, for the list of what can be reached.
-const authOf = (route: Route): 'token' | 'anonymous' | 'knowledge' | 'node' | 'signature' | 'login' =>
-  route.token ? 'token' : route.anonymous ? 'anonymous' : isKnowledgeRoute(route) ? 'knowledge' : isNodeRoute(route) ? 'node' : isInboundRoute(route) ? 'signature' : 'login';
+const authOf = (route: Route): 'token' | 'anonymous' | 'wiki' | 'node' | 'signature' | 'login' =>
+  route.token ? 'token' : route.anonymous ? 'anonymous' : isWikiRoute(route) ? 'wiki' : isNodeRoute(route) ? 'node' : isInboundRoute(route) ? 'signature' : 'login';
 
 // What an inbound caller is answered when its request is not accepted (§2.2, §4): a full queue and
 // a rate reached are "later", which a retry with the same event id may get past; so is a paused project.
@@ -515,20 +510,12 @@ export interface HttpOptions {
   machines: Pick<Machines, 'list' | 'get' | 'setNote' | 'remove'>;
   // The machines that came back by themselves: who is asking to be let in, who is
   // connected right now, and the one command each of them carries (nodes.md §5.3).
-  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'reportedEntry' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'reportedSkills' | 'send' | 'setEntryReport' | 'supportsLeadTurns' | 'supportsIndependentReview' | 'reportedCapabilities' | 'reportedAutoUpdate' | 'supportsGitHubHttpsFetch' | 'redeemPool'>>;
+  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'reportedSkills' | 'send' | 'supportsLeadTurns' | 'supportsIndependentReview' | 'reportedCapabilities' | 'reportedAutoUpdate' | 'supportsGitHubHttpsFetch' | 'redeemPool'>>;
   // The host's own release, as a machine's client fetches it (docs/design/nodes.md §1.4).
   // Absent in a service that has none to hand out: the routes answer with why.
   nodeRelease?: Pick<NodeReleases, 'answer' | 'package'>;
   // The setting node.releaseCheckMs, told to a client with every answer.
   nodeReleaseCheckMs: () => number;
-  // The global entry (knowledge-and-skills.md §4.3): the content in force now, which a poll
-  // whose machine is behind is given, and what this host did with it for its own executors.
-  // Absent in a service without it: no machine is given any.
-  globalEntry?: {
-    content(): NodeEntryContent;
-    hostReport(): NodeEntryReport | null;
-    repairHost?: (executor: string, action: EntryRepairAction) => NodeRepairEntryResult;
-  };
   // What one round's snapshot is, as the files a machine writes: the machine fetches them
   // itself (nodes.md §8.2, "大块数据是机器来取的").
   roundSnapshot: (runId: string) => { run_dir: string; files: { path: string; text: string }[] } | null;
@@ -541,9 +528,6 @@ export interface HttpOptions {
   // Write-only from here: whether one is set is all any answer says about it.
   wecomSecret: { isSet(): boolean; set(secret: unknown, ctx: Ctx): void };
   reconnectWecom?: () => { connected: boolean; since: string | null; error: string | null } | null;
-  // Where a knowledge MCP client's token is kept: a Secret beside the ledger, which only holds
-  // its hash. Read back only for the owner, on the knowledge page.
-  knowledgeTokens: { save(id: string, token: string): void; read(id: string): string; remove(id: string): void };
   // The inbound sources' keys and the check of a request's signature (docs/design/triggers.md §2.2).
   inbounds: Inbounds;
   projectDirectory?: ReturnType<typeof createProjectDirectory>;
@@ -2103,14 +2087,6 @@ export function createHttp(options: HttpOptions) {
         active_review_id: activeRev?.id ?? null,
         active_review_state: activeRev?.state ?? null,
       },
-      // A gate or curation Task belongs to no project: what it works on, the project it came from
-      // and the projects its material carries (knowledge §3).
-      knowledge: ledger.knowledgeTaskView(task.id),
-      // The skills it names (knowledge §4.1), as they are now: one retired since stops its next round.
-      skills: namedSkillsOf(task).map((id) => {
-        const entry = isDirectorySkillId(id) ? ledger.getDirectorySkillEntry(id) : ledger.getEntry(id);
-        return entry === undefined ? { id, title: null, revision: null, state: null } : { id, title: entry.title, revision: entry.revision, state: entry.state };
-      }),
       summary: taskSum,
       work: { ...present({ ...work, summary: workSum }, { leadNames, handoffs, attentionCtx }), summary: workSum },
       children: childrenRows.map((child) => {
@@ -2203,7 +2179,6 @@ export function createHttp(options: HttpOptions) {
       return card.answered_by === 'router' || card.answered_by === 'auto';
     }).length;
     const aiUnreviewed = answeredVisible.filter(isUnreviewedAiDecision).length;
-    const knowledgeAwaiting = ledger.listProposals({ state: 'awaiting_owner' }).length;
     const pendingJoins = options.nodes.pendingJoins().length;
     const taskTitleById = new Map(all.map((task) => [task.id, task.title]));
     const outboxFailures = ledger.outbox.listGivenUp().map((row) => {
@@ -2234,7 +2209,6 @@ export function createHttp(options: HttpOptions) {
         ready: works.filter(({ summary }) => summary.dot === 'ready').length,
         ended_7d: ended7d,
         ended_total: endedTotal,
-        knowledge_awaiting: knowledgeAwaiting,
         pending_joins: pendingJoins,
         pool_outdated_nodes: poolVersions.outdated_nodes,
         pool_unreported_nodes: poolVersions.unreported_nodes,
@@ -2280,7 +2254,7 @@ export function createHttp(options: HttpOptions) {
     const request = (async () => {
       const task = ledger.getTask(taskId);
       if (task.state !== 'ready' || task.project_id === null) throw new InputError('任务不在待验收状态');
-      if (task.review_of_json || task.landing_json || task.knowledge_json) throw new InputError('系统任务不能再发起复核');
+      if (task.review_of_json || task.landing_json) throw new InputError('系统任务不能再发起复核');
       const active = () => activeReview(taskId);
       const prior = active();
       if (prior) return prior.id;
@@ -3504,7 +3478,7 @@ export function createHttp(options: HttpOptions) {
       ...(body.default_source_id !== undefined ? { default_source_id: body.default_source_id === null || body.default_source_id === '' ? null : String(body.default_source_id) } : {}),
       ...(body.default_machine_id !== undefined ? { default_machine_id: body.default_machine_id === null || body.default_machine_id === '' ? null : String(body.default_machine_id) } : {}),
       ...(body.default_pool_id !== undefined ? { default_pool_id: body.default_pool_id === null || body.default_pool_id === '' ? null : String(body.default_pool_id) } : {}),
-      ...(Array.isArray(body.knowledge_prefixes) ? { knowledge_prefixes: body.knowledge_prefixes as string[] } : {}),
+      ...(Array.isArray(body.wiki_prefixes) ? { wiki_prefixes: body.wiki_prefixes as string[] } : {}),
       ...(body.grants_override !== undefined ? { grants_override: body.grants_override === null ? null : (body.grants_override as string[]) } : {}),
       ...(body.dormant_after_days !== undefined ? { dormant_after_days: body.dormant_after_days === null || body.dormant_after_days === '' ? null : Number(body.dormant_after_days) } : {}),
       ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}),
@@ -3529,7 +3503,7 @@ export function createHttp(options: HttpOptions) {
       ...(body.default_source_id !== undefined ? { default_source_id: body.default_source_id === null || body.default_source_id === '' ? null : String(body.default_source_id) } : {}),
       ...(body.default_machine_id !== undefined ? { default_machine_id: body.default_machine_id === null || body.default_machine_id === '' ? null : String(body.default_machine_id) } : {}),
       ...(body.default_pool_id !== undefined ? { default_pool_id: body.default_pool_id === null || body.default_pool_id === '' ? null : String(body.default_pool_id) } : {}),
-      ...(Array.isArray(body.knowledge_prefixes) ? { knowledge_prefixes: body.knowledge_prefixes as string[] } : {}),
+      ...(Array.isArray(body.wiki_prefixes) ? { wiki_prefixes: body.wiki_prefixes as string[] } : {}),
       ...(body.grants_override !== undefined ? { grants_override: body.grants_override === null ? null : (body.grants_override as string[]) } : {}),
       ...(body.dormant_after_days !== undefined ? { dormant_after_days: body.dormant_after_days === null || body.dormant_after_days === '' ? null : Number(body.dormant_after_days) } : {}),
       ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}),
@@ -4670,8 +4644,6 @@ export function createHttp(options: HttpOptions) {
         // The endings of a spawned or pool machine, each its own fact (nodes.md §1.3, node-pools.md).
         ends: machine.ephemeral === true || machine.poolId !== undefined ? machineEnds(machine, machine.inviteId === undefined ? undefined : ledger.getInvite(machine.inviteId), rounds.unread) : null,
         executors,
-        // What it did with the global entry, as it said (knowledge §4.3).
-        entry: options.nodes.reportedEntry(machine.id),
         // Read-only metadata index of non-mirror local skills on this node (zero body/scripts).
         local_skills: options.nodes.reportedSkills?.(machine.id)?.local_skills ?? [],
         // What version it runs and what it is doing about being behind this host (§1.4).
@@ -4786,8 +4758,6 @@ export function createHttp(options: HttpOptions) {
       cursor: typeof body.cursor === 'string' ? body.cursor : null,
       // What the machine read from its own executors, as it reported it (nodes.md §1.2).
       ...(body.executors === undefined ? {} : { executors: body.executors }),
-      // What it did with the global entry content it was last given (knowledge §4.3).
-      ...(body.entry === undefined ? {} : { entry: body.entry }),
       ...(body.skills === undefined ? {} : { skills: body.skills }),
       // How the sign-ins it runs are going (service/sign-ins.ts).
       ...(body.sign_ins === undefined ? {} : { sign_ins: body.sign_ins }),
@@ -4801,32 +4771,18 @@ export function createHttp(options: HttpOptions) {
       response.flushHeaders();
     });
     if (response.writableEnded || response.destroyed) return;
-    // The content in force when the answer goes out, to a machine whose copy is behind it. A
-    // client that reports no entry is from before it, and is never given one.
-    const said = body.entry as { digest?: unknown } | undefined;
-    // A content that cannot be read now waits for a later poll: it never fails this one.
-    let entry: NodeEntryContent | undefined;
-    try {
-      entry = said === undefined ? undefined : options.globalEntry?.content();
-    } catch {
-      entry = undefined;
-    }
     const saidSkills = body.skills as { digest?: unknown } | undefined;
     let skillsManifest: NodeSkillsManifest | undefined;
     if (saidSkills !== undefined) {
       try {
         const registry = ledger.skillRegistry();
-        const entryMachines = ledger.entryMachines();
-        const activeSkillEntries = ledger.listEntries().filter((each) => each.kind === 'skill');
-        const activeLedgerIds = new Set(activeSkillEntries.map((each) => each.id));
-        const activeSkillRevisions = activeSkillEntries.map((each) => `${each.id}@${each.revision}`).sort();
+        // Nothing materializes a skill from a ledger entry any more (the SQLite library is gone):
+        // every skill on disk is authorized by its own registry binding, so no entry id and no
+        // per-entry machine list applies to any of them.
         const skillsDir = ledger.skillsDirPath();
         skillsManifest = skillsManifestCache.getForMachine({
           skillsDir,
           registry,
-          entryMachines,
-          activeLedgerIds,
-          activeSkillRevisions,
           skillsDiskRevision: ledger.skillsDiskRevision(),
           machineId: node.id,
         });
@@ -4855,7 +4811,6 @@ export function createHttp(options: HttpOptions) {
       quota_timeout_ms: options.nodeQuotaReadTimeoutMs(),
       // Read as the answer goes out: a sign-in this answer starts is already in it.
       sign_ins: options.signIns?.listFor(node.id) ?? [],
-      ...(entry === undefined || said?.digest === entry.digest ? {} : { entry }),
       ...(skillsManifest === undefined || saidSkills?.digest === skillsManifest.digest ? {} : { skills: skillsManifest }),
     };
     if (response.headersSent) response.end(JSON.stringify(answer));
@@ -4950,7 +4905,6 @@ export function createHttp(options: HttpOptions) {
     } catch {
       return null;
     }
-    if (snapshot.knowledge_task) return null;
     const readOnly = task.review_of_json !== null;
     return {
       projectId: task.project_id,
@@ -4995,8 +4949,8 @@ export function createHttp(options: HttpOptions) {
     // github.com source, and for a read-only one on a machine whose client destroys it before the
     // Worker (see runNeedsGitHubToken).
     const githubToken = runNeedsGitHubToken(run, supportsIndependentReview(node.id)) ? (options.github?.readToken() ?? null) : null;
-    // Ephemeral run-scoped Knowledge MCP token rides the same secure channel for zero-config
-    // Worker access to project rules & authorized Git LLM Wikis (revoked automatically on run end).
+    // Ephemeral run-scoped Wiki MCP token rides the same secure channel for zero-config
+    // Worker access to the project's authorized Git Wikis (revoked automatically on run end).
     const mcpSpec = options.runKnowledgeAuth ? runKnowledgeMcpSpec(run) : null;
     const knowledgeToken = mcpSpec
       ? options.runKnowledgeAuth!.issue({
@@ -5004,7 +4958,7 @@ export function createHttp(options: HttpOptions) {
           taskId: run.task_id,
           projectId: mcpSpec.projectId,
           executor: mcpSpec.executor,
-          grants: mcpSpec.readOnly ? ['read'] : ['read', 'propose'],
+          grants: mcpSpec.readOnly ? ['read'] : ['read', 'write'],
           ...(mcpSpec.ttlMs === undefined ? {} : { ttlMs: mcpSpec.ttlMs }),
         })
       : null;
@@ -5143,8 +5097,6 @@ export function createHttp(options: HttpOptions) {
     const packed = packAuthorizedSkillBundle({
       skillsDir: ledger.skillsDirPath(),
       registry: ledger.skillRegistry(),
-      entryMachines: ledger.entryMachines(),
-      activeLedgerIds: new Set(ledger.listEntries().filter((each) => each.kind === 'skill').map((each) => each.id)),
       machineId: node.id,
       slug,
     });
@@ -6018,7 +5970,6 @@ export function createHttp(options: HttpOptions) {
           pools,
           invites: ledger.listInvites().map(inviteView),
           host_machine: ledger.hostMachine(),
-          host_entry: options.globalEntry?.hostReport() ?? null,
           host_version: options.releases.version,
           public_url: options.publicUrl?.() || null,
         });
@@ -6227,21 +6178,25 @@ export function createHttp(options: HttpOptions) {
     { method: 'GET', path: `${NODE_SKILLS_PACKAGE_PREFIX}/:slug`, node: true, outside: true, handle: nodeSkillPackage },
     // What the owner does about them from the console.
     { method: 'GET', path: '/api/node/joins', outside: true, handle: listJoins },
-    { method: 'GET', path: '/api/knowledge', outside: true, handle: ({ response }) => sendJson(response, 200, knowledgePage()) },
+    // The host's own skills/ directory as the console reads it (knowledge §4.1): every
+    // `<slug>/SKILL.md` with its binding, so a skill that is switched off or bound to no
+    // project is still the owner's to switch back on. `PUT /api/skills/registry/:slug` is the
+    // only writer; a machine's own skills are reported per machine by `/api/machines`.
     {
-      method: 'GET', path: '/api/knowledge/effective', outside: true,
-      handle: ({ url, response }) => {
-        const projectId = url.searchParams.get('project_id');
-        const machineId = url.searchParams.get('machine_id');
-        sendJson(response, 200, ledger.effectiveContext(
-          projectId === null || projectId === '' ? null : projectId,
-          knowledgeLimits(options.settings),
-          machineId === null || machineId === '' ? null : machineId,
-        ));
+      method: 'GET', path: '/api/skills', outside: true,
+      handle: ({ response }) => {
+        const scan = ledger.scanSkills();
+        sendJson(response, 200, {
+          dir: scan.dir,
+          skills: scan.skills,
+          ignored: scan.ignored,
+          registry: ledger.skillRegistry(),
+        });
       },
     },
+    // Which projects and machines may use one skill in the directory (knowledge §4.1).
     {
-      method: 'PUT', path: '/api/knowledge/registry/:slug', outside: true,
+      method: 'PUT', path: '/api/skills/registry/:slug', outside: true,
       handle: async ({ request, response, params }) => {
         requireSteady('修改技能绑定');
         let slug: string;
@@ -6253,80 +6208,6 @@ export function createHttp(options: HttpOptions) {
         const binding = ledger.putSkillBinding(slug, await readJson(request), { actor: CONSOLE_ACTOR });
         sendJson(response, 200, { slug, binding });
       },
-    },
-    {
-      method: 'PUT', path: '/api/knowledge/entries/:id/machines', outside: true,
-      handle: async ({ request, response, params }) => {
-        requireSteady('修改条目可用机器');
-        const machineIds = ledger.putEntryMachines(params[0]!, await readJson(request), { actor: CONSOLE_ACTOR });
-        sendJson(response, 200, { entry_id: params[0]!, machine_ids: machineIds });
-      },
-    },
-    {
-      method: 'POST', path: '/api/knowledge/proposals/review-all', outside: true,
-      handle: ({ response }) => sendJson(response, 200, ledger.markAllReviewed(CONSOLE_ACTOR)),
-    },
-    { method: 'GET', path: '/api/knowledge/proposals/:id', outside: true, handle: ({ response, params }) => sendJson(response, 200, proposalPage(params[0]!)) },
-    {
-      method: 'POST', path: '/api/knowledge/proposals', outside: true,
-      handle: async ({ request, response }) => sendJson(response, 201, ledger.propose(await readJson(request), ownerProposer, { actor: CONSOLE_ACTOR })),
-    },
-    { method: 'POST', path: '/api/knowledge/proposals/:id/:action(decide|amend|review)', outside: true, handle: knowledgeAction },
-    { method: 'GET', path: '/api/knowledge/entries/:id', outside: true, handle: ({ response, params }) => sendJson(response, 200, entryPage(params[0]!)) },
-    {
-      method: 'POST', path: '/api/knowledge/entries/:id/retire', outside: true,
-      handle: async ({ request, response, params }) => {
-        const body = await readJson(request);
-        ledger.retireEntry(params[0]!, { reason: body.reason, replacedBy: body.replaced_by, revision: body.revision }, { actor: CONSOLE_ACTOR });
-        sendJson(response, 200, { entry: ledger.getEntry(params[0]!) });
-      },
-    },
-    // The owner's explicit import of the old skill files (knowledge §6): a preview, or the import.
-    // Local-only: reads a filesystem path on this machine, so never exposed on the outside listener.
-    {
-      method: 'POST', path: '/api/knowledge/skills/import',
-      handle: async ({ request, response }) => {
-        const body = await readJson(request);
-        const dir = typeof body.dir === 'string' && body.dir.trim() !== '' ? body.dir.trim() : options.skillFolder;
-        if (!isAbsolute(dir)) throw new InputError('目录要写完整路径：' + dir);
-        sendJson(response, 200, importSkills(ledger, dir, { actor: CONSOLE_ACTOR }, { dryRun: body.dry_run === true }));
-      },
-    },
-    { method: 'POST', path: '/api/knowledge/entry/repair', outside: true, handle: ({ request, response }) => repairKnowledgeEntry(request, response) },
-    { method: 'POST', path: '/api/knowledge/clients', outside: true, handle: addKnowledgeClient },
-    { method: 'GET', path: '/api/knowledge/clients/:id/token', outside: true, handle: knowledgeClientToken },
-    { method: 'POST', path: '/api/knowledge/clients/:id/rotate', outside: true, handle: rotateKnowledgeClient },
-    { method: 'POST', path: '/api/knowledge/clients/:id/revoke', outside: true, handle: revokeKnowledgeClient },
-    {
-      method: 'GET', path: '/api/knowledge/export.jsonl', outside: true,
-      handle: ({ url, response }) => {
-        const includeRetired = url.searchParams.get('include_retired') === '1';
-        const content = ledger.exportKnowledgeJsonl({ includeRetired });
-        response.writeHead(200, {
-          'Content-Type': 'application/x-ndjson; charset=utf-8',
-          'Content-Disposition': 'attachment; filename="tycho-knowledge.jsonl"',
-        });
-        response.end(content);
-      },
-    },
-    {
-      method: 'POST', path: '/api/knowledge/import.jsonl', outside: true,
-      handle: async ({ request, response }) => {
-        const body = await readJson(request);
-        const jsonl = typeof body.jsonl === 'string' ? body.jsonl : '';
-        const targetProjectIds = body.target_project_ids === undefined
-          ? undefined
-          : (body.target_project_ids === null ? null : (Array.isArray(body.target_project_ids) ? body.target_project_ids as string[] : undefined));
-        sendJson(response, 200, ledger.importKnowledgeJsonl(jsonl, {
-          dryRun: body.dry_run === true,
-          ...(targetProjectIds !== undefined ? { targetProjectIds } : {}),
-          ctx: { actor: CONSOLE_ACTOR },
-        }));
-      },
-    },
-    {
-      method: 'GET', path: '/api/knowledge/dotfiles-boundary', outside: true,
-      handle: ({ response }) => sendJson(response, 200, inspectDotfilesBoundary()),
     },
     // Built-in generic Git-backed Host Skill Sources
     {
@@ -6446,6 +6327,7 @@ export function createHttp(options: HttpOptions) {
           default_access: body.default_access,
           default_path_prefixes: body.default_path_prefixes,
           defaultWritePolicy: body.defaultWritePolicy, writeRules: body.writeRules,
+          ...(Object.hasOwn(body, 'is_default') ? { is_default: body.is_default } : {}),
           autoSync: body.auto_sync !== false,
         }, { actor: CONSOLE_ACTOR }));
       },
@@ -6457,6 +6339,7 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, {
           vault: ledger.wiki.updateVault(id!, {
             defaultWritePolicy: body.defaultWritePolicy, writeRules: body.writeRules,
+            ...(Object.hasOwn(body, 'is_default') ? { is_default: body.is_default } : {}),
             ...(Object.hasOwn(body, 'auto_push') ? { auto_push: body.auto_push } : {}),
             ...(Object.hasOwn(body, 'branch') ? { branch: body.branch } : {}),
             ...(Object.hasOwn(body, 'description') ? { description: body.description } : {}),
@@ -6570,7 +6453,7 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, await ledger.wiki.reviewProposal(id!, { action, ...(typeof body.reason === 'string' ? { reason: body.reason } : {}) }, { actor: CONSOLE_ACTOR }));
       },
     },
-    // Cross-project pinned refs & intra-project task artifact contracts
+    // Intra-project task artifact contracts
     {
       method: 'GET', path: '/api/projects/:id/collaboration', outside: true,
       handle: ({ response, params: [id] }) => {
@@ -6588,37 +6471,9 @@ export function createHttp(options: HttpOptions) {
           }
         }
         sendJson(response, 200, {
-          incoming_refs: ledger.collaboration.listCrossProjectRefs({ projectId: id!, direction: 'incoming', includeRevoked: true }),
-          outgoing_refs: ledger.collaboration.listCrossProjectRefs({ projectId: id!, direction: 'outgoing', includeRevoked: true }),
           contracts,
           task_titles: taskTitles,
           wiki_vaults: ledger.wiki.listProjectVaults(id!),
-        });
-      },
-    },
-    {
-      method: 'POST', path: '/api/projects/:id/refs', outside: true,
-      handle: async ({ request, response, params: [id] }) => {
-        const body = await readJson(request);
-        sendJson(response, 201, {
-          ref: ledger.collaboration.grantCrossProjectRef({
-            source_project_id: id!,
-            target_project_id: body.target_project_id,
-            ref_kind: body.ref_kind,
-            source_ref_id: body.source_ref_id,
-            pinned_version: body.pinned_version,
-            title: body.title,
-            summary: body.summary,
-          }, { actor: CONSOLE_ACTOR }),
-        });
-      },
-    },
-    {
-      method: 'POST', path: '/api/collaboration/refs/:refId/revoke', outside: true,
-      handle: async ({ request, response, params: [refId] }) => {
-        const body = await readJson(request);
-        sendJson(response, 200, {
-          ref: ledger.collaboration.revokeCrossProjectRef(refId!, typeof body.reason === 'string' ? body.reason : undefined, { actor: CONSOLE_ACTOR }),
         });
       },
     },
@@ -6678,26 +6533,43 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, { ok: true });
       },
     },
-    // The knowledge MCP: on this machine by its own token (RPC + Streamable HTTP JSON-RPC 2.0),
-    // from a machine elsewhere by that machine's node token plus the MCP token in a header of its own.
-    { method: 'POST', path: '/api/knowledge/mcp', knowledge: true, handle: ({ request, response, client, runSession }) => knowledgeCall(request, response, client, '', runSession) },
-    { method: 'POST', path: '/api/knowledge/mcp/stream', knowledge: true, handle: ({ request, response, client, runSession }) => knowledgeStreamMcp(request, response, client, '', runSession) },
+    // The Wiki MCP: on this machine by the run's own Wiki token (RPC + Streamable HTTP JSON-RPC
+    // 2.0), from a machine elsewhere by that machine's node token plus the Wiki token in a header
+    // of its own.
+    { method: 'POST', path: '/api/wiki/mcp', wiki: true, handle: ({ request, response, runSession }) => wikiCall(request, response, runSession, '') },
+    { method: 'POST', path: '/api/wiki/mcp/stream', wiki: true, handle: ({ request, response, runSession }) => wikiStreamMcp(request, response, runSession, '') },
+    {
+      method: 'POST', path: '/api/node/wiki/mcp', node: true, outside: true,
+      handle: ({ request, response, node }) => {
+        const auth = resolveWikiCaller(wikiTokenHeader(request));
+        if (!auth) throw new HttpError(401, '知识令牌无效：它被吊销了，或者填错了。派发这一轮的机器会自己拿新的');
+        return wikiCall(request, response, auth, '（机器 ' + node.id + '）');
+      },
+    },
+    {
+      method: 'POST', path: '/api/node/wiki/mcp/stream', node: true, outside: true,
+      handle: ({ request, response, node }) => {
+        const auth = resolveWikiCaller(wikiTokenHeader(request));
+        if (!auth) throw new HttpError(401, '知识令牌无效：它被吊销了，或者填错了。派发这一轮的机器会自己拿新的');
+        return wikiStreamMcp(request, response, auth, '（机器 ' + node.id + '）');
+      },
+    },
+    // One version of the old node paths, for a machine that has not taken the rename yet. The
+    // old header name is still read there; nothing is registered at a host-level old path.
     {
       method: 'POST', path: '/api/node/knowledge/mcp', node: true, outside: true,
       handle: ({ request, response, node }) => {
-        const header = request.headers['x-tycho-knowledge-token'];
-        const auth = typeof header === 'string' ? resolveKnowledgeCaller(header) : undefined;
-        if (!auth) throw new HttpError(401, '知识令牌无效：它被吊销了，或者填错了。到控制台的知识页重新签发');
-        return knowledgeCall(request, response, auth.client, '（机器 ' + node.id + '）', auth.runSession);
+        const auth = resolveWikiCaller(wikiTokenHeader(request));
+        if (!auth) throw new HttpError(401, '知识令牌无效：它被吊销了，或者填错了。派发这一轮的机器会自己拿新的');
+        return wikiCall(request, response, auth, '（机器 ' + node.id + '）');
       },
     },
     {
       method: 'POST', path: '/api/node/knowledge/mcp/stream', node: true, outside: true,
       handle: ({ request, response, node }) => {
-        const header = request.headers['x-tycho-knowledge-token'];
-        const auth = typeof header === 'string' ? resolveKnowledgeCaller(header) : undefined;
-        if (!auth) throw new HttpError(401, '知识令牌无效：它被吊销了，或者填错了。到控制台的知识页重新签发');
-        return knowledgeStreamMcp(request, response, auth.client, '（机器 ' + node.id + '）', auth.runSession);
+        const auth = resolveWikiCaller(wikiTokenHeader(request));
+        if (!auth) throw new HttpError(401, '知识令牌无效：它被吊销了，或者填错了。派发这一轮的机器会自己拿新的');
+        return wikiStreamMcp(request, response, auth, '（机器 ' + node.id + '）');
       },
     },
     { method: 'PUT', path: '/api/tasks/:id/dispatch', outside: true, handle: ({ request, response, params }) => putTaskDispatch(request, response, params[0]!) },
@@ -7168,12 +7040,12 @@ export function createHttp(options: HttpOptions) {
       await found.route.handle(asked);
       return;
     }
-    if (found && isKnowledgeRoute(found.route)) {
+    if (found && isWikiRoute(found.route)) {
       if (!LOOPBACK.has(request.socket.remoteAddress ?? '')) throw new HttpError(403, '知识服务只接受本机请求；别的机器经它自己的节点通道来');
       const header = request.headers.authorization ?? '';
-      const auth = header.startsWith('Bearer ') ? resolveKnowledgeCaller(header.slice(7)) : undefined;
-      if (!auth) throw new HttpError(401, '知识令牌无效：它被吊销了，或者填错了。到控制台的知识页重新签发');
-      await found.route.handle({ ...asked, client: auth.client, ...(auth.runSession ? { runSession: auth.runSession } : {}) });
+      const auth = header.startsWith('Bearer ') ? resolveWikiCaller(header.slice(7)) : undefined;
+      if (!auth) throw new HttpError(401, '知识令牌无效：它被吊销了，或者填错了。派发这一轮的机器会自己拿新的');
+      await found.route.handle({ ...asked, runSession: auth });
       return;
     }
     if (found && isInboundRoute(found.route)) {
@@ -7228,7 +7100,7 @@ export function createHttp(options: HttpOptions) {
         }
       }
     }
-    if (found && !isNodeRoute(found.route) && !isKnowledgeRoute(found.route) && !isInboundRoute(found.route)) {
+    if (found && !isNodeRoute(found.route) && !isWikiRoute(found.route) && !isInboundRoute(found.route)) {
       const browserRoute = found.route;
       await browserRoute.handle({ ...asked, visitor });
       return;
@@ -7239,266 +7111,56 @@ export function createHttp(options: HttpOptions) {
     throw new HttpError(404, '没有这个接口');
   }
 
-  // ---- Knowledge (docs/design/knowledge-and-skills.md §2–§4) ----
+  // ---- Wiki MCP (docs/design/knowledge-and-skills.md §4.3) ----
 
-  // What the knowledge page lists (§3): what waits for the owner's say, what took effect
-  // unreviewed, every proposal newest first, every entry with its revision in force, the MCP
-  // clients, and the names the page shows scopes, roles and executors by.
-  function knowledgePage() {
-    const summary = ({ evidence, ...proposal }: ReturnType<typeof ledger.getProposal>) => ({ ...proposal, evidence_count: evidence.length, verified_count: evidence.filter(({ verified }) => verified).length });
-    const scan = ledger.scanSkills();
-    return {
-      // project-sessions §6: what the upgrade could not carry over is listed, not left unseen.
-      legacy: ledger.legacyDecisions(),
-      awaiting: ledger.listProposals({ state: 'awaiting_owner' }).map(summary),
-      to_review: ledger.reviewQueue().map(summary),
-      proposals: ledger.listProposals().map(summary),
-      entries: ledger.listEntries({ includeRetired: true }),
-      directory_skills: scan.skills,
-      ignored_skills: scan.ignored,
-      skills_dir: scan.dir || options.skillFolder,
-      entry_machines: ledger.entryMachines(),
-      machines: ledger.listMachines().filter((machine) => machine.leftAt === undefined && machine.poolId === undefined && !machine.ephemeral).map(({ id, host }) => ({ id, host })),
-      public_url: options.publicUrl?.() || null,
-      clients: ledger.listClients(),
-      projects: ledger.listProjects().map(({ id, name }) => ({ id, name })),
-      executors: options.accounts.executors,
-      // Where the old skill files were kept by default: what an import reads unless told otherwise.
-      skill_folder: options.skillFolder,
-    };
+  // The token a Wiki MCP call shows: the header it goes by now, or the one a machine that has not
+  // taken the rename yet still sends. Nothing else authenticates these routes.
+  function wikiTokenHeader(request: IncomingMessage): string {
+    const header = request.headers['x-tycho-wiki-token'] ?? request.headers['x-tycho-knowledge-token'];
+    return typeof header === 'string' ? header : '';
   }
 
-  // One proposal in full, with what it costs (§5.2): each input at the revision it pinned and as
-  // it is now, the lines its change drops, and how each project and role's generated input moves.
-  function proposalPage(id: string) {
-    const proposal = ledger.getProposal(id);
-    const change = proposal.final ?? proposal.change;
-    return {
-      proposal,
-      inputs: change.inputs.map((input) => ({ ...input, pinned: ledger.readRevision(input.knowledge_id, input.revision) ?? null, now: ledger.getEntry(input.knowledge_id) ?? null })),
-      impact: ledger.proposalImpact(id),
-      ...(proposal.gate_task_id === null ? {} : { gate_task: (({ id: taskId, state, reason }) => ({ id: taskId, state, reason }))(ledger.getTask(proposal.gate_task_id)) }),
-    };
+  // A Wiki token is a round's own, minted when the machine took its credentials and revoked when
+  // the round ended: it names the project it is bound to, and its grants, and nothing else.
+  function resolveWikiCaller(token: string): RunKnowledgeSession | undefined {
+    return token === '' ? undefined : options.runKnowledgeAuth?.authenticate(token);
   }
 
-  function entryPage(id: string) {
-    const entry = ledger.getEntry(id);
-    if (!entry) throw new HttpError(404, '没有这个条目：' + id);
-    return {
-      entry,
-      revisions: ledger.revisionsOf(id).map((revision) => {
-        const { evidence, proposed_by, source } = ledger.getProposal(revision.proposal_id);
-        return { ...revision, proposed_by, source, evidence };
-      }),
-    };
+  // Who is asking, in the shape the library authorizes against: the project comes from the round's
+  // token, never from an argument, so no argument can widen it.
+  function wikiCaller(session: RunKnowledgeSession, via: string): Caller {
+    return { ctx: { actor: 'worker:' + session.name }, projectId: session.projectId, source: 'mcp', proposedBy: session.name + via };
   }
 
-  const ownerProposer: Proposer = { source: 'console', by: CONSOLE_ACTOR, client: 'console', writers: [] };
+  // The four tools this token's grants open, and no others.
+  const wikiToolsFor = (session: RunKnowledgeSession) => library.filter(({ grant }) => session.grants.includes(grant));
 
-  async function knowledgeAction({ request, response, params: [id, action] }: Asked & { visitor: Visitor }): Promise<void> {
-    const body = await readJson(request);
-    const ctx: Ctx = { actor: CONSOLE_ACTOR };
-    switch (action) {
-      case 'decide': {
-        const { decision, digest, note } = body as { decision?: unknown; digest?: unknown; note?: unknown };
-        if (decision !== 'approve' && decision !== 'reject') throw new InputError('只能同意或驳回');
-        if (typeof digest !== 'string') throw new InputError('要带上你看到的变更摘要');
-        sendJson(response, 200, ledger.decideProposal(id!, { decision, digest, ...(typeof note === 'string' ? { note } : {}), via: 'console' }, ctx));
-        return;
-      }
-      case 'amend':
-        sendJson(response, 201, { id: ledger.amendProposal(id!, body, ctx) });
-        return;
-      case 'review':
-        ledger.markReviewed(id!, ctx);
-        sendJson(response, 200, { proposal: ledger.getProposal(id!) });
-        return;
-      default:
-        throw new HttpError(404, '没有这个接口');
-    }
-  }
-
-  const ENTRY_REPAIR_TIMEOUT_MS = 20_000;
-
-  async function repairKnowledgeEntry(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const body = await readJson(request);
-    const target = typeof body.target === 'string' ? body.target.trim() : '';
-    const executor = typeof body.executor === 'string' ? body.executor.trim() : '';
-    const action = body.action;
-    if (target === '') throw new InputError('缺少要修复的目标机器：target');
-    if (executor === '') throw new InputError('缺少要修复的执行器：executor');
-    if (!isEntryRepairAction(action)) throw new InputError('不支持的入口修复方式，只能是 coexist、backup_takeover 或 resync');
-    if (!options.globalEntry) throw new HttpError(503, '这个服务没有开启全局知识入口管理');
-
-    if (target === 'host') {
-      if (!options.globalEntry.repairHost) throw new HttpError(503, '这个服务不支持修复主机本机全局入口');
-      let result: NodeRepairEntryResult;
-      try {
-        result = options.globalEntry.repairHost(executor, action);
-      } catch (error) {
-        if (error instanceof HttpError || error instanceof InputError) throw error;
-        throw new HttpError(409, (error as Error).message);
-      }
-      stream.publish('changed', {});
-      sendJson(response, 200, {
-        status: result.status,
-        ...(result.backup_path === undefined ? {} : { backup_path: result.backup_path }),
-        report: result.report,
-      });
-      return;
-    }
-
-    const machine = ledger.listMachines().find((each) => each.uid === target)
-      ?? ledger.listMachines().find((each) => each.id === target);
-    if (!machine) throw new HttpError(404, `没有找到这台机器：${target}`);
-    if (!options.nodes.send) throw new HttpError(503, '这个服务不支持向远端机器发送入口修复命令');
-    if (!options.nodes.connected(machine.id)) throw new HttpError(409, '这台机器当前离线，上线后才能修复入口');
-
-    const content = options.globalEntry.content();
-    let raw: unknown;
-    try {
-      raw = await options.nodes.send(machine.id, { kind: 'repair_entry', executor, action, content }, ENTRY_REPAIR_TIMEOUT_MS);
-    } catch (error) {
-      if (error instanceof NodeAway) throw new HttpError(409, '这台机器当前离线，上线后才能修复入口');
-      if (error instanceof NodeCommandTimeout) throw new HttpError(504, `机器 ${machine.id} 响应超时，请稍后重试`);
-      if (error instanceof NodeRefused) {
-        if (error.message.includes('不认识的命令')) {
-          throw new HttpError(409, '该机器节点客户端版本较旧，等它空闲自动换版后即可支持一键修复');
-        }
-        throw new HttpError(409, error.message);
-      }
-      throw error;
-    }
-    const result = raw as Partial<NodeRepairEntryResult> | null;
-    if (result === null || typeof result !== 'object' || !result.status || !result.report) {
-      throw new HttpError(502, `机器 ${machine.id} 回报的入口修复结果格式不正确`);
-    }
-    if (options.nodes.setEntryReport) {
-      try {
-        options.nodes.setEntryReport(machine.id, result.report);
-      } catch (error) {
-        throw new HttpError(502, `机器 ${machine.id} 回报的入口状态格式不正确：${(error as Error).message}`);
-      }
-    }
-    stream.publish('changed', {});
-    sendJson(response, 200, {
-      status: result.status,
-      ...(typeof result.backup_path === 'string' && result.backup_path !== '' ? { backup_path: result.backup_path } : {}),
-      report: result.report,
-    });
-  }
-
-  async function addKnowledgeClient({ request, response }: Asked & { visitor: Visitor }): Promise<void> {
-    const body = await readJson(request);
-    const { id, token } = ledger.addClient({ name: body.name, executor: body.executor, grants: body.grants }, options.accounts.executors, { actor: CONSOLE_ACTOR });
-    try {
-      options.knowledgeTokens.save(id, token);
-    } catch (err) {
-      log('知识令牌没能存下来：' + String(err));
-    }
-    // Shown once here, and again only to the owner on this page.
-    sendJson(response, 201, { client: ledger.listClients().find((client) => client.id === id), token });
-  }
-
-  function knowledgeClientToken({ response, params: [id] }: Asked & { visitor: Visitor }): void {
-    const client = ledger.listClients().find((each) => each.id === id);
-    if (!client || client.revoked_at !== null) throw new HttpError(404, '没有这个客户端，或者它已经吊销了');
-    const token = options.knowledgeTokens.read(id!);
-    if (token === '') throw new HttpError(404, '这个客户端的令牌文件不在了：吊销它，再签发一个');
-    sendJson(response, 200, { token });
-  }
-
-  function rotateKnowledgeClient({ response, params: [id] }: Asked & { visitor: Visitor }): void {
-    const { token } = ledger.rotateClient(id!, { actor: CONSOLE_ACTOR });
-    try {
-      options.knowledgeTokens.save(id!, token);
-    } catch (err) {
-      log('轮换后保存知识令牌失败：' + String(err));
-    }
-    sendJson(response, 200, { client: ledger.listClients().find((client) => client.id === id), token });
-  }
-
-  function revokeKnowledgeClient({ response, params: [id] }: Asked & { visitor: Visitor }): void {
-    ledger.revokeClient(id!, { actor: CONSOLE_ACTOR });
-    try {
-      options.knowledgeTokens.remove(id!);
-    } catch (err) {
-      log('吊销后删除知识令牌文件失败：' + String(err));
-    }
-    sendJson(response, 200, { ok: true });
-  }
-
-  function resolveKnowledgeCaller(token: string): { client: KnowledgeClient; runSession?: RunKnowledgeSession } | undefined {
-    const stored = ledger.clientByToken(token);
-    if (stored) return { client: stored };
-    const runSession = options.runKnowledgeAuth?.authenticate(token);
-    if (!runSession) return undefined;
-    return {
-      client: {
-        id: runSession.id,
-        created_at: new Date().toISOString(),
-        name: runSession.name,
-        executor: runSession.executor,
-        grants: [...runSession.grants],
-        revoked_at: null,
-        last_used_at: null,
-        request_count: 0,
-      },
-      runSession,
-    };
-  }
-
-  function knowledgeProposerFor(client: KnowledgeClient, via: string, runSession?: RunKnowledgeSession): Proposer {
-    if (runSession) {
-      return {
-        source: 'mcp',
-        by: runSession.name + via,
-        client: runSession.id,
-        writers: [runSession.executor],
-        taskId: runSession.taskId,
-        runId: runSession.runId,
-        projectId: runSession.projectId,
-      };
-    }
-    return { source: 'mcp', by: client.name + via, client: 'mcp:' + client.id, writers: [client.executor] };
-  }
-
-  // The knowledge MCP's one call, by a client on this machine or through a machine's node
-  // channel: knowledge/wiki tools, by the client's grants, and nothing else.
-  async function knowledgeCall(
+  // The Wiki MCP's one call, on this machine by the round's token or through a machine's node
+  // channel: the four Wiki tools, by that token's grants, and nothing else.
+  async function wikiCall(
     request: IncomingMessage,
     response: ServerResponse,
-    client: KnowledgeClient,
+    session: RunKnowledgeSession,
     via: string,
-    runSession?: RunKnowledgeSession,
   ): Promise<void> {
     const body = await readJson(request);
-    if (!runSession) ledger.touchClient(client.id);
-    const grants: readonly Grant[] = client.grants.filter((grant) => (GRANTS as readonly string[]).includes(grant));
     if (body.method === 'tools/list') {
-      sendJson(response, 200, { tools: library.filter(({ grant }) => grants.includes(grant)).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+      sendJson(response, 200, { tools: wikiToolsFor(session).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
       return;
     }
     if (body.method !== 'tools/call') throw new InputError('只支持 tools/list 和 tools/call');
-    const ctx: Ctx = { actor: (runSession ? 'worker:' : 'mcp:') + client.name };
-    sendJson(response, 200, await callLibrary(library, body.name, body.arguments, {
-      ctx,
-      proposer: knowledgeProposerFor(client, via, runSession),
-      ...(runSession ? { scopedProjectId: runSession.projectId } : {}),
-    }, grants));
+    sendJson(response, 200, await callLibrary(library, body.name, body.arguments, wikiCaller(session, via), session.grants));
   }
 
   // Standard Streamable HTTP JSON-RPC 2.0 MCP endpoint for Claude Code / Codex / Gemini / DSH
   // (speaks MCP protocol directly over HTTP without requiring a local stdio wrapper process).
-  async function knowledgeStreamMcp(
+  async function wikiStreamMcp(
     request: IncomingMessage,
     response: ServerResponse,
-    client: KnowledgeClient,
+    session: RunKnowledgeSession,
     via: string,
-    runSession?: RunKnowledgeSession,
   ): Promise<void> {
     const body = await readJson(request);
-    if (!runSession) ledger.touchClient(client.id);
     const id = body.id;
     const method = typeof body.method === 'string' ? body.method : '';
     const params = (body.params && typeof body.params === 'object' ? body.params : {}) as { protocolVersion?: string; name?: string; arguments?: unknown };
@@ -7507,7 +7169,6 @@ export function createHttp(options: HttpOptions) {
       response.end();
       return;
     }
-    const grants: readonly Grant[] = client.grants.filter((grant) => (GRANTS as readonly string[]).includes(grant));
     const reply = (result: unknown) => sendJson(response, 200, { jsonrpc: '2.0', id, result });
     const fail = (code: number, message: string) => sendJson(response, 200, { jsonrpc: '2.0', id, error: { code, message } });
 
@@ -7516,8 +7177,8 @@ export function createHttp(options: HttpOptions) {
         reply({
           protocolVersion: params.protocolVersion ?? '2025-03-26',
           capabilities: { tools: {} },
-          serverInfo: { name: KNOWLEDGE_MCP, version: '1.0' },
-          instructions: 'tycho 的知识与域 Wiki 服务：读取生效规则、按需检索 Git LLM Wiki 与提议更新。读取与提议分权；不会访问未授权项目的任务与对话。',
+          serverInfo: { name: WIKI_MCP, version: '1.0' },
+          instructions: wikiMcpInstructions(),
         });
         return;
       case 'ping':
@@ -7525,25 +7186,18 @@ export function createHttp(options: HttpOptions) {
         return;
       case 'tools/list': {
         const list = {
-          tools: library
-            .filter(({ grant }) => grants.includes(grant))
-            .map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+          tools: wikiToolsFor(session).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
         };
         reply(toJsonSchemaToolsList(list));
         return;
       }
       case 'tools/call': {
-        const ctx: Ctx = { actor: (runSession ? 'worker:' : 'mcp:') + client.name };
         const result = await callLibrary(
           library,
           params.name,
           params.arguments,
-          {
-            ctx,
-            proposer: knowledgeProposerFor(client, via, runSession),
-            ...(runSession ? { scopedProjectId: runSession.projectId } : {}),
-          },
-          grants,
+          wikiCaller(session, via),
+          session.grants,
         );
         reply(result);
         return;

@@ -1,94 +1,20 @@
-// Quiet-by-default execution facts card ("执行病历") for a Task page, with an inline editable
-// knowledge proposal form backed by `POST /api/knowledge/proposals`.
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link } from 'react-router';
-import {
-  GLOBAL_LABEL, KIND_LABELS, KNOWLEDGE_KINDS, LOADINGS, LOADING_LABELS, WHY_QUESTIONS,
-  type KnowledgeKind, type Loading, type ProposalState,
-} from '@shared/knowledge.ts';
-import type { KnowledgeProposalDraft, KnowledgeProposalDraftEvidence, TaskRunFacts } from '@shared/run-facts.ts';
-import { Card, Field, Mono, Note, Problem, SectionTitle } from '@/components/bits';
+// Quiet-by-default execution facts card ("执行病历") for a Task page.
+import { useQuery } from '@tanstack/react-query';
+import type { TaskRunFacts } from '@shared/run-facts.ts';
+import { Card, Mono, Note, SectionTitle } from '@/components/bits';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Input, Textarea } from '@/components/ui/input';
-import { Segmented } from '@/components/ui/segmented';
-import { useMounted } from '@/hooks/use-mounted';
-import { api, messageOf, post } from '@/lib/api';
+import { api } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { createRequestId } from '@/lib/ids';
-import { KNOWLEDGE, PAGE } from '@/lib/queries';
+import { PAGE } from '@/lib/queries';
 
-interface EditableProposal {
-  kind: KnowledgeKind;
-  loading: Loading;
-  title: string;
-  when_to_use: string;
-  body: string;
-  project_ids: string[] | null;
-  why: { when: string; changes: string; generalizes: string };
-  evidence: KnowledgeProposalDraftEvidence[];
-  requestId: string;
-}
-
-interface ProposalResponse {
-  id: string;
-  duplicate: boolean;
-  state: ProposalState;
-}
-
-function editableFromDraft(draft: KnowledgeProposalDraft, projectId: string | null): EditableProposal {
-  const first = draft.outputs[0];
-  return {
-    kind: draft.kind,
-    loading: draft.kind === 'skill' ? 'on_demand' : (first?.loading ?? 'on_demand'),
-    title: first?.title ?? '',
-    when_to_use: first?.when_to_use ?? '',
-    body: first?.body ?? '',
-    project_ids: first ? first.project_ids : (projectId ? [projectId] : null),
-    why: {
-      when: draft.why.when,
-      changes: draft.why.changes,
-      generalizes: draft.why.generalizes,
-    },
-    evidence: draft.evidence,
-    requestId: draft.request_id ?? createRequestId(),
-  };
-}
-
-function submittedMessageKey(state: ProposalState): string {
-  if (state === 'published') return 'tsk.facts.submittedPublished';
-  if (state === 'gating' || state === 'awaiting_owner') return 'tsk.facts.submittedQueue';
-  return 'tsk.facts.submittedGeneric';
-}
-
-export function RunFactsCard({ taskId, projectId }: { taskId: string; projectId: string | null }) {
+export function RunFactsCard({ taskId }: { taskId: string; projectId: string | null }) {
   const { t } = useI18n();
-  const client = useQueryClient();
-  const mounted = useMounted();
-  const sending = useRef(false);
-  const kindOptions = KNOWLEDGE_KINDS.map((value) => ({ value, label: KIND_LABELS[value] }));
-  const loadingOptions = LOADINGS.map((value) => ({ value, label: LOADING_LABELS[value] }));
 
   const query = useQuery({
     queryKey: [PAGE, 'task-facts', taskId],
     queryFn: () => api<TaskRunFacts>(`/api/tasks/${encodeURIComponent(taskId)}/facts`),
     retry: false,
   });
-
-  const [editing, setEditing] = useState(false);
-  const [form, setForm] = useState<EditableProposal | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [submitted, setSubmitted] = useState<ProposalResponse | null>(null);
-
-  useEffect(() => {
-    setEditing(false);
-    setForm(null);
-    setSubmitting(false);
-    setSubmitError(null);
-    setSubmitted(null);
-  }, [taskId]);
 
   const facts = query.data;
   const incompleteRuns = facts?.coverage?.incomplete_runs ?? 0;
@@ -105,61 +31,6 @@ export function RunFactsCard({ taskId, projectId }: { taskId: string; projectId:
   }
 
   const reworkRejectCount = facts.ping_pong.filter((item) => item.kind !== 'escalation').length;
-
-  const openForm = (): void => {
-    if (!facts.proposal_draft) return;
-    setForm(editableFromDraft(facts.proposal_draft, projectId ?? facts.project_id));
-    setSubmitError(null);
-    setEditing(true);
-  };
-
-  const canSubmit = form !== null
-    && form.title.trim() !== ''
-    && form.body.trim() !== '';
-
-  async function submitProposal(event: FormEvent): Promise<void> {
-    event.preventDefault();
-    if (!form || !canSubmit || sending.current) return;
-    sending.current = true;
-    setSubmitting(true);
-    setSubmitError(null);
-
-    const payload: KnowledgeProposalDraft = {
-      kind: form.kind,
-      inputs: [],
-      outputs: [
-        {
-          title: form.title.trim(),
-          when_to_use: form.when_to_use.trim(),
-          body: form.body.trim(),
-          project_ids: form.project_ids,
-          loading: form.kind === 'skill' ? 'on_demand' : form.loading,
-          roles: [],
-        },
-      ],
-      why: {
-        when: form.why.when.trim(),
-        changes: form.why.changes.trim(),
-        generalizes: form.why.generalizes.trim(),
-      },
-      evidence: form.evidence,
-      request_id: form.requestId,
-    };
-
-    try {
-      const answer = await post<ProposalResponse>('/api/knowledge/proposals', payload);
-      void client.invalidateQueries({ queryKey: KNOWLEDGE });
-      if (mounted()) {
-        setSubmitted(answer);
-        setEditing(false);
-      }
-    } catch (error) {
-      if (mounted()) setSubmitError(messageOf(error));
-    } finally {
-      sending.current = false;
-      if (mounted()) setSubmitting(false);
-    }
-  }
 
   return (
     <Card aria-label={t('tsk.facts.title')} className="grid gap-3">
@@ -232,158 +103,6 @@ export function RunFactsCard({ taskId, projectId }: { taskId: string; projectId:
           </ul>
         </div>
       ) : null}
-
-      <div className="border-t border-border pt-2.5">
-        {submitted ? (
-          <p role="status" className="text-sm text-foreground">
-            {t(submittedMessageKey(submitted.state))}
-            <Link to="/knowledge" className="font-medium underline underline-offset-2">
-              {t('tsk.facts.viewKnowledge')}
-            </Link>
-          </p>
-        ) : !editing && facts.proposal_draft ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" onClick={openForm}>{t('tsk.facts.proposeBtn')}</Button>
-            <Note className="text-xs">{t('tsk.facts.proposeHint')}</Note>
-          </div>
-        ) : editing && form ? (
-          <form onSubmit={(event) => void submitProposal(event)} className="grid gap-3">
-            <Field label={t('tsk.facts.kindLabel')}>
-              <div>
-                <Segmented
-                  label={t('tsk.facts.kindLabel')}
-                  value={form.kind}
-                  options={kindOptions}
-                  disabled={submitting}
-                  onChange={(kind) => setForm({
-                    ...form,
-                    kind,
-                    loading: kind === 'skill' ? 'on_demand' : form.loading,
-                  })}
-                />
-              </div>
-            </Field>
-
-            {form.kind === 'knowledge' ? (
-              <Field label={t('tsk.facts.loadingLabel')}>
-                <div>
-                  <Segmented
-                    label={t('tsk.facts.loadingLabel')}
-                    value={form.loading}
-                    options={loadingOptions}
-                    disabled={submitting}
-                    onChange={(loading) => setForm({ ...form, loading })}
-                  />
-                </div>
-              </Field>
-            ) : (
-              <Note className="text-xs">{t('tsk.facts.skillOnDemandNote')}</Note>
-            )}
-
-            <Field label={t('tsk.facts.titleLabel')} htmlFor="run-facts-title">
-              <Input
-                id="run-facts-title"
-                aria-label={t('tsk.facts.titleAria')}
-                value={form.title}
-                disabled={submitting}
-                onChange={(event) => setForm({ ...form, title: event.target.value })}
-              />
-            </Field>
-
-            <Field label={t('tsk.facts.whenToUseLabel')} htmlFor="run-facts-when-to-use">
-              <Textarea
-                id="run-facts-when-to-use"
-                aria-label={t('tsk.facts.whenToUseLabel')}
-                rows={2}
-                value={form.when_to_use}
-                disabled={submitting}
-                onChange={(event) => setForm({ ...form, when_to_use: event.target.value })}
-              />
-            </Field>
-
-            <Field label={t('tsk.facts.bodyLabel')} htmlFor="run-facts-body">
-              <Textarea
-                id="run-facts-body"
-                aria-label={t('tsk.facts.bodyAria')}
-                rows={5}
-                value={form.body}
-                disabled={submitting}
-                onChange={(event) => setForm({ ...form, body: event.target.value })}
-              />
-            </Field>
-
-            <Field label={WHY_QUESTIONS.when} htmlFor="run-facts-why-when">
-              <Textarea
-                id="run-facts-why-when"
-                aria-label={WHY_QUESTIONS.when}
-                rows={2}
-                value={form.why.when}
-                disabled={submitting}
-                onChange={(event) => setForm({ ...form, why: { ...form.why, when: event.target.value } })}
-              />
-            </Field>
-
-            <Field label={WHY_QUESTIONS.changes}>
-              <Textarea
-                aria-label={WHY_QUESTIONS.changes}
-                rows={2}
-                value={form.why.changes}
-                disabled={submitting}
-                onChange={(event) => setForm({ ...form, why: { ...form.why, changes: event.target.value } })}
-              />
-            </Field>
-
-            <Field label={WHY_QUESTIONS.generalizes}>
-              <Textarea
-                aria-label={WHY_QUESTIONS.generalizes}
-                rows={2}
-                value={form.why.generalizes}
-                disabled={submitting}
-                onChange={(event) => setForm({ ...form, why: { ...form.why, generalizes: event.target.value } })}
-              />
-            </Field>
-
-            <div className="grid gap-1.5 rounded-lg border border-border bg-muted/40 p-2.5 text-xs">
-              <p className="text-muted-foreground">
-                {t('tsk.facts.scopeBanner', {
-                  scope: form.project_ids === null
-                    ? GLOBAL_LABEL
-                    : t('tsk.facts.scopeProject', { projects: form.project_ids.join(t('tsk.facts.projectSep')) }),
-                })}
-              </p>
-              <p className="font-medium text-muted-foreground">{t('tsk.facts.evidenceHeading', { count: form.evidence.length })}</p>
-              <ul className="grid gap-1">
-                {form.evidence.map((ev, index) => (
-                  <li key={index} className="wrap-anywhere text-foreground">
-                    <span className="text-muted-foreground">
-                      {ev.ref
-                        ? t('tsk.facts.evidenceRefPrefix', { location: ev.location, ref: ev.ref })
-                        : t('tsk.facts.evidencePrefix', { location: ev.location })}
-                    </span>
-                    {ev.excerpt}
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            {submitError ? <Problem role="alert">{submitError}</Problem> : null}
-
-            <div className="flex flex-wrap items-center gap-2">
-              <Button type="submit" variant="primary" size="sm" disabled={submitting || !canSubmit}>
-                {submitting ? t('tsk.facts.publishing') : t('tsk.facts.publishBtn')}
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={submitting}
-                onClick={() => { setEditing(false); setSubmitError(null); }}
-              >
-                {t('common.cancel')}
-              </Button>
-            </div>
-          </form>
-        ) : null}
-      </div>
     </Card>
   );
 }

@@ -22,7 +22,7 @@ import { joinDecisionText, machineEndLines, machineSourceText, nodeReleaseText }
 import {
   MACHINE_NAME_FIXED, joinGuide, executorsCaption, executorsEmptyText, executorInstalledText, executorLoginText, executorWhereText,
   inviteExecutorsText, inviteMaterialText, inviteRevocable, inviteUsedText, inviteValidText, joinExpiryText,
-  entryLine, executorEntryText, machineExecutorRows, machineRemoval, nodeRunsText, nodeStateLine,
+  machineExecutorRows, machineRemoval, nodeRunsText, nodeStateLine,
 } from './machines.ts';
 import type { Invite, Machine, MachineExecutor, MachineExecutors, MachineLogin, MachineNode } from './types.ts';
 
@@ -245,29 +245,6 @@ test('a spawned machine still registered is revoked, one whose registration ende
   assert.deepEqual(machineRemoval(machine('m1', { node: node() })), machineRemoval(machine('a1')));
 });
 
-// The global entry (knowledge-and-skills.md §4.3): nothing said is not nothing written, a file
-// kept out by the executor or whose loading cannot be confirmed is not "written", and the reason
-// travels with every state.
-test('the global entry says, executor by executor, where it went and why not', () => {
-  const row = (executor: string) => ({ executor, reported: null, login: null });
-  const report = { digest: 'a', at: at(-10), executors: [
-    { executor: 'codex', path: '/h/.codex/AGENTS.md', state: 'covered' as const, note: '旁边有 AGENTS.override.md，codex 读那一份、不读这份' },
-    { executor: 'dsh', path: '/h/.dsh/AGENTS.md', state: 'unconfirmed' as const, note: '取决于 profile' },
-    { executor: 'claude', path: '/h/.claude/rules/tycho-knowledge.md', state: 'cleared' as const, note: '没有要写的全局常驻知识' },
-    { executor: 'x', path: '/h/x', state: 'failed' as const, note: '写不进去：EACCES' },
-  ] };
-  assert.equal(executorEntryText(row('codex'), null), '没有报告');
-  assert.equal(executorEntryText(row('codex'), report), '已写入 /h/.codex/AGENTS.md，但执行器不会读到：旁边有 AGENTS.override.md，codex 读那一份、不读这份');
-  assert.equal(executorEntryText(row('dsh'), report), '已写入 /h/.dsh/AGENTS.md，读不读确认不了：取决于 profile');
-  assert.equal(executorEntryText(row('claude'), report), '没有写：没有要写的全局常驻知识');
-  assert.equal(executorEntryText(row('x'), report), '没写进去：写不进去：EACCES');
-  // Reported, and this executor not in it: nothing was written for it, said as nothing to say.
-  assert.equal(executorEntryText(row('gemini'), report), '—');
-  assert.equal(executorsCaption({ at: at(-10), executors: [] }, NOW, report), '机器上的执行器（10 分钟前读到）');
-  assert.equal(entryLine(null, NOW, '主机本机'), '主机本机执行器的全局知识入口：还没报告');
-  assert.equal(entryLine({ ...report, executors: [] }, NOW, '主机本机'), '主机本机执行器的全局知识入口（10 分钟前写）：没有要写的执行器');
-});
-
 // What this catches (docs/design/nodes.md §1.4): a machine whose client never reported reading
 // as one on the host's version, a version difference hidden, and a failed move not saying it
 // failed or when that was.
@@ -283,14 +260,4 @@ test('what version a machine runs is said with the host version, and a failed mo
     nodeReleaseText({ version: '0.1.400', at: at(-90), upgrade: { state: 'failed', target: host, detail: '磁盘满了' } }, host, NOW),
     'tycho 0.1.400，主机 0.1.500，换版没成功：磁盘满了（1 小时前）',
   );
-});
-
-
-test('pre-write projection failures never claim to have written in host or node viewer text', () => {
-  const row = { executor: 'codex', reported: null, login: null };
-  for (const note of ['发布身份文件 /private/data/global-entry-publisher 损坏，请从原 ID 备份恢复', '协调文件 /private/profile/.tycho-entry-mutex.sqlite 正忙，下轮自动重看']) {
-    const report = { digest: 'pending', at: at(-1), executors: [{ executor: 'codex', path: '/private/profile/AGENTS.md', state: 'failed' as const, note }] };
-    const node = executorEntryText(row, report), host = entryLine(report, NOW, '主机本机');
-    assert.ok(node.includes(note)); assert.ok(host.includes(note)); assert.ok(!node.includes('已写入')); assert.ok(!host.includes('已写入'));
-  }
 });

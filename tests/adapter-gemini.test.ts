@@ -4,7 +4,7 @@
 // from `result.usage` instead of summing `step_update` deltas, confusing `print_timeout` or
 // interrupted runs with completed failures, dropping or duplicating `text_delta` / tool calls,
 // missing forbidden permission keys in `checkTier`, and claiming credentials/readOnly/canRoute
-// that `agy` does not enforce.
+// that `agy` does not enforce, or moving the directory it calls its own.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -56,9 +56,9 @@ test('adapter declarations stay honest to agy 1.5.9 capabilities', () => {
   assert.equal('readOnly' in geminiAdapter, false);
   assert.equal(geminiAdapter.canRoute, true);
   assert.equal(geminiAdapter.minVersion, undefined);
-  assert.deepEqual(geminiAdapter.globalEntry?.home, { dir: '.gemini' });
-  assert.equal(geminiAdapter.globalEntry?.file, 'AGENTS.md');
-  assert.equal(geminiAdapter.globalEntry?.offInRound, undefined);
+  // The directory a machine gives this executor of its own; `agy` has no variable for it, so it
+  // is always the place under the home (node/watch.ts resolves it through service/home-paths.ts).
+  assert.deepEqual(geminiAdapter.home, { dir: '.gemini' });
   assert.equal(geminiAdapter.memory?.scope, 'shared');
   assert.equal(geminiAdapter.mcpOff, undefined);
 });

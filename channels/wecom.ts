@@ -11,7 +11,6 @@ import type { StreamTiming } from './wecom-stream.ts';
 import { ReplyStream, STREAM_TIMING } from './wecom-stream.ts';
 import { WsClient } from './ws-client.ts';
 import { createPresenter } from '../service/present.ts';
-import { knowledgeAskOf, knowledgeOutcomeText } from '../service/knowledge-brief.ts';
 import {
   assignResultCard,
   parseAssignKey,
@@ -22,9 +21,6 @@ import {
   optionOf,
   parseEventKey,
   parseJoinKey,
-  parseKnowledgeKey,
-  knowledgeCard,
-  knowledgeResultCard,
   questionCard,
   unavailableCard,
 } from './wecom-cards.ts';
@@ -66,7 +62,7 @@ export interface WecomOptions {
   // Read at each use: the owner can change it while the connection stands. Empty when
   // the service has no address a phone can reach.
   publicUrl?: () => string;
-  ledger: Pick<Ledger, 'frontReceive' | 'frontChoose' | 'frontCurrent' | 'frontFixed' | 'frontBind' | 'frontSelect' | 'frontProjects' | 'frontResolveProject' | 'getMessage' | 'getWhitelist' | 'getApprovalCard' | 'answerApproval' | 'getProposal' | 'getProject' | 'getEntry' | 'getTask'>;
+  ledger: Pick<Ledger, 'frontReceive' | 'frontChoose' | 'frontCurrent' | 'frontFixed' | 'frontBind' | 'frontSelect' | 'frontProjects' | 'frontResolveProject' | 'getMessage' | 'getWhitelist' | 'getApprovalCard' | 'answerApproval' | 'getProject' | 'getTask' | 'wiki'>;
   // Only ever used on a direct reply: a link is a credential, and the Outbox is stored.
   createLoginUrl(): string;
   loginValidity(): string;
@@ -726,18 +722,6 @@ export function createWecom(options: WecomOptions) {
     }
   }
 
-  // A knowledge card decides nothing: a press shows where the proposal stands now, and the
-  // way to the page while it still waits.
-  function cardAfterKnowledgePress(id: string): TemplateCard {
-    try {
-      if (ledger.getProposal(id).state === 'awaiting_owner') return knowledgeCard(knowledgeAskOf(ledger, id), options.publicUrl?.() || undefined);
-      return knowledgeResultCard(id, knowledgeOutcomeText(ledger, id), '已处理');
-    } catch (err) {
-      if (!(err instanceof InputError)) log(`读知识提议失败：${String(err)}`);
-      return knowledgeResultCard(id, '这份提议找不到了，到控制台的知识页看', '已处理');
-    }
-  }
-
   function onCardPress(frame: Frame): void {
     const { from, event } = frame.body as Frame;
     const key: unknown = event.template_card_event?.event_key;
@@ -833,18 +817,6 @@ export function createWecom(options: WecomOptions) {
         template_card: isGroup
           ? present.card(null, cardAfterAssignPress(assignPress, from.userid), '', { includeConsoleLink: false })
           : present.card(null, cardAfterAssignPress(assignPress, from.userid), '/'),
-      }).catch((err: unknown) => log(`企微卡片更新失败：${String(err)}`));
-      return;
-    }
-    const knowledgeId = parseKnowledgeKey(key);
-    if (knowledgeId !== undefined) {
-      if (!isAllowed(from?.userid)) {
-        log(`忽略白名单以外的卡片操作：${String(from?.userid)}`);
-        return;
-      }
-      request('aibot_respond_update_msg', frame.headers.req_id, {
-        response_type: 'update_template_card',
-        template_card: present.card(present.proposalProject(knowledgeId), cardAfterKnowledgePress(knowledgeId), `/knowledge/proposals/${knowledgeId}`),
       }).catch((err: unknown) => log(`企微卡片更新失败：${String(err)}`));
       return;
     }

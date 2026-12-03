@@ -497,16 +497,12 @@ test('HTTP & Ledger contracts: pool_logins in /api/accounts & /api/quota, static
   });
   assert.equal(badDefaultPool.status, 400, 'Domain Lead default_pool_id must validate pool existence');
 
-  // 4. GET /api/knowledge omits pool nodes from machine scopes.
-  const knowRes = await app.send('GET', '/api/knowledge');
-  assert.equal(knowRes.status, 200);
-  const knowBody = await knowRes.json() as { machines?: { id: string }[] };
-  if (knowBody.machines) {
-    assert.ok(knowBody.machines.some((m) => m.id === perm.id));
-    assert.equal(knowBody.machines.some((m) => m.id === poolNode.id), false, 'GET /api/knowledge must exclude pool nodes');
-  }
+  // The old GET /api/knowledge (which listed the machines a knowledge entry's scope could name)
+  // retired with the SQLite knowledge library (schema v61; tests/migration-v61.test.ts). Pool
+  // nodes still cannot enter any static machine scope: the project machine list, folder sources,
+  // machine logins and Domain Lead placement above all answer 400 for them.
 
-  // 5. ExecutorUpdates bulk trigger skips pool & ephemeral nodes.
+  // 4. ExecutorUpdates bulk trigger skips pool & ephemeral nodes.
   const machinesSvc = createMachines({ ledger: f.ledger });
   const updates = createExecutorUpdates({
     ledger: f.ledger,
@@ -517,7 +513,7 @@ test('HTTP & Ledger contracts: pool_logins in /api/accounts & /api/quota, static
   const updateJobs = updates.triggerUpdate({ executor: 'gemini' });
   assert.equal(updateJobs.some((j) => j.machine_id === poolNode.id), false, 'ExecutorUpdates bulk update must skip pool nodes');
 
-  // 6. SignIns refuses starting sign-in on a pool node that has an active run under pool:<id>:<exec>.
+  // 5. SignIns refuses starting sign-in on a pool node that has an active run under pool:<id>:<exec>.
   const tRun = f.ledger.createTask({ projectId: f.projectId, title: 'Pool active run', goal: 'g', poolId: 'gpu' }, USER);
   f.ledger.queueTask(tRun.id, USER);
   const poolGemLogin = f.ledger.listPoolLocalLogins().find((l) => l.id === poolLoginId('gpu', 'gemini'))!;
@@ -540,7 +536,7 @@ test('HTTP & Ledger contracts: pool_logins in /api/accounts & /api/quota, static
     'SignIns must block while pool:<id>:<exec> has an active run on that pool node',
   );
 
-  // 7. deletePool scrubs login_state, dispatch_slots, project.logins_json, and marks remaining rows left.
+  // 6. deletePool scrubs login_state, dispatch_slots, project.logins_json, and marks remaining rows left.
   f.ledger.setTierDispatchSlots('standard', { p1: [poolLoginId('gpu', 'gemini')], p2: [], off: [] });
   const putProjRes = await app.send('PUT', `/api/projects/${f.projectId}`, { logins: [poolLoginId('gpu', 'gemini')], login_mode: 'selected' });
   assert.equal(putProjRes.status, 200);

@@ -431,7 +431,7 @@ test('固定项目归档后普通消息等待重新归属', (t) => {
   assert.equal(received.state, 'unassigned');
 });
 
-test('IM commands 验, 继, 同意知识, and 驳回知识 operate cleanly for whitelisted owner and enforce review gate', (t) => {
+test('IM commands 验 and 继 operate cleanly for whitelisted owner and enforce review gate', (t) => {
   const { f, say, said } = setup(t);
   // 1. 验 accepts a non-review ready task, refuses a review-gated ready task
   const verifyTask = f.ledger.createTask({ projectId: f.projectId, title: '验证项', goal: '验', acceptance: '交报告', tier: 'light' }, USER);
@@ -461,31 +461,8 @@ test('IM commands 验, 继, 同意知识, and 驳回知识 operate cleanly for w
   assert.equal(f.task(heldTask.id).state, 'queued');
   assert.match(said().at(-1)!, /已继续任务/);
 
-  // 3. 同意知识 / 驳回知识 decide awaiting_owner proposals directly from IM
-  const makeProposal = (key: string, title: string) => {
-    const { id } = f.ledger.propose(
-      {
-        kind: 'knowledge',
-        inputs: [],
-        outputs: [{ key, title, when_to_use: '全局', body: `正文-${title}`, project_ids: null, loading: 'resident', roles: [] }],
-        why: { when: '下次', changes: '改动作', generalizes: '三次反例，边界清晰' },
-        evidence: [{ source: 'owner', ref: `m-${key}`, location: `msg-${key}`, excerpt: '原话' }],
-      },
-      { source: 'mcp', by: 'external', client: `mcp:${key}`, writers: [] },
-      USER,
-    );
-    f.force(`UPDATE knowledge_proposal SET state = 'awaiting_owner' WHERE id = ?`, id);
-    return id;
-  };
-  const pApprove = makeProposal('k1', '全局约定甲');
-  const pReject = makeProposal('k2', '全局约定乙');
-  say(`同意知识 ${shortCode(pApprove)}`);
-  assert.equal(f.ledger.getProposal(pApprove).state, 'published');
-  assert.match(said().at(-1)!, /已同意并生效知识提议/);
-
-  say(`驳回知识 ${shortCode(pReject)} 范围太大`);
-  assert.equal(f.ledger.getProposal(pReject).state, 'rejected');
-  assert.match(said().at(-1)!, /已驳回知识提议.*范围太大/);
+  // 同意知识 / 驳回知识 are gone with the knowledge-proposal store: no Wiki decision reaches
+  // the front desk, and these phrases are ordinary text now.
 
   // Stranger cannot execute any IM command
   const otherHeld = f.queuedTask();

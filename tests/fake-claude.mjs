@@ -55,6 +55,9 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const argv = process.argv.slice(2);
+// What `service/session-host.ts` joins a turn's framing sections (the Wiki catalog, an event's
+// material) to the owner's own words with. The stand-in reads the last section as what was said.
+const FRAMING = '\n---\n\n';
 const tokenCheck = () => (process.env.FAKE_CLAUDE_EXPECT_TOKEN === undefined
   ? {}
   : { token_ok: process.env.CLAUDE_CODE_OAUTH_TOKEN === process.env.FAKE_CLAUDE_EXPECT_TOKEN });
@@ -222,7 +225,12 @@ function turn(text) {
     return result('终稿');
   }
   delta('好');
-  return result(`回复：${text.slice(0, 20)}`);
+  // A turn body may carry framing sections before the owner's own words (service/session-host.ts
+  // joins the Wiki catalog and the message with `\n---\n\n`). The echo is what proves the owner's
+  // words reached the CLI, so it starts from the last section rather than from the framing.
+  const cut = text.lastIndexOf(FRAMING);
+  const spoken = cut < 0 ? text : text.slice(cut + FRAMING.length);
+  return result(`回复：${spoken.slice(0, 20)}`);
 }
 
 // From the recorded confirmation through the recorded result, with this request's id.

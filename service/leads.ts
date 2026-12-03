@@ -50,7 +50,7 @@ export interface ProjectLeadRow {
   router_account: string | null;
   router_tier: TierId | null;
   grants_override_json: string | null;
-  knowledge_prefixes_json: string;
+  wiki_prefixes_json: string;
   sort_order: number;
   last_active_at: string;
   dormant_at: string | null;
@@ -79,7 +79,7 @@ export interface ProjectLeadView {
   router_account: string | null;
   router_tier: TierId | null;
   grants_override: GrantId[] | null;
-  knowledge_prefixes: string[];
+  wiki_prefixes: string[];
   sort_order: number;
   last_active_at: string;
   dormant_at: string | null;
@@ -127,7 +127,7 @@ export interface CreateLeadInput {
   router_account?: string | null;
   router_tier?: string | null;
   grants_override?: readonly string[] | null;
-  knowledge_prefixes?: readonly string[];
+  wiki_prefixes?: readonly string[];
   sort_order?: number;
 }
 
@@ -349,7 +349,7 @@ export function createLeads(
       router_account: row.router_account,
       router_tier: row.router_tier,
       grants_override: grantsOverrideRaw,
-      knowledge_prefixes: parseJsonArray(row.knowledge_prefixes_json),
+      wiki_prefixes: parseJsonArray(row.wiki_prefixes_json),
       sort_order: row.sort_order,
       last_active_at: row.last_active_at,
       dormant_at: row.dormant_at,
@@ -498,7 +498,7 @@ export function createLeads(
         const routerAccount = normalizeOptionalString(input.router_account);
         const routerTier = normalizeTier(input.router_tier);
         const grantsOverride = normalizeGrantsOverride(input.grants_override);
-        const knowledgePrefixes = normalizeStringList(input.knowledge_prefixes, '知识路径前缀');
+        const wikiPrefixes = normalizeStringList(input.wiki_prefixes, 'Wiki 页面路径前缀');
         const nextOrder = input.sort_order ?? ((db.get<{ m: number | null }>('SELECT MAX(sort_order) AS m FROM project_lead WHERE project_id = ?', projectId)?.m ?? -10) + 10);
         const id = ulid();
         const at = nowIso();
@@ -507,13 +507,13 @@ export function createLeads(
              id, created_at, updated_at, project_id, name, charter, state, pinned, dormant_after_days,
              placement_mode, placement_machines_json, offline_policy, local_access,
              default_source_id, default_machine_id, default_pool_id, router_account, router_tier,
-             grants_override_json, knowledge_prefixes_json, sort_order, last_active_at
+             grants_override_json, wiki_prefixes_json, sort_order, last_active_at
            ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           id, at, at, projectId, name, charter, pinned, dormantAfterDays,
           placementMode, JSON.stringify(placementMachines), offlinePolicy, localAccess,
           defaultSourceId, defaultMachineId, defaultPoolId, routerAccount, routerTier,
           grantsOverride === null ? null : JSON.stringify(grantsOverride),
-          JSON.stringify(knowledgePrefixes), nextOrder, at,
+          JSON.stringify(wikiPrefixes), nextOrder, at,
         );
         writeChange(db, 'lead.create', ctx, {}, {
           project_id: projectId, lead_id: id, name, placement_mode: placementMode, local_access: localAccess,
@@ -584,9 +584,9 @@ export function createLeads(
         const grantsOverrideJson = patch.grants_override !== undefined
           ? (normalizeGrantsOverride(patch.grants_override) === null ? null : JSON.stringify(normalizeGrantsOverride(patch.grants_override)))
           : existing.grants_override_json;
-        const knowledgePrefixes = patch.knowledge_prefixes !== undefined
-          ? normalizeStringList(patch.knowledge_prefixes, '知识路径前缀')
-          : parseJsonArray(existing.knowledge_prefixes_json);
+        const wikiPrefixes = patch.wiki_prefixes !== undefined
+          ? normalizeStringList(patch.wiki_prefixes, 'Wiki 页面路径前缀')
+          : parseJsonArray(existing.wiki_prefixes_json);
         const sortOrder = patch.sort_order !== undefined && Number.isInteger(patch.sort_order) ? patch.sort_order : existing.sort_order;
         const at = nowIso();
         db.run(
@@ -594,12 +594,12 @@ export function createLeads(
            SET updated_at = ?, name = ?, charter = ?, pinned = ?, dormant_after_days = ?,
                placement_mode = ?, placement_machines_json = ?, offline_policy = ?, local_access = ?,
                default_source_id = ?, default_machine_id = ?, default_pool_id = ?, router_account = ?, router_tier = ?,
-               grants_override_json = ?, knowledge_prefixes_json = ?, sort_order = ?
+               grants_override_json = ?, wiki_prefixes_json = ?, sort_order = ?
            WHERE id = ?`,
           at, name, charter, pinned, dormantAfterDays,
           placementMode, JSON.stringify(placementMachines), offlinePolicy, localAccess,
           defaultSourceId, defaultMachineId, defaultPoolId, routerAccount, routerTier === undefined ? existing.router_tier : routerTier,
-          grantsOverrideJson, JSON.stringify(knowledgePrefixes), sortOrder,
+          grantsOverrideJson, JSON.stringify(wikiPrefixes), sortOrder,
           leadId,
         );
         if (placementMode !== existing.placement_mode || localAccess !== existing.local_access) {

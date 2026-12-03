@@ -1,68 +1,38 @@
+// What this file guards: the HTTP and ledger surface a directory skill is bound and shipped
+// through (docs/design/knowledge-and-skills.md §4.1). A registry binding accepted with a project
+// or machine the ledger does not hold, or with a role scope the model no longer has; a PUT that
+// edits the skill file itself; the console's effective-context preview ignoring project or machine
+// scope, or reporting bytes it did not measure; a node skill package handed to a machine the
+// binding excludes; a binding that widens to every machine when the one it named is deleted; and a
+// Task's own timeout override being lost between creation and read.
+import './guard.ts';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import type { DirectorySkill, EffectiveContextReport, IgnoredSkillEntry } from '../shared/skill-catalog.ts';
-import { briefSections, givenOf, type GivenKnowledge } from '../service/knowledge-brief.ts';
-import { revisionSet, type Entry } from '../service/knowledge.ts';
-import { callLibrary, createLibrary } from '../service/library.ts';
+import { applicableDirectorySkills, skillSections } from '../service/skill-catalog.ts';
+import { DEFAULT_WIKI_LIMITS } from '../service/wiki-limits.ts';
 import { consoleApp } from './console-helpers.ts';
-import { USER } from './helpers.ts';
-import { create, MCP } from './knowledge-helpers.ts';
+import { fixture, USER } from './helpers.ts';
 
 const ALPHA_ID = 'dir-alpha-skill';
 const ALPHA_BODY = '## 步骤\n\n先核对发布记录。';
 const ALPHA_FILE = `---\nname: Alpha Skill\ndescription: 发布前核对\n---\n\n${ALPHA_BODY}\n`;
-const LEGACY_FILE = '# 旧发布流程\n';
-const REGISTRY = '/api/knowledge/registry';
+const REGISTRY = '/api/skills/registry';
 
 async function setup(t: TestContext) {
   const app = await consoleApp(t);
-  const skillsDir = join(app.f.dir, 'skills');
-  const alpha = join(skillsDir, 'alpha-skill', 'SKILL.md');
-  const legacy = join(skillsDir, 'legacy', 'release.md');
-  for (const [file, contents] of [[alpha, ALPHA_FILE], [legacy, LEGACY_FILE]] as const) {
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, contents);
-  }
-  const catalog = async () => {
-    const response = await app.get('/api/knowledge');
-    assert.equal(response.status, 200);
-    return await response.json() as {
-      directory_skills: DirectorySkill[];
-      ignored_skills: IgnoredSkillEntry[];
-      skills_dir: string;
-      entries: Entry[];
-    };
-  };
-  const effective = async (projectId: string, machineId?: string) => {
-    const query = new URLSearchParams({ project_id: projectId });
-    if (machineId !== undefined) query.set('machine_id', machineId);
-    const response = await app.get(`/api/knowledge/effective?${query}`);
-    assert.equal(response.status, 200);
-    return await response.json() as EffectiveContextReport;
-  };
-  return { ...app, skillsDir, alpha, legacy, catalog, effective };
+  const alpha = join(app.f.dir, 'skills', 'alpha-skill', 'SKILL.md');
+  mkdirSync(dirname(alpha), { recursive: true });
+  writeFileSync(alpha, ALPHA_FILE);
+  // There is no catalog route any more: the console reads the ledger's own scan.
+  const catalog = () => app.f.ledger.scanSkills();
+  const put = (slug: string, binding: unknown) => app.send('PUT', `${REGISTRY}/${slug}`, binding);
+  return { ...app, alpha, catalog, put };
 }
 
-test('GET /api/knowledge scans standard skills and reports ignored legacy directories', async (t) => {
-  const { catalog, skillsDir } = await setup(t);
-  const page = await catalog();
-  assert.equal(page.skills_dir, skillsDir);
-  assert.deepEqual(page.directory_skills.map(({ slug, id, name, description, body, binding }) =>
-    ({ slug, id, name, description, body, binding })), [{
-    slug: 'alpha-skill',
-    id: ALPHA_ID,
-    name: 'Alpha Skill',
-    description: '发布前核对',
-    body: ALPHA_BODY,
-    binding: { enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: null },
-  }]);
-  assert.deepEqual(page.ignored_skills.map(({ name }) => name), ['legacy']);
-  assert.match(page.ignored_skills[0]!.reason, /缺少 SKILL.md/);
-});
-
-test('PUT validates registry bindings and leaves the skill file intact', async (t) => {
+test('PUT /api/skills/registry/:slug validates a binding and leaves the skill file intact', async (t) => {
   const { f, send, catalog, alpha } = await setup(t);
   const binding = { enabled: true, loading: 'resident', project_ids: [f.projectId], roles: [], machine_ids: null };
   const path = `${REGISTRY}/alpha-skill`;
@@ -83,173 +53,85 @@ test('PUT validates registry bindings and leaves the skill file intact', async (
     assert.match(problem.error, error);
   }
 
-  assert.deepEqual((await catalog()).directory_skills.find(({ id }) => id === ALPHA_ID)?.binding, binding);
+  assert.deepEqual(catalog().skills.find(({ id }) => id === ALPHA_ID)?.binding, binding);
   assert.deepEqual(readFileSync(alpha), Buffer.from(ALPHA_FILE));
 });
 
-test('GET /api/knowledge/effective applies project scope and measures UTF-8 brief and snapshot bytes', async (t) => {
-  const { f, send, effective } = await setup(t);
+test('the effective-context preview applies project scope and measures UTF-8 brief and snapshot bytes', async (t) => {
+  const { f, put } = await setup(t);
   const otherProject = f.ledger.createProject({ name: '另一项目' }, USER);
   const project = f.ledger.getProject(f.projectId);
-  const binding = { enabled: true, loading: 'on_demand', project_ids: [project.id], roles: [] };
+  const applicable = (projectId: string) =>
+    applicableDirectorySkills(f.ledger.skillsDirPath()!, f.ledger.skillRegistry(), projectId);
   const update = async (loading: 'on_demand' | 'resident') => {
-    const response = await send('PUT', `${REGISTRY}/alpha-skill`, { ...binding, loading });
+    const response = await put('alpha-skill', { enabled: true, loading, project_ids: [project.id], roles: [], machine_ids: null });
     assert.equal(response.status, 200);
   };
 
   await update('on_demand');
-  const demand = await effective(project.id);
-  const entries = f.ledger.applicable(project.id);
+  const demand = f.ledger.effectiveContext(project.id);
   assert.deepEqual(demand.on_demand.map(({ id }) => id), [ALPHA_ID]);
   assert.deepEqual(demand.resident, []);
-  assert.equal(demand.budget.brief_bytes, Buffer.byteLength(briefSections(entries, project.name)));
-  const attachment = givenOf(entries[0]!).text;
-  assert.ok(attachment);
-  assert.ok(attachment.includes(ALPHA_BODY));
-  assert.equal(demand.budget.snapshot_bytes, Buffer.byteLength(attachment));
+  assert.equal(demand.budget.brief_bytes, Buffer.byteLength(skillSections(applicable(project.id), project.name), 'utf8'));
+  assert.equal(demand.budget.brief_limit_bytes, DEFAULT_WIKI_LIMITS.briefBytes);
+  assert.ok(demand.budget.snapshot_bytes > 0, '按需技能的正文计入快照');
+  assert.equal(demand.budget.over_limit, null);
 
   await update('resident');
-  const resident = await effective(project.id);
+  const resident = f.ledger.effectiveContext(project.id);
   assert.equal(resident.project_id, project.id);
   assert.deepEqual(resident.resident.map(({ id, origin, bytes }) => ({ id, origin, bytes })),
-    [{ id: ALPHA_ID, origin: 'directory', bytes: Buffer.byteLength(ALPHA_BODY) }]);
+    [{ id: ALPHA_ID, origin: 'directory', bytes: Buffer.byteLength(ALPHA_BODY, 'utf8') }]);
   assert.deepEqual(resident.on_demand, []);
-  assert.ok(resident.budget.brief_bytes > 0);
-  assert.equal(resident.budget.brief_bytes, Buffer.byteLength(briefSections(f.ledger.applicable(project.id), project.name)));
+  assert.equal(resident.budget.brief_bytes, Buffer.byteLength(skillSections(applicable(project.id), project.name), 'utf8'));
   assert.equal(resident.budget.snapshot_bytes, 0);
-  assert.equal(resident.budget.over_limit, null);
 
-  const excluded = await effective(otherProject);
+  // A project the binding does not name gets nothing.
+  const excluded = f.ledger.effectiveContext(otherProject);
   assert.deepEqual(excluded.resident, []);
   assert.deepEqual(excluded.on_demand, []);
   assert.equal(excluded.budget.brief_bytes, 0);
   assert.equal(excluded.budget.snapshot_bytes, 0);
 });
 
-test('owner publication materializes a single managed skill and retirement removes only its directory', async (t) => {
-  const { f, catalog, post, skillsDir, alpha, legacy } = await setup(t);
-  const published = await post('/api/knowledge/proposals', create({ title: 'Release checklist' }, { kind: 'skill' }));
-  assert.equal(published.status, 201);
-  const proposal = await published.json() as { id: string; state: string };
-  assert.equal(proposal.state, 'published');
-
-  const page = await catalog();
-  const entries = page.entries.filter(({ proposal_id }) => proposal_id === proposal.id);
-  assert.equal(entries.length, 1);
-  const entry = entries[0]!;
-  assert.equal(entry.revision, 1);
-  const managedDir = join(skillsDir, 'release-checklist');
-  assert.ok(readFileSync(join(managedDir, 'SKILL.md'), 'utf8').includes(`<!-- tycho-ledger: ${entry.id}@1 -->`));
-  assert.deepEqual(page.directory_skills.map(({ slug, managed_ledger_id }) => [slug, managed_ledger_id]), [
-    ['alpha-skill', null], ['release-checklist', entry.id],
-  ]);
-  assert.deepEqual(f.ledger.applicable(f.projectId).map(({ id }) => id).sort(),
-    [ALPHA_ID, entry.id].sort());
-
-  const retired = await post(`/api/knowledge/entries/${entry.id}/retire`, { revision: 1, reason: '发布流程已更换' });
-  assert.equal(retired.status, 200);
-  const result = await retired.json() as { entry: Entry };
-  assert.equal(result.entry.state, 'retired');
-  assert.equal(existsSync(managedDir), false);
-  assert.deepEqual(readFileSync(alpha), Buffer.from(ALPHA_FILE));
-  assert.deepEqual(readFileSync(legacy), Buffer.from(LEGACY_FILE));
-  assert.deepEqual(f.ledger.applicable(f.projectId).map(({ id }) => id), [ALPHA_ID]);
-});
-
-test('createRun freezes the applicable directory revision and read_library resolves its ID', async (t) => {
-  const { f, alpha } = await setup(t);
+test('machine scope filters the node skill package, and deleting the bound machine fails closed', async (t) => {
+  const { f, get, put } = await setup(t);
   const { ledger } = f;
-  const task = f.queuedTask();
-  const initial = ledger.applicable(task.project_id);
-  assert.deepEqual(initial.map(({ id }) => id), [ALPHA_ID]);
-
-  writeFileSync(alpha, ALPHA_FILE + '\n最后记录核对结果。\n');
-  const applicable = ledger.applicable(task.project_id);
-  assert.notEqual(revisionSet(initial), revisionSet(applicable));
-
-  const run = ledger.createRun(task.id, {
-    ...f.login,
-    expectedRevision: task.revision,
-    snapshot: { ...f.login.snapshot, knowledge: applicable.map(givenOf) },
-  }, USER);
-  const snapshot = JSON.parse(run.snapshot_json) as { knowledge: GivenKnowledge[] };
-  assert.equal(revisionSet(snapshot.knowledge), revisionSet(applicable));
-  assert.deepEqual(snapshot.knowledge, applicable.map(givenOf));
-
-  const result = await callLibrary(createLibrary(ledger), 'read_library', { id: ALPHA_ID }, { ctx: USER, proposer: MCP }, ['read']);
-  assert.equal(result.isError, undefined);
-  assert.equal(result.content[0]?.type, 'text');
-  const skill = JSON.parse(result.content[0]!.text);
-  assert.deepEqual({ id: skill.id, origin: skill.origin, body: skill.body, current_revision: skill.current_revision }, {
-    id: ALPHA_ID,
-    origin: 'directory',
-    body: ALPHA_BODY + '\n\n最后记录核对结果。',
-    current_revision: applicable[0]!.revision,
-  });
-});
-
-test('machine_ids scope filters effective preview, ledger entry machines, node skill package download, and task timeout_ms', async (t) => {
-  const { f, send, get, effective } = await setup(t);
-  const { ledger } = f;
-  // Join two distinct machines: company workstation and home Linux.
   const workToken = 'a'.repeat(64);
   const homeToken = 'b'.repeat(64);
-  const sha = async (text: string) => {
-    const { createHash } = await import('node:crypto');
-    return createHash('sha256').update(text).digest('hex');
-  };
-  ledger.joinMachine({ id: 'work-pc', host: 'work.local', nodeId: 'node-work', tokenHash: await sha(workToken), platform: 'win32', source: null, ephemeral: false }, USER);
-  ledger.joinMachine({ id: 'home-linux', host: 'home.local', nodeId: 'node-home', tokenHash: await sha(homeToken), platform: 'linux', source: null, ephemeral: false }, USER);
+  const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+  for (const [id, host, nodeId, token] of [
+    ['work-pc', 'work.local', 'node-work', workToken],
+    ['home-linux', 'home.local', 'node-home', homeToken],
+  ] as const) {
+    ledger.joinMachine({ id, host, nodeId, tokenHash: sha(token), platform: 'win32', source: null, ephemeral: false }, USER);
+  }
 
-  // Restrict alpha-skill to work-pc only.
-  const putSkill = await send('PUT', `${REGISTRY}/alpha-skill`, {
-    enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: ['work-pc'],
-  });
+  // The skill is for the company workstation alone.
+  const putSkill = await put('alpha-skill', { enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: ['work-pc'] });
   assert.equal(putSkill.status, 200);
 
-  // Publish a ledger entry and restrict it to home-linux only.
-  const pub = await send('POST', '/api/knowledge/proposals', {
-    outputs: [{ title: '家用机规范', when_to_use: '家里机器运行', body: '只在家里机器生效。', project_ids: null, loading: 'resident', roles: [] }],
-    why: { when: '家里环境', changes: '机器隔离', generalizes: '长期有效' },
-    evidence: [{ source: 'owner', location: '控制台', excerpt: '仅限家里机器' }],
-    request_id: 'req-home-machine',
-  });
-  assert.equal(pub.status, 201);
-  const entryId = ledger.listEntries()[0]!.id;
-  const putEntry = await send('PUT', `/api/knowledge/entries/${encodeURIComponent(entryId)}/machines`, { machine_ids: ['home-linux'] });
-  assert.equal(putEntry.status, 200);
-
-  // 3D effective preview strictly separates work-pc vs home-linux.
-  const workEff = await effective(f.projectId, 'work-pc');
-  assert.equal(workEff.machine_id, 'work-pc');
-  assert.deepEqual(workEff.resident.map(({ id }) => id), []);
-  assert.deepEqual(workEff.on_demand.map(({ id }) => id), [ALPHA_ID]);
-
-  const homeEff = await effective(f.projectId, 'home-linux');
-  assert.equal(homeEff.machine_id, 'home-linux');
-  assert.deepEqual(homeEff.resident.map(({ id }) => id), [entryId]);
-  assert.deepEqual(homeEff.on_demand.map(({ id }) => id), []);
-
-  // Node skill bundle download: work-pc gets 200 tar.gz; home-linux gets 404 for alpha-skill.
   const workPkg = await get('/api/node/skills/alpha-skill', { Authorization: `Bearer ${workToken}` });
   assert.equal(workPkg.status, 200);
   assert.equal(workPkg.headers.get('content-type'), 'application/gzip');
   assert.ok((await workPkg.arrayBuffer()).byteLength > 20);
 
   const homePkg = await get('/api/node/skills/alpha-skill', { Authorization: `Bearer ${homeToken}` });
-  assert.equal(homePkg.status, 404);
+  assert.equal(homePkg.status, 404, '没授权的机器拿不到技能包');
 
-  // Deleting work-pc fail-closes alpha-skill instead of widening to all machines.
+  // Deleting work-pc fail-closes the skill instead of widening it to all machines.
   ledger.deleteMachine('work-pc', USER);
   assert.deepEqual(ledger.skillRegistry()['alpha-skill'], {
     enabled: false, loading: 'on_demand', project_ids: null, roles: [], machine_ids: null,
   });
+});
 
-  // Task-level timeout_ms override.
-  const task = ledger.createTask({
+test('a Task timeout override survives creation and clearing', (t) => {
+  const f = fixture(t);
+  const task = f.ledger.createTask({
     projectId: f.projectId, title: '长程训练', goal: '跑 24 小时训练', acceptance: '完成', timeoutMs: 86_400_000,
   }, USER);
-  assert.equal(ledger.taskTimeoutMs(task.id), 86_400_000);
-  ledger.updateTask(task.id, { timeoutMs: null }, USER);
-  assert.equal(ledger.taskTimeoutMs(task.id), null);
+  assert.equal(f.ledger.taskTimeoutMs(task.id), 86_400_000);
+  f.ledger.updateTask(task.id, { timeoutMs: null }, USER);
+  assert.equal(f.ledger.taskTimeoutMs(task.id), null);
 });

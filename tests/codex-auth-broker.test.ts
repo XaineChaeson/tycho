@@ -405,28 +405,38 @@ test('10-day access_token renews 24h ahead of expiry, and downstream lease 401 v
   assert.equal(f.ledger.loginState(account.id).credential_rejected_ref, ref);
 });
 
-test('Worker prepareCredential strips Tycho global knowledge projection from isolated CODEX_HOME while preserving user rules', (t) => {
+// The isolated worker CODEX_HOME is the machine's own executor directory, prepared for one round:
+// its rules and config travel in, and the credential that lands there is an access-token lease.
+// The failures this guards: a round that loses the machine's own AGENTS.md/AGENTS.override.md, a
+// round handed a refresh_token (each round could then rotate the Host's single ChatGPT login), and
+// a desktop-only config key reaching the worker's CLI.
+test('Worker prepareCredential carries the machine rules into the isolated CODEX_HOME as a lease without a refresh token', (t) => {
   const f = fixture(t);
   const lease = encodeCodexOAuthLease(makeBundle({ expSec: 1_800_003_600, tag: 'isolated' }));
 
-  // Pure Tycho-generated AGENTS.md is omitted from the isolated worker CODEX_HOME.
-  const baseGenerated = join(f.dir, 'base-generated');
-  mkdirSync(baseGenerated, { recursive: true });
-  writeFileSync(join(baseGenerated, 'AGENTS.md'), '<!-- tycho:generated:v2 publisher:pub-1 -->\n<!-- meta -->\n\nProjected global knowledge\n');
-  const scratchGenerated = join(f.dir, 'scratch-generated');
-  codexAdapter.prepareCredential!({ variable: 'CODEX_API_KEY', credential: lease, scratchDir: scratchGenerated, baseExecutorDir: baseGenerated });
-  assert.equal(existsSync(join(scratchGenerated, 'codex-home', 'AGENTS.md')), false);
+  const base = join(f.dir, 'base');
+  mkdirSync(base, { recursive: true });
+  writeFileSync(join(base, 'AGENTS.md'), '# My Personal Rule\n\nRead the map before the territory.\n');
+  writeFileSync(join(base, 'AGENTS.override.md'), '# Override\n');
+  writeFileSync(join(base, 'config.toml'), 'model = "gpt-6.2-astra"\nservice_tier = "ultrafast"\n');
+  const scratch = join(f.dir, 'scratch');
+  const env = codexAdapter.prepareCredential!({ variable: 'CODEX_API_KEY', credential: lease, scratchDir: scratch, baseExecutorDir: base });
+  const home = env.CODEX_HOME!;
 
-  // Coexisting user AGENTS.md preserves user rules and strips only the Tycho managed section.
-  const baseCoexist = join(f.dir, 'base-coexist');
-  mkdirSync(baseCoexist, { recursive: true });
-  writeFileSync(
-    join(baseCoexist, 'AGENTS.md'),
-    '# My Personal Rule\n\n<!-- tycho:managed:v2:start publisher:pub-1 -->\n<!-- meta -->\n\nProjected global knowledge\n<!-- tycho:managed:v2:end publisher:pub-1 -->\n',
-  );
-  const scratchCoexist = join(f.dir, 'scratch-coexist');
-  codexAdapter.prepareCredential!({ variable: 'CODEX_API_KEY', credential: lease, scratchDir: scratchCoexist, baseExecutorDir: baseCoexist });
-  assert.equal(readFileSync(join(scratchCoexist, 'codex-home', 'AGENTS.md'), 'utf8'), '# My Personal Rule\n');
+  assert.equal(readFileSync(join(home, 'AGENTS.md'), 'utf8'), readFileSync(join(base, 'AGENTS.md'), 'utf8'), '机器自己的规则原样带进这一轮');
+  assert.equal(readFileSync(join(home, 'AGENTS.override.md'), 'utf8'), '# Override\n');
+  const config = readFileSync(join(home, 'config.toml'), 'utf8');
+  assert.match(config, /model = "gpt-6\.2-astra"/);
+  assert.doesNotMatch(config, /service_tier/, '桌面端独有的服务档位不进 Worker 的配置');
+
+  const auth = readFileSync(join(home, 'auth.json'), 'utf8');
+  const tokens = (JSON.parse(auth) as { tokens: { access_token: string; refresh_token: string } }).tokens;
+  assert.equal(tokens.refresh_token, '', '租约里没有可用的 refresh_token，只有空位');
+  assert.equal(auth.includes('rt_secret_isolated_99887766'), false, '原始 refresh_token 的值一个字节都没有落地');
+  assert.equal(tokens.access_token, decodeCodexOAuthLease(lease)!.access_token, '这一轮拿到的是自己的访问令牌');
+  assert.equal(codexSecretStrings(lease).some((secret) => auth.includes(secret)), true, '租约里的秘密能被脱敏器认出来');
+  // A plain API key is handed through as the variable, not turned into a home of its own.
+  assert.deepEqual(codexAdapter.prepareCredential!({ variable: 'CODEX_API_KEY', credential: 'sk-test', scratchDir: scratch }), { CODEX_API_KEY: 'sk-test' });
 });
 
 test('normalizedConfigToml and prepareCredential strip top-level desktop service_tier while keeping keyring rewrite and sections', (t) => {

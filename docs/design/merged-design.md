@@ -35,8 +35,7 @@
 
 - **总控**是 tycho 自己的编排进程，不是派出去干活的一轮，它有哪些工具由 tycho 给定（[project-sessions.md](project-sessions.md)）。
 - **执行权限由原生 Harness 与账号配置决定。** Tycho 在控制面核对项目授权，并通过 `ask_user` 提交需要主人决定的操作。
-- **要独立视角的轮次**（审阅，以及知识的把关和整理）关掉执行器自带的跨任务记忆，免得带着它在别的轮次里对同一件事的看法（[knowledge-and-skills.md](knowledge-and-skills.md) §1.3）。
-- **派出的轮次不读 tycho 的知识出口**：tycho 写的全局知识入口和主人装的知识 MCP。这一轮的知识已按钉住的修订在快照里，机器上那份可能是另一个修订（[knowledge-and-skills.md](knowledge-and-skills.md) §4.1）。
+- **要独立视角的轮次**在新会话里只看绑定产物；执行器自带记忆的开关在它自己的配置里，tycho 不另加一层（[knowledge-and-skills.md](knowledge-and-skills.md) §1.3）。
 
 这条定位决定了两条底线的写法（[AGENTS.md](../../AGENTS.md)）：
 

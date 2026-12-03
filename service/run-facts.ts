@@ -3,8 +3,6 @@
 import type { NormalizedEvent } from '../adapters/types.ts';
 import type {
   ErrorFact,
-  KnowledgeProposalDraft,
-  KnowledgeProposalDraftEvidence,
   PingPongFact,
   TaskRunFacts,
   TaskRunFactsCoverage,
@@ -61,9 +59,6 @@ export interface ExtractTaskFactsInput {
 const MAX_NORMALIZED_TITLE_CHARS = 160;
 const MAX_ERROR_SAMPLE_CHARS = 300;
 const MAX_SIGNATURE_CHARS = 160;
-const MAX_EVIDENCE_EXCERPT_CHARS = 400;
-const MAX_EVIDENCE_ITEMS = 5;
-const MAX_TITLE_CHARS = 120;
 
 const TOOL_REPEAT_MIN_COUNT = 3;
 const TOOL_CONSECUTIVE_ERROR_MIN = 2;
@@ -389,192 +384,6 @@ function extractRunToolRepeats(runId: string, events: readonly NormalizedEvent[]
   return flagged;
 }
 
-interface RawRunEvidence {
-  runId: string;
-  location: string;
-  excerpt: string;
-}
-
-function buildProposalDraft(
-  task: FactTaskInput,
-  runs: readonly FactRunInput[],
-  noteworthyReasons: readonly string[],
-  pingPong: readonly PingPongFact[],
-  escalations: number,
-  toolRepeats: readonly ToolRepeatFact[],
-  errorFacts: readonly ErrorFact[],
-  failedRounds: number,
-  runEvidences: readonly RawRunEvidence[],
-): KnowledgeProposalDraft {
-  const shortTaskTitle = clip(scrubSecrets(task.title), 48) || task.id;
-  const topTool = toolRepeats[0];
-  const topError = errorFacts[0];
-
-  let title: string;
-  let whenToUse: string;
-  let whyWhen: string;
-  let whyChanges: string;
-
-  if (topTool && topTool.consecutive_errors >= TOOL_CONSECUTIVE_ERROR_MIN) {
-    title = clip(`避免工具「${topTool.name}」连续失败（${shortTaskTitle}）`, MAX_TITLE_CHARS);
-    whenToUse = `在执行类似「${shortTaskTitle}」任务、调用工具「${topTool.name}」（${topTool.normalized_title}）出现失败时。`;
-    whyWhen = `执行者调用工具「${topTool.name}」执行类似操作并遇到报错时。`;
-    whyChanges = `避免在同一失败路径上连续重试，先核对报错与前置条件再调整命令或参数。`;
-  } else if (topTool) {
-    title = clip(`收敛工具「${topTool.name}」重复调用（${shortTaskTitle}）`, MAX_TITLE_CHARS);
-    whenToUse = `在执行类似「${shortTaskTitle}」任务、需要反复使用工具「${topTool.name}」（${topTool.normalized_title}）时。`;
-    whyWhen = `执行者在同一轮内重复调用「${topTool.name}」超过预期次数时。`;
-    whyChanges = `先明确查询或验证范围，合并冗余调用，减少无效往返。`;
-  } else if (escalations >= 1 || pingPong.length >= 2) {
-    title = clip(`减少「${shortTaskTitle}」类任务的审阅打回与返工`, MAX_TITLE_CHARS);
-    whenToUse = `在派发或执行与「${shortTaskTitle}」同类任务、提交验收前进行自检时。`;
-    whyWhen = `同类任务准备交付或进入审阅前。`;
-    whyChanges = `在交付前按核对清单补齐关键检查，避免反复打回或被迫升档。`;
-  } else if (topError) {
-    title = clip(`排查并规避重复报错（${shortTaskTitle}）`, MAX_TITLE_CHARS);
-    whenToUse = `在同类任务运行中再次遇到类似报错「${clip(topError.sample, 80)}」时。`;
-    whyWhen = `任务执行过程中出现相同或相近的报错特征时。`;
-    whyChanges = `第一时间定位该报错的前置依赖与边界，避免多轮重复失败。`;
-  } else {
-    title = clip(`任务「${shortTaskTitle}」执行复盘要点`, MAX_TITLE_CHARS);
-    whenToUse = `执行与「${shortTaskTitle}」类似的任务时。`;
-    whyWhen = `后续处理同类任务、制定执行与自检步骤时。`;
-    whyChanges = `提前规避本次任务暴露的失败与返工模式。`;
-  }
-
-  const bodyLines: string[] = [
-    `## 执行病历摘要`,
-    `- 来源任务：${shortTaskTitle}（${task.id}），共分析 ${runs.length} 轮执行，失败 ${failedRounds} 轮。`,
-    `- 触发原因：${noteworthyReasons.join('；')}。`,
-  ];
-
-  if (pingPong.length > 0) {
-    bodyLines.push('', '## 打回 / 返工 / 升档记录');
-    for (const item of pingPong.slice(0, 5)) {
-      bodyLines.push(`- [${item.timestamp}] ${item.summary}`);
-    }
-  }
-
-  if (toolRepeats.length > 0) {
-    bodyLines.push('', '## 工具重复与连续失败');
-    for (const item of toolRepeats.slice(0, 5)) {
-      bodyLines.push(
-        `- 轮次 ${item.run_id}：工具「${item.name}」（${item.normalized_title}）共执行 ${item.count} 次，失败 ${item.error_count} 次，连续失败 ${item.consecutive_errors} 次`,
-      );
-    }
-  }
-
-  if (errorFacts.length > 0) {
-    bodyLines.push('', '## 高频报错（已去重与脱敏）');
-    for (const item of errorFacts.slice(0, 5)) {
-      bodyLines.push(`- 出现 ${item.count} 次（首次见于轮次 ${item.first_run_id}）：${item.sample}`);
-    }
-  }
-
-  bodyLines.push(
-    '',
-    '## 改进结论与边界（提交前请补充核实）',
-    '- 在同类场景下，先核对上述报错或返工原因对应的前置条件，再开始改动与提交。',
-    '- 边界：当前结论仅来自单任务的执行病历，适用范围默认限定在当前项目，待更多案例验证后再考虑扩大。',
-  );
-
-  const evidence: KnowledgeProposalDraftEvidence[] = [];
-  const seenEvidence = new Set<string>();
-  const pushEvidence = (item: KnowledgeProposalDraftEvidence): void => {
-    if (evidence.length >= MAX_EVIDENCE_ITEMS) return;
-    const excerpt = clip(scrubSecrets(item.excerpt), MAX_EVIDENCE_EXCERPT_CHARS);
-    if (excerpt === '') return;
-    const dedupKey = `${item.source}\0${item.ref ?? ''}\0${excerpt}`;
-    if (seenEvidence.has(dedupKey)) return;
-    seenEvidence.add(dedupKey);
-    evidence.push({ ...item, excerpt });
-  };
-
-  // 1. Prefer verbatim run error / receipt excerpts (verifiable directly by `service/knowledge.ts`).
-  for (const item of runEvidences) {
-    pushEvidence({
-      source: 'run',
-      ref: item.runId,
-      location: item.location,
-      excerpt: item.excerpt,
-    });
-  }
-
-  // 2. Add deduplicated error facts referencing their first run.
-  for (const item of errorFacts) {
-    pushEvidence({
-      source: 'run',
-      ref: item.first_run_id,
-      location: '执行诊断/错误记录',
-      excerpt: item.sample,
-    });
-  }
-
-  // 3. Add tool repeat facts referencing their run.
-  for (const item of toolRepeats) {
-    pushEvidence({
-      source: 'run',
-      ref: item.run_id,
-      location: `工具调用（${item.name}）`,
-      excerpt: `工具 ${item.name}（${item.normalized_title}）执行 ${item.count} 次，失败 ${item.error_count} 次，连续失败 ${item.consecutive_errors} 次`,
-    });
-  }
-
-  // 4. Add ping-pong / escalation records.
-  for (const item of pingPong) {
-    pushEvidence({
-      source: item.run_id ? 'run' : 'task',
-      ref: item.run_id ?? task.id,
-      location: '任务变更时间线',
-      excerpt: item.summary,
-    });
-  }
-
-  // 5. Guaranteed non-empty fallback citing the real run or task.
-  if (evidence.length === 0) {
-    const fallbackRun = runs.at(-1);
-    if (fallbackRun) {
-      pushEvidence({
-        source: 'run',
-        ref: fallbackRun.id,
-        location: '执行病历摘要',
-        excerpt: noteworthyReasons.join('；'),
-      });
-    } else {
-      pushEvidence({
-        source: 'task',
-        ref: task.id,
-        location: '任务标题',
-        excerpt: scrubSecrets(task.title).trim() || task.id,
-      });
-    }
-  }
-
-  const scopeNote = task.project_id ? `当前限定于项目 ${task.project_id}` : '当前不归属特定项目（全局）';
-  const whyGeneralizes = `来自任务 ${task.id}（共 ${runs.length} 轮执行）的真实记录：${noteworthyReasons.join('；')}。边界：${scopeNote}，仅针对同类操作或报错场景。`;
-
-  return {
-    kind: 'knowledge',
-    inputs: [],
-    outputs: [
-      {
-        title,
-        when_to_use: whenToUse,
-        body: bodyLines.join('\n'),
-        project_ids: task.project_id ? [task.project_id] : null,
-        loading: 'on_demand',
-        roles: [],
-      },
-    ],
-    why: {
-      when: whyWhen,
-      changes: whyChanges,
-      generalizes: whyGeneralizes,
-    },
-    evidence,
-  };
-}
-
 export function extractTaskFacts(input: ExtractTaskFactsInput): TaskRunFacts {
   const { task, runs, changes, eventsByRun } = input;
   const orderedRuns = [...runs].sort((a, b) => a.created_at.localeCompare(b.created_at));
@@ -582,7 +391,6 @@ export function extractTaskFacts(input: ExtractTaskFactsInput): TaskRunFacts {
   const { ping_pong, escalations } = extractPingPong(changes);
   const tool_repeats: ToolRepeatFact[] = [];
   const errorMap = new Map<string, ErrorFact>();
-  const runEvidences: RawRunEvidence[] = [];
   let failed_rounds = 0;
 
   const recordError = (rawMessage: string, runId: string, at: string): void => {
@@ -617,13 +425,11 @@ export function extractTaskFacts(input: ExtractTaskFactsInput): TaskRunFacts {
       const errorText = stringField(errorObj, 'reason') ?? stringField(errorObj, 'message');
       if (errorText) {
         recordError(errorText, run.id, at);
-        runEvidences.push({ runId: run.id, location: '执行轮次错误记录', excerpt: errorText });
       }
       if (receiptStatus === 'failed') {
         const summary = stringField(receipt, 'summary');
         if (summary && summary !== errorText) {
           recordError(summary, run.id, at);
-          runEvidences.push({ runId: run.id, location: '执行轮次回执', excerpt: summary });
         }
       }
     }
@@ -692,20 +498,6 @@ export function extractTaskFacts(input: ExtractTaskFactsInput): TaskRunFacts {
 
   const coverage = summarizeCoverage(orderedRuns, input.coverageByRun);
 
-  const proposal_draft = noteworthy
-    ? buildProposalDraft(
-        task,
-        orderedRuns,
-        noteworthy_reasons,
-        ping_pong,
-        escalations,
-        tool_repeats,
-        error_facts,
-        failed_rounds,
-        runEvidences,
-      )
-    : null;
-
   return {
     task_id: task.id,
     project_id: task.project_id,
@@ -717,7 +509,6 @@ export function extractTaskFacts(input: ExtractTaskFactsInput): TaskRunFacts {
     ping_pong,
     tool_repeats,
     error_facts,
-    proposal_draft,
     coverage,
   };
 }

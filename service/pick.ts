@@ -8,7 +8,6 @@ import type { Login, LoginStore } from '../runner/snapshot.ts';
 import type { Wait } from '../shared/labels.ts';
 import { parseReviewOf } from './review.ts';
 import type { OutReason } from '../shared/review.ts';
-import { parseKnowledgeTask } from './knowledge.ts';
 import type { PlacedBy } from '../shared/tasks.ts';
 
 export type { Wait } from '../shared/labels.ts';
@@ -124,7 +123,7 @@ export function pickLogin(candidates: readonly Candidate[], { now, lead, warnAt 
 // (service/dispatcher.ts).
 // Explicit pins and unpinned candidates both exclude every product author.
 export function candidateLogins(
-  task: { login_id: string | null; tier: string | null; review_of_json?: string | null; knowledge_json?: string | null },
+  task: { login_id: string | null; tier: string | null; review_of_json?: string | null },
   allowed: readonly string[],
   logins: LoginStore,
   order: readonly string[] = allowed,
@@ -175,18 +174,17 @@ export function placementGroups(
   ].filter((group) => group.logins.length > 0);
 }
 
-// The logins a knowledge gate may fall back to once no login of another executor
-// can take it: those of the executors that wrote its product/proposal, each in a fresh
-// independent session (roles-and-tiers.md). Never for a task pinned to a login.
+// The logins a same-executor fallback may use once no login of another executor can take the
+// Task. Never for a task pinned to a login.
 export function sameExecutorReviewers(
-  task: { login_id: string | null; tier: string | null; review_of_json?: string | null; knowledge_json?: string | null },
+  task: { login_id: string | null; tier: string | null; review_of_json?: string | null },
   allowed: readonly string[],
   logins: LoginStore,
   order: readonly string[] = allowed,
 ): Login[] {
   const writers = excludedExecutors(task);
   if (task.review_of_json != null || writers.length === 0 || task.login_id !== null) return [];
-  return candidateLogins({ ...task, review_of_json: null, knowledge_json: null }, allowed, logins, order).filter((login) => writers.includes(login.executor));
+  return candidateLogins({ ...task, review_of_json: null }, allowed, logins, order).filter((login) => writers.includes(login.executor));
 }
 
 // Why a login of another executor cannot review now, when the reason does not end with a Run
@@ -200,11 +198,8 @@ export function outReason(candidate: Candidate, now: number): OutReason | undefi
   return undefined;
 }
 
-// The executors a Task may not run on: for a review, those that wrote its product; for a
-// knowledge gate, the one that wrote the proposal (docs/design/knowledge-and-skills.md §3). The
-// one judgment the pick, a pin and createRun share: nobody checks what they wrote themselves —
-// Independent reviews always exclude product authors; knowledge gates have their own fallback.
-export const excludedExecutors = (task: { review_of_json?: string | null; knowledge_json?: string | null }): string[] => {
-  const job = parseKnowledgeTask(task.knowledge_json);
-  return [...(parseReviewOf(task.review_of_json ?? null)?.writers ?? []), ...(job?.kind === 'gate' ? job.writers : [])];
-};
+// The executors a Task may not run on: for a review, those that wrote the product it reviews.
+// The one judgment the pick, a pin and createRun share: nobody checks what they wrote themselves
+// (roles-and-tiers.md).
+export const excludedExecutors = (task: { review_of_json?: string | null }): string[] =>
+  parseReviewOf(task.review_of_json ?? null)?.writers ?? [];

@@ -456,12 +456,18 @@ test('schema migration 57 -> 58 adds node_pool table and columns while preservin
   }
 });
 
-test('node client with homeProjection=none never writes ~/.claude global entry or mirrors skills', async () => {
+test('node client with homeProjection=none polls without entry or skills and never writes an executor home', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-home-proj-none-'));
   const fakeHome = join(dir, 'home');
   const dataDir = join(dir, 'data');
   mkdirSync(fakeHome, { recursive: true });
   mkdirSync(dataDir, { recursive: true });
+  // Every executor-mirror path derives from the home the process reports. Point it at the
+  // isolated directory for this round, so a regression that projects after all writes here
+  // instead of into the operator's real home, where the assertions could not see it.
+  const realHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = fakeHome;
+  process.env.USERPROFILE = fakeHome;
   try {
     const id = identityOf(dataDir);
     let pollCount = 0;
@@ -472,7 +478,6 @@ test('node client with homeProjection=none never writes ~/.claude global entry o
       token: 'a'.repeat(64),
       facts: factsOf(id, 'ephemeral-node'),
       homeProjection: 'none',
-      entry: { home: fakeHome, env: { HOME: fakeHome, USERPROFILE: fakeHome } },
       executors: {
         questions: [],
       },
@@ -480,13 +485,12 @@ test('node client with homeProjection=none never writes ~/.claude global entry o
         const url = String(input);
         if (url.endsWith('/api/node/poll')) {
           pollCount += 1;
-          const body = JSON.parse(String(init?.body ?? '{}')) as { skills?: unknown; entry?: { digest: string | null; executors: unknown[] } };
+          const body = JSON.parse(String(init?.body ?? '{}')) as { skills?: unknown; entry?: unknown };
+          // The retired global entry is never sent, and neither is a skills manifest: this
+          // machine has told the host it projects nothing into its executor homes.
+          assert.equal(body.entry, undefined, 'entry must be omitted when homeProjection=none');
           assert.equal(body.skills, undefined, 'skills must be omitted when homeProjection=none');
-          if (pollCount >= 2) {
-            assert.equal(body.entry?.digest, 'digest-1');
-            assert.deepEqual(body.entry?.executors, []);
-            controller.abort();
-          }
+          if (pollCount >= 2) controller.abort();
           return new Response(JSON.stringify({
             command: null,
             entry: { publisher: { id: 'host-1' }, digest: 'digest-1', revisions: ['r1'], text: '# Global rules' },
@@ -501,11 +505,9 @@ test('node client with homeProjection=none never writes ~/.claude global entry o
     assert.equal(existsSync(join(fakeHome, '.claude')), false, 'must NOT create ~/.claude when homeProjection=none');
     assert.equal(existsSync(join(fakeHome, '.codex')), false, 'must NOT create ~/.codex when homeProjection=none');
     assert.equal(existsSync(join(fakeHome, '.gemini')), false, 'must NOT create ~/.gemini when homeProjection=none');
-    await assert.rejects(
-      () => client.execute({ id: 'c1', kind: 'repair_entry', executor: 'claude', action: 'backup_takeover', content: { publisher: { id: 'host-1' }, digest: 'd', revisions: [], text: 'x' } }),
-      /--home-projection=none/,
-    );
   } finally {
+    if (realHome.HOME === undefined) delete process.env.HOME; else process.env.HOME = realHome.HOME;
+    if (realHome.USERPROFILE === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = realHome.USERPROFILE;
     rmSync(dir, { recursive: true, force: true });
   }
 });

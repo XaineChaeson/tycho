@@ -42,7 +42,7 @@ const PARITY_MESSAGE_TEXT = '请按引用处理附件';
 const PARITY_REFS: ComposerReference[] = [
   { kind: 'skill', id: 'cref-skill-1', ref_id: 'cref-skill-1', slug: 'parity-skill', title: '灰度发布技能', detail: '按顺序发布', origin: 'ledger', revision: 3, machine_id: null },
   { kind: 'knowledge', id: 'cref-knowledge-1', revision: 7, title: '发布纪律', detail: '先灰度', scope: 'project', loading: 'resident' },
-  { kind: 'wiki', vault_id: 'cref-vault-1', vault: '运维库', page_id: 'cref-page-1', path: 'notes/cref-runbook.md', title: '运行手册', detail: '演练步骤', commit: 'abc1234', indexed_commit: 'abc1234' },
+  { kind: 'wiki', vault_id: 'cref-vault-1', vault: '运维库', page_id: 'cref-page-1', path: 'notes/cref-runbook.md', title: '运行手册', detail: '演练步骤', loading: 'resident', commit: 'abc1234', indexed_commit: 'abc1234' },
   { kind: 'task', id: 'cref-task-1', title: '迁移任务', state: 'queued', detail: '迁到 v2' },
   { kind: 'machine', id: 'cref-machine-1', name: 'parity-box', pool_id: null, ephemeral: false, detail: '离线' },
   { kind: 'pool', id: 'cref-pool-1', name: '训练池', detail: 'A100' },
