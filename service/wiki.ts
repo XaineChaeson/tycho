@@ -756,9 +756,11 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           catch { throw new InputError('Wiki 本地与远端历史分叉。请手动合并并同步，或改绑空仓库。'); }
           git('merge', '--ff-only', remote);
         }
+      } else {
+        // Publish only to initialize an empty remote. Local commits ahead of an existing
+        // upstream follow the owner's push policy after binding.
+        git('push', url, ref + ':' + ref);
       }
-      // A non-forced push also detects an upstream writer racing the fetch.
-      git('push', url, ref + ':' + ref);
       if (git('remote').split(/\r?\n/).includes('origin')) git('remote', 'set-url', 'origin', url);
       else git('remote', 'add', 'origin', url);
       git('fetch', '--no-tags', 'origin', ref + ':refs/remotes/origin/' + branch);

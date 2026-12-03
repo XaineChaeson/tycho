@@ -145,10 +145,13 @@ test('binding an empty remote pushes main, fast-forwards a descendant, and rejec
   git(peer, 'add', 'peer.md'); git(peer, 'commit', '-m', 'peer'); git(peer, 'push');
   wiki.updateVault(v.id, { remote_url }, USER);
   assert.equal(wiki.readPage(v.id, 'peer').title, 'peer');
-  writeFileSync(join(peer, 'peer.md'), '# changed');
-  git(peer, 'commit', '-am', 'peer changed'); git(peer, 'push');
   writeFileSync(join(v.repo_path, 'local.md'), '# local');
   git(v.repo_path, 'add', 'local.md'); git(v.repo_path, 'commit', '-m', 'local');
+  const remoteBefore = git(remote, 'rev-parse', 'refs/heads/main');
+  wiki.updateVault(v.id, { remote_url, auto_push: false }, USER);
+  assert.equal(git(remote, 'rev-parse', 'refs/heads/main'), remoteBefore);
+  writeFileSync(join(peer, 'peer.md'), '# changed');
+  git(peer, 'commit', '-am', 'peer changed'); git(peer, 'push');
   const before = git(v.repo_path, 'rev-parse', 'HEAD');
   assert.throws(() => wiki.updateVault(v.id, { remote_url }, USER), /分叉/);
   assert.equal(git(v.repo_path, 'rev-parse', 'HEAD'), before);

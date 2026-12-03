@@ -55,7 +55,8 @@ export async function backupWikis(dataDir: string, stage: string): Promise<WikiB
     await run('git', ['-C', vault.repo_path, 'bundle', 'create', bundle, '--all'], { windowsHide: true });
     const refs = git(vault.repo_path, 'bundle', 'list-heads', bundle).split('\n').map(line => line.trim().split(' '));
     const head = refs.find(([, name]) => name === 'HEAD')?.[0] ?? '';
-    const branch = git(vault.repo_path, 'branch', '--show-current') || null;
+    const currentBranch = git(vault.repo_path, 'branch', '--show-current');
+    const branch = refs.some(([oid, ref]) => oid === head && ref === 'refs/heads/' + currentBranch) ? currentBranch : null;
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head)) throw new Error('Wiki 备份缺少 HEAD');
     const required = pins.filter(pin => pin.id === vault.id).map(pin => pin.sha);
     if (required.length) {
