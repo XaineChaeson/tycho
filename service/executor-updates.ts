@@ -9,7 +9,7 @@ import type { NodeExecutorReport, NodeRunSummary, NodeUpdateExecutorResult } fro
 import {
   EXECUTOR_UPDATE_HISTORY_MAX,
   EXECUTOR_UPDATE_OUTPUT_MAX_CHARS,
-  highestSemver,
+  cliReference,
   inMaintenanceWindow,
   isLikelyManualUpdate,
   isVersionBehind,
@@ -406,7 +406,7 @@ export function createExecutorUpdates({
         if (status?.installed) installedVersions.push(status.version);
       }
       const upstreamLatest = upstream.get(executor)?.latest ?? null;
-      const reference = upstreamLatest ?? highestSemver(installedVersions);
+      const reference = cliReference(upstreamLatest, installedVersions).ref;
       if (!reference) continue;
 
       const outdatedMachines = allMachines

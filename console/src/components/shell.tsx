@@ -136,14 +136,23 @@ function Brand({
   );
 }
 
-function PlaceLink({ place: { to, titleKey, icon: Icon }, count, countLabel, subtle, onNavigate }: {
+function PlaceLink({ place: { to, titleKey, icon: Icon }, count, countLabel, countTo, subtle, onNavigate }: {
   place: Place;
   count?: number;
   countLabel?: string;
+  countTo?: string;
   subtle?: boolean;
   onNavigate: () => void;
 }) {
   const { t } = useI18n();
+  if (countTo && countLabel) return (
+    <div className="flex items-center gap-1">
+      <NavLink to={to} onClick={onNavigate} className={cn(SIDE_ITEM, 'flex-1')}>
+        <Icon className="size-4 flex-none" aria-hidden="true" /><span>{t(titleKey)}</span>
+      </NavLink>
+      <Link to={countTo} onClick={onNavigate} className="rounded-full bg-waiting-soft px-2 py-1 text-xs text-waiting-foreground">{countLabel}</Link>
+    </div>
+  );
   return (
     <NavLink to={to} end={to === '/'} onClick={onNavigate} className={SIDE_ITEM}>
       <Icon className="size-4 flex-none group-aria-[current=page]/side:text-primary" strokeWidth={1.75} aria-hidden="true" />
@@ -618,7 +627,6 @@ export function Shell() {
   ).length + openProjectDecisions;
   const knowledgeAwaiting = overview?.counts.knowledge_awaiting ?? 0;
   const poolOutdated = overview?.counts.pool_outdated_nodes ?? 0;
-  const poolUnreported = overview?.counts.pool_unreported_nodes ?? 0;
   const pendingJoins = overview?.counts.pending_joins ?? 0;
   const notes: BannerNote[] = [
     ...(!connected && lastUpdate ? [{ text: t('nav.disconnected', { at: formatTime(lastUpdate) }) }] : []),
@@ -932,8 +940,8 @@ export function Shell() {
                 onNavigate={shut}
                 {...(place.to === '/knowledge' && knowledgeAwaiting > 0
                   ? { count: knowledgeAwaiting, countLabel: t('nav.knowledgeAwaiting', { count: knowledgeAwaiting }), subtle: true }
-                  : place.to === '/machines' && poolOutdated + poolUnreported > 0
-                    ? { count: poolOutdated + poolUnreported, countLabel: t('mach.pool.sidebarVersions', { outdated: poolOutdated, unreported: poolUnreported }), subtle: true }
+                  : place.to === '/machines' && poolOutdated > 0
+                    ? { count: poolOutdated, countLabel: t('mach.pool.versionWarnings', { count: poolOutdated }), countTo: '/machines?versions=action', subtle: true }
                     : {})}
               />
             ))}

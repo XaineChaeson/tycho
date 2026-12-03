@@ -971,7 +971,11 @@ export interface NodePool {
 
 // A machine joined by its own client and comes back by itself (docs/design/nodes.md §1.1).
 // Its name and hostname are what that client said; the note is the owner's.
+export type ManagedRoute = 'available' | 'missing' | 'rejected' | 'not_installed' | 'unreported';
+
 export interface Machine {
+  managed_routes?: Record<string, ManagedRoute>;
+  pool_version?: import('@shared/node-pools.ts').PoolVersionState;
   id: string;
   // This registration of the machine, never used again: what a project's choice of machines
   // names (the name can come to mean another machine).

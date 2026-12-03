@@ -153,3 +153,38 @@ test('cross-executor pool header signed_in_members ALWAYS equals online member a
     assert.equal(memberSignedInCount, pl.signed_in_members, `${exec} per-member auth_state count MUST match pool header signed_in_members (zero contradiction!)`);
   }
 });
+
+test('pool and sidebar count the same two intervention rows across a mixed fleet', async t => {
+  const f = fixture(t);
+  const at = new Date().toISOString();
+  const target = '0.2.62';
+  const release = (state: 'failed' | 'waiting' | null) => ({ version: '0.2.61', at,
+    upgrade: state ? { state, target, detail: state === 'failed' ? '校验失败' : '轮次进行中' } : null });
+  const records = [
+    ['gpu-image', 'launcher'], ['gpu-failed', 'failed'], ['gpu-busy', 'waiting'], ['gpu-offline', 'inactive'],
+    ['gpu-retiring', 'inactive'], ['gpu-quiet', 'unreported'], ['gpu-current', 'synced'], ['gpu-gone', null],
+  ] as const;
+  f.ledger.nodePools.createPool({ id: 'compute', name: '计算节点' }, USER);
+  for (const [id] of records) {
+    holdMachine(f.ledger, testMachine(id));
+    f.force('UPDATE machine SET pool_id = ? WHERE id = ?', 'compute', id);
+    if (id === 'gpu-retiring') f.force('UPDATE machine SET drain_at = ? WHERE id = ?', at, id);
+    if (id === 'gpu-gone') f.force('UPDATE machine SET left_at = ? WHERE id = ?', at, id);
+  }
+  const nodes = {
+    ...createNodes({ ...NODES_TUNED, ledger: f.ledger }),
+    connected: (id: string) => id !== 'gpu-offline',
+    reportedAutoUpdate: (id: string) => id !== 'gpu-image',
+    reportedRelease: (id: string) => id === 'gpu-quiet' ? null : id === 'gpu-current' ? { version: target, at, upgrade: null }
+      : release(id === 'gpu-busy' ? 'waiting' : id === 'gpu-failed' ? 'failed' : null),
+  };
+  const app = await consoleApp(t, { f, nodes, releases: { version: target, dataDir: f.dir, last: () => null,
+    intent: () => null, attempting: () => false, launch: () => { throw Error('unused'); } } });
+  const page = await json(await app.get('/api/machines'));
+  const overview = await json(await app.get('/api/overview'));
+  for (const [id, expected] of records) {
+    assert.equal(page.machines.find((m: { id: string }) => m.id === id).pool_version, expected, id);
+  }
+  assert.deepEqual([page.pools[0].outdated_nodes, overview.counts.pool_outdated_nodes], [2, 2]);
+  assert.deepEqual([page.pools[0].unreported_nodes, overview.counts.pool_unreported_nodes], [1, 1]);
+});

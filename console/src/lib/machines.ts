@@ -65,7 +65,7 @@ export interface MachineExecutorRow {
   login: MachineLogin | null;
 }
 
-export function machineExecutorRows({ node, logins }: Pick<Machine, 'node' | 'logins'>): MachineExecutorRow[] {
+export function machineExecutorRows({ node, logins, managed_routes }: Pick<Machine, 'node' | 'logins' | 'managed_routes'>): MachineExecutorRow[] {
   const own = logins ?? [];
   const rows: MachineExecutorRow[] = (node.executors?.executors ?? []).map((reported) => ({
     executor: reported.executor,
@@ -74,6 +74,9 @@ export function machineExecutorRows({ node, logins }: Pick<Machine, 'node' | 'lo
   }));
   for (const login of own) {
     if (!rows.some((row) => row.executor === login.executor)) rows.push({ executor: login.executor, reported: null, login });
+  }
+  for (const executor of Object.keys(managed_routes ?? {})) {
+    if (!rows.some(row => row.executor === executor)) rows.push({ executor, reported: null, login: null });
   }
   return rows;
 }

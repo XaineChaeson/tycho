@@ -208,7 +208,7 @@
   "machines.tabList": "Machines",
   "machines.tabPools": "Node pools",
   "machines.tabCli": "CLI updates",
-  "machines.behindBadge": "{count} outdated",
+  "machines.behindBadge": "{count} CLI updates available",
   "cli.matrixTitle": "CLI Version Matrix",
   "cli.matrixBadge": "Idle-safe · Zero cache buildup",
   "cli.matrixDesc": "Track CLI version drift across machines. Busy machines wait until idle, then re-probe and sync updated model catalogs automatically.",

@@ -50,6 +50,17 @@ const actionsOf = async (p: LoginsApp, machine: string): Promise<(string | null)
 };
 const noteWindow = (machine: string): HTMLElement => screen.getByRole('dialog', { name: `机器 ${machine} 的备注` });
 
+test('Host coverage answers the login question and leaves the local sign-in optional', async () => {
+  const machine = nodeMachine('kr', { connected: true, executors: { at: '2026-12-01', executors: [
+    { executor: 'codex', installed: true, version: '1.0.0', logged_in: false },
+  ] } });
+  const p = await machinesApp(undefined, () => ACCOUNTS_PAGE, () => [{ ...machine, managed_routes: { codex: 'available' } }]);
+  const row = execRow(p, 'kr', 'codex');
+  expect(row).toHaveTextContent('已由 Host 托管账号覆盖，无需本机登录');
+  expect(row).toHaveTextContent('本机 CLI');
+  expect(p.target('机器 kr')).not.toHaveTextContent('需处理');
+});
+
 test('an unknown host registration says how to restore its own login binding', async () => {
   open('#/machines', (call) => {
     if (call.path === '/api/accounts') return ACCOUNTS_PAGE;
@@ -969,7 +980,7 @@ test('each machine says the version its client runs and what it is doing about t
 test('bounded output capacity is local accounting and an issue waits without pretending the machine is offline',async()=>{
  const machine=nodeMachine('capacity-node',{connected:true,bounded_output:1,output:{capacity:{limit_bytes:1073741824,used_bytes:1048576,reserved_bytes:33554432,external_bytes:2097152,free_bytes:0,available_runs:0,issue:'有未核实的旧输出'}}});
  await machinesApp(undefined, () => ACCOUNTS_PAGE, () => [machine]);
- expect(await screen.findByText(/输出容量待核实，新轮次等待/)).toHaveTextContent('有未核实的旧输出');expect(screen.queryByText(/1 MiB 已占用/)).toBeNull();
+ expect(await screen.findByRole('button', { name: '选择机器 capacity-node' })).toHaveAccessibleDescription(/输出容量待核实，新轮次等待.*有未核实的旧输出/);expect(screen.queryByText(/1 MiB 已占用/)).toBeNull();
 });
 
 test('confirmed output capacity keeps its numbers and labels reservations from other registrations',async()=>{
@@ -1060,6 +1071,7 @@ test('node pools tab separates pool nodes from permanent machines, issues one-ti
       },
     }),
     pool_id: 'gpu-pool',
+    pool_version: 'launcher' as const,
     labels: ['gpu', 'a100'],
     external_id: 'job-42',
     transport: 'ssh_bridge' as const,
@@ -1148,11 +1160,12 @@ test('node pools tab separates pool nodes from permanent machines, issues one-ti
   // Switch to Node Pools tab and open GPU 算力池 detail (narrow default viewport opens sheet; wide shows right pane)
   await user.click(screen.getByRole('tab', { name: /算力池/ }));
   const poolBtn = await screen.findByRole('button', { name: '选择算力池 GPU 算力池' });
-  expect(poolBtn).toHaveTextContent('1 台版本与主机不同');
+  expect(poolBtn).toHaveTextContent('需处理 1 台');
   await user.click(poolBtn);
   expect(await screen.findByText('gpu-pod-1')).toBeInTheDocument();
   const members = screen.getByRole('region', { name: '活跃成员（1）' });
-  expect(members).toHaveTextContent('tycho 0.2.61，主机 0.2.62');
+  expect(members).toHaveTextContent('需处理 · 更新节点启动版本');
+  expect(members).toHaveTextContent('0.2.61');
   expect(members).toHaveTextContent('短命节点（--ephemeral）');
   expect(members).toHaveTextContent('能力：托管 GitHub HTTPS 取源 · 托管负责人 · 独立复核');
   expect(screen.getByText('SSH 桥接')).toBeInTheDocument();

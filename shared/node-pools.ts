@@ -1,5 +1,7 @@
 // Node Pools (docs/design/node-pools.md): vendor-neutral compute pool identifiers,
 // labels, transport kinds, and pool-scoped logical login ids.
+import { compareVersions, versionOf } from './version.ts';
+import type { NodeReleaseReport } from './node-protocol.ts';
 import type { Tier } from './adapter-types.ts';
 
 export const POOL_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -84,12 +86,50 @@ export interface NodePoolRecord {
   updatedAt: string;
 }
 
-// Count the same unretired members shown in the pool. A known mismatch and an
-// unknown version require different operator actions.
-export function poolVersionCounts(versions: (string | undefined)[], hostVersion: string | undefined) {
+export interface PoolVersionFacts {
+  left_at?: string | null;
+  drain_at?: string | null;
+  connected: boolean;
+  auto_update?: boolean | null;
+  release?: NodeReleaseReport | null;
+}
+
+export type PoolVersionState = 'inactive' | 'unreported' | 'synced' | 'check' | 'failed' | 'launcher' | 'waiting' | 'pending' | null;
+
+// A checkout reports only major.minor. Its series orders against other series, but
+// cannot establish patch order against a packaged build of the same series.
+function behindHost(node: string, host: string): boolean {
+  const series = /^(\d+\.\d+)$/;
+  const shortNode = series.test(node);
+  const shortHost = series.test(host);
+  if (shortNode || shortHost) {
+    const nodeSeries = /^(\d+\.\d+)(?:\.|$)/.exec(node)?.[1];
+    const hostSeries = /^(\d+\.\d+)(?:\.|$)/.exec(host)?.[1];
+    return !!nodeSeries && !!hostSeries && compareVersions(`${nodeSeries}.0`, `${hostSeries}.0`) < 0;
+  }
+  return versionOf(node) === node && versionOf(host) === host && compareVersions(node, host) < 0;
+}
+
+export function poolMemberVersion(node: PoolVersionFacts, host: string | null | undefined): PoolVersionState {
+  if (node.left_at != null) return null;
+  if (node.drain_at != null || !node.connected) return 'inactive';
+  const release = node.release;
+  if (!release?.version) return 'unreported';
+  if (host === release.version) return 'synced';
+  if (!host || !behindHost(release.version, host)) return 'check';
+  const progress = release.upgrade?.target === host ? release.upgrade.state : null;
+  if (progress === 'failed') return 'failed';
+  if (node.auto_update === false) return 'launcher';
+  if (node.auto_update !== true) return 'check';
+  return progress === 'waiting' ? 'waiting' : 'pending';
+}
+
+export const poolVersionNeedsAction = (state: PoolVersionState) => state === 'failed' || state === 'launcher';
+
+export function poolVersionCounts(states: readonly PoolVersionState[]) {
   return {
-    outdated_nodes: versions.filter(v => v !== undefined && hostVersion !== undefined && v !== hostVersion).length,
-    unreported_nodes: versions.filter(v => v === undefined).length,
+    outdated_nodes: states.filter(poolVersionNeedsAction).length,
+    unreported_nodes: states.filter(state => state === 'unreported').length,
   };
 }
 

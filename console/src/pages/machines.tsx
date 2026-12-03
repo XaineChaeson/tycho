@@ -7,12 +7,13 @@ import { Check, Circle, Ellipsis, Layers, Plus, RefreshCw, Search, Server } from
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { joinDecisionText, loginFull, loginStatusLine, machineLoginRefusedText, machineEndLines, machineScopeText, machineSourceText, nodeReleaseText } from '@shared/labels.ts';
+import { poolVersionNeedsAction } from '@shared/node-pools.ts';
 import { serviceObservationText } from '@shared/service-manager.ts';
 import { HOST_MACHINE_UNKNOWN_TEXT } from '@shared/logins.ts';
 import { formatTime } from '@shared/time.ts';
 import { Callout, Card, CommandLine, Details, Dot, Empty, Fact, Facts, Field, Mono, Note, Problem, Rows, SectionTitle } from '@/components/bits';
 import { CheckLine } from '@/components/check-line';
-import { countOutdatedCliCells, ExecutorFleetPanel } from '@/components/executor-fleet-panel';
+import { cliFleetMatrix, ExecutorFleetPanel } from '@/components/executor-fleet-panel';
 import { NodePoolsPanel } from '@/components/node-pools-panel';
 import { BLANK_LOGIN, LoginEditor, TierBadges, type LoginDraft } from '@/components/login-form';
 import { MachineSignInSteps } from '@/components/machine-sign-in';
@@ -30,7 +31,7 @@ import { accountsQuery, executorUpdatesQuery, LOGINS_CHANGE, nodeJoinsQuery } fr
 import { formOf, loginSettingsBody, loginTierPatch, tierEditorOf, tierRefusal, type TierEditor } from '@/lib/accounts';
 import {
   entryLine, executorEntryText, executorsCaption, executorsEmptyText, executorInstalledText, executorLoginText, executorWhereText, inviteExecutorsText, inviteMaterialText,
-  inviteRevocable, inviteUsedText, inviteValidText, isActiveMachine, joinExpiryText, joinGuide, machineExecutorRows, machineLoginPath, machineLoginStanding, machineRemoval, nodeRunsText, nodeStateLine,
+  inviteRevocable, inviteUsedText, inviteValidText, isPermanentActiveMachine, isActiveMachine, joinExpiryText, joinGuide, machineExecutorRows, machineLoginPath, machineLoginStanding, machineRemoval, nodeRunsText, nodeStateLine,
   type JoinGuide,
   type MachineExecutorRow,
 } from '@/lib/machines';
@@ -85,12 +86,21 @@ function shortPlatform(platform: string | null | undefined, t: I18nContextValue[
   return first;
 }
 
-function machineAttention(machine: Machine): boolean {
-  const { node } = machine;
-  const outputIssue = node.bounded_output === 1 && (Boolean(node.output?.capacity.issue) || node.output?.capacity.available_runs === 0 || Boolean(node.output?.unknown_sources));
-  const serviceIssue = Boolean(node.service_manager?.services.some((service) => Boolean(service.problem) || (service.installed && !service.running)));
-  const entryIssue = Boolean(node.entry?.executors.some((each) => !['written', 'cleared'].includes(each.state)));
-  return outputIssue || serviceIssue || entryIssue;
+function machineAttentionReasons({ node }: Machine, t: I18nContextValue['t']): string[] {
+  const reasons: string[] = [];
+  if (node.bounded_output === 1 && node.output) {
+    const { capacity, unknown_sources } = node.output;
+    if (capacity.issue) reasons.push(t('mach.output.issue', { issue: capacity.issue }));
+    if (capacity.available_runs === 0) reasons.push(t('mach.output.noSlots'));
+    if (unknown_sources) reasons.push(t('mach.output.unverified', { count: unknown_sources }));
+  }
+  for (const service of node.service_manager?.services ?? []) {
+    if (service.problem || (service.installed && !service.running)) reasons.push(serviceObservationText(service));
+  }
+  for (const entry of node.entry?.executors ?? []) {
+    if (!['written', 'cleared'].includes(entry.state)) reasons.push(`${entry.executor} · ${executorEntryText(entry, node.entry)}`);
+  }
+  return reasons;
 }
 
 function JoinSteps({ guide }: { guide: JoinGuide }) {
@@ -293,13 +303,14 @@ function ExecutorBlock({ machine, row, login, editor, draft, busy, failure, canS
   onSignIn: () => void;
 }) {
   const { t } = useI18n();
+  const managed = machine.managed_routes?.[row.executor];
   const where = executorWhereText(row);
   const entryStatus = machine.node.entry?.executors.find((each) => each.executor === row.executor);
   const entryAbnormal = entryStatus !== undefined && !['written', 'cleared'].includes(entryStatus.state);
-  const standing = login ? machineLoginStanding(login) : null;
+  const standing = login && (!managed || login.configured) ? machineLoginStanding(login) : null;
   const status = login?.status;
   const facts: [string, string][] = [
-    [t('mach.exec.localLogin'), executorLoginText(row)],
+    [t('mach.exec.localCli'), executorLoginText(row)],
     ...(entryAbnormal ? [[t('mach.exec.globalEntry'), executorEntryText(row, machine.node.entry)] as [string, string]] : []),
   ];
   return (
@@ -311,9 +322,12 @@ function ExecutorBlock({ machine, row, login, editor, draft, busy, failure, canS
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <Mono className="text-sm font-semibold">{row.executor}</Mono>
         <span className="text-xs text-muted-foreground wrap-anywhere">{executorInstalledText(row)}</span>
-        {standing ? <Badge tone={standing.tone} className="ml-auto">{standing.text}</Badge> : null}
+        {standing ? <Badge tone={standing.tone} className="ml-auto">{managed ? t('mach.exec.localStatus', { status: standing.text }) : standing.text}</Badge> : null}
       </div>
+      {managed ? <p className="text-sm font-medium">{t(`mach.managed.${managed}`)}</p> : null}
+      {managed && login?.configured ? <Note>{t('mach.managed.localScope', { machine: machine.id })}</Note> : null}
       {where ? <p title={where} className="truncate font-mono text-[11px] text-faint">{where}</p> : null}
+      {!managed && row.reported?.auth_state === 'signed_out' && <p className="text-sm font-medium">{t('mach.exec.needsLogin')}</p>}
       {row.reported?.unusable ? <Problem className="text-xs">{row.reported.unusable}</Problem> : null}
       <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
         {facts.map(([label, value]) => (
@@ -340,7 +354,7 @@ function ExecutorBlock({ machine, row, login, editor, draft, busy, failure, canS
           ) : null}
           <div className="-ml-2 flex flex-wrap items-center gap-1">
             {login ? <Button size="sm" variant="ghost" disabled={busy} onClick={onEdit}>{login.configured ? t('common.edit') : t('mach.exec.setTiers')}</Button> : null}
-            {canSignIn ? <Button size="sm" variant="ghost" disabled={busy} onClick={onSignIn}>{t('mach.exec.reSignIn')}</Button> : null}
+            {canSignIn ? <Button size="sm" variant="ghost" disabled={busy} onClick={onSignIn}>{managed === 'available' ? t('mach.managed.useLocal') : t('mach.exec.reSignIn')}</Button> : null}
             {login && status?.rest ? <Button size="sm" variant="ghost" disabled={busy} onClick={onRetry}>{draft.retrying ? t('mach.exec.retrying') : t('mach.exec.tryNow')}</Button> : null}
             {login && login.configured ? <Button size="sm" variant="danger" disabled={busy} onClick={onDelete}>{t('common.delete')}</Button> : null}
           </div>
@@ -362,18 +376,20 @@ function FleetRow({ machine, isHost, active, located, buttonRef, onSelect }: {
   const { t } = useI18n();
   const { node } = machine;
   const rows = machineExecutorRows(machine);
-  const installed = rows.filter((row) => !isUninstalledRow(row)).map((row) => row.executor);
-  const needsAttention = machineAttention(machine);
+  const installed = rows.filter((row) => !isUninstalledRow(row) || Boolean(machine.managed_routes?.[row.executor])).map((row) => row.executor);
+  const reasons = machineAttentionReasons(machine, t);
+  const reasonId = useId();
   return (
     <li>
       <button
         ref={buttonRef}
         type="button"
         aria-label={t('mach.fleet.selectMachine', { id: machine.id })}
+        aria-describedby={reasons.length ? reasonId : undefined}
         aria-current={active ? 'true' : undefined}
         onClick={onSelect}
         className={cn(
-          'grid w-full gap-1 px-3.5 py-2.5 text-left transition-colors duration-100',
+          'group grid w-full gap-1 px-3.5 py-2.5 text-left transition-colors duration-100',
           active ? 'bg-brand-soft/75 shadow-[inset_3px_0_0_0_var(--primary)]' : 'hover:bg-muted/70',
           // A row the address named: marked all round, not just on the edge the selection uses.
           located && 'bg-brand-soft shadow-[inset_0_0_0_2px_var(--primary)]',
@@ -396,8 +412,9 @@ function FleetRow({ machine, isHost, active, located, buttonRef, onSelect }: {
           <span className="min-w-0 flex-1 truncate font-mono text-[11px]">
             {installed.length > 0 ? installed.join(', ') : (node.executors ? t('mach.fleet.zeroExecutors') : t('mach.fleet.notReported'))}
           </span>
-          {needsAttention ? <Dot tone="waiting" className="flex-none" /> : null}
+          {reasons.length > 0 ? <Dot tone="waiting" className="flex-none" /> : null}
         </div>
+        {reasons.length > 0 && <span id={reasonId} className="hidden pl-4 text-xs text-waiting-foreground group-hover:block group-focus-visible:block">{reasons.join(' · ')}</span>}
         {machine.note ? (
           <p className="truncate pl-4 text-[11px] text-faint">{machine.note}</p>
         ) : null}
@@ -443,7 +460,8 @@ export function MachinesPage() {
   const { data: fleetStatus } = useQuery(executorUpdatesQuery);
   // A message's reference badge names a machine or a pool in the address: the page opens on
   // the side that holds it and points at it.
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
+  const showVersionIssues = params.get('versions') === 'action';
   const askedMachine = params.get('machine');
   const askedPool = params.get('pool');
   const [activeTab, setActiveTab] = useState<'machines' | 'pools' | 'cli-updates'>('machines');
@@ -574,8 +592,7 @@ export function MachinesPage() {
   const pools = data?.pools ?? [];
   const machines = useMemo(() => allMachines.filter((m) => !m.pool_id), [allMachines]);
   const activeStandaloneMachines = useMemo(() => machines.filter(isActiveMachine), [machines]);
-  const poolOnlineTotal = useMemo(() => pools.reduce((sum, p) => sum + p.online_nodes, 0), [pools]);
-  const poolVersionIssues = pools.reduce((sum, pool) => sum + (pool.outdated_nodes ?? 0) + (pool.unreported_nodes ?? 0), 0);
+  const poolVersionIssues = pools.reduce((sum, pool) => sum + (pool.outdated_nodes ?? 0), 0);
   const fleetCounts = useMemo(() => ({
     all: activeStandaloneMachines.length,
     online: activeStandaloneMachines.filter((m) => m.node.connected).length,
@@ -611,6 +628,12 @@ export function MachinesPage() {
   // from there without the address pulling the view back.
   const appliedAddress = useRef<string | null>(null);
   useEffect(() => {
+    if (showVersionIssues) {
+      if (appliedAddress.current === 'version-issues') return;
+      setActiveTab('pools');
+      appliedAddress.current = 'version-issues';
+      return;
+    }
     if (askedMachine === null && poolInAddress === null) return;
     const address = askedMachine === null ? `pool:${poolInAddress}` : `machine:${askedMachine}`;
     if (appliedAddress.current === address) return;
@@ -625,7 +648,7 @@ export function MachinesPage() {
     if (!target) return;
     setSelectedUid(target.uid);
     rowRefs.current.get(target.uid)?.scrollIntoView({ block: 'nearest' });
-  }, [askedMachine, poolInAddress, allMachines]);
+  }, [askedMachine, poolInAddress, allMachines, showVersionIssues]);
 
   const handleRailKeyDown = (event: ReactKeyboardEvent<HTMLUListElement>) => {
     if (!isWide || visibleMachines.length <= 1) return;
@@ -649,8 +672,8 @@ export function MachinesPage() {
     const removal = machineRemoval(machine);
     const report = node.executors ?? null;
     const rows = machineExecutorRows(machine);
-    const activeRows = rows.filter((row) => !isUninstalledRow(row));
-    const uninstalledRows = rows.filter(isUninstalledRow);
+    const activeRows = rows.filter((row) => !isUninstalledRow(row) || Boolean(machine.managed_routes?.[row.executor]));
+    const uninstalledRows = rows.filter(row => isUninstalledRow(row) && !machine.managed_routes?.[row.executor]);
     const scope = machineScopeText(node.scope);
     const isHost = data?.host_machine !== undefined && data.host_machine === machine.id;
 
@@ -674,13 +697,8 @@ export function MachinesPage() {
           })
           : t('mach.output.waitingReport');
     const outputText = t('mach.output.summary', { body: outputBody });
-    const outputAttention = node.bounded_output !== 1
-      || Boolean(node.output?.capacity.issue)
-      || node.output?.capacity.available_runs === 0
-      || Boolean(node.output?.unknown_sources);
-    const serviceAttention = !node.service_manager
-      || !node.connected
-      || node.service_manager.services.some((service) => Boolean(service.problem) || (service.installed && !service.running));
+    const outputAttention = node.bounded_output !== 1;
+    const serviceAttention = !node.service_manager || !node.connected;
     const serviceSection = (
       <section aria-label={t('mach.service.ariaLabel', { id: machine.id })}>
         <h3 className="text-xs font-semibold text-muted-foreground">{t('mach.service.title')}</h3>
@@ -752,6 +770,7 @@ export function MachinesPage() {
           </div>
         ) : null}
 
+        {machineAttentionReasons(machine, t).map(reason => <p key={reason} className="text-xs text-waiting-foreground">{reason}</p>)}
         {outputAttention ? <Note className="text-xs">{outputText}</Note> : null}
         {serviceAttention ? serviceSection : null}
         <EndLines ends={node.ends} />
@@ -912,14 +931,21 @@ export function MachinesPage() {
     </aside>
   );
 
-  const outdatedCliCount = useMemo(
-    () => countOutdatedCliCells(machines, fleetStatus),
+  const cliMatrix = useMemo(
+    () => cliFleetMatrix(machines, fleetStatus),
     [machines, fleetStatus],
   );
   const activeCliUpdates = useMemo(
     () => Object.values(fleetStatus?.active_by_key ?? {}).filter((j) => j.state === 'waiting_idle' || j.state === 'updating').length,
     [fleetStatus],
   );
+
+  function selectTab(tab: typeof activeTab) {
+    if (tab === 'pools' && poolVersionIssues > 0) setParams({ versions: 'action' });
+    else if (params.size) setParams({});
+    appliedAddress.current = null;
+    setActiveTab(tab);
+  }
 
   const tabOrder: readonly ('machines' | 'pools' | 'cli-updates')[] = ['machines', 'pools', 'cli-updates'];
   const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -932,7 +958,7 @@ export function MachinesPage() {
     if (nextIdx >= 0) {
       event.preventDefault();
       const next = tabOrder[nextIdx]!;
-      setActiveTab(next);
+      selectTab(next);
       tabRefs.current[next]?.focus();
     }
   };
@@ -967,11 +993,11 @@ export function MachinesPage() {
                 role="tab"
                 tabIndex={activeTab === 'machines' ? 0 : -1}
                 aria-selected={activeTab === 'machines'}
-                onClick={() => setActiveTab('machines')}
+                onClick={() => selectTab('machines')}
                 className={tabClass(activeTab === 'machines')}
               >
                 <Server aria-hidden="true" className="size-3.5" />
-                <span className="tabular-nums">{t('machines.tabList')} · {machines.length}</span>
+                <span className="tabular-nums">{t('machines.tabList')} · {data.fleet_counts?.permanent ?? machines.filter(isPermanentActiveMachine).length}</span>
               </button>
               <button
                 ref={(el) => { tabRefs.current.pools = el; }}
@@ -980,15 +1006,13 @@ export function MachinesPage() {
                 role="tab"
                 tabIndex={activeTab === 'pools' ? 0 : -1}
                 aria-selected={activeTab === 'pools'}
-                onClick={() => setActiveTab('pools')}
+                onClick={() => selectTab('pools')}
                 className={tabClass(activeTab === 'pools')}
               >
                 <Layers aria-hidden="true" className="size-3.5" />
                 <span className="tabular-nums">{t('machines.tabPools')} · {pools.length}</span>
                 {poolVersionIssues > 0 ? (
                   <Badge tone="waiting">{t('mach.pool.versionWarnings', { count: poolVersionIssues })}</Badge>
-                ) : poolOnlineTotal > 0 ? (
-                  <Badge tone="success" className="ml-0.5 px-1.5 py-0 text-[10px] tabular-nums">{poolOnlineTotal}</Badge>
                 ) : null}
               </button>
               <button
@@ -998,13 +1022,13 @@ export function MachinesPage() {
                 role="tab"
                 tabIndex={activeTab === 'cli-updates' ? 0 : -1}
                 aria-selected={activeTab === 'cli-updates'}
-                onClick={() => setActiveTab('cli-updates')}
+                onClick={() => selectTab('cli-updates')}
                 className={tabClass(activeTab === 'cli-updates')}
               >
                 <RefreshCw aria-hidden="true" className={cn('size-3.5', activeCliUpdates > 0 && 'animate-spin motion-reduce:animate-none')} />
                 <span>{t('machines.tabCli')}</span>
-                {outdatedCliCount > 0 ? (
-                  <Badge tone="waiting" className="ml-0.5 px-1.5 py-0 text-[10px]">{t('machines.behindBadge', { count: outdatedCliCount })}</Badge>
+                {cliMatrix.outdated.size > 0 ? (
+                  <Badge tone="waiting" className="ml-0.5 px-1.5 py-0 text-[10px]">{t('machines.behindBadge', { count: cliMatrix.outdated.size })}</Badge>
                 ) : activeCliUpdates > 0 ? (
                   <Badge tone="plain" className="ml-0.5 px-1.5 py-0 text-[10px]">{t('mach.cli.tabRunning', { count: activeCliUpdates })}</Badge>
                 ) : null}
@@ -1025,10 +1049,15 @@ export function MachinesPage() {
 
           {activeTab === 'cli-updates' ? (
             <div role="tabpanel" aria-labelledby={`${tabBaseId}-cli-updates`}>
-              <ExecutorFleetPanel machines={machines} />
+              <ExecutorFleetPanel matrix={cliMatrix} />
             </div>
           ) : activeTab === 'pools' ? (
             <div role="tabpanel" aria-labelledby={`${tabBaseId}-pools`}>
+              {showVersionIssues && poolVersionIssues > 0 && <section aria-label={t('mach.pool.versionWarnings', { count: poolVersionIssues })} className="mb-3 flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold">{t('mach.pool.versionWarnings', { count: poolVersionIssues })}</span>
+                {allMachines.filter(m => poolVersionNeedsAction(m.pool_version ?? null)).map(m =>
+                  <Link key={m.uid} className="text-sm underline" to={`/machines?machine=${encodeURIComponent(m.id)}`}>{m.id} · {t(`mach.pool.state.${m.pool_version}`)}</Link>)}
+              </section>}
               <NodePoolsPanel
                 pools={pools}
                 machines={allMachines}
@@ -1037,6 +1066,7 @@ export function MachinesPage() {
                 hostVersion={data.host_version}
                 isWide={isWide}
                 focusPoolId={poolInAddress}
+                focusMemberId={askedMachine}
               />
             </div>
           ) : machines.length ? (

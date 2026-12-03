@@ -106,8 +106,11 @@ test('a machine\'s own login goes to its machine alone, and only while that mach
   assert.equal(s.launched.length, 1);
   assert.equal(s.f.task(waiting).state, 'queued', '等它重新登录，不是出错');
   assert.deepEqual(s.dispatcher.waitOf(s.f.task(waiting))?.no_machine, ['m1/codex']);
-  // An executor that cannot say whether it is signed in is taken at its word.
+  // Codex has an explicit probe: wait until it can positively identify the login.
   reports.m1!.codex = signedIn('codex', null);
+  await s.dispatcher.tick();
+  assert.equal(s.launched.length, 1);
+  reports.m1!.codex = signedIn('codex', true);
   await s.dispatcher.tick();
   assert.equal(s.launched[1]?.task_id, waiting);
 });
@@ -300,7 +303,10 @@ test("a machine's own login whose machine reported, but nothing of this executor
   assert.equal(s.launched.length, 0, '报告里没有这个执行器就不派');
   reports.m2!.codex = signedIn('codex', null);
   await s.dispatcher.tick();
-  assert.equal(s.launched[0]?.machine_id, 'm2', '装了、说不清登没登录：按它的话算');
+  assert.equal(s.launched.length, 0, '显式登录探针未确认就继续等');
+  reports.m2!.codex = signedIn('codex', true);
+  await s.dispatcher.tick();
+  assert.equal(s.launched[0]?.machine_id, 'm2');
 });
 
 test("the machines page is told a machine's own login is refused, and whether its machine's word lets it work there, by dispatch's own judgments", async (t) => {

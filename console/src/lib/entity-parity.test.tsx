@@ -8,7 +8,7 @@ import { MemoryRouter } from 'react-router';
 import { describe, expect, test, vi } from 'vitest';
 import { selectPrimaryQuotaWindow } from '@shared/logical-accounts.ts';
 import { AccountQuotaPopover } from '@/components/account-quota-popover';
-import { countOutdatedCliCells } from '@/components/executor-fleet-panel';
+import { cliFleetMatrix } from '@/components/executor-fleet-panel';
 import { FleetQuotaPanel } from '@/components/home-dashboard';
 import { LeadPresenceStrip } from '@/components/lead-presence-strip';
 import { I18nProvider } from '@/lib/i18n';
@@ -127,7 +127,7 @@ describe('Wave 3 Entity Projection Parity', () => {
     vi.restoreAllMocks();
   });
 
-  test('countOutdatedCliCells ignores retired ephemeral nodes', () => {
+  test('cliFleetMatrix ignores retired ephemeral nodes', () => {
     const activeMachine: Machine = {
       id: 'workstation-1',
       uid: 'u1',
@@ -175,13 +175,18 @@ describe('Wave 3 Entity Projection Parity', () => {
       },
     };
 
-    const outdated = countOutdatedCliCells([activeMachine, retiredEphemeral], {
+    const newer = { ...activeMachine, id: 'newer', node: { ...activeMachine.node,
+      executors: { at: new Date(NOW).toISOString(), executors: [{ executor: 'codex', installed: true, version: '0.125.0', logged_in: true }] } } };
+    const ephemeral = { ...retiredEphemeral, lifecycle: 'active' as const, node: { ...retiredEphemeral.node, ends: null } };
+    const matrix = cliFleetMatrix([activeMachine, newer, ephemeral, retiredEphemeral], {
       upstream: { codex: { executor: 'codex', latest: '0.120.0', checked_at: new Date(NOW).toISOString(), source: 'npm', error: null } },
       policy: { enabled: false, intervalHours: 24, windowStartHour: 2, windowEndHour: 6, executors: { codex: true } },
       jobs: [],
       active_by_key: {},
     });
-    expect(outdated).toBe(0);
+    expect(matrix.refByExecutor.codex).toEqual({ ref: '0.125.0', source: 'fleet' });
+    expect([...matrix.outdated]).toEqual(['workstation-1/codex']);
+    expect(matrix.machines.map(m => m.id)).toEqual(['workstation-1', 'newer']);
   });
 
   test('DecisionsPage excludes archived-project approvals from default view (matching Sidebar badge)', async () => {

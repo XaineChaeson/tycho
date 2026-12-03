@@ -567,6 +567,15 @@ test('create_task records requested review and focus; default work needs no revi
   assert.ok(f.ledger.listTasks().some(task => task.independent_review === 1 && task.review_focus === '证据'));
 });
 
+test('both leads delegate repair verification to the original Worker and escalate only owner decisions', () => {
+  for (const role of ['router', 'lead']) {
+    const prompt = readFileSync(new URL(`../service/${role}-prompt.md`, import.meta.url), 'utf8');
+    for (const rule of ['independent_review: false', '同一 Worker', '禁止自行另建 review_of', 'schema', 'advisory', '不可逆', '凭据']) {
+      assert.ok(prompt.includes(rule), `${role}: ${rule}`);
+    }
+  }
+});
+
 test('the Router prompt keeps core authority and untrusted-data boundaries concise', () => {
   const prompt = readFileSync(new URL('../service/router-prompt.md', import.meta.url), 'utf8');
   assert.match(prompt, /始终以主人最新明确要求为准/);

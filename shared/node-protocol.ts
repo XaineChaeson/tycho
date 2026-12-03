@@ -843,13 +843,14 @@ export function hasReportedAuthEvidence(status: ExecutorAuthEvidence | null | un
 // through reported identity, discovered models, quota windows, or adopted credentials.
 export function executorAuthState(
   status: ExecutorAuthEvidence | null | undefined,
-  opts?: { rejected?: boolean },
+  opts?: { rejected?: boolean; explicitLoginProbe?: boolean },
 ): ExecutorAuthState {
   if (!status || !status.installed) return 'not_installed';
   if (status.unusable !== undefined && status.unusable !== null) return 'unusable';
   if (opts?.rejected === true || status.logged_in === false) return 'signed_out';
   if (status.auth_state) return status.auth_state;
   if (status.logged_in === true) return 'signed_in';
+  if (opts?.explicitLoginProbe) return 'unverified';
   return hasReportedAuthEvidence(status) ? 'signed_in' : 'unverified';
 }
 

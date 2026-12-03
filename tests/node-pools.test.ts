@@ -8,6 +8,7 @@ import { historicalLedger } from './synthetic-migration.ts';
 //   - Safety-gated retire_pool_node (refuses active runs / unfinished tasks unless force: true)
 //   - confirm_machine_destroyed + schema v57 -> v58 migration + zero-side-effect node client
 import './guard.ts';
+import { poolMemberVersion, type PoolVersionFacts } from '../shared/node-pools.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -390,7 +391,7 @@ test('HTTP pool endpoints support CRUD, token rotate/revoke, pool_join, 409 safe
   assert.equal(pod.external_id, 'ci-1');
 
   const counts = async () => (await (await app.get('/api/overview')).json() as { counts: { pool_unreported_nodes: number; pool_outdated_nodes: number } }).counts;
-  assert.equal((await counts()).pool_unreported_nodes, 1);
+  assert.equal((await counts()).pool_unreported_nodes, 0, 'not connected until first poll');
   const headers = { Authorization: `Bearer ${joined.token}`, 'Content-Type': 'application/json' };
   const poll = await fetch(`${app.url}/api/node/poll`, {
     method: 'POST', headers,
@@ -398,13 +399,13 @@ test('HTTP pool endpoints support CRUD, token rotate/revoke, pool_join, 409 safe
   });
   await poll.arrayBuffer();
   assert.equal(poll.status, 200);
-  assert.equal((await counts()).pool_outdated_nodes, 1);
+  assert.equal((await counts()).pool_outdated_nodes, 0, 'auto updater needs no operator');
   const page = await (await app.get('/api/machines')).json() as {
     pools: { outdated_nodes: number; unreported_nodes: number }[];
     machines: { id: string; node: { capabilities: { github_https_fetch: boolean }; auto_update: boolean; release: { version: string } } }[];
   };
   assert.equal(page.pools[0]!.unreported_nodes, 0);
-  assert.equal(page.pools[0]!.outdated_nodes, 1);
+  assert.equal(page.pools[0]!.outdated_nodes, 0);
   const client = page.machines.find(m => m.id === joined.machine_id)!.node;
   assert.equal(client.release.version, '0.2.62');
   assert.equal(client.capabilities.github_https_fetch, true);
@@ -507,4 +508,25 @@ test('node client with homeProjection=none never writes ~/.claude global entry o
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('pool version classification is exclusive across lifecycle, update capability and progress', () => {
+  const base = { connected: true, auto_update: true, release: { version: '1.0.0', upgrade: null } };
+  const classify = (over: Partial<PoolVersionFacts>) => poolMemberVersion({ ...base, ...over }, '1.1.0');
+  const upgrading = (state: 'waiting' | 'failed', target = '1.1.0') => ({ version: '1.0.0', upgrade: { target, state, detail: 'busy' } });
+  assert.equal(classify({ left_at: 'now' }), null);
+  for (const inactive of [{ connected: false }, { drain_at: 'now' }]) {
+    assert.equal(classify({ ...inactive, release: upgrading('failed') }), 'inactive');
+  }
+  assert.equal(classify({ release: null }), 'unreported');
+  assert.equal(classify({ release: { ...base.release, version: '1.1.0' } }), 'synced');
+  assert.equal(classify({ release: upgrading('failed') }), 'failed');
+  assert.equal(classify({ release: upgrading('waiting') }), 'waiting');
+  assert.equal(classify({ release: upgrading('waiting', '1.0.1') }), 'pending');
+  assert.equal(classify({}), 'pending');
+  assert.equal(classify({ auto_update: false }), 'launcher');
+  assert.equal(poolMemberVersion({ ...base, auto_update: false }, '1.1'), 'launcher', 'checkout version omits patch');
+  assert.equal(poolMemberVersion({ ...base, auto_update: false }, '1.0'), 'check', 'same series without a patch is ambiguous');
+  assert.equal(classify({ auto_update: null }), 'check');
+  assert.equal(classify({ release: { ...base.release, version: '2.0.0' } }), 'check');
 });

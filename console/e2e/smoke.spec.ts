@@ -1028,16 +1028,16 @@ test('pool member versions and warnings reflect the node polls', async ({}, test
   }
   await page.goto(`/#/machines?pool=${poolId}`);
   const members = page.getByRole('region', { name: '活跃成员（3）' });
-  await expect(members.getByText(`tycho ${hostVersion}`, { exact: true })).toBeVisible();
-  await expect(members.getByText(`tycho 0.1.60，主机 ${hostVersion}`, { exact: true })).toBeVisible();
-  await expect(members.getByText('未上报版本', { exact: true })).toBeVisible();
+  await expect(members.getByText('已同步', { exact: true })).toBeVisible();
+  await expect(members.getByText('需处理 · 更新节点启动版本', { exact: true })).toBeVisible();
+  await expect(members.getByText('版本待确认', { exact: true })).toBeVisible();
   await expect(members.getByText('自动跟版', { exact: true })).toBeVisible();
   await expect(members.getByText('短命节点（--ephemeral）', { exact: true })).toBeVisible();
   await expect(members.getByText(/托管 GitHub HTTPS 取源/)).toBeVisible();
   const rail = page.getByRole('button', { name: '选择算力池 构建算力池' });
-  await expect(rail).toContainText('1 台版本与主机不同');
+  await expect(rail).toContainText('需处理 1 台');
   await expect(rail).toContainText('1 台未上报版本');
-  await expect(setup().getByRole('link', { name: /机器.*算力池中 1 台版本与主机不同，1 台未上报版本/ })).toBeVisible();
+  await expect(setup().getByRole('link', { name: '需处理 1 台' })).toBeVisible();
   await page.getByText('如何平滑升级池节点', { exact: true }).click();
   await expect(page.getByRole('button', { name: /复制升级步骤/ })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('pool-node-versions.png') });

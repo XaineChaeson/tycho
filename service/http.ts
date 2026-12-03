@@ -84,9 +84,8 @@ import {
 } from './project-files.ts';
 import { loginRefused, machineEnds, namedSkillsOf, materialEnd, NotFoundError, restingUntil, loginMissing, threadLifecycleOf, unconfirmedSince, unknownFrom, unreachableSince, unverifiableReason, usageNow } from './ledger.ts';
 import { readTaskDiff } from './diff.ts';
-import { ownLoginHere } from './executor-status.ts';
-import { parsePoolLoginId, poolVersionCounts } from '../shared/node-pools.ts';
-import { executorAuthState } from '../shared/node-protocol.ts';
+import { ownLoginHere, reportedAuthState } from './executor-status.ts';
+import { parsePoolLoginId, poolMemberVersion, poolVersionCounts } from '../shared/node-pools.ts';
 import { classifyMachine, isUnreviewedAiDecision, taskBucketOf, type AttentionOwner, type TaskBucket } from '../shared/task-semantics.ts';
 import { buildLogicalLoginAliasMap, computeFleetMachineCounts, resolveBackendLogicalAccounts, type BackendMachineInput } from './logical-accounts.ts';
 import type { Wait } from './pick.ts';
@@ -2147,7 +2146,7 @@ export function createHttp(options: HttpOptions) {
     const { all, works: listed, attentionCtx } = listWorks();
     const activeListed = listed.filter(({ project_id }) => visible(project_id));
     const tasks = new Map(all.filter(({ parent_id }) => parent_id === null).map((task) => [task.id, task]));
-    const poolVersions = memberVersions(options.machines.list().filter(m => m.poolId !== undefined && m.leftAt === undefined));
+    const poolVersions = poolVersionCounts(options.machines.list().filter(m => m.poolId !== undefined).map(memberVersion));
     const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
     const today = new Date();
     const localDayKey = (d: Date): string =>
@@ -2607,7 +2606,7 @@ export function createHttp(options: HttpOptions) {
     for (const member of online) {
       const raw = options.nodes.reportedExecutors(member.id)?.executors.find((each) => each.executor === executor);
       const st = raw ? judgedExecutor(raw) : undefined;
-      if (st && executorAuthState(st) === 'signed_in') {
+      if (st && reportedAuthState(st) === 'signed_in') {
         signedIn += 1;
         if (!probeMachineId) probeMachineId = member.id;
         const owner = st.identity?.quotaOwner?.trim() || st.identity?.organizationId?.trim() || st.identity?.accountLabel?.trim();
@@ -4479,7 +4478,18 @@ export function createHttp(options: HttpOptions) {
     return { list: [], at: null, refreshing: false, reason };
   }
 
+  function managedCredentials() {
+    const result = new Map<string, 'set' | 'missing' | 'rejected'>();
+    for (const account of options.accounts.list()) {
+      const state = account.credential ?? 'set';
+      const previous = result.get(account.executor);
+      if (!previous || state === 'set' || (previous === 'missing' && state === 'rejected')) result.set(account.executor, state);
+    }
+    return result;
+  }
+
   interface MachineFleetBatch {
+    managedCredentials: ReturnType<typeof managedCredentials>;
     roundsByMachine?: ReadonlyMap<string, { active: number; unread: number }>;
     lastActivityByMachine?: ReadonlyMap<string, string | null>;
     unfinishedTasksByMachine?: ReadonlyMap<string, { task_id: string; title: string; state: string }[]>;
@@ -4491,6 +4501,7 @@ export function createHttp(options: HttpOptions) {
 
   function batchMachineFleet(): MachineFleetBatch {
     return {
+      managedCredentials: managedCredentials(),
       roundsByMachine: typeof ledger.roundsByMachine === 'function' ? ledger.roundsByMachine() : undefined,
       lastActivityByMachine: typeof ledger.nodePools?.lastActivityByMachine === 'function' ? ledger.nodePools.lastActivityByMachine() : undefined,
       unfinishedTasksByMachine: typeof ledger.nodePools?.unfinishedTasksByMachine === 'function' ? ledger.nodePools.unfinishedTasksByMachine() : undefined,
@@ -4547,14 +4558,18 @@ export function createHttp(options: HttpOptions) {
     };
   }
 
-  function memberVersions(members: readonly MachineRecord[]) {
-    return poolVersionCounts(members.map(m => options.nodes.reportedRelease(m.id)?.version), options.releases.version);
+  function memberVersion(machine: MachineRecord) {
+    return poolMemberVersion({
+      connected: options.nodes.connected(machine.id), left_at: machine.leftAt, drain_at: machine.drainAt,
+      release: options.nodes.reportedRelease(machine.id), auto_update: options.nodes.reportedAutoUpdate?.(machine.id),
+    }, options.releases.version);
   }
 
   const buildPoolView = (
     pool: ReturnType<NonNullable<Ledger['nodePools']>['listPools']>[number],
     allMachines: readonly MachineRecord[] = options.machines.list(),
     roundsByMachine?: ReadonlyMap<string, { active: number; unread: number }>,
+    versionOfMember = memberVersion,
   ) => {
     const members = allMachines.filter((m) => m.poolId === pool.id && m.leftAt === undefined);
     const online = members.filter((m) => options.nodes.connected(m.id) && m.drainAt === undefined);
@@ -4572,7 +4587,7 @@ export function createHttp(options: HttpOptions) {
       has_token: pool.hasToken,
       created_at: pool.createdAt,
       updated_at: pool.updatedAt,
-      ...memberVersions(members),
+      ...poolVersionCounts(members.map(versionOfMember)),
       total_nodes: members.length,
       online_nodes: online.length,
       idle_nodes: online.length - busy.length,
@@ -4592,7 +4607,7 @@ export function createHttp(options: HttpOptions) {
     // version is one this host's commands work on.
     const executors = reported === null ? null : { ...reported, executors: reported.executors.map((entry) => {
       const item = judgedExecutor(entry);
-      const auth_state = executorAuthState(item);
+      const auth_state = reportedAuthState(item);
       if (!item.identity) return { ...item, auth_state };
       const { quotaOwner: _owner, ...identity } = item.identity;
       return { ...item, identity, auth_state };
@@ -4600,8 +4615,14 @@ export function createHttp(options: HttpOptions) {
     // Its own logins: every executor it says it is signed in to, and every one the owner has
     // set up here, signed in now or not (docs/design/accounts-machines-decoupled.md).
     const said = new Map((reported?.executors ?? []).map((each) => [each.executor, each]));
+    const managedRoutes = Object.fromEntries(Array.from(batch?.managedCredentials ?? managedCredentials(), ([executor, credential]) => {
+      const entry = said.get(executor);
+      const route = !entry ? 'unreported' : !entry.installed ? 'not_installed'
+        : credential !== 'set' ? credential : 'available';
+      return [executor, route];
+    }));
     const set = (batch?.allMachineLogins ?? options.logins.machineLogins()).filter((login) => login.machine === machine.id).map(({ executor }) => executor);
-    const own = [...new Set([...[...said.values()].filter((each) => each.installed && each.logged_in !== false).map(({ executor }) => executor), ...set])];
+    const own = [...new Set([...[...said.values()].filter((each) => ownLoginHere(each)).map(({ executor }) => executor), ...set])];
     const rounds = batch?.roundsByMachine !== undefined
       ? (batch.roundsByMachine.get(machine.id) ?? { active: 0, unread: 0 })
       : ledger.roundsOn(machine.id);
@@ -4621,6 +4642,7 @@ export function createHttp(options: HttpOptions) {
       id: machine.id, uid: machine.uid, host: machine.host, note: machine.note ?? null,
       created_at: machine.created_at, updated_at: machine.updated_at,
       pool_id: machine.poolId ?? null,
+      pool_version: machine.poolId ? memberVersion(machine) : null,
       machine_class,
       lifecycle,
       labels: machine.labels ?? [],
@@ -4630,6 +4652,7 @@ export function createHttp(options: HttpOptions) {
       active_runs: rounds.active,
       idle_since: rounds.active > 0 ? null : (lastActivity ?? machine.joinedAt ?? null),
       unfinished_tasks: unfinishedTasks,
+      managed_routes: managedRoutes,
       logins: own.map((executor) => machineLoginView(machine, executor, said.get(executor) ?? null, reported?.at ?? null, batch)),
       // Which client it is, and whether it is here now. Nothing here is a secret; the token's
       // hash never leaves the ledger.
@@ -5985,8 +6008,10 @@ export function createHttp(options: HttpOptions) {
         const allMachines = options.machines.list();
         const fleetBatch = batchMachineFleet();
 
-        const pools = (ledger.nodePools?.listPools() ?? []).map((pool) => buildPoolView(pool, allMachines, fleetBatch.roundsByMachine));
         const mappedMachines = allMachines.map((machine) => machineView(machine, fleetBatch));
+        const versions = new Map(mappedMachines.map(m => [m.id, m.pool_version]));
+        const pools = (ledger.nodePools?.listPools() ?? []).map(pool =>
+          buildPoolView(pool, allMachines, fleetBatch.roundsByMachine, m => versions.get(m.id) ?? null));
         sendJson(response, 200, {
           machines: mappedMachines,
           fleet_counts: computeFleetMachineCounts(mappedMachines),

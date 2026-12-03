@@ -53,7 +53,7 @@ export const settingsQuery = {
 };
 
 type RawAccountsPayload = Omit<AccountsAndMachines, 'machines' | 'pools' | 'invites'>;
-type RawMachinesPayload = Pick<AccountsAndMachines, 'machines' | 'pools' | 'invites' | 'host_entry' | 'host_machine' | 'public_url'>;
+type RawMachinesPayload = Pick<AccountsAndMachines, 'machines' | 'pools' | 'invites' | 'fleet_counts' | 'host_version' | 'host_entry' | 'host_machine' | 'public_url'>;
 
 // Coalesce concurrent requests initiated in the same synchronous JS tick (e.g. Shell's
 // `accountsOnlyQuery` + page's `accountsQuery` mounting or invalidating together), while

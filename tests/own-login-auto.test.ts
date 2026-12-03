@@ -146,6 +146,8 @@ test('机器报的 unusable 仅作参考，已安装仍自动采用；没装的�
 // The one judgment both the adoption and the dispatcher go by: installed and not logged out.
 test('能不能在那台机器上跑只有一处判断：已装且没说没登录（unusable 仅作参考）', () => {
   const at = (over: Partial<NodeExecutorStatus>): NodeExecutorStatus => ({ executor: 'dsh', installed: true, version: '0.2.2', logged_in: null, ...over });
+  const cachedModels = at({ executor: 'codex', models: { list: [{ id: 'offline' }] } });
+  assert.equal(ownLoginHere(cachedModels), false, 'explicit login probe returned unknown');
   assert.equal(ownLoginHere(null), false, '机器还没说就不算能用');
   assert.equal(ownLoginHere(at({ installed: false })), false, '机器说没装就不算');
   assert.equal(ownLoginHere(at({})), true, '没说登没登录（没有问登录的命令）按它的话算');
