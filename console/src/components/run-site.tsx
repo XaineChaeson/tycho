@@ -56,7 +56,7 @@ function ToolDetail({ row }: { row: ToolRow }) {
           : t('tsk.site.toolHeaderWithExit', { name: call.name, exitCode })}
       </Note>
       {call.input ? <><p className={LABEL}>{t('tsk.site.input')}</p><pre className={OUT}>{call.input}</pre></> : null}
-      {reason ? <><p className={LABEL}>{t('tsk.site.reason')}</p><pre className={cn(OUT, 'text-destructive')}>{reason}</pre></> : null}
+      {reason ? <><p className={LABEL}>{t('tsk.site.reason')}</p><pre className={cn(OUT, row.status === 'failed' && 'text-destructive')}>{reason}</pre></> : null}
       {output ? (
         <>
           <p className={LABEL}>{t('tsk.site.output')}</p>

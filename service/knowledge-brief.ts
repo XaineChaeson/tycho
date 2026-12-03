@@ -97,7 +97,7 @@ function compactCatalogTrigger(raw: string, maxChars = DEFAULT_CATALOG_TRIGGER_C
 const catalogLine = (entry: Entry, omitted = false, maxTriggerChars = DEFAULT_CATALOG_TRIGGER_CHARS): string => {
   const trigger = compactCatalogTrigger(entry.when_to_use, maxTriggerChars);
   return omitted
-    ? `- ${entry.title}（${citation(entry.id, entry.revision)}）：${trigger}（快照体积受限，Tycho 未附带正文）`
+    ? `- ${entry.title}（${citation(entry.id, entry.revision)}）：${trigger}（快照体积受限，正文未附带）`
     : `- ${entry.title}（${citation(entry.id, entry.revision)}）：${trigger}。正文：本文件同目录的 \`${knowledgeFile(entry)}\``;
 };
 

@@ -373,4 +373,13 @@ test('consecutive uploads that never started back off across ticks and resume on
   online = true;
   await dispatcher.tick();
   assert.equal(launched[3]?.task_id, task.id);
+  for (const size of [4, 5]) {
+    const last = failUpload();
+    now = last + 4 * firstDelay - 1;
+    await dispatcher.tick();
+    assert.equal(launched.length, size);
+    now++;
+    await dispatcher.tick();
+    assert.equal(launched.length, size + 1);
+  }
 });
