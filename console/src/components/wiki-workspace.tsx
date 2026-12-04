@@ -30,7 +30,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import {
   WIKI_DEFAULT_ACCESS_LABELS,
@@ -41,6 +41,7 @@ import {
   extractWikiHeadings,
   stripDuplicateLeadingH1,
   wikiCitation,
+  wikiPathRoom,
   type WikiDefaultAccess,
   type WikiLintReport,
   type WikiPage,
@@ -82,6 +83,27 @@ interface FolderGroup {
   pages: WikiPage[];
 }
 
+type Translate = ReturnType<typeof useI18n>['t'];
+
+const PROJECT_ID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/i;
+const OWNER_LABELS = new Map([
+  ['router', 'know.wiki.ownerLead'],
+  ['owner', 'know.wiki.ownerHuman'],
+  ['system', 'know.wiki.ownerSystem'],
+  ['migration', 'know.wiki.ownerMigration'],
+]);
+
+function wikiScopeLabel(scope: string, projectNames: ReadonlyMap<string, string>, t: Translate): string {
+  return scope.split(',').map((value) => {
+    const label = value.trim();
+    if (/^(global|shared)$/i.test(label)) return t('know.wiki.scopeGlobal');
+    const projectName = projectNames.get(label);
+    if (projectName !== undefined) return projectName;
+    if (PROJECT_ID.test(label)) return projectNames.get(label.toUpperCase()) ?? t('know.wiki.unavailableProject');
+    return label;
+  }).join(t('know.listSep'));
+}
+
 function pageSlugName(path: string): string {
   const name = path.split('/').pop() ?? path;
   return name.replace(/\.md$/i, '');
@@ -117,7 +139,8 @@ function detectFolderPrefixes(pages: readonly WikiPage[]): string[] {
 
 function groupPagesByLayer(
   pages: readonly WikiPage[],
-  t: (key: string, params?: Record<string, string | number>) => string,
+  projectNames: ReadonlyMap<string, string>,
+  t: Translate,
 ): FolderGroup[] {
   const buckets = new Map<string, FolderGroup>();
   const ensure = (key: string, label: string, order: number): FolderGroup => {
@@ -131,6 +154,7 @@ function groupPagesByLayer(
 
   for (const page of pages) {
     const segs = page.path.split('/');
+    const room = wikiPathRoom(page.path);
     if (segs.length <= 1) {
       ensure('__root__', t('know.wiki.groupOverview'), 0).pages.push(page);
     } else if (segs[0] === 'env') {
@@ -140,6 +164,9 @@ function groupPagesByLayer(
     } else if (segs[0] === 'domains' && segs.length >= 3) {
       const dir = `domains/${segs[1]}/`;
       ensure(dir, t('know.wiki.groupDomain', { dir }), 30).pages.push(page);
+    } else if (room !== null) {
+      const name = projectNames.get(room) ?? t('know.wiki.unavailableProject');
+      ensure(`projects/${room}/`, t('know.wiki.groupProject', { name }), 50).pages.push(page);
     } else {
       const dir = `${segs[0]}/`;
       ensure(dir, t('know.wiki.groupFolder', { dir }), 40).pages.push(page);
@@ -154,17 +181,49 @@ function groupPagesByLayer(
     return 10;
   };
 
-  const ordered = [...buckets.values()].sort((a, b) => a.order - b.order || a.key.localeCompare(b.key));
+  const ordered = [...buckets.values()].sort((a, b) => a.order - b.order || a.label.localeCompare(b.label) || a.key.localeCompare(b.key));
   for (const g of ordered) {
     g.pages.sort((a, b) => {
       if (g.key === '__root__') {
         const diff = rootRank(a.path) - rootRank(b.path);
         if (diff !== 0) return diff;
       }
+      if (wikiPathRoom(g.key) !== null) return a.title.localeCompare(b.title) || a.path.localeCompare(b.path);
       return a.path.localeCompare(b.path);
     });
   }
   return ordered;
+}
+
+function WikiFolder({ group, selectedPageId, divided, children }: {
+  group: FolderGroup;
+  selectedPageId: string | null;
+  divided: boolean;
+  children: ReactNode;
+}) {
+  const disclosure = useRef<HTMLDetailsElement>(null);
+  const isRoom = wikiPathRoom(group.key) !== null;
+  const containsSelection = group.pages.some((page) => page.page_id === selectedPageId);
+  useEffect(() => {
+    if (isRoom && containsSelection && disclosure.current) disclosure.current.open = true;
+  }, [isRoom, containsSelection]);
+
+  return (
+    <details ref={disclosure} open={!isRoom} className={cn(divided && 'mt-1.5 border-t border-border/70 pt-2')}>
+      <summary className="flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1.5 text-[13px] font-semibold text-foreground select-none hover:bg-hover/60">
+        <ChevronRight
+          data-slot="details-chevron"
+          className="size-3.5 flex-none text-muted-foreground transition-transform duration-150"
+          aria-hidden="true"
+        />
+        <span className="min-w-0 flex-1 truncate" title={group.label}>{group.label}</span>
+        <span className="text-[11px] font-normal text-faint tabular-nums">{group.pages.length}</span>
+      </summary>
+      <ul className="mt-1 ml-2.5 grid gap-0.5 border-l border-border/85 pl-2.5">
+        {children}
+      </ul>
+    </details>
+  );
 }
 
 function resolvePageLink(target: string, pages: readonly WikiPage[]): WikiPage | undefined {
@@ -962,7 +1021,8 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
     queryFn: () => api<{ pages: WikiPage[] }>(`/api/wiki/vaults/${encodeURIComponent(activeVault!.id)}/pages`),
   });
   const pages = pagesQuery.data?.pages ?? [];
-  const folderGroups = useMemo(() => groupPagesByLayer(pages, t), [pages, t]);
+  const projectNames = useMemo(() => new Map(data?.projects.map(({ id, name }) => [id, name])), [data?.projects]);
+  const folderGroups = useMemo(() => groupPagesByLayer(pages, projectNames, t), [pages, projectNames, t]);
   const detectedPrefixes = useMemo(() => detectFolderPrefixes(pages), [pages]);
 
   useEffect(() => {
@@ -1009,6 +1069,7 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
   });
 
   const detail = pageDetailQuery.data ?? null;
+  const ownerKey = detail ? OWNER_LABELS.get(detail.owner) : undefined;
   const displayBody = useMemo(
     () => (detail ? stripDuplicateLeadingH1(detail.title, detail.body) : ''),
     [detail],
@@ -1519,71 +1580,59 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
                   ) : (
                     <div className="grid gap-1">
                       {folderGroups.map((group, groupIndex) => (
-                        <details
-                          key={group.key}
-                          open
-                          className={cn(groupIndex > 0 && 'mt-1.5 border-t border-border/70 pt-2')}
+                        <WikiFolder
+                          key={`${activeVault.id}:${group.key}`}
+                          group={group}
+                          selectedPageId={selectedPageId}
+                          divided={groupIndex > 0}
                         >
-                          {/* Level-1 folder header: bold primary ink, no uppercase (CJK-safe visual hierarchy), chevron before label */}
-                          <summary className="flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1.5 text-[13px] font-semibold text-foreground select-none hover:bg-hover/60">
-                            <ChevronRight
-                              data-slot="details-chevron"
-                              className="size-3.5 flex-none text-muted-foreground transition-transform duration-150"
-                              aria-hidden="true"
-                            />
-                            <span className="min-w-0 flex-1 truncate">{group.label}</span>
-                            <span className="text-[11px] font-normal text-faint tabular-nums">{group.pages.length}</span>
-                          </summary>
-                          {/* Level-2 page items: indented vertical guide rail, 2-line readable titles */}
-                          <ul className="mt-1 ml-2.5 grid gap-0.5 border-l border-border/85 pl-2.5">
-                            {group.pages.map((page) => {
-                              const active = page.page_id === selectedPageId;
-                              const overdue = page.status !== 'deprecated' && Boolean(page.review_after && page.review_after < todayIso);
-                              return (
-                                <li key={page.page_id}>
-                                  <button
-                                    type="button"
-                                    aria-current={active ? 'true' : undefined}
-                                    onClick={() => setSelectedPageId(page.page_id)}
-                                    className={cn(
-                                      'group flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left transition-colors',
-                                      active
-                                        ? '-ml-[11px] rounded-l-none border-l-2 border-primary bg-brand-soft/65 pl-[17px] text-brand-foreground'
-                                        : 'text-muted-foreground hover:bg-hover/65 hover:text-foreground',
-                                    )}
-                                  >
-                                    <span className={cn('line-clamp-2 text-[13px] leading-snug', active ? 'font-medium text-foreground' : 'text-foreground/90')}>
-                                      {page.title}
-                                    </span>
-                                    <span className="flex items-center gap-1.5 font-mono text-[11px] text-faint">
-                                      <span className="truncate">{pageSlugName(page.path)}</span>
-                                      {page.status !== 'active' ? (
-                                        <span className="flex-none rounded bg-muted px-1 text-[10px] text-muted-foreground">
-                                          {WIKI_PAGE_STATUS_LABELS[page.status] ?? page.status}
-                                        </span>
-                                      ) : null}
-                                      {page.loading === 'resident' ? (
-                                        <span className="flex-none rounded bg-brand-soft px-1 text-[10px] text-brand-foreground">
-                                          {WIKI_LOADING_LABELS.resident}
-                                        </span>
-                                      ) : null}
-                                      {page.machines && page.machines.length > 0 ? (
-                                        <span className="flex-none rounded bg-waiting-soft px-1 text-[10px] text-waiting-foreground">
-                                          {t('know.wiki.machinesBadge', { count: page.machines.length })}
-                                        </span>
-                                      ) : null}
-                                      {overdue ? (
-                                        <span className="flex-none rounded bg-waiting-soft px-1 text-[10px] text-waiting-foreground">
-                                          {t('know.wiki.overdueBadge')}
-                                        </span>
-                                      ) : null}
-                                    </span>
-                                  </button>
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        </details>
+                          {group.pages.map((page) => {
+                            const active = page.page_id === selectedPageId;
+                            const overdue = page.status !== 'deprecated' && Boolean(page.review_after && page.review_after < todayIso);
+                            return (
+                              <li key={page.page_id}>
+                                <button
+                                  type="button"
+                                  title={page.path}
+                                  aria-current={active ? 'true' : undefined}
+                                  onClick={() => setSelectedPageId(page.page_id)}
+                                  className={cn(
+                                    'group flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left transition-colors',
+                                    active
+                                      ? '-ml-[11px] rounded-l-none border-l-2 border-primary bg-brand-soft/65 pl-[17px] text-brand-foreground'
+                                      : 'text-muted-foreground hover:bg-hover/65 hover:text-foreground',
+                                  )}
+                                >
+                                  <span className={cn('line-clamp-2 text-[13px] leading-snug', active ? 'font-medium text-foreground' : 'text-foreground/90')}>
+                                    {page.title}
+                                  </span>
+                                  <span className="flex flex-wrap items-center gap-1.5 empty:hidden">
+                                    {page.status !== 'active' ? (
+                                      <span className="flex-none rounded bg-muted px-1 text-[10px] text-muted-foreground">
+                                        {WIKI_PAGE_STATUS_LABELS[page.status] ?? page.status}
+                                      </span>
+                                    ) : null}
+                                    {page.loading === 'resident' ? (
+                                      <span className="flex-none rounded bg-brand-soft px-1 text-[10px] text-brand-foreground">
+                                        {WIKI_LOADING_LABELS.resident}
+                                      </span>
+                                    ) : null}
+                                    {page.machines && page.machines.length > 0 ? (
+                                      <span className="flex-none rounded bg-waiting-soft px-1 text-[10px] text-waiting-foreground">
+                                        {t('know.wiki.machinesBadge', { count: page.machines.length })}
+                                      </span>
+                                    ) : null}
+                                    {overdue ? (
+                                      <span className="flex-none rounded bg-waiting-soft px-1 text-[10px] text-waiting-foreground">
+                                        {t('know.wiki.overdueBadge')}
+                                      </span>
+                                    ) : null}
+                                  </span>
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </WikiFolder>
                       ))}
                     </div>
                   )}
@@ -1642,13 +1691,13 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
                         {detail.owner ? (
                           <div className="inline-flex items-center gap-1">
                             <dt className="text-faint">{`${t('know.wiki.metaOwner')}:`}</dt>
-                            <dd className="font-medium text-foreground">{detail.owner}</dd>
+                            <dd className="font-medium text-foreground">{ownerKey ? t(ownerKey) : detail.owner}</dd>
                           </div>
                         ) : null}
                         {detail.scope ? (
                           <div className="inline-flex items-center gap-1">
                             <dt className="text-faint">{`${t('know.wiki.metaScope')}:`}</dt>
-                            <dd className="font-medium text-foreground">{detail.scope}</dd>
+                            <dd className="font-medium text-foreground">{wikiScopeLabel(detail.scope, projectNames, t)}</dd>
                           </div>
                         ) : null}
                         {detail.review_after ? (

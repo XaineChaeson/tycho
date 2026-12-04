@@ -4,7 +4,8 @@
 // snapshot again, an event that arrives while a snapshot is being read applied to the
 // older picture and then overwritten by it, a reply's first words lost because no row
 // for it has been pushed yet, a finished reply overwritten by a late draft, a sent
-// message shown twice or shown as pending for ever when its event never comes, the
+// message shown twice or locked after a POST acknowledgement, a timeout losing a draft,
+// a silent stream never being replaced, a backlog overflow wiping a confirmed send, the
 // "since you last opened" count read after the snapshot that resets it, an expired
 // login going unnoticed behind a stream that only says "error", and a second console
 // (React's double start in development) left listening after it was stopped. Across
@@ -22,11 +23,13 @@
 // per request), a conversation shown again starting from nothing, and walking from one
 // conversation to another reading every list of the console again.
 import { QueryClient } from '@tanstack/react-query';
-import { expect, test, vi } from 'vitest';
+import { expect, onTestFinished, test, vi } from 'vitest';
 import { session } from './api.ts';
+import type { ComposerReference } from '@shared/composer-references.ts';
+import { MESSAGE_REQUEST_HEADER } from '@shared/contracts/messages.ts';
 import { processing } from './conversation.ts';
 import { createLive } from './live.ts';
-import type { Message } from './types.ts';
+import type { Message, ProjectFileSummary } from './types.ts';
 import { deferred, FakeEventSource, refusal, serve, sources, type Handler } from '@/test/harness';
 
 const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
@@ -35,6 +38,12 @@ const inbound = (id: string, text: string, state = 'processed'): Message => ({ i
 function fixture(handler: Handler = () => undefined) {
   FakeEventSource.autoOpen = false;
   const service = serve(handler);
+  const fetch = globalThis.fetch;
+  let externalId: string | null = null;
+  vi.stubGlobal('fetch', (path: string, init?: RequestInit) => {
+    if (path === '/api/messages' && init?.method === 'POST') externalId = new Headers(init.headers).get(MESSAGE_REQUEST_HEADER);
+    return fetch(path, init);
+  });
   const timers: { fn: () => void; delay: number }[] = [];
   // Reads again waiting for a burst of changes to be over.
   const gathered: (() => void)[] = [];
@@ -42,16 +51,17 @@ function fixture(handler: Handler = () => undefined) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const live = createLive({
     client,
-    schedule: (fn, delay) => { timers.push({ fn, delay }); return timers.length; },
-    cancel: () => {},
+    schedule: (fn, delay) => { const timer = { fn, delay }; timers.push(timer); return timer; },
+    cancel: (timer) => { const index = timers.findIndex((entry) => entry === timer); if (index >= 0) timers.splice(index, 1); },
     now: () => clock,
     gather: (fn) => { gathered.push(fn); return gathered.length; },
   });
   // The conversation in view: project p1, its segment s1 (docs/design/project-sessions.md §1).
   live.focusOn({ project: 'p1', segment: 's1' });
+  onTestFinished(() => live.stop());
   const stream = (): FakeEventSource => sources.at(-1)!;
   return {
-    ...service, live, client, timers, stream, gathered,
+    ...service, live, client, timers, stream, gathered, externalId: () => externalId!,
     // The burst is over: what was changed is read again.
     gather() { for (const fn of gathered.splice(0)) fn(); },
     advance: (ms: number) => { clock += ms; },
@@ -298,7 +308,7 @@ test('a reply shows from its first words, grows as it is written, and its last w
   expect(f.live.getState().messages.get('02')).toMatchObject({ text: '好的，我来办。', final: 1 });
 });
 
-test('what was sent shows as pending until the ledger shows it back, and is then shown once', async () => {
+test('a POST acknowledgement releases the box without SSE and its row is shown once', async () => {
   const answer = deferred<{ id: string }>();
   const f = fixture((call) => (call.path === '/api/messages' && call.method === 'POST' ? answer.promise : undefined));
   await f.started();
@@ -309,7 +319,8 @@ test('what was sent shows as pending until the ledger shows it back, and is then
   expect(await f.say('再来')).toBe(false);
   answer.resolve({ id: '01' });
   expect(await sent).toBe(true);
-  expect(f.live.getState().sending).toBe('你好');
+  expect(f.live.getState().sending).toBeNull();
+  expect(f.texts()).toEqual(['你好']);
   f.stream().emit('message', inbound('01', '你好', 'received'));
   expect(f.live.getState().sending).toBeNull();
   expect(f.texts()).toEqual(['你好']);
@@ -322,7 +333,7 @@ test('the event can beat the answer to the send, and with no stream it never com
   await f.started();
   await f.connected();
   const early = f.say('先到的事件');
-  f.stream().emit('message', inbound('01', '先到的事件', 'received'));
+  f.stream().emit('message', { ...inbound('01', '先到的事件', 'received'), external_id: f.externalId(), project_id: 'p1' });
   // The service publishes the row before it answers the send, so this is the usual
   // order in a browser: from here on the row stands for the message, and showing the
   // pending one beside it would show it twice.
@@ -339,11 +350,11 @@ test('the event can beat the answer to the send, and with no stream it never com
   await busy.connected();
   const mine = busy.say('我发的');
   busy.stream().emit('message', { ...inbound('05', '我发的', 'received'), channel: 'wecom' });
-  busy.stream().emit('message', inbound('06', '别的话', 'received'));
+  busy.stream().emit('message', { ...inbound('06', '我发的', 'received'), project_id: 'p1' });
   expect(busy.live.getState().sending).toBe('我发的');
   other.resolve({ id: '07' });
   await mine;
-  expect(busy.live.getState().sending).toBe('我发的');
+  expect(busy.live.getState().sending).toBeNull();
   busy.stream().emit('message', inbound('07', '我发的', 'received'));
   expect(busy.live.getState().sending).toBeNull();
 
@@ -353,14 +364,135 @@ test('the event can beat the answer to the send, and with no stream it never com
   expect(offline.live.getState().sending).toBeNull();
 });
 
-test('a stream that breaks while a message waits for its event stops waiting: the snapshot will show it', async () => {
-  const f = fixture((call) => (call.method === 'POST' ? { id: '01' } : undefined));
+test('overflow reads the hydrated row even if the send frame was dropped and the first snapshot was stale', async () => {
+  const { gates, handler } = gatedSnapshots();
+  const answer = deferred<{ id: string }>();
+  const f = fixture((call) => call.method === 'POST' ? answer.promise : handler(call));
+  await f.started();
+  f.stream().open();
+  await vi.waitFor(() => expect(gates).toHaveLength(1));
+  for (let index = 0; index <= 250; index += 1) {
+    f.stream().emit('message', inbound(String(index), 'queued'));
+  }
+  const file = { id: 'img', project_id: 'p1', name: 'pic.png' } as ProjectFileSummary;
+  f.live.addAttachment(file);
+  const sent = f.say('confirmed');
+  f.stream().emit('message', { ...inbound('sent', 'confirmed'), external_id: f.externalId(), project_id: 'p1' });
+  gates[0]!.resolve({ messages: [] });
+  await vi.waitFor(() => expect(gates).toHaveLength(2));
+  expect(f.live.getState().sending).toBe('confirmed');
+  const row = {
+    ...inbound('sent', 'confirmed'), external_id: f.externalId(), project_id: 'p1',
+    turn_message_id: 'head', expired_attachment_ids: ['img'],
+  };
+  gates[1]!.resolve({ messages: [row] });
+  await vi.waitFor(() => expect([...f.live.getState().messages.values()]).toEqual([row]));
+  expect(f.live.getState()).toMatchObject({ sending: null, sendingAttachments: [] });
+  answer.resolve({ id: row.id });
+  expect(await sent).toBe(true);
+  f.stream().emit('message', { ...row, turn_message_id: undefined, expired_attachment_ids: undefined });
+  expect(f.live.getState().sending).toBeNull();
+  expect(f.live.getState().messages.get('sent')).toMatchObject({ turn_message_id: 'head', expired_attachment_ids: ['img'] });
+  expect(f.live.getState().messages.get('sent')?.attachments).toBeUndefined();
+});
+
+test('a snapshot that hydrates the send before POST returns keeps its turn and expired attachments', async () => {
+  const { gates, handler } = gatedSnapshots();
+  const answer = deferred<{ id: string }>();
+  const f = fixture((call) => call.method === 'POST' ? answer.promise : handler(call));
+  await f.started();
+  f.stream().open();
+  await vi.waitFor(() => expect(gates).toHaveLength(1));
+  const sent = f.say('saved');
+  const row = { ...inbound('sent', 'saved'), turn_message_id: 'head', expired_attachment_ids: ['img'] };
+  gates[0]!.resolve({ messages: [row] });
+  await vi.waitFor(() => expect(f.live.getState().loaded).toBe(true));
+  answer.resolve({ id: row.id });
+  expect(await sent).toBe(true);
+  expect(f.live.getState().sending).toBeNull();
+  expect([...f.live.getState().messages.values()]).toEqual([row]);
+});
+
+test('a suspended POST is aborted at 15 seconds and restores the originating lead draft', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const fetch = globalThis.fetch;
+  const aborted = vi.fn();
+  vi.stubGlobal('fetch', (path: string, init?: RequestInit) => {
+    if (init?.method !== 'POST') return fetch(path, init);
+    return new Promise<Response>((_resolve, reject) => {
+      init.signal?.addEventListener('abort', () => { aborted(); reject(init.signal!.reason); }, { once: true });
+    });
+  });
+  const focus = { project: 'p1', lead: 'ops', segment: null };
+  f.live.focusOn(focus);
+  const file = { id: 'img', project_id: 'p1', name: 'pic.png' } as ProjectFileSummary;
+  const reference: ComposerReference = { kind: 'task', id: 't1', title: 'Task', state: 'queued', detail: '' };
+  f.live.addAttachment(file);
+  f.live.addReference(reference);
+  f.live.addQuote({ source: 'Earlier message', excerpt: 'Context' });
+  const sent = f.say('Draft with an attachment');
+  f.live.focusOn({ project: 'p1', segment: 's1' });
+  f.live.type('Root draft');
+  await vi.advanceTimersByTimeAsync(14_999);
+  expect(aborted).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await sent).toBe(false);
+  expect(aborted).toHaveBeenCalledTimes(1);
+  expect(f.live.getState().draft).toBe('Root draft');
+  f.live.focusOn(focus);
+  expect(f.live.getState()).toMatchObject({
+    sending: null, draft: 'Draft with an attachment', attachments: [file], references: [reference],
+    quotes: [{ excerpt: 'Context' }], refused: expect.stringMatching(/超时.*重试/),
+  });
+});
+
+test('ping and application frames keep the stream alive, then silence reconnects and reads a snapshot', async () => {
+  const f = fixture();
   await f.started();
   await f.connected();
-  await f.say('发出去了');
-  expect(f.live.getState().sending).toBe('发出去了');
-  f.stream().fail();
-  expect(f.live.getState().sending).toBeNull();
+  const stream = f.stream();
+  f.advance(15_000);
+  stream.emit('ping', {});
+  f.advance(15_000);
+  stream.emit('changed', {});
+  f.advance(5_000);
+  await f.fire();
+  expect(stream.closed).toBe(false);
+  expect(f.timers.map(({ delay }) => delay)).toEqual([30_000]);
+  f.advance(30_000);
+  await f.fire();
+  expect(stream.closed).toBe(true);
+  expect(f.live.getState().connected).toBe(false);
+  await f.fire();
+  expect(f.stream()).not.toBe(stream);
+  await f.connected();
+  expect(f.reads.filter((path) => path.startsWith('/api/messages?'))).toHaveLength(2);
+  f.live.stop();
+  expect(f.timers).toHaveLength(0);
+});
+
+test('a hidden page pauses its watchdog and checks a stale stream once when visible again', async () => {
+  const hidden = vi.spyOn(document, 'hidden', 'get');
+  hidden.mockReturnValue(false);
+  const f = fixture();
+  try {
+    await f.started();
+    await f.connected();
+    const stream = f.stream();
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    f.advance(120_000);
+    expect(f.timers).toHaveLength(0);
+    expect(stream.closed).toBe(false);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(stream.closed).toBe(true);
+    expect(f.timers.map(({ delay }) => delay)).toEqual([1000]);
+  } finally {
+    f.live.stop();
+    hidden.mockRestore();
+  }
 });
 
 test('a message the service refuses is not pending, and its reason is said', async () => {

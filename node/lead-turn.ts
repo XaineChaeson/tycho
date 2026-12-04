@@ -14,6 +14,8 @@ import { ADAPTERS, routerSteerCapability } from '../adapters/all.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
 import { geminiAdapter } from '../adapters/gemini.ts';
 import { codexSettings } from '../adapters/tier.ts';
+import { addUsage } from '../adapters/usage.ts';
+import type { Usage } from '../adapters/types.ts';
 import { codexRouterEnv } from '../service/codex-router-safety.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
 import { hider } from '../runner/redact.ts';
@@ -58,6 +60,10 @@ export interface LeadTurnRunnerHooks {
   onDraft(text: string): void;
   onSessionRef(ref: string): void;
   onContextTokens(tokens: number): void;
+  // What the turn used so far, as the executor reported it: added up, one entry per model, the
+  // same way a Worker's round is read (docs/design/usage.md §1). A runner that reports none
+  // leaves the turn with none, and nothing is invented for it.
+  onUsage?(usage: readonly Usage[]): void;
   onSteerReady?(handler: (text: string) => Promise<boolean> | boolean): void;
 }
 
@@ -95,6 +101,9 @@ interface ManagedTurn {
   exitCode: number | null;
   confirmedReceipts: Set<string>;
   assistantUsageSeen: boolean;
+  // What the turn used, added up from its own result lines: kept so that a turn the host
+  // interrupts, or one whose process dies, still reports the use that already happened.
+  usage: Usage[];
   redact: (text: string) => string;
   error?: string;
   pid: number | null;
@@ -126,6 +135,13 @@ function contextSizeOf(usage: Record<string, unknown> | undefined): number | und
   const cacheRead = typeof usage.cache_read_input_tokens === 'number' ? usage.cache_read_input_tokens : 0;
   const total = input + cacheCreate + cacheRead;
   return total > 0 ? total : undefined;
+}
+
+// What one result line says this turn used, as the executor's own adapter reads it. The
+// bridges print Claude Code's own result shape, and the Claude adapter is its authority; a
+// line it does not recognize yields nothing rather than a guess.
+function turnUsage(line: string): Usage[] {
+  return claudeAdapter.parse(line).flatMap((each) => (each.kind === 'usage' ? each.usage : []));
 }
 
 function writeOwnerOnlyJson(path: string, value: unknown): void {
@@ -285,6 +301,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       exitCode: null,
       confirmedReceipts: new Set(),
       assistantUsageSeen: false,
+      usage: [],
       redact,
       pid: null,
       abort,
@@ -309,6 +326,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         onDraft: (text) => { turn.draft = text; },
         onSessionRef: (ref) => { turn.sessionRef = ref; },
         onContextTokens: (tokens) => { turn.contextTokens = tokens; },
+        onUsage: (usage) => { turn.usage = addUsage(turn.usage, usage); },
         onSteerReady: (handler) => { turn.customSteer = handler; },
       }).then((outcome) => {
         if (abort.signal.aborted && turn.state === 'running') {
@@ -535,6 +553,8 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         } else if (event.type === 'result') {
           const size = contextSizeOf(event.usage);
           if (size !== undefined && !turn.assistantUsageSeen) turn.contextTokens = size;
+          const used = turnUsage(line);
+          if (used.length > 0) turn.usage = addUsage(turn.usage, used);
           const resultText = typeof event.result === 'string' ? event.result : turn.draft;
           if (event.is_error === true) {
             finishTurn(turn, 'failed', { error: resultText || stderrTail.trim() || '执行器返回错误' });
@@ -604,6 +624,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       exit_code: turn.exitCode,
       ...(turn.confirmedReceipts.size > 0 ? { confirmed_receipts: [...turn.confirmedReceipts] } : {}),
       ...(steerOutcomes.length > 0 ? { steer_outcomes: steerOutcomes } : {}),
+      ...(turn.usage.length > 0 ? { usage: turn.usage } : {}),
       ...(turn.error ? { error: turn.error } : {}),
     };
   }

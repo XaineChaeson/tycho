@@ -2,7 +2,9 @@
 // missing errors, and malformed input breaking event parsing; against a warning the turn
 // went on past reading as a failure, a command shown inside the shell that wraps it, a
 // read counted as running a command, a tool's output, exit code or reason lost, and a
-// file change reported only at its end left without a row; and against a writable round
+// file change reported only at its end left without a row; against a multi-turn round
+// whose earlier completed turns' use is lost when a later turn fails or the process is
+// killed; and against a writable round
 // started in a way the CLI takes as read-only (`codex exec` with no sandbox switch, or on
 // Windows with no Windows sandbox kind), which runs, refuses every write and says done.
 import './guard.ts';
@@ -180,6 +182,21 @@ test('error forms, classification, and last result', () => {
   const lines = [{ type: 'item.completed', item: { type: 'agent_message', text: 'first' } }, { type: 'item.completed', item: { type: 'agent_message', text: 'last' } }, { type: 'turn.completed', usage: { input_tokens: 7, cached_input_tokens: 3, cache_write_input_tokens: 2, output_tokens: 4 } }];
   // Codex counts the cached input inside its input: what is left of the 7 is 4.
   assert.deepEqual(codexAdapter.result(lines.map(x => JSON.stringify(x)).join('\n'), 0, ''), { text: 'last', usage: [{ inputTokens: 4, outputTokens: 4, cacheReadTokens: 3, cacheWriteTokens: 2 }], finished: true });
+
+  // A round with several turns keeps every completed turn's use when a later one fails or the
+  // process is killed: what the earlier turns spent was spent. The line shape is the recorded
+  // `normal` one (fixtures/codex/0.163.0/normal.ndjson); the multi-turn round is not recorded.
+  const multiTurn = [
+    { type: 'thread.started', thread_id: 'thr-multi' },
+    { type: 'turn.completed', usage: { input_tokens: 10, cached_input_tokens: 4, output_tokens: 1 } },
+    { type: 'turn.completed', usage: { input_tokens: 20, cached_input_tokens: 5, cache_write_input_tokens: 2, output_tokens: 3 } },
+  ].map((x) => JSON.stringify(x)).join('\n');
+  const killed = codexAdapter.result(multiTurn, 1, '中断');
+  assert.deepEqual(killed.usage, [{ inputTokens: 21, outputTokens: 4, cacheReadTokens: 9, cacheWriteTokens: 2 }]);
+  assert.equal(killed.error?.kind, 'other');
+  const failed = codexAdapter.result(`${multiTurn}\n${JSON.stringify({ type: 'turn.failed', error: { message: 'boom' } })}`, null, '');
+  assert.deepEqual(failed.usage, killed.usage, '失败的一轮不丢掉前面已完成轮的用量');
+  assert.equal(failed.error?.message, 'boom');
 
   // Trailing courtesy chatter after a receipt-containing agent_message must not wipe out the receipt.
   const receiptMsg = '任务已完成。\n```receipt\n{"status":"done","summary":"ok"}\n```';

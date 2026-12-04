@@ -265,11 +265,15 @@ function normalizeUploadFile(file: File): File {
 // The box holds what the console keeps as the draft, not a text of its own: the owner
 // can go and look something up on another page and find it as they left it, and a text
 // the service refused while they were away is back in it, with the reason.
-function Composer({ busy, project, leadId = null, leadName = null, dimmed = false, fatalRouterError = null, focusSignal = 0 }: { busy: boolean; project: string; leadId?: string | null; leadName?: string | null; dimmed?: boolean; fatalRouterError?: string | null; focusSignal?: number }) {
+function Composer({ enabled, busy, project, leadId = null, leadName = null, dimmed = false, fatalRouterError = null, focusSignal = 0 }: { enabled: boolean; busy: boolean; project: string; leadId?: string | null; leadName?: string | null; dimmed?: boolean; fatalRouterError?: string | null; focusSignal?: number }) {
   const { t } = useI18n();
   const live = useLive();
   const client = useQueryClient();
-  const { sending, draft, attachments, references, quotes, refused } = useLiveState();
+  const liveState = useLiveState();
+  const { sending, draft, attachments, references, quotes, refused } = enabled
+    ? liveState
+    : { sending: null, draft: '', attachments: [], references: [], quotes: [], refused: null };
+  const locked = !enabled || sending !== null;
   const location = useLocation();
   // "在对话里谈这项工作" arrives here with the sentence begun, and the caret goes into it.
   const begun = (location.state as { compose?: boolean } | null)?.compose === true;
@@ -296,16 +300,31 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
   const [ownerAccept, setOwnerAccept] = useState(false);
 
   async function send(): Promise<void> {
+    if (locked || uploading) return;
     const valid = await live.send(review || ownerAccept ? {
       ...(review ? { independent_review: true, ...(focus.trim() ? { review_focus: focus.trim() } : {}) } : {}),
       ...(ownerAccept ? { owner_accept_required: true } : {}),
     } : undefined);
-    if (valid) { setReview(false); setFocus(''); setOwnerAccept(false); }
+    const target = live.getState().focus;
+    if (valid && target?.project === project && (target.lead ?? null) === leadId) {
+      setReview(false); setFocus(''); setOwnerAccept(false);
+    }
   }
 
   useEffect(() => {
-    if (begun || focusSignal > 0) input.current?.focus();
-  }, [begun, focusSignal]);
+    if (enabled && (begun || focusSignal > 0)) input.current?.focus();
+  }, [enabled, begun, focusSignal]);
+
+  useEffect(() => {
+    composingRef.current = false;
+    setComposing(false);
+    setReview(false);
+    setFocus('');
+    setOwnerAccept(false);
+    setUploadError(null);
+    setPasteNotice(null);
+    setReferenceNotice(null);
+  }, [project, leadId]);
 
   useEffect(() => {
     if (!pasteNotice) return undefined;
@@ -320,7 +339,7 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
   }, [referenceNotice]);
 
   async function handleUploadFiles(files: File[], convertedPasteText?: string): Promise<void> {
-    if (files.length === 0 || sending !== null || uploading) return;
+    if (files.length === 0 || locked || uploading) return;
     const remaining = MAX_COMPOSER_ATTACHMENTS - live.getState().attachments.length;
     if (remaining <= 0) {
       setUploadError(t('proj.chat.maxAttachments', { max: MAX_COMPOSER_ATTACHMENTS }));
@@ -336,7 +355,7 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
         const file = normalizeUploadFile(rawFile);
         try {
           const { file: uploaded } = await uploadProjectFile(project, file, { kind: 'upload', draft: true });
-          live.addAttachment(uploaded);
+          live.addAttachment(uploaded, leadId);
           uploadedAny = true;
         } catch (error) {
           errors.push(t('proj.files.uploadFileError', { name: file.name, reason: messageOf(error) }));
@@ -426,7 +445,7 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
     // is what the handlers ask; `isComposing`/229 catch a browser that does not fire the events
     // in the order we expect. Neither the menu, nor Enter-to-send, nor Backspace-to-remove takes
     // the key then: the candidate the owner is choosing is theirs.
-    if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (locked || composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (triggerController.current.handleKeyDown(event)) return;
     if (event.key === 'Enter' && event.shiftKey) return;
     // Backspace at the very start of an empty box takes back the last reference, the way it
@@ -478,7 +497,7 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
     live.addAttachment(file);
   }
 
-  const canSend = (draft.trim() !== '' || attachments.length > 0 || references.length > 0 || quotes.length > 0) && !uploading && sending === null;
+  const canSend = (draft.trim() !== '' || attachments.length > 0 || references.length > 0 || quotes.length > 0) && !uploading && !locked;
 
   return (
     <form
@@ -506,7 +525,7 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
           projectId={project}
           value={draft}
           caret={caret}
-          disabled={sending !== null}
+          disabled={locked}
           composing={composing}
           controllerRef={triggerController}
           picked={references}
@@ -536,8 +555,8 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
         >
           <QuoteTray
             quotes={quotes}
-            disabled={sending !== null}
-            submitDisabled={sending !== null || uploading}
+            disabled={locked}
+            submitDisabled={locked || uploading}
             onRemove={(quoteId) => live.removeQuote(quoteId)}
             onClear={() => live.clearQuotes()}
             onUpdateReply={(quoteId, reply) => live.updateQuoteReply(quoteId, reply)}
@@ -570,7 +589,7 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
                     size="icon-sm"
                     aria-label={t('proj.chat.removeAttachmentAria', { name: file.name })}
                     className="size-6 flex-none rounded-md"
-                    disabled={sending !== null}
+                    disabled={locked}
                     onClick={() => live.removeAttachment(file.id)}
                   >
                     <X className="size-3.5" />
@@ -589,7 +608,7 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
               back with one click or one backspace without editing the sentence around it. */}
           <ComposerReferenceTray
             references={references}
-            disabled={sending !== null}
+            disabled={locked}
             onRemove={(reference) => live.removeReference(reference)}
           />
           <div className="relative flex items-end gap-1.5 py-1.5 pr-1.5 pl-2">
@@ -597,6 +616,7 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
               ref={fileInput}
               type="file"
               multiple
+              disabled={locked || uploading}
               className="sr-only top-0 left-0"
               aria-label={t('proj.chat.chooseAttachmentsAria')}
               onChange={onFileInputChange}
@@ -607,7 +627,7 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
                 size="icon"
                 aria-label={t('project.attachLabel')}
                 className="rounded-lg"
-                disabled={sending !== null || uploading}
+                disabled={locked || uploading}
                 onClick={() => fileInput.current?.click()}
               >
                 {uploading ? <Loader2 className="size-4 animate-spin" /> : <Paperclip className="size-4" />}
@@ -625,8 +645,7 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
               aria-expanded={menuState?.open === true}
               aria-controls={menuState?.open === true ? menuState.listboxId : undefined}
               // While the popup holds a previous fragment's answer rather than this one's, it is
-              // still being filled: that is what `aria-busy` says, and it is the same condition
-              // under which the popup keeps Enter and Tab for itself.
+              // still being filled: that is what `aria-busy` says.
               aria-busy={menuState?.settled === false}
               className="flex min-w-0 flex-1 items-end"
             >
@@ -640,6 +659,7 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
                 aria-activedescendant={menuState?.open === true ? menuState.activeOptionId ?? undefined : undefined}
                 className="max-h-[40vh] min-h-8 flex-1 overflow-y-auto border-0 bg-transparent px-1 py-1.5 text-base shadow-none focus:outline-0 read-only:bg-transparent"
                 value={draft}
+                disabled={!enabled}
                 readOnly={sending !== null}
                 onChange={(event) => {
                   live.type(event.target.value);
@@ -648,6 +668,10 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
                 onSelect={(event) => syncCaretFromEl(event.currentTarget)}
                 onClick={(event) => syncCaretFromEl(event.currentTarget)}
                 onKeyUp={(event) => syncCaretFromEl(event.currentTarget)}
+                onBlur={() => {
+                  composingRef.current = false;
+                  setComposing(false);
+                }}
                 onCompositionStart={() => {
                   composingRef.current = true;
                   setComposing(true);
@@ -669,7 +693,7 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
                 aria-label={t('common.send')}
                 data-ready={canSend ? 'true' : 'false'}
                 className="rounded-lg"
-                disabled={sending !== null || uploading}
+                disabled={locked || uploading}
               >
                 <ArrowUp strokeWidth={2.25} />
               </Button>
@@ -682,9 +706,9 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
         </div>
         <div className="mt-2 px-1">
           <Sheet>
-            <SheetTrigger asChild><Button type="button" size="sm" variant="ghost">{t('tsk.review.newTaskSettings')}</Button></SheetTrigger>
+            <SheetTrigger asChild><Button type="button" size="sm" variant="ghost" disabled={locked}>{t('tsk.review.newTaskSettings')}</Button></SheetTrigger>
             <SheetContent title={t('tsk.review.newTaskSettings')}>
-              <IndependentReviewFields review={review} focus={focus} owner={ownerAccept} disabled={sending !== null} onReview={setReview} onFocus={setFocus} onOwner={setOwnerAccept} />
+              <IndependentReviewFields review={review} focus={focus} owner={ownerAccept} disabled={locked} onReview={setReview} onFocus={setFocus} onOwner={setOwnerAccept} />
             </SheetContent>
           </Sheet>
         </div>
@@ -990,7 +1014,8 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
 
   const { messages, changes, sending, sendingAttachments, sendingReferences, summary, loaded, focus } = useLiveState();
   // Read for this very conversation, not for the one in view a moment ago.
-  const ready = loaded && meta.data !== undefined && focus?.project === id && (focus.lead ?? null) === activeLeadId && focus.segment === shown;
+  const focused = focus?.project === id && (focus.lead ?? null) === activeLeadId && focus.segment === shown;
+  const ready = loaded && meta.data !== undefined && focused;
   const { data: approvals } = useQuery(approvalsQuery);
   const projectApprovals = useMemo(
     () => (writable
@@ -1278,9 +1303,9 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
                 />
               ) : null}
             </div>
-          ) : writable ? (
+          ) : meta.data?.writable !== false ? (
             <>
-              {fatalRouterError ? (
+              {writable && fatalRouterError ? (
                 <div className="flex-none px-4 pt-2">
                   <Callout
                     tone="failed"
@@ -1313,20 +1338,21 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
                 </div>
               ) : null}
               <div className="flex-none" aria-live="polite" aria-atomic="true">
-                {remoteStatusUnknown ? (
+                {writable && remoteStatusUnknown ? (
                   <div className="px-4 pt-2">
                     <Callout tone="waiting" title={t('proj.leads.verifyingTurn')} className="mx-auto w-full max-w-[760px]">
                       {t('proj.leads.verifyingTurnDetail')}
                     </Callout>
                   </div>
-                ) : machineLead && remoteNotice ? (
+                ) : writable && machineLead && remoteNotice ? (
                   <div className="px-4 pt-2">
                     <HostedLeadNotice key={machineLead.id} projectId={id} leadId={machineLead.id} notice={remoteNotice} />
                   </div>
                 ) : null}
               </div>
               <Composer
-                busy={busy}
+                enabled={writable && focused}
+                busy={writable && busy}
                 project={id}
                 leadId={activeLeadId}
                 leadName={activeLead?.name ?? null}

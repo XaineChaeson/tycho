@@ -59,10 +59,14 @@ server {
         proxy_cache off;
         proxy_read_timeout 1h;
         proxy_send_timeout 1h;
-        client_max_body_size 10m;
+        client_max_body_size 0;
     }
 }
 ```
+
+`client_max_body_size 0;` 将大小检查交给 Tycho Host。需要给代理设上限时，使用至少 `16m`。其他前置代理也应允许至少 16 MiB 的请求体。Nginx 默认的 `1m` 会拦截大于 1 MiB 的截图并返回 413。[Nginx 指令参考](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_max_body_size)
+
+Tycho Host 限制常规 API 请求体为 1 MiB、单张图片为 10 MiB、单个文件为 15 MiB。JSON 格式的项目文件上传请求体最多 16 MiB，包含文件内容和元数据。
 
 重载配置：
 

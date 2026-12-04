@@ -8,16 +8,17 @@ import type { TaskCreationIntent } from '@shared/review.ts';
 import type { QueryClient } from '@tanstack/react-query';
 import { t as translate } from '@shared/i18n.ts';
 import type { SseDeltaPayload, SseEventMap, SseEventName, SseTaskPayload } from '@shared/contracts/sse.ts';
-import { api, messageOf, post } from './api.ts';
+import { api, messageOf, post, postMessage } from './api.ts';
 import { buildTurnChangesMap, hasTurn, isConfirmedTurnState, processing, summaryLine } from './conversation.ts';
 import { composeWithQuotes, MAX_COMPOSER_QUOTES, trimQuoteExcerpt, type ComposerQuote, type QuoteSourceKey } from './quotes.ts';
-import { composerReferenceKey, flattenComposerReferences, MAX_MESSAGE_REFERENCES } from '@shared/composer-references.ts';
+import { composerReferenceKey, groupComposerReferences, MAX_MESSAGE_REFERENCES } from '@shared/composer-references.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
 import type { Message, ProjectFileSummary, TurnChanges } from './types.ts';
 
 const SNAPSHOT_SIZE = 50;
 const BACKOFF_START_MS = 1000;
 const BACKOFF_MAX_MS = 30_000;
+const STREAM_IDLE_MS = 35_000;
 // Changes come in bursts (a Run settles in several commits): one read again for all of them.
 const GATHER_MS = 250;
 const MAX_ATTACHMENTS = 8;
@@ -75,7 +76,7 @@ export interface LiveState {
   changes: ReadonlyMap<string, TurnChanges>;
   connected: boolean;
   lastUpdate: number | null;
-  // What the owner sent and the ledger has not shown back yet.
+  // What the owner sent and the service has not confirmed yet.
   sending: string | null;
   sendingAttachments: readonly ProjectFileSummary[];
   sendingReferences: readonly ComposerReference[];
@@ -112,6 +113,7 @@ interface Round {
   reading: boolean;
   backlog: { key?: string; run: () => void }[];
   backlogOverflow: boolean;
+  lastFrameAt: number;
 }
 
 interface PendingSend {
@@ -120,9 +122,9 @@ interface PendingSend {
   segment: string | null;
   text: string;
   attachments: readonly ProjectFileSummary[];
-  attachmentIds: readonly string[];
+  externalId: string;
   references: readonly ComposerReference[];
-  row: string | null;
+  confirmed: boolean;
   awaiting: string | null;
 }
 
@@ -132,6 +134,7 @@ interface LiveOptions {
   schedule?: (fn: () => void, delay: number) => unknown;
   cancel?: (timer: unknown) => void;
   now?: () => number;
+  streamIdleMs?: number;
   // Waits out a burst of changes before reading again.
   gather?: (fn: () => void) => unknown;
 }
@@ -142,6 +145,7 @@ export function createLive({
   schedule = (fn, delay) => setTimeout(fn, delay),
   cancel = (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
   now = Date.now,
+  streamIdleMs = STREAM_IDLE_MS,
   gather = (fn) => setTimeout(fn, GATHER_MS),
 }: LiveOptions) {
   let state: LiveState = { focus: null, loaded: false, messages: new Map(), changes: new Map(), connected: false, lastUpdate: null, sending: null, sendingAttachments: [], sendingReferences: [], draft: '', attachments: [], references: [], quotes: [], refused: null, summary: '', error: null, taskDraftVersion: 0 };
@@ -153,8 +157,12 @@ export function createLive({
   // Pending optimistic sends scoped per project so Project A's send never appears in or
   // locks Project B's composer.
   const pendingSends = new Map<string, PendingSend>();
+  // Keep an acknowledged row across a tab switch or an older snapshot in flight.
+  // A snapshot containing its ID takes over; traffic without a snapshot stays bounded.
+  const acknowledged = new Map<string, Message>();
   let backoff = BACKOFF_START_MS;
   let timer: unknown;
+  let watchdog: unknown;
   // Goes up on every start and stop: what an earlier run still has under way is dropped.
   let run = 0;
   // What was typed to each project's Router and not sent, while another one is in view.
@@ -181,6 +189,16 @@ export function createLive({
       const oldest = kept.keys().next().value;
       if (oldest !== undefined) kept.delete(oldest);
     }
+  };
+
+  const withAcknowledged = (focus: Focus, messages: ReadonlyMap<string, Message>): Map<string, Message> => {
+    const next = new Map(messages);
+    for (const row of acknowledged.values()) {
+      if (row.project_id !== focus.project || (row.lead_id ?? null) !== (focus.lead ?? null)) continue;
+      if (row.segment_id != null && focus.segment !== null && row.segment_id !== focus.segment) continue;
+      if (!next.has(row.id)) next.set(row.id, row);
+    }
+    return next;
   };
 
   const pendingForFocus = (focus: Focus | null): PendingSend | undefined => {
@@ -246,17 +264,22 @@ export function createLive({
     try {
       const { messages, changes: committed = {} } = await api<{ messages: Message[]; changes?: Record<string, TurnChanges> }>(url);
       if (mine !== round) return false;
+      const rows = new Map(messages.map((row) => [row.id, row]));
+      const sending = reconcileSending(messages);
       // Another conversation came into view meanwhile: this read is not about it.
       if (snapshotUrl(state.focus) !== url) {
+        if (sending) set(sending);
         mine.reading = false;
         return await snapshot(mine, connecting);
       }
       // With no conversation in view the read is only what tells the service the owner has seen
       // the picture ("since you last opened"); its rows are nobody's to show.
-      if (state.focus === null) set({ lastUpdate: now() });
+      if (state.focus === null) set({ ...sending, lastUpdate: now() });
       else {
+        for (const id of rows.keys()) acknowledged.delete(id);
         set({
-          messages: new Map(messages.map((row) => [row.id, row])),
+          ...sending,
+          messages: withAcknowledged(state.focus, rows),
           changes: buildTurnChangesMap(messages, committed),
           loaded: true,
           lastUpdate: now(),
@@ -292,32 +315,32 @@ export function createLive({
     }
   }
 
-  function settleSending(scopeKeyStr: string, id: string): void {
-    const pending = pendingSends.get(scopeKeyStr);
-    if (!pending || pending.awaiting !== id) return;
-    pendingSends.delete(scopeKeyStr);
-    if (state.focus && scopeDraftKey(state.focus.project, state.focus.lead ?? null) === scopeKeyStr) {
-      set({ sending: null, sendingAttachments: [], sendingReferences: [] });
+  function sendingState(): Pick<LiveState, 'sending' | 'sendingAttachments' | 'sendingReferences'> {
+    const pending = pendingForFocus(state.focus);
+    return {
+      sending: pending?.text ?? null,
+      sendingAttachments: pending?.attachments ?? [],
+      sendingReferences: pending?.references ?? [],
+    };
+  }
+
+  function rememberAcknowledged(row: Message): void {
+    acknowledged.set(row.id, row);
+    if (acknowledged.size > MAX_LIVE_MESSAGES) acknowledged.delete(acknowledged.keys().next().value!);
+  }
+
+  function reconcileSending(rows: readonly Message[]): ReturnType<typeof sendingState> | undefined {
+    const visible = pendingForFocus(state.focus);
+    for (const [key, pending] of pendingSends) {
+      const confirmed = rows.find((row) => pending.awaiting !== null ? row.id === pending.awaiting
+        : row.external_id === pending.externalId && row.direction === 'in' && row.channel === 'console'
+          && row.project_id === pending.project && (row.lead_id ?? null) === pending.lead);
+      if (!confirmed) continue;
+      pending.confirmed = true;
+      pendingSends.delete(key);
+      rememberAcknowledged(confirmed);
     }
-  }
-
-  function sameAttachmentIds(row: Message, expected: readonly string[]): boolean {
-    if (row.attachments === undefined) return expected.length === 0;
-    if (row.attachments.length !== expected.length) return false;
-    if (expected.length === 0) return true;
-    const actualIds = new Set(row.attachments.map((att) => att.id));
-    return actualIds.size === expected.length && expected.every((id) => actualIds.has(id));
-  }
-
-  // The row the service echoes back carries the references it derived from the ledger. A row
-  // that says nothing about them is taken as agreeing: the text and the attachments have
-  // already spoken, and a stream that never carried them must not leave a send unsettled.
-  function sameReferenceKeys(row: Message, expected: readonly ComposerReference[]): boolean {
-    if (row.references === undefined) return true;
-    const actual = flattenComposerReferences(row.references);
-    if (actual.length !== expected.length) return false;
-    const actualKeys = new Set(actual.map((reference) => composerReferenceKey(reference)));
-    return actualKeys.size === expected.length && expected.every((reference) => actualKeys.has(composerReferenceKey(reference)));
+    if (pendingForFocus(state.focus) !== visible) return sendingState();
   }
 
   const withBoundedMessage = (map: ReadonlyMap<string, Message>, row: Message): Map<string, Message> => {
@@ -342,39 +365,22 @@ export function createLive({
   };
 
   function onMessage(row: Message): void {
-    // Settle any scope's matching pending send even if another project or lead is currently focused.
-    for (const [scopeKeyStr, pending] of pendingSends) {
-      if (
-        pending.row === null
-        && row.direction === 'in'
-        && row.channel === 'console'
-        && (row.project_id === undefined || row.project_id === pending.project)
-        && ((row.lead_id ?? null) === pending.lead)
-        && row.text === pending.text
-        && sameAttachmentIds(row, pending.attachmentIds)
-        && sameReferenceKeys(row, pending.references)
-      ) {
-        pending.row = row.id;
-        pending.awaiting = row.id;
-      }
-      if (pending.awaiting === row.id) {
-        settleSending(scopeKeyStr, row.id);
-      }
-    }
-
-    const existing = state.messages.get(row.id);
+    const existing = state.messages.get(row.id) ?? acknowledged.get(row.id);
     if (existing?.direction === 'out' && existing.final === 1 && row.final === 0) return;
     // An unhydrated status update (`processing`/`processed`) must never wipe attachments or
     // references already attached to the known row.
     const merged: Message = existing === undefined ? row : {
       ...row,
+      ...(row.turn_message_id === undefined ? { turn_message_id: existing.turn_message_id } : {}),
       ...(row.attachments === undefined && row.expired_attachment_ids === undefined ? {
         attachments: existing.attachments,
         expired_attachment_ids: existing.expired_attachment_ids,
       } : {}),
       ...(row.references === undefined && existing.references !== undefined ? { references: existing.references } : {}),
     };
-    set({ messages: withBoundedMessage(state.messages, merged) });
+    if (acknowledged.has(row.id)) acknowledged.set(row.id, merged);
+    const messages = withBoundedMessage(state.messages, merged);
+    set({ ...reconcileSending([merged]), messages });
     if (hasTurn(merged)) {
       const changeTarget = merged.turn_message_id && isConfirmedTurnState(merged.state)
         ? merged.turn_message_id
@@ -422,15 +428,37 @@ export function createLive({
     mine.backlog.push(entry);
   }
 
+  function clearWatchdog(): void {
+    if (watchdog !== undefined) cancel(watchdog);
+    watchdog = undefined;
+  }
+
+  function checkStream(): void {
+    clearWatchdog();
+    const mine = round;
+    if (!mine || document.hidden) return;
+    const remaining = streamIdleMs - (now() - mine.lastFrameAt);
+    if (remaining <= 0) retry(mine);
+    else watchdog = schedule(checkStream, remaining);
+  }
+
   function connect(token: number): void {
     if (token !== run) return;
-    const mine: Round = { source: open('/api/stream'), reading: false, backlog: [], backlogOverflow: false };
+    const mine: Round = { source: open('/api/stream'), reading: false, backlog: [], backlogOverflow: false, lastFrameAt: now() };
     round = mine;
+    checkStream();
+    const heard = (): boolean => {
+      if (mine !== round) return false;
+      mine.lastFrameAt = now();
+      return true;
+    };
+    mine.source.addEventListener('ping', heard);
     const on = <K extends SseEventName>(
       type: K,
       handler: (data: SseEventMap[K]) => void,
       coalesceKey?: (data: SseEventMap[K]) => string | undefined,
     ): void => mine.source.addEventListener(type, (event) => {
+      if (!heard()) return;
       const data = JSON.parse(event.data) as SseEventMap[K];
       set({ lastUpdate: now() });
       if (mine.reading) {
@@ -449,9 +477,10 @@ export function createLive({
     on('task', onTask);
     on('changed', () => invalidate(), () => 'changed');
     mine.source.onopen = () => {
+      if (!heard()) return;
       snapshot(mine, true).then(
         (keptSnapshot) => {
-          if (!keptSnapshot) return;
+          if (!keptSnapshot || mine !== round) return;
           backoff = BACKOFF_START_MS;
           set({ connected: true });
         },
@@ -473,12 +502,9 @@ export function createLive({
   function retry(failed: Round): void {
     if (failed !== round) return;
     const token = run;
-    failed.source.close();
+    clearWatchdog();
     round = undefined;
-    // Sent messages already accepted by POST never get their SSE event now; reconnect snapshot shows them.
-    for (const [projectId, pending] of [...pendingSends]) {
-      if (pending.awaiting) settleSending(projectId, pending.awaiting);
-    }
+    failed.source.close();
     set({ connected: false });
     timer = schedule(() => {
       timer = undefined;
@@ -499,6 +525,7 @@ export function createLive({
 
     start(): void {
       const token = ++run;
+      document.addEventListener('visibilitychange', checkStream);
       // Before the first snapshot: reading one is what moves "last opened" forward.
       api<{ delivered: number; running: number; waiting: number }>('/api/summary')
         .then((counts) => { if (token === run) set({ summary: summaryLine(counts) }); }, (err: unknown) => { if (token === run) showError(messageOf(err)); })
@@ -507,10 +534,13 @@ export function createLive({
 
     stop(): void {
       run += 1;
+      document.removeEventListener('visibilitychange', checkStream);
+      clearWatchdog();
       if (timer !== undefined) cancel(timer);
       timer = undefined;
-      round?.source.close();
+      const stopped = round;
       round = undefined;
+      stopped?.source.close();
       backoff = BACKOFF_START_MS;
     },
 
@@ -524,7 +554,7 @@ export function createLive({
       set({ draft: text, refused: null });
     },
 
-    addAttachment(file: ProjectFileSummary): void {
+    addAttachment(file: ProjectFileSummary, lead?: string | null): void {
       const projectId = file.project_id || state.focus?.project;
       if (!projectId) {
         if (state.attachments.some((existing) => existing.id === file.id)) return;
@@ -532,7 +562,7 @@ export function createLive({
         set({ attachments: [...state.attachments, file], refused: null });
         return;
       }
-      const targetLead = state.focus?.project === projectId ? (state.focus.lead ?? null) : null;
+      const targetLead = lead === undefined ? (state.focus?.project === projectId ? state.focus.lead ?? null : null) : lead;
       const key = scopeDraftKey(projectId, targetLead);
       const isFocused = state.focus?.project === projectId && (state.focus.lead ?? null) === targetLead;
       const current = isFocused ? state.attachments : (draftAttachments.get(key) ?? []);
@@ -805,7 +835,7 @@ export function createLive({
         sendingAttachments: pending?.attachments ?? [],
         sendingReferences: pending?.references ?? [],
         loaded: back !== undefined,
-        messages: back?.messages ?? new Map(),
+        messages: focus ? withAcknowledged(focus, back?.messages ?? new Map()) : new Map(),
         changes: back?.changes ?? new Map(),
       });
       const mine = round;
@@ -835,7 +865,8 @@ export function createLive({
       draftReferences.delete(scopeKeyStr);
       draftQuotes.delete(scopeKeyStr);
       const attachmentIds = attachments.map((file) => file.id);
-      const pending: PendingSend = { project, lead, segment, text, attachments, attachmentIds, references, row: null, awaiting: null };
+      const externalId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      const pending: PendingSend = { project, lead, segment, text, attachments, references, externalId, confirmed: false, awaiting: null };
       pendingSends.set(scopeKeyStr, pending);
       set({ sending: text, sendingAttachments: attachments, sendingReferences: references, draft: '', attachments: [], references: [], quotes: [], refused: null, error: null });
       try {
@@ -847,16 +878,24 @@ export function createLive({
           ...(attachmentIds.length > 0 ? { attachment_ids: attachmentIds } : {}),
           ...(references.length > 0 ? { references } : {}),
         };
-        const { id } = await post<{ id: string }>('/api/messages', body);
-        // Its row may be here already and the pending text gone with it. Otherwise the
-        // event is awaited; with no stream it will never come.
-        if (pending.row === null) {
-          pending.awaiting = id;
-          const alreadyPresent = state.focus && scopeDraftKey(state.focus.project, state.focus.lead ?? null) === scopeKeyStr && state.messages.has(id);
-          if (alreadyPresent || !state.connected) settleSending(scopeKeyStr, id);
-        }
+        const { id } = await postMessage(body, externalId);
+        if (pending.confirmed) return true;
+        const origin = { project, lead, segment };
+        const row: Message = state.messages.get(id) ?? kept.get(focusKey(origin))?.messages.get(id) ?? {
+          id, direction: 'in', channel: 'console', external_id: externalId, text, state: 'received',
+          project_id: project, lead_id: lead, segment_id: segment, created_at: new Date(now()).toISOString(),
+          ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
+          ...(references.length > 0 ? { references: groupComposerReferences(references) } : {}),
+        };
+        pending.awaiting = id;
+        const sending = reconcileSending([row]);
+        set({
+          ...sending,
+          ...(state.focus && { messages: withAcknowledged(state.focus, state.messages) }),
+        });
         return true;
       } catch (err) {
+        if (pending.confirmed) return true;
         if (pendingSends.get(scopeKeyStr) === pending) {
           pendingSends.delete(scopeKeyStr);
         }
@@ -885,7 +924,7 @@ export function createLive({
           if (mergedAttachments.length > 0) draftAttachments.set(scopeKeyStr, mergedAttachments);
           if (mergedReferences.length > 0) draftReferences.set(scopeKeyStr, mergedReferences);
           if (mergedQuotes.length > 0) draftQuotes.set(scopeKeyStr, mergedQuotes);
-          set({ sending: null, sendingAttachments: [], sendingReferences: [], draft: back, attachments: mergedAttachments, references: mergedReferences, quotes: mergedQuotes, refused: messageOf(err) });
+          set({ ...sendingState(), draft: back, attachments: mergedAttachments, references: mergedReferences, quotes: mergedQuotes, refused: messageOf(err) });
         } else {
           drafts.set(scopeKeyStr, back);
           if (mergedAttachments.length > 0) draftAttachments.set(scopeKeyStr, mergedAttachments);

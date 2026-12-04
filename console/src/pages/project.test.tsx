@@ -4,7 +4,7 @@
 // answer that vanishes without its reason, no sign that the Router is at work or no way
 // to interrupt it, an unfinished request that hides what it had already committed, a
 // sent message lost when the service refuses it, Enter sending while an input method is
-// still composing, new lines dragging a reader who has scrolled up back to the bottom,
+// still composing or leaving Enter locked after blur, new lines dragging a reader who has scrolled up back to the bottom,
 // what was typed and not sent gone after a look at another page, a text refused while
 // the owner was on another page neither back in the box nor explained, and the late
 // answer to a connection that broke turning a finished reply back into a half-written
@@ -317,6 +317,13 @@ test('nothing is sent for an empty box, or by the Enter that confirms an input m
   fireEvent.keyDown(box(), { key: 'Enter', keyCode: 229 });
   expect(calls).toEqual([]);
   expect(box()).toHaveValue('ni hao');
+  fireEvent.compositionStart(box());
+  fireEvent.keyDown(box(), { key: 'Enter' });
+  expect(calls).toEqual([]);
+  fireEvent.blur(box());
+  fireEvent.focus(box());
+  fireEvent.keyDown(box(), { key: 'Enter' });
+  expect(calls).toEqual([{ path: '/api/messages', method: 'POST', body: { text: 'ni hao', project_id: 'p1' } }]);
 });
 
 test('a message the service refuses goes back into the box, with the reason', async () => {

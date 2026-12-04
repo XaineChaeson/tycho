@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { routerSteerForAdapter } from '../adapters/all.ts';
-import { geminiAdapter } from '../adapters/gemini.ts';
+import { geminiAdapter, geminiUsageCounts } from '../adapters/gemini.ts';
 
 type Config = {
   argv: string[];
@@ -18,8 +18,6 @@ type Config = {
   cwd?: string | null;
 };
 type Json = Record<string, any>;
-
-const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
 
 // Only structured error categories leave the bridge; server error text may contain secrets.
 function errorText(error: unknown): string {
@@ -173,18 +171,16 @@ type UsageCounts = {
 };
 
 function readUsage(raw: unknown): UsageCounts | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
-  const u = raw as Json;
-  const inputTokens = num(u.inputTokens ?? u.input_tokens);
-  const outputTokens = num(u.outputTokens ?? u.output_tokens);
-  const cachedRead = num(u.cachedReadTokens ?? u.cache_read_tokens);
-  const cachedWrite = num(u.cachedWriteTokens ?? u.cache_write_tokens);
-  if (inputTokens === 0 && outputTokens === 0 && cachedRead === 0 && cachedWrite === 0) return undefined;
+  // The same reading the Worker's own `result` line gets, from the adapter that owns it: ACP's
+  // `inputTokens` is the fresh prompt and `cachedReadTokens` sits beside it, not inside it —
+  // subtracting one from the other zeroed every cached turn (docs/design/usage.md §1).
+  const counts = geminiUsageCounts(raw);
+  if (!counts) return undefined;
   return {
-    input_tokens: Math.max(0, inputTokens - cachedRead),
-    output_tokens: outputTokens,
-    cache_read_input_tokens: cachedRead,
-    cache_creation_input_tokens: cachedWrite,
+    input_tokens: counts.inputTokens,
+    output_tokens: counts.outputTokens,
+    cache_read_input_tokens: counts.cacheReadTokens,
+    cache_creation_input_tokens: counts.cacheWriteTokens,
   };
 }
 

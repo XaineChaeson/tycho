@@ -7,7 +7,7 @@
 // A path here is spelled relative to a data directory, with the prefix the protocol has always
 // carried (".tycho/tasks/<task>/runs/<run>"): the client resolves it under its own data directory
 // (nodes.md §7). The host never learns where that is.
-import type { ModelInfo, QuotaWindow } from './adapter-types.ts';
+import type { ModelInfo, QuotaWindow, Usage } from './adapter-types.ts';
 import { t } from './i18n.ts';
 import type { ConfigKind } from './machine-inputs.ts';
 import type { ExecutorIdentity } from './logins.ts';
@@ -544,6 +544,11 @@ export interface NodeLeadTurnStatusResult {
   exit_code?: number | null;
   confirmed_receipts?: string[];
   steer_outcomes?: NodeLeadTurnSteerSettlement[];
+  // What this turn used, one entry per model, as the executor itself reported it — the same
+  // shape a Worker's round carries home. Absent when the turn reported none, and never
+  // invented: a client of 0.2.64 does not send it at all, and the host then records nothing
+  // for the turn (docs/design/usage.md §2). Added within protocol 7, so the number stands.
+  usage?: Usage[];
   error?: string;
 }
 

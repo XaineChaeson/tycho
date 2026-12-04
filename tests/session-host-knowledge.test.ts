@@ -198,10 +198,10 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     assert.equal(await settled(send('第一轮')), 'processed');
     const first = f.ledger.currentContext(f.projectId)!;
     assert.equal(first.login_name, `${hostname()}/gemini`, '非账号登录名应使用实际执行器 gemini 而非硬编码 claude');
-    assert.equal(first.context_tokens, 4500, 'result.usage 应写入 context_tokens（input 3000 + cache_read 1000 + cache_write 500）');
+    assert.equal(first.context_tokens, 5500, 'result.usage 应写入 context_tokens（ACP 的 input 4000 不含缓存，加上 cache_read 1000 与 cache_write 500）');
 
     assert.equal(await settled(send('第二轮超长')), 'processed');
-    assert.equal(f.ledger.getContext(first.id)!.context_tokens, 25500, '后续回合的 result.usage 应持续更新 context_tokens');
+    assert.equal(f.ledger.getContext(first.id)!.context_tokens, 26500, '后续回合的 result.usage 应持续更新 context_tokens');
 
     assert.equal(await settled(send('触发自动换新')), 'processed');
     assert.deepEqual(

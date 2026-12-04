@@ -15,7 +15,7 @@
 | [账号池、档位与执行机器](guide/accounts-and-nodes.md) | 集中托管 vs 单机登录、轻量与标准档、P1/P2 路由派发、统一剩余额度与多机 CLI 升级 |
 | [扩展与插件开发指南](guide/extensibility.md) | 自定义 IM 双向签名协议、HMAC Webhook、额度探针插件与主题包 |
 | [IM 通道与事件触发器](guide/channels-and-triggers.md) | 企微、个人微信、飞书、Cron、内部生命周期事件与播报群 |
-| [知识库、领域 Wiki、技能分发与 MCP](guide/knowledge-and-skills.md) | 在项目的「知识与契约」核对可见 Wiki、技能和任务交接；管理知识库授权与技能绑定 |
+| [知识库、领域 Wiki、技能分发与 MCP](guide/knowledge-and-skills.md) | 按项目名浏览知识库，在「知识与契约」核对项目可用的 Wiki 和技能 |
 | [多端客户端与手机 PWA](clients.md) | 3.6 MB Win/macOS/Linux 桌面薄壳与 iOS/Android 全屏 PWA |
 | [生产运维手册](guide/operations.md) | 开机自启、自动备份与恢复、安全升级回退、双实例隔离 |
 
