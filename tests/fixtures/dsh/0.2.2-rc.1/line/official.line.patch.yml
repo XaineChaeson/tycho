@@ -8,6 +8,7 @@
 - id: deepseek-account
   disabled: true
 - id: llm-deepseek
+  disabled: false
   config:
     apiKeyEnv: DEEPSEEK_API_KEY
     baseURL: "https://api.deepseek.com/anthropic"

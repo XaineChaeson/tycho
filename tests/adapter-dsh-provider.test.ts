@@ -52,7 +52,7 @@ test('a custom line is written as the patch dsh was really run with', () => {
 test('an official line keeps the stored-credential services off and says its own endpoint and key variable', () => {
   const { text } = line.config(checked({ line: 'official' }));
   assert.equal(text, fixture('official.line.patch.yml'));
-  assert.match(text, /- id: llm-deepseek\n  config:\n    apiKeyEnv: DEEPSEEK_API_KEY\n    baseURL: "https:\/\/api\.deepseek\.com\/anthropic"/);
+  assert.match(text, /- id: llm-deepseek\n  disabled: false\n  config:\n    apiKeyEnv: DEEPSEEK_API_KEY\n    baseURL: "https:\/\/api\.deepseek\.com\/anthropic"/);
   // Recorded with $DEEPSEEK_BASE_URL pointing at a local gateway: DeepSeek's own endpoint
   // answered, and refused the made-up key.
   const last = JSON.parse(fixture('official-endpoint.run.ndjson').trim().split('\n').at(-1)!);

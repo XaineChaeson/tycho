@@ -8,6 +8,7 @@
 - id: deepseek-account
   disabled: true
 - id: llm-pi-ai
+  disabled: false
   config:
     providers:
       tycho:

@@ -263,13 +263,18 @@ test('malformed lines yield nothing and never throw in parse or result', () => {
   assert.deepEqual(reading, { text: 'ok', finished: true });
 });
 
-test('checkTier validates settings JSON and effort while allowing native keys including modelProvider', () => {
+test('checkTier validates settings JSON and effort, allows native keys, and refuses a self-written modelProvider', () => {
   assert.equal(geminiAdapter.checkTier!({ kind: 'content', text: '' }), undefined);
   assert.equal(geminiAdapter.checkTier!({ kind: 'content', text: '   ' }), undefined);
   assert.equal(geminiAdapter.checkTier!({ kind: 'content', text: '{}' }), undefined);
   assert.equal(geminiAdapter.checkTier!({ kind: 'content', text: '{"model":"gemini-4-carbon-high","effort":"high"}' }), undefined);
-  for (const key of ['agentMode', 'toolPermission', 'permissions', 'enableTerminalSandbox', 'allowNonWorkspaceAccess', 'modelProvider']) {
+  for (const key of ['agentMode', 'toolPermission', 'permissions', 'enableTerminalSandbox', 'allowNonWorkspaceAccess']) {
     assert.equal(geminiAdapter.checkTier!({ kind: 'content', text: JSON.stringify({ model: 'gemini-4-carbon-high', [key]: 'x' }) }), undefined, key);
+  }
+  // Which login the round runs as is tycho's to inject (runner/snapshot.ts writes "gemini" for a
+  // managed account); a tier that writes its own could point the round at this machine's login.
+  for (const text of ['{"modelProvider":"gemini"}', '{"model":"gemini-4-carbon-high","modelProvider":"antigravity"}']) {
+    assert.match(geminiAdapter.checkTier!({ kind: 'content', text })!, /modelProvider/, text);
   }
 
   for (const bad of ['{', '[1]', '"str"', '123', '{"effort":1}', '{"effort":"  "}']) {

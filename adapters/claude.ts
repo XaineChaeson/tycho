@@ -1,7 +1,8 @@
 import { createResultReader, batchResult } from './result-stream.ts';
 import type { ResultLimits, ResultReader } from './result-stream.ts';
 import { claudeQuotaWindow } from '../shared/claude-quota.ts';
-import type { Adapter, FileChange, Launch, ModelInfo, NormalizedEvent, QuotaReading, QuotaWindow, Reading, ReadingError, Tier, ToolCall, ToolCategory, Turn, Usage } from './types.ts';
+import type { Adapter, AmbientPolicy, FileChange, Launch, ModelInfo, NormalizedEvent, QuotaReading, QuotaWindow, Reading, ReadingError, Tier, ToolCall, ToolCategory, Turn, Usage } from './types.ts';
+import { applyAmbientEnv } from './ambient.ts';
 import { emailAccountLabel, maskEmailIdentity, organizationIdOf, planLabelOf, type ExecutorIdentity } from '../shared/logins.ts';
 import { inputText } from './shell.ts';
 import { addUsage } from './usage.ts';
@@ -129,6 +130,89 @@ function command(turn: Turn, extra: string[] = []): Launch {
       ...((turn.permissionMode ?? WORKER_MODE) === 'bypassPermissions' ? { IS_SANDBOX: '1' } : {}),
     },
   };
+}
+
+// What the machine's own environment would otherwise hand an unattended round: the variables this
+// CLI reads to silently rewrite which model, how hard it thinks and which rate-limit tier it bills
+// to. The machine's own login, proxy and custom headers are deliberately not here — the variables
+// those travel in (ANTHROPIC_BASE_URL, ANTHROPIC_CUSTOM_HEADERS, ANTHROPIC_API_KEY,
+// ANTHROPIC_AUTH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN) are the machine's own way in, and taking them away
+// would take a machine's own login with them (docs/design/native-login.md).
+//
+// `MAX_THINKING_TOKENS` is the case that makes removal case-insensitive: a Windows environment
+// reads `Max_Thinking_Tokens` as the same variable.
+const CLAUDE_AMBIENT: AmbientPolicy = {
+  env: {
+    ANTHROPIC_MODEL: null,
+    ANTHROPIC_DEFAULT_MODEL: null,
+    ANTHROPIC_DEFAULT_OPUS_MODEL: null,
+    ANTHROPIC_DEFAULT_SONNET_MODEL: null,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: null,
+    ANTHROPIC_DEFAULT_FABLE_MODEL: null,
+    ANTHROPIC_SMALL_FAST_MODEL: null,
+    CLAUDE_CODE_SUBAGENT_MODEL: null,
+    CLAUDE_CODE_SUBAGENT_MODEL_FORCE: null,
+    CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL: null,
+    CLAUDE_CODE_EFFORT_LEVEL: null,
+    CLAUDE_EFFORT: null,
+    CLAUDE_CODE_SUBAGENT_EFFORT: null,
+    MAX_THINKING_TOKENS: null,
+    CLAUDE_CODE_DISABLE_THINKING: null,
+    CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING: null,
+    CLAUDE_CODE_DISABLE_ULTRATHINK: null,
+    ANTHROPIC_BEDROCK_SERVICE_TIER: null,
+    CLAUDE_CODE_RATE_LIMIT_TIER: null,
+    CLAUDE_BG_DISPATCHER_RATE_LIMIT_TIER: null,
+  },
+  pinned: [
+    '宿主环境里静默改写模型、推理强度、思考预算与计费档的变量（ANTHROPIC_MODEL、ANTHROPIC_DEFAULT_*、CLAUDE_CODE_*_EFFORT*、MAX_THINKING_TOKENS、CLAUDE_CODE_DISABLE_*THINKING*、ANTHROPIC_BEDROCK_SERVICE_TIER、CLAUDE_CODE_RATE_LIMIT_TIER、CLAUDE_BG_DISPATCHER_RATE_LIMIT_TIER）在每一轮启动前剥离；ANTHROPIC_BASE_URL、ANTHROPIC_CUSTOM_HEADERS、ANTHROPIC_API_KEY、ANTHROPIC_AUTH_TOKEN、CLAUDE_CODE_OAUTH_TOKEN 保留，机器自己的代理与登录线路照旧',
+    'CLI 自己的设置文件（~/.claude/settings.json，以及项目/.claude/settings.json）仍按它自己的规则读取：实测本机 2.1.332 的这份文件含 hooks、enabledPlugins、extraKnownMarketplaces、permissions.allow/defaultMode；CLI 还会读 maxEffortLevel 与 permissions.disableBypassPermissionsMode。它们不经参数屏蔽——同一份 help 里 --bare 明确写着 OAuth 与 keychain 一律不读，--restricted 会拿掉运行命令的内置工具并把文件工具限制在工作目录，两者都会破坏机器自有登录或 Worker 本身，所以一个都不加；这些残余在此声明为照常生效',
+  ],
+};
+
+// The environment a Claude round is started from: the machine's own, less what CLAUDE_AMBIENT
+// pins. One helper, so a variable added to the declaration reaches the Host's session host, a
+// machine's lead turn and a Side Ask alike.
+export function claudeAmbientEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return applyAmbientEnv(base, CLAUDE_AMBIENT);
+}
+
+// The arguments this CLI's headless Router transport is started with, as one shape: the Host's
+// session host and a machine's lead turn start the same process, and only the resolved command's
+// own leading arguments, the file names and the session differ. A switch added for the Router is
+// added here once (RouterLaunch.claude carries the command and its own prefix).
+export function claudeRouterArgs(input: {
+  // The resolved command's own leading arguments (npm's shim, a launcher's own flags).
+  prefix?: readonly string[];
+  settingsPath: string;
+  mcpConfigPath: string;
+  systemPrompt: string;
+  // A new session is named by it, a resumed one continues the session it names.
+  sessionId: string;
+  resume?: string;
+  // A turn that may only read names the tools it must not reach for.
+  disallowedTools?: string;
+}): string[] {
+  return [
+    ...(input.prefix ?? []),
+    '-p',
+    '--input-format',
+    'stream-json',
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--include-partial-messages',
+    '--settings',
+    input.settingsPath,
+    '--mcp-config',
+    input.mcpConfigPath,
+    '--permission-mode',
+    'bypassPermissions',
+    ...(input.disallowedTools === undefined ? [] : ['--disallowedTools', input.disallowedTools]),
+    '--append-system-prompt',
+    input.systemPrompt,
+    ...(input.resume === undefined ? ['--session-id', input.sessionId] : ['--resume', input.resume]),
+  ];
 }
 
 // Where the CLI keeps its own configuration directory.
@@ -599,6 +683,7 @@ export const claudeAdapter: Adapter = {
     supported: false,
     reason: 'claude -p --input-format stream-json 拒绝 control_request subtype "steer"（实测 2.1.332 返回 unsupported_request）；回合内写入 user 帧仅排入串行队列或触发 interrupt 抢占，缺少同步回合内合并确认契约',
   },
+  ambient: CLAUDE_AMBIENT,
   // From a recording of the CLI itself (tests/fixtures/login-status): `claude --version`
   // prints its version on stdout, and exits 0 when there is one.
   probe: { command: 'claude', version: ['--version'] },

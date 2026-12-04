@@ -26,15 +26,18 @@ function recording(name: string) {
   return { stdout, stderr, exitCode, events: stdout.split('\n').flatMap(codexAdapter.parse), reading: codexAdapter.result(stdout, exitCode, stderr) };
 }
 const TURN: Turn = { prompt: '做事', workdir: '/work', tier: { kind: 'content', text: 'model="m"\n' } };
+// The neutral speed and billing arguments every round is given before its own tier
+// (adapters/codex.ts), so a later `-c` for the same key still wins over them.
+const AMBIENT = ['-c', 'service_tier="default"', '-c', 'features.fast_mode=false', '-c', 'features.ultrafast_mode=false'];
 test('launch and resume', () => {
-  assert.deepEqual(codexAdapter.launch(TURN), { argv: ['codex', 'exec', '--json', '-c', 'model="m"', '-c', 'approval_policy="never"', '-c', 'sandbox_mode="danger-full-access"', '--skip-git-repo-check', '-C', '/work', '做事'], env: {} });
+  assert.deepEqual(codexAdapter.launch(TURN), { argv: ['codex', 'exec', '--json', ...AMBIENT, '-c', 'model="m"', '-c', 'approval_policy="never"', '-c', 'sandbox_mode="danger-full-access"', '--skip-git-repo-check', '-C', '/work', '做事'], env: {} });
   assert.throws(() => codexAdapter.resume(TURN), /续接需要 session_ref/);
   const root = 'C:\\tycho\\data\\tasks\\t1\\runs\\r2\\artifacts';
   assert.deepEqual(
     codexAdapter.resume({ ...TURN, sessionRef: 'thread-123', artifactsDir: root, prompt: '继续改测试' }),
     {
       argv: [
-        'codex', 'exec', '--json', '-c', 'model="m"', '-c', 'approval_policy="never"', '-c', 'sandbox_mode="danger-full-access"',
+        'codex', 'exec', '--json', ...AMBIENT, '-c', 'model="m"', '-c', 'approval_policy="never"', '-c', 'sandbox_mode="danger-full-access"',
         '--add-dir', root, '--skip-git-repo-check', '-C', '/work',
         'resume', '--all', 'thread-123', '继续改测试',
       ],
@@ -91,7 +94,7 @@ test('both writable and readonly rounds add the delivery directory when present'
   assert.ok(!argv.some(arg => arg.includes('writable_roots')));
   const read = codexAdapter.launch({ ...TURN, artifactsDir: root });
   assert.equal(read.argv[read.argv.indexOf('--add-dir') + 1], root);
-  assert.deepEqual(read.argv, ['codex', 'exec', '--json', '-c', 'model="m"', '-c', 'approval_policy="never"', '-c', 'sandbox_mode="danger-full-access"', '--add-dir', root, '--skip-git-repo-check', '-C', '/work', '做事']);
+  assert.deepEqual(read.argv, ['codex', 'exec', '--json', ...AMBIENT, '-c', 'model="m"', '-c', 'approval_policy="never"', '-c', 'sandbox_mode="danger-full-access"', '--add-dir', root, '--skip-git-repo-check', '-C', '/work', '做事']);
 });
 
 test('the machine fills the raw delivery and materials paths as separate --add-dir arguments', () => {
@@ -120,6 +123,7 @@ test('content goes to -c, one line per argument, in the words it was written in'
   const { argv, env } = codexAdapter.launch({ ...TURN, tier: { kind: 'content', text } });
   assert.deepEqual(argv, [
     'codex', 'exec', '--json',
+    ...AMBIENT,
     '-c', 'model=<模型名>',
     '-c', 'model_reasoning_effort=high',
     '-c', 'model_providers.gw={name="gw",base_url="http://127.0.0.1:9/v1",wire_api="responses"}',

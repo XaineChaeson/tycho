@@ -12,7 +12,7 @@ import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { ADAPTERS, routerSteerCapability, supportsRouterSteer } from '../adapters/all.ts';
-import { claudeAdapter } from '../adapters/claude.ts';
+import { claudeAdapter, claudeAmbientEnv, claudeRouterArgs } from '../adapters/claude.ts';
 import { codexSettings } from '../adapters/tier.ts';
 import { codexRouterEnv } from './codex-router-safety.ts';
 import type { Tier, Usage } from '../adapters/types.ts';
@@ -487,6 +487,12 @@ export function routerEnv(marker?: string, token?: string): NodeJS.ProcessEnv {
     ...(token ? { [ROUTER_TOKEN_ENV]: token } : {}),
   };
 }
+
+// The same environment for this executor's own Router process: what the machine's interactive
+// Claude setup exported (model, effort, thinking budget, rate-limit tier) is not this round's
+// (Adapter.ambient via claudeAmbientEnv). The account's token was put in above and is kept.
+const claudeRouterEnv = (marker?: string, token?: string): NodeJS.ProcessEnv =>
+  claudeAmbientEnv(routerEnv(marker, token));
 
 // The adapter's reading of the CLI's result line: what an authentication failure or a used-up
 // quota looks like is its knowledge.
@@ -1213,24 +1219,16 @@ export function createSessionHost(options: SessionHostOptions) {
         chmodSync(geminiHome, 0o700);
       }
       if (!codex && !gemini) writeFileSync(settings, routerSettingsText(tier));
-      const args = [
-        ...prefix,
-        '-p',
-        '--input-format',
-        'stream-json',
-        '--output-format',
-        'stream-json',
-        '--verbose',
-        '--include-partial-messages',
-        '--settings', settings,
-        '--mcp-config',
-        mcpConfig,
-        '--permission-mode',
-        'bypassPermissions',
-        '--append-system-prompt',
-        routerPromptForLocale(d.leadId),
-        ...(resume ? ['--resume', context.session_ref!] : ['--session-id', context.marker]),
-      ];
+      // The Router's own command line, built where the executor declares it, so this and a
+      // machine's lead turn cannot drift apart (adapters/claude.ts).
+      const args = claudeRouterArgs({
+        prefix,
+        settingsPath: settings,
+        mcpConfigPath: mcpConfig,
+        systemPrompt: routerPromptForLocale(d.leadId),
+        sessionId: context.marker,
+        ...(resume ? { resume: context.session_ref! } : {}),
+      });
       const proxy = { command: process.execPath, args: [PROXY, '--marker', context.marker], env: { TYCHO_TOOLS_PORT: String(port), TYCHO_TOOLS_TOKEN: token } };
       const tierValues = codexSettings(tier?.text ?? '');
       const tierValue = (key: string): string | undefined => {
@@ -1277,7 +1275,7 @@ export function createSessionHost(options: SessionHostOptions) {
       const bridge = codex ? 'router-codex.ts' : gemini ? 'router-gemini.ts' : undefined;
       const child = spawn(bridge ? process.execPath : command, bridge ? [join(import.meta.dirname, bridge), '--marker', context.marker, '--config', mcpConfig] : args, {
         cwd,
-        env: codex ? codexEnv : gemini ? geminiEnv : { ...routerEnv(context.marker, loginToken), ...ROUTER_ENV },
+        env: codex ? codexEnv : gemini ? geminiEnv : { ...claudeRouterEnv(context.marker, loginToken), ...ROUTER_ENV },
         ...rootSpawnOptions(process.platform),
       });
       const current: Proc = {

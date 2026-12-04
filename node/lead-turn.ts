@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { ADAPTERS, routerSteerCapability } from '../adapters/all.ts';
-import { claudeAdapter } from '../adapters/claude.ts';
+import { claudeAdapter, claudeAmbientEnv, claudeRouterArgs } from '../adapters/claude.ts';
 import { geminiAdapter } from '../adapters/gemini.ts';
 import { codexSettings } from '../adapters/tier.ts';
 import { addUsage } from '../adapters/usage.ts';
@@ -48,7 +48,9 @@ function scrubbedClaudeEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     if (/^(?:CLAUDECODE|CLAUDE_CODE_.*|CLAUDE_AGENT_.*|CLAUDE_CONFIG_DIR)$/i.test(key)) continue;
     out[key] = value;
   }
-  return { ...out, ...ROUTER_ENV };
+  // Then the executor's own declaration: what the machine's interactive setup exported (model,
+  // effort, thinking budget, rate-limit tier) is not this turn's (adapters/claude.ts).
+  return { ...claudeAmbientEnv(out), ...ROUTER_ENV };
 }
 
 function safeMarkerSegment(marker: string): string {
@@ -452,20 +454,15 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         writeOwnerOnlyJson(mcpConfigPath, { mcpServers: { tycho: proxy } });
         writeFileSync(tierFilePath, command.tier_text?.trim() ? command.tier_text : '{}');
         spawnCmd = found.command;
-        spawnArgs = [
-          ...found.args,
-          '-p',
-          '--input-format', 'stream-json',
-          '--output-format', 'stream-json',
-          '--verbose',
-          '--include-partial-messages',
-          '--settings', tierFilePath,
-          '--mcp-config', mcpConfigPath,
-          '--permission-mode', 'bypassPermissions',
-          ...(command.local_access === 'readonly' ? ['--disallowedTools', READONLY_DISALLOWED_TOOLS] : []),
-          '--append-system-prompt', command.system_prompt,
-          ...(command.session_ref ? ['--resume', command.session_ref] : ['--session-id', command.marker]),
-        ];
+        spawnArgs = claudeRouterArgs({
+          prefix: found.args,
+          settingsPath: tierFilePath,
+          mcpConfigPath,
+          systemPrompt: command.system_prompt,
+          sessionId: command.marker,
+          ...(command.session_ref ? { resume: command.session_ref } : {}),
+          ...(command.local_access === 'readonly' ? { disallowedTools: READONLY_DISALLOWED_TOOLS } : {}),
+        });
         spawnEnv = scrubbedClaudeEnv(env);
         if (secrets.credential_env && secrets.credential_value) {
           spawnEnv[secrets.credential_env] = secrets.credential_value;

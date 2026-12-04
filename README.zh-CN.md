@@ -138,6 +138,20 @@ console.log(JSON.stringify({
 </details>
 
 <details>
+<summary>执行器的宿主配置隔离（<code>Adapter.ambient</code>）</summary>
+
+执行器每次启动——Worker 的一轮、主机的负责人、机器托管的负责人回合、临时追问——都先按它自己的声明去掉它会从这台机器上拿走的东西，桌面端的交互式配置因此不会悄悄改变无人值守的一轮：
+
+- **Codex**：CLI 的会话层写死 `service_tier="default"` 与 `features.fast_mode/ultrafast_mode=false`，排在档位自己的 `-c` 之前（0.172.0 实录）；桌面端配置里的 `service_tier = "ultrafast"` 被压过，而你在档位里显式写的值仍然后写胜出。托管登录的隔离 `config.toml` 还会把这三个键（顶层与 `[features]` 小节）一并去掉。
+- **Claude**：静默改写模型、推理强度、思考预算与计费档的变量（`ANTHROPIC_MODEL`、`MAX_THINKING_TOKENS`、`CLAUDE_CODE_*_EFFORT` 等）按大小写不敏感剥离；机器自己的登录与线路变量（`ANTHROPIC_BASE_URL`、`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`CLAUDE_CODE_OAUTH_TOKEN`）保留。`--bare`/`--restricted` 刻意不用：它们会把 OAuth 或一轮真正要用的工具一起拿走。
+- **Gemini**：托管负责人的配置目录用 `--gemini-dir` 隔离；这个 CLI 没有速度或计费档参数（它的 `--effort` 是档位里的推理强度），档位也不许自己写 `modelProvider`。
+- **dsh**：钉不住什么就如实说明，不假装——为它强设 `DSH_HOME` 会把机器自己的 profile 和登录一起丢掉。两条线路的 patch 现在都写 `disabled: false`：机器 profile 禁用的线路，只写 `config:` 的 patch 打不开（0.2.2-rc.5 实测）。
+
+`npm run check:arch` 的 `require-adapter-ambient-policy` 门禁要求每个适配器都表态，`tests/executor-ambient-policy.test.ts` 把各个入口钉在这份声明上。见[核心架构与安全边界](docs/guide/architecture.md)。
+
+</details>
+
+<details>
 <summary>可插拔 IM 双向签名协议（企微 / 个人微信 / 飞书 / 自定义 IM）</summary>
 
 - **内置通道**：企业微信官方 WebSocket 长连接（零公网回调、群 `@机器人` 绑定、交互式审批卡片）与个人微信 iLink 协议（扫码直连）。

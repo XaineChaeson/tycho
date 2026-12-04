@@ -1,0 +1,1 @@
+{"error":{"code":-32600,"data":{"reason":"configLoad","filePath":null,"line":null,"column":null,"detail":"invalid type: integer `0`, expected a string\nin `service_tier`\n"},"message":"failed to load configuration: invalid type: integer `0`, expected a string\nin `service_tier`\n"}}

@@ -81,6 +81,10 @@ test('a Codex account gets its tier as -c arguments, one per line, and no profil
   const argv = argvOf(remote, run.id);
   assert.deepEqual(argv, [
     'codex', 'exec', '--json',
+    // The neutral speed and billing arguments come first: a later `-c` for the same key wins.
+    '-c', 'service_tier="default"',
+    '-c', 'features.fast_mode=false',
+    '-c', 'features.ultrafast_mode=false',
     '-c', 'model=<模型名>',
     '-c', 'model_reasoning_effort=high',
     '-c', 'approval_policy="never"',
@@ -253,7 +257,7 @@ test('gemini tier uses tier.json in snapshot and strips effort from settings whi
     tierPath: `${MATERIALS_PLACEHOLDER}/tier.json`,
   });
   const f = fixture(t);
-  // Machine's own login leaves modelProvider untouched (uses machine's OS Keyring login);
+  // Machine's own login gets no modelProvider (it uses the machine's own login);
   // managed account injects modelProvider: "gemini" so agy uses GEMINI_API_KEY and never falls back to Keyring.
   const ownLogin = { id: 'm1/gemini', name: 'm1/gemini', machine: 'm1', executor: 'gemini', tiers: { standard: tier } };
   const ownSnapshot = prepareSnapshot(f.newTask(), ownLogin, EXECUTORS, { timeoutMs: 60_000 });
@@ -273,12 +277,14 @@ test('gemini tier uses tier.json in snapshot and strips effort from settings whi
   // Ledger/snapshot value still retains effort so resume & CLI --effort can read it.
   assert.equal(ownSnapshot.tier_value.text, tier.text);
   assert.equal(geminiAdapter.checkTier!(content('{"permissions":{}}')), undefined);
-  // User-supplied modelProvider is allowed by checkTier and preserved in tier.json.
-  assert.equal(geminiAdapter.checkTier!(content('{"modelProvider":"antigravity"}')), undefined);
-  const customProviderTier = content(JSON.stringify({ model: 'gemini-4-carbon-high', effort: 'high', modelProvider: 'antigravity' }));
-  const customSnapshot = { ...prepareSnapshot(f.newTask(), { ...ownLogin, tiers: { standard: customProviderTier } }, EXECUTORS, { timeoutMs: 60_000 }), credential_ref: 'ref-gemini-2' };
-  assert.deepEqual(JSON.parse(snapshotFiles(customSnapshot).find((each) => each.path === 'tier.json')!.text), {
-    model: 'gemini-4-carbon-high',
-    modelProvider: 'antigravity',
-  });
+  // A tier that writes its own provider is refused where it is saved (adapters/gemini.ts): the one
+  // a managed account runs on is tycho's to inject, and a self-written one can point it elsewhere.
+  assert.match(geminiAdapter.checkTier!(content('{"modelProvider":"antigravity"}'))!, /modelProvider/);
+  // A tier stored before that rule is refused where it is handed out, with the reason shown, so the
+  // owner edits it: a round would otherwise run as whichever login that value names.
+  const legacyProviderTier = content(JSON.stringify({ model: 'gemini-4-carbon-high', modelProvider: 'antigravity' }));
+  assert.throws(
+    () => prepareSnapshot(f.newTask(), { ...ownLogin, tiers: { standard: legacyProviderTier } }, EXECUTORS, { timeoutMs: 60_000 }),
+    /modelProvider/,
+  );
 });

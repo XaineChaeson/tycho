@@ -3,9 +3,15 @@
 // is started with after its tier. Everything dsh-shaped about a line is here and nowhere else.
 //
 // After the tier, so that what makes the round this account's is structure, not a reading of
-// the owner's text: dsh applies `--patch` layers in order, the last write winning per entry and
-// an entry's `config` replaced whole (its own patch documentation). A tier that turns the
+// the owner's text: dsh applies `--patch` layers in order, an entry being merged by its id with
+// a later layer's own top-level keys winning and the keys it leaves out inherited from below,
+// and an entry's `config` replaced whole (its own patch documentation). A tier that turns the
 // stored-credential services back on, or redefines a route, is overwritten by the line.
+//
+// Measured on dsh 0.2.2-rc.5 (the profile layer writing `- id: llm-deepseek` / `disabled: true`):
+// a patch that writes only `config:` for that id leaves the inherited `disabled: true` in place,
+// so a route a machine's own profile disabled stays disabled unless this patch says otherwise —
+// which is why both route blocks below write `disabled: false` beside their `config`.
 //
 // Measured on dsh 0.2.2-rc.1 against a stand-in gateway (tests/fixtures/dsh/0.2.2-rc.1/line):
 // the headless profile leaves the credentials service off, and a route then takes its key
@@ -181,6 +187,7 @@ function routeBlock(line: Extract<DshLine, { line: 'custom' }>): string[] {
   ]);
   return [
     '- id: llm-pi-ai',
+    '  disabled: false',
     '  config:',
     '    providers:',
     `      ${CUSTOM_ROUTE}:`,
@@ -193,10 +200,13 @@ function routeBlock(line: Extract<DshLine, { line: 'custom' }>): string[] {
   ];
 }
 
-// The official route with its key's variable and its endpoint said, so that neither is the
-// machine's: the rest of the entry keeps dsh's defaults (its catalog among them).
+// The official route, enabled and with its key's variable and its endpoint said, so that none of
+// them is the machine's: `disabled: false` is written because a machine's own profile may have
+// disabled this route and a patch that leaves the key out inherits that; the rest of the entry
+// keeps dsh's defaults (its catalog among them).
 const officialBlock = (): string[] => [
   '- id: llm-deepseek',
+  '  disabled: false',
   '  config:',
   `    apiKeyEnv: ${OFFICIAL_KEY_ENV}`,
   `    baseURL: ${quoted(OFFICIAL_BASE_URL)}`,

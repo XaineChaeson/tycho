@@ -21,6 +21,8 @@
 
 所有跨执行器通用能力（例如是否可作负责人 `canRoute`、是否支持负责人回合内实时插入 `routerSteer`）都必须在 `adapters/` 的 `Adapter` 契约中为全部 4 个执行器显式声明，由核心编排层（`service/`、`node/`）统一读取，禁止硬编码执行器名称；`npm run check:arch` 与共享一致性测试在 CI 中对此做机械门禁。
 
+同一份契约里还有**宿主配置隔离**（`ambient: AmbientPolicy`，唯一应用处是 `adapters/ambient.ts` 的 `applyAmbientEnv`）：执行器会从它运行的那台机器上拿走什么，以及 tycho 替它钉住什么。执行器每次启动——Worker 的一轮、主机的负责人、机器托管的负责人回合、临时追问——都只经这一处构造环境与参数，所以宿主交互式配置（Codex Desktop 写下的 `service_tier = "ultrafast"`、`~/.claude/settings.json` 导出的 `MAX_THINKING_TOKENS` 一类）不会悄悄进入无人值守的一轮。声明里有四样东西：中性速度/计费档参数（Codex 在档位 `-c` 之前写 `service_tier="default"`，档位里显式写的值后写胜出）、要按大小写不敏感剥离的宿主环境变量（Claude；机器自己的登录与代理线路变量保留）、隔离配置目录的开关（Gemini `--gemini-dir`）、以及一份诚实的 `pinned`（钉住了什么、还有什么照旧生效——dsh 钉不住就直说）。四个执行器各自的依据与残余面见[仓库维护约束详解](../design/maintenance-contracts.md#节点与执行器)。
+
 | 执行器 | 负责人模式（`canRoute`） | 回合内实时插入（`routerSteer`） | 协议依据 / 不支持原因 |
 | --- | --- | --- | --- |
 | `codex` | 支持 | 支持 | `codex app-server` 原生 `turn/steer`（绑定 `expectedTurnId`） |

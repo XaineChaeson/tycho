@@ -1,0 +1,33 @@
+{
+  "source": "codex app-server generate-json-schema (codex-cli 0.172.0), definitions.v2 verbatim",
+  "turnStart": {
+    "path": "definitions.v2.TurnStartParams.properties.serviceTierForTurn",
+    "value": {
+      "description": "Override the service tier only when this request starts a new turn. Use \"default\" for standard speed. Omitted or null inherits the thread's tier. Does not change the thread's tier or a turn being steered.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "sessionFlagsLayerSource": {
+    "path": "definitions.v2.ConfigLayerSource.oneOf[sessionFlags]",
+    "value": {
+      "description": "Session-layer overrides supplied via `-c`/`--config`.",
+      "properties": {
+        "type": {
+          "enum": [
+            "sessionFlags"
+          ],
+          "title": "SessionFlagsConfigLayerSourceType",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "SessionFlagsConfigLayerSource",
+      "type": "object"
+    }
+  }
+}

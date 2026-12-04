@@ -2,7 +2,7 @@ import { createResultReader, batchResult } from './result-stream.ts';
 import type { ResultLimits, ResultReader } from './result-stream.ts';
 import { checkTierText } from './tier.ts';
 import { inputText } from './shell.ts';
-import type { Adapter, Launch, ModelInfo, NormalizedEvent, Reading, ReadingError, Tier, ToolCall, ToolCategory, Turn, Usage } from './types.ts';
+import type { Adapter, AmbientPolicy, Launch, ModelInfo, NormalizedEvent, Reading, ReadingError, Tier, ToolCall, ToolCategory, Turn, Usage } from './types.ts';
 import { addUsage } from './usage.ts';
 import { PATCH_LIST } from '../shared/tier-form.ts';
 import { accountLabelOf } from '../shared/logins.ts';
@@ -437,6 +437,18 @@ function createDshResultReader(limits?: ResultLimits): ResultReader {
   }, limits);
 }
 
+// What this executor takes from the host it runs on (Adapter.ambient). This one has no honest way
+// to be pinned: a round boots one profile out of the machine's own `$DSH_HOME`, and pointing it at
+// a directory of tycho's own would take that machine's profile, its routes and its login with it
+// — the same trade the provider comment refuses. Its configuration is the profile plus the patch
+// layers a round is given, and what the profile inserted cannot be told apart from here.
+export const DSH_AMBIENT: AmbientPolicy = {
+  pinned: [
+    '机器自己的 ~/.dsh 照旧生效：profile、它装的插件、以及 .credentials.yaml 里能取到的登录都在（tycho 不为任何一轮强设 DSH_HOME，那会把机器的 profile 与登录一起丢掉；账号轮次改用自己的 --patch 层把那几个凭据服务关掉，见 dsh-provider.ts）',
+    '这个执行器没有可经参数钉住的模型或推理强度全局开关：一次执行只有一个 profile 与若干 --patch 层，档位本身就是一层 patch，宿主 profile 里写了什么就按什么跑；机器自有登录的轮次用空档位，等于完全照机器的配置跑',
+  ],
+};
+
 export const dshAdapter: Adapter = {
   // Worker-only today (`canRoute` not enabled): `dsh --profile headless` runs a single task and
   // exits. Inspected on `0.2.2-rc.5`: even `dsh --profile acp` (`deepseek-harness-acp 0.0.1`) has
@@ -446,6 +458,7 @@ export const dshAdapter: Adapter = {
     supported: false,
     reason: 'dsh 尚未启用负责人模式（canRoute 未开启，--profile headless 为单次执行后退出）；实测 0.2.2-rc.5 的 --profile acp 亦无 steer 方法且显式拒绝并发 session/prompt（"a prompt is already in flight for this session"）',
   },
+  ambient: DSH_AMBIENT,
   // An account of dsh is a line and its key, which the round reads from its environment.
   credential: dshCredential,
   provider: dshProvider,
