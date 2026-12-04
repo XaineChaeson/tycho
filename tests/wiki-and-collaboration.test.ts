@@ -422,6 +422,8 @@ LEGACY_DEPRECATED_TOKEN_XYZ
   assert.ok(pulled.added.includes('new-from-remote'));
   assert.equal(f.ledger.wiki.searchPages({ query: 'REMOTE_PULL_VERIFIED', vaultId: vault.id }).length, 1);
 
+  // Delivery follows the bound URL even when the local origin has a separate push destination.
+  git(vault.repo_path, 'remote', 'set-url', '--push', 'origin', pathToFileURL(join(bareDir, 'unused.git')).href);
   // Approve a proposal -> Host commits AND auto-pushes back to bare remote!
   f.ledger.wiki.grantProject(vault.id, { project_id: f.projectId, can_propose: true }, OWNER);
   const current = f.ledger.wiki.readPage(vault.id, 'stale-guide', { projectId: f.projectId });
@@ -444,6 +446,7 @@ LEGACY_DEPRECATED_TOKEN_XYZ
   // Bare remote HEAD now equals the approved commit!
   const remoteHead = git(bareDir, 'rev-parse', 'refs/heads/main');
   assert.equal(remoteHead, decision.proposal.applied_commit);
+  assert.equal(git(vault.repo_path, 'rev-parse', 'refs/remotes/origin/main'), remoteHead);
 });
 
 test('Zero-config per-Run Wiki MCP: ephemeral token scoping, revocation, and Claude/Codex CLI injection', async (t) => {

@@ -159,7 +159,7 @@
 - **lint**（`lintVault`）：逐页查断链（`[[wikilink]]` 没命中任何页面，算 error）、缺 `owner` 或 `scope`、`status: disputed`、超过 `review_after`、`deprecated` 却没写 `superseded_by`；增量时只查改动的页面和指向它的 1 跳反向链接（`syncVault` 之后调 `lintVault(vault.id, changed)`）。
 - **巡检**（`patrolVault` / `patrolAll`）：先按需同步远端，再全量 lint，把 `sync_error` / `push_error` 一起算进问题数，写 `last_patrol_at` / `last_patrol_issues` / `last_patrol_summary`。主机后台按 `wiki.patrolIntervalMs`（默认 6 小时，填 0 关闭）对全部库跑，`wiki.patrolSyncRemote`（默认开）决定巡检前拉不拉远端；不绑项目、不耗模型额度。手动入口是 `POST /api/wiki/patrol` 和控制台 `#/wiki`。
 - **同步**（`syncVault`）：从上次的 `published_commit` 到目标提交做增量索引（`git diff` 找出改动的 Markdown，逐个读 blob），维护每页的 `content_sha256`、`commit_sha`、`mutation_version`（只有内容变才加一）、`dirty`；远端分叉时报"分叉"，不做强推（`WIKI_FORK_CONFLICT_MARK`）。读历史提交走 `dataDir/wiki-pinned/<库>-<提交>.json` 的固定目录缓存（`pagesAtCommit`），不读脏工作区。
-- **推送**（`pushVault`）：把当前分支推到 `remote_url`；没配远端就明说推不了。`auto_push` 的库在提交后和 Host 启动时共用后台推送队列。启动补推跳过已登记推送成功或已由目标远端跟踪分支包含的发布提交，失败写 `push_error`。
+- **推送**（`pushVault`）：把当前分支推到 `remote_url`；没配远端就明说推不了。`auto_push` 的库在提交后和 Host 启动时共用后台推送队列。启动补推跳过已登记推送成功或已由目标远端跟踪分支包含的发布提交，失败写 `push_error`。推送成功入账后，若 `origin` 的拉取地址对应本次推送目标，主机会快进本地 `origin/<branch>` 跟踪引用；与并发同步冲突时保留同步结果。
 - **备份**（`service/wiki-backup.ts`）：对每个受管库做 `git bundle`，连同账本引用的提交（`published_commit`、授权的 `pinned_commit`、待批提议的 `base_commit`）一起打包；恢复时先验证每个 bundle 再安装，已有检出原样停到一边。
 
 ## 6. 迁移（一次性，显式操作）
