@@ -1,4 +1,5 @@
 // Protects independent edits, governance, local initialization and non-destructive remote binding.
+// Guards frontmatter against false nonempty values, lost ownership and scope, and mismatched patrol reports.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -11,7 +12,7 @@ import { consoleApp } from './console-helpers.ts';
 import { until } from './cli-helpers.ts';
 import { fixture, USER } from './helpers.ts';
 import { callLibrary, createLibrary } from '../service/library.ts';
-import { type WikiVault, type WikiPage, type WikiProposal, parseWikiMarkdown, wikiPathRoom, wikiProjectReachesPath } from '../shared/wiki.ts';
+import { type WikiVault, type WikiPage, type WikiProposal, parseWikiMarkdown, withWikiFrontmatter, wikiPathRoom, wikiProjectReachesPath } from '../shared/wiki.ts';
 
 const git = (repo: string, ...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=Wiki test', '-c', 'user.email=wiki@example.org', ...args], { encoding: 'utf8', stdio: 'pipe' }).trim();
 
@@ -108,11 +109,18 @@ test('Console enforces owner login for reverting a commit, and checks page diges
   const body = { vault_id: vault.id, path: 'global/facts.md', new_content: '# Facts' };
   const { proposal: first } = await (await app.post('/api/wiki/proposals', body)).json() as { proposal: WikiProposal };
   assert.equal(first.status, 'applied');
+  assert.deepEqual(first.warnings?.map(w => w.missing_fields), [['owner', 'scope']]);
   const page = await (await app.get('/api/wiki/vaults/' + vault.id + '/page?page_id=global%2Ffacts')).json() as WikiPage;
   assert.match(page.content_sha256, /^[0-9a-f]{64}$/);
   const stale = await app.post('/api/wiki/proposals', { ...body, new_content: '# Drift', base_content_sha256: 'wrong' });
   assert.equal(stale.status, 400);
   assert.match(await stale.text(), /stale_snapshot/);
+  const roomPath = `projects/${app.f.projectId}/facts.md`;
+  const room = await app.post('/api/wiki/proposals', { ...body, path: roomPath, proposed_by: 'untrusted' });
+  assert.equal(room.status, 201);
+  const { proposal: privatePage } = await room.json() as { proposal: WikiProposal };
+  assert.deepEqual([parseWikiMarkdown(roomPath, privatePage.new_content).owner, parseWikiMarkdown(roomPath, privatePage.new_content).scope],
+    ['console', app.f.projectId]);
   const url = '/api/wiki/vaults/' + vault.id + '/revert';
   assert.equal((await app.post(url, { commit: first.applied_commit }, {})).status, 401);
   assert.equal((await app.post(url, { commit: first.applied_commit })).status, 200);
@@ -397,4 +405,121 @@ test('a whole-vault grant reaches every shared path and no other project\u2019s 
   assert.doesNotMatch(searched, new RegExp(`projects/${other}/`));
   const sharedSearch = text(await callLibrary(tools, 'search_wiki', { query: '只给别人的共用页' }, caller, ['read']));
   assert.doesNotMatch(sharedSearch, /env\/theirs\.md/);
+});
+
+test('frontmatter distinguishes YAML blanks from quoted text and edits metadata without touching the body', () => {
+  for (const blank of ['', 'null', 'Null', 'NULL', '~', '# todo', '|', '>', '|-', '>-', '[]']) {
+    assert.equal(parseWikiMarkdown('page.md', `---\nowner: ${blank}\n---\n# Page`).owner, '', blank);
+  }
+  const header = '---\r\nOwner: |- # todo\r\n  \r\nunknown:\r\n  nested: true\r\nscope: team # note\r\n---\r\n';
+  const body = '# Page\r\n\r\n## My Notes\r\n  Author text  \r\n\r\n<!-- tycho:human-locked -->\r\nKeep me\r\n<!-- /tycho:human-locked -->\r\n';
+  const updated = withWikiFrontmatter(header + body, { owner: 'null' });
+  assert.ok(updated.endsWith('---\r\n' + body));
+  assert.match(updated, /unknown:\r\n  nested: true\r\n/);
+  assert.match(updated, /scope: team # note/);
+  const parsed = parseWikiMarkdown('page.md', updated);
+  assert.equal(parsed.owner, 'null');
+  assert.equal(parsed.scope, 'team');
+  assert.equal(parsed.body, body.replaceAll('\r\n', '\n'));
+  assert.equal(parseWikiMarkdown('page.md', "---\nowner: '~' # literal\nscope: \"null\"\n---\n# Page").owner, '~');
+  assert.equal(parseWikiMarkdown('page.md', '---\nowner: |-\n  actual owner\n---\n# Page').owner, 'actual owner');
+  assert.equal(parseWikiMarkdown('page.md', '---\nowner: "Team #1" # note\n---\n# Page').owner, 'Team #1');
+  assert.deepEqual(parseWikiMarkdown('page.md', '---\nprojects: # note\n - p1\n - p2 # note\n---\n# Page').projects, ['p1', 'p2']);
+  assert.equal(parseWikiMarkdown('page.md', '---\n---\n# Page').body, '# Page');
+});
+
+test('MCP writes and legacy approvals share the frontmatter rules without relaxing write gates', async t => {
+  const f = fixture(t);
+  const wiki = f.ledger.wiki;
+  const vault = await wiki.ensureDefaultVault();
+  await wiki.grantProject(vault.id, { project_id: f.projectId, path_prefixes: ['global/'], can_propose: true }, USER);
+  const tools = createLibrary(f.ledger);
+  const caller = { projectId: f.projectId, proposedBy: 'router', source: 'router', ctx: USER };
+  const call = (path: string, content: string, base_content_sha256?: string) => callLibrary(tools, 'write_wiki', {
+    path, content, rationale: 'Update page', ...(base_content_sha256 ? { base_content_sha256 } : {}),
+  }, caller, ['read', 'write']);
+  async function submit(path: string, content: string, digest?: string) {
+    const result = await call(path, content, digest);
+    assert.equal(result.isError, undefined, JSON.stringify(result.content));
+    return JSON.parse(result.content[0]!.text) as { proposal_id: string; mode: string; warnings?: WikiProposal['warnings'] };
+  }
+  const approve = (id: string) => wiki.reviewProposal(id, { action: 'approve' }, USER);
+  const room = `projects/${f.projectId}/guide.md`;
+  const existing = await submit(room, '# Private');
+  await approve(existing.proposal_id);
+  const privatePage = await wiki.readPage(vault.id, room.replace(/\.md$/, ''));
+  assert.deepEqual([privatePage.owner, privatePage.scope], ['router', f.projectId]);
+  const edited = await submit(room, '---\nowner: ~\nscope: ""\n---\n# Updated', privatePage.content_sha256);
+  assert.deepEqual([parseWikiMarkdown(room, wiki.listProposals().find(p => p.id === edited.proposal_id)!.new_content).owner,
+    (await approve(edited.proposal_id)).proposal.status], ['router', 'applied']);
+
+  const shared = 'global/guide.md';
+  const sharedId = 'global/guide';
+  const notes = '\n\n## My Notes\nKeep the notes\n';
+  await approve((await submit(shared, '---\nowner: team\nscope: shared\n---\n# Shared' + notes)).proposal_id);
+  const digest = (await wiki.readPage(vault.id, sharedId)).content_sha256;
+  for (const blank of ['', '""', "''", 'null', '~', '# todo', '|-']) {
+    const refused = await call(shared, `---\nowner: ${blank}\n---\n# Edited` + notes, digest);
+    assert.equal(refused.isError, true, blank);
+    assert.match(refused.content[0]!.text, /owner.*清空|清空.*owner/);
+  }
+  assert.match((await call(shared, '# Removed notes', digest)).content[0]!.text, /人类锁定区块/);
+  assert.match((await call(shared, '# -----BEGIN PRIVATE KEY-----' + notes, digest)).content[0]!.text, /私钥/);
+  assert.match((await call(shared, '# Stale' + notes, 'invalid')).content[0]!.text, /stale_snapshot/);
+
+  const legacy = await submit(shared, '# Revised' + notes, digest);
+  const stored = wiki.listProposals().find(p => p.id === legacy.proposal_id)!;
+  assert.deepEqual([parseWikiMarkdown(shared, stored.new_content).owner, parseWikiMarkdown(shared, stored.new_content).scope], ['team', 'shared']);
+  f.force('UPDATE wiki_proposal SET new_content = ? WHERE id = ?', '# Older proposal' + notes, legacy.proposal_id);
+  const applied = await approve(legacy.proposal_id);
+  assert.deepEqual([parseWikiMarkdown(shared, applied.proposal.new_content).owner, parseWikiMarkdown(shared, applied.proposal.new_content).scope], ['team', 'shared']);
+
+  const newDigest = (await wiki.readPage(vault.id, sharedId)).content_sha256;
+  const legacyClear = await submit(shared, '# Revised again' + notes, newDigest);
+  f.force('UPDATE wiki_proposal SET new_content = ? WHERE id = ?', '---\nscope: null\n---\n# Clear' + notes, legacyClear.proposal_id);
+  await assert.rejects(approve(legacyClear.proposal_id), /scope.*清空|清空.*scope/);
+  assert.equal((await wiki.readPage(vault.id, sharedId)).scope, 'shared');
+
+  const inferred = await submit('global/scoped.md', `---\nprojects: [${f.projectId}, "*"]\n---\n# Shared scope`);
+  assert.deepEqual(inferred.warnings?.map(w => w.missing_fields), [['owner']]);
+  const approved = await approve(inferred.proposal_id);
+  assert.deepEqual(approved.proposal.warnings?.map(w => w.missing_fields), [['owner']]);
+  assert.equal((await wiki.readPage(vault.id, 'global/scoped')).scope, f.projectId + ', *');
+  await wiki.updateVault(vault.id, { defaultWritePolicy: 'auto_commit' }, USER);
+  const committed = await submit('global/missing.md', '# Missing both');
+  assert.equal(committed.mode, 'committed');
+  assert.deepEqual(committed.warnings?.map(w => w.missing_fields), [['owner', 'scope']]);
+});
+
+test('full patrol exempts private rooms and metadata documents while incremental lint reports its scope', async t => {
+  const f = fixture(t);
+  const wiki = f.ledger.wiki;
+  const vault = await wiki.ensureDefaultVault();
+  const files = {
+    [`projects/${f.projectId}/note.md`]: '# Private\n\n[[missing]]',
+    'global/shared.md': '---\nowner: null # assign later\nscope: shared\n---\n# Shared',
+    'global/README.md': '# Read me',
+    'raw/source.md': '# Source',
+  };
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(vault.repo_path, path)), { recursive: true });
+    writeFileSync(join(vault.repo_path, path), content);
+  }
+  git(vault.repo_path, 'add', '.');
+  git(vault.repo_path, 'commit', '-m', 'external docs');
+  const head = git(vault.repo_path, 'rev-parse', 'HEAD');
+  assert.equal((await wiki.syncVault(vault.id, USER)).lint.mode, 'incremental');
+  assert.equal(git(vault.repo_path, 'rev-parse', 'HEAD'), head);
+  const indexed = await wiki.readPage(vault.id, 'global/shared');
+  f.force("UPDATE wiki_page SET owner = 'null # assign later' WHERE vault_id = ? AND page_id = 'global/shared'", vault.id);
+  assert.equal((await wiki.syncVault(vault.id, USER)).lint.mode, 'full');
+  assert.equal((await wiki.readPage(vault.id, 'global/shared')).mutation_version, indexed.mutation_version);
+  assert.equal(git(vault.repo_path, 'rev-parse', 'HEAD'), head);
+  const report = await wiki.patrolVault(vault.id, USER, { syncRemote: false });
+  assert.equal(report.mode, 'full');
+  assert.deepEqual(report.issues.filter(i => i.code === 'missing_frontmatter').map(i => [i.path, i.missing_fields]),
+    [['global/shared.md', ['owner']]]);
+  assert.equal(report.issues.filter(i => i.code === 'broken_link').length, 1);
+  assert.equal(wiki.lintVault(vault.id, ['global/shared']).mode, 'incremental');
+  assert.equal(wiki.lintVault(vault.id, []).mode, 'full');
 });

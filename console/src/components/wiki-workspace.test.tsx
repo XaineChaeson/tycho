@@ -9,6 +9,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { expect, test } from 'vitest';
 import { WikiWorkspace } from '@/components/wiki-workspace';
+import { I18nProvider, type Locale } from '@/lib/i18n';
 import { serve, type Handler } from '@/test/harness';
 import type { WikiPageDetail, WikiVaultSummary } from '@/lib/types';
 
@@ -53,13 +54,13 @@ const WIKI: Handler = (call) => {
   return undefined;
 };
 
-function mount(props: { vaultId?: string | null; pageId?: string | null; commit?: string | null }, handler = WIKI) {
+function mount(props: { vaultId?: string | null; pageId?: string | null; commit?: string | null }, handler = WIKI, locale: Locale = 'zh-CN') {
   const service = serve(handler);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <WikiWorkspace {...props} />
+        <I18nProvider initialLocale={locale}><WikiWorkspace {...props} /></I18nProvider>
       </QueryClientProvider>
     </MemoryRouter>,
   );
@@ -158,4 +159,50 @@ test('an address that names a commit reads the page at that version', async () =
   expect(await screen.findByRole('heading', { level: 3, name: 'Historical page' })).toBeInTheDocument();
   expect(service.reads).toContain(`/api/wiki/vaults/v2/page?page_id=removed&commit=${commit}`);
   expect(service.reads).not.toContain('/api/wiki/vaults/v2/page?page_id=removed');
+});
+
+test.each([
+  ['zh-CN', '健康巡检', '全量巡检报告（检查 5 页）', '共享页面缺少 owner、scope。请补齐维护者（owner）和适用范围（scope）中的缺项。', '3 项待处理问题', '同步索引'],
+  ['en', 'Run lint', 'Full patrol report (5 pages checked)', 'Shared page is missing owner, scope. Fill in the missing frontmatter.', 'Issues needing attention: 3', 'Sync index'],
+])('patrol names pages and reports the actual check scope in %s', async (locale, check, fullTitle, message, count, sync) => {
+  const user = userEvent.setup();
+  const issues = [
+    { severity: 'error', code: 'broken_link', page_id: 'retry', path: pages[0]!.path, target: 'missing', message: 'Old broken-link text' },
+    { severity: 'warn', code: 'missing_frontmatter', page_id: 'old-id', path: pages[4]!.path, missing_fields: ['owner', 'scope'], message: 'Old frontmatter text' },
+    { severity: 'warn', code: 'future_check', page_id: 'deploy', path: pages[2]!.path, message: 'Unrecognized check text' },
+  ];
+  const service = mount({ vaultId: 'v1', pageId: 'overview' }, (call) => {
+    const report = { vault_id: 'v1', checked_pages: 5, commit_sha: 'abcdef', issues };
+    if (call.path === '/api/wiki/vaults/v1/lint') return { ...report, mode: 'full' };
+    if (call.path === '/api/wiki/vaults/v1/sync') return {
+      commit: 'abcdef', indexed: 5, added: [], updated: ['retry'], removed: [],
+      lint: { ...report, checked_pages: 1, mode: 'incremental', issues: issues.slice(0, 1) },
+    };
+    if (call.path === '/api/wiki/patrol') return {
+      patrolled_at: '2026-11-05T00:00:00Z', total_issues: 3,
+      vaults: [{ ...report, commit: 'abcdef', mode: 'full' }],
+    };
+    if (call.path === '/api/wiki') return {
+      ...(projectRooms(call) as { projects: unknown[] }),
+      vaults: [{ ...vault('v1', '工程库'), last_patrol_issues: 3, last_patrol_summary: '3 项提示' }],
+    };
+    return projectRooms(call);
+  }, locale);
+  await screen.findByRole('heading', { name: '值班总览' });
+  await user.click(screen.getByRole('button', { name: check }));
+  const report = (await screen.findByText(fullTitle)).closest('[role="status"]')!;
+  const withinReport = within(report as HTMLElement);
+  expect(withinReport.getByText(message)).toBeVisible();
+  expect(withinReport.getByText('Unrecognized check text')).toBeVisible();
+  expect(screen.getByRole('button', { name: count })).toBeVisible();
+  expect(withinReport.getByRole('button', { name: '值班总览' })).toHaveAttribute('title', 'projects/overview.md');
+  await user.click(withinReport.getByRole('button', { name: '支付服务 / 回调重试' }));
+  await screen.findByRole('heading', { name: '回调重试' });
+  expect(service.reads).toContain('/api/wiki/vaults/v1/page?page_id=retry');
+  await user.click(screen.getByRole('button', { name: sync }));
+  expect(await screen.findByText(locale === 'en' ? 'Incremental patrol report (1 checked)' : '增量巡检报告（检查 1 页）')).toBeVisible();
+  await user.click(screen.getByRole('button', { name: locale === 'en' ? 'Patrol all' : '全局巡检' }));
+  expect(await screen.findByText(fullTitle)).toBeVisible();
+  await user.click(screen.getByRole('button', { name: count }));
+  expect(screen.queryByText('3 项提示')).toBeNull();
 });

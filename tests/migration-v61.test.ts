@@ -26,6 +26,7 @@ import { openLedger } from '../service/ledger.ts';
 import { routerWikiMaterial } from '../service/router-material.ts';
 import { restoreBackup } from '../service/restore.ts';
 import { SKILL_REGISTRY_SETTING_KEY } from '../shared/skill-catalog.ts';
+import { parseWikiMarkdown } from '../shared/wiki.ts';
 
 const AT = '2026-10-01T00:00:00.000Z';
 // A run snapshot whose bytes are quoted back at the end: the migration must not touch them.
@@ -202,6 +203,18 @@ const tableNames = (path: string): string[] => {
   return conn.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map((row) => String(row.name));
 };
 
+test('v61 fallback export fills display metadata without widening an empty project list', (t) => {
+  const f = oldLedger(t);
+  {
+    using conn = new DatabaseSync(f.path);
+    conn.prepare("UPDATE knowledge_revision SET published_by = '', projects_json = '[]' WHERE knowledge_id = 'E1'").run();
+  }
+  new Db(f.path, false).close();
+  const path = 'global/E1.md';
+  const fallback = parseWikiMarkdown(path, readFileSync(join(f.repo, path), 'utf8'));
+  assert.deepEqual([fallback.owner, fallback.scope, fallback.projects], ['router', 'global', []]);
+});
+
 test('v60 becomes v61: the library is exported, the columns arrive, and the tables only then go', (t) => {
   const f = oldLedger(t);
   new Db(f.path, false).close();
@@ -213,6 +226,7 @@ test('v60 becomes v61: the library is exported, the columns arrive, and the tabl
   }
   assert.equal(tables.includes('task_contract'), true, '任务契约必须留下');
   assert.equal(tables.includes('wiki_page'), true);
+
 
   using conn = new DatabaseSync(f.path, { readOnly: true });
   const columns = (table: string) => conn.prepare(`PRAGMA table_info(${table})`).all().map((row) => String(row.name));

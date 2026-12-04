@@ -96,10 +96,12 @@
 
 写入口只有两个，说的是同一套判定：Worker 和总控的 `write_wiki`（`service/library.ts`），以及控制台的 `POST /api/wiki/proposals`。参数是 `vault_id`（不填就用默认或唯一可写的那份，`writableVaultFor`）、`path`、`content`、`rationale`、`base_content_sha256`、`base_mutation_version`；废弃时用 `action: deprecate` 加 `superseded_by`。
 
+提交和审批经 `checkUpdate` 归一化 `owner`、`scope`。项目房间的空 `owner` 优先沿用旧值，其次取可信提交者，空 `scope` 取房间编号。共享页省略字段时继承已有值，显式空值不能覆盖已有值。缺少 `scope` 时可从非空 `projects` 推导。仍有缺项时返回结构化 `warnings`，其中 `missing_fields` 标出缺项。同步外部 Git 只更新索引和报告。
+
 写入依序过四道门禁（`service/wiki.ts` 的 `checkUpdate`）：
 
 1. **目录写权限。** 项目的授权要么 `can_propose` 且 `path_prefixes` 覆盖这条路径，要么写它自己的房间 `projects/<项目>/`（`writeAccess`、`effectiveProjectAccess`）。两条路都要先过房间归属：`projects/<别的项目>/` 是别人的房间，整库授权也写不进去（`wikiProjectReachesPath`，§4.1）。
-2. **凭据扫描与大小。** `assertNoWikiSecrets` 查正文和说明；正文不能为空，最大 256 KiB。
+2. **凭据扫描与大小。** `assertNoWikiSecrets` 查提交的原文、归一化结果和说明。正文不能为空，最大 256 KiB。
 3. **人类锁定区。** 原来有的 `## My Notes` 或 `<!-- tycho:human-locked -->` 区块被改掉或删掉就拒收（`findViolatedHumanLockedSection`）。
 4. **页级 CAS。** `base_content_sha256` / `base_mutation_version` 要和现在这一页对得上，基准提交（`base_commit`，默认当前 `published_commit`）里的这一页也要和现在这份 blob 相同；对不上就报 `stale_snapshot`，要求用 `read_wiki` 重读后再提交。
 

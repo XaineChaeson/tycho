@@ -106,6 +106,7 @@ export interface WikiPatrolVaultResult {
   commit: string | null;
   checked_pages: number;
   issues: WikiLintIssue[];
+  mode?: WikiLintMode;
   sync_error: string | null;
   push_error: string | null;
   patrolled_at: string;
@@ -161,6 +162,17 @@ export interface WikiProposal {
   decided_at: string | null;
   decided_by: string | null;
   applied_commit: string | null;
+  warnings?: WikiWriteWarning[];
+}
+
+export const WIKI_BOUNDARY_FIELDS = ['owner', 'scope'] as const;
+export type WikiBoundaryField = (typeof WIKI_BOUNDARY_FIELDS)[number];
+export type WikiLintMode = 'full' | 'incremental';
+
+export interface WikiWriteWarning {
+  code: 'missing_frontmatter';
+  missing_fields: WikiBoundaryField[];
+  message: string;
 }
 
 export interface WikiLintIssue {
@@ -170,11 +182,13 @@ export interface WikiLintIssue {
   path: string;
   message: string;
   target?: string;
+  missing_fields?: WikiBoundaryField[];
 }
 
 export interface WikiLintReport {
   vault_id: string;
   commit_sha: string | null;
+  mode?: WikiLintMode;
   checked_pages: number;
   issues: WikiLintIssue[];
 }
@@ -247,6 +261,7 @@ export interface ParsedWikiMarkdown extends WikiFrontmatter {
   links: string[];
   locked_sections: string[];
   has_frontmatter: boolean;
+  boundary_fields: WikiBoundaryField[];
 }
 
 const GITHUB_SHORTHAND_RE = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})(?:\.git)?$/;
@@ -462,8 +477,18 @@ export function findViolatedHumanLockedSection(originalMarkdown: string, propose
   return null;
 }
 
-function yamlScalar(raw: string): string {
+const YAML_KEY = /^([a-zA-Z0-9_-]+)[ \t]*:[ \t]*(.*)$/;
+
+function stripYamlComment(raw: string): string {
   const text = raw.trim();
+  const quoted = /^(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*')(?=[ \t]+#|$)/.exec(text);
+  if (quoted) return quoted[0];
+  return (text.startsWith('[') ? text.replace(/(\])[ \t]+#.*$/, '$1') : text.replace(/(?:^|[ \t]+)#.*$/, '')).trimEnd();
+}
+
+function yamlScalar(raw: string): string {
+  const text = stripYamlComment(raw);
+  if (/^(?:null|~)$/i.test(text)) return '';
   if (text.startsWith('"') && text.endsWith('"')) {
     try { return JSON.parse(text) as string; } catch { /* Legacy YAML also accepts non-JSON escapes. */ }
   }
@@ -486,47 +511,69 @@ function parseSimpleYamlList(raw: string): string[] {
   return trimmed ? [yamlScalar(trimmed)] : [];
 }
 
-function parseFrontmatter(text: string): { meta: Record<string, string | string[]>; body: string; hasFrontmatter: boolean } {
+function frontmatterHeader(text: string) {
+  const match = /^---[ \t]*(\r\n?|\n)([\s\S]*?)^---[ \t]*(?=\r|\n|$)/m.exec(text);
+  if (!match || match.index !== 0) return null;
+  const eol = match[1]!;
+  const header = match[2]!;
+  const end = match[0].length;
+  const start = text.indexOf(eol) + eol.length;
+  return { eol, header, start, end };
+}
+
+// Only named top-level fields are replaced. Keep the raw header and body slices so Git input
+// outside those fields, including line endings in human notes, survives unchanged.
+export function withWikiFrontmatter(raw: string, fields: Readonly<Record<string, string>>): string {
+  const entries = Object.entries(fields);
+  if (entries.length === 0) return raw;
+  const block = frontmatterHeader(raw);
+  const eol = block?.eol ?? raw.match(/\r\n?|\n/)?.[0] ?? '\n';
+  const added = entries.map(([key, value]) => key + ': ' + JSON.stringify(value)).join(eol) + eol;
+  if (!block) return '---' + eol + added + '---' + eol + raw;
+
+  const untouched = block.header.replace(/^([\w-]+)[ \t]*:[^\r\n]*(?:\r\n?|\n)(?:(?:[ \t]+|-[ \t]+)[^\r\n]*(?:\r\n?|\n))*/gm,
+    (entry, key: string) => Object.hasOwn(fields, key.toLowerCase()) ? '' : entry);
+  return raw.slice(0, block.start) + untouched + added + raw.slice(block.start + block.header.length);
+}
+
+function parseFrontmatter(text: string) {
   const normalized = normalizeLineEndings(text);
-  if (!normalized.startsWith('---\n')) {
-    return { meta: {}, body: normalized, hasFrontmatter: false };
-  }
-  const endIdx = normalized.indexOf('\n---', 4);
-  if (endIdx < 0) {
-    return { meta: {}, body: normalized, hasFrontmatter: false };
-  }
-  const header = normalized.slice(4, endIdx);
-  const after = normalized.slice(endIdx + 4).replace(/^\n/, '');
-  const meta: Record<string, string | string[]> = {};
+  const block = frontmatterHeader(normalized);
+  const meta: Record<string, string | string[]> = Object.create(null);
+  if (!block) return { meta, body: normalized, hasFrontmatter: false };
+
+  const lines = block.header.split('\n');
   let currentListKey: string | null = null;
-  for (const line of header.split('\n')) {
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (/^[ \t]*(?:#|$)/.test(line)) continue;
     const listItem = /^\s*-\s+(.+)$/.exec(line);
     if (listItem && currentListKey) {
       const val = yamlScalar(listItem[1]!);
-      const existing = meta[currentListKey];
-      if (Array.isArray(existing)) existing.push(val);
-      else meta[currentListKey] = [val];
+      if (val) (meta[currentListKey] as string[]).push(val);
       continue;
     }
-    const kv = /^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/.exec(line);
-    if (!kv) {
-      currentListKey = null;
-      continue;
-    }
-    const key = kv[1]!.trim().toLowerCase();
-    const rawVal = kv[2]!.trim();
+    const kv = YAML_KEY.exec(line);
+    currentListKey = null;
+    if (!kv) continue;
+    const key = kv[1]!.toLowerCase();
+    const rawVal = stripYamlComment(kv[2]!);
     if (rawVal === '') {
       meta[key] = [];
       currentListKey = key;
     } else if (rawVal.startsWith('[') && rawVal.endsWith(']')) {
       meta[key] = parseSimpleYamlList(rawVal);
-      currentListKey = null;
+    } else if (/^[|>]-?$/.test(rawVal)) {
+      const content: string[] = [];
+      while (i + 1 < lines.length && /^[ \t]|^$/.test(lines[i + 1]!)) {
+        content.push(lines[++i]!.trimStart());
+      }
+      meta[key] = content.join(rawVal.startsWith('|') ? '\n' : ' ').trim();
     } else {
       meta[key] = yamlScalar(rawVal);
-      currentListKey = null;
     }
   }
-  return { meta, body: after, hasFrontmatter: true };
+  return { meta, body: normalized.slice(block.end).replace(/^\n/, ''), hasFrontmatter: true };
 }
 
 function defaultPageIdFromPath(path: string): string {
@@ -566,7 +613,7 @@ export function parseWikiMarkdown(path: string, rawContent: string): ParsedWikiM
   const listOf = (key: string): string[] => {
     const v = meta[key];
     if (Array.isArray(v)) return v.map((s) => s.trim()).filter(Boolean);
-    if (typeof v === 'string' && v.trim()) return parseSimpleYamlList(v);
+    if (typeof v === 'string' && v.trim()) return v.startsWith('[') && v.endsWith(']') ? parseSimpleYamlList(v) : [v.trim()];
     return [];
   };
   const fallbackId = defaultPageIdFromPath(path);
@@ -601,5 +648,6 @@ export function parseWikiMarkdown(path: string, rawContent: string): ParsedWikiM
     ...(meta.machines !== undefined ? { machines: [...new Set(listOf('machines'))] } : {}),
     ...(strOf('migrated_from') ? { migrated_from: strOf('migrated_from') } : {}),
     has_frontmatter: hasFrontmatter,
+    boundary_fields: WIKI_BOUNDARY_FIELDS.filter(key => Object.hasOwn(meta, key)),
   };
 }

@@ -50,7 +50,7 @@ Tycho 直接编排你本机与服务器上已有的原生 CLI —— **Claude Co
 - **零入站 SSH 的多机算力池** — 执行节点通过 `tycho node join` 主动外连主机，支持本机、24×7 公网云服务器、Tailscale 私有组网以及穿透公司代理的 NAT 反向隧道（含 SSH-over-WebSocket `:443`）。
 - **统一账号池与剩余额度容错** — 集中托管账号与单机本地登录按 `提供商 × 脱敏身份 × 机器` 统一编排，提供轻量档 `light` 与标准档 `standard`，全站统一剩余百分比口径，支持路由感知 `P1 → P2` 切号、项目级覆盖、本机额度插件与多机空闲自动升级 CLI。任务可声明软偏好 `prefer_executor`：只在当前胜出的槽位里先试，同槽挑不出就静默回退；也可用 `preset`（设置项 `dispatch.presets`，默认空）按名展开档位与偏好。
 - **可插拔 IM 与插件级事件触发器** — 内置企业微信长连接、个人微信扫码（iLink）与飞书桥接，开放 `tycho-v1` 双向签名协议与群聊快慢分流接入任意 IM；支持 IANA 时区 Cron、账本事务内生命周期事件（`ready` / `accepted` / `merged` / `released`）与签名 Webhook。
-- **知识只剩一台 Git Markdown Wiki，技能与它正交** — 知识是数据目录下的一台 Git Markdown Wiki（零配置建库；需要时绑定私有 GitHub / Git 远端），按各项目被授权的提交读取，经目录级写策略与页级 CAS 写入，`## My Notes` 与人类锁定区受保护、已提交修订可一键 `Revert`。技能是另一回事：`<dataDir>/skills/<slug>/SKILL.md` 目录加账本绑定，另有 Git 技能源。四个工具（`list_wiki` / `search_wiki` / `read_wiki` / `write_wiki`）同时服务总控、各项目负责人与每轮零配置的 `tycho-wiki` MCP。
+- **知识只剩一台 Git Markdown Wiki，技能与它正交** — 知识是数据目录下的一台 Git Markdown Wiki（零配置建库；需要时绑定私有 GitHub / Git 远端），按各项目被授权的提交读取，经目录级写策略与页级 CAS 写入，`## My Notes` 与人类锁定区受保护、已提交修订可一键 `Revert`。更新页面时省略维护者或适用范围可保留旧值，项目房间缺项会自动补齐，共享页面缺项会在巡检中提示。技能是另一回事：`<dataDir>/skills/<slug>/SKILL.md` 目录加账本绑定，另有 Git 技能源。四个工具（`list_wiki` / `search_wiki` / `read_wiki` / `write_wiki`）同时服务总控、各项目负责人与每轮零配置的 `tycho-wiki` MCP。
 - **项目文件（账本 v62）** — 聊天上传（含未发送的草稿）、Worker 验收截图和普通过程文档归入「临时附件」，默认保留 7 天。点击「固定为项目文件」即可长期保留。文件抽屉上传的材料和 HTML/SVG 交付物直接进入项目文件。
 - **分组项目管理与轻量全端客户端** — 控制台支持项目单分类分组与置顶，提供 Web 控制台、**3.6 MB Tauri 桌面薄壳**（Win / macOS / Linux）与 **iOS / Android 全屏 PWA**。
 
