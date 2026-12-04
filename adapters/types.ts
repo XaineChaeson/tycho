@@ -34,6 +34,33 @@ export type {
   Usage,
 };
 
+// What this executor would otherwise take from the machine it runs on, and what tycho pins
+// instead. A CLI reads its own configuration in layers — the owner's interactive setup (a desktop
+// app's `service_tier`, a `~/.claude/settings.json` effort level), the machine's environment, the
+// repository's own file — and those layers are meant for a person at a keyboard, not for an
+// unattended round. Every entry point starts an executor through this declaration, so there is one
+// place per executor where that is decided (Adapter.ambient is required; adapters/ambient.ts is the
+// one helper that applies it). A round that a machine's own login runs may still inherit what this
+// policy cannot reach, and `pinned` says so rather than promising more than the executor allows.
+export interface AmbientPolicy {
+  // Neutral speed or billing tier arguments, given before the tier's own arguments: the value tycho
+  // passes sits in the CLI's session layer, so it beats the owner's interactive config, while a
+  // value the owner wrote explicitly in a tier wins by coming later (Codex `-c service_tier="default"`).
+  speedNeutralArgs?: readonly string[];
+  // The environment baseline: `null` removes a variable the machine's own environment may hold
+  // (matched case-insensitively on Windows and everywhere else), a string sets a default.
+  // Credentials and lines are set after it, so they are never removed.
+  env?: Readonly<Record<string, string | null>>;
+  // How the executor's own command is pointed at a configuration directory of the round's own
+  // (Gemini `--gemini-dir`). Absent when the CLI has no such switch, or when pointing it there
+  // would take the machine's own login away with it.
+  configDirArg?: (dir: string) => readonly string[];
+  // For a reader: the host-side items this executor is pinned away from, and the residual
+  // inheritance that remains even so (what no argument of this CLI can reach). Required, and never
+  // empty: an executor whose whole interactive configuration cannot be told apart is said to be so.
+  pinned: readonly string[];
+}
+
 export interface Turn {
   prompt: string;
   workdir: string;
@@ -298,6 +325,11 @@ export interface Adapter {
   // supports safe, wire-acknowledged mid-turn steering (`control_request` subtype `steer`).
   // Core orchestration reads this capability directly instead of branching on executor names.
   routerSteer: RouterSteerCapability;
+  // Required: what this executor takes from the host it runs on, and what tycho pins instead. A
+  // second place that strips a variable or adds a neutral argument is the failure this declaration
+  // exists to prevent, so every entry point (node/watch.ts, service/session-host.ts,
+  // node/lead-turn.ts, service/router-*.ts, service/side-ask.ts) reads it here.
+  ambient: AmbientPolicy;
   // How this executor's own command is asked what it is, on a machine that may run it: the
   // command itself, and the arguments that make it print its version. Declared because the
   // command name and its own switch are the executor's facts, not the caller's. Absent when

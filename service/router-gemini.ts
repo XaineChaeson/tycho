@@ -361,7 +361,9 @@ async function main(): Promise<void> {
     'acp',
     '--stdio',
     '--disable-telemetry',
-    ...(config.managedHome ? ['--gemini-dir', config.managedHome, '--app-data-dir', 'antigravity-cli'] : []),
+    // The isolated configuration directory of a managed turn comes from the executor's own
+    // declaration (adapters/gemini.ts), so the switch is written once.
+    ...(config.managedHome ? [...(geminiAdapter.ambient.configDirArg?.(config.managedHome) ?? []), '--app-data-dir', 'antigravity-cli'] : []),
   ];
   const child = spawn(config.argv[0], acpArgs, { stdio: ['pipe', 'pipe', 'pipe'], env });
   child.stderr.resume();

@@ -4,6 +4,8 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { claudeAmbientEnv } from '../adapters/claude.ts';
+import { codexAmbientArgs, codexCredentialStoreArgs } from '../adapters/codex.ts';
 import { decodeCodexOAuthLease, formatCodexAuthFile, isCodexOAuthLease, isCodexOAuthSecret, writeCodexAuthHome } from '../adapters/codex-auth.ts';
 import { codexSettings } from '../adapters/tier.ts';
 import { hider } from '../runner/redact.ts';
@@ -194,7 +196,7 @@ export async function runSideAsk(
     if (executor === 'codex') {
       const outPath = join(workDir, 'last-message.txt');
       const env = codexRouterEnv({ ...process.env }, secret);
-      const managedArgs: string[] = [];
+      let credentialArgs: string[] = [];
       if (secret && (isCodexOAuthLease(secret) || isCodexOAuthSecret(secret))) {
         const lease = decodeCodexOAuthLease(secret);
         if (!lease) throw new Error('Codex 登录凭据无效');
@@ -204,9 +206,12 @@ export async function runSideAsk(
         env.CODEX_HOME = codexHome;
         delete env.CODEX_API_KEY;
         delete env.OPENAI_API_KEY;
-        managedArgs.push('-c', 'cli_auth_credentials_store="file"');
+        credentialArgs = codexCredentialStoreArgs('file');
       } else if (secret) {
+        // A managed API key is handed over the same way a Router's managed login is: the key in
+        // the environment, and the store the CLI must read instead of the machine's own.
         env.OPENAI_API_KEY = secret;
+        credentialArgs = codexCredentialStoreArgs('api-key');
       }
       const tierPairs = codexSettings(launch.tier?.text ?? '');
       const readTierVal = (key: string): string | undefined => {
@@ -222,7 +227,11 @@ export async function runSideAsk(
         '--skip-git-repo-check',
         '--ephemeral',
         '-o', outPath,
-        ...managedArgs,
+        // Before this executor's own tier, which is what a later `-c` for the same key wins over:
+        // the host's interactive speed and billing settings never reach this answer
+        // (adapters/codex.ts).
+        ...codexAmbientArgs(),
+        ...credentialArgs,
         ...(model ? ['-m', model] : []),
         '-',
       ];
@@ -246,10 +255,17 @@ export async function runSideAsk(
       const tierObj = parseJsonTier(launch.tier?.text);
       const model = typeof tierObj.model === 'string' && tierObj.model.trim() !== '' ? tierObj.model.trim() : undefined;
       const effort = typeof tierObj.effort === 'string' && tierObj.effort.trim() !== '' ? tierObj.effort.trim() : undefined;
+      // The account's own key is what this answer runs as: the settings file names the provider, the
+      // same way a dispatched round's snapshot does (runner/snapshot.ts) — a managed account never
+      // silently falls back to this machine's login. Effort travels on the command line, since the
+      // CLI validates and refuses it inside `--settings`.
+      const settings: Record<string, string> = {};
+      if (model) settings.model = model;
+      if (secret) settings.modelProvider = 'gemini';
       let settingsPath: string | undefined;
-      if (model) {
+      if (Object.keys(settings).length > 0) {
         settingsPath = join(workDir, 'tier.json');
-        writeFileSync(settingsPath, JSON.stringify({ model }), 'utf8');
+        writeFileSync(settingsPath, JSON.stringify(settings), 'utf8');
       }
       const args = [
         ...lead,
@@ -269,8 +285,9 @@ export async function runSideAsk(
       return { answer, executor, duration_ms: Date.now() - started };
     }
 
-    // Claude Code one-shot tool-free read-only answer
-    const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1' };
+    // Claude Code one-shot tool-free read-only answer. The executor's declaration is the baseline:
+    // what the machine's interactive setup exported is not this answer's (adapters/claude.ts).
+    const env: NodeJS.ProcessEnv = claudeAmbientEnv({ ...process.env, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1' });
     if (secret) env.CLAUDE_CODE_OAUTH_TOKEN = secret;
     const tierObj = parseJsonTier(launch.tier?.text);
     const model = typeof tierObj.model === 'string' && tierObj.model.trim() !== '' ? tierObj.model.trim() : undefined;

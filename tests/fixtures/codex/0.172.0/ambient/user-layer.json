@@ -1,0 +1,236 @@
+{
+  "argv": [
+    "app-server"
+  ],
+  "result": {
+    "config": {
+      "model": "gpt-5.2-codex",
+      "review_model": null,
+      "model_context_window": null,
+      "model_auto_compact_token_limit": null,
+      "model_auto_compact_token_limit_scope": null,
+      "model_provider": null,
+      "approval_policy": null,
+      "approvals_reviewer": null,
+      "sandbox_mode": null,
+      "sandbox_workspace_write": null,
+      "forced_chatgpt_workspace_id": null,
+      "forced_login_method": null,
+      "web_search": null,
+      "client_search_provider": null,
+      "tools": null,
+      "instructions": null,
+      "developer_instructions": null,
+      "compact_prompt": null,
+      "model_reasoning_effort": null,
+      "model_reasoning_summary": null,
+      "model_verbosity": null,
+      "service_tier": "ultrafast",
+      "analytics": null,
+      "apps": null,
+      "browser_use": null,
+      "computer_use": null,
+      "desktop": {
+        "service_tier": "keep-nested"
+      },
+      "include_environment_context_time": true,
+      "rollout_trace": null,
+      "skills": null,
+      "mcp_oauth_callback_port": null,
+      "permissions": null,
+      "experimental_realtime_start_instructions": null,
+      "tool_output_token_limit": null,
+      "show_raw_agent_reasoning": null,
+      "notice": null,
+      "default_permissions": null,
+      "suppress_unstable_features_warning": null,
+      "mcp_oauth_callback_url": null,
+      "cloud": null,
+      "realtime": null,
+      "experimental_compact_prompt_file": null,
+      "apps_mcp_product_sku": null,
+      "profile": null,
+      "responses": null,
+      "project_doc_fallback_filenames": [],
+      "experimental_realtime_ws_backend_prompt": null,
+      "project_root_markers": [
+        ".git"
+      ],
+      "windows": null,
+      "openai_base_url": null,
+      "project_doc_max_bytes": 32768,
+      "file_opener": "vscode",
+      "daybreak": null,
+      "allow_login_shell": true,
+      "model_providers": {},
+      "profiles": {},
+      "model_catalog_json": null,
+      "agents": null,
+      "disable_paste_burst": null,
+      "plan_mode_reasoning_effort": null,
+      "orchestrator": null,
+      "hooks": null,
+      "js_repl_node_module_dirs": null,
+      "memories": null,
+      "check_for_update_on_startup": null,
+      "sqlite_home": null,
+      "goals": null,
+      "include_apps_instructions": true,
+      "include_environment_context": true,
+      "code_mode": null,
+      "feedback": null,
+      "background_terminal_max_timeout": 300000,
+      "audio": null,
+      "hide_agent_reasoning": false,
+      "experimental_thread_store_endpoint": null,
+      "tool_suggest": null,
+      "experimental_realtime_ws_startup_context": null,
+      "notify": null,
+      "personality": null,
+      "experimental_thread_store": null,
+      "otel": null,
+      "oss_provider": null,
+      "include_permissions_instructions": true,
+      "experimental_use_unified_exec_tool": null,
+      "cli_auth_credentials_store": "file",
+      "allow_symlinked_codex_home": null,
+      "thread_unload_delay_secs": null,
+      "mcp_optional_startup_grace_ms": null,
+      "projects": null,
+      "model_instructions_file": null,
+      "mcp_servers": {},
+      "mcp_enterprise_managed_auth": null,
+      "experimental_realtime_ws_model": null,
+      "js_repl_node_path": null,
+      "include_collaboration_mode_instructions": true,
+      "tui": null,
+      "experimental_realtime_ws_base_url": null,
+      "chatgpt_base_url": "https://chatgpt.com/backend-api/",
+      "auto_review": null,
+      "responses_api_metadata": null,
+      "model_post_turn_compact_threshold_percent": null,
+      "log_dir": null,
+      "plugins": {},
+      "features": {
+        "network_proxy": null,
+        "fast_mode": true,
+        "ultrafast_mode": true,
+        "api_key_cyber_access_programs": true,
+        "api_key_model_discovery": true,
+        "auth_elicitation": true,
+        "background_paginated_rollout_migration": false,
+        "codex_apps_mcp_2026_07_28": false,
+        "daybreak_program_propagation": false,
+        "mcp_2026_07_28": false,
+        "mcp_connection_sharing": false,
+        "mcp_lazy_stdio_startup": true,
+        "mcp_shared_repl_cwd": false,
+        "memories": false,
+        "mentions_v2": true,
+        "realtime_frames_local": false,
+        "remote_control": false,
+        "remote_plugin": true,
+        "tool_suggest": true,
+        "windows_sandbox_service": false
+      },
+      "ghost_snapshot": null,
+      "experimental_realtime_webrtc_call_base_url": null,
+      "shell_environment_policy": {
+        "inherit": null,
+        "ignore_default_excludes": null,
+        "exclude": null,
+        "set": null,
+        "include_only": null,
+        "filters": null,
+        "experimental_use_profile": null
+      },
+      "history": {
+        "persistence": "save-all",
+        "max_bytes": null
+      },
+      "marketplaces": {},
+      "mcp_oauth_credentials_store": "auto"
+    },
+    "origins": {
+      "features.ultrafast_mode": {
+        "name": {
+          "type": "user",
+          "file": "<codex-home>\\config.toml",
+          "profile": null
+        },
+        "version": "sha256:9c088ccf39f5fc109105c26c7928443a19c504317994477fb993d91d6cfb6ac0"
+      },
+      "cli_auth_credentials_store": {
+        "name": {
+          "type": "user",
+          "file": "<codex-home>\\config.toml",
+          "profile": null
+        },
+        "version": "sha256:9c088ccf39f5fc109105c26c7928443a19c504317994477fb993d91d6cfb6ac0"
+      },
+      "features.fast_mode": {
+        "name": {
+          "type": "user",
+          "file": "<codex-home>\\config.toml",
+          "profile": null
+        },
+        "version": "sha256:9c088ccf39f5fc109105c26c7928443a19c504317994477fb993d91d6cfb6ac0"
+      },
+      "service_tier": {
+        "name": {
+          "type": "user",
+          "file": "<codex-home>\\config.toml",
+          "profile": null
+        },
+        "version": "sha256:9c088ccf39f5fc109105c26c7928443a19c504317994477fb993d91d6cfb6ac0"
+      },
+      "desktop.service_tier": {
+        "name": {
+          "type": "user",
+          "file": "<codex-home>\\config.toml",
+          "profile": null
+        },
+        "version": "sha256:9c088ccf39f5fc109105c26c7928443a19c504317994477fb993d91d6cfb6ac0"
+      },
+      "model": {
+        "name": {
+          "type": "user",
+          "file": "<codex-home>\\config.toml",
+          "profile": null
+        },
+        "version": "sha256:9c088ccf39f5fc109105c26c7928443a19c504317994477fb993d91d6cfb6ac0"
+      }
+    },
+    "layers": [
+      {
+        "name": {
+          "type": "user",
+          "file": "<codex-home>\\config.toml",
+          "profile": null
+        },
+        "version": "sha256:9c088ccf39f5fc109105c26c7928443a19c504317994477fb993d91d6cfb6ac0",
+        "config": {
+          "model": "gpt-5.2-codex",
+          "service_tier": "ultrafast",
+          "cli_auth_credentials_store": "file",
+          "features": {
+            "fast_mode": true,
+            "ultrafast_mode": true
+          },
+          "desktop": {
+            "service_tier": "keep-nested"
+          }
+        }
+      },
+      {
+        "name": {
+          "type": "system",
+          "file": "C:\\ProgramData\\OpenAI\\Codex\\config.toml"
+        },
+        "version": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "config": {}
+      }
+    ]
+  },
+  "stderr": []
+}

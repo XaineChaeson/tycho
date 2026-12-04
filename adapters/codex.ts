@@ -4,7 +4,7 @@ import type { ResultLimits, ResultReader } from './result-stream.ts';
 import { checkTierText, codexLines, codexSettings } from './tier.ts';
 import { codexEmailIdentity, codexSecretStrings, decodeCodexOAuthLease, isCodexOAuthLease, isCodexOAuthSecret, materializeCodexWorkerHome } from './codex-auth.ts';
 import { readCommand } from './shell.ts';
-import type { Adapter, DiagnosticLevel, FileChange, InstallPlace, ModelInfo, NormalizedEvent, QuotaReading, QuotaStep, QuotaWindow, Reading, ReadingError, Tier, ToolCall, Turn, Usage } from './types.ts';
+import type { Adapter, AmbientPolicy, DiagnosticLevel, FileChange, InstallPlace, ModelInfo, NormalizedEvent, QuotaReading, QuotaStep, QuotaWindow, Reading, ReadingError, Tier, ToolCall, Turn, Usage } from './types.ts';
 import { addUsage } from './usage.ts';
 import { KEY_VALUE_LINES } from '../shared/tier-form.ts';
 
@@ -21,6 +21,45 @@ const TIER_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const WORKER_MODE = 'danger-full-access';
 const PERMISSION_MODES = ['danger-full-access', 'workspace-write', 'read-only', 'inherit-machine'] as const;
 const NON_INTERACTIVE_ARGS = ['-c', 'approval_policy="never"'];
+
+// What this executor takes from the host it runs on (Adapter.ambient). Codex reads its own
+// configuration in layers — `~/.codex/config.toml` (the owner's interactive setup, where the
+// desktop app writes `service_tier = "ultrafast"`), the repository's `.codex/config.toml`, and the
+// command line's session flags — so a `-c` on the command line is what reaches an unattended round
+// without touching the machine's files. Recorded (tests/fixtures/codex/0.172.0): the schema's
+// `TurnStartParams.serviceTierForTurn` says "Use \"default\" for standard speed.", the `-c` layer
+// is `ConfigLayerSource.sessionFlags`, and a value of the wrong type fails the whole command
+// (`-c service_tier=0`: "invalid type: integer `0`, expected a string") — so the quoting below is
+// what `-c` needs. A feature name the CLI does not know is taken as a plain config value and
+// changes nothing (`-c features.no_such_feature_xyz=false` exits 0), while `--disable <name>` on
+// an unknown feature is refused; these are `-c` values, so an older CLI without these features
+// runs as before.
+//
+// The declaration is one value: the Router bridge (service/router-codex.ts) starts the same CLI
+// and reads `codexAmbientArgs()` from here, so the neutral arguments cannot drift from what this
+// says.
+export const CODEX_AMBIENT: AmbientPolicy = {
+  speedNeutralArgs: ['-c', 'service_tier="default"', '-c', 'features.fast_mode=false', '-c', 'features.ultrafast_mode=false'],
+  pinned: [
+    '服务速度与计费档：命令行会话层写死 service_tier="default" 与 features.fast_mode/ultrafast_mode=false，压过宿主 ~/.codex/config.toml 的 user 层与仓库 .codex/config.toml 的 project 层（实测 0.172.0：值从 "ultrafast" 变 "default"，来源从 user 层变 sessionFlags 层）；托管登录另在隔离 CODEX_HOME 的 config.toml 里剥掉这三个键（顶层与 [features] 小节）',
+    '机器自有登录下模型、推理强度、MCP 服务器、沙箱与审批等仍按机器自己的 config.toml 生效：tycho 只钉速度与计费档，不替机器决定它自己选的东西；档位文本里显式写的 service_tier 仍然后写胜出',
+  ],
+};
+
+// The neutral arguments every entry point gives the CLI before the tier's own `-c` arguments: a
+// later `-c` for the same key wins, so an explicit `service_tier` in the tier text still takes
+// effect while the host's interactive setting never does.
+export function codexAmbientArgs(): readonly string[] {
+  return CODEX_AMBIENT.speedNeutralArgs ?? [];
+}
+
+// How a managed login reaches the CLI: the store it must read instead of the machine's own. The
+// Router bridge and a Side Ask both start it this way, so the arguments are written once.
+export function codexCredentialStoreArgs(store: 'file' | 'api-key'): string[] {
+  return store === 'file'
+    ? ['-c', 'cli_auth_credentials_store="file"']
+    : ['-c', 'model_provider="openai"', '-c', 'cli_auth_credentials_store="ephemeral"'];
+}
 
 function sandboxArgs(turn: Turn, tierEntries: readonly { key: string; value: string }[]): string[] {
   if (turn.permissionMode === 'inherit-machine') return [];
@@ -404,6 +443,7 @@ export const codexAdapter: Adapter = {
     supported: true,
     protocol: 'codex app-server turn/steer (expectedTurnId)',
   },
+  ambient: CODEX_AMBIENT,
   // An API key is a login tycho can keep: `codex exec` takes it from this variable of its
   // launching environment, over whatever login the machine has of its own (recorded,
   // tests/fixtures/codex/0.162.0/api-key). A ChatGPT login is not one — the vendor rotates
@@ -477,7 +517,7 @@ export const codexAdapter: Adapter = {
     const access = [...NON_INTERACTIVE_ARGS, ...sandboxArgs(turn, tierEntries), ...writableRoots(turn)];
     return {
       argv: [
-        'codex', 'exec', '--json', ...tier, ...access,
+        'codex', 'exec', '--json', ...codexAmbientArgs(), ...tier, ...access,
         '--skip-git-repo-check', '-C', turn.workdir, turn.prompt,
       ],
       env: {},
@@ -490,7 +530,7 @@ export const codexAdapter: Adapter = {
     const access = [...NON_INTERACTIVE_ARGS, ...sandboxArgs(turn, tierEntries), ...writableRoots(turn)];
     return {
       argv: [
-        'codex', 'exec', '--json', ...tier, ...access,
+        'codex', 'exec', '--json', ...codexAmbientArgs(), ...tier, ...access,
         '--skip-git-repo-check', '-C', turn.workdir,
         'resume', '--all', turn.sessionRef, turn.prompt,
       ],

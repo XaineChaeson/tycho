@@ -266,6 +266,19 @@ const RULES: readonly RuleSpec[] = [
       return [{ rule: this.id, file: rel, line: declLine + 1, snippet: lines[declLine]!.trim().slice(0, 120) }];
     },
   },
+  {
+    id: 'require-adapter-ambient-policy',
+    description: 'Every exported `Adapter` in `adapters/*.ts` must explicitly declare `ambient` (what the executor would otherwise take from the host it runs on: neutral speed arguments, environment names to remove, an isolated configuration directory, and an honest `pinned` list).',
+    maxAllowed: 0,
+    check(rel, lines) {
+      if (!rel.startsWith('adapters/') || isTestFile(rel)) return [];
+      const declLine = lines.findIndex((line) => /^\s*export\s+const\s+\w+Adapter\s*:\s*Adapter\s*=/.test(line));
+      if (declLine === -1) return [];
+      const hasAmbient = lines.slice(declLine).some((line) => /^\s*ambient\s*:/.test(line));
+      if (hasAmbient) return [];
+      return [{ rule: this.id, file: rel, line: declLine + 1, snippet: lines[declLine]!.trim().slice(0, 120) }];
+    },
+  },
   // ---- Monotonic ratchet rules (zero new violations permitted) ----
   {
     id: 'no-new-orchestration-executor-branch',

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { decodeCodexOAuthLease, formatCodexAuthFile, isCodexOAuthLease, isCodexOAuthSecret, writeCodexAuthHome } from '../adapters/codex-auth.ts';
+import { codexAmbientArgs, codexCredentialStoreArgs } from '../adapters/codex.ts';
 
 type Config = { argv: string[]; prompt: string; resume?: string; tools: string[]; mcp: { command: string; args: string[]; env: Record<string, string> }; model?: string; effort?: string; managedHome?: string };
 type Json = Record<string, any>;
@@ -49,12 +50,11 @@ async function main(): Promise<void> {
   const env = { ...process.env };
   for (const name of Object.keys(env)) if (/(?:key|token|secret|password|credential)/i.test(name)) delete env[name];
   if (config.managedHome) env.CODEX_HOME = config.managedHome;
-  const managedArgs = !config.managedHome
-    ? []
-    : oauthLease
-      ? ['-c', 'cli_auth_credentials_store="file"']
-      : ['-c', 'model_provider="openai"', '-c', 'cli_auth_credentials_store="ephemeral"'];
-  const child = spawn(config.argv[0], [...config.argv.slice(1), 'app-server', ...managedArgs], { stdio: ['pipe', 'pipe', 'pipe'], env });
+  // The store a managed login must read, and the neutral speed arguments: both are the executor's
+  // own declaration (adapters/codex.ts), and both sit in the CLI's session layer, above whatever
+  // this machine's interactive config.toml holds. A machine's own login adds no credential argument.
+  const credentialArgs = !config.managedHome ? [] : codexCredentialStoreArgs(oauthLease ? 'file' : 'api-key');
+  const child = spawn(config.argv[0], [...config.argv.slice(1), 'app-server', ...codexAmbientArgs(), ...credentialArgs], { stdio: ['pipe', 'pipe', 'pipe'], env });
   child.stderr.resume();
   child.stdin.on('error', (error: NodeJS.ErrnoException) => {
     if (error.code !== 'EPIPE') child.kill();

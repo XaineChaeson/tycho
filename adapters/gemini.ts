@@ -8,7 +8,7 @@ import { geminiBaseUrl, geminiProvider, parseGeminiModelsListing } from './gemin
 import { createResultReader, type ResultLimits, type ResultReader } from './result-stream.ts';
 import { inputText, readCommand } from './shell.ts';
 import { checkTierText } from './tier.ts';
-import type { Adapter, FileChange, InstallPlace, Launch, ModelInfo, NormalizedEvent, QuotaReading, QuotaWindow, Reading, ReadingError, Tier, ToolCall, ToolCategory, Turn, Usage } from './types.ts';
+import type { Adapter, AmbientPolicy, FileChange, InstallPlace, Launch, ModelInfo, NormalizedEvent, QuotaReading, QuotaWindow, Reading, ReadingError, Tier, ToolCall, ToolCategory, Turn, Usage } from './types.ts';
 import { addUsage } from './usage.ts';
 
 type Json = Record<string, any>;
@@ -32,6 +32,20 @@ const INSTALL_PLACES: readonly InstallPlace[] = [
   { kind: 'under', platforms: ['darwin', 'linux'], variable: 'HOME', path: ['.agy', 'bin', 'agy'] },
   { kind: 'under', platforms: ['darwin', 'linux'], variable: 'HOME', path: ['.local', 'bin', 'agy'] },
 ];
+
+// What this executor takes from the host it runs on (Adapter.ambient). Recorded on 1.5.24
+// (`agy --help`, tests/fixtures/gemini/1.5.9-win/help.stderr for the older set): the CLI's only
+// speed-shaped switch is `--effort`, which is how hard the model thinks and is the tier's own
+// value, not a billing tier; there is no fast/speed/service-tier option to pin, so none is invented.
+// What it does have is a configuration directory of its own, which a managed Router turn points at
+// the round's isolated one (`--gemini-dir`).
+export const GEMINI_AMBIENT: AmbientPolicy = {
+  configDirArg: (dir) => ['--gemini-dir', dir],
+  pinned: [
+    '宿主 ~/.gemini（CLI 自己的设置、凭据与跨会话记忆）在机器自有登录的轮次里照旧生效：这个 CLI 没有速度或计费档参数可钉（实测 1.5.24 --help 的选项表只有 --effort 这个推理强度，没有 fast/speed/tier 一类开关），tycho 只经档位给模型与推理强度',
+    '托管账号的负责人轮次用 --gemini-dir（连同 --app-data-dir antigravity-cli）指向本轮自己的隔离目录；机器自有登录的轮次一律不设，免得把机器自己的登录与设置一起丢掉',
+  ],
+};
 
 const CATEGORIES: Record<string, ToolCategory> = {
   read_file: 'read',
@@ -156,6 +170,13 @@ function checkTier(tier: Tier): string | undefined {
   if (!parsed) return 'Gemini 档位必须是合法的 JSON 对象';
   if ('effort' in parsed && (typeof parsed.effort !== 'string' || parsed.effort.trim() === '')) {
     return 'Gemini 档位里的 effort 必须是非空字符串';
+  }
+  // A tier that writes its own provider picks which login the round runs as, and an empty or
+  // unknown value makes agy fall back to this machine's Keyring login instead of the account's
+  // key. The provider of a managed account is tycho's to inject at dispatch (runner/snapshot.ts);
+  // the machine's own login gets no provider at all.
+  if ('modelProvider' in parsed) {
+    return 'Gemini 档位里不要写 modelProvider：托管账号由 tycho 在派发时注入 "gemini"，自己写会让它改用机器上的登录';
   }
   return undefined;
 }
@@ -651,6 +672,7 @@ export const geminiAdapter: Adapter = {
     protocol: 'agy acp --stdio concurrent session/prompt (Lease.Steer / Lease.Superseded)',
     minVersion: '1.5.0',
   },
+  ambient: GEMINI_AMBIENT,
   permissionModes: PERMISSION_MODES,
   home: EXECUTOR_HOME,
   memory: {

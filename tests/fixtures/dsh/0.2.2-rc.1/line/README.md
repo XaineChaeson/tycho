@@ -8,7 +8,12 @@
     --json --permission-mode read-only --approval-policy never "say ok"
 ```
 
-线路在档位之后：dsh 按顺序叠 `--patch`，同一条目以最后一次为准、`config` 整块替换，所以档位改不动线路和三个凭据服务。
+线路在档位之后：dsh 按顺序叠 `--patch`，同一条目按 `id` 合并——**后一层自己写到的顶层键胜出，它没写的键从下层继承**，而 `config` 是「一个键」，值是整块替换、不是深合并。所以档位改不动线路和三个凭据服务。
+
+> 2026-12-04 按 dsh `0.2.2-rc.5` 的 `--dump-config` 补测了这条语义（真机 `~/.dsh/profiles/headless/cordis.patch.yml` 本来就写着 `- id: llm-deepseek` / `disabled: true`）：
+> 只写 `config:` 的 patch 叠上去，合成树里 `disabled: true` **留了下来**——官方线路照样起不来。因此 `officialBlock()` 与 `routeBlock()` 现在各自多写一行
+> `disabled: false`（就在 `- id:` 与 `config:` 之间）。这两份 `*.line.patch.yml` 已按此更新；它们对应的 `*.run.ndjson` 是 rc.1 当时的实录，那时还没有这一行
+> （当时的机器 profile 没禁用这个路由，所以那几轮的结果仍然成立）。补测只跑 `--dump-config` 与 `--dump-default-config`，没有任何模型请求。
 
 | 文件 | 是什么 |
 |---|---|

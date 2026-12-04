@@ -38,6 +38,8 @@ import { noteNotStarted, prepareSource } from './source.ts';
 import { beginRound, endRound } from './source-head.ts';
 import { envHome } from '../shared/env-home.ts';
 import { ADAPTERS } from '../adapters/all.ts';
+import { applyAmbientEnv } from '../adapters/ambient.ts';
+import type { AmbientPolicy } from '../adapters/types.ts';
 import { dropOwn, reviewRound, scratchOf } from './run-workspace.ts';
 import {
   boxOf, highestRound, markSuperseded, markerOf, publishRound, readExit, residueOf, stopRequested, Unreadable,
@@ -279,6 +281,13 @@ export function prepareKnowledgeMcpInjection(input: {
 // (on a terminal or in a window) and fails instead, which the brief says is a remote out of
 // reach, not a round that waits out its time.
 //
+// What the machine's own shell would hand in is the first thing applied: the adapter's ambient
+// policy (`Adapter.ambient`) removes the names it declares, before the host's `env`, a GitHub
+// credential and the round's credential are put in — so a managed credential and a line's own
+// variables are never touched, while a variable the host's interactive setup exported is not the
+// round's (docs/design/maintenance-contracts.md). A round whose executor declares no baseline
+// inherits the machine's environment as it always has.
+//
 // A review worker receives no host-managed GitHub credential: GITHUB_CREDENTIAL_ENV is removed
 // once both the machine's own environment and the host's `env` are merged, so neither entry can
 // pass one on — the host's token was destroyed above, and one the machine's own shell or the
@@ -291,11 +300,12 @@ export function workerEnv(
   preparedCredentialEnv?: Record<string, string | undefined>,
   githubEnv?: Record<string, string>,
   readOnly = false,
+  ambient?: AmbientPolicy,
 ): NodeJS.ProcessEnv {
   const { [HANDOVER_FILE_ENV]: _handoverPath, ...rest } = inherited;
   const variable = options.credential === undefined ? null : options.credentialVariable;
   const merged: NodeJS.ProcessEnv = {
-    ...rest,
+    ...applyAmbientEnv(rest, ambient),
     ...options.env,
     ...(githubEnv ?? {}),
     GIT_TERMINAL_PROMPT: '0',
@@ -418,8 +428,10 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   // directory is not known, and the Worker's working directory is not under it.
   const argv = fillPlaces(options.argv, { materials: join(box.runDir, 'snapshot'), artifacts: join(box.runDir, 'artifacts') });
   const { [HANDOVER_FILE_ENV]: _handoverPath, ...inherited } = process.env;
+  // Which executor this round is, read from the command the host built: it is what declares how a
+  // credential is handed over and what this machine's own environment must not hand in.
+  const adapter = Object.values(ADAPTERS).find((each) => each.probe?.command === options.argv[0]);
   if (options.credential !== undefined && options.credentialVariable !== null) {
-    const adapter = Object.values(ADAPTERS).find((each) => each.prepareCredential !== undefined && each.probe?.command === options.argv[0]);
     if (adapter?.prepareCredential) {
       let baseExecutorDir: string | undefined;
       try {
@@ -440,7 +452,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
       }
     }
   }
-  const env = workerEnv(process.env, options, box.runId, preparedCredential, githubEnv?.env, review);
+  const env = workerEnv(process.env, options, box.runId, preparedCredential, githubEnv?.env, review, adapter?.ambient);
   const lookup = options.lookupEnv ?? inherited;
   // For machine-local dsh rounds, unify Desktop and Headless custom `llm-pi-ai` providers:
   // layer Desktop's `llm-pi-ai` block right before any `--patch` tier overlay so custom gateways

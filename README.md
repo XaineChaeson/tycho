@@ -139,6 +139,20 @@ Full spec: [docs/quota-plugins.md](docs/quota-plugins.md) · [docs/guide/account
 </details>
 
 <details>
+<summary>Per-executor host isolation (<code>Adapter.ambient</code>)</summary>
+
+Every start of an executor — a Worker round, the Host Router, a machine-hosted lead turn, a Side Ask — is built from that executor's own declaration of what it would otherwise take from the machine, so an interactive setup never silently changes an unattended run:
+
+- **Codex**: the CLI's session layer pins `service_tier="default"` and `features.fast_mode/ultrafast_mode=false` *before* the tier's own `-c` values (recorded on 0.172.0), so a desktop-app `service_tier = "ultrafast"` is overridden while a value you wrote explicitly in a tier still wins by coming later. A managed login's isolated `config.toml` also drops those keys, top-level and inside `[features]`.
+- **Claude**: variables that silently rewrite the model, effort, thinking budget or rate-limit tier (`ANTHROPIC_MODEL`, `MAX_THINKING_TOKENS`, `CLAUDE_CODE_*_EFFORT`…) are removed case-insensitively; the machine's own login and routing variables (`ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`) are kept. `--bare`/`--restricted` are deliberately not used: they would take OAuth or the tools a round needs away with them.
+- **Gemini**: `--gemini-dir` isolates a managed Router turn's configuration directory; the CLI has no speed or billing switch (its `--effort` is the tier's reasoning strength), and a tier may not write `modelProvider` itself.
+- **dsh**: nothing can be pinned without taking the machine's own profile and login with it, and the declaration says so instead of pretending. Both route patches write `disabled: false`, because a machine profile that disabled a route stays disabled through a `config`-only patch (measured on 0.2.2-rc.5).
+
+`require-adapter-ambient-policy` in `npm run check:arch` keeps every adapter declaring this, and `tests/executor-ambient-policy.test.ts` holds the entry points to it. See the [architecture guide](docs/guide/architecture.md).
+
+</details>
+
+<details>
 <summary>Pluggable IM protocol (WeCom, WeChat, Feishu, Slack/Discord via <code>tycho-v1</code>)</summary>
 
 - **Built-in**: WeCom (official WebSocket long-connection, group `@bot`, approval cards) and Personal WeChat (zero-dep iLink QR scan).

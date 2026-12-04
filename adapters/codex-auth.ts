@@ -223,25 +223,53 @@ export function writeCodexAuthHome(targetHome: string, authJson: string): void {
   try { chmodSync(authPath, 0o600); } catch { /* Windows mode bits ignored */ }
 }
 
+// The machine's own config.toml as a round's isolated CODEX_HOME gets it: the desktop app's speed
+// and billing settings are dropped so an unattended round never silently inherits them (a machine's
+// interactive `service_tier = "ultrafast"` is measured to resolve as the user layer otherwise), and
+// the keyring is rewritten to the file store the leased auth.json is written to.
+//
+// The strip is section-aware: a key belongs to the section its own line is under, so
+// `[features] fast_mode` is dropped while `[desktop] service_tier` is left alone (the same name in
+// another section is another key). Comments as written, multi-line values, and the rest of the file
+// pass through untouched — a line inside a multi-line string is a value, not a key.
 export function normalizedConfigToml(text: string): string {
-  // Strip top-level `service_tier` (e.g. desktop `service_tier = "ultrafast"` / `"fast"`) so
-  // unattended background workers never silently inherit high-multiplier desktop speed tiers.
-  // Explicit tier overrides still apply via `-c service_tier=...` on the CLI.
-  // Also ensure a machine config that opted into OS keyring never overrides the leased auth.json.
   const lines = text.split(/\r?\n/);
-  let inSection = false;
   const out: string[] = [];
+  // The section a key's own line is under, and the multi-line string a value continues in.
+  let section: string | null = null;
+  let multiline: string | null = null;
   for (const line of lines) {
-    const trimmed = line.trim();
-    if (/^\[/.test(trimmed)) inSection = true;
-    if (!inSection && /^\s*service_tier\s*=/.test(line)) continue;
-    if (/^\s*cli_auth_credentials_store\s*=/.test(line)) {
+    if (multiline !== null) {
+      out.push(line);
+      if ((line.split(multiline).length - 1) % 2 === 1) multiline = null;
+      continue;
+    }
+    const header = /^\s*\[\[?\s*([^\]\s#]+)/.exec(line);
+    if (header) section = header[1]!;
+    const assignment = /^\s*([A-Za-z0-9_.-]+)\s*=/.exec(line);
+    const key = assignment?.[1];
+    if (key === 'cli_auth_credentials_store') {
       out.push('cli_auth_credentials_store = "file"');
       continue;
     }
+    const dropped = key !== undefined && (
+      (section === null && (key === 'service_tier' || key === 'features.fast_mode' || key === 'features.ultrafast_mode'))
+      || (section === 'features' && (key === 'fast_mode' || key === 'ultrafast_mode'))
+    );
+    if (dropped) continue;
     out.push(line);
+    if (key !== undefined) multiline = openedMultiline(line);
   }
   return out.join('\n');
+}
+
+// Whichever TOML multi-line delimiter this line opens and does not close again. Only an assignment
+// line is asked, so a `"""` in a comment opens nothing.
+function openedMultiline(line: string): string | null {
+  for (const delimiter of ['"""', "'''"] as const) {
+    if ((line.split(delimiter).length - 1) % 2 === 1) return delimiter;
+  }
+  return null;
 }
 
 function linkOrCopyDir(sourceDir: string, targetDir: string): void {
