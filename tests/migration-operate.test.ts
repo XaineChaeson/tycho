@@ -4,6 +4,7 @@
 // step's commit leaving a ledger between the two versions; and a backup of the new version
 // not verifying as a ledger.
 import assert from 'node:assert/strict';
+import { tierOverrides } from '../shared/tiers.ts';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -60,9 +61,9 @@ test('a version 36 ledger’s verify role moves to the operate tier, a role the 
   }
   const ledger = openLedger(path, { copyBeforeUpgrade: false });
   t.after(() => ledger.close());
-  // The substitute is a judgment, not a copy: a login with no operate content keeps exactly
-  // what it had, and its operate work runs on the execute content (roles-and-tiers.md).
-  assert.deepEqual({ ...ledger.getAccount('l1')!.tiers }, { standard: { kind: 'content', text: 'x' } });
+  // The migration keeps the stored content without writing any inherited defaults.
+  const login = ledger.getAccount('l1')!;
+  assert.deepEqual(tierOverrides(login.tiers, login.tierSources), { standard: { kind: 'content', text: 'x' } });
   assert.equal(ledger.getTask('k1').tier, 'light');
   ledger.close();
   assert.equal(verifySnapshot(path).get('schema_version'), String(SCHEMA_VERSION));

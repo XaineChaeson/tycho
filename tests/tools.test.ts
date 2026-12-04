@@ -498,9 +498,9 @@ test('list_logins says what each login runs with, of both kinds, whether a machi
   f.ledger.setProjectLogins(projectId, ['t1', 't2', ownId], USER);
   assert.deepEqual(JSON.parse((await call('list_logins')).text), [
     { id: 't1', kind: 'account', executor: 'claude', tiers: ['light', 'standard'], order: { light: 1, standard: 1 }, active_runs: 0, max_runs: null, status: '可用' },
-    { id: 't2', kind: 'account', executor: 'claude', tiers: ['light', 'standard'], tier_from: { light: 'standard' }, order: { light: 2, standard: 2 }, active_runs: 0, max_runs: null, status: '可用' },
+    { id: 't2', kind: 'account', executor: 'claude', tiers: ['light', 'standard'], order: { light: 2, standard: 2 }, active_runs: 0, max_runs: null, status: '可用' },
     // The fixture's own: h1's Claude Code, which h1 has not reported on yet.
-    { id: 'h1/claude', kind: 'machine', executor: 'claude', machine: 'h1', signed_in: null, tiers: ['light', 'standard'], tier_from: { light: 'standard' }, order: { light: 3, standard: 3 }, active_runs: 0, max_runs: null, status: '可用' },
+    { id: 'h1/claude', kind: 'machine', executor: 'claude', machine: 'h1', signed_in: null, tiers: ['light', 'standard'], order: { light: 3, standard: 3 }, active_runs: 0, max_runs: null, status: '可用' },
   ]);
   reports['h1/claude'] = { executor: 'claude', installed: true, version: 'v', logged_in: false };
   assert.equal((JSON.parse((await call('list_logins')).text) as { signed_in?: boolean | null }[])[2]!.signed_in, false);
@@ -517,6 +517,9 @@ test('list_logins says what each login runs with, of both kinds, whether a machi
 test('list_logins reports when a light task will use standard content', async (t) => {
   const { call, f, projectId } = setup(t);
   f.ledger.putAccount(OWN_OPERATE, USER, 'ref-t3');
+  f.force('UPDATE account SET tiers_json = ? WHERE id = ?', JSON.stringify({
+    standard: f.ledger.getAccount('t2')!.tiers.standard, light: { kind: 'ref', value: '/retired-light.json' },
+  }), 't2');
   f.ledger.setProjectLogins(projectId, ['t2', 't3'], USER);
   // Both orders name the accounts in the order they were added: t1, t2, t3.
   assert.deepEqual(JSON.parse((await call('list_logins')).text), [
