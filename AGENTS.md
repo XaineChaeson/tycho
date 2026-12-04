@@ -25,7 +25,7 @@
 - **主线只有一条：合 PR。** tycho 不把代码并进主机上的检出（`service/merge.ts`、`/api/tasks/:id/merge`、`/api/tasks/:id/integrate` 都已删）：仓库来源的活由执行器推分支、开 PR，进主线就是把那个 PR 合进去；工作目录来源的改动本来就在原地。PR 网址的形状和“恰好一项”只在 `shared/pull-request.ts` 判定，结算也读它；合入入口、任务页和服务都不再扫 `releases/` 下的 bundle，登记过的历史 bundle 只作为文件保留、可读，不产生新的。
 
 - 规则、brief、代码只写执行器和档位，不写模型名，不传 `-m`/`--model`。
-- **派发只用两个算力档。** `light`（轻量档）与 `standard`（标准档）在 `shared/tiers.ts` 中定义，任务默认使用标准档。每份登录分别配置各档的模型和推理强度。轻量档未配置时，`resolveTier` 取同一登录的标准档内容。
+- **派发只用两个算力档。** `light`（轻量档）与 `standard`（标准档）在 `shared/tiers.ts` 中定义，任务默认使用标准档。各档模型和推理强度在「设置 → 执行器默认档位」集中配置。账本读登录时按单档覆盖、Host 默认、适配器默认的顺序解析三类登录。轻量档仍缺时，`resolveTier` 取同一登录的标准档内容。旧覆盖原样保留，可按档恢复继承。派发将有效值写入 Run 快照。
 - **独立复核**以冻结产物、任务修订和异源执行器为依据。对复核任务，取源后销毁托管 GitHub Token，复核回执须含 verdict。原生 Harness 负责单机执行。
 - **来源与知识。** 任务按 bindingKey 钉来源，复核按冻结产物。知识只有一处：主机数据目录里的 Git Markdown Wiki（默认 `<dataDir>/wiki/`，零配置建库，历史页面按授权的提交读取），派发把常驻页正文和其余页目录随快照送达，超预算降级或截断。技能与它正交：`<dataDir>/skills/<slug>/SKILL.md` 加账本绑定，另有 Git 技能源。 [完整约束](docs/design/maintenance-contracts.md#来源与知识)
 

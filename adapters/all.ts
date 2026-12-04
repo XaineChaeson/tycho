@@ -9,7 +9,10 @@ import { geminiAdapter } from './gemini.ts';
 import type { Adapter, RouterSteerCapability } from './types.ts';
 import { compareVersions, versionOf } from './version.ts';
 
-export const ADAPTERS: Record<string, Adapter> = { claude: claudeAdapter, codex: codexAdapter, dsh: dshAdapter, gemini: geminiAdapter };
+const BUILTIN_ADAPTERS = { claude: claudeAdapter, codex: codexAdapter, dsh: dshAdapter, gemini: geminiAdapter };
+export type ExecutorId = keyof typeof BUILTIN_ADAPTERS;
+export const EXECUTOR_IDS = Object.keys(BUILTIN_ADAPTERS) as ExecutorId[];
+export const ADAPTERS: Record<string, Adapter> = BUILTIN_ADAPTERS;
 
 export function routerSteerForAdapter(
   adapter: Pick<Adapter, 'routerSteer'> | undefined,

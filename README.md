@@ -27,7 +27,7 @@ Tycho orchestrates the CLI agents you already use and pay for — **Claude Code*
 
 | When you need to… | What happens |
 | --- | --- |
-| Set a budget | Tasks default to `standard`. Choose `light` for routine work. Each login supplies the model and effort for its tiers. |
+| Set a budget | Tasks default to `standard`. Choose `light` for routine work. Set the model and effort per executor in **Settings → Executor defaults**. Managed, machine-local and pool logins inherit each tier unless you override it. |
 | Check project access | Open **Knowledge & Contracts** to see the project's Wiki pages, directory skills and skills reported by its machines. Manage access on the global Wiki and Skills pages. |
 | Browse the Wiki | Open **Wiki** and expand a project by name to find pages by title. Page details show who maintains each page and where it applies. |
 | Give a Worker context | In project chat, type `/` for skills or `@` for authorized Wiki pages, files, tasks, machines and pools. |

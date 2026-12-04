@@ -128,9 +128,12 @@ test('a preference whose login is used up falls back to the order instead of wai
 
 test('a preference naming a login without the tier is ignored, not waited on', async (t) => {
   const { f, dispatcher, order, make } = setup(t);
+  f.force('UPDATE account SET tiers_json = ? WHERE id = ?', JSON.stringify({
+    ...C.tiers, standard: { kind: 'ref', value: '/retired-standard.toml' },
+  }), C.id);
   f.ledger.setProjectLogins(f.projectId, [A.id, B.id, C.id], USER);
   order('standard', [C.id, B.id, A.id]);
-  const task = make({ tier: 'standard', prefer: { loginIds: [C.id], reason: '它只填了决策档' } });
+  const task = make({ tier: 'standard', prefer: { loginIds: [C.id], reason: '优先用这份登录' } });
   await dispatcher.tick();
   const [run] = f.ledger.listRuns(task.id);
   assert.equal(run!.login_id, B.id);

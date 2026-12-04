@@ -5,7 +5,7 @@
 // stays the one thing that is true (docs/design/roles-and-tiers.md).
 import { useId, useState, type ReactNode } from 'react';
 import { credentialText, modelText, tierText } from '@shared/labels.ts';
-import { TIERS, isTierId, tierDecl, tierLabel, type TierDecl, type TierId } from '@shared/tiers.ts';
+import { TIERS, isTierId, tierDecl, tierLabel, tierSourceLabel, type TierDecl, type TierId } from '@shared/tiers.ts';
 import type { TierFieldName } from '@shared/tier-form.ts';
 import { Details, Field, Mono, Note, Problem } from '@/components/bits';
 import { Badge } from '@/components/ui/badge';
@@ -18,7 +18,7 @@ import {
   type AccountForm, type TierEditor, type TierProblem, type TierRow,
 } from '@/lib/accounts';
 import { useI18n } from '@/lib/i18n';
-import type { Account, AccountModels, AccountsAndMachines, MachineCheck, MachineLogin, Tier } from '@/lib/types';
+import type { Account, AccountModels, AccountsAndMachines, LoginTierView, MachineCheck, MachineLogin, Tier } from '@/lib/types';
 
 // What one login's card is doing while the page is open: its open form, why the last change
 // failed, what the last save found wrong with the tier rows, and the last connection test.
@@ -64,6 +64,50 @@ export function TierBadges({ tiers, editor }: {
         );
       })}
     </span>
+  );
+}
+
+export function LoginTierRows({ login, editor, busy, onReset, onEdit }: {
+  login: LoginTierView;
+  editor: TierEditor | undefined;
+  busy: boolean;
+  onReset: (tier: TierId) => void;
+  onEdit?: (tier: TierId) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <dl className="grid gap-2">
+      {TIERS.map(({ id, label }) => {
+        const origin = login.tier_origins?.[id] ?? id;
+        const value = login.tiers[origin];
+        const source = login.tier_sources?.[origin];
+        const parsed = value && editor?.parse(value.text);
+        const model = parsed?.model;
+        return (
+          <div key={id} title={value?.text} className="grid gap-1 border-b border-border/60 pb-2 last:border-b-0 last:pb-0">
+            <dt className="text-xs font-semibold">{label}</dt>
+            <dd className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+              {value ? (
+                <span className="min-w-0 wrap-anywhere">
+                  {model ? <Mono>{model}</Mono> : value.text.trim() === '' || parsed?.effort
+                    ? t('acct.detail.defaultLocalConfig')
+                    : <Mono className="line-clamp-2">{value.text.trim()}</Mono>}
+                  {parsed?.effort ? <span className="text-muted-foreground"> · {t('acct.tier.effortValue', { effort: parsed.effort })}</span> : null}
+                </span>
+              ) : <span className="text-muted-foreground">{t('acct.tier.unconfigured')}</span>}
+              {source ? <span className="text-muted-foreground">{tierSourceLabel(source)}</span> : null}
+              {origin !== id ? <span className="text-muted-foreground">{t('acct.tier.standardFallback')}</span> : null}
+              {onEdit ? <Button type="button" size="sm" variant="ghost" disabled={busy} aria-label={`${t('common.edit')} · ${label}`} onClick={() => onEdit(id)}>{t('common.edit')}</Button> : null}
+              {login.tier_sources?.[id] === 'override' ? (
+                <Button type="button" size="sm" variant="ghost" disabled={busy} aria-label={`${t('acct.tier.restoreInheritance')} · ${label}`} onClick={() => onReset(id)}>
+                  {t('acct.tier.restoreInheritance')}
+                </Button>
+              ) : null}
+            </dd>
+          </div>
+        );
+      })}
+    </dl>
   );
 }
 
@@ -356,7 +400,7 @@ function ModelField({ value, models, disabled, onChange }: {
 // One of the tiers: what the page calls it and what it is for, and what this login
 // holds for it. A text the shape cannot read is shown as what it is, never as an empty line
 // that saving would then write over.
-function TierRowEditor({ owner, place, row, decl, editor, models, problem, disabled, onChange }: {
+export function TierRowEditor({ owner, place, row, decl, editor, models, problem, disabled, compact = false, onChange }: {
   owner: string;
   place: number;
   row: TierRow;
@@ -365,6 +409,7 @@ function TierRowEditor({ owner, place, row, decl, editor, models, problem, disab
   models: AccountModels | undefined;
   problem: string | null;
   disabled: boolean;
+  compact?: boolean;
   onChange: (change: Partial<TierRow>) => void;
 }) {
   const { t } = useI18n();
@@ -386,14 +431,14 @@ function TierRowEditor({ owner, place, row, decl, editor, models, problem, disab
   );
   const fallback = defaultEffortOf(models, values?.model ?? '');
   return (
-    <div role="group" aria-label={t('acct.form.tierPlaceAria', { place })} className={`${TIER_BOX} border-border`}>
-      <div>
+    <div role="group" aria-label={compact ? owner : t('acct.form.tierPlaceAria', { place })} className={compact ? 'grid w-full min-w-0 gap-2' : `${TIER_BOX} border-border`}>
+      {compact ? null : <div>
         <div className="flex flex-wrap items-baseline gap-x-2">
           <strong className="text-sm font-semibold">{decl.label}</strong>
           <Note className="text-xs">{decl.use}</Note>
         </div>
-        <Note className="mt-0.5 text-xs">{blank ? (row.held ? tierText.blankHeld : decl.id === 'light' ? tierText.blankOperate : tierText.blank) : t('acct.form.tierContentRecommend', { legend: tierText.legend, recommend: decl.recommend })}</Note>
-      </div>
+        <Note className="mt-0.5 text-xs">{blank ? (row.held ? tierText.blankHeld : t('acct.tier.inheritWhenEmpty')) : t('acct.form.tierContentRecommend', { legend: tierText.legend, recommend: decl.recommend })}</Note>
+      </div>}
       {editor ? (
         values === undefined ? <Note>{tierText.unreadable}</Note> : (
           <>
@@ -402,7 +447,7 @@ function TierRowEditor({ owner, place, row, decl, editor, models, problem, disab
                 <label key={field} className="grid gap-1">
                   <span className="text-xs text-muted-foreground">{tierText[field]}</span>
                   {field === 'effort' ? (
-                    <Select wrapperClassName="flex" value={values.effort} disabled={disabled || (noEffortSupported && values.effort === '')} onChange={(change) => set(field, change.target.value)}>
+                    <Select aria-label={tierText[field]} wrapperClassName="flex" value={values.effort} disabled={disabled || (noEffortSupported && values.effort === '')} onChange={(change) => set(field, change.target.value)}>
                       <Option value="">{noEffortSupported ? t('acct.form.effortUnsupportedOption') : fallback === undefined ? tierText.effortAny : modelText.defaultEffort(fallback)}</Option>
                       {/* A strength the model does not list is the owner's own: it stays, and is offered back. */}
                       {[...new Set([...efforts, values.effort])].filter((effort) => effort !== '').map((effort) => (
@@ -430,7 +475,7 @@ function TierRowEditor({ owner, place, row, decl, editor, models, problem, disab
       ) : null}
       <Details id={`tier-raw:${owner}:${place}`} summaryClassName="min-h-7 text-xs" title={<>{tierText.advanced}{advanced > 0 ? ` · ${tierText.advancedNote(advanced)}` : ''}</>}>
         <Textarea
-          aria-label={t('acct.form.tierContentAria', { place })}
+          aria-label={compact ? `${owner} · ${tierText.advanced}` : t('acct.form.tierContentAria', { place })}
           className="mt-1 max-h-[50vh] overflow-y-auto font-mono text-xs"
           rows={6}
           spellCheck={false}

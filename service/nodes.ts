@@ -1,3 +1,4 @@
+import { quotaPressureOf } from '../shared/dispatch-slots.ts';
 import { serviceManagerReport, type ServiceManagerReport } from '../shared/service-manager.ts';
 import type {NodeOutputReport} from '../shared/node-protocol.ts';
 import {outputReport} from './node-output.ts';
@@ -196,12 +197,11 @@ interface NodeLedger {
   noteMachineIdentity: Ledger['noteMachineIdentity'];
   // A machine's own login its executor refused comes back on a report probed after that.
   signedInAgain(loginId: string, probedAt: string): void;
-  // A login the machine reports signed in, and the owner has not set up here, is written with
-  // the tiers its adapter declares — unless the owner removed it in this registration.
+  // A newly discovered login inherits its tiers from the Host.
   adoptMachineLogin(machineId: string, executor: string, tiers: Record<string, Tier>, ctx: Ctx, identity?: ExecutorIdentity): { created: boolean };
   // What a machine read of one of its own logins' quota there (docs/design/usage.md §3): the
   // windows it named and the moment it read them, which is what decides whether they are news.
-  noteQuota(loginId: string, windows: readonly { window: string; used: number; resetsAt: string | null }[], readAt: string, resultChanged?: boolean): void;
+  noteQuota(loginId: string, windows: readonly { window: string; used: number; resetsAt: string | null }[], readAt: string, resultChanged?: boolean, order?: 'reading' | 'selection'): void;
   machineByNodeToken(hash: string): MachineRecord | undefined;
   machineByNodeId(nodeId: string): MachineRecord | undefined;
   getMachine(id: string): MachineRecord | undefined;
@@ -220,8 +220,7 @@ interface NodeLedger {
 
 export interface NodeOptions {
   ledger: NodeLedger;
-  // The tiers a machine's own login of this executor starts with when a report says it is
-  // signed in and the owner has not set it up, written by the adapter's declaration
+  // An adapter default identifies executors whose reported local login can be adopted
   // (docs/design/accounts-machines-decoupled.md). Undefined: this executor's login is the
   // owner's to set up, and a report never writes one.
   ownLoginTiers?: (executor: string) => Record<string, Tier> | undefined;
@@ -816,9 +815,16 @@ export function createNodes(options: NodeOptions) {
       if (quotaCandidates.length === 0) continue;
 
       let chosen: NonNullable<NodeExecutorStatus['quota']>;
-      if (!mixed) {
-        // Homogeneous pool: pick the freshest reading across members.
-        chosen = quotaCandidates.reduce((best, cur) => (Date.parse(cur.at) > Date.parse(best.at) ? cur : best));
+      const freshest = (best: NonNullable<NodeExecutorStatus['quota']>, reading: NonNullable<NodeExecutorStatus['quota']>) =>
+        Date.parse(reading.at) > Date.parse(best.at) ? reading : best;
+      // Paid wallets and unlimited gateways can both report used: 0. Preserve the latter's
+      // classification instead of using the ratio to break the tie.
+      const at = now();
+      const unlimited = quotaCandidates.filter((reading) => quotaPressureOf(reading.windows, at).kind === 'unlimited');
+      if (unlimited.length > 0) {
+        chosen = unlimited.reduce(freshest);
+      } else if (!mixed) {
+        chosen = quotaCandidates.reduce(freshest);
       } else {
         // Heterogeneous pool: pick the member with the lowest peak used ratio (best remaining headroom).
         const peakOf = (q: NonNullable<NodeExecutorStatus['quota']>): number =>
@@ -829,12 +835,13 @@ export function createNodes(options: NodeOptions) {
         const at = Date.parse(chosen.at);
         const value = JSON.stringify(chosen);
         const previous = latestQuotas.get(loginId);
-        const changed = Number.isFinite(at) && (!previous || at > previous.at || (at === previous.at && value !== previous.value));
+        const changed = value !== previous?.value;
         options.ledger.noteQuota(
           loginId,
           chosen.windows.map(({ window, used, resets_at: resetsAt }) => ({ window, used, resetsAt })),
           chosen.at,
           changed,
+          'selection',
         );
         if (changed) latestQuotas.set(loginId, { at, value });
       } catch (err) {
@@ -891,8 +898,8 @@ export function createNodes(options: NodeOptions) {
 
   // A machine's own login its executor refused comes back once the machine says, from a probe
   // made after the refusal, that the executor is signed in (the ledger compares the times).
-  // And a login the machine reports it can run, with none set up here, is adopted at once with
-  // the tiers its adapter declares (docs/design/accounts-machines-decoupled.md): the machine's
+  // And a login the machine reports it can run, with none set up here, is adopted with
+  // inherited tiers (docs/design/accounts-machines-decoupled.md): the machine's
   // own login is what it says it is, not something the owner has to declare twice. Whether
   // there is one to adopt is dispatch's own judgment of the same report (`ownLoginHere`), so
   // nothing is written that no round could ever use — an executor with no command that answers
@@ -915,7 +922,7 @@ export function createNodes(options: NodeOptions) {
           continue;
         }
         const tiers = options.ownLoginTiers?.(status.executor);
-        if (tiers !== undefined) options.ledger.adoptMachineLogin(machineId, status.executor, tiers, { actor: 'service' }, status.identity);
+        if (tiers !== undefined) options.ledger.adoptMachineLogin(machineId, status.executor, {}, { actor: 'service' }, status.identity);
       } catch (err) {
         log(`机器 ${machineId} 报告 ${status.executor} 已登录，没能记下：${String(err)}`);
       }

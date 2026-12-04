@@ -6,7 +6,7 @@ import { t as translate } from '@shared/i18n.ts';
 import { NEEDS_LOGIN_TEXT, credentialText, loginFull, loginStatusLine, machineLoginRefusedText, modelText, remainingPercent, tierDisplayLabel, tierText, usageReadLine } from '@shared/labels.ts';
 import { loginName, RETIRED_TIER_STANDING, takesTypedLogin } from '@shared/logins.ts';
 import { executorAuthState } from '@shared/node-protocol.ts';
-import { isTierId, TIERS, type TierId } from '@shared/tiers.ts';
+import { isTierId, tierDecl, TIERS, type TierId } from '@shared/tiers.ts';
 import { effectiveRouteOfLogin, executionPermissionSummary, type DispatchSlotsConfig, type TierDispatchSlots } from '@shared/dispatch-slots.ts';
 import { formatTime } from '@shared/time.ts';
 import { formatCompactTokens, formatProviderName, formatSpecialQuotaLabel } from '@/components/account-quota-popover';
@@ -20,7 +20,7 @@ import { AddAccountWindow } from '@/components/add-account';
 import { LineFields, sendableLine } from '@/components/provider-steps';
 import { ReloginWindow, type LoginTarget } from '@/components/claude-login';
 import { CodexReloginWindow } from '@/components/codex-login';
-import { BLANK_LOGIN, LoginEditor, type LoginDraft } from '@/components/login-form';
+import { BLANK_LOGIN, LoginEditor, LoginTierRows, TierRowEditor, type LoginDraft } from '@/components/login-form';
 import { MachineSignInSteps } from '@/components/machine-sign-in';
 import { Page, PageLead } from '@/components/page';
 import { Badge, type BadgeTone } from '@/components/ui/badge';
@@ -36,7 +36,7 @@ import { accountsQuery, LOGINS_CHANGE, settingsQuery } from '@/lib/queries';
 import { resolveLogicalAccounts, unsignedPoolsForExecutor, type ResolvedLogicalAccount } from '@/lib/logical-accounts';
 import { isActiveMachine, machineLoginPath, machineLoginStanding } from '@/lib/machines';
 import {
-  accountBody, formOf, loginSettingsBody, loginTierPatch, modelsLine, tierEditorOf, tierRefusal, withAccount, withField, type AccountForm,
+  accountBody, formOf, loginSettingsBody, loginTierPatch, loginTierReset, modelsLine, tierEditorOf, tierRefusal, withAccount, withField, type AccountForm,
 } from '@/lib/accounts';
 import type { Account, AccountModels, AccountsAndMachines, LoginTelemetry, Machine, MachineCheck, MachineLogin, PoolLoginView } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -757,6 +757,7 @@ function PoolLoginDetail({
   onRetry,
   onOpenPolicy,
   onSignInMember,
+  onSaveTier,
 }: {
   poolLogin: PoolLoginView;
   logical?: ResolvedLogicalAccount;
@@ -772,10 +773,13 @@ function PoolLoginDetail({
   onRetry: () => void;
   onOpenPolicy: () => void;
   onSignInMember: (machine: Machine) => void;
+  onSaveTier: (login: PoolLoginView, tier: TierId, text: string | null) => Promise<boolean>;
 }) {
   const { t } = useI18n();
   const pools = logical && logical.pools.length > 0 ? logical.pools : [poolLogin];
   const poolIdSet = new Set(pools.map((p) => p.pool_id));
+  const [editing, setEditing] = useState<{ id: string; tier: TierId; text: string } | null>(null);
+  const editor = tierEditorOf(page.tier_forms, poolLogin.executor);
   const totalMembers = pools.reduce((sum, p) => sum + p.member_count, 0);
   const onlineMembers = pools.reduce((sum, p) => sum + p.online_members, 0);
   const signedInMembers = pools.reduce((sum, p) => sum + p.signed_in_members, 0);
@@ -937,6 +941,38 @@ function PoolLoginDetail({
         {quotaError ? <Problem role="alert" className="text-xs">{quotaError}</Problem> : null}
       </div>
 
+      <div className="grid gap-3">
+        <h3 className="text-xs font-semibold text-muted-foreground">{t('acct.detail.tiersHeading')}</h3>
+        {pools.map((login) => (
+          <div key={login.id} className="grid gap-2">
+            {pools.length > 1 ? <p className="text-sm font-medium">{login.pool_name}</p> : null}
+            <LoginTierRows
+              login={login} editor={editor} busy={busy}
+              onReset={(tier) => { setEditing(null); void onSaveTier(login, tier, null); }}
+              onEdit={(tier) => setEditing({ id: login.id, tier, text: login.tiers[login.tier_origins?.[tier] ?? tier]?.text ?? '' })}
+            />
+            {editing?.id === login.id ? (
+              <form className="grid gap-2 rounded-lg border border-border p-3" onSubmit={(event) => {
+                event.preventDefault();
+                void onSaveTier(login, editing.tier, editing.text).then((saved) => { if (saved) setEditing(null); });
+              }}>
+                <TierRowEditor
+                  owner={login.id} place={TIERS.findIndex(({ id }) => id === editing.tier) + 1}
+                  decl={tierDecl(editing.tier)!} editor={editor} models={undefined}
+                  row={{ name: editing.tier, value: editing.text, held: true }}
+                  problem={null} disabled={busy}
+                  onChange={({ value }) => { if (value !== undefined) setEditing({ ...editing, text: value }); }}
+                />
+                <div className="flex gap-2">
+                  <Button type="submit" size="sm" disabled={busy}>{t('common.save')}</Button>
+                  <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(null)}>{t('common.cancel')}</Button>
+                </div>
+              </form>
+            ) : null}
+          </div>
+        ))}
+      </div>
+
       <TelemetrySummaryCard telemetry={telemetry} note={t('acct.pool.telemetryNote')} />
 
       <div className="grid gap-2">
@@ -1026,7 +1062,7 @@ function ownRailLabel(machine: Machine, login: MachineLogin): string {
   return translate('acct.rail.selectOwnAria', { label: parts.join(' · ') });
 }
 
-function LoginDetail({ row, page, slotsByTier, unsignedPools, draft, busy, failure, refreshingQuota, quotaError, onRename, onOpenPolicy, onRefreshQuota, onCheck, onRetry, onRelogin, onEdit, onToken, onDelete, onEditLinkedOwn, onDeleteLinkedOwn, onSignInPoolMember, onRetryPool }: {
+function LoginDetail({ row, page, slotsByTier, unsignedPools, draft, busy, failure, refreshingQuota, quotaError, onRename, onOpenPolicy, onRefreshQuota, onCheck, onRetry, onRelogin, onEdit, onToken, onDelete, onResetTier, onEditLinkedOwn, onDeleteLinkedOwn, onSignInPoolMember, onRetryPool }: {
   row: Extract<LoginRow, { kind: 'account' | 'machine' }>; page: AccountsAndMachines;
   slotsByTier: Record<TierId, TierDispatchSlots>;
   unsignedPools: readonly PoolLoginView[];
@@ -1034,6 +1070,7 @@ function LoginDetail({ row, page, slotsByTier, unsignedPools, draft, busy, failu
   refreshingQuota: boolean; quotaError: string | null; onRename: (nextName: string | null) => Promise<void>; onOpenPolicy: () => void; onRefreshQuota: () => void;
   onCheck: () => void; onRetry: () => void; onRelogin: (way: 'page' | 'device') => void;
   onEdit: () => void; onToken: () => void; onDelete: () => void;
+  onResetTier: (tier: TierId) => void;
   onEditLinkedOwn?: (member: OwnMember) => void;
   onDeleteLinkedOwn?: (member: OwnMember) => void;
   onSignInPoolMember: (machine: Machine, executor: string) => void;
@@ -1071,7 +1108,6 @@ function LoginDetail({ row, page, slotsByTier, unsignedPools, draft, busy, failu
   const editor = tierEditorOf(page.tier_forms, login.executor);
   const tierEntries = Object.entries(login.tiers ?? {});
   const staleTiers = tierEntries.filter(([tierName]) => !isTierId(tierName));
-  const shownTierIds = TIERS.map(({ id }) => id);
   const configuredCount = tierEntries.length;
 
   const perm = executionPermissionSummary(login.executor, login.permission_mode);
@@ -1297,36 +1333,7 @@ function LoginDetail({ row, page, slotsByTier, unsignedPools, draft, busy, failu
           <h3 className="text-xs font-semibold text-muted-foreground">{t('acct.detail.tiersHeading')}</h3>
           <span className="text-xs text-faint">{configuredCount > 0 ? t('acct.detail.tiersConfiguredCount', { count: configuredCount }) : t('acct.detail.tiersEmpty')}</span>
         </div>
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-          {shownTierIds.map((id) => {
-            const tier = login.tiers?.[id];
-            const tierName = tierDisplayLabel(id, locale);
-            if (!tier) {
-              return (
-                <div key={id} className="grid gap-1 rounded-lg border border-dashed border-border/80 bg-muted/25 px-3 py-2.5">
-                  <span className="text-xs font-medium text-muted-foreground">{tierName}</span>
-                  <span className="text-xs text-faint">{t('acct.tier.unconfigured')}</span>
-                </div>
-              );
-            }
-            const parsed = editor?.parse(tier.text);
-            return (
-              <div key={id} title={tier.text} className="grid content-start gap-1 rounded-lg border border-border bg-background/70 px-3 py-2.5">
-                <span className="text-xs font-semibold text-foreground">{tierName}</span>
-                {parsed?.model ? (
-                  <>
-                    <Mono className="text-xs font-medium text-foreground">{parsed.model}</Mono>
-                    {parsed.effort ? <span className="text-[11px] text-muted-foreground">{t('acct.tier.effortValue', { effort: parsed.effort })}</span> : null}
-                  </>
-                ) : tier.text.trim() === '' ? (
-                  <span className="text-xs text-muted-foreground">{t('acct.detail.defaultLocalConfig')}</span>
-                ) : (
-                  <Mono className="line-clamp-2 text-[11px] text-muted-foreground">{tier.text.trim()}</Mono>
-                )}
-              </div>
-            );
-          })}
-        </div>
+        <LoginTierRows login={login} editor={editor} busy={busy} onReset={onResetTier} />
         {staleTiers.length > 0 ? (
           <div className="grid gap-2">
             {staleTiers.map(([tierName, tier]) => (
@@ -1932,6 +1939,9 @@ export function AccountsPage() {
           onRetry={() => void retryPoolLogin(poolLogin.id)}
           onOpenPolicy={() => setActiveTab('policy')}
           onSignInMember={(machine) => setPoolSignInTarget({ machine, executor: poolLogin.executor })}
+          onSaveTier={(login, tier, text) => changeOwn(poolLogin.id, () => put(`/api/pools/${encodeURIComponent(login.pool_id)}`, {
+            tier_defaults: { [login.executor]: { [tier]: text === null ? null : { kind: 'content', text } } },
+          }))}
         />
       );
     }
@@ -1991,6 +2001,15 @@ export function AccountsPage() {
         onCheck={() => { if (account) void checkAccount(account.id); }}
         onRetry={() => { if (account) void retryAccount(account.id); else if (own) void changeOwn(row.key, () => post(machineLoginPath(own.machine, own.login) + '/retry'), 'retrying'); }}
         onRelogin={(way) => { if (account) setLoginTarget({ mode: 'relogin', account: account.id, name: account.name, way }); }}
+        onResetTier={(tier) => {
+          if (account) {
+            void changeAccount(row.key, () => put(`/api/accounts/${encodeURIComponent(account.id)}`, {
+              executor: account.executor, ...loginTierReset(account, tier),
+            }), (accounts, answer) => withAccount(accounts, (answer as { account: Account }).account));
+          } else if (own) {
+            void changeOwn(row.key, () => put(machineLoginPath(own.machine, own.login), loginTierReset(own.login, tier)));
+          }
+        }}
         onEdit={() => patch(row.key, { form: formOf(account ?? own!.login), confirm: false, error: null, tierProblem: null })}
         onToken={() => { if (account) { dropCredential(account.id); setTokenFor(account.id); } }}
         onDelete={() => { patch(row.key, { confirm: false, error: null }); if (account) setDeleting(account.id); else setOwnRemoving(row.key); }}

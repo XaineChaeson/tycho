@@ -9,7 +9,7 @@ import { InputError } from '../service/errors.ts';
 import type { TaskRow } from '../service/ledger.ts';
 import { RECEIPT_STATUSES } from '../shared/labels.ts';
 import type { HistoricalRole, HistoricalAccess, TierSource } from '../shared/historical-run.ts';
-import { isTierId, resolveTaskTier, resolveTier, type TierId, type TierValue } from '../shared/tiers.ts';
+import { isTierId, resolveTaskTier, resolveTier, tierOverrides, type ResolvedLoginTiers, type TierId, type TierValue } from '../shared/tiers.ts';
 import type { ReviewOf, SameExecutor } from '../shared/review.ts';
 import { parseReviewOf } from '../service/review.ts';
 import { loginName, type RetiredTier } from '../shared/logins.ts';
@@ -37,6 +37,7 @@ export interface Login {
   // An account that is a line to a model service (Adapter.provider): the line, without its key.
   provider?: Provider;
   tiers: Record<string, Tier>;
+  tierSources?: ResolvedLoginTiers<Tier>['tierSources'];
   // Tiers it holds in a shape no round can be given (shared/logins.ts): read out with the
   // login so that what is said about them comes from one place. Absent when there are none.
   retiredTiers?: RetiredTier[];
@@ -111,7 +112,7 @@ interface MachineScope {
 export interface LoginStore<L extends Login = Login> { get(id: string): L | undefined; list(): L[]; }
 export type AccountStore = LoginStore<Account>;
 export interface MachineStore { get(id: string): Machine | undefined; list(): Machine[]; }
-// A login as a snapshot records it and as createRun compares it with the ledger's.
+// A login's own settings as recorded in a snapshot. The effective tier is frozen separately.
 export interface LoginConfig {
   executor: string;
   machine: string | null;
@@ -138,12 +139,12 @@ export function runOnMachine(run: { machine_id: string | null; node_id: string |
   return uid !== undefined && uid === machine.uid && run.machine_id === machine.id && run.node_id !== null && run.node_id === machine.nodeId;
 }
 
-export function loginConfig({ executor, machine, poolId, tiers, permissionMode, timeoutMs, maxRuns, provider }: Login): LoginConfig {
+export function loginConfig({ executor, machine, poolId, tiers, tierSources, permissionMode, timeoutMs, maxRuns, provider }: Login): LoginConfig {
   return {
     executor,
     machine: machine ?? null,
     ...(poolId === undefined ? {} : { pool: poolId }),
-    tiers: { ...tiers },
+    tiers: { ...tierOverrides(tiers, tierSources) },
     permission_mode: permissionMode ?? null,
     timeout_ms: timeoutMs ?? null,
     max_runs: maxRuns ?? null,

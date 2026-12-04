@@ -30,10 +30,45 @@ import { Db, SCHEMA_VERSION } from '../service/db.ts';
 import { openLedger } from '../service/ledger.ts';
 import { poolLoginId, parsePoolLoginId } from '../shared/node-pools.ts';
 import { NODE_PROTOCOL } from '../shared/node-protocol.ts';
+import { quotaPressureOf } from '../shared/dispatch-slots.ts';
+import { pickLogin } from '../service/pick.ts';
 import { consoleApp } from './console-helpers.ts';
 import { DISPATCH_TUNED, fixture, noAccept, NODES_TUNED, USER, type Fixture } from './helpers.ts';
 
 const hashOf = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+test('pool aggregates an observed unlimited gateway ahead of paid routes with the same used ratio', async (t) => {
+  const { ledger } = fixture(t);
+  const nodes = createNodes({ ledger, ...NODES_TUNED, pollHoldMs: () => 1 });
+  const { token } = ledger.nodePools.createPool({ id: 'compute', name: 'Compute', trust_local_executors: ['dsh'] }, USER);
+  const now = Date.now();
+  const poolId = poolLoginId('compute', 'dsh');
+  const pressure = () => quotaPressureOf(ledger.loginState(poolId).usage, now);
+  const member = (name: string, id: string) => {
+    const facts = { node_id: id.repeat(32), name, hostname: name, platform: 'linux' };
+    const joined = nodes.redeemPool(facts, { pool_id: 'compute', token, secret: id.repeat(64) }, USER);
+    assert.equal(joined.state, 'approved');
+    return (windows: { window: string; used: number; resets_at: null }[], readAt: number) =>
+      nodes.poll(joined.machine_id, { facts, runs: [], executors: {
+        at: new Date(now).toISOString(),
+        executors: [{ executor: 'dsh', installed: true, logged_in: null, identity: { quotaOwner: 'v1:' + id.repeat(64) },
+          quota: { at: new Date(readAt).toISOString(), windows } }],
+      }});
+  };
+  const paid = member('paid', 'a');
+  const free = member('free', 'b');
+  assert.equal(pressure().pressure, 0.65);
+  await paid([{ window: 'balance:CNY:42', used: 0, resets_at: null }], now);
+  assert.equal(pressure().pressure, 0.75);
+  await free([{ window: 'gateway_unlimited:gateway:$400', used: 0, resets_at: null }], now - 1000);
+  assert.equal(pressure().pressure, 0.20);
+  assert.deepEqual(pickLogin([
+    { id: 'subscription', active: 0, pressure: 0.40 },
+    { id: poolId, active: 0, pressure: pressure().pressure },
+  ], { lead: 0, now, warnAt: 0.9 }), { pick: poolId });
+  await free([{ window: 'balance:CNY:10', used: 0, resets_at: null }], now + 1000);
+  assert.equal(pressure().pressure, 0.75);
+});
 
 function poolRetirement(f: Fixture) {
   const { ledger } = f;

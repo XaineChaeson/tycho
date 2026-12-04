@@ -87,6 +87,7 @@ import {
 import { loginRefused, machineEnds, materialEnd, NotFoundError, restingUntil, loginMissing, threadLifecycleOf, unconfirmedSince, unknownFrom, unreachableSince, unverifiableReason, usageNow, type MachineRetainedFact } from './ledger.ts';
 import { readTaskDiff } from './diff.ts';
 import { ownLoginHere, reportedAuthState } from './executor-status.ts';
+import type { PoolTierDefaultsPatch } from './node-pools.ts';
 import { parsePoolLoginId, poolMemberVersion, poolVersionCounts, type UnfinishedTaskRef } from '../shared/node-pools.ts';
 import { classifyMachine, isUnreviewedAiDecision, taskBucketOf, type AttentionOwner, type TaskBucket } from '../shared/task-semantics.ts';
 import { buildLogicalLoginAliasMap, computeFleetMachineCounts, resolveBackendLogicalAccounts, type BackendMachineInput } from './logical-accounts.ts';
@@ -2576,6 +2577,12 @@ export function createHttp(options: HttpOptions) {
   // Every tier goes out as the value the ledger holds, kind and all: a page that cannot
   // tell content from a place on the machine would write one back as the other. A bare
   // string is still taken on the way in as the place it always was.
+  const tierView = (login: Pick<Login, 'tiers' | 'tierSources'>) => ({
+    tiers: login.tiers,
+    tier_sources: login.tierSources,
+    tier_origins: Object.fromEntries(TIER_IDS.map((tier) => [tier, resolveTier(tier, login)?.from ?? null])),
+  });
+
   function accountView(
     account: AccountRecord,
     batch?: { activeRunsByLogin?: ReadonlyMap<string, number>; queuedTasks?: readonly TaskRow[] },
@@ -2599,9 +2606,8 @@ export function createHttp(options: HttpOptions) {
       expected_expiry: expected,
       // Whether this account may be the Router: the settings page lists only these.
       can_route: account.canRoute === true,
-      tiers: account.tiers,
+      ...tierView(account),
       config_version: ledger.loginConfigVersion(account.id),
-      tier_origins: Object.fromEntries(TIER_IDS.map(key => [key, resolveTier(key, account)?.from ?? null])),
       // Tiers held in a shape no round can be given, said as the ledger read them (shared/logins.ts).
       ...(account.retiredTiers ? { retired_tiers: account.retiredTiers } : {}),
       permission_mode: account.permissionMode ?? null,
@@ -2667,7 +2673,7 @@ export function createHttp(options: HttpOptions) {
       pool_name: pool?.name ?? poolId,
       executor: login.executor,
       project_ids: pool?.projectIds ?? null,
-      tiers: { ...login.tiers },
+      ...tierView(login),
       permission_mode: login.permissionMode ?? null,
       timeout_ms: login.timeoutMs ?? null,
       max_runs: login.maxRuns ?? (typeof ledger.getPoolLoginMaxRuns === 'function' ? ledger.getPoolLoginMaxRuns(login.id) : null),
@@ -4572,8 +4578,7 @@ export function createHttp(options: HttpOptions) {
       configured: held !== undefined,
       can_route: (options.accounts.canRoute?.(executor) ?? false) && machine.id === ledger.hostMachine(),
       router_reason: machine.id !== ledger.hostMachine() ? '不在主机上' : null,
-      tiers: held?.tiers ?? {},
-      ...(held ? { config_version: ledger.loginConfigVersion(held.id), tier_origins: Object.fromEntries(TIER_IDS.map(key => [key, resolveTier(key, held)?.from ?? null])) } : {}),
+      ...(held ? { ...tierView(held), config_version: ledger.loginConfigVersion(held.id) } : { tiers: {} }),
       ...(held?.retiredTiers ? { retired_tiers: held.retiredTiers } : {}),
       permission_mode: held?.permissionMode ?? null,
       timeout_ms: held?.timeoutMs ?? null,
@@ -6070,7 +6075,7 @@ export function createHttp(options: HttpOptions) {
           project_ids: body.project_ids as string[] | null | undefined,
           max_nodes: body.max_nodes as number | null | undefined,
           trust_local_executors: body.trust_local_executors as string[] | null | undefined,
-          tier_defaults: body.tier_defaults as Record<string, Record<string, Tier>> | null | undefined,
+          tier_defaults: body.tier_defaults as PoolTierDefaultsPatch | undefined,
           token_ttl_ms: body.token_ttl_ms as number | null | undefined,
         }, { actor: CONSOLE_ACTOR });
         stream.publish('changed', {});
@@ -6092,7 +6097,7 @@ export function createHttp(options: HttpOptions) {
           ...(body.project_ids !== undefined ? { project_ids: body.project_ids as string[] | null } : {}),
           ...(body.max_nodes !== undefined ? { max_nodes: body.max_nodes as number | null } : {}),
           ...(body.trust_local_executors !== undefined ? { trust_local_executors: body.trust_local_executors as string[] | null } : {}),
-          ...(body.tier_defaults !== undefined ? { tier_defaults: body.tier_defaults as Record<string, Record<string, Tier>> | null } : {}),
+          ...(body.tier_defaults !== undefined ? { tier_defaults: body.tier_defaults as PoolTierDefaultsPatch } : {}),
         }, { actor: CONSOLE_ACTOR });
         stream.publish('changed', {});
         sendJson(response, 200, {

@@ -33,10 +33,12 @@ Tycho 既服务长期在线的固定机器（工作站、笔记本、常驻服�
 - **`project_ids_json`**：允许使用该池的项目白名单；`NULL` 表示全部项目可用。
 - **`max_nodes`**：可选的在线节点上限；**默认 `NULL`（不限）**，由主人按自身资源自由决定，绝不硬编码死上限。
 - **`token_hash` / `token_prefix` / `token_expires_at`**：可轮换、可随时吊销的池级接入凭据（SHA-256 存账本，明文仅签发/轮换时展示一次）。凭池凭据加入的节点免 6 位码放行，彻底消除人工审批风暴。
-- **`trust_local_executors_json` + `tier_defaults_json`**：默认关闭（仅允许 Host 托管账号）。主人显式开启后，该池合成**每个受信任执行器仅 1 条稳定逻辑登录**（`pool:<pool_id>:<executor>`，档位取 `tier_defaults_json` 或适配器默认档位）：
+- **`trust_local_executors_json` + `tier_defaults_json`**：默认关闭（仅允许 Host 托管账号）。主人显式开启后，该池合成**每个受信任执行器仅 1 条稳定逻辑登录**（`pool:<pool_id>:<executor>`，档位按[登录的有效档位](roles-and-tiers.md#登录的有效档位)解析，`tier_defaults_json` 仅存本池覆盖）：
   - 临时池节点报告本地执行器已登录时，**不写入 `machine_login` 表**，彻底杜绝账号页膨胀；
   - 执行时 `credential: null`，完全使用节点本地已登录凭据，内部网关/本地密钥零出节点；
   - 用量页按 `pool:<pool_id>:<executor>` 聚合统计，不再碎片化成几十条已注销节点账号。
+
+池逻辑登录的额度从在线可用成员的读取结果中选择。发现无限网关额度时优先采用对应报告，保留该报告的读取时间。
 
 ### 2.2 `machine` 池成员元数据（仅新增 5 个可空列）
 对现有 `machine` 表纯增 5 个可空列（已有常驻机器全为 `NULL`，零侵入）：

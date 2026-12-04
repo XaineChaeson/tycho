@@ -10,9 +10,11 @@ import { DEFAULT_LOCALE, normalizeLocale } from '@shared/i18n.ts';
 import { changedByText, projectRouterErrors, routerLine, tierText } from '@shared/labels.ts';
 import { loginName } from '@shared/logins.ts';
 import { formatTime } from '@shared/time.ts';
-import { TIER_IDS, isTierId, tierLabel, tierValueFrom, type TierId } from '@shared/tiers.ts';
+import { TIER_IDS, isTierId, tierDecl, tierLabel, tierValueFrom, type TierId } from '@shared/tiers.ts';
 import { Copyable, Fact, Facts, HashLink, Note, Problem } from '@/components/bits';
 import { Badge } from '@/components/ui/badge';
+import { TierRowEditor } from '@/components/login-form';
+import { tierEditorOf } from '@/lib/accounts';
 import { ConfigProposalsCard } from '@/components/config-proposals-card';
 import { GitHubSetup } from '@/components/github-setup';
 import { HostUpdateCard } from '@/components/host-update-card';
@@ -33,7 +35,7 @@ import { useI18n } from '@/lib/i18n';
 import { accountsQuery, hostUpdateQuery, settingsQuery, stateQuery } from '@/lib/queries';
 import { isNumber, sameSetting, settingField, settingShown, settingValue, unitLabel, type LoginChoice } from '@/lib/settings';
 import { loginChoices } from '@/lib/logins';
-import type { Account, Setting, SettingsPage as Listing, Tier } from '@/lib/types';
+import type { Account, AccountsAndMachines, Setting, SettingsPage as Listing, Tier } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 const LEGACY_DISPATCH_KEYS = new Set([
@@ -101,12 +103,14 @@ const PATHS = ['file', 'directory', 'url'];
 type Translate = ReturnType<typeof useI18n>['t'];
 
 function displayGroup(group: string, t: Translate): string {
+  if (group === '执行器默认档位') return t('set.executorTiers.title'); // i18n-ignore
   const key = GROUP_LABEL_KEYS[group];
   return key ? t(key) : group;
 }
 
-function itemTitle(item: Pick<Setting, 'key' | 'title'>, locale: string, hasOverride: boolean, t: Translate): string {
+function itemTitle(item: Pick<Setting, 'key' | 'title' | 'tier' | 'executor'>, locale: string, hasOverride: boolean, t: Translate): string {
   if (item.key === 'ui.locale') return t('settings.languageTitle');
+  if (item.tier && item.executor) return `${item.executor} · ${tierLabel(item.tier)}`;
   if (locale !== DEFAULT_LOCALE || hasOverride) {
     const key = `set.item.${item.key}.title`;
     const translated = t(key);
@@ -115,8 +119,9 @@ function itemTitle(item: Pick<Setting, 'key' | 'title'>, locale: string, hasOver
   return item.title;
 }
 
-function itemHelp(item: Pick<Setting, 'key' | 'help'>, locale: string, hasOverride: boolean, t: Translate): string {
+function itemHelp(item: Pick<Setting, 'key' | 'help' | 'tier'>, locale: string, hasOverride: boolean, t: Translate): string {
   if (item.key === 'ui.locale') return t('settings.languageHint');
+  if (item.tier) return t('set.executorTiers.help');
   if (locale !== DEFAULT_LOCALE || hasOverride) {
     const key = `set.item.${item.key}.help`;
     const translated = t(key);
@@ -125,7 +130,8 @@ function itemHelp(item: Pick<Setting, 'key' | 'help'>, locale: string, hasOverri
   return item.help;
 }
 
-function itemEmpty(item: Pick<Setting, 'key' | 'empty'>, locale: string, hasOverride: boolean, t: Translate): string | undefined {
+function itemEmpty(item: Pick<Setting, 'key' | 'empty' | 'tier'>, locale: string, hasOverride: boolean, t: Translate): string | undefined {
+  if (item.tier) return t('set.executorTiers.empty');
   if (item.empty === undefined) return undefined;
   if (locale !== DEFAULT_LOCALE || hasOverride) {
     const key = `set.item.${item.key}.empty`;
@@ -238,7 +244,7 @@ function Row({ id, label, current, summary, help, extra, control, actions, failu
   );
 }
 
-function SettingRow({ item, current, draft, saving, saved, busy, save, edit, accounts, logins, bound }: {
+function SettingRow({ item, current, draft, saving, saved, busy, save, edit, accounts, logins, bound, tierForms }: {
   item: Setting;
   current: boolean;
   draft: Draft;
@@ -253,6 +259,7 @@ function SettingRow({ item, current, draft, saving, saved, busy, save, edit, acc
   logins: LoginChoice[];
   // The account the tier row is about: the account row's draft, or the account saved.
   bound: string;
+  tierForms?: AccountsAndMachines['tier_forms'] | undefined;
 }) {
   const { locale, pack, packs, t } = useI18n();
   const hasOverride = Boolean(pack?.hasOverride);
@@ -272,6 +279,7 @@ function SettingRow({ item, current, draft, saving, saved, busy, save, edit, acc
     const found = packs.find((p) => p.id === choice);
     return found ? `${found.nativeName} (${found.id})` : choice;
   };
+  const decl = item.tier === undefined ? undefined : tierDecl(item.tier);
   const options = picked ? routerChoices(item.key, accounts, bound, t, resolvedEmpty, held)
     : item.key === 'ui.locale' ? packs.map((p): [string, string] => [p.id, `${p.nativeName} (${p.id})`])
     : item.type === 'choice' ? (item.choices ?? []).map((choice): [string, string] => [choice, choice])
@@ -422,7 +430,15 @@ function SettingRow({ item, current, draft, saving, saved, busy, save, edit, acc
               />
             </div>
           );
-        })() : options ? (
+        })() : decl && item.executor ? (
+          <TierRowEditor
+            compact owner={label} place={TIER_IDS.indexOf(decl.id) + 1} decl={decl}
+            row={{ name: decl.id, value: field, held: held !== '' }}
+            editor={tierEditorOf(tierForms ?? {}, item.executor)}
+            models={undefined} problem={null} disabled={busy}
+            onChange={({ value }) => { if (value !== undefined) edit(item.key, value); }}
+          />
+        ) : options ? (
           <Select aria-label={label} wrapperClassName="min-w-24 flex-1" className="w-full" value={field} disabled={mine || closed} onChange={(event) => edit(item.key, event.target.value)}>
             {options.map(([value, shown]) => <Option key={value} value={value} disabled={item.key === ROUTER_ACCOUNT && accounts?.find(({ id }) => id === value)?.can_route === false}>{shown}</Option>)}
           </Select>
@@ -807,6 +823,7 @@ export function SettingsPage() {
         }
         return { ...page, ...patchResult };
       });
+      if (key.startsWith('tier.default.')) void queryClient.invalidateQueries({ queryKey: accountsQuery.queryKey });
       if (key === 'ui.locale') {
         if (nextLocale) setLocale(normalizeLocale(nextLocale));
         void queryClient.invalidateQueries({ queryKey: stateQuery.queryKey });
@@ -859,7 +876,7 @@ export function SettingsPage() {
     );
   }
 
-  const row = { saving, saved, busy: change.busy, save, edit };
+  const row = { saving, saved, busy: change.busy, save, edit, tierForms: accounts?.tier_forms };
   const all = data.settings;
   // The account the tier row is about: the account row's draft while it is being edited,
   // otherwise the account the list says is saved.

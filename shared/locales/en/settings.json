@@ -1,4 +1,7 @@
 {
+  "set.executorTiers.title": "Executor defaults",
+  "set.executorTiers.help": "Logins that inherit this tier use the new setting on their next run. Clear the override to use the adapter default.",
+  "set.executorTiers.empty": "Adapter default",
   "set.saving": "Saving",
   "set.retryRead": "Retry",
   "set.disconnect": "Disconnect",
