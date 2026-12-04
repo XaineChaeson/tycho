@@ -29,6 +29,7 @@ Tycho 直接编排你本机与服务器上已有的原生 CLI —— **Claude Co
 | --- | --- |
 | 选择预算 | 任务默认 `standard`，例行工作可选 `light`。各登录分别配置对应的模型和推理强度。 |
 | 核对项目权限 | 在项目的「知识与契约」查看可见的 Wiki 页面、生效的目录技能和授权机器上报的本地技能。要调整配置，进入全局「知识库」或「技能」。 |
+| 浏览 Wiki | 在「知识库」按项目名展开目录，再按页面标题查找。页面详情显示维护者和适用范围。 |
 | 指定上下文 | 在项目聊天框输入 `/` 选技能，用 `@` 引用项目可见的 Wiki 页面、文件、任务、机器或算力池。 |
 | 重试机器托管的分管 | 托管机器未收到回合时，分管保留消息并自动重试。也可在项目对话中选中该分管，点「立即重试本分管」。其他负责人继续工作。 |
 | 检查机器 | 机器页分别列出 Host 托管途径、非系统服务托管在线提示与本机 CLI 登录。算力池「需处理」仅计换版失败与协议不兼容（兼容版本差降灰显示），成员未收口任务排除 `running` 且可点直达详情，退役实例可标记已销毁或保留外部实例；CLI 可更新项与常驻机版本矩阵逐项对应。 |
@@ -82,7 +83,7 @@ loginctl enable-linger "$USER"  # 退出 SSH 后持续在线
 tycho open --print              # 打印一次性登录链接
 ```
 
-用 Nginx 或 Caddy 给 `http://127.0.0.1:8787` 配置 HTTPS 反代（务必开启 `proxy_buffering off;` 保障 SSE），在控制台 **「设置 › 服务 › 对外地址」** 填入 `https://tycho.example.com`，随后在任意电脑一键接入：
+用 Nginx 或 Caddy 给 `http://127.0.0.1:8787` 配置 HTTPS 反代。Nginx 使用 `proxy_buffering off;` 转发 SSE，并设 `client_max_body_size 0;` 以支持上传。大小限制见 [远程访问指南](docs/guide/remote-access.md)。在控制台 **「设置 › 服务 › 对外地址」** 填入 `https://tycho.example.com`，随后在任意电脑一键接入：
 
 ```bash
 tycho node join --to https://tycho.example.com

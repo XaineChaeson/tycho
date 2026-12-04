@@ -29,6 +29,7 @@ Tycho orchestrates the CLI agents you already use and pay for — **Claude Code*
 | --- | --- |
 | Set a budget | Tasks default to `standard`. Choose `light` for routine work. Each login supplies the model and effort for its tiers. |
 | Check project access | Open **Knowledge & Contracts** to see the project's Wiki pages, directory skills and skills reported by its machines. Manage access on the global Wiki and Skills pages. |
+| Browse the Wiki | Open **Wiki** and expand a project by name to find pages by title. Page details show who maintains each page and where it applies. |
 | Give a Worker context | In project chat, type `/` for skills or `@` for authorized Wiki pages, files, tasks, machines and pools. |
 | Retry a machine-hosted lead | If its machine never received the turn, the lead keeps the message and retries automatically. Open that lead in project chat to retry now. Other leads keep working. |
 | Check a machine | Open Machines to see Host-managed coverage, unmanaged online service hints, and local CLI sign-in separately. Pool action counts only track upgrade failures and protocol mismatches (compatible non-auto-updating drift stays low-noise), member unfinished tasks exclude `running` with direct links, and retired instances can be confirmed destroyed or marked retained. CLI update counts use the permanent-machine matrix. |
@@ -82,7 +83,7 @@ loginctl enable-linger "$USER"  # keeps Host alive after SSH logout
 tycho open --print              # prints a one-time login link
 ```
 
-Put Nginx or Caddy HTTPS in front of `http://127.0.0.1:8787` (with `proxy_buffering off;` for SSE), set **Settings › Service › Public URL** to `https://tycho.example.com`, then join any remote machine:
+Put Nginx or Caddy HTTPS in front of `http://127.0.0.1:8787`. In Nginx, use `proxy_buffering off;` for SSE and `client_max_body_size 0;` for uploads. See the [remote access guide](docs/guide/remote-access.md) for request limits. Set **Settings › Service › Public URL** to `https://tycho.example.com`, then join any remote machine:
 
 ```bash
 tycho node join --to https://tycho.example.com
