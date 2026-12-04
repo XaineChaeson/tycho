@@ -17,6 +17,7 @@ import { openLedger } from '../service/ledger.ts';
 import { startService } from '../service/main.ts';
 import { createTools } from '../service/tools.ts';
 import { fakeRemote } from '../tests/fake-remote.ts';
+import { MESSAGE_REQUEST_HEADER } from '../shared/contracts/messages.ts';
 import { claudeTier, codexTier, machineLogin, memoryLogins, noAccept, OUTPUT_AVAILABLE, seed, signedInEverywhere, testMachine } from '../tests/helpers.ts';
 import { signIn, until } from '../tests/stage.ts';
 
@@ -974,6 +975,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     close() { streams.delete(this); }
   }
   window.EventSource = DemoEventSource;
+  setInterval(() => emitSSE('ping', {}), 15000);
 
   function jsonRes(obj, status = 200) {
     return new Response(JSON.stringify(obj), {
@@ -1006,7 +1008,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     emitSSE('message', msg);
   }
 
-  function handleSendMessage(body) {
+  function handleSendMessage(body, externalId) {
     const projectId = body.project_id || DEFAULT_PROJECT;
     const text = String(body.text || '').trim();
     const conv = db['/api/projects/' + projectId + '/conversation'];
@@ -1015,7 +1017,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     const inId = uid('msg_in');
     const inMsg = {
       id: inId, created_at: now, direction: 'in', channel: 'console',
-      external_id: 'demo:' + inId, actor: 'owner', text, references: body.references || [], state: 'processing', final: 1,
+      external_id: externalId || ('demo:' + inId), actor: 'owner', text, references: body.references || [], state: 'processing', final: 1,
       project_id: projectId, segment_id: segId,
     };
     appendMessage(projectId, inMsg);
@@ -1117,7 +1119,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
 
     // Handle live interactive mutations
     if (method === 'POST' && parsed.pathname === '/api/messages') {
-      return handleSendMessage(body);
+      return handleSendMessage(body, new Headers(init?.headers).get(${JSON.stringify(MESSAGE_REQUEST_HEADER)}));
     }
     if (method === 'POST' && parsed.pathname === '/api/quota/refresh') {
       return jsonRes(deepClone(db['/api/quota'] || { logins: [], refreshed_at: new Date().toISOString() }));

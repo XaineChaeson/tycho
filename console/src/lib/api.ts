@@ -1,3 +1,4 @@
+import { MESSAGE_REQUEST_HEADER } from '@shared/contracts/messages.ts';
 import { t } from '@shared/i18n.ts';
 import type { ProjectFileKind, ProjectFileSummary } from './types.ts';
 
@@ -45,6 +46,27 @@ export async function api<T = unknown>(path: string, init?: RequestInit): Promis
 
 const json = (method: string) => <T = unknown>(path: string, body: unknown = {}): Promise<T> =>
   api<T>(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+const MESSAGE_TIMEOUT_MS = 15_000;
+
+export async function postMessage(body: unknown, externalId: string): Promise<{ id: string }> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), MESSAGE_TIMEOUT_MS);
+  try {
+    const response = await api<{ id?: unknown } | null>('/api/messages', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', [MESSAGE_REQUEST_HEADER]: externalId },
+      body: JSON.stringify(body), signal: controller.signal,
+    });
+    if (typeof response?.id !== 'string' || response.id === '') throw new Error(t('core.api.unreadableResponse'));
+    return { id: response.id };
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error(t('core.api.messageTimeout'));
+    if (error instanceof TypeError) throw new Error(t('core.api.messageNetworkError'));
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 export const post = json('POST');
 export const put = json('PUT');
