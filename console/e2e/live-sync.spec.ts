@@ -93,13 +93,17 @@ test('real browser sign-in, core route navigation, and live SSE cross-view sync 
 
   await page.goto(`${stage.url}/#/settings/tier.default.codex.standard`);
   const defaultTier = page.locator('[id="setting-tier.default.codex.standard"]');
-  await defaultTier.getByLabel('模型', { exact: true }).fill('tier-e2e');
-  await defaultTier.getByLabel('推理强度', { exact: true }).selectOption('high');
+  const model = defaultTier.getByLabel('模型', { exact: true });
+  const effort = defaultTier.getByRole('combobox', { name: '推理强度', exact: true });
+  await expect(model).toBeVisible();
+  await expect(effort).toBeVisible();
+  await model.fill('tier-e2e');
+  await effort.selectOption('high');
   await defaultTier.getByRole('button', { name: '保存', exact: true }).click();
   await expect(defaultTier.getByRole('status')).toHaveText('已保存');
   await page.reload();
-  await expect(defaultTier.getByLabel('模型', { exact: true })).toHaveValue('tier-e2e');
-  await expect(defaultTier.getByLabel('推理强度', { exact: true })).toHaveValue('high');
+  await expect(model).toHaveValue('tier-e2e');
+  await expect(effort).toHaveValue('high');
   await page.screenshot({ path: test.info().outputPath('executor-defaults.png') });
 
   // 3. Live SSE synchronization test: while viewing the Triggers page, create a new trigger

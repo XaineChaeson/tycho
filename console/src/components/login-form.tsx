@@ -447,7 +447,7 @@ export function TierRowEditor({ owner, place, row, decl, editor, models, problem
                 <label key={field} className="grid gap-1">
                   <span className="text-xs text-muted-foreground">{tierText[field]}</span>
                   {field === 'effort' ? (
-                    <Select wrapperClassName="flex" value={values.effort} disabled={disabled || (noEffortSupported && values.effort === '')} onChange={(change) => set(field, change.target.value)}>
+                    <Select aria-label={tierText[field]} wrapperClassName="flex" value={values.effort} disabled={disabled || (noEffortSupported && values.effort === '')} onChange={(change) => set(field, change.target.value)}>
                       <Option value="">{noEffortSupported ? t('acct.form.effortUnsupportedOption') : fallback === undefined ? tierText.effortAny : modelText.defaultEffort(fallback)}</Option>
                       {/* A strength the model does not list is the owner's own: it stays, and is offered back. */}
                       {[...new Set([...efforts, values.effort])].filter((effort) => effort !== '').map((effort) => (
