@@ -20,7 +20,7 @@ import type { Runner } from '../runner/runner.ts';
 import { loginStatusLine, machineEndLines, machineScopeText, machineSourceText, nodeReleaseText } from '../shared/labels.ts';
 import { loginName } from '../shared/logins.ts';
 import { TASK_STATES } from '../shared/task-semantics.ts';
-import { isTierId, resolveTier, TIERS, TIER_IDS, tierLabel } from '../shared/tiers.ts';
+import { isTierId, resolveTier, TIERS, TIER_IDS, tierLabel, type TierId } from '../shared/tiers.ts';
 import { VERDICT_LABELS, type VerdictRecord } from '../shared/review.ts';
 import { parseReviewOf, taskCreationIntent } from './review.ts';
 import { JOIN_MATERIALS_ENV, HOST_URL_ENV } from '../shared/node-protocol.ts';
@@ -55,7 +55,9 @@ import { parseGitHubRepo, type GitHubService } from './github.ts';
 import { IM_CHANNELS, type ImChannel } from '../shared/im.ts';
 import { AGENT_TUNABLE_SETTINGS, type ConfigProposalChange, type ConfigProposals } from './config-proposals.ts';
 import { quotaPressureOf } from '../shared/dispatch-slots.ts';
-import { usageNow } from './ledger.ts';
+import { quotaPeersOf } from './quota-group.ts';
+import type { DispatchPresets } from './settings.ts';
+import { EXECUTOR_IDS } from '../adapters/all.ts';
 import { poolMemberVersion, poolVersionCounts } from '../shared/node-pools.ts';
 import { poolAllowedForProject } from './node-pools.ts';
 
@@ -157,6 +159,9 @@ interface ToolOptions {
   openRequestsPage?: () => number;
   maxProjectFiles?: () => number;
   maxProjectFilesMb?: () => number;
+  // The named dispatch presets the owner configured (`dispatch.presets`, service/settings.ts),
+  // read at each call so a preset added now is usable in the next one. Absent: none configured.
+  dispatchPresets?: () => DispatchPresets;
   onWakeScope?: (projectId: string, leadId: string | null) => void;
 }
 
@@ -288,10 +293,39 @@ function stableArgs(value: unknown): string {
   return JSON.stringify(value);
 }
 
-export function createTools({ ledger, dataDir, github, runner, readReport, logins, machines, accept, release, nodes, nodeRelease, serviceManager, localSkills, inviteLimits, reported, routerExecutors = [], routerExecutorsFor, configProposals, dispatchPolicy, openRequestsPage, maxProjectFiles, maxProjectFilesMb, onWakeScope }: ToolOptions) {
+export function createTools({ ledger, dataDir, github, runner, readReport, logins, machines, accept, release, nodes, nodeRelease, serviceManager, localSkills, inviteLimits, reported, routerExecutors = [], routerExecutorsFor, configProposals, dispatchPolicy, openRequestsPage, maxProjectFiles, maxProjectFilesMb, dispatchPresets, onWakeScope }: ToolOptions) {
   const effectiveOpenRequestsPage = (): number => Math.max(1, Math.floor(openRequestsPage?.() ?? OPEN_REQUESTS_PAGE));
   const effectiveMaxProjectFiles = (): number => Math.max(1, Math.floor(maxProjectFiles?.() ?? TASK_PROJECT_FILES_LIMIT));
   const effectiveMaxProjectFilesBytes = (): number => Math.max(1, Math.floor(maxProjectFilesMb?.() ?? Math.floor(TASK_PROJECT_FILES_BYTES_LIMIT / (1024 * 1024)))) * 1024 * 1024;
+  const presetsNow = (): DispatchPresets => dispatchPresets?.() ?? {};
+  // The quota one login is judged and shown by: its own report merged with every peer of the
+  // subscriptions it shares (service/quota-group.ts), so a stale report on one machine's login
+  // cannot hide a fresh one on another login of the same subscription. Every tool that reports
+  // a login's usage reads it here, and the dispatcher reads the same implementation.
+  const quotaPeersNow = (at: number) => {
+    const states = ledger.loginStates();
+    return quotaPeersOf(logins.list().map((each) => ({ executor: each.executor, state: states.get(each.id) })), at);
+  };
+  // The two placement fields a Task is created with (roles-and-tiers.md): what the call named
+  // itself, and what the preset it named expands to underneath. A preset is a name the owner
+  // registered (settings `dispatch.presets`), so one that is not there is refused loudly, with
+  // what there is; an explicit field wins over the preset's, `null` included.
+  const creationDispatch = (args: Args): { tier: TierId | undefined; preferExecutor: string | null | undefined } => {
+    const named = typeof args.preset === 'string' ? args.preset.trim() : undefined;
+    if (named === undefined) return { tier: args.tier, preferExecutor: args.prefer_executor };
+    const presets = presetsNow();
+    const preset = Object.hasOwn(presets, named) ? presets[named] : undefined;
+    if (preset === undefined) {
+      const known = Object.keys(presets);
+      throw new InputError(known.length === 0
+        ? `还没有配置任何派发预设，用不了 preset=${named}；可以直接传 tier 与 prefer_executor`
+        : `没有这个派发预设：${named}（已配置的是：${known.join('、')}）`);
+    }
+    return {
+      tier: args.tier ?? preset.tier,
+      preferExecutor: args.prefer_executor === undefined ? preset.prefer_executor ?? null : args.prefer_executor,
+    };
+  };
   const requireProjectScope = (here: Scope): string => {
     if (!here.projectId || here.projectId.trim() === '') {
       throw new InputError('项目文件工具只能在项目上下文中使用');
@@ -352,10 +386,15 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       revision,
     };
   };
-  // The Router's preference, with the names it knows (roles-and-tiers.md).
+  // What the Task prefers, with the login names it knows (roles-and-tiers.md): the executor
+  // its next rounds try first inside the slot that wins, and the retired Router list.
   const preferView = (task: TaskRow) => {
     const prefer = parseTaskPrefer(task.prefer_json);
-    return prefer === null ? null : { login_ids: prefer.login_ids.map((id) => nameOf(id) ?? '（已删除的登录）'), reason: prefer.reason };
+    return prefer === null ? null : {
+      ...(prefer.executor === undefined ? {} : { executor: prefer.executor }),
+      login_ids: prefer.login_ids.map((id) => nameOf(id) ?? '（已删除的登录）'),
+      reason: prefer.reason,
+    };
   };
 
   // What a Task works on, as a page shows it: the source it is pinned to (shared/sources.ts
@@ -615,12 +654,17 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       description:
         '列出本项目可用的登录（托管账号 account 和机器自有登录 machine），含名称 id、执行器、支持档位与顺序、当前并发和额度状态。',
       inputSchema: object({}),
-      run: (args, _ctx, here) =>
-        json(
-          poolOf(here).flatMap((id) => { const login = logins.get(id); return login ? [login] : []; }).map((login: Login) => {
+      run: (args, _ctx, here) => {
+        const at = Date.now();
+        const peers = quotaPeersNow(at);
+        const mine = poolOf(here).flatMap((id) => { const login = logins.get(id); return login ? [login] : []; });
+        return json(
+          mine.map((login: Login) => {
             const own = login.machine !== undefined;
             const status = own && login.machine !== undefined ? reported?.(login.machine, login.executor) ?? null : null;
-            const learned = loginStatus(ledger, login);
+            // The figures are the subscription's, not this login's last report alone: two logins
+            // of one quota owner must not tell the Router different stories.
+            const learned = loginStatus(ledger, login, at, undefined, peers.of(login.executor, ledger.loginState(login.id)));
             // A light round may use standard content while keeping its own queue position.
             const takes = TIER_IDS.flatMap((tier) => {
               const held = resolveTier(tier, login);
@@ -641,10 +685,11 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
               active_runs: learned.active_runs,
               max_runs: learned.max_runs,
               ...(learned.usage.length === 0 ? {} : { usage: learned.usage }),
-              status: loginStatusLine(learned),
+              status: loginStatusLine(learned, at),
             };
           }),
-        ),
+        );
+      },
     },
     {
       name: 'create_task',
@@ -656,6 +701,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           target_labels: { type: 'array', items: STRING, description: '可选：要求池节点具备的能力标签列表（如 ["gpu", "linux"]）' },
           prefer_machine_id: described('可选：软亲和优先机器 ID（该节点在线且空闲时优先复用热缓存，否则无缝回退同池其他节点）'),
           source: sourceId(here), tier: TIER, skill_ids: SKILL_IDS,
+          preset: described('可选：设置里登记过的派发预设名。按它展开 tier 与 prefer_executor；同一次调用里显式传的 tier 或 prefer_executor 覆盖预设对应的字段。预设名没有登记过会直接报错并列出已配置的'),
+          prefer_executor: { type: 'string', enum: [...EXECUTOR_IDS], nullable: true, description: `可选：软偏好优先使用的执行器（${EXECUTOR_IDS.join('、')}）。只在该档位当前胜出的槽位里先试它，同槽没有它可用的登录就静默退回常规挑选；传 null 表示不偏好` },
           pin_thread: PIN_THREAD,
           independent_review: { type: 'boolean' }, review_focus: STRING, owner_accept_required: { type: 'boolean' },
           file_ids: { type: 'array', items: STRING, description: `可选：附带本项目文件（含文本、图片、PDF、数据集，最多 ${TASK_PROJECT_FILES_LIMIT} 个、总计 ${Math.floor(TASK_PROJECT_FILES_BYTES_LIMIT / (1024 * 1024))} MiB）写入快照 project-files/ 目录` },
@@ -670,7 +717,11 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       },
       async run(args, ctx, here) {
         const operation = taskOperation(args, ctx);
-        const { title, goal, acceptance, scope, parent_id, machine_id, pool_id, target_labels, prefer_machine_id, source, tier, review_of, skill_ids, file_ids, on_ready } = args;
+        const { title, goal, acceptance, scope, parent_id, machine_id, pool_id, target_labels, prefer_machine_id, source, review_of, skill_ids, file_ids, on_ready } = args;
+        // The preset, if one was named, is expanded before anything is checked: the tier it
+        // carries is the one this Task is created with, and prefer_executor is its soft
+        // preference (the same `task.prefer` storage the Router's old login list used).
+        const { tier, preferExecutor } = creationDispatch(args);
         let { login_id } = args;
         if (login_id !== undefined) login_id = idOf(login_id);
         const intent = taskCreationIntent(args);
@@ -747,6 +798,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
               ...(resolvedPoolId === undefined ? {} : { poolId: resolvedPoolId }),
               ...(Array.isArray(target_labels) ? { targetLabels: target_labels as string[] } : {}),
               ...(prefer_machine_id === undefined ? {} : { preferMachineId: prefer_machine_id }),
+              ...(preferExecutor === undefined ? {} : { prefer: { executor: preferExecutor } }),
               ...(resolvedSourceId === undefined ? {} : { sourceId: resolvedSourceId }),
               ...(skill_ids === undefined ? {} : { skillIds: skill_ids }),
               ...(on_ready === 'notify_owner' ? { onReady: on_ready } : {}),
@@ -767,7 +819,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     {
       name: 'update_task',
       description:
-        '更新本项目任务的目标、范围、验收标准、目标机器、代码来源、登录或算力档位；改内容字段递增修订，传 requeue=true 可将 ready 任务立即重新排队。任务有在跑轮次时不要改目标/范围/验收标准，请改用 continue_task。',
+        '更新本项目任务的目标、范围、验收标准、目标机器、代码来源、登录、算力档位或软偏好的执行器；改内容字段递增修订，传 requeue=true 可将 ready 任务立即重新排队。任务有在跑轮次时不要改目标/范围/验收标准，请改用 continue_task。',
       inputSchema: (here) => object(
         {
           independent_review: { type: 'boolean' }, review_focus: STRING, owner_accept_required: { type: 'boolean' }, expected_revision: { type: 'integer' },
@@ -775,12 +827,13 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           pool_id: { type: 'string', nullable: true, description: '可选：目标算力池 ID（传 null 或空字符串清空）' },
           target_labels: { type: 'array', items: STRING, nullable: true, description: '可选：要求池节点具备的标签列表（传 null 或空数组清空）' },
           prefer_machine_id: { type: 'string', nullable: true, description: '可选：软亲和优先机器 ID（传 null 或空字符串清空）' },
+          prefer_executor: { type: 'string', enum: [...EXECUTOR_IDS], nullable: true, description: `可选：软偏好优先使用的执行器（${EXECUTOR_IDS.join('、')}）；传 null 清空，只在该档位当前胜出的槽位里先试` },
           source: sourceId(here), tier: TIER, skill_ids: SKILL_IDS, requeue: { type: 'boolean' },
           pin_thread: PIN_THREAD,
         },
         ['task_id'],
       ),
-      run({ task_id, goal, acceptance, scope, login_id, machine_id, pool_id, target_labels, prefer_machine_id, source, tier, skill_ids, requeue, independent_review, review_focus, owner_accept_required, expected_revision, pin_thread }, ctx, here) {
+      run({ task_id, goal, acceptance, scope, login_id, machine_id, pool_id, target_labels, prefer_machine_id, prefer_executor, source, tier, skill_ids, requeue, independent_review, review_focus, owner_accept_required, expected_revision, pin_thread }, ctx, here) {
         const clearingLogin = login_id === null || login_id === '';
         if (login_id !== undefined && !clearingLogin) login_id = idOf(login_id);
         const clearingMachine = machine_id === null || machine_id === '';
@@ -803,6 +856,9 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             poolId: clearingPool ? null : pool_id,
             targetLabels: target_labels,
             preferMachineId: clearingPrefer ? null : prefer_machine_id,
+            // The storage is the Task's one preference: `executor: null` clears only that
+            // field, keeping the retired login list it may still carry.
+            prefer: prefer_executor === undefined ? undefined : { executor: prefer_executor },
             sourceId: source, tier, skillIds: skill_ids, requeue,
           }).filter(
             ([, value]) => value !== undefined,
@@ -1829,7 +1885,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'get_dispatch_policy',
-      description: '查看当前全局与本项目的负载均衡与调度策略：各档位（light/standard）P1/P2/停用槽位、低余量切流阈值（quota.warnPercent，内部以已用占比 1-100 存储，如 85 表示剩 ≤ 15% 时切流）、单机最大并行会话数、各登录当前并行会话数上限与燃尽率压力、项目负责人绑定，以及允许 Agent 调优的配置白名单。',
+      description: '查看当前全局与本项目的负载均衡与调度策略：各档位（light/standard）P1/P2/停用槽位、低余量切流阈值（quota.warnPercent，内部以已用占比 1-100 存储，如 85 表示剩 ≤ 15% 时切流）、单机最大并行会话数、各登录当前并行会话数上限与燃尽率压力、已登记的派发预设、项目负责人绑定，以及允许 Agent 调优的配置白名单。',
       inputSchema: object({}),
       run(args: Args, _ctx: Ctx, here: Scope) {
 
@@ -1846,10 +1902,12 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             tier: project.router_tier,
           },
         };
-        const states = ledger.loginStates();
+        const peers = quotaPeersNow(at);
         const activeRuns = ledger.listActiveRuns();
         const loginSummary = logins.list().map((login) => {
-          const q = quotaPressureOf(usageNow(states.get(login.id), at), at);
+          // The subscription's figures, not this login's last report alone: the same merge
+          // the dispatcher picks by (service/quota-group.ts).
+          const q = quotaPressureOf(peers.of(login.executor, ledger.loginState(login.id)).windows, at);
           return {
             id: login.id,
             name: login.name,
@@ -1866,6 +1924,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           ...policy,
           tunable_settings: [...AGENT_TUNABLE_SETTINGS],
           logins: loginSummary,
+          presets: presetsNow(),
           pending_proposals: configProposals?.list({ status: 'pending', projectId: here.projectId }).length ?? 0,
         });
       },

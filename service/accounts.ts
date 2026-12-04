@@ -28,6 +28,7 @@ import { credentialRejected, loginRefused } from './ledger.ts';
 import type { Ctx, Ledger, AccountRecord } from './ledger.ts';
 import { accountsSecretDir, accountCredentialFile, putSecret, readSecret } from './secrets.ts';
 import { restingUntil, usageNow } from './ledger.ts';
+import type { MergedQuota } from './quota-group.ts';
 
 // What a login may set per executor is the executor's own declaration, read here and in
 // the console: this file knows no executor by name. The name's shape is declared in
@@ -226,9 +227,15 @@ export function loginStatus(
   login: Pick<Login, 'id' | 'maxRuns'>,
   now: number = Date.now(),
   activeRunsByLogin?: ReadonlyMap<string, number>,
+  // The subscription's reading, when the caller has already merged it (service/quota-group.ts):
+  // logins of one `(executor, quotaOwner|organizationId)` draw on one quota, so what is shown is
+  // the peak among them, not this login's own last report. Absent: this login's own report.
+  merged?: MergedQuota,
 ): LoginStatus {
   const learned = ledger.loginState(login.id);
-  const rest = restingUntil(learned, now);
+  const rest = merged?.restUntil !== undefined && merged.restUntil > now
+    ? merged.restUntil
+    : (merged === undefined ? restingUntil(learned, now) : undefined);
   // The number the login holds now: an account's rejection names the token the executor
   // refused, and a replaced token is not that one any more. A machine's own login has no
   // number; its refusal is the moment its machine reported it.
@@ -242,7 +249,7 @@ export function loginStatus(
     active_runs: activeRuns,
     max_runs: login.maxRuns ?? null,
     rest: rest === undefined ? null : { until: new Date(rest).toISOString(), reason: learned.rest_reason },
-    usage: usageNow(learned, now).map(({ window, used, resets_at, at }) => ({ window, used, resets_at, at })),
+    usage: (merged?.windows ?? usageNow(learned, now)).map(({ window, used, resets_at, at }) => ({ window, used, resets_at, at })),
     ...(loginRefused(learned, ref) ? { rejected: true } : {}),
   };
 }

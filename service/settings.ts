@@ -54,7 +54,56 @@ export type Definition = Described & (
   | { type: 'logins'; default: readonly string[] }
   // Authoritative default tier content for one executor x tier (empty = fall back to adapter default).
   | { type: 'tier'; executor: ExecutorId; tier: TierId; default: string }
+  // Named dispatch presets: a short tag the Router can put on create_task instead of naming a
+  // tier and an executor itself (docs/design/roles-and-tiers.md §5).
+  | { type: 'presets'; default: DispatchPresets }
 );
+
+// One dispatch preset: the same two fields a Task carries, under a tag the Router may name.
+export interface DispatchPreset {
+  tier: TierId;
+  // Absent or null: the preset names no executor, as a Task without prefer_executor.
+  prefer_executor?: string | null;
+}
+export type DispatchPresets = Record<string, DispatchPreset>;
+export const DISPATCH_PRESETS_KEY = 'dispatch.presets';
+// A tag is short, lower case, and starts with a letter or a digit, so that it reads as a name
+// and never as an argument.
+const PRESET_TAG = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const PRESET_LIMIT = 32;
+
+// What is wrong with a value for `dispatch.presets`, or null when it will do.
+export function presetsProblem(value: unknown): string | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return '应为“预设名 → {tier, prefer_executor}”的对象';
+  const entries = Object.entries(value as Record<string, unknown>);
+  if (entries.length > PRESET_LIMIT) return `最多 ${PRESET_LIMIT} 条`;
+  for (const [tag, held] of entries) {
+    if (!PRESET_TAG.test(tag)) return `预设名 ${tag} 只能用小写字母、数字、下划线或连字符，最长 32 个字`;
+    if (held === null || typeof held !== 'object' || Array.isArray(held)) return `预设 ${tag} 应写成 { "tier": "light|standard", "prefer_executor": … }`;
+    const preset = held as Record<string, unknown>;
+    const unknown = Object.keys(preset).filter((field) => field !== 'tier' && field !== 'prefer_executor');
+    if (unknown.length > 0) return `预设 ${tag} 有不认识的字段：${unknown.join('、')}`;
+    if (preset.tier !== 'light' && preset.tier !== 'standard') return `预设 ${tag} 的 tier 只能是 ${TIER_IDS.join(' 或 ')}`;
+    const executor = preset.prefer_executor;
+    if (executor !== undefined && executor !== null
+      && !(typeof executor === 'string' && Object.hasOwn(ADAPTERS, executor))) {
+      return `预设 ${tag} 的 prefer_executor 只能是已注册的执行器（${EXECUTOR_IDS.join('、')}），或者留空`;
+    }
+  }
+  return null;
+}
+
+// A value that passed `presetsProblem`, in the one stored form: absent and null are the same
+// thing, and a field the preset does not name is not stored.
+export function presetsOf(value: unknown): DispatchPresets {
+  if (presetsProblem(value) !== null) return {};
+  const out: DispatchPresets = {};
+  for (const [tag, held] of Object.entries(value as Record<string, DispatchPreset>)) {
+    const executor = held.prefer_executor ?? null;
+    out[tag] = { tier: held.tier, ...(executor === null ? {} : { prefer_executor: executor }) };
+  }
+  return out;
+}
 
 const RUNS = '执行';
 const ACCOUNTS = '账号';
@@ -323,6 +372,11 @@ export const SETTINGS = {
     default: 100, min: 1, max: 1000,
   },
   ...DISPATCH_ORDER,
+  [DISPATCH_PRESETS_KEY]: {
+    group: RUNS, title: '派发预设', type: 'presets', visibility: 'internal',
+    help: '按名字登记的一组派发档位与偏好执行器：负责人调用 create_task 时只写 preset 名，就按这里的映射展开 tier 与 prefer_executor；同一次调用里显式传的 tier 或 prefer_executor 覆盖预设对应的字段。默认一条都没有，名字报错时会列出已配置的那些。',
+    default: {},
+  },
   'router.turnTimeoutMs': {
     group: ROUTER, title: '负责人单回合时限', type: 'duration', unit: 'minutes',
     help: '负责人处理一条消息最多多久，到时会被打断；从负责人进程就绪、拿到这条消息起算，它启动的时间不算在内。调大能容下慢回合，调小能更快腾出队列。从下一回合起生效，正在处理的那一回合按它开始时的时限。',
@@ -832,7 +886,9 @@ export type SettingValue<K extends SettingKey> = K extends unknown
       ? string
       : (typeof SETTINGS)[K]['default'] extends readonly string[]
         ? readonly string[]
-        : boolean
+        : (typeof SETTINGS)[K]['default'] extends boolean
+          ? boolean
+          : DispatchPresets
   : never;
 
 // Where a name from outside becomes a key. Past this point a key is one by its type.
@@ -841,7 +897,7 @@ export function settingKey(name: string): SettingKey {
   return name as SettingKey;
 }
 
-type SettingScalar = number | string | boolean | readonly string[];
+type SettingScalar = number | string | boolean | readonly string[] | DispatchPresets;
 
 // Essential everyday settings kept visible at top level of each group; all remaining
 // low-level protocol/polling/buffer tuning knobs default to `advanced: true` and live
@@ -956,6 +1012,8 @@ export function problem(definition: Definition, value: unknown): string | null {
     case 'logins':
       if (!Array.isArray(value) || !value.every((id) => typeof id === 'string' && id !== '')) return '应为登录的列表';
       return new Set(value).size === value.length ? null : '同一个登录重复了';
+    case 'presets':
+      return presetsProblem(value);
     case 'tier': {
       if (typeof value !== 'string') return '应为档位配置文本';
       if (value.trim() === '') return null;
@@ -982,6 +1040,7 @@ function normalized(definition: Definition, value: unknown): unknown {
   if (definition.type === 'text') return (value as string).trim();
   if (definition.type === 'url') return (value as string).trim().replace(/\/+$/, '');
   if (definition.type === 'tier') return (value as string).trim() === '' ? '' : value;
+  if (definition.type === 'presets') return presetsOf(value);
   return value;
 }
 

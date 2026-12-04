@@ -86,6 +86,7 @@ import {
 } from './project-files.ts';
 import { loginRefused, machineEnds, materialEnd, NotFoundError, restingUntil, loginMissing, threadLifecycleOf, unconfirmedSince, unknownFrom, unreachableSince, unverifiableReason, usageNow, type MachineRetainedFact } from './ledger.ts';
 import { readTaskDiff } from './diff.ts';
+import { quotaOwnerKey } from './quota-group.ts';
 import { ownLoginHere, reportedAuthState } from './executor-status.ts';
 import type { PoolTierDefaultsPatch } from './node-pools.ts';
 import { parsePoolLoginId, poolMemberVersion, poolVersionCounts, type UnfinishedTaskRef } from '../shared/node-pools.ts';
@@ -2776,9 +2777,9 @@ export function createHttp(options: HttpOptions) {
       if (row.identityMixed) return undefined;
       const identity = ledger.loginState(row.login_id).identity;
       const organization = organizationIdOf(identity.organizationId);
-      if (organization !== undefined) return JSON.stringify([row.executor, 'org', organization]);
+      if (organization !== undefined) return quotaOwnerKey(row.executor, 'org', organization);
       if (typeof identity.quotaOwner === 'string' && identity.quotaOwner !== '') {
-        return JSON.stringify([row.executor, 'owner', identity.quotaOwner]);
+        return quotaOwnerKey(row.executor, 'owner', identity.quotaOwner);
       }
       const route = routeOfRow(row);
       const label = identity.accountLabel?.trim().toLowerCase();

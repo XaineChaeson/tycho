@@ -1571,13 +1571,24 @@ function TaskDetails({ data, run, wide, embedded = false, selected, snapshot, so
               : null,
           ])}</p>
           {shown.reason ? <Note className="mt-1 text-xs">{t('tsk.details.reasonLine', { reason: shown.reason })}</Note> : null}
-          {/* The Router's preference for this Task, if it wrote one (roles-and-tiers.md):
-              names, in its order, and why. A fallback to the tier's order, never a pin. */}
+          {/* What the Task prefers beyond its tier, if it named any (roles-and-tiers.md): the
+              executor it tries first inside the winning slot, and the retired Router login
+              list with why. A fallback to the tier's order, never a pin. */}
           {task.prefer ? (
             <>
-              <p className={LABEL}>{t('tsk.details.preferList')}</p>
-              <p className="wrap-anywhere">{task.prefer.login_ids.join(t('tsk.details.preferListSep')) || t('tsk.details.preferListEmpty')}</p>
-              <Note className="mt-1 text-xs">{t('tsk.details.reasonLine', { reason: task.prefer.reason })}</Note>
+              {task.prefer.executor ? (
+                <>
+                  <p className={LABEL}>{t('tsk.details.preferExecutor')}</p>
+                  <p className="wrap-anywhere">{task.prefer.executor}</p>
+                </>
+              ) : null}
+              {task.prefer.login_ids.length > 0 ? (
+                <>
+                  <p className={LABEL}>{t('tsk.details.preferList')}</p>
+                  <p className="wrap-anywhere">{task.prefer.login_ids.join(t('tsk.details.preferListSep'))}</p>
+                </>
+              ) : null}
+              {task.prefer.reason ? <Note className="mt-1 text-xs">{t('tsk.details.reasonLine', { reason: task.prefer.reason })}</Note> : null}
             </>
           ) : null}
           {/* What the round may still read on its machine beyond its snapshot (docs/design/knowledge-and-skills.md §4.1、§1.3). */}
