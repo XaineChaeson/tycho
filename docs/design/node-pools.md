@@ -68,7 +68,11 @@ Tycho 既服务长期在线的固定机器（工作站、笔记本、常驻服�
 - `--pool <pool-id>`：加入指定算力池。
 - `--token-fd <n>`：从文件描述符读取池接入凭据（如 `0` 表示 stdin，严禁明文出现在命令行参数和进程列表）。
 - 正式安装的常驻直连池节点由看守进程跟随主机换版，保留数据目录、工作区、投影和池参数。`--no-auto-update` 可显式关闭。
-- `--ephemeral`：声明为临时池节点（退出后归档不占常驻列表，且默认 `--home-projection=none`）。
+- `--ephemeral`：声明为临时池节点（退出后归档不占常驻列表，默认 `--home-projection=none`，运行期不执行原地热更新）。
+- `--sync-release-before-join`：可选、默认关闭的启动前一次性版本对齐开关（须配合 `--pool` 与 `--token-fd <n>` 使用，推荐在短命弹性容器启动命令中开启）。在建立 `join` 轮询前凭有效未撤销、未过期的池令牌（`Authorization: Bearer typ_...`）**严格只读**调用既有的 `POST /api/node/release` 与 `GET /api/node/release/package`（零主机状态写入、不返回跨池或管理数据；池令牌在所有其他 `/api/node/*` 与控制台路由一律 `401`）：
+  - 版本一致时直接跳过下载继续 `join`；
+  - 版本不同且主机提供发布包时，下载至 `<dataDir>/bootstrap-releases/<version>`（不修改安装 `prefix` 或 `current`），硬校验响应头、字节数、SHA-256、归档成员安全性（拒绝路径穿越与符号/硬链接）、解包后 `package.json` 版本及 `engines.node`，剥离 `--sync-release-before-join` 并将池令牌经 stdin 管道（`--token-fd 0`，绝不写入命令行、环境变量或磁盘）交给新版本进程接续 `join`，同时注入 `TYCHO_NODE_BOOTSTRAP_SYNCED=1` 保证最多自举一次；
+  - 故障语义（Rule of Repair）：`401`/`403` 凭据失效与 SHA-256/归档/版本校验失败立即退出并输出脱敏错误（绝不执行未校验通过的包，绝不回显令牌）；主机无缓存包（`package: null` / `409`）或瞬态网络/`5xx` 故障输出脱敏告警后以当前版本继续尝试 `join`（若 `NODE_PROTOCOL` 不兼容仍由 `426` 明确拦截）。
 - `--one-shot`：完全可选、默认关闭的客户端开关——跑完 1 轮后客户端主动 `leave` 并以 0 退出（供 CI/按次计费场景自行选用）。
 - `--labels <a,b,c>`：逗号分隔的能力标签。
 - `--external-id <opaque>`：不透明外部标识。

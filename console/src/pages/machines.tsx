@@ -7,7 +7,7 @@ import { Check, Circle, Ellipsis, Layers, Plus, RefreshCw, Search, Server } from
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { joinDecisionText, loginFull, loginStatusLine, machineLoginRefusedText, machineEndLines, machineScopeText, machineSourceText, nodeReleaseText } from '@shared/labels.ts';
-import { isUnmanagedOnlineService, serviceObservationText } from '@shared/service-manager.ts';
+import { isHandoverEligibleSystemdNodeService, isUnmanagedOnlineService, serviceObservationText, type ServiceObservation } from '@shared/service-manager.ts';
 import type { TierId } from '@shared/tiers.ts';
 import { HOST_MACHINE_UNKNOWN_TEXT } from '@shared/logins.ts';
 import { formatTime } from '@shared/time.ts';
@@ -60,6 +60,11 @@ const machineKey = (id: string): string => '/machine/' + id;
 // A machine's own login's form. No account has this key: an account name has no slash.
 const ownKey = (machine: Machine, login: MachineLogin): string => '/login/' + (login.id ?? `${machine.uid}/${login.executor}`);
 interface MachineForm { note: string }
+interface MachineHandoverFeedback {
+  ok: boolean;
+  message: string;
+  at: number;
+}
 interface MachineDraft {
   form: MachineForm | null;
   error: string | null;
@@ -67,8 +72,21 @@ interface MachineDraft {
   confirm: boolean;
   checking: boolean;
   check: LoginDraft['check'];
+  handingOver: boolean;
+  handoverError: string | null;
+  handover: MachineHandoverFeedback | null;
 }
-const MACHINE_BLANK: MachineDraft = { form: null, error: null, saving: false, confirm: false, checking: false, check: null };
+const MACHINE_BLANK: MachineDraft = {
+  form: null,
+  error: null,
+  saving: false,
+  confirm: false,
+  checking: false,
+  check: null,
+  handingOver: false,
+  handoverError: null,
+  handover: null,
+};
 const machineForm = (machine: Machine): MachineForm => ({ note: machine.note ?? '' });
 
 function renderWithMono(template: string, value: string): ReactNode {
@@ -102,11 +120,11 @@ function machineAttentionReasons({ node }: Machine, t: I18nContextValue['t']): s
   return reasons;
 }
 
-function machineServiceNotices({ node }: Machine): string[] {
-  const notices: string[] = [];
+function machineServiceNotices({ node }: Machine): ServiceObservation[] {
+  const notices: ServiceObservation[] = [];
   for (const service of node.service_manager?.services ?? []) {
     if (isUnmanagedOnlineService(service, node.connected)) {
-      notices.push(serviceObservationText(service, { connected: node.connected }));
+      notices.push(service);
     }
   }
   return notices;
@@ -483,6 +501,7 @@ export function MachinesPage() {
   const [selectedUid, setSelectedUid] = useState<string | null>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
   const [removing, setRemoving] = useState<string | null>(null);
+  const [handingOverId, setHandingOverId] = useState<string | null>(null);
   const [ownRemoving, setOwnRemoving] = useState<string | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
   const [inviteFailures, setInviteFailures] = useState<Record<string, string>>({});
@@ -578,6 +597,39 @@ export function MachinesPage() {
     }
     checking.current.delete(key);
     patchMachine(key, { checking: false, check });
+  }
+
+  const handingOver = useRef(new Set<string>());
+  async function handoverMachineService(machine: Machine): Promise<void> {
+    const key = machineKey(machine.id);
+    if (handingOver.current.has(key)) return;
+    handingOver.current.add(key);
+    patchMachine(key, { handingOver: true, handoverError: null });
+    try {
+      const answer = await post<{ ok: boolean; handed_over: boolean; unit?: string | null }>(
+        '/api/machines/' + encodeURIComponent(machine.id) + '/handover-service',
+        {},
+      );
+      const message = answer.unit
+        ? t('mach.service.handoverSuccessWithUnit', { unit: answer.unit })
+        : t('mach.service.handoverSuccess');
+      patchMachine(key, {
+        handingOver: false,
+        handoverError: null,
+        handover: { ok: true, message, at: Date.now() },
+      });
+      setHandingOverId(null);
+      void client.invalidateQueries({ queryKey: accountsQuery.queryKey });
+    } catch (failure) {
+      const message = messageOf(failure);
+      patchMachine(key, {
+        handingOver: false,
+        handoverError: message,
+        handover: { ok: false, message, at: Date.now() },
+      });
+    } finally {
+      handingOver.current.delete(key);
+    }
   }
 
   async function revokeInvite(invite: Invite): Promise<void> {
@@ -776,7 +828,34 @@ export function MachinesPage() {
         ) : null}
 
         {machineAttentionReasons(machine, t).map(reason => <p key={reason} className="text-xs text-waiting-foreground">{reason}</p>)}
-        {!serviceAttention ? machineServiceNotices(machine).map(notice => <Note key={notice} className="text-xs">{notice}</Note>) : null}
+        {!serviceAttention ? machineServiceNotices(machine).map((service) => {
+          const canHandover = isHandoverEligibleSystemdNodeService(service, node.connected)
+            && !node.ephemeral
+            && machine.transport !== 'ssh_bridge';
+          return (
+            <div key={service.role} className="flex flex-wrap items-center justify-between gap-2">
+              <Note className="text-xs">{serviceObservationText(service, { connected: node.connected })}</Note>
+              {canHandover ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={draft.handingOver}
+                  onClick={() => {
+                    patchMachine(key, { handoverError: null });
+                    setHandingOverId(machine.id);
+                  }}
+                >
+                  {draft.handingOver ? t('mach.service.handoverSending') : t('mach.service.handoverBtn')}
+                </Button>
+              ) : null}
+            </div>
+          );
+        }) : null}
+        {draft.handover && (draft.handover.ok || handingOverId !== machine.id) ? (
+          draft.handover.ok
+            ? <Note role="status" className="text-xs">{draft.handover.message}</Note>
+            : <Problem role="alert" className="text-xs">{draft.handover.message}</Problem>
+        ) : null}
         {outputAttention ? <Note className="text-xs">{outputText}</Note> : null}
         {serviceAttention ? serviceSection : null}
         <EndLines ends={node.ends} />
@@ -872,6 +951,8 @@ export function MachinesPage() {
   const noting = machines.find((machine) => machineDraft(machineKey(machine.id)).form !== null) ?? null;
   const doomed = machines.find((machine) => machine.id === removing) ?? null;
   const doomedDraft = doomed ? machineDraft(machineKey(doomed.id)) : MACHINE_BLANK;
+  const handoverTarget = allMachines.find((machine) => machine.id === handingOverId) ?? null;
+  const handoverDraft = handoverTarget ? machineDraft(machineKey(handoverTarget.id)) : MACHINE_BLANK;
   const removal = doomed ? machineRemoval(doomed) : null;
   const question = doomed && removal ? removalQuestion(doomed, removal.keeps, t) : null;
   const closeEditor = (key: string): void => patch(key, { form: null, error: null, tierProblem: null });
@@ -1150,6 +1231,21 @@ export function MachinesPage() {
               </DialogContent>
             ) : null}
           </Dialog>
+
+          <Confirm
+            open={handoverTarget !== null}
+            danger={false}
+            title={handoverTarget ? t('mach.service.handoverConfirmTitle', { id: handoverTarget.id }) : ''}
+            description={t('mach.service.handoverConfirmDesc')}
+            confirm={handoverDraft.handingOver ? t('mach.service.handoverSending') : t('mach.service.handoverConfirmAction')}
+            busy={handoverDraft.handingOver}
+            error={handoverDraft.handoverError}
+            onConfirm={() => { if (handoverTarget) void handoverMachineService(handoverTarget); }}
+            onCancel={() => {
+              if (handoverTarget) patchMachine(machineKey(handoverTarget.id), { handoverError: null });
+              setHandingOverId(null);
+            }}
+          />
 
           <Confirm
             open={doomed !== null}

@@ -7,14 +7,67 @@
 // The two routes it uses are frozen and carry no protocol version (shared/node-protocol.ts):
 // they are how a client the host has just refused for its protocol finds out what to install.
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { appVersion, isVersion, prefixOf, readCurrent } from '../cli/paths.ts';
+import { archiveProblem } from '../cli/archive.ts';
+import { appVersion, isVersion, nodeIsEnough, prefixOf, readCurrent, releaseVersion, requiredNode } from '../cli/paths.ts';
 import { readRecord, slotOf } from '../cli/record.ts';
+import { realSystem, said, tool, type System } from '../cli/system.ts';
 import type { NodeReleaseAnswer, NodeReleaseReport } from '../shared/node-protocol.ts';
-import { NODE_RELEASE_PACKAGE_PATH, NODE_RELEASE_PATH } from '../shared/node-protocol.ts';
+import { NODE_RELEASE_PACKAGE_PATH, NODE_RELEASE_PATH, NODE_RELEASE_SHA256_HEADER, NODE_RELEASE_VERSION_HEADER } from '../shared/node-protocol.ts';
+
+// Set in the child environment after one `--sync-release-before-join` re-exec so a node
+// can never loop endlessly even if the unpacked package still differs from the host.
+export const BOOTSTRAP_SYNCED_ENV = 'TYCHO_NODE_BOOTSTRAP_SYNCED';
+
+export class ReleaseHttpError extends Error {
+  override name = 'ReleaseHttpError';
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export class ReleaseIntegrityError extends Error {
+  override name = 'ReleaseIntegrityError';
+}
+
+export function sanitizeReleaseMessage(text: string, secrets: readonly string[] = []): string {
+  let clean = text;
+  for (const secret of secrets) {
+    if (secret) clean = clean.replaceAll(secret, '[REDACTED]');
+  }
+  return clean.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+}
+
+// Rewrites `tycho node join` arguments before re-execing the aligned version:
+//   - strips `--sync-release-before-join` (prevents recursion and stays compatible if the host
+//     serves an older release that predates the flag);
+//   - rewrites `--token-fd <n>` to `--token-fd 0` so the already-drained caller fd is replaced
+//     by an in-memory stdin pipe (the pool token never enters argv, env, or disk);
+//   - preserves `--log <file>` previously stripped by the top-level CLI wrapper.
+export function rewriteJoinArgsForBootstrap(rawArgs: readonly string[], logFile?: string): string[] {
+  const out: string[] = [];
+  for (let at = 0; at < rawArgs.length; at += 1) {
+    const arg = rawArgs[at]!;
+    if (arg === '--sync-release-before-join' || arg.startsWith('--sync-release-before-join=')) continue;
+    if (arg === '--token-fd') {
+      at += 1;
+      out.push('--token-fd', '0');
+      continue;
+    }
+    if (arg.startsWith('--token-fd=')) {
+      out.push('--token-fd', '0');
+      continue;
+    }
+    out.push(arg);
+  }
+  if (logFile !== undefined) out.push('--log', logFile);
+  return out;
+}
 
 // The code the client leaves with when it has installed the host's version and is idle: the
 // supervisor reads it as "start me again from `current`" (node/cli.ts). Any other code is the
@@ -91,12 +144,17 @@ export async function askRelease(options: {
     signal,
   });
   const text = await response.text();
-  if (!response.ok) throw new Error(text || `主机回答 ${response.status}`);
-  const answer = (text === '' ? {} : JSON.parse(text)) as Partial<NodeReleaseAnswer>;
-  if (typeof answer.version !== 'string' || !isVersion(answer.version)) throw new Error('主机没有说它跑的是哪一版');
+  if (!response.ok) throw new ReleaseHttpError(response.status, text || `主机回答 ${response.status}`);
+  let answer: Partial<NodeReleaseAnswer>;
+  try {
+    answer = (text === '' ? {} : JSON.parse(text)) as Partial<NodeReleaseAnswer>;
+  } catch {
+    throw new ReleaseIntegrityError('主机返回的版本信息不是合法 JSON');
+  }
+  if (typeof answer.version !== 'string' || !isVersion(answer.version)) throw new ReleaseIntegrityError('主机没有说它跑的是哪一版');
   const pkg = answer.package ?? null;
   if (pkg !== null && (!pkg || typeof pkg.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(pkg.sha256) || !Number.isSafeInteger(pkg.bytes) || pkg.bytes <= 0)) {
-    throw new Error('主机给的发布包信息读不出来');
+    throw new ReleaseIntegrityError('主机给的发布包信息读不出来');
   }
   return {
     version: answer.version,
@@ -500,4 +558,224 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
       checkTimer = undefined;
     },
   };
+}
+
+export type BootstrapSyncOutcome =
+  | { action: 'continue'; reason: 'already_synced' | 'same_version' | 'no_package' | 'unreachable'; hostVersion?: string }
+  | { action: 'exec'; targetVersion: string; entry: string; exitCode: number };
+
+export interface BootstrapSyncOptions {
+  appRoot: string;
+  dataDir: string;
+  origin: string;
+  token: string;
+  rawJoinArgs: readonly string[];
+  logFile?: string;
+  out: (line: string) => void;
+  err: (line: string) => void;
+  signal?: AbortSignal;
+  env?: NodeJS.ProcessEnv;
+  fetch?: typeof globalThis.fetch;
+  system?: Pick<System, 'platform' | 'env' | 'exec' | 'execPath' | 'nodeVersion'>;
+  execChild?: (options: {
+    execPath: string;
+    args: string[];
+    env: NodeJS.ProcessEnv;
+    token: string;
+    targetVersion: string;
+    entry: string;
+  }) => Promise<number>;
+}
+
+function cachedBootstrapReady(targetDir: string, markerFile: string, expectedVersion: string, expectedSha256: string, nodeVersion: string): boolean {
+  try {
+    if (!existsSync(join(targetDir, 'cli', 'main.ts'))) return false;
+    if (readFileSync(markerFile, 'utf8').trim() !== expectedSha256) return false;
+    if (releaseVersion(targetDir) !== expectedVersion) return false;
+    return nodeIsEnough(nodeVersion, requiredNode(targetDir));
+  } catch {
+    return false;
+  }
+}
+
+async function spawnBootstrappedJoin(options: {
+  execPath: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  token: string;
+}): Promise<number> {
+  const child = spawn(options.execPath, options.args, {
+    stdio: ['pipe', 'inherit', 'inherit'],
+    windowsHide: true,
+    env: options.env,
+  });
+  const keep = (): void => {};
+  const forwardTerm = (): void => { child.kill('SIGTERM'); };
+  process.on('SIGINT', keep);
+  process.on('SIGBREAK', keep);
+  process.on('SIGTERM', forwardTerm);
+  child.stdin?.on('error', () => {});
+  child.stdin?.end(`${options.token}\n`);
+  try {
+    return await new Promise<number>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('exit', (code) => resolve(code ?? 1));
+    });
+  } finally {
+    process.off('SIGINT', keep);
+    process.off('SIGBREAK', keep);
+    process.off('SIGTERM', forwardTerm);
+  }
+}
+
+// One-shot pre-join version alignment for pool nodes (especially `--ephemeral` containers).
+// Rule of Repair failure contract:
+//   - 401/403 pool token errors: fail fast (ReleaseHttpError) without echoing the token.
+//   - Integrity errors (SHA-256, byte count, header, unsafe tar member, version or Node mismatch):
+//     NEVER execute the package; clean up temp files and fail loudly (ReleaseIntegrityError).
+//   - Missing host package (`package === null` or HTTP 409) or transient network/5xx errors:
+//     emit a sanitized warning and continue `join` with the current binary (426 still protects
+//     against incompatible protocols).
+export async function syncReleaseBeforeJoin(options: BootstrapSyncOptions): Promise<BootstrapSyncOutcome> {
+  const env = options.env ?? process.env;
+  if (env[BOOTSTRAP_SYNCED_ENV] === '1') {
+    options.out('已完成启动前版本自举对齐，跳过重复检查。');
+    return { action: 'continue', reason: 'already_synced' };
+  }
+  const own = appVersion(options.appRoot);
+  const clean = (value: unknown): string => sanitizeReleaseMessage(value instanceof Error ? value.message : String(value), [options.token]);
+  const doFetch = options.fetch ?? globalThis.fetch;
+  let answer: NodeReleaseAnswer;
+  try {
+    answer = await askRelease({
+      origin: options.origin,
+      token: options.token,
+      version: own,
+      upgrade: null,
+      fetch: doFetch,
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    });
+  } catch (error) {
+    if (error instanceof ReleaseHttpError && (error.status === 401 || error.status === 403)) {
+      throw new ReleaseHttpError(error.status, '算力池接入凭据无效、已撤销或已过期，无法拉取主机发布包');
+    }
+    if (error instanceof ReleaseIntegrityError) throw error;
+    options.err(`启动前版本对齐跳过（查询主机版本失败：${clean(error)}），继续以当前版本 ${own} 尝试接入。`);
+    return { action: 'continue', reason: 'unreachable' };
+  }
+
+  if (answer.version === own) {
+    return { action: 'continue', reason: 'same_version', hostVersion: answer.version };
+  }
+  if (answer.package === null) {
+    options.err(`启动前版本对齐跳过：主机版本为 ${answer.version}（本机 ${own}），主机未提供可下载发布包（${clean(answer.why ?? '无原因')}），继续以当前版本尝试接入。`);
+    return { action: 'continue', reason: 'no_package', hostVersion: answer.version };
+  }
+
+  const sys = options.system ?? realSystem();
+  // Kept under `bootstrap-releases/<version>` (not `versions/<version>`) so `prefixOf` stays null
+  // and ephemeral/runtime paths never mistake this isolated copy for an installed prefix.
+  const bootstrapRoot = join(options.dataDir, 'bootstrap-releases');
+  const targetDir = join(bootstrapRoot, answer.version);
+  const markerFile = join(bootstrapRoot, `${answer.version}.sha256`);
+
+  if (!cachedBootstrapReady(targetDir, markerFile, answer.version, answer.package.sha256, sys.nodeVersion)) {
+    const clock = AbortSignal.timeout(REQUEST_MS);
+    const signal = options.signal === undefined ? clock : AbortSignal.any([clock, options.signal]);
+    let response: Response;
+    try {
+      response = await doFetch(`${options.origin.replace(/\/+$/, '')}${NODE_RELEASE_PACKAGE_PATH}`, {
+        headers: { Authorization: `Bearer ${options.token}` },
+        signal,
+      });
+    } catch (error) {
+      options.err(`启动前版本对齐跳过（下载主机发布包失败：${clean(error)}），继续以当前版本 ${own} 尝试接入。`);
+      return { action: 'continue', reason: 'unreachable', hostVersion: answer.version };
+    }
+    if (!response.ok) {
+      const detail = clean(await response.text().catch(() => ''));
+      if (response.status === 401 || response.status === 403) {
+        throw new ReleaseHttpError(response.status, '算力池接入凭据无效、已撤销或已过期，无法下载主机发布包');
+      }
+      if (response.status === 409) {
+        options.err(`启动前版本对齐跳过：主机当前没有可下载的 ${answer.version} 发布包${detail ? `（${detail}）` : ''}，继续以当前版本 ${own} 尝试接入。`);
+        return { action: 'continue', reason: 'no_package', hostVersion: answer.version };
+      }
+      options.err(`启动前版本对齐跳过（下载发布包返回 HTTP ${response.status}${detail ? `：${detail}` : ''}），继续以当前版本 ${own} 尝试接入。`);
+      return { action: 'continue', reason: 'unreachable', hostVersion: answer.version };
+    }
+
+    const headerVersion = response.headers.get(NODE_RELEASE_VERSION_HEADER)?.trim();
+    if (headerVersion && headerVersion !== answer.version) {
+      throw new ReleaseIntegrityError(`发布包版本头不一致，已拒绝执行：期望 ${answer.version}，实收 ${clean(headerVersion)}`);
+    }
+    const headerSha = response.headers.get(NODE_RELEASE_SHA256_HEADER)?.trim().toLowerCase();
+    if (headerSha && headerSha !== answer.package.sha256) {
+      throw new ReleaseIntegrityError(`发布包摘要头不一致，已拒绝执行：期望 ${answer.package.sha256.slice(0, 16)}…，实收 ${clean(headerSha).slice(0, 16)}…`);
+    }
+
+    let body: Buffer;
+    try {
+      body = Buffer.from(await response.arrayBuffer());
+    } catch (error) {
+      options.err(`启动前版本对齐跳过（读取发布包数据中断：${clean(error)}），继续以当前版本 ${own} 尝试接入。`);
+      return { action: 'continue', reason: 'unreachable', hostVersion: answer.version };
+    }
+    const actualSha = createHash('sha256').update(body).digest('hex');
+    if (body.length !== answer.package.bytes || actualSha !== answer.package.sha256) {
+      throw new ReleaseIntegrityError(
+        `发布包 SHA-256 或大小校验失败，已拒绝执行：期望 ${answer.package.bytes} 字节（${answer.package.sha256.slice(0, 16)}…），实收 ${body.length} 字节（${actualSha.slice(0, 16)}…）`,
+      );
+    }
+
+    mkdirSync(bootstrapRoot, { recursive: true });
+    const nonce = `${process.pid}-${randomBytes(4).toString('hex')}`;
+    const archivePath = join(bootstrapRoot, `.download-${nonce}.tar.gz`);
+    const stagingDir = join(bootstrapRoot, `.staging-${nonce}`);
+    try {
+      writeFileSync(archivePath, body);
+      const problem = archiveProblem(sys, basename(archivePath), bootstrapRoot);
+      if (problem !== null) {
+        throw new ReleaseIntegrityError(`发布包结构校验失败，已拒绝解包：${clean(problem)}`);
+      }
+      mkdirSync(stagingDir, { recursive: true });
+      const unpacked = sys.exec(tool(sys, 'tar'), ['-xzf', basename(archivePath), '-C', basename(stagingDir)], { cwd: bootstrapRoot });
+      if (unpacked.code !== 0) {
+        throw new ReleaseIntegrityError(`发布包解包失败：${clean(said(unpacked))}`);
+      }
+      if (!existsSync(join(stagingDir, 'cli', 'main.ts')) || !existsSync(join(stagingDir, 'package.json'))) {
+        throw new ReleaseIntegrityError('发布包缺少 cli/main.ts 或 package.json，已拒绝执行');
+      }
+      const unpackedVersion = releaseVersion(stagingDir);
+      if (unpackedVersion !== answer.version) {
+        throw new ReleaseIntegrityError(`发布包内版本（${unpackedVersion ?? '未知'}）与主机声明（${answer.version}）不一致，已拒绝执行`);
+      }
+      const required = requiredNode(stagingDir);
+      if (!nodeIsEnough(sys.nodeVersion, required)) {
+        throw new ReleaseIntegrityError(`主机版本 ${answer.version} 需要 Node >= ${required}，当前为 ${sys.nodeVersion}，已拒绝执行`);
+      }
+      rmSync(markerFile, { force: true });
+      rmSync(targetDir, { recursive: true, force: true });
+      try {
+        renameSync(stagingDir, targetDir);
+        writeFileSync(markerFile, `${answer.package.sha256}\n`, { mode: 0o600 });
+      } catch (renameErr) {
+        if (!cachedBootstrapReady(targetDir, markerFile, answer.version, answer.package.sha256, sys.nodeVersion)) {
+          throw renameErr;
+        }
+      }
+    } finally {
+      rmSync(archivePath, { force: true });
+      rmSync(stagingDir, { recursive: true, force: true });
+    }
+  }
+
+  const entry = join(targetDir, 'cli', 'main.ts');
+  const childArgs = [...process.execArgv, entry, 'node', 'join', ...rewriteJoinArgsForBootstrap(options.rawJoinArgs, options.logFile)];
+  const childEnv: NodeJS.ProcessEnv = { ...env, [BOOTSTRAP_SYNCED_ENV]: '1' };
+  options.out(`启动前版本对齐：本机 ${own} → 主机 ${answer.version}（SHA-256 已校验），正在切换至新版本接续加入。`);
+  const exitCode = options.execChild
+    ? await options.execChild({ execPath: sys.execPath, args: childArgs, env: childEnv, token: options.token, targetVersion: answer.version, entry })
+    : await spawnBootstrappedJoin({ execPath: sys.execPath, args: childArgs, env: childEnv, token: options.token });
+  return { action: 'exec', targetVersion: answer.version, entry, exitCode };
 }

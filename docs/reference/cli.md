@@ -82,10 +82,13 @@ tycho node：让这台机器自己连回主机
                              （0 是标准输入），不用六位数、不用放行，然后常驻。材料不要写在
                              命令行上。任务结束、这台机器空闲后，它自己注销并退出
   tycho node join --to <主机地址> --pool <池名> --token-fd <n>
-                             [--ephemeral] [--one-shot] [--no-auto-update] [--labels <a,b>] [--external-id <id>]
+                             [--ephemeral] [--one-shot] [--no-auto-update] [--sync-release-before-join]
+                             [--labels <a,b>] [--external-id <id>]
                              [--data-dir <目录>] [--workdir-root <目录>] [--home-projection manage|none]
                              加入算力池：从文件描述符 n 读池令牌（不要写在命令行上），免放行。
-                             --ephemeral 默认 --home-projection=none（不改写 ~/.claude 等全局配置）
+                             --ephemeral 默认 --home-projection=none（不改写 ~/.claude 等全局配置）；
+                             --sync-release-before-join 在接入前凭池令牌只读核对并校验 SHA-256，
+                             若版本落后则解包到独立目录并一次性切换至主机版本后再接入（默认关闭）
   tycho node bridge --to <主机地址> --ssh <user@host[:port]> [--pool <池名> --token-fd <n>]
                              [--ssh-key <私钥>] [--remote-dir <远端目录>] [--labels <a,b>] [--ephemeral]
                              从跳板机以确定性 SSH 桥接无公网机器到算力池（零 LLM 消耗、主机不存私钥）
@@ -96,9 +99,10 @@ tycho node：让这台机器自己连回主机
                              这台机器是谁、加入过没有、客户端在不在跑、主机答不答
   tycho node leave [--data-dir <目录>]
                              本机注销：不再收活。主机那边的机器还在，删它到控制台删
-  tycho node service install|uninstall|start|stop|status
+  tycho node service install [--takeover]|uninstall|start|stop|status
                              把常驻客户端装成开机自启（和主机服务的自启各管各的，同一台
-                             电脑两个角色可以都装）
+                             电脑两个角色可以都装）；install 加 --takeover 可在空闲时优雅停止
+                             同身份非托管客户端并立即交由系统服务启动托管
 
   --log <文件>               把客户端的输出写到这个文件（开机自启就是这么做的）
 

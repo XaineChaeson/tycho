@@ -4,7 +4,8 @@
 // What each system is told is built by pure functions from paths, so every platform's
 // definition is tested on any platform. The calls to schtasks, systemctl and launchctl sit
 // behind System.exec.
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import type { HandoverServiceReason, NodeHandoverServiceResult } from '../shared/node-protocol.ts';
 import { observationProblem, type ServiceObservation } from '../shared/service-manager.ts';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -956,42 +957,290 @@ function unsupported(system: System, role: Role): ManagerAutostart {
   };
 }
 
-// The manager owns one namespace per user, even when program and data directories differ.
-// Resolve both known names on every operation; a prior state query never selects a target.
-export function autostartFor(system: System, role: Role = 'host'): Autostart {
+const NODE_SYSTEMD_UNIT_RE = /^tycho-node(?:-[0-9a-f]{16})?\.service$/;
+const TRANSIENT_HANDOVER_WAIT_MS = 30_000;
+
+// Fixed helper launched inside an independent transient `systemd --user` cgroup via
+// `systemd-run --user --collect`. All dynamic values travel strictly as argv positional
+// arguments (pid, lockPath, unit), never interpolated into script text.
+export const HANDOVER_WAIT_SCRIPT = [
+  "const fs = require('node:fs');",
+  "const cp = require('node:child_process');",
+  'const [pidRaw, lockPath, unit] = process.argv.slice(1);',
+  'const pid = Number(pidRaw);',
+  "if (!Number.isSafeInteger(pid) || pid <= 0 || !/^tycho-node(?:-[0-9a-f]{16})?\\.service$/.test(unit || '')) process.exit(2);",
+  "const isAlive = (target) => { try { process.kill(target, 0); return true; } catch (err) { return Boolean(err && err.code === 'EPERM'); } };",
+  'const otherLiveHolder = () => {',
+  '  if (!lockPath || !fs.existsSync(lockPath)) return false;',
+  '  try {',
+  "    const held = JSON.parse(fs.readFileSync(lockPath, 'utf8'));",
+  '    return Number.isSafeInteger(held?.pid) && held.pid > 0 && held.pid !== pid && isAlive(held.pid);',
+  '  } catch { return false; }',
+  '};',
+  `const deadline = Date.now() + ${TRANSIENT_HANDOVER_WAIT_MS};`,
+  'const step = () => {',
+  '  if (!isAlive(pid)) {',
+  '    if (otherLiveHolder()) process.exit(0);',
+  "    cp.spawnSync('systemctl', ['--user', 'reset-failed', unit], { stdio: 'ignore' });",
+  "    const started = cp.spawnSync('systemctl', ['--user', 'start', unit], { stdio: 'inherit' });",
+  '    process.exit(started.status ?? 1);',
+  '  }',
+  '  if (Date.now() >= deadline) process.exit(1);',
+  '  setTimeout(step, 200);',
+  '};',
+  'step();',
+].join('\n');
+
+export function buildSystemdHandoverArgs(options: {
+  execPath: string;
+  pid: number;
+  lockPath: string;
+  unit: string;
+  transientUnit: string;
+}): string[] {
+  if (!Number.isSafeInteger(options.pid) || options.pid <= 0) {
+    throw new Error(`无效的节点进程号：${String(options.pid)}`);
+  }
+  if (!NODE_SYSTEMD_UNIT_RE.test(options.unit)) {
+    throw new Error(`拒绝移交非节点 systemd 服务单元：${options.unit}`);
+  }
+  if (!/^tycho-node-handover-[a-z0-9-]+$/.test(options.transientUnit)) {
+    throw new Error(`无效的瞬态移交单元名：${options.transientUnit}`);
+  }
+  return [
+    '--user',
+    '--collect',
+    `--unit=${options.transientUnit}`,
+    '--description=tycho node service handover',
+    '--',
+    options.execPath,
+    '--input-type=commonjs',
+    '-e',
+    HANDOVER_WAIT_SCRIPT,
+    String(options.pid),
+    options.lockPath,
+    options.unit,
+  ];
+}
+
+function classifySystemdError(text: string, code: number): HandoverServiceReason {
+  if (code === 127 || /ENOENT|not found|no such file/i.test(text)) return 'unsupported';
+  if (/permission|access.*denied|not permitted|拒绝|权限/i.test(text)) return 'permission_denied';
+  if (/bus|connect|not available|timeout|timed out|ETIMEDOUT/i.test(text)) return 'unavailable';
+  return 'failed';
+}
+
+function selectAutostart(system: System, role: Role, spec: ServiceSpec, manage = false): {
+  auto: ManagerAutostart;
+  state: AutostartState;
+  name: string;
+  observationProblem?: ServiceObservation['problem'];
+} {
   function at(name: string): ManagerAutostart {
     if (system.platform === 'win32') return windows(system, role, name);
     if (system.platform === 'linux') return linux(system, role, name);
     if (system.platform === 'darwin') return mac(system, role, name);
     return unsupported(system, role);
   }
-  function selected(spec: ServiceSpec, manage = false): { auto: ManagerAutostart; state: AutostartState; name: string; observationProblem?: ServiceObservation['problem'] } {
-    const legacyName = nameOf(role), ownName = `${legacyName}-${ownerId(spec)}`;
-    function inspect(name: string) {
-      const auto = at(name);
-      try { return { auto, state: auto.state(spec), name }; }
-      catch (error) { return { auto, state: { installed: false, unknown: true, notes: [message(error)] } satisfies AutostartState, name }; }
-    }
-    const own = inspect(ownName), legacy = inspect(legacyName);
-    // Knowing one owned entry does not settle the complete definition's ownership.
-    // Keep that fact for status without permitting changes or a second entry.
-    const partial = [own, legacy].find(entry => entry.state.ownedEntry !== undefined);
-    if (partial) {
-      if (manage) throw new Error(`${partial.state.where}：${partial.state.notes.join(' ')}；没有改动任何定义`);
-      return partial;
-    }
-    if (own.state.unknown) throw new Error(`查不了开机自启 ${ownName}：${own.state.notes.join(' ')}；没有改动任何定义`);
-    const hasOwn = own.state.installed && own.state.mine;
-    const hasLegacy = !legacy.state.unknown && legacy.state.installed && legacy.state.mine;
-    if (hasOwn && hasLegacy) throw new Error(`这一份 tycho 同时有两个开机自启定义：${legacyName}、${ownName}；请先核实重复入口，没有改动任何定义`);
-    if (own.state.installed && !own.state.mine) throw new Error(`开机自启名称 ${ownName} 属于其他程序或安装；没有改动任何定义`);
-    if (hasOwn) return own;
-    if (hasLegacy) return legacy;
-    // A missing legacy file may still have a loaded job. Never allocate that shared name.
-    return legacy.state.installed || legacy.state.unknown
-      ? { ...own, ...(legacy.state.unknown ? { observationProblem: observationProblem(legacy.state.notes.join(' ')) } : {}), state: { ...own.state, mine: false, current: false, notes: ['旧固定名称的开机自启启动的是另一份 tycho，或归属尚未核实，不是这一份可管理的定义；没有动它。本安装使用自己的名称'] } }
-      : own;
+  const legacyName = nameOf(role), ownName = `${legacyName}-${ownerId(spec)}`;
+  function inspect(name: string) {
+    const auto = at(name);
+    try { return { auto, state: auto.state(spec), name }; }
+    catch (error) { return { auto, state: { installed: false, unknown: true, notes: [message(error)] } satisfies AutostartState, name }; }
   }
+  const own = inspect(ownName), legacy = inspect(legacyName);
+  // Knowing one owned entry does not settle the complete definition's ownership.
+  // Keep that fact for status without permitting changes or a second entry.
+  const partial = [own, legacy].find(entry => entry.state.ownedEntry !== undefined);
+  if (partial) {
+    if (manage) throw new Error(`${partial.state.where}：${partial.state.notes.join(' ')}；没有改动任何定义`);
+    return partial;
+  }
+  if (own.state.unknown) throw new Error(`查不了开机自启 ${ownName}：${own.state.notes.join(' ')}；没有改动任何定义`);
+  const hasOwn = own.state.installed && own.state.mine;
+  const hasLegacy = !legacy.state.unknown && legacy.state.installed && legacy.state.mine;
+  if (hasOwn && hasLegacy) throw new Error(`这一份 tycho 同时有两个开机自启定义：${legacyName}、${ownName}；请先核实重复入口，没有改动任何定义`);
+  if (own.state.installed && !own.state.mine) throw new Error(`开机自启名称 ${ownName} 属于其他程序或安装；没有改动任何定义`);
+  if (hasOwn) return own;
+  if (hasLegacy) return legacy;
+  // A missing legacy file may still have a loaded job. Never allocate that shared name.
+  return legacy.state.installed || legacy.state.unknown
+    ? { ...own, ...(legacy.state.unknown ? { observationProblem: observationProblem(legacy.state.notes.join(' ')) } : {}), state: { ...own.state, mine: false, current: false, notes: ['旧固定名称的开机自启启动的是另一份 tycho，或归属尚未核实，不是这一份可管理的定义；没有动它。本安装使用自己的名称'] } }
+    : own;
+}
+
+// Hands an idle, unmanaged Linux node client back to this installation's own `systemd --user`
+// node unit using a detached transient unit (`systemd-run --user --collect`). Hard-asserts
+// `role === 'node'` and verifies the resolved unit file belongs exclusively to this node install.
+export function handoverSystemdNodeService(
+  system: System,
+  spec: ServiceSpec,
+  options: { pid: number; lockPath: string; randomSuffix?: string },
+): NodeHandoverServiceResult {
+  if (roleOf(spec) !== 'node') {
+    return {
+      ok: false,
+      handed_over: false,
+      reason: 'ownership_conflict',
+      error: '拒绝移交：仅允许移交节点客户端（node）systemd 服务，严禁触碰主服务（host）单元',
+    };
+  }
+  if (system.platform !== 'linux') {
+    return {
+      ok: false,
+      handed_over: false,
+      reason: 'unsupported',
+      error: `当前系统（${system.platform}）不是 Linux systemd 环境，不支持远程移交 systemd 托管`,
+    };
+  }
+  if (!Number.isSafeInteger(options.pid) || options.pid <= 0) {
+    return { ok: false, handed_over: false, reason: 'failed', error: '无法确认当前节点进程号，已拒绝移交' };
+  }
+  const nodeSpec: ServiceSpec = { ...spec, role: 'node' };
+  const hostSpec: ServiceSpec = { ...spec, role: 'host' };
+  let picked: ReturnType<typeof selectAutostart>;
+  try {
+    picked = selectAutostart(system, 'node', nodeSpec, true);
+  } catch (err) {
+    const why = message(err);
+    const problem = observationProblem(why);
+    return {
+      ok: false,
+      handed_over: false,
+      reason: problem?.kind === 'permission_error' ? 'permission_denied' : 'ownership_conflict',
+      error: why,
+    };
+  }
+  if (!picked.state.installed) {
+    return {
+      ok: false,
+      handed_over: false,
+      reason: 'not_installed',
+      error: '本机尚未安装属于此安装的节点 systemd 用户服务，请先运行 tycho node service install',
+    };
+  }
+  if (picked.state.mine !== true || picked.state.unknown === true) {
+    return {
+      ok: false,
+      handed_over: false,
+      reason: 'ownership_conflict',
+      error: '节点 systemd 用户服务归属未确认或不属于本安装，已拒绝移交',
+    };
+  }
+  const expectedNodeLegacy = nameOf('node');
+  const expectedNodeOwn = `${expectedNodeLegacy}-${ownerId(nodeSpec)}`;
+  const hostLegacy = nameOf('host');
+  const hostOwn = `${hostLegacy}-${ownerId(hostSpec)}`;
+  const unit = `${picked.name}.service`;
+  if (
+    picked.name === hostLegacy
+    || picked.name === hostOwn
+    || (picked.name !== expectedNodeLegacy && picked.name !== expectedNodeOwn)
+    || !NODE_SYSTEMD_UNIT_RE.test(unit)
+  ) {
+    return {
+      ok: false,
+      handed_over: false,
+      reason: 'ownership_conflict',
+      error: `解析出的服务单元 ${unit} 不是本安装的节点服务，已拒绝移交（绝不触碰主服务单元）`,
+    };
+  }
+  const unitFile = picked.state.where;
+  let content: string | null = null;
+  try {
+    content = unitFile ? read(unitFile) : null;
+  } catch (err) {
+    const why = message(err);
+    return {
+      ok: false,
+      handed_over: false,
+      reason: observationProblem(why)?.kind === 'permission_error' ? 'permission_denied' : 'failed',
+      error: `读取节点 systemd 单元文件失败：${why}`,
+    };
+  }
+  if (content === null || !ownedBy(content, nodeSpec) || ownedBy(content, hostSpec)) {
+    return {
+      ok: false,
+      handed_over: false,
+      unit,
+      reason: 'ownership_conflict',
+      error: `节点 systemd 单元文件 ${unit} 归属校验未通过，已拒绝移交`,
+    };
+  }
+  const runtime = picked.auto.runtime?.();
+  if (!runtime || runtime.problem) {
+    const kind = runtime?.problem?.kind ?? 'unknown';
+    return {
+      ok: false,
+      handed_over: false,
+      unit,
+      reason: kind === 'permission_error' ? 'permission_denied' : kind === 'unavailable' ? 'unavailable' : 'failed',
+      error: `无法读取节点 systemd 服务状态（${runtime?.problem?.message ?? '未知原因'}），未执行移交`,
+    };
+  }
+  if (runtime.running === true) {
+    return {
+      ok: false,
+      handed_over: false,
+      unit,
+      reason: 'already_managed',
+      error: `节点 systemd 服务（${unit}）已在运行中，无需移交`,
+    };
+  }
+  if (runtime.running !== false) {
+    return {
+      ok: false,
+      handed_over: false,
+      unit,
+      busy: true,
+      reason: 'busy',
+      error: `节点 systemd 服务（${unit}）当前正在切换状态，请稍后重试`,
+    };
+  }
+  const probe = system.exec('systemd-run', ['--version'], { timeoutMs: 5_000 });
+  if (probe.code !== 0) {
+    const detail = `${probe.stderr} ${probe.stdout}`.trim();
+    const reason = classifySystemdError(detail, probe.code);
+    return {
+      ok: false,
+      handed_over: false,
+      unit,
+      reason,
+      error: reason === 'unsupported'
+        ? '本机未找到 systemd-run，无法在独立 cgroup 中安全移交 systemd 托管（未停止当前进程）'
+        : `systemd-run 不可用（${said(probe)}），未停止当前进程`,
+    };
+  }
+  const suffix = (options.randomSuffix ?? randomBytes(4).toString('hex')).toLowerCase().replace(/[^a-z0-9]/g, '') || '0';
+  const transientUnit = `tycho-node-handover-${options.pid}-${suffix}`;
+  const args = buildSystemdHandoverArgs({
+    execPath: system.execPath,
+    pid: options.pid,
+    lockPath: options.lockPath,
+    unit,
+    transientUnit,
+  });
+  const launched = system.exec('systemd-run', args, { timeoutMs: 10_000 });
+  if (launched.code !== 0) {
+    const detail = `${launched.stderr} ${launched.stdout}`.trim();
+    const reason = classifySystemdError(detail, launched.code);
+    return {
+      ok: false,
+      handed_over: false,
+      unit,
+      reason,
+      error: reason === 'unsupported'
+        ? '本机不支持 systemd-run --user，无法安全移交 systemd 托管（未停止当前进程）'
+        : `启动瞬态移交任务失败（${said(launched)}），未停止当前进程`,
+    };
+  }
+  return { ok: true, handed_over: true, unit };
+}
+
+// The manager owns one namespace per user, even when program and data directories differ.
+// Resolve both known names on every operation; a prior state query never selects a target.
+export function autostartFor(system: System, role: Role = 'host'): Autostart {
+  const selected = (spec: ServiceSpec, manage = false) => selectAutostart(system, role, spec, manage);
   return {
     install(spec, options) { return selected(spec, true).auto.install(spec, options); },
     uninstall(spec) {

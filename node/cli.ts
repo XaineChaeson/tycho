@@ -19,17 +19,18 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { appVersion, prefixOf, readCurrent, supportsPoolRunArgs } from '../cli/paths.ts';
+import type { System } from '../cli/system.ts';
 import { joinLocally } from '../cli/service-client.ts';
 import { InputError } from '../service/errors.ts';
 import { claimLock, holderAlive, lockElsewhere, machineName, readHolder } from '../service/lock.ts';
 import { writeOwnerOnly } from '../service/secrets.ts';
 import type { Holder } from '../service/lock.ts';
 import { NODE_PROTOCOL } from '../shared/node-protocol.ts';
-import type { NodeJoinAnswer, NodePoolJoin } from '../shared/node-protocol.ts';
+import type { NodeHandoverServiceResult, NodeJoinAnswer, NodePoolJoin } from '../shared/node-protocol.ts';
 import { normalizeExternalId, normalizeLabels, normalizePoolId } from '../shared/node-pools.ts';
 import { NodeHttpError, clearLeave, clearPendingJoin, clearClientStop, clearToken, createClient, existingIdentity, factsOf, identityOf, joinHost, leaveRequested, readPendingJoin, readToken, requestLeave, clientStopRequestedFor, writePendingJoin, writeToken } from './client.ts';
 import type { NodeBridgeBackend, NodeIdentity } from './client.ts';
-import { SWAP_EXIT, askRelease, readReleaseStatus } from './follow.ts';
+import { ReleaseHttpError, SWAP_EXIT, askRelease, readReleaseStatus, syncReleaseBeforeJoin } from './follow.ts';
 import { nodeReleaseText } from '../shared/labels.ts';
 import { createSshBridgeBackend, parseSshTarget } from './ssh-bridge.ts';
 
@@ -47,10 +48,13 @@ const NODE_HELP = `tycho node：让这台机器自己连回主机
                              （0 是标准输入），不用六位数、不用放行，然后常驻。材料不要写在
                              命令行上。任务结束、这台机器空闲后，它自己注销并退出
   tycho node join --to <主机地址> --pool <池名> --token-fd <n>
-                             [--ephemeral] [--one-shot] [--no-auto-update] [--labels <a,b>] [--external-id <id>]
+                             [--ephemeral] [--one-shot] [--no-auto-update] [--sync-release-before-join]
+                             [--labels <a,b>] [--external-id <id>]
                              [--data-dir <目录>] [--workdir-root <目录>] [--home-projection manage|none]
                              加入算力池：从文件描述符 n 读池令牌（不要写在命令行上），免放行。
-                             --ephemeral 默认 --home-projection=none（不改写 ~/.claude 等全局配置）
+                             --ephemeral 默认 --home-projection=none（不改写 ~/.claude 等全局配置）；
+                             --sync-release-before-join 在接入前凭池令牌只读核对并校验 SHA-256，
+                             若版本落后则解包到独立目录并一次性切换至主机版本后再接入（默认关闭）
   tycho node bridge --to <主机地址> --ssh <user@host[:port]> [--pool <池名> --token-fd <n>]
                              [--ssh-key <私钥>] [--remote-dir <远端目录>] [--labels <a,b>] [--ephemeral]
                              从跳板机以确定性 SSH 桥接无公网机器到算力池（零 LLM 消耗、主机不存私钥）
@@ -61,9 +65,10 @@ const NODE_HELP = `tycho node：让这台机器自己连回主机
                              这台机器是谁、加入过没有、客户端在不在跑、主机答不答
   tycho node leave [--data-dir <目录>]
                              本机注销：不再收活。主机那边的机器还在，删它到控制台删
-  tycho node service install|uninstall|start|stop|status
+  tycho node service install [--takeover]|uninstall|start|stop|status
                              把常驻客户端装成开机自启（和主机服务的自启各管各的，同一台
-                             电脑两个角色可以都装）
+                             电脑两个角色可以都装）；install 加 --takeover 可在空闲时优雅停止
+                             同身份非托管客户端并立即交由系统服务启动托管
 
   --log <文件>               把客户端的输出写到这个文件（开机自启就是这么做的）
 
@@ -196,6 +201,8 @@ interface NodeCli {
   // `--log <文件>`, when given: the supervisor passes it on to the client it starts, so the
   // output of every generation lands in the same file.
   logFile?: string;
+  system?: Pick<System, 'platform' | 'env' | 'exec' | 'execPath' | 'nodeVersion'>;
+  handoverService?: (options: { dataDir: string; lockPath: string; pid: number }) => Promise<NodeHandoverServiceResult> | NodeHandoverServiceResult;
 }
 
 class UsageError extends Error {}
@@ -513,6 +520,7 @@ async function poolJoin(
 interface ResidentOptions {
   homeProjection?: 'manage' | 'none';
   workdirRoot?: string;
+  ephemeral?: boolean;
   oneShot?: boolean;
   backend?: NodeBridgeBackend;
   skipReleaseFollow?: boolean;
@@ -541,6 +549,18 @@ async function resident(
     const observer = createServiceObserver(programRoot(cli));
     const client = createClient({
       serviceManager: () => observer.report(),
+      handoverService: () => {
+        if (opts.backend !== undefined) {
+          return { ok: false, handed_over: false, reason: 'unsupported', error: 'SSH 桥接节点不支持移交本地 systemd 托管' };
+        }
+        if (opts.ephemeral === true || opts.oneShot === true) {
+          return { ok: false, handed_over: false, reason: 'unsupported', error: '临时或单次节点不支持移交常驻 systemd 托管' };
+        }
+        if (cli.handoverService === undefined) {
+          return { ok: false, handed_over: false, reason: 'unsupported', error: '当前运行环境不支持远程移交 systemd 托管' };
+        }
+        return cli.handoverService({ dataDir: identity.dataDir, lockPath: lockFile(identity), pid: process.pid });
+      },
       dataDir: identity.dataDir, origin, token, facts: factsOf(identity, name), log: cli.err,
       ...(opts.homeProjection === undefined ? {} : { homeProjection: opts.homeProjection }),
       ...(opts.workdirRoot === undefined ? {} : { workdirRoot: opts.workdirRoot }),
@@ -569,6 +589,8 @@ async function resident(
       cli.out(opts.oneShot
         ? '单次任务已完成并回收结果：它已经自己注销并退出。'
         : '这台节点已收到退役指令，它已经自己注销，不再收活。底层算力实例的销毁由其创建方控制。');
+    } else if (client.handedOver()) {
+      cli.out('已将节点客户端交回 systemd 托管：本进程优雅退出，等待 systemd 接管并重连。');
     } else if (swapped) {
       // The version this installation was told to run is now `current`, and nothing of this
       // machine is running: the supervisor starts it again from there (docs/design/nodes.md
@@ -577,7 +599,7 @@ async function resident(
       cli.out(`换到 ${(prefix === null ? null : readCurrent(prefix)) ?? '新版本'}：交给看守进程从新版重新启动。`);
     } else if (leaveRequested(identity)) cli.out('这台机器已经注销（tycho node leave）：不再收活。要再接活就重新运行 tycho node join。');
     else if (clientStopRequestedFor(identity, process.pid)) cli.out('已按要求停下（tycho node service stop）：不再收活。正在跑的轮次照跑；要再收活运行 tycho node service start 或 tycho node run。');
-    return swapped ? SWAP_EXIT : 0;
+    return client.handedOver() ? 0 : swapped ? SWAP_EXIT : 0;
   } finally {
     // This process is the client; the lock goes when it does, and so does a stop that was
     // meant for it. A client that is killed leaves the lock behind, and service/lock.ts
@@ -604,7 +626,7 @@ export async function nodeCommand(cli: NodeCli, args: string[]): Promise<number>
   };
 
   if (action === 'join') {
-    const flags = parse(rest, { ...residentFlags, 'material-fd': true, 'token-fd': true, ephemeral: false });
+    const flags = parse(rest, { ...residentFlags, 'material-fd': true, 'token-fd': true, ephemeral: false, 'sync-release-before-join': false });
     const effectiveDataDir = typeof flags['data-dir'] === 'string' ? resolve(flags['data-dir']) : cli.dataDir;
     mkdirSync(effectiveDataDir, { recursive: true });
     const identity = identityOf(effectiveDataDir);
@@ -614,6 +636,7 @@ export async function nodeCommand(cli: NodeCli, args: string[]): Promise<number>
     const material = typeof flags['material-fd'] === 'string' ? readMaterial(flags['material-fd']) : undefined;
     const rawPool = typeof flags.pool === 'string' ? flags.pool : undefined;
     const rawTokenFd = typeof flags['token-fd'] === 'string' ? flags['token-fd'] : undefined;
+    const syncRelease = flags['sync-release-before-join'] === true;
     if (rawPool !== undefined && material !== undefined) {
       throw new UsageError('--pool 和 --material-fd 不能同时使用');
     }
@@ -623,6 +646,9 @@ export async function nodeCommand(cli: NodeCli, args: string[]): Promise<number>
     if (rawPool === undefined && rawTokenFd !== undefined) {
       throw new UsageError('--token-fd 只能与 --pool 一起使用');
     }
+    if (syncRelease && (rawPool === undefined || rawTokenFd === undefined)) {
+      throw new UsageError('--sync-release-before-join 只能与 --pool 和 --token-fd <n> 一起使用');
+    }
     const ephemeral = flags.ephemeral === true;
     const oneShot = flags['one-shot'] === true;
     const homeProjection = parseHomeProjection(flags['home-projection'], ephemeral ? 'none' : 'manage');
@@ -630,15 +656,43 @@ export async function nodeCommand(cli: NodeCli, args: string[]): Promise<number>
     const labels = parseLabelsFlag(flags.labels);
     const externalId = typeof flags['external-id'] === 'string' ? normalizeExternalId(flags['external-id']) : undefined;
 
+    let poolId: string | undefined;
+    let poolToken: string | undefined;
+    if (rawPool !== undefined) {
+      poolId = normalizePoolId(rawPool);
+      poolToken = readPoolToken(rawTokenFd!);
+      if (syncRelease) {
+        let synced;
+        try {
+          synced = await syncReleaseBeforeJoin({
+            appRoot: programRoot(cli),
+            dataDir: effectiveDataDir,
+            origin,
+            token: poolToken,
+            rawJoinArgs: rest,
+            ...(cli.logFile === undefined ? {} : { logFile: cli.logFile }),
+            out: cli.out,
+            err: cli.err,
+            signal: cli.signal,
+            ...(cli.system === undefined ? {} : { system: cli.system }),
+          });
+        } catch (error) {
+          if (error instanceof ReleaseHttpError && (error.status === 401 || error.status === 403)) {
+            throw new InputError(error.message);
+          }
+          throw error;
+        }
+        if (synced.action === 'exec') return synced.exitCode;
+      }
+    }
+
     cli.out(`这台机器：${name ?? hostname()}（标识 ${identity.id}）`);
     let token: string;
     let machineId: string;
     if (rawPool !== undefined) {
-      const poolId = normalizePoolId(rawPool);
-      const poolToken = readPoolToken(rawTokenFd!);
       const joined = await poolJoin(cli, identity, origin, name, {
-        pool_id: poolId,
-        token: poolToken,
+        pool_id: poolId!,
+        token: poolToken!,
         ephemeral,
         transport: 'direct',
         ...(labels.length > 0 ? { labels } : {}),
@@ -646,7 +700,7 @@ export async function nodeCommand(cli: NodeCli, args: string[]): Promise<number>
       });
       token = joined.token;
       machineId = joined.machineId;
-      cli.out(`已加入算力池 ${poolId}（机器 ${machineId}${ephemeral ? '，临时节点' : ''}）。`);
+      cli.out(`已加入算力池 ${poolId!}（机器 ${machineId}${ephemeral ? '，临时节点' : ''}）。`);
     } else {
       // The host on this machine, reached where it really listens: that is the origin from here.
       const local = material === undefined ? await joinLocally(effectiveDataDir, origin, factsOf(identity, name)) : null;
@@ -673,6 +727,7 @@ export async function nodeCommand(cli: NodeCli, args: string[]): Promise<number>
       return resident(cli, identity, token, origin, name, {
         homeProjection,
         ...(workdirRoot === undefined ? {} : { workdirRoot }),
+        ephemeral,
         oneShot,
         skipReleaseFollow,
       });

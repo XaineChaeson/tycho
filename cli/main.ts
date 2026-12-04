@@ -6,17 +6,18 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { dataDirOf, lockFile } from '../service/config.ts';
 import { InputError } from '../service/errors.ts';
 import { startedAs } from '../service/entry.ts';
-import { elsewhereText } from '../service/lock.ts';
+import { elsewhereText, lockElsewhere } from '../service/lock.ts';
 import type { Holder } from '../service/lock.ts';
-import { AUTOSTART_ENV, autostartFor, autostartOutput } from './autostart.ts';
+import { AUTOSTART_ENV, autostartFor, autostartOutput, handoverSystemdNodeService } from './autostart.ts';
 import type { ServiceSpec } from './autostart.ts';
 import { doctor } from './doctor.ts';
 import { observeServices } from './service-observation.ts';
 import { serviceObservationText } from '../shared/service-manager.ts';
 import { installedSpec, installSelf, rememberAutostart, serviceSpec, terminalPath, uninstall, update, within, withPrefixLock } from './install.ts';
 import { nodeCommand, readClientHolder } from '../node/cli.ts';
-import { identityOf, readToken, requestClientStop } from '../node/client.ts';
+import { busyRuns, identityOf, readToken, requestClientStop } from '../node/client.ts';
 import type { NodeIdentity } from '../node/client.ts';
+import { selectProcesses } from '../node/hostprocess.ts';
 import { isVersion, nodeIsEnough, prefixOf, requiredNode, shownVersion } from './paths.ts';
 import { readRecord, slotOf } from './record.ts';
 import type { Running, ServiceState } from './service-client.ts';
@@ -466,12 +467,15 @@ const clientHolder = (identity: NodeIdentity): Holder | undefined => readClientH
 function nodeService(cli: Cli, args: string[]): Promise<number> {
   const [action, ...rest] = args;
   if (action === undefined || !SERVICE_ACTIONS.includes(action)) throw new UsageError(`tycho node service 后面要跟 ${SERVICE_ACTIONS.join('、')} 之一`);
-  const flags = parse(rest, action === 'status' ? { json: false } : {});
+  const flags = parse(rest, action === 'status' ? { json: false } : action === 'install' ? { takeover: false } : {});
   if (flags.json) { cli.out(JSON.stringify(observeServices(cli.system, cli.appRoot, 'node'))); return Promise.resolve(0); }
-  return changesInstall(action) ? withPrefixLock(cli, () => nodeServiceAction(cli, action)) : nodeServiceAction(cli, action);
+  const takeover = flags.takeover === true;
+  return changesInstall(action)
+    ? withPrefixLock(cli, () => nodeServiceAction(cli, action, { takeover }))
+    : nodeServiceAction(cli, action, { takeover: false });
 }
 
-async function nodeServiceAction(cli: Cli, action: string): Promise<number> {
+async function nodeServiceAction(cli: Cli, action: string, options: { takeover?: boolean } = {}): Promise<number> {
   const autostart = autostartFor(cli.system, 'node');
   const installed = installedSpec(cli.system, cli.appRoot, 'node');
   const spec = action === 'install' ? serviceSpec(cli.system, cli.appRoot, dataDirFor(cli), terminalPath(cli.system), 'node') : installed;
@@ -485,13 +489,55 @@ async function nodeServiceAction(cli: Cli, action: string): Promise<number> {
         throw new InputError('这台机器还没有加入过主机：先运行 tycho node join --to <主机地址>，加入之后再装开机自启。');
       }
       mkdirSync(spec.dataDir, { recursive: true });
+      const takeover = options.takeover === true;
+      if (holder !== undefined && takeover) {
+        const elsewhere = lockElsewhere(holder);
+        if (elsewhere !== undefined) {
+          cli.err(`单身份锁由另一台机器（${elsewhere}）上的进程 ${holder.pid} 持有，--takeover 不能跨机停止它。`);
+          return 1;
+        }
+        const before = autostart.observe(spec);
+        if (before.installed === true && before.running === true) {
+          for (const line of autostart.install(spec, { start: false })) cli.out(line);
+          rememberAutostart(cli.appRoot, 'node', spec);
+          cli.out(`开机自启已经在托管当前客户端（进程 ${holder.pid}），已同步定义，无需接管。`);
+          return 0;
+        }
+        const active = await busyRuns(spec.dataDir, selectProcesses());
+        if (active > 0) {
+          cli.err(`当前有 ${active} 个任务轮次正在运行（或状态未能确认），--takeover 已拒绝停止现有客户端（进程 ${holder.pid}）；请等待空闲后再试。`);
+          return 1;
+        }
+        // Write and enable the service definition BEFORE stopping the running client so an
+        // unavailable service manager or ownership conflict never leaves the node offline.
+        for (const line of autostart.install(spec, { start: false })) cli.out(line);
+        rememberAutostart(cli.appRoot, 'node', spec);
+        cli.out(`已安装并启用开机自启，正在请求非托管客户端（进程 ${holder.pid}）优雅退出以便接管……`);
+        requestClientStop(identity, holder.pid);
+        const deadline = Date.now() + cli.timing.stopWaitMs;
+        while (clientHolder(identity)?.pid === holder.pid) {
+          if (Date.now() > deadline) {
+            cli.err(`开机自启定义已装好，但原客户端（进程 ${holder.pid}）在 ${cli.timing.stopWaitMs / 1000} 秒内未退出，未强杀也未启动重复实例；请手动停止后运行 tycho node service start。`);
+            return 1;
+          }
+          await sleep(cli.timing.pollMs);
+        }
+        const other = clientHolder(identity);
+        if (other !== undefined) {
+          cli.err(`原客户端（进程 ${holder.pid}）退出后，另一进程（${other.pid}）已持有单身份锁，未重复启动。`);
+          return 1;
+        }
+        autostart.start(spec);
+        cli.out('这台机器开机登录后客户端会自动连回主机；正在跑的看管进程不归它管，客户端重启也不影响它们。');
+        return clientStarted(cli, spec);
+      }
       // A client the owner is running by hand right now is not to be joined by a second
       // one: only one client per identity takes commands (node/cli.ts).
       for (const line of autostart.install(spec, { start: holder === undefined })) cli.out(line);
       rememberAutostart(cli.appRoot, 'node', spec);
       cli.out('这台机器开机登录后客户端会自动连回主机；正在跑的看管进程不归它管，客户端重启也不影响它们。');
       if (holder !== undefined) {
-        cli.out(`现在已经有一个客户端在跑（进程 ${holder.pid}），这次没有另外启动；开机自启会在下次登录时接管。`);
+        cli.out(`现在已经有一个客户端在跑（进程 ${holder.pid}），这次没有另外启动；开机自启会在下次登录时接管（如需现在空闲接管，加 --takeover）。`);
         return 0;
       }
       return clientStarted(cli, spec);
@@ -627,7 +673,27 @@ async function node(cli: Cli, args: string[]): Promise<number> {
     : [['SIGINT', () => stopRequest.abort()], ['SIGTERM', () => stopRequest.abort()]];
   for (const [signal, handler] of handlers) process.on(signal, handler);
   try {
-    return await nodeCommand({ out: cli.out, err: cli.err, dataDir: dataDirFor(cli), signal: stopRequest.signal, appRoot: cli.appRoot, ...(typeof log === 'string' ? { logFile: log } : {}) }, rest);
+    return await nodeCommand({
+      out: cli.out,
+      err: cli.err,
+      dataDir: dataDirFor(cli),
+      signal: stopRequest.signal,
+      appRoot: cli.appRoot,
+      system: cli.system,
+      handoverService: ({ dataDir, lockPath, pid }) => {
+        const spec = installedSpec(cli.system, cli.appRoot, 'node');
+        if (!within(spec.dataDir, dataDir) || !within(dataDir, spec.dataDir)) {
+          return {
+            ok: false,
+            handed_over: false,
+            reason: 'ownership_conflict',
+            error: `当前节点进程的数据目录（${dataDir}）与已安装节点 systemd 服务的数据目录（${spec.dataDir}）不一致，已拒绝移交`,
+          };
+        }
+        return handoverSystemdNodeService(cli.system, spec, { pid, lockPath });
+      },
+      ...(typeof log === 'string' ? { logFile: log } : {}),
+    }, rest);
   } finally {
     cli.out = out;
     cli.err = err;

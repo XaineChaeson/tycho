@@ -257,6 +257,27 @@ export function createNodePools(
     return { pool: poolOf(row), tokenHash: row.token_hash };
   }
 
+  // Strictly read-only, constant-time check that `token` matches an active (non-revoked,
+  // non-expired) pool enrollment token. Returns only a boolean so callers (such as pre-join
+  // release download) can never inspect or leak cross-pool metadata.
+  function hasValidPoolToken(token: string, nowMs = Date.now()): boolean {
+    const trimmed = token.trim();
+    if (!trimmed.startsWith(TOKEN_PREFIX) || trimmed.length < TOKEN_PREFIX.length + 16) return false;
+    const rows = db.all<{ token_hash: string | null; token_expires_at: string | null }>(
+      'SELECT token_hash, token_expires_at FROM node_pool WHERE token_hash IS NOT NULL',
+    );
+    let matched = false;
+    for (const row of rows) {
+      if (!verifyPoolTokenHash(trimmed, row.token_hash)) continue;
+      if (row.token_expires_at !== null) {
+        const expires = Date.parse(row.token_expires_at);
+        if (!Number.isFinite(expires) || expires <= nowMs) continue;
+      }
+      matched = true;
+    }
+    return matched;
+  }
+
   function createPool(input: CreateNodePoolInput, ctx: Ctx): { pool: NodePoolRecord; token: string } {
     return write(() => {
       const id = checkPoolId(input.id);
@@ -499,6 +520,7 @@ export function createNodePools(
     listPools,
     getPool,
     getPoolTokenState,
+    hasValidPoolToken,
     createPool,
     updatePool,
     deletePool,

@@ -9535,7 +9535,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       write(() => writeProjectDispatch(projectId, order, ctx, "order"));
     },
     noteAction(
-      action: 'router.restart' | 'wecom.secret_set' | 'task.integrate' | 'release.launch' | 'config.proposal',
+      action: 'router.restart' | 'wecom.secret_set' | 'task.integrate' | 'release.launch' | 'config.proposal' | 'machine.handover_service',
       ctx: Ctx,
       refs: { taskId?: string; runId?: string } = {},
       detail?: unknown,

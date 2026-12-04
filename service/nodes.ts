@@ -1178,10 +1178,12 @@ export function createNodes(options: NodeOptions) {
   // (§4.2, §8.2).
   function notDelivered(delivery: Delivery, why: string): void {
     delivery.handedOut = false;
-    if (delivery.command.kind === 'start' || delivery.command.kind === 'lead_turn_start') {
+    if (delivery.command.kind === 'start' || delivery.command.kind === 'lead_turn_start' || delivery.command.kind === 'handover_service') {
       traceDelivery(delivery, 'delivery_unknown');
       const error = new NodeCommandTimeout(
-        `机器 ${delivery.machineId} 没有说收到这一轮的启动（${why}）：启动不重发，改问状态`,
+        delivery.command.kind === 'handover_service'
+          ? `机器 ${delivery.machineId} 未确认收到 systemd 托管移交指令（${why}）：不自动重发，请确认节点状态`
+          : `机器 ${delivery.machineId} 没有说收到这一轮的启动（${why}）：启动不重发，改问状态`,
         'handed_out',
       );
       settle(delivery, (waiter) => waiter.reject(error));
