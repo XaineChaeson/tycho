@@ -650,7 +650,20 @@ export function createSessionHost(options: SessionHostOptions) {
   const { ledger } = options;
   const processes = options.processes ?? hostProcesses;
   const log = options.log ?? ((line: string) => console.error(line));
-  const publish = options.publish ?? (() => {});
+  const publish: NonNullable<SessionHostOptions['publish']> = (event, data) => {
+    if (!options.publish) return;
+    if (event === 'message' && data !== null && typeof data === 'object' && !Array.isArray(data)) {
+      const row = data as unknown as MessageRow;
+      if (row.direction === 'in' && typeof row.id === 'string' && !Object.hasOwn(row, 'turn_message_id')) {
+        options.publish('message', {
+          ...row,
+          turn_message_id: ledger.confirmedTurnMessageIds([row]).get(row.id) ?? null,
+        });
+        return;
+      }
+    }
+    options.publish(event, data);
+  };
   const resolveMs = (given: number | (() => number) | undefined, fallback: number): number =>
     typeof given === 'function' ? given() : (given ?? fallback);
   const controlTimeoutMs = (): number => resolveMs(options.controlTimeoutMs, CONTROL_TIMEOUT_MS);

@@ -40,7 +40,7 @@ import { Option, Select } from '@/components/ui/select';
 import { WorkRow } from '@/components/work-row';
 import { useProjectFlag } from '@/hooks/use-project-flag';
 import { api, messageOf, post, projectFileRawUrl, uploadProjectFile } from '@/lib/api';
-import { conversationItems, hasTurn } from '@/lib/conversation';
+import { buildTurnChangesMap, conversationItems, isConfirmedTurnState } from '@/lib/conversation';
 import { EXAMPLE_ASKS, useAsk } from '@/lib/examples';
 import { useI18n } from '@/lib/i18n';
 import { MAX_COMPOSER_QUOTES } from '@/lib/quotes';
@@ -709,10 +709,23 @@ function inView(rows: Iterable<Message>, project: string, segment: string | null
     }
     return row.segment_id === segment;
   };
-  const inbound = new Set(all.filter((row) => row.direction === 'in' && mine(row)).map(({ id }) => id));
-  return all.filter((row) => (row.direction === 'in' ? inbound.has(row.id)
-    : row.external_id.startsWith('reply:') ? inbound.has(row.external_id.slice('reply:'.length)) || (row.segment_id != null && mine(row))
-      : mine(row)));
+  const inboundRows = all.filter((row) => row.direction === 'in' && mine(row));
+  const inbound = new Set(inboundRows.map(({ id }) => id));
+  const turns = new Set(
+    inboundRows.flatMap((row) => (row.turn_message_id && isConfirmedTurnState(row.state) ? [row.turn_message_id] : [])),
+  );
+  return all.filter((row) => {
+    if (row.direction === 'in') return inbound.has(row.id);
+    if (row.external_id.startsWith('reply:')) {
+      if (row.project_id != null && row.project_id !== project) return false;
+      if (row.basis === 'legacy') return false;
+      if (row.segment_id != null) return row.segment_id === segment;
+      if (row.lead_id !== undefined && (row.lead_id ?? null) !== leadId) return false;
+      const target = row.external_id.slice('reply:'.length);
+      return inbound.has(target) || turns.has(target);
+    }
+    return mine(row);
+  });
 }
 
 const worksOf = (tasks: readonly Task[] | undefined, project: string): Task[] => (tasks ?? []).filter((task) => task.project_id === project);
@@ -1809,8 +1822,7 @@ export function LegacyPage() {
 
   const items = useMemo(() => {
     const { messages, changes: committed } = combined;
-    const changes = new Map<string, TurnChanges>(messages.filter(hasTurn).map(({ id }) => [id, committed[id] ?? { changes: [], tasks: [] }]));
-    return conversationItems({ messages, changes, approvals: [], sending: null });
+    return conversationItems({ messages, changes: buildTurnChangesMap(messages, committed), approvals: [], sending: null });
   }, [combined, t]);
   return (
     <>
