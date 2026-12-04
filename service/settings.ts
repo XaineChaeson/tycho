@@ -629,6 +629,11 @@ export const SETTINGS = {
     default: 7, min: 1, max: 3650,
   },
   // ---- Phase 0 & Domain Leads: user-tunable advanced policy settings ----
+  'thread.routerPinLimit': {
+    group: ROUTER, title: '负责人置顶线程上限', type: 'integer', visibility: 'advanced',
+    help: '总负责人直管和每个分管分别计数。达到上限后，负责人须先取消一个置顶。主人仍可在控制台置顶。',
+    default: 5, min: 0, max: 100,
+  },
   'thread.warmTtlHours': {
     group: RUNS, title: '线程暖窗口时长（小时）', type: 'integer', visibility: 'advanced',
     help: '任务完成后保留可续接热会话的默认时长（小时）；超时后自动归档（已置顶线程除外）。修改后立即生效。',
@@ -667,7 +672,7 @@ export const SETTINGS = {
   },
   'router.materialRecentResumableLimit': {
     group: ROUTER, title: '恢复摘要近期可续接线程上限', type: 'integer', visibility: 'internal',
-    help: '负责人新上下文恢复摘要中最多内联列出的近期可续接线程数。',
+    help: '负责人新上下文恢复摘要中近期可续接线程的条数。优先列出所有置顶线程，再用普通线程补足。设为 0 关闭该段，正文仍受总字节预算限制。',
     default: 8, min: 0, max: 100,
   },
   'router.internalEventsPerTurnMax': {

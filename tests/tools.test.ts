@@ -2,6 +2,8 @@
 // project allows, half of a compound operation committing, a change under a live Run,
 // an argument the schema does not name. Also against the Router being handed a
 // control that is not its to use (pause, whitelist, settling a Run).
+// Standing threads must remain visible across task churn without granting a lead control
+// over another lead's work or the owner's pins.
 // And against a Task with no account that can never be placed: created with no role to
 // derive a tier from, or in a project none of whose accounts has that tier; and against naming a
 // account no longer pinning the Task, or a pin that cannot be taken off again.
@@ -37,7 +39,7 @@ import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { toJsonSchema } from '../service/tool-schema.ts';
-import type { RunRow } from '../service/ledger.ts';
+import type { RunRow, TaskRow } from '../service/ledger.ts';
 import type { Account } from '../runner/snapshot.ts';
 import { createAcceptor } from '../service/accept.ts';
 import { createMachines } from '../service/machines.ts';
@@ -192,6 +194,7 @@ test('the list is the orchestration tools and nothing that controls the service'
       'clarify_task_contract',
       'conclude_thread',
       'confirm_machine_destroyed',
+      'confirm_machine_retained',
       'continue_task',
       'create_task',
       'create_task_contract',
@@ -568,6 +571,15 @@ test('both leads delegate repair verification to the original Worker and escalat
     const prompt = readFileSync(new URL(`../service/${role}-prompt.md`, import.meta.url), 'utf8');
     for (const rule of ['independent_review: false', '同一 Worker', '禁止自行另建 review_of', 'schema', '只用 advisory', '不发 blocking/default_timeout', '不可逆', '凭据']) {
       assert.ok(prompt.includes(rule), `${role}: ${rule}`);
+    }
+  }
+});
+
+test('both leads can choose a standing Worker thread and later retire it', () => {
+  for (const role of ['router', 'lead']) {
+    const prompt = readFileSync(new URL(`../service/${role}-prompt.md`, import.meta.url), 'utf8');
+    for (const tool of ['create_task', 'pin_thread', 'continue_task', 'conclude_thread']) {
+      assert.ok(prompt.includes(tool), `${role}: ${tool}`);
     }
   }
 });
@@ -1165,4 +1177,88 @@ test('continue_task resumes done/ready tasks, queues on running tasks, and list_
   const blank = await call('continue_task', { task_id: readyId, note: '   ' });
   assert.equal(blank.isError, true);
   assert.match(blank.text, /后续指令不能为空/);
+});
+
+test('standing execution threads keep their session, survive ordinary task churn and conclude only after unpinning', async (t) => {
+  const { f, call, projectId, taskArgs, newTask, messageId } = setup(t);
+  const made = await call('create_task', { ...taskArgs, pin_thread: true });
+  assert.equal(made.isError, false, made.text);
+  const id = made.text.split('：')[1]!;
+  const settled = (taskId: string) => f.ledger.settleRun(running(f, taskId).id, 0, DONE, { sessionRef: `session-${taskId}` });
+  settled(id);
+  const ready = JSON.parse((await call('list_tasks')).text).tasks.find((row: TaskRow) => row.id === id);
+  assert.equal(ready.thread_pinned, true);
+  assert.equal(ready.resumable, true);
+  assert.equal(JSON.parse((await call('list_tasks')).text).recent_resumable[0].state, 'ready');
+  assert.match(routerMaterial(f.ledger, projectId, 64 * 1024).text.split('## 近期可续接线程')[1]!,
+    new RegExp(`"id":"${id}".*"state":"ready"`));
+  assert.equal((await call('continue_task', { task_id: id, note: '继续处理新材料' })).isError, false);
+  settled(id);
+  f.ledger.acceptTask(id, '已验收', USER, { withoutReview: true });
+  for (let i = 0; i < 12; i++) {
+    const regular = await newTask();
+    settled(regular);
+    f.ledger.acceptTask(regular, '已验收', USER, { withoutReview: true });
+  }
+  assert.equal(JSON.parse((await call('list_tasks')).text).recent_resumable[0].id, id);
+  assert.match(routerMaterial(f.ledger, projectId, 64 * 1024, { recentResumableLimit: 1 }).text,
+    new RegExp(`"id":"${id}".*"thread_pinned":true`));
+  assert.equal((await call('conclude_thread', { task_id: id })).isError, true);
+  assert.equal((await call('update_task', { task_id: id, expected_revision: 2, pin_thread: false })).isError, true);
+  assert.equal(f.task(id).thread_pinned, 1);
+  const unpin = await call('update_task', { task_id: id, expected_revision: 1, pin_thread: false });
+  assert.equal(unpin.isError, false, unpin.text);
+  assert.equal(f.task(id).revision, 1);
+  assert.equal((await call('conclude_thread', { task_id: id })).isError, false);
+  assert.ok(f.task(id).thread_archived_at);
+  assert.deepEqual(f.ledger.listChanges({ taskId: id }).filter(row => row.action === 'task.thread_update')
+    .map(row => [row.actor, row.message_id, JSON.parse(row.detail_json!).pinned]), [
+    ['router', messageId, true], ['router', messageId, false],
+  ]);
+});
+
+test('router pins are scoped, bounded and atomic, and a router cannot take over owner or historical pins', async t => {
+  const { f, call, here, newTask, projectId, taskArgs } = setup(t);
+  const lead = (name: string) => ({ projectId, leadId: f.ledger.createLead(projectId, { name, charter: name }, USER).id });
+  const first = lead('甲');
+  const second = lead('乙');
+  const standing: string[] = [];
+  for (const scope of [first, second]) {
+    for (let i = 0; i < 5; i++) {
+      const result = await call('create_task', { ...taskArgs, pin_thread: true }, scope);
+      assert.equal(result.isError, false, result.text);
+      const id = result.text.split('：')[1]!;
+      standing.push(id);
+      f.ledger.settleRun(running(f, id).id, 0, DONE, { sessionRef: `session-${id}` });
+      f.ledger.acceptTask(id, '已验收', USER, { withoutReview: true });
+    }
+  }
+  const crossProject = { projectId: f.projectId };
+  for (const foreign of [second, crossProject]) {
+    for (const pin of [false, true]) {
+      assert.equal((await call('update_task', { task_id: standing[0], pin_thread: pin }, foreign)).isError, true);
+    }
+  }
+  assert.equal(f.task(standing[0]!).thread_pinned, 1);
+  assert.deepEqual(new Set(JSON.parse((await call('list_tasks', {}, here)).text).recent_resumable.map((row: TaskRow) => row.id)), new Set(standing));
+  assert.deepEqual(new Set(JSON.parse((await call('list_tasks', {}, first)).text).recent_resumable.map((row: TaskRow) => row.id)), new Set(standing.slice(0, 5)));
+  const atLimit = await call('create_task', { ...taskArgs, pin_thread: true }, first);
+  assert.equal(atLimit.isError, true);
+  assert.match(atLimit.text, /5/);
+  assert.equal(f.ledger.listTasks({ projectId, leadId: first.leadId }).length, 5);
+  const extra = (await call('create_task', taskArgs, first)).text.split('：')[1]!;
+  const update = await call('update_task', { task_id: extra, pin_thread: true, goal: '新目标' }, first);
+  assert.equal(update.isError, true);
+  assert.equal(f.task(extra).revision, 1);
+  assert.equal((await call('update_task', { task_id: standing[0], pin_thread: false }, first)).isError, false);
+  assert.equal((await call('update_task', { task_id: extra, pin_thread: true }, first)).isError, false);
+  const historic = await newTask();
+  f.force('UPDATE task SET thread_pinned = 1 WHERE id = ?', historic);
+  f.ledger.setTaskThreadState(extra, { pinned: true }, { actor: 'console' });
+  for (const id of [extra, historic]) {
+    assert.equal((await call('update_task', { task_id: id, pin_thread: true })).isError, false);
+    assert.equal((await call('update_task', { task_id: id, pin_thread: false })).isError, true);
+    assert.equal(f.task(id).thread_pinned, 1);
+    assert.equal(f.ledger.setTaskThreadState(id, { pinned: false }, { actor: 'console' }).thread_pinned, 0);
+  }
 });
