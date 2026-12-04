@@ -1,7 +1,7 @@
 import {capturedHost} from './capture-host.ts';
 // Guards against page reads mixing Tasks or Runs, actions bypassing ledger state
 // checks or identity, cross-site and anonymous writes, overview counts losing child
-// Approvals, Run SSE leaking unselected events or retaining abandoned listeners, and a
+// Approvals, idle SSE sending no browser-visible heartbeat, Run SSE leaking unselected events or retaining abandoned listeners, and a
 // backup the owner cannot see or that any page in the browser can set off, and a restore
 // whose count is confirmed, or whose pause is lifted, before the count is done. And a
 // task whose machine is out of contact shown with a time taken from the wrong wait, or
@@ -431,6 +431,20 @@ test('ended Runs do not retain live listeners and final events arrive before rel
   await sleep(1100);
   assert.equal(runListeners.get(run.id)?.size, 0);
   await reader.cancel();
+});
+
+test('an idle SSE stream sends repeated browser-visible pings', { timeout: 5000 }, async (t) => {
+  const { get } = await consoleApp(t, { keepaliveMs: 20 });
+  const response = await get('/api/stream');
+  const reader = response.body!.getReader();
+  t.after(() => reader.cancel());
+  const decoder = new TextDecoder();
+  let buffered = '';
+  while ((buffered.match(/event: ping\ndata: \{\}\n\n/g)?.length ?? 0) < 2) {
+    const chunk = await reader.read();
+    assert.equal(chunk.done, false);
+    buffered += decoder.decode(chunk.value, { stream: true });
+  }
 });
 
 test('SSE ends when its session naturally expires', async (t) => {

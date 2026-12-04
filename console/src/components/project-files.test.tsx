@@ -1,9 +1,11 @@
-// Guards against losing chat uploads, exposing temporary files in the project library, and broken file actions.
+// Guards against losing chat uploads, exposing temporary files in the project library, broken file actions,
+// and reconciling a send against another attachment message.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
+import { MESSAGE_REQUEST_HEADER } from '@shared/contracts/messages.ts';
 import { App } from '@/app';
 import { ItemView } from '@/components/conversation';
 import { formatFileSize, ProjectFilesSheet } from '@/components/project-files';
@@ -539,6 +541,7 @@ test('createLive preserves existing message attachments across unhydrated SSE st
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
   const f1 = makeFile({ id: 'f-att', project_id: 'p1', name: '设计图.png', is_image: true, mime: 'image/png' });
   const sendAnswer = deferred<{ id: string }>();
+  let externalId: string | null = null;
 
   vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
     const url = String(input);
@@ -561,8 +564,9 @@ test('createLive preserves existing message attachments across unhydrated SSE st
       return { ok: true, status: 200, json: async () => ({ messages: [initialRow] }) };
     }
     if (method === 'POST' && url === '/api/messages') {
+      externalId = new Headers(init?.headers).get(MESSAGE_REQUEST_HEADER);
       const body = await sendAnswer.promise;
-      return { ok: true, status: 200, json: async () => body };
+      return { ok: true, status: 201, json: async () => body };
     }
     if (method === 'GET' && url.endsWith('/changes')) {
       return { ok: true, status: 200, json: async () => ({ changes: [], tasks: [] }) };
@@ -581,6 +585,7 @@ test('createLive preserves existing message attachments across unhydrated SSE st
   });
 
   live.focusOn({ project: 'p1', segment: 's1' });
+  onTestFinished(() => live.stop());
   live.start();
   await tick();
   await tick();
@@ -626,12 +631,12 @@ test('createLive preserves existing message attachments across unhydrated SSE st
   } satisfies Message);
   expect(live.getState().sending).toBe('相同文本');
 
-  // The real new row on p1 with matching attachment reconciles the optimistic bubble.
+  // The real new row on p1 carries this send's request ID.
   stream.emit('message', {
     id: 'm-new',
     direction: 'in',
     channel: 'console',
-    external_id: 'x-new',
+    external_id: externalId!,
     text: '相同文本',
     state: 'received',
     project_id: 'p1',
@@ -642,7 +647,6 @@ test('createLive preserves existing message attachments across unhydrated SSE st
 
   sendAnswer.resolve({ id: 'm-new' });
   expect(await pending).toBe(true);
-  live.stop();
 });
 
 test('ProjectFilesSheet previews Markdown, JSON, CSV, and PDF inline without forcing download', async () => {
