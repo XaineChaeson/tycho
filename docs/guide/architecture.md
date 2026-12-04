@@ -28,6 +28,8 @@
 | `claude` | 支持 | 不支持（显式声明） | `claude -p --input-format stream-json` 拒绝 `control_request` `steer`（返回 `unsupported_request`），回合内 `user` 帧仅入串行队列或触发 `interrupt` 抢占；未消费消息自动保留在收件箱并通过 `[收件箱排队]` 提示尽快结束本轮 |
 | `dsh` | 未开启 | 不支持（显式声明） | 当前仅用于 Worker（`--profile headless` 单次退出）；实测 `--profile acp` 亦无 steer 方法且显式拒绝并发 `session/prompt` |
 
+对于开轮合并批次或回合内已确认吸收的实时插入（`steer`）消息，服务端统一基于最新有效 `message.take` 与 `processing` / `processed` 状态（校验同项目、同段、同分管及主消息状态）派生 `turn_message_id`，通过 `/api/messages`、`/api/projects/:id/conversation` 与 SSE `message` 事件共享；退队、拒收或超时 `unverified` 消息返回 `null`。控制台保持入站消息与审批卡原位，将同一回合的回复与任务卡锚定在当前页最后一条已确认可见输入之后；主消息滑出分页窗口但从属消息仍在页内时，`/api/messages` 的 `changes` 一并附带该回合主消息的提交记录。
+
 ## 一项任务怎样通过验收
 
 一次同机改动可以在同一个原生会话中完成定位、修改、测试与修正。Skill 提供做法，Harness 按本机配置调用工具和内部 subagent。需要另一种操作系统或独立证据时，总控才有理由另派任务。
@@ -59,7 +61,7 @@ Tycho 的所有状态变更遵循几条硬工程纪律：
 | `~/.tycho/host/wiki/` | 默认本地 Git Wiki，由主机创建和备份 | **永久保留** |
 | `~/.tycho/host/wikis/` | Host 托管的私有 Git 领域 Wiki 仓库副本（唯一事实源，自动同步与定期巡检） | **永久保留** |
 
-通过环境变量 `TYCHO_DATA` 可自定义数据目录。关于 L0–L3 四层知识、领域 Wiki 与跨项目协作的完整机制，详见 [知识库、领域 Wiki、技能分发与 MCP](knowledge-and-skills.md)。
+通过环境变量 `TYCHO_DATA` 可自定义数据目录。在控制台打开项目的「知识与契约」可核对项目当前可读的 Wiki 与可用的技能。详见[知识库、领域 Wiki、技能分发与 MCP](knowledge-and-skills.md)。
 
 ## 安全模型与信任边界
 

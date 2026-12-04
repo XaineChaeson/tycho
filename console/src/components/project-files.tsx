@@ -1,7 +1,7 @@
 // Project files drawer: browse, filter, upload (click or drag-and-drop), preview (image
 // lightbox or sandboxed HTML/SVG ArtifactFrame sheet), attach to composer, download, and delete.
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AppWindow, Download, Eye, File as FileIcon, FileText, FolderOpen, Loader2, Paperclip, Search, Trash2, Upload } from 'lucide-react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { AppWindow, Download, Eye, File as FileIcon, FileText, FolderOpen, Loader2, Paperclip, Pin, Search, Trash2, Upload } from 'lucide-react';
 import { useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { Callout, Empty, Problem, Rows, Time } from '@/components/bits';
 import { ProjectFilePreview } from '@/components/file-preview';
@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Confirm, Sheet, SheetContent } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
-import { del, messageOf, projectFileRawUrl, uploadProjectFile } from '@/lib/api';
+import { del, messageOf, post, projectFileRawUrl, uploadProjectFile } from '@/lib/api';
 import { canInlinePreview, isArtifactPreview } from '@/lib/file-preview';
 import { useI18n } from '@/lib/i18n';
 import { projectFilesQuery } from '@/lib/queries';
@@ -27,16 +27,8 @@ const FILTERS: { id: FileFilter; labelKey: string }[] = [
   { id: 'temp', labelKey: 'proj.files.filterTemp' },
 ];
 
-export function isEphemeralProjectFile(file: ProjectFileSummary): boolean {
-  // Ad-hoc chat screenshots/uploads bound to a single conversation message.
-  if (file.kind === 'upload' && file.message_id !== null) return true;
-  // Routine historical worker stage reports (.md/.txt) that are not visual artifacts/images.
-  if (file.origin === 'worker' && file.kind === 'doc' && !file.previewable && !file.is_image) return true;
-  return false;
-}
-
 export function isProjectLibraryFile(file: ProjectFileSummary): boolean {
-  return !isEphemeralProjectFile(file);
+  return !file.is_ephemeral;
 }
 
 const ORIGIN_LABEL_KEYS: Record<ProjectFileOrigin, string> = {
@@ -63,17 +55,17 @@ export function formatFileSize(bytes: number): string {
 }
 
 function matchesFilter(file: ProjectFileSummary, filter: FileFilter): boolean {
+  if (filter === 'temp') return file.is_ephemeral;
+  if (file.is_ephemeral) return false;
   switch (filter) {
     case 'all':
-      return isProjectLibraryFile(file);
+      return true;
     case 'artifact':
       return file.kind === 'artifact' || file.previewable;
     case 'upload':
-      return file.kind === 'upload' && file.message_id === null;
+      return file.kind === 'upload';
     case 'doc':
-      return file.kind === 'doc' && !isEphemeralProjectFile(file);
-    case 'temp':
-      return isEphemeralProjectFile(file);
+      return file.kind === 'doc';
   }
 }
 
@@ -164,6 +156,10 @@ export function ProjectFilesPanel({
   const { t } = useI18n();
   const client = useQueryClient();
   const query = useQuery(projectFilesQuery(projectId));
+  const pin = useMutation({
+    mutationFn: (id: string) => post(`/api/projects/${encodeURIComponent(projectId)}/files/${encodeURIComponent(id)}/pin`),
+    onSuccess: () => client.invalidateQueries({ queryKey: projectFilesQuery(projectId).queryKey }),
+  });
   const files = query.data?.files ?? [];
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -179,7 +175,7 @@ export function ProjectFilesPanel({
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [cleaningTemp, setCleaningTemp] = useState(false);
 
-  const tempFiles = useMemo(() => files.filter(isEphemeralProjectFile), [files]);
+  const tempFiles = useMemo(() => files.filter((file) => file.is_ephemeral), [files]);
 
   const visibleFiles = useMemo(() => {
     const keyword = search.trim().toLowerCase();
@@ -362,6 +358,7 @@ export function ProjectFilesPanel({
         {query.error ? (
           <Problem role="alert" className={compact ? 'text-xs' : undefined}>{query.error.message}</Problem>
         ) : null}
+        {pin.error ? <Problem role="alert">{messageOf(pin.error)}</Problem> : null}
 
         {/* Filter bar & optional search */}
         <div className={cn('flex flex-col', compact ? 'gap-1.5' : 'gap-2')}>
@@ -395,7 +392,7 @@ export function ProjectFilesPanel({
               <Button
                 variant="ghost"
                 size="sm"
-                disabled={cleaningTemp}
+                disabled={cleaningTemp || pin.isPending}
                 onClick={() => void clearTempFiles()}
                 className={cn(
                   'ml-auto text-destructive hover:text-destructive',
@@ -433,6 +430,20 @@ export function ProjectFilesPanel({
           <Rows className={compact ? 'rounded-lg' : undefined}>
             {visibleFiles.map((file) => {
               const canPreview = canInlinePreview(file);
+              const pinButton = file.is_ephemeral ? (
+                <Button
+                  variant="ghost"
+                  size={compact ? 'icon-sm' : 'sm'}
+                  className={compact ? 'size-6' : undefined}
+                  aria-label={t('proj.files.pinNamed', { name: file.name })}
+                  title={t('proj.files.pin')}
+                  disabled={pin.isPending || cleaningTemp}
+                  onClick={() => pin.mutate(file.id)}
+                >
+                  <Pin className="size-3.5" aria-hidden="true" />
+                  {compact ? null : t('proj.files.pin')}
+                </Button>
+              ) : null;
               if (compact) {
                 return (
                   <div key={file.id} className="group/file flex items-start gap-2 px-2.5 py-2 transition-colors hover:bg-muted/60">
@@ -466,6 +477,7 @@ export function ProjectFilesPanel({
                         <p className="mt-0.5 line-clamp-1 text-2xs text-muted-foreground">{file.summary}</p>
                       ) : null}
                       <div className="mt-1 flex items-center gap-0.5">
+                        {pinButton}
                         {canPreview ? (
                           <Button
                             variant="ghost"
@@ -557,6 +569,7 @@ export function ProjectFilesPanel({
                     </div>
                   </div>
                   <div className="flex flex-none flex-wrap items-center gap-1 sm:justify-end">
+                    {pinButton}
                     {canPreview ? (
                       <Button variant="ghost" size="sm" onClick={() => openPreview(file)}>
                         <Eye className="size-3.5" aria-hidden="true" />

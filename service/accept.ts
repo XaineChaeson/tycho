@@ -47,8 +47,6 @@ import { finalMessageDelivery, type RunReport } from '../shared/report.ts';
 import { readBoundArtifact } from './artifact-file.ts';
 import { removeProjectFileBytes, removeProjectFilesDir } from './project-files.ts';
 
-const DEFAULT_EPHEMERAL_PROJECT_FILE_DAYS = 7;
-
 const REVIEW_FILE_LIMIT = REPORT_TEXT_LIMIT;
 const DEFAULT_REVIEW_TOTAL_LIMIT = 512 * 1024;
 const DEFAULT_REVIEW_FILE_COUNT = 64;
@@ -158,10 +156,9 @@ export interface Acceptor {
 type Taken = AcceptOutcome & { files: ReleaseFile[]; registration: string | null };
 
 export function createAcceptor(options: {
-  ledger: Pick<Ledger, 'acceptTask' | 'getTask' | 'listRuns' | 'registerArtifacts' | 'noteArtifactsProblem' | 'artifactsOfRun' | 'currentProduct' | 'taskSource' | 'deletedReleasesDue' | 'noteDeletedReleasesDropped' | 'deletedProjectFilesDue' | 'noteDeletedProjectFilesDropped' | 'runReport'> & Partial<Pick<Ledger, 'purgeExpiredEphemeralFiles'>>;
+  ledger: Pick<Ledger, 'acceptTask' | 'getTask' | 'listRuns' | 'registerArtifacts' | 'noteArtifactsProblem' | 'artifactsOfRun' | 'currentProduct' | 'taskSource' | 'deletedReleasesDue' | 'noteDeletedReleasesDropped' | 'deletedProjectFilesDue' | 'noteDeletedProjectFilesDropped' | 'runReport'> & Partial<Pick<Ledger, 'sweepExpiredEphemeralFiles'>>;
   runner?: { fetchArtifacts: (run: RunRow, into: string) => Promise<{ files: ReleaseFile[]; problem: string | null }>; recoverRunReport?: (run: RunRow) => Promise<RunReport> };
   dataDir: string;
-  ephemeralFileDays?: () => number;
   // The removal of one directory, replaceable by a test so that one directory refuses and the
   // rest still go; absent means the real removal.
   removeDir?: (path: string) => boolean;
@@ -222,18 +219,7 @@ export function createAcceptor(options: {
       if (clearedProjects.length > 0) {
         ledger.noteDeletedProjectFilesDropped(clearedProjects);
       }
-      if (typeof ledger.purgeExpiredEphemeralFiles === 'function') {
-        const ttlDays = Math.max(1, Math.floor(options.ephemeralFileDays?.() ?? DEFAULT_EPHEMERAL_PROJECT_FILE_DAYS));
-        const cutoffIso = new Date(Date.now() - ttlDays * 24 * 60 * 60 * 1000).toISOString();
-        const expired = ledger.purgeExpiredEphemeralFiles(cutoffIso);
-        for (const each of expired) {
-          try {
-            removeProjectFileBytes(dataDir, each.project_id, each.id);
-          } catch {
-            // File may already be missing on disk.
-          }
-        }
-      }
+      ledger.sweepExpiredEphemeralFiles?.((projectId, fileId) => removeProjectFileBytes(dataDir, projectId, fileId));
     } catch {
       // Leave for next pass.
     }

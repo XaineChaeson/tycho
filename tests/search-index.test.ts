@@ -81,18 +81,18 @@ test('FtsIndex merges FTS rank with coverage and drops a near miss below the flo
   index.close();
 });
 
-test('searchPages finds a mixed CJK/Latin Wiki page and refuses a close negative on the coverage floor', (t) => {
+test('searchPages finds a mixed CJK/Latin Wiki page and refuses a close negative on the coverage floor', async (t) => {
   const f = fixture(t);
-  const target = seedPage(f, {
+  const target = await seedPage(f, {
     title: 'ClickHouse 内存限制',
     when_to_use: '排查容器内存上限时',
     body: '# ClickHouse 内存限制\n\nmax_server_memory_usage 要小于容器内存上限，否则会被 OOM 杀掉。',
   });
-  seedPage(f, {
+  await seedPage(f, {
     title: '内存使用率巡检',
     body: '# 内存使用率巡检\n\n看内存使用率曲线，和上限无关。',
   });
-  const page = f.ledger.wiki.readPage(target.vault_id, target.page_id);
+  const page = await f.ledger.wiki.readPage(target.vault_id, target.page_id);
 
   const hits = f.ledger.wiki.searchPages({ query: '内存限制', projectId: f.projectId });
   assert.deepEqual(hits.map((hit) => hit.page_id), [page.page_id], '四个汉字整词命中，只共享「内存」的近似页不出现');

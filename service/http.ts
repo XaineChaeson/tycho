@@ -35,6 +35,7 @@ import { WIKI_MCP, wikiMcpInstructions } from '../shared/wiki.ts';
 import { assertSteady } from './degraded.ts';
 import { ConfigConflict, ConfirmationRequired, DegradedError, InputError, RevisionConflict } from './errors.ts';
 import { createComposerRefs, parseComposerScope } from './composer-refs.ts';
+import { projectKnowledgeAccess } from './project-knowledge.ts';
 import { composerRequestReferences, countComposerReferences, groupComposerReferences, parseMessageReferences, type ComposerReference, type ComposerReferences } from '../shared/composer-references.ts';
 import { hostZone } from './schedule.ts';
 import type { Inbounds } from './inbound.ts';
@@ -71,12 +72,15 @@ import {
   normalizeProjectFileMime,
   normalizeProjectFileName,
   parseAttachmentIds,
+  projectFilePath,
   readProjectFileBytes,
   removeProjectFileBytes,
   stageRemoveProjectFileBytes,
   toProjectFileSummary,
+  workerDeliverableMatcher,
   writeProjectFileBytes,
   type ProjectFileKind,
+  type ProjectFileRow,
   type ProjectFileSummary,
 } from './project-files.ts';
 import { loginRefused, machineEnds, materialEnd, NotFoundError, restingUntil, loginMissing, threadLifecycleOf, unconfirmedSince, unknownFrom, unreachableSince, unverifiableReason, usageNow, type MachineRetainedFact } from './ledger.ts';
@@ -332,29 +336,69 @@ interface Stream {
   close(): void;
 }
 
+function fileBytesMissing(dataDir: string, row: ProjectFileRow): boolean {
+  return statSync(projectFilePath(dataDir, row.project_id, row.id), { throwIfNoEntry: false }) === undefined;
+}
+
+function fileSummaryWithAvailability(row: ProjectFileRow, dataDir?: string): ProjectFileSummary {
+  const summary = toProjectFileSummary(row);
+  if (dataDir && fileBytesMissing(dataDir, row)) summary.unavailable = true;
+  return summary;
+}
+
+function messageAttachments(ids: readonly string[], byId?: ReadonlyMap<string, ProjectFileSummary>) {
+  const attachments: ProjectFileSummary[] = [];
+  const expired: string[] = [];
+  for (const id of ids) {
+    const file = byId?.get(id);
+    if (file) attachments.push(file);
+    else expired.push(id);
+  }
+  return {
+    ...(attachments.length ? { attachments } : {}),
+    ...(expired.length ? { expired_attachment_ids: expired } : {}),
+  };
+}
+
 // Best effort by design: a client that missed something reads the snapshot again.
 export function hydrateMessageEvent(
-  ledger: Pick<Ledger, 'listProjectFilesByIds'>,
+  ledger: Pick<Ledger, 'listProjectFilesByIds' | 'confirmedTurnMessageIds'>,
   payload: unknown,
+  dataDir?: string,
 ): unknown {
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return payload;
   const record = payload as Record<string, unknown>;
-  if (Array.isArray(record.attachments)) return payload;
+  const messageId = typeof record.id === 'string' ? record.id : null;
+  const needsTurn = record.direction === 'in'
+    && messageId !== null
+    && !Object.hasOwn(record, 'turn_message_id');
+  const turnPatch = needsTurn
+    ? {
+        turn_message_id: ledger.confirmedTurnMessageIds([
+          record as unknown as Pick<MessageRow, 'id' | 'direction' | 'state' | 'project_id' | 'segment_id' | 'lead_id'>,
+        ]).get(messageId) ?? null,
+      }
+    : undefined;
+  if (Array.isArray(record.attachments)) return turnPatch ? { ...record, ...turnPatch } : payload;
   const raw = typeof record.attachments_json === 'string' ? record.attachments_json : null;
   const references = groupComposerReferences(parseMessageReferences(raw));
   const hasReferences = countComposerReferences(references) > 0;
-  const withReferences = (): Record<string, unknown> => ({ ...record, references });
-  if (typeof record.project_id !== 'string' || raw === null) return hasReferences ? withReferences() : payload;
+  const apply = (extra: Record<string, unknown>): Record<string, unknown> => ({
+    ...record,
+    ...(turnPatch ?? {}),
+    ...extra,
+  });
+  if (typeof record.project_id !== 'string' || raw === null) {
+    return hasReferences || turnPatch ? apply(hasReferences ? { references } : {}) : payload;
+  }
   const ids = parseAttachmentIds(raw);
-  if (ids.length === 0) return hasReferences ? withReferences() : payload;
+  if (ids.length === 0) {
+    return hasReferences || turnPatch ? apply(hasReferences ? { references } : {}) : payload;
+  }
   const byId = new Map(
-    ledger.listProjectFilesByIds(record.project_id, ids).map((row) => [row.id, toProjectFileSummary(row)]),
+    ledger.listProjectFilesByIds(record.project_id, ids).map((row) => [row.id, fileSummaryWithAvailability(row, dataDir)]),
   );
-  const attachments = ids
-    .map((id) => byId.get(id))
-    .filter((file): file is ProjectFileSummary => file !== undefined);
-  if (attachments.length === 0 && !hasReferences) return payload;
-  return { ...record, ...(attachments.length > 0 ? { attachments } : {}), ...(hasReferences ? { references } : {}) };
+  return apply({ ...messageAttachments(ids, byId), ...(hasReferences ? { references } : {}) });
 }
 
 const CHANGED_COALESCE_MS = 200;
@@ -1421,7 +1465,8 @@ export function createHttp(options: HttpOptions) {
     }
   }
 
-  function hydrateMessages(messages: readonly MessageRow[]): (MessageRow & { attachments?: ProjectFileSummary[]; references?: ComposerReferences })[] {
+  function hydrateMessages(messages: readonly MessageRow[]): (MessageRow & { turn_message_id?: string | null; attachments?: ProjectFileSummary[]; references?: ComposerReferences })[] {
+    const turns = ledger.confirmedTurnMessageIds(messages);
     const byProject = new Map<string, Set<string>>();
     const parsed = messages.map((msg) => {
       const ids = parseAttachmentIds(msg.attachments_json);
@@ -1438,17 +1483,16 @@ export function createHttp(options: HttpOptions) {
     const filesByProject = new Map<string, Map<string, ProjectFileSummary>>();
     for (const [projectId, idSet] of byProject) {
       const rows = ledger.listProjectFilesByIds(projectId, [...idSet]);
-      filesByProject.set(projectId, new Map(rows.map((row) => [row.id, toProjectFileSummary(row)])));
+      filesByProject.set(projectId, new Map(rows.map((row) => [row.id, fileSummaryWithAvailability(row, requireDataDir())])));
     }
     return parsed.map(({ msg, ids, references }) => {
-      const attachments = ids.length === 0 || msg.project_id === null
-        ? []
-        : ids.map((id) => filesByProject.get(msg.project_id!)?.get(id)).filter((file): file is ProjectFileSummary => file !== undefined);
       const hasReferences = countComposerReferences(references) > 0;
-      if (attachments.length === 0 && !hasReferences) return msg;
+      const isInbound = msg.direction === 'in';
+      if (!isInbound && ids.length === 0 && !hasReferences) return msg;
       return {
         ...msg,
-        ...(attachments.length > 0 ? { attachments } : {}),
+        ...(isInbound ? { turn_message_id: turns.get(msg.id) ?? null } : {}),
+        ...(msg.project_id ? messageAttachments(ids, filesByProject.get(msg.project_id)) : {}),
         ...(hasReferences ? { references } : {}),
       };
     });
@@ -1463,13 +1507,15 @@ export function createHttp(options: HttpOptions) {
 
   function listProjectFiles(response: ServerResponse, projectId: string): void {
     ledger.getProject(projectId);
-    const files = ledger.listProjectFiles(projectId).map(toProjectFileSummary);
+    const files = ledger.listProjectFiles(projectId).map(row => fileSummaryWithAvailability(row, requireDataDir()));
     sendJson(response, 200, { files });
   }
 
   async function uploadProjectFile(request: IncomingMessage, response: ServerResponse, projectId: string): Promise<void> {
     requireSteady('上传项目文件');
     ledger.getProject(projectId);
+    const draft = request.headers['x-file-draft'];
+    if (draft !== undefined && draft !== '1') throw new HttpError(400, 'X-File-Draft 只接受 1');
     const rawContentType = typeof request.headers['content-type'] === 'string' ? request.headers['content-type'] : '';
     const baseContentType = rawContentType.split(';')[0]?.trim().toLowerCase() ?? '';
 
@@ -1556,6 +1602,7 @@ export function createHttp(options: HttpOptions) {
         sha256,
         kind,
         origin: 'owner',
+        retention: draft === '1' ? 'temporary' : 'project',
         summary,
       });
     } catch (err) {
@@ -1578,6 +1625,7 @@ export function createHttp(options: HttpOptions) {
     const ifNoneMatch = request.headers['if-none-match'];
     const matchesEtag = typeof ifNoneMatch === 'string' && ifNoneMatch.split(',').some((tag) => tag.trim() === etag || tag.trim() === `W/${etag}`);
     if (matchesEtag) {
+      if (fileBytesMissing(dataDir, file)) throw new HttpError(404, '项目文件内容缺失');
       response.writeHead(304, {
         'Content-Security-Policy': RAW_FILE_POLICY,
         'Cache-Control': 'private, no-cache',
@@ -1620,6 +1668,13 @@ export function createHttp(options: HttpOptions) {
       'Content-Security-Policy': ARTIFACT_PREVIEW_POLICY,
     });
     response.end(html);
+  }
+
+  function pinProjectFile(response: ServerResponse, projectId: string, fileId: string): void {
+    requireSteady('固定为项目文件');
+    const file = ledger.pinProjectFile(projectId, fileId);
+    if (!file) throw new HttpError(404, '项目文件不存在');
+    sendJson(response, 200, { file: fileSummaryWithAvailability(file, requireDataDir()) });
   }
 
   function deleteProjectFile(response: ServerResponse, projectId: string, fileId: string): void {
@@ -1982,16 +2037,9 @@ export function createHttp(options: HttpOptions) {
 
   function taskDeliverables(task: TaskRow, runs: readonly RunRow[]): ProjectFileSummary[] {
     if (!task.project_id) return [];
-    const taskTag = `[task:${task.id}]`;
-    const runTags = runs.map((run) => `[run:${run.id}]`);
     return ledger
       .listProjectFiles(task.project_id)
-      .filter(
-        (row) =>
-          row.origin === 'worker' &&
-          row.summary !== null &&
-          (row.summary.includes(taskTag) || runTags.some((tag) => row.summary!.includes(tag))),
-      )
+      .filter(workerDeliverableMatcher([task.id], runs.map(run => run.id)))
       .map(toProjectFileSummary);
   }
 
@@ -3822,7 +3870,7 @@ export function createHttp(options: HttpOptions) {
           const payload = JSON.parse(new TextDecoder('utf-8').decode(body)) as { repository?: { full_name?: string }; ref?: string };
           const fullName = payload?.repository?.full_name;
           if (typeof fullName === 'string' && fullName.trim() !== '') {
-            const synced = ledger.skillSources.syncMatchingGithubPush(fullName, typeof payload.ref === 'string' ? payload.ref : null, { actor: 'inbound' });
+            const synced = await ledger.skillSources.syncMatchingGithubPush(fullName, typeof payload.ref === 'string' ? payload.ref : null, { actor: 'inbound' });
             if (synced.length > 0) {
               skillsManifestCache.invalidate();
               stream.publish('changed', {});
@@ -3845,7 +3893,7 @@ export function createHttp(options: HttpOptions) {
         const payload = JSON.parse(new TextDecoder('utf-8').decode(body)) as { repository?: { full_name?: string }; ref?: string };
         const fullName = payload?.repository?.full_name;
         if (typeof fullName === 'string' && fullName.trim() !== '') {
-          const synced = ledger.skillSources.syncMatchingGithubPush(fullName, typeof payload.ref === 'string' ? payload.ref : null, { actor: 'inbound' });
+          const synced = await ledger.skillSources.syncMatchingGithubPush(fullName, typeof payload.ref === 'string' ? payload.ref : null, { actor: 'inbound' });
           if (synced.some((r) => r.changed)) {
             skillsManifestCache.invalidate();
             stream.publish('changed', {});
@@ -5411,15 +5459,22 @@ export function createHttp(options: HttpOptions) {
     const hasMore = !after && fetched.length > limit;
     const messages = hasMore ? fetched.slice(fetched.length - limit) : fetched;
     const total = ledger.countMessages(baseFilter);
+    const hydrated = hydrateMessages(messages);
     // What each request's turn changed, with the page it belongs to: a conversation is drawn
-    // from one read, not one more per turn. A request whose turn changed nothing is absent.
+    // from one read, not one more per turn. Include confirmed `turn_message_id` anchors so
+    // paginated pages still carry task capsules when the head message scrolled off.
+    const changeIds = new Set<string>();
+    for (const msg of hydrated) {
+      if (msg.direction !== 'in') continue;
+      changeIds.add(msg.id);
+      if (msg.turn_message_id) changeIds.add(msg.turn_message_id);
+    }
     const changes: Record<string, unknown> = {};
-    for (const { id, direction } of messages) {
-      if (direction !== 'in') continue;
+    for (const id of changeIds) {
       const turn = changesOf(id) as { changes: unknown[] };
       if (turn.changes.length > 0) changes[id] = turn;
     }
-    sendJson(response, 200, { messages: hydrateMessages(messages), changes, total, has_more: hasMore });
+    sendJson(response, 200, { messages: hydrated, changes, total, has_more: hasMore });
     // Only the whole picture counts as having seen it; a page of newer rows does not.
     if (!after && !before) markSeen(visitor.id);
   }
@@ -6238,7 +6293,7 @@ export function createHttp(options: HttpOptions) {
       method: 'POST', path: '/api/skill-sources', outside: true,
       handle: async ({ request, response }) => {
         const body = await readJson(request);
-        const created = ledger.skillSources.createSource({
+        const created = await ledger.skillSources.createSource({
           name: body.name,
           remote_url: body.remote_url,
           branch: body.branch,
@@ -6255,8 +6310,8 @@ export function createHttp(options: HttpOptions) {
     },
     {
       method: 'POST', path: '/api/skill-sources/sync-all', outside: true,
-      handle: ({ response }) => {
-        const results = ledger.skillSources.syncAll({ actor: CONSOLE_ACTOR }, { force: true });
+      handle: async ({ response }) => {
+        const results = await ledger.skillSources.syncAll({ actor: CONSOLE_ACTOR }, { force: true });
         skillsManifestCache.invalidate();
         stream.publish('changed', {});
         sendJson(response, 200, { results, sources: ledger.skillSources.listSources() });
@@ -6266,7 +6321,8 @@ export function createHttp(options: HttpOptions) {
       method: 'PUT', path: '/api/skill-sources/:id', outside: true,
       handle: async ({ request, response, params: [id] }) => {
         const body = await readJson(request);
-        const source = ledger.skillSources.updateSource(id!, {
+        const updated = await ledger.skillSources.updateSource(id!, {
+          sync: body.sync === true,
           name: body.name,
           remote_url: body.remote_url,
           branch: body.branch,
@@ -6275,18 +6331,15 @@ export function createHttp(options: HttpOptions) {
           auto_sync_interval_ms: body.auto_sync_interval_ms,
           enabled: body.enabled,
         }, { actor: CONSOLE_ACTOR });
-        const sync = body.sync === true && source.enabled
-          ? ledger.skillSources.syncSource(id!, { actor: CONSOLE_ACTOR }, { force: true })
-          : undefined;
         skillsManifestCache.invalidate();
         stream.publish('changed', {});
-        sendJson(response, 200, sync ? { source: sync.source, sync } : { source });
+        sendJson(response, 200, updated);
       },
     },
     {
       method: 'POST', path: '/api/skill-sources/:id/sync', outside: true,
-      handle: ({ response, params: [id] }) => {
-        const result = ledger.skillSources.syncSource(id!, { actor: CONSOLE_ACTOR }, { force: true });
+      handle: async ({ response, params: [id] }) => {
+        const result = await ledger.skillSources.syncSource(id!, { actor: CONSOLE_ACTOR }, { force: true });
         skillsManifestCache.invalidate();
         stream.publish('changed', {});
         sendJson(response, 200, result);
@@ -6294,8 +6347,8 @@ export function createHttp(options: HttpOptions) {
     },
     {
       method: 'DELETE', path: '/api/skill-sources/:id', outside: true,
-      handle: ({ response, params: [id] }) => {
-        ledger.skillSources.deleteSource(id!, { actor: CONSOLE_ACTOR });
+      handle: async ({ response, params: [id] }) => {
+        await ledger.skillSources.deleteSource(id!, { actor: CONSOLE_ACTOR });
         skillsManifestCache.invalidate();
         stream.publish('changed', {});
         sendJson(response, 200, { deleted: true });
@@ -6304,8 +6357,8 @@ export function createHttp(options: HttpOptions) {
     // Git-backed LLM Wiki endpoints
     {
       method: 'GET', path: '/api/wiki', outside: true,
-      handle: ({ response }) => {
-        ledger.wiki.ensureDefaultVault();
+      handle: async ({ response }) => {
+        await ledger.wiki.ensureDefaultVault();
         sendJson(response, 200, {
           vaults: ledger.wiki.listVaults(),
           proposals: ledger.wiki.listProposals(),
@@ -6325,19 +6378,19 @@ export function createHttp(options: HttpOptions) {
           ? body.sync_remote
           : options.settings.get('wiki.patrolSyncRemote');
         if (typeof body.vault_id === 'string' && body.vault_id.trim() !== '') {
-          const item = ledger.wiki.patrolVault(body.vault_id.trim(), { actor: CONSOLE_ACTOR }, { syncRemote });
+          const item = await ledger.wiki.patrolVault(body.vault_id.trim(), { actor: CONSOLE_ACTOR }, { syncRemote });
           const totalIssues = item.issues.length + (item.sync_error ? 1 : 0) + (item.push_error ? 1 : 0);
           sendJson(response, 200, { patrolled_at: item.patrolled_at, total_issues: totalIssues, vaults: [item] });
           return;
         }
-        sendJson(response, 200, ledger.wiki.patrolAll({ actor: CONSOLE_ACTOR }, { syncRemote }));
+        sendJson(response, 200, await ledger.wiki.patrolAll({ actor: CONSOLE_ACTOR }, { syncRemote }));
       },
     },
     {
       method: 'POST', path: '/api/wiki/vaults', outside: true,
       handle: async ({ request, response }) => {
         const body = await readJson(request);
-        sendJson(response, 201, ledger.wiki.createVault({
+        sendJson(response, 201, await ledger.wiki.createVault({
           name: body.name,
           repo_path: body.repo_path,
           remote_url: body.remote_url,
@@ -6357,7 +6410,7 @@ export function createHttp(options: HttpOptions) {
       handle: async ({ request, response, params: [id] }) => {
         const body = await readJson(request);
         sendJson(response, 200, {
-          vault: ledger.wiki.updateVault(id!, {
+          vault: await ledger.wiki.updateVault(id!, {
             defaultWritePolicy: body.defaultWritePolicy, writeRules: body.writeRules,
             ...(Object.hasOwn(body, 'is_default') ? { is_default: body.is_default } : {}),
             ...(Object.hasOwn(body, 'auto_push') ? { auto_push: body.auto_push } : {}),
@@ -6385,8 +6438,8 @@ export function createHttp(options: HttpOptions) {
     },
     {
       method: 'DELETE', path: '/api/wiki/vaults/:id', outside: true,
-      handle: ({ response, params: [id] }) => {
-        ledger.wiki.deleteVault(id!, { actor: CONSOLE_ACTOR });
+      handle: async ({ response, params: [id] }) => {
+        await ledger.wiki.deleteVault(id!, { actor: CONSOLE_ACTOR });
         sendJson(response, 200, { ok: true });
       },
     },
@@ -6395,7 +6448,7 @@ export function createHttp(options: HttpOptions) {
       handle: async ({ request, response, params: [id] }) => {
         const body = await readJson(request);
         const commit = typeof body.commit === 'string' && body.commit.trim() !== '' ? body.commit.trim() : undefined;
-        sendJson(response, 200, ledger.wiki.syncVault(id!, { actor: CONSOLE_ACTOR }, commit));
+        sendJson(response, 200, await ledger.wiki.syncVault(id!, { actor: CONSOLE_ACTOR }, commit));
       },
     },
     {
@@ -6428,7 +6481,7 @@ export function createHttp(options: HttpOptions) {
       handle: async ({ request, response, params: [id] }) => {
         const body = await readJson(request);
         sendJson(response, 200, {
-          grant: ledger.wiki.grantProject(id!, {
+          grant: await ledger.wiki.grantProject(id!, {
             project_id: body.project_id,
             pinned_commit: body.pinned_commit,
             can_propose: body.can_propose === true,
@@ -6439,8 +6492,8 @@ export function createHttp(options: HttpOptions) {
     },
     {
       method: 'DELETE', path: '/api/wiki/vaults/:id/grants/:projectId', outside: true,
-      handle: ({ response, params: [id, projectId] }) => {
-        ledger.wiki.revokeProject(id!, projectId!, { actor: CONSOLE_ACTOR });
+      handle: async ({ response, params: [id, projectId] }) => {
+        await ledger.wiki.revokeProject(id!, projectId!, { actor: CONSOLE_ACTOR });
         sendJson(response, 200, { ok: true });
       },
     },
@@ -6476,8 +6529,9 @@ export function createHttp(options: HttpOptions) {
     // Intra-project task artifact contracts
     {
       method: 'GET', path: '/api/projects/:id/collaboration', outside: true,
-      handle: ({ response, params: [id] }) => {
+      handle: async ({ response, params: [id] }) => {
         ledger.getProject(id!);
+        const knowledge = await projectKnowledgeAccess(ledger, id!, options.nodes);
         const contracts = ledger.collaboration.listTaskContracts({ projectId: id! });
         const taskTitles: Record<string, string> = {};
         for (const contract of contracts) {
@@ -6493,7 +6547,7 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, {
           contracts,
           task_titles: taskTitles,
-          wiki_vaults: ledger.wiki.listProjectVaults(id!),
+          ...knowledge,
         });
       },
     },
@@ -6672,6 +6726,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/projects/:id/files', outside: true, handle: ({ request, response, params }) => uploadProjectFile(request, response, params[0]!) },
     { method: 'GET', path: '/api/projects/:id/files/:fileId/raw', outside: true, handle: ({ request, response, params, url }) => getProjectFileRaw(request, response, params[0]!, params[1]!, url) },
     { method: 'GET', path: '/api/projects/:id/files/:fileId/preview', outside: true, handle: ({ response, params, url }) => getProjectFilePreview(response, params[0]!, params[1]!, url) },
+    { method: 'POST', path: '/api/projects/:id/files/:fileId/pin', outside: true, handle: ({ response, params }) => pinProjectFile(response, params[0]!, params[1]!) },
     { method: 'DELETE', path: '/api/projects/:id/files/:fileId', outside: true, handle: ({ response, params }) => deleteProjectFile(response, params[0]!, params[1]!) },
     { method: 'POST', path: '/api/projects/:id/new-topic', outside: true, handle: ({ request, response, params }) => newTopic(request, response, params[0]!) },
     { method: 'POST', path: '/api/projects/:id/side-ask', outside: true, handle: ({ request, response, params }) => sideAskProject(request, response, params[0]!) },

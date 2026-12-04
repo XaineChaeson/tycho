@@ -11,9 +11,9 @@ import type { Approval, Change, Message, ProjectFileSummary, TaskCapsule, TurnCh
 
 export type Item =
   | { key: string; kind: 'date'; text: string }
-  | { key: string; kind: 'mine'; text: string; attachments?: readonly ProjectFileSummary[]; references?: readonly ComposerReference[]; messageId?: string; at?: string }
+  | { key: string; kind: 'mine'; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; references?: readonly ComposerReference[]; messageId?: string; at?: string }
   | { key: string; kind: 'note'; text: string; messageId?: string; at?: string }
-  | { key: string; kind: 'reply'; id: string; text: string; attachments?: readonly ProjectFileSummary[]; incomplete: boolean; at?: string }
+  | { key: string; kind: 'reply'; id: string; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; incomplete: boolean; at?: string }
   // `changes` null: what it committed has not been read, so nothing can be said about it.
   | { key: string; kind: 'unverified'; changes: Change[] | null; at?: string }
   | { key: string; kind: 'capsules'; tasks: TaskCapsule[] }
@@ -21,10 +21,20 @@ export type Item =
   | { key: string; kind: 'empty' };
 
 const REPLY = 'reply:';
+const NO_CHANGES: TurnChanges = { changes: [], tasks: [] };
 const isVisibleInbound = (row: Message): boolean => row.direction === 'in' && row.state !== 'ignored';
+export const isConfirmedTurnState = (state: string | null | undefined): boolean =>
+  state === 'processing' || state === 'processed';
+const compareId = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const sameScope = (a: Message, b: Message): boolean =>
+  (a.project_id == null || b.project_id == null || a.project_id === b.project_id)
+  && (a.segment_id == null || b.segment_id == null || a.segment_id === b.segment_id)
+  && (a.lead_id === undefined || b.lead_id === undefined || (a.lead_id ?? null) === (b.lead_id ?? null));
 const at = (value: string | undefined): { at?: string } => (value ? { at: value } : {});
-const attachmentsOf = (list: readonly ProjectFileSummary[] | undefined): { attachments?: readonly ProjectFileSummary[] } =>
-  list && list.length > 0 ? { attachments: list } : {};
+const attachmentsOf = (list?: readonly ProjectFileSummary[], expired?: readonly string[]) => ({
+  ...(list?.length ? { attachments: list } : {}),
+  ...(expired?.length ? { expiredAttachmentIds: expired } : {}),
+});
 const referencesOf = (list: readonly ComposerReference[] | undefined): { references?: readonly ComposerReference[] } =>
   list && list.length > 0 ? { references: list } : {};
 
@@ -54,12 +64,53 @@ export function dateLabel(value: string | number, now: Date = new Date()): strin
 // A message the Router has taken up: only these have a turn whose changes can be read.
 export const hasTurn = (row: Message): boolean => row.direction === 'in' && row.state !== 'received' && row.state !== 'ignored';
 
+// Every message id whose turn `changes` must be kept for this page, including confirmed
+// `turn_message_id` heads that scrolled above the pagination window.
+export function turnChangeIds(messages: Iterable<Message>): string[] {
+  const ids = new Set<string>();
+  for (const row of messages) {
+    if (!hasTurn(row)) continue;
+    ids.add(row.id);
+    if (row.turn_message_id && isConfirmedTurnState(row.state)) ids.add(row.turn_message_id);
+  }
+  return [...ids];
+}
+
+export function buildTurnChangesMap(
+  messages: Iterable<Message>,
+  committed: Readonly<Record<string, TurnChanges>> = {},
+): Map<string, TurnChanges> {
+  return new Map(turnChangeIds(messages).map((id) => [id, committed[id] ?? NO_CHANGES]));
+}
+
 export const processing = (messages: Iterable<Message>): Message | undefined => [...messages].find((row) => row.state === 'processing');
 
-function replyItem(row: Message, inbound?: Message): Item {
+function replyItem(row: Message, turnActive = false): Item {
   // A reply still being written belongs to a turn under way; anything else that never
   // got its last word was cut off.
-  return { key: `out:${row.id}`, kind: 'reply', id: row.id, text: row.text, ...attachmentsOf(row.attachments), incomplete: row.final === 0 && inbound?.state !== 'processing', ...at(row.created_at) };
+  return { key: `out:${row.id}`, kind: 'reply', id: row.id, text: row.text, ...attachmentsOf(row.attachments, row.expired_attachment_ids), incomplete: row.final === 0 && !turnActive, ...at(row.created_at) };
+}
+
+function dedupeMessages(messages: Iterable<Message>): Message[] {
+  const byId = new Map<string, Message>();
+  for (const row of messages) {
+    const prev = byId.get(row.id);
+    if (!prev) {
+      byId.set(row.id, row);
+      continue;
+    }
+    // Never let a replayed draft overwrite a finalized reply with the same id.
+    if (prev.direction === 'out' && prev.final === 1 && row.final === 0) continue;
+    byId.set(row.id, {
+      ...row,
+      ...(row.attachments === undefined && row.expired_attachment_ids === undefined ? {
+        attachments: prev.attachments,
+        expired_attachment_ids: prev.expired_attachment_ids,
+      } : {}),
+      ...(row.references === undefined && prev.references !== undefined ? { references: prev.references } : {}),
+    });
+  }
+  return [...byId.values()].sort((a, b) => compareId(a.id, b.id));
 }
 
 // A line whenever the conversation advances to a new day: a conversation read months later
@@ -91,43 +142,88 @@ export function conversationItems({ messages, changes, approvals, sending, sendi
   sendingAttachments?: readonly ProjectFileSummary[];
   sendingReferences?: readonly ComposerReference[];
 }): Item[] {
-  const rows = [...messages].sort((a, b) => (a.id < b.id ? -1 : 1));
-  const replies = new Map<string, Message>();
+  const rows = dedupeMessages(messages);
+  const repliesByTurn = new Map<string, Message[]>();
   for (const row of rows) {
-    if (row.direction === 'out' && row.external_id.startsWith(REPLY)) replies.set(row.external_id.slice(REPLY.length), row);
+    if (row.direction !== 'out' || !row.external_id.startsWith(REPLY)) continue;
+    const turnId = row.external_id.slice(REPLY.length);
+    const list = repliesByTurn.get(turnId);
+    if (list) list.push(row);
+    else repliesByTurn.set(turnId, [row]);
   }
-  const inboundIds = new Set(rows.filter(isVisibleInbound).map(({ id }) => id));
+  const visibleInbound = rows.filter(isVisibleInbound);
+  const inboundById = new Map(visibleInbound.map((row) => [row.id, row]));
+  // Anchor each turn's reply and task capsules after the last confirmed visible inbound
+  // member on this page, rather than the first head message.
+  const lastMemberOfTurn = new Map<string, Message>();
+  for (const row of visibleInbound) {
+    lastMemberOfTurn.set(row.id, row);
+    const foreign = row.turn_message_id;
+    if (typeof foreign !== 'string' || foreign === '' || foreign === row.id || !isConfirmedTurnState(row.state)) continue;
+    const head = inboundById.get(foreign);
+    if (head) {
+      if (!isConfirmedTurnState(head.state) || !sameScope(head, row)) continue;
+    } else {
+      const prev = lastMemberOfTurn.get(foreign);
+      if (prev && !sameScope(prev, row)) continue;
+    }
+    lastMemberOfTurn.set(foreign, row);
+  }
+  const anchoredReplyIds = new Set<string>();
+  for (const [turnId, list] of repliesByTurn) {
+    const anchor = lastMemberOfTurn.get(turnId);
+    if (!anchor) continue;
+    for (const reply of list) {
+      if (sameScope(anchor, reply)) anchoredReplyIds.add(reply.id);
+    }
+  }
+  const turnsAnchoredAt = new Map<string, string[]>();
+  for (const [turnId, anchor] of lastMemberOfTurn) {
+    const list = turnsAnchoredAt.get(anchor.id);
+    if (list) list.push(turnId);
+    else turnsAnchoredAt.set(anchor.id, [turnId]);
+  }
+  for (const list of turnsAnchoredAt.values()) {
+    if (list.length > 1) list.sort(compareId);
+  }
+
   const oldest = rows[0]?.id ?? null;
   const entries: ({ id: string; row: Message } | { id: string; card: Approval })[] = [
     ...rows.map((row) => ({ id: row.id, row })),
     // A question still open matters however old it is; an empty new topic must not dump
     // historical answered approvals from earlier segments.
     ...approvals.filter((card) => card.state === 'open' || (oldest !== null && card.id >= oldest)).map((card) => ({ id: card.id, card })),
-  ].sort((a, b) => (a.id < b.id ? -1 : 1));
+  ].sort((a, b) => compareId(a.id, b.id));
 
   const paired = new Set<string>();
   const items = entries.flatMap((entry): Item[] => {
     if ('card' in entry) return [{ key: `card:${entry.card.id}`, kind: 'card', card: entry.card, ...at(entry.card.created_at) }];
     const { row } = entry;
     if (row.direction === 'out') {
-      // Drawn under the message it answers.
-      if (row.external_id.startsWith(REPLY) && inboundIds.has(row.external_id.slice(REPLY.length))) return [];
-      return [replyItem(row)];
+      // Drawn under the last confirmed visible message of the turn it answers; orphan replies stay put.
+      if (anchoredReplyIds.has(row.id)) return [];
+      return [replyItem(row, false)];
     }
     if (!isVisibleInbound(row)) return [];
     const trajectory = row.project_id && ['processing', 'processed', 'unverified'].includes(row.state ?? '') ? { messageId: row.id } : {};
     const drawn: Item[] = [!fromOwner(row.channel ?? '')
       ? { key: `in:${row.id}`, kind: 'note', text: eventHeadline(row.text), ...trajectory, ...at(row.created_at) }
-      : { key: `in:${row.id}`, kind: 'mine', text: row.text, ...attachmentsOf(row.attachments), ...referencesOf(row.references ? flattenComposerReferences(row.references) : undefined), ...trajectory, ...at(row.created_at) }];
-    const reply = replies.get(row.id);
-    if (reply) {
-      const rendered = replyItem(reply, row);
-      paired.add(rendered.key);
-      drawn.push(rendered);
+      : { key: `in:${row.id}`, kind: 'mine', text: row.text, ...attachmentsOf(row.attachments, row.expired_attachment_ids), ...referencesOf(row.references ? flattenComposerReferences(row.references) : undefined), ...trajectory, ...at(row.created_at) }];
+    for (const turnId of turnsAnchoredAt.get(row.id) ?? []) {
+      const head = inboundById.get(turnId);
+      const turnActive = head?.state === 'processing' || row.state === 'processing';
+      for (const reply of repliesByTurn.get(turnId) ?? []) {
+        if (!anchoredReplyIds.has(reply.id)) continue;
+        const rendered = replyItem(reply, turnActive);
+        paired.add(rendered.key);
+        drawn.push(rendered);
+      }
+      const turn = changes.get(turnId);
+      if (turnId === row.id && row.state === 'unverified') {
+        drawn.push({ key: `unverified:${row.id}`, kind: 'unverified', changes: turn ? turn.changes : null, ...at(row.created_at) });
+      }
+      if (turn?.tasks.length) drawn.push({ key: `tasks:${turnId}`, kind: 'capsules', tasks: turn.tasks });
     }
-    const turn = changes.get(row.id);
-    if (row.state === 'unverified') drawn.push({ key: `unverified:${row.id}`, kind: 'unverified', changes: turn ? turn.changes : null, ...at(row.created_at) });
-    if (turn?.tasks.length) drawn.push({ key: `tasks:${row.id}`, kind: 'capsules', tasks: turn.tasks });
     return drawn;
   });
   if (sending !== null) items.push({ key: 'sending', kind: 'mine', text: sending, ...attachmentsOf(sendingAttachments), ...referencesOf(sendingReferences) });

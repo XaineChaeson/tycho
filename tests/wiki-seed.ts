@@ -64,39 +64,37 @@ export function pagePath(seed: PageSeed): string {
   return `${project === null ? 'global' : `projects/${project}`}/${stem}.md`;
 }
 
-export function defaultVault(f: Fixture): WikiVault {
+export function defaultVault(f: Fixture): Promise<WikiVault> {
   return f.ledger.wiki.ensureDefaultVault();
 }
 
 // One card, as the owner writes it. A page the vault's policy holds for review is approved in the
 // same call, so the caller gets a page in force; rewriting a card it already wrote compares against
 // what is published now, so it is an edit rather than a stale snapshot.
-export function seedPage(f: Fixture, seed: PageSeed = {}, author: Author = OWNER_SAYS): WikiProposal {
+export async function seedPage(f: Fixture, seed: PageSeed = {}, author: Author = OWNER_SAYS): Promise<WikiProposal> {
   const wiki = f.ledger.wiki;
-  const vault = defaultVault(f);
+  const vault = await defaultVault(f);
   const path = pagePath(seed);
   const project = seed.project_ids?.length === 1 ? seed.project_ids[0]! : null;
-  const current = (() => {
-    try { return wiki.readPage(vault.id, path); } catch { return undefined; }
-  })();
-  const submitted = wiki.proposeUpdate({
+  const current = await wiki.readPage(vault.id, path).catch(() => undefined);
+  const submitted = await wiki.proposeUpdate({
     vault_id: vault.id, ...(project === null ? {} : { project_id: project }), path,
     new_content: pageMarkdown(seed), proposed_by: author.proposed_by, source: author.source, rationale: WHY,
     base_commit: wiki.getVault(vault.id).published_commit,
     base_mutation_version: current?.mutation_version ?? 0,
     ...(current === undefined ? {} : { base_content_sha256: current.content_sha256 }),
   }, OWNER);
-  return submitted.status === 'pending' ? wiki.decideProposal(submitted.id, { action: 'approve' }, OWNER).proposal : submitted;
+  return submitted.status === 'pending' ? (await wiki.decideProposal(submitted.id, { action: 'approve' }, OWNER)).proposal : submitted;
 }
 
 // The page itself, for a caller that asserts on its body, loading or version.
-export function ownerPageIn(f: Fixture, seed: PageSeed = {}): WikiPage {
-  const proposal = seedPage(f, seed);
+export async function ownerPageIn(f: Fixture, seed: PageSeed = {}): Promise<WikiPage> {
+  const proposal = await seedPage(f, seed);
   return f.ledger.wiki.readPage(proposal.vault_id, proposal.page_id);
 }
 
 // The page in force, named the way a reference names it: `wiki:<vault>/<page id>@<content digest>`.
-export function ownerPage(f: Fixture, seed: PageSeed = {}): string {
-  const page = ownerPageIn(f, seed);
+export async function ownerPage(f: Fixture, seed: PageSeed = {}): Promise<string> {
+  const page = await ownerPageIn(f, seed);
   return wikiCitation(page.vault_id, page.page_id, page.content_sha256);
 }

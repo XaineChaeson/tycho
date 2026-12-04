@@ -29,6 +29,7 @@ const scopes: Record<string, (row: string) => readonly string[]> = {
   usage: (r) => [run(r, 'run_id'), `SELECT project_id FROM router_context WHERE id = ${r}.context_id`],
   project_file: (r) => [`SELECT ${r}.project_id`, message(r, 'message_id')],
   project_files_cleanup: direct,
+  project_file_cleanup: direct,
   project_lead: direct,
   perf_task_state: (r) => [task(r, 'task_id')],
   perf_lead_poll: direct,

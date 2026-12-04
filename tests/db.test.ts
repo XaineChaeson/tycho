@@ -1,15 +1,18 @@
 // Guards against: a database that silently runs without WAL/synchronous=FULL
 // (commits lost on power failure), a partial schema, a schema from another
-// program version being used or altered before being refused, transactions
-// that leave half their writes, and a copy taken for a ledger because SQLite can
+// program version being used or altered before being refused, a short-lived lock
+// failing a ledger write, transactions that leave half their writes, and a copy taken
+// for a ledger because SQLite can
 // open it: an empty file, another program's database, another version's ledger, a file
 // that carries a ledger's version without its tables; and a new schema version whose
 // tables nobody listed, so that such a file would verify again.
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { copyFileSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { Worker } from 'node:worker_threads';
 import { Db, SCHEMA_VERSION, verifySnapshot } from '../service/db.ts';
 import type { Fixture } from './helpers.ts';
 import { fixture, USER } from './helpers.ts';
@@ -20,7 +23,7 @@ import { fixture, USER } from './helpers.ts';
 // exact list guards.
 const TABLES = [
   'account', 'approval', 'change', 'front_desk', 'im_group_binding', 'im_group_context', 'inbound_key', 'inbound_receipt_reply', 'inbound_source', 'input', 'login_state', 'machine', 'machine_invite', 'machine_login', 'machine_login_refusal', 'machine_material', 'message', 'node_pool', 'outbox', 'perf_lead_poll', 'perf_task_state',
-  'project', 'project_file', 'project_files_cleanup', 'project_lead', 'push', 'router_call', 'router_context', 'router_exchange', 'router_segment', 'router_template', 'run', 'setting', 'skill_source', 'task', 'task_contract', 'trigger_cursor', 'trigger_fire',
+  'project', 'project_file', 'project_file_cleanup', 'project_files_cleanup', 'project_lead', 'push', 'router_call', 'router_context', 'router_exchange', 'router_segment', 'router_template', 'run', 'setting', 'skill_source', 'task', 'task_contract', 'trigger_cursor', 'trigger_fire',
   'trigger_rule', 'usage', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'wiki_vault', 'work_cleanup',
 ];
 
@@ -35,11 +38,36 @@ test('schema has the tables it declares and records its version', (t) => {
   assert.equal(version!.value_json, String(SCHEMA_VERSION));
 });
 
-test('database is in WAL with synchronous=FULL', (t) => {
+test('ledger writer uses WAL, full durability and a 5 second busy timeout', (t) => {
   const f = fixture(t);
   const db = f.db();
   assert.equal(db.get<{ journal_mode: string }>('PRAGMA journal_mode')!.journal_mode, 'wal');
   assert.equal(db.get<{ synchronous: number }>('PRAGMA synchronous')!.synchronous, 2);
+  assert.equal(db.get<{ timeout: number }>('PRAGMA busy_timeout')!.timeout, 5000);
+});
+
+test('ledger write commits after a competing writer releases its short-lived lock', async (t) => {
+  const f = fixture(t);
+  const db = f.db();
+  const holder = new Worker(`
+    const { parentPort, workerData } = require('node:worker_threads');
+    const { DatabaseSync } = require('node:sqlite');
+    const conn = new DatabaseSync(workerData);
+    conn.exec('BEGIN IMMEDIATE');
+    parentPort.once('message', () => setTimeout(() => {
+      conn.exec('COMMIT');
+      conn.close();
+    }, 100));
+    parentPort.postMessage('locked');
+  `, { eval: true, workerData: f.path });
+  try {
+    await once(holder, 'message');
+    holder.postMessage('release shortly');
+    db.transaction(() => db.run("INSERT INTO setting (id, created_at, key, value_json) VALUES ('probe', 'now', 'probe', 'true')"));
+    assert.equal(f.peek<{ value_json: string }>("SELECT value_json FROM setting WHERE key = 'probe'")[0]?.value_json, 'true');
+  } finally {
+    await holder.terminate();
+  }
 });
 
 test('opening refuses a database that cannot use WAL', () => {

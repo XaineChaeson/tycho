@@ -206,7 +206,7 @@ test('v60 becomes v61: the library is exported, the columns arrive, and the tabl
   const f = oldLedger(t);
   new Db(f.path, false).close();
 
-  assert.equal(SCHEMA_VERSION, 61);
+  assert.ok(SCHEMA_VERSION >= 61);
   const tables = tableNames(f.path);
   for (const gone of ['knowledge', 'knowledge_revision', 'knowledge_proposal', 'knowledge_evidence', 'knowledge_client', 'cross_project_ref']) {
     assert.equal(tables.includes(gone), false, `${gone} 应当已删除`);
@@ -360,7 +360,7 @@ for (const stage of ['beforeMigrationCommit', 'afterMigrationCommit'] as const) 
     assert.throws(() => new Db(f.path, false, { [stage](from: number) { if (from === 60) throw Error('injected crash'); } }), /injected crash/);
     assert.equal(verifySnapshot(f.path).get('schema_version'), String(stage === 'beforeMigrationCommit' ? 60 : 61));
     new Db(f.path, false).close();
-    assert.equal(verifySnapshot(f.path).get('schema_version'), '61');
+    assert.equal(verifySnapshot(f.path).get('schema_version'), String(SCHEMA_VERSION));
   });
 }
 
@@ -375,10 +375,10 @@ test('the copy kept before the upgrade restores a working v60 ledger', (t) => {
   // of the old version can read it. A restore takes its own working copy forward again, which is
   // why the ledger the service then opens is at 61 — the bytes that were saved are what matters.
   restoreBackup(f.dir, copy);
-  assert.equal(verifySnapshot(join(f.dir, 'ledger.db')).get('schema_version'), '61');
+  assert.equal(verifySnapshot(join(f.dir, 'ledger.db')).get('schema_version'), String(SCHEMA_VERSION));
   assert.equal(tableNames(join(f.dir, 'ledger.db')).includes('knowledge'), false);
   new Db(join(f.dir, 'ledger.db'), false).close();
-  assert.equal(verifySnapshot(join(f.dir, 'ledger.db')).get('schema_version'), '61');
+  assert.equal(verifySnapshot(join(f.dir, 'ledger.db')).get('schema_version'), String(SCHEMA_VERSION));
 });
 
 test('a project reads and writes its own room in a shared vault, and no other', async (t) => {
@@ -394,9 +394,9 @@ test('a project reads and writes its own room in a shared vault, and no other', 
     assert.equal(ledger.wiki.projectVaultGrants('q')[0]!.own_room_writable, true);
     assert.equal(ledger.wiki.projectVaultGrants('q')[0]!.effective_path_prefixes.includes('projects/p/'), false);
 
-    const page = ledger.wiki.readPage('v', 'projects/p/E2', { projectId: 'p' });
+    const page = await ledger.wiki.readPage('v', 'projects/p/E2', { projectId: 'p' });
     assert.match(page.body, /项目手册/);
-    assert.throws(() => ledger.wiki.readPage('v', 'projects/p/E2', { projectId: 'q' }), /授权|未覆盖/);
+    await assert.rejects(() => ledger.wiki.readPage('v', 'projects/p/E2', { projectId: 'q' }), /授权|未覆盖/);
     // The write refusal happens before anything reaches Git.
     await assert.rejects(ledger.wiki.submitUpdate({ vault_id: 'v', project_id: 'q', path: 'projects/p/x.md',
       new_content: '# x\n', rationale: '', proposed_by: 'test', source: 'console' }, { actor: 'test' }), /权限|授权/);

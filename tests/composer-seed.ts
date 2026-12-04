@@ -29,7 +29,7 @@ export interface ComposerSeedResult {
   perf: boolean;
 }
 
-export function seedComposerFixture(ledger: Ledger, { dataDir, projectId }: { dataDir: string; projectId: string }): ComposerSeedResult {
+export async function seedComposerFixture(ledger: Ledger, { dataDir, projectId }: { dataDir: string; projectId: string }): Promise<ComposerSeedResult> {
   const skillsDir = ledger.skillsDirPath() ?? join(dataDir, 'skills');
   const writeSkill = (slug: string, name: string, description: string, projectIds: string[] | null): void => {
     const file = join(skillsDir, slug, 'SKILL.md');
@@ -104,14 +104,14 @@ export function seedComposerFixture(ledger: Ledger, { dataDir, projectId }: { da
     max_nodes: 2,
   }, OWNER);
 
-  return { ...seedWikiVault(ledger, { dataDir, projectId }), perf };
+  return { ...await seedWikiVault(ledger, { dataDir, projectId }), perf };
 }
 
 // A Domain Wiki the project is granted: a real repository with the shared release page, the
 // project's own interface note and the release manual, indexed through the same entry point the
 // console uses. A vault is indexed out of a repository and there is no second way to make one, so
 // a host without `git` gets no Wiki group — reported, not guessed at.
-function seedWikiVault(ledger: Ledger, { dataDir, projectId }: { dataDir: string; projectId: string }): Omit<ComposerSeedResult, 'perf'> {
+async function seedWikiVault(ledger: Ledger, { dataDir, projectId }: { dataDir: string; projectId: string }): Promise<Omit<ComposerSeedResult, 'perf'>> {
   const repo = join(dataDir, 'composer-wiki');
   const page = (path: string, title: string, summary: string, body: string, loading: 'resident' | 'on_demand' = 'on_demand'): void => {
     const full = join(repo, path);
@@ -136,8 +136,8 @@ function seedWikiVault(ledger: Ledger, { dataDir, projectId }: { dataDir: string
     return { wiki: false, wikiProblem: error instanceof Error ? error.message : String(error) };
   }
   try {
-    const { vault } = ledger.wiki.createVault({ name: COMPOSER_FIXTURE.wikiVault, repo_path: repo, branch: 'main' }, OWNER);
-    ledger.wiki.grantProject(vault.id, { project_id: projectId, can_propose: false, path_prefixes: ['docs/', 'global/', `projects/${projectId}/`] }, OWNER);
+    const { vault } = await ledger.wiki.createVault({ name: COMPOSER_FIXTURE.wikiVault, repo_path: repo, branch: 'main' }, OWNER);
+    await ledger.wiki.grantProject(vault.id, { project_id: projectId, can_propose: false, path_prefixes: ['docs/', 'global/', `projects/${projectId}/`] }, OWNER);
     return { wiki: true };
   } catch (error) {
     return { wiki: false, wikiProblem: error instanceof Error ? error.message : String(error) };

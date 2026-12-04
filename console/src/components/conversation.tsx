@@ -4,12 +4,13 @@
 import { AppWindow, BookOpen, Cpu, Download, FileText, Layers, ListTodo, Paperclip, Quote, Sparkles, Waypoints, Zap } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
+import { wikiPagePath } from '@/lib/wiki-path';
 import { composerReferenceDisplayName, composerReferenceKey } from '@shared/composer-references.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
 import { ACTION_TEXT, taskLine } from '@shared/labels.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { ApprovalCard } from '@/components/approval-card';
-import { ArtifactFrame, ImageLightbox } from '@/components/artifact-preview';
+import { ArtifactFrame, ConversationImage, FilePlaceholder } from '@/components/artifact-preview';
 import { Callout, Chevron, Rows, StateBadge, StatusDot, Time } from '@/components/bits';
 import { ProjectFilePreview } from '@/components/file-preview';
 import { Markdown } from '@/components/markdown';
@@ -102,25 +103,10 @@ function ImageAttachmentThumb({
   file: ProjectFileSummary;
 }) {
   const { t } = useI18n();
-  const [open, setOpen] = useState(false);
   const src = projectFileRawUrl(projectId, file.id);
-
   return (
-    <>
-      <button
-        type="button"
-        aria-label={t('proj.conv.viewImage', { name: file.name })}
-        onClick={() => setOpen(true)}
-        className="inline-block cursor-zoom-in overflow-hidden rounded-lg border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-      >
-        <img
-          src={src}
-          alt={file.name}
-          className="h-28 max-w-[220px] rounded-lg border border-border/60 object-cover"
-        />
-      </button>
-      <ImageLightbox src={src} alt={file.name} open={open} onOpenChange={setOpen} />
-    </>
+    <ConversationImage key={src} src={src} alt={file.name} ariaLabel={t('proj.conv.viewImage', { name: file.name })}
+      projectFile imageClass="h-28 max-w-[220px] rounded-lg border border-border/60 object-cover" />
   );
 }
 
@@ -172,18 +158,23 @@ function FileAttachmentChip({
 
 function MineAttachments({
   attachments,
+  expiredIds,
   projectId,
 }: {
   attachments: readonly ProjectFileSummary[];
+  expiredIds?: readonly string[];
   projectId?: string;
 }) {
   const [previewFile, setPreviewFile] = useState<ProjectFileSummary | null>(null);
-  const images = attachments.filter((file) => file.is_image && !isArtifactAttachment(file));
-  const files = attachments.filter((file) => !file.is_image || isArtifactAttachment(file));
+  const available = attachments.filter((file) => !file.unavailable);
+  const images = available.filter((file) => file.is_image && !isArtifactAttachment(file));
+  const files = available.filter((file) => !file.is_image || isArtifactAttachment(file));
 
   return (
     <>
       <div className="flex flex-col items-end gap-2">
+        {expiredIds?.map((id) => <FilePlaceholder key={id} />)}
+        {attachments.filter((file) => file.unavailable).map((file) => <FilePlaceholder key={file.id} name={file.name} />)}
         {images.length > 0 ? (
           <div className="flex flex-wrap justify-end gap-2">
             {images.map((file) => (
@@ -220,25 +211,31 @@ function MineAttachments({
 
 function ReplyAttachments({
   attachments,
+  expiredIds,
   text,
   projectId,
 }: {
   attachments: readonly ProjectFileSummary[];
+  expiredIds?: readonly string[];
   text: string;
   projectId?: string;
 }) {
   const [previewFile, setPreviewFile] = useState<ProjectFileSummary | null>(null);
   const cited = citedFileIds(text);
   const remaining = attachments.filter((file) => !cited.has(file.id));
-  if (remaining.length === 0) return null;
+  const expired = expiredIds?.filter((id) => !cited.has(id)) ?? [];
+  if (remaining.length === 0 && expired.length === 0) return null;
 
-  const artifacts = remaining.filter(isArtifactAttachment);
-  const images = remaining.filter((file) => file.is_image && !isArtifactAttachment(file));
-  const others = remaining.filter((file) => !file.is_image && !isArtifactAttachment(file));
+  const available = remaining.filter((file) => !file.unavailable);
+  const artifacts = available.filter(isArtifactAttachment);
+  const images = available.filter((file) => file.is_image && !isArtifactAttachment(file));
+  const others = available.filter((file) => !file.is_image && !isArtifactAttachment(file));
 
   return (
     <>
       <div className="mt-2 flex flex-col gap-2">
+        {expired.map((id) => <FilePlaceholder key={id} />)}
+        {remaining.filter((file) => file.unavailable).map((file) => <FilePlaceholder key={file.id} name={file.name} />)}
         {artifacts.map((file) => (
           <ArtifactFrame
             key={file.id}
@@ -305,7 +302,7 @@ export function referencePath(reference: ComposerReference): string | null {
     // The vault, the page and the commit this project reads it at all ride along: the reader opens
     // the page the badge names, and reads the version the Lead was given rather than the current
     // index. A page with no fixed commit (nothing pinned, nothing published) leaves it out.
-    case 'wiki': return `/wiki?vault=${encodeURIComponent(reference.vault_id)}&page=${encodeURIComponent(reference.page_id)}${reference.commit ? `&commit=${encodeURIComponent(reference.commit)}` : ''}`;
+    case 'wiki': return wikiPagePath(reference.vault_id, reference.page_id, reference.commit);
     case 'task': return `/task/${reference.id}`;
     case 'machine': return `/machines?machine=${encodeURIComponent(reference.id)}`;
     case 'pool': return `/machines?pool=${encodeURIComponent(reference.id)}`;
@@ -391,9 +388,9 @@ export function ItemView({ item, empty, projectId, onSelectTask, liveTasks, onQu
       return (
         <div className="group flex flex-col items-end gap-0.5">
           {item.references?.length ? <MineReferences references={item.references} /> : null}
-          {item.attachments?.length ? (
+          {item.attachments?.length || item.expiredAttachmentIds?.length ? (
             <div className="flex max-w-[82%] flex-col items-end gap-1.5">
-              <MineAttachments attachments={item.attachments} projectId={projectId} />
+              <MineAttachments attachments={item.attachments ?? []} expiredIds={item.expiredAttachmentIds} projectId={projectId} />
               {item.text ? (
                 <div
                   data-quotable
@@ -454,8 +451,8 @@ export function ItemView({ item, empty, projectId, onSelectTask, liveTasks, onQu
             <div data-quotable data-quote-source={t('project.routerSpeaker')} data-quote-source-key="router">
               <Markdown text={item.text} projectId={projectId} files={item.attachments} />
             </div>
-            {item.attachments?.length ? (
-              <ReplyAttachments attachments={item.attachments} text={item.text} projectId={projectId} />
+            {item.attachments?.length || item.expiredAttachmentIds?.length ? (
+              <ReplyAttachments attachments={item.attachments ?? []} expiredIds={item.expiredAttachmentIds} text={item.text} projectId={projectId} />
             ) : null}
             {item.incomplete ? <p className="mt-1 text-sm text-muted-foreground">{t('proj.conv.replyIncomplete')}</p> : null}
             {onQuote && item.text.trim() ? (

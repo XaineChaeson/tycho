@@ -15,7 +15,7 @@ import { migrateTo61, type CutoverEnv } from './migrate-v61.ts';
 import { bindProjectHomeGuard } from './project-home-guard.ts';
 import { PROJECT_HOME_KEY_PREFIX, type ProjectHome, type ProjectOwnership } from './project-home.ts';
 
-export const SCHEMA_VERSION = 61;
+export const SCHEMA_VERSION = 62;
 // 42 adds admitted Router calls and links their committed business changes.
 // 41 is code sources (docs/design/code-sources.md; shared/sources.ts SOURCES_LEDGER_VERSION):
 // a project's repo/code_dir columns become an ordered sources list, and a Task is pinned to the
@@ -789,7 +789,14 @@ CREATE TABLE IF NOT EXISTS project_file (
   summary TEXT,
   message_id TEXT REFERENCES message(id),
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  retention TEXT CHECK (retention IN ('temporary', 'project'))
+);
+
+CREATE TABLE IF NOT EXISTS project_file_cleanup (
+  project_id TEXT NOT NULL,
+  file_id TEXT NOT NULL,
+  PRIMARY KEY (project_id, file_id)
 );
 
 CREATE INDEX IF NOT EXISTS project_file_by_project ON project_file(project_id, updated_at DESC);
@@ -3197,6 +3204,18 @@ DELETE FROM trigger_rule WHERE source = 'webhook';`);
   },
   59: migrateTo60,
   60: migrateTo61,
+  61: function migrateTo62(conn) {
+    if (!conn.prepare("SELECT 1 FROM pragma_table_info('project_file') WHERE name = 'retention'").get()) {
+      conn.exec(`ALTER TABLE project_file ADD COLUMN retention TEXT CHECK (retention IN ('temporary', 'project'))`);
+      // An unbound v61 owner upload could have come from either UI entry point.
+      conn.exec("UPDATE project_file SET retention = 'project' WHERE origin = 'owner' AND kind = 'upload' AND message_id IS NULL");
+    }
+    conn.exec(`CREATE TABLE IF NOT EXISTS project_file_cleanup (
+  project_id TEXT NOT NULL,
+  file_id TEXT NOT NULL,
+  PRIMARY KEY (project_id, file_id)
+);`);
+  },
 };
 
 // The tables a ledger of each version cannot be without: what tells one from a file that
@@ -3358,6 +3377,8 @@ const LEDGER_TABLES: Record<number, readonly string[]> = {
     'trigger_rule', 'trigger_fire', 'trigger_cursor', 'inbound_source', 'inbound_key', 'usage', 'work_cleanup', 'machine_login_refusal', 'router_call', 'router_exchange', 'router_template', 'inbound_receipt_reply', 'project_file', 'project_files_cleanup', 'im_group_binding', 'im_group_context',
     'wiki_vault', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'task_contract', 'project_lead', 'skill_source', 'node_pool', 'perf_task_state', 'perf_lead_poll'],
 };
+
+LEDGER_TABLES[62] = [...LEDGER_TABLES[61]!, 'project_file_cleanup'];
 
 interface MigrationHooks {
   // Crash injection, on either side of the commit that ends the step from version `from`.
@@ -3747,6 +3768,7 @@ export function verifySnapshot(path: string): Map<string, string> {
 }
 
 function applyDurability(conn: DatabaseSync): void {
+  conn.exec('PRAGMA busy_timeout = 5000');
   conn.exec('PRAGMA synchronous=FULL');
   const { journal_mode: mode } = conn.prepare('PRAGMA journal_mode=WAL').get() as { journal_mode: string };
   const { synchronous } = conn.prepare('PRAGMA synchronous').get() as { synchronous: number };

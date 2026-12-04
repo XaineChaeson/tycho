@@ -1,3 +1,4 @@
+// Guards against losing chat uploads, exposing temporary files in the project library, and broken file actions.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -6,6 +7,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { App } from '@/app';
 import { ItemView } from '@/components/conversation';
 import { formatFileSize, ProjectFilesSheet } from '@/components/project-files';
+import { ProjectWorkspaceRail } from '@/components/project-workspace-rail';
 import { uploadProjectFile } from '@/lib/api';
 import { createLive } from '@/lib/live';
 import type { Message, ProjectFileSummary } from '@/lib/types';
@@ -24,6 +26,7 @@ function makeFile(overrides: Partial<ProjectFileSummary> & { id: string; name: s
     updated_at: '2026-11-20T08:00:00Z',
     previewable: false,
     is_image: false,
+    is_ephemeral: false,
     ...overrides,
   };
 }
@@ -160,6 +163,7 @@ test('ProjectFilesSheet lists files with origin badges, filters, uploads with X-
   expect(postCall!.headers?.['X-File-Name']).toBe(encodeURIComponent('测试报告.txt'));
   expect(postCall!.headers?.['Content-Type']).toBe('application/octet-stream');
   expect(postCall!.headers?.['X-File-Mime']).toBe('text/plain');
+  expect(postCall!.headers).not.toHaveProperty('X-File-Draft');
 
   // Click 引用 callback on 首页截图.png
   const imgRow = screen.getByText('首页截图.png').closest('.flex.flex-col') as HTMLElement;
@@ -193,6 +197,53 @@ test('ProjectFilesSheet lists files with origin badges, filters, uploads with X-
 
   await waitFor(() => expect(screen.queryByText('方案说明.md')).toBeNull());
   expect(requests.some((req) => req.method === 'DELETE' && req.url === '/api/projects/p1/files/f-doc')).toBe(true);
+});
+
+test.each([false, true])('file filters follow the API classification before and after pinning (compact=%s)', async (compact) => {
+  const user = userEvent.setup();
+  let files = [
+    makeFile({ id: 'proof', name: '验收.png', origin: 'worker', mime: 'image/png', is_image: true, is_ephemeral: true }),
+    makeFile({ id: 'chat', name: '草稿.png', mime: 'image/png', is_image: true, is_ephemeral: true }),
+    makeFile({ id: 'pinned', name: '已固定.md', origin: 'worker', kind: 'doc', mime: 'text/markdown' }),
+  ];
+  vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
+    if (String(input) === '/api/projects/p1/files' && !init?.method) {
+      return Response.json({ files });
+    }
+    if (String(input) === '/api/tasks?top=1') return Response.json({ tasks: [], children: [] });
+    if (String(input) === '/api/projects/p1/files/proof/pin' && init?.method === 'POST') {
+      files = files.map((file) => file.id === 'proof' ? { ...file, is_ephemeral: false } : file);
+      return Response.json({ file: files[0] });
+    }
+    return Response.json({}, { status: 404 });
+  }));
+  render(
+    <QueryClientProvider client={makeQueryClient()}>
+      {compact ? (
+        <MemoryRouter>
+          <ProjectWorkspaceRail projectId="p1" activeTab="files" onTabChange={() => {}} onSelectThread={() => {}} />
+        </MemoryRouter>
+      ) : <ProjectFilesSheet projectId="p1" open onOpenChange={() => {}} />}
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText('已固定.md')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /项目资料/ })).toHaveTextContent('1');
+  if (compact) expect(screen.getByRole('tab', { name: /文件/ })).toHaveTextContent('1');
+  expect(screen.getByRole('button', { name: /文档/ })).toHaveTextContent('1');
+  await user.click(screen.getByRole('button', { name: /上传附件/ }));
+  expect(screen.queryByText('草稿.png')).toBeNull();
+  expect(screen.queryByText('验收.png')).toBeNull();
+  await user.click(screen.getByRole('button', { name: /临时附件/ }));
+  expect(screen.getByText('验收.png')).toBeInTheDocument();
+  expect(screen.getByText('草稿.png')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: /固定.*验收.png/ }));
+  await waitFor(() => expect(screen.queryByText('验收.png')).toBeNull());
+  expect(screen.getByRole('button', { name: /项目资料/ })).toHaveTextContent('2');
+  if (compact) expect(screen.getByRole('tab', { name: /文件/ })).toHaveTextContent('2');
+  expect(screen.getByRole('button', { name: /临时附件/ })).toHaveTextContent('1');
+  await user.click(screen.getByRole('button', { name: /上传附件/ }));
+  expect(screen.getByText('验收.png')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /固定.*验收.png/ })).toBeNull();
 });
 
 test('Conversation ItemView renders mine image thumbnail with lightbox, file chip, and reply tycho-file:// artifact iframe without duplicating cited attachments', async () => {
@@ -348,6 +399,7 @@ test('ProjectPage opens ProjectFilesSheet from header button, attaches to Compos
     is_image: true,
   });
   let files: ProjectFileSummary[] = [initialFile];
+  let draftHeader: string | undefined;
   const sentMessages: unknown[] = [];
 
   vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
@@ -372,7 +424,9 @@ test('ProjectPage opens ProjectFilesSheet from header button, attaches to Compos
         mime: headers?.['X-File-Mime'] ?? headers?.['Content-Type'] ?? 'image/png',
         size: 100,
         is_image: true,
+        is_ephemeral: true,
       });
+      draftHeader = headers?.['X-File-Draft'];
       files = [pasted, ...files];
       return { ok: true, status: 201, json: async () => ({ file: pasted }) };
     }
@@ -412,6 +466,8 @@ test('ProjectPage opens ProjectFilesSheet from header button, attaches to Compos
   });
 
   await waitFor(() => expect(screen.getByRole('button', { name: '移除附件 clip.png' })).toBeInTheDocument());
+  expect(draftHeader).toBe('1');
+  expect(filesButton).toHaveTextContent('1');
 
   // Remove the first attachment, then send attachment-only message
   await user.click(screen.getByRole('button', { name: '移除附件 已有设计图.png' }));
@@ -615,6 +671,7 @@ test('ProjectFilesSheet previews Markdown, JSON, CSV, and PDF inline without for
       size: 80,
       kind: 'doc',
       origin: 'worker',
+      is_ephemeral: true,
     }),
     makeFile({
       id: 'f-pdf',

@@ -327,7 +327,7 @@ function applySkills(changes: SkillChange[]) {
   }
 }
 
-function migrate() {
+async function migrate() {
   const { values } = parseArgs({ options: {
     db: { type: 'string' }, 'wiki-repo': { type: 'string' }, 'skills-dir': { type: 'string' },
     branch: { type: 'string', default: DEFAULT_BRANCH }, 'dry-run': { type: 'boolean' }, map: { type: 'string' },
@@ -390,8 +390,8 @@ function migrate() {
     let warnings: number;
     try {
       const validation = createWiki(db, fn => db.transaction(fn));
-      const { vault } = validation.createVault({ name: '迁移校验', repo_path: temp, branch: 'migration', autoSync: false }, { actor: 'migration' });
-      const lint = validation.syncVault(vault.id, { actor: 'migration' }, candidate).lint;
+      const { vault } = await validation.createVault({ name: '迁移校验', repo_path: temp, branch: 'migration', autoSync: false }, { actor: 'migration' });
+      const lint = (await validation.syncVault(vault.id, { actor: 'migration' }, candidate)).lint;
       const errors = lint.issues.filter(issue => issue.severity === 'error');
       if (errors.length) throw new Error('Wiki lint 失败：' + errors.map(issue => issue.code + ' ' + issue.path).join('、'));
       warnings = lint.issues.length;
@@ -423,7 +423,7 @@ function migrate() {
 
 if (import.meta.main) {
   try {
-    const report = migrate();
+    const report = await migrate();
     if (report) console.log(JSON.stringify(report, null, 2));
   } catch (err) { console.error(err instanceof Error ? err.message : String(err)); process.exitCode = 1; }
 }

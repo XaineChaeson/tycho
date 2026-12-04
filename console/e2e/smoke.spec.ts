@@ -81,6 +81,7 @@ const pagesOf = (at: Stage): [string, string, (page: Page) => Locator][] => [
   ['projects', '#/projects', (view) => view.getByRole('list', { name: '项目' }).getByRole('link', { name: '项目 试跑' })],
   ['project', `#/projects/${at.project}`, (view) => view.getByRole('textbox', { name: '给负责人发消息' })],
   ['project-work', `#/projects/${at.project}/work`, (view) => view.getByRole('main').getByRole('button', { name: /发布新控制台/ })],
+  ['project-knowledge-contracts', `#/projects/${at.project}/collaboration`, (view) => view.getByRole('heading', { name: '生效技能', exact: true })],
   ['project-triggers', `#/projects/${at.project}/triggers`, (view) => view.getByRole('region', { name: '试跑 的触发器' }).getByRole('button', { name: '新建触发器' })],
   ['project-settings', `#/projects/${at.project}/settings`, (view) => view.getByRole('article', { name: '项目 试跑' })],
   ['wiki', '#/wiki', (view) => view.getByRole('navigation', { name: '知识库工作区视图' }).getByRole('button', { name: /文档阅读/ })],
@@ -230,7 +231,8 @@ test("a message sent to a project's Router shows at once and gets its reply", as
   const trajectory = page.getByRole('dialog', { name: '这条消息的处理经过' });
   await expect(trajectory.getByText('发给负责人的本轮输入')).toBeVisible();
   await trajectory.getByText('发给负责人的本轮输入').click();
-  await expect(trajectory.locator('pre').first()).toContainText('冒烟：你好');
+  const input = trajectory.getByRole('group').filter({ has: page.getByText('发给负责人的本轮输入', { exact: true }) });
+  await expect(input.locator('pre').first()).toContainText('冒烟：你好');
   await page.keyboard.press('Escape');
   await expect(trajectory).toHaveCount(0);
   // The question a task is waiting on stands in the conversation too.
@@ -358,6 +360,32 @@ test('project history finds a reported result and opens the exact round', async 
 });
 
 // docs/design/triggers.md §7: the trigger form and the service agree on the definition's shape.
+test('chat draft pins in place and an unavailable historical attachment keeps a placeholder', async () => {
+  await page.goto('/#/projects/' + stage.project);
+  const file = { name: '验收.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7T8AAAAASUVORK5CYII=', 'base64') };
+  const response = page.waitForResponse(r => r.url().endsWith('/files') && r.request().method() === 'POST');
+  await page.getByLabel('选择附件', { exact: true }).setInputFiles(file);
+  const uploaded = (await (await response).json()).file;
+  expect(uploaded.is_ephemeral).toBe(true);
+  await expect(page.getByRole('button', { name: '移除附件 验收.png' })).toBeVisible();
+  await page.getByRole('button', { name: /项目文件/ }).first().click();
+  const drawer = page.getByRole('dialog');
+  await drawer.getByRole('button', { name: /临时附件/ }).click();
+  await drawer.getByRole('button', { name: '固定 验收.png 为项目文件' }).click();
+  await drawer.getByRole('button', { name: /项目资料/ }).click();
+  await expect(drawer.getByText('验收.png', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('textbox', { name: '给负责人发消息' }).fill('保留消息附件引用');
+  const sent = page.waitForResponse(r => r.url().endsWith('/api/messages') && r.request().method() === 'POST');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  expect((await sent).status()).toBe(201);
+  const deleted = await page.evaluate(async path => (await fetch(path, { method: 'DELETE' })).status,
+    '/api/projects/' + stage.project + '/files/' + uploaded.id);
+  expect(deleted).toBe(200);
+  await page.reload();
+  await expect(page.getByText('附件已过期清理', { exact: true }).first()).toBeVisible();
+});
+
 test("a trigger made on a project's page is kept by the service and listed with its next moment", async () => {
   await page.goto(`/#/projects/${stage.project}/triggers`);
   const section = page.getByRole('region', { name: '试跑 的触发器' });

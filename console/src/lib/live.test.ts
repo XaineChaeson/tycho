@@ -76,6 +76,22 @@ test('the count of what happened while away is read before the snapshot that res
   expect(f.live.getState().connected).toBe(true);
 });
 
+test('expiry replaces the old attachment projection and survives a later status-only event', async () => {
+  const f = fixture();
+  await f.started();
+  await f.connected();
+  const row = inbound('a', '图', 'received');
+  f.stream().emit('message', { ...row, attachments: [{
+    id: 'img', project_id: 'p1', name: '图.png', size: 200, mime: 'image/png', kind: 'upload',
+    origin: 'owner', summary: null, message_id: 'a', created_at: '', updated_at: '',
+    is_ephemeral: true, is_image: true, previewable: false,
+  }] });
+  f.stream().emit('message', { ...row, expired_attachment_ids: ['img'] });
+  f.stream().emit('message', row);
+  expect(f.live.getState().messages.get('a')?.attachments).toBeUndefined();
+  expect(f.live.getState().messages.get('a')?.expired_attachment_ids).toEqual(['img']);
+});
+
 test('a summary that cannot be read is said, and the console connects all the same', async () => {
   const f = fixture((call) => { if (call.path === '/api/summary') throw refusal('读不到', 500); return undefined; });
   await f.started();
@@ -595,6 +611,7 @@ test('Domain Lead attachments, quotes, and streaming deltas stay strictly isolat
     updated_at: '2026-12-02T00:00:00Z',
     previewable: true,
     is_image: true,
+    is_ephemeral: true,
   });
   expect(f.live.addQuote({ source: '分管消息', excerpt: '只在分管展示' })).toBe(true);
   expect(f.live.getState().attachments.map((a) => a.id)).toEqual(['file-lead']);
@@ -616,4 +633,54 @@ test('Domain Lead attachments, quotes, and streaming deltas stay strictly isolat
   expect(f.live.getState().messages.get('d-lead')).toMatchObject({ id: 'd-lead', lead_id: 'lead-1', text: '分管回复中', final: 0 });
   f.stream().emit('delta', { message_id: '', text: 'ghost' });
   expect(f.live.getState().messages.has('')).toBe(false);
+});
+
+test('snapshot keeps turn head changes on paginated missing-anchor pages, and SSE refreshes turn head changes', async () => {
+  const f = fixture((call) => {
+    if (call.path === '/api/messages?segment=s1&limit=50') {
+      return {
+        messages: [
+          { ...inbound('02', '热插一', 'processing'), turn_message_id: '01' },
+          reply('03', '01', '草稿中', 0),
+        ],
+        changes: {
+          '01': { changes: [{ action: 'task.create', at: 'x' }], tasks: [{ id: 't1', title: '跨页任务', state: 'queued' }] },
+        },
+      };
+    }
+    if (call.path === '/api/messages/01/changes') {
+      return {
+        changes: [{ action: 'task.create', at: 'x' }],
+        tasks: [{ id: 't1', title: '跨页任务', state: 'running' }],
+      };
+    }
+    return undefined;
+  });
+  await f.started();
+  await f.connected();
+
+  expect(f.live.getState().changes.get('01')?.tasks).toEqual([{ id: 't1', title: '跨页任务', state: 'queued' }]);
+
+  // Live steer ACK on `04` refreshes `/api/messages/01/changes`, not empty `/api/messages/04/changes`.
+  f.stream().emit('message', { ...inbound('04', '热插二', 'processing'), turn_message_id: '01' });
+  await tick();
+  expect(f.reads).toContain('/api/messages/01/changes');
+  expect(f.reads).not.toContain('/api/messages/04/changes');
+  expect(f.live.getState().changes.get('01')?.tasks[0]?.state).toBe('running');
+
+  // Task SSE update while only steered subordinate is `processing` also targets `01`.
+  const beforeTaskReads = f.reads.filter((path) => path === '/api/messages/01/changes').length;
+  f.stream().emit('task', { id: 't1', state: 'done' });
+  await tick();
+  expect(f.reads.filter((path) => path === '/api/messages/01/changes').length).toBeGreaterThan(beforeTaskReads);
+  expect(f.reads).not.toContain('/api/messages/02/changes');
+
+  // Requeue event clears turn_message_id back to null.
+  f.stream().emit('message', { ...inbound('04', '热插二', 'received'), turn_message_id: null });
+  expect(f.live.getState().messages.get('04')?.turn_message_id).toBeNull();
+
+  // Duplicate stale draft SSE message cannot downgrade an already finalized reply.
+  f.stream().emit('message', reply('03', '01', '最终定稿', 1));
+  f.stream().emit('message', reply('03', '01', '重放草稿', 0));
+  expect(f.live.getState().messages.get('03')).toMatchObject({ text: '最终定稿', final: 1 });
 });

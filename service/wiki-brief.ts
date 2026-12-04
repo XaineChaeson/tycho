@@ -1,6 +1,6 @@
 // Build one round's Wiki input from immutable Git objects. Authorization can change while Git is reading.
 import { createHash } from 'node:crypto';
-import { isGlobalWikiPage, normalizeWikiPathPrefixes, wikiCitation, wikiPathMatchesPrefixes, wikiProjectMatches, wikiProjectReachesPath } from '../shared/wiki.ts';
+import { isGlobalWikiPage, normalizeWikiPathPrefixes, wikiCitation, wikiPathMatchesPrefixes, wikiPageVisibleToProject } from '../shared/wiki.ts';
 import type { WikiLimits } from './wiki-limits.ts';
 import type { WikiPageRef, WikiService } from './wiki.ts';
 
@@ -72,9 +72,7 @@ export function fittedText(text: string, bytes: number): string {
 // reading, they do not decide it. The room invariant is part of it: another project's
 // `projects/<room>/` is out whatever the grant says (`wikiProjectReachesPath`).
 function scoped(ref: WikiPageRef, vault: Grant, scope: WikiScope) {
-  return ref.status !== 'deprecated'
-    && wikiProjectReachesPath(ref.path, scope.projectId, vault.effective_path_prefixes)
-    && wikiProjectMatches(ref.projects, scope.projectId)
+  return wikiPageVisibleToProject(ref, scope.projectId, vault.effective_path_prefixes)
     // A round that runs on one machine sees only what that machine may run. The host's own
     // Router and Leads have no machine of their own: they see every page, and the machines a
     // page is meant for are written on its line so the boundary is not lost (P0-4).
@@ -95,7 +93,7 @@ function machineNoteOf(ref: WikiPageRef, scope: WikiScope): string {
 
 export async function fitWikiForRound(wiki: WikiReader, scope: WikiScope, limits: Limits, hasWikiMcp: boolean): Promise<FittedWiki> {
   const leadPrefixes = normalizeWikiPathPrefixes(scope.pathPrefixes);
-  wiki.ensureDefaultVault();
+  await wiki.ensureDefaultVault();
   const grants = wiki.projectVaultGrants(scope.projectId);
   const today = scope.today ?? new Date().toISOString().slice(0, 10);
   const pages: FrozenPage[] = [];

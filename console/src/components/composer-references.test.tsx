@@ -105,7 +105,7 @@ const OTHER_CATALOGUE = {
 const FILE: ProjectFileSummary = {
   id: 'f1', project_id: 'p1', name: 'design-spec.md', mime: 'text/markdown', size: 2048,
   kind: 'doc', origin: 'owner', summary: null, message_id: null,
-  created_at: '', updated_at: '', previewable: false, is_image: false,
+  created_at: '', updated_at: '', previewable: false, is_image: false, is_ephemeral: false,
 };
 
 const ACCOUNTS = {

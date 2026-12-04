@@ -2117,7 +2117,7 @@ function version18(t: TestContext) {
 }
 
 for (const point of ['none', 'before', 'after'] as const) {
-  test('v19 knowledge migration ' + point + ' commit leaves one version or the other, and moves nothing that was there', (t) => {
+  test('v19 knowledge migration ' + point + ' commit leaves one version or the other, and moves nothing that was there', async (t) => {
     const old = version18(t);
     // The task's knowledge column is new and empty: everything else is as it was.
     const rows = () => {
@@ -2166,8 +2166,8 @@ for (const point of ['none', 'before', 'after'] as const) {
     assert.equal(oldSnapshot.wiki, undefined);
     assert.equal('knowledge' in oldSnapshot, false);
     // The owner's Wiki write needs no project of its own, and creates no gate Task.
-    const vault = ledger.wiki.ensureDefaultVault();
-    const proposal = ledger.wiki.proposeUpdate({ vault_id: vault.id, path: 'global/t.md', new_content: '# 标题\n', proposed_by: 'owner', source: 'console', rationale: '迁移测试' }, { actor: 'user' });
+    const vault = await ledger.wiki.ensureDefaultVault();
+    const proposal = await ledger.wiki.proposeUpdate({ vault_id: vault.id, path: 'global/t.md', new_content: '# 标题\n', proposed_by: 'owner', source: 'console', rationale: '迁移测试' }, { actor: 'user' });
     assert.equal(proposal.project_id, null);
     assert.equal(proposal.status, 'pending');
     assert.deepEqual(ledger.wiki.listProposals({ status: 'pending' }).map(({ id }) => id), [proposal.id]);

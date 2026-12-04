@@ -72,6 +72,7 @@ import { FINAL_MESSAGE_REF, finalMessageDelivery, hasFinalMessageReport, reportB
 import { finalReportContent, readRecordedReport, RUN_REPORT_ACTION } from './run-report.ts';
 import type { RunReport } from '../shared/report.ts';
 import { createTaskFeedback } from './task-feedback.ts';
+import { retainedProjectFileIds } from './project-file-retention.ts';
 import { PROJECT_HOME_KEY_PREFIX, type ProjectHome, type ProjectOwnership } from './project-home.ts';
 import { IN_SIGHT } from './messages.ts';
 import type { ApprovalCard, ApprovalRow as FullApprovalRow, DecisionMode, InputRow, LoginMode, ProjectRow } from './messages.ts';
@@ -90,7 +91,9 @@ import { expectedExpiry } from '../shared/credential.ts';
 import { parseTaskPrefer, type PlacedBy, type TaskPrefer } from '../shared/tasks.ts';
 import { workSummaries } from './work-summary.ts';
 import {
+  bindProjectFiles,
   isProjectFileKind,
+  isEphemeralProjectFile,
   isProjectFileOrigin,
   type ProjectFileKind,
   type ProjectFileOrigin,
@@ -1571,12 +1574,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     nodePools.poolLocalLogins((executor) => (Object.hasOwn(ADAPTERS, executor) ? ownLoginTiersOf(ADAPTERS[executor]!) : undefined));
   const collaboration = createCollaboration(db, write, {
     onContractCoalescedNotice: (contract) => enqueueContractNotice(contract),
-    resolveRefContent: (sourceProjectId, refKind, sourceRefId, pinnedVersion): FrozenRefPayload => {
+    resolveRefContent: async (sourceProjectId, refKind, sourceRefId, pinnedVersion): Promise<FrozenRefPayload> => {
       const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
       if (refKind === 'wiki_page') {
         const parsed = parseWikiCitation(sourceRefId);
         if (!parsed) throw new InputError(`Wiki 页面引用须形如 wiki:<vault_id>/<page_id>：${sourceRefId}`);
-        const page = wiki.readPage(parsed.vaultId, parsed.pageId, { projectId: sourceProjectId, commit: pinnedVersion ?? parsed.commit });
+        const page = await wiki.readPage(parsed.vaultId, parsed.pageId, { projectId: sourceProjectId, commit: pinnedVersion ?? parsed.commit });
         const text = `# ${page.title}\n\n${page.body}`;
         return {
           title: page.title,
@@ -3863,6 +3866,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       if (contextIds.length > 0) db.run(`DELETE FROM router_context WHERE project_id = ?`, projectId);
       if (segmentIds.length > 0) db.run(`DELETE FROM router_segment WHERE project_id = ?`, projectId);
       db.run('DELETE FROM project_file WHERE project_id = ?', projectId);
+      db.run('DELETE FROM project_file_cleanup WHERE project_id = ?', projectId);
       db.run(
         `INSERT INTO project_files_cleanup (project_id, created_at, project_name, dropped_at)
          VALUES (?, ?, ?, NULL)
@@ -5565,6 +5569,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       sha256: string;
       kind: ProjectFileKind;
       origin: ProjectFileOrigin;
+      retention?: ProjectFileRow['retention'];
       summary?: string | null;
       messageId?: string | null;
     }): ProjectFileRow {
@@ -5578,8 +5583,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const id = input.id ?? ulid();
         const at = nowIso();
         db.run(
-          `INSERT INTO project_file (id, project_id, name, mime, size, sha256, kind, origin, summary, message_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO project_file (id, project_id, name, mime, size, sha256, kind, origin, summary, message_id, created_at, updated_at, retention)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           id,
           input.projectId,
           input.name,
@@ -5592,6 +5597,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           input.messageId ?? null,
           at,
           at,
+          input.retention ?? null,
         );
         db.noteNews();
         return db.get<ProjectFileRow>('SELECT * FROM project_file WHERE id = ?', id)!;
@@ -5648,6 +5654,15 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
+    pinProjectFile(projectId: string, fileId: string): ProjectFileRow | null {
+      return write(() => {
+        const pinned = db.get<ProjectFileRow>(`UPDATE project_file SET retention = 'project', updated_at = ?
+          WHERE project_id = ? AND id = ? AND retention IS NOT 'project' RETURNING *`, nowIso(), projectId, fileId);
+        if (pinned) db.noteNews();
+        return pinned ?? db.get<ProjectFileRow>('SELECT * FROM project_file WHERE project_id = ? AND id = ?', projectId, fileId) ?? null;
+      });
+    },
+
     findProjectFileByName(projectId: string, name: string): ProjectFileRow | null {
       return db.get<ProjectFileRow>(
         'SELECT * FROM project_file WHERE project_id = ? AND name = ? ORDER BY updated_at DESC, id DESC LIMIT 1',
@@ -5682,13 +5697,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       const unique = [...new Set(fileIds)];
       if (unique.length === 0) return;
       write(() => {
-        const marks = unique.map(() => '?').join(', ');
-        db.run(
-          `UPDATE project_file SET message_id = ? WHERE project_id = ? AND id IN (${marks}) AND message_id IS NULL`,
-          messageId,
-          projectId,
-          ...unique,
-        );
+        bindProjectFiles(db, projectId, unique, messageId, nowIso());
       });
     },
 
@@ -5716,12 +5725,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const existing = msg.attachments_json ? (JSON.parse(msg.attachments_json) as string[]) : [];
         const merged = [...new Set([...existing, ...unique])];
         db.run('UPDATE message SET attachments_json = ? WHERE id = ?', JSON.stringify(merged), messageId);
-        db.run(
-          `UPDATE project_file SET message_id = ? WHERE project_id = ? AND id IN (${marks}) AND message_id IS NULL`,
-          messageId,
-          projectId,
-          ...unique,
-        );
+        bindProjectFiles(db, projectId, unique, messageId, nowIso());
         db.noteNews();
       });
     },
@@ -6338,25 +6342,33 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       );
     },
 
-    // Automatically expire ephemeral chat attachments (upload bound to a message) and legacy
-    // routine worker stage-report docs older than cutoffIso. Curated project docs, standalone
-    // uploads, and interactive HTML/SVG artifacts are never touched.
-    purgeExpiredEphemeralFiles(cutoffIso: string): { project_id: string; id: string }[] {
-      return write(() => {
-        const rows = db.all<{ project_id: string; id: string }>(
-          `SELECT project_id, id FROM project_file
-           WHERE created_at < ?
-             AND ((kind = 'upload' AND message_id IS NOT NULL)
-               OR (origin = 'worker' AND kind = 'doc'))`,
-          cutoffIso,
-        );
-        if (rows.length === 0) return [];
-        for (const row of rows) {
-          db.run('DELETE FROM project_file WHERE project_id = ? AND id = ?', row.project_id, row.id);
+    sweepExpiredEphemeralFiles(remove: (projectId: string, fileId: string) => void): void {
+      const pending = write(() => {
+        const cutoff = new Date(Date.now() - tuned('retention.ephemeralFileDays') * DAY_MS).toISOString();
+        const stale = db.all<ProjectFileRow>('SELECT * FROM project_file WHERE created_at < ? AND updated_at < ?', cutoff, cutoff);
+        for (const [projectId, files] of Map.groupBy(stale.filter(isEphemeralProjectFile), row => row.project_id)) {
+          if (!db.mayWriteProject(projectId)) continue;
+          const retained = retainedProjectFileIds(db, projectId, cutoff, files);
+          for (const file of files) {
+            if (retained.has(file.id)) continue;
+            db.run('INSERT OR IGNORE INTO project_file_cleanup(project_id, file_id) VALUES (?, ?)', projectId, file.id);
+            db.run('DELETE FROM project_file WHERE project_id = ? AND id = ?', projectId, file.id);
+            db.noteNews();
+          }
         }
-        db.noteNews();
-        return rows;
+        return db.all<{ project_id: string; file_id: string }>('SELECT project_id, file_id FROM project_file_cleanup');
       });
+      // Intent is durable before unlink. Keep the ownership lock through unlink and acknowledgement.
+      for (const { project_id, file_id } of pending) {
+        write(() => {
+          if (!db.mayWriteProject(project_id)) return;
+          if (!db.get('SELECT 1 FROM project_file_cleanup WHERE project_id = ? AND file_id = ?', project_id, file_id)) return;
+          if (!db.get('SELECT 1 FROM project_file WHERE project_id = ? AND id = ?', project_id, file_id)) {
+            try { remove(project_id, file_id); } catch { return; }
+          }
+          db.run('DELETE FROM project_file_cleanup WHERE project_id = ? AND file_id = ?', project_id, file_id);
+        });
+      }
     },
 
     noteDeletedProjectFilesDropped(projectIds: readonly string[]): void {
