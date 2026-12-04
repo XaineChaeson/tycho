@@ -79,6 +79,9 @@ export interface Message {
   lead_id?: string | null;
   segment_id?: string | null;
   basis?: string | null;
+  // Confirmed turn head message id derived by the service from `message.take` (null when
+  // queued, unverified, requeued, or missing legacy take metadata).
+  turn_message_id?: string | null;
   attachments?: ProjectFileSummary[];
   // What the owner picked from the chat box's `/` and `@` menus (docs/design/console.md): the
   // service derives these from the ledger, so the labels here are the service's, not a client's.

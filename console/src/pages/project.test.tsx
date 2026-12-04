@@ -877,3 +877,79 @@ test('LegacyPage paginates earlier legacy messages using before cursor when has_
   expect(screen.queryByRole('button', { name: '加载更早的记录' })).toBeNull();
 });
 
+test('steered conversation renders reply and 3 task capsules after all confirmed inputs and handles draft-before-ACK SSE', async () => {
+  open('#/projects/p1', withMessages(
+    [
+      inbound('01', '主消息一', { project_id: 'p1', segment_id: 's1', state: 'processing', turn_message_id: '01' }),
+      inbound('02', '追问消息二', { project_id: 'p1', segment_id: 's1', state: 'received', turn_message_id: null }),
+    ],
+    (call) => (call.path === '/api/messages/01/changes' ? {
+      changes: [
+        { action: 'task.create', at: '2026-12-04T00:00:00Z' },
+        { action: 'task.create', at: '2026-12-04T00:00:01Z' },
+        { action: 'task.create', at: '2026-12-04T00:00:02Z' },
+      ],
+      tasks: [
+        { id: 't1', title: '胶囊任务一', state: 'queued' },
+        { id: 't2', title: '胶囊任务二', state: 'queued' },
+        { id: 't3', title: '胶囊任务三', state: 'queued' },
+      ],
+    } : undefined),
+  ));
+
+  await screen.findByText('主消息一');
+  const orderOf = (texts: string[]) => texts.map((label) => {
+    const el = within(log()).getByText(label);
+    return el;
+  });
+  const expectDomOrder = (labels: string[]) => {
+    const nodes = orderOf(labels);
+    for (let i = 0; i < nodes.length - 1; i += 1) {
+      const relation = nodes[i]!.compareDocumentPosition(nodes[i + 1]!);
+      expect(relation & Node.DOCUMENT_POSITION_FOLLOWING, `期望 "${labels[i]}" 在 "${labels[i + 1]}" 之前`).toBeTruthy();
+    }
+  };
+
+  // Draft arrives BEFORE steer ACK on 02 -> stays under 01 first.
+  await push('delta', { message_id: '04', text: '流式草稿内容', reply_to: '01', project_id: 'p1', segment_id: 's1', lead_id: null });
+  await screen.findByText('流式草稿内容');
+  expectDomOrder(['主消息一', '流式草稿内容', '追问消息二']);
+
+  // Steer ACKs for 02 and 03 arrive, followed by finalized reply and 3 task capsules.
+  await push('message', inbound('02', '追问消息二', { project_id: 'p1', segment_id: 's1', state: 'processing', turn_message_id: '01' }));
+  await push('message', inbound('03', '追问消息三', { project_id: 'p1', segment_id: 's1', state: 'processing', turn_message_id: '01' }));
+  expectDomOrder(['主消息一', '追问消息二', '追问消息三', '流式草稿内容']);
+
+  await push('message', { ...reply('04', '01', '三条合并定稿', 1), project_id: 'p1', segment_id: 's1', lead_id: null });
+  await push('message', inbound('01', '主消息一', { project_id: 'p1', segment_id: 's1', state: 'processed', turn_message_id: '01' }));
+  await push('message', inbound('02', '追问消息二', { project_id: 'p1', segment_id: 's1', state: 'processed', turn_message_id: '01' }));
+  await push('message', inbound('03', '追问消息三', { project_id: 'p1', segment_id: 's1', state: 'processed', turn_message_id: '01' }));
+
+  await screen.findByText('胶囊任务三');
+  expectDomOrder(['主消息一', '追问消息二', '追问消息三', '三条合并定稿', '胶囊任务一', '胶囊任务二', '胶囊任务三']);
+});
+
+test('paginated missing-anchor page still shows reply without segment_id and head turn task capsule under last visible member', async () => {
+  open('#/projects/p1', withMessages(
+    [
+      inbound('02', '页内从属一', { project_id: 'p1', segment_id: 's1', state: 'processed', turn_message_id: '01' }),
+      inbound('03', '页内从属二', { project_id: 'p1', segment_id: 's1', state: 'processed', turn_message_id: '01' }),
+      reply('04', '01', '跨页答复正文'),
+    ],
+    () => undefined,
+    {
+      '01': {
+        changes: [{ action: 'task.create', at: '2026-12-04T00:00:00Z' }],
+        tasks: [{ id: 'tp1', title: '跨页胶囊任务', state: 'running' }],
+      },
+    },
+  ));
+
+  await screen.findByText('跨页胶囊任务');
+  const labels = ['页内从属一', '页内从属二', '跨页答复正文', '跨页胶囊任务'];
+  const nodes = labels.map((label) => within(log()).getByText(label));
+  for (let i = 0; i < nodes.length - 1; i += 1) {
+    expect(nodes[i]!.compareDocumentPosition(nodes[i + 1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
+});
+

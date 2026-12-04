@@ -46,6 +46,8 @@ export interface MessageRow {
   reply_to_external_id?: string | null;
   // Optional domain lead inside the project (null = Project Router).
   lead_id?: string | null;
+  // Derived on projection from the latest confirmed `message.take` (not a ledger column).
+  turn_message_id?: string | null;
 }
 
 // Among the messages a restart left processing, the first of each scope's turn, in the order
@@ -248,6 +250,7 @@ export type ApprovalCard = ApprovalRow & {
 
 const HOST: Ctx = { actor: 'session-host' };
 const APPROVAL_STATES = ['open', 'answered', 'closed'];
+const CONFIRMED_TURN_STATES = new Set<string>(['processing', 'processed']);
 // The most internal events one turn carries, the first one included: a burst of settlements is
 // one turn for the Router, not a turn each (default from settings.ts `router.internalEventsPerTurnMax`).
 const DEFAULT_INTERNAL_PER_TURN_MAX = 10;
@@ -392,6 +395,106 @@ export function createMessages(
 
   return {
     getMessage: loadMessage,
+
+    // Derives the confirmed turn head message id for each inbound row from its latest
+    // take/requeue/assign lifecycle row. Unconfirmed states (`received`, `unassigned`,
+    // `ignored`, `unverified` — including timed-out unknown steers and restarted turns),
+    // legacy rows without `message.take`, and cross-scope or unconfirmed anchors yield `null`.
+    confirmedTurnMessageIds(
+      rows: readonly Pick<MessageRow, 'id' | 'direction' | 'state' | 'project_id' | 'segment_id' | 'lead_id'>[],
+    ): Map<string, string | null> {
+      const result = new Map<string, string | null>();
+      const candidates: Pick<MessageRow, 'id' | 'direction' | 'state' | 'project_id' | 'segment_id' | 'lead_id'>[] = [];
+      for (const row of rows) {
+        if (row.direction !== 'in') continue;
+        result.set(row.id, null);
+        if (row.state !== null && CONFIRMED_TURN_STATES.has(row.state)) {
+          candidates.push(row);
+        }
+      }
+      if (candidates.length === 0) return result;
+
+      const latestByMsg = new Map<string, { action: string; detail: Record<string, unknown> | null }>();
+      const uniqueIds = [...new Set(candidates.map((row) => row.id))];
+      for (let i = 0; i < uniqueIds.length; i += 400) {
+        const chunk = uniqueIds.slice(i, i + 400);
+        const marks = chunk.map(() => '?').join(', ');
+        // Uses `perf_change_by_action_at` index on `action`; never full-scans `change`.
+        const events = db.all<{ msg_id: string; action: string; detail_json: string | null }>(
+          `SELECT json_extract(detail_json, '$.message_id') AS msg_id, action, detail_json
+           FROM change
+           WHERE action IN ('message.take', 'message.requeue', 'message.assign')
+             AND json_extract(detail_json, '$.message_id') IN (${marks})
+           ORDER BY seq DESC`,
+          ...chunk,
+        );
+        for (const ev of events) {
+          if (latestByMsg.has(ev.msg_id)) continue;
+          let detail: Record<string, unknown> | null = null;
+          if (ev.detail_json) {
+            try {
+              const parsed = JSON.parse(ev.detail_json) as unknown;
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                detail = parsed as Record<string, unknown>;
+              }
+            } catch {
+              detail = null;
+            }
+          }
+          latestByMsg.set(ev.msg_id, { action: ev.action, detail });
+        }
+      }
+
+      const foreignAnchors = new Set<string>();
+      const pendingForeign: { row: (typeof candidates)[number]; anchorId: string }[] = [];
+      for (const row of candidates) {
+        const latest = latestByMsg.get(row.id);
+        if (!latest || latest.action !== 'message.take' || !latest.detail) continue;
+        const { detail } = latest;
+        if (typeof detail.project_id === 'string' && detail.project_id !== row.project_id) continue;
+        if (typeof detail.segment_id === 'string' && detail.segment_id !== row.segment_id) continue;
+        const takeLead = typeof detail.lead_id === 'string' && detail.lead_id !== '' ? detail.lead_id : null;
+        if (takeLead !== (row.lead_id ?? null)) continue;
+
+        const rawAnchor = detail.turn_message_id;
+        if (rawAnchor === undefined || rawAnchor === null || rawAnchor === '' || rawAnchor === row.id) {
+          result.set(row.id, row.id);
+          continue;
+        }
+        if (typeof rawAnchor !== 'string') continue;
+        foreignAnchors.add(rawAnchor);
+        pendingForeign.push({ row, anchorId: rawAnchor });
+      }
+
+      if (foreignAnchors.size === 0) return result;
+
+      type AnchorRow = Pick<MessageRow, 'id' | 'direction' | 'state' | 'project_id' | 'segment_id' | 'lead_id'>;
+      const anchors = new Map<string, AnchorRow>();
+      const anchorIds = [...foreignAnchors];
+      for (let i = 0; i < anchorIds.length; i += 400) {
+        const chunk = anchorIds.slice(i, i + 400);
+        const marks = chunk.map(() => '?').join(', ');
+        for (const anchor of db.all<AnchorRow>(
+          `SELECT id, direction, state, project_id, segment_id, lead_id FROM message WHERE id IN (${marks})`,
+          ...chunk,
+        )) {
+          anchors.set(anchor.id, anchor);
+        }
+      }
+
+      for (const { row, anchorId } of pendingForeign) {
+        const anchor = anchors.get(anchorId);
+        if (!anchor) continue;
+        if (anchor.direction !== 'in') continue;
+        if (anchor.state === null || !CONFIRMED_TURN_STATES.has(anchor.state)) continue;
+        if (anchor.project_id !== row.project_id) continue;
+        if (anchor.segment_id !== row.segment_id) continue;
+        if ((anchor.lead_id ?? null) !== (row.lead_id ?? null)) continue;
+        result.set(row.id, anchor.id);
+      }
+
+      return result;
+    },
 
     // `projectId`: where the message was written (a project's page), or where the ledger says an
     // event belongs. Without one, a message the owner sent waits to be given a project and is
