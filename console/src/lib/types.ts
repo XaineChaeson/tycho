@@ -61,6 +61,8 @@ export interface ProjectFileSummary {
   updated_at: string;
   previewable: boolean;
   is_image: boolean;
+  is_ephemeral: boolean;
+  unavailable?: true;
 }
 
 export interface Message {
@@ -80,6 +82,7 @@ export interface Message {
   segment_id?: string | null;
   basis?: string | null;
   attachments?: ProjectFileSummary[];
+  expired_attachment_ids?: string[];
   // What the owner picked from the chat box's `/` and `@` menus (docs/design/console.md): the
   // service derives these from the ledger, so the labels here are the service's, not a client's.
   references?: ComposerReferences;

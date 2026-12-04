@@ -11,9 +11,9 @@ import type { Approval, Change, Message, ProjectFileSummary, TaskCapsule, TurnCh
 
 export type Item =
   | { key: string; kind: 'date'; text: string }
-  | { key: string; kind: 'mine'; text: string; attachments?: readonly ProjectFileSummary[]; references?: readonly ComposerReference[]; messageId?: string; at?: string }
+  | { key: string; kind: 'mine'; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; references?: readonly ComposerReference[]; messageId?: string; at?: string }
   | { key: string; kind: 'note'; text: string; messageId?: string; at?: string }
-  | { key: string; kind: 'reply'; id: string; text: string; attachments?: readonly ProjectFileSummary[]; incomplete: boolean; at?: string }
+  | { key: string; kind: 'reply'; id: string; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; incomplete: boolean; at?: string }
   // `changes` null: what it committed has not been read, so nothing can be said about it.
   | { key: string; kind: 'unverified'; changes: Change[] | null; at?: string }
   | { key: string; kind: 'capsules'; tasks: TaskCapsule[] }
@@ -23,8 +23,10 @@ export type Item =
 const REPLY = 'reply:';
 const isVisibleInbound = (row: Message): boolean => row.direction === 'in' && row.state !== 'ignored';
 const at = (value: string | undefined): { at?: string } => (value ? { at: value } : {});
-const attachmentsOf = (list: readonly ProjectFileSummary[] | undefined): { attachments?: readonly ProjectFileSummary[] } =>
-  list && list.length > 0 ? { attachments: list } : {};
+const attachmentsOf = (list?: readonly ProjectFileSummary[], expired?: readonly string[]) => ({
+  ...(list?.length ? { attachments: list } : {}),
+  ...(expired?.length ? { expiredAttachmentIds: expired } : {}),
+});
 const referencesOf = (list: readonly ComposerReference[] | undefined): { references?: readonly ComposerReference[] } =>
   list && list.length > 0 ? { references: list } : {};
 
@@ -59,7 +61,7 @@ export const processing = (messages: Iterable<Message>): Message | undefined => 
 function replyItem(row: Message, inbound?: Message): Item {
   // A reply still being written belongs to a turn under way; anything else that never
   // got its last word was cut off.
-  return { key: `out:${row.id}`, kind: 'reply', id: row.id, text: row.text, ...attachmentsOf(row.attachments), incomplete: row.final === 0 && inbound?.state !== 'processing', ...at(row.created_at) };
+  return { key: `out:${row.id}`, kind: 'reply', id: row.id, text: row.text, ...attachmentsOf(row.attachments, row.expired_attachment_ids), incomplete: row.final === 0 && inbound?.state !== 'processing', ...at(row.created_at) };
 }
 
 // A line whenever the conversation advances to a new day: a conversation read months later
@@ -118,7 +120,7 @@ export function conversationItems({ messages, changes, approvals, sending, sendi
     const trajectory = row.project_id && ['processing', 'processed', 'unverified'].includes(row.state ?? '') ? { messageId: row.id } : {};
     const drawn: Item[] = [!fromOwner(row.channel ?? '')
       ? { key: `in:${row.id}`, kind: 'note', text: eventHeadline(row.text), ...trajectory, ...at(row.created_at) }
-      : { key: `in:${row.id}`, kind: 'mine', text: row.text, ...attachmentsOf(row.attachments), ...referencesOf(row.references ? flattenComposerReferences(row.references) : undefined), ...trajectory, ...at(row.created_at) }];
+      : { key: `in:${row.id}`, kind: 'mine', text: row.text, ...attachmentsOf(row.attachments, row.expired_attachment_ids), ...referencesOf(row.references ? flattenComposerReferences(row.references) : undefined), ...trajectory, ...at(row.created_at) }];
     const reply = replies.get(row.id);
     if (reply) {
       const rendered = replyItem(reply, row);

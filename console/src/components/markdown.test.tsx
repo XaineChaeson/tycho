@@ -28,6 +28,7 @@ function makeProjectFile(over: Partial<ProjectFileSummary> & { id: string; name:
     created_at: '2026-11-20T08:00:00Z',
     updated_at: '2026-11-20T08:00:00Z',
     previewable: over.mime === 'text/html' || over.mime === 'image/svg+xml',
+    is_ephemeral: false,
     is_image: /^image\/(?:png|jpeg|gif|webp)$/.test(over.mime),
     ...over,
   };
@@ -249,6 +250,7 @@ test('renders cached non-artifact tycho-file:// links as inline preview pill, bi
       updated_at: '2026-11-20T08:00:00Z',
       previewable: false,
       is_image: false,
+      is_ephemeral: false,
     },
     {
       id: 'bin1',
@@ -264,6 +266,7 @@ test('renders cached non-artifact tycho-file:// links as inline preview pill, bi
       updated_at: '2026-11-20T08:00:00Z',
       previewable: false,
       is_image: false,
+      is_ephemeral: false,
     },
     {
       id: 'img1',
@@ -279,6 +282,7 @@ test('renders cached non-artifact tycho-file:// links as inline preview pill, bi
       updated_at: '2026-11-20T08:00:00Z',
       previewable: false,
       is_image: true,
+      is_ephemeral: false,
     },
   ];
   client.setQueryData(projectFilesQuery('p1').queryKey, { files });

@@ -15,6 +15,7 @@ function makeFile(overrides: Partial<ProjectFileSummary> & { name: string; mime:
     updated_at: '2026-11-30T00:00:00Z',
     previewable: false,
     is_image: false,
+    is_ephemeral: false,
     ...overrides,
   };
 }

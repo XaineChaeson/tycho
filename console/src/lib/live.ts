@@ -369,7 +369,10 @@ export function createLive({
     // references already attached to the known row.
     const merged: Message = existing === undefined ? row : {
       ...row,
-      ...(row.attachments === undefined && existing.attachments !== undefined ? { attachments: existing.attachments } : {}),
+      ...(row.attachments === undefined && row.expired_attachment_ids === undefined ? {
+        attachments: existing.attachments,
+        expired_attachment_ids: existing.expired_attachment_ids,
+      } : {}),
       ...(row.references === undefined && existing.references !== undefined ? { references: existing.references } : {}),
     };
     set({ messages: withBoundedMessage(state.messages, merged) });

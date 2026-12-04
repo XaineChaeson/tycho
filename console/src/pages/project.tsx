@@ -335,7 +335,7 @@ function Composer({ busy, project, leadId = null, leadName = null, dimmed = fals
       for (const rawFile of batch) {
         const file = normalizeUploadFile(rawFile);
         try {
-          const { file: uploaded } = await uploadProjectFile(project, file, { kind: 'upload' });
+          const { file: uploaded } = await uploadProjectFile(project, file, { kind: 'upload', draft: true });
           live.addAttachment(uploaded);
           uploadedAny = true;
         } catch (error) {

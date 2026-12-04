@@ -76,6 +76,22 @@ test('the count of what happened while away is read before the snapshot that res
   expect(f.live.getState().connected).toBe(true);
 });
 
+test('expiry replaces the old attachment projection and survives a later status-only event', async () => {
+  const f = fixture();
+  await f.started();
+  await f.connected();
+  const row = inbound('a', '图', 'received');
+  f.stream().emit('message', { ...row, attachments: [{
+    id: 'img', project_id: 'p1', name: '图.png', size: 200, mime: 'image/png', kind: 'upload',
+    origin: 'owner', summary: null, message_id: 'a', created_at: '', updated_at: '',
+    is_ephemeral: true, is_image: true, previewable: false,
+  }] });
+  f.stream().emit('message', { ...row, expired_attachment_ids: ['img'] });
+  f.stream().emit('message', row);
+  expect(f.live.getState().messages.get('a')?.attachments).toBeUndefined();
+  expect(f.live.getState().messages.get('a')?.expired_attachment_ids).toEqual(['img']);
+});
+
 test('a summary that cannot be read is said, and the console connects all the same', async () => {
   const f = fixture((call) => { if (call.path === '/api/summary') throw refusal('读不到', 500); return undefined; });
   await f.started();
@@ -595,6 +611,7 @@ test('Domain Lead attachments, quotes, and streaming deltas stay strictly isolat
     updated_at: '2026-12-02T00:00:00Z',
     previewable: true,
     is_image: true,
+    is_ephemeral: true,
   });
   expect(f.live.addQuote({ source: '分管消息', excerpt: '只在分管展示' })).toBe(true);
   expect(f.live.getState().attachments.map((a) => a.id)).toEqual(['file-lead']);

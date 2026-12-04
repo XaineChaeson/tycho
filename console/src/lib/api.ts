@@ -59,7 +59,7 @@ export const messageOf = (error: unknown): string => (error instanceof Error ? e
 export function uploadProjectFile(
   projectId: string,
   file: File,
-  options?: { kind?: ProjectFileKind; summary?: string },
+  options?: { kind?: ProjectFileKind; summary?: string; draft?: boolean },
 ): Promise<{ file: ProjectFileSummary }> {
   return api<{ file: ProjectFileSummary }>(`/api/projects/${encodeURIComponent(projectId)}/files`, {
     method: 'POST',
@@ -68,6 +68,7 @@ export function uploadProjectFile(
       'X-File-Name': encodeURIComponent(file.name),
       ...(file.type ? { 'X-File-Mime': file.type } : {}),
       ...(options?.kind ? { 'X-File-Kind': options.kind } : {}),
+      ...(options?.draft ? { 'X-File-Draft': '1' } : {}),
       ...(options?.summary ? { 'X-File-Summary': encodeURIComponent(options.summary) } : {}),
     },
     body: file,

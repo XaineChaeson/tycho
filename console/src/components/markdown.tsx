@@ -16,7 +16,7 @@ import { Link, useInRouterContext } from 'react-router';
 import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
-import { ArtifactFrame, ImageLightbox, MermaidBlock } from '@/components/artifact-preview';
+import { ArtifactFrame, ConversationImage, FilePlaceholder, MermaidBlock } from '@/components/artifact-preview';
 import { StatusDot } from '@/components/bits';
 import { Badge } from '@/components/ui/badge';
 import { projectFileRawUrl } from '@/lib/api';
@@ -147,7 +147,7 @@ export function isSafeInlineImage(src: string | undefined): boolean {
 }
 
 const safeUrlTransform: UrlTransform = (url, key, node) => {
-  if (key === 'href' && node.tagName === 'a' && url.startsWith(TYCHO_FILE_SCHEME)) {
+  if (url.startsWith(TYCHO_FILE_SCHEME) && ((key === 'href' && node.tagName === 'a') || (key === 'src' && node.tagName === 'img'))) {
     return url;
   }
   if (key === 'src' && node.tagName === 'img' && (SAFE_DATA_IMAGE.test(url) || url.startsWith('blob:'))) {
@@ -192,7 +192,8 @@ function hasRenderableArtifactLink(node: HastElement | undefined, projectId: str
   if (!node || !projectId) return false;
   for (const child of node.children) {
     if (child.type !== 'element') continue;
-    if (child.tagName === 'a' && parseTychoFileId(child.properties?.href) !== null) {
+    if ((child.tagName === 'a' && parseTychoFileId(child.properties?.href) !== null)
+      || (child.tagName === 'img' && parseTychoFileId(child.properties?.src) !== null)) {
       return true;
     }
     if (hasRenderableArtifactLink(child, projectId)) return true;
@@ -200,26 +201,12 @@ function hasRenderableArtifactLink(node: HastElement | undefined, projectId: str
   return false;
 }
 
-function InlineImage({ src, alt }: { src: string; alt?: string }) {
+function InlineImage({ src, alt, fileName }: { src: string; alt?: string; fileName?: string }) {
   const { t } = useI18n();
-  const [open, setOpen] = useState(false);
-
   return (
-    <>
-      <button
-        type="button"
-        className="my-2 inline-block cursor-zoom-in rounded-lg border-0 bg-transparent p-0 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-        aria-label={alt ? t('core.markdown.zoomImageAlt', { alt }) : t('core.markdown.zoomImage')}
-        onClick={() => setOpen(true)}
-      >
-        <img
-          src={src}
-          alt={alt ?? ''}
-          className="max-h-80 max-w-full rounded-lg border border-border object-contain"
-        />
-      </button>
-      <ImageLightbox src={src} alt={alt} open={open} onOpenChange={setOpen} />
-    </>
+    <ConversationImage key={src} src={src} alt={alt} fileName={fileName}
+      ariaLabel={alt ? t('core.markdown.zoomImageAlt', { alt }) : t('core.markdown.zoomImage')}
+      projectFile={SAME_ORIGIN_PROJECT_IMAGE.test(src)} imageClass="my-2 max-h-80 max-w-full rounded-lg border border-border object-contain" />
   );
 }
 
@@ -249,6 +236,7 @@ function ProjectFileLinkView({
   const [previewOpen, setPreviewOpen] = useState(false);
   const { t } = useI18n();
 
+  if (cached?.unavailable) return <FilePlaceholder name={cached.name || label} />;
   if (cached && isPreviewableArtifactMime(cached.mime)) {
     return (
       <ArtifactFrame
@@ -262,7 +250,7 @@ function ProjectFileLinkView({
   }
 
   if (cached && (cached.is_image || isRasterImageMime(cached.mime))) {
-    return <InlineImage src={projectFileRawUrl(projectId, fileId)} alt={label || cached.name} />;
+    return <InlineImage src={projectFileRawUrl(projectId, fileId)} alt={label || cached.name} fileName={cached.name} />;
   }
 
   const displayName = label || cached?.name || fileId;
@@ -323,11 +311,16 @@ function ProjectFileLinkWithQuery({
   label: string;
   knownFile: ProjectFileSummary | undefined;
 }) {
-  const { data } = useQuery({
+  const { t } = useI18n();
+  const { data, error } = useQuery({
     ...projectFilesQuery(projectId),
     enabled: Boolean(projectId) && !knownFile,
   });
   const cached = knownFile ?? data?.files.find((file) => file.id === fileId);
+  if (!cached) {
+    if (data) return <FilePlaceholder name={label} />;
+    return <span className="text-muted-foreground">{label} {error ? t('proj.preview.loadFailed', { reason: error.message }) : t('common.loading')}</span>;
+  }
   return <ProjectFileLinkView projectId={projectId} fileId={fileId} label={label} cached={cached} />;
 }
 
@@ -455,6 +448,11 @@ function ContextualPre({ node, children, ...props }: ComponentProps<'pre'> & Ext
 }
 
 function ContextualImage({ src, alt }: ComponentProps<'img'> & ExtraProps) {
+  const { projectId, files } = useContext(MarkdownRenderContext);
+  if (typeof src === 'string' && src.startsWith(TYCHO_FILE_SCHEME)) {
+    const fileId = parseTychoFileId(src);
+    return projectId && fileId ? <ProjectFileLink projectId={projectId} fileId={fileId} label={alt ?? ''} files={files} /> : <>{alt}</>;
+  }
   if (typeof src === 'string' && isSafeInlineImage(src)) {
     return <InlineImage src={src} alt={alt} />;
   }

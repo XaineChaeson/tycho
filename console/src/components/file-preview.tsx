@@ -4,7 +4,7 @@
 // JSON (pretty-printed + raw toggle), plain text / code, and PDF (blob iframe viewer).
 import { Code2, Download, ExternalLink, Eye, FileText, Paperclip, Table2, WrapText } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { ArtifactFrame, ImageLightbox } from '@/components/artifact-preview';
+import { ArtifactFrame, FilePlaceholder, ImageLightbox } from '@/components/artifact-preview';
 import { CopyButton, Note, Problem, Time } from '@/components/bits';
 import { Markdown } from '@/components/markdown';
 import { Badge } from '@/components/ui/badge';
@@ -53,7 +53,7 @@ function DocumentPreviewBody({
 }) {
   const { t } = useI18n();
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | { expired: true } | null>(null);
   const [text, setText] = useState<string | null>(null);
   const [truncatedChars, setTruncatedChars] = useState(false);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
@@ -87,6 +87,11 @@ function DocumentPreviewBody({
     (async () => {
       try {
         const res = await fetch(rawUrl, { signal: controller.signal, credentials: 'same-origin' });
+        if (controller.signal.aborted) return;
+        if (res.status === 404) {
+          setError({ expired: true });
+          return;
+        }
         if (!res.ok) {
           let detail = `${res.status}`;
           try {
@@ -143,6 +148,9 @@ function DocumentPreviewBody({
     (kind === 'markdown' || kind === 'csv' || (kind === 'json' && Boolean(jsonFormatted?.prettyOk)))
     && !loading && !error && text !== null;
 
+  if (error && typeof error !== 'string') {
+    return <div className="p-4"><FilePlaceholder /></div>;
+  }
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* Metadata & action bar */}

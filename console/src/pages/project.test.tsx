@@ -719,6 +719,7 @@ test('project composer auto-converts >16 KiB plain-text paste into an uploaded .
             updated_at: '2026-11-05T00:00:00Z',
             previewable: false,
             is_image: false,
+            is_ephemeral: true,
           },
         }),
       } as Response;
