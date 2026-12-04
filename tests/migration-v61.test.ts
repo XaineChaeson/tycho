@@ -18,6 +18,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { until } from './cli-helpers.ts';
+import { startService } from '../service/main.ts';
 import { Db, SCHEMA_VERSION, verifySnapshot } from '../service/db.ts';
 import { openLedger } from '../service/ledger.ts';
 import { routerWikiMaterial } from '../service/router-material.ts';
@@ -163,6 +166,35 @@ function seedPages(f: Fixture, pages: readonly SeededPage[]): void {
   } finally {
     db.close();
   }
+}
+
+// The cutover commits while the service is offline, outside the normal write-time push queue.
+for (const priorPush of [false, true]) {
+  test(`Host pushes the v61 export after startup (prior push: ${priorPush})`, async t => {
+    const f = oldLedger(t);
+    const remote = join(f.dir, 'remote.git');
+    const url = pathToFileURL(remote).href;
+    gitOut(f.repo, ['clone', '--bare', '.', remote]);
+    gitOut(f.repo, ['remote', 'add', 'origin', url]);
+    gitOut(f.repo, ['fetch', 'origin']);
+    const base = gitOut(f.repo, ['rev-parse', 'HEAD']).trim();
+    using db = new DatabaseSync(f.path);
+    db.prepare("UPDATE wiki_vault SET remote_url=?, auto_push=1, published_commit=?, last_pushed_commit=?, push_error='old' WHERE id='v'")
+      .run(url, base, priorPush ? base : null);
+
+    const host = await startService({ dataDir: f.dir, port: 0, claude: [join(f.dir, 'unconfigured-cli')] });
+    try {
+      const published = host.ledger.wiki.getVault('v').published_commit;
+      assert.ok(published && published !== base);
+      assert.equal(gitOut(remote, ['rev-parse', 'main']).trim(), base, 'Host is ready before the background push');
+      await until('迁移导出提交推送完成', () => host.ledger.wiki.getVault('v').last_pushed_commit === published);
+      assert.equal(gitOut(remote, ['rev-parse', 'main']).trim(), published);
+      assert.equal(host.ledger.wiki.getVault('v').push_error, null);
+      assert.equal(db.prepare("SELECT json_extract(detail_json,'$.commit') AS sha FROM change WHERE action='wiki.push'").get()?.sha, published);
+    } finally {
+      await host.stop();
+    }
+  });
 }
 
 const tableNames = (path: string): string[] => {

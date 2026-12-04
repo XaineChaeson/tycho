@@ -156,7 +156,7 @@ console.log(JSON.stringify({
 <details>
 <summary>Git Markdown Wiki、目录技能、零配置 MCP 与安全边界</summary>
 
-- **本地 Wiki 与恢复**。主机会在数据目录里零配置初始化一台 Git Wiki；绑定远端后即被克隆与推送。不同页面可独立提交，同一页出现并发修改时需重新核对。每日备份为每个托管仓库保存 Git bundle。见[生产运维手册](docs/guide/operations.md)。
+- **本地 Wiki 与恢复**。主机会在数据目录里零配置初始化一台 Git Wiki。绑定远端并开启自动推送后，主机会在每次提交后推送，启动时也会在后台补推积压的本地发布提交。不同页面可独立提交，同一页出现并发修改时需重新核对。每日备份为每个托管仓库保存 Git bundle。见[生产运维手册](docs/guide/operations.md)。
 - **按提交读取，按策略写入**：页面按冻结提交索引（自动排除 `raw/`），可见范围由授权的目录前缀决定；零 Token 巡检标出 `review_after` 过期、断链与规则冲突，人类锁定区（`## My Notes` / `<!-- tycho:human-locked -->`）受保护，主人同意的修订提交并可选推送；已提交的修订可一键回退。
 - **零配置每轮 MCP 与 Streamable HTTP**：派发给 Claude Code 与 Codex 的轮次自动注入本轮专属 `tycho-wiki` MCP（`0o600` 令牌文件，轮次结束自动吊销）；外部 CLI 可经 Streamable HTTP（`/api/wiki/mcp/stream`）或 Stdio（`tycho wiki-mcp --node`）接入。
 - **目录技能与 Git 技能源**：`<dataDir>/skills/<slug>/SKILL.md` 每一份都带账本绑定——是否参与派发注入、常驻还是按需加载、哪些项目与机器可以用；Git 技能源按自己的间隔把仓库里的子目录同步进这个目录；只存在于某台机器上的技能按那台机器单列。

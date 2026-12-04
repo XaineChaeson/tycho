@@ -965,19 +965,22 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
   }
 
   // Pushes local `vault.branch` commits to configured `remote_url` using Tycho's ephemeral GitHub auth.
-  async function pushVault(vaultId: string, ctx: Ctx): Promise<{ vault: WikiVault; commit: string; pushed: boolean }> {
+  async function pushVault(vaultId: string, ctx: Ctx, automatic = false): Promise<{ vault: WikiVault; commit: string; pushed: boolean }> {
     while (pushesInFlight.has(vaultId)) await pushesInFlight.get(vaultId)!.catch(() => {});
     if (closed) throw new InputError('Wiki 服务已关闭');
-    const job = pushCurrent(vaultId, ctx);
+    const job = pushCurrent(vaultId, ctx, automatic);
     pushesInFlight.set(vaultId, job);
     try { return await job; } finally { pushesInFlight.delete(vaultId); }
   }
 
-  async function pushCurrent(vaultId: string, ctx: Ctx) {
+  async function pushCurrent(vaultId: string, ctx: Ctx, automatic: boolean) {
     const vault = requireVault(vaultId);
     if (!vault.remote_url) throw new InputError(`Wiki 知识库 ${vault.name} 未配置远端仓库地址，无法推送`);
     if (!existsSync(vault.repo_path)) throw new InputError(`Wiki 仓库路径不存在：${vault.repo_path}`);
-    const headCommit = resolveCommit(vault.repo_path, vault.branch || 'HEAD');
+    const headCommit = (automatic && vault.published_commit) || resolveCommit(vault.repo_path, vault.branch || 'HEAD');
+    if (automatic && (!vault.auto_push || !hasUnpushedPublication(vault))) {
+      return { vault: vaultOf(vault), commit: headCommit, pushed: false };
+    }
     const token = isGitHubHttpsUrl(vault.remote_url) ? options.githubToken?.() : null;
     const at = nowIso();
     try {
@@ -1339,14 +1342,23 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     return { parsed, version, base, policy };
   }
 
+  function hasUnpushedPublication(vault: VaultRow): boolean {
+    if (!vault.published_commit || vault.published_commit === vault.last_pushed_commit) return false;
+    // Cloning and fast-forward sync index commits without writing a push receipt. Only a
+    // tracking ref for this destination can prove that it already contains the publication.
+    try {
+      runGit(vault.repo_path, ['merge-base', '--is-ancestor', vault.published_commit, 'refs/remotes/origin/' + vault.branch]);
+      return normalizeWikiRemoteUrl(runGit(vault.repo_path, ['config', '--get', 'remote.origin.url'])) !== vault.remote_url;
+    } catch {
+      return true;
+    }
+  }
+
   function schedulePush(vault: VaultRow, ctx: Ctx) {
     if (!vault.auto_push || !vault.remote_url || pushTurns.has(vault.id)) return;
     pushTurns.set(vault.id, setImmediate(() => {
       pushTurns.delete(vault.id);
-      try {
-        const current = requireVault(vault.id);
-        if (current.auto_push && current.remote_url) void pushVault(vault.id, ctx).catch(() => {});
-      } catch { /* pushVault records the failure; deletion or shutdown cancels delivery. */ }
+      void pushVault(vault.id, ctx, true).catch(() => {}); // Failure is recorded; deletion or shutdown cancels delivery.
     }));
   }
 
@@ -1675,6 +1687,11 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       return vaultOf(requireVault(vaultId));
     },
 
+    resumeAutoPushes(): void {
+      for (const vault of db.all<VaultRow>('SELECT * FROM wiki_vault WHERE published_commit IS NOT NULL AND published_commit IS NOT last_pushed_commit')) {
+        schedulePush(vault, { actor: 'system' });
+      }
+    },
     syncVault,
     pushVault,
     lintVault,

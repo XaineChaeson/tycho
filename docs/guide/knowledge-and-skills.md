@@ -25,7 +25,7 @@ Tycho 的知识与协作只有一条轨道：**知识存在主机数据目录里
 
 1. 空环境可直接使用数据目录的 `wiki/`，也就是「本地 Wiki」这份默认库（分支 `main`、对所有项目可读、目录前缀 `global/`、`projects/{project_slug}/`、`index.md`、`SCHEMA.md`），零配置开箱即用；这个目录里已经有别的东西就报错，不覆盖。也可把私有 GitHub / Git 仓库克隆到 `<dataDir>/wikis/<库编号>`（GitHub HTTPS 凭据通过一次性临时 `GIT_ASKPASS` 注入，不写入 `.git/config` 也不进备份），或直接登记主机上已有的本地 Git 目录。
 2. 直接从已发布提交的对象库（`git ls-tree` / `git show <commit>:<path>`）读取与建立 FTS5 索引，永远跳过未提交工作区与 `raw/` 草稿目录；页面的修订以内容摘要和修订号做页级 CAS。
-3. 写入按目录写策略决定：命中 `auto_commit` 即时提交（控制台可一键 Revert），否则入审批队列；提交后按仓库开关自动推送远端。
+3. 写入按目录写策略决定：命中 `auto_commit` 即时提交（控制台可一键 Revert），否则入审批队列；开启自动推送后，主机会在提交后推送远端，启动时也会补推遗漏的本地发布提交。
 
 ### 2. 推荐分层目录与 Frontmatter 规范
 

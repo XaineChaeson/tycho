@@ -3,7 +3,7 @@ import './guard.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
@@ -135,6 +135,57 @@ test('failed background push preserves an applied proposal and records push_erro
   await until('等待远端拒绝推送后记账', () => wiki.getVault(v.id).push_error !== null);
   assert.equal(git(remote, 'rev-parse', 'refs/heads/main'), v.published_commit);
   assert.equal(wiki.getVault(v.id).published_commit, applied.applied_commit);
+});
+
+test('startup resumes interrupted writes, skips synchronized and disabled vaults, and preserves a fork', async t => {
+  const f = fixture(t);
+  const wiki = f.ledger.wiki;
+  const local = wiki.ensureDefaultVault();
+  const clone = (name: string, auto_push = true) => {
+    const remote = join(f.dir, name + '.git');
+    git(f.dir, 'clone', '--bare', local.repo_path, remote);
+    return wiki.createVault({ name, remote_url: pathToFileURL(remote).href, auto_push }, USER).vault;
+  };
+  const fresh = clone('fresh');
+  const synced = clone('synced');
+  const disabled = clone('disabled', false);
+  const pending = clone('pending');
+  const fork = clone('fork');
+  const offline = clone('offline');
+  assert.equal(fresh.last_pushed_commit, null);
+  await wiki.pushVault(synced.id, USER);
+  await wiki.pushVault(pending.id, USER);
+  const peer = join(f.dir, 'peer');
+  git(f.dir, 'clone', join(f.dir, 'fork.git'), peer);
+  git(peer, 'commit', '--allow-empty', '-m', 'independent');
+  git(peer, 'push');
+  const peerHead = git(peer, 'rev-parse', 'HEAD');
+  const commit = (id: string, file: string) => {
+    const proposal = wiki.proposeUpdate({ vault_id: id, path: file, new_content: '# ' + file, proposed_by: 'owner', source: 'console' }, USER);
+    return wiki.decideProposal(proposal.id, { action: 'approve' }, USER).proposal.applied_commit!;
+  };
+  const expected = commit(pending.id, 'pending.md');
+  commit(fork.id, 'fork.md');
+  commit(offline.id, 'offline.md');
+  renameSync(join(f.dir, 'offline.git'), join(f.dir, 'disconnected.git'));
+  commit(disabled.id, 'disabled.md');
+  commit(local.id, 'local.md');
+  wiki.closeSearchIndex(); // Cancel the scheduled turns before they can deliver.
+  git(pending.repo_path, 'commit', '--allow-empty', '-m', 'not published in the Wiki');
+
+  const resumed = f.open().wiki;
+  resumed.resumeAutoPushes();
+  await until('积压提交推送完成，分叉已记账', () => resumed.getVault(pending.id).last_pushed_commit === expected && !!resumed.getVault(fork.id).push_error);
+  assert.equal(git(join(f.dir, 'pending.git'), 'rev-parse', 'main'), expected);
+  assert.equal(git(join(f.dir, 'fork.git'), 'rev-parse', 'main'), peerHead);
+  assert.equal(resumed.getVault(fork.id).last_pushed_commit, null);
+  await until('不可用的远端已记账', () => !!resumed.getVault(offline.id).push_error);
+  assert.equal(resumed.getVault(offline.id).last_pushed_commit, null);
+  assert.equal(resumed.getVault(local.id).push_error, null);
+  // Manual pushes drain the same lock as a startup push. Each skipped vault gains just this audit.
+  for (const vault of [fresh, synced, disabled]) await resumed.pushVault(vault.id, USER);
+  const ids = f.peek<{ id: string }>("SELECT json_extract(detail_json,'$.vault_id') AS id FROM change WHERE action='wiki.push' ORDER BY seq").map(row => row.id);
+  assert.deepEqual(ids, [synced.id, pending.id, pending.id, fresh.id, synced.id, disabled.id]);
 });
 
 test('binding an empty remote pushes main, fast-forwards a descendant, and rejects divergent histories', (t) => {
