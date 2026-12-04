@@ -540,6 +540,7 @@ export function ComposerReferenceMenu({
   const listboxId = useId();
   const [dismissKey, setDismissKey] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
+  const choosing = useRef(false);
   // The page of the catalogue the menu has asked for, and what it has gathered so far. Escape
   // and the search word are the menu's other two remembrances; all three survive a close, so
   // reopening a trigger shows what was already gathered instead of asking again from scratch.
@@ -574,7 +575,8 @@ export function ComposerReferenceMenu({
   useEffect(() => {
     if (currentKey === null) setDismissKey(null);
     setActiveIndex(0);
-  }, [currentKey, trigger?.query]);
+    choosing.current = false;
+  }, [projectId, currentKey, trigger?.query]);
 
   // A search word waits for the typing to pause; clearing it (back to a browse) takes effect at
   // once, so backspacing out of a search redraws the groups without a 200ms gap. The remembered
@@ -896,43 +898,37 @@ export function ComposerReferenceMenu({
           if (currentKey) setDismissKey(currentKey);
           return true;
         }
-        // A list may only be chosen from when it is *this* fragment's answer. While a search word
-        // is still waiting for its pause, or while the answer to it is on its way, the rows on
-        // screen belong to whatever was asked before: taking one would add a reference the owner
-        // never chose, and letting Enter through would send the half-typed word as prose. Either
-        // way the key is the popup's, and the arrows still walk what is there.
-        if (
-          !settled
-          && (event.key === 'Enter' || event.key === 'Tab')
-          && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey
-        ) {
+        const plainKey = !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
+        if (plainKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp') && (options.length > 0 || !settled)) {
+          event.preventDefault();
+          choosing.current = true;
+          const step = event.key === 'ArrowDown' ? 1 : -1;
+          if (options.length > 0) setActiveIndex((previous) => (previous + step + options.length) % options.length);
+          return true;
+        }
+        if (!settled && plainKey && (event.key === 'Enter' || event.key === 'Tab')) {
+          // Stale rows cannot be picked. Only an owner who moved into the list is holding Enter
+          // for a candidate; Tab can always move focus out while the current answers load.
+          if (event.key === 'Tab' || !choosing.current) return false;
           event.preventDefault();
           return true;
         }
         if (options.length === 0) return false;
-        if (event.key === 'ArrowDown') {
-          event.preventDefault();
-          setActiveIndex((previous) => (previous + 1) % options.length);
-          return true;
-        }
-        if (event.key === 'ArrowUp') {
-          event.preventDefault();
-          setActiveIndex((previous) => (previous - 1 + options.length) % options.length);
-          return true;
-        }
         if (event.key === 'Home') {
           event.preventDefault();
           setActiveIndex(0);
+          choosing.current = true;
           return true;
         }
         if (event.key === 'End') {
           event.preventDefault();
           setActiveIndex(options.length - 1);
+          choosing.current = true;
           return true;
         }
         if (
           (event.key === 'Enter' || event.key === 'Tab')
-          && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey
+          && plainKey
         ) {
           const option = options[safeIndex];
           if (!option) return false;

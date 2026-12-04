@@ -432,8 +432,9 @@ for (const [executor, adapter] of Object.entries(ADAPTERS)) {
     assert.equal(results.length, 1, 'must emit exactly one result');
     assert.equal(res.is_error, false);
     assert.equal(res.result, 'TASK1|STEER:ADD1');
+    // Codex counts the cached input inside its own input; Gemini/ACP counts it beside.
     assert.deepEqual(res.usage, {
-      input_tokens: 100,
+      input_tokens: executor === 'codex' ? 100 : 120,
       output_tokens: 45,
       cache_read_input_tokens: 20,
       cache_creation_input_tokens: 0,
@@ -464,8 +465,9 @@ for (const [executor, adapter] of Object.entries(ADAPTERS)) {
     assert.equal(b.events.filter((e) => e.type === 'result').length, 1);
     assert.equal(res.is_error, false);
     assert.equal(res.result, 'BASE|STEER:S1+S2');
+    // Codex counts the cached input inside its own input; Gemini/ACP counts it beside.
     assert.deepEqual(res.usage, {
-      input_tokens: 100,
+      input_tokens: executor === 'codex' ? 100 : 120,
       output_tokens: 45,
       cache_read_input_tokens: 20,
       cache_creation_input_tokens: 0,
@@ -657,7 +659,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     assert.equal(res.is_error, false);
     assert.equal(res.result, 'PART1+PART2');
     assert.deepEqual(res.usage, {
-      input_tokens: 100,
+      input_tokens: 140,
       output_tokens: 30,
       cache_read_input_tokens: 40,
       cache_creation_input_tokens: 5,
@@ -680,7 +682,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     assert.equal(res.is_error, false);
     assert.equal(res.result, 'PART1');
     assert.deepEqual(res.usage, {
-      input_tokens: 50,
+      input_tokens: 60,
       output_tokens: 10,
       cache_read_input_tokens: 10,
       cache_creation_input_tokens: 0,
@@ -1282,7 +1284,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   assert.equal(res.is_error, false, 'p1 valid answer must not be turned into an error');
   assert.equal(res.result, 'VALID_P1_ANSWER');
   assert.deepEqual(res.usage, {
-    input_tokens: 60,
+    input_tokens: 70,
     output_tokens: 15,
     cache_read_input_tokens: 10,
     cache_creation_input_tokens: 0,
@@ -1373,8 +1375,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   };
 
   for (const [mode, expectedUsage] of [
-    ['max_tokens_late_end_turn_no_usage', { input_tokens: 90, output_tokens: 50, cache_read_input_tokens: 10, cache_creation_input_tokens: 0 }],
-    ['max_tokens_late_end_turn_with_usage', { input_tokens: 150, output_tokens: 60, cache_read_input_tokens: 10, cache_creation_input_tokens: 0 }],
+    ['max_tokens_late_end_turn_no_usage', { input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 10, cache_creation_input_tokens: 0 }],
+    ['max_tokens_late_end_turn_with_usage', { input_tokens: 160, output_tokens: 60, cache_read_input_tokens: 10, cache_creation_input_tokens: 0 }],
   ] as const) {
     const b = spawnCase(mode);
     await b.waitFor((e) => e.type === 'system' && e.subtype === 'init');

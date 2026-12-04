@@ -1,4 +1,7 @@
 {
+  "acct.tier.restoreInheritance": "Restore inheritance",
+  "acct.tier.inheritWhenEmpty": "Leave blank to inherit this tier",
+  "acct.tier.standardFallback": "Uses Standard",
   "acct.pairColon": "{label}: {value}",
   "acct.paren": " ({text})",
   "acct.listSep": ", ",

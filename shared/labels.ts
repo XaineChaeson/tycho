@@ -535,11 +535,9 @@ export const tierText = {
   advancedNote: (count: number): string => t('sh.labels.tierText.advancedNote', { count }),
   get unreadable(): string { return t('sh.labels.tierText.unreadable'); },
   // An account that does not take this tier: said on the row itself.
-  get blank(): string { return t('sh.labels.tierText.blank'); },
   get blankHeld(): string { return t('sh.labels.tierText.blankHeld'); },
   // The operate tier is the one tier a login need not fill: its work runs on the login's
   // execute content when it holds none (roles-and-tiers.md).
-  get blankOperate(): string { return t('sh.labels.tierText.blankOperate'); },
   // A tier name the system no longer uses, kept from an older layout
   // (docs/design/roles-and-tiers.md): what the row is called, and the action that
   // settles it. A name mapped to a row that already holds something says so first.

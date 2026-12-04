@@ -2,8 +2,10 @@
 // commit it reads it at, so opening `#/wiki?vault=…&page=…&commit=…` — and refreshing on it — has
 // to land on that vault, that page, and that version of it rather than on the first of each and
 // whatever the index holds now.
+// Also guards against flattening project rooms and exposing stored IDs and role codes as labels.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { expect, test } from 'vitest';
 import { WikiWorkspace } from '@/components/wiki-workspace';
@@ -51,8 +53,8 @@ const WIKI: Handler = (call) => {
   return undefined;
 };
 
-function mount(props: { vaultId?: string | null; pageId?: string | null; commit?: string | null }) {
-  const service = serve(WIKI);
+function mount(props: { vaultId?: string | null; pageId?: string | null; commit?: string | null }, handler = WIKI) {
+  const service = serve(handler);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <MemoryRouter>
@@ -63,6 +65,65 @@ function mount(props: { vaultId?: string | null; pageId?: string | null; commit?
   );
   return service;
 }
+
+const payments = '01M904T7BPJ8KRH4XM45RMCC8R';
+const platform = '01M904T7BPJ8KRH4XM45RMCC8S';
+const missing = '01M904T7BPJ8KRH4XM45RMCC8T';
+
+const pages = [
+  { ...page('v1', 'retry', '回调重试', `projects/${payments}/retry.md`), scope: payments, owner: 'router' },
+  { ...page('v1', 'limits', '接口配额', `projects/${payments}/notes/limits.md`), scope: `${payments}, ${platform}, shared, TY-cluster`, owner: 'owner' },
+  { ...page('v1', 'deploy', '发布步骤', `projects/${platform}/deploy.md`), scope: 'global', owner: 'system' },
+  { ...page('v1', 'old', '历史手册', `projects/${missing}/old.md`), scope: missing, owner: 'migration' },
+  { ...page('v1', 'overview', '值班总览', 'projects/overview.md'), scope: 'TY-cluster', owner: '平台值班组' },
+];
+
+const projectRooms: Handler = ({ path }) => {
+  if (path === '/api/wiki') {
+    return {
+      vaults: [vault('v1', '工程库')], proposals: [],
+      projects: [{ id: payments, name: '支付服务' }, { id: platform, name: '基础设施' }],
+    };
+  }
+  if (path === '/api/wiki/vaults/v1/pages') return { pages };
+  return pages.find((p) => path === `/api/wiki/vaults/v1/page?page_id=${p.page_id}`);
+};
+
+test('project paths group by room and use titles, with a short label for an unavailable project', async () => {
+  const user = userEvent.setup();
+  mount({ vaultId: 'v1', pageId: 'deploy' }, projectRooms);
+  await screen.findByRole('heading', { name: '发布步骤' });
+  const tree = screen.getByRole('navigation', { name: '已索引页面' });
+  const paymentsSummary = within(tree).getByText('项目 · 支付服务');
+  const paymentsRoom = paymentsSummary.closest('details')!;
+  const platformRoom = within(tree).getByText('项目 · 基础设施').closest('details')!;
+  const oldRoom = within(tree).getByText('项目 · 项目不可用').closest('details')!;
+  expect(tree).not.toHaveTextContent(payments);
+  expect(tree).not.toHaveTextContent(missing);
+  expect(within(tree).getByRole('button', { name: '值班总览' })).toBeVisible();
+  expect(platformRoom).toHaveAttribute('open');
+  expect(paymentsRoom).not.toHaveAttribute('open');
+  expect(oldRoom).not.toHaveAttribute('open');
+
+  await user.click(paymentsSummary);
+  expect(within(paymentsRoom).getByRole('button', { name: '回调重试' }))
+    .toHaveAttribute('title', `projects/${payments}/retry.md`);
+  await user.click(within(paymentsRoom).getByRole('button', { name: '接口配额' }));
+  expect(await screen.findByRole('heading', { name: '接口配额' })).toBeVisible();
+  expect(platformRoom).toHaveAttribute('open');
+});
+
+test.each([
+  ['retry', '支付服务', '项目负责人'],
+  ['limits', '支付服务、基础设施、全局共享、TY-cluster', '主人'],
+  ['deploy', '全局共享', '系统'],
+  ['old', '项目不可用', '自动迁移'],
+  ['overview', 'TY-cluster', '平台值班组'],
+])('Wiki detail for %s presents readable scope and owner', async (pageId, scope, owner) => {
+  mount({ vaultId: 'v1', pageId }, projectRooms);
+  const terms = await screen.findAllByRole('definition');
+  expect(terms.map((term) => term.textContent)).toEqual(expect.arrayContaining([owner, scope]));
+});
 
 test('an address names the vault and the page, and the reader opens on them', async () => {
   const service = mount({ vaultId: 'v2', pageId: 'p2' });

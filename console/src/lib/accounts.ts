@@ -3,7 +3,7 @@ import { shapeOf, type TierFieldName, type TierFormSpec, type TierShape } from '
 import type { ProviderDraft } from '@shared/provider-form.ts';
 import { modelText, tierText } from '@shared/labels.ts';
 import { formatTime } from '@shared/time.ts';
-import { TIER_IDS, isTierId } from '@shared/tiers.ts';
+import { TIER_IDS, isTierId, tierOverrides, type TierId } from '@shared/tiers.ts';
 import type { AccountModels, MachineCheck, Account, Tier } from './types.ts';
 
 const MINUTE_MS = 60_000;
@@ -69,7 +69,7 @@ export const formOf = (account: Partial<Omit<Account, 'credential' | 'id'>> & { 
   name: account.name ?? '',
   executor: account.executor,
   credential: '',
-  tiers: tierRowsOf(account.tiers),
+  tiers: tierRowsOf(tierOverrides(account.tiers ?? {}, account.tier_sources)),
   permission_mode: account.permission_mode ?? '',
   timeout: account.timeout_ms == null ? '' : String(account.timeout_ms / MINUTE_MS),
   max_runs: account.max_runs == null ? '' : String(account.max_runs),
@@ -77,7 +77,7 @@ export const formOf = (account: Partial<Omit<Account, 'credential' | 'id'>> & { 
 
 // The form a new account opens with: the fixed rows, blank. What their content is, is the
 // executor's own; the model is the one thing the owner must know, so it is left for them to
-// type — and a row left blank is an account that does not take that tier.
+// type when it should override the inherited value.
 export const newAccountForm = (executor: string): AccountForm =>
   ({ ...formOf({ executor }), tiers: TIER_IDS.map((id) => ({ name: id, value: '', held: false })) });
 
@@ -183,6 +183,16 @@ export function loginSettingsBody(form: AccountForm, permissionModes: readonly s
     permission_mode: permissionModes.includes(form.permission_mode) ? form.permission_mode : null,
     timeout_ms: minutes === '' ? null : Number.isNaN(Number(minutes)) ? minutes : Math.round(Number(minutes) * MINUTE_MS),
     max_runs: most === '' ? null : Number.isNaN(Number(most)) ? most : Number(most),
+  };
+}
+
+export function loginTierReset(login: Pick<Account, 'config_version' | 'permission_mode' | 'timeout_ms' | 'max_runs'>, tier: TierId) {
+  return {
+    config_version: login.config_version,
+    permission_mode: login.permission_mode,
+    timeout_ms: login.timeout_ms,
+    max_runs: login.max_runs,
+    reset_tiers: [tier],
   };
 }
 

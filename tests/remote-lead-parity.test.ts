@@ -1,5 +1,5 @@
 // Guards Remote Domain Lead parity with Host Router, Codex/Gemini single-call context_tokens
-// accounting, durable managedHome across multi-turn resume, quota-aware fallback executor
+// accounting, a machine-hosted turn's use reaching the usage page exactly once, durable managedHome across multi-turn resume, quota-aware fallback executor
 // selection, scoped HTTP recovery, live machine availability, remote quota failover / requeue / poison-context recovery, and the one turn body a
 // Local Lead and a Remote Lead are both handed (project files by id plus the owner's `/` and `@`
 // references, images only where the bytes are).
@@ -795,6 +795,84 @@ test('Remote Lead turn: input_text carries the owner’s [项目附件] and [主
     assert.ok(exchanges[0]!.input.includes(inputText), '审计输入必须包含送给节点的正文');
     assertParityAttachmentSection(exchanges[0]!.input);
     assertParityReferenceSection(exchanges[0]!.input);
+  } finally {
+    await session.stop();
+  }
+});
+
+test('a machine-hosted turn\'s use is written once, under the turn\'s project, login and executor, and the usage page sees it', async (t) => {
+  const f = fixture(t);
+  f.ledger.setWhitelist({ console: ['console'] }, USER);
+  const lead = f.ledger.createLead(f.projectId, {
+    name: '用量记账分管',
+    charter: '核对托管回合的用量入账',
+    placement_mode: 'machine',
+    placement_machines: ['dp-box'],
+  }, USER);
+
+  const usage = [{ inputTokens: 120, outputTokens: 30, cacheReadTokens: 40, cacheWriteTokens: 5 }];
+  let settles = 0;
+  const remoteRunner: RemoteLeadTurnRunner = {
+    shouldHandle: () => ({ mode: 'machine', machineId: 'dp-box', machineUid: 'uid-dp', localAccess: 'readonly' }),
+    resolveLaunch: async (): Promise<RouterLaunch> => ({ claude: ['claude'], executor: 'gemini', account: 'ml-gemini', accountName: 'dp-box/gemini' }),
+    runTurn: async () => {
+      settles += 1;
+      // The same machine turn, reported again: a settlement replayed or a status read again
+      // after a reconnect. It is one turn, and its use may be written once.
+      return {
+        ok: true,
+        replied: true,
+        finalText: `done-${settles}`,
+        turnId: 'node-turn-usage-1',
+        usage,
+        initSeen: true,
+        resumed: false,
+        toolsAdmitted: 0,
+      };
+    },
+    steerTurn: async () => ({ steered: false, reason: 'unsupported' }),
+  };
+
+  const session = createSessionHost({
+    ledger: f.ledger,
+    dataDir: f.dir,
+    launchWith: async () => ({ claude: ['claude'], executor: 'claude' }),
+    remoteLeadTurn: remoteRunner,
+    toolNames: [],
+    turnTimeoutMs: () => 15_000,
+    initTimeoutMs: () => 15_000,
+    interruptGraceMs: () => 5_000,
+    pollMs: 25,
+    contextTokens: () => 200_000,
+    notify: { finalReply: () => {}, unverified: () => {} },
+    log: () => {},
+  });
+  await session.start(1);
+  try {
+    for (const nth of [1, 2]) {
+      const received = f.ledger.receiveMessage({
+        channel: 'console',
+        externalId: `usage-remote-${nth}`,
+        actor: 'console',
+        text: `第 ${nth} 条`,
+        projectId: f.projectId,
+        leadId: lead.id,
+      });
+      session.kick();
+      await waitUntil(() => f.ledger.getMessage(received.id).state === 'processed');
+    }
+    assert.equal(settles, 2, '两条消息各有一个托管回合');
+    const report = f.ledger.usageReport({ from: '2000-01-01T00:00:00.000Z', to: '2100-01-01T00:00:00.000Z', tzOffsetMinutes: 0 });
+    const router = report.usage.filter((row) => row.source === 'router');
+    assert.equal(router.length, 1, '同一个 turn_id 只入账一次');
+    assert.deepEqual(
+      [router[0]!.input, router[0]!.output, router[0]!.cache_read, router[0]!.cache_write],
+      [120, 30, 40, 5],
+    );
+    assert.equal(router[0]!.project_id, f.projectId);
+    assert.equal(router[0]!.login_id, 'ml-gemini');
+    assert.equal(router[0]!.executor, 'gemini');
+    assert.equal(report.units.filter((cell) => cell.source === 'router').reduce((sum, cell) => sum + cell.units, 0), 1);
   } finally {
     await session.stop();
   }

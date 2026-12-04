@@ -606,8 +606,8 @@ test('routerMaterial, dispatcher.resumableAffinity, outputRelease, and confirmLe
         // `json_type(snapshot_json, ...)`, `json_valid(snapshot_json)`). Bare `snapshot_json`
         // must never appear in the projection list.
         const stripped = selectList
-          .replace(/json_(?:extract|type)\(\s*snapshot_json\s*(?:,\s*'[^']*'\s*)?\)/gi, '')
-          .replace(/json_valid\(\s*snapshot_json\s*\)/gi, '');
+          .replace(/json_(?:extract|type)\(\s*(?:run\.)?snapshot_json\s*(?:,\s*'[^']*'\s*)?\)/gi, '')
+          .replace(/json_valid\(\s*(?:run\.)?snapshot_json\s*\)/gi, '');
         assert.doesNotMatch(
           stripped,
           /\bsnapshot_json\b/i,

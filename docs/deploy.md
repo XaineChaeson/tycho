@@ -19,3 +19,9 @@
 - **按症状排错与 `tycho doctor`** → [故障排查手册](reference/troubleshooting.md)
 
 完整目录请访问 **[Tycho 文档中心](README.md)**。
+
+## 反向代理的上传上限
+
+用 Nginx 代理 Tycho 时，在转发到 Tycho 的 `location` 中设置 `client_max_body_size 0;`。如果需要保留代理层上限，请设为至少 `16m`。其他代理也应允许至少 16 MiB 的请求体。Nginx 默认的 `1m` 会在请求到达 Tycho 前拒绝大于 1 MiB 的截图并返回 413。[Nginx 指令参考](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_max_body_size)
+
+Tycho Host 限制常规 API 请求体为 1 MiB、单张图片为 10 MiB、单个文件为 15 MiB。以 JSON 上传项目文件时，包含文件内容和元数据的请求体最多 16 MiB。完整配置见 [部署拓扑与远程访问](guide/remote-access.md)。

@@ -10,6 +10,7 @@ import { migrationId, migrationNames } from './migration-names.ts';
 // rewritten; and a crash on either side of the commit leaving half of each, or a reopen
 // running the step again. Built on the recorded version 17 schema, never today's.
 import './guard.ts';
+import { tierOverrides } from '../shared/tiers.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -112,8 +113,8 @@ test('an account that keeps a token stays an account and loses only its machine 
   const { ledger } = migrated(old);
   assert.equal(old.version(), String(SCHEMA_VERSION));
   assert.deepEqual(ledger.listAccounts().map(({ name }) => name), ['claude'], '没有令牌的账号都不再是账号');
-  const { created_at: _made, updated_at: _changed, ...claude } = ledger.getAccount(migrationId(ledger, 'claude'))!;
-  assert.deepEqual({ ...claude, tiers: { ...claude.tiers } }, {
+  const { created_at: _made, updated_at: _changed, tierSources, ...claude } = ledger.getAccount(migrationId(ledger, 'claude'))!;
+  assert.deepEqual({ ...claude, tiers: tierOverrides(claude.tiers, tierSources) }, {
     id: migrationId(ledger, 'claude'), name: 'claude', executor: 'claude', permissionMode: 'bypassPermissions',
     tiers: { standard: { kind: 'content', text: '{"model":"<丙>"}' } }, timeoutMs: 3_600_000, maxRuns: 3,
   });

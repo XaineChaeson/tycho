@@ -266,6 +266,12 @@ test('end-to-end node-hosted lead turn: capability negotiation, credential fetch
   let capturedToken = '';
   let capturedLocalAccess = '';
   let baseOrigin = '';
+  // Whether the runner reports use: off is what a client of 0.2.64 answers with (no `usage`
+  // field at all), which the host must take as "nothing reported", not as an error.
+  let reportUsage = true;
+  // Whether the runner calls back into the Host's MCP proxy: off for the second turn, so the
+  // task assertion below still counts the one the first turn made.
+  let callTool = true;
 
   const remoteLeadTurns = createRemoteLeadTurns({
     ledger: f.ledger,
@@ -312,22 +318,28 @@ test('end-to-end node-hosted lead turn: capability negotiation, credential fetch
         hooks.onDraft('正在检查公司集群队列…');
         await sleep(80);
         // Simulate node MCP proxy calling back to Host over ephemeral bearer token!
-        const toolCall = await fetch(`${baseOrigin}${NODE_LEAD_TOOLS_PREFIX}/call`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${secrets.tools_token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            name: 'create_task',
-            arguments: { title: '集群回测批次', goal: '在 gpu-01 跑基线' },
-          }),
-        });
-        assert.equal(toolCall.status, 200);
-        const toolJson = await toolCall.json() as { isError?: boolean };
-        assert.equal(toolJson.isError, undefined);
+        if (callTool) {
+          const toolCall = await fetch(`${baseOrigin}${NODE_LEAD_TOOLS_PREFIX}/call`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${secrets.tools_token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              name: 'create_task',
+              arguments: { title: '集群回测批次', goal: '在 gpu-01 跑基线' },
+            }),
+          });
+          assert.equal(toolCall.status, 200);
+          const toolJson = await toolCall.json() as { isError?: boolean };
+          assert.equal(toolJson.isError, undefined);
+        }
         hooks.onSessionRef('sess-win-node-01');
         hooks.onContextTokens(4321);
+        if (reportUsage) {
+          hooks.onUsage?.([{ inputTokens: 100, outputTokens: 20, cacheReadTokens: 5, cacheWriteTokens: 0 }]);
+          hooks.onUsage?.([{ inputTokens: 7, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 1 }]);
+        }
         return {
           ok: true,
           final_text: '已在集群派发基线回测任务。',
@@ -402,9 +414,47 @@ test('end-to-end node-hosted lead turn: capability negotiation, credential fetch
   assert.equal(result.finalText, '已在集群派发基线回测任务。');
   assert.equal(result.sessionRef, 'sess-win-node-01');
   assert.equal(result.contextTokens, 4321);
+  // The runner's two reports are added up by model and ride home with the terminal status.
+  assert.deepEqual(result.usage, [{ inputTokens: 107, outputTokens: 23, cacheReadTokens: 5, cacheWriteTokens: 1 }]);
   assert.equal(capturedLocalAccess, 'readonly');
   assert.ok(capturedToken.length >= 32);
   assert.ok(drafts.some((d) => d.includes('正在检查公司集群队列')));
+
+  // The same path with a runner that reports nothing, as a 0.2.64 client answers: the turn
+  // settles unchanged and the host records no figure rather than inventing one.
+  reportUsage = false;
+  callTool = false;
+  const quiet = f.ledger.receiveMessage({
+    channel: 'console',
+    externalId: 'remote-e2e-2',
+    actor: 'console',
+    text: '再问一次',
+    projectId: f.projectId,
+    leadId: lead.id,
+  });
+  const silent = await remoteLeadTurns.runner.runTurn({
+    projectId: f.projectId,
+    leadId: lead.id,
+    machineId: winMachine.id,
+    machineUid: winMachine.uid,
+    localAccess: 'controller',
+    context: ctxRow,
+    spec: {
+      claude: ['claude'],
+      executor: 'claude',
+      tier: { kind: 'content', text: '{"model":"claude-sonnet-4-6"}\n' },
+    },
+    prompt: '你是集群分管负责人',
+    material: null,
+    knowledgeCatalog: '',
+    inputText: '再问一次',
+    message: f.ledger.getMessage(quiet.id),
+    attached: [],
+    turnTimeoutMs: 15_000,
+    onDraft: () => {},
+  });
+  assert.equal(silent.ok, true);
+  assert.equal(silent.usage, undefined, '没有 usage 字段的老客户端不报错，也不被编造用量');
 
   // Verify task created via node MCP proxy landed cleanly in Host ledger under lead.id!
   const leadTasks = f.ledger.listTasks({ projectId: f.projectId, leadId: lead.id });

@@ -299,14 +299,32 @@ function classifyError(message: string): ReadingError['kind'] {
   return 'other';
 }
 
+// What `agy` says one turn used, in one reading. Two spellings reach it: the Worker's
+// `stream-json` (`input_tokens`, …) and the ACP bridge's `session/prompt` answer
+// (`inputTokens`, …). The four counts do not overlap — `inputTokens` is the fresh prompt and the
+// cached parts are counted beside it, not inside it: `totalTokens` is their sum (measured on
+// `agy acp`, docs/spike/acp-evaluation.md). Nothing is subtracted, and a report of all zeros is
+// no report at all.
+export interface GeminiUsageCounts {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+
+export function geminiUsageCounts(raw: unknown): GeminiUsageCounts | undefined {
+  if (!isObj(raw)) return undefined;
+  const inputTokens = num(raw.input_tokens ?? raw.inputTokens);
+  const outputTokens = num(raw.output_tokens ?? raw.outputTokens);
+  const cacheReadTokens = num(raw.cache_read_tokens ?? raw.cachedReadTokens);
+  const cacheWriteTokens = num(raw.cache_write_tokens ?? raw.cachedWriteTokens);
+  if (inputTokens === 0 && outputTokens === 0 && cacheReadTokens === 0 && cacheWriteTokens === 0) return undefined;
+  return { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens };
+}
+
 function usageOf(raw: unknown): Usage[] {
-  if (!isObj(raw)) return [];
-  const inputTokens = num(raw.input_tokens);
-  const outputTokens = num(raw.output_tokens);
-  const cacheReadTokens = num(raw.cache_read_tokens);
-  const cacheWriteTokens = num(raw.cache_write_tokens);
-  if (inputTokens === 0 && outputTokens === 0 && cacheReadTokens === 0 && cacheWriteTokens === 0) return [];
-  return [{ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens }];
+  const counts = geminiUsageCounts(raw);
+  return counts === undefined ? [] : [counts];
 }
 
 function pathOfParams(params: Json): string | undefined {
@@ -468,17 +486,25 @@ function createGeminiResultReader(limits?: ResultLimits): ResultReader {
         return { kind, message };
       };
       const session = sessionRef ? { sessionRef } : {};
+      // What the steps already reported is kept whatever became of the turn: a run killed before
+      // its result line still spent it. The result line, where there is one, is the authority on
+      // the turn's total and is read below.
+      const used = usage.length > 0 ? { usage } : {};
 
       if (!lastResult) {
-        if (exitCode === null) return { ...session, finished: false };
+        if (exitCode === null) return { ...session, ...used, finished: false };
         const message = earlyError || stderrTail || `进程退出码 ${exitCode}，没有结果`;
-        return { ...session, finished: false, error: failure(message) };
+        return { ...session, ...used, finished: false, error: failure(message) };
       }
 
       const unfinished = lastResult.finished_reason === 'print_timeout'
         || lastResult.finished_reason === 'interrupted'
         || lastResult.status === 'CANCELED'
         || lastResult.status === 'INTERRUPTED';
+      // Where the steps reported nothing, the result line is all there is — but only a turn of
+      // this conversation alone (`num_turns <= 1`): on a resumed one its `usage` covers the turns
+      // before it too (recorded: tests/fixtures/gemini/1.5.9-win/resume.ndjson), and counting it
+      // again would count them twice. Nothing is estimated for the gap it leaves.
       let finalUsage = usage;
       if (!sawStepUsage && (typeof lastResult.num_turns !== 'number' || lastResult.num_turns <= 1)) {
         finalUsage = usageOf(lastResult.usage);

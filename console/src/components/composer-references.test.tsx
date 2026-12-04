@@ -354,8 +354,7 @@ function groupNames(): string[] {
 }
 
 // The menu has stopped waiting: the search word it was given has gone to the service and come
-// back. A test that presses Enter or Tab right after a search word must wait for this, because an
-// open menu that is still loading keeps those two keys for itself (task 4).
+// back. Wait for this before testing selection by Enter or Tab.
 async function settled(spies: Spy): Promise<void> {
   await waitFor(() => expect(spies.states.at(-1)).toMatchObject({ open: true, loading: false }));
 }
@@ -530,9 +529,7 @@ test('an Enter that is confirming an IME candidate neither picks nor sends', asy
   expect(screen.getByRole('listbox', { name: '引用' })).toBeInTheDocument();
 });
 
-test('an Enter while the menu is still waiting for its candidates is taken by the menu, never sent', async () => {
-  // A read that is held back by hand: the menu is open, its list is empty, and nothing may be
-  // sent as prose in the meantime — the owner's `@task` is a half-typed reference, not a message.
+test.each(['@task', '/skill'])('Enter sends %s as prose while candidates load unless the owner navigated the menu', async (text) => {
   const held = deferred<unknown>();
   const holding: Handler = (call) => (
     call.path.startsWith('/api/projects/p1/composer-references') ? held.promise : respond(call)
@@ -542,47 +539,19 @@ test('an Enter while the menu is still waiting for its candidates is taken by th
   };
   const { user, spies } = mount({ controllerOut: controller }, holding);
   const box = input();
-  await user.type(box, '@task');
+  await user.type(box, text);
   await screen.findByRole('listbox', { name: '引用' });
-  expect(screen.queryAllByRole('option')).toHaveLength(0);
-  expect(spies.states.at(-1)).toMatchObject({ open: true, loading: true });
+  expect(spies.states.at(-1)).toMatchObject({ open: true, settled: false });
 
-  // The controller itself says so: Enter (and Tab, as its peer) is consumed, not passed on.
   const enter = keyEvent('Enter');
-  expect(controller.current.handleKeyDown(enter)).toBe(true);
-  expect(enter.preventDefault).toHaveBeenCalled();
-  const tab = keyEvent('Tab');
-  expect(controller.current.handleKeyDown(tab)).toBe(true);
-  expect(tab.preventDefault).toHaveBeenCalled();
-
-  // Through the box, the same thing: no send, no pick, no insertion.
+  expect(controller.current.handleKeyDown(enter)).toBe(false);
+  expect(controller.current.handleKeyDown(keyEvent('Tab'))).toBe(false);
   await user.keyboard('{Enter}');
-  expect(screen.getByTestId('submitted')).toHaveTextContent('');
-  expect(spies.applied).toEqual([]);
+  expect(screen.getByTestId('submitted')).toHaveTextContent(text);
   expect(spies.picks).toEqual([]);
-  expect(box).toHaveValue('@task');
-
-  // Once the answer is in, the menu shows its candidates and the loading state is over.
-  await act(async () => {
-    held.resolve({
-      project_id: 'p1',
-      generated_at: '2026-11-05T00:00:00Z',
-      skills: FULL.skills,
-      knowledge: [],
-      wiki_pages: FULL.wiki_pages,
-      tasks: FULL.tasks,
-      machines: FULL.machines,
-      pools: FULL.pools,
-      has_more: emptyComposerReferenceTally(),
-    });
-  });
-  await screen.findByRole('group', { name: '任务' });
-  await waitFor(() => expect(spies.states.at(-1)).toMatchObject({ open: true, loading: false }));
-  await user.keyboard('{Enter}');
-  expect(spies.picks).toEqual([TASK]);
 });
 
-test('an Enter while a search word is still on its way is the menu\'s, not the stale rows\'', async () => {
+test('explicit candidate navigation holds Enter while the search updates stale rows', async () => {
   // The browsed rows are on screen when a search word is typed, and they stay there while its
   // answer is on the way. Enter must not take one of them then: that would add a reference the
   // owner never chose — and letting the key through would send the half-typed word as prose.
@@ -600,6 +569,7 @@ test('an Enter while a search word is still on its way is the menu\'s, not the s
     // Rows are still on screen — the previous page, narrowed by the word — so what keeps Enter
     // from taking one is that this list is not the answer to what was typed, not that it is empty.
     expect(screen.getAllByRole('option').length).toBeGreaterThan(0);
+    fireEvent.keyDown(box, { key: 'ArrowDown' });
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(spies.picks).toEqual([]);
     expect(screen.getByTestId('submitted')).toHaveTextContent('');
@@ -646,8 +616,8 @@ test('an Enter while the file list is still coming waits for it, and takes the f
   expect(screen.queryAllByRole('option')).toHaveLength(0);
   await waitFor(() => expect(spies.states.at(-1)).toMatchObject({ open: true, loading: true, settled: false }));
 
-  // Nothing is chosen and nothing is sent: the key is the popup's while it waits.
-  await user.keyboard('{Enter}');
+  // The owner explicitly moves into the list before the file answers arrive.
+  await user.keyboard('{ArrowDown}{Enter}');
   expect(screen.getByTestId('submitted')).toHaveTextContent('');
   expect(spies.applied).toEqual([]);
   expect(spies.picks).toEqual([]);

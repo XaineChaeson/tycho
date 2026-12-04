@@ -4,6 +4,9 @@
 // is the one exception, for the policy it applies itself: it holds the values, and reads
 // them through `inForce` in the transaction that applies them.
 import { statSync } from 'node:fs';
+import { ADAPTERS, EXECUTOR_IDS, type ExecutorId } from '../adapters/all.ts';
+import { checkTierText } from '../adapters/tier.ts';
+import type { Tier } from '../adapters/types.ts';
 import { TIER_IDS, tierLabel, type TierId } from '../shared/tiers.ts';
 import { DegradedError, InputError } from './errors.ts';
 import type { Ctx, Ledger } from './ledger.ts';
@@ -49,10 +52,13 @@ export type Definition = Described & (
   | { type: 'url'; default: string; schemes: readonly string[]; originOnly?: boolean }
   // Logins in an order, each once. Which ones exist is the data directory's rule.
   | { type: 'logins'; default: readonly string[] }
+  // Authoritative default tier content for one executor x tier (empty = fall back to adapter default).
+  | { type: 'tier'; executor: ExecutorId; tier: TierId; default: string }
 );
 
 const RUNS = '执行';
 const ACCOUNTS = '账号';
+const EXECUTOR_TIERS = '执行器默认档位';
 const MACHINES = '机器';
 const ROUTER = '负责人';
 const IM = '消息通道';
@@ -87,6 +93,30 @@ const DISPATCH_ORDER = Object.fromEntries(TIER_IDS.map((tier): [DispatchOrderKey
   },
 ])) as Record<DispatchOrderKey, DispatchOrderDefinition>;
 export const DISPATCH_ORDER_KEYS: readonly DispatchOrderKey[] = TIER_IDS.map(dispatchOrderKey);
+
+// Authoritative Host default tier content per executor x tier (docs/design/roles-and-tiers.md).
+// Generated from EXECUTOR_IDS x TIER_IDS so every shipped executor and tier gets its own setting.
+export type DefaultTierKey = `tier.default.${ExecutorId}.${TierId}`;
+export const defaultTierKey = (executor: ExecutorId, tier: TierId): DefaultTierKey => `tier.default.${executor}.${tier}`;
+type DefaultTierDefinition = Extract<Definition, { type: 'tier' }>;
+const DEFAULT_TIERS = Object.fromEntries(
+  EXECUTOR_IDS.flatMap((executor) =>
+    TIER_IDS.map((tier): [DefaultTierKey, DefaultTierDefinition] => [
+      defaultTierKey(executor, tier),
+      {
+        group: EXECUTOR_TIERS,
+        title: `${executor} ${tierLabel(tier)}默认档位`,
+        type: 'tier',
+        executor,
+        tier,
+        empty: '沿用适配器内置默认',
+        help: '托管账号、本机登录和算力池登录按档继承，从下一轮派发起生效。',
+        default: '',
+      },
+    ]),
+  ),
+) as Record<DefaultTierKey, DefaultTierDefinition>;
+const DEFAULT_TIER_KEYS = Object.keys(DEFAULT_TIERS) as DefaultTierKey[];
 
 export const SETTINGS = {
   'ui.locale': {
@@ -144,6 +174,7 @@ export const SETTINGS = {
     help: '在机器页点“登录”后，那台机器上的登录程序在跑的这段时间里，机器每隔这么久来问一次主机，把登录的进度（网址、用户码、成没成功）报上来。调小页面上更快看到用户码，调大机器和主机之间的请求少一些。登录结束后恢复平时的节奏。',
     default: SECOND_MS, min: SECOND_MS, max: 30 * SECOND_MS,
   },
+  ...DEFAULT_TIERS,
   'node.pollHoldMs': {
     group: MACHINES, title: '节点长轮询挂起时长', type: 'duration', unit: 'seconds',
     help: '执行节点轮询待派发任务时，服务端最长挂起等待时间。常见中间层（Nginx、云负载均衡）空闲超时为 60 秒，默认已预留余量。调大可降低请求频次但更易被代理掐断。',
@@ -629,6 +660,11 @@ export const SETTINGS = {
     default: 7, min: 1, max: 3650,
   },
   // ---- Phase 0 & Domain Leads: user-tunable advanced policy settings ----
+  'thread.routerPinLimit': {
+    group: ROUTER, title: '负责人置顶线程上限', type: 'integer', visibility: 'advanced',
+    help: '总负责人直管和每个分管分别计数。达到上限后，负责人须先取消一个置顶。主人仍可在控制台置顶。',
+    default: 5, min: 0, max: 100,
+  },
   'thread.warmTtlHours': {
     group: RUNS, title: '线程暖窗口时长（小时）', type: 'integer', visibility: 'advanced',
     help: '任务完成后保留可续接热会话的默认时长（小时）；超时后自动归档（已置顶线程除外）。修改后立即生效。',
@@ -667,7 +703,7 @@ export const SETTINGS = {
   },
   'router.materialRecentResumableLimit': {
     group: ROUTER, title: '恢复摘要近期可续接线程上限', type: 'integer', visibility: 'internal',
-    help: '负责人新上下文恢复摘要中最多内联列出的近期可续接线程数。',
+    help: '负责人新上下文恢复摘要中近期可续接线程的条数。优先列出所有置顶线程，再用普通线程补足。设为 0 关闭该段，正文仍受总字节预算限制。',
     default: 8, min: 0, max: 100,
   },
   'router.internalEventsPerTurnMax': {
@@ -819,7 +855,7 @@ const ESSENTIAL_SETTING_KEYS: ReadonlySet<SettingKey> = new Set<SettingKey>([
   'quota.warnPercent', 'dispatch.maxRunsPerMachine', 'config.agentAutoApply',
   'run.timeoutMs', 'run.modelIdleTimeoutMs', 'quota.restMs',
   // ACCOUNTS
-  'quota.readStaleMs', 'accounts.expiryRemindDays',
+  'quota.readStaleMs', 'accounts.expiryRemindDays', ...DEFAULT_TIER_KEYS,
   // MACHINES
   'node.executorRefreshMs', 'node.releaseCheckMs',
   // KNOWLEDGE
@@ -861,6 +897,8 @@ export interface SettingEntry {
   max?: number;
   choices?: readonly string[];
   schemes?: readonly string[];
+  executor?: ExecutorId;
+  tier?: TierId;
   empty?: string;
   restart: boolean;
   advanced: boolean;
@@ -918,6 +956,12 @@ export function problem(definition: Definition, value: unknown): string | null {
     case 'logins':
       if (!Array.isArray(value) || !value.every((id) => typeof id === 'string' && id !== '')) return '应为登录的列表';
       return new Set(value).size === value.length ? null : '同一个登录重复了';
+    case 'tier': {
+      if (typeof value !== 'string') return '应为档位配置文本';
+      if (value.trim() === '') return null;
+      const adapter = ADAPTERS[definition.executor];
+      return adapter?.checkTier?.({ kind: 'content', text: value }) ?? checkTierText(value) ?? null;
+    }
   }
 }
 
@@ -937,6 +981,7 @@ function addressProblem(value: string, schemes: readonly string[], originOnly = 
 function normalized(definition: Definition, value: unknown): unknown {
   if (definition.type === 'text') return (value as string).trim();
   if (definition.type === 'url') return (value as string).trim().replace(/\/+$/, '');
+  if (definition.type === 'tier') return (value as string).trim() === '' ? '' : value;
   return value;
 }
 
@@ -957,6 +1002,23 @@ function overrides(tunables: Record<string, unknown>, key: SettingKey): boolean 
 // settings below and for the ledger reading its own policy inside a transaction.
 export function inForce<K extends SettingKey>(tunables: Record<string, unknown>, key: K): SettingValue<K> {
   return (overrides(tunables, key) ? tunables[key] : SETTINGS[key].default) as SettingValue<K>;
+}
+
+// Effective non-empty Host authoritative default tiers for one executor, read straight from `tunables`.
+export function hostDefaultTiersOf(
+  tunables: Record<string, unknown>,
+  executor: string,
+): Partial<Record<TierId, Tier>> {
+  const out: Partial<Record<TierId, Tier>> = {};
+  for (const tier of TIER_IDS) {
+    const key = `tier.default.${executor}.${tier}`;
+    if (!Object.hasOwn(SETTINGS, key)) continue;
+    const raw = inForce(tunables, key as DefaultTierKey);
+    if (typeof raw === 'string' && raw.trim() !== '') {
+      out[tier] = { kind: 'content', text: raw };
+    }
+  }
+  return out;
 }
 
 function entries(): [SettingKey, Definition][] {
@@ -1028,6 +1090,10 @@ export function createSettings({ ledger, checks = {}, derived = {}, log = (line)
       if (refused) throw new InputError(`${definition.title}${refused}`);
       const stored = normalized(definition, value);
       assertUsable(key, stored);
+      if (definition.type === 'tier' && stored === '') {
+        if (isStored(key) || current(key) !== '') commit(key, '', false, ctx);
+        return;
+      }
       if (stored !== current(key)) commit(key, stored, true, ctx);
     },
 

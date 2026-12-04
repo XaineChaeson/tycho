@@ -6,6 +6,7 @@ import { historicalLedger } from './synthetic-migration.ts';
 //     pools with trust_local_executors synthesize 1 logical login `pool:<id>:<executor>`
 //   - Label-aware & prefer_machine_id dispatch routing, and zero host-side auto-drain
 //   - Safety-gated retire_pool_node (refuses active runs / unfinished tasks unless force: true)
+//   - External retention requires a scoped, retired node and survives restart after a safe retirement request
 //   - confirm_machine_destroyed + schema v57 -> v58 migration + zero-side-effect node client
 import './guard.ts';
 import { pendingUnfinishedTasks, poolMemberVersion, poolStatusTone, poolVersionNeedsAction, type PoolVersionFacts } from '../shared/node-pools.ts';
@@ -29,10 +30,141 @@ import { Db, SCHEMA_VERSION } from '../service/db.ts';
 import { openLedger } from '../service/ledger.ts';
 import { poolLoginId, parsePoolLoginId } from '../shared/node-pools.ts';
 import { NODE_PROTOCOL } from '../shared/node-protocol.ts';
+import { quotaPressureOf } from '../shared/dispatch-slots.ts';
+import { pickLogin } from '../service/pick.ts';
 import { consoleApp } from './console-helpers.ts';
-import { DISPATCH_TUNED, fixture, NODES_TUNED, USER } from './helpers.ts';
+import { DISPATCH_TUNED, fixture, noAccept, NODES_TUNED, USER, type Fixture } from './helpers.ts';
 
 const hashOf = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+test('pool aggregates an observed unlimited gateway ahead of paid routes with the same used ratio', async (t) => {
+  const { ledger } = fixture(t);
+  const nodes = createNodes({ ledger, ...NODES_TUNED, pollHoldMs: () => 1 });
+  const { token } = ledger.nodePools.createPool({ id: 'compute', name: 'Compute', trust_local_executors: ['dsh'] }, USER);
+  const now = Date.now();
+  const poolId = poolLoginId('compute', 'dsh');
+  const pressure = () => quotaPressureOf(ledger.loginState(poolId).usage, now);
+  const member = (name: string, id: string) => {
+    const facts = { node_id: id.repeat(32), name, hostname: name, platform: 'linux' };
+    const joined = nodes.redeemPool(facts, { pool_id: 'compute', token, secret: id.repeat(64) }, USER);
+    assert.equal(joined.state, 'approved');
+    return (windows: { window: string; used: number; resets_at: null }[], readAt: number) =>
+      nodes.poll(joined.machine_id, { facts, runs: [], executors: {
+        at: new Date(now).toISOString(),
+        executors: [{ executor: 'dsh', installed: true, logged_in: null, identity: { quotaOwner: 'v1:' + id.repeat(64) },
+          quota: { at: new Date(readAt).toISOString(), windows } }],
+      }});
+  };
+  const paid = member('paid', 'a');
+  const free = member('free', 'b');
+  assert.equal(pressure().pressure, 0.65);
+  await paid([{ window: 'balance:CNY:42', used: 0, resets_at: null }], now);
+  assert.equal(pressure().pressure, 0.75);
+  await free([{ window: 'gateway_unlimited:gateway:$400', used: 0, resets_at: null }], now - 1000);
+  assert.equal(pressure().pressure, 0.20);
+  assert.deepEqual(pickLogin([
+    { id: 'subscription', active: 0, pressure: 0.40 },
+    { id: poolId, active: 0, pressure: pressure().pressure },
+  ], { lead: 0, now, warnAt: 0.9 }), { pick: poolId });
+  await free([{ window: 'balance:CNY:10', used: 0, resets_at: null }], now + 1000);
+  assert.equal(pressure().pressure, 0.75);
+});
+
+function poolRetirement(f: Fixture) {
+  const { ledger } = f;
+  const { token } = ledger.nodePools.createPool({
+    id: 'workers', name: '执行池', project_ids: [f.projectId], trust_local_executors: ['claude'],
+  }, USER);
+  const machine = ledger.redeemPoolJoin({
+    poolId: 'workers', poolToken: token, claimHash: hashOf('a'.repeat(64)),
+    facts: { node_id: 'b'.repeat(32), name: 'worker', hostname: 'worker', platform: 'linux' },
+    machineId: 'worker', tokenHash: hashOf('c'.repeat(64)), ephemeral: false, externalId: 'instance-1',
+  }, USER);
+  const tools = createTools({
+    ledger, machines: createMachines({ ledger }),
+    logins: createLogins({ ledger, accounts: createAccounts({ ledger, dataDir: f.dir, executors: ADAPTERS }), executors: ADAPTERS }),
+    runner: { interrupt: async () => 'ended', events: () => [], abandon: async () => {} }, accept: noAccept,
+  });
+  const call = (name: string, args = {}, projectId = f.projectId) =>
+    tools.call(name, { machine_id: machine.id, ...args }, { actor: 'router' }, { projectId });
+  function startRun() {
+    const task = ledger.createTask({ projectId: f.projectId, title: '执行任务', goal: '提交结果', poolId: 'workers' }, USER);
+    ledger.queueTask(task.id, USER);
+    return ledger.createRun(task.id, {
+      login: ledger.listPoolLocalLogins()[0]!, machine,
+      snapshot: { brief: 'b', executor: 'claude', tier: 'standard', tier_value: { kind: 'content', text: '' }, timeout_ms: 60_000 },
+      expectedRevision: task.revision,
+    }, USER);
+  }
+  return { call, machine, startRun };
+}
+
+test('retention confirmation is idempotent, project-scoped and requires a retired, undestroyed instance', async t => {
+  const f = fixture(t);
+  const { call, machine } = poolRetirement(f);
+  const other = f.ledger.createProject({ name: '另一个项目' }, USER);
+  assert.match((await call('confirm_machine_retained')).content[0]!.text, /尚未退役注销/);
+  assert.match((await call('retire_pool_node', { keep_external: true }, other)).content[0]!.text, /不在本项目/);
+  assert.equal(f.ledger.getMachine(machine.id)!.drainAt, undefined);
+  f.ledger.leaveMachine(machine.id, 'leave', USER);
+  assert.match((await call('confirm_machine_retained', {}, other)).content[0]!.text, /不在本项目/);
+  assert.equal(f.ledger.machineRetained(machine.uid), null);
+  const first = await call('confirm_machine_retained');
+  assert.equal(first.isError, undefined);
+  const body = JSON.parse(first.content[0]!.text);
+  assert.equal(body.machine_id, machine.id);
+  assert.equal(body.left_at, f.ledger.getMachine(machine.id)!.leftAt);
+  assert.ok(body.retained_at);
+  assert.deepEqual(await call('confirm_machine_retained'), first);
+  assert.equal(f.peek("SELECT seq FROM change WHERE action = 'machine.external_retained'").length, 1);
+  assert.equal(f.ledger.getMachine(machine.id)!.destroyedAt, undefined);
+  await call('confirm_machine_destroyed');
+  assert.match((await call('confirm_machine_retained')).content[0]!.text, /已确认销毁/);
+});
+
+test('keep_external records retention only on actual leave, even across host restart', async t => {
+  const f = fixture(t);
+  const { call, machine } = poolRetirement(f);
+  const response = await call('retire_pool_node', { keep_external: true });
+  assert.equal(response.isError, undefined);
+  assert.equal(JSON.parse(response.content[0]!.text).retained_at, null);
+  assert.ok(f.ledger.getMachine(machine.id)!.drainAt);
+  assert.equal(f.ledger.machineRetained(machine.uid), null);
+  const reopened = f.open({});
+  reopened.leaveMachine(machine.id, 'leave', { actor: 'service' });
+  const retained = reopened.machineRetained(machine.uid);
+  assert.equal(retained?.by, 'router');
+  assert.equal(reopened.getMachine(machine.id)!.destroyedAt, undefined);
+  const retry = await call('retire_pool_node', { keep_external: true });
+  assert.equal(retry.isError, undefined);
+  assert.equal(JSON.parse(retry.content[0]!.text).retained_at, retained.at);
+});
+
+test('an unfinished task blocks keep_external and leaves no retention intent', async t => {
+  const f = fixture(t);
+  const { call, machine, startRun } = poolRetirement(f);
+  const run = startRun();
+  f.ledger.settleRun(run.id, 0, { status: 'done', summary: '待验收' });
+  const blocked = await call('retire_pool_node', { keep_external: true });
+  assert.equal(blocked.isError, true);
+  assert.match(blocked.content[0]!.text, /安全拦截.*未收口任务/);
+  assert.equal(f.ledger.getMachine(machine.id)!.drainAt, undefined);
+  f.ledger.leaveMachine(machine.id, 'leave', USER);
+  assert.equal(f.ledger.machineRetained(machine.uid), null);
+});
+
+test('an already destroyed external instance cannot be kept by forcing an active node to retire', async t => {
+  const f = fixture(t);
+  const { call, machine, startRun } = poolRetirement(f);
+  startRun();
+  const destroyed = await call('confirm_machine_destroyed');
+  assert.equal(destroyed.isError, undefined);
+  assert.equal(f.ledger.getMachine(machine.id)!.leftAt, undefined);
+  const keep = await call('retire_pool_node', { force: true, keep_external: true });
+  assert.equal(keep.isError, true);
+  assert.match(keep.content[0]!.text, /已确认销毁/);
+  assert.equal(f.ledger.getMachine(machine.id)!.drainAt, undefined);
+});
 
 test('pool tier edits merge explicit settings and reset their single dictionary', async (t) => {
   const { f, get, post, send } = await consoleApp(t);

@@ -122,6 +122,27 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       });
       return;
     }
+    if (mode === 'cache_heavy') {
+      // The figures the real ACP server reported (docs/spike/acp-evaluation.md): the fresh input
+      // is small and the cached read is large, so the two must not be subtracted from each other.
+      write({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: msg.params.sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'cached answer' } },
+        },
+      });
+      write({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          stopReason: 'end_turn',
+          usage: { inputTokens: 8, outputTokens: 226, cachedReadTokens: 68625, cachedWriteTokens: 34518, totalTokens: 103377 },
+        },
+      });
+      return;
+    }
     if (mode === 'cancel') {
       setTimeout(() => {
         write({ jsonrpc: '2.0', id: msg.id, result: { stopReason: seen.cancelled ? 'cancelled' : 'end_turn' } });
@@ -257,11 +278,44 @@ test('router-gemini bridges ACP lifecycle, permissions, tool names, usage, and s
 
     const result = events.find((e) => e.type === 'result')!;
     assert.equal(result.is_error, false);
+    // 100 fresh in, 30 read from cache: the cached part is counted beside the input, not
+    // deducted from it (the recording that zeroed input_tokens is the `cache_heavy` mode below).
     assert.deepEqual(result.usage, {
-      input_tokens: 70,
+      input_tokens: 100,
       output_tokens: 25,
       cache_read_input_tokens: 30,
       cache_creation_input_tokens: 5,
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('router-gemini keeps the reported input tokens when the cached read is larger', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-router-gemini-cache-'));
+  try {
+    const mock = writeMockAcpServer(dir);
+    const cfg = join(dir, 'config.json');
+    writeFileSync(cfg, JSON.stringify({
+      argv: [process.execPath, mock],
+      prompt: 'SYSTEM PROMPT',
+      tools: ['reply'],
+      mcp: { command: process.execPath, args: ['proxy.ts'], env: {} },
+    }));
+
+    const run = runBridge(cfg, { MOCK_MODE: 'cache_heavy' });
+    await run.waitFor((list) => list.some((e) => e.type === 'system' && e.subtype === 'init'));
+    run.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'cached' }] } }) + '\n');
+    const events = await run.waitFor((list) => list.some((e) => e.type === 'result'));
+    run.child.stdin.end();
+
+    const result = events.find((e) => e.type === 'result')!;
+    assert.equal(result.is_error, false);
+    assert.deepEqual(result.usage, {
+      input_tokens: 8,
+      output_tokens: 226,
+      cache_read_input_tokens: 68625,
+      cache_creation_input_tokens: 34518,
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });

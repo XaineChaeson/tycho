@@ -1,4 +1,4 @@
-import { isTierId } from '../shared/tiers.ts';
+import { isTierId, type ResolvedLoginTiers } from '../shared/tiers.ts';
 // Node Pools ledger operations (docs/design/node-pools.md):
 // CRUD for vendor-neutral compute pools, rotatable scoped enrollment tokens,
 // synthesized pool-local logins (zero per-pod machine_login sprawl), and
@@ -35,6 +35,8 @@ interface NodePoolRow {
   token_expires_at: string | null;
 }
 
+export type PoolTierDefaultsPatch = Record<string, Record<string, Tier | null>> | null;
+
 export interface CreateNodePoolInput {
   id: string;
   name: string;
@@ -42,7 +44,7 @@ export interface CreateNodePoolInput {
   project_ids?: readonly string[] | null;
   max_nodes?: number | null;
   trust_local_executors?: readonly string[] | null;
-  tier_defaults?: Record<string, Record<string, Tier>> | null;
+  tier_defaults?: PoolTierDefaultsPatch;
   token_ttl_ms?: number | null;
 }
 
@@ -52,7 +54,7 @@ export interface UpdateNodePoolInput {
   project_ids?: readonly string[] | null;
   max_nodes?: number | null;
   trust_local_executors?: readonly string[] | null;
-  tier_defaults?: Record<string, Record<string, Tier>> | null;
+  tier_defaults?: PoolTierDefaultsPatch;
 }
 
 const TOKEN_PREFIX = 'typ_';
@@ -93,21 +95,40 @@ function parseTierDefaults(raw: string | null): Record<string, Record<string, Ti
   return {};
 }
 
-function mergePoolDefaults(input: CreateNodePoolInput["tier_defaults"], row?: NodePoolRow): string | null {
+function mergePoolDefaults(
+  input: PoolTierDefaultsPatch | undefined,
+  row?: NodePoolRow,
+  checkTier?: (executor: string, tier: Tier) => string | undefined,
+): string | null {
   if (input === null) return null;
   const defaults = parseTierDefaults(row?.tier_defaults_json ?? null);
-  if (input !== undefined && input !== null && (!input || typeof input !== "object" || Array.isArray(input))) {
-    throw new InputError("池默认档位须为对象或 null");
+  if (input !== undefined && (!input || typeof input !== 'object' || Array.isArray(input))) {
+    throw new InputError('池默认档位须为对象或 null');
   }
   for (const [executor, tiers] of Object.entries(input ?? {})) {
-    if (!/^[a-z][a-z0-9_-]*$/.test(executor) || executor === "constructor" || !tiers || typeof tiers !== "object" || Array.isArray(tiers)) {
-      throw new InputError("池默认档位的执行器或字典无效");
+    if (!/^[a-z][a-z0-9_-]*$/.test(executor) || executor === 'constructor') {
+      throw new InputError('池默认档位的执行器或字典无效');
     }
+    if (!tiers || typeof tiers !== 'object' || Array.isArray(tiers)) {
+      throw new InputError('池默认档位的执行器或字典无效');
+    }
+    const branch: Record<string, Tier> = Object.hasOwn(defaults, executor) ? { ...defaults[executor]! } : {};
     for (const [tier, value] of Object.entries(tiers)) {
-      if (!isTierId(tier) || value?.kind !== "content" || typeof value.text !== "string") throw new InputError("池默认档位须为有效的内容档位");
-      const branch = Object.hasOwn(defaults, executor) ? defaults[executor]! : {};
-      defaults[executor] = { ...branch, [tier]: value };
+      if (!isTierId(tier)) throw new InputError('池默认档位须为有效的内容档位');
+      if (value === null) {
+        delete branch[tier];
+        continue;
+      }
+      if (value?.kind !== 'content' || typeof value.text !== 'string') {
+        throw new InputError('池默认档位须为有效的内容档位');
+      }
+      const held: Tier = { kind: 'content', text: value.text };
+      const why = checkTier?.(executor, held);
+      if (why) throw new InputError(`档位 ${tier}：${why}`);
+      branch[tier] = held;
     }
+    if (Object.keys(branch).length === 0) delete defaults[executor];
+    else defaults[executor] = branch;
   }
   return Object.keys(defaults).length ? JSON.stringify(defaults) : null;
 }
@@ -214,6 +235,7 @@ export function createNodePools(
   write: <T>(fn: () => T) => T,
   options: {
     knownExecutors?: () => readonly string[];
+    checkTier?: (executor: string, tier: Tier) => string | undefined;
     onDeletePool?: (poolId: string, removedLoginIds: ReadonlySet<string>) => void;
   } = {},
 ) {
@@ -265,7 +287,7 @@ export function createNodePools(
       const projectIds = checkProjectIds(db, input.project_ids);
       const maxNodes = checkMaxNodes(input.max_nodes);
       const trustLocal = checkExecutors(input.trust_local_executors, options.knownExecutors?.());
-      const tiers = mergePoolDefaults(input.tier_defaults);
+      const tiers = mergePoolDefaults(input.tier_defaults, undefined, options.checkTier);
       const at = nowIso();
       const minted = mintPoolToken();
       const expiresAt = checkTokenExpires(input.token_ttl_ms, at);
@@ -315,7 +337,7 @@ export function createNodePools(
             return list.length > 0 ? JSON.stringify(list) : null;
           })()
         : existing.trust_local_executors_json;
-      const tiers = mergePoolDefaults(patch.tier_defaults, existing);
+      const tiers = mergePoolDefaults(patch.tier_defaults, existing, options.checkTier);
       const at = nowIso();
       db.run(
         `UPDATE node_pool
@@ -400,19 +422,22 @@ export function createNodePools(
 
   // Synthesize one stable logical Login per trusted local executor on each NodePool.
   // Eliminates per-pod `machine_login` row sprawl and keeps Usage aggregation clean.
-  function poolLocalLogins(ownLoginTiers: (executor: string) => Record<string, Tier> | undefined): Login[] {
+  // Per-tier inheritance is delegated to the caller's single-source tier resolver.
+  function poolLocalLogins(
+    resolveTiers: (executor: string, explicit: Record<string, Tier>) => ResolvedLoginTiers<Tier>,
+  ): Login[] {
     const out: Login[] = [];
     for (const pool of listPools()) {
       for (const executor of pool.trustLocalExecutors) {
-        const defaults = ownLoginTiers(executor) ?? {};
-        const tiers = Object.hasOwn(pool.tierDefaults, executor) ? pool.tierDefaults[executor]! : defaults;
-        if (Object.keys(tiers).length === 0) continue;
+        const explicit = Object.hasOwn(pool.tierDefaults, executor) ? pool.tierDefaults[executor]! : {};
+        const resolved = resolveTiers(executor, explicit);
+        if (Object.keys(resolved.tiers).length === 0) continue;
         out.push({
           id: poolLoginId(pool.id, executor),
           name: `${pool.name} (${executor})`,
           executor,
           poolId: pool.id,
-          tiers,
+          ...resolved,
         });
       }
     }

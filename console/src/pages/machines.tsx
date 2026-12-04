@@ -8,13 +8,14 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as Reac
 import { Link, useSearchParams } from 'react-router';
 import { joinDecisionText, loginFull, loginStatusLine, machineLoginRefusedText, machineEndLines, machineScopeText, machineSourceText, nodeReleaseText } from '@shared/labels.ts';
 import { isHandoverEligibleSystemdNodeService, isUnmanagedOnlineService, serviceObservationText, type ServiceObservation } from '@shared/service-manager.ts';
+import type { TierId } from '@shared/tiers.ts';
 import { HOST_MACHINE_UNKNOWN_TEXT } from '@shared/logins.ts';
 import { formatTime } from '@shared/time.ts';
 import { Callout, Card, CommandLine, Details, Dot, Empty, Fact, Facts, Field, Mono, Note, Problem, Rows, SectionTitle } from '@/components/bits';
 import { CheckLine } from '@/components/check-line';
 import { cliFleetMatrix, ExecutorFleetPanel } from '@/components/executor-fleet-panel';
 import { NodePoolsPanel } from '@/components/node-pools-panel';
-import { BLANK_LOGIN, LoginEditor, TierBadges, type LoginDraft } from '@/components/login-form';
+import { BLANK_LOGIN, LoginEditor, LoginTierRows, type LoginDraft } from '@/components/login-form';
 import { MachineSignInSteps } from '@/components/machine-sign-in';
 import { Page } from '@/components/page';
 import { Badge } from '@/components/ui/badge';
@@ -27,7 +28,7 @@ import { EARLIER_CHANGE, useChange } from '@/hooks/use-change';
 import { ApiError, del, messageOf, post, put } from '@/lib/api';
 import { useI18n, type I18nContextValue } from '@/lib/i18n';
 import { accountsQuery, executorUpdatesQuery, LOGINS_CHANGE, nodeJoinsQuery } from '@/lib/queries';
-import { formOf, loginSettingsBody, loginTierPatch, tierEditorOf, tierRefusal, type TierEditor } from '@/lib/accounts';
+import { formOf, loginSettingsBody, loginTierPatch, loginTierReset, tierEditorOf, tierRefusal, type TierEditor } from '@/lib/accounts';
 import {
   executorsCaption, executorsEmptyText, executorInstalledText, executorLoginText, executorWhereText, inviteExecutorsText, inviteMaterialText,
   inviteRevocable, inviteUsedText, inviteValidText, isPermanentActiveMachine, isActiveMachine, joinExpiryText, joinGuide, machineExecutorRows, machineLoginPath, machineLoginStanding, machineRemoval, nodeRunsText, nodeStateLine,
@@ -314,7 +315,7 @@ const rowName = (machine: Machine, row: MachineExecutorRow, t: I18nContextValue[
 const isUninstalledRow = (row: MachineExecutorRow): boolean =>
   row.login === null && row.reported?.installed === false && !row.reported.error && !row.reported.unusable;
 
-function ExecutorBlock({ machine, row, login, editor, draft, busy, failure, canSignIn, onEdit, onRetry, onDelete, onSignIn }: {
+function ExecutorBlock({ machine, row, login, editor, draft, busy, failure, canSignIn, onEdit, onRetry, onDelete, onSignIn, onResetTier }: {
   machine: Machine;
   row: MachineExecutorRow;
   login: MachineLogin | null;
@@ -327,6 +328,7 @@ function ExecutorBlock({ machine, row, login, editor, draft, busy, failure, canS
   onRetry: () => void;
   onDelete: () => void;
   onSignIn: () => void;
+  onResetTier: (tier: TierId) => void;
 }) {
   const { t } = useI18n();
   const managed = machine.managed_routes?.[row.executor];
@@ -364,9 +366,9 @@ function ExecutorBlock({ machine, row, login, editor, draft, busy, failure, canS
             <>
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span className="text-[11px] text-faint">{t('mach.exec.localLogin')}</span>
-                {login.configured ? <TierBadges tiers={login.tiers} editor={editor} /> : null}
                 {login.queued_tasks > 0 ? <span className="text-xs text-muted-foreground">{t('mach.exec.queued', { count: login.queued_tasks })}</span> : null}
               </div>
+              {login.configured ? <LoginTierRows login={login} editor={editor} busy={busy} onReset={onResetTier} /> : null}
               {login.models?.reason ? <Note className="text-xs">{login.models.reason}</Note> : null}
               {(login.retired_tiers ?? []).map(({ tier, text }) => <Problem key={tier} className="text-xs">{text}</Problem>)}
               {login.configured && status && (status.rest || loginFull(status)) ? <Note className="text-xs">{loginStatusLine(status)}</Note> : null}
@@ -879,6 +881,7 @@ export function MachinesPage() {
                         busy={busy}
                         failure={login && own.form === null && ownRemoving !== ownKey(machine, login) ? own.error : null}
                         canSignIn={canSignIn}
+                        onResetTier={(tier) => { if (login) void changeOwn(ownKey(machine, login), () => put(ownPath(machine, login), loginTierReset(login, tier))); }}
                         onEdit={() => { if (login) patch(ownKey(machine, login), { form: formOf(login), error: null, tierProblem: null }); }}
                         onRetry={() => { if (login) void changeOwn(ownKey(machine, login), () => post(ownPath(machine, login) + '/retry'), 'retrying'); }}
                         onDelete={() => { if (login) { patch(ownKey(machine, login), { error: null }); setOwnRemoving(ownKey(machine, login)); } }}

@@ -19,8 +19,6 @@ export interface SkillRegistryBinding {
 }
 
 export type SkillRegistryMap = Record<string, SkillRegistryBinding>;
-// Per-ledger-entry machine distribution scope (null = all machines; string[] = explicit machine IDs).
-export type EntryMachinesMap = Record<string, string[] | null>;
 
 export const DEFAULT_SKILL_BINDING: Readonly<SkillRegistryBinding> = {
   enabled: true,

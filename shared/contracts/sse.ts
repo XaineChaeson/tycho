@@ -29,6 +29,7 @@ export interface SseChangedPayload {
 
 export interface SseEventMap {
   changed: SseChangedPayload;
+  ping: Record<string, never>;
   delta: SseDeltaPayload;
   message: unknown;
   task: SseTaskPayload;

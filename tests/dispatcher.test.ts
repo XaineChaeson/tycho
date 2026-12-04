@@ -19,6 +19,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { claudeAdapter } from '../adapters/claude.ts';
+import { ownLoginTiersOf } from '../adapters/tier.ts';
 import { codexAdapter } from '../adapters/codex.ts';
 import type { Runner } from '../runner/runner.ts';
 import type { Snapshot, Account, Login, Machine } from '../runner/snapshot.ts';
@@ -269,10 +270,7 @@ test('a Run is launched from what the ledger says about the Task and its account
   assert.equal(snapshot.session_ref, undefined);
 });
 
-// A login with no operate content is still a candidate for an operate Task: its execute
-// content stands in, and the Run says so (roles-and-tiers.md). Never the other way:
-// an execute Task on a login with only operate content waits.
-test('a light task records the standard content supplied by a login', async (t) => {
+test('a light task uses the inherited light tier when the login overrides standard alone', async (t) => {
   const { dispatcher, launched, queued, snapshotOf } = setup(t);
   const task = queued({ tier: 'light' });
   await dispatcher.tick();
@@ -280,7 +278,7 @@ test('a light task records the standard content supplied by a login', async (t) 
   assert.equal(run.task_id, task.id);
   assert.equal(run.login_id, 't1');
   const snapshot = snapshotOf(run);
-  assert.deepEqual([snapshot.tier, snapshot.tier_from, snapshot.tier_value], ['light', 'standard', claudeTier('/tiers/execute.json')]);
+  assert.deepEqual([snapshot.tier, snapshot.tier_origin_key, snapshot.tier_value], ['light', 'light', ownLoginTiersOf(claudeAdapter)!.light]);
 });
 
 test('history lists every earlier Run; a skill file in the data directory is not handed over', async (t) => {
@@ -365,6 +363,9 @@ test('a Task that cannot be prepared is held with the reason, and the queue move
   const noAccount = queued({ loginId: 'gone' });
   f.ledger.deleteAccount('gone', USER, { confirmed: true });
   delete accounts.gone;
+  f.force('UPDATE account SET tiers_json = ? WHERE id = ?', JSON.stringify({
+    light: accounts.small!.tiers.light, standard: { kind: 'ref', value: '/retired-tier.json' },
+  }), 'small');
   const noTier = queued({ loginId: 'small', tier: 'standard' });
   const good = queued();
   await dispatcher.tick();

@@ -33,10 +33,12 @@ Tycho 既服务长期在线的固定机器（工作站、笔记本、常驻服�
 - **`project_ids_json`**：允许使用该池的项目白名单；`NULL` 表示全部项目可用。
 - **`max_nodes`**：可选的在线节点上限；**默认 `NULL`（不限）**，由主人按自身资源自由决定，绝不硬编码死上限。
 - **`token_hash` / `token_prefix` / `token_expires_at`**：可轮换、可随时吊销的池级接入凭据（SHA-256 存账本，明文仅签发/轮换时展示一次）。凭池凭据加入的节点免 6 位码放行，彻底消除人工审批风暴。
-- **`trust_local_executors_json` + `tier_defaults_json`**：默认关闭（仅允许 Host 托管账号）。主人显式开启后，该池合成**每个受信任执行器仅 1 条稳定逻辑登录**（`pool:<pool_id>:<executor>`，档位取 `tier_defaults_json` 或适配器默认档位）：
+- **`trust_local_executors_json` + `tier_defaults_json`**：默认关闭（仅允许 Host 托管账号）。主人显式开启后，该池合成**每个受信任执行器仅 1 条稳定逻辑登录**（`pool:<pool_id>:<executor>`，档位按[登录的有效档位](roles-and-tiers.md#登录的有效档位)解析，`tier_defaults_json` 仅存本池覆盖）：
   - 临时池节点报告本地执行器已登录时，**不写入 `machine_login` 表**，彻底杜绝账号页膨胀；
   - 执行时 `credential: null`，完全使用节点本地已登录凭据，内部网关/本地密钥零出节点；
   - 用量页按 `pool:<pool_id>:<executor>` 聚合统计，不再碎片化成几十条已注销节点账号。
+
+池逻辑登录的额度从在线可用成员的读取结果中选择。发现无限网关额度时优先采用对应报告，保留该报告的读取时间。
 
 ### 2.2 `machine` 池成员元数据（仅新增 5 个可空列）
 对现有 `machine` 表纯增 5 个可空列（已有常驻机器全为 `NULL`，零侵入）：
@@ -103,10 +105,11 @@ tycho node bridge --to <主机地址> --pool <pool-id> --ssh <user@host[:port]> 
    - 池汇总：`online_nodes`、`idle_nodes`、`busy_nodes`、`max_nodes`、`trust_local_executors`、当前排队等待该池的任务数；
    - 仍在池内的成员按版本状态分级计数：`outdated_nodes` 仅计真需人工介入的换版失败（`failed`）或 `NODE_PROTOCOL` 协议不兼容（`protocol_mismatch`），协议兼容且 `auto_update === false`（如 `--ephemeral` 短命容器）的补丁/小版本落后记为低噪中性 `behind_compat`（「随下次启动更新」），不计入 `outdated_nodes`；未上报版本的在线成员计入 `unreported_nodes`。成员的 `tycho`、`auto_update` 和 `capabilities` 说明版本、实际跟版模式和托管 HTTPS 取源等能力。
    - 节点明细：`id`、`pool_id`、`labels`、`external_id`、`transport`、`connected`、`active_runs`、`idle_since`（最近一次空闲开始时间）、`unfinished_tasks`（最后运行在该节点上且未 `done`/`abandoned` 的任务列表；控制台橙色「未收口任务」徽章排除 `running` 并提供点击跳转 `#/task/:id` 的明细弹窗，退池安全闸门仍拦截全部未结束任务含 `running`）。
-2. **受保护的显式退池（`retire_pool_node(machine_id, reason?, force?)` + 控制台退役按钮）**：
+2. **受保护的显式退池（`retire_pool_node(machine_id, reason?, force?, keep_external?)` + 控制台退役按钮）**：
    - **安全闸门**：若节点存在 `active_runs > 0` 或 `unfinished_tasks.length > 0`（含 `running`），默认拒绝退池并返回具体任务清单，防止误删未验收/待拍板的开发进度；仅在 `force: true`（或主人二次确认）时强制排空退池；
    - 放行后标记 `drain_at` 并向客户端下发 `retire` 指令，客户端答复后执行 `POST /api/node/leave`、清空临时令牌并退出 0；
-   - 返回 `{ machine_id, pool_id, external_id, retired: true }`，便于主人或负责人按自身规范知识继续清理外部资源：销毁后可调用 `confirm_machine_destroyed(machine_id)` / `POST /api/machines/:id/destroyed` 确认已销毁；刻意保留的共享容器可通过 `POST /api/machines/:id/retained`（控制台「保留外部实例（不再提醒）」，以 `machine.external_retained` 记入既有 `change` 审计表，不篡改 `destroyed_at`）关闭待确认销毁提示。
+   - MCP 返回 `machine_id`、`pool_id`、`external_id`、`draining` 和 `retire_sent`。传 `keep_external: true` 时，账本将保留意图绑定本次登记，实际注销时写 `machine.external_retained`。返回的 `retained_at` 在注销待完成时为 `null`。安全闸门拒绝请求时不登记意图。
+   - 节点已注销后，负责人可用 `confirm_machine_retained(machine_id)`，主人可用 `POST /api/machines/:id/retained`。两者复用同一条保留审计，重复确认返回首次时间。实际销毁后用 `confirm_machine_destroyed(machine_id)` 或 `POST /api/machines/:id/destroyed` 填写销毁时间。
 3. **池化任务直接派到目标。** 总控或分管按任务目标、档位、机器和标签选择派发范围，独立复核按绑定产物选择执行器。
 
 ---

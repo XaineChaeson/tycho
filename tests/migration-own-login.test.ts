@@ -5,6 +5,7 @@
 // the host would adopt a login the owner had just deleted — or one whose old rows were rewritten
 // by the migration.
 import './guard.ts';
+import { tierOverrides } from '../shared/tiers.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -36,7 +37,7 @@ test('v38 账本升到 v39：多出拒用记录表，旧的机器登录一行都
   try {
     const own = ledger.getMachineLogin('h1', 'codex')!;
     assert.deepEqual([own.id, own.executor, own.permissionMode, own.timeoutMs, own.maxRuns], ['own1', 'codex', 'workspace-write', 900000, 2]);
-    assert.deepEqual({ ...own.tiers }, { standard: JSON.parse(TIERS).decide });
+    assert.deepEqual(tierOverrides(own.tiers, own.tierSources), { standard: JSON.parse(TIERS).decide });
     assert.deepEqual(ledger.listMachineLogins().map(({ id }) => id), ['own1']);
     // The new room exists and takes a removal: the owner deleting a login is not adopted
     // back, which is the one thing this step adds.

@@ -1,4 +1,7 @@
 {
+  "acct.tier.restoreInheritance": "恢复继承",
+  "acct.tier.inheritWhenEmpty": "留空就继承该档位",
+  "acct.tier.standardFallback": "沿用标准档",
   "acct.pairColon": "{label}：{value}",
   "acct.paren": "（{text}）",
   "acct.listSep": "、",
