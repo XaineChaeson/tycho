@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NODE_PROTOCOL } from '../shared/node-protocol.ts';
+import type { ProjectKnowledgeAccess } from '../shared/collaboration.ts';
 import { openLedger } from '../service/ledger.ts';
 import { startService } from '../service/main.ts';
 import { createTools } from '../service/tools.ts';
@@ -112,6 +113,8 @@ review_after: 2027-06-01
     'env/workstation-topology.md': `---
 id: env/workstation-topology
 title: 多机节点定位与 L0 Dotfiles 边界
+summary: 各执行节点的平台、可用算力与适合承接的任务。
+loading: resident
 owner: platform-team
 scope: global
 status: active
@@ -582,7 +585,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     // 5. Seed REAL Git-backed Domain LLM Wiki Vault + Two-Level Visibility + Proposal + Patrol!
     const demoWikiDir = join(dataDir, 'demo-wiki-repo');
     createDemoWikiRepo(demoWikiDir);
-    const { vault: demoVault } = ledger.wiki.createVault({
+    const { vault: demoVault } = await ledger.wiki.createVault({
       name: 'Acme Domain Wiki',
       repo_path: demoWikiDir,
       branch: 'main',
@@ -592,14 +595,14 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       default_path_prefixes: ['env/', 'playbooks/'],
       autoSync: true,
     }, USER);
-    ledger.wiki.grantProject(demoVault.id, {
+    await ledger.wiki.grantProject(demoVault.id, {
       project_id: p1,
       can_propose: true,
       path_prefixes: ['domains/payments/'],
     }, USER);
-    const currentWebhookPage = ledger.wiki.readPage(demoVault.id, 'domains/payments/webhook-backoff', { projectId: p1 });
+    const currentWebhookPage = await ledger.wiki.readPage(demoVault.id, 'domains/payments/webhook-backoff', { projectId: p1 });
     const rawWebhookMd = readFileSync(join(demoWikiDir, 'domains', 'payments', 'webhook-backoff.md'), 'utf8');
-    ledger.wiki.proposeUpdate({
+    await ledger.wiki.proposeUpdate({
       vault_id: demoVault.id,
       project_id: p1,
       path: 'domains/payments/webhook-backoff.md',
@@ -613,7 +616,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       proposed_by: 'codex @ linux-gpu-01',
       source: 'mcp',
     }, USER);
-    ledger.wiki.patrolAll(USER, { syncRemote: false });
+    await ledger.wiki.patrolAll(USER, { syncRemote: false });
 
     // 6. Seed REAL Intra-Project Task Artifact Contract!
     const demoContract = ledger.collaboration.createTaskContract({
@@ -712,7 +715,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       [`/api/projects/${p1}/conversation`, true],
       [`/api/projects/${p2}/conversation`, false],
       [`/api/projects/${p1}/collaboration`, true],
-      [`/api/projects/${p2}/collaboration`, false],
+      [`/api/projects/${p2}/collaboration`, true],
       [`/api/projects/${p1}/triggers`, false],
       [`/api/projects/${p2}/triggers`, false],
       [`/api/projects/${p1}/files`, false],
@@ -787,6 +790,18 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       const pgPath = `/api/wiki/vaults/${encodeURIComponent(demoVault.id)}/page?page_id=${encodeURIComponent(pg.page_id)}`;
       const pgDetail = await apiGet(pgPath, false);
       if (pgDetail !== null) seedMap[pgPath] = pgDetail;
+    }
+
+    // Resident links open the commit granted to that project, which can differ from today's page.
+    for (const projectId of [p1, p2]) {
+      const access = seedMap[`/api/projects/${projectId}/collaboration`] as ProjectKnowledgeAccess;
+      for (const vault of access.wiki_vaults) {
+        for (const page of vault.resident) {
+          const current = `/api/wiki/vaults/${encodeURIComponent(vault.id)}/page?page_id=${encodeURIComponent(page.page_id)}`;
+          const path = vault.effective_commit ? `${current}&commit=${encodeURIComponent(vault.effective_commit)}` : current;
+          if (!(path in seedMap)) seedMap[path] = await apiGet(path, true);
+        }
+      }
     }
 
     // Polish display-only GitHub remote URL on the snapshotted Wiki vault (offline build safety)
@@ -1295,7 +1310,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       if (parsed.pathname === '/api/wiki') return jsonRes(deepClone(db['/api/wiki'] || { vaults: [], proposals: [], projects: [], patrol: { interval_ms: 21600000, sync_remote: true } }));
       if (parsed.pathname === '/api/skills') return jsonRes(deepClone(db['/api/skills'] || { dir: '', skills: [], ignored: [], registry: {} }));
       if (parsed.pathname === '/api/skill-sources') return jsonRes(deepClone(db['/api/skill-sources'] || { sources: [] }));
-      if (parsed.pathname.endsWith('/collaboration')) return jsonRes({ incoming_refs: [], outgoing_refs: [], contracts: [], wiki_vaults: [] });
+      if (parsed.pathname.endsWith('/collaboration')) return jsonRes({ contracts: [], task_titles: {}, wiki_vaults: [], lead_wiki_prefixes: [], skills: [], local_skills: [] });
       if (parsed.pathname === '/api/project-directory') return jsonRes({ peers: [] });
       if (parsed.pathname === '/api/quota') return jsonRes({ logins: [], refreshed_at: new Date().toISOString() });
       if (parsed.pathname === '/api/usage') return jsonRes(deepClone(db['/api/usage'] || { total: { tokens: 0, cost_usd: 0, rounds: 0 }, days: [], by_project: [], by_login: [], by_machine: [], tasks: [] }));

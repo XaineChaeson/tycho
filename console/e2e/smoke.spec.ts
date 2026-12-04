@@ -81,6 +81,7 @@ const pagesOf = (at: Stage): [string, string, (page: Page) => Locator][] => [
   ['projects', '#/projects', (view) => view.getByRole('list', { name: '项目' }).getByRole('link', { name: '项目 试跑' })],
   ['project', `#/projects/${at.project}`, (view) => view.getByRole('textbox', { name: '给负责人发消息' })],
   ['project-work', `#/projects/${at.project}/work`, (view) => view.getByRole('main').getByRole('button', { name: /发布新控制台/ })],
+  ['project-knowledge-contracts', `#/projects/${at.project}/collaboration`, (view) => view.getByRole('heading', { name: '生效技能', exact: true })],
   ['project-triggers', `#/projects/${at.project}/triggers`, (view) => view.getByRole('region', { name: '试跑 的触发器' }).getByRole('button', { name: '新建触发器' })],
   ['project-settings', `#/projects/${at.project}/settings`, (view) => view.getByRole('article', { name: '项目 试跑' })],
   ['wiki', '#/wiki', (view) => view.getByRole('navigation', { name: '知识库工作区视图' }).getByRole('button', { name: /文档阅读/ })],
@@ -230,7 +231,8 @@ test("a message sent to a project's Router shows at once and gets its reply", as
   const trajectory = page.getByRole('dialog', { name: '这条消息的处理经过' });
   await expect(trajectory.getByText('发给负责人的本轮输入')).toBeVisible();
   await trajectory.getByText('发给负责人的本轮输入').click();
-  await expect(trajectory.locator('pre').first()).toContainText('冒烟：你好');
+  const input = trajectory.getByRole('group').filter({ has: page.getByText('发给负责人的本轮输入', { exact: true }) });
+  await expect(input.locator('pre').first()).toContainText('冒烟：你好');
   await page.keyboard.press('Escape');
   await expect(trajectory).toHaveCount(0);
   // The question a task is waiting on stands in the conversation too.

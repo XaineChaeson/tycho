@@ -160,7 +160,7 @@
   "know.wiki.accessPolicyDesc": "Control whether new projects can read this vault by default, and optionally restrict default access to shared folders so unrelated domain docs never bleed across projects.",
   "know.wiki.accessModeGrantedOnly": "Granted projects only",
   "know.wiki.accessModeAllProjects": "Read-only for all projects",
-  "know.wiki.accessDefaultAllBadge": "All projects (read-only)",
+  "know.wiki.accessDefaultAllBadge": "Default access for all projects",
   "know.wiki.accessDefaultPrefixesLabel": "Default readable path prefixes (optional)",
   "know.wiki.accessDefaultPrefixesPlaceholder": "e.g. env/, playbooks/ (leave blank for full vault)",
   "know.wiki.accessDefaultPrefixesHint": "Comma or newline separated. For example, setting env/, playbooks/ gives every new project shared infra guides while keeping domains/cluster/ scoped to granted projects.",

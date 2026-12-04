@@ -9,7 +9,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { t as translate } from '@shared/i18n.ts';
 import type { SseDeltaPayload, SseEventMap, SseEventName, SseTaskPayload } from '@shared/contracts/sse.ts';
 import { api, messageOf, post } from './api.ts';
-import { hasTurn, processing, summaryLine } from './conversation.ts';
+import { buildTurnChangesMap, hasTurn, isConfirmedTurnState, processing, summaryLine } from './conversation.ts';
 import { composeWithQuotes, MAX_COMPOSER_QUOTES, trimQuoteExcerpt, type ComposerQuote, type QuoteSourceKey } from './quotes.ts';
 import { composerReferenceKey, flattenComposerReferences, MAX_MESSAGE_REFERENCES } from '@shared/composer-references.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
@@ -24,7 +24,6 @@ const MAX_ATTACHMENTS = 8;
 const MAX_KEPT_CONVERSATIONS = 16;
 const MAX_BACKLOG_EVENTS = 250;
 const MAX_LIVE_MESSAGES = 200;
-const NO_CHANGES: TurnChanges = { changes: [], tasks: [] };
 const TASK_DRAFTS_STORAGE_KEY = 'tycho.taskDrafts';
 
 function loadTaskDrafts(): Map<string, string> {
@@ -256,10 +255,9 @@ export function createLive({
       // the picture ("since you last opened"); its rows are nobody's to show.
       if (state.focus === null) set({ lastUpdate: now() });
       else {
-        const turns = messages.filter(hasTurn);
         set({
           messages: new Map(messages.map((row) => [row.id, row])),
-          changes: new Map(turns.map(({ id }) => [id, committed[id] ?? NO_CHANGES])),
+          changes: buildTurnChangesMap(messages, committed),
           loaded: true,
           lastUpdate: now(),
         });
@@ -365,6 +363,7 @@ export function createLive({
     }
 
     const existing = state.messages.get(row.id);
+    if (existing?.direction === 'out' && existing.final === 1 && row.final === 0) return;
     // An unhydrated status update (`processing`/`processed`) must never wipe attachments or
     // references already attached to the known row.
     const merged: Message = existing === undefined ? row : {
@@ -376,7 +375,12 @@ export function createLive({
       ...(row.references === undefined && existing.references !== undefined ? { references: existing.references } : {}),
     };
     set({ messages: withBoundedMessage(state.messages, merged) });
-    if (hasTurn(merged)) refreshChanges(merged.id).catch(() => undefined);
+    if (hasTurn(merged)) {
+      const changeTarget = merged.turn_message_id && isConfirmedTurnState(merged.state)
+        ? merged.turn_message_id
+        : merged.id;
+      refreshChanges(changeTarget).catch(() => undefined);
+    }
   }
 
   // A draft says which request it answers, in which project, lead and segment: several projects'
@@ -400,7 +404,7 @@ export function createLive({
     }
     set({ changes });
     const turn = processing(state.messages.values());
-    if (turn) refreshChanges(turn.id).catch(() => undefined);
+    if (turn) refreshChanges(turn.turn_message_id ?? turn.id).catch(() => undefined);
   }
 
   function enqueueBacklog(mine: Round, entry: { key?: string; run: () => void }): void {

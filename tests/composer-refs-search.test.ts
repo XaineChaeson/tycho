@@ -111,10 +111,10 @@ async function searchSetup(t: TestContext) {
 
   const repoA = makeWikiRepo(t, [{ path: 'docs/quarter-a.md', title: '季度部署 A', body: 'A_WIKI' }]);
   const repoB = makeWikiRepo(t, [{ path: 'docs/quarter-b.md', title: '季度回滚 B', body: 'B_WIKI' }]);
-  const vaultA = f.ledger.wiki.createVault({ name: '搜索库 A', repo_path: repoA.dir, branch: 'main' }, OWNER).vault;
-  const vaultB = f.ledger.wiki.createVault({ name: '搜索库 B', repo_path: repoB.dir, branch: 'main' }, OWNER).vault;
-  f.ledger.wiki.grantProject(vaultA.id, { project_id: a, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
-  f.ledger.wiki.grantProject(vaultB.id, { project_id: b, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
+  const vaultA = (await f.ledger.wiki.createVault({ name: '搜索库 A', repo_path: repoA.dir, branch: 'main' }, OWNER)).vault;
+  const vaultB = (await f.ledger.wiki.createVault({ name: '搜索库 B', repo_path: repoB.dir, branch: 'main' }, OWNER)).vault;
+  await f.ledger.wiki.grantProject(vaultA.id, { project_id: a, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
+  await f.ledger.wiki.grantProject(vaultB.id, { project_id: b, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
 
   f.ledger.createTask({ projectId: a, title: '季度任务 A', goal: 'g', acceptance: 'a' }, USER);
   f.ledger.createTask({ projectId: b, title: '季度任务 B', goal: 'g', acceptance: 'a' }, USER);
@@ -201,8 +201,8 @@ test('Wiki 引用的浏览、搜索和发送以固定提交的项目范围与目
     page('docs/old.md', [projectId]), page('docs/other.md', [other]), page('outside/public.md', ['*']),
   ]);
   commitFiles(repo.dir, [page('docs/old.md', [other]), page('docs/other.md', [projectId])]);
-  const { vault } = ledger.wiki.createVault({ name: '项目可见性', repo_path: repo.dir }, OWNER);
-  ledger.wiki.grantProject(vault.id, { project_id: projectId, pinned_commit: repo.commit, path_prefixes: ['docs/'] }, OWNER);
+  const { vault } = await ledger.wiki.createVault({ name: '项目可见性', repo_path: repo.dir }, OWNER);
+  await ledger.wiki.grantProject(vault.id, { project_id: projectId, pinned_commit: repo.commit, path_prefixes: ['docs/'] }, OWNER);
   const refs = createComposerRefs(ledger, { localSkills: () => null });
   const scope = parseComposerScope('wiki')!;
   for (const query of ['', 'searchable']) {
@@ -215,7 +215,7 @@ test('Wiki 引用的浏览、搜索和发送以固定提交的项目范围与目
   await assert.rejects(pick('outside/public'), /Wiki 页面已不可用/);
 
   // Old indexes without a publication commit serve menu metadata from SQL.
-  ledger.wiki.grantProject(vault.id, { project_id: projectId, path_prefixes: ['docs/'] }, OWNER);
+  await ledger.wiki.grantProject(vault.id, { project_id: projectId, path_prefixes: ['docs/'] }, OWNER);
   force('UPDATE wiki_vault SET published_commit = NULL WHERE id = ?', vault.id);
   const live = await refs.catalogue(projectId, '', 0, scope);
   assert.deepEqual(live.wiki_pages.map(({ path }) => path), ['docs/other.md']);
@@ -229,7 +229,7 @@ test('Wiki 前缀、检索与固定提交：SQL 在截断前过滤，候选只�
     { path: 'docs/quarter.md', title: '季度部署', body: 'QUARTER_DOC' },
     { path: 'private/secret.md', title: '私有页', body: 'SECRET_DOC' },
   ]);
-  const vault = f.ledger.wiki.createVault({ name: '检索库', repo_path: repo.dir, branch: 'main' }, OWNER).vault;
+  const vault = (await f.ledger.wiki.createVault({ name: '检索库', repo_path: repo.dir, branch: 'main' }, OWNER)).vault;
   // Far more pages than a menu browses, all of them really in the repository at the commit the
   // grant will pin, plus one outside the granted prefix and one whose indexed path spells its
   // separators the Windows way.
@@ -243,7 +243,7 @@ test('Wiki 前缀、检索与固定提交：SQL 在截断前过滤，候选只�
   // The index moves on after the pin: the vault's rows now carry a newer commit, and the page
   // the pin does not hold is only in the index.
   const indexed = addCommit(repo.dir);
-  f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: pinned, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
+  await f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: pinned, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
   f.force('UPDATE wiki_vault SET published_commit = ? WHERE id = ?', indexed, vault.id);
   f.force('UPDATE wiki_page SET commit_sha = ? WHERE vault_id = ?', indexed, vault.id);
   // The rows an index would have written, without the sync that reads every body.
@@ -313,7 +313,7 @@ test('Wiki 前缀、检索与固定提交：SQL 在截断前过滤，候选只�
   );
 
   // Without a pin the two are the same commit, and one number says the whole truth.
-  f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
+  await f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
   const unpinned = (await catalogueOf(app, project, 'quarter')).wiki_pages[0]!;
   assert.equal(unpinned.commit, indexed);
   assert.equal(unpinned.indexed_commit, indexed);
@@ -336,11 +336,11 @@ test('项目钉住的固定提交说了算：之后新增的页既不是候选�
     { path: 'private/secret.md', title: '前缀外的页', body: 'SECRET' },
   ]);
   const pinned = repo.commit;
-  const vault = f.ledger.wiki.createVault({ name: '钉住库', repo_path: repo.dir, branch: 'main' }, OWNER).vault;
+  const vault = (await f.ledger.wiki.createVault({ name: '钉住库', repo_path: repo.dir, branch: 'main' }, OWNER)).vault;
   // A page added after the pin: the index has it, the commit the project reads at does not.
   const later = commitFiles(repo.dir, [{ path: 'docs/p249.md', title: '固定提交之后加的页', body: 'LATER' }]);
   insertPage(f, vault.id, 'docs/p249.md', '固定提交之后加的页', later);
-  f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: pinned, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
+  await f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: pinned, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
   const app = await consoleApp(t, { f });
 
   // The candidate list is the pin's pages inside the granted prefix, nothing else.
@@ -384,8 +384,8 @@ test('resolve 按身份定向校验：一条技能引用不读 Wiki，一条 Wik
   writeSkill(f.dir, 'probe-skill', '探针技能', '定向校验用');
   f.ledger.putSkillBinding('probe-skill', { enabled: true, loading: 'on_demand', project_ids: [project], roles: [], machine_ids: null }, USER);
   const repo = makeWikiRepo(t, [{ path: 'docs/probe.md', title: '探针页', body: 'PROBE' }]);
-  const vault = f.ledger.wiki.createVault({ name: '探针库', repo_path: repo.dir, branch: 'main' }, OWNER).vault;
-  f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false }, OWNER);
+  const vault = (await f.ledger.wiki.createVault({ name: '探针库', repo_path: repo.dir, branch: 'main' }, OWNER)).vault;
+  await f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false }, OWNER);
 
   let vaultListings = 0;
   let pageListings = 0;
@@ -428,16 +428,16 @@ test('提交路径记忆：同一 (仓库, 提交) 只问 git 一次，读不到
   const repo = makeWikiRepo(t, [{ path: 'docs/one.md', title: '一页', body: 'ONE' }]);
   const wiki = f.ledger.wiki;
 
-  const first = wiki.listMarkdownPathsAtCommit(repo.dir, repo.commit);
+  const first = await wiki.listMarkdownPathsAtCommit(repo.dir, repo.commit);
   assert.deepEqual([...first], ['docs/one.md']);
   // The second call answers with the same array, not a fresh `git ls-tree`.
-  assert.equal(wiki.listMarkdownPathsAtCommit(repo.dir, repo.commit), first);
+  assert.equal(await wiki.listMarkdownPathsAtCommit(repo.dir, repo.commit), first);
   // It is a memory of the answer, not an alias for the repository: with the repository gone the
   // remembered commit still answers, while a commit never read cannot and throws — which the
   // completion menu turns into "cannot verify this page", never into "this page does not exist".
   rmSync(repo.dir, { recursive: true, force: true });
-  assert.deepEqual([...wiki.listMarkdownPathsAtCommit(repo.dir, repo.commit)], ['docs/one.md']);
-  assert.throws(() => wiki.listMarkdownPathsAtCommit(repo.dir, 'a'.repeat(40)), /Git 操作失败/);
+  assert.deepEqual([...await wiki.listMarkdownPathsAtCommit(repo.dir, repo.commit)], ['docs/one.md']);
+  await assert.rejects(() => wiki.listMarkdownPathsAtCommit(repo.dir, 'a'.repeat(40)), /Git 操作失败/);
 });
 
 test('技能目录扫描有 2 秒记忆：补全答案可以滞后，派发路径不', async (t) => {
@@ -520,11 +520,11 @@ test('固定提交里的标题说了算：钉住之后改名的页仍用旧提�
   const project = f.ledger.createProject({ name: '固定标题', loginMode: 'all' }, USER);
   const repo = makeWikiRepo(t, [{ path: 'docs/handbook.md', title: '旧名字', body: '旧正文' }]);
   const pinned = repo.commit;
-  const vault = f.ledger.wiki.createVault({ name: '标题库', repo_path: repo.dir, branch: 'main' }, OWNER).vault;
+  const vault = (await f.ledger.wiki.createVault({ name: '标题库', repo_path: repo.dir, branch: 'main' }, OWNER)).vault;
   // The page is renamed after the pin; the index moves on with it.
   const indexed = commitFiles(repo.dir, [{ path: 'docs/handbook.md', title: '新名字', body: '新正文' }]);
-  f.ledger.wiki.syncVault(vault.id, OWNER);
-  f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: pinned, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
+  await f.ledger.wiki.syncVault(vault.id, OWNER);
+  await f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: pinned, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
   const app = await consoleApp(t, { f });
 
   assert.equal(f.ledger.wiki.pageRef(vault.id, 'docs/handbook')!.title, '新名字', '索引已经走到新提交');
@@ -550,7 +550,7 @@ test('固定提交里的标题说了算：钉住之后改名的页仍用旧提�
     [{ title: '旧名字', path: 'docs/handbook.md', commit: pinned, indexed_commit: pinned }],
   );
 
-  f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: indexed }, OWNER);
+  await f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: indexed }, OWNER);
   const before = f.count('message');
   const stale = await app.post('/api/messages', { text: '旧名字', project_id: project, references: [candidate] });
   assert.equal(stale.status, 400);
@@ -576,8 +576,8 @@ test('固定提交索引的两级缓存：热缓存不再问 git，落盘文件�
   const project = f.ledger.createProject({ name: '索引缓存', loginMode: 'all' }, USER);
   const repo = makeWikiRepo(t, [{ path: 'docs/one.md', title: '缓存页', body: 'CACHE' }]);
   const pinned = repo.commit;
-  const vault = f.ledger.wiki.createVault({ name: '缓存库', repo_path: repo.dir, branch: 'main' }, OWNER).vault;
-  f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: pinned, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
+  const vault = (await f.ledger.wiki.createVault({ name: '缓存库', repo_path: repo.dir, branch: 'main' }, OWNER)).vault;
+  await f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: pinned, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
   const app = await consoleApp(t, { f });
 
   assert.deepEqual((await catalogueOf(app, project)).wiki_pages.map(({ title }) => title), ['缓存页']);
@@ -612,8 +612,8 @@ test('scope 只查询当前需要的类别：不在 scope 里的分组一次都�
   f.ledger.createTask({ projectId: project, title: '范围任务', goal: 'g', acceptance: 'a' }, USER);
   f.ledger.nodePools.createPool({ id: 'scope-pool', name: '范围池', description: '', max_nodes: null, project_ids: [project] }, USER);
   const repo = makeWikiRepo(t, [{ path: 'docs/scope.md', title: '范围页', body: 'SCOPE' }]);
-  const vault = f.ledger.wiki.createVault({ name: '范围库', repo_path: repo.dir, branch: 'main' }, OWNER).vault;
-  f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false }, OWNER);
+  const vault = (await f.ledger.wiki.createVault({ name: '范围库', repo_path: repo.dir, branch: 'main' }, OWNER)).vault;
+  await f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false }, OWNER);
 
   const counts = { skills: 0, vaults: 0, pages: 0, meta: 0, tasks: 0, machines: 0, projectMachines: 0, pools: 0 };
   const counted = {
@@ -673,8 +673,8 @@ test('scope 走真实路由：context 不含技能，非法取值 400，空值�
   writeSkill(f.dir, 'scope-route', '路由技能', 'scope 用');
   f.ledger.putSkillBinding('scope-route', { enabled: true, loading: 'on_demand', project_ids: [project], roles: [], machine_ids: null }, USER);
   const repo = makeWikiRepo(t, [{ path: 'docs/route.md', title: '路由页', body: 'ROUTE' }]);
-  const vault = f.ledger.wiki.createVault({ name: '路由库', repo_path: repo.dir, branch: 'main' }, OWNER).vault;
-  f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false }, OWNER);
+  const vault = (await f.ledger.wiki.createVault({ name: '路由库', repo_path: repo.dir, branch: 'main' }, OWNER)).vault;
+  await f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false }, OWNER);
   const app = await consoleApp(t, { f });
 
   const skills = await catalogueOf(app, project, undefined, undefined, 'skills');
@@ -700,8 +700,8 @@ test('服务端用同一套模糊规则：?q=dpg 命中 deployment guide 的 Wik
   const f = fixture(t);
   const project = f.ledger.createProject({ name: '模糊', loginMode: 'all' }, USER);
   const repo = makeWikiRepo(t, [{ path: 'docs/deploy.md', title: 'deployment guide', body: 'DPG' }]);
-  const vault = f.ledger.wiki.createVault({ name: '模糊库', repo_path: repo.dir, branch: 'main' }, OWNER).vault;
-  f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false }, OWNER);
+  const vault = (await f.ledger.wiki.createVault({ name: '模糊库', repo_path: repo.dir, branch: 'main' }, OWNER)).vault;
+  await f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false }, OWNER);
   const app = await consoleApp(t, { f });
 
   // A browse holds it, so the filtered answer is a match and not "the group is empty anyway".
@@ -727,13 +727,13 @@ test('a pinned page survives removal and an earlier selection cannot follow a ch
   const f = fixture(t);
   const project = f.projectId;
   const repo = makeWikiRepo(t, [{ path: 'docs/original.md', title: 'Original', body: 'Old text' }]);
-  const vault = f.ledger.wiki.createVault({ name: 'History', repo_path: repo.dir, branch: 'main' }, OWNER).vault;
+  const vault = (await f.ledger.wiki.createVault({ name: 'History', repo_path: repo.dir, branch: 'main' }, OWNER)).vault;
   const grant = (commit: string) => f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: commit }, OWNER);
-  grant(repo.commit);
+  await grant(repo.commit);
   const app = await consoleApp(t, { f });
   git(repo.dir, 'rm', 'docs/original.md');
   const next = commitFiles(repo.dir, [{ path: 'docs/new.md', title: 'New', body: 'New text' }]);
-  f.ledger.wiki.syncVault(vault.id, OWNER);
+  await f.ledger.wiki.syncVault(vault.id, OWNER);
   const [picked] = (await catalogueOf(app, project, 'Original')).wiki_pages;
   assert.ok(picked);
   const send = () => app.post('/api/messages', { text: 'Picked', project_id: project, references: [picked] });
@@ -743,7 +743,7 @@ test('a pinned page survives removal and an earlier selection cannot follow a ch
   assert.match((await preview.json() as { body: string }).body, /Old text/);
   const delivered = await f.ledger.wiki.readPageForSession(vault.id, picked.page_id, { projectId: project, commit: picked.commit! });
   assert.match(delivered.body, /Old text/);
-  grant(next);
+  await grant(next);
   const before = f.count('message');
   const stale = await send();
   assert.equal(stale.status, 400);
@@ -758,8 +758,8 @@ test('search and the final browse page reach beyond 1000 rows in the Wiki and ta
   // A vault whose index holds 1000 rows besides the one real page, with no publication commit:
   // the menu then reads the SQL index, which is the path a page count of a thousand exercises.
   const repo = makeWikiRepo(t, [{ path: 'docs/first.md', title: 'First', body: 'FIRST' }]);
-  const vault = f.ledger.wiki.createVault({ name: '大库', repo_path: repo.dir, branch: 'main' }, OWNER).vault;
-  f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
+  const vault = (await f.ledger.wiki.createVault({ name: '大库', repo_path: repo.dir, branch: 'main' }, OWNER)).vault;
+  await f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
   for (let index = 0; index < 1000; index += 1) {
     insertPage(f, vault.id, `docs/p${String(index).padStart(4, '0')}.md`, index === 999 ? 'Last needle' : `Ordinary ${index}`, 'sha-index');
   }
@@ -780,7 +780,7 @@ test('search and the final browse page reach beyond 1000 rows in the Wiki and ta
 test('concurrent cold Wiki reads share asynchronous Git processes while the event loop advances', async (t) => {
   const f = fixture(t);
   const repo = makeWikiRepo(t, [{ path: 'docs/test.md', title: 'Pinned', body: 'Body' }]);
-  const vault = f.ledger.wiki.createVault({ name: 'Async', repo_path: repo.dir }, OWNER).vault;
+  const vault = (await f.ledger.wiki.createVault({ name: 'Async', repo_path: repo.dir }, OWNER)).vault;
   let processes = 0;
   let turns = 0;
   const hook = createHook({ init(_id, type) { if (type === 'PROCESSWRAP') processes++; } }).enable();
@@ -803,7 +803,7 @@ test('concurrent cold Wiki reads share asynchronous Git processes while the even
 test('Wiki snapshot readers accept commit objects and reject other Git object types', async (t) => {
   const f = fixture(t);
   const repo = makeWikiRepo(t, [{ path: 'manual.md', title: 'Manual', body: 'Example' }]);
-  const vault = f.ledger.wiki.createVault({ name: 'Object types', repo_path: repo.dir }, OWNER).vault;
+  const vault = (await f.ledger.wiki.createVault({ name: 'Object types', repo_path: repo.dir }, OWNER)).vault;
   const tree = git(repo.dir, 'rev-parse', 'HEAD^{tree}');
   assert.equal(tree.length, 40);
   await assert.rejects(f.ledger.wiki.readPageForSession(vault.id, 'manual', { commit: tree }));
@@ -817,9 +817,9 @@ test('Wiki snapshot readers accept commit objects and reject other Git object ty
 test('a mismatched Wiki pin rejects the request before Git or the metadata cache sees it', async (t) => {
   const f = fixture(t);
   const repo = makeWikiRepo(t, [{ path: 'manual.md', title: 'Manual', body: 'Example' }]);
-  const vault = f.ledger.wiki.createVault({ name: 'Pins', repo_path: repo.dir }, OWNER).vault;
+  const vault = (await f.ledger.wiki.createVault({ name: 'Pins', repo_path: repo.dir }, OWNER)).vault;
   const next = commitFiles(repo.dir, [{ path: 'added.md', title: 'Later', body: 'Example' }]);
-  f.ledger.wiki.grantProject(vault.id, { project_id: f.projectId, pinned_commit: repo.commit }, OWNER);
+  await f.ledger.wiki.grantProject(vault.id, { project_id: f.projectId, pinned_commit: repo.commit }, OWNER);
   let children = 0;
   const hook = createHook({ init(_id, type) { if (type === 'PROCESSWRAP') children++; } }).enable();
   try {

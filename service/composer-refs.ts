@@ -6,9 +6,9 @@ import {
   type DirectorySkill,
   type SkillDirectoryScan,
 } from '../shared/skill-catalog.ts';
-import { revisionForDirectorySkill } from './skill-catalog.ts';
+import { projectSkillMachines, revisionForDirectorySkill } from './skill-catalog.ts';
 import { poolAllowedForProject } from './node-pools.ts';
-import { wikiProjectMatches, wikiProjectReachesPath } from '../shared/wiki.ts';
+import { wikiPageVisibleToProject } from '../shared/wiki.ts';
 import { type WikiPageRef } from './wiki.ts';
 import type { NodePoolRecord } from '../shared/node-pools.ts';
 import {
@@ -213,7 +213,7 @@ function directorySkillAllowed(skill: DirectorySkill, machines: ReadonlyMap<stri
   const binding = skill.binding;
   return skill.managed_ledger_id === null && binding.enabled
     && (binding.project_ids === null || binding.project_ids.includes(projectId))
-    && (binding.machine_ids === null || binding.machine_ids.some((id) => machines.has(id)));
+    && projectSkillMachines(binding, machines)?.length !== 0;
 }
 
 // The slice a group answers with and whether anything is held back. One row past the page is
@@ -243,8 +243,7 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
   }
 
   const visiblePage = (vault: Vault, page: WikiPageRef) =>
-    page.status !== 'deprecated' && wikiProjectReachesPath(page.path, vault.grant.project_id, vault.effective_path_prefixes)
-      && wikiProjectMatches(page.projects, vault.grant.project_id);
+    wikiPageVisibleToProject(page, vault.grant.project_id, vault.effective_path_prefixes);
 
   function checkSelectedCommit(vault: Vault, wanted: ComposerWikiRef) {
     if (wanted.commit != null && wanted.commit !== vault.effective_commit) {

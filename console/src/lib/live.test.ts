@@ -634,3 +634,53 @@ test('Domain Lead attachments, quotes, and streaming deltas stay strictly isolat
   f.stream().emit('delta', { message_id: '', text: 'ghost' });
   expect(f.live.getState().messages.has('')).toBe(false);
 });
+
+test('snapshot keeps turn head changes on paginated missing-anchor pages, and SSE refreshes turn head changes', async () => {
+  const f = fixture((call) => {
+    if (call.path === '/api/messages?segment=s1&limit=50') {
+      return {
+        messages: [
+          { ...inbound('02', '热插一', 'processing'), turn_message_id: '01' },
+          reply('03', '01', '草稿中', 0),
+        ],
+        changes: {
+          '01': { changes: [{ action: 'task.create', at: 'x' }], tasks: [{ id: 't1', title: '跨页任务', state: 'queued' }] },
+        },
+      };
+    }
+    if (call.path === '/api/messages/01/changes') {
+      return {
+        changes: [{ action: 'task.create', at: 'x' }],
+        tasks: [{ id: 't1', title: '跨页任务', state: 'running' }],
+      };
+    }
+    return undefined;
+  });
+  await f.started();
+  await f.connected();
+
+  expect(f.live.getState().changes.get('01')?.tasks).toEqual([{ id: 't1', title: '跨页任务', state: 'queued' }]);
+
+  // Live steer ACK on `04` refreshes `/api/messages/01/changes`, not empty `/api/messages/04/changes`.
+  f.stream().emit('message', { ...inbound('04', '热插二', 'processing'), turn_message_id: '01' });
+  await tick();
+  expect(f.reads).toContain('/api/messages/01/changes');
+  expect(f.reads).not.toContain('/api/messages/04/changes');
+  expect(f.live.getState().changes.get('01')?.tasks[0]?.state).toBe('running');
+
+  // Task SSE update while only steered subordinate is `processing` also targets `01`.
+  const beforeTaskReads = f.reads.filter((path) => path === '/api/messages/01/changes').length;
+  f.stream().emit('task', { id: 't1', state: 'done' });
+  await tick();
+  expect(f.reads.filter((path) => path === '/api/messages/01/changes').length).toBeGreaterThan(beforeTaskReads);
+  expect(f.reads).not.toContain('/api/messages/02/changes');
+
+  // Requeue event clears turn_message_id back to null.
+  f.stream().emit('message', { ...inbound('04', '热插二', 'received'), turn_message_id: null });
+  expect(f.live.getState().messages.get('04')?.turn_message_id).toBeNull();
+
+  // Duplicate stale draft SSE message cannot downgrade an already finalized reply.
+  f.stream().emit('message', reply('03', '01', '最终定稿', 1));
+  f.stream().emit('message', reply('03', '01', '重放草稿', 0));
+  expect(f.live.getState().messages.get('03')).toMatchObject({ text: '最终定稿', final: 1 });
+});

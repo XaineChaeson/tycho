@@ -3768,6 +3768,7 @@ export function verifySnapshot(path: string): Map<string, string> {
 }
 
 function applyDurability(conn: DatabaseSync): void {
+  conn.exec('PRAGMA busy_timeout = 5000');
   conn.exec('PRAGMA synchronous=FULL');
   const { journal_mode: mode } = conn.prepare('PRAGMA journal_mode=WAL').get() as { journal_mode: string };
   const { synchronous } = conn.prepare('PRAGMA synchronous').get() as { synchronous: number };

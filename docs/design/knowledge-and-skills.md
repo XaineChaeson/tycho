@@ -115,7 +115,7 @@
 
 - **提交。** `proposeUpdate` 在按库串行的队列里建提议，钉住 `base_commit` 和 `base_mutation_version`；策略是 `auto_commit` 就直接提交（`applyChange`），否则等审批。
 - **基准变了不发布。** 索引到新提交时，基准页面变了的待批提议自动标 `stale`，写明"基准页面已更新至提交 …"（`syncVault`）。审批时也重跑一遍门禁，过不了就标 `stale`；没有可核实项目写权的提议（不是控制台来的）拒绝审批（`decideProposal`）。
-- **审批。** `decideProposal` 只处理 `pending`；`reject` 记理由和决定人。通过就在一个写事务里写文件、提交、标 `applied`、增量同步索引（`applyChange`）。提交信息带页面、理由和 `Tycho-Actor` / `Tycho-Project` / `Tycho-Policy` 三段 trailer。
+- **审批。** `decideProposal` 只处理 `pending`，拒绝时记录理由和决定人。批准后，`applyChange` 在对应的工作副本里提交页面，异步读取这次提交的变更，再用同一个账本事务把提议标为 `applied` 并更新页面索引。提交信息带页面、理由和 `Tycho-Actor` / `Tycho-Project` / `Tycho-Policy` 三段 trailer。
 - **推送。** `auto_push` 的库在提交后异步推 `remote_url`（`schedulePush`、`pushVault`）；失败写 `push_error` 等下次，不影响本地已生效的这一版。
 - **回退。** `revertCommit` 对某次提交跑 `git revert --no-edit`，再增量同步、按 `auto_push` 推送；工作副本必须干净且在发布分支上（`requireCleanBranch`）。
 - **控制台 `#/wiki`** 管：库的增删改与默认库、页面读者标记（常驻/按需）、目录写策略面板、按页 CAS 的提议列表与审批、最近提交变动流与一键 `Revert`（`POST /api/wiki/vaults/:id/revert`）、lint/巡检/同步/推送，以及项目授权（`can_propose` 加路径前缀、可选 `pinned_commit`）。
@@ -159,7 +159,7 @@
 - **lint**（`lintVault`）：逐页查断链（`[[wikilink]]` 没命中任何页面，算 error）、缺 `owner` 或 `scope`、`status: disputed`、超过 `review_after`、`deprecated` 却没写 `superseded_by`；增量时只查改动的页面和指向它的 1 跳反向链接（`syncVault` 之后调 `lintVault(vault.id, changed)`）。
 - **巡检**（`patrolVault` / `patrolAll`）：先按需同步远端，再全量 lint，把 `sync_error` / `push_error` 一起算进问题数，写 `last_patrol_at` / `last_patrol_issues` / `last_patrol_summary`。主机后台按 `wiki.patrolIntervalMs`（默认 6 小时，填 0 关闭）对全部库跑，`wiki.patrolSyncRemote`（默认开）决定巡检前拉不拉远端；不绑项目、不耗模型额度。手动入口是 `POST /api/wiki/patrol` 和控制台 `#/wiki`。
 - **同步**（`syncVault`）：从上次的 `published_commit` 到目标提交做增量索引（`git diff` 找出改动的 Markdown，逐个读 blob），维护每页的 `content_sha256`、`commit_sha`、`mutation_version`（只有内容变才加一）、`dirty`；远端分叉时报"分叉"，不做强推（`WIKI_FORK_CONFLICT_MARK`）。读历史提交走 `dataDir/wiki-pinned/<库>-<提交>.json` 的固定目录缓存（`pagesAtCommit`），不读脏工作区。
-- **推送**（`pushVault`）：把当前分支推到 `remote_url`；没配远端就明说推不了。`auto_push` 的库在每次提交后自动推，失败写 `push_error` 等下次。
+- **推送**（`pushVault`）：把当前分支推到 `remote_url`；没配远端就明说推不了。`auto_push` 的库在提交后和 Host 启动时共用后台推送队列。启动补推跳过已登记推送成功或已由目标远端跟踪分支包含的发布提交，失败写 `push_error`。推送成功入账后，若 `origin` 的拉取地址对应本次推送目标，主机会快进本地 `origin/<branch>` 跟踪引用；与并发同步冲突时保留同步结果。
 - **备份**（`service/wiki-backup.ts`）：对每个受管库做 `git bundle`，连同账本引用的提交（`published_commit`、授权的 `pinned_commit`、待批提议的 `base_commit`）一起打包；恢复时先验证每个 bundle 再安装，已有检出原样停到一边。
 
 ## 6. 迁移（一次性，显式操作）

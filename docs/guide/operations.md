@@ -49,7 +49,7 @@ tycho node service install
 
 > 备份包含 `ledger.db`、`backup.json` 与 `.tycho-backup` 标识；**不包含** `secrets/` 中的凭据与通道密钥。迁移到新机器后需在控制台重新填入托管凭据与企微 Secret。
 
-知识只剩主机数据目录里的一台 Git Markdown Wiki。默认那一台就是 `<dataDir>/wiki/`：`ensureDefaultVault` 在第一次需要时零配置建库（分支 `main`、对所有项目可读，目录前缀 `global/` 与 `projects/<项目编号>/`），这个目录里已经有别的东西就报错，不覆盖；项目自己的库登记在 `wikis/<编号>/`。库可以绑定远端（GitHub `owner/repo` 或主机上的 Git 地址）；绑定一个已有内容的远端时，远端领先就本地快进，本地领先就保留待推送的历史，两边各有独立提交会报分叉、要人工合并。`auto_push` 决定此后提交是否推送。
+知识只剩主机数据目录里的一台 Git Markdown Wiki。默认那一台就是 `<dataDir>/wiki/`：`ensureDefaultVault` 在第一次需要时零配置建库（分支 `main`、对所有项目可读，目录前缀 `global/` 与 `projects/<项目编号>/`），这个目录里已经有别的东西就报错，不覆盖；项目自己的库登记在 `wikis/<编号>/`。库可以绑定远端（GitHub `owner/repo` 或主机上的 Git 地址）；绑定一个已有内容的远端时，远端领先就本地快进，本地领先就保留待推送的历史，两边各有独立提交会报分叉、要人工合并。开启 `auto_push` 后，主机在提交后自动推送。升级迁移导出或停机前积压的本地发布提交，会在下次启动时后台补推。远端分叉时，主机保留两边的历史，并在 Wiki 页显示推送错误。
 
 每台托管的库各有一份 `git bundle`（备份目录里的 `wikis/<编号>.bundle`），清单在 `backup.json` 的 `wiki_bundles`。备份前会核对账本钉住的提交都在 bundle 里（已发布提交、授权锁定的提交、待审批提议的基准提交），缺一个就报错、不产出这份备份。bundle 保存 Git 已提交内容、分支与标签；工作区未提交的改动由仓库主人单独备份。
 

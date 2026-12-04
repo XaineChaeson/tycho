@@ -1538,12 +1538,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     nodePools.poolLocalLogins((executor) => (Object.hasOwn(ADAPTERS, executor) ? ownLoginTiersOf(ADAPTERS[executor]!) : undefined));
   const collaboration = createCollaboration(db, write, {
     onContractCoalescedNotice: (contract) => enqueueContractNotice(contract),
-    resolveRefContent: (sourceProjectId, refKind, sourceRefId, pinnedVersion): FrozenRefPayload => {
+    resolveRefContent: async (sourceProjectId, refKind, sourceRefId, pinnedVersion): Promise<FrozenRefPayload> => {
       const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
       if (refKind === 'wiki_page') {
         const parsed = parseWikiCitation(sourceRefId);
         if (!parsed) throw new InputError(`Wiki 页面引用须形如 wiki:<vault_id>/<page_id>：${sourceRefId}`);
-        const page = wiki.readPage(parsed.vaultId, parsed.pageId, { projectId: sourceProjectId, commit: pinnedVersion ?? parsed.commit });
+        const page = await wiki.readPage(parsed.vaultId, parsed.pageId, { projectId: sourceProjectId, commit: pinnedVersion ?? parsed.commit });
         const text = `# ${page.title}\n\n${page.body}`;
         return {
           title: page.title,

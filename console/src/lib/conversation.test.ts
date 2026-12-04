@@ -160,3 +160,269 @@ test('replies after midnight stay under their question and date dividers never j
     if (item.kind === 'date') expect(list[index + 1]!, `第 ${index + 1} 条分隔线后面没有东西`).toHaveProperty('at');
   });
 });
+
+test('eager-steered turn anchors final reply and task capsules after the last confirmed visible input', () => {
+  const tasks = [
+    { id: 't1', title: '任务一', state: 'queued' },
+    { id: 't2', title: '任务二', state: 'queued' },
+    { id: 't3', title: '任务三', state: 'queued' },
+  ];
+  const changes = new Map<string, TurnChanges>([
+    ['msg-1', { changes: tasks.map(() => ({ action: 'task.create', at: '2026-12-04T00:00:00Z' })), tasks }],
+  ]);
+  // Production reproduction order: reply minted after all 3 inputs.
+  const list = items([
+    inbound('msg-1', '主消息', { turn_message_id: 'msg-1' }),
+    inbound('msg-2', '热插一', { turn_message_id: 'msg-1' }),
+    inbound('msg-3', '热插二', { turn_message_id: 'msg-1' }),
+    reply('msg-4', 'msg-1', '合并答复'),
+  ], { changes });
+  expect(shape(list)).toEqual([
+    ['mine', '主消息'],
+    ['mine', '热插一'],
+    ['mine', '热插二'],
+    ['reply', '合并答复'],
+    ['capsules', 'tasks:msg-1'],
+  ]);
+  const capsuleItem = list[4];
+  expect(capsuleItem?.kind === 'capsules' ? capsuleItem.tasks.map((task) => task.id) : []).toEqual(['t1', 't2', 't3']);
+
+  // Also when streaming draft minted reply:<head> with an earlier ULID before msg-2/msg-3 were steered.
+  const earlyReply = items([
+    inbound('01', '主消息', { turn_message_id: '01' }),
+    reply('02', '01', '早起草后定稿'),
+    inbound('03', '热插一', { turn_message_id: '01' }),
+    inbound('04', '热插二', { turn_message_id: '01' }),
+  ], { changes: new Map([['01', changes.get('msg-1')!]]) });
+  expect(shape(earlyReply)).toEqual([
+    ['mine', '主消息'],
+    ['mine', '热插一'],
+    ['mine', '热插二'],
+    ['reply', '早起草后定稿'],
+    ['capsules', 'tasks:01'],
+  ]);
+});
+
+test('opening coalesced batches (internal and console) anchor reply and capsules after the last batched row', () => {
+  const internalBatch = items([
+    inbound('01', '事件一', { channel: 'internal', turn_message_id: '01' }),
+    inbound('02', '事件二', { channel: 'internal', turn_message_id: '01' }),
+    inbound('03', '事件三', { channel: 'internal', turn_message_id: '01' }),
+    reply('04', '01', '统一汇报'),
+  ]);
+  expect(shape(internalBatch)).toEqual([
+    ['note', '事件一'],
+    ['note', '事件二'],
+    ['note', '事件三'],
+    ['reply', '统一汇报'],
+  ]);
+
+  const consoleBatch = items([
+    inbound('11', '批次一', { channel: 'console', turn_message_id: '11' }),
+    inbound('12', '批次二', { channel: 'console', turn_message_id: '11' }),
+    reply('13', '11', '合并回复'),
+  ]);
+  expect(shape(consoleBatch)).toEqual([
+    ['mine', '批次一'],
+    ['mine', '批次二'],
+    ['reply', '合并回复'],
+  ]);
+});
+
+test('out-of-order SSE: draft before steer ACK shifts smoothly once ACK arrives, and approval cards stay in place', () => {
+  const m1 = inbound('01', '主问', { state: 'processing', turn_message_id: '01' });
+  const draft = reply('02', '01', '正在回复...', 0);
+  const approval = card('03', 'open');
+  const m2Queued = inbound('04', '追问一', { state: 'received', turn_message_id: null });
+
+  // Before steer ACK: m2 is still queued, so draft stays under m1 and m2 stays after it.
+  const beforeAck = items([m1, draft, m2Queued], { approvals: [approval] });
+  expect(shape(beforeAck)).toEqual([
+    ['mine', '主问'],
+    ['reply', '正在回复...'],
+    ['card', 'card:03'],
+    ['mine', '追问一'],
+  ]);
+  expect(beforeAck[1]).toMatchObject({ kind: 'reply', incomplete: false });
+
+  // After first ACK: approval stays at 03, draft moves after m2.
+  const m2Acked = inbound('04', '追问一', { state: 'processing', turn_message_id: '01' });
+  const afterAck1 = items([m1, draft, m2Acked], { approvals: [approval] });
+  expect(shape(afterAck1)).toEqual([
+    ['mine', '主问'],
+    ['card', 'card:03'],
+    ['mine', '追问一'],
+    ['reply', '正在回复...'],
+  ]);
+
+  // After second ACK and finalized reply.
+  const m3Acked = inbound('05', '追问二', { state: 'processed', turn_message_id: '01' });
+  const afterFinal = items([
+    { ...m1, state: 'processed' },
+    reply('02', '01', '全部答复', 1),
+    { ...m2Acked, state: 'processed' },
+    m3Acked,
+  ], { approvals: [approval] });
+  expect(shape(afterFinal)).toEqual([
+    ['mine', '主问'],
+    ['card', 'card:03'],
+    ['mine', '追问一'],
+    ['mine', '追问二'],
+    ['reply', '全部答复'],
+  ]);
+});
+
+test('rejected, requeued, and unverified messages never steal an earlier turn reply, even with stale turn_message_id', () => {
+  const list = items([
+    inbound('01', '第一轮主问', { state: 'processed', turn_message_id: '01' }),
+    inbound('02', '超时未确认', { state: 'unverified', turn_message_id: '01' }),
+    inbound('03', '被拒或退队', { state: 'received', turn_message_id: '01' }),
+    reply('04', '01', '第一轮答复'),
+    inbound('05', '退队后重取为主', { state: 'processed', turn_message_id: '05' }),
+    reply('06', '05', '第二轮答复'),
+  ]);
+  expect(shape(list)).toEqual([
+    ['mine', '第一轮主问'],
+    ['reply', '第一轮答复'],
+    ['mine', '超时未确认'],
+    ['unverified', 'unverified:02'],
+    ['mine', '被拒或退队'],
+    ['mine', '退队后重取为主'],
+    ['reply', '第二轮答复'],
+  ]);
+
+  // Re-taken as subordinate of a new turn 05 anchors 05's reply under the re-taken message.
+  const retaken = items([
+    inbound('01', '旧主', { state: 'processed', turn_message_id: '01' }),
+    reply('02', '01', '旧答'),
+    inbound('05', '新主', { state: 'processed', turn_message_id: '05' }),
+    inbound('06', '换轮重取', { state: 'processed', turn_message_id: '05' }),
+    reply('07', '05', '新答'),
+  ]);
+  expect(shape(retaken)).toEqual([
+    ['mine', '旧主'],
+    ['reply', '旧答'],
+    ['mine', '新主'],
+    ['mine', '换轮重取'],
+    ['reply', '新答'],
+  ]);
+});
+
+test('turn with zero tool calls or with task capsules and no reply text still anchors after last confirmed input', () => {
+  const noTools = items([
+    inbound('01', '问一', { turn_message_id: '01' }),
+    inbound('02', '问二', { turn_message_id: '01' }),
+    reply('03', '01', '纯文字答复'),
+  ]);
+  expect(shape(noTools)).toEqual([['mine', '问一'], ['mine', '问二'], ['reply', '纯文字答复']]);
+
+  const capsulesOnly = items([
+    inbound('01', '建个任务', { turn_message_id: '01' }),
+    inbound('02', '顺便加个参数', { turn_message_id: '01' }),
+  ], {
+    changes: new Map([
+      ['01', { changes: [{ action: 'task.create', at: '2026-12-04T00:00:00Z' }], tasks: [{ id: 't1', title: '探针', state: 'queued' }] }],
+    ]),
+  });
+  expect(shape(capsulesOnly)).toEqual([
+    ['mine', '建个任务'],
+    ['mine', '顺便加个参数'],
+    ['capsules', 'tasks:01'],
+  ]);
+});
+
+test('pagination missing anchor attaches reply and changes to last visible member, and orphan replies stay put', () => {
+  const changes = new Map<string, TurnChanges>([
+    ['01', { changes: [{ action: 'task.create', at: '2026-12-04T00:00:00Z' }], tasks: [{ id: 't1', title: '跨页任务', state: 'running' }] }],
+  ]);
+  // Head `01` scrolled off the page; `02` and `03` remain visible.
+  const activeDraft = items([
+    reply('01b', '01', '流式草稿', 0),
+    inbound('02', '热插一', { state: 'processing', turn_message_id: '01' }),
+    inbound('03', '热插二', { state: 'processing', turn_message_id: '01' }),
+  ], { changes });
+  expect(shape(activeDraft)).toEqual([
+    ['mine', '热插一'],
+    ['mine', '热插二'],
+    ['reply', '流式草稿'],
+    ['capsules', 'tasks:01'],
+  ]);
+  expect(activeDraft[2]).toMatchObject({ kind: 'reply', incomplete: false });
+
+  // Same missing-anchor draft when member is already settled (`processed`) is marked incomplete.
+  const cutoffDraft = items([
+    inbound('02', '热插一', { state: 'processed', turn_message_id: '01' }),
+    reply('03', '01', '截断草稿', 0),
+  ]);
+  expect(cutoffDraft[1]).toMatchObject({ kind: 'reply', incomplete: true });
+
+  // No visible member at all: orphan reply stays in original chronological position, deduplicated by id.
+  const orphan = items([
+    inbound('01', '别的话'),
+    reply('02', 'gone', '孤立回复'),
+    reply('02', 'gone', '孤立回复'),
+    inbound('03', '后面的话'),
+  ]);
+  expect(shape(orphan)).toEqual([
+    ['mine', '别的话'],
+    ['reply', '孤立回复'],
+    ['mine', '后面的话'],
+  ]);
+});
+
+test('a partial replay preserves expired attachments on the anchored reply', () => {
+  const answer = reply('03', '01', '回复');
+  const list = items([
+    inbound('01', '主问', { turn_message_id: '01' }),
+    inbound('02', '追问', { turn_message_id: '01' }),
+    { ...answer, expired_attachment_ids: ['img'] },
+    answer,
+  ]);
+  expect(list[2]).toMatchObject({ kind: 'reply', id: '03', expiredAttachmentIds: ['img'] });
+});
+
+test('duplicate SSE events dedupe by message id and never downgrade a final reply to a draft', () => {
+  const list = items([
+    inbound('01', '主问', { turn_message_id: '01' }),
+    inbound('01', '主问', { turn_message_id: '01' }),
+    inbound('02', '追问', { turn_message_id: '01' }),
+    reply('03', '01', '定稿回复', 1),
+    reply('03', '01', '旧草稿', 0),
+  ]);
+  expect(shape(list)).toEqual([
+    ['mine', '主问'],
+    ['mine', '追问'],
+    ['reply', '定稿回复'],
+  ]);
+  expect(list[2]).toMatchObject({ kind: 'reply', text: '定稿回复', incomplete: false });
+});
+
+test('segment and lead isolation prevent cross-scope turn anchoring, and legacy null turn_message_id falls back cleanly', () => {
+  const crossSegment = items([
+    inbound('01', '一段主问', { project_id: 'p1', segment_id: 's1', lead_id: null, turn_message_id: '01' }),
+    inbound('02', '二段串入', { project_id: 'p1', segment_id: 's2', lead_id: null, turn_message_id: '01' }),
+    { ...reply('03', '01', '一段答复'), project_id: 'p1', segment_id: 's1', lead_id: null },
+  ]);
+  expect(shape(crossSegment)).toEqual([
+    ['mine', '一段主问'],
+    ['reply', '一段答复'],
+    ['mine', '二段串入'],
+  ]);
+
+  const crossLead = items([
+    inbound('01', '分管甲主问', { project_id: 'p1', segment_id: 'sa', lead_id: 'lead-a', turn_message_id: '01' }),
+    inbound('02', '分管乙串入', { project_id: 'p1', segment_id: 'sb', lead_id: 'lead-b', turn_message_id: '01' }),
+    { ...reply('03', '01', '分管甲答复'), project_id: 'p1', segment_id: 'sa', lead_id: 'lead-a' },
+  ]);
+  expect(shape(crossLead)).toEqual([
+    ['mine', '分管甲主问'],
+    ['reply', '分管甲答复'],
+    ['mine', '分管乙串入'],
+  ]);
+
+  const legacyNull = items([
+    inbound('01', '老消息', { turn_message_id: null }),
+    reply('02', '01', '老答复'),
+  ]);
+  expect(shape(legacyNull)).toEqual([['mine', '老消息'], ['reply', '老答复']]);
+});

@@ -163,7 +163,7 @@ try {
 
   // What the chat box's `/` and `@` menus offer this project: skills, knowledge, Wiki pages,
   // files and a pool. Additive, and written as the owner's own changes.
-  const composer = seedComposerFixture(ledger, { dataDir, projectId });
+  const composer = await seedComposerFixture(ledger, { dataDir, projectId });
 
   console.log(JSON.stringify({
     url: `http://127.0.0.1:${service.port}`,

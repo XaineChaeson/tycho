@@ -160,7 +160,7 @@
   "know.wiki.accessPolicyDesc": "决定未显式授权的新项目能否默认只读此库，并可通过目录前缀限定默认可读范围，避免业务域文档串味。",
   "know.wiki.accessModeGrantedOnly": "仅显式授权项目",
   "know.wiki.accessModeAllProjects": "全项目默认只读",
-  "know.wiki.accessDefaultAllBadge": "全项目默认只读",
+  "know.wiki.accessDefaultAllBadge": "全项目默认可读",
   "know.wiki.accessDefaultPrefixesLabel": "默认可见目录前缀（可选）",
   "know.wiki.accessDefaultPrefixesPlaceholder": "例如：env/, playbooks/（留空代表全库）",
   "know.wiki.accessDefaultPrefixesHint": "逗号或换行分隔。例如填 env/, playbooks/ 后，所有新项目开箱即读通用环境规范，而 domains/cluster/ 等领域目录仅对显式授权项目开放。",

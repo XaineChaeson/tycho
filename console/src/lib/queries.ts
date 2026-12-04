@@ -222,6 +222,7 @@ export const skillSourcesQuery = {
 export const projectCollaborationQuery = (projectId: string) => ({
   queryKey: [PAGE, 'project-collaboration', projectId],
   queryFn: () => api<ProjectCollaborationPage>(`/api/projects/${encodeURIComponent(projectId)}/collaboration`),
+  refetchInterval: POLL_MS,
 });
 
 export const projectTeamQuery = (projectId: string, includeRetired = false) => ({
