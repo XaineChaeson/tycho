@@ -7,6 +7,7 @@
 import timers from 'node:timers/promises';
 import { ADAPTERS, supportsRouterSteer } from '../adapters/all.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
+import type { Usage } from '../adapters/types.ts';
 import type {
   LeadTurnSteerOutcome,
   NodeLeadTurnCredentialAnswer,
@@ -287,6 +288,21 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       && ((item as NodeLeadTurnSteerSettlement).reason === undefined || typeof (item as NodeLeadTurnSteerSettlement).reason === 'string'));
   }
 
+  // What the machine said this turn used. A client of 0.2.64 sends none at all — that is the
+  // field being absent, not a bad answer (docs/design/usage.md §2). What is present must be
+  // the whole shape the adapter writes: four counts and, where the executor named them, a
+  // model and a list price. A figure nobody stands behind is no figure.
+  function isValidUsage(value: unknown): value is Usage[] {
+    return Array.isArray(value) && value.every((item) => {
+      if (item === null || typeof item !== 'object') return false;
+      const each = item as Usage;
+      const counts = [each.inputTokens, each.outputTokens, each.cacheReadTokens, each.cacheWriteTokens];
+      return counts.every((count) => Number.isSafeInteger(count) && count >= 0)
+        && (each.model === undefined || typeof each.model === 'string')
+        && (each.listCostUsd === undefined || (typeof each.listCostUsd === 'number' && Number.isFinite(each.listCostUsd)));
+    });
+  }
+
   async function pollStatus(active: ActiveRemoteTurn, projectId: string, timeout: number) {
     let outcome: LeadPollOutcome = 'preflight_disconnected';
     let elapsed = 0;
@@ -308,7 +324,8 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           && (candidate.resumed === undefined || typeof candidate.resumed === 'boolean')
           && (candidate.confirmed_receipts === undefined || Array.isArray(candidate.confirmed_receipts)
             && candidate.confirmed_receipts.every((id) => typeof id === 'string'))
-          && (candidate.steer_outcomes === undefined || isValidSteerOutcomes(candidate.steer_outcomes))) {
+          && (candidate.steer_outcomes === undefined || isValidSteerOutcomes(candidate.steer_outcomes))
+          && (candidate.usage === undefined || isValidUsage(candidate.usage))) {
           status = candidate;
           outcome = candidate.state;
         } else {
@@ -462,6 +479,11 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
 
         let lastDraft = '';
         let runningReplies = 0;
+        // What the turn has reported using so far: the machine adds it up, so the last status
+        // seen is the fullest. It rides home with whatever ends the turn — a completed turn, an
+        // interrupted one, and one whose result the host stopped waiting for alike: what it
+        // used, it used (docs/design/usage.md §2).
+        let reportedUsage: Usage[] | undefined;
         while (!active.cancel.signal.aborted && performance.now() < bounds()) {
           const wake = active.pollWake.signal;
           const askedAt = performance.now();
@@ -491,6 +513,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
             lastInitSeen = true;
             active.initSeen = true;
           }
+          if (status.usage !== undefined && status.usage.length > 0) reportedUsage = status.usage;
           if (typeof status.executor_version === 'string' && status.executor_version.trim() !== '') {
             active.executorVersion = status.executor_version.trim();
           }
@@ -522,12 +545,14 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
               ok: true,
               replied: finalText.trim() !== '',
               finalText,
+              turnId,
               initSeen: status.init_seen ?? true,
               resumed: status.resumed ?? wasResumed,
               toolsAdmitted: leadTurnAuth.admittedCount(turnId),
               ...(status.exit_code !== undefined ? { exitCode: status.exit_code } : {}),
               ...(status.session_ref ? { sessionRef: status.session_ref } : {}),
               ...(typeof status.context_tokens === 'number' ? { contextTokens: status.context_tokens } : {}),
+              ...(reportedUsage ? { usage: reportedUsage } : {}),
             };
           }
           if (status.state === 'interrupted') {
@@ -535,10 +560,12 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
               ok: false,
               replied: false,
               interrupted: true,
+              turnId,
               initSeen: status.init_seen ?? lastInitSeen,
               resumed: status.resumed ?? wasResumed,
               toolsAdmitted: leadTurnAuth.admittedCount(turnId),
               ...(status.exit_code !== undefined ? { exitCode: status.exit_code } : {}),
+              ...(reportedUsage ? { usage: reportedUsage } : {}),
               error: status.error ?? '分管回合已中断',
             };
           }
@@ -546,10 +573,12 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
             return {
               ok: false,
               replied: false,
+              turnId,
               initSeen: status.init_seen ?? lastInitSeen,
               resumed: status.resumed ?? wasResumed,
               toolsAdmitted: leadTurnAuth.admittedCount(turnId),
               ...(status.exit_code !== undefined ? { exitCode: status.exit_code } : {}),
+              ...(reportedUsage ? { usage: reportedUsage } : {}),
               error: status.error ?? '分管回合执行失败',
             };
           }
@@ -568,9 +597,11 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
             ok: false,
             replied: false,
             interrupted: true,
+            turnId,
             initSeen: lastInitSeen,
             resumed: wasResumed,
             toolsAdmitted,
+            ...(reportedUsage ? { usage: reportedUsage } : {}),
             error: '分管回合已中断',
           };
         }
@@ -581,9 +612,11 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           ok: false,
           replied: false,
           outcomeUnknown: true,
+          turnId,
           initSeen: lastInitSeen,
           resumed: wasResumed,
           toolsAdmitted,
+          ...(reportedUsage ? { usage: reportedUsage } : {}),
           error: graceExpired ? '托管分管失联超过宽限期，回合结果待核实' : '分管托管回合超时，回合结果待核实',
         };
       } catch (error) {
