@@ -28,6 +28,7 @@ Tycho orchestrates the CLI agents you already use and pay for — **Claude Code*
 | When you need to… | What happens |
 | --- | --- |
 | Set a budget | Tasks default to `standard`. Choose `light` for routine work. Each login supplies the model and effort for its tiers. |
+| Check project access | Open **Knowledge & Contracts** to see the project's Wiki pages, directory skills and skills reported by its machines. Manage access on the global Wiki and Skills pages. |
 | Give a Worker context | In project chat, type `/` for skills or `@` for authorized Wiki pages, files, tasks, machines and pools. |
 | Retry a machine-hosted lead | If its machine never received the turn, the lead keeps the message and retries automatically. Open that lead in project chat to retry now. Other leads keep working. |
 | Check a machine | Open Machines to see Host-managed coverage and local CLI sign-in separately. The pool action count links to online members that need intervention. CLI update counts use the permanent-machine matrix. |

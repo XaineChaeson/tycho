@@ -359,6 +359,12 @@ export function wikiProjectReachesPath(path: string, projectId: string, prefixes
   return (room === null || room === projectId) && wikiPathMatchesPrefixes(path, prefixes);
 }
 
+export function wikiPageVisibleToProject(page: { path: string; status: string; projects?: string[] },
+  projectId: string, prefixes: readonly string[]): boolean {
+  return page.status !== 'deprecated' && wikiProjectReachesPath(page.path, projectId, prefixes)
+    && wikiProjectMatches(page.projects, projectId);
+}
+
 // Strips a leading Markdown `# H1` heading when it duplicates the page's canonical title so
 // editorial readers render a single clean document header without double-stacked titles.
 export function stripDuplicateLeadingH1(title: string, body: string): string {

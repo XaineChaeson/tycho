@@ -235,7 +235,7 @@ export function createSkillSources(db: Db, write: <T>(fn: () => T) => T, options
     return db.all<SkillSourceRow>('SELECT * FROM skill_source ORDER BY created_at ASC, rowid ASC');
   }
 
-  function otherOwnedSlugOwner(excludeId: string): Map<string, string> {
+  function ownedSlugSources(excludeId?: string): Map<string, string> {
     const map = new Map<string, string>();
     for (const row of listRows()) {
       if (row.id === excludeId || row.enabled !== 1) continue;
@@ -332,7 +332,7 @@ export function createSkillSources(db: Db, write: <T>(fn: () => T) => T, options
       return { synced: [...desired.keys()].sort(), skipped: [], linksChanged: false };
     }
     mkdirSync(options.skillsDir, { recursive: true });
-    const otherOwners = otherOwnedSlugOwner(sourceId);
+    const otherOwners = ownedSlugSources(sourceId);
     const synced: string[] = [];
     const skipped: SkippedSkillItem[] = [];
     let linksChanged = false;
@@ -486,6 +486,7 @@ export function createSkillSources(db: Db, write: <T>(fn: () => T) => T, options
   }
 
   return {
+    ownedSlugSources,
     listSources(): SkillSource[] {
       return listRows().map(rowToView);
     },

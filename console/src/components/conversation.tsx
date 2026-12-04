@@ -4,6 +4,7 @@
 import { AppWindow, BookOpen, Cpu, Download, FileText, Layers, ListTodo, Paperclip, Quote, Sparkles, Waypoints, Zap } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
+import { wikiPagePath } from '@/lib/wiki-path';
 import { composerReferenceDisplayName, composerReferenceKey } from '@shared/composer-references.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
 import { ACTION_TEXT, taskLine } from '@shared/labels.ts';
@@ -305,7 +306,7 @@ export function referencePath(reference: ComposerReference): string | null {
     // The vault, the page and the commit this project reads it at all ride along: the reader opens
     // the page the badge names, and reads the version the Lead was given rather than the current
     // index. A page with no fixed commit (nothing pinned, nothing published) leaves it out.
-    case 'wiki': return `/wiki?vault=${encodeURIComponent(reference.vault_id)}&page=${encodeURIComponent(reference.page_id)}${reference.commit ? `&commit=${encodeURIComponent(reference.commit)}` : ''}`;
+    case 'wiki': return wikiPagePath(reference.vault_id, reference.page_id, reference.commit);
     case 'task': return `/task/${reference.id}`;
     case 'machine': return `/machines?machine=${encodeURIComponent(reference.id)}`;
     case 'pool': return `/machines?pool=${encodeURIComponent(reference.id)}`;

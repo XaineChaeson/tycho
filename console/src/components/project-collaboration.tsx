@@ -1,12 +1,10 @@
-// Project Collaboration tab (Project › Collaboration):
-// - Authorized Domain Wiki vaults linked to this project
-// - Intra-project task artifact contracts (producer -> consumer) with delivery, blocking, and bounded clarification
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeftRight, BookOpen, FileCheck2, MessageSquareWarning, Plus, Trash2 } from 'lucide-react';
+import { ArrowLeftRight, FileCheck2, MessageSquareWarning, Plus, Trash2 } from 'lucide-react';
 import { useId, useMemo, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { TASK_CONTRACT_STATUS_LABELS, type TaskContract } from '@shared/collaboration.ts';
 import { Empty, Field, Mono, Note, Problem, Rows, SectionTitle } from '@/components/bits';
+import { ProjectKnowledge } from '@/components/project-knowledge';
 import { PageLead } from '@/components/page';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -208,48 +206,13 @@ export function ProjectCollaboration({ projectId }: { projectId: string }) {
   if (isPending) return <Note>{t('common.loading')}</Note>;
   if (error) return <Problem role="alert">{error.message}</Problem>;
 
-  const wikiVaults = data?.wiki_vaults ?? [];
-  const contracts = data?.contracts ?? [];
+  const { contracts } = data;
 
   return (
     <div className="grid grid-cols-1 gap-8">
       <PageLead className="mb-0">{t('proj.collab.lead')}</PageLead>
 
-      <section aria-label={t('proj.collab.wikiTitle')} className="grid gap-2.5">
-        <SectionTitle
-          count={wikiVaults.length}
-          action={<Link to="/wiki" className="text-xs text-link no-underline hover:underline">{t('proj.collab.wikiManageLink')}</Link>}
-        >
-          {t('proj.collab.wikiTitle')}
-        </SectionTitle>
-        <Note className="-mt-1 text-xs">{t('proj.collab.wikiHint')}</Note>
-        {wikiVaults.length > 0 ? (
-          <Rows>
-            <ul className="divide-y divide-border">
-              {wikiVaults.map((vault) => (
-                <li key={vault.id} className="flex flex-wrap items-center gap-2 px-3.5 py-2.5 text-xs">
-                  <BookOpen className="size-4 text-muted-foreground" aria-hidden="true" />
-                  <span className="text-sm font-semibold text-foreground">{vault.name}</span>
-                  {vault.access_source === 'default_all' ? (
-                    <Badge tone="plain">{t('know.wiki.accessDefaultAllBadge')}</Badge>
-                  ) : (
-                    <Badge tone={vault.grant.can_propose ? 'waiting' : 'plain'}>
-                      {vault.grant.can_propose ? t('know.wiki.grantCanProposeBadge') : t('know.wiki.grantReadOnly')}
-                    </Badge>
-                  )}
-                  {vault.effective_path_prefixes && vault.effective_path_prefixes.length > 0 ? (
-                    <Mono className="text-[11px]">{vault.effective_path_prefixes.join(', ')}</Mono>
-                  ) : null}
-                  <span className="text-muted-foreground">{t('know.wiki.pagesCount', { count: vault.page_count })}</span>
-                  {vault.effective_commit ? <Mono className="text-[11px]">{vault.effective_commit.slice(0, 8)}</Mono> : null}
-                </li>
-              ))}
-            </ul>
-          </Rows>
-        ) : (
-          <Note className="text-xs">{t('proj.collab.wikiEmpty')}</Note>
-        )}
-      </section>
+      <ProjectKnowledge projectId={projectId} access={data} />
 
       <section aria-label={t('proj.collab.contractsTitle')} className="grid gap-3">
         <SectionTitle

@@ -23,7 +23,7 @@ import type { DiagnosticLevel, FileChange, ModelInfo, NormalizedEvent, Tier, Too
 import type { RetiredTier } from '@shared/logins.ts';
 import type { SourceView, SnapshotSource, TaskSourceView } from '@shared/sources.ts';
 import type { WikiGrant, WikiPage, WikiPageStatus, WikiProposal, WikiVault } from '@shared/wiki.ts';
-import type { TaskContract } from '@shared/collaboration.ts';
+import type { ProjectKnowledgeAccess, TaskContract } from '@shared/collaboration.ts';
 
 export type { DiagnosticLevel, FileChange, Lost, ModelInfo, NormalizedEvent, ReviewGateInfo, RouterState, Tier, ToolCall, ToolCategory, ToolOutput };
 
@@ -1469,20 +1469,9 @@ export interface WikiConsolePage {
   };
 }
 
-export interface ProjectWikiVault extends WikiVault {
-  grant: WikiGrant;
-  access_source?: 'grant' | 'default_all';
-  effective_path_prefixes?: string[];
-  effective_commit: string | null;
-  page_count: number;
-}
-
 export type { SkillSource, SkillSourceSyncResult, SkippedSkillItem } from '@shared/skill-sources.ts';
 
-export interface ProjectCollaborationPage {
-  // The task contracts inside one project. Cross-project references are gone with the
-  // ledger table that held them, so a page that reads this gets contracts and nothing else.
+export interface ProjectCollaborationPage extends ProjectKnowledgeAccess {
   contracts: TaskContract[];
   task_titles?: Record<string, string>;
-  wiki_vaults: ProjectWikiVault[];
 }

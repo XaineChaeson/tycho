@@ -35,6 +35,7 @@ import { WIKI_MCP, wikiMcpInstructions } from '../shared/wiki.ts';
 import { assertSteady } from './degraded.ts';
 import { ConfigConflict, ConfirmationRequired, DegradedError, InputError, RevisionConflict } from './errors.ts';
 import { createComposerRefs, parseComposerScope } from './composer-refs.ts';
+import { projectKnowledgeAccess } from './project-knowledge.ts';
 import { composerRequestReferences, countComposerReferences, groupComposerReferences, parseMessageReferences, type ComposerReference, type ComposerReferences } from '../shared/composer-references.ts';
 import { hostZone } from './schedule.ts';
 import type { Inbounds } from './inbound.ts';
@@ -6456,8 +6457,9 @@ export function createHttp(options: HttpOptions) {
     // Intra-project task artifact contracts
     {
       method: 'GET', path: '/api/projects/:id/collaboration', outside: true,
-      handle: ({ response, params: [id] }) => {
+      handle: async ({ response, params: [id] }) => {
         ledger.getProject(id!);
+        const knowledge = await projectKnowledgeAccess(ledger, id!, options.nodes);
         const contracts = ledger.collaboration.listTaskContracts({ projectId: id! });
         const taskTitles: Record<string, string> = {};
         for (const contract of contracts) {
@@ -6473,7 +6475,7 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, {
           contracts,
           task_titles: taskTitles,
-          wiki_vaults: ledger.wiki.listProjectVaults(id!),
+          ...knowledge,
         });
       },
     },
