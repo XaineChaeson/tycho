@@ -168,6 +168,7 @@ test('listRecentResumableTasks returns recent done tasks with session_ref and ex
   assert.deepEqual(list[0], {
     id: t1.task.id,
     title: t1.task.title,
+    state: 'done',
     executor: 'claude',
     machine_id: 'h1',
     closed_at: f.task(t1.task.id).closed_at,

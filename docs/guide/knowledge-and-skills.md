@@ -160,6 +160,8 @@ Host 内置后台周期巡检，**不绑定具体项目、也不消耗任何模�
 
 项目来自调用方，不由工具参数放宽；复核轮只给 `read`。
 
+负责人的编排 MCP 还提供任务与机器操作。常驻执行线程用 `create_task` 或 `update_task` 的 `pin_thread` 置顶，用 `continue_task` 续跑。退池时可传 `keep_external: true`，已注销节点可用 `confirm_machine_retained` 登记保留外部实例。详见[执行线程与验收](architecture.md#一项任务怎样通过验收)和[算力池节点](accounts-and-nodes.md)。
+
 ### 3. 为 Tycho 之外的 CLI 会话接入（Streamable HTTP / Stdio）
 
 如果你在终端直接启动 `Claude Code`、`Codex`、`Gemini (agy)` 或 `dsh`，可通过 **Streamable HTTP MCP** 或本地 **Stdio MCP** 让这个会话读同一套授权 Wiki：

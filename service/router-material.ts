@@ -221,6 +221,7 @@ export function routerMaterial(
       const verdict = task.verdict_json === null ? null : (JSON.parse(task.verdict_json) as VerdictRecord);
       yield JSON.stringify({
         id: task.id, title: task.title, state: task.state, reason: task.reason, revision: task.revision,
+        ...(task.thread_pinned ? { thread_pinned: true } : {}),
         ...(task.wake_at === null ? {} : { wake_at: task.wake_at }),
         parent_id: task.parent_id,
         tier: task.tier, login_id: loginName(task.login_id),
@@ -338,7 +339,7 @@ export function routerMaterial(
     { heading: lead !== null ? '## 本分管未结束任务' : hasLeads ? '## 总负责人直管未结束任务' : '## 未结束任务', items: tasks(), rest: '其余未结束任务用 list_tasks（next 填 after）或 get_task 读' },
     ...(recentResumable.length > 0
       ? [{
-        heading: '## 近期可续接线程（done，保留原会话，可用 continue_task 续跑）',
+        heading: '## 近期可续接线程（置顶的 ready 或 done，以及近期 done，可用 continue_task 续跑）',
         items: recentResumable.map((item) => JSON.stringify(item)),
         rest: '其余已完成任务用 list_tasks（states 填 ["done"]）查',
       }]

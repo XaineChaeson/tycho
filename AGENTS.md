@@ -4,6 +4,9 @@
 
 ## 原则
 
+- **常驻执行线程。** 一次性交付用 `create_task`；长期职责用 `create_task` 或 `update_task` 的 `pin_thread` 置顶，`continue_task` 续接并收简明回执。上下文过长时用原生 Harness 压缩，或取消置顶后用 `conclude_thread` 归档已完成的线程。
+- **退池保留外部实例。** `retire_pool_node(keep_external: true)` 通过安全闸门后登记意图，在节点注销时确认保留。已注销节点可用 `confirm_machine_retained` 补记。保留与销毁按本项目的池或临时节点归属授权，保留事实只写既有 `machine.external_retained` 审计。
+
 - **任务与派发**（[派发档位与跨模型独立复核](docs/design/roles-and-tiers.md)，账本 v61）。任务默认 standard，可选 light；按目标选机、选池和挂载 Skill。常规修复由原 Worker 核实边界与接口。可逆决策自主推进，独立复核默认关闭，开启时按绑定产物排除作者执行器；项目 grants 和主人拍板决定验收与外部副作用。
 - **跨执行器通用能力一律收口到 `ADAPTERS` 契约，核心编排层禁止写死执行器名称。** 负责人回合内实时插入能力（`routerSteer: RouterSteerCapability`，类型定义在 `shared/adapter-types.ts`，`Adapter` 必填）在 `adapters/` 为全部 4 个执行器显式声明：`codex`（`app-server` `turn/steer`）与 `gemini`（`agy acp --stdio` `>= 1.5.0` 并发 `session/prompt`）声明 `supported: true`；`claude`（`stream-json` 拒绝 `control_request` `steer`）与 `dsh`（未开启 `canRoute`，headless 单次退出且 ACP 拒绝并发 `session/prompt`）声明 `supported: false` 并附上游协议原因。`service/session-host.ts`、`node/lead-turn.ts`、`service/remote-lead-turns.ts` 统一经 `routerSteerCapability()` / `supportsRouterSteer()` 判定；`scripts/check-architecture.ts`（`no-hardcoded-steer-executor`、`require-adapter-router-steer`、`no-new-orchestration-executor-branch`）与 `tests/router-steer-conformance.test.ts` 对此执行机械门禁。新增任何跨执行器通用能力均须按此模式在 `Adapter` 显式表态，严禁只适配单个执行器或在编排层写 `executor === '...'` 门禁。
 
