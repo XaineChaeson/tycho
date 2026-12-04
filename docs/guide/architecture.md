@@ -61,7 +61,7 @@ Tycho 的所有状态变更遵循几条硬工程纪律：
 | `~/.tycho/host/wiki/` | 默认本地 Git Wiki，由主机创建和备份 | **永久保留** |
 | `~/.tycho/host/wikis/` | Host 托管的私有 Git 领域 Wiki 仓库副本（唯一事实源，自动同步与定期巡检） | **永久保留** |
 
-通过环境变量 `TYCHO_DATA` 可自定义数据目录。关于 L0–L3 四层知识、领域 Wiki 与跨项目协作的完整机制，详见 [知识库、领域 Wiki、技能分发与 MCP](knowledge-and-skills.md)。
+通过环境变量 `TYCHO_DATA` 可自定义数据目录。在控制台打开项目的「知识与契约」可核对项目当前可读的 Wiki 与可用的技能。详见[知识库、领域 Wiki、技能分发与 MCP](knowledge-and-skills.md)。
 
 ## 安全模型与信任边界
 

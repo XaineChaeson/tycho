@@ -25,6 +25,8 @@ import {
   isGitHubHttpsUrl,
   isGlobalWikiPage,
   wikiProjectMatches,
+  wikiPageVisibleToProject,
+  wikiCitation,
   WIKI_FORK_CONFLICT_MARK,
   type WikiFrontmatter,
   type WikiWriteGovernance,
@@ -556,7 +558,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       writeRules: parseWriteRules(row.write_rules_json) };
   }
 
-  function vaultOf(row: VaultRow): WikiVault {
+  function vaultOf(row: VaultRow): WikiVault & WikiWriteGovernance {
     return { ...baseVault(row), ...governance(row) };
   }
 
@@ -718,6 +720,9 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     const pending = pendingTrees.get(key);
     if (pending) return pending;
     const loading = loadTree(vaultId, repo, commit).then((pages) => {
+      // An ID citation must resolve to one path, including in indexes saved by an older host.
+      const ids = new Set(pages.map(page => page.page_id));
+      if (ids.size !== pages.length) throw new InputError('Wiki 提交中的页面编号重复，无法唯一确定引用');
       cachedTrees.set(key, pages);
       if (cachedTrees.size > REMEMBERED_PINNED_INDEXES) cachedTrees.delete(cachedTrees.keys().next().value!);
       return pages;
@@ -1281,6 +1286,11 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     return { patrolled_at: patrolledAt, total_issues: totalIssues, vaults: results };
   }
 
+  function writablePrefixes(access: EffectiveAccess): string[] | null {
+    if (access.can_propose) return access.path_prefixes;
+    return access.own_room_prefix === null ? null : [access.own_room_prefix];
+  }
+
   function projectVaultGrants(projectId: string) {
     return db.all<VaultRow>('SELECT * FROM wiki_vault ORDER BY created_at DESC').flatMap((vault) => {
       const access = effectiveProjectAccess(vault, projectId);
@@ -1288,8 +1298,23 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         ...vaultOf(vault), grant: access.grant, access_source: access.source,
         effective_path_prefixes: access.path_prefixes, effective_commit: access.pinned_commit ?? vault.published_commit,
         own_room_writable: access.own_room_prefix !== null,
+        write_path_prefixes: writablePrefixes(access),
       }] : [];
     });
+  }
+
+  function projectWriteRules(vault: ReturnType<typeof projectVaultGrants>[number], projectId: string) {
+    const writable = vault.write_path_prefixes;
+    if (writable === null) return [];
+    const rules = resolvedWriteRules(vault.writeRules, projectId);
+    const prefixes = new Set<string>();
+    for (const { prefix } of rules) {
+      if (wikiProjectReachesPath(prefix, projectId, writable)) prefixes.add(prefix);
+      else for (const scope of writable) {
+        if (wikiProjectReachesPath(scope, projectId, [prefix])) prefixes.add(scope);
+      }
+    }
+    return [...prefixes].map(prefix => ({ prefix, policy: policyAt(prefix, rules, vault.defaultWritePolicy) }));
   }
 
   function requireProposal(id: string): ProposalRow {
@@ -1311,28 +1336,33 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     if (!project) return;
     const access = effectiveProjectAccess(vault, project);
     if (!access) throw new InputError('项目没有向 Wiki 知识库提交修订提议的权限');
-    if (access.can_propose) {
-      // A whole-vault write grant reaches every path that is shared, and no other project's room.
-      if (!wikiProjectReachesPath(path, project, access.path_prefixes)) throw new InputError('项目的目录授权未覆盖路径：' + path);
-      return;
-    }
-    if (access.own_room_prefix === null || !wikiProjectReachesPath(path, project, [access.own_room_prefix])) {
+    const prefixes = writablePrefixes(access);
+    if (prefixes === null || !wikiProjectReachesPath(path, project, prefixes)) {
+      if (access.can_propose) throw new InputError('项目的目录授权未覆盖路径：' + path);
       throw new InputError('项目没有向 Wiki 知识库提交修订提议的权限');
     }
   }
 
-  function pathPolicy(vault: VaultRow, path: string, project: string | null | undefined): WikiWritePolicy {
-    const governanceRules = governance(vault);
+  function resolvedWriteRules(rules: WikiWriteGovernance['writeRules'], project: string | null | undefined) {
+    return project ? rules.map(({ prefix, policy }) => ({ prefix: prefix.replaceAll('{project_slug}', project), policy })) : rules;
+  }
+
+  function policyAt(path: string, rules: WikiWriteGovernance['writeRules'], fallback: WikiWritePolicy): WikiWritePolicy {
     let longest = -1;
-    let policy = governanceRules.defaultWritePolicy;
-    for (const rule of governanceRules.writeRules) {
-      const prefix = project ? rule.prefix.replaceAll('{project_slug}', project) : rule.prefix;
+    let policy = fallback;
+    for (const rule of rules) {
+      const prefix = rule.prefix;
       if (prefix.length > longest && wikiPathMatchesPrefixes(path, [prefix])) {
         longest = prefix.length;
         policy = rule.policy;
       }
     }
     return policy;
+  }
+
+  function pathPolicy(vault: VaultRow, path: string, project: string | null | undefined): WikiWritePolicy {
+    const policy = governance(vault);
+    return policyAt(path, resolvedWriteRules(policy.writeRules, project), policy.defaultWritePolicy);
   }
 
   async function checkUpdate(vault: VaultRow, fields: UpdateInput, path: string, content: string, rationale: string) {
@@ -1828,6 +1858,33 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     },
 
     projectVaultGrants,
+    async projectVaultAccess(projectId: string) {
+      // Like the Worker, resolve page identities in the immutable tree of the effective commit.
+      const trees = new Map<string, WikiPageRef[]>();
+      await Promise.all(projectVaultGrants(projectId).map(async vault => {
+        const commit = vault.effective_commit;
+        if (!commit) return;
+        try { trees.set(vault.id + ':' + commit, await pagesAtCommit(vault.id, vault.repo_path, commit)); }
+        catch { /* Keep the count unknown; Git's error can contain private paths or credentials. */ }
+      }));
+      // Grants and pins can change while Git is reading. Filter only under the current grant.
+      return projectVaultGrants(projectId).map(vault => {
+        const { id, name, is_default, grant, effective_commit, effective_path_prefixes } = vault;
+        const refs = trees.get(id + ':' + effective_commit);
+        const pages = refs?.filter(page => wikiPageVisibleToProject(page, projectId, effective_path_prefixes));
+        const resident = (pages ?? []).filter(page => page.loading === 'resident').map(({ page_id, path, title, summary }) =>
+          ({ page_id, path, title, summary, cite: wikiCitation(id, page_id, effective_commit) }));
+        return {
+          id, name, is_default, access_source: vault.access_source, effective_commit,
+          all_shared_paths: effective_path_prefixes.length === 0,
+          effective_path_prefixes: effective_path_prefixes.filter(prefix => wikiProjectReachesPath(prefix, projectId, [])),
+          grant: { can_propose: grant.can_propose }, own_room_writable: vault.own_room_writable,
+          write_policy: vault.defaultWritePolicy, write_rules: projectWriteRules(vault, projectId),
+          page_count: pages?.length ?? null, resident, on_demand: pages ? pages.length - resident.length : null,
+          sync_error: vault.sync_error !== null, push_error: vault.push_error !== null,
+        };
+      });
+    },
     listProjectVaults(projectId: string) {
       return projectVaultGrants(projectId).map((vault) => {
         const params: (string | number)[] = [];

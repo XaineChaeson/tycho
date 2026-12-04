@@ -497,6 +497,11 @@ export function applicableDirectorySkills(
   return matched;
 }
 
+// A project-wide reader has no selected machine. Show only bindings a machine in its range could use.
+export function projectSkillMachines(binding: SkillRegistryBinding, machines: { has(id: string): boolean }): string[] | null {
+  return binding.machine_ids === null ? null : binding.machine_ids.filter(id => machines.has(id));
+}
+
 // Deterministic, filesystem-safe directory name a migration gives a skill it places on disk.
 export function slugForLedgerEntry(title: string, id: string): string {
   const suffix = id.toLowerCase().replace(/[^a-z0-9]/g, '').slice(-6) || 'ledger';
