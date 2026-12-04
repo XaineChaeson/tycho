@@ -848,27 +848,9 @@ export interface NodeExecutorReport {
   executors: NodeExecutorStatus[];
 }
 
-// What tycho puts into each executor's own global instruction entry on a machine
-// (docs/design/knowledge-and-skills.md §4.3): the owner's global resident knowledge for any role.
-// The host renders it; the machine only adds the header and writes it where each of its
-// executors reads it. `digest` names this content: the machine reports it back once it has
-// applied it, and a file it wrote carries it, so the same content is never written twice.
-export interface EntryPublisherSource { hostname: string; port: number }
-export type EntryPublisher = { id: string; source?: EntryPublisherSource } | { problem: string };
-export function isEntryPublisherSource(value: unknown): value is EntryPublisherSource {
-  if (typeof value !== 'object' || value === null) return false;
-  const source = value as Partial<EntryPublisherSource>;
-  return typeof source.hostname === 'string' && /^[\p{L}\p{N}_.:-]{1,253}$/u.test(source.hostname) && Number.isInteger(source.port) && source.port! > 0 && source.port! <= 65535;
-}
+// The publication set has an identity of its own, minted once per data directory.
+export type EntryPublisher = { id: string } | { problem: string };
 export const isEntryPublisherId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
-export function entryPublisherOf(value: unknown): EntryPublisher {
-  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-    const raw = value as { id?: unknown; source?: unknown; problem?: unknown };
-    if (isEntryPublisherId(raw.id)) return { id: raw.id, ...(isEntryPublisherSource(raw.source) ? { source: { hostname: raw.source.hostname, port: raw.source.port } } : {}) };
-    if (typeof raw.problem === 'string' && raw.problem.trim() !== '') return { problem: raw.problem };
-  }
-  return { problem: t('sh.nodeProtocol.entryPublisherInvalid') };
-}
 
 
 // What a client tells the host about itself. `node_id` is the client's own random

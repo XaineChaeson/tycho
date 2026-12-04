@@ -73,7 +73,6 @@ import { createRunner } from '../runner/runner.ts';
 import { fakeRemote } from './fake-remote.ts';
 import { loginConfig, sameConfig } from '../runner/snapshot.ts';
 import type { Snapshot } from '../runner/snapshot.ts';
-import { TIER_RENAMES } from '../service/db.ts';
 import { HISTORICAL_ROLES } from './synthetic-migration.ts';
 const NO_ROLE_REASON = '这个任务还没有职能，选一个职能再继续';
 import { stage } from './stage.ts';
@@ -295,7 +294,9 @@ function wrapTiers(tiers: unknown): Record<string, unknown> {
 
 // Version 15 renames the two old tier names in an account's tier list, so an account of an
 // older ledger comes forward under the names this program uses. A name the mapping does not
-// know is left as it is.
+// know is left as it is. Written out here rather than read from the program's own table: the
+// assertion states what the upgrade must produce.
+const TIER_RENAMES = new Map<string, string>([['cheap', 'execute'], ['strong', 'decide']]);
 function renameTiers(tiers: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(tiers).map(([name, value]) => [TIER_RENAMES.get(name) ?? name, value]));
 }

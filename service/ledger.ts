@@ -54,9 +54,7 @@ import { ulid } from './ids.ts';
 import { createSkillSources } from './skill-sources.ts';
 import { createWiki } from './wiki.ts';
 import type { TaskContract } from '../shared/collaboration.ts';
-import { createCollaboration, type FrozenRefPayload } from './collaboration.ts';
-import { readProjectFileBytes } from './project-files.ts';
-import { parseWikiCitation } from '../shared/wiki.ts';
+import { createCollaboration } from './collaboration.ts';
 import { isDirectorySkillId, SKILL_REGISTRY_SETTING_KEY, TASK_TIMEOUTS_SETTING_KEY, type DirectorySkill, type EffectiveContextReport, type SkillDirectoryScan, type SkillRegistryBinding, type SkillRegistryMap } from '../shared/skill-catalog.ts';
 import { applicableDirectorySkills, buildEffectiveContext, isUnsafeSlug, parseSkillRegistry, scanSkillDirectory, validateSkillBinding } from './skill-catalog.ts';
 import { DEFAULT_WIKI_LIMITS, type WikiLimits } from './wiki-limits.ts';
@@ -1574,55 +1572,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     nodePools.poolLocalLogins((executor) => (Object.hasOwn(ADAPTERS, executor) ? ownLoginTiersOf(ADAPTERS[executor]!) : undefined));
   const collaboration = createCollaboration(db, write, {
     onContractCoalescedNotice: (contract) => enqueueContractNotice(contract),
-    resolveRefContent: async (sourceProjectId, refKind, sourceRefId, pinnedVersion): Promise<FrozenRefPayload> => {
-      const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
-      if (refKind === 'wiki_page') {
-        const parsed = parseWikiCitation(sourceRefId);
-        if (!parsed) throw new InputError(`Wiki 页面引用须形如 wiki:<vault_id>/<page_id>：${sourceRefId}`);
-        const page = await wiki.readPage(parsed.vaultId, parsed.pageId, { projectId: sourceProjectId, commit: pinnedVersion ?? parsed.commit });
-        const text = `# ${page.title}\n\n${page.body}`;
-        return {
-          title: page.title,
-          summary: page.summary,
-          pinned_version: page.commit_sha,
-          content_sha256: page.content_sha256,
-          frozen_bytes: Buffer.byteLength(text, 'utf8'),
-          text,
-        };
-      }
-      if (refKind === 'project_file') {
-        const file = db.get<ProjectFileRow>('SELECT * FROM project_file WHERE id = ? AND project_id = ?', sourceRefId, sourceProjectId);
-        if (!file) throw new InputError(`源项目中不存在项目文件：${sourceRefId}`);
-        const baseDir = dirname(path);
-        const raw = readProjectFileBytes(baseDir, sourceProjectId, file.id);
-        const text = raw ? raw.toString('utf8') : file.summary ?? '';
-        return {
-          title: file.name,
-          summary: file.summary ?? `${file.mime} (${file.size} bytes)`,
-          pinned_version: pinnedVersion ?? file.sha256.slice(0, 12),
-          content_sha256: file.sha256,
-          frozen_bytes: file.size,
-          text,
-        };
-      }
-      // `artifact`: recorded run report or receipt summary from a settled run of the source project
-      const run = db.get<RunRow>(
-        `SELECT run.* FROM run JOIN task ON task.id = run.task_id WHERE run.id = ? AND task.project_id = ?`,
-        sourceRefId, sourceProjectId,
-      );
-      if (!run) throw new InputError(`源项目中不存在可引用的 Run 产物：${sourceRefId}`);
-      const report = runReport(run.id);
-      const receipt = run.receipt_json ? (JSON.parse(run.receipt_json) as { summary?: string }) : null;
-      const text = report?.text ?? receipt?.summary ?? '';
-      return {
-        title: `Run ${run.id} 交付产物`,
-        summary: (receipt?.summary ?? text).slice(0, 240),
-        pinned_version: pinnedVersion ?? `rev-${run.task_revision}`,
-        content_sha256: report?.sha256 ?? sha(text),
-        frozen_bytes: Buffer.byteLength(text, 'utf8'),
-        text,
-      };
-    },
   });
 
   function loadTask(id: string): TaskRow {
@@ -6979,8 +6928,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             ...fields.snapshot, review_of: review?.task_id ?? null, output_capture: (() => {
               const publisher=hostInstanceId(dirname(path));
               if (!('id' in publisher)) throw new InputError(publisher.problem);
-              const limits=db.get<{value_json:string}>("SELECT value_json FROM setting WHERE key='tunables'");
-              const values=limits?JSON.parse(limits.value_json):{};
               return {version:1,source:outputSource(publisher.id,id,taskId,machine.uid!,machine.nodeId),raw_bytes:tuned('node.runOutputLimitMb')*1024*1024,result_bytes:tuned('node.resultLimitMb')*1024*1024};
             })(), quota_generation: quotaGeneration(loginId), ...(credentialRef === null ? {} : { credential_ref: credentialRef }), inputs, login: held, machine: machineConfig(machine), machine_uid: machine.uid,
             independent_review: Boolean(task.independent_review), review_focus: task.review_focus,
@@ -9846,24 +9793,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // paused is null when a failed rollback retired the connection: it cannot be
     // read until recover(), and "not paused" would be a guess.
     dispatchConditions,
-    changeImpact,
-    // What a proposal costs (§5.2). A Wiki proposal changes Git-tracked pages, not entries with a
-    // generated brief and per-project files, so nothing here can be measured; only whether it is
-    // already in force is read, and the two lists come back empty.
-    proposalImpact(proposalId: string) {
-      const row = db.get<{ status: string }>('SELECT status FROM wiki_proposal WHERE id = ?', proposalId);
-      return { kind: row?.status === 'applied' ? 'actual' as const : 'forecast' as const, ...changeImpact() };
-    },
   };
-  // What a change costs, shown before it is decided (docs/design/knowledge-and-skills.md §5.2):
-  // the lines of what it revises, replaces or retires that no output carries any more, and how
-  // each project's generated input moves. The entries those measurements were taken over are gone
-  // with the SQLite library and a Wiki page is a Git commit, not counted here, so both lists are
-  // empty; the shape stays for the page that reads it.
-  function changeImpact(): { dropped: unknown[]; combos: unknown[] } {
-    return { dropped: [], combos: [] };
-  }
-
   if (!(options.readOnly ?? false)) {
     // Only the current admission followed by this placement proves a legacy snapshot belongs
     // to the current registration. Sequence numbers, unlike timestamps, order replacement.

@@ -412,21 +412,3 @@ export function localeMap<K extends string>(keyMap: Record<K, string>): Readonly
     },
   });
 }
-
-// Legacy compatibility export for existing code reading LOCALE_LABELS.
-export const LOCALE_LABELS: Readonly<Record<string, string>> = new Proxy<Record<string, string>>({}, {
-  get(_target, prop) {
-    if (typeof prop === 'string') return getLocalePack(prop)?.nativeName ?? prop;
-    return undefined;
-  },
-  ownKeys() {
-    return listLocalePacks().map((p) => p.id);
-  },
-  getOwnPropertyDescriptor(_target, prop) {
-    if (typeof prop === 'string') {
-      const pack = getLocalePack(prop);
-      if (pack) return { enumerable: true, configurable: true, value: pack.nativeName };
-    }
-    return undefined;
-  },
-});

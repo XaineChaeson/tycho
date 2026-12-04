@@ -10,7 +10,6 @@ import {
   type DirectorySkill,
   type EffectiveContextItem,
   type EffectiveContextReport,
-  type EntryMachinesMap,
   type IgnoredSkillEntry,
   type SkillDirectoryScan,
   type SkillRegistryBinding,
@@ -275,20 +274,6 @@ export function parseSkillRegistry(raw: unknown): SkillRegistryMap {
     if (isUnsafeSlug(slug)) continue;
     if (value === null || typeof value !== 'object' || Array.isArray(value)) continue;
     map[slug] = normalizeBinding(value);
-  }
-  return map;
-}
-
-export function parseEntryMachines(raw: unknown): EntryMachinesMap {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  const map: EntryMachinesMap = {};
-  for (const [entryId, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (entryId === '' || entryId === '__proto__' || entryId === 'constructor' || entryId === 'prototype') continue;
-    if (value === null) {
-      map[entryId] = null;
-    } else if (Array.isArray(value)) {
-      map[entryId] = [...new Set(value.filter((id): id is string => typeof id === 'string' && id.trim() !== ''))].sort(compareCodePoint);
-    }
   }
   return map;
 }

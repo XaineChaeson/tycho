@@ -44,7 +44,7 @@
 // to no project, placed in the crumbs under a project it does not belong to.
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
-import { ESCALATED_REASON, NEEDS_PASS_TEXT, noReviewerText } from '@shared/review.ts';
+import { NEEDS_PASS_TEXT, noReviewerText } from '@shared/review.ts';
 import type { TaskSourceView } from '@shared/sources.ts';
 import { pullRequestCountText, pullRequestShapeText } from '@shared/pull-request.ts';
 import { formatTime } from '@shared/time.ts';
@@ -1597,12 +1597,14 @@ test('a review bound to a folder on a machine says so', async () => {
 });
 
 test('a task lists its reviews and when a rejection moved it up a tier', async () => {
+  // The reason a ledger from before the tier cutover holds for an escalation: read back as written.
+  const escalationReason = '审阅打回，升到标准档';
   const review = {
     ...NO_REVIEW, blocked: null,
     reviews: [{ id: 'rev', title: '审一下', state: 'ready', reason: null, verdict: { result: 'pass', summary: '没问题', run_id: 'r', at: AT, current: true } }],
-    escalations: [{ at: AT, review_task_id: 'rev', from: 'execute', to: 'decide', reason: ESCALATED_REASON }],
+    escalations: [{ at: AT, review_task_id: 'rev', from: 'execute', to: 'decide', reason: escalationReason }],
   };
-  open('#/task/task', site({ task: aTask({ state: 'queued', tier: 'decide', tier_source: 'escalated', tier_override: 'decide', tier_reason: ESCALATED_REASON }), runs: [ended()], review }));
+  open('#/task/task', site({ task: aTask({ state: 'queued', tier: 'decide', tier_source: 'escalated', tier_override: 'decide', tier_reason: escalationReason }), runs: [ended()], review }));
   await loaded();
   expect(screen.getByRole('link', { name: '审一下' })).toHaveAttribute('href', '#/task/rev');
   expect(screen.getByText('通过 · 没问题')).toBeInTheDocument();

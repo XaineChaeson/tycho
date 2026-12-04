@@ -1,8 +1,7 @@
 // Intra-project task artifact contracts. Enforces the end-state collaboration invariants:
 // contracts strictly bind two tasks in the SAME project, pin bounded clarifications to
 // `(producer_revision, contract_version)`, and coalesce delivery notices so rapid producer
-// updates never cause wakeup fan-out avalanches. What remains beside them is the frozen-payload
-// resolver the Wiki citation path still uses.
+// updates never cause wakeup fan-out avalanches.
 import { createHash } from 'node:crypto';
 import type { Ctx, Db } from './db.ts';
 import { nowIso, writeChange } from './db.ts';
@@ -14,7 +13,6 @@ import {
   type ContractClarification,
   type TaskContract,
   type TaskContractStatus,
-  type WikiRefKind,
 } from '../shared/collaboration.ts';
 
 interface ContractRow {
@@ -55,18 +53,7 @@ const contractOf = (row: ContractRow): TaskContract => ({
   notified_version: row.notified_version,
 });
 
-export interface FrozenRefPayload {
-  title: string;
-  summary: string;
-  pinned_version: string;
-  content_sha256: string;
-  frozen_bytes: number;
-  text: string;
-}
-
 export interface CollaborationOptions {
-  // Resolves a concrete source item inside `sourceProjectId` into a non-recursive frozen payload.
-  resolveRefContent: (sourceProjectId: string, refKind: WikiRefKind, sourceRefId: string, pinnedVersion?: string) => Promise<FrozenRefPayload>;
   // Optional coalesced internal notification hook when a contract advances to a new unnotified version.
   onContractCoalescedNotice?: (contract: TaskContract, ctx: Ctx) => void;
 }

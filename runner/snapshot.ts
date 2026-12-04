@@ -333,15 +333,6 @@ export interface SnapshotWikiVault {
   path_prefixes?: string[];
 }
 
-export interface SnapshotCrossProjectRef {
-  id: string;
-  source_project_id: string;
-  ref_kind: string;
-  pinned_version: string;
-  title: string;
-  content_sha256: string;
-}
-
 export interface SnapshotContract {
   id: string;
   producer_task_id: string;
@@ -383,7 +374,6 @@ export interface RoundSkills {
 
 function collaborationContextSection(
   wikiVaults: readonly SnapshotWikiVault[] = [],
-  crossRefs: readonly SnapshotCrossProjectRef[] = [],
   contracts: readonly SnapshotContract[] = [],
 ): string {
   const parts: string[] = [];
@@ -395,12 +385,6 @@ function collaborationContextSection(
       + `它提供四个工具：\`list_wiki\` 列出本项目可读的 Wiki 知识库与常驻页面索引，\`search_wiki\` 按文字检索（只给摘要与引用，正文用 \`read_wiki\` 读），`
       + `\`read_wiki\` 按 \`wiki:<vault_id>/<页面编号或路径>[@commit]\` 读一篇页面，\`write_wiki\` 按页级 CAS 提交修订或把页面标记为废弃（需要 write 授权，只读轮次没有）。`
       + `主机本机的入口是 \`/api/wiki/mcp\`；接入的机器是 \`/api/node/wiki/mcp\`，请求头带节点令牌与 \`X-Tycho-Wiki-Token\`。连不上时工具会如实回答知识服务不可用，不要改去读本机的旧记忆文件。`,
-    );
-  }
-  if (crossRefs.length > 0) {
-    parts.push(
-      `## 跨项目只读引用（冻结版本，不递归展开）\n\n`
-      + crossRefs.map((r) => `- ${r.title}（\`${r.ref_kind}\`，版本 \`${r.pinned_version}\`，sha256 \`${r.content_sha256.slice(0, 12)}\`）`).join('\n'),
     );
   }
   if (contracts.length > 0) {
@@ -443,7 +427,6 @@ export type Snapshot = {
   round_skills?: RoundSkills;
   project_files?: SnapshotProjectFile[];
   wiki_vaults?: SnapshotWikiVault[];
-  cross_project_refs?: SnapshotCrossProjectRef[];
   contracts?: SnapshotContract[];
   review_artifacts?: ReviewArtifactBinding;
   // The tier the Task named, and the value the ledger held for it. The value itself is
@@ -875,7 +858,6 @@ export function prepareSnapshot(
     fixedKnowledge?: Extract<FixedKnowledgeDecision, { ok: true }>;
     projectFiles?: readonly SnapshotProjectFileInput[];
     wikiVaults?: readonly SnapshotWikiVault[];
-    crossProjectRefs?: readonly SnapshotCrossProjectRef[];
     contracts?: readonly SnapshotContract[];
   },
 ): Snapshot {
@@ -901,9 +883,8 @@ export function prepareSnapshot(
   const knowledge = `${missingSkillsNote}${options.wiki?.sections ?? ''}${options.skills?.sections ?? ''}`;
   const projectFiles = materializeSnapshotProjectFiles(options.projectFiles);
   const wikiVaults = options.wikiVaults ? [...options.wikiVaults] : [];
-  const crossRefs = options.crossProjectRefs ? [...options.crossProjectRefs] : [];
   const contracts = options.contracts ? [...options.contracts] : [];
-  const collabSection = collaborationContextSection(wikiVaults, crossRefs, contracts);
+  const collabSection = collaborationContextSection(wikiVaults, contracts);
   return {
     brief: binding
       ? renderReviewBrief(task, binding, options.checkSite, history, source, knowledge, projectFiles)
@@ -915,7 +896,6 @@ export function prepareSnapshot(
     ...(options.skills === undefined ? {} : { round_skills: options.skills }),
     ...(projectFiles.length > 0 ? { project_files: projectFiles } : {}),
     ...(wikiVaults.length > 0 ? { wiki_vaults: wikiVaults } : {}),
-    ...(crossRefs.length > 0 ? { cross_project_refs: crossRefs } : {}),
     ...(contracts.length > 0 ? { contracts } : {}),
     tier: task.tier,
     ...(tier.from === task.tier ? {} : { tier_from: tier.from }),
