@@ -93,7 +93,7 @@ function machineNoteOf(ref: WikiPageRef, scope: WikiScope): string {
 
 export async function fitWikiForRound(wiki: WikiReader, scope: WikiScope, limits: Limits, hasWikiMcp: boolean): Promise<FittedWiki> {
   const leadPrefixes = normalizeWikiPathPrefixes(scope.pathPrefixes);
-  wiki.ensureDefaultVault();
+  await wiki.ensureDefaultVault();
   const grants = wiki.projectVaultGrants(scope.projectId);
   const today = scope.today ?? new Date().toISOString().slice(0, 10);
   const pages: FrozenPage[] = [];

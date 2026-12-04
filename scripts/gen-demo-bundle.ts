@@ -585,7 +585,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     // 5. Seed REAL Git-backed Domain LLM Wiki Vault + Two-Level Visibility + Proposal + Patrol!
     const demoWikiDir = join(dataDir, 'demo-wiki-repo');
     createDemoWikiRepo(demoWikiDir);
-    const { vault: demoVault } = ledger.wiki.createVault({
+    const { vault: demoVault } = await ledger.wiki.createVault({
       name: 'Acme Domain Wiki',
       repo_path: demoWikiDir,
       branch: 'main',
@@ -595,14 +595,14 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       default_path_prefixes: ['env/', 'playbooks/'],
       autoSync: true,
     }, USER);
-    ledger.wiki.grantProject(demoVault.id, {
+    await ledger.wiki.grantProject(demoVault.id, {
       project_id: p1,
       can_propose: true,
       path_prefixes: ['domains/payments/'],
     }, USER);
-    const currentWebhookPage = ledger.wiki.readPage(demoVault.id, 'domains/payments/webhook-backoff', { projectId: p1 });
+    const currentWebhookPage = await ledger.wiki.readPage(demoVault.id, 'domains/payments/webhook-backoff', { projectId: p1 });
     const rawWebhookMd = readFileSync(join(demoWikiDir, 'domains', 'payments', 'webhook-backoff.md'), 'utf8');
-    ledger.wiki.proposeUpdate({
+    await ledger.wiki.proposeUpdate({
       vault_id: demoVault.id,
       project_id: p1,
       path: 'domains/payments/webhook-backoff.md',
@@ -616,7 +616,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       proposed_by: 'codex @ linux-gpu-01',
       source: 'mcp',
     }, USER);
-    ledger.wiki.patrolAll(USER, { syncRemote: false });
+    await ledger.wiki.patrolAll(USER, { syncRemote: false });
 
     // 6. Seed REAL Intra-Project Task Artifact Contract!
     const demoContract = ledger.collaboration.createTaskContract({

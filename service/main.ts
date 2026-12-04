@@ -86,6 +86,7 @@ import { nameIsSafe, readReleaseIntent, readReleaseResult, registeredPackage, wr
 import { createInbounds } from './inbound.ts';
 import { discardSecret, passphraseSecretFile, readSecret, replaceSecret, wecomSecretFile, writeOwnerOnly } from './secrets.ts';
 import { serviceSettings, wikiLimits } from './service-settings.ts';
+import { startGitSyncTimer } from './git-sync-timer.ts';
 import { routerKnowledgeMaterial, routerMaterial, routerWikiCitations } from './router-material.ts';
 import type { Processes, RouterLaunch, TurnObserver } from './session-host.ts';
 import { createSessionHost, routerEnv, RouterUnavailable } from './session-host.ts';
@@ -343,8 +344,6 @@ export async function startService(options: ServiceOptions) {
   let pushTimer: NodeJS.Timeout | undefined;
   let dueTimer: NodeJS.Timeout | undefined;
   let retentionTimer: NodeJS.Timeout | undefined;
-  let wikiPatrolTimer: NodeJS.Timeout | undefined;
-  let skillSourcesTimer: NodeJS.Timeout | undefined;
   let recoveryTask: Promise<void> | undefined;
   let backups: Backups | undefined;
   let backupsStopped: Promise<boolean> | undefined;
@@ -359,8 +358,6 @@ export async function startService(options: ServiceOptions) {
       clearInterval(pushTimer);
       clearInterval(dueTimer);
       clearInterval(retentionTimer);
-      clearInterval(wikiPatrolTimer);
-      clearInterval(skillSourcesTimer);
       backupsStopped = backups?.stop(stopWaitMs());
       void runTeardown().then(stopped.resolve);
     }
@@ -425,6 +422,13 @@ export async function startService(options: ServiceOptions) {
     });
     phase('账本');
     teardown.unshift(['关闭账本', () => ledger.close()]);
+    // Abort Git immediately, including requests made while the Host is starting.
+    // The teardown step drains their cleanup before closing the database.
+    const gitStops = [() => ledger.skillSources.stop(), () => ledger.wiki.stopBackground()];
+    const stopGit = () => Promise.all(gitStops.map(stop => stop()));
+    let gitStopped: ReturnType<typeof stopGit> | undefined;
+    stopRequest.signal.addEventListener('abort', () => { gitStopped = stopGit(); }, { once: true });
+    teardown.unshift(['等待 Git 同步收尾', async () => { await gitStopped; }]);
     const settings = serviceSettings({ ledger, dataDir, log });
     const imPermissions = (channel: ImChannel): ImChannelPermissions => (channel === 'wecom'
       ? {
@@ -2287,48 +2291,40 @@ export async function startService(options: ServiceOptions) {
     // they are: only the empty case is filled in. A vault that cannot be made does not stop the
     // service — it is said in the log, and the console's Wiki page shows what is wrong.
     try {
-      if (ledger.wiki.listVaults().length === 0) ledger.wiki.ensureDefaultVault();
-      ledger.wiki.resumeAutoPushes();
+      if (ledger.wiki.listVaults().length === 0) await ledger.wiki.ensureDefaultVault();
+      if (!stopping()) ledger.wiki.resumeAutoPushes();
     } catch (err) {
       log(`Wiki 初始化失败：${String(err)}`);
     }
+    if (stopping()) return handle();
     // Built-in Host-level Domain Wiki patrol: zero-token periodic sync + lint across all
     // vaults, decoupled from business projects and immediately responsive to setting changes.
     let wikiPatrolledAt = Date.now();
-    wikiPatrolTimer = setInterval(() => {
-      if (stopping() || recovering) return;
+    const stopWikiPatrol = startGitSyncTimer('领域 Wiki 定期巡检', () => {
+      if (stopping() || recovering) return false;
       const intervalMs = settings.get('wiki.patrolIntervalMs');
-      if (intervalMs <= 0 || Date.now() - wikiPatrolledAt < intervalMs) return;
+      return intervalMs > 0 && Date.now() - wikiPatrolledAt >= intervalMs;
+    }, async () => {
       wikiPatrolledAt = Date.now();
-      try {
-        const report = ledger.wiki.patrolAll({ actor: 'timer' }, { syncRemote: settings.get('wiki.patrolSyncRemote') });
-        if (report.vaults.length > 0 && report.total_issues > 0) {
-          log(`领域 Wiki 定期巡检完成（${report.vaults.length} 个知识库）：发现 ${report.total_issues} 项待处理问题`);
-        }
-      } catch (err) {
-        log(`领域 Wiki 定期巡检失败：${String(err)}`);
+      const report = await ledger.wiki.patrolAll({ actor: 'timer' }, { syncRemote: settings.get('wiki.patrolSyncRemote') });
+      if (report.vaults.length > 0 && report.total_issues > 0) {
+        log(`领域 Wiki 定期巡检完成（${report.vaults.length} 个知识库）：发现 ${report.total_issues} 项待处理问题`);
       }
-    }, 60_000);
-    wikiPatrolTimer.unref();
+    }, log);
     // Built-in Host-level Git Skill Sources poller: fast `git ls-remote` pre-check every minute
     // for enabled sources whose per-source `auto_sync_interval_ms` is due.
-    skillSourcesTimer = setInterval(() => {
-      if (stopping() || recovering) return;
-      try {
-        const results = ledger.skillSources.pollDue({ actor: 'timer' });
-        const changed = results.filter((r) => r.changed);
-        if (changed.length > 0) {
-          stream.publish('changed', {});
-          log(`技能源定期同步更新了 ${changed.length} 个来源：${changed.map((r) => r.source.name).join('、')}`);
-        }
-        for (const r of results) {
-          if (r.error) log(`技能源「${r.source.name}」自动同步失败：${r.error}`);
-        }
-      } catch (err) {
-        log(`技能源定期同步失败：${String(err)}`);
+    const stopSkillPoll = startGitSyncTimer('技能源定期同步', () => !stopping() && !recovering, async () => {
+      const results = await ledger.skillSources.pollDue({ actor: 'timer' });
+      const changed = results.filter((r) => r.changed);
+      if (changed.length > 0) {
+        stream.publish('changed', {});
+        log(`技能源定期同步更新了 ${changed.length} 个来源：${changed.map((r) => r.source.name).join('、')}`);
       }
-    }, 60_000);
-    skillSourcesTimer.unref();
+      for (const r of results) {
+        if (r.error) log(`技能源「${r.source.name}」自动同步失败：${r.error}`);
+      }
+    }, log);
+    gitStops.push(stopSkillPoll, stopWikiPatrol);
     notify.started(settings.get('wecom.botId'));
     void backups?.start();
     models.start();

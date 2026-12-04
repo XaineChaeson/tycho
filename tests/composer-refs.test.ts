@@ -93,10 +93,10 @@ async function isolationSetup(t: TestContext) {
 
   const repoA = makeWikiRepo(t, 'a-doc.md', 'A 的部署说明', 'A_WIKI_ONLY');
   const repoB = makeWikiRepo(t, 'b-doc.md', 'B 的部署说明', 'B_WIKI_ONLY');
-  const vaultA = f.ledger.wiki.createVault({ name: 'A 知识库', repo_path: repoA, branch: 'main' }, OWNER).vault;
-  const vaultB = f.ledger.wiki.createVault({ name: 'B 知识库', repo_path: repoB, branch: 'main' }, OWNER).vault;
-  f.ledger.wiki.grantProject(vaultA.id, { project_id: a, can_propose: false }, OWNER);
-  f.ledger.wiki.grantProject(vaultB.id, { project_id: b, can_propose: false }, OWNER);
+  const vaultA = (await f.ledger.wiki.createVault({ name: 'A 知识库', repo_path: repoA, branch: 'main' }, OWNER)).vault;
+  const vaultB = (await f.ledger.wiki.createVault({ name: 'B 知识库', repo_path: repoB, branch: 'main' }, OWNER)).vault;
+  await f.ledger.wiki.grantProject(vaultA.id, { project_id: a, can_propose: false }, OWNER);
+  await f.ledger.wiki.grantProject(vaultB.id, { project_id: b, can_propose: false }, OWNER);
 
   f.ledger.createTask({ projectId: a, title: 'A 任务', goal: '做 A 的事', acceptance: '做完' }, USER);
   f.ledger.createTask({ projectId: b, title: 'B 任务', goal: '做 B 的事', acceptance: '做完' }, USER);
@@ -309,8 +309,8 @@ async function messageSetup(t: TestContext) {
   const b = f.ledger.createProject({ name: '消息引用 B', loginMode: 'all' }, USER);
   writeSkill(f.dir, 'msg-skill', '消息技能', '用在消息里');
   f.ledger.putSkillBinding('msg-skill', { enabled: true, loading: 'on_demand', project_ids: [a], roles: [], machine_ids: null }, USER);
-  const pageA = ownerPageIn(f, { title: 'A 的知识', project_ids: [a] });
-  const pageB = ownerPageIn(f, { title: 'B 的知识', project_ids: [b] });
+  const pageA = await ownerPageIn(f, { title: 'A 的知识', project_ids: [a] });
+  const pageB = await ownerPageIn(f, { title: 'B 的知识', project_ids: [b] });
   const app = await consoleApp(t, { f });
   const upload = await fetch(`${app.url}/api/projects/${a}/files`, {
     method: 'POST',

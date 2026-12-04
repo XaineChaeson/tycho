@@ -32,7 +32,7 @@ test('project collaboration counts authorized pages at the grant commit and list
     ...hub, connected: id => id === 'own-machine',
     reportedSkills: id => ({ digest: id, synced: [], local_skills: [{ slug: id, name: id + ' skill', description: 'local' }] }),
   } });
-  const vault = ledger.wiki.ensureDefaultVault();
+  const vault = await ledger.wiki.ensureDefaultVault();
   const repo = vault.repo_path;
   const ownRoom = 'projects/' + projectId + '/';
   const otherRoom = 'projects/' + other + '/';
@@ -49,11 +49,11 @@ test('project collaboration counts authorized pages at the grant commit and list
   put(repo, 'global/new.md', '# New since pin');
   git(repo, 'add', '.');
   git(repo, 'commit', '-m', 'new');
-  ledger.wiki.syncVault(vault.id, USER);
-  ledger.wiki.updateVault(vault.id, { writeRules: [
+  await ledger.wiki.syncVault(vault.id, USER);
+  await ledger.wiki.updateVault(vault.id, { writeRules: [
     { prefix: 'projects/{project_slug}/', policy: 'auto_commit' }, { prefix: otherRoom, policy: 'auto_commit' },
   ] }, USER);
-  ledger.wiki.grantProject(vault.id, { project_id: projectId, pinned_commit: pin, path_prefixes: [], can_propose: false }, USER);
+  await ledger.wiki.grantProject(vault.id, { project_id: projectId, pinned_commit: pin, path_prefixes: [], can_propose: false }, USER);
   f.force('UPDATE wiki_vault SET sync_error = ?, push_error = ? WHERE id = ?', 'private-git-error', 'private-push-error', vault.id);
   ledger.createLead(projectId, { name: 'Active', charter: 'Work', wiki_prefixes: ['global/'] }, USER);
   const dormant = ledger.createLead(projectId, { name: 'Dormant', charter: 'Wait', wiki_prefixes: [ownRoom] }, USER);
@@ -70,7 +70,7 @@ test('project collaboration counts authorized pages at the grant commit and list
   }
   // The view reads the last completed source sync. The transport is exercised in skill-sources.test.
   put(f.dir, 'skills/from-git/SKILL.md', '---\nname: From Git\ndescription: Publication\n---\nSteps');
-  const { source } = ledger.skillSources.createSource({ name: 'Source', remote_url: repo, auto_sync: false }, USER);
+  const { source } = await ledger.skillSources.createSource({ name: 'Source', remote_url: repo, auto_sync: false }, USER);
   f.force('UPDATE skill_source SET synced_slugs_json = ? WHERE id = ?', '["from-git"]', source.id);
   const response = await app.get('/api/projects/' + projectId + '/collaboration');
   assert.equal(response.status, 200);
@@ -107,8 +107,8 @@ test('a foreign-only prefix, unavailable pin or revoked grant never widens the p
   const app = await consoleApp(t);
   const { ledger, projectId } = app.f;
   const { wiki } = ledger;
-  const vault = wiki.ensureDefaultVault();
-  wiki.updateVault(vault.id, { default_access: 'granted_only', writeRules: [{ prefix: 'global/', policy: 'auto_commit' }] }, USER);
+  const vault = await wiki.ensureDefaultVault();
+  await wiki.updateVault(vault.id, { default_access: 'granted_only', writeRules: [{ prefix: 'global/', policy: 'auto_commit' }] }, USER);
   const other = ledger.createProject({ name: 'Private project' }, USER);
   const foreign = 'projects/' + other + '/private.md';
   const grant = (prefixes: string[]) => wiki.grantProject(vault.id, { project_id: projectId, path_prefixes: prefixes, can_propose: true }, USER);
@@ -117,12 +117,12 @@ test('a foreign-only prefix, unavailable pin or revoked grant never widens the p
     assert.equal(res.status, 200);
     return (await res.json() as ProjectKnowledgeAccess).wiki_vaults;
   };
-  grant([foreign]);
+  await grant([foreign]);
   const [empty] = await get();
   assert.ok(empty);
   assert.deepEqual([empty.all_shared_paths, empty.effective_path_prefixes, empty.page_count, empty.write_rules], [false, [], 0, []]);
   assert.equal(JSON.stringify(empty).includes(foreign), false);
-  grant(['global/team/', foreign]);
+  await grant(['global/team/', foreign]);
   const [restricted] = await get();
   assert.deepEqual(restricted?.effective_path_prefixes, ['global/team/']);
   assert.deepEqual(restricted?.write_rules, [{ prefix: 'global/team/', policy: 'auto_commit' }]);
@@ -130,14 +130,14 @@ test('a foreign-only prefix, unavailable pin or revoked grant never widens the p
   const [missing] = await get();
   assert.deepEqual([missing?.page_count, missing?.resident, missing?.on_demand], [null, [], null]);
   const reading = wiki.projectVaultAccess(projectId);
-  wiki.revokeProject(vault.id, projectId, USER);
+  await wiki.revokeProject(vault.id, projectId, USER);
   assert.deepEqual(await reading, []);
 });
 
 test('a pin containing duplicate page IDs yields no ambiguous citations, from Git or its persisted index', async t => {
   const f = fixture(t);
   const wiki = f.ledger.wiki;
-  const vault = wiki.ensureDefaultVault();
+  const vault = await wiki.ensureDefaultVault();
   const repo = vault.repo_path;
   for (const file of ['first.md', 'second.md']) {
     put(repo, 'global/' + file, '---\nid: duplicate\nloading: resident\n---\n# ' + file);
@@ -145,7 +145,7 @@ test('a pin containing duplicate page IDs yields no ambiguous citations, from Gi
   git(repo, 'add', '.');
   git(repo, 'commit', '-m', 'two pages accidentally share an id');
   const pin = git(repo, 'rev-parse', 'HEAD');
-  wiki.grantProject(vault.id, { project_id: f.projectId, pinned_commit: pin }, USER);
+  await wiki.grantProject(vault.id, { project_id: f.projectId, pinned_commit: pin }, USER);
   const error = /页面编号重复/;
   await assert.rejects(wiki.pagesAtCommit(vault.id, repo, pin), error);
   // An index saved before the ambiguity was detected must follow the same rule.

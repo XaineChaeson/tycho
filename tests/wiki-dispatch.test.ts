@@ -56,9 +56,9 @@ function publishPage(dir: string, path: string, title: string, body: string, fie
 }
 
 // A vault the project is granted, optionally pinned to the commit it reads at.
-function grantVault(f: Fixture, repo: string, options: { projectId?: string; sha?: string; prefixes?: string[]; name?: string } = {}) {
-  const { vault } = f.ledger.wiki.createVault({ name: options.name ?? '试跑知识库', repo_path: repo }, USER);
-  f.ledger.wiki.grantProject(vault.id, {
+async function grantVault(f: Fixture, repo: string, options: { projectId?: string; sha?: string; prefixes?: string[]; name?: string } = {}) {
+  const { vault } = await f.ledger.wiki.createVault({ name: options.name ?? '试跑知识库', repo_path: repo }, USER);
+  await f.ledger.wiki.grantProject(vault.id, {
     project_id: options.projectId ?? f.projectId,
     ...(options.sha === undefined ? {} : { pinned_commit: options.sha }),
     ...(options.prefixes === undefined ? {} : { path_prefixes: options.prefixes }),
@@ -122,10 +122,10 @@ test('a round is handed its project\u2019s Wiki at the granted commits, and no o
     { path: 'global/z.md', title: '全局页', body: 'GLOBAL_BODY', fields: ['loading: resident', 'projects: ["*"]'] },
     { path: 'domains/on.md', title: '按需页', body: 'ONDEMAND_BODY', fields: ['summary: 查表时'] },
   ]);
-  const vault = grantVault(f, repo.dir, { sha: repo.sha, prefixes: ['global/', 'domains/'] });
+  const vault = await grantVault(f, repo.dir, { sha: repo.sha, prefixes: ['global/', 'domains/'] });
   // A vault this project was never granted: its page is not in the round at all.
   const otherRepo = writeRepo(t, [{ path: 'global/o.md', title: '别的页', body: 'OTHER_BODY' }]);
-  const otherVault = grantVault(f, otherRepo.dir, { projectId: other, sha: otherRepo.sha, name: '别的库' });
+  const otherVault = await grantVault(f, otherRepo.dir, { projectId: other, sha: otherRepo.sha, name: '别的库' });
   queued();
   await dispatcher.tick();
   assert.equal(launched.length, 1);
@@ -156,7 +156,7 @@ test('a brief that does not fit folds and says so instead of being cut or pointi
     body: '正文',
     fields: [`summary: 第 ${index} 条说明也写得挺长的，压一压目录`],
   }));
-  grantVault(f, writeRepo(t, pages).dir, { prefixes: ['domains/'] });
+  await grantVault(f, writeRepo(t, pages).dir, { prefixes: ['domains/'] });
   queued();
   await dispatcher.tick();
   const snapshot = snapshotOf(launched[0]!);
@@ -171,7 +171,7 @@ test('a brief that does not fit folds and says so instead of being cut or pointi
 test('a publication while a round runs leaves that snapshot frozen, and the next round reads the new commit on the same session', async (t) => {
   const { f, dispatcher, launched, queued, snapshotOf, finish } = setup(t);
   const repo = writeRepo(t, [{ path: 'global/z.md', title: '规则页', body: 'FIRST_RULE', fields: ['loading: resident', 'projects: ["*"]'] }]);
-  const vault = grantVault(f, repo.dir, { prefixes: ['global/'] });
+  const vault = await grantVault(f, repo.dir, { prefixes: ['global/'] });
   queued();
   await dispatcher.tick();
   const old = launched[0]!;
@@ -180,7 +180,7 @@ test('a publication while a round runs leaves that snapshot frozen, and the next
 
   // A new commit lands and is indexed while the round runs: the round keeps what it was given.
   const next = publishPage(repo.dir, 'global/z.md', '规则页', 'SECOND_RULE', ['loading: resident', 'projects: ["*"]']);
-  f.ledger.wiki.syncVault(vault.id, USER);
+  await f.ledger.wiki.syncVault(vault.id, USER);
   assert.equal(f.run(old.id).snapshot_json, before, '跑过的那一轮快照不改');
   assert.match(snapshotOf(old).wiki!.sections, /FIRST_RULE/);
 
@@ -196,7 +196,7 @@ test('a publication while a round runs leaves that snapshot frozen, and the next
 test('a deprecated page leaves the rounds that used it as they were, and later rounds go without it', async (t) => {
   const { f, dispatcher, launched, queued, snapshotOf, finish } = setup(t);
   const repo = writeRepo(t, [{ path: 'global/z.md', title: '要退役的', body: 'OLD_RULE', fields: ['loading: resident', 'projects: ["*"]'] }]);
-  const vault = grantVault(f, repo.dir, { prefixes: ['global/'] });
+  const vault = await grantVault(f, repo.dir, { prefixes: ['global/'] });
   queued();
   await dispatcher.tick();
   const old = launched[0]!;
@@ -204,7 +204,7 @@ test('a deprecated page leaves the rounds that used it as they were, and later r
   finish(old, 's1');
 
   publishPage(repo.dir, 'global/z.md', '要退役的', 'OLD_RULE', ['loading: resident', 'projects: ["*"]'], 'deprecated');
-  f.ledger.wiki.syncVault(vault.id, USER);
+  await f.ledger.wiki.syncVault(vault.id, USER);
   assert.equal(f.run(old.id).snapshot_json, before, '用过它的那一轮快照不改');
   assert.match(snapshotOf(old).wiki!.sections, /OLD_RULE/);
 
@@ -310,7 +310,7 @@ test('the Wiki and the skills are held to one brief budget, and each says when i
   const limits: WikiLimits = { briefBytes: 900, snapshotBytes: 4096, entryBytes: 4096 };
   const { f, dispatcher, launched, queued, snapshotOf } = setup(t, () => limits);
   const repo = writeRepo(t, [{ path: 'global/z.md', title: '规则页', body: 'RULE_BODY'.repeat(40), fields: ['loading: resident', 'projects: ["*"]'] }]);
-  grantVault(f, repo.dir, { prefixes: ['global/'] });
+  await grantVault(f, repo.dir, { prefixes: ['global/'] });
   // A resident skill far larger than what the Wiki's page left of the budget.
   writeSkill(f, 'long-skill', { name: '长技能', description: '每次都要看', body: `# 长技能\n\n${'LONG_STEPS'.repeat(200)}\n` });
   f.ledger.putSkillBinding('long-skill', { enabled: true, loading: 'resident', project_ids: null, roles: [], machine_ids: null }, USER);

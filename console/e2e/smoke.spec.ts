@@ -231,7 +231,8 @@ test("a message sent to a project's Router shows at once and gets its reply", as
   const trajectory = page.getByRole('dialog', { name: '这条消息的处理经过' });
   await expect(trajectory.getByText('发给负责人的本轮输入')).toBeVisible();
   await trajectory.getByText('发给负责人的本轮输入').click();
-  await expect(trajectory.locator('pre').first()).toContainText('冒烟：你好');
+  const input = trajectory.getByRole('group').filter({ has: page.getByText('发给负责人的本轮输入', { exact: true }) });
+  await expect(input.locator('pre').first()).toContainText('冒烟：你好');
   await page.keyboard.press('Escape');
   await expect(trajectory).toHaveCount(0);
   // The question a task is waiting on stands in the conversation too.
