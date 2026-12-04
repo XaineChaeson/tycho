@@ -6,7 +6,8 @@
 //   or slugs owned by another enabled skill source.
 // - Fast `git ls-remote` pre-check makes periodic polling near-zero cost; supports instant sync on
 //   manual console clicks and signed GitHub `push` webhook deliveries.
-import { execFileSync } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
+import { runGitProcess } from './git-process.ts';
 import {
   chmodSync,
   existsSync,
@@ -70,11 +71,11 @@ function redactToken(text: string, token: string | null | undefined): string {
   return text.split(token).join('[REDACTED]');
 }
 
-function withSkillGitEnv<T>(
+async function withSkillGitEnv<T>(
   remoteUrl: string,
   githubToken: string | null | undefined,
-  fn: (env: NodeJS.ProcessEnv) => T,
-): T {
+  fn: (env: NodeJS.ProcessEnv) => Promise<T>,
+): Promise<T> {
   const baseEnv: NodeJS.ProcessEnv = {
     ...process.env,
     GIT_TERMINAL_PROMPT: '0',
@@ -93,7 +94,7 @@ function withSkillGitEnv<T>(
   try {
     writeFileSync(askpassPath, script, { mode: 0o700 });
     if (!isWin) chmodSync(askpassPath, 0o700);
-    return fn({
+    return await fn({
       ...baseEnv,
       TYCHO_GITHUB_TOKEN: githubToken,
       GIT_ASKPASS: askpassPath,
@@ -103,16 +104,15 @@ function withSkillGitEnv<T>(
   }
 }
 
-function runGit(repoPath: string | null, args: readonly string[], env: NodeJS.ProcessEnv, secret?: string | null): string {
+async function runGit(repoPath: string | null, args: readonly string[], env: NodeJS.ProcessEnv, secret: string | null, signal: AbortSignal): Promise<string> {
   try {
     const fullArgs = repoPath ? ['-C', repoPath, ...args] : [...args];
-    return execFileSync('git', fullArgs, {
-      encoding: 'utf8',
+    const { stdout } = await runGitProcess(fullArgs, {
       maxBuffer: 16 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env,
+      env, signal,
       timeout: 120_000,
-    }).trimEnd();
+    });
+    return stdout.trimEnd();
   } catch (err) {
     const e = err as { stderr?: string | Buffer; message?: string };
     const stderr = typeof e.stderr === 'string' ? e.stderr : e.stderr?.toString('utf8') ?? '';
@@ -224,6 +224,21 @@ export interface CreateSkillSourcesOptions {
 
 export function createSkillSources(db: Db, write: <T>(fn: () => T) => T, options: CreateSkillSourcesOptions) {
   const sourcesRoot = join(options.dataDir, 'skill-sources');
+  const shutdown = new AbortController();
+  const { signal } = shutdown;
+  const queues = new Map<string, Promise<void>>();
+
+  // Checkout, publication, reconfiguration and deletion operate on the same clone.
+  function serialized<T>(id: string, operation: () => T | Promise<T>): Promise<T> {
+    const result = (queues.get(id) ?? Promise.resolve()).then(() => {
+      signal.throwIfAborted();
+      return operation();
+    });
+    const tail = result.then(() => {}, () => {});
+    queues.set(id, tail);
+    void tail.then(() => { if (queues.get(id) === tail) queues.delete(id); });
+    return result;
+  }
 
   function requireRow(id: string): SkillSourceRow {
     const row = db.get<SkillSourceRow>('SELECT * FROM skill_source WHERE id = ?', id);
@@ -377,20 +392,19 @@ export function createSkillSources(db: Db, write: <T>(fn: () => T) => T, options
     return { synced, skipped, linksChanged };
   }
 
-  function syncSource(id: string, ctx: Ctx, opts: { force?: boolean } = {}): SkillSourceSyncResult {
+  async function checkout(row: SkillSourceRow, ctx: Ctx, force: boolean): Promise<SkillSourceSyncResult> {
     if (options.readOnly) throw new InputError('只读模式下不能同步技能源');
-    const row = requireRow(id);
     const prevSynced = parseJsonStringArray(row.synced_slugs_json);
     const includeSlugs = parseJsonStringArray(row.include_slugs_json);
     const token = options.githubToken?.() ?? null;
     const at = nowIso();
 
     try {
-      const result = withSkillGitEnv(row.remote_url, token, (env) => {
+      const result = await withSkillGitEnv(row.remote_url, token, async (env) => {
         const cloned = existsSync(join(row.repo_path, '.git'));
-        if (!opts.force && cloned && row.published_commit && allLinksIntact(row.repo_path, prevSynced)) {
+        if (!force && cloned && row.published_commit && allLinksIntact(row.repo_path, prevSynced)) {
           // Lightweight pre-check: avoid full fetch/reset when remote branch HEAD is unchanged.
-          const lsOut = runGit(null, ['ls-remote', row.remote_url, `refs/heads/${row.branch}`], env, token);
+          const lsOut = await runGit(null, ['ls-remote', row.remote_url, `refs/heads/${row.branch}`], env, token, signal);
           const remoteSha = lsOut.split(/\s+/)[0]?.trim() || '';
           if (remoteSha && remoteSha === row.published_commit) {
             return { unchanged: true as const, commit: remoteSha };
@@ -400,16 +414,17 @@ export function createSkillSources(db: Db, write: <T>(fn: () => T) => T, options
         mkdirSync(sourcesRoot, { recursive: true });
         if (!cloned) {
           if (existsSync(row.repo_path)) rmSync(row.repo_path, { recursive: true, force: true });
-          runGit(null, ['clone', '--depth', '1', '--branch', row.branch, row.remote_url, row.repo_path], env, token);
+          await runGit(null, ['clone', '--depth', '1', '--branch', row.branch, row.remote_url, row.repo_path], env, token, signal);
         } else {
-          runGit(row.repo_path, ['remote', 'set-url', 'origin', row.remote_url], env, token);
-          runGit(row.repo_path, ['fetch', '--depth', '1', 'origin', row.branch], env, token);
-          runGit(row.repo_path, ['reset', '--hard', 'FETCH_HEAD'], env, token);
+          await runGit(row.repo_path, ['remote', 'set-url', 'origin', row.remote_url], env, token, signal);
+          await runGit(row.repo_path, ['fetch', '--depth', '1', 'origin', row.branch], env, token, signal);
+          await runGit(row.repo_path, ['reset', '--hard', 'FETCH_HEAD'], env, token, signal);
         }
-        const commit = runGit(row.repo_path, ['rev-parse', 'HEAD'], env, token).trim();
+        const commit = (await runGit(row.repo_path, ['rev-parse', 'HEAD'], env, token, signal)).trim();
         return { unchanged: false as const, commit };
       });
 
+      signal.throwIfAborted();
       if (result.unchanged) {
         const updated = write(() => {
           db.run(
@@ -466,6 +481,7 @@ export function createSkillSources(db: Db, write: <T>(fn: () => T) => T, options
         skipped,
       };
     } catch (err) {
+      signal.throwIfAborted();
       const msg = redactToken(err instanceof Error ? err.message : String(err), token);
       const updated = write(() => {
         db.run(
@@ -485,7 +501,27 @@ export function createSkillSources(db: Db, write: <T>(fn: () => T) => T, options
     }
   }
 
-  return {
+  function syncSource(id: string, ctx: Ctx, opts: { force?: boolean } = {}): Promise<SkillSourceSyncResult> {
+    return serialized(id, () => checkout(requireRow(id), ctx, !!opts.force));
+  }
+
+  async function syncMatching(ctx: Ctx, matches: (row: SkillSourceRow) => boolean, force: boolean, stagger = false): Promise<SkillSourceSyncResult[]> {
+    signal.throwIfAborted();
+    const results: SkillSourceSyncResult[] = [];
+    for (const candidate of listRows().filter(matches)) {
+      if (stagger && results.length) await delay(100, undefined, { signal });
+      const result = await serialized(candidate.id, () => {
+        signal.throwIfAborted();
+        // A preceding Git operation yielded to HTTP. Recheck deletion, disable, branch and cadence.
+        const row = db.get<SkillSourceRow>('SELECT * FROM skill_source WHERE id = ?', candidate.id);
+        return row && matches(row) ? checkout(row, ctx, force) : undefined;
+      });
+      if (result) results.push(result);
+    }
+    return results;
+  }
+
+  const sources = {
     listSources(): SkillSource[] {
       return listRows().map(rowToView);
     },
@@ -494,7 +530,7 @@ export function createSkillSources(db: Db, write: <T>(fn: () => T) => T, options
       return rowToView(requireRow(id));
     },
 
-    createSource(
+    async createSource(
       fields: {
         name: unknown;
         remote_url: unknown;
@@ -506,7 +542,8 @@ export function createSkillSources(db: Db, write: <T>(fn: () => T) => T, options
         auto_sync?: boolean;
       },
       ctx: Ctx,
-    ): { source: SkillSource; sync?: SkillSourceSyncResult } {
+    ): Promise<{ source: SkillSource; sync?: SkillSourceSyncResult }> {
+      signal.throwIfAborted();
       const name = normalizeName(fields.name);
       const remoteUrl = normalizeRemoteUrl(fields.remote_url);
       const branch = normalizeBranch(fields.branch);
@@ -541,7 +578,7 @@ export function createSkillSources(db: Db, write: <T>(fn: () => T) => T, options
       });
 
       if (fields.auto_sync !== false && enabled === 1 && !options.readOnly) {
-        const sync = syncSource(id, ctx, { force: true });
+        const sync = await syncSource(id, ctx, { force: true });
         return { source: sync.source, sync };
       }
       return { source: created };
@@ -635,40 +672,48 @@ export function createSkillSources(db: Db, write: <T>(fn: () => T) => T, options
       options.onChanged?.();
     },
 
+  };
+
+  return {
+    listSources: sources.listSources,
+    getSource: sources.getSource,
+    createSource: sources.createSource,
+    updateSource(id: string, patch: Parameters<typeof sources.updateSource>[1] & { sync?: boolean }, ctx: Ctx) {
+      return serialized(id, async () => {
+        const source = sources.updateSource(id, patch, ctx);
+        if (!patch.sync || !source.enabled) return { source };
+        const sync = await checkout(requireRow(id), ctx, true);
+        return { source: sync.source, sync };
+      });
+    },
+    deleteSource(id: string, ctx: Ctx) {
+      return serialized(id, () => sources.deleteSource(id, ctx));
+    },
     syncSource,
 
-    syncAll(ctx: Ctx, opts: { force?: boolean } = {}): SkillSourceSyncResult[] {
-      const results: SkillSourceSyncResult[] = [];
-      for (const row of listRows()) {
-        if (row.enabled !== 1) continue;
-        results.push(syncSource(row.id, ctx, opts));
-      }
-      return results;
+    syncAll(ctx: Ctx, opts: { force?: boolean } = {}) {
+      return syncMatching(ctx, (row) => row.enabled === 1, !!opts.force);
     },
 
-    pollDue(ctx: Ctx, nowMs = Date.now()): SkillSourceSyncResult[] {
-      const results: SkillSourceSyncResult[] = [];
-      for (const row of listRows()) {
-        if (row.enabled !== 1 || row.auto_sync_interval_ms <= 0) continue;
+    pollDue(ctx: Ctx, nowMs = Date.now()) {
+      return syncMatching(ctx, (row) => {
+        if (row.enabled !== 1 || row.auto_sync_interval_ms <= 0) return false;
         const lastMs = row.last_checked_at ? Date.parse(row.last_checked_at) : 0;
-        if (Number.isFinite(lastMs) && lastMs > 0 && nowMs - lastMs < row.auto_sync_interval_ms) continue;
-        results.push(syncSource(row.id, ctx, { force: false }));
-      }
-      return results;
+        return !Number.isFinite(lastMs) || lastMs <= 0 || nowMs - lastMs >= row.auto_sync_interval_ms;
+      }, false, true);
     },
 
-    syncMatchingGithubPush(repoFullName: string, ref: string | null, ctx: Ctx): SkillSourceSyncResult[] {
+    async syncMatchingGithubPush(repoFullName: string, ref: string | null, ctx: Ctx) {
       const targetKey = canonicalGitRepoKey(repoFullName);
       if (!targetKey) return [];
       const pushedBranch = ref && ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : null;
-      const results: SkillSourceSyncResult[] = [];
-      for (const row of listRows()) {
-        if (row.enabled !== 1) continue;
-        if (canonicalGitRepoKey(row.remote_url) !== targetKey) continue;
-        if (pushedBranch && row.branch !== pushedBranch) continue;
-        results.push(syncSource(row.id, ctx, { force: true }));
-      }
-      return results;
+      return syncMatching(ctx, (row) => row.enabled === 1 && canonicalGitRepoKey(row.remote_url) === targetKey
+        && (!pushedBranch || row.branch === pushedBranch), true);
+    },
+
+    async stop(): Promise<void> {
+      shutdown.abort();
+      await Promise.all(queues.values());
     },
   };
 }

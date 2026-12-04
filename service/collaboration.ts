@@ -66,7 +66,7 @@ export interface FrozenRefPayload {
 
 export interface CollaborationOptions {
   // Resolves a concrete source item inside `sourceProjectId` into a non-recursive frozen payload.
-  resolveRefContent: (sourceProjectId: string, refKind: WikiRefKind, sourceRefId: string, pinnedVersion?: string) => FrozenRefPayload;
+  resolveRefContent: (sourceProjectId: string, refKind: WikiRefKind, sourceRefId: string, pinnedVersion?: string) => Promise<FrozenRefPayload>;
   // Optional coalesced internal notification hook when a contract advances to a new unnotified version.
   onContractCoalescedNotice?: (contract: TaskContract, ctx: Ctx) => void;
 }

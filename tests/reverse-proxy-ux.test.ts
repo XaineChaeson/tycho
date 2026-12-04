@@ -127,8 +127,8 @@ test('owner and router can accept, abandon, and retire without typing a reason; 
   assert.equal(f.task(tAbandon.id).reason, '主人放弃');
 
   // 6. Owner rejects a Wiki proposal with an empty reason succeeds (defaults to '主人驳回').
-  const vault = f.ledger.wiki.ensureDefaultVault();
-  const pending = f.ledger.wiki.proposeUpdate({ vault_id: vault.id, path: 'global/测试方法.md',
+  const vault = await f.ledger.wiki.ensureDefaultVault();
+  const pending = await f.ledger.wiki.proposeUpdate({ vault_id: vault.id, path: 'global/测试方法.md',
     new_content: '---\ntitle: 测试方法\n---\n\n正文\n', rationale: '记一条', proposed_by: 'user', source: 'console' }, OWNER);
   const resReject = await app.send('POST', `/api/wiki/proposals/${pending.id}/decide`, { action: 'reject', reason: '' });
   assert.equal(resReject.status, 200);

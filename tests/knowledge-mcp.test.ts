@@ -100,7 +100,7 @@ test('a wiki token opens the four Wiki tools and nothing else, and only on the i
 test('reading and writing are separate grants, and a revoked token opens nothing', async (t) => {
   const auth = createRunKnowledgeAuth();
   const app = await consoleApp(t, { runKnowledgeAuth: auth });
-  app.f.ledger.wiki.ensureDefaultVault();
+  await app.f.ledger.wiki.ensureDefaultVault();
   const reader = issue(auth, app.f.projectId, ['read']);
   const writer = issue(auth, app.f.projectId, ['write']);
   const listed = (await (await mcp(app, reader.token, { method: 'tools/list' })).json()) as { tools: { name: string }[] };
@@ -126,7 +126,7 @@ test('reading and writing are separate grants, and a revoked token opens nothing
 test('no file of the host is read by a path or an id a request names', async (t) => {
   const auth = createRunKnowledgeAuth();
   const app = await consoleApp(t, { runKnowledgeAuth: auth });
-  app.f.ledger.wiki.ensureDefaultVault();
+  await app.f.ledger.wiki.ensureDefaultVault();
   const { token } = issue(auth, app.f.projectId, ['read', 'write']);
   mkdirSync(join(app.f.dir, 'secrets'), { recursive: true });
   const secret = join(app.f.dir, 'secrets', 'wecom');
@@ -149,7 +149,7 @@ test('no file of the host is read by a path or an id a request names', async (t)
 test("a machine elsewhere reaches the tools through its node channel, with its node token and a Wiki token both, and the old node path is the same implementation", async (t) => {
   const auth = createRunKnowledgeAuth();
   const app = await consoleApp(t, { runKnowledgeAuth: auth });
-  app.f.ledger.wiki.ensureDefaultVault();
+  await app.f.ledger.wiki.ensureDefaultVault();
   const { token } = issue(auth, app.f.projectId, ['read', 'write']);
   const nodeToken = 'a'.repeat(64);
   app.f.ledger.joinMachine({ id: 'n1', host: 'n1', nodeId: 'b'.repeat(32), tokenHash: createHash('sha256').update(nodeToken).digest('hex'), platform: 'linux', source: null, ephemeral: false }, USER);
@@ -179,7 +179,7 @@ test("a machine elsewhere reaches the tools through its node channel, with its n
 test('unavailable, nothing found and a hit are three different answers', async (t) => {
   const auth = createRunKnowledgeAuth();
   const app = await consoleApp(t, { runKnowledgeAuth: auth });
-  app.f.ledger.wiki.ensureDefaultVault();
+  await app.f.ledger.wiki.ensureDefaultVault();
   const { token } = issue(auth, app.f.projectId, ['read', 'write']);
   // Nothing listens there: the answer says the service is unavailable, as an error, and says it is
   // not "nothing found" so a session does not fall back to its own memory files.
@@ -196,7 +196,7 @@ test('unavailable, nothing found and a hit are three different answers', async (
   const empty = await up.tool('search_wiki', { query: '量子退火调度' });
   assert.deepEqual([empty.isError, empty.text.startsWith(notFoundInScope())], [false, true]);
   // A hit is a result: the title it found, no fabrication.
-  seedPage(app.f, { title: '内存限制排查', body: '# 内存限制排查\n\n先量化基线再改。' });
+  await seedPage(app.f, { title: '内存限制排查', body: '# 内存限制排查\n\n先量化基线再改。' });
   const hit = JSON.parse((await up.tool('search_wiki', { query: '内存限制' })).text) as { total: number; items: { title: string }[] };
   assert.deepEqual([hit.total, hit.items.map(({ title }) => title)], [1, ['内存限制排查']]);
   // And a token the host does not know is not "nothing found" either.
@@ -207,7 +207,7 @@ test('unavailable, nothing found and a hit are three different answers', async (
 test('a session writes, reads and finds a page through the stdio MCP, and lists its vault', async (t) => {
   const auth = createRunKnowledgeAuth();
   const app = await consoleApp(t, { runKnowledgeAuth: auth });
-  const vault = app.f.ledger.wiki.ensureDefaultVault();
+  const vault = await app.f.ledger.wiki.ensureDefaultVault();
   const { token } = issue(auth, app.f.projectId, ['read', 'write']);
   const session = stdioServer(t, ['--url', app.url], { TYCHO_KNOWLEDGE_TOKEN: token });
   const path = `projects/${app.f.projectId}/note.md`;
@@ -215,8 +215,8 @@ test('a session writes, reads and finds a page through the stdio MCP, and lists 
   assert.equal(wrote.isError, false, wrote.text);
   const ack = JSON.parse(wrote.text) as { mode: string; proposal_id: string };
   assert.ok(ack.mode === 'committed' || ack.mode === 'proposed');
-  if (ack.mode === 'proposed') app.f.ledger.wiki.decideProposal(ack.proposal_id, { action: 'approve' }, USER);
-  const page = app.f.ledger.wiki.readPage(vault.id, path);
+  if (ack.mode === 'proposed') await app.f.ledger.wiki.decideProposal(ack.proposal_id, { action: 'approve' }, USER);
+  const page = await app.f.ledger.wiki.readPage(vault.id, path);
   const read = JSON.parse((await session.tool('read_wiki', { cite: wikiCitation(page.vault_id, page.page_id, page.commit_sha) })).text) as { title: string; body: string };
   assert.equal(read.title, '便签');
   assert.match(read.body, /先量化基线/);

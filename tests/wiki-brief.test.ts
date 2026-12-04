@@ -28,10 +28,10 @@ function setup(t: TestContext) {
     git('commit', '-m', 'fixtures');
     return git('rev-parse', 'HEAD');
   }
-  function publish(prefixes: string[] = []) {
+  async function publish(prefixes: string[] = []) {
     const sha = commit();
-    const { vault } = wiki.createVault({ name: '研究知识', repo_path: repo }, USER);
-    wiki.grantProject(vault.id, { project_id: projectId, pinned_commit: sha, path_prefixes: prefixes }, USER);
+    const { vault } = await wiki.createVault({ name: '研究知识', repo_path: repo }, USER);
+    await wiki.grantProject(vault.id, { project_id: projectId, pinned_commit: sha, path_prefixes: prefixes }, USER);
     return { vault, sha };
   }
   const scope = { projectId, machineId: 'office', today: '2026-01-10' };
@@ -49,11 +49,11 @@ test('router uses frozen pages, intersects both prefix grants and filters projec
   page('domains/node.md', 'OTHER_MACHINE', ['machines: [laptop]']);
   page('excluded-by-vault/file.md', 'DENIED_VAULT');
   page('excluded-by-lead/file.md', 'LEAD_PAGE');
-  const { vault, sha } = publish(['global/', 'domains/', 'excluded-by-lead/']);
+  const { vault, sha } = await publish(['global/', 'domains/', 'excluded-by-lead/']);
   page('domains/a.md', 'NEW_HEAD', ['loading: resident']);
   page('domains/new.md', 'NEW_PAGE');
   commit();
-  wiki.syncVault(vault.id, USER);
+  await wiki.syncVault(vault.id, USER);
   const got = await routerWiki(wiki, { ...scope, pathPrefixes: ['global/', 'domains/', 'excluded-by-vault/'] }, limits);
   assert.deepEqual(got.pins, [{ vault_id: vault.id, effective_commit: sha }]);
   assert.ok(got.sections.includes('GLOBAL_BODY') && got.sections.indexOf('GLOBAL_BODY') < got.sections.indexOf('PROJECT_BODY'));
@@ -74,7 +74,7 @@ test('a host round keeps machine-scoped pages and says which machine each is for
   page('domains/host.md', 'HOST_BODY', ['machines: [' + 'gpu-01' + ']']);
   page('domains/office.md', 'OFFICE_BODY', ['machines: [office]']);
   page('domains/any.md', 'ANY_BODY');
-  publish(['domains/']);
+  await publish(['domains/']);
 
   // The host's own Router and Leads have no machine: they see every page, annotated.
   const host = await routerWiki(wiki, { projectId, today: scope.today }, limits);
@@ -96,7 +96,7 @@ test('fallback materializes only project-specific on-demand pages and observes e
   page('scope/multi.md', 'MULTI_BODY', ['projects: [' + projectId + ', another]']);
   page('projects/' + projectId + '/a.md', '专'.repeat(600));
   page('scope/only.md', '项'.repeat(600), ['projects: [' + projectId + ']']);
-  publish();
+  await publish();
   const budget = { ...limits, entryBytes: 120, snapshotBytes: 211 };
   const got = await fitWikiForRound(wiki, scope, budget, false);
   assert.equal(got.files.length, 2);
@@ -117,7 +117,7 @@ test('per-page byte truncation precedes largest-resident demotion; directory ove
   page('a/small.md', 'SMALL_BODY', ['loading: resident']);
   page('b/large.md', 'BIG_BODY' + '長'.repeat(800), ['loading: resident']);
   page('b/ref.md', 'ON_DEMAND');
-  publish();
+  await publish();
   const truncated = await routerWiki(wiki, scope, { ...limits, entryBytes: 500 });
   assert.match(truncated.sections, /^> .*预算/);
   assert.match(truncated.sections, /BIG_BODY/);
@@ -136,7 +136,7 @@ test('a large on-demand catalog folds by vault and first directory, retaining ov
   const { wiki, page, publish, scope } = setup(t);
   for (let i = 0; i < 30; i++) page('recipes/topic-' + i + '.md', 'BODY', ['review_after: 2025-01-01']);
   page('private/hidden.md', 'HIDDEN', ['machines: [other]']);
-  publish();
+  await publish();
   const result = await routerWiki(wiki, scope, { ...limits, briefBytes: 450 });
   assert.match(result.sections, /研究知识.*recipes\/.*30 页.*30 页待复核/);
   assert.doesNotMatch(result.sections, /topic-\d|private|HIDDEN/);
@@ -146,7 +146,7 @@ test('a large on-demand catalog folds by vault and first directory, retaining ov
 test('a full snapshot stops reading fallback blobs and a revoked grant cannot appear in the result', async (t) => {
   const { wiki, page, projectId, publish, scope } = setup(t);
   for (const name of ['a', 'b', 'c']) page('projects/' + projectId + '/' + name + '.md', 'DATA'.repeat(500));
-  const { vault } = publish();
+  const { vault } = await publish();
   let reads = 0;
   const observed = {
     ...wiki,
@@ -162,7 +162,7 @@ test('a full snapshot stops reading fallback blobs and a revoked grant cannot ap
     ...wiki,
     async pagesAtCommit(...args: Parameters<typeof wiki.pagesAtCommit>) {
       const refs = await wiki.pagesAtCommit(...args);
-      wiki.revokeProject(vault.id, projectId, USER);
+      await wiki.revokeProject(vault.id, projectId, USER);
       return refs;
     },
   }, scope, limits);
@@ -174,7 +174,7 @@ test('a full snapshot stops reading fallback blobs and a revoked grant cannot ap
 // This guards the two halves of the fix: the cheap question is answered from the page index alone,
 // and it agrees exactly with the material a real turn is handed — a cheap answer that disagreed
 // would rotate contexts for no reason.
-test('the resident citation set is answered from the page index alone and agrees with the full material', (t) => {
+test('the resident citation set is answered from the page index alone and agrees with the full material', async (t) => {
   const { wiki, projectId, page, publish } = setup(t);
   page('global/r.md', 'RESIDENT_BODY', ['loading: resident', 'projects: ["*"]']);
   page('domains/d.md', 'ON_DEMAND_BODY');
@@ -182,7 +182,7 @@ test('the resident citation set is answered from the page index alone and agrees
   // the cheap citation set and the full material alike (a context handed it would be a context
   // keeping another project's page).
   page('domains/theirs.md', 'OTHER_PROJECT_BODY', ['loading: resident', 'projects: [another]']);
-  publish();
+  await publish();
 
   const citations = routerWikiCitations(wiki, projectId, {});
   const material = routerWikiMaterial(wiki, projectId, {});
