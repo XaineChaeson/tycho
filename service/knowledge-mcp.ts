@@ -165,9 +165,4 @@ export function wikiMcpMain(args: readonly string[], env: NodeJS.ProcessEnv = pr
   );
 }
 
-// The name the entry was installed under before the Wiki unification. Kept for one version so a
-// machine that has not followed the host's version yet still starts a working server
-// (docs/design/nodes.md §1.4).
-export const knowledgeMcpMain = wikiMcpMain;
-
 if (import.meta.main) await wikiMcpMain(process.argv.slice(2));

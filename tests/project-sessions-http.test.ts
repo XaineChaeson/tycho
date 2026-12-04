@@ -2,12 +2,14 @@
 // step 1) against: no way to make a project once the Router's create_project is gone, a new
 // project that does not run on every login or takes a code source no machine may be handed;
 // a message written on a project's page landing elsewhere, or one written with no project being
-// refused or put somewhere by a guess; a project's conversation showing another segment's
+// refused or put somewhere by a guess; a submitted message losing its correlation ID or
+// an ID collision changing an existing message's intent; a conversation showing another segment's
 // messages or letting an earlier segment be written to; "新话题" not taking effect for what is
 // queued; giving waiting messages a project being half done or moving one already taken; and the
 // tools listed for a process with choices of another project, or for a token of no process.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { MESSAGE_REQUEST_HEADER } from '../shared/contracts/messages.ts';
 import { consoleApp, TOOL_TOKEN } from './console-helpers.ts';
 import { USER } from './helpers.ts';
 
@@ -66,6 +68,24 @@ test('a message written on a project\'s page goes to it; one with no project wai
   const given = await post('/api/messages/assign', { ids: [loose.id], project_id: other });
   assert.equal(given.status, 200);
   assert.deepEqual([f.ledger.getMessage(loose.id).state, f.ledger.getMessage(loose.id).project_id], ['received', other]);
+});
+
+test('console send correlation reaches the message list and cannot rewrite an earlier send', async (t) => {
+  const { f, post, get, browser } = await consoleApp(t);
+  const body = { project_id: f.projectId, text: '已发送' };
+  const externalId = 'a'.repeat(32);
+  const headers = { ...browser, [MESSAGE_REQUEST_HEADER]: externalId };
+  const response = await post('/api/messages', body, headers);
+  assert.equal(response.status, 201);
+  const { id } = await json(response);
+  const repeated = await post('/api/messages', { ...body, text: '另一条', task_intent: { independent_review: true } }, headers);
+  assert.equal(repeated.status, 409);
+  const malformed = await post('/api/messages', body, { ...browser, [MESSAGE_REQUEST_HEADER]: 'bad' });
+  assert.equal(malformed.status, 400);
+  const { messages } = await json(await get(`/api/messages?project=${f.projectId}`));
+  assert.deepEqual(messages.map((row: { id: string; external_id: string; text: string }) => [row.id, row.external_id, row.text]), [
+    [id, externalId, body.text],
+  ]);
 });
 
 test('a project\'s conversation shows one segment, only the current one is writable, and a new topic takes what is queued', async (t) => {

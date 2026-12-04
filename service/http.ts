@@ -1,4 +1,5 @@
 import {outputReport,releasesFor,policyOf} from './node-output.ts';
+import { MESSAGE_REQUEST_HEADER } from '../shared/contracts/messages.ts';
 import type { SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
 import type { Tier } from '../shared/adapter-types.ts';
 import { deviceLoginMissingText, joinMissingText, modelText, NEEDS_LOGIN_TEXT, RECENT_ENDED, WORK_GROUPS, workGroup } from '../shared/labels.ts';
@@ -438,7 +439,7 @@ export function createStream({
       if (subscription.valid && !subscription.valid()) {
         clients.delete(client);
         client.end();
-      } else send(client, ': keepalive\n\n');
+      } else send(client, ': keepalive\n\nevent: ping\ndata: {}\n\n');
     }
   }
   const keepalive = setInterval(heartbeat, keepaliveMs);
@@ -1703,6 +1704,10 @@ export function createHttp(options: HttpOptions) {
   // Written on a project's page, it goes to that project's current segment; with no project it
   // waits for the owner to give it one, like any message that names none (project-sessions §2).
   async function postMessage(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const externalId = request.headers[MESSAGE_REQUEST_HEADER];
+    if (externalId !== undefined && (typeof externalId !== 'string' || !/^[0-9a-f]{32}$/.test(externalId))) {
+      throw new HttpError(400, '发送请求编号格式有误');
+    }
     const body = await readJson(request);
     const rawText = body.text;
     if (rawText !== undefined && typeof rawText !== 'string') throw new HttpError(400, '消息内容应为文字');
@@ -1761,7 +1766,7 @@ export function createHttp(options: HttpOptions) {
       }
       const result = ledger.receiveMessage({
         channel: 'console',
-        externalId: ulid(),
+        externalId: externalId ?? ulid(),
         actor: CONSOLE_ACTOR,
         text,
         ...(projectId === undefined ? {} : { projectId }),
@@ -1769,6 +1774,7 @@ export function createHttp(options: HttpOptions) {
         ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
         ...(resolvedReferences.length > 0 ? { references: resolvedReferences } : {}),
       });
+      if (!result.fresh) throw new HttpError(409, '发送请求编号已使用');
       ledger.setMessageTaskIntent(result.id, taskIntent);
       if (projectId !== undefined && attachmentIds.length > 0) {
         ledger.linkProjectFilesToMessage(projectId, attachmentIds, result.id);

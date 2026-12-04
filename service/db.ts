@@ -1033,7 +1033,7 @@ const ROUTER_TIER = 'default';
 // what each becomes — the only guess made about an old name. A Map rather than an object:
 // `constructor`, `toString` and `__proto__` are names a tier list can really hold, and none of
 // them is one the mapping knows (docs/design/roles-and-tiers.md).
-export const TIER_RENAMES: ReadonlyMap<string, string> = new Map<string, string>([
+const TIER_RENAMES: ReadonlyMap<string, string> = new Map<string, string>([
   ['cheap', 'execute'],
   ['strong', 'decide'],
 ]);

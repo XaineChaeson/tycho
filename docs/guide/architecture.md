@@ -28,9 +28,15 @@
 | `claude` | 支持 | 不支持（显式声明） | `claude -p --input-format stream-json` 拒绝 `control_request` `steer`（返回 `unsupported_request`），回合内 `user` 帧仅入串行队列或触发 `interrupt` 抢占；未消费消息自动保留在收件箱并通过 `[收件箱排队]` 提示尽快结束本轮 |
 | `dsh` | 未开启 | 不支持（显式声明） | 当前仅用于 Worker（`--profile headless` 单次退出）；实测 `--profile acp` 亦无 steer 方法且显式拒绝并发 `session/prompt` |
 
+每个适配器还各自声明它怎么读自己执行器报的 token 用量，把它规范成同一种形状（`Usage`）；主机在用量产生的地方记一次——Worker 每轮在结算里记，总控每回合在结果行到达时记（含机器托管的分管回合，随终态状态报回后记一次，同一个机器回合只记一次），问额度那一次也记。「用量」页只查询和聚合，不另存汇总、不估算。各执行器的口径与记录点见[用量与额度](../design/usage.md)。
+
 对于开轮合并批次或回合内已确认吸收的实时插入（`steer`）消息，服务端统一基于最新有效 `message.take` 与 `processing` / `processed` 状态（校验同项目、同段、同分管及主消息状态）派生 `turn_message_id`，通过 `/api/messages`、`/api/projects/:id/conversation` 与 SSE `message` 事件共享；退队、拒收或超时 `unverified` 消息返回 `null`。控制台保持入站消息与审批卡原位，将同一回合的回复与任务卡锚定在当前页最后一条已确认可见输入之后；主消息滑出分页窗口但从属消息仍在页内时，`/api/messages` 的 `changes` 一并附带该回合主消息的提交记录。
 
 ## 一项任务怎样通过验收
+
+一次性交付用 `create_task`。同一职责有后续工作时，负责人可在 `create_task` 或 `update_task` 传 `pin_thread: true` 置顶线程。下一次用 `continue_task` 把要求追加到原任务，原生会话可用时接着做，每轮给一份简明回执。`ready` 和 `done` 都能续接。置顶线程在恢复材料里排在普通可续接线程前面。
+
+总控直管任务和每个分管各有置顶额度，默认 5 条。分管只管理本项目自己名下的线程。上下文过长时可用执行器原生压缩；需要换线程时，先用 `update_task(pin_thread: false)` 取消负责人设置的置顶，再对已完成的线程调用 `conclude_thread` 归档。主人在控制台置顶的线程由主人取消置顶。
 
 一次同机改动可以在同一个原生会话中完成定位、修改、测试与修正。Skill 提供做法，Harness 按本机配置调用工具和内部 subagent。需要另一种操作系统或独立证据时，总控才有理由另派任务。
 

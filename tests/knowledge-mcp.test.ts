@@ -21,7 +21,6 @@ import { test, type TestContext } from 'node:test';
 import { consoleApp, LOGIN_TOKEN, SHUTDOWN_TOKEN, TOOL_TOKEN } from './console-helpers.ts';
 import { seedPage } from './wiki-seed.ts';
 import { createRunKnowledgeAuth, type RunKnowledgeAuth } from '../service/run-knowledge-auth.ts';
-import { knowledgeMcpMain, wikiMcpMain } from '../service/knowledge-mcp.ts';
 import { WIKI_MCP, notFoundInScope, serviceUnavailable, wikiCitation, type WikiTokenGrant } from '../shared/wiki.ts';
 import { USER } from './helpers.ts';
 
@@ -172,8 +171,6 @@ test("a machine elsewhere reaches the tools through its node channel, with its n
     assert.equal(response.status, 200, path);
     assert.deepEqual(await response.json(), wikiJson, path);
   }
-  // The CLI alias is the same function, not a second server written alongside.
-  assert.equal(knowledgeMcpMain, wikiMcpMain);
 });
 
 test('unavailable, nothing found and a hit are three different answers', async (t) => {

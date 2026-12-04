@@ -1,17 +1,19 @@
 // Guards against: the gemini adapter drifting from what `agy` 1.5.9 really prints (replaying
 // sanitized recordings), passing `--settings` with keys agy rejects or without `--effort`,
 // passing `-m`/`--model` or missing `--add-dir` / `--conversation`, leaking cross-turn totals
-// from `result.usage` instead of summing `step_update` deltas, confusing `print_timeout` or
-// interrupted runs with completed failures, dropping or duplicating `text_delta` / tool calls,
-// missing forbidden permission keys in `checkTier`, and claiming credentials/readOnly/canRoute
-// that `agy` does not enforce, or moving the directory it calls its own.
+// from `result.usage` instead of summing `step_update` deltas, subtracting the cached read out
+// of the fresh input, losing the steps' use when a run is killed before its result line,
+// confusing `print_timeout` or interrupted runs with completed failures, dropping or duplicating
+// `text_delta` / tool calls, missing forbidden permission keys in `checkTier`, and claiming
+// credentials/readOnly/canRoute that `agy` does not enforce, or moving the directory it calls
+// its own.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { geminiAdapter, readGeminiLocalIdentity, readGeminiSignIn } from '../adapters/gemini.ts';
+import { geminiAdapter, geminiUsageCounts, readGeminiLocalIdentity, readGeminiSignIn } from '../adapters/gemini.ts';
 import type { NormalizedEvent, Turn } from '../adapters/types.ts';
 import { expectedExitOne, toolOutcome } from '../shared/tool-outcome.ts';
 
@@ -205,6 +207,42 @@ test('interrupted and launch-failure edge cases keep sessionRef or verbatim stde
   assert.equal(launchFail.finished, false);
   assert.equal(launchFail.error?.kind, 'other');
   assert.equal(launchFail.error?.message, 'Worker 没能启动：bad flag');
+});
+
+test('a run killed before its result line keeps the use its steps already reported', () => {
+  // The recorded `tools` run with the result line cut off: what a process killed mid-turn (or
+  // one whose Runner stopped it) leaves behind. Its steps already said what they used, and that
+  // is what the ledger must settle — the same figures the run reports when it does end.
+  const stdout = readFileSync(join(DIR, 'tools.ndjson'), 'utf8')
+    .split(/\r?\n/)
+    .filter((line) => line !== '' && (JSON.parse(line) as { event?: string }).event !== 'result')
+    .join('\n');
+  const reading = geminiAdapter.result(stdout, 1, '');
+  assert.equal(reading.finished, false);
+  assert.equal(reading.sessionRef, 'bfa01e59-ca2f-40b0-b1f4-1b48d6dea242');
+  assert.equal(reading.error?.kind, 'other');
+  assert.deepEqual(reading.usage, [{ inputTokens: 14350, outputTokens: 416, cacheReadTokens: 15273, cacheWriteTokens: 0 }]);
+});
+
+test('gemini usage reads both spellings without subtracting the cached part', () => {
+  // ACP names the counts `inputTokens`; the counts do not overlap — on the real recording
+  // `totalTokens` is their sum (docs/spike/acp-evaluation.md). Subtracting the cached read from
+  // the input zeroed every cached turn.
+  assert.deepEqual(geminiUsageCounts({ inputTokens: 8, outputTokens: 226, cachedReadTokens: 68625, cachedWriteTokens: 34518 }), {
+    inputTokens: 8,
+    outputTokens: 226,
+    cacheReadTokens: 68625,
+    cacheWriteTokens: 34518,
+  });
+  assert.deepEqual(geminiUsageCounts({ input_tokens: 2276, output_tokens: 113, cache_read_tokens: 8198 }), {
+    inputTokens: 2276,
+    outputTokens: 113,
+    cacheReadTokens: 8198,
+    cacheWriteTokens: 0,
+  });
+  assert.equal(geminiUsageCounts({ inputTokens: 0, outputTokens: 0 }), undefined);
+  assert.equal(geminiUsageCounts(undefined), undefined);
+  assert.equal(geminiUsageCounts('8'), undefined);
 });
 
 test('classifies quota, auth, and transient/server failures', () => {

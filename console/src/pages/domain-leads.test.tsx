@@ -1,8 +1,9 @@
 // A hosted lead can wait for delivery while the rest of the project continues.
-import { screen, waitFor, within } from '@testing-library/react';
+// Switching leads must keep the composer in place during a read and release an acknowledged send.
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { expect, test } from 'vitest';
 import type { Approval, ProjectLead } from '@/lib/types';
-import { IDLE_STATE, open, type Call, type Handler } from '@/test/harness';
+import { deferred, IDLE_STATE, open, shellStream, type Call, type Handler } from '@/test/harness';
 
 const PROJECT = {
   id: 'p1',
@@ -352,4 +353,56 @@ test('Team Presence Strip surfaces running workers, thinking/inbox backlog, idle
   });
   expect(within(strip).getByText('负责全站数据字典与周期对账')).toBeInTheDocument();
   expect(within(strip).getByText(/交付授权：验收/)).toBeInTheDocument();
+});
+
+test('switching leads keeps a disabled composer in place, withholds it for read-only, and releases a send acknowledged off-tab', async () => {
+  const base = projectBaseHandler([makeLead(), makeLead({ id: 'lead-old', name: '历史迁移' })]);
+  const root = deferred();
+  const readonly = deferred();
+  const ack = deferred();
+  let posts = 0;
+  const sentRow = {
+    id: 'sent', direction: 'in', channel: 'console', external_id: 'sent-external', text: '给告警值守的新消息',
+    state: 'received', segment_id: null, project_id: 'p1', lead_id: 'lead-ops',
+  };
+  let served = false;
+  const { user, calls } = open('#/projects/p1?lead=lead-ops', (call) => {
+    if (call.path === '/api/projects/p1/conversation' && !served) return root.promise;
+    if (call.path === '/api/projects/p1/conversation?lead=lead-old') return readonly.promise;
+    if (call.path === '/api/messages' && call.method === 'POST') return posts++ === 0 ? ack.promise : { id: 'next' };
+    return base(call);
+  });
+  await screen.findByText('排查集群报警');
+  const box = () => screen.getByRole('textbox', { name: '给负责人发消息' });
+  const input = box();
+  await user.type(input, '给告警值守的新消息{Enter}');
+  expect(input).toHaveAttribute('readonly');
+  await user.click(screen.getByRole('tab', { name: /总负责人/ }));
+  expect(box()).toBe(input);
+  expect(input).toBeDisabled();
+  expect(input).toHaveValue('');
+  await act(async () => { ack.resolve({ id: 'sent' }); });
+  served = true;
+  await act(async () => { root.resolve(base({ path: '/api/projects/p1/conversation', method: 'GET', body: undefined })); });
+  await screen.findByText('项目全局规划');
+  await user.click(screen.getByRole('tab', { name: /告警值守/ }));
+  expect(box()).toBe(input);
+  expect(input).toBeEnabled();
+  expect(input).not.toHaveAttribute('readonly');
+  expect(await screen.findByText(sentRow.text)).toBeInTheDocument();
+  await act(async () => { shellStream().emit('message', sentRow); });
+  expect(screen.getAllByText(sentRow.text)).toHaveLength(1);
+  await user.type(input, '下一条{Enter}');
+  expect(calls.filter((call) => call.path === '/api/messages')).toHaveLength(2);
+
+  await user.click(screen.getByRole('tab', { name: /历史迁移/ }));
+  expect(box()).toBe(input);
+  expect(input).toBeDisabled();
+  await act(async () => {
+    readonly.resolve({
+      ...base({ path: '/api/projects/p1/conversation?lead=lead-old', method: 'GET', body: undefined }) as object,
+      writable: false,
+    });
+  });
+  await waitFor(() => expect(input).not.toBeInTheDocument());
 });

@@ -31,7 +31,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Account } from '../runner/snapshot.ts';
 import {
-  DECIDE_REJECTION_OPTIONS, NEEDS_PASS_TEXT, REVIEW_IN_PROGRESS_TEXT, reviewHeldGateText,
+  DECIDE_ACCEPT_OPTION, DECIDE_ABANDON_OPTION, NEEDS_PASS_TEXT, REVIEW_IN_PROGRESS_TEXT, reviewHeldGateText,
   RELEASE_NEEDS_PASS_TEXT, type ReviewOf, type VerdictRecord,
 } from '../shared/review.ts';
 import type { NodeSourceHead } from '../shared/node-protocol.ts';
@@ -395,7 +395,7 @@ test('owner can accept a task with a legacy open review approval directly withou
   setUp(f);
   const task = f.newTask({ tier: 'standard', tierReason: '难' });
   f.ledger.queueTask(task.id, USER);
-  const approvalId = f.ledger.openApproval(task.id, [{ question: '审阅打回，怎么处理？', options: [...DECIDE_REJECTION_OPTIONS] }], USER);
+  const approvalId = f.ledger.openApproval(task.id, [{ question: '审阅打回，怎么处理？', options: [DECIDE_ACCEPT_OPTION, DECIDE_ABANDON_OPTION] }], USER);
   f.force('UPDATE approval SET review_task_id = ? WHERE id = ?', 'legacy-review-1', approvalId);
   assert.equal(f.task(task.id).state, 'waiting_person');
   assert.throws(() => f.ledger.acceptTask(task.id, '看着行', CONSOLE), /不能验收|不在待验收/);
@@ -682,7 +682,7 @@ test('legacy review rejection approval deterministically handles accept-without-
     setUp(f);
     const task = f.newTask({ tier: 'standard', tierReason: '难' });
     f.ledger.queueTask(task.id, USER);
-    const approvalId = f.ledger.openApproval(task.id, [{ question: '审阅打回，怎么处理？', options: [...DECIDE_REJECTION_OPTIONS] }], USER);
+    const approvalId = f.ledger.openApproval(task.id, [{ question: '审阅打回，怎么处理？', options: [DECIDE_ACCEPT_OPTION, DECIDE_ABANDON_OPTION] }], USER);
     f.force('UPDATE approval SET review_task_id = ? WHERE id = ?', 'legacy-review-1', approvalId);
     return { taskId: task.id, approvalId };
   };

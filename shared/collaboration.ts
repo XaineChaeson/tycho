@@ -39,8 +39,6 @@ export interface ProjectKnowledgeAccess {
   local_skills: { machine_id: string; host: string; connected: boolean; skills: NodeLocalSkillSummary[] }[];
 }
 
-export type WikiRefKind = 'wiki_page';
-
 export const TASK_CONTRACT_STATUSES = ['pending', 'delivered', 'blocked', 'clarified', 'superseded'] as const;
 export type TaskContractStatus = (typeof TASK_CONTRACT_STATUSES)[number];
 export const TASK_CONTRACT_STATUS_LABELS: Readonly<Record<TaskContractStatus, string>> = localeMap({
