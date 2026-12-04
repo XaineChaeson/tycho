@@ -358,6 +358,32 @@ test('project history finds a reported result and opens the exact round', async 
 });
 
 // docs/design/triggers.md §7: the trigger form and the service agree on the definition's shape.
+test('chat draft pins in place and an unavailable historical attachment keeps a placeholder', async () => {
+  await page.goto('/#/projects/' + stage.project);
+  const file = { name: '验收.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7T8AAAAASUVORK5CYII=', 'base64') };
+  const response = page.waitForResponse(r => r.url().endsWith('/files') && r.request().method() === 'POST');
+  await page.getByLabel('选择附件', { exact: true }).setInputFiles(file);
+  const uploaded = (await (await response).json()).file;
+  expect(uploaded.is_ephemeral).toBe(true);
+  await expect(page.getByRole('button', { name: '移除附件 验收.png' })).toBeVisible();
+  await page.getByRole('button', { name: /项目文件/ }).first().click();
+  const drawer = page.getByRole('dialog');
+  await drawer.getByRole('button', { name: /临时附件/ }).click();
+  await drawer.getByRole('button', { name: '固定 验收.png 为项目文件' }).click();
+  await drawer.getByRole('button', { name: /项目资料/ }).click();
+  await expect(drawer.getByText('验收.png', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('textbox', { name: '给负责人发消息' }).fill('保留消息附件引用');
+  const sent = page.waitForResponse(r => r.url().endsWith('/api/messages') && r.request().method() === 'POST');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  expect((await sent).status()).toBe(201);
+  const deleted = await page.evaluate(async path => (await fetch(path, { method: 'DELETE' })).status,
+    '/api/projects/' + stage.project + '/files/' + uploaded.id);
+  expect(deleted).toBe(200);
+  await page.reload();
+  await expect(page.getByText('附件已过期清理', { exact: true }).first()).toBeVisible();
+});
+
 test("a trigger made on a project's page is kept by the service and listed with its next moment", async () => {
   await page.goto(`/#/projects/${stage.project}/triggers`);
   const section = page.getByRole('region', { name: '试跑 的触发器' });
