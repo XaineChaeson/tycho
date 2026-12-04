@@ -2288,8 +2288,9 @@ export async function startService(options: ServiceOptions) {
     // service — it is said in the log, and the console's Wiki page shows what is wrong.
     try {
       if (ledger.wiki.listVaults().length === 0) ledger.wiki.ensureDefaultVault();
+      ledger.wiki.resumeAutoPushes();
     } catch (err) {
-      log(`默认 Wiki 初始化失败：${String(err)}`);
+      log(`Wiki 初始化失败：${String(err)}`);
     }
     // Built-in Host-level Domain Wiki patrol: zero-token periodic sync + lint across all
     // vaults, decoupled from business projects and immediately responsive to setting changes.
@@ -2333,7 +2334,7 @@ export async function startService(options: ServiceOptions) {
     models.start();
     executorUpdates.start();
     codexAuth.start();
-    phase('全局入口');
+    phase('后台服务');
     log(`启动用了 ${((performance.now() - startupAt) / 1000).toFixed(2)} 秒：${phases.join('、')}`);
     log(`服务已启动：http://${host}:${port}，数据目录 ${dataDir}`);
 
