@@ -18,7 +18,7 @@ import type { Ctx, Db } from './db.ts';
 import { nowIso, writeChange } from './db.ts';
 import { InputError } from './errors.ts';
 import { ulid } from './ids.ts';
-import type { WikiLoading } from '../shared/wiki.ts';
+import { t } from '../shared/i18n.ts';
 import { FtsIndex, defaultMinCoverage, rrfFuse, tokenizeQueryTerms } from './search-index.ts';
 import {
   findViolatedHumanLockedSection,
@@ -27,6 +27,7 @@ import {
   wikiProjectMatches,
   wikiPageVisibleToProject,
   wikiCitation,
+  WIKI_BOUNDARY_FIELDS,
   WIKI_FORK_CONFLICT_MARK,
   type WikiFrontmatter,
   type WikiWriteGovernance,
@@ -36,7 +37,13 @@ import {
   normalizeWikiRemoteUrl,
   parseWikiMarkdown,
   wikiPathMatchesPrefixes,
+  wikiPathRoom,
   wikiProjectReachesPath,
+  withWikiFrontmatter,
+  type ParsedWikiMarkdown,
+  type WikiBoundaryField,
+  type WikiLoading,
+  type WikiWriteWarning,
   type WikiDefaultAccess,
   type WikiGrant,
   type WikiLintIssue,
@@ -489,17 +496,35 @@ function parsePolicy(input: PolicyInput, current: WikiWriteGovernance): WikiWrit
   return { defaultWritePolicy, writeRules };
 }
 
-// Marks a page's frontmatter without touching a byte of the rest of the document: the named
-// fields are set, every other YAML line and the whole body stay where they were.
-function withFrontmatter(raw: string, fields: Record<string, string>): string {
-  const lines = Object.entries(fields).map(([key, value]) => `${key}: ${JSON.stringify(value)}`);
-  const match = /^---[ \t]*(\r?\n)([\s\S]*?)^---[ \t]*(?=\r?$)/m.exec(raw);
-  if (!match || match.index !== 0) return ['---', ...lines, '---', raw].join('\n');
-  const eol = match[1]!;
-  const owned = new Set(Object.keys(fields));
-  const untouched = match[2]!.replace(/^([\w-]+)[ \t]*:.*(?:\r?\n(?:[ \t]+|-[ \t]+)[^\r\n]*)*\r?\n/gm,
-    (block, key: string) => owned.has(key.toLowerCase()) ? '' : block);
-  return '---' + eol + untouched + lines.join(eol) + eol + '---' + raw.slice(match[0].length);
+function requiresWikiBoundary(path: string): boolean {
+  return wikiPathRoom(path) === null && !path.startsWith('raw/') && !/(?:^|\/)(schema|index|log|readme)\.md$/i.test(path);
+}
+
+function missingWikiFrontmatter(path: string, page: Pick<WikiPage, WikiBoundaryField>): WikiWriteWarning | undefined {
+  if (!requiresWikiBoundary(path)) return;
+  const missing_fields = WIKI_BOUNDARY_FIELDS.filter(key => !page[key].trim());
+  if (missing_fields.length > 0) {
+    return { code: 'missing_frontmatter', missing_fields,
+      message: t('know.wiki.lintMissingFrontmatter', { fields: missing_fields.join(t('know.listSep')) }) };
+  }
+}
+
+function normalizeWikiBoundary(path: string, parsed: ParsedWikiMarkdown, old: ParsedWikiMarkdown | null, actor: string) {
+  const room = wikiPathRoom(path);
+  const fields: Partial<Record<WikiBoundaryField, string>> = {};
+  const clears: WikiBoundaryField[] = [];
+  if (room !== null) {
+    if (!parsed.owner) fields.owner = old?.owner || actor || 'router';
+    if (!parsed.scope) fields.scope = room;
+  } else if (requiresWikiBoundary(path)) {
+    for (const key of WIKI_BOUNDARY_FIELDS) {
+      if (parsed[key] || !old?.[key]) continue;
+      if (parsed.boundary_fields.includes(key)) clears.push(key);
+      else fields[key] = old[key];
+    }
+    if (!parsed.scope && !fields.scope && parsed.projects?.length) fields.scope = parsed.projects.join(', ');
+  }
+  return { fields, clears };
 }
 
 type UpdateInput = {
@@ -911,7 +936,8 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
             digest, commit, at, ...frontmatter,
           );
           added.push(parsed.page_id);
-        } else if (prev.content_sha256 !== digest || prev.path !== relPath || prev.commit_sha !== commit) {
+        } else if (prev.content_sha256 !== digest || prev.path !== relPath || prev.commit_sha !== commit
+          || prev.owner !== parsed.owner || prev.scope !== parsed.scope) {
           // Earlier v60 indexes hashed Git output after trimEnd(). Upgrade their digest without
           // invalidating open proposals when the immutable Git blob is still identical.
           const contentChanged = prev.content_sha256 !== digest && !unchangedLegacyBlob;
@@ -1064,7 +1090,8 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
 
     // Expand scope: changed pages + 1-hop backlinks (pages that link to a changed page)
     let scope: WikiPage[];
-    if (changedPageIds && changedPageIds.length > 0) {
+    const incremental = changedPageIds !== undefined && changedPageIds.length > 0;
+    if (incremental) {
       const targetSet = new Set(changedPageIds);
       const selected = new Set<string>(changedPageIds);
       for (const p of allPages) {
@@ -1083,17 +1110,8 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     const today = nowIso().slice(0, 10);
     const issues: WikiLintIssue[] = [];
     for (const page of scope) {
-      const isMetaDoc = /^(schema|index|log|readme)\.md$/i.test(page.path.split('/').pop() ?? '');
-      if (!isMetaDoc && (!page.owner || !page.scope)) {
-        const missing = [!page.owner ? 'owner' : null, !page.scope ? 'scope' : null].filter(Boolean).join(', ');
-        issues.push({
-          severity: 'warn',
-          code: 'missing_frontmatter',
-          page_id: page.page_id,
-          path: page.path,
-          message: `页面缺少必备边界元数据（${missing}），易导致跨项目误用`,
-        });
-      }
+      const warning = missingWikiFrontmatter(page.path, page);
+      if (warning) issues.push({ ...warning, severity: 'warn', page_id: page.page_id, path: page.path });
       if (page.status === 'disputed') {
         issues.push({
           severity: 'warn',
@@ -1141,6 +1159,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     return {
       vault_id: vault.id,
       commit_sha: vault.published_commit,
+      mode: incremental ? 'incremental' : 'full',
       checked_pages: scope.length,
       issues,
     };
@@ -1217,19 +1236,6 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     return null;
   }
 
-  function patrolSummaryText(issues: readonly WikiLintIssue[], syncError: string | null, pushError: string | null): string {
-    const parts: string[] = [];
-    if (syncError) parts.push('远端同步异常');
-    if (pushError) parts.push('远端推送待重试');
-    if (issues.length > 0) {
-      const errors = issues.filter((i) => i.severity === 'error').length;
-      const warns = issues.length - errors;
-      if (errors > 0) parts.push(`${errors} 项错误`);
-      if (warns > 0) parts.push(`${warns} 项提示`);
-    }
-    return parts.length > 0 ? parts.join(' · ') : '健康';
-  }
-
   async function patrolVault(vaultId: string, ctx: Ctx, opts: { syncRemote?: boolean; signal?: AbortSignal } = {}): Promise<WikiPatrolVaultResult> {
     const initial = requireVault(vaultId);
     let synced = false;
@@ -1248,7 +1254,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     const patrolledAt = nowIso();
     const effectiveSyncError = syncError ?? fresh.sync_error;
     const issueCount = lint.issues.length + (effectiveSyncError ? 1 : 0) + (fresh.push_error ? 1 : 0);
-    const summary = patrolSummaryText(lint.issues, effectiveSyncError, fresh.push_error);
+    const summary = issueCount ? t('know.wiki.healthIssues', { count: issueCount }) : t('know.wiki.healthClean');
     write(() => {
       db.run(
         'UPDATE wiki_vault SET last_patrol_at = ?, last_patrol_issues = ?, last_patrol_summary = ? WHERE id = ?',
@@ -1265,6 +1271,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       commit: fresh.published_commit,
       checked_pages: lint.checked_pages,
       issues: lint.issues,
+      mode: lint.mode,
       sync_error: effectiveSyncError,
       push_error: fresh.push_error,
       patrolled_at: patrolledAt,
@@ -1365,10 +1372,10 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     return policyAt(path, resolvedWriteRules(policy.writeRules, project), policy.defaultWritePolicy);
   }
 
-  async function checkUpdate(vault: VaultRow, fields: UpdateInput, path: string, content: string, rationale: string) {
+  async function checkUpdate(vault: VaultRow, fields: UpdateInput, path: string, submitted: string, rationale: string) {
     writeAccess(vault, fields.project_id, path);
-    if (!content.trim() || Buffer.byteLength(content, 'utf8') > MAX_CONTENT_BYTES) throw new InputError('Wiki 页面需要非空正文且不得超过 256 KiB');
-    assertNoWikiSecrets(content, 'Wiki 修订正文');
+    if (!submitted.trim() || Buffer.byteLength(submitted, 'utf8') > MAX_CONTENT_BYTES) throw new InputError('Wiki 页面需要非空正文且不得超过 256 KiB');
+    assertNoWikiSecrets(submitted, 'Wiki 修订正文');
     assertNoWikiSecrets(rationale, 'Wiki 修订说明');
     const repo = vault.repo_path;
     const head = await resolveCommit(repo, vault.branch);
@@ -1376,11 +1383,17 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     const raw = blob === null ? null : await readBlobAtCommit(repo, head, path);
     const old = raw === null ? null : parseWikiMarkdown(path, raw);
     if (old && fields.project_id && !wikiProjectMatches(old.projects, fields.project_id)) throw new InputError('项目授权未覆盖该 Wiki 页面');
+    const parsed = parseWikiMarkdown(path, submitted);
+    const { fields: boundary, clears } = normalizeWikiBoundary(path, parsed, old, fields.proposed_by.trim());
+    const content = withWikiFrontmatter(submitted, boundary);
+    if (content !== submitted) {
+      if (Buffer.byteLength(content, 'utf8') > MAX_CONTENT_BYTES) throw new InputError('Wiki 页面不得超过 256 KiB');
+      assertNoWikiSecrets(content, 'Wiki 修订正文');
+    }
     if (raw !== null) {
       const violation = findViolatedHumanLockedSection(raw, content);
       if (violation) throw new InputError('修改了人类锁定区块：' + violation);
     }
-    const parsed = parseWikiMarkdown(path, content);
     const page = db.get<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? AND path = ?', vault.id, path);
     const version = page?.mutation_version ?? 0;
     const ref = fields.base_commit ?? vault.published_commit;
@@ -1393,6 +1406,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           !(page && fields.base_content_sha256 === page.content_sha256 && await pageBlob(repo, page.commit_sha, path) === blob))) {
       throw new InputError('stale_snapshot：目标页面已改变，请重读后再提交：' + path);
     }
+    if (clears.length) throw new InputError(t('know.wiki.cannotClearFrontmatter', { fields: clears.join(t('know.listSep')) }));
     if (old && old.page_id !== parsed.page_id) throw new InputError('Wiki 修订须保留页面编号：' + old.page_id);
     const other = db.get<{ path: string }>('SELECT path FROM wiki_page WHERE vault_id = ? AND page_id = ? AND path != ?', vault.id, parsed.page_id, path);
     if (other) throw new InputError('Wiki 页面编号已属于另一路径：' + other.path);
@@ -1400,7 +1414,8 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     const guarded = [old, parsed].some(p => p?.loading === 'resident' && isGlobalWikiPage(path, p, view));
     const blindOverwrite = old !== null && fields.base_commit == null && fields.base_content_sha256 == null && fields.base_mutation_version == null;
     const policy = guarded || blindOverwrite ? 'propose' : pathPolicy(vault, path, fields.project_id);
-    return { parsed, version, base, policy };
+    const warning = missingWikiFrontmatter(path, { ...parsed, ...boundary });
+    return { content, parsed, version, base, policy, ...(warning ? { warnings: [warning] } : {}) };
   }
 
   async function originTrackingRef(vault: VaultRow): Promise<string | null> {
@@ -1489,8 +1504,8 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     }
     const commit = await resolveCommit(repo, 'HEAD');
     const sync = await syncVault(vault.id, ctx, commit, { skipFetch: true, incremental: true, onPublished: () => {
-      db.run("UPDATE wiki_proposal SET status = 'applied', status_reason = NULL, decided_at = ?, decided_by = ?, applied_commit = ? WHERE id = ?",
-        nowIso(), ctx.actor, commit, row.id);
+      db.run("UPDATE wiki_proposal SET status = 'applied', status_reason = NULL, decided_at = ?, decided_by = ?, applied_commit = ?, new_content = ? WHERE id = ?",
+        nowIso(), ctx.actor, commit, row.new_content, row.id);
       writeChange(db, 'wiki.proposal_apply', ctx, {}, { proposal_id: row.id, vault_id: vault.id, applied_commit: commit, policy });
     } });
     schedulePush(vault, ctx);
@@ -1500,9 +1515,9 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
   async function proposeUpdate(fields: UpdateInput, ctx: Ctx): Promise<WikiProposal> {
     const vault = requireVault(String(fields.vault_id).trim());
     const path = safeWikiRelativePath(typeof fields.path === 'string' ? fields.path : '');
-    const content = typeof fields.new_content === 'string' ? fields.new_content : '';
+    const submitted = typeof fields.new_content === 'string' ? fields.new_content : '';
     const rationale = typeof fields.rationale === 'string' ? fields.rationale.trim().slice(0, 2000) : '';
-    const { parsed, version, base, policy } = await checkUpdate(vault, fields, path, content, rationale);
+    const { content, parsed, version, base, policy, warnings } = await checkUpdate(vault, fields, path, submitted, rationale);
     const id = ulid();
     write(() => {
       db.run(`INSERT INTO wiki_proposal (id, created_at, vault_id, project_id, page_id, path, proposed_by, source, base_commit,
@@ -1512,7 +1527,8 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       writeChange(db, 'wiki.propose', ctx, {}, { proposal_id: id, vault_id: vault.id, page_id: parsed.page_id, path, base_commit: base, base_mutation_version: version });
     });
     const row = requireProposal(id);
-    return policy === 'auto_commit' ? (await applyChange(vault, row, policy, ctx)).proposal : proposalOf(row);
+    const proposal = policy === 'auto_commit' ? (await applyChange(vault, row, policy, ctx)).proposal : proposalOf(row);
+    return warnings ? { ...proposal, warnings } : proposal;
   }
 
   async function decideProposal(id: string, decision: ProposalDecision, ctx: Ctx): Promise<{ proposal: WikiProposal; sync?: Awaited<ReturnType<typeof syncVault>>; pushed?: boolean; push_error?: string }> {
@@ -1530,14 +1546,17 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     if (!row.project_id && row.source !== 'console') {
       throw new InputError('该提议没有可核实的项目写权限，请由主人重新提交');
     }
-    try { await checkUpdate(vault, row, row.path, row.new_content, row.rationale); }
+    let checked: Awaited<ReturnType<typeof checkUpdate>>;
+    try { checked = await checkUpdate(vault, row, row.path, row.new_content, row.rationale); }
     catch (error) {
       if (error instanceof InputError && error.message.startsWith('stale_snapshot')) write(() => {
         db.run("UPDATE wiki_proposal SET status = 'stale', status_reason = ?, decided_at = ?, decided_by = ? WHERE id = ?", error.message, nowIso(), ctx.actor, id);
       });
       throw error;
     }
-    return await applyChange(vault, row, 'propose', ctx);
+    const applied = await applyChange(vault, { ...row, new_content: checked.content }, 'propose', ctx);
+    if (checked.warnings) applied.proposal.warnings = checked.warnings;
+    return applied;
   }
 
   async function createVault(fields: CreateVaultInput, ctx: Ctx): Promise<{ vault: WikiVault; sync?: Awaited<ReturnType<typeof syncVault>> }> {
@@ -2014,7 +2033,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       const raw = (await snapshotGit(vault.repo_path, ['cat-file', 'blob', commit + '^{commit}:' + meta.path])).toString('utf8');
       const finalGrant = grantForCommit();
       if (finalGrant && !wikiProjectReachesPath(meta.path, projectId!, finalGrant.path_prefixes)) throw denied();
-      const { has_frontmatter: _, ...parsed } = parseWikiMarkdown(meta.path, raw);
+      const { has_frontmatter: _, boundary_fields: _boundary, ...parsed } = parseWikiMarkdown(meta.path, raw);
       if (projectId && !wikiProjectMatches(parsed.projects, projectId)) throw denied();
       // A historical blob has no live edit version. Preserve current metadata only when
       // the indexed row names precisely this commit, page and path.
@@ -2221,7 +2240,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         const parsed = parseWikiMarkdown(path, raw);
         return proposeUpdate({
           vault_id: vault.id, project_id: fields.project_id, path,
-          new_content: withFrontmatter(raw,
+          new_content: withWikiFrontmatter(raw,
             { status: 'deprecated', title: parsed.title, ...(superseded === null ? {} : { superseded_by: superseded }) }),
           rationale: fields.rationale, base_content_sha256: fields.base_content_sha256,
           base_mutation_version: fields.base_mutation_version, proposed_by: fields.proposed_by, source: fields.source,

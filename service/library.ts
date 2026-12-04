@@ -221,7 +221,7 @@ export function createLibrary(ledger: LibraryLedger): WikiTool[] {
     {
       name: 'write_wiki',
       grant: 'write',
-      description: '向本项目可写的 Wiki 提交页面（action=upsert，默认）或把页面标记为废弃（action=deprecate，可用 superseded_by 指向替代页）。不填 vault_id 时用默认或唯一可写的那份。写入依序过四道门禁：目录写权限、凭据扫描、## My Notes 与人类锁定区块保护、页级 CAS（base_content_sha256 / base_mutation_version）。命中 auto_commit 且不是全局常驻页就即时提交并返回 mode=committed（可用控制台一键 revert），否则入审批队列返回 mode=proposed。',
+      description: '向本项目可写的 Wiki 提交页面（action=upsert，默认）或把页面标记为废弃（action=deprecate，可用 superseded_by 指向替代页）。不填 vault_id 时用默认或唯一可写的那份。upsert 更新时省略 owner 或 scope 会继承已有值；项目房间页缺失时自动补齐；共享页不能清空已有值，归一化后仍缺字段会在 warnings 里提示。写入依序过四道门禁：目录写权限、凭据扫描、## My Notes 与人类锁定区块保护、页级 CAS（base_content_sha256 / base_mutation_version）。命中 auto_commit 且不是全局常驻页就即时提交并返回 mode=committed（可用控制台一键 revert），否则入审批队列返回 mode=proposed。',
       inputSchema: object({
         vault_id: described('可选：Wiki 知识库编号；不填用默认或唯一可写的那份'),
         path: described('仓库内相对 Markdown 路径，例如 topics/dmob-10.md'),
@@ -252,9 +252,10 @@ export function createLibrary(ledger: LibraryLedger): WikiTool[] {
         const written = action === 'deprecate'
           ? await ledger.wiki.deprecatePage({ ...common, superseded_by: args.superseded_by }, caller.ctx)
           : await ledger.wiki.submitUpdate({ ...common, new_content: args.content ?? '' }, caller.ctx);
+        const warnings = written.warnings ? { warnings: written.warnings } : {};
         return json(written.status === 'applied'
-          ? { mode: 'committed', proposal_id: written.id, commit: written.applied_commit, path: written.path, revertable: true }
-          : { mode: 'proposed', proposal_id: written.id, status: written.status, path: written.path, base_content_sha256: written.base_commit });
+          ? { mode: 'committed', proposal_id: written.id, commit: written.applied_commit, path: written.path, revertable: true, ...warnings }
+          : { mode: 'proposed', proposal_id: written.id, status: written.status, path: written.path, base_content_sha256: written.base_commit, ...warnings });
       },
     },
   ];

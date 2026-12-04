@@ -43,6 +43,7 @@ import {
   wikiCitation,
   wikiPathRoom,
   type WikiDefaultAccess,
+  type WikiLintIssue,
   type WikiLintReport,
   type WikiPage,
   type WikiPatrolReport,
@@ -89,9 +90,29 @@ const PROJECT_ID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/i;
 const OWNER_LABELS = new Map([
   ['router', 'know.wiki.ownerLead'],
   ['owner', 'know.wiki.ownerHuman'],
+  ['console', 'know.wiki.ownerHuman'],
   ['system', 'know.wiki.ownerSystem'],
   ['migration', 'know.wiki.ownerMigration'],
 ]);
+
+function lintIssueText(issue: WikiLintIssue, t: Translate): string {
+  switch (issue.code) {
+    case 'missing_frontmatter':
+      return issue.missing_fields?.length
+        ? t('know.wiki.lintMissingFrontmatter', { fields: issue.missing_fields.join(t('know.listSep')) })
+        : issue.message;
+    case 'broken_link':
+      return issue.target ? t('know.wiki.lintBrokenLink', { target: issue.target }) : issue.message;
+    case 'disputed_page':
+      return t('know.wiki.lintDisputedPage');
+    case 'stale_page':
+      return issue.target ? t('know.wiki.lintStalePage', { target: issue.target }) : issue.message;
+    case 'deprecated_without_replacement':
+      return t('know.wiki.lintDeprecatedWithoutReplacement');
+    default:
+      return issue.message;
+  }
+}
 
 function wikiScopeLabel(scope: string, projectNames: ReadonlyMap<string, string>, t: Translate): string {
   return scope.split(',').map((value) => {
@@ -973,7 +994,7 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
   const [togglingPush, setTogglingPush] = useState(false);
   const [linting, setLinting] = useState(false);
   const [patrolling, setPatrolling] = useState(false);
-  const [lintReport, setLintReport] = useState<WikiLintReport | null>(null);
+  const [latestLint, setLintReport] = useState<WikiLintReport | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [searchInput, setSearchInput] = useState('');
@@ -1015,6 +1036,7 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
     ?? vaults[0]
     ?? null;
 
+  const lintReport = latestLint?.vault_id === activeVault?.id ? latestLint : null;
   const pagesQuery = useQuery({
     queryKey: [PAGE, 'wiki-pages', activeVault?.id],
     enabled: activeVault !== null,
@@ -1024,6 +1046,8 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
   const projectNames = useMemo(() => new Map(data?.projects.map(({ id, name }) => [id, name])), [data?.projects]);
   const folderGroups = useMemo(() => groupPagesByLayer(pages, projectNames, t), [pages, projectNames, t]);
   const detectedPrefixes = useMemo(() => detectFolderPrefixes(pages), [pages]);
+  const pageById = useMemo(() => new Map(pages.map(page => [page.page_id, page])), [pages]);
+  const pageByPath = useMemo(() => new Map(pages.map(page => [page.path, page])), [pages]);
 
   useEffect(() => {
     setLintReport(null);
@@ -1161,7 +1185,7 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
     setActionError(null);
     try {
       const report = await api<WikiLintReport>(`/api/wiki/vaults/${encodeURIComponent(vault.id)}/lint`);
-      setLintReport(report);
+      setLintReport({ ...report, mode: report.mode ?? 'full' });
     } catch (err) {
       setActionError(messageOf(err));
     } finally {
@@ -1183,6 +1207,7 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
             commit_sha: match.commit,
             checked_pages: match.checked_pages,
             issues: match.issues,
+            mode: match.mode ?? 'full',
           });
         }
       }
@@ -1259,9 +1284,13 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
     return <Problem role="alert">{error.message}</Problem>;
   }
 
+  const remoteIssueCount = Number(Boolean(activeVault?.sync_error)) + Number(Boolean(activeVault?.push_error));
   const activeIssueCount = lintReport
-    ? lintReport.issues.length + (activeVault?.sync_error ? 1 : 0) + (activeVault?.push_error ? 1 : 0)
-    : (activeVault?.last_patrol_issues ?? 0) + (activeVault?.sync_error || activeVault?.push_error ? (activeVault?.last_patrol_issues ? 0 : 1) : 0);
+    ? lintReport.issues.length + remoteIssueCount
+    : Math.max(activeVault?.last_patrol_issues ?? 0, remoteIssueCount);
+  const healthLabel = activeIssueCount > 0
+    ? t('know.wiki.healthIssues', { count: activeIssueCount })
+    : t('know.wiki.healthClean');
 
   return (
     <div className="grid grid-cols-1 gap-4">
@@ -1359,9 +1388,7 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
                     className="inline-flex items-center rounded-full focus-visible:outline-2"
                   >
                     <Badge tone={activeIssueCount > 0 ? 'waiting' : 'success'}>
-                      {activeIssueCount > 0
-                        ? t('know.wiki.healthIssues', { count: activeIssueCount })
-                        : t('know.wiki.healthClean')}
+                      {healthLabel}
                     </Badge>
                   </button>
                 </div>
@@ -1430,7 +1457,9 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
               <div role="status" aria-live="polite" className="mb-3 grid gap-2 rounded-lg border border-border bg-background p-3 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-foreground">
-                    {t('know.wiki.lintTitle', { checked: lintReport.checked_pages })}
+                    {t(lintReport.mode === 'full' ? 'know.wiki.lintTitleFull'
+                      : lintReport.mode === 'incremental' ? 'know.wiki.lintTitleIncremental' : 'know.wiki.lintTitle',
+                    { checked: lintReport.checked_pages })}
                   </span>
                   <Button type="button" size="icon-sm" variant="ghost" aria-label={t('know.dismissNotice')} onClick={() => setLintReport(null)}>
                     <X className="size-3.5" />
@@ -1440,21 +1469,32 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
                   <p className="text-success-foreground">{t('know.wiki.lintClean')}</p>
                 ) : (
                   <ul className="grid gap-1.5">
-                    {lintReport.issues.map((issue, idx) => (
-                      <li key={`${issue.page_id}:${issue.code}:${idx}`} className="flex flex-wrap items-center gap-2">
-                        <Badge tone={issue.severity === 'error' ? 'failed' : 'waiting'}>
-                          {issue.severity === 'error' ? t('know.wiki.lintSeverityError') : t('know.wiki.lintSeverityWarn')}
-                        </Badge>
-                        <button
-                          type="button"
-                          onClick={() => jumpToPage(issue.page_id)}
-                          className="font-mono text-[11px] text-link underline-offset-2 hover:underline"
-                        >
-                          {issue.path}
-                        </button>
-                        <span className="text-foreground wrap-anywhere">{issue.message}</span>
-                      </li>
-                    ))}
+                    {lintReport.issues.map((issue, idx) => {
+                      const page = pageById.get(issue.page_id) ?? pageByPath.get(issue.path);
+                      const path = page?.path ?? issue.path;
+                      const stem = path.replace(/\.md$/i, '');
+                      const filename = stem.split('/').pop() ?? '';
+                      const title = page?.title && page.title !== stem && !PROJECT_ID.test(page.title)
+                        ? page.title : filename && !PROJECT_ID.test(filename) ? filename : t('know.wiki.lintUnavailablePage');
+                      const room = wikiPathRoom(path);
+                      const label = room === null ? title : `${projectNames.get(room) ?? t('know.wiki.unavailableProject')} / ${title}`;
+                      return (
+                        <li key={`${issue.page_id}:${issue.code}:${idx}`} className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                          <Badge tone={issue.severity === 'error' ? 'failed' : 'waiting'}>
+                            {issue.severity === 'error' ? t('know.wiki.lintSeverityError') : t('know.wiki.lintSeverityWarn')}
+                          </Badge>
+                          <button
+                            type="button"
+                            title={path}
+                            onClick={() => jumpToPage(page?.page_id ?? issue.page_id)}
+                            className="min-w-0 text-left font-medium text-link wrap-anywhere underline-offset-2 hover:underline focus-visible:underline"
+                          >
+                            {label}
+                          </button>
+                          <span className="text-foreground wrap-anywhere">{lintIssueText(issue, t)}</span>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </div>
@@ -1924,9 +1964,7 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
                     {activeIssueCount > 0 ? (
                       <AlertTriangle className="mr-1 size-3" aria-hidden="true" />
                     ) : null}
-                    {activeVault.last_patrol_summary || (activeIssueCount > 0
-                      ? t('know.wiki.healthIssues', { count: activeIssueCount })
-                      : t('know.wiki.healthClean'))}
+                    {healthLabel}
                   </Badge>
                   <span className="text-muted-foreground">{patrolScheduleLabel()}</span>
                   <span className="text-muted-foreground">

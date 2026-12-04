@@ -699,5 +699,5 @@ test('Wiki two-level visibility (all_projects + path_prefixes), Host patrol pers
   const persisted = f.ledger.wiki.getVault(vault.id);
   assert.ok(persisted.last_patrol_at);
   assert.equal(persisted.last_patrol_issues, patrol.total_issues);
-  assert.ok(persisted.last_patrol_summary && persisted.last_patrol_summary.includes('提示'));
+  assert.ok(persisted.last_patrol_summary && persisted.last_patrol_summary.includes('待处理问题'));
 });
