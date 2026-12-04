@@ -1,6 +1,6 @@
-# Knowledge, Git Wiki & Intra-Project Collaboration (End-State Design)
+# Knowledge, Git Wiki & Skills (End-State Design)
 
-> Status: Implemented through Ledger Schema v61 (the Wiki unification cutover).
+> Status: Implemented through Ledger Schema v63 (the Wiki unification cutover, with the collaboration objects it had carried retired).
 > Builds on `docs/design/knowledge-and-skills.md` and preserves the existing Tycho invariants (single authoritative SQLite ledger, immutable Run snapshots, read-only/write boundaries, and per-run scoped MCP grants).
 
 ## 1. Architectural Separation (One Wiki, Orthogonal Directories)
@@ -9,7 +9,6 @@
 | --- | --- | --- | --- |
 | **Git Markdown Wiki** | Host-managed Git repositories (`wiki_vault`, `wiki_grant`, `wiki_page`, `wiki_proposal`); the default library is `<dataDir>/wiki/` | Long-lived domain architecture, runbooks, and structured concepts, one page per Markdown file | Read directly from immutable Git blobs pinned to `published_commit` (or a grant's `pinned_commit`); `raw/` excluded. |
 | **Directory Skills** | `<dataDir>/skills/<slug>/SKILL.md` plus the `skill_registry` binding; Git skill sources (`skill_source`) project into it | Step-by-step operational methods; the binding sets `enabled`, `loading`, project scope and machine scope | Selected per project and machine and frozen into `Snapshot` & `brief.md`; resident skills in full, the rest as catalog lines. |
-| **Intra-Project Task Contracts** | `ledger.db` (`task_contract`) | Producer → consumer contracts inside one project | Single-hop frozen metadata in `Snapshot` & `brief.md`; bounded clarifications with a coalescing wakeup guard. |
 
 Skills are orthogonal to the Wiki: neither is a ledger entry, and neither is read through the other.
 
@@ -31,11 +30,7 @@ Skills are orthogonal to the Wiki: neither is a ledger entry, and neither is rea
 - **Built-In Host Periodic Patrol (Zero-Token Cost)**: Controlled by `wiki.patrolIntervalMs` (default `6h`, `0` disables) and `wiki.patrolSyncRemote` (default `true`), plus manual `POST /api/wiki/patrol`. It runs globally on the Host without binding to a project or consuming model quota, and reports remote sync, broken `[[wikilinks]]`, missing frontmatter, expired `review_after`, and `disputed`/`deprecated` pages (including a missing `superseded_by`).
 - **CAS + Human-Locked Section Protection**: `write_wiki` validates the base content hash and mutation version (`stale_snapshot` refusal on drift), blocks credential patterns, and rejects any write that mutates or removes `## My Notes` or `<!-- tycho:human-locked -->...<!-- /tycho:human-locked -->` blocks. `auto_commit` lands at once with a console `Revert`; otherwise the change waits as a proposal, and the owner's approval commits it, re-syncs, and optionally pushes to remote.
 
-## 4. Intra-Project Task Contracts (`service/collaboration.ts`)
-
-- **Intra-Project Task Artifact Contracts (`task_contract`)**: Coordinates producer → consumer tasks inside one project with monotonically versioned deliveries, bounded structured clarifications pinned to `(producer_revision, contract_version)`, and a coalesced wakeup guard (`coalesced_revision` / `notified_version`) preventing notification fan-out avalanches.
-
-## 5. Zero-Config Per-Run MCP & Streamable HTTP (`node/watch.ts`, `service/http.ts`)
+## 4. Zero-Config Per-Run MCP & Streamable HTTP (`node/watch.ts`, `service/http.ts`)
 
 - **Zero-Config Per-Run Ephemeral MCP**: For a dispatched Claude Code (`--mcp-config`) or Codex (`-c mcp_servers.tycho_wiki...`) run, the node automatically mounts an ephemeral `tycho-wiki` MCP using a `0o600` token file (`TYCHO_KNOWLEDGE_TOKEN_FILE`) strictly scoped to the run's project — `read` alone for a review round, `read` and `write` otherwise — and revoked automatically when the run finishes.
 - **Streamable HTTP MCP**: `POST /api/wiki/mcp` and `POST /api/wiki/mcp/stream` (the inside listener's Wiki-token routes) and `POST /api/node/wiki/mcp` / `POST /api/node/wiki/mcp/stream` (`node` token plus `X-Tycho-Wiki-Token` in a header of its own) speak JSON-RPC 2.0 MCP directly over HTTP without a local stdio bridge. The pre-cutover node paths (`/api/node/knowledge/mcp`) and header name are read for one version.

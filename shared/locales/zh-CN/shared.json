@@ -673,10 +673,5 @@
   "sh.wiki.loading.on_demand": "按需",
   "sh.wiki.notFoundInScope": "在这个范围内没找到",
   "sh.wiki.serviceUnavailable": "Wiki 知识服务不可用",
-  "sh.wiki.mcp.instructions": "tycho 的 Wiki 知识服务：本项目在一份冻结提交上可读的页面。用 list_wiki 看可读的仓与常驻页，用 search_wiki 按文字检索（只给摘要与引用），用 read_wiki 按 cite 读正文，用 write_wiki 提交修订或把页面标记为废弃（需要 write 授权）。工具说“Wiki 知识服务不可用”时就是没读到，不要改去读本地的旧记忆文件。",
-  "sh.collab.contractStatus.pending": "待交付",
-  "sh.collab.contractStatus.delivered": "已交付",
-  "sh.collab.contractStatus.blocked": "阻塞待澄清",
-  "sh.collab.contractStatus.clarified": "已澄清",
-  "sh.collab.contractStatus.superseded": "已取代"
+  "sh.wiki.mcp.instructions": "tycho 的 Wiki 知识服务：本项目在一份冻结提交上可读的页面。用 list_wiki 看可读的仓与常驻页，用 search_wiki 按文字检索（只给摘要与引用），用 read_wiki 按 cite 读正文，用 write_wiki 提交修订或把页面标记为废弃（需要 write 授权）。工具说“Wiki 知识服务不可用”时就是没读到，不要改去读本地的旧记忆文件。"
 }

@@ -3,8 +3,7 @@
 // its brief; the round is pinned to the commits its grants name and to no later one; a publication
 // or a deprecation while a round is running must not rewrite that round's snapshot, while the next
 // round carries the new state and keeps the warm session; the brief that does not fit must fold,
-// shorten or say so, never be cut silently or point at a page file that does not exist; and a
-// round's open task contracts must travel with it so a consumer is told what it waits on. Of the
+// shorten or say so, never be cut silently or point at a page file that does not exist. Of the
 // directory skills it also guards that the same round is handed the right ones: what the target
 // machine already mirrors into its own executor skill directories is one line and no second copy,
 // the rest is the text, a skill scoped to one project reaches no other project's rounds, and the
@@ -211,28 +210,6 @@ test('a deprecated page leaves the rounds that used it as they were, and later r
   await dispatcher.tick();
   const after = snapshotOf(launched[1]!);
   assert.doesNotMatch(after.brief, /OLD_RULE/);
-});
-
-test('a round carries its task\u2019s contracts so a consumer is told what it waits on', async (t) => {
-  const { f, dispatcher, launched, snapshotOf } = setup(t);
-  const prod = f.ledger.createTask({ projectId: f.projectId, title: '生产', goal: '出接口', acceptance: 'a' }, USER);
-  const cons = f.ledger.createTask({ projectId: f.projectId, title: '消费', goal: '对接', acceptance: 'a' }, USER);
-  const contract = f.ledger.collaboration.createTaskContract({
-    project_id: f.projectId, producer_task_id: prod.id, consumer_task_id: cons.id, contract_name: 'openapi-v2', artifact_path: 'docs/openapi.json',
-  }, USER);
-  f.ledger.collaboration.deliverTaskContract(contract.id, { delivery_summary: '交付 OpenAPI v1' }, USER);
-  f.ledger.queueTask(cons.id, USER);
-  await dispatcher.tick();
-  const run = launched.find(({ task_id }) => task_id === cons.id)!;
-  assert.ok(run, '消费方任务应当被派发');
-  const snapshot = snapshotOf(run);
-  assert.deepEqual(
-    snapshot.contracts?.map(({ contract_name, registered_version, status, delivery_summary }) => [contract_name, registered_version, status, delivery_summary]),
-    [['openapi-v2', 1, 'delivered', '交付 OpenAPI v1']],
-  );
-  // The brief tells the round what the contract is, so it does not have to ask.
-  assert.match(snapshot.brief, /openapi-v2/);
-  assert.match(snapshot.brief, /交付 OpenAPI v1/);
 });
 
 test('a skill the target machine already mirrors is one line in the brief and no second copy', async (t) => {

@@ -1,5 +1,4 @@
-// Guards against granting acceptance on a stale or unapproved product, spending failover
-// twice, or waking a contract consumer before delivery commits or beyond its claim generation.
+// Guards against granting acceptance on a stale or unapproved product, or spending failover twice.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -149,67 +148,3 @@ for (const scenario of ['59999', '60000', 'negative', 'dirty', 'network text', '
     assert.equal(f.open().earlyFailoverPlacement(f.task(task.id)), undefined);
   });
 }
-
-test('three deliveries share a pending wake and a claim freezes the newest version', (t) => {
-  let rollback = false;
-  const woken: string[] = [];
-  const f = fixture(t, {
-    onContractMessage: (id) => woken.push(id),
-    testHooks: { beforeCommit: (actions) => {
-      if (rollback && actions.some((action) => action.startsWith('collab.contract_'))) throw new Error('commit failed');
-    } },
-  });
-  const producer = f.newTask();
-  const consumer = f.newTask();
-  const contract = f.ledger.collaboration.createTaskContract({
-    project_id: f.projectId, producer_task_id: producer.id, consumer_task_id: consumer.id, contract_name: 'results',
-  }, USER);
-  const deliver = (version: number) => f.ledger.collaboration.deliverTaskContract(contract.id, { delivery_summary: `v${version}` }, USER);
-  rollback = true;
-  assert.throws(() => deliver(0), /commit failed/);
-  assert.equal(f.count('message'), 0);
-  assert.equal(woken.length, 0);
-  rollback = false;
-  assert.deepEqual([deliver(1).coalesced, deliver(2).coalesced, deliver(3).coalesced], [false, true, true]);
-  assert.equal(woken.length, 1);
-  rollback = true;
-  assert.throws(() => f.ledger.takeNextTurn(f.projectId), /commit failed/);
-  assert.equal(f.ledger.collaboration.listTaskContracts({ taskId: consumer.id })[0]!.notified_version, 0);
-  rollback = false;
-  const first = f.ledger.takeNextTurn(f.projectId)!.message;
-  assert.equal(first.external_id, `contract:${contract.id}:after:0`);
-  assert.match(first.text, /"version":3/);
-  assert.match(first.text, /"summary":"v3"/);
-  assert.equal(deliver(4).coalesced, false);
-  const pending = f.peek<{ external_id: string }>("SELECT external_id FROM message WHERE state = 'received'");
-  assert.deepEqual(pending.map(({ external_id }) => external_id), [`contract:${contract.id}:after:3`]);
-  const [before, after] = woken;
-  assert.equal(first.id, before);
-  f.force("UPDATE message SET state = 'received' WHERE id = ?", first.id);
-  const attached = f.ledger.attachSteeredMessages(f.projectId, null, first.id, first.segment_id, [first.id, after!]);
-  assert.equal(attached[0]!.text, first.text, 'a redelivery cannot consume the next generation');
-  assert.match(attached[1]!.text, /"version":4/);
-  assert.equal(woken.length, 2);
-});
-
-test('startup repairs a missing contract message once and uses the consumer’s current scope and revision', (t) => {
-  const f = fixture(t);
-  const lead = f.ledger.createLead(f.projectId, { name: 'delivery', charter: 'consume results' }, USER);
-  const producer = f.newTask();
-  const consumer = f.newTask();
-  const contract = f.ledger.collaboration.createTaskContract({
-    project_id: f.projectId, producer_task_id: producer.id, consumer_task_id: consumer.id, contract_name: 'recovery',
-  }, USER);
-  f.ledger.collaboration.deliverTaskContract(contract.id, {}, USER);
-  f.force("DELETE FROM change WHERE action = 'collab.contract_wake'");
-  f.force('DELETE FROM message WHERE external_id = ?', `contract:${contract.id}:after:0`);
-  f.force('UPDATE task SET lead_id = ?, revision = revision + 1 WHERE id = ?', lead.id, consumer.id);
-  const reopened = f.open();
-  reopened.reconcileContractNotices();
-  reopened.reconcileContractNotices();
-  assert.equal(reopened.takeNextTurn(f.projectId), undefined);
-  const notice = reopened.takeNextTurn(f.projectId, undefined, lead.id)!.message;
-  assert.match(notice.text, /"consumer_revision":2/);
-  assert.equal(notice.task_id, consumer.id);
-  assert.equal(f.count('message'), 1);
-});

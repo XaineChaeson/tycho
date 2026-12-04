@@ -397,13 +397,8 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'DELETE /api/wiki/vaults/:id/grants/:projectId',
     'POST /api/wiki/proposals',
     'POST /api/wiki/proposals/:id/decide',
-    // Intra-project task delivery contracts.
+    // The project's read-only Wiki + skills context view.
     'GET /api/projects/:id/collaboration',
-    'POST /api/projects/:id/contracts',
-    'POST /api/projects/:id/contracts/:contractId/deliver',
-    'POST /api/projects/:id/contracts/:contractId/block',
-    'POST /api/projects/:id/contracts/:contractId/clarify',
-    'DELETE /api/projects/:id/contracts/:contractId',
   ].sort());
 });
 

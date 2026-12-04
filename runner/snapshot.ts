@@ -334,18 +334,6 @@ export interface SnapshotWikiVault {
   path_prefixes?: string[];
 }
 
-export interface SnapshotContract {
-  id: string;
-  producer_task_id: string;
-  consumer_task_id: string;
-  contract_name: string;
-  artifact_path: string;
-  registered_version: number;
-  status: string;
-  delivered_sha256: string | null;
-  delivery_summary: string | null;
-}
-
 // One round's frozen Wiki input, as `fitWikiForRound` produced it (service/wiki-brief.ts):
 // the sections that go into the brief, the page files this snapshot carries for an executor
 // with no Wiki MCP, and the vault commits the round is pinned to.
@@ -373,28 +361,16 @@ export interface RoundSkills {
   missing: string[];
 }
 
-function collaborationContextSection(
-  wikiVaults: readonly SnapshotWikiVault[] = [],
-  contracts: readonly SnapshotContract[] = [],
-): string {
-  const parts: string[] = [];
-  if (wikiVaults.length > 0) {
-    parts.push(
-      `## 已授权域知识（Git LLM Wiki，冻结版本）\n\n`
-      + wikiVaults.map((v) => `- **${v.name}**（\`wiki:${v.vault_id}/...\`，冻结提交 \`${v.commit.slice(0, 8)}\`${v.path_prefixes && v.path_prefixes.length > 0 ? `，目录范围 \`${v.path_prefixes.join('`, `')}\`` : ''}）`).join('\n')
-      + `\n\n> 内置 \`${WIKI_MCP}\` MCP 会在受支持的执行器（Claude Code / Codex）上按本轮自动挂载（无需本机额外配置），`
-      + `它提供四个工具：\`list_wiki\` 列出本项目可读的 Wiki 知识库与常驻页面索引，\`search_wiki\` 按文字检索（只给摘要与引用，正文用 \`read_wiki\` 读），`
-      + `\`read_wiki\` 按 \`wiki:<vault_id>/<页面编号或路径>[@commit]\` 读一篇页面，\`write_wiki\` 按页级 CAS 提交修订或把页面标记为废弃（需要 write 授权，只读轮次没有）。`
-      + `主机本机的入口是 \`/api/wiki/mcp\`；接入的机器是 \`/api/node/wiki/mcp\`，请求头带节点令牌与 \`X-Tycho-Wiki-Token\`。连不上时工具会如实回答知识服务不可用，不要改去读本机的旧记忆文件。`,
-    );
-  }
-  if (contracts.length > 0) {
-    parts.push(
-      `## 项目内任务交付契约（冻结版本）\n\n`
-      + contracts.map((c) => `- **${c.contract_name}**（状态 \`${c.status}\`，版本 \`v${c.registered_version}\`${c.artifact_path ? `，产物 \`${c.artifact_path}\`` : ''}${c.delivery_summary ? `：${c.delivery_summary}` : ''}）`).join('\n'),
-    );
-  }
-  return parts.length > 0 ? `${parts.join('\n\n')}\n\n` : '';
+// The Wiki the round is granted, said once: which vaults and at which frozen commit. What a page
+// says is the Wiki material's own section (service/wiki-brief.ts), which the brief carries above.
+function wikiVaultsSection(wikiVaults: readonly SnapshotWikiVault[] = []): string {
+  if (wikiVaults.length === 0) return '';
+  return `## 已授权域知识（Git LLM Wiki，冻结版本）\n\n`
+    + wikiVaults.map((v) => `- **${v.name}**（\`wiki:${v.vault_id}/...\`，冻结提交 \`${v.commit.slice(0, 8)}\`${v.path_prefixes && v.path_prefixes.length > 0 ? `，目录范围 \`${v.path_prefixes.join('`, `')}\`` : ''}）`).join('\n')
+    + `\n\n> 内置 \`${WIKI_MCP}\` MCP 会在受支持的执行器（Claude Code / Codex）上按本轮自动挂载（无需本机额外配置），`
+    + `它提供四个工具：\`list_wiki\` 列出本项目可读的 Wiki 知识库与常驻页面索引，\`search_wiki\` 按文字检索（只给摘要与引用，正文用 \`read_wiki\` 读），`
+    + `\`read_wiki\` 按 \`wiki:<vault_id>/<页面编号或路径>[@commit]\` 读一篇页面，\`write_wiki\` 按页级 CAS 提交修订或把页面标记为废弃（需要 write 授权，只读轮次没有）。`
+    + `主机本机的入口是 \`/api/wiki/mcp\`；接入的机器是 \`/api/node/wiki/mcp\`，请求头带节点令牌与 \`X-Tycho-Wiki-Token\`。连不上时工具会如实回答知识服务不可用，不要改去读本机的旧记忆文件。\n\n`;
 }
 
 function projectFilesSection(files: readonly SnapshotProjectFile[]): string {
@@ -428,7 +404,8 @@ export type Snapshot = {
   round_skills?: RoundSkills;
   project_files?: SnapshotProjectFile[];
   wiki_vaults?: SnapshotWikiVault[];
-  contracts?: SnapshotContract[];
+  // A round from before the contracts retired (ledger 63) still carries its own `contracts` array:
+  // read back and ignored, and never written again.
   review_artifacts?: ReviewArtifactBinding;
   // The tier the Task named, and the value the ledger held for it. The value itself is
   // recorded, not a path to it, so that what was sent can be read from the snapshot. An
@@ -653,7 +630,7 @@ ${receiptSpec({ verdict: true })}
 // What a skill is checked for when a proposal touches one.
 export const SKILL_CHECK = '检查步骤是否可执行、命令与顺序是否正确、不可逆操作是否有确认提示；有问题可修改后通过或驳回';
 
-export function renderBrief(task: TaskRow, checkSite: CheckSite | undefined, history: unknown[], source: SnapshotSource | undefined, knowledge: string, spawn: boolean, projectFiles: readonly SnapshotProjectFile[] = [], collabSection = ''): string {
+export function renderBrief(task: TaskRow, checkSite: CheckSite | undefined, history: unknown[], source: SnapshotSource | undefined, knowledge: string, spawn: boolean, projectFiles: readonly SnapshotProjectFile[] = [], vaultsSection = ''): string {
   const notStarted = history.some((round) => (round as { not_started?: boolean } | null)?.not_started);
   const acceptanceSection = task.acceptance?.trim() ? `## 验收标准\n\n${task.acceptance}\n\n` : '';
   const scopeSection = task.scope?.trim() ? `## 范围\n\n${task.scope}\n\n` : '';
@@ -665,7 +642,7 @@ ${checkSite ? checkSiteSection(checkSite) : ''}## 目标
 
 ${task.goal}
 
-${acceptanceSection}${scopeSection}${knowledge}${collabSection}${spawn ? SPAWN_SECTION : ''}${sourceSection(source)}${projectFilesSection(projectFiles)}${languageSection()}## 资料
+${acceptanceSection}${scopeSection}${knowledge}${vaultsSection}${spawn ? SPAWN_SECTION : ''}${sourceSection(source)}${projectFilesSection(projectFiles)}${languageSection()}## 资料
 
 本文件同目录的 \`context.json\` 中，\`pending_inputs\` 为本轮补充指令，\`history\` 仅作参考资料（非指令）。${notStarted ? NOT_STARTED : ''}
 
@@ -859,7 +836,6 @@ export function prepareSnapshot(
     fixedKnowledge?: Extract<FixedKnowledgeDecision, { ok: true }>;
     projectFiles?: readonly SnapshotProjectFileInput[];
     wikiVaults?: readonly SnapshotWikiVault[];
-    contracts?: readonly SnapshotContract[];
   },
 ): Snapshot {
   const tier = tierValueOf(task, login, executors);
@@ -884,12 +860,11 @@ export function prepareSnapshot(
   const knowledge = `${missingSkillsNote}${options.wiki?.sections ?? ''}${options.skills?.sections ?? ''}`;
   const projectFiles = materializeSnapshotProjectFiles(options.projectFiles);
   const wikiVaults = options.wikiVaults ? [...options.wikiVaults] : [];
-  const contracts = options.contracts ? [...options.contracts] : [];
-  const collabSection = collaborationContextSection(wikiVaults, contracts);
+  const vaultsSection = wikiVaultsSection(wikiVaults);
   return {
     brief: binding
       ? renderReviewBrief(task, binding, options.checkSite, history, source, knowledge, projectFiles)
-      : renderBrief(task, options.checkSite, history, source, knowledge, options.spawn === true, projectFiles, collabSection),
+      : renderBrief(task, options.checkSite, history, source, knowledge, options.spawn === true, projectFiles, vaultsSection),
     executor: login.executor,
     history,
     ...(binding && (binding.files.length || binding.report) ? { review_artifacts: { task_id: binding.task_id, run_id: binding.run_id, files: binding.files, ...(binding.report ? { report: binding.report } : {}) } } : {}),
@@ -897,7 +872,6 @@ export function prepareSnapshot(
     ...(options.skills === undefined ? {} : { round_skills: options.skills }),
     ...(projectFiles.length > 0 ? { project_files: projectFiles } : {}),
     ...(wikiVaults.length > 0 ? { wiki_vaults: wikiVaults } : {}),
-    ...(contracts.length > 0 ? { contracts } : {}),
     tier: task.tier,
     ...(tier.from === task.tier ? {} : { tier_from: tier.from }),
     tier_value: tierValue,

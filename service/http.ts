@@ -6641,85 +6641,12 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, await ledger.wiki.reviewProposal(id!, { action, ...(typeof body.reason === 'string' ? { reason: body.reason } : {}) }, { actor: CONSOLE_ACTOR }));
       },
     },
-    // Intra-project task artifact contracts
+    // A project's context: the Wiki and skills its grants and machines make effective.
     {
       method: 'GET', path: '/api/projects/:id/collaboration', outside: true,
       handle: async ({ response, params: [id] }) => {
         ledger.getProject(id!);
-        const knowledge = await projectKnowledgeAccess(ledger, id!, options.nodes);
-        const contracts = ledger.collaboration.listTaskContracts({ projectId: id! });
-        const taskTitles: Record<string, string> = {};
-        for (const contract of contracts) {
-          for (const taskId of [contract.producer_task_id, contract.consumer_task_id]) {
-            if (taskId in taskTitles) continue;
-            try {
-              taskTitles[taskId] = ledger.getTask(taskId).title;
-            } catch {
-              // Task may have been removed; leave absent so UI falls back to ID.
-            }
-          }
-        }
-        sendJson(response, 200, {
-          contracts,
-          task_titles: taskTitles,
-          ...knowledge,
-        });
-      },
-    },
-    {
-      method: 'POST', path: '/api/projects/:id/contracts', outside: true,
-      handle: async ({ request, response, params: [id] }) => {
-        const body = await readJson(request);
-        sendJson(response, 201, {
-          contract: ledger.collaboration.createTaskContract({
-            project_id: id!,
-            producer_task_id: body.producer_task_id,
-            consumer_task_id: body.consumer_task_id,
-            contract_name: body.contract_name,
-            artifact_path: body.artifact_path,
-          }, { actor: CONSOLE_ACTOR }),
-        });
-      },
-    },
-    {
-      method: 'POST', path: '/api/projects/:id/contracts/:contractId/deliver', outside: true,
-      handle: async ({ request, response, params: [id, contractId] }) => {
-        const body = await readJson(request);
-        sendJson(response, 200, ledger.collaboration.deliverTaskContract(contractId!, {
-          artifact_path: body.artifact_path,
-          delivery_summary: body.delivery_summary,
-          run_id: typeof body.run_id === 'string' ? body.run_id : null,
-          expected_project_id: id!,
-        }, { actor: CONSOLE_ACTOR }));
-      },
-    },
-    {
-      method: 'POST', path: '/api/projects/:id/contracts/:contractId/block', outside: true,
-      handle: async ({ request, response, params: [id, contractId] }) => {
-        const body = await readJson(request);
-        sendJson(response, 200, {
-          contract: ledger.collaboration.blockTaskContract(contractId!, { question: body.question, expected_project_id: id! }, { actor: CONSOLE_ACTOR }),
-        });
-      },
-    },
-    {
-      method: 'POST', path: '/api/projects/:id/contracts/:contractId/clarify', outside: true,
-      handle: async ({ request, response, params: [id, contractId] }) => {
-        const body = await readJson(request);
-        sendJson(response, 200, {
-          contract: ledger.collaboration.clarifyTaskContract(contractId!, {
-            clarification_id: body.clarification_id,
-            answer: body.answer,
-            expected_project_id: id!,
-          }, { actor: CONSOLE_ACTOR }),
-        });
-      },
-    },
-    {
-      method: 'DELETE', path: '/api/projects/:id/contracts/:contractId', outside: true,
-      handle: ({ response, params: [id, contractId] }) => {
-        ledger.collaboration.deleteTaskContract(contractId!, id!, { actor: CONSOLE_ACTOR });
-        sendJson(response, 200, { ok: true });
+        sendJson(response, 200, await projectKnowledgeAccess(ledger, id!, options.nodes));
       },
     },
     // The Wiki MCP: on this machine by the run's own Wiki token (RPC + Streamable HTTP JSON-RPC

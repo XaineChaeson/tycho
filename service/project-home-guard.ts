@@ -37,7 +37,6 @@ const scopes: Record<string, (row: string) => readonly string[]> = {
   im_group_binding: direct,
   wiki_grant: direct,
   wiki_proposal: direct,
-  task_contract: (r) => [`SELECT ${r}.project_id`, task(r, 'producer_task_id'), task(r, 'consumer_task_id')],
   change: (r) => [
     task(r, 'task_id'), run(r, 'run_id'), message(r, 'message_id'),
     `SELECT project_id FROM router_call WHERE id = ${r}.tool_call_id`,

@@ -673,10 +673,5 @@
   "sh.wiki.loading.on_demand": "On demand",
   "sh.wiki.notFoundInScope": "Not found in this scope",
   "sh.wiki.serviceUnavailable": "Wiki knowledge service unavailable",
-  "sh.wiki.mcp.instructions": "tycho's Wiki knowledge service: the pages this project may read at one frozen commit. list_wiki lists the readable vaults and their resident pages, search_wiki searches by text (summaries and citations only), read_wiki reads a page's body by cite, and write_wiki submits a revision or marks a page deprecated (needs a write grant). When a tool says \"Wiki knowledge service unavailable\", the read did not happen — do not fall back to old local memory files.",
-  "sh.collab.contractStatus.pending": "Pending",
-  "sh.collab.contractStatus.delivered": "Delivered",
-  "sh.collab.contractStatus.blocked": "Blocked",
-  "sh.collab.contractStatus.clarified": "Clarified",
-  "sh.collab.contractStatus.superseded": "Superseded"
+  "sh.wiki.mcp.instructions": "tycho's Wiki knowledge service: the pages this project may read at one frozen commit. list_wiki lists the readable vaults and their resident pages, search_wiki searches by text (summaries and citations only), read_wiki reads a page's body by cite, and write_wiki submits a revision or marks a page deprecated (needs a write grant). When a tool says \"Wiki knowledge service unavailable\", the read did not happen — do not fall back to old local memory files."
 }

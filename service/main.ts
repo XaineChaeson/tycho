@@ -385,7 +385,6 @@ export async function startService(options: ServiceOptions) {
     let weixin: Weixin | undefined;
     let weixinLoaded = false;
     let github: GitHubService | undefined;
-    let publishContractMessage: ((id: string) => void) | undefined;
     let sourceFailoverAvailable: LedgerOptions['sourceFailoverAvailable'];
     let wakeDispatch: (reason: string) => void = () => {};
     let onOAuthLeaseAuthFailure: ((loginId: string, ref: string) => void) | undefined;
@@ -393,7 +392,6 @@ export async function startService(options: ServiceOptions) {
       sourceFailoverAvailable: (...args) => sourceFailoverAvailable?.(...args) ?? false,
       noticeTargets: () => (weixinLoaded && imPermissions('weixin').notify ? weixin?.noticeTargets() ?? [] : []),
       onOAuthLeaseAuthFailure: (loginId, ref) => onOAuthLeaseAuthFailure?.(loginId, ref),
-      onContractMessage: (id) => publishContractMessage?.(id),
       githubToken: () => github?.readToken() ?? null,
       ...(ownership ? { projectHome: ownership } : {}),
       recovery: { recovering: () => recovering },
@@ -1524,19 +1522,6 @@ export async function startService(options: ServiceOptions) {
       log,
     });
     kickRouterAfterProposal = () => session.kick();
-    publishContractMessage = (id) => {
-      stream.publish('message', ledger.getMessage(id));
-      session.kick(id);
-    };
-    const stopContractReconcile = ledger.onLedgerActions((actions) => {
-      if (!actions.some((action) => /^(?:lead\.|task\.(?:accept|abandon|conclude|update|thread_update)|project\.(?:resume|unarchive))/.test(action))) return;
-      queueMicrotask(() => {
-        if (stopping() || recovering || ledger.dispatchConditions().degraded) return;
-        try { ledger.reconcileContractNotices(); }
-        catch (error) { log(`恢复契约通知失败：${String(error)}`); }
-      });
-    });
-    teardown.unshift(['移除交付契约监听', stopContractReconcile]);
     publishConfigChange = () => stream.publish('changed', {});
     const dispatcher = createDispatcher({
       ledger,
@@ -2158,7 +2143,6 @@ export async function startService(options: ServiceOptions) {
     };
     dueScan();
     recovering = false;
-    ledger.reconcileContractNotices();
     connectWecom();
     weixin.start();
     const WEIXIN_DIRECT_REPLY_KEY = /^(?:front:|assign:|weixin-(?:control|menu|selection|login|device-login|join|chat-disabled|unsupported|rejected)[:-])/;
@@ -2226,7 +2210,6 @@ export async function startService(options: ServiceOptions) {
       await inventory();
       if (stopping()) return;
       recovering = false;
-      ledger.reconcileContractNotices();
       dispatcher.wake('recovery_completed');
       models.reschedule();
       void backups?.catchUp();

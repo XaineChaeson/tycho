@@ -1,4 +1,4 @@
-// The existing project address must show its effective read scope and keep contract actions reachable.
+// The existing project address must show its effective read scope: the Wiki vaults and skills that apply.
 import { screen, within } from '@testing-library/react';
 import { expect, test } from 'vitest';
 import { IDLE_STATE, open } from '@/test/harness';
@@ -6,13 +6,10 @@ import { IDLE_STATE, open } from '@/test/harness';
 const route = '#/projects/p1/collaboration';
 const endpoint = '/api/projects/p1/collaboration';
 const commit = '0123456789abcdef0123456789abcdef01234567';
-const empty = { wiki_vaults: [], lead_wiki_prefixes: [], skills: [], local_skills: [], contracts: [] };
+const empty = { wiki_vaults: [], lead_wiki_prefixes: [], skills: [], local_skills: [] };
 
-test('the project tab keeps its address, shows pinned knowledge and machine scopes, and opens its contract form', async () => {
+test('the project tab keeps its address and shows pinned knowledge and machine scopes', async () => {
   const { user } = open(route, ({ path }) => {
-    if (path === '/api/tasks?top=1') return { tasks: [
-      { id: 'a', project_id: 'p1', title: '生产任务' }, { id: 'b', project_id: 'p1', title: '消费任务' },
-    ], children: [] };
     if (path === endpoint) return {
       wiki_vaults: [{ id: 'v1', name: '工程手册', is_default: true, access_source: 'grant', effective_commit: commit,
         effective_path_prefixes: ['global/', 'projects/p1/'], all_shared_paths: false, grant: { can_propose: false },
@@ -26,12 +23,10 @@ test('the project tab keeps its address, shows pinned knowledge and machine scop
         { machine_id: 'lab-2', host: '设备间', connected: false, skills: [{ slug: 'probe', name: '节点探针', description: '读取设备状态' }] },
         { machine_id: 'lab-3', host: '空节点', connected: true, skills: [] },
       ],
-      contracts: [{ id: 'c1', contract_name: '接口清单', status: 'pending', registered_version: 1,
-        producer_task_id: 'a', consumer_task_id: 'b', artifact_path: 'api.md', clarifications: [] }],
     };
     return undefined;
   });
-  expect(await screen.findByRole('link', { name: '知识与契约' })).toHaveAttribute('href', route);
+  expect(await screen.findByRole('link', { name: '上下文' })).toHaveAttribute('href', route);
   const wiki = within(await screen.findByRole('region', { name: '有效 Wiki' }));
   expect(wiki.getByRole('link', { name: '前往知识库管理' })).toHaveAttribute('href', '#/wiki');
   expect(wiki.getByText('工程手册')).toBeVisible();
@@ -59,13 +54,6 @@ test('the project tab keeps its address, shows pinned knowledge and machine scop
   expect(skills.getByText('读取设备状态')).toBeVisible();
   expect(skills.getByText('空节点').closest('details')).toBeNull();
   expect(skills.getByText('0 项技能')).toBeVisible();
-
-  const contracts = within(screen.getByRole('region', { name: '任务契约' }));
-  expect(contracts.getByText('接口清单')).toBeVisible();
-  expect(contracts.getByRole('button', { name: '登记交付' })).toBeEnabled();
-  expect(contracts.getByRole('button', { name: '发起澄清' })).toBeEnabled();
-  await user.click(contracts.getByRole('button', { name: '新建交付物约定' }));
-  expect(await screen.findByRole('dialog', { name: '新建项目内交付物约定' })).toBeVisible();
 });
 
 test('an unreadable pin or a grant with no reachable directories cannot look like an empty, unrestricted vault', async () => {
@@ -84,9 +72,8 @@ test('an unreadable pin or a grant with no reachable directories cannot look lik
 
 test('English navigation and empty groups explain the absence of each project resource', async () => {
   open(route, ({ path }) => path === endpoint ? empty : path === '/api/state' ? { ...IDLE_STATE, locale: 'en' } : undefined);
-  expect(await screen.findByRole('link', { name: 'Knowledge & Contracts' })).toHaveAttribute('aria-current', 'page');
+  expect(await screen.findByRole('link', { name: 'Context' })).toHaveAttribute('aria-current', 'page');
   expect(await screen.findByText('This project has no authorized Wiki vaults.')).toBeVisible();
   expect(screen.getByText('No managed or directory skills apply to this project.')).toBeVisible();
   expect(screen.getByText('No authorized machines have reported local skills.')).toBeVisible();
-  expect(screen.getByRole('region', { name: 'Task contracts' })).toBeVisible();
 });

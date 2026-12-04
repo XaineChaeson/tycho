@@ -361,20 +361,6 @@ export function createDispatcher(options: DispatcherOptions) {
             commit: v.effective_commit!,
             ...(v.effective_path_prefixes.length > 0 ? { path_prefixes: v.effective_path_prefixes } : {}),
           }));
-    const contracts = task.project_id === null || independent
-      ? []
-      : ledger.collaboration.listTaskContracts({ projectId: task.project_id, taskId: task.id })
-          .map((c) => ({
-            id: c.id,
-            producer_task_id: c.producer_task_id,
-            consumer_task_id: c.consumer_task_id,
-            contract_name: c.contract_name,
-            artifact_path: c.artifact_path,
-            registered_version: c.registered_version,
-            status: c.status,
-            delivered_sha256: c.delivered_sha256,
-            delivery_summary: c.delivery_summary,
-          }));
     const lead = task.lead_id ? ledger.findLead(task.lead_id) : undefined;
     const named = namedSkillsOf(task);
     const limits = options.wikiLimits();
@@ -423,7 +409,6 @@ export function createDispatcher(options: DispatcherOptions) {
       spawn: ledger.hadInvite(task.id),
       ...(projectFiles.length > 0 ? { projectFiles } : {}),
       ...(wikiVaults.length > 0 ? { wikiVaults } : {}),
-      ...(contracts.length > 0 ? { contracts } : {}),
     });
   }
 

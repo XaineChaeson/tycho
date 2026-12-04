@@ -119,6 +119,16 @@ v62 在 `project_file.retention` 保存聊天草稿或固定状态，并在 `pro
 
 旧版未绑定消息的主人上传没有入口记录，升级后按持久文件保留。已有 Worker 栅格验收截图和普通 Worker 过程文档进入「临时附件」。默认保留期为 7 天，由 `retention.ephemeralFileDays` 控制。上传、更新或再次绑定消息会刷新保留期，在途任务引用的附件会继续保留。清理后历史消息显示「附件已过期清理」，磁盘删除失败的文件在后续清扫中重试。
 
+### v62 升到 v63
+
+<!-- historical -->
+v63 退役项目内任务交付契约：删掉 `task_contract` 表与它的三个索引，服务端的 `service/collaboration.ts`、五个契约 MCP 工具与五个契约 HTTP 端点一并删除。
+<!-- /historical -->
+
+首次打开 v62 账本会留存 `<dataDir>/ledger.before-v63.db`，随后一个事务里删表删索引。升级前还没被总控认领的契约唤醒消息会置为 `ignored` 退出队列（消息本身留在账本里可查，不再作为内部事件送给总控），这次退役记在账本审计 `migration.contract_notices_retired`，**完整原貌保留在升级前的 `ledger.before-v63.db`**。
+
+项目页签「上下文」只读展示本项目生效的 Wiki 与技能，接口仍是 `GET /api/projects/:id/collaboration`。要回退，请停服并把 `<dataDir>/ledger.before-v63.db` 放回 `<dataDir>/ledger.db`（删掉旁边的 `ledger.db-wal` / `ledger.db-shm`），再装回旧版本发布包：旧程序打不开 v63 账本，升级过的账本不是回退路径。
+
 ### 控制台自动检测与安全一键升级（推荐）
 
 主机默认每 6 小时自动向 GitHub Releases 检查最新的统一发行版（仅提示与校验，绝不会未经确认擅自升级；可在 **「设置 › 上线 › 主机自动检查更新的间隔」** 调整或填 `0` 关闭）。

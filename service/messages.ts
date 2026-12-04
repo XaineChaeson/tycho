@@ -263,8 +263,7 @@ export function createMessages(
   db: Db,
   write: <T>(fn: () => T) => T,
   options: {
-    taken?: (message: MessageRow) => MessageRow;
-    beforeTake?: (projectId: string) => void;
+    taken?: (message: MessageRow) => void;
     internalEventsPerTurnMax?: () => number;
     touchLead?: (leadId: string, at: string, ctx: Ctx) => void;
   } = {},
@@ -347,7 +346,6 @@ export function createMessages(
   ): { message: MessageRow; attached: MessageRow[] } | undefined {
     return write(() => {
       if (!db.mayWriteProject(projectId)) return undefined;
-      options.beforeTake?.(projectId);
       if (leadId !== null) {
         const lead = db.get<{ state: string }>('SELECT state FROM project_lead WHERE id = ? AND project_id = ?', leadId, projectId);
         if (!lead || lead.state === 'retired') return undefined;
@@ -370,7 +368,8 @@ export function createMessages(
           ...(firstId ? { turn_message_id: firstId } : {}),
         });
         const { rowid: _rowid, ...rest } = row;
-        return { ...(options.taken?.(rest) ?? rest), state: 'processing', segment_id: segment.id };
+        options.taken?.(rest);
+        return { ...rest, state: 'processing', segment_id: segment.id };
       };
       const message = take(next);
       const attached: MessageRow[] = [];
@@ -664,7 +663,6 @@ export function createMessages(
       if (ids.length === 0) return [];
       return write(() => {
         if (!db.mayWriteProject(projectId) || projectStoppedIn(db, projectId)) return [];
-        options.beforeTake?.(projectId);
         const attached: MessageRow[] = [];
         const leadMatch = leadId ?? '';
         for (const id of ids) {
@@ -683,7 +681,8 @@ export function createMessages(
             turn_message_id: turnMessageId,
             steered: true,
           });
-          attached.push({ ...(options.taken?.(row) ?? row), state: 'processing', segment_id: segmentId });
+          options.taken?.(row);
+          attached.push({ ...row, state: 'processing', segment_id: segmentId });
         }
         return attached;
       });
