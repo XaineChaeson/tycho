@@ -96,16 +96,6 @@ export interface VerdictRecord extends Verdict {
   same_executor?: string;
 }
 
-// Why a rejection moves the reviewed Task up a tier, in the words of the tier it goes to
-// (roles-and-tiers.md): the operate tier's product goes to execute, the execute
-// tier's to decide. A Task already on the highest tier is the owner's to settle, below.
-export const escalatedReason = (tier: TierId): string => t('sh.review.escalatedReason', { tier: tierLabel(tier) });
-// The reason an execute-tier product used to be given, and the one the owner's own ledger
-// already holds. Kept as the same sentence, so history reads as it was written.
-export let ESCALATED_REASON: string = escalatedReason('standard');
-// Why the Router cannot move an escalated Task back down: it was put on this tier by the
-// service, and only the owner changes that (§6).
-export const reviewTierLockText = (tier: string): string => t('sh.review.tierLock', { tier: tierLabel(tier) });
 export let ACCEPT_WITHOUT_REVIEW_LABEL: string = t('sh.review.acceptWithoutReview');
 
 export const listText = (items: readonly string[]): string => items.length === 0 ? t('sh.review.listEmpty') : items.join(t('sh.listSep'));
@@ -166,25 +156,17 @@ export const reviewHeldGateText = (reason?: string | null): string =>
   reason ? t('sh.review.heldGateWithReason', { reason }) : t('sh.review.heldGate');
 export let RELEASE_NEEDS_PASS_TEXT: string = t('sh.review.releaseNeedsPass');
 
-export let DECIDE_REWORK_OPTION: string = t('sh.review.decideReworkOption');
 export let DECIDE_ACCEPT_OPTION: string = t('sh.review.decideAcceptOption');
 export let DECIDE_ABANDON_OPTION: string = t('sh.review.decideAbandonOption');
-const decideRejectionOptions: [string, string, string] = [DECIDE_REWORK_OPTION, DECIDE_ACCEPT_OPTION, DECIDE_ABANDON_OPTION];
-export const DECIDE_REJECTION_OPTIONS: readonly [string, string, string] = decideRejectionOptions;
 
 onLocaleChange(() => {
-  ESCALATED_REASON = escalatedReason('standard');
   ACCEPT_WITHOUT_REVIEW_LABEL = t('sh.review.acceptWithoutReview');
   SAME_EXECUTOR_LABEL = t('sh.review.sameExecutorLabel');
   NEEDS_PASS_TEXT = t('sh.review.needsPass');
   REVIEW_IN_PROGRESS_TEXT = t('sh.review.inProgress');
   RELEASE_NEEDS_PASS_TEXT = t('sh.review.releaseNeedsPass');
-  DECIDE_REWORK_OPTION = t('sh.review.decideReworkOption');
   DECIDE_ACCEPT_OPTION = t('sh.review.decideAcceptOption');
   DECIDE_ABANDON_OPTION = t('sh.review.decideAbandonOption');
-  decideRejectionOptions[0] = DECIDE_REWORK_OPTION;
-  decideRejectionOptions[1] = DECIDE_ACCEPT_OPTION;
-  decideRejectionOptions[2] = DECIDE_ABANDON_OPTION;
 });
 
 // What the reviewed Task's next round is told, as its input, when a review sends it back.
@@ -197,30 +179,6 @@ export function rejectionInput(verdict: Verdict): string {
       scope: each.scope,
     }));
   return t('sh.review.rejectionInput', { summary: verdict.summary, lines: lines.join('\n') });
-}
-
-// Why a Task decided on the decide tier and still rejected stops: the owner decides.
-export const rejectedOnDecideText = (verdict: Verdict): string => {
-  const count = verdict.violations?.length ?? 0;
-  const countPart = count > 0 ? t('sh.review.rejectedOnDecideCount', { count }) : '';
-  return t('sh.review.rejectedOnDecide', { tier: tierLabel('standard'), countPart });
-};
-
-// Structured Markdown detail of a decide-tier rejection for the owner's approval card
-// (deduplicated summary + numbered violation breakdown, without worker-facing rework boilerplate).
-export function rejectedOnDecideAbout(verdict: Verdict): string {
-  const parts: string[] = [];
-  const summary = verdict.summary.trim();
-  if (summary) parts.push(t('sh.review.rejectedAboutSummary', { summary }));
-  const items = (verdict.violations ?? []).map((each, index) =>
-    t('sh.review.rejectedAboutItem', {
-      index: index + 1,
-      requirement: each.requirement,
-      evidence: each.evidence,
-      scope: each.scope,
-    }));
-  if (items.length > 0) parts.push(items.join('\n'));
-  return parts.join('\n\n');
 }
 
 export const cannotReviewText = (verdict: Verdict): string =>
