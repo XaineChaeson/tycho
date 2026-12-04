@@ -115,7 +115,7 @@
 
 - **提交。** `proposeUpdate` 在按库串行的队列里建提议，钉住 `base_commit` 和 `base_mutation_version`；策略是 `auto_commit` 就直接提交（`applyChange`），否则等审批。
 - **基准变了不发布。** 索引到新提交时，基准页面变了的待批提议自动标 `stale`，写明"基准页面已更新至提交 …"（`syncVault`）。审批时也重跑一遍门禁，过不了就标 `stale`；没有可核实项目写权的提议（不是控制台来的）拒绝审批（`decideProposal`）。
-- **审批。** `decideProposal` 只处理 `pending`；`reject` 记理由和决定人。通过就在一个写事务里写文件、提交、标 `applied`、增量同步索引（`applyChange`）。提交信息带页面、理由和 `Tycho-Actor` / `Tycho-Project` / `Tycho-Policy` 三段 trailer。
+- **审批。** `decideProposal` 只处理 `pending`，拒绝时记录理由和决定人。批准后，`applyChange` 在对应的工作副本里提交页面，异步读取这次提交的变更，再用同一个账本事务把提议标为 `applied` 并更新页面索引。提交信息带页面、理由和 `Tycho-Actor` / `Tycho-Project` / `Tycho-Policy` 三段 trailer。
 - **推送。** `auto_push` 的库在提交后异步推 `remote_url`（`schedulePush`、`pushVault`）；失败写 `push_error` 等下次，不影响本地已生效的这一版。
 - **回退。** `revertCommit` 对某次提交跑 `git revert --no-edit`，再增量同步、按 `auto_push` 推送；工作副本必须干净且在发布分支上（`requireCleanBranch`）。
 - **控制台 `#/wiki`** 管：库的增删改与默认库、页面读者标记（常驻/按需）、目录写策略面板、按页 CAS 的提议列表与审批、最近提交变动流与一键 `Revert`（`POST /api/wiki/vaults/:id/revert`）、lint/巡检/同步/推送，以及项目授权（`can_propose` 加路径前缀、可选 `pinned_commit`）。

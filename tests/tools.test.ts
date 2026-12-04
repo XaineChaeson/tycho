@@ -841,9 +841,9 @@ test("a review of another project's Task is refused before anything of it is tak
 test("Wiki reads and writes stop at this project's authorization", async (t) => {
   const { f, call, projectId } = setup(t);
   const other = f.ledger.createProject({ name: '别的项目' }, USER);
-  const global = ownerPageIn(f, { title: '全局的', project_ids: null });
-  const mine = ownerPageIn(f, { title: '本项目的', project_ids: [projectId] });
-  const theirs = ownerPageIn(f, { title: '别人的', project_ids: [other] });
+  const global = await ownerPageIn(f, { title: '全局的', project_ids: null });
+  const mine = await ownerPageIn(f, { title: '本项目的', project_ids: [projectId] });
+  const theirs = await ownerPageIn(f, { title: '别人的', project_ids: [other] });
   const cite = (page: WikiPage): string => wikiCitation(page.vault_id, page.page_id, page.commit_sha);
   assert.equal((await call('read_wiki', { cite: cite(global) })).isError, false);
   assert.equal((await call('read_wiki', { cite: cite(mine) })).isError, false);

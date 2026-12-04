@@ -199,9 +199,9 @@ test('deleting an archived project clears what it owns, keeps what it shares, an
 
   // A project-owned Wiki grant and a proposal for the project's own room: the deletion takes the
   // grant and leaves the proposal's row, only unpinning the project.
-  const vault = f.ledger.wiki.ensureDefaultVault();
-  f.ledger.wiki.grantProject(vault.id, { project_id: f.projectId, path_prefixes: ['projects/' + f.projectId + '/'], can_propose: true }, USER);
-  const wikiProposal = seedPage(f, { project_ids: [f.projectId], title: '只属于这个项目的方法' });
+  const vault = await f.ledger.wiki.ensureDefaultVault();
+  await f.ledger.wiki.grantProject(vault.id, { project_id: f.projectId, path_prefixes: ['projects/' + f.projectId + '/'], can_propose: true }, USER);
+  const wikiProposal = await seedPage(f, { project_ids: [f.projectId], title: '只属于这个项目的方法' });
   // The invite points the machine at this project.
   f.force(`UPDATE machine SET invite_id = ? WHERE id = 'h1'`, 'inv1');
 

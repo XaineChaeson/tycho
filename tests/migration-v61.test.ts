@@ -393,9 +393,9 @@ test('a project reads and writes its own room in a shared vault, and no other', 
     assert.equal(ledger.wiki.projectVaultGrants('q')[0]!.own_room_writable, true);
     assert.equal(ledger.wiki.projectVaultGrants('q')[0]!.effective_path_prefixes.includes('projects/p/'), false);
 
-    const page = ledger.wiki.readPage('v', 'projects/p/E2', { projectId: 'p' });
+    const page = await ledger.wiki.readPage('v', 'projects/p/E2', { projectId: 'p' });
     assert.match(page.body, /项目手册/);
-    assert.throws(() => ledger.wiki.readPage('v', 'projects/p/E2', { projectId: 'q' }), /授权|未覆盖/);
+    await assert.rejects(() => ledger.wiki.readPage('v', 'projects/p/E2', { projectId: 'q' }), /授权|未覆盖/);
     // The write refusal happens before anything reaches Git.
     await assert.rejects(ledger.wiki.submitUpdate({ vault_id: 'v', project_id: 'q', path: 'projects/p/x.md',
       new_content: '# x\n', rationale: '', proposed_by: 'test', source: 'console' }, { actor: 'test' }), /权限|授权/);

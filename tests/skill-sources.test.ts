@@ -5,10 +5,14 @@
 // 4. `include_slugs` allowlist, single-skill repo at root, disable/delete cleanup, and `pollDue` cadence.
 // 5. Console HTTP `/api/skill-sources*` API and authenticated GitHub `push` webhook sync (even for repos
 //    not attached to any project, while still rejecting unsigned / invalid-signature deliveries).
+// 6. A slow Git child must leave the event loop free, hold the credential helper until exit,
+//    redact failures and serialize deletion with checkout.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -62,7 +66,7 @@ test('canonicalGitRepoKey and normalizers handle HTTPS, SSH, bare owner/repo, an
   assert.deepEqual(normalizeIncludeSlugs(['docs-architect', 'docs-architect', '']), ['docs-architect']);
 });
 
-test('skill_source lifecycle: clone, fast ls-remote no-op, update + prune, conflict guards, include_slugs, disable & delete', (t) => {
+test('skill_source lifecycle: clone, fast ls-remote no-op, update + prune, conflict guards, include_slugs, disable & delete', async (t) => {
   const repoA = makeSkillRepo(t, 'a', {
     'skills/alpha/SKILL.md': '---\nname: alpha\ndescription: Alpha v1\n---\n# Alpha v1\n',
     'skills/beta/SKILL.md': '---\nname: beta\ndescription: Beta v1\n---\n# Beta v1\n',
@@ -80,7 +84,7 @@ test('skill_source lifecycle: clone, fast ls-remote no-op, update + prune, confl
   writeFileSync(join(skillsDir, 'local-owned', 'SKILL.md'), '# Local Custom Version\n', 'utf8');
 
   // 1. Create source A -> auto-sync clones and symlinks alpha & beta.
-  const createdA = f.ledger.skillSources.createSource({
+  const createdA = await f.ledger.skillSources.createSource({
     name: 'Personal Skills',
     remote_url: repoA,
     branch: 'main',
@@ -95,13 +99,13 @@ test('skill_source lifecycle: clone, fast ls-remote no-op, update + prune, confl
   assert.match(readFileSync(join(skillsDir, 'alpha', 'SKILL.md'), 'utf8'), /Alpha v1/);
 
   // Duplicate name refused.
-  assert.throws(() => f.ledger.skillSources.createSource({
+  await assert.rejects(() => f.ledger.skillSources.createSource({
     name: 'Personal Skills',
     remote_url: repoB,
   }, USER), /同名/);
 
   // 2. Fast ls-remote no-op when commit unchanged and links intact.
-  const noop = f.ledger.skillSources.syncSource(createdA.source.id, USER, { force: false });
+  const noop = await f.ledger.skillSources.syncSource(createdA.source.id, USER, { force: false });
   assert.equal(noop.changed, false);
   assert.equal(noop.commit, createdA.source.published_commit);
 
@@ -114,7 +118,7 @@ test('skill_source lifecycle: clone, fast ls-remote no-op, update + prune, confl
   git(repoA, 'commit', '-m', 'update alpha, add gamma, remove beta');
   const headA2 = git(repoA, 'rev-parse', 'HEAD');
 
-  const syncedA2 = f.ledger.skillSources.syncSource(createdA.source.id, USER, { force: false });
+  const syncedA2 = await f.ledger.skillSources.syncSource(createdA.source.id, USER, { force: false });
   assert.equal(syncedA2.changed, true);
   assert.equal(syncedA2.commit, headA2);
   assert.deepEqual(syncedA2.synced_slugs, ['alpha', 'gamma']);
@@ -123,7 +127,7 @@ test('skill_source lifecycle: clone, fast ls-remote no-op, update + prune, confl
   assert.equal(existsSync(join(skillsDir, 'beta')), false, 'removed upstream skill symlink must be pruned');
 
   // 4. Create source B with include_slugs: skips alpha (owned by A) and local-owned (real local dir), syncs delta only.
-  const createdB = f.ledger.skillSources.createSource({
+  const createdB = await f.ledger.skillSources.createSource({
     name: 'Curated Upstream',
     remote_url: repoB,
     branch: 'main',
@@ -141,13 +145,17 @@ test('skill_source lifecycle: clone, fast ls-remote no-op, update + prune, confl
 
   // 5. pollDue respects interval_ms (source A has 5m interval and was just checked; source B is 0 -> manual only).
   const nowMs = Date.now();
-  assert.deepEqual(f.ledger.skillSources.pollDue(USER, nowMs + 60_000), []);
-  const dueLater = f.ledger.skillSources.pollDue(USER, nowMs + 6 * 60_000);
+  assert.deepEqual(await f.ledger.skillSources.pollDue(USER, nowMs + 60_000), []);
+  const dueLater = await f.ledger.skillSources.pollDue(USER, nowMs + 6 * 60_000);
   assert.equal(dueLater.length, 1);
   assert.equal(dueLater[0]!.source.id, createdA.source.id);
 
   // 6. Disabling source A prunes its symlinks cleanly.
-  const disabledA = f.ledger.skillSources.updateSource(createdA.source.id, { enabled: false }, USER);
+  const [resynced, { source: disabledA }] = await Promise.all([
+    f.ledger.skillSources.updateSource(createdA.source.id, { sync: true }, USER),
+    f.ledger.skillSources.updateSource(createdA.source.id, { enabled: false }, USER),
+  ]);
+  assert.ok(resynced.sync);
   assert.equal(disabledA.enabled, false);
   assert.deepEqual(disabledA.synced_slugs, []);
   assert.equal(existsSync(join(skillsDir, 'alpha')), false);
@@ -156,17 +164,17 @@ test('skill_source lifecycle: clone, fast ls-remote no-op, update + prune, confl
   // 7. Deleting source B prunes delta symlink and removes its clone directory.
   const cloneDirB = createdB.source.repo_path;
   assert.ok(existsSync(cloneDirB));
-  f.ledger.skillSources.deleteSource(createdB.source.id, USER);
+  await f.ledger.skillSources.deleteSource(createdB.source.id, USER);
   assert.equal(existsSync(join(skillsDir, 'delta')), false);
   assert.equal(existsSync(cloneDirB), false);
 });
 
-test('single-skill repo at root derives slug from include_slugs or repo leaf rather than ULID', (t) => {
+test('single-skill repo at root derives slug from include_slugs or repo leaf rather than ULID', async (t) => {
   const repoSingle = makeSkillRepo(t, 'root-skill', {
     'SKILL.md': '---\nname: root-skill\ndescription: Single root skill\n---\n# Root\n',
   });
   const f = fixture(t);
-  const created = f.ledger.skillSources.createSource({
+  const created = await f.ledger.skillSources.createSource({
     name: 'Root Skill Repo',
     remote_url: repoSingle,
     subpath: '',
@@ -174,6 +182,67 @@ test('single-skill repo at root derives slug from include_slugs or repo leaf rat
   }, USER);
   assert.deepEqual(created.source.synced_slugs, ['my-root-skill']);
   assert.ok(lstatSync(join(f.dir, 'skills', 'my-root-skill')).isSymbolicLink());
+});
+
+test('a slow skill checkout yields to the host, retains its askpass helper and redacts git errors', async (t) => {
+  const token = 'test-only-managed-secret';
+  const f = fixture(t, { githubToken: () => token });
+  const { source } = await f.ledger.skillSources.createSource({
+    name: 'slow git', remote_url: 'https://github.com/acme/slow.git', auto_sync: false,
+  }, USER);
+  const request = Promise.withResolvers<{ askpass: string; prompt: string }>();
+  const release = Promise.withResolvers<void>();
+  const server = createServer(async (req, res) => {
+    request.resolve({ askpass: decodeURIComponent(String(req.headers.askpass)), prompt: String(req.headers.prompt) });
+    await release.promise;
+    res.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  t.after(() => { release.resolve(); server.closeAllConnections(); server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const helper = join(f.dir, 'test-ssh.cjs');
+  writeFileSync(helper, `
+    const { GIT_ASKPASS: askpass, GIT_TERMINAL_PROMPT: prompt, TYCHO_GITHUB_TOKEN: token } = process.env;
+    fetch('http://127.0.0.1:${address.port}', { headers: { askpass: encodeURIComponent(askpass), prompt }, signal: AbortSignal.timeout(5000) })
+      .catch(() => {}).finally(() => { process.stderr.write(token, () => process.exit(1)); });
+  `);
+  const quotePath = (path: string) => "'" + path.replaceAll('\\', '/').replaceAll("'", "'\\''") + "'";
+  const gitEnv = {
+    GIT_SSH_COMMAND: [process.execPath, helper].map(quotePath).join(' '),
+    GIT_SSH_VARIANT: 'ssh',
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'url.ssh://localhost/acme/slow.git.insteadOf',
+    GIT_CONFIG_VALUE_0: source.remote_url,
+  };
+  for (const [key, value] of Object.entries(gitEnv)) {
+    const before = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (before === undefined) delete process.env[key]; else process.env[key] = before; });
+  }
+
+  const sync = Promise.resolve(f.ledger.skillSources.syncSource(source.id, USER));
+  try {
+    const { askpass, prompt } = await Promise.race([request.promise, sync.then(() => {
+      throw new Error('Git completed before the host could service the child request');
+    })]);
+    assert.equal(prompt, '0');
+    assert.ok(existsSync(askpass));
+    assert.ok(!readFileSync(askpass, 'utf8').includes(token));
+    const deletion = f.ledger.skillSources.deleteSource(source.id, USER);
+    assert.equal(f.ledger.skillSources.getSource(source.id).id, source.id);
+    release.resolve();
+    const result = await sync;
+    assert.match(result.error ?? '', /\[REDACTED\]/);
+    assert.ok(!JSON.stringify(result).includes(token));
+    assert.equal(existsSync(askpass), false);
+    await deletion;
+    assert.deepEqual(f.ledger.skillSources.listSources(), []);
+  } finally {
+    release.resolve();
+    await sync;
+  }
 });
 
 test('HTTP /api/skill-sources CRUD and authenticated GitHub push webhook sync non-project skill repos', async (t) => {

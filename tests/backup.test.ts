@@ -159,8 +159,8 @@ test('managed wiki bundles restore every ref and relocate vaults; damaged input 
   git(repo, 'branch', 'other');
   git(repo, 'tag', 'first');
   const head = git(repo, 'rev-parse', 'HEAD');
-  const { vault } = f.ledger.wiki.createVault({ name: 'local', repo_path: repo }, USER);
-  const { vault: second } = f.ledger.wiki.createVault({ name: 'clone', repo_path: repo }, USER);
+  const { vault } = await f.ledger.wiki.createVault({ name: 'local', repo_path: repo }, USER);
+  const { vault: second } = await f.ledger.wiki.createVault({ name: 'clone', repo_path: repo }, USER);
   const legacy = join(f.dir, 'wikis', second.id);
   mkdirSync(join(f.dir, 'wikis'));
   cpSync(repo, legacy, { recursive: true });
@@ -168,7 +168,7 @@ test('managed wiki bundles restore every ref and relocate vaults; damaged input 
   f.force('UPDATE wiki_vault SET repo_path = ? WHERE id = ?', legacy, second.id);
   const external = join(f.dir, 'external');
   cpSync(repo, external, { recursive: true });
-  f.ledger.wiki.createVault({ name: 'external', repo_path: external }, USER);
+  await f.ledger.wiki.createVault({ name: 'external', repo_path: external }, USER);
   const formal = join(dir, TODAY);
   ok(await backups.trigger());
   assert.deepEqual(readdirSync(join(formal, 'wikis')).sort(), [vault.id, second.id].sort().map(id => id + '.bundle'));
