@@ -221,6 +221,11 @@ export interface RemoteLeadTurnRunner {
     resumed?: boolean;
     exitCode?: number | null;
     toolsAdmitted?: number;
+    // The machine's own name for this turn, and what it reported using: the host writes the
+    // use once per turn, so a settlement that somehow arrives twice cannot count twice
+    // (docs/design/usage.md §2).
+    turnId?: string;
+    usage?: Usage[];
     error?: string;
     interrupted?: boolean;
     notDelivered?: boolean;
@@ -317,6 +322,9 @@ interface RemoteTurnState {
   // Late/early settlement records observed on status polls before or after `steerTurn()` returns.
   steerOutcomesSeen: Map<string, NodeLeadTurnSteerSettlement>;
   steerUnsupported: boolean;
+  // What this turn has already written, so that a status poll, a reconnect or a repeated
+  // settlement of the same machine turn cannot count the same use twice.
+  usageRecorded?: boolean;
   ending?: boolean;
   statusUnknown?: boolean;
   settledAs?: 'processed' | 'unverified';
@@ -881,6 +889,31 @@ export function createSessionHost(options: SessionHostOptions) {
     quietly('删除已关闭上下文的 Codex 目录', () => removeClosedHome(context));
   }
 
+  // What a machine-hosted turn used, written where a local turn's is: against the context it ran
+  // in, so the usage page files it under the same project, login and executor. One write per
+  // machine turn: the machine's own `turnId` is remembered, so a settlement replayed, or a turn
+  // reported again after a reconnect, finds the write already made. The memory is bounded — the
+  // only thing that can report a turn twice is a replay close in time to the first write
+  // (docs/design/usage.md §2). A turn that reported nothing writes nothing: the figure is never
+  // estimated. The mark on the turn itself covers a settlement reached twice inside one drain.
+  function recordRemoteUsage(remoteTurn: RemoteTurnState, contextId: string, res: { turnId?: string; usage?: Usage[] }): void {
+    const usage = res.usage;
+    if (remoteTurn.usageRecorded || usage === undefined || usage.length === 0) return;
+    if (res.turnId !== undefined) {
+      if (recordedTurnUsage.has(res.turnId)) return;
+      recordedTurnUsage.set(res.turnId, true);
+      if (recordedTurnUsage.size > RECORDED_TURN_MEMORY) {
+        const oldest = recordedTurnUsage.keys().next().value;
+        if (oldest !== undefined) recordedTurnUsage.delete(oldest);
+      }
+    }
+    remoteTurn.usageRecorded = true;
+    quietly(
+      res.turnId === undefined ? '记录远程分管回合的用量' : `记录远程分管回合的用量 turn_id=${res.turnId}`,
+      () => ledger.recordUsage({ context_id: contextId }, usage),
+    );
+  }
+
   // The pipes can outlast the process, and an exited pid may already be someone else's.
   const rootRunning = ({ child }: Proc): boolean =>
     child.pid !== undefined && child.exitCode === null && child.signalCode === null;
@@ -1359,6 +1392,10 @@ export function createSessionHost(options: SessionHostOptions) {
   const contextOpening = new Map<string, number | null>();
   const remoteResumeRetried = new Set<string>();
   const remoteQuotaRetried = new Set<string>();
+  // The machine turns whose use this Host has already written, newest last, bounded: what can
+  // report one turn twice is a replay or a reconnect, both close in time to the first write.
+  const RECORDED_TURN_MEMORY = 256;
+  const recordedTurnUsage = new Map<string, true>();
   const REMOTE_QUOTA_RE = /\b429\b|quota|rate[\s_-]?limit|usage[\s_-]?limit|hit your limit|out of usage|limit reached|too many requests|额度/i;
   function startsLarge(context: ContextRow, opening?: number | null): boolean {
     const limit = options.contextTokens?.() ?? 0;
@@ -2174,6 +2211,7 @@ export function createSessionHost(options: SessionHostOptions) {
             });
             remoteTurn.ending = true;
             if (d.steeringPromise) await d.steeringPromise;
+            recordRemoteUsage(remoteTurn, context.id, res);
             if (res.sessionRef && res.sessionRef !== context.session_ref) {
               ledger.setContextRef(context.id, res.sessionRef);
             }
