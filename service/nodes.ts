@@ -136,6 +136,11 @@ interface Delivery {
   // The machine has named it, or answered it: from here on it is in flight, and the answer
   // to a command that never comes back is a state question, never a second send.
   received: boolean;
+  bypasses: number;
+  waiters: Set<CommandWaiter>;
+}
+
+interface CommandWaiter {
   resolve(value: unknown): void;
   reject(err: Error): void;
   timer: NodeJS.Timeout;
@@ -917,7 +922,7 @@ export function createNodes(options: NodeOptions) {
     }
   }
 
-  // A timeout records the furthest observed delivery stage. Once the caller gives up,
+  // A timeout records the furthest observed delivery stage. Once the last caller gives up,
   // the command is removed from the queue and any later report is diagnostic only.
   function sendTo(machineId: string, command: NodeCommandInput, timeoutMs?: number): Promise<unknown> {
     if (!steady()) {
@@ -925,16 +930,26 @@ export function createNodes(options: NodeOptions) {
       return Promise.reject(new NodeAway('服务处于降级模式，现在不能向机器发命令'));
     }
     if (!connected(machineId)) return Promise.reject(new NodeAway(`机器 ${machineId} 没有连回来`));
-    const full = { ...command, id: randomUUID() } as NodeCommand;
+    const queue = queued.get(machineId) ?? [];
+    const match = command.kind === 'lead_turn_status' && queue.find((each) =>
+      each.kind === 'lead_turn_status' && each.turn_id === command.turn_id && pending.get(each.id)?.everHandedOut === false);
+    const existing = match ? pending.get(match.id) : undefined;
+    const delivery: Delivery = existing ?? {
+      machineId, command: { ...command, id: randomUUID() }, handedOut: false, everHandedOut: false,
+      received: false, bypasses: 0, waiters: new Set(),
+    };
+    const full = delivery.command;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        const delivery = pending.get(full.id)!;
-        pending.delete(full.id);
-        const queue = queued.get(machineId);
-        if (queue) queued.set(machineId, queue.filter((each) => each.id !== full.id));
+        delivery.waiters.delete(waiter);
         const phase = commandDeliveryPhase(delivery);
-        traceDelivery(delivery, `timeout_${phase}`);
-        rememberExpired(delivery);
+        if (delivery.waiters.size === 0) {
+          pending.delete(full.id);
+          const remaining = queued.get(machineId);
+          if (remaining) queued.set(machineId, remaining.filter((each) => each.id !== full.id));
+          traceDelivery(delivery, `timeout_${phase}`);
+          rememberExpired(delivery);
+        }
         const reason = {
           queued: `${full.kind} 排队超时，尚未交付`,
           handed_out: `${full.kind} 已写入 poll 响应，等待节点 cursor 确认超时`,
@@ -945,22 +960,32 @@ export function createNodes(options: NodeOptions) {
       // A machine that never answers is not a reason to hold a process open: the caller
       // is answered when this fires, and its own shutdown is not held up by it.
       timer.unref?.();
-      const delivery = { machineId, command: full, handedOut: false, everHandedOut: false, received: false, resolve, reject, timer };
+      const waiter = { resolve, reject, timer };
+      delivery.waiters.add(waiter);
+      if (existing) return;
       pending.set(full.id, delivery);
       traceDelivery(delivery, 'queued');
-      queued.set(machineId, [...(queued.get(machineId) ?? []), full]);
+      queue.push(full);
+      queued.set(machineId, queue);
       deliver(machineId);
     });
   }
 
+  function settle(delivery: Delivery, answer: (waiter: CommandWaiter) => void): void {
+    pending.delete(delivery.command.id);
+    rememberExpired(delivery);
+    for (const waiter of delivery.waiters) {
+      clearTimeout(waiter.timer);
+      answer(waiter);
+    }
+  }
+
   function dropEverything(): void {
     queued.clear();
-    for (const [id, delivery] of pending) {
-      pending.delete(id);
-      clearTimeout(delivery.timer);
-      rememberExpired(delivery);
+    for (const delivery of pending.values()) {
       traceDelivery(delivery, 'dropped');
-      delivery.reject(new NodeAway('服务处于降级模式，现在不能向机器发命令', commandDeliveryPhase(delivery)));
+      const error = new NodeAway('服务处于降级模式，现在不能向机器发命令', commandDeliveryPhase(delivery));
+      settle(delivery, (waiter) => waiter.reject(error));
     }
   }
 
@@ -1079,11 +1104,24 @@ export function createNodes(options: NodeOptions) {
   function takeQueued(machineId: string): NodeCommand | undefined {
     const queue = queued.get(machineId);
     while (queue && queue.length > 0) {
-      const command = queue.shift()!;
-      const delivery = pending.get(command.id);
+      const head = queue[0]!;
+      const delivery = pending.get(head.id);
       // A command the caller gave up on is not delivered, and neither is one the machine
       // has already named: nothing is ever delivered twice.
-      if (delivery && !delivery.received) return command;
+      if (!delivery || delivery.received) {
+        queue.shift();
+        continue;
+      }
+      // Give an unacknowledged retry its original slot. A fresh probe at the head
+      // yields at most three polls, even if more controls keep arriving.
+      if (head.kind === 'lead_turn_status' && !delivery.everHandedOut && delivery.bypasses < 3) {
+        const next = queue.findIndex((each) => each.kind !== 'lead_turn_status' && pending.get(each.id)?.received === false);
+        if (next > 0) {
+          delivery.bypasses++;
+          return queue.splice(next, 1)[0];
+        }
+      }
+      return queue.shift();
     }
     return undefined;
   }
@@ -1134,14 +1172,12 @@ export function createNodes(options: NodeOptions) {
   function notDelivered(delivery: Delivery, why: string): void {
     delivery.handedOut = false;
     if (delivery.command.kind === 'start' || delivery.command.kind === 'lead_turn_start') {
-      pending.delete(delivery.command.id);
-      clearTimeout(delivery.timer);
-      rememberExpired(delivery);
       traceDelivery(delivery, 'delivery_unknown');
-      delivery.reject(new NodeCommandTimeout(
+      const error = new NodeCommandTimeout(
         `机器 ${delivery.machineId} 没有说收到这一轮的启动（${why}）：启动不重发，改问状态`,
         'handed_out',
-      ));
+      );
+      settle(delivery, (waiter) => waiter.reject(error));
       return;
     }
     const queue = queued.get(delivery.machineId) ?? [];
@@ -1478,12 +1514,11 @@ export function createNodes(options: NodeOptions) {
         log(`node_command machine=${machineId} ${trace} phase=report accepted:false`);
         return false;
       }
-      pending.delete(commandId);
-      clearTimeout(delivery.timer);
-      rememberExpired(delivery);
       traceDelivery(delivery, 'report accepted:true');
-      if (ok) delivery.resolve(result);
-      else delivery.reject(new NodeRefused(error ?? '机器上的这一步失败了'));
+      settle(delivery, (waiter) => {
+        if (ok) waiter.resolve(result);
+        else waiter.reject(new NodeRefused(error ?? '机器上的这一步失败了'));
+      });
       return true;
     },
 

@@ -4,7 +4,7 @@
 //   to backup pool machines or honors `offline_policy` (`queue` vs `fallback_host`).
 // - Secrets (ephemeral turn MCP bearer token + optional account token) are delivered strictly
 //   over `POST /api/node/lead-turns/:turnId/credential`, never inside `NodeCommand`.
-import { setTimeout as sleep } from 'node:timers/promises';
+import timers from 'node:timers/promises';
 import { ADAPTERS, supportsRouterSteer } from '../adapters/all.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
 import type {
@@ -38,6 +38,7 @@ interface ActiveRemoteTurn {
   machineId: string;
   machineUid: string;
   cancel: AbortController;
+  pollWake: AbortController;
   stopping?: Promise<void>;
   steers: Map<string, { messageIds: readonly string[]; settled: boolean }>;
 }
@@ -223,6 +224,8 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     }
     const requestId = `steer-${ulid()}`;
     active.steers.set(requestId, { messageIds: [...messageIds], settled: false });
+    active.pollWake.abort();
+    active.pollWake = new AbortController();
     try {
       const res = await nodes.send(
         active.machineId,
@@ -379,6 +382,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         machineId: args.machineId,
         machineUid: args.machineUid,
         cancel: new AbortController(),
+        pollWake: new AbortController(),
         steers: new Map(),
       };
       activeTurns.set(key, active);
@@ -457,16 +461,19 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         };
 
         let lastDraft = '';
+        let runningReplies = 0;
         while (!active.cancel.signal.aborted && performance.now() < bounds()) {
+          const wake = active.pollWake.signal;
           const askedAt = performance.now();
           const status = await pollStatus(active, args.projectId,
             Math.max(1, Math.min(commandTimeout(15_000), bounds() - askedAt)));
           if (active.cancel.signal.aborted) break;
           // A missing turn can follow a restart or an as-yet unprocessed start.
           if (!status || status.state === 'missing') {
+            runningReplies = 0;
             unknown(askedAt);
             const backoff = Math.min(MAX_STATUS_BACKOFF_MS, pollIntervalMs * 2 ** Math.min(failures - 1, 10));
-            await sleep(Math.max(0, Math.min(backoff, bounds() - performance.now())), undefined, {
+            await timers.setTimeout(Math.max(0, Math.min(backoff, bounds() - performance.now())), undefined, {
               signal: active.cancel.signal,
             }).catch(() => {});
             continue;
@@ -546,9 +553,12 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
               error: status.error ?? '分管回合执行失败',
             };
           }
-          await sleep(Math.max(0, Math.min(pollIntervalMs, deadline - performance.now())), undefined, {
-            signal: active.cancel.signal,
+          runningReplies = Math.min(runningReplies + 1, 3);
+          const interval = Math.min(pollIntervalMs * runningReplies, commandTimeout(15_000), deadline - performance.now());
+          await timers.setTimeout(Math.max(0, interval), undefined, {
+            signal: AbortSignal.any([wake, active.cancel.signal]),
           }).catch(() => {});
+          if (wake.aborted) runningReplies = 0;
         }
 
         const toolsAdmitted = leadTurnAuth.admittedCount(turnId);
