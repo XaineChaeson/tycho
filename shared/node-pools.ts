@@ -92,9 +92,20 @@ export interface PoolVersionFacts {
   connected: boolean;
   auto_update?: boolean | null;
   release?: NodeReleaseReport | null;
+  protocol_mismatch?: boolean;
 }
 
-export type PoolVersionState = 'inactive' | 'unreported' | 'synced' | 'check' | 'failed' | 'launcher' | 'waiting' | 'pending' | null;
+export type PoolVersionState =
+  | 'inactive'
+  | 'unreported'
+  | 'synced'
+  | 'check'
+  | 'failed'
+  | 'protocol_mismatch'
+  | 'behind_compat'
+  | 'waiting'
+  | 'pending'
+  | null;
 
 // A checkout reports only major.minor. Its series orders against other series, but
 // cannot establish patch order against a packaged build of the same series.
@@ -112,19 +123,24 @@ function behindHost(node: string, host: string): boolean {
 
 export function poolMemberVersion(node: PoolVersionFacts, host: string | null | undefined): PoolVersionState {
   if (node.left_at != null) return null;
-  if (node.drain_at != null || !node.connected) return 'inactive';
+  if (node.drain_at != null) return 'inactive';
+  // A client speaking another NODE_PROTOCOL is refused with HTTP 426 before poll marks it
+  // connected, so check protocol mismatch before falling back to `inactive`.
+  if (node.protocol_mismatch === true) return 'protocol_mismatch';
+  if (!node.connected) return 'inactive';
   const release = node.release;
   if (!release?.version) return 'unreported';
   if (host === release.version) return 'synced';
   if (!host || !behindHost(release.version, host)) return 'check';
   const progress = release.upgrade?.target === host ? release.upgrade.state : null;
   if (progress === 'failed') return 'failed';
-  if (node.auto_update === false) return 'launcher';
+  if (node.auto_update === false) return 'behind_compat';
   if (node.auto_update !== true) return 'check';
   return progress === 'waiting' ? 'waiting' : 'pending';
 }
 
-export const poolVersionNeedsAction = (state: PoolVersionState) => state === 'failed' || state === 'launcher';
+export const poolVersionNeedsAction = (state: PoolVersionState) =>
+  state === 'failed' || state === 'protocol_mismatch';
 
 export function poolVersionCounts(states: readonly PoolVersionState[]) {
   return {
@@ -133,9 +149,19 @@ export function poolVersionCounts(states: readonly PoolVersionState[]) {
   };
 }
 
+export const poolStatusTone = (pool: { online_nodes: number; queued_tasks: number }): 'success' | 'waiting' | 'ended' =>
+  pool.online_nodes > 0 ? 'success' : pool.queued_tasks > 0 ? 'waiting' : 'ended';
+
 export interface UnfinishedTaskRef {
   task_id: string;
   title: string;
   state: string;
   project_id: string | null;
+}
+
+// Non-ended tasks excluding actively running ones (already reflected in `active_runs`).
+// Never use this for `retire_pool_node` safety gates, which must block on `running` tasks too.
+export function pendingUnfinishedTasks<T extends { state: string }>(tasks: readonly T[] | null | undefined): T[] {
+  if (!tasks || tasks.length === 0) return [];
+  return tasks.filter((task) => task.state !== 'running');
 }

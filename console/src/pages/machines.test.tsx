@@ -954,6 +954,9 @@ test('system service observations distinguish stopped, unknown, offline history 
     nodeMachine('stopped', { service_manager: { observed_at, services: [
       { role: 'node', manager: 'systemd', entry: 'tycho-node', installed: true, enabled: true, running: false, main_pid: null },
     ] } }),
+    nodeMachine('unmanaged', { connected: true, service_manager: { observed_at, services: [
+      { role: 'node', manager: 'systemd', entry: 'tycho-node', installed: true, enabled: true, running: false, main_pid: null },
+    ] } }),
     nodeMachine('unknown', { connected: true, service_manager: { observed_at, services: [
       { role: 'host', manager: 'systemd', entry: 'tycho', installed: true, enabled: null, running: null, main_pid: null,
         problem: { kind: 'permission_error', message: '当前用户无权读取系统服务状态' } },
@@ -963,6 +966,12 @@ test('system service observations distinguish stopped, unknown, offline history 
   const stopped = within(p.target('机器 stopped')!).getByLabelText('stopped 的系统服务');
   expect(stopped.textContent).toContain('已安装，未运行，已启用自启');
   expect(stopped.textContent).toContain('机器已离线，以上为最后报告');
+  const unmanagedBtn = screen.getByRole('button', { name: '选择机器 unmanaged' });
+  expect(unmanagedBtn).not.toHaveAccessibleDescription(/未运行/);
+  expect(unmanagedBtn.querySelector('[data-tone="waiting"]')).toBeNull();
+  const unmanagedCard = p.target('机器 unmanaged')!;
+  expect(unmanagedCard.textContent).toContain('当前为非 systemd 托管进程在线（开机自启未接管）');
+  expect(unmanagedCard.textContent).not.toContain('已安装，未运行');
   const unknown = within(p.target('机器 unknown')!).getByLabelText('unknown 的系统服务');
   expect(unknown.textContent).toContain('已安装，运行状态未知');
   expect(unknown.textContent).toContain('当前用户无权读取系统服务状态');
@@ -1029,14 +1038,43 @@ test('node pools tab separates pool nodes from permanent machines, issues one-ti
       },
     }),
     pool_id: 'gpu-pool',
-    pool_version: 'launcher' as const,
+    pool_version: 'behind_compat' as const,
     labels: ['gpu', 'a100'],
     external_id: 'job-42',
     transport: 'ssh_bridge' as const,
     bridge_host: 'jump-01',
+    active_runs: 1,
+    idle_since: null,
+    unfinished_tasks: [
+      { task_id: 't-run', title: '正在执行中的任务', state: 'running', project_id: 'p-1' },
+      { task_id: 't-1', title: '待验收任务', state: 'ready', project_id: 'p-1' },
+    ],
+  };
+  const protoNode = {
+    ...nodeMachine('gpu-pod-old', {
+      connected: false,
+      ephemeral: true,
+      auto_update: false,
+      release: null,
+      ends: {
+        material: { live: 0, live_until: null, ended_at: null, ended_why: null },
+        drain_at: null,
+        evidence_at: null,
+        left_at: null,
+        left_reason: null,
+        destroyed_at: null,
+        destroyed_by: null,
+        lost_rounds: 0,
+      },
+    }),
+    pool_id: 'gpu-pool',
+    pool_version: 'protocol_mismatch' as const,
+    labels: ['gpu'],
+    external_id: 'job-43',
+    transport: 'direct' as const,
     active_runs: 0,
-    idle_since: '2026-12-01T10:00:00Z',
-    unfinished_tasks: [{ task_id: 't-1', title: '待验收任务', state: 'ready' }],
+    idle_since: '2026-12-01T09:00:00Z',
+    unfinished_tasks: [{ task_id: 't-only-run', title: '纯运行任务', state: 'running', project_id: 'p-1' }],
   };
   const retiredNode = {
     ...nodeMachine('gpu-pod-0', {
@@ -1050,12 +1088,36 @@ test('node pools tab separates pool nodes from permanent machines, issues one-ti
         left_reason: 'leave' as const,
         destroyed_at: null,
         destroyed_by: null,
+        retained_at: null,
+        retained_by: null,
         lost_rounds: 0,
       },
     }),
     pool_id: 'gpu-pool',
     labels: ['gpu'],
     external_id: 'job-41',
+    transport: 'direct' as const,
+  };
+  const retiredSharedNode = {
+    ...nodeMachine('shared-box-0', {
+      connected: false,
+      ephemeral: false,
+      ends: {
+        material: { live: 0, live_until: null, ended_at: null, ended_why: null },
+        drain_at: '2026-12-01T07:00:00Z',
+        evidence_at: '2026-12-01T07:01:00Z',
+        left_at: '2026-12-01T07:02:00Z',
+        left_reason: 'leave' as const,
+        destroyed_at: null,
+        destroyed_by: null,
+        retained_at: null,
+        retained_by: null,
+        lost_rounds: 0,
+      },
+    }),
+    pool_id: 'gpu-pool',
+    labels: ['shared'],
+    external_id: 'shared-persistent',
     transport: 'direct' as const,
   };
   const pool = {
@@ -1073,15 +1135,19 @@ test('node pools tab separates pool nodes from permanent machines, issues one-ti
     updated_at: '2026-12-01T00:00:00Z',
     outdated_nodes: 1,
     unreported_nodes: 0,
-    total_nodes: 1,
+    total_nodes: 2,
     online_nodes: 1,
-    idle_nodes: 1,
-    busy_nodes: 0,
+    idle_nodes: 0,
+    busy_nodes: 1,
     queued_tasks: 2,
   };
 
-  let machinesList = [permanent, poolNode, retiredNode];
-  let poolsList = [pool];
+  let machinesList = [permanent, poolNode, protoNode, retiredNode, retiredSharedNode];
+  let poolsList = [
+    pool,
+    { ...pool, id: 'idle-empty', name: '空弹性池', outdated_nodes: 0, total_nodes: 0, online_nodes: 0, idle_nodes: 0, busy_nodes: 0, queued_tasks: 0 },
+    { ...pool, id: 'queued-empty', name: '排队空池', outdated_nodes: 0, total_nodes: 0, online_nodes: 0, idle_nodes: 0, busy_nodes: 0, queued_tasks: 3 },
+  ];
   const calls: { method: string; path: string; body?: unknown }[] = [];
 
   const { user } = open('#/machines', (call) => {
@@ -1108,6 +1174,10 @@ test('node pools tab separates pool nodes from permanent machines, issues one-ti
       machinesList = machinesList.map((m) => (m.id === 'gpu-pod-0' ? { ...m, node: { ...m.node, ends: { ...m.node.ends!, destroyed_at: '2026-12-01T11:05:00Z' } } } : m));
       return { ok: true, machine_id: 'gpu-pod-0', destroyed_at: '2026-12-01T11:05:00Z' };
     }
+    if (call.method === 'POST' && call.path === '/api/machines/shared-box-0/retained') {
+      machinesList = machinesList.map((m) => (m.id === 'shared-box-0' ? { ...m, node: { ...m.node, ends: { ...m.node.ends!, retained_at: '2026-12-01T11:06:00Z', retained_by: 'console' } } } : m));
+      return { ok: true, machine_id: 'shared-box-0', retained_at: '2026-12-01T11:06:00Z', retained_by: 'console' };
+    }
     return undefined;
   });
 
@@ -1115,33 +1185,52 @@ test('node pools tab separates pool nodes from permanent machines, issues one-ti
   expect(await screen.findByRole('button', { name: '选择机器 kr' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '选择机器 gpu-pod-1' })).toBeNull();
 
-  // Switch to Node Pools tab and open GPU 算力池 detail (narrow default viewport opens sheet; wide shows right pane)
+  // Switch to Node Pools tab: must NOT auto-append ?versions=action or render duplicate top banner
   await user.click(screen.getByRole('tab', { name: /算力池/ }));
+  expect(window.location.hash).not.toContain('versions=action');
+  expect(screen.queryByRole('region', { name: '需处理 1 台' })).toBeNull();
+
+  // Empty pool with no queued tasks uses neutral `ended` dot; queued empty pool uses `waiting` dot
+  expect(screen.getByRole('button', { name: '选择算力池 空弹性池' }).querySelector('[data-tone="ended"]')).not.toBeNull();
+  expect(screen.getByRole('button', { name: '选择算力池 排队空池' }).querySelector('[data-tone="waiting"]')).not.toBeNull();
+
   const poolBtn = await screen.findByRole('button', { name: '选择算力池 GPU 算力池' });
   expect(poolBtn).toHaveTextContent('需处理 1 台');
   await user.click(poolBtn);
   expect(await screen.findByText('gpu-pod-1')).toBeInTheDocument();
-  const members = screen.getByRole('region', { name: '活跃成员（1）' });
-  expect(members).toHaveTextContent('需处理 · 更新节点启动版本');
+  const members = screen.getByRole('region', { name: '活跃成员（2）' });
+  expect(members).toHaveTextContent('随下次启动更新');
+  expect(members).toHaveTextContent('需处理 · 协议版本不兼容');
   expect(members).toHaveTextContent('0.2.61');
   expect(members).toHaveTextContent('短命节点（--ephemeral）');
   expect(members).toHaveTextContent('能力：托管 GitHub HTTPS 取源 · 托管负责人 · 独立复核');
   expect(screen.getByText('SSH 桥接')).toBeInTheDocument();
-  expect(screen.getByText('1 个未收口任务')).toBeInTheDocument();
+  // Running task is excluded from the warning badge count; clicking badge opens popover linking to #/task/t-1
+  const unfinishedBtn = screen.getByRole('button', { name: '1 个未收口任务' });
+  await user.click(unfinishedBtn);
+  const taskLink = await screen.findByRole('link', { name: /待验收任务/ });
+  expect(taskLink).toHaveAttribute('href', '#/task/t-1');
+  expect(screen.queryByText('正在执行中的任务')).toBeNull();
+  await user.keyboard('{Escape}');
   expect(screen.getByText('job-42')).toBeInTheDocument();
 
   // Safety-gated retire -> 409 opens force-retire confirm dialog -> confirm sends { force: true }
-  await user.click(screen.getByRole('button', { name: '退役' }));
+  await user.click(within(document.getElementById('pool-member-gpu-pod-1')!).getByRole('button', { name: '退役' }));
   const forceDialog = await screen.findByRole('alertdialog');
   expect(forceDialog).toHaveTextContent('仍有 1 个未收口任务');
   await user.click(within(forceDialog).getByRole('button', { name: '确认强制退役' }));
   await waitFor(() => expect(calls.some((c) => c.path === '/api/machines/gpu-pod-1/retire' && (c.body as { force?: boolean })?.force === true)).toBe(true));
 
-  // Collapsed retired history reveals unconfirmed destroyed badge and confirms destruction
-  const summary = screen.getByText('已退役历史（1）');
+  // Collapsed retired history reveals both Confirm destroyed and Keep external instance actions
+  const summary = screen.getByText('已退役历史（2）');
+  expect(screen.getByText('2 待确认销毁')).toBeInTheDocument();
   await user.click(summary);
-  await user.click(await screen.findByRole('button', { name: '确认已销毁' }));
+  await user.click((await screen.findAllByRole('button', { name: '确认已销毁' }))[0]!);
   await waitFor(() => expect(calls.some((c) => c.path === '/api/machines/gpu-pod-0/destroyed')).toBe(true));
+  await user.click(await screen.findByRole('button', { name: '保留外部实例（不再提醒）' }));
+  await waitFor(() => expect(calls.some((c) => c.path === '/api/machines/shared-box-0/retained')).toBe(true));
+  expect(await screen.findByText('已保留外部实例')).toBeInTheDocument();
+  expect(screen.queryByText(/待确认销毁/)).toBeNull();
 
   // Close narrow detail sheet before opening Create Pool sheet
   await user.keyboard('{Escape}');

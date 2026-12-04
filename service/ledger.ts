@@ -555,8 +555,42 @@ export function materialEnd(invite: InviteRow | undefined): MachineEnds['materia
   return { live: 0, live_until: null, ended_at: invite.last_expires_at, ended_why: invite.last_expires_at === null ? null : 'expired' };
 }
 
+const MACHINE_EXTERNAL_RETAINED_ACTION = 'machine.external_retained';
+export interface MachineRetainedFact {
+  at: string;
+  by: string;
+}
+
+// Indexed by `perf_change_by_action_at (action, at, run_id)` — zero schema change, zero table scan.
+function readRetainedMachines(db: Db): Map<string, MachineRetainedFact> {
+  const rows = db.all<{ at: string; actor: string; detail_json: string | null }>(
+    'SELECT at, actor, detail_json FROM change WHERE action = ?',
+    MACHINE_EXTERNAL_RETAINED_ACTION,
+  );
+  const map = new Map<string, MachineRetainedFact>();
+  for (const row of rows) {
+    if (!row.detail_json) continue;
+    try {
+      const detail = JSON.parse(row.detail_json) as { machine_uid?: unknown; at?: unknown; by?: unknown };
+      if (typeof detail.machine_uid !== 'string' || map.has(detail.machine_uid)) continue;
+      map.set(detail.machine_uid, {
+        at: typeof detail.at === 'string' ? detail.at : row.at,
+        by: typeof detail.by === 'string' ? detail.by : row.actor,
+      });
+    } catch {
+      continue;
+    }
+  }
+  return map;
+}
+
 // `lostRounds`: how many of its rounds ended judged gone (roundsOn's `unread`).
-export function machineEnds(machine: MachineRecord, invite: InviteRow | undefined, lostRounds: number): MachineEnds {
+export function machineEnds(
+  machine: MachineRecord,
+  invite: InviteRow | undefined,
+  lostRounds: number,
+  retained: MachineRetainedFact | null = null,
+): MachineEnds {
   return {
     material: materialEnd(invite),
     drain_at: machine.drainAt ?? null,
@@ -565,6 +599,8 @@ export function machineEnds(machine: MachineRecord, invite: InviteRow | undefine
     left_reason: machine.leftReason ?? null,
     destroyed_at: machine.destroyedAt ?? null,
     destroyed_by: machine.destroyedBy ?? null,
+    retained_at: retained?.at ?? null,
+    retained_by: retained?.by ?? null,
     lost_rounds: lostRounds,
   };
 }
@@ -8816,6 +8852,45 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     },
     noteMachineDestroyed(id: string, byRunId: string, ctx: Ctx): void {
       write(() => noteDestroyed(id, byRunId, ctx));
+    },
+
+    // Batch read of retired pool/ephemeral machines whose external instance is explicitly kept.
+    retainedMachinesByUid(): Map<string, MachineRetainedFact> {
+      return readRetainedMachines(db);
+    },
+
+    machineRetained(uid: string): MachineRetainedFact | null {
+      return readRetainedMachines(db).get(uid) ?? null;
+    },
+
+    // Explicit owner confirmation that a retired pool/ephemeral node's external instance is kept
+    // intentionally (e.g. shared persistent container), clearing the pending-destruction reminder
+    // without falsifying `destroyed_at`.
+    confirmMachineRetained(id: string, ctx: Ctx): { machine: MachineRecord; retained: MachineRetainedFact } {
+      return write(() => {
+        const machine = currentMachine(id);
+        if (!machine) throw new InputError('机器不存在：' + id);
+        if (!machine.ephemeral && machine.poolId === undefined) {
+          throw new InputError(`机器 ${id} 不是临时机器或算力池节点`);
+        }
+        if (machine.leftAt === undefined) {
+          throw new InputError(`机器 ${id} 尚未退役注销，不能标记为保留外部实例`);
+        }
+        if (machine.destroyedAt !== undefined) {
+          throw new InputError(`机器 ${id} 已确认销毁，不能再标记为保留外部实例`);
+        }
+        const existing = readRetainedMachines(db).get(machine.uid);
+        if (existing) return { machine, retained: existing };
+        const at = nowIso();
+        const retained: MachineRetainedFact = { at, by: ctx.actor };
+        writeChange(db, MACHINE_EXTERNAL_RETAINED_ACTION, ctx, {}, {
+          machine_id: id,
+          machine_uid: machine.uid,
+          at,
+          by: ctx.actor,
+        });
+        return { machine, retained };
+      });
     },
 
     // Explicit owner/lead confirmation that a pool or ephemeral node's external resource was destroyed.

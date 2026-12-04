@@ -79,10 +79,10 @@ import {
   type ProjectFileKind,
   type ProjectFileSummary,
 } from './project-files.ts';
-import { loginRefused, machineEnds, materialEnd, NotFoundError, restingUntil, loginMissing, threadLifecycleOf, unconfirmedSince, unknownFrom, unreachableSince, unverifiableReason, usageNow } from './ledger.ts';
+import { loginRefused, machineEnds, materialEnd, NotFoundError, restingUntil, loginMissing, threadLifecycleOf, unconfirmedSince, unknownFrom, unreachableSince, unverifiableReason, usageNow, type MachineRetainedFact } from './ledger.ts';
 import { readTaskDiff } from './diff.ts';
 import { ownLoginHere, reportedAuthState } from './executor-status.ts';
-import { parsePoolLoginId, poolMemberVersion, poolVersionCounts } from '../shared/node-pools.ts';
+import { parsePoolLoginId, poolMemberVersion, poolVersionCounts, type UnfinishedTaskRef } from '../shared/node-pools.ts';
 import { classifyMachine, isUnreviewedAiDecision, taskBucketOf, type AttentionOwner, type TaskBucket } from '../shared/task-semantics.ts';
 import { buildLogicalLoginAliasMap, computeFleetMachineCounts, resolveBackendLogicalAccounts, type BackendMachineInput } from './logical-accounts.ts';
 import type { Wait } from './pick.ts';
@@ -510,7 +510,7 @@ export interface HttpOptions {
   machines: Pick<Machines, 'list' | 'get' | 'setNote' | 'remove'>;
   // The machines that came back by themselves: who is asking to be let in, who is
   // connected right now, and the one command each of them carries (nodes.md §5.3).
-  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'reportedSkills' | 'send' | 'supportsLeadTurns' | 'supportsIndependentReview' | 'reportedCapabilities' | 'reportedAutoUpdate' | 'supportsGitHubHttpsFetch' | 'redeemPool'>>;
+  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'reportedSkills' | 'send' | 'supportsLeadTurns' | 'supportsIndependentReview' | 'reportedCapabilities' | 'reportedAutoUpdate' | 'supportsGitHubHttpsFetch' | 'redeemPool' | 'refusesProtocol'>>;
   // The host's own release, as a machine's client fetches it (docs/design/nodes.md §1.4).
   // Absent in a service that has none to hand out: the routes answer with why.
   nodeRelease?: Pick<NodeReleases, 'answer' | 'package'>;
@@ -4466,7 +4466,8 @@ export function createHttp(options: HttpOptions) {
     managedCredentials: ReturnType<typeof managedCredentials>;
     roundsByMachine?: ReadonlyMap<string, { active: number; unread: number }>;
     lastActivityByMachine?: ReadonlyMap<string, string | null>;
-    unfinishedTasksByMachine?: ReadonlyMap<string, { task_id: string; title: string; state: string }[]>;
+    unfinishedTasksByMachine?: ReadonlyMap<string, UnfinishedTaskRef[]>;
+    retainedByUid?: ReadonlyMap<string, MachineRetainedFact>;
     activeRunsByLogin?: ReadonlyMap<string, number>;
     queuedTasks?: readonly TaskRow[];
     allMachineLogins?: readonly Login[];
@@ -4479,6 +4480,7 @@ export function createHttp(options: HttpOptions) {
       roundsByMachine: typeof ledger.roundsByMachine === 'function' ? ledger.roundsByMachine() : undefined,
       lastActivityByMachine: typeof ledger.nodePools?.lastActivityByMachine === 'function' ? ledger.nodePools.lastActivityByMachine() : undefined,
       unfinishedTasksByMachine: typeof ledger.nodePools?.unfinishedTasksByMachine === 'function' ? ledger.nodePools.unfinishedTasksByMachine() : undefined,
+      retainedByUid: typeof ledger.retainedMachinesByUid === 'function' ? ledger.retainedMachinesByUid() : undefined,
       activeRunsByLogin: typeof ledger.activeRunsByLogin === 'function' ? ledger.activeRunsByLogin() : undefined,
       queuedTasks: ledger.listTasks({ states: ['queued'] }),
       allMachineLogins: options.logins.machineLogins(),
@@ -4536,6 +4538,7 @@ export function createHttp(options: HttpOptions) {
     return poolMemberVersion({
       connected: options.nodes.connected(machine.id), left_at: machine.leftAt, drain_at: machine.drainAt,
       release: options.nodes.reportedRelease(machine.id), auto_update: options.nodes.reportedAutoUpdate?.(machine.id),
+      protocol_mismatch: options.nodes.refusesProtocol?.(machine.id) ?? false,
     }, options.releases.version);
   }
 
@@ -4642,7 +4645,16 @@ export function createHttp(options: HttpOptions) {
         ephemeral: machine.ephemeral === true,
         scope: machine.scope ?? null,
         // The endings of a spawned or pool machine, each its own fact (nodes.md §1.3, node-pools.md).
-        ends: machine.ephemeral === true || machine.poolId !== undefined ? machineEnds(machine, machine.inviteId === undefined ? undefined : ledger.getInvite(machine.inviteId), rounds.unread) : null,
+        ends: machine.ephemeral === true || machine.poolId !== undefined
+          ? machineEnds(
+            machine,
+            machine.inviteId === undefined ? undefined : ledger.getInvite(machine.inviteId),
+            rounds.unread,
+            batch?.retainedByUid !== undefined
+              ? (batch.retainedByUid.get(machine.uid) ?? null)
+              : (typeof ledger.machineRetained === 'function' ? ledger.machineRetained(machine.uid) : null),
+          )
+          : null,
         executors,
         // Read-only metadata index of non-mirror local skills on this node (zero body/scripts).
         local_skills: options.nodes.reportedSkills?.(machine.id)?.local_skills ?? [],
@@ -6110,6 +6122,14 @@ export function createHttp(options: HttpOptions) {
         const updated = ledger.confirmMachineDestroyed(accountId(params[0]!), { actor: CONSOLE_ACTOR });
         stream.publish('changed', {});
         sendJson(response, 200, { ok: true, machine_id: updated.id, destroyed_at: updated.destroyedAt ?? null });
+      },
+    },
+    {
+      method: 'POST', path: '/api/machines/:id/retained', outside: true,
+      handle: ({ response, params }) => {
+        const { machine, retained } = ledger.confirmMachineRetained(accountId(params[0]!), { actor: CONSOLE_ACTOR });
+        stream.publish('changed', {});
+        sendJson(response, 200, { ok: true, machine_id: machine.id, retained_at: retained.at, retained_by: retained.by });
       },
     },
     {

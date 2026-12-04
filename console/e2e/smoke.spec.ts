@@ -1023,33 +1023,34 @@ test('pool member versions and warnings reflect the node polls', async ({}, test
   });
   expect(created.status()).toBe(201);
   const pool = await created.json();
-  // These clients exist only on this scratch service. One runs the host release, one is
-  // behind it, and one predates version reporting. All three take the regular poll path.
-  for (const [index, version] of [hostVersion, '0.1.60', undefined].entries()) {
-    const name = ['build-01', 'build-02', 'build-03'][index]!;
+  // These clients exist only on this scratch service: synced, compatible ephemeral drift,
+  // unreported version, and protocol-mismatched (refused with HTTP 426).
+  for (const [index, version] of [hostVersion, '0.1.60', undefined, '0.1.10'].entries()) {
+    const name = ['build-01', 'build-02', 'build-03', 'build-04'][index]!;
     const facts = { node_id: String(index + 1).repeat(32), hostname: name, name, platform: 'linux' };
     const joined = await fetch(stage.url + '/api/node/join', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ protocol: NODE_PROTOCOL, facts,
-        pool_join: { pool_id: poolId, token: pool.token, secret: String(index + 1).repeat(64), ephemeral: index === 1 } }),
+        pool_join: { pool_id: poolId, token: pool.token, secret: String(index + 1).repeat(64), ephemeral: index === 1 || index === 3 } }),
     });
     expect(joined.status).toBe(200);
     const node = await joined.json();
     const poll = await fetch(stage.url + '/api/node/poll', {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${node.token}` },
-      body: JSON.stringify({ protocol: NODE_PROTOCOL, cursor: null, runs: [], output_survey_pending: true,
+      body: JSON.stringify({ protocol: index === 3 ? NODE_PROTOCOL - 1 : NODE_PROTOCOL, cursor: null, runs: [], output_survey_pending: true,
         facts: { ...facts, tycho_version: version, auto_update: version === undefined ? undefined : index === 0 },
         capabilities: index === 0 ? { github_https_fetch: true, independent_review: true, lead_turns: true } : {} }),
     });
-    expect(poll.status).toBe(200);
+    expect(poll.status).toBe(index === 3 ? 426 : 200);
   }
   await page.goto(`/#/machines?pool=${poolId}`);
-  const members = page.getByRole('region', { name: '活跃成员（3）' });
+  const members = page.getByRole('region', { name: '活跃成员（4）' });
   await expect(members.getByText('已同步', { exact: true })).toBeVisible();
-  await expect(members.getByText('需处理 · 更新节点启动版本', { exact: true })).toBeVisible();
+  await expect(members.getByText('随下次启动更新', { exact: true })).toBeVisible();
+  await expect(members.getByText('需处理 · 协议版本不兼容', { exact: true })).toBeVisible();
   await expect(members.getByText('版本待确认', { exact: true })).toBeVisible();
   await expect(members.getByText('自动跟版', { exact: true })).toBeVisible();
-  await expect(members.getByText('短命节点（--ephemeral）', { exact: true })).toBeVisible();
+  await expect(members.getByText('短命节点（--ephemeral）', { exact: true }).first()).toBeVisible();
   await expect(members.getByText(/托管 GitHub HTTPS 取源/)).toBeVisible();
   const rail = page.getByRole('button', { name: '选择算力池 构建算力池' });
   await expect(rail).toContainText('需处理 1 台');

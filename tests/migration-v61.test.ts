@@ -294,8 +294,9 @@ test('a vault the offline export already filled upgrades by reading the pages\u2
   try {
     const material = routerWikiMaterial(ledger.wiki, 'p', { pathPrefixes: ['global/E1.md'] });
     assert.equal(material.resident.length, 2);
-    assert.match(material.resident[0]!, /^wiki:v\/global\/E1@[0-9a-f]{8}$/, '命中的页面排在前部');
-    assert.match(material.resident[1]!, /^wiki:v\/env\/oncall@/, '没被命中的常驻页排在它后面');
+    assert.match(material.resident[0]!, /^wiki:v\/global\/E1#[0-9a-f]{64}$/, '命中的页面排在前部');
+    assert.match(material.resident[1]!, /^wiki:v\/env\/oncall#[0-9a-f]{64}$/, '没被命中的常驻页排在它后面');
+    assert.match(material.residentText, /wiki:v\/global\/E1@[0-9a-f]{8}/, '展示标签继续使用 commit 引用');
     assert.match(material.residentText, /不得绕过审批/);
   } finally { ledger.close(); }
 });

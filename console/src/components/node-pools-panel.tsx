@@ -6,19 +6,19 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ellipsis, KeyRound, Layers, LogIn, Plus, RefreshCw, Search, ShieldAlert } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { poolVersionNeedsAction } from '@shared/node-pools.ts';
+import { pendingUnfinishedTasks, poolStatusTone, poolVersionNeedsAction } from '@shared/node-pools.ts';
 import { remainingPercent } from '@shared/labels.ts';
 import { executorAuthState } from '@shared/node-protocol.ts';
 import { formatTime } from '@shared/time.ts';
 import { formatProviderName, formatSpecialQuotaLabel } from '@/components/account-quota-popover';
-import { Callout, Card, CommandLine, CopyButton, Dot, Empty, Field, Mono, Note, Problem } from '@/components/bits';
+import { Callout, Card, CommandLine, CopyButton, Dot, Empty, Field, Mono, Note, Problem, StateBadge } from '@/components/bits';
 import { MachineSignInSteps } from '@/components/machine-sign-in';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox, Choice, Radio } from '@/components/ui/checkbox';
 import { Confirm, Dialog, DialogActions, DialogContent, Sheet, SheetContent } from '@/components/ui/dialog';
 import { Input, Textarea } from '@/components/ui/input';
-import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/menu';
+import { Menu, MenuContent, MenuItem, MenuTrigger, Popover, PopoverContent, PopoverTrigger } from '@/components/ui/menu';
 import { ApiError, del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { accountsQuery, projectsQuery } from '@/lib/queries';
@@ -131,7 +131,7 @@ function PoolMemberRelease({ member, hostVersion }: { member: Machine; hostVersi
       {state && <Badge tone={poolVersionNeedsAction(state) ? 'waiting' : 'plain'} className="whitespace-normal wrap-anywhere">{t(`mach.pool.state.${state}`)}</Badge>}
       {node.release && <Mono>{node.release.version}{hostVersion && hostVersion !== node.release.version ? ` / Host ${hostVersion}` : ''}</Mono>}
       {state === 'failed' && node.release?.upgrade?.detail && <span>{node.release.upgrade.detail}</span>}
-      {state === 'launcher' && <span>{t('mach.pool.updateLauncher')}</span>}
+      {state === 'protocol_mismatch' && <span>{t('mach.pool.updateLauncher')}</span>}
       <span>{t(mode)}</span>
       <span>{t('mach.pool.capabilities', { list: supported.join(' · ') || t('mach.pool.noKnownCapabilities') })}</span>
     </div>
@@ -163,6 +163,7 @@ export function NodePoolsPanel({
   isWide,
   focusPoolId = null,
   focusMemberId = null,
+  focusVersionAction = false,
 }: {
   pools: NodePool[];
   machines: Machine[];
@@ -173,6 +174,8 @@ export function NodePoolsPanel({
   /** The pool a message's reference badge named, or the one holding the machine it named. */
   focusPoolId?: string | null;
   focusMemberId?: string | null;
+  /** True when the owner followed the sidebar `?versions=action` deep link. */
+  focusVersionAction?: boolean;
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
@@ -227,6 +230,21 @@ export function NodePoolsPanel({
     setSelectedId(focusPoolId);
     rowRefs.current.get(focusPoolId)?.scrollIntoView({ block: 'nearest' });
   }, [focusPoolId, pools]);
+
+  const appliedVersionAction = useRef(false);
+  useEffect(() => {
+    if (!focusVersionAction) {
+      appliedVersionAction.current = false;
+      return;
+    }
+    if (appliedVersionAction.current || focusPoolId !== null) return;
+    const targetPool = pools.find((pool) => pool.outdated_nodes > 0);
+    if (!targetPool) return;
+    appliedVersionAction.current = true;
+    setSelectedId(targetPool.id);
+    setMemberFilter({ poolId: targetPool.id, value: 'action' });
+    rowRefs.current.get(targetPool.id)?.scrollIntoView({ block: 'nearest' });
+  }, [focusVersionAction, focusPoolId, pools]);
 
   useEffect(() => {
     if (!focusMemberId || activePool?.id !== focusPoolId) return;
@@ -371,6 +389,20 @@ export function NodePoolsPanel({
     }
   }
 
+  async function confirmRetained(machine: Machine): Promise<void> {
+    if (busyKey !== null) return;
+    setBusyKey(`retained:${machine.id}`);
+    setActionError(null);
+    try {
+      await post(`/api/machines/${encodeURIComponent(machine.id)}/retained`, {});
+      await refresh();
+    } catch (error) {
+      setActionError(messageOf(error));
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
   async function refreshPoolQuota(loginId: string): Promise<void> {
     if (refreshingQuota[loginId]) return;
     setRefreshingQuota((prev) => ({ ...prev, [loginId]: true }));
@@ -400,7 +432,7 @@ export function NodePoolsPanel({
       document.getElementById(`pool-members-${pool.id}`)?.scrollIntoView({ block: 'nearest' });
     };
     const archivedMembers = members.filter((m) => Boolean(m.node.ends?.left_at));
-    const unconfirmedDestroyed = archivedMembers.filter((m) => !m.node.ends?.destroyed_at).length;
+    const unconfirmedDestroyed = archivedMembers.filter((m) => !m.node.ends?.destroyed_at && !m.node.ends?.retained_at).length;
     const maxText = pool.max_nodes === null ? t('mach.pool.unlimited') : String(pool.max_nodes);
     const activeIssued = issuedToken?.poolId === pool.id ? issuedToken : null;
     const commands = <PoolJoinCommands key={pool.id} origin={origin} poolId={pool.id} token={activeIssued?.token} />;
@@ -411,7 +443,7 @@ export function NodePoolsPanel({
         <header className="flex flex-wrap items-start gap-x-3 gap-y-2">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <Dot tone={pool.online_nodes > 0 ? 'success' : 'waiting'} />
+              <Dot tone={poolStatusTone(pool)} />
               <h2 className="min-w-0 text-base font-semibold wrap-anywhere">{pool.name}</h2>
               <Mono className="text-xs text-muted-foreground">{pool.id}</Mono>
               <Badge tone={pool.online_nodes > 0 ? 'success' : 'plain'} className="tabular-nums">
@@ -582,7 +614,7 @@ export function NodePoolsPanel({
 
         {(pool.outdated_nodes > 0) && (
           <details className="text-xs">
-            <summary className="cursor-pointer font-medium text-waiting-foreground">{t('mach.pool.upgradeTitle')}</summary>
+            <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">{t('mach.pool.upgradeTitle')}</summary>
             <div className="mt-1 flex items-start gap-2 text-muted-foreground">
               <p>{t('mach.pool.upgradeSteps')}</p>
               <CopyButton label={t('mach.pool.copyUpgradeSteps')} value={t('mach.pool.upgradeSteps')} />
@@ -607,7 +639,7 @@ export function NodePoolsPanel({
               {shownMembers.map((member) => {
                 const draining = Boolean(member.node.ends?.drain_at);
                 const activeRuns = member.active_runs ?? member.node.reported_runs;
-                const unfinishedCount = member.unfinished_tasks?.length ?? 0;
+                const pendingTasks = pendingUnfinishedTasks(member.unfinished_tasks);
                 const isBridge = member.transport === 'ssh_bridge';
                 const retiringThis = busyKey === `retire:${member.id}`;
                 return (
@@ -633,11 +665,41 @@ export function NodePoolsPanel({
                               ? t('mach.pool.idleSince', { at: formatTime(member.idle_since) })
                               : t('mach.runs.idle')}
                         </span>
-                        {unfinishedCount > 0 ? (
-                          <Badge tone="waiting" className="text-[10px]">
-                            <ShieldAlert className="size-3" aria-hidden="true" />
-                            {t('mach.pool.unfinishedTasks', { count: unfinishedCount })}
-                          </Badge>
+                        {pendingTasks.length > 0 ? (
+                          <Popover>
+                            <PopoverTrigger asChild>
+                              <button
+                                type="button"
+                                className="inline-flex cursor-pointer items-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              >
+                                <Badge tone="waiting" className="text-[10px]">
+                                  <ShieldAlert className="size-3" aria-hidden="true" />
+                                  {t('mach.pool.unfinishedTasks', { count: pendingTasks.length })}
+                                </Badge>
+                              </button>
+                            </PopoverTrigger>
+                            <PopoverContent className="w-80 border border-border p-2.5">
+                              <p className="mb-1.5 px-1 text-xs font-semibold text-foreground">
+                                {t('mach.pool.unfinishedTasksHeading', { count: pendingTasks.length })}
+                              </p>
+                              <ul className="grid max-h-60 gap-1 overflow-y-auto">
+                                {pendingTasks.map((task) => (
+                                  <li key={task.task_id}>
+                                    <Link
+                                      to={`/task/${encodeURIComponent(task.task_id)}`}
+                                      className="flex items-start justify-between gap-2 rounded-md px-2 py-1.5 text-xs text-foreground no-underline hover:bg-hover"
+                                    >
+                                      <span className="grid min-w-0 flex-1 gap-0.5">
+                                        <span className="font-medium wrap-anywhere">{task.title || task.task_id}</span>
+                                        <Mono className="text-[10px] text-faint">{task.task_id}</Mono>
+                                      </span>
+                                      <StateBadge state={task.state} className="flex-none text-[10px]" />
+                                    </Link>
+                                  </li>
+                                ))}
+                              </ul>
+                            </PopoverContent>
+                          </Popover>
                         ) : null}
                         {member.external_id ? (
                           <Mono className="text-[11px] text-faint">{member.external_id}</Mono>
@@ -746,8 +808,10 @@ export function NodePoolsPanel({
             </summary>
             <ul className="mt-2 divide-y divide-border/60 rounded-lg border border-border/60 bg-surface/30">
               {archivedMembers.map((member) => {
-                const confirmed = Boolean(member.node.ends?.destroyed_at);
-                const busyConfirm = busyKey === `destroyed:${member.id}`;
+                const destroyed = Boolean(member.node.ends?.destroyed_at);
+                const retained = !destroyed && Boolean(member.node.ends?.retained_at);
+                const busyDestroyed = busyKey === `destroyed:${member.id}`;
+                const busyRetained = busyKey === `retained:${member.id}`;
                 return (
                   <li key={member.uid} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2">
                     <div className="min-w-0 flex-1">
@@ -759,10 +823,12 @@ export function NodePoolsPanel({
                         </span>
                       </div>
                     </div>
-                    {confirmed ? (
+                    {destroyed ? (
                       <Badge tone="plain" className="text-[10px]">{t('mach.pool.destroyedConfirmed')}</Badge>
+                    ) : retained ? (
+                      <Badge tone="plain" className="text-[10px]">{t('mach.pool.externalRetained')}</Badge>
                     ) : (
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <Badge tone="waiting" className="text-[10px]">{t('mach.pool.destroyedPending')}</Badge>
                         <Button
                           type="button"
@@ -771,7 +837,16 @@ export function NodePoolsPanel({
                           disabled={busyKey !== null}
                           onClick={() => void confirmDestroyed(member)}
                         >
-                          {busyConfirm ? t('common.saving') : t('mach.pool.confirmDestroyedBtn')}
+                          {busyDestroyed ? t('common.saving') : t('mach.pool.confirmDestroyedBtn')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={busyKey !== null}
+                          onClick={() => void confirmRetained(member)}
+                        >
+                          {busyRetained ? t('common.saving') : t('mach.pool.confirmRetainedBtn')}
                         </Button>
                       </div>
                     )}
@@ -848,7 +923,7 @@ export function NodePoolsPanel({
                   )}
                 >
                   <div className="flex items-center gap-2">
-                    <Dot tone={pool.online_nodes > 0 ? 'success' : 'waiting'} />
+                    <Dot tone={poolStatusTone(pool)} />
                     <span className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{pool.name}</span>
                     <Badge tone="plain" className="text-[11px] tabular-nums">
                       {t('mach.pool.capacityRatio', { online: pool.online_nodes, max: maxText })}

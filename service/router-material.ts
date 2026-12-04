@@ -70,12 +70,14 @@ function compactTrigger(raw: string, maxChars: number): string {
   return `${single.slice(0, Math.max(1, limit - CATALOG_CUT.length)).trimEnd()}${CATALOG_CUT}`;
 }
 
-// One page of the scope as the material reads it: its citation, the label both the resident
-// section and the catalog line are written from, and whether the lead's own prefixes name it.
+// One page of the scope as the material reads it: its Git-pinned citation (for `read_wiki`), its
+// content fingerprint (for context-rotation checks), the label both the resident section and the
+// catalog line are written from, and whether the lead's own prefixes name it.
 interface ScopedPage {
   vault_id: string;
   page_id: string;
   cite: string;
+  fingerprint: string;
   label: string;
   summary: string;
   resident: boolean;
@@ -100,13 +102,18 @@ function* scopedPages(wiki: MaterialWiki, projectId: string, options: WikiMateri
       if (!wikiProjectMatches(ref.projects, projectId)) continue;
       if (options.machineId !== undefined && ref.machines !== undefined && ref.machines.length > 0
         && !ref.machines.includes(options.machineId)) continue;
-      const cite = wikiCitation(vault.id, ref.page_id, ref.content_sha256);
-      if (seen.has(cite)) continue;
-      seen.add(cite);
+      const key = `${vault.id}\u0000${ref.page_id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const cite = wikiCitation(vault.id, ref.page_id, ref.commit_sha);
+      // Keep the rotation fingerprint separate from the `@<commit>` citation so `read_wiki` always
+      // receives a real Git commit while context rotation tracks edits via `content_sha256`.
+      const fingerprint = `${wikiCitation(vault.id, ref.page_id)}#${ref.content_sha256}`;
       yield {
         vault_id: vault.id,
         page_id: ref.page_id,
         cite,
+        fingerprint,
         label: `${singleLine(ref.title)}（${singleLine(cite)}）`
           + (ref.review_after !== undefined && ref.review_after !== null && ref.review_after < today ? ' [待复核]' : '')
           + wikiMachineNote(ref.machines, options.machineId),
@@ -120,11 +127,11 @@ function* scopedPages(wiki: MaterialWiki, projectId: string, options: WikiMateri
 
 const boostedFirst = (items: ScopedPage[]): ScopedPage[] => items.sort((a, b) => Number(b.boosted) - Number(a.boosted));
 
-// The resident citations in force for a scope, and nothing else: identity and content digest
+// The resident fingerprints in force for a scope, and nothing else: identity and content digest
 // straight from the page index. A context is asked whether what it was handed still holds before
 // every message (service/session-host.ts §3), so this path reads no page body at all.
 export function routerWikiCitations(wiki: MaterialWiki, projectId: string, options: WikiMaterialOptions = {}): string[] {
-  return boostedFirst([...scopedPages(wiki, projectId, options)].filter((page) => page.resident)).map((page) => page.cite);
+  return boostedFirst([...scopedPages(wiki, projectId, options)].filter((page) => page.resident)).map((page) => page.fingerprint);
 }
 
 // Every page of the scope as this context carries it: the resident pages in full, and every other
@@ -141,7 +148,7 @@ export function routerWikiMaterial(wiki: MaterialWiki, projectId: string, option
   const lines = ordered.filter((page) => !page.resident)
     .map((page) => `- ${page.label} ${compactTrigger(page.summary, triggerChars)}`);
   return {
-    resident: residents.map((page) => page.cite),
+    resident: residents.map((page) => page.fingerprint),
     residentText: texts.length === 0 ? '' : `[tycho Wiki] 常驻页面\n\n${texts.join('\n')}`,
     catalog: lines.length === 0 ? '' : `[tycho Wiki] 目录（正文用 read_wiki 读，检索用 search_wiki）：\n${lines.join('\n')}`,
   };

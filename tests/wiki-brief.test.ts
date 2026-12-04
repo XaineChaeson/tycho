@@ -5,14 +5,17 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { callLibrary, createLibrary } from '../service/library.ts';
 import { fitWikiForRound, routerWiki } from '../service/wiki-brief.ts';
 import { routerWikiCitations, routerWikiMaterial } from '../service/router-material.ts';
+import { wikiCitation } from '../shared/wiki.ts';
 import { fixture, USER } from './helpers.ts';
 
 const limits = { entryBytes: 4096, briefBytes: 32768, snapshotBytes: 16384 };
 
 function setup(t: TestContext) {
-  const { dir, projectId, ledger: { wiki } } = fixture(t);
+  const { dir, projectId, ledger } = fixture(t);
+  const { wiki } = ledger;
   const repo = join(dir, 'research');
   mkdirSync(repo);
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -35,7 +38,7 @@ function setup(t: TestContext) {
     return { vault, sha };
   }
   const scope = { projectId, machineId: 'office', today: '2026-01-10' };
-  return { wiki, projectId, page, commit, publish, scope };
+  return { ledger, wiki, projectId, page, commit, publish, scope };
 }
 
 test('router uses frozen pages, intersects both prefix grants and filters projects, machine and review day', async (t) => {
@@ -217,5 +220,59 @@ test('the resident citation set is answered from the page index alone and agrees
   };
   assert.deepEqual(routerWikiMaterial(counting, projectId, {}), material);
   assert.deepEqual(asked, [wiki.projectVaultGrants(projectId)[0]!.id]);
+});
+
+test('catalog citations use Git commit_sha (readable by read_wiki) while routerWikiCitations tracks content_sha256', async (t) => {
+  const { ledger, wiki, projectId, page, commit, publish } = setup(t);
+  page('global/resident.md', 'RESIDENT_V1', ['loading: resident', 'projects: ["*"]']);
+  page('domains/guide.md', 'GUIDE_EXACT_BODY');
+  const { vault } = publish();
+
+  const before = routerWikiCitations(wiki, projectId, {});
+  const material = routerWikiMaterial(wiki, projectId, {});
+  const ref = wiki.listPageRefs(vault.id).find((item) => item.path === 'domains/guide.md')!;
+  assert.notEqual(ref.commit_sha.slice(0, 8), ref.content_sha256.slice(0, 8), 'commit and content digest prefixes must differ');
+
+  // 1. Feed the exact citation printed inside `[tycho Wiki] 目录` straight into `read_wiki`.
+  const catalogCiteMatch = material.catalog.match(/（(wiki:[^）]+)）/);
+  assert.ok(catalogCiteMatch, 'catalog line must contain a wiki citation');
+  const catalogCite = catalogCiteMatch[1]!;
+  assert.equal(catalogCite, wikiCitation(vault.id, ref.page_id, ref.commit_sha));
+
+  const tools = createLibrary(ledger);
+  const caller = { ctx: USER, projectId, source: 'router', proposedBy: 'router' };
+  const readRes = await callLibrary(tools, 'read_wiki', { cite: catalogCite }, caller, ['read']);
+  assert.equal(readRes.isError, undefined, `read_wiki must resolve catalog cite ${catalogCite}: ${readRes.content[0]?.text}`);
+  const parsed = JSON.parse(readRes.content[0]!.text) as { body: string; commit: string };
+  assert.match(parsed.body, /GUIDE_EXACT_BODY/);
+  assert.equal(parsed.commit, ref.commit_sha);
+
+  // Resident header label also uses the real commit_sha citation.
+  const residentRef = wiki.listPageRefs(vault.id).find((item) => item.path === 'global/resident.md')!;
+  const residentCite = wikiCitation(vault.id, residentRef.page_id, residentRef.commit_sha);
+  assert.ok(material.residentText.includes(residentCite));
+
+  // Passing content_sha256 as the @commit suffix would fail read_wiki (guards against regression).
+  const bogusCite = wikiCitation(vault.id, ref.page_id, ref.content_sha256);
+  const bogusRes = await callLibrary(tools, 'read_wiki', { cite: bogusCite }, caller, ['read']);
+  assert.equal(bogusRes.isError, true);
+
+  // 2. Changing only `commit_sha` (same `content_sha256`) does not rotate routerWikiCitations.
+  const commitOnlyChanged = {
+    projectVaultGrants: (id: string) => wiki.projectVaultGrants(id),
+    listPageRefs: (id: string, options?: Parameters<typeof wiki.listPageRefs>[1]) =>
+      wiki.listPageRefs(id, options).map((item) => ({ ...item, commit_sha: 'deadbeef'.repeat(5) })),
+    listResidentBodies: (id: string) => wiki.listResidentBodies(id),
+  };
+  assert.deepEqual(routerWikiCitations(commitOnlyChanged, projectId, {}), before);
+
+  // 3. Updating resident page content updates `content_sha256` and rotates `routerWikiCitations`.
+  page('global/resident.md', 'RESIDENT_V2_UPDATED', ['loading: resident', 'projects: ["*"]']);
+  commit();
+  await wiki.syncVault(vault.id, USER);
+  const after = routerWikiCitations(wiki, projectId, {});
+  const afterMaterial = routerWikiMaterial(wiki, projectId, {});
+  assert.notDeepEqual(after, before, 'routerWikiCitations must detect resident content_sha256 changes');
+  assert.deepEqual(after, afterMaterial.resident);
 });
 

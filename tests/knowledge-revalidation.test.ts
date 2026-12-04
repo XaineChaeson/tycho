@@ -37,13 +37,15 @@ test('an expired review_after is said to await review in the Router material, an
 
   const material = routerWikiMaterial(f.ledger.wiki, f.projectId);
   assert.match(material.catalog, /过期巡检（[^）]+） \[待复核\]/);
+  assert.ok(material.catalog.includes(wikiCitation(overdue.vault_id, overdue.page_id, overdue.commit_sha)), '目录引用应绑定 Git commit_sha');
   assert.doesNotMatch(material.catalog, /新规矩[^\n]*待复核/, '复核期还在未来的页面不标');
   assert.doesNotMatch(material.catalog, /常青[^\n]*待复核/, '没有复核期的页面不标');
   assert.match(material.residentText, /常驻过期（[^）]+） \[待复核\]/);
-  // The citation set is identity and content digest alone: expiry does not change who is resident.
-  assert.deepEqual(material.resident, [wikiCitation(overdueResident.vault_id, overdueResident.page_id, overdueResident.content_sha256)]);
+  assert.ok(material.residentText.includes(wikiCitation(overdueResident.vault_id, overdueResident.page_id, overdueResident.commit_sha)), '常驻页引用应绑定 Git commit_sha');
+  // The fingerprint set is identity and content digest alone: expiry does not change who is resident.
+  assert.deepEqual(material.resident, [`${wikiCitation(overdueResident.vault_id, overdueResident.page_id)}#${overdueResident.content_sha256}`]);
   assert.deepEqual(routerWikiCitations(f.ledger.wiki, f.projectId), material.resident);
-  assert.ok(!material.resident.includes(wikiCitation(overdue.vault_id, overdue.page_id, overdue.content_sha256)), '过期的按需页进目录，不进常驻');
+  assert.ok(!material.resident.includes(`${wikiCitation(overdue.vault_id, overdue.page_id)}#${overdue.content_sha256}`), '过期的按需页进目录，不进常驻');
 });
 
 test('a frozen round marks the overdue page and keeps a page inside its window unmarked', async (t) => {

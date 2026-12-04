@@ -8,7 +8,8 @@ import { historicalLedger } from './synthetic-migration.ts';
 //   - Safety-gated retire_pool_node (refuses active runs / unfinished tasks unless force: true)
 //   - confirm_machine_destroyed + schema v57 -> v58 migration + zero-side-effect node client
 import './guard.ts';
-import { poolMemberVersion, type PoolVersionFacts } from '../shared/node-pools.ts';
+import { pendingUnfinishedTasks, poolMemberVersion, poolStatusTone, poolVersionNeedsAction, type PoolVersionFacts } from '../shared/node-pools.ts';
+import { isUnmanagedOnlineService, serviceObservationText } from '../shared/service-manager.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -301,12 +302,14 @@ test('pool nodes NEVER auto-drain in dispatcher even when idle, and tools expose
 
   const poolsRes = await tools.call('list_pools', {}, USER, here);
   assert.equal(poolsRes.isError, undefined);
-  const poolsJson = JSON.parse(poolsRes.content[0]!.text) as { id: string; max_nodes: number | null; outdated_nodes: number; unreported_nodes: number; nodes: { id: string; labels: string[]; external_id: string; tycho: string; capabilities: { github_https_fetch: boolean }; auto_update: boolean }[] }[];
+  const poolsJson = JSON.parse(poolsRes.content[0]!.text) as { id: string; max_nodes: number | null; outdated_nodes: number; unreported_nodes: number; nodes: { id: string; labels: string[]; external_id: string; tycho: string; pool_version: string; capabilities: { github_https_fetch: boolean }; auto_update: boolean }[] }[];
   assert.equal(poolsJson.length, 1);
   assert.equal(poolsJson[0]!.id, 'gpu-east');
   assert.equal(poolsJson[0]!.max_nodes, null);
-  assert.equal(poolsJson[0]!.outdated_nodes, 1);
+  // Protocol-compatible ephemeral/manual node behind host patch is low-noise `behind_compat`, not action-needed.
+  assert.equal(poolsJson[0]!.outdated_nodes, 0);
   assert.equal(poolsJson[0]!.unreported_nodes, 0);
+  assert.equal(poolsJson[0]!.nodes[0]!.pool_version, 'behind_compat');
   assert.match(poolsJson[0]!.nodes[0]!.tycho, /0\.2\.61.*0\.2\.62/);
   assert.equal(poolsJson[0]!.nodes[0]!.capabilities.github_https_fetch, true);
   assert.equal(poolsJson[0]!.nodes[0]!.auto_update, false);
@@ -526,9 +529,136 @@ test('pool version classification is exclusive across lifecycle, update capabili
   assert.equal(classify({ release: upgrading('waiting') }), 'waiting');
   assert.equal(classify({ release: upgrading('waiting', '1.0.1') }), 'pending');
   assert.equal(classify({}), 'pending');
-  assert.equal(classify({ auto_update: false }), 'launcher');
-  assert.equal(poolMemberVersion({ ...base, auto_update: false }, '1.1'), 'launcher', 'checkout version omits patch');
+  assert.equal(classify({ auto_update: false }), 'behind_compat');
+  assert.equal(poolMemberVersion({ ...base, auto_update: false }, '1.1'), 'behind_compat', 'checkout version omits patch');
   assert.equal(poolMemberVersion({ ...base, auto_update: false }, '1.0'), 'check', 'same series without a patch is ambiguous');
+  assert.equal(classify({ connected: false, release: null, protocol_mismatch: true }), 'protocol_mismatch', '426 refusal before poll marks protocol_mismatch');
+  assert.equal(classify({ drain_at: 'now', protocol_mismatch: true }), 'inactive', 'draining takes precedence over protocol mismatch');
+  assert.equal(classify({ left_at: 'now', protocol_mismatch: true }), null);
+  assert.equal(poolVersionNeedsAction('failed'), true);
+  assert.equal(poolVersionNeedsAction('protocol_mismatch'), true);
+  assert.equal(poolVersionNeedsAction('behind_compat'), false);
   assert.equal(classify({ auto_update: null }), 'check');
   assert.equal(classify({ release: { ...base.release, version: '2.0.0' } }), 'check');
+});
+
+test('pendingUnfinishedTasks excludes running while retirePoolNode safety gate still blocks on running tasks', (t) => {
+  const f = fixture(t);
+  const { token } = f.ledger.nodePools.createPool({
+    id: 'compute',
+    name: 'Compute Pool',
+    max_nodes: null,
+    trust_local_executors: ['claude'],
+  }, USER);
+  const machine = f.ledger.redeemPoolJoin({
+    poolId: 'compute',
+    poolToken: token,
+    claimHash: hashOf('9'.repeat(64)),
+    facts: { node_id: '9'.repeat(32), name: 'pod-run', hostname: 'pod-run.local', platform: 'linux x64' },
+    machineId: 'pod-run',
+    tokenHash: hashOf('8'.repeat(64)),
+    ephemeral: true,
+  }, USER);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '运行中的任务', goal: '跑着', poolId: 'compute' }, USER);
+  f.ledger.queueTask(task.id, USER);
+  const poolLogin = f.ledger.listPoolLocalLogins().find((l) => l.id === poolLoginId('compute', 'claude'))!;
+  const run = f.ledger.createRun(task.id, {
+    login: poolLogin,
+    machine,
+    snapshot: { brief: 'b', executor: 'claude', tier: 'standard', tier_value: { kind: 'content', text: '' }, timeout_ms: 60_000 },
+    expectedRevision: task.revision,
+  }, USER);
+  f.ledger.markRunRunning(run.id);
+
+  const raw = f.ledger.nodePools.unfinishedTasksOnMachine(machine.id);
+  assert.equal(raw.length, 1);
+  assert.equal(raw[0]!.state, 'running');
+  assert.deepEqual(pendingUnfinishedTasks(raw), [], 'running task excluded from warning badge count');
+  assert.deepEqual(
+    pendingUnfinishedTasks([
+      ...raw,
+      { task_id: 't-ready', title: '待验收', state: 'ready', project_id: f.projectId },
+      { task_id: 't-wait', title: '等人', state: 'waiting_person', project_id: f.projectId },
+    ]).map((item) => item.task_id),
+    ['t-ready', 't-wait'],
+  );
+
+  // Safety gate MUST still block on running tasks when force is omitted.
+  assert.throws(
+    () => f.ledger.retirePoolNode(machine.id, { force: false }, USER),
+    /安全拦截.*未收口任务.*运行中的任务/,
+  );
+  assert.equal(poolStatusTone({ online_nodes: 1, queued_tasks: 0 }), 'success');
+  assert.equal(poolStatusTone({ online_nodes: 0, queued_tasks: 2 }), 'waiting');
+  assert.equal(poolStatusTone({ online_nodes: 0, queued_tasks: 0 }), 'ended');
+});
+
+test('serviceObservationText distinguishes online unmanaged process from offline stopped service', () => {
+  const unit = { role: 'node' as const, manager: 'systemd' as const, entry: 'tycho-node', installed: true, enabled: true, running: false, main_pid: null };
+  assert.equal(isUnmanagedOnlineService(unit, true), true);
+  assert.equal(isUnmanagedOnlineService(unit, false), false);
+  assert.match(serviceObservationText(unit, { connected: true }), /非 systemd 托管进程在线（开机自启未接管）/);
+  assert.match(serviceObservationText(unit, { connected: false }), /已安装，未运行/);
+  const broken = { ...unit, problem: { kind: 'permission_error' as const, message: '无权限' } };
+  assert.equal(isUnmanagedOnlineService(broken, true), false);
+  assert.match(serviceObservationText(broken, { connected: true }), /无权限/);
+});
+
+test('confirmMachineRetained records external retention in change table without schema bump or mutating destroyed_at', async (t) => {
+  const app = await consoleApp(t);
+  const createRes = await app.send('POST', '/api/pools', { id: 'shared', name: '共享常驻池', max_nodes: null });
+  assert.equal(createRes.status, 201);
+  const { token } = await createRes.json() as { token: string };
+  const joinRes = await fetch(`${app.url}/api/node/join`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      protocol: NODE_PROTOCOL,
+      facts: { node_id: '7'.repeat(32), name: 'shared-box-1', hostname: 'shared-box-1', platform: 'linux' },
+      pool_join: { pool_id: 'shared', token, secret: '6'.repeat(64), ephemeral: false, external_id: 'shared-persistent-1' },
+    }),
+  });
+  assert.equal(joinRes.status, 200);
+  const joined = await joinRes.json() as { token: string };
+
+  // Cannot mark retained before the node has retired/left.
+  const tooEarly = await app.send('POST', '/api/machines/shared-box-1/retained', {});
+  assert.equal(tooEarly.status, 400);
+
+  // Non-ephemeral pool node sets `drain_at` via retire before `/api/node/leave` ends registration.
+  const retired = await app.send('POST', '/api/machines/shared-box-1/retire', { reason: '仅退池保留共享容器' });
+  assert.equal(retired.status, 200);
+  const left = await fetch(`${app.url}/api/node/leave`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${joined.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ protocol: NODE_PROTOCOL }),
+  });
+  assert.equal(left.status, 200);
+
+  const first = await app.send('POST', '/api/machines/shared-box-1/retained', {});
+  assert.equal(first.status, 200);
+  const firstBody = await first.json() as { ok: boolean; retained_at: string; retained_by: string };
+  assert.equal(firstBody.ok, true);
+  assert.ok(firstBody.retained_at);
+
+  // Idempotent on repeat call (same timestamp, no duplicate row).
+  const second = await app.send('POST', '/api/machines/shared-box-1/retained', {});
+  assert.equal(second.status, 200);
+  const secondBody = await second.json() as { retained_at: string };
+  assert.equal(secondBody.retained_at, firstBody.retained_at);
+
+  const page = await (await app.get('/api/machines')).json() as {
+    machines: { id: string; node: { ends: { destroyed_at: string | null; retained_at: string | null; retained_by: string | null; left_reason: string | null } } }[];
+  };
+  const box = page.machines.find((m) => m.id === 'shared-box-1')!;
+  assert.equal(box.node.ends.destroyed_at, null, 'retained instance must NOT falsify destroyed_at');
+  assert.equal(box.node.ends.left_reason, 'leave', 'left_reason must stay intact');
+  assert.equal(box.node.ends.retained_at, firstBody.retained_at);
+  assert.equal(box.node.ends.retained_by, firstBody.retained_by);
+
+  // If destroyed later, destroyed succeeds and subsequent retained is refused.
+  const dest = await app.send('POST', '/api/machines/shared-box-1/destroyed', {});
+  assert.equal(dest.status, 200);
+  const afterDest = await app.send('POST', '/api/machines/shared-box-1/retained', {});
+  assert.equal(afterDest.status, 400);
 });

@@ -7,8 +7,7 @@ import { Check, Circle, Ellipsis, Layers, Plus, RefreshCw, Search, Server } from
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { joinDecisionText, loginFull, loginStatusLine, machineLoginRefusedText, machineEndLines, machineScopeText, machineSourceText, nodeReleaseText } from '@shared/labels.ts';
-import { poolVersionNeedsAction } from '@shared/node-pools.ts';
-import { serviceObservationText } from '@shared/service-manager.ts';
+import { isUnmanagedOnlineService, serviceObservationText } from '@shared/service-manager.ts';
 import { HOST_MACHINE_UNKNOWN_TEXT } from '@shared/logins.ts';
 import { formatTime } from '@shared/time.ts';
 import { Callout, Card, CommandLine, Details, Dot, Empty, Fact, Facts, Field, Mono, Note, Problem, Rows, SectionTitle } from '@/components/bits';
@@ -95,9 +94,21 @@ function machineAttentionReasons({ node }: Machine, t: I18nContextValue['t']): s
     if (unknown_sources) reasons.push(t('mach.output.unverified', { count: unknown_sources }));
   }
   for (const service of node.service_manager?.services ?? []) {
-    if (service.problem || (service.installed && !service.running)) reasons.push(serviceObservationText(service));
+    if (service.problem || (service.installed && !service.running && !node.connected)) {
+      reasons.push(serviceObservationText(service, { connected: node.connected }));
+    }
   }
   return reasons;
+}
+
+function machineServiceNotices({ node }: Machine): string[] {
+  const notices: string[] = [];
+  for (const service of node.service_manager?.services ?? []) {
+    if (isUnmanagedOnlineService(service, node.connected)) {
+      notices.push(serviceObservationText(service, { connected: node.connected }));
+    }
+  }
+  return notices;
 }
 
 function JoinSteps({ guide }: { guide: JoinGuide }) {
@@ -695,7 +706,7 @@ export function MachinesPage() {
       <section aria-label={t('mach.service.ariaLabel', { id: machine.id })}>
         <h3 className="text-xs font-semibold text-muted-foreground">{t('mach.service.title')}</h3>
         {node.service_manager ? <>
-          {node.service_manager.services.map((service) => <Note key={service.role}>{serviceObservationText(service)}</Note>)}
+          {node.service_manager.services.map((service) => <Note key={service.role}>{serviceObservationText(service, { connected: node.connected })}</Note>)}
           <p className="text-xs text-faint">
             {node.connected
               ? t('mach.service.observedOnline', { at: formatTime(node.service_manager.observed_at) })
@@ -763,6 +774,7 @@ export function MachinesPage() {
         ) : null}
 
         {machineAttentionReasons(machine, t).map(reason => <p key={reason} className="text-xs text-waiting-foreground">{reason}</p>)}
+        {!serviceAttention ? machineServiceNotices(machine).map(notice => <Note key={notice} className="text-xs">{notice}</Note>) : null}
         {outputAttention ? <Note className="text-xs">{outputText}</Note> : null}
         {serviceAttention ? serviceSection : null}
         <EndLines ends={node.ends} />
@@ -933,8 +945,7 @@ export function MachinesPage() {
   );
 
   function selectTab(tab: typeof activeTab) {
-    if (tab === 'pools' && poolVersionIssues > 0) setParams({ versions: 'action' });
-    else if (params.size) setParams({});
+    if (params.size) setParams({});
     appliedAddress.current = null;
     setActiveTab(tab);
   }
@@ -1003,7 +1014,7 @@ export function MachinesPage() {
               >
                 <Layers aria-hidden="true" className="size-3.5" />
                 <span className="tabular-nums">{t('machines.tabPools')} · {pools.length}</span>
-                {poolVersionIssues > 0 ? (
+                {poolVersionIssues > 0 && activeTab !== 'pools' ? (
                   <Badge tone="waiting">{t('mach.pool.versionWarnings', { count: poolVersionIssues })}</Badge>
                 ) : null}
               </button>
@@ -1040,11 +1051,6 @@ export function MachinesPage() {
             </div>
           ) : activeTab === 'pools' ? (
             <div role="tabpanel" aria-labelledby={`${tabBaseId}-pools`}>
-              {showVersionIssues && poolVersionIssues > 0 && <section aria-label={t('mach.pool.versionWarnings', { count: poolVersionIssues })} className="mb-3 flex flex-wrap items-center gap-2">
-                <span className="text-xs font-semibold">{t('mach.pool.versionWarnings', { count: poolVersionIssues })}</span>
-                {allMachines.filter(m => poolVersionNeedsAction(m.pool_version ?? null)).map(m =>
-                  <Link key={m.uid} className="text-sm underline" to={`/machines?machine=${encodeURIComponent(m.id)}`}>{m.id} · {t(`mach.pool.state.${m.pool_version}`)}</Link>)}
-              </section>}
               <NodePoolsPanel
                 pools={pools}
                 machines={allMachines}
@@ -1054,6 +1060,7 @@ export function MachinesPage() {
                 isWide={isWide}
                 focusPoolId={poolInAddress}
                 focusMemberId={askedMachine}
+                focusVersionAction={showVersionIssues}
               />
             </div>
           ) : machines.length ? (

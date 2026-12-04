@@ -13,6 +13,7 @@ import { sameDispatchSlotsConfig, type DispatchSlotsConfig, type TierDispatchSlo
 import { TIERS, tierLabel, tierValueFrom, type TierId } from '@shared/tiers.ts';
 import { PROJECT_ARCHIVED_LABEL, PROJECT_PAUSED_LABEL } from '@shared/labels.ts';
 import { GRANT_IDS, GRANTS } from '@shared/grants.ts';
+import { poolStatusTone } from '@shared/node-pools.ts';
 import { Callout, Card, Dot, Mono, Note, Problem, Rows, Time } from '@/components/bits';
 import { DeleteProjectDialog } from '@/components/delete-project-dialog';
 import { buildLogicalAccountEntries, DispatchSlotsPanel, effectiveSlotsByTier, type LogicalAccountEntry } from '@/components/dispatch-slots-panel';
@@ -779,7 +780,7 @@ export function ProjectSettings({ project }: { project: Project }) {
                       key={pool.id}
                       className="flex flex-wrap items-center gap-2 rounded-lg border border-border/75 bg-muted/35 px-3 py-2 text-xs"
                     >
-                      <Dot tone={pool.online_nodes > 0 ? 'success' : 'waiting'} />
+                      <Dot tone={poolStatusTone(pool)} />
                       <Layers className="size-3.5 flex-none text-muted-foreground" aria-hidden="true" />
                       <span className="font-semibold text-foreground">{pool.name}</span>
                       <Mono className="text-[11px] text-muted-foreground">{pool.id}</Mono>
