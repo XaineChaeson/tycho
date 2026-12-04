@@ -1,4 +1,5 @@
 // Prevent replay after ambiguous delivery and loss of healthy sessions or queued work before delivery.
+// A busy node must still deliver controls promptly and sample every active turn.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
@@ -401,4 +402,129 @@ test('session host keeps the resumed message processing and settles it once when
   } finally {
     await host.stop();
   }
+});
+
+test('lead controls overtake queued status in FIFO order while status still gets a turn', async (t) => {
+  const h = hostedLead(t);
+  const firstPoll = h.poll();
+  const send = (command: Parameters<typeof h.nodes.send>[1]) => h.nodes.send(h.machine.id, command);
+  const status = (turn_id: string) => send({ kind: 'lead_turn_status', turn_id });
+  const first = status('in-flight');
+  const held = (await firstPoll)!;
+  const statuses = ['one', 'two'].map(status);
+  const controls = [
+    send({ kind: 'lead_turn_steer', turn_id: 'steer', text: 'hello' }),
+    send({ kind: 'lead_turn_start', turn_id: 'start', project_id: h.projectId, lead_id: h.defaults.leadId,
+      executor: 'claude', local_access: 'readonly', system_prompt: '', input_text: '', marker: 'test', tools_names: [], timeout_ms: 4000 }),
+    send({ kind: 'lead_turn_stop', turn_id: 'stop' }),
+  ];
+  const tail = Array.from({ length: 16 }, (_, i) => 'tail-' + i);
+  controls.push(...tail.map(turn_id => send({ kind: 'lead_turn_stop', turn_id })));
+  let cursor = held.id;
+  const order: string[] = [];
+  for (let i = 0; i < statuses.length + controls.length; i++) {
+    const cmd = await h.poll(cursor);
+    assert.ok(cmd && 'turn_id' in cmd);
+    order.push(cmd.turn_id);
+    cursor = cmd.id;
+    assert.equal(h.report(cmd.id, cmd.turn_id), true);
+  }
+  assert.deepEqual(order.slice(0, 3), ['steer', 'start', 'stop']);
+  assert.ok(order.indexOf('two') < order.indexOf(tail.at(-1)!));
+  assert.deepEqual(order.filter(id => id === 'one' || id === 'two'), ['one', 'two']);
+  assert.deepEqual(order.filter(id => id !== 'one' && id !== 'two'), ['steer', 'start', 'stop', ...tail]);
+  assert.equal(h.report(held.id, 'received before controls'), true);
+  assert.equal(h.report(held.id, 'duplicate'), false);
+  assert.equal(await first, 'received before controls');
+  await Promise.all([...statuses, ...controls]);
+});
+
+test('queued probes share a report, keep each caller deadline and never reuse an in-flight probe', async (t) => {
+  const h = hostedLead(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const cmd = { kind: 'lead_turn_status' as const, turn_id: 'same' };
+  const probe = (ms: number) => h.nodes.send(h.machine.id, cmd, ms);
+  const listening = h.poll();
+  const inFlight = probe(500);
+  const first = (await listening)!;
+  const short = assert.rejects(probe(50), (err: unknown) => err instanceof NodeCommandTimeout && err.phase === 'queued');
+  const longer = [probe(200), probe(300)];
+  assert.equal(h.nodes.status().queued, 1);
+  t.mock.timers.tick(50);
+  await short;
+  const shared = (await h.poll(first.id))!;
+  assert.notEqual(shared.id, first.id);
+  assert.equal(h.report(shared.id, 'new reading'), true);
+  assert.deepEqual(await Promise.all(longer), ['new reading', 'new reading']);
+  assert.equal(h.report(first.id, 'older reading'), true);
+  assert.equal(await inFlight, 'older reading');
+  assert.equal(h.nodes.status().queued, 0);
+});
+
+test('healthy polling slows within its budget and wakes for steer and stop', async (t) => {
+  const h = hostedLead(t);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  t.mock.method(performance, 'now', () => Date.now());
+  const listening = h.poll();
+  const finished = h.remote.runner.runTurn({ ...h.defaults, spec: { ...h.defaults.spec, executor: 'codex' } });
+  const start = await listening;
+  assert.equal(start?.kind, 'lead_turn_start');
+  h.report(start.id, { started: true, turn_id: start.turn_id });
+  let cursor = start.id;
+  const running = async () => {
+    const probe = await h.poll(cursor);
+    assert.equal(probe?.kind, 'lead_turn_status');
+    cursor = probe.id;
+    h.report(cursor, { turn_id: start.turn_id, state: 'running', init_seen: true });
+    await nextTurn();
+  };
+  await running();
+  for (const delay of [50, 100, 120]) {
+    t.mock.timers.tick(delay - 1);
+    await nextTurn();
+    assert.equal(h.nodes.status().queued, 0, 'next status before the interval elapsed');
+    t.mock.timers.tick(1);
+    await nextTurn();
+    assert.equal(h.nodes.status().queued, 1);
+    await running();
+  }
+  const steering = h.remote.steerTurn(h.projectId, h.defaults.leadId, 'update', []);
+  const steer = await h.poll(cursor);
+  assert.equal(steer?.kind, 'lead_turn_steer');
+  h.report(steer.id, { steered: true });
+  assert.equal((await steering).steered, true);
+  cursor = steer.id;
+  await running();
+  const stopping = h.remote.stopTurn(h.projectId, h.defaults.leadId);
+  const stop = await h.poll(cursor);
+  assert.equal(stop?.kind, 'lead_turn_stop');
+  h.report(stop.id, {});
+  await stopping;
+  assert.equal((await finished).interrupted, true);
+});
+
+test('a steady polling interval is clipped at the turn deadline', async (t) => {
+  const h = hostedLead(t);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  t.mock.method(performance, 'now', () => Date.now());
+  const listening = h.poll();
+  const finished = h.run(125);
+  const start = await listening;
+  assert.equal(start?.kind, 'lead_turn_start');
+  h.report(start.id, { started: true, turn_id: start.turn_id });
+  let cursor = start.id;
+  for (const delay of [50, 75]) {
+    const cmd = await h.poll(cursor);
+    assert.equal(cmd?.kind, 'lead_turn_status');
+    cursor = cmd.id;
+    h.report(cmd.id, { state: 'running', turn_id: start.turn_id });
+    await nextTurn();
+    t.mock.timers.tick(delay);
+    await nextTurn();
+    assert.equal(h.nodes.status().queued, 1);
+  }
+  const stop = await h.poll(cursor);
+  assert.equal(stop?.kind, 'lead_turn_stop');
+  h.report(stop.id, {});
+  assert.equal((await finished).outcomeUnknown, true);
 });
