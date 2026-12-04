@@ -395,5 +395,5 @@ export interface Adapter {
 // which permission modes an account may name and which tier values its command can be
 // given, the model catalog how an account's models are asked for, and the console how a
 // tier of it is written. The adapters themselves are the authority.
-export type ExecutorDeclarations = Pick<Adapter, 'accountLogin' | 'canRoute' | 'routerSteer' | 'resumable' | 'resumeWithTierChange' | 'permissionModes' | 'checkTier' | 'tierForm' | 'listModels' | 'minVersion' | 'memory' | 'config' | 'mcpOff' | 'machineQuota' | 'credential' | 'credentialCheck' | 'provider' | 'signIn' | 'credentialLifetimeDays'>;
+export type ExecutorDeclarations = Pick<Adapter, 'accountLogin' | 'canRoute' | 'routerSteer' | 'resumable' | 'resumeWithTierChange' | 'permissionModes' | 'checkTier' | 'tierForm' | 'ownLoginTiers' | 'listModels' | 'minVersion' | 'memory' | 'config' | 'mcpOff' | 'machineQuota' | 'credential' | 'credentialCheck' | 'provider' | 'signIn' | 'credentialLifetimeDays'>;
 export type Executors = Readonly<Record<string, ExecutorDeclarations>>;

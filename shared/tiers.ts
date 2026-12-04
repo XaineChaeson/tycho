@@ -72,10 +72,63 @@ export interface TierValue<T> {
   from: TierId;
 }
 
+export type TierSource = 'override' | 'default' | 'adapter';
+
+export interface ResolvedLoginTiers<T extends ContentValue> {
+  tiers: Record<string, T>;
+  tierSources: Partial<Record<TierId, TierSource>>;
+}
+
 function contentAt<T extends ContentValue>(tiers: TierDictionary<T>, key: TierId): TierValue<T> | undefined {
   const value = Object.hasOwn(tiers, key) ? tiers[key] : undefined;
   return value?.kind === 'content' && typeof value.text === 'string' ? { value, from: key } : undefined;
 }
+
+// Single-source per-tier inheritance: explicit login override -> Host authoritative executor default -> adapter code default.
+// Retired (non-content) keys stay blocked so broken legacy refs are never silently shadowed.
+export function resolveEffectiveTiers<T extends ContentValue>(
+  explicit: TierDictionary<T>,
+  hostDefaults: TierDictionary<T> | undefined,
+  adapterDefaults: TierDictionary<T> | undefined,
+  blocked?: ReadonlySet<string>,
+): ResolvedLoginTiers<T> {
+  const tiers = Object.create(null) as Record<string, T>;
+  const sources: Partial<Record<TierId, TierSource>> = {};
+  for (const key of Object.keys(explicit)) {
+    if (!isTierId(key) || blocked?.has(key)) continue;
+    const own = contentAt(explicit, key);
+    if (own) {
+      tiers[key] = own.value;
+      sources[key] = 'override';
+    }
+  }
+  for (const tier of TIER_IDS) {
+    if (sources[tier] || blocked?.has(tier)) continue;
+    const host = hostDefaults ? contentAt(hostDefaults, tier)?.value : undefined;
+    if (host !== undefined) {
+      tiers[tier] = host;
+      sources[tier] = 'default';
+      continue;
+    }
+    const adapter = adapterDefaults ? contentAt(adapterDefaults, tier)?.value : undefined;
+    if (adapter !== undefined) {
+      tiers[tier] = adapter;
+      sources[tier] = 'adapter';
+    }
+  }
+  return { tiers, tierSources: sources };
+}
+
+export function tierOverrides<T extends ContentValue>(
+  tiers: Record<string, T>,
+  sources: ResolvedLoginTiers<T>['tierSources'] | undefined,
+): Record<string, T> {
+  return sources === undefined ? tiers : Object.fromEntries(
+    Object.entries(tiers).filter(([key]) => isTierId(key) && sources[key] === 'override'),
+  );
+}
+
+export const tierSourceLabel = (source: TierSource): string => t(`sh.tiers.source.${source}`);
 
 export function resolveTier<T extends ContentValue>(
   tier: unknown,

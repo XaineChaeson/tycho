@@ -31,6 +31,7 @@ import { checkAccount, checkAccountName, createAccounts } from '../service/accou
 import { accountCredentialFile } from '../service/secrets.ts';
 import { NO_CREDENTIAL_TEXT } from '../shared/logins.ts';
 import { expectedExpiry } from '../shared/credential.ts';
+import { ownLoginTiersOf } from '../adapters/tier.ts';
 import { consoleApp } from './console-helpers.ts';
 import { fakeRemote } from './fake-remote.ts';
 import { claudeTier, codexTier, dshTier, machineLogin, RUNNER_TUNED, holdMachine, testMachine, uidsOf } from './helpers.ts';
@@ -84,14 +85,15 @@ test('a complete account passes, with what is optional left out', () => {
   assert.ok(!('name' in unnamed) && !('id' in unnamed));
 });
 
-test('an account needs a supported executor and tier, and names no machines: a list of them is refused, never dropped', () => {
+test('an account needs a supported executor, accepts inherited tiers, and names no machines', () => {
   assert.match(refusal({ ...VALID, executor: '' }), /执行器不能为空/);
   assert.match(refusal({ ...VALID, executor: undefined }), /执行器不能为空/);
   assert.match(refusal({ ...VALID, executor: 'gemini' }), /没有执行器 gemini 的适配器，可选：claude、codex、dsh/);
   for (const machines of [[], ['h1'], 'h1', null]) {
     assert.match(refusal({ ...VALID, machines } as AccountInput), /账号不再列机器/, JSON.stringify(machines));
   }
-  for (const tiers of [undefined, {}, [], 'standard', null]) assert.match(refusal({ ...VALID, tiers }), /档位至少要填一个|档位须为对象/, JSON.stringify(tiers));
+  for (const tiers of [undefined, {}]) assert.equal(refusal({ ...VALID, tiers }), '');
+  for (const tiers of [[], 'standard', null]) assert.match(refusal({ ...VALID, tiers }), /档位须为对象/, JSON.stringify(tiers));
   assert.match(refusal({ ...VALID, tiers: { standard: { kind: 'content', text: ' ' } } }), /档位 standard：内容不能为空/);
   // A tier is the executor's own text, and nothing else: not the name of a file on the machine.
   for (const value of ['/tiers/execute.json', 5, { kind: 'ref', value: '/tiers/execute.json' }, { kind: 'content' }]) {
@@ -194,7 +196,8 @@ test('a account is created, read, changed and removed, and every holder of the s
   // canRoute is the store's own reading, from the executors it was told can drive the
   // Router: this one was told none.
   assert.deepEqual({ ...stored, tiers: { ...stored.tiers } }, {
-    id: t1, name: 't1', executor: 'claude', permissionMode: 'plan', tiers: { standard: claudeTier('/tiers/execute.json') }, timeoutMs: 5000, canRoute: false, signedIn: false, credential: 'set',
+    id: t1, name: 't1', executor: 'claude', permissionMode: 'plan', tiers: { ...ownLoginTiersOf(claudeAdapter), standard: claudeTier('/tiers/execute.json') },
+    tierSources: { standard: 'override', light: 'adapter' }, timeoutMs: 5000, canRoute: false, signedIn: false, credential: 'set',
   });
   assert.equal(createdAt, updatedAt);
   assert.equal(other.get(t1)!.tiers.constructor, undefined, '从账本读回来的档位表也没有继承来的名字');
@@ -381,8 +384,9 @@ test('GET /api/accounts lists each account with what is known of the machines it
   assert.ok(credentialAt && !Number.isNaN(Date.parse(credentialAt)));
   assert.equal(expectedExpiryAt, expectedExpiry(credentialAt, claudeAdapter.credentialLifetimeDays));
   assert.deepEqual(account, {
-    config_version: f.ledger.loginConfigVersion('t1'), tier_origins: { light: 'standard', standard: 'standard' },
-    id: 't1', name: 't1', executor: 'claude', account_label: null, plan_label: null, credential: 'missing', signed_in: true, can_route: true, tiers: { standard: claudeTier('/tiers/execute.json') },
+    config_version: f.ledger.loginConfigVersion('t1'), tier_origins: { light: 'light', standard: 'standard' },
+    tier_sources: { standard: 'override', light: 'adapter' },
+    id: 't1', name: 't1', executor: 'claude', account_label: null, plan_label: null, credential: 'missing', signed_in: true, can_route: true, tiers: { ...ownLoginTiersOf(claudeAdapter), standard: claudeTier('/tiers/execute.json') },
     permission_mode: null, timeout_ms: 60_000, max_runs: null, provider: null,
     // Nothing has run on it yet: no rest, no usage, and the Runs the ledger counts.
     status: { active_runs: 0, max_runs: null, rest: null, usage: [] },

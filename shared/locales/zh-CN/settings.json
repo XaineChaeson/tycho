@@ -1,4 +1,7 @@
 {
+  "set.executorTiers.title": "执行器默认档位",
+  "set.executorTiers.help": "继承该档的登录从下一轮开始使用新配置。清空后使用适配器默认。",
+  "set.executorTiers.empty": "适配器默认",
   "set.saving": "保存中",
   "set.retryRead": "重试读取",
   "set.disconnect": "断开连接",

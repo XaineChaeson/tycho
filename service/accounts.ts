@@ -103,7 +103,7 @@ export function checkLoginSettings(executor: string, input: LoginSettingsInput, 
     ? Object.entries(input.tiers)
     : [];
   if (input.tiers !== undefined && (!input.tiers || typeof input.tiers !== 'object' || Array.isArray(input.tiers))) throw new InputError('档位须为对象');
-  if (!editing && tierEntries.length === 0) throw new InputError('档位至少要填一个');
+  if (!editing && tierEntries.length === 0 && executors[executor]?.ownLoginTiers === undefined) throw new InputError('档位至少要填一个');
   // No prototype: a tier name comes from the Router, and "constructor" is not a tier.
   const tiers = Object.create(null) as Record<string, Tier>;
   for (const [tier, value] of tierEntries) {

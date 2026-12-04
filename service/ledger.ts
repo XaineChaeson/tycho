@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { ACCOUNT_LOGIN_FIX, artifactsDroppedText, missingLoginText, taskStateLabels, runStateLabels, unverifiableText } from '../shared/labels.ts';
 import type { MachineEnds } from '../shared/labels.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { isTierId, resolveTaskTier, resolveTier, TIER_IDS, tierLabel, tierOnlyText, type TierId } from '../shared/tiers.ts';
+import { isTierId, resolveEffectiveTiers, resolveTaskTier, resolveTier, tierOverrides, TIER_IDS, tierLabel, tierOnlyText, type ResolvedLoginTiers, type TierId } from '../shared/tiers.ts';
 import type { TaskCreationIntent } from '../shared/review.ts';
 import { taskCreationIntent } from './review.ts';
 import { codeCheckAdopted, type CodeCheck } from '../shared/historical-run.ts';
@@ -81,7 +81,7 @@ import { bindingKey, PENDING_MACHINE_UID, defaultSource, parseSources, snapshotS
 import { createOutbox } from './outbox.ts';
 import { createFrontDesk } from './front-desk.ts';
 import { createPushes, DAILY_BRIEF_KEY, DEFAULT_PUSH_POLICY, PUSH_LEVELS, type BriefMark, type PushPolicy } from './pushes.ts';
-import { inForce, dispatchOrderKey, SETTINGS, type SettingKey, type SettingValue } from './settings.ts';
+import { inForce, dispatchOrderKey, hostDefaultTiersOf, SETTINGS, type SettingKey, type SettingValue } from './settings.ts';
 import { parseInstant } from './schedule.ts';
 import { createTriggers, DEFAULT_TRIGGER_POLICY, type TriggerPolicy } from './triggers.ts';
 import { TRIGGER_CHANNEL } from '../shared/triggers.ts';
@@ -802,17 +802,17 @@ function tiersOf(json: string, loginId: string): { tiers: Record<string, Tier>; 
   return { tiers, ...(retired.length ? { retiredTiers: retired } : {}) };
 }
 
-function mergeLoginTiers(login: Pick<Login, 'tiers'>, row?: { tiers_json: string }, reset: readonly TierId[] = []): string {
+function mergeLoginTiers(login: Pick<Login, 'tiers' | 'tierSources'>, row?: { tiers_json: string }, reset: readonly TierId[] = []): string {
   const tiers: Record<string, Tier> = row ? JSON.parse(row.tiers_json) : {};
   for (const key of reset) delete tiers[key];
-  for (const [key, value] of Object.entries(login.tiers)) {
+  for (const [key, value] of Object.entries(tierOverrides(login.tiers, login.tierSources))) {
     if (!isTierId(key)) throw new InputError(tierOnlyText(key));
     tiers[key] = value;
   }
   return JSON.stringify(tiers);
 }
 
-function accountOf(row: AccountRow): AccountRecord {
+function rawAccountOf(row: AccountRow): AccountRecord {
   return {
     id: row.id,
     name: row.name,
@@ -827,7 +827,7 @@ function accountOf(row: AccountRow): AccountRecord {
   };
 }
 
-function machineLoginOf(row: MachineLoginRow): MachineLoginRecord {
+function rawMachineLoginOf(row: MachineLoginRow): MachineLoginRecord {
   return {
     id: row.id,
     name: `${row.machine_id}/${row.executor}`,
@@ -1558,6 +1558,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   });
   const nodePools = createNodePools(db, write, {
     knownExecutors: () => Object.keys(ADAPTERS),
+    checkTier: (executor, tier) => (Object.hasOwn(ADAPTERS, executor) ? ADAPTERS[executor]!.checkTier?.(tier) : undefined),
     onDeletePool: (_poolId, removedLoginIds) => {
       if (removedLoginIds.size === 0) return;
       scrubDispatchOrders(removedLoginIds);
@@ -1570,8 +1571,29 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       }
     },
   });
-  const poolLocalLogins = (): Login[] =>
-    nodePools.poolLocalLogins((executor) => (Object.hasOwn(ADAPTERS, executor) ? ownLoginTiersOf(ADAPTERS[executor]!) : undefined));
+  const adapterDefaultTiers = (executor: string): Record<string, Tier> | undefined =>
+    (Object.hasOwn(ADAPTERS, executor) ? ownLoginTiersOf(ADAPTERS[executor]!) : undefined);
+  // Single authoritative boundary resolving per-tier inheritance for managed accounts,
+  // machine-local logins, and synthesized pool logins.
+  const resolveLoginTiers = (
+    executor: string,
+    explicit: Record<string, Tier>,
+    retired?: readonly RetiredTier[],
+    tunables: Record<string, unknown> = tunablesOf(),
+  ): ResolvedLoginTiers<Tier> => {
+    const blocked = retired && retired.length > 0 ? new Set(retired.map((each) => each.tier)) : undefined;
+    return resolveEffectiveTiers(explicit, hostDefaultTiersOf(tunables, executor), adapterDefaultTiers(executor), blocked);
+  };
+  const accountOf = (row: AccountRow, tunables: Record<string, unknown> = tunablesOf()): AccountRecord => {
+    const raw = rawAccountOf(row);
+    return { ...raw, ...resolveLoginTiers(raw.executor, raw.tiers, raw.retiredTiers, tunables) };
+  };
+  const machineLoginOf = (row: MachineLoginRow, tunables: Record<string, unknown> = tunablesOf()): MachineLoginRecord => {
+    const raw = rawMachineLoginOf(row);
+    return { ...raw, ...resolveLoginTiers(raw.executor, raw.tiers, raw.retiredTiers, tunables) };
+  };
+  const poolLocalLogins = (tunables: Record<string, unknown> = tunablesOf()): Login[] =>
+    nodePools.poolLocalLogins((executor, explicit) => resolveLoginTiers(executor, explicit, undefined, tunables));
   const collaboration = createCollaboration(db, write, {
     onContractCoalescedNotice: (contract) => enqueueContractNotice(contract),
     resolveRefContent: async (sourceProjectId, refKind, sourceRefId, pinnedVersion): Promise<FrozenRefPayload> => {
@@ -2607,14 +2629,22 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
       } catch { /* ignore malformed identity_json */ }
     }
+    const tunables = tunablesOf();
     for (const m of machineRows) {
       let tiers: Record<string, { text?: string } | undefined> | null = null;
       if (m.tiers_json) {
-        try { tiers = JSON.parse(m.tiers_json) as Record<string, { text?: string } | undefined>; } catch { tiers = null; }
+        try {
+          const parsed = tiersOf(m.tiers_json, m.id);
+          tiers = resolveLoginTiers(m.executor, parsed.tiers, parsed.retiredTiers, tunables).tiers;
+        } catch {
+          tiers = resolveLoginTiers(m.executor, {}, undefined, tunables).tiers;
+        }
+      } else {
+        tiers = resolveLoginTiers(m.executor, {}, undefined, tunables).tiers;
       }
       routeByLoginId.set(m.id, normalizeRouteKey(effectiveRouteOfLogin({ routeLabel: reportedRouteById.get(m.id) ?? null, tiers })));
     }
-    const poolLogins = poolLocalLogins();
+    const poolLogins = poolLocalLogins(tunables);
     const expandKey = (key: string): string[] => {
       const parsed = parseExecutorSlotKey(key);
       if (parsed !== null) {
@@ -6538,7 +6568,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
     loginConfigVersion(loginId: string): string | undefined {
       const login = currentLogin(loginId);
-      return login === undefined ? undefined : hashOf(JSON.stringify([login.name, loginConfig(login), credentialRefOf(loginId)]));
+      if (login === undefined) return undefined;
+      return hashOf(JSON.stringify([login.name, loginConfig(login), login.tiers, credentialRefOf(loginId)]));
     },
 
     readConfigProposalsJson(): string | null {
@@ -8317,7 +8348,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
     // Execution accounts are the owner's objects. service/accounts.ts decides what a valid
     // one is; here they are rows, read at each use.
-    listAccounts: (): AccountRecord[] => db.all<AccountRow>('SELECT * FROM account ORDER BY rowid').map(accountOf),
+    listAccounts: (): AccountRecord[] => {
+      const tunables = tunablesOf();
+      return db.all<AccountRow>('SELECT * FROM account ORDER BY rowid').map((row) => accountOf(row, tunables));
+    },
 
     getAccount(id: string): AccountRecord | undefined {
       const row = db.get<AccountRow>('SELECT * FROM account WHERE id = ?', id);
@@ -8347,7 +8381,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (!row) {
           if (credentialRef === undefined) throw new InputError(NO_CREDENTIAL_TEXT);
           const name = newAccountName(account.name, account.executor);
-          const next = loginConfig({ ...account, ...tiersOf(tiersJson, account.id), name, machine: undefined });
+          const next = loginConfig({ ...account, ...tiersOf(tiersJson, account.id), tierSources: undefined, name, machine: undefined });
           db.run(
             `INSERT INTO account (id, name, created_at, updated_at, executor, tiers_json, permission_mode, timeout_ms, max_runs, credential_ref, credential_at, provider_json)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -8360,8 +8394,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         // An edit that names no name keeps the one it has; the rename's own refusal stands.
         const name = account.name ?? row.name;
-        const next = loginConfig({ ...account, ...tiersOf(tiersJson, account.id), name, machine: undefined });
-        const before = loginConfig(accountOf(row));
+        const next = loginConfig({ ...account, ...tiersOf(tiersJson, account.id), tierSources: undefined, name, machine: undefined });
+        const before = loginConfig(rawAccountOf(row));
         renameAccount(account.id, name, ctx);
         if (next.executor !== before.executor && credentialRef === undefined) {
           throw new InputError(`账号 ${account.id} 换执行器要同时填新执行器的登录令牌：原来的令牌是给 ${before.executor} 的`);
@@ -8396,7 +8430,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // A machine's own logins, by machine and executor: the owner's settings for a login the
     // machine has (docs/design/accounts-machines-decoupled.md). Whether the machine has it
     // now is its own report, read where work is placed.
-    listMachineLogins: (): MachineLoginRecord[] => db.all<MachineLoginRow>('SELECT * FROM machine_login ORDER BY rowid').map(machineLoginOf),
+    listMachineLogins: (): MachineLoginRecord[] => {
+      const tunables = tunablesOf();
+      return db.all<MachineLoginRow>('SELECT * FROM machine_login ORDER BY rowid').map((row) => machineLoginOf(row, tunables));
+    },
 
     getMachineLoginById: machineLoginById,
 
@@ -8418,7 +8455,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const row = db.get<MachineLoginRow>('SELECT * FROM machine_login WHERE machine_id = ? AND executor = ?', login.machine, login.executor);
         const id = row?.id ?? ulid();
         const tiersJson = mergeLoginTiers(login, row, resetTiers);
-        const next = loginConfig({ ...login, ...tiersOf(tiersJson, id), id, name: `${login.machine}/${login.executor}` });
+        const next = loginConfig({ ...login, ...tiersOf(tiersJson, id), tierSources: undefined, id, name: `${login.machine}/${login.executor}` });
         if (!row) {
           db.run(
             `INSERT INTO machine_login (id, machine_uid, machine_id, executor, created_at, updated_at, tiers_json, permission_mode, timeout_ms, max_runs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -8427,7 +8464,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           writeChange(db, 'machine_login.create', ctx, {}, { login_id: id, login: next });
           return { created: true };
         }
-        const before = loginConfig(machineLoginOf(row));
+        const before = loginConfig(rawMachineLoginOf(row));
         const changed = Object.fromEntries(
           ([...new Set([...Object.keys(before), ...Object.keys(next)])] as (keyof typeof next)[])
             .filter((field) => JSON.stringify(before[field]) !== JSON.stringify(next[field]))
@@ -8506,7 +8543,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
     // A machine reported, in this registration, that one of its executors is signed in, and the
     // owner has not set that login up here (docs/design/accounts-machines-decoupled.md "机器
-    // 自己的登录什么时候能用"): the login is written with the tiers its adapter declares, so it
+    // 自己的登录什么时候能用"): the login can inherit tiers immediately, so it
     // can take work at once. Nothing is written when the login is already set up, when the
     // owner removed it in this registration (a refusal), or when the machine is gone. Checked
     // and written in one transaction: the same report arriving twice makes one login.
@@ -8574,7 +8611,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const row = db.get<MachineLoginRow>('SELECT * FROM machine_login WHERE machine_id = ? AND executor = ?', machineId, executor);
         if (!row) throw new InputError(`机器 ${machineId} 上没有设置过 ${executor} 的登录`);
         const id = row.id;
-        const loginName = machineLoginOf(row).name;
+        const loginName = rawMachineLoginOf(row).name;
         const projects = forgetLoginInProjects(id, loginName, ctx);
         db.run('DELETE FROM machine_login WHERE machine_id = ? AND executor = ?', machineId, executor);
         db.run('DELETE FROM login_state WHERE id = ?', id);
@@ -8583,7 +8620,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
              ON CONFLICT (machine_uid, executor) DO UPDATE SET created_at = excluded.created_at`,
           row.machine_uid, executor, nowIso(),
         );
-        writeChange(db, 'machine_login.delete', ctx, {}, { login_id: id, login_name: loginName, login: loginConfig(machineLoginOf(row)), projects: projects.map(({ name }) => name) });
+        writeChange(db, 'machine_login.delete', ctx, {}, { login_id: id, login_name: loginName, login: loginConfig(rawMachineLoginOf(row)), projects: projects.map(({ name }) => name) });
         return { projects };
       });
     },
@@ -8625,7 +8662,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // What was learned about it goes with it: a account of this name added later is another.
         db.run('DELETE FROM login_state WHERE id = ?', id);
         writeChange(db, 'account.delete', ctx, {}, {
-          account_id: id, account: { name: row.name, ...loginConfig(accountOf(row)) }, queued_tasks: queued, active_runs: active,
+          account_id: id, account: { name: row.name, ...loginConfig(rawAccountOf(row)) }, queued_tasks: queued, active_runs: active,
           projects: projects.map(({ name }) => name),
         });
         return { projects };
@@ -9336,7 +9373,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // machine's order of reads, so a reading as old as the held one (the same report twice) or
     // older writes nothing and never turns a stale figure into a fresh one. A failed reading
     // carries no windows and writes nothing: why it failed is said by the report, not the ledger.
-    noteQuota(loginId: string, windows: readonly { window: string; used: number; resetsAt: string | null }[], readAt: string, resultChanged = false): void {
+    // A pool selection can change members, so its reading time need not increase.
+    noteQuota(loginId: string, windows: readonly { window: string; used: number; resetsAt: string | null }[], readAt: string, resultChanged = false, order: 'reading' | 'selection' = 'reading'): void {
       write(() => {
         if (!loginExists(loginId) || !Number.isFinite(Date.parse(readAt))) return;
         if (resultChanged) db.noteNews();
@@ -9344,10 +9382,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const at = new Date(readAt).toISOString();
         const row = db.get<LoginStateRow>('SELECT * FROM login_state WHERE id = ?', loginId);
         const held = JSON.parse(row?.usage_json ?? '{}') as Record<string, Omit<UsageWindow, 'window'>>;
-        if (Object.values(held).some((figure) => Date.parse(figure.at) >= Date.parse(at))) return;
+        if (order === 'reading' && Object.values(held).some((figure) => Date.parse(figure.at) >= Date.parse(at))) return;
         const next: Record<string, Omit<UsageWindow, 'window'>> = {};
         for (const { window, used, resetsAt } of windows) next[window] = { used, resets_at: resetsAt, at };
-        if (JSON.stringify(next) !== JSON.stringify(held)) db.noteNews();
+        if (JSON.stringify(next) === JSON.stringify(held)) return;
+        db.noteNews();
         db.run(
           `INSERT INTO login_state (id, created_at, usage_json) VALUES (?, ?, ?)
            ON CONFLICT (id) DO UPDATE SET usage_json = excluded.usage_json`,

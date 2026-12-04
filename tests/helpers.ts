@@ -105,19 +105,24 @@ function syncLogins(logins: readonly Login[], ledger: Pick<Ledger, 'listAccounts
 // login against its tables, and the owner's change is a row there.
 export function memoryLogins(
   logins: Record<string, Login>,
-  ledger?: Pick<Ledger, 'listAccounts' | 'putAccount' | 'deleteAccount' | 'listMachineLogins' | 'putMachineLogin' | 'getMachineLogin' | 'deleteMachineLogin' | 'getMachine'>,
+  ledger?: Pick<Ledger, 'listAccounts' | 'putAccount' | 'deleteAccount' | 'listMachineLogins' | 'putMachineLogin' | 'getMachineLogin' | 'deleteMachineLogin' | 'getMachine' | 'getAccount'>,
 ): LoginStore {
   const all = (): Login[] => Object.values(logins);
   const sync = (): void => { if (ledger) syncLogins(all(), ledger); };
+  const effective = (login: Login): Login => {
+    const held = login.machine === undefined ? ledger?.getAccount(login.id) : ledger?.getMachineLogin(login.machine, login.executor);
+    return held ? { ...login, tiers: held.tiers, tierSources: held.tierSources } : login;
+  };
   sync();
   return {
     get(id) {
       sync();
-      return all().find((login) => login.id === id);
+      const login = all().find((each) => each.id === id);
+      return login && effective(login);
     },
     list() {
       sync();
-      return all();
+      return all().map(effective);
     },
   };
 }

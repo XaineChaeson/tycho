@@ -3,6 +3,7 @@
 // `console/dist` bundle, signs in through the real one-time link, visits Overview, Project,
 // Triggers, Accounts, and Machines with zero console/page errors, and verifies live SSE
 // synchronization when a project/task state changes behind the scenes without page reload.
+// Also saves an executor default through the real settings controls and verifies it survives reload.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
@@ -89,6 +90,17 @@ test('real browser sign-in, core route navigation, and live SSE cross-view sync 
     await page.goto(`${stage.url}/${hash}`);
     await expect(page.locator('main')).toBeVisible();
   }
+
+  await page.goto(`${stage.url}/#/settings/tier.default.codex.standard`);
+  const defaultTier = page.locator('[id="setting-tier.default.codex.standard"]');
+  await defaultTier.getByLabel('模型', { exact: true }).fill('tier-e2e');
+  await defaultTier.getByLabel('推理强度', { exact: true }).selectOption('high');
+  await defaultTier.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(defaultTier.getByRole('status')).toHaveText('已保存');
+  await page.reload();
+  await expect(defaultTier.getByLabel('模型', { exact: true })).toHaveValue('tier-e2e');
+  await expect(defaultTier.getByLabel('推理强度', { exact: true })).toHaveValue('high');
+  await page.screenshot({ path: test.info().outputPath('executor-defaults.png') });
 
   // 3. Live SSE synchronization test: while viewing the Triggers page, create a new trigger
   //    behind the scenes via the authenticated API and assert the open DOM updates live via

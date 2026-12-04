@@ -183,11 +183,12 @@ test('the machines page sets, shows and removes a machine\'s own login with the 
   assert.equal((await send('PUT', `/api/machines/${machineUid}/logins/gemini`, { tiers: { standard: content('model=x\n') } })).status, 400, '没有这个执行器');
   const made = await send('PUT', path, { tiers: { standard: content('model=x\n') }, max_runs: 2 });
   assert.equal(made.status, 201);
-  const shown = (await made.json() as { machine: { logins: { id: string; name: string; executor: string; configured: boolean; tiers: unknown; max_runs: number | null; status: unknown }[] } }).machine.logins;
+  const shown = (await made.json() as { machine: { logins: { id: string; name: string; executor: string; configured: boolean; tiers: { standard: unknown }; tier_sources: unknown; max_runs: number | null; status: unknown }[] } }).machine.logins;
   const codex = shown.find(({ executor }) => executor === 'codex')!;
   assert.match(codex.id, /^[0-9A-HJKMNP-TV-Z]{26}$/);
   assert.equal(codex.id, f.ledger.getMachineLogin('h1', 'codex')!.id);
-  assert.deepEqual([codex.name, codex.configured, codex.tiers, codex.max_runs], ['h1/codex', true, { standard: content('model=x\n') }, 2]);
+  assert.deepEqual([codex.name, codex.configured, codex.tiers.standard, codex.max_runs], ['h1/codex', true, content('model=x\n'), 2]);
+  assert.deepEqual(codex.tier_sources, { standard: 'override', light: 'adapter' });
   assert.equal(f.ledger.getMachineLogin('h1', 'codex')!.maxRuns, 2);
   // The fixture's own h1/claude is there as well: set up, though not signed in to report yet.
   const listed = (await (await get('/api/machines')).json() as { machines: { id: string; logins: { id: string }[] }[] }).machines.find(({ id }) => id === 'h1')!;

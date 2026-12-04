@@ -1,3 +1,4 @@
+// Guards against accepting unknown tier names or touching stored overrides on a refused write.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -10,7 +11,7 @@ import { InputError } from '../service/errors.ts';
 import { createMachines } from '../service/machines.ts';
 import { serviceSettings } from '../service/service-settings.ts';
 import { createTools } from '../service/tools.ts';
-import { TIER_IDS, tierNamesText, tierValueFrom } from '../shared/tiers.ts';
+import { TIER_IDS, tierNamesText, tierOverrides, tierValueFrom } from '../shared/tiers.ts';
 import { accepting, claudeTier, content, fixture, USER } from './helpers.ts';
 
 const EXECUTORS = { claude: claudeAdapter, codex: codexAdapter, dsh: dshAdapter };
@@ -27,7 +28,7 @@ function refusal(act: () => unknown): string {
 
 // --- what an account may hold ---
 
-test('an account holds the tier names, some or all, and no other name', () => {
+test('an account can inherit both tiers or override either, without accepting other names', () => {
   const account = (tiers: unknown) =>
     checkAccount({ executor: 'claude', tiers }, EXECUTORS);
   assert.deepEqual(Object.keys(account({ light: claudeTier('/l'), standard: claudeTier('/s') }).tiers), ['light', 'standard']);
@@ -40,7 +41,7 @@ test('an account holds the tier names, some or all, and no other name', () => {
       name,
     );
   }
-  assert.equal(refusal(() => account({})), '档位至少要填一个');
+  assert.deepEqual({ ...account({}).tiers }, {});
 });
 
 test('light uses standard content only when missing its own setting', () => {
@@ -55,14 +56,15 @@ test('a save through the account store refuses a name outside the tiers and leav
   const f = fixture(t, {}, false);
   const store = createAccounts({ ledger: f.ledger, executors: EXECUTORS, credentialExecutors: ['claude'], dataDir: f.dir, log: () => {} });
   const { account: { id } } = store.put({ name: 'a', executor: 'claude', tiers: { standard: claudeTier('/tiers/standard.json') }, credential: 'token-a' }, USER);
-  assert.deepEqual({ ...store.get(id)!.tiers }, { standard: claudeTier('/tiers/standard.json') });
+  const overrides = () => { const held = store.get(id)!; return tierOverrides(held.tiers, held.tierSources); };
+  assert.deepEqual(overrides(), { standard: claudeTier('/tiers/standard.json') });
   const before = f.dump();
   assert.match(
     refusal(() => store.put({ id, name: 'a', executor: 'claude', tiers: { escalation: claudeTier('/tiers/e.json') } }, USER)),
     /不能有 escalation/,
   );
   assert.deepEqual(f.dump(), before, '被拒的保存什么都不写');
-  assert.deepEqual({ ...store.get(id)!.tiers }, { standard: claudeTier('/tiers/standard.json') });
+  assert.deepEqual(overrides(), { standard: claudeTier('/tiers/standard.json') });
 });
 
 // --- what a Task and the Router may name ---

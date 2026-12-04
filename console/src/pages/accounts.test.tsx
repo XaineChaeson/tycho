@@ -25,7 +25,8 @@
 // need the window rewritten. And a reason kept only in a hover: a rejected login with no way
 // to sign in again on this host must say why where a touch screen can read it. And each
 // tier's dispatch order: not shown, moved in both columns at once, or saved as anything but
-// the whole order the section shows.
+// the whole order the section shows. An inherited tier must never become an override
+// on an unrelated save, and resetting a tier must leave the other settings alone.
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, test } from 'vitest';
 import { modelText, tierText } from '@shared/labels.ts';
@@ -72,7 +73,7 @@ test('清空仅有模型的结构化档位后不再提交该档', async () => {
   expect((p.calls[0]!.body as { tiers: unknown }).tiers).toEqual({});
 });
 
-test('机器登录的空文本档位说明使用本机配置，未提供的档位说明不接活', async () => {
+test('机器登录的显式空文本使用本机配置，留空的档位继续继承', async () => {
   const login = own('b1', 'dsh', { tiers: { standard: { kind: 'content', text: '' } } });
   const machine = { ...nodeMachine('b1', { connected: true }), logins: [login] };
   const p = await loginsApp({ hash: '#/accounts', title: '账号', readMachines: () => [machine], answer: saved });
@@ -81,10 +82,38 @@ test('机器登录的空文本档位说明使用本机配置，未提供的档�
   await p.user.click(within(card).getByRole('button', { name: '修改' }));
   const drawer = screen.getByRole('dialog');
   expect(within(drawer).getByRole('group', { name: '第 2 个档位' })).toHaveTextContent('不改这台机器上执行器自己的配置');
-  expect(within(drawer).getByRole('group', { name: '第 1 个档位' })).toHaveTextContent(tierText.blankOperate);
+  expect(within(drawer).getByRole('group', { name: '第 1 个档位' })).toHaveTextContent('留空就继承该档位');
   await p.user.click(within(drawer).getByRole('button', { name: '保存' }));
   await waitFor(() => expect(p.calls.some((call) => call.method === 'PUT')).toBe(true));
   expect(p.calls.find((call) => call.method === 'PUT')!.body).toMatchObject({ tiers: { standard: { kind: 'content', text: '' } } });
+});
+
+test('inherited tiers stay inherited when editing a login, and an override can be reset on its own', async () => {
+  const account = {
+    ...CX,
+    tiers: {
+      light: { kind: 'content' as const, text: '{"model":"host-light"}' },
+      standard: { kind: 'content' as const, text: '{"model":"local-standard"}' },
+    },
+    tier_sources: { light: 'default', standard: 'override' } as const,
+    config_version: 'version',
+    max_runs: 3,
+  };
+  const p = await accountsApp(() => ({ account }), () => accountsPage(account));
+  selectAccount(account.name);
+  const card = p.target(account.name)!;
+  expect(within(card).getByText('继承全局默认')).toBeVisible();
+  expect(within(card).getByText('host-light')).toBeVisible();
+  await p.click(account.name, '修改');
+  expect(p.modelOf(account.name, 0)).toHaveValue('');
+  expect(p.modelOf(account.name, 1)).toHaveValue('local-standard');
+  await p.submit(account.name);
+  await waitFor(() => expect(p.editing(account.name)).toBe(false));
+  expect(p.calls[0]!.body).toMatchObject({ tiers: { standard: account.tiers.standard } });
+  expect((p.calls[0]!.body as { tiers: object }).tiers).not.toHaveProperty('light');
+  await p.user.click(within(p.target(account.name)!).getByRole('button', { name: '恢复继承 · 标准档' }));
+  expect(p.calls[1]!.body).toMatchObject({ reset_tiers: ['standard'], max_runs: 3, config_version: 'version' });
+  expect(p.calls[1]!.body).not.toHaveProperty('tiers');
 });
 
 test('confirmed subscription surfaces freshest quota directly on the centralized account and folds duplicate machine login inline', async () => {
@@ -393,7 +422,7 @@ test('the tiers are fixed rows, and a name the system no longer uses is refused 
   expect(p.tierRows(ADD)).toHaveLength(2);
   expect(p.row(ADD, 0)).toHaveTextContent('轻量档');
   expect(p.row(ADD, 0)).toHaveTextContent(TIERS[0]!.use);
-  expect(p.row(ADD, 0)).toHaveTextContent(tierText.blankOperate);
+  expect(p.row(ADD, 0)).toHaveTextContent('留空就继承该档位');
   expect(p.row(ADD, 1)).toHaveTextContent('标准档');
   expect(p.row(ADD, 1)).toHaveTextContent(TIERS[1]!.use);
   expect(within(p.form(ADD)!).queryByRole('button', { name: '加一个档位' })).toBeNull();

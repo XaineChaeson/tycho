@@ -18,7 +18,7 @@ import type { AccountLoginOffer, ExecutorIdentity } from '@shared/logins.ts';
 import type { ExecutorAuthState, NodeCapabilities } from '@shared/node-protocol.ts';
 import type { TierFormSpec } from '@shared/tier-form.ts';
 import type { ProviderDraft, ProviderForm } from '@shared/provider-form.ts';
-import type { TierId } from '@shared/tiers.ts';
+import type { TierId, TierSource } from '@shared/tiers.ts';
 import type { DiagnosticLevel, FileChange, ModelInfo, NormalizedEvent, Tier, ToolCall, ToolCategory, ToolOutput } from '@shared/adapter-types.ts';
 import type { RetiredTier } from '@shared/logins.ts';
 import type { SourceView, SnapshotSource, TaskSourceView } from '@shared/sources.ts';
@@ -768,6 +768,8 @@ export interface Setting {
   help: string;
   type: string;
   unit?: 'seconds' | 'minutes' | 'hours';
+  executor?: string;
+  tier?: TierId;
   choices?: string[];
   empty?: string;
   // A list of logins for an item of type 'logins'.
@@ -885,7 +887,13 @@ export interface NodeRelease {
 // with the tiers and limits set here. `configured` false is one the machine reports and
 // nobody has given tiers yet: it takes no work until it has them. A login with no operate
 // content takes operate work on its execute content (roles-and-tiers.md).
-export interface MachineLogin {
+export interface LoginTierView {
+  tiers: Record<string, Tier>;
+  tier_sources?: Partial<Record<TierId, TierSource>>;
+  tier_origins?: Partial<Record<TierId, TierId | null>>;
+}
+
+export interface MachineLogin extends LoginTierView {
   display_name?: string | null;
   account_label?: string | null;
   plan_label?: string | null;
@@ -901,7 +909,6 @@ export interface MachineLogin {
   signed_in: boolean | null;
   configured: boolean;
   config_version?: string;
-  tiers: Record<string, Tier>;
   // Tiers it holds in a shape no round can be given; absent when there are none.
   retired_tiers?: RetiredTier[];
   permission_mode: string | null;
@@ -1098,7 +1105,7 @@ export interface AccountModels {
   reason?: string | null;
 }
 
-export interface Account {
+export interface Account extends LoginTierView {
   config_version?: string;
   credential: CredentialState;
   signed_in?: boolean | null;
@@ -1109,7 +1116,6 @@ export interface Account {
   plan_label?: string | null;
   // Whether this account's executor can be the Router, which binds it by id.
   can_route: boolean;
-  tiers: Record<string, Tier>;
   // Tiers it holds in a shape no round can be given; absent when there are none.
   retired_tiers?: RetiredTier[];
   permission_mode: string | null;
@@ -1140,14 +1146,13 @@ export interface LoginTelemetry {
   last_at: string | null;
 }
 
-export interface PoolLoginView {
+export interface PoolLoginView extends LoginTierView {
   id: string;
   name: string;
   pool_id: string;
   pool_name: string;
   executor: string;
   project_ids: string[] | null;
-  tiers: Record<string, Tier>;
   permission_mode: string | null;
   timeout_ms: number | null;
   max_runs: number | null;
