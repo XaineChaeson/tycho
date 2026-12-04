@@ -53,8 +53,6 @@ import { ConfirmationRequired, DegradedError, InputError, RevisionConflict } fro
 import { ulid } from './ids.ts';
 import { createSkillSources } from './skill-sources.ts';
 import { createWiki } from './wiki.ts';
-import type { TaskContract } from '../shared/collaboration.ts';
-import { createCollaboration } from './collaboration.ts';
 import { isDirectorySkillId, SKILL_REGISTRY_SETTING_KEY, TASK_TIMEOUTS_SETTING_KEY, type DirectorySkill, type EffectiveContextReport, type SkillDirectoryScan, type SkillRegistryBinding, type SkillRegistryMap } from '../shared/skill-catalog.ts';
 import { applicableDirectorySkills, buildEffectiveContext, isUnsafeSlug, parseSkillRegistry, scanSkillDirectory, validateSkillBinding } from './skill-catalog.ts';
 import { DEFAULT_WIKI_LIMITS, type WikiLimits } from './wiki-limits.ts';
@@ -1100,7 +1098,6 @@ export interface LedgerOptions {
   // Optional Host-managed GitHub token reader used by Git LLM Wiki clone/pull/push operations.
   githubToken?: () => string | null;
   sourceFailoverAvailable?: (task: TaskRow, loginId: string, poolId: string, failedMachineUid: string) => boolean;
-  onContractMessage?: (messageId: string) => void;
 }
 
 // §2: what a restored backup left for the owner to go through, until confirmed.
@@ -1486,9 +1483,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   const messages = createMessages(db, write, {
     taken: (message) => {
       if (message.channel === TRIGGER_CHANNEL && message.project_id !== null) triggers.queueTaken(message.project_id);
-      return claimContractMessage(message);
     },
-    beforeTake: (projectId) => reconcileContractNotices(projectId),
     internalEventsPerTurnMax: () => tuned('router.internalEventsPerTurnMax'),
     touchLead: (leadId, at, ctx) => leads.touchLeadActivity(leadId, at, ctx),
   });
@@ -1594,9 +1589,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   };
   const poolLocalLogins = (tunables: Record<string, unknown> = tunablesOf()): Login[] =>
     nodePools.poolLocalLogins((executor, explicit) => resolveLoginTiers(executor, explicit, undefined, tunables));
-  const collaboration = createCollaboration(db, write, {
-    onContractCoalescedNotice: (contract) => enqueueContractNotice(contract),
-  });
 
   function loadTask(id: string): TaskRow {
     const task = db.get<TaskRow>(`${TASK_SELECT} WHERE task.id = ?`, id);
@@ -3507,68 +3499,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     return id;
   }
 
-  function contractScope(contract: TaskContract): { revision: number; leadId: string | null; disposition: string } | undefined {
-    if (!db.mayWriteProject(contract.project_id)) return undefined;
-    const consumer = loadTask(contract.consumer_task_id);
-    if (consumer.project_id !== contract.project_id) return undefined;
-    if (consumer.state === 'done' || consumer.state === 'abandoned' || consumer.thread_archived_at != null) {
-      return { revision: consumer.revision, leadId: null, disposition: 'consumer_closed' };
-    }
-    const leadId = consumer.lead_id ?? null;
-    const lead = leadId === null ? undefined : leads.findLead(leadId);
-    if (leadId !== null && (!lead || lead.project_id !== contract.project_id || lead.state === 'retired')) {
-      return { revision: consumer.revision, leadId: null, disposition: 'lead_unavailable' };
-    }
-    return { revision: consumer.revision, leadId, disposition: 'consumer_scope' };
-  }
-
-  function enqueueContractNotice(contract: TaskContract): void {
-    const scope = contractScope(contract);
-    if (!scope) return;
-    const externalId = `contract:${contract.id}:after:${contract.notified_version}`;
-    const detail = {
-      task_id: contract.consumer_task_id, contract_id: contract.id, after_version: contract.notified_version,
-      consumer_revision: scope.revision, disposition: scope.disposition,
-    };
-    const summary = '上游任务有新的契约交付';
-    const existing = db.get<MessageRow>("SELECT * FROM message WHERE channel = 'internal' AND external_id = ?", externalId);
-    if (existing && existing.state !== 'received') return;
-    const text = `${summary}\n${JSON.stringify(detail)}`;
-    if (existing && existing.lead_id === scope.leadId && existing.text === text) return;
-
-    const id = existing?.id ?? tellRouter(externalId, SERVICE.actor, summary, detail, { leadId: scope.leadId });
-    if (existing) db.run('UPDATE message SET lead_id = ?, text = ? WHERE id = ?', scope.leadId, text, id);
-    writeChange(db, 'collab.contract_wake', { ...SERVICE, messageId: id }, { taskId: contract.consumer_task_id }, {
-      ...detail, lead_id: scope.leadId,
-    });
-    onCommit(() => options.onContractMessage?.(id));
-  }
-
-  function reconcileContractNotices(projectId?: string): void {
-    for (const contract of collaboration.pendingTaskContracts(projectId)) enqueueContractNotice(contract);
-  }
-
-  function claimContractMessage(message: MessageRow): MessageRow {
-    if (message.channel !== 'internal' || message.project_id === null || !message.external_id) return message;
-    const key = /^contract:([^:]+):after:(\d+)$/.exec(message.external_id);
-    if (!key) return message;
-    const contract = collaboration.pendingTaskContracts(message.project_id)
-      .find((candidate) => candidate.id === key[1] && candidate.notified_version === Number(key[2]));
-    if (!contract) return message; // A repeated delivery keeps the first claim's text.
-    const scope = contractScope(contract);
-    if (!scope || scope.leadId !== message.lead_id) return message;
-    const detail = {
-      task_id: contract.consumer_task_id, contract_id: contract.id, after_version: contract.notified_version,
-      consumer_revision: scope.revision, disposition: scope.disposition, version: contract.registered_version,
-      sha256: contract.delivered_sha256, summary: contract.delivery_summary,
-    };
-    const text = `上游任务已登记契约交付\n${JSON.stringify(detail)}`;
-    db.run('UPDATE message SET text = ? WHERE id = ?', text, message.id);
-    db.run('UPDATE task_contract SET notified_version = ? WHERE id = ?', contract.registered_version, contract.id);
-    writeChange(db, 'collab.contract_claim', { ...SERVICE, messageId: message.id }, { taskId: contract.consumer_task_id }, detail);
-    return { ...message, text };
-  }
-
   // One internal event (shared/internal-events.ts), inside the transaction of the transition that
   // made it (docs/design/triggers.md §2.3): the owner's push, when the push table has its kind, and
   // the subscriptions of its Task's project. `from`: the Task whose work brought it about, when not
@@ -3952,7 +3882,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       db.run('DELETE FROM im_group_binding WHERE project_id = ?', projectId);
       db.run('DELETE FROM wiki_grant WHERE project_id = ?', projectId);
       db.run('UPDATE wiki_proposal SET project_id = NULL WHERE project_id = ?', projectId);
-      db.run('DELETE FROM task_contract WHERE project_id = ?', projectId);
       if (taskIds.length > 0) db.run(`DELETE FROM task WHERE id IN (${marks(taskIds)})`, ...taskIds);
       db.run('DELETE FROM project_lead WHERE project_id = ?', projectId);
       db.run('DELETE FROM project WHERE id = ?', projectId);
@@ -4082,8 +4011,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     skillSources,
     nodePools,
     listPoolLocalLogins: poolLocalLogins,
-    collaboration,
-    reconcileContractNotices: (): void => write(() => reconcileContractNotices()),
 
     // Effective delivery grants for a project or a domain lead.
     // When `grants_override` is null, the lead inherits the project's default grants;

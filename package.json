@@ -26,10 +26,10 @@
     "node": ">=24.3.0"
   },
   "tycho": {
-    "ledger": 62,
+    "ledger": 63,
     "project_home": 1,
     "node_run_pool_args": 1,
-    "basis": "账本 61 → 62 增加项目文件保留方式与逐文件删盘重试队列。回退须恢复升级前留存的旧账本。"
+    "basis": "账本 62 → 63 退役项目内任务交付契约：删表与三个索引，未被认领的契约唤醒消息退出队列。回退须恢复升级前留存的旧账本。"
   },
   "scripts": {
     "start": "node service/main.ts",

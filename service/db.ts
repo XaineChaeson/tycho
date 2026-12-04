@@ -15,7 +15,7 @@ import { migrateTo61, type CutoverEnv } from './migrate-v61.ts';
 import { bindProjectHomeGuard } from './project-home-guard.ts';
 import { PROJECT_HOME_KEY_PREFIX, type ProjectHome, type ProjectOwnership } from './project-home.ts';
 
-export const SCHEMA_VERSION = 62;
+export const SCHEMA_VERSION = 63;
 // 42 adds admitted Router calls and links their committed business changes.
 // 41 is code sources (docs/design/code-sources.md; shared/sources.ts SOURCES_LEDGER_VERSION):
 // a project's repo/code_dir columns become an ordered sources list, and a Task is pinned to the
@@ -944,31 +944,6 @@ CREATE TABLE IF NOT EXISTS wiki_proposal (
   applied_commit TEXT
 );
 CREATE INDEX IF NOT EXISTS wiki_proposal_by_vault ON wiki_proposal(vault_id, status);
-
--- Intra-project producer -> consumer artifact contract dependencies with structured
--- clarifications and coalesced notification versions (prevents wakeup fan-out avalanches).
-CREATE TABLE IF NOT EXISTS task_contract (
-  id TEXT PRIMARY KEY,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
-  producer_task_id TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
-  consumer_task_id TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
-  contract_name TEXT NOT NULL,
-  artifact_path TEXT NOT NULL DEFAULT '',
-  registered_version INTEGER NOT NULL DEFAULT 0,
-  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'delivered', 'blocked', 'clarified', 'superseded')),
-  delivered_run_id TEXT REFERENCES run(id) ON DELETE SET NULL,
-  delivered_sha256 TEXT,
-  delivery_summary TEXT,
-  clarification_json TEXT NOT NULL DEFAULT '[]',
-  coalesced_revision INTEGER NOT NULL DEFAULT 0,
-  notified_version INTEGER NOT NULL DEFAULT 0,
-  UNIQUE(project_id, producer_task_id, consumer_task_id, contract_name)
-);
-CREATE INDEX IF NOT EXISTS task_contract_by_project ON task_contract(project_id, status);
-CREATE INDEX IF NOT EXISTS task_contract_by_producer ON task_contract(producer_task_id);
-CREATE INDEX IF NOT EXISTS task_contract_by_consumer ON task_contract(consumer_task_id);
 
 -- Built-in generic Git-backed Host Skill Sources (schema v57).
 CREATE TABLE IF NOT EXISTS skill_source (
@@ -3216,6 +3191,27 @@ DELETE FROM trigger_rule WHERE source = 'webhook';`);
   PRIMARY KEY (project_id, file_id)
 );`);
   },
+  62: function migrateTo63(conn) {
+    // The retired contract wake notices are ordinary internal events in the Router's queue, and
+    // the code that read them went with the table: a notice never taken would otherwise reach a
+    // turn as a message about a vocabulary that no longer exists. The rows are kept as the record
+    // they are and only leave the queue, with the retirement written down where a cutover can be
+    // audited afterwards.
+    const woken = conn.prepare(`SELECT id FROM message
+      WHERE channel = 'internal' AND external_id LIKE 'contract:%' AND state = 'received'`).all() as unknown as { id: string }[];
+    if (woken.length > 0) {
+      const at = nowIso();
+      const retire = conn.prepare(`UPDATE message SET state = 'ignored' WHERE id = ?`);
+      for (const row of woken) retire.run(row.id);
+      conn.prepare(`INSERT INTO change (id, created_at, at, actor, action, detail_json) VALUES (?, ?, ?, 'migration', ?, ?)`)
+        .run(ulid(), at, at, 'migration.contract_notices_retired',
+          JSON.stringify({ total: woken.length, messages: woken.map((row) => row.id).slice(0, 200) }));
+    }
+    conn.exec(`DROP INDEX IF EXISTS task_contract_by_project;
+DROP INDEX IF EXISTS task_contract_by_producer;
+DROP INDEX IF EXISTS task_contract_by_consumer;
+DROP TABLE IF EXISTS task_contract;`);
+  },
 };
 
 // The tables a ledger of each version cannot be without: what tells one from a file that
@@ -3379,6 +3375,10 @@ const LEDGER_TABLES: Record<number, readonly string[]> = {
 };
 
 LEDGER_TABLES[62] = [...LEDGER_TABLES[61]!, 'project_file_cleanup'];
+
+// v63 retires the intra-project task artifact contracts: the table and its indexes are dropped,
+// and a ledger of this version is whole without them.
+LEDGER_TABLES[63] = LEDGER_TABLES[62]!.filter((table) => table !== 'task_contract');
 
 interface MigrationHooks {
   // Crash injection, on either side of the commit that ends the step from version `from`.

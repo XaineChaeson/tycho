@@ -23,7 +23,7 @@ import type { DiagnosticLevel, FileChange, ModelInfo, NormalizedEvent, Tier, Too
 import type { RetiredTier } from '@shared/logins.ts';
 import type { SourceView, SnapshotSource, TaskSourceView } from '@shared/sources.ts';
 import type { WikiGrant, WikiPage, WikiPageStatus, WikiProposal, WikiVault } from '@shared/wiki.ts';
-import type { ProjectKnowledgeAccess, TaskContract } from '@shared/collaboration.ts';
+import type { ProjectKnowledgeAccess } from '@shared/collaboration.ts';
 
 export type { DiagnosticLevel, FileChange, Lost, ModelInfo, NormalizedEvent, ReviewGateInfo, RouterState, Tier, ToolCall, ToolCategory, ToolOutput };
 
@@ -1484,7 +1484,4 @@ export interface WikiConsolePage {
 
 export type { SkillSource, SkillSourceSyncResult, SkippedSkillItem } from '@shared/skill-sources.ts';
 
-export interface ProjectCollaborationPage extends ProjectKnowledgeAccess {
-  contracts: TaskContract[];
-  task_titles?: Record<string, string>;
-}
+export type ProjectCollaborationPage = ProjectKnowledgeAccess;

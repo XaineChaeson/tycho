@@ -17,10 +17,12 @@ test('retired terms fail with a location, legitimate current terms and ordinary 
     '`/roles`', '`/api/roles`', '只读探针', 'read-only worker sandbox',
     '`curate_knowledge`', '`propose_learning`', '`propose_wiki_update`', '`list_project_refs`',
     '`read_project_ref`', '`get_working_context`', '`search_library`', '`read_library`',
-    '`knowledge_client`', 'knowledge.externalEntry', '机器上的 global-entry 投影', '`cross_project_ref`']) {
+    '`knowledge_client`', 'knowledge.externalEntry', '机器上的 global-entry 投影', '`cross_project_ref`',
+    '`task_contract`', '`create_task_contract`', '`list_task_contracts`', '`deliver_task_contract`',
+    '`block_task_contract`', '`clarify_task_contract`']) {
     assert.match(checkTerms('README.md', 'Title\n' + text).join('\n'), /README\.md:2:/, text);
   }
-  assert.deepEqual(checkTerms('README.md', 'Execute the command to decide. `standard` / `light`, read-only diagnostics, ARIA role. `list_wiki` / `search_wiki` / `read_wiki` / `write_wiki`, `task_contract`.'), []);
+  assert.deepEqual(checkTerms('README.md', 'Execute the command to decide. `standard` / `light`, read-only diagnostics, ARIA role. `list_wiki` / `search_wiki` / `read_wiki` / `write_wiki`.'), []);
 });
 
 test('history is exempt only at its declared location, with balanced markers', () => {

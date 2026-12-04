@@ -638,21 +638,6 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     }, USER);
     await ledger.wiki.patrolAll(USER, { syncRemote: false });
 
-    // 6. Seed REAL Intra-Project Task Artifact Contract!
-    const demoContract = ledger.collaboration.createTaskContract({
-      project_id: p1,
-      producer_task_id: readyTask.id,
-      consumer_task_id: runTask.id,
-      contract_name: 'retry-backoff-patch',
-      artifact_path: 'src/webhooks/retry.ts',
-    }, USER);
-    ledger.collaboration.deliverTaskContract(demoContract.id, {
-      artifact_path: 'src/webhooks/retry.ts',
-      delivery_summary: '已交付 commit e4a91bc（300s 退避上限 + 18/18 边界单测全绿），供跨模型独立审阅消费。',
-      run_id: run1.id,
-      expected_project_id: p1,
-    }, USER);
-
     const from30d = new Date(nowDate.getTime() - 30 * 86400_000).toISOString();
     const toNow = nowDate.toISOString();
     const tzOffset = nowDate.getTimezoneOffset();
@@ -1331,7 +1316,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       if (parsed.pathname === '/api/wiki') return jsonRes(deepClone(db['/api/wiki'] || { vaults: [], proposals: [], projects: [], patrol: { interval_ms: 21600000, sync_remote: true } }));
       if (parsed.pathname === '/api/skills') return jsonRes(deepClone(db['/api/skills'] || { dir: '', skills: [], ignored: [], registry: {} }));
       if (parsed.pathname === '/api/skill-sources') return jsonRes(deepClone(db['/api/skill-sources'] || { sources: [] }));
-      if (parsed.pathname.endsWith('/collaboration')) return jsonRes({ contracts: [], task_titles: {}, wiki_vaults: [], lead_wiki_prefixes: [], skills: [], local_skills: [] });
+      if (parsed.pathname.endsWith('/collaboration')) return jsonRes({ wiki_vaults: [], lead_wiki_prefixes: [], skills: [], local_skills: [] });
       if (parsed.pathname === '/api/project-directory') return jsonRes({ peers: [] });
       if (parsed.pathname === '/api/quota') return jsonRes({ logins: [], refreshed_at: new Date().toISOString() });
       if (parsed.pathname === '/api/usage') return jsonRes(deepClone(db['/api/usage'] || { total: { tokens: 0, cost_usd: 0, rounds: 0 }, days: [], by_project: [], by_login: [], by_machine: [], tasks: [] }));

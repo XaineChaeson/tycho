@@ -140,7 +140,7 @@
   | `wiki.catalogTriggerMaxChars` | 120 | 目录行里摘要保留的字符数 |
 
   两段共用一个 `wiki.briefLimitKb`：`service/dispatcher.ts` 先把 Wiki 拟到整个预算，`fitSkillsForRound` 拿到剩下的一段（`taken`），所以两段之和不会超过这个数。超限的次序：Wiki 先把较长的常驻页收进目录或折成目录计数，再截断说明；技能先把较长的常驻技能折成目录行，再把放不下的快照文件省掉（目录行改写「快照体积受限，正文未附带」，绝不指向没写下来的文件）；仍超就截断说明，切口写 `…（Tycho 已截断）`，仍保留引用与提交号继续派发，不整轮撤下（`fitWikiForRound` 的 `render`、`fitSkillsForRound`）。每一步都在 brief 里以 `> 注意：…` 或 Wiki 的 `> Wiki 超出预算…` 说明，降级从不悄悄发生。
-- **brief 的顺序**（`runner/snapshot.ts` 的 `renderBrief`）：目标、验收标准、范围、Wiki 与技能材料、协作区（本项目的 `wiki_vaults` 和本项目的上下游交付契约 `task_contract`，`shared/collaboration.ts`）、平台的派生机器约定、来源、项目参考文件、语言、资料、回执。先后不代表后面的覆盖前面的：知识不能悄悄改验收要求，要改就改任务修订。
+- **brief 的顺序**（`runner/snapshot.ts` 的 `renderBrief`）：目标、验收标准、范围、Wiki 与技能材料、协作区（本项目的 `wiki_vaults`）、平台的派生机器约定、来源、项目参考文件、语言、资料、回执。先后不代表后面的覆盖前面的：知识不能悄悄改验收要求，要改就改任务修订。
 - **重开会话。** 一轮适用的页面修订集合或加载方式变了，下一轮就重开执行器会话（工作目录保留），这样已经退役的规则不会在旧会话里继续生效。技能到机器走节点侧镜像，执行器自己的技能目录随时更新，不参与这件事。
 
 ### 4.2 总控

@@ -577,7 +577,7 @@ test('v61 file retention upgrade survives interruption and preserves ambiguous s
       assert.equal(ledger.getProjectFile('p', 'old')?.retention, 'project');
     } finally { ledger.close(); }
   }
-  assert.equal(verifySnapshot(path).get('schema_version'), '62');
+  assert.equal(verifySnapshot(path).get('schema_version'), String(SCHEMA_VERSION));
 });
 
 test('file API distinguishes draft and drawer, pins in place and exposes missing attachments', async (t) => {

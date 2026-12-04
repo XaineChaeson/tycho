@@ -1,17 +1,11 @@
-// End-to-end verification of the end-state knowledge & collaboration architecture:
+// End-to-end verification of the end-state knowledge architecture:
 // 1. Git-backed LLM Wiki vaults: commit pinning, FTS5 search, incremental lint, CAS
 //    stale_snapshot rejection, human-locked section preservation, and owner approval writing a
 //    real Git commit.
-// 2. Intra-project task artifact contracts: same-project enforcement, the
-//    create/deliver/block/clarify/wake/delete lifecycle, the coalescing guard, bounded
-//    clarifications, and the `superseded` vocabulary it declares. The two failures this guards
-//    against: a contract losing its state part-way through the lifecycle, and the removal of the
-//    old cross-project reference store taking the contract store with it (the dropped
-//    `cross_project_ref` table must be gone while `task_contract` stays whole).
-// 3. Host-managed remote Wiki: URL normalization, auto-clone, remote pull and auto-push.
-// 4. The per-Run Wiki MCP: ephemeral token project scoping, revocation, and Claude/Codex CLI
+// 2. Host-managed remote Wiki: URL normalization, auto-clone, remote pull and auto-push.
+// 3. The per-Run Wiki MCP: ephemeral token project scoping, revocation, and Claude/Codex CLI
 //    injection.
-// 5. Two-level Wiki visibility (all_projects + path_prefixes), patrol persistence, and the
+// 4. Two-level Wiki visibility (all_projects + path_prefixes), patrol persistence, and the
 //    Markdown editorial helpers.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -36,7 +30,6 @@ import {
   WIKI_MCP,
   wikiCitation,
 } from '../shared/wiki.ts';
-import { MAX_CONTRACT_CLARIFICATIONS, TASK_CONTRACT_STATUSES } from '../shared/collaboration.ts';
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -208,126 +201,6 @@ search_phrases:
 
   // Wiki citation format
   assert.equal(wikiCitation(vault.id, 'topics/dmob-10', pageV2.commit_sha), `wiki:${vault.id}/topics/dmob-10@${pageV2.commit_sha.slice(0, 8)}`);
-});
-
-// The whole task-contract chain in one real ledger: create -> block with a bounded question ->
-// the owner answers -> deliver -> the Router takes the wake notice -> delete. Each hop asserts its
-// own state and invariant, including the create-idempotence rule and the clarification cap. The
-// failure this guards is a contract losing its state part-way through, or the cutover that removed
-// the cross-project reference store taking the contract store with it.
-test('Task artifact contracts keep their whole lifecycle while the retired cross-project ref store is gone', (t) => {
-  const f = fixture(t);
-  const p = f.projectId;
-
-  // The retired store is gone from the schema; the contract table that replaced its wake path is
-  // not.
-  const tableNames = new Set(f.peek<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table'`).map(({ name }) => name));
-  assert.equal(tableNames.has('cross_project_ref'), false, '跨项目只读引用表已删');
-  assert.equal(tableNames.has('task_contract'), true, '任务交付契约表仍在');
-
-  const prod = f.ledger.createTask({ projectId: p, title: '后端接口开发', goal: '输出 OpenAPI', acceptance: '单测通过' }, USER);
-  const cons = f.ledger.createTask({ projectId: p, title: '前端页面对接', goal: '对接接口', acceptance: '联调通过' }, USER);
-  const otherProject = f.ledger.createProject({ name: '外部项目', loginMode: 'all' }, USER);
-  const foreign = f.ledger.createTask({ projectId: otherProject, title: '外部项目任务', goal: '其他', acceptance: '通过' }, USER);
-
-  // A contract binds two tasks of ONE project.
-  assert.throws(
-    () => f.ledger.collaboration.createTaskContract({
-      project_id: p,
-      producer_task_id: prod.id,
-      consumer_task_id: foreign.id,
-      contract_name: 'illegal-cross',
-    }, USER),
-    /同一项目/,
-  );
-
-  const contract = f.ledger.collaboration.createTaskContract({
-    project_id: p,
-    producer_task_id: prod.id,
-    consumer_task_id: cons.id,
-    contract_name: 'openapi-v2',
-    artifact_path: 'docs/openapi.json',
-  }, USER);
-  assert.equal(contract.status, 'pending');
-  assert.equal(contract.registered_version, 0);
-  assert.equal(contract.notified_version, 0);
-
-  // The same (project, producer, consumer, contract_name) is one contract, not two.
-  assert.throws(
-    () => f.ledger.collaboration.createTaskContract({
-      project_id: p, producer_task_id: prod.id, consumer_task_id: cons.id, contract_name: 'openapi-v2',
-    }, USER),
-    /已存在同名的任务交付契约/,
-  );
-
-  // The consumer blocks with a structured question pinned to the producer's revision.
-  const blocked = f.ledger.collaboration.blockTaskContract(contract.id, {
-    question: 'quota 字段返回的是已用百分比还是剩余百分比？',
-    expected_project_id: p,
-  }, USER);
-  assert.equal(blocked.status, 'blocked');
-  assert.equal(blocked.clarifications.length, 1);
-  assert.equal(blocked.clarifications[0]!.producer_revision, prod.revision);
-  assert.equal(blocked.clarifications[0]!.contract_version, 0);
-  assert.equal(blocked.clarifications[0]!.answer, undefined);
-
-  // The producer answers: the contract moves to clarified and the answer is kept.
-  const clarified = f.ledger.collaboration.clarifyTaskContract(contract.id, {
-    answer: '统一返回 remainingPercent（0-100 整数剩余量）。',
-    expected_project_id: p,
-  }, USER);
-  assert.equal(clarified.status, 'clarified');
-  assert.match(clarified.clarifications[0]!.answer ?? '', /remainingPercent/);
-  assert.equal(clarified.clarifications[0]!.answered_by, USER.actor);
-
-  // Another project cannot touch it, however the id was learnt.
-  assert.throws(
-    () => f.ledger.collaboration.blockTaskContract(contract.id, { question: '越权', expected_project_id: otherProject }, USER),
-    /不属于当前项目/,
-  );
-
-  // The producer delivers version 1. The wake entry is `registered_version > notified_version`;
-  // the Router is told in the same transaction.
-  const delivered = f.ledger.collaboration.deliverTaskContract(contract.id, {
-    delivery_summary: '交付 OpenAPI v1',
-    expected_project_id: p,
-  }, USER);
-  assert.equal(delivered.contract.registered_version, 1);
-  assert.equal(delivered.contract.status, 'delivered');
-  assert.equal(delivered.coalesced, false);
-  assert.deepEqual(f.ledger.collaboration.pendingTaskContracts(p).map(({ id }) => id), [contract.id]);
-  const wake = f.ledger.listMessages({ projectId: p, limit: 50 })
-    .find((message) => message.external_id === `contract:${contract.id}:after:0`)!;
-  assert.ok(wake, '交付后应当有一条待认领的内部唤醒消息');
-  assert.ok(f.ledger.listChanges({ messageId: wake.id }).some(({ action }) => action === 'collab.contract_wake'));
-
-  // The Router takes it: the notice is claimed, the version advances, and nothing is pending.
-  const claimed = f.ledger.attachSteeredMessages(p, null, 'turn-contract', null, [wake.id]);
-  assert.equal(claimed.length, 1);
-  assert.match(claimed[0]!.text, /上游任务已登记契约交付/);
-  assert.equal(f.ledger.collaboration.listTaskContracts({ projectId: p })[0]!.notified_version, 1);
-  assert.deepEqual(f.ledger.collaboration.pendingTaskContracts(p), []);
-
-  // The coalescing guard: a second version after a claimed notice wakes once; a third version
-  // while that one is still unclaimed is merged into it instead of fanning out.
-  assert.equal(f.ledger.collaboration.deliverTaskContract(contract.id, { delivery_summary: 'v2', expected_project_id: p }, USER).coalesced, false);
-  assert.equal(f.ledger.collaboration.deliverTaskContract(contract.id, { delivery_summary: 'v3', expected_project_id: p }, USER).coalesced, true, '未认领的版本合并进同一次通知');
-  assert.equal(f.ledger.collaboration.listTaskContracts({ projectId: p })[0]!.registered_version, 3);
-
-  // Clarifications are bounded.
-  while (f.ledger.collaboration.listTaskContracts({ projectId: p })[0]!.clarifications.length < MAX_CONTRACT_CLARIFICATIONS) {
-    f.ledger.collaboration.blockTaskContract(contract.id, { question: '再确认一处边界', expected_project_id: p }, USER);
-  }
-  assert.throws(
-    () => f.ledger.collaboration.blockTaskContract(contract.id, { question: '再来一条', expected_project_id: p }, USER),
-    new RegExp(`最多保留 ${MAX_CONTRACT_CLARIFICATIONS} 条澄清`),
-  );
-
-  // `superseded` stays one of the lifecycle's declared states; deletion is how a contract leaves.
-  assert.ok(TASK_CONTRACT_STATUSES.includes('superseded'));
-  f.ledger.collaboration.deleteTaskContract(contract.id, p, USER);
-  assert.deepEqual(f.ledger.collaboration.listTaskContracts({ projectId: p }), []);
-  assert.throws(() => f.ledger.collaboration.blockTaskContract(contract.id, { question: '已经没了' }, USER), /交付契约不存在/);
 });
 
 test('Host-managed remote Wiki: normalize URL, auto-clone, remote pull, auto-push on approve, and staleness/deprecated lint', async (t) => {

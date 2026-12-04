@@ -224,7 +224,7 @@ test('v60 becomes v61: the library is exported, the columns arrive, and the tabl
   for (const gone of ['knowledge', 'knowledge_revision', 'knowledge_proposal', 'knowledge_evidence', 'knowledge_client', 'cross_project_ref']) {
     assert.equal(tables.includes(gone), false, `${gone} 应当已删除`);
   }
-  assert.equal(tables.includes('task_contract'), true, '任务契约必须留下');
+  assert.equal(tables.includes('task_contract'), false, '任务契约随 v63 退役');
   assert.equal(tables.includes('wiki_page'), true);
 
 
