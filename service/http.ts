@@ -112,7 +112,8 @@ import { createLandingTask, landableOf } from './land.ts';
 import type { VerdictRecord } from '../shared/review.ts';
 import { NodeAway, NodeCommandTimeout, NodeRefused, type Nodes } from './nodes.ts';
 import { protocolMismatchText, NODE_HOLD_HEADER, NODE_LEAD_TOOLS_PREFIX, NODE_PROTOCOL, NODE_RELEASE_PATH, NODE_RELEASE_PACKAGE_PATH, NODE_RELEASE_SHA256_HEADER, NODE_RELEASE_VERSION_HEADER, NODE_SKILLS_PACKAGE_PREFIX } from '../shared/node-protocol.ts';
-import type { NodeCredentialAnswer, NodeExecutorStatus, NodeFacts, NodePollAnswer, NodeReleaseAnswer, NodeStartResult, NodeRunSummary, NodeSkillsManifest } from '../shared/node-protocol.ts';
+import type { NodeCredentialAnswer, NodeExecutorStatus, NodeFacts, NodeHandoverServiceResult, NodePollAnswer, NodeReleaseAnswer, NodeStartResult, NodeRunSummary, NodeSkillsManifest } from '../shared/node-protocol.ts';
+import { isHandoverEligibleSystemdNodeService } from '../shared/service-manager.ts';
 import type { LeadTurnAuth } from './lead-turn-auth.ts';
 import type { RemoteLeadTurns } from './remote-lead-turns.ts';
 import type { Models } from './models.ts';
@@ -242,23 +243,27 @@ interface Asked {
 export type Route = { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string } & (
   // `ifShown`: taken only by a request that shows a token. One without is left to the
   // row for browsers further down.
-  | { token: () => string | readonly string[] | undefined; ifShown?: true; anonymous?: never; node?: never; wiki?: never; inbound?: never; outside?: never; handle(asked: Asked): unknown }
-  | { anonymous: true; token?: never; node?: never; wiki?: never; inbound?: never; outside?: true; handle(asked: Asked): unknown }
+  | { token: () => string | readonly string[] | undefined; ifShown?: true; anonymous?: never; node?: never; nodeRelease?: never; wiki?: never; inbound?: never; outside?: never; handle(asked: Asked): unknown }
+  | { anonymous: true; token?: never; node?: never; nodeRelease?: never; wiki?: never; inbound?: never; outside?: true; handle(asked: Asked): unknown }
   // A Wiki MCP client on this machine (docs/design/knowledge-and-skills.md §4.3): the Wiki token a
   // Run was given, from the loopback only, on the inside listener only — the type cannot mark it
   // outside. It opens the four Wiki tools and nothing else; a machine elsewhere reaches the
   // same tools through its node channel.
-  | { wiki: true; token?: never; anonymous?: never; node?: never; inbound?: never; outside?: never; handle(asked: Asked & { runSession: RunKnowledgeSession }): unknown }
+  | { wiki: true; token?: never; anonymous?: never; node?: never; nodeRelease?: never; inbound?: never; outside?: never; handle(asked: Asked & { runSession: RunKnowledgeSession }): unknown }
   // A machine's own client. Reachable from the internet, which is the point, and open to
   // no other kind of caller: neither a console cookie nor this machine's own token is
   // looked at here (nodes.md §5.3).
-  | { node: true; outside: true; token?: never; anonymous?: never; wiki?: never; inbound?: never; handle(asked: Asked & { node: MachineRecord }): unknown }
+  | { node: true; outside: true; token?: never; anonymous?: never; nodeRelease?: never; wiki?: never; inbound?: never; handle(asked: Asked & { node: MachineRecord }): unknown }
+  // Read-only release lookup/download routes: accept either a registered machine token or an
+  // active (non-revoked, non-expired) pool enrollment token (`typ_...`) for pre-join bootstrap.
+  // When authenticated with a pool token, `node` is `null` and handlers MUST perform zero writes.
+  | { nodeRelease: true; outside: true; token?: never; anonymous?: never; node?: never; wiki?: never; inbound?: never; handle(asked: Asked & { node: MachineRecord | null }): unknown }
   // An inbound source's entrance (docs/design/triggers.md §2.2): its signature is its one
   // authentication, checked by the handler. Nothing else a request shows is looked at here — no
   // console cookie, no token of this machine or of the Router — and it opens nothing else.
-  | { inbound: true; outside: true; token?: never; anonymous?: never; node?: never; wiki?: never; handle(asked: Asked): unknown }
+  | { inbound: true; outside: true; token?: never; anonymous?: never; node?: never; nodeRelease?: never; wiki?: never; handle(asked: Asked): unknown }
   // The rest are for a browser that is signed in.
-  | { anonymous?: never; token?: never; node?: never; wiki?: never; inbound?: never; outside?: true; handle(asked: Asked & { visitor: Visitor }): unknown }
+  | { anonymous?: never; token?: never; node?: never; nodeRelease?: never; wiki?: never; inbound?: never; outside?: true; handle(asked: Asked & { visitor: Visitor }): unknown }
 );
 
 // `:name` stands for one segment of the path, `:name(...)` for what the pattern in the
@@ -271,6 +276,8 @@ function pathPattern(path: string): RegExp {
 // check and the handler both know what they have.
 type NodeRoute = Extract<Route, { node: true }>;
 const isNodeRoute = (route: Route): route is NodeRoute => (route as { node?: true }).node === true;
+type NodeReleaseRoute = Extract<Route, { nodeRelease: true }>;
+const isNodeReleaseRoute = (route: Route): route is NodeReleaseRoute => (route as { nodeRelease?: true }).nodeRelease === true;
 type WikiRoute = Extract<Route, { wiki: true }>;
 const isWikiRoute = (route: Route): route is WikiRoute => (route as { wiki?: true }).wiki === true;
 type InboundRoute = Extract<Route, { inbound: true }>;
@@ -278,7 +285,7 @@ const isInboundRoute = (route: Route): route is InboundRoute => (route as { inbo
 
 // How a route tells who may call it, for the list of what can be reached.
 const authOf = (route: Route): 'token' | 'anonymous' | 'wiki' | 'node' | 'signature' | 'login' =>
-  route.token ? 'token' : route.anonymous ? 'anonymous' : isWikiRoute(route) ? 'wiki' : isNodeRoute(route) ? 'node' : isInboundRoute(route) ? 'signature' : 'login';
+  route.token ? 'token' : route.anonymous ? 'anonymous' : isWikiRoute(route) ? 'wiki' : (isNodeRoute(route) || isNodeReleaseRoute(route)) ? 'node' : isInboundRoute(route) ? 'signature' : 'login';
 
 // What an inbound caller is answered when its request is not accepted (§2.2, §4): a full queue and
 // a rate reached are "later", which a retry with the same event id may get past; so is a paused project.
@@ -5046,9 +5053,14 @@ export function createHttp(options: HttpOptions) {
   // host, and is told which version to run and where its package is (nodes.md §1.4). FROZEN
   // (shared/node-protocol.ts): no protocol check here — this is the way a client whose protocol
   // is refused finds out what to move to.
-  async function nodeReleaseReport({ request, response, node }: Asked & { node: MachineRecord }): Promise<void> {
-    const body = await readJson(request);
-    options.nodes.noteRelease(node.id, body);
+  async function nodeReleaseReport({ request, response, node }: Asked & { node: MachineRecord | null }): Promise<void> {
+    if (node !== null) {
+      const body = await readJson(request);
+      options.nodes.noteRelease(node.id, body);
+    } else {
+      // Pool enrollment tokens get strictly read-only release metadata with zero host-side mutation.
+      request.resume();
+    }
     const answer: NodeReleaseAnswer = options.nodeRelease === undefined
       ? { version: options.releases.version, package: null, why: '这台主机没有可下发的发布包', check_every_ms: options.nodeReleaseCheckMs() }
       : await options.nodeRelease.answer();
@@ -5133,7 +5145,7 @@ export function createHttp(options: HttpOptions) {
 
   // The same package, as bytes. The client asked about it first and comes here only when it
   // was given a digest and a size.
-  async function nodeReleasePackage({ response }: Asked & { node: MachineRecord }): Promise<void> {
+  async function nodeReleasePackage({ response }: Asked & { node: MachineRecord | null }): Promise<void> {
     const held = options.nodeRelease === undefined ? { why: '这台主机没有可下发的发布包' } : await options.nodeRelease.package();
     if ('why' in held) throw new HttpError(409, `主机没有可下发的发布包：${held.why}`);
     const body = await readFile(held.file);
@@ -5249,6 +5261,95 @@ export function createHttp(options: HttpOptions) {
   }
 
   const DIR_COMMAND_TIMEOUT_MS = 15_000;
+  const HANDOVER_COMMAND_TIMEOUT_MS = 15_000;
+
+  async function handoverMachineService(response: ServerResponse, id: string): Promise<void> {
+    requireSteady('移交节点 systemd 托管');
+    const machine = options.machines.get(id);
+    if (!machine) throw new HttpError(404, `机器不存在：${id}`);
+    if (!options.nodes.send) throw new HttpError(503, '这个服务不支持远程移交 systemd 托管');
+    if (!options.nodes.connected(machine.id)) {
+      throw new HttpError(409, `机器 ${machine.id} 当前不在线，无法移交 systemd 托管`);
+    }
+    if (machine.ephemeral) {
+      throw new HttpError(409, `机器 ${machine.id} 是临时节点，不支持移交常驻 systemd 托管`);
+    }
+    if (machine.transport === 'ssh_bridge') {
+      throw new HttpError(409, `机器 ${machine.id} 是 SSH 桥接节点，不支持移交本地 systemd 托管`);
+    }
+    const sm = options.nodes.reportedServiceManager(machine.id);
+    const nodeService = sm?.services.find((service) => service.role === 'node');
+    if (!nodeService) {
+      throw new HttpError(409, `机器 ${machine.id} 尚未上报节点系统服务状态，暂无法移交 systemd 托管`);
+    }
+    if (nodeService.manager !== 'systemd') {
+      throw new HttpError(409, `机器 ${machine.id} 的系统服务管理器不是 Linux systemd，不支持远程移交`);
+    }
+    if (nodeService.problem) {
+      throw new HttpError(409, `机器 ${machine.id} 的 systemd 服务状态存在异常（${nodeService.problem.message}），无法移交`);
+    }
+    if (nodeService.installed !== true) {
+      throw new HttpError(409, `机器 ${machine.id} 尚未安装节点 systemd 用户服务，请先在本机运行 tycho node service install`);
+    }
+    if (nodeService.running === true) {
+      throw new HttpError(409, `机器 ${machine.id} 已由 systemd 托管运行中，无需移交`);
+    }
+    if (!isHandoverEligibleSystemdNodeService(nodeService, true)) {
+      throw new HttpError(409, `机器 ${machine.id} 的 systemd 服务运行状态未知，暂无法移交`);
+    }
+    const rounds = ledger.roundsOn(machine.id);
+    if (rounds.active > 0) {
+      throw new HttpError(409, `机器 ${machine.id} 当前有 ${rounds.active} 个任务轮次正在运行，请等待空闲后再移交 systemd 托管`);
+    }
+    let raw: unknown;
+    try {
+      // Strictly zero-argument closed-set command; never forward caller-supplied fields.
+      raw = await options.nodes.send(machine.id, { kind: 'handover_service' }, HANDOVER_COMMAND_TIMEOUT_MS);
+    } catch (error) {
+      if (error instanceof NodeAway) throw new HttpError(409, `机器 ${machine.id} 已断开连接，无法移交 systemd 托管`);
+      if (error instanceof NodeCommandTimeout) {
+        throw new HttpError(504, `机器 ${machine.id} 移交响应超时；如节点已触发退出，请等待片刻刷新确认`);
+      }
+      if (error instanceof NodeRefused) {
+        if (error.message.includes('不认识的命令')) {
+          throw new HttpError(501, `机器 ${machine.id} 的客户端版本较旧，尚未支持远程移交 systemd 托管，请先升级节点版本后重试`);
+        }
+        throw new InputError(error.message);
+      }
+      throw error;
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new HttpError(502, `机器 ${machine.id} 返回的移交结果格式无效`);
+    }
+    const result = raw as Partial<NodeHandoverServiceResult>;
+    if (result.ok !== true || result.handed_over !== true) {
+      const detail = typeof result.error === 'string' && result.error.trim() !== ''
+        ? result.error.trim()
+        : `机器 ${machine.id} 拒绝移交 systemd 托管`;
+      if (result.reason === 'permission_denied') throw new HttpError(403, detail);
+      if (result.reason === 'unsupported') throw new HttpError(501, detail);
+      if (result.reason === 'invalid_arguments') throw new InputError(detail);
+      if (
+        result.busy === true
+        || result.reason === 'busy'
+        || result.reason === 'already_managed'
+        || result.reason === 'not_installed'
+        || result.reason === 'ownership_conflict'
+        || result.reason === 'unavailable'
+      ) {
+        throw new HttpError(409, detail);
+      }
+      throw new HttpError(500, detail);
+    }
+    ledger.noteAction('machine.handover_service', { actor: CONSOLE_ACTOR });
+    stream.publish('changed', {});
+    sendJson(response, 200, {
+      ok: true,
+      handed_over: true,
+      machine_id: machine.id,
+      unit: typeof result.unit === 'string' ? result.unit : null,
+    });
+  }
 
   async function runMachineDirCommand(uid: string, command: { kind: 'browse_dirs'; path?: string; show_hidden?: boolean } | { kind: 'create_dir'; parent: string; name: string } | { kind: 'rename_dir'; path: string; name: string }): Promise<unknown> {
     const machine = ledger.listMachines().find((each) => each.uid === uid);
@@ -6231,6 +6332,7 @@ export function createHttp(options: HttpOptions) {
     },
     { method: 'DELETE', path: '/api/invites/:id', outside: true, handle: revokeInvite },
     { method: 'POST', path: '/api/machines/:id/check', outside: true, handle: ({ response, params }) => checkMachine(response, accountId(params[0]!)) },
+    { method: 'POST', path: '/api/machines/:id/handover-service', outside: true, handle: ({ response, params }) => handoverMachineService(response, accountId(params[0]!)) },
     { method: 'PUT', path: '/api/machines/:id', outside: true, handle: ({ request, response, params }) => putMachine(request, response, accountId(params[0]!)) },
     { method: 'DELETE', path: '/api/machines/:id', outside: true, handle: ({ response, url, params }) => deleteMachine(response, accountId(params[0]!), url.searchParams.get('confirm') === '1') },
     // The machines that come back by themselves (nodes.md §8.2). `join` is the only node
@@ -6247,9 +6349,10 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: `${NODE_LEAD_TOOLS_PREFIX}/call`, anonymous: true, outside: true, handle: nodeLeadToolsCall },
     { method: 'POST', path: '/api/node/leave', node: true, outside: true, handle: nodeLeave },
     // FROZEN (nodes.md §1.4, shared/node-protocol.ts): no protocol check, and the shapes never
-    // change. They are how a client whose protocol is refused finds and fetches the version.
-    { method: 'POST', path: NODE_RELEASE_PATH, node: true, outside: true, handle: nodeReleaseReport },
-    { method: 'GET', path: NODE_RELEASE_PACKAGE_PATH, node: true, outside: true, handle: nodeReleasePackage },
+    // change. They are how a client whose protocol is refused finds and fetches the version,
+    // and also let a pool node holding an active `typ_...` token read-only align before `join`.
+    { method: 'POST', path: NODE_RELEASE_PATH, nodeRelease: true, outside: true, handle: nodeReleaseReport },
+    { method: 'GET', path: NODE_RELEASE_PACKAGE_PATH, nodeRelease: true, outside: true, handle: nodeReleasePackage },
     { method: 'GET', path: `${NODE_SKILLS_PACKAGE_PREFIX}/:slug`, node: true, outside: true, handle: nodeSkillPackage },
     // What the owner does about them from the console.
     { method: 'GET', path: '/api/node/joins', outside: true, handle: listJoins },
@@ -7135,6 +7238,20 @@ export function createHttp(options: HttpOptions) {
       }
       return;
     }
+    if (found && isNodeReleaseRoute(found.route)) {
+      const header = request.headers.authorization ?? '';
+      const bearer = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+      const machine = bearer ? options.nodes.authenticate(bearer) : undefined;
+      if (machine) {
+        await found.route.handle({ ...asked, node: machine });
+        return;
+      }
+      if (bearer && ledger.nodePools?.hasValidPoolToken(bearer, (options.now ?? Date.now)())) {
+        await found.route.handle({ ...asked, node: null });
+        return;
+      }
+      throw new HttpError(401, '节点令牌或算力池接入凭据无效、已撤销或已过期');
+    }
     if (found && isNodeRoute(found.route)) {
       const nodeRoute = found.route;
       // §5.3: this group takes a node token and nothing else. A console cookie is not
@@ -7175,7 +7292,7 @@ export function createHttp(options: HttpOptions) {
         }
       }
     }
-    if (found && !isNodeRoute(found.route) && !isWikiRoute(found.route) && !isInboundRoute(found.route)) {
+    if (found && !isNodeRoute(found.route) && !isNodeReleaseRoute(found.route) && !isWikiRoute(found.route) && !isInboundRoute(found.route)) {
       const browserRoute = found.route;
       await browserRoute.handle({ ...asked, visitor });
       return;

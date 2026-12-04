@@ -90,6 +90,7 @@ export async function consoleApp(
     remoteLeadTurns?: HttpOptions['remoteLeadTurns'];
     hostUpdate?: HttpOptions['hostUpdate'];
     executorUpdates?: HttpOptions['executorUpdates'];
+    nodeRelease?: HttpOptions['nodeRelease'];
     skillsManifestOps?: HttpOptions['skillsManifestOps'];
   } = {},
 ) {
@@ -259,6 +260,7 @@ export async function consoleApp(
     ...(options.remoteLeadTurns ? { remoteLeadTurns: options.remoteLeadTurns } : {}),
     ...(options.hostUpdate ? { hostUpdate: options.hostUpdate } : {}),
     ...(options.executorUpdates ? { executorUpdates: options.executorUpdates } : {}),
+    ...(options.nodeRelease ? { nodeRelease: options.nodeRelease } : {}),
     inbounds,
     skillFolder: join(f.dir, 'skills'),
     wecomSecret: {

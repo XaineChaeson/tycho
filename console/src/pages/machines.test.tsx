@@ -972,11 +972,106 @@ test('system service observations distinguish stopped, unknown, offline history 
   const unmanagedCard = p.target('机器 unmanaged')!;
   expect(unmanagedCard.textContent).toContain('当前为非 systemd 托管进程在线（开机自启未接管）');
   expect(unmanagedCard.textContent).not.toContain('已安装，未运行');
+  expect(within(unmanagedCard).getByRole('button', { name: '交回 systemd 托管' })).toBeInTheDocument();
   const unknown = within(p.target('机器 unknown')!).getByLabelText('unknown 的系统服务');
   expect(unknown.textContent).toContain('已安装，运行状态未知');
   expect(unknown.textContent).toContain('当前用户无权读取系统服务状态');
   expect(unknown.textContent).not.toContain('未安装');
   expect(within(p.target('机器 old')!).getByLabelText('old 的系统服务').textContent).toContain('机器尚未报告系统服务状态');
+});
+
+test('handover to systemd button renders only for eligible resident Linux systemd node services and reports confirm, loading, success, and errors', async () => {
+  const observed_at = '2026-12-04T00:00:00.000Z';
+  let pendingHandover: ReturnType<typeof deferred<unknown>> | undefined;
+  const handoverCalls: string[] = [];
+  const p = await machinesApp(
+    (call) => {
+      if (call.method === 'POST' && call.path.endsWith('/handover-service')) {
+        handoverCalls.push(call.path);
+        pendingHandover = deferred<unknown>();
+        return pendingHandover.promise;
+      }
+      return undefined;
+    },
+    undefined,
+    () => [
+      nodeMachine('eligible', {
+        connected: true,
+        service_manager: {
+          observed_at,
+          services: [{ role: 'node', manager: 'systemd', entry: 'tycho-node', installed: true, enabled: true, running: false, main_pid: null }],
+        },
+      }),
+      nodeMachine('host-only', {
+        connected: true,
+        service_manager: {
+          observed_at,
+          services: [{ role: 'host', manager: 'systemd', entry: 'tycho', installed: true, enabled: true, running: false, main_pid: null }],
+        },
+      }),
+      nodeMachine('mac-box', {
+        connected: true,
+        service_manager: {
+          observed_at,
+          services: [{ role: 'node', manager: 'launchd', entry: 'tycho-node', installed: true, enabled: true, running: false, main_pid: null }],
+        },
+      }),
+      nodeMachine('ephemeral-box', {
+        connected: true,
+        ephemeral: true,
+        service_manager: {
+          observed_at,
+          services: [{ role: 'node', manager: 'systemd', entry: 'tycho-node', installed: true, enabled: true, running: false, main_pid: null }],
+        },
+      }),
+      {
+        ...nodeMachine('bridge-box', {
+          connected: true,
+          service_manager: {
+            observed_at,
+            services: [{ role: 'node', manager: 'systemd', entry: 'tycho-node', installed: true, enabled: true, running: false, main_pid: null }],
+          },
+        }),
+        transport: 'ssh_bridge',
+      },
+      nodeMachine('managed-box', {
+        connected: true,
+        service_manager: {
+          observed_at,
+          services: [{ role: 'node', manager: 'systemd', entry: 'tycho-node', installed: true, enabled: true, running: true, main_pid: 42 }],
+        },
+      }),
+    ],
+  );
+
+  // Ineligible machines must never display the handover button.
+  for (const name of ['host-only', 'mac-box', 'ephemeral-box', 'bridge-box', 'managed-box']) {
+    expect(within(p.target(`机器 ${name}`)!).queryByRole('button', { name: '交回 systemd 托管' })).toBeNull();
+  }
+
+  // Eligible machine: open confirmation dialog, test error feedback, then retry to success.
+  const card = p.target('机器 eligible')!;
+  await p.user.click(within(card).getByRole('button', { name: '交回 systemd 托管' }));
+  const dialog = await screen.findByRole('alertdialog');
+  expect(dialog.textContent).toContain('将 eligible 交回 systemd 托管');
+  await p.user.click(within(dialog).getByRole('button', { name: '确认交回托管' }));
+  expect(handoverCalls).toEqual(['/api/machines/eligible/handover-service']);
+  expect(within(dialog).getByRole('button', { name: '正在移交…' })).toBeDisabled();
+
+  // First attempt fails with 501 (older node version).
+  pendingHandover!.reject(refusal('机器 eligible 的客户端版本较旧，请先升级节点版本后重试', 501));
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent('请先升级节点版本后重试');
+
+  // Dismiss dialog -> failure remains visible inline.
+  await p.user.click(within(dialog).getByRole('button', { name: '取消' }));
+  expect(await within(card).findByRole('alert')).toHaveTextContent('请先升级节点版本后重试');
+
+  // Retry -> 200 success closes dialog and shows unit feedback.
+  await p.user.click(within(card).getByRole('button', { name: '交回 systemd 托管' }));
+  const retryDialog = await screen.findByRole('alertdialog');
+  await p.user.click(within(retryDialog).getByRole('button', { name: '确认交回托管' }));
+  pendingHandover!.resolve({ ok: true, handed_over: true, machine_id: 'eligible', unit: 'tycho-node-deadbeef01234567.service' });
+  expect(await within(card).findByRole('status')).toHaveTextContent('tycho-node-deadbeef01234567.service');
 });
 
 test('master-detail fleet rail filters by status and search, switches machines by click or arrow keys, and opens detail sheet on narrow screens', async () => {

@@ -363,6 +363,35 @@ interface NodeRetire {
   kind: 'retire';
 }
 
+// Hand this resident Linux node client's single-identity lock back over to its own installed
+// `systemd --user` node unit once idle. Strictly zero-argument closed-set command: the node
+// resolves only its own unambiguously owned node unit from local installation metadata and
+// never touches any host unit or host-supplied path/name.
+export interface NodeHandoverService {
+  id: string;
+  kind: 'handover_service';
+}
+
+export type HandoverServiceReason =
+  | 'invalid_arguments'
+  | 'unsupported'
+  | 'not_installed'
+  | 'already_managed'
+  | 'ownership_conflict'
+  | 'permission_denied'
+  | 'busy'
+  | 'unavailable'
+  | 'failed';
+
+export interface NodeHandoverServiceResult {
+  ok: boolean;
+  handed_over: boolean;
+  unit?: string;
+  busy?: boolean;
+  reason?: HandoverServiceReason;
+  error?: string;
+}
+
 // Run this executor's own sign-in on this machine (docs/design/native-login.md): the command is
 // the one its adapter on the machine declares, never one the host sends. Answered as soon as it
 // is started; what becomes of it rides the polls (`sign_ins`). A machine that cannot run it says
@@ -578,6 +607,7 @@ export type NodeCommand =
   | NodeDropTaskCode
   | NodeProbe
   | NodeRetire
+  | NodeHandoverService
   | NodeSignInCommand
   | NodeSignInCancel
   | NodeSignInCode

@@ -21,7 +21,7 @@ import { prepareOwnerOnlyDirectory, writeOwnerOnly } from '../service/secrets.ts
 import { artifactSubpathIsUsable } from '../service/releases.ts';
 import type { ServiceManagerReport } from '../shared/service-manager.ts';
 import type {
-  NodeArtifact, NodeCommand, NodeCredentialAnswer, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeFileHash, NodeJoinAnswer, NodeJoinRequest,
+  NodeArtifact, NodeCommand, NodeCredentialAnswer, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeFileHash, NodeHandoverServiceResult, NodeJoinAnswer, NodeJoinRequest,
   NodeLeadTurnCredentialAnswer, NodePollAnswer, NodePollRequest, NodePoolJoin, NodeQuotaStatus, NodeRange, NodeReportRequest, NodeSkillsManifest, NodeSkillsReport, NodeSnapshot, NodeStart, NodeStartResult, NodeState, NodeStopResult, NodeUpdateExecutorResult, OutputRelease,
 } from '../shared/node-protocol.ts';
 import { HOST_URL_ENV, JOIN_MATERIALS_ENV, NODE_ARTIFACT_MAX_DEPTH, NODE_ARTIFACT_MAX_ENTRIES, NODE_CHUNK_BYTES, NODE_HOLD_HEADER, NODE_POLL_MARGIN_MS, NODE_PROTOCOL, NODE_SKILLS_PACKAGE_PREFIX, signInEnded, wayProblem } from '../shared/node-protocol.ts';
@@ -243,6 +243,9 @@ export interface NodeBridgeBackend {
 
 interface ClientOptions {
   serviceManager?: () => ServiceManagerReport | undefined;
+  // Strictly zero-argument callback to hand this resident Linux node client back over to its
+  // own unambiguously owned `systemd --user` node unit once idle.
+  handoverService?: () => Promise<NodeHandoverServiceResult> | NodeHandoverServiceResult;
   dataDir: string;
   origin: string;
   token: string;
@@ -688,6 +691,12 @@ export function createClient(options: ClientOptions) {
   // Told by the host that this machine's work is over (an ephemeral machine whose task has
   // ended): it answers, leaves, and stops polling. True once the leave has been taken.
   let retired = false;
+  // Set while executing `handover_service` so no concurrent `start` or `lead_turn_start` slips
+  // in and the poll loop waits for the decision before issuing another poll.
+  let handingOver = false;
+  let handedOver = false;
+  let handoverPending: Promise<void> | null = null;
+  let activePollCommands = 0;
 
   // A path the host sent is relative to this machine's data directory, and stays inside
   // it: nothing here takes an absolute path or a way out of the tree.
@@ -840,6 +849,16 @@ export function createClient(options: ClientOptions) {
   const updatingExecutors = new Set<string>();
 
   async function start(command: NodeStart): Promise<NodeStartResult> {
+    if (handingOver) {
+      return {
+        code: 2,
+        confirmed: false,
+        pid: null,
+        started_at: null,
+        not_started_phase: 'launch',
+        error: '本机正在交回 systemd 托管，暂不启动新轮次',
+      };
+    }
     if (updatingExecutors.size > 0) {
       return {
         code: 2,
@@ -1021,6 +1040,71 @@ export function createClient(options: ClientOptions) {
       // goes out once the answer has (see pollLoop).
       case 'retire':
         return { leaving: true };
+      // Controlled zero-argument closed-set command: hand an idle, unmanaged resident Linux node
+      // back to its own `systemd --user` node unit via a detached transient unit.
+      case 'handover_service': {
+        const extraKeys = Object.keys(command).filter((key) => key !== 'id' && key !== 'kind');
+        if (extraKeys.length > 0) {
+          throw new Error('handover_service 不接受任何参数');
+        }
+        if (handingOver || handedOver) {
+          return {
+            ok: false,
+            handed_over: false,
+            busy: true,
+            reason: 'busy',
+            error: '本机正在执行 systemd 托管移交，请勿重复发起',
+          } satisfies NodeHandoverServiceResult;
+        }
+        if (options.backend !== undefined) {
+          return {
+            ok: false,
+            handed_over: false,
+            reason: 'unsupported',
+            error: 'SSH 桥接节点不支持移交本地 systemd 托管',
+          } satisfies NodeHandoverServiceResult;
+        }
+        if (options.handoverService === undefined) {
+          return {
+            ok: false,
+            handed_over: false,
+            reason: 'unsupported',
+            error: '当前运行模式不支持远程移交 systemd 托管',
+          } satisfies NodeHandoverServiceResult;
+        }
+        handingOver = true;
+        try {
+          const otherCommands = Math.max(0, activePollCommands - 1);
+          const busyState = await releaseBusy();
+          const activeTotal = busyState.runs + startingLeads.size;
+          if (activeTotal > 0 || busyState.signIns > 0 || updatingExecutors.size > 0 || otherCommands > 0) {
+            handingOver = false;
+            return {
+              ok: false,
+              handed_over: false,
+              busy: true,
+              reason: 'busy',
+              error: activeTotal > 0
+                ? `本机当前有 ${activeTotal} 个活跃任务或分管回合正在运行，已拒绝移交（绝不强杀在跑轮次）`
+                : busyState.signIns > 0
+                  ? '本机有登录流程正在进行，请等待结束后再移交'
+                  : updatingExecutors.size > 0
+                    ? `本机正在更新执行器（${[...updatingExecutors].join(', ')}），请等待结束后再移交`
+                    : '本机尚有其他控制命令正在执行，请稍后重试',
+            } satisfies NodeHandoverServiceResult;
+          }
+          const outcome = await options.handoverService();
+          if (outcome.ok === true && outcome.handed_over === true) {
+            handedOver = true;
+          } else {
+            handingOver = false;
+          }
+          return outcome;
+        } catch (error) {
+          handingOver = false;
+          throw error;
+        }
+      }
       // An executor's own sign-in, by name: the command is this machine's adapter's, and of what
       // the host sent only the id, the executor and the limit are read.
       case 'sign_in':
@@ -1114,6 +1198,15 @@ export function createClient(options: ClientOptions) {
         }
       }
       case 'lead_turn_start': {
+        if (handingOver) {
+          return {
+            started: false,
+            turn_id: command.turn_id,
+            pid: null,
+            not_started_phase: 'launch',
+            error: '本机正在交回 systemd 托管，暂不启动分管回合',
+          };
+        }
         if (updatingExecutors.size > 0) {
           return {
             started: false,
@@ -1320,6 +1413,10 @@ export function createClient(options: ClientOptions) {
       signIns: signIns.report().filter((each) => !signInEnded(each.state)).length,
     });
     while (!signal.aborted && !options.stopped?.()) {
+      if (handoverPending !== null) {
+        await handoverPending;
+        if (signal.aborted || options.stopped?.() || handedOver) return;
+      }
       let answer: NodePollAnswer;
       try {
         void output.refresh();
@@ -1436,14 +1533,19 @@ export function createClient(options: ClientOptions) {
         };
         trace('received');
         let mayHaveStartedRun = command.kind === 'start';
+        activePollCommands += 1;
         const job = (async () => {
           let report: Omit<NodeReportRequest, 'protocol'>;
+          let handoverScheduled = false;
           try {
             const result = await execute(command);
             if (command.kind === 'start') {
               const { code } = result as NodeStartResult;
               mayHaveStartedRun = code !== 2;
               if (code === 0) oneShotStarted = true;
+            } else if (command.kind === 'handover_service') {
+              handoverScheduled = (result as NodeHandoverServiceResult)?.ok === true
+                && (result as NodeHandoverServiceResult)?.handed_over === true;
             }
             report = { command_id: command.id, ok: true, result };
           } catch (error) {
@@ -1460,9 +1562,15 @@ export function createClient(options: ClientOptions) {
             }
           } catch {
             trace('report_unconfirmed');
+          } finally {
+            // Once the transient systemd unit is accepted, release the lock and exit 0 even if
+            // the report POST encountered a transient network error.
+            if (handoverScheduled) leaving.abort();
           }
         })().finally(() => {
+          activePollCommands = Math.max(0, activePollCommands - 1);
           inFlight.delete(job);
+          if (handoverPending === job) handoverPending = null;
           // This command's round, if any, began after the look that came with its poll
           // answer: the next survey must observe it before the machine can be idle.
           if (mayHaveStartedRun) {
@@ -1470,6 +1578,7 @@ export function createClient(options: ClientOptions) {
             void refresh();
           }
         });
+        if (command.kind === 'handover_service') handoverPending = job;
         inFlight.add(job);
       }
       // What it is waiting for, from the rounds and the command this poll carried. Only a
@@ -1574,6 +1683,10 @@ export function createClient(options: ClientOptions) {
 
     // Whether this client left because the host told it its work was over.
     retired: (): boolean => retired,
+
+    // Whether this client handed its single-identity lock back over to its own `systemd --user`
+    // node unit and should exit cleanly with code 0 (never SWAP_EXIT).
+    handedOver: (): boolean => handedOver,
 
     // Whether the client stopped so that its supervisor starts the version it installed
     // (docs/design/nodes.md §1.4): the process then leaves with SWAP_EXIT.

@@ -83,6 +83,12 @@ export function isUnmanagedOnlineService(service: ServiceObservation, connected:
   return connected === true && !service.problem && service.installed === true && service.running === false;
 }
 
+// Remote handover targets strictly the machine's own Linux `systemd --user` node unit when
+// an unmanaged client process is online; host units and other service managers are excluded.
+export function isHandoverEligibleSystemdNodeService(service: ServiceObservation, connected: boolean | undefined): boolean {
+  return service.role === 'node' && service.manager === 'systemd' && isUnmanagedOnlineService(service, connected);
+}
+
 export function serviceObservationText(service: ServiceObservation, options?: ServiceObservationOptions): string {
   const role = service.role === 'node' ? t('sh.serviceManager.role.node') : t('sh.serviceManager.role.host');
   const manager = SERVICE_MANAGER_LABELS[service.manager];

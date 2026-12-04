@@ -43,7 +43,7 @@ For a PR developed in a linked Git worktree, include its commit in the receipt s
 
 - **Bring your own CLIs & subscriptions** — Drives native `claude`, `codex`, `agy`, and `dsh` directly with their real tools, MCP servers, Git credentials, and subscriptions intact. Zero reimplemented agent loop; cross-executor capabilities (including mid-turn router steering on Codex `turn/steer` and Gemini `agy acp`, with explicit protocol declarations across all four adapters) are driven by the unified `ADAPTERS` contract rather than hardcoded executor checks. When a turn coalesces opening messages or absorbs confirmed mid-turn steered inputs, `/api/messages` and SSE project each input's confirmed `turn_message_id` from `message.take`, and the console anchors the turn's reply and task cards after its last confirmed visible input (keeping queued, requeued, and `unverified` messages unattached).
 - **One durable SQLite ledger** — Zero backend runtime dependencies (Node 24 + `node:sqlite`). Intent is persisted before execution, one active Run per task is enforced by unique index, and restarts reconcile reality instead of guessing.
-- **Compute pool health** — Machines and `list_pools` show each member’s Tycho version, update mode and managed HTTPS fetch capability. Installed resident clients follow the host when idle. Choose `--ephemeral` for short-lived clients whose image you update yourself.
+- **Compute pool health** — Machines and `list_pools` show each member’s Tycho version, update mode and managed HTTPS fetch capability. Installed resident clients follow the host when idle; unmanaged resident Linux nodes can hand their single-identity lock back to their own `systemd --user` node unit once idle via `tycho node service install --takeover` or the Console **Hand over to systemd** button (`handover_service`, zero arguments, never touches host units). Choose `--ephemeral` for short-lived pool containers whose runtime stays immutable, and pass `--sync-release-before-join` to align once against the host's SHA-256-verified release archive before `join` using the pool enrollment token (strictly read-only).
 - **Multi-machine fleet without inbound SSH** — Worker machines join outbound via `tycho node join` over HTTP/HTTPS. Works across Localhost, a 24×7 Public Cloud VPS, Tailscale, or NAT-traversal reverse tunnels (including SSH-over-WebSocket `:443`).
 - **Unified accounts pool & remaining-quota failover** — Group centralized managed accounts and per-machine local logins across the `light` and `standard` compute tiers with unified remaining-percentage 5h/7d telemetry, route-aware `P1 → P2` cooldown failover, project-level overrides, drop-in local quota plugins, and idle-safe fleet CLI upgrades.
 - **Pluggable IMs & event triggers** — Chat from built-in WeCom (WebSocket), Personal WeChat (QR), Feishu bridge, or any custom IM via signed `tycho-v1` + thread readback; automate routers with IANA-TZ Cron, transactional ledger events (`ready` / `accepted` / `merged` / `released`), and signed webhooks.
@@ -86,7 +86,7 @@ Put Nginx or Caddy HTTPS in front of `http://127.0.0.1:8787` (with `proxy_buffer
 
 ```bash
 tycho node join --to https://tycho.example.com
-tycho node service install
+tycho node service install          # add --takeover to stop an idle manual client and start systemd now
 ```
 
 <details>
