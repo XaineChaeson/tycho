@@ -202,6 +202,7 @@ title: 支付回调发版检查
 owner: router
 scope: ${paymentsId}
 status: active
+loading: resident
 ---
 
 先比较待发布版本与线上版本的回调重试参数，再回放一笔重复通知，核对它只入账一次。
