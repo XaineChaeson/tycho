@@ -39,12 +39,7 @@ function detectReleaseVersion(): string {
 
 const RELEASE_VERSION = detectReleaseVersion();
 
-function createDemoWikiRepo(repoDir: string): void {
-  mkdirSync(join(repoDir, 'env'), { recursive: true });
-  mkdirSync(join(repoDir, 'domains', 'payments'), { recursive: true });
-  mkdirSync(join(repoDir, 'playbooks'), { recursive: true });
-  mkdirSync(join(repoDir, 'raw'), { recursive: true });
-
+function createDemoWikiRepo(repoDir: string, paymentsId: string, platformId: string): void {
   const files: Record<string, string> = {
     'index.md': `---
 id: index
@@ -69,6 +64,7 @@ review_after: 2027-06-01
   - [[playbooks/cross-model-review]] — 跨模型独立审阅流程与交付证据规范
 - **领域隔离层（按项目显式授权目录前缀）**
   - [[domains/payments/webhook-backoff]] — EU 集群 Webhook 退避上限与幂等键设计
+- **项目目录**：在左侧展开「atlas-payments」或「tycho-core」，按标题查看项目手册。
 - **元规范**
   - [[SCHEMA]] — 目录分层、Frontmatter 元数据、巡检周期与人类锁定区块约定
 
@@ -200,6 +196,27 @@ review_after: 2027-06-01
 2. **边界与回滚**：核对异常路径、并发幂等性与向后兼容性。
 3. **知识沉淀**：确认通用经验已通过 \`write_wiki\` 提交待审，而不是留在本轮对话里。
 `,
+    [`projects/${paymentsId}/callback-release.md`]: `---
+id: callback-release
+title: 支付回调发版检查
+owner: router
+scope: ${paymentsId}
+status: active
+loading: resident
+---
+
+先比较待发布版本与线上版本的回调重试参数，再回放一笔重复通知，核对它只入账一次。
+`,
+    [`projects/${platformId}/runner-drain.md`]: `---
+id: runner-drain
+title: 执行机器下线检查
+owner: owner
+scope: ${platformId}
+status: active
+---
+
+下线前在「机器」页核对该机器已无活跃轮次，并确认其他机器仍能接手排队任务。
+`,
     'raw/scratch-notes.md': `# Scratchpad (auto-excluded)
 
 This raw draft file sits inside \`raw/\` and is intentionally excluded by Tycho's Wiki indexer.
@@ -207,7 +224,9 @@ This raw draft file sits inside \`raw/\` and is intentionally excluded by Tycho'
   };
 
   for (const [rel, content] of Object.entries(files)) {
-    writeFileSync(join(repoDir, rel), content, 'utf8');
+    const path = join(repoDir, rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, content, 'utf8');
   }
 
   const gitEnv = {
@@ -584,7 +603,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
 
     // 5. Seed REAL Git-backed Domain LLM Wiki Vault + Two-Level Visibility + Proposal + Patrol!
     const demoWikiDir = join(dataDir, 'demo-wiki-repo');
-    createDemoWikiRepo(demoWikiDir);
+    createDemoWikiRepo(demoWikiDir, p1, p2);
     const { vault: demoVault } = await ledger.wiki.createVault({
       name: 'Acme Domain Wiki',
       repo_path: demoWikiDir,
@@ -592,7 +611,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       description: '工程域架构规范、多机环境定位与跨项目排障手册（Host 唯一事实源）',
       auto_push: true,
       default_access: 'all_projects',
-      default_path_prefixes: ['env/', 'playbooks/'],
+      default_path_prefixes: ['env/', 'playbooks/', 'projects/{project_slug}/'],
       autoSync: true,
     }, USER);
     await ledger.wiki.grantProject(demoVault.id, {

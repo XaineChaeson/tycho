@@ -1,10 +1,12 @@
 // A successful HTTP status with HTML or a broken JSON body is not an empty API
 // object: keeping it as data crashes Home and hides the actual failed read.
+// An HTML upload refusal needs a size-limit hint, while the Host can give an exact reason.
 import { act, render, screen } from '@testing-library/react';
 import { Component, StrictMode, type ReactNode } from 'react';
 import { expect, test, vi } from 'vitest';
+import { getActiveLocale, setActiveLocale } from '@shared/i18n.ts';
 import { App } from '@/app';
-import { api, ApiError, session } from '@/lib/api';
+import { api, ApiError, session, uploadProjectFile } from '@/lib/api';
 import { serve, sources } from '@/test/harness';
 
 class RenderFailure extends Component<{ children: ReactNode }, { error: string | null }> {
@@ -46,6 +48,35 @@ test('an HTTP refusal still reports the server reason, and non-JSON errors keep 
   vi.stubGlobal('fetch', async () => new Response('<html>private proxy details</html>', { status: 502 }));
   await expect(api('/api/overview')).rejects.toBeInstanceOf(ApiError);
   await expect(api('/api/overview')).rejects.toMatchObject({ status: 502, message: '请求失败（502）' });
+});
+
+test.each([
+  ['zh-CN', /文件超过服务器或反向代理的请求体大小限制/],
+  ['en', /file exceeds the server or reverse proxy request body limit/],
+] as const)('an HTML upload 413 gives actionable size guidance in %s', async (locale, guidance) => {
+  const previous = getActiveLocale();
+  setActiveLocale(locale);
+  try {
+    vi.stubGlobal('fetch', async () => new Response('<html>proxy details</html>', {
+      status: 413,
+      headers: { 'Content-Type': 'text/html' },
+    }));
+    await expect(uploadProjectFile('p1', new File(['image'], 'shot.png'))).rejects.toMatchObject({
+      status: 413, body: {},
+      message: expect.stringMatching(guidance),
+    });
+    await expect(uploadProjectFile('p1', new File(['image'], 'shot.png'))).rejects.toThrow(/10 MiB.*15 MiB.*client_max_body_size/);
+  } finally {
+    setActiveLocale(previous);
+  }
+});
+
+test('a JSON upload 413 keeps the Host message and body', async () => {
+  const error = '图片大小不能超过 10 MiB';
+  vi.stubGlobal('fetch', async () => Response.json({ error }, { status: 413 }));
+  await expect(uploadProjectFile('p1', new File(['image'], 'shot.png'))).rejects.toMatchObject({
+    status: 413, message: error, body: { error },
+  });
 });
 
 

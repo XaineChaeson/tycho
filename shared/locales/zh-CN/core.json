@@ -251,6 +251,7 @@
   "core.api.loginRequired": "需要登录",
   "core.api.unreadableResponse": "服务返回的数据无法读取，请刷新页面重试。",
   "core.api.requestFailed": "请求失败（{status}）",
+  "core.api.requestBodyTooLarge": "文件超过服务器或反向代理的请求体大小限制。请检查单张图片（10 MiB）和单个文件（15 MiB）的上限，或请管理员检查反向代理的 client_max_body_size 设置。",
   "core.examples.ask1": "现在有哪些事在等我？",
   "core.examples.ask2": "把这周的进展整理一份给我",
   "core.examples.ask3": "这个仓库的测试为什么这么慢？查一查",

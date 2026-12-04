@@ -35,6 +35,7 @@ export async function api<T = unknown>(path: string, init?: RequestInit): Promis
     body = await response.json();
   } catch {
     if (response.ok) throw new ApiError(t('core.api.unreadableResponse'), response.status, {});
+    if (response.status === 413) throw new ApiError(t('core.api.requestBodyTooLarge'), response.status, {});
   }
   if (!response.ok) {
     const detail = body !== null && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : {};
