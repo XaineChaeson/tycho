@@ -26,6 +26,9 @@ function formatDefault(def: Definition): string {
   if (def.type === 'logins') {
     return def.default.length === 0 ? '`[]`（默认顺序）' : `\`${JSON.stringify(def.default)}\``;
   }
+  if (def.type === 'presets') {
+    return Object.keys(def.default).length === 0 ? '`{}`（默认不配置任何预设）' : `\`${JSON.stringify(def.default)}\``;
+  }
   if (typeof def.default === 'string') {
     return def.default === '' ? '`""`（留空）' : `\`${def.default}\``;
   }

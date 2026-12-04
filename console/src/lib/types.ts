@@ -341,9 +341,10 @@ export interface Task extends TaskSourceView {
   independent_review?: boolean | 0 | 1;
   review_focus?: string | null;
   owner_accept_required?: 0 | 1;
-  // The logins the Router asked to try first, with why, in the Router's order
-  // (roles-and-tiers.md). A preference: the tier's global order is the fallback.
-  prefer?: { login_ids: string[]; reason: string } | null;
+  // What the Task prefers beyond its tier, with why (roles-and-tiers.md): the executor to try
+  // first inside the slot that already won, and the retired Router login list kept for
+  // display. A preference, never a pin: the tier's global order is the fallback.
+  prefer?: { executor?: string; login_ids: string[]; reason: string } | null;
   wake_at?: string | null;
   created_at?: string;
   updated_at?: string;

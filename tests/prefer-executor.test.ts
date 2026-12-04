@@ -1,0 +1,320 @@
+// Guards against the soft executor preference (docs/design/roles-and-tiers.md) turning into a
+// pin: the slot that wins is still decided by the one `light`/`standard` P1/P2/off matrix and
+// its P1 -> P2 failover, and the preference only chooses inside that winning slot. A Task that
+// asks for an executor which is resting, at its ceiling, past the low-quota threshold, in a
+// stopped slot or without a machine must fall back to the rest of the slot in silence rather
+// than wait; a preference must never pull a P2 executor ahead of a healthy P1, never beat a
+// `login_id` pin or a resumed session's affinity, and an unknown historical `task.prefer`
+// value must be ignored rather than refused. And against the Router's arguments being a
+// second storage: `create_task`/`update_task` take `prefer_executor` into `task.prefer`.
+import './guard.ts';
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import { ADAPTERS } from '../adapters/all.ts';
+import type { Account, LoginStore } from '../runner/snapshot.ts';
+import { createDispatcher } from '../service/dispatcher.ts';
+import type { Ctx, RunRow } from '../service/ledger.ts';
+import type { Candidate, Wait } from '../service/pick.ts';
+import { pickLogin } from '../service/pick.ts';
+import { createTools } from '../service/tools.ts';
+import { parseTaskPrefer } from '../shared/tasks.ts';
+import { claudeTier, codexTier, DISPATCH_TUNED, DONE, dshTier, fixture, readOnlyEverywhere, tuned, USER } from './helpers.ts';
+
+const NOW = Date.parse('2026-12-04T01:00:00.000Z');
+const LATER = NOW + 60 * 60 * 1000;
+interface Options { now?: number; lead?: number; warnAt?: number; preferExecutor?: string }
+const OPTIONS = { now: NOW, lead: 1, warnAt: 0.85 };
+const of = (id: string, fields: Partial<Candidate> = {}): Candidate => ({ id, active: 0, ...fields });
+const pick = (candidates: Candidate[], options: Options = {}): string | Wait => {
+  const answer = pickLogin(candidates, { ...OPTIONS, ...options });
+  return 'pick' in answer ? answer.pick : answer.wait;
+};
+
+test('the executor a Task prefers wins inside the slot that already won, load or not', () => {
+  const both = [of('a', { executor: 'claude', usage: 0.1, slot: 1 }), of('b', { executor: 'codex', usage: 0.5, slot: 1 })];
+  assert.equal(pick(both), 'a', '不偏好时还是按用量挑');
+  assert.equal(pick(both, { preferExecutor: 'codex' }), 'b');
+  // Runs already going on the preferred login do not take it out of its own slot's pick.
+  const busy = [of('a', { executor: 'claude', active: 0, slot: 1 }), of('b', { executor: 'codex', active: 2, slot: 1 })];
+  assert.equal(pick(busy), 'a');
+  assert.equal(pick(busy, { preferExecutor: 'codex' }), 'b');
+  // The linear (no slots) order takes the same preference.
+  const linear = [of('a', { executor: 'claude' }), of('b', { executor: 'codex' })];
+  assert.equal(pick(linear, { preferExecutor: 'codex' }), 'b');
+});
+
+test('a preference below the winning slot never jumps ahead of it', () => {
+  const p1ThenP2 = [of('a', { executor: 'claude', usage: 0.2, slot: 1 }), of('b', { executor: 'codex', usage: 0.01, slot: 2 })];
+  assert.equal(pick(p1ThenP2, { preferExecutor: 'codex' }), 'a', 'P1 还有健康候选，P2 的偏好不越级');
+  // Only once P1 has nothing left does the preferred P2 login come up, ahead of its peers.
+  const p1Gone = [
+    of('a', { executor: 'claude', maxRuns: 0, slot: 1 }),
+    of('b', { executor: 'codex', usage: 0.01, slot: 2 }),
+    of('c', { executor: 'dsh', usage: 0, slot: 2 }),
+  ];
+  assert.equal(pick(p1Gone, { preferExecutor: 'codex' }), 'b');
+});
+
+test('a preference the winning slot cannot honour falls back to the slot in silence', () => {
+  const slot = (fields: Partial<Candidate> = {}): Candidate[] => [
+    of('a', { executor: 'claude' }),
+    of('b', { executor: 'codex', ...fields }),
+  ];
+  assert.equal(pick(slot({ restUntil: LATER }), { preferExecutor: 'codex' }), 'a', '冷却中退回常规挑选');
+  assert.equal(pick(slot({ maxRuns: 0 }), { preferExecutor: 'codex' }), 'a', '到并发上限退回常规挑选');
+  assert.equal(pick(slot({ noMachine: true }), { preferExecutor: 'codex' }), 'a', '停用槽位/没有机器退回常规挑选');
+  assert.equal(pick(slot({ usage: 0.95 }), { preferExecutor: 'codex' }), 'a', '过了低余量阈值退回常规挑选');
+  assert.equal(pick(slot(), { preferExecutor: 'gemini' }), 'a', '没有这个执行器的登录：静默退回');
+  // And it never makes the Task wait: with nothing fresh left, the near-limit login is taken
+  // as it would be without a preference.
+  assert.equal(pick(slot({ usage: 0.95 }), { preferExecutor: 'codex', warnAt: 0.5 }), 'a');
+  // When every login of the slot is past the threshold, the preference is a tiebreaker among
+  // them and no longer decides an order of preference over a fresh login — there is none.
+  assert.equal(
+    pick([of('a', { executor: 'claude', usage: 0.95 }), of('b', { executor: 'codex', usage: 0.96 })], { preferExecutor: 'codex' }),
+    'b',
+  );
+  assert.equal(
+    pick([of('a', { executor: 'claude', usage: 0.95 }), of('b', { executor: 'codex', usage: 0.96 })], { preferExecutor: 'gemini' }),
+    'a',
+  );
+});
+
+const A: Account = {
+  id: 'a', name: 'a', executor: 'claude',
+  tiers: { standard: claudeTier('/a.json'), light: claudeTier('/ad.json') },
+};
+const B: Account = { id: 'b', name: 'b', executor: 'codex', tiers: { standard: codexTier('standard'), light: codexTier('light') } };
+const C: Account = { id: 'c', name: 'c', executor: 'dsh', tiers: { standard: dshTier('standard'), light: dshTier('light') } };
+
+function setup(t: TestContext) {
+  const f = fixture(t);
+  for (const account of [A, B, C]) f.ledger.putAccount(account, USER, `ref-${account.id}`);
+  const store: LoginStore = {
+    get: (id) => f.ledger.getAccount(id) ?? f.ledger.getMachineLoginById(id),
+    list: () => [...f.ledger.listAccounts(), ...f.ledger.listMachineLogins()],
+  };
+  // The logins whose machines answer nothing right now.
+  const nowhere = new Set<string>();
+  const launched: RunRow[] = [];
+  const everywhere = readOnlyEverywhere({ get: (id) => f.ledger.getMachine(id), list: () => f.ledger.listMachines() });
+  const dispatcher = createDispatcher({
+    ...DISPATCH_TUNED,
+    usageWarnAt: () => 0.85,
+    runTimeoutMs: tuned('run.timeoutMs'),
+    ledger: f.ledger,
+    logins: store,
+    machines: everywhere.machines,
+    reported: everywhere.reported,
+    executors: ADAPTERS,
+    runner: {
+      findMachine: async (login, offered) => nowhere.has(login.id) ? undefined : offered[0],
+      launch: async (run) => { launched.push(run); },
+      watch: async () => {},
+      lostCandidates: () => [],
+      presume: async () => 'unknown',
+      sweep: async () => {},
+    },
+    log: () => {},
+  });
+  t.after(() => dispatcher.stop());
+  const slots = (p1: string[], p2: string[] = [], off: string[] = []): void => {
+    f.ledger.setTierDispatchSlots('standard', { p1, p2, off });
+  };
+  const make = (prefer?: { loginIds?: readonly string[]; reason?: string | null; executor?: string | null } | null, loginId?: string): string => {
+    const task = f.ledger.createTask({
+      projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过',
+      ...(prefer === undefined ? {} : { prefer }),
+      ...(loginId === undefined ? {} : { loginId }),
+    }, USER);
+    f.ledger.queueTask(task.id, USER);
+    return task.id;
+  };
+  return { f, dispatcher, store, nowhere, launched, slots, make };
+}
+
+test('the preferred executor is picked inside the winning slot even with more Runs going', async (t) => {
+  const { f, dispatcher, launched, slots, make } = setup(t);
+  slots([A.id, B.id]);
+  // One Round already out on the codex login of the same slot, and it stays running.
+  const busy = make(undefined, B.id);
+  await dispatcher.tick();
+  const running = launched.at(-1)!;
+  assert.equal(running.login_id, B.id);
+  assert.equal(f.ledger.placementOf(running.id), 'pinned');
+  f.ledger.markRunRunning(running.id);
+
+  // Without a preference the idle claude wins; with one, the codex login is tried first
+  // although it already holds a Round.
+  const plain = make();
+  await dispatcher.tick();
+  assert.equal(f.ledger.listRuns(plain).at(-1)!.login_id, A.id, '没有偏好时按最少并发挑');
+  const plainRun = f.ledger.listRuns(plain).at(-1)!;
+  f.ledger.markRunRunning(plainRun.id);
+  f.ledger.settleRun(plainRun.id, 0, DONE);
+
+  const preferred = make({ executor: 'codex' });
+  await dispatcher.tick();
+  const chosen = f.ledger.listRuns(preferred).at(-1)!;
+  assert.equal(chosen.login_id, B.id, '偏好命中时即使它的并发更高也先试它');
+  assert.equal(f.ledger.placementOf(chosen.id), 'order');
+  assert.equal(f.ledger.getTask(busy).state, 'running');
+});
+
+test('a preference that sits in P2 does not jump a healthy P1', async (t) => {
+  const { f, dispatcher, slots, make } = setup(t);
+  slots([A.id], [B.id]);
+  const task = make({ executor: 'codex' });
+  await dispatcher.tick();
+  assert.equal(f.ledger.listRuns(task)[0]!.login_id, A.id, 'P2 里的偏好不能越级抢 P1');
+});
+
+// Each case is its own round: a resting, capped, stopped or machineless preferred login must
+// leave the Task on the other login of the slot, never on a wait.
+for (const [what, arrange] of [
+  ['过了低余量阈值', (s: ReturnType<typeof setup>) => {
+    s.f.ledger.noteQuota(B.id, [{ window: 'seven_day', used: 0.95, resetsAt: null }], new Date().toISOString());
+  }],
+  ['冷却中', (s: ReturnType<typeof setup>) => { s.f.ledger.restRouterLogin(B.id, { message: 'quota' }); }],
+  ['到并发上限', (s: ReturnType<typeof setup>) => { s.f.ledger.putAccount({ ...B, maxRuns: 0 }, USER, 'ref-b'); }],
+  ['在停用槽位', (s: ReturnType<typeof setup>) => { s.slots([A.id], [], [B.id]); }],
+  ['机器不应答', (s: ReturnType<typeof setup>) => { s.nowhere.add(B.id); }],
+] as const) {
+  test(`a preference the winning slot cannot honour falls back: ${what}`, async (t) => {
+    const s = setup(t);
+    s.slots([A.id, B.id]);
+    arrange(s);
+    const task = s.make({ executor: 'codex' });
+    await s.dispatcher.tick();
+    const [run] = s.f.ledger.listRuns(task);
+    assert.ok(run, `${what}：不能干等`);
+    assert.equal(run.login_id, A.id, what);
+  });
+}
+
+test('a pin beats the preference, and a resumed session keeps its login', async (t) => {
+  const { f, dispatcher, launched, slots, make } = setup(t);
+  slots([A.id, B.id]);
+  const pinned = make({ executor: 'codex' }, A.id);
+  await dispatcher.tick();
+  assert.equal(f.ledger.listRuns(pinned)[0]!.login_id, A.id, 'login_id 是硬锁');
+  assert.equal(f.ledger.placementOf(f.ledger.listRuns(pinned)[0]!.id), 'pinned');
+  const pinnedRun = f.ledger.listRuns(pinned)[0]!;
+  f.ledger.markRunRunning(pinnedRun.id);
+  f.ledger.settleRun(pinnedRun.id, 0, DONE);
+
+  // A round of its own, then the Task asks for codex and continues: the session affinity of
+  // the previous round's login comes before the preference, even when the preferred login has
+  // more headroom — which is what the pick would take without an affinity.
+  const resumed = make();
+  await dispatcher.tick();
+  const first = f.ledger.listRuns(resumed).at(-1)!;
+  assert.equal(first.login_id, A.id);
+  f.ledger.markRunRunning(first.id);
+  f.ledger.settleRun(first.id, 0, DONE, { sessionRef: 'claude-thread-7' });
+  f.ledger.noteQuota(A.id, [{ window: 'seven_day', used: 0.5, resetsAt: null }], new Date().toISOString());
+  f.ledger.noteQuota(B.id, [{ window: 'seven_day', used: 0.05, resetsAt: null }], new Date().toISOString());
+  f.ledger.updateTask(resumed, { prefer: { executor: 'codex' } }, USER);
+  assert.equal(parseTaskPrefer(f.ledger.getTask(resumed).prefer_json)?.executor, 'codex');
+  f.ledger.continueTask(resumed, '接着刚刚的改', undefined, USER);
+  await dispatcher.tick();
+  const next = f.ledger.listRuns(resumed).at(-1)!;
+  assert.notEqual(next.id, first.id);
+  assert.equal(next.login_id, A.id, '续跑沿用上一轮的登录，偏好不打断会话');
+  assert.equal((JSON.parse(next.snapshot_json) as { session_ref?: string }).session_ref, 'claude-thread-7');
+  assert.ok(launched.length >= 3);
+});
+
+// A value an older program left is not this program's to refuse: it says nothing, and the
+// Task is placed by the tier's order as if it had no preference at all.
+for (const raw of [
+  '{"login_ids":["b"],"reason":"旧的总控名单"}',
+  '{"login_ids":[],"reason":"","executor":"没有这个执行器"}',
+  'not json at all',
+  '{"login_ids":"b"}',
+]) {
+  test(`an unreadable task.prefer is ignored: ${raw.slice(0, 24)}`, async (t) => {
+    const s = setup(t);
+    s.slots([A.id, B.id]);
+    const task = s.make();
+    s.f.force('UPDATE task SET prefer_json = ? WHERE id = ?', raw, task);
+    await s.dispatcher.tick();
+    assert.equal(s.f.ledger.listRuns(task)[0]!.login_id, A.id, `${raw}：按常规顺序挑`);
+  });
+}
+
+test('the stored preference keeps its two fields apart', (t) => {
+  const { f, make } = setup(t);
+  // What an older program wrote: only the retired Router list, with its reason.
+  assert.deepEqual(parseTaskPrefer('{"login_ids":["b"],"reason":"x"}'), { login_ids: ['b'], reason: 'x' });
+  assert.deepEqual(parseTaskPrefer('{"executor":"codex"}'), { login_ids: [], reason: '', executor: 'codex' });
+  assert.equal(parseTaskPrefer('{"executor":"  "}'), null);
+  assert.equal(parseTaskPrefer('nope'), null);
+
+  const task = make();
+  const legacy = f.ledger.updateTask(task, { prefer: { loginIds: [A.id], reason: '这类活先找它' } }, USER);
+  assert.equal(parseTaskPrefer(legacy.prefer_json)!.reason, '这类活先找它');
+  // Naming only the executor keeps the list; clearing only it keeps the list too.
+  const both = f.ledger.updateTask(task, { prefer: { executor: 'codex' } }, USER);
+  assert.deepEqual(parseTaskPrefer(both.prefer_json), { login_ids: [A.id], reason: '这类活先找它', executor: 'codex' });
+  const cleared = f.ledger.updateTask(task, { prefer: { executor: null } }, USER);
+  assert.deepEqual(parseTaskPrefer(cleared.prefer_json), { login_ids: [A.id], reason: '这类活先找它' });
+  // The whole preference is taken off by null.
+  assert.equal(f.ledger.updateTask(task, { prefer: null }, USER).prefer_json, null);
+  // A list still names logins that have to exist; an executor is not looked up here.
+  assert.throws(() => f.ledger.updateTask(task, { prefer: { loginIds: ['nowhere'] } }, USER), /不存在/);
+});
+
+// The Router's own arguments: `prefer_executor` is the soft preference the pick reads, and its
+// value is one of this program's executors or nothing at all.
+function toolSetup(t: TestContext) {
+  const f = fixture(t);
+  f.ledger.putAccount(A, USER, 'ref-a');
+  f.ledger.putAccount(B, USER, 'ref-b');
+  const store: LoginStore = {
+    get: (id) => f.ledger.getAccount(id) ?? f.ledger.getMachineLoginById(id),
+    list: () => [...f.ledger.listAccounts(), ...f.ledger.listMachineLogins()],
+  };
+  const tools = createTools({
+    ledger: f.ledger,
+    runner: { interrupt: async () => 'ended', events: () => [], abandon: async () => {} },
+    logins: store,
+    machines: { list: () => f.ledger.listMachines() },
+    accept: { accept: async () => ({ adopted: false, artifacts: [] }), sweep: () => {} } as never,
+  });
+  const call = async (name: string, args: unknown) => {
+    const result = await tools.call(name, args, { actor: 'router' } as Ctx, { projectId: f.projectId });
+    return { text: result.content[0]!.text, isError: result.isError === true };
+  };
+  const made = async (args: Record<string, unknown>): Promise<string> => {
+    const result = await call('create_task', { title: '标题', goal: '目标', acceptance: '测试通过', ...args });
+    assert.equal(result.isError, false, result.text);
+    return result.text.split('：')[1]!.split('\n')[0]!;
+  };
+  return { f, call, made };
+}
+
+test('create_task and update_task take prefer_executor into the one preference the pick reads', async (t) => {
+  const { f, call, made } = toolSetup(t);
+  const task = await made({ prefer_executor: 'codex' });
+  assert.deepEqual(parseTaskPrefer(f.task(task).prefer_json), { login_ids: [], reason: '', executor: 'codex' });
+  // The executors offered are this program's own, and nothing else is accepted.
+  const bad = await call('create_task', { title: '标题', goal: '目标', prefer_executor: 'nope' });
+  assert.equal(bad.isError, true);
+  assert.match(bad.text, /arguments\.prefer_executor 只能是 claude、codex、dsh、gemini/);
+
+  // An update moves it, and null takes only it off.
+  const moved = await call('update_task', { task_id: task, prefer_executor: 'claude' });
+  assert.equal(moved.isError, false, moved.text);
+  assert.equal(parseTaskPrefer(f.task(task).prefer_json)?.executor, 'claude');
+  assert.equal((await call('update_task', { task_id: task, prefer_executor: null })).isError, false);
+  assert.equal(parseTaskPrefer(f.task(task).prefer_json), null);
+  // And the Task detail reads it back as it is stored.
+  const shown = JSON.parse((await call('get_task', { task_id: task })).text) as { task: { prefer: unknown } };
+  assert.equal(shown.task.prefer, null);
+  const id = await made({ prefer_executor: 'dsh' });
+  const detail = JSON.parse((await call('get_task', { task_id: id })).text) as { task: { prefer: { executor?: string; login_ids: string[] } } };
+  assert.equal(detail.task.prefer.executor, 'dsh');
+  assert.deepEqual(detail.task.prefer.login_ids, []);
+});

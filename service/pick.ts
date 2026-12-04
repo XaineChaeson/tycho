@@ -15,6 +15,8 @@ export type { Wait } from '../shared/labels.ts';
 // One login a Task may run as, as it stands at this moment.
 export interface Candidate {
   id: string;
+  // The executor this login runs: what a Task's soft preference names.
+  executor?: string;
   // Runs on it that have not ended.
   active: number;
   // The owner's ceiling on those. Absent means none.
@@ -45,10 +47,22 @@ interface PickOptions {
   lead: number;
   // A login whose usage has reached this share is used only when no other can be.
   warnAt: number;
+  // The executor a Task asks to try first (roles-and-tiers.md): a soft preference that only
+  // narrows the group that already won, and is dropped in silence when nothing in it matches.
+  preferExecutor?: string;
 }
 
 const resting = (candidate: Candidate, now: number): boolean => candidate.restUntil !== undefined && candidate.restUntil > now;
 const full = (candidate: Candidate): boolean => candidate.maxRuns !== undefined && candidate.active >= candidate.maxRuns;
+
+// The subset of a group the Task prefers, or the whole group when none of it is the executor
+// asked for: a preference never narrows a group to nothing, and never waits for one that is
+// not there.
+const preferred = (pool: readonly Candidate[], prefer: string | undefined): readonly Candidate[] => {
+  if (prefer === undefined) return pool;
+  const matching = pool.filter((candidate) => candidate.executor === prefer);
+  return matching.length > 0 ? matching : pool;
+};
 
 // Whether a login could be given a Run at all right now.
 export const usable = (candidate: Candidate, now: number): boolean => !candidate.credentialRejected && !candidate.credentialMissing && !resting(candidate, now) && !full(candidate) && !candidate.noMachine;
@@ -56,7 +70,7 @@ export const usable = (candidate: Candidate, now: number): boolean => !candidate
 // `candidates` are in the order to try them in — the tier's global order, or a group of it
 // (roles-and-tiers.md). The answer is the login to try, or what the Task is waiting for
 // when none can be tried.
-export function pickLogin(candidates: readonly Candidate[], { now, lead, warnAt }: PickOptions): { pick: string } | { wait: Wait } {
+export function pickLogin(candidates: readonly Candidate[], { now, lead, warnAt, preferExecutor }: PickOptions): { pick: string } | { wait: Wait } {
   const open = candidates.filter((candidate) => usable(candidate, now));
   if (open.length === 0) {
     const rejected = candidates.filter((candidate) => candidate.credentialRejected && !candidate.credentialMissing).map(({ id }) => id);
@@ -93,12 +107,14 @@ export function pickLogin(candidates: readonly Candidate[], { now, lead, warnAt 
       return best;
     };
     const isFresh = (candidate: Candidate): boolean => !(candidate.usage !== undefined && candidate.usage >= warnAt);
+    // The slot that wins is decided first and unchanged: the preference only picks inside it,
+    // so a Task that asks for an executor which has fallen to P2 still waits for P1's turn.
     for (const targetSlot of [1, 2, undefined] as const) {
-      const inSlot = open.filter((candidate) => candidate.slot === targetSlot && isFresh(candidate));
+      const inSlot = preferred(open.filter((candidate) => candidate.slot === targetSlot && isFresh(candidate)), preferExecutor);
       if (inSlot.length > 0) return { pick: pickBest(inSlot).id };
     }
     for (const targetSlot of [1, 2, undefined] as const) {
-      const inSlot = open.filter((candidate) => candidate.slot === targetSlot);
+      const inSlot = preferred(open.filter((candidate) => candidate.slot === targetSlot), preferExecutor);
       if (inSlot.length > 0) return { pick: pickBest(inSlot).id };
     }
   }
@@ -106,7 +122,7 @@ export function pickLogin(candidates: readonly Candidate[], { now, lead, warnAt 
   // A login close to using its quota up would likely lose the Run halfway: it is kept
   // for when nothing else can take the Task.
   const fresh = open.filter((candidate) => !(candidate.usage !== undefined && candidate.usage >= warnAt));
-  const group = fresh.length > 0 ? fresh : open;
+  const group = preferred(fresh.length > 0 ? fresh : open, preferExecutor);
   // The first login that would not, with this Run, hold more than `lead` Runs above any
   // login after it. The last one always qualifies.
   const pick = group.find((candidate, index) => group.slice(index + 1).every((later) => candidate.active - later.active < lead))!;
