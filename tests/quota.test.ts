@@ -578,6 +578,11 @@ test('a Task no account of its project can ever take is held with the reason, an
   const w = world(t, accounts => {
     for (const account of Object.values(accounts)) account.tiers = { light: claudeTier('small') };
   });
+  for (const account of Object.values(w.accounts)) {
+    w.f.force('UPDATE machine_login SET tiers_json = ? WHERE id = ?', JSON.stringify({
+      ...account.tiers, standard: { kind: 'ref', value: '/retired-standard.json' },
+    }), account.id);
+  }
   const stuck = w.queued({ tier: 'standard' });
   const fine = w.queued({ tier: 'light' });
   await w.dispatcher.tick();
